@@ -42,6 +42,13 @@ const makeModule = (id, value = '增加可信细节。', overrides = {}) => ({
   origin: { kind: 'session-draft' }
 });
 
+const makeTemplateDraft = (value = '基础模板', key = 'cg|scene|none') => ({
+  [key]: {
+    promptFields: [{ label: 'Scene/backdrop', value }],
+    updatedAt: '2026-08-04T00:00:00.000Z'
+  }
+});
+
 test('route branch validation accepts plain-language conditions and rejects protected fields', () => {
   const valid = validateRouteModule(makeModule('forest-vegetation'));
   assert.equal(valid.valid, true);
@@ -200,7 +207,7 @@ test('explicit branch files and preset packages are distinguishable while legacy
   const presetPackage = createRoutePresetPackage({
     preset: { id: 'environment-pack', name: '环境分支预设', revision: 3 },
     modules: [module],
-    templates: { drafts: [{ style: 'cg', asset: 'scene', fields: { 'Scene/backdrop': '基础场景' } }] },
+    templates: makeTemplateDraft('基础场景'),
     source: { catalogVersion: 2 },
     exportedAt: '2026-08-04T00:00:00.000Z'
   });
@@ -229,7 +236,7 @@ test('preset identity comparison separates stable ID, normalized name and comple
   const makePreset = (id, name, value = '基础模板') => createRoutePresetPackage({
     preset: { id, name, revision: 1 },
     modules: [module],
-    templates: { cg: { scene: value } }
+    templates: makeTemplateDraft(value)
   });
   const original = makePreset('environment-pack', '森林　预设');
   const renamedCopy = makePreset('environment-copy', '  森林 预设  ');
@@ -265,6 +272,58 @@ test('single branch import keeps same ID conflicts separate from different-ID su
   const differentScope = makeModule('forest-prop', '道具内容。', { displayName: '森林植被' });
   differentScope.scope = { styles: ['cg'], assets: ['prop'], referenceModes: ['none', 'style'] };
   assert.equal(planRouteBranchImport(createRouteBranchFile({ module: differentScope }), [existing]).status, 'new');
+});
+
+test('preset import rejects malformed template drafts and unknown route scopes before they can enter classification', () => {
+  assert.throws(
+    () => createRoutePresetPackage({
+      preset: { id: 'broken-template', name: '损坏字段', revision: 1 },
+      modules: [],
+      templates: { 'cg|scene|none': { promptFields: '不是数组', updatedAt: '2026-08-04T00:00:00.000Z' } }
+    }),
+    (error) => error.code === 'INVALID_PRESET_TEMPLATE'
+  );
+  assert.throws(
+    () => createRoutePresetPackage({
+      preset: { id: 'unknown-template-key', name: '未知组合', revision: 1 },
+      modules: [],
+      templates: makeTemplateDraft('内容', 'cg123|scene|none')
+    }),
+    (error) => error.code === 'INVALID_PRESET_TEMPLATE_KEY'
+  );
+
+  const invalidScopes = [
+    { styles: ['cg123'], assets: ['scene'], referenceModes: ['none'], path: 'scope.styles' },
+    { styles: ['cg'], assets: ['scence'], referenceModes: ['none'], path: 'scope.assets' },
+    { styles: ['cg'], assets: ['scene'], referenceModes: [], path: 'scope.referenceModes' },
+    { styles: ['cg'], assets: ['scene'], referenceModes: ['automatic'], path: 'scope.referenceModes' }
+  ];
+  for (const { path, ...scope } of invalidScopes) {
+    const module = makeModule(`invalid-${path.replace('.', '-')}`);
+    module.scope = scope;
+    const validation = validateRouteModule(module);
+    assert.equal(validation.valid, false);
+    assert.equal(validation.errors.some((error) => error.path === path), true);
+    assert.throws(() => createRouteBranchFile({ module }), /未通过检查/u);
+  }
+});
+
+test('preset package preserves all 60 supported style, asset and reference-mode draft combinations', () => {
+  const styles = ['anime', 'cg', 'live-action'];
+  const assets = ['character', 'creature', 'crowd', 'scene', 'prop'];
+  const referenceModes = ['none', 'style', 'visual-consistency', 'custom'];
+  const templates = {};
+  for (const style of styles) for (const asset of assets) for (const referenceMode of referenceModes) {
+    Object.assign(templates, makeTemplateDraft(`${style}/${asset}/${referenceMode}`, `${style}|${asset}|${referenceMode}`));
+  }
+  const routePackage = createRoutePresetPackage({
+    preset: { id: 'all-supported-combinations', name: '全组合', revision: 1 },
+    modules: [makeModule('all-supported-route')],
+    templates
+  });
+  const parsed = parseRoutePresetPackage(JSON.stringify(routePackage));
+  assert.equal(Object.keys(parsed.templates).length, 60);
+  assert.deepEqual(parsed.templates, templates);
 });
 
 test('branch-file merge preserves every source and requires explicit resolution for conflicts', () => {

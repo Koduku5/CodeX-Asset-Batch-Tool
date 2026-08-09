@@ -53,6 +53,22 @@ export const validateSchemaValue = (value, schema, path = '$') => {
 
 const normalizeAliasKey = (value) => value.replace(/\s+/gu, '').toLowerCase();
 
+export const assertUniqueAnalysisAssetNames = (analysis) => {
+  for (const category of ASSET_CATEGORIES) {
+    const firstIndexByName = new Map();
+    analysis.assets[category].forEach((record, index) => {
+      const name = record.assetName.trim();
+      if (firstIndexByName.has(name)) {
+        resultSchemaError(
+          `$.analysis.assets.${category}[${index}].assetName`,
+          `与 $.analysis.assets.${category}[${firstIndexByName.get(name)}].assetName 重复`
+        );
+      }
+      firstIndexByName.set(name, index);
+    });
+  }
+};
+
 const normalizeAnalysisAliases = (analysis) => {
   for (const type of ['characters', 'creatures', 'extras', 'scenes', 'props']) {
     analysis.assets[type].forEach((record) => {
@@ -85,36 +101,40 @@ const prepareAnalysisForFormalWriter = (analysis) => ({
   )
 });
 
-export const reconcileAnalysisAssetIdentities = (analysis, registries) => ({
-  ...analysis,
-  assets: Object.fromEntries(ASSET_CATEGORIES.map((category) => {
-    const byName = new Map();
-    const byId = new Map();
-    for (const record of registries[category] ?? []) {
-      const name = typeof record.assetName === 'string' ? record.assetName.trim() : '';
-      const assetId = typeof record.assetId === 'string' ? record.assetId.trim() : '';
-      if (!name || !assetId || byName.has(name) || byId.has(assetId)) {
-        throw workerError('ANALYSIS_ASSET_REGISTRY_INVALID', `累计资产身份存在缺失或重复：${category}`);
+export const reconcileAnalysisAssetIdentities = (analysis, registries) => {
+  const reconciled = {
+    ...analysis,
+    assets: Object.fromEntries(ASSET_CATEGORIES.map((category) => {
+      const byName = new Map();
+      const byId = new Map();
+      for (const record of registries[category] ?? []) {
+        const name = typeof record.assetName === 'string' ? record.assetName.trim() : '';
+        const assetId = typeof record.assetId === 'string' ? record.assetId.trim() : '';
+        if (!name || !assetId || byName.has(name) || byId.has(assetId)) {
+          throw workerError('ANALYSIS_ASSET_REGISTRY_INVALID', `累计资产身份存在缺失或重复：${category}`);
+        }
+        byName.set(name, record);
+        byId.set(assetId, record);
       }
-      byName.set(name, record);
-      byId.set(assetId, record);
-    }
-    return [category, analysis.assets[category].map((record) => {
-      const nameMatch = byName.get(String(record.assetName ?? '').trim());
-      const idMatch = byId.get(String(record.assetId ?? '').trim());
-      if (nameMatch && idMatch && nameMatch !== idMatch) {
-        throw workerError('INVALID_AGENT_RESULT', `资产名称与 ID 指向不同旧记录：${record.assetName}`);
-      }
-      const existing = idMatch ?? nameMatch;
-      if (!existing) return { ...record };
-      return {
-        ...record, assetId: existing.assetId, assetName: existing.assetName,
-        firstRequiredEpisode: existing.firstRequiredEpisode,
-        firstRequiredOrder: existing.firstRequiredOrder
-      };
-    })];
-  }))
-});
+      return [category, analysis.assets[category].map((record) => {
+        const nameMatch = byName.get(String(record.assetName ?? '').trim());
+        const idMatch = byId.get(String(record.assetId ?? '').trim());
+        if (nameMatch && idMatch && nameMatch !== idMatch) {
+          throw workerError('INVALID_AGENT_RESULT', `资产名称与 ID 指向不同旧记录：${record.assetName}`);
+        }
+        const existing = idMatch ?? nameMatch;
+        if (!existing) return { ...record };
+        return {
+          ...record, assetId: existing.assetId, assetName: existing.assetName,
+          firstRequiredEpisode: existing.firstRequiredEpisode,
+          firstRequiredOrder: existing.firstRequiredOrder
+        };
+      })];
+    }))
+  };
+  assertUniqueAnalysisAssetNames(reconciled);
+  return reconciled;
+};
 
 export const parseFinalResult = (text, action, projectRoot, episode = null) => {
   const candidate = String(text ?? '').trim().replace(/^```(?:json)?\s*|\s*```$/giu, '');
@@ -128,6 +148,7 @@ export const parseFinalResult = (text, action, projectRoot, episode = null) => {
   let analysis = null;
   if (action === 'analyze-screenplay') {
     const normalizedAnalysis = normalizeAnalysisAliases(value.analysis);
+    assertUniqueAnalysisAssetNames(normalizedAnalysis);
     if (Buffer.byteLength(JSON.stringify(normalizedAnalysis), 'utf8') > MAX_ANALYSIS_RESULT_BYTES) {
       throw workerError('INVALID_AGENT_RESULT', 'Codex Agent 单集分析大小超出限制');
     }

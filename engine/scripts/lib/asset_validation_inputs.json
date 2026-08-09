@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "fixedRootRelativePaths": [
+    "cache/阅读进度.json",
+    "cache/待确认记录.json",
+    "cache/世界观分页进度.json",
+    "cache/世界观总览.json",
+    "cache/视觉规格回填进度.json",
+    "cache/累计记录/世界观记录.json",
+    "cache/累计记录/角色记录.json",
+    "cache/累计记录/生物记录.json",
+    "cache/累计记录/群演记录.json",
+    "cache/累计记录/场景记录.json",
+    "cache/累计记录/道具记录.json"
+  ]
+}

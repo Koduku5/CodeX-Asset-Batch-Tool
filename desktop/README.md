@@ -32,7 +32,7 @@ WebView2 加载的是 React 19 + Vite 8 构建产物，样式使用 Tailwind CSS
 - `prepareBuiltinImagegen({ projectId })`
 - `setStudioDrawerOpen({ open, width? })`，`width` 是期望的水平舞台增量（DIP），实际尺寸始终受当前显示器工作区约束
 
-`prepareBuiltinImagegen` 会让 .NET 使用单独的 native token 请求调度交接文本，复制到 Windows 剪贴板，并通过固定的 `codex:` 协议尝试拉起 Codex App；返回网页的只有 `{ projectId, copied: true, codexOpened }`。它不会向 URI 传入项目路径、Prompt 或队列内容。调度文本由用户在任意新任务中粘贴后，ImageGen Skill 才会自动新建或复用 `出图｜<软件项目ID>` projectless 独立任务；不需要预先注册其他 Codex 项目。`setStudioDrawerOpen` 只能调整当前宿主窗口，不提供任意窗口句柄或系统命令能力。打开成功会返回 `{ open, originalWidth, originalHeight, windowWidth, windowHeight, expandedBy, expandedHeight }`，全部尺寸均为 WebView 客户区 DIP；关闭结果额外包含 `restored`。网页不会获得窗口位置、窗口句柄、项目路径、公共 Skill 路径、队列项或完整 Prompt。
+`prepareBuiltinImagegen` 会让 .NET 使用单独的 native token 请求调度交接文本，并交给独立的 `CodexDesktopTaskDispatcher`：先通过固定的 `codex://threads/new?prompt=...` 深链建立精确交接草稿，再只对内容完全匹配的 Codex 编辑框触发发送并确认草稿已清空。成功回执为 `{ projectId, copied: true, codexOpened: true, sessionDispatched: true, dispatchMode: "codex-desktop-task" }`；ImageGen Skill 随后自动新建或复用 `出图｜<软件项目ID>` projectless 独立任务。深链或提交失败时才返回 `dispatchMode: "clipboard-fallback"`，完整交接文本已复制，可人工恢复。网页仍不会获得项目路径、公共 Skill 路径、队列项或完整 Prompt。`setStudioDrawerOpen` 只能调整当前宿主窗口，不提供任意窗口句柄或系统命令能力。打开成功会返回 `{ open, originalWidth, originalHeight, windowWidth, windowHeight, expandedBy, expandedHeight }`，全部尺寸均为 WebView 客户区 DIP；关闭结果额外包含 `restored`。
 
 ## 发布布局
 

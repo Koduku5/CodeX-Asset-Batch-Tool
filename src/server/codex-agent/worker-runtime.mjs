@@ -4,7 +4,7 @@ import { isAbsolute, resolve } from 'node:path';
 import { PromptBranchClassificationError } from '../prompt-branch-classification.mjs';
 import { normalizeCodexRuntimeSelection } from '../codex-runtime-config.mjs';
 import { createCodexSdkOptions } from '../codex-sdk-options.mjs';
-import { analysisPrompt } from './analyze-screenplay.mjs';
+import { analysisPrompt, analysisRetryPrompt } from './analyze-screenplay.mjs';
 import { worldOverviewPrompt } from './build-world-overview.mjs';
 import { classificationPrompt } from './classify-prompt-branches.mjs';
 import { CodexAgentWorkerError, workerError } from './worker-errors.mjs';
@@ -36,6 +36,8 @@ export const promptForAnalysisEpisode = (episode, pipelineSkill) => analysisProm
   episodeFile: `cache/单集原文/第${String(episode).padStart(3, '0')}集.json`,
   episodeSkillPath: pipelineSkill.episodeAssetSkillPath
 });
+
+export const promptForAnalysisRetry = (basePrompt) => analysisRetryPrompt(basePrompt);
 
 export const exactWorkerInput = (input) => {
   if (!input || typeof input !== 'object' || Array.isArray(input)) {

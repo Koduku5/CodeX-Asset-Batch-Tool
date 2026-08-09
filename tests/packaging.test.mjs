@@ -16,6 +16,8 @@ test('release build is self-contained and installs only production dependencies'
   assert.match(release, /runtime\\node/u);
   assert.match(release, /release-manifest\.json/u);
   assert.match(release, /Release directory is missing required file/u);
+  assert.match(release, /@openai\\codex\\bin\\codex\.js/u);
+  assert.match(release, /@openai\\codex-win32-x64\\vendor\\x86_64-pc-windows-msvc\\bin\\codex\.exe/u);
   assert.match(release, /\$files\.Count -lt 100/u);
   assert.match(release, /Where-Object \{ \$_\.Extension -in/u);
   assert.doesNotMatch(release, /-Include \*\.pdb,\*\.xml/u);

@@ -1,6 +1,9 @@
 import {
   RouteModuleError,
   STABLE_ID_PATTERN,
+  SUPPORTED_ROUTE_ASSETS,
+  SUPPORTED_ROUTE_REFERENCE_MODES,
+  SUPPORTED_ROUTE_STYLES,
   clone,
   findSuspectedSameRouteModules,
   isObject,
@@ -46,9 +49,52 @@ const exchangeSource = (source = {}) => ({
   enhancerVersion: source.enhancerVersion ?? null
 });
 
-const presetTemplates = (value = []) => {
-  if (!Array.isArray(value) && !isObject(value)) {
-    throw new RouteModuleError('INVALID_PRESET_TEMPLATES', '整套预设的 templates 必须是 JSON 数组或对象');
+const TEMPLATE_KEY_PATTERN = /^([^|]+)\|([^|]+)\|([^|]+)$/u;
+const MAX_TEMPLATE_FIELDS = 64;
+const MAX_TEMPLATE_FIELD_VALUE_LENGTH = 64 * 1024;
+
+const presetTemplates = (value = {}) => {
+  if (!isObject(value)) {
+    throw new RouteModuleError('INVALID_PRESET_TEMPLATES', '整套预设的基础字段必须是 JSON 对象');
+  }
+  const entries = Object.entries(value);
+  if (entries.length > SUPPORTED_ROUTE_STYLES.length * SUPPORTED_ROUTE_ASSETS.length * SUPPORTED_ROUTE_REFERENCE_MODES.length) {
+    throw new RouteModuleError('INVALID_PRESET_TEMPLATES', '整套预设包含过多基础字段组合');
+  }
+  for (const [key, draft] of entries) {
+    const match = key.match(TEMPLATE_KEY_PATTERN);
+    if (!match
+      || !SUPPORTED_ROUTE_STYLES.includes(match[1])
+      || !SUPPORTED_ROUTE_ASSETS.includes(match[2])
+      || !SUPPORTED_ROUTE_REFERENCE_MODES.includes(match[3])) {
+      throw new RouteModuleError('INVALID_PRESET_TEMPLATE_KEY', `基础字段组合 ${key || '（空）'} 无效`);
+    }
+    if (!isObject(draft)
+      || Object.keys(draft).some((field) => !['promptFields', 'updatedAt'].includes(field))
+      || !Array.isArray(draft.promptFields)
+      || draft.promptFields.length < 1
+      || draft.promptFields.length > MAX_TEMPLATE_FIELDS
+      || typeof draft.updatedAt !== 'string'
+      || draft.updatedAt.length > 64
+      || !Number.isFinite(Date.parse(draft.updatedAt))) {
+      throw new RouteModuleError('INVALID_PRESET_TEMPLATE', `基础字段组合 ${key} 的草稿结构无效`);
+    }
+    const labels = new Set();
+    for (const field of draft.promptFields) {
+      const label = typeof field?.label === 'string' ? field.label.trim() : '';
+      const labelKey = label.toLocaleLowerCase('zh-CN');
+      if (!isObject(field)
+        || Object.keys(field).some((name) => !['label', 'value'].includes(name))
+        || !label
+        || label.length > 80
+        || /[:\r\n]/u.test(label)
+        || labels.has(labelKey)
+        || typeof field.value !== 'string'
+        || field.value.length > MAX_TEMPLATE_FIELD_VALUE_LENGTH) {
+        throw new RouteModuleError('INVALID_PRESET_TEMPLATE_FIELD', `基础字段组合 ${key} 包含无效字段`);
+      }
+      labels.add(labelKey);
+    }
   }
   return clone(value);
 };
@@ -111,7 +157,7 @@ export function parseRouteBranchFile(input) {
   return { ...clone(value), module };
 }
 
-export function createRoutePresetPackage({ preset, modules, templates = [], source = {}, exportedAt = new Date().toISOString(), author = '' }) {
+export function createRoutePresetPackage({ preset, modules, templates = {}, source = {}, exportedAt = new Date().toISOString(), author = '' }) {
   const id = String(preset?.id || '').trim();
   const name = String(preset?.name || '').trim();
   const revision = Math.max(1, Number.parseInt(preset?.revision || '1', 10) || 1);
@@ -145,7 +191,7 @@ export function parseRoutePresetPackage(input) {
   return {
     ...clone(value),
     preset,
-    templates: presetTemplates(value.templates ?? []),
+    templates: presetTemplates(value.templates ?? {}),
     modules: validatedModules(value.modules, '整套预设中没有分支', true)
   };
 }

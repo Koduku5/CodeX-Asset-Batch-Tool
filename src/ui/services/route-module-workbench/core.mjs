@@ -18,6 +18,10 @@ export const DEFAULT_CONTROL_DIMENSIONS = Object.freeze([
   'camera-position'
 ]);
 
+export const SUPPORTED_ROUTE_STYLES = Object.freeze(['anime', 'cg', 'live-action']);
+export const SUPPORTED_ROUTE_ASSETS = Object.freeze(['character', 'creature', 'crowd', 'scene', 'prop']);
+export const SUPPORTED_ROUTE_REFERENCE_MODES = Object.freeze(['none', 'style', 'visual-consistency', 'custom']);
+
 const SUPPORTED_OPERATIONS = new Set(['append', 'prepend', 'set', 'replaceWith']);
 const SUPPORTED_POLICIES = new Set(['single-dominant', 'stack-allowed']);
 
@@ -133,11 +137,18 @@ export function validateRouteModule(module, {
   const errors = [];
   const allowedFields = new Set(allowedTargetFields);
   const operationSet = new Set(allowedOperations);
+  const supportedStyles = new Set(SUPPORTED_ROUTE_STYLES);
+  const supportedAssets = new Set(SUPPORTED_ROUTE_ASSETS);
+  const supportedReferenceModes = new Set(SUPPORTED_ROUTE_REFERENCE_MODES);
   if (!STABLE_ID_PATTERN.test(normalized.id)) errors.push({ path: 'id', message: '分支唯一 ID 格式无效，请使用系统自动生成的 ID' });
   if (!normalized.displayName) errors.push({ path: 'displayName', message: '分支名称不能为空' });
   if (!normalized.family) errors.push({ path: 'family', message: '系统内部判断分组缺失，请重新新建分支或重新导入文件' });
   if (!normalized.scope.styles.length) errors.push({ path: 'scope.styles', message: '至少选择一种制作风格' });
+  else if (normalized.scope.styles.some((value) => !supportedStyles.has(value))) errors.push({ path: 'scope.styles', message: '制作风格包含当前软件不支持的值' });
   if (!normalized.scope.assets.length) errors.push({ path: 'scope.assets', message: '至少选择一种资产类型' });
+  else if (normalized.scope.assets.some((value) => !supportedAssets.has(value))) errors.push({ path: 'scope.assets', message: '资产类型包含当前软件不支持的值' });
+  if (!normalized.scope.referenceModes.length) errors.push({ path: 'scope.referenceModes', message: '至少选择一种参考图方式' });
+  else if (normalized.scope.referenceModes.some((value) => !supportedReferenceModes.has(value))) errors.push({ path: 'scope.referenceModes', message: '参考图方式包含当前软件不支持的值' });
   if (!normalized.classifier.definition) errors.push({ path: 'classifier.definition', message: '请用日常语言说明什么情况下使用这个分支' });
   if (!SUPPORTED_POLICIES.has(normalized.classifier.selectionPolicy)) errors.push({ path: 'classifier.selectionPolicy', message: '未知的选择策略' });
   if (!normalized.classifier.controlDimensions.length) errors.push({ path: 'classifier.controlDimensions', message: '至少需要一个裁决维度' });

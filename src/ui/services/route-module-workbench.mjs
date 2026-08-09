@@ -1,6 +1,9 @@
 export {
   DEFAULT_ALLOWED_TARGET_FIELDS,
   DEFAULT_CONTROL_DIMENSIONS,
+  SUPPORTED_ROUTE_ASSETS,
+  SUPPORTED_ROUTE_REFERENCE_MODES,
+  SUPPORTED_ROUTE_STYLES,
   RouteModuleError,
   applyModuleOperationsPreview,
   buildClassificationRequest,

@@ -1,7 +1,7 @@
 import { spawn as nodeSpawn } from 'node:child_process';
-import { createRequire } from 'node:module';
 
-const require = createRequire(import.meta.url);
+import { resolveBundledCodexRuntime } from './codex-local-runtime.mjs';
+
 const DEFAULT_TIMEOUT_MS = 5000;
 const MAX_STATUS_OUTPUT = 4096;
 const SAFE_ENVIRONMENT_KEYS = Object.freeze([
@@ -79,7 +79,7 @@ const collectLoginStatus = ({ spawnImpl, nodeExecutable, cliPath, timeoutMs, env
 export function createCodexSdkStatusService({
   spawnImpl = nodeSpawn,
   loadSdk = () => import('@openai/codex-sdk'),
-  resolveCliPath = () => require.resolve('@openai/codex/bin/codex.js'),
+  resolveCliPath = () => resolveBundledCodexRuntime().cliEntry,
   nodeExecutable = process.execPath,
   environment = process.env,
   now = () => new Date(),

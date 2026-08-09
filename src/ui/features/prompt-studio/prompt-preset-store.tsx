@@ -44,21 +44,36 @@ export function readStoredPresets(registered: RouteModule[]): RoutePreset[] {
   try {
     const raw = localStorage.getItem(PRESET_STORAGE_KEY) || localStorage.getItem(LEGACY_PRESET_STORAGE_KEY)
     if (!raw) return makeInitialPresets(registered)
-    const parsed = JSON.parse(raw)
-    if (![2, 3].includes(parsed?.version) || !Array.isArray(parsed.presets) || !parsed.presets.length) return makeInitialPresets(registered)
-    const legacyTemplates = readLegacyTemplateDrafts()
-    const retainedPresets = withoutRetiredStarterPresets(parsed.presets)
-    if (!retainedPresets.length) return makeInitialPresets(registered)
-    return retainedPresets.map((preset: RoutePreset) => ({
-      ...preset,
-      revision: Math.max(1, Number.parseInt(String(preset.revision || 1), 10) || 1),
-      templates: preset.templates ?? (preset.id === "workspace" ? legacyTemplates : {}),
-      modules: Array.isArray(preset.modules)
-        ? withoutRetiredCatalogEnhancers(preset.modules.map(normalizeRouteModule))
-        : [],
-    }))
+    return decodeStoredPresetState(JSON.parse(raw), registered).presets
   } catch {
     return makeInitialPresets(registered)
+  }
+}
+
+export function decodeStoredPresetState(value: any, registered: RouteModule[]) {
+  const payload = value?.version === 1 && Array.isArray(value.presets)
+    ? value
+    : [2, 3].includes(value?.version) && Array.isArray(value.presets)
+      ? { ...value, activePresetId: "workspace" }
+      : null
+  if (!payload?.presets.length) throw new Error("预设状态中没有预设")
+  const legacyTemplates = readLegacyTemplateDrafts()
+  const retainedPresets = withoutRetiredStarterPresets(payload.presets)
+  if (!retainedPresets.length) throw new Error("预设状态中没有可用预设")
+  const presets = retainedPresets.map((preset: RoutePreset) => ({
+    ...preset,
+    revision: Math.max(1, Number.parseInt(String(preset.revision || 1), 10) || 1),
+    templates: preset.templates ?? (preset.id === "workspace" ? legacyTemplates : {}),
+    modules: Array.isArray(preset.modules)
+      ? withoutRetiredCatalogEnhancers(preset.modules.map(normalizeRouteModule))
+      : [],
+  }))
+  const requestedActivePresetId = String(payload.activePresetId || "")
+  return {
+    presets,
+    activePresetId: presets.some((preset) => preset.id === requestedActivePresetId)
+      ? requestedActivePresetId
+      : presets[0].id,
   }
 }
 

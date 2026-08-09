@@ -9,36 +9,11 @@ import {
   readStableFileSnapshot,
   sha256
 } from '../pipeline_runtime.mjs';
+import { fixedValidationInputPaths } from './validation-inputs.mjs';
+import { parseWorkbookScopeReceipt } from './scope-receipt.mjs';
 
-export const WORKBOOK_ASSET_TYPES = Object.freeze(['characters', 'creatures', 'extras', 'scenes', 'props']);
-const WORKBOOK_ASSET_TYPE_SET = new Set(WORKBOOK_ASSET_TYPES);
 const VALIDATION_RECEIPT_VERSION = 1;
 const VALIDATOR_PROTOCOL_VERSION = 5;
-const WORKBOOK_SCOPE_RECEIPT_VERSION = 1;
-
-export const parseWorkbookScope = (values) => {
-  if (values.length === 1) return null;
-  if (values.length !== 4) {
-    throw new Error('用法：node build_workbook.mjs <skill-root> [--episode-start=N --episode-end=N --asset-types=types]');
-  }
-  const options = new Map();
-  for (const value of values.slice(1)) {
-    const match = /^--(episode-start|episode-end|asset-types)=(.+)$/u.exec(value);
-    if (!match || options.has(match[1])) throw new Error('局部资产表参数无效或重复');
-    options.set(match[1], match[2]);
-  }
-  if (options.size !== 3) throw new Error('局部资产表必须同时指定起止集数和资产类型');
-  const episodeStart = Number(options.get('episode-start'));
-  const episodeEnd = Number(options.get('episode-end'));
-  const assetTypes = options.get('asset-types').split(',');
-  if (!Number.isInteger(episodeStart) || !Number.isInteger(episodeEnd)
-    || episodeStart < 1 || episodeEnd > 10000 || episodeStart > episodeEnd
-    || !assetTypes.length || assetTypes.some((value) => !WORKBOOK_ASSET_TYPE_SET.has(value))
-    || new Set(assetTypes).size !== assetTypes.length) {
-    throw new Error('局部资产表必须使用有效的闭区间集数和至少一种不重复的资产类型');
-  }
-  return Object.freeze({ episodeStart, episodeEnd, assetTypes: Object.freeze(assetTypes) });
-};
 
 export function createWorkbookValidation({
   skillRoot,
@@ -53,29 +28,7 @@ export function createWorkbookValidation({
   const readWorkbookScopeReceipt = async () => {
     try {
       const receipt = await readJsonFile(workbookScopeReceiptPath, { label: "资产表范围" });
-      const expected = [
-        "version", "mode", "episodeStart", "episodeEnd", "assetTypes", "sourceFingerprint",
-        "validationFingerprint", "workbookSha256", "updatedAt",
-      ];
-      if (!hasExactKeys(receipt, expected)
-        || receipt.version !== WORKBOOK_SCOPE_RECEIPT_VERSION
-        || !["scoped", "full"].includes(receipt.mode)
-        || !Array.isArray(receipt.assetTypes)
-        || receipt.assetTypes.some((value) => !WORKBOOK_ASSET_TYPE_SET.has(value))
-        || new Set(receipt.assetTypes).size !== receipt.assetTypes.length
-        || !/^[a-f0-9]{64}$/iu.test(receipt.sourceFingerprint ?? "")
-        || !/^[a-f0-9]{64}$/iu.test(receipt.validationFingerprint ?? "")
-        || !/^[a-f0-9]{64}$/iu.test(receipt.workbookSha256 ?? "")
-        || typeof receipt.updatedAt !== "string" || !Number.isFinite(Date.parse(receipt.updatedAt))
-        || (receipt.mode === "full"
-          ? receipt.episodeStart !== null || receipt.episodeEnd !== null
-            || JSON.stringify(receipt.assetTypes) !== JSON.stringify(WORKBOOK_ASSET_TYPES)
-          : !Number.isInteger(receipt.episodeStart) || !Number.isInteger(receipt.episodeEnd)
-            || receipt.episodeStart < 1 || receipt.episodeEnd > 10000
-            || receipt.episodeStart > receipt.episodeEnd || !receipt.assetTypes.length)) {
-        throw new Error("资产表范围记录无效");
-      }
-      return receipt;
+      return parseWorkbookScopeReceipt(receipt);
     } catch (error) {
       if (error?.code === "ENOENT") return null;
       throw error;
@@ -97,18 +50,7 @@ export function createWorkbookValidation({
     const discovered = Array.isArray(progress?.discoveredEpisodes)
       ? progress.discoveredEpisodes.filter((value) => Number.isInteger(value) && value > 0)
       : [];
-    const fixed = [
-      readingProgressPath,
-      path.join(cacheDir, "待确认记录.json"),
-      path.join(cacheDir, "世界观分页进度.json"),
-      overviewPath,
-      path.join(registryDir, "世界观记录.json"),
-      path.join(registryDir, "角色记录.json"),
-      path.join(registryDir, "生物记录.json"),
-      path.join(registryDir, "群演记录.json"),
-      path.join(registryDir, "场景记录.json"),
-      path.join(registryDir, "道具记录.json"),
-    ];
+    const fixed = await fixedValidationInputPaths(skillRoot);
     const episodePaths = discovered.flatMap((episode) =>
       ["单集原文", "单集分析"].map((directory) =>
         path.join(cacheDir, directory, `第${String(episode).padStart(3, "0")}集.json`),
@@ -292,4 +234,3 @@ export function createWorkbookValidation({
     snapshotsMatch
   });
 }
-

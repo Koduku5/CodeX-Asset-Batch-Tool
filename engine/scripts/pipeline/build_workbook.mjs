@@ -3,11 +3,11 @@ import { constants as fsConstants } from "node:fs";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { loadArtifactTool } from "../lib/load_artifact_tool.mjs";
+import { createWorkbookValidation } from "../lib/workbook/validation.mjs";
 import {
-  WORKBOOK_ASSET_TYPES,
-  createWorkbookValidation,
+  createWorkbookScopeReceipt,
   parseWorkbookScope,
-} from "../lib/workbook/validation.mjs";
+} from "../lib/workbook/scope-receipt.mjs";
 import {
   acquirePipelineLock,
   assertSafeOutputPath,
@@ -478,17 +478,13 @@ try {
       throw new Error("资产表写入后校验失败");
     }
     await assertSafeOutputPath(skillRoot, workbookScopeReceiptPath);
-    await writeJsonAtomic(workbookScopeReceiptPath, {
-      version: WORKBOOK_SCOPE_RECEIPT_VERSION,
-      mode: workbookScope ? "scoped" : "full",
-      episodeStart: workbookScope?.episodeStart ?? null,
-      episodeEnd: workbookScope?.episodeEnd ?? null,
-      assetTypes: workbookScope ? [...workbookScope.assetTypes] : [...WORKBOOK_ASSET_TYPES],
+    await writeJsonAtomic(workbookScopeReceiptPath, createWorkbookScopeReceipt({
+      scope: workbookScope,
       sourceFingerprint,
       validationFingerprint,
       workbookSha256: finalWorkbookSnapshot.sha256,
       updatedAt: new Date().toISOString(),
-    });
+    }));
   } catch (error) {
     await tempHandle?.close().catch(() => {});
     await fs.rm(tempPath, { force: true }).catch(() => {});

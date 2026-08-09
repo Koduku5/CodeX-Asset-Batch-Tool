@@ -17,6 +17,7 @@ import { createPendingAssetService } from './pending-asset-service.mjs';
 import { createPipelineTaskRunner } from './pipeline-task-runner.mjs';
 import { createProjectRootIndex } from './project-root-index.mjs';
 import { createPromptRegistryService } from './prompt-registry-service.mjs';
+import { createPromptPresetStateStore } from './prompt-preset-state-store.mjs';
 import { createReferenceImageStore } from './reference-image-store.mjs';
 import { createSoftwareWorkspace } from './software-workspace.mjs';
 import { createStageTimingService } from './stage-timing-service.mjs';
@@ -166,6 +167,9 @@ export const createServerServices = (options = {}) => {
     withProjectIdle: taskRunner.withProjectIdle
   }) : null;
   const stageTimingService = softwareWorkspace ? createStageTimingService({ resolveProjectRoot }) : null;
+  const promptPresetStateStore = softwareWorkspace && options.desktopMode === true
+    ? createPromptPresetStateStore({ softwareRoot: resolvedSoftwareRoot })
+    : null;
 
   return Object.freeze({
     installationRoot: resolvedInstallationRoot,
@@ -183,6 +187,7 @@ export const createServerServices = (options = {}) => {
     imagegenHandoffService,
     pendingAssetService,
     stageTimingService,
+    promptPresetStateStore,
     legacyWorkbenchReader,
     getProjectReader,
     ensureReady,

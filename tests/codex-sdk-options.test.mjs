@@ -4,7 +4,14 @@ import test from 'node:test';
 import { createCodexSdkOptions } from '../src/server/codex-sdk-options.mjs';
 
 test('every Codex SDK client explicitly follows the Windows system proxy', () => {
-  assert.deepEqual(createCodexSdkOptions(), {
+  const runtime = {
+    platform: 'win32',
+    executablePath: 'C:\\bundle\\codex.exe',
+    pathDirectories: ['C:\\bundle', 'C:\\bundle\\codex-path']
+  };
+  assert.deepEqual(createCodexSdkOptions({ runtime, environment: { PATH: 'C:\\Windows' } }), {
+    codexPathOverride: 'C:\\bundle\\codex.exe',
+    env: { PATH: 'C:\\bundle;C:\\bundle\\codex-path;C:\\Windows' },
     config: {
       suppress_unstable_features_warning: true,
       features: {

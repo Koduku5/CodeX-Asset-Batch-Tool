@@ -48,7 +48,7 @@ export function useTemplateStudio(notify: Notify) {
       setHasUnsavedChanges(false)
     } catch (error) { notify(safeMessage(error, "基础模板读取失败"), "error") }
     finally { setLoading(false) }
-  }, [activePreset?.id, asset, notify, referenceMode, style])
+  }, [activePreset?.id, activePreset?.templates, asset, notify, referenceMode, style])
 
   React.useEffect(() => { const timer = window.setTimeout(() => void resolve(), 180); return () => window.clearTimeout(timer) }, [resolve])
 

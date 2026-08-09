@@ -19,14 +19,14 @@ description: 在 Codex App 中调度或执行 KA Asset Batch 的内置 ImageGen 
 
 ## 调度模式
 
-只有用户提交的交接文本明确写出 `模式：dispatch` 并明确授权新建或复用任务时才能执行。按以下顺序操作：
+只有用户在软件中明确发起出图后，由桌面派发器提交、且明确写出 `模式：dispatch` 与新建或复用任务授权的交接文本才能执行。按以下顺序操作：
 
 1. 完整保留交接文本中的 `KA_IMAGEGEN_WORKER_PAYLOAD`，不得改写项目编号、项目根、Skill 路径、任务标题、独立任务目录名或安全约束。
 2. 使用 Codex App 的任务列表能力查找标题与交接文本完全相同、且 backing kind 为 projectless、独立任务目录名也完全相同的主出图任务。零个候选才可新建；一个候选则复用；多个候选必须停止并请用户处理重复任务。不得复用同名的 Codex 项目任务。
 3. 复用时，通过向现有任务发送消息的能力原样发送 `KA_IMAGEGEN_WORKER_PAYLOAD`。新建时，通过新建任务能力创建 `{ type: "projectless", directoryName: <交接单中的独立任务目录名> }` 任务，并把该 Payload 作为初始指令。不得先读取或注册 Codex 项目，不得创建 worktree，也不得把任务建到任何外部项目。
 4. 新任务创建成功后，将标题设置为交接文本指定的精确标题并固定在任务列表；复用时保持原任务。随后切换到该任务。创建、发送或切换失败时报告失败，不得在调度任务中退回执行出图。
 
-调度任务绝不能调用 `image_gen`、`get_next_image_job.mjs` 或 `update_image_progress.mjs`，也不能创建、删除或修改任何流水线锁。Codex App 未提供任务列表、新建任务或发送消息能力时，只显示完整 Worker Payload，供用户在任意新建的独立任务中粘贴。
+调度任务绝不能调用 `image_gen`、`get_next_image_job.mjs` 或 `update_image_progress.mjs`，也不能创建、删除或修改任何流水线锁。Codex App 未提供任务列表、新建任务或发送消息能力时，自动派发必须报告失败；完整 Worker Payload 仅作为剪贴板人工恢复内容，不得把人工粘贴描述为正常流程。
 
 ## 强制前置
 

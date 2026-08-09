@@ -6,28 +6,52 @@ import hashlib
 import json
 import os
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from asset_record_validation import VALIDATION_RECEIPT_VERSION, VALIDATOR_PROTOCOL_VERSION
 from pipeline_protocol import atomic_write_json
 from world_records_protocol import canonical_sha256
 
 
+VALIDATION_INPUT_MANIFEST_VERSION = 1
+VALIDATION_INPUT_MANIFEST_PATH = Path(__file__).with_name("asset_validation_inputs.json")
+
+
+def fixed_validation_input_paths(root: Path) -> list[Path]:
+    try:
+        manifest = json.loads(VALIDATION_INPUT_MANIFEST_PATH.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise RuntimeError(f"资产校验输入清单无法读取：{exc}") from None
+    if (
+        not isinstance(manifest, dict)
+        or set(manifest) != {"version", "fixedRootRelativePaths"}
+        or manifest.get("version") != VALIDATION_INPUT_MANIFEST_VERSION
+        or not isinstance(manifest.get("fixedRootRelativePaths"), list)
+    ):
+        raise RuntimeError("资产校验输入清单结构或版本无效")
+    relative_paths = manifest["fixedRootRelativePaths"]
+    if (
+        not relative_paths
+        or any(not isinstance(value, str) or not value.strip() for value in relative_paths)
+        or len(set(relative_paths)) != len(relative_paths)
+    ):
+        raise RuntimeError("资产校验输入清单路径必须是非空且不重复的字符串")
+    fixed: list[Path] = []
+    for relative in relative_paths:
+        candidate = PurePosixPath(relative)
+        if (
+            candidate.is_absolute()
+            or "\\" in relative
+            or any(part in {"", ".", ".."} for part in candidate.parts)
+        ):
+            raise RuntimeError(f"资产校验输入清单路径不安全：{relative}")
+        fixed.append(root.joinpath(*candidate.parts))
+    return fixed
+
+
 def validation_input_paths(root: Path) -> list[Path]:
     cache = root / "cache"
-    fixed = [
-        cache / "阅读进度.json",
-        cache / "待确认记录.json",
-        cache / "世界观分页进度.json",
-        cache / "世界观总览.json",
-        cache / "视觉规格回填进度.json",
-        cache / "累计记录" / "世界观记录.json",
-        cache / "累计记录" / "角色记录.json",
-        cache / "累计记录" / "生物记录.json",
-        cache / "累计记录" / "群演记录.json",
-        cache / "累计记录" / "场景记录.json",
-        cache / "累计记录" / "道具记录.json",
-    ]
+    fixed = fixed_validation_input_paths(root)
     discovered = []
     try:
         progress = json.loads((cache / "阅读进度.json").read_text(encoding="utf-8-sig"))

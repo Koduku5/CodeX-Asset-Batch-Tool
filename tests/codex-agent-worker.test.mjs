@@ -826,6 +826,134 @@ test('fixed worker restores immutable identity fields for an exact existing asse
   assert.equal(analysis.assets.scenes[0].firstRequiredEpisode, 37);
 });
 
+test('identity reconciliation rejects names that collapse onto one cumulative asset', () => {
+  const analysis = episodeAnalysis(37);
+  analysis.assets.scenes = [
+    {
+      assetId: 'SCENE-020-EP36', assetName: '食堂旧称', scriptSetting: '旧称命中的更新',
+      aliases: [], firstRequiredEpisode: 36, firstRequiredOrder: 1
+    },
+    {
+      assetName: '庆大中心食堂大厅', scriptSetting: '规范名称命中的更新',
+      aliases: [], firstRequiredEpisode: 37, firstRequiredOrder: 2
+    }
+  ];
+  assert.throws(
+    () => reconcileAnalysisAssetIdentities(analysis, { scenes: [{
+      assetId: 'SCENE-020-EP36', assetName: '庆大中心食堂大厅',
+      firstRequiredEpisode: 36, firstRequiredOrder: 1
+    }] }),
+    (error) => error instanceof CodexAgentWorkerError
+      && error.code === 'INVALID_AGENT_RESULT'
+      && /assetName 重复/u.test(error.message)
+  );
+});
+
+test('analysis retries a duplicate assetName receipt before any formal commit', async (context) => {
+  const root = await createProject(context);
+  const duplicate = episodeAnalysis(1);
+  duplicate.assets.extras = [
+    sdkExtraAsset({ assetName: '酒店前台', firstRequiredOrder: 1 }),
+    sdkExtraAsset({ assetName: '酒店前台', scriptSetting: '另一段重复事实', firstRequiredOrder: 2 })
+  ];
+  const corrected = episodeAnalysis(1);
+  corrected.assets.extras = [sdkExtraAsset({ assetName: '酒店前台' })];
+  let threadCount = 0;
+  const prompts = [];
+  const calls = [];
+  const progressMessages = [];
+  const createCodex = async () => ({
+    startThread: () => ({
+      runStreamed: async (prompt) => {
+        prompts.push(prompt);
+        threadCount += 1;
+        return {
+          events: standardEvents('analyze-screenplay', {
+            analysis: threadCount === 1 ? duplicate : corrected
+          })
+        };
+      }
+    })
+  });
+
+  const result = await runCodexAgentAction(
+    { action: 'analyze-screenplay', projectRoot: root },
+    {
+      createCodex,
+      ...analysisRuntime(calls),
+      readAnalysisProgress: analysisProgressSequence(
+        analysisProgress(),
+        analysisProgress({ completed: [1] })
+      ),
+      emit: (message) => { progressMessages.push(message); },
+      totalTimeoutMs: 1000,
+      idleTimeoutMs: 500
+    }
+  );
+
+  assert.equal(result.completed, true);
+  assert.equal(threadCount, 2);
+  assert.match(prompts[1], /上一次完成回执/u);
+  assert.equal(calls.filter(([kind]) => kind === 'commit').length, 1);
+  assert.deepEqual(calls.find(([kind]) => kind === 'commit')[2].assets.extras, corrected.assets.extras.map(
+    ({ assetId: _assetId, ...record }) => record
+  ));
+  assert.equal(progressMessages.some((message) => /自动重试（2\/2）/u.test(message)), true);
+});
+
+test('analysis retries when cumulative identity reconciliation creates a duplicate name', async (context) => {
+  const root = await createProject(context);
+  const collision = episodeAnalysis(1);
+  collision.assets.extras = [
+    sdkExtraAsset({ assetId: 'CROWD-009-EP1', assetName: '前台旧称', firstRequiredOrder: 1 }),
+    sdkExtraAsset({ assetName: '酒店前台', firstRequiredOrder: 2 })
+  ];
+  const corrected = episodeAnalysis(1);
+  corrected.assets.extras = [sdkExtraAsset({ assetName: '酒店前台' })];
+  const registry = { extras: [{
+    assetId: 'CROWD-009-EP1', assetName: '酒店前台', firstRequiredEpisode: 1, firstRequiredOrder: 1
+  }] };
+  let threadCount = 0;
+  let commitAttempts = 0;
+  const committed = [];
+
+  const result = await runCodexAgentAction(
+    { action: 'analyze-screenplay', projectRoot: root },
+    {
+      createCodex: async () => ({
+        startThread: () => ({
+          runStreamed: async () => {
+            threadCount += 1;
+            return { events: standardEvents('analyze-screenplay', {
+              analysis: threadCount === 1 ? collision : corrected
+            }) };
+          }
+        })
+      }),
+      prepareAnalysisEpisode: async () => {},
+      commitAnalysisEpisode: async ({ analysis }) => {
+        commitAttempts += 1;
+        committed.push(reconcileAnalysisAssetIdentities(analysis, registry));
+      },
+      commitWorldOverview: async () => {},
+      readAnalysisProgress: analysisProgressSequence(
+        analysisProgress(),
+        analysisProgress({ completed: [1] })
+      ),
+      emit: () => {},
+      totalTimeoutMs: 1000,
+      idleTimeoutMs: 500
+    }
+  );
+
+  assert.equal(result.completed, true);
+  assert.equal(threadCount, 2);
+  assert.equal(commitAttempts, 2);
+  assert.equal(committed.length, 1);
+  assert.equal(committed[0].assets.extras.length, 1);
+  assert.equal(committed[0].assets.extras[0].assetName, '酒店前台');
+});
+
 test('analysis rejects every nested template deviation instead of correcting it', async (context) => {
   const root = await createProject(context);
   const malformed = episodeAnalysis(1);

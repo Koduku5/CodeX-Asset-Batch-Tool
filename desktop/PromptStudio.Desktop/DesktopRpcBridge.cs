@@ -174,8 +174,15 @@ internal sealed partial class DesktopRpcBridge : IDisposable
         if (handoffText.Length is < 1 or > 256 * 1024 || handoffText.IndexOf('\0') >= 0)
             throw new RpcException(-32005, "内置 ImageGen 交接内容无效。");
         Clipboard.SetText(handoffText, TextDataFormat.UnicodeText);
-        var codexOpened = TryOpenCodexApp();
-        return new { projectId, copied = true, codexOpened };
+        var dispatch = await CodexDesktopTaskDispatcher.DispatchAsync(handoffText);
+        return new
+        {
+            projectId,
+            copied = true,
+            codexOpened = dispatch.CodexOpened,
+            sessionDispatched = dispatch.SessionDispatched,
+            dispatchMode = dispatch.DispatchMode
+        };
     }
 
 }

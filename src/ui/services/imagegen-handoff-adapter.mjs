@@ -1,6 +1,7 @@
 const PROJECT_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/u;
 const STATUS = new Set(['ready', 'blocked', 'active']);
 const BACKENDS = new Set([null, 'builtin', 'api', 'multiple', 'other']);
+const DISPATCH_MODES = new Set(['codex-desktop-task', 'clipboard-fallback']);
 
 export class ImagegenHandoffAdapterError extends Error {
   constructor(code, message, cause = null) {
@@ -97,12 +98,22 @@ export class ImagegenHandoffAdapter {
     const payload = await this.bridge.prepareBuiltinImagegen({ projectId: id });
     if (payload?.ok === false) fail(payload.error?.code || 'HANDOFF_PREPARE_FAILED', payload.error?.message || '内置出图交接失败');
     const data = payload?.ok === true ? payload.data : payload;
-    if (!exactKeys(data, ['projectId', 'copied', 'codexOpened'])
+    if (!exactKeys(data, ['projectId', 'copied', 'codexOpened', 'sessionDispatched', 'dispatchMode'])
       || projectId(data.projectId) !== id
       || data.copied !== true
-      || typeof data.codexOpened !== 'boolean') {
+      || typeof data.codexOpened !== 'boolean'
+      || typeof data.sessionDispatched !== 'boolean'
+      || !DISPATCH_MODES.has(data.dispatchMode)
+      || (data.sessionDispatched && (!data.codexOpened || data.dispatchMode !== 'codex-desktop-task'))
+      || (!data.sessionDispatched && data.dispatchMode !== 'clipboard-fallback')) {
       fail('INVALID_RESPONSE', '内置出图交接回执无效');
     }
-    return Object.freeze({ projectId: id, copied: true, codexOpened: data.codexOpened });
+    return Object.freeze({
+      projectId: id,
+      copied: true,
+      codexOpened: data.codexOpened,
+      sessionDispatched: data.sessionDispatched,
+      dispatchMode: data.dispatchMode
+    });
   }
 }

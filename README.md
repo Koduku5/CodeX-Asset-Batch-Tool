@@ -35,7 +35,7 @@ KA Asset Batch 是面向剧本资产生产的 Windows 桌面软件。它把项�
 4. 每个项目拥有独立剧本、Cache、输出、队列和锁；切换当前项目不会停止其他正在运行的项目。
 5. 打开“批量出图 / Prompt Studio”，选择制作风格、资产类别、出图限制、后端和各类别参考图。
 6. Prompt Studio 根据基础路由、参考图修饰器和 Agent 命中的条件分支生成最终 Prompt 与队列。
-7. 使用 Codex 内置 ImageGen 时，软件生成安全交接单、复制到剪贴板并拉起 Codex App；在新任务中粘贴一次后，软件内置 ImageGen Skill 会按项目领取队列、生成图片、落盘并回写状态。
+7. 使用 Codex 内置 ImageGen 时，软件生成安全交接单，自动创建 Codex 调度任务并提交交接内容；软件内置 ImageGen Skill 会按项目新建或复用 `出图｜<项目ID>` 任务，领取队列、生成图片、落盘并回写状态。剪贴板仅在自动派发失败时用于人工恢复。
 8. 使用 Infinite Canvas API 时，登录后从真实项目和模型列表选择目标，直接执行普通资产批量出图或目录批量重绘。
 9. Excel 和图片位于当前项目的 `输出` 目录，可从监听页直接打开项目目录或输出目录。
 
@@ -287,6 +287,7 @@ CodeX-Asset-Batch-Tool/
 ### 7.1 工具链
 
 - Node.js 与 npm
+- Python 3.10+（依赖版本见 `requirements.txt`）
 - .NET 10 SDK
 - Windows x64
 - Inno Setup 6（只在制作安装包时需要）
@@ -297,6 +298,7 @@ CodeX-Asset-Batch-Tool/
 ```powershell
 cd <源码目录>
 npm install
+python -m pip install -r requirements.txt
 dotnet restore .\desktop\PromptStudio.Desktop\PromptStudio.Desktop.csproj
 ```
 
@@ -322,7 +324,15 @@ dotnet run --project .\desktop\PromptStudio.Desktop\PromptStudio.Desktop.csproj
 npm run check
 ```
 
-该命令依次执行：
+真实 Codex Agent / ImageGen 闭环验收前，使用项目自带运行时检查：
+
+```powershell
+npm run check:codex-runtime
+```
+
+该命令只解析锁定在项目或发行版 sidecar 中的 `@openai/codex`，不会执行 PATH 中的裸 `codex`，也不会把 `WindowsApps` 内的桌面应用私有程序误判为公共 CLI。它只检查版本与登录状态，不创建 Agent 任务，也不消耗 ImageGen 额度。
+
+`npm run check` 依次执行：
 
 1. Node 服务脚本语法检查；
 2. TypeScript 检查；

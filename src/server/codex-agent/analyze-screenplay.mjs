@@ -13,3 +13,8 @@ export const analysisPrompt = ({ episode, episodeFile, episodeSkillPath }) => `$
 - 按读取的单集分析 Skill 完成语义判断，并只返回本次调用提供的 output schema；禁止把嵌套对象编码成 JSON 字符串。
 - 生成 analysis 后立即停止，不得开始下一集，不得生成世界观总览、Excel、出图队列或图片。
 - processedCount 只能填 1；完成本集语义分析并生成合规 analysis 时 completed=true。`;
+
+export const analysisRetryPrompt = (basePrompt) => `${basePrompt}
+
+固定 worker 已拒绝上一次完成回执，因为它没有通过结构或资产身份不变量校验。
+请重新完成本集分析并返回一份全新的完整回执。五类 assets 各自必须保持 assetName 唯一；不得静默丢弃资产，如无法唯一归并则写入 exclusions。`;

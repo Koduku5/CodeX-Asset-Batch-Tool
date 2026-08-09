@@ -421,7 +421,7 @@ test('prompt field drag motion follows the pointer, shifts neighbors, and settle
   assert.match(fieldDrag, /settleWithMotion = currentTransform !== "none" && !window\.matchMedia\("\(prefers-reduced-motion: reduce\)"\)\.matches/u);
 });
 
-test('AI judgment editor restores opener focus and exposes required validation', async () => {
+test('AI judgment switch initializes requirements without a redundant edit button', async () => {
   const fields = await read('src/ui/features/prompt-studio/prompt-field-list.tsx');
   const agentDialog = await read('src/ui/features/prompt-studio/prompt-field-agent-dialog.tsx');
 
@@ -430,7 +430,7 @@ test('AI judgment editor restores opener focus and exposes required validation',
   assert.match(fields, /aria-haspopup=\{agentDecisionActive \? undefined : "dialog"\}/u);
   assert.match(fields, /aria-controls=\{agentDecisionActive \? undefined : `\$\{idPrefix\}-agent-dialog`\}/u);
   assert.match(fields, /aria-expanded=\{agentEditor\?\.index === index\}/u);
-  assert.match(fields, /aria-label=\{`编辑“\$\{field\.label\}”的 AI 判断需求`\}[\s\S]*requirements: agentPlaceholders\.map/u);
+  assert.doesNotMatch(fields, /Pencil|编辑“\$\{field\.label\}”的 AI 判断需求|requirements: agentPlaceholders\.map/u);
   assert.match(fields, /<PromptFieldAgentDialog/u);
   assert.match(agentDialog, /这里只修改已有占位符的判断需求；字段中的其他固定文字会原样保留/u);
   assert.match(agentDialog, /onCloseAutoFocus=\{\(event\) => \{[\s\S]*event\.preventDefault\(\)[\s\S]*triggerRef\.current\?\.focus\(\)/u);
@@ -449,6 +449,9 @@ test('route preset and branch exchange uses desktop save and atomic multi-file c
   const routeImportPlanner = await read('src/ui/features/prompt-studio/route-import-planner.ts');
   const routePresetActions = await read('src/ui/features/prompt-studio/use-route-preset-actions.ts');
   const routeController = await read('src/ui/features/prompt-studio/use-route-studio.ts');
+  const promptDrawer = await read('src/ui/features/prompt-studio/prompt-studio-drawer.tsx');
+  const presetStateHook = await read('src/ui/features/prompt-studio/use-prompt-preset-state.ts');
+  const templateController = await read('src/ui/features/prompt-studio/use-template-studio.ts');
 
   assert.match(app, /saveJsonFile\?:/u);
   assert.match(app, /await nativeSave\(\{ suggestedName: safeFilename, jsonText \}\)/u);
@@ -482,8 +485,16 @@ test('route preset and branch exchange uses desktop save and atomic multi-file c
   assert.match(routeController, /const classificationStudio = useRouteClassification/u);
   assert.doesNotMatch(routeSource, /React\.useState|React\.useEffect|catalogAdapter\.|routeAdminAdapter\./u);
   assert.match(routePresetActions, /planRouteImport\(\{ activePreset, files, mode, presets \}\)/u);
+  assert.match(routePresetActions, /routePresetNameKey\(entry\.name\) === routePresetNameKey\(preset\.name\)/u);
+  assert.match(routePresetActions, /setSelectedModuleId\(selectedModule\?\.id \?\? null\)/u);
+  assert.match(routePresetActions, /setModule\(selectedModule\)/u);
   assert.match(routeImportPlanner, /function planPresetImports/u);
   assert.match(routeImportPlanner, /function planBranchImports/u);
+  assert.match(promptDrawer, /usePromptPresetState\(\)/u);
+  assert.doesNotMatch(promptDrawer, /localStorage|promptPresetStateAdapter/u);
+  assert.match(presetStateHook, /promptPresetStateAdapter\.load\(\)/u);
+  assert.match(presetStateHook, /promptPresetStateAdapter\.save\(/u);
+  assert.match(templateController, /activePreset\?\.templates, asset, notify, referenceMode, style/u);
   assert.doesNotMatch(routeSource, /parseRouteExchangeArtifact|distinctVersions|createPresetPackage/u);
 });
 

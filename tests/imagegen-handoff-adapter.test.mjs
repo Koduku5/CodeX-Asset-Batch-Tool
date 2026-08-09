@@ -26,13 +26,22 @@ test('handoff adapter exposes a safe status over HTTP and uses only the native b
     bridge: {
       async prepareBuiltinImagegen(input) {
         assert.deepEqual(input, { projectId: 'project-a' });
-        return { ok: true, data: { projectId: 'project-a', copied: true, codexOpened: true } };
+        return {
+          ok: true,
+          data: {
+            projectId: 'project-a', copied: true, codexOpened: true,
+            sessionDispatched: true, dispatchMode: 'codex-desktop-task'
+          }
+        };
       }
     }
   });
   assert.equal((await adapter.getStatus({ projectId: 'project-a' })).status, 'ready');
   assert.deepEqual(calls.map(({ url, init }) => [url, init.method]), [['/api/projects/project-a/imagegen-handoff', 'GET']]);
-  assert.deepEqual(await adapter.prepare({ projectId: 'project-a' }), { projectId: 'project-a', copied: true, codexOpened: true });
+  assert.deepEqual(await adapter.prepare({ projectId: 'project-a' }), {
+    projectId: 'project-a', copied: true, codexOpened: true,
+    sessionDispatched: true, dispatchMode: 'codex-desktop-task'
+  });
 });
 
 test('handoff adapter refuses browser-only preparation and malformed or cross-project receipts', async () => {
@@ -43,4 +52,33 @@ test('handoff adapter refuses browser-only preparation and malformed or cross-pr
   });
   await assert.rejects(() => crossed.getStatus({ projectId: 'project-a' }), { code: 'PROJECT_MISMATCH' });
   await assert.rejects(() => browserOnly.getStatus({ projectId: '../escape' }), { code: 'INVALID_PROJECT_ID' });
+});
+
+test('handoff adapter preserves a truthful clipboard fallback and rejects false dispatch receipts', async () => {
+  const fallback = new ImagegenHandoffAdapter({
+    bridge: {
+      async prepareBuiltinImagegen() {
+        return {
+          projectId: 'project-a', copied: true, codexOpened: true,
+          sessionDispatched: false, dispatchMode: 'clipboard-fallback'
+        };
+      }
+    }
+  });
+  assert.deepEqual(await fallback.prepare({ projectId: 'project-a' }), {
+    projectId: 'project-a', copied: true, codexOpened: true,
+    sessionDispatched: false, dispatchMode: 'clipboard-fallback'
+  });
+
+  const falseReceipt = new ImagegenHandoffAdapter({
+    bridge: {
+      async prepareBuiltinImagegen() {
+        return {
+          projectId: 'project-a', copied: true, codexOpened: true,
+          sessionDispatched: true, dispatchMode: 'clipboard-fallback'
+        };
+      }
+    }
+  });
+  await assert.rejects(() => falseReceipt.prepare({ projectId: 'project-a' }), { code: 'INVALID_RESPONSE' });
 });

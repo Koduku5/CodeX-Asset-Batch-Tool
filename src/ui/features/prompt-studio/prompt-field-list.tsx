@@ -1,5 +1,5 @@
 import * as React from "react"
-import { Pencil, Trash2 } from "lucide-react"
+import { Trash2 } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import { Switch } from "@/components/ui/switch"
@@ -175,30 +175,6 @@ export function PromptFieldList({
                     onChange(index, removeAgentPlaceholders(field.value, agentPlaceholders))
                   }}
                 />
-                {agentDecisionActive ? (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon-sm"
-                    className="size-7 text-muted-foreground"
-                    aria-label={`编辑“${field.label}”的 AI 判断需求`}
-                    title={`编辑“${field.label}”的 AI 判断需求`}
-                    aria-haspopup="dialog"
-                    aria-controls={`${idPrefix}-agent-dialog`}
-                    aria-expanded={agentEditor?.index === index}
-                    onClick={(event) => {
-                      agentEditorTriggerRef.current = event.currentTarget
-                      setAgentEditor({
-                        index,
-                        field: { ...field },
-                        placeholders: agentPlaceholders,
-                        requirements: agentPlaceholders.map(({ requirement }) => requirement),
-                      })
-                    }}
-                  >
-                    <Pencil />
-                  </Button>
-                ) : null}
               </div>
             ) : null}
           </div>

@@ -30,19 +30,13 @@ import { useRouteStudio } from "@/features/prompt-studio/use-route-studio"
 import { ValidationStudio } from "@/features/prompt-studio/validation-studio"
 
 import {
-  RoutePreset,
   ToastState,
   PromptPresetContextValue,
 } from "@/features/workbench/workbench-types"
 import {
-  ACTIVE_PRESET_STORAGE_KEY,
-} from "@/features/workbench/workbench-constants"
-import {
-  readStoredPresets,
-  savePresets,
   PromptPresetContext,
-  readActivePresetId,
 } from "@/features/prompt-studio/prompt-preset-store"
+import { usePromptPresetState } from "@/features/prompt-studio/use-prompt-preset-state"
 import {
   EmptyState,
 } from "@/features/workbench/workbench-primitives"
@@ -66,16 +60,8 @@ const MemoTemplateStudio = React.memo(TemplateStudio)
 const MemoValidationStudio = React.memo(ValidationStudio)
 
 export function PromptStudioDrawer({ className, open, projectId, projectName, tab, setTab, runTask, notify, onClose }: DrawerProps) {
-  const [presets, setPresets] = React.useState<RoutePreset[]>(() => readStoredPresets([]))
-  const [activePresetId, setActivePresetId] = React.useState(readActivePresetId)
+  const { presets, setPresets, activePresetId, setActivePresetId } = usePromptPresetState()
   const activePreset = presets.find((preset) => preset.id === activePresetId) ?? presets[0] ?? null
-  React.useEffect(() => {
-    if (presets.length && !presets.some((preset) => preset.id === activePresetId)) setActivePresetId(presets[0].id)
-  }, [activePresetId, presets])
-  React.useEffect(() => { if (presets.length) savePresets(presets) }, [presets])
-  React.useEffect(() => {
-    try { localStorage.setItem(ACTIVE_PRESET_STORAGE_KEY, activePreset?.id ?? "") } catch { /* keep session state */ }
-  }, [activePreset?.id])
   const presetContext = React.useMemo<PromptPresetContextValue>(() => ({
     presets,
     setPresets,

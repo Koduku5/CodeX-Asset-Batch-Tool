@@ -250,9 +250,12 @@ export function useBatchStudio({ notify, projectId, runTask }: UseBatchStudioOpt
     setLoading(true)
     try {
       const prepared = await imagegenAdapter.prepare({ projectId })
-      notify(prepared.codexOpened
-        ? "Codex 已打开；在任意新任务中粘贴交接指令，调度 Skill 会自动新建或复用项目出图任务"
-        : "交接指令已复制；请手动打开 Codex，并在任意新任务中粘贴")
+      notify(prepared.sessionDispatched
+        ? "已自动创建 Codex 调度任务并发送交接指令；将按项目新建或复用出图任务"
+        : prepared.codexOpened
+          ? "自动派发未完成；交接指令已复制，请在已打开的 Codex 新任务中粘贴"
+          : "自动派发未完成；交接指令已复制，请手动打开 Codex 并粘贴",
+      prepared.sessionDispatched ? "good" : "warning")
       await reloadHandoff()
     } catch (error) {
       notify(safeMessage(error, "请先建立队列，并在桌面版中执行 ImageGen 交接"), "warning")

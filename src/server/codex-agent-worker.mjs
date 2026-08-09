@@ -49,7 +49,8 @@ import {
   exactWorkerInput,
   loadDefaultCodex,
   promptForAction,
-  promptForAnalysisEpisode
+  promptForAnalysisEpisode,
+  promptForAnalysisRetry
 } from './codex-agent/worker-runtime.mjs';
 
 export { readCodexModelLabel } from './codex-runtime-config.mjs';
@@ -193,26 +194,38 @@ export async function runCodexAgentAction(input, {
         });
         if (abortError) throw abortError;
         codex ??= await createSdk();
-        const finalMessage = await runThread({
-          codex,
-          prompt: promptForAnalysisEpisode(episode, pipelineSkill),
-          outputSchema: resultSchema(request.action, episode),
-          sandboxMode: 'read-only',
-          strictAnalysis: true
-        });
-        const parsed = parseFinalResult(finalMessage, request.action, projectRoot, episode);
-        if (parsed.processedCount !== 1 || parsed.analysis?.episode !== episode) {
-          throw workerError('INVALID_AGENT_RESULT', `第 ${episode} 集回执必须且只能计入一集`);
+        const basePrompt = promptForAnalysisEpisode(episode, pipelineSkill);
+        let prompt = basePrompt;
+        let parsed = null;
+        for (let attempt = 1; attempt <= 2; attempt += 1) {
+          const finalMessage = await runThread({
+            codex,
+            prompt,
+            outputSchema: resultSchema(request.action, episode),
+            sandboxMode: 'read-only',
+            strictAnalysis: true
+          });
+          try {
+            parsed = parseFinalResult(finalMessage, request.action, projectRoot, episode);
+            if (parsed.processedCount !== 1 || parsed.analysis?.episode !== episode) {
+              throw workerError('INVALID_AGENT_RESULT', `第 ${episode} 集回执必须且只能计入一集`);
+            }
+            await verifySoftwarePipelineSkill(pipelineSkill);
+            await commitAnalysisEpisode({
+              projectRoot,
+              episode,
+              analysis: parsed.analysis,
+              signal: controller.signal,
+              onActivity: resetIdleTimer,
+              onProgress: emitProgress
+            });
+            break;
+          } catch (error) {
+            if (error?.code !== 'INVALID_AGENT_RESULT' || attempt === 2) throw error;
+            prompt = promptForAnalysisRetry(basePrompt);
+            emitProgress(`第 ${episode} 集回执未通过固定校验，正在自动重试（2/2）`);
+          }
         }
-        await verifySoftwarePipelineSkill(pipelineSkill);
-        await commitAnalysisEpisode({
-          projectRoot,
-          episode,
-          analysis: parsed.analysis,
-          signal: controller.signal,
-          onActivity: resetIdleTimer,
-          onProgress: emitProgress
-        });
         if (abortError) throw abortError;
         const committed = await loadAnalysisProgress();
         verifyEpisodeCommit(progress, committed, episode);

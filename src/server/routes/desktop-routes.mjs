@@ -1,3 +1,5 @@
+import { createPromptPresetStateRouteHandler } from './desktop/prompt-preset-state-routes.mjs';
+
 export function createDesktopRouteHandler(context) {
   const {
     API_ASPECT_RATIOS,
@@ -40,6 +42,14 @@ export function createDesktopRouteHandler(context) {
   } = context;
 
   const escapesRoot = (containment) => /^\.\.(?:[\\/]|$)/u.test(containment) || isAbsolute(containment);
+  const handlePromptPresetState = createPromptPresetStateRouteHandler({
+    HttpError,
+    exactRequestKeys,
+    readJsonBody,
+    requireEmptyBody,
+    requireMethod,
+    sendJson
+  });
 
   const requireNativeDesktopCapability = (request, security) => {
     if (!security.nativeCapabilityToken) {
@@ -51,6 +61,7 @@ export function createDesktopRouteHandler(context) {
   };
 
   return async (request, response, pathname, services, security) => {
+    if (await handlePromptPresetState(request, response, pathname, services)) return;
     const apiCatalogMatch = pathname.match(/^\/desktop\/projects\/([^/]+)\/api-catalog$/u);
     if (apiCatalogMatch) {
       requireMethod(request, 'POST');

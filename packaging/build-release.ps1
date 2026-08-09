@@ -61,7 +61,10 @@ $requiredFiles = @(
     'runtime\node\node.exe',
     'sidecar\src\server\desktop-entry.mjs',
     'sidecar\dist\renderer\index.html',
-    'sidecar\node_modules\@openai\codex-sdk\package.json'
+    'sidecar\node_modules\@openai\codex-sdk\package.json',
+    'sidecar\node_modules\@openai\codex\bin\codex.js',
+    'sidecar\node_modules\@openai\codex-win32-x64\vendor\x86_64-pc-windows-msvc\codex-package.json',
+    'sidecar\node_modules\@openai\codex-win32-x64\vendor\x86_64-pc-windows-msvc\bin\codex.exe'
 )
 foreach ($relativePath in $requiredFiles) {
     if (-not (Test-Path -LiteralPath (Join-Path $releaseRoot $relativePath) -PathType Leaf)) {

@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Net.Http;
@@ -27,29 +26,12 @@ internal sealed partial class DesktopRpcBridge
         return text;
     }
 
-    private static bool TryOpenCodexApp()
-    {
-        try
-        {
-            Process.Start(new ProcessStartInfo
-            {
-                FileName = "codex:",
-                UseShellExecute = true
-            });
-            return true;
-        }
-        catch
-        {
-            return false;
-        }
-    }
-
     private static object AuthorizeCodex(JsonElement root)
     {
         var parameters = ReadParameters(root);
         if (parameters.EnumerateObject().Any())
             throw new RpcException(-32602, "authorizeCodex params 必须为空。");
-        if (!TryOpenCodexApp())
+        if (!CodexDesktopTaskDispatcher.TryOpenApp())
             throw new RpcException(-32006, "无法打开 Codex 登录界面，请确认已安装 Codex。");
         return new { opened = true };
     }

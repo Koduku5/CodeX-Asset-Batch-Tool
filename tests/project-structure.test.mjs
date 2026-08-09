@@ -27,6 +27,7 @@ test('the product owns its engine, skills, UI, server and desktop boundaries', a
     'src/server/server.mjs',
     'src/server/server-http.mjs',
     'src/server/server-services.mjs',
+    'src/server/codex-local-runtime.mjs',
     'src/server/software-workspace/config.mjs',
     'src/server/software-workspace/runtime-materialization.mjs',
     'src/server/routes/api-routes.mjs',
@@ -69,6 +70,11 @@ test('the product owns its engine, skills, UI, server and desktop boundaries', a
     'engine/scripts/lib/directory-redraw/image-signatures.mjs',
     'engine/scripts/lib/directory-redraw/queue-state.mjs',
     'engine/scripts/lib/workbook/validation.mjs',
+    'engine/scripts/lib/workbook/scope-receipt.mjs',
+    'engine/scripts/lib/workbook/validation-inputs.mjs',
+    'engine/scripts/lib/asset_validation_inputs.json',
+    'requirements.txt',
+    'global.json',
     'engine/scripts/lib/api_batch/__init__.py',
     'engine/scripts/lib/api_batch/image_validation.py',
     'engine/scripts/lib/api_batch/progress_store.py',
@@ -92,6 +98,7 @@ test('the product owns its engine, skills, UI, server and desktop boundaries', a
     'engine/scripts/commands/check_powershell_syntax.ps1',
     'desktop/PromptStudio.Desktop/MainWindow.Stage.cs',
     'desktop/PromptStudio.Desktop/MainWindow.BridgeScript.cs',
+    'desktop/PromptStudio.Desktop/CodexDesktopTaskDispatcher.cs',
     'desktop/PromptStudio.Desktop/DesktopRpcBridge.ApiBatch.cs',
     'desktop/PromptStudio.Desktop/DesktopRpcBridge.Contracts.cs',
     'engine/scripts/lib/asset_record_validation.py',
@@ -109,6 +116,7 @@ test('the product owns its engine, skills, UI, server and desktop boundaries', a
     'engine/scripts/lib/pipeline_protocol.py',
     'engine/scripts/lib/world_delivery_validation.py',
     'packaging/build-release.ps1',
+    'tools/check-codex-runtime.mjs',
     'packaging/installer.iss',
     'desktop/PromptStudio.Desktop/PromptStudio.Desktop.csproj'
   ]) await access(path.join(root, relativePath));
@@ -145,6 +153,14 @@ test('the product owns its engine, skills, UI, server and desktop boundaries', a
   assert.match(project, /src\\server\\\*\*\\\*\.mjs/u);
   assert.match(project, /sidecar\\src\\server\\%\(RecursiveDir\)/u);
   assert.match(project, /Exclude="[^"]*__pycache__[^"]*\*\.pyc"/u);
+
+  const requirements = await read('requirements.txt');
+  assert.match(requirements, /^python-docx==1\.2\.0$/mu);
+  assert.match(requirements, /^Pillow==12\.2\.0$/mu);
+
+  const dotnetSdk = JSON.parse(await read('global.json'));
+  assert.equal(dotnetSdk.sdk.version, '10.0.302');
+  assert.equal(dotnetSdk.sdk.rollForward, 'latestPatch');
 
   const desktopEntry = await read('src/server/desktop-entry.mjs');
   assert.match(desktopEntry, /spawn\('explorer\.exe', \[projectRoot\]/u);

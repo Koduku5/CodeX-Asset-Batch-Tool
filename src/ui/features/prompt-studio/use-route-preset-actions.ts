@@ -117,13 +117,17 @@ export function useRoutePresetActions({
       setPresets((current) => {
         const next = [...current]
         for (const preset of incoming.presets) {
-          const conflict = next.findIndex((entry) => entry.id === preset.id || entry.name.toLocaleLowerCase("zh-CN") === preset.name.toLocaleLowerCase("zh-CN"))
+          const conflict = next.findIndex((entry) => entry.id === preset.id || routePresetNameKey(entry.name) === routePresetNameKey(preset.name))
           if (conflict >= 0) next[conflict] = preset
           else next.push(preset)
         }
         return next
       })
-      setActivePresetId(incoming.presets.at(-1)!.id)
+      const selectedPreset = incoming.presets.at(-1)!
+      const selectedModule = selectedPreset.modules[0] ?? null
+      setActivePresetId(selectedPreset.id)
+      setSelectedModuleId(selectedModule?.id ?? null)
+      setModule(selectedModule)
       notify(`已导入 ${incoming.presets.length} 个预设${incoming.sameNames.length ? `，跳过 ${incoming.sameNames.length} 个相同项` : ""}${incoming.conflictNames.length ? "，冲突项已按确认覆盖" : ""}`)
     }
     if (incoming.mode === "branch" && incoming.modules.length && incoming.targetPresetId) {
