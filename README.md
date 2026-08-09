@@ -8,7 +8,10 @@ KA Asset Batch 是面向剧本资产生产的 Windows 桌面软件。它把项�
 
 ### 1.1 前置条件
 
-- 安装并登录 Codex App。剧本分析 Agent、内置 ImageGen 任务和 Excel 制表所需运行环境均由 Codex App 账户与运行时提供。
+- Windows 10/11 x64。最近一次完整离线发行样本的程序目录约 1.43 GB，建议安装前至少留出 2 GB 可用空间；项目剧本、Cache、Excel、图片和 WebView2 用户数据会另外占用空间。
+- 安装版已内置 .NET、Node.js、Python、`@oai/artifact-tool` 和 Codex CLI，不需要用户另外安装这些运行时。
+- 使用剧本分析 Agent 前，需要从软件内启动内置 Codex CLI 登录，并在浏览器中完成 Codex 授权；后续启动会复用本机登录状态。
+- 使用 Codex 内置 ImageGen 交接时，需要安装并登录 Codex App。Codex App 负责用户可见的出图任务和 `image_gen` 执行，不为本软件提供 Node、Python 或 Excel 运行时。
 - 安装程序会在缺失时安装 Microsoft Edge WebView2 Runtime。
 - 使用 Infinite Canvas API 时，需要该服务的有效账号；账号密码和登录令牌只保留在本次软件进程内，不写入项目文件。
 
@@ -20,19 +23,22 @@ KA Asset Batch 是面向剧本资产生产的 Windows 桌面软件。它把项�
 
 - .NET 10 自包含 WPF 桌面壳；
 - React 生产页面；
-- 固定 Node.js 运行时；
-- 锁定版本的 Codex SDK sidecar 依赖；
+- 完整的 Node.js 与 Python 运行时；
+- Excel 制表所需的 `@oai/artifact-tool` 及其依赖，以及 Python 侧的 `python-docx`、Pillow；
+- 锁定版本的 Node sidecar 生产依赖，包括 Codex SDK、Codex CLI 和 Windows x64 Codex 可执行文件；
 - 正式流水线、Prompt Catalog 和软件级 Skills；
 - WebView2 官方引导程序。
 
-用户首次启动时不会执行 `npm install`，也不需要安装 Node.js、.NET SDK 或源码工具链。
+最近一次完整离线发行验证的程序目录为 `1,425,596,778` 字节，约 1.43 GB（Windows 显示约 1.33 GiB）。安装程序本身经过压缩，大小不等于安装后的占用；项目数据和运行缓存也不包含在这个数字内。
+
+用户首次启动时不会执行 `npm install` 或 `pip install`，也不需要安装 Node.js、Python、.NET SDK、`artifact-tool` 或源码工具链。
 
 ### 1.3 正常工作流程
 
 1. 新建项目，或把 `.txt` / `.docx` 剧本拖入监听页；拖入剧本会建立项目并保存原始剧本。
 2. 启动任务后，监听页依次显示剧本切分、剧本分析累计、世界观总览、资产设定、Excel 制表和资产生成状态。
-3. 名称或别名身份冲突不会中断分集分析；候选会带完整事实草稿和首次需求顺序进入人工确认窗口。全剧与世界观完成后，任务在制表前安全等待；全部确认后固定脚本统一纳入、整理资产 ID，并自动续跑资产设定与 Excel。
-4. 每个项目拥有独立剧本、Cache、输出、队列和锁；切换当前项目不会停止其他正在运行的项目。
+3. 名称或别名身份冲突不会中断分集分析；候选会带完整事实草稿和首次需求顺序进入人工确认窗口。决定可以暂存、修订或撤销，最后再显式正式应用；来源、世界观或 revision 已变化时会拒绝旧决定。正式应用后固定脚本统一纳入、整理资产 ID，并自动续跑资产设定与 Excel。
+4. 每个项目拥有独立剧本、Cache、输出、队列和锁；切换当前项目或打开 Prompt Studio 不会停止后台任务，项目卡片会继续跟踪阶段切换和实际耗时。
 5. 打开“批量出图 / Prompt Studio”，选择制作风格、资产类别、出图限制、后端和各类别参考图。
 6. Prompt Studio 根据基础路由、参考图修饰器和 Agent 命中的条件分支生成最终 Prompt 与队列。
 7. 使用 Codex 内置 ImageGen 时，软件生成安全交接单，自动创建 Codex 调度任务并提交交接内容；软件内置 ImageGen Skill 会按项目新建或复用 `出图｜<项目ID>` 任务，领取队列、生成图片、落盘并回写状态。剪贴板仅在自动派发失败时用于人工恢复。
@@ -54,9 +60,9 @@ KA Asset Batch 是面向剧本资产生产的 Windows 桌面软件。它把项�
 - 项目卡片：新建、选择、重命名和删除当前项目。
 - 项目目录：打开当前项目根或输出目录。
 - 任务状态：大标题显示当前阶段，小标题显示当前剧本来源；总进度条位于阶段标题与阶段卡片之间。
-- 阶段卡片：运行中显示旋转状态与高亮边框，完成后显示绿色边框和完成勾。
+- 阶段卡片：运行中显示旋转状态、高亮边框和累计计时，跨阶段、暂停、完成及重开窗口后按持久化时间线恢复；完成后显示绿色边框和完成勾。
 - 资产拆分概览：角色、生物、群演、场景、道具数量。
-- 剧本入口：拖入或选择 TXT/DOCX，创建项目并启动正式流水线。
+- 剧本入口：拖入或选择 TXT/DOCX，创建项目并启动正式流水线。TXT 支持 UTF-8、UTF-16（含无 BOM 文本）和 GB18030；DOCX 读取正文、表格和文本框。单文件上限 200 MiB，来源最多 1,000 个文件、合计 1 GiB；覆盖旧剧本必须显式确认。
 - 任务隔离：同一窗口可观察多个独立项目；每个项目的后台进程、Cache、队列和锁互不覆盖。
 
 ### 2.2 批量出图
@@ -67,6 +73,7 @@ KA Asset Batch 是面向剧本资产生产的 Windows 桌面软件。它把项�
 - 参考图：每个资产类别保存独立图片集合；支持点击或拖入、多文件上传、删除和大图预览。
 - 参考图方式：无参考图、视觉一致性、风格参考和自定义；自定义方式可填写自己的参考图字段。
 - 队列状态：展示待处理、进行中、已完成和失败数量。
+- 队列新鲜度：建立队列前必须存在当前来源与资产快照对应的 validation receipt；资产记录变化后旧队列不能继续派发。
 
 ### 2.3 Infinite Canvas API
 
@@ -76,6 +83,7 @@ KA Asset Batch 是面向剧本资产生产的 Windows 桌面软件。它把项�
 - 普通资产批量出图会发送由 Prompt Studio 解析后的最终 Prompt。
 - 目录批量重绘支持源目录、输出目录和统一重绘说明。
 - 服务地址、密码与 JWT 不写入磁盘；任务子进程只接收允许的环境变量。
+- 每次启动返回独立 job ID；界面轮询 supervisor 的真实状态，服务重启、任务被替代或连续通信失败会明确结束旧观察状态，不把按钮永久锁在“运行中”。
 
 ### 2.4 Prompt Studio
 
@@ -100,20 +108,30 @@ Prompt Studio 作为覆盖在监听窗口上的同窗口工作台。桌面壳会
 
 - 预设卡片可直接点击切换，并支持新建、重命名、删除、导入和导出当前预设。
 - 分支支持多选导出，也支持一次导入多个分支文件。
-- 同名预设、相同稳定 ID 或疑似同一分支的不同版本会先显示新增、相同和冲突；只有确认后才覆盖。
+- 同名预设、相同稳定 ID 或疑似同一分支的不同版本会先显示新增、相同和冲突；ID 与名称分别命中不同预设时会拒绝歧义导入，只有确认后才覆盖唯一目标。
+- 预设保存在桌面 sidecar 的版本化 JSON 中；保存失败会显示错误，加载或导入期间发生的新编辑不会被旧异步结果静默覆盖。导出包携带 Catalog/compiler 版本与指纹，便于跨版本识别来源。
+- 正式分支草稿绑定基础 revision/fingerprint；Catalog 外部变化后必须刷新、合并或明确处理 stale 草稿，保存成功后使用服务端回执替换本地版本。
 - 本机预设卡片与正式 Catalog 分支是两个层级；删除预设卡片不会偷偷删除共享正式分支。
+
+### 2.5 Agent 对话与建议
+
+- 每个项目保存最近一次 Agent 诊断会话、消息和操作建议快照，不与其他项目混用。
+- Agent 只能提出建议，不能自行启动、暂停或刷新任务；用户确认状态必须先成功持久化，随后界面才分派对应动作，并在当前窗口内阻止重复点击。
+- sidecar 重启后仍处于运行态的旧会话会标记为已中断，不会假装仍在后台执行；当前只保留每个项目最新一份会话快照。
 
 ## 3. 运行时架构
 
 ```mermaid
 flowchart LR
-  WPF["WPF + WebView2 桌面壳"] -->|随机本地端口 + 会话令牌| API["Node sidecar"]
+  WPF[".NET 10 自包含 WPF + WebView2"] -->|内置 Node + 随机本地端口 + 会话令牌| API["Node sidecar"]
   UI["React / Tailwind / Radix UI"] -->|固定 DTO| API
   API --> WS["项目工作区"]
   API --> ENG["正式流水线 engine"]
   API --> CAT["Prompt Catalog"]
-  ENG --> AGENT["Codex SDK Agent"]
-  ENG --> XLSX["资产 Excel"]
+  API --> AGENT["Codex SDK + 内置 Codex CLI"]
+  ENG --> PY["内置 Python + python-docx / Pillow"]
+  ENG --> ART["内置 Node + artifact-tool"]
+  ART --> XLSX["资产 Excel"]
   CAT --> QUEUE["最终出图队列"]
   QUEUE --> CODEX["Codex App + ImageGen Skill"]
   QUEUE --> CANVAS["Infinite Canvas API"]
@@ -123,7 +141,10 @@ flowchart LR
 
 ### 3.1 进程边界
 
-- WPF 只管理原生窗口、WebView2、sidecar 生命周期、安全令牌、保存对话框、系统目录动作和 Codex App 拉起。
+- WPF 使用自包含 .NET 10，只管理原生窗口、WebView2、sidecar 生命周期、安全令牌、保存对话框、系统目录动作和 Codex App 拉起。
+- 正式发行版只使用 `runtime/node/node.exe`、`runtime/python/python.exe` 和 `runtime/node/node_modules`。桌面壳先校验 `runtime/runtime-manifest.json` 的布局，再把三个绝对路径通过 `KA_NODE_RUNTIME`、`KA_PYTHON_RUNTIME` 和 `KA_NODE_MODULES` 交给 sidecar；发行版不会静默回退到 PATH 或 Codex 缓存中的运行时。
+- Node sidecar 的生产依赖由独立 lockfile 固定。Codex SDK 从该 sidecar 内解析随包提供的 Codex CLI 与 Windows x64 可执行文件，不执行 PATH 中名称相同的裸 `codex`。
+- Python 负责剧本文档与图片处理；Node 流水线通过 `@oai/artifact-tool` 生成 Excel。两条执行路径都使用桌面壳传入的固定运行时，不要求用户安装开发工具链。
 - React 不直接访问文件系统、不执行 PowerShell，也不知道项目绝对路径。
 - Node sidecar 只监听 `127.0.0.1` 的随机端口。WebView 与 native 使用不同随机令牌；敏感桌面端点只接受 native 令牌。
 - WPF 退出时先请求受保护的 `/shutdown`，再通过 Windows Job Object 回收整个 sidecar 进程树。
@@ -147,7 +168,7 @@ workspace/
       └─ assets/                      # 当前项目使用的 Prompt/模板快照
 ```
 
-项目 ID 由规范化名称和 SHA-256 短指纹生成；名称、文件名、大小、路径边界、符号链接和目录联接都会校验。更新公共资源时先写临时目录并原子替换，项目数据写入也使用临时文件/目录和重命名，避免中断留下半写状态。
+项目 ID 由规范化名称和 SHA-256 短指纹生成；名称、文件名、大小、路径边界、符号链接和目录联接都会校验。同一项目的剧本最终替换、pending 决策、流水线动作和 API 批次经过统一空闲/变更协调，不能在提交旧分析时并发换源。项目创建/删除、剧本覆盖、分类回滚、多文件记录、工作簿交付和 JSON 状态各自使用原子替换或带 journal 的恢复协议；恢复证据不足时明确 fail-closed，不把半完成目录伪装为正常项目。
 
 ### 3.3 剧本到图片的正式流程
 
@@ -157,14 +178,15 @@ flowchart TD
   B --> C["Codex Agent 分集分析"]
   C --> D["跨集资产归并与世界观汇总"]
   D --> P{"存在待确认候选？"}
-  P -->|"是"| Q["人工确认：独立 / 合并 / 排除"]
-  Q --> R["固定脚本纳入并整理资产 ID"]
+  P -->|"是"| Q["可修订草稿：独立 / 合并 / 排除"]
+  Q --> R["显式 finalize：固定脚本纳入并整理资产 ID"]
   P -->|"否"| E["资产视觉规格"]
   R --> E
-  E --> V["记录校验与 Excel 制表"]
-  V --> F["基础路由 + 参考图修饰器"]
+  E --> V["全量校验与 validation receipt"]
+  V --> X["带恢复 journal 的 Excel 制表"]
+  X --> F["基础路由 + 参考图修饰器"]
   F --> G["Agent 从已注册条件分支中判断"]
-  G --> H["生成最终 Prompt 与项目队列"]
+  G --> H["生成最终 Prompt 与带快照指纹的项目队列"]
   H --> I{"出图后端"}
   I --> J["Codex App / image_gen"]
   I --> K["Infinite Canvas API"]
@@ -174,10 +196,12 @@ flowchart TD
 
 关键原则：
 
-- Agent 负责阅读制作说明并在候选分支中判断；程序负责作用域筛选、schema 校验、指纹、冲突、字段应用和队列一致性。
+- Agent 负责只读分析、世界观/视觉建议和候选分支判断；这些回合没有项目写权限、网络或 MCP，正式文件写入由固定 bridge/脚本完成。程序负责作用域筛选、schema 校验、指纹、冲突、字段应用、事务恢复和队列一致性。
 - 条件分支只修改声明的目标字段。普通场景与角色、生物、群演、道具使用同一套字段机制，不再存在 CG 场景专属的 11 项 `sceneDetail` 特例。
 - 队列项只有领取后才加锁；成功、失败、暂停和重跑都有显式状态，不把失败伪装成成功。
+- 正式校验会生成绑定当前来源、世界观、资产与视觉规格的 receipt；Excel 和图片队列只接受仍有效的 receipt。零资产会产生明确的空交付回执，不把“什么都没做”伪装成普通成功。
 - 参考图先校验格式、像素和大小，再按内容指纹保存；同一张图不会因文件名不同被重复存储。
+- 视觉规格按资产写入可恢复 staging，最后在来源和事实指纹仍一致时一次合并，避免每个资产重复重写全库。
 
 ## 4. 源码目录
 
@@ -203,9 +227,10 @@ CodeX-Asset-Batch-Tool/
 │     ├─ App.tsx                # 稳定应用入口
 │     └─ styles/
 ├─ packaging/                   # 干净发行目录与 Inno Setup 安装包脚本
-│  ├─ sidecar/                  # 最小生产依赖清单
+│  ├─ sidecar/                  # 锁定的 sidecar 生产依赖清单
 │  ├─ build-release.ps1
 │  ├─ build-installer.ps1
+│  ├─ runtime-contract.json     # 内置 Node/Python/artifact-tool 的发行合同
 │  └─ installer.iss
 ├─ tests/                       # Node、服务、UI 契约、桌面、安全、性能、打包测试
 ├─ tools/dev.mjs               # 4173 前端 + 4174 后端开发入口
@@ -228,12 +253,17 @@ CodeX-Asset-Batch-Tool/
 - `src/ui/services/catalog-adapter.mjs`：基础路由、字段解析和 Catalog 调用。
 - `src/ui/services/route-module-workbench.mjs`：分支草稿、预设导入导出与冲突模型。
 - `src/ui/services/imagegen-handoff-adapter.mjs`：内置 ImageGen 交接状态。
+- `src/ui/services/task-watch-loop.mjs`、`stage-timing-model.mjs`：任务观察收敛与可恢复阶段计时。
+- `src/ui/services/latest-request-gate.mjs`、`preset-import-state.mjs`：项目/请求代际和基于最新状态的预设导入。
 
 ### 5.2 流水线与服务端
 
 - `engine/scripts/pipeline/`：保持可由命令行直接调用的薄入口与批次编排。
 - `engine/scripts/lib/api_batch/`：API 传输、文件安全、队列契约、单项状态机、批次锁和并发执行。
 - `engine/scripts/lib/pipeline_protocol.py`：锁与可恢复事务的兼容门面；实现分别位于 `pipeline_lock_protocol.py` 和 `pipeline_transaction_protocol.py`。
+- `engine/scripts/lib/pending_asset_decisions.py`：待确认资产草稿、撤销、CAS 与显式 finalize 编排。
+- `engine/scripts/lib/asset_visual_spec_staging.py`：逐资产 staging、恢复清理和最终合并。
+- `engine/scripts/lib/validation_receipt.mjs`、`workbook/delivery-transaction.mjs`：交付快照和工作簿崩溃恢复。
 - `src/server/server.mjs`：HTTP 服务组合入口；路由、服务装配、任务运行时和各协议契约位于相邻领域目录。
 - `desktop/PromptStudio.Desktop/`：WPF 生命周期、窗口舞台、WebView 桥接脚本与 RPC 领域使用 partial class 分离。
 
@@ -244,11 +274,14 @@ CodeX-Asset-Batch-Tool/
 - `software-workspace.mjs`：项目创建、重命名、删除、剧本、运行时快照和安全路径。
 - `project-root-index.mjs`：允许访问的真实项目根索引。
 - `pipeline-task-runner.mjs`：任务状态机与固定流水线动作。
+- `api-batch-supervisor.mjs`：无限画板 API 批次 job、状态和同项目任务互斥。
 - `codex-agent-worker.mjs`：Codex SDK Agent 调度。
+- `codex-agent-chat-session-store.mjs`：项目隔离的 Agent 会话、提案确认和原子快照。
 - `prompt-registry-service.mjs`：Catalog schema、版本、指纹、基础路由和条件修饰器。
 - `prompt-branch-classification.mjs`：候选分支请求、Agent 回执校验和匹配原子写入。
 - `reference-image-store.mjs`：参考图校验、归类、内容指纹和快照。
 - `builtin-batch-service.mjs`：批次保存、队列构建与后端参数。
+- `storage/atomic-json-file.mjs`：保持旧目标可读的同目录 JSON 原子替换。
 - `codex-imagegen-handoff.mjs`：Codex App 交接单。
 - `intinify-canvas-service.mjs`：Infinite Canvas 登录、项目/模型查询和临时会话。
 - `desktop-entry.mjs`：桌面固定动作和 native 能力。
@@ -256,7 +289,7 @@ CodeX-Asset-Batch-Tool/
 
 ### 5.4 桌面壳
 
-- `DesktopPaths.cs`：解析 sidecar、engine、Node 和软件数据根。
+- `DesktopPaths.cs`：解析 sidecar、engine、Node、Python、`artifact-tool` 和软件数据根，并验证发行 runtime manifest。
 - `DesktopSidecar.cs`：启动随机端口 sidecar、校验 ready/health、退出回收。
 - `DesktopRpcBridge.cs`：白名单 JSON-RPC；不接受任意命令和任意路径。
 - `MainWindow.cs`：WebView2 安全配置、窗口舞台、导出保存框、剪贴板和 Codex 拉起。
@@ -267,18 +300,23 @@ CodeX-Asset-Batch-Tool/
 主要 HTTP 能力：
 
 - 项目：`GET/POST /api/projects`，项目重命名/删除、剧本上传、目录快照。
-- 任务：创建流水线任务、查询状态和进度。
+- 任务：创建/暂停流水线任务、查询状态和进度；阶段计时单独串行、原子持久化。
+- Pending：读取来源/世界观/revision 快照，暂存、撤销并正式应用人工决定。
+- Agent 会话：项目隔离的消息、最新 session、提案确认和模型配置。
 - Prompt：状态、基础字段、resolve、conditionModule 校验/保存/删除。
-- 批次：参考图、内置批次、队列和 ImageGen 交接状态。
-- Infinite Canvas：登录、项目/模型列表、配置校验和批量任务。
+- 批次：参考图、内置批次、validation/队列新鲜度和 ImageGen 交接状态。
+- Infinite Canvas：登录、项目/模型列表、配置校验、job 启动和状态查询。
 
 桌面 JSON-RPC 白名单：
 
 - `selectProject({ projectId, expectedRevision })`
 - `openProjectDirectory({ projectId, kind })`
+- `loadApiCatalog(...)`、`selectApiDirectory(...)`、`startApiBatch(...)`、`getApiBatchStatus(...)`
+- `openApiBatchSettings(...)` 仅保留旧客户端配置校验兼容，不启动任务
 - `prepareBuiltinImagegen({ projectId })`
+- `authorizeCodex()` 打开 Codex App；内置 Agent CLI 登录另走受控 HTTP 接口
 - `setStudioDrawerOpen({ open, width? })`
-- 受控 JSON 导出保存
+- `saveJsonFile({ suggestedName, jsonText })` 受控原子导出
 
 所有接口只返回 UI 必需字段。项目绝对路径、完整交接 Prompt、native token 和凭据不会通过普通网页响应暴露。
 
@@ -286,18 +324,19 @@ CodeX-Asset-Batch-Tool/
 
 ### 7.1 工具链
 
-- Node.js 与 npm
-- Python 3.10+（依赖版本见 `requirements.txt`）
+- Node.js 与 npm；Vite 8 的开发/构建环境要求 Node.js `^20.19.0` 或 `>=22.12.0`
+- Python 3.10+（当前依赖为 `python-docx==1.2.0`、`Pillow==12.2.0`）
 - .NET 10 SDK
-- Windows x64
+- Windows 10/11 x64 与 PowerShell
 - Inno Setup 6（只在制作安装包时需要）
-- Codex App（真实 Agent / ImageGen / Excel 流程验收）
+- Codex 账号与网络（真实 Agent 验收）；Codex App（只在真实内置 ImageGen 交接验收时需要）
+- Infinite Canvas 服务账号与网络（只在真实 API 验收时需要）
 
 安装依赖：
 
 ```powershell
 cd <源码目录>
-npm install
+npm ci
 python -m pip install -r requirements.txt
 dotnet restore .\desktop\PromptStudio.Desktop\PromptStudio.Desktop.csproj
 ```
@@ -324,36 +363,93 @@ dotnet run --project .\desktop\PromptStudio.Desktop\PromptStudio.Desktop.csproj
 npm run check
 ```
 
-真实 Codex Agent / ImageGen 闭环验收前，使用项目自带运行时检查：
+真实 Codex Agent 闭环验收前，检查源码依赖中锁定的 Codex CLI 与本机授权状态：
 
 ```powershell
 npm run check:codex-runtime
 ```
 
-该命令只解析锁定在项目或发行版 sidecar 中的 `@openai/codex`，不会执行 PATH 中的裸 `codex`，也不会把 `WindowsApps` 内的桌面应用私有程序误判为公共 CLI。它只检查版本与登录状态，不创建 Agent 任务，也不消耗 ImageGen 额度。
+该命令只解析当前项目依赖中锁定的 `@openai/codex` 及其平台包，不会执行 PATH 中的裸 `codex`，也不会把 `WindowsApps` 内的桌面应用私有程序误判为公共 CLI。它只检查版本与登录状态，不创建 Agent 任务，也不消耗 ImageGen 额度。
 
 `npm run check` 依次执行：
 
-1. Node 服务脚本语法检查；
-2. TypeScript 检查；
-3. Vite 生产构建；
-4. 全部 Node 测试；
-5. .NET 桌面构建。
+1. 服务入口、Codex、分支分类、任务运行器、工作区和本轮修复模块的 Node/Python 语法检查；
+2. 检查 `python-docx`、Pillow 是否可导入，并编译检查正式 Python 流水线；
+3. 解析检查 engine 与 packaging 中的 PowerShell 脚本；
+4. 检查其余服务端、流水线和前端 `.mjs` 模块；
+5. 执行 TypeScript 项目检查；
+6. 执行 Vite 生产构建；
+7. 执行全部 Node 测试和 Python `unittest`；
+8. 执行 .NET 桌面项目构建。
 
-测试覆盖项目隔离、原子写入、Prompt Catalog、路由判断、参考图、队列、Codex 交接、Infinite Canvas 契约、桌面令牌、安全导航、窗口往返、布局结构、10k 列表性能和安装包契约。Windows 未开放开发者符号链接权限时，两个符号链接攻击测试会明确跳过；其他失败不能忽略。
+测试覆盖项目隔离、生命周期恢复、原子写入、可恢复事务、Prompt Catalog、预设导入导出、路由判断、参考图、队列与工作簿交付、Codex 交接、Infinite Canvas 契约、桌面令牌、安全导航、窗口往返、布局结构、10k 列表性能和发行契约。Windows 未开放开发者符号链接权限时，两个符号链接攻击测试会明确跳过；其他失败不能忽略。
+
+`npm run check` 不会执行 `npm run check:codex-runtime`，也不会调用真实 ImageGen 或 Infinite Canvas API；这些外部闭环需要在具备账号和网络的验收环境单独进行。它也只检查打包脚本语法和契约，不会自动生成发行目录或安装程序。
 
 ### 7.3 构建发行目录
 
+发行构建必须明确提供三份输入，不能依赖 PATH 或某个开发者的 Codex 缓存：
+
+- `NodeRuntimeRoot`：完整 Node.js 运行时根，`node.exe` 位于根目录或 `bin` 子目录，运行时合同要求 Node.js 18+；
+- `PythonRuntimeRoot`：包含 `python.exe` 的完整 Python 3.10+ 运行时，并已安装合同要求的 `python-docx==1.2.0` 与 `Pillow==12.2.0`；
+- `NodeModulesRoot`：生产 `node_modules` 根，必须包含可解析的 `@oai/artifact-tool` 及其依赖。
+
+可以直接传参：
+
 ```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\packaging\build-release.ps1 `
+  -NodeRuntimeRoot 'C:\runtimes\node' `
+  -PythonRuntimeRoot 'C:\runtimes\python' `
+  -NodeModulesRoot 'C:\runtimes\node_modules'
+```
+
+也可以先设置与 `packaging/runtime-contract.json` 一致的环境变量，再执行 npm 命令：
+
+```powershell
+$env:KA_RELEASE_NODE_RUNTIME_ROOT = 'C:\runtimes\node'
+$env:KA_RELEASE_PYTHON_RUNTIME_ROOT = 'C:\runtimes\python'
+$env:KA_RELEASE_NODE_MODULES_ROOT = 'C:\runtimes\node_modules'
 npm run build:release
 ```
 
-输出：`artifacts/release/KA-Asset-Batch/`。脚本会自包含发布 WPF、重装最小 sidecar 生产依赖、复制固定 Node、移除 PDB/XML 文档，并生成逐文件 SHA-256 的 `release-manifest.json`。发行目录禁止包含 `workspace`、`.local` 和测试目录。
+已有完整 npm 与 NuGet 本地缓存时，可以给脚本增加 `-Offline`：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\packaging\build-release.ps1 `
+  -NodeRuntimeRoot 'C:\runtimes\node' `
+  -PythonRuntimeRoot 'C:\runtimes\python' `
+  -NodeModulesRoot 'C:\runtimes\node_modules' `
+  -Offline
+```
+
+`-Offline` 会使用 npm 离线缓存，并关闭 NuGet 审计、忽略不可达源；缺少所需 npm 包或 NuGet 包时仍会失败，不会临时从 PATH 或外部 Codex 目录补运行时。
+
+默认输出为 `artifacts/release/KA-Asset-Batch/`，也可通过 `-OutputRoot` 指定 `artifacts` 下的其他目录。脚本会：自包含发布 .NET 10 WPF；按 sidecar lockfile 执行生产依赖安装；复制指定的 Node、Python 和 `artifact-tool` 模块根；验证 Node/Python 版本及 Python/Node 必需包；写入 `runtime-contract.json`、`runtime-manifest.json`；移除 PDB/XML；最后生成逐文件大小和 SHA-256 的 `release-manifest.json`。发行目录禁止包含 `workspace`、`.local` 和测试目录。
+
+发行目录中的主要运行文件为：
+
+- `KA.PromptStudio.exe`：自包含桌面入口；
+- `sidecar/`：服务端、生产页面、engine、Skills、Codex SDK 与 Codex CLI；
+- `runtime/node/`：固定 Node.js 和 `@oai/artifact-tool` 模块根；
+- `runtime/python/`：固定 Python 及文档/图片依赖；
+- `runtime/runtime-contract.json`、`runtime/runtime-manifest.json`：运行时合同与本次构建解析结果；
+- `release-manifest.json`：发行目录逐文件清单和哈希。
 
 ### 7.4 构建安装包
 
+先按上一节设置三个 `KA_RELEASE_*` 环境变量，然后执行：
+
 ```powershell
 npm run build:installer
+```
+
+也可以直接向脚本传递三个运行时根：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\packaging\build-installer.ps1 `
+  -NodeRuntimeRoot 'C:\runtimes\node' `
+  -PythonRuntimeRoot 'C:\runtimes\python' `
+  -NodeModulesRoot 'C:\runtimes\node_modules'
 ```
 
 输出：
@@ -361,7 +457,7 @@ npm run build:installer
 - `artifacts/installer/KA-Asset-Batch-Setup-1.0.0.exe`
 - `artifacts/installer/SHA256SUMS.txt`
 
-脚本先运行完整检查，再构建发行目录，下载并验证微软签名的 WebView2 官方引导程序，最后调用 Inno Setup。不要从 `bin/Release` 或源码目录手工打包，那些位置可能包含开发依赖和测试数据。
+脚本先运行完整检查，再构建发行目录；若 `artifacts/prerequisites/MicrosoftEdgeWebview2Setup.exe` 不存在，会下载并验证微软签名的 WebView2 官方引导程序，最后调用 Inno Setup 6。`-SkipChecks` 只适合本地重复调试，正式发布不应跳过检查。`build-installer.ps1` 当前没有 `-Offline` 参数，依赖还没有进入 npm/NuGet 缓存或首次获取 WebView2 引导程序时需要联网。不要从 `bin/Release` 或源码目录手工打包，那些位置可能包含开发依赖和测试数据。
 
 ## 8. 二次开发指南
 
@@ -403,18 +499,28 @@ npm run build:installer
 2. 更新两个 lockfile。
 3. 更新 README 的当前版本与变更说明。
 4. 执行 `npm run check`。
-5. 执行 `npm run build:installer`。
+5. 准备并固定 Node、Python、`artifact-tool` 三个发行输入，执行 `npm run build:installer`。
 6. 在干净 Windows 用户环境执行安装、启动、覆盖安装、卸载和数据保留测试。
 7. 发布安装程序和 `SHA256SUMS.txt`；有代码签名证书时，对 EXE 和安装程序签名后再发布。
 
 ## 9. 故障排查
 
-- 页面打不开：安装/修复 WebView2 Runtime，检查安全软件是否阻止本机随机端口或内置 `node.exe`。
-- Codex 没有启动：先确认 Codex App 已安装并登录；交接文本已复制时可手动新建任务并粘贴。
-- Agent/Excel 失败：先在 Codex App 完成一次初始化，确认其运行时可用，再查看项目 `cache` 中的任务错误。
+- 页面打不开：安装/修复 WebView2 Runtime，检查安全软件是否阻止本机随机端口或程序目录中的 `runtime/node/node.exe`。安装版不应改用系统 PATH 中的 Node。
+- 提示“发行包运行时合同不完整”：确认程序目录保留了 `runtime/runtime-manifest.json`、`runtime/node/node.exe`、`runtime/python/python.exe` 和 `runtime/node/node_modules/@oai/artifact-tool/package.json`；缺失时重新安装完整安装包，不要从其他电脑零散复制单个文件。
+- Codex Agent 未连接：在软件内点击 Codex 登录并完成浏览器授权；源码环境也可运行 `npm run check:codex-runtime` 检查锁定 CLI 与登录状态。安装 Codex App 不能代替内置 CLI 的授权检查。
+- Codex ImageGen 任务没有打开：确认 Codex App 已安装并登录；若交接文本已经复制，可在 Codex App 中手动新建任务并粘贴。这个问题与打包的 Node/Python 运行时无关。
+- 剧本处理或 Excel 失败：先查看项目 `cache` 中的任务错误；安装版若提示 Python、`python-docx`、Pillow 或 `artifact-tool` 缺失，应重新安装完整发行包。源码调试环境则检查 `requirements.txt` 和 `KA_PROMPT_STUDIO_*` 开发覆盖变量。
+- 发行构建提示缺少运行时根：传入 `-NodeRuntimeRoot`、`-PythonRuntimeRoot`、`-NodeModulesRoot`，或设置对应的三个 `KA_RELEASE_*` 环境变量；三者用途不同，不能用同一个目录代替。
+- `-Offline` 构建失败：确认 npm 与 NuGet 本地缓存已经包含 lockfile 和桌面项目所需版本；`-Offline` 不负责下载缺失依赖。
+- 安装包构建失败：确认 Inno Setup 6 的 `ISCC.exe` 已安装；首次构建还要能够下载微软 WebView2 引导程序，已有文件也必须通过 Microsoft Authenticode 签名校验。
 - 输出目录打不开：只能通过桌面版调用；网页开发版没有系统目录权限。
 - API 登录后无项目/模型：确认账号有可用项目，模型包含 `image_generation` 能力，并检查服务地址是否可访问。
+- API 界面停留在旧“运行中”：读取当前 job 状态；sidecar 重启会返回 idle，新的 job ID 会替代旧观察。连续通信失败后界面会解除旧运行态，可重新检查后启动。
 - 路由保存冲突：重新加载最新 Catalog，再对比并合并草稿；不要直接覆盖共享 JSON。
+- 校验凭证或队列过期：重新运行正式校验，再重建 Excel/队列；不要继续派发旧队列。
+- Agent 会话显示“已中断”：sidecar 已重启或原子快照恢复了旧运行态；这不表示 Agent 仍在后台运行，请新建消息继续。
+- 提示 `*_RECOVERY_REQUIRED`：不要删除 `.upload-*`、事务 journal、backup 或 lock 证据；先保留整个项目目录并查看具体恢复错误。程序只会自动清理能够证明安全的孤立临时文件。
+- 预设保存失败：先保留导出文件，不要继续以空字段覆盖；检查软件根 `.local/desktop` 是否可写且不是符号链接，再重试。
 - 更新后项目不见：确认安装到了原目录，或把旧安装目录保留的 `workspace` 移到新软件根。不要只复制单个 Cache 文件。
 - 空项目：未导入剧本时只允许配置和查看；启动正式流水线前必须导入 TXT/DOCX。
 
@@ -423,6 +529,9 @@ npm run build:installer
 - 仅发布 Windows x64 桌面版。
 - 没有在线自动更新服务器，使用新版安装包覆盖升级。
 - Codex 内置 ImageGen 仍以 Codex App 任务为执行权来源；Node SDK 不冒充图像生成能力。
+- Infinite Canvas 作业状态只保存在当前 sidecar 内存中；队列和单项进度会落在项目里，但关闭桌面程序后不能承诺恢复原 job ID。
+- Agent 对话当前只保留每个项目最新一份快照；运行中的会话在 sidecar 重启后按中断处理。
+- 本机预设状态有原子文件写入和前端编辑代际保护，但没有跨桌面进程 CAS；桌面单实例限制是默认并发边界。正式共享 Catalog 仍使用 fingerprint CAS。
 - 发行安装包未商业签名，跨机器分发可能触发 SmartScreen。
 - `App.tsx` 只保留应用入口；工作台与 Prompt Studio 已按 feature 放在 `src/ui/features/`，现有布局和动效契约保持不变。
 

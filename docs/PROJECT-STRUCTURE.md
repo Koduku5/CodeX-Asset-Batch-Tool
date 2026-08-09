@@ -10,8 +10,8 @@
 - `src/ui/`：React 页面。界面组件、主题、交互和布局放在这里；HTTP/native 调用统一经过 `src/ui/services/`。
 - `src/server/`：本地 API、项目隔离、任务调度和原生桥服务端。不得依赖任何仓库外固定路径。
 - `desktop/`：WPF/WebView2 宿主，只负责窗口、进程、安全令牌、剪贴板和固定系统动作。
-- `.local/`：网页开发模式的可写项目数据，以及桌面 WebView2 的可再生用户 profile。桌面源码运行和发行版都在软件根的 `workspace/` 保存正式项目、Cache 与输出。
-- `packaging/`：只维护可重复的发行目录与安装包脚本；生成物统一进入被忽略的 `artifacts/`。
+- `.local/`：网页开发模式的可写项目数据，以及桌面预设状态和 WebView2 的可再生 profile。桌面源码运行和发行版都在软件根的 `workspace/` 保存正式项目、Cache 与输出；业务状态不得只存在随机端口的 WebView 存储中。
+- `packaging/`：维护可重复的发行目录、运行时合同与安装包脚本；生成物统一进入被忽略的 `artifacts/`。发行版必须显式携带 Node、Python、`@oai/artifact-tool` 和锁定的 sidecar 生产依赖，不回退 PATH 或宿主 Codex 缓存。
 
 ## 新功能放置规则
 
@@ -21,12 +21,15 @@
 - 新本地 API：`src/server/`，并在对应 adapter 与测试中声明固定 DTO。
 - 新流水线动作：`engine/scripts/`，由 `src/server/pipeline-task-runner.mjs` 固定注册；禁止接受网页传入任意命令或路径。
 - 新提示词资源：`engine/assets/图片生成/prompts/`，继续遵守 Catalog schema、版本、指纹和迁移契约。
+- 新的跨崩溃写入：通用单文件 JSON 复用 `src/server/storage/atomic-json-file.mjs`；多文件业务必须在所属领域增加 journal、恢复入口和故障注入测试，不把通用 storage helper 扩成业务层。
+- 新的前端异步请求：在对应 feature hook 中绑定项目 ID、请求 generation 和服务端 revision/job ID；可复用的小型状态判定放入 `src/ui/services/`，不得让旧响应覆盖新项目或新编辑。
 
 ## 模块化边界
 
 - 可执行入口保持薄层：解析参数、装配依赖、调用领域模块并映射退出码；业务校验不得重新堆回入口。
 - `engine/scripts/lib/api_batch/` 分别负责队列契约、远端传输、文件安装安全、单项状态机、批次锁与并发调度。
 - `pipeline_protocol.py` 与 `pipeline_runtime.mjs` 是稳定兼容门面；新增实现进入各自领域模块，不扩大门面。
+- 剧本导入、项目生命周期、分类回滚、视觉规格 staging、pending decisions 和工作簿 delivery transaction 分别拥有独立恢复模块；恢复规则必须与提交协议位于同一领域。
 - Node 服务由 `server.mjs`、`server-services.mjs`、`server-http.mjs` 和 `routes/` 组合；领域服务不得反向依赖 HTTP 路由。
 - WPF 使用 partial class 按窗口舞台、桥接脚本、API 批次 RPC 和通用 RPC 契约分离；原生互操作只留在桌面层。
 - React 根入口不保存业务逻辑；工作台副作用进入 hook/controller，视图进入对应 feature，协议校验进入 service adapter。
@@ -35,7 +38,9 @@
 
 - `npm run check:engine-python`：编译全部 Python 领域模块与薄入口。
 - `npm run check:engine-powershell`：使用 PowerShell AST 解析全部命令脚本，防止 dot-source 模块边界破坏语法。
+- `npm run check:packaging-powershell`：解析全部发行与安装 PowerShell，并验证运行时合同脚本可加载。
 - `npm run check:server`：检查 Node 领域模块、门面与适配器语法。
+- `npm run check:remediation-modules`：显式检查审计新增的恢复、持久化、异步状态与交付模块。
 - `npm run typecheck` 与 `npm run build`：验证 React/TypeScript 和生产 bundle。
 - `npm test`：验证服务、流水线、UI、桌面、安全、打包与性能契约。
 - `tests/modular-architecture.test.mjs`：限制源码和公开入口厚度，并阻止领域模块反向依赖兼容门面。
@@ -48,6 +53,7 @@
 - 不从外部安装包目录动态读取执行代码。
 - 不把 `node_modules/`、`dist/`、`.local/`、`bin/`、`obj/` 当作源码。
 - 不把 `workspace/` 或测试项目打进发行目录与安装包。
+- 不让发行版在运行时回退宿主 PATH 或 Codex 缓存；构建输入和安装布局必须通过 `runtime-contract.json` 与发行 smoke 验证。
 - 不在 React 组件中直接拼接项目路径或执行命令。
 - 不把完整 Prompt、剧本、绝对路径或凭据返回网页。
 - 不用复制一整套旧页面的方式开发新功能。
