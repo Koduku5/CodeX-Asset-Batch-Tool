@@ -15,6 +15,9 @@ import { createCodexImagegenHandoffService } from './codex-imagegen-handoff.mjs'
 import { createCodexRuntimeConfigStore } from './codex-runtime-config.mjs';
 import { createCodexSdkStatusService } from './codex-sdk-status.mjs';
 import { createPendingAssetService } from './pending-asset-service.mjs';
+import { createGalleryRevisionHandoffService } from './gallery-revision-handoff.mjs';
+import { createGalleryRevisionService } from './gallery-revision-service.mjs';
+import { createGalleryService } from './gallery-service.mjs';
 import { createPipelineTaskRunner } from './pipeline-task-runner.mjs';
 import { createProjectRootIndex } from './project-root-index.mjs';
 import { createPromptRegistryService } from './prompt-registry-service.mjs';
@@ -168,6 +171,16 @@ export const createServerServices = (options = {}) => {
     builtinImagegenSkillPath: resolve(resolvedSkillsRoot, 'ka-builtin-imagegen', 'SKILL.md'),
     softwareRoot: resolvedSkillsRoot
   }) : null;
+  const galleryService = softwareWorkspace ? createGalleryService({ resolveProjectRoot }) : null;
+  const galleryRevisionService = softwareWorkspace ? createGalleryRevisionService({
+    galleryService,
+    resolveProjectRoot,
+    materializeProjectRuntime
+  }) : null;
+  const galleryRevisionHandoffService = softwareWorkspace ? createGalleryRevisionHandoffService({
+    resolveNativeWorkerContext: imagegenHandoffService.resolveNativeWorkerContext,
+    getBatchStatus: galleryRevisionService.getBatchStatus
+  }) : null;
   const pendingAssetService = softwareWorkspace ? createPendingAssetService({
     resolveProjectRoot,
     materializeProjectRuntime,
@@ -193,6 +206,9 @@ export const createServerServices = (options = {}) => {
     builtinBatchService,
     promptRegistryService,
     imagegenHandoffService,
+    galleryService,
+    galleryRevisionService,
+    galleryRevisionHandoffService,
     pendingAssetService,
     stageTimingService,
     promptPresetStateStore,

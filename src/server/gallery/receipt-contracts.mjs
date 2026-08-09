@@ -1,0 +1,182 @@
+import { createHash } from 'node:crypto';
+
+import {
+  GALLERY_BACKENDS,
+  GALLERY_TYPES,
+  IMAGE_ID_PATTERN,
+  IMAGE_OUTPUT_RELATIVE_ROOT,
+  MAX_PROMPT_BYTES,
+  MAX_REVISION_INSTRUCTION_BYTES,
+  PROMPT_SOURCES,
+  SHA256_PATTERN
+} from './constants.mjs';
+import { fail } from './errors.mjs';
+import { normalizeProjectRelativePath } from './path-safety.mjs';
+
+const TYPE_SET = new Set(GALLERY_TYPES);
+const BACKEND_SET = new Set(GALLERY_BACKENDS);
+const PROMPT_SOURCE_SET = new Set(PROMPT_SOURCES);
+const OUTPUT_PREFIX = `${IMAGE_OUTPUT_RELATIVE_ROOT.join('/')}/`;
+
+export const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+export const cleanText = (value) => typeof value === 'string' ? value.trim() : '';
+
+const boundedText = (value, { field, maxBytes, required = false } = {}) => {
+  const text = cleanText(value);
+  if ((required && !text) || Buffer.byteLength(text, 'utf8') > maxBytes) {
+    fail('INVALID_GALLERY_RECEIPT', `${field} 无效`, { status: 422 });
+  }
+  return text;
+};
+
+const boundedPrompt = (value) => {
+  const text = typeof value === 'string' ? value : '';
+  if (Buffer.byteLength(text, 'utf8') > MAX_PROMPT_BYTES) {
+    fail('INVALID_GALLERY_RECEIPT', 'prompt 无效', { status: 422 });
+  }
+  return text;
+};
+
+const normalizeCreatedAt = (value, fallback) => {
+  const text = cleanText(value);
+  if (text && Number.isFinite(Date.parse(text))) return new Date(text).toISOString();
+  if (fallback) return fallback;
+  fail('INVALID_GALLERY_RECEIPT', 'createdAt 无效', { status: 422 });
+};
+
+const normalizeBackend = (value) => {
+  const backend = cleanText(value);
+  return BACKEND_SET.has(backend) ? backend : 'other';
+};
+
+const normalizePromptSource = (value) => {
+  const source = cleanText(value);
+  if (PROMPT_SOURCE_SET.has(source)) return source;
+  return 'unavailable';
+};
+
+const normalizeStoredStatus = (value, parentImageId) => {
+  const status = cleanText(value);
+  if (['pending', 'pending_review'].includes(status)) return 'pending';
+  if (status === 'history') return 'history';
+  if (['current', 'completed', 'active'].includes(status)) return 'current';
+  return parentImageId ? 'pending' : 'current';
+};
+
+export const receiptSourcePath = (receipt) => cleanText(
+  receipt?.source?.path
+    ?? receipt?.outputPath
+    ?? receipt?.sourcePath
+    ?? receipt?.sourceFile?.path
+);
+
+const snapshotFrom = (receipt) => {
+  const candidate = isObject(receipt?.file)
+    ? receipt.file
+    : isObject(receipt?.sourceFile)
+      ? receipt.sourceFile
+      : isObject(receipt?.source)
+        ? receipt.source
+        : {};
+  return candidate;
+};
+
+const assetFrom = (receipt) => {
+  const nested = isObject(receipt?.asset) ? receipt.asset : {};
+  return {
+    assetId: cleanText(receipt?.assetId ?? nested.id ?? nested.assetId),
+    assetName: cleanText(receipt?.assetName ?? nested.name ?? nested.assetName),
+    assetType: cleanText(receipt?.assetType ?? nested.type ?? nested.assetType),
+    assetKey: cleanText(receipt?.assetKey ?? nested.key)
+  };
+};
+
+export const makeAssetKey = (assetType, assetId) => `${assetType}:${assetId}`;
+
+export const makeImportedImageId = ({ assetKey, sha256 }) => {
+  const digest = createHash('sha256').update(assetKey).update('\0').update(sha256).digest('hex');
+  return `img-${digest}`;
+};
+
+export const normalizeReceipt = (receipt, { snapshot, fallbackCreatedAt = null } = {}) => {
+  if (!isObject(receipt) || (receipt.version !== undefined && receipt.version !== 1)) {
+    fail('INVALID_GALLERY_RECEIPT', '图库回执必须使用 v1 对象', { status: 422 });
+  }
+  const asset = assetFrom(receipt);
+  if (!TYPE_SET.has(asset.assetType)) {
+    fail('INVALID_GALLERY_RECEIPT', 'assetType 无效', { status: 422 });
+  }
+  asset.assetId = boundedText(asset.assetId, { field: 'assetId', maxBytes: 256, required: true });
+  asset.assetName = boundedText(asset.assetName, { field: 'assetName', maxBytes: 1024, required: true });
+  const expectedAssetKey = makeAssetKey(asset.assetType, asset.assetId);
+  if (asset.assetKey && asset.assetKey !== expectedAssetKey) {
+    fail('INVALID_GALLERY_RECEIPT', 'assetKey 与资产信息不一致', { status: 422 });
+  }
+  const relativePath = normalizeProjectRelativePath(receiptSourcePath(receipt));
+  if (!relativePath.startsWith(OUTPUT_PREFIX)) {
+    fail('GALLERY_PATH_UNSAFE', '图库图片必须位于项目的输出/资产图目录', { status: 409 });
+  }
+  const suppliedSnapshot = snapshotFrom(receipt);
+  const effectiveSnapshot = snapshot ?? suppliedSnapshot;
+  const size = Number(effectiveSnapshot?.size);
+  const digest = cleanText(effectiveSnapshot?.sha256).toLowerCase();
+  const width = Number(effectiveSnapshot?.width);
+  const height = Number(effectiveSnapshot?.height);
+  if (!Number.isSafeInteger(size) || size <= 0 || !SHA256_PATTERN.test(digest)
+    || !Number.isSafeInteger(width) || width <= 0
+    || !Number.isSafeInteger(height) || height <= 0) {
+    fail('INVALID_GALLERY_RECEIPT', '图库回执的文件指纹无效', { status: 422 });
+  }
+  if (snapshot && (
+    suppliedSnapshot?.size !== undefined && Number(suppliedSnapshot.size) !== size
+    || suppliedSnapshot?.sha256 !== undefined && cleanText(suppliedSnapshot.sha256).toLowerCase() !== digest
+    || suppliedSnapshot?.width !== undefined && Number(suppliedSnapshot.width) !== width
+    || suppliedSnapshot?.height !== undefined && Number(suppliedSnapshot.height) !== height
+  )) {
+    fail('GALLERY_IMAGE_CHANGED', '图库回执指纹与实际 PNG 不一致', { status: 409 });
+  }
+  const parentImageId = receipt.parentImageId === null || receipt.parentImageId === undefined
+    ? null
+    : cleanText(receipt.parentImageId);
+  if (parentImageId !== null && !IMAGE_ID_PATTERN.test(parentImageId)) {
+    fail('INVALID_GALLERY_RECEIPT', 'parentImageId 无效', { status: 422 });
+  }
+  const prompt = boundedPrompt(receipt.prompt ?? receipt.usedPrompt);
+  const promptSource = normalizePromptSource(receipt.promptSource);
+  if (promptSource !== 'unavailable' && !prompt.trim()) {
+    fail('INVALID_GALLERY_RECEIPT', 'promptSource 表示有提示词时 prompt 不得为空', { status: 422 });
+  }
+  if (promptSource === 'unavailable' && prompt !== '') {
+    fail('INVALID_GALLERY_RECEIPT', 'promptSource 不可用时不得携带提示词', { status: 422 });
+  }
+  const imageIdValue = cleanText(receipt.imageId)
+    || makeImportedImageId({ assetKey: expectedAssetKey, sha256: digest });
+  if (!IMAGE_ID_PATTERN.test(imageIdValue)) {
+    fail('INVALID_GALLERY_RECEIPT', 'imageId 无效', { status: 422 });
+  }
+  if (parentImageId === imageIdValue) {
+    fail('INVALID_GALLERY_RECEIPT', '版本不得将自己设为父版本', { status: 422 });
+  }
+  return Object.freeze({
+    version: 1,
+    kind: 'gallery-image-receipt',
+    imageId: imageIdValue,
+    assetKey: expectedAssetKey,
+    assetId: asset.assetId,
+    assetName: asset.assetName,
+    assetType: asset.assetType,
+    parentImageId,
+    backend: normalizeBackend(receipt.backend ?? receipt.origin?.backend),
+    prompt,
+    promptSource,
+    revisionInstruction: boundedText(receipt.revisionInstruction, {
+      field: 'revisionInstruction', maxBytes: MAX_REVISION_INSTRUCTION_BYTES
+    }),
+    storedStatus: normalizeStoredStatus(receipt.storedStatus ?? receipt.reviewStatus ?? receipt.status, parentImageId),
+    inputFingerprint: cleanText(receipt.inputFingerprint).slice(0, 256),
+    source: Object.freeze({ path: relativePath, size, sha256: digest, width, height }),
+    createdAt: normalizeCreatedAt(receipt.createdAt, fallbackCreatedAt)
+  });
+};
+
+export const receiptsEquivalent = (left, right) => JSON.stringify(left) === JSON.stringify(right);

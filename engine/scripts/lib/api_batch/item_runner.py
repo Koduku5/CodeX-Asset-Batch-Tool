@@ -12,6 +12,10 @@ from api_batch.file_runtime import (
     resolve_output,
 )
 from api_batch.image_validation import valid_png
+from api_batch.gallery_receipt import (
+    GalleryReceiptError,
+    write_api_generation_gallery_receipt,
+)
 from api_batch.item_state import (
     configure_item_state,
     current_state_for_item,
@@ -177,6 +181,10 @@ def run_item(
         )
         if selected_url not in remote_images:
             selected_url = remote_images[0]
+        try:
+            write_api_generation_gallery_receipt(item, output_path)
+        except GalleryReceiptError as error:
+            return preserve_in_flight(error, "completed")
         state.update(
             {
                 "status": "completed",
@@ -254,6 +262,7 @@ def run_item(
                 on_attempt=on_download_attempt,
                 on_install_candidate=on_install_candidate,
             )
+            write_api_generation_gallery_receipt(item, output_path)
             state.update(
                 {
                     "status": "completed",
@@ -279,6 +288,8 @@ def run_item(
                 "task_id": task_id,
                 "redownloaded": True,
             }
+        except GalleryReceiptError as error:
+            return preserve_in_flight(error, "completed")
         except OutputConflictError as error:
             return preserve_in_flight(error, "completed")
         except NetworkError as error:
@@ -442,6 +453,7 @@ def run_item(
             on_attempt=on_download_attempt,
             on_install_candidate=on_install_candidate,
         )
+        write_api_generation_gallery_receipt(item, output_path)
         state.update(
             {
                 "status": "completed",
@@ -458,6 +470,8 @@ def run_item(
         state.pop("installCandidateSnapshot", None)
         store.set(key, dict(state))
         return {"index": index, "key": key, "status": "completed", "task_id": task_id}
+    except GalleryReceiptError as error:
+        return preserve_in_flight(error, "completed")
     except OutputConflictError as error:
         if phase == "submit":
             state["attempts"] = original_attempts

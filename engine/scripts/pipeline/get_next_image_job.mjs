@@ -19,6 +19,16 @@ import { loadImageJobQueueContext } from "../lib/image-job/queue-context.mjs";
 import { recoverImageJobState } from "../lib/image-job/claim-recovery.mjs";
 import { selectNextImageJob } from "../lib/image-job/job-selection.mjs";
 import { makeClaimSelectionBinding } from "../lib/image-job/claim-contracts.mjs";
+import { inspectImageGenerationResume } from "../lib/image-job/resume-inspection.mjs";
+import {
+  IMAGE_GENERATION_WORKER_RECEIPT_KIND,
+  IMAGE_GENERATION_WORKER_RECEIPT_VERSION,
+  createImageGenerationWorkerReceiptNonce,
+  getImageGenerationReceiptPaths,
+  imageGenerationWorkerReceiptRelativePath,
+  readImageGenerationWorkerReceipt,
+  removeImageGenerationWorkerReceipt,
+} from "../lib/image-job/worker-receipt.mjs";
 
 
 const maybeInjectCrash = (point) => {
@@ -92,6 +102,7 @@ const builtinDefinitionPath = path.join(
   "内置imagegen字段.json",
 );
 const imageOutputRoot = path.join(skillRoot, "输出", "资产图");
+const receiptPaths = getImageGenerationReceiptPaths(skillRoot);
 
 const resolveImageOutput = (relativePath) =>
   resolveImageOutputPath(skillRoot, imageOutputRoot, relativePath);
@@ -101,6 +112,49 @@ const validPngFile = async (filePath) => {
 };
 
 const readOutputBaseline = readStableFileSnapshot;
+
+const workerReceiptDescriptor = (item, state) => {
+  if (!state?.workerReceiptNonce) {
+    throw new Error(`内置出图任务缺少 worker receipt nonce：${item.key}`);
+  }
+  return {
+    version: IMAGE_GENERATION_WORKER_RECEIPT_VERSION,
+    kind: IMAGE_GENERATION_WORKER_RECEIPT_KIND,
+    path: receiptPaths.workerReceiptPath,
+    relativePath: imageGenerationWorkerReceiptRelativePath(receiptPaths),
+    nonce: state.workerReceiptNonce,
+    key: item.key,
+    outputPath: item.outputPath,
+  };
+};
+
+const removeTerminalWorkerReceipt = async (progress) => {
+  const receipt = await readImageGenerationWorkerReceipt(receiptPaths, { allowMissing: true });
+  if (!receipt) return false;
+  const terminal = progress?.items?.[receipt.key];
+  if (
+    !isObject(terminal) ||
+    !["completed", "failed"].includes(terminal.status) ||
+    terminal.backend !== "builtin" ||
+    terminal.workerReceiptNonce !== receipt.nonce ||
+    terminal.outputPath !== receipt.outputPath
+  ) {
+    throw new Error("检测到没有对应内置出图终态的 worker receipt，禁止自动清理");
+  }
+  await removeImageGenerationWorkerReceipt(receiptPaths);
+  return true;
+};
+
+const inspectResumePhase = async ({ item, state, lock }) => {
+  return inspectImageGenerationResume({
+    item,
+    state,
+    lock,
+    imageOutputRoot,
+    receiptPaths,
+    resolveImageOutput,
+  });
+};
 
 const printLockError = (lock) => {
   console.log(
@@ -197,6 +251,7 @@ const main = async () => {
       inputFingerprint: item.inputFingerprint,
       previousStatus: prior.status ?? "pending",
       attempts: Number.isInteger(prior.attempts) ? prior.attempts : 0,
+      workerReceipt: workerReceiptDescriptor(item, prior),
       ...details,
     };
   };
@@ -217,8 +272,12 @@ const main = async () => {
     printLockError,
     quotaDetails,
     makeJob,
+    inspectResumePhase,
+    cleanupFinalizedReceipt: async () => removeTerminalWorkerReceipt(progress),
+    cleanupOrphanedReceipt: async () => removeTerminalWorkerReceipt(progress),
   });
   if (recovery.terminal) return;
+  await removeTerminalWorkerReceipt(progress);
 
   const activeApiEntry = Object.entries(progress.items).find(
     ([, state]) =>
@@ -280,6 +339,7 @@ const main = async () => {
     claimSelectionBinding,
   } = selected;
   const builtinPromptFingerprint = builtinPromptFingerprintByKey.get(item.key);
+  const workerReceiptNonce = createImageGenerationWorkerReceiptNonce();
   await maybeWaitBeforeClaimLock();
   let claim;
   try {
@@ -289,6 +349,8 @@ const main = async () => {
       inputFingerprint: item.inputFingerprint,
       assetFingerprint: item.assetFingerprint,
       builtinPromptFingerprint,
+      outputPath: item.outputPath,
+      workerReceiptNonce,
       transition: "claim_pending",
       configFingerprint: builtinConfigFingerprint,
       queueFingerprint: queue.routingFingerprint,
@@ -404,6 +466,7 @@ const main = async () => {
       builtinPromptFingerprint,
       builtinGenerationSession: generationQuota.generationSession,
       outputBaseline,
+      workerReceiptNonce,
       attemptLedger,
     };
     await writeJsonAtomic(progressPath, progress);
@@ -422,11 +485,14 @@ const main = async () => {
           unconfigured,
           ...quotaDetails(generationClaimed),
           requestedKey: onlyKey || undefined,
-          job: makeJob(item, prior, {
+          job: makeJob(item, progress.items[item.key], {
             claimed: true,
+            previousStatus: prior.status ?? "pending",
             attempts: previousAttempts + 1,
             outputExists: outputValid,
             outputBaseline,
+            resumePhase: "generate",
+            workerReceiptReady: false,
           }),
         },
         null,

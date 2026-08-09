@@ -1,0 +1,208 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+
+import {
+  IMAGE_REVISION_ITEM_KEYS,
+  buildEffectiveRevisionPrompt,
+  createImageRevisionQueueItems,
+  validateImageRevisionQueueItem
+} from '../engine/scripts/lib/image-revision/queue-contracts.mjs';
+import {
+  appendImageRevisionQueueItems,
+  readImageRevisionQueue
+} from '../engine/scripts/lib/image-revision/queue-store.mjs';
+import {
+  GALLERY_RECEIPT_KIND,
+  makeGalleryReceipt,
+  makeGalleryImageReceipt,
+  makeImageRevisionWorkerReceipt,
+  validateGalleryReceipt,
+  validateImageRevisionWorkerReceipt
+} from '../engine/scripts/lib/image-revision/receipt-contracts.mjs';
+import { getImageRevisionBatchStatus } from '../engine/scripts/lib/image-revision/batch-status.mjs';
+
+const PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+  'base64'
+);
+const PARENT_ID = `img-${'a'.repeat(64)}`;
+const BATCH_ID = `rev-batch-${'b'.repeat(32)}`;
+
+async function fixture() {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'ka-image-revision-contract-'));
+  const sourcePath = '输出/资产图/角色/CHAR-001-EP1_阿青.png';
+  const sourceAbsolute = path.join(root, ...sourcePath.split('/'));
+  await mkdir(path.dirname(sourceAbsolute), { recursive: true });
+  await writeFile(sourceAbsolute, PNG);
+  return { root, sourcePath };
+}
+
+const requestFor = (sourcePath, overrides = {}) => ({
+  assetKey: 'characters:CHAR-001-EP1',
+  assetId: 'CHAR-001-EP1',
+  assetName: '阿青',
+  assetType: 'characters',
+  parentImageId: PARENT_ID,
+  sourcePath,
+  basePrompt: '原图精确提示词',
+  revisionInstruction: '把外套改成蓝色',
+  ...overrides
+});
+
+test('revision queue items derive immutable prompt, output and fingerprints', async (t) => {
+  const { root, sourcePath } = await fixture();
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const built = await createImageRevisionQueueItems({
+    skillRoot: root,
+    batchId: BATCH_ID,
+    requests: [requestFor(sourcePath)],
+    now: '2026-08-09T00:00:00.000Z'
+  });
+  const item = built.items[0];
+  assert.deepEqual(Object.keys(item).sort(), [...IMAGE_REVISION_ITEM_KEYS].sort());
+  assert.match(item.imageId, /^img-[a-f0-9]{64}$/u);
+  assert.equal(item.batchId, BATCH_ID);
+  assert.equal(
+    item.outputPath,
+    `输出/资产图/返修/角色/CHAR-001-EP1/${item.imageId}.png`
+  );
+  assert.match(item.effectivePrompt, /未点名的主体身份.*全部保持不变/u);
+  assert.equal(item.effectivePrompt, buildEffectiveRevisionPrompt(item));
+  assert.match(item.sourceSha256, /^[a-f0-9]{64}$/u);
+  assert.throws(
+    () => validateImageRevisionQueueItem({ ...item, effectivePrompt: `${item.effectivePrompt}\n擅自扩写` }),
+    /受控派生值/u
+  );
+  assert.throws(
+    () => validateImageRevisionQueueItem({ ...item, outputPath: '../outside.png' }),
+    /安全的 POSIX|不安全/u
+  );
+
+  const legacy = await createImageRevisionQueueItems({
+    skillRoot: root,
+    batchId: `rev-batch-${'7'.repeat(32)}`,
+    requests: [requestFor(sourcePath, {
+      assetKey: 'characters:legacy-0123456789abcdef',
+      assetId: 'legacy-0123456789abcdef',
+      assetName: '未命名旧图'
+    })]
+  });
+  assert.match(
+    legacy.items[0].outputPath,
+    /^输出\/资产图\/返修\/角色\/legacy-0123456789abcdef\/img-[a-f0-9]{64}\.png$/u
+  );
+  await assert.rejects(
+    createImageRevisionQueueItems({
+      skillRoot: root,
+      batchId: `rev-batch-${'8'.repeat(32)}`,
+      requests: [requestFor(sourcePath, {
+        assetKey: 'characters:legacy-user-path',
+        assetId: 'legacy-user-path'
+      })]
+    }),
+    /资产 ID 与类型不匹配/u
+  );
+});
+
+test('revision batches append without replacing older batches and expose status', async (t) => {
+  const { root, sourcePath } = await fixture();
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const first = await createImageRevisionQueueItems({
+    skillRoot: root,
+    batchId: BATCH_ID,
+    requests: [requestFor(sourcePath)]
+  });
+  const appended = await appendImageRevisionQueueItems({
+    skillRoot: root,
+    batchId: first.batchId,
+    items: first.items
+  });
+  assert.equal(appended.reused, false);
+  const again = await appendImageRevisionQueueItems({
+    skillRoot: root,
+    batchId: first.batchId,
+    items: first.items
+  });
+  assert.equal(again.reused, true);
+
+  const secondBatchId = `rev-batch-${'c'.repeat(32)}`;
+  const second = await createImageRevisionQueueItems({
+    skillRoot: root,
+    batchId: secondBatchId,
+    requests: [requestFor(sourcePath, { imageId: `img-${'d'.repeat(64)}` })]
+  });
+  await appendImageRevisionQueueItems({
+    skillRoot: root,
+    batchId: second.batchId,
+    items: second.items
+  });
+  const queue = await readImageRevisionQueue(root);
+  assert.deepEqual(queue.items.map((item) => item.batchId), [BATCH_ID, secondBatchId]);
+  const status = await getImageRevisionBatchStatus({ skillRoot: root, batchId: BATCH_ID });
+  assert.equal(status.status, 'queued');
+  assert.equal(status.counts.pending, 1);
+});
+
+test('worker and gallery receipts are strict, nonce-bound records', () => {
+  const item = {
+    imageId: `img-${'e'.repeat(64)}`,
+    assetKey: 'characters:CHAR-001-EP1',
+    assetId: 'CHAR-001-EP1',
+    assetName: '阿青',
+    assetType: 'characters',
+    parentImageId: PARENT_ID,
+    sourcePath: '输出/资产图/角色/CHAR-001-EP1_阿青.png',
+    outputPath: `输出/资产图/返修/角色/CHAR-001-EP1/img-${'e'.repeat(64)}.png`,
+    effectivePrompt: '最终提示词',
+    revisionInstruction: '改成蓝色',
+    inputFingerprint: 'f'.repeat(64)
+  };
+  const worker = makeImageRevisionWorkerReceipt({
+    nonce: '12345678-1234-4123-8123-123456789abc',
+    imageId: item.imageId,
+    status: 'completed',
+    outputPath: item.outputPath,
+    usedPrompt: item.effectivePrompt
+  });
+  assert.deepEqual(validateImageRevisionWorkerReceipt(worker), worker);
+  assert.throws(
+    () => validateImageRevisionWorkerReceipt({ ...worker, extra: true }),
+    /结构无效/u
+  );
+  const file = { sha256: '1'.repeat(64), size: PNG.length, width: 1, height: 1 };
+  const gallery = makeGalleryReceipt({
+    item,
+    sourceSnapshot: { ...file },
+    outputSnapshot: { ...file },
+    usedPrompt: item.effectivePrompt,
+    createdAt: '2026-08-09T00:00:00.000Z'
+  });
+  assert.equal(gallery.kind, GALLERY_RECEIPT_KIND);
+  assert.equal(gallery.status, 'pending_review');
+  assert.equal(gallery.reviewStatus, 'pending_review');
+  assert.deepEqual(validateGalleryReceipt(gallery), gallery);
+  const original = makeGalleryImageReceipt({
+    imageId: `img-${'9'.repeat(64)}`,
+    asset: { key: item.assetKey, id: item.assetId, name: item.assetName, type: item.assetType },
+    backend: 'api',
+    outputPath: item.sourcePath,
+    usedPrompt: 'API 实际提示词',
+    promptSource: 'exact',
+    inputFingerprint: '8'.repeat(64),
+    file,
+    createdAt: '2026-08-09T00:00:00.000Z'
+  });
+  assert.equal(original.parentImageId, null);
+  assert.equal(original.origin.kind, 'generation');
+  assert.equal(original.status, 'current');
+  assert.throws(
+    () => validateGalleryReceipt({
+      ...original,
+      asset: { ...original.asset, key: '角色:CHAR-001-EP1' }
+    }),
+    /资产信息无效/u
+  );
+});

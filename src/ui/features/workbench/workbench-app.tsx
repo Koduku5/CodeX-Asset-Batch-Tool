@@ -11,6 +11,7 @@ import {
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 import { PendingAssetDialog } from "@/features/pending-assets/pending-asset-dialog"
+import { GalleryLauncher } from "@/features/gallery/gallery-dialog"
 import { AgentChatCard } from "@/features/workbench/agent-chat-card"
 import { WorkbenchPipelineOverview } from "@/features/workbench/workbench-pipeline-overview"
 import { WorkbenchProjectPanel } from "@/features/workbench/workbench-project-panel"
@@ -30,6 +31,7 @@ import {
 } from "@/features/workbench/workbench-types"
 import {
   controlAdapter,
+  galleryAdapter,
 } from "@/features/workbench/workbench-adapters"
 import {
   safeMessage,
@@ -321,6 +323,7 @@ export default function App() {
                     <p className="mt-1 text-xs text-muted-foreground">当前项目独立使用目录、Cache、输出、队列与锁。</p>
                   </div>
                 <div className="flex shrink-0 flex-wrap gap-2 sm:self-end" aria-label="当前项目目录操作">
+                  <GalleryLauncher adapter={galleryAdapter} projectId={activeProjectId} projectName={activeProject?.displayName ?? null} notify={notify} />
                   <Button variant="outline" size="sm" onClick={() => void openDirectory("project")} disabled={!activeProject}><FolderOpen />项目文件夹</Button>
                   <Button variant="outline" size="sm" onClick={() => void openDirectory("output")} disabled={!activeProject}><FileOutput />输出文件夹</Button>
                   <Button variant="ghost" size="icon-sm" onClick={() => void refreshProjects()} disabled={projectsLoading} aria-label="刷新项目"><RefreshCw className={cn(projectsLoading && "animate-spin")} /></Button>

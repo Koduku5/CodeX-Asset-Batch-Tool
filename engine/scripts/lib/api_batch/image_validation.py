@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import struct
 import threading
@@ -190,6 +191,36 @@ def valid_png(path: Path) -> bool:
             _VALIDATION_CACHE.pop(stale_key, None)
         _VALIDATION_CACHE[cache_key] = result
     return result
+
+
+def read_validated_png_snapshot(path: Path) -> dict | None:
+    """Return a stable content/dimension snapshot for one validated PNG."""
+    try:
+        before = path.stat()
+        if (
+            not path.is_file()
+            or before.st_size <= 0
+            or before.st_size > MAX_IMAGE_RESPONSE_BYTES
+        ):
+            return None
+        raw = path.read_bytes()
+        after = path.stat()
+    except (FileNotFoundError, IsADirectoryError, OSError):
+        return None
+    if (
+        (after.st_size, after.st_mtime_ns) != (before.st_size, before.st_mtime_ns)
+        or len(raw) != after.st_size
+        or not _validate_png_bytes(raw)
+    ):
+        return None
+    width, height = struct.unpack_from(">II", raw, 16)
+    return {
+        "size": after.st_size,
+        "mtimeNs": after.st_mtime_ns,
+        "sha256": hashlib.sha256(raw).hexdigest(),
+        "width": width,
+        "height": height,
+    }
 
 
 def read_stable_reference_bytes(path: Path) -> bytes | None:

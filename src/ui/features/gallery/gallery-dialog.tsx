@@ -1,0 +1,231 @@
+import * as React from "react"
+import {
+  ImageIcon,
+  Images,
+  LoaderCircle,
+  RefreshCw,
+  Search,
+  Sparkles,
+  X,
+} from "lucide-react"
+
+import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
+import { Checkbox } from "@/components/ui/checkbox"
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog"
+import { Input } from "@/components/ui/input"
+import { Label } from "@/components/ui/label"
+import {
+  GALLERY_ASSET_TYPES,
+} from "@/features/gallery/gallery-constants"
+import { GalleryGrid, GalleryGridSkeleton } from "@/features/gallery/gallery-grid"
+import { GalleryLightbox } from "@/features/gallery/gallery-lightbox"
+import { GalleryRevisionDialog } from "@/features/gallery/gallery-revision-dialog"
+import type {
+  GalleryAdapterLike,
+  GalleryNotify,
+} from "@/features/gallery/gallery-types"
+import { useGallery } from "@/features/gallery/use-gallery"
+import { cn } from "@/lib/utils"
+
+export function GalleryLauncher({
+  adapter,
+  projectId,
+  projectName,
+  notify,
+}: {
+  adapter: GalleryAdapterLike
+  projectId: string | null
+  projectName: string | null
+  notify: GalleryNotify
+}) {
+  const [open, setOpen] = React.useState(false)
+
+  React.useEffect(() => setOpen(false), [projectId])
+
+  return (
+    <>
+      <Button variant="outline" size="sm" onClick={() => setOpen(true)} disabled={!projectId}>
+        <Images />图库
+      </Button>
+      <GalleryDialog
+        open={open}
+        onOpenChange={setOpen}
+        adapter={adapter}
+        projectId={projectId}
+        projectName={projectName}
+        notify={notify}
+      />
+    </>
+  )
+}
+
+export function GalleryDialog({
+  open,
+  onOpenChange,
+  adapter,
+  projectId,
+  projectName,
+  notify,
+}: {
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  adapter: GalleryAdapterLike
+  projectId: string | null
+  projectName: string | null
+  notify: GalleryNotify
+}) {
+  const gallery = useGallery({ adapter, notify, open, projectId })
+  const [revisionOpen, setRevisionOpen] = React.useState(false)
+  const selectedAssets = React.useMemo(
+    () => (gallery.state?.assets ?? []).filter((asset) => gallery.selectedImageIds.has(asset.currentImageId)),
+    [gallery.selectedImageIds, gallery.state?.assets],
+  )
+  const orderedSelectedImageIds = React.useMemo(
+    () => selectedAssets.map((asset) => asset.currentImageId),
+    [selectedAssets],
+  )
+  const imageUrl = React.useCallback(
+    (imageId: string) => projectId ? adapter.imageUrl({ projectId, imageId }) : "",
+    [adapter, projectId],
+  )
+
+  React.useEffect(() => setRevisionOpen(false), [open, projectId])
+
+  return (
+    <>
+      <Dialog open={open} onOpenChange={onOpenChange}>
+        <DialogContent className="grid h-[calc(100dvh-1.5rem)] w-[calc(100vw-1.5rem)] max-w-none grid-rows-[auto_auto_minmax(0,1fr)_auto] gap-0 overflow-hidden p-0 sm:p-0">
+          <DialogHeader className="border-b px-5 py-4 sm:px-6">
+            <div className="flex flex-wrap items-center gap-2">
+              <DialogTitle className="flex items-center gap-2"><Images className="size-5" />项目图库</DialogTitle>
+              {projectName && <Badge variant="outline">{projectName}</Badge>}
+              {gallery.state && <Badge variant="muted">{gallery.state.assets.length} 项资产</Badge>}
+            </div>
+            <DialogDescription>
+              每项资产只显示图库当前版本；打开大图可查看全部历史版本、提示词与返修记录。
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="flex flex-col gap-3 border-b bg-muted/10 px-5 py-3 lg:flex-row lg:items-center lg:justify-between sm:px-6">
+            <fieldset className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2">
+              <legend className="sr-only">按资产类型筛选</legend>
+              {GALLERY_ASSET_TYPES.map(({ value, label }) => (
+                <div key={value} className="flex items-center gap-1.5">
+                  <Checkbox
+                    id={`gallery-filter-${value}`}
+                    checked={gallery.enabledTypes.has(value)}
+                    onCheckedChange={(checked) => gallery.toggleType(value, checked === true)}
+                  />
+                  <Label htmlFor={`gallery-filter-${value}`} className="text-xs font-normal">{label}</Label>
+                </div>
+              ))}
+            </fieldset>
+            <div className="flex shrink-0 items-center gap-2">
+              <div className="relative w-full min-w-0 sm:w-72">
+                <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
+                <Input
+                  value={gallery.query}
+                  onChange={(event) => gallery.setQuery(event.target.value)}
+                  className="pr-8 pl-8"
+                  placeholder="搜索资产 ID 或名称"
+                  aria-label="搜索资产 ID 或名称"
+                />
+                {gallery.query && (
+                  <button type="button" className="absolute top-1/2 right-1.5 grid size-7 -translate-y-1/2 place-items-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground" onClick={() => gallery.setQuery("")} aria-label="清空搜索">
+                    <X className="size-3.5" />
+                  </button>
+                )}
+              </div>
+              <Button variant="ghost" size="icon-sm" onClick={() => void gallery.refresh()} disabled={gallery.loading || gallery.refreshing || !projectId} aria-label="刷新图库">
+                <RefreshCw className={cn((gallery.loading || gallery.refreshing) && "animate-spin")} />
+              </Button>
+            </div>
+          </div>
+
+          <main className="min-h-0 overflow-y-auto p-4 sm:p-5" aria-busy={gallery.loading || gallery.refreshing}>
+            {gallery.error && gallery.state && (
+              <div role="alert" className="mb-4 flex items-center justify-between gap-3 rounded-lg border border-destructive/35 bg-destructive/8 px-4 py-3 text-xs">
+                <span>{gallery.error}</span>
+                <Button variant="outline" size="sm" onClick={() => void gallery.refresh()}>重试</Button>
+              </div>
+            )}
+            {gallery.loading && !gallery.state ? (
+              <GalleryGridSkeleton />
+            ) : gallery.error && !gallery.state ? (
+              <div className="grid min-h-72 place-items-center text-center">
+                <div><ImageIcon className="mx-auto size-10 text-destructive/70" /><p role="alert" className="mt-3 text-sm font-semibold">{gallery.error}</p><Button variant="outline" className="mt-4" onClick={() => void gallery.refresh()}><RefreshCw />重新读取</Button></div>
+              </div>
+            ) : !gallery.state?.assets.length ? (
+              <div className="grid min-h-72 place-items-center text-center text-muted-foreground">
+                <div><ImageIcon className="mx-auto size-12 opacity-55" /><p className="mt-3 text-sm font-semibold text-foreground">这个项目还没有图库图片</p><p className="mt-1 text-xs">完成资产出图后，结果会自动归入这里。</p></div>
+              </div>
+            ) : !gallery.visibleAssets.length ? (
+              <div className="grid min-h-72 place-items-center text-center text-muted-foreground">
+                <div><Search className="mx-auto size-10 opacity-55" /><p className="mt-3 text-sm font-semibold text-foreground">没有匹配的资产</p><p className="mt-1 text-xs">调整类型筛选或搜索关键词后重试。</p></div>
+              </div>
+            ) : (
+              <GalleryGrid
+                assets={gallery.visibleAssets}
+                imageUrl={imageUrl}
+                selectedImageIds={gallery.selectedImageIds}
+                onOpen={gallery.openLightbox}
+                onToggleSelection={gallery.toggleSelection}
+              />
+            )}
+          </main>
+
+          <footer className="flex min-h-14 flex-wrap items-center justify-between gap-3 border-t bg-background px-5 py-3 sm:px-6">
+            <div className="min-w-0 text-xs" aria-live="polite">
+              {orderedSelectedImageIds.length ? (
+                <span><strong>已选择 {orderedSelectedImageIds.length} 张</strong><span className="ml-2 text-muted-foreground">返修会保留所有原图与版本</span></span>
+              ) : (
+                <span className="text-muted-foreground">勾选一张或多张当前版本图片后可统一返修</span>
+              )}
+            </div>
+            <div className="flex items-center gap-2">
+              {orderedSelectedImageIds.length > 0 && <Button variant="ghost" size="sm" onClick={gallery.clearSelection}>清除选择</Button>}
+              <Button onClick={() => setRevisionOpen(true)} disabled={!orderedSelectedImageIds.length}>
+                <Sparkles />返修所选{orderedSelectedImageIds.length ? `（${orderedSelectedImageIds.length}）` : ""}
+              </Button>
+            </div>
+          </footer>
+        </DialogContent>
+      </Dialog>
+
+      <GalleryLightbox
+        open={open && Boolean(gallery.lightboxAsset)}
+        onOpenChange={gallery.setLightboxOpen}
+        asset={gallery.lightboxAsset}
+        imageUrl={imageUrl}
+        detailsByImageId={gallery.detailsByImageId}
+        detailLoadingIds={gallery.detailLoadingIds}
+        detailErrors={gallery.detailErrors}
+        loadImageDetail={gallery.loadImageDetail}
+        onSetCurrent={gallery.setCurrentVersion}
+        updatingImageId={gallery.updatingImageId}
+        notify={notify}
+      />
+
+      <GalleryRevisionDialog
+        open={open && revisionOpen}
+        onOpenChange={setRevisionOpen}
+        projectId={projectId}
+        assets={selectedAssets}
+        imageIds={orderedSelectedImageIds}
+        adapter={adapter}
+        notify={notify}
+        onCreated={async () => {
+          gallery.clearSelection()
+          await gallery.refresh()
+        }}
+      />
+    </>
+  )
+}
