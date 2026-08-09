@@ -1,9 +1,12 @@
 using System.IO;
+using System.Text.Json;
 
 namespace KA.PromptStudio.Desktop;
 
 internal sealed record DesktopPaths(
     string NodeExecutable,
+    string PythonExecutable,
+    string NodeModulesRoot,
     string SidecarEntry,
     string SoftwareRoot,
     string EngineRoot,
@@ -26,13 +29,45 @@ internal sealed record DesktopPaths(
         var sidecarEntry = ResolveOptionalFile("KA_PROMPT_STUDIO_SIDECAR")
             ?? FindSidecarEntry(engineRoot)
             ?? throw new FileNotFoundException("找不到 desktop-entry.mjs。请保留程序旁边的 sidecar 目录，或设置 KA_PROMPT_STUDIO_SIDECAR。");
-        var nodeExecutable = ResolveOptionalFile("KA_PROMPT_STUDIO_NODE")
-            ?? FindNodeExecutable()
-            ?? throw new FileNotFoundException("找不到 Node.js 运行时。发行包应在 runtime/node/node.exe 内附带运行时。");
+        var packagedNodeExecutable = Path.Combine(AppContext.BaseDirectory, "runtime", "node", "node.exe");
+        var packagedRuntimeRoot = Path.Combine(AppContext.BaseDirectory, "runtime");
+        var packagedRuntimeManifest = Path.Combine(packagedRuntimeRoot, "runtime-manifest.json");
+        var releaseManifest = Path.Combine(AppContext.BaseDirectory, "release-manifest.json");
+        var usesPackagedRuntime = File.Exists(packagedRuntimeManifest)
+            || Directory.Exists(packagedRuntimeRoot)
+            || File.Exists(releaseManifest);
+        string nodeExecutable;
+        string pythonExecutable;
+        string nodeModulesRoot;
+        if (usesPackagedRuntime)
+        {
+            // An installed release is hermetic: developer overrides cannot silently replace
+            // one member of the validated runtime set with a PATH or cache dependency.
+            VerifyPackagedRuntimeManifest();
+            if (!File.Exists(packagedNodeExecutable))
+                throw new FileNotFoundException(
+                    "发行包运行时合同不完整：缺少 runtime/node/node.exe。",
+                    packagedNodeExecutable);
+            nodeExecutable = packagedNodeExecutable;
+            pythonExecutable = FindPythonExecutable(requirePackagedRuntime: true)!;
+            nodeModulesRoot = FindNodeModulesRoot(requirePackagedRuntime: true)!;
+        }
+        else
+        {
+            nodeExecutable = ResolveOptionalFile("KA_PROMPT_STUDIO_NODE")
+                ?? FindNodeExecutable()
+                ?? throw new FileNotFoundException("找不到 Node.js 运行时。发行包应在 runtime/node/node.exe 内附带运行时。");
+            pythonExecutable = ResolveOptionalFile("KA_PROMPT_STUDIO_PYTHON")
+                ?? FindPythonExecutable(requirePackagedRuntime: false)
+                ?? throw new FileNotFoundException("找不到 Python 运行时。请设置 KA_PROMPT_STUDIO_PYTHON，或使用包含 runtime/python/python.exe 的完整发行包。");
+            nodeModulesRoot = ResolveOptionalDirectory("KA_PROMPT_STUDIO_NODE_MODULES")
+                ?? FindNodeModulesRoot(requirePackagedRuntime: false)
+                ?? throw new DirectoryNotFoundException("找不到 @oai/artifact-tool 模块目录。请设置 KA_PROMPT_STUDIO_NODE_MODULES，或使用完整发行包。");
+        }
 
         var webViewDataRoot = Path.Combine(softwareRoot, ".local", "desktop", "WebView2");
         Directory.CreateDirectory(webViewDataRoot);
-        return new DesktopPaths(nodeExecutable, sidecarEntry, softwareRoot, engineRoot, webViewDataRoot);
+        return new DesktopPaths(nodeExecutable, pythonExecutable, nodeModulesRoot, sidecarEntry, softwareRoot, engineRoot, webViewDataRoot);
     }
 
     private static string FindApplicationRoot(string engineRoot)
@@ -144,6 +179,76 @@ internal sealed record DesktopPaths(
             {
                 var candidate = Path.Combine(segment.Trim('"'), "node.exe");
                 if (File.Exists(candidate)) return Path.GetFullPath(candidate);
+            }
+            catch (Exception) when (segment.Length > 0)
+            {
+                // Ignore malformed PATH entries and continue with the fixed candidates.
+            }
+        }
+        return null;
+    }
+
+    private static string? FindPythonExecutable(bool requirePackagedRuntime)
+    {
+        var packaged = Path.Combine(AppContext.BaseDirectory, "runtime", "python", "python.exe");
+        if (File.Exists(packaged)) return packaged;
+        if (requirePackagedRuntime)
+            throw new FileNotFoundException("发行包运行时合同不完整：缺少 runtime/python/python.exe。", packaged);
+
+        var profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var codexRuntime = Path.Combine(profile, ".cache", "codex-runtimes", "codex-primary-runtime", "dependencies", "python", "python.exe");
+        if (File.Exists(codexRuntime)) return codexRuntime;
+        return FindExecutableOnPath("python.exe", rejectWindowsAppsAlias: true);
+    }
+
+    private static void VerifyPackagedRuntimeManifest()
+    {
+        var manifestPath = Path.Combine(AppContext.BaseDirectory, "runtime", "runtime-manifest.json");
+        if (!File.Exists(manifestPath))
+            throw new FileNotFoundException("发行包运行时合同不完整：缺少 runtime/runtime-manifest.json。", manifestPath);
+        try
+        {
+            using var manifest = JsonDocument.Parse(File.ReadAllText(manifestPath), new JsonDocumentOptions { MaxDepth = 8 });
+            var root = manifest.RootElement;
+            if (root.GetProperty("version").GetInt32() != 1
+                || root.GetProperty("node").GetProperty("executable").GetString() != "runtime/node/node.exe"
+                || root.GetProperty("python").GetProperty("executable").GetString() != "runtime/python/python.exe"
+                || root.GetProperty("nodeModules").GetProperty("root").GetString() != "runtime/node/node_modules")
+            {
+                throw new InvalidDataException("发行包运行时 manifest 与桌面运行时合同不匹配。");
+            }
+        }
+        catch (Exception error) when (error is JsonException or KeyNotFoundException or InvalidOperationException)
+        {
+            throw new InvalidDataException("发行包运行时 manifest 结构无效。", error);
+        }
+    }
+
+    private static string? FindNodeModulesRoot(bool requirePackagedRuntime)
+    {
+        var packaged = Path.Combine(AppContext.BaseDirectory, "runtime", "node", "node_modules");
+        if (File.Exists(Path.Combine(packaged, "@oai", "artifact-tool", "package.json"))) return packaged;
+        if (requirePackagedRuntime)
+            throw new DirectoryNotFoundException("发行包运行时合同不完整：缺少 runtime/node/node_modules/@oai/artifact-tool/package.json。");
+
+        var profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var codexRuntime = Path.Combine(profile, ".cache", "codex-runtimes", "codex-primary-runtime", "dependencies", "node", "node_modules");
+        if (File.Exists(Path.Combine(codexRuntime, "@oai", "artifact-tool", "package.json"))) return codexRuntime;
+        return null;
+    }
+
+    private static string? FindExecutableOnPath(string executableName, bool rejectWindowsAppsAlias = false)
+    {
+        var path = Environment.GetEnvironmentVariable("PATH") ?? string.Empty;
+        foreach (var segment in path.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            try
+            {
+                var candidate = Path.Combine(segment.Trim('"'), executableName);
+                if (!File.Exists(candidate)) continue;
+                var full = Path.GetFullPath(candidate);
+                if (rejectWindowsAppsAlias && full.EndsWith(@"\Microsoft\WindowsApps\python.exe", StringComparison.OrdinalIgnoreCase)) continue;
+                return full;
             }
             catch (Exception) when (segment.Length > 0)
             {

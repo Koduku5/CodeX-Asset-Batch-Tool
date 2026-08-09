@@ -1,7 +1,8 @@
-import { randomUUID } from 'node:crypto';
-import { lstat, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
+
+import { writeJsonFileAtomic } from './storage/atomic-json-file.mjs';
 
 const MODEL_NAME = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/u;
 const REASONING_EFFORTS = Object.freeze(['minimal', 'low', 'medium', 'high', 'xhigh']);
@@ -151,13 +152,7 @@ export const createCodexRuntimeConfigStore = ({
       || settingsInfo.isSymbolicLink() || !settingsInfo.isDirectory()) {
       throw configError('CODEX_RUNTIME_CONFIG_UNSAFE', 'Codex 模型配置目录不安全', { status: 409 });
     }
-    const temporaryPath = join(settingsRoot, `.codex-runtime-${randomUUID()}.tmp`);
-    const backupPath = join(settingsRoot, `.codex-runtime-${randomUUID()}.bak`);
-    let hasBackup = false;
     try {
-      await writeFile(temporaryPath, `${JSON.stringify({ version: SETTINGS_VERSION, ...selected }, null, 2)}\n`, {
-        encoding: 'utf8', flag: 'wx', mode: 0o600
-      });
       let current = null;
       try {
         current = await lstat(settingsPath);
@@ -168,25 +163,12 @@ export const createCodexRuntimeConfigStore = ({
         if (current.isSymbolicLink() || !current.isFile()) {
           throw configError('CODEX_RUNTIME_CONFIG_UNSAFE', 'Codex 模型配置文件不安全', { status: 409 });
         }
-        await rename(settingsPath, backupPath);
-        hasBackup = true;
       }
-      await rename(temporaryPath, settingsPath);
-      if (hasBackup) await rm(backupPath, { force: true });
+      await writeJsonFileAtomic(settingsPath, { version: SETTINGS_VERSION, ...selected });
       return publicConfig({ ...selected, source: 'software-settings' });
     } catch (error) {
-      if (hasBackup) {
-        try {
-          await lstat(settingsPath);
-        } catch (targetError) {
-          if (targetError?.code === 'ENOENT') await rename(backupPath, settingsPath).catch(() => {});
-        }
-      }
       if (error instanceof CodexRuntimeConfigError) throw error;
       throw configError('CODEX_RUNTIME_CONFIG_WRITE_FAILED', 'Codex 模型配置保存失败', { status: 503, cause: error });
-    } finally {
-      await rm(temporaryPath, { force: true }).catch(() => {});
-      await rm(backupPath, { force: true }).catch(() => {});
     }
   };
 

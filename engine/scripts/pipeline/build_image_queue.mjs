@@ -33,6 +33,7 @@ import {
   buildPreservedProgressItems,
   countActiveCompatibleApiTasks,
 } from "../lib/image_queue_progress.mjs";
+import { requireCurrentValidationReceipt } from "../lib/validation_receipt.mjs";
 
 const args = process.argv.slice(2);
 const optionArgs = args.slice(1);
@@ -106,6 +107,7 @@ const lock = await acquirePipelineLock(lockPath, {
 });
 
 try {
+  const validationReceipt = await requireCurrentValidationReceipt(skillRoot);
   const previousQueue = await readJsonFile(queuePath, {
     fallback: null,
     label: "旧出图队列",
@@ -299,8 +301,16 @@ try {
     routingFingerprint,
     routingResourceFingerprints,
     eligibilityFingerprint,
+    validationReceipt,
     items,
   };
+  if (!referenceRedrawMode && items.length === 0) {
+    queue.emptyDelivery = {
+      version: 1,
+      reason: 'no_validated_assets',
+      assetCount: 0,
+    };
+  }
   if (conditionMatching) {
     queue.conditionMatching = {
       version: 1,
@@ -412,6 +422,7 @@ try {
           builtAt,
           routingFingerprint,
           eligibilityFingerprint,
+          emptyDelivery: queue.emptyDelivery ?? null,
         },
         null,
         2,

@@ -3,6 +3,7 @@ import { isAbsolute, resolve } from 'node:path';
 
 import { createApplicationServer } from './server.mjs';
 import { createIntinifyCanvasService } from './intinify-canvas-service.mjs';
+import { createApiBatchSupervisor } from './api-batch-supervisor.mjs';
 
 const READY_TYPE = 'ka-prompt-studio-ready';
 const READY_PROTOCOL_VERSION = 1;
@@ -34,7 +35,8 @@ const SAFE_CHILD_ENVIRONMENT_KEYS = Object.freeze([
   'ALLUSERSPROFILE', 'APPDATA', 'COMSPEC', 'HOMEDRIVE', 'HOMEPATH', 'LOCALAPPDATA',
   'NUMBER_OF_PROCESSORS', 'OS', 'PATH', 'PATHEXT', 'PROCESSOR_ARCHITECTURE',
   'PROGRAMDATA', 'PROGRAMFILES', 'PROGRAMFILES(X86)', 'SYSTEMDRIVE', 'SYSTEMROOT',
-  'TEMP', 'TMP', 'USERDOMAIN', 'USERNAME', 'USERPROFILE', 'WINDIR'
+  'TEMP', 'TMP', 'USERDOMAIN', 'USERNAME', 'USERPROFILE', 'WINDIR',
+  'KA_NODE_RUNTIME', 'KA_PYTHON_RUNTIME', 'KA_NODE_MODULES'
 ]);
 
 const safeChildEnvironment = () => Object.fromEntries(
@@ -57,38 +59,10 @@ const openProjectFolder = async (projectRoot) => {
   child.unref();
 };
 
-const openApiSettings = async ({ projectRoot, scriptPath, configuration }) => {
-  if (process.platform !== 'win32') throw new Error('当前系统不支持打开无限画板 API 配置');
-  const child = spawn('powershell.exe', [
-    '-NoProfile',
-    '-ExecutionPolicy',
-    'Bypass',
-    '-File',
-    scriptPath
-  ], {
-    cwd: projectRoot,
-    detached: true,
-    stdio: 'ignore',
-    env: {
-      ...safeChildEnvironment(),
-      KA_API_BASE_URL: configuration.baseUrl,
-      KA_API_USERNAME: configuration.username,
-      KA_API_PASSWORD: configuration.password,
-      KA_API_MAX_WORKERS: String(configuration.maxWorkers),
-      KA_API_ASPECT_RATIO: configuration.aspectRatio,
-      KA_API_IMAGE_SIZE: configuration.imageSize
-    }
-  });
-  await new Promise((resolveSpawn, rejectSpawn) => {
-    child.once('spawn', resolveSpawn);
-    child.once('error', rejectSpawn);
-  });
-  child.unref();
-};
-
 const canvasService = createIntinifyCanvasService();
+const apiBatchSupervisor = createApiBatchSupervisor();
 
-const startApiBatch = async ({ projectRoot, scriptPath, configuration }) => {
+const startApiBatch = async ({ projectId, projectRoot, scriptPath, configuration }) => {
   if (process.platform !== 'win32') throw new Error('当前系统不支持无限画板 API 批量任务');
   const redrawConfiguration = configuration.operation === 'directory_redraw'
     ? Buffer.from(JSON.stringify({
@@ -100,20 +74,20 @@ const startApiBatch = async ({ projectRoot, scriptPath, configuration }) => {
   const promptTemplates = configuration.operation === 'generate'
     ? Buffer.from(JSON.stringify(configuration.promptTemplates), 'utf8').toString('base64')
     : '';
-  const child = spawn('powershell.exe', [
-    '-NoProfile',
-    '-ExecutionPolicy',
-    'Bypass',
-    '-File',
-    scriptPath,
-    '-Headless',
-    '-Operation',
-    configuration.operation
-  ], {
+  return apiBatchSupervisor.start({
+    projectId,
+    executable: 'powershell.exe',
+    argumentsList: [
+      '-NoProfile',
+      '-ExecutionPolicy',
+      'Bypass',
+      '-File',
+      scriptPath,
+      '-Headless',
+      '-Operation',
+      configuration.operation
+    ],
     cwd: projectRoot,
-    detached: true,
-    windowsHide: true,
-    stdio: 'ignore',
     env: {
       ...safeChildEnvironment(),
       KA_API_BASE_URL: configuration.baseUrl,
@@ -126,13 +100,9 @@ const startApiBatch = async ({ projectRoot, scriptPath, configuration }) => {
       KA_API_IMAGE_SIZE: configuration.imageSize,
       ...(promptTemplates ? { KA_API_PROMPT_TEMPLATES_B64: promptTemplates } : {}),
       ...(redrawConfiguration ? { KA_REDRAW_CONFIG_B64: redrawConfiguration } : {})
-    }
+    },
+    redactions: [configuration.password, configuration.username]
   });
-  await new Promise((resolveSpawn, rejectSpawn) => {
-    child.once('spawn', resolveSpawn);
-    child.once('error', rejectSpawn);
-  });
-  child.unref();
 };
 
 let exiting = false;
@@ -140,10 +110,10 @@ const exitCleanly = () => {
   if (exiting) return;
   exiting = true;
   process.exitCode = 0;
-  setImmediate(() => process.exit(0));
+  void apiBatchSupervisor.shutdown().finally(() => setImmediate(() => process.exit(0)));
 };
 
-  const server = createApplicationServer({
+const server = createApplicationServer({
   desktopMode: true,
   capabilityToken,
   nativeCapabilityToken,
@@ -153,9 +123,9 @@ const exitCleanly = () => {
   skillsRoot,
   ...(staticDirectory ? { staticDirectory } : {}),
   desktopOpenDirectory: openProjectFolder,
-  desktopOpenApiSettings: openApiSettings,
   desktopLoadApiCatalog: (configuration) => canvasService.loadCatalog(configuration),
   desktopStartApiBatch: startApiBatch,
+  desktopGetApiBatchStatus: (input) => apiBatchSupervisor.getProjectStatus(input),
   onShutdown: exitCleanly
 });
 
@@ -183,7 +153,10 @@ const closeForSignal = () => {
   exiting = true;
   const forceExit = setTimeout(() => process.exit(0), 1500);
   forceExit.unref();
-  void Promise.resolve(server.shutdownTasks?.()).finally(() => {
+  void Promise.allSettled([
+    Promise.resolve(server.shutdownTasks?.()),
+    apiBatchSupervisor.shutdown()
+  ]).finally(() => {
     server.close(() => process.exit(0));
     server.closeIdleConnections?.();
   });

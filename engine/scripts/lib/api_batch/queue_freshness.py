@@ -7,10 +7,78 @@ import json
 import os
 from pathlib import Path
 
+from asset_record_validation import VALIDATION_RECEIPT_VERSION, VALIDATOR_PROTOCOL_VERSION
+from asset_validation_receipt import validation_input_paths
 from api_batch.file_runtime import cached_file_sha256, is_within
 from api_batch.image_validation import valid_reference_image
 from api_batch.progress_store import clean_text
 from api_batch.queue_validation import queue_operation, safe_relative_parts, valid_api_prompt_batch
+from world_records_protocol import canonical_sha256
+
+
+def validation_receipt_errors(queue: dict, *, skill_root: Path) -> list[str]:
+    binding = queue.get("validationReceipt")
+    binding_fields = {
+        "version",
+        "validatorProtocolVersion",
+        "snapshotFingerprint",
+        "validatedAt",
+    }
+    if not isinstance(binding, dict) or set(binding) != binding_fields:
+        return ["队列缺少正式资产校验回执绑定"]
+    receipt_path = skill_root / "cache" / ".validation_receipt.json"
+    try:
+        receipt = json.loads(receipt_path.read_text(encoding="utf-8-sig"))
+    except (OSError, json.JSONDecodeError):
+        return ["正式资产校验回执不存在或无法读取"]
+    receipt_fields = binding_fields | {"files"}
+    if (
+        not isinstance(receipt, dict)
+        or set(receipt) != receipt_fields
+        or receipt.get("version") != VALIDATION_RECEIPT_VERSION
+        or receipt.get("validatorProtocolVersion") != VALIDATOR_PROTOCOL_VERSION
+        or not isinstance(receipt.get("snapshotFingerprint"), str)
+        or len(receipt["snapshotFingerprint"]) != 64
+        or not isinstance(receipt.get("validatedAt"), str)
+        or not isinstance(receipt.get("files"), list)
+        or not receipt["files"]
+    ):
+        return ["正式资产校验回执结构、版本或协议无效"]
+    if any(binding.get(field) != receipt.get(field) for field in binding_fields):
+        return ["正式资产校验回执与队列绑定不一致"]
+    if canonical_sha256({"files": receipt["files"]}) != receipt["snapshotFingerprint"]:
+        return ["正式资产校验回执指纹无效"]
+
+    receipt_files: dict[str, str] = {}
+    for item in receipt["files"]:
+        if (
+            not isinstance(item, dict)
+            or set(item) != {"path", "sha256"}
+            or not isinstance(item.get("path"), str)
+            or not isinstance(item.get("sha256"), str)
+            or item["path"] in receipt_files
+        ):
+            return ["正式资产校验回执文件清单无效"]
+        receipt_files[item["path"]] = item["sha256"]
+    try:
+        expected_paths = {
+            path.relative_to(skill_root.resolve()).as_posix(): path
+            for path in validation_input_paths(skill_root)
+        }
+    except (OSError, RuntimeError, ValueError) as error:
+        return [f"无法确认当前资产校验输入：{error}"]
+    if set(receipt_files) != set(expected_paths):
+        return ["资产校验输入集合已变化"]
+    errors = []
+    for relative_path, path in expected_paths.items():
+        expected = receipt_files[relative_path]
+        try:
+            current = cached_file_sha256(path) if path.is_file() else "missing"
+        except OSError:
+            current = "missing"
+        if current != expected:
+            errors.append(f"资产校验输入已变化：{relative_path}")
+    return errors
 
 
 def resolve_skill_file(relative_path: str, label: str, skill_root: Path) -> Path:
@@ -112,6 +180,7 @@ def queue_freshness_errors(
         return list(dict.fromkeys(reference_errors))
 
     errors = []
+    errors.extend(validation_receipt_errors(queue, skill_root=skill_root))
     pending_path = cache_dir / "待确认记录.json"
     try:
         if file_sha256(pending_path) != queue.get("eligibilityFingerprint"):
@@ -173,6 +242,7 @@ def queue_execution_fingerprint(queue: dict, *, api_fingerprint: str) -> str:
         "builtAt": queue.get("builtAt"),
         "routingFingerprint": queue.get("routingFingerprint"),
         "eligibilityFingerprint": queue.get("eligibilityFingerprint"),
+        "validationReceipt": queue.get("validationReceipt"),
         "apiExecutionFingerprint": api_fingerprint,
         "items": item_payloads,
     }

@@ -806,6 +806,39 @@ test('running tasks can be paused and shutdown interrupts every child before rej
   assert.deepEqual(signals, ['SIGTERM', 'SIGTERM']);
 });
 
+test('a paused task keeps the project occupied until both its parent and tree terminator close', async (context) => {
+  const root = await makeProjectRoot();
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const child = makeChild();
+  child.kill = () => true;
+  const killer = new EventEmitter();
+  const terminations = [];
+  const runner = createPipelineTaskRunner({
+    resolveProjectRoot: async () => root,
+    materializeProjectRuntime: async () => {},
+    spawnImpl: () => child,
+    terminateProcessTree: (selected, options) => {
+      terminations.push([selected, options]);
+      return killer;
+    },
+    createTaskId: () => 'task-wait-for-tree-termination'
+  });
+  const task = runner.startTask({ projectId: 'alpha', action: 'split' });
+  await waitFor(() => runner.getTask(task.taskId), (value) => value.status === 'running');
+
+  await runner.pauseTask(task.taskId);
+  child.emit('close', null);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(runner.getTask(task.taskId).status, 'pausing');
+  assert.equal(runner.hasActiveTask('alpha'), true);
+  assert.deepEqual(terminations, [[child, { force: false }]]);
+
+  killer.emit('close', 0);
+  const paused = await waitFor(() => runner.getTask(task.taskId), (value) => value.status === 'paused');
+  assert.equal(paused.finishedAt !== null, true);
+  assert.equal(runner.hasActiveTask('alpha'), false);
+});
+
 test('project-idle operations reject active tasks and block new tasks until the operation finishes', async (context) => {
   const root = await makeProjectRoot();
   context.after(() => rm(root, { recursive: true, force: true }));

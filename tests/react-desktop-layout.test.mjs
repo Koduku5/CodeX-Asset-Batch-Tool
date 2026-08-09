@@ -108,17 +108,17 @@ test('React desktop shell preserves the production-first single-column layout', 
   assert.match(app, /<Card className="gap-3 py-4 shadow-panel">/u);
   assert.match(app, /titleClassName="text-lg"/u);
   assert.match(app, /activeTaskActuallyRunning/u);
-  assert.match(app, /const projectStageElapsedSeconds = activeProjectId \? stageElapsedSeconds\[activeProjectId\] : null[\s\S]*const projectElapsedSeconds = activeProjectId && loadedProjectIds\.current\.has\(activeProjectId\)[\s\S]*Object\.values\(projectStageElapsedSeconds \?\? \{\}\)\.reduce\(\(total, seconds\) => total \+ seconds, 0\)[\s\S]*: undefined/u);
+  assert.match(app, /materializeProjectStageTimings\([\s\S]*const projectElapsedSeconds = activeProjectId && loadedProjectIds\.current\.has\(activeProjectId\)[\s\S]*Object\.values\(projectStageElapsedSeconds \?\? \{\}\)\.reduce\(\(total, seconds\) => total \+ seconds, 0\)[\s\S]*: undefined/u);
   assert.doesNotMatch(app, /activeTaskStartedAtMs|activeTaskFinishedAtMs/u);
   assert.match(app, /stage\.id === activeTaskStageId[\s\S]*activeStageElapsedSeconds/u);
   assert.match(app, /stageElapsedSeconds[\s\S]*completedElapsedSeconds/u);
   assert.match(app, /controlAdapter\.getStageTimings/u);
   assert.match(app, /loadPromises[\s\S]*getProjectStageTimings[\s\S]*loadStageTimings\(projectId\)/u);
   assert.match(app, /from "@\/services\/stage-timing-persistence\.mjs"/u);
-  assert.match(app, /saveStageTimingsWithRetry\(controlAdapter, projectId, stages\)/u);
-  assert.match(timingPersistence, /const SAVE_RETRY_DELAYS_MS = \[0, 250, 1000\][\s\S]*export async function saveStageTimingsWithRetry/u);
-  assert.match(app, /activeStageTiming\.stageId\]: elapsedSeconds/u);
-  assert.match(app, /!loadedProjectIds\.current\.has\(activeProjectId\)[\s\S]*!activeTaskActuallyRunning/u);
+  assert.match(app, /createStageTimingSaveCoordinator\([\s\S]*CHECKPOINT_INTERVAL_MS/u);
+  assert.match(timingPersistence, /const SAVE_RETRY_DELAYS_MS = \[0, 250, 1000\][\s\S]*export async function saveStageTimingsWithRetry[\s\S]*export function createStageTimingSaveCoordinator/u);
+  assert.match(app, /reconcileStageTimingModel\([\s\S]*activeStageTimingsRef\.current = reconciled\.segmentsByProject/u);
+  assert.match(app, /loadedProjectIds\.current\.has\(projectId\)[\s\S]*observations\.push/u);
   assert.match(app, /resumesAfterDesktopRestart/u);
   assert.match(app, /stage\.state === "complete" \? completedElapsedSeconds/u);
   assert.match(app, /\{isRunning \? "已运行" : "用时"\}/u);
@@ -174,6 +174,8 @@ test('React desktop shell preserves the production-first single-column layout', 
   assert.match(app, /codexAgentChatAdapter\.sendMessage/u);
   assert.match(app, /codexAgentChatAdapter\.getSession/u);
   assert.match(app, /codexAgentChatAdapter\.cancelSession/u);
+  assert.match(app, /codexAgentChatAdapter\.getLatestSession/u);
+  assert.match(app, /codexAgentChatAdapter\.forgetLatestSession/u);
 });
 
 test('pending asset review separates model rules, record editing, and dialog orchestration', async () => {
@@ -226,9 +228,17 @@ test('workbench separates controllers, shared domains and app orchestration', as
   assert.match(statusBar, /export function WorkbenchStatusBar[\s\S]*export function CodexStatusCard/u);
   assert.match(taskActivity, /export function WorkbenchTaskActivity/u);
   assert.match(codexController, /export function useWorkbenchCodex[\s\S]*codexStatusAdapter\.startLogin\(\)[\s\S]*codexAgentChatAdapter\.sendMessage/u);
+  assert.match(codexController, /activeSession\.messages[\s\S]{0,240}proposalConfirmed === true/u);
+  assert.match(codexController, /codexAgentChatAdapter\.confirmProposal\(\{ projectId, sessionId, messageId \}\)/u);
+  assert.match(app, /confirmingAgentProposals\.current\.has\(proposalKey\)/u);
+  assert.match(app, /if \(!\(await markProposalConfirmed\(messageId\)\)\) return[\s\S]{0,240}await runTask/u);
+  assert.doesNotMatch(codexController, /readStoredAgentSessions/u);
   assert.match(projectController, /export function useWorkbenchProjects[\s\S]*workspaceAdapter\.listProjects\(\)[\s\S]*controlAdapter\.createProject/u);
-  assert.match(stageTimings, /export function useWorkbenchStageTimings[\s\S]*saveStageTimingsWithRetry/u);
-  assert.match(taskController, /export function useWorkbenchTasks[\s\S]*controlAdapter\.getTask[\s\S]*controlAdapter\.listTasks/u);
+  assert.match(projectController, /selectionIntent[\s\S]*intent !== selectionIntent\.current/u);
+  assert.doesNotMatch(projectController, /if \(!activeProjectId\) \{[\s\S]{0,180}if \(drawerOpen\) return/u);
+  assert.match(app, /if \(drawerOpen\) return[\s\S]{0,220}pendingAssetCount/u);
+  assert.match(stageTimings, /export function useWorkbenchStageTimings[\s\S]*createStageTimingSaveCoordinator[\s\S]*checkpointStageTimingModel/u);
+  assert.match(taskController, /export function useWorkbenchTasks[\s\S]*taskRevisionByProject[\s\S]*watchTaskWithRecovery[\s\S]*controlAdapter\.getTask[\s\S]*controlAdapter\.listTasks/u);
   assert.match(adapters, /export const workspaceAdapter = new ProjectWorkspaceAdapter\(\)[\s\S]*export const routeClassifierAdapter/u);
   assert.match(constants, /export const STYLES[\s\S]*export const ROUTE_LIST_PAGE_SIZE/u);
   assert.match(primitives, /export function StatusDot[\s\S]*export function EmptyState/u);
@@ -341,7 +351,11 @@ test('Prompt Studio React migration keeps the four left modes and test workbench
   assert.match(ui, /id="api-password"/u);
   assert.match(ui, /id="api-workers"/u);
   assert.match(ui, /具备 image_generation 能力的模型/u);
-  assert.match(ui, /Infinite Canvas API 批量出图已在后台启动/u);
+  assert.match(ui, /Infinite Canvas API 批量出图已受理，正在跟踪执行结果/u);
+  assert.match(ui, /getApiBatchStatus/u);
+  assert.match(ui, /notifyTerminal: false/u);
+  assert.match(ui, /let outageReported = false[\s\S]*failures > 5 && !outageReported[\s\S]*正在继续重连/u);
+  assert.doesNotMatch(ui, /failures > 5\) \{[\s\S]{0,180}return/u);
   assert.doesNotMatch(ui, /API 后端界面已保留|正式 API 任务桥尚未接入|id="api-key"|id="api-endpoint"/u);
 });
 
@@ -460,7 +474,7 @@ test('route preset and branch exchange uses desktop save and atomic multi-file c
   assert.match(app, /已新建独立预设/u);
   assert.match(app, /templates: activePreset\.templates/u);
   assert.match(app, /templates: clone\(artifact\.value\.templates\)/u);
-  assert.match(app, /readTemplateDraft\(activePreset\?\.templates/u);
+  assert.match(app, /readTemplateDraft\([\s\S]*requested\.templates/u);
   assert.match(app, /withTemplateDraft\(activePreset\.templates/u);
   assert.match(app, /导入分支（可多选）/u);
   assert.match(app, /type="file" accept="\.json" multiple/u);
@@ -484,8 +498,10 @@ test('route preset and branch exchange uses desktop save and atomic multi-file c
   assert.match(routeController, /const presetActions = useRoutePresetActions/u);
   assert.match(routeController, /const classificationStudio = useRouteClassification/u);
   assert.doesNotMatch(routeSource, /React\.useState|React\.useEffect|catalogAdapter\.|routeAdminAdapter\./u);
-  assert.match(routePresetActions, /planRouteImport\(\{ activePreset, files, mode, presets \}\)/u);
-  assert.match(routePresetActions, /routePresetNameKey\(entry\.name\) === routePresetNameKey\(preset\.name\)/u);
+  assert.match(routePresetActions, /const snapshot = importStateRef\.current!\.snapshot\(\)/u);
+  assert.match(routePresetActions, /planRouteImport\(\{[\s\S]{0,240}presets: snapshotPresets/u);
+  assert.match(routePresetActions, /isCurrent\(snapshot\.generation\)/u);
+  assert.match(routePresetActions, /routePresetMergeTargetIndex\(preset, next\)/u);
   assert.match(routePresetActions, /setSelectedModuleId\(selectedModule\?\.id \?\? null\)/u);
   assert.match(routePresetActions, /setModule\(selectedModule\)/u);
   assert.match(routeImportPlanner, /function planPresetImports/u);
@@ -494,6 +510,8 @@ test('route preset and branch exchange uses desktop save and atomic multi-file c
   assert.doesNotMatch(promptDrawer, /localStorage|promptPresetStateAdapter/u);
   assert.match(presetStateHook, /promptPresetStateAdapter\.load\(\)/u);
   assert.match(presetStateHook, /promptPresetStateAdapter\.save\(/u);
+  assert.match(presetStateHook, /const requestedEditGeneration = editGeneration\.current[\s\S]*editedWhileLoading[\s\S]*!editedWhileLoading/u);
+  assert.match(presetStateHook, /const setActivePresetId[\s\S]{0,180}editGeneration\.current \+= 1[\s\S]{0,120}setActivePresetIdState/u);
   assert.match(templateController, /activePreset\?\.templates, asset, notify, referenceMode, style/u);
   assert.doesNotMatch(routeSource, /parseRouteExchangeArtifact|distinctVersions|createPresetPackage/u);
 });
@@ -592,7 +610,8 @@ test('background polling does not repaint heavy Prompt Studio editors while scro
   assert.doesNotMatch(app, /transition-\[transform,filter,border-radius\]/u);
   assert.doesNotMatch(app, /snapshotLoading|setSnapshotLoading/u);
   assert.doesNotMatch(app, /<MemoPromptStudioDrawer[\s\S]*?snapshot=\{snapshot\}/u);
-  assert.match(app, /if \(drawerOpen\) return[\s\S]*setInterval\(\(\) => void refreshProjects\(true\), 3000\)/u);
+  assert.match(app, /if \(drawerOpen\) return[\s\S]*await refreshProjects\(!initial\)[\s\S]*document\.hidden \? 12000 : 3000/u);
+  assert.match(app, /projectListGate[\s\S]*createLatestRequestGate[\s\S]*isCurrent\(requestToken\)/u);
   assert.match(app, /if \(drawerOpen\) return[\s\S]*workspaceAdapter\.getSnapshot/u);
   assert.match(app, /return unchanged \? current : next/u);
   assert.match(routeClassification, /const availableForScope = React\.useMemo/u);

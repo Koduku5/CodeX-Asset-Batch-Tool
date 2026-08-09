@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
@@ -10,8 +10,9 @@ import {
   MAX_REFERENCE_IMAGE_BYTES,
   ReferenceImageStoreError
 } from '../src/server/reference-image-store.mjs';
+import { writeJsonFileAtomic } from '../src/server/storage/atomic-json-file.mjs';
 
-const makeFixture = async () => {
+const makeFixture = async (storeOverrides = {}) => {
   const root = await mkdtemp(join(tmpdir(), 'ka-reference-store-'));
   const projects = new Map();
   for (const id of ['project-a', 'project-b']) {
@@ -24,7 +25,8 @@ const makeFixture = async () => {
     resolveProjectRoot: async (projectId) => ({ rootPath: projects.get(projectId) }),
     materializeProjectRuntime: async ({ projectId }) => { materialized.push(projectId); },
     normalizeImageImpl: async ({ source, destination }) => writeFile(destination, await readFile(source)),
-    clock: () => new Date('2026-08-04T00:00:00.000Z')
+    clock: () => new Date('2026-08-04T00:00:00.000Z'),
+    ...storeOverrides
   });
   return { root, projects, materialized, store };
 };
@@ -69,6 +71,90 @@ test('reference images are normalized into each project cache and exposed only b
   );
   assert.equal((await fixture.store.listImages({ projectId: 'project-a', sheetName: '场景' })).length, 0);
   assert.equal((await fixture.store.listImages({ projectId: 'project-a', sheetName: '道具' })).length, 1);
+});
+
+test('the seventeenth reference is rejected before publication and leaves the published file set unchanged', async (t) => {
+  const fixture = await makeFixture();
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  for (let index = 0; index < 16; index += 1) {
+    await fixture.store.importImage({
+      projectId: 'project-a', styleId: 'cg', sheetName: '场景', filename: `${index}.png`,
+      stream: Readable.from([Buffer.from(`image-${index}`)])
+    });
+  }
+  const storeRoot = join(fixture.projects.get('project-a'), 'cache', '内置参考图');
+  const before = (await readdir(storeRoot, { recursive: true })).sort();
+  const duplicate = await fixture.store.importImage({
+    projectId: 'project-a', styleId: 'cg', sheetName: '场景', filename: 'duplicate.png',
+    stream: Readable.from([Buffer.from('image-0')])
+  });
+  const afterDuplicate = await fixture.store.listImages({ projectId: 'project-a' });
+  assert.equal(afterDuplicate.length, 16);
+  assert.equal(afterDuplicate.some((entry) => entry.referenceId === duplicate.referenceId), true);
+  assert.deepEqual((await readdir(storeRoot, { recursive: true })).sort(), before);
+  await assert.rejects(fixture.store.importImage({
+    projectId: 'project-a', styleId: 'cg', sheetName: '场景', filename: '17.png',
+    stream: Readable.from([Buffer.from('image-17')])
+  }), (error) => error instanceof ReferenceImageStoreError && error.code === 'REFERENCE_LIMIT_REACHED');
+  assert.deepEqual((await readdir(storeRoot, { recursive: true })).sort(), before);
+});
+
+test('failed index publication compensates the image file and permits a clean retry', async (t) => {
+  let failIndex = true;
+  const fixture = await makeFixture({
+    writeIndexImpl: async (target, value) => {
+      if (failIndex) throw new Error('injected index publication failure');
+      return writeJsonFileAtomic(target, value);
+    }
+  });
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const input = {
+    projectId: 'project-a', styleId: 'cg', sheetName: '道具', filename: 'prop.png'
+  };
+  await assert.rejects(fixture.store.importImage({ ...input, stream: Readable.from(['prop']) }), /injected index/u);
+  const targetRoot = join(fixture.projects.get('project-a'), 'cache', '内置参考图', 'cg', '道具');
+  assert.deepEqual(await readdir(targetRoot), []);
+  failIndex = false;
+  const entry = await fixture.store.importImage({ ...input, stream: Readable.from(['prop']) });
+  assert.equal((await fixture.store.listImages({ projectId: 'project-a' }))[0].referenceId, entry.referenceId);
+});
+
+test('delete publication failure keeps the index retryable and interrupted quarantine is recovered', async (t) => {
+  let failDeleteRename = false;
+  const fixture = await makeFixture({
+    renameImpl: async (source, destination) => {
+      if (failDeleteRename && destination.includes('.deleting-')) {
+        failDeleteRename = false;
+        const error = new Error('injected delete publication failure');
+        error.code = 'EACCES';
+        throw error;
+      }
+      return rename(source, destination);
+    }
+  });
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const bytes = Buffer.from('retryable-delete');
+  const entry = await fixture.store.importImage({
+    projectId: 'project-a', styleId: 'anime', sheetName: '角色', filename: 'hero.png',
+    stream: Readable.from([bytes])
+  });
+  failDeleteRename = true;
+  await assert.rejects(
+    fixture.store.removeImage({ projectId: 'project-a', referenceId: entry.referenceId }),
+    /injected delete publication/u
+  );
+  assert.equal((await fixture.store.listImages({ projectId: 'project-a' })).length, 1);
+  assert.deepEqual((await fixture.store.readImage({ projectId: 'project-a', referenceId: entry.referenceId })).bytes, bytes);
+
+  const target = join(fixture.projects.get('project-a'), ...entry.path.split('/'));
+  const quarantine = join(target, '..', `.deleting-${entry.referenceId}-00000000-0000-4000-8000-000000000000.png`);
+  await rename(target, quarantine);
+  assert.deepEqual((await fixture.store.readImage({ projectId: 'project-a', referenceId: entry.referenceId })).bytes, bytes);
+  assert.equal((await readdir(join(target, '..'))).some((name) => name.startsWith('.deleting-')), false);
+  assert.deepEqual(
+    await fixture.store.removeImage({ projectId: 'project-a', referenceId: entry.referenceId }),
+    { referenceId: entry.referenceId, removed: true }
+  );
 });
 
 test('reference store rejects untrusted selectors, names, ids and oversized bodies', async (t) => {

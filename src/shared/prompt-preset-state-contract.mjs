@@ -1,0 +1,12 @@
+export const PROMPT_PRESET_STATE_VERSION = 1;
+export const MAX_PROMPT_PRESET_STATE_BYTES = 4 * 1024 * 1024;
+export const MAX_PROMPT_PRESET_COUNT = 1000;
+export const MAX_PROMPT_PRESET_ID_LENGTH = 160;
+export const MAX_PROMPT_PRESET_NAME_LENGTH = 160;
+export const MAX_PROMPT_PRESET_SOURCE_LENGTH = 512;
+export const MAX_PROMPT_PRESET_UPDATED_AT_LENGTH = 64;
+
+export const PROMPT_PRESET_ID_PATTERN = new RegExp(
+  `^[a-z0-9][a-z0-9._-]{0,${MAX_PROMPT_PRESET_ID_LENGTH - 1}}$`,
+  'u'
+);

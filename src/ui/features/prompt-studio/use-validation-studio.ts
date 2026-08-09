@@ -13,6 +13,7 @@ import {
   JsonRecord,
   ToastState,
 } from "@/features/workbench/workbench-types"
+import { createLatestRequestGate } from "@/services/latest-request-gate.mjs"
 
 type Notify = (message: string, tone?: ToastState["tone"]) => void
 
@@ -26,36 +27,49 @@ export function useValidationStudio(notify: Notify) {
   const [loading, setLoading] = React.useState(false)
   const [testImage, setTestImage] = React.useState<{ url: string; name: string } | null>(null)
   const [testStatus, setTestStatus] = React.useState("先完成解析，再点击出图测试")
+  const validationGate = React.useRef(createLatestRequestGate())
 
   React.useEffect(() => () => {
     if (testImage?.url) URL.revokeObjectURL(testImage.url)
   }, [testImage?.url])
+
+  React.useEffect(() => {
+    validationGate.current.invalidate()
+    setResult(null)
+    setTestImage(null)
+    setLoading(false)
+    setTestStatus("测试条件已变化，请重新解析")
+  }, [asset, assetId, productionNotes, referenceMode, style])
 
   const validateOne = async () => {
     if (!productionNotes.trim()) {
       notify("请先填写这个资产的完整制作说明", "warning")
       return
     }
+    const token = validationGate.current.begin()
+    const requested = { style, asset, referenceMode, productionNotes }
     setLoading(true)
     setTestImage(null)
     setTestStatus("正在解析最终 Prompt…")
     try {
       const resolved = await catalogAdapter.resolve({
-        style,
-        asset,
-        referenceMode,
-        referenceCount: referenceMode === "visual-consistency" ? 2 : referenceMode === "none" ? 0 : 1,
-        productionNotes,
+        style: requested.style,
+        asset: requested.asset,
+        referenceMode: requested.referenceMode,
+        referenceCount: requested.referenceMode === "visual-consistency" ? 2 : requested.referenceMode === "none" ? 0 : 1,
+        productionNotes: requested.productionNotes,
       })
+      if (!validationGate.current.isCurrent(token)) return
       setResult(resolved)
       setTestStatus("解析完成，可以点击出图测试")
       notify("单项解析校验完成")
     } catch (error) {
+      if (!validationGate.current.isCurrent(token)) return
       setResult(null)
       setTestStatus("解析失败，修正条件后重新校验")
       notify(safeMessage(error, "单项解析失败"), "error")
     } finally {
-      setLoading(false)
+      if (validationGate.current.isCurrent(token)) setLoading(false)
     }
   }
 

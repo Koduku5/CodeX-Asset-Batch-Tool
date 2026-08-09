@@ -40,6 +40,7 @@ export {
 export {
   PIPELINE_LOCK_PROTOCOL_VERSION,
   acquirePipelineLock,
+  classifyTransientPipelineLockOwner,
   readPipelineLock,
   releasePipelineLock,
   requirePipelineLock,

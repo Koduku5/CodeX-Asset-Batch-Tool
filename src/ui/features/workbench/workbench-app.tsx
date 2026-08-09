@@ -57,6 +57,7 @@ export default function App() {
   const [pendingAssetDialogOpen, setPendingAssetDialogOpen] = React.useState(false)
   const [busyAction, setBusyAction] = React.useState<string | null>(null)
   const promptedPendingStates = React.useRef(new Set<string>())
+  const confirmingAgentProposals = React.useRef(new Set<string>())
 
   const {
     activeProject,
@@ -124,6 +125,7 @@ export default function App() {
     activeTaskActuallyRunning,
     activeTaskStageId,
     notify,
+    tasks,
   })
 
   const {
@@ -144,6 +146,7 @@ export default function App() {
     runtimeConfigLocked: codexRuntimeConfigLocked,
     runtimeConfigSaving: codexRuntimeConfigSaving,
     sendMessage: sendAgentChatMessage,
+    sendingMessage: agentChatSending,
     setActiveDraft: setActiveAgentChatDraft,
     updateRuntimeConfig: updateCodexRuntimeConfig,
   } = useWorkbenchCodex({ activeProjectHasRunningTask, activeProjectId, notify })
@@ -200,35 +203,35 @@ export default function App() {
       setBusyAction(null)
     }
   }, [activeProject?.statusSummary?.phase, activeProjectHasRunningTask, activeProjectId, activeTask?.status, getProjectStageTimings, notify, recordProjectTask, resetProjectStageTimings, snapshot?.pipeline?.phase, watchTask])
-
   const confirmAgentProposal = React.useCallback(async (message: JsonRecord) => {
     const proposal = message?.proposal
     const messageId = String(message?.messageId ?? "")
-    if (!proposal || !messageId || confirmedAgentProposalIds.includes(messageId)) return
-    let completed = false
-    if (proposal.action === "pause-current-task") {
-      if (!activeProjectHasRunningTask) {
-        notify("当前项目没有可暂停的任务", "warning")
-        return
-      }
-      completed = await pauseCurrentTask()
+    const proposalKey = `${activeProjectId ?? ""}:${messageId}`
+    if (!proposal || !messageId || confirmedAgentProposalIds.includes(messageId)
+      || confirmingAgentProposals.current.has(proposalKey)) return
+    if (proposal.action === "pause-current-task" && !activeProjectHasRunningTask) {
+      notify("当前项目没有可暂停的任务", "warning")
+      return
     }
-    else if (proposal.action === "refresh-project") {
-      await refreshProjects()
-      completed = true
-    } else {
-      if (activeProjectHasRunningTask) {
-        notify("当前项目已有任务运行，请先暂停后再确认新操作", "warning")
-        return
-      }
-      completed = await runTask(proposal.action, {
+    if (!["pause-current-task", "refresh-project"].includes(proposal.action) && activeProjectHasRunningTask) {
+      notify("当前项目已有任务运行，请先暂停后再确认新操作", "warning")
+      return
+    }
+    confirmingAgentProposals.current.add(proposalKey)
+    try {
+      // Persist confirmation before dispatch so recovery cannot repeat a started proposal.
+      if (!(await markProposalConfirmed(messageId))) return
+      if (proposal.action === "pause-current-task") await pauseCurrentTask()
+      else if (proposal.action === "refresh-project") await refreshProjects()
+      else await runTask(proposal.action, {
         workbookEpisodeStart: proposal.workbookEpisodeStart ?? null,
         workbookEpisodeEnd: proposal.workbookEpisodeEnd ?? null,
         workbookAssetTypes: proposal.workbookAssetTypes ?? [],
       })
+    } finally {
+      confirmingAgentProposals.current.delete(proposalKey)
     }
-    if (completed) markProposalConfirmed(messageId)
-  }, [activeProjectHasRunningTask, confirmedAgentProposalIds, markProposalConfirmed, notify, pauseCurrentTask, refreshProjects, runTask])
+  }, [activeProjectHasRunningTask, activeProjectId, confirmedAgentProposalIds, markProposalConfirmed, notify, pauseCurrentTask, refreshProjects, runTask])
 
   const {
     activeProjectIsIsolated,
@@ -255,6 +258,7 @@ export default function App() {
 
   React.useEffect(() => {
     if (!activeProjectId) return
+    if (drawerOpen) return
     if (pendingAssetCount === 0) {
       promptedPendingStates.current.delete(activeProjectId)
       return
@@ -262,7 +266,7 @@ export default function App() {
     if (!pendingAssetsReady || activeProjectHasRunningTask || promptedPendingStates.current.has(activeProjectId)) return
     promptedPendingStates.current.add(activeProjectId)
     setPendingAssetDialogOpen(true)
-  }, [activeProjectHasRunningTask, activeProjectId, pendingAssetCount, pendingAssetsReady])
+  }, [activeProjectHasRunningTask, activeProjectId, drawerOpen, pendingAssetCount, pendingAssetsReady])
 
   return (
     <div className={cn("relative isolate flex h-dvh min-w-0 overflow-hidden text-foreground transition-colors duration-150", drawerOpen ? "bg-muted/70" : "bg-background")}>
@@ -308,6 +312,7 @@ export default function App() {
                     onRuntimeConfigChange={(next) => void updateCodexRuntimeConfig(next)}
                     runtimeConfigSaving={codexRuntimeConfigSaving}
                     runtimeConfigLocked={codexRuntimeConfigLocked}
+                    sending={agentChatSending}
                     onConfirmProposal={(message) => void confirmAgentProposal(message)}
                   />
                   <div className="min-w-0">

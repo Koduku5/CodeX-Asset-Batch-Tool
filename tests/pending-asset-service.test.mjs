@@ -17,6 +17,15 @@ const writeJson = async (root, parts, value) => {
   await writeFile(target, JSON.stringify(value), 'utf8');
 };
 
+const sourceManifest = [{ name: '测试剧本.txt', size: 12, sha256: 'a'.repeat(64) }];
+const worldOverview = {
+  version: 2,
+  content: '完整世界观',
+  factsFingerprint: 'b'.repeat(64),
+  coverageFingerprint: 'c'.repeat(64),
+  finalizedAt: '2026-08-06T00:00:00Z'
+};
+
 const makeProject = async () => {
   const root = await mkdtemp(join(tmpdir(), 'ka-pending-service-'));
   const draft = {
@@ -31,9 +40,9 @@ const makeProject = async () => {
       draftAsset: draft
     }]),
     writeJson(root, ['cache', '阅读进度.json'], {
-      status: 'complete', discoveredEpisodes: [1, 30], completedEpisodes: [1, 30]
+      status: 'complete', sourceManifest, discoveredEpisodes: [1, 30], completedEpisodes: [1, 30]
     }),
-    writeJson(root, ['cache', '世界观总览.json'], { content: '完整世界观' }),
+    writeJson(root, ['cache', '世界观总览.json'], worldOverview),
     writeJson(root, ['cache', '累计记录', '角色记录.json'], [{
       assetId: 'CHAR-001-EP1', assetName: '赵媛', aliases: ['赵总'], faction: '启明集团｜管理层',
       scriptSetting: '第 1 集出场。', firstRequiredEpisode: 1, firstRequiredOrder: 1
@@ -76,6 +85,9 @@ test('pending asset service exposes ready drafts and submits through the project
   const state = await service.getState({ projectId: 'project-a' });
   assert.equal(state.ready, true);
   assert.equal(state.pendingCount, 1);
+  assert.deepEqual(state.sourceManifest, sourceManifest);
+  assert.match(state.worldOverviewFingerprint, /^[0-9a-f]{64}$/u);
+  assert.match(state.decisionRevision, /^[0-9a-f]{64}$/u);
   assert.equal(state.items[0].draftAsset.firstRequiredEpisode, 30);
   assert.equal(state.targets[0].assetId, 'CHAR-001-EP1');
   const receipt = await service.resolvePending({
@@ -86,6 +98,67 @@ test('pending asset service exposes ready drafts and submits through the project
   assert.deepEqual(materialized, ['project-a']);
   assert.deepEqual(guarded, ['project-a']);
   assert.equal(JSON.parse(captured.join('')).decision, 'exclude');
+  assert.equal(JSON.parse(captured.join('')).operation, 'save');
+  assert.deepEqual(JSON.parse(captured.join('')).expectedSourceManifest, sourceManifest);
+});
+
+test('pending asset service transmits explicit save, undo, and finalize CAS operations', async (t) => {
+  const root = await makeProject();
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const captured = [];
+  const service = createPendingAssetService({
+    resolveProjectRoot: async () => root,
+    materializeProjectRuntime: async () => {},
+    spawnImpl: () => fakeChild({ ok: true, finalized: false, operation: 'save' }, captured)
+  });
+  const state = await service.getState({ projectId: 'project-a' });
+  const expected = {
+    expectedSourceManifest: state.sourceManifest,
+    expectedWorldOverviewFingerprint: state.worldOverviewFingerprint,
+    expectedDecisionRevision: state.decisionRevision
+  };
+  await service.resolvePending({
+    projectId: 'project-a',
+    decision: {
+      operation: 'save', pendingId: state.items[0].pendingId,
+      decision: 'exclude', resolution: '人工排除', ...expected
+    }
+  });
+  await service.resolvePending({
+    projectId: 'project-a',
+    decision: { operation: 'undo', pendingId: state.items[0].pendingId, ...expected }
+  });
+  await service.resolvePending({
+    projectId: 'project-a',
+    decision: { operation: 'finalize', ...expected }
+  });
+  assert.deepEqual(captured.map((value) => JSON.parse(value).operation), ['save', 'undo', 'finalize']);
+  assert.deepEqual(JSON.parse(captured[2]), { operation: 'finalize', ...expected });
+});
+
+test('legacy final decision is saved and then finalized under one project-idle guard', async (t) => {
+  const root = await makeProject();
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const captured = [];
+  const receipts = [
+    { ok: true, finalized: false, readyToFinalize: true, decisionRevision: 'd'.repeat(64) },
+    { ok: true, finalized: true, appliedCount: 1 }
+  ];
+  let guarded = 0;
+  const service = createPendingAssetService({
+    resolveProjectRoot: async () => root,
+    materializeProjectRuntime: async () => {},
+    withProjectIdle: async (_projectId, operation) => { guarded += 1; return operation(); },
+    spawnImpl: () => fakeChild(receipts.shift(), captured)
+  });
+  const receipt = await service.resolvePending({
+    projectId: 'project-a',
+    decision: { pendingId: 'PENDING-CHAR-0123456789abcdef', decision: 'exclude', resolution: '人工排除' }
+  });
+  assert.equal(receipt.finalized, true);
+  assert.equal(guarded, 1);
+  assert.deepEqual(captured.map((value) => JSON.parse(value).operation), ['save', 'finalize']);
+  assert.equal(JSON.parse(captured[1]).expectedDecisionRevision, 'd'.repeat(64));
 });
 
 test('pending asset service refuses confirmation while the project task is active', async (t) => {
@@ -105,4 +178,55 @@ test('pending asset service refuses confirmation while the project task is activ
     assert.equal(error.code, 'PROJECT_TASK_BUSY');
     return true;
   });
+});
+
+test('pending timeout waits for forced process-tree termination before releasing the project guard', async (t) => {
+  const root = await makeProject();
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const events = [];
+  let child;
+  const service = createPendingAssetService({
+    resolveProjectRoot: async () => root,
+    materializeProjectRuntime: async () => {},
+    timeoutMs: 5,
+    withProjectIdle: async (_projectId, operation) => {
+      events.push('guard-enter');
+      try {
+        return await operation();
+      } finally {
+        events.push('guard-release');
+      }
+    },
+    spawnImpl: () => {
+      child = new EventEmitter();
+      child.stdout = new PassThrough();
+      child.stderr = new PassThrough();
+      child.stdin = new Writable({ write(_chunk, _encoding, callback) { callback(); } });
+      child.kill = () => true;
+      return child;
+    },
+    terminateProcessTreeImpl: (selected, options) => {
+      assert.equal(selected, child);
+      assert.deepEqual(options, { force: true });
+      events.push('terminate-tree');
+      const killer = new EventEmitter();
+      setTimeout(() => {
+        events.push('child-close');
+        selected.emit('close', 1);
+      }, 5);
+      setTimeout(() => {
+        events.push('tree-close');
+        killer.emit('close', 0);
+      }, 10);
+      return killer;
+    }
+  });
+
+  await assert.rejects(service.resolvePending({
+    projectId: 'project-a',
+    decision: { pendingId: 'PENDING-CHAR-0123456789abcdef', decision: 'exclude', resolution: '人工排除' }
+  }), (error) => error instanceof PendingAssetServiceError && error.code === 'PENDING_RESOLUTION_TIMEOUT');
+  assert.deepEqual(events, [
+    'guard-enter', 'terminate-tree', 'child-close', 'tree-close', 'guard-release'
+  ]);
 });

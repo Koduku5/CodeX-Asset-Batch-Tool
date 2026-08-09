@@ -21,6 +21,7 @@ import {
   planRouteBranchImport,
   planRouteBranchFileMerge,
   planRoutePresetImport,
+  routePresetMergeTargetIndex,
   validateRouteModule
 } from '../src/ui/services/route-module-workbench.mjs';
 
@@ -308,6 +309,49 @@ test('preset import rejects malformed template drafts and unknown route scopes b
   }
 });
 
+test('preset merge rejects a stable ID and normalized name that target two different presets', () => {
+  const existing = [
+    { id: 'workspace', name: '本机工作设置' },
+    { id: 'team-preset', name: '团队预设' }
+  ];
+  assert.equal(routePresetMergeTargetIndex({ id: 'workspace', name: '本机工作设置' }, existing), 0);
+  assert.equal(routePresetMergeTargetIndex({ id: 'new-preset', name: '新预设' }, existing), -1);
+  assert.throws(
+    () => routePresetMergeTargetIndex({ id: 'team-preset', name: '　本机工作设置　' }, existing),
+    (error) => error.code === 'AMBIGUOUS_PRESET_IDENTITY'
+  );
+});
+
+test('preset exchange rejects names and stable IDs that desktop persistence cannot store', () => {
+  assert.throws(
+    () => createRoutePresetPackage({
+      preset: { id: 'long-name', name: 'x'.repeat(161), revision: 1 },
+      modules: [],
+      templates: {}
+    }),
+    (error) => error.code === 'INVALID_PRESET_NAME'
+  );
+  assert.throws(
+    () => createRoutePresetPackage({
+      preset: { id: `p${'x'.repeat(160)}`, name: '合法名称', revision: 1 },
+      modules: [],
+      templates: {}
+    }),
+    (error) => error.code === 'INVALID_PRESET_ID'
+  );
+
+  const exported = createRoutePresetPackage({
+    preset: { id: 'valid-preset', name: '合法名称', revision: 1 },
+    modules: [],
+    templates: {}
+  });
+  exported.preset.name = 'x'.repeat(161);
+  assert.throws(
+    () => parseRoutePresetPackage(exported),
+    (error) => error.code === 'INVALID_PRESET_NAME'
+  );
+});
+
 test('preset package preserves all 60 supported style, asset and reference-mode draft combinations', () => {
   const styles = ['anime', 'cg', 'live-action'];
   const assets = ['character', 'creature', 'crowd', 'scene', 'prop'];
@@ -377,35 +421,73 @@ test('admin adapter keeps formal prompt library writes locked when the host brid
 
 test('admin adapter only forwards formal branch deletion through the protected host bridge', async () => {
   let received = null;
+  const expectedCatalogFingerprint = 'a'.repeat(64);
+  const nextCatalogFingerprint = 'b'.repeat(64);
   const adapter = new RouteModuleAdminAdapter({
     bridge: {
       async deleteConditionModule(id, options) {
         received = { id, options };
-        return { ok: true, data: { deleted: id } };
+        return { ok: true, data: { deleted: id, catalogFingerprint: nextCatalogFingerprint } };
       }
     }
   });
   assert.equal(adapter.getCapabilities().remove, true);
-  const result = await adapter.remove('forest-vegetation', { expectedCatalogFingerprint: 'fingerprint-1' });
-  assert.deepEqual(received, { id: 'forest-vegetation', options: { expectedCatalogFingerprint: 'fingerprint-1' } });
-  assert.deepEqual(result, { deleted: 'forest-vegetation' });
+  const result = await adapter.remove('forest-vegetation', { expectedCatalogFingerprint });
+  assert.deepEqual(received, { id: 'forest-vegetation', options: { expectedCatalogFingerprint } });
+  assert.deepEqual(result, { deleted: 'forest-vegetation', catalogFingerprint: nextCatalogFingerprint });
   await assert.rejects(() => adapter.remove('../catalog'), /正式分支编号无效/);
-  await assert.rejects(() => adapter.remove('forest-vegetation'), /尚未取得正式提示词库版本/);
+  await assert.rejects(() => adapter.remove('forest-vegetation'), /尚未取得有效的正式提示词库版本/);
 });
 
 test('admin adapter rejects failed or mismatched formal delete receipts', async () => {
+  const expectedCatalogFingerprint = 'a'.repeat(64);
   const failed = new RouteModuleAdminAdapter({
     bridge: { async deleteConditionModule() { return { ok: false, error: { code: 'CATALOG_STALE', message: '词库版本已变化' } }; } }
   });
   await assert.rejects(
-    () => failed.remove('forest-vegetation', { expectedCatalogFingerprint: 'fingerprint-1' }),
+    () => failed.remove('forest-vegetation', { expectedCatalogFingerprint }),
     (error) => error.code === 'CATALOG_STALE' && error.message === '词库版本已变化'
   );
   const mismatched = new RouteModuleAdminAdapter({
     bridge: { async deleteConditionModule() { return { ok: true, data: { deleted: 'rock-terrain' } }; } }
   });
   await assert.rejects(
-    () => mismatched.remove('forest-vegetation', { expectedCatalogFingerprint: 'fingerprint-1' }),
-    /删除目标与当前分支不一致/
+    () => mismatched.remove('forest-vegetation', { expectedCatalogFingerprint }),
+    /删除回执与当前分支不一致/
+  );
+});
+
+test('admin adapter requires CAS and validates the formal save receipt before UI state advances', async () => {
+  const expectedCatalogFingerprint = 'a'.repeat(64);
+  const nextCatalogFingerprint = 'b'.repeat(64);
+  const module = makeModule('forest-vegetation');
+  module.revision = 3;
+  const adapter = new RouteModuleAdminAdapter({
+    bridge: {
+      async saveConditionModule(received, options) {
+        assert.equal(received.id, module.id);
+        assert.deepEqual(options, { expectedCatalogFingerprint });
+        return {
+          ok: true,
+          data: {
+            saved: module.id,
+            module: { ...received, revision: 4 },
+            catalogFingerprint: nextCatalogFingerprint
+          }
+        };
+      }
+    }
+  });
+  await assert.rejects(() => adapter.save(module), /有效的正式提示词库版本/);
+  const receipt = await adapter.save(module, { expectedCatalogFingerprint });
+  assert.equal(receipt.module.revision, 4);
+  assert.equal(receipt.catalogFingerprint, nextCatalogFingerprint);
+
+  const malformed = new RouteModuleAdminAdapter({
+    bridge: { async saveConditionModule() { return { ok: true, data: { saved: module.id } }; } }
+  });
+  await assert.rejects(
+    () => malformed.save(module, { expectedCatalogFingerprint }),
+    (error) => error.code === 'INVALID_SAVE_RECEIPT'
   );
 });

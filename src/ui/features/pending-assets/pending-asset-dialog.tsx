@@ -85,14 +85,20 @@ export function PendingAssetDialog({
   const selectedTarget = targets.find((target: JsonRecord) => target.assetId === targetId) ?? null
 
   const resetEditor = React.useCallback((item: JsonRecord | null, nextState: JsonRecord | null) => {
-    setDecision("")
-    setFinalRecord(null)
     setError("")
     const nextTargets = compatibleTargets(item, Array.isArray(nextState?.targets) ? nextState.targets : [])
     const conflictIds = Array.isArray(item?.conflicts)
       ? item.conflicts.map((conflict: JsonRecord) => String(conflict?.assetId ?? "")).filter(Boolean)
       : []
-    setTargetId(nextTargets.find((target: JsonRecord) => conflictIds.includes(target.assetId))?.assetId ?? nextTargets[0]?.assetId ?? "")
+    const savedDecision = item?.status === "resolved" && ["independent", "merge", "exclude"].includes(item?.decision)
+      ? item.decision as Decision
+      : ""
+    const nextTargetId = savedDecision === "merge" && item?.targetAssetId
+      ? String(item.targetAssetId)
+      : nextTargets.find((target: JsonRecord) => conflictIds.includes(target.assetId))?.assetId ?? nextTargets[0]?.assetId ?? ""
+    setDecision(savedDecision)
+    setTargetId(nextTargetId)
+    setFinalRecord(savedDecision !== "" && savedDecision !== "exclude" ? editableRecord(item?.finalAsset) : null)
   }, [])
 
   const load = React.useCallback(async () => {
@@ -127,7 +133,7 @@ export function PendingAssetDialog({
   }
 
   const chooseDecision = (next: Exclude<Decision, "">) => {
-    if (!current || current.status !== "pending") return
+    if (!current) return
     setDecision(next)
     setError("")
     if (next === "independent") {
@@ -146,7 +152,7 @@ export function PendingAssetDialog({
   }
 
   const validate = () => {
-    if (!current || current.status !== "pending") return "请选择尚未处理的待确认项"
+    if (!current) return "请选择待确认项"
     if (!decision) return "请选择独立建档、合并已有或排除"
     if (decision === "merge" && !selectedTarget) return "请选择明确的合并目标"
     if (decision !== "exclude") {
@@ -167,7 +173,7 @@ export function PendingAssetDialog({
   }
 
   const submit = async () => {
-    if (!projectId || !current) return
+    if (!projectId || !current || !state) return
     const validationError = validate()
     if (validationError) {
       setError(validationError)
@@ -178,28 +184,80 @@ export function PendingAssetDialog({
     try {
       const receipt = await adapter.resolve({
         projectId,
+        operation: "save",
         pendingId: current.pendingId,
         decision,
         resolution: decisionResolution(current, decision, selectedTarget),
+        expectedSourceManifest: state.sourceManifest,
+        expectedWorldOverviewFingerprint: state.worldOverviewFingerprint,
+        expectedDecisionRevision: state.decisionRevision,
         ...(decision === "merge" ? { targetAssetId: targetId } : {}),
         ...(decision !== "exclude" ? { finalAsset: finalRecord } : {}),
       })
-      if (receipt.finalized) {
-        notify(`全部待确认资产已处理；应用 ${receipt.appliedCount ?? 0} 项决定，整理 ${receipt.renumberedCount ?? 0} 个既有编号。`)
-        onOpenChange(false)
-        await onCommitted()
-        await onFinalized?.()
-        return
-      }
       const next = await adapter.getState({ projectId })
       setState(next)
-      const nextItem = next.items.find((item: JsonRecord) => item.status === "pending") ?? null
+      const nextItem = next.items.find((item: JsonRecord) => item.status === "pending")
+        ?? next.items.find((item: JsonRecord) => item.pendingId === current.pendingId)
+        ?? next.items[0]
+        ?? null
       setSelectedId(nextItem?.pendingId ?? null)
       resetEditor(nextItem, next)
-      notify(`本项决定已暂存，还剩 ${receipt.remaining ?? next.pendingCount} 项待确认。`)
+      notify(receipt.readyToFinalize
+        ? "全部决定已暂存并通过交叉校验；请确认后正式应用。"
+        : `本项决定已暂存，还剩 ${receipt.remaining ?? next.pendingCount} 项待确认。`)
       await onCommitted()
     } catch (submitError) {
       setError(safeMessage(submitError, "人工确认提交失败"))
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  const undo = async () => {
+    if (!projectId || !current || !state || current.status !== "resolved") return
+    setSubmitting(true)
+    setError("")
+    try {
+      await adapter.resolve({
+        projectId,
+        operation: "undo",
+        pendingId: current.pendingId,
+        expectedSourceManifest: state.sourceManifest,
+        expectedWorldOverviewFingerprint: state.worldOverviewFingerprint,
+        expectedDecisionRevision: state.decisionRevision,
+      })
+      const next = await adapter.getState({ projectId })
+      setState(next)
+      const nextItem = next.items.find((item: JsonRecord) => item.pendingId === current.pendingId) ?? null
+      setSelectedId(nextItem?.pendingId ?? null)
+      resetEditor(nextItem, next)
+      notify("本项暂存决定已撤销。")
+      await onCommitted()
+    } catch (submitError) {
+      setError(safeMessage(submitError, "撤销暂存决定失败"))
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  const finalize = async () => {
+    if (!projectId || !state || state.pendingCount !== 0 || state.decidedCount === 0) return
+    setSubmitting(true)
+    setError("")
+    try {
+      const receipt = await adapter.resolve({
+        projectId,
+        operation: "finalize",
+        expectedSourceManifest: state.sourceManifest,
+        expectedWorldOverviewFingerprint: state.worldOverviewFingerprint,
+        expectedDecisionRevision: state.decisionRevision,
+      })
+      notify(`全部待确认资产已正式应用；纳入 ${receipt.appliedCount ?? 0} 项决定，整理 ${receipt.renumberedCount ?? 0} 个既有编号。`)
+      onOpenChange(false)
+      await onCommitted()
+      await onFinalized?.()
+    } catch (submitError) {
+      setError(safeMessage(submitError, "正式应用决定集失败"))
     } finally {
       setSubmitting(false)
     }
@@ -292,7 +350,7 @@ export function PendingAssetDialog({
                     </div>
                   </section>
 
-                  <fieldset className="space-y-3" disabled={current.status !== "pending" || submitting || !state?.ready || projectBusy}>
+                  <fieldset className="space-y-3" disabled={submitting || !state?.ready || projectBusy}>
                     <legend className="text-sm font-semibold">选择处理方式</legend>
                     <div className="grid gap-2 sm:grid-cols-3">
                       <Button variant={decision === "independent" ? "default" : "outline"} className="h-auto min-h-16 justify-start whitespace-normal px-3 py-3 text-left" aria-pressed={decision === "independent"} onClick={() => chooseDecision("independent")}>
@@ -310,7 +368,7 @@ export function PendingAssetDialog({
                   {decision === "merge" && (
                     <div className="space-y-2">
                       <Label htmlFor="pending-merge-target">合并目标</Label>
-                      <Select value={targetId} onValueChange={changeTarget} disabled={submitting || current.status !== "pending"}>
+                      <Select value={targetId} onValueChange={changeTarget} disabled={submitting}>
                         <SelectTrigger id="pending-merge-target"><SelectValue placeholder="选择已有正式资产" /></SelectTrigger>
                         <SelectContent>
                           {targets.map((target: JsonRecord) => (
@@ -350,10 +408,19 @@ export function PendingAssetDialog({
             {error && <p id="pending-decision-error" role="alert" className="break-words text-xs text-destructive">{error}</p>}
           </div>
           <Button variant="outline" onClick={() => onOpenChange(false)} disabled={submitting}>稍后处理</Button>
-          <Button onClick={() => void submit()} disabled={!current || current.status !== "pending" || !state?.ready || projectBusy || submitting}>
+          {current?.status === "resolved" && (
+            <Button variant="outline" onClick={() => void undo()} disabled={!state?.ready || projectBusy || submitting}>撤销本项</Button>
+          )}
+          <Button onClick={() => void submit()} disabled={!current || !decision || !state?.ready || projectBusy || submitting}>
             {submitting && <LoaderCircle className="animate-spin" />}
-            {state?.pendingCount === 1 ? "提交并正式纳入" : "提交本项决定"}
+            {current?.status === "resolved" ? "更新本项决定" : "暂存本项决定"}
           </Button>
+          {state?.pendingCount === 0 && (state?.decidedCount ?? 0) > 0 && (
+            <Button onClick={() => void finalize()} disabled={!state?.ready || projectBusy || submitting}>
+              {submitting && <LoaderCircle className="animate-spin" />}
+              正式应用全部决定
+            </Button>
+          )}
         </DialogFooter>
       </DialogContent>
     </Dialog>

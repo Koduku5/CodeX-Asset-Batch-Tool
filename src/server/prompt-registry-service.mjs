@@ -1,6 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { lstat, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { constants as fsConstants } from 'node:fs';
+import { copyFile, lstat, realpath, rename, rm } from 'node:fs/promises';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
+
+import { writeJsonFileAtomic } from './storage/atomic-json-file.mjs';
 
 const SHA256_PATTERN = /^[a-f0-9]{64}$/u;
 const MODULE_ID_PATTERN = /^[a-z0-9][a-z0-9._-]*$/u;
@@ -87,32 +90,39 @@ export function createPromptRegistryService({
   };
 
   const replaceRegistry = async ({ target, registry, verify }) => {
-    const temporary = `${target}.tmp-${randomUUID()}`;
     const backup = `${target}.backup-${randomUUID()}`;
-    let hasBackup = false;
+    let backupCreated = false;
+    let installed = false;
+    let preserveBackup = false;
     try {
-      await writeFile(temporary, `${JSON.stringify(registry, null, 2)}\n`, { encoding: 'utf8', flag: 'wx' });
-      await rename(target, backup);
-      hasBackup = true;
-      await rename(temporary, target);
+      await copyFile(target, backup, fsConstants.COPYFILE_EXCL);
+      backupCreated = true;
+      await writeJsonFileAtomic(target, registry);
+      installed = true;
       invalidateCatalog();
       const reloaded = await getCatalog();
       await verify(reloaded);
       await rm(backup, { force: true });
-      hasBackup = false;
+      backupCreated = false;
       return reloaded;
     } catch (error) {
-      await rm(temporary, { force: true }).catch(() => {});
-      if (hasBackup) {
-        await rm(target, { force: true }).catch(() => {});
-        await rename(backup, target).catch(() => {});
-        invalidateCatalog();
+      if (installed && backupCreated) {
+        try {
+          await rename(backup, target);
+          backupCreated = false;
+          invalidateCatalog();
+        } catch (rollbackError) {
+          preserveBackup = true;
+          fail('REGISTRY_RECOVERY_REQUIRED', '正式分支写入失败且旧注册表无法自动恢复；恢复副本已保留', {
+            status: 503,
+            cause: new AggregateError([error, rollbackError])
+          });
+        }
       }
       if (error instanceof PromptRegistryServiceError) throw error;
       fail('REGISTRY_WRITE_FAILED', '正式分支注册表写入失败', { status: 503, cause: error });
     } finally {
-      await rm(temporary, { force: true }).catch(() => {});
-      if (!hasBackup) await rm(backup, { force: true }).catch(() => {});
+      if (backupCreated && !preserveBackup) await rm(backup, { force: true }).catch(() => {});
     }
   };
 

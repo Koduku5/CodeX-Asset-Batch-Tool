@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "environment": {
+    "nodeExecutable": "KA_NODE_RUNTIME",
+    "pythonExecutable": "KA_PYTHON_RUNTIME",
+    "nodeModulesRoot": "KA_NODE_MODULES"
+  },
+  "buildEnvironment": {
+    "nodeRuntimeRoot": "KA_RELEASE_NODE_RUNTIME_ROOT",
+    "pythonRuntimeRoot": "KA_RELEASE_PYTHON_RUNTIME_ROOT",
+    "nodeModulesRoot": "KA_RELEASE_NODE_MODULES_ROOT"
+  },
+  "layout": {
+    "nodeExecutable": "runtime/node/node.exe",
+    "pythonExecutable": "runtime/python/python.exe",
+    "nodeModulesRoot": "runtime/node/node_modules"
+  },
+  "requirements": {
+    "nodeMinimumMajor": 18,
+    "pythonMinimum": "3.10",
+    "nodePackages": ["@oai/artifact-tool"],
+    "pythonPackages": ["python-docx==1.2.0", "Pillow==12.2.0"]
+  }
+}

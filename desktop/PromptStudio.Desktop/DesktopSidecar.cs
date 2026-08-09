@@ -59,6 +59,9 @@ internal sealed class DesktopSidecar : IDisposable
         start.Environment["KA_DESKTOP_SKILLS_ROOT"] = skillsRoot;
         start.Environment["KA_DESKTOP_TOKEN"] = token;
         start.Environment["KA_DESKTOP_NATIVE_TOKEN"] = nativeToken;
+        start.Environment["KA_NODE_RUNTIME"] = paths.NodeExecutable;
+        start.Environment["KA_PYTHON_RUNTIME"] = paths.PythonExecutable;
+        start.Environment["KA_NODE_MODULES"] = paths.NodeModulesRoot;
 
         var process = new Process { StartInfo = start, EnableRaisingEvents = true };
         var errors = new StringBuilder();

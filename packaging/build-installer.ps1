@@ -1,7 +1,10 @@
 [CmdletBinding()]
 param(
     [switch]$SkipChecks,
-    [string]$Version
+    [string]$Version,
+    [string]$NodeRuntimeRoot,
+    [string]$PythonRuntimeRoot,
+    [string]$NodeModulesRoot
 )
 
 $ErrorActionPreference = 'Stop'
@@ -15,7 +18,7 @@ try {
         & npm.cmd run check
         if ($LASTEXITCODE -ne 0) { throw "Full verification failed with exit code $LASTEXITCODE" }
     }
-    & (Join-Path $PSScriptRoot 'build-release.ps1') -Version $Version
+    & (Join-Path $PSScriptRoot 'build-release.ps1') -Version $Version -NodeRuntimeRoot $NodeRuntimeRoot -PythonRuntimeRoot $PythonRuntimeRoot -NodeModulesRoot $NodeModulesRoot
     if ($LASTEXITCODE -ne 0) { throw "Release build failed with exit code $LASTEXITCODE" }
 }
 finally {

@@ -4,14 +4,16 @@ import {
   lstat,
   mkdir,
   mkdtemp,
+  open as openFile,
   readFile,
   readdir,
+  rename as renamePath,
   rm,
   symlink,
   writeFile
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { Readable } from 'node:stream';
 import test from 'node:test';
 
@@ -21,6 +23,12 @@ import {
   projectIdFromDisplayName,
   sanitizeScreenplayFilename
 } from '../src/server/software-workspace.mjs';
+import {
+  prepareScreenplayImport,
+  recoverScreenplayImports,
+  storeScreenplay,
+  writeScreenplayImportJournalAtomic
+} from '../src/server/software-workspace/screenplay-import.mjs';
 
 const createFixture = async (t, options = {}) => {
   const root = await mkdtemp(join(tmpdir(), 'prompt-studio-workspace-'));
@@ -177,6 +185,42 @@ test('project deletion removes exactly one isolated project and preserves siblin
   await assert.rejects(fixture.workspace.deleteProject('../escape'), { code: 'INVALID_PROJECT_ID' });
 });
 
+test('project deletion never restores a partially removed staged tree and startup finishes it', async (t) => {
+  let stagedDeletionRoot = null;
+  const fixture = await createFixture(t, {
+    removeProjectTreeImpl: async (target) => {
+      stagedDeletionRoot = target;
+      await rm(join(target, 'cache'), { recursive: true, force: true });
+      const error = new Error('injected removal interruption');
+      error.code = 'EIO';
+      throw error;
+    }
+  });
+  const project = await fixture.workspace.createProject('删除提交点测试');
+  await writeFile(join(project.cacheRoot, 'partial.txt'), 'remove before failure\n');
+  await writeFile(join(project.outputRoot, 'remaining.txt'), 'remain staged\n');
+
+  await assert.rejects(fixture.workspace.deleteProject(project.projectId), {
+    code: 'PROJECT_DELETE_FAILED'
+  });
+  assert.equal(await lstat(project.projectRoot).catch(() => null), null);
+  assert.equal((await lstat(stagedDeletionRoot)).isDirectory(), true);
+  assert.equal(await lstat(join(stagedDeletionRoot, 'cache')).catch(() => null), null);
+  assert.equal(await readFile(join(stagedDeletionRoot, '输出', 'remaining.txt'), 'utf8'), 'remain staged\n');
+  await assert.rejects(fixture.workspace.createProject('删除提交点测试'), {
+    code: 'PROJECT_DELETE_PENDING'
+  });
+  assert.equal((await lstat(stagedDeletionRoot)).isDirectory(), true);
+
+  const restarted = createSoftwareWorkspace({
+    softwareRoot: fixture.softwareRoot,
+    packageRoot: fixture.packageRoot
+  });
+  await restarted.initialize();
+  assert.equal(await lstat(stagedDeletionRoot).catch(() => null), null);
+  assert.equal((await restarted.listProjects()).some(({ projectId }) => projectId === project.projectId), false);
+});
+
 test('project deletion rejects nested symbolic links without touching their external target', async (t) => {
   const fixture = await createFixture(t);
   const project = await fixture.workspace.createProject('链接删除测试');
@@ -330,6 +374,83 @@ test('runtime materialization snapshots read-only sources and keeps projects iso
   assert.deepEqual(await treeDigest(fixture.packageRoot), packageBefore);
 });
 
+test('startup restores a managed shared-assets backup before inspecting or upgrading it', async (t) => {
+  const fixture = await createFixture(t);
+  const paths = await fixture.workspace.initialize();
+  const customState = join(paths.sharedAssetsRoot, 'user-formal-state.json');
+  await writeFile(customState, '{"keep":true}\n', 'utf8');
+
+  const backupRoot = `${paths.sharedAssetsRoot}.backup-11111111-1111-4111-8111-111111111111`;
+  const stageRoot = `${paths.sharedAssetsRoot}.stage-22222222-2222-4222-8222-222222222222`;
+  await renamePath(paths.sharedAssetsRoot, backupRoot);
+  await mkdir(stageRoot, { recursive: true });
+  await writeFile(join(stageRoot, 'partial.json'), '{}\n', 'utf8');
+
+  const restarted = createSoftwareWorkspace({
+    softwareRoot: fixture.softwareRoot,
+    packageRoot: fixture.packageRoot
+  });
+  await restarted.initialize();
+
+  assert.equal(await readFile(customState, 'utf8'), '{"keep":true}\n');
+  assert.equal(await lstat(backupRoot).catch(() => null), null);
+  assert.equal(await lstat(stageRoot).catch(() => null), null);
+});
+
+test('runtime materialization repairs a crash window and removes stale replacement directories', async (t) => {
+  const fixture = await createFixture(t);
+  const project = await fixture.workspace.createProject('Runtime recovery');
+  const runtime = await fixture.workspace.materializeProjectRuntime(project.projectId);
+  const backupRoot = `${runtime.scriptsRoot}.backup-33333333-3333-4333-8333-333333333333`;
+  const stageRoot = `${runtime.scriptsRoot}.stage-44444444-4444-4444-8444-444444444444`;
+  await renamePath(runtime.scriptsRoot, backupRoot);
+  await mkdir(stageRoot, { recursive: true });
+  await writeFile(join(stageRoot, 'partial.txt'), 'partial\n', 'utf8');
+  await writeFile(
+    join(fixture.packageRoot, 'scripts', 'pipeline', 'extract_screenplay.py'),
+    'print("split-v2")\n',
+    'utf8'
+  );
+
+  await fixture.workspace.materializeProjectRuntime(project.projectId);
+
+  assert.equal(
+    await readFile(join(runtime.scriptsRoot, 'pipeline', 'extract_screenplay.py'), 'utf8'),
+    'print("split-v2")\n'
+  );
+  assert.equal(await lstat(backupRoot).catch(() => null), null);
+  assert.equal(await lstat(stageRoot).catch(() => null), null);
+});
+
+test('startup discards an uncommitted create and finishes an interrupted project deletion', async (t) => {
+  const fixture = await createFixture(t);
+  const project = await fixture.workspace.createProject('Lifecycle recovery');
+  const keepPath = join(project.cacheRoot, 'keep.json');
+  await writeFile(keepPath, '{"keep":true}\n', 'utf8');
+  const deletingRoot = join(
+    fixture.workspace.paths.projectsRoot,
+    `.deleting-${project.projectId}-55555555-5555-4555-8555-555555555555`
+  );
+  const creatingRoot = join(
+    fixture.workspace.paths.projectsRoot,
+    '.creating-orphan-project-66666666-6666-4666-8666-666666666666'
+  );
+  await renamePath(project.projectRoot, deletingRoot);
+  await mkdir(creatingRoot, { recursive: true });
+  await writeFile(join(creatingRoot, 'partial.json'), '{}\n', 'utf8');
+
+  const restarted = createSoftwareWorkspace({
+    softwareRoot: fixture.softwareRoot,
+    packageRoot: fixture.packageRoot
+  });
+  await restarted.initialize();
+
+  assert.equal(await lstat(keepPath).catch(() => null), null);
+  assert.equal(await lstat(deletingRoot).catch(() => null), null);
+  assert.equal(await lstat(creatingRoot).catch(() => null), null);
+  assert.equal((await restarted.listProjects()).some(({ projectId }) => projectId === project.projectId), false);
+});
+
 test('project names, project limits, and project ids reject dangerous or ambiguous input', async (t) => {
   const fixture = await createFixture(t, { maxProjects: 1, maxDisplayNameLength: 12 });
   for (const displayName of ['', ' name', 'name ', '..', '../escape', 'bad/name', 'bad\\name', 'line\nbreak', '1234567890123']) {
@@ -399,6 +520,339 @@ test('screenplays support buffer and stream imports, sanitize names, and require
   assert.deepEqual((await readdir(project.screenplayRoot)).filter((name) => name.startsWith('.upload-')), []);
 });
 
+test('screenplay imports are serialized with other mutations of the same project', async (t) => {
+  const fixture = await createFixture(t);
+  const project = await fixture.workspace.createProject('并发导入测试');
+  let markStreamStarted;
+  const streamStarted = new Promise((resolve) => { markStreamStarted = resolve; });
+  let releaseStream;
+  const streamReleased = new Promise((resolve) => { releaseStream = resolve; });
+  const blockingStream = {
+    async *[Symbol.asyncIterator]() {
+      markStreamStarted();
+      await streamReleased;
+      yield Buffer.from('first upload');
+    }
+  };
+  const firstImport = fixture.workspace.importScreenplay(project.projectId, {
+    filename: 'first.txt',
+    stream: blockingStream
+  });
+  await streamStarted;
+  try {
+    await assert.rejects(
+      fixture.workspace.importScreenplay(project.projectId, {
+        filename: 'second.txt',
+        buffer: Buffer.from('second upload')
+      }),
+      { code: 'PROJECT_MUTATION_BUSY' }
+    );
+  } finally {
+    releaseStream();
+  }
+  await firstImport;
+  assert.equal(await readFile(join(project.screenplayRoot, 'first.txt'), 'utf8'), 'first upload');
+  assert.equal(await lstat(join(project.screenplayRoot, 'second.txt')).catch(() => null), null);
+});
+
+test('screenplay overwrite restores the original file when installing the replacement fails', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'prompt-studio-screenplay-rollback-'));
+  t.after(async () => rm(root, { recursive: true, force: true }));
+  const softwareRoot = join(root, 'software');
+  const screenplayRoot = join(softwareRoot, 'workspace', 'projects', 'project-a', '剧本');
+  await mkdir(screenplayRoot, { recursive: true });
+  const finalPath = join(screenplayRoot, 'episode.txt');
+  await writeFile(finalPath, 'original', 'utf8');
+  let renameCount = 0;
+
+  await assert.rejects(
+    storeScreenplay({
+      softwareRoot,
+      projectId: 'project-a',
+      screenplayRoot,
+      maxScreenplayBytes: 1024,
+      request: prepareScreenplayImport({
+        filename: 'episode.txt',
+        buffer: Buffer.from('replacement'),
+        overwrite: true
+      }),
+      renameFile: async (source, target) => {
+        renameCount += 1;
+        if (renameCount === 2) throw Object.assign(new Error('injected install failure'), { code: 'EACCES' });
+        return renamePath(source, target);
+      }
+    }),
+    { code: 'EACCES' }
+  );
+
+  assert.equal(await readFile(finalPath, 'utf8'), 'original');
+  assert.deepEqual((await readdir(screenplayRoot)).filter((name) => name.startsWith('.upload-')), []);
+});
+
+test('screenplay overwrite retains the only backup when installation and restoration both fail', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'prompt-studio-screenplay-recovery-'));
+  t.after(async () => rm(root, { recursive: true, force: true }));
+  const softwareRoot = join(root, 'software');
+  const screenplayRoot = join(softwareRoot, 'workspace', 'projects', 'project-a', '剧本');
+  await mkdir(screenplayRoot, { recursive: true });
+  const finalPath = join(screenplayRoot, 'episode.txt');
+  await writeFile(finalPath, 'original', 'utf8');
+  let renameCount = 0;
+
+  await assert.rejects(
+    storeScreenplay({
+      softwareRoot,
+      projectId: 'project-a',
+      screenplayRoot,
+      maxScreenplayBytes: 1024,
+      request: prepareScreenplayImport({
+        filename: 'episode.txt',
+        buffer: Buffer.from('replacement'),
+        overwrite: true
+      }),
+      renameFile: async (source, target) => {
+        renameCount += 1;
+        if (renameCount === 2) throw Object.assign(new Error('injected install failure'), { code: 'EACCES' });
+        if (renameCount === 3) throw Object.assign(new Error('injected restore failure'), { code: 'EBUSY' });
+        return renamePath(source, target);
+      }
+    }),
+    (error) => error?.code === 'SCREENPLAY_RECOVERY_REQUIRED'
+      && error.cause instanceof AggregateError
+  );
+
+  assert.equal(await lstat(finalPath).catch(() => null), null);
+  const entries = await readdir(screenplayRoot);
+  const backups = entries.filter((name) => name.startsWith('.upload-backup-'));
+  const journals = entries.filter((name) => name.startsWith('.upload-journal-') && name.endsWith('.json'));
+  const temporaryUploads = entries.filter((name) => name.startsWith('.upload-')
+    && !name.startsWith('.upload-backup-')
+    && !name.startsWith('.upload-journal-'));
+  assert.equal(backups.length, 1);
+  assert.equal(journals.length, 1);
+  assert.equal(await readFile(join(screenplayRoot, backups[0]), 'utf8'), 'original');
+  assert.deepEqual(temporaryUploads, []);
+
+  assert.deepEqual(await recoverScreenplayImports({
+    softwareRoot,
+    projectId: 'project-a',
+    screenplayRoot
+  }), [{ filename: 'episode.txt', outcome: 'restored' }]);
+  assert.equal(await readFile(finalPath, 'utf8'), 'original');
+  assert.deepEqual(
+    (await readdir(screenplayRoot)).filter((name) => name.startsWith('.upload-')),
+    []
+  );
+});
+
+test('screenplay overwrite journal is file-synced and atomically installed before the original moves', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'prompt-studio-screenplay-journal-sync-'));
+  t.after(async () => rm(root, { recursive: true, force: true }));
+  const softwareRoot = join(root, 'software');
+  const screenplayRoot = join(softwareRoot, 'workspace', 'projects', 'project-a', '剧本');
+  await mkdir(screenplayRoot, { recursive: true });
+  const finalPath = join(screenplayRoot, 'episode.txt');
+  await writeFile(finalPath, 'original', 'utf8');
+  const events = [];
+  const journalWriter = (directory, journalPath, value) => writeScreenplayImportJournalAtomic(
+    directory,
+    journalPath,
+    value,
+    {
+      openFile: async (...args) => {
+        const handle = await openFile(...args);
+        return {
+          writeFile: async (...writeArgs) => {
+            events.push('journal-write');
+            return handle.writeFile(...writeArgs);
+          },
+          sync: async () => {
+            events.push('journal-file-sync');
+            return handle.sync();
+          },
+          close: async () => {
+            events.push('journal-close');
+            return handle.close();
+          }
+        };
+      },
+      renameFile: async (source, target) => {
+        assert.equal(dirname(source), screenplayRoot);
+        assert.equal(dirname(target), screenplayRoot);
+        events.push('journal-rename');
+        await renamePath(source, target);
+      },
+      syncDirectory: async () => { events.push('journal-directory-sync'); }
+    }
+  );
+  await storeScreenplay({
+    softwareRoot,
+    projectId: 'project-a',
+    screenplayRoot,
+    maxScreenplayBytes: 1024,
+    request: prepareScreenplayImport({
+      filename: 'episode.txt',
+      buffer: Buffer.from('replacement'),
+      overwrite: true
+    }),
+    journalWriter,
+    renameFile: async (source, target) => {
+      if (source === finalPath) {
+        assert.deepEqual(events.slice(0, 5), [
+          'journal-write',
+          'journal-file-sync',
+          'journal-close',
+          'journal-rename',
+          'journal-directory-sync'
+        ]);
+      }
+      await renamePath(source, target);
+    },
+    syncDirectory: async () => {}
+  });
+  assert.equal(await readFile(finalPath, 'utf8'), 'replacement');
+});
+
+test('screenplay overwrite keeps the original and removes stages when journal fsync fails', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'prompt-studio-screenplay-journal-fault-'));
+  t.after(async () => rm(root, { recursive: true, force: true }));
+  const softwareRoot = join(root, 'software');
+  const screenplayRoot = join(softwareRoot, 'workspace', 'projects', 'project-a', '剧本');
+  await mkdir(screenplayRoot, { recursive: true });
+  const finalPath = join(screenplayRoot, 'episode.txt');
+  await writeFile(finalPath, 'original', 'utf8');
+
+  await assert.rejects(storeScreenplay({
+    softwareRoot,
+    projectId: 'project-a',
+    screenplayRoot,
+    maxScreenplayBytes: 1024,
+    request: prepareScreenplayImport({
+      filename: 'episode.txt',
+      buffer: Buffer.from('replacement'),
+      overwrite: true
+    }),
+    journalWriter: (directory, journalPath, value) => writeScreenplayImportJournalAtomic(
+      directory,
+      journalPath,
+      value,
+      {
+        openFile: async (...args) => {
+          const handle = await openFile(...args);
+          return {
+            writeFile: (...writeArgs) => handle.writeFile(...writeArgs),
+            sync: async () => { throw Object.assign(new Error('injected fsync failure'), { code: 'EIO' }); },
+            close: () => handle.close()
+          };
+        }
+      }
+    )
+  }), { code: 'EIO' });
+  assert.equal(await readFile(finalPath, 'utf8'), 'original');
+  assert.deepEqual((await readdir(screenplayRoot)).filter((name) => name.startsWith('.upload-')), []);
+});
+
+test('screenplay initialization fails closed and preserves orphan backup and upload files', async (t) => {
+  const fixture = await createFixture(t);
+  const project = await fixture.workspace.createProject('孤立导入恢复');
+  const backupName = '.upload-backup-11111111-1111-4111-8111-111111111111.tmp';
+  const tempName = '.upload-22222222-2222-4222-8222-222222222222.tmp';
+  await writeFile(join(project.screenplayRoot, backupName), 'only original copy', 'utf8');
+  await writeFile(join(project.screenplayRoot, tempName), 'incoming bytes', 'utf8');
+
+  await assert.rejects(fixture.workspace.getProject(project.projectId), {
+    code: 'SCREENPLAY_RECOVERY_REQUIRED'
+  });
+  assert.equal(await readFile(join(project.screenplayRoot, backupName), 'utf8'), 'only original copy');
+  assert.equal(await readFile(join(project.screenplayRoot, tempName), 'utf8'), 'incoming bytes');
+});
+
+test('screenplay initialization discards orphan upload and journal-stage files when no backup exists', async (t) => {
+  const fixture = await createFixture(t);
+  const project = await fixture.workspace.createProject('可清理导入恢复');
+  const tempName = '.upload-22222222-2222-4222-8222-222222222222.tmp';
+  const stageName = '.upload-journal-stage-33333333-3333-4333-8333-333333333333.tmp';
+  await writeFile(join(project.screenplayRoot, tempName), 'uncommitted incoming bytes', 'utf8');
+  await writeFile(join(project.screenplayRoot, stageName), '{incomplete', 'utf8');
+
+  await fixture.workspace.getProject(project.projectId);
+
+  assert.equal(await lstat(join(project.screenplayRoot, tempName)).catch(() => null), null);
+  assert.equal(await lstat(join(project.screenplayRoot, stageName)).catch(() => null), null);
+});
+
+test('screenplay recovery fails closed without mutating artifacts when its journal is corrupt', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'prompt-studio-screenplay-corrupt-journal-'));
+  t.after(async () => rm(root, { recursive: true, force: true }));
+  const softwareRoot = join(root, 'software');
+  const screenplayRoot = join(softwareRoot, 'workspace', 'projects', 'project-a', '剧本');
+  await mkdir(screenplayRoot, { recursive: true });
+  const journalName = '.upload-journal-33333333-3333-4333-8333-333333333333.json';
+  const backupName = '.upload-backup-44444444-4444-4444-8444-444444444444.tmp';
+  const tempName = '.upload-55555555-5555-4555-8555-555555555555.tmp';
+  await writeFile(join(screenplayRoot, journalName), '{broken', 'utf8');
+  await writeFile(join(screenplayRoot, backupName), 'original', 'utf8');
+  await writeFile(join(screenplayRoot, tempName), 'replacement', 'utf8');
+
+  await assert.rejects(recoverScreenplayImports({
+    softwareRoot,
+    projectId: 'project-a',
+    screenplayRoot
+  }), { code: 'SCREENPLAY_RECOVERY_REQUIRED' });
+  assert.equal(await readFile(join(screenplayRoot, journalName), 'utf8'), '{broken');
+  assert.equal(await readFile(join(screenplayRoot, backupName), 'utf8'), 'original');
+  assert.equal(await readFile(join(screenplayRoot, tempName), 'utf8'), 'replacement');
+});
+
+test('screenplay recovery preserves every artifact when journals target the same final file', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'prompt-studio-screenplay-duplicate-final-'));
+  t.after(async () => rm(root, { recursive: true, force: true }));
+  const softwareRoot = join(root, 'software');
+  const screenplayRoot = join(softwareRoot, 'workspace', 'projects', 'project-a', '剧本');
+  await mkdir(screenplayRoot, { recursive: true });
+  const records = [
+    {
+      journalName: '.upload-journal-11111111-1111-4111-8111-111111111111.json',
+      tempName: '.upload-22222222-2222-4222-8222-222222222222.tmp',
+      backupName: '.upload-backup-33333333-3333-4333-8333-333333333333.tmp',
+      incomingSha256: 'a'.repeat(64)
+    },
+    {
+      journalName: '.upload-journal-44444444-4444-4444-8444-444444444444.json',
+      tempName: '.upload-55555555-5555-4555-8555-555555555555.tmp',
+      backupName: '.upload-backup-66666666-6666-4666-8666-666666666666.tmp',
+      incomingSha256: 'b'.repeat(64)
+    }
+  ];
+  for (const [index, record] of records.entries()) {
+    const journal = {
+      version: 1,
+      projectId: 'project-a',
+      finalName: 'episode.txt',
+      tempName: record.tempName,
+      backupName: record.backupName,
+      incomingSize: 11 + index,
+      incomingSha256: record.incomingSha256
+    };
+    await writeFile(join(screenplayRoot, record.journalName), `${JSON.stringify(journal, null, 2)}\n`, 'utf8');
+    await writeFile(join(screenplayRoot, record.tempName), `incoming-${index}`, 'utf8');
+    await writeFile(join(screenplayRoot, record.backupName), `original-${index}`, 'utf8');
+  }
+  const before = (await readdir(screenplayRoot)).sort();
+
+  await assert.rejects(recoverScreenplayImports({
+    softwareRoot,
+    projectId: 'project-a',
+    screenplayRoot
+  }), { code: 'SCREENPLAY_RECOVERY_REQUIRED' });
+
+  assert.deepEqual((await readdir(screenplayRoot)).sort(), before);
+  for (const [index, record] of records.entries()) {
+    assert.equal(await readFile(join(screenplayRoot, record.tempName), 'utf8'), `incoming-${index}`);
+    assert.equal(await readFile(join(screenplayRoot, record.backupName), 'utf8'), `original-${index}`);
+  }
+});
+
 test('screenplay import rejects paths, unsupported types, invalid payloads, and oversized streams without residue', async (t) => {
   const fixture = await createFixture(t, { maxScreenplayBytes: 8 });
   const project = await fixture.workspace.createProject('限制测试');
@@ -427,4 +881,41 @@ test('screenplay import rejects paths, unsupported types, invalid payloads, and 
   );
   assert.deepEqual(await readdir(project.screenplayRoot), []);
   assert.equal(await lstat(join(fixture.root, 'escape.txt')).catch(() => null), null);
+});
+
+test('screenplay import enforces pipeline file-count and aggregate-byte limits before commit', async (t) => {
+  const fixture = await createFixture(t, {
+    maxScreenplayBytes: 16,
+    maxScreenplayFiles: 2,
+    maxTotalScreenplayBytes: 10
+  });
+  const project = await fixture.workspace.createProject('来源总量限制');
+  await fixture.workspace.importScreenplay(project.projectId, {
+    filename: 'first.txt',
+    buffer: Buffer.from('1234')
+  });
+  await fixture.workspace.importScreenplay(project.projectId, {
+    filename: 'second.docx',
+    buffer: Buffer.from('5678')
+  });
+  await assert.rejects(
+    fixture.workspace.importScreenplay(project.projectId, {
+      filename: 'third.txt',
+      buffer: Buffer.from('x')
+    }),
+    { code: 'TOO_MANY_SCREENPLAYS' }
+  );
+  await assert.rejects(
+    fixture.workspace.importScreenplay(project.projectId, {
+      filename: 'second.docx',
+      buffer: Buffer.from('1234567'),
+      overwrite: true
+    }),
+    { code: 'SCREENPLAY_COLLECTION_TOO_LARGE' }
+  );
+  assert.equal(await readFile(join(project.screenplayRoot, 'second.docx'), 'utf8'), '5678');
+  assert.deepEqual(
+    (await readdir(project.screenplayRoot)).filter((name) => name.startsWith('.upload-')),
+    []
+  );
 });

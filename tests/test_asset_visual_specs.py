@@ -2,15 +2,25 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = REPO_ROOT / "engine" / "scripts" / "pipeline" / "asset_visual_specs.py"
+LIB_DIR = REPO_ROOT / "engine" / "scripts" / "lib"
+PIPELINE_DIR = SCRIPT.parent
+for module_dir in (LIB_DIR, PIPELINE_DIR):
+    if str(module_dir) not in sys.path:
+        sys.path.insert(0, str(module_dir))
+
+import asset_visual_spec_staging as staging_module  # noqa: E402
+import asset_visual_specs as visual_module  # noqa: E402
 
 
 def canonical_sha256(value: object) -> str:
@@ -99,15 +109,42 @@ class AssetVisualSpecsTest(unittest.TestCase):
         self.temp.cleanup()
 
     def run_script(self, command: str, payload: object | None = None) -> dict[str, object]:
-        result = subprocess.run(
+        result = self.invoke_script(command, payload)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
+    def invoke_script(self, command: str, payload: object | None = None) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
             [sys.executable, str(SCRIPT), str(self.root), command],
             input=None if payload is None else json.dumps(payload, ensure_ascii=False),
             text=True,
             capture_output=True,
             check=False,
         )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        return json.loads(result.stdout)
+
+    def add_character(self, asset_id: str, order: int) -> None:
+        path = self.root / "cache" / "累计记录" / "角色记录.json"
+        records = json.loads(path.read_text(encoding="utf-8"))
+        records.append({
+            "assetId": asset_id,
+            "assetName": f"角色{order}",
+            "productionNotes": None,
+            "faction": "青云宗｜弟子",
+            "scriptSetting": f"角色{order}在寒冷山地活动。",
+            "inferenceBasis": None,
+            "aliases": [],
+            "firstRequiredEpisode": 1,
+            "firstRequiredOrder": order,
+        })
+        write_json(path, records)
+
+    def commit_current(self, current: dict[str, object], suffix: str) -> dict[str, object]:
+        return self.run_script("commit", {
+            "requestToken": current["requestToken"],
+            "assetId": current["asset"]["assetId"],
+            "productionNotes": f"制作说明-{suffix}",
+            "inferenceBasis": f"推断依据-{suffix}",
+        })
 
     def test_one_asset_is_extracted_and_atomically_committed(self) -> None:
         started = self.run_script("start")
@@ -150,6 +187,154 @@ class AssetVisualSpecsTest(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 1)
         self.assertIn("尚未完成人工确认与正式纳入", result.stderr)
+
+    def test_multiple_assets_stage_individually_and_consolidate_once(self) -> None:
+        self.add_character("CHAR-009-EP1", 2)
+        self.add_character("CHAR-010-EP1", 3)
+        registry = self.root / "cache" / "累计记录" / "角色记录.json"
+        before = registry.read_bytes()
+
+        self.assertEqual(self.run_script("start")["total"], 3)
+        first = self.run_script("next")
+        self.assertFalse(self.commit_current(first, "一")["done"])
+        self.assertEqual(registry.read_bytes(), before, "intermediate commits must not rewrite registries")
+        second = self.run_script("next")
+        self.assertFalse(self.commit_current(second, "二")["done"])
+        self.assertEqual(registry.read_bytes(), before)
+        third = self.run_script("next")
+        self.assertTrue(self.commit_current(third, "三")["done"])
+
+        records = json.loads(registry.read_text(encoding="utf-8"))
+        self.assertEqual(
+            [item["productionNotes"] for item in records],
+            ["制作说明-一", "制作说明-二", "制作说明-三"],
+        )
+        progress = json.loads(
+            (self.root / "cache" / "视觉规格回填进度.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(progress["status"], "complete")
+
+    def test_staged_result_survives_restart_and_resumes(self) -> None:
+        self.add_character("CHAR-009-EP1", 2)
+        self.run_script("start")
+        first = self.run_script("next")
+        self.commit_current(first, "恢复前")
+
+        resumed = self.run_script("start")
+        self.assertEqual((resumed["completed"], resumed["total"]), (1, 2))
+        second = self.run_script("next")
+        self.assertEqual(second["asset"]["assetId"], "CHAR-009-EP1")
+        self.assertTrue(self.commit_current(second, "恢复后")["done"])
+        records = json.loads(
+            (self.root / "cache" / "累计记录" / "角色记录.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(records[0]["productionNotes"], "制作说明-恢复前")
+
+    def test_legacy_partial_progress_is_migrated_to_sidecars(self) -> None:
+        self.add_character("CHAR-009-EP1", 2)
+        self.run_script("start")
+        progress_path = self.root / "cache" / "视觉规格回填进度.json"
+        progress = json.loads(progress_path.read_text(encoding="utf-8"))
+        shutil.rmtree(self.root / "cache" / ".asset-visual-spec-staging")
+        registry = self.root / "cache" / "累计记录" / "角色记录.json"
+        records = json.loads(registry.read_text(encoding="utf-8"))
+        records[0]["productionNotes"] = "旧版制作说明"
+        records[0]["inferenceBasis"] = "旧版推断依据"
+        write_json(registry, records)
+        progress.update({
+            "completedAssetIds": ["CHAR-008-EP1"],
+            "current": None,
+            "updatedAt": "2026-08-06T01:00:00Z",
+        })
+        write_json(progress_path, progress)
+
+        self.assertEqual(self.run_script("start")["completed"], 1)
+        second = self.run_script("next")
+        self.assertTrue(self.commit_current(second, "新版")["done"])
+        records = json.loads(registry.read_text(encoding="utf-8"))
+        self.assertEqual(records[0]["productionNotes"], "旧版制作说明")
+
+    def test_same_size_source_change_is_caught_by_final_full_fingerprint(self) -> None:
+        self.run_script("start")
+        current = self.run_script("next")
+        source = self.root / "剧本" / "测试剧本.txt"
+        source.write_text("篡改剧本正文", encoding="utf-8")
+        session_path = self.root / "cache" / ".asset-visual-spec-staging" / "session.json"
+        session = json.loads(session_path.read_text(encoding="utf-8"))
+        source_stat = source.stat()
+        source_relative = source.relative_to(self.root).as_posix()
+        snapshot = next(item for item in session["inputSnapshots"] if item["path"] == source_relative)
+        snapshot.update({
+            "size": source_stat.st_size,
+            "mtimeNs": source_stat.st_mtime_ns,
+            "ctimeNs": source_stat.st_ctime_ns,
+            "device": source_stat.st_dev,
+            "inode": source_stat.st_ino,
+        })
+        write_json(session_path, session)
+
+        result = self.invoke_script("commit", {
+            "requestToken": current["requestToken"],
+            "assetId": current["asset"]["assetId"],
+            "productionNotes": "不会提交",
+            "inferenceBasis": "不会提交",
+        })
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("发生变化", result.stderr)
+
+    def test_session_creation_rejects_input_changed_between_snapshots(self) -> None:
+        original_capture = staging_module.capture_input_snapshots
+        calls = 0
+
+        def capture_then_mutate(root: Path, paths: list[Path]) -> list[dict[str, object]]:
+            nonlocal calls
+            calls += 1
+            snapshots = original_capture(root, paths)
+            if calls == 1:
+                source = self.root / "剧本" / "测试剧本.txt"
+                source.write_text("篡改剧本正文", encoding="utf-8")
+            return snapshots
+
+        with mock.patch.object(staging_module, "capture_input_snapshots", side_effect=capture_then_mutate):
+            with self.assertRaisesRegex(Exception, "建立暂存会话期间发生变化"):
+                visual_module.run_start(self.root)
+        self.assertEqual(calls, 2)
+        staging_root = self.root / "cache" / ".asset-visual-spec-staging"
+        self.assertEqual(
+            [path.name for path in staging_root.iterdir() if path.is_dir()],
+            [],
+        )
+
+    def test_restart_removes_orphan_and_superseded_staging_generations(self) -> None:
+        self.run_script("start")
+        staging_root = self.root / "cache" / ".asset-visual-spec-staging"
+        session = json.loads((staging_root / "session.json").read_text(encoding="utf-8"))
+        orphan = staging_root / ("f" * 32)
+        orphan.mkdir()
+        (orphan / "partial.json").write_text("{}\n", encoding="utf-8")
+
+        self.run_script("start")
+
+        generations = sorted(path.name for path in staging_root.iterdir() if path.is_dir())
+        self.assertEqual(generations, [session["generation"]])
+
+    def test_next_and_intermediate_commit_do_not_reload_full_registries(self) -> None:
+        self.add_character("CHAR-009-EP1", 2)
+        self.run_script("start")
+        with mock.patch.object(
+            visual_module,
+            "load_state",
+            side_effect=AssertionError("incremental turn reloaded full inputs"),
+        ) as full_load:
+            current = visual_module.run_next(self.root)
+            committed = visual_module.run_commit(self.root, {
+                "requestToken": current["requestToken"],
+                "assetId": current["asset"]["assetId"],
+                "productionNotes": "增量制作说明",
+                "inferenceBasis": "增量推断依据",
+            })
+        self.assertFalse(committed["done"])
+        full_load.assert_not_called()
 
 
 if __name__ == "__main__":

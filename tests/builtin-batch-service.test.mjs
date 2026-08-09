@@ -126,3 +126,45 @@ test('builtin batch configuration preserves validated custom prompt fields', asy
   assert.deepEqual(preset.promptOverridesBySheet['场景'].customFieldLabels, ['Camera language']);
   assert.match(preset.promptOverridesBySheet['场景'].promptText, /Camera language: 85mm telephoto/u);
 });
+
+test('batch custom-field drafts persist per project and style with strict schema validation', async (t) => {
+  const fixture = await makeFixture();
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const fields = (label) => Object.fromEntries(
+    ['角色', '生物', '群演', '场景', '道具'].map((sheetName) => [sheetName, {
+      inputImages: `${label}-${sheetName}-images`,
+      primaryRequest: `${label}-${sheetName}-request`
+    }])
+  );
+
+  const cgFields = fields('cg');
+  const savedCg = await fixture.service.saveDraft({
+    projectId: 'project-a',
+    draft: { version: 1, styleId: 'cg', customFieldsBySheet: cgFields }
+  });
+  assert.deepEqual(savedCg.customFieldsBySheet, cgFields);
+  assert.deepEqual((await fixture.service.readDraft({ projectId: 'project-a', styleId: 'cg' })).customFieldsBySheet, cgFields);
+  assert.equal(await fixture.service.readDraft({ projectId: 'project-b', styleId: 'cg' }), null);
+
+  const animeFields = fields('anime');
+  await fixture.service.saveDraft({
+    projectId: 'project-a',
+    draft: { version: 1, styleId: 'anime', customFieldsBySheet: animeFields }
+  });
+  assert.deepEqual((await fixture.service.readDraft({ projectId: 'project-a', styleId: 'cg' })).customFieldsBySheet, cgFields);
+  assert.deepEqual((await fixture.service.readDraft({ projectId: 'project-a', styleId: 'anime' })).customFieldsBySheet, animeFields);
+
+  const persisted = JSON.parse(await readFile(
+    join(fixture.projects.get('project-a'), 'cache', 'prompt-studio-batch-drafts.v1.json'),
+    'utf8'
+  ));
+  assert.deepEqual(Object.keys(persisted.styles).sort(), ['anime', 'cg']);
+
+  await assert.rejects(
+    fixture.service.saveDraft({
+      projectId: 'project-a',
+      draft: { version: 1, styleId: 'cg', customFieldsBySheet: { ...cgFields, extra: {} } }
+    }),
+    (error) => error instanceof BuiltinBatchServiceError && error.code === 'INVALID_BATCH_DRAFT'
+  );
+});

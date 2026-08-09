@@ -63,6 +63,27 @@ const summaryDto = (value) => {
   return structuredClone(value);
 };
 
+const draftDto = (value) => {
+  if (!exactKeys(value, ['version', 'styleId', 'updatedAt', 'customFieldsBySheet'])
+    || value.version !== 1
+    || !Number.isFinite(Date.parse(value.updatedAt))) {
+    fail('INVALID_BATCH_DRAFT_RECEIPT', '批次草稿回执无效');
+  }
+  styleId(value.styleId);
+  if (!exactKeys(value.customFieldsBySheet, [...SHEETS])) fail('INVALID_BATCH_DRAFT_RECEIPT', '批次草稿类别不完整');
+  for (const sheet of SHEETS) {
+    const fields = value.customFieldsBySheet[sheet];
+    if (!exactKeys(fields, ['inputImages', 'primaryRequest'])
+      || typeof fields.inputImages !== 'string'
+      || typeof fields.primaryRequest !== 'string'
+      || fields.inputImages.length > 64 * 1024
+      || fields.primaryRequest.length > 64 * 1024) {
+      fail('INVALID_BATCH_DRAFT_RECEIPT', `${sheet} 的批次草稿字段无效`);
+    }
+  }
+  return structuredClone(value);
+};
+
 const envelopeData = (value, validator, label) => {
   if (value?.ok === false) {
     const error = value.error || {};
@@ -161,5 +182,31 @@ export class BatchControlAdapter {
       : await parseResponse(await this.fetchImpl(`/api/projects/${encodeURIComponent(id)}/builtin-batch`, { method: 'GET' }), '读取批次配置');
     const data = result?.ok === true ? result.data : result;
     return data === null ? null : summaryDto(data);
+  }
+
+  async getBuiltinBatchDraft({ projectId: requestedProjectId, styleId: requestedStyle }) {
+    const id = projectId(requestedProjectId);
+    const style = styleId(requestedStyle);
+    const result = typeof this.bridge?.getBuiltinBatchDraft === 'function'
+      ? await this.bridge.getBuiltinBatchDraft({ projectId: id, styleId: style })
+      : await parseResponse(await this.fetchImpl(
+        `/api/projects/${encodeURIComponent(id)}/builtin-batch-draft/${encodeURIComponent(style)}`,
+        { method: 'GET' }
+      ), '读取批次草稿');
+    const data = result?.ok === true ? result.data : result;
+    return data === null ? null : draftDto(data);
+  }
+
+  async saveBuiltinBatchDraft({ projectId: requestedProjectId, styleId: requestedStyle, customFieldsBySheet }) {
+    const id = projectId(requestedProjectId);
+    const style = styleId(requestedStyle);
+    const draft = { version: 1, styleId: style, customFieldsBySheet };
+    const result = typeof this.bridge?.saveBuiltinBatchDraft === 'function'
+      ? await this.bridge.saveBuiltinBatchDraft({ projectId: id, draft })
+      : await parseResponse(await this.fetchImpl(
+        `/api/projects/${encodeURIComponent(id)}/builtin-batch-draft/${encodeURIComponent(style)}`,
+        { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(draft) }
+      ), '保存批次草稿');
+    return envelopeData(result, draftDto, '保存批次草稿');
   }
 }

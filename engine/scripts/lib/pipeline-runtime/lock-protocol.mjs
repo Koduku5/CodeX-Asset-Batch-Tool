@@ -57,7 +57,7 @@ const windowsProcessStartTime = async (processId) => {
   }
 };
 
-const classifyTransientLockOwner = async (lock) => {
+export const classifyTransientPipelineLockOwner = async (lock) => {
   if (
     lock?.protocolVersion !== PIPELINE_LOCK_PROTOCOL_VERSION ||
     lock?.leaseMode !== "transient" ||
@@ -113,7 +113,7 @@ const quarantineStaleLock = async (lockPath, expected) => {
   await fs.rm(quarantinePath, { force: true }).catch(() => {});
 };
 
-export const acquirePipelineLock = async (lockPath, payload) => {
+export const acquirePipelineLock = async (lockPath, payload, { recoverStale = true } = {}) => {
   const transactionPath = path.join(path.dirname(lockPath), ".pipeline.transaction.json");
   if (await fs.stat(transactionPath).then((stat) => stat.isFile()).catch(() => false)) {
     const error = new Error(
@@ -151,8 +151,8 @@ export const acquirePipelineLock = async (lockPath, payload) => {
       if (created) await fs.rm(lockPath, { force: true }).catch(() => {});
       if (error?.code !== "EEXIST") throw error;
       const existing = await readPipelineLock(lockPath);
-      if (attempt === 0) {
-        const state = await classifyTransientLockOwner(existing);
+      if (attempt === 0 && recoverStale) {
+        const state = await classifyTransientPipelineLockOwner(existing);
         if (state === "dead" || state === "identity_mismatch") {
           await quarantineStaleLock(lockPath, existing);
           continue;

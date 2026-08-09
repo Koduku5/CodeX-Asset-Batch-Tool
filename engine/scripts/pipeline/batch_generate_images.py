@@ -294,6 +294,26 @@ def progress_has_remote_tasks(store) -> bool:
 
 def main() -> None:
     queue = load_queue()
+    if queue.get("emptyDelivery", {}).get("reason") == "no_validated_assets":
+        freshness_errors = queue_freshness_errors(queue)
+        if freshness_errors:
+            raise SystemExit(
+                "空出图交付已经失效，请重新校验并建立队列：" + "；".join(freshness_errors)
+            )
+        print(
+            json.dumps(
+                {
+                    "status": "empty_delivery",
+                    "reason": "no_validated_assets",
+                    "total": 0,
+                    "remote_requests": 0,
+                    "canvas_skipped": True,
+                },
+                ensure_ascii=False,
+            ),
+            flush=True,
+        )
+        return
     lock = acquire_batch_lock(queue)
     store = None
     exit_code = 0

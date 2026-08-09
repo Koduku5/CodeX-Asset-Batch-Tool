@@ -45,6 +45,7 @@ export function AgentChatCard({
   onRuntimeConfigChange,
   runtimeConfigSaving,
   runtimeConfigLocked,
+  sending,
   onConfirmProposal,
 }: {
   projectId: string | null
@@ -60,11 +61,13 @@ export function AgentChatCard({
   onRuntimeConfigChange: (next: { model: string; reasoningEffort: string }) => void
   runtimeConfigSaving: boolean
   runtimeConfigLocked: boolean
+  sending: boolean
   onConfirmProposal: (message: JsonRecord) => void
 }) {
   const chatScrollRef = React.useRef<HTMLDivElement>(null)
   const running = session?.status === "running"
-  const canSend = Boolean(projectId && connected && draft.trim() && !running)
+  const chatBusy = running || sending
+  const canSend = Boolean(projectId && connected && draft.trim() && !chatBusy)
   const messages = Array.isArray(session?.messages) ? session.messages : []
   const activities = Array.isArray(session?.activities) ? session.activities : []
   const latestActivities = activities.slice(-4)
@@ -97,7 +100,7 @@ export function AgentChatCard({
           </div>
           <Tooltip>
             <TooltipTrigger asChild>
-              <Button type="button" className="size-7" variant="ghost" size="icon-sm" onClick={onNewConversation} disabled={running || !session} aria-label="新建 Agent 对话">
+              <Button type="button" className="size-7" variant="ghost" size="icon-sm" onClick={onNewConversation} disabled={chatBusy || !session} aria-label="新建 Agent 对话">
                 <Plus aria-hidden="true" />
               </Button>
             </TooltipTrigger>
@@ -165,7 +168,7 @@ export function AgentChatCard({
               }
             }}
             placeholder={connected ? projectId ? "询问当前项目…" : "请先选择项目" : "请先授权 Codex SDK"}
-            disabled={!projectId || !connected || running}
+            disabled={!projectId || !connected || chatBusy}
             maxLength={4000}
             className="min-h-20 max-h-32 resize-none px-2.5 py-2 text-[11px]"
             aria-describedby="agent-chat-safety"
@@ -201,7 +204,7 @@ export function AgentChatCard({
             {running ? (
               <Button type="button" size="sm" variant="outline" className="h-7 px-2 text-[9px]" onClick={onCancel}><Square className="size-3" />停止</Button>
             ) : (
-              <Button type="button" size="sm" className="h-7 px-2 text-[9px]" onClick={onSend} disabled={!canSend}><Send className="size-3" />发送</Button>
+              <Button type="button" size="sm" className="h-7 px-2 text-[9px]" onClick={onSend} disabled={!canSend}>{sending ? <LoaderCircle className="size-3 animate-spin" /> : <Send className="size-3" />}{sending ? "发送中" : "发送"}</Button>
             )}
           </div>
         </div>

@@ -13,6 +13,7 @@ import {
   type ProjectCard,
   type ToastState,
 } from "@/features/workbench/workbench-types"
+import { createLatestRequestGate } from "@/services/latest-request-gate.mjs"
 
 type Notify = (message: string, tone?: ToastState["tone"]) => void
 
@@ -41,13 +42,19 @@ export function useWorkbenchProjects({ drawerOpen, notify, setBusyAction }: Work
   const [deleteProjectOpen, setDeleteProjectOpen] = React.useState(false)
   const fileInputRef = React.useRef<HTMLInputElement>(null)
   const projectButtonRefs = React.useRef(new Map<string, HTMLButtonElement>())
+  const activeProjectIdRef = React.useRef<string | null>(null)
+  const selectionIntent = React.useRef(0)
+  const projectListGate = React.useRef(createLatestRequestGate())
 
   const activeProject = projects.find((project) => project.projectId === activeProjectId) ?? null
+  activeProjectIdRef.current = activeProjectId
 
   const refreshProjects = React.useCallback(async (quiet = false) => {
+    const requestToken = projectListGate.current.begin()
     if (!quiet) setProjectsLoading(true)
     try {
       const result = await workspaceAdapter.listProjects()
+      if (!projectListGate.current.isCurrent(requestToken)) return
       const next = result.projects as ProjectCard[]
       setProjects((current) => {
         const unchanged = current.length === next.length && current.every((project, index) => {
@@ -65,19 +72,24 @@ export function useWorkbenchProjects({ drawerOpen, notify, setBusyAction }: Work
         ? current
         : next[0]?.projectId ?? null)
     } catch (error) {
-      if (!quiet) notify(safeMessage(error, "项目列表读取失败"), "error")
+      if (projectListGate.current.isCurrent(requestToken) && !quiet) {
+        notify(safeMessage(error, "项目列表读取失败"), "error")
+      }
     } finally {
-      if (!quiet) setProjectsLoading(false)
+      if (projectListGate.current.isCurrent(requestToken)) setProjectsLoading(false)
     }
   }, [notify])
 
   const selectProject = React.useCallback(async (projectId: string) => {
+    const intent = ++selectionIntent.current
     if (projectId === activeProjectId) return
     if (desktopHost) {
       try {
         const result = await workspaceAdapter.selectProject({ projectId, expectedRevision: selectionRevision })
+        if (intent !== selectionIntent.current) return
         setSelectionRevision(result.selectionRevision)
       } catch (error) {
+        if (intent !== selectionIntent.current) return
         notify(safeMessage(error, "切换项目失败"), "error")
         return
       }
@@ -214,7 +226,7 @@ export function useWorkbenchProjects({ drawerOpen, notify, setBusyAction }: Work
     if (!projectId) return
     try {
       const result = await workspaceAdapter.getSnapshot({ projectId, selectionRevision })
-      setSnapshot(result.snapshot)
+      if (activeProjectIdRef.current === projectId) setSnapshot(result.snapshot)
     } catch (error) {
       notify(safeMessage(error, "人工确认后的项目状态刷新失败"), "warning")
     }
@@ -226,14 +238,26 @@ export function useWorkbenchProjects({ drawerOpen, notify, setBusyAction }: Work
 
   React.useEffect(() => {
     if (drawerOpen) return
-    let interval = 0
-    const resume = window.setTimeout(() => {
-      void refreshProjects()
-      interval = window.setInterval(() => void refreshProjects(true), 3000)
-    }, 220)
+    let cancelled = false
+    let timer = 0
+    let initial = true
+    const poll = async () => {
+      await refreshProjects(!initial)
+      initial = false
+      if (!cancelled) timer = window.setTimeout(poll, document.hidden ? 12000 : 3000)
+    }
+    timer = window.setTimeout(poll, 220)
+    const refreshWhenVisible = () => {
+      if (document.hidden || cancelled) return
+      window.clearTimeout(timer)
+      timer = window.setTimeout(poll, 0)
+    }
+    document.addEventListener("visibilitychange", refreshWhenVisible)
     return () => {
-      window.clearTimeout(resume)
-      window.clearInterval(interval)
+      cancelled = true
+      projectListGate.current.invalidate()
+      document.removeEventListener("visibilitychange", refreshWhenVisible)
+      window.clearTimeout(timer)
     }
   }, [drawerOpen, refreshProjects])
 
@@ -242,7 +266,6 @@ export function useWorkbenchProjects({ drawerOpen, notify, setBusyAction }: Work
       setSnapshot(null)
       return
     }
-    if (drawerOpen) return
     let cancelled = false
     let timer = 0
     const poll = async () => {
@@ -263,7 +286,7 @@ export function useWorkbenchProjects({ drawerOpen, notify, setBusyAction }: Work
       cancelled = true
       window.clearTimeout(timer)
     }
-  }, [activeProjectId, drawerOpen, notify, selectionRevision])
+  }, [activeProjectId, notify, selectionRevision])
 
   return {
     activeProject,

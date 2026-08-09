@@ -21,6 +21,9 @@ export const createProjectApiRouteHandler = (context) => {
   } = context;
 
   return async (request, response, pathname, services) => {
+    const withProjectIdle = (projectId, operation) => services.taskRunner?.withProjectIdle
+      ? services.taskRunner.withProjectIdle(projectId, operation)
+      : operation();
     const referenceContentMatch = pathname.match(/^\/api\/projects\/([^/]+)\/references\/(ref-[a-f0-9]{64})\/content$/u);
     if (referenceContentMatch) {
       if (!services.referenceStore) throw new HttpError(404, 'NOT_FOUND', '未知 API 端点');
@@ -51,14 +54,17 @@ export const createProjectApiRouteHandler = (context) => {
       validateReferenceUploadLength(request);
       let imported;
       try {
-        imported = await services.referenceStore.importImage({
-          projectId: referenceUploadMatch[1],
-          styleId: referenceUploadMatch[2],
-          sheetName: referenceUploadMatch[3],
-          filename: decodeUploadFilename(request),
-          stream: request
-        });
+        imported = await withProjectIdle(referenceUploadMatch[1], () => (
+          services.referenceStore.importImage({
+            projectId: referenceUploadMatch[1],
+            styleId: referenceUploadMatch[2],
+            sheetName: referenceUploadMatch[3],
+            filename: decodeUploadFilename(request),
+            stream: request
+          })
+        ));
       } catch (error) {
+        if (typeof PipelineTaskRunnerError === 'function' && error instanceof PipelineTaskRunnerError) throw error;
         throw serviceHttpError(error);
       }
       sendJson(response, 201, { ok: true, data: imported });
@@ -70,11 +76,14 @@ export const createProjectApiRouteHandler = (context) => {
       requireMethod(request, 'DELETE');
       let removed;
       try {
-        removed = await services.referenceStore.removeImage({
-          projectId: referenceItemMatch[1],
-          referenceId: referenceItemMatch[2]
-        });
+        removed = await withProjectIdle(referenceItemMatch[1], () => (
+          services.referenceStore.removeImage({
+            projectId: referenceItemMatch[1],
+            referenceId: referenceItemMatch[2]
+          })
+        ));
       } catch (error) {
+        if (typeof PipelineTaskRunnerError === 'function' && error instanceof PipelineTaskRunnerError) throw error;
         throw serviceHttpError(error);
       }
       sendJson(response, 200, { ok: true, data: removed });
@@ -110,14 +119,37 @@ export const createProjectApiRouteHandler = (context) => {
       requireMethod(request, 'POST');
       let preset;
       try {
-        preset = await services.builtinBatchService.savePreset({
-          projectId,
-          configuration: await readJsonBody(request, MAX_BATCH_BODY_BYTES)
-        });
+        const configuration = await readJsonBody(request, MAX_BATCH_BODY_BYTES);
+        preset = await withProjectIdle(projectId, () => (
+          services.builtinBatchService.savePreset({ projectId, configuration })
+        ));
       } catch (error) {
+        if (typeof PipelineTaskRunnerError === 'function' && error instanceof PipelineTaskRunnerError) throw error;
         throw serviceHttpError(error);
       }
       sendJson(response, 200, { ok: true, data: preset });
+      return;
+    }
+    const builtinBatchDraftMatch = pathname.match(/^\/api\/projects\/([^/]+)\/builtin-batch-draft\/(anime|cg|live-action)$/u);
+    if (builtinBatchDraftMatch) {
+      if (!services.builtinBatchService) throw new HttpError(404, 'NOT_FOUND', '未知 API 端点');
+      const [, projectId, styleId] = builtinBatchDraftMatch;
+      let draft;
+      try {
+        if (request.method === 'GET') {
+          await requireEmptyBody(request);
+          draft = await services.builtinBatchService.readDraft({ projectId, styleId });
+        } else {
+          requireMethod(request, 'PUT');
+          draft = await services.builtinBatchService.saveDraft({
+            projectId,
+            draft: await readJsonBody(request, MAX_BATCH_BODY_BYTES)
+          });
+        }
+      } catch (error) {
+        throw serviceHttpError(error);
+      }
+      sendJson(response, 200, { ok: true, data: draft });
       return;
     }
     const stageTimingsMatch = pathname.match(/^\/api\/projects\/([^/]+)\/stage-timings$/u);
@@ -175,6 +207,31 @@ export const createProjectApiRouteHandler = (context) => {
       sendJson(response, 202, { ok: true, data: session });
       return;
     }
+    const agentChatLatestMatch = pathname.match(/^\/api\/projects\/([^/]+)\/agent-chat\/latest$/u);
+    if (agentChatLatestMatch) {
+      requireMethod(request, 'GET', 'DELETE');
+      await requireEmptyBody(request);
+      const projectId = agentChatLatestMatch[1];
+      const result = request.method === 'DELETE'
+        ? await services.codexAgentChatService.forgetLatestSession({ projectId })
+        : await services.codexAgentChatService.getLatestSession({ projectId });
+      sendJson(response, 200, { ok: true, data: result });
+      return;
+    }
+    const agentChatProposalConfirmationMatch = pathname.match(
+      /^\/api\/projects\/([^/]+)\/agent-chat\/sessions\/([^/]+)\/proposals\/([^/]+)\/confirmation$/u
+    );
+    if (agentChatProposalConfirmationMatch) {
+      requireMethod(request, 'PUT');
+      await requireEmptyBody(request);
+      const session = await services.codexAgentChatService.confirmProposal({
+        projectId: agentChatProposalConfirmationMatch[1],
+        sessionId: agentChatProposalConfirmationMatch[2],
+        messageId: agentChatProposalConfirmationMatch[3]
+      });
+      sendJson(response, 200, { ok: true, data: session });
+      return;
+    }
     const agentChatSessionMatch = pathname.match(/^\/api\/projects\/([^/]+)\/agent-chat\/sessions\/([^/]+)$/u);
     if (agentChatSessionMatch) {
       requireMethod(request, 'GET', 'DELETE');
@@ -184,8 +241,8 @@ export const createProjectApiRouteHandler = (context) => {
         sessionId: agentChatSessionMatch[2]
       };
       const session = request.method === 'DELETE'
-        ? services.codexAgentChatService.cancelSession(input)
-        : services.codexAgentChatService.getSession(input);
+        ? await services.codexAgentChatService.cancelSession(input)
+        : await services.codexAgentChatService.getSession(input);
       sendJson(response, 200, { ok: true, data: session });
       return;
     }
@@ -205,12 +262,16 @@ export const createProjectApiRouteHandler = (context) => {
         const overwrite = decodeOverwrite(request);
         let imported;
         try {
-          imported = await services.softwareWorkspace.importScreenplay(projectId, {
-            filename,
-            stream: request,
-            overwrite
-          });
+          imported = await services.taskRunner.withProjectIdle(
+            projectId,
+            () => services.softwareWorkspace.importScreenplay(projectId, {
+              filename,
+              stream: request,
+              overwrite
+            })
+          );
         } catch (error) {
+          if (error instanceof PipelineTaskRunnerError) throw error;
           throw workspaceHttpError(error);
         }
         if (imported.size <= 0) {

@@ -705,13 +705,13 @@ image_upload_save_failed
 不勾选批量重绘时，现有普通 API 出图逻辑保持不变：
 
 1. API 窗口显示角色、生物、群演、场景、道具五类模板，生物固定放在角色后。
-2. [`scripts/pipeline/build_image_queue.mjs`](../../engine/scripts/pipeline/build_image_queue.mjs) 读取 `输出/剧本资产制表.xlsx`，按“对应模板 + 空行 + Excel 制作说明”生成每项最终 Prompt。
+2. [`scripts/pipeline/build_image_queue.mjs`](../../engine/scripts/pipeline/build_image_queue.mjs) 读取 `cache/累计记录/` 下五类正式 JSON，并要求当前 `cache/.validation_receipt.json` 与所有校验输入仍完全一致；按“对应模板 + 空行 + JSON 中的 productionNotes”生成每项最终 Prompt。Excel 是交付视图，手工修改 Excel 不会反向进入出图队列。
 3. 任务写入 `cache/出图队列.json`，远端与下载状态写入 `cache/出图进度.json`。
 4. [`scripts/pipeline/batch_generate_images.py`](../../engine/scripts/pipeline/batch_generate_images.py) 登录、有限并发提交、轮询、校验并原子保存 PNG；整批完成后按现有协议合并画布节点。
 
 普通出图与旧 `reference_redraw` 恢复任务都禁止覆盖未被当前状态绑定的目标文件。新远端提交要求目标不存在并保存缺失基线；下载完成后先持久化候选文件的大小和 SHA-256，再以“不替换已有路径”的方式发布。进程若在发布与状态提交之间中断，只有目标内容与该候选指纹完全一致时才能自动认领；旧状态缺少候选证据或用户在期间放入了文件时停止恢复，不猜测文件归属。
 
-普通模式继续校验 Excel、待确认记录、窗口模板快照和输出路由指纹，不读取外部提示词前缀或风格锚点文件。明确的单资产测试仍可由 Agent 调用 `start_api_batch.ps1 -OnlyQueueKey "<队列 key>"`；该参数只属于普通资产队列。
+普通模式继续校验正式资产校验回执、累计 JSON、待确认记录、窗口模板快照和输出路由指纹，不读取外部提示词前缀或风格锚点文件。建队后累计记录或任一正式校验输入发生变化，现有队列立即失效并要求重新校验、建队。明确的单资产测试仍可由 Agent 调用 `start_api_batch.ps1 -OnlyQueueKey "<队列 key>"`；该参数只属于普通资产队列。
 
 ### 11.2 用户目录批量重绘
 

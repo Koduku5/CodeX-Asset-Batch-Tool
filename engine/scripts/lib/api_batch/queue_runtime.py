@@ -16,6 +16,7 @@ from api_batch.queue_freshness import (
 )
 from api_batch.queue_validation import (
     queue_operation as read_queue_operation,
+    valid_empty_delivery as has_valid_empty_delivery,
     valid_api_prompt_batch as has_valid_api_prompt_batch,
     validate_directory_redraw_structure as validate_directory_redraw_queue,
     validate_new_api_queue_items as validate_api_queue_items,
@@ -170,6 +171,14 @@ def load_queue() -> dict:
         validate_reference_redraw_structure(queue)
     elif operation != "directory_redraw" and "referenceRedraw" in queue:
         raise SystemExit("普通出图队列不应包含 referenceRedraw 元数据")
+    if not items:
+        if operation == "directory_redraw" or not has_valid_empty_delivery(queue):
+            raise SystemExit("空出图队列缺少明确的 emptyDelivery 回执")
+        if ONLY_KEY:
+            raise SystemExit(f"出图队列中不存在指定任务：{ONLY_KEY}")
+        return queue
+    if "emptyDelivery" in queue:
+        raise SystemExit("非空出图队列不能携带 emptyDelivery 回执")
     prompt_batch_valid = operation != "directory_redraw" and valid_api_prompt_batch(queue)
     if operation != "directory_redraw" and not prompt_batch_valid:
         old_progress = read_json(PROGRESS_PATH, fallback={"items": {}})

@@ -11,6 +11,12 @@ import {
   type JsonRecord,
   type ToastState,
 } from "@/features/workbench/workbench-types"
+import {
+  followAgentSession,
+  forgetAgentSession,
+  shouldReplaceAgentSession,
+} from "@/services/agent-chat-session-state.mjs"
+import { createLatestRequestGate } from "@/services/latest-request-gate.mjs"
 
 type Notify = (message: string, tone?: ToastState["tone"]) => void
 
@@ -32,13 +38,25 @@ export function useWorkbenchCodex({
   const [runtimeConfigSaving, setRuntimeConfigSaving] = React.useState(false)
   const [sessions, setSessions] = React.useState<Record<string, JsonRecord>>({})
   const [drafts, setDrafts] = React.useState<Record<string, string>>({})
-  const [confirmedProposalIds, setConfirmedProposalIds] = React.useState<string[]>([])
+  const [sendingProjects, setSendingProjects] = React.useState<string[]>([])
   const watchedSessionIds = React.useRef(new Set<string>())
+  const activeSessionIds = React.useRef<Record<string, string>>({})
+  const sendInFlightProjects = React.useRef(new Set<string>())
+  const forgetInFlightProjects = React.useRef(new Set<string>())
+  const sessionsRef = React.useRef(sessions)
+  const restoreGate = React.useRef(createLatestRequestGate())
+  sessionsRef.current = sessions
 
   const connected = codexStatus?.connected === true
   const activeSession = activeProjectId ? sessions[activeProjectId] ?? null : null
+  const confirmedProposalIds = Array.isArray(activeSession?.messages)
+    ? activeSession.messages
+      .filter((message: JsonRecord) => message?.proposalConfirmed === true)
+      .map((message: JsonRecord) => String(message.messageId))
+    : []
   const activeDraft = activeProjectId ? drafts[activeProjectId] ?? "" : ""
-  const runtimeConfigLocked = activeProjectHasRunningTask || activeSession?.status === "running"
+  const sendingMessage = activeProjectId ? sendingProjects.includes(activeProjectId) : false
+  const runtimeConfigLocked = activeProjectHasRunningTask || sendingMessage || activeSession?.status === "running"
 
   const checkStatus = React.useCallback(async ({ quiet = false } = {}) => {
     setCodexChecking(true)
@@ -87,43 +105,113 @@ export function useWorkbenchCodex({
     }
   }, [notify, refreshRuntimeConfig])
 
+  const acceptSession = React.useCallback((projectId: string, session: JsonRecord) => {
+    const sessionId = String(session.sessionId ?? "")
+    if (!sessionId || activeSessionIds.current[projectId] !== sessionId) return false
+    if (!shouldReplaceAgentSession(sessionsRef.current[projectId], session)) return false
+    sessionsRef.current = { ...sessionsRef.current, [projectId]: session }
+    setSessions((items) => ({ ...items, [projectId]: session }))
+    return true
+  }, [])
+
   const watchSession = React.useCallback(async (projectId: string, session: JsonRecord) => {
     const sessionId = String(session.sessionId ?? "")
     if (!sessionId || watchedSessionIds.current.has(sessionId)) return
     watchedSessionIds.current.add(sessionId)
-    let current = session
     try {
-      while (current.status === "running") {
-        await new Promise((resolve) => window.setTimeout(resolve, 650))
-        current = await codexAgentChatAdapter.getSession({ projectId, sessionId })
-        setSessions((items) => ({ ...items, [projectId]: current }))
-      }
+      const current = await followAgentSession({
+        projectId,
+        initialSession: session,
+        getSession: (input: { projectId: string; sessionId: string }) => codexAgentChatAdapter.getSession(input),
+        onSession: (next: JsonRecord) => { acceptSession(projectId, next) },
+        isActive: () => activeSessionIds.current[projectId] === sessionId,
+        wait: (milliseconds: number) => new Promise((resolve) => window.setTimeout(resolve, milliseconds)),
+      })
       if (current.status === "failed") notify(current.error || "Agent 对话失败", "error")
     } catch (error) {
-      notify(safeMessage(error, "Agent 对话状态跟踪中断"), "error")
+      if ((error as any)?.code === "CHAT_SESSION_NOT_FOUND" && activeSessionIds.current[projectId] === sessionId) {
+        const recovered = await codexAgentChatAdapter.getLatestSession({ projectId }).catch(() => null)
+        if (recovered?.sessionId === sessionId && activeSessionIds.current[projectId] === sessionId) {
+          acceptSession(projectId, recovered)
+          notify("Agent 服务已重启；未完成的一轮已标记为中断，可以基于已保存历史继续", "warning")
+          return
+        }
+        delete activeSessionIds.current[projectId]
+        forgetAgentSession(projectId)
+        const nextSessionState = { ...sessionsRef.current }
+        delete nextSessionState[projectId]
+        sessionsRef.current = nextSessionState
+        setSessions((items) => {
+          const next = { ...items }
+          delete next[projectId]
+          return next
+        })
+        notify("Agent 对话历史已不存在，请新建对话继续", "warning")
+      } else {
+        notify(safeMessage(error, "Agent 对话状态跟踪中断"), "error")
+      }
     } finally {
       watchedSessionIds.current.delete(sessionId)
     }
-  }, [notify])
+  }, [acceptSession, notify])
+
+  React.useEffect(() => {
+    const token = restoreGate.current.begin()
+    if (!activeProjectId) return () => restoreGate.current.invalidate(token)
+    const current = sessionsRef.current[activeProjectId]
+    if (current?.sessionId) {
+      activeSessionIds.current[activeProjectId] = String(current.sessionId)
+      if (current.status === "running") void watchSession(activeProjectId, current)
+      return () => restoreGate.current.invalidate(token)
+    }
+    void codexAgentChatAdapter.getLatestSession({ projectId: activeProjectId }).then((session) => {
+      if (!restoreGate.current.isCurrent(token)) return
+      if (!session) {
+        delete activeSessionIds.current[activeProjectId]
+        forgetAgentSession(activeProjectId)
+        return
+      }
+      const sessionId = String(session.sessionId)
+      activeSessionIds.current[activeProjectId] = sessionId
+      acceptSession(activeProjectId, session)
+      if (session.status === "running") void watchSession(activeProjectId, session)
+    }).catch((error: unknown) => {
+      if (!restoreGate.current.isCurrent(token)) return
+      delete activeSessionIds.current[activeProjectId]
+      forgetAgentSession(activeProjectId)
+      notify(safeMessage(error, "Agent 对话恢复失败"), "warning")
+    })
+    return () => restoreGate.current.invalidate(token)
+  }, [acceptSession, activeProjectId, notify, watchSession])
 
   const sendMessage = React.useCallback(async () => {
-    if (!activeProjectId || !connected || activeSession?.status === "running") return
+    if (!activeProjectId || !connected || sendInFlightProjects.current.has(activeProjectId)) return
+    const projectId = activeProjectId
+    const currentSession = sessionsRef.current[projectId] ?? null
+    if (currentSession?.status === "running") return
     const message = activeDraft.trim()
     if (!message) return
+    const originalDraft = activeDraft
+    sendInFlightProjects.current.add(projectId)
+    setSendingProjects((items) => items.includes(projectId) ? items : [...items, projectId])
     try {
       const session = await codexAgentChatAdapter.sendMessage({
-        projectId: activeProjectId,
-        sessionId: activeSession?.sessionId ?? null,
+        projectId,
+        sessionId: currentSession?.sessionId ?? null,
         message,
       })
-      setSessions((items) => ({ ...items, [activeProjectId]: session }))
-      setDrafts((items) => ({ ...items, [activeProjectId]: "" }))
+      activeSessionIds.current[projectId] = String(session.sessionId)
+      acceptSession(projectId, session)
+      setDrafts((items) => items[projectId] === originalDraft ? { ...items, [projectId]: "" } : items)
       setRuntimeConfig(session.runtimeConfig)
-      void watchSession(activeProjectId, session)
+      void watchSession(projectId, session)
     } catch (error) {
       notify(safeMessage(error, "Agent 消息发送失败"), "error")
+    } finally {
+      sendInFlightProjects.current.delete(projectId)
+      setSendingProjects((items) => items.filter((item) => item !== projectId))
     }
-  }, [activeDraft, activeProjectId, activeSession, connected, notify, watchSession])
+  }, [acceptSession, activeDraft, activeProjectId, connected, notify, watchSession])
 
   const cancelSession = React.useCallback(async () => {
     if (!activeProjectId || !activeSession?.sessionId || activeSession.status !== "running") return
@@ -132,29 +220,56 @@ export function useWorkbenchCodex({
         projectId: activeProjectId,
         sessionId: activeSession.sessionId,
       })
-      setSessions((items) => ({ ...items, [activeProjectId]: session }))
+      acceptSession(activeProjectId, session)
     } catch (error) {
       notify(safeMessage(error, "Agent 对话停止失败"), "error")
     }
-  }, [activeProjectId, activeSession, notify])
+  }, [acceptSession, activeProjectId, activeSession, notify])
 
-  const newConversation = React.useCallback(() => {
-    if (!activeProjectId || activeSession?.status === "running") return
-    setSessions((items) => {
-      const next = { ...items }
-      delete next[activeProjectId]
-      return next
-    })
-    setDrafts((items) => ({ ...items, [activeProjectId]: "" }))
-  }, [activeProjectId, activeSession?.status])
+  const newConversation = React.useCallback(async () => {
+    if (!activeProjectId || activeSession?.status === "running" || sendInFlightProjects.current.has(activeProjectId)) return
+    const projectId = activeProjectId
+    if (forgetInFlightProjects.current.has(projectId)) return
+    forgetInFlightProjects.current.add(projectId)
+    try {
+      await codexAgentChatAdapter.forgetLatestSession({ projectId })
+      delete activeSessionIds.current[projectId]
+      forgetAgentSession(projectId)
+      const nextSessionState = { ...sessionsRef.current }
+      delete nextSessionState[projectId]
+      sessionsRef.current = nextSessionState
+      setSessions((items) => {
+        const next = { ...items }
+        delete next[projectId]
+        return next
+      })
+      setDrafts((items) => ({ ...items, [projectId]: "" }))
+    } catch (error) {
+      notify(safeMessage(error, "新建对话前无法清理旧历史"), "error")
+    } finally {
+      forgetInFlightProjects.current.delete(projectId)
+    }
+  }, [activeProjectId, activeSession?.status, notify])
 
   const updateRuntimeConfig = React.useCallback(async (next: { model: string; reasoningEffort: string }) => {
-    if (runtimeConfigSaving || activeProjectHasRunningTask || activeSession?.status === "running") return
+    if (runtimeConfigSaving || activeProjectHasRunningTask || activeSession?.status === "running"
+      || (activeProjectId && sendInFlightProjects.current.has(activeProjectId))) return
     setRuntimeConfigSaving(true)
     try {
       const updated = await codexAgentChatAdapter.updateRuntimeConfig(next)
       setRuntimeConfig(updated)
       if (activeProjectId) {
+        try {
+          await codexAgentChatAdapter.forgetLatestSession({ projectId: activeProjectId })
+        } catch (error) {
+          notify(safeMessage(error, "模型配置已保存，但旧对话历史清理失败"), "warning")
+          return
+        }
+        delete activeSessionIds.current[activeProjectId]
+        forgetAgentSession(activeProjectId)
+        const nextSessionState = { ...sessionsRef.current }
+        delete nextSessionState[activeProjectId]
+        sessionsRef.current = nextSessionState
         setSessions((items) => {
           const nextSessions = { ...items }
           delete nextSessions[activeProjectId]
@@ -173,9 +288,20 @@ export function useWorkbenchCodex({
     if (activeProjectId) setDrafts((items) => ({ ...items, [activeProjectId]: value }))
   }, [activeProjectId])
 
-  const markProposalConfirmed = React.useCallback((messageId: string) => {
-    setConfirmedProposalIds((items) => [...items, messageId].slice(-256))
-  }, [])
+  const markProposalConfirmed = React.useCallback(async (messageId: string) => {
+    const projectId = activeProjectId
+    const sessionId = String(activeSession?.sessionId ?? "")
+    if (!projectId || !sessionId || !messageId) return false
+    try {
+      const session = await codexAgentChatAdapter.confirmProposal({ projectId, sessionId, messageId })
+      activeSessionIds.current[projectId] = sessionId
+      acceptSession(projectId, session)
+      return true
+    } catch (error) {
+      notify(safeMessage(error, "Agent 操作建议确认状态保存失败，本次未执行建议"), "error")
+      return false
+    }
+  }, [acceptSession, activeProjectId, activeSession?.sessionId, notify])
 
   return {
     activeDraft,
@@ -195,6 +321,7 @@ export function useWorkbenchCodex({
     runtimeConfigLocked,
     runtimeConfigSaving,
     sendMessage,
+    sendingMessage,
     setActiveDraft,
     updateRuntimeConfig,
   }

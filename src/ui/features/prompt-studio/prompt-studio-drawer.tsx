@@ -1,5 +1,6 @@
 import * as React from "react"
 import {
+  AlertTriangle,
   Copy,
   Download,
   FileText,
@@ -60,7 +61,10 @@ const MemoTemplateStudio = React.memo(TemplateStudio)
 const MemoValidationStudio = React.memo(ValidationStudio)
 
 export function PromptStudioDrawer({ className, open, projectId, projectName, tab, setTab, runTask, notify, onClose }: DrawerProps) {
-  const { presets, setPresets, activePresetId, setActivePresetId } = usePromptPresetState()
+  const {
+    presets, setPresets, activePresetId, setActivePresetId, persistenceStatus,
+    recoverPersistenceWithCurrentState, retryPersistence,
+  } = usePromptPresetState()
   const activePreset = presets.find((preset) => preset.id === activePresetId) ?? presets[0] ?? null
   const presetContext = React.useMemo<PromptPresetContextValue>(() => ({
     presets,
@@ -95,6 +99,28 @@ export function PromptStudioDrawer({ className, open, projectId, projectName, ta
         </div>
         <Button variant="ghost" size="icon-sm" onClick={onClose} aria-label="关闭 Prompt Studio"><X /></Button>
       </div>
+      {persistenceStatus.kind !== "saved" && (
+        <div
+          role={persistenceStatus.kind === "error" || persistenceStatus.kind === "recovery-error" ? "alert" : "status"}
+          aria-live="polite"
+          className={cn(
+            "flex shrink-0 items-center justify-between gap-3 border-b px-5 py-2 text-xs",
+            persistenceStatus.kind === "error" || persistenceStatus.kind === "recovery-error"
+              ? "border-destructive/30 bg-destructive/5 text-destructive"
+              : "bg-muted/40 text-muted-foreground",
+          )}
+        >
+          <span className="min-w-0 flex-1">{persistenceStatus.message}</span>
+          {(persistenceStatus.kind === "error" || persistenceStatus.kind === "recovery-error") && (
+            <div className="flex shrink-0 items-center gap-2">
+              <Button variant="outline" size="sm" onClick={retryPersistence}>重试</Button>
+              {persistenceStatus.kind === "recovery-error" && (
+                <Button size="sm" onClick={recoverPersistenceWithCurrentState}>用当前状态恢复</Button>
+              )}
+            </div>
+          )}
+        </div>
+      )}
       <Tabs value={tab} onValueChange={setTab} orientation="vertical" className="relative min-h-0 flex-1 gap-0 overflow-visible">
         <TabsList className="absolute top-4 -left-3 z-50 h-auto w-12 -translate-x-full justify-start gap-2 overflow-visible rounded-none bg-transparent p-0 shadow-none">
           {modes.map(({ id, label, description, icon: Icon }, index) => (
@@ -163,9 +189,9 @@ function BatchStudio({ projectId, runTask, notify }: { projectId: string | null;
 function RouteStudio({ notify }: { notify: DrawerProps["notify"] }) {
   const controller = useRouteStudio({ notify })
   const {
-    busy, catalogStatus, classificationStudio, commitModule, dialogStudio, duplicateBranch,
+    activeFormalConflict, busy, catalogStatus, classificationStudio, commitModule, dialogStudio, duplicateBranch,
     exportCurrentBranch, module, moduleListStudio, presetsPanelStudio, preview, resolvePreview,
-    saveFormal, setDeleteBranchOpen, validateBranch,
+    resolveFormalConflict, saveFormal, setDeleteBranchOpen, validateBranch,
   } = controller
 
   return (
@@ -180,6 +206,23 @@ function RouteStudio({ notify }: { notify: DrawerProps["notify"] }) {
                 <div><h3 className="text-base font-semibold">{module.displayName}</h3><p className="mt-1 font-mono text-[10px] text-muted-foreground">唯一编号：{module.id}</p></div>
                 <div className="flex gap-2"><Button variant="outline" size="sm" onClick={duplicateBranch}><Copy />复制当前分支来改</Button><Button variant="outline" size="sm" onClick={() => void exportCurrentBranch()}><Download />导出当前分支</Button><Button variant="destructive" size="sm" onClick={() => setDeleteBranchOpen(true)}><Trash2 />删除</Button></div>
               </div>
+
+              {activeFormalConflict && (
+                <div role="alert" className="flex flex-wrap items-center gap-3 rounded-lg border border-warning/40 bg-warning/5 px-3 py-2 text-xs text-warning-foreground">
+                  <AlertTriangle className="size-4 shrink-0" />
+                  <p className="min-w-0 flex-1">
+                    {activeFormalConflict.registered
+                      ? "正式分支已被其他操作更新。本地草稿不会自动套用新版本指纹，请明确选择后再写入。"
+                      : "该正式分支已在其他操作中删除。请明确保留为新草稿，或移除本地旧草稿。"}
+                  </p>
+                  <Button size="sm" variant="outline" onClick={() => resolveFormalConflict(false)}>
+                    {activeFormalConflict.registered ? "载入正式版本" : "移除旧草稿"}
+                  </Button>
+                  <Button size="sm" onClick={() => resolveFormalConflict(true)}>
+                    {activeFormalConflict.registered ? "保留草稿并重新确认" : "保留为新草稿"}
+                  </Button>
+                </div>
+              )}
 
               <RouteModuleSettings module={module} commitModule={commitModule} />
 
@@ -198,7 +241,7 @@ function RouteStudio({ notify }: { notify: DrawerProps["notify"] }) {
                 studio={classificationStudio}
               />
 
-              <div className="sticky bottom-0 -mx-5 flex justify-end gap-2 border-t bg-background px-5 py-4"><Button variant="outline" onClick={validateBranch}>校验分支</Button><Button onClick={() => void saveFormal()} disabled={busy || !catalogStatus || catalogStatus.readOnly}>{busy && <LoaderCircle className="animate-spin" />}写入正式提示词库</Button></div>
+              <div className="sticky bottom-0 -mx-5 flex justify-end gap-2 border-t bg-background px-5 py-4"><Button variant="outline" onClick={validateBranch}>校验分支</Button><Button onClick={() => void saveFormal()} disabled={busy || !catalogStatus || catalogStatus.readOnly || Boolean(activeFormalConflict)}>{busy && <LoaderCircle className="animate-spin" />}写入正式提示词库</Button></div>
             </div>
           ) : <div className="grid h-full place-items-center p-8"><EmptyState icon={Route}>新建或导入一个路由分支后开始编辑</EmptyState></div>}
         </ScrollArea>

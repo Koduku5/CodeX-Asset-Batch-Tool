@@ -1,7 +1,11 @@
 [CmdletBinding()]
 param(
     [string]$Version,
-    [string]$OutputRoot
+    [string]$OutputRoot,
+    [string]$NodeRuntimeRoot,
+    [string]$PythonRuntimeRoot,
+    [string]$NodeModulesRoot,
+    [switch]$Offline
 )
 
 $ErrorActionPreference = 'Stop'
@@ -18,13 +22,67 @@ if (-not $releaseRoot.StartsWith($requiredPrefix, [System.StringComparison]::Ord
     throw "Release directory must stay under $artifactsRoot; received $releaseRoot"
 }
 
+if ([string]::IsNullOrWhiteSpace($NodeRuntimeRoot)) { $NodeRuntimeRoot = $env:KA_RELEASE_NODE_RUNTIME_ROOT }
+if ([string]::IsNullOrWhiteSpace($PythonRuntimeRoot)) { $PythonRuntimeRoot = $env:KA_RELEASE_PYTHON_RUNTIME_ROOT }
+if ([string]::IsNullOrWhiteSpace($NodeModulesRoot)) { $NodeModulesRoot = $env:KA_RELEASE_NODE_MODULES_ROOT }
+if ([string]::IsNullOrWhiteSpace($NodeRuntimeRoot)) {
+    throw 'A complete Node.js runtime root is required. Pass -NodeRuntimeRoot or set KA_RELEASE_NODE_RUNTIME_ROOT; the release build will not depend on PATH.'
+}
+if ([string]::IsNullOrWhiteSpace($PythonRuntimeRoot)) {
+    throw 'A complete Python runtime root is required. Pass -PythonRuntimeRoot or set KA_RELEASE_PYTHON_RUNTIME_ROOT; the release build will not depend on PATH or a Codex cache.'
+}
+if ([string]::IsNullOrWhiteSpace($NodeModulesRoot)) {
+    throw 'A production node_modules root is required. Pass -NodeModulesRoot or set KA_RELEASE_NODE_MODULES_ROOT; it must contain @oai/artifact-tool and its dependencies.'
+}
+$nodeRuntimeInputRoot = [System.IO.Path]::GetFullPath($NodeRuntimeRoot)
+$pythonSourceRoot = [System.IO.Path]::GetFullPath($PythonRuntimeRoot)
+$nodeModulesSourceRoot = [System.IO.Path]::GetFullPath($NodeModulesRoot)
+$nodeSourceRoot = @(
+    $nodeRuntimeInputRoot
+    (Join-Path $nodeRuntimeInputRoot 'bin')
+) | Where-Object {
+    Test-Path -LiteralPath (Join-Path $_ 'node.exe') -PathType Leaf
+} | Select-Object -First 1
+if (-not $nodeSourceRoot) {
+    throw "Node.js runtime root is missing node.exe (accepted locations: node.exe or bin\\node.exe): $nodeRuntimeInputRoot"
+}
+$nodeSourceExe = Join-Path $nodeSourceRoot 'node.exe'
+$pythonSourceExe = Join-Path $pythonSourceRoot 'python.exe'
+$artifactToolSource = Join-Path $nodeModulesSourceRoot '@oai\artifact-tool\package.json'
+if (-not (Test-Path -LiteralPath $pythonSourceExe -PathType Leaf)) {
+    throw "Python runtime root is missing python.exe: $pythonSourceRoot"
+}
+if (-not (Test-Path -LiteralPath $artifactToolSource -PathType Leaf)) {
+    throw "Node module root is missing @oai/artifact-tool: $nodeModulesSourceRoot"
+}
+
 if (Test-Path -LiteralPath $releaseRoot) {
     Remove-Item -LiteralPath $releaseRoot -Recurse -Force
 }
 New-Item -ItemType Directory -Path $releaseRoot -Force | Out-Null
 
 $desktopProject = Join-Path $sourceRoot 'desktop\PromptStudio.Desktop\PromptStudio.Desktop.csproj'
-& dotnet publish $desktopProject -c Release -r win-x64 --self-contained true -p:PublishDir="$releaseRoot\"
+if ($Offline) {
+    $dotnetRestoreArgs = @(
+        'restore', $desktopProject,
+        '-r', 'win-x64',
+        '--ignore-failed-sources',
+        '-p:NuGetAudit=false'
+    )
+    & dotnet @dotnetRestoreArgs
+    if ($LASTEXITCODE -ne 0) { throw "offline dotnet restore failed with exit code $LASTEXITCODE" }
+}
+$dotnetPublishArgs = @(
+    'publish', $desktopProject,
+    '-c', 'Release',
+    '-r', 'win-x64',
+    '--self-contained', 'true',
+    "-p:PublishDir=$releaseRoot\"
+)
+if ($Offline) {
+    $dotnetPublishArgs += @('--no-restore', '-p:NuGetAudit=false')
+}
+& dotnet @dotnetPublishArgs
 if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed with exit code $LASTEXITCODE" }
 
 $sidecarRoot = Join-Path $releaseRoot 'sidecar'
@@ -35,13 +93,44 @@ $sidecarModules = Join-Path $sidecarRoot 'node_modules'
 if (Test-Path -LiteralPath $sidecarModules) {
     Remove-Item -LiteralPath $sidecarModules -Recurse -Force
 }
-& npm.cmd ci --omit=dev --ignore-scripts --no-audit --no-fund --prefix $sidecarRoot
+$npmCiArgs = @('ci', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund', '--prefix', $sidecarRoot)
+if ($Offline) { $npmCiArgs += '--offline' }
+& npm.cmd @npmCiArgs
 if ($LASTEXITCODE -ne 0) { throw "sidecar production dependency install failed with exit code $LASTEXITCODE" }
 
-$nodeCommand = Get-Command node.exe -ErrorAction Stop
 $nodeRoot = Join-Path $releaseRoot 'runtime\node'
-New-Item -ItemType Directory -Path $nodeRoot -Force | Out-Null
-Copy-Item -LiteralPath $nodeCommand.Source -Destination (Join-Path $nodeRoot 'node.exe') -Force
+Copy-Item -LiteralPath $nodeSourceRoot -Destination $nodeRoot -Recurse -Force
+$pythonRoot = Join-Path $releaseRoot 'runtime\python'
+Copy-Item -LiteralPath $pythonSourceRoot -Destination $pythonRoot -Recurse -Force
+$runtimeNodeModules = Join-Path $nodeRoot 'node_modules'
+Copy-Item -LiteralPath $nodeModulesSourceRoot -Destination $runtimeNodeModules -Recurse -Force
+
+$runtimeContractSource = Join-Path $PSScriptRoot 'runtime-contract.json'
+$runtimeContractTarget = Join-Path $releaseRoot 'runtime\runtime-contract.json'
+Copy-Item -LiteralPath $runtimeContractSource -Destination $runtimeContractTarget -Force
+$runtimeContract = Get-Content -LiteralPath $runtimeContractTarget -Raw -Encoding UTF8 | ConvertFrom-Json
+if ($runtimeContract.version -ne 1) { throw "Unsupported runtime contract version: $($runtimeContract.version)" }
+$nodeVersionText = (& (Join-Path $nodeRoot 'node.exe') --version).Trim()
+if ($LASTEXITCODE -ne 0 -or [version]$nodeVersionText.TrimStart('v') -lt [version]'18.0') {
+    throw "Bundled Node.js failed the runtime contract: $nodeVersionText"
+}
+$pythonVersionText = (& (Join-Path $pythonRoot 'python.exe') -c 'import sys; print(sys.version.split()[0])').Trim()
+if ($LASTEXITCODE -ne 0 -or [version]$pythonVersionText -lt [version]'3.10') {
+    throw "Bundled Python failed the runtime contract: $pythonVersionText"
+}
+& (Join-Path $pythonRoot 'python.exe') -c 'import docx,PIL; assert tuple(map(int,docx.__version__.split(chr(46))))[:2] >= (1,2); print(docx.__version__,PIL.__version__)' | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'Bundled Python is missing python-docx>=1.2 or Pillow.' }
+& (Join-Path $nodeRoot 'node.exe') -e 'require.resolve(process.argv[1], { paths: [process.argv[2]] })' '@oai/artifact-tool' $runtimeNodeModules
+if ($LASTEXITCODE -ne 0) { throw 'Bundled node_modules cannot resolve @oai/artifact-tool.' }
+
+$runtimeManifest = [ordered]@{
+    version = 1
+    node = [ordered]@{ executable = 'runtime/node/node.exe'; version = $nodeVersionText }
+    python = [ordered]@{ executable = 'runtime/python/python.exe'; version = $pythonVersionText }
+    nodeModules = [ordered]@{ root = 'runtime/node/node_modules'; required = @('@oai/artifact-tool') }
+    environment = $runtimeContract.environment
+}
+$runtimeManifest | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $releaseRoot 'runtime\runtime-manifest.json') -Encoding UTF8
 
 Get-ChildItem -LiteralPath $releaseRoot -Recurse -File |
     Where-Object { $_.Extension -in @('.pdb', '.xml') } |
@@ -59,6 +148,10 @@ $files = Get-ChildItem -LiteralPath $releaseRoot -Recurse -File | Sort-Object Fu
 $requiredFiles = @(
     'KA.PromptStudio.exe',
     'runtime\node\node.exe',
+    'runtime\python\python.exe',
+    'runtime\node\node_modules\@oai\artifact-tool\package.json',
+    'runtime\runtime-contract.json',
+    'runtime\runtime-manifest.json',
     'sidecar\src\server\desktop-entry.mjs',
     'sidecar\dist\renderer\index.html',
     'sidecar\node_modules\@openai\codex-sdk\package.json',

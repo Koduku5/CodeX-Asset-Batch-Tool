@@ -170,6 +170,9 @@ test('Codex Agent chat routes expose local config and project-bound sessions onl
       startMessage: async (input) => (calls.push(['start', input]), session),
       getSession: (input) => (calls.push(['get', input]), session),
       cancelSession: (input) => (calls.push(['cancel', input]), { ...session, status: 'cancelled' }),
+      confirmProposal: async (input) => (calls.push(['confirm', input]), session),
+      getLatestSession: (input) => (calls.push(['latest', input]), session),
+      forgetLatestSession: (input) => (calls.push(['forget', input]), { ...input, forgotten: true }),
       shutdown: async () => {}
     }
   });
@@ -193,14 +196,28 @@ test('Codex Agent chat routes expose local config and project-bound sessions onl
   });
   assert.equal(startResponse.status, 202);
   assert.equal((await startResponse.json()).data.sessionId, session.sessionId);
+  const latestResponse = await fetch(`${baseUrl}/api/projects/alpha/agent-chat/latest`);
+  assert.equal((await latestResponse.json()).data.sessionId, session.sessionId);
   await fetch(`${baseUrl}/api/projects/alpha/agent-chat/sessions/${session.sessionId}`);
   const cancelResponse = await fetch(`${baseUrl}/api/projects/alpha/agent-chat/sessions/${session.sessionId}`, { method: 'DELETE' });
   assert.equal((await cancelResponse.json()).data.status, 'cancelled');
+  const proposalMessageId = 'message-22222222-2222-4222-8222-222222222222';
+  const confirmationResponse = await fetch(
+    `${baseUrl}/api/projects/alpha/agent-chat/sessions/${session.sessionId}`
+      + `/proposals/${proposalMessageId}/confirmation`,
+    { method: 'PUT' }
+  );
+  assert.equal((await confirmationResponse.json()).data.sessionId, session.sessionId);
+  const forgetResponse = await fetch(`${baseUrl}/api/projects/alpha/agent-chat/latest`, { method: 'DELETE' });
+  assert.equal((await forgetResponse.json()).data.forgotten, true);
   assert.deepEqual(calls, [
     ['update', { model: 'gpt-5.6-terra', reasoningEffort: 'medium' }],
     ['start', { projectId: 'alpha', sessionId: null, message: '检查当前状态' }],
+    ['latest', { projectId: 'alpha' }],
     ['get', { projectId: 'alpha', sessionId: session.sessionId }],
-    ['cancel', { projectId: 'alpha', sessionId: session.sessionId }]
+    ['cancel', { projectId: 'alpha', sessionId: session.sessionId }],
+    ['confirm', { projectId: 'alpha', sessionId: session.sessionId, messageId: proposalMessageId }],
+    ['forget', { projectId: 'alpha' }]
   ]);
 });
 

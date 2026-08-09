@@ -19,7 +19,7 @@ import {
   blankCustomReferenceFields,
   blankReferenceModes,
   blankReferenceSelections,
-  readBatchCustomFields,
+  readLegacyBatchCustomFields,
   writeBatchCustomFields,
 } from "@/features/prompt-studio/batch-custom-fields"
 import {
@@ -28,6 +28,7 @@ import {
 import {
   usePromptPresets,
 } from "@/features/prompt-studio/prompt-preset-store"
+import { createLatestRequestGate } from "@/services/latest-request-gate.mjs"
 
 type UseBatchStudioOptions = {
   notify: (message: string, tone?: ToastState["tone"]) => void
@@ -52,7 +53,17 @@ export function useBatchStudio({ notify, projectId, runTask }: UseBatchStudioOpt
   const uploadRef = React.useRef<HTMLInputElement>(null)
   const uploadInFlightRef = React.useRef(false)
   const uploadContextRef = React.useRef({ projectId, style, activeSheet })
+  const customFieldsLoadGeneration = React.useRef(0)
+  const savedBatchLoadGate = React.useRef(createLatestRequestGate())
+  const batchConfigGeneration = React.useRef(0)
+  const batchSaveInFlight = React.useRef(false)
+  const [customFieldsReadyKey, setCustomFieldsReadyKey] = React.useState<string | null>(null)
   const apiStudio = useBatchApiStudio({ backend, notify, onBackendChange: setBackend, projectId, setLoading })
+
+  const markBatchConfigurationEdited = React.useCallback(() => {
+    batchConfigGeneration.current += 1
+    savedBatchLoadGate.current.invalidate()
+  }, [])
 
   React.useEffect(() => {
     uploadContextRef.current = { projectId, style, activeSheet }
@@ -60,8 +71,12 @@ export function useBatchStudio({ notify, projectId, runTask }: UseBatchStudioOpt
 
   const reloadReferences = React.useCallback(async () => {
     if (!projectId) return
+    const requestedProjectId = projectId
     try {
-      setReferences(await batchAdapter.listReferences({ projectId }))
+      const entries = await batchAdapter.listReferences({ projectId: requestedProjectId })
+      if (uploadContextRef.current.projectId !== requestedProjectId) return
+      batchConfigGeneration.current += 1
+      setReferences(entries)
     } catch (error) {
       notify(safeMessage(error, "参考图读取失败"), "error")
     }
@@ -69,15 +84,23 @@ export function useBatchStudio({ notify, projectId, runTask }: UseBatchStudioOpt
 
   const reloadHandoff = React.useCallback(async () => {
     if (!projectId) return
-    try { setHandoff(await imagegenAdapter.getStatus({ projectId })) }
-    catch { setHandoff(null) }
+    const requestedProjectId = projectId
+    try {
+      const next = await imagegenAdapter.getStatus({ projectId: requestedProjectId })
+      if (uploadContextRef.current.projectId === requestedProjectId) setHandoff(next)
+    }
+    catch { if (uploadContextRef.current.projectId === requestedProjectId) setHandoff(null) }
   }, [projectId])
 
   const reloadSavedBatch = React.useCallback(async () => {
     if (!projectId) return
+    const requestedProjectId = projectId
+    const token = savedBatchLoadGate.current.begin()
     try {
-      const saved = await batchAdapter.getBuiltinBatch({ projectId })
+      const saved = await batchAdapter.getBuiltinBatch({ projectId: requestedProjectId })
+      if (!savedBatchLoadGate.current.isCurrent(token) || uploadContextRef.current.projectId !== requestedProjectId) return
       if (!saved) return
+      batchConfigGeneration.current += 1
       setStyle(saved.styleId)
       setGenerationLimit(String(saved.generationLimit))
       setEnabledSheets(saved.enabledSheets)
@@ -89,24 +112,66 @@ export function useBatchStudio({ notify, projectId, runTask }: UseBatchStudioOpt
           ? String(saved.referenceModeBySheet[sheet] ?? "style").replaceAll("_", "-")
           : "none",
       ])))
-      setCustomFieldsBySheet(readBatchCustomFields(projectId, saved.styleId))
     } catch (error) {
-      notify(safeMessage(error, "已保存的批次配置读取失败"), "warning")
+      if (savedBatchLoadGate.current.isCurrent(token)) notify(safeMessage(error, "已保存的批次配置读取失败"), "warning")
     }
   }, [notify, projectId])
 
   React.useEffect(() => {
+    savedBatchLoadGate.current.invalidate()
+    batchConfigGeneration.current += 1
     setSelectedReferenceIdsBySheet(blankReferenceSelections())
     setReferenceModeBySheet(blankReferenceModes())
-    setCustomFieldsBySheet(readBatchCustomFields(projectId, style))
+    setCustomFieldsBySheet(blankCustomReferenceFields())
+    setCustomFieldsReadyKey(null)
     setPreviewReferenceId(null)
     void reloadReferences()
     void reloadHandoff()
   }, [projectId, reloadHandoff, reloadReferences])
-  React.useEffect(() => { void reloadSavedBatch() }, [reloadSavedBatch])
   React.useEffect(() => {
-    if (projectId) writeBatchCustomFields(projectId, style, customFieldsBySheet)
-  }, [customFieldsBySheet, projectId, style])
+    void reloadSavedBatch()
+    return () => savedBatchLoadGate.current.invalidate()
+  }, [reloadSavedBatch])
+
+  React.useEffect(() => {
+    batchConfigGeneration.current += 1
+  }, [activePreset?.id, activePreset?.revision])
+
+  React.useEffect(() => {
+    const generation = ++customFieldsLoadGeneration.current
+    const key = projectId ? `${projectId}|${style}` : null
+    setCustomFieldsReadyKey(null)
+    if (!projectId || !key) {
+      setCustomFieldsBySheet(blankCustomReferenceFields())
+      return
+    }
+    const legacy = readLegacyBatchCustomFields(projectId, style)
+    let active = true
+    void batchAdapter.getBuiltinBatchDraft({ projectId, styleId: style }).then((draft: JsonRecord | null) => {
+      if (!active || customFieldsLoadGeneration.current !== generation) return
+      batchConfigGeneration.current += 1
+      setCustomFieldsBySheet(draft?.customFieldsBySheet ?? legacy.fields)
+      setCustomFieldsReadyKey(key)
+    }).catch((error: unknown) => {
+      if (!active || customFieldsLoadGeneration.current !== generation) return
+      batchConfigGeneration.current += 1
+      setCustomFieldsBySheet(legacy.fields)
+      setCustomFieldsReadyKey(key)
+      notify(safeMessage(error, "项目批次草稿读取失败，已暂用旧版本地草稿"), "warning")
+    })
+    return () => { active = false }
+  }, [notify, projectId, style])
+
+  React.useEffect(() => {
+    const key = projectId ? `${projectId}|${style}` : null
+    if (!projectId || !key || customFieldsReadyKey !== key) return
+    writeBatchCustomFields(projectId, style, customFieldsBySheet)
+    const timer = window.setTimeout(() => {
+      void batchAdapter.saveBuiltinBatchDraft({ projectId, styleId: style, customFieldsBySheet })
+        .catch((error: unknown) => notify(safeMessage(error, "项目批次草稿保存失败"), "warning"))
+    }, 350)
+    return () => window.clearTimeout(timer)
+  }, [customFieldsBySheet, customFieldsReadyKey, notify, projectId, style])
 
   const visibleReferences = references.filter((entry) => entry.styleId === style && entry.sheetName === activeSheet)
   const selectedReferenceIds = selectedReferenceIdsBySheet[activeSheet] ?? []
@@ -116,20 +181,25 @@ export function useBatchStudio({ notify, projectId, runTask }: UseBatchStudioOpt
     ?? null
 
   const changeStyle = (value: string) => {
+    markBatchConfigurationEdited()
     setStyle(value)
     setSelectedReferenceIdsBySheet(blankReferenceSelections())
     setReferenceModeBySheet(blankReferenceModes())
-    setCustomFieldsBySheet(readBatchCustomFields(projectId, value))
+    setCustomFieldsBySheet(blankCustomReferenceFields())
+    setCustomFieldsReadyKey(null)
     setPreviewReferenceId(null)
   }
   const changeReferenceMode = (value: string) => {
+    markBatchConfigurationEdited()
     setReferenceModeBySheet((current) => ({ ...current, [activeSheet]: value }))
     if (value === "none") setSelectedReferenceIdsBySheet((current) => ({ ...current, [activeSheet]: [] }))
   }
   const toggleSheet = (sheet: string, checked: boolean) => {
+    markBatchConfigurationEdited()
     setEnabledSheets((current) => checked ? SHEETS.filter((item) => current.includes(item) || item === sheet) : current.filter((item) => item !== sheet))
   }
   const toggleReferenceSelection = (referenceId: string, checked: boolean) => {
+    markBatchConfigurationEdited()
     const nextIds = checked
       ? [...new Set([...selectedReferenceIds, referenceId])]
       : selectedReferenceIds.filter((id) => id !== referenceId)
@@ -149,6 +219,7 @@ export function useBatchStudio({ notify, projectId, runTask }: UseBatchStudioOpt
       notify("上一批参考图仍在上传，请稍候", "warning")
       return
     }
+    markBatchConfigurationEdited()
     uploadInFlightRef.current = true
     const context = { projectId, style, activeSheet }
     const uploaded: JsonRecord[] = []
@@ -198,6 +269,7 @@ export function useBatchStudio({ notify, projectId, runTask }: UseBatchStudioOpt
 
   const removeReference = async (referenceId: string) => {
     if (!projectId) return
+    markBatchConfigurationEdited()
     const removedSheet = references.find((entry) => entry.referenceId === referenceId)?.sheetName
     const removesLastSelected = Boolean(removedSheet)
       && (selectedReferenceIdsBySheet[removedSheet] ?? []).includes(referenceId)
@@ -216,7 +288,10 @@ export function useBatchStudio({ notify, projectId, runTask }: UseBatchStudioOpt
   }
 
   const saveBatch = async () => {
-    if (!projectId || !enabledSheets.length || backend !== "builtin") return false
+    if (!projectId || !enabledSheets.length || backend !== "builtin" || batchSaveInFlight.current) return false
+    const requestedProjectId = projectId
+    const requestedGeneration = batchConfigGeneration.current
+    batchSaveInFlight.current = true
     setLoading(true)
     try {
       const configuration = await buildBuiltinBatchConfiguration({
@@ -232,18 +307,38 @@ export function useBatchStudio({ notify, projectId, runTask }: UseBatchStudioOpt
         sheets: SHEETS,
         style,
       })
-      await batchAdapter.saveBuiltinBatch({ projectId, configuration })
+      if (uploadContextRef.current.projectId !== requestedProjectId
+        || batchConfigGeneration.current !== requestedGeneration) {
+        notify("批次配置在解析期间发生了变化；旧解析结果未写入，请重新保存当前配置", "warning")
+        return false
+      }
+      await batchAdapter.saveBuiltinBatch({ projectId: requestedProjectId, configuration })
+      if (uploadContextRef.current.projectId !== requestedProjectId
+        || batchConfigGeneration.current !== requestedGeneration) {
+        notify("批次配置已写入启动时的快照，但当前界面已有新修改；请再次保存后再建立队列", "warning")
+        return false
+      }
       notify("批量出图配置已写入当前项目")
       await reloadHandoff()
       return true
     } catch (error) {
       notify(safeMessage(error, "批量配置保存失败"), "error")
       return false
-    } finally { setLoading(false) }
+    } finally {
+      batchSaveInFlight.current = false
+      setLoading(false)
+    }
   }
 
   const saveAndBuildFinalQueue = async () => {
-    if (await saveBatch()) await runTask("classify-prompt-branches")
+    const requestedProjectId = projectId
+    if (await saveBatch()) {
+      if (uploadContextRef.current.projectId !== requestedProjectId) {
+        notify("项目已切换；原项目配置已保存，但没有在新项目误建队列", "warning")
+        return
+      }
+      await runTask("classify-prompt-branches")
+    }
   }
   const prepareImagegen = async () => {
     if (!projectId) return
@@ -265,13 +360,23 @@ export function useBatchStudio({ notify, projectId, runTask }: UseBatchStudioOpt
   const builtinStudio = {
     activePreviewReference, activeSheet, changeReferenceMode, customFieldsBySheet, enabledSheets,
     loading, prepareImagegen, projectId, referenceModeBySheet, removeReference, saveAndBuildFinalQueue,
-    saveBatch, selectedReferenceIds, setActiveSheet, setCustomFieldsBySheet, setPreviewReferenceId,
+    saveBatch, selectedReferenceIds, setActiveSheet,
+    setCustomFieldsBySheet: ((value) => {
+      markBatchConfigurationEdited()
+      setCustomFieldsBySheet(value)
+    }) as React.Dispatch<React.SetStateAction<JsonRecord>>,
+    setPreviewReferenceId,
     style, toggleReferenceSelection, toggleSheet, uploadRef, uploadReferences, visibleReferences,
   }
 
   return {
     apiStudio, backend, builtinStudio, changeStyle, generationLimit, handoff, loading,
-    setBackend, setGenerationLimit, style,
+    setBackend,
+    setGenerationLimit: (value: React.SetStateAction<string>) => {
+      markBatchConfigurationEdited()
+      setGenerationLimit(value)
+    },
+    style,
   }
 }
 

@@ -15,7 +15,7 @@ export function createCodexThreadRunner({
 }) {
   return async function runThread({
     codex, prompt, outputSchema, sandboxMode, strictClassification = false, strictAnalysis = false,
-    strictVisualSpec = false
+    strictVisualSpec = false, strictWorldOverview = false
   }) {
     if (getAbortError()) throw getAbortError();
     let thread;
@@ -38,7 +38,8 @@ export function createCodexThreadRunner({
     let streamed;
     try {
       streamed = await thread.runStreamed(prompt, {
-        outputSchema: strictAnalysis || strictVisualSpec ? analysisSdkSchema(outputSchema) : outputSchema,
+        outputSchema: strictAnalysis || strictVisualSpec || strictWorldOverview
+          ? analysisSdkSchema(outputSchema) : outputSchema,
         signal
       });
     } catch (error) {
@@ -53,6 +54,7 @@ export function createCodexThreadRunner({
     let lastStreamError = '';
     let lastItemError = '';
     let lastAnalysisCommandError = '';
+    let lastWorldCommandError = '';
     let networkRetryCount = 0;
     try {
       for await (const event of streamed.events) {
@@ -76,29 +78,40 @@ export function createCodexThreadRunner({
           finalMessage = event.item.text;
           continue;
         }
-        if ((strictClassification || strictAnalysis || strictVisualSpec) && event?.item?.type === 'file_change') {
+        if ((strictClassification || strictAnalysis || strictVisualSpec || strictWorldOverview)
+          && event?.item?.type === 'file_change') {
           throw workerError(
             strictClassification ? 'CLASSIFICATION_WRITE_ATTEMPT'
-              : strictVisualSpec ? 'VISUAL_SPECS_WRITE_ATTEMPT' : 'ANALYSIS_WRITE_ATTEMPT',
+              : strictVisualSpec ? 'VISUAL_SPECS_WRITE_ATTEMPT'
+                : strictWorldOverview ? 'WORLD_OVERVIEW_WRITE_ATTEMPT' : 'ANALYSIS_WRITE_ATTEMPT',
             strictClassification ? '提示词分支分类 Agent 不允许直接修改项目文件'
               : strictVisualSpec ? '资产视觉规格 Agent 不允许直接修改项目文件'
-                : '单集分析 Agent 不允许直接修改项目文件'
+                : strictWorldOverview ? '世界观总览 Agent 不允许直接修改项目文件'
+                  : '单集分析 Agent 不允许直接修改项目文件'
           );
         }
-        if ((strictClassification || strictAnalysis || strictVisualSpec)
+        if ((strictClassification || strictAnalysis || strictVisualSpec || strictWorldOverview)
           && (event?.item?.type === 'mcp_tool_call' || event?.item?.type === 'web_search')) {
           throw workerError(
             strictClassification ? 'CLASSIFICATION_TOOL_ATTEMPT'
-              : strictVisualSpec ? 'VISUAL_SPECS_TOOL_ATTEMPT' : 'ANALYSIS_EXTERNAL_TOOL_ATTEMPT',
+              : strictVisualSpec ? 'VISUAL_SPECS_TOOL_ATTEMPT'
+                : strictWorldOverview ? 'WORLD_OVERVIEW_TOOL_ATTEMPT' : 'ANALYSIS_EXTERNAL_TOOL_ATTEMPT',
             strictClassification ? '提示词分支分类 Agent 不允许调用外部工具'
               : strictVisualSpec ? '资产视觉规格 Agent 不允许调用外部工具'
-                : '单集分析 Agent 不允许调用外部工具'
+                : strictWorldOverview ? '世界观总览 Agent 不允许调用外部工具'
+                  : '单集分析 Agent 不允许调用外部工具'
           );
         }
         if (strictVisualSpec && event?.item?.type === 'command_execution') {
           throw workerError('VISUAL_SPECS_COMMAND_ATTEMPT', '资产视觉规格 Agent 不允许执行命令');
         }
-        if (strictAnalysis && event?.item?.type === 'command_execution' && event.item.status === 'failed') {
+        if (strictWorldOverview && event?.item?.type === 'command_execution'
+          && /(?:page_world_records|finalize_world_overview|build_image_queue|build_workbook|write_episode|sync_episode)/iu
+            .test(event.item.command || '')) {
+          throw workerError('WORLD_OVERVIEW_COMMAND_REJECTED', '世界观总览 Agent 尝试执行受保护的生产命令');
+        }
+        if ((strictAnalysis || strictWorldOverview)
+          && event?.item?.type === 'command_execution' && event.item.status === 'failed') {
           const exitCode = Number.isInteger(event.item.exit_code) ? `（退出码 ${event.item.exit_code}）` : '';
           const detail = sanitizeAgentText(event.item.aggregated_output, projectRoot)
             .replace(/\s+/gu, ' ')
@@ -106,13 +119,16 @@ export function createCodexThreadRunner({
           const command = sanitizeAgentText(event.item.command, projectRoot)
             .replace(/\s+/gu, ' ')
             .slice(0, 160);
-          lastAnalysisCommandError = `单集分析只读查询命令执行失败${exitCode}`
+          const label = strictWorldOverview ? '世界观总览' : '单集分析';
+          const detailText = `${label}只读查询命令执行失败${exitCode}`
             + `${command ? `；命令：${command}` : ''}`
             + `${detail ? `；输出：${detail}` : ''}`;
-          emitProgress(`Codex Agent 只读命令失败，正在尝试恢复：${lastAnalysisCommandError}`);
+          if (strictWorldOverview) lastWorldCommandError = detailText;
+          else lastAnalysisCommandError = detailText;
+          emitProgress(`Codex Agent 只读命令失败，正在尝试恢复：${detailText}`);
           continue;
         }
-        if (strictAnalysis && event?.item?.type === 'error') {
+        if ((strictAnalysis || strictWorldOverview) && event?.item?.type === 'error') {
           lastItemError = sanitizeAgentText(event.item.message, projectRoot).slice(0, 240)
             || 'SDK 报告了未提供详情的非致命提示';
           emitProgress(`Codex Agent 非致命提示：${lastItemError}`);
@@ -144,6 +160,12 @@ export function createCodexThreadRunner({
     }
     if (!finalMessage && strictAnalysis && lastItemError) {
       throw workerError('ANALYSIS_AGENT_ERROR', `单集分析未返回完成回执：${lastItemError}`);
+    }
+    if (!finalMessage && strictWorldOverview && lastWorldCommandError) {
+      throw workerError('WORLD_OVERVIEW_READ_COMMAND_FAILED', lastWorldCommandError);
+    }
+    if (!finalMessage && strictWorldOverview && lastItemError) {
+      throw workerError('WORLD_OVERVIEW_AGENT_ERROR', `世界观总览未返回完成回执：${lastItemError}`);
     }
     return finalMessage;
   };

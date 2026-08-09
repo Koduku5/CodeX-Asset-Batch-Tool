@@ -56,6 +56,10 @@ internal sealed partial class MainWindow
                 data => ({ ok: true, data }),
                 error => ({ ok: false, error: { code: 'DESKTOP_BRIDGE_ERROR', message: error.message || '无限画板任务启动失败' } })
               ),
+              getApiBatchStatus: input => call('getApiBatchStatus', input).then(
+                data => ({ ok: true, data }),
+                error => ({ ok: false, error: { code: 'DESKTOP_BRIDGE_ERROR', message: error.message || '无限画板任务状态读取失败' } })
+              ),
               prepareBuiltinImagegen: input => call('prepareBuiltinImagegen', input, 30000).then(
                 data => ({ ok: true, data }),
                 error => ({ ok: false, error: { code: 'DESKTOP_BRIDGE_ERROR', message: error.message || '内置 ImageGen 交接失败' } })

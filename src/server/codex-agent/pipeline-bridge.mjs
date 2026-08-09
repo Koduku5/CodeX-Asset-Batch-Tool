@@ -144,6 +144,29 @@ export const runVisualSpecScriptDefault = async ({ projectRoot, command, payload
   return result;
 };
 
+export const pageWorldRecordsDefault = async ({ projectRoot, offset, signal, onActivity, onProgress }) => {
+  if (!Number.isInteger(offset) || offset < 0) {
+    throw new TypeError('世界观分页 offset 必须是非负整数');
+  }
+  const text = await runProjectPipelineScript({
+    projectRoot,
+    runtime: 'python',
+    script: 'page_world_records.py',
+    argumentsList: [String(offset)],
+    input: null,
+    signal,
+    onActivity,
+    label: `世界观事实分页 ${offset}`,
+    errorCode: 'WORLD_OVERVIEW_PIPELINE_FAILED'
+  });
+  const page = parseAgentJson(text, '世界观事实分页脚本');
+  if (!page || !Array.isArray(page.records)) {
+    throw workerError('WORLD_OVERVIEW_PIPELINE_FAILED', '世界观事实分页脚本未返回有效记录');
+  }
+  onProgress?.(`世界观事实分页已读取：${offset}`);
+  return page;
+};
+
 export const commitWorldOverviewDefault = async ({ projectRoot, content, signal, onActivity, onProgress }) => {
   const text = await runProjectPipelineScript({
     projectRoot,

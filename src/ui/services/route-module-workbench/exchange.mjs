@@ -1,6 +1,5 @@
 import {
   RouteModuleError,
-  STABLE_ID_PATTERN,
   SUPPORTED_ROUTE_ASSETS,
   SUPPORTED_ROUTE_REFERENCE_MODES,
   SUPPORTED_ROUTE_STYLES,
@@ -12,6 +11,10 @@ import {
   routePresetNamesEqual,
   validateRouteModule,
 } from './core.mjs';
+import {
+  MAX_PROMPT_PRESET_NAME_LENGTH,
+  PROMPT_PRESET_ID_PATTERN,
+} from '../../../shared/prompt-preset-state-contract.mjs';
 
 export const ROUTE_MODULE_PACKAGE_KIND = 'ka-prompt-route-module-package';
 export const ROUTE_MODULE_PACKAGE_VERSION = 1;
@@ -161,8 +164,10 @@ export function createRoutePresetPackage({ preset, modules, templates = {}, sour
   const id = String(preset?.id || '').trim();
   const name = String(preset?.name || '').trim();
   const revision = Math.max(1, Number.parseInt(preset?.revision || '1', 10) || 1);
-  if (!STABLE_ID_PATTERN.test(id)) throw new RouteModuleError('INVALID_PRESET_ID', '整套预设必须提供稳定的预设 ID');
-  if (!name) throw new RouteModuleError('INVALID_PRESET_NAME', '整套预设名称不能为空');
+  if (!PROMPT_PRESET_ID_PATTERN.test(id)) throw new RouteModuleError('INVALID_PRESET_ID', '整套预设必须提供合法且长度受限的稳定预设 ID');
+  if (!name || name.length > MAX_PROMPT_PRESET_NAME_LENGTH) {
+    throw new RouteModuleError('INVALID_PRESET_NAME', `整套预设名称不能为空且不能超过 ${MAX_PROMPT_PRESET_NAME_LENGTH} 个字符`);
+  }
   return {
     kind: ROUTE_PRESET_PACKAGE_KIND,
     formatVersion: ROUTE_PRESET_PACKAGE_VERSION,
@@ -186,8 +191,10 @@ export function parseRoutePresetPackage(input) {
     name: String(value.preset?.name || '').trim(),
     revision: Math.max(1, Number.parseInt(value.preset?.revision || '1', 10) || 1)
   };
-  if (!STABLE_ID_PATTERN.test(preset.id)) throw new RouteModuleError('INVALID_PRESET_ID', '整套预设的稳定 ID 无效');
-  if (!preset.name) throw new RouteModuleError('INVALID_PRESET_NAME', '整套预设名称不能为空');
+  if (!PROMPT_PRESET_ID_PATTERN.test(preset.id)) throw new RouteModuleError('INVALID_PRESET_ID', '整套预设的稳定 ID 无效或过长');
+  if (!preset.name || preset.name.length > MAX_PROMPT_PRESET_NAME_LENGTH) {
+    throw new RouteModuleError('INVALID_PRESET_NAME', `整套预设名称不能为空且不能超过 ${MAX_PROMPT_PRESET_NAME_LENGTH} 个字符`);
+  }
   return {
     ...clone(value),
     preset,
@@ -234,6 +241,24 @@ export function findRoutePresetNameMatches(name, presetPackages) {
     const routePackage = parseRoutePresetPackage(candidate?.package || candidate);
     return routePresetNamesEqual(name, routePackage.preset.name);
   });
+}
+
+export function routePresetMergeTargetIndex(candidate, existingPresets = []) {
+  const candidateId = String(candidate?.id ?? candidate?.preset?.id ?? '').trim();
+  const candidateName = String(candidate?.name ?? candidate?.preset?.name ?? '').trim();
+  const records = Array.isArray(existingPresets) ? existingPresets : [];
+  const idIndex = records.findIndex((entry) => String(entry?.id ?? entry?.preset?.id ?? '').trim() === candidateId);
+  const nameIndex = records.findIndex((entry) => routePresetNamesEqual(
+    String(entry?.name ?? entry?.preset?.name ?? ''),
+    candidateName
+  ));
+  if (idIndex >= 0 && nameIndex >= 0 && idIndex !== nameIndex) {
+    throw new RouteModuleError(
+      'AMBIGUOUS_PRESET_IDENTITY',
+      `预设“${candidateName || candidateId}”的稳定 ID 与名称分别命中两个本机预设；请先重命名其中一个预设再导入`
+    );
+  }
+  return idIndex >= 0 ? idIndex : nameIndex;
 }
 
 export function planRoutePresetImport(presetPackage, existingPresetPackages = []) {

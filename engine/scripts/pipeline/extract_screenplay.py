@@ -26,6 +26,7 @@ from screenplay_sources import (  # noqa: E402
     MAX_TOTAL_PARAGRAPHS,
     MAX_TOTAL_TEXT_CHARACTERS,
     canonical_json_sha256,
+    chinese_number,
     read_docx,
     read_txt,
     split_episodes,

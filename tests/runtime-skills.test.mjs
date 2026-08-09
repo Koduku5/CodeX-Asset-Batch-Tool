@@ -22,7 +22,8 @@ test('software-level skills are separate, fingerprinted and keep ImageGen out of
     const entry = path.resolve(skillRoot, record.entry);
     assert.equal(entry.startsWith(`${skillRoot}${path.sep}`), true);
     const bytes = await readFile(entry);
-    assert.equal(createHash('sha256').update(bytes).digest('hex'), record.sha256);
+    const canonicalBytes = Buffer.from(bytes.toString('utf8').replace(/\r\n/gu, '\n'), 'utf8');
+    assert.equal(createHash('sha256').update(canonicalBytes).digest('hex'), record.sha256);
     assert.match(bytes.toString('utf8'), new RegExp(`name: ${name}`, 'u'));
   }
   const pipeline = await readFile(path.join(skillRoot, 'ka-script-pipeline', 'SKILL.md'), 'utf8');

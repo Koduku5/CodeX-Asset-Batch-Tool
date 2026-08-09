@@ -4,14 +4,31 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
 from sync_episode_analysis import CATEGORY_FILES, clean_text, validate_asset_record
+from world_records_protocol import (
+    PAGE_SIZE as WORLD_PAGE_SIZE,
+    RECEIPT_FIELDS as WORLD_RECEIPT_FIELDS,
+    facts_fingerprint as world_facts_fingerprint,
+    validate_fact_library,
+)
 
 
 DECISIONS = {"independent", "merge", "exclude"}
+OPERATIONS = {"save", "undo", "finalize"}
+FINGERPRINT_RE = re.compile(r"^[0-9a-f]{64}$")
+SOURCE_MANIFEST_FIELDS = {"name", "size", "sha256"}
+WORLD_OVERVIEW_FIELDS = {
+    "version",
+    "content",
+    "factsFingerprint",
+    "coverageFingerprint",
+    "finalizedAt",
+}
 DOWNSTREAM_PATHS = (
     Path("cache/视觉规格回填进度.json"),
     Path("cache/.validation_receipt.json"),
@@ -58,6 +75,42 @@ def read_json(path: Path, label: str) -> object:
         fail(f"{label}不是有效 JSON：{exc}")
 
 
+def validate_source_manifest(value: object, label: str) -> list[dict[str, object]]:
+    if not isinstance(value, list) or not value:
+        fail(f"{label}必须是非空数组")
+    result: list[dict[str, object]] = []
+    names: set[str] = set()
+    for index, item in enumerate(value, start=1):
+        if not isinstance(item, dict) or set(item) != SOURCE_MANIFEST_FIELDS:
+            fail(f"{label}[{index}] 必须且只能包含 name、size、sha256")
+        name = clean_text(item.get("name"))
+        size = item.get("size")
+        fingerprint = item.get("sha256")
+        if (
+            not name
+            or name in names
+            or Path(name).name != name
+            or type(size) is not int
+            or size < 1
+            or not isinstance(fingerprint, str)
+            or not FINGERPRINT_RE.fullmatch(fingerprint)
+        ):
+            fail(f"{label}[{index}] 含无效或重复来源记录")
+        names.add(name)
+        result.append({"name": name, "size": size, "sha256": fingerprint})
+    return result
+
+
+def pending_revision(value: object) -> str:
+    return canonical_sha256(value)
+
+
+def _validate_expected_fingerprint(value: object, label: str) -> str:
+    if not isinstance(value, str) or not FINGERPRINT_RE.fullmatch(value):
+        fail(f"人工确认提交.{label} 必须是小写 SHA-256")
+    return value
+
+
 def parse_payload() -> dict[str, object]:
     try:
         value = json.load(sys.stdin)
@@ -65,26 +118,59 @@ def parse_payload() -> dict[str, object]:
         fail("人工确认提交不是有效 JSON")
     if not isinstance(value, dict):
         fail("人工确认提交顶层必须是对象")
-    allowed = {"pendingId", "decision", "resolution", "targetAssetId", "finalAsset"}
+    operation = clean_text(value.get("operation"))
+    if operation not in OPERATIONS:
+        fail("人工确认提交.operation 只能是 save、undo 或 finalize")
+    common = {
+        "operation",
+        "expectedSourceManifest",
+        "expectedWorldOverviewFingerprint",
+        "expectedDecisionRevision",
+    }
+    allowed = common | (
+        {"pendingId", "decision", "resolution", "targetAssetId", "finalAsset"}
+        if operation == "save"
+        else {"pendingId"} if operation == "undo" else set()
+    )
     extra = sorted(set(value).difference(allowed))
     if extra:
         fail("人工确认提交含未定义字段：" + "、".join(extra))
-    for field in ("pendingId", "decision", "resolution"):
-        if not clean_text(value.get(field)):
-            fail(f"人工确认提交.{field} 必须是非空字符串")
-    decision = clean_text(value.get("decision"))
-    if decision not in DECISIONS:
-        fail("人工确认提交.decision 只能是 independent、merge 或 exclude")
-    if decision == "merge" and not clean_text(value.get("targetAssetId")):
-        fail("合并决定必须提供 targetAssetId")
-    if decision in {"independent", "merge"} and not isinstance(value.get("finalAsset"), dict):
-        fail("独立建档或合并决定必须提供人工核定的 finalAsset 完整记录")
-    if decision == "exclude" and ("targetAssetId" in value or "finalAsset" in value):
-        fail("排除决定不得提供 targetAssetId 或 finalAsset")
+    value["expectedSourceManifest"] = validate_source_manifest(
+        value.get("expectedSourceManifest"),
+        "人工确认提交.expectedSourceManifest",
+    )
+    _validate_expected_fingerprint(
+        value.get("expectedWorldOverviewFingerprint"),
+        "expectedWorldOverviewFingerprint",
+    )
+    _validate_expected_fingerprint(
+        value.get("expectedDecisionRevision"),
+        "expectedDecisionRevision",
+    )
+    if operation in {"save", "undo"} and not clean_text(value.get("pendingId")):
+        fail("人工确认提交.pendingId 必须是非空字符串")
+    if operation == "save":
+        for field in ("decision", "resolution"):
+            if not clean_text(value.get(field)):
+                fail(f"人工确认提交.{field} 必须是非空字符串")
+        decision = clean_text(value.get("decision"))
+        if decision not in DECISIONS:
+            fail("人工确认提交.decision 只能是 independent、merge 或 exclude")
+        if decision == "merge" and not clean_text(value.get("targetAssetId")):
+            fail("合并决定必须提供 targetAssetId")
+        if decision in {"independent", "merge"} and not isinstance(value.get("finalAsset"), dict):
+            fail("独立建档或合并决定必须提供人工核定的 finalAsset 完整记录")
+        if decision == "exclude" and ("targetAssetId" in value or "finalAsset" in value):
+            fail("排除决定不得提供 targetAssetId 或 finalAsset")
     return value
 
 
-def load_progress(cache: Path) -> tuple[set[int], list[int]]:
+def load_progress(
+    cache: Path,
+    current_source_manifest: list[dict[str, object]],
+    expected_source_manifest: object,
+    expected_overview_fingerprint: object,
+) -> tuple[set[int], list[int]]:
     progress = read_json(cache / "阅读进度.json", "阅读进度")
     if not isinstance(progress, dict):
         fail("阅读进度.json 顶层必须是对象")
@@ -99,8 +185,50 @@ def load_progress(cache: Path) -> tuple[set[int], list[int]]:
         or any(type(item) is not int or item < 1 for item in discovered)
     ):
         fail("必须先完成全部单集分析，才能提交待确认结论")
-    if not (cache / "世界观总览.json").is_file():
-        fail("必须先完成世界观总览，才能提交待确认结论")
+    progress_manifest = validate_source_manifest(
+        progress.get("sourceManifest"),
+        "阅读进度.sourceManifest",
+    )
+    if progress_manifest != current_source_manifest:
+        fail("剧本来源已变化，请重新切分和分析后再提交待确认结论")
+    if progress_manifest != expected_source_manifest:
+        fail("待确认页面依据的剧本来源已经过期，请刷新后重试")
+
+    overview = read_json(cache / "世界观总览.json", "世界观总览")
+    if (
+        not isinstance(overview, dict)
+        or set(overview) != WORLD_OVERVIEW_FIELDS
+        or overview.get("version") != 2
+        or not clean_text(overview.get("content"))
+        or not isinstance(overview.get("factsFingerprint"), str)
+        or not FINGERPRINT_RE.fullmatch(overview["factsFingerprint"])
+        or not isinstance(overview.get("coverageFingerprint"), str)
+        or not FINGERPRINT_RE.fullmatch(overview["coverageFingerprint"])
+    ):
+        fail("必须先完成有效的 version 2 世界观总览，才能提交待确认结论")
+    if canonical_sha256(overview) != expected_overview_fingerprint:
+        fail("待确认页面依据的世界观总览已经过期，请刷新后重试")
+
+    facts = validate_fact_library(
+        read_json(cache / "累计记录" / "世界观记录.json", "世界观记录"),
+        fail=fail,
+    )
+    facts_fingerprint = world_facts_fingerprint(facts)
+    receipt = read_json(cache / "世界观分页进度.json", "世界观分页进度")
+    expected_offsets = list(range(0, len(facts), WORLD_PAGE_SIZE))
+    if (
+        overview.get("factsFingerprint") != facts_fingerprint
+        or not isinstance(receipt, dict)
+        or set(receipt) != WORLD_RECEIPT_FIELDS
+        or receipt.get("factsFingerprint") != facts_fingerprint
+        or receipt.get("totalRecords") != len(facts)
+        or receipt.get("pageSize") != WORLD_PAGE_SIZE
+        or receipt.get("coveredOffsets") != expected_offsets
+        or receipt.get("nextOffset") is not None
+        or receipt.get("complete") is not True
+        or overview.get("coverageFingerprint") != canonical_sha256(receipt)
+    ):
+        fail("世界观总览与当前事实库或分页凭证不一致，请重新生成总览")
     return set(discovered), discovered
 
 

@@ -1,7 +1,13 @@
 import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { MAX_SCREENPLAY_BYTES, assertPositiveInteger, fail } from './contracts.mjs';
+import {
+  MAX_SCREENPLAY_BYTES,
+  MAX_SCREENPLAY_FILES,
+  MAX_TOTAL_SCREENPLAY_BYTES,
+  assertPositiveInteger,
+  fail
+} from './contracts.mjs';
 import { samePath } from './path-safety.mjs';
 import { SHARED_ASSETS_MANIFEST_FILENAME } from './shared-assets.mjs';
 
@@ -21,6 +27,8 @@ export const resolveSoftwareWorkspaceConfig = ({
   maxProjects = DEFAULT_MAX_PROJECTS,
   maxDisplayNameLength = DEFAULT_MAX_DISPLAY_NAME_LENGTH,
   maxScreenplayBytes = MAX_SCREENPLAY_BYTES,
+  maxScreenplayFiles = MAX_SCREENPLAY_FILES,
+  maxTotalScreenplayBytes = MAX_TOTAL_SCREENPLAY_BYTES,
   maxRuntimeFiles = DEFAULT_MAX_RUNTIME_FILES,
   maxRuntimeBytes = DEFAULT_MAX_RUNTIME_BYTES,
   clock = () => new Date()
@@ -47,6 +55,16 @@ export const resolveSoftwareWorkspaceConfig = ({
       maxScreenplayBytes,
       'maxScreenplayBytes',
       MAX_SCREENPLAY_BYTES
+    ),
+    maxScreenplayFiles: assertPositiveInteger(
+      maxScreenplayFiles,
+      'maxScreenplayFiles',
+      MAX_SCREENPLAY_FILES
+    ),
+    maxTotalScreenplayBytes: assertPositiveInteger(
+      maxTotalScreenplayBytes,
+      'maxTotalScreenplayBytes',
+      MAX_TOTAL_SCREENPLAY_BYTES
     ),
     maxRuntimeFiles: assertPositiveInteger(maxRuntimeFiles, 'maxRuntimeFiles', 1_000_000),
     maxRuntimeBytes: assertPositiveInteger(

@@ -1,6 +1,7 @@
 import {
   normalizeRouteModule,
   parseRouteExchangeArtifact,
+  routePresetMergeTargetIndex,
   routeModulesEqual,
 } from "@/services/route-module-workbench.mjs"
 import {
@@ -9,7 +10,6 @@ import {
 } from "@/features/workbench/workbench-utils"
 import {
   routePresetModulesEqual,
-  routePresetNameKey,
 } from "@/features/prompt-studio/prompt-preset-store"
 import {
   type PendingRouteImport,
@@ -57,7 +57,7 @@ function planPresetImports(parsed: ParsedRouteArtifact[], presets: RoutePreset[]
       templates: clone(artifact.value.templates),
       modules: artifact.value.modules.map(normalizeRouteModule),
     }
-    const duplicateIndex = consolidated.findIndex((entry) => entry.id === candidate.id || routePresetNameKey(entry.name) === routePresetNameKey(candidate.name))
+    const duplicateIndex = routePresetMergeTargetIndex(candidate, consolidated)
     if (duplicateIndex >= 0) {
       const earlier = consolidated[duplicateIndex]
       if (routePresetModulesEqual(earlier, candidate)) sameNames.add(candidate.name)
@@ -67,7 +67,8 @@ function planPresetImports(parsed: ParsedRouteArtifact[], presets: RoutePreset[]
   }
 
   for (const candidate of consolidated) {
-    const current = presets.find((entry) => entry.id === candidate.id || routePresetNameKey(entry.name) === routePresetNameKey(candidate.name))
+    const currentIndex = routePresetMergeTargetIndex(candidate, presets)
+    const current = currentIndex >= 0 ? presets[currentIndex] : null
     if (!current) {
       newNames.add(candidate.name)
       incomingPresets.push(candidate)

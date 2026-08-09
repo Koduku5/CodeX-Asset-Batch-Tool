@@ -69,3 +69,32 @@ test('batch adapter rejects path-like selectors and malformed server receipts', 
   await expectCode(adapter.removeReference({ projectId: 'project-a', referenceId: '../file' }), 'INVALID_REFERENCE_ID');
   await expectCode(adapter.getBuiltinBatch({ projectId: 'project-a' }), 'INVALID_BATCH_RECEIPT');
 });
+
+test('batch adapter loads and saves project-scoped custom-field drafts', async () => {
+  const calls = [];
+  const customFieldsBySheet = Object.fromEntries(
+    ['角色', '生物', '群演', '场景', '道具'].map((sheetName) => [sheetName, {
+      inputImages: `${sheetName}-images`,
+      primaryRequest: `${sheetName}-request`
+    }])
+  );
+  const receipt = {
+    version: 1,
+    styleId: 'cg',
+    updatedAt: '2026-08-04T00:00:00.000Z',
+    customFieldsBySheet
+  };
+  const adapter = new BatchControlAdapter({
+    fetchImpl: async (url, options) => {
+      calls.push({ url, options });
+      return jsonResponse({ ok: true, data: receipt });
+    }
+  });
+
+  assert.deepEqual(await adapter.getBuiltinBatchDraft({ projectId: 'project-a', styleId: 'cg' }), receipt);
+  assert.deepEqual(await adapter.saveBuiltinBatchDraft({ projectId: 'project-a', styleId: 'cg', customFieldsBySheet }), receipt);
+  assert.equal(calls[0].url, '/api/projects/project-a/builtin-batch-draft/cg');
+  assert.equal(calls[0].options.method, 'GET');
+  assert.equal(calls[1].options.method, 'PUT');
+  assert.deepEqual(JSON.parse(calls[1].options.body), { version: 1, styleId: 'cg', customFieldsBySheet });
+});

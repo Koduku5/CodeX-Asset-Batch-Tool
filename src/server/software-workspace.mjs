@@ -12,6 +12,8 @@ import { join } from 'node:path';
 
 import {
   MAX_SCREENPLAY_BYTES,
+  MAX_SCREENPLAY_FILES,
+  MAX_TOTAL_SCREENPLAY_BYTES,
   PROJECT_ID_PATTERN,
   SOFTWARE_WORKSPACE_SCHEMA_VERSION,
   SoftwareWorkspaceError,
@@ -34,6 +36,7 @@ import {
   toPublicProject,
   writeProjectMetadataAtomically
 } from './software-workspace/project-metadata.mjs';
+import { assertNoPendingProjectDeletion, recoverProjectLifecycle } from './software-workspace/project-lifecycle-recovery.mjs';
 import {
   buildTreeManifest,
   copySafeTree,
@@ -45,16 +48,20 @@ import {
 } from './software-workspace/shared-assets.mjs';
 import {
   prepareScreenplayImport,
+  recoverScreenplayImports,
   storeScreenplay
 } from './software-workspace/screenplay-import.mjs';
 import { resolveSoftwareWorkspaceConfig } from './software-workspace/config.mjs';
 import {
   materializeProjectRuntime,
+  recoverDirectoryReplacement,
   replaceDirectory
 } from './software-workspace/runtime-materialization.mjs';
 
 export {
   MAX_SCREENPLAY_BYTES,
+  MAX_SCREENPLAY_FILES,
+  MAX_TOTAL_SCREENPLAY_BYTES,
   PROJECT_ID_PATTERN,
   SOFTWARE_WORKSPACE_SCHEMA_VERSION,
   SoftwareWorkspaceError,
@@ -65,9 +72,15 @@ export {
 export class SoftwareWorkspace {
   #initializePromise = null;
   #projectMutations = new Set();
+  #removeProjectTree;
+  #screenplayImports = new Set();
 
   constructor(options = {}) {
     Object.assign(this, resolveSoftwareWorkspaceConfig(options));
+    this.#removeProjectTree = options.removeProjectTreeImpl ?? rm;
+    if (typeof this.#removeProjectTree !== 'function') {
+      fail('INVALID_OPTION', 'removeProjectTreeImpl 必须是函数');
+    }
   }
 
   async initialize() {
@@ -97,6 +110,10 @@ export class SoftwareWorkspace {
     await assertSafeTargetChain(this.softwareRoot, this.projectsRoot, 'projectsRoot');
     await mkdir(this.projectsRoot, { recursive: true });
     await assertSafeTargetChain(this.softwareRoot, this.projectsRoot, 'projectsRoot');
+    await recoverProjectLifecycle({
+      softwareRoot: this.softwareRoot,
+      projectsRoot: this.projectsRoot
+    });
 
     const engineAssetsRoot = join(this.engineRoot, 'assets');
     const engineAssetsManifest = await buildTreeManifest(engineAssetsRoot, 'engineRoot/assets', {
@@ -105,6 +122,7 @@ export class SoftwareWorkspace {
       maxFiles: this.maxRuntimeFiles,
       maxBytes: this.maxRuntimeBytes
     });
+    await recoverDirectoryReplacement(this, this.sharedAssetsRoot, 'sharedAssetsRoot');
     const sharedAssetsInfo = await lstatOrNull(this.sharedAssetsRoot);
     if (sharedAssetsInfo === null) {
       const stagingRoot = join(this.workspaceRoot, `.shared-assets-${randomUUID()}`);
@@ -243,9 +261,15 @@ export class SoftwareWorkspace {
     for (const directoryName of ['剧本', 'cache', '输出']) {
       await assertPlainExistingEntry(join(projectRoot, directoryName), `项目 ${projectId}/${directoryName}`, 'directory');
     }
+    if (!this.#screenplayImports.has(projectId)) {
+      await recoverScreenplayImports({
+        softwareRoot: this.softwareRoot,
+        projectId,
+        screenplayRoot: join(projectRoot, '剧本')
+      });
+    }
     return toPublicProject(metadata, projectRoot);
   }
-
   async createProject(displayName) {
     const normalizedName = validateDisplayName(displayName, this.maxDisplayNameLength);
     await this.initialize();
@@ -256,6 +280,7 @@ export class SoftwareWorkspace {
     if (projectIds.includes(projectId) || await lstatOrNull(projectRoot)) {
       fail('PROJECT_EXISTS', `项目“${normalizedName}”已经存在`);
     }
+    await assertNoPendingProjectDeletion(this.projectsRoot, projectId);
     if (projectIds.length >= this.maxProjects) fail('PROJECT_LIMIT_REACHED', `项目数量不能超过 ${this.maxProjects}`);
 
     const stagingRoot = join(this.projectsRoot, `.creating-${projectId}-${randomUUID()}`);
@@ -318,26 +343,20 @@ export class SoftwareWorkspace {
       const project = await this.getProject(projectId);
       const { canonicalProjectsRoot } = await this.#canonicalProjectRoot(projectId, project.projectRoot);
       await assertTreeHasNoReparsePoints(project.projectRoot, `项目 ${projectId}`);
-
       const deletionName = `.deleting-${projectId}-${randomUUID()}`;
       const deletionRoot = join(this.projectsRoot, deletionName);
       assertPathInside(this.softwareRoot, deletionRoot, `项目 ${projectId} 的删除暂存目录`);
       await assertSafeTargetChain(this.softwareRoot, deletionRoot, `项目 ${projectId} 的删除暂存目录`);
-      let staged = false;
       try {
         await rename(project.projectRoot, deletionRoot);
-        staged = true;
         const deletionInfo = await assertPlainExistingEntry(deletionRoot, `项目 ${projectId} 的删除暂存目录`, 'directory');
         const canonicalDeletionRoot = await realpath(deletionRoot);
         if (!deletionInfo.isDirectory() || !samePath(canonicalDeletionRoot, join(canonicalProjectsRoot, deletionName))) {
           fail('PATH_OUTSIDE_SOFTWARE_ROOT', `项目 ${projectId} 的删除暂存目录越过隔离边界`);
         }
-        await rm(deletionRoot, { recursive: true, force: false, maxRetries: 3, retryDelay: 25 });
-        staged = false;
+        // The deletion namespace is the commit point; recovery finishes interrupted removal.
+        await this.#removeProjectTree(deletionRoot, { recursive: true, force: false, maxRetries: 3, retryDelay: 25 });
       } catch (error) {
-        if (staged && await lstatOrNull(deletionRoot) && !(await lstatOrNull(project.projectRoot))) {
-          await rename(deletionRoot, project.projectRoot).catch(() => {});
-        }
         if (error instanceof SoftwareWorkspaceError) throw error;
         fail('PROJECT_DELETE_FAILED', `项目 ${projectId} 删除失败`, error);
       }
@@ -347,22 +366,33 @@ export class SoftwareWorkspace {
 
   async materializeProjectRuntime(projectId) {
     validateProjectId(projectId);
-    await this.initialize();
-    const project = await this.getProject(projectId);
-    return materializeProjectRuntime(this, project);
+    return this.#withProjectMutation(projectId, async () => {
+      await this.initialize();
+      const project = await this.getProject(projectId);
+      return materializeProjectRuntime(this, project);
+    });
   }
 
   async importScreenplay(projectId, { filename, buffer, stream, overwrite = false } = {}) {
     validateProjectId(projectId);
     const request = prepareScreenplayImport({ filename, buffer, stream, overwrite });
-    await this.initialize();
-    const project = await this.getProject(projectId);
-    return storeScreenplay({
-      softwareRoot: this.softwareRoot,
-      projectId,
-      screenplayRoot: project.screenplayRoot,
-      maxScreenplayBytes: this.maxScreenplayBytes,
-      request
+    return this.#withProjectMutation(projectId, async () => {
+      await this.initialize();
+      const project = await this.getProject(projectId);
+      this.#screenplayImports.add(projectId);
+      try {
+        return await storeScreenplay({
+          softwareRoot: this.softwareRoot,
+          projectId,
+          screenplayRoot: project.screenplayRoot,
+          maxScreenplayBytes: this.maxScreenplayBytes,
+          maxScreenplayFiles: this.maxScreenplayFiles,
+          maxTotalScreenplayBytes: this.maxTotalScreenplayBytes,
+          request
+        });
+      } finally {
+        this.#screenplayImports.delete(projectId);
+      }
     });
   }
 }

@@ -33,6 +33,19 @@ def valid_api_prompt_batch(queue: dict, image_sheet_order: tuple[str, ...]) -> b
     )
 
 
+def valid_empty_delivery(queue: dict) -> bool:
+    delivery = queue.get("emptyDelivery")
+    return (
+        isinstance(delivery, dict)
+        and set(delivery) == {"version", "reason", "assetCount"}
+        and delivery.get("version") == 1
+        and delivery.get("reason") == "no_validated_assets"
+        and delivery.get("assetCount") == 0
+        and queue_operation(queue) == "generate"
+        and queue.get("items") == []
+    )
+
+
 def queue_operation(queue: dict) -> str:
     operation = clean_text(queue.get("operation")) or "generate"
     if operation not in {"generate", "reference_redraw", "directory_redraw"}:

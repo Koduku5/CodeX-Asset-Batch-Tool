@@ -10,6 +10,7 @@ import {
   createPromptPresetStateStore,
   validatePromptPresetState
 } from '../src/server/prompt-preset-state-store.mjs';
+import { MAX_PROMPT_PRESET_NAME_LENGTH } from '../src/shared/prompt-preset-state-contract.mjs';
 import {
   PromptPresetStateAdapter
 } from '../src/ui/services/prompt-preset-state-adapter.mjs';
@@ -60,6 +61,12 @@ test('desktop preset state rejects malformed, duplicate and oversized records', 
   oversized.presets[0].source = 'x'.repeat(513);
   assert.throws(
     () => validatePromptPresetState(oversized),
+    (error) => error.code === 'INVALID_PRESET_STATE'
+  );
+  const longName = makeState();
+  longName.presets[0].name = 'x'.repeat(MAX_PROMPT_PRESET_NAME_LENGTH + 1);
+  assert.throws(
+    () => validatePromptPresetState(longName),
     (error) => error.code === 'INVALID_PRESET_STATE'
   );
 });
@@ -130,4 +137,22 @@ test('desktop preset endpoint restores state after a new random-port server laun
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test('prompt preset UI exposes failed writes and explicit damaged-state recovery', async () => {
+  const [hook, drawer, store, dialogs] = await Promise.all([
+    readFile(join(projectRoot, 'src', 'ui', 'features', 'prompt-studio', 'use-prompt-preset-state.ts'), 'utf8'),
+    readFile(join(projectRoot, 'src', 'ui', 'features', 'prompt-studio', 'prompt-studio-drawer.tsx'), 'utf8'),
+    readFile(join(projectRoot, 'src', 'ui', 'features', 'prompt-studio', 'prompt-preset-store.tsx'), 'utf8'),
+    readFile(join(projectRoot, 'src', 'ui', 'features', 'prompt-studio', 'route-studio-dialogs.tsx'), 'utf8')
+  ]);
+  assert.match(hook, /kind: "recovery-error"/u);
+  assert.match(hook, /recoverPersistenceWithCurrentState/u);
+  assert.match(hook, /const setActivePresetId[\s\S]{0,180}editGeneration\.current \+= 1[\s\S]{0,120}setActivePresetIdState/u);
+  assert.match(hook, /kind: "error"[\s\S]*当前修改尚未写入磁盘/u);
+  assert.match(drawer, /用当前状态恢复/u);
+  assert.match(drawer, /重试/u);
+  assert.match(store, /validatePromptPresetPersistence/u);
+  assert.match(store, /TextEncoder/u);
+  assert.match(dialogs, /maxLength=\{MAX_PROMPT_PRESET_NAME_LENGTH\}/u);
 });

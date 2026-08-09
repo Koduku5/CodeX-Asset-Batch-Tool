@@ -1,7 +1,9 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { constants as fsConstants } from 'node:fs';
-import { copyFile, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readFile, readdir } from 'node:fs/promises';
 import { dirname, join, relative, resolve, sep } from 'node:path';
+
+import { writeJsonFileAtomic } from '../storage/atomic-json-file.mjs';
 
 import { fail } from './contracts.mjs';
 import {
@@ -215,37 +217,10 @@ export const readTreeManifest = async (manifestPath) => {
 export const writeTreeManifest = async (softwareRoot, manifestPath, manifest) => {
   assertPathInside(softwareRoot, manifestPath, 'shared-assets 来源清单');
   await assertSafeTargetChain(softwareRoot, dirname(manifestPath), 'shared-assets 来源清单父目录');
-  const stagePath = `${manifestPath}.stage-${randomUUID()}`;
-  const backupPath = `${manifestPath}.backup-${randomUUID()}`;
-  let hasBackup = false;
-  try {
-    await writeFile(stagePath, `${JSON.stringify(manifest, null, 2)}\n`, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
-    const current = await lstatOrNull(manifestPath);
-    if (current !== null) {
-      if (current.isSymbolicLink()) fail('UNSAFE_REPARSE_POINT', 'shared-assets 来源清单不能是符号链接或目录联接');
-      if (!current.isFile()) fail('INVALID_SHARED_ASSETS_MANIFEST', 'shared-assets 来源清单必须是普通文件');
-      await rename(manifestPath, backupPath);
-      hasBackup = true;
-    }
-    try {
-      await rename(stagePath, manifestPath);
-    } catch (error) {
-      if (hasBackup) {
-        await rename(backupPath, manifestPath);
-        hasBackup = false;
-      }
-      throw error;
-    }
-    if (hasBackup) {
-      await rm(backupPath, { force: true });
-      hasBackup = false;
-    }
-  } finally {
-    await rm(stagePath, { force: true }).catch(() => {});
-    if (hasBackup && await lstatOrNull(backupPath) && !(await lstatOrNull(manifestPath))) {
-      await rename(backupPath, manifestPath);
-      hasBackup = false;
-    }
-    if (hasBackup) await rm(backupPath, { force: true }).catch(() => {});
+  const current = await lstatOrNull(manifestPath);
+  if (current !== null) {
+    if (current.isSymbolicLink()) fail('UNSAFE_REPARSE_POINT', 'shared-assets 来源清单不能是符号链接或目录联接');
+    if (!current.isFile()) fail('INVALID_SHARED_ASSETS_MANIFEST', 'shared-assets 来源清单必须是普通文件');
   }
+  await writeJsonFileAtomic(manifestPath, manifest);
 };

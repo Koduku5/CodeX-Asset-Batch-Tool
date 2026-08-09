@@ -99,15 +99,15 @@ export const createDesktopSecurity = (options = {}) => {
     openDirectory: typeof options.desktopOpenDirectory === 'function'
       ? options.desktopOpenDirectory
       : async () => { throw new HttpError(503, 'PROJECT_DIRECTORY_OPEN_UNAVAILABLE', '桌面壳没有注册打开文件夹能力'); },
-    openApiSettings: typeof options.desktopOpenApiSettings === 'function'
-      ? options.desktopOpenApiSettings
-      : async () => { throw new HttpError(503, 'API_SETTINGS_UNAVAILABLE', '桌面壳没有注册无限画板 API 配置能力'); },
     loadApiCatalog: typeof options.desktopLoadApiCatalog === 'function'
       ? options.desktopLoadApiCatalog
       : async () => { throw new HttpError(503, 'API_CATALOG_UNAVAILABLE', '桌面壳没有注册无限画板登录能力'); },
     startApiBatch: typeof options.desktopStartApiBatch === 'function'
       ? options.desktopStartApiBatch
-      : async () => { throw new HttpError(503, 'API_BATCH_UNAVAILABLE', '桌面壳没有注册无限画板执行能力'); }
+      : async () => { throw new HttpError(503, 'API_BATCH_UNAVAILABLE', '桌面壳没有注册无限画板执行能力'); },
+    getApiBatchStatus: typeof options.desktopGetApiBatchStatus === 'function'
+      ? options.desktopGetApiBatchStatus
+      : async () => { throw new HttpError(503, 'API_BATCH_UNAVAILABLE', '桌面壳没有注册无限画板任务状态能力'); }
   });
 };
 

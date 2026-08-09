@@ -2,7 +2,7 @@ import * as React from "react"
 
 import { useRouteClassification } from "@/features/prompt-studio/use-route-classification"
 import { useRoutePresetActions } from "@/features/prompt-studio/use-route-preset-actions"
-import { paginateAssets } from "@/services/list-model.mjs"
+import { clampPage, paginateAssets } from "@/services/list-model.mjs"
 import {
   DEFAULT_CONTROL_DIMENSIONS,
   applyModuleOperationsPreview,
@@ -35,10 +35,18 @@ import {
   usePromptPresets,
   withoutRetiredCatalogEnhancers,
 } from "@/features/prompt-studio/prompt-preset-store"
+import {
+  acceptFormalConflict,
+  createFormalModuleBaseline,
+  reconcileFormalModuleDraft,
+} from "@/services/formal-module-draft.mjs"
+import { createLatestRequestGate } from "@/services/latest-request-gate.mjs"
 
 type UseRouteStudioOptions = {
   notify: (message: string, tone?: ToastState["tone"]) => void
 }
+
+const formalDraftKey = (presetId: string, moduleId: string) => `${presetId}:${moduleId}`
 
 // Route Studio controller.
 export function useRouteStudio({ notify }: UseRouteStudioOptions) {
@@ -53,6 +61,27 @@ export function useRouteStudio({ notify }: UseRouteStudioOptions) {
   const [routeFilter, setRouteFilter] = React.useState("")
   const [routePage, setRoutePage] = React.useState(0)
   const branchImportRef = React.useRef<HTMLInputElement>(null)
+  const catalogRefreshGate = React.useRef(createLatestRequestGate())
+  const previewGate = React.useRef(createLatestRequestGate())
+  const previewBusyToken = React.useRef<number | null>(null)
+  const formalMutationInFlight = React.useRef(false)
+  const formalBaselines = React.useRef(new Map<string, any>())
+  const [formalConflicts, setFormalConflicts] = React.useState<Record<string, any>>({})
+  const formalConflictsRef = React.useRef(formalConflicts)
+  const presetsRef = React.useRef(presets)
+  const activePresetIdRef = React.useRef(activePresetId)
+  const selectedModuleIdRef = React.useRef(selectedModuleId)
+  presetsRef.current = presets
+  activePresetIdRef.current = activePresetId
+  selectedModuleIdRef.current = selectedModuleId
+  formalConflictsRef.current = formalConflicts
+  const invalidatePreview = React.useCallback(() => {
+    previewGate.current.invalidate()
+    if (previewBusyToken.current !== null) {
+      previewBusyToken.current = null
+      setBusy(false)
+    }
+  }, [])
   const presetActions = useRoutePresetActions({
     activePreset, activePresetId, notify, presets, setActivePresetId, setModule, setPresets,
     setSelectedModuleId,
@@ -65,6 +94,9 @@ export function useRouteStudio({ notify }: UseRouteStudioOptions) {
   } = presetActions
 
   const modules = activePreset?.modules ?? []
+  const activeFormalConflict = selectedModuleId
+    ? formalConflicts[formalDraftKey(activePresetId, selectedModuleId)] ?? null
+    : null
   const scopeFilteredModules = React.useMemo(() => {
     if (!module) return modules
     return modules.filter((entry) =>
@@ -84,32 +116,71 @@ export function useRouteStudio({ notify }: UseRouteStudioOptions) {
   )
 
   const refreshCatalog = React.useCallback(async () => {
+    const token = catalogRefreshGate.current.begin()
     try {
       const status = await catalogAdapter.getStatus()
-      setCatalogStatus(status)
+      if (!catalogRefreshGate.current.isCurrent(token)) return null
       const registered = routeModulesFromCatalogSummary(status.catalogSummary)
-      setPresets((current) => {
-        const base = current.length ? current : readStoredPresets(registered)
-        return base.map((preset) => {
-          if (preset.id !== "workspace") return preset
-          const retained = withoutRetiredCatalogEnhancers(preset.modules)
-          const currentIds = new Set(retained.map((entry) => entry.id))
-          return { ...preset, modules: [...retained, ...registered.filter((entry) => !currentIds.has(entry.id))] }
+      const registeredById = new Map(registered.map((entry) => [String(entry.id), entry]))
+      const nextBaselines = new Map(formalBaselines.current)
+      const nextConflicts: Record<string, any> = {}
+      const sourcePresets = presetsRef.current.length ? presetsRef.current : readStoredPresets(registered)
+      const nextPresets = sourcePresets.map((preset) => {
+        const retained = withoutRetiredCatalogEnhancers(preset.modules)
+        const currentIds = new Set(retained.map((entry) => String(entry.id)))
+        const candidates = preset.id === "workspace"
+          ? [...retained, ...registered.filter((entry) => !currentIds.has(String(entry.id)))]
+          : retained
+        const nextModules = candidates.map((entry) => {
+          const key = formalDraftKey(preset.id, String(entry.id))
+          const registeredModule = registeredById.get(String(entry.id)) ?? null
+          const baseline = nextBaselines.get(key) ?? null
+          if (!registeredModule && !baseline) return entry
+          const reconciled = reconcileFormalModuleDraft({
+            draft: entry,
+            registered: registeredModule,
+            baseline,
+            catalogFingerprint: status.catalogFingerprint,
+          })
+          if (reconciled.baseline) nextBaselines.set(key, reconciled.baseline)
+          else nextBaselines.delete(key)
+          if (reconciled.conflict) nextConflicts[key] = reconciled.conflict
+          else if (formalConflictsRef.current[key]) {
+            nextConflicts[key] = {
+              ...formalConflictsRef.current[key],
+              registered: registeredModule,
+              catalogFingerprint: status.catalogFingerprint,
+            }
+          }
+          return reconciled.draft
         })
+        return { ...preset, modules: nextModules }
       })
+      formalBaselines.current = nextBaselines
+      formalConflictsRef.current = nextConflicts
+      presetsRef.current = nextPresets
+      setFormalConflicts(nextConflicts)
+      setCatalogStatus(status)
+      setPresets(nextPresets)
+      const active = nextPresets.find((preset) => preset.id === activePresetIdRef.current)
+      const selected = active?.modules.find((entry) => entry.id === selectedModuleIdRef.current) ?? null
+      if (selected) setModule(clone(selected))
+      return status
     } catch (error) {
-      notify(safeMessage(error, "正式提示词注册表读取失败"), "error")
+      if (catalogRefreshGate.current.isCurrent(token)) notify(safeMessage(error, "正式提示词注册表读取失败"), "error")
+      return null
     }
-  }, [notify])
+  }, [notify, setPresets])
 
   const commitModule = React.useCallback((next: RouteModule) => {
     const normalized = normalizeRouteModule(next)
+    invalidatePreview()
     setModule(normalized)
     setPreview(null)
     setPresets((items) => items.map((preset) => preset.id === activePresetId
       ? { ...preset, revision: preset.revision + 1, updatedAt: nowIso(), modules: preset.modules.map((entry) => entry.id === selectedModuleId ? normalized : entry) }
       : preset))
-  }, [activePresetId, selectedModuleId, setPresets])
+  }, [activePresetId, invalidatePreview, selectedModuleId, setPresets])
 
   const classificationStudio = useRouteClassification({ catalogStatus, commitModule, module, modules, notify, setBusy })
   const {
@@ -117,8 +188,17 @@ export function useRouteStudio({ notify }: UseRouteStudioOptions) {
     testNotes,
   } = classificationStudio
 
-  React.useEffect(() => { void refreshCatalog() }, [refreshCatalog])
+  React.useEffect(() => {
+    void refreshCatalog()
+    return () => {
+      catalogRefreshGate.current.invalidate()
+      previewGate.current.invalidate()
+    }
+  }, [refreshCatalog])
   React.useEffect(() => { setRoutePage(0) }, [activePresetId, routeFilter])
+  React.useEffect(() => {
+    setRoutePage((page) => clampPage(page, filteredModules.length, ROUTE_LIST_PAGE_SIZE))
+  }, [filteredModules.length])
   React.useEffect(() => {
     const selected = modules.find((item) => item.id === selectedModuleId) ?? modules[0] ?? null
     setSelectedModuleId(selected?.id ?? null)
@@ -130,6 +210,7 @@ export function useRouteStudio({ notify }: UseRouteStudioOptions) {
   }, [activePresetId, modules.length])
 
   const selectModule = (entry: RouteModule) => {
+    invalidatePreview()
     setSelectedModuleId(entry.id)
     setModule(clone(entry))
     setPreview(null)
@@ -139,6 +220,7 @@ export function useRouteStudio({ notify }: UseRouteStudioOptions) {
   }
 
   const newBranch = () => {
+    invalidatePreview()
     const next = normalizeRouteModule({
       id: uniqueId("branch"), displayName: "新路由分支", family: "scene-environment", revision: 1,
       scope: { styles: ["cg"], assets: ["scene"], referenceModes: ["none", "style"] },
@@ -152,59 +234,153 @@ export function useRouteStudio({ notify }: UseRouteStudioOptions) {
 
   const duplicateBranch = () => {
     if (!module) return
+    invalidatePreview()
     const next = normalizeRouteModule({ ...clone(module), id: uniqueId(`${module.id}-copy`), displayName: `${module.displayName} 副本`, revision: 1, origin: { kind: "session-draft" } })
     setPresets((items) => items.map((preset) => preset.id === activePresetId ? { ...preset, revision: preset.revision + 1, modules: [...preset.modules, next], updatedAt: nowIso() } : preset))
     setSelectedModuleId(next.id)
     setModule(next)
   }
 
+  const resolveFormalConflict = (keepLocalDraft: boolean) => {
+    if (!module || !activeFormalConflict) return
+    const key = formalDraftKey(activePresetId, String(module.id))
+    const accepted = acceptFormalConflict({
+      conflict: activeFormalConflict,
+      keepLocalDraft,
+      localDraft: module,
+    })
+    if (accepted.baseline) formalBaselines.current.set(key, accepted.baseline)
+    else formalBaselines.current.delete(key)
+    const nextConflicts = { ...formalConflictsRef.current }
+    delete nextConflicts[key]
+    formalConflictsRef.current = nextConflicts
+    setFormalConflicts(nextConflicts)
+    if (accepted.draft) {
+      setModule(accepted.draft)
+      setPresets((items) => items.map((preset) => preset.id === activePresetId ? {
+        ...preset,
+        revision: preset.revision + 1,
+        updatedAt: nowIso(),
+        modules: preset.modules.map((entry) => entry.id === module.id ? accepted.draft : entry),
+      } : preset))
+      notify(keepLocalDraft ? "已保留本地草稿并基于当前正式版本重新确认" : "已载入当前正式版本")
+    } else {
+      setPresets((items) => items.map((preset) => preset.id === activePresetId ? {
+        ...preset,
+        revision: preset.revision + 1,
+        updatedAt: nowIso(),
+        modules: preset.modules.filter((entry) => entry.id !== module.id),
+      } : preset))
+      setSelectedModuleId(null)
+      setModule(null)
+      notify("正式分支已被删除，本地旧草稿已移出当前预设", "warning")
+    }
+  }
+
   const deleteBranch = async () => {
-    if (!module) return
+    if (!module || formalMutationInFlight.current) return
+    if (activeFormalConflict) {
+      notify("正式分支已在其他位置变化，请先处理版本冲突", "warning")
+      return
+    }
+    formalMutationInFlight.current = true
     setBusy(true)
     try {
       const formal = (catalogStatus?.catalogSummary?.conditionModules ?? []).some((entry: RouteModule) => entry.id === module.id)
       if (formal && catalogStatus) {
-        await routeAdminAdapter.remove(module.id, { expectedCatalogFingerprint: catalogStatus.catalogFingerprint })
+        const key = formalDraftKey(activePresetId, String(module.id))
+        const baseline = formalBaselines.current.get(key)
+        if (!baseline) throw new Error("尚未取得该正式分支的草稿基线，请刷新后重试")
+        await routeAdminAdapter.remove(module.id, { expectedCatalogFingerprint: baseline.catalogFingerprint })
+        formalBaselines.current.delete(key)
         await refreshCatalog()
       }
       setPresets((items) => items.map((preset) => preset.id === activePresetId ? { ...preset, revision: preset.revision + 1, modules: preset.modules.filter((entry) => entry.id !== module.id), updatedAt: nowIso() } : preset))
       setSelectedModuleId(null)
       setModule(null)
       notify(formal ? "正式分支已从注册表删除" : "当前预设中的分支已删除")
-    } catch (error) { notify(safeMessage(error, "分支删除失败"), "error") }
-    finally { setBusy(false); setDeleteBranchOpen(false) }
+    } catch (error) {
+      if ((error as any)?.code === "CATALOG_CONFLICT") await refreshCatalog()
+      notify(safeMessage(error, "分支删除失败"), "error")
+    }
+    finally {
+      formalMutationInFlight.current = false
+      setBusy(false)
+      setDeleteBranchOpen(false)
+    }
   }
 
   const saveFormal = async () => {
-    if (!module || !catalogStatus) return
+    if (!module || !catalogStatus || formalMutationInFlight.current) return
+    if (activeFormalConflict) {
+      notify("正式分支已在其他位置变化，请先选择载入正式版本或保留本地草稿", "warning")
+      return
+    }
     const validation = validateRouteModule(module)
     if (!validation.valid) {
       notify(validation.errors[0]?.message || "请先补全分支条件和提示词修改", "error")
       return
     }
+    formalMutationInFlight.current = true
     setBusy(true)
     try {
-      await routeAdminAdapter.save(validation.module, { expectedCatalogFingerprint: catalogStatus.catalogFingerprint })
+      const key = formalDraftKey(activePresetId, String(module.id))
+      const formal = (catalogStatus.catalogSummary?.conditionModules ?? []).some((entry: RouteModule) => entry.id === module.id)
+      const baseline = formalBaselines.current.get(key)
+      if (formal && !baseline) throw new Error("尚未取得该正式分支的草稿基线，请刷新后重试")
+      const receipt = await routeAdminAdapter.save(validation.module, {
+        expectedCatalogFingerprint: baseline?.catalogFingerprint ?? catalogStatus.catalogFingerprint,
+      })
+      const savedModule = normalizeRouteModule(receipt.module)
+      formalBaselines.current.set(key, createFormalModuleBaseline(savedModule, receipt.catalogFingerprint))
+      setModule(savedModule)
+      const nextPresets = presetsRef.current.map((preset) => preset.id === activePresetId ? {
+        ...preset,
+        revision: preset.revision + 1,
+        updatedAt: nowIso(),
+        modules: preset.modules.map((entry) => entry.id === module.id ? savedModule : entry),
+      } : preset)
+      presetsRef.current = nextPresets
+      setPresets(nextPresets)
       await refreshCatalog()
       notify("分支已写入正式提示词注册表")
-    } catch (error) { notify(safeMessage(error, "正式分支保存失败"), "error") }
-    finally { setBusy(false) }
+    } catch (error) {
+      if ((error as any)?.code === "CATALOG_CONFLICT") await refreshCatalog()
+      notify(safeMessage(error, "正式分支保存失败"), "error")
+    }
+    finally {
+      formalMutationInFlight.current = false
+      setBusy(false)
+    }
   }
 
   const resolvePreview = async () => {
     if (!module) return
+    const token = previewGate.current.begin()
+    previewBusyToken.current = token
+    const requestedModule = clone(module)
+    const requestedNotes = testNotes.trim()
     setBusy(true)
     try {
       const base = await catalogAdapter.resolve({
-        style: module.scope.styles[0] || "cg",
-        asset: module.scope.assets[0] || "scene",
-        referenceMode: module.scope.referenceModes[0] || "none",
-        referenceCount: module.scope.referenceModes[0] === "visual-consistency" ? 2 : module.scope.referenceModes[0] === "none" ? 0 : 1,
-        ...(testNotes.trim() ? { productionNotes: testNotes.trim() } : {}),
+        style: requestedModule.scope.styles[0] || "cg",
+        asset: requestedModule.scope.assets[0] || "scene",
+        referenceMode: requestedModule.scope.referenceModes[0] || "none",
+        referenceCount: requestedModule.scope.referenceModes[0] === "visual-consistency" ? 2 : requestedModule.scope.referenceModes[0] === "none" ? 0 : 1,
+        ...(requestedNotes ? { productionNotes: requestedNotes } : {}),
       })
-      setPreview({ base, applied: applyModuleOperationsPreview(base.promptFields, module) })
-    } catch (error) { notify(safeMessage(error, "提示词预览生成失败"), "error") }
-    finally { setBusy(false) }
+      if (previewGate.current.isCurrent(token)) {
+        setPreview({ base, applied: applyModuleOperationsPreview(base.promptFields, requestedModule) })
+      }
+    } catch (error) {
+      if (previewGate.current.isCurrent(token)) notify(safeMessage(error, "提示词预览生成失败"), "error")
+    }
+    finally {
+      if (previewBusyToken.current === token) {
+        previewBusyToken.current = null
+        setBusy(false)
+      }
+    }
   }
 
   const exportCurrentBranch = async () => {
@@ -246,9 +422,9 @@ export function useRouteStudio({ notify }: UseRouteStudioOptions) {
   }
 
   return {
-    busy, catalogStatus, classificationStudio, commitModule, dialogStudio, duplicateBranch,
+    activeFormalConflict, busy, catalogStatus, classificationStudio, commitModule, dialogStudio, duplicateBranch,
     exportCurrentBranch, module, moduleListStudio, presetsPanelStudio, preview, resolvePreview,
-    saveFormal, setDeleteBranchOpen, validateBranch,
+    resolveFormalConflict, saveFormal, setDeleteBranchOpen, validateBranch,
   }
 }
 

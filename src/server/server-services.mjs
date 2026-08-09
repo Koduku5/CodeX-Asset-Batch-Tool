@@ -10,6 +10,7 @@ import {
 } from '../../engine/scripts/lib/prompt_catalog.mjs';
 import { createBuiltinBatchService } from './builtin-batch-service.mjs';
 import { createCodexAgentChatService } from './codex-agent-chat-service.mjs';
+import { createAgentChatSessionStore } from './codex-agent-chat-session-store.mjs';
 import { createCodexImagegenHandoffService } from './codex-imagegen-handoff.mjs';
 import { createCodexRuntimeConfigStore } from './codex-runtime-config.mjs';
 import { createCodexSdkStatusService } from './codex-sdk-status.mjs';
@@ -35,6 +36,8 @@ const requireChatContract = (service) => {
     || typeof service.startMessage !== 'function'
     || typeof service.getSession !== 'function'
     || typeof service.cancelSession !== 'function'
+    || typeof service.getLatestSession !== 'function'
+    || typeof service.forgetLatestSession !== 'function'
     || typeof service.getRuntimeConfig !== 'function'
     || typeof service.updateRuntimeConfig !== 'function'
     || typeof service.shutdown !== 'function') {
@@ -97,9 +100,13 @@ export const createServerServices = (options = {}) => {
     pipelineSkillPath: resolve(resolvedSkillsRoot, 'ka-script-pipeline', 'SKILL.md'),
     ...(codexRuntimeConfigStore ? { readRuntimeConfig: codexRuntimeConfigStore.get } : {})
   }) : null;
+  const resolveChatProjectRoot = async (projectId) => (await projectIndex.resolveProject(projectId)).rootPath;
+  const agentChatSessionStore = options.agentChatSessionStore
+    ?? createAgentChatSessionStore({ resolveProjectRoot: resolveChatProjectRoot });
   const codexAgentChatService = requireChatContract(
     options.codexAgentChatService ?? createCodexAgentChatService({
-      resolveProjectRoot: async (projectId) => (await projectIndex.resolveProject(projectId)).rootPath,
+      resolveProjectRoot: resolveChatProjectRoot,
+      sessionStore: agentChatSessionStore,
       ...(codexRuntimeConfigStore ? {
         readRuntimeConfig: codexRuntimeConfigStore.get,
         writeRuntimeConfig: codexRuntimeConfigStore.update
@@ -180,6 +187,7 @@ export const createServerServices = (options = {}) => {
     projectIndex,
     taskRunner,
     codexAgentChatService,
+    agentChatSessionStore,
     codexStatusService,
     referenceStore,
     builtinBatchService,

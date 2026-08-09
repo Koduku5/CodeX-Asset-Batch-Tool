@@ -1,9 +1,8 @@
-"""Commit one human identity decision and finalize staged assets when all are resolved.
+"""Save, undo, or atomically finalize human-reviewed pending-asset drafts.
 
 The script is deliberately deterministic.  It never infers a merge, name, alias, or
-category.  Human-reviewed records arrive on stdin; the last unresolved decision
-triggers one compact asset-ID pass before any downstream visual/workbook artifacts
-exist.
+category.  Every draft update dry-runs the complete decision set, while only an
+explicit finalize operation performs the single compact asset-ID transaction.
 """
 
 from __future__ import annotations
@@ -24,28 +23,47 @@ from pipeline_protocol import (  # noqa: E402
     acquire_pipeline_lock,
     release_pipeline_lock,
 )
-from pending_asset_resolution import (  # noqa: E402
+from pending_asset_contracts import (  # noqa: E402
     UserError,
-    clean_text,
     fail,
     parse_payload,
+)
+from pending_asset_decisions import (  # noqa: E402
     submit_decision,
 )
-from source_manifest_protocol import validate_root_and_sources  # noqa: E402
+from sync_episode_analysis import clean_text  # noqa: E402
+from source_manifest_protocol import (  # noqa: E402
+    UserError as SourceUserError,
+    build_source_manifest,
+    validate_root_and_sources,
+)
+
+
 def main() -> None:
     if len(sys.argv) != 2:
         fail("用法：resolve_pending_asset.py <skill-root>（人工决定从 stdin 读取）")
-    root, _ = validate_root_and_sources(sys.argv[1])
+    root, source_files = validate_root_and_sources(sys.argv[1])
     payload = parse_payload()
     cache = root / "cache"
     lock = acquire_pipeline_lock(
         cache,
         "pending_resolution",
-        clean_text(payload.get("pendingId")),
+        clean_text(payload.get("pendingId")) or clean_text(payload.get("operation")),
         lease_mode="transient",
     )
     try:
-        result = submit_decision(root, payload)
+        source_manifest = build_source_manifest(source_files)
+
+        def refresh_source_manifest() -> list[dict[str, object]]:
+            _, latest_files = validate_root_and_sources(str(root))
+            return build_source_manifest(latest_files)
+
+        result = submit_decision(
+            root,
+            payload,
+            source_manifest,
+            refresh_source_manifest=refresh_source_manifest,
+        )
     finally:
         release_pipeline_lock(cache, lock)
     print(json.dumps({"ok": True, **result}, ensure_ascii=False))
@@ -54,6 +72,6 @@ def main() -> None:
 if __name__ == "__main__":
     try:
         main()
-    except (UserError, ProtocolError) as exc:
+    except (UserError, SourceUserError, ProtocolError) as exc:
         print(f"错误：待确认资产处理失败：{exc}", file=sys.stderr)
         raise SystemExit(1)

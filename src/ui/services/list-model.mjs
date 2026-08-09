@@ -14,3 +14,10 @@ export function paginateAssets(assets, page = 0, pageSize = 100) {
   const start = safePage * safeSize;
   return assets.slice(start, start + safeSize);
 }
+
+export function clampPage(page, itemCount, pageSize = 100) {
+  const safeCount = Math.max(0, Number.isFinite(itemCount) ? Math.floor(itemCount) : 0);
+  const safeSize = Math.max(1, Number.isFinite(pageSize) ? Math.floor(pageSize) : 100);
+  const lastPage = Math.max(0, Math.ceil(safeCount / safeSize) - 1);
+  return Math.min(lastPage, Math.max(0, Number.isFinite(page) ? Math.floor(page) : 0));
+}

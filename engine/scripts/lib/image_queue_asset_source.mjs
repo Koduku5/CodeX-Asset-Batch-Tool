@@ -1,6 +1,6 @@
 import path from "node:path";
 
-import { cleanText, readJsonFile } from "./pipeline_runtime.mjs";
+import { cleanText, isObject, readJsonFile } from "./pipeline_runtime.mjs";
 
 const ASSET_RECORD_FILES = Object.freeze({
   角色: "角色记录.json",
@@ -25,6 +25,21 @@ export const readOrderedAssetRecords = async (cacheDir, sheetOrder) => new Map(
       label: `${sheetName}累计记录`,
     });
     if (!Array.isArray(records)) throw new Error(`${sheetName}累计记录必须是数组`);
+    for (const [index, record] of records.entries()) {
+      if (
+        !isObject(record) ||
+        !Number.isInteger(record.firstRequiredEpisode) ||
+        record.firstRequiredEpisode < 1 ||
+        record.firstRequiredEpisode > 10_000 ||
+        !Number.isInteger(record.firstRequiredOrder) ||
+        record.firstRequiredOrder < 1 ||
+        record.firstRequiredOrder > 10_000
+      ) {
+        throw new Error(
+          `${sheetName}累计记录第 ${index + 1} 项 firstRequiredEpisode/firstRequiredOrder 必须是 1–10000 的整数`,
+        );
+      }
+    }
     return [sheetName, sortAssetRecords(records)];
   })),
 );

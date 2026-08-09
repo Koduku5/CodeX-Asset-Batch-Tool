@@ -14,11 +14,7 @@ from pending_asset_contracts import (
     canonical_sha256,
     fail,
     find_asset,
-    load_assets,
-    load_progress,
     now_text,
-    parse_payload,
-    read_json,
     validate_final_asset,
 )
 from pending_asset_episode import (
@@ -33,7 +29,6 @@ from pending_asset_identity import (
     next_temporary_id,
     remap_pending_references,
 )
-from pipeline_protocol import recover_pending_transaction, transactional_commit_json
 from sync_episode_analysis import (
     clean_text,
     ensure_asset_ids_unique,
@@ -233,56 +228,4 @@ def apply_staged_decisions(
     }
 
 
-def submit_decision(root: Path, payload: dict[str, object]) -> dict[str, object]:
-    cache = root / "cache"
-    recover_pending_transaction(cache)
-    discovered, episodes = load_progress(cache)
-    assert_no_downstream_artifacts(root)
-    pending_path = cache / "待确认记录.json"
-    value = read_json(pending_path, "待确认记录")
-    if not isinstance(value, list):
-        fail("待确认记录.json 顶层必须是数组")
-    pending = [dict(item) if isinstance(item, dict) else item for item in value]
-    pending_id = clean_text(payload.get("pendingId"))
-    matches = [
-        item
-        for item in pending
-        if isinstance(item, dict) and clean_text(item.get("pendingId")) == pending_id
-    ]
-    if len(matches) != 1:
-        fail(f"pendingId 无法唯一命中待确认项：{pending_id}")
-    item = matches[0]
-    if clean_text(item.get("status")) != "pending":
-        fail(f"待确认项已经处理：{pending_id}")
-    if not isinstance(item.get("draftAsset"), dict):
-        fail("该待确认项属于旧协议，请先迁移为包含 draftAsset 的暂存记录")
-
-    decision = clean_text(payload.get("decision"))
-    item["decision"] = decision
-    item["resolution"] = clean_text(payload.get("resolution"))
-    item["status"] = "resolved"
-    item["resolvedAt"] = now_text()
-    if decision == "merge":
-        item["targetAssetId"] = clean_text(payload.get("targetAssetId"))
-    if decision in {"independent", "merge"}:
-        item["finalAsset"] = dict(payload["finalAsset"])
-
-    unresolved = sum(
-        1
-        for entry in pending
-        if isinstance(entry, dict) and clean_text(entry.get("status")) == "pending"
-    )
-    if unresolved:
-        transactional_commit_json(cache, "pending_asset_decision", {pending_path: pending})
-        return {"finalized": False, "pendingId": pending_id, "remaining": unresolved}
-
-    assets = load_assets(cache)
-    values, result = apply_staged_decisions(
-        cache,
-        assets,
-        pending,
-        discovered,
-        episodes,
-    )
-    transactional_commit_json(cache, "pending_asset_finalize", values)
-    return {"pendingId": pending_id, "remaining": 0, **result}
+__all__ = ["apply_staged_decisions"]

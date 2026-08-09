@@ -8,7 +8,14 @@ chcp.com 65001 | Out-Null
 
 $runtimeExe = $null
 $runtimePrefix = @()
-if ($env:USERPROFILE) {
+if ($env:KA_PYTHON_RUNTIME) {
+  $configuredRuntime = [string]$env:KA_PYTHON_RUNTIME
+  if (-not [IO.Path]::IsPathRooted($configuredRuntime) -or -not (Test-Path -LiteralPath $configuredRuntime -PathType Leaf)) {
+    [Console]::Error.WriteLine("[ERROR] KA_PYTHON_RUNTIME must point to an existing absolute python.exe: $configuredRuntime")
+    exit 9009
+  }
+  $runtimeExe = [IO.Path]::GetFullPath($configuredRuntime)
+} elseif ($env:USERPROFILE) {
   $bundledExe = [IO.Path]::Combine($env:USERPROFILE, '.cache\codex-runtimes\codex-primary-runtime\dependencies\python\python.exe')
   if (Test-Path -LiteralPath $bundledExe -PathType Leaf) {
     $runtimeExe = $bundledExe

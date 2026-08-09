@@ -1,6 +1,8 @@
 const PROJECT_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/u;
 const DECISIONS = new Set(['independent', 'merge', 'exclude']);
+const OPERATIONS = new Set(['save', 'undo', 'finalize']);
 const CATEGORIES = new Set(['characters', 'creatures', 'extras', 'scenes', 'props']);
+const FINGERPRINT = /^[0-9a-f]{64}$/u;
 
 export class PendingAssetAdapterError extends Error {
   constructor(code, message, cause = null) {
@@ -22,6 +24,28 @@ const text = (value, label, max = 32767) => {
   return value;
 };
 const count = (value, label) => Number.isSafeInteger(value) && value >= 0 ? value : fail('INVALID_RESPONSE', `${label}无效`);
+const fingerprint = (value, label, { optional = false } = {}) => {
+  if (optional && value === null) return null;
+  if (typeof value !== 'string' || !FINGERPRINT.test(value)) fail('INVALID_RESPONSE', `${label}无效`);
+  return value;
+};
+const sourceManifest = (value) => {
+  if (!Array.isArray(value)) fail('INVALID_RESPONSE', 'sourceManifest无效');
+  const names = new Set();
+  return value.map((item, index) => {
+    if (!isObject(item) || Object.keys(item).length !== 3
+      || !Object.hasOwn(item, 'name') || !Object.hasOwn(item, 'size') || !Object.hasOwn(item, 'sha256')) {
+      fail('INVALID_RESPONSE', `sourceManifest[${index + 1}]无效`);
+    }
+    const name = text(item.name, `sourceManifest[${index + 1}].name`, 255);
+    if (name.includes('/') || name.includes('\\') || names.has(name)
+      || !Number.isSafeInteger(item.size) || item.size < 1) {
+      fail('INVALID_RESPONSE', `sourceManifest[${index + 1}]无效`);
+    }
+    names.add(name);
+    return { name, size: item.size, sha256: fingerprint(item.sha256, `sourceManifest[${index + 1}].sha256`) };
+  });
+};
 
 const validateAsset = (value, label, { requireId = false } = {}) => {
   if (!isObject(value)) fail('INVALID_RESPONSE', `${label}必须是对象`);
@@ -43,6 +67,12 @@ const validateState = (value) => {
     fail('INVALID_RESPONSE', '待确认窗口状态无效');
   }
   const id = projectId(value.projectId);
+  const manifest = sourceManifest(value.sourceManifest);
+  const overviewFingerprint = fingerprint(value.worldOverviewFingerprint, 'worldOverviewFingerprint', { optional: true });
+  const decisionRevision = fingerprint(value.decisionRevision, 'decisionRevision');
+  if (value.ready && (!manifest.length || overviewFingerprint === null)) {
+    fail('INVALID_RESPONSE', '可提交状态缺少并发校验快照');
+  }
   const items = value.items.map((item, index) => {
     if (!isObject(item)) fail('INVALID_RESPONSE', `待确认项 ${index + 1} 无效`);
     text(item.pendingId, `待确认项 ${index + 1}.pendingId`, 96);
@@ -65,6 +95,9 @@ const validateState = (value) => {
     ready: value.ready,
     analysisComplete: value.analysisComplete,
     overviewComplete: value.overviewComplete,
+    sourceManifest: Object.freeze(manifest),
+    worldOverviewFingerprint: overviewFingerprint,
+    decisionRevision,
     pendingCount: count(value.pendingCount, 'pendingCount'),
     decidedCount: count(value.decidedCount, 'decidedCount'),
     items: Object.freeze(items),
@@ -124,10 +157,12 @@ export class PendingAssetAdapter {
 
   async resolve({ projectId: requestedProjectId, ...decision }) {
     const id = projectId(requestedProjectId);
-    if (!DECISIONS.has(decision.decision)) fail('INVALID_DECISION', '人工决定无效');
+    const operation = decision.operation ?? 'save';
+    if (!OPERATIONS.has(operation)) fail('INVALID_OPERATION', '人工确认操作无效');
+    if (operation === 'save' && !DECISIONS.has(decision.decision)) fail('INVALID_DECISION', '人工决定无效');
     const receipt = await this.request(
       `/api/projects/${encodeURIComponent(id)}/pending-assets/resolve`,
-      { method: 'POST', body: JSON.stringify(decision) },
+      { method: 'POST', body: JSON.stringify({ ...decision, operation }) },
       validateReceipt,
       '提交人工确认'
     );

@@ -1,8 +1,10 @@
-import { randomUUID } from 'node:crypto';
-import { lstat, mkdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readFile, realpath } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 
+import { writeJsonFileAtomic } from './storage/atomic-json-file.mjs';
+
 export const BUILTIN_BATCH_REQUEST_VERSION = 1;
+export const BUILTIN_BATCH_DRAFT_VERSION = 1;
 const STYLE_IDS = Object.freeze(['anime', 'cg', 'live-action']);
 const SHEET_NAMES = Object.freeze(['角色', '生物', '群演', '场景', '道具']);
 const GENERATION_LIMITS = Object.freeze([5, 0, 10]);
@@ -23,6 +25,8 @@ const NORMALIZED_CORE_PROMPT_FIELD_LABELS = new Set(
   [...CORE_PROMPT_FIELD_LABELS].map((label) => label.toLocaleLowerCase('zh-CN'))
 );
 const MAX_CUSTOM_PROMPT_FIELDS = 24;
+const MAX_BATCH_DRAFT_FIELD_LENGTH = 64 * 1024;
+const BATCH_DRAFT_FILENAME = 'prompt-studio-batch-drafts.v1.json';
 
 export class BuiltinBatchServiceError extends Error {
   constructor(code, message, { status = 400, cause = null } = {}) {
@@ -81,6 +85,26 @@ const canonicalProjectRoot = async (candidate) => {
     if (error instanceof BuiltinBatchServiceError) throw error;
     fail('PROJECT_ROOT_UNAVAILABLE', '项目运行目录不可用', { status: 503, cause: error });
   }
+};
+
+const safeProjectCacheRoot = async (projectRoot, { create }) => {
+  const cacheRoot = join(projectRoot, 'cache');
+  if (!isInside(projectRoot, cacheRoot)) fail('PROJECT_ROOT_UNSAFE', '项目 Cache 路径不安全', { status: 409 });
+  let info;
+  try {
+    info = await lstat(cacheRoot);
+  } catch (error) {
+    if (error?.code !== 'ENOENT') fail('PROJECT_ROOT_UNAVAILABLE', '项目 Cache 目录不可用', { status: 503, cause: error });
+    if (!create) return null;
+    await mkdir(cacheRoot);
+    info = await lstat(cacheRoot);
+  }
+  if (!info.isDirectory() || info.isSymbolicLink()) {
+    fail('PROJECT_ROOT_UNSAFE', '项目 Cache 目录不安全', { status: 409 });
+  }
+  const canonical = await realpath(cacheRoot);
+  if (!isInside(projectRoot, canonical)) fail('PROJECT_ROOT_UNSAFE', '项目 Cache 目录越界', { status: 409 });
+  return canonical;
 };
 
 const validateFullSheetObject = (value, label) => {
@@ -147,39 +171,55 @@ const normalizeRequest = (value) => {
   };
 };
 
-const renderFields = (fields) => fields.map(({ label, value }) => `${label}: ${String(value ?? '')}`).join('\n');
-
-const atomicWriteJson = async (target, value) => {
-  const temporary = `${target}.tmp-${randomUUID()}`;
-  const backup = `${target}.backup-${randomUUID()}`;
-  let hasBackup = false;
-  try {
-    await writeFile(temporary, `${JSON.stringify(value, null, 2)}\n`, { encoding: 'utf8', flag: 'wx' });
-    try {
-      await rename(target, backup);
-      hasBackup = true;
-    } catch (error) {
-      if (error?.code !== 'ENOENT') throw error;
-    }
-    try {
-      await rename(temporary, target);
-    } catch (error) {
-      if (hasBackup) {
-        await rename(backup, target);
-        hasBackup = false;
-      }
-      throw error;
-    }
-    if (hasBackup) {
-      await rm(backup, { force: true });
-      hasBackup = false;
-    }
-  } finally {
-    await rm(temporary, { force: true }).catch(() => {});
-    if (hasBackup) await rename(backup, target).catch(() => {});
-    await rm(backup, { force: true }).catch(() => {});
+const normalizeDraftCustomFields = (value) => {
+  if (!exactKeys(value, SHEET_NAMES)) {
+    fail('INVALID_BATCH_DRAFT', '批次自定义字段必须完整包含角色、生物、群演、场景、道具');
   }
+  return Object.fromEntries(SHEET_NAMES.map((sheetName) => {
+    const fields = value[sheetName];
+    if (!exactKeys(fields, ['inputImages', 'primaryRequest'])
+      || typeof fields.inputImages !== 'string'
+      || typeof fields.primaryRequest !== 'string'
+      || fields.inputImages.length > MAX_BATCH_DRAFT_FIELD_LENGTH
+      || fields.primaryRequest.length > MAX_BATCH_DRAFT_FIELD_LENGTH) {
+      fail('INVALID_BATCH_DRAFT', `${sheetName} 的批次自定义字段无效`);
+    }
+    return [sheetName, { inputImages: fields.inputImages, primaryRequest: fields.primaryRequest }];
+  }));
 };
+
+const normalizeDraftRequest = (value) => {
+  if (!exactKeys(value, ['version', 'styleId', 'customFieldsBySheet'])
+    || value.version !== BUILTIN_BATCH_DRAFT_VERSION
+    || !STYLE_SET.has(value.styleId)) {
+    fail('INVALID_BATCH_DRAFT', '批次草稿格式无效');
+  }
+  return {
+    version: BUILTIN_BATCH_DRAFT_VERSION,
+    styleId: value.styleId,
+    customFieldsBySheet: normalizeDraftCustomFields(value.customFieldsBySheet)
+  };
+};
+
+const normalizeDraftFile = (value) => {
+  if (!exactKeys(value, ['version', 'updatedAt', 'styles'])
+    || value.version !== BUILTIN_BATCH_DRAFT_VERSION
+    || typeof value.updatedAt !== 'string'
+    || !Number.isFinite(Date.parse(value.updatedAt))
+    || !value.styles
+    || typeof value.styles !== 'object'
+    || Array.isArray(value.styles)
+    || Object.keys(value.styles).some((styleId) => !STYLE_SET.has(styleId))) {
+    fail('INVALID_BATCH_DRAFT_FILE', '项目批次草稿文件无效', { status: 409 });
+  }
+  return {
+    version: BUILTIN_BATCH_DRAFT_VERSION,
+    updatedAt: value.updatedAt,
+    styles: Object.fromEntries(Object.entries(value.styles).map(([styleId, fields]) => [styleId, normalizeDraftCustomFields(fields)]))
+  };
+};
+
+const renderFields = (fields) => fields.map(({ label, value }) => `${label}: ${String(value ?? '')}`).join('\n');
 
 const publicPresetSummary = (preset, referenceEntries = []) => {
   const referenceIdsByFingerprint = new Map(referenceEntries.map((entry) => [
@@ -307,7 +347,7 @@ export function createBuiltinBatchService({
     }
     const target = join(cacheRoot, '内置提示词预设.json');
     if (!isInside(projectRoot, target)) fail('PROJECT_ROOT_UNSAFE', '批次预设路径不安全', { status: 409 });
-    await atomicWriteJson(target, preset);
+    await writeJsonFileAtomic(target, preset);
     return publicPresetSummary(preset, referenceEntries);
   });
 
@@ -331,5 +371,59 @@ export function createBuiltinBatchService({
     }
   };
 
-  return Object.freeze({ savePreset, readPreset });
+  const readDraftFile = async (projectRoot) => {
+    const cacheRoot = await safeProjectCacheRoot(projectRoot, { create: false });
+    if (!cacheRoot) return null;
+    const target = join(cacheRoot, BATCH_DRAFT_FILENAME);
+    if (!isInside(projectRoot, target)) fail('PROJECT_ROOT_UNSAFE', '批次草稿路径不安全', { status: 409 });
+    try {
+      const info = await lstat(target);
+      if (!info.isFile() || info.isSymbolicLink()) fail('INVALID_BATCH_DRAFT_FILE', '项目批次草稿文件不安全', { status: 409 });
+      return normalizeDraftFile(JSON.parse(await readFile(target, 'utf8')));
+    } catch (error) {
+      if (error?.code === 'ENOENT') return null;
+      if (error instanceof BuiltinBatchServiceError && error.code === 'INVALID_BATCH_DRAFT_FILE') throw error;
+      fail('INVALID_BATCH_DRAFT_FILE', '项目批次草稿文件无法读取', { status: 409, cause: error });
+    }
+  };
+
+  const readDraft = async ({ projectId, styleId }) => {
+    if (!STYLE_SET.has(styleId)) fail('INVALID_BATCH_STYLE', '制作风格无效');
+    const projectRoot = await canonicalProjectRoot(rootFromResolution(await resolveProjectRoot(projectId)));
+    const draftFile = await readDraftFile(projectRoot);
+    const customFieldsBySheet = draftFile?.styles?.[styleId];
+    if (!customFieldsBySheet) return null;
+    return {
+      version: BUILTIN_BATCH_DRAFT_VERSION,
+      styleId,
+      updatedAt: draftFile.updatedAt,
+      customFieldsBySheet: structuredClone(customFieldsBySheet)
+    };
+  };
+
+  const saveDraft = ({ projectId, draft }) => withProjectWrite(projectId, async () => {
+    const request = normalizeDraftRequest(draft);
+    const projectRoot = await canonicalProjectRoot(rootFromResolution(await resolveProjectRoot(projectId)));
+    const cacheRoot = await safeProjectCacheRoot(projectRoot, { create: true });
+    const current = await readDraftFile(projectRoot);
+    const updatedAt = clock().toISOString();
+    const next = {
+      version: BUILTIN_BATCH_DRAFT_VERSION,
+      updatedAt,
+      styles: {
+        ...(current?.styles ?? {}),
+        [request.styleId]: request.customFieldsBySheet
+      }
+    };
+    const target = join(cacheRoot, BATCH_DRAFT_FILENAME);
+    await writeJsonFileAtomic(target, next);
+    return {
+      version: BUILTIN_BATCH_DRAFT_VERSION,
+      styleId: request.styleId,
+      updatedAt,
+      customFieldsBySheet: structuredClone(request.customFieldsBySheet)
+    };
+  });
+
+  return Object.freeze({ savePreset, readPreset, saveDraft, readDraft });
 }

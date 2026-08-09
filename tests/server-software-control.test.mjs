@@ -277,6 +277,18 @@ test('project task history can be restored and deletion is accepted only after p
   });
   assert.equal(started.response.status, 202);
 
+  const uploadRejected = await jsonRequest(`${baseUrl}/api/projects/${project.projectId}/screenplay`, {
+    method: 'PUT',
+    headers: {
+      'content-type': 'text/plain; charset=utf-8',
+      'content-length': '7',
+      'x-ka-filename': encodeURIComponent('并发上传.txt')
+    },
+    body: Buffer.from('blocked')
+  });
+  assert.equal(uploadRejected.response.status, 409);
+  assert.equal(uploadRejected.body.error.code, 'PROJECT_TASK_BUSY');
+
   const rejected = await jsonRequest(`${baseUrl}/api/projects/${project.projectId}`, { method: 'DELETE' });
   assert.equal(rejected.response.status, 409);
   assert.equal(rejected.body.error.code, 'PROJECT_TASK_BUSY');

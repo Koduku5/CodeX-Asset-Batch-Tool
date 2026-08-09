@@ -87,14 +87,19 @@ end;
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   WorkspacePath: String;
+  LocalStatePath: String;
 begin
   if CurUninstallStep = usPostUninstall then
   begin
     WorkspacePath := ExpandConstant('{app}\workspace');
-    if DirExists(WorkspacePath) and (not UninstallSilent) and
+    LocalStatePath := ExpandConstant('{app}\.local');
+    if (DirExists(WorkspacePath) or DirExists(LocalStatePath)) and (not UninstallSilent) and
        (MsgBox('是否同时删除所有项目、Cache、输出、队列和路由预设？' + #13#10 +
-               '选择“否”会保留 workspace，便于以后重装或升级。',
-               mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES) then
+               '这也会删除 .local 中的桌面 WebView 用户数据；选择“否”会保留全部用户数据，便于以后重装或升级。',
+                mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES) then
+    begin
       DelTree(WorkspacePath, True, True, True);
+      DelTree(LocalStatePath, True, True, True);
+    end;
   end;
 end;

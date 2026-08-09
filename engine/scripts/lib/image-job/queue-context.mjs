@@ -21,6 +21,10 @@ import {
   validateBuiltinPromptBatch,
   validateBuiltinPromptDefinition
 } from '../pipeline_runtime.mjs';
+import {
+  queueValidationReceiptMatches,
+  requireCurrentValidationReceipt
+} from '../validation_receipt.mjs';
 
 export async function loadImageJobQueueContext({
   skillRoot,
@@ -62,7 +66,37 @@ export async function loadImageJobQueueContext({
   if (queue.eligibilityFingerprint !== eligibilityFingerprint) {
     throw new Error('待确认记录已变化，资产出图资格需要重新计算，请重新建立出图队列');
   }
+  const validationReceipt = await requireCurrentValidationReceipt(skillRoot);
+  if (!queueValidationReceiptMatches(queue, validationReceipt)) {
+    throw new Error('资产正式校验回执与出图队列不一致，请重新建立出图队列');
+  }
   assertConditionMatchingQueueCurrent(queue);
+  if (queue.items.length === 0) {
+    if (
+      !isObject(queue.emptyDelivery)
+      || Object.keys(queue.emptyDelivery).sort().join('|') !== 'assetCount|reason|version'
+      || queue.emptyDelivery.version !== 1
+      || queue.emptyDelivery.reason !== 'no_validated_assets'
+      || queue.emptyDelivery.assetCount !== 0
+    ) {
+      throw new Error('空出图队列缺少明确的 emptyDelivery 回执，请重新建立出图队列');
+    }
+    if (onlyKey) throw new Error(`指定的内置出图任务不存在：${onlyKey}`);
+    return Object.freeze({
+      queue,
+      queueKeys: new Set(),
+      itemByKey: new Map(),
+      builtinPromptBatch: null,
+      builtinConfigFingerprint: '',
+      builtinPromptSpecByKey: new Map(),
+      builtinPromptFingerprintByKey: new Map(),
+      referencePathsByKey: new Map(),
+      validationReceipt
+    });
+  }
+  if (Object.hasOwn(queue, 'emptyDelivery')) {
+    throw new Error('非空出图队列不能携带 emptyDelivery 回执');
+  }
   const builtinPromptBatch = queue.builtinPromptBatch;
   if (!validateBuiltinPromptBatch(builtinPromptBatch)) {
     throw new Error('本批次尚未确认内置 image_gen 风格与生成类型，请先完成选择式配置');
@@ -148,6 +182,7 @@ export async function loadImageJobQueueContext({
     builtinConfigFingerprint,
     builtinPromptSpecByKey,
     builtinPromptFingerprintByKey,
-    referencePathsByKey
+    referencePathsByKey,
+    validationReceipt
   });
 }

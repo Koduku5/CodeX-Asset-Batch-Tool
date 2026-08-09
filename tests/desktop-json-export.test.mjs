@@ -27,14 +27,21 @@ test('desktop JSON export stays on the native RPC path with bounded strict input
 
 test('WPF JSON export always cancels WebView downloads and reveals only the selected basename', async () => {
   const window = await read('desktop/PromptStudio.Desktop/MainWindow.cs');
+  const atomicFile = await read('desktop/PromptStudio.Desktop/DesktopAtomicFile.cs');
   const bridgeScript = await read('desktop/PromptStudio.Desktop/MainWindow.BridgeScript.cs');
-  const windowSource = `${window}\n${bridgeScript}`;
+  const windowSource = `${window}\n${atomicFile}\n${bridgeScript}`;
 
   assert.match(windowSource, /core\.DownloadStarting \+= \(_, args\) => args\.Cancel = true/u);
   assert.match(windowSource, /new SaveFileDialog/u);
   assert.match(windowSource, /OverwritePrompt = true/u);
   assert.match(windowSource, /ValidateNames = true/u);
-  assert.match(windowSource, /File\.WriteAllTextAsync\(selectedPath, jsonText, JsonFileEncoding/u);
+  assert.match(windowSource, /DesktopAtomicFile\.WriteTextAsync\(selectedPath, jsonText, JsonFileEncoding/u);
+  assert.match(atomicFile, /Path\.Combine\(\s*parentPath,[\s\S]*\.tmp/u);
+  assert.match(atomicFile, /FileOptions\.Asynchronous \| FileOptions\.WriteThrough/u);
+  assert.match(atomicFile, /stream\.Flush\(flushToDisk: true\)/u);
+  assert.match(atomicFile, /File\.Move\(tempPath, fullTargetPath, overwrite: true\)/u);
+  assert.match(atomicFile, /finally[\s\S]*File\.Delete\(tempPath\)/u);
+  assert.doesNotMatch(windowSource, /File\.WriteAllTextAsync\(selectedPath/u);
   assert.match(windowSource, /return new \{ saved = false \}/u);
   assert.match(windowSource, /saved = true, fileName = Path\.GetFileName\(selectedPath\)/u);
   assert.match(windowSource, /saveJsonFile: input => call\('saveJsonFile', input, 300000\)/u);

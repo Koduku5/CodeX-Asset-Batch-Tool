@@ -20,6 +20,7 @@ import {
 import {
   usePromptPresets,
 } from "@/features/prompt-studio/prompt-preset-store"
+import { createLatestRequestGate } from "@/services/latest-request-gate.mjs"
 
 type Notify = (message: string, tone?: ToastState["tone"]) => void
 
@@ -33,24 +34,49 @@ export function useTemplateStudio(notify: Notify) {
   const [hasSavedDraft, setHasSavedDraft] = React.useState(false)
   const [hasUnsavedChanges, setHasUnsavedChanges] = React.useState(false)
   const [loading, setLoading] = React.useState(false)
+  const resolveGate = React.useRef(createLatestRequestGate())
 
   const formalFieldLabels = new Set((Array.isArray(result?.promptFields) ? result.promptFields : []).map((field: JsonRecord) => String(field.label)))
   const customFieldCount = draftFields.filter((field) => !formalFieldLabels.has(String(field.label))).length
 
-  const resolve = React.useCallback(async () => {
+  React.useEffect(() => {
+    const token = resolveGate.current.begin()
+    const requested = {
+      templates: activePreset?.templates,
+      style,
+      asset,
+      referenceMode,
+    }
     setLoading(true)
-    try {
-      const resolved = await catalogAdapter.resolve({ style, asset, referenceMode, referenceCount: referenceMode === "visual-consistency" ? 2 : referenceMode === "none" ? 0 : 1 })
-      const saved = readTemplateDraft(activePreset?.templates, style, asset, referenceMode)
-      setResult(resolved)
-      setDraftFields(normalizeTemplateFieldOrder(resolved.promptFields, saved?.promptFields))
-      setHasSavedDraft(Boolean(saved))
-      setHasUnsavedChanges(false)
-    } catch (error) { notify(safeMessage(error, "基础模板读取失败"), "error") }
-    finally { setLoading(false) }
+    const timer = window.setTimeout(() => {
+      void catalogAdapter.resolve({
+        style: requested.style,
+        asset: requested.asset,
+        referenceMode: requested.referenceMode,
+        referenceCount: requested.referenceMode === "visual-consistency" ? 2 : requested.referenceMode === "none" ? 0 : 1,
+      }).then((resolved) => {
+        if (!resolveGate.current.isCurrent(token)) return
+        const saved = readTemplateDraft(
+          requested.templates,
+          requested.style,
+          requested.asset,
+          requested.referenceMode,
+        )
+        setResult(resolved)
+        setDraftFields(normalizeTemplateFieldOrder(resolved.promptFields, saved?.promptFields))
+        setHasSavedDraft(Boolean(saved))
+        setHasUnsavedChanges(false)
+      }).catch((error) => {
+        if (resolveGate.current.isCurrent(token)) notify(safeMessage(error, "基础模板读取失败"), "error")
+      }).finally(() => {
+        if (resolveGate.current.isCurrent(token)) setLoading(false)
+      })
+    }, 180)
+    return () => {
+      window.clearTimeout(timer)
+      resolveGate.current.invalidate(token)
+    }
   }, [activePreset?.id, activePreset?.templates, asset, notify, referenceMode, style])
-
-  React.useEffect(() => { const timer = window.setTimeout(() => void resolve(), 180); return () => window.clearTimeout(timer) }, [resolve])
 
   const saveDraft = () => {
     if (!activePreset || !result || !draftFields.length) return

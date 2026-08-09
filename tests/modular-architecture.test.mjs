@@ -7,6 +7,9 @@ import { fileURLToPath } from 'node:url';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = (relativePath) => readFile(path.join(root, relativePath), 'utf8');
 const sourceExtensions = new Set(['.cs', '.js', '.mjs', '.ps1', '.py', '.ts', '.tsx']);
+const generatedDirectoryNames = new Set([
+  '.git', '.pytest_cache', '__pycache__', 'bin', 'dist', 'node_modules', 'obj'
+]);
 
 const countLines = (source) => {
   const normalized = source.replace(/\r\n?/gu, '\n');
@@ -21,7 +24,9 @@ async function sourceFiles(relativeDirectory) {
   const result = [];
   for (const entry of entries.sort((left, right) => left.name.localeCompare(right.name))) {
     const relativePath = path.join(relativeDirectory, entry.name).replaceAll('\\', '/');
-    if (entry.isDirectory()) result.push(...await sourceFiles(relativePath));
+    if (entry.isDirectory() && !generatedDirectoryNames.has(entry.name)) {
+      result.push(...await sourceFiles(relativePath));
+    }
     else if (sourceExtensions.has(path.extname(entry.name))) result.push(relativePath);
   }
   return result;

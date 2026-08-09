@@ -17,6 +17,14 @@ import {
   normalizeRouteModule,
   routeModulesEqual,
 } from "@/services/route-module-workbench.mjs"
+import {
+  MAX_PROMPT_PRESET_COUNT,
+  MAX_PROMPT_PRESET_NAME_LENGTH,
+  MAX_PROMPT_PRESET_SOURCE_LENGTH,
+  MAX_PROMPT_PRESET_STATE_BYTES,
+  MAX_PROMPT_PRESET_UPDATED_AT_LENGTH,
+  PROMPT_PRESET_ID_PATTERN,
+} from "../../../shared/prompt-preset-state-contract.mjs"
 
 export function makeInitialPresets(registered: RouteModule[]): RoutePreset[] {
   const legacyTemplates = readLegacyTemplateDrafts()
@@ -77,11 +85,33 @@ export function decodeStoredPresetState(value: any, registered: RouteModule[]) {
   }
 }
 
+export function validatePromptPresetPersistence(presets: RoutePreset[], activePresetId: string) {
+  if (!presets.length || presets.length > MAX_PROMPT_PRESET_COUNT) return "预设数量超出可保存范围"
+  if (!PROMPT_PRESET_ID_PATTERN.test(activePresetId) || !presets.some((preset) => preset.id === activePresetId)) return "当前预设编号无效"
+  const ids = new Set<string>()
+  for (const preset of presets) {
+    if (!PROMPT_PRESET_ID_PATTERN.test(preset.id) || ids.has(preset.id)) return "预设包含无效或重复的稳定编号"
+    if (!preset.name.trim() || preset.name.length > MAX_PROMPT_PRESET_NAME_LENGTH) return `预设名称不能超过 ${MAX_PROMPT_PRESET_NAME_LENGTH} 个字符`
+    if (typeof preset.source !== "string" || preset.source.length > MAX_PROMPT_PRESET_SOURCE_LENGTH) return "预设来源信息过长"
+    if (typeof preset.updatedAt !== "string" || preset.updatedAt.length > MAX_PROMPT_PRESET_UPDATED_AT_LENGTH) return "预设更新时间无效"
+    if (!preset.templates || typeof preset.templates !== "object" || Array.isArray(preset.templates) || !Array.isArray(preset.modules)) return "预设内容结构无效"
+    ids.add(preset.id)
+  }
+  try {
+    const serialized = JSON.stringify({ version: 1, activePresetId, presets })
+    if (new TextEncoder().encode(serialized).byteLength > MAX_PROMPT_PRESET_STATE_BYTES) return "预设总大小超过 4 MiB，尚未写入磁盘"
+  } catch {
+    return "预设内容无法序列化"
+  }
+  return null
+}
+
 export function savePresets(presets: RoutePreset[]) {
   try {
     localStorage.setItem(PRESET_STORAGE_KEY, JSON.stringify({ version: 3, presets }))
-  } catch {
-    // Presets remain usable for this session if storage is unavailable.
+    return { saved: true as const }
+  } catch (error) {
+    return { saved: false as const, error }
   }
 }
 

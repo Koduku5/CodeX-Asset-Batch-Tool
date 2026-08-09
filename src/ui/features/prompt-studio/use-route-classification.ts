@@ -14,6 +14,7 @@ import {
   safeMessage,
   uniqueId,
 } from "@/features/workbench/workbench-utils"
+import { createLatestRequestGate } from "@/services/latest-request-gate.mjs"
 
 type UseRouteClassificationOptions = {
   catalogStatus: JsonRecord | null
@@ -35,6 +36,9 @@ export function useRouteClassification({ catalogStatus, commitModule, module, mo
   const [classificationPreview, setClassificationPreview] = React.useState<JsonRecord | null>(null)
   const [simulatedDecision, setSimulatedDecision] = React.useState("__null__")
   const [classificationMessage, setClassificationMessage] = React.useState("尚未开始判断")
+  const classificationGate = React.useRef(createLatestRequestGate())
+  const classificationBusyToken = React.useRef<number | null>(null)
+  const classificationContext = React.useRef<{ request: JsonRecord; modules: RouteModule[] } | null>(null)
 
   const availableForScope = React.useMemo(() => modules
     .map(normalizeRouteModule)
@@ -47,6 +51,12 @@ export function useRouteClassification({ catalogStatus, commitModule, module, mo
   ), [catalogStatus])
 
   const invalidateClassification = () => {
+    classificationGate.current.invalidate()
+    classificationContext.current = null
+    if (classificationBusyToken.current !== null) {
+      classificationBusyToken.current = null
+      setBusy(false)
+    }
     setClassificationRequest(null)
     setClassificationReceipt(null)
     setClassificationPreview(null)
@@ -55,26 +65,45 @@ export function useRouteClassification({ catalogStatus, commitModule, module, mo
 
   const applyClassificationReceipt = async (
     selectedId: string | null,
-    { source, reason = "", request = classificationRequest }: { source: string; reason?: string; request?: JsonRecord | null },
+    {
+      source,
+      reason = "",
+      request = classificationRequest,
+      context = classificationContext.current,
+      token = null,
+    }: {
+      source: string
+      reason?: string
+      request?: JsonRecord | null
+      context?: { request: JsonRecord; modules: RouteModule[] } | null
+      token?: number | null
+    },
   ) => {
     if (!request) {
       setClassificationMessage("请先生成智能判断任务")
       return
     }
-    const selected = selectedId ? modules.find((entry) => entry.id === selectedId) ?? null : null
+    const activeToken = token ?? classificationGate.current.begin()
+    const requestedContext = context?.request === request
+      ? context
+      : { request, modules: modules.map(normalizeRouteModule) }
+    const selected = selectedId ? requestedContext.modules.find((entry) => entry.id === selectedId) ?? null : null
     if (selectedId && (!selected || !request.candidates.some((entry: JsonRecord) => entry.id === selectedId))) {
-      setClassificationMessage("回执不在本次候选分支范围内")
+      if (classificationGate.current.isCurrent(activeToken)) setClassificationMessage("回执不在本次候选分支范围内")
       return
     }
+    classificationBusyToken.current = activeToken
     setBusy(true)
     try {
+      const input = request.input ?? {}
       const base = await catalogAdapter.resolve({
-        style: testStyle,
-        asset: testAsset,
-        referenceMode: testReferenceMode,
-        referenceCount: testReferenceMode === "visual-consistency" ? 2 : testReferenceMode === "none" ? 0 : 1,
-        productionNotes: testNotes.trim(),
+        style: input.style,
+        asset: input.asset,
+        referenceMode: input.referenceMode,
+        referenceCount: input.referenceMode === "visual-consistency" ? 2 : input.referenceMode === "none" ? 0 : 1,
+        productionNotes: String(input.productionNotes ?? "").trim(),
       })
+      if (!classificationGate.current.isCurrent(activeToken)) return
       const operations = selected ? [...(selected.origin?.sharedOperations ?? []), ...selected.operations] : []
       const applied = selected
         ? applyModuleOperationsPreview(base.promptFields, { ...selected, operations })
@@ -83,13 +112,17 @@ export function useRouteClassification({ catalogStatus, commitModule, module, mo
       setClassificationPreview({ base, applied, selected })
       setClassificationMessage(selected ? `命中：${selected.displayName}` : "本次不命中任何分支")
     } catch (error) {
-      setClassificationMessage(safeMessage(error, "无法预演 Agent 判断结果"))
+      if (classificationGate.current.isCurrent(activeToken)) setClassificationMessage(safeMessage(error, "无法预演 Agent 判断结果"))
     } finally {
-      setBusy(false)
+      if (classificationBusyToken.current === activeToken) {
+        classificationBusyToken.current = null
+        setBusy(false)
+      }
     }
   }
 
   const startClassification = async () => {
+    const token = classificationGate.current.begin()
     try {
       const request = buildClassificationRequest({
         style: testStyle,
@@ -99,21 +132,37 @@ export function useRouteClassification({ catalogStatus, commitModule, module, mo
         productionNotes: testNotes,
         candidates: modules,
       })
+      const context = { request, modules: modules.map(normalizeRouteModule) }
+      classificationContext.current = context
       setClassificationRequest(request)
       setClassificationReceipt(null)
       setClassificationPreview(null)
       setClassificationMessage(`已生成任务：Agent 只能从 ${request.candidates.length} 个候选中返回唯一编号或“不命中”`)
       if (!routeClassifierAdapter.getCapabilities().classify) return
+      classificationBusyToken.current = token
       setBusy(true)
       const receipt = await routeClassifierAdapter.classify(request)
-      await applyClassificationReceipt(receipt.selectedId, { source: receipt.source, reason: receipt.reason, request })
+      if (!classificationGate.current.isCurrent(token)) return
+      await applyClassificationReceipt(receipt.selectedId, {
+        source: receipt.source,
+        reason: receipt.reason,
+        request,
+        context,
+        token,
+      })
     } catch (error) {
-      setClassificationMessage(safeMessage(error, "智能判断任务生成失败"))
-      setClassificationRequest(null)
-      setClassificationReceipt(null)
-      setClassificationPreview(null)
+      if (classificationGate.current.isCurrent(token)) {
+        classificationContext.current = null
+        setClassificationMessage(safeMessage(error, "智能判断任务生成失败"))
+        setClassificationRequest(null)
+        setClassificationReceipt(null)
+        setClassificationPreview(null)
+      }
     } finally {
-      setBusy(false)
+      if (classificationBusyToken.current === token) {
+        classificationBusyToken.current = null
+        setBusy(false)
+      }
     }
   }
 

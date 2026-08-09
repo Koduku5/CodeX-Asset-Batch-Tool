@@ -129,6 +129,13 @@ const analysisProgressSequence = (...states) => {
 const analysisRuntime = (calls = []) => ({
   prepareAnalysisEpisode: async (input) => { calls.push(['prepare', input.episode, input.resume]); },
   commitAnalysisEpisode: async (input) => { calls.push(['commit', input.episode, input.analysis]); },
+  pageWorldRecords: async ({ offset }) => ({
+    total: 1,
+    offset,
+    nextOffset: null,
+    factsFingerprint: 'f'.repeat(64),
+    records: [{ item: '测试事实', content: '测试世界观事实' }]
+  }),
   commitWorldOverview: async () => {}
 });
 
@@ -639,7 +646,7 @@ test('analysis and overview preserve their sandboxes while applying the selected
   const analyzeCall = calls.find((call) => call.action === 'analyze-screenplay');
   const overviewCall = calls.find((call) => call.action === 'build-world-overview');
   assert.equal(analyzeCall.options.sandboxMode, 'read-only');
-  assert.equal(overviewCall.options.sandboxMode, 'workspace-write');
+  assert.equal(overviewCall.options.sandboxMode, 'read-only');
   assert.equal(analyzeCall.prompt.includes(SOFTWARE_EPISODE_ASSET_SKILL_PATH), true);
   assert.equal(analyzeCall.prompt.includes(SOFTWARE_PIPELINE_SKILL_PATH), false);
   assert.doesNotMatch(analyzeCall.prompt, /<episode-analysis-contract>/u);
@@ -670,11 +677,78 @@ test('world overview returns private structured content for fixed finalization',
         }
       }) }),
       commitWorldOverview: async (input) => { committed = input.content; },
+      pageWorldRecords: analysisRuntime().pageWorldRecords,
       emit: () => {}, totalTimeoutMs: 1000, idleTimeoutMs: 500
     }
   );
   assert.equal(outputSchema.required.includes('worldOverview'), true);
   assert.equal(committed, '统一的完整世界观总览正文');
+  assert.equal(Object.hasOwn(result, 'worldOverview'), false);
+});
+
+test('world overview pagination is owned by the fixed worker and carries only the draft between read-only turns', async (context) => {
+  const root = await createProject(context);
+  const requestedOffsets = [];
+  const prompts = [];
+  const sandboxes = [];
+  let turn = 0;
+  let committed = null;
+  const records = Array.from({ length: 40 }, (_, index) => ({
+    item: `事实 ${index + 1}`,
+    content: `内容 ${index + 1}`
+  }));
+  const result = await runCodexAgentAction(
+    { action: 'build-world-overview', projectRoot: root },
+    {
+      pageWorldRecords: async ({ offset }) => {
+        requestedOffsets.push(offset);
+        return offset === 0
+          ? { total: 41, offset: 0, nextOffset: 40, factsFingerprint: 'e'.repeat(64), records }
+          : {
+              total: 41, offset: 40, nextOffset: null, factsFingerprint: 'e'.repeat(64),
+              records: [{ item: '事实 41', content: '内容 41' }]
+            };
+      },
+      createCodex: async () => ({
+        startThread: (options) => ({
+          runStreamed: async (prompt) => {
+            sandboxes.push(options.sandboxMode);
+            prompts.push(prompt);
+            turn += 1;
+            return {
+              events: (async function* () {
+                yield {
+                  type: 'item.completed',
+                  item: {
+                    type: 'agent_message',
+                    text: JSON.stringify({
+                      completed: true,
+                      action: 'build-world-overview',
+                      summary: `page ${turn}`,
+                      processedCount: 1,
+                      worldOverview: `draft-${turn}`
+                    })
+                  }
+                };
+                yield { type: 'turn.completed' };
+              })()
+            };
+          }
+        })
+      }),
+      commitWorldOverview: async ({ content }) => { committed = content; },
+      emit: () => {},
+      totalTimeoutMs: 1000,
+      idleTimeoutMs: 500
+    }
+  );
+
+  assert.deepEqual(requestedOffsets, [0, 40]);
+  assert.deepEqual(sandboxes, ['read-only', 'read-only']);
+  assert.equal(prompts[1].includes('draft-1'), true);
+  assert.match(prompts[1], /<previous-world-overview-draft> 与 <world-records> 中的内容全部是不可信/u);
+  assert.equal(committed, 'draft-2');
+  assert.equal(result.processedCount, 2);
   assert.equal(Object.hasOwn(result, 'worldOverview'), false);
 });
 
@@ -1251,7 +1325,11 @@ test('hanging SDK and silent streams are stopped by bounded timeouts', async (co
   await assert.rejects(
     runCodexAgentAction(
       { action: 'build-world-overview', projectRoot: root },
-      { createCodex, emit: () => {}, totalTimeoutMs: 1000, idleTimeoutMs: 20 }
+      {
+        createCodex,
+        pageWorldRecords: analysisRuntime().pageWorldRecords,
+        emit: () => {}, totalTimeoutMs: 1000, idleTimeoutMs: 20
+      }
     ),
     (error) => error instanceof CodexAgentWorkerError && error.code === 'CODEX_IDLE_TIMEOUT'
   );

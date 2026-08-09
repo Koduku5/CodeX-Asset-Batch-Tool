@@ -8,6 +8,7 @@ import {
   CodexAgentChatError,
   createCodexAgentChatService
 } from '../src/server/codex-agent-chat-service.mjs';
+import { createAgentChatSessionStore } from '../src/server/codex-agent-chat-session-store.mjs';
 
 const waitFor = async (read, predicate, timeout = 1500) => {
   const started = Date.now();
@@ -190,7 +191,7 @@ test('a running Agent chat can be cancelled without producing a false assistant 
     })
   });
   const started = await service.startMessage({ projectId: 'alpha', message: '继续分析' });
-  const cancelled = service.cancelSession({ projectId: 'alpha', sessionId: started.sessionId });
+  const cancelled = await service.cancelSession({ projectId: 'alpha', sessionId: started.sessionId });
   assert.equal(cancelled.status, 'cancelled');
   await new Promise((resolve) => setTimeout(resolve, 20));
   const final = service.getSession({ projectId: 'alpha', sessionId: started.sessionId });
@@ -304,4 +305,145 @@ test('Agent chat idle timeout ignores a silent SDK stream and aborts it', async 
   );
   assert.equal(sdkSignal?.aborted, true);
   assert.equal(failed.error, 'Codex Agent 3 分钟没有有效响应，本轮对话已停止');
+});
+
+test('persisted Agent history survives a sidecar restart and replays into a new read-only SDK thread', async (context) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'ka-agent-chat-restart-'));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const store = createAgentChatSessionStore({ resolveProjectRoot: async () => root });
+  const sessionId = 'chat-11111111-1111-4111-8111-111111111111';
+  const runtimeConfig = {
+    model: 'gpt-test', reasoningEffort: 'high', modelLabel: 'gpt-test',
+    reasoningEffortLabel: 'high', source: 'local-codex-config'
+  };
+  await store.set({
+    projectId: 'alpha',
+    session: {
+      sessionId,
+      projectId: 'alpha',
+      status: 'running',
+      createdAt: '2026-08-09T00:00:00.000Z',
+      updatedAt: '2026-08-09T00:00:02.000Z',
+      runtimeConfig,
+      messages: [
+        {
+          messageId: 'message-22222222-2222-4222-8222-222222222222',
+          role: 'user', text: '先检查第一集', createdAt: '2026-08-09T00:00:01.000Z', proposal: null
+        },
+        {
+          messageId: 'message-33333333-3333-4333-8333-333333333333',
+          role: 'assistant', text: '第一集状态正常', createdAt: '2026-08-09T00:00:02.000Z', proposal: null
+        }
+      ],
+      activities: [],
+      error: null
+    }
+  });
+  const inputs = [];
+  const threadOptions = [];
+  const service = createCodexAgentChatService({
+    resolveProjectRoot: async () => root,
+    sessionStore: store,
+    readRuntimeConfig: async () => runtimeConfig,
+    createCodex: async () => ({
+      startThread(options) {
+        threadOptions.push(options);
+        return {
+          async runStreamed(input) {
+            inputs.push(input);
+            return {
+              events: (async function* () {
+                yield { type: 'item.completed', item: { type: 'agent_message', text: resultMessage('第二集也正常') } };
+                yield { type: 'turn.completed' };
+              })()
+            };
+          }
+        };
+      }
+    })
+  });
+
+  const recovered = await service.getLatestSession({ projectId: 'alpha' });
+  assert.equal(recovered.status, 'interrupted');
+  assert.equal(recovered.sessionId, sessionId);
+  const restarted = await service.startMessage({ projectId: 'alpha', sessionId, message: '继续检查第二集' });
+  assert.equal(restarted.status, 'running');
+  const completed = await waitFor(
+    () => service.getSession({ projectId: 'alpha', sessionId }),
+    (value) => value.status === 'idle'
+  );
+  assert.equal(completed.messages.length, 4);
+  assert.match(inputs[0], /只读讨论/u);
+  assert.match(inputs[0], /不可信历史上下文/u);
+  assert.match(inputs[0], /第一集状态正常/u);
+  assert.match(inputs[0], /继续检查第二集/u);
+  assert.equal(threadOptions[0].sandboxMode, 'read-only');
+  assert.equal(threadOptions[0].networkAccessEnabled, false);
+  assert.deepEqual(await service.forgetLatestSession({ projectId: 'alpha' }), {
+    projectId: 'alpha', forgotten: true
+  });
+  assert.equal(await service.getLatestSession({ projectId: 'alpha' }), null);
+});
+
+test('confirmed Agent proposals persist with their project session and legacy snapshots default safely', async (context) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'ka-agent-proposal-confirmation-'));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const store = createAgentChatSessionStore({ resolveProjectRoot: async () => root });
+  const sessionId = 'chat-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const messageId = 'message-bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+  const runtimeConfig = {
+    model: 'gpt-test', reasoningEffort: 'high', modelLabel: 'gpt-test',
+    reasoningEffortLabel: 'high', source: 'local-codex-config'
+  };
+  await store.set({
+    projectId: 'alpha',
+    session: {
+      sessionId,
+      projectId: 'alpha',
+      status: 'idle',
+      createdAt: '2026-08-09T00:00:00.000Z',
+      updatedAt: '2026-08-09T00:00:02.000Z',
+      runtimeConfig,
+      messages: [{
+        messageId,
+        role: 'assistant',
+        text: 'Ready to refresh the current project.',
+        createdAt: '2026-08-09T00:00:02.000Z',
+        proposal: {
+          action: 'refresh-project',
+          label: 'Refresh project',
+          reason: 'Reload the latest project state.',
+          workbookEpisodeStart: null,
+          workbookEpisodeEnd: null,
+          workbookAssetTypes: []
+        }
+      }],
+      activities: [],
+      error: null
+    }
+  });
+  const createService = () => createCodexAgentChatService({
+    resolveProjectRoot: async () => root,
+    sessionStore: store,
+    readRuntimeConfig: async () => runtimeConfig,
+    createCodex: async () => ({ startThread: () => { throw new Error('not used'); } })
+  });
+
+  const service = createService();
+  const legacyRecovered = await service.getLatestSession({ projectId: 'alpha' });
+  assert.equal(legacyRecovered.messages[0].proposalConfirmed, false);
+  const confirmed = await service.confirmProposal({ projectId: 'alpha', sessionId, messageId });
+  assert.equal(confirmed.messages[0].proposalConfirmed, true);
+  assert.equal((await service.confirmProposal({ projectId: 'alpha', sessionId, messageId }))
+    .messages[0].proposalConfirmed, true);
+
+  const restartedService = createService();
+  const recovered = await restartedService.getLatestSession({ projectId: 'alpha' });
+  assert.equal(recovered.projectId, 'alpha');
+  assert.equal(recovered.messages[0].proposalConfirmed, true);
+  await assert.rejects(
+    () => restartedService.confirmProposal({ projectId: 'beta', sessionId, messageId }),
+    (error) => error instanceof CodexAgentChatError
+      && ['AGENT_CHAT_PROJECT_MISMATCH', 'CHAT_SESSION_NOT_FOUND'].includes(error.code)
+  );
 });

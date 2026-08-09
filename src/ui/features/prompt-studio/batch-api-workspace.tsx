@@ -1,4 +1,4 @@
-import { CheckCircle2, CloudCog, Eye, EyeOff, FolderOpen, LoaderCircle, Play, RefreshCw } from "lucide-react"
+import { AlertTriangle, CheckCircle2, CloudCog, Eye, EyeOff, FolderOpen, LoaderCircle, Play, RefreshCw } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
@@ -19,12 +19,14 @@ type BatchApiWorkspaceProps = {
 
 export function BatchApiWorkspace({ loading, projectId, studio }: BatchApiWorkspaceProps) {
   const {
-    activeApiPromptSheet, apiCatalog, apiDraft, apiModelId, apiOperation, apiOutputFolder,
+    activeApiPromptSheet, apiBatchStatus, apiCatalog, apiDraft, apiModelId, apiOperation, apiOutputFolder,
     apiPasswordVisible, apiPromptTemplates, apiRedrawPrompt, apiRemoteProjectId, apiSourceFolder,
     chooseApiDirectory, connectApiCatalog, setActiveApiPromptSheet, setApiDraft, setApiModelId,
     setApiOperation, setApiPasswordVisible, setApiPromptTemplates, setApiRedrawPrompt,
     setApiRemoteProjectId, startApiBatch,
   } = studio
+  const batchRunning = ["starting", "running", "stopping"].includes(String(apiBatchStatus?.status || ""))
+  const batchInterrupted = apiBatchStatus?.status === "interrupted"
 
   return <>
     <Card>
@@ -86,8 +88,13 @@ export function BatchApiWorkspace({ loading, projectId, studio }: BatchApiWorksp
     </Card>
 
     <div className="sticky bottom-0 -mx-5 flex items-center justify-between gap-3 border-t bg-background px-5 py-4">
-      <p className="text-xs text-muted-foreground">开始后在后台建立并执行正式队列，不弹第二个配置窗口。</p>
-      <Button onClick={() => void startApiBatch()} disabled={loading || !apiCatalog || !apiRemoteProjectId || !apiModelId || (apiOperation === "generate" && !apiPromptTemplates)}>{loading ? <LoaderCircle className="animate-spin" /> : <Play />}{apiOperation === "directory_redraw" ? "开始文件夹批量修改" : "开始 API 批量出图"}</Button>
+      <div className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
+        {batchRunning && <LoaderCircle className="size-4 shrink-0 animate-spin text-primary" />}
+        {apiBatchStatus?.status === "succeeded" && <CheckCircle2 className="size-4 shrink-0 text-success" />}
+        {(apiBatchStatus?.status === "failed" || batchInterrupted) && <AlertTriangle className="size-4 shrink-0 text-destructive" />}
+        <p className="truncate">{batchRunning ? "后台任务执行中，正在跟踪最终结果" : apiBatchStatus?.status === "succeeded" ? "最近一次后台任务已完成" : apiBatchStatus?.status === "failed" ? "最近一次后台任务失败，请查看错误提示" : batchInterrupted ? "任务状态自动跟踪已中断；可重新进入当前项目刷新状态" : "开始后在后台建立并执行正式队列，不弹第二个配置窗口。"}</p>
+      </div>
+      <Button onClick={() => void startApiBatch()} disabled={loading || batchRunning || !apiCatalog || !apiRemoteProjectId || !apiModelId || (apiOperation === "generate" && !apiPromptTemplates)}>{loading || batchRunning ? <LoaderCircle className="animate-spin" /> : <Play />}{batchRunning ? "任务执行中" : apiOperation === "directory_redraw" ? "开始文件夹批量修改" : "开始 API 批量出图"}</Button>
     </div>
   </>
 }

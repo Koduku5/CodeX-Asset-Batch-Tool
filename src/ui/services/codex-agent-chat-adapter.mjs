@@ -1,7 +1,8 @@
 const PROJECT_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/u;
 const SESSION_ID = /^chat-[a-f0-9-]{36}$/u;
 const ITEM_ID = /^(?:message|activity)-[a-f0-9-]{36}$/u;
-const STATUSES = new Set(['idle', 'running', 'failed', 'cancelled']);
+const MESSAGE_ID = /^message-[a-f0-9-]{36}$/u;
+const STATUSES = new Set(['idle', 'running', 'failed', 'cancelled', 'interrupted']);
 const ROLES = new Set(['user', 'assistant']);
 const ACTIVITY_KINDS = new Set(['status', 'reasoning', 'plan', 'tool', 'network', 'error']);
 const MODEL_NAME = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/u;
@@ -98,17 +99,32 @@ const proposalDto = (value) => {
 };
 
 const messageDto = (value) => {
+  const hasProposalConfirmed = Object.hasOwn(value || {}, 'proposalConfirmed');
+  const proposalConfirmed = value?.proposalConfirmed;
+  if (hasProposalConfirmed && typeof proposalConfirmed !== 'boolean') {
+    fail('INVALID_RESPONSE', 'Agent 操作建议确认状态无效');
+  }
+  if (hasProposalConfirmed) {
+    const legacyValue = { ...value };
+    delete legacyValue.proposalConfirmed;
+    value = legacyValue;
+  }
   exactKeys(value, ['messageId', 'role', 'text', 'createdAt', 'proposal'], 'Agent 消息');
   if (typeof value.messageId !== 'string' || !ITEM_ID.test(value.messageId) || !ROLES.has(value.role)) {
     fail('INVALID_RESPONSE', 'Agent 消息身份无效');
   }
   if (value.role === 'user' && value.proposal !== null) fail('INVALID_RESPONSE', '用户消息不能携带操作建议');
+  const proposal = proposalDto(value.proposal);
+  if (proposalConfirmed === true && (value.role !== 'assistant' || proposal === null)) {
+    fail('INVALID_RESPONSE', 'Agent 操作建议确认状态无效');
+  }
   return Object.freeze({
     messageId: value.messageId,
     role: value.role,
     text: text(value.text, 'Agent 消息内容', 8000),
     createdAt: timestamp(value.createdAt, 'Agent 消息时间'),
-    proposal: proposalDto(value.proposal)
+    proposal,
+    proposalConfirmed: proposalConfirmed === true
   });
 };
 
@@ -145,6 +161,12 @@ const sessionDto = (value) => {
     activities: Object.freeze(value.activities.map(activityDto)),
     error: text(value.error, 'Agent 对话错误', 500, { nullable: true })
   });
+};
+const optionalSessionDto = (value) => value === null ? null : sessionDto(value);
+const forgottenDto = (value) => {
+  exactKeys(value, ['projectId', 'forgotten'], 'Agent 对话清理回执');
+  if (value.forgotten !== true) fail('INVALID_RESPONSE', 'Agent 对话清理回执无效');
+  return Object.freeze({ projectId: projectId(value.projectId), forgotten: true });
 };
 
 const envelope = (value, validator, label) => {
@@ -203,6 +225,53 @@ export class CodexAgentChatAdapter {
       '读取 Agent 对话'
     );
     if (result.projectId !== id || result.sessionId !== selectedSession) fail('CHAT_SESSION_MISMATCH', 'Agent 对话不属于当前项目');
+    return result;
+  }
+
+  async getLatestSession({ projectId: requestedProjectId }) {
+    const id = projectId(requestedProjectId);
+    const result = await this.request(
+      `/api/projects/${encodeURIComponent(id)}/agent-chat/latest`,
+      { method: 'GET' },
+      optionalSessionDto,
+      '恢复 Agent 对话'
+    );
+    if (result && result.projectId !== id) fail('CHAT_SESSION_MISMATCH', 'Agent 对话不属于当前项目');
+    return result;
+  }
+
+  async confirmProposal({
+    projectId: requestedProjectId,
+    sessionId: requestedSessionId,
+    messageId: requestedMessageId
+  }) {
+    const id = projectId(requestedProjectId);
+    const selectedSession = sessionId(requestedSessionId);
+    if (typeof requestedMessageId !== 'string' || !MESSAGE_ID.test(requestedMessageId)) {
+      fail('INVALID_CHAT_MESSAGE_ID', 'Agent 消息编号无效');
+    }
+    const result = await this.request(
+      `/api/projects/${encodeURIComponent(id)}/agent-chat/sessions/${encodeURIComponent(selectedSession)}`
+        + `/proposals/${encodeURIComponent(requestedMessageId)}/confirmation`,
+      { method: 'PUT' },
+      sessionDto,
+      '保存 Agent 操作建议确认状态'
+    );
+    if (result.projectId !== id || result.sessionId !== selectedSession) {
+      fail('CHAT_SESSION_MISMATCH', 'Agent 对话不属于当前项目');
+    }
+    return result;
+  }
+
+  async forgetLatestSession({ projectId: requestedProjectId }) {
+    const id = projectId(requestedProjectId);
+    const result = await this.request(
+      `/api/projects/${encodeURIComponent(id)}/agent-chat/latest`,
+      { method: 'DELETE' },
+      forgottenDto,
+      '清理 Agent 对话'
+    );
+    if (result.projectId !== id) fail('CHAT_SESSION_MISMATCH', 'Agent 对话清理回执不属于当前项目');
     return result;
   }
 

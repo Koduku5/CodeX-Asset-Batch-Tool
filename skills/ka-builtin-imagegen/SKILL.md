@@ -31,7 +31,7 @@ description: 在 Codex App 中调度或执行 KA Asset Batch 的内置 ImageGen 
 ## 强制前置
 
 - `worker` 和 `retry-worker` 只接受原生 Bridge 校验后交付的一个项目根。剧本、`cache`、`输出`、队列和锁均必须在该项目内。
-- 队列未建立、内置批次未确认、指纹过期或其他后端正在运行时，立即停止，不自动修改队列。
+- 队列未绑定当前正式资产校验回执、内置批次未确认、指纹过期或其他后端正在运行时，立即停止，不自动修改队列。
 - 完整读取 [asset-type-rules.md](references/asset-type-rules.md) 和 [builtin-prompt-field-contract.md](references/builtin-prompt-field-contract.md) 一次。
 - 不整体加载队列，不一次读取全部 Prompt，不提前 claim 下一项。
 

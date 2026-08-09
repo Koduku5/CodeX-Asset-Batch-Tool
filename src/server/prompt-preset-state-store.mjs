@@ -1,12 +1,21 @@
-import { randomUUID } from 'node:crypto';
-import { lstat, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 
-export const PROMPT_PRESET_STATE_VERSION = 1;
-export const MAX_PROMPT_PRESET_STATE_BYTES = 4 * 1024 * 1024;
+import { writeJsonFileAtomic } from './storage/atomic-json-file.mjs';
+
+import {
+  MAX_PROMPT_PRESET_COUNT,
+  MAX_PROMPT_PRESET_NAME_LENGTH,
+  MAX_PROMPT_PRESET_SOURCE_LENGTH,
+  MAX_PROMPT_PRESET_STATE_BYTES,
+  MAX_PROMPT_PRESET_UPDATED_AT_LENGTH,
+  PROMPT_PRESET_ID_PATTERN,
+  PROMPT_PRESET_STATE_VERSION
+} from '../shared/prompt-preset-state-contract.mjs';
+
+export { MAX_PROMPT_PRESET_STATE_BYTES, PROMPT_PRESET_STATE_VERSION };
 
 const STATE_FILENAME = 'prompt-preset-state.v1.json';
-const PRESET_ID_PATTERN = /^[a-z0-9][a-z0-9._-]{0,159}$/u;
 
 export class PromptPresetStateStoreError extends Error {
   constructor(code, message, status = 503) {
@@ -24,26 +33,26 @@ export function validatePromptPresetState(value) {
   if (!isRecord(value)
     || !exactKeys(value, ['version', 'activePresetId', 'presets'])
     || value.version !== PROMPT_PRESET_STATE_VERSION
-    || !PRESET_ID_PATTERN.test(String(value.activePresetId || ''))
+    || !PROMPT_PRESET_ID_PATTERN.test(String(value.activePresetId || ''))
     || !Array.isArray(value.presets)
     || value.presets.length < 1
-    || value.presets.length > 1000) {
+    || value.presets.length > MAX_PROMPT_PRESET_COUNT) {
     throw new PromptPresetStateStoreError('INVALID_PRESET_STATE', '预设状态格式无效', 400);
   }
   const ids = new Set();
   for (const preset of value.presets) {
     if (!isRecord(preset)
       || !exactKeys(preset, ['id', 'name', 'revision', 'source', 'updatedAt', 'templates', 'modules'])
-      || !PRESET_ID_PATTERN.test(String(preset.id || ''))
+      || !PROMPT_PRESET_ID_PATTERN.test(String(preset.id || ''))
       || typeof preset.name !== 'string'
       || !preset.name.trim()
-      || preset.name.length > 160
+      || preset.name.length > MAX_PROMPT_PRESET_NAME_LENGTH
       || !Number.isInteger(preset.revision)
       || preset.revision < 1
       || typeof preset.source !== 'string'
-      || preset.source.length > 512
+      || preset.source.length > MAX_PROMPT_PRESET_SOURCE_LENGTH
       || typeof preset.updatedAt !== 'string'
-      || preset.updatedAt.length > 64
+      || preset.updatedAt.length > MAX_PROMPT_PRESET_UPDATED_AT_LENGTH
       || !isRecord(preset.templates)
       || !Array.isArray(preset.modules)
       || ids.has(preset.id)) {
@@ -70,38 +79,6 @@ const lstatOrNull = async (path) => lstat(path).catch((error) => {
   if (error?.code === 'ENOENT') return null;
   throw error;
 });
-
-const atomicWrite = async (target, value) => {
-  const temporary = `${target}.tmp-${randomUUID()}`;
-  const backup = `${target}.backup-${randomUUID()}`;
-  let hasBackup = false;
-  try {
-    await writeFile(temporary, `${JSON.stringify(value, null, 2)}\n`, {
-      encoding: 'utf8', flag: 'wx', mode: 0o600
-    });
-    if (await lstatOrNull(target)) {
-      await rename(target, backup);
-      hasBackup = true;
-    }
-    try {
-      await rename(temporary, target);
-    } catch (error) {
-      if (hasBackup) {
-        await rename(backup, target).catch(() => {});
-        hasBackup = false;
-      }
-      throw error;
-    }
-    if (hasBackup) {
-      await rm(backup, { force: true });
-      hasBackup = false;
-    }
-  } finally {
-    await rm(temporary, { force: true }).catch(() => {});
-    if (hasBackup && !(await lstatOrNull(target))) await rename(backup, target).catch(() => {});
-    await rm(backup, { force: true }).catch(() => {});
-  }
-};
 
 export function createPromptPresetStateStore({ softwareRoot } = {}) {
   if (typeof softwareRoot !== 'string' || !softwareRoot.trim()) {
@@ -153,7 +130,7 @@ export function createPromptPresetStateStore({ softwareRoot } = {}) {
       const normalized = validatePromptPresetState(value);
       const operation = writeQueue.then(async () => {
         await checkStorageRoot({ create: true });
-        await atomicWrite(statePath, normalized);
+        await writeJsonFileAtomic(statePath, normalized);
         return normalized;
       });
       writeQueue = operation.catch(() => undefined);

@@ -32,6 +32,9 @@ const state = {
   ready: true,
   analysisComplete: true,
   overviewComplete: true,
+  sourceManifest: [{ name: '测试剧本.txt', size: 12, sha256: 'a'.repeat(64) }],
+  worldOverviewFingerprint: 'b'.repeat(64),
+  decisionRevision: 'c'.repeat(64),
   pendingCount: 1,
   decidedCount: 0,
   items: [item],
@@ -56,17 +59,25 @@ test('pending asset adapter binds reads and decisions to the selected project', 
   assert.equal((await adapter.getState({ projectId: 'project-a' })).items[0].candidate, item.candidate);
   const receipt = await adapter.resolve({
     projectId: 'project-a',
+    operation: 'save',
     pendingId: item.pendingId,
     decision: 'exclude',
-    resolution: '人工排除'
+    resolution: '人工排除',
+    expectedSourceManifest: state.sourceManifest,
+    expectedWorldOverviewFingerprint: state.worldOverviewFingerprint,
+    expectedDecisionRevision: state.decisionRevision
   });
   assert.equal(receipt.finalized, false);
   assert.equal(calls[0].url, '/api/projects/project-a/pending-assets');
   assert.equal(calls[1].url, '/api/projects/project-a/pending-assets/resolve');
   assert.deepEqual(JSON.parse(calls[1].init.body), {
+    operation: 'save',
     pendingId: item.pendingId,
     decision: 'exclude',
-    resolution: '人工排除'
+    resolution: '人工排除',
+    expectedSourceManifest: state.sourceManifest,
+    expectedWorldOverviewFingerprint: state.worldOverviewFingerprint,
+    expectedDecisionRevision: state.decisionRevision
   });
 });
 

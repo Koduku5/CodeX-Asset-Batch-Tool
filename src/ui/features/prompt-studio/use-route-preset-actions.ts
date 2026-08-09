@@ -1,7 +1,9 @@
 import * as React from "react"
 
+import { MAX_PROMPT_PRESET_NAME_LENGTH } from "../../../shared/prompt-preset-state-contract.mjs"
+
 import { planRouteImport } from "@/features/prompt-studio/route-import-planner"
-import { createRoutePresetPackage } from "@/services/route-module-workbench.mjs"
+import { createRoutePresetPackage, routePresetMergeTargetIndex } from "@/services/route-module-workbench.mjs"
 import {
   PendingRouteImport,
   RouteModule,
@@ -17,6 +19,7 @@ import {
 import {
   routePresetNameKey,
 } from "@/features/prompt-studio/prompt-preset-store"
+import { createPresetImportState } from "@/services/preset-import-state.mjs"
 
 type UseRoutePresetActionsOptions = {
   activePreset: RoutePreset | null
@@ -42,10 +45,31 @@ export function useRoutePresetActions({
   const [exportValue, setExportValue] = React.useState("")
   const [pendingImport, setPendingImport] = React.useState<PendingRouteImport | null>(null)
   const presetImportRef = React.useRef<HTMLInputElement>(null)
+  const importStateRef = React.useRef<ReturnType<typeof createPresetImportState> | null>(null)
+  if (!importStateRef.current) importStateRef.current = createPresetImportState(presets, activePresetId)
+  importStateRef.current.observe(presets, activePresetId)
+
+  const updatePresets = React.useCallback<React.Dispatch<React.SetStateAction<RoutePreset[]>>>((next) => {
+    const current = importStateRef.current!.current().presets as RoutePreset[]
+    const resolved = typeof next === "function" ? next(current) : next
+    importStateRef.current!.commitPresets(resolved)
+    setPresets(resolved)
+  }, [setPresets])
+
+  const updateActivePresetId = React.useCallback<React.Dispatch<React.SetStateAction<string>>>((next) => {
+    const current = importStateRef.current!.current().activePresetId
+    const resolved = typeof next === "function" ? next(current) : next
+    importStateRef.current!.commitActivePresetId(resolved)
+    setActivePresetId(resolved)
+  }, [setActivePresetId])
 
   const createPreset = () => {
     const name = newPresetValue.trim()
     if (!name) return
+    if (name.length > MAX_PROMPT_PRESET_NAME_LENGTH) {
+      notify(`预设名称不能超过 ${MAX_PROMPT_PRESET_NAME_LENGTH} 个字符`, "error")
+      return
+    }
     if (presets.some((preset) => routePresetNameKey(preset.name) === routePresetNameKey(name))) {
       notify("已有同名预设，请换一个名称", "error")
       return
@@ -59,8 +83,8 @@ export function useRoutePresetActions({
       templates: {},
       modules: [],
     }
-    setPresets((items) => [...items, next])
-    setActivePresetId(next.id)
+    updatePresets((items) => [...items, next])
+    updateActivePresetId(next.id)
     setSelectedModuleId(null)
     setModule(null)
     setNewPresetOpen(false)
@@ -72,8 +96,8 @@ export function useRoutePresetActions({
     if (!deletePresetId || presets.length <= 1) return
     const deleting = presets.find((preset) => preset.id === deletePresetId)
     const next = presets.filter((preset) => preset.id !== deletePresetId)
-    setPresets(next)
-    if (activePresetId === deletePresetId) setActivePresetId(next[0].id)
+    updatePresets(next)
+    if (activePresetId === deletePresetId) updateActivePresetId(next[0].id)
     setDeletePresetId(null)
     notify(`预设“${deleting?.name ?? ""}”已删除`)
   }
@@ -81,11 +105,15 @@ export function useRoutePresetActions({
   const renamePreset = () => {
     const name = renameValue.trim()
     if (!name || !activePreset) return
+    if (name.length > MAX_PROMPT_PRESET_NAME_LENGTH) {
+      notify(`预设名称不能超过 ${MAX_PROMPT_PRESET_NAME_LENGTH} 个字符`, "error")
+      return
+    }
     if (presets.some((preset) => preset.id !== activePreset.id && preset.name.trim().toLocaleLowerCase("zh-CN") === name.toLocaleLowerCase("zh-CN"))) {
       notify("已有同名预设，请换一个名称", "error")
       return
     }
-    setPresets((items) => items.map((preset) => preset.id === activePreset.id ? { ...preset, name, revision: preset.revision + 1, updatedAt: nowIso() } : preset))
+    updatePresets((items) => items.map((preset) => preset.id === activePreset.id ? { ...preset, name, revision: preset.revision + 1, updatedAt: nowIso() } : preset))
     setRenameOpen(false)
     notify("预设已重命名")
   }
@@ -114,30 +142,40 @@ export function useRoutePresetActions({
 
   const applyImportedArtifacts = (incoming: PendingRouteImport) => {
     if (incoming.mode === "preset" && incoming.presets.length) {
-      setPresets((current) => {
-        const next = [...current]
+      try {
+        const next = [...(importStateRef.current!.current().presets as RoutePreset[])]
         for (const preset of incoming.presets) {
-          const conflict = next.findIndex((entry) => entry.id === preset.id || routePresetNameKey(entry.name) === routePresetNameKey(preset.name))
+          const conflict = routePresetMergeTargetIndex(preset, next)
           if (conflict >= 0) next[conflict] = preset
           else next.push(preset)
         }
-        return next
-      })
+        updatePresets(next)
+      } catch (error) {
+        setPendingImport(null)
+        notify(safeMessage(error, "预设身份冲突，未写入任何内容"), "error")
+        return
+      }
       const selectedPreset = incoming.presets.at(-1)!
       const selectedModule = selectedPreset.modules[0] ?? null
-      setActivePresetId(selectedPreset.id)
+      updateActivePresetId(selectedPreset.id)
       setSelectedModuleId(selectedModule?.id ?? null)
       setModule(selectedModule)
       notify(`已导入 ${incoming.presets.length} 个预设${incoming.sameNames.length ? `，跳过 ${incoming.sameNames.length} 个相同项` : ""}${incoming.conflictNames.length ? "，冲突项已按确认覆盖" : ""}`)
     }
     if (incoming.mode === "branch" && incoming.modules.length && incoming.targetPresetId) {
-      setPresets((current) => current.map((preset) => preset.id === incoming.targetPresetId ? {
+      if (!(importStateRef.current!.current().presets as RoutePreset[])
+        .some((preset) => preset.id === incoming.targetPresetId)) {
+        setPendingImport(null)
+        notify("目标预设在导入确认期间已被删除；本次未写入，请重新选择文件后重试", "warning")
+        return
+      }
+      updatePresets((current) => current.map((preset) => preset.id === incoming.targetPresetId ? {
         ...preset,
         revision: preset.revision + 1,
         updatedAt: nowIso(),
         modules: [...new Map([...preset.modules, ...incoming.modules].map((entry) => [entry.id, entry])).values()],
       } : preset))
-      setActivePresetId(incoming.targetPresetId)
+      updateActivePresetId(incoming.targetPresetId)
       setSelectedModuleId(incoming.modules[0].id)
       setModule(incoming.modules[0])
       notify(`已导入 ${incoming.modules.length} 个分支${incoming.sameNames.length ? `，跳过 ${incoming.sameNames.length} 个相同项` : ""}${incoming.conflictNames.length ? "，相同唯一编号已按确认覆盖" : ""}`)
@@ -147,8 +185,21 @@ export function useRoutePresetActions({
 
   const importArtifacts = async (files: FileList, mode: "preset" | "branch") => {
     try {
-      const batch = await planRouteImport({ activePreset, files, mode, presets })
+      const snapshot = importStateRef.current!.snapshot()
+      const snapshotPresets = snapshot.presets as RoutePreset[]
+      const snapshotActivePreset = snapshotPresets.find((preset) => preset.id === snapshot.activePresetId)
+        ?? activePreset
+      const batch = await planRouteImport({
+        activePreset: snapshotActivePreset,
+        files,
+        mode,
+        presets: snapshotPresets,
+      })
       if (!batch) return
+      if (!importStateRef.current!.isCurrent(snapshot.generation)) {
+        notify("导入解析期间预设或当前选择发生了变化；本次未写入，请重新选择文件后重试", "warning")
+        return
+      }
       if (!batch.presets.length && !batch.modules.length) {
         notify(`未写入：所选${mode === "preset" ? "预设" : "分支"}与本机内容相同`, "warning")
         return

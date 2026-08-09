@@ -11,9 +11,23 @@ test('release build is self-contained and installs only production dependencies'
   const release = await read('packaging/build-release.ps1');
   const sidecar = JSON.parse(await read('packaging/sidecar/package.json'));
 
-  assert.match(release, /dotnet publish[\s\S]*--self-contained true/u);
-  assert.match(release, /npm\.cmd ci --omit=dev/u);
+  assert.match(release, /'publish',[\s\S]*'--self-contained', 'true'/u);
+  assert.match(release, /\$npmCiArgs = @\('ci', '--omit=dev'/u);
+  assert.match(release, /\$dotnetRestoreArgs = @\([\s\S]*'restore',[\s\S]*'-r', 'win-x64',[\s\S]*'--ignore-failed-sources'/u);
+  assert.match(release, /\$dotnetPublishArgs \+= @\('--no-restore', '-p:NuGetAudit=false'\)/u);
+  assert.match(release, /\$npmCiArgs \+= '--offline'/u);
   assert.match(release, /runtime\\node/u);
+  assert.match(release, /runtime\\python\\python\.exe/u);
+  assert.match(release, /runtime\\node\\node_modules\\@oai\\artifact-tool\\package\.json/u);
+  assert.match(release, /KA_RELEASE_NODE_RUNTIME_ROOT/u);
+  assert.match(release, /KA_RELEASE_PYTHON_RUNTIME_ROOT/u);
+  assert.match(release, /KA_RELEASE_NODE_MODULES_ROOT/u);
+  assert.match(release, /Join-Path \$nodeRuntimeInputRoot 'bin'/u);
+  assert.match(release, /accepted locations: node\.exe or bin\\\\node\.exe/u);
+  assert.match(release, /require\.resolve\(process\.argv\[1\],[\s\S]*'@oai\/artifact-tool'/u);
+  assert.match(release, /split\(chr\(46\)\)/u);
+  assert.match(release, /runtime-manifest\.json/u);
+  assert.doesNotMatch(release, /Get-Command node\.exe/u);
   assert.match(release, /release-manifest\.json/u);
   assert.match(release, /Release directory is missing required file/u);
   assert.match(release, /@openai\\codex\\bin\\codex\.js/u);
@@ -32,6 +46,10 @@ test('installer uses a stable identity, supports upgrade, and preserves workspac
   assert.match(installer, /CloseApplications=yes/u);
   assert.match(installer, /MicrosoftEdgeWebview2Setup\.exe/u);
   assert.match(installer, /DirExists\(WorkspacePath\)[\s\S]*MB_YESNO/u);
+  assert.match(installer, /LocalStatePath := ExpandConstant\('\{app\}\\\.local'\)/u);
+  assert.match(installer, /DirExists\(WorkspacePath\) or DirExists\(LocalStatePath\)/u);
+  assert.match(installer, /DelTree\(WorkspacePath, True, True, True\)[\s\S]*DelTree\(LocalStatePath, True, True, True\)/u);
+  assert.match(installer, /WebView 用户数据/u);
   assert.match(installer, /MB_YESNO or MB_DEFBUTTON2/u);
   assert.match(installer, /not UninstallSilent/u);
   assert.doesNotMatch(installer, /\[UninstallDelete\][\s\S]*workspace/iu);
@@ -44,4 +62,42 @@ test('installer build verifies prerequisites and emits a checksum', async () => 
   assert.match(build, /Get-AuthenticodeSignature/u);
   assert.match(build, /SignerCertificate\.Subject -notmatch 'Microsoft'/u);
   assert.match(build, /SHA256SUMS\.txt/u);
+  assert.match(build, /-NodeRuntimeRoot \$NodeRuntimeRoot -PythonRuntimeRoot \$PythonRuntimeRoot -NodeModulesRoot \$NodeModulesRoot/u);
+});
+
+test('desktop release injects and wrappers prioritize the explicit runtime contract', async () => {
+  const [contractText, paths, sidecar, desktopEntry, nodeWrapper, pythonWrapper] = await Promise.all([
+    read('packaging/runtime-contract.json'),
+    read('desktop/PromptStudio.Desktop/DesktopPaths.cs'),
+    read('desktop/PromptStudio.Desktop/DesktopSidecar.cs'),
+    read('src/server/desktop-entry.mjs'),
+    read('engine/scripts/commands/node.ps1'),
+    read('engine/scripts/commands/python.ps1')
+  ]);
+  const contract = JSON.parse(contractText);
+
+  assert.deepEqual(contract.environment, {
+    nodeExecutable: 'KA_NODE_RUNTIME',
+    pythonExecutable: 'KA_PYTHON_RUNTIME',
+    nodeModulesRoot: 'KA_NODE_MODULES'
+  });
+  assert.deepEqual(contract.buildEnvironment, {
+    nodeRuntimeRoot: 'KA_RELEASE_NODE_RUNTIME_ROOT',
+    pythonRuntimeRoot: 'KA_RELEASE_PYTHON_RUNTIME_ROOT',
+    nodeModulesRoot: 'KA_RELEASE_NODE_MODULES_ROOT'
+  });
+  assert.equal(contract.layout.pythonExecutable, 'runtime/python/python.exe');
+  assert.equal(contract.layout.nodeModulesRoot, 'runtime/node/node_modules');
+  assert.match(paths, /VerifyPackagedRuntimeManifest/u);
+  assert.match(paths, /runtime["), ]+python["), ]+python\.exe/u);
+  assert.ok(paths.indexOf('if (usesPackagedRuntime)') < paths.indexOf('ResolveOptionalFile("KA_PROMPT_STUDIO_NODE")'));
+  assert.match(sidecar, /start\.Environment\["KA_NODE_RUNTIME"\] = paths\.NodeExecutable/u);
+  assert.match(sidecar, /start\.Environment\["KA_PYTHON_RUNTIME"\] = paths\.PythonExecutable/u);
+  assert.match(sidecar, /start\.Environment\["KA_NODE_MODULES"\] = paths\.NodeModulesRoot/u);
+  for (const variable of ['KA_NODE_RUNTIME', 'KA_PYTHON_RUNTIME', 'KA_NODE_MODULES']) {
+    assert.match(desktopEntry, new RegExp(variable, 'u'));
+  }
+  assert.ok(nodeWrapper.indexOf('$env:KA_NODE_RUNTIME') < nodeWrapper.indexOf('$env:USERPROFILE'));
+  assert.ok(pythonWrapper.indexOf('$env:KA_PYTHON_RUNTIME') < pythonWrapper.indexOf('$env:USERPROFILE'));
+  assert.match(nodeWrapper, /KA_NODE_MODULES must point to an absolute node_modules directory containing @oai\/artifact-tool/u);
 });

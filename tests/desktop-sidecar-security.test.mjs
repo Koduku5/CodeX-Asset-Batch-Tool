@@ -196,7 +196,7 @@ const startReadyImagegenDesktopServer = async (context, options = {}) => {
   return { softwareRoot, projectRoot, projectId, port, origin };
 };
 
-test('desktop opens the formal Infinite Canvas API runner for one materialized project without exposing paths', async (context) => {
+test('legacy Infinite Canvas settings route validates configuration without launching a batch', async (context) => {
   const launches = [];
   const fixture = await startReadyImagegenDesktopServer(context, {
     desktopOpenApiSettings: async (request) => { launches.push(request); }
@@ -230,17 +230,15 @@ test('desktop opens the formal Infinite Canvas API runner for one materialized p
     body: apiConfiguration
   });
   assert.equal(accepted.status, 200, accepted.text);
-  assert.deepEqual(accepted.body.data, { projectId: fixture.projectId, opened: true });
+  assert.deepEqual(accepted.body.data, {
+    projectId: fixture.projectId,
+    configured: true,
+    opened: false,
+    deprecated: true
+  });
   assert.equal(accepted.text.includes(fixture.projectRoot), false);
-  assert.equal(launches.length, 1);
-  assert.equal(launches[0].configuration.baseUrl, 'https://canvas.dopamine.video');
-  assert.equal(launches[0].configuration.password, 'not-persisted-secret');
+  assert.equal(launches.length, 0);
   assert.equal(accepted.text.includes('not-persisted-secret'), false);
-  assert.equal(launches[0].projectRoot, await realpath(fixture.projectRoot));
-  assert.equal(
-    launches[0].scriptPath,
-    await realpath(path.join(fixture.projectRoot, 'scripts', 'commands', 'start_api_batch.ps1'))
-  );
 });
 
 test('desktop mode requires a strong capability token', () => {

@@ -42,7 +42,11 @@ test('Agent chat adapter binds model summary and project conversation routes exa
   const adapter = new CodexAgentChatAdapter({
     fetchImpl: async (url, init) => {
       calls.push([url, init]);
-      return response(url.endsWith('/runtime-config') ? runtimeConfig : session);
+      if (url.endsWith('/runtime-config')) return response(runtimeConfig);
+      if (url.endsWith('/agent-chat/latest') && init.method === 'DELETE') {
+        return response({ projectId: 'alpha', forgotten: true });
+      }
+      return response(session);
     }
   });
 
@@ -56,12 +60,27 @@ test('Agent chat adapter binds model summary and project conversation routes exa
   });
   const started = await adapter.sendMessage({ projectId: 'alpha', message: ' 检查当前状态 ' });
   assert.equal(started.sessionId, session.sessionId);
+  assert.equal(started.messages[0].proposalConfirmed, false);
   assert.deepEqual(JSON.parse(calls[2][1].body), { sessionId: null, message: '检查当前状态' });
   assert.equal(calls[2][0], '/api/projects/alpha/agent-chat/messages');
   await adapter.getSession({ projectId: 'alpha', sessionId: session.sessionId });
   assert.equal(calls[3][0], `/api/projects/alpha/agent-chat/sessions/${session.sessionId}`);
   await adapter.cancelSession({ projectId: 'alpha', sessionId: session.sessionId });
   assert.equal(calls[4][1].method, 'DELETE');
+  await adapter.confirmProposal({
+    projectId: 'alpha',
+    sessionId: session.sessionId,
+    messageId: session.messages[0].messageId
+  });
+  assert.equal(calls[5][0], `/api/projects/alpha/agent-chat/sessions/${session.sessionId}`
+    + `/proposals/${session.messages[0].messageId}/confirmation`);
+  assert.equal(calls[5][1].method, 'PUT');
+  assert.equal((await adapter.getLatestSession({ projectId: 'alpha' })).sessionId, session.sessionId);
+  assert.equal(calls[6][0], '/api/projects/alpha/agent-chat/latest');
+  assert.deepEqual(await adapter.forgetLatestSession({ projectId: 'alpha' }), {
+    projectId: 'alpha', forgotten: true
+  });
+  assert.equal(calls[7][1].method, 'DELETE');
 });
 
 test('Agent chat adapter rejects malformed, cross-project and unsafe payloads', async () => {
@@ -85,4 +104,23 @@ test('Agent chat adapter rejects malformed, cross-project and unsafe payloads', 
   await assert.rejects(() => adapter.sendMessage({ projectId: '../alpha', message: 'hello' }), CodexAgentChatAdapterError);
   await assert.rejects(() => adapter.sendMessage({ projectId: 'alpha', message: ' '.repeat(20) }), CodexAgentChatAdapterError);
   await assert.rejects(() => adapter.getSession({ projectId: 'alpha', sessionId: '../session' }), CodexAgentChatAdapterError);
+  await assert.rejects(() => adapter.confirmProposal({
+    projectId: 'alpha', sessionId: session.sessionId, messageId: 'activity-33333333-3333-4333-8333-333333333333'
+  }), CodexAgentChatAdapterError);
+
+  const invalidConfirmation = new CodexAgentChatAdapter({
+    fetchImpl: async () => response({
+      ...session,
+      messages: [{ ...session.messages[0], proposalConfirmed: true }]
+    })
+  });
+  await assert.rejects(
+    () => invalidConfirmation.getLatestSession({ projectId: 'alpha' }),
+    (error) => error instanceof CodexAgentChatAdapterError && error.code === 'INVALID_RESPONSE'
+  );
+
+  const interrupted = new CodexAgentChatAdapter({
+    fetchImpl: async () => response({ ...session, status: 'interrupted', error: '服务重启中断' })
+  });
+  assert.equal((await interrupted.getLatestSession({ projectId: 'alpha' })).status, 'interrupted');
 });

@@ -5,6 +5,7 @@ import { createCodexSdkOptions } from '../codex-sdk-options.mjs';
 
 const PROJECT_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/u;
 const SESSION_ID = /^chat-[a-f0-9-]{36}$/u;
+const MESSAGE_ID = /^message-[a-f0-9-]{36}$/u;
 export const MAX_MESSAGE_CHARACTERS = 4000;
 export const MAX_REPLY_CHARACTERS = 8000;
 export const MAX_MESSAGES = 80;
@@ -137,6 +138,13 @@ export const validateProjectId = (value) => {
 export const validateSessionId = (value) => {
   if (typeof value !== 'string' || !SESSION_ID.test(value)) {
     throw chatError('INVALID_CHAT_SESSION', 'Agent 对话编号无效');
+  }
+  return value;
+};
+
+export const validateMessageId = (value) => {
+  if (typeof value !== 'string' || !MESSAGE_ID.test(value)) {
+    throw chatError('INVALID_CHAT_MESSAGE_ID', 'Agent 消息编号无效');
   }
   return value;
 };
@@ -314,7 +322,8 @@ export const publicSession = (session) => Object.freeze({
     role: message.role,
     text: message.text,
     createdAt: message.createdAt,
-    proposal: message.proposal ? Object.freeze({ ...message.proposal }) : null
+    proposal: message.proposal ? Object.freeze({ ...message.proposal }) : null,
+    proposalConfirmed: message.proposalConfirmed === true
   }))),
   activities: Object.freeze(session.activities.map((activity) => Object.freeze({ ...activity }))),
   error: session.error

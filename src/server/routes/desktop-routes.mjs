@@ -64,6 +64,17 @@ export function createDesktopRouteHandler(context) {
 
   return async (request, response, pathname, services, security) => {
     if (await handlePromptPresetState(request, response, pathname, services)) return;
+    const apiBatchStatusMatch = pathname.match(/^\/desktop\/projects\/([^/]+)\/api-batch-status$/u);
+    if (apiBatchStatusMatch) {
+      requireMethod(request, 'GET');
+      requireNativeDesktopCapability(request, security);
+      await services.ensureReady();
+      const projectId = apiBatchStatusMatch[1];
+      await services.projectIndex.resolveProject(projectId);
+      const status = await security.getApiBatchStatus({ projectId });
+      sendJson(response, 200, { ok: true, data: status });
+      return;
+    }
     const apiCatalogMatch = pathname.match(/^\/desktop\/projects\/([^/]+)\/api-catalog$/u);
     if (apiCatalogMatch) {
       requireMethod(request, 'POST');
@@ -161,26 +172,80 @@ export function createDesktopRouteHandler(context) {
         }
         promptTemplates = Object.fromEntries(expectedSheets.map((sheet) => [sheet, input.promptTemplates[sheet].trim()]));
       }
-      await services.softwareWorkspace.materializeProjectRuntime(projectId);
-      const project = await services.projectIndex.resolveProject(projectId);
-      const scriptCandidate = resolve(project.rootPath, 'scripts', 'commands', 'start_api_batch.ps1');
-      const scriptInfo = await lstat(scriptCandidate).catch(() => null);
-      const scriptPath = scriptInfo && scriptInfo.isFile() && !scriptInfo.isSymbolicLink()
-        ? await realpath(scriptCandidate).catch(() => null)
-        : null;
-      if (!scriptPath || escapesRoot(relative(project.rootPath, scriptPath))) {
-        throw new HttpError(503, 'API_BATCH_UNAVAILABLE', '当前项目缺少安全的无限画板 API 执行入口。');
+      const start = async () => {
+        await services.softwareWorkspace.materializeProjectRuntime(projectId);
+        const project = await services.projectIndex.resolveProject(projectId);
+        const scriptCandidate = resolve(project.rootPath, 'scripts', 'commands', 'start_api_batch.ps1');
+        const scriptInfo = await lstat(scriptCandidate).catch(() => null);
+        const scriptPath = scriptInfo && scriptInfo.isFile() && !scriptInfo.isSymbolicLink()
+          ? await realpath(scriptCandidate).catch(() => null)
+          : null;
+        if (!scriptPath || escapesRoot(relative(project.rootPath, scriptPath))) {
+          throw new HttpError(503, 'API_BATCH_UNAVAILABLE', '当前项目缺少安全的无限画板 API 执行入口。');
+        }
+        return security.startApiBatch({
+          projectId,
+          projectRoot: project.rootPath,
+          scriptPath,
+          configuration: {
+            baseUrl, username, password, remoteProjectId, modelId,
+            maxWorkers: input.maxWorkers, aspectRatio: input.aspectRatio, imageSize: input.imageSize,
+            operation, sourceRoot, outputRoot, redrawPrompt, promptTemplates
+          }
+        });
+      };
+      let job;
+      try {
+        if (typeof services.taskRunner?.withProjectIdle !== 'function') {
+          throw new HttpError(503, 'API_BATCH_COORDINATION_UNAVAILABLE', '无限画板 API 批量任务缺少项目互斥协调器。');
+        }
+        let resolveStarted;
+        let rejectStarted;
+        let startSettled = false;
+        const started = new Promise((resolvePromise, rejectPromise) => {
+          resolveStarted = resolvePromise;
+          rejectStarted = rejectPromise;
+        });
+        const lifecycle = services.taskRunner.withProjectIdle(projectId, async () => {
+          try {
+            const accepted = await start();
+            startSettled = true;
+            resolveStarted(accepted);
+            await accepted?.completion;
+          } catch (error) {
+            if (!startSettled) {
+              startSettled = true;
+              rejectStarted(error);
+            }
+            throw error;
+          }
+        });
+        void lifecycle.catch((error) => {
+          if (!startSettled) {
+            startSettled = true;
+            rejectStarted(error);
+          }
+        });
+        job = await started;
+      } catch (error) {
+        if (typeof PipelineTaskRunnerError === 'function' && error instanceof PipelineTaskRunnerError) throw error;
+        throw new HttpError(
+          Number.isInteger(error?.status) ? error.status : 503,
+          typeof error?.code === 'string' ? error.code : 'API_BATCH_START_FAILED',
+          typeof error?.message === 'string' ? error.message : '无限画板 API 批量任务启动失败'
+        );
       }
-      await security.startApiBatch({
-        projectRoot: project.rootPath,
-        scriptPath,
-        configuration: {
-          baseUrl, username, password, remoteProjectId, modelId,
-          maxWorkers: input.maxWorkers, aspectRatio: input.aspectRatio, imageSize: input.imageSize,
-          operation, sourceRoot, outputRoot, redrawPrompt, promptTemplates
+      sendJson(response, 202, {
+        ok: true,
+        data: {
+          projectId,
+          started: true,
+          operation,
+          jobId: job?.jobId ?? null,
+          status: job?.status ?? 'running',
+          startedAt: job?.startedAt ?? null
         }
       });
-      sendJson(response, 202, { ok: true, data: { projectId, started: true, operation } });
       return;
     }
 
@@ -242,35 +307,15 @@ export function createDesktopRouteHandler(context) {
       if (!API_ASPECT_RATIOS.has(input.aspectRatio) || !API_IMAGE_SIZES.has(input.imageSize)) {
         throw new HttpError(400, 'INVALID_API_RENDER_SETTINGS', '画面比例或图片尺寸无效');
       }
-      await services.softwareWorkspace.materializeProjectRuntime(projectId);
       const project = await services.projectIndex.resolveProject(projectId);
-      const scriptCandidate = resolve(project.rootPath, 'scripts', 'commands', 'start_api_batch.ps1');
-      const scriptInfo = await lstat(scriptCandidate).catch(() => null);
-      const scriptPath = scriptInfo && scriptInfo.isFile() && !scriptInfo.isSymbolicLink()
-        ? await realpath(scriptCandidate).catch(() => null)
-        : null;
-      if (!scriptPath || escapesRoot(relative(project.rootPath, scriptPath))) {
-        throw new HttpError(503, 'API_SETTINGS_UNAVAILABLE', '当前项目缺少安全的无限画板 API 执行入口');
-      }
-      await security.openApiSettings({
-        projectRoot: project.rootPath,
-        scriptPath,
-        configuration: {
-          baseUrl: parsedBaseUrl.href.replace(/\/$/u, ''),
-          username,
-          password,
-          maxWorkers: input.maxWorkers,
-          aspectRatio: input.aspectRatio,
-          imageSize: input.imageSize
-        }
-      });
-      const verified = await services.projectIndex.resolveProject(projectId);
-      if (!sameCanonicalPath(verified.rootPath, project.rootPath) || verified.identity !== project.identity) {
-        throw new HttpError(503, 'PROJECT_ROOT_CHANGED', '项目根在打开 API 配置期间发生变化');
-      }
       sendJson(response, 200, {
         ok: true,
-        data: { projectId: project.metadata.projectId, opened: true }
+        data: {
+          projectId: project.metadata?.projectId ?? projectId,
+          configured: true,
+          opened: false,
+          deprecated: true
+        }
       });
       return;
     }

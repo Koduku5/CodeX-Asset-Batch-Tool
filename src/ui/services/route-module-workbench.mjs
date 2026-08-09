@@ -40,6 +40,7 @@ export {
   planRouteBranchImport,
   planRouteModuleImport,
   planRoutePresetImport,
+  routePresetMergeTargetIndex,
   routePresetContentsEqual,
 } from './route-module-workbench/exchange.mjs';
 

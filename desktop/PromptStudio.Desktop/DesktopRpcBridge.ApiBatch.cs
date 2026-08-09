@@ -46,9 +46,17 @@ internal sealed partial class DesktopRpcBridge
         using var response = await _sidecar.HttpClient.SendAsync(
             request,
             HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false);
-        if (!response.IsSuccessStatusCode)
-            throw new RpcException(-32006, "无限画板 API 配置窗口暂时无法打开。");
-        return new { projectId, opened = true };
+        var bytes = await response.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
+        if (bytes.Length is < 1 or > MaxResponseBytes)
+            throw new RpcException(-32006, "无限画板 API 配置响应无效。");
+        using var document = JsonDocument.Parse(bytes, new JsonDocumentOptions { MaxDepth = 8 });
+        if (!response.IsSuccessStatusCode
+            || !document.RootElement.TryGetProperty("ok", out var ok)
+            || ok.ValueKind != JsonValueKind.True
+            || !document.RootElement.TryGetProperty("data", out var data)
+            || data.ValueKind != JsonValueKind.Object)
+            throw new RpcException(-32006, "无限画板 API 配置暂时无法校验。");
+        return data.Clone();
     }
 
     private async Task<object> LoadApiCatalogAsync(JsonElement root)
@@ -234,6 +242,38 @@ internal sealed partial class DesktopRpcBridge
         }
         if (sourceToken is not null) _apiDirectorySelections.Remove(sourceToken);
         if (outputToken is not null) _apiDirectorySelections.Remove(outputToken);
+        return data.Clone();
+    }
+
+    private async Task<object> GetApiBatchStatusAsync(JsonElement root)
+    {
+        var parameters = ReadParameters(root);
+        foreach (var property in parameters.EnumerateObject())
+        {
+            if (property.Name != "projectId")
+                throw new RpcException(-32602, "getApiBatchStatus params 包含未知字段。");
+        }
+        var projectId = ReadProjectId(parameters);
+        using var request = _sidecar.CreateNativeRequest(
+            HttpMethod.Get,
+            $"/desktop/projects/{Uri.EscapeDataString(projectId)}/api-batch-status");
+        using var response = await _sidecar.HttpClient.SendAsync(
+            request,
+            HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false);
+        var bytes = await response.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
+        if (bytes.Length is < 1 or > MaxResponseBytes)
+            throw new RpcException(-32006, "无限画板任务状态响应无效。");
+        using var document = JsonDocument.Parse(bytes, new JsonDocumentOptions { MaxDepth = 8 });
+        if (!response.IsSuccessStatusCode
+            || !document.RootElement.TryGetProperty("ok", out var ok)
+            || ok.ValueKind != JsonValueKind.True
+            || !document.RootElement.TryGetProperty("data", out var data)
+            || data.ValueKind != JsonValueKind.Object
+            || !data.TryGetProperty("projectId", out var responseProjectId)
+            || responseProjectId.GetString() != projectId
+            || !data.TryGetProperty("status", out var status)
+            || status.ValueKind != JsonValueKind.String)
+            throw new RpcException(-32006, "无限画板任务状态暂时无法读取。");
         return data.Clone();
     }
 

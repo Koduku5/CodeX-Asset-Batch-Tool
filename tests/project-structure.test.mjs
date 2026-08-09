@@ -27,9 +27,14 @@ test('the product owns its engine, skills, UI, server and desktop boundaries', a
     'src/server/server.mjs',
     'src/server/server-http.mjs',
     'src/server/server-services.mjs',
+    'src/server/api-batch-supervisor.mjs',
+    'src/server/codex-agent-chat-session-store.mjs',
     'src/server/codex-local-runtime.mjs',
+    'src/server/storage/atomic-json-file.mjs',
+    'src/shared/prompt-preset-state-contract.mjs',
     'src/server/software-workspace/config.mjs',
     'src/server/software-workspace/runtime-materialization.mjs',
+    'src/server/software-workspace/project-lifecycle-recovery.mjs',
     'src/server/routes/api-routes.mjs',
     'src/server/routes/api/system-api-routes.mjs',
     'src/server/routes/api/project-api-routes.mjs',
@@ -43,12 +48,14 @@ test('the product owns its engine, skills, UI, server and desktop boundaries', a
     'src/server/codex-agent-chat/contracts.mjs',
     'src/server/codex-imagegen-handoff/contracts.mjs',
     'src/server/prompt-branch-classification/contracts.mjs',
+    'src/server/prompt-branch-classification/recovery.mjs',
     'src/server/codex-agent/build-world-overview.mjs',
     'src/server/codex-agent/complete-asset-visual-specs.mjs',
     'src/server/codex-agent/contracts.mjs',
     'src/server/pipeline-task/action-specs.mjs',
     'src/server/pipeline-task/contracts.mjs',
     'src/server/pipeline-task/runtime-resolution.mjs',
+    'src/server/pipeline-task/process-tree.mjs',
     'engine/scripts/lib/prompt_catalog.mjs',
     'engine/scripts/lib/prompt-catalog/core.mjs',
     'engine/scripts/lib/prompt-catalog/loader.mjs',
@@ -62,6 +69,7 @@ test('the product owns its engine, skills, UI, server and desktop boundaries', a
     'engine/scripts/lib/pipeline-runtime/builtin-batch.mjs',
     'engine/scripts/lib/pipeline-runtime/prompt-spec.mjs',
     'engine/scripts/lib/image_queue_item_builder.mjs',
+    'engine/scripts/lib/validation_receipt.mjs',
     'engine/scripts/lib/image-job/claim-contracts.mjs',
     'engine/scripts/lib/image-job/queue-context.mjs',
     'engine/scripts/lib/image-job/claim-recovery.mjs',
@@ -71,6 +79,7 @@ test('the product owns its engine, skills, UI, server and desktop boundaries', a
     'engine/scripts/lib/directory-redraw/queue-state.mjs',
     'engine/scripts/lib/workbook/validation.mjs',
     'engine/scripts/lib/workbook/scope-receipt.mjs',
+    'engine/scripts/lib/workbook/delivery-transaction.mjs',
     'engine/scripts/lib/workbook/validation-inputs.mjs',
     'engine/scripts/lib/asset_validation_inputs.json',
     'requirements.txt',
@@ -106,9 +115,11 @@ test('the product owns its engine, skills, UI, server and desktop boundaries', a
     'engine/scripts/lib/asset_validation_receipt.py',
     'engine/scripts/lib/episode_asset_merge.py',
     'engine/scripts/lib/pending_asset_contracts.py',
+    'engine/scripts/lib/pending_asset_decisions.py',
     'engine/scripts/lib/pending_asset_episode.py',
     'engine/scripts/lib/pending_asset_identity.py',
     'engine/scripts/lib/pending_asset_resolution.py',
+    'engine/scripts/lib/asset_visual_spec_staging.py',
     'engine/scripts/lib/screenplay_sources.py',
     'engine/scripts/lib/screenplay_cache.py',
     'engine/scripts/lib/pipeline_lock_protocol.py',
@@ -163,9 +174,12 @@ test('the product owns its engine, skills, UI, server and desktop boundaries', a
   assert.equal(dotnetSdk.sdk.rollForward, 'latestPatch');
 
   const desktopEntry = await read('src/server/desktop-entry.mjs');
+  const apiBatchSupervisor = await read('src/server/api-batch-supervisor.mjs');
   assert.match(desktopEntry, /spawn\('explorer\.exe', \[projectRoot\]/u);
-  assert.match(desktopEntry, /spawn\('powershell\.exe',[\s\S]*?start_api_batch|spawn\('powershell\.exe',[\s\S]*?scriptPath/u);
-  assert.match(desktopEntry, /detached: true,[\s\S]*windowsHide: true,[\s\S]*stdio: 'ignore'/u);
+  assert.match(desktopEntry, /apiBatchSupervisor\.start\(\{[\s\S]*?executable: 'powershell\.exe',[\s\S]*?scriptPath/u);
+  assert.doesNotMatch(desktopEntry, /spawn\('powershell\.exe'/u);
+  assert.match(desktopEntry, /createApiBatchSupervisor\(\)[\s\S]*apiBatchSupervisor\.start/u);
+  assert.match(apiBatchSupervisor, /detached: false,[\s\S]*windowsHide: true,[\s\S]*stdio: \['ignore', 'pipe', 'pipe'\]/u);
 });
 
 test('software skills only link to files that exist inside this repository', async () => {

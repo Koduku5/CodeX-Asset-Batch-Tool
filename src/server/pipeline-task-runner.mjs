@@ -30,6 +30,10 @@ import {
   unresolvedPendingAssetCount
 } from './pipeline-task/runtime-resolution.mjs';
 import { readCodexRuntimeConfig } from './codex-runtime-config.mjs';
+import {
+  terminateProcessTree as defaultTerminateProcessTree,
+  waitForProcessTreeTermination
+} from './pipeline-task/process-tree.mjs';
 
 export { DEFAULT_PIPELINE_SKILL_PATH, PIPELINE_TASK_ACTIONS };
 export { PipelineTaskRunnerError } from './pipeline-task/contracts.mjs';
@@ -44,12 +48,14 @@ export function createPipelineTaskRunner({
   maxLogCharacters,
   maxRetainedTasks,
   readRuntimeConfig = readCodexRuntimeConfig,
-  environment = process.env
+  environment = process.env,
+  terminateProcessTree = defaultTerminateProcessTree
 } = {}) {
   if (typeof resolveProjectRoot !== 'function') throw new TypeError('resolveProjectRoot must be a function');
   if (typeof materializeProjectRuntime !== 'function') throw new TypeError('materializeProjectRuntime must be a function');
   if (typeof spawnImpl !== 'function') throw new TypeError('spawnImpl must be a function');
   if (typeof readRuntimeConfig !== 'function') throw new TypeError('readRuntimeConfig must be a function');
+  if (typeof terminateProcessTree !== 'function') throw new TypeError('terminateProcessTree must be a function');
   if (typeof now !== 'function' || typeof createTaskId !== 'function') throw new TypeError('clock and task id factory must be functions');
   const configuredPipelineSkillPath = normalizePipelineSkillPath(pipelineSkillPath);
   const logLimit = boundedInteger(maxLogCharacters, DEFAULT_MAX_LOG_CHARACTERS, 256, 64 * 1024, 'maxLogCharacters');
@@ -86,20 +92,36 @@ export function createPipelineTaskRunner({
 
   const terminateChild = (task, child) => {
     if (!child || typeof child.kill !== 'function') return;
+    let termination;
     try {
-      child.kill('SIGTERM');
+      termination = terminateProcessTree(child, { force: false });
     } catch (error) {
       appendLog(task, `\n任务进程未能正常停止：${error?.message || 'unknown error'}\n`);
     }
+    task.terminationPromise = waitForProcessTreeTermination(termination);
     const forceTimer = setTimeout(() => {
       if (task.child !== child) return;
+      let forcedTermination;
       try {
-        child.kill('SIGKILL');
+        forcedTermination = terminateProcessTree(child, { force: true });
       } catch {
         // The process may already have exited between the identity check and kill.
       }
+      task.terminationPromise = Promise.allSettled([
+        task.terminationPromise,
+        waitForProcessTreeTermination(forcedTermination)
+      ]);
     }, 500);
     forceTimer.unref?.();
+  };
+
+  const waitForTaskTermination = async (task) => {
+    let pending = task.terminationPromise;
+    while (pending) {
+      await pending.catch(() => {});
+      if (task.terminationPromise === pending) return;
+      pending = task.terminationPromise;
+    }
   };
 
   const pauseInternal = (task, message) => {
@@ -107,9 +129,8 @@ export function createPipelineTaskRunner({
     task.pauseRequested = true;
     appendLog(task, `\n${message}\n`);
     const child = task.child;
-    if (!child) finalize(task, 'paused', null);
-    else task.status = 'pausing';
-    terminateChild(task, child);
+    task.status = 'pausing';
+    if (child) terminateChild(task, child);
   };
 
   const executeCommand = (task, command) => {
@@ -120,6 +141,7 @@ export function createPipelineTaskRunner({
           cwd: command.cwd,
           env: safeChildEnvironment(environment),
           shell: false,
+          detached: process.platform !== 'win32',
           windowsHide: true,
           stdio: ['ignore', 'pipe', 'pipe']
         });
@@ -138,15 +160,16 @@ export function createPipelineTaskRunner({
       attachOutput(child.stdout, (chunk) => appendLog(task, chunk));
       attachOutput(child.stderr, (chunk) => appendLog(task, chunk));
       let settled = false;
-      const settle = (succeeded, exitCode, error) => {
+      const settle = async (succeeded, exitCode, error) => {
         if (settled) return;
         settled = true;
         if (error) appendLog(task, `\n${error.message || '任务进程异常'}\n`);
+        await waitForTaskTermination(task);
         resolveCommand({ succeeded, exitCode: Number.isInteger(exitCode) ? exitCode : null });
       };
       task.child = child;
-      child.once('error', (error) => settle(false, null, error));
-      child.once('close', (code) => settle(code === 0, code));
+      child.once('error', (error) => void settle(false, null, error));
+      child.once('close', (code) => void settle(code === 0, code));
       if (task.status === 'queued') {
         task.status = 'running';
         task.startedAt = isoTimestamp(now);
@@ -157,12 +180,14 @@ export function createPipelineTaskRunner({
     return commandPromise.finally(() => {
       task.child = null;
       task.commandPromise = null;
+      task.terminationPromise = null;
       if (task.pauseRequested) finalize(task, 'paused', null);
     });
   };
 
   const run = async (task) => {
     try {
+      if (task.pauseRequested) return;
       const initialRoot = await canonicalProjectRoot(rootPathFromResolution(
         await resolveProjectRoot(task.projectId)
       ));
@@ -219,6 +244,8 @@ export function createPipelineTaskRunner({
       if (task.pauseRequested) return;
       appendLog(task, `${error?.message || '任务准备失败'}\n`);
       finalize(task, 'failed', null);
+    } finally {
+      if (task.pauseRequested) finalize(task, 'paused', null);
     }
   };
 
@@ -258,11 +285,13 @@ export function createPipelineTaskRunner({
       runtimeConfig: null,
       pauseRequested: false,
       child: null,
-      commandPromise: null
+      commandPromise: null,
+      terminationPromise: null,
+      runPromise: null
     };
     tasks.set(taskId, task);
     activeByProject.set(projectId, taskId);
-    queueMicrotask(() => void run(task));
+    task.runPromise = Promise.resolve().then(() => run(task));
     return publicTask(task, logLimit);
   };
 
@@ -288,7 +317,19 @@ export function createPipelineTaskRunner({
     }
     const task = tasks.get(taskId);
     if (!task) throw new PipelineTaskRunnerError('TASK_NOT_FOUND', '任务不存在', { status: 404 });
+    const preparation = task.child ? null : task.runPromise;
     pauseInternal(task, '任务已由用户暂停');
+    if (preparation && activeByProject.get(task.projectId) === task.taskId) {
+      let timeout;
+      await Promise.race([
+        preparation.catch(() => {}),
+        new Promise((resolveTimeout) => {
+          timeout = setTimeout(resolveTimeout, 5000);
+          timeout.unref?.();
+        })
+      ]);
+      clearTimeout(timeout);
+    }
     return publicTask(task, logLimit);
   };
 
@@ -297,7 +338,7 @@ export function createPipelineTaskRunner({
     for (const task of tasks.values()) {
       pauseInternal(task, '软件正在退出，任务已安全中断');
     }
-    const pending = [...tasks.values()].map((task) => task.commandPromise).filter(Boolean);
+    const pending = [...tasks.values()].map((task) => task.runPromise).filter(Boolean);
     if (pending.length) {
       await Promise.race([
         Promise.allSettled(pending),

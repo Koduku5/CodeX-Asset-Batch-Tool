@@ -5,13 +5,11 @@ import {
   copyFile,
   lstat,
   mkdir,
-  open,
   readFile,
   realpath,
   rename,
   rm,
-  stat,
-  writeFile
+  stat
 } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -26,10 +24,19 @@ import {
   pageSchema,
   validateBaseQueue
 } from './prompt-branch-classification/contracts.mjs';
+import {
+  CLASSIFICATION_JOURNAL_NAME,
+  CLASSIFICATION_TRANSACTION_VERSION,
+  prepareClassificationOperation,
+  releaseClassificationOperation
+} from './prompt-branch-classification/recovery.mjs';
+import { writeJsonFileAtomic } from './storage/atomic-json-file.mjs';
 
 export { PromptBranchClassificationError } from './prompt-branch-classification/contracts.mjs';
 
-const PAGE_SIZE = 40;
+// Production notes originate from screenplay-derived content. Keep each Agent turn
+// scoped to one queue item so one item's text cannot influence another assignment.
+const ITEMS_PER_AGENT_TURN = 1;
 const MAX_JSON_BYTES = 512 * 1024 * 1024;
 
 const outside = (root, candidate) => {
@@ -83,13 +90,7 @@ const writeJsonAtomic = async (root, target, value, token) => {
   if (outside(root, target)) fail('UNSAFE_PROJECT_PATH', '提示词分支分类写入路径越出项目根');
   const parent = resolve(target, '..');
   await assertPlain(root, parent, 'directory', '提示词分支分类写入目录');
-  const temporary = `${target}.tmp-${token}`;
-  await writeFile(temporary, `${JSON.stringify(value, null, 2)}\n`, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
-  try {
-    await rename(temporary, target);
-  } finally {
-    await rm(temporary, { force: true }).catch(() => {});
-  }
+  await writeJsonFileAtomic(target, value, { createToken: () => token });
 };
 
 const safeEnvironment = (source) => {
@@ -182,27 +183,26 @@ const loadProjectCatalog = async ({ projectRoot, promptCatalogModule, catalogPat
 
 const replaceFromBackup = async (root, backup, target, token) => {
   const temporary = `${target}.restore-${token}`;
-  const displaced = `${target}.displaced-${token}`;
+  if (outside(root, backup) || outside(root, target)) {
+    fail('ROLLBACK_UNSAFE', '提示词分支分类回滚路径越出项目根');
+  }
+  const staleTemporary = await lstatOrNull(temporary);
+  if (staleTemporary) {
+    if (!staleTemporary.isFile() || staleTemporary.isSymbolicLink()) {
+      fail('ROLLBACK_UNSAFE', '提示词分支分类回滚临时文件不安全');
+    }
+    await rm(temporary, { force: true });
+  }
   await copyFile(backup, temporary, fsConstants.COPYFILE_EXCL);
-  let hasDisplaced = false;
   try {
     const current = await lstatOrNull(target);
     if (current) {
       if (!current.isFile() || current.isSymbolicLink()) fail('ROLLBACK_UNSAFE', '提示词分支分类回滚目标不安全');
-      await rename(target, displaced);
-      hasDisplaced = true;
     }
+    // Keep the current target readable until one atomic replacement succeeds.
     await rename(temporary, target);
-    if (hasDisplaced) {
-      await rm(displaced, { force: true });
-      hasDisplaced = false;
-    }
-  } catch (error) {
-    if (hasDisplaced && !(await lstatOrNull(target))) await rename(displaced, target).catch(() => {});
-    throw error;
   } finally {
     await rm(temporary, { force: true }).catch(() => {});
-    if (hasDisplaced) await rm(displaced, { force: true }).catch(() => {});
   }
 };
 
@@ -241,34 +241,31 @@ export async function createPromptBranchClassificationSession(projectRootInput, 
   };
   for (const [label, target] of Object.entries(runtime)) await assertPlain(projectRoot, target, 'file', label);
 
-  let lockHandle;
-  try {
-    lockHandle = await open(lockPath, 'wx', 0o600);
-    await lockHandle.writeFile(`${JSON.stringify({ version: 1, token, startedAt: new Date().toISOString() })}\n`, 'utf8');
-    await lockHandle.sync();
-    await lockHandle.close();
-    lockHandle = null;
-  } catch (error) {
-    await lockHandle?.close?.().catch(() => {});
-    if (error?.code === 'EEXIST') fail('CLASSIFICATION_BUSY', '该项目已有提示词分支分类正在运行');
-    throw error;
-  }
+  const classificationLock = await prepareClassificationOperation({
+    projectRoot,
+    cacheRoot,
+    lockPath,
+    paths,
+    sessionToken: token,
+    onProgress
+  });
 
   try {
     await mkdir(stageRoot, { recursive: false });
   } catch (error) {
-    await rm(lockPath, { force: true }).catch(() => {});
+    await releaseClassificationOperation({ lockPath, lock: classificationLock, sessionToken: token })
+      .catch(() => {});
     throw error;
   }
   const snapshots = {};
   let closed = false;
   let committed = false;
 
-  const releaseLock = async () => {
-    const lock = await readJsonBounded(projectRoot, lockPath, '提示词分支分类锁');
-    if (lock?.token !== token) fail('CLASSIFICATION_LOCK_CHANGED', '提示词分支分类锁已变化，禁止释放');
-    await rm(lockPath, { force: true });
-  };
+  const releaseLock = () => releaseClassificationOperation({
+    lockPath,
+    lock: classificationLock,
+    sessionToken: token
+  });
 
   const snapshot = async (name, target) => {
     const info = await lstatOrNull(target);
@@ -291,6 +288,11 @@ export async function createPromptBranchClassificationSession(projectRootInput, 
         errors.push(error);
       }
     }
+    if (errors.length) {
+      // Keep the journal, snapshots and owning lock intact. Every restore is
+      // idempotent, so this process can retry or a later startup can recover it.
+      throw new AggregateError(errors, '提示词分支分类回滚失败');
+    }
     try { await rm(stageRoot, { recursive: true, force: true }); } catch (error) { errors.push(error); }
     try { await releaseLock(); } catch (error) { errors.push(error); }
     closed = true;
@@ -306,6 +308,14 @@ export async function createPromptBranchClassificationSession(projectRootInput, 
     await snapshot('matching', paths.matching);
     await snapshot('queue', paths.queue);
     await snapshot('progress', paths.progress);
+    await writeJsonAtomic(projectRoot, join(stageRoot, CLASSIFICATION_JOURNAL_NAME), {
+      version: CLASSIFICATION_TRANSACTION_VERSION,
+      sessionToken: token,
+      snapshots: Object.fromEntries(Object.entries(snapshots).map(([name, state]) => [name, {
+        existed: state.existed,
+        backup: `${name}.backup.json`
+      }]))
+    }, token);
     await rm(paths.matching, { force: true });
     onProgress('正在建立无分支的基础队列候选');
     await buildQueue({ projectRoot, ...runtime, signal });
@@ -340,14 +350,14 @@ export async function createPromptBranchClassificationSession(projectRootInput, 
       });
     }
     pages = [];
-    for (let offset = 0; offset < semanticItems.length; offset += PAGE_SIZE) {
-      const items = semanticItems.slice(offset, offset + PAGE_SIZE);
+    for (let offset = 0; offset < semanticItems.length; offset += ITEMS_PER_AGENT_TURN) {
+      const items = semanticItems.slice(offset, offset + ITEMS_PER_AGENT_TURN);
       const pageNumber = pages.length + 1;
       const requestPath = join(stageRoot, `request-${String(pageNumber).padStart(5, '0')}.json`);
       await writeJsonAtomic(projectRoot, requestPath, {
         version: CLASSIFICATION_VERSION,
         page: pageNumber,
-        totalPages: Math.ceil(semanticItems.length / PAGE_SIZE),
+        totalPages: Math.ceil(semanticItems.length / ITEMS_PER_AGENT_TURN),
         catalogFingerprint: catalogApi.catalogFingerprint,
         conditionRegistryFingerprint: catalogApi.conditionRegistryFingerprint,
         items

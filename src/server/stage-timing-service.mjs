@@ -1,6 +1,7 @@
-import { randomUUID } from 'node:crypto';
-import { lstat, mkdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readFile, realpath } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+
+import { writeJsonFileAtomic } from './storage/atomic-json-file.mjs';
 
 export const STAGE_TIMING_VERSION = 1;
 export const STAGE_TIMING_FILENAME = '阶段用时.json';
@@ -61,38 +62,6 @@ const normalizeStages = (value, code = 'INVALID_STAGE_TIMINGS') => {
   return stages;
 };
 
-const atomicWriteJson = async (target, value) => {
-  const temporary = `${target}.tmp-${randomUUID()}`;
-  const backup = `${target}.backup-${randomUUID()}`;
-  let hasBackup = false;
-  try {
-    await writeFile(temporary, `${JSON.stringify(value, null, 2)}\n`, { encoding: 'utf8', flag: 'wx' });
-    try {
-      await rename(target, backup);
-      hasBackup = true;
-    } catch (error) {
-      if (error?.code !== 'ENOENT') throw error;
-    }
-    try {
-      await rename(temporary, target);
-    } catch (error) {
-      if (hasBackup) {
-        await rename(backup, target);
-        hasBackup = false;
-      }
-      throw error;
-    }
-    if (hasBackup) {
-      await rm(backup, { force: true });
-      hasBackup = false;
-    }
-  } finally {
-    await rm(temporary, { force: true }).catch(() => {});
-    if (hasBackup) await rename(backup, target).catch(() => {});
-    await rm(backup, { force: true }).catch(() => {});
-  }
-};
-
 export function createStageTimingService({ resolveProjectRoot, clock = () => new Date() } = {}) {
   if (typeof resolveProjectRoot !== 'function') throw new TypeError('resolveProjectRoot must be a function');
   if (typeof clock !== 'function') throw new TypeError('clock must be a function');
@@ -145,7 +114,7 @@ export function createStageTimingService({ resolveProjectRoot, clock = () => new
     const prior = writes.get(projectId) ?? Promise.resolve();
     const current = prior.catch(() => {}).then(async () => {
       const { target } = await resolveTarget(projectId, { createCache: true });
-      await atomicWriteJson(target, {
+      await writeJsonFileAtomic(target, {
         version: STAGE_TIMING_VERSION,
         updatedAt: clock().toISOString(),
         stages: normalized

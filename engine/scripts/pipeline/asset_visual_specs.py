@@ -12,7 +12,6 @@ if str(LIB_DIR) not in sys.path:
     sys.path.insert(0, str(LIB_DIR))
 
 from pipeline_protocol import (  # noqa: E402
-    ProtocolError,
     acquire_pipeline_lock,
     atomic_write_json,
     read_json,
@@ -20,51 +19,32 @@ from pipeline_protocol import (  # noqa: E402
     release_pipeline_lock,
     transactional_commit_json,
 )
-from source_manifest_protocol import (  # noqa: E402
-    build_source_manifest,
-    validate_root_and_sources,
+from source_manifest_protocol import validate_root_and_sources  # noqa: E402
+from world_records_protocol import canonical_sha256  # noqa: E402
+from asset_visual_spec_inputs import (  # noqa: E402
+    CATEGORY_FILES,
+    CATEGORY_LABELS,
+    MAX_TEXT_LENGTH,
+    load_visual_spec_inputs,
+    registry_fingerprints,
+    tracked_input_paths,
 )
-from world_records_protocol import (  # noqa: E402
-    RECEIPT_FIELDS,
-    canonical_sha256,
-    facts_fingerprint,
-    validate_fact_library,
+from asset_visual_spec_staging import (  # noqa: E402
+    STAGING_VERSION,
+    create_session,
+    read_overview_content,
+    read_result,
+    read_session,
+    read_work,
+    result_path,
+    verify_inputs,
 )
 
 
-CATEGORY_FILES = {
-    "characters": "角色记录.json",
-    "creatures": "生物记录.json",
-    "extras": "群演记录.json",
-    "scenes": "场景记录.json",
-    "props": "道具记录.json",
-}
-CATEGORY_LABELS = {
-    "characters": "角色",
-    "creatures": "生物",
-    "extras": "群演",
-    "scenes": "场景",
-    "props": "道具",
-}
-FACTION_CATEGORIES = {"characters", "creatures", "extras"}
-FACT_FIELDS = (
-    "assetId",
-    "assetName",
-    "scriptSetting",
-    "aliases",
-    "firstRequiredEpisode",
-    "firstRequiredOrder",
-)
 PROGRESS_VERSION = 1
-MAX_TEXT_LENGTH = 32767
-
-
-class VisualSpecError(Exception):
-    pass
-
 
 def fail(message: str) -> None:
-    raise VisualSpecError(message)
+    raise ValueError(message)
 
 
 def now_text() -> str:
@@ -75,181 +55,8 @@ def clean_text(value: object) -> str:
     return value.strip() if isinstance(value, str) else ""
 
 
-def read_required_json(path: Path, label: str) -> object:
-    if not path.is_file() or path.is_symlink():
-        fail(f"缺少安全的{label}")
-    try:
-        return read_json(path)
-    except ProtocolError as exc:
-        fail(f"{label}不可用：{exc}")
-
-
-def validate_analysis_complete(progress: object) -> dict[str, object]:
-    if not isinstance(progress, dict):
-        fail("阅读进度.json 顶层必须是对象")
-    discovered = progress.get("discoveredEpisodes")
-    completed = progress.get("completedEpisodes")
-    if (
-        progress.get("status") != "complete"
-        or not isinstance(discovered, list)
-        or not discovered
-        or any(type(item) is not int or item < 1 for item in discovered)
-        or len(set(discovered)) != len(discovered)
-        or completed != discovered
-        or progress.get("currentEpisode") is not None
-    ):
-        fail("必须先完成整部剧本的逐集分析与累计")
-    return progress
-
-
-def validate_sources(root: Path, source_files: list[Path], progress: dict[str, object], *, full: bool) -> None:
-    expected = progress.get("sourceManifest")
-    if not isinstance(expected, list) or not expected:
-        fail("阅读进度缺少有效 sourceManifest")
-    if full:
-        actual = build_source_manifest(source_files)
-        if actual != expected:
-            fail("剧本来源已经变化，请重新切分并分析")
-        return
-    expected_summary = [
-        {"name": item.get("name"), "size": item.get("size")}
-        for item in expected
-        if isinstance(item, dict)
-    ]
-    actual_summary = [{"name": path.name, "size": path.stat().st_size} for path in source_files]
-    if actual_summary != expected_summary:
-        fail("剧本来源在视觉规格回填期间发生变化")
-
-
-def validate_overview(cache: Path) -> tuple[dict[str, object], str]:
-    world = read_required_json(cache / "累计记录" / "世界观记录.json", "世界观记录")
-    records = validate_fact_library(world, fail=fail)
-    fact_fingerprint = facts_fingerprint(records)
-    pagination = read_required_json(cache / "世界观分页进度.json", "世界观分页进度")
-    if (
-        not isinstance(pagination, dict)
-        or set(pagination) != RECEIPT_FIELDS
-        or pagination.get("complete") is not True
-        or pagination.get("nextOffset") is not None
-        or pagination.get("factsFingerprint") != fact_fingerprint
-    ):
-        fail("世界观分页尚未完整完成或已经失效")
-    overview = read_required_json(cache / "世界观总览.json", "世界观总览")
-    if (
-        not isinstance(overview, dict)
-        or overview.get("version") != 2
-        or not clean_text(overview.get("content"))
-        or len(overview["content"]) > MAX_TEXT_LENGTH
-        or overview.get("factsFingerprint") != fact_fingerprint
-        or overview.get("coverageFingerprint") != canonical_sha256(pagination)
-    ):
-        fail("必须先完成并正式确认全剧世界观总览")
-    return overview, canonical_sha256(overview)
-
-
-def assert_pending_assets_finalized(cache: Path) -> None:
-    value = read_required_json(cache / "待确认记录.json", "待确认记录")
-    if not isinstance(value, list):
-        fail("待确认记录.json 顶层必须是数组")
-    blockers = [
-        item
-        for item in value
-        if isinstance(item, dict)
-        and (
-            clean_text(item.get("status")) == "pending"
-            or (
-                isinstance(item.get("draftAsset"), dict)
-                and not clean_text(item.get("appliedAt"))
-            )
-        )
-    ]
-    if blockers:
-        fail(f"仍有 {len(blockers)} 项资产尚未完成人工确认与正式纳入，禁止生成视觉规格")
-
-
-def validate_asset_record(record: object, category: str, index: int) -> dict[str, object]:
-    location = f"{CATEGORY_FILES[category]}[{index}]"
-    if not isinstance(record, dict):
-        fail(f"{location} 必须是对象")
-    required = set(FACT_FIELDS) | {"productionNotes", "inferenceBasis"}
-    if category in FACTION_CATEGORIES:
-        required.add("faction")
-    if set(record) != required:
-        fail(f"{location} 字段结构不符合累计资产协议")
-    for field in ("assetId", "assetName", "scriptSetting"):
-        text = clean_text(record.get(field))
-        if not text or len(text) > MAX_TEXT_LENGTH:
-            fail(f"{location}.{field} 必须是有效非空字符串")
-    aliases = record.get("aliases")
-    if not isinstance(aliases, list) or any(not isinstance(item, str) for item in aliases):
-        fail(f"{location}.aliases 必须是字符串数组")
-    for field in ("firstRequiredEpisode", "firstRequiredOrder"):
-        if type(record.get(field)) is not int or record[field] < 1:
-            fail(f"{location}.{field} 必须是正整数")
-    if category in FACTION_CATEGORIES and not clean_text(record.get("faction")):
-        fail(f"{location}.faction 不能为空")
-    for field in ("productionNotes", "inferenceBasis"):
-        value = record.get(field)
-        if value is not None and (not isinstance(value, str) or len(value) > MAX_TEXT_LENGTH):
-            fail(f"{location}.{field} 必须是字符串或 null")
-    return dict(record)
-
-
-def load_assets(cache: Path) -> tuple[dict[str, list[dict[str, object]]], list[dict[str, object]]]:
-    registry = cache / "累计记录"
-    by_category: dict[str, list[dict[str, object]]] = {}
-    facts: list[dict[str, object]] = []
-    seen_ids: set[str] = set()
-    for category, filename in CATEGORY_FILES.items():
-        value = read_required_json(registry / filename, filename)
-        if not isinstance(value, list):
-            fail(f"{filename} 顶层必须是数组")
-        records = [validate_asset_record(item, category, index) for index, item in enumerate(value, start=1)]
-        by_category[category] = records
-        for record in records:
-            asset_id = clean_text(record["assetId"])
-            if asset_id in seen_ids:
-                fail(f"累计资产存在重复 assetId：{asset_id}")
-            seen_ids.add(asset_id)
-            fact = {
-                "category": category,
-                "assetId": asset_id,
-                "assetName": record["assetName"],
-                "scriptSetting": record["scriptSetting"],
-                "aliases": record["aliases"],
-                "firstRequiredEpisode": record["firstRequiredEpisode"],
-                "firstRequiredOrder": record["firstRequiredOrder"],
-            }
-            if category in FACTION_CATEGORIES:
-                fact["faction"] = record["faction"]
-            facts.append(fact)
-    facts.sort(key=lambda item: (
-        list(CATEGORY_FILES).index(str(item["category"])),
-        int(item["firstRequiredEpisode"]),
-        int(item["firstRequiredOrder"]),
-        str(item["assetId"]),
-    ))
-    return by_category, facts
-
-
 def load_state(root: Path, *, full_source_check: bool) -> dict[str, object]:
-    root, source_files = validate_root_and_sources(str(root))
-    cache = root / "cache"
-    recover_pending_transaction(cache)
-    reading = validate_analysis_complete(read_required_json(cache / "阅读进度.json", "阅读进度"))
-    validate_sources(root, source_files, reading, full=full_source_check)
-    overview, overview_fingerprint = validate_overview(cache)
-    assert_pending_assets_finalized(cache)
-    by_category, asset_facts = load_assets(cache)
-    return {
-        "root": root,
-        "cache": cache,
-        "overview": overview,
-        "overviewFingerprint": overview_fingerprint,
-        "assets": by_category,
-        "assetFacts": asset_facts,
-        "assetFactsFingerprint": canonical_sha256(asset_facts),
-    }
+    return load_visual_spec_inputs(root, full_source_check=full_source_check, fail=fail)
 
 
 def progress_path(state: dict[str, object]) -> Path:
@@ -273,6 +80,17 @@ def validate_saved_progress(value: object) -> dict[str, object] | None:
         fail("视觉规格回填进度状态无效")
     if not isinstance(value.get("completedAssetIds"), list):
         fail("视觉规格回填完成列表无效")
+    completed = value.get("completedAssetIds")
+    if (
+        isinstance(completed, list)
+        and (
+            any(not isinstance(item, str) or not item.strip() for item in completed)
+            or len(set(completed)) != len(completed)
+            or type(value.get("total")) is not int
+            or value["total"] < len(completed)
+        )
+    ):
+        fail("视觉规格回填完成列表无效")
     return dict(value)
 
 
@@ -280,7 +98,7 @@ def read_saved_progress(state: dict[str, object]) -> dict[str, object] | None:
     path = progress_path(state)
     if not path.exists():
         return None
-    return validate_saved_progress(read_required_json(path, "视觉规格回填进度"))
+    return validate_saved_progress(read_json(path))
 
 
 def new_progress(state: dict[str, object]) -> dict[str, object]:
@@ -301,11 +119,181 @@ def new_progress(state: dict[str, object]) -> dict[str, object]:
 
 
 def progress_matches(progress: dict[str, object], state: dict[str, object]) -> bool:
+    return progress.get("overviewFingerprint") == state["overviewFingerprint"] and progress.get("assetFactsFingerprint") == state["assetFactsFingerprint"] and progress.get("total") == len(state["assetFacts"])
+
+
+def session_matches_state(session: dict[str, object], state: dict[str, object]) -> bool:
     return (
-        progress.get("overviewFingerprint") == state["overviewFingerprint"]
-        and progress.get("assetFactsFingerprint") == state["assetFactsFingerprint"]
-        and progress.get("total") == len(state["assetFacts"])
+        session.get("overviewFingerprint") == state["overviewFingerprint"]
+        and session.get("assetFactsFingerprint") == state["assetFactsFingerprint"]
+        and session.get("total") == len(state["assetFacts"])
+        and session.get("assetIds") == [item["assetId"] for item in state["assetFacts"]]
+        and session.get("assetFingerprints") == [
+            canonical_sha256(item) for item in state["assetFacts"]
+        ]
     )
+
+
+def progress_matches_session(progress: dict[str, object], session: dict[str, object]) -> bool:
+    return progress.get("overviewFingerprint") == session["overviewFingerprint"] and progress.get("assetFactsFingerprint") == session["assetFactsFingerprint"] and progress.get("total") == session["total"]
+
+
+def request_token(session: dict[str, object], asset: dict[str, object]) -> str:
+    return canonical_sha256({
+        "overviewFingerprint": session["overviewFingerprint"],
+        "assetFactsFingerprint": session["assetFactsFingerprint"],
+        "asset": asset,
+    })
+
+
+def validate_work_item(value: object, session: dict[str, object], index: int) -> dict[str, object]:
+    required = {
+        "version", "index", "overviewFingerprint", "assetFactsFingerprint", "asset",
+    }
+    if (
+        not isinstance(value, dict)
+        or set(value) != required
+        or value.get("version") != STAGING_VERSION
+        or value.get("index") != index
+        or value.get("overviewFingerprint") != session["overviewFingerprint"]
+        or value.get("assetFactsFingerprint") != session["assetFactsFingerprint"]
+        or not isinstance(value.get("asset"), dict)
+        or value["asset"].get("assetId") != session["assetIds"][index]
+        or value["asset"].get("category") not in CATEGORY_FILES
+        or canonical_sha256(value["asset"]) != session["assetFingerprints"][index]
+    ):
+        fail("视觉规格暂存工作项无效")
+    return dict(value["asset"])
+
+
+def staged_result(
+    session: dict[str, object],
+    index: int,
+    asset: dict[str, object],
+    production_notes: str,
+    inference_basis: str,
+) -> dict[str, object]:
+    return {
+        "version": STAGING_VERSION,
+        "index": index,
+        "overviewFingerprint": session["overviewFingerprint"],
+        "assetFactsFingerprint": session["assetFactsFingerprint"],
+        "requestToken": request_token(session, asset),
+        "assetId": asset["assetId"],
+        "productionNotes": production_notes,
+        "inferenceBasis": inference_basis,
+    }
+
+
+def validate_staged_result(
+    value: object,
+    session: dict[str, object],
+    index: int,
+    asset: dict[str, object],
+) -> dict[str, object]:
+    required = {
+        "version", "index", "overviewFingerprint", "assetFactsFingerprint",
+        "requestToken", "assetId", "productionNotes", "inferenceBasis",
+    }
+    if (
+        not isinstance(value, dict)
+        or set(value) != required
+        or value.get("version") != STAGING_VERSION
+        or value.get("index") != index
+        or value.get("overviewFingerprint") != session["overviewFingerprint"]
+        or value.get("assetFactsFingerprint") != session["assetFactsFingerprint"]
+        or value.get("requestToken") != request_token(session, asset)
+        or value.get("assetId") != asset["assetId"]
+    ):
+        fail("视觉规格暂存结果无效")
+    for field in ("productionNotes", "inferenceBasis"):
+        text = clean_text(value.get(field))
+        if not text or len(text) > MAX_TEXT_LENGTH:
+            fail(f"视觉规格暂存结果.{field} 无效")
+    return dict(value)
+
+
+def validate_progress_assets(progress: dict[str, object], session: dict[str, object]) -> None:
+    valid_ids = set(session["assetIds"])
+    completed = progress["completedAssetIds"]
+    if len(completed) > session["total"] or any(item not in valid_ids for item in completed):
+        fail("视觉规格回填完成列表与暂存资产不一致")
+    if progress.get("status") == "complete" and len(completed) != session["total"]:
+        fail("视觉规格回填完成状态与完成数量不一致")
+
+
+def seed_legacy_results(
+    state: dict[str, object],
+    progress: dict[str, object],
+) -> dict[int, dict[str, object]]:
+    temporary_session = {
+        "overviewFingerprint": state["overviewFingerprint"],
+        "assetFactsFingerprint": state["assetFactsFingerprint"],
+    }
+    locations = {
+        str(record["assetId"]): record
+        for records in state["assets"].values()
+        for record in records
+    }
+    seeded: dict[int, dict[str, object]] = {}
+    completed = set(progress["completedAssetIds"])
+    for index, asset in enumerate(state["assetFacts"]):
+        if asset["assetId"] not in completed:
+            continue
+        record = locations.get(str(asset["assetId"]))
+        production_notes = clean_text(record.get("productionNotes")) if record else ""
+        inference_basis = clean_text(record.get("inferenceBasis")) if record else ""
+        if not production_notes or not inference_basis:
+            fail("旧版视觉规格进度缺少已完成资产的正式结果")
+        seeded[index] = staged_result(
+            temporary_session,
+            index,
+            asset,
+            production_notes,
+            inference_basis,
+        )
+    return seeded
+
+
+def ensure_staging_session(
+    state: dict[str, object],
+    progress: dict[str, object],
+) -> dict[str, object]:
+    session = read_session(Path(state["cache"]))
+    if session is not None and session_matches_state(session, state):
+        if session["registryFingerprints"] != registry_fingerprints(state):
+            fail("视觉规格暂存会话与资产登记表不一致")
+        verify_inputs(Path(state["root"]), session, state["sourceFiles"], full=True)
+        validate_progress_assets(progress, session)
+        for asset_id in progress["completedAssetIds"]:
+            index = session["assetIds"].index(asset_id)
+            asset = validate_work_item(
+                read_work(Path(state["cache"]), session, index), session, index,
+            )
+            validate_staged_result(
+                read_result(Path(state["cache"]), session, index), session, index, asset,
+            )
+        return session
+    seeded = seed_legacy_results(state, progress)
+    session = create_session(
+        Path(state["cache"]),
+        Path(state["root"]),
+        overview_fingerprint=str(state["overviewFingerprint"]),
+        asset_facts_fingerprint=str(state["assetFactsFingerprint"]),
+        registry_fingerprints=registry_fingerprints(state),
+        asset_facts=state["assetFacts"],
+        source_files=state["sourceFiles"],
+        tracked_files=tracked_input_paths(state),
+        overview_content=str(state["overview"]["content"]),
+        created_at=now_text(),
+        seeded_results=seeded,
+    )
+    refreshed = load_state(Path(state["root"]), full_source_check=True)
+    if not session_matches_state(session, refreshed) or session["registryFingerprints"] != registry_fingerprints(refreshed):
+        fail("视觉规格输入在建立暂存会话期间发生变化")
+    verify_inputs(Path(refreshed["root"]), session, refreshed["sourceFiles"], full=True)
+    validate_progress_assets(progress, session)
+    return session
 
 
 def run_start(root: Path) -> dict[str, object]:
@@ -318,6 +306,8 @@ def run_start(root: Path) -> dict[str, object]:
         fail("视觉规格回填完成列表与当前资产不一致")
     if progress.get("status") == "complete" and len(completed) != len(valid_ids):
         fail("视觉规格回填完成状态与完成数量不一致")
+    if progress["status"] == "in_progress":
+        ensure_staging_session(state, progress)
     atomic_write_json(progress_path(state), progress)
     return {
         "ok": True,
@@ -327,29 +317,55 @@ def run_start(root: Path) -> dict[str, object]:
     }
 
 
-def run_next(root: Path) -> dict[str, object]:
-    state = load_state(root, full_source_check=False)
-    progress = read_saved_progress(state)
-    if progress is None or not progress_matches(progress, state):
+def load_active_state(root: Path) -> dict[str, object]:
+    validated_root, source_files = validate_root_and_sources(str(root))
+    cache = validated_root / "cache"
+    recover_pending_transaction(cache)
+    progress = read_saved_progress({"cache": cache})
+    session = read_session(cache)
+    if session is None:
+        state = load_state(validated_root, full_source_check=True)
+        progress = read_saved_progress(state)
+        if progress is None or not progress_matches(progress, state):
+            fail("视觉规格回填输入已经变化，请重新启动该阶段")
+        session = ensure_staging_session(state, progress)
+        source_files = state["sourceFiles"]
+    if progress is None or not progress_matches_session(progress, session):
         fail("视觉规格回填输入已经变化，请重新启动该阶段")
+    validate_progress_assets(progress, session)
+    if progress["status"] != "complete":
+        verify_inputs(validated_root, session, source_files, full=False)
+    return {
+        "root": validated_root,
+        "cache": cache,
+        "sourceFiles": source_files,
+        "progress": progress,
+        "session": session,
+    }
+
+
+def run_next(root: Path) -> dict[str, object]:
+    state = load_active_state(root)
+    progress = state["progress"]
+    session = state["session"]
     completed = set(progress["completedAssetIds"])
     if progress["status"] == "complete":
         return {"ok": True, "done": True, "completed": len(completed), "total": progress["total"]}
-    asset = next((item for item in state["assetFacts"] if item["assetId"] not in completed), None)
-    if asset is None:
+    index = next(
+        (item for item, asset_id in enumerate(session["assetIds"]) if asset_id not in completed),
+        None,
+    )
+    if index is None:
         fail("视觉规格回填进度缺少完成状态")
-    request_token = canonical_sha256({
-        "overviewFingerprint": state["overviewFingerprint"],
-        "assetFactsFingerprint": state["assetFactsFingerprint"],
-        "asset": asset,
-    })
+    asset = validate_work_item(read_work(state["cache"], session, index), session, index)
+    token = request_token(session, asset)
     timestamp = now_text()
     current = {
         "category": asset["category"],
         "categoryLabel": CATEGORY_LABELS[str(asset["category"])],
         "assetId": asset["assetId"],
         "assetName": asset["assetName"],
-        "requestToken": request_token,
+        "requestToken": token,
         "startedAt": timestamp,
     }
     progress = {**progress, "current": current, "updatedAt": timestamp}
@@ -359,8 +375,8 @@ def run_next(root: Path) -> dict[str, object]:
         "done": False,
         "completed": len(completed),
         "total": progress["total"],
-        "requestToken": request_token,
-        "worldOverview": state["overview"]["content"],
+        "requestToken": token,
+        "worldOverview": read_overview_content(state["cache"], session),
         "asset": asset,
     }
 
@@ -382,31 +398,74 @@ def parse_commit_payload() -> dict[str, str]:
     return result
 
 
+def consolidated_registry_values(
+    state: dict[str, object],
+    session: dict[str, object],
+    final_index: int,
+    final_result: dict[str, object],
+) -> dict[Path, object]:
+    locations: dict[str, tuple[str, int]] = {}
+    for category, records in state["assets"].items():
+        for record_index, record in enumerate(records):
+            asset_id = str(record["assetId"])
+            if asset_id in locations:
+                fail("无法唯一定位视觉规格回填资产")
+            locations[asset_id] = (category, record_index)
+    touched: set[str] = set()
+    for index in range(session["total"]):
+        asset = validate_work_item(read_work(Path(state["cache"]), session, index), session, index)
+        raw_result = final_result if index == final_index else read_result(
+            Path(state["cache"]), session, index,
+        )
+        result = validate_staged_result(raw_result, session, index, asset)
+        location = locations.get(str(asset["assetId"]))
+        if location is None or location[0] != asset["category"]:
+            fail("无法唯一定位视觉规格回填资产")
+        category, record_index = location
+        records = state["assets"][category]
+        records[record_index] = {
+            **records[record_index],
+            "productionNotes": result["productionNotes"],
+            "inferenceBasis": result["inferenceBasis"],
+        }
+        touched.add(category)
+    registry = Path(state["cache"]) / "累计记录"
+    return {
+        registry / CATEGORY_FILES[category]: state["assets"][category]
+        for category in CATEGORY_FILES
+        if category in touched
+    }
+
+
 def run_commit(root: Path, payload: dict[str, str]) -> dict[str, object]:
-    state = load_state(root, full_source_check=False)
-    progress = read_saved_progress(state)
-    if progress is None or not progress_matches(progress, state) or progress.get("status") != "in_progress":
+    active = load_active_state(root)
+    progress = active["progress"]
+    session = active["session"]
+    if progress.get("status") != "in_progress":
         fail("视觉规格回填进度已经失效")
     current = progress.get("current")
     if (
         not isinstance(current, dict)
         or current.get("assetId") != payload["assetId"]
         or current.get("requestToken") != payload["requestToken"]
+        or payload["assetId"] not in session["assetIds"]
     ):
         fail("视觉规格回填结果与当前资产不匹配")
-    category = current.get("category")
-    if category not in CATEGORY_FILES:
-        fail("视觉规格回填当前资产类别无效")
-    records = state["assets"][category]
-    matches = [index for index, item in enumerate(records) if item.get("assetId") == payload["assetId"]]
-    if len(matches) != 1:
-        fail("无法唯一定位视觉规格回填资产")
-    index = matches[0]
-    records[index] = {
-        **records[index],
-        "productionNotes": payload["productionNotes"],
-        "inferenceBasis": payload["inferenceBasis"],
-    }
+    index = session["assetIds"].index(payload["assetId"])
+    asset = validate_work_item(read_work(active["cache"], session, index), session, index)
+    if (
+        current.get("category") != asset["category"]
+        or current.get("requestToken") != request_token(session, asset)
+    ):
+        fail("视觉规格回填结果与当前资产不匹配")
+    category = str(asset["category"])
+    result = staged_result(
+        session,
+        index,
+        asset,
+        payload["productionNotes"],
+        payload["inferenceBasis"],
+    )
     completed = list(progress["completedAssetIds"])
     if payload["assetId"] not in completed:
         completed.append(payload["assetId"])
@@ -420,11 +479,30 @@ def run_commit(root: Path, payload: dict[str, str]) -> dict[str, object]:
         "updatedAt": timestamp,
         "completedAt": timestamp if done else None,
     }
-    registry_path = Path(state["cache"]) / "累计记录" / CATEGORY_FILES[category]
+    values: dict[Path, object] = {result_path(active["cache"], session, index): result}
+    if done:
+        if set(completed) != set(session["assetIds"]):
+            fail("视觉规格回填完成列表与暂存资产不一致")
+        verify_inputs(active["root"], session, active["sourceFiles"], full=True)
+        state = load_state(active["root"], full_source_check=True)
+        if (
+            not session_matches_state(session, state)
+            or session["registryFingerprints"] != registry_fingerprints(state)
+        ):
+            fail("视觉规格最终合并前输入完整指纹已经变化")
+        values = {
+            **consolidated_registry_values(state, session, index, result),
+            **values,
+        }
+        verify_inputs(active["root"], session, active["sourceFiles"], full=False)
+        progress_target = progress_path(state)
+    else:
+        progress_target = progress_path(active)
+    values[progress_target] = updated_progress
     transactional_commit_json(
-        Path(state["cache"]),
+        Path(active["cache"]),
         "asset_visual_spec_commit",
-        {registry_path: records, progress_path(state): updated_progress},
+        values,
     )
     return {
         "ok": True,

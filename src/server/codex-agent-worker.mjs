@@ -10,12 +10,14 @@ import {
   verifyEpisodeCommit
 } from './codex-agent/analysis-progress.mjs';
 import { runBranchClassificationAction } from './codex-agent/branch-classification-action.mjs';
+import { worldOverviewPagePrompt } from './codex-agent/build-world-overview.mjs';
 import { visualSpecPrompt } from './codex-agent/complete-asset-visual-specs.mjs';
 import { resultSchema, visualSpecResultSchema } from './codex-agent/contracts.mjs';
 import { isOutside } from './codex-agent/path-safety.mjs';
 import {
   commitAnalysisEpisodeDefault,
   commitWorldOverviewDefault,
+  pageWorldRecordsDefault,
   prepareAnalysisEpisodeDefault,
   runVisualSpecScriptDefault
 } from './codex-agent/pipeline-bridge.mjs';
@@ -48,7 +50,6 @@ import {
   classifyRuntimeError,
   exactWorkerInput,
   loadDefaultCodex,
-  promptForAction,
   promptForAnalysisEpisode,
   promptForAnalysisRetry
 } from './codex-agent/worker-runtime.mjs';
@@ -66,6 +67,7 @@ export async function runCodexAgentAction(input, {
   prepareAnalysisEpisode = prepareAnalysisEpisodeDefault,
   commitAnalysisEpisode = commitAnalysisEpisodeDefault,
   commitWorldOverview = commitWorldOverviewDefault,
+  pageWorldRecords = pageWorldRecordsDefault,
   runVisualSpecScript = runVisualSpecScriptDefault,
   resolveModelLabel = readCodexModelLabel,
   emit = (line) => process.stdout.write(`${line}\n`),
@@ -79,6 +81,7 @@ export async function runCodexAgentAction(input, {
     || typeof readAnalysisProgress !== 'function' || typeof resolveModelLabel !== 'function'
     || typeof prepareAnalysisEpisode !== 'function' || typeof commitAnalysisEpisode !== 'function'
     || typeof commitWorldOverview !== 'function'
+    || typeof pageWorldRecords !== 'function'
     || typeof runVisualSpecScript !== 'function'
     || typeof emit !== 'function') {
     throw new TypeError('worker dependencies must be functions');
@@ -309,6 +312,78 @@ export async function runCodexAgentAction(input, {
       emit(`KA_AGENT_RESULT ${JSON.stringify(result)}`);
       return result;
     }
+    if (request.action === 'build-world-overview') {
+      let offset = 0;
+      let expectedTotal = null;
+      let expectedFingerprint = null;
+      let draft = '';
+      let processedCount = 0;
+      let codex = null;
+      while (offset !== null) {
+        const page = await pageWorldRecords({
+          projectRoot,
+          offset,
+          signal: controller.signal,
+          onActivity: resetIdleTimer,
+          onProgress: emitProgress
+        });
+        if (!page || typeof page !== 'object' || Array.isArray(page)
+          || !Number.isInteger(page.total) || page.total < 1
+          || page.offset !== offset
+          || (page.nextOffset !== null
+            && (!Number.isInteger(page.nextOffset) || page.nextOffset <= offset || page.nextOffset > page.total))
+          || typeof page.factsFingerprint !== 'string'
+          || !/^[a-f0-9]{64}$/u.test(page.factsFingerprint)
+          || !Array.isArray(page.records) || page.records.length < 1 || page.records.length > 40) {
+          throw workerError('WORLD_OVERVIEW_PIPELINE_FAILED', '固定世界观分页回执结构无效');
+        }
+        if (expectedTotal === null) {
+          expectedTotal = page.total;
+          expectedFingerprint = page.factsFingerprint;
+        } else if (page.total !== expectedTotal || page.factsFingerprint !== expectedFingerprint) {
+          throw workerError('WORLD_OVERVIEW_PIPELINE_FAILED', '世界观事实库在分页过程中发生变化');
+        }
+        if (page.offset + page.records.length !== (page.nextOffset ?? page.total)) {
+          throw workerError('WORLD_OVERVIEW_PIPELINE_FAILED', '世界观分页覆盖范围不连续');
+        }
+        emitProgress(`正在综合世界观事实 ${page.offset + 1}–${page.offset + page.records.length}/${page.total}`);
+        codex ??= await createSdk();
+        const finalMessage = await runThread({
+          codex,
+          prompt: worldOverviewPagePrompt({ pipelineSkillPath: pipelineSkill.path, page, previousDraft: draft }),
+          outputSchema: resultSchema(request.action),
+          sandboxMode: 'read-only',
+          strictWorldOverview: true
+        });
+        const parsed = parseFinalResult(finalMessage, request.action, projectRoot);
+        if (parsed.processedCount !== 1 || !parsed.worldOverview) {
+          throw workerError('INVALID_AGENT_RESULT', '世界观分页回执必须且只能计入一页');
+        }
+        draft = parsed.worldOverview;
+        processedCount += 1;
+        if (processedCount > 10_000) {
+          throw workerError('WORLD_OVERVIEW_PIPELINE_FAILED', '世界观分页数量超过固定上限');
+        }
+        offset = page.nextOffset;
+      }
+      await verifySoftwarePipelineSkill(pipelineSkill);
+      await commitWorldOverview({
+        projectRoot,
+        content: draft,
+        signal: controller.signal,
+        onActivity: resetIdleTimer,
+        onProgress: emitProgress
+      });
+      const result = Object.freeze({
+        completed: true,
+        action: request.action,
+        summary: `已完成 ${processedCount} 页世界观事实归并并正式提交`,
+        processedCount,
+        softwareSkill: publicSkillReceipt(pipelineSkill)
+      });
+      emit(`KA_AGENT_RESULT ${JSON.stringify(result)}`);
+      return result;
+    }
     if (request.action === 'classify-prompt-branches') {
       return runBranchClassificationAction({
         projectRoot,
@@ -323,31 +398,7 @@ export async function runCodexAgentAction(input, {
       });
     }
 
-    const codex = await createSdk();
-    const finalMessage = await runThread({
-      codex,
-      prompt: promptForAction(request.action, pipelineSkill),
-      outputSchema: resultSchema(request.action),
-      sandboxMode: 'workspace-write'
-    });
-    await verifySoftwarePipelineSkill(pipelineSkill);
-    const parsed = parseFinalResult(finalMessage, request.action, projectRoot);
-    if (request.action === 'build-world-overview') {
-      await commitWorldOverview({
-        projectRoot,
-        content: parsed.worldOverview,
-        signal: controller.signal,
-        onActivity: resetIdleTimer,
-        onProgress: emitProgress
-      });
-    }
-    const { worldOverview: _privateOverview, ...publicParsed } = parsed;
-    const result = Object.freeze({
-      ...publicParsed,
-      softwareSkill: publicSkillReceipt(pipelineSkill)
-    });
-    emit(`KA_AGENT_RESULT ${JSON.stringify(result)}`);
-    return result;
+    throw workerError('ACTION_NOT_ALLOWED', '固定 worker 没有为当前动作配置执行路径');
   };
 
   try {

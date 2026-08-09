@@ -142,7 +142,7 @@ internal sealed partial class MainWindow : Window
         if (!string.Equals(Path.GetExtension(selectedPath), ".json", StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("导出文件必须使用 .json 扩展名。");
 
-        await File.WriteAllTextAsync(selectedPath, jsonText, JsonFileEncoding, _lifetime.Token)
+        await DesktopAtomicFile.WriteTextAsync(selectedPath, jsonText, JsonFileEncoding, _lifetime.Token)
             .ConfigureAwait(false);
         return new { saved = true, fileName = Path.GetFileName(selectedPath) };
     }

@@ -4,6 +4,8 @@ import {
   validateRouteModule,
 } from './core.mjs';
 
+const SHA256_PATTERN = /^[a-f0-9]{64}$/u;
+
 const envelopeData = (value) => {
   if (value?.ok === false) {
     const error = value.error || {};
@@ -104,16 +106,28 @@ export class RouteModuleAdminAdapter {
   async save(module, options = {}) {
     if (!this.getCapabilities().save) throw new RouteModuleError('WRITE_BRIDGE_UNAVAILABLE', '正式注册表写接口尚未接入；当前只能保留会话草稿或导出模块包');
     const normalized = normalizeRouteModule(module);
-    return typeof this.bridge?.saveConditionModule === 'function'
+    const expectedCatalogFingerprint = String(options?.expectedCatalogFingerprint || '').trim();
+    if (!SHA256_PATTERN.test(expectedCatalogFingerprint)) throw new RouteModuleError('CATALOG_FINGERPRINT_REQUIRED', '尚未取得有效的正式提示词库版本，不能执行保存');
+    const result = typeof this.bridge?.saveConditionModule === 'function'
       ? envelopeData(await this.bridge.saveConditionModule(normalized, options))
-      : this.request(
+      : await this.request(
         `/api/prompt/condition-modules/${encodeURIComponent(normalized.id)}`,
         {
           method: 'PUT',
-          body: JSON.stringify({ module: normalized, expectedCatalogFingerprint: options.expectedCatalogFingerprint })
+          body: JSON.stringify({ module: normalized, expectedCatalogFingerprint })
         },
         '保存正式分支'
       );
+    if (result?.saved !== normalized.id
+      || result?.module?.id !== normalized.id
+      || !Number.isInteger(result.module.revision)
+      || result.module.revision < 1
+      || !SHA256_PATTERN.test(String(result?.catalogFingerprint || ''))) {
+      throw new RouteModuleError('INVALID_SAVE_RECEIPT', '正式提示词库返回的保存回执无效');
+    }
+    const validated = validateRouteModule(result.module);
+    if (!validated.valid) throw new RouteModuleError('INVALID_SAVE_RECEIPT', '正式提示词库返回了无效分支');
+    return { saved: normalized.id, module: validated.module, catalogFingerprint: result.catalogFingerprint };
   }
 
   async remove(id, options = {}) {
@@ -121,7 +135,7 @@ export class RouteModuleAdminAdapter {
     if (!/^[a-z0-9][a-z0-9._-]*$/.test(normalizedId)) throw new RouteModuleError('INVALID_MODULE_ID', '正式分支编号无效，不能执行删除');
     if (!this.getCapabilities().remove) throw new RouteModuleError('DELETE_BRIDGE_UNAVAILABLE', '正式提示词库删除接口尚未接入；当前只能删除会话草稿或移出多人合并区中的文件');
     const expectedCatalogFingerprint = String(options?.expectedCatalogFingerprint || '').trim();
-    if (!expectedCatalogFingerprint) throw new RouteModuleError('CATALOG_FINGERPRINT_REQUIRED', '尚未取得正式提示词库版本，不能执行删除');
+    if (!SHA256_PATTERN.test(expectedCatalogFingerprint)) throw new RouteModuleError('CATALOG_FINGERPRINT_REQUIRED', '尚未取得有效的正式提示词库版本，不能执行删除');
     const result = typeof this.bridge?.deleteConditionModule === 'function'
       ? envelopeData(await this.bridge.deleteConditionModule(normalizedId, { ...options, expectedCatalogFingerprint }))
       : await this.request(
@@ -129,9 +143,9 @@ export class RouteModuleAdminAdapter {
         { method: 'DELETE', body: JSON.stringify({ expectedCatalogFingerprint }) },
         '删除正式分支'
       );
-    if (typeof result?.deleted === 'string' && result.deleted !== normalizedId) {
-      throw new RouteModuleError('DELETE_TARGET_MISMATCH', '正式提示词库返回的删除目标与当前分支不一致');
+    if (result?.deleted !== normalizedId || !SHA256_PATTERN.test(String(result?.catalogFingerprint || ''))) {
+      throw new RouteModuleError('DELETE_TARGET_MISMATCH', '正式提示词库返回的删除回执与当前分支不一致');
     }
-    return result;
+    return { deleted: normalizedId, catalogFingerprint: result.catalogFingerprint };
   }
 }

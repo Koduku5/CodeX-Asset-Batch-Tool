@@ -15,6 +15,7 @@ import {
   createPromptBranchClassificationSession,
   PromptBranchClassificationError
 } from '../src/server/prompt-branch-classification.mjs';
+import { prepareClassificationOperation } from '../src/server/prompt-branch-classification/recovery.mjs';
 
 const CATALOG_FINGERPRINT = 'a'.repeat(64);
 const REGISTRY_FINGERPRINT = 'b'.repeat(64);
@@ -224,6 +225,35 @@ test('classification commits strict matching and rebuilds the formal final queue
   await assertSessionArtifactsRemoved(root);
 });
 
+test('each semantic queue item is isolated in its own Agent request', async (context) => {
+  const root = await makeProjectRoot();
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const baseQueue = makeBaseQueue([
+    {
+      key: '场景:SCENE-001', sheetName: '场景', assetName: '高速公路',
+      productionNotes: '夜间的现代高速公路。'
+    },
+    {
+      key: '场景:SCENE-002', sheetName: '场景', assetName: '高架桥',
+      productionNotes: '城市中心的高架桥。'
+    }
+  ]);
+  const session = await createPromptBranchClassificationSession(root, {
+    createToken: () => 'classification-isolation-0001',
+    loadCatalog: async () => makeCatalogApi([makeModule()]),
+    runBuildQueue: makeBuildQueue({ baseQueue })
+  });
+
+  assert.equal(session.pages.length, 2);
+  assert.deepEqual(session.pages.map(({ count }) => count), [1, 1]);
+  assert.deepEqual(session.pages.map(({ items }) => items.map(({ key }) => key)), [
+    ['场景:SCENE-001'],
+    ['场景:SCENE-002']
+  ]);
+  await session.rollback();
+  await assertSessionArtifactsRemoved(root);
+});
+
 test('an empty condition registry writes one empty selection for every queue key without Agent pages', async (context) => {
   const root = await makeProjectRoot();
   context.after(() => rm(root, { recursive: true, force: true }));
@@ -294,5 +324,170 @@ test('a failed final queue build restores matching, queue and progress byte-for-
   assert.equal(await readFile(queuePath(root), 'utf8'), oldState.queue);
   assert.equal(await readFile(progressPath(root), 'utf8'), oldState.progress);
   assert.equal(session.committed, false);
+  await assertSessionArtifactsRemoved(root);
+});
+
+test('a failed rollback preserves its journal, snapshots, and lock for an idempotent retry', async (context) => {
+  const root = await makeProjectRoot();
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const token = 'classification-restore-fault-0001';
+  const cache = path.join(root, 'cache');
+  const stage = path.join(cache, `.提示词分支分类-${token}`);
+  const lock = path.join(cache, '.提示词分支分类.lock');
+  const oldState = {
+    matching: '{"old":"matching"}\n',
+    queue: '{"old":"queue"}\n',
+    progress: '{"old":"progress"}\n'
+  };
+  await Promise.all([
+    writeFile(matchingPath(root), oldState.matching, 'utf8'),
+    writeFile(queuePath(root), oldState.queue, 'utf8'),
+    writeFile(progressPath(root), oldState.progress, 'utf8')
+  ]);
+  const session = await createPromptBranchClassificationSession(root, {
+    createToken: () => token,
+    loadCatalog: async () => makeCatalogApi([]),
+    runBuildQueue: makeBuildQueue({ baseQueue: makeBaseQueue() })
+  });
+  const unsafeRestoreTemporary = `${matchingPath(root)}.restore-${token}`;
+  await mkdir(unsafeRestoreTemporary);
+
+  await assert.rejects(session.rollback(), AggregateError);
+  assert.deepEqual((await readdir(stage)).sort(), [
+    'matching.backup.json', 'progress.backup.json', 'queue.backup.json', 'transaction.json'
+  ]);
+  assert.equal((await readdir(cache)).includes(path.basename(lock)), true);
+
+  await rm(unsafeRestoreTemporary, { recursive: true, force: true });
+  await session.rollback();
+  assert.equal(await readFile(matchingPath(root), 'utf8'), oldState.matching);
+  assert.equal(await readFile(queuePath(root), 'utf8'), oldState.queue);
+  assert.equal(await readFile(progressPath(root), 'utf8'), oldState.progress);
+  await assertSessionArtifactsRemoved(root);
+});
+
+test('a stale concurrent classification reader cannot clean the active owner stage', async (context) => {
+  const root = await makeProjectRoot();
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const cacheRoot = path.join(root, 'cache');
+  const lockPath = path.join(cacheRoot, '.提示词分支分类.lock');
+  const activeStage = path.join(cacheRoot, '.提示词分支分类-active-owner-0001');
+  let acquireCalls = 0;
+  const acquireOptions = [];
+  let cleanupCalls = 0;
+  let signalSecondAcquire;
+  const secondAcquireEntered = new Promise((resolve) => { signalSecondAcquire = resolve; });
+  let allowSecondCheck;
+  const secondMayCheck = new Promise((resolve) => { allowSecondCheck = resolve; });
+  const acquireLock = async (_target, payload, options) => {
+    acquireCalls += 1;
+    acquireOptions.push(options);
+    if (acquireCalls === 1) {
+      await secondAcquireEntered;
+      return { ...payload, token: 'active-owner-lock-token' };
+    }
+    signalSecondAcquire();
+    await secondMayCheck;
+    throw Object.assign(new Error('held'), { code: 'PIPELINE_LOCKED' });
+  };
+  const cleanupStages = async (selectedCacheRoot) => {
+    cleanupCalls += 1;
+    for (const name of await readdir(selectedCacheRoot)) {
+      if (name.startsWith('.提示词分支分类-')) {
+        await rm(path.join(selectedCacheRoot, name), { recursive: true, force: true });
+      }
+    }
+  };
+  const prepare = (sessionToken) => prepareClassificationOperation({
+    projectRoot: root,
+    cacheRoot,
+    lockPath,
+    paths: {
+      matching: matchingPath(root), queue: queuePath(root), progress: progressPath(root)
+    },
+    sessionToken,
+    onProgress: () => {},
+    readLock: async () => null,
+    acquireLock,
+    releaseLock: async () => {},
+    cleanupStages
+  });
+
+  const first = prepare('classification-owner-0001');
+  const second = prepare('classification-contender-0001');
+  await first;
+  await mkdir(activeStage);
+  await writeFile(path.join(activeStage, 'keep.txt'), 'active transaction\n', 'utf8');
+  allowSecondCheck();
+
+  await assert.rejects(second, (error) => (
+    error instanceof PromptBranchClassificationError && error.code === 'CLASSIFICATION_BUSY'
+  ));
+  assert.equal(cleanupCalls, 1);
+  assert.deepEqual(acquireOptions, [{ recoverStale: false }, { recoverStale: false }]);
+  assert.equal(await readFile(path.join(activeStage, 'keep.txt'), 'utf8'), 'active transaction\n');
+});
+
+test('a dead classification process restores its journaled snapshots before a new session', async (context) => {
+  const root = await makeProjectRoot();
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const cache = path.join(root, 'cache');
+  const staleSessionToken = 'classification-stale-0001';
+  const staleStage = path.join(cache, `.提示词分支分类-${staleSessionToken}`);
+  const oldState = {
+    matching: '{"old":"matching"}\n',
+    queue: '{"old":"queue"}\n',
+    progress: '{"old":"progress"}\n'
+  };
+  await mkdir(staleStage, { recursive: true });
+  await Promise.all([
+    writeFile(path.join(staleStage, 'matching.backup.json'), oldState.matching, 'utf8'),
+    writeFile(path.join(staleStage, 'queue.backup.json'), oldState.queue, 'utf8'),
+    writeFile(path.join(staleStage, 'progress.backup.json'), oldState.progress, 'utf8'),
+    writeJson(path.join(staleStage, 'transaction.json'), {
+      version: 1,
+      sessionToken: staleSessionToken,
+      snapshots: {
+        matching: { existed: true, backup: 'matching.backup.json' },
+        queue: { existed: true, backup: 'queue.backup.json' },
+        progress: { existed: true, backup: 'progress.backup.json' }
+      }
+    }),
+    writeJson(matchingPath(root), { interrupted: 'matching' }),
+    writeJson(queuePath(root), { interrupted: 'queue' }),
+    writeJson(progressPath(root), { interrupted: 'progress' }),
+    writeFile(`${matchingPath(root)}.restore-${staleSessionToken}`, 'stale restore temp', 'utf8'),
+    writeJson(path.join(cache, '.提示词分支分类.lock'), {
+      kind: 'prompt_branch_classification',
+      key: 'prompt_routes',
+      protocolVersion: 2,
+      leaseMode: 'transient',
+      processId: 2_147_483_647,
+      processStartTime: '2026-08-09T00:00:00.000Z',
+      host: os.hostname(),
+      token: 'classification-dead-lock-token',
+      createdAt: '2026-08-09T00:00:00.000Z',
+      updatedAt: '2026-08-09T00:00:00.000Z',
+      stageToken: staleSessionToken,
+      transactionVersion: 1
+    })
+  ]);
+  const progressEvents = [];
+  const session = await createPromptBranchClassificationSession(root, {
+    createToken: () => 'classification-recovery-0001',
+    loadCatalog: async () => makeCatalogApi([]),
+    runBuildQueue: makeBuildQueue({ baseQueue: makeBaseQueue() }),
+    onProgress: (message) => progressEvents.push(message)
+  });
+
+  await session.rollback();
+  assert.equal(await readFile(matchingPath(root), 'utf8'), oldState.matching);
+  assert.equal(await readFile(queuePath(root), 'utf8'), oldState.queue);
+  assert.equal(await readFile(progressPath(root), 'utf8'), oldState.progress);
+  assert.equal(
+    (await readdir(cache)).includes(`提示词分支匹配.json.restore-${staleSessionToken}`),
+    false
+  );
+  assert.equal(progressEvents.some((message) => message.includes('自动恢复')), true);
   await assertSessionArtifactsRemoved(root);
 });

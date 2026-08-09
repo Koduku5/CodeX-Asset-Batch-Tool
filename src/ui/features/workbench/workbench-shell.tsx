@@ -5,12 +5,13 @@ import { useTheme } from "@/components/theme-provider"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 import { ToastState } from "@/features/workbench/workbench-types"
+import { safeStorageGet, safeStorageSet } from "@/services/safe-web-storage.mjs"
 
 
 export function useWorkbenchShell() {
   const { resolvedTheme, setTheme } = useTheme()
   const [motionMode, setMotionMode] = React.useState<"full" | "reduced">(() =>
-    localStorage.getItem("ka-prompt-studio.motion") === "reduced" ? "reduced" : "full",
+    safeStorageGet("ka-prompt-studio.motion") === "reduced" ? "reduced" : "full",
   )
   const [drawerOpen, setDrawerOpen] = React.useState(false)
   const [drawerMounted, setDrawerMounted] = React.useState(false)
@@ -41,7 +42,7 @@ export function useWorkbenchShell() {
 
   React.useEffect(() => {
     document.documentElement.dataset.motion = motionMode
-    localStorage.setItem("ka-prompt-studio.motion", motionMode)
+    safeStorageSet("ka-prompt-studio.motion", motionMode)
   }, [motionMode])
 
   const setStudioOpen = React.useCallback((open: boolean, tab = drawerTab) => {

@@ -9,6 +9,11 @@ import {
   parseWorkbookScope,
 } from "../lib/workbook/scope-receipt.mjs";
 import {
+  commitPreparedWorkbookDelivery,
+  prepareWorkbookDelivery,
+  recoverWorkbookDelivery,
+} from "../lib/workbook/delivery-transaction.mjs";
+import {
   acquirePipelineLock,
   assertSafeOutputPath,
   assertExcelCellValue,
@@ -16,8 +21,6 @@ import {
   readJsonFile,
   readStableFileSnapshot,
   releasePipelineLock,
-  sha256,
-  writeJsonAtomic,
 } from "../lib/pipeline_runtime.mjs";
 
 const args = process.argv.slice(2);
@@ -35,6 +38,11 @@ const screenplayDir = path.join(skillRoot, "剧本");
 const outputPath = path.join(skillRoot, "输出", "剧本资产制表.xlsx");
 const lockPath = path.join(skillRoot, "cache", ".pipeline.lock");
 const transactionPath = path.join(skillRoot, "cache", ".pipeline.transaction.json");
+const workbookDeliveryTransactionPath = path.join(
+  skillRoot,
+  "cache",
+  ".workbook-delivery.transaction.json",
+);
 const validationReceiptPath = path.join(skillRoot, "cache", ".validation_receipt.json");
 const pendingPath = path.join(skillRoot, "cache", "待确认记录.json");
 const workbookScopeReceiptPath = path.join(skillRoot, "cache", "资产表范围.json");
@@ -66,6 +74,19 @@ const workbookLock = await acquirePipelineLock(lockPath, {
 });
 
 try {
+  await Promise.all([
+    assertSafeOutputPath(skillRoot, outputPath),
+    assertSafeOutputPath(skillRoot, workbookScopeReceiptPath),
+    assertSafeOutputPath(skillRoot, workbookDeliveryTransactionPath),
+  ]);
+  const deliveryRecovery = await recoverWorkbookDelivery({
+    journalPath: workbookDeliveryTransactionPath,
+    workbookPath: outputPath,
+    receiptPath: workbookScopeReceiptPath,
+  });
+  if (deliveryRecovery.recovered) {
+    console.log(`recovered workbook delivery transaction: ${deliveryRecovery.outcome}`);
+  }
   if (await fs.stat(transactionPath).then((stat) => stat.isFile()).catch(() => false)) {
     throw new Error("检测到未恢复的 Cache 写入事务，禁止生成 Excel；请先重跑上一步写入脚本");
   }
@@ -472,19 +493,32 @@ try {
       throw new Error("生成期间出现了新的交付工作簿，已停止覆盖");
     }
     await assertSafeOutputPath(outputRoot, outputPath);
-    await fs.rename(tempPath, outputPath);
-    const finalWorkbookSnapshot = await readStableFileSnapshot(outputPath);
-    if (!finalWorkbookSnapshot.exists || !/^[a-f0-9]{64}$/iu.test(finalWorkbookSnapshot.sha256 ?? "")) {
-      throw new Error("资产表写入后校验失败");
+    const nextWorkbookSnapshot = await readStableFileSnapshot(tempPath);
+    if (!nextWorkbookSnapshot.exists || !/^[a-f0-9]{64}$/iu.test(nextWorkbookSnapshot.sha256 ?? "")) {
+      throw new Error("资产表临时文件写入后校验失败");
     }
-    await assertSafeOutputPath(skillRoot, workbookScopeReceiptPath);
-    await writeJsonAtomic(workbookScopeReceiptPath, createWorkbookScopeReceipt({
+    const nextScopeReceipt = createWorkbookScopeReceipt({
       scope: workbookScope,
       sourceFingerprint,
       validationFingerprint,
-      workbookSha256: finalWorkbookSnapshot.sha256,
+      workbookSha256: nextWorkbookSnapshot.sha256,
       updatedAt: new Date().toISOString(),
-    }));
+    });
+    const preparedDelivery = await prepareWorkbookDelivery({
+      journalPath: workbookDeliveryTransactionPath,
+      tempWorkbookPath: tempPath,
+      workbookPath: outputPath,
+      receiptPath: workbookScopeReceiptPath,
+      nextReceipt: nextScopeReceipt,
+      expectedPreviousWorkbookSnapshot: existingOutputSnapshot,
+    });
+    await commitPreparedWorkbookDelivery({
+      journalPath: workbookDeliveryTransactionPath,
+      tempWorkbookPath: tempPath,
+      workbookPath: outputPath,
+      receiptPath: workbookScopeReceiptPath,
+      token: preparedDelivery.token,
+    });
   } catch (error) {
     await tempHandle?.close().catch(() => {});
     await fs.rm(tempPath, { force: true }).catch(() => {});

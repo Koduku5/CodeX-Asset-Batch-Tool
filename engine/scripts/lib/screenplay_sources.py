@@ -10,6 +10,7 @@ import zipfile
 from pathlib import Path, PurePosixPath
 
 from docx import Document
+from docx.oxml.ns import qn
 from docx.table import Table
 
 from source_manifest_protocol import MAX_SOURCE_FILE_BYTES, UserError
@@ -125,6 +126,17 @@ def chinese_number(value: str) -> int:
     return total + current
 
 
+def _textbox_lines(element: object) -> list[str]:
+    """Return visible paragraphs stored in DrawingML/VML text boxes below an element."""
+    lines: list[str] = []
+    for textbox in element.iter(qn("w:txbxContent")):
+        for paragraph in textbox.iter(qn("w:p")):
+            text = "".join(node.text or "" for node in paragraph.iter(qn("w:t"))).strip()
+            if text:
+                lines.append(text)
+    return lines
+
+
 def read_docx(path: Path) -> list[str]:
     validate_docx_container(path)
     try:
@@ -146,11 +158,52 @@ def read_docx(path: Path) -> list[str]:
                         for text in cell.text.splitlines()
                         if text.strip()
                     )
+                    lines.extend(_textbox_lines(cell._tc))
         else:
             text = block.text.strip()
             if text:
                 lines.append(text)
+            lines.extend(_textbox_lines(block._element))
     return lines
+
+
+def _looks_like_utf16(raw: bytes, little_endian: bool) -> bool:
+    if len(raw) < 4 or len(raw) % 2:
+        return False
+    sample = raw[: min(len(raw), 128 * 1024)]
+    zero_lane = sample[1::2] if little_endian else sample[0::2]
+    other_lane = sample[0::2] if little_endian else sample[1::2]
+    zero_ratio = zero_lane.count(0) / max(1, len(zero_lane))
+    other_zero_ratio = other_lane.count(0) / max(1, len(other_lane))
+    newline = b"\n\x00" if little_endian else b"\x00\n"
+    return (
+        zero_ratio >= 0.15
+        and other_zero_ratio <= 0.05
+    ) or sample.count(newline) >= 2
+
+
+def _decode_screenplay_text(raw: bytes, filename: str) -> str:
+    if raw.startswith(b"\xef\xbb\xbf"):
+        candidates = ("utf-8-sig",)
+    elif raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        candidates = ("utf-16",)
+    else:
+        utf16_candidates = []
+        if _looks_like_utf16(raw, little_endian=True):
+            utf16_candidates.append("utf-16-le")
+        if _looks_like_utf16(raw, little_endian=False):
+            utf16_candidates.append("utf-16-be")
+        candidates = ("utf-8", *utf16_candidates, "gb18030")
+
+    for encoding in candidates:
+        try:
+            text = raw.decode(encoding, errors="strict")
+        except UnicodeDecodeError:
+            continue
+        if "\x00" in text:
+            continue
+        return text
+    raise UserError(f"无法识别文本剧本“{filename}”的编码，或文件包含二进制/NUL 内容")
 
 
 def read_txt(path: Path) -> list[str]:
@@ -160,15 +213,12 @@ def read_txt(path: Path) -> list[str]:
         raise UserError(f"无法读取文本剧本“{path.name}”：{exc}") from None
     if size <= 0 or size > MAX_SOURCE_FILE_BYTES:
         raise UserError(f"文本剧本“{path.name}”为空或超过 200 MiB 文件上限")
-    for encoding in ("utf-8-sig", "utf-8", "gb18030"):
-        try:
-            text = path.read_text(encoding=encoding)
-            return [line.strip() for line in text.splitlines() if line.strip()]
-        except UnicodeDecodeError:
-            continue
-        except OSError as exc:
-            raise UserError(f"无法读取文本剧本“{path.name}”：{exc}") from None
-    raise UserError(f"无法识别文本剧本“{path.name}”的编码")
+    try:
+        raw = path.read_bytes()
+    except OSError as exc:
+        raise UserError(f"无法读取文本剧本“{path.name}”：{exc}") from None
+    text = _decode_screenplay_text(raw, path.name)
+    return [line.strip() for line in text.splitlines() if line.strip()]
 
 
 def split_episodes(paragraphs: list[str]) -> list[tuple[int, str, list[str]]]:

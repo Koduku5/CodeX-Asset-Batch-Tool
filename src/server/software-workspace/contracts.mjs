@@ -4,6 +4,8 @@ import { extname } from 'node:path';
 export const SOFTWARE_WORKSPACE_SCHEMA_VERSION = 1;
 export const PROJECT_ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
 export const MAX_SCREENPLAY_BYTES = 200 * 1024 * 1024;
+export const MAX_SCREENPLAY_FILES = 1_000;
+export const MAX_TOTAL_SCREENPLAY_BYTES = 1024 * 1024 * 1024;
 
 const WINDOWS_RESERVED_BASENAMES = new Set([
   'con', 'prn', 'aux', 'nul',

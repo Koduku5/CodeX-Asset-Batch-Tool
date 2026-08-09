@@ -35,6 +35,7 @@ type KaDesktopBridge = {
     outputSelectionToken?: string
     redrawPrompt?: string
   }) => Promise<DesktopBridgeRecord>
+  getApiBatchStatus?: (input: { projectId: string }) => Promise<DesktopBridgeRecord>
   prepareBuiltinImagegen?: (input: { projectId: string }) => Promise<unknown>
   authorizeCodex?: () => Promise<DesktopBridgeRecord>
   saveJsonFile?: (input: { suggestedName: string; jsonText: string }) => Promise<DesktopBridgeRecord>

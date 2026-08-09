@@ -4,14 +4,16 @@ import {
   lstat,
   mkdir,
   open,
+  readdir,
   readFile,
   realpath,
   rename,
   rm,
-  stat,
-  writeFile
+  stat
 } from 'node:fs/promises';
-import { basename, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+
+import { writeJsonFileAtomic } from './storage/atomic-json-file.mjs';
 
 export const REFERENCE_INDEX_VERSION = 1;
 export const MAX_REFERENCE_IMAGE_BYTES = 20 * 1024 * 1024;
@@ -24,6 +26,9 @@ const SHEET_SET = new Set(REFERENCE_SHEETS);
 const EXTENSION_SET = new Set(['.png', '.jpg', '.jpeg', '.bmp', '.webp']);
 const SHA256_PATTERN = /^[a-f0-9]{64}$/u;
 const REFERENCE_ID_PATTERN = /^ref-[a-f0-9]{64}$/u;
+const STORED_IMAGE_PATTERN = /^[a-f0-9]{64}\.png$/u;
+const DELETE_QUARANTINE_PATTERN = /^\.deleting-(ref-[a-f0-9]{64})-([a-f0-9-]{36})\.png$/u;
+const STALE_UPLOAD_PATTERN = /^\.(?:upload-[a-f0-9-]{36}\.(?:png|jpe?g|bmp|webp)|normalized-[a-f0-9-]{36}\.png)$/u;
 const SAFE_ENVIRONMENT_KEYS = Object.freeze([
   'ALLUSERSPROFILE', 'APPDATA', 'COMSPEC', 'HOMEDRIVE', 'HOMEPATH', 'LOCALAPPDATA',
   'NUMBER_OF_PROCESSORS', 'OS', 'PATH', 'PATHEXT', 'PROCESSOR_ARCHITECTURE',
@@ -209,42 +214,6 @@ const readIndex = async (indexPath) => {
   }
 };
 
-const atomicWriteJson = async (target, value) => {
-  const temporary = `${target}.tmp-${randomUUID()}`;
-  const backup = `${target}.backup-${randomUUID()}`;
-  let hasBackup = false;
-  try {
-    await writeFile(temporary, `${JSON.stringify(value, null, 2)}\n`, { encoding: 'utf8', flag: 'wx' });
-    try {
-      await rename(target, backup);
-      hasBackup = true;
-    } catch (error) {
-      if (error?.code !== 'ENOENT') throw error;
-    }
-    try {
-      await rename(temporary, target);
-    } catch (error) {
-      if (hasBackup) {
-        await rename(backup, target);
-        hasBackup = false;
-      }
-      throw error;
-    }
-    if (hasBackup) {
-      await rm(backup, { force: true });
-      hasBackup = false;
-    }
-  } finally {
-    await rm(temporary, { force: true }).catch(() => {});
-    if (hasBackup) {
-      try {
-        await rename(backup, target);
-      } catch {}
-    }
-    await rm(backup, { force: true }).catch(() => {});
-  }
-};
-
 const writeUpload = async (stream, target) => {
   const handle = await open(target, 'wx', 0o600);
   let size = 0;
@@ -264,13 +233,79 @@ const writeUpload = async (stream, target) => {
 
 const publicEntry = (entry) => ({ ...entry });
 
+const recoverReferenceFiles = async (context, index, { renameImpl, removeImpl }) => {
+  const indexedPaths = new Set(index.entries.map((entry) => entry.path));
+  const byId = new Map(index.entries.map((entry) => [entry.referenceId, entry]));
+  for (const style of REFERENCE_STYLES) {
+    for (const sheet of REFERENCE_SHEETS) {
+      const directory = join(context.storeRoot, style, sheet);
+      let directoryInfo;
+      try {
+        directoryInfo = await lstat(directory);
+      } catch (error) {
+        if (error?.code === 'ENOENT') continue;
+        throw error;
+      }
+      if (!directoryInfo.isDirectory() || directoryInfo.isSymbolicLink()) {
+        fail('REFERENCE_PATH_UNSAFE', '参考图目录不安全', { status: 409 });
+      }
+      const entries = await readdir(directory, { withFileTypes: true });
+      const quarantines = new Map();
+      for (const candidate of entries) {
+        if (!candidate.isFile()) continue;
+        const match = DELETE_QUARANTINE_PATTERN.exec(candidate.name);
+        if (!match) continue;
+        if (quarantines.has(match[1])) {
+          fail('REFERENCE_RECOVERY_CONFLICT', '参考图删除恢复记录发生冲突', { status: 409 });
+        }
+        quarantines.set(match[1], join(directory, candidate.name));
+      }
+      for (const [referenceId, quarantine] of quarantines) {
+        const indexed = byId.get(referenceId);
+        if (!indexed) {
+          await removeImpl(quarantine, { force: true });
+          continue;
+        }
+        const target = resolve(context.projectRoot, indexed.path);
+        if (!samePath(dirname(target), directory)) {
+          fail('REFERENCE_RECOVERY_CONFLICT', '参考图删除恢复路径与索引不一致', { status: 409 });
+        }
+        const targetInfo = await lstat(target).catch((error) => {
+          if (error?.code === 'ENOENT') return null;
+          throw error;
+        });
+        if (targetInfo) {
+          if (!targetInfo.isFile() || targetInfo.isSymbolicLink()) {
+            fail('REFERENCE_PATH_UNSAFE', '参考图恢复目标不安全', { status: 409 });
+          }
+          await removeImpl(quarantine, { force: true });
+        } else {
+          await renameImpl(quarantine, target);
+        }
+      }
+      for (const candidate of entries) {
+        if (!candidate.isFile()) continue;
+        const candidatePath = join(directory, candidate.name);
+        const relativePath = relative(context.projectRoot, candidatePath).split(sep).join('/');
+        if (STALE_UPLOAD_PATTERN.test(candidate.name)
+          || (STORED_IMAGE_PATTERN.test(candidate.name) && !indexedPaths.has(relativePath))) {
+          await removeImpl(candidatePath, { force: true });
+        }
+      }
+    }
+  }
+};
+
 export function createReferenceImageStore({
   resolveProjectRoot,
   materializeProjectRuntime,
   spawnImpl = nodeSpawn,
   environment = process.env,
   clock = () => new Date(),
-  normalizeImageImpl = null
+  normalizeImageImpl = null,
+  renameImpl = rename,
+  removeImpl = rm,
+  writeIndexImpl = writeJsonFileAtomic
 } = {}) {
   if (typeof resolveProjectRoot !== 'function' || typeof materializeProjectRuntime !== 'function') {
     throw new TypeError('resolveProjectRoot and materializeProjectRuntime must be functions');
@@ -307,12 +342,15 @@ export function createReferenceImageStore({
     const sourceName = safeSourceName(filename);
     if (!stream || typeof stream[Symbol.asyncIterator] !== 'function') fail('INVALID_REFERENCE_BODY', '参考图上传内容不可读取');
     const context = await getContext(projectId, { materialize: true });
+    const index = await readIndex(context.indexPath);
+    await recoverReferenceFiles(context, index, { renameImpl, removeImpl });
     const targetRoot = join(context.storeRoot, style, sheet);
     await assertSafePath(context.projectRoot, targetRoot);
     await mkdir(targetRoot, { recursive: true });
     await assertSafePath(context.projectRoot, targetRoot, { mustExist: true });
     const uploadPath = join(targetRoot, `.upload-${randomUUID()}${extname(sourceName).toLowerCase()}`);
     const normalizedPath = join(targetRoot, `.normalized-${randomUUID()}.png`);
+    let publishedPath = null;
     try {
       await writeUpload(stream, uploadPath);
       if (typeof normalizeImageImpl === 'function') {
@@ -348,17 +386,25 @@ export function createReferenceImageStore({
       const finalPath = join(targetRoot, `${digest}.png`);
       const relativePath = relative(context.projectRoot, finalPath).split(sep).join('/');
       if (!isInside(context.projectRoot, finalPath)) fail('REFERENCE_PATH_UNSAFE', '参考图目标路径不安全', { status: 409 });
-      try {
-        await rename(normalizedPath, finalPath);
-      } catch (error) {
-        if (error?.code !== 'EEXIST') throw error;
+      const existing = index.entries.find((entry) => entry.referenceId === referenceId);
+      const sheetCount = index.entries.filter((candidate) => candidate.styleId === style && candidate.sheetName === sheet).length;
+      if (!existing && sheetCount >= 16) {
+        fail('REFERENCE_LIMIT_REACHED', '每个风格和资产类别最多保存 16 张参考图', { status: 409 });
+      }
+      const existingFile = await lstat(finalPath).catch((error) => {
+        if (error?.code === 'ENOENT') return null;
+        throw error;
+      });
+      if (!existingFile) {
+        await renameImpl(normalizedPath, finalPath);
+        publishedPath = finalPath;
+      } else if (!existingFile.isFile() || existingFile.isSymbolicLink()) {
+        fail('REFERENCE_PATH_UNSAFE', '参考图发布目标不安全', { status: 409 });
       }
       const finalBytes = await readFile(finalPath);
       const finalDigest = createHash('sha256').update(finalBytes).digest('hex');
       if (finalDigest !== digest) fail('REFERENCE_IMAGE_CHANGED', '参考图在保存期间发生变化', { status: 409 });
       const info = await stat(finalPath);
-      const index = await readIndex(context.indexPath);
-      const existing = index.entries.find((entry) => entry.referenceId === referenceId);
       const entry = existing || {
         referenceId,
         styleId: style,
@@ -370,50 +416,63 @@ export function createReferenceImageStore({
         createdAt: clock().toISOString()
       };
       if (!existing) {
-        const sheetCount = index.entries.filter((candidate) => candidate.styleId === style && candidate.sheetName === sheet).length;
-        if (sheetCount >= 16) fail('REFERENCE_LIMIT_REACHED', '每个风格和资产类别最多保存 16 张参考图', { status: 409 });
         index.entries.push(entry);
         index.entries.sort((left, right) => left.createdAt.localeCompare(right.createdAt) || left.referenceId.localeCompare(right.referenceId));
-        await atomicWriteJson(context.indexPath, index);
+        await writeIndexImpl(context.indexPath, index);
       }
       return publicEntry(entry);
+    } catch (error) {
+      if (publishedPath) await removeImpl(publishedPath, { force: true }).catch(() => {});
+      throw error;
     } finally {
-      await rm(uploadPath, { force: true }).catch(() => {});
-      await rm(normalizedPath, { force: true }).catch(() => {});
+      await removeImpl(uploadPath, { force: true }).catch(() => {});
+      await removeImpl(normalizedPath, { force: true }).catch(() => {});
     }
   });
 
-  const listImages = async ({ projectId, styleId = null, sheetName = null } = {}) => {
+  const listImages = async ({ projectId, styleId = null, sheetName = null } = {}) => withProjectWrite(projectId, async () => {
     if (styleId !== null) validateStyle(styleId);
     if (sheetName !== null) validateSheet(sheetName);
     const context = await getContext(projectId);
     const index = await readIndex(context.indexPath);
+    await recoverReferenceFiles(context, index, { renameImpl, removeImpl });
     return index.entries
       .filter((entry) => (styleId === null || entry.styleId === styleId) && (sheetName === null || entry.sheetName === sheetName))
       .map(publicEntry);
-  };
+  });
 
   const removeImage = ({ projectId, referenceId }) => withProjectWrite(projectId, async () => {
     const id = validateReferenceId(referenceId);
     const context = await getContext(projectId);
     const index = await readIndex(context.indexPath);
+    await recoverReferenceFiles(context, index, { renameImpl, removeImpl });
     const entry = index.entries.find((candidate) => candidate.referenceId === id);
     if (!entry) fail('REFERENCE_NOT_FOUND', '参考图不存在', { status: 404 });
     const target = resolve(context.projectRoot, entry.path);
     await assertSafePath(context.projectRoot, target, { mustExist: true, file: true });
-    index.entries = index.entries.filter((candidate) => candidate.referenceId !== id);
-    await atomicWriteJson(context.indexPath, index);
-    const stillUsed = index.entries.some((candidate) => candidate.path === entry.path);
+    const nextIndex = { ...index, entries: index.entries.filter((candidate) => candidate.referenceId !== id) };
+    const stillUsed = nextIndex.entries.some((candidate) => candidate.path === entry.path);
     if (!stillUsed) {
-      await rm(target, { force: true });
+      const quarantine = join(dirname(target), `.deleting-${id}-${randomUUID()}.png`);
+      await renameImpl(target, quarantine);
+      try {
+        await writeIndexImpl(context.indexPath, nextIndex);
+      } catch (error) {
+        await renameImpl(quarantine, target).catch(() => {});
+        throw error;
+      }
+      await removeImpl(quarantine, { force: true }).catch(() => {});
+    } else {
+      await writeIndexImpl(context.indexPath, nextIndex);
     }
     return { referenceId: id, removed: true };
   });
 
-  const readImage = async ({ projectId, referenceId }) => {
+  const readImage = async ({ projectId, referenceId }) => withProjectWrite(projectId, async () => {
     const id = validateReferenceId(referenceId);
     const context = await getContext(projectId);
     const index = await readIndex(context.indexPath);
+    await recoverReferenceFiles(context, index, { renameImpl, removeImpl });
     const entry = index.entries.find((candidate) => candidate.referenceId === id);
     if (!entry) fail('REFERENCE_NOT_FOUND', '参考图不存在', { status: 404 });
     const target = resolve(context.projectRoot, entry.path);
@@ -425,7 +484,7 @@ export function createReferenceImageStore({
       fail('REFERENCE_IMAGE_CHANGED', '参考图内容校验失败', { status: 409 });
     }
     return { entry: publicEntry(entry), bytes };
-  };
+  });
 
   return Object.freeze({ importImage, listImages, removeImage, readImage });
 }

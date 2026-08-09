@@ -5,8 +5,6 @@ import { PromptBranchClassificationError } from '../prompt-branch-classification
 import { normalizeCodexRuntimeSelection } from '../codex-runtime-config.mjs';
 import { createCodexSdkOptions } from '../codex-sdk-options.mjs';
 import { analysisPrompt, analysisRetryPrompt } from './analyze-screenplay.mjs';
-import { worldOverviewPrompt } from './build-world-overview.mjs';
-import { classificationPrompt } from './classify-prompt-branches.mjs';
 import { CodexAgentWorkerError, workerError } from './worker-errors.mjs';
 
 export const CODEX_AGENT_ACTIONS = Object.freeze([
@@ -24,12 +22,6 @@ export const DEFAULT_TIMEOUTS = Object.freeze({
   'complete-asset-visual-specs': Object.freeze({ total: 2 * 60 * 60 * 1000, idle: 8 * 60 * 1000 }),
   'classify-prompt-branches': Object.freeze({ total: 2 * 60 * 60 * 1000, idle: 8 * 60 * 1000 })
 });
-
-export const promptForAction = (action, pipelineSkill) => {
-  if (action === 'build-world-overview') return worldOverviewPrompt(pipelineSkill.path);
-  if (action === 'classify-prompt-branches') return classificationPrompt(pipelineSkill.path);
-  throw workerError('SKILL_UNAVAILABLE', '软件级执行规范没有绑定到固定动作');
-};
 
 export const promptForAnalysisEpisode = (episode, pipelineSkill) => analysisPrompt({
   episode,

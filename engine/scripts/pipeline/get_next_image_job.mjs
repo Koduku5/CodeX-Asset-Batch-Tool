@@ -148,6 +148,17 @@ const main = async () => {
     resolveImageOutput,
   });
 
+  if (queue.items.length === 0 && queue.emptyDelivery?.reason === 'no_validated_assets') {
+    console.log(JSON.stringify({
+      done: true,
+      total: 0,
+      completed: 0,
+      failedAfterRetry: 0,
+      emptyDelivery: queue.emptyDelivery,
+    }, null, 2));
+    return;
+  }
+
   const progress = await readJsonFile(progressPath, {
     fallback: { version: 3, items: {} },
     label: "出图进度",
