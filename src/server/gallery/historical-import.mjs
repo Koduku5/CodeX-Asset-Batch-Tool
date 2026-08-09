@@ -1,0 +1,127 @@
+import { createHash } from 'node:crypto';
+import { extname, join, relative, sep } from 'node:path';
+
+import {
+  IMAGE_OUTPUT_RELATIVE_ROOT,
+  SHEET_TO_TYPE,
+  TYPE_DIRECTORIES,
+  TYPE_ID_PATTERNS
+} from './constants.mjs';
+import { GalleryServiceError } from './errors.mjs';
+import { listSafeFiles } from './persistence.mjs';
+import { cleanText, isObject, makeAssetKey, makeImportedImageId, normalizeReceipt } from './receipt-contracts.mjs';
+import { normalizeProjectRelativePath, readSafeJson, readVerifiedPng } from './path-safety.mjs';
+
+const toRelativePath = (projectRoot, target) => relative(projectRoot, target).split(sep).join('/');
+
+const readOptionalMetadata = async (projectRoot, target) => {
+  try {
+    return await readSafeJson(projectRoot, target, { optional: true });
+  } catch (error) {
+    if (error instanceof GalleryServiceError && [
+      'GALLERY_DATA_INVALID',
+      'GALLERY_DATA_UNSAFE',
+      'GALLERY_DATA_CHANGED'
+    ].includes(error.code)) return null;
+    throw error;
+  }
+};
+
+const normalizeQueuePath = (value) => {
+  try {
+    return normalizeProjectRelativePath(value);
+  } catch {
+    return '';
+  }
+};
+
+const preserveMeaningfulPrompt = (value) => (
+  typeof value === 'string' && value.trim() ? value : ''
+);
+
+const loadGenerationMetadata = async (projectRoot) => {
+  const [queue, progress] = await Promise.all([
+    readOptionalMetadata(projectRoot, join(projectRoot, 'cache', '出图队列.json')),
+    readOptionalMetadata(projectRoot, join(projectRoot, 'cache', '出图进度.json'))
+  ]);
+  const progressItems = isObject(progress?.items) ? progress.items : {};
+  const byOutputPath = new Map();
+  for (const item of Array.isArray(queue?.items) ? queue.items : []) {
+    if (!isObject(item)) continue;
+    const outputPath = normalizeQueuePath(item.outputPath);
+    if (!outputPath || byOutputPath.has(outputPath)) continue;
+    const state = isObject(progressItems[item.key]) ? progressItems[item.key] : null;
+    const stateOutput = normalizeQueuePath(state?.outputPath);
+    const completed = state?.status === 'completed'
+      && (!stateOutput || stateOutput === outputPath)
+      && (!cleanText(state?.inputFingerprint)
+        || !cleanText(item.inputFingerprint)
+        || state.inputFingerprint === item.inputFingerprint);
+    byOutputPath.set(outputPath, {
+      completed,
+      assetId: cleanText(item.assetId),
+      assetName: cleanText(item.assetName),
+      assetType: SHEET_TO_TYPE[cleanText(item.sheetName)] ?? '',
+      prompt: completed ? preserveMeaningfulPrompt(item.prompt) : '',
+      backend: completed && ['builtin', 'api'].includes(state?.backend) ? state.backend : 'imported',
+      createdAt: completed && Number.isFinite(Date.parse(state?.updatedAt))
+        ? new Date(state.updatedAt).toISOString()
+        : null
+    });
+  }
+  return byOutputPath;
+};
+
+const fallbackAsset = ({ type, filename, relativePath }) => {
+  const stem = filename.slice(0, -extname(filename).length);
+  const separator = stem.indexOf('_');
+  const candidateId = separator > 0 ? stem.slice(0, separator) : '';
+  if (TYPE_ID_PATTERNS[type]?.test(candidateId)) {
+    return { assetId: candidateId, assetName: cleanText(stem.slice(separator + 1)) || candidateId };
+  }
+  const digest = createHash('sha256').update(relativePath).digest('hex').slice(0, 16);
+  return { assetId: `legacy-${digest}`, assetName: cleanText(stem) || '未命名资产' };
+};
+
+export const scanHistoricalImages = async (projectRoot) => {
+  const generationByPath = await loadGenerationMetadata(projectRoot);
+  const receipts = [];
+  for (const [assetType, directoryName] of Object.entries(TYPE_DIRECTORIES)) {
+    const directory = join(projectRoot, ...IMAGE_OUTPUT_RELATIVE_ROOT, directoryName);
+    const files = await listSafeFiles(projectRoot, directory, { optional: true });
+    for (const file of files) {
+      if (extname(file.name).toLowerCase() !== '.png') continue;
+      const sourcePath = toRelativePath(projectRoot, file.path);
+      const matched = generationByPath.get(sourcePath);
+      if (matched && !matched.completed) continue;
+      const verified = await readVerifiedPng(projectRoot, sourcePath);
+      const matchedAsset = matched
+        && matched.assetType === assetType
+        && matched.assetId
+        && matched.assetName
+        ? { assetId: matched.assetId, assetName: matched.assetName }
+        : null;
+      const asset = matchedAsset ?? fallbackAsset({
+        type: assetType,
+        filename: file.name,
+        relativePath: sourcePath
+      });
+      const assetKey = makeAssetKey(assetType, asset.assetId);
+      receipts.push(normalizeReceipt({
+        version: 1,
+        imageId: makeImportedImageId({ assetKey, sha256: verified.snapshot.sha256 }),
+        ...asset,
+        assetType,
+        parentImageId: null,
+        backend: matched?.backend ?? 'imported',
+        prompt: matched?.prompt ?? '',
+        promptSource: matched?.prompt ? 'reconstructed' : 'unavailable',
+        revisionInstruction: '',
+        storedStatus: 'current',
+        source: { path: sourcePath, ...verified.snapshot },
+        createdAt: matched?.createdAt ?? new Date(verified.mtimeMs).toISOString()
+      }, { snapshot: verified.snapshot }));
+    }
+  }
+  return receipts;
+};

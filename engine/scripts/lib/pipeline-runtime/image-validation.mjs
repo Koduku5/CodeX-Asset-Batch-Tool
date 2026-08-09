@@ -216,6 +216,8 @@ export const readValidatedPngInfo = async (filePath, maxBytes = MAX_VALIDATED_PN
     size: finalStat.size,
     mtimeMs: finalStat.mtimeMs,
     sha256: sha256(bytes),
+    width: bytes.readUInt32BE(16),
+    height: bytes.readUInt32BE(20),
   };
 };
 
@@ -266,7 +268,13 @@ export const readValidatedReferenceImageInfo = async (filePath) => {
   ) {
     return null;
   }
-  return { size: finalStat.size, mtimeMs: finalStat.mtimeMs, sha256: sha256(bytes) };
+  return {
+    size: finalStat.size,
+    mtimeMs: finalStat.mtimeMs,
+    sha256: sha256(bytes),
+    width: bytes.readUInt32BE(16),
+    height: bytes.readUInt32BE(20),
+  };
 };
 
 export const readStableFileSnapshot = async (filePath) => {

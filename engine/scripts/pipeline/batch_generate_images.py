@@ -23,6 +23,7 @@ from api_security import (  # noqa: E402
     resolves_only_to_private_addresses,
 )
 from api_batch.image_validation import valid_png  # noqa: E402
+from api_batch.gallery_receipt import configure_gallery_receipts  # noqa: E402
 from api_batch.canvas_layout import save_canvas_nodes  # noqa: E402
 from api_batch.progress_store import (  # noqa: E402
     ProgressStore,
@@ -162,6 +163,11 @@ IMAGE_OUTPUT_ROOT_PATH = SKILL_ROOT / "输出" / "资产图"
 IMAGE_OUTPUT_ROOT = IMAGE_OUTPUT_ROOT_PATH.resolve()
 
 configure_file_runtime(
+    skill_root=SKILL_ROOT,
+    image_output_root=IMAGE_OUTPUT_ROOT,
+    directory_redraw_mode=DIRECTORY_REDRAW_MODE,
+)
+configure_gallery_receipts(
     skill_root=SKILL_ROOT,
     image_output_root=IMAGE_OUTPUT_ROOT,
     directory_redraw_mode=DIRECTORY_REDRAW_MODE,

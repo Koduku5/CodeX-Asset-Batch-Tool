@@ -1,0 +1,102 @@
+import fs from "node:fs/promises";
+import path from "node:path";
+
+import {
+  assertSafeOutputPath,
+  readValidatedPngInfo,
+  readValidatedReferenceImageInfo,
+} from "../pipeline_runtime.mjs";
+
+const readPngDimensions = async (filePath) => {
+  const handle = await fs.open(filePath, "r");
+  try {
+    const header = Buffer.alloc(24);
+    const { bytesRead } = await handle.read(header, 0, header.length, 0);
+    if (bytesRead !== header.length) throw new Error(`PNG 文件头不完整：${filePath}`);
+    return { width: header.readUInt32BE(16), height: header.readUInt32BE(20) };
+  } finally {
+    await handle.close();
+  }
+};
+
+export const readRevisionSourceSnapshot = async (paths, source) => {
+  await assertSafeOutputPath(paths.imageOutputRoot, source.absolute, {
+    targetMayBeMissing: false,
+  });
+  const info = await readValidatedReferenceImageInfo(source.absolute);
+  if (!info) {
+    throw new Error(`返修源图不是安全、完整且受支持的 PNG：${source.relative}`);
+  }
+  return { ...info, ...await readPngDimensions(source.absolute) };
+};
+
+export const assertRevisionSourceUnchanged = async (paths, item, source) => {
+  const current = await readRevisionSourceSnapshot(paths, source);
+  if (current.sha256 !== item.sourceSha256 || current.size !== item.sourceSize) {
+    throw new Error(`返修源图已变化，禁止继续：${source.relative}`);
+  }
+  return current;
+};
+
+export const ensureRevisionOutputParent = async (paths, output) => {
+  await assertSafeOutputPath(paths.imageOutputRoot, paths.revisionOutputRoot);
+  await fs.mkdir(paths.revisionOutputRoot, { recursive: true });
+  await assertSafeOutputPath(paths.imageOutputRoot, paths.revisionOutputRoot);
+  await assertSafeOutputPath(paths.revisionOutputRoot, output.absolute);
+  await fs.mkdir(path.dirname(output.absolute), { recursive: true });
+  await assertSafeOutputPath(paths.revisionOutputRoot, output.absolute);
+  const parentStat = await fs.lstat(path.dirname(output.absolute));
+  if (!parentStat.isDirectory() || parentStat.isSymbolicLink()) {
+    throw new Error(`返修输出父级不是安全文件夹：${path.dirname(output.absolute)}`);
+  }
+};
+
+export const assertRevisionOutputAbsent = async (paths, output) => {
+  await assertSafeOutputPath(paths.revisionOutputRoot, output.absolute);
+  try {
+    const stat = await fs.lstat(output.absolute);
+    if (stat.isSymbolicLink()) throw new Error(`返修输出不能是符号链接：${output.relative}`);
+    throw new Error(`返修输出已存在，禁止覆盖：${output.relative}`);
+  } catch (error) {
+    if (error?.code === "ENOENT") return;
+    throw error;
+  }
+};
+
+export const readRevisionOutputSnapshot = async (paths, output) => {
+  await assertSafeOutputPath(paths.revisionOutputRoot, output.absolute, {
+    targetMayBeMissing: false,
+  });
+  const info = await readValidatedPngInfo(output.absolute);
+  if (!info) throw new Error(`返修输出不是完整有效的 PNG：${output.relative}`);
+  return { ...info, ...await readPngDimensions(output.absolute) };
+};
+
+export const removeInvalidRevisionOutput = async (paths, output) => {
+  await assertSafeOutputPath(paths.revisionOutputRoot, output.absolute);
+  let before;
+  try {
+    before = await fs.lstat(output.absolute);
+  } catch (error) {
+    if (error?.code === "ENOENT") return false;
+    throw error;
+  }
+  if (!before.isFile() || before.isSymbolicLink()) {
+    throw new Error(`无效返修输出不是可安全清理的普通文件：${output.relative}`);
+  }
+  const valid = await readValidatedPngInfo(output.absolute);
+  if (valid) throw new Error(`返修输出已是有效 PNG，不能按失败回写：${output.relative}`);
+  const current = await fs.lstat(output.absolute);
+  if (
+    !current.isFile() ||
+    current.isSymbolicLink() ||
+    current.dev !== before.dev ||
+    current.ino !== before.ino ||
+    current.size !== before.size ||
+    current.mtimeMs !== before.mtimeMs
+  ) {
+    throw new Error(`无效返修输出在校验期间发生变化，禁止自动清理：${output.relative}`);
+  }
+  await fs.unlink(output.absolute);
+  return true;
+};

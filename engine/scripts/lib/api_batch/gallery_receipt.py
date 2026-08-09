@@ -1,0 +1,246 @@
+"""Immutable exact-Prompt gallery receipts for normal API generation."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import stat as stat_module
+import tempfile
+from datetime import datetime, timezone
+from pathlib import Path, PurePosixPath
+
+from api_batch.image_validation import read_validated_png_snapshot
+
+
+_SKILL_ROOT = Path(".")
+_IMAGE_OUTPUT_ROOT = Path(".")
+_DIRECTORY_REDRAW_MODE = False
+_SHEET_TO_TYPE = {
+    "角色": "characters",
+    "生物": "creatures",
+    "群演": "extras",
+    "场景": "scenes",
+    "道具": "props",
+}
+
+
+class GalleryReceiptError(RuntimeError):
+    """Raised when an exact gallery receipt cannot be durably installed."""
+
+
+def configure_gallery_receipts(
+    *,
+    skill_root: Path,
+    image_output_root: Path,
+    directory_redraw_mode: bool,
+) -> None:
+    global _SKILL_ROOT, _IMAGE_OUTPUT_ROOT, _DIRECTORY_REDRAW_MODE
+    _SKILL_ROOT = skill_root.resolve()
+    _IMAGE_OUTPUT_ROOT = image_output_root.resolve()
+    _DIRECTORY_REDRAW_MODE = directory_redraw_mode
+
+
+def _is_within(path: Path, root: Path) -> bool:
+    try:
+        return os.path.normcase(os.path.commonpath([str(path), str(root)])) == os.path.normcase(
+            str(root)
+        )
+    except ValueError:
+        return False
+
+
+def _is_link_or_reparse(path: Path) -> bool:
+    info = os.lstat(path)
+    attributes = int(getattr(info, "st_file_attributes", 0) or 0)
+    reparse_flag = int(getattr(stat_module, "FILE_ATTRIBUTE_REPARSE_POINT", 0) or 0)
+    return stat_module.S_ISLNK(info.st_mode) or bool(reparse_flag and attributes & reparse_flag)
+
+
+def _require_plain_directory(path: Path, parent: Path) -> None:
+    resolved_parent = parent.resolve()
+    if not _is_within(path.resolve(), resolved_parent) or path.resolve() == resolved_parent:
+        raise GalleryReceiptError(f"图库收据目录越出项目 Cache：{path}")
+    try:
+        if _is_link_or_reparse(path) or not path.is_dir():
+            raise GalleryReceiptError(f"图库收据目录不是安全普通目录：{path}")
+    except FileNotFoundError:
+        try:
+            path.mkdir(exist_ok=True)
+        except OSError as error:
+            raise GalleryReceiptError(f"无法创建图库收据目录：{path}") from error
+        if _is_link_or_reparse(path) or not path.is_dir():
+            raise GalleryReceiptError(f"图库收据目录创建后不安全：{path}")
+
+
+def _safe_relative_output(value: object) -> str:
+    text = str(value or "").replace("\\", "/")
+    pure = PurePosixPath(text)
+    if (
+        not text
+        or pure.is_absolute()
+        or str(pure) != text
+        or any(part in {"", ".", ".."} or ":" in part for part in pure.parts)
+        or tuple(pure.parts[:2]) != ("输出", "资产图")
+    ):
+        raise GalleryReceiptError(f"图库输出路径无效：{value}")
+    return text
+
+
+def _sha256_text(*parts: str) -> str:
+    digest = hashlib.sha256()
+    for part in parts:
+        digest.update(part.encode("utf-8"))
+    return digest.hexdigest()
+
+
+def _created_at(mtime_ns: int) -> str:
+    value = datetime.fromtimestamp(mtime_ns / 1_000_000_000, timezone.utc)
+    return value.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def make_api_generation_gallery_receipt(item: dict, output_path: Path) -> dict:
+    """Build one server-compatible receipt from a stable installed PNG."""
+    if not isinstance(item, dict):
+        raise GalleryReceiptError("API 图库收据缺少队列项")
+    if str(item.get("operation") or "generate").strip() != "generate":
+        raise GalleryReceiptError("只有普通 API generate 可写图库收据")
+    asset_type = _SHEET_TO_TYPE.get(str(item.get("sheetName") or "").strip())
+    asset_id = str(item.get("assetId") or "").strip()
+    asset_name = str(item.get("assetName") or "").strip()
+    used_prompt = item.get("prompt")
+    input_fingerprint = str(item.get("inputFingerprint") or "").strip().lower()
+    output_relative = _safe_relative_output(item.get("outputPath"))
+    if not asset_type or not asset_id or not asset_name:
+        raise GalleryReceiptError("API 图库收据资产身份无效")
+    if not isinstance(used_prompt, str) or not used_prompt.strip() or len(used_prompt) > 120_000:
+        raise GalleryReceiptError("API 图库收据 usedPrompt 无效")
+    if len(input_fingerprint) != 64 or any(char not in "0123456789abcdef" for char in input_fingerprint):
+        raise GalleryReceiptError("API 图库收据 inputFingerprint 无效")
+
+    resolved_output = output_path.resolve()
+    expected_output = (_SKILL_ROOT / Path(*PurePosixPath(output_relative).parts)).resolve()
+    if os.path.normcase(str(resolved_output)) != os.path.normcase(str(expected_output)):
+        raise GalleryReceiptError("API 图库输出与队列 outputPath 不一致")
+    if not _is_within(resolved_output, _IMAGE_OUTPUT_ROOT) or resolved_output == _IMAGE_OUTPUT_ROOT:
+        raise GalleryReceiptError("API 图库输出越出资产图目录")
+    snapshot = read_validated_png_snapshot(resolved_output)
+    if snapshot is None:
+        raise GalleryReceiptError("API 图库输出不是稳定有效的 PNG")
+    asset_key = f"{asset_type}:{asset_id}"
+    image_id = f"img-{_sha256_text(asset_key, chr(0), snapshot['sha256'])}"
+    return {
+        "version": 1,
+        "kind": "gallery-image-receipt",
+        "imageId": image_id,
+        "asset": {
+            "key": asset_key,
+            "id": asset_id,
+            "name": asset_name,
+            "type": asset_type,
+        },
+        "parentImageId": None,
+        "origin": {"backend": "api", "kind": "generation"},
+        "status": "current",
+        "reviewStatus": "current",
+        "outputPath": output_relative,
+        "usedPrompt": used_prompt,
+        "promptSource": "exact",
+        "revisionInstruction": "",
+        "inputFingerprint": input_fingerprint,
+        "sourceFile": None,
+        "file": {
+            "sha256": snapshot["sha256"],
+            "size": snapshot["size"],
+            "width": snapshot["width"],
+            "height": snapshot["height"],
+        },
+        "createdAt": _created_at(snapshot["mtimeNs"]),
+    }
+
+
+def _canonical(value: dict) -> bytes:
+    return json.dumps(
+        value,
+        ensure_ascii=False,
+        separators=(",", ":"),
+        sort_keys=True,
+    ).encode("utf-8")
+
+
+def _read_existing(path: Path) -> dict:
+    try:
+        if _is_link_or_reparse(path) or not path.is_file():
+            raise GalleryReceiptError(f"图库收据不是安全普通文件：{path.name}")
+        if path.stat().st_size > 512 * 1024:
+            raise GalleryReceiptError(f"图库收据异常过大：{path.name}")
+        with path.open(encoding="utf-8") as source:
+            value = json.load(source)
+    except FileNotFoundError:
+        raise
+    except GalleryReceiptError:
+        raise
+    except (OSError, json.JSONDecodeError) as error:
+        raise GalleryReceiptError(f"无法读取既有图库收据：{path.name}") from error
+    if not isinstance(value, dict):
+        raise GalleryReceiptError(f"既有图库收据结构无效：{path.name}")
+    return value
+
+
+def write_gallery_receipt_immutable(skill_root: Path, receipt: dict) -> dict:
+    """Install a receipt once; identical retries reuse it and conflicts fail closed."""
+    root = skill_root.resolve()
+    cache_dir = root / "cache"
+    gallery_dir = cache_dir / "图库"
+    receipt_dir = gallery_dir / "receipts"
+    for directory, parent in (
+        (cache_dir, root),
+        (gallery_dir, cache_dir),
+        (receipt_dir, gallery_dir),
+    ):
+        _require_plain_directory(directory, parent)
+    image_id = str(receipt.get("imageId") or "")
+    if len(image_id) != 68 or not image_id.startswith("img-") or any(
+        char not in "0123456789abcdef" for char in image_id[4:]
+    ):
+        raise GalleryReceiptError("API 图库 imageId 无效")
+    target = receipt_dir / f"{image_id}.json"
+    try:
+        existing = _read_existing(target)
+    except FileNotFoundError:
+        existing = None
+    if existing is not None:
+        if _canonical(existing) != _canonical(receipt):
+            raise GalleryReceiptError(f"图库收据已存在且内容不同，禁止覆盖：{image_id}")
+        return {"receipt": existing, "path": target, "reused": True}
+
+    handle, temporary_name = tempfile.mkstemp(
+        prefix=f".{image_id}.", suffix=".tmp", dir=receipt_dir
+    )
+    temporary = Path(temporary_name)
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8", newline="\n") as output:
+            json.dump(receipt, output, ensure_ascii=False, indent=2)
+            output.write("\n")
+            output.flush()
+            os.fsync(output.fileno())
+        try:
+            os.link(temporary, target)
+        except FileExistsError:
+            existing = _read_existing(target)
+            if _canonical(existing) != _canonical(receipt):
+                raise GalleryReceiptError(f"图库收据并发写入内容不同：{image_id}")
+            return {"receipt": existing, "path": target, "reused": True}
+    except OSError as error:
+        raise GalleryReceiptError(f"无法不可变地写入图库收据：{image_id}") from error
+    finally:
+        temporary.unlink(missing_ok=True)
+    return {"receipt": receipt, "path": target, "reused": False}
+
+
+def write_api_generation_gallery_receipt(item: dict, output_path: Path) -> dict | None:
+    """Write an exact receipt before progress may transition to completed."""
+    if _DIRECTORY_REDRAW_MODE or str(item.get("operation") or "generate").strip() != "generate":
+        return None
+    receipt = make_api_generation_gallery_receipt(item, output_path)
+    return write_gallery_receipt_immutable(_SKILL_ROOT, receipt)

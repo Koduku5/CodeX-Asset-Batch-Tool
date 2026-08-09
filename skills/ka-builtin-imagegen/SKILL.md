@@ -1,6 +1,6 @@
 ---
 name: ka-builtin-imagegen
-description: 在 Codex App 中调度或执行 KA Asset Batch 的内置 ImageGen 队列。调度模式为一个软件项目新建或复用独立的用户可见任务，不依赖任何外部 Codex 项目；执行模式从该软件项目的独立队列逐项领取资产，应用正式 Prompt Catalog 与参考图，生成 PNG 并回写可恢复进度。不用于 SDK、CLI 或 API 出图。
+description: 在 Codex App 中调度或执行 KA Asset Batch 的内置 ImageGen 队列及独立图片返修队列。调度模式为一个软件项目新建或复用独立的用户可见任务，不依赖任何外部 Codex 项目；执行模式逐项领取普通出图或返修任务，生成 PNG 并回写可恢复进度。不用于 SDK、CLI 或 API 出图。
 ---
 
 # KA 内置 ImageGen 执行器
@@ -9,11 +9,12 @@ description: 在 Codex App 中调度或执行 KA Asset Batch 的内置 ImageGen 
 
 ## 模式判定
 
-本 Skill 只有以下三种模式，先根据交接文本中的明确标记选择，禁止自行切换：
+本 Skill 只有以下四种模式，先根据交接文本中的明确标记选择，禁止自行切换：
 
 - `dispatch`：当前任务只是启动器。读取 Codex App 任务列表，为交接单中的一个软件项目新建或复用 projectless 主出图任务。不得领取队列，不得调用 `image_gen`。
 - `worker`：当前任务是一个软件项目的长期主出图任务。只处理交接单锁定的项目根，可连续处理该项目后续批次。不得再创建另一个主出图任务。
 - `retry-worker`：只处理交接单锁定的一个重复生成 Key，完成或失败后停止。不得调度其他项目或其他 Key。
+- `revision-worker`：只处理交接单锁定的一个软件项目及一个 `rev-batch-` 批次。逐项编辑已选源图并写入不可覆盖的新版本；不得领取普通出图队列，也不得替换正式输出图。
 
 缺少模式、唯一项目根或软件项目编号时立即停止，不得扫描目录猜测项目。
 
@@ -30,7 +31,7 @@ description: 在 Codex App 中调度或执行 KA Asset Batch 的内置 ImageGen 
 
 ## 强制前置
 
-- `worker` 和 `retry-worker` 只接受原生 Bridge 校验后交付的一个项目根。剧本、`cache`、`输出`、队列和锁均必须在该项目内。
+- `worker`、`retry-worker` 和 `revision-worker` 只接受原生 Bridge 校验后交付的一个项目根。剧本、`cache`、`输出`、队列和锁均必须在该项目内。
 - 队列未建立、内置批次未确认、指纹过期或其他后端正在运行时，立即停止，不自动修改队列。
 - 完整读取 [asset-type-rules.md](references/asset-type-rules.md) 和 [builtin-prompt-field-contract.md](references/builtin-prompt-field-contract.md) 一次。
 - 不整体加载队列，不一次读取全部 Prompt，不提前 claim 下一项。
@@ -42,14 +43,26 @@ description: 在 Codex App 中调度或执行 KA Asset Batch 的内置 ImageGen 
    `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/commands/node.ps1 scripts/pipeline/get_next_image_job.mjs <项目根>`
 
    定向测试时只可由交付信息附加 `--only-key <精确 Key>`；恢复已领取项时只可使用 `--resume`。
-2. 领取结果 `done=true` 时停止。否则只使用返回的单项 `productionNotes`、`promptSpec`、`referenceImages`、输出路径与指纹。
+2. 领取结果 `done=true` 时停止。否则只使用返回的单项 `productionNotes`、`promptSpec`、`referenceImages`、输出路径、指纹、`resumePhase` 与 `workerReceipt`。领取和 `--resume` 都必须返回同一个 claim 的 nonce-bound `workerReceipt`；缺失时立即停止。
 3. 以 `promptSpec.promptText` 和 `promptSpec.fields` 为用户确认后的唯一基础模板。`promptSpec.agentPlaceholderContract` 必须存在且 `version=1`；缺失、版本不同、条目字段不存在、同一 occurrence 对不上或 marker 与字段原文不一致时立即失败，不调用 `image_gen`。
 4. 只处理 `agentPlaceholderContract.items` 明确列出的占位符。`mode=field` 时用判断结果替换该字段的完整值；`mode=inline` 时只替换该条目的精确 marker。判断只使用该条目的 instruction、当前资产完整制作说明及允许读取的参考图；没有原文依据时替换为空，不新增剧情事实。
 5. 未列入清单的字段值全部视为用户固定内容，即使为空也不得补写、润色或重算；禁止改名、新增、删除或重排字段，禁止改用队列中的 API Prompt。完成替换后必须确认清单中的每个 marker 都已移除，且没有清单外字段发生变化；任何 Agent 占位符都不得发送给 `image_gen`。
 6. 无参考图时确认 `routeMode=default`、`referenceMode=none`、11 字段且无 `Input images`。有参考图时确认 `routeMode=reference`、12 字段及参考方式，按原顺序将所有绝对路径传给 `referenced_image_paths`。
-7. 每个队列 Key 的首次生成单独调用一次内置 `image_gen`。调用成功后将有效 PNG 放到该任务的精确输出路径。
-8. 用 `scripts/pipeline/update_image_progress.mjs` 将该 Key 写为 `completed`；失败时写为 `failed` 并提供非空错误。脚本必须校验 PNG、路径、输入指纹和锁释放令牌。
-9. 一项终态回写完成后才能领取下一项。用户要求暂停时立即停止新领取。
+7. 完成所有占位符替换后的最终 Prompt，才是实际发送给 `image_gen` 的 `usedPrompt`。按 `job.resumePhase` 执行：
+   - `generate`：每个队列 Key 的本次尝试只调用一次内置 `image_gen`；调用成功后将有效 PNG 放到精确输出路径。
+   - `write_receipt`：输出已存在但 receipt 尚未提交，不得再次调用 `image_gen`；只可补写实际调用时逐字使用的最终 Prompt。若无法从当前任务上下文确定实际 Prompt，停止并报告，禁止猜测或伪造 exact Prompt。
+   - `finalize`：输出和 worker receipt 已就绪，不得再次调用 `image_gen`；直接按 receipt 状态回写终态。
+8. Worker receipt 只能写到 `job.workerReceipt.path` 这个固定项目内路径。completed JSON 必须严格为：
+
+   `{"version":1,"kind":"image-generation-worker-receipt","nonce":"<job.workerReceipt.nonce>","key":"<job.key>","status":"completed","outputPath":"<job.outputPath 的项目相对 POSIX 路径>","usedPrompt":"<实际传给 image_gen 的逐字最终 Prompt>","error":""}`
+
+   `version`、`kind`、`nonce`、`key` 和相对 `outputPath` 必须逐字采用领取结果。`usedPrompt` 保留实际 Prompt 的完整内容、换行与尾随空格，不得改用 `promptSpec.promptText`、API Prompt、摘要或重构文本。先在同一目录创建临时 JSON 文件、完整写入并同步后再原子改名到固定路径；禁止把 Prompt 放入 shell 参数、环境变量、日志或终态命令。
+9. `image_gen` 失败时不得伪造图片或 exact Prompt。写 failed receipt：`usedPrompt` 必须为空，`error` 为不超过 2000 字符的具体错误。随后调用固定终态脚本，命令不携带 Prompt、输出路径或错误正文：
+
+   `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/commands/node.ps1 scripts/pipeline/update_image_progress.mjs <项目根> <job.key> <completed|failed>`
+
+   completed 回写会校验 nonce、Key、路径、PNG、输入指纹和锁令牌，按 `assetKey + NUL + PNG sha256` 生成兼容历史导入的 imageId，并先不可变写入 `cache/图库/receipts/<imageId>.json`；收据来源为 `builtin/generation`、父版本为空、状态为 `current`、Prompt 来源为 `exact`，包含 sha256、size、width、height。图库收据成功后才写终态并释放锁，最后自动清理 worker receipt。
+10. 一项终态回写完成后才能领取下一项。用户要求暂停时立即停止新领取。
 
 ## 重试与新任务
 
@@ -60,6 +73,37 @@ description: 在 Codex App 中调度或执行 KA Asset Batch 的内置 ImageGen 
 - 移交中不包含任何密码、令牌或 API 凭据。
 - 无法新建可见任务时停止并请用户手动新建，禁止退回当前任务重试。
 
+## 图片返修 Worker
+
+只有交接文本明确写出 `模式：revision-worker`、唯一项目根和严格的 `rev-batch-[a-f0-9]{32}` 批次 ID 时才进入本节。返修队列与普通出图队列、普通出图进度完全独立；禁止读取或修改 `cache/出图队列.json`、`cache/出图进度.json`，禁止调用普通 `get_next_image_job.mjs`、`update_image_progress.mjs`。项目级 `.pipeline.lock` 由返修脚本管理，不得手工创建、覆盖或删除。
+
+### 返修单项循环
+
+1. 在项目根运行固定领取脚本，每次只领取一项：
+
+   `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/commands/node.ps1 scripts/pipeline/get_next_image_revision_job.mjs <项目根> --batch-id <精确 batchId>`
+
+   已有 claim 或任务中断时只能追加 `--resume`。`done=true` 时本批次停止；锁被其他流水线占用时停止等待，不得绕过锁。
+2. 只使用 `job.sourceImage`、`job.effectivePrompt`、`job.outputPath` 和 `job.workerReceipt`。确认 `job.referenced_image_paths` 恰好为 `[job.sourceImage]`；禁止加入风格图、其他资产图或任何第二张参考图。
+3. `job.effectivePrompt` 是实际发送给 `image_gen` 的完整且唯一 Prompt。不得润色、缩写、续写、添加系统前后缀或替换其中的原始提示词与返修意见。该 Prompt 已明确要求“只修改点名内容，未点名内容保持不变”。
+4. 按 `job.resumePhase` 执行：
+   - `generate`：调用一次 `image_gen`，`referenced_image_paths` 只传 `[job.sourceImage]`；将返回的有效 PNG 保存到精确的 `job.outputPath`，不得写入其他路径或覆盖已有文件。
+   - `write_receipt`：输出已存在但 receipt 尚未提交，不得再次调用 `image_gen`；直接补写 completed worker receipt。
+   - `finalize`：输出和 worker receipt 已就绪，不得再次调用 `image_gen`；直接按 receipt 的 `status` 回写终态。
+5. Worker receipt 只能写到 `job.workerReceipt.path` 这个固定项目内路径。JSON 必须严格使用领取结果中的 `version`、`nonce`、`imageId` 和相对 `outputPath`，不得另选路径。completed 形状为：
+
+   `{"version":1,"kind":"image-revision-worker-receipt","nonce":"<原值>","imageId":"<原值>","status":"completed","outputPath":"<job.outputRelativePath>","usedPrompt":"<逐字等于 job.effectivePrompt>","error":""}`
+
+   `usedPrompt` 必须是实际传给 `image_gen` 的逐字精确 Prompt。使用文件写入能力在同一目录先写临时文件再原子改名；禁止把长 Prompt 放入 shell 参数、环境变量或终态更新命令。nonce、状态、路径、Prompt 或多余字段不匹配都会被拒绝。
+6. `image_gen` 失败时不得伪造图片。写 failed receipt：`usedPrompt` 必须为空，`error` 为不超过 2000 字符的具体错误；随后调用同一终态脚本。无论成功失败，命令都不携带 Prompt 或错误正文：
+
+   `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/commands/node.ps1 scripts/pipeline/update_image_revision_progress.mjs <项目根> <job.imageId> <completed|failed>`
+
+7. completed 回写会再次校验源图 sha256/size、不可覆盖输出、PNG 完整性及宽高，保存精确 `usedPrompt`，并原子写入 `cache/图库/receipts/<imageId>.json`，状态为 `pending_review`。failed 回写会清理精确目标处的无效残片。终态成功后 receipt 会自动删除，才能领取下一项。
+8. 同一图片最多尝试两次且同一项目同时最多一个返修或普通出图任务。第二次仍失败后视为本批次终态失败；禁止手工重置 attempts、复制 imageId、改写队列或进行第三次生成。
+
+返修输出固定为 `输出/资产图/返修/<资产类型>/<资产ID>/<imageId>.png`。原图和既有返修版本永不覆盖；新版本进入待审核状态，不自动成为图库当前版本，也不替换 `输出/资产图/<类型>/<ID>_<名称>.png`。
+
 ## 完成条件
 
-只有领取脚本返回队列完成或额度到达，且没有待回写的已领取任务时，才报告本轮结束。
+普通 worker 只有领取脚本返回队列完成或额度到达，且没有待回写的已领取任务时，才报告本轮结束。`revision-worker` 只有指定批次返回 `done=true` 且没有待回写 claim 时，才报告该返修批次结束。

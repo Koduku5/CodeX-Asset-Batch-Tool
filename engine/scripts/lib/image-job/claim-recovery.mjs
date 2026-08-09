@@ -31,7 +31,10 @@ export async function recoverImageJobState({
   maybeInjectReleaseFailure,
   printLockError,
   quotaDetails,
-  makeJob
+  makeJob,
+  inspectResumePhase,
+  cleanupFinalizedReceipt,
+  cleanupOrphanedReceipt,
 }) {
   const lockTransitionFingerprintsMatch = (lock) =>
     lock?.configFingerprint === builtinConfigFingerprint &&
@@ -40,6 +43,9 @@ export async function recoverImageJobState({
   let activeLock = await readPipelineLock(lockPath);
   let recoveredFinalization = false;
   let recoveredTransition = false;
+  if (!activeLock && await cleanupOrphanedReceipt?.()) {
+    recoveredFinalization = true;
+  }
   if (resume && activeLock?.kind === "image_generation") {
     const finalizedItem = itemByKey.get(activeLock.key);
     const finalizedState = progress.items[activeLock.key];
@@ -61,6 +67,7 @@ export async function recoverImageJobState({
       lockTransitionFingerprintsMatch(activeLock);
     if (safelyFinalized) {
       await releasePipelineLock(lockPath, { token: activeLock.token });
+      await cleanupFinalizedReceipt?.({ key: activeLock.key, state: finalizedState });
       activeLock = null;
       recoveredFinalization = true;
     }
@@ -304,6 +311,7 @@ export async function recoverImageJobState({
       ) {
         throw new Error("当前锁与有效队列或 generating 进度不一致，禁止自动恢复或删除锁");
       }
+      const resumeDetails = await inspectResumePhase({ item, state: prior, lock: activeLock });
       console.log(
         JSON.stringify(
           {
@@ -314,6 +322,8 @@ export async function recoverImageJobState({
             job: makeJob(item, prior, {
               claimed: true,
               outputBaseline: prior.outputBaseline ?? null,
+              resumed: true,
+              ...resumeDetails,
             }),
           },
           null,

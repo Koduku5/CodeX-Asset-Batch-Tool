@@ -3,6 +3,9 @@ import { isAbsolute, win32 } from 'node:path';
 
 import { BuiltinBatchServiceError } from './builtin-batch-service.mjs';
 import { CodexImagegenHandoffError } from './codex-imagegen-handoff.mjs';
+import { GalleryRevisionHandoffError } from './gallery-revision-handoff.mjs';
+import { GalleryRevisionServiceError } from './gallery-revision-service.mjs';
+import { GalleryServiceError } from './gallery-service.mjs';
 import { IntinifyCanvasServiceError } from './intinify-canvas-service.mjs';
 import { PromptRegistryServiceError } from './prompt-registry-service.mjs';
 import {
@@ -272,6 +275,9 @@ export const serviceHttpError = (error) => {
     || error instanceof BuiltinBatchServiceError
     || error instanceof PromptRegistryServiceError
     || error instanceof CodexImagegenHandoffError
+    || error instanceof GalleryRevisionHandoffError
+    || error instanceof GalleryRevisionServiceError
+    || error instanceof GalleryServiceError
     || error instanceof StageTimingServiceError) {
     return new HttpError(error.status, error.code, error.message);
   }

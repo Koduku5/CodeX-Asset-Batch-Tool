@@ -22,7 +22,8 @@ test('software-level skills are separate, fingerprinted and keep ImageGen out of
     const entry = path.resolve(skillRoot, record.entry);
     assert.equal(entry.startsWith(`${skillRoot}${path.sep}`), true);
     const bytes = await readFile(entry);
-    assert.equal(createHash('sha256').update(bytes).digest('hex'), record.sha256);
+    const canonicalBytes = Buffer.from(bytes.toString('utf8').replace(/\r\n/gu, '\n'), 'utf8');
+    assert.equal(createHash('sha256').update(canonicalBytes).digest('hex'), record.sha256);
     assert.match(bytes.toString('utf8'), new RegExp(`name: ${name}`, 'u'));
   }
   const pipeline = await readFile(path.join(skillRoot, 'ka-script-pipeline', 'SKILL.md'), 'utf8');
@@ -44,6 +45,16 @@ test('software-level skills are separate, fingerprinted and keep ImageGen out of
   assert.match(imagegen, /Codex SDK、Codex CLI、Node sidecar 和 \.NET Bridge 都不得代替/u);
   assert.match(imagegen, /promptSpec\.agentPlaceholderContract/u);
   assert.match(imagegen, /即使为空也不得补写、润色或重算/u);
+  assert.match(imagegen, /`revision-worker`/u);
+  assert.match(imagegen, /get_next_image_revision_job\.mjs/u);
+  assert.match(imagegen, /update_image_revision_progress\.mjs/u);
+  assert.match(imagegen, /恰好为 `\[job\.sourceImage\]`/u);
+  assert.match(imagegen, /usedPrompt.*逐字精确 Prompt/su);
+  assert.match(imagegen, /禁止把长 Prompt 放入 shell 参数/u);
+  assert.match(imagegen, /image-generation-worker-receipt/u);
+  assert.match(imagegen, /resumePhase/u);
+  assert.match(imagegen, /禁止把 Prompt 放入 shell 参数、环境变量/u);
+  assert.match(imagegen, /cache\/图库\/receipts\/<imageId>\.json/u);
   assert.equal((await stat(path.join(root, 'engine', 'scripts'))).isDirectory(), true);
   assert.equal((await stat(path.join(root, 'engine', 'assets'))).isDirectory(), true);
   assert.match(pipeline, /\]\(references\/worldbuilding-analysis\.md\)/u);

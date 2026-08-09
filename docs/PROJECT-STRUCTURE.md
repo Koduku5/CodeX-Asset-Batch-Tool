@@ -19,6 +19,9 @@
 - 可复用 UI 原语：`src/ui/components/ui/`。
 - 前端数据适配器：`src/ui/services/`。
 - 新本地 API：`src/server/`，并在对应 adapter 与测试中声明固定 DTO。
+- 图库界面：`src/ui/features/gallery/`；图库 DTO 与按图加载统一经过 `src/ui/services/gallery-adapter.mjs`。
+- 图库索引/回执：`src/server/gallery/`；返修编排与 native 交接分别位于 `gallery-revision-service.mjs` 和 `gallery-revision-handoff*`，HTTP 只负责固定路由与错误映射。
+- 图片返修执行：`engine/scripts/lib/image-revision/`；`engine/scripts/pipeline/get_next_image_revision_job.mjs` 与 `update_image_revision_progress.mjs` 保持薄入口。
 - 新流水线动作：`engine/scripts/`，由 `src/server/pipeline-task-runner.mjs` 固定注册；禁止接受网页传入任意命令或路径。
 - 新提示词资源：`engine/assets/图片生成/prompts/`，继续遵守 Catalog schema、版本、指纹和迁移契约。
 
@@ -30,6 +33,14 @@
 - Node 服务由 `server.mjs`、`server-services.mjs`、`server-http.mjs` 和 `routes/` 组合；领域服务不得反向依赖 HTTP 路由。
 - WPF 使用 partial class 按窗口舞台、桥接脚本、API 批次 RPC 和通用 RPC 契约分离；原生互操作只留在桌面层。
 - React 根入口不保存业务逻辑；工作台副作用进入 hook/controller，视图进入对应 feature，协议校验进入 service adapter。
+
+## 图库数据与网页边界
+
+- 每个项目在 `cache/图库/` 保存不可变图片回执、可重建索引和逻辑 current；返修队列与进度位于 `cache/图片返修/`，返修图片位于 `输出/资产图/返修/`。
+- `输出/资产图/<类别>/<资产ID>_<名称>.png` 仍是既有 canonical 输出。“设为当前版本”只更新图库指针，不覆盖该文件。
+- 图库列表只返回当前项目的资产/版本摘要、Prompt 可用状态和有界预览。完整队列以及整批 Prompt 永远不返回网页。
+- 完整 Prompt 仅允许由当前项目作用域内的 `GET /api/projects/<id>/gallery/<imageId>` 返回单张图片详情；服务端必须同时验证项目 ID、固定格式的 `imageId` 和回执归属。图片内容同样只通过按 `imageId` 的受控端点读取，网页不接触磁盘路径。
+- 返修交接的绝对项目根、Skill 路径和完整 worker payload 只可进入 native sidecar → WPF 边界；普通 WebView DTO 只携带 `projectId`、`batchId` 和脱敏派发结果。
 
 ## 验证门禁
 
@@ -49,5 +60,5 @@
 - 不把 `node_modules/`、`dist/`、`.local/`、`bin/`、`obj/` 当作源码。
 - 不把 `workspace/` 或测试项目打进发行目录与安装包。
 - 不在 React 组件中直接拼接项目路径或执行命令。
-- 不把完整 Prompt、剧本、绝对路径或凭据返回网页。
+- 不把完整队列、整批 Prompt、剧本、绝对路径或凭据返回网页；仅允许上述项目作用域、按 `imageId` 的单图详情端点返回该图 Prompt。
 - 不用复制一整套旧页面的方式开发新功能。

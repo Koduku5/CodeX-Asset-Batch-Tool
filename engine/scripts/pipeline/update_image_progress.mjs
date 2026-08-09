@@ -23,11 +23,31 @@ import {
   validateBuiltinPromptDefinition,
   writeJsonAtomic,
 } from "../lib/pipeline_runtime.mjs";
+import {
+  removeFailedGenerationOutput,
+  writeGenerationGalleryReceipt,
+} from "../lib/image-job/gallery-receipt.mjs";
+import {
+  assertImageGenerationWorkerReceiptMatchesClaim,
+  getImageGenerationReceiptPaths,
+  readImageGenerationWorkerReceipt,
+  removeImageGenerationWorkerReceipt,
+} from "../lib/image-job/worker-receipt.mjs";
 
-const [skillRootArg, key, status, outputPath = "", errorMessage = ""] = process.argv.slice(2);
-if (!skillRootArg || !key || !status) {
+const maybeInjectCrash = (point) => {
+  if (
+    process.env.NODE_ENV === "test" &&
+    cleanText(process.env.KA_PIPELINE_TEST_FAULT) === point
+  ) {
+    process.exit(86);
+  }
+};
+
+const commandArguments = process.argv.slice(2);
+const [skillRootArg, key, status] = commandArguments;
+if (commandArguments.length !== 3 || !skillRootArg || !key || !status) {
   throw new Error(
-    "用法：node update_image_progress.mjs <skill-root> <queue-key> <completed|failed> [output-path] [error]",
+    "用法：node update_image_progress.mjs <skill-root> <queue-key> <completed|failed>",
   );
 }
 if (!["completed", "failed"].includes(status)) {
@@ -46,6 +66,7 @@ const builtinDefinitionPath = path.join(
   "内置imagegen字段.json",
 );
 const imageOutputRoot = path.join(skillRoot, "输出", "资产图");
+const receiptPaths = getImageGenerationReceiptPaths(skillRoot);
 
 const resolveImageOutput = (relativePath) =>
   resolveImageOutputPath(skillRoot, imageOutputRoot, relativePath);
@@ -114,13 +135,6 @@ const builtinPromptFingerprint = makeBuiltinPromptFingerprint(
 
 const queueOutput = resolveImageOutput(item.outputPath);
 await assertSafeOutputPath(imageOutputRoot, queueOutput.absolute);
-if (cleanText(outputPath)) {
-  const requestedOutput = resolveImageOutput(outputPath);
-  await assertSafeOutputPath(imageOutputRoot, requestedOutput.absolute);
-  if (requestedOutput.absolute.toLowerCase() !== queueOutput.absolute.toLowerCase()) {
-    throw new Error(`输出路径与当前队列不一致：${outputPath}`);
-  }
-}
 
 const progress = await readJsonFile(progressPath, {
   fallback: { version: 3, items: {} },
@@ -175,6 +189,12 @@ const lock = await requirePipelineLock(lockPath, {
 if (!cleanText(lock.token)) {
   throw new Error("当前出图锁缺少释放令牌，禁止继续写入");
 }
+const workerReceipt = assertImageGenerationWorkerReceiptMatchesClaim({
+  receipt: await readImageGenerationWorkerReceipt(receiptPaths),
+  item,
+  state: previous,
+  requestedStatus: status,
+});
 
 let nextState;
 if (status === "completed") {
@@ -192,6 +212,14 @@ if (status === "completed") {
     throw new Error(`完成失败：输出文件与生成前旧图完全相同：${item.outputPath}`);
   }
   const updatedAt = new Date().toISOString();
+  const gallery = await writeGenerationGalleryReceipt({
+    skillRoot,
+    item,
+    outputSnapshot: currentOutput,
+    usedPrompt: workerReceipt.usedPrompt,
+    backend: "builtin",
+  });
+  maybeInjectCrash("after_generation_gallery_receipt");
   attemptLedger.builtin = {
     ...builtinAttempt,
     attempts: previousAttempts,
@@ -212,12 +240,25 @@ if (status === "completed") {
       ? { builtinGenerationSession: cleanText(previous.builtinGenerationSession) }
       : {}),
     outputBaseline: baseline,
+    workerReceiptNonce: previous.workerReceiptNonce,
+    file: {
+      sha256: currentOutput.sha256,
+      size: currentOutput.size,
+      width: currentOutput.width,
+      height: currentOutput.height,
+    },
+    galleryReceiptPath: gallery.path,
     finalizationToken: lock.token,
     attemptLedger,
   };
 } else {
-  const failure = cleanText(errorMessage).slice(0, 2000);
-  if (!failure) throw new Error("failed 状态必须提供非空错误信息");
+  const failure = cleanText(workerReceipt.error).slice(0, 2000);
+  if (!failure) throw new Error("failed worker receipt 必须提供非空错误信息");
+  await removeFailedGenerationOutput({
+    imageOutputRoot,
+    outputPath: queueOutput.absolute,
+    outputBaseline: previous.outputBaseline,
+  });
   const updatedAt = new Date().toISOString();
   attemptLedger.builtin = {
     ...builtinAttempt,
@@ -241,6 +282,7 @@ if (status === "completed") {
     finalizationToken: lock.token,
     retryable: previousAttempts < MAX_IMAGE_ATTEMPTS,
     terminal: previousAttempts >= MAX_IMAGE_ATTEMPTS,
+    workerReceiptNonce: previous.workerReceiptNonce,
     attemptLedger,
     ...(isObject(previous.outputBaseline) ? { outputBaseline: previous.outputBaseline } : {}),
   };
@@ -248,6 +290,7 @@ if (status === "completed") {
 
 progress.items[key] = nextState;
 await writeJsonAtomic(progressPath, progress);
+maybeInjectCrash("after_generation_terminal_progress");
 try {
   await releasePipelineLock(lockPath, { token: lock.token });
 } catch (releaseError) {
@@ -273,5 +316,8 @@ try {
     });
   }
 }
+maybeInjectCrash("after_generation_lock_release");
+
+await removeImageGenerationWorkerReceipt(receiptPaths);
 
 console.log(JSON.stringify({ key, ...nextState }, null, 2));

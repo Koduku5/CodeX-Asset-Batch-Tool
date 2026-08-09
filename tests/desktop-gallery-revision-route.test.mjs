@@ -1,0 +1,163 @@
+import assert from 'node:assert/strict';
+import { Readable } from 'node:stream';
+import test from 'node:test';
+
+import { createDesktopRouteHandler } from '../src/server/routes/desktop-routes.mjs';
+import {
+  HttpError,
+  constantTimeTextEqual,
+  requireEmptyBody,
+  requireMethod,
+  sendJson,
+  serviceHttpError
+} from '../src/server/server-http.mjs';
+
+const PROJECT_ID = 'project-a';
+const BATCH_ID = `rev-batch-${'a'.repeat(32)}`;
+const NATIVE_TOKEN = 'native-capability-token-for-gallery-revision-route-tests';
+
+const createRequest = ({ token = NATIVE_TOKEN, body = null, method = 'POST' } = {}) => {
+  const request = Readable.from(body === null ? [] : [Buffer.from(body, 'utf8')]);
+  request.method = method;
+  request.headers = token === null ? {} : { 'x-ka-native-token': token };
+  return request;
+};
+
+const createResponse = () => {
+  const result = { status: null, headers: {}, body: '' };
+  return {
+    result,
+    writeHead(status, headers = {}) {
+      result.status = status;
+      result.headers = headers;
+    },
+    end(body = '') {
+      result.body += String(body);
+    }
+  };
+};
+
+const createHandler = () => createDesktopRouteHandler({
+  HttpError,
+  constantTimeTextEqual,
+  requireEmptyBody,
+  requireMethod,
+  sendJson,
+  serviceHttpError
+});
+
+const endpoint = `/desktop/projects/${PROJECT_ID}/gallery-revisions/${BATCH_ID}/prepare-handoff`;
+
+test('native gallery revision handoff route forwards only the canonical project and batch identifiers', async () => {
+  const calls = [];
+  const response = createResponse();
+  const handoffText = [
+    '任务目录："C:\\trusted\\project-a"',
+    `批次：${BATCH_ID}`,
+    '命令：get_next_image_revision_job.mjs'
+  ].join('\n');
+  await createHandler()(
+    createRequest(),
+    response,
+    endpoint,
+    {
+      galleryRevisionHandoffService: {
+        createNativeBridgeHandoffText: async (input) => {
+          calls.push(input);
+          return handoffText;
+        }
+      }
+    },
+    { nativeCapabilityToken: NATIVE_TOKEN }
+  );
+
+  assert.equal(response.result.status, 200);
+  assert.equal(response.result.headers['cache-control'], 'no-store');
+  assert.deepEqual(calls, [{ projectId: PROJECT_ID, batchId: BATCH_ID }]);
+  assert.deepEqual(JSON.parse(response.result.body), {
+    ok: true,
+    data: { projectId: PROJECT_ID, batchId: BATCH_ID, handoffText }
+  });
+});
+
+test('native gallery revision handoff rejects missing and incorrect native capabilities before dispatch', async () => {
+  let calls = 0;
+  const services = {
+    galleryRevisionHandoffService: {
+      createNativeBridgeHandoffText: async () => {
+        calls += 1;
+        return 'must not dispatch';
+      }
+    }
+  };
+  const handler = createHandler();
+  for (const token of [null, `${NATIVE_TOKEN}-wrong`]) {
+    await assert.rejects(
+      handler(
+        createRequest({ token }),
+        createResponse(),
+        endpoint,
+        services,
+        { nativeCapabilityToken: NATIVE_TOKEN }
+      ),
+      (error) => error instanceof HttpError
+        && error.status === 401
+        && error.code === 'NATIVE_BRIDGE_TOKEN_REQUIRED'
+    );
+  }
+  await assert.rejects(
+    handler(
+      createRequest(),
+      createResponse(),
+      endpoint,
+      services,
+      { nativeCapabilityToken: '' }
+    ),
+    (error) => error instanceof HttpError
+      && error.status === 503
+      && error.code === 'NATIVE_BRIDGE_UNAVAILABLE'
+  );
+  assert.equal(calls, 0);
+});
+
+test('native gallery revision handoff rejects bodies and non-canonical batch identifiers before dispatch', async () => {
+  let calls = 0;
+  const services = {
+    galleryRevisionHandoffService: {
+      createNativeBridgeHandoffText: async () => {
+        calls += 1;
+        return 'must not dispatch';
+      }
+    }
+  };
+  const security = { nativeCapabilityToken: NATIVE_TOKEN };
+  const handler = createHandler();
+
+  await assert.rejects(
+    handler(
+      createRequest({ body: '{"projectRoot":"C:\\\\outside"}' }),
+      createResponse(),
+      endpoint,
+      services,
+      security
+    ),
+    (error) => error instanceof HttpError
+      && error.status === 400
+      && error.code === 'INVALID_REQUEST'
+  );
+
+  const malformedEndpoint = `/desktop/projects/${PROJECT_ID}/gallery-revisions/rev-batch-${'A'.repeat(32)}/prepare-handoff`;
+  await assert.rejects(
+    handler(
+      createRequest(),
+      createResponse(),
+      malformedEndpoint,
+      services,
+      security
+    ),
+    (error) => error instanceof HttpError
+      && error.status === 404
+      && error.code === 'NOT_FOUND'
+  );
+  assert.equal(calls, 0);
+});

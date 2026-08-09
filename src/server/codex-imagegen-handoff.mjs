@@ -414,6 +414,19 @@ export function createCodexImagegenHandoffService({
 
   const getStatus = async (request) => (await inspect(request)).summary;
 
+  // Internal native-host context for other ImageGen work domains. This method
+  // deliberately returns canonical paths and must never be exposed through a
+  // renderer-facing HTTP route.
+  const resolveNativeWorkerContext = async ({ projectId } = {}) => {
+    await verifyBuiltinSkillSnapshot(builtinSkill);
+    const project = await validateProjectRoot(projectId, resolveProjectRoot);
+    return Object.freeze({
+      projectId,
+      projectRoot: project.path,
+      builtinImagegenSkillPath: builtinSkill.path
+    });
+  };
+
   /**
    * Native-host-only payload. Do not expose this method through HTTP or to the renderer:
    * unlike getStatus(), its text deliberately contains the canonical project root and
@@ -427,5 +440,5 @@ export function createCodexImagegenHandoffService({
     return makeHandoffText(request.projectId, project.path, builtinSkill.path);
   };
 
-  return Object.freeze({ getStatus, createNativeBridgeHandoffText });
+  return Object.freeze({ getStatus, createNativeBridgeHandoffText, resolveNativeWorkerContext });
 }

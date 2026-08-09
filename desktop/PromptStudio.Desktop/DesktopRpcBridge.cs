@@ -79,6 +79,7 @@ internal sealed partial class DesktopRpcBridge : IDisposable
                 "selectApiDirectory" => SelectApiDirectory(root),
                 "startApiBatch" => await StartApiBatchAsync(root).ConfigureAwait(true),
                 "prepareBuiltinImagegen" => await PrepareBuiltinImagegenAsync(root).ConfigureAwait(true),
+                "prepareGalleryImageRevision" => await PrepareGalleryImageRevisionAsync(root).ConfigureAwait(true),
                 "authorizeCodex" => AuthorizeCodex(root),
                 "setStudioDrawerOpen" => SetStudioDrawerOpen(root),
                 "saveJsonFile" => await SaveJsonFileAsync(root).ConfigureAwait(true),

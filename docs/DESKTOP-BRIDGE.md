@@ -2,7 +2,7 @@
 
 ## 原则
 
-WebView 只拿到项目 ID 和脱敏 DTO，不拿绝对路径、凭据、完整 Prompt、队列内容、锁令牌或进程控制能力。所有正式写入都通过固定业务接口完成；不存在 `execute(command)`、`writeFile(path)` 或任意参数脚本入口。
+WebView 只拿到项目 ID 和受控 DTO，不拿绝对路径、凭据、完整队列、锁令牌或进程控制能力。图库列表不返回完整 Prompt；只有当前项目内、按精确 `imageId` 查询的单图详情端点可以返回该图 Prompt。所有正式写入都通过固定业务接口完成；不存在 `execute(command)`、`writeFile(path)` 或任意参数脚本入口。
 
 桌面宿主是 .NET 10 WPF + WebView2，不是 WinForms。WebView 中运行 React 19 + Vite 8 构建产物，使用 Tailwind CSS 4、仓库内 shadcn 风格组件、Radix UI 交互原语和 Lucide 图标。上述前端实现不会扩大 Bridge 权限。
 
@@ -13,6 +13,7 @@ window.kaDesktopBridge = {
   selectProject({ projectId, expectedRevision }),
   openProjectDirectory({ projectId, kind }),
   prepareBuiltinImagegen({ projectId }),
+  prepareGalleryImageRevision({ projectId, batchId }),
   setStudioDrawerOpen({ open, width? })
 };
 ```
@@ -20,6 +21,7 @@ window.kaDesktopBridge = {
 - `projectId` 必须是已登记隔离项目的稳定 ID。
 - `kind` 只能是 `project` 或 `output`。
 - `prepareBuiltinImagegen` 只返回 `{ ok: true, data: { projectId, copied: true } }`；包含 canonical 项目根和软件级 Skill 路径的交接文本只进入 .NET 剪贴板。
+- `prepareGalleryImageRevision` 只接受固定格式的 `projectId` 与 `rev-batch-<32位小写十六进制>`；返回复制/派发状态，不把交接文本、项目路径、图片路径或 Prompt 暴露给 WebView。
 - `setStudioDrawerOpen` 的 `open` 必须是布尔值；`width` 可省略，提供时必须是 240–960 之间的有限数字。省略宽度时 WPF 使用 760。
 - 成功打开返回 `{ ok: true, data: { open: true, expandedBy } }`；成功关闭返回 `{ ok: true, data: { open: false, restored } }`。返回值不包含窗口句柄、屏幕坐标或其他系统信息。
 
@@ -37,7 +39,7 @@ window.kaDesktopBridge = {
 ## 双令牌
 
 - WebView token：由 .NET 注入同源 HTTP 请求，用于普通 `/api/`、`/health`、`/shutdown` 和桌面端点的第一层校验。
-- Native token：仅保存在 .NET 与 Node sidecar 进程环境中，不注入 WebView。`POST /desktop/projects/<id>/prepare-imagegen-handoff` 必须同时通过两枚令牌和精确 Origin 校验。
+- Native token：仅保存在 .NET 与 Node sidecar 进程环境中，不注入 WebView。`POST /desktop/projects/<id>/prepare-imagegen-handoff` 和 `POST /desktop/projects/<id>/gallery-revisions/<batchId>/prepare-handoff` 必须同时通过两枚令牌和精确 Origin 校验。
 
 错误响应不得包含交接文本、绝对路径、Skill 路径、队列项或 Prompt。
 
@@ -55,12 +57,17 @@ window.kaDesktopBridge = {
 | `/api/projects/<id>/references/<refId>` | `DELETE` | 删除当前项目参考图。 |
 | `/api/projects/<id>/builtin-batch` | `GET` / `POST` | 读取或保存正式内置批次。 |
 | `/api/projects/<id>/imagegen-handoff` | `GET` | 返回无路径的 ImageGen 交接就绪状态。 |
+| `/api/projects/<id>/gallery` | `GET` | 返回当前项目图库资产、版本摘要和有界 Prompt 预览；不返回完整 Prompt 或队列。 |
+| `/api/projects/<id>/gallery/<imageId>` | `GET` | 仅返回当前项目内这一张图片的 Prompt 详情和来源。 |
+| `/api/projects/<id>/gallery/<imageId>/content` | `GET` | 返回经回执与指纹验证的 PNG 内容。 |
+| `/api/projects/<id>/gallery/<imageId>/current` | `POST` | 更新图库逻辑 current，不替换 canonical 输出文件。 |
+| `/api/projects/<id>/gallery/revisions` | `POST` | 用图片 ID 列表和统一意见创建受控返修批次。 |
 | `/api/prompt/status` | `GET` | 返回 Catalog 指纹、版本与分支摘要。 |
 | `/api/prompt/resolve` | `POST` | 解析模板和已选条件分支。 |
 | `/api/prompt/condition-modules/validate` | `POST` | 校验一个条件分支模块。 |
 | `/api/prompt/condition-modules/<id>` | `PUT` / `DELETE` | 使用 Catalog CAS 保存或删除正式分支。 |
 
-这些接口已经为项目列表与创建、剧本导入、流水线任务、生产快照、参考图、内置批次、提示词解析、正式分支保存/删除和 ImageGen 交接提供真实后端能力。IntinifyCanvas API provider 仍未接通：前端输入只保留在当前窗口，不落盘、不通过 Bridge 传输，也不会启动 API 出图任务。
+图库接口按项目和 `imageId` 校验归属。完整队列永不返回网页；单图 Prompt 详情是有意收窄的例外，列表、返修批量请求和图片内容响应均不携带它。
 
 ## 前端本机配置
 
@@ -104,6 +111,23 @@ WebView 点击
 
 .NET、Node sidecar、Codex SDK 和浏览器都不得调用或模拟内置 `image_gen`，也不得在交接前 claim、建锁、改进度。只有新的可见 Codex 任务具备工具能力。
 
+## 图库返修交接
+
+```text
+WebView 创建返修批次
+  → POST /api/projects/<id>/gallery/revisions（imageIds + 统一意见）
+  → JSON-RPC prepareGalleryImageRevision(projectId, batchId)
+  → .NET 使用 native token 请求受保护的 prepare-handoff
+  → sidecar 复核项目、批次状态、canonical 项目根和软件级 Skill
+  → 仅向 .NET 返回完整 handoffText
+  → .NET 复制并派发到可见的 `返修｜<项目ID>` Codex 任务
+  → Skill 按精确 batchId 逐项领取；每项只使用其 sourceImage 作为唯一参考图
+```
+
+受保护端点为 `POST /desktop/projects/<id>/gallery-revisions/<batchId>/prepare-handoff`，请求体必须为空。绝对项目根、Skill 路径和 worker payload 只存在于 native sidecar → WPF 边界；WPF 返回 WebView 的仅是 `projectId`、`batchId`、剪贴板状态和脱敏派发结果。
+
+每个返修任务写入独立 child 图片与不可变图库回执，初始为待审核；执行器不得覆盖源图或 canonical 图，也不得自行改变图库 current。自动派发失败时，剪贴板仅用于恢复同一受控交接文本。
+
 ## 多项目
 
 每个项目拥有独立剧本、Cache、输出、运行时快照、队列和锁。任务运行器只限制“同一项目同时一个流水线动作”；不同项目可以并发分析、制表、建队或由不同可见 Codex 任务出图。项目卡切换仅改变当前视图。
@@ -111,7 +135,7 @@ WebView 点击
 ## 永久禁止
 
 - 网页提交绝对路径、命令、脚本路径、模型覆盖、API 凭据或锁参数。
-- 网页读取 handoffText、完整队列、完整 Prompt 或参考图磁盘路径。
+- 网页读取 handoffText、完整队列、整批 Prompt 或参考图磁盘路径；单图 Prompt 只能经当前项目的精确 `imageId` 详情端点读取。
 - SDK Agent 调用 `image_gen`、领取内置图片任务或伪造完成回执。
 - 导入同名预设或冲突分支时未经用户确认覆盖。
 - 通过通用 shell、任意文件读写或任意网络桥实现业务动作。
