@@ -12,16 +12,27 @@ WebView 只拿到项目 ID 和受控 DTO，不拿绝对路径、凭据、完整�
 window.kaDesktopBridge = {
   selectProject({ projectId, expectedRevision }),
   openProjectDirectory({ projectId, kind }),
+  openApiBatchSettings({ projectId, ...configuration }),
+  loadApiCatalog({ projectId, baseUrl, username, password }),
+  selectApiDirectory({ purpose }),
+  startApiBatch({ projectId, operation, ...configuration }),
+  getApiBatchStatus({ projectId }),
   prepareBuiltinImagegen({ projectId }),
   prepareGalleryImageRevision({ projectId, batchId }),
-  setStudioDrawerOpen({ open, width? })
+  authorizeCodex(),
+  setStudioDrawerOpen({ open, width? }),
+  saveJsonFile({ suggestedName, jsonText })
 };
 ```
 
 - `projectId` 必须是已登记隔离项目的稳定 ID。
 - `kind` 只能是 `project` 或 `output`。
-- `prepareBuiltinImagegen` 只返回 `{ ok: true, data: { projectId, copied: true } }`；包含 canonical 项目根和软件级 Skill 路径的交接文本只进入 .NET 剪贴板。
+- API 登录、项目/模型目录、目录选择、启动和状态查询只接受固定字段；密码、JWT 和绝对目录不会通过普通网页接口返回或写入项目文件。目录选择只向 WebView 返回有界、不透明的临时 selection token，正式启动时由 .NET 换回已选绝对路径。
+- `openApiBatchSettings` 是旧客户端兼容入口，只校验配置并返回 deprecated 回执，不再绕过 supervisor 启动脚本。
+- `prepareBuiltinImagegen` 返回脱敏调度回执；包含 canonical 项目根和软件级 Skill 路径的交接文本只进入 .NET 调度器或失败恢复剪贴板。
 - `prepareGalleryImageRevision` 只接受固定格式的 `projectId` 与 `rev-batch-<32位小写十六进制>`；返回复制/派发状态，不把交接文本、项目路径、图片路径或 Prompt 暴露给 WebView。
+- `authorizeCodex` 只尝试打开 Codex App；剧本 Agent 的内置 CLI 登录由受控 `/api/codex-agent/authorize` 接口启动，两种授权路径不能互相冒充。
+- `saveJsonFile` 对 JSON 文本和文件名设有上限，只能由用户在系统保存对话框中选择目标，并使用同目录原子替换。
 - `setStudioDrawerOpen` 的 `open` 必须是布尔值；`width` 可省略，提供时必须是 240–960 之间的有限数字。省略宽度时 WPF 使用 760。
 - 成功打开返回 `{ ok: true, data: { open: true, expandedBy } }`；成功关闭返回 `{ ok: true, data: { open: false, restored } }`。返回值不包含窗口句柄、屏幕坐标或其他系统信息。
 
@@ -52,6 +63,10 @@ window.kaDesktopBridge = {
 | `/api/projects/<id>/tasks` | `POST` | 启动固定白名单任务。 |
 | `/api/projects/<id>/tasks/<taskId>` | `GET` | 读取脱敏、有界任务状态。 |
 | `/api/projects/<id>/workbench/snapshot` | `GET` | 读取当前项目生产快照。 |
+| `/api/projects/<id>/stage-timings` | `GET` / `PUT` | 读取或串行、原子持久化阶段计时。 |
+| `/api/projects/<id>/pending-assets` | `GET` | 读取待确认资产及来源/世界观/revision 快照。 |
+| `/api/projects/<id>/pending-assets/resolve` | `POST` | 暂存、撤销或正式应用人工决定。 |
+| `/api/projects/<id>/agent-chat/*` | `GET` / `POST` | 读写项目隔离的 Agent 会话与提案确认状态。 |
 | `/api/projects/<id>/references` | `GET` | 列出当前项目参考图摘要。 |
 | `/api/projects/<id>/references/<style>/<sheet>` | `PUT` | 按固定风格/类别导入参考图。 |
 | `/api/projects/<id>/references/<refId>` | `DELETE` | 删除当前项目参考图。 |
@@ -66,19 +81,26 @@ window.kaDesktopBridge = {
 | `/api/prompt/resolve` | `POST` | 解析模板和已选条件分支。 |
 | `/api/prompt/condition-modules/validate` | `POST` | 校验一个条件分支模块。 |
 | `/api/prompt/condition-modules/<id>` | `PUT` / `DELETE` | 使用 Catalog CAS 保存或删除正式分支。 |
+| `/desktop/prompt-preset-state` | `GET` / `PUT` | 读取或原子保存桌面预设状态。 |
+| `/desktop/projects/<id>/api-catalog` | `POST` | 使用进程内凭据读取无限画板项目和模型。 |
+| `/desktop/projects/<id>/start-api-batch` | `POST` | 经项目空闲锁和唯一 supervisor 启动 API 批次。 |
+| `/desktop/projects/<id>/api-batch-status` | `GET` | 按 job ID 读取批次状态。 |
 
 图库接口按项目和 `imageId` 校验归属。完整队列永不返回网页；单图 Prompt 详情是有意收窄的例外，列表、返修批量请求和图片内容响应均不携带它。
 
+这些接口已经为项目列表与创建、剧本导入、流水线任务、生产快照、阶段计时、待确认资产、Agent 会话、参考图、内置批次、提示词解析、正式分支、ImageGen 交接和 Infinite Canvas API 批次提供真实后端能力。API 凭据只在桌面进程和受控子进程中短暂存在；任务由 `api-batch-supervisor.mjs` 统一持有 job ID、状态和同项目互斥，旧配置 RPC 不再直接启动无头脚本。
+
 ## 前端本机配置
 
-预设卡片是 Prompt Studio 开发者工作台的本机配置，不新增通用文件系统 RPC：
+预设卡片是 Prompt Studio 开发者工作台的桌面业务状态，不新增通用文件系统 RPC：
 
 - 支持重命名、删除、导出和一次选择多个文件导入；
 - 预设按名称或稳定 ID 检测冲突，分支按稳定 ID 检测冲突；
 - 有冲突时先显示覆盖确认，取消不会写入任何导入内容，确认后才覆盖本机版本；
 - 删除预设卡片只删除本机工作台预设，不会隐式删除正式 Prompt Catalog 分支；正式分支删除仍走带 Catalog 指纹的业务接口。
+- 完整预设状态由 sidecar 校验统一 schema 后原子写入软件根的版本化 JSON；前端加载和导入使用编辑 generation，旧异步响应不能覆盖用户的新编辑。该本机状态没有跨进程 CAS，默认依赖桌面单实例边界；正式共享 Catalog 另用 fingerprint CAS。
 
-标准界面动效默认开启；用户可切换“减少动效”，使动画与过渡缩短到近乎即时。动效偏好只保存在 WebView 本机存储中，不经过 Bridge。
+标准界面动效默认开启；用户可切换“减少动效”，使动画与过渡缩短到近乎即时。动效等可丢失偏好可以保存在 WebView 本机存储中；预设、项目批次字段、计时和任务状态不得只保存在 WebView。
 
 ## 固定项目任务
 
@@ -88,13 +110,17 @@ window.kaDesktopBridge = {
 - `split`
 - `analyze-screenplay`
 - `build-world-overview`
+- `complete-asset-visual-specs`
 - `validate-and-build-workbook`
+- `build-scoped-workbook`
 - `build-builtin-queue`
 - `classify-prompt-branches`
+- `finalize-after-confirmation`
+- `run-full-pipeline`
 
 领取图片和生成图片不是 SDK task action。`claim-next-builtin-image` 与 `generate-next-builtin-image` 必须拒绝。
 
-SDK Agent 固定读取软件级 `ka-script-pipeline` Skill，只能在选定项目根中写入。项目根中的 `SKILL.md` 不可信，也不会被读取。`classify-prompt-branches` 先建立受控候选，Agent 只返回候选稳定 ID，服务端校验后原子写入匹配并重建最终队列。
+SDK Agent 固定读取软件级 `ka-script-pipeline` Skill。分集分析、世界观、视觉规格和分类回合均以 read-only sandbox 运行；需要落盘的分页、分析、规格、匹配和进度由固定 bridge/脚本按 schema、指纹和事务协议提交。项目根中的 `SKILL.md` 不可信，也不会被读取。`classify-prompt-branches` 先建立受控候选，Agent 只返回候选稳定 ID，服务端校验后原子写入匹配并重建最终队列。
 
 ## ImageGen 交接
 
@@ -104,8 +130,8 @@ WebView 点击
   → JSON-RPC prepareBuiltinImagegen(projectId)
   → .NET 使用 native token 请求 sidecar
   → sidecar 只读复核队列/批次/进度/锁及公共 Skill SHA-256
-  → .NET 复制交接文本
-  → 用户在新的可见 Codex 任务中粘贴
+  → .NET 建立新的可见 Codex 任务并提交精确交接文本
+  → 深链或提交失败时才复制到剪贴板供人工恢复
   → ka-builtin-imagegen Skill 每次 claim 一项、调用内置 image_gen、回写一项
 ```
 
@@ -130,7 +156,7 @@ WebView 创建返修批次
 
 ## 多项目
 
-每个项目拥有独立剧本、Cache、输出、运行时快照、队列和锁。任务运行器只限制“同一项目同时一个流水线动作”；不同项目可以并发分析、制表、建队或由不同可见 Codex 任务出图。项目卡切换仅改变当前视图。
+每个项目拥有独立剧本、Cache、输出、运行时快照、队列和锁。剧本最终替换、pending 决策、流水线动作和 API 批次都进入同项目协调边界；同一项目不会在修改源剧本时同时提交旧分析或交付物。不同项目可以并发分析、制表、建队或由不同可见 Codex 任务出图。项目卡切换仅改变当前视图，后台轮询和阶段计时继续更新。
 
 ## 永久禁止
 
