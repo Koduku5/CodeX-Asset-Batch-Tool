@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.IO;
 using System.Net.Http;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -161,7 +162,19 @@ internal sealed partial class DesktopRpcBridge
         if (!exists) throw new RpcException(-32004, "项目不存在或当前不可用。");
     }
 
-    private void Post(object payload) => _webView.PostWebMessageAsJson(JsonSerializer.Serialize(payload, JsonOptions));
+    private void Post(object payload)
+    {
+        if (Volatile.Read(ref _disposed) != 0) return;
+        try
+        {
+            _webView.PostWebMessageAsJson(JsonSerializer.Serialize(payload, JsonOptions));
+        }
+        catch (Exception error) when (Volatile.Read(ref _disposed) != 0
+            && error is InvalidOperationException or ObjectDisposedException or COMException)
+        {
+            // The window is closing; pending RPC responses and progress are no longer observable.
+        }
+    }
 
     private static JsonElement NullId()
     {
@@ -169,7 +182,11 @@ internal sealed partial class DesktopRpcBridge
         return document.RootElement.Clone();
     }
 
-    public void Dispose() => _apiDirectorySelections.Clear();
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        _apiDirectorySelections.Clear();
+    }
 
     [GeneratedRegex("^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$", RegexOptions.CultureInvariant)]
     private static partial Regex ProjectIdPattern();

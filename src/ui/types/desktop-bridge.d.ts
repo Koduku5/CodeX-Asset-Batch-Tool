@@ -38,6 +38,9 @@ type KaDesktopBridge = {
   getApiBatchStatus?: (input: { projectId: string }) => Promise<DesktopBridgeRecord>
   prepareBuiltinImagegen?: (input: { projectId: string }) => Promise<unknown>
   authorizeCodex?: () => Promise<DesktopBridgeRecord>
+  checkForUpdate?: () => Promise<DesktopBridgeRecord>
+  downloadUpdate?: () => Promise<DesktopBridgeRecord>
+  installUpdate?: () => Promise<DesktopBridgeRecord>
   saveJsonFile?: (input: { suggestedName: string; jsonText: string }) => Promise<DesktopBridgeRecord>
   selectProject?: (input: { projectId: string; expectedRevision: number }) => Promise<unknown>
 }

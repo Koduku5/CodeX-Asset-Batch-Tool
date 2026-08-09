@@ -47,9 +47,9 @@ KA Asset Batch 是面向剧本资产生产的 Windows 桌面软件。它把项�
 
 ### 1.4 更新与卸载
 
-- 更新：直接运行版本号更高的安装包。固定 `AppId` 会识别旧版本并覆盖程序文件，不覆盖 `workspace`。
+- 更新：在软件内手动点击“检查更新”后，程序才会访问公开的 GitHub Releases。发现新版本后由用户确认下载和安装；安装包会先通过 SHA-256 校验，固定 `AppId` 会识别旧版本并覆盖程序文件，但不覆盖 `workspace`。
 - 卸载：从 Windows“已安装的应用”卸载。卸载结束时会询问是否同时删除全部项目、Cache、输出、队列和路由预设；默认选择“否”即可保留数据。
-- 当前没有联网自动更新服务。发布新版本仍需分发新的安装程序。
+- 软件启动时不会联网检查，也不会在后台静默下载更新；不点击“检查更新”就不会发起更新请求。仍可直接运行版本号更高的安装包覆盖升级。
 
 > 安装包当前未使用商业 Authenticode 代码签名证书。首次在其他电脑运行时可能出现 Windows SmartScreen 提示；发布者应同时提供 `SHA256SUMS.txt` 供接收者核对文件完整性。
 
@@ -424,7 +424,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\packaging\build-release.ps
 
 `-Offline` 会使用 npm 离线缓存，并关闭 NuGet 审计、忽略不可达源；缺少所需 npm 包或 NuGet 包时仍会失败，不会临时从 PATH 或外部 Codex 目录补运行时。
 
-默认输出为 `artifacts/release/KA-Asset-Batch/`，也可通过 `-OutputRoot` 指定 `artifacts` 下的其他目录。脚本会：自包含发布 .NET 10 WPF；按 sidecar lockfile 执行生产依赖安装；复制指定的 Node、Python 和 `artifact-tool` 模块根；验证 Node/Python 版本及 Python/Node 必需包；写入 `runtime-contract.json`、`runtime-manifest.json`；移除 PDB/XML；最后生成逐文件大小和 SHA-256 的 `release-manifest.json`。发行目录禁止包含 `workspace`、`.local` 和测试目录。
+默认输出为 `artifacts/release/KA-Asset-Batch/`，也可通过 `-OutputRoot` 指定 `artifacts` 下的其他目录。脚本会：校验根 `package.json` 与桌面项目的版本一致；自包含发布 .NET 10 WPF；按 sidecar lockfile 执行生产依赖安装；复制指定的 Node、Python 和 `artifact-tool` 模块根；验证 Node/Python 版本及 Python/Node 必需包；写入 `runtime-contract.json`、`runtime-manifest.json`；把 `packaging/update-config.json` 复制到发布根；移除 PDB/XML；最后生成逐文件大小和 SHA-256 的 `release-manifest.json`。发行目录禁止包含 `workspace`、`.local` 和测试目录。
 
 发行目录中的主要运行文件为：
 
@@ -433,6 +433,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\packaging\build-release.ps
 - `runtime/node/`：固定 Node.js 和 `@oai/artifact-tool` 模块根；
 - `runtime/python/`：固定 Python 及文档/图片依赖；
 - `runtime/runtime-contract.json`、`runtime/runtime-manifest.json`：运行时合同与本次构建解析结果；
+- `update-config.json`：公开 GitHub Release 更新源，默认指向 `Koduku5/CodeX-Asset-Batch-Tool`；客户端只在用户手动检查时使用该配置，不会在启动时联网；
 - `release-manifest.json`：发行目录逐文件清单和哈希。
 
 ### 7.4 构建安装包
@@ -456,8 +457,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\packaging\build-installer.
 
 - `artifacts/installer/KA-Asset-Batch-Setup-1.0.0.exe`
 - `artifacts/installer/SHA256SUMS.txt`
+- `artifacts/installer/update-manifest.json`
 
-脚本先运行完整检查，再构建发行目录；若 `artifacts/prerequisites/MicrosoftEdgeWebview2Setup.exe` 不存在，会下载并验证微软签名的 WebView2 官方引导程序，最后调用 Inno Setup 6。`-SkipChecks` 只适合本地重复调试，正式发布不应跳过检查。`build-installer.ps1` 当前没有 `-Offline` 参数，依赖还没有进入 npm/NuGet 缓存或首次获取 WebView2 引导程序时需要联网。不要从 `bin/Release` 或源码目录手工打包，那些位置可能包含开发依赖和测试数据。
+脚本先校验根 `package.json` 与桌面项目版本一致并运行完整检查，再构建发行目录；若 `artifacts/prerequisites/MicrosoftEdgeWebview2Setup.exe` 不存在，会下载并验证微软签名的 WebView2 官方引导程序，最后调用 Inno Setup 6。`SHA256SUMS.txt` 保持标准的 `<64 位十六进制哈希><两个空格><安装包文件名>` 格式，`update-manifest.json` 提供同一安装包的结构化版本、大小和哈希信息。`-SkipChecks` 只适合本地重复调试，正式发布不应跳过检查。`build-installer.ps1` 当前没有 `-Offline` 参数，依赖还没有进入 npm/NuGet 缓存或首次获取 WebView2 引导程序时需要联网。不要从 `bin/Release` 或源码目录手工打包，那些位置可能包含开发依赖和测试数据。
+
+自动更新交接可使用 `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /KAUPDATE=1 /RESTARTAPP=1` 启动安装包。只有静默模式同时带有 `KAUPDATE=1` 和 `RESTARTAPP=1` 时，安装完成才会重新启动应用；普通安装与手工覆盖安装的启动行为不变。
 
 ## 8. 二次开发指南
 
@@ -501,7 +505,19 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\packaging\build-installer.
 4. 执行 `npm run check`。
 5. 准备并固定 Node、Python、`artifact-tool` 三个发行输入，执行 `npm run build:installer`。
 6. 在干净 Windows 用户环境执行安装、启动、覆盖安装、卸载和数据保留测试。
-7. 发布安装程序和 `SHA256SUMS.txt`；有代码签名证书时，对 EXE 和安装程序签名后再发布。
+7. 把安装程序和 `SHA256SUMS.txt` 作为同一个公开 GitHub Release 的资源发布；`update-manifest.json` 可同时上传供人工或后续工具读取。有代码签名证书时，对 EXE 和安装程序签名并重新生成校验资源后再发布。
+
+### 8.6 发布在线更新
+
+客户端只接受格式严格一致的稳定 Release：
+
+- Release 标签必须是 `vX.Y.Z`，例如 `v1.1.0`；不能使用草稿或 Pre-release，并应在 GitHub 中标记为 Latest release。
+- 安装包必须精确命名为 `KA-Asset-Batch-Setup-X.Y.Z.exe`，版本须与标签一致。
+- 同一个 Release 必须包含精确命名的 `SHA256SUMS.txt`；构建脚本已经生成所需格式。
+- 发布前应同时更新根 `package.json` 和桌面项目中的 `<Version>`；版本不一致时构建会直接失败。
+- 更新源由 `packaging/update-config.json` 指定。默认仓库当前为公开仓库；如果以后把源码仓库设为私有，应把这里改成单独的公开 Release 仓库。
+
+发布后，旧版本用户在监听主页面点击“检查更新”即可检测。软件不会在启动时自动请求 GitHub。
 
 ## 9. 故障排查
 
@@ -527,7 +543,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\packaging\build-installer.
 ## 10. 当前边界
 
 - 仅发布 Windows x64 桌面版。
-- 没有在线自动更新服务器，使用新版安装包覆盖升级。
+- 在线更新使用公开 GitHub Releases，且只在用户手动点击“检查更新”时联网；没有启动检查或后台静默下载。
 - Codex 内置 ImageGen 仍以 Codex App 任务为执行权来源；Node SDK 不冒充图像生成能力。
 - Infinite Canvas 作业状态只保存在当前 sidecar 内存中；队列和单项进度会落在项目里，但关闭桌面程序后不能承诺恢复原 job ID。
 - Agent 对话当前只保留每个项目最新一份快照；运行中的会话在 sidecar 重启后按中断处理。

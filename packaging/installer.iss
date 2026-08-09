@@ -61,6 +61,7 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; WorkingDi
 [Run]
 Filename: "{tmp}\MicrosoftEdgeWebview2Setup.exe"; Parameters: "/silent /install"; StatusMsg: "正在安装 Microsoft Edge WebView2 Runtime…"; Flags: waituntilterminated; Check: NeedWebView2
 Filename: "{app}\{#MyAppExeName}"; Description: "启动 {#MyAppName}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#MyAppExeName}"; Flags: nowait skipifdoesntexist; Check: ShouldRestartAfterSilentUpdate
 
 [Code]
 const
@@ -82,6 +83,13 @@ begin
     RegQueryStringValue(HKLM32, 'SOFTWARE\Microsoft\EdgeUpdate\Clients\' + WebView2ClientId, 'pv', Version) or
     RegQueryStringValue(HKCU32, 'Software\Microsoft\EdgeUpdate\Clients\' + WebView2ClientId, 'pv', Version)
   );
+end;
+
+function ShouldRestartAfterSilentUpdate: Boolean;
+begin
+  Result := WizardSilent and
+    (CompareText(ExpandConstant('{param:KAUPDATE|0}'), '1') = 0) and
+    (CompareText(ExpandConstant('{param:RESTARTAPP|0}'), '1') = 0);
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);

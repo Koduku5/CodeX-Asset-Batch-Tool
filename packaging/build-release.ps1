@@ -11,8 +11,12 @@ param(
 $ErrorActionPreference = 'Stop'
 $sourceRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $artifactsRoot = [System.IO.Path]::GetFullPath((Join-Path $sourceRoot 'artifacts'))
-$package = Get-Content (Join-Path $sourceRoot 'package.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-if ([string]::IsNullOrWhiteSpace($Version)) { $Version = [string]$package.version }
+. (Join-Path $PSScriptRoot 'release-version.ps1')
+$Version = Resolve-ReleaseVersion -SourceRoot $sourceRoot -RequestedVersion $Version
+if ($Version -notmatch '^\d+\.\d+\.\d+$') {
+    throw "Release version must use numeric X.Y.Z format so the desktop assembly version is deterministic: $Version"
+}
+$desktopBinaryVersion = "$Version.0"
 if ([string]::IsNullOrWhiteSpace($OutputRoot)) {
     $OutputRoot = Join-Path $artifactsRoot 'release\KA-Asset-Batch'
 }
@@ -56,6 +60,19 @@ if (-not (Test-Path -LiteralPath $artifactToolSource -PathType Leaf)) {
     throw "Node module root is missing @oai/artifact-tool: $nodeModulesSourceRoot"
 }
 
+$updateConfigSource = Join-Path $PSScriptRoot 'update-config.json'
+$updateConfig = Get-Content -LiteralPath $updateConfigSource -Raw -Encoding UTF8 | ConvertFrom-Json
+if ($updateConfig.schemaVersion -ne 1) {
+    throw "Unsupported update configuration schema version: $($updateConfig.schemaVersion)"
+}
+if ($updateConfig.enabled -isnot [bool]) {
+    throw 'Update configuration enabled must be a boolean.'
+}
+if ([string]::IsNullOrWhiteSpace([string]$updateConfig.owner) -or
+    [string]::IsNullOrWhiteSpace([string]$updateConfig.repository)) {
+    throw 'Update configuration must declare a non-empty owner and repository.'
+}
+
 if (Test-Path -LiteralPath $releaseRoot) {
     Remove-Item -LiteralPath $releaseRoot -Recurse -Force
 }
@@ -77,6 +94,9 @@ $dotnetPublishArgs = @(
     '-c', 'Release',
     '-r', 'win-x64',
     '--self-contained', 'true',
+    "-p:Version=$Version",
+    "-p:AssemblyVersion=$desktopBinaryVersion",
+    "-p:FileVersion=$desktopBinaryVersion",
     "-p:PublishDir=$releaseRoot\"
 )
 if ($Offline) {
@@ -136,6 +156,7 @@ Get-ChildItem -LiteralPath $releaseRoot -Recurse -File |
     Where-Object { $_.Extension -in @('.pdb', '.xml') } |
     Remove-Item -Force
 Copy-Item -LiteralPath (Join-Path $sourceRoot 'README.md') -Destination (Join-Path $releaseRoot 'README.md') -Force
+Copy-Item -LiteralPath $updateConfigSource -Destination (Join-Path $releaseRoot 'update-config.json') -Force
 
 $forbidden = @('workspace', '.local', 'tests')
 foreach ($name in $forbidden) {
@@ -152,6 +173,7 @@ $requiredFiles = @(
     'runtime\node\node_modules\@oai\artifact-tool\package.json',
     'runtime\runtime-contract.json',
     'runtime\runtime-manifest.json',
+    'update-config.json',
     'sidecar\src\server\desktop-entry.mjs',
     'sidecar\dist\renderer\index.html',
     'sidecar\node_modules\@openai\codex-sdk\package.json',

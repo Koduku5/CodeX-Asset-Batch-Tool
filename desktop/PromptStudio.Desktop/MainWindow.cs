@@ -64,7 +64,10 @@ internal sealed partial class MainWindow : Window
                 _sidecar,
                 _webView.CoreWebView2,
                 SetStudioDrawerOpen,
-                SaveJsonFileAsync);
+                SaveJsonFileAsync,
+                CheckForUpdateAsync,
+                DownloadUpdateAsync,
+                InstallUpdateAsync);
             await _webView.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(DesktopBridgeScript);
             _webView.Visibility = Visibility.Visible;
             _loading.Visibility = Visibility.Collapsed;
@@ -181,6 +184,7 @@ internal sealed partial class MainWindow : Window
         _closing = true;
         _lifetime.Cancel();
         _bridge?.Dispose();
+        _updateCoordinator.Dispose();
         _sidecar?.Dispose();
         _webView.Dispose();
         _lifetime.Dispose();
