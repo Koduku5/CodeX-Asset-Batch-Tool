@@ -17,7 +17,11 @@ internal sealed partial class DesktopRpcBridge : IDisposable
     private readonly CoreWebView2 _webView;
     private readonly Func<bool, double?, object> _setStudioDrawerOpen;
     private readonly Func<string, string, Task<object>> _saveJsonFile;
+    private readonly Func<Task<object>> _checkForUpdate;
+    private readonly Func<IProgress<UpdateDownloadProgress>, Task<object>> _downloadUpdate;
+    private readonly Func<Task<object>> _installUpdate;
     private readonly Dictionary<string, (string Purpose, string Path)> _apiDirectorySelections = new(StringComparer.Ordinal);
+    private int _disposed;
     private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
 
@@ -25,16 +29,23 @@ internal sealed partial class DesktopRpcBridge : IDisposable
         DesktopSidecar sidecar,
         CoreWebView2 webView,
         Func<bool, double?, object> setStudioDrawerOpen,
-        Func<string, string, Task<object>> saveJsonFile)
+        Func<string, string, Task<object>> saveJsonFile,
+        Func<Task<object>> checkForUpdate,
+        Func<IProgress<UpdateDownloadProgress>, Task<object>> downloadUpdate,
+        Func<Task<object>> installUpdate)
     {
         _sidecar = sidecar;
         _webView = webView;
         _setStudioDrawerOpen = setStudioDrawerOpen;
         _saveJsonFile = saveJsonFile;
+        _checkForUpdate = checkForUpdate;
+        _downloadUpdate = downloadUpdate;
+        _installUpdate = installUpdate;
     }
 
     public async Task HandleAsync(string message)
     {
+        if (Volatile.Read(ref _disposed) != 0) return;
         JsonElement id = NullId();
         try
         {
@@ -82,6 +93,9 @@ internal sealed partial class DesktopRpcBridge : IDisposable
                 "prepareBuiltinImagegen" => await PrepareBuiltinImagegenAsync(root).ConfigureAwait(true),
                 "prepareGalleryImageRevision" => await PrepareGalleryImageRevisionAsync(root).ConfigureAwait(true),
                 "authorizeCodex" => AuthorizeCodex(root),
+                "checkForUpdate" => await CheckForUpdateAsync(root).ConfigureAwait(true),
+                "downloadUpdate" => await DownloadUpdateAsync(root).ConfigureAwait(true),
+                "installUpdate" => await InstallUpdateAsync(root).ConfigureAwait(true),
                 "setStudioDrawerOpen" => SetStudioDrawerOpen(root),
                 "saveJsonFile" => await SaveJsonFileAsync(root).ConfigureAwait(true),
                 _ => throw new RpcException(-32601, "不支持此桌面操作。")

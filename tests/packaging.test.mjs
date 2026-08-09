@@ -30,6 +30,9 @@ test('release build is self-contained and installs only production dependencies'
   assert.match(release, /runtime-manifest\.json/u);
   assert.doesNotMatch(release, /Get-Command node\.exe/u);
   assert.match(release, /release-manifest\.json/u);
+  assert.match(release, /update-config\.json/u);
+  assert.match(release, /-p:AssemblyVersion=\$desktopBinaryVersion/u);
+  assert.match(release, /-p:FileVersion=\$desktopBinaryVersion/u);
   assert.match(release, /Release directory is missing required file/u);
   assert.match(release, /@openai\\codex\\bin\\codex\.js/u);
   assert.match(release, /@openai\\codex-win32-x64\\vendor\\x86_64-pc-windows-msvc\\bin\\codex\.exe/u);
@@ -62,6 +65,9 @@ test('installer uses a stable identity, supports upgrade, and preserves workspac
 
   assert.match(installer, /AppId=\{\{8A203E5B-7C41-4BA3-A3D9-E69B3109429E\}/u);
   assert.match(installer, /CloseApplications=yes/u);
+  assert.match(installer, /ShouldRestartAfterSilentUpdate/u);
+  assert.match(installer, /\{param:KAUPDATE\|0\}/u);
+  assert.match(installer, /\{param:RESTARTAPP\|0\}/u);
   assert.match(installer, /MicrosoftEdgeWebview2Setup\.exe/u);
   assert.match(installer, /DirExists\(WorkspacePath\)[\s\S]*MB_YESNO/u);
   assert.match(installer, /LocalStatePath := ExpandConstant\('\{app\}\\\.local'\)/u);
@@ -70,7 +76,12 @@ test('installer uses a stable identity, supports upgrade, and preserves workspac
   assert.match(installer, /WebView 用户数据/u);
   assert.match(installer, /MB_YESNO or MB_DEFBUTTON2/u);
   assert.match(installer, /not UninstallSilent/u);
-  assert.doesNotMatch(installer, /\[UninstallDelete\][\s\S]*workspace/iu);
+  const uninstallDelete = installer.match(/\[UninstallDelete\]([\s\S]*?)(?=\r?\n\[[A-Za-z]+\]|$)/u)?.[1] ?? '';
+  assert.match(uninstallDelete, /Type:\s*files;\s*Name:\s*"\{localappdata\}\\KA Asset Batch\\updates\\KA-Asset-Batch-Setup-\*\.exe"/u);
+  assert.match(uninstallDelete, /Type:\s*files;\s*Name:\s*"\{localappdata\}\\KA Asset Batch\\updates\\KA-Asset-Batch-Setup-\*\.exe\.partial"/u);
+  assert.match(uninstallDelete, /Type:\s*dirifempty;\s*Name:\s*"\{localappdata\}\\KA Asset Batch\\updates"/u);
+  assert.doesNotMatch(uninstallDelete, /filesandordirs/iu);
+  assert.doesNotMatch(uninstallDelete, /workspace|\\\.local/iu);
   assert.doesNotMatch(installer, /Source:.*workspace/iu);
 });
 
@@ -80,6 +91,7 @@ test('installer build verifies prerequisites and emits a checksum', async () => 
   assert.match(build, /Get-AuthenticodeSignature/u);
   assert.match(build, /SignerCertificate\.Subject -notmatch 'Microsoft'/u);
   assert.match(build, /SHA256SUMS\.txt/u);
+  assert.match(build, /update-manifest\.json/u);
   assert.match(build, /-NodeRuntimeRoot \$NodeRuntimeRoot -PythonRuntimeRoot \$PythonRuntimeRoot -NodeModulesRoot \$NodeModulesRoot/u);
 });
 

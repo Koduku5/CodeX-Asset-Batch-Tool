@@ -9,8 +9,8 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $sourceRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
-$package = Get-Content (Join-Path $sourceRoot 'package.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-if ([string]::IsNullOrWhiteSpace($Version)) { $Version = [string]$package.version }
+. (Join-Path $PSScriptRoot 'release-version.ps1')
+$Version = Resolve-ReleaseVersion -SourceRoot $sourceRoot -RequestedVersion $Version
 
 Push-Location $sourceRoot
 try {
@@ -56,6 +56,20 @@ if (-not $installer) { throw 'Installer compile finished but the expected output
 $hash = (Get-FileHash -LiteralPath $installer.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
 $hashLine = "$hash  $($installer.Name)"
 $hashLine | Set-Content -LiteralPath (Join-Path $installerRoot 'SHA256SUMS.txt') -Encoding ASCII
+$updateManifest = [ordered]@{
+    schemaVersion = 1
+    product = 'KA Asset Batch'
+    version = $Version
+    target = 'win-x64'
+    asset = [ordered]@{
+        name = $installer.Name
+        bytes = $installer.Length
+        sha256 = $hash
+    }
+    checksumAsset = 'SHA256SUMS.txt'
+}
+$updateManifest | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $installerRoot 'update-manifest.json') -Encoding UTF8
 
 Write-Host "INSTALLER_READY=$($installer.FullName)"
 Write-Host "INSTALLER_SHA256=$hash"
+Write-Host "UPDATE_MANIFEST_READY=$(Join-Path $installerRoot 'update-manifest.json')"

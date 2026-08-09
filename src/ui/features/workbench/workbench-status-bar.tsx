@@ -26,7 +26,9 @@ import {
 } from "@/features/workbench/workbench-utils"
 import {
   type JsonRecord,
+  type ToastState,
 } from "@/features/workbench/workbench-types"
+import { SoftwareUpdateControl } from "@/features/workbench/software-update-control"
 import { cn } from "@/lib/utils"
 
 export function WorkbenchStatusBar({
@@ -34,6 +36,7 @@ export function WorkbenchStatusBar({
   projectElapsedSeconds,
   motionMode,
   resolvedTheme,
+  notify,
   toggleMotion,
   toggleTheme,
 }: {
@@ -41,6 +44,7 @@ export function WorkbenchStatusBar({
   projectElapsedSeconds: number | undefined
   motionMode: "full" | "reduced"
   resolvedTheme: string | undefined
+  notify: (message: string, tone?: ToastState["tone"]) => void
   toggleMotion: () => void
   toggleTheme: () => void
 }) {
@@ -54,6 +58,7 @@ export function WorkbenchStatusBar({
         <span className="hidden shrink-0 xl:inline">刷新 {formatTime(summary.observedAt)}</span>
         <span className="hidden shrink-0 xl:inline">提示词库 正式注册表</span>
       </div>
+      <SoftwareUpdateControl notify={notify} />
       <Tooltip><TooltipTrigger asChild><Button variant="ghost" size="icon-sm" onClick={toggleMotion} aria-label={motionMode === "full" ? "减少界面动效" : "开启动效"}><Sparkles className={cn(motionMode === "reduced" && "opacity-40")} /></Button></TooltipTrigger><TooltipContent>{motionMode === "full" ? "当前：标准动效" : "当前：减少动效"}</TooltipContent></Tooltip>
       <Tooltip><TooltipTrigger asChild><Button variant="ghost" size="icon-sm" onClick={toggleTheme} aria-label="切换主题">{resolvedTheme === "dark" ? <Sun /> : <Moon />}</Button></TooltipTrigger><TooltipContent>切换明暗主题</TooltipContent></Tooltip>
     </header>

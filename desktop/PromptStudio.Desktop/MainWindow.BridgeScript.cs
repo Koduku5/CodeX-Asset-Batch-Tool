@@ -8,7 +8,12 @@ internal sealed partial class MainWindow
           let sequence = 0;
           window.chrome.webview.addEventListener('message', event => {
             const message = event.data;
-            if (!message || message.jsonrpc !== '2.0' || !pending.has(message.id)) return;
+            if (!message || message.jsonrpc !== '2.0') return;
+            if (message.method === 'updateDownloadProgress' && message.params) {
+              window.dispatchEvent(new CustomEvent('ka-desktop-update-progress', { detail: message.params }));
+              return;
+            }
+            if (!pending.has(message.id)) return;
             const waiter = pending.get(message.id);
             pending.delete(message.id);
             clearTimeout(waiter.timer);
@@ -71,6 +76,18 @@ internal sealed partial class MainWindow
               authorizeCodex: () => call('authorizeCodex', {}).then(
                 data => ({ ok: true, data }),
                 error => ({ ok: false, error: { code: 'DESKTOP_BRIDGE_ERROR', message: error.message || 'Codex 授权界面打开失败' } })
+              ),
+              checkForUpdate: () => call('checkForUpdate', {}, 30000).then(
+                data => ({ ok: true, data }),
+                error => ({ ok: false, error: { code: 'DESKTOP_BRIDGE_ERROR', message: error.message || '检测更新失败' } })
+              ),
+              downloadUpdate: () => call('downloadUpdate', {}, 7200000).then(
+                data => ({ ok: true, data }),
+                error => ({ ok: false, error: { code: 'DESKTOP_BRIDGE_ERROR', message: error.message || '下载更新失败' } })
+              ),
+              installUpdate: () => call('installUpdate', {}, 600000).then(
+                data => ({ ok: true, data }),
+                error => ({ ok: false, error: { code: 'DESKTOP_BRIDGE_ERROR', message: error.message || '无法启动更新安装程序' } })
               ),
               setStudioDrawerOpen: input => call('setStudioDrawerOpen', input).then(
                 data => ({ ok: true, data }),

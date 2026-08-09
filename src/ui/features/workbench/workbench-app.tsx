@@ -23,9 +23,7 @@ import { useWorkbenchProjects } from "@/features/workbench/use-workbench-project
 import { useWorkbenchStageTimings } from "@/features/workbench/use-workbench-stage-timings"
 import { useWorkbenchTasks } from "@/features/workbench/use-workbench-tasks"
 
-import {
-  JsonRecord,
-} from "@/features/workbench/workbench-types"
+import { JsonRecord } from "@/features/workbench/workbench-types"
 import {
   controlAdapter,
   galleryAdapter,
@@ -282,6 +280,7 @@ export default function App() {
             projectElapsedSeconds={projectElapsedSeconds}
             motionMode={motionMode}
             resolvedTheme={resolvedTheme}
+            notify={notify}
             toggleMotion={toggleMotion}
             toggleTheme={toggleTheme}
           />
