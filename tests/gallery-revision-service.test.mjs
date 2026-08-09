@@ -19,6 +19,9 @@ const SHA_A = '5'.repeat(64);
 const SHA_B = '6'.repeat(64);
 const FINGERPRINT_A = '7'.repeat(64);
 const FINGERPRINT_B = '8'.repeat(64);
+const ROOT_IDENTITY = 'project-root-identity-a';
+const SOURCE_SIZE_A = 68;
+const SOURCE_SIZE_B = 69;
 
 const makeSource = ({
   imageId,
@@ -26,10 +29,16 @@ const makeSource = ({
   assetId,
   assetName,
   sourcePath,
-  prompt
+  prompt,
+  sha256,
+  size,
+  rootIdentity = ROOT_IDENTITY
 }) => ({
   projectRoot: PROJECT_ROOT,
+  rootIdentity,
   sourcePath,
+  sha256,
+  size,
   imageId,
   assetKey,
   assetId,
@@ -45,7 +54,9 @@ const sources = [
     assetId: 'CHAR-0001',
     assetName: 'Alpha',
     sourcePath: '输出/资产图/角色/CHAR-0001_Alpha.png',
-    prompt: 'exact parent prompt'
+    prompt: 'exact parent prompt',
+    sha256: SHA_A,
+    size: SOURCE_SIZE_A
   }),
   makeSource({
     imageId: PARENT_B,
@@ -53,7 +64,9 @@ const sources = [
     assetId: 'CHAR-0002',
     assetName: 'Beta',
     sourcePath: '输出/资产图/角色/CHAR-0002_Beta.png',
-    prompt: null
+    prompt: null,
+    sha256: SHA_B,
+    size: SOURCE_SIZE_B
   })
 ];
 
@@ -136,7 +149,7 @@ test('createBatch maps selected parent versions to new child jobs without changi
     version: 1,
     projectId: PROJECT_ID,
     batchId: BATCH_ID,
-    status: 'ready',
+    status: 'queued',
     imageIds: [CHILD_A, CHILD_B]
   });
   assert.equal(events[0][0], 'materialize');
@@ -150,6 +163,9 @@ test('createBatch maps selected parent versions to new child jobs without changi
       assetType: 'characters',
       parentImageId: PARENT_A,
       sourcePath: '输出/资产图/角色/CHAR-0001_Alpha.png',
+      sourceSha256: SHA_A,
+      sourceSize: SOURCE_SIZE_A,
+      projectRootIdentity: ROOT_IDENTITY,
       basePrompt: 'exact parent prompt',
       revisionInstruction: 'Make the rim light warmer.'
     },
@@ -160,11 +176,38 @@ test('createBatch maps selected parent versions to new child jobs without changi
       assetType: 'characters',
       parentImageId: PARENT_B,
       sourcePath: '输出/资产图/角色/CHAR-0002_Beta.png',
+      sourceSha256: SHA_B,
+      sourceSize: SOURCE_SIZE_B,
+      projectRootIdentity: ROOT_IDENTITY,
       basePrompt: '',
       revisionInstruction: 'Make the rim light warmer.'
     }
   ]);
   assert.notDeepEqual(result.imageIds, [PARENT_A, PARENT_B]);
+});
+
+test('createBatch preserves an integrity rejection from queue construction', async () => {
+  const changed = Object.assign(new Error('source or project root changed'), {
+    code: 'REVISION_SOURCE_CHANGED'
+  });
+  const service = makeService({
+    gallerySources: [sources[0]],
+    enqueueBatch: async () => {
+      throw changed;
+    }
+  });
+
+  await assert.rejects(
+    service.createBatch({
+      projectId: PROJECT_ID,
+      imageIds: [PARENT_A],
+      instruction: 'Keep the selected source immutable.'
+    }),
+    (error) => error instanceof GalleryRevisionServiceError
+      && error.code === 'REVISION_SOURCE_CHANGED'
+      && error.status === 409
+      && error.cause === changed
+  );
 });
 
 test('createBatch rejects empty, duplicate, oversized, and cross-project selections before enqueue', async () => {

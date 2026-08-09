@@ -218,6 +218,7 @@ if (status === "completed") {
     outputSnapshot: currentOutput,
     usedPrompt: workerReceipt.usedPrompt,
     backend: "builtin",
+    generationIdentity: workerReceipt.nonce,
   });
   maybeInjectCrash("after_generation_gallery_receipt");
   attemptLedger.builtin = {

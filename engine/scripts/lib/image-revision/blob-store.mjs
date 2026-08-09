@@ -1,0 +1,172 @@
+import crypto from "node:crypto";
+import { constants as fsConstants } from "node:fs";
+import fs from "node:fs/promises";
+import path from "node:path";
+
+import { assertSafeOutputPath, readValidatedPngInfo } from "../pipeline_runtime.mjs";
+import { resolveGalleryBlobPath } from "./paths.mjs";
+
+const INSTALL_LOCK_STALE_MS = 5 * 60 * 1000;
+const INSTALL_LOCK_ATTEMPTS = 1_200;
+
+const snapshotsMatch = (actual, expected) => Boolean(
+  actual
+    && actual.sha256 === expected.sha256
+    && actual.size === expected.size
+    && actual.width === expected.width
+    && actual.height === expected.height
+);
+
+const readExistingBlob = async (paths, target, expected) => {
+  let info;
+  try {
+    info = await fs.lstat(target.absolute);
+  } catch (error) {
+    if (error?.code === "ENOENT") return null;
+    throw error;
+  }
+  if (!info.isFile() || info.isSymbolicLink()) {
+    throw new Error(`图库不可变 blob 不是安全普通文件：${target.relative}`);
+  }
+  await assertSafeOutputPath(paths.galleryBlobRoot, target.absolute, {
+    targetMayBeMissing: false,
+  });
+  const snapshot = await readValidatedPngInfo(target.absolute);
+  if (!snapshotsMatch(snapshot, expected)) {
+    throw new Error(`图库不可变 blob 已存在但内容与回执不一致：${target.relative}`);
+  }
+  return snapshot;
+};
+
+const ensureBlobParent = async (paths, target) => {
+  for (const [root, directory] of [
+    [paths.skillRoot, paths.cacheDir],
+    [paths.cacheDir, paths.galleryRoot],
+    [paths.galleryRoot, paths.galleryBlobRoot],
+    [paths.galleryBlobRoot, path.dirname(target.absolute)],
+  ]) {
+    await assertSafeOutputPath(root, directory);
+    await fs.mkdir(directory, { recursive: true });
+    await assertSafeOutputPath(root, directory, { targetMayBeMissing: false });
+    const info = await fs.lstat(directory);
+    if (!info.isDirectory() || info.isSymbolicLink()) {
+      throw new Error(`图库 blob 目录不安全：${directory}`);
+    }
+  }
+};
+
+const acquireInstallLock = async (paths, target, expected) => {
+  const lockPath = `${target.absolute}.install.lock`;
+  for (let attempt = 0; attempt < INSTALL_LOCK_ATTEMPTS; attempt += 1) {
+    if (await readExistingBlob(paths, target, expected)) return { acquired: false, lockPath };
+    try {
+      await fs.mkdir(lockPath);
+      await assertSafeOutputPath(paths.galleryBlobRoot, lockPath, { targetMayBeMissing: false });
+      return { acquired: true, lockPath };
+    } catch (error) {
+      if (error?.code !== "EEXIST") throw error;
+    }
+    let lockInfo;
+    try {
+      lockInfo = await fs.lstat(lockPath);
+    } catch (error) {
+      if (error?.code === "ENOENT") continue;
+      throw error;
+    }
+    if (!lockInfo.isDirectory() || lockInfo.isSymbolicLink()) {
+      throw new Error(`图库 blob 安装锁不安全：${lockPath}`);
+    }
+    if (Date.now() - lockInfo.mtimeMs > INSTALL_LOCK_STALE_MS) {
+      try {
+        await fs.rmdir(lockPath);
+        continue;
+      } catch (error) {
+        if (!['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes(error?.code)) throw error;
+      }
+    }
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  throw new Error(`图库 blob 正由另一个进程安装，请稍后重试：${target.relative}`);
+};
+
+const syncDirectoryBestEffort = async (directory) => {
+  let handle;
+  try {
+    handle = await fs.open(directory, "r");
+    await handle.sync();
+  } catch (error) {
+    if (!['EINVAL', 'EPERM', 'EACCES', 'ENOTSUP'].includes(error?.code)) throw error;
+  } finally {
+    await handle?.close().catch(() => {});
+  }
+};
+
+export const installGalleryBlob = async ({
+  paths,
+  sourcePath,
+  expected,
+  syncDirectory = syncDirectoryBestEffort,
+}) => {
+  if (typeof syncDirectory !== "function") {
+    throw new TypeError("syncDirectory must be a function");
+  }
+  const target = resolveGalleryBlobPath(paths, expected.sha256);
+  const targetDirectory = path.dirname(target.absolute);
+  await ensureBlobParent(paths, target);
+  if (await readExistingBlob(paths, target, expected)) {
+    await syncDirectory(targetDirectory);
+    await readExistingBlob(paths, target, expected);
+    return Object.freeze({ ...target, snapshot: expected, reused: true });
+  }
+  const lock = await acquireInstallLock(paths, target, expected);
+  if (!lock.acquired) {
+    await syncDirectory(targetDirectory);
+    await readExistingBlob(paths, target, expected);
+    return Object.freeze({ ...target, snapshot: expected, reused: true });
+  }
+
+  const temporary = path.join(
+    targetDirectory,
+    `.${expected.sha256}.${process.pid}.${crypto.randomUUID()}.tmp`,
+  );
+  let result;
+  try {
+    await assertSafeOutputPath(paths.imageOutputRoot, sourcePath, { targetMayBeMissing: false });
+    const sourceSnapshot = await readValidatedPngInfo(sourcePath);
+    if (!snapshotsMatch(sourceSnapshot, expected)) {
+      throw new Error("图库 blob 源图与回执文件指纹不一致");
+    }
+    if (await readExistingBlob(paths, target, expected)) {
+      result = Object.freeze({ ...target, snapshot: expected, reused: true });
+    } else {
+      await fs.copyFile(sourcePath, temporary, fsConstants.COPYFILE_EXCL);
+      await assertSafeOutputPath(paths.galleryBlobRoot, temporary, { targetMayBeMissing: false });
+      let handle;
+      try {
+        handle = await fs.open(temporary, "r+");
+        await handle.sync();
+      } finally {
+        await handle?.close().catch(() => {});
+      }
+      const copiedSnapshot = await readValidatedPngInfo(temporary);
+      if (!snapshotsMatch(copiedSnapshot, expected)) {
+        throw new Error("图库 blob 原子副本校验失败");
+      }
+      if (await readExistingBlob(paths, target, expected)) {
+        result = Object.freeze({ ...target, snapshot: expected, reused: true });
+      } else {
+        await fs.rename(temporary, target.absolute);
+        await assertSafeOutputPath(paths.galleryBlobRoot, target.absolute, {
+          targetMayBeMissing: false,
+        });
+        result = Object.freeze({ ...target, snapshot: expected, reused: false });
+      }
+    }
+  } finally {
+    await fs.rm(temporary, { force: true }).catch(() => {});
+    await fs.rmdir(lock.lockPath).catch(() => {});
+  }
+  await syncDirectory(targetDirectory);
+  await readExistingBlob(paths, target, expected);
+  return result;
+};

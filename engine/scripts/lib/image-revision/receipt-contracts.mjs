@@ -21,12 +21,15 @@ import {
   isIsoDateTime,
 } from "./constants.mjs";
 import {
+  galleryBlobRelativePath,
   galleryReceiptRelativePath,
   ensureImageRevisionCache,
   resolveProjectRelativePath,
+  resolveRevisionSourcePath,
   toPosixRelativePath,
   workerReceiptRelativePath,
 } from "./paths.mjs";
+import { installGalleryBlob } from "./blob-store.mjs";
 
 export const IMAGE_REVISION_WORKER_RECEIPT_KIND = "image-revision-worker-receipt";
 export const GALLERY_RECEIPT_KIND = "gallery-image-receipt";
@@ -161,14 +164,16 @@ const validateFileRecord = (value, keys, label) => {
 };
 
 export const validateGalleryReceipt = (value) => {
-  const keys = [
+  const v1Keys = [
     "version", "kind", "imageId", "asset", "parentImageId", "origin",
     "status", "reviewStatus", "outputPath", "usedPrompt", "promptSource",
     "revisionInstruction", "inputFingerprint", "sourceFile", "file", "createdAt",
   ];
+  const v2Keys = [...v1Keys, "blobPath"];
+  const isV1 = value?.version === 1 && hasExactKeys(value, v1Keys);
+  const isV2 = value?.version === GALLERY_RECEIPT_VERSION && hasExactKeys(value, v2Keys);
   if (
-    !hasExactKeys(value, keys) ||
-    value.version !== GALLERY_RECEIPT_VERSION ||
+    (!isV1 && !isV2) ||
     value.kind !== GALLERY_RECEIPT_KIND ||
     !IMAGE_ID_PATTERN.test(value.imageId) ||
     !(value.parentImageId === null || IMAGE_ID_PATTERN.test(value.parentImageId)) ||
@@ -220,9 +225,17 @@ export const validateGalleryReceipt = (value) => {
   });
   validateFileRecord(value.file, FILE_KEYS, "图库输出文件");
   if (value.sourceFile !== null) validateFileRecord(value.sourceFile, SOURCE_FILE_KEYS, "图库源文件");
+  const expectedBlobPath = galleryBlobRelativePath(value.file.sha256);
+  const blobPath = isV2
+    ? toPosixRelativePath(value.blobPath, "图库 blob 路径")
+    : null;
+  if (isV2 && blobPath !== expectedBlobPath) {
+    throw new Error("图库 blobPath 与输出文件指纹不一致");
+  }
   return Object.freeze({
     ...value,
     outputPath,
+    ...(isV2 ? { blobPath } : {}),
     sourceFile: sourcePath === null ? null : { ...value.sourceFile, path: sourcePath },
   });
 };
@@ -252,6 +265,7 @@ export const makeGalleryImageReceipt = ({
   status,
   reviewStatus: status,
   outputPath,
+  blobPath: galleryBlobRelativePath(file.sha256),
   usedPrompt,
   promptSource,
   revisionInstruction,
@@ -300,13 +314,50 @@ const readExistingGalleryReceipt = async (targetPath) => {
   return validateGalleryReceipt(parseJsonText(raw, "图库图片收据"));
 };
 
-export const writeGalleryReceiptImmutable = async (paths, value) => {
+const receiptCompatibilityValue = (receipt) => {
+  const { blobPath: _blobPath, ...rest } = receipt;
+  return { ...rest, version: 1 };
+};
+
+const galleryReceiptsEquivalent = (left, right) => (
+  canonicalSha256(receiptCompatibilityValue(left))
+    === canonicalSha256(receiptCompatibilityValue(right))
+);
+
+const syncDirectoryBestEffort = async (directory) => {
+  let handle;
+  try {
+    handle = await fs.open(directory, "r");
+    await handle.sync();
+  } catch (error) {
+    if (!["EINVAL", "EPERM", "EACCES", "ENOTSUP"].includes(error?.code)) throw error;
+  } finally {
+    await handle?.close().catch(() => {});
+  }
+};
+
+export const writeGalleryReceiptImmutable = async (
+  paths,
+  value,
+  { syncReceiptDirectory = syncDirectoryBestEffort } = {},
+) => {
+  if (typeof syncReceiptDirectory !== "function") {
+    throw new TypeError("syncReceiptDirectory must be a function");
+  }
   const receipt = validateGalleryReceipt(value);
   const output = resolveProjectRelativePath(paths, receipt.outputPath, "图库输出路径");
   await assertSafeOutputPath(paths.imageOutputRoot, output.absolute, { targetMayBeMissing: false });
+  const blob = await installGalleryBlob({
+    paths,
+    sourcePath: output.absolute,
+    expected: receipt.file,
+  });
+  if (receipt.version === GALLERY_RECEIPT_VERSION && receipt.blobPath !== blob.relative) {
+    throw new Error("图库回执 blobPath 与已安装 blob 不一致");
+  }
   if (receipt.sourceFile) {
-    const source = resolveProjectRelativePath(paths, receipt.sourceFile.path, "图库源图路径");
-    await assertSafeOutputPath(paths.imageOutputRoot, source.absolute, { targetMayBeMissing: false });
+    const source = resolveRevisionSourcePath(paths, receipt.sourceFile.path);
+    await assertSafeOutputPath(source.allowedRoot, source.absolute, { targetMayBeMissing: false });
   }
   await assertSafeOutputPath(paths.cacheDir, paths.galleryReceiptRoot);
   await fs.mkdir(paths.galleryReceiptRoot, { recursive: true });
@@ -315,7 +366,8 @@ export const writeGalleryReceiptImmutable = async (paths, value) => {
   await assertSafeOutputPath(paths.galleryReceiptRoot, targetPath);
   try {
     const existing = await readExistingGalleryReceipt(targetPath);
-    if (canonicalSha256(existing) === canonicalSha256(receipt)) {
+    if (galleryReceiptsEquivalent(existing, receipt)) {
+      await syncReceiptDirectory(paths.galleryReceiptRoot);
       return { receipt: existing, path: galleryReceiptRelativePath(paths, receipt.imageId), reused: true };
     }
     throw new Error(`图库收据已存在且内容不同，禁止覆盖：${receipt.imageId}`);
@@ -328,6 +380,7 @@ export const writeGalleryReceiptImmutable = async (paths, value) => {
     `.${receipt.imageId}.${process.pid}.${crypto.randomUUID()}.tmp`,
   );
   let handle;
+  let result;
   try {
     handle = await fs.open(tempPath, "wx", 0o600);
     await handle.writeFile(`${JSON.stringify(receipt, null, 2)}\n`, "utf8");
@@ -335,20 +388,23 @@ export const writeGalleryReceiptImmutable = async (paths, value) => {
     await handle.close();
     handle = undefined;
     await fs.link(tempPath, targetPath);
+    result = { receipt, path: galleryReceiptRelativePath(paths, receipt.imageId), reused: false };
   } catch (error) {
     if (error?.code === "EEXIST") {
       const existing = await readExistingGalleryReceipt(targetPath);
-      if (canonicalSha256(existing) !== canonicalSha256(receipt)) {
+      if (!galleryReceiptsEquivalent(existing, receipt)) {
         throw new Error(`图库收据并发写入内容不同：${receipt.imageId}`);
       }
-      return { receipt: existing, path: galleryReceiptRelativePath(paths, receipt.imageId), reused: true };
+      result = { receipt: existing, path: galleryReceiptRelativePath(paths, receipt.imageId), reused: true };
+    } else {
+      throw error;
     }
-    throw error;
   } finally {
     await handle?.close().catch(() => {});
     await fs.rm(tempPath, { force: true }).catch(() => {});
   }
-  return { receipt, path: galleryReceiptRelativePath(paths, receipt.imageId), reused: false };
+  await syncReceiptDirectory(paths.galleryReceiptRoot);
+  return result;
 };
 
 export const removeWorkerReceipt = async (paths) => {

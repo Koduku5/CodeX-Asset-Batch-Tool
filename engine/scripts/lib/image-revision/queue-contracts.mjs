@@ -18,7 +18,7 @@ import {
   createRevisionBatchId,
   isIsoDateTime,
 } from "./constants.mjs";
-import { readRevisionSourceSnapshot } from "./file-contracts.mjs";
+import { readProjectRootIdentity, readRevisionSourceSnapshot } from "./file-contracts.mjs";
 import {
   getImageRevisionPaths,
   makeRevisionOutputRelativePath,
@@ -28,6 +28,12 @@ import {
 } from "./paths.mjs";
 
 export const IMAGE_REVISION_QUEUE_KIND = "image-revision-queue";
+
+const sourceChanged = (message) => {
+  const error = new Error(message);
+  error.code = "REVISION_SOURCE_CHANGED";
+  return error;
+};
 
 export const IMAGE_REVISION_ITEM_KEYS = Object.freeze([
   "batchId",
@@ -40,6 +46,7 @@ export const IMAGE_REVISION_ITEM_KEYS = Object.freeze([
   "sourcePath",
   "sourceSha256",
   "sourceSize",
+  "projectRootIdentity",
   "basePrompt",
   "revisionInstruction",
   "effectivePrompt",
@@ -47,6 +54,10 @@ export const IMAGE_REVISION_ITEM_KEYS = Object.freeze([
   "inputFingerprint",
   "createdAt",
 ]);
+
+const LEGACY_IMAGE_REVISION_ITEM_KEYS = Object.freeze(
+  IMAGE_REVISION_ITEM_KEYS.filter((key) => key !== "projectRootIdentity"),
+);
 
 const boundedString = (value, label, maxLength, { allowEmpty = false } = {}) => {
   if (typeof value !== "string") throw new Error(`${label}必须是字符串`);
@@ -83,17 +94,26 @@ export const buildEffectiveRevisionPrompt = ({ basePrompt, revisionInstruction }
   return prompt;
 };
 
-const fingerprintPayload = (item) => Object.fromEntries(
-  IMAGE_REVISION_ITEM_KEYS
+const fingerprintPayload = (item, keys = IMAGE_REVISION_ITEM_KEYS) => Object.fromEntries(
+  keys
     .filter((key) => key !== "inputFingerprint")
     .map((key) => [key, item[key]]),
 );
 
 export const makeImageRevisionInputFingerprint = (item) =>
-  canonicalSha256({ version: 1, ...fingerprintPayload(item) });
+  canonicalSha256({
+    version: Object.hasOwn(item, "projectRootIdentity") ? 2 : 1,
+    ...fingerprintPayload(
+      item,
+      Object.hasOwn(item, "projectRootIdentity")
+        ? IMAGE_REVISION_ITEM_KEYS
+        : LEGACY_IMAGE_REVISION_ITEM_KEYS,
+    ),
+  });
 
 export const validateImageRevisionQueueItem = (value) => {
-  if (!hasExactKeys(value, IMAGE_REVISION_ITEM_KEYS)) {
+  const hasRootIdentity = hasExactKeys(value, IMAGE_REVISION_ITEM_KEYS);
+  if (!hasRootIdentity && !hasExactKeys(value, LEGACY_IMAGE_REVISION_ITEM_KEYS)) {
     throw new Error("图片返修队列项字段无效");
   }
   const item = { ...value };
@@ -110,6 +130,13 @@ export const validateImageRevisionQueueItem = (value) => {
   if (!SHA256_PATTERN.test(item.sourceSha256)) throw new Error("返修源图 sha256 无效");
   if (!Number.isSafeInteger(item.sourceSize) || item.sourceSize <= 0) {
     throw new Error("返修源图 size 无效");
+  }
+  if (hasRootIdentity) {
+    item.projectRootIdentity = boundedString(
+      item.projectRootIdentity,
+      "返修项目根身份",
+      256,
+    );
   }
   item.basePrompt = boundedString(item.basePrompt, "原始提示词", MAX_REVISION_PROMPT_CHARS, {
     allowEmpty: true,
@@ -201,6 +228,14 @@ export const createImageRevisionQueueItems = async ({
     const parentImageId = cleanText(request.parentImageId);
     const source = resolveRevisionSourcePath(paths, request.sourcePath);
     const sourceSnapshot = await readRevisionSourceSnapshot(paths, source);
+    const projectRootIdentity = await readProjectRootIdentity(paths);
+    if (
+      request.sourceSha256 !== sourceSnapshot.sha256 ||
+      request.sourceSize !== sourceSnapshot.size ||
+      request.projectRootIdentity !== projectRootIdentity
+    ) {
+      throw sourceChanged("返修源图在选择与入队之间发生变化");
+    }
     const basePrompt = boundedString(request.basePrompt ?? "", "原始提示词", MAX_REVISION_PROMPT_CHARS, {
       allowEmpty: true,
     });
@@ -217,6 +252,7 @@ export const createImageRevisionQueueItems = async ({
       sourcePath: source.relative,
       sourceSha256: sourceSnapshot.sha256,
       sourceSize: sourceSnapshot.size,
+      projectRootIdentity,
       basePrompt,
       revisionInstruction,
       effectivePrompt: buildEffectiveRevisionPrompt({ basePrompt, revisionInstruction }),

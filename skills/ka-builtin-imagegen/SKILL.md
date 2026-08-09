@@ -61,7 +61,7 @@ description: 在 Codex App 中调度或执行 KA Asset Batch 的内置 ImageGen 
 
    `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/commands/node.ps1 scripts/pipeline/update_image_progress.mjs <项目根> <job.key> <completed|failed>`
 
-   completed 回写会校验 nonce、Key、路径、PNG、输入指纹和锁令牌，按 `assetKey + NUL + PNG sha256` 生成兼容历史导入的 imageId，并先不可变写入 `cache/图库/receipts/<imageId>.json`；收据来源为 `builtin/generation`、父版本为空、状态为 `current`、Prompt 来源为 `exact`，包含 sha256、size、width、height。图库收据成功后才写终态并释放锁，最后自动清理 worker receipt。
+   completed 回写会校验 nonce、Key、路径、PNG、输入指纹和锁令牌，按 `backend + assetKey + PNG sha256 + 稳定生成事件身份` 生成 imageId；内置流程以已持久化的 worker receipt nonce 作为事件身份，API 流程以提交前已持久化的 requestId 作为事件身份，因此同一事件崩溃重试复用同一版本，不同生成事件即使得到相同 PNG 也保留为独立版本。随后先把 PNG 原子安装为 `cache/图库/blobs/<sha256 前两位>/<sha256>.png` 的不可变独立副本，再不可变写入 v2 `cache/图库/receipts/<imageId>.json`。正式输出只是交付副本，后续移动、覆盖或删除不得影响图库版本。收据来源为 `builtin/generation`、父版本为空、状态为 `current`、Prompt 来源为 `exact`，包含 sha256、size、width、height。blob 与图库收据成功后才写终态并释放锁，最后自动清理 worker receipt。
 10. 一项终态回写完成后才能领取下一项。用户要求暂停时立即停止新领取。
 
 ## 重试与新任务
@@ -99,7 +99,7 @@ description: 在 Codex App 中调度或执行 KA Asset Batch 的内置 ImageGen 
 
    `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/commands/node.ps1 scripts/pipeline/update_image_revision_progress.mjs <项目根> <job.imageId> <completed|failed>`
 
-7. completed 回写会再次校验源图 sha256/size、不可覆盖输出、PNG 完整性及宽高，保存精确 `usedPrompt`，并原子写入 `cache/图库/receipts/<imageId>.json`，状态为 `pending_review`。failed 回写会清理精确目标处的无效残片。终态成功后 receipt 会自动删除，才能领取下一项。
+7. completed 回写会再次校验项目根身份、源图 sha256/size、不可覆盖输出、PNG 完整性及宽高，保存精确 `usedPrompt`；先把新 PNG 原子安装为 `cache/图库/blobs/<sha256 前两位>/<sha256>.png` 的不可变独立副本，再原子写入 v2 `cache/图库/receipts/<imageId>.json`，状态为 `pending_review`。不得写入、替换或删除 `job.sourceImage` 指向的旧 blob。failed 回写会清理精确目标处的无效残片。终态成功后 worker receipt 会自动删除，才能领取下一项。
 8. 同一图片最多尝试两次且同一项目同时最多一个返修或普通出图任务。第二次仍失败后视为本批次终态失败；禁止手工重置 attempts、复制 imageId、改写队列或进行第三次生成。
 
 返修输出固定为 `输出/资产图/返修/<资产类型>/<资产ID>/<imageId>.png`。原图和既有返修版本永不覆盖；新版本进入待审核状态，不自动成为图库当前版本，也不替换 `输出/资产图/<类型>/<ID>_<名称>.png`。

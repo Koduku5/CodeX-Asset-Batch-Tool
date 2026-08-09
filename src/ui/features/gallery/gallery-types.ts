@@ -2,6 +2,14 @@ export type GalleryAssetType = "characters" | "creatures" | "extras" | "scenes" 
 export type GalleryBackend = "builtin" | "api" | "imported" | "other"
 export type GalleryPromptSource = "exact" | "reconstructed" | "unavailable"
 export type GalleryReviewStatus = "current" | "pending" | "history"
+export type GalleryIntegrityStatus = "available" | "missing" | "corrupt"
+export type GalleryLineageStatus =
+  | "root"
+  | "ok"
+  | "missing_parent"
+  | "parent_asset_mismatch"
+  | "cycle"
+  | "ancestor_invalid"
 export type GalleryTone = "good" | "warning" | "error"
 
 export type GalleryVersion = {
@@ -16,6 +24,8 @@ export type GalleryVersion = {
   readonly reviewStatus: GalleryReviewStatus
   readonly width: number | null
   readonly height: number | null
+  readonly integrityStatus: GalleryIntegrityStatus
+  readonly lineageStatus: GalleryLineageStatus
 }
 
 export type GalleryAsset = {
@@ -24,6 +34,8 @@ export type GalleryAsset = {
   readonly assetType: GalleryAssetType
   readonly currentImageId: string
   readonly pendingReviewCount: number
+  readonly versionCount: number
+  readonly versionGeneration: string | null
   readonly versions: readonly GalleryVersion[]
 }
 
@@ -40,6 +52,17 @@ export type GalleryImageDetail = {
   readonly prompt: string
   readonly promptSource: GalleryPromptSource
   readonly promptAvailable: boolean
+  readonly revisionInstruction: string | null
+}
+
+export type GalleryVersionPage = {
+  readonly version: 2
+  readonly projectId: string
+  readonly assetId: string
+  readonly generation: string
+  readonly asset: GalleryAsset
+  readonly versions: readonly GalleryVersion[]
+  readonly page: GalleryPage["page"]
 }
 
 export type GalleryRevisionReceipt = {
@@ -50,9 +73,76 @@ export type GalleryRevisionReceipt = {
   readonly imageIds: readonly string[]
 }
 
+export type GalleryPage = {
+  readonly version: 2
+  readonly projectId: string
+  readonly generation: string
+  readonly assets: readonly GalleryAsset[]
+  readonly page: {
+    readonly offset: number
+    readonly limit: number
+    readonly total: number
+    readonly nextOffset: number | null
+  }
+}
+
+export type GalleryRevisionBatchStatus = {
+  readonly version: 1
+  readonly projectId: string
+  readonly batchId: string
+  readonly status: "queued" | "waiting_idle" | "dispatched" | "active" | "review" | "failed"
+  readonly reason:
+    | "queued"
+    | "project_task_active"
+    | "pipeline_locked"
+    | "earlier_batch_pending"
+    | "dispatch_backoff"
+    | "dispatch_in_flight"
+    | "worker_active"
+    | "worker_recovery_required"
+    | "pending_review"
+    | "terminal_failed"
+    | "dispatch_retry_exhausted"
+  readonly message: string
+  readonly createdAt: string
+  readonly updatedAt: string
+  readonly nextRetryAt: string | null
+  readonly dispatchAttempts: number
+  readonly canDispatch: boolean
+  readonly canRedispatch: boolean
+  readonly pending: number
+  readonly active: number
+  readonly completed: number
+  readonly failed: number
+  readonly total: number
+}
+
+export type GalleryRevisionBatchList = {
+  readonly version: 1
+  readonly projectId: string
+  readonly batches: readonly GalleryRevisionBatchStatus[]
+}
+
 export type GalleryAdapterLike = {
   imageUrl(input: { projectId: string; imageId: string }): string
+  thumbnailUrl(input: { projectId: string; imageId: string }): string
   getState(input: { projectId: string }): Promise<GalleryState>
+  listPage(input: {
+    projectId: string
+    types: GalleryAssetType[]
+    query: string
+    limit: number
+    offset: number
+    refresh?: boolean
+    expectedGeneration?: string | null
+  }): Promise<GalleryPage>
+  listVersions(input: {
+    projectId: string
+    assetId: string
+    limit: number
+    offset: number
+    expectedGeneration?: string | null
+  }): Promise<GalleryVersionPage>
   getImageDetail(input: { projectId: string; imageId: string }): Promise<GalleryImageDetail>
   setCurrent(input: { projectId: string; imageId: string }): Promise<unknown>
   createRevision(input: {
@@ -60,6 +150,15 @@ export type GalleryAdapterLike = {
     imageIds: string[]
     instruction: string
   }): Promise<GalleryRevisionReceipt>
+  listRevisionBatches(input: { projectId: string }): Promise<GalleryRevisionBatchList>
+  getRevisionBatch(input: {
+    projectId: string
+    batchId: string
+  }): Promise<GalleryRevisionBatchStatus>
+  redispatchRevision(input: {
+    projectId: string
+    batchId: string
+  }): Promise<GalleryRevisionBatchStatus>
   prepareRevision(input: {
     projectId: string
     batchId: string

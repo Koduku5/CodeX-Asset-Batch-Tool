@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs/promises";
 
 import {
@@ -10,7 +11,7 @@ import {
   makeGalleryImageReceipt,
   writeGalleryReceiptImmutable,
 } from "../image-revision/receipt-contracts.mjs";
-import { makeHistoricalGalleryImageId } from "./worker-receipt.mjs";
+import { WORKER_RECEIPT_NONCE_PATTERN } from "./worker-receipt.mjs";
 
 const SHEET_TO_GALLERY_TYPE = Object.freeze({
   角色: "characters",
@@ -28,18 +29,53 @@ export const makeGenerationAssetIdentity = (item) => {
   return Object.freeze({ key: `${type}:${id}`, id, name, type });
 };
 
+export const makeGenerationGalleryImageId = ({
+  assetKey,
+  sha256,
+  backend,
+  generationIdentity,
+}) => {
+  const key = cleanText(assetKey);
+  const digest = cleanText(sha256).toLowerCase();
+  const backendValue = cleanText(backend);
+  const identity = cleanText(generationIdentity);
+  if (
+    !key ||
+    !/^[a-f0-9]{64}$/u.test(digest) ||
+    backendValue !== "builtin" ||
+    !WORKER_RECEIPT_NONCE_PATTERN.test(identity)
+  ) {
+    throw new Error("普通出图缺少稳定的图库生成事件身份");
+  }
+  return `img-${crypto
+    .createHash("sha256")
+    .update("gallery-generation-v1")
+    .update("\0")
+    .update(backendValue)
+    .update("\0")
+    .update(key)
+    .update("\0")
+    .update(digest)
+    .update("\0")
+    .update(identity)
+    .digest("hex")}`;
+};
+
 export const makeGenerationGalleryReceipt = ({
   item,
   outputSnapshot,
   usedPrompt,
   backend,
+  generationIdentity,
 }) => {
   const asset = makeGenerationAssetIdentity(item);
   const createdAt = new Date(outputSnapshot.mtimeMs).toISOString();
   return makeGalleryImageReceipt({
-    imageId: makeHistoricalGalleryImageId({
+    imageId: makeGenerationGalleryImageId({
       assetKey: asset.key,
       sha256: outputSnapshot.sha256,
+      backend,
+      generationIdentity,
     }),
     asset,
     parentImageId: null,
@@ -66,11 +102,18 @@ export const writeGenerationGalleryReceipt = async ({
   outputSnapshot,
   usedPrompt,
   backend,
+  generationIdentity,
 }) => {
   const paths = getImageRevisionPaths(skillRoot);
   return writeGalleryReceiptImmutable(
     paths,
-    makeGenerationGalleryReceipt({ item, outputSnapshot, usedPrompt, backend }),
+    makeGenerationGalleryReceipt({
+      item,
+      outputSnapshot,
+      usedPrompt,
+      backend,
+      generationIdentity,
+    }),
   );
 };
 

@@ -1,0 +1,290 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+
+import {
+  GalleryRevisionSupervisorError,
+  createGalleryRevisionSupervisor
+} from '../src/server/gallery-revision-supervisor.mjs';
+import { HttpError, serviceHttpError } from '../src/server/server-http.mjs';
+
+const PROJECT_ID = 'project-a';
+const BATCH_A = `rev-batch-${'a'.repeat(32)}`;
+const BATCH_B = `rev-batch-${'b'.repeat(32)}`;
+const IMAGE_A = `img-${'1'.repeat(64)}`;
+const IMAGE_B = `img-${'2'.repeat(64)}`;
+
+test('revision supervisor errors keep their public HTTP status and code', () => {
+  const mapped = serviceHttpError(new GalleryRevisionSupervisorError(
+    'REVISION_BATCH_NOT_FOUND',
+    'batch missing',
+    { status: 404 }
+  ));
+  assert.equal(mapped instanceof HttpError, true);
+  assert.equal(mapped.status, 404);
+  assert.equal(mapped.code, 'REVISION_BATCH_NOT_FOUND');
+});
+
+const queueItem = ({
+  batchId = BATCH_A,
+  imageId = IMAGE_A,
+  createdAt = '2026-08-09T00:00:00.000Z'
+} = {}) => ({
+  batchId,
+  imageId,
+  inputFingerprint: imageId.slice(4),
+  sourceSha256: imageId.slice(4),
+  outputPath: `输出/资产图/返修/角色/CHAR-0001/${imageId}.png`,
+  createdAt
+});
+
+const progressState = (item, status, overrides = {}) => ({
+  batchId: item.batchId,
+  imageId: item.imageId,
+  inputFingerprint: item.inputFingerprint,
+  sourceSha256: item.sourceSha256,
+  outputPath: item.outputPath,
+  status,
+  attempts: 1,
+  updatedAt: '2026-08-09T00:00:05.000Z',
+  terminal: false,
+  ...overrides
+});
+
+const fixture = async (t, { twoBatches = false } = {}) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'gallery-revision-supervisor-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const first = queueItem();
+  const second = queueItem({
+    batchId: BATCH_B,
+    imageId: IMAGE_B,
+    createdAt: '2026-08-09T00:00:01.000Z'
+  });
+  const state = {
+    now: new Date('2026-08-09T00:00:10.000Z'),
+    queue: { items: twoBatches ? [first, second] : [first] },
+    progress: { items: {} },
+    lock: null,
+    lockOwner: 'alive',
+    projectBusy: false,
+    idleCalls: 0,
+    queueReads: 0,
+    maxConcurrentQueueReads: 0,
+    queueReadDelayMs: 0
+  };
+  const create = () => createGalleryRevisionSupervisor({
+    resolveProjectRoot: async () => root,
+    readQueue: async () => {
+      state.queueReads += 1;
+      state.maxConcurrentQueueReads = Math.max(state.maxConcurrentQueueReads, state.queueReads);
+      try {
+        if (state.queueReadDelayMs) {
+          await new Promise((resolve) => setTimeout(resolve, state.queueReadDelayMs));
+        }
+        return state.queue;
+      } finally {
+        state.queueReads -= 1;
+      }
+    },
+    readProgress: async () => state.progress,
+    readLock: async () => state.lock,
+    classifyLockOwner: async () => state.lockOwner,
+    hasActiveTask: () => state.projectBusy,
+    withProjectIdle: async (_projectId, operation) => {
+      state.idleCalls += 1;
+      if (state.projectBusy) {
+        throw Object.assign(new Error('busy'), { code: 'PROJECT_TASK_BUSY' });
+      }
+      return operation();
+    },
+    now: () => new Date(state.now),
+    dispatchLeaseMs: 1_000,
+    activeRedispatchMs: 1_000,
+    retryBaseMs: 200,
+    maxDispatchAttempts: 2
+  });
+  return { root, state, first, second, create };
+};
+
+test('revision supervisor persists queued, dispatched, active, and review phases across restart', async (t) => {
+  const { state, first, create } = await fixture(t);
+  const supervisor = create();
+
+  state.lock = { kind: 'image_generation_batch', key: 'ordinary' };
+  assert.equal((await supervisor.getBatch({ projectId: PROJECT_ID, batchId: BATCH_A })).status, 'waiting_idle');
+  await assert.rejects(
+    supervisor.beginDispatch({ projectId: PROJECT_ID, batchId: BATCH_A }),
+    (error) => error instanceof GalleryRevisionSupervisorError
+      && error.code === 'REVISION_BATCH_NOT_READY'
+  );
+
+  state.lock = null;
+  const queued = await supervisor.getBatch({ projectId: PROJECT_ID, batchId: BATCH_A });
+  assert.equal(queued.status, 'queued');
+  assert.equal(queued.canDispatch, true);
+
+  const dispatched = await supervisor.beginDispatch({ projectId: PROJECT_ID, batchId: BATCH_A });
+  assert.equal(dispatched.status, 'dispatched');
+  assert.equal(dispatched.dispatchAttempts, 1);
+  assert.equal(state.idleCalls, 2);
+
+  const restarted = create();
+  assert.equal((await restarted.getBatch({ projectId: PROJECT_ID, batchId: BATCH_A })).status, 'dispatched');
+
+  state.progress.items[first.imageId] = progressState(first, 'generating');
+  state.lock = { kind: 'image_revision', key: first.imageId, batchId: BATCH_A };
+  assert.equal((await restarted.getBatch({ projectId: PROJECT_ID, batchId: BATCH_A })).status, 'active');
+
+  state.progress.items[first.imageId] = progressState(first, 'completed');
+  state.lock = null;
+  const review = await restarted.getBatch({ projectId: PROJECT_ID, batchId: BATCH_A });
+  assert.equal(review.status, 'review');
+  assert.equal(review.completed, 1);
+  assert.equal(review.canDispatch, false);
+});
+
+test('revision supervisor serializes batches, retries expired dispatch, and keeps later work reachable', async (t) => {
+  const { state, first, second, create } = await fixture(t, { twoBatches: true });
+  const supervisor = create();
+
+  const initial = await supervisor.listBatches({ projectId: PROJECT_ID });
+  const firstStatus = initial.batches.find((batch) => batch.batchId === BATCH_A);
+  const secondStatus = initial.batches.find((batch) => batch.batchId === BATCH_B);
+  assert.equal(firstStatus.status, 'queued');
+  assert.equal(secondStatus.status, 'waiting_idle');
+  assert.equal(secondStatus.reason, 'earlier_batch_pending');
+  await assert.rejects(
+    supervisor.beginDispatch({ projectId: PROJECT_ID, batchId: BATCH_B }),
+    (error) => error instanceof GalleryRevisionSupervisorError
+      && error.code === 'REVISION_BATCH_NOT_READY'
+  );
+
+  await supervisor.beginDispatch({ projectId: PROJECT_ID, batchId: BATCH_A });
+  state.now = new Date('2026-08-09T00:00:11.100Z');
+  const backoff = await supervisor.getBatch({ projectId: PROJECT_ID, batchId: BATCH_A });
+  assert.equal(backoff.status, 'waiting_idle');
+  assert.equal(backoff.reason, 'dispatch_backoff');
+
+  state.now = new Date('2026-08-09T00:00:11.400Z');
+  assert.equal((await supervisor.getBatch({ projectId: PROJECT_ID, batchId: BATCH_A })).status, 'queued');
+  await supervisor.beginDispatch({ projectId: PROJECT_ID, batchId: BATCH_A });
+
+  state.progress.items[first.imageId] = progressState(first, 'completed');
+  state.progress.items[second.imageId] = progressState(second, 'generating');
+  state.lock = { kind: 'image_revision', key: second.imageId, batchId: BATCH_B };
+  const activeList = await supervisor.listBatches({ projectId: PROJECT_ID });
+  assert.equal(activeList.batches.find((batch) => batch.batchId === BATCH_A).status, 'review');
+  assert.equal(activeList.batches.find((batch) => batch.batchId === BATCH_B).status, 'active');
+});
+
+test('dispatch retry exhaustion stays reachable and releases the next batch', async (t) => {
+  const { state, create } = await fixture(t, { twoBatches: true });
+  const supervisor = create();
+
+  await supervisor.beginDispatch({ projectId: PROJECT_ID, batchId: BATCH_A });
+  state.now = new Date('2026-08-09T00:00:11.100Z');
+  assert.equal((await supervisor.getBatch({ projectId: PROJECT_ID, batchId: BATCH_A })).reason, 'dispatch_backoff');
+  state.now = new Date('2026-08-09T00:00:11.400Z');
+  await supervisor.beginDispatch({ projectId: PROJECT_ID, batchId: BATCH_A });
+
+  state.now = new Date('2026-08-09T00:00:12.500Z');
+  const exhaustedList = await supervisor.listBatches({ projectId: PROJECT_ID });
+  const exhausted = exhaustedList.batches.find((batch) => batch.batchId === BATCH_A);
+  const next = exhaustedList.batches.find((batch) => batch.batchId === BATCH_B);
+  assert.equal(exhausted.status, 'failed');
+  assert.equal(exhausted.reason, 'dispatch_retry_exhausted');
+  assert.equal(exhausted.canRedispatch, true);
+  assert.equal(next.status, 'queued');
+  assert.equal(next.canDispatch, true);
+
+  const retried = await supervisor.requestRedispatch({ projectId: PROJECT_ID, batchId: BATCH_A });
+  assert.equal(retried.status, 'queued');
+  assert.equal(retried.dispatchAttempts, 0);
+  assert.equal(retried.canDispatch, true);
+});
+
+test('revision supervisor exposes durable resume redispatch without bypassing terminal generation failures', async (t) => {
+  const { state, first, create } = await fixture(t);
+  const supervisor = create();
+  state.progress.items[first.imageId] = progressState(first, 'generating', {
+    updatedAt: '2026-08-09T00:00:00.000Z'
+  });
+  state.lock = { kind: 'image_generation_batch', key: 'ordinary' };
+  const blockedRecovery = await supervisor.getBatch({ projectId: PROJECT_ID, batchId: BATCH_A });
+  assert.equal(blockedRecovery.canRedispatch, false);
+  await assert.rejects(
+    supervisor.requestRedispatch({ projectId: PROJECT_ID, batchId: BATCH_A }),
+    (error) => error instanceof GalleryRevisionSupervisorError
+      && error.code === 'REVISION_BATCH_NOT_READY'
+  );
+
+  state.lock = null;
+  const missingLock = await supervisor.getBatch({ projectId: PROJECT_ID, batchId: BATCH_A });
+  assert.equal(missingLock.reason, 'worker_recovery_required');
+  assert.equal(missingLock.canRedispatch, false);
+
+  state.lock = { kind: 'image_revision', key: first.imageId, batchId: BATCH_A };
+
+  const stale = await supervisor.getBatch({ projectId: PROJECT_ID, batchId: BATCH_A });
+  assert.equal(stale.status, 'active');
+  assert.equal(stale.canRedispatch, true);
+  const requested = await supervisor.requestRedispatch({ projectId: PROJECT_ID, batchId: BATCH_A });
+  assert.equal(requested.status, 'active');
+  assert.equal(requested.canDispatch, true);
+  const resumed = await supervisor.beginDispatch({ projectId: PROJECT_ID, batchId: BATCH_A });
+  assert.equal(resumed.status, 'active');
+  assert.equal(resumed.resume, true);
+
+  state.progress.items[first.imageId] = progressState(first, 'failed', {
+    attempts: 2,
+    terminal: true
+  });
+  state.lock = null;
+  const failed = await supervisor.getBatch({ projectId: PROJECT_ID, batchId: BATCH_A });
+  assert.equal(failed.status, 'failed');
+  assert.equal(failed.reason, 'terminal_failed');
+  await assert.rejects(
+    supervisor.requestRedispatch({ projectId: PROJECT_ID, batchId: BATCH_A }),
+    (error) => error instanceof GalleryRevisionSupervisorError
+      && error.code === 'REVISION_BATCH_TERMINAL'
+  );
+});
+
+test('revision supervisor reports task-runner occupancy before native handoff', async (t) => {
+  const { state, create } = await fixture(t);
+  const supervisor = create();
+  state.projectBusy = true;
+  const waiting = await supervisor.getBatch({ projectId: PROJECT_ID, batchId: BATCH_A });
+  assert.equal(waiting.status, 'waiting_idle');
+  assert.equal(waiting.reason, 'project_task_active');
+  await assert.rejects(
+    supervisor.beginDispatch({ projectId: PROJECT_ID, batchId: BATCH_A }),
+    (error) => error instanceof GalleryRevisionSupervisorError
+      && error.code === 'REVISION_BATCH_NOT_READY'
+  );
+});
+
+test('revision supervisor serializes concurrent status reads and ignores dead transient owners', async (t) => {
+  const { state, create } = await fixture(t);
+  const supervisor = create();
+  state.queueReadDelayMs = 20;
+
+  const statuses = await Promise.all(Array.from({ length: 4 }, () => (
+    supervisor.getBatch({ projectId: PROJECT_ID, batchId: BATCH_A })
+  )));
+  assert.equal(statuses.every((status) => status.status === 'queued'), true);
+  assert.equal(state.maxConcurrentQueueReads, 1);
+
+  state.lock = {
+    protocolVersion: 2,
+    leaseMode: 'transient',
+    kind: 'stale_operation',
+    key: 'old-owner'
+  };
+  state.lockOwner = 'dead';
+  const recoverable = await supervisor.getBatch({ projectId: PROJECT_ID, batchId: BATCH_A });
+  assert.equal(recoverable.status, 'queued');
+  assert.equal(recoverable.canDispatch, true);
+});

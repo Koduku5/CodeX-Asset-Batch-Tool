@@ -20,6 +20,11 @@ import {
 import { loadReceipts } from '../src/server/gallery/gallery-index.mjs';
 import { scanHistoricalImages } from '../src/server/gallery/historical-import.mjs';
 import { readVerifiedPng } from '../src/server/gallery/path-safety.mjs';
+import { makeImportedImageId } from '../src/server/gallery/receipt-contracts.mjs';
+import {
+  buildGalleryList,
+  buildGalleryVersionPage
+} from '../src/server/gallery/list-contracts.mjs';
 
 const PNG_A = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
@@ -44,6 +49,47 @@ const writePng = async (root, parts, bytes) => {
   await mkdir(join(target, '..'), { recursive: true });
   await writeFile(target, bytes);
   return target;
+};
+
+const writeGenerationReceipt = async ({
+  root,
+  id,
+  outputPath,
+  bytes,
+  assetId = 'CHAR-001-EP1',
+  assetName = '赵婉',
+  assetType = 'characters',
+  backend = 'builtin',
+  prompt = '事件精确 Prompt',
+  createdAt = '2026-08-08T00:00:00.000Z'
+}) => {
+  const digest = sha256(bytes);
+  const receipt = {
+    version: 2,
+    kind: 'gallery-image-receipt',
+    imageId: id,
+    asset: {
+      key: `${assetType}:${assetId}`,
+      id: assetId,
+      name: assetName,
+      type: assetType
+    },
+    parentImageId: null,
+    origin: { backend, kind: 'generation' },
+    status: 'current',
+    reviewStatus: 'current',
+    outputPath,
+    blobPath: `cache/图库/blobs/${digest.slice(0, 2)}/${digest}.png`,
+    usedPrompt: prompt,
+    promptSource: 'exact',
+    revisionInstruction: '',
+    inputFingerprint: 'event-input-fingerprint',
+    sourceFile: null,
+    file: { sha256: digest, size: bytes.length, width: 1, height: 1 },
+    createdAt
+  };
+  await writeJson(join(root, 'cache', '图库', 'receipts', `${id}.json`), receipt);
+  return receipt;
 };
 
 const makeProject = async ({ dependencies } = {}) => {
@@ -134,7 +180,8 @@ test('historical PNG files are imported with backend metadata and list DTO never
     imageId: character.currentImageId,
     prompt: fixture.longPrompt,
     promptSource: 'reconstructed',
-    promptAvailable: true
+    promptAvailable: true,
+    revisionInstruction: null
   });
   const content = await fixture.service.readImage({
     projectId: 'project-a', imageId: character.currentImageId
@@ -143,8 +190,86 @@ test('historical PNG files are imported with backend metadata and list DTO never
   assert.equal(content.etag, `"${sha256(PNG_A)}"`);
   assert.equal(Number.isFinite(Date.parse(content.lastModified)), true);
 
-  const receipts = await readFile(join(fixture.root, 'cache', '图库', 'index.json'), 'utf8');
-  assert.equal(JSON.parse(receipts).receipts.length, 3);
+  const storedIndexText = await readFile(join(fixture.root, 'cache', '图库', 'index.json'), 'utf8');
+  const storedIndex = JSON.parse(storedIndexText);
+  assert.equal(storedIndex.version, 2);
+  assert.equal(storedIndex.receipts.length, 3);
+  assert.equal(storedIndexText.includes(fixture.longPrompt), false);
+  assert.equal(storedIndex.receipts.some((receipt) => Object.hasOwn(receipt, 'prompt')), false);
+});
+
+test('ordinary generation events suppress only their exact historical alias and can rebuild after receipt loss', async (t) => {
+  const fixture = await makeProject();
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const eventIds = [imageId('ordinary-event-a'), imageId('ordinary-event-b')];
+  await Promise.all(eventIds.map((id, index) => writeGenerationReceipt({
+    root: fixture.root,
+    id,
+    outputPath: fixture.characterPath,
+    bytes: PNG_A,
+    backend: index ? 'api' : 'builtin',
+    prompt: `event prompt ${index}`,
+    createdAt: `2026-08-08T00:00:0${index}.000Z`
+  })));
+  const historicalId = makeImportedImageId({
+    assetKey: 'characters:CHAR-001-EP1',
+    sha256: sha256(PNG_A)
+  });
+  const historicalReceiptPath = join(
+    fixture.root, 'cache', '图库', 'receipts', `${historicalId}.json`
+  );
+
+  const first = await fixture.service.list({
+    projectId: 'project-a', limit: 20, offset: 0, refresh: true
+  });
+  const character = first.assets.find((asset) => asset.assetId === 'CHAR-001-EP1');
+  const prop = first.assets.find((asset) => asset.assetId === 'PROP-003-EP2');
+  assert.equal(character.versionCount, 2);
+  assert.deepEqual(
+    new Set(character.versions.map((version) => version.imageId)),
+    new Set(eventIds)
+  );
+  await assert.rejects(readFile(historicalReceiptPath), (error) => error?.code === 'ENOENT');
+  assert.equal(prop.versionCount, 1, 'same SHA on another asset/path must still import');
+
+  await Promise.all(eventIds.map((id) => rm(join(
+    fixture.root, 'cache', '图库', 'receipts', `${id}.json`
+  ))));
+  const rebuilt = await fixture.service.list({
+    projectId: 'project-a', limit: 20, offset: 0, refresh: true
+  });
+  const rebuiltCharacter = rebuilt.assets.find((asset) => asset.assetId === 'CHAR-001-EP1');
+  assert.equal(rebuiltCharacter.versionCount, 1);
+  assert.equal(rebuiltCharacter.currentImageId, historicalId);
+  assert.equal(JSON.parse(await readFile(historicalReceiptPath, 'utf8')).imageId, historicalId);
+});
+
+test('same asset and SHA on another canonical path does not hide a real historical image', async (t) => {
+  const fixture = await makeProject();
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const alternatePath = fixture.characterPath.replace('.png', '_alternate.png');
+  await writePng(fixture.root, alternatePath.split('/'), PNG_A);
+  const alternateEventId = imageId('alternate-path-event');
+  await writeGenerationReceipt({
+    root: fixture.root,
+    id: alternateEventId,
+    outputPath: alternatePath,
+    bytes: PNG_A
+  });
+  const historicalId = makeImportedImageId({
+    assetKey: 'characters:CHAR-001-EP1',
+    sha256: sha256(PNG_A)
+  });
+
+  const gallery = await fixture.service.list({
+    projectId: 'project-a', limit: 20, offset: 0, refresh: true
+  });
+  const character = gallery.assets.find((asset) => asset.assetId === 'CHAR-001-EP1');
+  assert.equal(character.versionCount, 2);
+  assert.deepEqual(
+    new Set(character.versions.map((version) => version.imageId)),
+    new Set([alternateEventId, historicalId])
+  );
 });
 
 test('cached detail and content reads do not repeat full receipt or historical scans', async (t) => {
@@ -551,7 +676,10 @@ test('revision receipts create pending child versions and current selection rema
 
   const source = await fixture.service.getRevisionSource({ projectId: 'project-a', imageId: revisedId });
   assert.equal(source.projectRoot, fixture.root);
-  assert.equal(source.sourcePath, outputPath);
+  assert.equal(
+    source.sourcePath,
+    `cache/图库/blobs/${sha256(PNG_B).slice(0, 2)}/${sha256(PNG_B)}.png`
+  );
   assert.deepEqual((await fixture.service.readImage({
     projectId: 'project-a', imageId: revisedId
   })).bytes, PNG_B);
@@ -619,7 +747,7 @@ test('a corrupt index is rebuilt without losing the durable current-version poin
     selected
   );
   const stored = JSON.parse(await readFile(indexPath, 'utf8'));
-  assert.equal(stored.version, 1);
+  assert.equal(stored.version, 2);
   assert.equal(stored.receipts.length, 3);
 });
 
@@ -724,4 +852,283 @@ test('prompt availability and source metadata cannot contradict each other', asy
     projectId: 'project-a',
     receipt: { ...baseReceipt, usedPrompt: ' \n ', promptSource: 'exact' }
   }), 'INVALID_GALLERY_RECEIPT');
+});
+
+test('paged list performs server-side search and reuses a fresh persisted file snapshot', async (t) => {
+  let loadCount = 0;
+  let scanCount = 0;
+  const fixture = await makeProject({
+    dependencies: {
+      loadReceipts: async (...args) => {
+        loadCount += 1;
+        return loadReceipts(...args);
+      },
+      scanHistoricalImages: async (...args) => {
+        scanCount += 1;
+        return scanHistoricalImages(...args);
+      }
+    }
+  });
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+
+  const first = await fixture.service.list({
+    projectId: 'project-a', limit: 1, offset: 0, refresh: true
+  });
+  assert.equal(first.version, 2);
+  assert.deepEqual(first.page, { offset: 0, limit: 1, total: 3, nextOffset: 1 });
+  assert.deepEqual({ loadCount, scanCount }, { loadCount: 1, scanCount: 1 });
+
+  const restarted = createGalleryService({
+    resolveProjectRoot: async () => ({ rootPath: fixture.root }),
+    dependencies: {
+      loadReceipts: async (...args) => {
+        loadCount += 1;
+        return loadReceipts(...args);
+      },
+      scanHistoricalImages: async (...args) => {
+        scanCount += 1;
+        return scanHistoricalImages(...args);
+      }
+    }
+  });
+  const refreshed = await restarted.list({
+    projectId: 'project-a', limit: 1, offset: 0, refresh: false
+  });
+  assert.equal(refreshed.assets[0].assetId, first.assets[0].assetId);
+  assert.deepEqual({ loadCount, scanCount }, { loadCount: 1, scanCount: 1 });
+
+  const second = await restarted.list({
+    projectId: 'project-a',
+    limit: 1,
+    offset: first.page.nextOffset,
+    expectedGeneration: first.generation
+  });
+  assert.equal(second.page.offset, 1);
+  assert.equal(second.assets.length, 1);
+  const searched = await restarted.list({
+    projectId: 'project-a',
+    types: ['scenes'],
+    query: '雨夜',
+    limit: 10,
+    offset: 0
+  });
+  assert.deepEqual(searched.assets.map((asset) => asset.assetId), ['SCENE-002-EP2']);
+  await expectCode(restarted.list({
+    projectId: 'project-a', limit: 10, offset: 4
+  }), 'INVALID_GALLERY_PAGE');
+});
+
+test('explicit paged refresh discovers an externally finalized immutable receipt', async (t) => {
+  const fixture = await makeProject();
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const before = await fixture.service.list({
+    projectId: 'project-a', limit: 10, offset: 0, refresh: true
+  });
+  assert.equal(before.page.total, 3);
+
+  const externalId = imageId('external-finalized-receipt');
+  const sourcePath = `输出/资产图/返修/characters/CHAR-777-EP1/${externalId}.png`;
+  await writePng(fixture.root, sourcePath.split('/'), PNG_B);
+  await writeJson(join(
+    fixture.root, 'cache', '图库', 'receipts', `${externalId}.json`
+  ), {
+    version: 1,
+    imageId: externalId,
+    assetId: 'CHAR-777-EP1',
+    assetName: '外部完成资产',
+    assetType: 'characters',
+    parentImageId: null,
+    backend: 'builtin',
+    status: 'current',
+    outputPath: sourcePath,
+    usedPrompt: '只存在于不可变回执的外部提示词',
+    promptSource: 'exact',
+    revisionInstruction: 'SECRET-EXTERNAL-REVISION-INSTRUCTION',
+    file: { sha256: sha256(PNG_B), size: PNG_B.length, width: 1, height: 1 },
+    createdAt: '2026-08-10T00:00:00.000Z'
+  });
+
+  const cached = await fixture.service.list({
+    projectId: 'project-a',
+    query: '外部完成',
+    types: ['characters'],
+    limit: 10,
+    offset: 0,
+    refresh: false
+  });
+  assert.equal(cached.page.total, 0);
+
+  const after = await fixture.service.list({
+    projectId: 'project-a',
+    query: '外部完成',
+    types: ['characters'],
+    limit: 10,
+    offset: 0,
+    refresh: true
+  });
+  assert.equal(after.page.total, 1);
+  assert.equal(after.assets[0].currentImageId, externalId);
+  const detail = await fixture.service.getImage({ projectId: 'project-a', imageId: externalId });
+  assert.equal(detail.prompt, '只存在于不可变回执的外部提示词');
+  assert.equal(detail.revisionInstruction, 'SECRET-EXTERNAL-REVISION-INSTRUCTION');
+  const indexText = await readFile(join(fixture.root, 'cache', '图库', 'index.json'), 'utf8');
+  assert.equal(indexText.includes(detail.prompt), false);
+  assert.equal(indexText.includes(detail.revisionInstruction), false);
+});
+
+test('one asset with 1000 versions stays response-bounded and generation-protects later pages', async () => {
+  const assetId = 'CHAR-900-EP1';
+  const assetKey = `characters:${assetId}`;
+  const receipts = Array.from({ length: 1000 }, (_, index) => ({
+    version: 2,
+    kind: 'gallery-image-metadata',
+    imageId: imageId(`stress-version-${index}`),
+    assetKey,
+    assetId,
+    assetName: '海量版本资产',
+    assetType: 'characters',
+    parentImageId: index ? imageId(`stress-version-${index - 1}`) : null,
+    backend: 'builtin',
+    promptSource: 'unavailable',
+    promptAvailable: false,
+    revisionInstruction: `SECRET-LARGE-INSTRUCTION-${index}-${'x'.repeat(20_000)}`,
+    storedStatus: index ? 'pending' : 'current',
+    inputFingerprint: '',
+    blobPath: `cache/图库/blobs/${sha256(PNG_A).slice(0, 2)}/${sha256(PNG_A)}.png`,
+    source: {
+      path: `输出/资产图/返修/characters/${assetId}/${index}.png`,
+      size: PNG_A.length,
+      sha256: sha256(PNG_A),
+      width: 1,
+      height: 1
+    },
+    createdAt: new Date(Date.UTC(2026, 0, 1, 0, 0, index)).toISOString(),
+    integrityStatus: 'available',
+    lineageStatus: index ? 'ok' : 'root'
+  }));
+  const currentImageId = receipts[0].imageId;
+  const index = {
+    receipts,
+    currentByAsset: { [assetKey]: currentImageId },
+    approvedImageIds: []
+  };
+  const list = await buildGalleryList({
+    projectId: 'project-a',
+    index,
+    page: { limit: 1, offset: 0 },
+    loadReceipt: async () => { throw new Error('unavailable prompts must not load receipts'); }
+  });
+  assert.equal(list.assets[0].versionCount, 1000);
+  assert.equal(list.assets[0].versions.length, 8);
+  assert.equal(list.assets[0].versions.some((version) => version.imageId === currentImageId), true);
+  assert.equal(JSON.stringify(list).includes('SECRET-LARGE-INSTRUCTION'), false);
+  assert.ok(Buffer.byteLength(JSON.stringify(list), 'utf8') < 50_000);
+  const emptyLaterAssetPage = await buildGalleryList({
+    projectId: 'project-a',
+    index,
+    page: { limit: 1, offset: 1 },
+    expectedGeneration: list.generation,
+    loadReceipt: async () => { throw new Error('empty page must not read receipts'); }
+  });
+  assert.equal(emptyLaterAssetPage.assets.length, 0);
+  assert.equal(emptyLaterAssetPage.page.offset, 1);
+
+  const first = buildGalleryVersionPage({
+    projectId: 'project-a', index, assetId, page: { limit: 100, offset: 0 }
+  });
+  assert.equal(first.versions.length, 100);
+  assert.equal(first.asset.versionCount, 1000);
+  assert.equal(first.asset.versionGeneration, first.generation);
+  assert.equal(first.asset.currentImageId, currentImageId);
+  assert.equal(first.page.nextOffset, 100);
+  const second = buildGalleryVersionPage({
+    projectId: 'project-a',
+    index,
+    assetId,
+    page: { limit: 100, offset: first.page.nextOffset },
+    expectedGeneration: first.generation
+  });
+  assert.equal(second.versions.length, 100);
+  assert.equal(new Set([...first.versions, ...second.versions].map((item) => item.imageId)).size, 200);
+
+  const changedIndex = { ...index, receipts: [...receipts, {
+    ...receipts.at(-1),
+    imageId: imageId('stress-version-inserted'),
+    createdAt: '2026-08-10T00:00:00.000Z'
+  }] };
+  assert.throws(
+    () => buildGalleryVersionPage({
+      projectId: 'project-a',
+      index: changedIndex,
+      assetId,
+      page: { limit: 100, offset: 100 },
+      expectedGeneration: first.generation
+    }),
+    (error) => error instanceof GalleryServiceError
+      && error.code === 'GALLERY_VERSION_PAGE_CHANGED'
+      && error.status === 409
+  );
+  const currentChangedIndex = {
+    ...index,
+    currentByAsset: { [assetKey]: receipts[999].imageId }
+  };
+  assert.throws(
+    () => buildGalleryVersionPage({
+      projectId: 'project-a',
+      index: currentChangedIndex,
+      assetId,
+      page: { limit: 100, offset: 0 },
+      expectedGeneration: first.generation
+    }),
+    (error) => error instanceof GalleryServiceError
+      && error.code === 'GALLERY_VERSION_PAGE_CHANGED'
+      && error.status === 409
+  );
+  const rebound = buildGalleryVersionPage({
+    projectId: 'project-a',
+    index: currentChangedIndex,
+    assetId,
+    page: { limit: 100, offset: 0 }
+  });
+  assert.equal(rebound.asset.currentImageId, receipts[999].imageId);
+  assert.equal(rebound.asset.versions[0].imageId, receipts[999].imageId);
+  await assert.rejects(
+    buildGalleryList({
+      projectId: 'project-a',
+      index: changedIndex,
+      page: { limit: 1, offset: 1 },
+      expectedGeneration: list.generation,
+      loadReceipt: async () => { throw new Error('changed page must fail before receipt reads'); }
+    }),
+    (error) => error instanceof GalleryServiceError
+      && error.code === 'GALLERY_PAGE_CHANGED'
+      && error.status === 409
+  );
+});
+
+test('thumbnail generation rejects completion after the project root identity changes', async (t) => {
+  const fixture = await makeProject();
+  const replacementRoot = await mkdtemp(join(tmpdir(), 'ka-gallery-thumbnail-root-change-'));
+  t.after(() => Promise.all([
+    rm(fixture.root, { recursive: true, force: true }),
+    rm(replacementRoot, { recursive: true, force: true })
+  ]));
+  let activeRoot = fixture.root;
+  const service = createGalleryService({
+    resolveProjectRoot: async () => activeRoot,
+    dependencies: {
+      generateThumbnail: async () => {
+        activeRoot = replacementRoot;
+        return PNG_A;
+      }
+    }
+  });
+  const listed = await service.list({ projectId: 'project-a' });
+  const selected = listed.assets.find((asset) => (
+    asset.versions.some((version) => version.width === 1 && version.height === 1)
+  )).currentImageId;
+  await expectCode(
+    service.readThumbnail({ projectId: 'project-a', imageId: selected }),
+    'PROJECT_ROOT_CHANGED'
+  );
 });

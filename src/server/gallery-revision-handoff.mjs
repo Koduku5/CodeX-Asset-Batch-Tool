@@ -9,39 +9,17 @@ export { GALLERY_REVISION_HANDOFF_VERSION, GalleryRevisionHandoffError };
 
 export function createGalleryRevisionHandoffService({
   resolveNativeWorkerContext,
-  getBatchStatus
+  beginDispatch,
+  getBatchStatus = null
 } = {}) {
   if (typeof resolveNativeWorkerContext !== 'function') {
     throw new TypeError('resolveNativeWorkerContext must be a function');
   }
-  if (typeof getBatchStatus !== 'function') {
-    throw new TypeError('getBatchStatus must be a function');
+  if (typeof beginDispatch !== 'function' && typeof getBatchStatus !== 'function') {
+    throw new TypeError('beginDispatch must be a function');
   }
 
   const createNativeBridgeHandoffText = async ({ projectId, batchId } = {}) => {
-    let status;
-    try {
-      status = await getBatchStatus({ projectId, batchId });
-    } catch (error) {
-      if (error instanceof GalleryRevisionHandoffError) throw error;
-      throw error;
-    }
-    if (!status || status.projectId !== projectId || status.batchId !== batchId) {
-      failGalleryRevisionHandoff(
-        'REVISION_BATCH_STATUS_INVALID',
-        '返修批次状态与当前项目不一致',
-        { status: 500 }
-      );
-    }
-    if (status.status !== 'ready' || !Number.isSafeInteger(status.pending) || status.pending < 1) {
-      const message = status.status === 'complete'
-        ? '返修批次已经完成'
-        : status.status === 'active'
-          ? '返修批次已经在执行'
-          : status.message || '返修批次当前不可派发';
-      failGalleryRevisionHandoff('REVISION_BATCH_NOT_READY', message);
-    }
-
     const context = await resolveNativeWorkerContext({ projectId });
     if (!context || context.projectId !== projectId) {
       failGalleryRevisionHandoff(
@@ -50,11 +28,37 @@ export function createGalleryRevisionHandoffService({
         { status: 500 }
       );
     }
+    const status = beginDispatch
+      ? await beginDispatch({ projectId, batchId })
+      : await getBatchStatus({ projectId, batchId });
+    if (!status || status.projectId !== projectId || status.batchId !== batchId) {
+      failGalleryRevisionHandoff(
+        'REVISION_BATCH_STATUS_INVALID',
+        '返修批次状态与当前项目不一致',
+        { status: 500 }
+      );
+    }
+    const accepted = beginDispatch
+      ? ['dispatched', 'active'].includes(status.status)
+      : status.status === 'ready';
+    const availableItems = Number.isSafeInteger(status.pending)
+      && Number.isSafeInteger(status.active ?? 0)
+      ? status.pending + (status.active ?? 0)
+      : -1;
+    if (!accepted || availableItems < 1) {
+      const message = ['complete', 'review'].includes(status.status)
+        ? '返修批次已经完成'
+        : status.status === 'active'
+          ? '返修批次已经在执行'
+          : status.message || '返修批次当前不可派发';
+      failGalleryRevisionHandoff('REVISION_BATCH_NOT_READY', message);
+    }
     return makeGalleryRevisionHandoffText({
       projectId,
       batchId,
       projectRoot: context.projectRoot,
-      builtinImagegenSkillPath: context.builtinImagegenSkillPath
+      builtinImagegenSkillPath: context.builtinImagegenSkillPath,
+      resume: status.resume === true
     });
   };
 

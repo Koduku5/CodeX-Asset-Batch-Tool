@@ -4,10 +4,10 @@
 
 图库入口位于主监听页当前项目标题右侧。打开后只读取当前所选项目的数据；切换项目会关闭图库，项目之间的图片、索引、队列、进度和锁不会混用。
 
-- 主视图按资产展示瀑布流，每个资产只显示一张图库“当前版本”卡片。
-- 可组合勾选角色、生物、群演、场景和道具，也可按资产 ID 或名称搜索。
-- 点击卡片进入大图，使用时间线查看原图和全部返修版本，并可手动把任一版本设为图库当前版本。
-- 列表只携带最多 160 字的 Prompt 摘要和可用状态。完整 Prompt 在打开具体图片版本时才按 `imageId` 加载，并可一键复制；历史图片无法可靠恢复 Prompt 时会明确标记为“重建”或“不可用”。
+- 主视图按资产分页展示瀑布流，每个资产只显示一张图库“当前版本”卡片；卡片读取按源图 SHA 派生的缩略图，只有大图详情才读取原始 PNG。
+- 可组合勾选角色、生物、群演、场景和道具，也可按资产 ID 或名称执行服务端搜索。
+- 点击卡片进入大图，时间线分页加载原图和返修版本，并可手动把任一版本设为图库当前版本。分页绑定索引代际；版本在翻页期间变化时会从第一页重新同步，不会静默漏项。
+- 资产列表和可重建索引只携带展示所需元数据。完整 Prompt 与返修意见在打开具体图片版本时才按 `imageId` 从不可变 receipt 加载，并可一键复制；历史图片无法可靠恢复 Prompt 时会明确标记为“重建”或“不可用”。
 - 可单选或多选当前卡片提交返修。首版对整批图片使用同一条返修意见，每张图片分别作为自己任务的唯一参考图；不会把多张选中图片互相混作参考。
 
 “设为当前版本”只更新图库的逻辑指针，不复制、覆盖或重命名正式资产文件。原有 canonical 文件继续位于 `输出/资产图/<角色|生物|群演|场景|道具>/<资产ID>_<名称>.png`，依赖该路径的现有流程不受图库选择影响。
@@ -22,7 +22,9 @@
 
 同一资产的图片以 `parentImageId` 组成版本关系。返修成功后创建新的 child 版本，原图和历史版本均保留；child 初始为“待审核”，不会自动成为 current。用户在大图中检查后，必须显式点击“设为当前版本”。
 
-返修由 Codex 内置 ImageGen 执行，即使源版本来自 Infinite Canvas API 或历史导入。执行器只得到当前任务的单张 `sourceImage`、合成后的 `effectivePrompt`、目标路径和一次性 worker receipt；成功回执必须记录实际 Prompt，失败也必须经固定脚本回写。
+每份 v2 receipt 都绑定 `cache/图库/blobs/<sha256前两位>/<sha256>.png`。blob 在 receipt 发布前由来源文件独立复制、同步并校验，不与正式输出建立硬链接；receipt 后续只引用这个不可变副本。`outputPath` 仅记录交付来源，交付文件被覆盖、移动或删除不会改变图库版本。旧 v1 receipt 在原输出仍可验证时会懒迁移；缺失或损坏的版本保留在谱系中并显示完整性诊断，不会级联隐藏后代。
+
+返修由 Codex 内置 ImageGen 执行，即使源版本来自 Infinite Canvas API 或历史导入。选择源图时得到的 SHA-256、字节数和项目根身份会随请求进入队列，并在队列原子提交、领取和完成前复核；同路径文件或项目根在窗口内变化时会拒绝旧请求。执行器只得到当前任务的单张 `sourceImage`、合成后的 `effectivePrompt`、目标路径和一次性 worker receipt；成功回执必须记录实际 Prompt，失败也必须经固定脚本回写。
 
 ## 项目内文件
 
@@ -31,20 +33,25 @@
 ├─ cache/
 │  ├─ 图库/
 │  │  ├─ receipts/<imageId>.json   # 不可变图片回执
-│  │  ├─ index.json                # 可重建索引
+│  │  ├─ blobs/<sha前两位>/<sha>.png # 内容寻址的不可变图库图片
+│  │  ├─ thumbnails/v1/<sha前两位>/<sha>-w384.png      # 可丢弃缩略图缓存
+│  │  ├─ thumbnails/v1/<sha前两位>/<sha>-w384.png.json # 绑定源图与缩略图 SHA 的缓存凭证
+│  │  ├─ index.json                # metadata-only 可重建索引
 │  │  └─ current.json              # 每个资产的逻辑 current 与已审核图片
 │  ├─ 图片返修/
 │  │  ├─ 队列.json                 # 追加式返修队列
 │  │  ├─ 进度.json                 # 返修状态、重试与完成回执
+│  │  ├─ supervisor.json           # 可恢复的批次调度状态机
 │  │  ├─ worker-receipt.json       # 当前领取项的一次性 worker 回执
-│  │  └─ .queue.lock               # 队列写锁
+│  │  ├─ .queue.lock               # 队列写锁
+│  │  └─ .supervisor.lock          # supervisor 短事务锁
 │  └─ .pipeline.lock               # 普通出图与返修共享的项目流水线锁
 └─ 输出/资产图/
    ├─ <资产类别>/<资产ID>_<名称>.png      # canonical 文件，图库不替换
    └─ 返修/<资产类别>/<资产ID>/<imageId>.png
 ```
 
-`cache/图库/receipts` 是事实来源，`index.json` 可由回执和已验证 PNG 重建。所有路径都必须位于已登记项目根内；图片、回执和队列使用指纹、原子写入及符号链接/目录联接检查。
+`cache/图库/receipts` 与内容寻址 blob 是事实来源，`index.json` 只保存列表/谱系元数据，可由回执和已验证 blob 重建，且不会复制完整 Prompt。所有路径都必须位于已登记项目根内；图片、回执和队列使用指纹、原子写入及符号链接/目录联接检查。
 
 ## HTTP 契约
 
@@ -52,13 +59,24 @@
 
 | 接口 | 方法 | 响应或动作 |
 | --- | --- | --- |
-| `/api/projects/<id>/gallery` | `GET` | 当前项目资产、版本摘要、Prompt 摘要和 current 指针；不返回完整队列或完整 Prompt。 |
+| `/api/projects/<id>/gallery?limit=&offset=&types=&query=&refresh=` | `GET` | 服务端分页、类型筛选和搜索后的资产摘要；`refresh=1` 强制发现外部 worker 新回执，不返回完整 Prompt。 |
+| `/api/projects/<id>/gallery/assets/<assetId>/versions?limit=&offset=&generation=` | `GET` | 分页返回单个资产的版本元数据；后续页绑定首屏 generation，索引变化时返回冲突并要求重新加载。 |
 | `/api/projects/<id>/gallery/<imageId>` | `GET` | 仅返回该项目内这一张图片的完整 Prompt、来源和可用状态。 |
 | `/api/projects/<id>/gallery/<imageId>/content` | `GET` | 返回经回执与指纹验证的 PNG；支持 ETag。 |
+| `/api/projects/<id>/gallery/<imageId>/thumbnail` | `GET` | 返回最长边 384px 的 SHA 绑定缩略图；支持 ETag 和 immutable 缓存。 |
 | `/api/projects/<id>/gallery/<imageId>/current` | `POST` | 将该版本设为图库逻辑 current；请求体为空。 |
-| `/api/projects/<id>/gallery/revisions` | `POST` | 用 `{ imageIds, instruction }` 建立 1–50 张图片的返修批次。 |
+| `/api/projects/<id>/gallery/revisions` | `POST` | 用 `{ imageIds, instruction }` 建立 1–50 张图片的持久返修批次。 |
+| `/api/projects/<id>/gallery/revisions` | `GET` | 从新到旧列出持久返修批次及等待、派发、运行、审核或失败状态。 |
+| `/api/projects/<id>/gallery/revisions/<batchId>` | `GET` | 查询单个返修批次状态与项目计数。 |
+| `/api/projects/<id>/gallery/revisions/<batchId>/redispatch` | `POST` | 在 supervisor 明确允许时重置派发租约并人工重新派发；请求体为空。 |
 
 完整队列永远不通过网页接口返回。单图 Prompt 是刻意收窄的例外：只有项目作用域内的详情端点、精确 `imageId` 校验通过后才返回，列表和批量端点都不返回它。
+
+## 返修批次 supervisor
+
+创建批次只负责原子追加队列和持久化 supervisor 记录，不以一次桌面 RPC 的成功代表整批完成。状态机为 `queued → waiting_idle → dispatched → active → review/failed`：普通流水线、前序返修批次或共享 `.pipeline.lock` 占用时进入等待；桌面派发失败或未领取的租约按有界退避回到可派发状态；进程重启会从队列、进度、锁和 supervisor 文件重建状态。达到自动派发上限会明确进入 `failed`，不会形成不可见的永久搁置批次。
+
+UI 在图库关闭后仍可轮询批次面板，显示等待原因并提供受控的“重新派发”。自动派发只处理 `queued && canDispatch`；`active` 批次即使长时间没有进度也不会自动恢复，以免两个 ImageGen worker 复用同一 durable claim。只有用户确认、supervisor 返回 `canRedispatch=true` 后才使用 `--resume` 人工恢复。
 
 ## 桌面 native 交接边界
 

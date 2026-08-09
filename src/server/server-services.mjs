@@ -17,6 +17,7 @@ import { createCodexSdkStatusService } from './codex-sdk-status.mjs';
 import { createPendingAssetService } from './pending-asset-service.mjs';
 import { createGalleryRevisionHandoffService } from './gallery-revision-handoff.mjs';
 import { createGalleryRevisionService } from './gallery-revision-service.mjs';
+import { createGalleryRevisionSupervisor } from './gallery-revision-supervisor.mjs';
 import { createGalleryService } from './gallery-service.mjs';
 import { createPipelineTaskRunner } from './pipeline-task-runner.mjs';
 import { createProjectRootIndex } from './project-root-index.mjs';
@@ -172,14 +173,20 @@ export const createServerServices = (options = {}) => {
     softwareRoot: resolvedSkillsRoot
   }) : null;
   const galleryService = softwareWorkspace ? createGalleryService({ resolveProjectRoot }) : null;
+  const galleryRevisionSupervisor = softwareWorkspace ? createGalleryRevisionSupervisor({
+    resolveProjectRoot,
+    withProjectIdle: taskRunner.withProjectIdle,
+    hasActiveTask: taskRunner.hasActiveTask
+  }) : null;
   const galleryRevisionService = softwareWorkspace ? createGalleryRevisionService({
     galleryService,
     resolveProjectRoot,
-    materializeProjectRuntime
+    materializeProjectRuntime,
+    supervisor: galleryRevisionSupervisor
   }) : null;
   const galleryRevisionHandoffService = softwareWorkspace ? createGalleryRevisionHandoffService({
     resolveNativeWorkerContext: imagegenHandoffService.resolveNativeWorkerContext,
-    getBatchStatus: galleryRevisionService.getBatchStatus
+    beginDispatch: galleryRevisionSupervisor.beginDispatch
   }) : null;
   const pendingAssetService = softwareWorkspace ? createPendingAssetService({
     resolveProjectRoot,
@@ -207,6 +214,7 @@ export const createServerServices = (options = {}) => {
     promptRegistryService,
     imagegenHandoffService,
     galleryService,
+    galleryRevisionSupervisor,
     galleryRevisionService,
     galleryRevisionHandoffService,
     pendingAssetService,

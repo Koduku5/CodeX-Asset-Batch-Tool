@@ -12,17 +12,19 @@ import {
   sendJson,
   serviceHttpError
 } from '../src/server/server-http.mjs';
+import { GalleryServiceError } from '../src/server/gallery/errors.mjs';
 
 const PROJECT_ID = 'project-a';
 const IMAGE_ID = `img-${'a'.repeat(64)}`;
 const BATCH_ID = `rev-batch-${'b'.repeat(32)}`;
 
-const createRequest = ({ method = 'GET', body = null, headers = {} } = {}) => {
+const createRequest = ({ method = 'GET', body = null, headers = {}, url = undefined } = {}) => {
   const encoded = body === null
     ? []
     : [Buffer.from(typeof body === 'string' ? body : JSON.stringify(body), 'utf8')];
   const request = Readable.from(encoded);
   request.method = method;
+  if (url !== undefined) request.url = url;
   request.headers = {
     ...(body === null ? {} : { 'content-type': 'application/json' }),
     ...headers
@@ -102,7 +104,7 @@ test('gallery API dispatches list, on-demand prompt detail, current selection, a
           version: 1,
           projectId: PROJECT_ID,
           batchId: BATCH_ID,
-          status: 'ready',
+          status: 'queued',
           imageIds: [`img-${'c'.repeat(64)}`]
         };
       }
@@ -162,6 +164,72 @@ test('gallery API dispatches list, on-demand prompt detail, current selection, a
       imageIds: [IMAGE_ID],
       instruction: 'Keep everything except the eye color.'
     }]
+  ]);
+});
+
+test('gallery revision API exposes persistent list, detail, and redispatch contracts', async () => {
+  const calls = [];
+  const batchStatus = {
+    version: 1,
+    projectId: PROJECT_ID,
+    batchId: BATCH_ID,
+    status: 'waiting_idle',
+    reason: 'pipeline_locked',
+    message: '正在等待项目流水线空闲',
+    createdAt: '2026-08-09T00:00:00.000Z',
+    updatedAt: '2026-08-09T00:00:01.000Z',
+    nextRetryAt: null,
+    dispatchAttempts: 1,
+    canDispatch: false,
+    canRedispatch: false,
+    pending: 1,
+    active: 0,
+    completed: 0,
+    failed: 0,
+    total: 1
+  };
+  const services = {
+    galleryService: {},
+    galleryRevisionService: {
+      listBatchStatuses: async (input) => {
+        calls.push(['list', input]);
+        return { version: 1, projectId: PROJECT_ID, batches: [batchStatus] };
+      },
+      getBatchStatus: async (input) => {
+        calls.push(['detail', input]);
+        return batchStatus;
+      },
+      redispatchBatch: async (input) => {
+        calls.push(['redispatch', input]);
+        return { ...batchStatus, status: 'queued', reason: 'queued', canDispatch: true };
+      }
+    }
+  };
+  const handler = createHandler();
+
+  const list = createResponse();
+  await handler(createRequest(), list, `/api/projects/${PROJECT_ID}/gallery/revisions`, services);
+  assert.equal(list.result.status, 200);
+  assert.equal(jsonBody(list).data.batches[0].status, 'waiting_idle');
+
+  const detail = createResponse();
+  await handler(createRequest(), detail, `/api/projects/${PROJECT_ID}/gallery/revisions/${BATCH_ID}`, services);
+  assert.equal(detail.result.status, 200);
+  assert.equal(jsonBody(detail).data.batchId, BATCH_ID);
+
+  const redispatch = createResponse();
+  await handler(
+    createRequest({ method: 'POST' }),
+    redispatch,
+    `/api/projects/${PROJECT_ID}/gallery/revisions/${BATCH_ID}/redispatch`,
+    services
+  );
+  assert.equal(redispatch.result.status, 202);
+  assert.equal(jsonBody(redispatch).data.canDispatch, true);
+  assert.deepEqual(calls, [
+    ['list', { projectId: PROJECT_ID }],
+    ['detail', { projectId: PROJECT_ID, batchId: BATCH_ID }],
+    ['redispatch', { projectId: PROJECT_ID, batchId: BATCH_ID }]
   ]);
 });
 
@@ -258,4 +326,162 @@ test('gallery routes reject injected revision fields and malformed image identif
   );
   assert.equal(revisionCalls, 0);
   assert.equal(imageCalls, 0);
+});
+
+test('gallery list route validates and forwards bounded pagination and search parameters', async () => {
+  const generation = 'a'.repeat(64);
+  const calls = [];
+  const services = {
+    galleryService: {
+      list: async (input) => {
+        calls.push(input);
+        return {
+          version: 2,
+          projectId: PROJECT_ID,
+          assets: [],
+          page: { offset: 48, limit: 48, total: 48, nextOffset: null }
+        };
+      }
+    }
+  };
+  const handler = createHandler();
+  const response = createResponse();
+  await handler(
+    createRequest({
+      url: `/api/projects/${PROJECT_ID}/gallery?limit=48&offset=48&query=%E9%9B%A8%E5%A4%9C&types=scenes%2Cprops&refresh=1&generation=${generation}`
+    }),
+    response,
+    `/api/projects/${PROJECT_ID}/gallery`,
+    services
+  );
+  assert.equal(response.result.status, 200);
+  assert.deepEqual(calls, [{
+    projectId: PROJECT_ID,
+    limit: '48',
+    offset: '48',
+    query: '雨夜',
+    types: ['scenes', 'props'],
+    refresh: true,
+    expectedGeneration: generation
+  }]);
+
+  await assert.rejects(
+    handler(
+      createRequest({ url: `/api/projects/${PROJECT_ID}/gallery?limit=48&limit=49` }),
+      createResponse(),
+      `/api/projects/${PROJECT_ID}/gallery`,
+      services
+    ),
+    (error) => error instanceof HttpError
+      && error.status === 400
+      && error.code === 'INVALID_GALLERY_QUERY'
+  );
+  await assert.rejects(
+    handler(
+      createRequest({ url: `/api/projects/${PROJECT_ID}/gallery?unknown=1` }),
+      createResponse(),
+      `/api/projects/${PROJECT_ID}/gallery`,
+      services
+    ),
+    (error) => error instanceof HttpError
+      && error.status === 400
+      && error.code === 'INVALID_GALLERY_QUERY'
+  );
+});
+
+test('thumbnail route serves immutable PNGs and preserves typed generator failures as HTTP 503', async () => {
+  const bytes = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
+  const handler = createHandler();
+  const response = createResponse();
+  await handler(
+    createRequest(),
+    response,
+    `/api/projects/${PROJECT_ID}/gallery/${IMAGE_ID}/thumbnail`,
+    {
+      galleryService: {
+        readThumbnail: async () => ({
+          bytes,
+          etag: '"thumbnail-etag"',
+          lastModified: 'Mon, 10 Aug 2026 00:00:00 GMT'
+        })
+      }
+    }
+  );
+  assert.equal(response.result.status, 200);
+  assert.equal(response.result.headers['content-type'], 'image/png');
+  assert.match(response.result.headers['cache-control'], /immutable/u);
+  assert.deepEqual(response.result.bytes, bytes);
+
+  await assert.rejects(
+    handler(
+      createRequest(),
+      createResponse(),
+      `/api/projects/${PROJECT_ID}/gallery/${IMAGE_ID}/thumbnail`,
+      {
+        galleryService: {
+          readThumbnail: async () => {
+            throw new GalleryServiceError(
+              'GALLERY_THUMBNAIL_UNAVAILABLE',
+              'thumbnail runtime unavailable',
+              { status: 503 }
+            );
+          }
+        }
+      }
+    ),
+    (error) => error instanceof HttpError
+      && error.status === 503
+      && error.code === 'GALLERY_THUMBNAIL_UNAVAILABLE'
+  );
+});
+
+test('asset version route forwards a generation-bound bounded page', async () => {
+  const generation = 'f'.repeat(64);
+  const calls = [];
+  const handler = createHandler();
+  const response = createResponse();
+  await handler(
+    createRequest({
+      url: `/api/projects/${PROJECT_ID}/gallery/assets/CHAR-001-EP1/versions?limit=50&offset=50&generation=${generation}`
+    }),
+    response,
+    `/api/projects/${PROJECT_ID}/gallery/assets/CHAR-001-EP1/versions`,
+    {
+      galleryService: {
+        listVersions: async (input) => {
+          calls.push(input);
+          return {
+            version: 2,
+            projectId: PROJECT_ID,
+            assetId: 'CHAR-001-EP1',
+            generation,
+            asset: { assetId: 'CHAR-001-EP1' },
+            versions: [],
+            page: { limit: 50, offset: 50, total: 50, nextOffset: null }
+          };
+        }
+      }
+    }
+  );
+  assert.equal(response.result.status, 200);
+  assert.deepEqual(calls, [{
+    projectId: PROJECT_ID,
+    assetId: 'CHAR-001-EP1',
+    limit: '50',
+    offset: '50',
+    expectedGeneration: generation
+  }]);
+  await assert.rejects(
+    handler(
+      createRequest({
+        url: `/api/projects/${PROJECT_ID}/gallery/assets/CHAR-001-EP1/versions?generation=bad`
+      }),
+      createResponse(),
+      `/api/projects/${PROJECT_ID}/gallery/assets/CHAR-001-EP1/versions`,
+      { galleryService: { listVersions: async () => null } }
+    ),
+    (error) => error instanceof HttpError
+      && error.status === 400
+      && error.code === 'INVALID_GALLERY_QUERY'
+  );
 });

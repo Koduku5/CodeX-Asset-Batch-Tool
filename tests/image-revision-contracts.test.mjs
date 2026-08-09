@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -23,9 +24,18 @@ import {
   validateImageRevisionWorkerReceipt
 } from '../engine/scripts/lib/image-revision/receipt-contracts.mjs';
 import { getImageRevisionBatchStatus } from '../engine/scripts/lib/image-revision/batch-status.mjs';
+import { readProjectRootIdentity } from '../engine/scripts/lib/image-revision/file-contracts.mjs';
 
 const PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+  'base64'
+);
+const PNG_DIFFERENT_SIZE_REPLACEMENT = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC',
+  'base64'
+);
+const PNG_SAME_SIZE_REPLACEMENT = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
   'base64'
 );
 const PARENT_ID = `img-${'a'.repeat(64)}`;
@@ -37,28 +47,39 @@ async function fixture() {
   const sourceAbsolute = path.join(root, ...sourcePath.split('/'));
   await mkdir(path.dirname(sourceAbsolute), { recursive: true });
   await writeFile(sourceAbsolute, PNG);
-  return { root, sourcePath };
+  return {
+    root,
+    sourcePath,
+    sourceAbsolute,
+    sourceSha256: createHash('sha256').update(PNG).digest('hex'),
+    sourceSize: PNG.length,
+    projectRootIdentity: await readProjectRootIdentity({ skillRoot: root })
+  };
 }
 
-const requestFor = (sourcePath, overrides = {}) => ({
+const requestFor = (source, overrides = {}) => ({
   assetKey: 'characters:CHAR-001-EP1',
   assetId: 'CHAR-001-EP1',
   assetName: '阿青',
   assetType: 'characters',
   parentImageId: PARENT_ID,
-  sourcePath,
+  sourcePath: source.sourcePath,
+  sourceSha256: source.sourceSha256,
+  sourceSize: source.sourceSize,
+  projectRootIdentity: source.projectRootIdentity,
   basePrompt: '原图精确提示词',
   revisionInstruction: '把外套改成蓝色',
   ...overrides
 });
 
 test('revision queue items derive immutable prompt, output and fingerprints', async (t) => {
-  const { root, sourcePath } = await fixture();
+  const source = await fixture();
+  const { root } = source;
   t.after(() => rm(root, { recursive: true, force: true }));
   const built = await createImageRevisionQueueItems({
     skillRoot: root,
     batchId: BATCH_ID,
-    requests: [requestFor(sourcePath)],
+    requests: [requestFor(source)],
     now: '2026-08-09T00:00:00.000Z'
   });
   const item = built.items[0];
@@ -71,7 +92,9 @@ test('revision queue items derive immutable prompt, output and fingerprints', as
   );
   assert.match(item.effectivePrompt, /未点名的主体身份.*全部保持不变/u);
   assert.equal(item.effectivePrompt, buildEffectiveRevisionPrompt(item));
-  assert.match(item.sourceSha256, /^[a-f0-9]{64}$/u);
+  assert.equal(item.sourceSha256, source.sourceSha256);
+  assert.equal(item.sourceSize, source.sourceSize);
+  assert.equal(item.projectRootIdentity, source.projectRootIdentity);
   assert.throws(
     () => validateImageRevisionQueueItem({ ...item, effectivePrompt: `${item.effectivePrompt}\n擅自扩写` }),
     /受控派生值/u
@@ -84,7 +107,7 @@ test('revision queue items derive immutable prompt, output and fingerprints', as
   const legacy = await createImageRevisionQueueItems({
     skillRoot: root,
     batchId: `rev-batch-${'7'.repeat(32)}`,
-    requests: [requestFor(sourcePath, {
+    requests: [requestFor(source, {
       assetKey: 'characters:legacy-0123456789abcdef',
       assetId: 'legacy-0123456789abcdef',
       assetName: '未命名旧图'
@@ -98,7 +121,7 @@ test('revision queue items derive immutable prompt, output and fingerprints', as
     createImageRevisionQueueItems({
       skillRoot: root,
       batchId: `rev-batch-${'8'.repeat(32)}`,
-      requests: [requestFor(sourcePath, {
+      requests: [requestFor(source, {
         assetKey: 'characters:legacy-user-path',
         assetId: 'legacy-user-path'
       })]
@@ -107,13 +130,55 @@ test('revision queue items derive immutable prompt, output and fingerprints', as
   );
 });
 
+test('revision queue rejects source or project-root changes after gallery selection', async (t) => {
+  const assertSourceChanged = async (source, overrides = {}) => {
+    await assert.rejects(
+      createImageRevisionQueueItems({
+        skillRoot: source.root,
+        batchId: BATCH_ID,
+        requests: [requestFor(source, overrides)]
+      }),
+      (error) => error?.code === 'REVISION_SOURCE_CHANGED'
+    );
+  };
+
+  await t.test('rejects a replacement with a different byte size', async (subtest) => {
+    const source = await fixture();
+    subtest.after(() => rm(source.root, { recursive: true, force: true }));
+    assert.notEqual(PNG_DIFFERENT_SIZE_REPLACEMENT.length, source.sourceSize);
+    await writeFile(source.sourceAbsolute, PNG_DIFFERENT_SIZE_REPLACEMENT);
+    await assertSourceChanged(source);
+  });
+
+  await t.test('rejects a same-size replacement by sha256', async (subtest) => {
+    const source = await fixture();
+    subtest.after(() => rm(source.root, { recursive: true, force: true }));
+    assert.equal(PNG_SAME_SIZE_REPLACEMENT.length, source.sourceSize);
+    assert.notEqual(
+      createHash('sha256').update(PNG_SAME_SIZE_REPLACEMENT).digest('hex'),
+      source.sourceSha256
+    );
+    await writeFile(source.sourceAbsolute, PNG_SAME_SIZE_REPLACEMENT);
+    await assertSourceChanged(source);
+  });
+
+  await t.test('rejects a mismatched project-root identity', async (subtest) => {
+    const source = await fixture();
+    subtest.after(() => rm(source.root, { recursive: true, force: true }));
+    await assertSourceChanged(source, {
+      projectRootIdentity: `${source.projectRootIdentity}:different`
+    });
+  });
+});
+
 test('revision batches append without replacing older batches and expose status', async (t) => {
-  const { root, sourcePath } = await fixture();
+  const source = await fixture();
+  const { root } = source;
   t.after(() => rm(root, { recursive: true, force: true }));
   const first = await createImageRevisionQueueItems({
     skillRoot: root,
     batchId: BATCH_ID,
-    requests: [requestFor(sourcePath)]
+    requests: [requestFor(source)]
   });
   const appended = await appendImageRevisionQueueItems({
     skillRoot: root,
@@ -132,7 +197,7 @@ test('revision batches append without replacing older batches and expose status'
   const second = await createImageRevisionQueueItems({
     skillRoot: root,
     batchId: secondBatchId,
-    requests: [requestFor(sourcePath, { imageId: `img-${'d'.repeat(64)}` })]
+    requests: [requestFor(source, { imageId: `img-${'d'.repeat(64)}` })]
   });
   await appendImageRevisionQueueItems({
     skillRoot: root,

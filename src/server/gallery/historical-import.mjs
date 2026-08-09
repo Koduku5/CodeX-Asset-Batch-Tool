@@ -7,6 +7,7 @@ import {
   TYPE_DIRECTORIES,
   TYPE_ID_PATTERNS
 } from './constants.mjs';
+import { installGalleryBlob } from './blob-store.mjs';
 import { GalleryServiceError } from './errors.mjs';
 import { listSafeFiles } from './persistence.mjs';
 import { cleanText, isObject, makeAssetKey, makeImportedImageId, normalizeReceipt } from './receipt-contracts.mjs';
@@ -83,7 +84,7 @@ const fallbackAsset = ({ type, filename, relativePath }) => {
   return { assetId: `legacy-${digest}`, assetName: cleanText(stem) || '未命名资产' };
 };
 
-export const scanHistoricalImages = async (projectRoot) => {
+export const scanHistoricalImages = async (projectRoot, { beforeWrite = null } = {}) => {
   const generationByPath = await loadGenerationMetadata(projectRoot);
   const receipts = [];
   for (const [assetType, directoryName] of Object.entries(TYPE_DIRECTORIES)) {
@@ -95,6 +96,12 @@ export const scanHistoricalImages = async (projectRoot) => {
       const matched = generationByPath.get(sourcePath);
       if (matched && !matched.completed) continue;
       const verified = await readVerifiedPng(projectRoot, sourcePath);
+      const blob = await installGalleryBlob(
+        projectRoot,
+        sourcePath,
+        verified.snapshot,
+        { beforeWrite }
+      );
       const matchedAsset = matched
         && matched.assetType === assetType
         && matched.assetId
@@ -108,7 +115,7 @@ export const scanHistoricalImages = async (projectRoot) => {
       });
       const assetKey = makeAssetKey(assetType, asset.assetId);
       receipts.push(normalizeReceipt({
-        version: 1,
+        version: 2,
         imageId: makeImportedImageId({ assetKey, sha256: verified.snapshot.sha256 }),
         ...asset,
         assetType,
@@ -118,6 +125,7 @@ export const scanHistoricalImages = async (projectRoot) => {
         promptSource: matched?.prompt ? 'reconstructed' : 'unavailable',
         revisionInstruction: '',
         storedStatus: 'current',
+        blobPath: blob.blobPath,
         source: { path: sourcePath, ...verified.snapshot },
         createdAt: matched?.createdAt ?? new Date(verified.mtimeMs).toISOString()
       }, { snapshot: verified.snapshot }));

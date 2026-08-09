@@ -51,3 +51,34 @@ test('gallery revision handoff rejects completed and malformed batches', async (
       && error.code === 'INVALID_REVISION_BATCH_ID'
   );
 });
+
+test('gallery revision handoff claims the persistent dispatch phase before exposing native text', async () => {
+  const calls = [];
+  const service = createGalleryRevisionHandoffService({
+    resolveNativeWorkerContext: async ({ projectId }) => ({
+      projectId,
+      projectRoot: path.resolve('fixture', projectId),
+      builtinImagegenSkillPath: path.resolve('skills', 'ka-builtin-imagegen', 'SKILL.md')
+    }),
+    beginDispatch: async (input) => {
+      calls.push(input);
+      return {
+        version: 1,
+        projectId: input.projectId,
+        batchId: input.batchId,
+        status: 'active',
+        pending: 0,
+        active: 1,
+        resume: true,
+        message: '正在恢复'
+      };
+    }
+  });
+  const handoff = await service.createNativeBridgeHandoffText({
+    projectId: PROJECT_ID,
+    batchId: BATCH_ID
+  });
+  assert.deepEqual(calls, [{ projectId: PROJECT_ID, batchId: BATCH_ID }]);
+  assert.match(handoff, /--resume/u);
+  assert.match(handoff, /持久化恢复派发/u);
+});

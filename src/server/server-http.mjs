@@ -5,6 +5,7 @@ import { BuiltinBatchServiceError } from './builtin-batch-service.mjs';
 import { CodexImagegenHandoffError } from './codex-imagegen-handoff.mjs';
 import { GalleryRevisionHandoffError } from './gallery-revision-handoff.mjs';
 import { GalleryRevisionServiceError } from './gallery-revision-service.mjs';
+import { GalleryRevisionSupervisorError } from './gallery-revision-supervisor.mjs';
 import { GalleryServiceError } from './gallery-service.mjs';
 import { IntinifyCanvasServiceError } from './intinify-canvas-service.mjs';
 import { PromptRegistryServiceError } from './prompt-registry-service.mjs';
@@ -277,6 +278,7 @@ export const serviceHttpError = (error) => {
     || error instanceof CodexImagegenHandoffError
     || error instanceof GalleryRevisionHandoffError
     || error instanceof GalleryRevisionServiceError
+    || error instanceof GalleryRevisionSupervisorError
     || error instanceof GalleryServiceError
     || error instanceof StageTimingServiceError) {
     return new HttpError(error.status, error.code, error.message);

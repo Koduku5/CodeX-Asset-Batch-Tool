@@ -43,7 +43,13 @@ export const readImageRevisionQueue = async (pathsOrRoot) => {
 export const assertQueuedRevisionInputsCurrent = async (paths, item) => {
   const source = resolveRevisionSourcePath(paths, item.sourcePath);
   const output = resolveRevisionOutputPath(paths, item.outputPath);
-  await assertRevisionSourceUnchanged(paths, item, source);
+  try {
+    await assertRevisionSourceUnchanged(paths, item, source);
+  } catch (cause) {
+    const error = new Error("返修源图在队列提交前发生变化", { cause });
+    error.code = "REVISION_SOURCE_CHANGED";
+    throw error;
+  }
   await ensureRevisionOutputParent(paths, output);
   await assertRevisionOutputAbsent(paths, output);
   return { source, output };

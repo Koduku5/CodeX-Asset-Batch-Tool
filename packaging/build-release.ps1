@@ -118,7 +118,7 @@ $pythonVersionText = (& (Join-Path $pythonRoot 'python.exe') -c 'import sys; pri
 if ($LASTEXITCODE -ne 0 -or [version]$pythonVersionText -lt [version]'3.10') {
     throw "Bundled Python failed the runtime contract: $pythonVersionText"
 }
-& (Join-Path $pythonRoot 'python.exe') -c 'import docx,PIL; assert tuple(map(int,docx.__version__.split(chr(46))))[:2] >= (1,2); print(docx.__version__,PIL.__version__)' | Out-Null
+& (Join-Path $pythonRoot 'python.exe') -E -P -c 'import docx,PIL; assert tuple(map(int,docx.__version__.split(chr(46))))[:2] >= (1,2); print(docx.__version__,PIL.__version__)' | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'Bundled Python is missing python-docx>=1.2 or Pillow.' }
 & (Join-Path $nodeRoot 'node.exe') -e 'require.resolve(process.argv[1], { paths: [process.argv[2]] })' '@oai/artifact-tool' $runtimeNodeModules
 if ($LASTEXITCODE -ne 0) { throw 'Bundled node_modules cannot resolve @oai/artifact-tool.' }
@@ -153,6 +153,26 @@ $requiredFiles = @(
     'runtime\runtime-contract.json',
     'runtime\runtime-manifest.json',
     'sidecar\src\server\desktop-entry.mjs',
+    'sidecar\src\server\gallery-service.mjs',
+    'sidecar\src\server\gallery-revision-service.mjs',
+    'sidecar\src\server\gallery-revision-supervisor.mjs',
+    'sidecar\src\server\gallery-revision-handoff.mjs',
+    'sidecar\src\server\gallery\blob-store.mjs',
+    'sidecar\src\server\gallery\gallery-index.mjs',
+    'sidecar\src\server\gallery\index-cache.mjs',
+    'sidecar\src\server\gallery\list-contracts.mjs',
+    'sidecar\src\server\gallery\thumbnail-store.mjs',
+    'sidecar\src\server\routes\api\gallery-api-routes.mjs',
+    'sidecar\engine\scripts\lib\api_batch\gallery_receipt.py',
+    'sidecar\engine\scripts\lib\image-job\gallery-receipt.mjs',
+    'sidecar\engine\scripts\lib\image-revision\blob-store.mjs',
+    'sidecar\engine\scripts\lib\image-revision\queue-contracts.mjs',
+    'sidecar\engine\scripts\pipeline\get_next_image_revision_job.mjs',
+    'sidecar\engine\scripts\pipeline\update_image_revision_progress.mjs',
+    'sidecar\skills\ka-builtin-imagegen\SKILL.md',
+    'sidecar\skills\ka-builtin-imagegen\references\asset-type-rules.md',
+    'sidecar\skills\ka-builtin-imagegen\references\builtin-prompt-field-contract.md',
+    'sidecar\skills\registry.json',
     'sidecar\dist\renderer\index.html',
     'sidecar\node_modules\@openai\codex-sdk\package.json',
     'sidecar\node_modules\@openai\codex\bin\codex.js',
@@ -164,6 +184,31 @@ foreach ($relativePath in $requiredFiles) {
         throw "Release directory is missing required file: $relativePath"
     }
 }
+$releaseNode = Join-Path $nodeRoot 'node.exe'
+Push-Location $sidecarRoot
+try {
+    & $releaseNode --input-type=module -e 'await import(process.argv[1])' './src/server/server-services.mjs'
+    if ($LASTEXITCODE -ne 0) { throw 'Packaged sidecar cannot import server-services.mjs.' }
+} finally {
+    Pop-Location
+}
+$galleryPythonModule = Join-Path $sidecarRoot 'engine\scripts\lib\api_batch\gallery_receipt.py'
+& (Join-Path $pythonRoot 'python.exe') -c 'import ast,sys; ast.parse(open(sys.argv[1],encoding=sys.argv[2]).read())' $galleryPythonModule 'utf-8'
+if ($LASTEXITCODE -ne 0) { throw 'Packaged gallery_receipt.py failed syntax validation.' }
+$galleryThumbnailModule = Join-Path $sidecarRoot 'src\server\gallery\thumbnail-store.mjs'
+$thumbnailProbePng = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+$previousGalleryPythonRuntime = $env:KA_PYTHON_RUNTIME
+try {
+    $env:KA_PYTHON_RUNTIME = Join-Path $pythonRoot 'python.exe'
+    & $releaseNode --input-type=module -e 'const{pathToFileURL}=process.getBuiltinModule(process.argv[1]);const m=await import(pathToFileURL(process.argv[2]));const b=await m.generateThumbnailWithPillow(Buffer.from(process.argv[3],process.argv[4]));if(!Buffer.isBuffer(b)||b.length<32)process.exit(1)' 'node:url' $galleryThumbnailModule $thumbnailProbePng 'base64'
+    if ($LASTEXITCODE -ne 0) { throw 'Packaged gallery thumbnail runtime smoke failed.' }
+} finally {
+    $env:KA_PYTHON_RUNTIME = $previousGalleryPythonRuntime
+}
+$skillRegistry = Join-Path $sidecarRoot 'skills\registry.json'
+$imagegenSkill = Join-Path $sidecarRoot 'skills\ka-builtin-imagegen\SKILL.md'
+& $releaseNode -e 'const fs=process.getBuiltinModule(process.argv[1]),c=process.getBuiltinModule(process.argv[2]);const r=JSON.parse(fs.readFileSync(process.argv[3],process.argv[5]));const s=fs.readFileSync(process.argv[4],process.argv[5]).replaceAll(String.fromCharCode(13,10),String.fromCharCode(10));const x=r.skills[process.argv[6]];if(x.revision!==9||c.createHash(process.argv[7]).update(s).digest(process.argv[8])!==x.sha256)process.exit(1)' 'node:fs' 'node:crypto' $skillRegistry $imagegenSkill 'utf8' 'ka-builtin-imagegen' 'sha256' 'hex'
+if ($LASTEXITCODE -ne 0) { throw 'Packaged ka-builtin-imagegen Skill fingerprint is invalid.' }
 if ($files.Count -lt 100) {
     throw "Release file count is unexpectedly low: $($files.Count)"
 }

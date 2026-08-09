@@ -42,6 +42,8 @@ export function GalleryRevisionDialog({
   const [instruction, setInstruction] = React.useState("")
   const [submitting, setSubmitting] = React.useState(false)
   const [error, setError] = React.useState("")
+  const activeProjectId = React.useRef(projectId)
+  activeProjectId.current = projectId
 
   React.useEffect(() => {
     setInstruction("")
@@ -51,6 +53,7 @@ export function GalleryRevisionDialog({
 
   const submit = async () => {
     if (!projectId || !imageIds.length || !instruction.trim()) return
+    const requestProjectId = projectId
     setSubmitting(true)
     setError("")
     try {
@@ -59,24 +62,16 @@ export function GalleryRevisionDialog({
         imageIds: [...imageIds],
         instruction,
       })
-      try {
-        const handoff = await adapter.prepareRevision({ projectId, batchId: receipt.batchId })
-        if (handoff.available && handoff.prepared && handoff.sessionDispatched) {
-          notify(`返修批次已创建，${receipt.imageIds.length} 张参考图已交给 Codex ImageGen`)
-        } else if (handoff.available && handoff.prepared && handoff.copied) {
-          notify("返修批次已创建，交接内容已复制；请在 Codex 中粘贴后继续", "warning")
-        } else {
-          notify("返修批次已创建，可稍后派发", "warning")
-        }
-      } catch (handoffError) {
-        notify(`返修批次已创建，但自动派发未完成：${safeMessage(handoffError, "请稍后重试")}`, "warning")
-      }
+      if (activeProjectId.current !== requestProjectId) return
+      notify(`返修批次已创建，${receipt.imageIds.length} 张图片会在项目空闲后自动派发`)
       await onCreated()
       onOpenChange(false)
     } catch (submitError) {
-      setError(safeMessage(submitError, "返修批次创建失败"))
+      if (activeProjectId.current === requestProjectId) {
+        setError(safeMessage(submitError, "返修批次创建失败"))
+      }
     } finally {
-      setSubmitting(false)
+      if (activeProjectId.current === requestProjectId) setSubmitting(false)
     }
   }
 

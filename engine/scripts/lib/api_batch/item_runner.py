@@ -87,7 +87,9 @@ def run_item(
     output_path = resolve_output(item["outputPath"])
     state = current_state_for_item(store, item)
     original_attempts = int(state.get("attempts") or 0)
-    existing_task_id = clean_text(state.get("taskId") or state.get("requestId"))
+    request_id = clean_text(state.get("requestId"))
+    existing_task_id = clean_text(state.get("taskId") or request_id)
+    request_id = request_id or existing_task_id
     task_id = existing_task_id
     phase = "poll" if state.get("status") == "generating" else "submit"
 
@@ -182,7 +184,7 @@ def run_item(
         if selected_url not in remote_images:
             selected_url = remote_images[0]
         try:
-            write_api_generation_gallery_receipt(item, output_path)
+            write_api_generation_gallery_receipt(item, output_path, request_id)
         except GalleryReceiptError as error:
             return preserve_in_flight(error, "completed")
         state.update(
@@ -262,7 +264,7 @@ def run_item(
                 on_attempt=on_download_attempt,
                 on_install_candidate=on_install_candidate,
             )
-            write_api_generation_gallery_receipt(item, output_path)
+            write_api_generation_gallery_receipt(item, output_path, request_id)
             state.update(
                 {
                     "status": "completed",
@@ -331,7 +333,7 @@ def run_item(
         reference_urls = [uploaded_urls[path] for path in reference_paths]
 
     if resuming:
-        request_id = clean_text(state.get("requestId")) or task_id
+        state.setdefault("requestId", request_id)
         state.setdefault("projectId", PROJECT_ID)
         state.setdefault("modelId", MODEL_ID)
         state.setdefault("baseUrl", BASE_URL)
@@ -453,7 +455,7 @@ def run_item(
             on_attempt=on_download_attempt,
             on_install_candidate=on_install_candidate,
         )
-        write_api_generation_gallery_receipt(item, output_path)
+        write_api_generation_gallery_receipt(item, output_path, request_id)
         state.update(
             {
                 "status": "completed",

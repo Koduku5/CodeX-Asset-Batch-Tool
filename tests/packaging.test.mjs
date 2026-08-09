@@ -26,12 +26,30 @@ test('release build is self-contained and installs only production dependencies'
   assert.match(release, /accepted locations: node\.exe or bin\\\\node\.exe/u);
   assert.match(release, /require\.resolve\(process\.argv\[1\],[\s\S]*'@oai\/artifact-tool'/u);
   assert.match(release, /split\(chr\(46\)\)/u);
+  assert.match(release, /python\.exe'\) -E -P -c 'import docx,PIL/u);
   assert.match(release, /runtime-manifest\.json/u);
   assert.doesNotMatch(release, /Get-Command node\.exe/u);
   assert.match(release, /release-manifest\.json/u);
   assert.match(release, /Release directory is missing required file/u);
   assert.match(release, /@openai\\codex\\bin\\codex\.js/u);
   assert.match(release, /@openai\\codex-win32-x64\\vendor\\x86_64-pc-windows-msvc\\bin\\codex\.exe/u);
+  for (const requiredGalleryPath of [
+    'sidecar\\src\\server\\gallery-service.mjs',
+    'sidecar\\src\\server\\gallery-revision-supervisor.mjs',
+    'sidecar\\src\\server\\gallery\\blob-store.mjs',
+    'sidecar\\src\\server\\gallery\\index-cache.mjs',
+    'sidecar\\src\\server\\gallery\\list-contracts.mjs',
+    'sidecar\\src\\server\\gallery\\thumbnail-store.mjs',
+    'sidecar\\engine\\scripts\\lib\\api_batch\\gallery_receipt.py',
+    'sidecar\\engine\\scripts\\lib\\image-revision\\blob-store.mjs',
+    'sidecar\\engine\\scripts\\pipeline\\get_next_image_revision_job.mjs',
+    'sidecar\\skills\\ka-builtin-imagegen\\SKILL.md'
+  ]) assert.ok(release.includes(`'${requiredGalleryPath}'`), `missing gallery release anchor: ${requiredGalleryPath}`);
+  assert.match(release, /await import\(process\.argv\[1\]\)[\s\S]*'\.\/src\/server\/server-services\.mjs'/u);
+  assert.match(release, /ast\.parse\(open\(sys\.argv\[1\],encoding=sys\.argv\[2\]\)\.read\(\)\)/u);
+  assert.match(release, /generateThumbnailWithPillow/u);
+  assert.match(release, /Packaged gallery thumbnail runtime smoke failed/u);
+  assert.match(release, /x\.revision!==9/u);
   assert.match(release, /\$files\.Count -lt 100/u);
   assert.match(release, /Where-Object \{ \$_\.Extension -in/u);
   assert.doesNotMatch(release, /-Include \*\.pdb,\*\.xml/u);

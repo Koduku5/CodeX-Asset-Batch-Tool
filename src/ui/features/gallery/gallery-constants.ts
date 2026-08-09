@@ -3,6 +3,8 @@ import { ASSETS } from "@/features/workbench/workbench-constants"
 import type {
   GalleryAssetType,
   GalleryBackend,
+  GalleryIntegrityStatus,
+  GalleryLineageStatus,
   GalleryPromptSource,
   GalleryReviewStatus,
 } from "@/features/gallery/gallery-types"
@@ -41,4 +43,19 @@ export const GALLERY_REVIEW_LABELS: Record<GalleryReviewStatus, string> = {
   current: "当前版本",
   pending: "待审核",
   history: "历史版本",
+}
+
+export const GALLERY_INTEGRITY_LABELS: Record<GalleryIntegrityStatus, string> = {
+  available: "图片完整",
+  missing: "图片缺失",
+  corrupt: "图片损坏",
+}
+
+export const GALLERY_LINEAGE_LABELS: Record<GalleryLineageStatus, string> = {
+  root: "根版本",
+  ok: "版本链完整",
+  missing_parent: "父版本缺失",
+  parent_asset_mismatch: "父版本资产不匹配",
+  cycle: "版本链循环",
+  ancestor_invalid: "上游版本异常",
 }

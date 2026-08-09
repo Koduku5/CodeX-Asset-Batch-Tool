@@ -7,7 +7,14 @@ import { promisify } from 'node:util';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { getImageRevisionPaths } from '../engine/scripts/lib/image-revision/paths.mjs';
+import {
+  getImageRevisionPaths,
+  resolveRevisionSourcePath
+} from '../engine/scripts/lib/image-revision/paths.mjs';
+import {
+  readProjectRootIdentity,
+  readRevisionSourceSnapshot
+} from '../engine/scripts/lib/image-revision/file-contracts.mjs';
 import {
   enqueueImageRevisionBatch
 } from '../engine/scripts/lib/image-revision/queue-store.mjs';
@@ -32,6 +39,12 @@ async function makeProject(suffix = '') {
   const sourceAbsolute = path.join(root, ...sourcePath.split('/'));
   await mkdir(path.dirname(sourceAbsolute), { recursive: true });
   await writeFile(sourceAbsolute, PNG);
+  const paths = getImageRevisionPaths(root);
+  const source = resolveRevisionSourcePath(paths, sourcePath);
+  const [sourceSnapshot, projectRootIdentity] = await Promise.all([
+    readRevisionSourceSnapshot(paths, source),
+    readProjectRootIdentity(paths)
+  ]);
   const batchId = `rev-batch-${suffix.padEnd(32, 'a').slice(0, 32)}`;
   const enqueued = await enqueueImageRevisionBatch({
     skillRoot: root,
@@ -43,6 +56,9 @@ async function makeProject(suffix = '') {
       assetType: 'props',
       parentImageId: `img-${'1'.repeat(64)}`,
       sourcePath,
+      sourceSha256: sourceSnapshot.sha256,
+      sourceSize: sourceSnapshot.size,
+      projectRootIdentity,
       basePrompt: '一把旧钥匙，居中产品图',
       revisionInstruction: '只把钥匙材质改为黄铜'
     }]

@@ -1,0 +1,234 @@
+import { lstat } from 'node:fs/promises';
+import { isAbsolute, join, relative, sep } from 'node:path';
+
+import {
+  IMAGE_ID_PATTERN,
+  IMAGE_OUTPUT_RELATIVE_ROOT,
+  PROMPT_SOURCES,
+  TYPE_DIRECTORIES
+} from './constants.mjs';
+import { GalleryServiceError, fail } from './errors.mjs';
+import { listSafeFiles } from './persistence.mjs';
+import {
+  isObject,
+  makeGalleryBlobPath,
+  normalizeReceipt
+} from './receipt-contracts.mjs';
+import { assertSafePath, readSafeJson } from './path-safety.mjs';
+
+const INDEX_VERSION = 2;
+const INTEGRITY_STATUSES = new Set(['available', 'missing', 'corrupt']);
+const LINEAGE_STATUSES = new Set([
+  'root', 'ok', 'missing_parent', 'parent_asset_mismatch', 'cycle', 'ancestor_invalid'
+]);
+const PROMPT_SOURCE_SET = new Set(PROMPT_SOURCES);
+const SNAPSHOT_METADATA = Object.freeze([
+  ['cache', '出图队列.json'],
+  ['cache', '出图进度.json']
+]);
+
+const relativePath = (projectRoot, target) => (
+  relative(projectRoot, target).split(sep).join('/')
+);
+
+const promptAvailable = (receipt) => typeof receipt.promptAvailable === 'boolean'
+  ? receipt.promptAvailable
+  : Boolean(receipt.prompt);
+
+export const toIndexReceipt = (receipt) => Object.freeze({
+  version: 2,
+  kind: 'gallery-image-metadata',
+  imageId: receipt.imageId,
+  assetKey: receipt.assetKey,
+  assetId: receipt.assetId,
+  assetName: receipt.assetName,
+  assetType: receipt.assetType,
+  parentImageId: receipt.parentImageId,
+  backend: receipt.backend,
+  promptSource: receipt.promptSource,
+  promptAvailable: promptAvailable(receipt),
+  revisionInstructionAvailable: typeof receipt.revisionInstructionAvailable === 'boolean'
+    ? receipt.revisionInstructionAvailable
+    : Boolean(receipt.revisionInstruction),
+  storedStatus: receipt.storedStatus,
+  inputFingerprint: receipt.inputFingerprint,
+  blobPath: receipt.blobPath,
+  source: Object.freeze({ ...receipt.source }),
+  createdAt: receipt.createdAt,
+  integrityStatus: INTEGRITY_STATUSES.has(receipt.integrityStatus)
+    ? receipt.integrityStatus
+    : 'available',
+  lineageStatus: LINEAGE_STATUSES.has(receipt.lineageStatus)
+    ? receipt.lineageStatus
+    : receipt.parentImageId ? 'ok' : 'root'
+});
+
+const normalizeIndexReceipt = (value) => {
+  if (!isObject(value)
+    || value.version !== 2
+    || value.kind !== 'gallery-image-metadata'
+    || Object.hasOwn(value, 'prompt')
+    || Object.hasOwn(value, 'revisionInstruction')
+    || typeof value.promptAvailable !== 'boolean'
+    || typeof value.revisionInstructionAvailable !== 'boolean'
+    || !PROMPT_SOURCE_SET.has(value.promptSource)
+    || value.promptAvailable !== (value.promptSource !== 'unavailable')
+    || !INTEGRITY_STATUSES.has(value.integrityStatus)
+    || !LINEAGE_STATUSES.has(value.lineageStatus)) {
+    fail('GALLERY_INDEX_INVALID', '图库索引元数据无效', { status: 409 });
+  }
+  const normalized = normalizeReceipt({
+    ...value,
+    version: 2,
+    kind: 'gallery-image-receipt',
+    prompt: value.promptAvailable ? 'index-validation-placeholder' : '',
+    revisionInstruction: value.revisionInstructionAvailable ? 'index-validation-placeholder' : '',
+    blobPath: value.blobPath
+  });
+  if (normalized.blobPath !== makeGalleryBlobPath(normalized.source.sha256)) {
+    fail('GALLERY_INDEX_INVALID', '图库索引 blob 路径无效', { status: 409 });
+  }
+  return toIndexReceipt({
+    ...normalized,
+    promptAvailable: value.promptAvailable,
+    integrityStatus: value.integrityStatus,
+    lineageStatus: value.lineageStatus
+  });
+};
+
+export const indexReceiptMatches = (fullReceipt, indexedReceipt) => {
+  const candidate = toIndexReceipt({
+    ...fullReceipt,
+    integrityStatus: indexedReceipt.integrityStatus,
+    lineageStatus: indexedReceipt.lineageStatus
+  });
+  return JSON.stringify(candidate) === JSON.stringify(indexedReceipt);
+};
+
+const snapshotEntry = async (projectRoot, target) => {
+  const path = relativePath(projectRoot, target);
+  let info;
+  try {
+    info = await lstat(target, { bigint: true });
+  } catch (error) {
+    if (error?.code === 'ENOENT') {
+      await assertSafePath(projectRoot, target, { mayBeMissing: true });
+      return Object.freeze({ path, missing: true });
+    }
+    throw error;
+  }
+  await assertSafePath(projectRoot, target, { type: 'file' });
+  if (!info.isFile() || info.isSymbolicLink()) {
+    fail('GALLERY_PATH_UNSAFE', '图库快照目标不是安全文件', { status: 409 });
+  }
+  const identity = info.dev >= 0n && info.ino > 0n && info.birthtimeNs > 0n
+    ? `${info.dev}:${info.ino}:${info.birthtimeNs}`
+    : null;
+  return Object.freeze({
+    path,
+    size: String(info.size),
+    mtimeNs: String(info.mtimeNs),
+    ctimeNs: String(info.ctimeNs),
+    identity
+  });
+};
+
+const addDirectoryFiles = async (projectRoot, directory, targets) => {
+  const files = await listSafeFiles(projectRoot, directory, { optional: true });
+  for (const file of files) targets.set(relativePath(projectRoot, file.path), file.path);
+};
+
+export const captureGalleryFileSnapshot = async (projectRoot, paths, receipts) => {
+  const targets = new Map();
+  await addDirectoryFiles(projectRoot, paths.receipts, targets);
+  for (const directoryName of Object.values(TYPE_DIRECTORIES)) {
+    await addDirectoryFiles(
+      projectRoot,
+      join(projectRoot, ...IMAGE_OUTPUT_RELATIVE_ROOT, directoryName),
+      targets
+    );
+  }
+  for (const parts of SNAPSHOT_METADATA) {
+    const target = join(projectRoot, ...parts);
+    targets.set(relativePath(projectRoot, target), target);
+  }
+  targets.set(relativePath(projectRoot, paths.current), paths.current);
+  for (const receipt of receipts) {
+    for (const candidate of [receipt.blobPath, receipt.source?.path]) {
+      if (typeof candidate !== 'string') continue;
+      const target = join(projectRoot, ...candidate.split('/'));
+      if (!isAbsolute(target)) continue;
+      targets.set(relativePath(projectRoot, target), target);
+    }
+  }
+  const entries = [];
+  for (const [, target] of [...targets].sort(([left], [right]) => left.localeCompare(right))) {
+    entries.push(await snapshotEntry(projectRoot, target));
+  }
+  return Object.freeze({ version: 1, entries: Object.freeze(entries) });
+};
+
+const validSnapshotShape = (value) => isObject(value)
+  && value.version === 1
+  && Array.isArray(value.entries)
+  && value.entries.every((entry) => isObject(entry)
+    && typeof entry.path === 'string'
+    && !entry.path.includes('\0')
+    && (entry.missing === true
+      || (typeof entry.size === 'string'
+        && typeof entry.mtimeNs === 'string'
+        && typeof entry.ctimeNs === 'string'
+        && (entry.identity === null || typeof entry.identity === 'string'))));
+
+const normalizeStoredIndex = (raw) => {
+  if (!isObject(raw) || raw.version !== INDEX_VERSION) return null;
+  if (!Array.isArray(raw.receipts)
+    || !Array.isArray(raw.approvedImageIds)
+    || !isObject(raw.currentByAsset)
+    || !validSnapshotShape(raw.fileSnapshot)) return null;
+  const receipts = raw.receipts.map(normalizeIndexReceipt);
+  if (new Set(receipts.map((receipt) => receipt.imageId)).size !== receipts.length) return null;
+  const byId = new Map(receipts.map((receipt) => [receipt.imageId, receipt]));
+  const currentByAsset = {};
+  for (const [assetKey, imageId] of Object.entries(raw.currentByAsset)) {
+    const receipt = byId.get(imageId);
+    if (!receipt || receipt.assetKey !== assetKey) return null;
+    currentByAsset[assetKey] = imageId;
+  }
+  const approvedImageIds = raw.approvedImageIds.filter((id) => (
+    typeof id === 'string' && IMAGE_ID_PATTERN.test(id) && byId.has(id)
+  ));
+  if (approvedImageIds.length !== raw.approvedImageIds.length) return null;
+  return Object.freeze({
+    version: INDEX_VERSION,
+    rebuiltAt: raw.rebuiltAt,
+    currentByAsset,
+    approvedImageIds,
+    receipts: Object.freeze(receipts),
+    diagnostics: Object.freeze(receipts
+      .filter((receipt) => receipt.integrityStatus !== 'available'
+        || !['root', 'ok'].includes(receipt.lineageStatus))
+      .map(({ imageId, integrityStatus, lineageStatus }) => ({
+        imageId, integrityStatus, lineageStatus
+      }))),
+    fileSnapshot: raw.fileSnapshot
+  });
+};
+
+export const loadFreshStoredIndex = async (projectRoot, paths) => {
+  let raw;
+  try {
+    raw = await readSafeJson(projectRoot, paths.index, { optional: true });
+  } catch (error) {
+    if (error instanceof GalleryServiceError && [
+      'GALLERY_DATA_INVALID', 'GALLERY_DATA_UNSAFE', 'GALLERY_DATA_CHANGED'
+    ].includes(error.code)) return null;
+    throw error;
+  }
+  const index = normalizeStoredIndex(raw);
+  if (!index) return null;
+  const current = await captureGalleryFileSnapshot(projectRoot, paths, index.receipts);
+  return JSON.stringify(current) === JSON.stringify(index.fileSnapshot) ? index : null;
+};
+
+export { INDEX_VERSION };

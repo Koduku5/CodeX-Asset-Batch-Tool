@@ -1,0 +1,147 @@
+export const createGalleryPageValidators = ({
+  exactKeys,
+  validateAsset,
+  validateVersion,
+  count,
+  fail,
+  projectId,
+  boundedText,
+  responseId
+}) => {
+  const pageValues = (value, itemCount, label) => {
+    const offset = count(value.offset, `${label}.offset`);
+    const limit = count(value.limit, `${label}.limit`);
+    const total = count(value.total, `${label}.total`);
+    const nextOffset = value.nextOffset === null ? null : count(value.nextOffset, `${label}.nextOffset`);
+    if (limit < 1 || limit > 100 || offset > total || itemCount > limit
+      || (nextOffset !== null && (nextOffset <= offset || nextOffset > total))
+      || (nextOffset === null && offset + itemCount < total)) {
+      fail('INVALID_RESPONSE', `${label}边界无效`);
+    }
+    return Object.freeze({ offset, limit, total, nextOffset });
+  };
+
+  const validatePage = (value) => {
+    if (!exactKeys(value, ['version', 'projectId', 'generation', 'assets', 'page'])
+      || value.version !== 2 || !Array.isArray(value.assets)
+      || !exactKeys(value.page, ['offset', 'limit', 'total', 'nextOffset'])) {
+      fail('INVALID_RESPONSE', '图库分页响应无效');
+    }
+    const assets = value.assets.map(validateAsset);
+    const assetIds = new Set(assets.map((asset) => asset.assetId));
+    const imageIds = new Set(assets.flatMap((asset) => asset.versions.map((version) => version.imageId)));
+    if (assetIds.size !== assets.length
+      || imageIds.size !== assets.reduce((total, asset) => total + asset.versions.length, 0)) {
+      fail('INVALID_RESPONSE', '图库分页含有重复资产或图片编号');
+    }
+    return Object.freeze({
+      version: 2,
+      projectId: projectId(value.projectId),
+      generation: responseId(value.generation, 'generation', /^[a-f0-9]{64}$/u),
+      assets: Object.freeze(assets),
+      page: pageValues(value.page, assets.length, '图库分页')
+    });
+  };
+
+  const validateVersionPage = (value) => {
+    if (!exactKeys(value, [
+      'version', 'projectId', 'assetId', 'generation', 'asset', 'versions', 'page'
+    ])
+      || value.version !== 2 || !Array.isArray(value.versions)
+      || !exactKeys(value.page, ['offset', 'limit', 'total', 'nextOffset'])) {
+      fail('INVALID_RESPONSE', '图库版本分页响应无效');
+    }
+    const versions = value.versions.map((version, index) => validateVersion(version, `versions[${index}]`));
+    const asset = validateAsset(value.asset, 0);
+    const assetId = boundedText(value.assetId, 'assetId', { max: 128 });
+    const generation = responseId(value.generation, 'generation', /^[a-f0-9]{64}$/u);
+    if (asset.assetId !== assetId || asset.versionGeneration !== generation
+      || asset.versionCount !== value.page.total) {
+      fail('INVALID_RESPONSE', '图库版本分页资产摘要无效');
+    }
+    if (new Set(versions.map((version) => version.imageId)).size !== versions.length) {
+      fail('INVALID_RESPONSE', '图库版本分页含重复图片编号');
+    }
+    return Object.freeze({
+      version: 2,
+      projectId: projectId(value.projectId),
+      assetId,
+      generation,
+      asset,
+      versions: Object.freeze(versions),
+      page: pageValues(value.page, versions.length, '图库版本分页')
+    });
+  };
+  return Object.freeze({ validatePage, validateVersionPage });
+};
+
+export const createGalleryRevisionBatchValidators = ({
+  exactKeys,
+  boundedText,
+  enumValue,
+  count,
+  fail,
+  projectId,
+  responseId,
+  batchIdPattern,
+  statuses,
+  reasons
+}) => {
+  const revisionDate = (value, label, nullable = false) => {
+    if (nullable && value === null) return null;
+    const result = boundedText(value, label, { max: 64 });
+    if (!Number.isFinite(Date.parse(result))) fail('INVALID_RESPONSE', `${label}无效`);
+    return result;
+  };
+  const validateRevisionBatchStatus = (value) => {
+    if (!exactKeys(value, [
+      'version', 'projectId', 'batchId', 'status', 'reason', 'message', 'createdAt', 'updatedAt',
+      'nextRetryAt', 'dispatchAttempts', 'canDispatch', 'canRedispatch', 'pending', 'active',
+      'completed', 'failed', 'total'
+    ]) || value.version !== 1 || typeof value.canDispatch !== 'boolean'
+      || typeof value.canRedispatch !== 'boolean') {
+      fail('INVALID_RESPONSE', '返修批次状态无效');
+    }
+    const status = enumValue(value.status, statuses, 'status');
+    const result = Object.freeze({
+      version: 1,
+      projectId: projectId(value.projectId),
+      batchId: responseId(value.batchId, 'batchId', batchIdPattern),
+      status,
+      reason: enumValue(value.reason, reasons, 'reason'),
+      message: boundedText(value.message, 'message', { max: 500, empty: true }),
+      createdAt: revisionDate(value.createdAt, 'createdAt'),
+      updatedAt: revisionDate(value.updatedAt, 'updatedAt'),
+      nextRetryAt: revisionDate(value.nextRetryAt, 'nextRetryAt', true),
+      dispatchAttempts: count(value.dispatchAttempts, 'dispatchAttempts'),
+      canDispatch: value.canDispatch,
+      canRedispatch: value.canRedispatch,
+      pending: count(value.pending, 'pending'),
+      active: count(value.active, 'active'),
+      completed: count(value.completed, 'completed'),
+      failed: count(value.failed, 'failed'),
+      total: count(value.total, 'total')
+    });
+    if (result.pending + result.active + result.completed + result.failed !== result.total
+      || (result.canDispatch && !['queued', 'active'].includes(status))) {
+      fail('INVALID_RESPONSE', '返修批次状态计数或派发标记无效');
+    }
+    return result;
+  };
+  const validateRevisionBatchList = (value) => {
+    if (!exactKeys(value, ['version', 'projectId', 'batches'])
+      || value.version !== 1 || !Array.isArray(value.batches)) {
+      fail('INVALID_RESPONSE', '返修批次列表无效');
+    }
+    const batches = value.batches.map(validateRevisionBatchStatus);
+    if (new Set(batches.map((batch) => batch.batchId)).size !== batches.length) {
+      fail('INVALID_RESPONSE', '返修批次列表含有重复编号');
+    }
+    return Object.freeze({
+      version: 1,
+      projectId: projectId(value.projectId),
+      batches: Object.freeze(batches)
+    });
+  };
+  return Object.freeze({ validateRevisionBatchStatus, validateRevisionBatchList });
+};

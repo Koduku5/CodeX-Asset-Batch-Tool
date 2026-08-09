@@ -4,7 +4,11 @@ import { Clock3, ImageOff, Maximize2 } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Skeleton } from "@/components/ui/skeleton"
-import { GALLERY_ASSET_LABELS } from "@/features/gallery/gallery-constants"
+import {
+  GALLERY_ASSET_LABELS,
+  GALLERY_INTEGRITY_LABELS,
+  GALLERY_LINEAGE_LABELS,
+} from "@/features/gallery/gallery-constants"
 import type { GalleryAsset } from "@/features/gallery/gallery-types"
 import { currentVersionOf } from "@/features/gallery/gallery-types"
 import { cn } from "@/lib/utils"
@@ -28,6 +32,11 @@ function GalleryCard({
   const aspectRatio = version.width && version.height
     ? `${version.width} / ${version.height}`
     : "4 / 3"
+  const diagnosticLabel = version.integrityStatus !== "available"
+    ? GALLERY_INTEGRITY_LABELS[version.integrityStatus]
+    : !["root", "ok"].includes(version.lineageStatus)
+      ? GALLERY_LINEAGE_LABELS[version.lineageStatus]
+      : null
 
   React.useEffect(() => {
     setLoaded(false)
@@ -38,7 +47,7 @@ function GalleryCard({
     <article className={cn(
       "mb-4 inline-block w-full break-inside-avoid overflow-hidden rounded-xl border bg-card shadow-sm transition-[border-color,box-shadow,transform] hover:-translate-y-0.5 hover:shadow-panel",
       checked && "border-primary/65 ring-2 ring-primary/15",
-    )}>
+    )} style={{ contentVisibility: "auto", containIntrinsicSize: "420px" }}>
       <div className="relative overflow-hidden bg-muted" style={{ aspectRatio }}>
         {!loaded && !failed && <Skeleton className="absolute inset-0 rounded-none" />}
         {failed ? (
@@ -81,6 +90,11 @@ function GalleryCard({
             {asset.pendingReviewCount} 个待审核版本
           </Badge>
         )}
+        {diagnosticLabel && (
+          <Badge variant="destructive" className="absolute right-2 bottom-2 z-20 shadow-sm">
+            <ImageOff />{diagnosticLabel}
+          </Badge>
+        )}
       </div>
       <div className="space-y-2 p-3">
         <div className="flex min-w-0 items-start justify-between gap-2">
@@ -91,7 +105,7 @@ function GalleryCard({
           <Badge variant="muted">{GALLERY_ASSET_LABELS[asset.assetType]}</Badge>
         </div>
         <div className="flex items-center justify-between gap-2 text-[10px] text-muted-foreground">
-          <span>{asset.versions.length} 个版本</span>
+          <span>{asset.versionCount} 个版本</span>
           <time dateTime={version.createdAt} className="flex items-center gap-1">
             <Clock3 className="size-3" />
             {new Intl.DateTimeFormat("zh-CN", { month: "2-digit", day: "2-digit" }).format(new Date(version.createdAt))}

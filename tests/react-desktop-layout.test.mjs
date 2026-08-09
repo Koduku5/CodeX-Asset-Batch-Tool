@@ -37,6 +37,7 @@ const readWorkbenchSource = async () => (await Promise.all([
   read('src/ui/features/workbench/use-workbench-stage-timings.ts'),
   read('src/ui/features/workbench/use-workbench-tasks.ts'),
   read('src/ui/features/workbench/workbench-status-bar.tsx'),
+  read('src/ui/features/workbench/workbench-project-actions.tsx'),
   read('src/ui/features/workbench/workbench-project-panel.tsx'),
   read('src/ui/features/workbench/workbench-pipeline-overview.tsx'),
   read('src/ui/features/workbench/workbench-project-summary.tsx'),

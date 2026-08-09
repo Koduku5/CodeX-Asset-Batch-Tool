@@ -159,9 +159,11 @@ test('gallery revision completes from selected parent through review and current
     instruction: REVISION_INSTRUCTION
   });
   assert.equal(materializeCalls, 1);
-  assert.equal(batch.status, 'ready');
+  assert.equal(batch.status, 'queued');
   assert.equal(batch.imageIds.length, 1);
   const childImageId = batch.imageIds[0];
+  const parentBlobRelative = `cache/图库/blobs/${sha256(ORIGINAL_PNG).slice(0, 2)}/${sha256(ORIGINAL_PNG)}.png`;
+  const parentBlobAbsolute = path.join(project.root, ...parentBlobRelative.split('/'));
 
   const revisionPaths = getImageRevisionPaths(project.root);
   const queue = await readImageRevisionQueue(revisionPaths);
@@ -169,7 +171,7 @@ test('gallery revision completes from selected parent through review and current
   assert.equal(queued?.batchId, batch.batchId);
   assert.equal(queued?.parentImageId, parentImageId);
   assert.equal(queued?.assetKey, ASSET_KEY);
-  assert.equal(queued?.sourcePath, ORIGINAL_PATH);
+  assert.equal(queued?.sourcePath, parentBlobRelative);
 
   const claimed = await runJson(claimScript, [
     project.root,
@@ -183,8 +185,8 @@ test('gallery revision completes from selected parent through review and current
   assert.equal(claimed.done, false);
   assert.equal(claimed.job.imageId, childImageId);
   assert.equal(claimed.job.parentImageId, parentImageId);
-  assert.equal(claimed.job.sourceImage, project.originalAbsolute);
-  assert.deepEqual(claimed.job.referenced_image_paths, [project.originalAbsolute]);
+  assert.equal(claimed.job.sourceImage, parentBlobAbsolute);
+  assert.deepEqual(claimed.job.referenced_image_paths, [parentBlobAbsolute]);
   assert.equal(claimed.job.effectivePrompt, expectedEffectivePrompt);
 
   await writeFile(claimed.job.outputPath, REVISED_PNG);

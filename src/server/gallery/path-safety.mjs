@@ -152,7 +152,11 @@ export const ensureSafeDirectory = async (
       continue;
     }
     if (beforeCreate) await beforeCreate();
-    await mkdir(cursor);
+    try {
+      await mkdir(cursor);
+    } catch (error) {
+      if (error?.code !== 'EEXIST') throw error;
+    }
     await assertSafePath(projectRoot, cursor, { type: 'directory' });
   }
   return resolved;

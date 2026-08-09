@@ -1,4 +1,4 @@
-export const GALLERY_VERSION = 1;
+export const GALLERY_VERSION = 2;
 export const GALLERY_TYPES = Object.freeze([
   'characters',
   'creatures',
@@ -32,7 +32,7 @@ export const PROMPT_SOURCES = Object.freeze(['exact', 'reconstructed', 'unavaila
 export const IMAGE_ID_PATTERN = /^img-[a-f0-9]{64}$/u;
 export const PROJECT_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/u;
 export const SHA256_PATTERN = /^[a-f0-9]{64}$/u;
-export const MAX_GALLERY_IMAGE_BYTES = 25 * 1024 * 1024;
+export const MAX_GALLERY_IMAGE_BYTES = MAX_VALIDATED_PNG_BYTES;
 export const MAX_GALLERY_JSON_BYTES = 16 * 1024 * 1024;
 export const MAX_PROMPT_BYTES = 512 * 1024;
 export const MAX_REVISION_INSTRUCTION_BYTES = 64 * 1024;
@@ -40,4 +40,6 @@ export const PROMPT_PREVIEW_LENGTH = 160;
 
 export const GALLERY_RELATIVE_ROOT = Object.freeze(['cache', '图库']);
 export const RECEIPTS_RELATIVE_ROOT = Object.freeze(['cache', '图库', 'receipts']);
+export const BLOBS_RELATIVE_ROOT = Object.freeze(['cache', '图库', 'blobs']);
 export const IMAGE_OUTPUT_RELATIVE_ROOT = Object.freeze(['输出', '资产图']);
+import { MAX_VALIDATED_PNG_BYTES } from '../../../engine/scripts/lib/pipeline-runtime/image-validation.mjs';

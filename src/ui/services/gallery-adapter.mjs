@@ -1,3 +1,8 @@
+import {
+  createGalleryPageValidators,
+  createGalleryRevisionBatchValidators
+} from './gallery-adapter-pages.mjs';
+
 const PROJECT_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/u;
 const IMAGE_ID = /^img-[a-f0-9]{64}$/u;
 const BATCH_ID = /^rev-batch-[a-f0-9]{32}$/u;
@@ -5,7 +10,27 @@ const ASSET_TYPES = new Set(['characters', 'creatures', 'extras', 'scenes', 'pro
 const BACKENDS = new Set(['builtin', 'api', 'imported', 'other']);
 const PROMPT_SOURCES = new Set(['exact', 'reconstructed', 'unavailable']);
 const REVIEW_STATUSES = new Set(['current', 'pending', 'history']);
+const INTEGRITY_STATUSES = new Set(['available', 'missing', 'corrupt']);
+const LINEAGE_STATUSES = new Set([
+  'root', 'ok', 'missing_parent', 'parent_asset_mismatch', 'cycle', 'ancestor_invalid'
+]);
 const REVISION_STATUSES = new Set(['queued', 'ready']);
+const REVISION_BATCH_STATUSES = new Set([
+  'queued', 'waiting_idle', 'dispatched', 'active', 'review', 'failed'
+]);
+const REVISION_BATCH_REASONS = new Set([
+  'queued',
+  'project_task_active',
+  'pipeline_locked',
+  'earlier_batch_pending',
+  'dispatch_backoff',
+  'dispatch_in_flight',
+  'worker_active',
+  'worker_recovery_required',
+  'pending_review',
+  'terminal_failed',
+  'dispatch_retry_exhausted'
+]);
 const DISPATCH_MODES = new Set(['codex-desktop-task', 'clipboard-fallback']);
 
 export class GalleryAdapterError extends Error {
@@ -39,7 +64,7 @@ const boundedText = (value, label, { max = 32767, empty = false } = {}) => {
   }
   return value;
 };
-const nullableText = (value, label, max = 32767) => value === null || value === ''
+const nullableText = (value, label, max = 32767) => value === undefined || value === null || value === ''
   ? null
   : boundedText(value, label, { max });
 const count = (value, label) => Number.isSafeInteger(value) && value >= 0
@@ -61,7 +86,7 @@ const validateVersion = (value, label) => {
   if (!hasOnlyKeys(value, [
     'imageId', 'parentImageId', 'createdAt', 'backend', 'promptSource', 'promptAvailable',
     'revisionInstruction', 'reviewStatus', 'width', 'height'
-  ], ['promptPreview'])) fail('INVALID_RESPONSE', `${label}字段无效`);
+  ], ['promptPreview', 'integrityStatus', 'lineageStatus'])) fail('INVALID_RESPONSE', `${label}字段无效`);
   const createdAt = boundedText(value.createdAt, `${label}.createdAt`, { max: 64 });
   if (!Number.isFinite(Date.parse(createdAt))) fail('INVALID_RESPONSE', `${label}.createdAt无效`);
   const promptSource = enumValue(value.promptSource, PROMPT_SOURCES, `${label}.promptSource`);
@@ -85,12 +110,18 @@ const validateVersion = (value, label) => {
     revisionInstruction: nullableText(value.revisionInstruction, `${label}.revisionInstruction`),
     reviewStatus: enumValue(value.reviewStatus, REVIEW_STATUSES, `${label}.reviewStatus`),
     width: dimension(value.width, `${label}.width`),
-    height: dimension(value.height, `${label}.height`)
+    height: dimension(value.height, `${label}.height`),
+    integrityStatus: value.integrityStatus === undefined
+      ? 'available'
+      : enumValue(value.integrityStatus, INTEGRITY_STATUSES, `${label}.integrityStatus`),
+    lineageStatus: value.lineageStatus === undefined
+      ? (value.parentImageId === null ? 'root' : 'ok')
+      : enumValue(value.lineageStatus, LINEAGE_STATUSES, `${label}.lineageStatus`)
   });
 };
 
 const validateImageDetail = (value) => {
-  if (!exactKeys(value, ['version', 'projectId', 'imageId', 'prompt', 'promptSource', 'promptAvailable'])
+  if (!hasOnlyKeys(value, ['version', 'projectId', 'imageId', 'prompt', 'promptSource', 'promptAvailable'], ['revisionInstruction'])
     || value.version !== 1 || typeof value.promptAvailable !== 'boolean') {
     fail('INVALID_RESPONSE', '图片详情无效');
   }
@@ -102,15 +133,16 @@ const validateImageDetail = (value) => {
     imageId: responseId(value.imageId, 'imageId', IMAGE_ID),
     prompt: boundedText(value.prompt, 'prompt', { max: 512 * 1024, empty: !value.promptAvailable }),
     promptSource,
-    promptAvailable: value.promptAvailable
+    promptAvailable: value.promptAvailable,
+    revisionInstruction: nullableText(value.revisionInstruction, 'revisionInstruction', 64 * 1024)
   });
 };
 
 const validateAsset = (value, index) => {
   const label = `图库资产 ${index + 1}`;
-  if (!exactKeys(value, [
+  if (!hasOnlyKeys(value, [
     'assetId', 'assetName', 'assetType', 'currentImageId', 'pendingReviewCount', 'versions'
-  ]) || !Array.isArray(value.versions) || value.versions.length === 0) {
+  ], ['versionCount', 'versionGeneration']) || !Array.isArray(value.versions) || value.versions.length === 0) {
     fail('INVALID_RESPONSE', `${label}字段无效`);
   }
   const versions = value.versions.map((version, versionIndex) => validateVersion(version, `${label}.versions[${versionIndex}]`));
@@ -123,8 +155,15 @@ const validateAsset = (value, index) => {
     fail('INVALID_RESPONSE', `${label}当前版本状态不一致`);
   }
   const pendingReviewCount = count(value.pendingReviewCount, `${label}.pendingReviewCount`);
-  if (pendingReviewCount !== versions.filter((version) => version.reviewStatus === 'pending').length) {
-    fail('INVALID_RESPONSE', `${label}待审核数量不一致`);
+  const versionCount = value.versionCount === undefined
+    ? versions.length
+    : count(value.versionCount, `${label}.versionCount`);
+  const versionGeneration = value.versionGeneration === undefined
+    ? null
+    : responseId(value.versionGeneration, `${label}.versionGeneration`, /^[a-f0-9]{64}$/u);
+  if (versionCount < versions.length
+    || pendingReviewCount < versions.filter((version) => version.reviewStatus === 'pending').length) {
+    fail('INVALID_RESPONSE', `${label}版本或待审核数量不一致`);
   }
   return Object.freeze({
     assetId: boundedText(value.assetId, `${label}.assetId`, { max: 128 }),
@@ -132,6 +171,8 @@ const validateAsset = (value, index) => {
     assetType: enumValue(value.assetType, ASSET_TYPES, `${label}.assetType`),
     currentImageId,
     pendingReviewCount,
+    versionCount,
+    versionGeneration,
     versions: Object.freeze(versions)
   });
 };
@@ -181,6 +222,24 @@ const validateRevisionReceipt = (value) => {
   });
 };
 
+const { validatePage, validateVersionPage } = createGalleryPageValidators({
+  exactKeys, validateAsset, validateVersion, count, fail, projectId, boundedText, responseId
+});
+const { validateRevisionBatchStatus, validateRevisionBatchList } = (
+  createGalleryRevisionBatchValidators({
+    exactKeys,
+    boundedText,
+    enumValue,
+    count,
+    fail,
+    projectId,
+    responseId,
+    batchIdPattern: BATCH_ID,
+    statuses: REVISION_BATCH_STATUSES,
+    reasons: REVISION_BATCH_REASONS
+  })
+);
+
 const envelope = (payload, validator, label) => {
   if (!exactKeys(payload, ['ok', 'data']) || payload.ok !== true) fail('INVALID_RESPONSE', `${label}响应无效`);
   return validator(payload.data);
@@ -223,6 +282,12 @@ export class GalleryAdapter {
     return `${this.baseUrl}/api/projects/${encodeURIComponent(id)}/gallery/${encodeURIComponent(imageId)}/content`;
   }
 
+  thumbnailUrl({ projectId: requestedProjectId, imageId: requestedImageId }) {
+    const id = projectId(requestedProjectId);
+    const imageId = requestedId(requestedImageId, '图片编号', 'INVALID_IMAGE_ID', IMAGE_ID);
+    return `${this.baseUrl}/api/projects/${encodeURIComponent(id)}/gallery/${encodeURIComponent(imageId)}/thumbnail`;
+  }
+
   async getState({ projectId: requestedProjectId }) {
     const id = projectId(requestedProjectId);
     const state = await this.request(
@@ -233,6 +298,94 @@ export class GalleryAdapter {
     );
     if (state.projectId !== id) fail('PROJECT_MISMATCH', '图库状态不属于当前项目');
     return state;
+  }
+
+  async listPage({
+    projectId: requestedProjectId,
+    types,
+    query = '',
+    limit = 48,
+    offset = 0,
+    refresh = false,
+    expectedGeneration = /** @type {string | null} */ (null)
+  }) {
+    const id = projectId(requestedProjectId);
+    if (!Array.isArray(types)
+      || new Set(types).size !== types.length
+      || types.some((type) => !ASSET_TYPES.has(type))) {
+      fail('INVALID_GALLERY_FILTER', '图库资产类型筛选无效');
+    }
+    if (typeof query !== 'string' || query.length > 256 || query.includes('\0')) {
+      fail('INVALID_GALLERY_QUERY', '图库搜索条件无效');
+    }
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100
+      || !Number.isSafeInteger(offset) || offset < 0 || offset > 10_000_000
+      || typeof refresh !== 'boolean'
+      || (expectedGeneration !== null && !/^[a-f0-9]{64}$/u.test(expectedGeneration))
+      || (offset > 0 && expectedGeneration === null)) {
+      fail('INVALID_GALLERY_PAGE', '图库分页条件无效');
+    }
+    const search = new URLSearchParams({
+      limit: String(limit),
+      offset: String(offset),
+      query,
+      types: types.join(','),
+      refresh: refresh ? '1' : '0',
+      ...(expectedGeneration ? { generation: expectedGeneration } : {})
+    });
+    const page = await this.request(
+      `/api/projects/${encodeURIComponent(id)}/gallery?${search}`,
+      { method: 'GET' },
+      validatePage,
+      '读取图库分页'
+    );
+    if (page.projectId !== id) fail('PROJECT_MISMATCH', '图库分页不属于当前项目');
+    if (page.page.offset !== offset || page.page.limit !== limit
+      || (expectedGeneration && page.generation !== expectedGeneration)) {
+      fail('INVALID_RESPONSE', '图库分页与请求代际或边界不一致');
+    }
+    return page;
+  }
+
+  async listVersions({
+    projectId: requestedProjectId,
+    assetId,
+    limit = 50,
+    offset = 0,
+    expectedGeneration = /** @type {string | null} */ (null)
+  }) {
+    const id = projectId(requestedProjectId);
+    if (typeof assetId !== 'string' || !assetId.trim() || assetId.length > 128
+      || assetId.includes('\0') || assetId.includes('/')) {
+      fail('INVALID_GALLERY_ASSET_ID', '图库资产编号无效');
+    }
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100
+      || !Number.isSafeInteger(offset) || offset < 0 || offset > 10_000_000) {
+      fail('INVALID_GALLERY_PAGE', '图库版本分页条件无效');
+    }
+    if ((expectedGeneration !== null && !/^[a-f0-9]{64}$/u.test(expectedGeneration))
+      || (offset > 0 && expectedGeneration === null)) {
+      fail('INVALID_GALLERY_PAGE', '图库版本分页 generation 无效');
+    }
+    const search = new URLSearchParams({
+      limit: String(limit),
+      offset: String(offset),
+      ...(expectedGeneration ? { generation: expectedGeneration } : {})
+    });
+    const page = await this.request(
+      `/api/projects/${encodeURIComponent(id)}/gallery/assets/${encodeURIComponent(assetId)}/versions?${search}`,
+      { method: 'GET' },
+      validateVersionPage,
+      '读取图库版本分页'
+    );
+    if (page.projectId !== id || page.assetId !== assetId) {
+      fail('PROJECT_MISMATCH', '图库版本分页与请求不一致');
+    }
+    if (page.page.offset !== offset || page.page.limit !== limit
+      || (expectedGeneration && page.generation !== expectedGeneration)) {
+      fail('INVALID_RESPONSE', '图库版本分页与请求代际或边界不一致');
+    }
+    return page;
   }
 
   async setCurrent({ projectId: requestedProjectId, imageId: requestedImageId }) {
@@ -281,6 +434,51 @@ export class GalleryAdapter {
       fail('PROJECT_MISMATCH', '返修批次回执与请求不一致');
     }
     return receipt;
+  }
+
+  async listRevisionBatches({ projectId: requestedProjectId }) {
+    const id = projectId(requestedProjectId);
+    const result = await this.request(
+      `/api/projects/${encodeURIComponent(id)}/gallery/revisions`,
+      { method: 'GET' },
+      validateRevisionBatchList,
+      '读取返修批次'
+    );
+    if (result.projectId !== id
+      || result.batches.some((batch) => batch.projectId !== id)) {
+      fail('PROJECT_MISMATCH', '返修批次列表不属于当前项目');
+    }
+    return result;
+  }
+
+  async getRevisionBatch({ projectId: requestedProjectId, batchId: requestedBatchId }) {
+    const id = projectId(requestedProjectId);
+    const batchId = requestedId(requestedBatchId, '返修批次编号', 'INVALID_REVISION', BATCH_ID);
+    const result = await this.request(
+      `/api/projects/${encodeURIComponent(id)}/gallery/revisions/${encodeURIComponent(batchId)}`,
+      { method: 'GET' },
+      validateRevisionBatchStatus,
+      '读取返修批次状态'
+    );
+    if (result.projectId !== id || result.batchId !== batchId) {
+      fail('PROJECT_MISMATCH', '返修批次状态与请求不一致');
+    }
+    return result;
+  }
+
+  async redispatchRevision({ projectId: requestedProjectId, batchId: requestedBatchId }) {
+    const id = projectId(requestedProjectId);
+    const batchId = requestedId(requestedBatchId, '返修批次编号', 'INVALID_REVISION', BATCH_ID);
+    const result = await this.request(
+      `/api/projects/${encodeURIComponent(id)}/gallery/revisions/${encodeURIComponent(batchId)}/redispatch`,
+      { method: 'POST' },
+      validateRevisionBatchStatus,
+      '重新派发返修批次'
+    );
+    if (result.projectId !== id || result.batchId !== batchId) {
+      fail('PROJECT_MISMATCH', '返修批次重派回执与请求不一致');
+    }
+    return result;
   }
 
   async prepareRevision({ projectId: requestedProjectId, batchId: requestedBatchId }) {

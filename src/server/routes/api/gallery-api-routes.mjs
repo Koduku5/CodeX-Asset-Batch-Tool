@@ -1,7 +1,84 @@
 const GALLERY_PATH = /^\/api\/projects\/([^/]+)\/gallery(?:\/(.*))?$/u;
 const IMAGE_ID = 'img-[a-f0-9]{64}';
+const REVISION_BATCH_ID = 'rev-batch-[a-f0-9]{32}';
 
 export const isGalleryApiPath = (pathname) => GALLERY_PATH.test(pathname);
+
+const parseListQuery = (request, pathname, HttpError) => {
+  const url = new URL(String(request.url || pathname), 'http://127.0.0.1');
+  const allowed = new Set(['limit', 'offset', 'query', 'types', 'refresh', 'generation']);
+  for (const key of url.searchParams.keys()) {
+    if (!allowed.has(key)) {
+      throw new HttpError(400, 'INVALID_GALLERY_QUERY', `未知图库查询参数：${key}`);
+    }
+  }
+  const single = (key) => {
+    const values = url.searchParams.getAll(key);
+    if (values.length > 1) {
+      throw new HttpError(400, 'INVALID_GALLERY_QUERY', `图库查询参数 ${key} 不得重复`);
+    }
+    return values[0];
+  };
+  const limit = single('limit');
+  const offset = single('offset');
+  const query = single('query');
+  const typesValue = single('types');
+  const refreshValue = single('refresh');
+  const generation = single('generation');
+  if (refreshValue !== undefined && !['0', '1'].includes(refreshValue)) {
+    throw new HttpError(400, 'INVALID_GALLERY_QUERY', '图库 refresh 参数无效');
+  }
+  if (generation !== undefined && !/^[a-f0-9]{64}$/u.test(generation)) {
+    throw new HttpError(400, 'INVALID_GALLERY_QUERY', '图库资产 generation 无效');
+  }
+  return {
+    ...(limit !== undefined ? { limit } : {}),
+    ...(offset !== undefined ? { offset } : {}),
+    ...(query !== undefined ? { query } : {}),
+    ...(typesValue !== undefined ? { types: typesValue ? typesValue.split(',') : [] } : {}),
+    ...(refreshValue !== undefined ? { refresh: refreshValue === '1' } : {}),
+    ...(generation !== undefined ? { expectedGeneration: generation } : {})
+  };
+};
+
+const sendImmutablePng = (request, response, image) => {
+  if (request.headers['if-none-match'] === image.etag) {
+    response.writeHead(304, {
+      etag: image.etag,
+      'cache-control': 'private, max-age=31536000, immutable'
+    });
+    response.end();
+    return;
+  }
+  response.writeHead(200, {
+    'content-type': 'image/png',
+    'content-length': image.bytes.length,
+    'cache-control': 'private, max-age=31536000, immutable',
+    etag: image.etag,
+    ...(image.lastModified ? { 'last-modified': image.lastModified } : {}),
+    'x-content-type-options': 'nosniff',
+    'content-disposition': 'inline'
+  });
+  response.end(image.bytes);
+};
+
+const parseVersionPageQuery = (request, pathname, HttpError) => {
+  const url = new URL(String(request.url || pathname), 'http://127.0.0.1');
+  for (const key of url.searchParams.keys()) {
+    if (!['limit', 'offset', 'generation'].includes(key) || url.searchParams.getAll(key).length > 1) {
+      throw new HttpError(400, 'INVALID_GALLERY_QUERY', '图库版本分页参数无效');
+    }
+  }
+  const generation = url.searchParams.get('generation');
+  if (generation !== null && !/^[a-f0-9]{64}$/u.test(generation)) {
+    throw new HttpError(400, 'INVALID_GALLERY_QUERY', '图库版本 generation 无效');
+  }
+  return {
+    ...(url.searchParams.has('limit') ? { limit: url.searchParams.get('limit') } : {}),
+    ...(url.searchParams.has('offset') ? { offset: url.searchParams.get('offset') } : {}),
+    ...(generation !== null ? { expectedGeneration: generation } : {})
+  };
+};
 
 export const createGalleryApiRouteHandler = (context) => {
   const {
@@ -28,7 +105,10 @@ export const createGalleryApiRouteHandler = (context) => {
       try {
         sendJson(response, 200, {
           ok: true,
-          data: await services.galleryService.list({ projectId })
+          data: await services.galleryService.list({
+            projectId,
+            ...parseListQuery(request, pathname, HttpError)
+          })
         });
       } catch (error) {
         throw serviceHttpError(error);
@@ -37,10 +117,22 @@ export const createGalleryApiRouteHandler = (context) => {
     }
 
     if (resource === 'revisions') {
-      requireMethod(request, 'POST');
       if (!services.galleryRevisionService) {
         throw new HttpError(503, 'GALLERY_REVISION_UNAVAILABLE', '图库返修服务尚未启用');
       }
+      if (request.method === 'GET') {
+        await requireEmptyBody(request);
+        try {
+          sendJson(response, 200, {
+            ok: true,
+            data: await services.galleryRevisionService.listBatchStatuses({ projectId })
+          });
+        } catch (error) {
+          throw serviceHttpError(error);
+        }
+        return;
+      }
+      requireMethod(request, 'POST');
       const input = exactRequestKeys(
         await readJsonBody(request),
         ['imageIds', 'instruction'],
@@ -61,6 +153,86 @@ export const createGalleryApiRouteHandler = (context) => {
       return;
     }
 
+    const assetVersionsMatch = resource.match(/^assets\/([^/]{1,128})\/versions$/u);
+    if (assetVersionsMatch) {
+      requireMethod(request, 'GET');
+      await requireEmptyBody(request);
+      try {
+        sendJson(response, 200, {
+          ok: true,
+          data: await services.galleryService.listVersions({
+            projectId,
+            assetId: assetVersionsMatch[1],
+            ...parseVersionPageQuery(request, pathname, HttpError)
+          })
+        });
+      } catch (error) {
+        throw serviceHttpError(error);
+      }
+      return;
+    }
+
+    const revisionRedispatchMatch = resource.match(
+      new RegExp(`^revisions\/(${REVISION_BATCH_ID})\/redispatch$`, 'u')
+    );
+    if (revisionRedispatchMatch) {
+      requireMethod(request, 'POST');
+      await requireEmptyBody(request);
+      if (!services.galleryRevisionService) {
+        throw new HttpError(503, 'GALLERY_REVISION_UNAVAILABLE', '图库返修服务尚未启用');
+      }
+      try {
+        sendJson(response, 202, {
+          ok: true,
+          data: await services.galleryRevisionService.redispatchBatch({
+            projectId,
+            batchId: revisionRedispatchMatch[1]
+          })
+        });
+      } catch (error) {
+        throw serviceHttpError(error);
+      }
+      return;
+    }
+
+    const revisionStatusMatch = resource.match(new RegExp(`^revisions\/(${REVISION_BATCH_ID})$`, 'u'));
+    if (revisionStatusMatch) {
+      requireMethod(request, 'GET');
+      await requireEmptyBody(request);
+      if (!services.galleryRevisionService) {
+        throw new HttpError(503, 'GALLERY_REVISION_UNAVAILABLE', '图库返修服务尚未启用');
+      }
+      try {
+        sendJson(response, 200, {
+          ok: true,
+          data: await services.galleryRevisionService.getBatchStatus({
+            projectId,
+            batchId: revisionStatusMatch[1]
+          })
+        });
+      } catch (error) {
+        throw serviceHttpError(error);
+      }
+      return;
+    }
+
+    const thumbnailMatch = resource.match(new RegExp(`^(${IMAGE_ID})/thumbnail$`, 'u'));
+    if (thumbnailMatch) {
+      requireMethod(request, 'GET');
+      await requireEmptyBody(request);
+      let image;
+      try {
+        image = await services.galleryService.readThumbnail({
+          projectId,
+          imageId: thumbnailMatch[1]
+        });
+      } catch (error) {
+        throw serviceHttpError(error);
+      }
+      sendImmutablePng(request, response, image);
+      return;
+    }
+
     const contentMatch = resource.match(new RegExp(`^(${IMAGE_ID})/content$`, 'u'));
     if (contentMatch) {
       requireMethod(request, 'GET');
@@ -74,24 +246,7 @@ export const createGalleryApiRouteHandler = (context) => {
       } catch (error) {
         throw serviceHttpError(error);
       }
-      if (request.headers['if-none-match'] === image.etag) {
-        response.writeHead(304, {
-          etag: image.etag,
-          'cache-control': 'private, max-age=31536000, immutable'
-        });
-        response.end();
-        return;
-      }
-      response.writeHead(200, {
-        'content-type': 'image/png',
-        'content-length': image.bytes.length,
-        'cache-control': 'private, max-age=31536000, immutable',
-        etag: image.etag,
-        ...(image.lastModified ? { 'last-modified': image.lastModified } : {}),
-        'x-content-type-options': 'nosniff',
-        'content-disposition': 'inline'
-      });
-      response.end(image.bytes);
+      sendImmutablePng(request, response, image);
       return;
     }
 

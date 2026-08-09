@@ -154,6 +154,7 @@ export function createGalleryRevisionService({
   galleryService,
   resolveProjectRoot,
   materializeProjectRuntime,
+  supervisor = null,
   enqueueBatch = enqueueImageRevisionBatch,
   readQueue = readImageRevisionQueue,
   readProgress = readImageRevisionProgress,
@@ -167,6 +168,13 @@ export function createGalleryRevisionService({
   }
   if (typeof materializeProjectRuntime !== 'function') {
     throw new TypeError('materializeProjectRuntime is required');
+  }
+  if (supervisor && (
+    typeof supervisor.listBatches !== 'function'
+    || typeof supervisor.getBatch !== 'function'
+    || typeof supervisor.requestRedispatch !== 'function'
+  )) {
+    throw new TypeError('supervisor must expose listBatches, getBatch, and requestRedispatch');
   }
 
   const resolveRoot = async (projectId) => rootPathFromResolution(
@@ -186,9 +194,11 @@ export function createGalleryRevisionService({
       !Array.isArray(sources)
       || sources.length !== selectedImageIds.length
       || sources.some((source, index) => (
-        source.imageId !== selectedImageIds[index]
-        || !samePath(source.projectRoot, projectRoot)
-      ))
+         source.imageId !== selectedImageIds[index]
+         || !samePath(source.projectRoot, projectRoot)
+         || typeof source.rootIdentity !== 'string'
+         || !source.rootIdentity
+       ))
     ) {
       fail('REVISION_SOURCE_MISMATCH', '返修源图与当前项目不一致', { status: 409 });
     }
@@ -205,12 +215,21 @@ export function createGalleryRevisionService({
           assetType: source.assetType,
           parentImageId: source.imageId,
           sourcePath: source.sourcePath,
+          sourceSha256: source.sha256,
+          sourceSize: source.size,
+          projectRootIdentity: source.rootIdentity,
           basePrompt: source.prompt ?? '',
           revisionInstruction
         }))
       });
     } catch (error) {
       if (error instanceof GalleryRevisionServiceError) throw error;
+      if (error?.code === 'REVISION_SOURCE_CHANGED') {
+        fail('REVISION_SOURCE_CHANGED', '返修源图在选择与入队之间发生变化', {
+          status: 409,
+          cause: error
+        });
+      }
       fail('REVISION_QUEUE_UNAVAILABLE', '返修批次写入失败', { status: 503, cause: error });
     }
     const childImageIds = enqueued?.items?.map((item) => item.imageId);
@@ -225,12 +244,13 @@ export function createGalleryRevisionService({
       version: 1,
       projectId: id,
       batchId,
-      status: 'ready',
+      status: 'queued',
       imageIds: childImageIds
     };
   };
 
   const getBatchStatus = async ({ projectId, batchId } = {}) => {
+    if (supervisor) return supervisor.getBatch({ projectId, batchId });
     const id = requireProjectId(projectId);
     const batch = requireBatchId(batchId);
     const projectRoot = await resolveRoot(id);
@@ -249,5 +269,15 @@ export function createGalleryRevisionService({
     return Object.freeze(batchState({ projectId: id, batchId: batch, selection }));
   };
 
-  return Object.freeze({ createBatch, getBatchStatus });
+  const listBatchStatuses = async ({ projectId } = {}) => {
+    if (!supervisor) fail('REVISION_SUPERVISOR_UNAVAILABLE', '返修批次列表暂时不可用', { status: 503 });
+    return supervisor.listBatches({ projectId });
+  };
+
+  const redispatchBatch = async ({ projectId, batchId } = {}) => {
+    if (!supervisor) fail('REVISION_SUPERVISOR_UNAVAILABLE', '返修批次重派暂时不可用', { status: 503 });
+    return supervisor.requestRedispatch({ projectId, batchId });
+  };
+
+  return Object.freeze({ createBatch, getBatchStatus, listBatchStatuses, redispatchBatch });
 }

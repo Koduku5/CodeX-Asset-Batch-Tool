@@ -26,12 +26,14 @@ import {
 } from "@/features/gallery/gallery-constants"
 import { GalleryGrid, GalleryGridSkeleton } from "@/features/gallery/gallery-grid"
 import { GalleryLightbox } from "@/features/gallery/gallery-lightbox"
+import { GalleryRevisionBatches } from "@/features/gallery/gallery-revision-batches"
 import { GalleryRevisionDialog } from "@/features/gallery/gallery-revision-dialog"
 import type {
   GalleryAdapterLike,
   GalleryNotify,
 } from "@/features/gallery/gallery-types"
 import { useGallery } from "@/features/gallery/use-gallery"
+import { useGalleryRevisionBatches } from "@/features/gallery/use-gallery-revision-batches"
 import { cn } from "@/lib/utils"
 
 export function GalleryLauncher({
@@ -46,6 +48,7 @@ export function GalleryLauncher({
   notify: GalleryNotify
 }) {
   const [open, setOpen] = React.useState(false)
+  const revisions = useGalleryRevisionBatches({ adapter, notify, projectId })
 
   React.useEffect(() => setOpen(false), [projectId])
 
@@ -61,6 +64,7 @@ export function GalleryLauncher({
         projectId={projectId}
         projectName={projectName}
         notify={notify}
+        revisions={revisions}
       />
     </>
   )
@@ -73,6 +77,7 @@ export function GalleryDialog({
   projectId,
   projectName,
   notify,
+  revisions,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -80,12 +85,13 @@ export function GalleryDialog({
   projectId: string | null
   projectName: string | null
   notify: GalleryNotify
+  revisions: ReturnType<typeof useGalleryRevisionBatches>
 }) {
   const gallery = useGallery({ adapter, notify, open, projectId })
   const [revisionOpen, setRevisionOpen] = React.useState(false)
   const selectedAssets = React.useMemo(
-    () => (gallery.state?.assets ?? []).filter((asset) => gallery.selectedImageIds.has(asset.currentImageId)),
-    [gallery.selectedImageIds, gallery.state?.assets],
+    () => gallery.selectedAssets,
+    [gallery.selectedAssets],
   )
   const orderedSelectedImageIds = React.useMemo(
     () => selectedAssets.map((asset) => asset.currentImageId),
@@ -98,15 +104,40 @@ export function GalleryDialog({
 
   React.useEffect(() => setRevisionOpen(false), [open, projectId])
 
+  const terminalRevisionFingerprint = React.useMemo(
+    () => revisions.batches
+      .filter((batch) => batch.status === "review" || batch.status === "failed")
+      .map((batch) => `${batch.batchId}:${batch.updatedAt}`)
+      .join("|"),
+    [revisions.batches],
+  )
+  const thumbnailUrl = React.useCallback(
+    (imageId: string) => projectId ? adapter.thumbnailUrl({ projectId, imageId }) : "",
+    [adapter, projectId],
+  )
+  const hasActiveFilters = Boolean(gallery.query)
+    || gallery.enabledTypes.size !== GALLERY_ASSET_TYPES.length
+  const previousTerminalFingerprint = React.useRef<string | null>(null)
+
+  React.useEffect(() => {
+    if (!open) {
+      previousTerminalFingerprint.current = null
+      return
+    }
+    const previous = previousTerminalFingerprint.current
+    previousTerminalFingerprint.current = terminalRevisionFingerprint
+    if (previous !== null && previous !== terminalRevisionFingerprint) void gallery.refresh()
+  }, [gallery, open, terminalRevisionFingerprint])
+
   return (
     <>
       <Dialog open={open} onOpenChange={onOpenChange}>
-        <DialogContent className="grid h-[calc(100dvh-1.5rem)] w-[calc(100vw-1.5rem)] max-w-none grid-rows-[auto_auto_minmax(0,1fr)_auto] gap-0 overflow-hidden p-0 sm:p-0">
+        <DialogContent className="grid h-[calc(100dvh-1.5rem)] w-[calc(100vw-1.5rem)] max-w-none grid-rows-[auto_auto_auto_minmax(0,1fr)_auto] gap-0 overflow-hidden p-0 sm:p-0">
           <DialogHeader className="border-b px-5 py-4 sm:px-6">
             <div className="flex flex-wrap items-center gap-2">
               <DialogTitle className="flex items-center gap-2"><Images className="size-5" />项目图库</DialogTitle>
               {projectName && <Badge variant="outline">{projectName}</Badge>}
-              {gallery.state && <Badge variant="muted">{gallery.state.assets.length} 项资产</Badge>}
+              {gallery.state && <Badge variant="muted">{gallery.matchingAssetCount} 项资产</Badge>}
             </div>
             <DialogDescription>
               每项资产只显示图库当前版本；打开大图可查看全部历史版本、提示词与返修记录。
@@ -149,6 +180,14 @@ export function GalleryDialog({
             </div>
           </div>
 
+          <GalleryRevisionBatches
+            batches={revisions.batches}
+            dispatchingIds={revisions.dispatchingIds}
+            error={revisions.error}
+            loading={revisions.loading}
+            onRetry={revisions.retryBatch}
+          />
+
           <main className="min-h-0 overflow-y-auto p-4 sm:p-5" aria-busy={gallery.loading || gallery.refreshing}>
             {gallery.error && gallery.state && (
               <div role="alert" className="mb-4 flex items-center justify-between gap-3 rounded-lg border border-destructive/35 bg-destructive/8 px-4 py-3 text-xs">
@@ -162,7 +201,7 @@ export function GalleryDialog({
               <div className="grid min-h-72 place-items-center text-center">
                 <div><ImageIcon className="mx-auto size-10 text-destructive/70" /><p role="alert" className="mt-3 text-sm font-semibold">{gallery.error}</p><Button variant="outline" className="mt-4" onClick={() => void gallery.refresh()}><RefreshCw />重新读取</Button></div>
               </div>
-            ) : !gallery.state?.assets.length ? (
+            ) : !gallery.state?.assets.length && !hasActiveFilters ? (
               <div className="grid min-h-72 place-items-center text-center text-muted-foreground">
                 <div><ImageIcon className="mx-auto size-12 opacity-55" /><p className="mt-3 text-sm font-semibold text-foreground">这个项目还没有图库图片</p><p className="mt-1 text-xs">完成资产出图后，结果会自动归入这里。</p></div>
               </div>
@@ -173,11 +212,19 @@ export function GalleryDialog({
             ) : (
               <GalleryGrid
                 assets={gallery.visibleAssets}
-                imageUrl={imageUrl}
+                imageUrl={thumbnailUrl}
                 selectedImageIds={gallery.selectedImageIds}
                 onOpen={gallery.openLightbox}
                 onToggleSelection={gallery.toggleSelection}
               />
+            )}
+            {gallery.hasMoreAssets && (
+              <div className="mt-4 flex justify-center">
+                <Button variant="outline" onClick={() => void gallery.loadMoreAssets()} disabled={gallery.loadingMore}>
+                  {gallery.loadingMore && <LoaderCircle className="animate-spin" />}
+                  加载更多（已显示 {gallery.visibleAssets.length} / {gallery.matchingAssetCount}）
+                </Button>
+              </div>
             )}
           </main>
 
@@ -204,6 +251,11 @@ export function GalleryDialog({
         onOpenChange={gallery.setLightboxOpen}
         asset={gallery.lightboxAsset}
         imageUrl={imageUrl}
+        thumbnailUrl={thumbnailUrl}
+        hasMoreVersions={gallery.hasMoreVersions}
+        versionsLoading={gallery.lightboxVersionsLoading}
+        versionError={gallery.lightboxVersionError}
+        loadMoreVersions={gallery.loadMoreVersions}
         detailsByImageId={gallery.detailsByImageId}
         detailLoadingIds={gallery.detailLoadingIds}
         detailErrors={gallery.detailErrors}
@@ -223,7 +275,7 @@ export function GalleryDialog({
         notify={notify}
         onCreated={async () => {
           gallery.clearSelection()
-          await gallery.refresh()
+          await Promise.all([gallery.refresh(), revisions.refresh()])
         }}
       />
     </>

@@ -20,7 +20,7 @@ const readPngDimensions = async (filePath) => {
 };
 
 export const readRevisionSourceSnapshot = async (paths, source) => {
-  await assertSafeOutputPath(paths.imageOutputRoot, source.absolute, {
+  await assertSafeOutputPath(source.allowedRoot, source.absolute, {
     targetMayBeMissing: false,
   });
   const info = await readValidatedReferenceImageInfo(source.absolute);
@@ -30,7 +30,31 @@ export const readRevisionSourceSnapshot = async (paths, source) => {
   return { ...info, ...await readPngDimensions(source.absolute) };
 };
 
+export const readProjectRootIdentity = async (paths) => {
+  const [initial, canonical] = await Promise.all([
+    fs.lstat(paths.skillRoot, { bigint: true }),
+    fs.realpath(paths.skillRoot),
+  ]);
+  const verified = await fs.lstat(canonical, { bigint: true });
+  if (
+    !initial.isDirectory() || initial.isSymbolicLink() ||
+    !verified.isDirectory() || verified.isSymbolicLink() ||
+    initial.dev !== verified.dev || initial.ino !== verified.ino ||
+    initial.birthtimeNs <= 0n || verified.birthtimeNs <= 0n ||
+    initial.birthtimeNs !== verified.birthtimeNs
+  ) {
+    throw new Error("返修项目根身份不可稳定验证");
+  }
+  return `${initial.dev}:${initial.ino}:${initial.birthtimeNs}`;
+};
+
 export const assertRevisionSourceUnchanged = async (paths, item, source) => {
+  if (item.projectRootIdentity) {
+    const currentIdentity = await readProjectRootIdentity(paths);
+    if (currentIdentity !== item.projectRootIdentity) {
+      throw new Error("返修项目根身份已变化，禁止继续");
+    }
+  }
   const current = await readRevisionSourceSnapshot(paths, source);
   if (current.sha256 !== item.sourceSha256 || current.size !== item.sourceSize) {
     throw new Error(`返修源图已变化，禁止继续：${source.relative}`);

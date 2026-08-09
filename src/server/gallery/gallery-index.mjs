@@ -1,23 +1,36 @@
 import { join } from 'node:path';
 
 import {
+  BLOBS_RELATIVE_ROOT,
   GALLERY_RELATIVE_ROOT,
   IMAGE_ID_PATTERN,
   RECEIPTS_RELATIVE_ROOT
 } from './constants.mjs';
+import { installGalleryBlob, readGalleryBlob } from './blob-store.mjs';
 import { GalleryServiceError, fail } from './errors.mjs';
+import {
+  captureGalleryFileSnapshot,
+  INDEX_VERSION,
+  indexReceiptMatches,
+  toIndexReceipt
+} from './index-cache.mjs';
 import { listSafeFiles, writeJsonAtomic, writeJsonImmutable } from './persistence.mjs';
 import { isObject, normalizeReceipt, receiptsEquivalent } from './receipt-contracts.mjs';
-import { ensureSafeDirectory, readSafeJson, readVerifiedPng } from './path-safety.mjs';
+import { ensureSafeDirectory, readSafeJson } from './path-safety.mjs';
 
 export const galleryPaths = (projectRoot) => Object.freeze({
   root: join(projectRoot, ...GALLERY_RELATIVE_ROOT),
+  blobs: join(projectRoot, ...BLOBS_RELATIVE_ROOT),
   receipts: join(projectRoot, ...RECEIPTS_RELATIVE_ROOT),
   index: join(projectRoot, ...GALLERY_RELATIVE_ROOT, 'index.json'),
   current: join(projectRoot, ...GALLERY_RELATIVE_ROOT, 'current.json')
 });
 
-const readReceiptFile = async (projectRoot, file) => {
+const readReceiptFile = async (
+  projectRoot,
+  file,
+  { beforeWrite = null, strict = false, verifyBlob = true } = {}
+) => {
   if (!file.name.endsWith('.json')) return null;
   let raw;
   try {
@@ -26,15 +39,39 @@ const readReceiptFile = async (projectRoot, file) => {
     if (file.name !== `${normalized.imageId}.json`) {
       fail('INVALID_GALLERY_RECEIPT', '图库回执文件名与 imageId 不一致', { status: 409 });
     }
-    const verified = await readVerifiedPng(projectRoot, normalized.source.path, {
-      expected: normalized.source
-    });
-    return normalizeReceipt(raw, { snapshot: verified.snapshot });
+    let integrityStatus = 'available';
+    if (verifyBlob) {
+      try {
+        await readGalleryBlob(projectRoot, normalized.source);
+      } catch (blobError) {
+        if (blobError?.code !== 'GALLERY_IMAGE_NOT_FOUND') {
+          if (['GALLERY_BLOB_CONFLICT', 'INVALID_GALLERY_IMAGE', 'GALLERY_IMAGE_CHANGED'].includes(blobError?.code)) {
+            integrityStatus = 'corrupt';
+          } else {
+            throw blobError;
+          }
+        } else {
+          try {
+            await installGalleryBlob(
+              projectRoot,
+              normalized.source.path,
+              normalized.source,
+              { beforeWrite }
+            );
+          } catch (migrationError) {
+            if (migrationError?.code === 'GALLERY_IMAGE_NOT_FOUND') integrityStatus = 'missing';
+            else if (['GALLERY_BLOB_CONFLICT', 'INVALID_GALLERY_IMAGE', 'GALLERY_IMAGE_CHANGED'].includes(migrationError?.code)) {
+              integrityStatus = 'corrupt';
+            } else {
+              throw migrationError;
+            }
+          }
+        }
+      }
+    }
+    return Object.freeze({ ...normalized, integrityStatus });
   } catch (error) {
-    if (error instanceof GalleryServiceError && [
-      'GALLERY_IMAGE_NOT_FOUND',
-      'INVALID_GALLERY_IMAGE',
-      'GALLERY_IMAGE_CHANGED',
+    if (!strict && error instanceof GalleryServiceError && [
       'INVALID_GALLERY_RECEIPT',
       'GALLERY_DATA_INVALID'
     ].includes(error.code)) return null;
@@ -42,11 +79,11 @@ const readReceiptFile = async (projectRoot, file) => {
   }
 };
 
-export const loadReceipts = async (projectRoot, paths) => {
+export const loadReceipts = async (projectRoot, paths, { beforeWrite = null } = {}) => {
   const files = await listSafeFiles(projectRoot, paths.receipts);
   const receipts = new Map();
   for (const file of files) {
-    const receipt = await readReceiptFile(projectRoot, file);
+    const receipt = await readReceiptFile(projectRoot, file, { beforeWrite });
     if (!receipt) continue;
     if (receipts.has(receipt.imageId)) {
       fail('GALLERY_RECEIPT_CONFLICT', '图库存在重复 imageId', { status: 409 });
@@ -96,19 +133,64 @@ const chooseInitialCurrent = (versions) => {
   ))[0]?.imageId ?? null;
 };
 
-const pruneOrphans = (receipts) => {
-  let changed = true;
-  while (changed) {
-    changed = false;
-    for (const [imageId, receipt] of receipts) {
-      if (!receipt.parentImageId) continue;
-      const parent = receipts.get(receipt.parentImageId);
-      if (!parent || parent.assetKey !== receipt.assetKey) {
-        receipts.delete(imageId);
-        changed = true;
-      }
+const annotateLineage = (receipts) => {
+  const memo = new Map();
+  const resolving = new Set();
+  const visit = (imageId) => {
+    if (memo.has(imageId)) return memo.get(imageId);
+    if (resolving.has(imageId)) return 'cycle';
+    const receipt = receipts.get(imageId);
+    if (!receipt?.parentImageId) {
+      memo.set(imageId, 'root');
+      return 'root';
     }
+    const parent = receipts.get(receipt.parentImageId);
+    if (!parent) {
+      memo.set(imageId, 'missing_parent');
+      return 'missing_parent';
+    }
+    if (parent.assetKey !== receipt.assetKey) {
+      memo.set(imageId, 'parent_asset_mismatch');
+      return 'parent_asset_mismatch';
+    }
+    resolving.add(imageId);
+    const parentStatus = visit(parent.imageId);
+    resolving.delete(imageId);
+    const status = parentStatus === 'root' || parentStatus === 'ok'
+      ? 'ok'
+      : parentStatus === 'cycle'
+        ? 'cycle'
+        : 'ancestor_invalid';
+    memo.set(imageId, status);
+    return status;
+  };
+  return new Map([...receipts].map(([imageId, receipt]) => [
+    imageId,
+    Object.freeze({
+      ...receipt,
+      integrityStatus: receipt.integrityStatus ?? 'available',
+      lineageStatus: visit(imageId)
+    })
+  ]));
+};
+
+export const readStoredReceipt = async (
+  projectRoot,
+  paths,
+  imageId,
+  { expected = null } = {}
+) => {
+  if (typeof imageId !== 'string' || !IMAGE_ID_PATTERN.test(imageId)) {
+    fail('INVALID_GALLERY_IMAGE_ID', '图库 imageId 格式无效');
   }
+  const receipt = await readReceiptFile(projectRoot, {
+    name: `${imageId}.json`,
+    path: join(paths.receipts, `${imageId}.json`)
+  }, { strict: true, verifyBlob: false });
+  if (expected && !indexReceiptMatches(receipt, expected)) {
+    fail('GALLERY_INDEX_STALE', '图库索引与不可变回执不一致', { status: 409 });
+  }
+  return receipt;
 };
 
 export const buildAndStoreIndex = async (
@@ -118,11 +200,15 @@ export const buildAndStoreIndex = async (
   nowIso,
   { beforeWrite = null } = {}
 ) => {
-  pruneOrphans(receipts);
+  const metadata = new Map([...receipts].map(([imageId, receipt]) => [
+    imageId,
+    toIndexReceipt(receipt)
+  ]));
+  const indexedReceipts = annotateLineage(metadata);
   const saved = await safeCurrentState(projectRoot, paths);
   const approved = new Set((saved?.approvedImageIds ?? []).filter((id) => IMAGE_ID_PATTERN.test(id)));
   const grouped = new Map();
-  for (const receipt of receipts.values()) {
+  for (const receipt of indexedReceipts.values()) {
     if (!grouped.has(receipt.assetKey)) grouped.set(receipt.assetKey, []);
     grouped.get(receipt.assetKey).push(receipt);
   }
@@ -137,20 +223,32 @@ export const buildAndStoreIndex = async (
     version: 1,
     updatedAt: nowIso,
     currentByAsset,
-    approvedImageIds: [...approved].filter((id) => receipts.has(id)).sort()
+    approvedImageIds: [...approved].filter((id) => indexedReceipts.has(id)).sort()
   };
+  const orderedReceipts = [...indexedReceipts.values()].sort((left, right) => (
+    left.assetKey.localeCompare(right.assetKey)
+    || Date.parse(left.createdAt) - Date.parse(right.createdAt)
+    || left.imageId.localeCompare(right.imageId)
+  ));
+  const diagnostics = orderedReceipts
+      .filter((receipt) => receipt.integrityStatus !== 'available'
+        || !['root', 'ok'].includes(receipt.lineageStatus))
+      .map((receipt) => ({
+        imageId: receipt.imageId,
+        integrityStatus: receipt.integrityStatus,
+        lineageStatus: receipt.lineageStatus
+      }));
+  await writeJsonAtomic(projectRoot, paths.current, currentState, { beforeWrite });
+  const fileSnapshot = await captureGalleryFileSnapshot(projectRoot, paths, orderedReceipts);
   const index = {
-    version: 1,
+    version: INDEX_VERSION,
     rebuiltAt: nowIso,
     currentByAsset,
     approvedImageIds: currentState.approvedImageIds,
-    receipts: [...receipts.values()].sort((left, right) => (
-      left.assetKey.localeCompare(right.assetKey)
-      || Date.parse(left.createdAt) - Date.parse(right.createdAt)
-      || left.imageId.localeCompare(right.imageId)
-    ))
+    receipts: orderedReceipts,
+    diagnostics,
+    fileSnapshot
   };
-  await writeJsonAtomic(projectRoot, paths.current, currentState, { beforeWrite });
   await writeJsonAtomic(projectRoot, paths.index, index, { beforeWrite });
   return index;
 };

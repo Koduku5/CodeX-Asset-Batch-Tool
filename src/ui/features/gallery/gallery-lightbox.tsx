@@ -21,6 +21,8 @@ import { ScrollArea } from "@/components/ui/scroll-area"
 import { Skeleton } from "@/components/ui/skeleton"
 import {
   GALLERY_BACKEND_LABELS,
+  GALLERY_INTEGRITY_LABELS,
+  GALLERY_LINEAGE_LABELS,
   GALLERY_PROMPT_SOURCE_LABELS,
   GALLERY_REVIEW_LABELS,
 } from "@/features/gallery/gallery-constants"
@@ -120,6 +122,11 @@ export function GalleryLightbox({
   onOpenChange,
   asset,
   imageUrl,
+  thumbnailUrl,
+  hasMoreVersions,
+  versionsLoading,
+  versionError,
+  loadMoreVersions,
   detailsByImageId,
   detailLoadingIds,
   detailErrors,
@@ -132,6 +139,11 @@ export function GalleryLightbox({
   onOpenChange: (open: boolean) => void
   asset: GalleryAsset | null
   imageUrl: (imageId: string) => string
+  thumbnailUrl: (imageId: string) => string
+  hasMoreVersions: boolean
+  versionsLoading: boolean
+  versionError: string
+  loadMoreVersions: () => void | Promise<unknown>
   detailsByImageId: ReadonlyMap<string, GalleryImageDetail>
   detailLoadingIds: ReadonlySet<string>
   detailErrors: ReadonlyMap<string, string>
@@ -156,8 +168,8 @@ export function GalleryLightbox({
 
   React.useEffect(() => {
     setImageFailed(false)
-    if (selectedVersion?.promptAvailable) void loadImageDetail(selectedVersion.imageId)
-  }, [loadImageDetail, selectedVersion?.imageId, selectedVersion?.promptAvailable])
+    if (selectedVersion) void loadImageDetail(selectedVersion.imageId)
+  }, [loadImageDetail, selectedVersion?.imageId])
 
   const move = React.useCallback((offset: number) => {
     if (!versions.length) return
@@ -181,6 +193,8 @@ export function GalleryLightbox({
   const detail = detailsByImageId.get(selectedVersion.imageId)
   const detailLoading = detailLoadingIds.has(selectedVersion.imageId)
   const detailError = detailErrors.get(selectedVersion.imageId)
+  const hasIntegrityFailure = selectedVersion.integrityStatus !== "available"
+  const hasLineageFailure = !["root", "ok"].includes(selectedVersion.lineageStatus)
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -190,22 +204,33 @@ export function GalleryLightbox({
             <DialogTitle>{asset.assetName}</DialogTitle>
             <Badge variant="outline" className="font-mono">{asset.assetId}</Badge>
             <VersionBadge version={selectedVersion} />
+            {hasIntegrityFailure && (
+              <Badge variant="destructive">{GALLERY_INTEGRITY_LABELS[selectedVersion.integrityStatus]}</Badge>
+            )}
+            {hasLineageFailure && (
+              <Badge variant="warning">{GALLERY_LINEAGE_LABELS[selectedVersion.lineageStatus]}</Badge>
+            )}
           </div>
           <DialogDescription>
-            版本 {selectedIndex + 1} / {versions.length} · {formatDateTime(selectedVersion.createdAt)}
+            已加载 {versions.length} / {asset.versionCount} 个版本 · {formatDateTime(selectedVersion.createdAt)}
           </DialogDescription>
         </DialogHeader>
 
         <div className="grid min-h-0 grid-rows-[minmax(16rem,55%)_minmax(0,45%)] overflow-hidden lg:grid-cols-[minmax(0,1fr)_23rem] lg:grid-rows-1">
           <section className="grid min-h-0 grid-rows-[minmax(0,1fr)_5.5rem] bg-neutral-950" aria-label="大图与版本时间线">
             <div className="relative grid min-h-0 place-items-center overflow-hidden p-4">
-              {imageFailed ? (
-                <div className="text-center text-sm text-neutral-400"><ImageOff className="mx-auto mb-2 size-10" />图片读取失败</div>
+              {hasIntegrityFailure || imageFailed ? (
+                <div className="text-center text-sm text-neutral-400">
+                  <ImageOff className="mx-auto mb-2 size-10" />
+                  {hasIntegrityFailure
+                    ? GALLERY_INTEGRITY_LABELS[selectedVersion.integrityStatus]
+                    : "图片读取失败"}
+                </div>
               ) : (
                 <img
                   key={selectedVersion.imageId}
                   src={imageUrl(selectedVersion.imageId)}
-                  alt={`${asset.assetName}，版本 ${selectedIndex + 1}`}
+                  alt={`${asset.assetName}，所选版本`}
                   loading="eager"
                   decoding="async"
                   className="max-h-full max-w-full object-contain shadow-2xl"
@@ -221,7 +246,7 @@ export function GalleryLightbox({
             </div>
             <div className="overflow-x-auto border-t border-white/12 bg-black/70 px-3 py-2">
               <ol className="flex min-w-max items-center gap-2" aria-label="版本时间线">
-                {versions.map((version, index) => (
+                {versions.map((version) => (
                   <li key={version.imageId}>
                     <button
                       type="button"
@@ -232,13 +257,32 @@ export function GalleryLightbox({
                         version.imageId === selectedVersion.imageId ? "border-primary opacity-100" : "opacity-65",
                       )}
                     >
-                      <img src={imageUrl(version.imageId)} alt={`版本 ${index + 1}`} loading="lazy" decoding="async" className="size-full object-cover" />
-                      <span className="absolute right-1 bottom-1 rounded bg-black/75 px-1 text-[9px] text-white">v{index + 1}</span>
+                      <img src={thumbnailUrl(version.imageId)} alt="图库版本缩略图" loading="lazy" decoding="async" className="size-full object-cover" />
+                      {version.reviewStatus === "current" && (
+                        <span className="absolute right-1 bottom-1 rounded bg-black/75 px-1 text-[9px] text-white">当前</span>
+                      )}
                       {version.reviewStatus === "pending" && <span className="absolute top-1 left-1 size-2 rounded-full bg-warning" aria-label="待审核" />}
+                      {(version.integrityStatus !== "available" || !["root", "ok"].includes(version.lineageStatus)) && (
+                        <span className="absolute top-1 right-1 size-2 rounded-full bg-destructive" aria-label="版本完整性异常" />
+                      )}
                     </button>
                   </li>
                 ))}
+                {(hasMoreVersions || versionsLoading) && (
+                  <li className="grid h-16 w-24 place-items-center">
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      disabled={versionsLoading}
+                      onClick={() => void loadMoreVersions()}
+                    >
+                      {versionsLoading && <LoaderCircle className="animate-spin" />}
+                      加载更早版本
+                    </Button>
+                  </li>
+                )}
               </ol>
+              {versionError && <p role="alert" className="mt-1 text-[10px] text-red-300">{versionError}</p>}
             </div>
           </section>
 
@@ -250,15 +294,17 @@ export function GalleryLightbox({
                   <dt className="text-muted-foreground">生成后端</dt><dd>{GALLERY_BACKEND_LABELS[selectedVersion.backend]}</dd>
                   <dt className="text-muted-foreground">生成时间</dt><dd>{formatDateTime(selectedVersion.createdAt)}</dd>
                   <dt className="text-muted-foreground">版本状态</dt><dd><VersionBadge version={selectedVersion} /></dd>
+                  <dt className="text-muted-foreground">图片完整性</dt><dd>{GALLERY_INTEGRITY_LABELS[selectedVersion.integrityStatus]}</dd>
+                  <dt className="text-muted-foreground">版本链</dt><dd>{GALLERY_LINEAGE_LABELS[selectedVersion.lineageStatus]}</dd>
                   <dt className="text-muted-foreground">图片编号</dt><dd className="break-all font-mono text-[10px]">{selectedVersion.imageId}</dd>
                 </dl>
               </section>
 
-              {selectedVersion.revisionInstruction && (
+              {detail?.revisionInstruction && (
                 <section className="space-y-2" aria-labelledby="gallery-revision-instruction-heading">
                   <h3 id="gallery-revision-instruction-heading" className="text-xs font-semibold">本次返修意见</h3>
                   <p className="whitespace-pre-wrap rounded-lg border border-warning/25 bg-warning/8 p-3 text-[11px] leading-relaxed">
-                    {selectedVersion.revisionInstruction}
+                    {detail.revisionInstruction}
                   </p>
                 </section>
               )}

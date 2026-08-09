@@ -56,6 +56,25 @@ const imageDetail = {
   promptSource: 'exact',
   promptAvailable: true
 };
+const batchStatus = {
+  version: 1,
+  projectId: 'project-a',
+  batchId,
+  status: 'waiting_idle',
+  reason: 'pipeline_locked',
+  message: 'waiting for the project pipeline lock',
+  createdAt: '2026-08-09T13:00:00.000Z',
+  updatedAt: '2026-08-09T13:01:00.000Z',
+  nextRetryAt: null,
+  dispatchAttempts: 1,
+  canDispatch: false,
+  canRedispatch: false,
+  pending: 1,
+  active: 0,
+  completed: 0,
+  failed: 0,
+  total: 1
+};
 const response = (data, status = 200) => new Response(JSON.stringify(data), {
   status,
   headers: { 'content-type': 'application/json' }
@@ -83,6 +102,94 @@ test('gallery adapter loads safe summaries and fetches one full prompt only on d
   assert.equal(
     adapter.imageUrl({ projectId: 'project-a', imageId: originalImageId }),
     `/api/projects/project-a/gallery/${originalImageId}/content`
+  );
+  assert.equal(
+    adapter.thumbnailUrl({ projectId: 'project-a', imageId: originalImageId }),
+    `/api/projects/project-a/gallery/${originalImageId}/thumbnail`
+  );
+});
+
+test('gallery adapter requests and validates bounded server-side pages', async () => {
+  const generation = '1'.repeat(64);
+  const calls = [];
+  const adapter = new GalleryAdapter({
+    fetchImpl: async (url, init) => {
+      calls.push([url, init.method]);
+      return response({ ok: true, data: {
+        version: 2,
+        projectId: 'project-a',
+        generation,
+        assets: [asset],
+        page: { offset: 0, limit: 48, total: 1, nextOffset: null }
+      } });
+    }
+  });
+  const page = await adapter.listPage({
+    projectId: 'project-a',
+    types: ['characters'],
+    query: '赵媛',
+    limit: 48,
+    offset: 0,
+    refresh: true
+  });
+  assert.equal(page.page.total, 1);
+  assert.equal(page.generation, generation);
+  assert.equal(page.assets[0].versions[0].integrityStatus, 'available');
+  assert.equal(page.assets[0].versions[0].lineageStatus, 'root');
+  assert.match(calls[0][0], /limit=48/u);
+  assert.match(calls[0][0], /types=characters/u);
+  assert.match(calls[0][0], /refresh=1/u);
+
+  await assert.rejects(
+    () => adapter.listPage({
+      projectId: 'project-a', types: ['characters'], query: '', limit: 48, offset: 48
+    }),
+    { code: 'INVALID_GALLERY_PAGE' }
+  );
+
+  await assert.rejects(
+    () => adapter.listPage({
+      projectId: 'project-a', types: ['characters'], query: '', limit: 101, offset: 0
+    }),
+    { code: 'INVALID_GALLERY_PAGE' }
+  );
+});
+
+test('gallery adapter binds later version pages to a stable generation', async () => {
+  const generation = 'e'.repeat(64);
+  const calls = [];
+  const adapter = new GalleryAdapter({
+    fetchImpl: async (url, init) => {
+      calls.push([url, init.method]);
+      return response({ ok: true, data: {
+        version: 2,
+        projectId: 'project-a',
+        assetId: asset.assetId,
+        generation,
+        asset: {
+          ...asset,
+          versionCount: 51,
+          versionGeneration: generation
+        },
+        versions: [revisionVersion],
+        page: { offset: 50, limit: 50, total: 51, nextOffset: null }
+      } });
+    }
+  });
+  const page = await adapter.listVersions({
+    projectId: 'project-a',
+    assetId: asset.assetId,
+    limit: 50,
+    offset: 50,
+    expectedGeneration: generation
+  });
+  assert.equal(page.generation, generation);
+  assert.match(calls[0][0], new RegExp(`generation=${generation}`, 'u'));
+  await assert.rejects(
+    () => adapter.listVersions({
+      projectId: 'project-a', assetId: asset.assetId, limit: 50, offset: 50
+    }),
+    { code: 'INVALID_GALLERY_PAGE' }
   );
 });
 
@@ -209,4 +316,39 @@ test('gallery adapter rejects prompt leaks, unsafe ids, crossed data and incoher
     } })
   });
   await expectCode(incoherent.getState({ projectId: 'project-a' }), 'INVALID_RESPONSE');
+});
+
+test('gallery adapter validates persistent revision status, list and redispatch contracts', async () => {
+  const calls = [];
+  const adapter = new GalleryAdapter({
+    fetchImpl: async (url, init) => {
+      calls.push([url, init.method]);
+      return response({
+        ok: true,
+        data: url.endsWith('/revisions')
+          ? { version: 1, projectId: 'project-a', batches: [batchStatus] }
+          : { ...batchStatus, status: 'queued', reason: 'queued', canDispatch: true }
+      });
+    }
+  });
+  const list = await adapter.listRevisionBatches({ projectId: 'project-a' });
+  assert.equal(list.batches[0].reason, 'pipeline_locked');
+  assert.equal((await adapter.getRevisionBatch({ projectId: 'project-a', batchId })).batchId, batchId);
+  assert.equal((await adapter.redispatchRevision({ projectId: 'project-a', batchId })).canDispatch, true);
+  assert.deepEqual(calls, [
+    ['/api/projects/project-a/gallery/revisions', 'GET'],
+    [`/api/projects/project-a/gallery/revisions/${batchId}`, 'GET'],
+    [`/api/projects/project-a/gallery/revisions/${batchId}/redispatch`, 'POST']
+  ]);
+
+  const invalid = new GalleryAdapter({
+    fetchImpl: async () => response({ ok: true, data: {
+      ...batchStatus,
+      pending: 0
+    } })
+  });
+  await assert.rejects(
+    invalid.getRevisionBatch({ projectId: 'project-a', batchId }),
+    { code: 'INVALID_RESPONSE' }
+  );
 });

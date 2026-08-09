@@ -1,7 +1,9 @@
 import { createHash } from 'node:crypto';
 
 import {
+  BLOBS_RELATIVE_ROOT,
   GALLERY_BACKENDS,
+  GALLERY_VERSION,
   GALLERY_TYPES,
   IMAGE_ID_PATTERN,
   IMAGE_OUTPUT_RELATIVE_ROOT,
@@ -17,6 +19,7 @@ const TYPE_SET = new Set(GALLERY_TYPES);
 const BACKEND_SET = new Set(GALLERY_BACKENDS);
 const PROMPT_SOURCE_SET = new Set(PROMPT_SOURCES);
 const OUTPUT_PREFIX = `${IMAGE_OUTPUT_RELATIVE_ROOT.join('/')}/`;
+const BLOB_PREFIX = `${BLOBS_RELATIVE_ROOT.join('/')}/`;
 
 export const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 export const cleanText = (value) => typeof value === 'string' ? value.trim() : '';
@@ -98,9 +101,17 @@ export const makeImportedImageId = ({ assetKey, sha256 }) => {
   return `img-${digest}`;
 };
 
+export const makeGalleryBlobPath = (sha256) => {
+  const digest = cleanText(sha256).toLowerCase();
+  if (!SHA256_PATTERN.test(digest)) {
+    fail('INVALID_GALLERY_RECEIPT', '图库 blob sha256 无效', { status: 422 });
+  }
+  return `${BLOB_PREFIX}${digest.slice(0, 2)}/${digest}.png`;
+};
+
 export const normalizeReceipt = (receipt, { snapshot, fallbackCreatedAt = null } = {}) => {
-  if (!isObject(receipt) || (receipt.version !== undefined && receipt.version !== 1)) {
-    fail('INVALID_GALLERY_RECEIPT', '图库回执必须使用 v1 对象', { status: 422 });
+  if (!isObject(receipt) || (receipt.version !== undefined && ![1, 2].includes(receipt.version))) {
+    fail('INVALID_GALLERY_RECEIPT', '图库回执必须使用 v1 或 v2 对象', { status: 422 });
   }
   const asset = assetFrom(receipt);
   if (!TYPE_SET.has(asset.assetType)) {
@@ -157,8 +168,15 @@ export const normalizeReceipt = (receipt, { snapshot, fallbackCreatedAt = null }
   if (parentImageId === imageIdValue) {
     fail('INVALID_GALLERY_RECEIPT', '版本不得将自己设为父版本', { status: 422 });
   }
+  const blobPath = makeGalleryBlobPath(digest);
+  if (receipt.version === 2) {
+    const suppliedBlobPath = normalizeProjectRelativePath(receipt.blobPath);
+    if (suppliedBlobPath !== blobPath) {
+      fail('INVALID_GALLERY_RECEIPT', '图库 blobPath 与文件指纹不一致', { status: 422 });
+    }
+  }
   return Object.freeze({
-    version: 1,
+    version: GALLERY_VERSION,
     kind: 'gallery-image-receipt',
     imageId: imageIdValue,
     assetKey: expectedAssetKey,
@@ -174,6 +192,7 @@ export const normalizeReceipt = (receipt, { snapshot, fallbackCreatedAt = null }
     }),
     storedStatus: normalizeStoredStatus(receipt.storedStatus ?? receipt.reviewStatus ?? receipt.status, parentImageId),
     inputFingerprint: cleanText(receipt.inputFingerprint).slice(0, 256),
+    blobPath,
     source: Object.freeze({ path: relativePath, size, sha256: digest, width, height }),
     createdAt: normalizeCreatedAt(receipt.createdAt, fallbackCreatedAt)
   });

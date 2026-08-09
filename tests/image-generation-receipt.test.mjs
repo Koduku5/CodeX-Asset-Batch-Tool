@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { copyFile, mkdtemp, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { copyFile, mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -8,6 +8,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import {
+  canonicalSha256,
   getBuiltinCatalogFingerprint,
   makeAssetFingerprint,
   makeBuiltinRouteFingerprintsBySheet,
@@ -19,12 +20,19 @@ import {
 } from "../engine/scripts/lib/prompt_catalog.mjs";
 import {
   getImageGenerationReceiptPaths,
-  makeHistoricalGalleryImageId,
   makeImageGenerationWorkerReceipt,
   validateImageGenerationWorkerReceipt,
   writeImageGenerationWorkerReceipt,
 } from "../engine/scripts/lib/image-job/worker-receipt.mjs";
-import { removeFailedGenerationOutput } from "../engine/scripts/lib/image-job/gallery-receipt.mjs";
+import {
+  makeGenerationGalleryReceipt,
+  makeGenerationGalleryImageId,
+  removeFailedGenerationOutput,
+  writeGenerationGalleryReceipt,
+} from "../engine/scripts/lib/image-job/gallery-receipt.mjs";
+import { getImageRevisionPaths } from "../engine/scripts/lib/image-revision/paths.mjs";
+import { installGalleryBlob } from "../engine/scripts/lib/image-revision/blob-store.mjs";
+import { writeGalleryReceiptImmutable } from "../engine/scripts/lib/image-revision/receipt-contracts.mjs";
 
 const execFileAsync = promisify(execFile);
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -49,6 +57,13 @@ const definitionSource = path.join(
   "图片生成",
   "内置imagegen字段.json",
 );
+const validationInputManifest = path.join(
+  repositoryRoot,
+  "engine",
+  "scripts",
+  "lib",
+  "asset_validation_inputs.json",
+);
 const PNG = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
   "base64",
@@ -70,9 +85,15 @@ const makeProject = async () => {
     mkdir(cacheDir, { recursive: true }),
     mkdir(path.dirname(definitionTarget), { recursive: true }),
     mkdir(path.join(root, "cache", "内置参考图"), { recursive: true }),
+    mkdir(path.join(root, "剧本"), { recursive: true }),
+    mkdir(path.join(root, "scripts", "lib"), { recursive: true }),
     mkdir(path.dirname(path.join(root, ...outputPath.split("/"))), { recursive: true }),
   ]);
   await copyFile(definitionSource, definitionTarget);
+  await copyFile(
+    validationInputManifest,
+    path.join(root, "scripts", "lib", "asset_validation_inputs.json"),
+  );
 
   const catalog = loadPromptCatalogSync();
   const characterTemplate = resolvePromptTemplate(catalog, {
@@ -114,6 +135,10 @@ const makeProject = async () => {
   };
   item.assetFingerprint = makeAssetFingerprint(item);
   const pendingText = "[]\n";
+  await Promise.all([
+    writeJson(path.join(cacheDir, "阅读进度.json"), { discoveredEpisodes: [] }),
+    writeFile(path.join(cacheDir, "待确认记录.json"), pendingText, "utf8"),
+  ]);
   const queue = {
     version: 4,
     builtAt: "2026-08-09T01:03:00.000Z",
@@ -124,8 +149,38 @@ const makeProject = async () => {
     items: [item],
     builtinPromptBatch: batch,
   };
+  const validationManifest = JSON.parse(await readFile(validationInputManifest, "utf8"));
+  const validationFiles = await Promise.all(
+    [...validationManifest.fixedRootRelativePaths]
+      .sort((left, right) => left.localeCompare(right, "zh-CN"))
+      .map(async (relativePath) => {
+        try {
+          return {
+            path: relativePath,
+            sha256: sha256(await readFile(path.join(root, ...relativePath.split("/")))),
+          };
+        } catch (error) {
+          if (error?.code === "ENOENT") return { path: relativePath, sha256: "missing" };
+          throw error;
+        }
+      }),
+  );
+  const validationReceipt = {
+    version: 1,
+    validatorProtocolVersion: 5,
+    snapshotFingerprint: "",
+    files: validationFiles,
+    validatedAt: "2026-08-09T01:02:30.000Z",
+  };
+  validationReceipt.snapshotFingerprint = canonicalSha256({ files: validationFiles });
+  queue.validationReceipt = {
+    version: validationReceipt.version,
+    validatorProtocolVersion: validationReceipt.validatorProtocolVersion,
+    snapshotFingerprint: validationReceipt.snapshotFingerprint,
+    validatedAt: validationReceipt.validatedAt,
+  };
   await Promise.all([
-    writeFile(path.join(cacheDir, "待确认记录.json"), pendingText, "utf8"),
+    writeJson(path.join(cacheDir, ".validation_receipt.json"), validationReceipt),
     writeJson(path.join(cacheDir, "出图队列.json"), queue),
     writeJson(path.join(cacheDir, "出图进度.json"), {
       version: 3,
@@ -202,14 +257,20 @@ test("normal built-in generation binds exact Prompt through a nonce receipt", as
   await assert.rejects(stat(paths.workerReceiptPath), /ENOENT/u);
 
   const pngSha = sha256(PNG);
-  const imageId = makeHistoricalGalleryImageId({
+  const imageId = makeGenerationGalleryImageId({
     assetKey: "characters:CHAR-001-EP1",
     sha256: pngSha,
+    backend: "builtin",
+    generationIdentity: claimed.job.workerReceipt.nonce,
   });
   const gallery = JSON.parse(await readFile(
     path.join(project.root, "cache", "图库", "receipts", `${imageId}.json`),
     "utf8",
   ));
+  const expectedBlobPath = `cache/图库/blobs/${pngSha.slice(0, 2)}/${pngSha}.png`;
+  assert.equal(gallery.version, 2);
+  assert.equal(gallery.blobPath, expectedBlobPath);
+  assert.deepEqual(await readFile(path.join(project.root, ...expectedBlobPath.split("/"))), PNG);
   assert.equal(gallery.imageId, imageId);
   assert.equal(gallery.asset.key, "characters:CHAR-001-EP1");
   assert.deepEqual(gallery.origin, { backend: "builtin", kind: "generation" });
@@ -221,6 +282,136 @@ test("normal built-in generation binds exact Prompt through a nonce receipt", as
   const done = await runJson(getScript, [project.root]);
   assert.equal(done.done, true);
   assert.equal(done.completed, 1);
+});
+
+test("normal generation receipts bind event identity while sharing identical blobs", async (t) => {
+  const project = await makeProject();
+  t.after(() => rm(project.root, { recursive: true, force: true }));
+  await writeFile(project.outputAbsolute, PNG);
+  const outputStat = await stat(project.outputAbsolute);
+  const outputSnapshot = {
+    sha256: sha256(PNG),
+    size: PNG.length,
+    width: 1,
+    height: 1,
+    mtimeMs: outputStat.mtimeMs,
+  };
+  const writeEvent = (generationIdentity, usedPrompt = "same exact prompt") => (
+    writeGenerationGalleryReceipt({
+      skillRoot: project.root,
+      item: project.item,
+      outputSnapshot,
+      usedPrompt,
+      backend: "builtin",
+      generationIdentity,
+    })
+  );
+
+  const first = await writeEvent("11111111-1111-4111-8111-111111111111");
+  const sameEvent = await writeEvent("11111111-1111-4111-8111-111111111111");
+  const sameBytesAndPrompt = await writeEvent("22222222-2222-4222-8222-222222222222");
+  const sameBytesDifferentPrompt = await writeEvent(
+    "33333333-3333-4333-8333-333333333333",
+    "different exact prompt",
+  );
+
+  assert.equal(first.reused, false);
+  assert.equal(sameEvent.reused, true);
+  assert.equal(sameEvent.receipt.imageId, first.receipt.imageId);
+  assert.notEqual(sameBytesAndPrompt.receipt.imageId, first.receipt.imageId);
+  assert.notEqual(sameBytesDifferentPrompt.receipt.imageId, first.receipt.imageId);
+  assert.equal(sameBytesAndPrompt.receipt.blobPath, first.receipt.blobPath);
+  assert.equal(sameBytesDifferentPrompt.receipt.blobPath, first.receipt.blobPath);
+});
+
+test("immutable gallery receipts sync their directory after publishing and before reuse returns", async (t) => {
+  const project = await makeProject();
+  t.after(() => rm(project.root, { recursive: true, force: true }));
+  await writeFile(project.outputAbsolute, PNG);
+  const outputStat = await stat(project.outputAbsolute);
+  const receipt = makeGenerationGalleryReceipt({
+    item: project.item,
+    outputSnapshot: {
+      sha256: sha256(PNG),
+      size: PNG.length,
+      width: 1,
+      height: 1,
+      mtimeMs: outputStat.mtimeMs,
+    },
+    usedPrompt: "durable exact prompt",
+    backend: "builtin",
+    generationIdentity: "44444444-4444-4444-8444-444444444444",
+  });
+  const paths = getImageRevisionPaths(project.root);
+  const targetName = `${receipt.imageId}.json`;
+  const syncEvents = [];
+  const observeDirectorySync = (event) => async (directory) => {
+    assert.equal(directory, paths.galleryReceiptRoot);
+    assert.deepEqual(await readdir(directory), [targetName]);
+    const stored = JSON.parse(await readFile(path.join(directory, targetName), "utf8"));
+    assert.equal(stored.imageId, receipt.imageId);
+    syncEvents.push(event);
+  };
+
+  const created = await writeGalleryReceiptImmutable(paths, receipt, {
+    syncReceiptDirectory: observeDirectorySync("created"),
+  });
+  const reused = await writeGalleryReceiptImmutable(paths, receipt, {
+    syncReceiptDirectory: observeDirectorySync("reused"),
+  });
+
+  assert.equal(created.reused, false);
+  assert.equal(reused.reused, true);
+  assert.deepEqual(syncEvents, ["created", "reused"]);
+});
+
+test("concurrent engine blob installs both sync the published shard before returning", {
+  timeout: 5_000,
+}, async (t) => {
+  const project = await makeProject();
+  t.after(() => rm(project.root, { recursive: true, force: true }));
+  await writeFile(project.outputAbsolute, PNG);
+  const digest = sha256(PNG);
+  const expected = {
+    sha256: digest,
+    size: PNG.length,
+    width: 1,
+    height: 1,
+  };
+  const paths = getImageRevisionPaths(project.root);
+  const target = path.join(paths.galleryBlobRoot, digest.slice(0, 2), `${digest}.png`);
+  let releaseSync;
+  const syncGate = new Promise((resolve) => { releaseSync = resolve; });
+  let reportBothReached;
+  const bothReached = new Promise((resolve) => { reportBothReached = resolve; });
+  const syncCalls = [];
+  const syncDirectory = async (directory) => {
+    assert.equal(directory, path.dirname(target));
+    assert.deepEqual(await readFile(target), PNG);
+    syncCalls.push(directory);
+    if (syncCalls.length === 2) reportBothReached();
+    await syncGate;
+  };
+  const install = () => installGalleryBlob({
+    paths,
+    sourcePath: project.outputAbsolute,
+    expected,
+    syncDirectory,
+  });
+  let returned = 0;
+  const installs = [install(), install()].map((running) => running.then((result) => {
+    returned += 1;
+    return result;
+  }));
+
+  await bothReached;
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(returned, 0);
+  releaseSync();
+  const results = await Promise.all(installs);
+
+  assert.deepEqual(results.map(({ reused }) => reused).sort(), [false, true]);
+  assert.equal(syncCalls.length, 2);
 });
 
 test("normal worker receipt rejects extra fields and invalid status payloads", () => {
@@ -267,6 +458,9 @@ test("normal generation recovers gallery and post-release crash windows without 
     }),
     (error) => error.code === 86,
   );
+  const receiptRoot = path.join(project.root, "cache", "图库", "receipts");
+  const receiptFilesAfterFirstCrash = await readdir(receiptRoot);
+  assert.equal(receiptFilesAfterFirstCrash.length, 1);
   const finalize = await runJson(getScript, [project.root, "--resume"]);
   assert.equal(finalize.job.resumePhase, "finalize");
   assert.equal(finalize.job.workerReceiptReady, true);
@@ -287,6 +481,7 @@ test("normal generation recovers gallery and post-release crash windows without 
   const recovered = await runJson(getScript, [project.root, "--resume"]);
   assert.equal(recovered.done, true);
   assert.equal(recovered.completed, 1);
+  assert.deepEqual(await readdir(receiptRoot), receiptFilesAfterFirstCrash);
   await assert.rejects(stat(paths.workerReceiptPath), /ENOENT/u);
 });
 

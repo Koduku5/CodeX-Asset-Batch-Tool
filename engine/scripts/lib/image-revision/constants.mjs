@@ -5,7 +5,7 @@ import { ASSET_ID_PATTERNS, sha256 } from "../pipeline_runtime.mjs";
 export const IMAGE_REVISION_QUEUE_VERSION = 1;
 export const IMAGE_REVISION_PROGRESS_VERSION = 1;
 export const IMAGE_REVISION_WORKER_RECEIPT_VERSION = 1;
-export const GALLERY_RECEIPT_VERSION = 1;
+export const GALLERY_RECEIPT_VERSION = 2;
 
 export const MAX_IMAGE_REVISION_ATTEMPTS = 2;
 export const MAX_IMAGE_REVISION_BATCH_ITEMS = 50;

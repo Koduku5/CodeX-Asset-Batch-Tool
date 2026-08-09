@@ -32,6 +32,7 @@ test('software-level skills are separate, fingerprinted and keep ImageGen out of
     'utf8'
   );
   const imagegen = await readFile(path.join(skillRoot, 'ka-builtin-imagegen', 'SKILL.md'), 'utf8');
+  assert.equal(registry.skills['ka-builtin-imagegen'].revision, 9);
   assert.match(pipeline, /禁止领取内置出图任务/u);
   assert.match(pipeline, /ka-episode-asset-analysis/u);
   assert.doesNotMatch(pipeline, /asset-type-rules\.md|prompt-writing\.md/u);
@@ -55,6 +56,7 @@ test('software-level skills are separate, fingerprinted and keep ImageGen out of
   assert.match(imagegen, /resumePhase/u);
   assert.match(imagegen, /禁止把 Prompt 放入 shell 参数、环境变量/u);
   assert.match(imagegen, /cache\/图库\/receipts\/<imageId>\.json/u);
+  assert.match(imagegen, /cache\/图库\/blobs\/<sha256 前两位>\/<sha256>\.png/u);
   assert.equal((await stat(path.join(root, 'engine', 'scripts'))).isDirectory(), true);
   assert.equal((await stat(path.join(root, 'engine', 'assets'))).isDirectory(), true);
   assert.match(pipeline, /\]\(references\/worldbuilding-analysis\.md\)/u);
