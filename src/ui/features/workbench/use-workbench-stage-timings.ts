@@ -6,6 +6,7 @@ import {
   reconcileStageTimingModel,
 } from "@/services/stage-timing-model.mjs"
 import { createStageTimingSaveCoordinator } from "@/services/stage-timing-persistence.mjs"
+import { createStageTimingClock } from "@/services/stage-timing-clock.mjs"
 import {
   controlAdapter,
   workspaceAdapter,
@@ -29,6 +30,17 @@ type ActiveStageTiming = {
 type ActiveStageTimings = Record<string, ActiveStageTiming>
 type StageObservation = { taskId: string; stageId: string }
 type Notify = (message: string, tone?: ToastState["tone"]) => void
+type ProjectStageTimingDisplay = {
+  activeStageElapsedSeconds: number | null
+  projectElapsedSeconds: number | undefined
+  stageElapsedSeconds: StageTimings
+}
+export type StageTimingDisplay = {
+  getSnapshot: () => number
+  isDynamic: (projectId: string | null) => boolean
+  materialize: (projectId: string | null, activeStageId: string | null | undefined, nowMs: number) => ProjectStageTimingDisplay
+  subscribe: (listener: () => void) => () => void
+}
 
 type WorkbenchStageTimingOptions = {
   activeProjectId: string | null
@@ -64,6 +76,23 @@ const taskStageFromSnapshot = (task: JsonRecord, snapshot: JsonRecord) => {
   return TASK_STAGE_BY_ACTION[String(task.action)] ?? null
 }
 
+export function useProjectStageTimingDisplay(
+  stageTimingDisplay: StageTimingDisplay,
+  projectId: string | null,
+  activeStageId?: string | null,
+) {
+  const dynamic = stageTimingDisplay.isDynamic(projectId)
+  const subscribe = React.useCallback((listener: () => void) => (
+    dynamic ? stageTimingDisplay.subscribe(listener) : () => {}
+  ), [dynamic, stageTimingDisplay])
+  const getSnapshot = React.useCallback(
+    () => dynamic ? stageTimingDisplay.getSnapshot() : 0,
+    [dynamic, stageTimingDisplay],
+  )
+  const nowMs = React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
+  return stageTimingDisplay.materialize(projectId, activeStageId, nowMs)
+}
+
 export function useWorkbenchStageTimings({
   activeProjectId,
   activeTask,
@@ -72,7 +101,7 @@ export function useWorkbenchStageTimings({
   notify,
   tasks,
 }: WorkbenchStageTimingOptions) {
-  const [clockNow, setClockNow] = React.useState(() => Date.now())
+  const [clock] = React.useState(() => createStageTimingClock())
   const [stageElapsedSeconds, setStageElapsedSeconds] = React.useState<StageElapsedSeconds>({})
   const [backgroundStages, setBackgroundStages] = React.useState<Record<string, StageObservation>>({})
   const [loadRetryVersion, setLoadRetryVersion] = React.useState(0)
@@ -308,7 +337,6 @@ export function useWorkbenchStageTimings({
         void saveCoordinatorRef.current?.request(projectId, reconciled.stagesByProject[projectId] ?? {})
       }
     }
-    setClockNow(nowMs)
   }, [
     activeProjectId,
     activeTask?.taskId,
@@ -337,18 +365,17 @@ export function useWorkbenchStageTimings({
 
   React.useEffect(() => {
     if (!runningTaskKey) return
-    let lastCheckpointAt = Date.now()
-    setClockNow(lastCheckpointAt)
-    const timer = window.setInterval(() => {
-      const nowMs = Date.now()
-      setClockNow(nowMs)
+    let lastCheckpointAt = 0
+    const unsubscribe = clock.subscribe(() => {
+      const nowMs = clock.getSnapshot()
       if (nowMs - lastCheckpointAt >= CHECKPOINT_INTERVAL_MS) {
         checkpointAll(nowMs)
         lastCheckpointAt = nowMs
       }
-    }, 1000)
-    return () => window.clearInterval(timer)
-  }, [checkpointAll, runningTaskKey])
+    })
+    lastCheckpointAt = clock.getSnapshot()
+    return unsubscribe
+  }, [checkpointAll, clock, runningTaskKey])
 
   React.useEffect(() => {
     const checkpointIfHidden = () => {
@@ -374,27 +401,44 @@ export function useWorkbenchStageTimings({
     }
   }, [stageElapsedSeconds])
 
-  const projectStageElapsedSeconds = activeProjectId
-    ? materializeProjectStageTimings({
-        stagesByProject: stageElapsedSeconds,
-        segmentsByProject: activeStageTimingsRef.current,
-        projectId: activeProjectId,
-        nowMs: clockNow,
-      }) as StageTimings
-    : null
-  const activeStageElapsedSeconds = activeProjectId && activeTaskStageId
-    ? projectStageElapsedSeconds?.[String(activeTaskStageId)] ?? null
-    : null
-  const projectElapsedSeconds = activeProjectId && loadedProjectIds.current.has(activeProjectId)
-    ? Object.values(projectStageElapsedSeconds ?? {}).reduce((total, seconds) => total + seconds, 0)
-    : undefined
+  const materializeStageTimingDisplay = React.useCallback((
+    projectId: string | null,
+    activeStageId: string | null | undefined,
+    nowMs: number,
+  ): ProjectStageTimingDisplay => {
+    const activeProjectId = projectId
+    const projectStageElapsedSeconds = activeProjectId
+      ? materializeProjectStageTimings({
+          stagesByProject: stageElapsedRef.current,
+          segmentsByProject: activeStageTimingsRef.current,
+          projectId: activeProjectId,
+          nowMs,
+        }) as StageTimings
+      : {}
+    const projectElapsedSeconds = activeProjectId && loadedProjectIds.current.has(activeProjectId)
+      ? Object.values(projectStageElapsedSeconds ?? {}).reduce((total, seconds) => total + seconds, 0)
+      : undefined
+    return {
+      activeStageElapsedSeconds: activeProjectId && activeStageId ? projectStageElapsedSeconds[String(activeStageId)] ?? null : null,
+      projectElapsedSeconds,
+      stageElapsedSeconds: projectStageElapsedSeconds,
+    }
+  }, [])
+
+  const stageTimingDisplay = React.useMemo<StageTimingDisplay>(() => {
+    const dynamicProjectIds = new Set(runningTaskEntries.map(([projectId]) => projectId))
+    return {
+      getSnapshot: clock.getSnapshot,
+      isDynamic: (projectId) => Boolean(projectId && dynamicProjectIds.has(projectId)),
+      materialize: materializeStageTimingDisplay,
+      subscribe: clock.subscribe,
+    }
+  }, [clock, materializeStageTimingDisplay, runningTaskKey])
 
   return {
-    activeStageElapsedSeconds,
     getProjectStageTimings,
-    projectElapsedSeconds,
     removeProjectStageTimings,
     resetProjectStageTimings,
-    stageElapsedSeconds,
+    stageTimingDisplay,
   }
 }

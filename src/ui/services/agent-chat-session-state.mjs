@@ -2,6 +2,7 @@ import {
   safeStorageReadJson,
   safeStorageWriteJson,
 } from './safe-web-storage.mjs';
+import { areJsonDtosEqual } from './json-dto-equality.mjs';
 
 export const AGENT_CHAT_SESSION_STORAGE_KEY = 'ka-prompt-studio.agent-chat-sessions.v1';
 const PROJECT_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/u;
@@ -65,16 +66,19 @@ export async function followAgentSession({
       ? Math.min(5000, pollIntervalMs * (2 ** Math.min(failures, 3)))
       : pollIntervalMs);
     if (!isActive(current)) return current;
+    let next;
     try {
-      const next = await getSession({ projectId, sessionId: current.sessionId });
-      if (!isActive(next)) return current;
-      current = next;
-      failures = 0;
-      onSession(current);
+      next = await getSession({ projectId, sessionId: current.sessionId });
     } catch (error) {
       failures += 1;
       if (failures > retryLimit) throw error;
+      continue;
     }
+    if (!isActive(next)) return current;
+    const changed = !areJsonDtosEqual(current, next);
+    current = next;
+    failures = 0;
+    if (changed) onSession(current);
   }
   return current;
 }

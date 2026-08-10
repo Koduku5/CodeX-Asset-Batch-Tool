@@ -83,7 +83,7 @@ export default function App() {
     setNewProjectOpen,
     setRenameProjectName,
     setRenameProjectOpen,
-    snapshot,
+    snapshot, freshnessStore,
   } = useWorkbenchProjects({ drawerOpen, notify, setBusyAction })
 
   const {
@@ -110,12 +110,10 @@ export default function App() {
   })
 
   const {
-    activeStageElapsedSeconds,
     getProjectStageTimings,
-    projectElapsedSeconds,
     removeProjectStageTimings,
     resetProjectStageTimings,
-    stageElapsedSeconds,
+    stageTimingDisplay,
   } = useWorkbenchStageTimings({
     activeProjectId,
     activeTask,
@@ -277,7 +275,9 @@ export default function App() {
         <div className="flex h-full min-h-0 flex-col bg-muted/25">
           <WorkbenchStatusBar
             summary={summary}
-            projectElapsedSeconds={projectElapsedSeconds}
+            activeProjectId={activeProjectId}
+            freshnessStore={freshnessStore}
+            stageTimingDisplay={stageTimingDisplay}
             motionMode={motionMode}
             resolvedTheme={resolvedTheme}
             notify={notify}
@@ -356,7 +356,6 @@ export default function App() {
                   activeProjectAvailable: Boolean(activeProject),
                   activeProjectHasRunningTask,
                   activeProjectId,
-                  activeStageElapsedSeconds,
                   activeTaskActuallyRunning,
                   activeTaskStageId,
                   busyAction,
@@ -364,11 +363,10 @@ export default function App() {
                   displayPipelineStages,
                   pause: () => void pauseCurrentTask(),
                   pendingAssetsReady,
-                  projectElapsedSeconds,
                   screenplaySource,
                   showSummaryProgressPercent,
                   showVisualSpecsCard,
-                  stageElapsedSeconds,
+                  stageTimingDisplay,
                   start: () => void runTask(startTaskAction),
                   startTaskAction,
                   summaryProgress,

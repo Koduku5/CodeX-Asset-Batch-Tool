@@ -48,13 +48,21 @@ export function GalleryLauncher({
   notify: GalleryNotify
 }) {
   const [open, setOpen] = React.useState(false)
-  const revisions = useGalleryRevisionBatches({ adapter, notify, projectId })
+  const revisions = useGalleryRevisionBatches({ adapter, notify, open, projectId })
 
   React.useEffect(() => setOpen(false), [projectId])
 
   return (
     <>
-      <Button variant="outline" size="sm" onClick={() => setOpen(true)} disabled={!projectId}>
+      <Button
+        variant="outline"
+        size="sm"
+        onClick={() => {
+          void revisions.refresh()
+          setOpen(true)
+        }}
+        disabled={!projectId}
+      >
         <Images />图库
       </Button>
       <GalleryDialog

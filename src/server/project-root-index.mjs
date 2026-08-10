@@ -21,6 +21,12 @@ const isDirectChild = (parent, candidate, expectedName) => {
 };
 
 const isMissing = (error) => error?.code === 'ENOENT' || error?.code === 'ENOTDIR';
+const sameCanonicalPath = (left, right) => process.platform === 'win32'
+  ? String(left).toLowerCase() === String(right).toLowerCase()
+  : left === right;
+const matchesResolution = (expected, rootPath, identity) => (
+  expected.identity === identity && sameCanonicalPath(expected.rootPath, rootPath)
+);
 
 export class ProjectRootIndexError extends Error {
   constructor(status, code, message) {
@@ -104,8 +110,8 @@ const publicMetadata = ({ projectId, displayName, storageMode, availability }) =
 
 /**
  * Enumerates only fixed installationRoot/projects/<projectId> roots.
- * Returned public metadata never contains a filesystem path; resolveProject is
- * the only method that exposes a validated root to the local server process.
+ * Public metadata never contains a filesystem path; resolved roots are exposed
+ * only through this index's internal server APIs.
  */
 export function createProjectRootIndex(installationRoot, { includeLegacy = true } = {}) {
   const rootPath = resolve(installationRoot);
@@ -142,7 +148,7 @@ export function createProjectRootIndex(installationRoot, { includeLegacy = true 
     };
   };
 
-  const scan = async () => {
+  const scanResolvedProjects = async () => {
     const installation = await inspectInstallationRoot();
     let projectsInfo;
     try {
@@ -213,11 +219,38 @@ export function createProjectRootIndex(installationRoot, { includeLegacy = true 
     return projects;
   };
 
-  const listProjects = async () => Object.freeze((await scan()).map(({ metadata }) => metadata));
+  const verifyProjectResolution = async (expected) => {
+    const projectId = validateProjectId(expected?.metadata?.projectId);
+    if (projectId === LEGACY_PROJECT_ID) {
+      if (!includeLegacy || expected.metadata.storageMode !== 'legacy-root') return false;
+      const installation = await inspectInstallationRoot();
+      return matchesResolution(expected, installation.canonical, installation.identity);
+    }
+    if (expected.metadata.storageMode !== 'isolated-project') return false;
+    const installation = await inspectInstallationRoot();
+    const container = await inspectDirectory(projectsPath, installation.canonical, PROJECTS_DIRECTORY);
+    if (!container.safe) return false;
+    const verified = await inspectDirectory(resolve(projectsPath, projectId), container.canonical, projectId);
+    return verified.safe && matchesResolution(expected, verified.canonical, verified.identity);
+  };
+
+  const verifyProjectResolutions = async (expected) => {
+    const freshById = new Map((await scanResolvedProjects()).map((project) => [project.metadata.projectId, project]));
+    return Object.freeze(expected.map((project) => {
+      const projectId = validateProjectId(project?.metadata?.projectId);
+      const fresh = freshById.get(projectId);
+      return Boolean(fresh
+        && fresh.metadata.availability === 'available'
+        && fresh.metadata.storageMode === project.metadata.storageMode
+        && matchesResolution(project, fresh.rootPath, fresh.identity));
+    }));
+  };
+
+  const listProjects = async () => Object.freeze((await scanResolvedProjects()).map(({ metadata }) => metadata));
 
   const resolveProject = async (projectId) => {
     validateProjectId(projectId);
-    const project = (await scan()).find(({ metadata }) => metadata.projectId === projectId);
+    const project = (await scanResolvedProjects()).find(({ metadata }) => metadata.projectId === projectId);
     if (!project) throw new ProjectRootIndexError(404, 'PROJECT_NOT_FOUND', '项目不存在');
     if (!project.rootPath || project.metadata.availability !== 'available') {
       throw new ProjectRootIndexError(403, 'PROJECT_ROOT_UNSAFE', '项目根包含不安全的符号链接、junction 或重解析路径');
@@ -240,5 +273,5 @@ export function createProjectRootIndex(installationRoot, { includeLegacy = true 
     });
   };
 
-  return Object.freeze({ listProjects, resolveProject });
+  return Object.freeze({ listProjects, resolveProject, scanResolvedProjects, verifyProjectResolution, verifyProjectResolutions });
 }

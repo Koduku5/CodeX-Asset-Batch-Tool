@@ -49,14 +49,20 @@ test('gallery UI uses server pages, thumbnails, and generation-bound version his
   assert.match(grid, /asset\.versionCount/u);
 });
 
-test('revision watcher auto-dispatches only queued batches and renders at most twenty records', async () => {
-  const [watcher, batches] = await Promise.all([
+test('revision watcher suspends closed idle polling, auto-dispatches queued batches, and bounds rendering', async () => {
+  const [watcher, batches, dialog] = await Promise.all([
     source('src/ui/features/gallery/use-gallery-revision-batches.ts'),
-    source('src/ui/features/gallery/gallery-revision-batches.tsx')
+    source('src/ui/features/gallery/gallery-revision-batches.tsx'),
+    source('src/ui/features/gallery/gallery-dialog.tsx')
   ]);
   assert.match(watcher, /batch\.status === "queued" && batch\.canDispatch/u);
   assert.doesNotMatch(watcher, /batch\.status === "active" && batch\.canRedispatch/u);
   assert.match(watcher, /activeProjectId\.current === requestProjectId/u);
+  assert.match(watcher, /batch\.status === "review" \|\| batch\.status === "failed"/u);
+  assert.match(watcher, /if \(!open && !hasActive && !error\) return/u);
+  assert.match(watcher, /\[batches, error, open, projectId, refresh\]/u);
+  assert.match(watcher, /if \(projectId\) void refresh\(\)/u);
+  assert.match(dialog, /void revisions\.refresh\(\)[\s\S]{0,80}setOpen\(true\)/u);
   assert.match(batches, /batches\.slice\(0, 20\)/u);
   assert.match(batches, /恢复派发/u);
 });

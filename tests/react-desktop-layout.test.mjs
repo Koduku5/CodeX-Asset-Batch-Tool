@@ -239,6 +239,13 @@ test('workbench separates controllers, shared domains and app orchestration', as
   assert.doesNotMatch(projectController, /if \(!activeProjectId\) \{[\s\S]{0,180}if \(drawerOpen\) return/u);
   assert.match(app, /if \(drawerOpen\) return[\s\S]{0,220}pendingAssetCount/u);
   assert.match(stageTimings, /export function useWorkbenchStageTimings[\s\S]*createStageTimingSaveCoordinator[\s\S]*checkpointStageTimingModel/u);
+  assert.doesNotMatch(stageTimings, /\b(?:clockNow|setClockNow)\b|window\.setInterval/u);
+  assert.equal((stageTimings.match(/createStageTimingClock\(\)/gu) ?? []).length, 1);
+  assert.match(stageTimings, /dynamic \? stageTimingDisplay\.getSnapshot\(\) : 0/u);
+  assert.match(stageTimings, /nowMs - lastCheckpointAt >= CHECKPOINT_INTERVAL_MS[\s\S]{0,160}checkpointAll\(nowMs\)/u);
+  assert.match(app, /<WorkbenchStatusBar[\s\S]{0,240}stageTimingDisplay=\{stageTimingDisplay\}/u);
+  assert.match(app, /<WorkbenchPipelineOverview[\s\S]{0,620}stageTimingDisplay,/u);
+  assert.equal((`${statusBar}\n${pipelineOverview}`.match(/useProjectStageTimingDisplay\(/gu) ?? []).length, 2);
   assert.match(taskController, /export function useWorkbenchTasks[\s\S]*taskRevisionByProject[\s\S]*watchTaskWithRecovery[\s\S]*controlAdapter\.getTask[\s\S]*controlAdapter\.listTasks/u);
   assert.match(adapters, /export const workspaceAdapter = new ProjectWorkspaceAdapter\(\)[\s\S]*export const routeClassifierAdapter/u);
   assert.match(constants, /export const STYLES[\s\S]*export const ROUTE_LIST_PAGE_SIZE/u);
@@ -613,6 +620,10 @@ test('background polling does not repaint heavy Prompt Studio editors while scro
   assert.doesNotMatch(app, /<MemoPromptStudioDrawer[\s\S]*?snapshot=\{snapshot\}/u);
   assert.match(app, /if \(drawerOpen\) return[\s\S]*await refreshProjects\(!initial\)[\s\S]*document\.hidden \? 12000 : 3000/u);
   assert.match(app, /projectListGate[\s\S]*createLatestRequestGate[\s\S]*isCurrent\(requestToken\)/u);
+  assert.match(app, /snapshotGate = React\.useRef\(createLatestRequestGate\(\)\)/u);
+  assert.equal((app.match(/snapshotGate\.current\.begin\(\)/gu) ?? []).length, 2);
+  assert.match(app, /snapshotGate\.current\.isCurrent\(snapshotRequestToken\)/u);
+  assert.match(app, /snapshotGate\.current\.invalidate\(\)/u);
   assert.match(app, /if \(drawerOpen\) return[\s\S]*workspaceAdapter\.getSnapshot/u);
   assert.match(app, /return unchanged \? current : next/u);
   assert.match(routeClassification, /const availableForScope = React\.useMemo/u);

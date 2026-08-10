@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
+import { readProjectCardSnapshots } from '../src/server/project-card-snapshot-service.mjs';
 import { createPrototypeServer } from '../src/server/server.mjs';
 
 const makeRoot = () => mkdtemp(path.join(os.tmpdir(), 'ka-project-server-'));
@@ -14,6 +15,74 @@ const writeJson = (root, relativePath, value) => writeFile(
   JSON.stringify(value, null, 2),
   'utf8'
 );
+
+const projectResolution = (projectId, availability = 'available') => ({
+  metadata: { projectId, displayName: projectId, storageMode: 'isolated-project', availability },
+  rootPath: availability === 'available' ? `/trusted/${projectId}` : null,
+  identity: availability === 'available' ? `identity-${projectId}` : null
+});
+
+test('project card reads use one initial and final scan while isolating unsafe and changed roots', async () => {
+  const projects = [projectResolution('alpha'), projectResolution('unsafe', 'unavailable'), projectResolution('beta'), projectResolution('changed')];
+  const calls = { scan: 0, batch: 0, resolve: 0, verify: 0, reads: [] };
+  const cards = await readProjectCardSnapshots({
+    projectIndex: {
+      scanResolvedProjects: async () => { calls.scan += 1; return projects; },
+      verifyProjectResolution: async () => { calls.verify += 1; return true; },
+      verifyProjectResolutions: async (expected) => {
+        calls.batch += 1;
+        assert.deepEqual(expected.map(({ metadata }) => metadata.projectId), ['alpha', 'beta', 'changed']);
+        return [true, true, false];
+      },
+      resolveProject: async () => { calls.resolve += 1; }
+    },
+    readSnapshot: async ({ metadata }) => {
+      calls.reads.push(metadata.projectId);
+      return { projectId: metadata.projectId };
+    }
+  });
+  assert.deepEqual(calls, { scan: 1, batch: 1, resolve: 0, verify: 6, reads: ['alpha', 'beta', 'changed'] });
+  assert.deepEqual(cards.map(({ available }) => available), [true, false, true, false]);
+});
+
+test('one project reader failure leaves another card available', async () => {
+  const cards = await readProjectCardSnapshots({
+    projectIndex: {
+      scanResolvedProjects: async () => [projectResolution('alpha'), projectResolution('broken')],
+      verifyProjectResolution: async () => true,
+      verifyProjectResolutions: async () => [true]
+    },
+    readSnapshot: async ({ metadata }) => {
+      if (metadata.projectId === 'broken') throw new Error('reader failed');
+      return {};
+    }
+  });
+  assert.deepEqual(cards.map(({ available }) => available), [true, false]);
+});
+
+test('a failed final project verification drops every previously read summary', async () => {
+  const projects = [projectResolution('alpha'), projectResolution('beta')];
+  const cards = await readProjectCardSnapshots({
+    projectIndex: {
+      scanResolvedProjects: async () => projects,
+      verifyProjectResolution: async () => true,
+      verifyProjectResolutions: async () => { throw new Error('index unavailable'); }
+    },
+    readSnapshot: async ({ metadata }) => ({ projectId: metadata.projectId })
+  });
+  assert.deepEqual(cards.map(({ available, snapshot }) => ({ available, snapshot })), [
+    { available: false, snapshot: null },
+    { available: false, snapshot: null }
+  ]);
+});
+
+test('an initial project index failure propagates unchanged', async () => {
+  const failure = new Error('initial index unavailable');
+  await assert.rejects(() => readProjectCardSnapshots({
+    projectIndex: { scanResolvedProjects: async () => { throw failure; } },
+    readSnapshot: async () => null
+  }), (error) => error === failure);
+});
 
 async function populateSnapshot(root, { episode, assetTotal, secretMarker = '' }) {
   await Promise.all([
@@ -140,7 +209,8 @@ test('project APIs isolate two roots, expose summaries, and preserve the legacy 
   const responseText = JSON.stringify({ listEnvelope, alphaEnvelope, betaEnvelope, legacyEnvelope });
   for (const forbidden of [
     root, alpha, beta, 'super-secret-prompt', 'private-progress-prompt', 'credential-',
-    'password-', 'metadata-prompt-alpha', 'metadata-password-beta', '987654', 'currentSessionToken'
+    'password-', 'metadata-prompt-alpha', 'metadata-password-beta', '987654', 'currentSessionToken',
+    '"rootPath"', '"identity"'
   ]) assert.equal(responseText.includes(forbidden), false, `response leaked ${forbidden}`);
   assert.equal(responseText.includes('"items"'), false);
 

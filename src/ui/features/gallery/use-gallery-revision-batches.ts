@@ -32,10 +32,12 @@ type LocalAttempt = {
 export function useGalleryRevisionBatches({
   adapter,
   notify,
+  open,
   projectId,
 }: {
   adapter: GalleryAdapterLike
   notify: GalleryNotify
+  open: boolean
   projectId: string | null
 }) {
   const [batches, setBatches] = React.useState<readonly GalleryRevisionBatchStatus[]>([])
@@ -91,11 +93,12 @@ export function useGalleryRevisionBatches({
 
   React.useEffect(() => {
     if (!projectId) return
+    const hasActive = batches.some((batch) => !isTerminal(batch))
+    if (!open && !hasActive && !error) return
     let stopped = false
     let timer: number | null = null
     const schedule = () => {
       if (stopped) return
-      const hasActive = batches.some((batch) => !isTerminal(batch))
       const delay = typeof document !== "undefined" && document.visibilityState === "hidden"
         ? HIDDEN_POLL_MS
         : hasActive ? ACTIVE_POLL_MS : IDLE_POLL_MS
@@ -116,7 +119,7 @@ export function useGalleryRevisionBatches({
       if (timer !== null) window.clearTimeout(timer)
       document.removeEventListener("visibilitychange", onVisibility)
     }
-  }, [batches, projectId, refresh])
+  }, [batches, error, open, projectId, refresh])
 
   const dispatchBatch = React.useCallback(async (
     batch: GalleryRevisionBatchStatus,

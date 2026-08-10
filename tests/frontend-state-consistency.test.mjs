@@ -20,10 +20,16 @@ import {
 } from '../src/ui/services/api-batch-watch-state.mjs';
 import { clampPage } from '../src/ui/services/list-model.mjs';
 import { createPresetImportState } from '../src/ui/services/preset-import-state.mjs';
+import { createStageTimingClock } from '../src/ui/services/stage-timing-clock.mjs';
 import {
   safeStorageGet,
   safeStorageSet,
 } from '../src/ui/services/safe-web-storage.mjs';
+import {
+  areProjectCardsSemanticallyEqual,
+  areWorkbenchSnapshotsSemanticallyEqual,
+  createWorkbenchFreshnessStore,
+} from '../src/ui/services/workbench-semantic-publication.mjs';
 
 const fingerprint = (character) => character.repeat(64);
 const makeModule = (revision = 1, value = 'base') => ({
@@ -200,6 +206,169 @@ test('Agent session follower retries transient reads and preserves terminal stat
   assert.equal(shouldReplaceAgentSession(result, { ...base, status: 'running', updatedAt: result.updatedAt }), false);
   assert.equal(shouldReplaceAgentSession(result, { ...base, status: 'running', updatedAt: '2026-08-09T00:01:00.000Z' }), false);
   assert.equal(shouldReplaceAgentSession(base, { ...base, status: 'failed', updatedAt: '2026-08-08T23:59:00.000Z' }), true);
+});
+
+test('Agent session follower suppresses equivalent polls but emits nested and terminal changes', async () => {
+  const sessionId = 'chat-00000000-0000-4000-8000-000000000000';
+  const base = {
+    sessionId,
+    status: 'running',
+    updatedAt: '2026-08-09T00:00:00.000Z',
+    messages: [{ messageId: 'message-1', role: 'assistant', text: 'first' }],
+  };
+  const responses = [
+    {
+      messages: [{ text: 'first', role: 'assistant', messageId: 'message-1' }],
+      updatedAt: base.updatedAt,
+      status: 'running',
+      sessionId,
+    },
+    {
+      ...base,
+      messages: [...base.messages, { messageId: 'message-2', role: 'assistant', text: 'second' }],
+    },
+    {
+      ...base,
+      status: 'idle',
+      updatedAt: '2026-08-09T00:00:01.000Z',
+      messages: [...base.messages, { messageId: 'message-2', role: 'assistant', text: 'second' }],
+    },
+  ];
+  const observed = [];
+
+  const result = await followAgentSession({
+    projectId: 'project-1',
+    initialSession: base,
+    getSession: async () => responses.shift(),
+    onSession: (session) => observed.push({ status: session.status, messages: session.messages.length }),
+    wait: async () => {},
+  });
+
+  assert.deepEqual(observed, [
+    { status: 'running', messages: 2 },
+    { status: 'idle', messages: 2 },
+  ]);
+  assert.equal(result.status, 'idle');
+});
+
+test('Agent session follower propagates observer failures instead of retrying them', async () => {
+  const base = {
+    sessionId: 'chat-00000000-0000-4000-8000-000000000000',
+    status: 'running',
+    updatedAt: '2026-08-09T00:00:00.000Z',
+  };
+  const observerFailure = new Error('observer failed');
+  let getCalls = 0;
+  await assert.rejects(() => followAgentSession({
+    projectId: 'project-1',
+    initialSession: base,
+    getSession: async () => {
+      getCalls += 1;
+      return { ...base, status: 'idle', updatedAt: '2026-08-09T00:00:01.000Z' };
+    },
+    onSession: () => { throw observerFailure; },
+    wait: async () => {},
+  }), (error) => error === observerFailure);
+  assert.equal(getCalls, 1);
+});
+
+test('workbench snapshot publication ignores freshness metadata but detects nested content changes', () => {
+  const base = {
+    observedAt: '2026-08-10T00:00:00.000Z',
+    pollAfterMs: 1500,
+    pipeline: { phase: 'analysis', elapsedSeconds: 3, stages: [{ id: 'analysis', state: 'active' }] },
+    assetCounts: { byType: { scene: 1 } },
+    source: { files: { screenplay: { state: 'ready', observedAt: '2026-08-10T00:00:00.000Z' } } },
+  };
+  const timingOnly = {
+    ...base,
+    observedAt: '2026-08-10T00:00:05.000Z',
+    pollAfterMs: 3000,
+    pipeline: { ...base.pipeline, elapsedSeconds: 8 },
+  };
+  assert.equal(areWorkbenchSnapshotsSemanticallyEqual(base, timingOnly), true);
+  assert.equal(areWorkbenchSnapshotsSemanticallyEqual(base, {
+    ...timingOnly,
+    source: { files: { screenplay: { ...base.source.files.screenplay, state: 'stale' } } },
+  }), false);
+});
+
+test('project card publication ignores only summary observedAt', () => {
+  const base = [{
+    projectId: 'project-1', displayName: 'Project', availability: 'ready', storageMode: 'isolated-project',
+    statusSummary: { observedAt: '2026-08-10T00:00:00.000Z', phase: 'analysis', progress: { done: 1 } },
+  }];
+  const timingOnly = [{ ...base[0], statusSummary: { ...base[0].statusSummary, observedAt: '2026-08-10T00:00:05.000Z' } }];
+  assert.equal(areProjectCardsSemanticallyEqual(base, timingOnly), true);
+  assert.equal(areProjectCardsSemanticallyEqual(base, [{
+    ...timingOnly[0], statusSummary: { ...timingOnly[0].statusSummary, progress: { done: 2 } },
+  }]), false);
+});
+
+test('workbench freshness is monotonic, notifies only changes, and clears missing projects', () => {
+  const store = createWorkbenchFreshnessStore();
+  let notifications = 0;
+  const unsubscribe = store.subscribe('project-1', () => { notifications += 1; });
+  store.publish('project-1', '2026-08-10T00:00:05.000Z');
+  store.publish('project-1', '2026-08-10T00:00:05.000Z');
+  store.publish('project-1', '2026-08-10T00:00:04.000Z');
+  store.publish('project-1', null);
+  store.publish('project-1', 'invalid');
+  assert.equal(notifications, 1);
+  store.reconcileProjects([{ projectId: 'project-1', statusSummary: { observedAt: '2026-08-10T00:00:06.000Z' } }]);
+  store.reconcileProjects([{ projectId: 'project-1', statusSummary: { observedAt: '2026-08-10T00:00:03.000Z' } }]);
+  assert.equal(store.getSnapshot('project-1'), '2026-08-10T00:00:06.000Z');
+  assert.equal(notifications, 2);
+  store.reconcileProjects([{ projectId: 'project-2', statusSummary: { observedAt: '2026-08-10T00:00:01.000Z' } }]);
+  assert.equal(store.getSnapshot('project-1'), null);
+  assert.equal(notifications, 3);
+  unsubscribe();
+  store.publish('project-1', '2026-08-10T00:00:02.000Z');
+  assert.equal(notifications, 3);
+});
+
+test('stage timing clock shares one timer, snapshots listeners, and restarts safely', () => {
+  let nowMs = 100;
+  const timers = [];
+  const cancelled = [];
+  const clock = createStageTimingClock({
+    now: () => nowMs,
+    schedule: (listener, delayMs) => {
+      timers.push({ listener, delayMs });
+      return timers.length;
+    },
+    cancel: (timer) => cancelled.push(timer),
+  });
+  const snapshots = [];
+  let unsubscribeB = () => {};
+  const unsubscribeA = clock.subscribe(() => {
+    snapshots.push(['a', clock.getSnapshot()]);
+    unsubscribeB();
+  });
+  unsubscribeB = clock.subscribe(() => snapshots.push(['b', clock.getSnapshot()]));
+  const unsubscribeC = clock.subscribe(() => snapshots.push(['c', clock.getSnapshot()]));
+  assert.equal(timers.length, 1);
+  assert.equal(timers[0].delayMs, 1_000);
+
+  nowMs = 1_100;
+  assert.equal(clock.getSnapshot(), 100);
+  timers[0].listener();
+  assert.deepEqual(snapshots, [['a', 1_100], ['b', 1_100], ['c', 1_100]]);
+  unsubscribeA();
+  assert.deepEqual(cancelled, []);
+  unsubscribeC();
+  unsubscribeC();
+  unsubscribeA();
+  unsubscribeB();
+  assert.deepEqual(cancelled, [1]);
+
+  nowMs = 2_200;
+  const unsubscribeD = clock.subscribe(() => {});
+  assert.equal(clock.getSnapshot(), 2_200);
+  assert.equal(timers.length, 2);
+  unsubscribeD();
+  unsubscribeD();
+  assert.deepEqual(cancelled, [1, 2]);
 });
 
 test('page clamping keeps filtered lists on an existing page', () => {

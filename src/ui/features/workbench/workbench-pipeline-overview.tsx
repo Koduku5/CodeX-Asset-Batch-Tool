@@ -16,6 +16,7 @@ import {
 import {
   type JsonRecord,
 } from "@/features/workbench/workbench-types"
+import { type StageTimingDisplay, useProjectStageTimingDisplay } from "@/features/workbench/use-workbench-stage-timings"
 import { cn } from "@/lib/utils"
 
 export type WorkbenchPipelineOverviewStudio = {
@@ -24,16 +25,14 @@ export type WorkbenchPipelineOverviewStudio = {
   activeProjectHasRunningTask: boolean
   activeTaskActuallyRunning: boolean
   activeTaskStageId: string | null | undefined
-  activeStageElapsedSeconds: number | null
   busyAction: string | null
   currentStageLabel: string
   displayPipelineStages: JsonRecord[]
   pendingAssetsReady: boolean
-  projectElapsedSeconds: number | undefined
   screenplaySource: string
   showSummaryProgressPercent: boolean
   showVisualSpecsCard: boolean
-  stageElapsedSeconds: Record<string, Record<string, number>>
+  stageTimingDisplay: StageTimingDisplay
   startTaskAction: string
   summaryProgress: number
   visualSpecsTask: JsonRecord | null
@@ -46,7 +45,6 @@ export function WorkbenchPipelineOverview({ studio }: { studio: WorkbenchPipelin
     activeProjectAvailable,
     activeProjectHasRunningTask,
     activeProjectId,
-    activeStageElapsedSeconds,
     activeTaskActuallyRunning,
     activeTaskStageId,
     busyAction,
@@ -54,16 +52,18 @@ export function WorkbenchPipelineOverview({ studio }: { studio: WorkbenchPipelin
     displayPipelineStages,
     pause,
     pendingAssetsReady,
-    projectElapsedSeconds,
     screenplaySource,
     showSummaryProgressPercent,
     showVisualSpecsCard,
-    stageElapsedSeconds,
+    stageTimingDisplay,
     start,
     startTaskAction,
     summaryProgress,
     visualSpecsTask,
   } = studio
+  const { activeStageElapsedSeconds, projectElapsedSeconds, stageElapsedSeconds } = (
+    useProjectStageTimingDisplay(stageTimingDisplay, activeProjectId, activeTaskStageId)
+  )
 
   return (
     <>
@@ -114,7 +114,7 @@ export function WorkbenchPipelineOverview({ studio }: { studio: WorkbenchPipelin
                 && stage.state === "active"
                 && activeTaskActuallyRunning
               const completedElapsedSeconds = activeProjectId
-                ? stageElapsedSeconds[activeProjectId]?.[String(stage.id)] ?? null
+                ? stageElapsedSeconds[String(stage.id)] ?? null
                 : null
               const displayedElapsedSeconds = isRunning
                 ? activeStageElapsedSeconds

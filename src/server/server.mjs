@@ -14,6 +14,7 @@ import { CodexRuntimeConfigError } from './codex-runtime-config.mjs';
 import { CodexSdkStatusError } from './codex-sdk-status.mjs';
 import { PendingAssetServiceError } from './pending-asset-service.mjs';
 import { PipelineTaskRunnerError } from './pipeline-task-runner.mjs';
+import { readProjectCardSnapshots } from './project-card-snapshot-service.mjs';
 import {
   PROJECT_INDEX_SCHEMA_VERSION,
   ProjectRootIndexError
@@ -183,21 +184,17 @@ const readProjectSnapshot = async (services, projectId) => {
 
 const listProjectCards = async (services) => {
   await services.ensureReady();
-  const metadata = await services.projectIndex.listProjects();
-  const projects = await Promise.all(metadata.map(async (project) => {
-    if (project.availability !== 'available') {
-      return { ...project, statusSummary: emptyStatusSummary() };
-    }
-    try {
-      const result = await readProjectSnapshot(services, project.projectId);
-      return {
-        ...project,
-        availability: 'available',
-        statusSummary: deriveStatusSummary(result.snapshot)
-      };
-    } catch {
-      return { ...project, availability: 'unavailable', statusSummary: emptyStatusSummary() };
-    }
+  const cards = await readProjectCardSnapshots({
+    projectIndex: services.projectIndex,
+    readSnapshot: async (project) => redactForResponse(
+      await services.getProjectReader(project).getSnapshot(),
+      [services.installationRoot, project.rootPath]
+    )
+  });
+  const projects = cards.map(({ project, available, snapshot }) => ({
+    ...project.metadata,
+    availability: available ? 'available' : 'unavailable',
+    statusSummary: available ? deriveStatusSummary(snapshot) : emptyStatusSummary()
   }));
   return { schemaVersion: PROJECT_INDEX_SCHEMA_VERSION, projects };
 };

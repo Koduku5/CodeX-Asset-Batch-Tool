@@ -14,6 +14,11 @@ import {
   type ToastState,
 } from "@/features/workbench/workbench-types"
 import { createLatestRequestGate } from "@/services/latest-request-gate.mjs"
+import {
+  areProjectCardsSemanticallyEqual,
+  areWorkbenchSnapshotsSemanticallyEqual,
+  createWorkbenchFreshnessStore,
+} from "@/services/workbench-semantic-publication.mjs"
 
 type Notify = (message: string, tone?: ToastState["tone"]) => void
 
@@ -45,6 +50,8 @@ export function useWorkbenchProjects({ drawerOpen, notify, setBusyAction }: Work
   const activeProjectIdRef = React.useRef<string | null>(null)
   const selectionIntent = React.useRef(0)
   const projectListGate = React.useRef(createLatestRequestGate())
+  const snapshotGate = React.useRef(createLatestRequestGate())
+  const [freshnessStore] = React.useState(createWorkbenchFreshnessStore)
 
   const activeProject = projects.find((project) => project.projectId === activeProjectId) ?? null
   activeProjectIdRef.current = activeProjectId
@@ -56,16 +63,9 @@ export function useWorkbenchProjects({ drawerOpen, notify, setBusyAction }: Work
       const result = await workspaceAdapter.listProjects()
       if (!projectListGate.current.isCurrent(requestToken)) return
       const next = result.projects as ProjectCard[]
+      freshnessStore.reconcileProjects(next)
       setProjects((current) => {
-        const unchanged = current.length === next.length && current.every((project, index) => {
-          const candidate = next[index]
-          if (!candidate) return false
-          return project.projectId === candidate.projectId
-            && project.displayName === candidate.displayName
-            && project.availability === candidate.availability
-            && project.storageMode === candidate.storageMode
-            && JSON.stringify(project.statusSummary) === JSON.stringify(candidate.statusSummary)
-        })
+        const unchanged = areProjectCardsSemanticallyEqual(current, next)
         return unchanged ? current : next
       })
       setActiveProjectId((current) => current && next.some((project) => project.projectId === current)
@@ -78,7 +78,7 @@ export function useWorkbenchProjects({ drawerOpen, notify, setBusyAction }: Work
     } finally {
       if (projectListGate.current.isCurrent(requestToken)) setProjectsLoading(false)
     }
-  }, [notify])
+  }, [freshnessStore, notify])
 
   const selectProject = React.useCallback(async (projectId: string) => {
     const intent = ++selectionIntent.current
@@ -162,6 +162,7 @@ export function useWorkbenchProjects({ drawerOpen, notify, setBusyAction }: Work
     try {
       await controlAdapter.deleteProject({ projectId })
       const remaining = projects.filter((project) => project.projectId !== projectId)
+      freshnessStore.reconcileProjects(remaining)
       setProjects(remaining)
       onDeleted(projectId)
       setActiveProjectId((current) => current === projectId ? remaining[0]?.projectId ?? null : current)
@@ -174,7 +175,7 @@ export function useWorkbenchProjects({ drawerOpen, notify, setBusyAction }: Work
     } finally {
       setBusyAction(null)
     }
-  }, [activeProject, notify, projects, refreshProjects, setBusyAction])
+  }, [activeProject, freshnessStore, notify, projects, refreshProjects, setBusyAction])
 
   const createProjectFromScreenplay = React.useCallback(async (file: File) => {
     setBusyAction("screenplay-project")
@@ -225,12 +226,16 @@ export function useWorkbenchProjects({ drawerOpen, notify, setBusyAction }: Work
     await refreshProjects(true)
     if (!projectId) return
     try {
+      const snapshotRequestToken = snapshotGate.current.begin()
       const result = await workspaceAdapter.getSnapshot({ projectId, selectionRevision })
-      if (activeProjectIdRef.current === projectId) setSnapshot(result.snapshot)
+      if (activeProjectIdRef.current === projectId && snapshotGate.current.isCurrent(snapshotRequestToken)) {
+        freshnessStore.publish(projectId, result.snapshot.observedAt)
+        setSnapshot((current) => areWorkbenchSnapshotsSemanticallyEqual(current, result.snapshot) ? current : result.snapshot)
+      }
     } catch (error) {
       notify(safeMessage(error, "人工确认后的项目状态刷新失败"), "warning")
     }
-  }, [activeProjectId, notify, refreshProjects, selectionRevision])
+  }, [activeProjectId, freshnessStore, notify, refreshProjects, selectionRevision])
 
   React.useEffect(() => {
     setDesktopHost(typeof window.kaDesktopBridge?.setStudioDrawerOpen === "function")
@@ -263,6 +268,7 @@ export function useWorkbenchProjects({ drawerOpen, notify, setBusyAction }: Work
 
   React.useEffect(() => {
     if (!activeProjectId) {
+      snapshotGate.current.invalidate()
       setSnapshot(null)
       return
     }
@@ -270,8 +276,12 @@ export function useWorkbenchProjects({ drawerOpen, notify, setBusyAction }: Work
     let timer = 0
     const poll = async () => {
       try {
+        const snapshotRequestToken = snapshotGate.current.begin()
         const result = await workspaceAdapter.getSnapshot({ projectId: activeProjectId, selectionRevision })
-        if (!cancelled) setSnapshot(result.snapshot)
+        if (!cancelled && snapshotGate.current.isCurrent(snapshotRequestToken)) {
+          freshnessStore.publish(activeProjectId, result.snapshot.observedAt)
+          setSnapshot((current) => areWorkbenchSnapshotsSemanticallyEqual(current, result.snapshot) ? current : result.snapshot)
+        }
         const delay = Math.max(750, Math.min(5000, Number(result.snapshot.pollAfterMs) || 1500))
         if (!cancelled) timer = window.setTimeout(poll, delay)
       } catch (error) {
@@ -284,9 +294,10 @@ export function useWorkbenchProjects({ drawerOpen, notify, setBusyAction }: Work
     timer = window.setTimeout(poll, 220)
     return () => {
       cancelled = true
+      snapshotGate.current.invalidate()
       window.clearTimeout(timer)
     }
-  }, [activeProjectId, notify, selectionRevision])
+  }, [activeProjectId, freshnessStore, notify, selectionRevision])
 
   return {
     activeProject,
@@ -298,6 +309,7 @@ export function useWorkbenchProjects({ drawerOpen, notify, setBusyAction }: Work
     desktopHost,
     fileInputRef,
     focusProjectFromKey,
+    freshnessStore,
     newProjectName,
     newProjectOpen,
     openDirectory,

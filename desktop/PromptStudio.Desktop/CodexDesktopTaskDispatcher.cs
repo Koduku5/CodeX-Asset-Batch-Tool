@@ -16,7 +16,9 @@ internal static class CodexDesktopTaskDispatcher
 
     private const int MaximumDeepLinkCharacters = 28 * 1024;
     private static readonly TimeSpan ComposerTimeout = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan ComposerRetryDelay = TimeSpan.FromMilliseconds(250);
     private static readonly TimeSpan SubmissionTimeout = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan SubmissionRetryDelay = TimeSpan.FromMilliseconds(100);
     private static readonly string[] CodexProcessNames = ["ChatGPT", "Codex"];
     private static readonly HashSet<string> SendButtonNames = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -30,6 +32,15 @@ internal static class CodexDesktopTaskDispatcher
     {
         ArgumentException.ThrowIfNullOrEmpty(handoffText);
 
+        return await CodexAutomationThread.RunAsync(
+            token => DispatchOnAutomationThread(handoffText, token),
+            cancellationToken).ConfigureAwait(false);
+    }
+
+    private static CodexTaskDispatchResult DispatchOnAutomationThread(
+        string handoffText,
+        CancellationToken cancellationToken)
+    {
         string deepLink;
         try
         {
@@ -45,7 +56,7 @@ internal static class CodexDesktopTaskDispatcher
         if (!TryLaunch(deepLink))
             return ClipboardFallback(false);
 
-        var dispatched = await TrySubmitExactPromptAsync(handoffText, cancellationToken);
+        var dispatched = TrySubmitExactPrompt(handoffText, cancellationToken);
         return dispatched
             ? new CodexTaskDispatchResult(true, true, AutomaticDispatchMode)
             : ClipboardFallback(true);
@@ -73,7 +84,7 @@ internal static class CodexDesktopTaskDispatcher
         }
     }
 
-    private static async Task<bool> TrySubmitExactPromptAsync(
+    private static bool TrySubmitExactPrompt(
         string handoffText,
         CancellationToken cancellationToken)
     {
@@ -83,8 +94,8 @@ internal static class CodexDesktopTaskDispatcher
             cancellationToken.ThrowIfCancellationRequested();
             var target = FindExactComposer(handoffText);
             if (target is not null && TryInvokeSend(target))
-                return await WaitForSubmissionAsync(target.Composer, handoffText, cancellationToken);
-            await Task.Delay(250, cancellationToken);
+                return WaitForSubmission(target.Composer, handoffText, cancellationToken);
+            WaitForRetry(ComposerRetryDelay, cancellationToken);
         }
         return false;
     }
@@ -158,7 +169,7 @@ internal static class CodexDesktopTaskDispatcher
             && button.Top <= composer.Bottom + 64;
     }
 
-    private static async Task<bool> WaitForSubmissionAsync(
+    private static bool WaitForSubmission(
         AutomationElement composer,
         string handoffText,
         CancellationToken cancellationToken)
@@ -176,9 +187,15 @@ internal static class CodexDesktopTaskDispatcher
             {
                 return true;
             }
-            await Task.Delay(100, cancellationToken);
+            WaitForRetry(SubmissionRetryDelay, cancellationToken);
         }
         return false;
+    }
+
+    private static void WaitForRetry(TimeSpan delay, CancellationToken cancellationToken)
+    {
+        if (cancellationToken.WaitHandle.WaitOne(delay))
+            cancellationToken.ThrowIfCancellationRequested();
     }
 
     private static string? ReadValue(AutomationElement element) =>

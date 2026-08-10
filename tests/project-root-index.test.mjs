@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -163,6 +163,25 @@ test('a linked projects container is rejected instead of falling back to the leg
     () => createProjectRootIndex(root).listProjects(),
     (error) => error instanceof ProjectRootIndexError && error.code === 'PROJECT_INDEX_UNSAFE'
   );
+});
+
+test('resolution verification ignores displayName changes but rejects root replacement', async (context) => {
+  const root = await makeRoot();
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const projectRoot = path.join(root, 'projects', 'alpha');
+  await mkdir(projectRoot, { recursive: true });
+  await writeJson(path.join(projectRoot, 'project.json'), { displayName: 'Alpha' });
+  const index = createProjectRootIndex(root, { includeLegacy: false });
+  const [expected] = await index.scanResolvedProjects();
+
+  await writeJson(path.join(projectRoot, 'project.json'), { displayName: 'Renamed' });
+  assert.equal(await index.verifyProjectResolution(expected), true);
+  assert.deepEqual(await index.verifyProjectResolutions([expected]), [true]);
+
+  await rename(projectRoot, path.join(root, 'projects', 'old-alpha'));
+  await mkdir(projectRoot);
+  assert.equal(await index.verifyProjectResolution(expected), false);
+  assert.deepEqual(await index.verifyProjectResolutions([expected]), [false]);
 });
 
 test('the legacy card counts toward the bounded project limit', async (context) => {

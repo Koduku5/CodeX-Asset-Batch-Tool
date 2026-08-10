@@ -1,3 +1,4 @@
+import * as React from "react"
 import {
   Boxes,
   Check,
@@ -28,12 +29,15 @@ import {
   type JsonRecord,
   type ToastState,
 } from "@/features/workbench/workbench-types"
+import { type StageTimingDisplay, useProjectStageTimingDisplay } from "@/features/workbench/use-workbench-stage-timings"
 import { SoftwareUpdateControl } from "@/features/workbench/software-update-control"
 import { cn } from "@/lib/utils"
 
 export function WorkbenchStatusBar({
   summary,
-  projectElapsedSeconds,
+  activeProjectId,
+  freshnessStore,
+  stageTimingDisplay,
   motionMode,
   resolvedTheme,
   notify,
@@ -41,13 +45,22 @@ export function WorkbenchStatusBar({
   toggleTheme,
 }: {
   summary: JsonRecord
-  projectElapsedSeconds: number | undefined
+  activeProjectId: string | null
+  freshnessStore: {
+    getSnapshot: (projectId: string | null) => unknown
+    subscribe: (projectId: string | null, listener: () => void) => () => void
+  }
+  stageTimingDisplay: StageTimingDisplay
   motionMode: "full" | "reduced"
   resolvedTheme: string | undefined
   notify: (message: string, tone?: ToastState["tone"]) => void
   toggleMotion: () => void
   toggleTheme: () => void
 }) {
+  const subscribe = React.useCallback((listener: () => void) => freshnessStore.subscribe(activeProjectId, listener), [activeProjectId, freshnessStore])
+  const getSnapshot = React.useCallback(() => freshnessStore.getSnapshot(activeProjectId), [activeProjectId, freshnessStore])
+  const observedAt = React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
+  const { projectElapsedSeconds } = useProjectStageTimingDisplay(stageTimingDisplay, activeProjectId)
   return (
     <header className="flex h-11 shrink-0 items-center gap-4 border-b bg-card px-4 text-[11px] text-muted-foreground">
       <div className="flex shrink-0 items-center gap-2 font-semibold text-foreground"><Boxes className="size-4 text-primary" />KA Asset Batch</div>
@@ -55,7 +68,7 @@ export function WorkbenchStatusBar({
       <div className="flex min-w-0 flex-1 items-center gap-5 overflow-hidden">
         <span className="flex shrink-0 items-center gap-2"><StatusDot state={summary.state} />{PHASE_LABELS[summary.phase] ?? "等待开始"}</span>
         <span className="hidden shrink-0 sm:inline">项目用时 {formatDuration(projectElapsedSeconds)}</span>
-        <span className="hidden shrink-0 xl:inline">刷新 {formatTime(summary.observedAt)}</span>
+        <span className="hidden shrink-0 xl:inline">刷新 {formatTime(observedAt ?? summary.observedAt)}</span>
         <span className="hidden shrink-0 xl:inline">提示词库 正式注册表</span>
       </div>
       <SoftwareUpdateControl notify={notify} />
