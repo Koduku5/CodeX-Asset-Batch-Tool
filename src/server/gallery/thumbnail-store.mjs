@@ -44,6 +44,12 @@ with Image.open(io.BytesIO(data)) as image:
 sys.stdout.buffer.write(output.getvalue())
 `;
 
+const safePythonProbeArguments = (program) => [
+  '-I', '-c',
+  "import site, sys; site.addsitedir(site.getusersitepackages()); exec(compile(sys.argv[1], '<ka-gallery-thumbnail>', 'exec'))",
+  program
+];
+
 const pause = () => new Promise((resolve) => setTimeout(resolve, LOCK_WAIT_MS));
 
 const pythonExecutable = () => {
@@ -58,7 +64,7 @@ const pythonExecutable = () => {
 };
 
 export const generateThumbnailWithPillow = async (sourceBytes) => new Promise((resolve, reject) => {
-  const child = spawn(pythonExecutable(), ['-E', '-P', '-c', PILLOW_PROGRAM], {
+  const child = spawn(pythonExecutable(), safePythonProbeArguments(PILLOW_PROGRAM), {
     windowsHide: true,
     stdio: ['pipe', 'pipe', 'pipe']
   });

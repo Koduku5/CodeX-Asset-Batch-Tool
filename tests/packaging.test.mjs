@@ -26,7 +26,7 @@ test('release build is self-contained and installs only production dependencies'
   assert.match(release, /accepted locations: node\.exe or bin\\\\node\.exe/u);
   assert.match(release, /require\.resolve\(process\.argv\[1\],[\s\S]*'@oai\/artifact-tool'/u);
   assert.match(release, /split\(chr\(46\)\)/u);
-  assert.match(release, /python\.exe'\) -E -P -c 'import docx,PIL/u);
+  assert.match(release, /python\.exe'\) -I -c 'import docx,PIL/u);
   assert.match(release, /runtime-manifest\.json/u);
   assert.doesNotMatch(release, /Get-Command node\.exe/u);
   assert.match(release, /release-manifest\.json/u);
@@ -58,6 +58,22 @@ test('release build is self-contained and installs only production dependencies'
   assert.doesNotMatch(release, /-Include \*\.pdb,\*\.xml/u);
   assert.deepEqual(Object.keys(sidecar.dependencies), ['@openai/codex-sdk']);
   assert.equal(sidecar.devDependencies, undefined);
+});
+
+test('Python probes support 3.10 without trusting environment or the working directory', async () => {
+  const [release, environmentCheck, thumbnailStore] = await Promise.all([
+    read('packaging/build-release.ps1'),
+    read('engine/scripts/commands/check_environment.ps1'),
+    read('src/server/gallery/thumbnail-store.mjs')
+  ]);
+
+  assert.equal(release.includes(' -P '), false);
+  assert.equal(environmentCheck.includes("'-P'"), false);
+  assert.equal(thumbnailStore.includes("'-P'"), false);
+  assert.match(release, /python\.exe'\) -I -c 'import docx,PIL/u);
+  assert.match(environmentCheck, /function New-SafePythonProbeArguments[\s\S]*'-I', '-c'[\s\S]*site\.addsitedir\(site\.getusersitepackages\(\)\)/u);
+  assert.equal((environmentCheck.match(/New-SafePythonProbeArguments -Program/g) ?? []).length, 4);
+  assert.match(thumbnailStore, /safePythonProbeArguments[\s\S]*'-I', '-c'[\s\S]*site\.addsitedir\(site\.getusersitepackages\(\)\)/u);
 });
 
 test('installer uses a stable identity, supports upgrade, and preserves workspace by default', async () => {

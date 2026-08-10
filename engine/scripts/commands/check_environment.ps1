@@ -42,6 +42,15 @@ function Invoke-Checked {
   return @($output)
 }
 
+function New-SafePythonProbeArguments {
+  param([string]$Program)
+  return @(
+    '-I', '-c',
+    "import site, sys; site.addsitedir(site.getusersitepackages()); exec(compile(sys.argv[1], '<ka-environment-probe>', 'exec'))",
+    $Program
+  )
+}
+
 $powerShellVersion = $PSVersionTable.PSVersion
 if ($powerShellVersion -lt [version]'5.1') {
   throw "Windows PowerShell 5.1 or later is required. Found: $powerShellVersion"
@@ -104,7 +113,7 @@ if (-not $ApiOnly) {
   $docxCheck = 'import docx; assert tuple(map(int,docx.__version__.split(chr(46))[:2])) >= (1,2), docx.__version__; assert callable(docx.Document().iter_inner_content); print(docx.__version__)'
   $docxVersion = $null
   try {
-    $docxVersion = (Invoke-Checked -Executable $pythonRunner -Arguments @('-E', '-P', '-c', $docxCheck) -FailureMessage 'python-docx is missing or too old.' | Select-Object -First 1).ToString().Trim()
+    $docxVersion = (Invoke-Checked -Executable $pythonRunner -Arguments (New-SafePythonProbeArguments -Program $docxCheck) -FailureMessage 'python-docx is missing or too old.' | Select-Object -First 1).ToString().Trim()
   } catch {
     if (-not $InstallMissing) {
       $noInstallDetail = if ($NoInstall) { '-NoInstall was specified, so no package was installed.' } else { 'No package was installed.' }
@@ -112,7 +121,7 @@ if (-not $ApiOnly) {
     }
     Write-Host '[FIX] Explicitly authorized: installing python-docx 1.2.0 for the selected Python runtime...' -ForegroundColor Yellow
     Invoke-Checked -Executable $pythonRunner -Arguments @('-m', 'pip', 'install', '--user', '--disable-pip-version-check', 'python-docx==1.2.0') -FailureMessage 'Automatic python-docx installation failed.' | Out-Null
-    $docxVersion = (Invoke-Checked -Executable $pythonRunner -Arguments @('-E', '-P', '-c', $docxCheck) -FailureMessage 'python-docx is still unavailable after installation.' | Select-Object -First 1).ToString().Trim()
+    $docxVersion = (Invoke-Checked -Executable $pythonRunner -Arguments (New-SafePythonProbeArguments -Program $docxCheck) -FailureMessage 'python-docx is still unavailable after installation.' | Select-Object -First 1).ToString().Trim()
   }
   Write-Host "[OK] python-docx $docxVersion"
 
@@ -120,7 +129,7 @@ if (-not $ApiOnly) {
   $pillowCheck = "import io, PIL; from PIL import Image, features; assert features.check('webp'), 'Pillow WebP codec unavailable'; probe=io.BytesIO(); Image.new('RGBA', (2,1), (17,34,51,255)).save(probe, format='WEBP', lossless=True); probe.seek(0); decoded=Image.open(probe); assert decoded.format == 'WEBP', decoded.format; decoded.load(); assert decoded.size == (2,1), decoded.size; assert decoded.convert('RGBA').getpixel((0,0)) == (17,34,51,255); print(PIL.__version__)"
   $pillowVersion = $null
   try {
-    $pillowVersion = (Invoke-Checked -Executable $pythonRunner -Arguments @('-E', '-P', '-c', $pillowCheck) -FailureMessage 'Pillow is missing, or its WebP encoder/decoder is unavailable.' | Select-Object -First 1).ToString().Trim()
+    $pillowVersion = (Invoke-Checked -Executable $pythonRunner -Arguments (New-SafePythonProbeArguments -Program $pillowCheck) -FailureMessage 'Pillow is missing, or its WebP encoder/decoder is unavailable.' | Select-Object -First 1).ToString().Trim()
   } catch {
     if (-not $InstallMissing) {
       $noInstallDetail = if ($NoInstall) { '-NoInstall was specified, so no package was installed.' } else { 'No package was installed.' }
@@ -135,7 +144,7 @@ if (-not $ApiOnly) {
     $pillowVersion = (
       Invoke-Checked `
         -Executable $pythonRunner `
-        -Arguments @('-E', '-P', '-c', $pillowCheck) `
+        -Arguments (New-SafePythonProbeArguments -Program $pillowCheck) `
         -FailureMessage 'Pillow is still unavailable or its WebP encoder/decoder is missing after installation. Verify that the selected Python runtime can load a Pillow Windows wheel with WebP support.' |
       Select-Object -First 1
     ).ToString().Trim()

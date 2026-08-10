@@ -9,6 +9,7 @@ import { installGalleryBlob } from '../src/server/gallery/blob-store.mjs';
 import { GalleryServiceError } from '../src/server/gallery/errors.mjs';
 import { inspectPng } from '../src/server/gallery/png.mjs';
 import {
+  generateThumbnailWithPillow,
   readOrCreateGalleryThumbnail,
   thumbnailCachePathForTest,
   withThumbnailGenerationPermitForTest
@@ -32,6 +33,13 @@ const installSource = async (root, bytes, label) => {
   await installGalleryBlob(root, sourcePath, source);
   return source;
 };
+
+test('default Pillow generator runs on the selected supported Python runtime', async () => {
+  const bytes = await generateThumbnailWithPillow(PNG_A);
+  const snapshot = inspectPng(bytes);
+  assert.equal(snapshot.width, 1);
+  assert.equal(snapshot.height, 1);
+});
 
 test('SHA-derived thumbnail cache coalesces concurrent generation and repairs corrupt cache atomically', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'ka-gallery-thumbnail-'));
