@@ -19,7 +19,7 @@ from source_manifest_protocol import (  # noqa: E402
     build_source_manifest,
     validate_root_and_sources,
 )
-from screenplay_cache import validate_existing_cache  # noqa: E402
+from screenplay_cache import read_json, validate_existing_cache  # noqa: E402
 from screenplay_sources import (  # noqa: E402
     EPISODE_RE,
     MAX_DISCOVERED_EPISODES,

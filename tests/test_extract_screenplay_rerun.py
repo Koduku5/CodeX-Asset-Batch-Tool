@@ -1,0 +1,97 @@
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+EXTRACT_SCRIPT = ROOT / "engine" / "scripts" / "pipeline" / "extract_screenplay.py"
+
+
+def run_extract(project: Path) -> subprocess.CompletedProcess[str]:
+    environment = {
+        **os.environ,
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHONUTF8": "1",
+    }
+    return subprocess.run(
+        [sys.executable, str(EXTRACT_SCRIPT), str(project)],
+        check=False,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=environment,
+    )
+
+
+class ExtractScreenplayRerunTests(unittest.TestCase):
+    def test_rerun_preserves_completed_episode_analysis(self):
+        with tempfile.TemporaryDirectory() as directory:
+            project = Path(directory)
+            screenplay = project / "剧本"
+            screenplay.mkdir(parents=True)
+            marker = project / "scripts" / "pipeline" / "extract_screenplay.py"
+            marker.parent.mkdir(parents=True)
+            marker.write_text("# project runtime marker\n", encoding="utf-8")
+            (screenplay / "第1集.txt").write_text(
+                "第1集\n场景一\n角色：对白\n",
+                encoding="utf-8",
+            )
+
+            first = run_extract(project)
+            self.assertEqual(0, first.returncode, first.stderr)
+            self.assertEqual([1], json.loads(first.stdout)["episodes"])
+
+            cache = project / "cache"
+            raw_path = cache / "单集原文" / "第001集.json"
+            progress_path = cache / "阅读进度.json"
+            analysis_path = cache / "单集分析" / "第001集.json"
+            original_raw = json.loads(raw_path.read_text(encoding="utf-8"))
+            progress = json.loads(progress_path.read_text(encoding="utf-8"))
+            pipeline_started_at = progress["pipelineStartedAt"]
+            progress.update(
+                {
+                    "completedEpisodes": [1],
+                    "lastCompletedEpisode": 1,
+                    "status": "complete",
+                }
+            )
+            progress_path.write_text(
+                f"{json.dumps(progress, ensure_ascii=False, indent=2)}\n",
+                encoding="utf-8",
+            )
+            original_analysis = {
+                "assets": {
+                    "characters": [],
+                    "creatures": [],
+                    "extras": [],
+                    "scenes": [],
+                    "props": [],
+                }
+            }
+            analysis_path.write_text(
+                f"{json.dumps(original_analysis, ensure_ascii=False, indent=2)}\n",
+                encoding="utf-8",
+            )
+
+            second = run_extract(project)
+
+            self.assertEqual(0, second.returncode, second.stderr)
+            self.assertEqual([1], json.loads(second.stdout)["episodes"])
+            self.assertEqual(original_raw, json.loads(raw_path.read_text(encoding="utf-8")))
+            self.assertEqual(
+                original_analysis,
+                json.loads(analysis_path.read_text(encoding="utf-8")),
+            )
+            updated_progress = json.loads(progress_path.read_text(encoding="utf-8"))
+            self.assertEqual([1], updated_progress["completedEpisodes"])
+            self.assertEqual("complete", updated_progress["status"])
+            self.assertEqual(pipeline_started_at, updated_progress["pipelineStartedAt"])
+            self.assertFalse((cache / ".pipeline.lock").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
