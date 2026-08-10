@@ -57,7 +57,7 @@ test('the full check uses automatic Node and Python module discovery', async () 
   assert.match(packageJson.scripts.check, /npm run check:node-syntax/u);
   assert.equal(
     packageJson.scripts['check:engine-python'],
-    'python -E -P -m compileall -q -f engine/scripts'
+    'python -I -m compileall -q -f engine/scripts'
   );
   assert.equal(
     Object.values(packageJson.scripts).some((command) => command.includes('node --check')),
