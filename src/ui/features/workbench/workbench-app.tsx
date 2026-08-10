@@ -1,9 +1,5 @@
 import * as React from "react"
-import {
-  Activity,
-  ChevronLeft,
-  Database,
-} from "lucide-react"
+import { Activity, ChevronLeft, Database } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
@@ -20,17 +16,12 @@ import { useWorkbenchShell, WorkbenchToast } from "@/features/workbench/workbenc
 import { deriveActivePipelineState, derivePipelinePresentation } from "@/features/workbench/workbench-view-model"
 import { useWorkbenchCodex } from "@/features/workbench/use-workbench-codex"
 import { useWorkbenchProjects } from "@/features/workbench/use-workbench-projects"
+import { useWorkbenchPipelineActions } from "@/features/workbench/use-workbench-pipeline-actions"
 import { useWorkbenchStageTimings } from "@/features/workbench/use-workbench-stage-timings"
 import { useWorkbenchTasks } from "@/features/workbench/use-workbench-tasks"
 
 import { JsonRecord } from "@/features/workbench/workbench-types"
-import {
-  controlAdapter,
-  galleryAdapter,
-} from "@/features/workbench/workbench-adapters"
-import {
-  safeMessage,
-} from "@/features/workbench/workbench-utils"
+import { galleryAdapter } from "@/features/workbench/workbench-adapters"
 
 import { MemoPromptStudioDrawer } from "@/features/prompt-studio/prompt-studio-drawer"
 
@@ -102,11 +93,19 @@ export default function App() {
     watchTask,
   } = useWorkbenchTasks({ activeProjectId, notify, refreshProjects, setBusyAction })
 
-  const { rawPipelinePhase, activeTaskStageId } = deriveActivePipelineState({
+  const {
+    activePipelineStageId,
+    activeTaskStageId,
+    generationObservation,
+    pipelineActuallyRunning,
+    projectBusy,
+    rawPipelinePhase,
+  } = deriveActivePipelineState({
     snapshot,
     activeProject,
     activeTask,
     activeProjectHasRunningTask,
+    activeTaskActuallyRunning,
   })
 
   const {
@@ -119,7 +118,9 @@ export default function App() {
     activeTask,
     activeTaskActuallyRunning,
     activeTaskStageId,
+    generationObservation,
     notify,
+    projects,
     tasks,
   })
 
@@ -144,7 +145,7 @@ export default function App() {
     sendingMessage: agentChatSending,
     setActiveDraft: setActiveAgentChatDraft,
     updateRuntimeConfig: updateCodexRuntimeConfig,
-  } = useWorkbenchCodex({ activeProjectHasRunningTask, activeProjectId, notify })
+  } = useWorkbenchCodex({ activeProjectHasRunningTask: projectBusy, activeProjectId, notify })
 
   const removeDeletedProjectState = React.useCallback((projectId: string) => {
     removeProjectTask(projectId)
@@ -160,44 +161,19 @@ export default function App() {
     setPendingAssetDialogOpen(false)
   }, [activeTask?.taskId])
 
-  const runTask = React.useCallback(async (
-    action: string,
-    workbookScope: {
-      workbookEpisodeStart?: number | null
-      workbookEpisodeEnd?: number | null
-      workbookAssetTypes?: string[]
-    } = {},
-  ) => {
-    if (!activeProjectId || activeProjectHasRunningTask) return false
-    setBusyAction(action)
-    try {
-      const savedProjectTiming = await getProjectStageTimings(activeProjectId)
-      const task = await controlAdapter.startTask({
-        projectId: activeProjectId,
-        action,
-        workbookEpisodeStart: workbookScope.workbookEpisodeStart ?? null,
-        workbookEpisodeEnd: workbookScope.workbookEpisodeEnd ?? null,
-        workbookAssetTypes: workbookScope.workbookAssetTypes ?? [],
-      })
-      const pipelinePhase = String(snapshot?.pipeline?.phase ?? activeProject?.statusSummary?.phase ?? "")
-      const resumesAfterDesktopRestart = Object.keys(savedProjectTiming).length > 0
-        && !["complete", "waiting-generation"].includes(pipelinePhase)
-      const resumesInterruptedRun = ["paused", "failed"].includes(String(activeTask?.status))
-        || resumesAfterDesktopRestart
-      if (!resumesInterruptedRun && ["run-full-pipeline", "build-scoped-workbook", "analyze-screenplay", "split"].includes(action)) {
-        resetProjectStageTimings(activeProjectId)
-      }
-      recordProjectTask(activeProjectId, task)
-      notify("任务已进入当前项目的独立队列")
-      void watchTask(activeProjectId, task)
-      return true
-    } catch (error) {
-      notify(safeMessage(error, "任务启动失败"), "error")
-      return false
-    } finally {
-      setBusyAction(null)
-    }
-  }, [activeProject?.statusSummary?.phase, activeProjectHasRunningTask, activeProjectId, activeTask?.status, getProjectStageTimings, notify, recordProjectTask, resetProjectStageTimings, snapshot?.pipeline?.phase, watchTask])
+  const { runTask } = useWorkbenchPipelineActions({
+    activeProject,
+    activeProjectId,
+    activeTask,
+    getProjectStageTimings,
+    notify,
+    projectBusy,
+    recordProjectTask,
+    resetProjectStageTimings,
+    setBusyAction,
+    snapshot,
+    watchTask,
+  })
   const confirmAgentProposal = React.useCallback(async (message: JsonRecord) => {
     const proposal = message?.proposal
     const messageId = String(message?.messageId ?? "")
@@ -208,7 +184,7 @@ export default function App() {
       notify("当前项目没有可暂停的任务", "warning")
       return
     }
-    if (!["pause-current-task", "refresh-project"].includes(proposal.action) && activeProjectHasRunningTask) {
+    if (!["pause-current-task", "refresh-project"].includes(proposal.action) && projectBusy) {
       notify("当前项目已有任务运行，请先暂停后再确认新操作", "warning")
       return
     }
@@ -226,7 +202,7 @@ export default function App() {
     } finally {
       confirmingAgentProposals.current.delete(proposalKey)
     }
-  }, [activeProjectHasRunningTask, activeProjectId, confirmedAgentProposalIds, markProposalConfirmed, notify, pauseCurrentTask, refreshProjects, runTask])
+  }, [activeProjectHasRunningTask, activeProjectId, confirmedAgentProposalIds, markProposalConfirmed, notify, pauseCurrentTask, projectBusy, refreshProjects, runTask])
 
   const {
     activeProjectIsIsolated,
@@ -246,8 +222,8 @@ export default function App() {
     snapshot,
     activeProject,
     activeTask,
-    activeTaskActuallyRunning,
-    activeTaskStageId,
+    pipelineActuallyRunning,
+    activePipelineStageId,
     rawPipelinePhase,
   })
 
@@ -258,10 +234,10 @@ export default function App() {
       promptedPendingStates.current.delete(activeProjectId)
       return
     }
-    if (!pendingAssetsReady || activeProjectHasRunningTask || promptedPendingStates.current.has(activeProjectId)) return
+    if (!pendingAssetsReady || projectBusy || promptedPendingStates.current.has(activeProjectId)) return
     promptedPendingStates.current.add(activeProjectId)
     setPendingAssetDialogOpen(true)
-  }, [activeProjectHasRunningTask, activeProjectId, drawerOpen, pendingAssetCount, pendingAssetsReady])
+  }, [activeProjectId, drawerOpen, pendingAssetCount, pendingAssetsReady, projectBusy])
 
   return (
     <div className={cn("relative isolate flex h-dvh min-w-0 overflow-hidden text-foreground transition-colors duration-150", drawerOpen ? "bg-muted/70" : "bg-background")}>
@@ -330,7 +306,7 @@ export default function App() {
                 studio={{
                   activeAgentChatRunning: activeAgentChat?.status === "running",
                   activeProject,
-                  activeProjectHasRunningTask,
+                  projectBusy,
                   activeProjectId,
                   activeProjectIsIsolated,
                   busyAction,
@@ -354,10 +330,11 @@ export default function App() {
               <WorkbenchPipelineOverview
                 studio={{
                   activeProjectAvailable: Boolean(activeProject),
+                  projectBusy,
                   activeProjectHasRunningTask,
                   activeProjectId,
-                  activeTaskActuallyRunning,
-                  activeTaskStageId,
+                  pipelineActuallyRunning,
+                  activePipelineStageId,
                   busyAction,
                   currentStageLabel,
                   displayPipelineStages,
@@ -455,7 +432,7 @@ export default function App() {
         open={pendingAssetDialogOpen}
         onOpenChange={setPendingAssetDialogOpen}
         projectId={activeProjectId}
-        projectBusy={activeProjectHasRunningTask}
+        projectBusy={projectBusy}
         onCommitted={refreshActiveProjectState}
         notify={notify}
       />
@@ -481,7 +458,7 @@ export default function App() {
             open: deleteProjectOpen,
             projectName: activeProject?.displayName ?? "",
             projectIsIsolated: activeProjectIsIsolated,
-            projectHasRunningTask: activeProjectHasRunningTask,
+            projectHasRunningTask: projectBusy,
             setOpen: setDeleteProjectOpen,
             submit: () => void deleteCurrentProject({
               agentChatRunning: activeAgentChat?.status === "running",

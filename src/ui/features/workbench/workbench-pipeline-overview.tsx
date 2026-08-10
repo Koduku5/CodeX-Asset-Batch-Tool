@@ -21,10 +21,11 @@ import { cn } from "@/lib/utils"
 
 export type WorkbenchPipelineOverviewStudio = {
   activeProjectAvailable: boolean
+  projectBusy: boolean
   activeProjectId: string | null
   activeProjectHasRunningTask: boolean
-  activeTaskActuallyRunning: boolean
-  activeTaskStageId: string | null | undefined
+  pipelineActuallyRunning: boolean
+  activePipelineStageId: string | null | undefined
   busyAction: string | null
   currentStageLabel: string
   displayPipelineStages: JsonRecord[]
@@ -43,10 +44,11 @@ export type WorkbenchPipelineOverviewStudio = {
 export function WorkbenchPipelineOverview({ studio }: { studio: WorkbenchPipelineOverviewStudio }) {
   const {
     activeProjectAvailable,
+    projectBusy,
     activeProjectHasRunningTask,
     activeProjectId,
-    activeTaskActuallyRunning,
-    activeTaskStageId,
+    pipelineActuallyRunning,
+    activePipelineStageId,
     busyAction,
     currentStageLabel,
     displayPipelineStages,
@@ -62,13 +64,13 @@ export function WorkbenchPipelineOverview({ studio }: { studio: WorkbenchPipelin
     visualSpecsTask,
   } = studio
   const { activeStageElapsedSeconds, projectElapsedSeconds, stageElapsedSeconds } = (
-    useProjectStageTimingDisplay(stageTimingDisplay, activeProjectId, activeTaskStageId)
+    useProjectStageTimingDisplay(stageTimingDisplay, activeProjectId, activePipelineStageId)
   )
 
   return (
     <>
       <div className="flex flex-wrap justify-end gap-2 px-1" aria-label="流水线任务操作">
-        <Button onClick={start} disabled={!activeProjectAvailable || activeProjectHasRunningTask || pendingAssetsReady || busyAction === startTaskAction}>
+        <Button onClick={start} disabled={!activeProjectAvailable || projectBusy || pendingAssetsReady || busyAction === startTaskAction}>
           {busyAction === startTaskAction ? <LoaderCircle className="animate-spin" /> : <Play />}{startTaskAction === "finalize-after-confirmation" ? "继续任务" : "开始任务"}
         </Button>
         <Button variant="destructive" onClick={pause} disabled={!activeProjectHasRunningTask || busyAction === "pause-task"}>
@@ -110,9 +112,9 @@ export function WorkbenchPipelineOverview({ studio }: { studio: WorkbenchPipelin
           )}
           <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 xl:grid-cols-6">
             {displayPipelineStages.map((stage: JsonRecord) => {
-              const isRunning = stage.id === activeTaskStageId
+              const isRunning = stage.id === activePipelineStageId
                 && stage.state === "active"
-                && activeTaskActuallyRunning
+                && pipelineActuallyRunning
               const completedElapsedSeconds = activeProjectId
                 ? stageElapsedSeconds[String(stage.id)] ?? null
                 : null

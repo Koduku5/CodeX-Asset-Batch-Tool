@@ -15,6 +15,7 @@ import { TASK_STAGE_BY_ACTION } from "@/features/workbench/workbench-constants"
 import { safeMessage } from "@/features/workbench/workbench-utils"
 import {
   type JsonRecord,
+  type ProjectCard,
   type ToastState,
 } from "@/features/workbench/workbench-types"
 
@@ -29,6 +30,7 @@ type ActiveStageTiming = {
 }
 type ActiveStageTimings = Record<string, ActiveStageTiming>
 type StageObservation = { taskId: string; stageId: string }
+type GenerationObservation = { sessionId: string; stageId: string; startedAt: string | null }
 type Notify = (message: string, tone?: ToastState["tone"]) => void
 type ProjectStageTimingDisplay = {
   activeStageElapsedSeconds: number | null
@@ -47,7 +49,9 @@ type WorkbenchStageTimingOptions = {
   activeTask: JsonRecord | null
   activeTaskActuallyRunning: boolean
   activeTaskStageId: string | null | undefined
+  generationObservation: GenerationObservation | null
   notify: Notify
+  projects: ProjectCard[]
   tasks: Record<string, JsonRecord>
 }
 
@@ -98,7 +102,9 @@ export function useWorkbenchStageTimings({
   activeTask,
   activeTaskActuallyRunning,
   activeTaskStageId,
+  generationObservation,
   notify,
+  projects,
   tasks,
 }: WorkbenchStageTimingOptions) {
   const [clock] = React.useState(() => createStageTimingClock())
@@ -198,9 +204,24 @@ export function useWorkbenchStageTimings({
     .map(([projectId, task]) => `${projectId}:${String(task.taskId)}`)
     .sort()
     .join("|")
+  const generationObservations = new Map<string, GenerationObservation>(projects
+    .filter((project) => project.statusSummary?.state === "active" && project.statusSummary?.phase === "generation")
+    .map((project) => [project.projectId, {
+      sessionId: "snapshot:generation",
+      stageId: "generation",
+      startedAt: null,
+    }]))
+  if (activeProjectId && generationObservation) generationObservations.set(activeProjectId, generationObservation)
+  const generationObservationEntries = [...generationObservations.entries()]
+  const generationObservationKey = generationObservationEntries
+    .map(([projectId, observation]) => `${projectId}:${observation.sessionId}:${observation.stageId}`)
+    .sort()
+    .join("|")
+  const activeExecutionKey = [runningTaskKey, generationObservationKey].filter(Boolean).join("|")
 
   React.useEffect(() => {
     const projectIds = new Set(runningTaskEntries.map(([projectId]) => projectId))
+    generationObservationEntries.forEach(([projectId]) => projectIds.add(projectId))
     if (activeProjectId) projectIds.add(activeProjectId)
     for (const projectId of projectIds) {
       if (loadedProjectIds.current.has(projectId) || loadPromises.current.has(projectId)) continue
@@ -220,7 +241,7 @@ export function useWorkbenchStageTimings({
         }
       })
     }
-  }, [activeProjectId, loadRetryVersion, loadStageTimings, runningTaskKey])
+  }, [activeProjectId, generationObservationKey, loadRetryVersion, loadStageTimings, runningTaskKey])
 
   const backgroundTaskEntries = runningTaskEntries.filter(([projectId, task]) => (
     projectId !== activeProjectId && taskHasDynamicStage(task)
@@ -288,9 +309,13 @@ export function useWorkbenchStageTimings({
     const endedAtByProject: Record<string, number> = {}
 
     for (const [projectId, task] of Object.entries(tasks)) {
+      if (generationObservations.has(projectId)) continue
       if (!taskActuallyRunning(task)) {
         const finishedAtMs = timestampMs(task?.finishedAt)
-        if (finishedAtMs !== null) endedAtByProject[projectId] = finishedAtMs
+        const activeSegment = activeStageTimingsRef.current[projectId]
+        if (finishedAtMs !== null && activeSegment?.taskId === String(task?.taskId)) {
+          endedAtByProject[projectId] = finishedAtMs
+        }
         continue
       }
 
@@ -323,6 +348,16 @@ export function useWorkbenchStageTimings({
       observations.push({ projectId, taskId, stageId: observed.stageId, startedAtMs })
     }
 
+    for (const [projectId, observation] of generationObservationEntries) {
+      if (!loadedProjectIds.current.has(projectId)) continue
+      observations.push({
+        projectId,
+        taskId: observation.sessionId,
+        stageId: observation.stageId,
+        startedAtMs: timestampMs(observation.startedAt) ?? nowMs,
+      })
+    }
+
     const reconciled = reconcileStageTimingModel({
       stagesByProject: stageElapsedRef.current,
       segmentsByProject: activeStageTimingsRef.current,
@@ -344,6 +379,10 @@ export function useWorkbenchStageTimings({
     activeTaskStageId,
     backgroundStages,
     commitStages,
+    generationObservationKey,
+    generationObservation?.sessionId,
+    generationObservation?.stageId,
+    generationObservation?.startedAt,
     stageElapsedSeconds,
     tasks,
   ])
@@ -364,7 +403,7 @@ export function useWorkbenchStageTimings({
   }, [commitStages])
 
   React.useEffect(() => {
-    if (!runningTaskKey) return
+    if (!activeExecutionKey) return
     let lastCheckpointAt = 0
     const unsubscribe = clock.subscribe(() => {
       const nowMs = clock.getSnapshot()
@@ -375,7 +414,7 @@ export function useWorkbenchStageTimings({
     })
     lastCheckpointAt = clock.getSnapshot()
     return unsubscribe
-  }, [checkpointAll, clock, runningTaskKey])
+  }, [activeExecutionKey, checkpointAll, clock])
 
   React.useEffect(() => {
     const checkpointIfHidden = () => {
@@ -427,13 +466,14 @@ export function useWorkbenchStageTimings({
 
   const stageTimingDisplay = React.useMemo<StageTimingDisplay>(() => {
     const dynamicProjectIds = new Set(runningTaskEntries.map(([projectId]) => projectId))
+    generationObservationEntries.forEach(([projectId]) => dynamicProjectIds.add(projectId))
     return {
       getSnapshot: clock.getSnapshot,
       isDynamic: (projectId) => Boolean(projectId && dynamicProjectIds.has(projectId)),
       materialize: materializeStageTimingDisplay,
       subscribe: clock.subscribe,
     }
-  }, [clock, materializeStageTimingDisplay, runningTaskKey])
+  }, [activeExecutionKey, clock, generationObservationKey, materializeStageTimingDisplay])
 
   return {
     getProjectStageTimings,

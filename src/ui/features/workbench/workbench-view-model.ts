@@ -5,6 +5,7 @@ import {
 } from "@/features/workbench/workbench-constants"
 import { JsonRecord, ProjectCard } from "@/features/workbench/workbench-types"
 import { percent } from "@/features/workbench/workbench-utils"
+import { deriveWorkbenchExecutionState } from "@/services/workbench-execution-state.mjs"
 
 
 export function deriveActivePipelineState({
@@ -12,11 +13,13 @@ export function deriveActivePipelineState({
   activeProject,
   activeTask,
   activeProjectHasRunningTask,
+  activeTaskActuallyRunning,
 }: {
   snapshot: JsonRecord | null
   activeProject: ProjectCard | null
   activeTask: JsonRecord | null
   activeProjectHasRunningTask: boolean
+  activeTaskActuallyRunning: boolean
 }) {
   const rawPipelinePhase = snapshot?.pipeline?.phase ?? activeProject?.statusSummary?.phase ?? "split"
   const activeTaskStageId = activeProjectHasRunningTask
@@ -24,7 +27,17 @@ export function deriveActivePipelineState({
       ? rawPipelinePhase === "waiting-generation" || rawPipelinePhase === "complete" ? "excel" : rawPipelinePhase
       : TASK_STAGE_BY_ACTION[activeTask?.action]
     : null
-  return { rawPipelinePhase, activeTaskStageId }
+  return {
+    rawPipelinePhase,
+    activeTaskStageId,
+    ...deriveWorkbenchExecutionState({
+      snapshot,
+      statusSummary: activeProject?.statusSummary,
+      localTaskBusy: activeProjectHasRunningTask,
+      localTaskActuallyRunning: activeTaskActuallyRunning,
+      localTaskStageId: activeTaskStageId,
+    }),
+  }
 }
 
 
@@ -32,15 +45,15 @@ export function derivePipelinePresentation({
   snapshot,
   activeProject,
   activeTask,
-  activeTaskActuallyRunning,
-  activeTaskStageId,
+  pipelineActuallyRunning,
+  activePipelineStageId,
   rawPipelinePhase,
 }: {
   snapshot: JsonRecord | null
   activeProject: ProjectCard | null
   activeTask: JsonRecord | null
-  activeTaskActuallyRunning: boolean
-  activeTaskStageId: string | null | undefined
+  pipelineActuallyRunning: boolean
+  activePipelineStageId: string | null | undefined
   rawPipelinePhase: string
 }) {
   const summary = activeProject?.statusSummary ?? {}
@@ -64,27 +77,27 @@ export function derivePipelinePresentation({
     ? "finalize-after-confirmation"
     : "run-full-pipeline"
   const displayPipelineStages = pipelineStages.map((stage: JsonRecord) => {
-    if (activeTask?.status === "paused" && stage.state === "active") return { ...stage, state: "warning" }
-    if (!activeTaskActuallyRunning && stage.state === "active") return { ...stage, state: "waiting" }
-    if (activeTaskActuallyRunning && activeTaskStageId === stage.id) return { ...stage, state: "active" }
+    if (pipelineActuallyRunning && activePipelineStageId === stage.id) return { ...stage, state: "active" }
+    if (!pipelineActuallyRunning && activeTask?.status === "paused" && stage.state === "active") return { ...stage, state: "warning" }
+    if (!pipelineActuallyRunning && stage.state === "active") return { ...stage, state: "waiting" }
     return stage
   })
-  const currentPipelinePhase = activeTaskStageId ?? rawPipelinePhase
+  const currentPipelinePhase = activePipelineStageId ?? rawPipelinePhase
   const analysisStage = pipelineStages.find((stage: JsonRecord) => stage.id === "analysis")
   const currentAnalysisEpisode = typeof analysisStage?.currentEpisode === "number"
     && Number.isInteger(analysisStage.currentEpisode)
     && analysisStage.currentEpisode > 0
       ? analysisStage.currentEpisode
       : null
-  const currentStageLabel = pendingAssetsReady && !activeTaskActuallyRunning
+  const currentStageLabel = pendingAssetsReady && !pipelineActuallyRunning
     ? "等待人工确认"
-    : activeTask?.status === "paused"
+    : activeTask?.status === "paused" && !pipelineActuallyRunning
       ? "流水线已暂停"
     : activeTask?.status === "pausing"
       ? "流水线正在暂停"
       : activeTask?.status === "queued"
         ? "任务已排队"
-        : !activeTaskActuallyRunning && currentPipelinePhase !== "complete"
+        : !pipelineActuallyRunning && currentPipelinePhase !== "complete"
           ? currentPipelinePhase === "analysis" && currentAnalysisEpisode !== null
             ? `剧本分析 - 第 ${currentAnalysisEpisode} 集（未运行）`
             : `${PHASE_LABELS[currentPipelinePhase] ?? "流水线"}（未运行）`
@@ -95,7 +108,7 @@ export function derivePipelinePresentation({
   const visualSpecsTask = snapshot?.pipeline?.currentTask?.scope === "asset-visual-specs"
     ? snapshot.pipeline.currentTask
     : null
-  const showVisualSpecsCard = activeTaskActuallyRunning && (currentPipelinePhase === "asset-visual-specs"
+  const showVisualSpecsCard = pipelineActuallyRunning && (currentPipelinePhase === "asset-visual-specs"
     || visualSpecsStage?.state === "active")
   const screenplaySource = snapshot?.screenplay?.label
     ?? snapshot?.screenplay?.filename

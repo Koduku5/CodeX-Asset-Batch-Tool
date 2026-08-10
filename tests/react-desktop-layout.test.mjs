@@ -34,6 +34,7 @@ const readWorkbenchSource = async () => (await Promise.all([
   read('src/ui/features/workbench/workbench-view-model.ts'),
   read('src/ui/features/workbench/use-workbench-codex.ts'),
   read('src/ui/features/workbench/use-workbench-projects.ts'),
+  read('src/ui/features/workbench/use-workbench-pipeline-actions.ts'),
   read('src/ui/features/workbench/use-workbench-stage-timings.ts'),
   read('src/ui/features/workbench/use-workbench-tasks.ts'),
   read('src/ui/features/workbench/workbench-status-bar.tsx'),
@@ -66,6 +67,7 @@ const readComponentSource = async (name) => {
 test('React desktop shell preserves the production-first single-column layout', async () => {
   const app = await readWorkbenchSource();
   const appShell = await read('src/ui/features/workbench/workbench-app.tsx');
+  const executionState = await read('src/ui/services/workbench-execution-state.mjs');
   const timingPersistence = await read('src/ui/services/stage-timing-persistence.mjs');
 
   for (const text of [
@@ -111,7 +113,7 @@ test('React desktop shell preserves the production-first single-column layout', 
   assert.match(app, /activeTaskActuallyRunning/u);
   assert.match(app, /materializeProjectStageTimings\([\s\S]*const projectElapsedSeconds = activeProjectId && loadedProjectIds\.current\.has\(activeProjectId\)[\s\S]*Object\.values\(projectStageElapsedSeconds \?\? \{\}\)\.reduce\(\(total, seconds\) => total \+ seconds, 0\)[\s\S]*: undefined/u);
   assert.doesNotMatch(app, /activeTaskStartedAtMs|activeTaskFinishedAtMs/u);
-  assert.match(app, /stage\.id === activeTaskStageId[\s\S]*activeStageElapsedSeconds/u);
+  assert.match(app, /stage\.id === activePipelineStageId[\s\S]*activeStageElapsedSeconds/u);
   assert.match(app, /stageElapsedSeconds[\s\S]*completedElapsedSeconds/u);
   assert.match(app, /controlAdapter\.getStageTimings/u);
   assert.match(app, /loadPromises[\s\S]*getProjectStageTimings[\s\S]*loadStageTimings\(projectId\)/u);
@@ -126,16 +128,25 @@ test('React desktop shell preserves the production-first single-column layout', 
   assert.doesNotMatch(app, /const progressLabel = stage\.progress/u);
   assert.doesNotMatch(app, /border-t border-border\/60/u);
   assert.match(app, /stage-running-spinner/u);
-  assert.match(app, /stage\.state === "active"[\s\S]*activeTaskActuallyRunning/u);
-  assert.match(app, /!activeTaskActuallyRunning && stage\.state === "active"[\s\S]*state: "waiting"/u);
-  assert.match(app, /activeTaskActuallyRunning && \(currentPipelinePhase === "asset-visual-specs"/u);
+  assert.match(app, /pipelineActuallyRunning && activePipelineStageId === stage\.id[\s\S]*state: "active"/u);
+  assert.match(app, /!pipelineActuallyRunning && stage\.state === "active"[\s\S]*state: "waiting"/u);
+  assert.match(app, /pipelineActuallyRunning && \(currentPipelinePhase === "asset-visual-specs"/u);
   const taskActions = app.indexOf('aria-label="流水线任务操作"');
   assert.ok(app.indexOf('title="项目任务"') < taskActions && taskActions < app.indexOf('当前阶段：{currentStageLabel}'));
   assert.doesNotMatch(app, /formatDuration\(snapshot\?\.pipeline\?\.elapsedSeconds\)/u);
   assert.match(app, /startTaskAction = pendingAssetCount === 0 && rawPipelinePhase === "asset-visual-specs"/u);
   assert.match(app, /activeProjectAvailable: Boolean\(activeProject\)/u);
-  assert.match(app, /disabled=\{!activeProjectAvailable \|\| activeProjectHasRunningTask \|\| pendingAssetsReady \|\| busyAction === startTaskAction\}/u);
+  assert.match(app, /disabled=\{!activeProjectAvailable \|\| projectBusy \|\| pendingAssetsReady \|\| busyAction === startTaskAction\}/u);
   assert.match(app, /disabled=\{!activeProjectHasRunningTask \|\| busyAction === "pause-task"\}/u);
+  assert.match(appShell, /useWorkbenchCodex\(\{ activeProjectHasRunningTask: projectBusy/u);
+  assert.match(appShell, /projectBusy=\{projectBusy\}/u);
+  assert.match(executionState, /snapshotPipelineActive[\s\S]*activePipelineStageId[\s\S]*projectBusy/u);
+  assert.match(executionState, /sessionId: 'snapshot:generation'/u);
+  assert.match(app, /project\.statusSummary\?\.state === "active" \|\| ACTIVE_TASK_STATUSES/u);
+  assert.match(app, /generationObservationKey[\s\S]*activeExecutionKey/u);
+  assert.match(app, /taskId: observation\.sessionId[\s\S]*stageId: observation\.stageId/u);
+  assert.match(app, /if \(!activeExecutionKey\) return/u);
+  assert.match(app, /generationObservationEntries[\s\S]*dynamicProjectIds\.add\(projectId\)/u);
   assert.match(app, /暂停任务/u);
   assert.match(app, /pausing: "正在暂停"/u);
   assert.match(app, /暂停请求已发送，后台执行进程正在停止/u);
@@ -206,6 +217,7 @@ test('workbench separates controllers, shared domains and app orchestration', as
   const taskActivity = await read('src/ui/features/workbench/workbench-task-activity.tsx');
   const codexController = await read('src/ui/features/workbench/use-workbench-codex.ts');
   const projectController = await read('src/ui/features/workbench/use-workbench-projects.ts');
+  const pipelineActions = await read('src/ui/features/workbench/use-workbench-pipeline-actions.ts');
   const stageTimings = await read('src/ui/features/workbench/use-workbench-stage-timings.ts');
   const taskController = await read('src/ui/features/workbench/use-workbench-tasks.ts');
 
@@ -218,6 +230,7 @@ test('workbench separates controllers, shared domains and app orchestration', as
   assert.match(app, /<WorkbenchTaskActivity/u);
   assert.match(app, /useWorkbenchCodex\(\{/u);
   assert.match(app, /useWorkbenchProjects\(\{/u);
+  assert.match(app, /useWorkbenchPipelineActions\(\{/u);
   assert.match(app, /useWorkbenchStageTimings\(\{/u);
   assert.match(app, /useWorkbenchTasks\(\{/u);
   assert.doesNotMatch(app, /<Dialog open=|<AlertDialog open=|<Progress|id="active-task-log"|Codex SDK 授权状态检测|title="项目任务"|saveStageTimingsWithRetry|stageTimingSaveQueues|codexAgentChatAdapter|watchedAgentChatIds|workspaceAdapter\.listProjects|controlAdapter\.createProject|controlAdapter\.getTask|controlAdapter\.listTasks/u);
@@ -236,6 +249,7 @@ test('workbench separates controllers, shared domains and app orchestration', as
   assert.doesNotMatch(codexController, /readStoredAgentSessions/u);
   assert.match(projectController, /export function useWorkbenchProjects[\s\S]*workspaceAdapter\.listProjects\(\)[\s\S]*controlAdapter\.createProject/u);
   assert.match(projectController, /selectionIntent[\s\S]*intent !== selectionIntent\.current/u);
+  assert.match(pipelineActions, /export function useWorkbenchPipelineActions[\s\S]*controlAdapter\.startTask[\s\S]*resumesAfterDesktopRestart/u);
   assert.doesNotMatch(projectController, /if \(!activeProjectId\) \{[\s\S]{0,180}if \(drawerOpen\) return/u);
   assert.match(app, /if \(drawerOpen\) return[\s\S]{0,220}pendingAssetCount/u);
   assert.match(stageTimings, /export function useWorkbenchStageTimings[\s\S]*createStageTimingSaveCoordinator[\s\S]*checkpointStageTimingModel/u);
@@ -244,7 +258,7 @@ test('workbench separates controllers, shared domains and app orchestration', as
   assert.match(stageTimings, /dynamic \? stageTimingDisplay\.getSnapshot\(\) : 0/u);
   assert.match(stageTimings, /nowMs - lastCheckpointAt >= CHECKPOINT_INTERVAL_MS[\s\S]{0,160}checkpointAll\(nowMs\)/u);
   assert.match(app, /<WorkbenchStatusBar[\s\S]{0,240}stageTimingDisplay=\{stageTimingDisplay\}/u);
-  assert.match(app, /<WorkbenchPipelineOverview[\s\S]{0,620}stageTimingDisplay,/u);
+  assert.match(app, /<WorkbenchPipelineOverview[\s\S]{0,760}stageTimingDisplay,/u);
   assert.equal((`${statusBar}\n${pipelineOverview}`.match(/useProjectStageTimingDisplay\(/gu) ?? []).length, 2);
   assert.match(taskController, /export function useWorkbenchTasks[\s\S]*taskRevisionByProject[\s\S]*watchTaskWithRecovery[\s\S]*controlAdapter\.getTask[\s\S]*controlAdapter\.listTasks/u);
   assert.match(adapters, /export const workspaceAdapter = new ProjectWorkspaceAdapter\(\)[\s\S]*export const routeClassifierAdapter/u);

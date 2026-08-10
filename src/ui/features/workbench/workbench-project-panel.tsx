@@ -24,7 +24,7 @@ import { cn } from "@/lib/utils"
 export type WorkbenchProjectPanelStudio = {
   activeAgentChatRunning: boolean
   activeProject: ProjectCard | null
-  activeProjectHasRunningTask: boolean
+  projectBusy: boolean
   activeProjectId: string | null
   activeProjectIsIsolated: boolean
   busyAction: string | null
@@ -45,7 +45,7 @@ export function WorkbenchProjectPanel({ studio }: { studio: WorkbenchProjectPane
   const {
     activeAgentChatRunning,
     activeProject,
-    activeProjectHasRunningTask,
+    projectBusy,
     activeProjectId,
     activeProjectIsIsolated,
     busyAction,
@@ -72,7 +72,7 @@ export function WorkbenchProjectPanel({ studio }: { studio: WorkbenchProjectPane
             <div className="flex flex-wrap justify-end gap-2">
               <Button size="sm" variant="outline" onClick={openCreate}><Plus />新建项目</Button>
               <Button size="sm" variant="outline" onClick={() => activeProject && openRename(activeProject.displayName)} disabled={!activeProjectIsIsolated}><Pencil />重命名当前项目</Button>
-              <Button size="sm" variant="destructive" onClick={openDelete} disabled={!activeProjectIsIsolated || activeProjectHasRunningTask || activeAgentChatRunning}><Trash2 />删除当前项目</Button>
+              <Button size="sm" variant="destructive" onClick={openDelete} disabled={!activeProjectIsIsolated || projectBusy || activeAgentChatRunning}><Trash2 />删除当前项目</Button>
             </div>
           )}
         />
@@ -85,7 +85,7 @@ export function WorkbenchProjectPanel({ studio }: { studio: WorkbenchProjectPane
               {projects.map((project, index) => {
                 const selected = project.projectId === activeProjectId
                 const projectTask = tasks[project.projectId]
-                const state = ACTIVE_TASK_STATUSES.has(String(projectTask?.status))
+                const state = project.statusSummary?.state === "active" || ACTIVE_TASK_STATUSES.has(String(projectTask?.status))
                   ? "active"
                   : projectTask?.status === "paused" ? "warning" : project.statusSummary?.state
                 return (
