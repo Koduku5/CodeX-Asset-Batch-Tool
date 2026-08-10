@@ -9,11 +9,45 @@ import {
   acquireProjectExecutionLease,
   createProjectExecutionId,
   readPipelineLock,
+  readProjectExecutionLease,
   releasePipelineLock,
   releaseProjectExecutionLease,
+  renewProjectExecutionLease,
   runWithProjectExecutionContext,
   rotatePipelineLock
 } from '../engine/scripts/lib/pipeline_runtime.mjs';
+
+test('transient project execution leases renew stage without rotating owner identity', async (context) => {
+  const { root } = await makeLockPath(context);
+  const executionId = createProjectExecutionId();
+  const acquired = await acquireProjectExecutionLease(root, {
+    executionId,
+    owner: 'pipeline',
+    state: 'queued',
+    phase: 'split',
+    label: 'pipeline task',
+    action: 'run-full-pipeline'
+  });
+  const renewed = await renewProjectExecutionLease(root, {
+    executionId,
+    owner: 'pipeline'
+  }, {
+    state: 'running',
+    phase: 'excel',
+    taskId: 'task-renew-stage'
+  });
+
+  assert.equal(renewed.token, acquired.token);
+  assert.equal(renewed.createdAt, acquired.createdAt);
+  assert.equal(renewed.phase, 'excel');
+  assert.equal(renewed.taskId, 'task-renew-stage');
+  assert.deepEqual(await readProjectExecutionLease(root), renewed);
+  await releaseProjectExecutionLease(root, {
+    executionId,
+    owner: 'pipeline',
+    token: renewed.token
+  });
+});
 import { publishJsonExclusive } from '../engine/scripts/lib/pipeline-runtime/lock-protocol.mjs';
 
 const makeLockPath = async (context) => {

@@ -36,7 +36,7 @@ KA Asset Batch 是面向剧本资产生产的 Windows 桌面软件。它把项�
 ### 1.3 正常工作流程
 
 1. 新建项目，或把 `.txt` / `.docx` 剧本拖入监听页；拖入剧本会建立项目并保存原始剧本。
-2. 启动任务后，监听页依次显示剧本切分、剧本分析累计、世界观总览、资产设定、Excel 制表和资产生成状态。
+2. 启动或继续任务后，监听页依次显示剧本切分、剧本分析累计、世界观总览、资产设定、Excel 制表和资产生成状态。继续任务由服务端从当前可信阶段规划剩余步骤；例如已经进入 Excel 阶段时只执行正式校验和制表，不会重新切分剧本或生成资产设定。
 3. 名称或别名身份冲突不会中断分集分析；候选会带完整事实草稿和首次需求顺序进入人工确认窗口。决定可以暂存、修订或撤销，最后再显式正式应用；来源、世界观或 revision 已变化时会拒绝旧决定。正式应用后固定脚本统一纳入、整理资产 ID，并自动续跑资产设定与 Excel。
 4. 每个项目拥有独立剧本、Cache、输出、队列和锁；切换当前项目或打开 Prompt Studio 不会停止后台任务，项目卡片会继续跟踪阶段切换和实际耗时。
 5. 打开“批量出图 / Prompt Studio”，选择制作风格、资产类别、出图限制、后端和各类别参考图。
@@ -62,6 +62,7 @@ KA Asset Batch 是面向剧本资产生产的 Windows 桌面软件。它把项�
 - 项目目录：打开当前项目根或输出目录。
 - 任务状态：大标题显示当前阶段，小标题显示当前剧本来源；总进度条位于阶段标题与阶段卡片之间。
 - 阶段卡片：运行中显示旋转状态、高亮边框和累计计时，跨阶段、暂停、完成及重开窗口后按持久化时间线恢复；完成后显示绿色边框和完成勾。
+- 继续与暂停：持久进度只表示可恢复游标，真实运行状态以项目执行租约为准。任务失败或空闲超时并释放租约后可继续但不可暂停；执行状态无法可信读取时两个动作都会安全禁用。
 - 资产拆分概览：角色、生物、群演、场景、道具数量。
 - 项目图库：打开当前项目独立图库，以瀑布流查看每个资产的 current 图片、历史版本和待审核返修图。
 - 剧本入口：拖入或选择 TXT/DOCX，创建项目并启动正式流水线。TXT 支持 UTF-8、UTF-16（含无 BOM 文本）和 GB18030；DOCX 读取正文、表格和文本框。单文件上限 200 MiB，来源最多 1,000 个文件、合计 1 GiB；覆盖旧剧本必须显式确认。
@@ -160,6 +161,7 @@ flowchart LR
 - WPF 使用自包含 .NET 10，只管理原生窗口、WebView2、sidecar 生命周期、安全令牌、保存对话框、系统目录动作和 Codex App 拉起。
 - 正式发行版只使用 `runtime/node/node.exe`、`runtime/python/python.exe` 和 `runtime/node/node_modules`。桌面壳先校验 `runtime/runtime-manifest.json` 的布局，再把三个绝对路径通过 `KA_NODE_RUNTIME`、`KA_PYTHON_RUNTIME` 和 `KA_NODE_MODULES` 交给 sidecar；发行版不会静默回退到 PATH 或 Codex 缓存中的运行时。
 - Node sidecar 的生产依赖由独立 lockfile 固定。Codex SDK 从该 sidecar 内解析随包提供的 Codex CLI 与 Windows x64 可执行文件，不执行 PATH 中名称相同的裸 `codex`。
+- 每个流水线任务先取得项目执行租约。Agent Worker 入口会把环境中的执行编号与规范化项目根下的活动租约、owner、动作和阶段逐项核对，全部通过后才恢复统一的异步执行上下文。该执行链中的所有嵌套 Node/Python 子进程使用同一个环境构造器：先删除环境中大小写不同或过期的执行编号，再只注入已验证上下文；分支分类模块不会自行从环境变量兜底恢复编号。
 - Python 负责剧本文档与图片处理；Node 流水线通过 `@oai/artifact-tool` 生成 Excel。两条执行路径都使用桌面壳传入的固定运行时，不要求用户安装开发工具链。
 - React 不直接访问文件系统、不执行 PowerShell，也不知道项目绝对路径。
 - Node sidecar 只监听 `127.0.0.1` 的随机端口。WebView 与 native 使用不同随机令牌；敏感桌面端点只接受 native 令牌。
@@ -213,6 +215,7 @@ flowchart TD
 关键原则：
 
 - Agent 负责只读分析、世界观/视觉建议和候选分支判断；这些回合没有项目写权限、网络或 MCP，正式文件写入由固定 bridge/脚本完成。程序负责作用域筛选、schema 校验、指纹、冲突、字段应用、事务恢复和队列一致性。
+- 开始、继续和暂停权限由服务端快照统一发布，客户端不根据阶段文案猜测命令。任务取得租约后还会重新校验当前状态和允许动作，陈旧页面不能绕过待确认检查或把 Excel 续跑退化为整条流水线重跑。
 - 条件分支只修改声明的目标字段。普通场景与角色、生物、群演、道具使用同一套字段机制，不再存在 CG 场景专属的 11 项 `sceneDetail` 特例。
 - 队列项只有领取后才加锁；成功、失败、暂停和重跑都有显式状态，不把失败伪装成成功。
 - 正式校验会生成绑定当前来源、世界观、资产与视觉规格的 receipt；Excel 和图片队列只接受仍有效的 receipt。零资产会产生明确的空交付回执，不把“什么都没做”伪装成普通成功。
@@ -265,6 +268,7 @@ CodeX-Asset-Batch-Tool/
 - `src/ui/features/workbench/workbench-app.tsx`：项目、任务、Codex、耗时等领域 hook 与监听页组件的组合层。
 - `src/ui/features/prompt-studio/prompt-field-list.tsx`：以冒号为基准对齐的基础/最终 Prompt 字段列表。
 - `src/ui/services/project-control-adapter.mjs`：项目、剧本和任务 DTO。
+- `src/ui/services/project-workspace-contracts.mjs`：只组合工作台快照 DTO；流水线 execution/control 语义和共用 DTO 原语分别位于 `project-workspace-pipeline-contracts.mjs`、`project-workspace-contract-primitives.mjs`，避免 UI 反向依赖服务端实现。
 - `src/ui/services/batch-control-adapter.mjs`：参考图、批次、API 后端和队列 DTO。
 - `src/ui/services/catalog-adapter.mjs`：基础路由、字段解析和 Catalog 调用。
 - `src/ui/services/route-module-workbench.mjs`：分支草稿、预设导入导出与冲突模型。
@@ -277,6 +281,7 @@ CodeX-Asset-Batch-Tool/
 
 - `engine/scripts/pipeline/`：保持可由命令行直接调用的薄入口与批次编排。
 - `engine/scripts/lib/api_batch/`：API 传输、文件安全、队列契约、单项状态机、批次锁和并发执行。
+- `engine/scripts/lib/pipeline-runtime/execution-context.mjs`：项目执行上下文与唯一的子进程环境构造器；不从未验证的环境变量恢复上下文。
 - `engine/scripts/lib/pipeline_protocol.py`：锁与可恢复事务的兼容门面；实现分别位于 `pipeline_lock_protocol.py` 和 `pipeline_transaction_protocol.py`。
 - `engine/scripts/lib/pending_asset_decisions.py`：待确认资产草稿、撤销、CAS 与显式 finalize 编排。
 - `engine/scripts/lib/asset_visual_spec_staging.py`：逐资产 staging、恢复清理和最终合并。
@@ -291,12 +296,13 @@ CodeX-Asset-Batch-Tool/
 - `software-workspace.mjs`：项目创建、重命名、删除、剧本、运行时快照和安全路径。
 - `project-root-index.mjs`：允许访问的真实项目根索引；一次扫描批量解析项目，避免列表请求对每个项目重复遍历工作区。
 - `project-card-snapshot-service.mjs`：在同一索引快照上批量读取项目卡片，最终统一校验项目根身份。
-- `pipeline-task-runner.mjs`：任务状态机与固定流水线动作。
+- `pipeline-task-runner.mjs`、`pipeline-task/continuation.mjs`：任务状态机、服务端续跑决策、阶段后缀规划与执行租约续期。
 - `api-batch-supervisor.mjs`：无限画板 API 批次 job、状态和同项目任务互斥。
-- `codex-agent-worker.mjs`：Codex SDK Agent 调度。
+- `codex-agent-worker.mjs`：Codex SDK Agent 调度，也是跨进程执行编号进入统一上下文的唯一信任边界。
 - `codex-agent-chat-session-store.mjs`：项目隔离的 Agent 会话、提案确认和原子快照。
 - `prompt-registry-service.mjs`：Catalog schema、版本、指纹、基础路由和条件修饰器。
 - `prompt-branch-classification.mjs`：候选分支请求、Agent 回执校验和匹配原子写入。
+- `workbench-snapshot.mjs`、`workbench-snapshot/workbook-summary.mjs`：持久进度、活动执行、控制权限和可信工作簿收据的只读投影。
 - `reference-image-store.mjs`：参考图校验、归类、内容指纹和快照。
 - `builtin-batch-service.mjs`：批次保存、队列构建与后端参数。
 - `storage/atomic-json-file.mjs`：保持旧目标可读的同目录 JSON 原子替换。
@@ -344,7 +350,7 @@ CodeX-Asset-Batch-Tool/
 ### 7.1 工具链
 
 - Node.js 与 npm；Vite 8 的开发/构建环境要求 Node.js `^20.19.0` 或 `>=22.12.0`
-- Python 3.10+（当前依赖为 `python-docx==1.2.0`、`Pillow==12.2.0`；仓库检查使用 3.10 已支持的 `-I` 隔离模式，不要求 3.11 的 `-P`）
+- Python 3.10+（当前依赖为 `python-docx==1.2.0`、`Pillow==12.2.0`；仓库依赖探针使用 3.10 已支持的 `-I` 隔离模式，再显式加入所选解释器的用户 site-packages，不要求 3.11 的 `-P`）
 - .NET 10 SDK
 - Windows 10/11 x64 与 PowerShell
 - Inno Setup 6（只在制作安装包时需要）
@@ -392,16 +398,15 @@ npm run check:codex-runtime
 
 `npm run check` 依次执行：
 
-1. 服务入口、Codex、分支分类、任务运行器、工作区和本轮修复模块的 Node/Python 语法检查；
+1. 自动发现并语法检查 `src/`、`engine/scripts/`、`tools/` 下的 Node 模块，同时验证服务端组合入口可导入；
 2. 检查 `python-docx`、Pillow 是否可导入，并编译检查正式 Python 流水线；
 3. 解析检查 engine 与 packaging 中的 PowerShell 脚本；
-4. 检查其余服务端、流水线和前端 `.mjs` 模块；
-5. 执行 TypeScript 项目检查；
-6. 执行 Vite 生产构建；
-7. 执行全部 Node 测试和 Python `unittest`；
-8. 执行 .NET 桌面项目构建。
+4. 执行 TypeScript 项目检查；
+5. 执行 Vite 生产构建；
+6. 执行全部 Node 测试和 Python `unittest`；
+7. 执行 .NET 桌面项目构建。
 
-测试覆盖项目隔离、Windows 真实路径与目录联接防护、生命周期恢复、原子写入、可恢复事务、Prompt Catalog、预设导入导出、路由判断、参考图、队列与工作簿交付、Codex 交接、Infinite Canvas 契约、桌面令牌、安全导航、窗口往返、后台刷新语义去重、单时钟订阅、项目索引批处理、布局结构、10k 列表性能和发行契约。Windows 未开放开发者符号链接权限时，两个符号链接攻击测试会明确跳过；其他失败不能忽略。
+测试覆盖项目隔离、Windows 真实路径与目录联接防护、生命周期恢复、原子写入、可恢复事务、Prompt Catalog、预设导入导出、路由判断、参考图、队列与工作簿交付、Codex 交接、Infinite Canvas 契约、桌面令牌、安全导航、窗口往返、后台刷新语义去重、单时钟订阅、项目索引批处理、布局结构、10k 列表性能和发行契约。Windows 未开放开发者符号链接权限时，相关符号链接攻击测试会明确跳过；其他失败不能忽略。
 
 `npm run check` 不会执行 `npm run check:codex-runtime`，也不会调用真实 ImageGen 或 Infinite Canvas API；这些外部闭环需要在具备账号和网络的验收环境单独进行。它也只检查打包脚本语法和契约，不会自动生成发行目录或安装程序。
 

@@ -1,3 +1,38 @@
+import {
+  ProjectWorkspaceError,
+  deepFreeze,
+  exactKeys,
+  fail,
+  isRecord,
+  nonNegativeInteger,
+  nullableText,
+  nullableTimestamp,
+  ownKeys,
+  positiveInteger,
+  shortText,
+  timestamp,
+} from './project-workspace-contract-primitives.mjs';
+import {
+  CANONICAL_PIPELINE_STAGE_IDS,
+  PIPELINE_PHASES,
+  PIPELINE_STAGE_IDS,
+  PIPELINE_STAGE_STATES,
+  PIPELINE_STATES,
+  validatePipelineControl,
+  validatePipelineExecution,
+  validatePipelineSemantics,
+} from './project-workspace-pipeline-contracts.mjs';
+
+export {
+  ProjectWorkspaceError,
+  deepFreeze,
+  exactKeys,
+  fail,
+  isRecord,
+  nonNegativeInteger,
+  ownKeys,
+} from './project-workspace-contract-primitives.mjs';
+
 export const PROJECT_WORKSPACE_SCHEMA_VERSION = 1;
 export const PROJECT_DIRECTORY_KINDS = Object.freeze(['project', 'output']);
 export const PROJECT_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
@@ -15,72 +50,6 @@ export const STATE_KEYS = ['schemaVersion', 'projects', 'activeProjectId', 'sele
 export const VIEW_KEYS = ['snapshot', 'stale', 'error', 'batchDraft', 'requestSequence', 'refreshing'];
 const PROJECT_LIST_KEYS = ['stale', 'error', 'revision'];
 
-export class ProjectWorkspaceError extends Error {
-  constructor(code, message, cause = null) {
-    super(message);
-    this.name = 'ProjectWorkspaceError';
-    this.code = code;
-    this.cause = cause;
-  }
-}
-
-export const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
-export const ownKeys = (value) => Object.keys(value);
-
-export const fail = (code, message, cause = null) => {
-  throw new ProjectWorkspaceError(code, message, cause);
-};
-
-export const exactKeys = (value, required, optional = [], label = 'DTO') => {
-  if (!isRecord(value)) fail('INVALID_RESPONSE', `${label} 必须是对象`);
-  const allowed = new Set([...required, ...optional]);
-  const unknown = ownKeys(value).filter((key) => !allowed.has(key));
-  const missing = required.filter((key) => !Object.hasOwn(value, key));
-  if (unknown.length || missing.length) {
-    fail(
-      'INVALID_RESPONSE',
-      `${label} 字段无效${missing.length ? `，缺少：${missing.join(', ')}` : ''}${unknown.length ? `，多出：${unknown.join(', ')}` : ''}`
-    );
-  }
-};
-
-const shortText = (value, label, { max = 160, nullable = false, empty = false } = {}) => {
-  if (nullable && value === null) return null;
-  if (typeof value !== 'string' || (!empty && !value.length) || value.length > max) {
-    fail('INVALID_RESPONSE', `${label} 必须是${nullable ? ' null 或' : ''}长度不超过 ${max} 的字符串`);
-  }
-  if (value !== value.trim() || /[\u0000-\u001f\u007f]/u.test(value)) {
-    fail('INVALID_RESPONSE', `${label} 含有无效空白或控制字符`);
-  }
-  return value;
-};
-
-const nullableText = (value, label, max = 160) => shortText(value, label, { max, nullable: true });
-
-export const nonNegativeInteger = (value, label, { nullable = false } = {}) => {
-  if (nullable && value === null) return null;
-  if (!Number.isSafeInteger(value) || value < 0) fail('INVALID_RESPONSE', `${label} 必须是非负安全整数${nullable ? '或 null' : ''}`);
-  return value;
-};
-
-const positiveInteger = (value, label) => {
-  if (!Number.isSafeInteger(value) || value <= 0) fail('INVALID_RESPONSE', `${label} 必须是正安全整数`);
-  return value;
-};
-
-const nullableTimestamp = (value, label) => {
-  if (value === null) return null;
-  shortText(value, label, { max: 64 });
-  if (!Number.isFinite(Date.parse(value))) fail('INVALID_RESPONSE', `${label} 必须是有效时间戳或 null`);
-  return value;
-};
-
-const timestamp = (value, label) => {
-  shortText(value, label, { max: 64 });
-  if (!Number.isFinite(Date.parse(value))) fail('INVALID_RESPONSE', `${label} 必须是有效时间戳`);
-  return value;
-};
-
 export const cloneDraft = (value) => {
   if (value === null || value === undefined) return value ?? null;
   try {
@@ -93,13 +62,6 @@ export const cloneDraft = (value) => {
   } catch (error) {
     fail('INVALID_BATCH_DRAFT', '批次草稿必须是可复制的会话数据', error);
   }
-};
-
-export const deepFreeze = (value, seen = new WeakSet()) => {
-  if ((!isRecord(value) && !Array.isArray(value)) || seen.has(value)) return value;
-  seen.add(value);
-  for (const child of Object.values(value)) deepFreeze(child, seen);
-  return Object.freeze(value);
 };
 
 export function validateProjectId(value, label = 'projectId') {
@@ -175,6 +137,8 @@ const validateStage = (value, index) => {
     state: shortText(value.state, `${label}.state`, { max: 32 }),
     progress: validateProgress(value.progress, `${label}.progress`)
   };
+  if (!PIPELINE_STAGE_IDS.has(stage.id)) fail('INVALID_RESPONSE', `${label}.id 无效`);
+  if (!PIPELINE_STAGE_STATES.has(stage.state)) fail('INVALID_RESPONSE', `${label}.state 无效`);
   if (Object.hasOwn(value, 'currentEpisode')) {
     stage.currentEpisode = nonNegativeInteger(value.currentEpisode, `${label}.currentEpisode`, { nullable: true });
   }
@@ -293,17 +257,30 @@ export function validateWorkbenchSnapshot(value) {
     [],
     'snapshot'
   );
-  if (value.schemaVersion !== 1) fail('UNSUPPORTED_SCHEMA_VERSION', 'snapshot.schemaVersion 必须为 1');
-  exactKeys(value.pipeline, ['phase', 'state', 'startedAt', 'elapsedSeconds', 'stages', 'currentTask'], [], 'snapshot.pipeline');
+  if (value.schemaVersion !== 2) fail('UNSUPPORTED_SCHEMA_VERSION', 'snapshot.schemaVersion 必须为 2');
+  exactKeys(value.pipeline, ['phase', 'state', 'startedAt', 'elapsedSeconds', 'stages', 'currentTask', 'execution', 'control'], [], 'snapshot.pipeline');
   if (!Array.isArray(value.pipeline.stages) || value.pipeline.stages.length !== 6) {
     fail('INVALID_RESPONSE', 'snapshot.pipeline.stages 必须包含六个阶段');
   }
+  const phase = shortText(value.pipeline.phase, 'snapshot.pipeline.phase', { max: 48 });
+  const state = shortText(value.pipeline.state, 'snapshot.pipeline.state', { max: 32 });
+  if (!PIPELINE_PHASES.has(phase)) fail('INVALID_RESPONSE', 'snapshot.pipeline.phase 无效');
+  if (!PIPELINE_STATES.has(state)) fail('INVALID_RESPONSE', 'snapshot.pipeline.state 无效');
   const stages = value.pipeline.stages.map(validateStage);
+  const execution = validatePipelineExecution(value.pipeline.execution);
+  const control = validatePipelineControl(value.pipeline.control, execution);
   const stageIds = stages.map(({ id }) => id);
-  if (new Set(stageIds).size !== stageIds.length) fail('INVALID_RESPONSE', 'snapshot.pipeline.stages 的 id 必须唯一');
+  if (stageIds.some((id, index) => id !== CANONICAL_PIPELINE_STAGE_IDS[index])) {
+    fail('INVALID_RESPONSE', 'snapshot.pipeline.stages 必须使用完整且有序的规范阶段');
+  }
   exactKeys(value.pending, ['known'], ['count'], 'snapshot.pending');
   if (typeof value.pending.known !== 'boolean') fail('INVALID_RESPONSE', 'snapshot.pending.known 必须是布尔值');
   if (value.pending.known && !Object.hasOwn(value.pending, 'count')) fail('INVALID_RESPONSE', '已知待确认计数缺少 count');
+  if (!value.pending.known && Object.hasOwn(value.pending, 'count')) fail('INVALID_RESPONSE', '未知待确认计数不得携带 count');
+  const pending = {
+    known: value.pending.known,
+    ...(Object.hasOwn(value.pending, 'count') ? { count: nonNegativeInteger(value.pending.count, 'snapshot.pending.count') } : {})
+  };
   if (!Array.isArray(value.warnings) || value.warnings.length > 64) fail('INVALID_RESPONSE', 'snapshot.warnings 无效');
   const warnings = value.warnings.map((warning, index) => shortText(warning, `snapshot.warnings[${index}]`, { max: 160 }));
   exactKeys(value.source, ['mode', 'lockPresent', 'files'], [], 'snapshot.source');
@@ -320,25 +297,29 @@ export function validateWorkbenchSnapshot(value) {
       observedAt: nullableTimestamp(entry.observedAt, `snapshot.source.files.${key}.observedAt`)
     };
   }
+  const assetCounts = validateAssetCounts(value.assetCounts);
+  const screenplay = validateScreenplay(value.screenplay);
+  const batch = validateBatch(value.batch);
+  validatePipelineSemantics({ phase, state, execution, control, pending, screenplay, batch });
+
   const snapshot = {
-    schemaVersion: 1,
+    schemaVersion: 2,
     observedAt: timestamp(value.observedAt, 'snapshot.observedAt'),
     pollAfterMs: positiveInteger(value.pollAfterMs, 'snapshot.pollAfterMs'),
     pipeline: {
-      phase: shortText(value.pipeline.phase, 'snapshot.pipeline.phase', { max: 48 }),
-      state: shortText(value.pipeline.state, 'snapshot.pipeline.state', { max: 32 }),
+      phase,
+      state,
       startedAt: nullableTimestamp(value.pipeline.startedAt, 'snapshot.pipeline.startedAt'),
       elapsedSeconds: nonNegativeInteger(value.pipeline.elapsedSeconds, 'snapshot.pipeline.elapsedSeconds', { nullable: true }),
       stages,
-      currentTask: validateTask(value.pipeline.currentTask, 'snapshot.pipeline.currentTask')
+      currentTask: validateTask(value.pipeline.currentTask, 'snapshot.pipeline.currentTask'),
+      execution,
+      control
     },
-    assetCounts: validateAssetCounts(value.assetCounts),
-    screenplay: validateScreenplay(value.screenplay),
-    batch: validateBatch(value.batch),
-    pending: {
-      known: value.pending.known,
-      ...(Object.hasOwn(value.pending, 'count') ? { count: nonNegativeInteger(value.pending.count, 'snapshot.pending.count') } : {})
-    },
+    assetCounts,
+    screenplay,
+    batch,
+    pending,
     warnings,
     source: { mode: value.source.mode, lockPresent: value.source.lockPresent, files }
   };

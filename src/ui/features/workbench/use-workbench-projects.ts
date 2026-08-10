@@ -38,6 +38,8 @@ export function useWorkbenchProjects({ drawerOpen, notify, setBusyAction }: Work
   const [activeProjectId, setActiveProjectId] = React.useState<string | null>(null)
   const [selectionRevision, setSelectionRevision] = React.useState(0)
   const [snapshot, setSnapshot] = React.useState<JsonRecord | null>(null)
+  const [snapshotProjectId, setSnapshotProjectId] = React.useState<string | null>(null)
+  const [snapshotRequestStale, setSnapshotRequestStale] = React.useState(true)
   const [projectsLoading, setProjectsLoading] = React.useState(true)
   const [desktopHost, setDesktopHost] = React.useState(false)
   const [newProjectOpen, setNewProjectOpen] = React.useState(false)
@@ -54,6 +56,8 @@ export function useWorkbenchProjects({ drawerOpen, notify, setBusyAction }: Work
   const [freshnessStore] = React.useState(createWorkbenchFreshnessStore)
 
   const activeProject = projects.find((project) => project.projectId === activeProjectId) ?? null
+  const snapshotAvailable = Boolean(activeProjectId && snapshot && snapshotProjectId === activeProjectId)
+  const snapshotStale = Boolean(activeProjectId) && (!snapshotAvailable || snapshotRequestStale)
   activeProjectIdRef.current = activeProjectId
 
   const refreshProjects = React.useCallback(async (quiet = false) => {
@@ -83,6 +87,7 @@ export function useWorkbenchProjects({ drawerOpen, notify, setBusyAction }: Work
   const selectProject = React.useCallback(async (projectId: string) => {
     const intent = ++selectionIntent.current
     if (projectId === activeProjectId) return
+    setSnapshotRequestStale(true)
     if (desktopHost) {
       try {
         const result = await workspaceAdapter.selectProject({ projectId, expectedRevision: selectionRevision })
@@ -98,6 +103,7 @@ export function useWorkbenchProjects({ drawerOpen, notify, setBusyAction }: Work
     }
     setActiveProjectId(projectId)
     setSnapshot(null)
+    setSnapshotProjectId(null)
   }, [activeProjectId, desktopHost, notify, selectionRevision])
 
   const focusProjectFromKey = React.useCallback((event: React.KeyboardEvent<HTMLButtonElement>, index: number) => {
@@ -167,6 +173,8 @@ export function useWorkbenchProjects({ drawerOpen, notify, setBusyAction }: Work
       onDeleted(projectId)
       setActiveProjectId((current) => current === projectId ? remaining[0]?.projectId ?? null : current)
       setSnapshot(null)
+      setSnapshotProjectId(null)
+      setSnapshotRequestStale(true)
       setDeleteProjectOpen(false)
       notify(`项目“${projectName}”已删除`, "warning")
       void refreshProjects(true)
@@ -225,15 +233,21 @@ export function useWorkbenchProjects({ drawerOpen, notify, setBusyAction }: Work
     const projectId = activeProjectId
     await refreshProjects(true)
     if (!projectId) return
+    const snapshotRequestToken = snapshotGate.current.begin()
+    if (activeProjectIdRef.current === projectId) setSnapshotRequestStale(true)
     try {
-      const snapshotRequestToken = snapshotGate.current.begin()
       const result = await workspaceAdapter.getSnapshot({ projectId, selectionRevision })
       if (activeProjectIdRef.current === projectId && snapshotGate.current.isCurrent(snapshotRequestToken)) {
         freshnessStore.publish(projectId, result.snapshot.observedAt)
         setSnapshot((current) => areWorkbenchSnapshotsSemanticallyEqual(current, result.snapshot) ? current : result.snapshot)
+        setSnapshotProjectId(projectId)
+        setSnapshotRequestStale(false)
       }
     } catch (error) {
-      notify(safeMessage(error, "人工确认后的项目状态刷新失败"), "warning")
+      if (activeProjectIdRef.current === projectId && snapshotGate.current.isCurrent(snapshotRequestToken)) {
+        setSnapshotRequestStale(true)
+        notify(safeMessage(error, "人工确认后的项目状态刷新失败"), "warning")
+      }
     }
   }, [activeProjectId, freshnessStore, notify, refreshProjects, selectionRevision])
 
@@ -270,23 +284,31 @@ export function useWorkbenchProjects({ drawerOpen, notify, setBusyAction }: Work
     if (!activeProjectId) {
       snapshotGate.current.invalidate()
       setSnapshot(null)
+      setSnapshotProjectId(null)
+      setSnapshotRequestStale(false)
       return
     }
+    setSnapshotRequestStale(true)
     let cancelled = false
     let timer = 0
     const poll = async () => {
+      const snapshotRequestToken = snapshotGate.current.begin()
       try {
-        const snapshotRequestToken = snapshotGate.current.begin()
         const result = await workspaceAdapter.getSnapshot({ projectId: activeProjectId, selectionRevision })
         if (!cancelled && snapshotGate.current.isCurrent(snapshotRequestToken)) {
           freshnessStore.publish(activeProjectId, result.snapshot.observedAt)
           setSnapshot((current) => areWorkbenchSnapshotsSemanticallyEqual(current, result.snapshot) ? current : result.snapshot)
+          setSnapshotProjectId(activeProjectId)
+          setSnapshotRequestStale(false)
         }
         const delay = Math.max(750, Math.min(5000, Number(result.snapshot.pollAfterMs) || 1500))
         if (!cancelled) timer = window.setTimeout(poll, delay)
       } catch (error) {
         if (!cancelled) {
-          notify(safeMessage(error, "项目状态读取失败"), "warning")
+          if (snapshotGate.current.isCurrent(snapshotRequestToken)) {
+            setSnapshotRequestStale(true)
+            notify(safeMessage(error, "项目状态读取失败"), "warning")
+          }
           timer = window.setTimeout(poll, 4000)
         }
       }
@@ -328,5 +350,7 @@ export function useWorkbenchProjects({ drawerOpen, notify, setBusyAction }: Work
     setRenameProjectName,
     setRenameProjectOpen,
     snapshot,
+    snapshotAvailable,
+    snapshotStale,
   }
 }

@@ -83,7 +83,7 @@ test('React desktop shell preserves the production-first single-column layout', 
 
   assert.doesNotMatch(app, /lg:grid-cols-\[220px_minmax\(0,1fr\)_270px\]/u);
   assert.doesNotMatch(app, />流水线操作</u);
-  assert.match(app, /runTask\(startTaskAction\)/u);
+  assert.match(app, /if \(startTaskAction\) void runTask\(startTaskAction\)/u);
   assert.ok(app.indexOf('项目任务') < app.indexOf('拖入 TXT / DOCX 剧本'));
   assert.ok(appShell.indexOf('<WorkbenchProjectPanel') < appShell.indexOf('<WorkbenchPipelineOverview'));
   assert.ok(appShell.indexOf('<WorkbenchPipelineOverview') < appShell.indexOf('<AssetOverview'));
@@ -134,13 +134,14 @@ test('React desktop shell preserves the production-first single-column layout', 
   const taskActions = app.indexOf('aria-label="流水线任务操作"');
   assert.ok(app.indexOf('title="项目任务"') < taskActions && taskActions < app.indexOf('当前阶段：{currentStageLabel}'));
   assert.doesNotMatch(app, /formatDuration\(snapshot\?\.pipeline\?\.elapsedSeconds\)/u);
-  assert.match(app, /startTaskAction = pendingAssetCount === 0 && rawPipelinePhase === "asset-visual-specs"/u);
+  assert.match(app, /pipelineControl = snapshot\?\.pipeline\?\.control[\s\S]*startTaskAction = typeof pipelineControl\?\.nextAction === "string"[\s\S]*startTaskAllowed = snapshotAvailable && !snapshotStale[\s\S]*pipelineControl\?\.canStart === true/u);
   assert.match(app, /activeProjectAvailable: Boolean\(activeProject\)/u);
-  assert.match(app, /disabled=\{!activeProjectAvailable \|\| projectBusy \|\| pendingAssetsReady \|\| busyAction === startTaskAction\}/u);
-  assert.match(app, /disabled=\{!activeProjectHasRunningTask \|\| busyAction === "pause-task"\}/u);
+  assert.match(app, /disabled=\{!activeProjectAvailable \|\| !startTaskAllowed \|\| projectBusy \|\| pendingAssetsReady \|\| startBusy\}/u);
+  assert.match(app, /disabled=\{!pauseTaskAllowed \|\| busyAction === "pause-task"\}/u);
+  assert.match(app, /pauseTaskId = activeTask\?\.status === "pausing"[\s\S]*serverPauseTaskId \?\? localPauseTaskId/u);
   assert.match(appShell, /useWorkbenchCodex\(\{ activeProjectHasRunningTask: projectBusy/u);
   assert.match(appShell, /projectBusy=\{projectBusy\}/u);
-  assert.match(executionState, /snapshotPipelineActive[\s\S]*activePipelineStageId[\s\S]*projectBusy/u);
+  assert.match(executionState, /execution\?\.liveness[\s\S]*activePipelineStageId[\s\S]*projectBusy/u);
   assert.match(executionState, /sessionId: 'snapshot:generation'/u);
   assert.match(app, /project\.statusSummary\?\.state === "active" \|\| ACTIVE_TASK_STATUSES/u);
   assert.match(app, /generationObservationKey[\s\S]*activeExecutionKey/u);
@@ -159,7 +160,7 @@ test('React desktop shell preserves the production-first single-column layout', 
   assert.match(app, /dismissedFailureTaskIds/u);
   assert.match(appShell, /count=\{pendingAssetCount\}/u);
   assert.match(app, /<PendingAssetDialog/u);
-  assert.match(app, /runTask\(startTaskAction\)/u);
+  assert.match(app, /if \(startTaskAction\) void runTask\(startTaskAction\)/u);
   assert.doesNotMatch(app, /onFinalized=.*runTask/u);
   assert.match(app, /role=\{toast\.tone === "error" \? "alert" : "status"\}/u);
   assert.doesNotMatch(app, /summary\.currentTaskLabel/u);

@@ -112,6 +112,7 @@ test('domain partitions do not depend back on their configured facades', async (
     ['src/ui/features/gallery/use-gallery-image-details.ts', /use-gallery(?:\.ts)?["']/u],
     ['src/ui/features/gallery/use-gallery-version-pages.ts', /use-gallery(?:\.ts)?["']/u],
     ['src/ui/services/gallery-adapter-dto.mjs', /gallery-adapter\.mjs/u],
+    ['src/ui/services/project-workspace-pipeline-contracts.mjs', /(?:project-workspace-contracts|from\s+["'][^"']*\/server\/)/u],
     ['engine/scripts/lib/asset_visual_spec_runtime.py', /asset_visual_specs/u],
     ['engine/scripts/lib/api_batch/item_transitions.py', /api_batch\.item_runner/u],
     ['engine/scripts/lib/api_batch/batch_workflow.py', /batch_generate_images/u],
@@ -141,4 +142,8 @@ test('composed entrypoints load every required partition in dependency order', a
   const workbench = await read('src/ui/features/workbench/workbench-app.tsx');
   assert.match(workbench, /from "@\/features\/workbench\/workbench-shell"/u);
   assert.match(workbench, /from "@\/features\/workbench\/workbench-view-model"/u);
+
+  const workspaceContracts = await read('src/ui/services/project-workspace-contracts.mjs');
+  assert.match(workspaceContracts, /from '\.\/project-workspace-contract-primitives\.mjs'/u);
+  assert.match(workspaceContracts, /from '\.\/project-workspace-pipeline-contracts\.mjs'/u);
 });

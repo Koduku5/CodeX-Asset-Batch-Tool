@@ -6,6 +6,7 @@ import {
   classifyProjectExecutionLease,
   normalizeProjectExecutionLease,
   releaseProjectExecutionLease,
+  renewProjectExecutionLease,
   runWithProjectExecutionContext
 } from '../../engine/scripts/lib/pipeline_runtime.mjs';
 import { PipelineTaskRunnerError, escapesRoot } from './pipeline-task/contracts.mjs';
@@ -22,7 +23,7 @@ const MAX_STATE_BYTES = 16 * 1024 * 1024;
 const MAX_LOCK_BYTES = 64 * 1024;
 const ACTION_PHASE = Object.freeze({
   'environment-check': 'split', split: 'split', 'analyze-screenplay': 'analysis',
-  'build-world-overview': 'world-overview', 'generate-asset-visual-specs': 'asset-visual-specs',
+  'build-world-overview': 'world-overview', 'complete-asset-visual-specs': 'asset-visual-specs',
   'finalize-after-confirmation': 'asset-visual-specs', 'validate-and-build-workbook': 'excel',
   'build-scoped-workbook': 'split', 'build-builtin-queue': 'excel',
   'classify-prompt-branches': 'excel', 'run-full-pipeline': 'split'
@@ -82,6 +83,20 @@ export function createProjectExecutionCoordinator({
       token: context.token
     });
   };
+  const renew = async (context, patch) => {
+    if (!context) throw new TypeError('project execution context is required');
+    const lease = await renewProjectExecutionLease(context.cacheDir, {
+      executionId: context.executionId,
+      owner: context.owner
+    }, patch);
+    return Object.freeze({
+      ...context,
+      token: lease.token,
+      startedAt: lease.startedAt,
+      phase: lease.phase,
+      taskId: lease.taskId
+    });
+  };
 
   const inspectBlockers = async (projectRoot, cacheDir, request) => {
     const [mainLock, operationLock, progress] = await Promise.all([
@@ -135,7 +150,7 @@ export function createProjectExecutionCoordinator({
       if (await inspectBlockers(projectRoot, cacheDir, blockerRequest)) busy();
       return Object.freeze({
         projectId, cacheDir, executionId: lease.executionId, owner: lease.owner, token: lease.token,
-        startedAt: lease.startedAt
+        startedAt: lease.startedAt, phase: lease.phase, taskId: lease.taskId
       });
     } catch (error) {
       await releaseProjectExecutionLease(cacheDir, {
@@ -183,6 +198,6 @@ export function createProjectExecutionCoordinator({
   };
 
   return Object.freeze({
-    acquirePipelineTask, beginBuiltinImagegen, release, withProjectExecution, withApiBatchExecution
+    acquirePipelineTask, beginBuiltinImagegen, release, renew, withProjectExecution, withApiBatchExecution
   });
 }

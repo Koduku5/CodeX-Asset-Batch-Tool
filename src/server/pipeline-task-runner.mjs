@@ -1,10 +1,19 @@
 import { randomUUID } from 'node:crypto';
 import { spawn as nodeSpawn } from 'node:child_process';
 import {
-  ACTION_SPECS,
   DEFAULT_PIPELINE_SKILL_PATH,
-  PIPELINE_TASK_ACTIONS
+  PIPELINE_TASK_ACTIONS,
+  pipelinePhaseForTaskAction,
+  resolvePipelineActionSpec
 } from './pipeline-task/action-specs.mjs';
+import {
+  derivePipelineContinuation,
+  isCanonicalPipelinePhase
+} from './pipeline-task/continuation.mjs';
+import {
+  getSnapshot as readWorkbenchSnapshotDefault,
+  WORKBENCH_SNAPSHOT_SCHEMA_VERSION
+} from './workbench-snapshot.mjs';
 import {
   ACTIVE_STATUSES,
   DEFAULT_MAX_LOG_CHARACTERS,
@@ -31,7 +40,7 @@ import {
 } from './pipeline-task/runtime-resolution.mjs';
 import { readCodexRuntimeConfig } from './codex-runtime-config.mjs';
 import {
-  projectExecutionEnvironment,
+  projectExecutionChildEnvironment,
   runWithProjectExecutionContext
 } from '../../engine/scripts/lib/pipeline_runtime.mjs';
 import {
@@ -41,6 +50,45 @@ import {
 
 export { DEFAULT_PIPELINE_SKILL_PATH, PIPELINE_TASK_ACTIONS };
 export { PipelineTaskRunnerError } from './pipeline-task/contracts.mjs';
+
+const CONTINUATION_ACTIONS = new Set([
+  'run-full-pipeline',
+  'finalize-after-confirmation',
+  'validate-and-build-workbook'
+]);
+const SNAPSHOT_PLANNED_ACTIONS = new Set([
+  ...CONTINUATION_ACTIONS,
+  'build-scoped-workbook'
+]);
+const EXECUTION_ID = /^execution-[a-f0-9]{32}$/u;
+
+const trustedTaskLeaseSnapshot = (snapshot, task) => {
+  const pipeline = snapshot?.pipeline;
+  const execution = pipeline?.execution;
+  return snapshot?.schemaVersion === WORKBENCH_SNAPSHOT_SCHEMA_VERSION
+    && pipeline?.state === 'active'
+    && isCanonicalPipelinePhase(pipeline?.phase)
+    && execution?.liveness === 'live'
+    && execution?.resumable === false
+    && execution?.owner === 'pipeline'
+    && execution?.taskId === task.taskId
+    && snapshot?.screenplay && typeof snapshot.screenplay.known === 'boolean'
+    && snapshot?.pending && typeof snapshot.pending.known === 'boolean';
+};
+
+const continuationFromOwnedSnapshot = (snapshot) => derivePipelineContinuation({
+  phase: snapshot.pipeline.phase,
+  // The snapshot is read after this task acquires the lease. Ignore only that
+  // verified lease's live marker so the durable pipeline state can authorize
+  // exactly one continuation action.
+  executionActive: false,
+  executionKnown: true,
+  canPause: false,
+  pendingKnown: snapshot.pending.known,
+  pendingCount: snapshot.pending.count,
+  screenplayKnown: snapshot.screenplay.known,
+  screenplayCount: snapshot.screenplay.count
+});
 
 export function createPipelineTaskRunner({
   resolveProjectRoot,
@@ -52,9 +100,11 @@ export function createPipelineTaskRunner({
   maxLogCharacters,
   maxRetainedTasks,
   readRuntimeConfig = readCodexRuntimeConfig,
+  readWorkbenchSnapshot = readWorkbenchSnapshotDefault,
   environment = process.env,
   terminateProcessTree = defaultTerminateProcessTree,
   releaseProjectExecution = async () => {},
+  renewProjectExecution = async (context) => context,
   withProjectExecution = async (_projectId, operation) => operation(),
   withApiBatchExecution = async (_projectId, _apiBatchOperation, operation) => operation()
 } = {}) {
@@ -62,8 +112,10 @@ export function createPipelineTaskRunner({
   if (typeof materializeProjectRuntime !== 'function') throw new TypeError('materializeProjectRuntime must be a function');
   if (typeof spawnImpl !== 'function') throw new TypeError('spawnImpl must be a function');
   if (typeof readRuntimeConfig !== 'function') throw new TypeError('readRuntimeConfig must be a function');
+  if (typeof readWorkbenchSnapshot !== 'function') throw new TypeError('readWorkbenchSnapshot must be a function');
   if (typeof terminateProcessTree !== 'function') throw new TypeError('terminateProcessTree must be a function');
-  if (typeof releaseProjectExecution !== 'function' || typeof withProjectExecution !== 'function'
+  if (typeof releaseProjectExecution !== 'function' || typeof renewProjectExecution !== 'function'
+    || typeof withProjectExecution !== 'function'
     || typeof withApiBatchExecution !== 'function') {
     throw new TypeError('project execution coordination functions must be functions');
   }
@@ -150,7 +202,7 @@ export function createPipelineTaskRunner({
       try {
         child = spawnImpl(command.executable, command.arguments, {
           cwd: command.cwd,
-          env: { ...safeChildEnvironment(environment), ...projectExecutionEnvironment() },
+          env: projectExecutionChildEnvironment(safeChildEnvironment(environment)),
           shell: false,
           detached: process.platform !== 'win32',
           windowsHide: true,
@@ -199,6 +251,22 @@ export function createPipelineTaskRunner({
   const run = async (task) => {
     try {
       if (task.pauseRequested) return;
+      if (task.executionLease) {
+        if (task.executionLease.owner !== 'pipeline'
+          || !EXECUTION_ID.test(task.executionLease.executionId ?? '')
+          || (task.executionLease.projectId !== undefined
+            && task.executionLease.projectId !== task.projectId)) {
+          throw new PipelineTaskRunnerError(
+            'PROJECT_EXECUTION_INVALID',
+            '项目执行租约与当前流水线任务不匹配',
+            { status: 409 }
+          );
+        }
+        task.executionLease = await renewProjectExecution(task.executionLease, {
+          state: 'queued',
+          taskId: task.taskId
+        });
+      }
       const initialRoot = await canonicalProjectRoot(rootPathFromResolution(
         await resolveProjectRoot(task.projectId)
       ));
@@ -210,7 +278,54 @@ export function createPipelineTaskRunner({
         throw new PipelineTaskRunnerError('PROJECT_ROOT_CHANGED', '项目运行目录在准备期间发生变化', { status: 409 });
       }
       task.projectRoot = verifiedRoot;
-      const spec = ACTION_SPECS[task.action];
+      const resumeAnalysisEpisode = ANALYSIS_RESUME_ACTIONS.has(task.action)
+        ? await resumableAnalysisEpisode(verifiedRoot)
+        : null;
+      const sequenceSnapshot = SNAPSHOT_PLANNED_ACTIONS.has(task.action)
+        ? await readWorkbenchSnapshot(verifiedRoot)
+        : null;
+      const pipelinePhase = sequenceSnapshot?.pipeline?.phase;
+      if (sequenceSnapshot && !isCanonicalPipelinePhase(pipelinePhase)) {
+        throw new PipelineTaskRunnerError(
+          'PIPELINE_NOT_STARTABLE',
+          '当前项目流水线阶段无效，禁止启动任务',
+          { status: 409 }
+        );
+      }
+      if (CONTINUATION_ACTIONS.has(task.action)) {
+        if (!task.executionLease || !trustedTaskLeaseSnapshot(sequenceSnapshot, task)) {
+          throw new PipelineTaskRunnerError(
+            'PROJECT_EXECUTION_INVALID',
+            '无法确认当前任务独占的项目执行租约，禁止启动流水线',
+            { status: 409 }
+          );
+        }
+        const continuation = continuationFromOwnedSnapshot(sequenceSnapshot);
+        if (!continuation.canStart || continuation.nextAction !== task.action) {
+          throw new PipelineTaskRunnerError(
+            'PIPELINE_NOT_STARTABLE',
+            '当前项目状态不允许执行请求的流水线动作',
+            { status: 409 }
+          );
+        }
+      }
+      const analysisStage = Array.isArray(sequenceSnapshot?.pipeline?.stages)
+        ? sequenceSnapshot.pipeline.stages.find((stage) => stage?.id === 'analysis')
+        : null;
+      const resetInterruptedAnalysis = pipelinePhase === 'analysis'
+        && analysisStage?.state === 'active'
+        && !Number.isInteger(resumeAnalysisEpisode);
+      const spec = resolvePipelineActionSpec(task.action, {
+        pipelinePhase,
+        resetInterruptedAnalysis
+      });
+      if (!spec) {
+        throw new PipelineTaskRunnerError(
+          'PIPELINE_NOT_STARTABLE',
+          '当前项目阶段不允许重新启动完整流水线',
+          { status: 409 }
+        );
+      }
       task.runtimeConfig = spec.requiresPipelineSkill ? await readRuntimeConfig() : null;
       const runtimeFiles = [];
       for (const segments of spec.requiredFiles) {
@@ -218,9 +333,6 @@ export function createPipelineTaskRunner({
       }
       const pipelineSkill = spec.requiresPipelineSkill
         ? await canonicalPipelineSkillPath(configuredPipelineSkillPath, verifiedRoot)
-        : null;
-      const resumeAnalysisEpisode = ANALYSIS_RESUME_ACTIONS.has(task.action)
-        ? await resumableAnalysisEpisode(verifiedRoot)
         : null;
       if (Number.isInteger(resumeAnalysisEpisode)) {
         appendLog(task, `检测到第 ${resumeAnalysisEpisode} 集分析恢复状态，跳过剧本拆分并继续逐集分析\n`);
@@ -232,8 +344,25 @@ export function createPipelineTaskRunner({
         runtimeConfig: task.runtimeConfig,
         resumeAnalysisEpisode
       });
+      const initialExecutionPhase = commands.find((command) => command.pipelineStage)?.pipelineStage
+        ?? pipelinePhaseForTaskAction(task.action);
+      if (task.executionLease && initialExecutionPhase) {
+        task.executionLease = await renewProjectExecution(task.executionLease, {
+          state: 'running',
+          phase: initialExecutionPhase,
+          taskId: task.taskId
+        });
+      }
       for (const command of commands) {
         if (task.pauseRequested) return;
+        if (task.executionLease && command.pipelineStage
+          && task.executionLease.phase !== command.pipelineStage) {
+          task.executionLease = await renewProjectExecution(task.executionLease, {
+            state: 'running',
+            phase: command.pipelineStage,
+            taskId: task.taskId
+          });
+        }
         if (command.checkpoint === 'pending-assets') {
           const pendingCount = await unresolvedPendingAssetCount(verifiedRoot);
           if (pendingCount > 0) {

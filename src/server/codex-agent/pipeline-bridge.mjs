@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { join } from 'node:path';
 
+import { projectExecutionChildEnvironment } from '../../../engine/scripts/lib/pipeline_runtime.mjs';
 import { readAssetRegistries } from './analysis-progress.mjs';
 import { parseAgentJson, reconcileAnalysisAssetIdentities } from './result-validation.mjs';
 import { sanitizeAgentText, workerError } from './worker-errors.mjs';
@@ -13,6 +14,7 @@ const runControlledProcess = ({ executable, argumentsList, cwd, input = null, si
   let settled = false;
   const child = spawn(executable, argumentsList, {
     cwd,
+    env: projectExecutionChildEnvironment(process.env),
     windowsHide: true,
     signal,
     stdio: ['pipe', 'pipe', 'pipe']

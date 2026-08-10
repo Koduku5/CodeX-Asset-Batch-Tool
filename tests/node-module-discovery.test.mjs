@@ -60,6 +60,10 @@ test('the full check uses automatic Node and Python module discovery', async () 
     'python -I -m compileall -q -f engine/scripts'
   );
   assert.equal(
+    packageJson.scripts['check:python-dependencies'],
+    'python -I -c "import site; site.addsitedir(site.getusersitepackages()); import docx; import PIL"'
+  );
+  assert.equal(
     Object.values(packageJson.scripts).some((command) => command.includes('node --check')),
     false,
     'package scripts must not maintain manual Node syntax file lists'

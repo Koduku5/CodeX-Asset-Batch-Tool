@@ -12,15 +12,150 @@ import {
   readCodexModelLabel,
   reconcileAnalysisAssetIdentities,
   runCodexAgentAction,
+  runCodexAgentWorkerCli,
   sanitizeAgentText,
   SOFTWARE_EPISODE_ASSET_SKILL_PATH,
   SOFTWARE_PIPELINE_SKILL_PATH
 } from '../src/server/codex-agent-worker.mjs';
 import { readCodexRuntimeConfig } from '../src/server/codex-runtime-config.mjs';
+import {
+  currentProjectExecutionContext,
+  projectExecutionChildEnvironment
+} from '../engine/scripts/lib/pipeline_runtime.mjs';
 
 const WORKER_PATH = fileURLToPath(new URL('../src/server/codex-agent-worker.mjs', import.meta.url));
 const EPISODE_WRITER_PATH = fileURLToPath(new URL('../engine/scripts/pipeline/write_episode_analysis.py', import.meta.url));
 const PYTHON_TEST_ENV = { ...process.env, PYTHONDONTWRITEBYTECODE: '1' };
+
+test('worker CLI restores its verified project execution context before running actions', async () => {
+  const executionId = `execution-${'a'.repeat(32)}`;
+  const argv = ['node', 'worker', 'analyze-screenplay', 'C:\\project', 'C:\\skill\\SKILL.md', 'model', 'high'];
+  let observed = null;
+  const result = await runCodexAgentWorkerCli({
+    argv,
+    environment: { KA_PROJECT_EXECUTION_ID: executionId },
+    canonicalizeProject: async () => 'C:\\canonical-project',
+    readExecutionLease: async () => ({
+      executionId,
+      owner: 'pipeline',
+      action: 'analyze-screenplay',
+      phase: 'analysis'
+    }),
+    classifyExecutionLease: async () => 'active',
+    runAction: async (input, options) => {
+      observed = {
+        context: currentProjectExecutionContext(),
+        childEnvironment: projectExecutionChildEnvironment({
+          Path: 'C:\\runtime',
+          ka_project_execution_id: `execution-${'b'.repeat(32)}`
+        }),
+        input,
+        options
+      };
+      return 'completed';
+    }
+  });
+
+  assert.equal(result, 'completed');
+  assert.deepEqual(observed.context, { executionId, owner: 'pipeline' });
+  assert.deepEqual(observed.childEnvironment, {
+    Path: 'C:\\runtime',
+    KA_PROJECT_EXECUTION_ID: executionId
+  });
+  assert.equal(observed.input.projectRoot, 'C:\\canonical-project');
+  assert.equal(observed.options.pipelineSkillPath, 'C:\\skill\\SKILL.md');
+  assert.equal(currentProjectExecutionContext(), null);
+});
+
+test('worker CLI binds every fixed action to the authorizing lease action and phase', async () => {
+  const executionId = `execution-${'e'.repeat(32)}`;
+  const allowed = [
+    ['analyze-screenplay', 'analyze-screenplay', 'analysis'],
+    ['analyze-screenplay', 'run-full-pipeline', 'analysis'],
+    ['analyze-screenplay', 'build-scoped-workbook', 'analysis'],
+    ['build-world-overview', 'build-world-overview', 'world-overview'],
+    ['build-world-overview', 'run-full-pipeline', 'world-overview'],
+    ['build-world-overview', 'build-scoped-workbook', 'world-overview'],
+    ['complete-asset-visual-specs', 'complete-asset-visual-specs', 'asset-visual-specs'],
+    ['complete-asset-visual-specs', 'run-full-pipeline', 'asset-visual-specs'],
+    ['complete-asset-visual-specs', 'build-scoped-workbook', 'asset-visual-specs'],
+    ['complete-asset-visual-specs', 'finalize-after-confirmation', 'asset-visual-specs'],
+    ['classify-prompt-branches', 'classify-prompt-branches', 'excel']
+  ];
+  let actionCalls = 0;
+  const invoke = ([workerAction, leaseAction, leasePhase]) => runCodexAgentWorkerCli({
+    argv: ['node', 'worker', workerAction, 'C:\\project', 'C:\\skill\\SKILL.md', '', ''],
+    environment: { KA_PROJECT_EXECUTION_ID: executionId },
+    canonicalizeProject: async () => 'C:\\canonical-project',
+    readExecutionLease: async () => ({
+      executionId,
+      owner: 'pipeline',
+      action: leaseAction,
+      phase: leasePhase
+    }),
+    classifyExecutionLease: async () => 'active',
+    runAction: async () => { actionCalls += 1; }
+  });
+
+  for (const authorization of allowed) await invoke(authorization);
+  assert.equal(actionCalls, allowed.length);
+
+  for (const authorization of [
+    ['analyze-screenplay', 'run-full-pipeline', 'world-overview'],
+    ['classify-prompt-branches', 'run-full-pipeline', 'excel'],
+    ['complete-asset-visual-specs', 'finalize-after-confirmation', 'excel']
+  ]) {
+    await assert.rejects(
+      invoke(authorization),
+      (error) => error?.code === 'PROJECT_EXECUTION_ACTION_MISMATCH'
+    );
+  }
+  assert.equal(actionCalls, allowed.length);
+});
+
+test('worker CLI fails closed before an action when execution identity is missing or mismatched', async () => {
+  const executionId = `execution-${'c'.repeat(32)}`;
+  const argv = ['node', 'worker', 'analyze-screenplay', 'C:\\project', 'C:\\skill\\SKILL.md', '', ''];
+  let actionCalls = 0;
+  const common = {
+    argv,
+    canonicalizeProject: async () => 'C:\\canonical-project',
+    classifyExecutionLease: async () => 'active',
+    runAction: async () => { actionCalls += 1; }
+  };
+
+  await assert.rejects(
+    runCodexAgentWorkerCli({ ...common, environment: {} }),
+    (error) => error?.code === 'PROJECT_EXECUTION_LOST'
+  );
+  await assert.rejects(
+    runCodexAgentWorkerCli({
+      ...common,
+      environment: { KA_PROJECT_EXECUTION_ID: 'execution-invalid' }
+    }),
+    (error) => error?.code === 'PROJECT_EXECUTION_INVALID'
+  );
+  await assert.rejects(
+    runCodexAgentWorkerCli({
+      ...common,
+      environment: { KA_PROJECT_EXECUTION_ID: executionId },
+      readExecutionLease: async () => ({
+        executionId: `execution-${'d'.repeat(32)}`,
+        owner: 'pipeline'
+      })
+    }),
+    (error) => error?.code === 'PROJECT_EXECUTION_MISMATCH'
+  );
+  assert.equal(actionCalls, 0);
+});
+
+test('child environment never trusts an ambient execution id without an active context', () => {
+  assert.deepEqual(projectExecutionChildEnvironment({
+    Path: 'C:\\runtime',
+    KA_PROJECT_EXECUTION_ID: `execution-${'e'.repeat(32)}`,
+    private: 42
+  }), { Path: 'C:\\runtime' });
+});
 
 const createProject = async (context) => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'ka-codex-agent-worker-'));

@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { lstat, readFile, realpath } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 
-import { projectExecutionEnvironment } from '../../engine/scripts/lib/pipeline_runtime.mjs';
+import { projectExecutionChildEnvironment } from '../../engine/scripts/lib/pipeline_runtime.mjs';
 import {
   terminateProcessTree,
   waitForProcessTreeTermination
@@ -459,7 +459,7 @@ export function createPendingAssetService({
             pythonRunner, resolver, projectRoot
           ], {
             cwd: projectRoot,
-            env: { ...safeEnvironment(environment), ...projectExecutionEnvironment() },
+            env: projectExecutionChildEnvironment(safeEnvironment(environment)),
             shell: false,
             windowsHide: true,
             stdio: ['pipe', 'pipe', 'pipe']

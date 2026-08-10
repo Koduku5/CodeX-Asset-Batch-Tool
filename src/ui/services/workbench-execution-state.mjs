@@ -5,45 +5,48 @@ const stageIdForPhase = (phase) => {
   return value === 'waiting-generation' || value === 'complete' ? 'generation' : value
 }
 
-const activeSnapshotStageId = (pipeline) => {
-  if (pipeline?.state !== 'active') return null
-  const phaseStageId = stageIdForPhase(pipeline.phase)
-  const stages = Array.isArray(pipeline.stages) ? pipeline.stages : []
-  return text(stages.find((stage) => stage?.state === 'active' && stage?.id === phaseStageId)?.id)
-    ?? text(stages.find((stage) => stage?.state === 'active')?.id)
-    ?? phaseStageId
-}
-
 export function deriveWorkbenchExecutionState({
   snapshot,
+  snapshotAvailable,
+  snapshotStale = false,
   statusSummary,
   localTaskBusy,
   localTaskActuallyRunning,
   localTaskStageId,
 }) {
   const pipeline = snapshot?.pipeline
-  const snapshotStateKnown = typeof pipeline?.state === 'string'
-  const snapshotPipelineActive = pipeline?.state === 'active'
-  const summaryPipelineActive = !snapshotStateKnown && statusSummary?.state === 'active'
-  const authoritativePipelineActive = snapshotPipelineActive || summaryPipelineActive
-  const snapshotStageId = activeSnapshotStageId(pipeline)
-  const summaryStageId = summaryPipelineActive ? stageIdForPhase(statusSummary?.phase) : null
-  const activePipelineStageId = authoritativePipelineActive
-    ? snapshotStateKnown ? snapshotStageId : summaryStageId
-    : localTaskBusy ? text(localTaskStageId) : null
-  const generationObservation = snapshotPipelineActive && snapshotStageId === 'generation'
+  const execution = pipeline?.execution
+  const snapshotIsAvailable = snapshotAvailable === undefined ? Boolean(snapshot) : snapshotAvailable === true
+  const snapshotIsFresh = snapshotIsAvailable && snapshotStale !== true
+  const snapshotExecutionKnown = snapshotIsFresh && ['live', 'stopped', 'unknown'].includes(execution?.liveness)
+  const snapshotExecutionLive = snapshotExecutionKnown && execution?.liveness === 'live'
+  const snapshotExecutionUnknown = snapshotExecutionKnown && execution?.liveness === 'unknown'
+  const summaryExecutionLive = !snapshotIsFresh && statusSummary?.state === 'active'
+  const externalExecutionLive = snapshotExecutionLive || summaryExecutionLive
+  const externalExecutionUnknown = snapshotExecutionKnown && snapshotExecutionUnknown
+  const serverStageId = snapshotExecutionLive
+    ? text(execution?.stageId)
+    : summaryExecutionLive
+      ? stageIdForPhase(statusSummary?.phase)
+      : null
+  const activePipelineStageId = snapshotExecutionLive
+    ? serverStageId
+    : localTaskBusy
+      ? text(localTaskStageId) ?? serverStageId
+      : externalExecutionLive ? serverStageId : null
+  const generationObservation = snapshotExecutionLive && execution?.stageId === 'generation'
     ? {
         sessionId: 'snapshot:generation',
         stageId: 'generation',
-        startedAt: text(pipeline?.currentTask?.startedAt),
+        startedAt: text(execution?.startedAt),
       }
     : null
 
   return {
     activePipelineStageId,
     generationObservation,
-    pipelineActuallyRunning: Boolean(localTaskActuallyRunning || authoritativePipelineActive),
-    projectBusy: Boolean(localTaskBusy || authoritativePipelineActive),
-    snapshotPipelineActive,
+    pipelineActuallyRunning: Boolean(localTaskActuallyRunning || externalExecutionLive),
+    projectBusy: Boolean(localTaskBusy || externalExecutionLive || externalExecutionUnknown || snapshotStale),
+    snapshotPipelineActive: snapshotExecutionLive,
   }
 }

@@ -1,15 +1,22 @@
 import { lstat, readdir, readFile } from 'node:fs/promises';
 import { isAbsolute, relative, resolve } from 'node:path';
-import {
-  normalizeProjectExecutionLease,
-  projectExecutionLeaseExpired
-} from '../../engine/scripts/lib/pipeline_runtime.mjs';
+import { classifyProjectExecutionLease, normalizeProjectExecutionLease } from '../../engine/scripts/lib/pipeline_runtime.mjs';
+import { derivePipelineContinuation } from './pipeline-task/continuation.mjs';
+import { createWorkbookSummaryReader } from './workbench-snapshot/workbook-summary.mjs';
 
-export const WORKBENCH_SNAPSHOT_SCHEMA_VERSION = 1;
+export const WORKBENCH_SNAPSHOT_SCHEMA_VERSION = 2;
 const POLL_AFTER_MS = 1000;
 const RETRIES = 3;
 const RETRY_DELAY_MS = 20;
 const MAX_SCREENPLAY_FILES = 256;
+const EXECUTION_STAGE_IDS = new Set([
+  'split',
+  'analysis',
+  'world-overview',
+  'asset-visual-specs',
+  'excel',
+  'generation'
+]);
 const RECORD_TYPES = Object.freeze([
   ['characters', '角色记录.json'], ['creatures', '生物记录.json'], ['crowds', '群演记录.json'],
   ['scenes', '场景记录.json'], ['props', '道具记录.json']
@@ -22,6 +29,7 @@ const FILES = {
   worldOverview: 'cache/世界观总览.json',
   visualSpecsProgress: 'cache/视觉规格回填进度.json',
   workbook: '输出/剧本资产制表.xlsx',
+  workbookReceipt: 'cache/资产表范围.json',
   mainQueue: 'cache/出图队列.json',
   mainProgress: 'cache/出图进度.json',
   redrawQueue: 'cache/批量重绘/队列.json',
@@ -70,19 +78,15 @@ const taskFromImageLock = (lock, queue) => {
   const backend = lock.kind === 'image_generation' ? 'builtin' : 'api';
   return itemTask(item, key, backend, lock.createdAt || lock.updatedAt);
 };
-const taskFromExecutionLock = (lock, nowMs) => {
-  let execution;
-  try { execution = normalizeProjectExecutionLease(lock); } catch { return null; }
-  if (execution.owner !== 'builtin-imagegen'
-    || execution.phase !== 'generation'
-    || projectExecutionLeaseExpired(execution, nowMs)) return null;
+const taskFromExecutionLease = (execution) => {
+  if (!execution) return null;
   return {
-    taskId: execution.executionId,
+    taskId: execution.taskId || `execution:${execution.owner}:${execution.phase}`,
     label: execution.label,
     assetId: null,
     assetName: null,
     sheetName: null,
-    backend: 'builtin',
+    backend: execution.owner === 'builtin-imagegen' ? 'builtin' : null,
     startedAt: execution.startedAt,
     progress: { mode: 'indeterminate' }
   };
@@ -108,6 +112,7 @@ export function createWorkbenchSnapshotReader(root, {
     if (rel.startsWith('..') || isAbsolute(rel)) throw new Error(`固定来源越界：${key}`);
     return candidate;
   };
+  const readWorkbookSummary = createWorkbookSummaryReader(absolute('workbook'));
 
   const sourceEntry = async (key, warnings) => {
     try {
@@ -301,10 +306,11 @@ export function createWorkbenchSnapshotReader(root, {
       sources[key] = result.source;
       return result.value;
     };
-    const [reading, pending, pagination, overview, visualSpecs, mainQueue, mainProgress, redrawQueue, redrawProgress, worldRecords] = await Promise.all([
+    const [reading, pending, pagination, overview, visualSpecs, mainQueue, mainProgress, redrawQueue, redrawProgress, worldRecords, workbookReceiptValue] = await Promise.all([
       capture('reading'), capture('pending'), capture('worldPagination'), capture('worldOverview'),
       capture('visualSpecsProgress'),
-      capture('mainQueue'), capture('mainProgress'), capture('redrawQueue'), capture('redrawProgress'), capture('worldRecords')
+      capture('mainQueue'), capture('mainProgress'), capture('redrawQueue'), capture('redrawProgress'), capture('worldRecords'),
+      capture('workbookReceipt')
     ]);
     const recordResults = await Promise.all(RECORD_TYPES.map(async ([key]) => {
       const value = await capture(`record_${key}`);
@@ -340,14 +346,30 @@ export function createWorkbenchSnapshotReader(root, {
 
     const timestamp = now();
     const nowMs = timestamp instanceof Date ? timestamp.getTime() : new Date(timestamp).getTime();
+    let executionLease = null;
+    let executionLeaseState = null;
+    let executionLeaseValidated = false;
+    if (executionLockResult.source.state === 'present') {
+      try {
+        executionLease = normalizeProjectExecutionLease(executionLockResult.value);
+        executionLeaseState = await classifyProjectExecutionLease(executionLease, { nowMs });
+        executionLeaseValidated = true;
+      } catch {
+        warnings.push('EXECUTION_LEASE_INVALID');
+      }
+    } else if (executionLockResult.source.state !== 'missing') {
+      warnings.push('EXECUTION_LEASE_UNAVAILABLE');
+    }
     let mainBatch = statusCounts(mainQueue, mainProgress, 'main', warnings);
     const redrawBatch = statusCounts(redrawQueue, redrawProgress, 'directory-redraw', warnings);
     const imageLockTask = taskFromImageLock(lockResult.value, mainQueue);
     if (imageLockTask && mainBatch.mode !== 'active' && redrawBatch.mode !== 'active') {
       mainBatch = { ...mainBatch, mode: 'active', backend: imageLockTask.backend, activeTask: imageLockTask };
     }
-    const executionTask = taskFromExecutionLock(executionLockResult.value, nowMs);
-    if (executionTask) {
+    const executionTask = executionLeaseState === 'active'
+      ? taskFromExecutionLease(executionLease)
+      : null;
+    if (executionTask?.backend === 'builtin' && executionLease.phase === 'generation') {
       const activeTask = mainBatch.activeTask
         ? { ...mainBatch.activeTask, taskId: executionTask.taskId, startedAt: executionTask.startedAt }
         : executionTask;
@@ -379,7 +401,10 @@ export function createWorkbenchSnapshotReader(root, {
     const splitState = splitComplete ? 'complete' : episodeTotal > 0 ? 'active' : 'idle';
     const analysisState = analysisComplete ? 'complete' : readingStatus === 'in_progress' ? 'active' : splitComplete ? 'waiting' : 'idle';
     const overviewComplete = isObject(pagination) && pagination.complete === true && cleanText(overview?.content, 1).length > 0;
-    const workbookReady = workbookSource.state === 'present';
+    const { ready: workbookReady } = await readWorkbookSummary({
+      workbookSource, receiptSource: sources.workbookReceipt,
+      receiptValue: workbookReceiptValue, warnings
+    });
     const pageSize = Number.isInteger(pagination?.pageSize) && pagination.pageSize > 0 ? pagination.pageSize : 40;
     const pageTotal = Number.isInteger(pagination?.totalRecords) && pagination.totalRecords >= 0
       ? Math.ceil(pagination.totalRecords / pageSize) : null;
@@ -424,7 +449,6 @@ export function createWorkbenchSnapshotReader(root, {
           sheetName: visualCategoryLabel || null
         }
       : null;
-    const currentTask = batch.activeTask ? { ...batch.activeTask, scope: batch.scope } : visualTask ?? analysisTask;
     const phase = batch.mode === 'active' ? 'generation'
       : readingStatus === 'in_progress' ? 'analysis'
         : !splitComplete ? 'split'
@@ -433,17 +457,66 @@ export function createWorkbenchSnapshotReader(root, {
               : !visualComplete ? 'asset-visual-specs'
               : !workbookReady ? 'excel'
                 : batch.mode === 'complete' ? 'complete' : 'waiting-generation';
+    const liveExecutionLease = executionLeaseState === 'active' ? executionLease : null;
+    const executionKnown = executionLockResult.source.state === 'missing'
+      || (executionLockResult.source.state === 'present' && executionLeaseValidated);
+    const executionActive = executionKnown && Boolean(liveExecutionLease);
+    const resumable = executionKnown && !executionActive && (
+      readingStatus === 'in_progress'
+      || visualActive
+      || overviewState === 'active'
+    );
+    const executionStageId = executionActive
+      ? EXECUTION_STAGE_IDS.has(liveExecutionLease.phase) ? liveExecutionLease.phase : null
+      : resumable && EXECUTION_STAGE_IDS.has(phase) ? phase : null;
+    const execution = {
+      liveness: executionKnown ? executionActive ? 'live' : 'stopped' : 'unknown',
+      resumable,
+      owner: liveExecutionLease?.owner ?? (executionActive ? 'unknown' : null),
+      stageId: executionKnown ? executionStageId : null,
+      taskId: liveExecutionLease?.taskId ?? null,
+      startedAt: liveExecutionLease?.startedAt ?? (executionActive
+        ? batch.activeTask?.startedAt ?? visualTask?.startedAt ?? analysisTask?.startedAt ?? null
+        : null)
+    };
+    const observedTask = batch.activeTask
+      ? { ...batch.activeTask, scope: batch.scope }
+      : visualTask ?? analysisTask;
+    const currentTask = liveExecutionLease
+      ? observedTask
+        ? {
+            ...observedTask,
+            taskId: liveExecutionLease.taskId || `execution:${liveExecutionLease.owner}:${liveExecutionLease.phase}`,
+            startedAt: liveExecutionLease.startedAt
+          }
+        : { ...taskFromExecutionLease(liveExecutionLease), scope: executionStageId }
+      : observedTask;
+    const control = derivePipelineContinuation({
+      phase,
+      executionActive,
+      executionKnown,
+      canPause: liveExecutionLease?.owner === 'pipeline' && Boolean(liveExecutionLease.taskId),
+      pendingKnown: pendingSummary.known,
+      pendingCount: pendingSummary.count,
+      screenplayKnown: screenplay.known,
+      screenplayCount: screenplay.count
+    });
     return {
       schemaVersion: WORKBENCH_SNAPSHOT_SCHEMA_VERSION,
       observedAt: timestamp instanceof Date ? timestamp.toISOString() : new Date(timestamp).toISOString(),
       pollAfterMs,
       pipeline: {
         phase,
-        state: currentTask ? 'active' : phase === 'complete' ? 'complete' : 'waiting',
+        state: !executionKnown ? 'warning'
+          : executionActive ? 'active'
+          : phase === 'complete' ? 'complete'
+            : batch.mode === 'warning' ? 'warning' : 'waiting',
         startedAt: safeTime(startedAtMs),
         elapsedSeconds: Number.isFinite(startedAtMs) ? Math.max(0, Math.floor((nowMs - startedAtMs) / 1000)) : null,
         stages,
-        currentTask
+        currentTask,
+        execution,
+        control
       },
       assetCounts,
       screenplay: {

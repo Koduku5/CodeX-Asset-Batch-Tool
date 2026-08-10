@@ -5,6 +5,11 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
+import {
+  acquireProjectExecutionLease,
+  releaseProjectExecutionLease
+} from '../engine/scripts/lib/pipeline_runtime.mjs';
+import { createWorkbookScopeReceipt } from '../engine/scripts/lib/workbook/scope-receipt.mjs';
 import { createWorkbenchSnapshotReader, getSnapshot, WORKBENCH_SNAPSHOT_SCHEMA_VERSION } from '../src/server/workbench-snapshot.mjs';
 
 const json = (value) => JSON.stringify(value, null, 2);
@@ -48,6 +53,34 @@ async function populateRecords(root) {
   ]);
 }
 
+async function populateThroughVisualSpecs(root) {
+  await populateRecords(root);
+  await Promise.all([
+    writeJson(root, 'cache/阅读进度.json', {
+      status: 'complete', discoveredEpisodes: [1], completedEpisodes: [1]
+    }),
+    writeJson(root, 'cache/单集原文/第001集.json', {}),
+    writeJson(root, 'cache/单集分析/第001集.json', {}),
+    writeJson(root, 'cache/世界观分页进度.json', { complete: true }),
+    writeJson(root, 'cache/世界观总览.json', { content: '完整世界观总览' }),
+    writeJson(root, 'cache/视觉规格回填进度.json', {
+      version: 1,
+      status: 'complete',
+      total: 5,
+      completedAssetIds: ['CHAR-001', 'CREATURE-001', 'CREATURE-002', 'SCENE-001', 'PROP-001']
+    }),
+    writeJson(root, 'cache/待确认记录.json', [])
+  ]);
+}
+
+const workbookReceipt = (workbookSha256, scope = null) => createWorkbookScopeReceipt({
+  scope,
+  sourceFingerprint: '1'.repeat(64),
+  validationFingerprint: '2'.repeat(64),
+  workbookSha256,
+  updatedAt: '2026-08-03T00:00:00.000Z'
+});
+
 async function fixtureDigest(root) {
   const entries = [];
   const visit = async (directory, prefix = '') => {
@@ -71,6 +104,12 @@ test('empty project produces an explicit unknown snapshot without invented count
   assert.equal(snapshot.batch.mode, 'none');
   assert.equal(snapshot.batch.counts.known, false);
   assert.equal(snapshot.pipeline.currentTask, null);
+  assert.deepEqual(snapshot.pipeline.execution, {
+    liveness: 'stopped', resumable: false, owner: null, stageId: null, taskId: null, startedAt: null
+  });
+  assert.deepEqual(snapshot.pipeline.control, {
+    canStart: false, canPause: false, nextAction: null, intent: 'none', reason: 'screenplay-required'
+  });
   assert.equal(snapshot.pipeline.stages.some((stage) => stage.state === 'active'), false);
   assert.deepEqual(snapshot.screenplay, {
     known: true,
@@ -163,9 +202,57 @@ test('analysis snapshot reports real episode and registry counts without a fabri
   assert.equal(snapshot.pipeline.stages.find((stage) => stage.id === 'analysis').state, 'active');
   assert.deepEqual(snapshot.pipeline.stages.find((stage) => stage.id === 'analysis').progress, { mode: 'determinate', done: 2, total: 3 });
   assert.equal(snapshot.pipeline.currentTask.label, '第 3 集分析');
+  assert.equal(snapshot.pipeline.state, 'waiting');
+  assert.deepEqual(snapshot.pipeline.execution, {
+    liveness: 'stopped', resumable: true, owner: null, stageId: 'analysis', taskId: null, startedAt: null
+  });
+  assert.deepEqual(snapshot.pipeline.control, {
+    canStart: true, canPause: false, nextAction: 'run-full-pipeline', intent: 'resume', reason: 'ready'
+  });
   assert.deepEqual(snapshot.pipeline.currentTask.progress, { mode: 'indeterminate' });
   assert.equal(JSON.stringify(snapshot).includes('do-not-expose'), false);
   assert.equal(JSON.stringify(snapshot).includes('percent'), false);
+});
+
+test('a live pipeline lease is distinct from resumable progress and supplies server controls', async (context) => {
+  const root = await makeRoot(); context.after(() => rm(root, { recursive: true, force: true }));
+  await populateRecords(root);
+  await writeJson(root, 'cache/阅读进度.json', {
+    status: 'in_progress', discoveredEpisodes: [1], completedEpisodes: [],
+    currentEpisode: 1, currentStartedAt: '2026-08-03T00:00:00.000Z'
+  });
+  await writeJson(root, 'cache/单集原文/第001集.json', {});
+  const lease = await acquireProjectExecutionLease(path.join(root, 'cache'), {
+    executionId: `execution-${'f'.repeat(32)}`,
+    owner: 'pipeline',
+    state: 'running',
+    phase: 'world-overview',
+    label: '本地流水线任务',
+    action: 'run-full-pipeline',
+    taskId: 'task-analysis-live'
+  });
+  context.after(() => releaseProjectExecutionLease(path.join(root, 'cache'), {
+    executionId: lease.executionId, owner: lease.owner, token: lease.token
+  }).catch(() => {}));
+
+  const snapshot = await getSnapshot(root);
+  assert.deepEqual(snapshot.pipeline.execution, {
+    liveness: 'live',
+    resumable: false,
+    owner: 'pipeline',
+    stageId: 'world-overview',
+    taskId: 'task-analysis-live',
+    startedAt: lease.startedAt
+  });
+  assert.deepEqual(snapshot.pipeline.control, {
+    canStart: false,
+    canPause: true,
+    nextAction: null,
+    intent: 'none',
+    reason: 'execution-active'
+  });
+  assert.equal(snapshot.pipeline.currentTask.taskId, 'task-analysis-live');
+  assert.equal(JSON.stringify(snapshot).includes(lease.executionId), false);
 });
 
 test('visual specification progress exposes only the current asset identity below total progress', async (context) => {
@@ -204,13 +291,18 @@ test('visual specification progress exposes only the current asset identity belo
   assert.equal(snapshot.pipeline.currentTask.label, '角色 CHAR-008-EP3');
   assert.equal(snapshot.pipeline.currentTask.assetId, 'CHAR-008-EP3');
   assert.equal(snapshot.pipeline.currentTask.sheetName, '角色');
+  assert.equal(snapshot.pipeline.execution.liveness, 'stopped');
+  assert.equal(snapshot.pipeline.execution.resumable, true);
+  assert.equal(snapshot.pipeline.control.nextAction, null);
+  assert.equal(snapshot.pipeline.control.canStart, false);
+  assert.equal(snapshot.pipeline.control.reason, 'pending-assets');
   const serialized = JSON.stringify(snapshot);
   assert.equal(serialized.includes('private-request-token'), false);
   assert.equal(serialized.includes('private-overview-fingerprint'), false);
   assert.equal(serialized.includes('private-asset-fingerprint'), false);
 });
 
-test('generation reports one indeterminate active task and status-only counts', async (context) => {
+test('generation progress remains visible without inventing a live project execution', async (context) => {
   const root = await makeRoot(); context.after(() => rm(root, { recursive: true, force: true }));
   await populateRecords(root);
   await writeJson(root, 'cache/出图队列.json', { version: 4, operation: 'generate', items: [{ key: 'asset-001' }, { key: 'asset-002', assetId: 'PROP-002', assetName: '折叠终端', sheetName: '道具' }, { key: 'asset-003' }] });
@@ -227,6 +319,11 @@ test('generation reports one indeterminate active task and status-only counts', 
   assert.equal(snapshot.batch.activeTask.backend, 'api');
   assert.deepEqual(snapshot.batch.activeTask.progress, { mode: 'indeterminate' });
   assert.equal(snapshot.pipeline.stages.find((stage) => stage.id === 'generation').state, 'active');
+  assert.equal(snapshot.pipeline.execution.liveness, 'stopped');
+  assert.equal(snapshot.pipeline.execution.owner, null);
+  assert.equal(snapshot.pipeline.state, 'waiting');
+  assert.equal(snapshot.pipeline.control.canStart, false);
+  assert.equal(snapshot.pipeline.control.reason, 'execution-active');
   const text = JSON.stringify(snapshot);
   for (const secret of ['secret-token', 'private prompt', 'secret failure details', root]) assert.equal(text.includes(secret), false);
 });
@@ -300,7 +397,7 @@ test('unexpired builtin execution lease supplies stable task identity without ch
 
   const active = await getSnapshot(root, { now: () => new Date('2026-08-03T00:05:00.000Z') });
   assert.equal(active.pipeline.phase, 'generation');
-  assert.equal(active.pipeline.currentTask.taskId, executionId);
+  assert.equal(active.pipeline.currentTask.taskId, 'execution:builtin-imagegen:generation');
   assert.equal(active.pipeline.currentTask.label, '等待内置 ImageGen 接管');
   assert.equal(active.source.files.executionLock, undefined);
   const expired = await getSnapshot(root, { now: () => new Date('2026-08-03T00:11:00.000Z') });
@@ -310,12 +407,13 @@ test('unexpired builtin execution lease supplies stable task identity without ch
     'asset-lock': { status: 'generating', backend: 'builtin', startedAt: '2026-08-03T00:04:00.000Z' }
   } });
   const withItem = await getSnapshot(root, { now: () => new Date('2026-08-03T00:05:00.000Z') });
-  assert.equal(withItem.pipeline.currentTask.taskId, executionId);
+  assert.equal(withItem.pipeline.currentTask.taskId, 'execution:builtin-imagegen:generation');
   assert.equal(withItem.pipeline.currentTask.startedAt, '2026-08-03T00:01:30.000Z');
   assert.equal(withItem.pipeline.currentTask.label, 'CHAR-001-EP1 主角');
   assert.equal(withItem.pipeline.currentTask.assetId, 'CHAR-001-EP1');
   assert.equal(withItem.pipeline.currentTask.sheetName, '角色');
   const serialized = JSON.stringify(withItem);
+  assert.equal(serialized.includes(executionId), false);
   for (const secret of ['private-lock-token', 'private-lock-host', 'asset.png', 'processId']) {
     assert.equal(serialized.includes(secret), false);
   }
@@ -331,6 +429,148 @@ test('invalid JSON is retried, redacted, and downgraded to a warning', async (co
   assert.ok(snapshot.warnings.includes('SOURCE_INVALID_JSON:mainQueue'));
   assert.equal(snapshot.source.files.mainQueue.state, 'invalid');
   assert.equal(JSON.stringify(snapshot).includes('出图队列.json'), false);
+});
+
+test('an unreadable execution lease fails controls closed instead of guessing liveness', async (context) => {
+  const root = await makeRoot(); context.after(() => rm(root, { recursive: true, force: true }));
+  await mkdirs(root);
+  await writeFile(path.join(root, 'cache', '.pipeline.execution.lock'), '{broken', 'utf8');
+  const snapshot = await createWorkbenchSnapshotReader(root, { retryDelayMs: 0 }).getSnapshot();
+  assert.equal(snapshot.pipeline.execution.liveness, 'unknown');
+  assert.equal(snapshot.pipeline.control.canStart, false);
+  assert.equal(snapshot.pipeline.control.reason, 'execution-unknown');
+  assert.equal(snapshot.pipeline.state, 'warning');
+  assert.ok(snapshot.warnings.includes('SOURCE_INVALID_JSON:executionLock'));
+});
+
+test('directory and semantically invalid execution leases fail liveness closed', async (context) => {
+  for (const fixture of ['directory', 'invalid-object']) {
+    const root = await makeRoot(); context.after(() => rm(root, { recursive: true, force: true }));
+    await mkdirs(root);
+    const leasePath = path.join(root, 'cache', '.pipeline.execution.lock');
+    if (fixture === 'directory') await mkdir(leasePath);
+    else await writeJson(root, 'cache/.pipeline.execution.lock', { protocolVersion: 2 });
+
+    const snapshot = await getSnapshot(root);
+    assert.equal(snapshot.pipeline.execution.liveness, 'unknown', fixture);
+    assert.equal(snapshot.pipeline.state, 'warning', fixture);
+    assert.equal(snapshot.pipeline.control.reason, 'execution-unknown', fixture);
+    assert.equal(snapshot.pipeline.control.canStart, false, fixture);
+    assert.ok(snapshot.warnings.includes(
+      fixture === 'directory' ? 'EXECUTION_LEASE_UNAVAILABLE' : 'EXECUTION_LEASE_INVALID'
+    ));
+  }
+});
+
+test('a rejected execution lease symlink cannot be treated as a missing lease', async (context) => {
+  const root = await makeRoot(); context.after(() => rm(root, { recursive: true, force: true }));
+  const outside = await makeRoot(); context.after(() => rm(outside, { recursive: true, force: true }));
+  await mkdirs(root);
+  const target = path.join(outside, 'execution-lock.json');
+  await writeJson(outside, 'execution-lock.json', {});
+  try {
+    await symlink(target, path.join(root, 'cache', '.pipeline.execution.lock'), 'file');
+  } catch (error) {
+    if (['EPERM', 'EACCES', 'EINVAL', 'ENOTSUP', 'UNKNOWN'].includes(error?.code)) {
+      context.skip(`symbolic links unavailable: ${error.code}`);
+      return;
+    }
+    throw error;
+  }
+  const snapshot = await getSnapshot(root);
+  assert.equal(snapshot.pipeline.execution.liveness, 'unknown');
+  assert.equal(snapshot.pipeline.control.reason, 'execution-unknown');
+  assert.ok(snapshot.warnings.includes('SOURCE_LINK_REJECTED:executionLock'));
+});
+
+test('an expired but valid execution lease is known and stopped', async (context) => {
+  const root = await makeRoot(); context.after(() => rm(root, { recursive: true, force: true }));
+  await mkdirs(root);
+  const executionId = `execution-${'b'.repeat(32)}`;
+  await writeJson(root, 'cache/.pipeline.execution.lock', durableLock({
+    kind: 'project_execution', key: executionId, executionId, executionVersion: 1,
+    owner: 'builtin-imagegen', state: 'dispatching', phase: 'generation',
+    label: 'expired generation', startedAt: '2026-08-03T00:00:00.000Z',
+    expiresAt: '2026-08-03T00:01:00.000Z'
+  }));
+  const snapshot = await getSnapshot(root, { now: () => new Date('2026-08-03T00:02:00.000Z') });
+  assert.equal(snapshot.pipeline.execution.liveness, 'stopped');
+  assert.equal(snapshot.pipeline.execution.owner, null);
+  assert.equal(snapshot.pipeline.state, 'waiting');
+  assert.equal(snapshot.pipeline.control.reason, 'screenplay-required');
+});
+
+test('server operation execution exposes no pipeline stage or execution id', async (context) => {
+  const root = await makeRoot(); context.after(() => rm(root, { recursive: true, force: true }));
+  await mkdirs(root);
+  const lease = await acquireProjectExecutionLease(path.join(root, 'cache'), {
+    executionId: `execution-${'c'.repeat(32)}`,
+    owner: 'server-operation', state: 'running', phase: 'operation',
+    label: 'server operation', action: 'test-operation'
+  });
+  context.after(() => releaseProjectExecutionLease(path.join(root, 'cache'), {
+    executionId: lease.executionId, owner: lease.owner, token: lease.token
+  }).catch(() => {}));
+
+  const snapshot = await getSnapshot(root);
+  assert.equal(snapshot.pipeline.execution.liveness, 'live');
+  assert.equal(snapshot.pipeline.execution.stageId, null);
+  assert.equal(snapshot.pipeline.currentTask.taskId, 'execution:server-operation:operation');
+  assert.equal(snapshot.pipeline.currentTask.scope, null);
+  assert.equal(JSON.stringify(snapshot).includes(lease.executionId), false);
+});
+
+test('only a full receipt matching the workbook SHA completes the Excel stage', async (context) => {
+  const workbookBytes = Buffer.from('trusted workbook fixture');
+  const sha256 = createHash('sha256').update(workbookBytes).digest('hex');
+  const fixtures = [
+    { name: 'missing', receipt: null, warning: 'WORKBOOK_RECEIPT_MISSING' },
+    {
+      name: 'scoped',
+      receipt: workbookReceipt(sha256, { episodeStart: 1, episodeEnd: 1, assetTypes: ['characters'] }),
+      warning: 'WORKBOOK_RECEIPT_SCOPED'
+    },
+    { name: 'mismatch', receipt: workbookReceipt('0'.repeat(64)), warning: 'WORKBOOK_RECEIPT_SHA_MISMATCH' }
+  ];
+
+  for (const fixture of fixtures) {
+    const root = await makeRoot(); context.after(() => rm(root, { recursive: true, force: true }));
+    await populateThroughVisualSpecs(root);
+    await writeFile(path.join(root, '输出', '剧本资产制表.xlsx'), workbookBytes);
+    if (fixture.receipt) await writeJson(root, 'cache/资产表范围.json', fixture.receipt);
+    const snapshot = await getSnapshot(root);
+    assert.equal(snapshot.pipeline.phase, 'excel', fixture.name);
+    assert.equal(snapshot.pipeline.stages.find((stage) => stage.id === 'excel').state, 'waiting', fixture.name);
+    assert.equal(snapshot.pipeline.control.canStart, true, fixture.name);
+    assert.equal(snapshot.pipeline.control.nextAction, 'validate-and-build-workbook', fixture.name);
+    assert.ok(snapshot.warnings.includes(fixture.warning), fixture.name);
+  }
+
+  const root = await makeRoot(); context.after(() => rm(root, { recursive: true, force: true }));
+  await populateThroughVisualSpecs(root);
+  await writeFile(path.join(root, '输出', '剧本资产制表.xlsx'), workbookBytes);
+  await writeJson(root, 'cache/资产表范围.json', workbookReceipt(sha256));
+  const snapshot = await getSnapshot(root);
+  assert.equal(snapshot.pipeline.phase, 'waiting-generation');
+  assert.equal(snapshot.pipeline.stages.find((stage) => stage.id === 'excel').state, 'complete');
+  assert.equal(snapshot.warnings.some((warning) => warning.startsWith('WORKBOOK_')), false);
+});
+
+test('workbook digest cache is invalidated when source metadata changes', async (context) => {
+  const root = await makeRoot(); context.after(() => rm(root, { recursive: true, force: true }));
+  await populateThroughVisualSpecs(root);
+  const workbookPath = path.join(root, '输出', '剧本资产制表.xlsx');
+  const initial = Buffer.from('initial trusted workbook');
+  const sha256 = createHash('sha256').update(initial).digest('hex');
+  await writeFile(workbookPath, initial);
+  await writeJson(root, 'cache/资产表范围.json', workbookReceipt(sha256));
+  const reader = createWorkbenchSnapshotReader(root);
+  assert.equal((await reader.getSnapshot()).pipeline.phase, 'waiting-generation');
+
+  await writeFile(workbookPath, Buffer.from('changed workbook with a different size'));
+  const changed = await reader.getSnapshot();
+  assert.equal(changed.pipeline.phase, 'excel');
+  assert.ok(changed.warnings.includes('WORKBOOK_RECEIPT_SHA_MISMATCH'));
 });
 
 test('reader never writes fixture files and reuses stable source state', async (context) => {

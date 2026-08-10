@@ -23,7 +23,7 @@ export type WorkbenchPipelineOverviewStudio = {
   activeProjectAvailable: boolean
   projectBusy: boolean
   activeProjectId: string | null
-  activeProjectHasRunningTask: boolean
+  pauseTaskAllowed: boolean
   pipelineActuallyRunning: boolean
   activePipelineStageId: string | null | undefined
   busyAction: string | null
@@ -34,7 +34,9 @@ export type WorkbenchPipelineOverviewStudio = {
   showSummaryProgressPercent: boolean
   showVisualSpecsCard: boolean
   stageTimingDisplay: StageTimingDisplay
-  startTaskAction: string
+  startTaskAction: string | null
+  startTaskAllowed: boolean
+  startTaskIntent: "start" | "resume" | "none"
   summaryProgress: number
   visualSpecsTask: JsonRecord | null
   pause: () => void
@@ -45,7 +47,7 @@ export function WorkbenchPipelineOverview({ studio }: { studio: WorkbenchPipelin
   const {
     activeProjectAvailable,
     projectBusy,
-    activeProjectHasRunningTask,
+    pauseTaskAllowed,
     activeProjectId,
     pipelineActuallyRunning,
     activePipelineStageId,
@@ -60,20 +62,26 @@ export function WorkbenchPipelineOverview({ studio }: { studio: WorkbenchPipelin
     stageTimingDisplay,
     start,
     startTaskAction,
+    startTaskAllowed,
+    startTaskIntent,
     summaryProgress,
     visualSpecsTask,
   } = studio
   const { activeStageElapsedSeconds, projectElapsedSeconds, stageElapsedSeconds } = (
     useProjectStageTimingDisplay(stageTimingDisplay, activeProjectId, activePipelineStageId)
   )
+  const startBusy = Boolean(startTaskAction && busyAction === startTaskAction)
+  const startTaskLabel = startTaskIntent === "start"
+    ? "开始任务"
+    : startTaskIntent === "resume" ? "继续任务" : "暂无可执行任务"
 
   return (
     <>
       <div className="flex flex-wrap justify-end gap-2 px-1" aria-label="流水线任务操作">
-        <Button onClick={start} disabled={!activeProjectAvailable || projectBusy || pendingAssetsReady || busyAction === startTaskAction}>
-          {busyAction === startTaskAction ? <LoaderCircle className="animate-spin" /> : <Play />}{startTaskAction === "finalize-after-confirmation" ? "继续任务" : "开始任务"}
+        <Button onClick={start} disabled={!activeProjectAvailable || !startTaskAllowed || projectBusy || pendingAssetsReady || startBusy}>
+          {startBusy ? <LoaderCircle className="animate-spin" /> : <Play />}{startTaskLabel}
         </Button>
-        <Button variant="destructive" onClick={pause} disabled={!activeProjectHasRunningTask || busyAction === "pause-task"}>
+        <Button variant="destructive" onClick={pause} disabled={!pauseTaskAllowed || busyAction === "pause-task"}>
           {busyAction === "pause-task" ? <LoaderCircle className="animate-spin" /> : <Pause />}暂停任务
         </Button>
       </div>

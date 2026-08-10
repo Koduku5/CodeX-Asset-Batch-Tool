@@ -3,22 +3,30 @@ import test from 'node:test'
 
 import { deriveWorkbenchExecutionState } from '../src/ui/services/workbench-execution-state.mjs'
 
-const snapshot = ({ phase = 'generation', state = 'active', activeStage = phase, taskId = 'asset-1' } = {}) => ({
+const snapshot = ({
+  phase = 'generation',
+  liveness = 'live',
+  stageId = phase,
+  taskId = 'asset-1',
+  resumable = false,
+} = {}) => ({
   pipeline: {
     phase,
-    state,
-    stages: [
-      { id: 'analysis', state: activeStage === 'analysis' ? 'active' : 'complete' },
-      { id: 'generation', state: activeStage === 'generation' ? 'active' : 'waiting' },
-    ],
-    currentTask: state === 'active' ? {
-      taskId,
-      startedAt: taskId === 'asset-1' ? '2026-08-10T08:00:00.000Z' : '2026-08-10T08:01:00.000Z',
-    } : null,
+    state: liveness === 'live' ? 'active' : liveness === 'unknown' ? 'warning' : 'waiting',
+    execution: {
+      liveness,
+      resumable,
+      owner: liveness === 'live' ? phase === 'generation' ? 'builtin-imagegen' : 'pipeline' : null,
+      stageId: liveness === 'unknown' ? null : stageId,
+      taskId: liveness === 'live' ? taskId : null,
+      startedAt: liveness === 'live'
+        ? taskId === 'asset-1' ? '2026-08-10T08:00:00.000Z' : '2026-08-10T08:01:00.000Z'
+        : null,
+    },
   },
 })
 
-test('active snapshot execution overrides a stale paused local task', () => {
+test('live server execution overrides a stale paused local task', () => {
   const state = deriveWorkbenchExecutionState({
     snapshot: snapshot(),
     statusSummary: { phase: 'waiting-generation', state: 'waiting' },
@@ -46,9 +54,67 @@ test('generation observation keeps one stable session across asset changes', () 
   assert.notEqual(first.generationObservation.startedAt, second.generationObservation.startedAt)
 })
 
-test('any active snapshot stage is authoritative while only generation creates an external observation', () => {
+test('stopped resumable analysis progress does not stay busy', () => {
   const state = deriveWorkbenchExecutionState({
-    snapshot: snapshot({ phase: 'analysis', activeStage: 'analysis' }),
+    snapshot: snapshot({ phase: 'analysis', liveness: 'stopped', stageId: 'analysis', resumable: true }),
+    localTaskBusy: false,
+    localTaskActuallyRunning: false,
+    localTaskStageId: null,
+  })
+
+  assert.equal(state.snapshotPipelineActive, false)
+  assert.equal(state.activePipelineStageId, null)
+  assert.equal(state.pipelineActuallyRunning, false)
+  assert.equal(state.projectBusy, false)
+  assert.equal(state.generationObservation, null)
+})
+
+test('a live local analysis task remains busy while the server snapshot catches up', () => {
+  const state = deriveWorkbenchExecutionState({
+    snapshot: snapshot({ phase: 'analysis', liveness: 'stopped', stageId: 'analysis', resumable: true }),
+    snapshotAvailable: true,
+    snapshotStale: false,
+    localTaskBusy: true,
+    localTaskActuallyRunning: true,
+    localTaskStageId: 'analysis',
+  })
+
+  assert.equal(state.activePipelineStageId, 'analysis')
+  assert.equal(state.pipelineActuallyRunning, true)
+  assert.equal(state.projectBusy, true)
+})
+
+test('a fresh live server stage wins over a local phase guess', () => {
+  const state = deriveWorkbenchExecutionState({
+    snapshot: snapshot({ phase: 'world-overview', stageId: 'world-overview' }),
+    snapshotAvailable: true,
+    snapshotStale: false,
+    localTaskBusy: true,
+    localTaskActuallyRunning: true,
+    localTaskStageId: 'analysis',
+  })
+
+  assert.equal(state.activePipelineStageId, 'world-overview')
+  assert.equal(state.snapshotPipelineActive, true)
+})
+
+test('a known stopped snapshot wins over an older active project summary', () => {
+  const state = deriveWorkbenchExecutionState({
+    snapshot: snapshot({ phase: 'analysis', liveness: 'stopped', stageId: null }),
+    statusSummary: { phase: 'generation', state: 'active' },
+    localTaskBusy: false,
+    localTaskActuallyRunning: false,
+    localTaskStageId: null,
+  })
+
+  assert.equal(state.snapshotPipelineActive, false)
+  assert.equal(state.projectBusy, false)
+})
+
+test('project summary supplies a conservative live fallback before a snapshot arrives', () => {
+  const state = deriveWorkbenchExecutionState({
+    snapshot: null,
+    statusSummary: { phase: 'analysis', state: 'active' },
     localTaskBusy: false,
     localTaskActuallyRunning: false,
     localTaskStageId: null,
@@ -57,35 +123,34 @@ test('any active snapshot stage is authoritative while only generation creates a
   assert.equal(state.activePipelineStageId, 'analysis')
   assert.equal(state.pipelineActuallyRunning, true)
   assert.equal(state.projectBusy, true)
-  assert.equal(state.generationObservation, null)
 })
 
-test('a known idle snapshot wins over stale active summary and falls back to local execution', () => {
+test('unknown server liveness fails closed without pretending work is running', () => {
   const state = deriveWorkbenchExecutionState({
-    snapshot: snapshot({ phase: 'analysis', state: 'waiting', activeStage: null }),
-    statusSummary: { phase: 'generation', state: 'active' },
-    localTaskBusy: true,
-    localTaskActuallyRunning: true,
-    localTaskStageId: 'split',
-  })
-
-  assert.equal(state.snapshotPipelineActive, false)
-  assert.equal(state.activePipelineStageId, 'split')
-  assert.equal(state.pipelineActuallyRunning, true)
-  assert.equal(state.projectBusy, true)
-})
-
-test('project summary supplies a conservative busy fallback before a snapshot arrives', () => {
-  const state = deriveWorkbenchExecutionState({
-    snapshot: null,
-    statusSummary: { phase: 'generation', state: 'active' },
+    snapshot: snapshot({ phase: 'analysis', liveness: 'unknown', stageId: null }),
     localTaskBusy: false,
     localTaskActuallyRunning: false,
     localTaskStageId: null,
   })
 
-  assert.equal(state.activePipelineStageId, 'generation')
-  assert.equal(state.pipelineActuallyRunning, true)
+  assert.equal(state.activePipelineStageId, null)
+  assert.equal(state.pipelineActuallyRunning, false)
   assert.equal(state.projectBusy, true)
-  assert.equal(state.generationObservation, null)
+})
+
+test('a retained snapshot fails closed while polling is stale', () => {
+  const state = deriveWorkbenchExecutionState({
+    snapshot: snapshot({ phase: 'analysis', liveness: 'stopped', stageId: null }),
+    snapshotAvailable: true,
+    snapshotStale: true,
+    statusSummary: { phase: 'analysis', state: 'waiting' },
+    localTaskBusy: false,
+    localTaskActuallyRunning: false,
+    localTaskStageId: null,
+  })
+
+  assert.equal(state.snapshotPipelineActive, false)
+  assert.equal(state.pipelineActuallyRunning, false)
+  assert.equal(state.activePipelineStageId, null)
+  assert.equal(state.projectBusy, true)
 })

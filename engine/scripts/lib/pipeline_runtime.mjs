@@ -64,6 +64,7 @@ export {
 
 export {
   currentProjectExecutionContext,
+  projectExecutionChildEnvironment,
   projectExecutionEnvironment,
   runWithProjectExecutionContext,
 } from "./pipeline-runtime/execution-context.mjs";

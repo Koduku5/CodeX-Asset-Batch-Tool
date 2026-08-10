@@ -8,6 +8,18 @@ export const DEFAULT_PIPELINE_SKILL_PATH = fileURLToPath(
   new URL('../../../skills/ka-script-pipeline/SKILL.md', import.meta.url)
 );
 
+const PIPELINE_STAGE_BY_ACTION = Object.freeze({
+  'environment-check': 'split',
+  split: 'split',
+  'analyze-screenplay': 'analysis',
+  'build-world-overview': 'world-overview',
+  'complete-asset-visual-specs': 'asset-visual-specs',
+  'finalize-after-confirmation': 'asset-visual-specs',
+  'validate-and-build-workbook': 'excel',
+  'build-builtin-queue': 'excel',
+  'classify-prompt-branches': 'excel'
+});
+
 const makeCodexAgentCommand = (action, projectRoot, pipelineSkillPath, runtimeConfig) => ({
   executable: process.execPath,
   arguments: [
@@ -174,26 +186,31 @@ const BASE_ACTION_SPECS = Object.freeze({
   })
 });
 
+const PENDING_ASSET_CHECKPOINT_SPEC = Object.freeze({
+  pipelineStage: 'asset-visual-specs',
+  requiredFiles: Object.freeze([]),
+  makeCommands(projectRoot) {
+    return [{ checkpoint: 'pending-assets', cwd: projectRoot }];
+  }
+});
+
 const FULL_PIPELINE_STEPS = Object.freeze([
   'environment-check',
   'split',
   'analyze-screenplay',
   'build-world-overview',
-  Object.freeze({
-    requiredFiles: Object.freeze([]),
-    makeCommands(projectRoot) {
-      return [{ checkpoint: 'pending-assets', cwd: projectRoot }];
-    }
-  }),
+  PENDING_ASSET_CHECKPOINT_SPEC,
   'complete-asset-visual-specs',
   'validate-and-build-workbook'
 ]);
 const FINALIZE_AFTER_CONFIRMATION_STEPS = Object.freeze([
+  PENDING_ASSET_CHECKPOINT_SPEC,
   'complete-asset-visual-specs',
   'validate-and-build-workbook'
 ]);
 const ANALYZE_SCREENPLAY_STEPS = Object.freeze(['split', 'analyze-screenplay']);
 const SCOPED_WORKBOOK_FINALIZE_SPEC = Object.freeze({
+  pipelineStage: 'excel',
   requiredFiles: BASE_ACTION_SPECS['validate-and-build-workbook'].requiredFiles,
   makeCommands(projectRoot, [pythonRunner, validateRecords, nodeRunner, buildWorkbook], _pipelineSkillPath, taskOptions) {
     return [{
@@ -218,14 +235,24 @@ const SCOPED_WORKBOOK_FINALIZE_SPEC = Object.freeze({
 });
 const SCOPED_WORKBOOK_STEPS = Object.freeze([
   'environment-check', 'split', 'analyze-screenplay', 'build-world-overview',
-  Object.freeze({
-    requiredFiles: Object.freeze([]),
-    makeCommands(projectRoot) {
-      return [{ checkpoint: 'pending-assets', cwd: projectRoot }];
-    }
-  }),
+  PENDING_ASSET_CHECKPOINT_SPEC,
   'complete-asset-visual-specs', SCOPED_WORKBOOK_FINALIZE_SPEC
 ]);
+
+const resumableSteps = (steps, phase, { resetInterruptedAnalysis = false } = {}) => {
+  if (phase === 'split') return steps;
+  if (phase === 'analysis') {
+    return Object.freeze([
+      'environment-check',
+      ...(resetInterruptedAnalysis ? ['split'] : []),
+      ...steps.slice(2)
+    ]);
+  }
+  if (phase === 'world-overview') return Object.freeze(['environment-check', ...steps.slice(3)]);
+  if (phase === 'asset-visual-specs') return Object.freeze(['environment-check', ...steps.slice(4)]);
+  if (phase === 'excel') return Object.freeze([steps.at(-1)]);
+  return null;
+};
 
 const makeSequencedActionSpec = (actions) => {
   const steps = Object.freeze(actions.map((action) => Object.freeze({
@@ -241,7 +268,11 @@ const makeSequencedActionSpec = (actions) => {
         const stepFiles = runtimeFiles.slice(offset, offset + spec.requiredFiles.length);
         offset += spec.requiredFiles.length;
         if (id === 'split' && Number.isInteger(taskOptions?.resumeAnalysisEpisode)) return [];
-        return spec.makeCommands(projectRoot, stepFiles, pipelineSkillPath, taskOptions);
+        const pipelineStage = id === 'environment-check'
+          ? null
+          : spec.pipelineStage ?? PIPELINE_STAGE_BY_ACTION[id] ?? null;
+        return spec.makeCommands(projectRoot, stepFiles, pipelineSkillPath, taskOptions)
+          .map((command) => pipelineStage ? { ...command, pipelineStage } : command);
       });
     }
   });
@@ -254,5 +285,22 @@ export const ACTION_SPECS = Object.freeze({
   'finalize-after-confirmation': makeSequencedActionSpec(FINALIZE_AFTER_CONFIRMATION_STEPS),
   'run-full-pipeline': makeSequencedActionSpec(FULL_PIPELINE_STEPS)
 });
+
+export const resolvePipelineActionSpec = (action, {
+  pipelinePhase,
+  resetInterruptedAnalysis = false
+} = {}) => {
+  if (action === 'run-full-pipeline') {
+    const steps = resumableSteps(FULL_PIPELINE_STEPS, pipelinePhase, { resetInterruptedAnalysis });
+    return steps ? makeSequencedActionSpec(steps) : null;
+  }
+  if (action === 'build-scoped-workbook') {
+    const steps = resumableSteps(SCOPED_WORKBOOK_STEPS, pipelinePhase, { resetInterruptedAnalysis });
+    return steps ? makeSequencedActionSpec(steps) : null;
+  }
+  return ACTION_SPECS[action] ?? null;
+};
+
+export const pipelinePhaseForTaskAction = (action) => PIPELINE_STAGE_BY_ACTION[action] ?? null;
 
 export const PIPELINE_TASK_ACTIONS = Object.freeze(Object.keys(ACTION_SPECS));

@@ -14,12 +14,16 @@ export function deriveActivePipelineState({
   activeTask,
   activeProjectHasRunningTask,
   activeTaskActuallyRunning,
+  snapshotAvailable,
+  snapshotStale,
 }: {
   snapshot: JsonRecord | null
   activeProject: ProjectCard | null
   activeTask: JsonRecord | null
   activeProjectHasRunningTask: boolean
   activeTaskActuallyRunning: boolean
+  snapshotAvailable: boolean
+  snapshotStale: boolean
 }) {
   const rawPipelinePhase = snapshot?.pipeline?.phase ?? activeProject?.statusSummary?.phase ?? "split"
   const activeTaskStageId = activeProjectHasRunningTask
@@ -27,11 +31,32 @@ export function deriveActivePipelineState({
       ? rawPipelinePhase === "waiting-generation" || rawPipelinePhase === "complete" ? "excel" : rawPipelinePhase
       : TASK_STAGE_BY_ACTION[activeTask?.action]
     : null
+  const snapshotIsFresh = snapshotAvailable && !snapshotStale
+  const serverPauseTaskId = snapshotIsFresh
+    && snapshot?.pipeline?.control?.canPause === true
+    && snapshot?.pipeline?.execution?.liveness === "live"
+    && snapshot?.pipeline?.execution?.owner === "pipeline"
+    && typeof snapshot?.pipeline?.execution?.taskId === "string"
+      ? snapshot.pipeline.execution.taskId
+      : null
+  const localPauseTaskId = ["queued", "running"].includes(String(activeTask?.status))
+    && typeof activeTask?.taskId === "string"
+      ? activeTask.taskId
+      : null
+  // A verified server task id is authoritative; the local id bridges the
+  // short window before the newly acquired lease appears in the next poll.
+  const pauseTaskId = activeTask?.status === "pausing"
+    ? null
+    : serverPauseTaskId ?? localPauseTaskId
   return {
     rawPipelinePhase,
     activeTaskStageId,
+    pauseTaskAllowed: pauseTaskId !== null,
+    pauseTaskId,
     ...deriveWorkbenchExecutionState({
       snapshot,
+      snapshotAvailable,
+      snapshotStale,
       statusSummary: activeProject?.statusSummary,
       localTaskBusy: activeProjectHasRunningTask,
       localTaskActuallyRunning: activeTaskActuallyRunning,
@@ -48,6 +73,8 @@ export function derivePipelinePresentation({
   pipelineActuallyRunning,
   activePipelineStageId,
   rawPipelinePhase,
+  snapshotAvailable,
+  snapshotStale,
 }: {
   snapshot: JsonRecord | null
   activeProject: ProjectCard | null
@@ -55,6 +82,8 @@ export function derivePipelinePresentation({
   pipelineActuallyRunning: boolean
   activePipelineStageId: string | null | undefined
   rawPipelinePhase: string
+  snapshotAvailable: boolean
+  snapshotStale: boolean
 }) {
   const summary = activeProject?.statusSummary ?? {}
   const batchCounts = snapshot?.batch?.counts ?? {}
@@ -73,9 +102,15 @@ export function derivePipelinePresentation({
   const pendingAssetsReady = pendingAssetCount > 0
     && pipelineStages.find((stage: JsonRecord) => stage.id === "analysis")?.state === "complete"
     && pipelineStages.find((stage: JsonRecord) => stage.id === "world-overview")?.state === "complete"
-  const startTaskAction = pendingAssetCount === 0 && rawPipelinePhase === "asset-visual-specs"
-    ? "finalize-after-confirmation"
-    : "run-full-pipeline"
+  const pipelineControl = snapshot?.pipeline?.control
+  const startTaskAction = typeof pipelineControl?.nextAction === "string"
+    ? pipelineControl.nextAction
+    : null
+  const startTaskAllowed = snapshotAvailable && !snapshotStale
+    && pipelineControl?.canStart === true && startTaskAction !== null
+  const startTaskIntent: "start" | "resume" | "none" = ["start", "resume", "none"].includes(String(pipelineControl?.intent))
+    ? pipelineControl.intent
+    : "none"
   const displayPipelineStages = pipelineStages.map((stage: JsonRecord) => {
     if (pipelineActuallyRunning && activePipelineStageId === stage.id) return { ...stage, state: "active" }
     if (!pipelineActuallyRunning && activeTask?.status === "paused" && stage.state === "active") return { ...stage, state: "warning" }
@@ -138,6 +173,8 @@ export function derivePipelinePresentation({
     showSummaryProgressPercent,
     showVisualSpecsCard,
     startTaskAction,
+    startTaskAllowed,
+    startTaskIntent,
     summary,
     summaryProgress,
     visualSpecsTask,

@@ -18,6 +18,17 @@ export const projectExecutionEnvironment = () => {
   return context ? { KA_PROJECT_EXECUTION_ID: context.executionId } : {};
 };
 
+export const projectExecutionChildEnvironment = (source = {}) => {
+  if (!source || typeof source !== 'object' || Array.isArray(source)) {
+    throw new TypeError('child environment must be an object');
+  }
+  const sanitized = Object.fromEntries(Object.entries(source).filter(
+    ([key, value]) => key.toUpperCase() !== 'KA_PROJECT_EXECUTION_ID'
+      && typeof value === 'string'
+  ));
+  return { ...sanitized, ...projectExecutionEnvironment() };
+};
+
 export const runWithProjectExecutionContext = (context, operation) => {
   if (typeof operation !== "function") throw new TypeError("operation must be a function");
   const normalized = normalizeContext(context);

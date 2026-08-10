@@ -1,5 +1,11 @@
-import { resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+
+import {
+  classifyProjectExecutionLease,
+  readProjectExecutionLease,
+  runWithProjectExecutionContext
+} from '../../engine/scripts/lib/pipeline_runtime.mjs';
 
 import { createPromptBranchClassificationSession } from './prompt-branch-classification.mjs';
 import { readCodexModelLabel } from './codex-runtime-config.mjs';
@@ -410,26 +416,108 @@ export async function runCodexAgentAction(input, {
   }
 }
 
-const cliMain = async () => {
-  if (process.argv.length !== 7) {
+const executionIdFromEnvironment = (environment) => {
+  const matches = Object.entries(environment ?? {})
+    .filter(([key]) => key.toUpperCase() === 'KA_PROJECT_EXECUTION_ID');
+  if (matches.length !== 1) {
+    throw workerError('PROJECT_EXECUTION_LOST', 'Agent worker 缺少唯一的项目执行上下文');
+  }
+  const executionId = matches[0][1];
+  if (typeof executionId !== 'string' || !/^execution-[a-f0-9]{32}$/u.test(executionId)) {
+    throw workerError('PROJECT_EXECUTION_INVALID', 'Agent worker 的项目执行上下文无效');
+  }
+  return executionId;
+};
+
+const WORKER_LEASE_AUTHORIZATION = Object.freeze({
+  'analyze-screenplay': new Set([
+    'analyze-screenplay:analysis',
+    'run-full-pipeline:analysis',
+    'build-scoped-workbook:analysis'
+  ]),
+  'build-world-overview': new Set([
+    'build-world-overview:world-overview',
+    'run-full-pipeline:world-overview',
+    'build-scoped-workbook:world-overview'
+  ]),
+  'complete-asset-visual-specs': new Set([
+    'complete-asset-visual-specs:asset-visual-specs',
+    'run-full-pipeline:asset-visual-specs',
+    'build-scoped-workbook:asset-visual-specs',
+    'finalize-after-confirmation:asset-visual-specs'
+  ]),
+  'classify-prompt-branches': new Set([
+    'classify-prompt-branches:excel'
+  ])
+});
+
+const workerActionAuthorizedByLease = (workerAction, lease) => (
+  WORKER_LEASE_AUTHORIZATION[workerAction]?.has(`${lease?.action}:${lease?.phase}`) === true
+);
+
+export const runCodexAgentWorkerCli = async ({
+  argv = process.argv,
+  environment = process.env,
+  signal = null,
+  runAction = runCodexAgentAction,
+  canonicalizeProject = canonicalProject,
+  readExecutionLease = readProjectExecutionLease,
+  classifyExecutionLease = classifyProjectExecutionLease
+} = {}) => {
+  if (!Array.isArray(argv) || argv.length !== 7) {
     throw workerError('INVALID_WORKER_INPUT', 'Agent worker 只接受固定动作、项目根、软件级 Skill 路径和模型配置');
   }
+  const request = exactWorkerInput({
+    action: argv[2],
+    projectRoot: argv[3],
+    runtimeConfig: {
+      model: argv[5] || null,
+      reasoningEffort: argv[6] || null
+    }
+  });
+  const executionId = executionIdFromEnvironment(environment);
+  const projectRoot = await canonicalizeProject(request.projectRoot);
+  let lease;
+  try {
+    lease = await readExecutionLease(join(projectRoot, 'cache'));
+  } catch (error) {
+    throw workerError('PROJECT_EXECUTION_INVALID', 'Agent worker 无法校验项目执行租约', error);
+  }
+  if (!lease || lease.owner !== 'pipeline' || lease.executionId !== executionId) {
+    throw workerError('PROJECT_EXECUTION_MISMATCH', 'Agent worker 与当前项目执行租约不匹配');
+  }
+  let classification;
+  try {
+    classification = await classifyExecutionLease(lease);
+  } catch (error) {
+    throw workerError('PROJECT_EXECUTION_INVALID', 'Agent worker 无法确认项目执行租约状态', error);
+  }
+  if (classification !== 'active') {
+    throw workerError('PROJECT_EXECUTION_LOST', 'Agent worker 的项目执行租约已失效');
+  }
+  if (!workerActionAuthorizedByLease(request.action, lease)) {
+    throw workerError(
+      'PROJECT_EXECUTION_ACTION_MISMATCH',
+      'Agent worker 动作未获当前项目执行租约授权'
+    );
+  }
+  return runWithProjectExecutionContext({ executionId, owner: 'pipeline' }, () => runAction(
+    {
+      action: request.action,
+      projectRoot,
+      runtimeConfig: request.runtimeConfig
+    },
+    { signal, pipelineSkillPath: argv[4] }
+  ));
+};
+
+const cliMain = async () => {
   const controller = new AbortController();
   const interrupt = () => controller.abort();
   process.once('SIGINT', interrupt);
   process.once('SIGTERM', interrupt);
   try {
-    await runCodexAgentAction(
-      {
-        action: process.argv[2],
-        projectRoot: process.argv[3],
-        runtimeConfig: {
-          model: process.argv[5] || null,
-          reasoningEffort: process.argv[6] || null
-        }
-      },
-      { signal: controller.signal, pipelineSkillPath: process.argv[4] }
-    );
+    await runCodexAgentWorkerCli({ signal: controller.signal });
   } finally {
     process.removeListener('SIGINT', interrupt);
     process.removeListener('SIGTERM', interrupt);

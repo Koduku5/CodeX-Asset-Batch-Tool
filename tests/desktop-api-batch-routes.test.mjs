@@ -155,7 +155,7 @@ test('legacy API settings cannot launch a batch and the sole desktop launch is s
   const batchLauncher = entry.slice(entry.indexOf('const startApiBatch'), entry.indexOf('let exiting'));
   assert.doesNotMatch(childWhitelist, /KA_PROJECT_EXECUTION_ID/u);
   assert.doesNotMatch(folderOpener, /projectExecutionEnvironment/u);
-  assert.match(batchLauncher, /\.\.\.projectExecutionEnvironment\(\)/u);
+  assert.match(batchLauncher, /\.\.\.projectExecutionChildEnvironment\(safeChildEnvironment\(\)\)/u);
   const formalStart = routes.slice(routes.indexOf('const startApiBatchMatch'), routes.indexOf('const handoffMatch'));
   assert.match(formalStart, /taskRunner\.withApiBatchIdle\(projectId, operation/u);
   assert.doesNotMatch(formalStart, /resume-api-batch/u);

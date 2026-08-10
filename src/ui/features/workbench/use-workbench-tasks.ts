@@ -103,11 +103,17 @@ export function useWorkbenchTasks({
     }
   }, [notify, recordProjectTask, refreshProjects])
 
-  const pauseCurrentTask = React.useCallback(async () => {
-    if (!activeProjectId || !activeTask?.taskId || !["queued", "running"].includes(activeTask.status)) return false
+  const pauseCurrentTask = React.useCallback(async (explicitTaskId?: string | null) => {
+    const localTaskId = ["queued", "running"].includes(String(activeTask?.status))
+      ? String(activeTask?.taskId ?? "").trim()
+      : ""
+    const taskId = typeof explicitTaskId === "string" && explicitTaskId.trim()
+      ? explicitTaskId.trim()
+      : localTaskId
+    if (!activeProjectId || !taskId) return false
     setBusyAction("pause-task")
     try {
-      const paused = await controlAdapter.pauseTask({ projectId: activeProjectId, taskId: activeTask.taskId })
+      const paused = await controlAdapter.pauseTask({ projectId: activeProjectId, taskId })
       recordProjectTask(activeProjectId, paused)
       setTaskLogOpen(false)
       notify("暂停请求已发送，后台执行进程正在停止", "warning")

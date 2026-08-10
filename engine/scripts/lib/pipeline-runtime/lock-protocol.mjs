@@ -288,7 +288,9 @@ export const acquirePipelineLock = async (lockPath, payload, options) => (
 export const rotatePipelineLock = async (lockPath, expected, payload = {}) => {
   return withLockMutation(lockPath, async () => {
     const current = await requirePipelineLock(lockPath, expected);
-    if (current.leaseMode !== "durable") {
+    const transientProjectExecution = current.leaseMode === "transient"
+      && current.kind === "project_execution";
+    if (current.leaseMode !== "durable" && !transientProjectExecution) {
       throw new Error("只有 durable 流水线锁允许轮换会话令牌");
     }
     const expectedExecutionId = executionIdForLock(expected);
@@ -303,14 +305,14 @@ export const rotatePipelineLock = async (lockPath, expected, payload = {}) => {
       ...current,
       ...boundPayload,
       protocolVersion: PIPELINE_LOCK_PROTOCOL_VERSION,
-      leaseMode: "durable",
+      leaseMode: current.leaseMode,
       processId: process.pid,
       processStartTime: currentProcessStartTime,
       host: currentHost,
-      token: crypto.randomUUID(),
-      createdAt: now,
+      token: transientProjectExecution ? current.token : crypto.randomUUID(),
+      createdAt: transientProjectExecution ? current.createdAt : now,
       updatedAt: now,
-      resumedFromTokenHash: sha256(current.token),
+      ...(transientProjectExecution ? {} : { resumedFromTokenHash: sha256(current.token) }),
     };
     await writeJsonAtomic(lockPath, rotated);
     return rotated;

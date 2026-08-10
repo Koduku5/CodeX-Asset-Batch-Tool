@@ -14,7 +14,7 @@ import {
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-import { projectExecutionEnvironment } from '../../engine/scripts/lib/pipeline_runtime.mjs';
+import { projectExecutionChildEnvironment } from '../../engine/scripts/lib/pipeline_runtime.mjs';
 import {
   CLASSIFICATION_VERSION,
   SHA256_PATTERN,
@@ -119,7 +119,7 @@ const runFixedBuildQueue = async ({ projectRoot, nodeRunner, buildScript, signal
         projectRoot
       ], {
         cwd: projectRoot,
-        env: { ...safeEnvironment(process.env), ...projectExecutionEnvironment() },
+        env: projectExecutionChildEnvironment(safeEnvironment(process.env)),
         shell: false,
         windowsHide: true,
         stdio: ['ignore', 'pipe', 'pipe'],

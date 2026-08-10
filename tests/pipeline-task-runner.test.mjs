@@ -86,6 +86,74 @@ const sequenceClock = () => {
   return () => new Date(Date.UTC(2026, 7, 4, 0, 0, tick++));
 };
 
+const authorityPhaseForAction = (action) => ({
+  'run-full-pipeline': 'split',
+  'finalize-after-confirmation': 'asset-visual-specs',
+  'validate-and-build-workbook': 'excel'
+}[action] ?? 'split');
+
+const makeAuthorityHarness = ({
+  phase = ({ action }) => authorityPhaseForAction(action),
+  pendingCount = () => 0,
+  screenplayCount = () => 1,
+  stages = () => [],
+  onRenew = () => {}
+} = {}) => {
+  let sequence = 0;
+  let active = null;
+  let request = null;
+  return {
+    dependencies: {
+      renewProjectExecution: async (lease, patch) => {
+        const renewed = { ...lease, ...patch, token: `token-renewed-${sequence}-${patch.phase ?? 'same'}` };
+        active = renewed;
+        onRenew(patch, renewed);
+        return renewed;
+      },
+      readWorkbenchSnapshot: async () => {
+        const selectedPhase = phase(request);
+        return {
+          schemaVersion: 2,
+          pipeline: {
+            phase: selectedPhase,
+            state: 'active',
+            stages: stages(request),
+            currentTask: { taskId: active.executionId },
+            execution: {
+              liveness: 'live',
+              resumable: false,
+              owner: 'pipeline',
+              stageId: selectedPhase,
+              taskId: active.taskId,
+              startedAt: active.startedAt
+            }
+          },
+          screenplay: { known: true, count: screenplayCount(request) },
+          pending: { known: true, count: pendingCount(request) }
+        };
+      }
+    },
+    start(runner, input) {
+      sequence += 1;
+      request = input;
+      const executionId = `execution-${sequence.toString(16).padStart(32, '0')}`;
+      const lease = {
+        projectId: input.projectId,
+        executionId,
+        owner: 'pipeline',
+        state: 'queued',
+        phase: authorityPhaseForAction(input.action),
+        action: input.action,
+        taskId: null,
+        token: `token-original-${sequence}`,
+        startedAt: '2026-08-04T00:00:00.000Z'
+      };
+      active = lease;
+      return runner.startTask(input, { executionLease: lease });
+    }
+  };
+};
+
 test('only fixed script and Agent actions with fixed request fields are accepted', async (context) => {
   const root = await makeProjectRoot();
   context.after(() => rm(root, { recursive: true, force: true }));
@@ -250,6 +318,10 @@ test('full pipeline resumes an interrupted episode without rerunning screenplay 
   ]);
   const calls = [];
   const children = [];
+  const authority = makeAuthorityHarness({
+    phase: () => 'analysis',
+    stages: () => [{ id: 'analysis', state: 'active' }]
+  });
   const runner = createPipelineTaskRunner({
     resolveProjectRoot: async () => root,
     materializeProjectRuntime: async () => {},
@@ -260,11 +332,12 @@ test('full pipeline resumes an interrupted episode without rerunning screenplay 
       children.push(child);
       return child;
     },
-    createTaskId: () => 'task-full-pipeline-resume'
+    createTaskId: () => 'task-full-pipeline-resume',
+    ...authority.dependencies
   });
   const canonicalRoot = await realpath(root);
   const canonicalSkill = await realpath(software.skillPath);
-  const task = runner.startTask({ projectId: 'alpha', action: 'run-full-pipeline' });
+  const task = authority.start(runner, { projectId: 'alpha', action: 'run-full-pipeline' });
 
   await waitFor(() => calls.length, (length) => length === 1);
   assert.equal(path.basename(calls[0][1].at(-2)), 'check_environment.ps1');
@@ -334,6 +407,7 @@ test('run-full-pipeline executes the fixed non-image pipeline in order', async (
   context.after(() => rm(software.softwareRoot, { recursive: true, force: true }));
   const calls = [];
   const children = [];
+  const authority = makeAuthorityHarness();
   const runner = createPipelineTaskRunner({
     resolveProjectRoot: async () => root,
     materializeProjectRuntime: async () => {},
@@ -344,7 +418,8 @@ test('run-full-pipeline executes the fixed non-image pipeline in order', async (
       children.push(child);
       return child;
     },
-    createTaskId: () => 'task-full-pipeline'
+    createTaskId: () => 'task-full-pipeline',
+    ...authority.dependencies
   });
   const canonicalRoot = await realpath(root);
   const canonicalSkill = await realpath(software.skillPath);
@@ -376,7 +451,7 @@ test('run-full-pipeline executes the fixed non-image pipeline in order', async (
     ]]
   ];
 
-  const task = runner.startTask({ projectId: 'alpha', action: 'run-full-pipeline' });
+  const task = authority.start(runner, { projectId: 'alpha', action: 'run-full-pipeline' });
   for (let index = 0; index < expected.length; index += 1) {
     await waitFor(() => calls.length, (length) => length === index + 1);
     const [executable, argumentsList, options] = calls[index];
@@ -399,6 +474,173 @@ test('run-full-pipeline executes the fixed non-image pipeline in order', async (
   assert.match(complete.log.text, /step 7 complete/u);
 });
 
+test('authoritative continuation runs only the Excel action and rejects stages beyond the pipeline boundary', async (context) => {
+  const root = await makeProjectRoot();
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const calls = [];
+  const children = [];
+  let phase = 'excel';
+  let taskNumber = 0;
+  const authority = makeAuthorityHarness({
+    phase: () => phase,
+    stages: () => [{ id: 'analysis', state: 'complete' }]
+  });
+  const runner = createPipelineTaskRunner({
+    resolveProjectRoot: async () => root,
+    materializeProjectRuntime: async () => {},
+    spawnImpl: (...args) => {
+      calls.push(args);
+      const child = makeChild();
+      children.push(child);
+      return child;
+    },
+    createTaskId: () => `task-planned-${++taskNumber}`,
+    ...authority.dependencies
+  });
+
+  const excel = authority.start(runner, {
+    projectId: 'alpha', action: 'validate-and-build-workbook'
+  });
+  for (let index = 0; index < 2; index += 1) {
+    await waitFor(() => calls.length, (length) => length === index + 1);
+    children[index].emit('close', 0);
+  }
+  await waitFor(() => runner.getTask(excel.taskId), (task) => task.status === 'succeeded');
+  assert.equal(calls.length, 2);
+  assert.match(calls[0][1].join(' '), /validate_asset_records\.py/u);
+  assert.match(calls[1][1].join(' '), /build_workbook\.mjs/u);
+  assert.equal(calls.some(([executable, args]) => executable === process.execPath
+    || args.some((value) => /extract_screenplay|check_environment/u.test(value))), false);
+
+  phase = 'waiting-generation';
+  const blocked = authority.start(runner, { projectId: 'alpha', action: 'run-full-pipeline' });
+  const failed = await waitFor(() => runner.getTask(blocked.taskId), (task) => task.status === 'failed');
+  assert.equal(calls.length, 2);
+  assert.match(failed.log.text, /当前项目状态不允许执行请求的流水线动作/u);
+});
+
+test('stale continuation actions and malformed phases fail before any child process starts', async (context) => {
+  const root = await makeProjectRoot();
+  context.after(() => rm(root, { recursive: true, force: true }));
+  let phase = 'asset-visual-specs';
+  let pending = 1;
+  let taskNumber = 0;
+  const calls = [];
+  const authority = makeAuthorityHarness({
+    phase: () => phase,
+    pendingCount: () => pending,
+    stages: () => [{ id: 'analysis', state: 'complete' }]
+  });
+  const runner = createPipelineTaskRunner({
+    resolveProjectRoot: async () => root,
+    materializeProjectRuntime: async () => {},
+    spawnImpl: (...args) => {
+      calls.push(args);
+      return makeChild();
+    },
+    createTaskId: () => `task-stale-continuation-${++taskNumber}`,
+    ...authority.dependencies
+  });
+
+  const cases = [
+    { action: 'finalize-after-confirmation', nextPhase: 'asset-visual-specs', nextPending: 1 },
+    { action: 'validate-and-build-workbook', nextPhase: 'asset-visual-specs', nextPending: 0 },
+    { action: 'finalize-after-confirmation', nextPhase: 'excel', nextPending: 0 },
+    { action: 'run-full-pipeline', nextPhase: 'not-a-phase', nextPending: 0 }
+  ];
+  for (const item of cases) {
+    phase = item.nextPhase;
+    pending = item.nextPending;
+    const task = authority.start(runner, { projectId: 'alpha', action: item.action });
+    const failed = await waitFor(
+      () => runner.getTask(task.taskId),
+      (candidate) => candidate.status === 'failed'
+    );
+    assert.equal(failed.exitCode, null);
+  }
+  assert.equal(calls.length, 0);
+});
+
+test('finalization rechecks pending assets immediately before starting the visual worker', async (context) => {
+  const root = await makeProjectRoot();
+  context.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(path.join(root, 'cache'), { recursive: true });
+  await writeFile(path.join(root, 'cache', '待确认记录.json'), JSON.stringify([{
+    pendingId: 'PENDING-CHAR-0123456789abcdef',
+    status: 'pending',
+    draftAsset: { assetName: '待确认角色' }
+  }]), 'utf8');
+  const calls = [];
+  const authority = makeAuthorityHarness({
+    phase: () => 'asset-visual-specs',
+    pendingCount: () => 0
+  });
+  const runner = createPipelineTaskRunner({
+    resolveProjectRoot: async () => root,
+    materializeProjectRuntime: async () => {},
+    spawnImpl: (...args) => {
+      calls.push(args);
+      return makeChild();
+    },
+    createTaskId: () => 'task-finalize-pending-race',
+    ...authority.dependencies
+  });
+
+  const task = authority.start(runner, {
+    projectId: 'alpha', action: 'finalize-after-confirmation'
+  });
+  const paused = await waitFor(
+    () => runner.getTask(task.taskId),
+    (candidate) => candidate.status === 'paused'
+  );
+  assert.match(paused.log.text, /1 项待确认资产/u);
+  assert.equal(calls.length, 0);
+});
+
+test('resumed pipeline renews its execution lease as planned stages advance', async (context) => {
+  const root = await makeProjectRoot();
+  const software = await makePipelineSkill();
+  context.after(() => rm(root, { recursive: true, force: true }));
+  context.after(() => rm(software.softwareRoot, { recursive: true, force: true }));
+  const renewals = [];
+  const releases = [];
+  const children = [];
+  const authority = makeAuthorityHarness({
+    phase: () => 'world-overview',
+    stages: () => [{ id: 'analysis', state: 'complete' }],
+    onRenew: (patch) => renewals.push(patch)
+  });
+  const runner = createPipelineTaskRunner({
+    resolveProjectRoot: async () => root,
+    materializeProjectRuntime: async () => {},
+    pipelineSkillPath: software.skillPath,
+    releaseProjectExecution: async (lease) => { releases.push(lease); },
+    spawnImpl: () => {
+      const child = makeChild();
+      children.push(child);
+      return child;
+    },
+    createTaskId: () => 'task-renewed-stages',
+    ...authority.dependencies
+  });
+
+  const task = authority.start(runner, { projectId: 'alpha', action: 'run-full-pipeline' });
+  for (let index = 0; index < 5; index += 1) {
+    await waitFor(() => children.length, (length) => length === index + 1);
+    children[index].emit('close', 0);
+  }
+  await waitFor(() => runner.getTask(task.taskId), (candidate) => candidate.status === 'succeeded');
+  assert.deepEqual(renewals.map(({ phase }) => phase).filter(Boolean), [
+    'world-overview', 'asset-visual-specs', 'excel'
+  ]);
+  assert.equal(renewals[0].state, 'queued');
+  assert.equal(renewals.every(({ taskId }) => taskId === task.taskId), true);
+  assert.equal(renewals.filter(({ phase }) => phase).every(({ state }) => state === 'running'), true);
+  assert.equal(releases.length, 1);
+  assert.equal(releases[0].phase, 'excel');
+  assert.match(releases[0].token, /^token-renewed-/u);
+});
+
 test('full pipeline pauses at the human confirmation checkpoint and continuation starts after it', async (context) => {
   const root = await makeProjectRoot();
   const software = await makePipelineSkill();
@@ -413,6 +655,7 @@ test('full pipeline pauses at the human confirmation checkpoint and continuation
   const calls = [];
   const children = [];
   let taskNumber = 0;
+  const authority = makeAuthorityHarness();
   const runner = createPipelineTaskRunner({
     resolveProjectRoot: async () => root,
     materializeProjectRuntime: async () => {},
@@ -423,10 +666,11 @@ test('full pipeline pauses at the human confirmation checkpoint and continuation
       children.push(child);
       return child;
     },
-    createTaskId: () => `task-confirmation-${++taskNumber}`
+    createTaskId: () => `task-confirmation-${++taskNumber}`,
+    ...authority.dependencies
   });
 
-  const full = runner.startTask({ projectId: 'alpha', action: 'run-full-pipeline' });
+  const full = authority.start(runner, { projectId: 'alpha', action: 'run-full-pipeline' });
   for (let index = 0; index < 4; index += 1) {
     await waitFor(() => calls.length, (length) => length === index + 1);
     children[index].emit('close', 0);
@@ -444,7 +688,9 @@ test('full pipeline pauses at the human confirmation checkpoint and continuation
     draftAsset: { assetName: '赵总' }
   }]), 'utf8');
   const continuationOffset = calls.length;
-  const continuation = runner.startTask({ projectId: 'alpha', action: 'finalize-after-confirmation' });
+  const continuation = authority.start(runner, {
+    projectId: 'alpha', action: 'finalize-after-confirmation'
+  });
   for (let index = 0; index < 3; index += 1) {
     await waitFor(() => calls.length, (length) => length === continuationOffset + index + 1);
     children[continuationOffset + index].emit('close', 0);
@@ -510,6 +756,7 @@ test('validate-and-build-workbook waits for validation before starting workbook 
   context.after(() => rm(root, { recursive: true, force: true }));
   const children = [];
   const calls = [];
+  const authority = makeAuthorityHarness({ phase: () => 'excel' });
   const runner = createPipelineTaskRunner({
     resolveProjectRoot: async () => root,
     materializeProjectRuntime: async () => {},
@@ -519,10 +766,13 @@ test('validate-and-build-workbook waits for validation before starting workbook 
       calls.push(args);
       return child;
     },
-    createTaskId: () => 'task-validate-workbook'
+    createTaskId: () => 'task-validate-workbook',
+    ...authority.dependencies
   });
 
-  const task = runner.startTask({ projectId: 'alpha', action: 'validate-and-build-workbook' });
+  const task = authority.start(runner, {
+    projectId: 'alpha', action: 'validate-and-build-workbook'
+  });
   await waitFor(() => runner.getTask(task.taskId), (value) => children.length === 1 && value.status === 'running');
   const canonicalRoot = await realpath(root);
   assert.deepEqual(calls[0][1].slice(-3), [
@@ -554,6 +804,7 @@ test('a failed sequence step prevents later commands and releases the project', 
   context.after(() => rm(root, { recursive: true, force: true }));
   const children = [];
   let taskNumber = 0;
+  const authority = makeAuthorityHarness({ phase: () => 'excel' });
   const runner = createPipelineTaskRunner({
     resolveProjectRoot: async () => root,
     materializeProjectRuntime: async () => {},
@@ -562,10 +813,13 @@ test('a failed sequence step prevents later commands and releases the project', 
       children.push(child);
       return child;
     },
-    createTaskId: () => `task-sequence-failure-${++taskNumber}`
+    createTaskId: () => `task-sequence-failure-${++taskNumber}`,
+    ...authority.dependencies
   });
 
-  const failedTask = runner.startTask({ projectId: 'alpha', action: 'validate-and-build-workbook' });
+  const failedTask = authority.start(runner, {
+    projectId: 'alpha', action: 'validate-and-build-workbook'
+  });
   await waitFor(() => children.length, (length) => length === 1);
   children[0].emit('close', 7);
   const failed = await waitFor(() => runner.getTask(failedTask.taskId), (value) => value.status === 'failed');
@@ -619,6 +873,7 @@ test('a synchronous spawn error in a later sequence step cannot leave the task r
   context.after(() => rm(root, { recursive: true, force: true }));
   const first = makeChild();
   let spawnCount = 0;
+  const authority = makeAuthorityHarness({ phase: () => 'excel' });
   const runner = createPipelineTaskRunner({
     resolveProjectRoot: async () => root,
     materializeProjectRuntime: async () => {},
@@ -627,10 +882,13 @@ test('a synchronous spawn error in a later sequence step cannot leave the task r
       if (spawnCount === 1) return first;
       throw new Error('second command could not start');
     },
-    createTaskId: () => 'task-sequence-spawn-error'
+    createTaskId: () => 'task-sequence-spawn-error',
+    ...authority.dependencies
   });
 
-  const task = runner.startTask({ projectId: 'alpha', action: 'validate-and-build-workbook' });
+  const task = authority.start(runner, {
+    projectId: 'alpha', action: 'validate-and-build-workbook'
+  });
   await waitFor(() => runner.getTask(task.taskId), (value) => value.status === 'running');
   first.emit('close', 0);
   const failed = await waitFor(() => runner.getTask(task.taskId), (value) => value.status === 'failed');

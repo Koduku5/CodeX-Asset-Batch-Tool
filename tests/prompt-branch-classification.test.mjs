@@ -187,6 +187,76 @@ test('fixed queue builder inherits only the active project execution id', async 
   assert.equal(Object.hasOwn(spawnOptions.env, 'PRIVATE_CHILD_SECRET'), false);
 });
 
+test('fixed queue builder does not restore execution context from ambient process state', async (context) => {
+  const root = await makeProjectRoot();
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const executionId = `execution-${'e'.repeat(32)}`;
+  const previousExecutionId = process.env.KA_PROJECT_EXECUTION_ID;
+  const previousSecret = process.env.PRIVATE_CHILD_SECRET;
+  process.env.KA_PROJECT_EXECUTION_ID = executionId;
+  process.env.PRIVATE_CHILD_SECRET = 'must-not-leak';
+  let spawnOptions;
+  try {
+    const session = await createPromptBranchClassificationSession(root, {
+      createToken: () => 'classification-inherited-env-0001',
+      loadCatalog: async () => makeCatalogApi([]),
+      spawnImpl: (_executable, _arguments, options) => {
+        spawnOptions = options;
+        const child = new EventEmitter();
+        child.stdout = { resume() {} };
+        child.stderr = { resume() {} };
+        setImmediate(async () => {
+          try {
+            await writeJson(queuePath(root), makeBaseQueue());
+            child.emit('close', 0);
+          } catch (error) { child.emit('error', error); }
+        });
+        return child;
+      }
+    });
+    await session.rollback();
+  } finally {
+    if (previousExecutionId === undefined) delete process.env.KA_PROJECT_EXECUTION_ID;
+    else process.env.KA_PROJECT_EXECUTION_ID = previousExecutionId;
+    if (previousSecret === undefined) delete process.env.PRIVATE_CHILD_SECRET;
+    else process.env.PRIVATE_CHILD_SECRET = previousSecret;
+  }
+  assert.equal(Object.hasOwn(spawnOptions.env, 'KA_PROJECT_EXECUTION_ID'), false);
+  assert.equal(Object.hasOwn(spawnOptions.env, 'PRIVATE_CHILD_SECRET'), false);
+});
+
+test('fixed queue builder rejects an invalid inherited execution id', async (context) => {
+  const root = await makeProjectRoot();
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const previousExecutionId = process.env.KA_PROJECT_EXECUTION_ID;
+  process.env.KA_PROJECT_EXECUTION_ID = 'execution-not-valid';
+  let spawnOptions;
+  try {
+    const session = await createPromptBranchClassificationSession(root, {
+      createToken: () => 'classification-invalid-env-0001',
+      loadCatalog: async () => makeCatalogApi([]),
+      spawnImpl: (_executable, _arguments, options) => {
+        spawnOptions = options;
+        const child = new EventEmitter();
+        child.stdout = { resume() {} };
+        child.stderr = { resume() {} };
+        setImmediate(async () => {
+          try {
+            await writeJson(queuePath(root), makeBaseQueue());
+            child.emit('close', 0);
+          } catch (error) { child.emit('error', error); }
+        });
+        return child;
+      }
+    });
+    await session.rollback();
+  } finally {
+    if (previousExecutionId === undefined) delete process.env.KA_PROJECT_EXECUTION_ID;
+    else process.env.KA_PROJECT_EXECUTION_ID = previousExecutionId;
+  }
+  assert.equal(Object.hasOwn(spawnOptions.env, 'KA_PROJECT_EXECUTION_ID'), false);
+});
+
 test('classification commits strict matching and rebuilds the formal final queue', async (context) => {
   const root = await makeProjectRoot();
   context.after(() => rm(root, { recursive: true, force: true }));

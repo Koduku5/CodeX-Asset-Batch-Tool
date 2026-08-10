@@ -74,7 +74,10 @@ export default function App() {
     setNewProjectOpen,
     setRenameProjectName,
     setRenameProjectOpen,
-    snapshot, freshnessStore,
+    snapshot,
+    snapshotAvailable,
+    snapshotStale,
+    freshnessStore,
   } = useWorkbenchProjects({ drawerOpen, notify, setBusyAction })
 
   const {
@@ -97,6 +100,8 @@ export default function App() {
     activePipelineStageId,
     activeTaskStageId,
     generationObservation,
+    pauseTaskAllowed,
+    pauseTaskId,
     pipelineActuallyRunning,
     projectBusy,
     rawPipelinePhase,
@@ -106,6 +111,8 @@ export default function App() {
     activeTask,
     activeProjectHasRunningTask,
     activeTaskActuallyRunning,
+    snapshotAvailable,
+    snapshotStale,
   })
 
   const {
@@ -180,7 +187,7 @@ export default function App() {
     const proposalKey = `${activeProjectId ?? ""}:${messageId}`
     if (!proposal || !messageId || confirmedAgentProposalIds.includes(messageId)
       || confirmingAgentProposals.current.has(proposalKey)) return
-    if (proposal.action === "pause-current-task" && !activeProjectHasRunningTask) {
+    if (proposal.action === "pause-current-task" && !pauseTaskAllowed) {
       notify("当前项目没有可暂停的任务", "warning")
       return
     }
@@ -192,7 +199,7 @@ export default function App() {
     try {
       // Persist confirmation before dispatch so recovery cannot repeat a started proposal.
       if (!(await markProposalConfirmed(messageId))) return
-      if (proposal.action === "pause-current-task") await pauseCurrentTask()
+      if (proposal.action === "pause-current-task") await pauseCurrentTask(pauseTaskId)
       else if (proposal.action === "refresh-project") await refreshProjects()
       else await runTask(proposal.action, {
         workbookEpisodeStart: proposal.workbookEpisodeStart ?? null,
@@ -202,7 +209,7 @@ export default function App() {
     } finally {
       confirmingAgentProposals.current.delete(proposalKey)
     }
-  }, [activeProjectHasRunningTask, activeProjectId, confirmedAgentProposalIds, markProposalConfirmed, notify, pauseCurrentTask, projectBusy, refreshProjects, runTask])
+  }, [activeProjectId, confirmedAgentProposalIds, markProposalConfirmed, notify, pauseCurrentTask, pauseTaskAllowed, pauseTaskId, projectBusy, refreshProjects, runTask])
 
   const {
     activeProjectIsIsolated,
@@ -215,6 +222,8 @@ export default function App() {
     showSummaryProgressPercent,
     showVisualSpecsCard,
     startTaskAction,
+    startTaskAllowed,
+    startTaskIntent,
     summary,
     summaryProgress,
     visualSpecsTask,
@@ -225,6 +234,8 @@ export default function App() {
     pipelineActuallyRunning,
     activePipelineStageId,
     rawPipelinePhase,
+    snapshotAvailable,
+    snapshotStale,
   })
 
   React.useEffect(() => {
@@ -331,21 +342,25 @@ export default function App() {
                 studio={{
                   activeProjectAvailable: Boolean(activeProject),
                   projectBusy,
-                  activeProjectHasRunningTask,
+                  pauseTaskAllowed,
                   activeProjectId,
                   pipelineActuallyRunning,
                   activePipelineStageId,
                   busyAction,
                   currentStageLabel,
                   displayPipelineStages,
-                  pause: () => void pauseCurrentTask(),
+                  pause: () => void pauseCurrentTask(pauseTaskId),
                   pendingAssetsReady,
                   screenplaySource,
                   showSummaryProgressPercent,
                   showVisualSpecsCard,
                   stageTimingDisplay,
-                  start: () => void runTask(startTaskAction),
+                  start: () => {
+                    if (startTaskAction) void runTask(startTaskAction)
+                  },
                   startTaskAction,
+                  startTaskAllowed,
+                  startTaskIntent,
                   summaryProgress,
                   visualSpecsTask,
                 }}

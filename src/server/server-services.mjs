@@ -108,6 +108,7 @@ export const createServerServices = (options = {}) => {
     materializeProjectRuntime: async ({ projectId }) => softwareWorkspace.materializeProjectRuntime(projectId),
     pipelineSkillPath: resolve(resolvedSkillsRoot, 'ka-script-pipeline', 'SKILL.md'),
     releaseProjectExecution: projectExecutionCoordinator.release,
+    renewProjectExecution: projectExecutionCoordinator.renew,
     withProjectExecution: projectExecutionCoordinator.withProjectExecution,
     withApiBatchExecution: projectExecutionCoordinator.withApiBatchExecution,
     ...(codexRuntimeConfigStore ? { readRuntimeConfig: codexRuntimeConfigStore.get } : {})

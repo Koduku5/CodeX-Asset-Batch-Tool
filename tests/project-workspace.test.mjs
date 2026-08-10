@@ -59,7 +59,7 @@ const snapshot = ({ active = false, warning = false, observedAt = '2026-08-04T00
     ? null
     : Object.fromEntries(Object.entries(activeTask).filter(([key]) => key !== 'scope'));
   return {
-    schemaVersion: 1,
+    schemaVersion: 2,
     observedAt,
     pollAfterMs: 1000,
     pipeline: {
@@ -75,7 +75,22 @@ const snapshot = ({ active = false, warning = false, observedAt = '2026-08-04T00
         { id: 'excel', label: 'Excel 制表', state: 'complete', progress: { mode: 'none' } },
         { id: 'generation', label: '资产出图', state: active ? 'active' : 'waiting', progress: { mode: active ? 'indeterminate' : 'none' } }
       ],
-      currentTask: activeTask
+      currentTask: activeTask,
+      execution: {
+        liveness: active ? 'live' : 'stopped',
+        resumable: false,
+        owner: active ? 'builtin-imagegen' : null,
+        stageId: active ? 'generation' : null,
+        taskId: null,
+        startedAt: active ? '2026-08-04T00:00:00.000Z' : null
+      },
+      control: {
+        canStart: false,
+        canPause: false,
+        nextAction: null,
+        intent: 'none',
+        reason: active ? 'execution-active' : 'generation-ready'
+      }
     },
     assetCounts: {
       known: true,
@@ -121,6 +136,40 @@ test('real active batch shape may omit scope while pipeline.currentTask still re
   const invalidPipelineTask = structuredClone(active);
   delete invalidPipelineTask.pipeline.currentTask.scope;
   assert.throws(() => validateWorkbenchSnapshot(invalidPipelineTask), { code: 'INVALID_RESPONSE' });
+});
+
+test('snapshot v2 keeps execution stage separate from durable phase and rejects semantic drift', () => {
+  const operation = snapshot({ active: true });
+  operation.pipeline.execution.owner = 'server-operation';
+  operation.pipeline.execution.stageId = null;
+  operation.pipeline.execution.taskId = null;
+  assert.equal(validateWorkbenchSnapshot(operation).pipeline.execution.stageId, null);
+
+  const advancing = snapshot({ active: true });
+  advancing.pipeline.phase = 'waiting-generation';
+  advancing.pipeline.execution.owner = 'pipeline';
+  advancing.pipeline.execution.stageId = 'excel';
+  advancing.pipeline.execution.taskId = 'task-excel-1';
+  advancing.pipeline.control.canPause = true;
+  const validated = validateWorkbenchSnapshot(advancing);
+  assert.equal(validated.pipeline.phase, 'waiting-generation');
+  assert.equal(validated.pipeline.execution.stageId, 'excel');
+
+  const badStages = structuredClone(snapshot());
+  [badStages.pipeline.stages[0], badStages.pipeline.stages[1]] = [
+    badStages.pipeline.stages[1], badStages.pipeline.stages[0]
+  ];
+  assert.throws(() => validateWorkbenchSnapshot(badStages), { code: 'INVALID_RESPONSE' });
+
+  const badControl = structuredClone(snapshot());
+  badControl.pipeline.control = {
+    canStart: true,
+    canPause: false,
+    nextAction: 'run-full-pipeline',
+    intent: 'resume',
+    reason: 'ready'
+  };
+  assert.throws(() => validateWorkbenchSnapshot(badControl), { code: 'INVALID_RESPONSE' });
 });
 
 test('screenplay snapshot exposes only bounded safe source names and rejects inconsistent metadata', () => {
@@ -235,6 +284,8 @@ test('the workspace module has no persistence, queue, prompt, credential, path, 
   const modulePaths = [
     '../src/ui/services/project-workspace.mjs',
     '../src/ui/services/project-workspace-contracts.mjs',
+    '../src/ui/services/project-workspace-contract-primitives.mjs',
+    '../src/ui/services/project-workspace-pipeline-contracts.mjs',
     '../src/ui/services/project-workspace-adapter.mjs',
   ];
   const source = (await Promise.all(
