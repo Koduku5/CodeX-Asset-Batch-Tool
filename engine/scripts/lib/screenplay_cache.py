@@ -41,6 +41,7 @@ def cache_has_project_data(cache_dir: Path) -> bool:
             continue
         if path.name in {
             ".pipeline.lock",
+            ".pipeline.execution.lock",
             ".pipeline.operation.lock",
             ".pipeline.api.guard",
             ".pipeline.transaction.json",
@@ -131,6 +132,5 @@ def validate_existing_cache(cache_dir: Path, manifest: list[dict[str, object]]) 
     if previous_manifest != manifest and has_data:
         raise UserError("当前剧本与 Cache 中记录的剧本不一致。为避免混入旧资产，请先运行“清空Cache.cmd”。")
     return progress
-
 
 

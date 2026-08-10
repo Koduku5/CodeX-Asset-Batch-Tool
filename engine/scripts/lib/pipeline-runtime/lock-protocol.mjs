@@ -12,12 +12,17 @@ import {
   sha256,
   writeJsonAtomic,
 } from "./runtime-core.mjs";
+import { currentProjectExecutionContext } from "./execution-context.mjs";
 
 export const PIPELINE_LOCK_PROTOCOL_VERSION = 2;
 
 const execFileAsync = promisify(execFile);
 const currentProcessStartTime = new Date(Date.now() - process.uptime() * 1000).toISOString();
 const currentHost = os.hostname();
+const MUTATION_GUARD_WAIT_MS = 10;
+const MUTATION_GUARD_TIMEOUT_MS = 5000;
+const EXECUTION_ID = /^execution-[a-f0-9]{32}$/u;
+const EXECUTION_PROTECTED_LOCKS = new Set([".pipeline.lock", ".pipeline.operation.lock"]);
 
 const makeLockError = (lock) => {
   const error = new Error(
@@ -113,18 +118,96 @@ const quarantineStaleLock = async (lockPath, expected) => {
   await fs.rm(quarantinePath, { force: true }).catch(() => {});
 };
 
-export const acquirePipelineLock = async (lockPath, payload, { recoverStale = true } = {}) => {
+const executionIdForLock = (payload) => {
+  const candidates = [
+    payload?.executionId,
+    currentProjectExecutionContext()?.executionId,
+    process.env.KA_PROJECT_EXECUTION_ID,
+  ];
+  return candidates.find((value) => typeof value === "string" && EXECUTION_ID.test(value)) ?? null;
+};
+
+const bindProjectExecution = async (
+  lockPath,
+  payload,
+  current = null,
+  { allowAnalysisRebind = false } = {},
+) => {
+  if (!EXECUTION_PROTECTED_LOCKS.has(path.basename(lockPath))) return payload;
+  const executionId = executionIdForLock(payload);
+  const executionLock = await readPipelineLock(path.join(path.dirname(lockPath), ".pipeline.execution.lock"));
+  if (!executionLock) return executionId ? { ...payload, executionId } : payload;
+  if (executionLock.protocolVersion !== PIPELINE_LOCK_PROTOCOL_VERSION
+    || executionLock.kind !== "project_execution"
+    || executionLock.executionVersion !== 1
+    || executionLock.executionId !== executionId
+    || executionLock.key !== executionId) {
+    throw makeLockError(executionLock);
+  }
+  const analysisRebindAllowed = allowAnalysisRebind
+    && current?.kind === "analysis_episode"
+    && executionLock.owner === "pipeline";
+  if (current?.executionId && current.executionId !== executionId
+    && !analysisRebindAllowed) {
+    throw makeLockError(executionLock);
+  }
+  if (current && !current.executionId && !analysisRebindAllowed) {
+    throw makeLockError(executionLock);
+  }
+  return { ...payload, executionId };
+};
+
+export const publishJsonExclusive = async (
+  targetPath,
+  value,
+  { beforePublish = null, link = fs.link } = {},
+) => {
+  const serialized = `${JSON.stringify(value, null, 2)}\n`;
+  const directory = path.dirname(targetPath);
+  const candidatePath = path.join(
+    directory,
+    `${path.basename(targetPath)}.publish-${process.pid}-${crypto.randomUUID()}.tmp`,
+  );
+  await fs.mkdir(directory, { recursive: true });
+  let handle = null;
+  let created = false;
+  try {
+    handle = await fs.open(candidatePath, "wx");
+    created = true;
+    await handle.writeFile(serialized, "utf8");
+    await handle.sync();
+    await handle.close();
+    handle = null;
+    if (beforePublish) await beforePublish(candidatePath, targetPath);
+    await link(candidatePath, targetPath);
+  } finally {
+    if (created) {
+      try {
+        await handle?.close();
+      } finally {
+        await fs.rm(candidatePath, { force: true });
+      }
+    }
+  }
+};
+
+const acquirePipelineLockUncoordinated = async (
+  lockPath,
+  payload,
+  { recoverStale = true, checkTransaction = true } = {},
+) => {
   const transactionPath = path.join(path.dirname(lockPath), ".pipeline.transaction.json");
-  if (await fs.stat(transactionPath).then((stat) => stat.isFile()).catch(() => false)) {
+  if (checkTransaction && await fs.stat(transactionPath).then((stat) => stat.isFile()).catch(() => false)) {
     const error = new Error(
       "检测到未恢复的 Cache 写入事务；禁止接管或启动其他流水线任务，请先重跑切分/同步脚本完成恢复",
     );
     error.code = "PIPELINE_TRANSACTION_PENDING";
     throw error;
   }
+  const boundPayload = await bindProjectExecution(lockPath, payload);
   const now = new Date().toISOString();
   const lock = {
-    ...payload,
+    ...boundPayload,
     protocolVersion: PIPELINE_LOCK_PROTOCOL_VERSION,
     leaseMode: payload?.leaseMode === "transient" ? "transient" : "durable",
     processId: process.pid,
@@ -137,18 +220,10 @@ export const acquirePipelineLock = async (lockPath, payload, { recoverStale = tr
   await fs.mkdir(path.dirname(lockPath), { recursive: true });
 
   for (let attempt = 0; attempt < 2; attempt += 1) {
-    let handle;
-    let created = false;
     try {
-      handle = await fs.open(lockPath, "wx");
-      created = true;
-      await handle.writeFile(`${JSON.stringify(lock, null, 2)}\n`, "utf8");
-      await handle.sync();
-      await handle.close();
+      await publishJsonExclusive(lockPath, lock);
       return lock;
     } catch (error) {
-      await handle?.close().catch(() => {});
-      if (created) await fs.rm(lockPath, { force: true }).catch(() => {});
       if (error?.code !== "EEXIST") throw error;
       const existing = await readPipelineLock(lockPath);
       if (attempt === 0 && recoverStale) {
@@ -164,27 +239,82 @@ export const acquirePipelineLock = async (lockPath, payload, { recoverStale = tr
   throw makeLockError(await readPipelineLock(lockPath));
 };
 
-export const rotatePipelineLock = async (lockPath, expected, payload = {}) => {
-  const current = await requirePipelineLock(lockPath, expected);
-  if (current.leaseMode !== "durable") {
-    throw new Error("只有 durable 流水线锁允许轮换会话令牌");
+const releasePipelineLockUncoordinated = async (lockPath, expected) => {
+  const lock = await requirePipelineLock(lockPath, expected);
+  await bindProjectExecution(lockPath, expected, lock);
+  if (!cleanText(lock.token)) throw new Error("流水线锁缺少释放令牌，禁止自动删除");
+  await fs.unlink(lockPath);
+};
+
+const acquireMutationGuard = async (lockPath) => {
+  const guardPath = path.join(path.dirname(lockPath), ".pipeline.mutation.lock");
+  const deadline = Date.now() + MUTATION_GUARD_TIMEOUT_MS;
+  let lastError;
+  while (Date.now() <= deadline) {
+    try {
+      const lock = await acquirePipelineLockUncoordinated(guardPath, {
+        kind: "lock_mutation",
+        key: path.basename(lockPath),
+        leaseMode: "transient",
+      }, { checkTransaction: false });
+      return { guardPath, lock };
+    } catch (error) {
+      if (error?.code === "ENOENT") continue;
+      if (error?.code === "PIPELINE_LOCKED") lastError = error;
+      else if (await fs.stat(guardPath).then((stat) => stat.isFile()).catch(() => false)) {
+        // A malformed pre-existing guard remains busy for this bounded wait;
+        // it is never deleted here, and malformed target locks fail immediately.
+        lastError = error;
+      } else throw error;
+      await new Promise((resolve) => setTimeout(resolve, MUTATION_GUARD_WAIT_MS));
+    }
   }
-  const now = new Date().toISOString();
-  const rotated = {
-    ...current,
-    ...payload,
-    protocolVersion: PIPELINE_LOCK_PROTOCOL_VERSION,
-    leaseMode: "durable",
-    processId: process.pid,
-    processStartTime: currentProcessStartTime,
-    host: currentHost,
-    token: crypto.randomUUID(),
-    createdAt: now,
-    updatedAt: now,
-    resumedFromTokenHash: sha256(current.token),
-  };
-  await writeJsonAtomic(lockPath, rotated);
-  return rotated;
+  throw lastError ?? new Error("流水线锁变更守卫获取超时");
+};
+
+const withLockMutation = async (lockPath, operation) => {
+  const guard = await acquireMutationGuard(lockPath);
+  try {
+    return await operation();
+  } finally {
+    await releasePipelineLockUncoordinated(guard.guardPath, { token: guard.lock.token });
+  }
+};
+
+export const acquirePipelineLock = async (lockPath, payload, options) => (
+  withLockMutation(lockPath, () => acquirePipelineLockUncoordinated(lockPath, payload, options))
+);
+
+export const rotatePipelineLock = async (lockPath, expected, payload = {}) => {
+  return withLockMutation(lockPath, async () => {
+    const current = await requirePipelineLock(lockPath, expected);
+    if (current.leaseMode !== "durable") {
+      throw new Error("只有 durable 流水线锁允许轮换会话令牌");
+    }
+    const expectedExecutionId = executionIdForLock(expected);
+    const boundPayload = await bindProjectExecution(
+      lockPath,
+      expectedExecutionId ? { ...payload, executionId: expectedExecutionId } : payload,
+      current,
+      { allowAnalysisRebind: true },
+    );
+    const now = new Date().toISOString();
+    const rotated = {
+      ...current,
+      ...boundPayload,
+      protocolVersion: PIPELINE_LOCK_PROTOCOL_VERSION,
+      leaseMode: "durable",
+      processId: process.pid,
+      processStartTime: currentProcessStartTime,
+      host: currentHost,
+      token: crypto.randomUUID(),
+      createdAt: now,
+      updatedAt: now,
+      resumedFromTokenHash: sha256(current.token),
+    };
+    await writeJsonAtomic(lockPath, rotated);
+    return rotated;
+  });
 };
 
 export const requirePipelineLock = async (lockPath, expected) => {
@@ -199,7 +329,5 @@ export const requirePipelineLock = async (lockPath, expected) => {
 };
 
 export const releasePipelineLock = async (lockPath, expected) => {
-  const lock = await requirePipelineLock(lockPath, expected);
-  if (!cleanText(lock.token)) throw new Error("流水线锁缺少释放令牌，禁止自动删除");
-  await fs.unlink(lockPath);
+  return withLockMutation(lockPath, () => releasePipelineLockUncoordinated(lockPath, expected));
 };

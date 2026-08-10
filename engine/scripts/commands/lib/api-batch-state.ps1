@@ -1,6 +1,6 @@
 ﻿# Saved configuration and active-generation state for start_api_batch.ps1.
 
-function Clear-StaleQueueBuildLockBeforeForm {
+function Test-RecoverableStaleQueueBuildBeforeForm {
   if (-not (Test-Path -LiteralPath $lockPath -PathType Leaf)) { return $false }
   $lock = Read-PipelineLockFile -Path $lockPath
   if ([string]$lock.kind -cne 'queue_build') { return $false }
@@ -12,9 +12,8 @@ function Clear-StaleQueueBuildLockBeforeForm {
   if ($ownerState -eq 'unknown') {
     throw '建队锁缺少可验证的协议 v2 进程身份，禁止自动清理。请确认旧任务已停止后再处理该锁。'
   }
-  if (-not (Remove-StaleTransientPipelineLock -Path $lockPath -AllowedKinds @('queue_build'))) {
-    throw '建队锁在恢复检查期间发生变化，禁止自动清理。'
-  }
+  # Only classify here. The fixed Node queue builder performs the actual
+  # token-checked recovery while holding the shared mutation guard.
   return $true
 }
 

@@ -1,7 +1,7 @@
 ﻿# Headless settings and WinForms configuration for start_api_batch.ps1.
 
-$recoveredStaleQueueBuild = Clear-StaleQueueBuildLockBeforeForm
-$savedApiConfiguration = if ($recoveredStaleQueueBuild) { $null } else { Get-SavedApiConfiguration }
+$recoverableStaleQueueBuild = Test-RecoverableStaleQueueBuildBeforeForm
+$savedApiConfiguration = if ($recoverableStaleQueueBuild) { $null } else { Get-SavedApiConfiguration }
 $initialOperation = if ($Operation) {
   $Operation
 } elseif ($savedApiConfiguration) {

@@ -48,6 +48,27 @@ export {
 } from "./pipeline-runtime/lock-protocol.mjs";
 
 export {
+  PROJECT_EXECUTION_KIND,
+  PROJECT_EXECUTION_LOCK_NAME,
+  PROJECT_EXECUTION_VERSION,
+  acquireProjectExecutionLease,
+  classifyProjectExecutionLease,
+  createProjectExecutionId,
+  normalizeProjectExecutionLease,
+  projectExecutionLeaseExpired,
+  projectExecutionLockPath,
+  readProjectExecutionLease,
+  releaseProjectExecutionLease,
+  renewProjectExecutionLease,
+} from "./pipeline-runtime/execution-lease.mjs";
+
+export {
+  currentProjectExecutionContext,
+  projectExecutionEnvironment,
+  runWithProjectExecutionContext,
+} from "./pipeline-runtime/execution-context.mjs";
+
+export {
   ASSET_ID_PATTERNS,
   BUILTIN_GENERATION_LIMITS,
   BUILTIN_PROMPT_FIELD_ORDER,

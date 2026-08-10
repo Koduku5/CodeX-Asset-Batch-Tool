@@ -61,6 +61,7 @@ try {
   }
 
   $resume = $false
+  $recoverStaleQueueBuild = $false
   if (Test-Path -LiteralPath $lockPath -PathType Leaf) {
     $lock = Read-PipelineLockFile -Path $lockPath
     if ([string]$lock.kind -ceq 'queue_build') {
@@ -71,10 +72,8 @@ try {
       if ($ownerState -eq 'unknown') {
         throw '建队锁缺少可验证的协议 v2 进程身份，禁止自动清理。请确认旧任务已停止后再处理该锁。'
       }
-      if (-not (Remove-StaleTransientPipelineLock -Path $lockPath -AllowedKinds @('queue_build'))) {
-        throw '建队锁在恢复检查期间发生变化，禁止自动清理。'
-      }
-      Write-Host '已清理上次异常中断遗留的建队锁，将重新校验并建立队列。' -ForegroundColor Yellow
+      $recoverStaleQueueBuild = $true
+      Write-Host '检测到上次异常中断遗留的建队锁；固定建队器将通过共享锁协议安全恢复。' -ForegroundColor Yellow
     } elseif ([string]$lock.kind -cne 'image_generation_batch') {
       throw "其他流水线任务正在运行：$($lock.kind):$($lock.key)"
     } else {
@@ -129,6 +128,9 @@ try {
     } catch {
       throw "出图进度无法读取，禁止在未知状态下建立新队列：$selectedProgressPath"
     }
+  }
+  if ($recoverStaleQueueBuild -and $activeRemote) {
+    throw '陈旧建队锁与运行中的远端任务同时存在，禁止猜测恢复；请先核对项目状态。'
   }
 
   if ($isDirectoryRedraw) {
