@@ -246,8 +246,6 @@ export function createProjectRootIndex(installationRoot, { includeLegacy = true 
     }));
   };
 
-  const listProjects = async () => Object.freeze((await scanResolvedProjects()).map(({ metadata }) => metadata));
-
   const resolveProject = async (projectId) => {
     validateProjectId(projectId);
     const project = (await scanResolvedProjects()).find(({ metadata }) => metadata.projectId === projectId);
@@ -273,5 +271,5 @@ export function createProjectRootIndex(installationRoot, { includeLegacy = true 
     });
   };
 
-  return Object.freeze({ listProjects, resolveProject, scanResolvedProjects, verifyProjectResolution, verifyProjectResolutions });
+  return Object.freeze({ resolveProject, scanResolvedProjects, verifyProjectResolution, verifyProjectResolutions });
 }

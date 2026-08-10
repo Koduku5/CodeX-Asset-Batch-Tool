@@ -14,6 +14,7 @@ import {
 
 const makeRoot = () => mkdtemp(path.join(os.tmpdir(), 'ka-project-index-'));
 const writeJson = (filename, value) => writeFile(filename, JSON.stringify(value, null, 2), 'utf8');
+const scanMetadata = async (index) => (await index.scanResolvedProjects()).map(({ metadata }) => metadata);
 
 test('project ids use a bounded ASCII-only non-path grammar', () => {
   for (const value of ['a', 'Project_01', 'current-package', `a${'b'.repeat(63)}`]) {
@@ -39,7 +40,7 @@ test('missing projects directory exposes one explicit legacy-root project', asyn
   });
 
   const index = createProjectRootIndex(root);
-  assert.deepEqual(await index.listProjects(), [{
+  assert.deepEqual(await scanMetadata(index), [{
     projectId: LEGACY_PROJECT_ID,
     displayName: '当前安装包',
     storageMode: 'legacy-root',
@@ -55,7 +56,7 @@ test('software workspace mode omits the legacy installation root', async (contex
   context.after(() => rm(root, { recursive: true, force: true }));
   const index = createProjectRootIndex(root, { includeLegacy: false });
 
-  assert.deepEqual(await index.listProjects(), []);
+  assert.deepEqual(await scanMetadata(index), []);
   await assert.rejects(
     () => index.resolveProject('current-package'),
     (error) => error instanceof ProjectRootIndexError
@@ -85,7 +86,7 @@ test('enumeration accepts only direct safe project roots and whitelists displayN
   ]);
 
   const index = createProjectRootIndex(root);
-  const listed = await index.listProjects();
+  const listed = await scanMetadata(index);
   assert.deepEqual(listed, [
     { projectId: 'current-package', displayName: '当前安装包项目', storageMode: 'legacy-root', availability: 'available' },
     { projectId: 'alpha', displayName: '甲项目', storageMode: 'isolated-project', availability: 'available' },
@@ -124,7 +125,7 @@ test('junction or symlink project roots are listed unavailable and never resolve
   }
 
   const index = createProjectRootIndex(root);
-  assert.deepEqual(await index.listProjects(), [
+  assert.deepEqual(await scanMetadata(index), [
     {
       projectId: 'current-package',
       displayName: '当前安装包项目',
@@ -160,7 +161,7 @@ test('a linked projects container is rejected instead of falling back to the leg
   }
 
   await assert.rejects(
-    () => createProjectRootIndex(root).listProjects(),
+    () => scanMetadata(createProjectRootIndex(root)),
     (error) => error instanceof ProjectRootIndexError && error.code === 'PROJECT_INDEX_UNSAFE'
   );
 });
@@ -194,7 +195,7 @@ test('the legacy card counts toward the bounded project limit', async (context) 
   )));
 
   await assert.rejects(
-    () => createProjectRootIndex(root).listProjects(),
+    () => scanMetadata(createProjectRootIndex(root)),
     (error) => error instanceof ProjectRootIndexError
       && error.status === 503
       && error.code === 'PROJECT_LIMIT_EXCEEDED'
