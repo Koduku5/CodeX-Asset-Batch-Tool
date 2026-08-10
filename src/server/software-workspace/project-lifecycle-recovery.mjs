@@ -5,6 +5,7 @@ import { fail, validateProjectId } from './contracts.mjs';
 import {
   assertPathInside,
   assertPlainExistingEntry,
+  assertSafeTargetChain,
   assertTreeHasNoReparsePoints,
   lstatOrNull,
   samePath
@@ -39,7 +40,14 @@ export async function assertNoPendingProjectDeletion(projectsRoot, projectId) {
 }
 
 export async function recoverProjectLifecycle({ softwareRoot, projectsRoot }) {
-  assertPathInside(softwareRoot, projectsRoot, 'projectsRoot');
+  await assertSafeTargetChain(softwareRoot, projectsRoot, 'projectsRoot');
+  const [canonicalSoftwareRoot, canonicalProjectsRoot] = await Promise.all([
+    realpath(softwareRoot),
+    realpath(projectsRoot)
+  ]);
+  if (!samePath(canonicalProjectsRoot, join(canonicalSoftwareRoot, 'workspace', 'projects'))) {
+    fail('PROJECT_RECOVERY_REQUIRED', '项目恢复目录未指向软件工作区');
+  }
   const entries = (await readdir(projectsRoot, { withFileTypes: true }))
     .map((entry) => ({ entry, recovery: parseEntry(entry.name) }))
     .filter(({ recovery }) => recovery !== null)
@@ -61,7 +69,11 @@ export async function recoverProjectLifecycle({ softwareRoot, projectsRoot }) {
     assertPathInside(softwareRoot, stagedRoot, `项目 ${recovery.projectId} 生命周期暂存目录`);
     const info = await assertPlainExistingEntry(stagedRoot, entry.name, 'directory');
     const canonical = await realpath(stagedRoot);
-    if (!entry.isDirectory() || !info.isDirectory() || !samePath(canonical, stagedRoot)) {
+    if (
+      !entry.isDirectory()
+      || !info.isDirectory()
+      || !samePath(canonical, join(canonicalProjectsRoot, entry.name))
+    ) {
       fail('PROJECT_RECOVERY_REQUIRED', `项目生命周期暂存目录不安全：${entry.name}`);
     }
     await assertTreeHasNoReparsePoints(stagedRoot, entry.name);

@@ -13,6 +13,7 @@ import {
   enqueueImageRevisionBatch,
   readImageRevisionQueue
 } from '../../engine/scripts/lib/image-revision/queue-store.mjs';
+import { identifyCanonicalProjectRoot } from './gallery/path-safety.mjs';
 
 const PROJECT_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/u;
 
@@ -158,7 +159,8 @@ export function createGalleryRevisionService({
   enqueueBatch = enqueueImageRevisionBatch,
   readQueue = readImageRevisionQueue,
   readProgress = readImageRevisionProgress,
-  makeBatchId = createRevisionBatchId
+  makeBatchId = createRevisionBatchId,
+  identifyProjectRoot = identifyCanonicalProjectRoot
 } = {}) {
   if (!galleryService || typeof galleryService.getRevisionSources !== 'function') {
     throw new TypeError('galleryService.getRevisionSources is required');
@@ -169,6 +171,9 @@ export function createGalleryRevisionService({
   if (typeof materializeProjectRuntime !== 'function') {
     throw new TypeError('materializeProjectRuntime is required');
   }
+  if (typeof identifyProjectRoot !== 'function') {
+    throw new TypeError('identifyProjectRoot is required');
+  }
   if (supervisor && (
     typeof supervisor.listBatches !== 'function'
     || typeof supervisor.getBatch !== 'function'
@@ -177,16 +182,32 @@ export function createGalleryRevisionService({
     throw new TypeError('supervisor must expose listBatches, getBatch, and requestRedispatch');
   }
 
-  const resolveRoot = async (projectId) => rootPathFromResolution(
-    await resolveProjectRoot(projectId)
-  );
+  const resolveRoot = async (projectId) => {
+    const resolved = rootPathFromResolution(await resolveProjectRoot(projectId));
+    let identified;
+    try {
+      identified = await identifyProjectRoot(resolved);
+    } catch (error) {
+      fail('REVISION_PROJECT_UNAVAILABLE', '返修项目根不可用', { status: 503, cause: error });
+    }
+    if (
+      !identified
+      || typeof identified.projectRoot !== 'string'
+      || !path.isAbsolute(identified.projectRoot)
+      || typeof identified.rootIdentity !== 'string'
+      || !identified.rootIdentity
+    ) {
+      fail('REVISION_PROJECT_UNAVAILABLE', '返修项目根不可用', { status: 503 });
+    }
+    return identified;
+  };
 
   const createBatch = async ({ projectId, imageIds, instruction } = {}) => {
     const id = requireProjectId(projectId);
     const selectedImageIds = requireImageIds(imageIds);
     const revisionInstruction = requireInstruction(instruction);
     await materializeProjectRuntime({ projectId: id });
-    const [projectRoot, sources] = await Promise.all([
+    const [project, sources] = await Promise.all([
       resolveRoot(id),
       galleryService.getRevisionSources({ projectId: id, imageIds: selectedImageIds })
     ]);
@@ -195,9 +216,10 @@ export function createGalleryRevisionService({
       || sources.length !== selectedImageIds.length
       || sources.some((source, index) => (
          source.imageId !== selectedImageIds[index]
-         || !samePath(source.projectRoot, projectRoot)
+         || !samePath(source.projectRoot, project.projectRoot)
          || typeof source.rootIdentity !== 'string'
          || !source.rootIdentity
+         || source.rootIdentity !== project.rootIdentity
        ))
     ) {
       fail('REVISION_SOURCE_MISMATCH', '返修源图与当前项目不一致', { status: 409 });
@@ -206,7 +228,7 @@ export function createGalleryRevisionService({
     let enqueued;
     try {
       enqueued = await enqueueBatch({
-        skillRoot: projectRoot,
+        skillRoot: project.projectRoot,
         batchId,
         requests: sources.map((source) => ({
           assetKey: source.assetKey,
@@ -253,7 +275,7 @@ export function createGalleryRevisionService({
     if (supervisor) return supervisor.getBatch({ projectId, batchId });
     const id = requireProjectId(projectId);
     const batch = requireBatchId(batchId);
-    const projectRoot = await resolveRoot(id);
+    const { projectRoot } = await resolveRoot(id);
     const paths = getImageRevisionPaths(projectRoot);
     let queue;
     let progress;

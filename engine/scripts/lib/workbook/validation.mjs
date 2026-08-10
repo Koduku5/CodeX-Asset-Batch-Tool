@@ -36,11 +36,18 @@ export function createWorkbookValidation({
   };
 
   const snapshotPath = async (filePath) => {
-    try {
-      return await fs.realpath(filePath);
-    } catch (error) {
-      if (error?.code === "ENOENT") return path.resolve(filePath);
-      throw error;
+    const unresolved = [];
+    let candidate = path.resolve(filePath);
+    while (true) {
+      try {
+        return path.join(await fs.realpath(candidate), ...unresolved);
+      } catch (error) {
+        if (error?.code !== "ENOENT") throw error;
+        const parent = path.dirname(candidate);
+        if (parent === candidate) return path.resolve(filePath);
+        unresolved.unshift(path.basename(candidate));
+        candidate = parent;
+      }
     }
   };
 

@@ -484,6 +484,17 @@ test('symbolic links and directory junctions are rejected in source and project 
   await assert.rejects(fixture.workspace.initialize(), { code: 'UNSAFE_REPARSE_POINT' });
 
   await rm(sourceLink, { force: true });
+  const linkedProjectsRoot = join(fixture.softwareRoot, 'workspace', 'projects');
+  const externalRecovery = join(external, '.creating-orphan-project-66666666-6666-4666-8666-666666666666');
+  await mkdir(externalRecovery);
+  await mkdir(dirname(linkedProjectsRoot), { recursive: true });
+  await rm(linkedProjectsRoot, { recursive: true, force: true });
+  await symlink(external, linkedProjectsRoot, process.platform === 'win32' ? 'junction' : 'dir');
+  const linkedWorkspace = createSoftwareWorkspace({ softwareRoot: fixture.softwareRoot, packageRoot: fixture.packageRoot });
+  await assert.rejects(linkedWorkspace.initialize(), { code: 'UNSAFE_REPARSE_POINT' });
+  assert.equal((await lstat(externalRecovery)).isDirectory(), true);
+  await rm(linkedProjectsRoot, { force: true });
+
   const safeWorkspace = createSoftwareWorkspace({ softwareRoot: fixture.softwareRoot, packageRoot: fixture.packageRoot });
   const project = await safeWorkspace.createProject('安全项目');
   await rm(project.screenplayRoot, { recursive: true, force: true });

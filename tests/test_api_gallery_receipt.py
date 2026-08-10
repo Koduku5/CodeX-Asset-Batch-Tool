@@ -229,7 +229,7 @@ class ApiGalleryReceiptTest(unittest.TestCase):
             self.generation_identity,
         )
         gallery_receipt_module._install_gallery_blob(self.root, receipt)
-        receipt_dir = self.root / "cache" / "图库" / "receipts"
+        receipt_dir = self.root.resolve() / "cache" / "图库" / "receipts"
         target = receipt_dir / f"{receipt['imageId']}.json"
         sync_events = []
 

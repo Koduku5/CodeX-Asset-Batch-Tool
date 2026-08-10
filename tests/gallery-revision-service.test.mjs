@@ -92,6 +92,7 @@ const makeProgressState = (item, status, overrides = {}) => ({
 
 const makeService = ({
   gallerySources = sources,
+  identifyProjectRoot = async () => ({ projectRoot: PROJECT_ROOT, rootIdentity: ROOT_IDENTITY }),
   enqueueBatch = async () => ({
     batchId: BATCH_ID,
     items: [{ imageId: CHILD_A }, { imageId: CHILD_B }]
@@ -113,6 +114,7 @@ const makeService = ({
   materializeProjectRuntime: async (request) => {
     events.push(['materialize', request]);
   },
+  identifyProjectRoot,
   enqueueBatch,
   readQueue: async (paths) => {
     events.push(['queue', paths]);
@@ -210,6 +212,29 @@ test('createBatch preserves an integrity rejection from queue construction', asy
   );
 });
 
+test('createBatch fails closed when the canonical project root is unavailable', async () => {
+  let enqueueCount = 0;
+  const unavailable = Object.assign(new Error('project root disappeared'), { code: 'ENOENT' });
+  const service = makeService({
+    gallerySources: [sources[0]],
+    identifyProjectRoot: async () => { throw unavailable; },
+    enqueueBatch: async () => { enqueueCount += 1; }
+  });
+
+  await assert.rejects(
+    service.createBatch({
+      projectId: PROJECT_ID,
+      imageIds: [PARENT_A],
+      instruction: 'Keep the selected source immutable.'
+    }),
+    (error) => error instanceof GalleryRevisionServiceError
+      && error.code === 'REVISION_PROJECT_UNAVAILABLE'
+      && error.status === 503
+      && error.cause === unavailable
+  );
+  assert.equal(enqueueCount, 0);
+});
+
 test('createBatch rejects empty, duplicate, oversized, and cross-project selections before enqueue', async () => {
   let enqueueCount = 0;
   const service = makeService({
@@ -247,6 +272,19 @@ test('createBatch rejects empty, duplicate, oversized, and cross-project selecti
     (error) => error instanceof GalleryRevisionServiceError
       && error.code === 'REVISION_SOURCE_MISMATCH'
       && error.status === 409
+  );
+  const replacedRoot = makeService({
+    gallerySources: [{ ...sources[0], rootIdentity: 'replacement-root-identity' }],
+    enqueueBatch: async () => { enqueueCount += 1; }
+  });
+  await assert.rejects(
+    replacedRoot.createBatch({
+      projectId: PROJECT_ID,
+      imageIds: [PARENT_A],
+      instruction: 'valid'
+    }),
+    (error) => error instanceof GalleryRevisionServiceError
+      && error.code === 'REVISION_SOURCE_MISMATCH'
   );
   assert.equal(enqueueCount, 0);
 });

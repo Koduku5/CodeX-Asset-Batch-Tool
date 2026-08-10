@@ -4,6 +4,7 @@ import {
   mkdir,
   mkdtemp,
   readFile,
+  realpath,
   rename,
   rm,
   symlink,
@@ -675,7 +676,7 @@ test('revision receipts create pending child versions and current selection rema
   assert.deepEqual(await readFile(join(fixture.root, ...fixture.characterPath.split('/'))), PNG_A);
 
   const source = await fixture.service.getRevisionSource({ projectId: 'project-a', imageId: revisedId });
-  assert.equal(source.projectRoot, fixture.root);
+  assert.equal(source.projectRoot, await realpath(fixture.root));
   assert.equal(
     source.sourcePath,
     `cache/图库/blobs/${sha256(PNG_B).slice(0, 2)}/${sha256(PNG_B)}.png`
