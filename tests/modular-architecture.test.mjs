@@ -75,6 +75,26 @@ test('public entries and compatibility facades remain thin', async () => {
   }
 });
 
+test('active coordinators keep extension headroom below the general ceiling', async () => {
+  const ceilings = new Map([
+    ['src/server/gallery-revision-supervisor.mjs', 480],
+    ['src/server/gallery-service.mjs', 480],
+    ['src/server/codex-agent-chat-service.mjs', 480],
+    ['src/ui/features/gallery/use-gallery.ts', 480],
+    ['src/ui/services/gallery-adapter.mjs', 480],
+    ['engine/scripts/pipeline/asset_visual_specs.py', 480],
+    ['engine/scripts/lib/api_batch/item_runner.py', 480],
+    ['engine/scripts/pipeline/batch_generate_images.py', 480]
+  ]);
+  for (const [relativePath, ceiling] of ceilings) {
+    const lines = countLines(await read(relativePath));
+    assert.ok(
+      lines <= ceiling,
+      `${relativePath} lost its refactoring headroom at ${lines} lines (ceiling: ${ceiling})`
+    );
+  }
+});
+
 test('domain partitions do not depend back on their configured facades', async () => {
   const forbiddenImports = new Map([
     ['engine/scripts/lib/api_batch/queue_validation.py', /api_batch\.queue_runtime/u],
@@ -84,6 +104,17 @@ test('domain partitions do not depend back on their configured facades', async (
     ['engine/scripts/lib/pending_asset_identity.py', /pending_asset_resolution/u],
     ['engine/scripts/lib/pending_asset_episode.py', /pending_asset_resolution/u],
     ['src/server/software-workspace/runtime-materialization.mjs', /software-workspace\.mjs/u],
+    ['src/server/gallery/revision-supervisor-state.mjs', /gallery-revision-supervisor\.mjs/u],
+    ['src/server/gallery/service-contracts.mjs', /gallery-service\.mjs/u],
+    ['src/server/gallery/service-read-operations.mjs', /gallery-service\.mjs/u],
+    ['src/server/codex-agent-chat/turn-runner.mjs', /codex-agent-chat-service\.mjs/u],
+    ['src/ui/features/gallery/use-gallery-asset-pages.ts', /use-gallery(?:\.ts)?["']/u],
+    ['src/ui/features/gallery/use-gallery-image-details.ts', /use-gallery(?:\.ts)?["']/u],
+    ['src/ui/features/gallery/use-gallery-version-pages.ts', /use-gallery(?:\.ts)?["']/u],
+    ['src/ui/services/gallery-adapter-dto.mjs', /gallery-adapter\.mjs/u],
+    ['engine/scripts/lib/asset_visual_spec_runtime.py', /asset_visual_specs/u],
+    ['engine/scripts/lib/api_batch/item_transitions.py', /api_batch\.item_runner/u],
+    ['engine/scripts/lib/api_batch/batch_workflow.py', /batch_generate_images/u],
     ['src/ui/features/workbench/workbench-shell.tsx', /workbench-app/u],
     ['src/ui/features/workbench/workbench-view-model.ts', /workbench-app/u]
   ]);

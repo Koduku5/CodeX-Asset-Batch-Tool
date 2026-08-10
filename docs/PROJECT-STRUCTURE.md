@@ -31,11 +31,14 @@
 
 - 可执行入口保持薄层：解析参数、装配依赖、调用领域模块并映射退出码；业务校验不得重新堆回入口。
 - `engine/scripts/lib/api_batch/` 分别负责队列契约、远端传输、文件安装安全、单项状态机、批次锁与并发调度。
+- API 图片批次入口只装配依赖；`item_transitions.py` 负责单项持久状态迁移，`batch_workflow.py` 负责队列规划、恢复、批次锁和终态收口。视觉规格入口把进度、staging 与旧进度迁移交给 `asset_visual_spec_runtime.py`。
 - `pipeline_protocol.py` 与 `pipeline_runtime.mjs` 是稳定兼容门面；新增实现进入各自领域模块，不扩大门面。
 - 剧本导入、项目生命周期、分类回滚、视觉规格 staging、pending decisions 和工作簿 delivery transaction 分别拥有独立恢复模块；恢复规则必须与提交协议位于同一领域。
 - Node 服务由 `server.mjs`、`server-services.mjs`、`server-http.mjs` 和 `routes/` 组合；领域服务不得反向依赖 HTTP 路由。
+- 图库 supervisor 状态机位于 `gallery/revision-supervisor-state.mjs`，图库纯契约与只读操作分别位于 `gallery/service-contracts.mjs`、`gallery/service-read-operations.mjs`；Agent Chat 的 SDK turn 生命周期位于 `codex-agent-chat/turn-runner.mjs`。
 - WPF 使用 partial class 按窗口舞台、桥接脚本、API 批次 RPC 和通用 RPC 契约分离；原生互操作只留在桌面层。
 - React 根入口不保存业务逻辑；工作台副作用进入 hook/controller，视图进入对应 feature，协议校验进入 service adapter。
+- 图库资产页、版本页和图片详情状态分别由 `use-gallery-asset-pages.ts`、`use-gallery-version-pages.ts`、`use-gallery-image-details.ts` 管理；adapter 的 DTO 校验集中在 `gallery-adapter-dto.mjs`，不得重新堆回总 hook 或 adapter 门面。
 
 ## 图库数据与网页边界
 
@@ -47,11 +50,12 @@
 
 ## 验证门禁
 
-- `npm run check:engine-python`：编译全部 Python 领域模块与薄入口。
+- `npm run check:node-syntax`：自动发现并检查 `src/`、`engine/scripts/`、`tools/` 下全部 Node 模块，新增文件不依赖手写清单。
+- `npm run check:engine-python`：递归编译 `engine/scripts/` 下全部 Python 领域模块与薄入口。
 - `npm run check:engine-powershell`：使用 PowerShell AST 解析全部命令脚本，防止 dot-source 模块边界破坏语法。
 - `npm run check:packaging-powershell`：解析全部发行与安装 PowerShell，并验证运行时合同脚本可加载。
-- `npm run check:server`：检查 Node 领域模块、门面与适配器语法。
-- `npm run check:remediation-modules`：显式检查审计新增的恢复、持久化、异步状态与交付模块。
+- `npm run check:server`：运行自动 Node 语法发现，并导入服务组合入口验证静态依赖完整性。
+- `npm run check:remediation-modules`：兼容入口；复用自动 Node/Python 发现，不再维护易遗漏的文件列表。
 - `npm run typecheck` 与 `npm run build`：验证 React/TypeScript 和生产 bundle。
 - `npm test`：验证服务、流水线、UI、桌面、安全、打包与性能契约。
 - `tests/modular-architecture.test.mjs`：限制源码和公开入口厚度，并阻止领域模块反向依赖兼容门面。

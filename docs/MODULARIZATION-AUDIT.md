@@ -25,29 +25,30 @@
 - PowerShell API 窗口：契约、状态、无头模式、布局、事件编排、执行窗和进程启动分别独立。
 - WPF：窗口舞台、桥接脚本、API 批次 RPC 与通用 RPC 契约通过 partial class 分区。
 
-## 保留的长模块
+## 热点模块的拆分余量
 
-少数模块接近但不超过 550 行，它们保留的原因是内部仍是一个连续编排或规则域，而不是混合职责：
+2026-08-10 的源码整理不提高 550 行总门禁，而是把接近上限的活跃编排器按职责拆开：
 
-- `asset_visual_specs.py`（550 行）：逐资产 Agent 回合、staging 和最终 consolidation 的阶段编排；输入与持久化规则已经下沉。
-- `batch_generate_images.py`（537 行）：批次级锁、恢复选择和结果汇总的 CLI 编排。
-- `codex-agent-chat-service.mjs`（536 行）：项目 Agent 会话、提案协议与持久化协调。
-- `build_workbook.mjs`（534 行）：工作簿读取、填充、校验和 delivery journal 调用编排。
-- `api_batch/item_runner.py`（530 行）：一个远端图片任务从提交、轮询、下载到可恢复失败的完整状态机。
+- `asset_visual_specs.py`：550 → 320 行；进度、staging 不变量和旧进度迁移进入 `asset_visual_spec_runtime.py`。
+- `batch_generate_images.py`：543 → 307 行；队列规划、恢复执行、画板同步与锁收口进入 `api_batch/batch_workflow.py`。
+- `api_batch/item_runner.py`：546 → 444 行；单项持久状态迁移与下载回调进入 `api_batch/item_transitions.py`。
+- `gallery-revision-supervisor.mjs`：550 → 263 行；状态契约、汇总和状态机进入 `gallery/revision-supervisor-state.mjs`。
+- `gallery-service.mjs`：534 → 343 行；纯契约与只读操作分别进入 `gallery/service-contracts.mjs`、`gallery/service-read-operations.mjs`。
+- `codex-agent-chat-service.mjs`：536 → 340 行；SDK 流式 turn、超时、取消和重试进入 `codex-agent-chat/turn-runner.mjs`。
+- `use-gallery.ts`：532 → 260 行；资产分页、版本分页和图片详情进入三个独立 hook。
+- `gallery-adapter.mjs`：518 → 357 行；DTO 校验进入 `gallery-adapter-dto.mjs`。
 
-`workbench-app.tsx` 受 500 行公开门面上限约束，`software-workspace.mjs` 受 400 行门面上限约束；两者当前均恰好位于上限。若这些文件继续增长，自动门禁会要求先抽取新的明确子域。
+上述 8 个活跃主模块另设 480 行余量门禁；若继续增长，必须先扩展相应子域。`build_workbook.mjs` 仍是较长的连续交付编排，但继续受 550 行总门禁约束。公开门面的更严格上限保持不变。
 
-## 本次验收结果（2026-08-09）
+## 本次验收结果（2026-08-10）
 
-- `npm ci` 成功，`npm audit` 为 0 个漏洞。
-- `npm run check` 整体退出码为 0。
-- Node 测试共 343 项：341 通过、0 失败、2 项因当前 Windows 环境不允许创建符号链接而跳过。
-- Python 测试共 30 项：30 通过、0 失败。
-- React/TypeScript 类型检查和 Vite 生产构建通过。
-- PowerShell 全量 AST 语法检查通过。
-- 使用 .NET 10 SDK 编译 `PromptStudio.Desktop.csproj`：0 错误；离线环境无法读取 NuGet 漏洞数据时只产生 `NU1900` 外部源警告。
-- 从空 `obj` 和输出目录完成离线 restore/publish/renderer/sidecar/运行时打包；20,521 个发行文件逐项通过存在性、字节数和 SHA-256 校验，总体积为 1,425,596,778 字节（约 1.33 GiB）。
-- 静态扫描 `src/`、`engine/scripts/` 和 `desktop/` 后，没有源码模块超过 550 行，也没有反向门面依赖或新增依赖环。
+- `npm run check` 整体退出码为 0；自动发现并语法检查 182 个 Node 生产模块，服务组合入口导入成功。
+- Node 测试共 450 项：448 通过、0 失败、2 项因当前 Windows 环境不允许创建符号链接而跳过。
+- Python 测试共 44 项：44 通过、0 失败；`engine/scripts/` 全量递归编译通过。
+- React/TypeScript 类型检查、Vite 生产构建、PowerShell 全量 AST 检查全部通过。
+- 使用 .NET 10 SDK 编译 `PromptStudio.Desktop.csproj`：0 警告、0 错误。
+- 静态扫描 `src/`、`engine/scripts/` 和 `desktop/` 后，没有源码模块超过 550 行；8 个本次拆分的活跃主模块均低于 480 行余量门禁，也没有反向门面依赖或新增依赖环。
+- 本次只整理源码边界、检查发现机制与文档，没有重建发行目录或安装包；正式发布前仍须按 README 的发布流程重新构建并验证最终提交对应的 manifest、安装包哈希和安装行为。
 
 ## 已发现但不属于模块化的功能缺口
 

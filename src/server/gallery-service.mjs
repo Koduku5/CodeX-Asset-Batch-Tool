@@ -1,9 +1,4 @@
-import {
-  GALLERY_TYPES,
-  IMAGE_ID_PATTERN,
-  PROJECT_ID_PATTERN
-} from './gallery/constants.mjs';
-import { GalleryServiceError, fail } from './gallery/errors.mjs';
+import { fail } from './gallery/errors.mjs';
 import { installGalleryBlob } from './gallery/blob-store.mjs';
 import {
   buildAndStoreIndex,
@@ -16,15 +11,6 @@ import {
 import { scanHistoricalImages } from './gallery/historical-import.mjs';
 import { loadFreshStoredIndex } from './gallery/index-cache.mjs';
 import {
-  buildGalleryList,
-  buildGalleryVersionPage,
-  normalizeGalleryPage,
-  normalizeGalleryQuery,
-  normalizeGalleryTypes
-} from './gallery/list-contracts.mjs';
-import {
-  cleanText,
-  makeImportedImageId,
   normalizeReceipt,
   receiptSourcePath
 } from './gallery/receipt-contracts.mjs';
@@ -33,7 +19,16 @@ import {
   readVerifiedPng,
   rootFromResolution
 } from './gallery/path-safety.mjs';
-import { readOrCreateGalleryThumbnail } from './gallery/thumbnail-store.mjs';
+import {
+  assertImageId,
+  assertProjectId,
+  findReceipt,
+  generationCoverage,
+  normalizeClock,
+  reviewStatus,
+  sourceCoverageKey
+} from './gallery/service-contracts.mjs';
+import { createGalleryReadOperations } from './gallery/service-read-operations.mjs';
 
 export { GalleryServiceError } from './gallery/errors.mjs';
 export {
@@ -41,68 +36,6 @@ export {
   IMAGE_ID_PATTERN,
   MAX_GALLERY_IMAGE_BYTES
 } from './gallery/constants.mjs';
-
-const assertProjectId = (value) => {
-  if (typeof value !== 'string' || !PROJECT_ID_PATTERN.test(value)) {
-    fail('INVALID_PROJECT_ID', '项目编号格式无效');
-  }
-  return value;
-};
-
-const assertImageId = (value) => {
-  if (typeof value !== 'string' || !IMAGE_ID_PATTERN.test(value)) {
-    fail('INVALID_GALLERY_IMAGE_ID', '图库 imageId 格式无效');
-  }
-  return value;
-};
-
-const normalizeImageIds = (value) => {
-  if (!Array.isArray(value) || value.length < 1 || value.length > 50) {
-    fail('INVALID_GALLERY_SELECTION', '返修图片选择必须包含 1 至 50 张图片');
-  }
-  const ids = value.map(assertImageId);
-  if (new Set(ids).size !== ids.length) {
-    fail('INVALID_GALLERY_SELECTION', '返修图片选择不得包含重复 imageId');
-  }
-  return ids;
-};
-
-const normalizeClock = (clock) => {
-  const value = clock();
-  const date = value instanceof Date ? value : new Date(value);
-  if (!Number.isFinite(date.getTime())) throw new TypeError('clock must return a valid date');
-  return date.toISOString();
-};
-
-const reviewStatus = (receipt, index) => {
-  if (index.currentByAsset[receipt.assetKey] === receipt.imageId) return 'current';
-  if (receipt.storedStatus === 'pending' && !index.approvedImageIds.includes(receipt.imageId)) {
-    return 'pending';
-  }
-  return 'history';
-};
-
-const findReceipt = (index, imageId) => {
-  const receipt = index.receipts.find((item) => item.imageId === imageId);
-  if (!receipt) fail('GALLERY_IMAGE_NOT_FOUND', '图库图片不存在', { status: 404 });
-  return receipt;
-};
-
-const sourceCoverageKey = (receipt) => [
-  receipt.assetKey,
-  receipt.source.path,
-  receipt.source.sha256,
-  receipt.source.size
-].join('\0');
-
-const generationCoverage = (receipts) => new Set([...receipts.values()]
-  .filter((receipt) => ['builtin', 'api'].includes(receipt.backend)
-    && receipt.parentImageId === null
-    && receipt.imageId !== makeImportedImageId({
-      assetKey: receipt.assetKey,
-      sha256: receipt.source.sha256
-    }))
-  .map(sourceCoverageKey));
 
 const makeSerializer = () => {
   const tails = new Map();
@@ -292,147 +225,23 @@ export function createGalleryService({
     });
   };
 
-  const listContext = async (context, {
-    selectedTypes, search, page, expectedGeneration = null
-  }) => buildGalleryList({
-    projectId: context.id,
-    index: context.index,
-    types: selectedTypes,
-    query: search,
-    page,
-    expectedGeneration,
-    loadReceipt: (indexed) => readStoredReceiptImpl(
-      context.projectRoot,
-      context.paths,
-      indexed.imageId,
-      { expected: indexed }
-    )
+  const {
+    list,
+    listVersions,
+    getImage,
+    readImage,
+    readThumbnail,
+    getRevisionSource,
+    getRevisionSources,
+    reconcile
+  } = createGalleryReadOperations({
+    withReconciledIndex,
+    withCachedIndex,
+    readStoredReceipt: readStoredReceiptImpl,
+    readVerifiedPng: readVerifiedPngImpl,
+    generateThumbnail: generateThumbnailImpl,
+    assertRootIdentityUnchanged
   });
-
-  const reconcile = async ({ projectId } = {}) => withReconciledIndex(
-    projectId,
-    (context) => listContext(context, { selectedTypes: null, search: '', page: null }),
-    { allowStored: false }
-  );
-
-  const list = async ({
-    projectId, types, query, limit, offset, refresh = false, expectedGeneration = null
-  } = {}) => {
-    const request = {
-      selectedTypes: normalizeGalleryTypes(types),
-      search: normalizeGalleryQuery(query),
-      page: normalizeGalleryPage({ limit, offset }),
-      expectedGeneration
-    };
-    const operation = (context) => listContext(context, request);
-    if (!request.page) {
-      return withReconciledIndex(projectId, operation, { allowStored: true });
-    }
-    return refresh
-      ? withReconciledIndex(projectId, operation, { allowStored: false })
-      : withCachedIndex(projectId, operation);
-  };
-
-  const getImage = async ({ projectId, imageId } = {}) => {
-    const idValue = assertImageId(imageId);
-    return withCachedIndex(projectId, async ({ id, projectRoot, paths, index }) => {
-      const indexed = findReceipt(index, idValue);
-      const receipt = await readStoredReceiptImpl(projectRoot, paths, idValue, { expected: indexed });
-      await readVerifiedPngImpl(projectRoot, receipt.blobPath, { expected: receipt.source });
-      return {
-        version: 1,
-        projectId: id,
-        imageId: receipt.imageId,
-        prompt: receipt.prompt,
-        promptSource: receipt.promptSource,
-        promptAvailable: Boolean(receipt.prompt),
-        revisionInstruction: receipt.revisionInstruction || null
-      };
-    });
-  };
-
-  const readImage = async ({ projectId, imageId } = {}) => {
-    const idValue = assertImageId(imageId);
-    return withCachedIndex(projectId, async ({ projectRoot, paths, index }) => {
-      const indexed = findReceipt(index, idValue);
-      const receipt = await readStoredReceiptImpl(projectRoot, paths, idValue, { expected: indexed });
-      const verified = await readVerifiedPngImpl(projectRoot, receipt.blobPath, {
-        expected: receipt.source
-      });
-      return {
-        bytes: verified.bytes,
-        etag: `"${verified.snapshot.sha256}"`,
-        lastModified: new Date(verified.mtimeMs).toUTCString()
-      };
-    });
-  };
-
-  const listVersions = async ({
-    projectId, assetId, limit = 50, offset = 0, expectedGeneration = null
-  } = {}) => {
-    const page = normalizeGalleryPage({ limit, offset });
-    return withCachedIndex(projectId, ({ id, index }) => buildGalleryVersionPage({
-      projectId: id,
-      index,
-      assetId,
-      page,
-      expectedGeneration
-    }));
-  };
-
-  const readThumbnail = async ({ projectId, imageId } = {}) => {
-    const idValue = assertImageId(imageId);
-    const source = await withCachedIndex(projectId, async ({ id, projectRoot, rootIdentity, paths, index }) => {
-      const indexed = findReceipt(index, idValue);
-      const receipt = await readStoredReceiptImpl(projectRoot, paths, idValue, { expected: indexed });
-      return Object.freeze({ id, projectRoot, rootIdentity, source: receipt.source });
-    });
-    const verified = await readOrCreateGalleryThumbnail(source.projectRoot, source.source, {
-      ...(generateThumbnailImpl ? { generate: generateThumbnailImpl } : {})
-    });
-    await assertRootIdentityUnchanged(source);
-    return {
-      bytes: verified.bytes,
-      etag: `"${verified.snapshot.sha256}"`,
-      lastModified: new Date(verified.mtimeMs).toUTCString()
-    };
-  };
-
-  const getRevisionSources = async ({ projectId, imageIds } = {}) => {
-    const idValues = normalizeImageIds(imageIds);
-    return withCachedIndex(projectId, async ({ projectRoot, rootIdentity, paths, index }) => Promise.all(idValues.map(async (idValue) => {
-      const indexed = findReceipt(index, idValue);
-      const receipt = await readStoredReceiptImpl(projectRoot, paths, idValue, { expected: indexed });
-      const verified = await readVerifiedPngImpl(projectRoot, receipt.blobPath, {
-        expected: receipt.source
-      });
-      return Object.freeze({
-        projectRoot,
-        rootIdentity,
-        sourcePath: receipt.blobPath,
-        imageId: receipt.imageId,
-        size: verified.snapshot.size,
-        sha256: verified.snapshot.sha256,
-        width: verified.snapshot.width,
-        height: verified.snapshot.height,
-        assetKey: receipt.assetKey,
-        assetId: receipt.assetId,
-        assetName: receipt.assetName,
-        assetType: receipt.assetType,
-        backend: receipt.backend,
-        prompt: receipt.prompt,
-        promptSource: receipt.promptSource,
-        parentImageId: receipt.parentImageId,
-        createdAt: receipt.createdAt
-      });
-    })));
-  };
-
-  const getRevisionSource = async ({ projectId, imageId } = {}) => {
-    assertImageId(imageId);
-    const [source] = await getRevisionSources({ projectId, imageIds: [imageId] });
-    return source;
-  };
 
   const registerReceipt = async ({ projectId, receipt } = {}) => {
     const id = assertProjectId(projectId);

@@ -2,11 +2,9 @@
 
 from __future__ import annotations
 
-import time
 import uuid
 
 from api_batch.file_runtime import (
-    normalize_install_candidate_snapshot,
     require_new_output_target,
     require_unchanged_missing_output_baseline,
     resolve_output,
@@ -22,6 +20,7 @@ from api_batch.item_state import (
     remote_images_for_redownload,
     remote_output_needs_reconciliation,
 )
+from api_batch.item_transitions import ItemTransitions
 from api_batch.progress_store import ProgressStore, clean_text
 from api_batch.queue_runtime import api_execution_fingerprint
 from api_batch.remote_client import (
@@ -33,7 +32,6 @@ from api_batch.remote_client import (
     SubmissionNotFound,
     SubmissionsStopped,
     download_first_valid_image,
-    failure_details,
     submit_task,
     wait_for_result,
 )
@@ -74,7 +72,6 @@ def configure_item_runner(
     )
 
 
-
 def run_item(
     index: int,
     auth: AuthSession,
@@ -92,85 +89,18 @@ def run_item(
     request_id = request_id or existing_task_id
     task_id = existing_task_id
     phase = "poll" if state.get("status") == "generating" else "submit"
-
-    def now() -> str:
-        return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-
-    def stop_new_submissions() -> None:
-        if submission_gate is not None:
-            submission_gate.stop()
-
-    def preserve_in_flight(error: Exception, remote_status: str):
-        stop_new_submissions()
-        state.update(
-            {
-                "status": "generating",
-                "backend": "api",
-                "remoteStatus": remote_status,
-                "error": clean_text(error)[:2000] or error.__class__.__name__,
-                "updatedAt": now(),
-                "inputFingerprint": item["inputFingerprint"],
-                "outputPath": item["outputPath"],
-                "retryable": True,
-                "terminal": False,
-
-
-            }
-        )
-        if task_id:
-            state["taskId"] = task_id
-        if isinstance(error, APIError):
-            if error.code:
-                state["failureCode"] = error.code
-            if error.category:
-                state["failureCategory"] = error.category
-        store.set(key, dict(state))
-        return {
-            "index": index,
-            "key": key,
-            "status": "generating",
-            "task_id": task_id,
-            "error": state["error"],
-            "stop_submissions": True,
-        }
-
-    def fail_state(
-        error: Exception,
-        remote_status: str = "failed",
-        *,
-        retryable_override: bool | None = None,
-        stop_submissions: bool = False,
-    ):
-        attempts = int(state.get("attempts") or 0)
-        details = failure_details(error, attempts)
-        if retryable_override is not None:
-            details["retryable"] = retryable_override
-            details["terminal"] = (not retryable_override) or attempts >= MAX_IMAGE_ATTEMPTS
-        if stop_submissions:
-            stop_new_submissions()
-        state.update(
-            {
-                "status": "failed",
-                "backend": "api",
-                "remoteStatus": remote_status,
-                "error": clean_text(error)[:2000] or error.__class__.__name__,
-                "updatedAt": now(),
-                "inputFingerprint": item["inputFingerprint"],
-                "outputPath": item["outputPath"],
-                **details,
-            }
-        )
-        store.set(key, dict(state))
-        result = {
-            "index": index,
-            "key": key,
-            "status": "failed",
-            "error": state["error"],
-            "retryable": state["retryable"],
-        }
-        if stop_submissions:
-            result["stop_submissions"] = True
-        return result
+    transitions = ItemTransitions(
+        index=index,
+        item=item,
+        store=store,
+        submission_gate=submission_gate,
+        max_image_attempts=MAX_IMAGE_ATTEMPTS,
+        state=state,
+        task_id=task_id,
+    )
+    now = transitions.now
+    preserve_in_flight = transitions.preserve_in_flight
+    fail_state = transitions.fail_state
 
     if remote_output_needs_reconciliation(state, output_path):
         remote_images = [
@@ -215,38 +145,7 @@ def run_item(
     if state.get("status") == "generating" and state.get("backend") not in {None, "api"}:
         raise RuntimeError(f"任务 {key} 正由内置出图路径处理")
 
-    def on_download_attempt(image_url: str) -> None:
-        state.update(
-            {
-                "status": "generating",
-                "remoteStatus": "download_installing",
-                "downloadCandidate": image_url,
-                "updatedAt": now(),
-            }
-        )
-        state.pop("installCandidateSnapshot", None)
-        store.set(key, dict(state))
-
-    def on_install_candidate(image_url: str, candidate_snapshot: dict) -> None:
-        normalized_snapshot = normalize_install_candidate_snapshot(candidate_snapshot)
-        remote_images = state.get("remoteImages")
-        if (
-            normalized_snapshot is None
-            or not isinstance(remote_images, list)
-            or image_url not in remote_images
-            or state.get("downloadCandidate") != image_url
-        ):
-            raise RuntimeError("download candidate state changed before installation")
-        state.update(
-            {
-                "status": "generating",
-                "remoteStatus": "download_installing",
-                "downloadCandidate": image_url,
-                "installCandidateSnapshot": normalized_snapshot,
-                "updatedAt": now(),
-            }
-        )
-        store.set(key, dict(state))
+    on_download_attempt, on_install_candidate = transitions.download_callbacks()
 
     saved_images = remote_images_for_redownload(state, output_path)
     remote_status = clean_text(state.get("remoteStatus"))
@@ -270,8 +169,6 @@ def run_item(
                     "status": "completed",
                     "remoteStatus": "completed",
                     "remoteImages": saved_images,
-
-
                     "downloadedImage": selected_url,
                     "outputPath": item["outputPath"],
                     "error": "",
@@ -352,6 +249,7 @@ def run_item(
     else:
         request_id = "asset-" + uuid.uuid4().hex
         task_id = request_id
+        transitions.task_id = task_id
 
     def initialize_and_submit() -> str:
         nonlocal state
@@ -380,6 +278,7 @@ def run_item(
             "aspectRatio": clean_text(item.get("aspectRatio")) or DEFAULT_ASPECT_RATIO,
             "imageSize": clean_text(item.get("imageSize")) or DEFAULT_IMAGE_SIZE,
         }
+        transitions.state = state
         store.set(key, dict(state))
         return submit_task(auth, item, reference_urls, request_id)
 
@@ -390,6 +289,7 @@ def run_item(
             else:
                 returned_task_id = submission_gate.submit(initialize_and_submit)
             task_id = returned_task_id
+            transitions.task_id = task_id
             phase = "poll"
             state.update(
                 {
@@ -424,8 +324,6 @@ def run_item(
         image_urls = result.get("images", []) if isinstance(result, dict) else []
         if not isinstance(image_urls, list) or not image_urls or not all(
             isinstance(url, str) and clean_text(url) for url in image_urls
-
-
         ):
             raise APIError(
                 500,

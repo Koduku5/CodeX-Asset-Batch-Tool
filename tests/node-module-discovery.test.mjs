@@ -1,0 +1,72 @@
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
+import test from 'node:test';
+import { promisify } from 'node:util';
+import { fileURLToPath } from 'node:url';
+
+import {
+  NODE_MODULE_ROOTS,
+  discoverNodeModules
+} from '../tools/check-node-modules.mjs';
+
+const execFileAsync = promisify(execFile);
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const moduleExtensions = new Set(['.cjs', '.js', '.mjs']);
+const toPosixPath = (value) => value.replaceAll('\\', '/');
+
+test('automatic Node syntax discovery covers every source module', async () => {
+  const { stdout } = await execFileAsync(
+    'git',
+    [
+      'ls-files',
+      '--cached',
+      '--others',
+      '--exclude-standard',
+      '-z',
+      '--',
+      ...NODE_MODULE_ROOTS
+    ],
+    { cwd: root, encoding: 'utf8', maxBuffer: 4 * 1024 * 1024 }
+  );
+  const expected = stdout
+    .split('\0')
+    .filter(Boolean)
+    .map(toPosixPath)
+    .filter((relativePath) => moduleExtensions.has(path.extname(relativePath).toLowerCase()))
+    .sort((left, right) => left.localeCompare(right));
+  const discovered = await discoverNodeModules(root);
+
+  assert.deepEqual(discovered, expected);
+  assert.equal(new Set(discovered).size, discovered.length, 'module discovery must not duplicate paths');
+  for (const required of [
+    'engine/scripts/lib/image-revision/receipt-contracts.mjs',
+    'src/server/gallery/index-cache.mjs',
+    'src/server/storage/atomic-json-file.mjs',
+    'src/ui/features/prompt-studio/template-drafts.mjs',
+    'tools/check-codex-runtime.mjs'
+  ]) {
+    assert.ok(discovered.includes(required), `automatic syntax scan omitted ${required}`);
+  }
+});
+
+test('the full check uses automatic Node and Python module discovery', async () => {
+  const packageJson = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'));
+  assert.equal(packageJson.scripts['check:node-syntax'], 'node tools/check-node-modules.mjs');
+  assert.match(packageJson.scripts.check, /npm run check:node-syntax/u);
+  assert.equal(
+    packageJson.scripts['check:engine-python'],
+    'python -E -P -m compileall -q -f engine/scripts'
+  );
+  assert.equal(
+    Object.values(packageJson.scripts).some((command) => command.includes('node --check')),
+    false,
+    'package scripts must not maintain manual Node syntax file lists'
+  );
+  assert.equal(packageJson.scripts['check:server:modules'], 'npm run check:node-syntax');
+  assert.equal(
+    packageJson.scripts['check:remediation-modules'],
+    'npm run check:node-syntax && npm run check:engine-python'
+  );
+});

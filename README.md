@@ -511,7 +511,16 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\packaging\build-installer.
 5. 用“单项检查”验证候选范围、Agent 命中和最终字段，再导出分支或预设给其他成员。
 6. 不为某种风格/资产私造独立字段体系；确有新字段需求时先更新统一字段契约和所有资产类型测试。
 
-### 8.5 版本发布
+### 8.5 代码质量与模块边界
+
+1. 仓库文本由根 `.gitattributes` 统一为 LF；仅 Windows 批处理文件（`.bat`、`.cmd`）保留 CRLF，图片、字体、Office 文档和可执行文件按二进制处理。不要依赖个人 `core.autocrlf` 设置修正仓库内容。
+2. `npm run check:node-syntax` 会自动发现并检查 `src/`、`engine/scripts/`、`tools/` 下的全部 `.js`、`.mjs`、`.cjs` 模块；新增模块不需要维护手写文件清单。`npm run check:engine-python` 会递归编译检查 `engine/scripts/` 下的 Python 文件。
+3. `npm run check` 同时执行自动语法发现、服务组合入口导入、领域合同测试、类型检查、前端构建和桌面构建。保留的领域级 `check:*` 是兼容入口并复用自动发现；真实入口与跨模块协议由 import smoke 和测试套件验证。
+4. 生产模块继续遵守 550 行硬上限；接近上限的 coordinator、service、hook 或 runner 必须先按状态机、协议、持久化、分页/查询或执行阶段拆分，再增加功能。不得通过提高门禁上限或把多种职责搬进另一个大文件来绕过检查。
+5. 拆分出的内部模块保持单向依赖：入口负责组合，领域服务负责业务规则，存储/协议模块负责 IO 与校验；UI 组件只能经 hook/adapter 调用本地服务。公共导出、CLI 参数、HTTP DTO 和落盘协议的兼容性必须由回归测试固定。
+6. 当前图库、Agent Chat、视觉规格和 API 图片批次已按上述规则拆为状态机/只读操作/DTO、分页与详情 hook、turn runner、进度 runtime、单项 transition 和 batch workflow。后续功能应扩展对应子模块，不要把职责重新堆回总 service、hook 或脚本入口。
+
+### 8.6 版本发布
 
 1. 更新根 `package.json`、`packaging/sidecar/package.json` 和桌面项目版本。
 2. 更新两个 lockfile。
@@ -521,7 +530,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\packaging\build-installer.
 6. 在干净 Windows 用户环境执行安装、启动、覆盖安装、卸载和数据保留测试。
 7. 把安装程序和 `SHA256SUMS.txt` 作为同一个公开 GitHub Release 的资源发布；`update-manifest.json` 可同时上传供人工或后续工具读取。有代码签名证书时，对 EXE 和安装程序签名并重新生成校验资源后再发布。
 
-### 8.6 发布在线更新
+### 8.7 发布在线更新
 
 客户端只接受格式严格一致的稳定 Release：
 

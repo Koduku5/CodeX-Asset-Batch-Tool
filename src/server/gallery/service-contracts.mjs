@@ -1,0 +1,68 @@
+import {
+  IMAGE_ID_PATTERN,
+  PROJECT_ID_PATTERN
+} from './constants.mjs';
+import { fail } from './errors.mjs';
+import { makeImportedImageId } from './receipt-contracts.mjs';
+
+export const assertProjectId = (value) => {
+  if (typeof value !== 'string' || !PROJECT_ID_PATTERN.test(value)) {
+    fail('INVALID_PROJECT_ID', '项目编号格式无效');
+  }
+  return value;
+};
+
+export const assertImageId = (value) => {
+  if (typeof value !== 'string' || !IMAGE_ID_PATTERN.test(value)) {
+    fail('INVALID_GALLERY_IMAGE_ID', '图库 imageId 格式无效');
+  }
+  return value;
+};
+
+export const normalizeImageIds = (value) => {
+  if (!Array.isArray(value) || value.length < 1 || value.length > 50) {
+    fail('INVALID_GALLERY_SELECTION', '返修图片选择必须包含 1 至 50 张图片');
+  }
+  const ids = value.map(assertImageId);
+  if (new Set(ids).size !== ids.length) {
+    fail('INVALID_GALLERY_SELECTION', '返修图片选择不得包含重复 imageId');
+  }
+  return ids;
+};
+
+export const normalizeClock = (clock) => {
+  const value = clock();
+  const date = value instanceof Date ? value : new Date(value);
+  if (!Number.isFinite(date.getTime())) throw new TypeError('clock must return a valid date');
+  return date.toISOString();
+};
+
+export const reviewStatus = (receipt, index) => {
+  if (index.currentByAsset[receipt.assetKey] === receipt.imageId) return 'current';
+  if (receipt.storedStatus === 'pending' && !index.approvedImageIds.includes(receipt.imageId)) {
+    return 'pending';
+  }
+  return 'history';
+};
+
+export const findReceipt = (index, imageId) => {
+  const receipt = index.receipts.find((item) => item.imageId === imageId);
+  if (!receipt) fail('GALLERY_IMAGE_NOT_FOUND', '图库图片不存在', { status: 404 });
+  return receipt;
+};
+
+export const sourceCoverageKey = (receipt) => [
+  receipt.assetKey,
+  receipt.source.path,
+  receipt.source.sha256,
+  receipt.source.size
+].join('\0');
+
+export const generationCoverage = (receipts) => new Set([...receipts.values()]
+  .filter((receipt) => ['builtin', 'api'].includes(receipt.backend)
+    && receipt.parentImageId === null
+    && receipt.imageId !== makeImportedImageId({
+      assetKey: receipt.assetKey,
+      sha256: receipt.source.sha256
+    }))
+  .map(sourceCoverageKey));
