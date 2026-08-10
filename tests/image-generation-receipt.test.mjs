@@ -8,10 +8,12 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import {
+  acquireProjectExecutionLease,
   canonicalSha256,
   getBuiltinCatalogFingerprint,
   makeAssetFingerprint,
   makeBuiltinRouteFingerprintsBySheet,
+  readProjectExecutionLease,
   sha256,
 } from "../engine/scripts/lib/pipeline_runtime.mjs";
 import {
@@ -202,9 +204,20 @@ const runJson = async (script, args) => {
 test("normal built-in generation binds exact Prompt through a nonce receipt", async (t) => {
   const project = await makeProject();
   t.after(() => rm(project.root, { recursive: true, force: true }));
+  const executionId = `execution-${"c".repeat(32)}`;
+  await acquireProjectExecutionLease(path.join(project.root, "cache"), {
+    executionId,
+    owner: "builtin-imagegen",
+    state: "prepared",
+    phase: "generation",
+    label: "等待内置 ImageGen 接管",
+    startedAt: new Date().toISOString(),
+    expiresAt: new Date(Date.now() + 5 * 60 * 1000).toISOString(),
+  });
 
-  const claimed = await runJson(getScript, [project.root]);
+  const claimed = await runJson(getScript, [project.root, "--execution-id", executionId]);
   assert.equal(claimed.done, false);
+  assert.equal(claimed.job.executionId, executionId);
   assert.equal(claimed.job.resumePhase, "generate");
   assert.equal(claimed.job.workerReceipt.kind, "image-generation-worker-receipt");
   assert.equal(claimed.job.workerReceipt.key, project.item.key);
@@ -212,7 +225,9 @@ test("normal built-in generation binds exact Prompt through a nonce receipt", as
   assert.match(claimed.job.workerReceipt.nonce, /^[a-f0-9-]{36}$/u);
 
   await writeFile(project.outputAbsolute, PNG);
-  const resumed = await runJson(getScript, [project.root, "--resume"]);
+  const resumed = await runJson(getScript, [
+    project.root, "--resume", "--execution-id", executionId,
+  ]);
   assert.equal(resumed.job.resumed, true);
   assert.equal(resumed.job.resumePhase, "write_receipt");
   assert.equal(resumed.job.workerReceipt.nonce, claimed.job.workerReceipt.nonce);
@@ -227,7 +242,9 @@ test("normal built-in generation binds exact Prompt through a nonce receipt", as
     usedPrompt: exactPrompt,
   }));
   await assert.rejects(
-    execFileAsync(process.execPath, [updateScript, project.root, project.item.key, "completed"], {
+    execFileAsync(process.execPath, [
+      updateScript, project.root, project.item.key, "completed", "--execution-id", executionId,
+    ], {
       cwd: repositoryRoot,
       encoding: "utf8",
     }),
@@ -245,6 +262,8 @@ test("normal built-in generation binds exact Prompt through a nonce receipt", as
     project.root,
     project.item.key,
     "completed",
+    "--execution-id",
+    executionId,
   ]);
   assert.equal(completed.status, "completed");
   assert.equal(completed.usedPrompt, undefined);
@@ -255,6 +274,7 @@ test("normal built-in generation binds exact Prompt through a nonce receipt", as
   const progressText = await readFile(path.join(project.root, "cache", "出图进度.json"), "utf8");
   assert.equal(progressText.includes(exactPrompt), false);
   await assert.rejects(stat(paths.workerReceiptPath), /ENOENT/u);
+  assert.equal((await readProjectExecutionLease(path.join(project.root, "cache"))).state, "running");
 
   const pngSha = sha256(PNG);
   const imageId = makeGenerationGalleryImageId({
@@ -279,9 +299,10 @@ test("normal built-in generation binds exact Prompt through a nonce receipt", as
   assert.equal(gallery.promptSource, "exact");
   assert.equal(gallery.usedPrompt, exactPrompt);
 
-  const done = await runJson(getScript, [project.root]);
+  const done = await runJson(getScript, [project.root, "--execution-id", executionId]);
   assert.equal(done.done, true);
   assert.equal(done.completed, 1);
+  assert.equal(await readProjectExecutionLease(path.join(project.root, "cache")), null);
 });
 
 test("normal generation receipts bind event identity while sharing identical blobs", async (t) => {

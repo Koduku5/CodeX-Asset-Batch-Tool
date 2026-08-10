@@ -31,6 +31,10 @@ import {
 } from './pipeline-task/runtime-resolution.mjs';
 import { readCodexRuntimeConfig } from './codex-runtime-config.mjs';
 import {
+  projectExecutionEnvironment,
+  runWithProjectExecutionContext
+} from '../../engine/scripts/lib/pipeline_runtime.mjs';
+import {
   terminateProcessTree as defaultTerminateProcessTree,
   waitForProcessTreeTermination
 } from './pipeline-task/process-tree.mjs';
@@ -49,13 +53,20 @@ export function createPipelineTaskRunner({
   maxRetainedTasks,
   readRuntimeConfig = readCodexRuntimeConfig,
   environment = process.env,
-  terminateProcessTree = defaultTerminateProcessTree
+  terminateProcessTree = defaultTerminateProcessTree,
+  releaseProjectExecution = async () => {},
+  withProjectExecution = async (_projectId, operation) => operation(),
+  withApiBatchExecution = async (_projectId, _apiBatchOperation, operation) => operation()
 } = {}) {
   if (typeof resolveProjectRoot !== 'function') throw new TypeError('resolveProjectRoot must be a function');
   if (typeof materializeProjectRuntime !== 'function') throw new TypeError('materializeProjectRuntime must be a function');
   if (typeof spawnImpl !== 'function') throw new TypeError('spawnImpl must be a function');
   if (typeof readRuntimeConfig !== 'function') throw new TypeError('readRuntimeConfig must be a function');
   if (typeof terminateProcessTree !== 'function') throw new TypeError('terminateProcessTree must be a function');
+  if (typeof releaseProjectExecution !== 'function' || typeof withProjectExecution !== 'function'
+    || typeof withApiBatchExecution !== 'function') {
+    throw new TypeError('project execution coordination functions must be functions');
+  }
   if (typeof now !== 'function' || typeof createTaskId !== 'function') throw new TypeError('clock and task id factory must be functions');
   const configuredPipelineSkillPath = normalizePipelineSkillPath(pipelineSkillPath);
   const logLimit = boundedInteger(maxLogCharacters, DEFAULT_MAX_LOG_CHARACTERS, 256, 64 * 1024, 'maxLogCharacters');
@@ -139,7 +150,7 @@ export function createPipelineTaskRunner({
       try {
         child = spawnImpl(command.executable, command.arguments, {
           cwd: command.cwd,
-          env: safeChildEnvironment(environment),
+          env: { ...safeChildEnvironment(environment), ...projectExecutionEnvironment() },
           shell: false,
           detached: process.platform !== 'win32',
           windowsHide: true,
@@ -246,10 +257,19 @@ export function createPipelineTaskRunner({
       finalize(task, 'failed', null);
     } finally {
       if (task.pauseRequested) finalize(task, 'paused', null);
+      if (task.executionLease) {
+        const executionLease = task.executionLease;
+        task.executionLease = null;
+        try {
+          await releaseProjectExecution(executionLease);
+        } catch (error) {
+          appendLog(task, `项目执行租约释放失败：${error?.message || 'unknown error'}\n`);
+        }
+      }
     }
   };
 
-  const startTask = (input) => {
+  const startTask = (input, { executionLease = null } = {}) => {
     const {
       projectId, action, workbookEpisodeStart, workbookEpisodeEnd, workbookAssetTypes
     } = assertStartInput(input);
@@ -287,11 +307,14 @@ export function createPipelineTaskRunner({
       child: null,
       commandPromise: null,
       terminationPromise: null,
-      runPromise: null
+      runPromise: null,
+      executionLease
     };
     tasks.set(taskId, task);
     activeByProject.set(projectId, taskId);
-    task.runPromise = Promise.resolve().then(() => run(task));
+    task.runPromise = Promise.resolve().then(() => task.executionLease
+      ? runWithProjectExecutionContext(task.executionLease, () => run(task))
+      : run(task));
     return publicTask(task, logLimit);
   };
 
@@ -352,7 +375,7 @@ export function createPipelineTaskRunner({
 
   const hasActiveTask = (projectId) => activeByProject.has(assertProjectId(projectId));
 
-  const withProjectIdle = async (projectId, operation) => {
+  const withProjectGate = async (projectId, operation, execute) => {
     const selectedProjectId = assertProjectId(projectId);
     if (typeof operation !== 'function') throw new TypeError('operation must be a function');
     if (activeByProject.has(selectedProjectId) || projectOperationLocks.has(selectedProjectId)) {
@@ -360,11 +383,24 @@ export function createPipelineTaskRunner({
     }
     projectOperationLocks.add(selectedProjectId);
     try {
-      return await operation();
+      return await execute(selectedProjectId, operation);
     } finally {
       projectOperationLocks.delete(selectedProjectId);
     }
   };
 
-  return Object.freeze({ startTask, getTask, listTasks, pauseTask, shutdown, hasActiveTask, withProjectIdle });
+  const withProjectIdle = (projectId, operation) => withProjectGate(
+    projectId, operation, withProjectExecution
+  );
+  const withApiBatchIdle = (projectId, apiBatchOperation, operation) => withProjectGate(
+    projectId, operation,
+    (selectedProjectId, selectedOperation) => withApiBatchExecution(
+      selectedProjectId, apiBatchOperation, selectedOperation
+    )
+  );
+
+  return Object.freeze({
+    startTask, getTask, listTasks, pauseTask, shutdown, hasActiveTask,
+    withProjectIdle, withApiBatchIdle
+  });
 }

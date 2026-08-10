@@ -1,0 +1,233 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+
+import {
+  acquirePipelineLock,
+  acquireProjectExecutionLease,
+  readProjectExecutionLease,
+  releasePipelineLock
+} from '../engine/scripts/lib/pipeline_runtime.mjs';
+import { createProjectExecutionCoordinator } from '../src/server/project-execution-coordinator.mjs';
+
+const json = (value) => `${JSON.stringify(value, null, 2)}\n`;
+const makeFixture = async (context, options = {}) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'ka-execution-coordinator-'));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const cacheDir = path.join(root, 'cache');
+  await mkdir(cacheDir);
+  const coordinator = createProjectExecutionCoordinator({
+    resolveProjectRoot: async () => root,
+    now: () => new Date('2026-08-10T01:00:00.000Z'),
+    ...options
+  });
+  return { root, cacheDir, coordinator };
+};
+
+test('a prepared ImageGen handoff atomically blocks pipeline starts until released', async (context) => {
+  const { cacheDir, coordinator } = await makeFixture(context);
+  const executionId = `execution-${'c'.repeat(32)}`;
+  const imagegen = await coordinator.beginBuiltinImagegen({ projectId: 'project-a', executionId });
+  const lease = await readProjectExecutionLease(cacheDir);
+  assert.equal(lease.executionId, executionId);
+  assert.equal(lease.owner, 'builtin-imagegen');
+  await assert.rejects(
+    coordinator.acquirePipelineTask({ projectId: 'project-a', action: 'run-full-pipeline' }),
+    (error) => error.code === 'PROJECT_TASK_BUSY' && error.status === 409
+  );
+
+  await coordinator.release(imagegen);
+  const pipeline = await coordinator.acquirePipelineTask({
+    projectId: 'project-a', action: 'run-full-pipeline'
+  });
+  assert.equal((await readProjectExecutionLease(cacheDir)).owner, 'pipeline');
+  await coordinator.release(pipeline);
+  assert.equal(await readProjectExecutionLease(cacheDir), null);
+});
+
+test('an expired prepared handoff is recoverable only when no inner state is active', async (context) => {
+  const { cacheDir, coordinator } = await makeFixture(context);
+  await acquireProjectExecutionLease(cacheDir, {
+    executionId: `execution-${'d'.repeat(32)}`,
+    owner: 'builtin-imagegen', state: 'prepared', phase: 'generation',
+    label: '等待内置 ImageGen 接管', startedAt: '2026-08-10T00:00:00.000Z',
+    expiresAt: '2026-08-10T00:05:00.000Z'
+  });
+
+  const replacementId = `execution-${'e'.repeat(32)}`;
+  const replacement = await coordinator.beginBuiltinImagegen({
+    projectId: 'project-a', executionId: replacementId
+  });
+  assert.equal((await readProjectExecutionLease(cacheDir)).executionId, replacementId);
+  await coordinator.release(replacement);
+});
+
+test('active progress and image locks fail closed without leaving an outer lease', async (context) => {
+  const { cacheDir, coordinator } = await makeFixture(context);
+  await writeFile(path.join(cacheDir, '出图进度.json'), json({
+    version: 3,
+    items: { '角色:A': { backend: 'builtin', transition: 'claim_pending' } }
+  }), 'utf8');
+  await assert.rejects(
+    coordinator.acquirePipelineTask({ projectId: 'project-a', action: 'run-full-pipeline' }),
+    (error) => error.code === 'PROJECT_TASK_BUSY'
+  );
+  assert.equal(await readProjectExecutionLease(cacheDir), null);
+
+  await writeFile(path.join(cacheDir, '出图进度.json'), json({ version: 3, items: {} }), 'utf8');
+  const lockPath = path.join(cacheDir, '.pipeline.lock');
+  const lock = await acquirePipelineLock(lockPath, {
+    kind: 'image_generation', key: '角色:A', leaseMode: 'durable'
+  });
+  await assert.rejects(
+    coordinator.acquirePipelineTask({ projectId: 'project-a', action: 'run-full-pipeline' }),
+    (error) => error.code === 'PROJECT_TASK_BUSY'
+  );
+  assert.equal(await readProjectExecutionLease(cacheDir), null);
+  await releasePipelineLock(lockPath, { token: lock.token });
+});
+
+test('analysis resume remains allowed and server operations share the same project gate', async (context) => {
+  const { cacheDir, coordinator } = await makeFixture(context);
+  const lockPath = path.join(cacheDir, '.pipeline.lock');
+  const analysis = await acquirePipelineLock(lockPath, {
+    kind: 'analysis_episode', key: 'episode:1', leaseMode: 'durable'
+  });
+  await assert.rejects(
+    coordinator.acquirePipelineTask({ projectId: 'project-a', action: 'run-full-pipeline' }),
+    (error) => error.code === 'PROJECT_TASK_BUSY'
+  );
+  await writeFile(path.join(cacheDir, '阅读进度.json'), json({
+    status: 'in_progress',
+    currentEpisode: 1,
+    currentSessionToken: analysis.token,
+    discoveredEpisodes: [1],
+    completedEpisodes: []
+  }), 'utf8');
+  const pipeline = await coordinator.acquirePipelineTask({
+    projectId: 'project-a', action: 'run-full-pipeline'
+  });
+  await coordinator.release(pipeline);
+  await releasePipelineLock(lockPath, { token: analysis.token });
+
+  const operationLockPath = path.join(cacheDir, '.pipeline.operation.lock');
+  const forgedResume = await acquirePipelineLock(operationLockPath, {
+    kind: 'analysis_episode', key: 'EP1', leaseMode: 'durable'
+  });
+  await assert.rejects(
+    coordinator.acquirePipelineTask({ projectId: 'project-a', action: 'run-full-pipeline' }),
+    (error) => error.code === 'PROJECT_TASK_BUSY'
+  );
+  await releasePipelineLock(operationLockPath, { token: forgedResume.token });
+
+  let observed;
+  await coordinator.withProjectExecution('project-a', async () => {
+    observed = await readProjectExecutionLease(cacheDir);
+    await assert.rejects(
+      coordinator.acquirePipelineTask({ projectId: 'project-a', action: 'split' }),
+      (error) => error.code === 'PROJECT_TASK_BUSY'
+    );
+  });
+  assert.equal(observed.owner, 'server-operation');
+  assert.equal(await readProjectExecutionLease(cacheDir), null);
+});
+
+test('the dedicated API batch entry records a fixed generation lease for a new start', async (context) => {
+  const { cacheDir, coordinator } = await makeFixture(context);
+  let observed;
+  await coordinator.withApiBatchExecution('project-a', 'directory_redraw', async () => {
+    observed = await readProjectExecutionLease(cacheDir);
+  });
+  assert.equal(observed.owner, 'server-operation');
+  assert.equal(observed.phase, 'generation');
+  assert.equal(observed.action, 'desktop-api-batch:directory_redraw');
+  assert.equal(await readProjectExecutionLease(cacheDir), null);
+  assert.throws(
+    () => coordinator.withApiBatchExecution('project-a', 'reference_redraw', async () => {}),
+    /unsupported API batch operation/u
+  );
+});
+
+test('only the dedicated API entry can resume an exactly matched durable batch', async (context) => {
+  const { cacheDir, coordinator } = await makeFixture(context);
+  const lockPath = path.join(cacheDir, '.pipeline.lock');
+  const apiBatch = await acquirePipelineLock(lockPath, {
+    kind: 'image_generation_batch',
+    key: 'api_batch',
+    leaseMode: 'durable',
+    operation: 'generate'
+  });
+  await writeFile(path.join(cacheDir, '出图进度.json'), json({
+    version: 3,
+    items: { '角色:A': { backend: 'api', status: 'generating' } }
+  }), 'utf8');
+  await assert.rejects(
+    coordinator.withProjectExecution('project-a', async () => {}, {
+      action: 'desktop-api-batch:generate', apiBatchOperation: 'generate'
+    }),
+    (error) => error.code === 'PROJECT_TASK_BUSY'
+  );
+  await assert.rejects(
+    coordinator.withApiBatchExecution('project-a', 'directory_redraw', async () => {}),
+    (error) => error.code === 'PROJECT_TASK_BUSY'
+  );
+
+  let observed;
+  await coordinator.withApiBatchExecution('project-a', 'generate', async () => {
+    observed = await readProjectExecutionLease(cacheDir);
+  });
+  assert.equal(observed.owner, 'server-operation');
+  assert.equal(observed.phase, 'generation');
+  assert.equal(observed.action, 'desktop-api-batch:generate');
+  await releasePipelineLock(lockPath, { token: apiBatch.token });
+
+  const directoryBatch = await acquirePipelineLock(lockPath, {
+    kind: 'image_generation_batch', key: 'directory_redraw', leaseMode: 'durable',
+    operation: 'directory_redraw'
+  });
+  await coordinator.withApiBatchExecution('project-a', 'directory_redraw', async () => {
+    observed = await readProjectExecutionLease(cacheDir);
+  });
+  assert.equal(observed.action, 'desktop-api-batch:directory_redraw');
+  await releasePipelineLock(lockPath, { token: directoryBatch.token });
+});
+
+test('API batch recovery fails closed for mismatched or unsafe inner state', async (context) => {
+  const cases = [
+    { name: 'wrong key', lock: { key: 'directory_redraw' } },
+    { name: 'wrong operation', lock: { operation: 'directory_redraw' } },
+    { name: 'builtin generation', progress: { items: { asset: { backend: 'builtin', status: 'generating' } } } },
+    { name: 'transition marker', progress: { items: { asset: { backend: 'api', status: 'generating', transition: 'claim_pending' } } } },
+    { name: 'malformed progress', progress: { items: [] } },
+    { name: 'operation lock', operationLock: true }
+  ];
+  for (const scenario of cases) {
+    await context.test(scenario.name, async (subtest) => {
+      const { cacheDir, coordinator } = await makeFixture(subtest);
+      const lockPath = path.join(cacheDir, '.pipeline.lock');
+      const mainLock = await acquirePipelineLock(lockPath, {
+        kind: 'image_generation_batch', key: 'api_batch', leaseMode: 'durable',
+        operation: 'generate', ...scenario.lock
+      });
+      await writeFile(path.join(cacheDir, '出图进度.json'), json(
+        scenario.progress ?? { items: { asset: { backend: 'api', status: 'generating' } } }
+      ), 'utf8');
+      let operationLock = null;
+      const operationLockPath = path.join(cacheDir, '.pipeline.operation.lock');
+      if (scenario.operationLock) {
+        operationLock = await acquirePipelineLock(operationLockPath, {
+          kind: 'server_operation', key: 'maintenance', leaseMode: 'durable'
+        });
+      }
+      await assert.rejects(
+        coordinator.withApiBatchExecution('project-a', 'generate', async () => {}),
+        (error) => error.code === 'PROJECT_TASK_BUSY'
+      );
+      assert.equal(await readProjectExecutionLease(cacheDir), null);
+      if (operationLock) await releasePipelineLock(operationLockPath, { token: operationLock.token });
+      await releasePipelineLock(lockPath, { token: mainLock.token });
+    });
+  }
+});

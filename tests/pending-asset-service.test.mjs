@@ -10,6 +10,7 @@ import {
   createPendingAssetService,
   PendingAssetServiceError
 } from '../src/server/pending-asset-service.mjs';
+import { runWithProjectExecutionContext } from '../engine/scripts/lib/pipeline_runtime.mjs';
 
 const writeJson = async (root, parts, value) => {
   const target = join(root, ...parts);
@@ -76,11 +77,17 @@ test('pending asset service exposes ready drafts and submits through the project
   const captured = [];
   const materialized = [];
   const guarded = [];
+  const spawned = [];
+  const executionId = `execution-${'a'.repeat(32)}`;
   const service = createPendingAssetService({
     resolveProjectRoot: async () => root,
     materializeProjectRuntime: async ({ projectId }) => { materialized.push(projectId); },
-    withProjectIdle: async (projectId, operation) => { guarded.push(projectId); return operation(); },
-    spawnImpl: () => fakeChild({ ok: true, finalized: false, remaining: 0 }, captured)
+    withProjectIdle: async (projectId, operation) => {
+      guarded.push(projectId);
+      return runWithProjectExecutionContext({ executionId, owner: 'server-operation' }, operation);
+    },
+    environment: { Path: 'C:\\trusted-runtime', KA_PROJECT_EXECUTION_ID: `execution-${'b'.repeat(32)}`, PRIVATE_CHILD_SECRET: 'no' },
+    spawnImpl: (...args) => { spawned.push(args); return fakeChild({ ok: true, finalized: false, remaining: 0 }, captured); }
   });
   const state = await service.getState({ projectId: 'project-a' });
   assert.equal(state.ready, true);
@@ -97,6 +104,7 @@ test('pending asset service exposes ready drafts and submits through the project
   assert.equal(receipt.projectId, 'project-a');
   assert.deepEqual(materialized, ['project-a']);
   assert.deepEqual(guarded, ['project-a']);
+  assert.deepEqual(spawned[0][2].env, { Path: 'C:\\trusted-runtime', KA_PROJECT_EXECUTION_ID: executionId });
   assert.equal(JSON.parse(captured.join('')).decision, 'exclude');
   assert.equal(JSON.parse(captured.join('')).operation, 'save');
   assert.deepEqual(JSON.parse(captured.join('')).expectedSourceManifest, sourceManifest);

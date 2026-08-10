@@ -18,6 +18,21 @@ const mkdirs = async (root) => Promise.all([
   mkdir(path.join(root, '输出'), { recursive: true })
 ]);
 
+const durableLock = (overrides = {}) => ({
+  protocolVersion: 2,
+  kind: 'image_generation',
+  key: 'asset-lock',
+  leaseMode: 'durable',
+  token: 'private-lock-token',
+  processId: 4242,
+  processStartTime: '2026-08-03T00:00:00.000Z',
+  host: 'private-lock-host',
+  createdAt: '2026-08-03T00:01:00.000Z',
+  updatedAt: '2026-08-03T00:02:00.000Z',
+  outputPath: 'D:\\private\\asset.png',
+  ...overrides
+});
+
 async function populateRecords(root) {
   await mkdirs(root);
   await Promise.all([
@@ -214,6 +229,96 @@ test('generation reports one indeterminate active task and status-only counts', 
   assert.equal(snapshot.pipeline.stages.find((stage) => stage.id === 'generation').state, 'active');
   const text = JSON.stringify(snapshot);
   for (const secret of ['secret-token', 'private prompt', 'secret failure details', root]) assert.equal(text.includes(secret), false);
+});
+
+test('generation transition markers remain active while claim or pause is settling', async (context) => {
+  for (const transition of ['claim_pending', 'pause_pending']) {
+    const root = await makeRoot(); context.after(() => rm(root, { recursive: true, force: true }));
+    await mkdirs(root);
+    await writeJson(root, 'cache/出图队列.json', { operation: 'generate', items: [
+      { key: `asset-${transition}`, assetId: 'CHAR-001-EP1', assetName: '测试角色', sheetName: '角色' }
+    ] });
+    await writeJson(root, 'cache/出图进度.json', { items: {
+      [`asset-${transition}`]: { transition, backend: 'builtin', updatedAt: '2026-08-03T00:03:00.000Z' }
+    } });
+    const snapshot = await getSnapshot(root);
+    assert.equal(snapshot.batch.mode, 'active');
+    assert.equal(snapshot.batch.counts.active, 1);
+    assert.equal(snapshot.pipeline.phase, 'generation');
+    assert.equal(snapshot.pipeline.currentTask.label, 'CHAR-001-EP1 测试角色');
+    assert.equal(snapshot.pipeline.currentTask.backend, 'builtin');
+  }
+});
+
+test('legal image locks project active generation while other lock kinds do not', async (context) => {
+  for (const [kind, key, backend] of [
+    ['image_generation', 'asset-lock', 'builtin'],
+    ['image_generation_batch', 'api_batch', 'api']
+  ]) {
+    const root = await makeRoot(); context.after(() => rm(root, { recursive: true, force: true }));
+    await mkdirs(root);
+    await writeJson(root, 'cache/出图队列.json', { operation: 'generate', items: [
+      { key: 'asset-lock', assetId: 'PROP-002', assetName: '折叠终端', sheetName: '道具' }
+    ] });
+    await writeJson(root, 'cache/出图进度.json', { items: {} });
+    await writeJson(root, 'cache/.pipeline.lock', durableLock({ kind, key }));
+    const snapshot = await getSnapshot(root);
+    assert.equal(snapshot.batch.mode, 'active');
+    assert.equal(snapshot.pipeline.phase, 'generation');
+    assert.equal(snapshot.pipeline.currentTask.backend, backend);
+    const serialized = JSON.stringify(snapshot);
+    for (const secret of ['private-lock-token', 'private-lock-host', 'asset.png', 'processId']) {
+      assert.equal(serialized.includes(secret), false);
+    }
+  }
+
+  const root = await makeRoot(); context.after(() => rm(root, { recursive: true, force: true }));
+  await mkdirs(root);
+  await writeJson(root, 'cache/出图队列.json', { operation: 'generate', items: [] });
+  await writeJson(root, 'cache/出图进度.json', { items: {} });
+  await writeJson(root, 'cache/.pipeline.lock', durableLock({ kind: 'analysis_episode', key: 'episode:1' }));
+  const snapshot = await getSnapshot(root);
+  assert.notEqual(snapshot.batch.mode, 'active');
+  assert.notEqual(snapshot.pipeline.phase, 'generation');
+  assert.equal(snapshot.pipeline.currentTask, null);
+});
+
+test('unexpired builtin execution lease supplies stable task identity without changing the DTO', async (context) => {
+  const root = await makeRoot(); context.after(() => rm(root, { recursive: true, force: true }));
+  await mkdirs(root);
+  await writeJson(root, 'cache/出图队列.json', { operation: 'generate', items: [
+    { key: 'asset-lock', assetId: 'CHAR-001-EP1', assetName: '主角', sheetName: '角色' }
+  ] });
+  await writeJson(root, 'cache/出图进度.json', { items: {} });
+  const executionId = `execution-${'a'.repeat(32)}`;
+  await writeJson(root, 'cache/.pipeline.execution.lock', durableLock({
+    kind: 'project_execution', key: executionId, executionId, executionVersion: 1,
+    owner: 'builtin-imagegen', state: 'dispatching', phase: 'generation',
+    label: '等待内置 ImageGen 接管', startedAt: '2026-08-03T00:01:30.000Z',
+    expiresAt: '2026-08-03T00:10:00.000Z'
+  }));
+
+  const active = await getSnapshot(root, { now: () => new Date('2026-08-03T00:05:00.000Z') });
+  assert.equal(active.pipeline.phase, 'generation');
+  assert.equal(active.pipeline.currentTask.taskId, executionId);
+  assert.equal(active.pipeline.currentTask.label, '等待内置 ImageGen 接管');
+  assert.equal(active.source.files.executionLock, undefined);
+  const expired = await getSnapshot(root, { now: () => new Date('2026-08-03T00:11:00.000Z') });
+  assert.notEqual(expired.batch.mode, 'active');
+
+  await writeJson(root, 'cache/出图进度.json', { items: {
+    'asset-lock': { status: 'generating', backend: 'builtin', startedAt: '2026-08-03T00:04:00.000Z' }
+  } });
+  const withItem = await getSnapshot(root, { now: () => new Date('2026-08-03T00:05:00.000Z') });
+  assert.equal(withItem.pipeline.currentTask.taskId, executionId);
+  assert.equal(withItem.pipeline.currentTask.startedAt, '2026-08-03T00:01:30.000Z');
+  assert.equal(withItem.pipeline.currentTask.label, 'CHAR-001-EP1 主角');
+  assert.equal(withItem.pipeline.currentTask.assetId, 'CHAR-001-EP1');
+  assert.equal(withItem.pipeline.currentTask.sheetName, '角色');
+  const serialized = JSON.stringify(withItem);
+  for (const secret of ['private-lock-token', 'private-lock-host', 'asset.png', 'processId']) {
+    assert.equal(serialized.includes(secret), false);
+  }
 });
 
 test('invalid JSON is retried, redacted, and downgraded to a warning', async (context) => {

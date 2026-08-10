@@ -20,6 +20,7 @@ import { createGalleryRevisionService } from './gallery-revision-service.mjs';
 import { createGalleryRevisionSupervisor } from './gallery-revision-supervisor.mjs';
 import { createGalleryService } from './gallery-service.mjs';
 import { createPipelineTaskRunner } from './pipeline-task-runner.mjs';
+import { createProjectExecutionCoordinator } from './project-execution-coordinator.mjs';
 import { createProjectRootIndex } from './project-root-index.mjs';
 import { createPromptRegistryService } from './prompt-registry-service.mjs';
 import { createPromptPresetStateStore } from './prompt-preset-state-store.mjs';
@@ -82,6 +83,10 @@ export const createServerServices = (options = {}) => {
     ? () => softwareWorkspace.initialize()
     : async () => undefined;
   const projectIndex = createProjectRootIndex(resolvedInstallationRoot, { includeLegacy: !softwareWorkspace });
+  const resolveProjectRoot = async (projectId) => (await projectIndex.resolveProject(projectId)).rootPath;
+  const projectExecutionCoordinator = softwareWorkspace ? createProjectExecutionCoordinator({
+    resolveProjectRoot
+  }) : null;
   const legacyWorkbenchReader = createWorkbenchSnapshotReader(resolvedInstallationRoot);
   const codexRuntimeConfigStore = options.codexRuntimeConfigStore ?? (softwareWorkspace
     ? createCodexRuntimeConfigStore({ softwareRoot: resolvedSoftwareRoot })
@@ -99,9 +104,12 @@ export const createServerServices = (options = {}) => {
     return reader;
   };
   const taskRunner = softwareWorkspace ? createPipelineTaskRunner({
-    resolveProjectRoot: async (projectId) => (await projectIndex.resolveProject(projectId)).rootPath,
+    resolveProjectRoot,
     materializeProjectRuntime: async ({ projectId }) => softwareWorkspace.materializeProjectRuntime(projectId),
     pipelineSkillPath: resolve(resolvedSkillsRoot, 'ka-script-pipeline', 'SKILL.md'),
+    releaseProjectExecution: projectExecutionCoordinator.release,
+    withProjectExecution: projectExecutionCoordinator.withProjectExecution,
+    withApiBatchExecution: projectExecutionCoordinator.withApiBatchExecution,
     ...(codexRuntimeConfigStore ? { readRuntimeConfig: codexRuntimeConfigStore.get } : {})
   }) : null;
   const resolveChatProjectRoot = async (projectId) => (await projectIndex.resolveProject(projectId)).rootPath;
@@ -144,7 +152,6 @@ export const createServerServices = (options = {}) => {
     }
     return pipelineRuntimePromise;
   };
-  const resolveProjectRoot = async (projectId) => (await projectIndex.resolveProject(projectId)).rootPath;
   const materializeProjectRuntime = async ({ projectId }) => softwareWorkspace.materializeProjectRuntime(projectId);
   const referenceStore = softwareWorkspace ? createReferenceImageStore({
     resolveProjectRoot,
@@ -169,6 +176,7 @@ export const createServerServices = (options = {}) => {
   }) : null;
   const imagegenHandoffService = softwareWorkspace ? createCodexImagegenHandoffService({
     resolveProjectRoot,
+    beginProjectExecution: projectExecutionCoordinator.beginBuiltinImagegen,
     builtinImagegenSkillPath: resolve(resolvedSkillsRoot, 'ka-builtin-imagegen', 'SKILL.md'),
     softwareRoot: resolvedSkillsRoot
   }) : null;
@@ -205,6 +213,7 @@ export const createServerServices = (options = {}) => {
     staticDirectory: resolvedStaticDirectory,
     softwareWorkspace,
     projectIndex,
+    projectExecutionCoordinator,
     taskRunner,
     codexAgentChatService,
     agentChatSessionStore,

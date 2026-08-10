@@ -8,6 +8,7 @@ import {
   CodexImagegenHandoffError,
   createCodexImagegenHandoffService
 } from '../src/server/codex-imagegen-handoff.mjs';
+import { createProjectExecutionCoordinator } from '../src/server/project-execution-coordinator.mjs';
 
 const SHEETS = ['角色', '生物', '群演', '场景', '道具'];
 const hex = (character) => character.repeat(64);
@@ -98,13 +99,16 @@ const makeFixture = async (context) => {
     writeJson(path.join(roots.get('project-a'), 'cache', '出图队列.json'), queue),
     writeJson(path.join(roots.get('project-a'), 'cache', '出图进度.json'), progress)
   ]);
+  const resolveProjectRoot = async (projectId) => ({
+    metadata: { projectId, storageMode: 'isolated-project' },
+    rootPath: roots.get(projectId)
+  });
+  const executionCoordinator = createProjectExecutionCoordinator({ resolveProjectRoot });
   const service = createCodexImagegenHandoffService({
     softwareRoot: installationRoot,
     builtinImagegenSkillPath,
-    resolveProjectRoot: async (projectId) => ({
-      metadata: { projectId, storageMode: 'isolated-project' },
-      rootPath: roots.get(projectId)
-    })
+    resolveProjectRoot,
+    beginProjectExecution: executionCoordinator.beginBuiltinImagegen
   });
   return {
     installationRoot,
@@ -113,6 +117,7 @@ const makeFixture = async (context) => {
     preset,
     queue,
     progress,
+    executionCoordinator,
     service
   };
 };
@@ -125,13 +130,14 @@ test('the repository software-level ImageGen skill is accepted by the default so
   );
   const service = createCodexImagegenHandoffService({
     builtinImagegenSkillPath,
+    beginProjectExecution: async () => {},
     resolveProjectRoot: async () => { throw new Error('not used by factory validation'); }
   });
   assert.equal(typeof service.getStatus, 'function');
   assert.equal(typeof service.createNativeBridgeHandoffText, 'function');
 });
 
-test('ready status is a bounded UI-safe summary and native handoff is read-only', async (context) => {
+test('ready status is bounded and handoff persists only a project execution lease', async (context) => {
   const fixture = await makeFixture(context);
   const cacheRoot = path.join(fixture.roots.get('project-a'), 'cache');
   const beforeNames = await readdir(cacheRoot);
@@ -189,6 +195,7 @@ test('ready status is a bounded UI-safe summary and native handoff is read-only'
   assert.match(handoff, /Codex 内置 image_gen/u);
   assert.match(handoff, /agentPlaceholderContract\.items.*清单外字段即使为空也不得修改/u);
   assert.match(handoff, /update_image_progress\.mjs/u);
+  assert.match(handoff, /执行会话编号："execution-[a-f0-9]{32}"/u);
   assert.match(handoff, /桌面宿主、\.NET bridge 和任何 SDK.*绝不能调用或模拟 image_gen/u);
   assert.equal(handoff.includes('ka-script-asset-batch安装包'), false);
   assert.equal(handoff.includes('自动化设定资产Agent'), false);
@@ -201,11 +208,23 @@ test('ready status is a bounded UI-safe summary and native handoff is read-only'
     'OPENAI_API_KEY'
   ]) assert.equal(handoff.includes(forbidden), false);
 
-  assert.deepEqual(await readdir(cacheRoot), beforeNames);
+  const afterNames = await readdir(cacheRoot);
+  assert.deepEqual(afterNames.filter((name) => name !== '.pipeline.execution.lock').sort(), beforeNames.sort());
   for (const [name, contents] of Object.entries(beforeFiles)) {
     assert.equal(await readFile(path.join(cacheRoot, name), 'utf8'), contents);
   }
-  assert.equal((await readdir(cacheRoot)).includes('.pipeline.lock'), false);
+  assert.equal(afterNames.includes('.pipeline.lock'), false);
+  const executionLease = JSON.parse(
+    await readFile(path.join(cacheRoot, '.pipeline.execution.lock'), 'utf8')
+  );
+  assert.equal(executionLease.kind, 'project_execution');
+  assert.equal(executionLease.owner, 'builtin-imagegen');
+  assert.equal(executionLease.state, 'prepared');
+  assert.match(executionLease.executionId, /^execution-[a-f0-9]{32}$/u);
+  assert.equal(handoff.includes(executionLease.executionId), true);
+  for (const forbidden of ['PRIVATE PROMPT', 'PRIVATE ASSET NAME', 'must-not-leak']) {
+    assert.equal(JSON.stringify(executionLease).includes(forbidden), false);
+  }
 });
 
 test('handoff is unavailable until a project queue and progress have been built', async (context) => {
@@ -223,6 +242,43 @@ test('handoff is unavailable until a project queue and progress have been built'
       && error.code === 'HANDOFF_NOT_READY'
       && !error.message.includes(projectRoot)
   );
+});
+
+test('a dead transient project lease is treated as recoverable before handoff claim', async (context) => {
+  const fixture = await makeFixture(context);
+  const cacheRoot = path.join(fixture.roots.get('project-a'), 'cache');
+  const staleExecutionId = `execution-${'d'.repeat(32)}`;
+  await writeJson(path.join(cacheRoot, '.pipeline.execution.lock'), {
+    protocolVersion: 2,
+    kind: 'project_execution',
+    key: staleExecutionId,
+    executionVersion: 1,
+    executionId: staleExecutionId,
+    owner: 'pipeline',
+    state: 'queued',
+    phase: 'split',
+    label: '旧流水线任务',
+    startedAt: '2026-08-01T01:00:00.000Z',
+    expiresAt: null,
+    action: 'split',
+    taskId: null,
+    leaseMode: 'transient',
+    processId: 2147483647,
+    processStartTime: '2026-08-01T01:00:00.000Z',
+    host: os.hostname(),
+    token: '00000000-0000-4000-8000-000000000000',
+    createdAt: '2026-08-01T01:00:00.000Z',
+    updatedAt: '2026-08-01T01:00:00.000Z'
+  });
+
+  assert.equal((await fixture.service.getStatus({ projectId: 'project-a' })).status, 'ready');
+  const handoff = await fixture.service.createNativeBridgeHandoffText({ projectId: 'project-a' });
+  const current = JSON.parse(await readFile(
+    path.join(cacheRoot, '.pipeline.execution.lock'), 'utf8'
+  ));
+  assert.equal(current.owner, 'builtin-imagegen');
+  assert.notEqual(current.executionId, staleExecutionId);
+  assert.equal(handoff.includes(current.executionId), true);
 });
 
 test('an active builtin claim is summarized without exposing its key, token, pid or paths', async (context) => {
@@ -298,6 +354,7 @@ test('preset drift, malformed JSON and path-like project ids all fail closed', a
   const service = createCodexImagegenHandoffService({
     softwareRoot: fixture.installationRoot,
     builtinImagegenSkillPath: fixture.builtinImagegenSkillPath,
+    beginProjectExecution: async () => {},
     resolveProjectRoot: async () => {
       resolverCalled = true;
       return fixture.roots.get('project-a');
@@ -328,6 +385,7 @@ test('the common builtin skill must remain an unchanged ordinary file inside the
     () => createCodexImagegenHandoffService({
       softwareRoot: fixture.installationRoot,
       builtinImagegenSkillPath: outsideSkill,
+      beginProjectExecution: async () => {},
       resolveProjectRoot: async () => fixture.roots.get('project-a')
     }),
     (error) => error instanceof CodexImagegenHandoffError
@@ -338,6 +396,7 @@ test('the common builtin skill must remain an unchanged ordinary file inside the
     () => createCodexImagegenHandoffService({
       softwareRoot: fixture.installationRoot,
       builtinImagegenSkillPath: 'skills/ka-builtin-imagegen/SKILL.md',
+      beginProjectExecution: async () => {},
       resolveProjectRoot: async () => fixture.roots.get('project-a')
     }),
     (error) => error instanceof CodexImagegenHandoffError

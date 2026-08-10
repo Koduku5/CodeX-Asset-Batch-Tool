@@ -8,6 +8,10 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { createPrototypeServer } from '../src/server/server.mjs';
+import {
+  acquireProjectExecutionLease,
+  releaseProjectExecutionLease
+} from '../engine/scripts/lib/pipeline_runtime.mjs';
 
 const softwareDirectory = path.dirname(fileURLToPath(import.meta.url));
 const engineRoot = path.resolve(softwareDirectory, '..', 'engine');
@@ -123,6 +127,38 @@ test('stage timing API persists readable elapsed seconds inside the selected pro
   });
   const restored = await jsonRequest(`${baseUrl}/api/projects/${project.projectId}/stage-timings`);
   assert.deepEqual(restored.body.data.stages, { analysis: 5673, 'world-overview': 473 });
+});
+
+test('a persisted ImageGen execution lease rejects task POST before task history is created', async (context) => {
+  const softwareRoot = await makeRoot();
+  context.after(() => rm(softwareRoot, { recursive: true, force: true }));
+  const baseUrl = await startSoftwareServer(softwareRoot, context);
+  const project = await createProject(baseUrl, '出图占用项目');
+  const cacheDir = path.join(
+    softwareRoot, 'workspace', 'projects', project.projectId, 'cache'
+  );
+  const executionId = `execution-${'f'.repeat(32)}`;
+  await acquireProjectExecutionLease(cacheDir, {
+    executionId,
+    owner: 'builtin-imagegen',
+    state: 'running',
+    phase: 'generation',
+    label: '内置 ImageGen 批量出图',
+    startedAt: new Date().toISOString(),
+    expiresAt: new Date(Date.now() + 5 * 60 * 1000).toISOString()
+  });
+
+  const rejected = await jsonRequest(`${baseUrl}/api/projects/${project.projectId}/tasks`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ action: 'run-full-pipeline' })
+  });
+  assert.equal(rejected.response.status, 409);
+  assert.equal(rejected.body.error.code, 'PROJECT_TASK_BUSY');
+  const history = await jsonRequest(`${baseUrl}/api/projects/${project.projectId}/tasks`);
+  assert.deepEqual(history.body.data.tasks, []);
+
+  await releaseProjectExecutionLease(cacheDir, { executionId, owner: 'builtin-imagegen' });
 });
 
 test('software mode creates isolated projects, imports scripts, runs real split, and leaves package sources unchanged', async (context) => {

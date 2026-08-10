@@ -33,6 +33,10 @@ import {
   readImageGenerationWorkerReceipt,
   removeImageGenerationWorkerReceipt,
 } from "../lib/image-job/worker-receipt.mjs";
+import {
+  parseImageProgressCommandArguments,
+  renewImageGenerationExecutionSession,
+} from "../lib/image-job/execution-session.mjs";
 
 const maybeInjectCrash = (point) => {
   if (
@@ -43,18 +47,9 @@ const maybeInjectCrash = (point) => {
   }
 };
 
-const commandArguments = process.argv.slice(2);
-const [skillRootArg, key, status] = commandArguments;
-if (commandArguments.length !== 3 || !skillRootArg || !key || !status) {
-  throw new Error(
-    "用法：node update_image_progress.mjs <skill-root> <queue-key> <completed|failed>",
-  );
-}
-if (!["completed", "failed"].includes(status)) {
-  throw new Error(`不支持的状态：${status}`);
-}
-
-const skillRoot = path.resolve(skillRootArg);
+const { skillRoot, key, status, executionId } = parseImageProgressCommandArguments(
+  process.argv.slice(2),
+);
 const cacheDir = path.join(skillRoot, "cache");
 const queuePath = path.join(cacheDir, "出图队列.json");
 const progressPath = path.join(cacheDir, "出图进度.json");
@@ -189,6 +184,10 @@ const lock = await requirePipelineLock(lockPath, {
 if (!cleanText(lock.token)) {
   throw new Error("当前出图锁缺少释放令牌，禁止继续写入");
 }
+if (executionId && cleanText(lock.executionId) && executionId !== lock.executionId) {
+  throw new Error("当前出图锁不属于指定的项目执行会话");
+}
+const projectExecutionId = executionId || cleanText(lock.executionId);
 const workerReceipt = assertImageGenerationWorkerReceiptMatchesClaim({
   receipt: await readImageGenerationWorkerReceipt(receiptPaths),
   item,
@@ -293,7 +292,11 @@ progress.items[key] = nextState;
 await writeJsonAtomic(progressPath, progress);
 maybeInjectCrash("after_generation_terminal_progress");
 try {
-  await releasePipelineLock(lockPath, { token: lock.token });
+  await renewImageGenerationExecutionSession(cacheDir, projectExecutionId);
+  await releasePipelineLock(lockPath, {
+    token: lock.token,
+    ...(projectExecutionId ? { executionId: projectExecutionId } : {}),
+  });
 } catch (releaseError) {
   let lockStillPresent = true;
   try {

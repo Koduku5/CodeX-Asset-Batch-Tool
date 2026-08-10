@@ -1,0 +1,77 @@
+import { classifyTransientPipelineLockOwner } from '../../engine/scripts/lib/pipeline_runtime.mjs';
+
+const ACTIVE_TRANSITIONS = new Set(['claim_pending', 'pause_pending']);
+const RESUMABLE_PIPELINE_ACTIONS = new Set([
+  'analyze-screenplay', 'build-scoped-workbook', 'run-full-pipeline'
+]);
+const API_BATCH_LOCKS = Object.freeze({
+  generate: Object.freeze({ key: 'api_batch', operation: 'generate' }),
+  directory_redraw: Object.freeze({ key: 'directory_redraw', operation: 'directory_redraw' })
+});
+
+const plainObject = (value) => value && typeof value === 'object' && !Array.isArray(value);
+const validPipelineLock = (lock) => plainObject(lock)
+  && lock.protocolVersion === 2
+  && ['transient', 'durable'].includes(lock.leaseMode)
+  && typeof lock.kind === 'string' && lock.kind.trim()
+  && typeof lock.key === 'string' && lock.key.trim()
+  && typeof lock.token === 'string' && lock.token.trim()
+  && Number.isSafeInteger(lock.processId) && lock.processId > 0
+  && typeof lock.host === 'string' && lock.host.trim()
+  && Number.isFinite(Date.parse(lock.createdAt))
+  && Number.isFinite(Date.parse(lock.updatedAt))
+  && (lock.leaseMode !== 'transient' || Number.isFinite(Date.parse(lock.processStartTime)));
+
+const progressBlocks = (progress) => progress !== null && (!plainObject(progress)
+  || !plainObject(progress.items) || Object.values(progress.items).some((state) => (
+  plainObject(state)
+  && (state.status === 'generating' || ACTIVE_TRANSITIONS.has(state.transition))
+)));
+
+const apiResumeProgressCompatible = (progress) => progress === null || (
+  plainObject(progress)
+  && plainObject(progress.items)
+  && Object.values(progress.items).every((state) => plainObject(state)
+    && !Object.hasOwn(state, 'transition')
+    && (state.status !== 'generating' || state.backend === 'api'))
+);
+
+const apiResumeAllowed = (lock, progress, request) => {
+  const expected = API_BATCH_LOCKS[request.apiBatchOperation];
+  return Boolean(expected)
+    && request.owner === 'server-operation'
+    && request.action === `desktop-api-batch:${request.apiBatchOperation}`
+    && validPipelineLock(lock)
+    && lock.leaseMode === 'durable'
+    && lock.kind === 'image_generation_batch'
+    && lock.key === expected.key
+    && lock.operation === expected.operation
+    && apiResumeProgressCompatible(progress);
+};
+
+const lockBlocks = async (lock, { allowAnalysisResume = false, allowApiResume = false } = {}) => {
+  if (!lock) return false;
+  if (!validPipelineLock(lock)) return true;
+  if (lock.leaseMode === 'transient') {
+    const state = await classifyTransientPipelineLockOwner(lock);
+    if (state === 'dead' || state === 'identity_mismatch') return false;
+  }
+  if (allowAnalysisResume && lock.kind === 'analysis_episode') return false;
+  return !(allowApiResume && lock.leaseMode === 'durable'
+    && lock.kind === 'image_generation_batch');
+};
+
+export const isResumablePipelineAction = (action) => RESUMABLE_PIPELINE_ACTIONS.has(action);
+
+export async function projectExecutionBlocked({
+  mainLock,
+  operationLock,
+  progress,
+  request,
+  allowAnalysisResume = false
+}) {
+  const allowApiResume = apiResumeAllowed(mainLock, progress, request);
+  return (!allowApiResume && progressBlocks(progress))
+    || await lockBlocks(mainLock, { allowAnalysisResume, allowApiResume })
+    || await lockBlocks(operationLock);
+}

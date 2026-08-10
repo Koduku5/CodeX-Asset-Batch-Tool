@@ -63,6 +63,7 @@ const createHandler = () => createDesktopRouteHandler({
 test('desktop directory redraw accepts distinct absolute Windows directories and starts the batch', async () => {
   const projectRoot = resolve('test-project');
   let started = null;
+  let coordination = null;
   const response = createResponse();
   const services = {
     ensureReady: async () => {},
@@ -73,7 +74,10 @@ test('desktop directory redraw accepts distinct absolute Windows directories and
       materializeProjectRuntime: async () => {}
     },
     taskRunner: {
-      withProjectIdle: async (_projectId, operation) => operation()
+      withApiBatchIdle: async (projectId, apiOperation, operation) => {
+        coordination = { projectId, apiOperation };
+        return operation();
+      }
     }
   };
   const security = {
@@ -107,6 +111,7 @@ test('desktop directory redraw accepts distinct absolute Windows directories and
   assert.equal(started.configuration.sourceRoot, 'C:\\source-images');
   assert.equal(started.configuration.outputRoot, 'D:\\redraw-output');
   assert.equal(started.configuration.redrawPrompt, 'Keep the composition and redraw the lighting.');
+  assert.deepEqual(coordination, { projectId: 'project-1', apiOperation: 'directory_redraw' });
 });
 
 test('desktop API batch start fails closed when the project idle coordinator is unavailable', async () => {
@@ -145,8 +150,15 @@ test('legacy API settings cannot launch a batch and the sole desktop launch is s
   assert.doesNotMatch(entry, /const openApiSettings|desktopOpenApiSettings/u);
   assert.doesNotMatch(http, /desktopOpenApiSettings|openApiSettings:/u);
   assert.equal((entry.match(/apiBatchSupervisor\.start\(/gu) ?? []).length, 1);
+  const childWhitelist = entry.slice(entry.indexOf('const SAFE_CHILD_ENVIRONMENT_KEYS'), entry.indexOf('const openProjectFolder'));
+  const folderOpener = entry.slice(entry.indexOf('const openProjectFolder'), entry.indexOf('const canvasService'));
+  const batchLauncher = entry.slice(entry.indexOf('const startApiBatch'), entry.indexOf('let exiting'));
+  assert.doesNotMatch(childWhitelist, /KA_PROJECT_EXECUTION_ID/u);
+  assert.doesNotMatch(folderOpener, /projectExecutionEnvironment/u);
+  assert.match(batchLauncher, /\.\.\.projectExecutionEnvironment\(\)/u);
   const formalStart = routes.slice(routes.indexOf('const startApiBatchMatch'), routes.indexOf('const handoffMatch'));
-  assert.match(formalStart, /taskRunner\.withProjectIdle\(projectId/u);
+  assert.match(formalStart, /taskRunner\.withApiBatchIdle\(projectId, operation/u);
+  assert.doesNotMatch(formalStart, /resume-api-batch/u);
   assert.match(formalStart, /security\.startApiBatch\(/u);
   assert.doesNotMatch(formalStart, /else\s*\{\s*job = await start\(\)/u);
   const legacySettings = routes.slice(routes.indexOf('const apiSettingsMatch'), routes.indexOf('const match = pathname.match'));
@@ -161,7 +173,7 @@ test('desktop API batch start reports the supervised job receipt and status endp
     projectIndex: { resolveProject: async () => ({ id: 'project-1', rootPath: projectRoot }) },
     softwareWorkspace: { materializeProjectRuntime: async () => {} },
     taskRunner: {
-      withProjectIdle: async (_projectId, operation) => operation()
+      withApiBatchIdle: async (_projectId, _apiOperation, operation) => operation()
     }
   };
   const completion = Promise.resolve();

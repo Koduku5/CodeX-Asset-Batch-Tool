@@ -196,7 +196,7 @@ export function createDesktopRouteHandler(context) {
       };
       let job;
       try {
-        if (typeof services.taskRunner?.withProjectIdle !== 'function') {
+        if (typeof services.taskRunner?.withApiBatchIdle !== 'function') {
           throw new HttpError(503, 'API_BATCH_COORDINATION_UNAVAILABLE', '无限画板 API 批量任务缺少项目互斥协调器。');
         }
         let resolveStarted;
@@ -206,7 +206,7 @@ export function createDesktopRouteHandler(context) {
           resolveStarted = resolvePromise;
           rejectStarted = rejectPromise;
         });
-        const lifecycle = services.taskRunner.withProjectIdle(projectId, async () => {
+        const lifecycle = services.taskRunner.withApiBatchIdle(projectId, operation, async () => {
           try {
             const accepted = await start();
             startSettled = true;

@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { isAbsolute, resolve } from 'node:path';
 
+import { projectExecutionEnvironment } from '../../engine/scripts/lib/pipeline_runtime.mjs';
 import { createApplicationServer } from './server.mjs';
 import { createIntinifyCanvasService } from './intinify-canvas-service.mjs';
 import { createApiBatchSupervisor } from './api-batch-supervisor.mjs';
@@ -90,6 +91,7 @@ const startApiBatch = async ({ projectId, projectRoot, scriptPath, configuration
     cwd: projectRoot,
     env: {
       ...safeChildEnvironment(),
+      ...projectExecutionEnvironment(),
       KA_API_BASE_URL: configuration.baseUrl,
       KA_API_USERNAME: configuration.username,
       KA_API_PASSWORD: configuration.password,

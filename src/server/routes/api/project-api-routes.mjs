@@ -301,16 +301,26 @@ export const createProjectApiRouteHandler = (context) => {
           'action', 'workbookEpisodeStart', 'workbookEpisodeEnd', 'workbookAssetTypes'
         ], '启动任务请求');
         let task;
+        let executionLease = null;
         try {
+          if (!services.projectExecutionCoordinator) {
+            throw new HttpError(503, 'PROJECT_EXECUTION_UNAVAILABLE', '项目执行协调器尚未启用');
+          }
+          executionLease = await services.projectExecutionCoordinator.acquirePipelineTask({
+            projectId,
+            action: input.action
+          });
           task = services.taskRunner.startTask({
             projectId,
             action: input.action,
             workbookEpisodeStart: input.workbookEpisodeStart ?? null,
             workbookEpisodeEnd: input.workbookEpisodeEnd ?? null,
             workbookAssetTypes: input.workbookAssetTypes ?? []
-          });
+          }, { executionLease });
         } catch (error) {
+          if (executionLease) await services.projectExecutionCoordinator?.release(executionLease).catch(() => {});
           if (error instanceof PipelineTaskRunnerError) throw error;
+          if (error instanceof HttpError) throw error;
           throw new HttpError(503, 'TASK_START_FAILED', '任务暂时无法启动');
         }
         sendJson(response, 202, { ok: true, data: task });

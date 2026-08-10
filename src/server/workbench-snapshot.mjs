@@ -1,5 +1,9 @@
 import { lstat, readdir, readFile } from 'node:fs/promises';
 import { isAbsolute, relative, resolve } from 'node:path';
+import {
+  normalizeProjectExecutionLease,
+  projectExecutionLeaseExpired
+} from '../../engine/scripts/lib/pipeline_runtime.mjs';
 
 export const WORKBENCH_SNAPSHOT_SCHEMA_VERSION = 1;
 const POLL_AFTER_MS = 1000;
@@ -23,6 +27,7 @@ const FILES = {
   redrawQueue: 'cache/批量重绘/队列.json',
   redrawProgress: 'cache/批量重绘/进度.json',
   lock: 'cache/.pipeline.lock',
+  executionLock: 'cache/.pipeline.execution.lock',
   worldRecords: 'cache/累计记录/世界观记录.json',
   originals: 'cache/单集原文',
   analyses: 'cache/单集分析'
@@ -35,6 +40,53 @@ const isObject = (value) => value && typeof value === 'object' && !Array.isArray
 const cleanText = (value, maxLength = 160) => typeof value === 'string'
   ? value.replace(/[\r\n\t]+/g, ' ').trim().slice(0, maxLength) : '';
 const safeTime = (value) => Number.isFinite(value) && value > 0 ? new Date(value).toISOString() : null;
+const validLockBase = (value) => isObject(value)
+  && value.protocolVersion === 2
+  && value.leaseMode === 'durable'
+  && cleanText(value.key, 128)
+  && cleanText(value.token, 128)
+  && Number.isSafeInteger(value.processId) && value.processId > 0
+  && cleanText(value.host, 256)
+  && Number.isFinite(Date.parse(value.createdAt))
+  && Number.isFinite(Date.parse(value.updatedAt));
+const itemTask = (item, key, backend, startedAt) => {
+  const identity = cleanText(item?.sourceRelativePath, 128)
+    || [cleanText(item?.assetId, 64), cleanText(item?.assetName, 96)].filter(Boolean).join(' ');
+  return {
+    taskId: key,
+    label: identity || key,
+    assetId: cleanText(item?.assetId, 64) || null,
+    assetName: cleanText(item?.assetName, 96) || null,
+    sheetName: cleanText(item?.sheetName, 32) || null,
+    backend,
+    startedAt: safeTime(Date.parse(startedAt || '')),
+    progress: { mode: 'indeterminate' }
+  };
+};
+const taskFromImageLock = (lock, queue) => {
+  if (!validLockBase(lock) || !['image_generation', 'image_generation_batch'].includes(lock.kind)) return null;
+  const key = cleanText(lock.key, 128);
+  const item = Array.isArray(queue?.items) ? queue.items.find((candidate) => cleanText(candidate?.key, 128) === key) : null;
+  const backend = lock.kind === 'image_generation' ? 'builtin' : 'api';
+  return itemTask(item, key, backend, lock.createdAt || lock.updatedAt);
+};
+const taskFromExecutionLock = (lock, nowMs) => {
+  let execution;
+  try { execution = normalizeProjectExecutionLease(lock); } catch { return null; }
+  if (execution.owner !== 'builtin-imagegen'
+    || execution.phase !== 'generation'
+    || projectExecutionLeaseExpired(execution, nowMs)) return null;
+  return {
+    taskId: execution.executionId,
+    label: execution.label,
+    assetId: null,
+    assetName: null,
+    sheetName: null,
+    backend: 'builtin',
+    startedAt: execution.startedAt,
+    progress: { mode: 'indeterminate' }
+  };
+};
 
 /**
  * Builds a read-only, redacted snapshot from the package's fixed progress files.
@@ -212,7 +264,8 @@ export function createWorkbenchSnapshotReader(root, {
       const key = cleanText(item?.key, 128);
       if (!key) { counts.known = false; continue; }
       const state = progress.items[key];
-      const status = cleanText(state?.status, 32).toLowerCase();
+      const status = ['claim_pending', 'pause_pending'].includes(cleanText(state?.transition, 32).toLowerCase())
+        ? 'generating' : cleanText(state?.status, 32).toLowerCase();
       const backend = cleanText(state?.backend, 32) || (kind === 'directory-redraw' ? 'api' : 'unknown');
       backendCounts[backend] = (backendCounts[backend] || 0) + 1;
       if (status === 'completed') counts.completed += 1;
@@ -220,17 +273,8 @@ export function createWorkbenchSnapshotReader(root, {
       else if (status === 'failed') counts.retryable += 1;
       else if (status === 'generating') {
         counts.active += 1;
-        const identity = kind === 'directory-redraw'
-          ? cleanText(item?.sourceRelativePath, 128)
-          : [cleanText(item?.assetId, 64), cleanText(item?.assetName, 96)].filter(Boolean).join(' ');
         active.push({
-          taskId: key,
-          label: identity || key,
-          assetId: cleanText(item?.assetId, 64) || null,
-          assetName: cleanText(item?.assetName, 96) || null,
-          sheetName: cleanText(item?.sheetName, 32) || null,
-          backend,
-          startedAt: safeTime(Date.parse(state?.startedAt || state?.updatedAt || '')),
+          ...itemTask(item, key, backend, state?.startedAt || state?.updatedAt),
           remoteStatus: cleanText(state?.remoteStatus, 48) || null,
           queuePosition: Number.isInteger(state?.queuePosition) ? state.queuePosition : null
         });
@@ -243,7 +287,7 @@ export function createWorkbenchSnapshotReader(root, {
       return { scope: kind, operation: cleanText(queue.operation, 32) || null, mode: 'warning', integrity: 'status-only', counts, activeTask: null, backend: 'multiple', backendCounts };
     }
     if (active.length === 1) {
-      return { scope: kind, operation: cleanText(queue.operation, 32) || null, mode: 'active', integrity: 'status-only', counts, backend: active[0].backend, backendCounts, activeTask: { ...active[0], progress: { mode: 'indeterminate' } } };
+      return { scope: kind, operation: cleanText(queue.operation, 32) || null, mode: 'active', integrity: 'status-only', counts, backend: active[0].backend, backendCounts, activeTask: active[0] };
     }
     const done = counts.total > 0 && counts.finished >= counts.total;
     return { scope: kind, operation: cleanText(queue.operation, 32) || null, mode: done ? (counts.failed ? 'warning' : 'complete') : 'idle', integrity: 'status-only', counts, activeTask: null, backend: 'none', backendCounts };
@@ -266,11 +310,12 @@ export function createWorkbenchSnapshotReader(root, {
       const value = await capture(`record_${key}`);
       return [key, value];
     }));
-    const [originals, analyses, workbookSource, lockSource] = await Promise.all([
+    const [originals, analyses, workbookSource, lockResult, executionLockResult] = await Promise.all([
       countDirectoryFiles('originals', warnings), countDirectoryFiles('analyses', warnings),
-      sourceEntry('workbook', warnings), sourceEntry('lock', warnings)
+      sourceEntry('workbook', warnings), readJson('lock', warnings), readJson('executionLock', warnings)
     ]);
     const screenplay = await readScreenplays(warnings, reading?.sources);
+    const lockSource = lockResult.source;
     sources.screenplays = screenplay.source;
     sources.originals = originals.source; sources.analyses = analyses.source; sources.workbook = workbookSource; sources.lock = lockSource;
 
@@ -293,8 +338,21 @@ export function createWorkbenchSnapshotReader(root, {
       ? { known: true, count: pendingItems.filter((item) => !cleanText(item?.status, 32) || cleanText(item?.status, 32).toLowerCase() === 'pending').length }
       : { known: false };
 
-    const mainBatch = statusCounts(mainQueue, mainProgress, 'main', warnings);
+    const timestamp = now();
+    const nowMs = timestamp instanceof Date ? timestamp.getTime() : new Date(timestamp).getTime();
+    let mainBatch = statusCounts(mainQueue, mainProgress, 'main', warnings);
     const redrawBatch = statusCounts(redrawQueue, redrawProgress, 'directory-redraw', warnings);
+    const imageLockTask = taskFromImageLock(lockResult.value, mainQueue);
+    if (imageLockTask && mainBatch.mode !== 'active' && redrawBatch.mode !== 'active') {
+      mainBatch = { ...mainBatch, mode: 'active', backend: imageLockTask.backend, activeTask: imageLockTask };
+    }
+    const executionTask = taskFromExecutionLock(executionLockResult.value, nowMs);
+    if (executionTask) {
+      const activeTask = mainBatch.activeTask
+        ? { ...mainBatch.activeTask, taskId: executionTask.taskId, startedAt: executionTask.startedAt }
+        : executionTask;
+      mainBatch = { ...mainBatch, mode: 'active', backend: activeTask.backend, activeTask };
+    }
     const activeBatches = [mainBatch, redrawBatch].filter((batch) => batch.mode === 'active');
     let batch;
     if (activeBatches.length > 1) {
@@ -346,8 +404,6 @@ export function createWorkbenchSnapshotReader(root, {
       { id: 'generation', label: '资产出图', state: generationState, progress: batch.counts.known && batch.counts.total > 0 ? { mode: 'determinate', done: batch.counts.finished, total: batch.counts.total, integrity: 'status-only' } : { mode: batch.mode === 'active' ? 'indeterminate' : 'none' } }
     ];
 
-    const timestamp = now();
-    const nowMs = timestamp instanceof Date ? timestamp.getTime() : new Date(timestamp).getTime();
     const startedAtMs = Date.parse(reading?.pipelineStartedAt || '');
     const analysisTask = readingStatus === 'in_progress' && Number.isInteger(Number(reading?.currentEpisode))
       ? { taskId: `episode:${Number(reading.currentEpisode)}`, label: `第 ${Number(reading.currentEpisode)} 集分析`, scope: 'analysis', backend: null, startedAt: safeTime(Date.parse(reading?.currentStartedAt || '')), progress: { mode: 'indeterminate' } }

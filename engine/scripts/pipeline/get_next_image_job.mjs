@@ -21,6 +21,11 @@ import { selectNextImageJob } from "../lib/image-job/job-selection.mjs";
 import { makeClaimSelectionBinding } from "../lib/image-job/claim-contracts.mjs";
 import { inspectImageGenerationResume } from "../lib/image-job/resume-inspection.mjs";
 import {
+  completeImageGenerationExecutionSession,
+  ensureImageGenerationExecutionSession,
+  parseImageJobCommandArguments,
+} from "../lib/image-job/execution-session.mjs";
+import {
   IMAGE_GENERATION_WORKER_RECEIPT_KIND,
   IMAGE_GENERATION_WORKER_RECEIPT_VERSION,
   createImageGenerationWorkerReceiptNonce,
@@ -76,19 +81,9 @@ const maybeWaitBeforeClaimLock = async () => {
   throw new Error("并发 claim 测试等待继续信号超时");
 };
 
-const args = process.argv.slice(2);
-const validResumeArgs = args.length === 2 && args[1] === "--resume";
-const validOnlyKeyArgs =
-  args.length === 3 && args[1] === "--only-key" && cleanText(args[2]);
-if (!(args.length === 1 || validResumeArgs || validOnlyKeyArgs)) {
-  throw new Error(
-    "用法：node get_next_image_job.mjs <skill-root> [--resume | --only-key <queue-key>]",
-  );
-}
-
-const skillRoot = path.resolve(args[0]);
-const resume = validResumeArgs;
-const onlyKey = validOnlyKeyArgs ? cleanText(args[2]) : "";
+const { skillRoot, resume, onlyKey, executionId } = parseImageJobCommandArguments(
+  process.argv.slice(2),
+);
 const cacheDir = path.join(skillRoot, "cache");
 const queuePath = path.join(cacheDir, "出图队列.json");
 const progressPath = path.join(cacheDir, "出图进度.json");
@@ -182,6 +177,7 @@ const printLockError = (lock) => {
 };
 
 const main = async () => {
+  const executionSession = await ensureImageGenerationExecutionSession(cacheDir, executionId);
   const {
     queue,
     queueKeys,
@@ -203,6 +199,7 @@ const main = async () => {
   });
 
   if (queue.items.length === 0 && queue.emptyDelivery?.reason === 'no_validated_assets') {
+    await completeImageGenerationExecutionSession(cacheDir, executionSession);
     console.log(JSON.stringify({
       done: true,
       total: 0,
@@ -252,12 +249,14 @@ const main = async () => {
       previousStatus: prior.status ?? "pending",
       attempts: Number.isInteger(prior.attempts) ? prior.attempts : 0,
       workerReceipt: workerReceiptDescriptor(item, prior),
+      ...(executionSession ? { executionId: executionSession.executionId } : {}),
       ...details,
     };
   };
 
   const recovery = await recoverImageJobState({
     resume,
+    executionId: executionSession?.executionId ?? null,
     lockPath,
     progressPath,
     progress,
@@ -309,6 +308,7 @@ const main = async () => {
   });
 
   if (!selected) {
+    await completeImageGenerationExecutionSession(cacheDir, executionSession);
     console.log(
       JSON.stringify(
         {
@@ -351,6 +351,7 @@ const main = async () => {
       builtinPromptFingerprint,
       outputPath: item.outputPath,
       workerReceiptNonce,
+      ...(executionSession ? { executionId: executionSession.executionId } : {}),
       transition: "claim_pending",
       configFingerprint: builtinConfigFingerprint,
       queueFingerprint: queue.routingFingerprint,
@@ -387,7 +388,10 @@ const main = async () => {
     }
   } catch (error) {
     try {
-      await releasePipelineLock(lockPath, { token: claim.token });
+      await releasePipelineLock(lockPath, {
+        token: claim.token,
+        ...(executionSession ? { executionId: executionSession.executionId } : {}),
+      });
     } catch (releaseError) {
       throw new AggregateError(
         [error, releaseError],
@@ -515,7 +519,10 @@ const main = async () => {
     }
     if (cleanupErrors.length === 0) {
       try {
-        await releasePipelineLock(lockPath, { token: claim.token });
+        await releasePipelineLock(lockPath, {
+          token: claim.token,
+          ...(executionSession ? { executionId: executionSession.executionId } : {}),
+        });
       } catch (releaseError) {
         cleanupErrors.push(releaseError);
       }

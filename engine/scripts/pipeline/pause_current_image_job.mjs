@@ -168,7 +168,10 @@ try {
   // Leave pause_pending in progress after releasing the lock. The next startup
   // acquires its own recovery lock before collapsing it to the refunded ledger,
   // so this process never writes shared progress after relinquishing ownership.
-  await releasePipelineLock(lockPath, { token: expectedToken });
+  await releasePipelineLock(lockPath, {
+    token: expectedToken,
+    ...(cleanText(lock.executionId) ? { executionId: cleanText(lock.executionId) } : {}),
+  });
 } catch (releaseError) {
   throw new Error(
     `任务 ${expectedKey} 已写入可恢复暂停标记，但锁释放失败；请保留 Cache 后重试恢复`,

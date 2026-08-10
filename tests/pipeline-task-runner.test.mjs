@@ -844,6 +844,8 @@ test('project-idle operations reject active tasks and block new tasks until the 
   context.after(() => rm(root, { recursive: true, force: true }));
   const children = [];
   let taskNumber = 0;
+  let genericArgumentCount = 0;
+  const apiCoordination = [];
   const runner = createPipelineTaskRunner({
     resolveProjectRoot: async () => root,
     materializeProjectRuntime: async () => {},
@@ -852,7 +854,15 @@ test('project-idle operations reject active tasks and block new tasks until the 
       children.push(child);
       return child;
     },
-    createTaskId: () => `task-project-idle-${++taskNumber}`
+    createTaskId: () => `task-project-idle-${++taskNumber}`,
+    withProjectExecution: async (...args) => {
+      genericArgumentCount = args.length;
+      return args[1]();
+    },
+    withApiBatchExecution: async (projectId, apiOperation, operation) => {
+      apiCoordination.push([projectId, apiOperation]);
+      return operation();
+    }
   });
 
   const active = runner.startTask({ projectId: 'alpha', action: 'split' });
@@ -871,7 +881,11 @@ test('project-idle operations reject active tasks and block new tasks until the 
   const operation = runner.withProjectIdle('alpha', async () => {
     await operationGate;
     return 'removed';
-  });
+  }, { action: 'desktop-api-batch:generate' });
+  await assert.rejects(
+    runner.withApiBatchIdle('alpha', 'generate', async () => 'must not run'),
+    (error) => error.code === 'PROJECT_TASK_BUSY'
+  );
   assert.throws(
     () => runner.startTask({ projectId: 'alpha', action: 'split' }),
     (error) => error instanceof PipelineTaskRunnerError
@@ -880,11 +894,31 @@ test('project-idle operations reject active tasks and block new tasks until the 
   );
   releaseOperation();
   assert.equal(await operation, 'removed');
+  assert.equal(genericArgumentCount, 2);
   assert.equal(runner.hasActiveTask('alpha'), false);
   await assert.rejects(
     runner.withProjectIdle('alpha', async () => { throw new Error('operation failed'); }),
     /operation failed/u
   );
+
+  let enterApiOperation;
+  let releaseApiOperation;
+  const apiEntered = new Promise((resolvePromise) => { enterApiOperation = resolvePromise; });
+  const apiGate = new Promise((resolvePromise) => { releaseApiOperation = resolvePromise; });
+  const apiOperation = runner.withApiBatchIdle('alpha', 'directory_redraw', async () => {
+    enterApiOperation();
+    await apiGate;
+    return 'redrawn';
+  });
+  await apiEntered;
+  await assert.rejects(
+    runner.withProjectIdle('alpha', async () => 'must not run'),
+    (error) => error.code === 'PROJECT_TASK_BUSY'
+  );
+  releaseApiOperation();
+  assert.equal(await apiOperation, 'redrawn');
+  assert.deepEqual(apiCoordination, [['alpha', 'directory_redraw']]);
+
   const afterFailure = runner.startTask({ projectId: 'alpha', action: 'split' });
   await waitFor(() => children.length, (length) => length === 2);
   children[1].emit('close', 0);
@@ -939,4 +973,48 @@ test('task logs are bounded and report truncation', async (context) => {
   assert.equal(complete.log.truncated, true);
   assert.ok(complete.log.text.startsWith('[早期日志已截断]\n'));
   assert.ok(complete.log.text.length <= 256 + '[早期日志已截断]\n'.length);
+});
+
+test('an API-provided project execution lease is internal and released after task finalization', async (context) => {
+  const root = await makeProjectRoot();
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const child = makeChild();
+  const releases = [];
+  let spawnOptions;
+  const executionLease = {
+    projectId: 'alpha',
+    executionId: `execution-${'a'.repeat(32)}`,
+    owner: 'pipeline',
+    cacheDir: path.join(root, 'cache')
+  };
+  const runner = createPipelineTaskRunner({
+    resolveProjectRoot: async () => root,
+    materializeProjectRuntime: async () => {},
+    environment: {
+      Path: 'C:\\trusted-runtime',
+      KA_PROJECT_EXECUTION_ID: `execution-${'b'.repeat(32)}`,
+      PRIVATE_CHILD_SECRET: 'must-not-leak'
+    },
+    spawnImpl: (_executable, _arguments, options) => {
+      spawnOptions = options;
+      return child;
+    },
+    releaseProjectExecution: async (lease) => releases.push(lease),
+    createTaskId: () => 'task-with-execution-lease'
+  });
+
+  const accepted = runner.startTask(
+    { projectId: 'alpha', action: 'split' },
+    { executionLease }
+  );
+  assert.equal(JSON.stringify(accepted).includes(executionLease.executionId), false);
+  await waitFor(() => runner.getTask(accepted.taskId), (task) => task.status === 'running');
+  child.emit('close', 0);
+  await waitFor(() => releases, (items) => items.length === 1);
+  assert.equal(runner.getTask(accepted.taskId).status, 'succeeded');
+  assert.deepEqual(releases, [executionLease]);
+  assert.deepEqual(spawnOptions.env, {
+    Path: 'C:\\trusted-runtime',
+    KA_PROJECT_EXECUTION_ID: executionLease.executionId
+  });
 });

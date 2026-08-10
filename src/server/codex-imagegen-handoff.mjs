@@ -4,6 +4,11 @@ import { lstat, readFile, realpath } from 'node:fs/promises';
 import { basename, isAbsolute, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import {
+  classifyProjectExecutionLease,
+  createProjectExecutionId,
+  normalizeProjectExecutionLease
+} from '../../engine/scripts/lib/pipeline_runtime.mjs';
 import { PROJECT_ID_PATTERN } from './project-root-index.mjs';
 import {
   MAX_LOCK_BYTES,
@@ -282,11 +287,25 @@ const verifyDirectoryIdentity = async ({ path, identity }, code, message) => {
 
 export function createCodexImagegenHandoffService({
   resolveProjectRoot,
+  beginProjectExecution,
   builtinImagegenSkillPath,
   softwareRoot = DEFAULT_SOFTWARE_ROOT
 } = {}) {
   if (typeof resolveProjectRoot !== 'function') throw new TypeError('resolveProjectRoot must be a function');
+  if (typeof beginProjectExecution !== 'function') throw new TypeError('beginProjectExecution must be a function');
   const builtinSkill = captureBuiltinSkillSnapshot({ builtinImagegenSkillPath, softwareRoot });
+
+  const activeExecutionLock = async (file) => {
+    if (!file) return null;
+    let lease;
+    try {
+      lease = normalizeProjectExecutionLease(validateLock(parseJsonFile(file, '项目执行租约')));
+    } catch (error) {
+      if (error instanceof CodexImagegenHandoffError) throw error;
+      fail('STATE_INVALID', '项目执行租约结构无效', { cause: error });
+    }
+    return await classifyProjectExecutionLease(lease) === 'active' ? lease : null;
+  };
 
   const inspect = async ({ projectId } = {}) => {
     await verifyBuiltinSkillSnapshot(builtinSkill);
@@ -299,12 +318,13 @@ export function createCodexImagegenHandoffService({
       };
     }
 
-    const [queueFile, presetFile, progressFile, lockFile, operationLockFile, transactionFile] = await Promise.all([
+    const [queueFile, presetFile, progressFile, lockFile, operationLockFile, executionLockFile, transactionFile] = await Promise.all([
       inspectDirectFile(cache.path, '出图队列.json', { required: false }),
       inspectDirectFile(cache.path, '内置提示词预设.json', { required: false }),
       inspectDirectFile(cache.path, '出图进度.json', { required: false }),
       inspectDirectFile(cache.path, '.pipeline.lock', { required: false, maxBytes: MAX_LOCK_BYTES }),
       inspectDirectFile(cache.path, '.pipeline.operation.lock', { required: false, maxBytes: MAX_LOCK_BYTES }),
+      inspectDirectFile(cache.path, '.pipeline.execution.lock', { required: false, maxBytes: MAX_LOCK_BYTES }),
       inspectDirectFile(cache.path, '.pipeline.transaction.json', { required: false, maxBytes: MAX_STATE_BYTES, read: false })
     ]);
 
@@ -312,7 +332,8 @@ export function createCodexImagegenHandoffService({
     const operationLock = operationLockFile
       ? validateLock(parseJsonFile(operationLockFile, '流水线操作锁'))
       : null;
-    const locks = [mainLock, operationLock].filter(Boolean);
+    const executionLock = await activeExecutionLock(executionLockFile);
+    const locks = [mainLock, operationLock, executionLock].filter(Boolean);
 
     if (!queueFile) {
       const backend = locks.length ? activeBackendFrom(new Set(), locks) : null;
@@ -390,12 +411,13 @@ export function createCodexImagegenHandoffService({
       };
     }
 
-    const [lateLock, lateOperationLock, lateTransaction] = await Promise.all([
+    const [lateLock, lateOperationLock, lateExecutionLockFile, lateTransaction] = await Promise.all([
       inspectDirectFile(cache.path, '.pipeline.lock', { required: false, maxBytes: MAX_LOCK_BYTES, read: false }),
       inspectDirectFile(cache.path, '.pipeline.operation.lock', { required: false, maxBytes: MAX_LOCK_BYTES, read: false }),
+      inspectDirectFile(cache.path, '.pipeline.execution.lock', { required: false, maxBytes: MAX_LOCK_BYTES }),
       inspectDirectFile(cache.path, '.pipeline.transaction.json', { required: false, maxBytes: MAX_STATE_BYTES, read: false })
     ]);
-    if (lateLock || lateOperationLock || lateTransaction) {
+    if (lateLock || lateOperationLock || await activeExecutionLock(lateExecutionLockFile) || lateTransaction) {
       fail('STATE_CHANGED_DURING_READ', '项目状态在检查期间发生变化，请重试', { status: 409 });
     }
     await Promise.all([
@@ -437,7 +459,10 @@ export function createCodexImagegenHandoffService({
     if (summary.status !== 'ready') {
       fail('HANDOFF_NOT_READY', summary.message || '项目尚不能交给 Codex 执行内置出图');
     }
-    return makeHandoffText(request.projectId, project.path, builtinSkill.path);
+    const executionId = createProjectExecutionId();
+    const handoffText = makeHandoffText(request.projectId, project.path, builtinSkill.path, executionId);
+    await beginProjectExecution({ projectId: request.projectId, executionId });
+    return handoffText;
   };
 
   return Object.freeze({ getStatus, createNativeBridgeHandoffText, resolveNativeWorkerContext });

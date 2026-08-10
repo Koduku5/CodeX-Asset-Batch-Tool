@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import {
   mkdir,
   mkdtemp,
@@ -16,6 +17,7 @@ import {
   PromptBranchClassificationError
 } from '../src/server/prompt-branch-classification.mjs';
 import { prepareClassificationOperation } from '../src/server/prompt-branch-classification/recovery.mjs';
+import { runWithProjectExecutionContext } from '../engine/scripts/lib/pipeline_runtime.mjs';
 
 const CATALOG_FINGERPRINT = 'a'.repeat(64);
 const REGISTRY_FINGERPRINT = 'b'.repeat(64);
@@ -143,6 +145,47 @@ const assertSessionArtifactsRemoved = async (root) => {
   const names = await readdir(path.join(root, 'cache'));
   assert.equal(names.some((name) => name.startsWith('.提示词分支分类')), false);
 };
+
+test('fixed queue builder inherits only the active project execution id', async (context) => {
+  const root = await makeProjectRoot();
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const executionId = `execution-${'c'.repeat(32)}`;
+  const previousExecutionId = process.env.KA_PROJECT_EXECUTION_ID;
+  const previousSecret = process.env.PRIVATE_CHILD_SECRET;
+  process.env.KA_PROJECT_EXECUTION_ID = `execution-${'d'.repeat(32)}`;
+  process.env.PRIVATE_CHILD_SECRET = 'must-not-leak';
+  let spawnOptions;
+  try {
+    const session = await runWithProjectExecutionContext(
+      { executionId, owner: 'pipeline' },
+      () => createPromptBranchClassificationSession(root, {
+        createToken: () => 'classification-env-0001',
+        loadCatalog: async () => makeCatalogApi([]),
+        spawnImpl: (_executable, _arguments, options) => {
+          spawnOptions = options;
+          const child = new EventEmitter();
+          child.stdout = { resume() {} };
+          child.stderr = { resume() {} };
+          setImmediate(async () => {
+            try {
+              await writeJson(queuePath(root), makeBaseQueue());
+              child.emit('close', 0);
+            } catch (error) { child.emit('error', error); }
+          });
+          return child;
+        }
+      })
+    );
+    await session.rollback();
+  } finally {
+    if (previousExecutionId === undefined) delete process.env.KA_PROJECT_EXECUTION_ID;
+    else process.env.KA_PROJECT_EXECUTION_ID = previousExecutionId;
+    if (previousSecret === undefined) delete process.env.PRIVATE_CHILD_SECRET;
+    else process.env.PRIVATE_CHILD_SECRET = previousSecret;
+  }
+  assert.equal(spawnOptions.env.KA_PROJECT_EXECUTION_ID, executionId);
+  assert.equal(Object.hasOwn(spawnOptions.env, 'PRIVATE_CHILD_SECRET'), false);
+});
 
 test('classification commits strict matching and rebuilds the formal final queue', async (context) => {
   const root = await makeProjectRoot();

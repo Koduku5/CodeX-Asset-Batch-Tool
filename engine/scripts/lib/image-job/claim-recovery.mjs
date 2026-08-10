@@ -18,6 +18,7 @@ import {
 
 export async function recoverImageJobState({
   resume,
+  executionId,
   lockPath,
   progressPath,
   progress,
@@ -36,6 +37,10 @@ export async function recoverImageJobState({
   cleanupFinalizedReceipt,
   cleanupOrphanedReceipt,
 }) {
+  const releaseExpected = (lock) => ({
+    token: lock.token,
+    ...(executionId ? { executionId } : {}),
+  });
   const lockTransitionFingerprintsMatch = (lock) =>
     lock?.configFingerprint === builtinConfigFingerprint &&
     lock?.queueFingerprint === queue.routingFingerprint;
@@ -66,7 +71,7 @@ export async function recoverImageJobState({
       activeLock.builtinPromptFingerprint === finalizedPromptFingerprint &&
       lockTransitionFingerprintsMatch(activeLock);
     if (safelyFinalized) {
-      await releasePipelineLock(lockPath, { token: activeLock.token });
+      await releasePipelineLock(lockPath, releaseExpected(activeLock));
       await cleanupFinalizedReceipt?.({ key: activeLock.key, state: finalizedState });
       activeLock = null;
       recoveredFinalization = true;
@@ -156,7 +161,7 @@ export async function recoverImageJobState({
         );
       }
       maybeInjectReleaseFailure("fail_transition_original_release");
-      await releasePipelineLock(lockPath, { token: activeLock.token });
+      await releasePipelineLock(lockPath, releaseExpected(activeLock));
       activeLock = null;
     }
 
@@ -174,6 +179,7 @@ export async function recoverImageJobState({
         recoveryTransitionToken: marker.transitionToken,
         configFingerprint: builtinConfigFingerprint,
         queueFingerprint: queue.routingFingerprint,
+        ...(executionId ? { executionId } : {}),
         leaseMode: "durable",
       });
     } catch (error) {
@@ -195,7 +201,7 @@ export async function recoverImageJobState({
       canonicalSha256(latestMarker) !== canonicalSha256(marker)
     ) {
       try {
-        await releasePipelineLock(lockPath, { token: activeLock.token });
+        await releasePipelineLock(lockPath, releaseExpected(activeLock));
         activeLock = null;
       } catch (releaseError) {
         throw new AggregateError(
@@ -223,7 +229,7 @@ export async function recoverImageJobState({
     maybeInjectCrash("after_transition_cleanup_commit");
     try {
       maybeInjectReleaseFailure("fail_transition_cleanup_release");
-      await releasePipelineLock(lockPath, { token: activeLock.token });
+      await releasePipelineLock(lockPath, releaseExpected(activeLock));
       activeLock = null;
     } catch (releaseError) {
       throw new Error(
@@ -274,7 +280,7 @@ export async function recoverImageJobState({
           `恢复 claim_pending 时目标文件已经出现，已保留锁：${queueOutput.relative}`,
         );
       }
-      await releasePipelineLock(lockPath, { token: activeLock.token });
+      await releasePipelineLock(lockPath, releaseExpected(activeLock));
       activeLock = null;
       recoveredTransition = true;
     }
@@ -340,4 +346,3 @@ export async function recoverImageJobState({
   }
   return { terminal: false, activeLock };
 }
-
