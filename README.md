@@ -66,6 +66,7 @@ KA Asset Batch 是面向剧本资产生产的 Windows 桌面软件。它把项�
 - 项目图库：打开当前项目独立图库，以瀑布流查看每个资产的 current 图片、历史版本和待审核返修图。
 - 剧本入口：拖入或选择 TXT/DOCX，创建项目并启动正式流水线。TXT 支持 UTF-8、UTF-16（含无 BOM 文本）和 GB18030；DOCX 读取正文、表格和文本框。单文件上限 200 MiB，来源最多 1,000 个文件、合计 1 GiB；覆盖旧剧本必须显式确认。
 - 任务隔离：同一窗口可观察多个独立项目；每个项目的后台进程、Cache、队列和锁互不覆盖。
+- 窗口响应性：项目列表和快照在业务内容未变化时不重复发布 React 状态；阶段计时由状态栏与流水线叶组件共享单一时钟订阅，避免根工作台每秒重渲染。
 
 ### 2.2 批量出图
 
@@ -123,6 +124,7 @@ Prompt Studio 作为覆盖在监听窗口上的同窗口工作台。桌面壳会
 - Codex 内置 ImageGen、Infinite Canvas API 普通出图和 canonical 目录中的历史 PNG 都会收录；新出图保存精确 Prompt，旧图按可恢复程度标为“重建”或“不可用”。
 - 支持单选或多选返修。首版对所选图片使用一条统一意见，每张图片分别作为自己任务的唯一参考图；原图始终保留，新 child 版本先进入待审核状态。
 - 返修批次持久化为 `queued → waiting_idle → dispatched → active → review/failed` 状态机；普通流水线或前序批次占锁时会等待，应用重启后仍可恢复，派发失败可在批次面板中重新派发。为避免重复 ImageGen，运行中任务只允许人工确认后恢复，不按静默时长自动重派。
+- 图库关闭且没有非终态返修批次时停止定时刷新；项目切换、打开图库、已知非终态批次或上次读取失败时仍按可见性策略刷新，避免空闲轮询，也不会漏掉恢复中的任务。
 - 用户在大图中显式“设为当前版本”后才更新图库逻辑 current。此操作不会替换 `输出/资产图/<类别>/<资产ID>_<名称>.png`，因此不改变既有 canonical 输出契约。
 
 数据位置、HTTP 契约和桌面 native 交接安全边界见 [`docs/GALLERY-REVISION.md`](docs/GALLERY-REVISION.md)。
@@ -182,7 +184,7 @@ workspace/
       └─ assets/                      # 当前项目使用的 Prompt/模板快照
 ```
 
-项目 ID 由规范化名称和 SHA-256 短指纹生成；名称、文件名、大小、路径边界、符号链接和目录联接都会校验。同一项目的剧本最终替换、pending 决策、流水线动作和 API 批次经过统一空闲/变更协调，不能在提交旧分析时并发换源。项目创建/删除、剧本覆盖、分类回滚、多文件记录、工作簿交付和 JSON 状态各自使用原子替换或带 journal 的恢复协议；恢复证据不足时明确 fail-closed，不把半完成目录伪装为正常项目。
+项目 ID 由规范化名称和 SHA-256 短指纹生成；名称、文件名、大小、路径边界、符号链接和目录联接都会校验。Windows 路径授权以规范化真实根和稳定 root identity 为准；候选尚未创建时解析最近存在的祖先，项目根消失或恢复链经过目录联接/符号链接时 fail-closed。同一项目的剧本最终替换、pending 决策、流水线动作和 API 批次经过统一空闲/变更协调，不能在提交旧分析时并发换源。项目创建/删除、剧本覆盖、分类回滚、多文件记录、工作簿交付和 JSON 状态各自使用原子替换或带 journal 的恢复协议；恢复证据不足时明确 fail-closed，不把半完成目录伪装为正常项目。
 
 ### 3.3 剧本到图片的正式流程
 
@@ -267,7 +269,8 @@ CodeX-Asset-Batch-Tool/
 - `src/ui/services/catalog-adapter.mjs`：基础路由、字段解析和 Catalog 调用。
 - `src/ui/services/route-module-workbench.mjs`：分支草稿、预设导入导出与冲突模型。
 - `src/ui/services/imagegen-handoff-adapter.mjs`：内置 ImageGen 交接状态。
-- `src/ui/services/task-watch-loop.mjs`、`stage-timing-model.mjs`：任务观察收敛与可恢复阶段计时。
+- `src/ui/services/task-watch-loop.mjs`、`agent-chat-session-state.mjs`、`json-dto-equality.mjs`：任务/Agent 观察收敛；完整 DTO 未发生语义变化时不触发 UI 回调。
+- `src/ui/services/workbench-semantic-publication.mjs`、`stage-timing-model.mjs`、`stage-timing-clock.mjs`：工作台业务状态与新鲜度分离、按项目订阅，以及可恢复阶段计时的单时钟叶级发布。
 - `src/ui/services/latest-request-gate.mjs`、`preset-import-state.mjs`：项目/请求代际和基于最新状态的预设导入。
 
 ### 5.2 流水线与服务端
@@ -286,7 +289,8 @@ CodeX-Asset-Batch-Tool/
 ### 5.3 Node sidecar
 
 - `software-workspace.mjs`：项目创建、重命名、删除、剧本、运行时快照和安全路径。
-- `project-root-index.mjs`：允许访问的真实项目根索引。
+- `project-root-index.mjs`：允许访问的真实项目根索引；一次扫描批量解析项目，避免列表请求对每个项目重复遍历工作区。
+- `project-card-snapshot-service.mjs`：在同一索引快照上批量读取项目卡片，最终统一校验项目根身份。
 - `pipeline-task-runner.mjs`：任务状态机与固定流水线动作。
 - `api-batch-supervisor.mjs`：无限画板 API 批次 job、状态和同项目任务互斥。
 - `codex-agent-worker.mjs`：Codex SDK Agent 调度。
@@ -306,6 +310,7 @@ CodeX-Asset-Batch-Tool/
 - `DesktopPaths.cs`：解析 sidecar、engine、Node、Python、`artifact-tool` 和软件数据根，并验证发行 runtime manifest。
 - `DesktopSidecar.cs`：启动随机端口 sidecar、校验 ready/health、退出回收。
 - `DesktopRpcBridge.cs`：白名单 JSON-RPC；不接受任意命令和任意路径。
+- `CodexAutomationThread.cs`：在独立后台 MTA 上执行 Codex UI Automation，隔离跨进程 COM 扫描、读取与点击，避免阻塞 WPF UI 上下文。
 - `MainWindow.cs`：WebView2 安全配置、窗口舞台、导出保存框、剪贴板和 Codex 拉起。
 - `WindowsJobObject.cs`：保证桌面退出时子进程树不残留。
 
@@ -339,7 +344,7 @@ CodeX-Asset-Batch-Tool/
 ### 7.1 工具链
 
 - Node.js 与 npm；Vite 8 的开发/构建环境要求 Node.js `^20.19.0` 或 `>=22.12.0`
-- Python 3.10+（当前依赖为 `python-docx==1.2.0`、`Pillow==12.2.0`）
+- Python 3.10+（当前依赖为 `python-docx==1.2.0`、`Pillow==12.2.0`；仓库检查使用 3.10 已支持的 `-I` 隔离模式，不要求 3.11 的 `-P`）
 - .NET 10 SDK
 - Windows 10/11 x64 与 PowerShell
 - Inno Setup 6（只在制作安装包时需要）
@@ -396,7 +401,7 @@ npm run check:codex-runtime
 7. 执行全部 Node 测试和 Python `unittest`；
 8. 执行 .NET 桌面项目构建。
 
-测试覆盖项目隔离、生命周期恢复、原子写入、可恢复事务、Prompt Catalog、预设导入导出、路由判断、参考图、队列与工作簿交付、Codex 交接、Infinite Canvas 契约、桌面令牌、安全导航、窗口往返、布局结构、10k 列表性能和发行契约。Windows 未开放开发者符号链接权限时，两个符号链接攻击测试会明确跳过；其他失败不能忽略。
+测试覆盖项目隔离、Windows 真实路径与目录联接防护、生命周期恢复、原子写入、可恢复事务、Prompt Catalog、预设导入导出、路由判断、参考图、队列与工作簿交付、Codex 交接、Infinite Canvas 契约、桌面令牌、安全导航、窗口往返、后台刷新语义去重、单时钟订阅、项目索引批处理、布局结构、10k 列表性能和发行契约。Windows 未开放开发者符号链接权限时，两个符号链接攻击测试会明确跳过；其他失败不能忽略。
 
 `npm run check` 不会执行 `npm run check:codex-runtime`，也不会调用真实 ImageGen 或 Infinite Canvas API；这些外部闭环需要在具备账号和网络的验收环境单独进行。它也只检查打包脚本语法和契约，不会自动生成发行目录或安装程序。
 
