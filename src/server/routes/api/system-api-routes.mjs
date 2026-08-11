@@ -154,7 +154,7 @@ export const createSystemApiRouteHandler = (context) => {
     await requireEmptyBody(request);
     let deleted;
     try {
-      deleted = await services.taskRunner.withProjectIdle(
+      deleted = await services.taskRunner.withProjectDeletion(
         projectId,
         () => services.softwareWorkspace.deleteProject(projectId)
       );

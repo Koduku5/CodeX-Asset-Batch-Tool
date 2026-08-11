@@ -7,22 +7,30 @@ import { fileURLToPath } from 'node:url';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = (relativePath) => readFile(path.join(root, relativePath), 'utf8');
 
-test('update source is explicit, public-release shaped, and packaged with the app', async () => {
-  const [configText, releaseBuild] = await Promise.all([
+test('update source is explicit, Gitea-release shaped, and packaged with the app', async () => {
+  const [configText, releaseBuild, installerBuild, desktopProject] = await Promise.all([
     read('packaging/update-config.json'),
-    read('packaging/build-release.ps1')
+    read('packaging/build-release.ps1'),
+    read('packaging/build-installer.ps1'),
+    read('desktop/PromptStudio.Desktop/PromptStudio.Desktop.csproj')
   ]);
   const config = JSON.parse(configText);
 
   assert.deepEqual(config, {
-    schemaVersion: 1,
+    schemaVersion: 2,
     enabled: true,
-    owner: 'Koduku5',
-    repository: 'CodeX-Asset-Batch-Tool'
+    provider: 'gitea',
+    baseUrl: 'https://git.dopamine.video',
+    owner: 'vault',
+    repository: 'koduku5'
   });
   assert.match(releaseBuild, /Copy-Item[^\n]+\$updateConfigSource[^\n]+update-config\.json/u);
+  assert.match(releaseBuild, /Release builds must keep update checking enabled\./u);
+  assert.match(releaseBuild, /Release update source must be \$expectedUpdateBaseUrl\/\$expectedUpdateOwner\/\$expectedUpdateRepository\./u);
   assert.match(releaseBuild, /'-p:AssemblyVersion=\$desktopBinaryVersion'|"-p:AssemblyVersion=\$desktopBinaryVersion"/u);
   assert.match(releaseBuild, /'-p:FileVersion=\$desktopBinaryVersion'|"-p:FileVersion=\$desktopBinaryVersion"/u);
+  assert.match(installerBuild, /WriteAllText\([\s\S]*updateManifestPath[\s\S]*UTF8Encoding\]::new\(\$false\)/u);
+  assert.match(desktopProject, /packaging\\update-config\.json[\s\S]*<Link>update-config\.json<\/Link>[\s\S]*CopyToOutputDirectory>Always/u);
 });
 
 test('monitor page checks only from the user-operated status bar control', async () => {
@@ -70,26 +78,37 @@ test('renderer can request fixed updater actions but cannot choose an executable
 
 test('native updater pins release shape, streams to a partial file, and rechecks before execution', async () => {
   const [core, release, download, storage, coordinator, installer] = await Promise.all([
-    read('desktop/PromptStudio.Desktop/GitHubReleaseUpdater.cs'),
-    read('desktop/PromptStudio.Desktop/GitHubReleaseUpdater.Release.cs'),
-    read('desktop/PromptStudio.Desktop/GitHubReleaseUpdater.Download.cs'),
-    read('desktop/PromptStudio.Desktop/GitHubReleaseUpdater.Storage.cs'),
+    read('desktop/PromptStudio.Desktop/ReleaseUpdater.cs'),
+    read('desktop/PromptStudio.Desktop/ReleaseUpdater.Gitea.cs'),
+    read('desktop/PromptStudio.Desktop/ReleaseUpdater.Download.cs'),
+    read('desktop/PromptStudio.Desktop/ReleaseUpdater.Storage.cs'),
     read('desktop/PromptStudio.Desktop/DesktopUpdateCoordinator.cs'),
     read('packaging/installer.iss')
   ]);
 
   assert.match(core, /only CheckAsync and DownloadAsync perform network I\/O/u);
-  assert.match(core, /public GitHubReleaseUpdater\(\)[\s\S]{0,300}clearStaleCacheOnConstruction:\s*true/u);
+  assert.match(core, /public ReleaseUpdater\(\)[\s\S]{0,300}clearStaleCacheOnConstruction:\s*true/u);
   assert.match(core, /if \(clearStaleCacheOnConstruction\) ClearStaleUpdateCacheBestEffort\(\)/u);
   assert.match(release, /AllowAutoRedirect = false/u);
-  assert.match(release, /X-GitHub-Api-Version", "2026-03-10/u);
+  assert.match(release, /UseProxy = true,[\s\S]{0,80}Proxy = null/u);
+  assert.match(release, /api\/v1\/repos\/[\s\S]{0,200}\/releases\/latest/u);
+  assert.match(release, /FetchLatestReleaseAsync/u);
+  assert.match(release, /ParseGiteaRelease/u);
+  assert.match(release, /browser_download_url/u);
+  assert.match(release, /RequireApiString\(assetElement, "uuid", 36\)/u);
+  assert.match(release, /Uri\.UnescapeDataString\(segments\[0\]\) == "attachments"/u);
+  assert.match(release, /not publicly readable or has no stable Release/u);
+  assert.match(release, /ParseUpdateManifest/u);
+  assert.match(release, /0xEF, 0xBB, 0xBF/u);
+  assert.doesNotMatch(release, /github\.com|Authorization|access_token/iu);
   assert.match(release, /Release tag must use exact vX\.Y\.Z syntax/u);
   assert.match(core, /KA-Asset-Batch-Setup-/u);
   assert.match(core, /SHA256SUMS\.txt/u);
-  assert.match(download, /release-assets\.githubusercontent\.com/u);
+  assert.match(download, /outside the configured Gitea instance/u);
   assert.match(download, /partialPath = installerPath \+ "\.partial"/u);
   assert.match(download, /FileMode\.Create/u);
   assert.match(download, /CryptographicOperations\.FixedTimeEquals/u);
+  assert.match(download, /Convert\.FromHexString\(update\.ExpectedSha256\)/u);
   assert.match(storage, /SearchOption\.TopDirectoryOnly/u);
   assert.match(storage, /FileAttributes\.ReparsePoint/u);
   assert.match(storage, /IsUpdaterCacheFileName/u);

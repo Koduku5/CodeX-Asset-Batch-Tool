@@ -30,6 +30,7 @@ import {
   validateItemUniqueness,
   validatePreviousState,
 } from "../lib/directory-redraw/queue-state.mjs";
+import { resolveScreenplayCacheRoot } from "../lib/screenplay-storage-layout.mjs";
 
 const args = process.argv.slice(2);
 if (args.length !== 1) {
@@ -37,7 +38,7 @@ if (args.length !== 1) {
 }
 
 const skillRoot = path.resolve(args[0]);
-const cacheDir = path.join(skillRoot, "cache");
+const cacheDir = await resolveScreenplayCacheRoot(skillRoot);
 const redrawCacheDir = path.join(cacheDir, "批量重绘");
 const queuePath = path.join(redrawCacheDir, "队列.json");
 const progressPath = path.join(redrawCacheDir, "进度.json");

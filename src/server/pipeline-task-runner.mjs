@@ -106,6 +106,7 @@ export function createPipelineTaskRunner({
   releaseProjectExecution = async () => {},
   renewProjectExecution = async (context) => context,
   withProjectExecution = async (_projectId, operation) => operation(),
+  withProjectDeletionExecution = async (_projectId, operation) => operation(),
   withApiBatchExecution = async (_projectId, _apiBatchOperation, operation) => operation()
 } = {}) {
   if (typeof resolveProjectRoot !== 'function') throw new TypeError('resolveProjectRoot must be a function');
@@ -116,6 +117,7 @@ export function createPipelineTaskRunner({
   if (typeof terminateProcessTree !== 'function') throw new TypeError('terminateProcessTree must be a function');
   if (typeof releaseProjectExecution !== 'function' || typeof renewProjectExecution !== 'function'
     || typeof withProjectExecution !== 'function'
+    || typeof withProjectDeletionExecution !== 'function'
     || typeof withApiBatchExecution !== 'function') {
     throw new TypeError('project execution coordination functions must be functions');
   }
@@ -521,6 +523,9 @@ export function createPipelineTaskRunner({
   const withProjectIdle = (projectId, operation) => withProjectGate(
     projectId, operation, withProjectExecution
   );
+  const withProjectDeletion = (projectId, operation) => withProjectGate(
+    projectId, operation, withProjectDeletionExecution
+  );
   const withApiBatchIdle = (projectId, apiBatchOperation, operation) => withProjectGate(
     projectId, operation,
     (selectedProjectId, selectedOperation) => withApiBatchExecution(
@@ -530,6 +535,6 @@ export function createPipelineTaskRunner({
 
   return Object.freeze({
     startTask, getTask, listTasks, pauseTask, shutdown, hasActiveTask,
-    withProjectIdle, withApiBatchIdle
+    withProjectIdle, withProjectDeletion, withApiBatchIdle
   });
 }

@@ -37,6 +37,7 @@ from source_manifest_protocol import (  # noqa: E402
     build_source_manifest,
     validate_root_and_sources,
 )
+from screenplay_storage_layout import resolve_screenplay_cache_root  # noqa: E402
 
 
 def main() -> None:
@@ -44,7 +45,7 @@ def main() -> None:
         fail("用法：resolve_pending_asset.py <skill-root>（人工决定从 stdin 读取）")
     root, source_files = validate_root_and_sources(sys.argv[1])
     payload = parse_payload()
-    cache = root / "cache"
+    cache = resolve_screenplay_cache_root(root)
     lock = acquire_pipeline_lock(
         cache,
         "pending_resolution",
@@ -63,6 +64,7 @@ def main() -> None:
             payload,
             source_manifest,
             refresh_source_manifest=refresh_source_manifest,
+            cache=cache,
         )
     finally:
         release_pipeline_lock(cache, lock)

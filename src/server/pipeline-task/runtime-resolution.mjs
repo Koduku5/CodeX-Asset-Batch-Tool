@@ -6,6 +6,7 @@ import {
   PipelineTaskRunnerError,
   escapesRoot
 } from './contracts.mjs';
+import { resolveProjectScreenplayRoot } from '../project-storage/layout.mjs';
 
 
 const MAX_ANALYSIS_RESUME_STATE_BYTES = 4 * 1024 * 1024;
@@ -17,7 +18,8 @@ const ANALYSIS_RESUME_ACTIONS = new Set([
 ]);
 
 const unresolvedPendingAssetCount = async (projectRoot) => {
-  const target = join(projectRoot, 'cache', '待确认记录.json');
+  const cacheRoot = await resolveProjectScreenplayRoot(projectRoot);
+  const target = join(cacheRoot, '待确认记录.json');
   let info;
   try {
     info = await lstat(target);
@@ -69,9 +71,9 @@ const canonicalProjectRoot = async (candidate) => {
   return canonical;
 };
 
-const readDirectJsonState = async (projectRoot, filename) => {
+const readDirectJsonState = async (projectRoot, cacheRoot, filename) => {
   try {
-    const target = join(projectRoot, 'cache', filename);
+    const target = join(cacheRoot, filename);
     const info = await lstat(target);
     if (!info.isFile() || info.isSymbolicLink()
       || info.size <= 0 || info.size > MAX_ANALYSIS_RESUME_STATE_BYTES) return null;
@@ -87,9 +89,10 @@ const readDirectJsonState = async (projectRoot, filename) => {
 };
 
 const resumableAnalysisEpisode = async (projectRoot) => {
+  const cacheRoot = await resolveProjectScreenplayRoot(projectRoot);
   const [progress, lock] = await Promise.all([
-    readDirectJsonState(projectRoot, '阅读进度.json'),
-    readDirectJsonState(projectRoot, '.pipeline.lock')
+    readDirectJsonState(projectRoot, cacheRoot, '阅读进度.json'),
+    readDirectJsonState(projectRoot, cacheRoot, '.pipeline.lock')
   ]);
   const episode = progress?.currentEpisode;
   const token = progress?.currentSessionToken;

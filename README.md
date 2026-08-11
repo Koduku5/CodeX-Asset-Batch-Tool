@@ -48,7 +48,7 @@ KA Asset Batch 是面向剧本资产生产的 Windows 桌面软件。它把项�
 
 ### 1.4 更新与卸载
 
-- 更新：在软件内手动点击“检查更新”后，程序才会访问公开的 GitHub Releases。发现新版本后由用户确认下载和安装；安装包会先通过 SHA-256 校验，固定 `AppId` 会识别旧版本并覆盖程序文件，但不覆盖 `workspace`。
+- 更新：在软件内手动点击“检查更新”后，程序才会访问公开的 Gitea Releases。发现新版本后由用户确认下载和安装；安装包会先通过 SHA-256 校验，固定 `AppId` 会识别旧版本并覆盖程序文件，但不覆盖 `workspace`。
 - 卸载：从 Windows“已安装的应用”卸载。卸载结束时会询问是否同时删除全部项目、Cache、输出、队列和路由预设；默认选择“否”即可保留数据。
 - 软件启动时不会联网检查，也不会在后台静默下载更新；不点击“检查更新”就不会发起更新请求。仍可直接运行版本号更高的安装包覆盖升级。
 
@@ -457,7 +457,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\packaging\build-release.ps
 - `runtime/node/`：固定 Node.js 和 `@oai/artifact-tool` 模块根；
 - `runtime/python/`：固定 Python 及文档/图片依赖；
 - `runtime/runtime-contract.json`、`runtime/runtime-manifest.json`：运行时合同与本次构建解析结果；
-- `update-config.json`：公开 GitHub Release 更新源，默认指向 `Koduku5/CodeX-Asset-Batch-Tool`；客户端只在用户手动检查时使用该配置，不会在启动时联网；
+- `update-config.json`：公开 Gitea Release 更新源，固定指向 `https://git.dopamine.video/vault/koduku5`；客户端只在用户手动检查时使用该配置，不会在启动时联网，也不会携带仓库令牌；
 - `release-manifest.json`：发行目录逐文件清单和哈希。
 
 ### 7.4 构建安装包
@@ -538,19 +538,19 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\packaging\build-installer.
 4. 执行 `npm run check`。
 5. 准备并固定 Node、Python、`artifact-tool` 三个发行输入，执行 `npm run build:installer`。
 6. 在干净 Windows 用户环境执行安装、启动、覆盖安装、卸载和数据保留测试。
-7. 把安装程序和 `SHA256SUMS.txt` 作为同一个公开 GitHub Release 的资源发布；`update-manifest.json` 可同时上传供人工或后续工具读取。有代码签名证书时，对 EXE 和安装程序签名并重新生成校验资源后再发布。
+7. 把安装程序、`SHA256SUMS.txt` 和 `update-manifest.json` 作为同一个公开 Gitea Release 的资源发布。有代码签名证书时，对 EXE 和安装程序签名并重新生成校验资源后再发布。
 
 ### 8.7 发布在线更新
 
 客户端只接受格式严格一致的稳定 Release：
 
-- Release 标签必须是 `vX.Y.Z`，例如 `v1.1.0`；不能使用草稿或 Pre-release，并应在 GitHub 中标记为 Latest release。
+- Release 标签必须是 `vX.Y.Z`，例如 `v1.1.0`；不能使用草稿或 Pre-release，且新版本应作为最新稳定 Release 发布。
 - 安装包必须精确命名为 `KA-Asset-Batch-Setup-X.Y.Z.exe`，版本须与标签一致。
-- 同一个 Release 必须包含精确命名的 `SHA256SUMS.txt`；构建脚本已经生成所需格式。
+- 同一个 Release 必须包含精确命名的 `SHA256SUMS.txt` 和 `update-manifest.json`；构建脚本已经生成所需格式。
 - 发布前应同时更新根 `package.json` 和桌面项目中的 `<Version>`；版本不一致时构建会直接失败。
-- 更新源由 `packaging/update-config.json` 指定。默认仓库当前为公开仓库；如果以后把源码仓库设为私有，应把这里改成单独的公开 Release 仓库。
+- 更新源由 `packaging/update-config.json` 指定，固定使用 Gitea 仓库 `https://git.dopamine.video/vault/koduku5`。该仓库及其 Releases 必须允许匿名读取；客户端不会内置 Gitea 令牌。
 
-发布后，旧版本用户在监听主页面点击“检查更新”即可检测。软件不会在启动时自动请求 GitHub。
+发布后，旧版本用户在监听主页面点击“检查更新”即可检测。软件不会在启动时自动请求 Gitea。
 
 ## 9. 故障排查
 
@@ -576,7 +576,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\packaging\build-installer.
 ## 10. 当前边界
 
 - 仅发布 Windows x64 桌面版。
-- 在线更新使用公开 GitHub Releases，且只在用户手动点击“检查更新”时联网；没有启动检查或后台静默下载。
+- 在线更新使用公开 Gitea Releases，且只在用户手动点击“检查更新”时联网；没有启动检查或后台静默下载。
 - Codex 内置 ImageGen 仍以 Codex App 任务为执行权来源；Node SDK 不冒充图像生成能力。
 - Infinite Canvas 作业状态只保存在当前 sidecar 内存中；队列和单项进度会落在项目里，但关闭桌面程序后不能承诺恢复原 job ID。
 - Agent 对话当前只保留每个项目最新一份快照；运行中的会话在 sidecar 重启后按中断处理。

@@ -7,7 +7,7 @@ export const classificationPrompt = (pipelineSkillPath) => `${skillRoutedPrompt(
 - 固定 worker 会先运行正式建队脚本生成基础候选，再把每页只读分类请求放入它指定的项目内相对路径；你只能读取该请求并返回结构化选择。
 - 每个 queue key 必须返回一次。只能从该项 candidates 中选择；同一 family 最多选择一个，按 definition、controlDimensions 与 tieBreak 基于 productionNotes 判断。
 - noDefault=true 时，没有充分依据必须不选；不得按分支名关键词、资产名猜测或任意兜底。
-- 固定 worker 会校验候选 ID、scope、family 冲突、Catalog/注册表指纹与 queue key 一一对应关系，再原子写入 cache/提示词分支匹配.json，并通过正式建队脚本重建最终队列。`;
+- 固定 worker 会校验候选 ID、scope、family 冲突、Catalog/注册表指纹与 queue key 一一对应关系，再原子写入项目生产流水线所有者目录中的提示词分支匹配文件，并通过正式建队脚本重建最终队列。`;
 
 export const classificationPagePrompt = (page, pipelineSkillPath) => `${classificationPrompt(pipelineSkillPath)}
 

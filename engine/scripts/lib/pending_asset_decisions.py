@@ -16,6 +16,7 @@ from pending_asset_contracts import (
 )
 from pending_asset_resolution import apply_staged_decisions
 from pipeline_protocol import recover_pending_transaction, transactional_commit_json
+from screenplay_storage_layout import resolve_screenplay_cache_root
 from sync_episode_analysis import clean_text
 
 
@@ -83,8 +84,9 @@ def submit_decision(
     current_source_manifest: list[dict[str, object]],
     *,
     refresh_source_manifest=None,
+    cache: Path | None = None,
 ) -> dict[str, object]:
-    cache = root / "cache"
+    cache = cache if cache is not None else resolve_screenplay_cache_root(root)
     recover_pending_transaction(cache)
     discovered, episodes = load_progress(
         cache,
@@ -92,7 +94,7 @@ def submit_decision(
         payload.get("expectedSourceManifest"),
         payload.get("expectedWorldOverviewFingerprint"),
     )
-    assert_no_downstream_artifacts(root)
+    assert_no_downstream_artifacts(root, cache)
     pending_path = cache / "待确认记录.json"
     value = read_json(pending_path, "待确认记录")
     if not isinstance(value, list):

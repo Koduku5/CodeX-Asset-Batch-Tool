@@ -20,7 +20,7 @@ internal sealed record DesktopUpdateResponse(
 /// </summary>
 internal sealed class DesktopUpdateCoordinator : IDisposable
 {
-    private readonly GitHubReleaseUpdater _updater = new();
+    private readonly ReleaseUpdater _updater = new();
     private readonly SemaphoreSlim _operationGate = new(1, 1);
     private readonly object _stateLock = new();
     private AvailableUpdate? _availableUpdate;
@@ -47,7 +47,7 @@ internal sealed class DesktopUpdateCoordinator : IDisposable
             return Response(
                 "cancelled",
                 "已取消检测更新。",
-                GitHubReleaseUpdater.CurrentVersion);
+                ReleaseUpdater.CurrentVersion);
         }
         try
         {
@@ -92,11 +92,11 @@ internal sealed class DesktopUpdateCoordinator : IDisposable
                     result.CurrentVersion),
                 UpdateCheckStatus.NetworkError => Response(
                     "error",
-                    "无法连接 GitHub 检测更新，请检查网络或稍后重试。",
+                    "无法连接 Gitea 检测更新，请检查网络或稍后重试。",
                     result.CurrentVersion),
                 _ => Response(
                     "error",
-                    "最新 GitHub Release 缺少正确命名的安装包或 SHA256SUMS.txt。",
+                    "Gitea 仓库尚未公开、尚无稳定 Release，或发布资源缺失、无效。",
                     result.CurrentVersion)
             };
         }
@@ -116,7 +116,7 @@ internal sealed class DesktopUpdateCoordinator : IDisposable
             return Response(
                 "cancelled",
                 "已取消下载更新。",
-                GitHubReleaseUpdater.CurrentVersion);
+                ReleaseUpdater.CurrentVersion);
         }
         try
         {
@@ -131,7 +131,7 @@ internal sealed class DesktopUpdateCoordinator : IDisposable
                 return Response(
                     "error",
                     "请先点击“检查更新”，确认存在新版本后再下载。",
-                    GitHubReleaseUpdater.CurrentVersion);
+                    ReleaseUpdater.CurrentVersion);
             }
 
             var result = await _updater.DownloadAsync(update, progress, cancellationToken).ConfigureAwait(false);
@@ -153,7 +153,7 @@ internal sealed class DesktopUpdateCoordinator : IDisposable
                 return new DesktopUpdateResponse(
                     "ready",
                     $"v{update.Version} 已下载并通过 SHA-256 校验，可以重启安装。",
-                    GitHubReleaseUpdater.CurrentVersion.ToString(),
+                    ReleaseUpdater.CurrentVersion.ToString(),
                     update.Version.ToString(),
                     update.Installer.Size,
                     update.PublishedAt);
@@ -194,7 +194,7 @@ internal sealed class DesktopUpdateCoordinator : IDisposable
             return Response(
                 "cancelled",
                 "已取消启动更新安装程序。",
-                GitHubReleaseUpdater.CurrentVersion);
+                ReleaseUpdater.CurrentVersion);
         }
         try
         {
@@ -206,7 +206,7 @@ internal sealed class DesktopUpdateCoordinator : IDisposable
                     return Response(
                         "installing",
                         "更新安装程序已经启动。",
-                        GitHubReleaseUpdater.CurrentVersion,
+                        ReleaseUpdater.CurrentVersion,
                         _verifiedInstaller?.Update.Version,
                         started: false);
                 }
@@ -218,7 +218,7 @@ internal sealed class DesktopUpdateCoordinator : IDisposable
                 return Response(
                     "error",
                     "没有已通过校验的更新包，请先检查并下载更新。",
-                    GitHubReleaseUpdater.CurrentVersion);
+                    ReleaseUpdater.CurrentVersion);
             }
 
             try
@@ -265,7 +265,7 @@ internal sealed class DesktopUpdateCoordinator : IDisposable
                 return Response(
                     "installing",
                     $"正在退出并安装 v{verified.Update.Version}。",
-                    GitHubReleaseUpdater.CurrentVersion,
+                    ReleaseUpdater.CurrentVersion,
                     verified.Update.Version,
                     started: true);
             }
@@ -307,7 +307,7 @@ internal sealed class DesktopUpdateCoordinator : IDisposable
         AvailableUpdate update) => new(
             state,
             message,
-            GitHubReleaseUpdater.CurrentVersion.ToString(),
+            ReleaseUpdater.CurrentVersion.ToString(),
             update.Version.ToString(),
             update.Installer.Size,
             update.PublishedAt);
@@ -326,7 +326,7 @@ internal sealed class DesktopUpdateCoordinator : IDisposable
 
     private static string ValidateInstallerPath(VerifiedInstaller verified)
     {
-        var updatesRoot = Path.GetFullPath(GitHubReleaseUpdater.UpdatesDirectory);
+        var updatesRoot = Path.GetFullPath(ReleaseUpdater.UpdatesDirectory);
         var installerPath = Path.GetFullPath(verified.InstallerPath);
         if (!string.Equals(Path.GetDirectoryName(installerPath), updatesRoot, StringComparison.OrdinalIgnoreCase)
             || !string.Equals(Path.GetFileName(installerPath), verified.Update.Installer.Name, StringComparison.Ordinal)

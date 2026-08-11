@@ -37,9 +37,9 @@ const boundedExactString = (value, label, maxLength, { allowEmpty = false } = {}
   return value;
 };
 
-export const getImageGenerationReceiptPaths = (skillRootArg) => {
+export const getImageGenerationReceiptPaths = (skillRootArg, cacheDirArg = null) => {
   const skillRoot = path.resolve(skillRootArg);
-  const cacheDir = path.join(skillRoot, "cache");
+  const cacheDir = cacheDirArg ? path.resolve(cacheDirArg) : path.join(skillRoot, "cache");
   const workerCacheDir = path.join(cacheDir, "内置出图");
   return Object.freeze({
     skillRoot,

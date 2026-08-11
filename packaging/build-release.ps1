@@ -62,15 +62,33 @@ if (-not (Test-Path -LiteralPath $artifactToolSource -PathType Leaf)) {
 
 $updateConfigSource = Join-Path $PSScriptRoot 'update-config.json'
 $updateConfig = Get-Content -LiteralPath $updateConfigSource -Raw -Encoding UTF8 | ConvertFrom-Json
-if ($updateConfig.schemaVersion -ne 1) {
+$expectedUpdateProvider = 'gitea'
+$expectedUpdateBaseUrl = 'https://git.dopamine.video'
+$expectedUpdateOwner = 'vault'
+$expectedUpdateRepository = 'koduku5'
+$expectedUpdateFields = @('baseUrl', 'enabled', 'owner', 'provider', 'repository', 'schemaVersion')
+$actualUpdateFields = @($updateConfig.PSObject.Properties.Name | Sort-Object)
+if (Compare-Object -ReferenceObject $expectedUpdateFields -DifferenceObject $actualUpdateFields) {
+    throw 'Update configuration must contain exactly schemaVersion, enabled, provider, baseUrl, owner, and repository.'
+}
+if ($updateConfig.schemaVersion -ne 2) {
     throw "Unsupported update configuration schema version: $($updateConfig.schemaVersion)"
 }
 if ($updateConfig.enabled -isnot [bool]) {
     throw 'Update configuration enabled must be a boolean.'
 }
-if ([string]::IsNullOrWhiteSpace([string]$updateConfig.owner) -or
+if (-not $updateConfig.enabled) {
+    throw 'Release builds must keep update checking enabled.'
+}
+if (-not [string]::Equals([string]$updateConfig.provider, $expectedUpdateProvider, [System.StringComparison]::Ordinal) -or
+    -not [string]::Equals([string]$updateConfig.baseUrl, $expectedUpdateBaseUrl, [System.StringComparison]::Ordinal) -or
+    [string]::IsNullOrWhiteSpace([string]$updateConfig.owner) -or
     [string]::IsNullOrWhiteSpace([string]$updateConfig.repository)) {
-    throw 'Update configuration must declare a non-empty owner and repository.'
+    throw 'Update configuration must declare the expected Gitea provider, base URL, owner, and repository.'
+}
+if (-not [string]::Equals([string]$updateConfig.owner, $expectedUpdateOwner, [System.StringComparison]::Ordinal) -or
+    -not [string]::Equals([string]$updateConfig.repository, $expectedUpdateRepository, [System.StringComparison]::Ordinal)) {
+    throw "Release update source must be $expectedUpdateBaseUrl/$expectedUpdateOwner/$expectedUpdateRepository."
 }
 
 if (Test-Path -LiteralPath $releaseRoot) {
@@ -229,7 +247,7 @@ try {
 }
 $skillRegistry = Join-Path $sidecarRoot 'skills\registry.json'
 $imagegenSkill = Join-Path $sidecarRoot 'skills\ka-builtin-imagegen\SKILL.md'
-& $releaseNode -e 'const fs=process.getBuiltinModule(process.argv[1]),c=process.getBuiltinModule(process.argv[2]);const r=JSON.parse(fs.readFileSync(process.argv[3],process.argv[5]));const s=fs.readFileSync(process.argv[4],process.argv[5]).replaceAll(String.fromCharCode(13,10),String.fromCharCode(10));const x=r.skills[process.argv[6]];if(x.revision!==9||c.createHash(process.argv[7]).update(s).digest(process.argv[8])!==x.sha256)process.exit(1)' 'node:fs' 'node:crypto' $skillRegistry $imagegenSkill 'utf8' 'ka-builtin-imagegen' 'sha256' 'hex'
+& $releaseNode -e 'const fs=process.getBuiltinModule(process.argv[1]),c=process.getBuiltinModule(process.argv[2]);const r=JSON.parse(fs.readFileSync(process.argv[3],process.argv[5]));const s=fs.readFileSync(process.argv[4],process.argv[5]).replaceAll(String.fromCharCode(13,10),String.fromCharCode(10));const x=r.skills[process.argv[6]];if(!x||!Number.isSafeInteger(x.revision)||x.revision<1||x.entry!==process.argv[9]||c.createHash(process.argv[7]).update(s).digest(process.argv[8])!==x.sha256)process.exit(1)' 'node:fs' 'node:crypto' $skillRegistry $imagegenSkill 'utf8' 'ka-builtin-imagegen' 'sha256' 'hex' 'ka-builtin-imagegen/SKILL.md'
 if ($LASTEXITCODE -ne 0) { throw 'Packaged ka-builtin-imagegen Skill fingerprint is invalid.' }
 if ($files.Count -lt 100) {
     throw "Release file count is unexpectedly low: $($files.Count)"

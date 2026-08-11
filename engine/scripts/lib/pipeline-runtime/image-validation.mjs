@@ -328,9 +328,6 @@ export const assertSafeOutputPath = async (rootPath, targetPath, options = {}) =
   const { targetMayBeMissing = true } = options;
   const lexicalRoot = path.resolve(rootPath);
   const lexicalTarget = path.resolve(targetPath);
-  if (!isPathWithinOrSame(lexicalTarget, lexicalRoot) || lexicalTarget === lexicalRoot) {
-    throw new Error(`输出路径越出指定根目录：${lexicalTarget}`);
-  }
   let realRoot;
   try {
     const rootStat = await fs.lstat(lexicalRoot);
@@ -343,9 +340,15 @@ export const assertSafeOutputPath = async (rootPath, targetPath, options = {}) =
     throw error;
   }
 
-  const relative = path.relative(lexicalRoot, lexicalTarget);
+  const traversalRoot = isPathWithinOrSame(lexicalTarget, lexicalRoot)
+    ? lexicalRoot
+    : realRoot;
+  if (!isPathWithinOrSame(lexicalTarget, traversalRoot) || lexicalTarget === traversalRoot) {
+    throw new Error(`输出路径越出指定根目录：${lexicalTarget}`);
+  }
+  const relative = path.relative(traversalRoot, lexicalTarget);
   const segments = relative.split(path.sep).filter(Boolean);
-  let current = lexicalRoot;
+  let current = traversalRoot;
   for (let index = 0; index < segments.length; index += 1) {
     current = path.join(current, segments[index]);
     const isTarget = index === segments.length - 1;

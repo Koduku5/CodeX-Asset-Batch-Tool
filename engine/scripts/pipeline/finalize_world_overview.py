@@ -18,6 +18,7 @@ from source_manifest_protocol import (  # noqa: E402
     build_source_manifest,
     validate_root_and_sources,
 )
+from screenplay_storage_layout import resolve_screenplay_cache_root  # noqa: E402
 from world_records_protocol import (  # noqa: E402
     FINGERPRINT_RE,
     PAGE_SIZE,
@@ -129,7 +130,7 @@ def main() -> None:
     if len(sys.argv) != 2:
         fail("用法：finalize_world_overview.py <skill-root>")
     root, source_files = validate_root_and_sources(sys.argv[1])
-    cache = root / "cache"
+    cache = resolve_screenplay_cache_root(root)
     lock = acquire_pipeline_lock(
         cache,
         kind="world_overview_finalize",

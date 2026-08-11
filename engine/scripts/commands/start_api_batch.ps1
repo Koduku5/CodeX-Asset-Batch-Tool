@@ -35,12 +35,7 @@ $promptCatalogCli = Join-Path $skillRoot 'scripts\pipeline\prompt_catalog_cli.mj
 $queueBuilder = Join-Path $skillRoot 'scripts\pipeline\build_image_queue.mjs'
 $directoryRedrawQueueBuilder = Join-Path $skillRoot 'scripts\pipeline\build_directory_redraw_queue.mjs'
 $batchRunner = Join-Path $skillRoot 'scripts\pipeline\batch_generate_images.py'
-$lockPath = Join-Path $skillRoot 'cache\.pipeline.lock'
-$queuePath = Join-Path $skillRoot 'cache\出图队列.json'
-$progressPath = Join-Path $skillRoot 'cache\出图进度.json'
-$directoryRedrawCachePath = Join-Path $skillRoot 'cache\批量重绘'
-$directoryRedrawQueuePath = Join-Path $directoryRedrawCachePath '队列.json'
-$directoryRedrawProgressPath = Join-Path $directoryRedrawCachePath '进度.json'
+$screenplayCacheResolver = Join-Path $skillRoot 'scripts\pipeline\resolve_screenplay_cache.py'
 $sheetOrder = @('角色', '生物', '群演', '场景', '道具')
 $OnlyQueueKey = $OnlyQueueKey.Trim()
 if ($OnlyQueueKey -match "[`r`n]") {
@@ -61,12 +56,31 @@ foreach ($required in @(
   $promptCatalogCli,
   $queueBuilder,
   $directoryRedrawQueueBuilder,
-  $batchRunner
+  $batchRunner,
+  $screenplayCacheResolver
 )) {
   if (-not (Test-Path -LiteralPath $required -PathType Leaf)) {
     throw "缺少 API 批量出图组件：$required"
   }
 }
+
+$screenplayCacheOutput = @(& $pythonRunner $screenplayCacheResolver $skillRoot 2>&1)
+$screenplayCacheExitCode = $LASTEXITCODE
+if ($screenplayCacheExitCode -ne 0) {
+  $detail = ($screenplayCacheOutput | ForEach-Object { [string]$_ }) -join "`n"
+  if ([string]::IsNullOrWhiteSpace($detail)) { $detail = "退出码 $screenplayCacheExitCode" }
+  throw "项目生产流水线目录解析失败：$($detail.Trim())"
+}
+$screenplayCachePath = (($screenplayCacheOutput | ForEach-Object { [string]$_ }) -join "`n").Trim()
+if (-not [IO.Path]::IsPathRooted($screenplayCachePath)) {
+  throw '项目生产流水线目录解析结果不是绝对路径。'
+}
+$lockPath = Join-Path $screenplayCachePath '.pipeline.lock'
+$queuePath = Join-Path $screenplayCachePath '出图队列.json'
+$progressPath = Join-Path $screenplayCachePath '出图进度.json'
+$directoryRedrawCachePath = Join-Path $screenplayCachePath '批量重绘'
+$directoryRedrawQueuePath = Join-Path $directoryRedrawCachePath '队列.json'
+$directoryRedrawProgressPath = Join-Path $directoryRedrawCachePath '进度.json'
 
 $apiTemplateOutput = @()
 try {

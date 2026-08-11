@@ -13,7 +13,7 @@ import { fixedValidationInputPaths } from './validation-inputs.mjs';
 import { parseWorkbookScopeReceipt } from './scope-receipt.mjs';
 
 const VALIDATION_RECEIPT_VERSION = 1;
-const VALIDATOR_PROTOCOL_VERSION = 5;
+const VALIDATOR_PROTOCOL_VERSION = 6;
 
 export function createWorkbookValidation({
   skillRoot,
@@ -25,6 +25,7 @@ export function createWorkbookValidation({
   validationReceiptPath,
   pendingPath
 }) {
+  const cacheDir = path.dirname(readingProgressPath);
   const readWorkbookScopeReceipt = async () => {
     try {
       const receipt = await readJsonFile(workbookScopeReceiptPath, { label: "资产表范围" });
@@ -52,12 +53,11 @@ export function createWorkbookValidation({
   };
 
   const validationInputPaths = async () => {
-    const cacheDir = path.join(skillRoot, "cache");
     const progress = await readJsonFile(readingProgressPath, { label: "阅读进度" });
     const discovered = Array.isArray(progress?.discoveredEpisodes)
       ? progress.discoveredEpisodes.filter((value) => Number.isInteger(value) && value > 0)
       : [];
-    const fixed = await fixedValidationInputPaths(skillRoot);
+    const fixed = await fixedValidationInputPaths(cacheDir);
     const episodePaths = discovered.flatMap((episode) =>
       ["单集原文", "单集分析"].map((directory) =>
         path.join(cacheDir, directory, `第${String(episode).padStart(3, "0")}集.json`),

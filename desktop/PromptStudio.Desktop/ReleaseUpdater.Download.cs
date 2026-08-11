@@ -3,11 +3,10 @@ using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
-using System.Text;
 
 namespace KA.PromptStudio.Desktop;
 
-internal sealed partial class GitHubReleaseUpdater
+internal sealed partial class ReleaseUpdater
 {
     /// <summary>
     /// Downloads and verifies an update only when explicitly called. A successful
@@ -60,14 +59,7 @@ internal sealed partial class GitHubReleaseUpdater
             if (string.IsNullOrWhiteSpace(directory)) throw new IOException("LocalAppData is unavailable.");
             Directory.CreateDirectory(directory);
 
-            Report(progress, UpdateDownloadStage.DownloadingChecksums, 0, update.Checksums.Size);
-            var checksumBytes = await DownloadSmallAssetAsync(
-                update,
-                update.Checksums,
-                MaximumChecksumsBytes,
-                progress,
-                operationToken).ConfigureAwait(false);
-            var expectedHash = ParseExpectedChecksum(checksumBytes, update.Installer.Name);
+            var expectedHash = Convert.FromHexString(update.ExpectedSha256);
 
             var installerPath = Path.Combine(directory, update.Installer.Name);
             partialPath = installerPath + ".partial";
@@ -78,7 +70,7 @@ internal sealed partial class GitHubReleaseUpdater
                 operationToken).ConfigureAwait(false);
             Report(progress, UpdateDownloadStage.VerifyingInstaller, update.Installer.Size, update.Installer.Size);
             if (!CryptographicOperations.FixedTimeEquals(actualHash, expectedHash))
-                throw new UpdateIntegrityException("Installer SHA-256 does not match SHA256SUMS.txt.");
+                throw new UpdateIntegrityException("Installer SHA-256 does not match update-manifest.json.");
 
             operationToken.ThrowIfCancellationRequested();
             var actualHashText = Convert.ToHexString(actualHash).ToLowerInvariant();
@@ -139,33 +131,6 @@ internal sealed partial class GitHubReleaseUpdater
         string message,
         AvailableUpdate update) => new(status, message, update.Version);
 
-    private async Task<byte[]> DownloadSmallAssetAsync(
-        AvailableUpdate update,
-        GitHubReleaseAsset asset,
-        int maximumBytes,
-        IProgress<UpdateDownloadProgress>? progress,
-        CancellationToken cancellationToken)
-    {
-        using var response = await SendAssetRequestAsync(update, asset, cancellationToken).ConfigureAwait(false);
-        ValidateAssetResponse(response, asset, maximumBytes);
-        await using var input = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
-        using var output = new MemoryStream(checked((int)asset.Size));
-        var buffer = new byte[32 * 1024];
-        long received = 0;
-        while (true)
-        {
-            var read = await input.ReadAsync(buffer.AsMemory(), cancellationToken).ConfigureAwait(false);
-            if (read == 0) break;
-            received += read;
-            if (received > asset.Size || received > maximumBytes)
-                throw new UpdateIntegrityException($"{asset.Name} exceeds the declared size.");
-            output.Write(buffer, 0, read);
-            Report(progress, UpdateDownloadStage.DownloadingChecksums, received, asset.Size);
-        }
-        if (received != asset.Size) throw new UpdateIntegrityException($"{asset.Name} is incomplete.");
-        return output.ToArray();
-    }
-
     private async Task<byte[]> DownloadInstallerAsync(
         AvailableUpdate update,
         string partialPath,
@@ -212,7 +177,7 @@ internal sealed partial class GitHubReleaseUpdater
 
     private async Task<HttpResponseMessage> SendAssetRequestAsync(
         AvailableUpdate update,
-        GitHubReleaseAsset asset,
+        ReleaseAsset asset,
         CancellationToken cancellationToken)
     {
         var currentUri = asset.DownloadUri;
@@ -223,7 +188,15 @@ internal sealed partial class GitHubReleaseUpdater
                 request,
                 HttpCompletionOption.ResponseHeadersRead,
                 cancellationToken).ConfigureAwait(false);
-            if (!IsAllowedAssetRequestUri(response.RequestMessage?.RequestUri, update, asset.Name, redirects > 0))
+            if (!IsAllowedAssetRequestUri(
+                    response.RequestMessage?.RequestUri,
+                    update.InstanceBaseUri,
+                    update.Owner,
+                    update.Repository,
+                    update.TagName,
+                    asset.Name,
+                    asset.ProviderAssetId,
+                    redirects > 0))
             {
                 response.Dispose();
                 throw new InvalidDataException($"Asset {asset.Name} returned an untrusted URL.");
@@ -239,8 +212,18 @@ internal sealed partial class GitHubReleaseUpdater
             response.Dispose();
             if (location is null) throw new HttpRequestException("Asset redirect has no Location.");
             var nextUri = location.IsAbsoluteUri ? location : new Uri(currentUri, location);
-            if (!IsAllowedAssetRequestUri(nextUri, update, asset.Name, allowDeliveryHost: true))
-                throw new InvalidDataException($"Asset {asset.Name} redirected outside trusted GitHub delivery hosts.");
+            if (!IsAllowedAssetRequestUri(
+                    nextUri,
+                    update.InstanceBaseUri,
+                    update.Owner,
+                    update.Repository,
+                    update.TagName,
+                    asset.Name,
+                    asset.ProviderAssetId,
+                    allowSameInstanceRedirect: true))
+            {
+                throw new InvalidDataException($"Asset {asset.Name} redirected outside the configured Gitea instance.");
+            }
             currentUri = nextUri;
         }
         throw new HttpRequestException("Asset redirect failed.");
@@ -254,22 +237,6 @@ internal sealed partial class GitHubReleaseUpdater
         return request;
     }
 
-    private static bool IsAllowedAssetRequestUri(
-        Uri? uri,
-        AvailableUpdate update,
-        string assetName,
-        bool allowDeliveryHost)
-    {
-        if (IsExpectedGitHubAssetUri(uri, update.Owner, update.Repository, update.TagName, assetName)) return true;
-        if (!allowDeliveryHost || uri is null || !uri.IsAbsoluteUri || uri.Scheme != Uri.UriSchemeHttps
-            || !uri.IsDefaultPort || !string.IsNullOrEmpty(uri.UserInfo) || !string.IsNullOrEmpty(uri.Fragment))
-            return false;
-
-        if (string.Equals(uri.Host, "release-assets.githubusercontent.com", StringComparison.OrdinalIgnoreCase))
-            return uri.AbsolutePath.StartsWith("/github-production-release-asset/", StringComparison.Ordinal);
-        return string.Equals(uri.Host, "objects.githubusercontent.com", StringComparison.OrdinalIgnoreCase);
-    }
-
     private static bool IsRedirect(HttpStatusCode statusCode) => statusCode is
         HttpStatusCode.MovedPermanently
         or HttpStatusCode.Found
@@ -277,7 +244,7 @@ internal sealed partial class GitHubReleaseUpdater
         or HttpStatusCode.TemporaryRedirect
         or HttpStatusCode.PermanentRedirect;
 
-    private static void ValidateAssetResponse(HttpResponseMessage response, GitHubReleaseAsset asset, long maximumBytes)
+    private static void ValidateAssetResponse(HttpResponseMessage response, ReleaseAsset asset, long maximumBytes)
     {
         if (response.StatusCode != HttpStatusCode.OK)
             throw new HttpRequestException(
@@ -289,48 +256,6 @@ internal sealed partial class GitHubReleaseUpdater
         var length = response.Content.Headers.ContentLength;
         if (length.HasValue && (length.Value <= 0 || length.Value > maximumBytes || length.Value != asset.Size))
             throw new UpdateIntegrityException($"Asset {asset.Name} response size is inconsistent.");
-    }
-
-    private static byte[] ParseExpectedChecksum(ReadOnlySpan<byte> checksumBytes, string installerName)
-    {
-        string text;
-        try
-        {
-            text = StrictUtf8.GetString(checksumBytes);
-        }
-        catch (DecoderFallbackException error)
-        {
-            throw new UpdateIntegrityException("SHA256SUMS.txt is not valid UTF-8.", error);
-        }
-
-        byte[]? expected = null;
-        foreach (var rawLine in text.Split('\n'))
-        {
-            var line = rawLine.EndsWith('\r') ? rawLine[..^1] : rawLine;
-            if (line.Length == 0) continue;
-            if (line.Length < 67 || line[64] != ' ' || line[65] is not (' ' or '*') || !IsHexHash(line.AsSpan(0, 64)))
-                throw new UpdateIntegrityException("SHA256SUMS.txt contains a malformed entry.");
-            var fileName = line[66..];
-            if (fileName.Length == 0 || fileName.IndexOfAny(new[] { '\0', '\r', '\n' }) >= 0)
-                throw new UpdateIntegrityException("SHA256SUMS.txt contains an invalid filename.");
-            if (!string.Equals(fileName, installerName, StringComparison.Ordinal)) continue;
-            if (expected is not null) throw new UpdateIntegrityException("SHA256SUMS.txt has a duplicate installer entry.");
-            expected = Convert.FromHexString(line[..64]);
-        }
-        return expected ?? throw new UpdateIntegrityException("SHA256SUMS.txt has no exact installer entry.");
-    }
-
-    private static bool IsHexHash(ReadOnlySpan<char> value)
-    {
-        if (value.Length != 64) return false;
-        foreach (var character in value)
-        {
-            if (character is not (>= '0' and <= '9')
-                and not (>= 'a' and <= 'f')
-                and not (>= 'A' and <= 'F'))
-                return false;
-        }
-        return true;
     }
 
     private static void Report(

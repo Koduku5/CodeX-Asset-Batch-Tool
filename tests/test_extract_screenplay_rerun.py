@@ -45,13 +45,16 @@ class ExtractScreenplayRerunTests(unittest.TestCase):
             self.assertEqual(0, first.returncode, first.stderr)
             self.assertEqual([1], json.loads(first.stdout)["episodes"])
 
-            cache = project / "cache"
+            cache = project / "cache" / "screenplay"
             raw_path = cache / "单集原文" / "第001集.json"
             progress_path = cache / "阅读进度.json"
             analysis_path = cache / "单集分析" / "第001集.json"
             original_raw = json.loads(raw_path.read_text(encoding="utf-8"))
             progress = json.loads(progress_path.read_text(encoding="utf-8"))
             pipeline_started_at = progress["pipelineStartedAt"]
+            ownership_manifest = json.loads(
+                (cache / "screenplay-manifest.json").read_text(encoding="utf-8")
+            )
             progress.update(
                 {
                     "completedEpisodes": [1],
@@ -90,7 +93,21 @@ class ExtractScreenplayRerunTests(unittest.TestCase):
             self.assertEqual([1], updated_progress["completedEpisodes"])
             self.assertEqual("complete", updated_progress["status"])
             self.assertEqual(pipeline_started_at, updated_progress["pipelineStartedAt"])
+            updated_manifest = json.loads(
+                (cache / "screenplay-manifest.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual(ownership_manifest["createdAt"], updated_manifest["createdAt"])
+            self.assertEqual(updated_progress["sourceManifest"], updated_manifest["sourceManifest"])
             self.assertFalse((cache / ".pipeline.lock").exists())
+
+            updated_progress["sourceManifest"][0]["sha256"] = "0" * 64
+            progress_path.write_text(
+                f"{json.dumps(updated_progress, ensure_ascii=False, indent=2)}\n",
+                encoding="utf-8",
+            )
+            rejected = run_extract(project)
+            self.assertNotEqual(0, rejected.returncode)
+            self.assertIn("manifest 与阅读进度中的来源指纹不一致", rejected.stderr)
 
 
 if __name__ == "__main__":

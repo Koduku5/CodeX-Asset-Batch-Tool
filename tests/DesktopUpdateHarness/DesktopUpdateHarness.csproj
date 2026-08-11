@@ -11,11 +11,11 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <Compile Include="..\..\desktop\PromptStudio.Desktop\GitHubReleaseUpdater.Contracts.cs" Link="GitHubReleaseUpdater.Contracts.cs" />
-    <Compile Include="..\..\desktop\PromptStudio.Desktop\GitHubReleaseUpdater.cs" Link="GitHubReleaseUpdater.cs" />
-    <Compile Include="..\..\desktop\PromptStudio.Desktop\GitHubReleaseUpdater.Release.cs" Link="GitHubReleaseUpdater.Release.cs" />
-    <Compile Include="..\..\desktop\PromptStudio.Desktop\GitHubReleaseUpdater.Download.cs" Link="GitHubReleaseUpdater.Download.cs" />
-    <Compile Include="..\..\desktop\PromptStudio.Desktop\GitHubReleaseUpdater.Storage.cs" Link="GitHubReleaseUpdater.Storage.cs" />
+    <Compile Include="..\..\desktop\PromptStudio.Desktop\ReleaseUpdater.Contracts.cs" Link="ReleaseUpdater.Contracts.cs" />
+    <Compile Include="..\..\desktop\PromptStudio.Desktop\ReleaseUpdater.cs" Link="ReleaseUpdater.cs" />
+    <Compile Include="..\..\desktop\PromptStudio.Desktop\ReleaseUpdater.Gitea.cs" Link="ReleaseUpdater.Gitea.cs" />
+    <Compile Include="..\..\desktop\PromptStudio.Desktop\ReleaseUpdater.Download.cs" Link="ReleaseUpdater.Download.cs" />
+    <Compile Include="..\..\desktop\PromptStudio.Desktop\ReleaseUpdater.Storage.cs" Link="ReleaseUpdater.Storage.cs" />
   </ItemGroup>
 
 </Project>

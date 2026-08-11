@@ -68,7 +68,13 @@ $updateManifest = [ordered]@{
     }
     checksumAsset = 'SHA256SUMS.txt'
 }
-$updateManifest | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $installerRoot 'update-manifest.json') -Encoding UTF8
+$updateManifestPath = Join-Path $installerRoot 'update-manifest.json'
+$updateManifestJson = $updateManifest | ConvertTo-Json -Depth 4
+[System.IO.File]::WriteAllText(
+    $updateManifestPath,
+    $updateManifestJson + [Environment]::NewLine,
+    [Text.UTF8Encoding]::new($false)
+)
 
 Write-Host "INSTALLER_READY=$($installer.FullName)"
 Write-Host "INSTALLER_SHA256=$hash"

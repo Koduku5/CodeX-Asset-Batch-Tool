@@ -297,6 +297,7 @@ export class SoftwareWorkspace {
       for (const directoryName of ['剧本', 'cache', '输出']) {
         await mkdir(join(stagingRoot, directoryName), { recursive: false });
       }
+      await mkdir(join(stagingRoot, 'cache', 'screenplay'), { recursive: false });
       await writeFile(join(stagingRoot, 'project.json'), `${JSON.stringify(metadata, null, 2)}\n`, { encoding: 'utf8', flag: 'wx' });
       await rename(stagingRoot, projectRoot);
     } catch (error) {
@@ -396,5 +397,4 @@ export class SoftwareWorkspace {
     });
   }
 }
-
 export const createSoftwareWorkspace = (options) => new SoftwareWorkspace(options);

@@ -9,6 +9,7 @@ from pathlib import Path
 
 from asset_record_validation import CATEGORY_FILES, normalize, validate_analysis
 from delivery_validation_support import clean_text, load_json, valid_iso_timestamp
+from screenplay_storage_layout import resolve_screenplay_cache_root
 from world_records_protocol import FINGERPRINT_RE
 
 
@@ -27,7 +28,7 @@ def validate_analysis_delivery(
     source_manifest: list[dict[str, object]],
     errors: list[str],
 ) -> AnalysisValidationState:
-    cache = root / "cache"
+    cache = resolve_screenplay_cache_root(root)
     progress = load_json(cache / "阅读进度.json", "阅读进度", errors)
     analysis_complete = isinstance(progress, dict) and progress.get("status") == "complete"
     discovered: set[int] = set()

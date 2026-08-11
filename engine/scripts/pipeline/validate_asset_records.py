@@ -35,6 +35,7 @@ from source_manifest_protocol import (  # noqa: E402
     build_source_manifest,
     validate_root_and_sources,
 )
+from screenplay_storage_layout import resolve_screenplay_cache_root  # noqa: E402
 from world_delivery_validation import (  # noqa: E402
     validate_visual_spec_progress,
     validate_world_overview,
@@ -58,11 +59,11 @@ def validate_locked() -> int:
             errors.append(str(exc))
             source_manifest = []
 
-    cache = root / "cache"
+    cache = resolve_screenplay_cache_root(root)
     receipt_path = cache / ".validation_receipt.json"
     if root_arg is not None:
         receipt_path.unlink(missing_ok=True)
-    start_snapshot = validation_snapshot(root) if root_arg is not None else []
+    start_snapshot = validation_snapshot(root, cache) if root_arg is not None else []
     registry = cache / "累计记录"
 
     analysis = validate_analysis_delivery(root, source_manifest, errors)
@@ -229,10 +230,8 @@ def validate_locked() -> int:
             errors.append("世界观记录.json 必须是包含 records 数组的对象")
     else:
         world_records = world["records"]
-        world_structure_valid = bool(world_records)
+        world_structure_valid = True
         canonical_world_records: list[dict[str, str]] = []
-        if not world_records:
-            errors.append("全项目交付至少需要一条稳定世界观事实")
         for index, record in enumerate(world_records, start=1):
             location = f"世界观记录.records[{index}]"
             if not isinstance(record, dict):
@@ -317,11 +316,11 @@ def validate_locked() -> int:
             )
 
     if not errors:
-        end_snapshot = validation_snapshot(root)
+        end_snapshot = validation_snapshot(root, cache)
         if end_snapshot != start_snapshot:
             errors.append("校验输入在校验过程中发生变化，请重新运行校验")
         else:
-            write_validation_receipt(root, end_snapshot)
+            write_validation_receipt(root, end_snapshot, cache)
     if errors:
         receipt_path.unlink(missing_ok=True)
     result = {"ok": not errors, "records": total, "errors": errors}
@@ -337,7 +336,7 @@ def main() -> int:
         root, _ = validate_root_and_sources(root_arg)
     except Exception:
         return validate_locked()
-    cache = root / "cache"
+    cache = resolve_screenplay_cache_root(root)
     lock = acquire_pipeline_lock(
         cache,
         "asset_records_validate",

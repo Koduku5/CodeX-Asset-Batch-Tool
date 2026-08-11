@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { lstat, readFile, realpath } from 'node:fs/promises';
-import { basename, isAbsolute, relative, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import {
@@ -10,6 +10,7 @@ import {
   normalizeProjectExecutionLease
 } from '../../engine/scripts/lib/pipeline_runtime.mjs';
 import { PROJECT_ID_PATTERN } from './project-root-index.mjs';
+import { resolveProjectScreenplayRoot } from './project-storage/layout.mjs';
 import {
   MAX_LOCK_BYTES,
   MAX_SKILL_BYTES,
@@ -310,11 +311,16 @@ export function createCodexImagegenHandoffService({
   const inspect = async ({ projectId } = {}) => {
     await verifyBuiltinSkillSnapshot(builtinSkill);
     const project = await validateProjectRoot(projectId, resolveProjectRoot);
-    const cache = await inspectDirectory(project.path, 'cache', { required: false });
+    const cacheTarget = await resolveProjectScreenplayRoot(project.path);
+    const cache = await inspectDirectory(
+      dirname(cacheTarget),
+      basename(cacheTarget),
+      { required: false }
+    );
     if (!cache) {
       return {
         project,
-        summary: publicSummary({ projectId, status: 'blocked', reasonCode: 'CACHE_NOT_READY' })
+        summary: publicSummary({ projectId, status: 'blocked', reasonCode: 'QUEUE_NOT_BUILT' })
       };
     }
 

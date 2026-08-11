@@ -16,7 +16,12 @@ import {
   verifyEpisodeCommit
 } from './codex-agent/analysis-progress.mjs';
 import { runBranchClassificationAction } from './codex-agent/branch-classification-action.mjs';
-import { worldOverviewPagePrompt } from './codex-agent/build-world-overview.mjs';
+import {
+  commitWorldOverviewWithQualityRetry,
+  EMPTY_WORLD_OVERVIEW_CONTENT,
+  validateWorldOverviewPage,
+  worldOverviewPagePrompt
+} from './codex-agent/build-world-overview.mjs';
 import { visualSpecPrompt } from './codex-agent/complete-asset-visual-specs.mjs';
 import { resultSchema, visualSpecResultSchema } from './codex-agent/contracts.mjs';
 import { isOutside } from './codex-agent/path-safety.mjs';
@@ -55,16 +60,14 @@ import {
   canonicalProject,
   classifyRuntimeError,
   exactWorkerInput,
+  analysisReceiptRetryProgress,
   loadDefaultCodex,
   promptForAnalysisEpisode,
   promptForAnalysisRetry
 } from './codex-agent/worker-runtime.mjs';
+import { resolveProjectScreenplayRoot } from './project-storage/layout.mjs';
 
-export { readCodexModelLabel } from './codex-runtime-config.mjs';
-export { CodexAgentWorkerError, sanitizeAgentText };
-export { SOFTWARE_EPISODE_ASSET_SKILL_PATH, SOFTWARE_PIPELINE_SKILL_PATH };
-export { reconcileAnalysisAssetIdentities };
-export { CODEX_AGENT_ACTIONS };
+export { CODEX_AGENT_ACTIONS, CodexAgentWorkerError, SOFTWARE_EPISODE_ASSET_SKILL_PATH, SOFTWARE_PIPELINE_SKILL_PATH, readCodexModelLabel, reconcileAnalysisAssetIdentities, sanitizeAgentText };
 
 export async function runCodexAgentAction(input, {
   createCodex = loadDefaultCodex,
@@ -185,6 +188,7 @@ export async function runCodexAgentAction(input, {
       ? `分析模型：${runtimeLabel}；开始逐集分析`
       : `Codex 配置：${runtimeLabel}；开始执行`);
     if (request.action === 'analyze-screenplay') {
+      const screenplayRoot = await resolveProjectScreenplayRoot(projectRoot);
       let progress = await loadAnalysisProgress();
       const totalEpisodes = progress.discoveredEpisodes.length;
       let episode = nextAnalysisEpisode(progress);
@@ -203,7 +207,9 @@ export async function runCodexAgentAction(input, {
         });
         if (abortError) throw abortError;
         codex ??= await createSdk();
-        const basePrompt = promptForAnalysisEpisode(episode, pipelineSkill);
+        const basePrompt = promptForAnalysisEpisode(
+          episode, pipelineSkill, projectRoot, screenplayRoot
+        );
         let prompt = basePrompt;
         let parsed = null;
         for (let attempt = 1; attempt <= 2; attempt += 1) {
@@ -230,9 +236,10 @@ export async function runCodexAgentAction(input, {
             });
             break;
           } catch (error) {
-            if (error?.code !== 'INVALID_AGENT_RESULT' || attempt === 2) throw error;
+            const retryProgress = analysisReceiptRetryProgress(error?.code, episode);
+            if (!retryProgress || attempt === 2) throw error;
             prompt = promptForAnalysisRetry(basePrompt);
-            emitProgress(`第 ${episode} 集回执未通过固定校验，正在自动重试（2/2）`);
+            emitProgress(retryProgress);
           }
         }
         if (abortError) throw abortError;
@@ -333,24 +340,18 @@ export async function runCodexAgentAction(input, {
           onActivity: resetIdleTimer,
           onProgress: emitProgress
         });
-        if (!page || typeof page !== 'object' || Array.isArray(page)
-          || !Number.isInteger(page.total) || page.total < 1
-          || page.offset !== offset
-          || (page.nextOffset !== null
-            && (!Number.isInteger(page.nextOffset) || page.nextOffset <= offset || page.nextOffset > page.total))
-          || typeof page.factsFingerprint !== 'string'
-          || !/^[a-f0-9]{64}$/u.test(page.factsFingerprint)
-          || !Array.isArray(page.records) || page.records.length < 1 || page.records.length > 40) {
-          throw workerError('WORLD_OVERVIEW_PIPELINE_FAILED', '固定世界观分页回执结构无效');
-        }
+        const emptyPage = validateWorldOverviewPage(page, offset);
         if (expectedTotal === null) {
           expectedTotal = page.total;
           expectedFingerprint = page.factsFingerprint;
         } else if (page.total !== expectedTotal || page.factsFingerprint !== expectedFingerprint) {
           throw workerError('WORLD_OVERVIEW_PIPELINE_FAILED', '世界观事实库在分页过程中发生变化');
         }
-        if (page.offset + page.records.length !== (page.nextOffset ?? page.total)) {
-          throw workerError('WORLD_OVERVIEW_PIPELINE_FAILED', '世界观分页覆盖范围不连续');
+        if (emptyPage) {
+          emitProgress('未发现稳定世界观事实；正在提交无全局约束总览');
+          draft = EMPTY_WORLD_OVERVIEW_CONTENT;
+          offset = null;
+          continue;
         }
         emitProgress(`正在综合世界观事实 ${page.offset + 1}–${page.offset + page.records.length}/${page.total}`);
         codex ??= await createSdk();
@@ -372,18 +373,16 @@ export async function runCodexAgentAction(input, {
         }
         offset = page.nextOffset;
       }
-      await verifySoftwarePipelineSkill(pipelineSkill);
-      await commitWorldOverview({
-        projectRoot,
-        content: draft,
-        signal: controller.signal,
-        onActivity: resetIdleTimer,
-        onProgress: emitProgress
+      draft = await commitWorldOverviewWithQualityRetry({
+        projectRoot, pipelineSkill, draft, codex, createSdk, runThread, commitWorldOverview,
+        signal: controller.signal, onActivity: resetIdleTimer, onProgress: emitProgress
       });
       const result = Object.freeze({
         completed: true,
         action: request.action,
-        summary: `已完成 ${processedCount} 页世界观事实归并并正式提交`,
+        summary: processedCount
+          ? `已完成 ${processedCount} 页世界观事实归并并正式提交`
+          : '世界观事实为空；已正式提交无全局约束总览',
         processedCount,
         softwareSkill: publicSkillReceipt(pipelineSkill)
       });
@@ -477,9 +476,12 @@ export const runCodexAgentWorkerCli = async ({
   });
   const executionId = executionIdFromEnvironment(environment);
   const projectRoot = await canonicalizeProject(request.projectRoot);
+  const cacheRoot = readExecutionLease === readProjectExecutionLease
+    ? await resolveProjectScreenplayRoot(projectRoot)
+    : join(projectRoot, 'cache');
   let lease;
   try {
-    lease = await readExecutionLease(join(projectRoot, 'cache'));
+    lease = await readExecutionLease(cacheRoot);
   } catch (error) {
     throw workerError('PROJECT_EXECUTION_INVALID', 'Agent worker 无法校验项目执行租约', error);
   }

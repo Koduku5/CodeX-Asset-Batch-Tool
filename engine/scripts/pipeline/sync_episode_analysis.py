@@ -38,6 +38,10 @@ from episode_asset_merge import (  # noqa: E402
     merge_by_name,
     protect_first_requirement,
 )
+from screenplay_storage_layout import (  # noqa: E402
+    ScreenplayStorageLayoutError,
+    resolve_screenplay_cache_root,
+)
 
 
 REQUIRED_ASSET_FIELDS = {
@@ -203,7 +207,10 @@ def main() -> None:
     if episode < 1:
         fail(f"无效集数：{episode}")
 
-    cache = root / "cache"
+    try:
+        cache = resolve_screenplay_cache_root(root)
+    except ScreenplayStorageLayoutError as exc:
+        fail(str(exc))
     operation_lock = acquire_pipeline_lock(
         cache,
         "analysis_sync",

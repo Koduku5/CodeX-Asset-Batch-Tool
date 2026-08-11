@@ -21,7 +21,10 @@ const writeJson = (target, value) => writeFile(target, `${JSON.stringify(value, 
 
 const writeValidationReceipt = async (project) => {
   const manifest = JSON.parse(await readFile(validationInputManifest, 'utf8'));
-  const relativePaths = [...manifest.fixedRootRelativePaths, '剧本/source.txt']
+  const relativePaths = [
+    ...manifest.fixedScreenplayRelativePaths.map((relativePath) => `cache/screenplay/${relativePath}`),
+    '剧本/source.txt'
+  ]
     .sort((left, right) => left.localeCompare(right, 'zh-CN'));
   const files = await Promise.all(relativePaths.map(async (relativePath) => ({
     path: relativePath,
@@ -29,19 +32,19 @@ const writeValidationReceipt = async (project) => {
   })));
   const receipt = {
     version: 1,
-    validatorProtocolVersion: 5,
+    validatorProtocolVersion: 6,
     snapshotFingerprint: canonicalSha256({ files }),
     files,
     validatedAt: '2026-08-09T00:00:00Z'
   };
-  await writeJson(path.join(project, 'cache', '.validation_receipt.json'), receipt);
+  await writeJson(path.join(project, 'cache', 'screenplay', '.validation_receipt.json'), receipt);
   return receipt;
 };
 
 test('image queue reads cumulative JSON directly and sorts by first requirement without Excel', async () => {
   const project = await mkdtemp(path.join(os.tmpdir(), 'ka-json-queue-'));
   try {
-    const cache = path.join(project, 'cache');
+    const cache = path.join(project, 'cache', 'screenplay');
     const records = path.join(cache, '累计记录');
     const assets = path.join(project, 'assets', '图片生成');
     await Promise.all([
@@ -55,6 +58,14 @@ test('image queue reads cumulative JSON directly and sorts by first requirement 
       copyFile(path.join(imageAssets, '出图路由.json'), path.join(assets, '出图路由.json')),
       copyFile(path.join(imageAssets, '内置imagegen字段.json'), path.join(assets, '内置imagegen字段.json')),
       copyFile(validationInputManifest, path.join(project, 'scripts', 'lib', 'asset_validation_inputs.json')),
+      writeJson(path.join(cache, 'screenplay-manifest.json'), {
+        protocolVersion: 1,
+        owner: 'screenplay-pipeline',
+        layoutVersion: 2,
+        sourceManifest: [{ name: 'source.txt', size: 1, sha256: 'a'.repeat(64) }],
+        createdAt: '2026-08-11T00:00:00.000Z',
+        updatedAt: '2026-08-11T00:00:00.000Z'
+      }),
       writeFile(path.join(project, '剧本', 'source.txt'), '第1集\n测试剧本', 'utf8'),
       writeJson(path.join(cache, '阅读进度.json'), { discoveredEpisodes: [] }),
       writeJson(path.join(cache, '待确认记录.json'), []),

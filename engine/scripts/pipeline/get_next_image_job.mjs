@@ -34,6 +34,7 @@ import {
   readImageGenerationWorkerReceipt,
   removeImageGenerationWorkerReceipt,
 } from "../lib/image-job/worker-receipt.mjs";
+import { resolveScreenplayCacheRoot } from "../lib/screenplay-storage-layout.mjs";
 
 
 const maybeInjectCrash = (point) => {
@@ -84,10 +85,10 @@ const maybeWaitBeforeClaimLock = async () => {
 const { skillRoot, resume, onlyKey, executionId } = parseImageJobCommandArguments(
   process.argv.slice(2),
 );
-const cacheDir = path.join(skillRoot, "cache");
+const cacheDir = await resolveScreenplayCacheRoot(skillRoot);
 const queuePath = path.join(cacheDir, "出图队列.json");
 const progressPath = path.join(cacheDir, "出图进度.json");
-const builtinReferenceRoot = path.join(cacheDir, "内置参考图");
+const builtinReferenceRoot = path.join(skillRoot, "cache", "内置参考图");
 const pendingPath = path.join(cacheDir, "待确认记录.json");
 const lockPath = path.join(cacheDir, ".pipeline.lock");
 const builtinDefinitionPath = path.join(
@@ -97,7 +98,7 @@ const builtinDefinitionPath = path.join(
   "内置imagegen字段.json",
 );
 const imageOutputRoot = path.join(skillRoot, "输出", "资产图");
-const receiptPaths = getImageGenerationReceiptPaths(skillRoot);
+const receiptPaths = getImageGenerationReceiptPaths(skillRoot, cacheDir);
 
 const resolveImageOutput = (relativePath) =>
   resolveImageOutputPath(skillRoot, imageOutputRoot, relativePath);

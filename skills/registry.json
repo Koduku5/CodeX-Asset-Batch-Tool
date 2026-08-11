@@ -7,9 +7,9 @@
       "sha256": "acc68bb10aa0110d2853547737ea819832df21ccc01f2bf88f483dd5ed964630"
     },
     "ka-episode-asset-analysis": {
-      "revision": 5,
+      "revision": 6,
       "entry": "ka-episode-asset-analysis/SKILL.md",
-      "sha256": "13980a2e8d016eb3eea1802c6b7f3c15f23b9212b4c86650276fbff6cacddf26"
+      "sha256": "f436a71c240c0a8e279d523b8b5ecd3c2af78c7a6b34957b7e90d4ddc01bce71"
     },
     "ka-builtin-imagegen": {
       "revision": 10,

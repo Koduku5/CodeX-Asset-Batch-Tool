@@ -1,14 +1,19 @@
-import { lstat, readdir, readFile } from 'node:fs/promises';
+import { lstat, readdir, readFile, realpath } from 'node:fs/promises';
 import { isAbsolute, relative, resolve } from 'node:path';
 import { classifyProjectExecutionLease, normalizeProjectExecutionLease } from '../../engine/scripts/lib/pipeline_runtime.mjs';
 import { derivePipelineContinuation } from './pipeline-task/continuation.mjs';
 import { createWorkbookSummaryReader } from './workbench-snapshot/workbook-summary.mjs';
+import {
+  MAX_SCREENPLAY_FILES,
+  RECORD_TYPES,
+  WORKBENCH_FILES as FILES
+} from './workbench-snapshot/storage-layout.mjs';
+import { resolveProjectScreenplayRoot } from './project-storage/layout.mjs';
 
 export const WORKBENCH_SNAPSHOT_SCHEMA_VERSION = 2;
 const POLL_AFTER_MS = 1000;
 const RETRIES = 3;
 const RETRY_DELAY_MS = 20;
-const MAX_SCREENPLAY_FILES = 256;
 const EXECUTION_STAGE_IDS = new Set([
   'split',
   'analysis',
@@ -17,32 +22,6 @@ const EXECUTION_STAGE_IDS = new Set([
   'excel',
   'generation'
 ]);
-const RECORD_TYPES = Object.freeze([
-  ['characters', '角色记录.json'], ['creatures', '生物记录.json'], ['crowds', '群演记录.json'],
-  ['scenes', '场景记录.json'], ['props', '道具记录.json']
-]);
-const FILES = {
-  screenplays: '剧本',
-  reading: 'cache/阅读进度.json',
-  pending: 'cache/待确认记录.json',
-  worldPagination: 'cache/世界观分页进度.json',
-  worldOverview: 'cache/世界观总览.json',
-  visualSpecsProgress: 'cache/视觉规格回填进度.json',
-  workbook: '输出/剧本资产制表.xlsx',
-  workbookReceipt: 'cache/资产表范围.json',
-  mainQueue: 'cache/出图队列.json',
-  mainProgress: 'cache/出图进度.json',
-  redrawQueue: 'cache/批量重绘/队列.json',
-  redrawProgress: 'cache/批量重绘/进度.json',
-  lock: 'cache/.pipeline.lock',
-  executionLock: 'cache/.pipeline.execution.lock',
-  worldRecords: 'cache/累计记录/世界观记录.json',
-  originals: 'cache/单集原文',
-  analyses: 'cache/单集分析'
-};
-for (const [key, filename] of RECORD_TYPES) FILES[`record_${key}`] = `cache/累计记录/${filename}`;
-Object.freeze(FILES);
-
 const delay = (milliseconds) => new Promise((resolveDelay) => setTimeout(resolveDelay, milliseconds));
 const isObject = (value) => value && typeof value === 'object' && !Array.isArray(value);
 const cleanText = (value, maxLength = 160) => typeof value === 'string'
@@ -105,18 +84,33 @@ export function createWorkbenchSnapshotReader(root, {
   const jsonCache = new Map();
   const directoryCache = new Map();
   const screenplayCache = new Map();
+  let canonicalRootPromise = null;
+  let screenplayRootPromise = null;
+  const canonicalRoot = () => {
+    canonicalRootPromise ??= realpath(rootPath);
+    return canonicalRootPromise;
+  };
+  const screenplayRoot = () => {
+    screenplayRootPromise ??= canonicalRoot().then(resolveProjectScreenplayRoot);
+    return screenplayRootPromise;
+  };
 
-  const absolute = (key) => {
-    const candidate = resolve(rootPath, FILES[key]);
-    const rel = relative(rootPath, candidate);
+  const absolute = async (key) => {
+    const configured = FILES[key];
+    const screenplayOwned = configured.startsWith('@screenplay/');
+    const resolvedRoot = await canonicalRoot();
+    const base = screenplayOwned ? await screenplayRoot() : resolvedRoot;
+    const relativePath = screenplayOwned ? configured.slice('@screenplay/'.length) : configured;
+    const candidate = resolve(base, relativePath);
+    const rel = relative(resolvedRoot, candidate);
     if (rel.startsWith('..') || isAbsolute(rel)) throw new Error(`固定来源越界：${key}`);
     return candidate;
   };
-  const readWorkbookSummary = createWorkbookSummaryReader(absolute('workbook'));
+  const readWorkbookSummary = createWorkbookSummaryReader(resolve(rootPath, FILES.workbook));
 
   const sourceEntry = async (key, warnings) => {
     try {
-      const info = await lstat(absolute(key));
+      const info = await lstat(await absolute(key));
       if (info.isSymbolicLink()) {
         warnings.push(`SOURCE_LINK_REJECTED:${key}`);
         return { state: 'rejected', mtimeMs: null, size: 0 };
@@ -136,7 +130,7 @@ export function createWorkbenchSnapshotReader(root, {
     if (cached && cached.mtimeMs === source.mtimeMs && cached.size === source.size) return { value: cached.value, source };
     for (let attempt = 0; attempt < RETRIES; attempt += 1) {
       try {
-        const value = JSON.parse(await readFile(absolute(key), 'utf8'));
+        const value = JSON.parse(await readFile(await absolute(key), 'utf8'));
         jsonCache.set(key, { mtimeMs: source.mtimeMs, size: source.size, value });
         return { value, source };
       } catch (error) {
@@ -154,7 +148,7 @@ export function createWorkbenchSnapshotReader(root, {
     const cached = directoryCache.get(key);
     if (cached && cached.mtimeMs === source.mtimeMs) return { count: cached.count, known: true, source };
     try {
-      const entries = await readdir(absolute(key), { withFileTypes: true });
+      const entries = await readdir(await absolute(key), { withFileTypes: true });
       const unsafe = entries.some((entry) => entry.isSymbolicLink());
       if (unsafe) {
         warnings.push(`SOURCE_LINK_REJECTED:${key}`);
@@ -191,7 +185,7 @@ export function createWorkbenchSnapshotReader(root, {
       warnings.push(...cached.warnings);
     } else {
       try {
-        const entries = await readdir(absolute('screenplays'), { withFileTypes: true });
+        const entries = await readdir(await absolute('screenplays'), { withFileTypes: true });
         names = [];
         const scanWarnings = [];
         for (const entry of entries) {

@@ -2,6 +2,11 @@ import { lstat, mkdir, readFile, realpath } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 import { writeJsonFileAtomic } from './storage/atomic-json-file.mjs';
+import {
+  ProjectStorageLayoutError,
+  resolveProjectScreenplayRoot,
+  resolveProjectStorageOwnerRoot
+} from './project-storage/layout.mjs';
 
 export const BUILTIN_BATCH_REQUEST_VERSION = 1;
 export const BUILTIN_BATCH_DRAFT_VERSION = 1;
@@ -87,24 +92,15 @@ const canonicalProjectRoot = async (candidate) => {
   }
 };
 
-const safeProjectCacheRoot = async (projectRoot, { create }) => {
-  const cacheRoot = join(projectRoot, 'cache');
-  if (!isInside(projectRoot, cacheRoot)) fail('PROJECT_ROOT_UNSAFE', '项目 Cache 路径不安全', { status: 409 });
-  let info;
+const safeProjectDirectory = async (projectRoot, owner, { create, label }) => {
   try {
-    info = await lstat(cacheRoot);
+    return await resolveProjectStorageOwnerRoot(projectRoot, owner, { create });
   } catch (error) {
-    if (error?.code !== 'ENOENT') fail('PROJECT_ROOT_UNAVAILABLE', '项目 Cache 目录不可用', { status: 503, cause: error });
-    if (!create) return null;
-    await mkdir(cacheRoot);
-    info = await lstat(cacheRoot);
+    if (error instanceof ProjectStorageLayoutError && error.code === 'PROJECT_STORAGE_UNSAFE') {
+      fail('PROJECT_ROOT_UNSAFE', `${label}目录不安全`, { status: 409, cause: error });
+    }
+    fail('PROJECT_ROOT_UNAVAILABLE', `${label}目录不可用`, { status: 503, cause: error });
   }
-  if (!info.isDirectory() || info.isSymbolicLink()) {
-    fail('PROJECT_ROOT_UNSAFE', '项目 Cache 目录不安全', { status: 409 });
-  }
-  const canonical = await realpath(cacheRoot);
-  if (!isInside(projectRoot, canonical)) fail('PROJECT_ROOT_UNSAFE', '项目 Cache 目录越界', { status: 409 });
-  return canonical;
 };
 
 const validateFullSheetObject = (value, label) => {
@@ -275,7 +271,7 @@ export function createBuiltinBatchService({
     const request = normalizeRequest(configuration);
     await materializeProjectRuntime({ projectId });
     const projectRoot = await canonicalProjectRoot(rootFromResolution(await resolveProjectRoot(projectId)));
-    const cacheRoot = join(projectRoot, 'cache');
+    const cacheRoot = await resolveProjectScreenplayRoot(projectRoot, { create: true });
     if (!isInside(projectRoot, cacheRoot)) fail('PROJECT_ROOT_UNSAFE', '项目 Cache 路径不安全', { status: 409 });
     await mkdir(cacheRoot, { recursive: true });
     const [catalog, runtime, referenceEntries] = await Promise.all([
@@ -353,7 +349,8 @@ export function createBuiltinBatchService({
 
   const readPreset = async ({ projectId }) => {
     const projectRoot = await canonicalProjectRoot(rootFromResolution(await resolveProjectRoot(projectId)));
-    const target = join(projectRoot, 'cache', '内置提示词预设.json');
+    const cacheRoot = await resolveProjectScreenplayRoot(projectRoot);
+    const target = join(cacheRoot, '内置提示词预设.json');
     if (!isInside(projectRoot, target)) fail('PROJECT_ROOT_UNSAFE', '批次预设路径不安全', { status: 409 });
     try {
       const preset = JSON.parse(await readFile(target, 'utf8'));
@@ -371,10 +368,8 @@ export function createBuiltinBatchService({
     }
   };
 
-  const readDraftFile = async (projectRoot) => {
-    const cacheRoot = await safeProjectCacheRoot(projectRoot, { create: false });
-    if (!cacheRoot) return null;
-    const target = join(cacheRoot, BATCH_DRAFT_FILENAME);
+  const readDraftFileAt = async (projectRoot, ownerRoot) => {
+    const target = join(ownerRoot, BATCH_DRAFT_FILENAME);
     if (!isInside(projectRoot, target)) fail('PROJECT_ROOT_UNSAFE', '批次草稿路径不安全', { status: 409 });
     try {
       const info = await lstat(target);
@@ -385,6 +380,22 @@ export function createBuiltinBatchService({
       if (error instanceof BuiltinBatchServiceError && error.code === 'INVALID_BATCH_DRAFT_FILE') throw error;
       fail('INVALID_BATCH_DRAFT_FILE', '项目批次草稿文件无法读取', { status: 409, cause: error });
     }
+  };
+
+  const readDraftFile = async (projectRoot) => {
+    const stateRoot = await safeProjectDirectory(
+      projectRoot,
+      'promptStudio',
+      { create: false, label: '项目提示词状态' }
+    );
+    const current = stateRoot ? await readDraftFileAt(projectRoot, stateRoot) : null;
+    if (current) return current;
+    const legacyRoot = await safeProjectDirectory(
+      projectRoot,
+      'legacyCache',
+      { create: false, label: '项目 Cache' }
+    );
+    return legacyRoot ? readDraftFileAt(projectRoot, legacyRoot) : null;
   };
 
   const readDraft = async ({ projectId, styleId }) => {
@@ -404,8 +415,12 @@ export function createBuiltinBatchService({
   const saveDraft = ({ projectId, draft }) => withProjectWrite(projectId, async () => {
     const request = normalizeDraftRequest(draft);
     const projectRoot = await canonicalProjectRoot(rootFromResolution(await resolveProjectRoot(projectId)));
-    const cacheRoot = await safeProjectCacheRoot(projectRoot, { create: true });
     const current = await readDraftFile(projectRoot);
+    const stateRoot = await safeProjectDirectory(
+      projectRoot,
+      'promptStudio',
+      { create: true, label: '项目提示词状态' }
+    );
     const updatedAt = clock().toISOString();
     const next = {
       version: BUILTIN_BATCH_DRAFT_VERSION,
@@ -415,7 +430,7 @@ export function createBuiltinBatchService({
         [request.styleId]: request.customFieldsBySheet
       }
     };
-    const target = join(cacheRoot, BATCH_DRAFT_FILENAME);
+    const target = join(stateRoot, BATCH_DRAFT_FILENAME);
     await writeJsonFileAtomic(target, next);
     return {
       version: BUILTIN_BATCH_DRAFT_VERSION,

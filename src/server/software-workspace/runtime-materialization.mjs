@@ -14,6 +14,7 @@ import {
   copySafeTree,
   sameTreeManifest
 } from './shared-assets.mjs';
+import { migrateProjectScreenplayStorage } from '../project-storage/screenplay-migration.mjs';
 
 
 const treeLimits = ({ maxRuntimeFiles, maxRuntimeBytes }) => ({
@@ -182,5 +183,6 @@ export async function materializeProjectRuntime(context, project) {
       sourceManifest: assetsSourceManifest
     });
   }
+  await migrateProjectScreenplayStorage(projectRoot);
   return Object.freeze({ projectId, projectRoot, scriptsRoot, assetsRoot });
 }

@@ -1,5 +1,5 @@
 import { lstat, realpath } from 'node:fs/promises';
-import { isAbsolute, resolve } from 'node:path';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 import { PromptBranchClassificationError } from '../prompt-branch-classification.mjs';
 import { normalizeCodexRuntimeSelection } from '../codex-runtime-config.mjs';
@@ -23,13 +23,33 @@ export const DEFAULT_TIMEOUTS = Object.freeze({
   'classify-prompt-branches': Object.freeze({ total: 2 * 60 * 60 * 1000, idle: 8 * 60 * 1000 })
 });
 
-export const promptForAnalysisEpisode = (episode, pipelineSkill) => analysisPrompt({
+export const promptForAnalysisEpisode = (
   episode,
-  episodeFile: `cache/单集原文/第${String(episode).padStart(3, '0')}集.json`,
+  pipelineSkill,
+  projectRoot,
+  screenplayRoot
+) => analysisPrompt({
+  episode,
+  episodeFile: relative(
+    projectRoot, join(screenplayRoot, '单集原文', `第${String(episode).padStart(3, '0')}集.json`)
+  ).split(sep).join('/'),
+  worldFactsFile: relative(
+    projectRoot, join(screenplayRoot, '累计记录', '世界观记录.json')
+  ).split(sep).join('/'),
   episodeSkillPath: pipelineSkill.episodeAssetSkillPath
 });
 
 export const promptForAnalysisRetry = (basePrompt) => analysisRetryPrompt(basePrompt);
+
+export const analysisReceiptRetryProgress = (errorCode, episode) => {
+  if (errorCode === 'AGENT_REPORTED_INCOMPLETE') {
+    return `第 ${episode} 集被误报为未完成，正在按空世界观兼容合同自动重试（2/2）`;
+  }
+  if (errorCode === 'INVALID_AGENT_RESULT') {
+    return `第 ${episode} 集回执未通过固定校验，正在自动重试（2/2）`;
+  }
+  return null;
+};
 
 export const exactWorkerInput = (input) => {
   if (!input || typeof input !== 'object' || Array.isArray(input)) {

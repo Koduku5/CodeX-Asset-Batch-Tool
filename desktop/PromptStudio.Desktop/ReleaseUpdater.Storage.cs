@@ -2,7 +2,7 @@ using System.IO;
 
 namespace KA.PromptStudio.Desktop;
 
-internal sealed partial class GitHubReleaseUpdater
+internal sealed partial class ReleaseUpdater
 {
     private void ClearStaleUpdateCacheBestEffort()
     {

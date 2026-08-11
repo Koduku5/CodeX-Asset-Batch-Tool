@@ -12,6 +12,7 @@ import { GalleryServiceError } from './errors.mjs';
 import { listSafeFiles } from './persistence.mjs';
 import { cleanText, isObject, makeAssetKey, makeImportedImageId, normalizeReceipt } from './receipt-contracts.mjs';
 import { normalizeProjectRelativePath, readSafeJson, readVerifiedPng } from './path-safety.mjs';
+import { resolveProjectScreenplayRoot } from '../project-storage/layout.mjs';
 
 const toRelativePath = (projectRoot, target) => relative(projectRoot, target).split(sep).join('/');
 
@@ -41,9 +42,10 @@ const preserveMeaningfulPrompt = (value) => (
 );
 
 const loadGenerationMetadata = async (projectRoot) => {
+  const screenplayRoot = await resolveProjectScreenplayRoot(projectRoot);
   const [queue, progress] = await Promise.all([
-    readOptionalMetadata(projectRoot, join(projectRoot, 'cache', '出图队列.json')),
-    readOptionalMetadata(projectRoot, join(projectRoot, 'cache', '出图进度.json'))
+    readOptionalMetadata(projectRoot, join(screenplayRoot, '出图队列.json')),
+    readOptionalMetadata(projectRoot, join(screenplayRoot, '出图进度.json'))
   ]);
   const progressItems = isObject(progress?.items) ? progress.items : {};
   const byOutputPath = new Map();

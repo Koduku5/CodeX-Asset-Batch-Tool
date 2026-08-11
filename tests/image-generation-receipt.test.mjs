@@ -153,7 +153,8 @@ const makeProject = async () => {
   };
   const validationManifest = JSON.parse(await readFile(validationInputManifest, "utf8"));
   const validationFiles = await Promise.all(
-    [...validationManifest.fixedRootRelativePaths]
+    validationManifest.fixedScreenplayRelativePaths
+      .map((relativePath) => `cache/${relativePath}`)
       .sort((left, right) => left.localeCompare(right, "zh-CN"))
       .map(async (relativePath) => {
         try {
@@ -169,7 +170,7 @@ const makeProject = async () => {
   );
   const validationReceipt = {
     version: 1,
-    validatorProtocolVersion: 5,
+    validatorProtocolVersion: 6,
     snapshotFingerprint: "",
     files: validationFiles,
     validatedAt: "2026-08-09T01:02:30.000Z",

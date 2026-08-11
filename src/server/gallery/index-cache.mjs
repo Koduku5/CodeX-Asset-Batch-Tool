@@ -15,6 +15,7 @@ import {
   normalizeReceipt
 } from './receipt-contracts.mjs';
 import { assertSafePath, readSafeJson } from './path-safety.mjs';
+import { resolveProjectScreenplayRoot } from '../project-storage/layout.mjs';
 
 const INDEX_VERSION = 2;
 const INTEGRITY_STATUSES = new Set(['available', 'missing', 'corrupt']);
@@ -22,10 +23,7 @@ const LINEAGE_STATUSES = new Set([
   'root', 'ok', 'missing_parent', 'parent_asset_mismatch', 'cycle', 'ancestor_invalid'
 ]);
 const PROMPT_SOURCE_SET = new Set(PROMPT_SOURCES);
-const SNAPSHOT_METADATA = Object.freeze([
-  ['cache', '出图队列.json'],
-  ['cache', '出图进度.json']
-]);
+const SNAPSHOT_METADATA = Object.freeze(['出图队列.json', '出图进度.json']);
 
 const relativePath = (projectRoot, target) => (
   relative(projectRoot, target).split(sep).join('/')
@@ -140,6 +138,7 @@ const addDirectoryFiles = async (projectRoot, directory, targets) => {
 
 export const captureGalleryFileSnapshot = async (projectRoot, paths, receipts) => {
   const targets = new Map();
+  const screenplayRoot = await resolveProjectScreenplayRoot(projectRoot);
   await addDirectoryFiles(projectRoot, paths.receipts, targets);
   for (const directoryName of Object.values(TYPE_DIRECTORIES)) {
     await addDirectoryFiles(
@@ -148,8 +147,8 @@ export const captureGalleryFileSnapshot = async (projectRoot, paths, receipts) =
       targets
     );
   }
-  for (const parts of SNAPSHOT_METADATA) {
-    const target = join(projectRoot, ...parts);
+  for (const filename of SNAPSHOT_METADATA) {
+    const target = join(screenplayRoot, filename);
     targets.set(relativePath(projectRoot, target), target);
   }
   targets.set(relativePath(projectRoot, paths.current), paths.current);
