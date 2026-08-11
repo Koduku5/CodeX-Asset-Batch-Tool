@@ -1,0 +1,60 @@
+{
+  "protocolVersion": 1,
+  "defaultLayoutVersion": 2,
+  "manifestFilename": "screenplay-manifest.json",
+  "manifestOwner": "screenplay-pipeline",
+  "migrationVersion": 1,
+  "migrationJournalFilename": ".screenplay-layout-migration.json",
+  "layouts": {
+    "1": ["cache"],
+    "2": ["cache", "screenplay"]
+  },
+  "legacyEvidence": [
+    "阅读进度.json",
+    "单集原文",
+    "单集分析",
+    "累计记录",
+    "世界观总览.json",
+    "世界观分页进度.json",
+    "待确认记录.json",
+    "出图队列.json",
+    "出图进度.json",
+    "批量重绘",
+    "视觉规格回填进度.json",
+    ".pipeline.lock",
+    ".pipeline.execution.lock",
+    ".pipeline.transaction.json"
+  ],
+  "migrationEntries": [
+    "screenplay-manifest.json",
+    "阅读进度.json",
+    "单集原文",
+    "单集分析",
+    "累计记录",
+    "世界观总览.json",
+    "世界观分页进度.json",
+    "待确认记录.json",
+    "视觉规格回填进度.json",
+    ".asset-visual-spec-staging",
+    ".validation_receipt.json",
+    "资产表范围.json",
+    "资产编号沿革.json",
+    "内置提示词预设.json",
+    "提示词分支匹配.json",
+    "出图队列.json",
+    "出图进度.json",
+    "批量重绘",
+    "内置出图"
+  ],
+  "migrationBlockingEntries": [
+    ".pipeline.lock",
+    ".pipeline.operation.lock",
+    ".pipeline.execution.lock",
+    ".pipeline.api.guard",
+    ".pipeline.mutation.lock",
+    ".pipeline.transaction.json",
+    ".pipeline-transactions",
+    ".workbook-delivery.transaction.json",
+    ".提示词分支分类.lock"
+  ]
+}

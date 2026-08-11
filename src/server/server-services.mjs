@@ -110,6 +110,7 @@ export const createServerServices = (options = {}) => {
     releaseProjectExecution: projectExecutionCoordinator.release,
     renewProjectExecution: projectExecutionCoordinator.renew,
     withProjectExecution: projectExecutionCoordinator.withProjectExecution,
+    withProjectDeletionExecution: projectExecutionCoordinator.withProjectDeletion,
     withApiBatchExecution: projectExecutionCoordinator.withApiBatchExecution,
     ...(codexRuntimeConfigStore ? { readRuntimeConfig: codexRuntimeConfigStore.get } : {})
   }) : null;

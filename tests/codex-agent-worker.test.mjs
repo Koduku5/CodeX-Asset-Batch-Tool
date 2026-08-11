@@ -17,6 +17,7 @@ import {
   SOFTWARE_EPISODE_ASSET_SKILL_PATH,
   SOFTWARE_PIPELINE_SKILL_PATH
 } from '../src/server/codex-agent-worker.mjs';
+import { EMPTY_WORLD_OVERVIEW_CONTENT } from '../src/server/codex-agent/build-world-overview.mjs';
 import { readCodexRuntimeConfig } from '../src/server/codex-runtime-config.mjs';
 import {
   currentProjectExecutionContext,
@@ -207,7 +208,12 @@ const sdkExtraAsset = (overrides = {}) => ({
 
 const standardEvents = async function* (
   action,
-  { completed = true, episode = 1, analysis = episodeAnalysis(episode) } = {}
+  {
+    completed = true,
+    episode = 1,
+    analysis = episodeAnalysis(episode),
+    worldOverview = '统一的完整世界观总览正文'
+  } = {}
 ) {
   yield { type: 'thread.started', thread_id: 'must-not-be-logged' };
   yield { type: 'turn.started' };
@@ -237,7 +243,7 @@ const standardEvents = async function* (
         summary: completed ? '正式状态已落盘' : '正式校验未通过',
         processedCount: 1,
         ...(action === 'analyze-screenplay' ? { analysis } : {}),
-        ...(action === 'build-world-overview' ? { worldOverview: '统一的完整世界观总览正文' } : {})
+        ...(action === 'build-world-overview' ? { worldOverview } : {})
       })
     }
   };
@@ -363,12 +369,13 @@ test('fixed backend owns start, atomic analysis write, sync and complete end to 
     }
   );
   assert.equal(result.processedCount, 1);
-  const progress = JSON.parse(await readFile(path.join(root, 'cache', '阅读进度.json'), 'utf8'));
+  const screenplayCache = path.join(root, 'cache', 'screenplay');
+  const progress = JSON.parse(await readFile(path.join(screenplayCache, '阅读进度.json'), 'utf8'));
   assert.deepEqual(progress.completedEpisodes, [1]);
   assert.equal(progress.currentEpisode, null);
   assert.equal(progress.status, 'complete');
   assert.deepEqual(
-    JSON.parse(await readFile(path.join(root, 'cache', '单集分析', '第001集.json'), 'utf8')).exclusions,
+    JSON.parse(await readFile(path.join(screenplayCache, '单集分析', '第001集.json'), 'utf8')).exclusions,
     analysis.exclusions
   );
 });
@@ -821,6 +828,39 @@ test('world overview returns private structured content for fixed finalization',
   assert.equal(Object.hasOwn(result, 'worldOverview'), false);
 });
 
+test('empty world facts commit a deterministic overview without starting the SDK', async (context) => {
+  const root = await createProject(context);
+  let sdkCreations = 0;
+  let committed = null;
+  const progressMessages = [];
+  const result = await runCodexAgentAction(
+    { action: 'build-world-overview', projectRoot: root },
+    {
+      createCodex: async () => {
+        sdkCreations += 1;
+        throw new Error('empty world facts must not start the SDK');
+      },
+      pageWorldRecords: async ({ offset }) => ({
+        total: 0,
+        offset,
+        nextOffset: null,
+        factsFingerprint: '0'.repeat(64),
+        records: []
+      }),
+      commitWorldOverview: async ({ content }) => { committed = content; },
+      emit: (message) => { progressMessages.push(message); },
+      totalTimeoutMs: 1000,
+      idleTimeoutMs: 500
+    }
+  );
+
+  assert.equal(sdkCreations, 0);
+  assert.equal(committed, EMPTY_WORLD_OVERVIEW_CONTENT);
+  assert.equal(result.processedCount, 0);
+  assert.match(result.summary, /世界观事实为空/u);
+  assert.equal(progressMessages.some((message) => /无全局约束总览/u.test(message)), true);
+});
+
 test('world overview pagination is owned by the fixed worker and carries only the draft between read-only turns', async (context) => {
   const root = await createProject(context);
   const requestedOffsets = [];
@@ -887,6 +927,55 @@ test('world overview pagination is owned by the fixed worker and carries only th
   assert.equal(Object.hasOwn(result, 'worldOverview'), false);
 });
 
+test('world overview retries only a formal quality rejection and commits the corrected draft', async (context) => {
+  const root = await createProject(context);
+  const prompts = [];
+  const commits = [];
+  const progressMessages = [];
+  let threadCount = 0;
+  const drafts = [
+    '世界观总览根据原子事实说明：周野喜欢林岚。',
+    '周野很早以前便喜欢林岚；林岚要求他明确表达心意并主动站到她面前。'
+  ];
+  const result = await runCodexAgentAction(
+    { action: 'build-world-overview', projectRoot: root },
+    {
+      createCodex: async () => ({
+        startThread: () => ({
+          runStreamed: async (prompt) => {
+            prompts.push(prompt);
+            const worldOverview = drafts[threadCount];
+            threadCount += 1;
+            return { events: standardEvents('build-world-overview', { worldOverview }) };
+          }
+        })
+      }),
+      pageWorldRecords: analysisRuntime().pageWorldRecords,
+      commitWorldOverview: async ({ content }) => {
+        commits.push(content);
+        if (commits.length === 1) {
+          throw new CodexAgentWorkerError(
+            'WORLD_OVERVIEW_PIPELINE_FAILED',
+            '世界观总览正式提交失败：错误：世界观总览质量不合格：总览不得出现内部工作术语'
+          );
+        }
+      },
+      emit: (message) => { progressMessages.push(message); },
+      totalTimeoutMs: 1000,
+      idleTimeoutMs: 500
+    }
+  );
+
+  assert.equal(result.completed, true);
+  assert.equal(result.processedCount, 1);
+  assert.equal(threadCount, 2);
+  assert.deepEqual(commits, drafts);
+  assert.match(prompts[0], /worldOverview 字段只能直接陈述/u);
+  assert.match(prompts[1], /被正式质量校验拒绝/u);
+  assert.match(prompts[1], /世界观总览根据原子事实说明/u);
+  assert.equal(progressMessages.some((message) => /自动修订（2\/2）/u.test(message)), true);
+});
+
 test('analysis schedules one fresh SDK thread per episode and verifies each atomic commit before continuing', async (context) => {
   const root = await createProject(context);
   const calls = [];
@@ -927,7 +1016,9 @@ test('analysis schedules one fresh SDK thread per episode and verifies each atom
   assert.equal(sdkCreations, 1);
   assert.equal(calls.length, 2);
   assert.match(calls[0].prompt, /只完成第 4 集/u);
-  assert.match(calls[0].prompt, /第004集\.json/u);
+  assert.match(calls[0].prompt, /cache\/screenplay\/单集原文\/第004集\.json/u);
+  assert.match(calls[0].prompt, /cache\/screenplay\/累计记录\/世界观记录\.json/u);
+  assert.match(calls[0].prompt, /records 为空是合法状态/u);
   assert.equal(calls[0].options.sandboxMode, 'read-only');
   assert.equal(calls[0].prompt.includes('第005集.json'), false);
   assert.match(calls[1].prompt, /只完成第 5 集/u);
@@ -978,6 +1069,7 @@ test('analysis uses a strict nested schema and deterministically normalizes alia
 
   assert.equal(result.completed, true);
   assert.equal(outputSchema.properties.analysis.type, 'object');
+  assert.deepEqual(outputSchema.properties.completed.enum, [true]);
   assert.deepEqual(outputSchema.properties.analysis.properties.episode.enum, [1]);
   assert.deepEqual(
     Object.keys(outputSchema.properties.analysis.properties.assets.properties),
@@ -1102,12 +1194,55 @@ test('analysis retries a duplicate assetName receipt before any formal commit', 
 
   assert.equal(result.completed, true);
   assert.equal(threadCount, 2);
-  assert.match(prompts[1], /上一次完成回执/u);
+  assert.match(prompts[1], /上一次回执/u);
   assert.equal(calls.filter(([kind]) => kind === 'commit').length, 1);
   assert.deepEqual(calls.find(([kind]) => kind === 'commit')[2].assets.extras, corrected.assets.extras.map(
     ({ assetId: _assetId, ...record }) => record
   ));
   assert.equal(progressMessages.some((message) => /自动重试（2\/2）/u.test(message)), true);
+});
+
+test('analysis retries one false completion receipt while the SDK schema requires backend-verifiable success', async (context) => {
+  const root = await createProject(context);
+  let threadCount = 0;
+  const prompts = [];
+  const calls = [];
+  const progressMessages = [];
+  const createCodex = async () => ({
+    startThread: () => ({
+      runStreamed: async (prompt) => {
+        prompts.push(prompt);
+        threadCount += 1;
+        return {
+          events: standardEvents('analyze-screenplay', {
+            completed: threadCount !== 1
+          })
+        };
+      }
+    })
+  });
+
+  const result = await runCodexAgentAction(
+    { action: 'analyze-screenplay', projectRoot: root },
+    {
+      createCodex,
+      ...analysisRuntime(calls),
+      readAnalysisProgress: analysisProgressSequence(
+        analysisProgress(),
+        analysisProgress({ completed: [1] })
+      ),
+      emit: (message) => { progressMessages.push(message); },
+      totalTimeoutMs: 1000,
+      idleTimeoutMs: 500
+    }
+  );
+
+  assert.equal(result.completed, true);
+  assert.equal(threadCount, 2);
+  assert.match(prompts[1], /scriptAnalysis 允许为空/u);
+  assert.match(prompts[1], /五类资产为空/u);
+  assert.equal(calls.filter(([kind]) => kind === 'commit').length, 1);
+  assert.equal(progressMessages.some((message) => /回执未通过固定校验.*自动重试（2\/2）/u.test(message)), true);
 });
 
 test('analysis retries when cumulative identity reconciliation creates a duplicate name', async (context) => {
@@ -1613,7 +1748,7 @@ test('network retry exhaustion aborts the SDK turn instead of waiting forever', 
   assert.equal(emitted.includes('Codex Agent 连接短暂中断，正在自动重试（3/3）'), false);
 });
 
-test('authentication errors and incomplete standard receipts fail closed', async (context) => {
+test('authentication errors and repeated false completion receipts fail closed', async (context) => {
   const root = await createProject(context);
   const authCodex = async () => ({
     startThread: () => ({
@@ -1635,8 +1770,12 @@ test('authentication errors and incomplete standard receipts fail closed', async
     (error) => error instanceof CodexAgentWorkerError && error.code === 'CODEX_AUTH_UNAVAILABLE'
   );
 
+  let incompleteAttempts = 0;
   const incompleteCodex = async () => ({
-    startThread: () => ({ runStreamed: async () => ({ events: standardEvents('analyze-screenplay', { completed: false }) }) })
+    startThread: () => ({ runStreamed: async () => {
+      incompleteAttempts += 1;
+      return { events: standardEvents('analyze-screenplay', { completed: false }) };
+    } })
   });
   await assert.rejects(
     runCodexAgentAction(
@@ -1650,8 +1789,9 @@ test('authentication errors and incomplete standard receipts fail closed', async
         idleTimeoutMs: 500
       }
     ),
-    (error) => error instanceof CodexAgentWorkerError && error.code === 'AGENT_REPORTED_INCOMPLETE'
+    (error) => error instanceof CodexAgentWorkerError && error.code === 'INVALID_AGENT_RESULT'
   );
+  assert.equal(incompleteAttempts, 2);
 });
 
 test('sanitizer removes project paths, credentials, usage and control characters', () => {

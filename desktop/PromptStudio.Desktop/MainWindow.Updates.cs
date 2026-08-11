@@ -34,7 +34,7 @@ internal sealed partial class MainWindow
                 return new DesktopUpdateResponse(
                     "ready",
                     "已取消本次安装，更新包会保留在本机。",
-                    GitHubReleaseUpdater.CurrentVersion.ToString(),
+                    ReleaseUpdater.CurrentVersion.ToString(),
                     version);
             }
         }

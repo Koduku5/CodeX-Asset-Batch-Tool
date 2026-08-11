@@ -44,6 +44,7 @@ from api_batch.batch_lock import (  # noqa: E402
     configure_batch_lock,
 )
 from api_batch.batch_workflow import BatchWorkflowConfig, run_batch  # noqa: E402
+from screenplay_storage_layout import resolve_screenplay_cache_root  # noqa: E402
 
 
 PROCESS_START_TIME = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
@@ -118,7 +119,7 @@ def parse_args() -> tuple[Path, bool, str, bool]:
 
 
 SKILL_ROOT, RESUME, ONLY_KEY, DIRECTORY_REDRAW_MODE = parse_args()
-CACHE_DIR = SKILL_ROOT / "cache"
+CACHE_DIR = resolve_screenplay_cache_root(SKILL_ROOT)
 DIRECTORY_REDRAW_CACHE_DIR = CACHE_DIR / "批量重绘"
 QUEUE_PATH = (
     DIRECTORY_REDRAW_CACHE_DIR / "队列.json"

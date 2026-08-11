@@ -20,6 +20,10 @@ from source_manifest_protocol import (  # noqa: E402
     validate_root_and_sources,
 )
 from screenplay_cache import read_json, validate_existing_cache  # noqa: E402
+from screenplay_manifest import (  # noqa: E402
+    SCREENPLAY_MANIFEST_FILENAME,
+    make_screenplay_manifest,
+)
 from screenplay_sources import (  # noqa: E402
     EPISODE_RE,
     MAX_DISCOVERED_EPISODES,
@@ -31,11 +35,21 @@ from screenplay_sources import (  # noqa: E402
     read_txt,
     split_episodes,
 )
+from screenplay_storage_layout import (  # noqa: E402
+    ScreenplayStorageLayoutError,
+    resolve_screenplay_cache_root,
+    screenplay_cache_layout_version,
+)
 
 
 def run_locked(skill_root: Path, files: list[Path], cache_dir: Path) -> None:
     manifest = build_source_manifest(files)
-    previous_progress = validate_existing_cache(cache_dir, manifest)
+    layout_version = screenplay_cache_layout_version(skill_root, cache_dir)
+    previous_progress, previous_ownership_manifest = validate_existing_cache(
+        cache_dir,
+        manifest,
+        layout_version=layout_version,
+    )
     previous_started_at = previous_progress.get("pipelineStartedAt")
     pipeline_started_at = (
         previous_started_at.strip()
@@ -183,6 +197,13 @@ def run_locked(skill_root: Path, files: list[Path], cache_dir: Path) -> None:
     _, current_files = validate_root_and_sources(str(skill_root))
     if build_source_manifest(current_files) != manifest:
         raise UserError("剧本文件在切分写入期间发生变化，请清空 Cache 后重新运行")
+    updated_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    target_values[cache_dir / SCREENPLAY_MANIFEST_FILENAME] = make_screenplay_manifest(
+        manifest,
+        updated_at,
+        previous_ownership_manifest,
+        layout_version=layout_version,
+    )
     target_values[cache_dir / "阅读进度.json"] = {
         "sources": [path.name for path in files],
         "sourceManifest": manifest,
@@ -196,7 +217,7 @@ def run_locked(skill_root: Path, files: list[Path], cache_dir: Path) -> None:
         "currentResumedAt": None,
         "pipelineStartedAt": pipeline_started_at,
         "status": status,
-        "updatedAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        "updatedAt": updated_at,
     }
     transactional_commit_json(
         cache_dir,
@@ -213,7 +234,10 @@ def main() -> None:
 
     # 根目录和输入先只读校验；随后持有独占锁完成来源复核、切分与全部写入。
     skill_root, files = validate_root_and_sources(sys.argv[1])
-    cache_dir = skill_root / "cache"
+    try:
+        cache_dir = resolve_screenplay_cache_root(skill_root)
+    except ScreenplayStorageLayoutError as exc:
+        raise UserError(str(exc)) from None
     lock = acquire_pipeline_lock(
         cache_dir,
         "screenplay_extract",

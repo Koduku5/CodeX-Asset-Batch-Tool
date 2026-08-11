@@ -1,7 +1,11 @@
-import { lstat, mkdir, readFile, realpath } from 'node:fs/promises';
+import { lstat, readFile, realpath } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 import { writeJsonFileAtomic } from './storage/atomic-json-file.mjs';
+import {
+  ProjectStorageLayoutError,
+  resolveProjectStorageOwnerRoot
+} from './project-storage/layout.mjs';
 
 export const STAGE_TIMING_VERSION = 1;
 export const STAGE_TIMING_FILENAME = '阶段用时.json';
@@ -67,28 +71,38 @@ export function createStageTimingService({ resolveProjectRoot, clock = () => new
   if (typeof clock !== 'function') throw new TypeError('clock must be a function');
   const writes = new Map();
 
-  const resolveTarget = async (projectId, { createCache = false } = {}) => {
+  const resolveTarget = async (projectId, owner, { create = false } = {}) => {
     const projectRoot = await canonicalProjectRoot(rootFromResolution(await resolveProjectRoot(projectId)));
-    const cacheRoot = join(projectRoot, 'cache');
-    if (!isInside(projectRoot, cacheRoot)) fail('PROJECT_ROOT_UNSAFE', '项目 Cache 路径不安全', { status: 409 });
-    if (createCache) await mkdir(cacheRoot, { recursive: true });
+    let ownerRoot;
     try {
-      const cacheInfo = await lstat(cacheRoot);
-      if (!cacheInfo.isDirectory() || cacheInfo.isSymbolicLink()) fail('PROJECT_ROOT_UNSAFE', '项目 Cache 目录不安全', { status: 409 });
-      const canonicalCache = await realpath(cacheRoot);
-      if (!isInside(projectRoot, canonicalCache)) fail('PROJECT_ROOT_UNSAFE', '项目 Cache 目录越界', { status: 409 });
+      ownerRoot = await resolveProjectStorageOwnerRoot(projectRoot, owner, { create });
     } catch (error) {
-      if (error?.code === 'ENOENT' && !createCache) return { projectRoot, target: null };
-      if (error instanceof StageTimingServiceError) throw error;
+      if (error instanceof ProjectStorageLayoutError && error.code === 'PROJECT_STORAGE_UNSAFE') {
+        fail('PROJECT_ROOT_UNSAFE', '项目状态目录不安全', { status: 409, cause: error });
+      }
       fail('STAGE_TIMING_UNAVAILABLE', '阶段用时目录不可用', { status: 503, cause: error });
     }
-    const target = join(cacheRoot, STAGE_TIMING_FILENAME);
+    if (ownerRoot === null) return { projectRoot, target: null };
+    const target = join(ownerRoot, STAGE_TIMING_FILENAME);
     if (!isInside(projectRoot, target)) fail('PROJECT_ROOT_UNSAFE', '阶段用时文件路径不安全', { status: 409 });
     return { projectRoot, target };
   };
 
+  const readTarget = async (projectId) => {
+    const current = await resolveTarget(projectId, 'metrics');
+    if (current.target !== null) {
+      try {
+        await lstat(current.target);
+        return current;
+      } catch (error) {
+        if (error?.code !== 'ENOENT') throw error;
+      }
+    }
+    return resolveTarget(projectId, 'legacyCache');
+  };
+
   const read = async ({ projectId }) => {
-    const { target } = await resolveTarget(projectId);
+    const { target } = await readTarget(projectId);
     if (target === null) return { version: STAGE_TIMING_VERSION, projectId, stages: {} };
     try {
       const info = await lstat(target);
@@ -113,7 +127,7 @@ export function createStageTimingService({ resolveProjectRoot, clock = () => new
     const normalized = normalizeStages(stages);
     const prior = writes.get(projectId) ?? Promise.resolve();
     const current = prior.catch(() => {}).then(async () => {
-      const { target } = await resolveTarget(projectId, { createCache: true });
+      const { target } = await resolveTarget(projectId, 'metrics', { create: true });
       await writeJsonFileAtomic(target, {
         version: STAGE_TIMING_VERSION,
         updatedAt: clock().toISOString(),

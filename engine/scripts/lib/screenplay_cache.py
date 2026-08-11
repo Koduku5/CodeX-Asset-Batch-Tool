@@ -5,7 +5,14 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from screenplay_manifest import read_screenplay_manifest
 from source_manifest_protocol import UserError
+
+
+# Read-only migration compatibility for project state written before layout v1.
+LEGACY_PROJECT_STATE_FILES = {
+    "prompt-studio-batch-drafts.v1.json",
+}
 
 
 def read_json(path: Path) -> object:
@@ -53,6 +60,8 @@ def cache_has_project_data(cache_dir: Path) -> bool:
         # UI preferences and elapsed-time metadata may be saved before the first
         # screenplay import. They are not evidence that a screenplay project has
         # already populated this Cache.
+        if path.parent == cache_dir and path.name in LEGACY_PROJECT_STATE_FILES:
+            continue
         if path == cache_dir / "内置提示词预设.json":
             continue
         if path.parent == cache_dir and (
@@ -113,24 +122,33 @@ def cache_has_project_data(cache_dir: Path) -> bool:
     return False
 
 
-def validate_existing_cache(cache_dir: Path, manifest: list[dict[str, object]]) -> dict[str, object]:
+def validate_existing_cache(
+    cache_dir: Path,
+    manifest: list[dict[str, object]],
+    *,
+    layout_version: int = 1,
+) -> tuple[dict[str, object], dict[str, object] | None]:
     progress_path = cache_dir / "阅读进度.json"
+    ownership_manifest = read_screenplay_manifest(cache_dir, layout_version)
     has_data = cache_has_project_data(cache_dir)
     if not progress_path.exists():
         if has_data:
             raise UserError("检测到非空 Cache，但缺少阅读进度.json。请先运行“清空Cache.cmd”后再切分剧本。")
-        return {}
+        return {}, ownership_manifest
 
     progress = read_json(progress_path)
     if not isinstance(progress, dict):
         raise UserError("阅读进度.json 顶层必须是对象。请先运行“清空Cache.cmd”重置。")
     previous_manifest = progress.get("sourceManifest")
+    if ownership_manifest is not None:
+        owned_sources = ownership_manifest["sourceManifest"]
+        if previous_manifest != owned_sources:
+            raise UserError("剧本 Cache manifest 与阅读进度中的来源指纹不一致，禁止继续写入。")
+        previous_manifest = owned_sources
     if previous_manifest is None:
         if has_data:
             raise UserError("检测到旧版非空 Cache，尚无剧本指纹。请先运行“清空Cache.cmd”后再继续。")
-        return progress
+        return progress, ownership_manifest
     if previous_manifest != manifest and has_data:
         raise UserError("当前剧本与 Cache 中记录的剧本不一致。为避免混入旧资产，请先运行“清空Cache.cmd”。")
-    return progress
-
-
+    return progress, ownership_manifest

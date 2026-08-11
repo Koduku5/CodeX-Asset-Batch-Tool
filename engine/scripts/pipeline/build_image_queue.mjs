@@ -34,6 +34,7 @@ import {
   countActiveCompatibleApiTasks,
 } from "../lib/image_queue_progress.mjs";
 import { requireCurrentValidationReceipt } from "../lib/validation_receipt.mjs";
+import { resolveScreenplayCacheRoot } from "../lib/screenplay-storage-layout.mjs";
 
 const args = process.argv.slice(2);
 const optionArgs = args.slice(1);
@@ -54,7 +55,7 @@ if (referenceRedrawMode && !apiPromptMode) {
 }
 
 const skillRoot = path.resolve(args[0]);
-const cacheDir = path.join(skillRoot, "cache");
+const cacheDir = await resolveScreenplayCacheRoot(skillRoot);
 const queuePath = path.join(cacheDir, "出图队列.json");
 const progressPath = path.join(cacheDir, "出图进度.json");
 const lockPath = path.join(cacheDir, ".pipeline.lock");
@@ -313,8 +314,8 @@ try {
   }
   if (conditionMatching) {
     queue.conditionMatching = {
-      version: 1,
-      source: "cache/提示词分支匹配.json",
+      version: 2,
+      owner: "screenplay-pipeline",
       catalogFingerprint: conditionMatching.catalogFingerprint,
       conditionRegistryFingerprint: conditionMatching.conditionRegistryFingerprint,
     };

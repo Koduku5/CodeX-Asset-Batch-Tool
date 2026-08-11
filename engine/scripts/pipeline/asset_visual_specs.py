@@ -18,6 +18,7 @@ from pipeline_protocol import (  # noqa: E402
     transactional_commit_json,
 )
 from source_manifest_protocol import validate_root_and_sources  # noqa: E402
+from screenplay_storage_layout import resolve_screenplay_cache_root  # noqa: E402
 from asset_visual_spec_inputs import (  # noqa: E402
     CATEGORY_FILES,
     CATEGORY_LABELS,
@@ -89,7 +90,7 @@ def run_start(root: Path) -> dict[str, object]:
 
 def load_active_state(root: Path) -> dict[str, object]:
     validated_root, source_files = validate_root_and_sources(str(root))
-    cache = validated_root / "cache"
+    cache = resolve_screenplay_cache_root(validated_root)
     recover_pending_transaction(cache)
     progress = read_saved_progress({"cache": cache})
     session = read_session(cache)
@@ -289,7 +290,7 @@ def main() -> int:
     if len(sys.argv) != 3 or sys.argv[2] not in {"start", "next", "commit"}:
         fail("用法：asset_visual_specs.py <project-root> <start|next|commit>")
     root = Path(sys.argv[1]).expanduser().resolve()
-    cache = root / "cache"
+    cache = resolve_screenplay_cache_root(root)
     lock = acquire_pipeline_lock(
         cache,
         "asset_visual_specs",

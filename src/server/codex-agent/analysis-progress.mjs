@@ -3,6 +3,7 @@ import { join } from 'node:path';
 
 import { isOutside } from './path-safety.mjs';
 import { workerError } from './worker-errors.mjs';
+import { resolveProjectScreenplayRoot } from '../project-storage/layout.mjs';
 
 const MAX_ANALYSIS_PROGRESS_BYTES = 4 * 1024 * 1024;
 const MAX_ASSET_REGISTRY_BYTES = 16 * 1024 * 1024;
@@ -12,7 +13,8 @@ const ASSET_REGISTRY_FILES = Object.freeze({
 });
 
 export const readAnalysisProgressFile = async (projectRoot) => {
-  const target = join(projectRoot, 'cache', '阅读进度.json');
+  const cacheRoot = await resolveProjectScreenplayRoot(projectRoot);
+  const target = join(cacheRoot, '阅读进度.json');
   try {
     const info = await lstat(target);
     if (!info.isFile() || info.isSymbolicLink() || info.size <= 0 || info.size > MAX_ANALYSIS_PROGRESS_BYTES) {
@@ -28,9 +30,11 @@ export const readAnalysisProgressFile = async (projectRoot) => {
   }
 };
 
-export const readAssetRegistries = async (projectRoot) => Object.fromEntries(await Promise.all(
+export const readAssetRegistries = async (projectRoot) => {
+  const cacheRoot = await resolveProjectScreenplayRoot(projectRoot);
+  return Object.fromEntries(await Promise.all(
   Object.entries(ASSET_REGISTRY_FILES).map(async ([category, filename]) => {
-    const target = join(projectRoot, 'cache', '累计记录', filename);
+    const target = join(cacheRoot, '累计记录', filename);
     try {
       const info = await lstat(target);
       if (!info.isFile() || info.isSymbolicLink() || info.size <= 0 || info.size > MAX_ASSET_REGISTRY_BYTES) {
@@ -49,7 +53,8 @@ export const readAssetRegistries = async (projectRoot) => Object.fromEntries(awa
       throw workerError('ANALYSIS_ASSET_REGISTRY_UNAVAILABLE', `累计${filename}不可用`, error);
     }
   })
-));
+  ));
+};
 
 const normalizeEpisodeList = (value, label) => {
   if (!Array.isArray(value) || value.some((episode) => !Number.isInteger(episode) || episode <= 0)) {

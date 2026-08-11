@@ -14,6 +14,7 @@ import {
   resolveImageOutputPath,
   writeJsonAtomic,
 } from "../lib/pipeline_runtime.mjs";
+import { resolveScreenplayCacheRoot } from "../lib/screenplay-storage-layout.mjs";
 
 const maybeInjectCrash = (point) => {
   if (
@@ -36,7 +37,7 @@ const expectedKey = cleanText(args[1]);
 const expectedToken = cleanText(args[2]);
 if (!expectedKey || !expectedToken) throw new Error("暂停任务缺少预期 key 或锁令牌");
 
-const cacheDir = path.join(skillRoot, "cache");
+const cacheDir = await resolveScreenplayCacheRoot(skillRoot);
 const lockPath = path.join(cacheDir, ".pipeline.lock");
 const progressPath = path.join(cacheDir, "出图进度.json");
 const queuePath = path.join(cacheDir, "出图队列.json");

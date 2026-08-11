@@ -13,6 +13,18 @@
 - `.local/`：网页开发模式的可写项目数据，以及桌面预设状态和 WebView2 的可再生 profile。桌面源码运行和发行版都在软件根的 `workspace/` 保存正式项目、Cache 与输出；业务状态不得只存在随机端口的 WebView 存储中。
 - `packaging/`：维护可重复的发行目录、运行时合同与安装包脚本；生成物统一进入被忽略的 `artifacts/`。发行版必须显式携带 Node、Python、`@oai/artifact-tool` 和锁定的 sidecar 生产依赖，不回退 PATH 或宿主 Codex 缓存。
 
+## 运行时项目存储所有权
+
+- `state/prompt-studio/`：Prompt Studio 的项目级草稿；由后端 Prompt Studio 服务拥有，不参与剧本 Cache 身份判断。
+- `state/metrics/`：阶段耗时等观测状态；由后端计时服务拥有，不证明某个剧本已经切分。
+- `cache/screenplay/`：layout v2 的项目生产流水线所有者目录，包含剧本派生数据、生产队列与执行期状态。剧本来源身份由其中的 `screenplay-manifest.json` 明确声明，禁止再以“目录非空”代替身份协议。
+- `cache/图库/`、`cache/内置参考图/`、`cache/图片返修/`：保持各自独立所有权，不进入生产流水线迁移。
+- `assets/`：随项目保存的制作输入与可复用资源；`输出/`：面向用户的交付物；两者都不属于可重建的剧本 Cache。
+
+新代码必须通过 `src/server/project-storage/layout.mjs` 取得后端状态所有者路径。旧 layout v1 项目在无锁、无待恢复事务的安全点，通过 journal 和暂存目录迁移到 `cache/screenplay/`；图库、参考图、返修、聊天、旧草稿与旧计时不随之移动。兼容读取不得演变成第二个写入源。
+
+`screenplay-manifest.json` 使用独立的 `protocolVersion`、`layoutVersion` 和固定 owner，保存剧本来源文件的名称、大小与 SHA-256，并与 `阅读进度.json` 在同一个可恢复事务内提交。协议版本控制字段语义，布局版本控制物理目录；两者的来源指纹不一致、manifest 损坏、迁移未完成或未知版本时必须失败关闭。
+
 ## 新功能放置规则
 
 - 新页面或布局：`src/ui/features/<feature>/`。
@@ -37,6 +49,7 @@
 - Node 服务由 `server.mjs`、`server-services.mjs`、`server-http.mjs` 和 `routes/` 组合；领域服务不得反向依赖 HTTP 路由。
 - 图库 supervisor 状态机位于 `gallery/revision-supervisor-state.mjs`，图库纯契约与只读操作分别位于 `gallery/service-contracts.mjs`、`gallery/service-read-operations.mjs`；Agent Chat 的 SDK turn 生命周期位于 `codex-agent-chat/turn-runner.mjs`。
 - WPF 使用 partial class 按窗口舞台、桥接脚本、API 批次 RPC 和通用 RPC 契约分离；原生互操作只留在桌面层。
+- 桌面在线更新以 `ReleaseUpdater` 为供应商无关门面；配置读取、Gitea API 适配、下载校验与缓存所有权分别放在 `ReleaseUpdater.cs`、`ReleaseUpdater.Gitea.cs`、`ReleaseUpdater.Download.cs` 和 `ReleaseUpdater.Storage.cs`。供应商 URL、令牌或跳转规则不得散落到 UI/协调器。
 - React 根入口不保存业务逻辑；工作台副作用进入 hook/controller，视图进入对应 feature，协议校验进入 service adapter。
 - 图库资产页、版本页和图片详情状态分别由 `use-gallery-asset-pages.ts`、`use-gallery-version-pages.ts`、`use-gallery-image-details.ts` 管理；adapter 的 DTO 校验集中在 `gallery-adapter-dto.mjs`，不得重新堆回总 hook 或 adapter 门面。
 

@@ -32,6 +32,7 @@ import {
   releaseClassificationOperation
 } from './prompt-branch-classification/recovery.mjs';
 import { writeJsonFileAtomic } from './storage/atomic-json-file.mjs';
+import { resolveProjectScreenplayRoot } from './project-storage/layout.mjs';
 
 export { PromptBranchClassificationError } from './prompt-branch-classification/contracts.mjs';
 
@@ -225,14 +226,14 @@ export async function createPromptBranchClassificationSession(projectRootInput, 
   const projectRoot = await realpath(requestedRoot);
   const token = createToken();
   if (typeof token !== 'string' || !/^[A-Za-z0-9-]{8,80}$/u.test(token)) throw new TypeError('createToken returned an invalid token');
-  const cacheRoot = safeTarget(projectRoot, 'cache');
+  const cacheRoot = await resolveProjectScreenplayRoot(projectRoot, { create: true });
   await assertPlain(projectRoot, cacheRoot, 'directory', '项目 cache');
-  const lockPath = safeTarget(projectRoot, 'cache', '.提示词分支分类.lock');
-  const stageRoot = safeTarget(projectRoot, 'cache', `.提示词分支分类-${token}`);
+  const lockPath = safeTarget(cacheRoot, '.提示词分支分类.lock');
+  const stageRoot = safeTarget(cacheRoot, `.提示词分支分类-${token}`);
   const paths = {
-    matching: safeTarget(projectRoot, 'cache', '提示词分支匹配.json'),
-    queue: safeTarget(projectRoot, 'cache', '出图队列.json'),
-    progress: safeTarget(projectRoot, 'cache', '出图进度.json')
+    matching: safeTarget(cacheRoot, '提示词分支匹配.json'),
+    queue: safeTarget(cacheRoot, '出图队列.json'),
+    progress: safeTarget(cacheRoot, '出图进度.json')
   };
   const runtime = {
     nodeRunner: safeTarget(projectRoot, 'scripts', 'commands', 'node.ps1'),

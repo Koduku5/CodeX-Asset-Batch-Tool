@@ -49,7 +49,7 @@ WORLD_FIELD_ORDER = ("item", "content")
 ALLOWED_PENDING_STATUS = {"pending", "resolved"}
 SHAPE_SUFFIX_RE = re.compile(r"\s*[（(][^）)]*[）)]\s*$")
 VALIDATION_RECEIPT_VERSION = 1
-VALIDATOR_PROTOCOL_VERSION = 5
+VALIDATOR_PROTOCOL_VERSION = 6
 
 
 def normalize(value: str) -> str:

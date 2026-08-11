@@ -23,9 +23,10 @@ const CATALOG_FINGERPRINT = 'a'.repeat(64);
 const REGISTRY_FINGERPRINT = 'b'.repeat(64);
 const SHEETS = ['角色', '生物', '群演', '场景', '道具'];
 
-const queuePath = (root) => path.join(root, 'cache', '出图队列.json');
-const progressPath = (root) => path.join(root, 'cache', '出图进度.json');
-const matchingPath = (root) => path.join(root, 'cache', '提示词分支匹配.json');
+const screenplayRoot = (root) => path.join(root, 'cache', 'screenplay');
+const queuePath = (root) => path.join(screenplayRoot(root), '出图队列.json');
+const progressPath = (root) => path.join(screenplayRoot(root), '出图进度.json');
+const matchingPath = (root) => path.join(screenplayRoot(root), '提示词分支匹配.json');
 
 const writeJson = (target, value) => writeFile(target, `${JSON.stringify(value, null, 2)}\n`, 'utf8');
 const readJson = async (target) => JSON.parse(await readFile(target, 'utf8'));
@@ -33,7 +34,7 @@ const readJson = async (target) => JSON.parse(await readFile(target, 'utf8'));
 const makeProjectRoot = async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'ka-prompt-branch-'));
   await Promise.all([
-    mkdir(path.join(root, 'cache'), { recursive: true }),
+    mkdir(screenplayRoot(root), { recursive: true }),
     mkdir(path.join(root, 'scripts', 'commands'), { recursive: true }),
     mkdir(path.join(root, 'scripts', 'pipeline'), { recursive: true }),
     mkdir(path.join(root, 'scripts', 'lib'), { recursive: true }),
@@ -142,7 +143,7 @@ const makeBuildQueue = ({ baseQueue, failFinal = false, mutateProgress = true } 
 };
 
 const assertSessionArtifactsRemoved = async (root) => {
-  const names = await readdir(path.join(root, 'cache'));
+  const names = await readdir(screenplayRoot(root));
   assert.equal(names.some((name) => name.startsWith('.提示词分支分类')), false);
 };
 
@@ -444,7 +445,7 @@ test('a failed rollback preserves its journal, snapshots, and lock for an idempo
   const root = await makeProjectRoot();
   context.after(() => rm(root, { recursive: true, force: true }));
   const token = 'classification-restore-fault-0001';
-  const cache = path.join(root, 'cache');
+  const cache = screenplayRoot(root);
   const stage = path.join(cache, `.提示词分支分类-${token}`);
   const lock = path.join(cache, '.提示词分支分类.lock');
   const oldState = {
@@ -482,7 +483,7 @@ test('a failed rollback preserves its journal, snapshots, and lock for an idempo
 test('a stale concurrent classification reader cannot clean the active owner stage', async (context) => {
   const root = await makeProjectRoot();
   context.after(() => rm(root, { recursive: true, force: true }));
-  const cacheRoot = path.join(root, 'cache');
+  const cacheRoot = screenplayRoot(root);
   const lockPath = path.join(cacheRoot, '.提示词分支分类.lock');
   const activeStage = path.join(cacheRoot, '.提示词分支分类-active-owner-0001');
   let acquireCalls = 0;
@@ -544,7 +545,7 @@ test('a stale concurrent classification reader cannot clean the active owner sta
 test('a dead classification process restores its journaled snapshots before a new session', async (context) => {
   const root = await makeProjectRoot();
   context.after(() => rm(root, { recursive: true, force: true }));
-  const cache = path.join(root, 'cache');
+  const cache = screenplayRoot(root);
   const staleSessionToken = 'classification-stale-0001';
   const staleStage = path.join(cache, `.提示词分支分类-${staleSessionToken}`);
   const oldState = {

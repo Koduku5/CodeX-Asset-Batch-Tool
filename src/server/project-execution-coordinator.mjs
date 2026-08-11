@@ -1,4 +1,4 @@
-import { lstat, mkdir, readFile, realpath } from 'node:fs/promises';
+import { lstat, readFile, realpath } from 'node:fs/promises';
 import { relative, resolve } from 'node:path';
 
 import {
@@ -19,6 +19,7 @@ import {
   resumableAnalysisEpisode,
   rootPathFromResolution
 } from './pipeline-task/runtime-resolution.mjs';
+import { resolveProjectScreenplayRoot } from './project-storage/layout.mjs';
 const MAX_STATE_BYTES = 16 * 1024 * 1024;
 const MAX_LOCK_BYTES = 64 * 1024;
 const ACTION_PHASE = Object.freeze({
@@ -59,13 +60,7 @@ const directJson = async (cacheDir, filename, { required = false, maxBytes = MAX
 
 const cacheForProject = async (projectId, resolveProjectRoot) => {
   const projectRoot = await canonicalProjectRoot(rootPathFromResolution(await resolveProjectRoot(projectId)));
-  const candidate = resolve(projectRoot, 'cache');
-  await mkdir(candidate, { recursive: true });
-  const info = await lstat(candidate);
-  const cacheDir = await realpath(candidate);
-  if (!info.isDirectory() || info.isSymbolicLink() || relative(projectRoot, cacheDir) !== 'cache') {
-    throw new PipelineTaskRunnerError('PROJECT_ROOT_UNSAFE', '项目 Cache 目录不安全', { status: 409 });
-  }
+  const cacheDir = await resolveProjectScreenplayRoot(projectRoot, { create: true });
   return { projectRoot, cacheDir };
 };
 
@@ -104,7 +99,10 @@ export function createProjectExecutionCoordinator({
       directJson(cacheDir, '.pipeline.operation.lock', { maxBytes: MAX_LOCK_BYTES }),
       directJson(cacheDir, '出图进度.json')
     ]);
-    const allowAnalysisResume = request.owner === 'pipeline' && isResumablePipelineAction(request.action)
+    const analysisResumeRequest = (request.owner === 'pipeline'
+      && isResumablePipelineAction(request.action))
+      || (request.owner === 'server-operation' && request.action === 'delete-project');
+    const allowAnalysisResume = analysisResumeRequest
       && await resumableAnalysisEpisode(projectRoot) !== null;
     return projectExecutionBlocked({
       mainLock, operationLock, progress, request, allowAnalysisResume
@@ -189,6 +187,10 @@ export function createProjectExecutionCoordinator({
     phase: 'operation', label: '项目维护操作'
   });
 
+  const withProjectDeletion = (projectId, operation) => runServerOperation(projectId, operation, {
+    phase: 'operation', label: '删除项目', action: 'delete-project'
+  });
+
   const withApiBatchExecution = (projectId, apiBatchOperation, operation) => {
     if (!API_BATCH_OPERATIONS.has(apiBatchOperation)) throw new TypeError('unsupported API batch operation');
     return runServerOperation(projectId, operation, {
@@ -198,6 +200,7 @@ export function createProjectExecutionCoordinator({
   };
 
   return Object.freeze({
-    acquirePipelineTask, beginBuiltinImagegen, release, renew, withProjectExecution, withApiBatchExecution
+    acquirePipelineTask, beginBuiltinImagegen, release, renew,
+    withProjectExecution, withProjectDeletion, withApiBatchExecution
   });
 }

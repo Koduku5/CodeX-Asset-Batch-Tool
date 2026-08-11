@@ -88,16 +88,57 @@ class ExtractScreenplayTests(unittest.TestCase):
             self.assertEqual(0, completed.returncode, completed.stderr)
             receipt = json.loads(completed.stdout)
             self.assertEqual([12, 13], receipt["episodes"])
+            cache = project / "cache" / "screenplay"
             raw_12 = json.loads(
-                (project / "cache" / "单集原文" / "第012集.json").read_text(encoding="utf-8")
+                (cache / "单集原文" / "第012集.json").read_text(encoding="utf-8")
             )
             raw_13 = json.loads(
-                (project / "cache" / "单集原文" / "第013集.json").read_text(encoding="utf-8")
+                (cache / "单集原文" / "第013集.json").read_text(encoding="utf-8")
             )
             self.assertEqual("第12集.txt", raw_12["source"])
             self.assertEqual(12, raw_12["episode"])
             self.assertEqual("第十三集.docx", raw_13["source"])
             self.assertEqual(13, raw_13["episode"])
+            manifest = json.loads(
+                (cache / "screenplay-manifest.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual(1, manifest["protocolVersion"])
+            self.assertEqual(2, manifest["layoutVersion"])
+            self.assertEqual("screenplay-pipeline", manifest["owner"])
+            self.assertEqual(
+                json.loads((cache / "阅读进度.json").read_text(encoding="utf-8"))["sourceManifest"],
+                manifest["sourceManifest"],
+            )
+
+    def test_legacy_project_state_does_not_claim_screenplay_cache_ownership(self):
+        with tempfile.TemporaryDirectory() as directory:
+            project = Path(directory)
+            screenplay = project / "剧本"
+            screenplay.mkdir(parents=True)
+            marker = project / "scripts" / "pipeline" / "extract_screenplay.py"
+            marker.parent.mkdir(parents=True)
+            marker.write_text("# project runtime marker\n", encoding="utf-8")
+            (screenplay / "第1集.txt").write_text("第1集\n场景一\n角色：对白\n", encoding="utf-8")
+            cache = project / "cache"
+            cache.mkdir()
+            (cache / "prompt-studio-batch-drafts.v1.json").write_text(
+                json.dumps({"version": 1, "updatedAt": "2026-08-11T00:00:00Z", "styles": {"cg": {}}}),
+                encoding="utf-8",
+            )
+
+            environment = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUTF8": "1"}
+            completed = subprocess.run(
+                [sys.executable, str(EXTRACT_SCRIPT), str(project)],
+                check=False,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                env=environment,
+            )
+
+            self.assertEqual(0, completed.returncode, completed.stderr)
+            self.assertTrue((cache / "screenplay" / "screenplay-manifest.json").is_file())
+            self.assertTrue((cache / "prompt-studio-batch-drafts.v1.json").is_file())
 
 
 if __name__ == "__main__":

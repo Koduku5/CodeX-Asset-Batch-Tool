@@ -39,8 +39,8 @@ const lstatOrNull = async (target) => {
   }
 };
 
-const safeStageRoot = (projectRoot, sessionToken) => {
-  const target = resolve(projectRoot, 'cache', `.提示词分支分类-${sessionToken}`);
+const safeStageRoot = (projectRoot, cacheRoot, sessionToken) => {
+  const target = resolve(cacheRoot, `.提示词分支分类-${sessionToken}`);
   if (outside(projectRoot, target)) {
     fail('CLASSIFICATION_RECOVERY_REQUIRED', '提示词分支分类恢复目录越出项目根');
   }
@@ -108,7 +108,7 @@ const cleanupOrphanStages = async (cacheRoot) => {
   }
 };
 
-const recoverDeadOwner = async ({ projectRoot, lockPath, paths, existing, onProgress }) => {
+const recoverDeadOwner = async ({ projectRoot, cacheRoot, lockPath, paths, existing, onProgress }) => {
   const ownerState = await classifyTransientPipelineLockOwner(existing);
   if (!['dead', 'identity_mismatch'].includes(ownerState)) return false;
   const sessionToken = existing?.stageToken;
@@ -119,7 +119,7 @@ const recoverDeadOwner = async ({ projectRoot, lockPath, paths, existing, onProg
     || !/^[A-Za-z0-9-]{8,80}$/u.test(sessionToken)) {
     fail('CLASSIFICATION_RECOVERY_REQUIRED', '检测到无法自动恢复的旧版提示词分支分类锁，请保留 Cache 并执行显式恢复');
   }
-  const stageRoot = safeStageRoot(projectRoot, sessionToken);
+  const stageRoot = safeStageRoot(projectRoot, cacheRoot, sessionToken);
   const stageInfo = await lstatOrNull(stageRoot);
   if (stageInfo !== null) {
     if (!stageInfo.isDirectory() || stageInfo.isSymbolicLink()) {
@@ -170,7 +170,7 @@ export const prepareClassificationOperation = async ({
   } catch (error) {
     fail('CLASSIFICATION_RECOVERY_REQUIRED', '提示词分支分类锁损坏，禁止自动覆盖项目状态', error);
   }
-  if (existing && !(await recoverDeadOwner({ projectRoot, lockPath, paths, existing, onProgress }))) {
+  if (existing && !(await recoverDeadOwner({ projectRoot, cacheRoot, lockPath, paths, existing, onProgress }))) {
     fail('CLASSIFICATION_BUSY', '该项目已有提示词分支分类正在运行');
   }
   let lock;

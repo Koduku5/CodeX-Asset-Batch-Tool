@@ -2,21 +2,21 @@ using System.IO;
 using System.Net;
 using System.Net.Http;
 using System.Reflection;
-using System.Text;
 using System.Text.Json;
 
 namespace KA.PromptStudio.Desktop;
 
 /// <summary>
-/// User-initiated GitHub Releases updater. Construction and configuration reads
-/// are local-only; only CheckAsync and DownloadAsync perform network I/O.
+/// User-initiated Release updater. Construction and configuration reads are
+/// local-only; only CheckAsync and DownloadAsync perform network I/O.
 /// </summary>
-internal sealed partial class GitHubReleaseUpdater : IDisposable
+internal sealed partial class ReleaseUpdater : IDisposable
 {
-    private const int ConfigurationSchemaVersion = 1;
+    private const int ConfigurationSchemaVersion = 2;
+    private const string ConfigurationProvider = "gitea";
     private const int MaximumConfigurationBytes = 16 * 1024;
-    private const int MaximumReleaseResponseBytes = 1024 * 1024;
-    private const int MaximumChecksumsBytes = 256 * 1024;
+    private const int MaximumReleaseMetadataBytes = 256 * 1024;
+    private const int MaximumUpdateManifestBytes = 64 * 1024;
     private const long MaximumInstallerBytes = 2L * 1024 * 1024 * 1024;
     private const int CopyBufferBytes = 128 * 1024;
     private const int MaximumRedirects = 5;
@@ -25,7 +25,6 @@ internal sealed partial class GitHubReleaseUpdater : IDisposable
     private const string InstallerNamePrefix = "KA-Asset-Batch-Setup-";
     private static readonly TimeSpan CheckTimeout = TimeSpan.FromSeconds(20);
     private static readonly TimeSpan DownloadTimeout = TimeSpan.FromMinutes(110);
-    private static readonly UTF8Encoding StrictUtf8 = new(false, true);
 
     private readonly HttpClient _httpClient;
     private readonly SemaphoreSlim _operationGate = new(1, 1);
@@ -33,7 +32,7 @@ internal sealed partial class GitHubReleaseUpdater : IDisposable
     private readonly string _updatesDirectory;
     private bool _disposed;
 
-    public GitHubReleaseUpdater()
+    public ReleaseUpdater()
         : this(
             CreateDefaultHandler(),
             ConfigurationPath,
@@ -42,7 +41,7 @@ internal sealed partial class GitHubReleaseUpdater : IDisposable
     {
     }
 
-    internal GitHubReleaseUpdater(
+    internal ReleaseUpdater(
         HttpMessageHandler handler,
         string? configurationPath = null,
         string? updatesDirectory = null,
@@ -71,7 +70,7 @@ internal sealed partial class GitHubReleaseUpdater : IDisposable
     {
         get
         {
-            var value = typeof(GitHubReleaseUpdater).Assembly.GetName().Version;
+            var value = typeof(ReleaseUpdater).Assembly.GetName().Version;
             return new UpdateVersion(
                 Math.Max(value?.Major ?? 0, 0),
                 Math.Max(value?.Minor ?? 0, 0),
@@ -111,31 +110,47 @@ internal sealed partial class GitHubReleaseUpdater : IDisposable
             {
                 if (!names.Add(property.Name))
                     return ConfigurationFailure(UpdateConfigurationStatus.Invalid, path, "Update configuration has duplicate fields.");
-                if (property.Name is not ("schemaVersion" or "enabled" or "owner" or "repository"))
+                if (property.Name is not ("schemaVersion" or "enabled" or "provider" or "baseUrl" or "owner" or "repository"))
                     return ConfigurationFailure(UpdateConfigurationStatus.Invalid, path, $"Unknown update field: {property.Name}.");
             }
 
-            if (names.Count != 4
+            if (names.Count != 6
                 || !root.TryGetProperty("schemaVersion", out var schemaElement)
                 || !schemaElement.TryGetInt32(out var schemaVersion)
                 || !root.TryGetProperty("enabled", out var enabledElement)
                 || enabledElement.ValueKind is not (JsonValueKind.True or JsonValueKind.False)
+                || !root.TryGetProperty("provider", out var providerElement)
+                || providerElement.ValueKind != JsonValueKind.String
+                || !root.TryGetProperty("baseUrl", out var baseUrlElement)
+                || baseUrlElement.ValueKind != JsonValueKind.String
                 || !root.TryGetProperty("owner", out var ownerElement)
                 || ownerElement.ValueKind != JsonValueKind.String
                 || !root.TryGetProperty("repository", out var repositoryElement)
                 || repositoryElement.ValueKind != JsonValueKind.String)
             {
-                return ConfigurationFailure(UpdateConfigurationStatus.Invalid, path, "Update configuration requires exactly four typed fields.");
+                return ConfigurationFailure(UpdateConfigurationStatus.Invalid, path, "Update configuration requires exactly six typed fields.");
             }
             if (schemaVersion != ConfigurationSchemaVersion)
                 return ConfigurationFailure(UpdateConfigurationStatus.Invalid, path, $"Unsupported update schema: {schemaVersion}.");
 
+            var provider = providerElement.GetString() ?? string.Empty;
+            var baseUrl = baseUrlElement.GetString() ?? string.Empty;
             var owner = ownerElement.GetString() ?? string.Empty;
             var repository = repositoryElement.GetString() ?? string.Empty;
+            if (!string.Equals(provider, ConfigurationProvider, StringComparison.Ordinal))
+                return ConfigurationFailure(UpdateConfigurationStatus.Invalid, path, "Update provider must be gitea.");
+            if (!Uri.TryCreate(baseUrl, UriKind.Absolute, out var baseUri) || !IsValidInstanceBaseUri(baseUri))
+                return ConfigurationFailure(UpdateConfigurationStatus.Invalid, path, "Gitea baseUrl must be a clean HTTPS instance root.");
             if (!IsValidOwner(owner) || !IsValidRepository(repository))
-                return ConfigurationFailure(UpdateConfigurationStatus.Invalid, path, "GitHub owner or repository is invalid.");
+                return ConfigurationFailure(UpdateConfigurationStatus.Invalid, path, "Gitea owner or repository is invalid.");
 
-            var configuration = new UpdateConfiguration(schemaVersion, enabledElement.GetBoolean(), owner, repository);
+            var configuration = new UpdateConfiguration(
+                schemaVersion,
+                enabledElement.GetBoolean(),
+                provider,
+                baseUri,
+                owner,
+                repository);
             return new UpdateConfigurationResult(
                 configuration.Enabled ? UpdateConfigurationStatus.Ready : UpdateConfigurationStatus.Disabled,
                 configuration.Enabled ? "Update checking is enabled." : "Update checking is disabled.",
@@ -148,7 +163,7 @@ internal sealed partial class GitHubReleaseUpdater : IDisposable
         }
     }
 
-    /// <summary>Contacts GitHub only when explicitly invoked by the caller.</summary>
+    /// <summary>Contacts Gitea only when explicitly invoked by the caller.</summary>
     public async Task<UpdateCheckResult> CheckAsync(CancellationToken cancellationToken = default)
     {
         ThrowIfDisposed();
@@ -172,7 +187,7 @@ internal sealed partial class GitHubReleaseUpdater : IDisposable
         }
         catch (OperationCanceledException)
         {
-            return new UpdateCheckResult(UpdateCheckStatus.NetworkError, "GitHub update check timed out.", current);
+            return new UpdateCheckResult(UpdateCheckStatus.NetworkError, "Gitea update check timed out.", current);
         }
 
         try
@@ -191,25 +206,11 @@ internal sealed partial class GitHubReleaseUpdater : IDisposable
             }
 
             var configuration = configurationResult.Configuration;
-            var endpoint = BuildLatestReleaseEndpoint(configuration);
-            using var request = CreateGitHubRequest(endpoint);
-            using var response = await _httpClient.SendAsync(
-                request,
-                HttpCompletionOption.ResponseHeadersRead,
-                operationToken).ConfigureAwait(false);
-
-            if (response.StatusCode != HttpStatusCode.OK)
-                return new UpdateCheckResult(UpdateCheckStatus.NetworkError, DescribeGitHubStatus(response.StatusCode), current);
-            if (!IsExactApiUri(response.RequestMessage?.RequestUri, endpoint))
-                return new UpdateCheckResult(UpdateCheckStatus.InvalidRelease, "Untrusted GitHub API response URI.", current);
-
             byte[] bytes;
+            GiteaRelease latestRelease;
             try
             {
-                bytes = await ReadLimitedBytesAsync(
-                    response.Content,
-                    MaximumReleaseResponseBytes,
-                    operationToken).ConfigureAwait(false);
+                (bytes, latestRelease) = await FetchLatestUpdateManifestAsync(configuration, operationToken).ConfigureAwait(false);
             }
             catch (InvalidDataException error)
             {
@@ -219,11 +220,13 @@ internal sealed partial class GitHubReleaseUpdater : IDisposable
             AvailableUpdate release;
             try
             {
-                release = ParseLatestRelease(bytes, configuration);
+                release = ParseUpdateManifest(bytes, configuration, latestRelease);
+                if (release.Version != latestRelease.Version)
+                    throw new InvalidDataException("Update manifest version does not match the latest stable Release tag.");
             }
             catch (Exception error) when (error is JsonException or InvalidDataException or FormatException or OverflowException)
             {
-                return new UpdateCheckResult(UpdateCheckStatus.InvalidRelease, $"Invalid GitHub Release: {SafeMessage(error)}", current);
+                return new UpdateCheckResult(UpdateCheckStatus.InvalidRelease, $"Invalid update manifest: {SafeMessage(error)}", current);
             }
 
             return release.Version > current
@@ -236,11 +239,11 @@ internal sealed partial class GitHubReleaseUpdater : IDisposable
         }
         catch (OperationCanceledException)
         {
-            return new UpdateCheckResult(UpdateCheckStatus.NetworkError, "GitHub update check timed out.", current);
+            return new UpdateCheckResult(UpdateCheckStatus.NetworkError, "Gitea update check timed out.", current);
         }
         catch (Exception error) when (error is HttpRequestException or IOException)
         {
-            return new UpdateCheckResult(UpdateCheckStatus.NetworkError, $"Cannot check GitHub: {SafeMessage(error)}", current);
+            return new UpdateCheckResult(UpdateCheckStatus.NetworkError, $"Cannot check Gitea: {SafeMessage(error)}", current);
         }
         finally
         {
@@ -262,18 +265,24 @@ internal sealed partial class GitHubReleaseUpdater : IDisposable
         string path,
         string message) => new(status, message, path);
 
-    private static bool IsValidOwner(string value)
-    {
-        if (value.Length is < 1 or > 39 || value[0] == '-' || value[^1] == '-' || value.Contains("--", StringComparison.Ordinal))
-            return false;
-        return value.All(character => IsAsciiLetterOrDigit(character) || character == '-');
-    }
+    private static bool IsValidOwner(string value) => IsValidRepositoryPathSegment(value, 100);
 
-    private static bool IsValidRepository(string value)
-    {
-        if (value.Length is < 1 or > 100 || value is "." or "..") return false;
-        return value.All(character => IsAsciiLetterOrDigit(character) || character is '-' or '_' or '.');
-    }
+    private static bool IsValidRepository(string value) => IsValidRepositoryPathSegment(value, 100);
+
+    private static bool IsValidRepositoryPathSegment(string value, int maximumLength) =>
+        value.Length is >= 1
+        && value.Length <= maximumLength
+        && value is not ("." or "..")
+        && value.All(character => IsAsciiLetterOrDigit(character) || character is '-' or '_' or '.');
+
+    private static bool IsValidInstanceBaseUri(Uri uri) => uri.IsAbsoluteUri
+        && uri.Scheme == Uri.UriSchemeHttps
+        && uri.IsDefaultPort
+        && !string.IsNullOrWhiteSpace(uri.Host)
+        && string.IsNullOrEmpty(uri.UserInfo)
+        && string.IsNullOrEmpty(uri.Query)
+        && string.IsNullOrEmpty(uri.Fragment)
+        && uri.AbsolutePath == "/";
 
     private static bool IsAsciiLetterOrDigit(char character) => character is >= 'A' and <= 'Z'
         or >= 'a' and <= 'z'

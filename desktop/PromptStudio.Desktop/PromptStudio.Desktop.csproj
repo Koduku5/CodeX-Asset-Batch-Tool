@@ -37,6 +37,11 @@
       <Link>sidecar\%(Filename)%(Extension)</Link>
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
+    <Content Include="..\..\packaging\update-config.json">
+      <Link>update-config.json</Link>
+      <CopyToOutputDirectory>Always</CopyToOutputDirectory>
+      <CopyToPublishDirectory>Always</CopyToPublishDirectory>
+    </Content>
     <Content Include="..\..\engine\**\*" Exclude="..\..\engine\**\__pycache__\**;..\..\engine\**\*.pyc">
       <Link>sidecar\engine\%(RecursiveDir)%(Filename)%(Extension)</Link>
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>

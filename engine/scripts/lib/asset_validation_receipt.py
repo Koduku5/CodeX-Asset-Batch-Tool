@@ -10,32 +10,34 @@ from pathlib import Path, PurePosixPath
 
 from asset_record_validation import VALIDATION_RECEIPT_VERSION, VALIDATOR_PROTOCOL_VERSION
 from pipeline_protocol import atomic_write_json
+from screenplay_storage_layout import resolve_screenplay_cache_root
 from world_records_protocol import canonical_sha256
 
 
-VALIDATION_INPUT_MANIFEST_VERSION = 1
+VALIDATION_INPUT_MANIFEST_VERSION = 2
 VALIDATION_INPUT_MANIFEST_PATH = Path(__file__).with_name("asset_validation_inputs.json")
 
 
-def fixed_validation_input_paths(root: Path) -> list[Path]:
+def fixed_validation_input_paths(root: Path, cache: Path | None = None) -> list[Path]:
     try:
         manifest = json.loads(VALIDATION_INPUT_MANIFEST_PATH.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
         raise RuntimeError(f"资产校验输入清单无法读取：{exc}") from None
     if (
         not isinstance(manifest, dict)
-        or set(manifest) != {"version", "fixedRootRelativePaths"}
+        or set(manifest) != {"version", "fixedScreenplayRelativePaths"}
         or manifest.get("version") != VALIDATION_INPUT_MANIFEST_VERSION
-        or not isinstance(manifest.get("fixedRootRelativePaths"), list)
+        or not isinstance(manifest.get("fixedScreenplayRelativePaths"), list)
     ):
         raise RuntimeError("资产校验输入清单结构或版本无效")
-    relative_paths = manifest["fixedRootRelativePaths"]
+    relative_paths = manifest["fixedScreenplayRelativePaths"]
     if (
         not relative_paths
         or any(not isinstance(value, str) or not value.strip() for value in relative_paths)
         or len(set(relative_paths)) != len(relative_paths)
     ):
         raise RuntimeError("资产校验输入清单路径必须是非空且不重复的字符串")
+    cache_root = cache if cache is not None else resolve_screenplay_cache_root(root)
     fixed: list[Path] = []
     for relative in relative_paths:
         candidate = PurePosixPath(relative)
@@ -45,13 +47,13 @@ def fixed_validation_input_paths(root: Path) -> list[Path]:
             or any(part in {"", ".", ".."} for part in candidate.parts)
         ):
             raise RuntimeError(f"资产校验输入清单路径不安全：{relative}")
-        fixed.append(root.joinpath(*candidate.parts))
+        fixed.append(cache_root.joinpath(*candidate.parts))
     return fixed
 
 
-def validation_input_paths(root: Path) -> list[Path]:
-    cache = root / "cache"
-    fixed = fixed_validation_input_paths(root)
+def validation_input_paths(root: Path, cache: Path | None = None) -> list[Path]:
+    cache = cache if cache is not None else resolve_screenplay_cache_root(root)
+    fixed = fixed_validation_input_paths(root, cache)
     discovered = []
     try:
         progress = json.loads((cache / "阅读进度.json").read_text(encoding="utf-8-sig"))
@@ -108,10 +110,10 @@ def stable_file_sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def validation_snapshot(root: Path) -> list[dict[str, str]]:
+def validation_snapshot(root: Path, cache: Path | None = None) -> list[dict[str, str]]:
     files: list[dict[str, str]] = []
     resolved_root = root.resolve()
-    for path in validation_input_paths(root):
+    for path in validation_input_paths(root, cache):
         try:
             relative = path.relative_to(resolved_root).as_posix()
         except ValueError:
@@ -125,9 +127,14 @@ def validation_snapshot(root: Path) -> list[dict[str, str]]:
     return files
 
 
-def write_validation_receipt(root: Path, snapshot: list[dict[str, str]]) -> None:
+def write_validation_receipt(
+    root: Path,
+    snapshot: list[dict[str, str]],
+    cache: Path | None = None,
+) -> None:
+    cache_root = cache if cache is not None else resolve_screenplay_cache_root(root)
     atomic_write_json(
-        root / "cache" / ".validation_receipt.json",
+        cache_root / ".validation_receipt.json",
         {
             "version": VALIDATION_RECEIPT_VERSION,
             "validatorProtocolVersion": VALIDATOR_PROTOCOL_VERSION,

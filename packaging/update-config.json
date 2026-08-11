@@ -1,6 +1,8 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "enabled": true,
-  "owner": "Koduku5",
-  "repository": "KA-Asset-Batch-Releases"
+  "provider": "gitea",
+  "baseUrl": "https://git.dopamine.video",
+  "owner": "vault",
+  "repository": "koduku5"
 }

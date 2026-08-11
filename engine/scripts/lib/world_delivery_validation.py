@@ -63,8 +63,8 @@ def validate_world_overview(
             receipt_valid = False
         else:
             receipt_fingerprint = fingerprint
-        if type(total) is not int or total < 1:
-            errors.append("世界观分页进度.totalRecords 必须是正整数")
+        if type(total) is not int or total < 0:
+            errors.append("世界观分页进度.totalRecords 必须是非负整数")
             receipt_valid = False
         if page_size != WORLD_PAGE_SIZE:
             errors.append(f"世界观分页进度.pageSize 必须等于 {WORLD_PAGE_SIZE}")
@@ -83,7 +83,7 @@ def validate_world_overview(
         if next_offset is not None:
             errors.append("世界观分页完成后 nextOffset 必须为 null")
             receipt_valid = False
-        if type(total) is int and total > 0 and isinstance(covered, list):
+        if type(total) is int and total >= 0 and isinstance(covered, list):
             expected_offsets = list(range(0, total, WORLD_PAGE_SIZE))
             if covered != expected_offsets:
                 errors.append(

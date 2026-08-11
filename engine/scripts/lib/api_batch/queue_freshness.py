@@ -13,6 +13,7 @@ from api_batch.file_runtime import cached_file_sha256, is_within
 from api_batch.image_validation import valid_reference_image
 from api_batch.progress_store import clean_text
 from api_batch.queue_validation import queue_operation, safe_relative_parts, valid_api_prompt_batch
+from screenplay_storage_layout import resolve_screenplay_cache_root
 from world_records_protocol import canonical_sha256
 
 
@@ -26,7 +27,8 @@ def validation_receipt_errors(queue: dict, *, skill_root: Path) -> list[str]:
     }
     if not isinstance(binding, dict) or set(binding) != binding_fields:
         return ["队列缺少正式资产校验回执绑定"]
-    receipt_path = skill_root / "cache" / ".validation_receipt.json"
+    cache = resolve_screenplay_cache_root(skill_root)
+    receipt_path = cache / ".validation_receipt.json"
     try:
         receipt = json.loads(receipt_path.read_text(encoding="utf-8-sig"))
     except (OSError, json.JSONDecodeError):
@@ -63,7 +65,7 @@ def validation_receipt_errors(queue: dict, *, skill_root: Path) -> list[str]:
     try:
         expected_paths = {
             path.relative_to(skill_root.resolve()).as_posix(): path
-            for path in validation_input_paths(skill_root)
+            for path in validation_input_paths(skill_root, cache)
         }
     except (OSError, RuntimeError, ValueError) as error:
         return [f"无法确认当前资产校验输入：{error}"]

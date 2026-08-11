@@ -17,6 +17,7 @@ from source_manifest_protocol import (  # noqa: E402
     build_source_manifest,
     validate_root_and_sources,
 )
+from screenplay_storage_layout import resolve_screenplay_cache_root  # noqa: E402
 from world_records_protocol import (  # noqa: E402
     FINGERPRINT_RE,
     PAGE_SIZE,
@@ -72,8 +73,8 @@ def validate_receipt(value: object) -> dict[str, object]:
     complete = value.get("complete")
     if not isinstance(fingerprint, str) or not FINGERPRINT_RE.fullmatch(fingerprint):
         fail("世界观分页进度.factsFingerprint 无效，请从 offset 0 重新分页")
-    if type(total) is not int or total < 1:
-        fail("世界观分页进度.totalRecords 必须是正整数，请从 offset 0 重新分页")
+    if type(total) is not int or total < 0:
+        fail("世界观分页进度.totalRecords 必须是非负整数，请从 offset 0 重新分页")
     if page_size != PAGE_SIZE:
         fail(f"世界观分页进度.pageSize 必须等于 {PAGE_SIZE}，请从 offset 0 重新分页")
     if (
@@ -122,7 +123,7 @@ def main() -> None:
     if limit != PAGE_SIZE:
         fail(f"世界观分页大小固定为 {PAGE_SIZE}，不得使用其他 limit")
 
-    cache = root / "cache"
+    cache = resolve_screenplay_cache_root(root)
     lock = acquire_pipeline_lock(
         cache,
         kind="world_records_page",
@@ -150,10 +151,13 @@ def main() -> None:
             covered = list(receipt["coveredOffsets"])
 
         page = records[offset : offset + PAGE_SIZE]
-        if not page:
+        if not page and records:
             fail("offset 超出当前事实库范围；请按 nextOffset 顺序分页")
+        if not records and offset != 0:
+            fail("空世界观事实库只允许从 offset 0 完成分页")
         next_offset = offset + len(page) if offset + len(page) < len(records) else None
-        covered.append(offset)
+        if page:
+            covered.append(offset)
         receipt = {
             "factsFingerprint": fingerprint,
             "totalRecords": len(records),

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -68,7 +68,7 @@ test('builtin batch configuration writes a valid v6 preset only inside the selec
   assert.equal(summary.confirmedAt, '2026-08-04T01:02:03.000Z');
   assert.equal(Object.hasOwn(summary, 'promptOverridesBySheet'), false);
 
-  const preset = JSON.parse(await readFile(join(fixture.projects.get('project-a'), 'cache', '内置提示词预设.json'), 'utf8'));
+  const preset = JSON.parse(await readFile(join(fixture.projects.get('project-a'), 'cache', 'screenplay', '内置提示词预设.json'), 'utf8'));
   assert.equal(preset.version, 6);
   assert.equal(preset.referencesBySheet['场景'][0].path, fixture.references[0].path);
   assert.equal(preset.promptOverridesBySheet['场景'].routeMode, 'reference');
@@ -122,7 +122,7 @@ test('builtin batch configuration preserves validated custom prompt fields', asy
   };
 
   await fixture.service.savePreset({ projectId: 'project-a', configuration: request });
-  const preset = JSON.parse(await readFile(join(fixture.projects.get('project-a'), 'cache', '内置提示词预设.json'), 'utf8'));
+  const preset = JSON.parse(await readFile(join(fixture.projects.get('project-a'), 'cache', 'screenplay', '内置提示词预设.json'), 'utf8'));
   assert.deepEqual(preset.promptOverridesBySheet['场景'].customFieldLabels, ['Camera language']);
   assert.match(preset.promptOverridesBySheet['场景'].promptText, /Camera language: 85mm telephoto/u);
 });
@@ -155,7 +155,7 @@ test('batch custom-field drafts persist per project and style with strict schema
   assert.deepEqual((await fixture.service.readDraft({ projectId: 'project-a', styleId: 'anime' })).customFieldsBySheet, animeFields);
 
   const persisted = JSON.parse(await readFile(
-    join(fixture.projects.get('project-a'), 'cache', 'prompt-studio-batch-drafts.v1.json'),
+    join(fixture.projects.get('project-a'), 'state', 'prompt-studio', 'prompt-studio-batch-drafts.v1.json'),
     'utf8'
   ));
   assert.deepEqual(Object.keys(persisted.styles).sort(), ['anime', 'cg']);
@@ -166,5 +166,29 @@ test('batch custom-field drafts persist per project and style with strict schema
       draft: { version: 1, styleId: 'cg', customFieldsBySheet: { ...cgFields, extra: {} } }
     }),
     (error) => error instanceof BuiltinBatchServiceError && error.code === 'INVALID_BATCH_DRAFT'
+  );
+});
+
+test('batch custom-field drafts read the legacy Cache location and migrate on the next save', async (t) => {
+  const fixture = await makeFixture();
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const fields = Object.fromEntries(SHEETS.map((sheetName) => [sheetName, {
+    inputImages: '',
+    primaryRequest: `legacy-${sheetName}`
+  }]));
+  await writeFile(join(fixture.projects.get('project-a'), 'cache', 'prompt-studio-batch-drafts.v1.json'), `${JSON.stringify({
+    version: 1,
+    updatedAt: '2026-08-03T00:00:00.000Z',
+    styles: { cg: fields }
+  }, null, 2)}\n`, 'utf8');
+
+  assert.deepEqual((await fixture.service.readDraft({ projectId: 'project-a', styleId: 'cg' })).customFieldsBySheet, fields);
+  await fixture.service.saveDraft({
+    projectId: 'project-a',
+    draft: { version: 1, styleId: 'cg', customFieldsBySheet: fields }
+  });
+  assert.deepEqual(
+    JSON.parse(await readFile(join(fixture.projects.get('project-a'), 'state', 'prompt-studio', 'prompt-studio-batch-drafts.v1.json'), 'utf8')).styles.cg,
+    fields
   );
 });

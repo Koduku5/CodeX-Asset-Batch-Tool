@@ -52,7 +52,8 @@ test('release build is self-contained and installs only production dependencies'
   assert.match(release, /ast\.parse\(open\(sys\.argv\[1\],encoding=sys\.argv\[2\]\)\.read\(\)\)/u);
   assert.match(release, /generateThumbnailWithPillow/u);
   assert.match(release, /Packaged gallery thumbnail runtime smoke failed/u);
-  assert.match(release, /x\.revision!==10/u);
+  assert.match(release, /Number\.isSafeInteger\(x\.revision\)[\s\S]*x\.entry!==process\.argv\[9\][\s\S]*x\.sha256/u);
+  assert.doesNotMatch(release, /x\.revision!==\d+/u);
   assert.match(release, /\$files\.Count -lt 100/u);
   assert.match(release, /Where-Object \{ \$_\.Extension -in/u);
   assert.doesNotMatch(release, /-Include \*\.pdb,\*\.xml/u);

@@ -37,6 +37,7 @@ import {
   parseImageProgressCommandArguments,
   renewImageGenerationExecutionSession,
 } from "../lib/image-job/execution-session.mjs";
+import { resolveScreenplayCacheRoot } from "../lib/screenplay-storage-layout.mjs";
 
 const maybeInjectCrash = (point) => {
   if (
@@ -50,7 +51,7 @@ const maybeInjectCrash = (point) => {
 const { skillRoot, key, status, executionId } = parseImageProgressCommandArguments(
   process.argv.slice(2),
 );
-const cacheDir = path.join(skillRoot, "cache");
+const cacheDir = await resolveScreenplayCacheRoot(skillRoot);
 const queuePath = path.join(cacheDir, "出图队列.json");
 const progressPath = path.join(cacheDir, "出图进度.json");
 const lockPath = path.join(cacheDir, ".pipeline.lock");
@@ -61,7 +62,7 @@ const builtinDefinitionPath = path.join(
   "内置imagegen字段.json",
 );
 const imageOutputRoot = path.join(skillRoot, "输出", "资产图");
-const receiptPaths = getImageGenerationReceiptPaths(skillRoot);
+const receiptPaths = getImageGenerationReceiptPaths(skillRoot, cacheDir);
 
 const resolveImageOutput = (relativePath) =>
   resolveImageOutputPath(skillRoot, imageOutputRoot, relativePath);

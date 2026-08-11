@@ -93,12 +93,12 @@ export const assertConditionMatchingQueueCurrent = (queue) => {
   if (
     !hasExactKeys(matching, [
       "version",
-      "source",
+      "owner",
       "catalogFingerprint",
       "conditionRegistryFingerprint",
     ]) ||
-    matching.version !== 1 ||
-    matching.source !== "cache/提示词分支匹配.json" ||
+    matching.version !== 2 ||
+    matching.owner !== "screenplay-pipeline" ||
     matching.catalogFingerprint !== getBuiltinCatalogFingerprint() ||
     matching.conditionRegistryFingerprint !== getConditionModuleRegistryFingerprint()
   ) {

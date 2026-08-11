@@ -3,6 +3,12 @@ import re
 import sys
 from pathlib import Path
 
+LIB_DIR = Path(__file__).resolve().parents[1] / "lib"
+if str(LIB_DIR) not in sys.path:
+    sys.path.insert(0, str(LIB_DIR))
+
+from screenplay_storage_layout import resolve_screenplay_cache_root  # noqa: E402
+
 
 CATEGORY_FILES = {
     "characters": "角色记录.json",
@@ -45,7 +51,7 @@ def read_records(path: Path) -> list[dict[str, object]]:
 
 
 def load_records(root: Path) -> list[tuple[str, dict[str, object]]]:
-    registry = root / "cache" / "累计记录"
+    registry = resolve_screenplay_cache_root(root) / "累计记录"
     records: list[tuple[str, dict[str, object]]] = []
     for category, filename in CATEGORY_FILES.items():
         records.extend((category, record) for record in read_records(registry / filename))

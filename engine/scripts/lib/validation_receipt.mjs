@@ -8,9 +8,10 @@ import {
   parseJsonText,
   readStableFileSnapshot,
 } from "./pipeline_runtime.mjs";
+import { resolveScreenplayCacheRoot } from "./screenplay-storage-layout.mjs";
 
 export const VALIDATION_RECEIPT_VERSION = 1;
-export const VALIDATOR_PROTOCOL_VERSION = 5;
+export const VALIDATOR_PROTOCOL_VERSION = 6;
 
 const RECEIPT_FIELDS = Object.freeze([
   "version",
@@ -35,7 +36,7 @@ const asRootRelativePath = (root, target) => {
   return relative;
 };
 
-const readExpectedValidationPaths = async (skillRoot) => {
+const readExpectedValidationPaths = async (skillRoot, cacheRoot) => {
   const manifestPath = path.join(
     skillRoot,
     "scripts",
@@ -47,16 +48,16 @@ const readExpectedValidationPaths = async (skillRoot) => {
     "资产校验输入清单",
   );
   if (
-    !hasExactKeys(manifest, ["version", "fixedRootRelativePaths"]) ||
-    manifest.version !== 1 ||
-    !Array.isArray(manifest.fixedRootRelativePaths) ||
-    manifest.fixedRootRelativePaths.length === 0
+    !hasExactKeys(manifest, ["version", "fixedScreenplayRelativePaths"]) ||
+    manifest.version !== 2 ||
+    !Array.isArray(manifest.fixedScreenplayRelativePaths) ||
+    manifest.fixedScreenplayRelativePaths.length === 0
   ) {
     throw new Error("资产校验输入清单结构或版本无效");
   }
 
   const expected = new Set();
-  for (const relative of manifest.fixedRootRelativePaths) {
+  for (const relative of manifest.fixedScreenplayRelativePaths) {
     if (
       typeof relative !== "string" ||
       !relative ||
@@ -66,10 +67,10 @@ const readExpectedValidationPaths = async (skillRoot) => {
     ) {
       throw new Error(`资产校验输入清单路径不安全：${relative}`);
     }
-    expected.add(relative);
+    expected.add(asRootRelativePath(skillRoot, path.join(cacheRoot, ...relative.split("/"))));
   }
 
-  const progressPath = path.join(skillRoot, "cache", "阅读进度.json");
+  const progressPath = path.join(cacheRoot, "阅读进度.json");
   const progress = parseJsonText(await fs.readFile(progressPath, "utf8"), "阅读进度");
   const episodes = progress?.discoveredEpisodes;
   if (
@@ -81,8 +82,8 @@ const readExpectedValidationPaths = async (skillRoot) => {
   }
   for (const episode of episodes) {
     const filename = `第${String(episode).padStart(3, "0")}集.json`;
-    expected.add(`cache/单集原文/${filename}`);
-    expected.add(`cache/单集分析/${filename}`);
+    expected.add(asRootRelativePath(skillRoot, path.join(cacheRoot, "单集原文", filename)));
+    expected.add(asRootRelativePath(skillRoot, path.join(cacheRoot, "单集分析", filename)));
   }
 
   const screenplayRoot = path.join(skillRoot, "剧本");
@@ -134,8 +135,9 @@ const validateReceiptShape = (receipt) => {
 };
 
 export const requireCurrentValidationReceipt = async (skillRoot) => {
-  const root = path.resolve(skillRoot);
-  const receiptPath = path.join(root, "cache", ".validation_receipt.json");
+  const root = await fs.realpath(path.resolve(skillRoot));
+  const cacheRoot = await resolveScreenplayCacheRoot(root);
+  const receiptPath = path.join(cacheRoot, ".validation_receipt.json");
   let receipt;
   try {
     receipt = parseJsonText(await fs.readFile(receiptPath, "utf8"), "资产校验回执");
@@ -146,7 +148,7 @@ export const requireCurrentValidationReceipt = async (skillRoot) => {
     throw error;
   }
   const receiptPaths = validateReceiptShape(receipt);
-  const expectedPaths = await readExpectedValidationPaths(root);
+  const expectedPaths = await readExpectedValidationPaths(root, cacheRoot);
   if (
     receiptPaths.size !== expectedPaths.size ||
     [...expectedPaths].some((relative) => !receiptPaths.has(relative))

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { lstat, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 
 import { createPrototypeServer } from '../src/server/server.mjs';
 import {
+  acquirePipelineLock,
   acquireProjectExecutionLease,
   releaseProjectExecutionLease
 } from '../engine/scripts/lib/pipeline_runtime.mjs';
@@ -103,7 +104,7 @@ const runSplit = async (baseUrl, projectId) => {
   assert.fail('split task did not finish in 30 seconds');
 };
 
-test('stage timing API persists readable elapsed seconds inside the selected project Cache', async (context) => {
+test('stage timing API persists readable elapsed seconds inside the selected project state', async (context) => {
   const softwareRoot = await makeRoot();
   context.after(() => rm(softwareRoot, { recursive: true, force: true }));
   const baseUrl = await startSoftwareServer(softwareRoot, context);
@@ -119,7 +120,7 @@ test('stage timing API persists readable elapsed seconds inside the selected pro
   assert.equal(saved.response.status, 200);
   assert.deepEqual(saved.body.data.stages, { analysis: 5673, 'world-overview': 473 });
   const projectFile = path.join(
-    softwareRoot, 'workspace', 'projects', project.projectId, 'cache', '阶段用时.json'
+    softwareRoot, 'workspace', 'projects', project.projectId, 'state', 'metrics', '阶段用时.json'
   );
   assert.deepEqual(JSON.parse(await readFile(projectFile, 'utf8')).stages, {
     analysis: 5673,
@@ -135,7 +136,7 @@ test('a persisted ImageGen execution lease rejects task POST before task history
   const baseUrl = await startSoftwareServer(softwareRoot, context);
   const project = await createProject(baseUrl, '出图占用项目');
   const cacheDir = path.join(
-    softwareRoot, 'workspace', 'projects', project.projectId, 'cache'
+    softwareRoot, 'workspace', 'projects', project.projectId, 'cache', 'screenplay'
   );
   const executionId = `execution-${'f'.repeat(32)}`;
   await acquireProjectExecutionLease(cacheDir, {
@@ -205,14 +206,18 @@ test('software mode creates isolated projects, imports scripts, runs real split,
   const projectsRoot = path.join(softwareRoot, 'workspace', 'projects');
   const alphaRoot = path.join(projectsRoot, alpha.projectId);
   const betaRoot = path.join(projectsRoot, beta.projectId);
-  const [alphaProgress, betaProgress, alphaEpisode, betaEpisode] = await Promise.all([
-    readFile(path.join(alphaRoot, 'cache', '阅读进度.json'), 'utf8').then(JSON.parse),
-    readFile(path.join(betaRoot, 'cache', '阅读进度.json'), 'utf8').then(JSON.parse),
-    readFile(path.join(alphaRoot, 'cache', '单集原文', '第001集.json'), 'utf8'),
-    readFile(path.join(betaRoot, 'cache', '单集原文', '第001集.json'), 'utf8')
+  const [alphaProgress, betaProgress, alphaManifest, betaManifest, alphaEpisode, betaEpisode] = await Promise.all([
+    readFile(path.join(alphaRoot, 'cache', 'screenplay', '阅读进度.json'), 'utf8').then(JSON.parse),
+    readFile(path.join(betaRoot, 'cache', 'screenplay', '阅读进度.json'), 'utf8').then(JSON.parse),
+    readFile(path.join(alphaRoot, 'cache', 'screenplay', 'screenplay-manifest.json'), 'utf8').then(JSON.parse),
+    readFile(path.join(betaRoot, 'cache', 'screenplay', 'screenplay-manifest.json'), 'utf8').then(JSON.parse),
+    readFile(path.join(alphaRoot, 'cache', 'screenplay', '单集原文', '第001集.json'), 'utf8'),
+    readFile(path.join(betaRoot, 'cache', 'screenplay', '单集原文', '第001集.json'), 'utf8')
   ]);
   assert.deepEqual(alphaProgress.discoveredEpisodes, [1, 2]);
   assert.deepEqual(betaProgress.discoveredEpisodes, [1]);
+  assert.deepEqual(alphaManifest.sourceManifest, alphaProgress.sourceManifest);
+  assert.deepEqual(betaManifest.sourceManifest, betaProgress.sourceManifest);
   assert.match(alphaEpisode, /甲项目内容/u);
   assert.doesNotMatch(alphaEpisode, /乙项目独有内容/u);
   assert.match(betaEpisode, /乙项目独有内容/u);
@@ -286,6 +291,16 @@ test('fixed project PATCH and DELETE routes rename and remove only the bound iso
   });
   assert.equal(bodyRejected.response.status, 400);
   assert.equal((await lstat(alphaRoot)).isDirectory(), true);
+
+  const cacheDir = path.join(alphaRoot, 'cache', 'screenplay');
+  await mkdir(cacheDir, { recursive: true });
+  const resumable = await acquirePipelineLock(path.join(cacheDir, '.pipeline.lock'), {
+    kind: 'analysis_episode', key: 'episode:1', leaseMode: 'durable'
+  });
+  await writeFile(path.join(cacheDir, '阅读进度.json'), `${JSON.stringify({
+    status: 'in_progress', currentEpisode: 1, currentSessionToken: resumable.token,
+    discoveredEpisodes: [1], completedEpisodes: []
+  }, null, 2)}\n`, 'utf8');
 
   const deleted = await jsonRequest(`${baseUrl}/api/projects/${alpha.projectId}`, { method: 'DELETE' });
   assert.equal(deleted.response.status, 200);

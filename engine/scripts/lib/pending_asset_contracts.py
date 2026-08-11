@@ -232,10 +232,15 @@ def load_progress(
     return set(discovered), discovered
 
 
-def assert_no_downstream_artifacts(root: Path) -> None:
+def assert_no_downstream_artifacts(root: Path, cache: Path | None = None) -> None:
+    cache_root = cache if cache is not None else root / "cache"
     existing = []
     for relative in DOWNSTREAM_PATHS:
-        path = root / relative
+        path = (
+            cache_root.joinpath(*relative.parts[1:])
+            if relative.parts and relative.parts[0] == "cache"
+            else root / relative
+        )
         if not path.exists():
             continue
         placeholder = EMPTY_DOWNSTREAM_PLACEHOLDERS.get(relative)

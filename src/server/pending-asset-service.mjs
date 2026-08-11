@@ -8,6 +8,7 @@ import {
   terminateProcessTree,
   waitForProcessTreeTermination
 } from './pipeline-task/process-tree.mjs';
+import { resolveProjectScreenplayRoot } from './project-storage/layout.mjs';
 
 const PROJECT_ID_PATTERN = /^(?=.{1,64}$)[A-Za-z0-9](?:[A-Za-z0-9_-]*[A-Za-z0-9])?$/u;
 const MAX_CACHE_JSON_BYTES = 16 * 1024 * 1024;
@@ -377,12 +378,13 @@ export function createPendingAssetService({
   const getState = async ({ projectId } = {}) => {
     const id = assertProjectId(projectId);
     const projectRoot = await canonicalProjectRoot(await resolveProjectRoot(id));
+    const cacheRoot = await resolveProjectScreenplayRoot(projectRoot);
     const [pending, progress, overview, ...groups] = await Promise.all([
-      readProjectJson(projectRoot, ['cache', '待确认记录.json'], '待确认记录', { optional: true }),
-      readProjectJson(projectRoot, ['cache', '阅读进度.json'], '阅读进度', { optional: true }),
-      readProjectJson(projectRoot, ['cache', '世界观总览.json'], '世界观总览', { optional: true }),
+      readProjectJson(cacheRoot, ['待确认记录.json'], '待确认记录', { optional: true }),
+      readProjectJson(cacheRoot, ['阅读进度.json'], '阅读进度', { optional: true }),
+      readProjectJson(cacheRoot, ['世界观总览.json'], '世界观总览', { optional: true }),
       ...Object.values(CATEGORY_FILES).map((filename) => (
-        readProjectJson(projectRoot, ['cache', '累计记录', filename], filename, { optional: true })
+        readProjectJson(cacheRoot, ['累计记录', filename], filename, { optional: true })
       ))
     ]);
     const snapshot = pendingStateSnapshot(pending, progress, overview);
@@ -436,10 +438,11 @@ export function createPendingAssetService({
         }
         let candidate = decision;
         if (legacy) {
+          const cacheRoot = await resolveProjectScreenplayRoot(projectRoot);
           const [pending, progress, overview] = await Promise.all([
-            readProjectJson(projectRoot, ['cache', '待确认记录.json'], '待确认记录'),
-            readProjectJson(projectRoot, ['cache', '阅读进度.json'], '阅读进度'),
-            readProjectJson(projectRoot, ['cache', '世界观总览.json'], '世界观总览')
+            readProjectJson(cacheRoot, ['待确认记录.json'], '待确认记录'),
+            readProjectJson(cacheRoot, ['阅读进度.json'], '阅读进度'),
+            readProjectJson(cacheRoot, ['世界观总览.json'], '世界观总览')
           ]);
           const snapshot = pendingStateSnapshot(pending, progress, overview);
           if (!snapshot.ready) {

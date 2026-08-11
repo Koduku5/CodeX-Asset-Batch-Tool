@@ -16,8 +16,8 @@ const json = (value) => `${JSON.stringify(value, null, 2)}\n`;
 const makeFixture = async (context, options = {}) => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'ka-execution-coordinator-'));
   context.after(() => rm(root, { recursive: true, force: true }));
-  const cacheDir = path.join(root, 'cache');
-  await mkdir(cacheDir);
+  const cacheDir = path.join(root, 'cache', 'screenplay');
+  await mkdir(cacheDir, { recursive: true });
   const coordinator = createProjectExecutionCoordinator({
     resolveProjectRoot: async () => root,
     now: () => new Date('2026-08-10T01:00:00.000Z'),
@@ -106,6 +106,17 @@ test('analysis resume remains allowed and server operations share the same proje
     discoveredEpisodes: [1],
     completedEpisodes: []
   }), 'utf8');
+  await assert.rejects(
+    coordinator.withProjectExecution('project-a', async () => {}),
+    (error) => error.code === 'PROJECT_TASK_BUSY'
+  );
+  let deletionLease;
+  await coordinator.withProjectDeletion('project-a', async () => {
+    deletionLease = await readProjectExecutionLease(cacheDir);
+  });
+  assert.equal(deletionLease.owner, 'server-operation');
+  assert.equal(deletionLease.action, 'delete-project');
+  assert.equal(await readProjectExecutionLease(cacheDir), null);
   const pipeline = await coordinator.acquirePipelineTask({
     projectId: 'project-a', action: 'run-full-pipeline'
   });

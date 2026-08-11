@@ -24,7 +24,7 @@ const makeRoot = async (context) => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'ka-workbook-scope-'));
   context.after(() => rm(root, { recursive: true, force: true }));
   await Promise.all([
-    mkdir(path.join(root, 'cache'), { recursive: true }),
+    mkdir(path.join(root, 'cache', 'screenplay'), { recursive: true }),
     mkdir(path.join(root, '输出'), { recursive: true })
   ]);
   return root;
@@ -48,7 +48,7 @@ test('an existing full workbook can never be shrunk to a scoped workbook', async
   const root = await makeRoot(context);
   await Promise.all([
     writeFile(path.join(root, '输出', '剧本资产制表.xlsx'), 'existing full workbook'),
-    writeFile(path.join(root, 'cache', '资产表范围.json'), `${JSON.stringify(scopeReceipt('full'))}\n`)
+    writeFile(path.join(root, 'cache', 'screenplay', '资产表范围.json'), `${JSON.stringify(scopeReceipt('full'))}\n`)
   ]);
   const result = await runBuilder(root, [
     '--episode-start=1', '--episode-end=3', '--asset-types=characters,scenes'
@@ -78,7 +78,7 @@ test('scoped workbook arguments require one valid inclusive range and fixed asse
 
 test('an unresolved pending asset blocks workbook generation before validation', async (context) => {
   const root = await makeRoot(context);
-  await writeFile(path.join(root, 'cache', '待确认记录.json'), `${JSON.stringify([{
+  await writeFile(path.join(root, 'cache', 'screenplay', '待确认记录.json'), `${JSON.stringify([{
     pendingId: 'PENDING-CHAR-test',
     status: 'pending',
     candidate: '待确认角色'

@@ -218,7 +218,9 @@ test('formal reference-image and builtin-batch HTTP bridges isolate projects and
   assert.deepEqual(savedBatch.body.data.selectedReferenceIdsBySheet['场景'], [referenceId]);
   assertNoPrivateResponseData(savedBatch.body, 'builtin batch save receipt');
 
-  const presetPath = path.join(softwareRoot, 'workspace', 'projects', alpha.projectId, 'cache', '内置提示词预设.json');
+  const presetPath = path.join(
+    softwareRoot, 'workspace', 'projects', alpha.projectId, 'cache', 'screenplay', '内置提示词预设.json'
+  );
   const persistedPreset = JSON.parse(await readFile(presetPath, 'utf8'));
   assert.equal(typeof persistedPreset.promptOverridesBySheet['场景'].promptText, 'string');
   assert.equal(persistedPreset.promptOverridesBySheet['场景'].promptText.length > 0, true);

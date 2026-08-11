@@ -7,11 +7,33 @@ namespace KA.PromptStudio.Desktop;
 
 internal static class Program
 {
-    private const string Owner = "Koduku5";
-    private const string Repository = "KA-Asset-Batch-Releases";
+    private const string BaseUrl = "https://git.dopamine.video";
+    private const string Owner = "vault";
+    private const string Repository = "koduku5";
 
-    private static async Task Main()
+    private static async Task Main(string[] args)
     {
+        if (args is ["--live", var liveConfigurationPath])
+        {
+            using var handler = new HttpClientHandler
+            {
+                AllowAutoRedirect = false,
+                AutomaticDecompression = DecompressionMethods.None
+            };
+            using var updater = new ReleaseUpdater(
+                handler,
+                liveConfigurationPath,
+                Path.Combine(Path.GetTempPath(), "ka-asset-batch-updater-live"));
+            var result = await updater.CheckAsync();
+            Console.WriteLine(JsonSerializer.Serialize(new
+            {
+                status = result.Status.ToString(),
+                result.Message,
+                currentVersion = result.CurrentVersion.ToString(),
+                availableVersion = result.Update?.Version.ToString()
+            }));
+            return;
+        }
         var testRoot = Path.Combine(
             Path.GetTempPath(),
             "ka-asset-batch-updater-tests",
@@ -22,13 +44,19 @@ internal static class Program
             var configurationPath = Path.Combine(testRoot, "update-config.json");
             await File.WriteAllTextAsync(configurationPath, JsonSerializer.Serialize(new
             {
-                schemaVersion = 1,
+                schemaVersion = 2,
                 enabled = true,
+                provider = "gitea",
+                baseUrl = BaseUrl,
                 owner = Owner,
                 repository = Repository
             }));
 
             await DownloadsAndVerifiesAValidRelease(configurationPath, testRoot);
+            await ClassifiesMissingManifestAsInvalidRelease(configurationPath, testRoot);
+            await ClassifiesMissingOrPrivateReleaseAsInvalidRelease(configurationPath, testRoot);
+            await RejectsAPreRelease(configurationPath, testRoot);
+            await RejectsAnUntrustedMetadataAsset(configurationPath, testRoot);
             await RejectsAnUntrustedRedirect(configurationPath, testRoot);
             await RejectsAChecksumMismatch(configurationPath, testRoot);
             await RejectsAnInvalidTag(configurationPath, testRoot);
@@ -49,6 +77,58 @@ internal static class Program
         }
     }
 
+    private static async Task ClassifiesMissingManifestAsInvalidRelease(
+        string configurationPath,
+        string testRoot)
+    {
+        var fixture = ReleaseFixture.Create("1.1.0");
+        using var handler = new FixtureHandler(fixture, manifestNotFound: true);
+        using var updater = new ReleaseUpdater(
+            handler,
+            configurationPath,
+            Path.Combine(testRoot, "missing-manifest"));
+        var check = await updater.CheckAsync();
+        Equal(UpdateCheckStatus.InvalidRelease, check.Status, "missing manifest classification");
+    }
+
+    private static async Task ClassifiesMissingOrPrivateReleaseAsInvalidRelease(
+        string configurationPath,
+        string testRoot)
+    {
+        var fixture = ReleaseFixture.Create("1.1.0");
+        using var handler = new FixtureHandler(fixture, releaseNotFound: true);
+        using var updater = new ReleaseUpdater(
+            handler,
+            configurationPath,
+            Path.Combine(testRoot, "missing-release"));
+        var check = await updater.CheckAsync();
+        Equal(UpdateCheckStatus.InvalidRelease, check.Status, "missing or private release classification");
+    }
+
+    private static async Task RejectsAPreRelease(string configurationPath, string testRoot)
+    {
+        var fixture = ReleaseFixture.Create("1.1.0");
+        using var handler = new FixtureHandler(fixture, prerelease: true);
+        using var updater = new ReleaseUpdater(
+            handler,
+            configurationPath,
+            Path.Combine(testRoot, "prerelease"));
+        var check = await updater.CheckAsync();
+        Equal(UpdateCheckStatus.InvalidRelease, check.Status, "pre-release rejection");
+    }
+
+    private static async Task RejectsAnUntrustedMetadataAsset(string configurationPath, string testRoot)
+    {
+        var fixture = ReleaseFixture.Create("1.1.0");
+        using var handler = new FixtureHandler(fixture, untrustedMetadataAsset: true);
+        using var updater = new ReleaseUpdater(
+            handler,
+            configurationPath,
+            Path.Combine(testRoot, "metadata-url"));
+        var check = await updater.CheckAsync();
+        Equal(UpdateCheckStatus.InvalidRelease, check.Status, "untrusted metadata asset rejection");
+    }
+
     private static async Task DownloadsAndVerifiesAValidRelease(string configurationPath, string testRoot)
     {
         var fixture = ReleaseFixture.Create("1.1.0");
@@ -65,7 +145,7 @@ internal static class Program
         await File.WriteAllTextAsync(partialOnStartup, "partial");
         await File.WriteAllTextAsync(unrelatedFile, "keep");
         await File.WriteAllTextAsync(nestedInstaller, "keep nested");
-        using var updater = new GitHubReleaseUpdater(
+        using var updater = new ReleaseUpdater(
             handler,
             configurationPath,
             output,
@@ -116,7 +196,7 @@ internal static class Program
     {
         var fixture = ReleaseFixture.Create("1.2.0");
         using var handler = new FixtureHandler(fixture, untrustedRedirect: true);
-        using var updater = new GitHubReleaseUpdater(
+        using var updater = new ReleaseUpdater(
             handler,
             configurationPath,
             Path.Combine(testRoot, "redirect"));
@@ -131,7 +211,7 @@ internal static class Program
         var fixture = ReleaseFixture.Create("1.3.0", checksumMatches: false);
         using var handler = new FixtureHandler(fixture);
         var output = Path.Combine(testRoot, "checksum");
-        using var updater = new GitHubReleaseUpdater(handler, configurationPath, output);
+        using var updater = new ReleaseUpdater(handler, configurationPath, output);
         var check = await updater.CheckAsync();
         var download = await updater.DownloadAsync(check.Update!);
         Equal(UpdateDownloadStatus.IntegrityError, download.Status, "checksum mismatch rejection");
@@ -140,9 +220,9 @@ internal static class Program
 
     private static async Task RejectsAnInvalidTag(string configurationPath, string testRoot)
     {
-        var fixture = ReleaseFixture.Create("1.4.0", tagPrefix: "");
+        var fixture = ReleaseFixture.Create("1.4.0", manifestVersion: "v1.4.0");
         using var handler = new FixtureHandler(fixture);
-        using var updater = new GitHubReleaseUpdater(
+        using var updater = new ReleaseUpdater(
             handler,
             configurationPath,
             Path.Combine(testRoot, "tag"));
@@ -156,7 +236,7 @@ internal static class Program
         using var handler = new FixtureHandler(fixture);
         var output = Path.Combine(testRoot, "cache-root-is-file");
         await File.WriteAllTextAsync(output, "not a directory");
-        using var updater = new GitHubReleaseUpdater(
+        using var updater = new ReleaseUpdater(
             handler,
             configurationPath,
             output,
@@ -189,7 +269,7 @@ internal static class Program
         {
             var fixture = ReleaseFixture.Create("1.7.0");
             using var handler = new FixtureHandler(fixture);
-            using var updater = new GitHubReleaseUpdater(handler, configurationPath, candidateRoot);
+            using var updater = new ReleaseUpdater(handler, configurationPath, candidateRoot);
             var check = await updater.CheckAsync();
             Equal(UpdateCheckStatus.StorageError, check.Status, "candidate reparse rejection");
             Equal(0, handler.RequestCount, "candidate reparse fails before network access");
@@ -218,7 +298,7 @@ internal static class Program
         {
             var fixture = ReleaseFixture.Create("1.8.0");
             using var handler = new FixtureHandler(fixture);
-            using var updater = new GitHubReleaseUpdater(handler, configurationPath, rootLink);
+            using var updater = new ReleaseUpdater(handler, configurationPath, rootLink);
             var check = await updater.CheckAsync();
             Equal(UpdateCheckStatus.StorageError, check.Status, "root reparse rejection");
             Equal(0, handler.RequestCount, "root reparse fails before network access");
@@ -238,7 +318,7 @@ internal static class Program
     {
         var fixture = ReleaseFixture.Create("1.5.0");
         using var handler = new FixtureHandler(fixture);
-        using var updater = new GitHubReleaseUpdater(
+        using var updater = new ReleaseUpdater(
             handler,
             configurationPath,
             Path.Combine(testRoot, "cancel"));
@@ -275,60 +355,51 @@ internal static class Program
         string TagName,
         string InstallerName,
         byte[] InstallerBytes,
-        byte[] ChecksumBytes,
         string Sha256,
-        byte[] ReleaseJson)
+        byte[] ManifestJson)
     {
         public static ReleaseFixture Create(
             string version,
             bool checksumMatches = true,
-            string tagPrefix = "v")
+            string? manifestVersion = null)
         {
-            var tag = tagPrefix + version;
+            var tag = "v" + version;
             var installerName = $"KA-Asset-Batch-Setup-{version}.exe";
             var installerBytes = Encoding.UTF8.GetBytes($"fixture-installer-{version}");
             var sha256 = Convert.ToHexString(SHA256.HashData(installerBytes)).ToLowerInvariant();
             var publishedHash = checksumMatches ? sha256 : new string('0', 64);
-            var checksumBytes = Encoding.ASCII.GetBytes($"{publishedHash}  {installerName}\n");
-            var baseUrl = $"https://github.com/{Owner}/{Repository}/releases/download/{tag}";
-            var releaseJson = JsonSerializer.SerializeToUtf8Bytes(new
+            var manifestPayload = JsonSerializer.SerializeToUtf8Bytes(new
             {
-                tag_name = tag,
-                draft = false,
-                prerelease = false,
-                published_at = "2026-08-10T00:00:00Z",
-                assets = new object[]
+                schemaVersion = 1,
+                product = "KA Asset Batch",
+                version = manifestVersion ?? version,
+                target = "win-x64",
+                asset = new
                 {
-                    new
-                    {
-                        name = installerName,
-                        size = installerBytes.Length,
-                        state = "uploaded",
-                        browser_download_url = $"{baseUrl}/{installerName}"
-                    },
-                    new
-                    {
-                        name = "SHA256SUMS.txt",
-                        size = checksumBytes.Length,
-                        state = "uploaded",
-                        browser_download_url = $"{baseUrl}/SHA256SUMS.txt"
-                    }
-                }
+                    name = installerName,
+                    bytes = installerBytes.Length,
+                    sha256 = publishedHash
+                },
+                checksumAsset = "SHA256SUMS.txt"
             });
+            var manifestJson = Encoding.UTF8.GetPreamble().Concat(manifestPayload).ToArray();
             return new ReleaseFixture(
                 version,
                 tag,
                 installerName,
                 installerBytes,
-                checksumBytes,
                 sha256,
-                releaseJson);
+                manifestJson);
         }
     }
 
     private sealed class FixtureHandler(
         ReleaseFixture fixture,
-        bool untrustedRedirect = false) : HttpMessageHandler
+        bool untrustedRedirect = false,
+        bool manifestNotFound = false,
+        bool releaseNotFound = false,
+        bool prerelease = false,
+        bool untrustedMetadataAsset = false) : HttpMessageHandler
     {
         public int RequestCount { get; private set; }
 
@@ -339,30 +410,81 @@ internal static class Program
             cancellationToken.ThrowIfCancellationRequested();
             RequestCount++;
             var uri = request.RequestUri ?? throw new InvalidOperationException("fixture request URI missing");
-            if (uri.Host == "api.github.com")
-                return Task.FromResult(Response(HttpStatusCode.OK, request, fixture.ReleaseJson));
+            if (!string.Equals(uri.Host, new Uri(BaseUrl).Host, StringComparison.OrdinalIgnoreCase))
+                return Task.FromResult(Response(HttpStatusCode.NotFound, request, Array.Empty<byte>()));
 
-            if (uri.Host == "github.com")
+            var latestPath = $"/api/v1/repos/{Owner}/{Repository}/releases/latest";
+            if (uri.AbsolutePath == latestPath)
             {
-                var isChecksum = uri.AbsolutePath.EndsWith("/SHA256SUMS.txt", StringComparison.Ordinal);
-                var target = untrustedRedirect
-                    ? new Uri("https://example.invalid/untrusted")
-                    : new Uri($"https://release-assets.githubusercontent.com/github-production-release-asset/1/{(isChecksum ? "checksums" : "installer")}?token=test");
-                var redirect = Response(HttpStatusCode.Found, request, Array.Empty<byte>());
-                redirect.Headers.Location = target;
-                return Task.FromResult(redirect);
+                if (releaseNotFound)
+                    return Task.FromResult(Response(HttpStatusCode.NotFound, request, Array.Empty<byte>()));
+
+                var assets = new List<object>
+                {
+                    Asset(fixture.InstallerName, fixture.InstallerBytes.Length, untrustedMetadataAsset),
+                    Asset("SHA256SUMS.txt", fixture.Sha256.Length + fixture.InstallerName.Length + 3)
+                };
+                if (!manifestNotFound)
+                    assets.Add(Asset("update-manifest.json", fixture.ManifestJson.Length));
+                var release = JsonSerializer.SerializeToUtf8Bytes(new
+                {
+                    tag_name = fixture.TagName,
+                    draft = false,
+                    prerelease,
+                    published_at = "2026-08-11T00:00:00Z",
+                    assets
+                });
+                return Task.FromResult(Response(HttpStatusCode.OK, request, release));
             }
 
-            if (uri.Host == "release-assets.githubusercontent.com")
+            const string attachmentPrefix = "/attachments/";
+            if (uri.AbsolutePath.StartsWith(attachmentPrefix, StringComparison.Ordinal))
             {
-                var content = uri.AbsolutePath.EndsWith("/checksums", StringComparison.Ordinal)
-                    ? fixture.ChecksumBytes
-                    : fixture.InstallerBytes;
+                var providerAssetId = Uri.UnescapeDataString(uri.AbsolutePath[attachmentPrefix.Length..]);
+                var name = providerAssetId switch
+                {
+                    "11111111-1111-1111-1111-111111111111" => fixture.InstallerName,
+                    "22222222-2222-2222-2222-222222222222" => "SHA256SUMS.txt",
+                    "33333333-3333-3333-3333-333333333333" => "update-manifest.json",
+                    _ => string.Empty
+                };
+                if (name == fixture.InstallerName && untrustedRedirect)
+                {
+                    var redirect = Response(HttpStatusCode.Found, request, Array.Empty<byte>());
+                    redirect.Headers.Location = new Uri("https://example.invalid/untrusted");
+                    return Task.FromResult(redirect);
+                }
+                var content = name switch
+                {
+                    "update-manifest.json" => fixture.ManifestJson,
+                    "SHA256SUMS.txt" => Encoding.UTF8.GetBytes($"{fixture.Sha256}  {fixture.InstallerName}\n"),
+                    _ when name == fixture.InstallerName => fixture.InstallerBytes,
+                    _ => Array.Empty<byte>()
+                };
+                if (content.Length == 0)
+                    return Task.FromResult(Response(HttpStatusCode.NotFound, request, content));
                 return Task.FromResult(Response(HttpStatusCode.OK, request, content));
             }
 
             return Task.FromResult(Response(HttpStatusCode.NotFound, request, Array.Empty<byte>()));
         }
+
+        private static object Asset(string name, int size, bool untrusted = false) => new
+        {
+            name,
+            size,
+            uuid = AssetUuid(name),
+            browser_download_url = untrusted
+                ? $"https://example.invalid/{Uri.EscapeDataString(name)}"
+                : $"{BaseUrl}/attachments/{AssetUuid(name)}"
+        };
+
+        private static string AssetUuid(string name) => name switch
+        {
+            "SHA256SUMS.txt" => "22222222-2222-2222-2222-222222222222",
+            "update-manifest.json" => "33333333-3333-3333-3333-333333333333",
+            _ => "11111111-1111-1111-1111-111111111111"
+        };
 
         private static HttpResponseMessage Response(
             HttpStatusCode status,

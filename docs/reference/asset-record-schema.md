@@ -13,7 +13,7 @@
 
 ## 来源与进度
 
-`阅读进度.json` 的 `sourceManifest` 保存每个剧本文件的 `name`、`size`、`sha256`；`episodeManifest` 保存每个 `单集原文/第NNN集.json` 的集数和 canonical JSON SHA-256。开始、同步、完成和最终校验都会复核两层指纹，防止源文件未变但切分 Cache 被误改。来源变化必须先重置，禁止把不同剧或同名改稿继续写入旧 Cache。`pipelineStartedAt` 由脚本记录本轮流水线的开始时间，供进度窗口计算总耗时；Agent 不手填。
+`cache/screenplay-manifest.json` 是剧本来源身份的所有权清单，使用独立协议版本并保存每个剧本文件的 `name`、`size`、`sha256`。`阅读进度.json` 暂时保留同一份 `sourceManifest` 作为运行期兼容镜像，并通过 `episodeManifest` 保存每个 `单集原文/第NNN集.json` 的集数和 canonical JSON SHA-256。切分会在同一个可恢复事务中提交 manifest、进度与单集原文；两份来源指纹不一致时失败关闭。开始、同步、完成和最终校验继续复核来源与单集指纹，防止源文件未变但切分 Cache 被误改。来源变化必须先重置，禁止把不同剧或同名改稿继续写入旧 Cache。`pipelineStartedAt` 由脚本记录本轮流水线的开始时间，供进度窗口计算总耗时；Agent 不手填。
 
 阅读进度只能由脚本更新。Agent 不手动改写，也不得跳过 `start → 保存单集分析 → sync → complete`。`start` 把当前分析会话令牌写入 `currentSessionToken`；`sync` 与 `complete` 必须同时核对阅读进度和持久分析锁中的令牌。中断后只有显式 `start <集数> --resume` 才能轮换令牌；完成时 `currentSessionToken` 与 `currentResumedAt` 都恢复为 `null`。
 

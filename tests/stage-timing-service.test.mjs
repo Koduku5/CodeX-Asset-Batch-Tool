@@ -12,7 +12,7 @@ import {
 
 const makeRoot = async () => mkdtemp(path.join(os.tmpdir(), 'ka-stage-timing-'));
 
-test('stage timing service persists one readable project Cache file and restores it', async (context) => {
+test('stage timing service persists owned project state and restores it', async (context) => {
   const root = await makeRoot();
   context.after(() => rm(root, { recursive: true, force: true }));
   const service = createStageTimingService({
@@ -30,7 +30,7 @@ test('stage timing service persists one readable project Cache file and restores
     stages: { analysis: 5673, 'world-overview': 473 }
   });
   assert.deepEqual(saved.stages, { analysis: 5673, 'world-overview': 473 });
-  assert.deepEqual(JSON.parse(await readFile(path.join(root, 'cache', STAGE_TIMING_FILENAME), 'utf8')), {
+  assert.deepEqual(JSON.parse(await readFile(path.join(root, 'state', 'metrics', STAGE_TIMING_FILENAME), 'utf8')), {
     version: 1,
     updatedAt: '2026-08-07T12:00:00.000Z',
     stages: { analysis: 5673, 'world-overview': 473 }
@@ -41,7 +41,7 @@ test('stage timing service persists one readable project Cache file and restores
   });
 });
 
-test('stage timing service rejects unknown stages and unsafe Cache files', async (context) => {
+test('stage timing service reads legacy Cache state and rejects invalid files', async (context) => {
   const root = await makeRoot();
   context.after(() => rm(root, { recursive: true, force: true }));
   const service = createStageTimingService({ resolveProjectRoot: async () => root });
@@ -51,6 +51,12 @@ test('stage timing service rejects unknown stages and unsafe Cache files', async
     (error) => error instanceof StageTimingServiceError && error.code === 'INVALID_STAGE_TIMINGS'
   );
   await mkdir(path.join(root, 'cache'), { recursive: true });
+  await writeFile(path.join(root, 'cache', STAGE_TIMING_FILENAME), JSON.stringify({
+    version: 1,
+    updatedAt: '2026-08-06T00:00:00.000Z',
+    stages: { split: 12 }
+  }), 'utf8');
+  assert.deepEqual((await service.read({ projectId: 'project-alpha' })).stages, { split: 12 });
   await writeFile(path.join(root, 'cache', STAGE_TIMING_FILENAME), '{broken', 'utf8');
   await assert.rejects(
     service.read({ projectId: 'project-alpha' }),

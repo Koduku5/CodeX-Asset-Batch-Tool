@@ -12,6 +12,10 @@ from pipeline_protocol import (  # noqa: E402
     read_json,
     require_pipeline_lock,
 )
+from screenplay_storage_layout import (  # noqa: E402
+    ScreenplayStorageLayoutError,
+    resolve_screenplay_cache_root,
+)
 
 
 MAX_ANALYSIS_BYTES = 1024 * 1024
@@ -39,7 +43,10 @@ def main() -> None:
     if episode < 1:
         fail("episode 必须是正整数")
 
-    cache = root / "cache"
+    try:
+        cache = resolve_screenplay_cache_root(root)
+    except ScreenplayStorageLayoutError as exc:
+        fail(str(exc))
     progress = read_json(cache / "阅读进度.json")
     if not isinstance(progress, dict):
         fail("阅读进度顶层必须是对象")

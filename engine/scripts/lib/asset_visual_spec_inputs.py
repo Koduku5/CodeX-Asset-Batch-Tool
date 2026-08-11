@@ -7,7 +7,9 @@ from typing import NoReturn
 
 from pipeline_protocol import ProtocolError, read_json, recover_pending_transaction
 from source_manifest_protocol import build_source_manifest, validate_root_and_sources
+from screenplay_storage_layout import resolve_screenplay_cache_root
 from world_records_protocol import (
+    PAGE_SIZE,
     RECEIPT_FIELDS,
     canonical_sha256,
     facts_fingerprint,
@@ -103,6 +105,9 @@ def _overview(cache: Path, fail) -> tuple[dict[str, object], str]:
         or pagination.get("complete") is not True
         or pagination.get("nextOffset") is not None
         or pagination.get("factsFingerprint") != fact_fingerprint
+        or pagination.get("totalRecords") != len(records)
+        or pagination.get("pageSize") != PAGE_SIZE
+        or pagination.get("coveredOffsets") != list(range(0, len(records), PAGE_SIZE))
     ):
         fail("世界观分页尚未完整完成或已经失效")
     overview = _required_json(cache / "世界观总览.json", "世界观总览", fail)
@@ -200,7 +205,7 @@ def _assets(cache: Path, fail) -> tuple[dict[str, list[dict[str, object]]], list
 
 def load_visual_spec_inputs(root: Path, *, full_source_check: bool, fail) -> dict[str, object]:
     root, source_files = validate_root_and_sources(str(root))
-    cache = root / "cache"
+    cache = resolve_screenplay_cache_root(root)
     recover_pending_transaction(cache)
     reading = _analysis_complete(_required_json(cache / "阅读进度.json", "阅读进度", fail), fail)
     _validate_sources(source_files, reading, full=full_source_check, fail=fail)

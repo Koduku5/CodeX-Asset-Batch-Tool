@@ -15,6 +15,8 @@ internal enum UpdateConfigurationStatus
 internal sealed record UpdateConfiguration(
     int SchemaVersion,
     bool Enabled,
+    string Provider,
+    Uri BaseUri,
     string Owner,
     string Repository);
 
@@ -57,20 +59,22 @@ internal readonly record struct UpdateVersion(int Major, int Minor, int Patch) :
     public static bool operator >=(UpdateVersion left, UpdateVersion right) => left.CompareTo(right) >= 0;
 }
 
-internal sealed record GitHubReleaseAsset(
+internal sealed record ReleaseAsset(
     string Name,
     Uri DownloadUri,
-    long Size);
+    long Size,
+    string ProviderAssetId);
 
 internal sealed record AvailableUpdate(
+    Uri InstanceBaseUri,
     string Owner,
     string Repository,
     string TagName,
     UpdateVersion Version,
     Uri ReleasePageUri,
     DateTimeOffset? PublishedAt,
-    GitHubReleaseAsset Installer,
-    GitHubReleaseAsset Checksums);
+    ReleaseAsset Installer,
+    string ExpectedSha256);
 
 internal sealed record UpdateCheckResult(
     UpdateCheckStatus Status,

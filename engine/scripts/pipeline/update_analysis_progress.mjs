@@ -14,6 +14,7 @@ import {
   sha256,
   writeJsonAtomic,
 } from "../lib/pipeline_runtime.mjs";
+import { resolveScreenplayCacheRoot } from "../lib/screenplay-storage-layout.mjs";
 
 const [skillRootArg, action, episodeArg, ...flags] = process.argv.slice(2);
 const resumeRequested = flags.includes("--resume");
@@ -30,7 +31,7 @@ const episode = Number(episodeArg);
 if (!Number.isInteger(episode) || episode < 1) throw new Error(`无效集数：${episodeArg}`);
 
 const skillRoot = path.resolve(skillRootArg);
-const cacheDir = path.join(skillRoot, "cache");
+const cacheDir = await resolveScreenplayCacheRoot(skillRoot);
 const progressPath = path.join(cacheDir, "阅读进度.json");
 const analysisPath = path.join(cacheDir, "单集分析", `第${String(episode).padStart(3, "0")}集.json`);
 const originalPath = path.join(cacheDir, "单集原文", `第${String(episode).padStart(3, "0")}集.json`);

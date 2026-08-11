@@ -13,6 +13,11 @@ from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = REPO_ROOT / "engine" / "scripts" / "pipeline" / "asset_visual_specs.py"
+PAGE_WORLD_SCRIPT = REPO_ROOT / "engine" / "scripts" / "pipeline" / "page_world_records.py"
+FINALIZE_WORLD_SCRIPT = REPO_ROOT / "engine" / "scripts" / "pipeline" / "finalize_world_overview.py"
+VALIDATE_ASSETS_SCRIPT = REPO_ROOT / "engine" / "scripts" / "pipeline" / "validate_asset_records.py"
+BUILD_WORKBOOK_SCRIPT = REPO_ROOT / "engine" / "scripts" / "pipeline" / "build_workbook.mjs"
+WORKBOOK_TEMPLATE = REPO_ROOT / "engine" / "assets" / "Excel模板" / "剧本资产制表模板.xlsx"
 LIB_DIR = REPO_ROOT / "engine" / "scripts" / "lib"
 PIPELINE_DIR = SCRIPT.parent
 for module_dir in (LIB_DIR, PIPELINE_DIR):
@@ -172,6 +177,120 @@ class AssetVisualSpecsTest(unittest.TestCase):
         self.assertEqual(progress["completedAssetIds"], ["CHAR-008-EP1"])
         self.assertIsNone(progress["current"])
         self.assertTrue(self.run_script("next")["done"])
+
+    def test_empty_world_facts_finalize_and_keep_nonempty_assets_reachable(self) -> None:
+        write_json(self.root / "cache" / "累计记录" / "世界观记录.json", {"records": []})
+        page = subprocess.run(
+            [sys.executable, str(PAGE_WORLD_SCRIPT), str(self.root), "0"],
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        self.assertEqual(page.returncode, 0, page.stderr)
+        self.assertEqual(json.loads(page.stdout)["records"], [])
+        pagination = json.loads(
+            (self.root / "cache" / "世界观分页进度.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual((pagination["totalRecords"], pagination["coveredOffsets"]), (0, []))
+
+        empty_overview = "未识别到可跨场景持续成立的全局世界观约束。"
+        finalized = subprocess.run(
+            [sys.executable, str(FINALIZE_WORLD_SCRIPT), str(self.root)],
+            input=json.dumps({"content": empty_overview}, ensure_ascii=False),
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        self.assertEqual(finalized.returncode, 0, finalized.stderr)
+
+        started = self.run_script("start")
+        self.assertEqual((started["completed"], started["total"], started["done"]), (0, 1, False))
+        current = self.run_script("next")
+        self.assertEqual(current["asset"]["assetId"], "CHAR-008-EP1")
+        self.assertEqual(current["worldOverview"], empty_overview)
+        self.assertTrue(self.commit_current(current, "空世界观")["done"])
+
+        raw_episode = {
+            "source": "测试剧本.txt",
+            "episode": 1,
+            "paragraphs": ["测试剧本正文"],
+            "effectiveParagraphs": 1,
+        }
+        write_json(self.root / "cache" / "单集原文" / "第001集.json", raw_episode)
+        asset = json.loads(
+            (self.root / "cache" / "累计记录" / "角色记录.json").read_text(encoding="utf-8")
+        )[0]
+        write_json(self.root / "cache" / "单集分析" / "第001集.json", {
+            "source": "测试剧本.txt",
+            "episode": 1,
+            "scriptAnalysis": [],
+            "assets": {
+                "characters": [{**asset, "productionNotes": None, "inferenceBasis": None}],
+                "creatures": [], "extras": [], "scenes": [], "props": [],
+            },
+            "exclusions": [],
+        })
+        source_manifest = json.loads(
+            (self.root / "cache" / "阅读进度.json").read_text(encoding="utf-8")
+        )["sourceManifest"]
+        write_json(self.root / "cache" / "阅读进度.json", {
+            "sources": ["测试剧本.txt"],
+            "sourceManifest": source_manifest,
+            "episodeManifest": [{"episode": 1, "sha256": canonical_sha256(raw_episode)}],
+            "discoveredEpisodes": [1],
+            "completedEpisodes": [1],
+            "lastCompletedEpisode": 1,
+            "currentEpisode": None,
+            "currentStartedAt": None,
+            "currentSessionToken": None,
+            "currentResumedAt": None,
+            "pipelineStartedAt": "2026-08-11T00:00:00Z",
+            "status": "complete",
+            "updatedAt": "2026-08-11T00:01:00Z",
+        })
+        validation = subprocess.run(
+            [sys.executable, str(VALIDATE_ASSETS_SCRIPT), str(self.root)],
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        self.assertEqual(validation.returncode, 0, validation.stdout + validation.stderr)
+        self.assertTrue(json.loads(validation.stdout)["ok"])
+
+        template = self.root / "assets" / "Excel模板" / "剧本资产制表模板.xlsx"
+        template.parent.mkdir(parents=True)
+        shutil.copy2(WORKBOOK_TEMPLATE, template)
+        workbook = subprocess.run(
+            ["node", str(BUILD_WORKBOOK_SCRIPT), str(self.root)],
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        self.assertEqual(workbook.returncode, 0, workbook.stdout + workbook.stderr)
+        self.assertTrue((self.root / "输出" / "剧本资产制表.xlsx").is_file())
+
+    def test_empty_world_facts_reject_a_fake_covered_page(self) -> None:
+        world = {"records": []}
+        pagination = {
+            "factsFingerprint": canonical_sha256(world),
+            "totalRecords": 0,
+            "pageSize": 40,
+            "coveredOffsets": [0],
+            "nextOffset": None,
+            "complete": True,
+        }
+        write_json(self.root / "cache" / "累计记录" / "世界观记录.json", world)
+        write_json(self.root / "cache" / "世界观分页进度.json", pagination)
+        write_json(self.root / "cache" / "世界观总览.json", {
+            "version": 2,
+            "content": "未识别到稳定的全局世界观约束。",
+            "factsFingerprint": pagination["factsFingerprint"],
+            "coverageFingerprint": canonical_sha256(pagination),
+            "finalizedAt": "2026-08-11T00:00:00Z",
+        })
+        result = self.invoke_script("start")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("世界观分页尚未完整完成或已经失效", result.stderr)
 
     def test_unresolved_pending_asset_blocks_visual_spec_start(self) -> None:
         write_json(self.root / "cache" / "待确认记录.json", [{

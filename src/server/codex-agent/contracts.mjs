@@ -71,7 +71,9 @@ const analysisSchema = (episode) => ({
 export const resultSchema = (action, episode = null) => ({
   type: 'object',
   properties: {
-    completed: { type: 'boolean' },
+    completed: action === 'analyze-screenplay'
+      ? { type: 'boolean', enum: [true] }
+      : { type: 'boolean' },
     action: { type: 'string', enum: [action] },
     summary: { type: 'string', minLength: 1, maxLength: 240 },
     processedCount: { type: 'integer', minimum: 0, maximum: action === 'classify-prompt-branches' ? 50000 : 10000 },

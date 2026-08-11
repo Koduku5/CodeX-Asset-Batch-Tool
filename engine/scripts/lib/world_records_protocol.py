@@ -135,9 +135,8 @@ def validate_fact_library(
         not isinstance(value, dict)
         or set(value) != {"records"}
         or not isinstance(value.get("records"), list)
-        or not value["records"]
     ):
-        fail("世界观记录.json 必须是包含非空 records 数组的对象")
+        fail("世界观记录.json 必须是包含 records 数组的对象")
     records: list[dict[str, str]] = []
     for index, record in enumerate(value["records"], start=1):
         if not isinstance(record, dict) or set(record) != {"item", "content"}:
