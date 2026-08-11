@@ -18,7 +18,7 @@ test('update source is explicit, public-release shaped, and packaged with the ap
     schemaVersion: 1,
     enabled: true,
     owner: 'Koduku5',
-    repository: 'CodeX-Asset-Batch-Tool'
+    repository: 'KA-Asset-Batch-Releases'
   });
   assert.match(releaseBuild, /Copy-Item[^\n]+\$updateConfigSource[^\n]+update-config\.json/u);
   assert.match(releaseBuild, /'-p:AssemblyVersion=\$desktopBinaryVersion'|"-p:AssemblyVersion=\$desktopBinaryVersion"/u);

@@ -229,7 +229,7 @@ try {
 }
 $skillRegistry = Join-Path $sidecarRoot 'skills\registry.json'
 $imagegenSkill = Join-Path $sidecarRoot 'skills\ka-builtin-imagegen\SKILL.md'
-& $releaseNode -e 'const fs=process.getBuiltinModule(process.argv[1]),c=process.getBuiltinModule(process.argv[2]);const r=JSON.parse(fs.readFileSync(process.argv[3],process.argv[5]));const s=fs.readFileSync(process.argv[4],process.argv[5]).replaceAll(String.fromCharCode(13,10),String.fromCharCode(10));const x=r.skills[process.argv[6]];if(x.revision!==9||c.createHash(process.argv[7]).update(s).digest(process.argv[8])!==x.sha256)process.exit(1)' 'node:fs' 'node:crypto' $skillRegistry $imagegenSkill 'utf8' 'ka-builtin-imagegen' 'sha256' 'hex'
+& $releaseNode -e 'const fs=process.getBuiltinModule(process.argv[1]),c=process.getBuiltinModule(process.argv[2]);const r=JSON.parse(fs.readFileSync(process.argv[3],process.argv[5]));const s=fs.readFileSync(process.argv[4],process.argv[5]).replaceAll(String.fromCharCode(13,10),String.fromCharCode(10));const x=r.skills[process.argv[6]];if(x.revision!==10||c.createHash(process.argv[7]).update(s).digest(process.argv[8])!==x.sha256)process.exit(1)' 'node:fs' 'node:crypto' $skillRegistry $imagegenSkill 'utf8' 'ka-builtin-imagegen' 'sha256' 'hex'
 if ($LASTEXITCODE -ne 0) { throw 'Packaged ka-builtin-imagegen Skill fingerprint is invalid.' }
 if ($files.Count -lt 100) {
     throw "Release file count is unexpectedly low: $($files.Count)"

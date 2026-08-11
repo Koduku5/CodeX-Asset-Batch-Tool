@@ -8,7 +8,7 @@ namespace KA.PromptStudio.Desktop;
 internal static class Program
 {
     private const string Owner = "Koduku5";
-    private const string Repository = "CodeX-Asset-Batch-Tool";
+    private const string Repository = "KA-Asset-Batch-Releases";
 
     private static async Task Main()
     {

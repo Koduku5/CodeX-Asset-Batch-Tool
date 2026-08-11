@@ -457,7 +457,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\packaging\build-release.ps
 - `runtime/node/`：固定 Node.js 和 `@oai/artifact-tool` 模块根；
 - `runtime/python/`：固定 Python 及文档/图片依赖；
 - `runtime/runtime-contract.json`、`runtime/runtime-manifest.json`：运行时合同与本次构建解析结果；
-- `update-config.json`：公开 GitHub Release 更新源，默认指向 `Koduku5/CodeX-Asset-Batch-Tool`；客户端只在用户手动检查时使用该配置，不会在启动时联网；
+- `update-config.json`：公开 GitHub Release 更新源，默认指向 `Koduku5/KA-Asset-Batch-Releases`；客户端只在用户手动检查时使用该配置，不会在启动时联网；
 - `release-manifest.json`：发行目录逐文件清单和哈希。
 
 ### 7.4 构建安装包
@@ -548,7 +548,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\packaging\build-installer.
 - 安装包必须精确命名为 `KA-Asset-Batch-Setup-X.Y.Z.exe`，版本须与标签一致。
 - 同一个 Release 必须包含精确命名的 `SHA256SUMS.txt`；构建脚本已经生成所需格式。
 - 发布前应同时更新根 `package.json` 和桌面项目中的 `<Version>`；版本不一致时构建会直接失败。
-- 更新源由 `packaging/update-config.json` 指定。默认仓库当前为公开仓库；如果以后把源码仓库设为私有，应把这里改成单独的公开 Release 仓库。
+- 更新源由 `packaging/update-config.json` 指定，固定使用公开镜像仓库 `Koduku5/KA-Asset-Batch-Releases`；私有源码仓库不承载客户端更新下载。
 
 发布后，旧版本用户在监听主页面点击“检查更新”即可检测。软件不会在启动时自动请求 GitHub。
 
