@@ -2,7 +2,7 @@
 
 KA Asset Batch 是面向剧本资产生产的 Windows 桌面软件。它把项目管理、剧本拆分、资产分析、世界观汇总、Excel 制表、提示词路由、参考图、批量队列和出图交接放在同一个窗口中；Prompt Studio 是其中的开发者工作台，不是另一套独立软件。
 
-当前版本：`1.0.0`。支持 Windows 10/11 x64。
+当前版本：`1.0.1`。支持 Windows 10/11 x64。
 
 ## 1. 用户快速开始
 
@@ -17,7 +17,7 @@ KA Asset Batch 是面向剧本资产生产的 Windows 桌面软件。它把项�
 
 ### 1.2 安装
 
-运行 `KA-Asset-Batch-Setup-1.0.0.exe`。安装程序默认优先选择 `D:\KA Asset Batch`；没有 D 盘时使用当前用户的 LocalAppData，也可以在安装向导中改到其他有足够空间的目录。
+运行 `KA-Asset-Batch-Setup-1.0.1.exe`。安装程序默认优先选择 `D:\KA Asset Batch`；没有 D 盘时使用当前用户的 LocalAppData，也可以在安装向导中改到其他有足够空间的目录。
 
 安装包包含：
 
@@ -479,7 +479,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\packaging\build-installer.
 
 输出：
 
-- `artifacts/installer/KA-Asset-Batch-Setup-1.0.0.exe`
+- `artifacts/installer/KA-Asset-Batch-Setup-1.0.1.exe`
 - `artifacts/installer/SHA256SUMS.txt`
 - `artifacts/installer/update-manifest.json`
 
