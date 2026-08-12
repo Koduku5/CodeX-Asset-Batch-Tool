@@ -212,6 +212,36 @@ class PendingAssetResolutionTests(unittest.TestCase):
         self.assertEqual(["CHAR-002-EP30"], pending[0]["assetIds"])
         self.assertEqual(1, result["renumberedCount"])
 
+    def test_independent_decision_updates_its_existing_draft_anchor(self):
+        temporary, cache, assets = self.make_cache()
+        self.addCleanup(temporary.cleanup)
+        final = without_id(
+            asset("赵媛", 8, 1, "CHAR-001-EP8", [], "人工核定后的完整事实")
+        )
+        pending_item = self.pending("independent", final)
+        pending_item["candidate"] = "赵媛"
+        pending_item["firstRequiredEpisode"] = 8
+        pending_item["firstRequiredOrder"] = 1
+        pending_item["observedEpisodes"] = [30]
+        pending_item["draftAsset"] = asset(
+            "赵媛", 8, 1, "CHAR-001-EP8", ["赵总"], "后续集补充事实"
+        )
+        pending = [pending_item]
+
+        values, result = MODULE.apply_staged_decisions(
+            cache, assets, pending, {8, 30}, [8, 30]
+        )
+
+        characters = values[cache / "累计记录" / MODULE.CATEGORY_FILES["characters"]]
+        self.assertEqual(2, len(characters))
+        self.assertEqual(
+            ["CHAR-001-EP8", "CHAR-002-EP30"],
+            [record["assetId"] for record in characters],
+        )
+        self.assertEqual("人工核定后的完整事实", characters[0]["scriptSetting"])
+        self.assertEqual(["CHAR-001-EP8"], pending_item["assetIds"])
+        self.assertEqual(0, result["renumberedCount"])
+
     def test_exclusion_keeps_existing_formal_ids_and_adds_trace_to_episode(self):
         temporary, cache, assets = self.make_cache()
         self.addCleanup(temporary.cleanup)

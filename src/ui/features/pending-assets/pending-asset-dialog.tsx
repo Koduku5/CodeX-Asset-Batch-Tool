@@ -83,6 +83,14 @@ export function PendingAssetDialog({
     ?? null
   const targets = compatibleTargets(current, Array.isArray(state?.targets) ? state.targets : [])
   const selectedTarget = targets.find((target: JsonRecord) => target.assetId === targetId) ?? null
+  const conflictIds = Array.isArray(current?.conflicts)
+    ? current.conflicts.map((conflict: JsonRecord) => String(conflict?.assetId ?? "")).filter(Boolean)
+    : []
+  const conflictTargets = targets.filter((target: JsonRecord) => conflictIds.includes(String(target.assetId)))
+  const anchoredTarget = targets.find((target: JsonRecord) => target.assetId === current?.draftAsset?.assetId) ?? null
+  const reviewTargets = decision === "merge" && selectedTarget
+    ? [selectedTarget]
+    : conflictTargets
 
   const resetEditor = React.useCallback((item: JsonRecord | null, nextState: JsonRecord | null) => {
     setError("")
@@ -340,14 +348,39 @@ export function PendingAssetDialog({
                       <Badge variant="outline">第 {current.firstRequiredEpisode} 集 / 顺序 {current.firstRequiredOrder}</Badge>
                       {current.status === "resolved" && <Badge variant="success">决定已暂存</Badge>}
                     </div>
-                    <p className="text-xs leading-relaxed text-muted-foreground">{current.issue}</p>
-                    <div className="flex flex-wrap gap-2">
-                      {(current.conflicts ?? []).map((conflict: JsonRecord, index: number) => (
-                        <Badge key={`${conflict.assetId ?? conflict.assetName}-${index}`} variant="warning">
-                          与 {conflict.assetName} 共享“{conflict.sharedValue}”
-                        </Badge>
-                      ))}
+                    <p className="text-xs leading-relaxed text-muted-foreground">
+                      系统只检测到名称或别名重合，不代表双方就是同一资产。请先核对姓名、阵营、首次出场和剧本事实，再选择处理方式。
+                    </p>
+                    {anchoredTarget && (
+                      <div className="rounded-lg border border-info/35 bg-info/8 px-3 py-2 text-xs leading-relaxed">
+                        本草稿关联正式资产 <span className="font-mono">{anchoredTarget.assetId}</span> · {anchoredTarget.assetName}；选择“独立建档”会保留并更新这条资产，不会重复新增同一资产。
+                      </div>
+                    )}
+                  </section>
+
+                  <section aria-labelledby="pending-record-review-heading" className="space-y-3">
+                    <div>
+                      <h2 id="pending-record-review-heading" className="text-sm font-semibold">核对待确认项与事实冲突项</h2>
+                      <p className="mt-1 text-[11px] text-muted-foreground">右侧正式资产触发了本次冲突；请结合两侧身份事实选择处理方式。</p>
                     </div>
+                    {reviewTargets.length ? reviewTargets.map((target: JsonRecord) => {
+                      const conflict = (current.conflicts ?? []).find((item: JsonRecord) => item.assetId === target.assetId)
+                      const sharedValues = conflict?.sharedValue ? [String(conflict.sharedValue)] : []
+                      return (
+                        <div key={target.assetId} className="space-y-2 rounded-xl border bg-muted/10 p-3">
+                          <div className="flex flex-wrap items-center gap-2">
+                            {sharedValues.map((value) => <Badge key={value} variant="warning">别名冲突：{value}</Badge>)}
+                            <span className="text-[11px] text-muted-foreground">两侧事实可能来自不同集数，仅供核对人物身份，不作为冲突判定。</span>
+                          </div>
+                          <div className="grid gap-3 xl:grid-cols-2">
+                            <RecordPreview title={`当前待确认：${current.candidate}`} category={current.proposedCategory} record={current.draftAsset} sharedValues={sharedValues} tone="pending" />
+                            <RecordPreview title={`事实冲突项：${target.assetName}`} category={target.category} record={target.record} sharedValues={sharedValues} tone="conflict" />
+                          </div>
+                        </div>
+                      )
+                    }) : (
+                      <RecordPreview title={`当前待确认：${current.candidate}`} category={current.proposedCategory} record={current.draftAsset} />
+                    )}
                   </section>
 
                   <fieldset className="space-y-3" disabled={submitting || !state?.ready || projectBusy}>
@@ -379,17 +412,26 @@ export function PendingAssetDialog({
                     </div>
                   )}
 
-                  {decision === "merge" ? (
-                    <div className="grid gap-3 xl:grid-cols-2">
-                      <RecordPreview title="已有正式资产" category={selectedTarget?.category} record={selectedTarget?.record} empty="请先选择合并目标" />
-                      <RecordPreview title="待确认候选草稿" category={current.proposedCategory} record={current.draftAsset} />
-                    </div>
-                  ) : (
-                    <RecordPreview title="待确认候选草稿" category={current.proposedCategory} record={current.draftAsset} />
-                  )}
-
                   {decision !== "exclude" && finalRecord && (
-                    <FinalRecordEditor key={`${current.pendingId}:${decision}:${targetId}`} record={finalRecord} category={finalCategory} onChange={setFinalRecord} errorId={error ? "pending-decision-error" : undefined} />
+                    <div className="space-y-3 rounded-xl border-2 border-primary/35 bg-primary/5 p-3">
+                      <div className="flex flex-wrap items-start justify-between gap-2 px-1">
+                        <div>
+                          <p className="text-[10px] font-semibold uppercase tracking-wide text-primary">当前正在编辑</p>
+                          <h2 className="mt-1 text-base font-semibold">
+                            {decision === "merge"
+                              ? `合并结果：${selectedTarget?.assetName ?? "未选择正式资产"}`
+                              : `独立资产：${current.candidate}`}
+                          </h2>
+                          <p className="mt-1 text-xs text-muted-foreground">
+                            {decision === "merge"
+                              ? `保存后修改的是所选正式资产 ${selectedTarget?.assetId ?? ""}，${current.candidate}草稿将归并到该资产。`
+                              : `保存后修改的是 ${anchoredTarget?.assetId ? `${anchoredTarget.assetId} · ` : ""}${current.candidate}；右侧事实冲突项不会被修改。`}
+                          </p>
+                        </div>
+                        <Badge variant={decision === "merge" ? "warning" : "success"}>{decision === "merge" ? "合并已有" : "独立建档"}</Badge>
+                      </div>
+                      <FinalRecordEditor key={`${current.pendingId}:${decision}:${targetId}`} record={finalRecord} category={finalCategory} onChange={setFinalRecord} errorId={error ? "pending-decision-error" : undefined} />
+                    </div>
                   )}
 
                   {current.status === "resolved" && (

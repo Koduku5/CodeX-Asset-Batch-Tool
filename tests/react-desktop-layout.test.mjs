@@ -207,6 +207,19 @@ test('pending asset review separates model rules, record editing, and dialog orc
   assert.doesNotMatch(dialog, /function RecordPreview|function FinalRecordEditor|const compatibleTargets =/u);
   assert.match(model, /export const compatibleTargets/u);
   assert.match(records, /export function RecordPreview[\s\S]*export function FinalRecordEditor/u);
+  assert.match(dialog, /核对待确认项与事实冲突项/u);
+  assert.match(dialog, /事实冲突项：/u);
+  assert.match(dialog, /当前待确认：/u);
+  assert.match(dialog, /当前正在编辑/u);
+  assert.match(dialog, /\$\{current\.candidate\}草稿将归并到该资产/u);
+  assert.doesNotMatch(dialog, /董宜草稿将归并到该资产/u);
+  assert.match(dialog, /右侧事实冲突项不会被修改/u);
+  assert.doesNotMatch(dialog, /冲突参考/u);
+  assert.match(records, /tone === "conflict" && "border-border bg-muted\/50 text-muted-foreground"/u);
+  assert.match(records, /tone === "conflict" && "text-muted-foreground"/u);
+  assert.doesNotMatch(records, /tone === "conflict" && "border-warning/u);
+  assert.match(dialog, /两侧事实可能来自不同集数，仅供核对人物身份，不作为冲突判定/u);
+  assert.doesNotMatch(dialog, /名称不同|阵营不同|首次出场不同|剧本事实不同/u);
 });
 
 test('workbench separates controllers, shared domains and app orchestration', async () => {

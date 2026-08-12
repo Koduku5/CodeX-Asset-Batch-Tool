@@ -91,9 +91,28 @@ def apply_staged_decisions(
                 category,
                 discovered,
             )
-            source_id = next_temporary_id(category, assets[category], int(final["firstRequiredEpisode"]))
-            final["assetId"] = source_id
-            assets[category].append(final)
+            draft = item.get("draftAsset")
+            anchored_id = clean_text(
+                draft.get("assetId") if isinstance(draft, dict) else None
+            )
+            if anchored_id:
+                anchored_category, anchored = find_asset(assets, anchored_id)
+                if anchored_category != category:
+                    fail(
+                        f"待确认草稿资产 {anchored_id} 与 proposedCategory 不一致"
+                    )
+                source_id = anchored_id
+                final["assetId"] = anchored_id
+                anchored.clear()
+                anchored.update(final)
+            else:
+                source_id = next_temporary_id(
+                    category,
+                    assets[category],
+                    int(final["firstRequiredEpisode"]),
+                )
+                final["assetId"] = source_id
+                assets[category].append(final)
         elif decision == "merge":
             target_id = clean_text(item.get("targetAssetId"))
             if target_id in seen_merge_targets:

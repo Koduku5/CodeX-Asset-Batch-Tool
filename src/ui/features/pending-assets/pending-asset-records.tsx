@@ -11,19 +11,31 @@ import {
   SUBJECT_CATEGORIES,
   type JsonRecord,
 } from "@/features/pending-assets/pending-asset-model"
+import { cn } from "@/lib/utils"
 
-export function RecordPreview({ title, category, record, empty }: {
+export function RecordPreview({ title, category, record, empty, sharedValues = [], tone = "neutral" }: {
   title: string
   category?: string
   record?: JsonRecord | null
   empty?: string
+  sharedValues?: string[]
+  tone?: "neutral" | "pending" | "conflict"
 }) {
+  const shared = new Set(sharedValues.map((value) => value.replace(/\s+/gu, "").toLocaleLowerCase()))
   return (
-    <Card className="min-w-0 gap-3 py-4">
+    <Card className={cn(
+      "min-w-0 gap-3 py-4",
+      tone === "pending" && "border-primary/45 bg-primary/6",
+      tone === "conflict" && "border-border bg-muted/50 text-muted-foreground",
+    )}>
       <CardHeader className="px-4">
         <div className="flex min-w-0 items-center justify-between gap-2">
-          <CardTitle className="truncate text-sm">{title}</CardTitle>
-          {category && <Badge variant="outline">{CATEGORY_LABELS[category] ?? category}</Badge>}
+          <CardTitle className={cn(
+            "truncate text-sm",
+            tone === "pending" && "text-primary",
+            tone === "conflict" && "text-muted-foreground",
+          )}>{title}</CardTitle>
+          {category && <Badge variant="outline" className={tone === "conflict" ? "text-muted-foreground" : undefined}>{CATEGORY_LABELS[category] ?? category}</Badge>}
         </div>
       </CardHeader>
       <CardContent className="space-y-3 px-4 text-xs">
@@ -31,19 +43,25 @@ export function RecordPreview({ title, category, record, empty }: {
           <p className="py-6 text-center text-muted-foreground">{empty ?? "尚未选择记录"}</p>
         ) : (
           <>
-            <div>
-              <p className="text-[10px] font-medium text-muted-foreground">资产名称</p>
-              <p className="mt-1 break-words font-semibold">{record.assetName}</p>
-            </div>
-            {record.assetId && (
-              <div>
-                <p className="text-[10px] font-medium text-muted-foreground">当前 ID</p>
-                <p className="mt-1 font-mono text-[11px]">{record.assetId}</p>
+            <div className="rounded-lg border bg-muted/20 p-3">
+              <p className="text-[10px] font-medium text-muted-foreground">资产身份</p>
+              <p className="mt-1 break-words text-sm font-semibold">{record.assetName}</p>
+              <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-[10px] text-muted-foreground">
+                {record.assetId && <span className="font-mono">{record.assetId}</span>}
+                <span>首次第 {record.firstRequiredEpisode} 集</span>
+                <span>集内顺序 {record.firstRequiredOrder}</span>
               </div>
-            )}
+            </div>
             <div>
               <p className="text-[10px] font-medium text-muted-foreground">别名</p>
-              <p className="mt-1 break-words">{Array.isArray(record.aliases) && record.aliases.length ? record.aliases.join("、") : "无"}</p>
+              <div className="mt-1 flex flex-wrap gap-1.5">
+                {Array.isArray(record.aliases) && record.aliases.length
+                  ? record.aliases.map((alias: string) => {
+                    const isShared = shared.has(alias.replace(/\s+/gu, "").toLocaleLowerCase())
+                    return <Badge key={alias} variant={isShared ? "warning" : "muted"}>{isShared ? `别名冲突：${alias}` : alias}</Badge>
+                  })
+                  : <span className="text-muted-foreground">无</span>}
+              </div>
             </div>
             {record.faction && (
               <div>
@@ -51,13 +69,9 @@ export function RecordPreview({ title, category, record, empty }: {
                 <p className="mt-1 break-words">{record.faction}</p>
               </div>
             )}
-            <div>
+            <div className="rounded-lg bg-muted/25 p-3">
               <p className="text-[10px] font-medium text-muted-foreground">剧本事实</p>
               <p className="mt-1 whitespace-pre-wrap break-words leading-relaxed">{record.scriptSetting}</p>
-            </div>
-            <div className="flex flex-wrap gap-2 text-[10px] text-muted-foreground">
-              <span>首次第 {record.firstRequiredEpisode} 集</span>
-              <span>集内顺序 {record.firstRequiredOrder}</span>
             </div>
           </>
         )}
