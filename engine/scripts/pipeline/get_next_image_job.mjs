@@ -31,9 +31,14 @@ import {
   createImageGenerationWorkerReceiptNonce,
   getImageGenerationReceiptPaths,
   imageGenerationWorkerReceiptRelativePath,
-  readImageGenerationWorkerReceipt,
-  removeImageGenerationWorkerReceipt,
 } from "../lib/image-job/worker-receipt.mjs";
+import {
+  IMAGEGEN_PROMPT_EVIDENCE_VERSION,
+} from "../lib/imagegen-prompt-evidence.mjs";
+import {
+  makeImageGenerationPromptEvidenceDescriptor,
+  removeTerminalImageGenerationWorkerArtifacts,
+} from "../lib/image-job/worker-artifacts.mjs";
 import { resolveScreenplayCacheRoot } from "../lib/screenplay-storage-layout.mjs";
 
 
@@ -125,20 +130,7 @@ const workerReceiptDescriptor = (item, state) => {
 };
 
 const removeTerminalWorkerReceipt = async (progress) => {
-  const receipt = await readImageGenerationWorkerReceipt(receiptPaths, { allowMissing: true });
-  if (!receipt) return false;
-  const terminal = progress?.items?.[receipt.key];
-  if (
-    !isObject(terminal) ||
-    !["completed", "failed"].includes(terminal.status) ||
-    terminal.backend !== "builtin" ||
-    terminal.workerReceiptNonce !== receipt.nonce ||
-    terminal.outputPath !== receipt.outputPath
-  ) {
-    throw new Error("检测到没有对应内置出图终态的 worker receipt，禁止自动清理");
-  }
-  await removeImageGenerationWorkerReceipt(receiptPaths);
-  return true;
+  return removeTerminalImageGenerationWorkerArtifacts({ progress, receiptPaths });
 };
 
 const inspectResumePhase = async ({ item, state, lock }) => {
@@ -250,6 +242,13 @@ const main = async () => {
       previousStatus: prior.status ?? "pending",
       attempts: Number.isInteger(prior.attempts) ? prior.attempts : 0,
       workerReceipt: workerReceiptDescriptor(item, prior),
+      ...(makeImageGenerationPromptEvidenceDescriptor({ item, state: prior, receiptPaths })
+        ? { promptEvidence: makeImageGenerationPromptEvidenceDescriptor({
+            item,
+            state: prior,
+            receiptPaths,
+          }) }
+        : {}),
       ...(executionSession ? { executionId: executionSession.executionId } : {}),
       ...details,
     };
@@ -472,6 +471,7 @@ const main = async () => {
       builtinGenerationSession: generationQuota.generationSession,
       outputBaseline,
       workerReceiptNonce,
+      promptEvidenceVersion: IMAGEGEN_PROMPT_EVIDENCE_VERSION,
       attemptLedger,
     };
     await writeJsonAtomic(progressPath, progress);

@@ -1,0 +1,194 @@
+import { basename, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { mkdtemp, lstat, open, readFile, realpath, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+
+import { parseExternalAssetWorkbook } from '../../engine/scripts/lib/workbook/external-asset-registration.mjs';
+import { resolveProjectScreenplayRoot } from './project-storage/layout.mjs';
+import { writeJsonFileAtomic } from './storage/atomic-json-file.mjs';
+
+export const MAX_EXTERNAL_ASSET_WORKBOOK_BYTES = 50 * 1024 * 1024;
+const MAX_QUEUE_BYTES = 64 * 1024 * 1024;
+const PROJECT_ID = /^(?=.{1,64}$)[A-Za-z0-9](?:[A-Za-z0-9_-]*[A-Za-z0-9])?$/u;
+
+export class ExternalAssetRegistrationServiceError extends Error {
+  constructor(code, message, { status = 400, details = null, cause = null } = {}) {
+    super(message, cause ? { cause } : undefined);
+    this.name = 'ExternalAssetRegistrationServiceError';
+    this.code = code;
+    this.status = status;
+    this.details = details;
+  }
+}
+
+const fail = (code, message, options) => {
+  throw new ExternalAssetRegistrationServiceError(code, message, options);
+};
+
+const isInside = (root, target) => {
+  const offset = relative(root, target);
+  return offset === '' || (offset !== '..' && !offset.startsWith(`..${sep}`) && !isAbsolute(offset));
+};
+
+const assertProjectId = (value) => {
+  if (typeof value !== 'string' || !PROJECT_ID.test(value)) fail('INVALID_PROJECT_ID', '项目编号格式无效');
+  return value;
+};
+
+const safeWorkbookFilename = (value) => {
+  if (typeof value !== 'string' || !value || value.length > 180 || basename(value) !== value
+    || /[\\/\u0000-\u001f\u007f]/u.test(value)) {
+    fail('INVALID_WORKBOOK_FILENAME', '资产表文件名无效');
+  }
+  const filename = value.normalize('NFC').trim();
+  if (!filename || extname(filename).toLowerCase() !== '.xlsx') {
+    fail('UNSUPPORTED_WORKBOOK_TYPE', '只支持 XLSX 格式的资产表');
+  }
+  return filename;
+};
+
+const canonicalProjectRoot = async (value) => {
+  const candidate = typeof value === 'string' ? value : value?.rootPath;
+  if (typeof candidate !== 'string' || !isAbsolute(candidate)) {
+    fail('PROJECT_ROOT_UNAVAILABLE', '项目运行目录不可用', { status: 503 });
+  }
+  try {
+    const [info, root] = await Promise.all([lstat(candidate), realpath(candidate)]);
+    if (!info.isDirectory() || info.isSymbolicLink()) {
+      fail('PROJECT_ROOT_UNSAFE', '项目运行目录不安全', { status: 409 });
+    }
+    return root;
+  } catch (error) {
+    if (error instanceof ExternalAssetRegistrationServiceError) throw error;
+    fail('PROJECT_ROOT_UNAVAILABLE', '项目运行目录不可用', { status: 503, cause: error });
+  }
+};
+
+const writeUpload = async (stream, target) => {
+  if (!stream || typeof stream[Symbol.asyncIterator] !== 'function') {
+    fail('INVALID_WORKBOOK_UPLOAD', '资产表上传内容无效');
+  }
+  const handle = await open(target, 'wx', 0o600);
+  let size = 0;
+  try {
+    for await (const raw of stream) {
+      const chunk = typeof raw === 'string'
+        ? Buffer.from(raw)
+        : Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength);
+      size += chunk.byteLength;
+      if (size > MAX_EXTERNAL_ASSET_WORKBOOK_BYTES) {
+        fail('EXTERNAL_ASSET_WORKBOOK_TOO_LARGE', '资产表不能超过 50 MiB', { status: 413 });
+      }
+      await handle.write(chunk);
+    }
+    await handle.sync();
+  } finally {
+    await handle.close().catch(() => {});
+  }
+  if (!size) fail('EMPTY_EXTERNAL_ASSET_WORKBOOK', '资产表不能为空');
+  return size;
+};
+
+const readExistingQueue = async (projectRoot, queuePath) => {
+  let info;
+  let canonical;
+  try {
+    [info, canonical] = await Promise.all([lstat(queuePath), realpath(queuePath)]);
+  } catch (error) {
+    if (error?.code === 'ENOENT') return null;
+    fail('QUEUE_STATE_UNAVAILABLE', '现有出图队列暂时无法读取', { status: 503, cause: error });
+  }
+  if (!info.isFile() || info.isSymbolicLink() || info.size <= 0 || info.size > MAX_QUEUE_BYTES || !isInside(projectRoot, canonical)) {
+    fail('QUEUE_STATE_UNSAFE', '现有出图队列不是安全的项目文件', { status: 409 });
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(await readFile(canonical, 'utf8'));
+  } catch (cause) {
+    fail('QUEUE_STATE_INVALID', '现有出图队列不是有效 JSON，已停止注册以保护原队列', { status: 409, cause });
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)
+    || parsed.version !== 4 || !Array.isArray(parsed.items)) {
+    fail('QUEUE_STATE_INVALID', '现有出图队列结构无效，已停止注册以保护原队列', { status: 409 });
+  }
+  return parsed;
+};
+
+const publicRegistration = (registration) => Object.freeze({
+  filename: registration.filename,
+  sha256: registration.sha256,
+  registeredAt: registration.registeredAt,
+  assetCount: registration.assetCount
+});
+
+/**
+ * Receives an XLSX only long enough to validate it, then persists its normalized
+ * asset rows inside 出图队列.json. The original director workbook is never kept.
+ */
+export const createExternalAssetRegistrationService = ({
+  resolveProjectRoot,
+  materializeProjectRuntime,
+  now = () => new Date()
+} = {}) => {
+  if (typeof resolveProjectRoot !== 'function' || typeof materializeProjectRuntime !== 'function') {
+    throw new TypeError('resolveProjectRoot and materializeProjectRuntime are required');
+  }
+  if (typeof now !== 'function') throw new TypeError('now must be a function');
+
+  const registerWorkbook = async ({ projectId, filename, stream }) => {
+    const id = assertProjectId(projectId);
+    const safeFilename = safeWorkbookFilename(filename);
+    const timestamp = now();
+    if (!(timestamp instanceof Date) || !Number.isFinite(timestamp.getTime())) {
+      throw new TypeError('now must return a valid Date');
+    }
+    const projectRoot = await canonicalProjectRoot(await resolveProjectRoot(id));
+    await materializeProjectRuntime({ projectId: id, projectRoot });
+    const cacheRoot = await resolveProjectScreenplayRoot(projectRoot);
+    if (!isInside(projectRoot, cacheRoot)) fail('PROJECT_ROOT_UNSAFE', '项目缓存目录不安全', { status: 409 });
+    const tempDirectory = await mkdtemp(join(tmpdir(), 'ka-external-assets-'));
+    const tempWorkbook = join(tempDirectory, 'workbook.xlsx');
+    try {
+      await writeUpload(stream, tempWorkbook);
+      let registration;
+      try {
+        registration = await parseExternalAssetWorkbook({
+          filePath: tempWorkbook,
+          filename: safeFilename,
+          registeredAt: timestamp.toISOString()
+        });
+      } catch (error) {
+        if (error?.code === 'EXTERNAL_ASSET_WORKBOOK_INVALID') {
+          fail(error.code, error.message, { status: error.status ?? 422, details: error.errors, cause: error });
+        }
+        throw error;
+      }
+      const queuePath = join(cacheRoot, '出图队列.json');
+      const previousQueue = await readExistingQueue(projectRoot, queuePath);
+      // A prior output configuration was bound to the old queue source. Remove
+      // those cache entries before publishing the new source so no backend,
+      // style, or prompt branch can be silently reused.
+      await Promise.all([
+        rm(join(cacheRoot, '内置提示词预设.json'), { force: true }),
+        rm(join(cacheRoot, '提示词分支匹配.json'), { force: true })
+      ]);
+      const nextQueue = {
+        ...(previousQueue ?? { version: 4, items: [] }),
+        version: 4,
+        assetRegistration: registration,
+        registrationPendingBuild: true
+      };
+      // Output configuration must be selected again after a director changes the asset source.
+      delete nextQueue.validationReceipt;
+      delete nextQueue.emptyDelivery;
+      delete nextQueue.conditionMatching;
+      delete nextQueue.apiPromptBatch;
+      delete nextQueue.builtinPromptBatch;
+      await writeJsonFileAtomic(queuePath, nextQueue);
+      return Object.freeze({ projectId: id, registration: publicRegistration(registration) });
+    } finally {
+      await rm(tempDirectory, { recursive: true, force: true }).catch(() => {});
+    }
+  };
+
+  return Object.freeze({ registerWorkbook });
+};

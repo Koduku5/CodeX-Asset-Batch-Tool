@@ -22,6 +22,18 @@ const PROGRESS_BACKENDS = new Set(['builtin', 'api']);
 const TRANSITIONS = new Set(['claim_pending', 'pause_pending']);
 const SHA256_PATTERN = /^[a-f0-9]{64}$/u;
 
+const validExternalAssetRegistration = (queue) => {
+  const registration = queue?.assetRegistration;
+  return isObject(registration)
+    && registration.version === 1
+    && registration.source === 'external-workbook'
+    && cleanText(registration.filename)
+    && SHA256_PATTERN.test(cleanText(registration.sha256))
+    && Number.isFinite(Date.parse(registration.registeredAt))
+    && queue?.eligibilityFingerprint === `external:${registration.sha256}`
+    && queue?.registrationPendingBuild !== true;
+};
+
 const REASON_MESSAGES = Object.freeze({
   READY: '项目已具备交给 Codex 执行单项内置出图的基本状态',
   CACHE_NOT_READY: '项目 Cache 尚未建立',
@@ -75,11 +87,12 @@ const isSafeRelativePath = (value, { prefix = null } = {}) => {
 };
 
 export const validateQueue = (queue) => {
+  const externalRegistration = validExternalAssetRegistration(queue);
   if (
     queue.version !== QUEUE_VERSION
     || !Number.isFinite(Date.parse(queue.builtAt))
     || !SHA256_PATTERN.test(cleanText(queue.routingFingerprint))
-    || !SHA256_PATTERN.test(cleanText(queue.eligibilityFingerprint))
+    || (!externalRegistration && !SHA256_PATTERN.test(cleanText(queue.eligibilityFingerprint)))
     || !Array.isArray(queue.items)
     || queue.items.length > MAX_QUEUE_ITEMS
   ) {

@@ -11,6 +11,7 @@ import {
 } from '../engine/scripts/lib/pipeline_runtime.mjs';
 import { createWorkbookScopeReceipt } from '../engine/scripts/lib/workbook/scope-receipt.mjs';
 import { createWorkbenchSnapshotReader, getSnapshot, WORKBENCH_SNAPSHOT_SCHEMA_VERSION } from '../src/server/workbench-snapshot.mjs';
+import { validateWorkbenchSnapshot } from '../src/ui/services/project-workspace.mjs';
 
 const json = (value) => JSON.stringify(value, null, 2);
 const writeJson = (root, relative, value) => writeFile(path.join(root, relative), json(value), 'utf8');
@@ -111,6 +112,9 @@ test('empty project produces an explicit unknown snapshot without invented count
     canStart: false, canPause: false, nextAction: null, intent: 'none', reason: 'screenplay-required'
   });
   assert.equal(snapshot.pipeline.stages.some((stage) => stage.state === 'active'), false);
+  const validated = validateWorkbenchSnapshot(snapshot);
+  assert.equal(validated.pipeline.stages[0].action, 'run-split-stage');
+  assert.equal(validated.pipeline.stages[5].interaction, 'configure-generation');
   assert.deepEqual(snapshot.screenplay, {
     known: true,
     state: 'empty',
@@ -122,6 +126,55 @@ test('empty project produces an explicit unknown snapshot without invented count
   });
   assert.equal(snapshot.source.mode, 'read-only-cache');
   assert.equal(snapshot.source.files.screenplays.state, 'missing');
+});
+
+test('external asset registration marks unrun pipeline stages as skipped and waits for output configuration', async (context) => {
+  const root = await makeRoot(); context.after(() => rm(root, { recursive: true, force: true }));
+  await mkdirs(root);
+  await Promise.all([
+    writeJson(root, 'cache/阅读进度.json', {
+      status: 'complete', discoveredEpisodes: [1], completedEpisodes: [1]
+    }),
+    writeJson(root, 'cache/单集原文/第01集.json', {}),
+    writeJson(root, 'cache/单集分析/第01集.json', {}),
+    writeJson(root, 'cache/世界观分页进度.json', { complete: true }),
+    writeJson(root, 'cache/世界观总览.json', { content: '已完成世界观总览' }),
+    writeJson(root, 'cache/待确认记录.json', []),
+    writeJson(root, 'cache/出图队列.json', {
+      version: 4,
+      items: [],
+      assetRegistration: {
+        version: 1,
+        source: 'external-workbook',
+        filename: '导演修订资产表.xlsx',
+        sha256: 'a'.repeat(64),
+        registeredAt: '2026-08-12T00:00:00.000Z',
+        assetCount: 1,
+        assets: { 角色: [], 生物: [], 群演: [], 场景: [], 道具: [] }
+      },
+      registrationPendingBuild: true
+    })
+  ]);
+
+  const snapshot = await getSnapshot(root);
+  assert.equal(snapshot.pipeline.phase, 'waiting-generation');
+  assert.deepEqual(snapshot.pipeline.stages.map(({ id, state }) => [id, state]), [
+    ['split', 'complete'],
+    ['analysis', 'complete'],
+    ['world-overview', 'complete'],
+    ['asset-visual-specs', 'skipped'],
+    ['excel', 'registered'],
+    ['generation', 'waiting']
+  ]);
+  assert.deepEqual(snapshot.pipeline.externalAssetRegistration, {
+    filename: '导演修订资产表.xlsx', assetCount: 1, pendingConfiguration: true
+  });
+  assert.equal(snapshot.batch.mode, 'idle');
+  assert.deepEqual(validateWorkbenchSnapshot(snapshot).pipeline.externalAssetRegistration, {
+    filename: snapshot.pipeline.externalAssetRegistration.filename,
+    assetCount: 1,
+    pendingConfiguration: true
+  });
 });
 
 test('screenplay source lists only direct TXT and DOCX names and follows safe reading-source order', async (context) => {

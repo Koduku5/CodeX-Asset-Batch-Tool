@@ -13,6 +13,12 @@ import {
   assertImageGenerationWorkerReceiptMatchesClaim,
   readImageGenerationWorkerReceipt,
 } from "./worker-receipt.mjs";
+import {
+  IMAGEGEN_PROMPT_EVIDENCE_VERSION,
+  assertImagegenPromptEvidenceMatchesClaim,
+  generatedImagePathFromEvidence,
+  readImagegenPromptEvidence,
+} from "../imagegen-prompt-evidence.mjs";
 
 const classifyResumeOutput = async ({ imageOutputRoot, output }) => {
   await assertSafeOutputPath(imageOutputRoot, output.absolute);
@@ -72,10 +78,22 @@ export const inspectImageGenerationResume = async ({
     throw new Error("当前内置出图 durable claim 的 nonce 或输出路径绑定无效，禁止恢复");
   }
   const output = resolveImageOutput(item.outputPath);
-  const [outputState, receipt] = await Promise.all([
+  const [outputState, receipt, evidence] = await Promise.all([
     classifyResumeOutput({ imageOutputRoot, output }),
     readImageGenerationWorkerReceipt(receiptPaths, { allowMissing: true }),
+    state.promptEvidenceVersion === IMAGEGEN_PROMPT_EVIDENCE_VERSION
+      ? readImagegenPromptEvidence(receiptPaths.promptEvidencePath, { allowMissing: true })
+      : null,
   ]);
+  if (evidence && outputState.kind === "valid") {
+    assertImagegenPromptEvidenceMatchesClaim({
+      evidence,
+      claimType: "generation",
+      claimId: item.key,
+      nonce: state.workerReceiptNonce,
+      outputSha256: outputState.snapshot.sha256,
+    });
+  }
   if (receipt) {
     assertImageGenerationWorkerReceiptMatchesClaim({
       receipt,
@@ -84,10 +102,36 @@ export const inspectImageGenerationResume = async ({
       requestedStatus: receipt.status,
     });
     if (receipt.status === "completed" && outputState.kind !== "valid") {
-      throw new Error("completed worker receipt 缺少对应的有效 PNG 输出");
+      if (!evidence) {
+        throw new Error("completed worker receipt 缺少对应的有效 PNG 输出");
+      }
+      if (outputState.kind === "invalid") {
+        await removeFailedGenerationOutput({
+          imageOutputRoot,
+          outputPath: output.absolute,
+          outputBaseline: state.outputBaseline,
+        });
+      }
+      return {
+        resumePhase: "restore_output",
+        workerReceiptReady: true,
+        workerReceiptStatus: receipt.status,
+        generatedImagePath: generatedImagePathFromEvidence(evidence),
+      };
     }
     if (receipt.status === "failed" && outputState.kind === "valid") {
       throw new Error("failed worker receipt 与有效 PNG 输出状态冲突");
+    }
+    if (
+      receipt.status === "completed" &&
+      state.promptEvidenceVersion === IMAGEGEN_PROMPT_EVIDENCE_VERSION &&
+      !evidence
+    ) {
+      return {
+        resumePhase: "write_evidence",
+        workerReceiptReady: true,
+        workerReceiptStatus: receipt.status,
+      };
     }
     return {
       resumePhase: "finalize",
@@ -101,10 +145,25 @@ export const inspectImageGenerationResume = async ({
       outputPath: output.absolute,
       outputBaseline: state.outputBaseline,
     });
-    return { resumePhase: "generate", workerReceiptReady: false };
+    return evidence
+      ? {
+          resumePhase: "restore_output",
+          workerReceiptReady: false,
+          generatedImagePath: generatedImagePathFromEvidence(evidence),
+        }
+      : { resumePhase: "generate", workerReceiptReady: false };
   }
   if (outputState.kind === "valid") {
+    if (state.promptEvidenceVersion === IMAGEGEN_PROMPT_EVIDENCE_VERSION && !evidence) {
+      return { resumePhase: "write_evidence", workerReceiptReady: false };
+    }
     return { resumePhase: "write_receipt", workerReceiptReady: false };
   }
-  return { resumePhase: "generate", workerReceiptReady: false };
+  return evidence
+    ? {
+        resumePhase: "restore_output",
+        workerReceiptReady: false,
+        generatedImagePath: generatedImagePathFromEvidence(evidence),
+      }
+    : { resumePhase: "generate", workerReceiptReady: false };
 };

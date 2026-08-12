@@ -44,6 +44,7 @@ import {
   sendJson,
   serviceHttpError,
   validateDesktopRequest,
+  validateExternalAssetWorkbookUploadLength,
   validateReferenceUploadLength,
   validateResolveInput,
   validateUploadLength,
@@ -234,6 +235,7 @@ const routeContext = Object.freeze({
   sameCanonicalPath,
   sendJson,
   serviceHttpError,
+  validateExternalAssetWorkbookUploadLength,
   validateReferenceUploadLength,
   validateResolveInput,
   validateUploadLength,
@@ -298,7 +300,7 @@ export function createApplicationServer(options = {}) {
       sendJson(
         response,
         status,
-        { ok: false, error: { code, message } },
+        { ok: false, error: { code, message, ...(error.details ? { details: error.details } : {}) } },
         status === 405 && error.allow ? { allow: error.allow } : {}
       );
     }

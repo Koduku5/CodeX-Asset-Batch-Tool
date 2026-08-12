@@ -30,6 +30,12 @@ import {
   resolveRevisionOutputPath,
   resolveRevisionSourcePath,
 } from "./paths.mjs";
+import {
+  IMAGEGEN_PROMPT_EVIDENCE_VERSION,
+  assertImagegenPromptEvidenceMatchesClaim,
+  readImagegenPromptEvidence,
+  removeImagegenPromptEvidence,
+} from "../imagegen-prompt-evidence.mjs";
 
 const terminalStateMatches = (state, status) =>
   (status === "completed" && state?.status === "completed") ||
@@ -47,6 +53,10 @@ const releaseFinalizationLock = async ({ paths, lock, maybeFault }) => {
   }
   maybeFault("after_lock_release");
   await removeWorkerReceipt(paths);
+  await removeImagegenPromptEvidence({
+    evidenceRoot: paths.revisionCacheDir,
+    evidencePath: paths.promptEvidencePath,
+  });
 };
 
 const makeCompletedState = ({
@@ -77,6 +87,10 @@ const makeCompletedState = ({
   },
   galleryReceiptPath: gallery.path,
   finalizationToken: lock.token,
+  workerReceiptNonce: state.workerReceiptNonce,
+  ...(state.promptEvidenceVersion === IMAGEGEN_PROMPT_EVIDENCE_VERSION
+    ? { promptEvidenceVersion: IMAGEGEN_PROMPT_EVIDENCE_VERSION }
+    : {}),
 });
 
 const makeFailedState = ({ item, state, receipt, now, lock }) => {
@@ -95,6 +109,10 @@ const makeFailedState = ({ item, state, receipt, now, lock }) => {
     retryable: !terminal,
     terminal,
     finalizationToken: lock.token,
+    workerReceiptNonce: state.workerReceiptNonce,
+    ...(state.promptEvidenceVersion === IMAGEGEN_PROMPT_EVIDENCE_VERSION
+      ? { promptEvidenceVersion: IMAGEGEN_PROMPT_EVIDENCE_VERSION }
+      : {}),
   };
 };
 
@@ -159,12 +177,21 @@ export const finalizeImageRevisionJob = async ({
   let nextState;
   if (status === "completed") {
     const outputSnapshot = await readRevisionOutputSnapshot(paths, output);
+    const promptEvidence = state.promptEvidenceVersion === IMAGEGEN_PROMPT_EVIDENCE_VERSION
+      ? assertImagegenPromptEvidenceMatchesClaim({
+          evidence: await readImagegenPromptEvidence(paths.promptEvidencePath),
+          claimType: "revision",
+          claimId: item.imageId,
+          nonce: receipt.nonce,
+          outputSha256: outputSnapshot.sha256,
+        })
+      : null;
     const completedAt = new Date(outputSnapshot.mtimeMs).toISOString();
     const galleryReceipt = makeGalleryReceipt({
       item,
       sourceSnapshot,
       outputSnapshot,
-      usedPrompt: receipt.usedPrompt,
+      usedPrompt: promptEvidence?.revisedPrompt ?? receipt.usedPrompt,
       createdAt: completedAt,
     });
     const gallery = await writeGalleryReceiptImmutable(paths, galleryReceipt);

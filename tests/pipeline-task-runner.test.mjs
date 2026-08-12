@@ -172,6 +172,11 @@ test('only fixed script and Agent actions with fixed request fields are accepted
     'build-world-overview',
     'complete-asset-visual-specs',
     'classify-prompt-branches',
+    'run-split-stage',
+    'run-analysis-stage',
+    'run-world-overview-stage',
+    'run-asset-visual-specs-stage',
+    'run-excel-stage',
     'build-scoped-workbook',
     'finalize-after-confirmation',
     'run-full-pipeline'
@@ -1095,6 +1100,57 @@ test('a paused task keeps the project occupied until both its parent and tree te
   const paused = await waitFor(() => runner.getTask(task.taskId), (value) => value.status === 'paused');
   assert.equal(paused.finishedAt !== null, true);
   assert.equal(runner.hasActiveTask('alpha'), false);
+});
+
+test('a paused task is not published until its project execution lease is released', async (context) => {
+  const root = await makeProjectRoot();
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const child = makeChild();
+  let releaseLease;
+  let releaseStarted;
+  const leaseReleaseStarted = new Promise((resolvePromise) => { releaseStarted = resolvePromise; });
+  const leaseReleaseGate = new Promise((resolvePromise) => { releaseLease = resolvePromise; });
+  const executionLease = {
+    projectId: 'alpha',
+    executionId: `execution-${'c'.repeat(32)}`,
+    owner: 'pipeline',
+    cacheDir: path.join(root, 'cache')
+  };
+  const runner = createPipelineTaskRunner({
+    resolveProjectRoot: async () => root,
+    materializeProjectRuntime: async () => {},
+    spawnImpl: () => child,
+    releaseProjectExecution: async () => {
+      releaseStarted();
+      await leaseReleaseGate;
+    },
+    createTaskId: (() => {
+      let taskNumber = 0;
+      return () => `task-wait-for-execution-release-${++taskNumber}`;
+    })()
+  });
+  const task = runner.startTask(
+    { projectId: 'alpha', action: 'split' },
+    { executionLease }
+  );
+  await waitFor(() => runner.getTask(task.taskId), (value) => value.status === 'running');
+
+  await runner.pauseTask(task.taskId);
+  child.emit('close', null);
+  await leaseReleaseStarted;
+  assert.equal(runner.getTask(task.taskId).status, 'pausing');
+  assert.equal(runner.hasActiveTask('alpha'), true);
+  assert.throws(
+    () => runner.startTask({ projectId: 'alpha', action: 'environment-check' }),
+    (error) => error instanceof PipelineTaskRunnerError && error.code === 'PROJECT_TASK_BUSY'
+  );
+
+  releaseLease();
+  const paused = await waitFor(() => runner.getTask(task.taskId), (value) => value.status === 'paused');
+  assert.equal(paused.finishedAt !== null, true);
+  assert.equal(runner.hasActiveTask('alpha'), false);
+  const next = runner.startTask({ projectId: 'alpha', action: 'environment-check' });
+  assert.equal(next.status, 'queued');
 });
 
 test('project-idle operations reject active tasks and block new tasks until the operation finishes', async (context) => {

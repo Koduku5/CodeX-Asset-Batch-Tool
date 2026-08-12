@@ -13,6 +13,7 @@ import {
   isIsoDateTime,
 } from "./constants.mjs";
 import { WORKER_RECEIPT_NONCE_PATTERN } from "./receipt-contracts.mjs";
+import { IMAGEGEN_PROMPT_EVIDENCE_VERSION } from "../imagegen-prompt-evidence.mjs";
 import { ensureImageRevisionCache, toPosixRelativePath } from "./paths.mjs";
 
 export const IMAGE_REVISION_PROGRESS_KIND = "image-revision-progress";
@@ -61,6 +62,8 @@ export const validateImageRevisionProgressState = (state, imageId) => {
       Object.keys(state.outputBaseline).length !== 1 ||
       state.outputBaseline.exists !== false ||
       !isIsoDateTime(state.claimedAt) ||
+      (Object.hasOwn(state, "promptEvidenceVersion") &&
+        state.promptEvidenceVersion !== IMAGEGEN_PROMPT_EVIDENCE_VERSION) ||
       !isObject(state.sourceSnapshot) ||
       state.sourceSnapshot.sha256 !== state.sourceSha256 ||
       !Number.isSafeInteger(state.sourceSnapshot.size) ||
@@ -76,6 +79,10 @@ export const validateImageRevisionProgressState = (state, imageId) => {
     if (
       state.backend !== "builtin" ||
       Object.hasOwn(state, "usedPrompt") ||
+      (Object.hasOwn(state, "workerReceiptNonce") &&
+        !WORKER_RECEIPT_NONCE_PATTERN.test(state.workerReceiptNonce)) ||
+      (Object.hasOwn(state, "promptEvidenceVersion") &&
+        state.promptEvidenceVersion !== IMAGEGEN_PROMPT_EVIDENCE_VERSION) ||
       !isObject(state.file) ||
       !SHA256_PATTERN.test(state.file.sha256) ||
       !Number.isSafeInteger(state.file.size) ||
@@ -92,6 +99,10 @@ export const validateImageRevisionProgressState = (state, imageId) => {
     }
   } else if (
     !cleanText(state.error) ||
+    (Object.hasOwn(state, "workerReceiptNonce") &&
+      !WORKER_RECEIPT_NONCE_PATTERN.test(state.workerReceiptNonce)) ||
+    (Object.hasOwn(state, "promptEvidenceVersion") &&
+      state.promptEvidenceVersion !== IMAGEGEN_PROMPT_EVIDENCE_VERSION) ||
     typeof state.retryable !== "boolean" ||
     typeof state.terminal !== "boolean" ||
     state.retryable === state.terminal ||

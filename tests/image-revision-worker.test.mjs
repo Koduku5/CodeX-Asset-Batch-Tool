@@ -23,6 +23,11 @@ import {
   writeImageRevisionWorkerReceipt
 } from '../engine/scripts/lib/image-revision/receipt-contracts.mjs';
 import { readImageRevisionProgress } from '../engine/scripts/lib/image-revision/progress-contracts.mjs';
+import {
+  makeImagegenPromptEvidence,
+  writeImagegenPromptEvidence
+} from '../engine/scripts/lib/imagegen-prompt-evidence.mjs';
+import { sha256 } from '../engine/scripts/lib/pipeline_runtime.mjs';
 
 const execFileAsync = promisify(execFile);
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -75,6 +80,23 @@ async function runJson(script, args, env = {}) {
   return JSON.parse(stdout);
 }
 
+async function writeActualPromptEvidence(paths, job, prompt, bytes = PNG) {
+  await writeImagegenPromptEvidence({
+    evidenceRoot: paths.revisionCacheDir,
+    evidencePath: paths.promptEvidencePath,
+    evidence: makeImagegenPromptEvidence({
+      claimType: 'revision',
+      claimId: job.imageId,
+      nonce: job.workerReceipt.nonce,
+      sessionId: '019f7d28-1b8c-7de1-a6ed-a317330fe8b9',
+      callId: 'exec-0d65b63d-8925-47b4-b695-fbf755f502d8',
+      eventTimestamp: '2026-08-09T01:04:00.000Z',
+      savedImageSha256: sha256(bytes),
+      revisedPrompt: prompt
+    })
+  });
+}
+
 test('revision worker claim completes via fixed receipt and writes pending gallery receipt', async (t) => {
   const project = await makeProject('2');
   t.after(() => rm(project.root, { recursive: true, force: true }));
@@ -84,9 +106,12 @@ test('revision worker claim completes via fixed receipt and writes pending galle
   assert.deepEqual(claimed.job.referenced_image_paths, [project.sourceAbsolute]);
   assert.match(claimed.job.effectivePrompt, /未点名.*保持不变/u);
   assert.equal(claimed.job.workerReceipt.path.startsWith(project.root), true);
+  assert.equal(claimed.job.promptEvidence.version, 1);
 
   await copyFile(project.sourceAbsolute, claimed.job.outputPath);
   const paths = getImageRevisionPaths(project.root);
+  const actualPrompt = 'ImageGen 修订后的返修实际提示词';
+  await writeActualPromptEvidence(paths, claimed.job, actualPrompt);
   await writeImageRevisionWorkerReceipt(paths, makeImageRevisionWorkerReceipt({
     nonce: claimed.job.workerReceipt.nonce,
     imageId: claimed.job.imageId,
@@ -133,7 +158,7 @@ test('revision worker claim completes via fixed receipt and writes pending galle
   assert.equal(gallery.kind, 'gallery-image-receipt');
   assert.equal(gallery.status, 'pending_review');
   assert.equal(gallery.parentImageId, `img-${'1'.repeat(64)}`);
-  assert.equal(gallery.usedPrompt, claimed.job.effectivePrompt);
+  assert.equal(gallery.usedPrompt, actualPrompt);
   const done = await runJson(getScript, [project.root, '--batch-id', project.batchId]);
   assert.equal(done.done, true);
   assert.equal(done.completed, 1);
@@ -182,6 +207,7 @@ test('claim and terminal crash windows recover without a second generation', asy
   assert.equal(resumed.job.attempts, 1);
   await copyFile(project.sourceAbsolute, resumed.job.outputPath);
   const paths = getImageRevisionPaths(project.root);
+  await writeActualPromptEvidence(paths, resumed.job, '崩溃恢复后的返修实际提示词');
   await writeImageRevisionWorkerReceipt(paths, makeImageRevisionWorkerReceipt({
     nonce: resumed.job.workerReceipt.nonce,
     imageId: resumed.job.imageId,
@@ -226,6 +252,7 @@ test('revision resume removes a partial post-claim output and keeps the shared l
   const paths = getImageRevisionPaths(project.root);
   await stat(paths.pipelineLockPath);
   await copyFile(project.sourceAbsolute, resumed.job.outputPath);
+  await writeActualPromptEvidence(paths, resumed.job, '恢复后的返修实际提示词');
   await writeImageRevisionWorkerReceipt(paths, makeImageRevisionWorkerReceipt({
     nonce: resumed.job.workerReceipt.nonce,
     imageId: resumed.job.imageId,

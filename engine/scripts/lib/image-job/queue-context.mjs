@@ -25,6 +25,7 @@ import {
   queueValidationReceiptMatches,
   requireCurrentValidationReceipt
 } from '../validation_receipt.mjs';
+import { externalAssetRegistrationFromQueue } from '../image_queue_asset_source.mjs';
 
 export async function loadImageJobQueueContext({
   skillRoot,
@@ -41,12 +42,13 @@ export async function loadImageJobQueueContext({
   if (!validateBuiltinPromptDefinition(builtinDefinition)) {
     throw new Error('内置 image_gen 固定字段结构无效');
   }
-  const pendingRaw = await fs.readFile(pendingPath, 'utf8');
-  const pendingRecords = parseJsonText(pendingRaw, '待确认记录');
-  if (!Array.isArray(pendingRecords)) throw new Error('待确认记录顶层必须是数组');
-  const eligibilityFingerprint = sha256(pendingRaw);
-
   const queue = await readJsonFile(queuePath, { label: '出图队列', retries: 2 });
+  if (queue?.registrationPendingBuild === true) {
+    throw new Error('外部资产表已注册，请先重新完成出图配置并建立队列');
+  }
+  const externalRegistration = externalAssetRegistrationFromQueue(queue, [
+    '角色', '生物', '群演', '场景', '道具'
+  ]);
   if (
     !isObject(queue)
     || queue.version !== 4
@@ -63,12 +65,23 @@ export async function loadImageJobQueueContext({
   if (onlyKey && !queue.items.some((item) => cleanText(item?.key) === onlyKey)) {
     throw new Error(`指定的内置出图任务不存在：${onlyKey}`);
   }
-  if (queue.eligibilityFingerprint !== eligibilityFingerprint) {
-    throw new Error('待确认记录已变化，资产出图资格需要重新计算，请重新建立出图队列');
-  }
-  const validationReceipt = await requireCurrentValidationReceipt(skillRoot);
-  if (!queueValidationReceiptMatches(queue, validationReceipt)) {
-    throw new Error('资产正式校验回执与出图队列不一致，请重新建立出图队列');
+  let validationReceipt = null;
+  if (externalRegistration) {
+    if (queue.eligibilityFingerprint !== `external:${externalRegistration.sha256}`) {
+      throw new Error('外部资产表注册指纹与出图队列不一致，请重新建立出图队列');
+    }
+  } else {
+    const pendingRaw = await fs.readFile(pendingPath, 'utf8');
+    const pendingRecords = parseJsonText(pendingRaw, '待确认记录');
+    if (!Array.isArray(pendingRecords)) throw new Error('待确认记录顶层必须是数组');
+    const eligibilityFingerprint = sha256(pendingRaw);
+    if (queue.eligibilityFingerprint !== eligibilityFingerprint) {
+      throw new Error('待确认记录已变化，资产出图资格需要重新计算，请重新建立出图队列');
+    }
+    validationReceipt = await requireCurrentValidationReceipt(skillRoot);
+    if (!queueValidationReceiptMatches(queue, validationReceipt)) {
+      throw new Error('资产正式校验回执与出图队列不一致，请重新建立出图队列');
+    }
   }
   assertConditionMatchingQueueCurrent(queue);
   if (queue.items.length === 0) {

@@ -7,13 +7,10 @@ import {
   resolvePipelineActionSpec
 } from './pipeline-task/action-specs.mjs';
 import {
-  derivePipelineContinuation,
-  isCanonicalPipelinePhase
-} from './pipeline-task/continuation.mjs';
-import {
-  getSnapshot as readWorkbenchSnapshotDefault,
-  WORKBENCH_SNAPSHOT_SCHEMA_VERSION
-} from './workbench-snapshot.mjs';
+  authorizeSnapshotPlannedTask,
+  requiresSnapshotTaskPlanning
+} from './pipeline-task/snapshot-task-authorization.mjs';
+import { getSnapshot as readWorkbenchSnapshotDefault } from './workbench-snapshot.mjs';
 import {
   ACTIVE_STATUSES,
   DEFAULT_MAX_LOG_CHARACTERS,
@@ -51,44 +48,7 @@ import {
 export { DEFAULT_PIPELINE_SKILL_PATH, PIPELINE_TASK_ACTIONS };
 export { PipelineTaskRunnerError } from './pipeline-task/contracts.mjs';
 
-const CONTINUATION_ACTIONS = new Set([
-  'run-full-pipeline',
-  'finalize-after-confirmation',
-  'validate-and-build-workbook'
-]);
-const SNAPSHOT_PLANNED_ACTIONS = new Set([
-  ...CONTINUATION_ACTIONS,
-  'build-scoped-workbook'
-]);
 const EXECUTION_ID = /^execution-[a-f0-9]{32}$/u;
-
-const trustedTaskLeaseSnapshot = (snapshot, task) => {
-  const pipeline = snapshot?.pipeline;
-  const execution = pipeline?.execution;
-  return snapshot?.schemaVersion === WORKBENCH_SNAPSHOT_SCHEMA_VERSION
-    && pipeline?.state === 'active'
-    && isCanonicalPipelinePhase(pipeline?.phase)
-    && execution?.liveness === 'live'
-    && execution?.resumable === false
-    && execution?.owner === 'pipeline'
-    && execution?.taskId === task.taskId
-    && snapshot?.screenplay && typeof snapshot.screenplay.known === 'boolean'
-    && snapshot?.pending && typeof snapshot.pending.known === 'boolean';
-};
-
-const continuationFromOwnedSnapshot = (snapshot) => derivePipelineContinuation({
-  phase: snapshot.pipeline.phase,
-  // The snapshot is read after this task acquires the lease. Ignore only that
-  // verified lease's live marker so the durable pipeline state can authorize
-  // exactly one continuation action.
-  executionActive: false,
-  executionKnown: true,
-  canPause: false,
-  pendingKnown: snapshot.pending.known,
-  pendingCount: snapshot.pending.count,
-  screenplayKnown: snapshot.screenplay.known,
-  screenplayCount: snapshot.screenplay.count
-});
 
 export function createPipelineTaskRunner({
   resolveProjectRoot,
@@ -153,6 +113,12 @@ export function createPipelineTaskRunner({
     task.exitCode = Number.isInteger(exitCode) ? exitCode : null;
     task.finishedAt = isoTimestamp(now);
     if (activeByProject.get(task.projectId) === task.taskId) activeByProject.delete(task.projectId);
+  };
+
+  const prepareFinalization = (task, status, exitCode) => {
+    if (!ACTIVE_STATUSES.has(task.status)) return;
+    task.pendingFinalization = { status, exitCode };
+    if (status === 'paused') task.status = 'pausing';
   };
 
   const terminateChild = (task, child) => {
@@ -246,7 +212,6 @@ export function createPipelineTaskRunner({
       task.child = null;
       task.commandPromise = null;
       task.terminationPromise = null;
-      if (task.pauseRequested) finalize(task, 'paused', null);
     });
   };
 
@@ -283,34 +248,11 @@ export function createPipelineTaskRunner({
       const resumeAnalysisEpisode = ANALYSIS_RESUME_ACTIONS.has(task.action)
         ? await resumableAnalysisEpisode(verifiedRoot)
         : null;
-      const sequenceSnapshot = SNAPSHOT_PLANNED_ACTIONS.has(task.action)
+      const sequenceSnapshot = requiresSnapshotTaskPlanning(task.action)
         ? await readWorkbenchSnapshot(verifiedRoot)
         : null;
+      if (sequenceSnapshot) authorizeSnapshotPlannedTask({ task, snapshot: sequenceSnapshot });
       const pipelinePhase = sequenceSnapshot?.pipeline?.phase;
-      if (sequenceSnapshot && !isCanonicalPipelinePhase(pipelinePhase)) {
-        throw new PipelineTaskRunnerError(
-          'PIPELINE_NOT_STARTABLE',
-          '当前项目流水线阶段无效，禁止启动任务',
-          { status: 409 }
-        );
-      }
-      if (CONTINUATION_ACTIONS.has(task.action)) {
-        if (!task.executionLease || !trustedTaskLeaseSnapshot(sequenceSnapshot, task)) {
-          throw new PipelineTaskRunnerError(
-            'PROJECT_EXECUTION_INVALID',
-            '无法确认当前任务独占的项目执行租约，禁止启动流水线',
-            { status: 409 }
-          );
-        }
-        const continuation = continuationFromOwnedSnapshot(sequenceSnapshot);
-        if (!continuation.canStart || continuation.nextAction !== task.action) {
-          throw new PipelineTaskRunnerError(
-            'PIPELINE_NOT_STARTABLE',
-            '当前项目状态不允许执行请求的流水线动作',
-            { status: 409 }
-          );
-        }
-      }
       const analysisStage = Array.isArray(sequenceSnapshot?.pipeline?.stages)
         ? sequenceSnapshot.pipeline.stages.find((stage) => stage?.id === 'analysis')
         : null;
@@ -369,7 +311,7 @@ export function createPipelineTaskRunner({
           const pendingCount = await unresolvedPendingAssetCount(verifiedRoot);
           if (pendingCount > 0) {
             appendLog(task, `检测到 ${pendingCount} 项待确认资产；已完成全部单集分析和世界观总览，流水线在资产设定与制表前安全等待人工确认。\n`);
-            finalize(task, 'paused', null);
+            prepareFinalization(task, 'paused', null);
             return;
           }
           continue;
@@ -377,17 +319,17 @@ export function createPipelineTaskRunner({
         const result = await executeCommand(task, command);
         if (task.pauseRequested) return;
         if (!result.succeeded) {
-          finalize(task, 'failed', result.exitCode);
+          prepareFinalization(task, 'failed', result.exitCode);
           return;
         }
       }
-      finalize(task, 'succeeded', 0);
+      prepareFinalization(task, 'succeeded', 0);
     } catch (error) {
       if (task.pauseRequested) return;
       appendLog(task, `${error?.message || '任务准备失败'}\n`);
-      finalize(task, 'failed', null);
+      prepareFinalization(task, 'failed', null);
     } finally {
-      if (task.pauseRequested) finalize(task, 'paused', null);
+      if (task.pauseRequested) prepareFinalization(task, 'paused', null);
       if (task.executionLease) {
         const executionLease = task.executionLease;
         task.executionLease = null;
@@ -397,6 +339,9 @@ export function createPipelineTaskRunner({
           appendLog(task, `项目执行租约释放失败：${error?.message || 'unknown error'}\n`);
         }
       }
+      const finalization = task.pendingFinalization;
+      task.pendingFinalization = null;
+      if (finalization) finalize(task, finalization.status, finalization.exitCode);
     }
   };
 
@@ -439,6 +384,7 @@ export function createPipelineTaskRunner({
       commandPromise: null,
       terminationPromise: null,
       runPromise: null,
+      pendingFinalization: null,
       executionLease
     };
     tasks.set(taskId, task);

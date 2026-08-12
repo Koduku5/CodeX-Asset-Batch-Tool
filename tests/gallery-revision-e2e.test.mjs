@@ -32,6 +32,10 @@ import {
   createGalleryRevisionService
 } from '../src/server/gallery-revision-service.mjs';
 import { createGalleryService } from '../src/server/gallery-service.mjs';
+import {
+  makeImagegenPromptEvidence,
+  writeImagegenPromptEvidence
+} from '../engine/scripts/lib/imagegen-prompt-evidence.mjs';
 
 const execFileAsync = promisify(execFile);
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -190,6 +194,21 @@ test('gallery revision completes from selected parent through review and current
   assert.equal(claimed.job.effectivePrompt, expectedEffectivePrompt);
 
   await writeFile(claimed.job.outputPath, REVISED_PNG);
+  const actualRevisionPrompt = 'ImageGen 最终用于生成返修图片的实际提示词';
+  await writeImagegenPromptEvidence({
+    evidenceRoot: revisionPaths.revisionCacheDir,
+    evidencePath: revisionPaths.promptEvidencePath,
+    evidence: makeImagegenPromptEvidence({
+      claimType: 'revision',
+      claimId: childImageId,
+      nonce: claimed.job.workerReceipt.nonce,
+      sessionId: '019f7d28-1b8c-7de1-a6ed-a317330fe8b9',
+      callId: 'exec-0d65b63d-8925-47b4-b695-fbf755f502d8',
+      eventTimestamp: '2026-08-09T08:01:00.000Z',
+      savedImageSha256: sha256(REVISED_PNG),
+      revisedPrompt: actualRevisionPrompt
+    })
+  });
   await writeImageRevisionWorkerReceipt(
     revisionPaths,
     makeImageRevisionWorkerReceipt({
@@ -235,12 +254,12 @@ test('gallery revision completes from selected parent through review and current
   assert.equal((await galleryService.getImage({
     projectId: PROJECT_ID,
     imageId: childImageId
-  })).prompt, expectedEffectivePrompt);
+  })).prompt, actualRevisionPrompt);
   const childReceipt = JSON.parse(await readFile(
     path.join(revisionPaths.galleryReceiptRoot, `${childImageId}.json`),
     'utf8'
   ));
-  assert.equal(childReceipt.usedPrompt, expectedEffectivePrompt);
+  assert.equal(childReceipt.usedPrompt, actualRevisionPrompt);
   assert.equal(childReceipt.parentImageId, parentImageId);
   assert.equal(childReceipt.status, 'pending_review');
 

@@ -17,6 +17,23 @@ from screenplay_storage_layout import resolve_screenplay_cache_root
 from world_records_protocol import canonical_sha256
 
 
+def external_asset_registration_valid(queue: dict) -> bool:
+    registration = queue.get("assetRegistration")
+    if not isinstance(registration, dict):
+        return False
+    sha256 = registration.get("sha256")
+    return (
+        registration.get("version") == 1
+        and registration.get("source") == "external-workbook"
+        and isinstance(registration.get("filename"), str)
+        and bool(registration["filename"].strip())
+        and isinstance(sha256, str)
+        and len(sha256) == 64
+        and all(character in "0123456789abcdef" for character in sha256.lower())
+        and queue.get("eligibilityFingerprint") == f"external:{sha256}"
+        and queue.get("registrationPendingBuild") is not True
+    )
+
 def validation_receipt_errors(queue: dict, *, skill_root: Path) -> list[str]:
     binding = queue.get("validationReceipt")
     binding_fields = {
@@ -182,13 +199,16 @@ def queue_freshness_errors(
         return list(dict.fromkeys(reference_errors))
 
     errors = []
-    errors.extend(validation_receipt_errors(queue, skill_root=skill_root))
-    pending_path = cache_dir / "待确认记录.json"
-    try:
-        if file_sha256(pending_path) != queue.get("eligibilityFingerprint"):
-            errors.append("待确认记录已变化")
-    except OSError:
-        errors.append("待确认记录不存在或无法读取")
+    if queue.get("registrationPendingBuild") is True:
+        errors.append("外部资产表已注册，但尚未重新完成出图配置")
+    elif not external_asset_registration_valid(queue):
+        errors.extend(validation_receipt_errors(queue, skill_root=skill_root))
+        pending_path = cache_dir / "待确认记录.json"
+        try:
+            if file_sha256(pending_path) != queue.get("eligibilityFingerprint"):
+                errors.append("待确认记录已变化")
+        except OSError:
+            errors.append("待确认记录不存在或无法读取")
 
     if valid_api_prompt_batch(queue, image_sheet_order):
         resources = queue.get("routingResourceFingerprints")

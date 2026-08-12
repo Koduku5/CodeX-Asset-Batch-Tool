@@ -1,6 +1,10 @@
 import path from "node:path";
 
 import { cleanText, isObject, readJsonFile } from "./pipeline_runtime.mjs";
+import {
+  EXTERNAL_ASSET_SHEET_ORDER,
+  validateExternalAssetRegistration
+} from "./workbook/external-asset-registration.mjs";
 
 const ASSET_RECORD_FILES = Object.freeze({
   角色: "角色记录.json",
@@ -17,8 +21,28 @@ export const sortAssetRecords = (records) => [...records].sort(
     cleanText(left?.assetId).localeCompare(cleanText(right?.assetId), "zh-CN", { numeric: true }),
 );
 
-export const readOrderedAssetRecords = async (cacheDir, sheetOrder) => new Map(
-  await Promise.all(sheetOrder.map(async (sheetName) => {
+export const externalAssetRegistrationFromQueue = (queue, sheetOrder) => {
+  if (!queue || !Object.hasOwn(queue, 'assetRegistration')) return null;
+  if (JSON.stringify(sheetOrder) !== JSON.stringify(EXTERNAL_ASSET_SHEET_ORDER)
+    || !validateExternalAssetRegistration(queue.assetRegistration, { sheetOrder })) {
+    throw new Error('外部资产表注册数据无效，请重新注册 Excel 资产表');
+  }
+  return queue.assetRegistration;
+};
+
+export const readOrderedAssetRecords = async (cacheDir, sheetOrder, { externalRegistration = null } = {}) => {
+  if (externalRegistration) {
+    if (JSON.stringify(sheetOrder) !== JSON.stringify(EXTERNAL_ASSET_SHEET_ORDER)
+      || !validateExternalAssetRegistration(externalRegistration, { sheetOrder })) {
+      throw new Error('外部资产表注册数据无效，请重新注册 Excel 资产表');
+    }
+    return new Map(sheetOrder.map((sheetName) => [
+      sheetName,
+      externalRegistration.assets[sheetName].map((record) => ({ ...record }))
+    ]));
+  }
+  return new Map(
+    await Promise.all(sheetOrder.map(async (sheetName) => {
     const filename = ASSET_RECORD_FILES[sheetName];
     if (!filename) throw new Error(`未知资产类别：${sheetName}`);
     const records = await readJsonFile(path.join(cacheDir, "累计记录", filename), {
@@ -41,5 +65,6 @@ export const readOrderedAssetRecords = async (cacheDir, sheetOrder) => new Map(
       }
     }
     return [sheetName, sortAssetRecords(records)];
-  })),
-);
+    })),
+  );
+};

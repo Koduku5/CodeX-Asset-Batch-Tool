@@ -2,6 +2,7 @@ import { lstat, readdir, readFile, realpath } from 'node:fs/promises';
 import { isAbsolute, relative, resolve } from 'node:path';
 import { classifyProjectExecutionLease, normalizeProjectExecutionLease } from '../../engine/scripts/lib/pipeline_runtime.mjs';
 import { derivePipelineContinuation } from './pipeline-task/continuation.mjs';
+import { buildPipelineStages, deriveExternalAssetRoute, deriveSnapshotPipelinePhase, externalRegistrationSummary, idleBatchForPendingExternalRegistration } from './workbench-snapshot/pipeline-stages.mjs';
 import { createWorkbookSummaryReader } from './workbench-snapshot/workbook-summary.mjs';
 import {
   MAX_SCREENPLAY_FILES,
@@ -354,16 +355,22 @@ export function createWorkbenchSnapshotReader(root, {
     } else if (executionLockResult.source.state !== 'missing') {
       warnings.push('EXECUTION_LEASE_UNAVAILABLE');
     }
+    const externalAssetRoute = deriveExternalAssetRoute(mainQueue, cleanText);
+    const externalAssetRegistration = externalAssetRoute.registration;
+    const externalRegistrationPendingBuild = externalAssetRoute.pendingBuild;
     let mainBatch = statusCounts(mainQueue, mainProgress, 'main', warnings);
+    if (externalRegistrationPendingBuild) {
+      mainBatch = idleBatchForPendingExternalRegistration();
+    }
     const redrawBatch = statusCounts(redrawQueue, redrawProgress, 'directory-redraw', warnings);
     const imageLockTask = taskFromImageLock(lockResult.value, mainQueue);
-    if (imageLockTask && mainBatch.mode !== 'active' && redrawBatch.mode !== 'active') {
+    if (!externalRegistrationPendingBuild && imageLockTask && mainBatch.mode !== 'active' && redrawBatch.mode !== 'active') {
       mainBatch = { ...mainBatch, mode: 'active', backend: imageLockTask.backend, activeTask: imageLockTask };
     }
     const executionTask = executionLeaseState === 'active'
       ? taskFromExecutionLease(executionLease)
       : null;
-    if (executionTask?.backend === 'builtin' && executionLease.phase === 'generation') {
+    if (!externalRegistrationPendingBuild && executionTask?.backend === 'builtin' && executionLease.phase === 'generation') {
       const activeTask = mainBatch.activeTask
         ? { ...mainBatch.activeTask, taskId: executionTask.taskId, startedAt: executionTask.startedAt }
         : executionTask;
@@ -414,14 +421,13 @@ export function createWorkbenchSnapshotReader(root, {
     const visualState = visualComplete ? 'complete' : visualActive ? 'active' : overviewComplete ? 'waiting' : 'idle';
     const excelState = workbookReady ? 'complete' : visualComplete ? 'waiting' : 'idle';
     const generationState = batch.mode === 'active' ? 'active' : batch.mode === 'complete' ? 'complete' : batch.mode === 'warning' ? 'warning' : 'waiting';
-    const stages = [
-      { id: 'split', label: '剧本切分', state: splitState, progress: episodeTotal > 0 && splitDone !== null ? { mode: 'determinate', done: splitDone, total: episodeTotal } : { mode: 'none' } },
-      { id: 'analysis', label: '分析与累计', state: analysisState, progress: episodeTotal > 0 && analysisDone !== null ? { mode: 'determinate', done: analysisDone, total: episodeTotal } : { mode: 'none' }, currentEpisode: Number.isInteger(Number(reading?.currentEpisode)) ? Number(reading.currentEpisode) : null },
-      { id: 'world-overview', label: '世界观总览', state: overviewState, progress: pageTotal !== null && pageDone !== null ? { mode: 'determinate', done: Math.min(pageDone, pageTotal), total: pageTotal } : { mode: overviewState === 'active' ? 'indeterminate' : 'none' } },
-      { id: 'asset-visual-specs', label: '资产设定', state: visualState, progress: visualTotal !== null && visualCompleted !== null ? { mode: 'determinate', done: Math.min(visualCompleted, visualTotal), total: visualTotal } : { mode: visualActive ? 'indeterminate' : 'none' } },
-      { id: 'excel', label: 'Excel 制表', state: excelState, progress: { mode: excelState === 'waiting' && overviewComplete ? 'indeterminate' : 'none' } },
-      { id: 'generation', label: '资产出图', state: generationState, progress: batch.counts.known && batch.counts.total > 0 ? { mode: 'determinate', done: batch.counts.finished, total: batch.counts.total, integrity: 'status-only' } : { mode: batch.mode === 'active' ? 'indeterminate' : 'none' } }
-    ];
+    const stages = buildPipelineStages({
+      splitState, analysisState, overviewState, visualState, excelState, generationState,
+      episodeTotal, splitDone, analysisDone,
+      currentEpisode: Number.isInteger(Number(reading?.currentEpisode)) ? Number(reading.currentEpisode) : null,
+      pageTotal, pageDone, visualTotal, visualCompleted, visualActive, overviewComplete,
+      batch, externalRegistration: externalAssetRegistration
+    });
 
     const startedAtMs = Date.parse(reading?.pipelineStartedAt || '');
     const analysisTask = readingStatus === 'in_progress' && Number.isInteger(Number(reading?.currentEpisode))
@@ -443,14 +449,10 @@ export function createWorkbenchSnapshotReader(root, {
           sheetName: visualCategoryLabel || null
         }
       : null;
-    const phase = batch.mode === 'active' ? 'generation'
-      : readingStatus === 'in_progress' ? 'analysis'
-        : !splitComplete ? 'split'
-          : !analysisComplete ? 'analysis'
-            : !overviewComplete ? 'world-overview'
-              : !visualComplete ? 'asset-visual-specs'
-              : !workbookReady ? 'excel'
-                : batch.mode === 'complete' ? 'complete' : 'waiting-generation';
+    const phase = deriveSnapshotPipelinePhase({
+      batchMode: batch.mode, externalRegistration: externalAssetRegistration, readingStatus,
+      splitComplete, analysisComplete, overviewComplete, visualComplete, workbookReady
+    });
     const liveExecutionLease = executionLeaseState === 'active' ? executionLease : null;
     const executionKnown = executionLockResult.source.state === 'missing'
       || (executionLockResult.source.state === 'present' && executionLeaseValidated);
@@ -508,6 +510,12 @@ export function createWorkbenchSnapshotReader(root, {
         startedAt: safeTime(startedAtMs),
         elapsedSeconds: Number.isFinite(startedAtMs) ? Math.max(0, Math.floor((nowMs - startedAtMs) / 1000)) : null,
         stages,
+        ...(externalAssetRegistration ? {
+          externalAssetRegistration: externalRegistrationSummary(
+            externalAssetRegistration,
+            externalRegistrationPendingBuild
+          )
+        } : {}),
         currentTask,
         execution,
         control

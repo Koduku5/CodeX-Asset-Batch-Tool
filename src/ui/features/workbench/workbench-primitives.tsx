@@ -5,7 +5,7 @@ import { cn } from "@/lib/utils"
 
 export function StatusDot({ state }: { state?: string | null }) {
   const active = state === "active"
-  const good = state === "complete"
+  const good = state === "complete" || state === "registered"
   const warning = state === "warning" || state === "error"
   return (
     <span className="relative flex size-2.5 shrink-0" aria-hidden="true">

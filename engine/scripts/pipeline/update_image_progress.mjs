@@ -38,6 +38,12 @@ import {
   renewImageGenerationExecutionSession,
 } from "../lib/image-job/execution-session.mjs";
 import { resolveScreenplayCacheRoot } from "../lib/screenplay-storage-layout.mjs";
+import {
+  IMAGEGEN_PROMPT_EVIDENCE_VERSION,
+  assertImagegenPromptEvidenceMatchesClaim,
+  readImagegenPromptEvidence,
+  removeImagegenPromptEvidence,
+} from "../lib/imagegen-prompt-evidence.mjs";
 
 const maybeInjectCrash = (point) => {
   if (
@@ -212,11 +218,20 @@ if (status === "completed") {
     throw new Error(`完成失败：输出文件与生成前旧图完全相同：${item.outputPath}`);
   }
   const updatedAt = new Date().toISOString();
+  const promptEvidence = previous.promptEvidenceVersion === IMAGEGEN_PROMPT_EVIDENCE_VERSION
+    ? assertImagegenPromptEvidenceMatchesClaim({
+        evidence: await readImagegenPromptEvidence(receiptPaths.promptEvidencePath),
+        claimType: "generation",
+        claimId: item.key,
+        nonce: workerReceipt.nonce,
+        outputSha256: currentOutput.sha256,
+      })
+    : null;
   const gallery = await writeGenerationGalleryReceipt({
     skillRoot,
     item,
     outputSnapshot: currentOutput,
-    usedPrompt: workerReceipt.usedPrompt,
+    usedPrompt: promptEvidence?.revisedPrompt ?? workerReceipt.usedPrompt,
     backend: "builtin",
     generationIdentity: workerReceipt.nonce,
   });
@@ -242,6 +257,9 @@ if (status === "completed") {
       : {}),
     outputBaseline: baseline,
     workerReceiptNonce: previous.workerReceiptNonce,
+    ...(previous.promptEvidenceVersion === IMAGEGEN_PROMPT_EVIDENCE_VERSION
+      ? { promptEvidenceVersion: IMAGEGEN_PROMPT_EVIDENCE_VERSION }
+      : {}),
     file: {
       sha256: currentOutput.sha256,
       size: currentOutput.size,
@@ -284,6 +302,9 @@ if (status === "completed") {
     retryable: previousAttempts < MAX_IMAGE_ATTEMPTS,
     terminal: previousAttempts >= MAX_IMAGE_ATTEMPTS,
     workerReceiptNonce: previous.workerReceiptNonce,
+    ...(previous.promptEvidenceVersion === IMAGEGEN_PROMPT_EVIDENCE_VERSION
+      ? { promptEvidenceVersion: IMAGEGEN_PROMPT_EVIDENCE_VERSION }
+      : {}),
     attemptLedger,
     ...(isObject(previous.outputBaseline) ? { outputBaseline: previous.outputBaseline } : {}),
   };
@@ -324,5 +345,11 @@ try {
 maybeInjectCrash("after_generation_lock_release");
 
 await removeImageGenerationWorkerReceipt(receiptPaths);
+if (previous.promptEvidenceVersion === IMAGEGEN_PROMPT_EVIDENCE_VERSION) {
+  await removeImagegenPromptEvidence({
+    evidenceRoot: receiptPaths.workerCacheDir,
+    evidencePath: receiptPaths.promptEvidencePath,
+  });
+}
 
 console.log(JSON.stringify({ key, ...nextState }, null, 2));

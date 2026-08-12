@@ -1,23 +1,15 @@
-import { Check, LoaderCircle, Pause, Play, Timer } from "lucide-react"
+import { LoaderCircle, Pause, Play } from "lucide-react"
 
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Progress } from "@/components/ui/progress"
-import {
-  STATE_LABELS,
-} from "@/features/workbench/workbench-constants"
-import {
-  StatusDot,
-} from "@/features/workbench/workbench-primitives"
-import {
-  formatDuration,
-} from "@/features/workbench/workbench-utils"
+import { formatDuration } from "@/features/workbench/workbench-utils"
 import {
   type JsonRecord,
 } from "@/features/workbench/workbench-types"
 import { type StageTimingDisplay, useProjectStageTimingDisplay } from "@/features/workbench/use-workbench-stage-timings"
-import { cn } from "@/lib/utils"
+import { WorkbenchStageCard } from "@/features/workbench/workbench-stage-card"
 
 export type WorkbenchPipelineOverviewStudio = {
   activeProjectAvailable: boolean
@@ -39,6 +31,8 @@ export type WorkbenchPipelineOverviewStudio = {
   startTaskIntent: "start" | "resume" | "none"
   summaryProgress: number
   visualSpecsTask: JsonRecord | null
+  activateStage: (stage: JsonRecord) => void
+  registerExternalWorkbook: () => void
   pause: () => void
   start: () => void
 }
@@ -66,6 +60,8 @@ export function WorkbenchPipelineOverview({ studio }: { studio: WorkbenchPipelin
     startTaskIntent,
     summaryProgress,
     visualSpecsTask,
+    activateStage,
+    registerExternalWorkbook,
   } = studio
   const { activeStageElapsedSeconds, projectElapsedSeconds, stageElapsedSeconds } = (
     useProjectStageTimingDisplay(stageTimingDisplay, activeProjectId, activePipelineStageId)
@@ -120,52 +116,22 @@ export function WorkbenchPipelineOverview({ studio }: { studio: WorkbenchPipelin
           )}
           <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 xl:grid-cols-6">
             {displayPipelineStages.map((stage: JsonRecord) => {
-              const isRunning = stage.id === activePipelineStageId
-                && stage.state === "active"
-                && pipelineActuallyRunning
               const completedElapsedSeconds = activeProjectId
                 ? stageElapsedSeconds[String(stage.id)] ?? null
                 : null
-              const displayedElapsedSeconds = isRunning
-                ? activeStageElapsedSeconds
-                : stage.state === "complete" ? completedElapsedSeconds : null
-
               return (
-                <div
+                <WorkbenchStageCard
                   key={stage.id}
-                  className={cn(
-                    "flex min-h-[84px] min-w-0 flex-col rounded-xl border bg-muted/20 px-3 py-3 transition-[border-color,background-color,box-shadow] duration-300",
-                    stage.state === "active" && "border-info/55 bg-info/8 shadow-sm",
-                    stage.state === "complete" && "border-success/60 bg-success/8",
-                  )}
-                >
-                  <div className="flex min-w-0 items-center gap-2 text-xs font-semibold leading-5 text-foreground">
-                    {isRunning
-                      ? <LoaderCircle className="stage-running-spinner size-4 shrink-0 text-info" aria-label="运行中" />
-                      : <StatusDot state={stage.state} />}
-                    <span className="min-w-0 truncate">{stage.label}</span>
-                  </div>
-                  <div className="mt-auto flex min-w-0 items-center gap-2 text-[11px] leading-none text-muted-foreground">
-                    <span className="min-w-0 flex-1 truncate">{STATE_LABELS[stage.state] ?? "未开始"}</span>
-                    {displayedElapsedSeconds !== null && (
-                      <span
-                        className={cn(
-                          "flex shrink-0 items-center gap-1 font-medium tabular-nums",
-                          isRunning ? "text-info" : "text-muted-foreground",
-                        )}
-                        aria-label={`${stage.label}${isRunning ? "已运行" : "用时"} ${formatDuration(displayedElapsedSeconds)}`}
-                      >
-                        <Timer className="size-3 shrink-0" strokeWidth={1.75} aria-hidden="true" />
-                        {formatDuration(displayedElapsedSeconds)}
-                      </span>
-                    )}
-                    {stage.state === "complete" && (
-                      <span className="grid size-4.5 shrink-0 place-items-center rounded-full border border-success/70 text-success" aria-label="此阶段已完成">
-                        <Check className="size-2.5" strokeWidth={2} aria-hidden="true" />
-                      </span>
-                    )}
-                  </div>
-                </div>
+                  activeProjectAvailable={activeProjectAvailable}
+                  activePipelineStageId={activePipelineStageId}
+                  activeStageElapsedSeconds={activeStageElapsedSeconds}
+                  completedElapsedSeconds={completedElapsedSeconds}
+                  interactionDisabled={projectBusy || Boolean(busyAction)}
+                  onActivate={activateStage}
+                  onRegisterExternalWorkbook={registerExternalWorkbook}
+                  pipelineActuallyRunning={pipelineActuallyRunning}
+                  stage={stage}
+                />
               )
             })}
           </div>

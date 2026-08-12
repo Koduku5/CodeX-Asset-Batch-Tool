@@ -46,6 +46,7 @@ export const getImageGenerationReceiptPaths = (skillRootArg, cacheDirArg = null)
     cacheDir,
     workerCacheDir,
     workerReceiptPath: path.join(workerCacheDir, "worker-receipt.json"),
+    promptEvidencePath: path.join(workerCacheDir, "prompt-evidence.json"),
   });
 };
 
@@ -57,10 +58,14 @@ export const ensureImageGenerationReceiptDirectory = async (paths) => {
   await fs.mkdir(paths.workerCacheDir, { recursive: true });
   await assertSafeOutputPath(paths.cacheDir, paths.workerCacheDir);
   await assertSafeOutputPath(paths.workerCacheDir, paths.workerReceiptPath);
+  await assertSafeOutputPath(paths.workerCacheDir, paths.promptEvidencePath);
 };
 
 export const imageGenerationWorkerReceiptRelativePath = (paths) =>
   path.relative(paths.skillRoot, paths.workerReceiptPath).split(path.sep).join("/");
+
+export const imageGenerationPromptEvidenceRelativePath = (paths) =>
+  path.relative(paths.skillRoot, paths.promptEvidencePath).split(path.sep).join("/");
 
 export const createImageGenerationWorkerReceiptNonce = () => crypto.randomUUID();
 

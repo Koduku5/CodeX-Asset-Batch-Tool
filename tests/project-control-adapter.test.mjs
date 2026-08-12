@@ -29,7 +29,12 @@ test('project control exposes every fixed script-backed and Agent pipeline actio
     'complete-asset-visual-specs',
     'classify-prompt-branches',
     'finalize-after-confirmation',
-    'run-full-pipeline'
+    'run-full-pipeline',
+    'run-split-stage',
+    'run-analysis-stage',
+    'run-world-overview-stage',
+    'run-asset-visual-specs-stage',
+    'run-excel-stage'
   ]);
 });
 

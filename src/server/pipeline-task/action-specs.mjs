@@ -17,7 +17,12 @@ const PIPELINE_STAGE_BY_ACTION = Object.freeze({
   'finalize-after-confirmation': 'asset-visual-specs',
   'validate-and-build-workbook': 'excel',
   'build-builtin-queue': 'excel',
-  'classify-prompt-branches': 'excel'
+  'classify-prompt-branches': 'excel',
+  'run-split-stage': 'split',
+  'run-analysis-stage': 'analysis',
+  'run-world-overview-stage': 'world-overview',
+  'run-asset-visual-specs-stage': 'asset-visual-specs',
+  'run-excel-stage': 'excel'
 });
 
 const makeCodexAgentCommand = (action, projectRoot, pipelineSkillPath, runtimeConfig) => ({
@@ -280,6 +285,11 @@ const makeSequencedActionSpec = (actions) => {
 
 export const ACTION_SPECS = Object.freeze({
   ...BASE_ACTION_SPECS,
+  'run-split-stage': BASE_ACTION_SPECS.split,
+  'run-analysis-stage': BASE_ACTION_SPECS['analyze-screenplay'],
+  'run-world-overview-stage': BASE_ACTION_SPECS['build-world-overview'],
+  'run-asset-visual-specs-stage': BASE_ACTION_SPECS['complete-asset-visual-specs'],
+  'run-excel-stage': BASE_ACTION_SPECS['validate-and-build-workbook'],
   'analyze-screenplay': makeSequencedActionSpec(ANALYZE_SCREENPLAY_STEPS),
   'build-scoped-workbook': makeSequencedActionSpec(SCOPED_WORKBOOK_STEPS),
   'finalize-after-confirmation': makeSequencedActionSpec(FINALIZE_AFTER_CONFIRMATION_STEPS),

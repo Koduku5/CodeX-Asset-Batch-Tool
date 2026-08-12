@@ -152,7 +152,7 @@ export async function buildImageQueueItems({
         const item = {
           key: queueKey,
           sheetName,
-          rowNumber: recordIndex + 2,
+          rowNumber: Number.isInteger(record?.rowNumber) ? record.rowNumber : recordIndex + 2,
           assetId,
           assetName,
           productionNotes,

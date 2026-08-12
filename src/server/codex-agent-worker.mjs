@@ -432,18 +432,21 @@ const WORKER_LEASE_AUTHORIZATION = Object.freeze({
   'analyze-screenplay': new Set([
     'analyze-screenplay:analysis',
     'run-full-pipeline:analysis',
-    'build-scoped-workbook:analysis'
+    'build-scoped-workbook:analysis',
+    'run-analysis-stage:analysis'
   ]),
   'build-world-overview': new Set([
     'build-world-overview:world-overview',
     'run-full-pipeline:world-overview',
-    'build-scoped-workbook:world-overview'
+    'build-scoped-workbook:world-overview',
+    'run-world-overview-stage:world-overview'
   ]),
   'complete-asset-visual-specs': new Set([
     'complete-asset-visual-specs:asset-visual-specs',
     'run-full-pipeline:asset-visual-specs',
     'build-scoped-workbook:asset-visual-specs',
-    'finalize-after-confirmation:asset-visual-specs'
+    'finalize-after-confirmation:asset-visual-specs',
+    'run-asset-visual-specs-stage:asset-visual-specs'
   ]),
   'classify-prompt-branches': new Set([
     'classify-prompt-branches:excel'

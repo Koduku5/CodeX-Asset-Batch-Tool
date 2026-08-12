@@ -17,10 +17,14 @@ import { deriveActivePipelineState, derivePipelinePresentation } from "@/feature
 import { useWorkbenchCodex } from "@/features/workbench/use-workbench-codex"
 import { useWorkbenchProjects } from "@/features/workbench/use-workbench-projects"
 import { useWorkbenchPipelineActions } from "@/features/workbench/use-workbench-pipeline-actions"
+import {
+  ExternalAssetWorkbookRegistrationControls,
+} from "@/features/workbench/external-asset-workbook-registration"
+import { useWorkbenchAgentProposals } from "@/features/workbench/use-workbench-agent-proposals"
+import { useWorkbenchStageCardActions } from "@/features/workbench/use-workbench-stage-card-actions"
 import { useWorkbenchStageTimings } from "@/features/workbench/use-workbench-stage-timings"
 import { useWorkbenchTasks } from "@/features/workbench/use-workbench-tasks"
 
-import { JsonRecord } from "@/features/workbench/workbench-types"
 import { galleryAdapter } from "@/features/workbench/workbench-adapters"
 
 import { MemoPromptStudioDrawer } from "@/features/prompt-studio/prompt-studio-drawer"
@@ -45,7 +49,6 @@ export default function App() {
   const [pendingAssetDialogOpen, setPendingAssetDialogOpen] = React.useState(false)
   const [busyAction, setBusyAction] = React.useState<string | null>(null)
   const promptedPendingStates = React.useRef(new Set<string>())
-  const confirmingAgentProposals = React.useRef(new Set<string>())
 
   const {
     activeProject,
@@ -181,35 +184,21 @@ export default function App() {
     snapshot,
     watchTask,
   })
-  const confirmAgentProposal = React.useCallback(async (message: JsonRecord) => {
-    const proposal = message?.proposal
-    const messageId = String(message?.messageId ?? "")
-    const proposalKey = `${activeProjectId ?? ""}:${messageId}`
-    if (!proposal || !messageId || confirmedAgentProposalIds.includes(messageId)
-      || confirmingAgentProposals.current.has(proposalKey)) return
-    if (proposal.action === "pause-current-task" && !pauseTaskAllowed) {
-      notify("当前项目没有可暂停的任务", "warning")
-      return
-    }
-    if (!["pause-current-task", "refresh-project"].includes(proposal.action) && projectBusy) {
-      notify("当前项目已有任务运行，请先暂停后再确认新操作", "warning")
-      return
-    }
-    confirmingAgentProposals.current.add(proposalKey)
-    try {
-      // Persist confirmation before dispatch so recovery cannot repeat a started proposal.
-      if (!(await markProposalConfirmed(messageId))) return
-      if (proposal.action === "pause-current-task") await pauseCurrentTask(pauseTaskId)
-      else if (proposal.action === "refresh-project") await refreshProjects()
-      else await runTask(proposal.action, {
-        workbookEpisodeStart: proposal.workbookEpisodeStart ?? null,
-        workbookEpisodeEnd: proposal.workbookEpisodeEnd ?? null,
-        workbookAssetTypes: proposal.workbookAssetTypes ?? [],
-      })
-    } finally {
-      confirmingAgentProposals.current.delete(proposalKey)
-    }
-  }, [activeProjectId, confirmedAgentProposalIds, markProposalConfirmed, notify, pauseCurrentTask, pauseTaskAllowed, pauseTaskId, projectBusy, refreshProjects, runTask])
+  const {
+    activateStage: activatePipelineStage,
+    clearValidationErrors,
+    externalAssetWorkbookInputRef,
+    onExternalWorkbookInputChange,
+    openExternalWorkbookPicker: openExternalAssetWorkbookPicker,
+    validationErrors: externalAssetWorkbookValidationErrors,
+  } = useWorkbenchStageCardActions({
+    activeProjectId, notify, projectBusy, refreshProject: refreshActiveProjectState,
+    setBusyAction, runTask, setStudioOpen,
+  })
+  const { confirmAgentProposal } = useWorkbenchAgentProposals({
+    activeProjectId, confirmedProposalIds: confirmedAgentProposalIds, markProposalConfirmed,
+    notify, pauseCurrentTask, pauseTaskAllowed, pauseTaskId, projectBusy, refreshProjects, runTask,
+  })
 
   const {
     activeProjectIsIsolated,
@@ -363,7 +352,15 @@ export default function App() {
                   startTaskIntent,
                   summaryProgress,
                   visualSpecsTask,
+                  activateStage: activatePipelineStage,
+                  registerExternalWorkbook: openExternalAssetWorkbookPicker,
                 }}
+              />
+              <ExternalAssetWorkbookRegistrationControls
+                inputRef={externalAssetWorkbookInputRef}
+                onChange={onExternalWorkbookInputChange}
+                validationErrors={externalAssetWorkbookValidationErrors}
+                onValidationDialogOpenChange={(open) => { if (!open) clearValidationErrors() }}
               />
 
               <PendingAssetBanner
@@ -451,7 +448,6 @@ export default function App() {
         onCommitted={refreshActiveProjectState}
         notify={notify}
       />
-
       <WorkbenchProjectDialogs
         studio={{
           busyAction,

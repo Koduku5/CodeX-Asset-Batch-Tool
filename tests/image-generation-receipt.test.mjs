@@ -35,6 +35,10 @@ import {
 import { getImageRevisionPaths } from "../engine/scripts/lib/image-revision/paths.mjs";
 import { installGalleryBlob } from "../engine/scripts/lib/image-revision/blob-store.mjs";
 import { writeGalleryReceiptImmutable } from "../engine/scripts/lib/image-revision/receipt-contracts.mjs";
+import {
+  makeImagegenPromptEvidence,
+  writeImagegenPromptEvidence,
+} from "../engine/scripts/lib/imagegen-prompt-evidence.mjs";
 
 const execFileAsync = promisify(execFile);
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -202,6 +206,24 @@ const runJson = async (script, args) => {
   return JSON.parse(stdout);
 };
 
+const writeActualPromptEvidence = async ({ paths, claim, prompt, bytes = PNG }) => {
+  const evidence = makeImagegenPromptEvidence({
+    claimType: "generation",
+    claimId: claim.job.key,
+    nonce: claim.job.workerReceipt.nonce,
+    sessionId: "019f7d28-1b8c-7de1-a6ed-a317330fe8b9",
+    callId: "exec-0d65b63d-8925-47b4-b695-fbf755f502d8",
+    eventTimestamp: "2026-08-09T01:04:00.000Z",
+    savedImageSha256: sha256(bytes),
+    revisedPrompt: prompt,
+  });
+  await writeImagegenPromptEvidence({
+    evidenceRoot: paths.workerCacheDir,
+    evidencePath: paths.promptEvidencePath,
+    evidence,
+  });
+};
+
 test("normal built-in generation binds exact Prompt through a nonce receipt", async (t) => {
   const project = await makeProject();
   t.after(() => rm(project.root, { recursive: true, force: true }));
@@ -224,7 +246,11 @@ test("normal built-in generation binds exact Prompt through a nonce receipt", as
   assert.equal(claimed.job.workerReceipt.key, project.item.key);
   assert.equal(claimed.job.workerReceipt.outputPath, project.item.outputPath);
   assert.match(claimed.job.workerReceipt.nonce, /^[a-f0-9-]{36}$/u);
+  assert.equal(claimed.job.promptEvidence.version, 1);
 
+  const paths = getImageGenerationReceiptPaths(project.root);
+  const actualPrompt = "ImageGen 修订后的实际生成提示词";
+  await writeActualPromptEvidence({ paths, claim: claimed, prompt: actualPrompt });
   await writeFile(project.outputAbsolute, PNG);
   const resumed = await runJson(getScript, [
     project.root, "--resume", "--execution-id", executionId,
@@ -233,7 +259,6 @@ test("normal built-in generation binds exact Prompt through a nonce receipt", as
   assert.equal(resumed.job.resumePhase, "write_receipt");
   assert.equal(resumed.job.workerReceipt.nonce, claimed.job.workerReceipt.nonce);
 
-  const paths = getImageGenerationReceiptPaths(project.root);
   const exactPrompt = `${claimed.job.promptSpec.promptText}\nAgent 最终替换结果，尾随空格  `;
   await writeImageGenerationWorkerReceipt(paths, makeImageGenerationWorkerReceipt({
     nonce: "00000000-0000-4000-8000-000000000000",
@@ -298,7 +323,7 @@ test("normal built-in generation binds exact Prompt through a nonce receipt", as
   assert.equal(gallery.parentImageId, null);
   assert.equal(gallery.status, "current");
   assert.equal(gallery.promptSource, "exact");
-  assert.equal(gallery.usedPrompt, exactPrompt);
+  assert.equal(gallery.usedPrompt, actualPrompt);
 
   const done = await runJson(getScript, [project.root, "--execution-id", executionId]);
   assert.equal(done.done, true);
@@ -460,6 +485,7 @@ test("normal generation recovers gallery and post-release crash windows without 
   const claimed = await runJson(getScript, [project.root]);
   await writeFile(project.outputAbsolute, PNG);
   const paths = getImageGenerationReceiptPaths(project.root);
+  await writeActualPromptEvidence({ paths, claim: claimed, prompt: "崩溃恢复实际提示词" });
   await writeImageGenerationWorkerReceipt(paths, makeImageGenerationWorkerReceipt({
     nonce: claimed.job.workerReceipt.nonce,
     key: project.item.key,
@@ -524,6 +550,11 @@ test("normal resume removes a partial post-claim output and keeps the shared loc
   const paths = getImageGenerationReceiptPaths(project.root);
   await stat(path.join(project.root, "cache", ".pipeline.lock"));
   await writeFile(project.outputAbsolute, PNG);
+  await writeActualPromptEvidence({
+    paths,
+    claim: claimed,
+    prompt: "恢复后的 ImageGen 实际提示词",
+  });
   await writeImageGenerationWorkerReceipt(paths, makeImageGenerationWorkerReceipt({
     nonce: claimed.job.workerReceipt.nonce,
     key: project.item.key,

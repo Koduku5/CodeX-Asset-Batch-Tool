@@ -9,9 +9,21 @@ const EXECUTION_LIVENESS = new Set(['live', 'stopped', 'unknown']);
 const EXECUTION_OWNERS = new Set(['pipeline', 'builtin-imagegen', 'server-operation', 'unknown']);
 export const PIPELINE_PHASES = new Set(['split', 'analysis', 'world-overview', 'asset-visual-specs', 'excel', 'generation', 'waiting-generation', 'complete']);
 export const PIPELINE_STATES = new Set(['active', 'complete', 'waiting', 'warning']);
-export const PIPELINE_STAGE_STATES = new Set(['idle', 'active', 'complete', 'waiting', 'warning']);
+export const PIPELINE_STAGE_STATES = new Set([
+  'idle', 'active', 'complete', 'waiting', 'warning', 'skipped', 'registered'
+]);
 export const CANONICAL_PIPELINE_STAGE_IDS = Object.freeze(['split', 'analysis', 'world-overview', 'asset-visual-specs', 'excel', 'generation']);
 export const PIPELINE_STAGE_IDS = new Set(CANONICAL_PIPELINE_STAGE_IDS);
+export const PIPELINE_STAGE_ACTION_BY_ID = Object.freeze({
+  split: 'run-split-stage',
+  analysis: 'run-analysis-stage',
+  'world-overview': 'run-world-overview-stage',
+  'asset-visual-specs': 'run-asset-visual-specs-stage',
+  excel: 'run-excel-stage'
+});
+export const PIPELINE_STAGE_INTERACTION_BY_ID = Object.freeze({
+  generation: 'configure-generation'
+});
 const CONTINUATION_ACTIONS = new Set(['run-full-pipeline', 'finalize-after-confirmation', 'validate-and-build-workbook']);
 const CONTINUATION_INTENTS = new Set(['start', 'resume', 'none']);
 const CONTINUATION_REASONS = new Set([

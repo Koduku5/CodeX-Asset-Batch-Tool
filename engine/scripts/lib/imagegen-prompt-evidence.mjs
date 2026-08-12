@@ -1,0 +1,362 @@
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import readline from "node:readline";
+import { createReadStream } from "node:fs";
+import crypto from "node:crypto";
+
+import {
+  assertSafeOutputPath,
+  cleanText,
+  hasExactKeys,
+  parseJsonText,
+  readValidatedPngInfo,
+} from "./pipeline_runtime.mjs";
+import {
+  MAX_REVISION_PROMPT_CHARS,
+  SHA256_PATTERN,
+  isIsoDateTime,
+} from "./image-revision/constants.mjs";
+
+export const IMAGEGEN_PROMPT_EVIDENCE_VERSION = 1;
+export const IMAGEGEN_PROMPT_EVIDENCE_KIND = "imagegen-revised-prompt-evidence";
+export const MAX_IMAGEGEN_PROMPT_EVIDENCE_BYTES = 512 * 1024;
+
+const UUID_PATTERN =
+  /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u;
+const CALL_ID_PATTERN =
+  /^exec-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u;
+const CLAIM_TYPES = Object.freeze(["generation", "revision"]);
+const EVIDENCE_KEYS = Object.freeze([
+  "version",
+  "kind",
+  "claimType",
+  "claimId",
+  "nonce",
+  "sessionId",
+  "callId",
+  "eventTimestamp",
+  "savedImageSha256",
+  "revisedPrompt",
+]);
+
+const exactString = (value, label, maxLength) => {
+  if (typeof value !== "string" || !value.trim() || value.length > maxLength) {
+    throw new Error(`${label} 不是受支持的非空字符串`);
+  }
+  return value;
+};
+
+const normalizedPath = (value) => {
+  const resolved = path.resolve(value);
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+};
+
+export const validateImagegenPromptEvidence = (value) => {
+  if (
+    !hasExactKeys(value, EVIDENCE_KEYS) ||
+    value.version !== IMAGEGEN_PROMPT_EVIDENCE_VERSION ||
+    value.kind !== IMAGEGEN_PROMPT_EVIDENCE_KIND ||
+    !CLAIM_TYPES.includes(value.claimType) ||
+    !cleanText(value.claimId) ||
+    value.claimId.length > 512 ||
+    !UUID_PATTERN.test(value.nonce) ||
+    !UUID_PATTERN.test(value.sessionId) ||
+    !CALL_ID_PATTERN.test(value.callId) ||
+    !isIsoDateTime(value.eventTimestamp) ||
+    !SHA256_PATTERN.test(value.savedImageSha256)
+  ) {
+    throw new Error("ImageGen 实际提示词证据结构无效");
+  }
+  exactString(value.revisedPrompt, "ImageGen revised_prompt", MAX_REVISION_PROMPT_CHARS);
+  return Object.freeze({ ...value });
+};
+
+export const makeImagegenPromptEvidence = (value) =>
+  validateImagegenPromptEvidence({
+    version: IMAGEGEN_PROMPT_EVIDENCE_VERSION,
+    kind: IMAGEGEN_PROMPT_EVIDENCE_KIND,
+    ...value,
+  });
+
+export const readImagegenPromptEvidence = async (
+  evidencePath,
+  { allowMissing = false } = {},
+) => {
+  let stat;
+  try {
+    stat = await fs.lstat(evidencePath);
+  } catch (error) {
+    if (error?.code === "ENOENT" && allowMissing) return null;
+    throw error;
+  }
+  if (
+    !stat.isFile() ||
+    stat.isSymbolicLink() ||
+    stat.size <= 0 ||
+    stat.size > MAX_IMAGEGEN_PROMPT_EVIDENCE_BYTES
+  ) {
+    throw new Error("ImageGen 实际提示词证据不是安全的普通 JSON 文件");
+  }
+  return validateImagegenPromptEvidence(
+    parseJsonText(await fs.readFile(evidencePath, "utf8"), "ImageGen 实际提示词证据"),
+  );
+};
+
+export const writeImagegenPromptEvidence = async ({
+  evidenceRoot,
+  evidencePath,
+  evidence,
+}) => {
+  const normalized = validateImagegenPromptEvidence(evidence);
+  await fs.mkdir(evidenceRoot, { recursive: true });
+  await assertSafeOutputPath(evidenceRoot, evidencePath);
+  const existing = await readImagegenPromptEvidence(evidencePath, { allowMissing: true });
+  if (existing) {
+    if (JSON.stringify(existing) !== JSON.stringify(normalized)) {
+      throw new Error("当前 claim 已存在不同的 ImageGen 实际提示词证据，禁止覆盖");
+    }
+    return { evidence: existing, reused: true };
+  }
+  const tempPath = path.join(
+    evidenceRoot,
+    `.prompt-evidence.${process.pid}.${crypto.randomUUID()}.tmp`,
+  );
+  let handle;
+  try {
+    handle = await fs.open(tempPath, "wx", 0o600);
+    await handle.writeFile(`${JSON.stringify(normalized, null, 2)}\n`, "utf8");
+    await handle.sync();
+    await handle.close();
+    handle = undefined;
+    await fs.link(tempPath, evidencePath);
+    return { evidence: normalized, reused: false };
+  } catch (error) {
+    if (error?.code !== "EEXIST") throw error;
+    const concurrent = await readImagegenPromptEvidence(evidencePath);
+    if (JSON.stringify(concurrent) !== JSON.stringify(normalized)) {
+      throw new Error("当前 claim 已并发写入不同的 ImageGen 实际提示词证据，禁止覆盖");
+    }
+    return { evidence: concurrent, reused: true };
+  } finally {
+    await handle?.close().catch(() => {});
+    await fs.rm(tempPath, { force: true }).catch(() => {});
+  }
+};
+
+export const removeImagegenPromptEvidence = async ({ evidenceRoot, evidencePath }) => {
+  await fs.mkdir(evidenceRoot, { recursive: true });
+  await assertSafeOutputPath(evidenceRoot, evidencePath);
+  try {
+    const stat = await fs.lstat(evidencePath);
+    if (!stat.isFile() || stat.isSymbolicLink()) {
+      throw new Error("ImageGen 实际提示词证据清理目标不是安全普通文件");
+    }
+    await fs.unlink(evidencePath);
+    return true;
+  } catch (error) {
+    if (error?.code === "ENOENT") return false;
+    throw error;
+  }
+};
+
+export const assertImagegenPromptEvidenceMatchesClaim = ({
+  evidence,
+  claimType,
+  claimId,
+  nonce,
+  outputSha256,
+}) => {
+  const normalized = validateImagegenPromptEvidence(evidence);
+  if (
+    normalized.claimType !== claimType ||
+    normalized.claimId !== claimId ||
+    normalized.nonce !== nonce ||
+    normalized.savedImageSha256 !== outputSha256
+  ) {
+    throw new Error("ImageGen 实际提示词证据与当前 claim 或输出 PNG 不一致");
+  }
+  return normalized;
+};
+
+export const generatedImagePathFromEvidence = (
+  evidence,
+  generatedImageRoot = defaultCodexRoots().generatedImageRoot,
+) => {
+  const normalized = validateImagegenPromptEvidence(evidence);
+  return path.join(
+    path.resolve(generatedImageRoot),
+    normalized.sessionId,
+    `${normalized.callId}.png`,
+  );
+};
+
+const defaultCodexRoots = () => {
+  const configuredRoot = cleanText(process.env.CODEX_HOME);
+  const codexRoot = configuredRoot
+    ? path.resolve(configuredRoot)
+    : path.join(os.homedir(), ".codex");
+  return {
+    generatedImageRoot: path.join(codexRoot, "generated_images"),
+    sessionRoots: [
+      path.join(codexRoot, "sessions"),
+      path.join(codexRoot, "archived_sessions"),
+    ],
+  };
+};
+
+const findSessionLogs = async (roots, sessionId) => {
+  const matches = [];
+  let visited = 0;
+  const visit = async (directory, depth) => {
+    if (depth > 5 || matches.length > 8) return;
+    let entries;
+    try {
+      entries = await fs.readdir(directory, { withFileTypes: true });
+    } catch (error) {
+      if (error?.code === "ENOENT") return;
+      throw error;
+    }
+    for (const entry of entries) {
+      visited += 1;
+      if (visited > 50_000) throw new Error("Codex 会话目录规模异常，已停止检索");
+      const candidate = path.join(directory, entry.name);
+      if (entry.isSymbolicLink()) continue;
+      if (entry.isDirectory()) {
+        await visit(candidate, depth + 1);
+      } else if (entry.isFile() && entry.name.endsWith(`${sessionId}.jsonl`)) {
+        matches.push(candidate);
+      }
+    }
+  };
+  for (const root of roots) await visit(root, 0);
+  if (!matches.length) throw new Error(`未找到 ImageGen 会话日志：${sessionId}`);
+  return matches;
+};
+
+const readMatchingEvents = async ({ logs, savedPath, callId }) => {
+  const events = new Map();
+  for (const logPath of logs) {
+    const input = createReadStream(logPath, { encoding: "utf8" });
+    const lines = readline.createInterface({ input, crlfDelay: Infinity });
+    try {
+      for await (const line of lines) {
+        if (
+          !line.includes('"image_generation_end"') ||
+          !line.includes('"revised_prompt"') ||
+          !line.includes(callId)
+        ) {
+          continue;
+        }
+        let event;
+        try {
+          event = JSON.parse(line);
+        } catch {
+          continue;
+        }
+        const payload = event?.payload;
+        let eventSavedPath = "";
+        try {
+          eventSavedPath = await fs.realpath(payload?.saved_path ?? "");
+        } catch {
+          continue;
+        }
+        if (
+          event?.type !== "event_msg" ||
+          payload?.type !== "image_generation_end" ||
+          payload?.status !== "completed" ||
+          payload?.call_id !== callId ||
+          normalizedPath(eventSavedPath) !== normalizedPath(savedPath) ||
+          !isIsoDateTime(event?.timestamp)
+        ) {
+          continue;
+        }
+        const revisedPrompt = exactString(
+          payload.revised_prompt,
+          "image_generation_end.payload.revised_prompt",
+          MAX_REVISION_PROMPT_CHARS,
+        );
+        const key = JSON.stringify([event.timestamp, callId, revisedPrompt]);
+        events.set(key, { eventTimestamp: event.timestamp, revisedPrompt });
+      }
+    } finally {
+      lines.close();
+      input.destroy();
+    }
+  }
+  if (events.size !== 1) {
+    throw new Error(
+      events.size === 0
+        ? "未找到与生成图片精确对应的 image_generation_end 事件"
+        : "生成图片对应多个冲突的 image_generation_end 事件，禁止猜测",
+    );
+  }
+  return [...events.values()][0];
+};
+
+const wait = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+
+const readMatchingEventWithFlushRetry = async (input) => {
+  let lastError;
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    try {
+      return await readMatchingEvents(input);
+    } catch (error) {
+      lastError = error;
+      if (!error?.message?.includes("未找到与生成图片精确对应")) throw error;
+      if (attempt < 7) await wait(125);
+    }
+  }
+  throw lastError;
+};
+
+export const collectImagegenPromptEvidence = async ({
+  generatedImagePath,
+  claimType,
+  claimId,
+  nonce,
+  generatedImageRoot,
+  sessionRoots,
+}) => {
+  const defaults = defaultCodexRoots();
+  const imageRoot = path.resolve(generatedImageRoot ?? defaults.generatedImageRoot);
+  const roots = sessionRoots ?? defaults.sessionRoots;
+  await assertSafeOutputPath(imageRoot, generatedImagePath, { targetMayBeMissing: false });
+  const [realImageRoot, realImagePath] = await Promise.all([
+    fs.realpath(imageRoot),
+    fs.realpath(generatedImagePath),
+  ]);
+  const relative = path.relative(realImageRoot, realImagePath);
+  const segments = relative.split(path.sep);
+  if (
+    segments.length !== 2 ||
+    !UUID_PATTERN.test(segments[0]) ||
+    !CALL_ID_PATTERN.test(path.basename(segments[1], ".png")) ||
+    path.extname(segments[1]).toLowerCase() !== ".png"
+  ) {
+    throw new Error("ImageGen 返回图片不在受支持的会话缓存路径中");
+  }
+  const sessionId = segments[0];
+  const callId = path.basename(segments[1], ".png");
+  if (segments[1] !== `${callId}.png`) {
+    throw new Error("ImageGen 返回图片文件名与 call_id 不一致");
+  }
+  const png = await readValidatedPngInfo(realImagePath);
+  if (!png) throw new Error("ImageGen 返回图片不是完整有效的 PNG");
+  const logs = await findSessionLogs(roots, sessionId);
+  const event = await readMatchingEventWithFlushRetry({
+    logs,
+    savedPath: realImagePath,
+    callId,
+  });
+  return makeImagegenPromptEvidence({
+    claimType,
+    claimId,
+    nonce,
+    sessionId,
+    callId,
+    eventTimestamp: event.eventTimestamp,
+    savedImageSha256: png.sha256,
+    revisedPrompt: event.revisedPrompt,
+  });
+};

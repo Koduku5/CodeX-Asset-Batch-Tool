@@ -15,6 +15,7 @@ export const createProjectApiRouteHandler = (context) => {
     requireMethod,
     sendJson,
     serviceHttpError,
+    validateExternalAssetWorkbookUploadLength,
     validateReferenceUploadLength,
     validateUploadLength,
     workspaceHttpError
@@ -24,6 +25,28 @@ export const createProjectApiRouteHandler = (context) => {
     const withProjectIdle = (projectId, operation) => services.taskRunner?.withProjectIdle
       ? services.taskRunner.withProjectIdle(projectId, operation)
       : operation();
+    const externalAssetRegistrationMatch = pathname.match(/^\/api\/projects\/([^/]+)\/asset-queue-registration$/u);
+    if (externalAssetRegistrationMatch) {
+      if (!services.externalAssetRegistrationService) throw new HttpError(404, 'NOT_FOUND', '未知 API 端点');
+      requireMethod(request, 'PUT');
+      validateExternalAssetWorkbookUploadLength(request);
+      const projectId = externalAssetRegistrationMatch[1];
+      await services.ensureReady();
+      await services.projectIndex.resolveProject(projectId);
+      let result;
+      try {
+        result = await withProjectIdle(projectId, () => services.externalAssetRegistrationService.registerWorkbook({
+          projectId,
+          filename: decodeUploadFilename(request),
+          stream: request
+        }));
+      } catch (error) {
+        if (typeof PipelineTaskRunnerError === 'function' && error instanceof PipelineTaskRunnerError) throw error;
+        throw serviceHttpError(error);
+      }
+      sendJson(response, 201, { ok: true, data: result });
+      return;
+    }
     const referenceContentMatch = pathname.match(/^\/api\/projects\/([^/]+)\/references\/(ref-[a-f0-9]{64})\/content$/u);
     if (referenceContentMatch) {
       if (!services.referenceStore) throw new HttpError(404, 'NOT_FOUND', '未知 API 端点');

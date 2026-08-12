@@ -12,9 +12,9 @@
       "sha256": "f436a71c240c0a8e279d523b8b5ecd3c2af78c7a6b34957b7e90d4ddc01bce71"
     },
     "ka-builtin-imagegen": {
-      "revision": 10,
+      "revision": 11,
       "entry": "ka-builtin-imagegen/SKILL.md",
-      "sha256": "efc1e1616eea981c729565dca2d8ec25af41934b0e82bf3d39ac63fd33f4ea97"
+      "sha256": "d512cc0989f398bf6920499f394b384ca88f9ce4fa8105973e7560570303cc34"
     }
   }
 }

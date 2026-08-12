@@ -41,6 +41,10 @@ const readWorkbenchSource = async () => (await Promise.all([
   read('src/ui/features/workbench/workbench-project-actions.tsx'),
   read('src/ui/features/workbench/workbench-project-panel.tsx'),
   read('src/ui/features/workbench/workbench-pipeline-overview.tsx'),
+  read('src/ui/features/workbench/workbench-stage-card.tsx'),
+  read('src/ui/features/workbench/external-asset-workbook-registration.tsx'),
+  read('src/ui/features/workbench/use-workbench-agent-proposals.ts'),
+  read('src/ui/features/workbench/use-workbench-stage-card-actions.ts'),
   read('src/ui/features/workbench/workbench-project-summary.tsx'),
   read('src/ui/features/workbench/workbench-task-activity.tsx'),
   read('src/ui/features/workbench/agent-chat-card.tsx'),
@@ -128,6 +132,8 @@ test('React desktop shell preserves the production-first single-column layout', 
   assert.doesNotMatch(app, /const progressLabel = stage\.progress/u);
   assert.doesNotMatch(app, /border-t border-border\/60/u);
   assert.match(app, /stage-running-spinner/u);
+  assert.match(app, /aria-disabled=\{interactionDisabled \|\| undefined\}[\s\S]*if \(interactionDisabled\) return/u);
+  assert.doesNotMatch(app, /disabled=\{!activeProjectAvailable \|\| interactionDisabled\}/u);
   assert.match(app, /pipelineActuallyRunning && activePipelineStageId === stage\.id[\s\S]*state: "active"/u);
   assert.match(app, /!pipelineActuallyRunning && stage\.state === "active"[\s\S]*state: "waiting"/u);
   assert.match(app, /pipelineActuallyRunning && \(currentPipelinePhase === "asset-visual-specs"/u);
@@ -211,12 +217,14 @@ test('workbench separates controllers, shared domains and app orchestration', as
   const promptPresetStore = await read('src/ui/features/prompt-studio/prompt-preset-store.tsx');
   const agentChat = await read('src/ui/features/workbench/agent-chat-card.tsx');
   const pipelineOverview = await read('src/ui/features/workbench/workbench-pipeline-overview.tsx');
+  const stageContextMenu = await read('src/ui/features/workbench/workbench-stage-context-menu.tsx');
   const projectPanel = await read('src/ui/features/workbench/workbench-project-panel.tsx');
   const projectSummary = await read('src/ui/features/workbench/workbench-project-summary.tsx');
   const projectDialogs = await read('src/ui/features/workbench/workbench-project-dialogs.tsx');
   const statusBar = await read('src/ui/features/workbench/workbench-status-bar.tsx');
   const taskActivity = await read('src/ui/features/workbench/workbench-task-activity.tsx');
   const codexController = await read('src/ui/features/workbench/use-workbench-codex.ts');
+  const agentProposals = await read('src/ui/features/workbench/use-workbench-agent-proposals.ts');
   const projectController = await read('src/ui/features/workbench/use-workbench-projects.ts');
   const pipelineActions = await read('src/ui/features/workbench/use-workbench-pipeline-actions.ts');
   const stageTimings = await read('src/ui/features/workbench/use-workbench-stage-timings.ts');
@@ -237,6 +245,7 @@ test('workbench separates controllers, shared domains and app orchestration', as
   assert.doesNotMatch(app, /<Dialog open=|<AlertDialog open=|<Progress|id="active-task-log"|Codex SDK 授权状态检测|title="项目任务"|saveStageTimingsWithRetry|stageTimingSaveQueues|codexAgentChatAdapter|watchedAgentChatIds|workspaceAdapter\.listProjects|controlAdapter\.createProject|controlAdapter\.getTask|controlAdapter\.listTasks/u);
   assert.match(agentChat, /export function AgentChatCard/u);
   assert.match(pipelineOverview, /export function WorkbenchPipelineOverview/u);
+  assert.match(stageContextMenu, /createPortal[\s\S]*className="fixed z-\[100\][\s\S]*document\.body/u);
   assert.match(projectPanel, /export function WorkbenchProjectPanel/u);
   assert.match(projectSummary, /export function PromptStudioLauncher/u);
   assert.match(projectDialogs, /export function WorkbenchProjectDialogs/u);
@@ -245,8 +254,8 @@ test('workbench separates controllers, shared domains and app orchestration', as
   assert.match(codexController, /export function useWorkbenchCodex[\s\S]*codexStatusAdapter\.startLogin\(\)[\s\S]*codexAgentChatAdapter\.sendMessage/u);
   assert.match(codexController, /activeSession\.messages[\s\S]{0,240}proposalConfirmed === true/u);
   assert.match(codexController, /codexAgentChatAdapter\.confirmProposal\(\{ projectId, sessionId, messageId \}\)/u);
-  assert.match(app, /confirmingAgentProposals\.current\.has\(proposalKey\)/u);
-  assert.match(app, /if \(!\(await markProposalConfirmed\(messageId\)\)\) return[\s\S]{0,240}await runTask/u);
+  assert.match(agentProposals, /confirmingAgentProposals\.current\.has\(proposalKey\)/u);
+  assert.match(agentProposals, /if \(!\(await markProposalConfirmed\(messageId\)\)\) return[\s\S]{0,240}await runTask/u);
   assert.doesNotMatch(codexController, /readStoredAgentSessions/u);
   assert.match(projectController, /export function useWorkbenchProjects[\s\S]*workspaceAdapter\.listProjects\(\)[\s\S]*controlAdapter\.createProject/u);
   assert.match(projectController, /selectionIntent[\s\S]*intent !== selectionIntent\.current/u);

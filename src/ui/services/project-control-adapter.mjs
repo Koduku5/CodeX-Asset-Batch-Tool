@@ -9,9 +9,15 @@ export const PROJECT_CONTROL_ACTIONS = Object.freeze([
   'complete-asset-visual-specs',
   'classify-prompt-branches',
   'finalize-after-confirmation',
-  'run-full-pipeline'
+  'run-full-pipeline',
+  'run-split-stage',
+  'run-analysis-stage',
+  'run-world-overview-stage',
+  'run-asset-visual-specs-stage',
+  'run-excel-stage'
 ]);
 export const MAX_SCREENPLAY_BYTES = 200 * 1024 * 1024;
+export const MAX_EXTERNAL_ASSET_WORKBOOK_BYTES = 50 * 1024 * 1024;
 
 const PROJECT_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/u;
 const TASK_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
@@ -28,6 +34,7 @@ export class ProjectControlError extends Error {
     this.name = 'ProjectControlError';
     this.code = code;
     this.cause = cause;
+    this.details = cause?.details ?? null;
   }
 }
 
@@ -101,6 +108,22 @@ const screenplayDto = (value) => {
     fail('INVALID_RESPONSE', '剧本大小无效');
   }
   return Object.freeze({ projectId: projectId(value.projectId), filename, size: value.size });
+};
+const externalAssetRegistrationDto = (value) => {
+  exactKeys(value, ['projectId', 'registration'], [], 'externalAssetRegistration');
+  if (!isRecord(value.registration)) fail('INVALID_RESPONSE', '资产表注册结果无效');
+  exactKeys(value.registration, ['filename', 'sha256', 'registeredAt', 'assetCount'], [], 'externalAssetRegistration.registration');
+  const filename = shortText(value.registration.filename, '资产表文件名', 180);
+  if (!/\.xlsx$/iu.test(filename) || /[\\/]/u.test(filename)) fail('INVALID_RESPONSE', '资产表文件名无效');
+  if (!/^[a-f0-9]{64}$/u.test(value.registration.sha256)) fail('INVALID_RESPONSE', '资产表指纹无效');
+  timestamp(value.registration.registeredAt, '资产表注册时间');
+  if (!Number.isSafeInteger(value.registration.assetCount) || value.registration.assetCount < 1 || value.registration.assetCount > 50_000) {
+    fail('INVALID_RESPONSE', '资产表资产数量无效');
+  }
+  return Object.freeze({
+    projectId: projectId(value.projectId),
+    registration: Object.freeze({ ...value.registration })
+  });
 };
 const taskDto = (value) => {
   exactKeys(value, [
@@ -178,6 +201,17 @@ const screenplayInput = (file) => {
   }
   if (!Number.isSafeInteger(file.size) || file.size <= 0 || file.size > MAX_SCREENPLAY_BYTES) {
     fail('INVALID_SCREENPLAY', '剧本必须非空且不超过 200 MiB');
+  }
+  return { filename, file };
+};
+const externalAssetWorkbookInput = (file) => {
+  if (!file || typeof file !== 'object') fail('INVALID_EXTERNAL_ASSET_WORKBOOK', '请选择 XLSX 资产表');
+  const filename = String(file.name || '');
+  if (!filename || filename.length > 180 || /[\\/\u0000-\u001f\u007f]/u.test(filename) || !/\.xlsx$/iu.test(filename)) {
+    fail('INVALID_EXTERNAL_ASSET_WORKBOOK', '只允许导入文件名安全的 XLSX 资产表');
+  }
+  if (!Number.isSafeInteger(file.size) || file.size <= 0 || file.size > MAX_EXTERNAL_ASSET_WORKBOOK_BYTES) {
+    fail('INVALID_EXTERNAL_ASSET_WORKBOOK', '资产表必须非空且不超过 50 MiB');
   }
   return { filename, file };
 };
@@ -309,6 +343,30 @@ export class ProjectControlAdapter {
     }
   }
 
+  async registerExternalAssetWorkbook({ projectId: requestedProjectId, file }) {
+    const id = projectId(requestedProjectId);
+    const source = externalAssetWorkbookInput(file);
+    try {
+      const result = await this.requestJson(
+        `/api/projects/${encodeURIComponent(id)}/asset-queue-registration`,
+        {
+          method: 'PUT',
+          headers: {
+            'content-type': source.file.type || 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            'x-ka-filename': encodeURIComponent(source.filename)
+          },
+          body: source.file
+        },
+        externalAssetRegistrationDto,
+        'registerExternalAssetWorkbook'
+      );
+      if (result.projectId !== id) fail('PROJECT_MISMATCH', '资产表注册结果不属于请求项目');
+      return result;
+    } catch (error) {
+      throw asTransportError(error, 'REGISTER_EXTERNAL_ASSET_WORKBOOK_FAILED', '注册资产表失败');
+    }
+  }
+
   async startTask({
     projectId: requestedProjectId,
     action,
@@ -431,7 +489,11 @@ export class ProjectControlAdapter {
       fail('INVALID_RESPONSE', `${label} 未返回有效 JSON`, error);
     }
     if (!response.ok) {
-      fail(payload?.error?.code || 'HTTP_ERROR', payload?.error?.message || `${label} 请求失败`);
+      fail(
+        payload?.error?.code || 'HTTP_ERROR',
+        payload?.error?.message || `${label} 请求失败`,
+        { details: payload?.error?.details ?? null }
+      );
     }
     return envelopeData(payload, validator, label);
   }

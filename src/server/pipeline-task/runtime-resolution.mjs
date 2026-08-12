@@ -13,6 +13,7 @@ const MAX_ANALYSIS_RESUME_STATE_BYTES = 4 * 1024 * 1024;
 const MAX_PENDING_GATE_BYTES = 16 * 1024 * 1024;
 const ANALYSIS_RESUME_ACTIONS = new Set([
   'analyze-screenplay',
+  'run-analysis-stage',
   'build-scoped-workbook',
   'run-full-pipeline'
 ]);
@@ -209,4 +210,3 @@ export {
   rootPathFromResolution,
   unresolvedPendingAssetCount
 };
-

@@ -144,6 +144,8 @@ def load_queue() -> dict:
     items = queue.get("items")
     if not isinstance(items, list):
         raise SystemExit("出图队列 items 必须是数组")
+    if queue.get("registrationPendingBuild") is True:
+        raise SystemExit("外部资产表已注册，请先重新完成出图配置并建立队列")
     operation = queue_operation(queue)
     if DIRECTORY_REDRAW_MODE != (operation == "directory_redraw"):
         raise SystemExit("批量执行模式与队列类型不一致")

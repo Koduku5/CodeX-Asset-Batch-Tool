@@ -43,6 +43,7 @@ export const getImageRevisionPaths = (skillRootArg) => {
     queuePath: path.join(revisionCacheDir, "队列.json"),
     progressPath: path.join(revisionCacheDir, "进度.json"),
     workerReceiptPath: path.join(revisionCacheDir, "worker-receipt.json"),
+    promptEvidencePath: path.join(revisionCacheDir, "prompt-evidence.json"),
     queueMutationLockPath: path.join(revisionCacheDir, ".queue.lock"),
     pipelineLockPath: path.join(cacheDir, ".pipeline.lock"),
     imageOutputRoot,
@@ -64,6 +65,7 @@ export const ensureImageRevisionCache = async (paths) => {
     paths.queuePath,
     paths.progressPath,
     paths.workerReceiptPath,
+    paths.promptEvidencePath,
     paths.queueMutationLockPath,
     paths.pipelineLockPath,
   ]) {
@@ -134,6 +136,9 @@ export const resolveRevisionOutputPath = (paths, relativePath) => {
 
 export const workerReceiptRelativePath = (paths) =>
   path.relative(paths.skillRoot, paths.workerReceiptPath).split(path.sep).join("/");
+
+export const promptEvidenceRelativePath = (paths) =>
+  path.relative(paths.skillRoot, paths.promptEvidencePath).split(path.sep).join("/");
 
 export const galleryReceiptRelativePath = (paths, imageId) =>
   path.relative(paths.skillRoot, path.join(paths.galleryReceiptRoot, `${imageId}.json`))

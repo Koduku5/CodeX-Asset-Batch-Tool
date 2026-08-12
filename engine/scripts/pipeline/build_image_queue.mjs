@@ -23,7 +23,10 @@ import {
   validateImageRoutes,
   writeJsonAtomic,
 } from "../lib/pipeline_runtime.mjs";
-import { readOrderedAssetRecords } from "../lib/image_queue_asset_source.mjs";
+import {
+  externalAssetRegistrationFromQueue,
+  readOrderedAssetRecords
+} from "../lib/image_queue_asset_source.mjs";
 import {
   makeApiRouteFingerprints,
   readRequestedApiPromptTemplates,
@@ -108,11 +111,14 @@ const lock = await acquirePipelineLock(lockPath, {
 });
 
 try {
-  const validationReceipt = await requireCurrentValidationReceipt(skillRoot);
   const previousQueue = await readJsonFile(queuePath, {
     fallback: null,
     label: "旧出图队列",
   });
+  const externalRegistration = externalAssetRegistrationFromQueue(previousQueue, [
+    "角色", "生物", "群演", "场景", "道具"
+  ]);
+  const validationReceipt = externalRegistration ? null : await requireCurrentValidationReceipt(skillRoot);
   const previousProgress = await readJsonFile(progressPath, {
     fallback: { version: 3, items: {} },
     label: "出图进度",
@@ -161,22 +167,27 @@ try {
   }
   const routingFingerprint = sha256(routesRaw);
 
-  const pendingRaw = await fs.readFile(pendingPath, "utf8");
-  const pendingRecords = parseJsonText(pendingRaw, "待确认记录");
-  if (!Array.isArray(pendingRecords)) throw new Error(`无效的待确认记录：${pendingPath}`);
-  for (const [index, record] of pendingRecords.entries()) {
-    if (!isObject(record) || !["pending", "resolved"].includes(record.status)) {
-      throw new Error(`待确认记录第 ${index + 1} 项 status 只能是 pending 或 resolved`);
+  let eligibilityFingerprint;
+  if (externalRegistration) {
+    eligibilityFingerprint = `external:${externalRegistration.sha256}`;
+  } else {
+    const pendingRaw = await fs.readFile(pendingPath, "utf8");
+    const pendingRecords = parseJsonText(pendingRaw, "待确认记录");
+    if (!Array.isArray(pendingRecords)) throw new Error(`无效的待确认记录：${pendingPath}`);
+    for (const [index, record] of pendingRecords.entries()) {
+      if (!isObject(record) || !["pending", "resolved"].includes(record.status)) {
+        throw new Error(`待确认记录第 ${index + 1} 项 status 只能是 pending 或 resolved`);
+      }
+      if (record?.status === "resolved" && !cleanText(record.resolution)) {
+        throw new Error(`待确认记录第 ${index + 1} 项 status=resolved 时 resolution 不能为空`);
+      }
     }
-    if (record?.status === "resolved" && !cleanText(record.resolution)) {
-      throw new Error(`待确认记录第 ${index + 1} 项 status=resolved 时 resolution 不能为空`);
+    eligibilityFingerprint = sha256(pendingRaw);
+    const pendingBlockers = pendingRecords.filter((record) => record?.status === "pending"
+      || (isObject(record?.draftAsset) && !cleanText(record?.appliedAt)));
+    if (pendingBlockers.length) {
+      throw new Error(`仍有 ${pendingBlockers.length} 项资产尚未完成人工确认与正式纳入，禁止建立出图队列`);
     }
-  }
-  const eligibilityFingerprint = sha256(pendingRaw);
-  const pendingBlockers = pendingRecords.filter((record) => record?.status === "pending"
-    || (isObject(record?.draftAsset) && !cleanText(record?.appliedAt)));
-  if (pendingBlockers.length) {
-    throw new Error(`仍有 ${pendingBlockers.length} 项资产尚未完成人工确认与正式纳入，禁止建立出图队列`);
   }
 
   const previousBuiltinBatch = previousQueue?.builtinPromptBatch;
@@ -272,7 +283,9 @@ try {
     routes: config.routes,
     promptTemplates,
   });
-  const recordsBySheet = await readOrderedAssetRecords(cacheDir, config.sheetOrder);
+  const recordsBySheet = await readOrderedAssetRecords(cacheDir, config.sheetOrder, {
+    externalRegistration
+  });
 
   const {
     counts,
@@ -302,8 +315,10 @@ try {
     routingFingerprint,
     routingResourceFingerprints,
     eligibilityFingerprint,
-    validationReceipt,
     items,
+    ...(externalRegistration
+      ? { assetRegistration: externalRegistration }
+      : { validationReceipt }),
   };
   if (!referenceRedrawMode && items.length === 0) {
     queue.emptyDelivery = {

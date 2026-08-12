@@ -14,6 +14,7 @@ import { createAgentChatSessionStore } from './codex-agent-chat-session-store.mj
 import { createCodexImagegenHandoffService } from './codex-imagegen-handoff.mjs';
 import { createCodexRuntimeConfigStore } from './codex-runtime-config.mjs';
 import { createCodexSdkStatusService } from './codex-sdk-status.mjs';
+import { createExternalAssetRegistrationService } from './external-asset-registration-service.mjs';
 import { createPendingAssetService } from './pending-asset-service.mjs';
 import { createGalleryRevisionHandoffService } from './gallery-revision-handoff.mjs';
 import { createGalleryRevisionService } from './gallery-revision-service.mjs';
@@ -203,6 +204,10 @@ export const createServerServices = (options = {}) => {
     materializeProjectRuntime,
     withProjectIdle: taskRunner.withProjectIdle
   }) : null;
+  const externalAssetRegistrationService = softwareWorkspace ? createExternalAssetRegistrationService({
+    resolveProjectRoot,
+    materializeProjectRuntime
+  }) : null;
   const stageTimingService = softwareWorkspace ? createStageTimingService({ resolveProjectRoot }) : null;
   const promptPresetStateStore = softwareWorkspace && options.desktopMode === true
     ? createPromptPresetStateStore({ softwareRoot: resolvedSoftwareRoot })
@@ -229,6 +234,7 @@ export const createServerServices = (options = {}) => {
     galleryRevisionService,
     galleryRevisionHandoffService,
     pendingAssetService,
+    externalAssetRegistrationService,
     stageTimingService,
     promptPresetStateStore,
     legacyWorkbenchReader,

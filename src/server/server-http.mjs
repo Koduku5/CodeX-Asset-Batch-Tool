@@ -3,6 +3,10 @@ import { isAbsolute, win32 } from 'node:path';
 
 import { BuiltinBatchServiceError } from './builtin-batch-service.mjs';
 import { CodexImagegenHandoffError } from './codex-imagegen-handoff.mjs';
+import {
+  ExternalAssetRegistrationServiceError,
+  MAX_EXTERNAL_ASSET_WORKBOOK_BYTES
+} from './external-asset-registration-service.mjs';
 import { GalleryRevisionHandoffError } from './gallery-revision-handoff.mjs';
 import { GalleryRevisionServiceError } from './gallery-revision-service.mjs';
 import { GalleryRevisionSupervisorError } from './gallery-revision-supervisor.mjs';
@@ -52,11 +56,12 @@ const LOOPBACK_ADDRESSES = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
 const DESKTOP_PROTECTED_PATHS = ['/api/', '/desktop/', '/health', '/shutdown'];
 
 export class HttpError extends Error {
-  constructor(status, code, message, { allow = null } = {}) {
+  constructor(status, code, message, { allow = null, details = null } = {}) {
     super(message);
     this.status = status;
     this.code = code;
     this.allow = allow;
+    this.details = details;
   }
 }
 
@@ -280,8 +285,9 @@ export const serviceHttpError = (error) => {
     || error instanceof GalleryRevisionServiceError
     || error instanceof GalleryRevisionSupervisorError
     || error instanceof GalleryServiceError
-    || error instanceof StageTimingServiceError) {
-    return new HttpError(error.status, error.code, error.message);
+    || error instanceof StageTimingServiceError
+    || error instanceof ExternalAssetRegistrationServiceError) {
+    return new HttpError(error.status, error.code, error.message, { details: error.details ?? null });
   }
   return error;
 };
@@ -305,6 +311,21 @@ export const validateReferenceUploadLength = (request) => {
   }
   if (size > MAX_REFERENCE_IMAGE_BYTES) {
     throw new HttpError(413, 'REFERENCE_IMAGE_TOO_LARGE', '单张参考图不能超过 20 MiB');
+  }
+};
+
+export const validateExternalAssetWorkbookUploadLength = (request) => {
+  const value = request.headers['content-length'];
+  if (value === undefined) return;
+  if (!/^\d+$/u.test(value)) {
+    throw new HttpError(400, 'INVALID_CONTENT_LENGTH', '资产表上传长度无效');
+  }
+  const size = Number(value);
+  if (!Number.isSafeInteger(size) || size <= 0) {
+    throw new HttpError(400, 'EMPTY_EXTERNAL_ASSET_WORKBOOK', '资产表不能为空');
+  }
+  if (size > MAX_EXTERNAL_ASSET_WORKBOOK_BYTES) {
+    throw new HttpError(413, 'EXTERNAL_ASSET_WORKBOOK_TOO_LARGE', '资产表不能超过 50 MiB');
   }
 };
 

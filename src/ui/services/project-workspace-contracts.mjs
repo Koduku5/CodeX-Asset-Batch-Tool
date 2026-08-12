@@ -15,7 +15,9 @@ import {
 import {
   CANONICAL_PIPELINE_STAGE_IDS,
   PIPELINE_PHASES,
+  PIPELINE_STAGE_ACTION_BY_ID,
   PIPELINE_STAGE_IDS,
+  PIPELINE_STAGE_INTERACTION_BY_ID,
   PIPELINE_STAGE_STATES,
   PIPELINE_STATES,
   validatePipelineControl,
@@ -130,7 +132,7 @@ const validateTask = (value, label, { scopeRequired = true, defaultScope = null 
 
 const validateStage = (value, index) => {
   const label = `snapshot.pipeline.stages[${index}]`;
-  exactKeys(value, ['id', 'label', 'state', 'progress'], ['currentEpisode'], label);
+  exactKeys(value, ['id', 'label', 'state', 'progress'], ['currentEpisode', 'action', 'interaction'], label);
   const stage = {
     id: shortText(value.id, `${label}.id`, { max: 48 }),
     label: shortText(value.label, `${label}.label`, { max: 80 }),
@@ -142,7 +144,36 @@ const validateStage = (value, index) => {
   if (Object.hasOwn(value, 'currentEpisode')) {
     stage.currentEpisode = nonNegativeInteger(value.currentEpisode, `${label}.currentEpisode`, { nullable: true });
   }
+  if (Object.hasOwn(value, 'action')) {
+    stage.action = shortText(value.action, `${label}.action`, { max: 64 });
+    if (stage.action !== PIPELINE_STAGE_ACTION_BY_ID[stage.id]) {
+      fail('INVALID_RESPONSE', `${label}.action 与阶段不匹配`);
+    }
+  }
+  if (Object.hasOwn(value, 'interaction')) {
+    stage.interaction = shortText(value.interaction, `${label}.interaction`, { max: 64 });
+    if (stage.interaction !== PIPELINE_STAGE_INTERACTION_BY_ID[stage.id]) {
+      fail('INVALID_RESPONSE', `${label}.interaction 与阶段不匹配`);
+    }
+  }
   return stage;
+};
+
+const validateExternalAssetRegistration = (value) => {
+  const label = 'snapshot.pipeline.externalAssetRegistration';
+  exactKeys(value, ['filename', 'assetCount', 'pendingConfiguration'], [], label);
+  const filename = shortText(value.filename, `${label}.filename`, { max: 255 });
+  if (!/\.xlsx$/iu.test(filename) || /[\\/\u0000-\u001f\u007f]/u.test(filename)) {
+    fail('INVALID_RESPONSE', `${label}.filename 不是安全的 Excel 文件名`);
+  }
+  if (typeof value.pendingConfiguration !== 'boolean') {
+    fail('INVALID_RESPONSE', `${label}.pendingConfiguration 必须是布尔值`);
+  }
+  return {
+    filename,
+    assetCount: positiveInteger(value.assetCount, `${label}.assetCount`),
+    pendingConfiguration: value.pendingConfiguration
+  };
 };
 
 const validateAssetCounts = (value) => {
@@ -258,7 +289,12 @@ export function validateWorkbenchSnapshot(value) {
     'snapshot'
   );
   if (value.schemaVersion !== 2) fail('UNSUPPORTED_SCHEMA_VERSION', 'snapshot.schemaVersion 必须为 2');
-  exactKeys(value.pipeline, ['phase', 'state', 'startedAt', 'elapsedSeconds', 'stages', 'currentTask', 'execution', 'control'], [], 'snapshot.pipeline');
+  exactKeys(
+    value.pipeline,
+    ['phase', 'state', 'startedAt', 'elapsedSeconds', 'stages', 'currentTask', 'execution', 'control'],
+    ['externalAssetRegistration'],
+    'snapshot.pipeline'
+  );
   if (!Array.isArray(value.pipeline.stages) || value.pipeline.stages.length !== 6) {
     fail('INVALID_RESPONSE', 'snapshot.pipeline.stages 必须包含六个阶段');
   }
@@ -269,6 +305,9 @@ export function validateWorkbenchSnapshot(value) {
   const stages = value.pipeline.stages.map(validateStage);
   const execution = validatePipelineExecution(value.pipeline.execution);
   const control = validatePipelineControl(value.pipeline.control, execution);
+  const externalAssetRegistration = Object.hasOwn(value.pipeline, 'externalAssetRegistration')
+    ? validateExternalAssetRegistration(value.pipeline.externalAssetRegistration)
+    : null;
   const stageIds = stages.map(({ id }) => id);
   if (stageIds.some((id, index) => id !== CANONICAL_PIPELINE_STAGE_IDS[index])) {
     fail('INVALID_RESPONSE', 'snapshot.pipeline.stages 必须使用完整且有序的规范阶段');
@@ -314,7 +353,8 @@ export function validateWorkbenchSnapshot(value) {
       stages,
       currentTask: validateTask(value.pipeline.currentTask, 'snapshot.pipeline.currentTask'),
       execution,
-      control
+      control,
+      ...(externalAssetRegistration ? { externalAssetRegistration } : {})
     },
     assetCounts,
     screenplay,

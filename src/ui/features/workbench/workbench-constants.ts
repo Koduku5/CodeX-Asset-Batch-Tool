@@ -72,6 +72,8 @@ export const STATE_LABELS: Record<string, string> = {
   idle: "未开始",
   stale: "待刷新",
   error: "不可用",
+  skipped: "已跳过（外部资产表）",
+  registered: "已注册",
 }
 
 export const TASK_STATUS_LABELS: Record<string, string> = {

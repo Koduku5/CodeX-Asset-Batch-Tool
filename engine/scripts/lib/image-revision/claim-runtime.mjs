@@ -35,7 +35,16 @@ import {
   resolveRevisionOutputPath,
   resolveRevisionSourcePath,
   workerReceiptRelativePath,
+  promptEvidenceRelativePath,
 } from "./paths.mjs";
+import {
+  IMAGEGEN_PROMPT_EVIDENCE_KIND,
+  IMAGEGEN_PROMPT_EVIDENCE_VERSION,
+  assertImagegenPromptEvidenceMatchesClaim,
+  generatedImagePathFromEvidence,
+  readImagegenPromptEvidence,
+  removeImagegenPromptEvidence,
+} from "../imagegen-prompt-evidence.mjs";
 
 const makeLockedError = (lock, message = "项目流水线锁正被占用") => {
   const error = new Error(`${message}：${lock?.kind ?? "unknown"}:${lock?.key ?? "unknown"}`);
@@ -88,6 +97,7 @@ export const makeImageRevisionWorkerJob = ({
   resumePhase = "generate",
   workerReceiptReady = false,
   workerReceiptStatus = "",
+  generatedImagePath = "",
 }) => {
   const source = resolveRevisionSourcePath(paths, item.sourcePath);
   const output = resolveRevisionOutputPath(paths, item.outputPath);
@@ -111,6 +121,7 @@ export const makeImageRevisionWorkerJob = ({
     resumed,
     resumePhase,
     workerReceiptReady,
+    ...(generatedImagePath ? { generatedImagePath } : {}),
     workerReceipt: {
       version: 1,
       path: paths.workerReceiptPath,
@@ -118,6 +129,18 @@ export const makeImageRevisionWorkerJob = ({
       nonce: state.workerReceiptNonce,
       ...(workerReceiptStatus ? { status: workerReceiptStatus } : {}),
     },
+    ...(state.promptEvidenceVersion === IMAGEGEN_PROMPT_EVIDENCE_VERSION
+      ? {
+          promptEvidence: {
+            version: IMAGEGEN_PROMPT_EVIDENCE_VERSION,
+            kind: IMAGEGEN_PROMPT_EVIDENCE_KIND,
+            claimType: "revision",
+            claimId: item.imageId,
+            path: paths.promptEvidencePath,
+            relativePath: promptEvidenceRelativePath(paths),
+          },
+        }
+      : {}),
   };
 };
 
@@ -134,6 +157,7 @@ const makeGeneratingState = ({ item, previousState, sourceSnapshot, nonce, now }
   claimedAt: now,
   updatedAt: now,
   workerReceiptNonce: nonce,
+  promptEvidenceVersion: IMAGEGEN_PROMPT_EVIDENCE_VERSION,
   outputBaseline: { exists: false },
   sourceSnapshot,
 });
@@ -145,6 +169,10 @@ const prepareClaimFiles = async (paths, item) => {
   await ensureRevisionOutputParent(paths, output);
   await assertRevisionOutputAbsent(paths, output);
   await removeWorkerReceipt(paths);
+  await removeImagegenPromptEvidence({
+    evidenceRoot: paths.revisionCacheDir,
+    evidencePath: paths.promptEvidencePath,
+  });
   return { source, output, sourceSnapshot };
 };
 
@@ -253,10 +281,22 @@ const resumeGenerating = async ({ paths, item, state, lock }) => {
   const output = resolveRevisionOutputPath(paths, item.outputPath);
   await assertRevisionSourceUnchanged(paths, item, source);
   await ensureRevisionOutputParent(paths, output);
-  const [outputState, receipt] = await Promise.all([
+  const [outputState, receipt, evidence] = await Promise.all([
     classifyOutput(paths, output),
     readImageRevisionWorkerReceipt(paths, { allowMissing: true }),
+    state.promptEvidenceVersion === IMAGEGEN_PROMPT_EVIDENCE_VERSION
+      ? readImagegenPromptEvidence(paths.promptEvidencePath, { allowMissing: true })
+      : null,
   ]);
+  if (evidence && outputState.kind === "valid") {
+    assertImagegenPromptEvidenceMatchesClaim({
+      evidence,
+      claimType: "revision",
+      claimId: item.imageId,
+      nonce: state.workerReceiptNonce,
+      outputSha256: outputState.snapshot.sha256,
+    });
+  }
   let resumePhase = "generate";
   if (receipt) {
     assertWorkerReceiptMatchesClaim({
@@ -269,13 +309,27 @@ const resumeGenerating = async ({ paths, item, state, lock }) => {
       (receipt.status === "completed" && outputState.kind !== "valid") ||
       (receipt.status === "failed" && outputState.kind === "valid")
     ) {
-      throw new Error("worker receipt 状态与返修输出文件不一致");
+      if (receipt.status !== "completed" || !evidence) {
+        throw new Error("worker receipt 状态与返修输出文件不一致");
+      }
+      if (outputState.kind === "invalid") await removeInvalidRevisionOutput(paths, output);
+      resumePhase = "restore_output";
+    } else {
+      resumePhase = receipt.status === "completed"
+        && state.promptEvidenceVersion === IMAGEGEN_PROMPT_EVIDENCE_VERSION
+        && !evidence
+        ? "write_evidence"
+        : "finalize";
     }
-    resumePhase = "finalize";
   } else if (outputState.kind === "valid") {
-    resumePhase = "write_receipt";
+    resumePhase = state.promptEvidenceVersion === IMAGEGEN_PROMPT_EVIDENCE_VERSION && !evidence
+      ? "write_evidence"
+      : "write_receipt";
   } else if (outputState.kind === "invalid") {
     await removeInvalidRevisionOutput(paths, output);
+    if (evidence) resumePhase = "restore_output";
+  } else if (evidence) {
+    resumePhase = "restore_output";
   }
   state.resumedAt = new Date().toISOString();
   state.updatedAt = state.resumedAt;
@@ -290,6 +344,9 @@ const resumeGenerating = async ({ paths, item, state, lock }) => {
     resumePhase,
     workerReceiptReady: Boolean(receipt),
     workerReceiptStatus: receipt?.status ?? "",
+    generatedImagePath: resumePhase === "restore_output"
+      ? generatedImagePathFromEvidence(evidence)
+      : "",
   });
 };
 
@@ -329,13 +386,33 @@ export const recoverImageRevisionClaim = async ({ paths, queue, progress, batchI
     }
     if (active) throw new Error("返修进度仍在 generating，但项目流水线锁缺失，禁止猜测恢复");
     const staleReceipt = await readImageRevisionWorkerReceipt(paths, { allowMissing: true });
-    if (staleReceipt) {
-      const terminal = progress.items[staleReceipt.imageId];
-      if (!terminal || !["completed", "failed"].includes(terminal.status)) {
-        throw new Error("检测到没有对应终态或 claim 的 worker receipt，禁止自动清理");
+    const staleEvidence = await readImagegenPromptEvidence(paths.promptEvidencePath, {
+      allowMissing: true,
+    });
+    if (staleReceipt || staleEvidence) {
+      const staleImageId = staleReceipt?.imageId ?? staleEvidence?.claimId;
+      const terminal = progress.items[staleImageId];
+      if (
+        !terminal ||
+        !["completed", "failed"].includes(terminal.status) ||
+        (staleReceipt && terminal.workerReceiptNonce !== staleReceipt.nonce) ||
+        (staleEvidence && (
+          staleEvidence.claimType !== "revision" ||
+          staleEvidence.claimId !== staleImageId ||
+          terminal.workerReceiptNonce !== staleEvidence.nonce ||
+          terminal.promptEvidenceVersion !== IMAGEGEN_PROMPT_EVIDENCE_VERSION
+        ))
+      ) {
+        throw new Error("检测到没有对应终态或 claim 的返修 worker 工件，禁止自动清理");
       }
-      await removeWorkerReceipt(paths);
-      return { continue: true, progress, recovered: "removed_terminal_worker_receipt" };
+      await Promise.all([
+        staleReceipt ? removeWorkerReceipt(paths) : false,
+        staleEvidence ? removeImagegenPromptEvidence({
+          evidenceRoot: paths.revisionCacheDir,
+          evidencePath: paths.promptEvidencePath,
+        }) : false,
+      ]);
+      return { continue: true, progress, recovered: "removed_terminal_worker_artifacts" };
     }
     return { continue: true, progress };
   }
@@ -353,6 +430,10 @@ export const recoverImageRevisionClaim = async ({ paths, queue, progress, batchI
     }
     await releasePipelineLock(paths.pipelineLockPath, { token: lock.token });
     await removeWorkerReceipt(paths);
+    await removeImagegenPromptEvidence({
+      evidenceRoot: paths.revisionCacheDir,
+      evidencePath: paths.promptEvidencePath,
+    });
     return { continue: true, progress, recovered: "released_terminal_lock" };
   }
   if (state?.status === "generating") {

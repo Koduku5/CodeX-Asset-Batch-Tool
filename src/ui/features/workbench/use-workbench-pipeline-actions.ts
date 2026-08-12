@@ -1,5 +1,9 @@
 import * as React from "react"
 
+import {
+  createTaskStartGate,
+  findLatestActiveProjectTask,
+} from "@/services/task-start-coordination.mjs"
 import { controlAdapter } from "@/features/workbench/workbench-adapters"
 import type { JsonRecord, ProjectCard, ToastState } from "@/features/workbench/workbench-types"
 import { safeMessage } from "@/features/workbench/workbench-utils"
@@ -41,13 +45,16 @@ export function useWorkbenchPipelineActions({
   snapshot,
   watchTask,
 }: PipelineActionOptions) {
+  const taskStartGate = React.useRef(createTaskStartGate())
+
   const runTask = React.useCallback(async (action: string, workbookScope: WorkbookScope = {}) => {
-    if (!activeProjectId || projectBusy) return false
+    if (!activeProjectId || projectBusy || !taskStartGate.current.tryEnter()) return false
+    const projectId = activeProjectId
     setBusyAction(action)
     try {
-      const savedProjectTiming = await getProjectStageTimings(activeProjectId)
+      const savedProjectTiming = await getProjectStageTimings(projectId)
       const task = await controlAdapter.startTask({
-        projectId: activeProjectId,
+        projectId,
         action,
         workbookEpisodeStart: workbookScope.workbookEpisodeStart ?? null,
         workbookEpisodeEnd: workbookScope.workbookEpisodeEnd ?? null,
@@ -59,16 +66,38 @@ export function useWorkbenchPipelineActions({
       const resumesInterruptedRun = ["paused", "failed"].includes(String(activeTask?.status))
         || resumesAfterDesktopRestart
       if (!resumesInterruptedRun && TIMED_FRESH_ACTIONS.has(action)) {
-        resetProjectStageTimings(activeProjectId)
+        resetProjectStageTimings(projectId)
       }
-      recordProjectTask(activeProjectId, task)
+      recordProjectTask(projectId, task)
       notify("任务已进入当前项目的独立队列")
-      void watchTask(activeProjectId, task)
+      void watchTask(projectId, task)
       return true
     } catch (error) {
+      if ((error as JsonRecord)?.code === "PROJECT_TASK_BUSY") {
+        try {
+          const { tasks } = await controlAdapter.listTasks({ projectId })
+          const active = findLatestActiveProjectTask(tasks)
+          if (active) {
+            recordProjectTask(projectId, active)
+            void watchTask(projectId, active)
+            if (active.action === action) {
+              notify("任务已经启动，正在同步当前状态", "warning")
+              return true
+            }
+            const message = active.status === "pausing"
+              ? "上一任务仍在安全停止，请等待显示“已暂停”后再点击阶段卡片"
+              : "当前项目仍有任务正在运行，请先暂停或等待完成"
+            notify(message, "warning")
+            return false
+          }
+        } catch {
+          // Keep the original start failure when reconciliation itself is unavailable.
+        }
+      }
       notify(safeMessage(error, "任务启动失败"), "error")
       return false
     } finally {
+      taskStartGate.current.leave()
       setBusyAction(null)
     }
   }, [activeProject?.statusSummary?.phase, activeProjectId, activeTask?.status, getProjectStageTimings, notify, projectBusy, recordProjectTask, resetProjectStageTimings, setBusyAction, snapshot?.pipeline?.phase, watchTask])
