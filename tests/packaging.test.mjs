@@ -1,11 +1,51 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { spawn } from 'node:child_process';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = (relativePath) => readFile(path.join(root, relativePath), 'utf8');
+
+const resolveReleaseVersion = (sourceRoot, requestedVersion = '') => new Promise((resolve, reject) => {
+  const script = [
+    `. '${path.join(root, 'packaging', 'release-version.ps1').replaceAll("'", "''")}'`,
+    `Resolve-ReleaseVersion -SourceRoot '${sourceRoot.replaceAll("'", "''")}' -RequestedVersion '${requestedVersion}'`,
+  ].join('; ');
+  const child = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', script], {
+    cwd: root,
+    windowsHide: true,
+  });
+  let stdout = '';
+  let stderr = '';
+  child.stdout.setEncoding('utf8');
+  child.stderr.setEncoding('utf8');
+  child.stdout.on('data', (chunk) => { stdout += chunk; });
+  child.stderr.on('data', (chunk) => { stderr += chunk; });
+  child.once('error', reject);
+  child.once('close', (code) => resolve({ code, stdout, stderr }));
+});
+
+test('release version contract requires root, sidecar and desktop versions to match', async (context) => {
+  const fixture = await mkdtemp(path.join(os.tmpdir(), 'ka-release-version-'));
+  context.after(() => rm(fixture, { recursive: true, force: true }));
+  await mkdir(path.join(fixture, 'packaging', 'sidecar'), { recursive: true });
+  await mkdir(path.join(fixture, 'desktop', 'PromptStudio.Desktop'), { recursive: true });
+  await writeFile(path.join(fixture, 'package.json'), '{"version":"2.3.4"}\n', 'utf8');
+  await writeFile(path.join(fixture, 'packaging', 'sidecar', 'package.json'), '{"version":"2.3.4"}\n', 'utf8');
+  await writeFile(path.join(fixture, 'desktop', 'PromptStudio.Desktop', 'PromptStudio.Desktop.csproj'), '<Project><PropertyGroup><Version>2.3.4</Version></PropertyGroup></Project>\n', 'utf8');
+
+  const matching = await resolveReleaseVersion(fixture);
+  assert.equal(matching.code, 0, matching.stderr);
+  assert.equal(matching.stdout.trim(), '2.3.4');
+
+  await writeFile(path.join(fixture, 'packaging', 'sidecar', 'package.json'), '{"version":"2.3.5"}\n', 'utf8');
+  const mismatch = await resolveReleaseVersion(fixture);
+  assert.notEqual(mismatch.code, 0);
+  assert.match(`${mismatch.stdout}\n${mismatch.stderr}`, /sidecar package\.json=2\.3\.5/u);
+});
 
 test('release build is self-contained and installs only production dependencies', async () => {
   const release = await read('packaging/build-release.ps1');
