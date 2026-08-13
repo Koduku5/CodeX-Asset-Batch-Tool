@@ -205,7 +205,7 @@ test('the product owns its engine, skills, UI, server and desktop boundaries', a
 
   const requirements = await read('requirements.txt');
   assert.match(requirements, /^python-docx==1\.2\.0$/mu);
-  assert.match(requirements, /^Pillow==12\.2\.0$/mu);
+  assert.match(requirements, /^Pillow==12\.3\.0$/mu);
 
   const dotnetSdk = JSON.parse(await read('global.json'));
   assert.equal(dotnetSdk.sdk.version, '10.0.302');

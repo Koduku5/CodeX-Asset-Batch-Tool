@@ -25,8 +25,9 @@ test('release build is self-contained and installs only production dependencies'
   assert.match(release, /Join-Path \$nodeRuntimeInputRoot 'bin'/u);
   assert.match(release, /accepted locations: node\.exe or bin\\\\node\.exe/u);
   assert.match(release, /require\.resolve\(process\.argv\[1\],[\s\S]*'@oai\/artifact-tool'/u);
-  assert.match(release, /split\(chr\(46\)\)/u);
-  assert.match(release, /python\.exe'\) -I -c 'import docx,PIL/u);
+  assert.match(release, /\$requiredPythonPackages = @\(\$runtimeContract\.requirements\.pythonPackages/u);
+  assert.match(release, /python\.exe'\) -I -c 'import docx,PIL,sys; expected=dict/u);
+  assert.match(release, /actual=\{"python-docx":docx\.__version__,"Pillow":PIL\.__version__\}; assert actual == expected/u);
   assert.match(release, /runtime-manifest\.json/u);
   assert.doesNotMatch(release, /Get-Command node\.exe/u);
   assert.match(release, /release-manifest\.json/u);
@@ -71,9 +72,10 @@ test('Python probes support 3.10 without trusting environment or the working dir
   assert.equal(release.includes(' -P '), false);
   assert.equal(environmentCheck.includes("'-P'"), false);
   assert.equal(thumbnailStore.includes("'-P'"), false);
-  assert.match(release, /python\.exe'\) -I -c 'import docx,PIL/u);
+  assert.match(release, /python\.exe'\) -I -c 'import docx,PIL,sys/u);
   assert.match(environmentCheck, /function New-SafePythonProbeArguments[\s\S]*'-I', '-c'[\s\S]*site\.addsitedir\(site\.getusersitepackages\(\)\)/u);
   assert.equal((environmentCheck.match(/New-SafePythonProbeArguments -Program/g) ?? []).length, 4);
+  assert.match(environmentCheck, /\$pillowRequirement = 'Pillow==12\.3\.0'[\s\S]*assert PIL\.__version__ == '\$pillowVersionRequired'/u);
   assert.match(thumbnailStore, /safePythonProbeArguments[\s\S]*'-I', '-c'[\s\S]*site\.addsitedir\(site\.getusersitepackages\(\)\)/u);
 });
 

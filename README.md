@@ -350,7 +350,7 @@ CodeX-Asset-Batch-Tool/
 ### 7.1 工具链
 
 - Node.js 与 npm；Vite 8 的开发/构建环境要求 Node.js `^20.19.0` 或 `>=22.12.0`
-- Python 3.10+（当前依赖为 `python-docx==1.2.0`、`Pillow==12.2.0`；仓库依赖探针使用 3.10 已支持的 `-I` 隔离模式，再显式加入所选解释器的用户 site-packages，不要求 3.11 的 `-P`）
+- Python 3.10+（当前依赖为 `python-docx==1.2.0`、`Pillow==12.3.0`；仓库依赖探针使用 3.10 已支持的 `-I` 隔离模式，再显式加入所选解释器的用户 site-packages，不要求 3.11 的 `-P`）
 - .NET 10 SDK
 - Windows 10/11 x64 与 PowerShell
 - Inno Setup 6（只在制作安装包时需要）
@@ -415,7 +415,7 @@ npm run check:codex-runtime
 发行构建必须明确提供三份输入，不能依赖 PATH 或某个开发者的 Codex 缓存：
 
 - `NodeRuntimeRoot`：完整 Node.js 运行时根，`node.exe` 位于根目录或 `bin` 子目录，运行时合同要求 Node.js 18+；
-- `PythonRuntimeRoot`：包含 `python.exe` 的完整 Python 3.10+ 运行时，并已安装合同要求的 `python-docx==1.2.0` 与 `Pillow==12.2.0`；
+- `PythonRuntimeRoot`：包含 `python.exe` 的完整 Python 3.10+ 运行时，并已安装合同要求的 `python-docx==1.2.0` 与 `Pillow==12.3.0`；
 - `NodeModulesRoot`：生产 `node_modules` 根，必须包含可解析的 `@oai/artifact-tool` 及其依赖。
 
 可以直接传参：

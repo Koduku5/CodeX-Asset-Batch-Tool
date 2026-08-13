@@ -148,6 +148,7 @@ $runtimeContractTarget = Join-Path $releaseRoot 'runtime\runtime-contract.json'
 Copy-Item -LiteralPath $runtimeContractSource -Destination $runtimeContractTarget -Force
 $runtimeContract = Get-Content -LiteralPath $runtimeContractTarget -Raw -Encoding UTF8 | ConvertFrom-Json
 if ($runtimeContract.version -ne 1) { throw "Unsupported runtime contract version: $($runtimeContract.version)" }
+$requiredPythonPackages = @($runtimeContract.requirements.pythonPackages | ForEach-Object { [string]$_ })
 $nodeVersionText = (& (Join-Path $nodeRoot 'node.exe') --version).Trim()
 if ($LASTEXITCODE -ne 0 -or [version]$nodeVersionText.TrimStart('v') -lt [version]'18.0') {
     throw "Bundled Node.js failed the runtime contract: $nodeVersionText"
@@ -156,8 +157,8 @@ $pythonVersionText = (& (Join-Path $pythonRoot 'python.exe') -c 'import sys; pri
 if ($LASTEXITCODE -ne 0 -or [version]$pythonVersionText -lt [version]'3.10') {
     throw "Bundled Python failed the runtime contract: $pythonVersionText"
 }
-& (Join-Path $pythonRoot 'python.exe') -I -c 'import docx,PIL; assert tuple(map(int,docx.__version__.split(chr(46))))[:2] >= (1,2); print(docx.__version__,PIL.__version__)' | Out-Null
-if ($LASTEXITCODE -ne 0) { throw 'Bundled Python is missing python-docx>=1.2 or Pillow.' }
+& (Join-Path $pythonRoot 'python.exe') -I -c 'import docx,PIL,sys; expected=dict(item.split("==",1) for item in sys.argv[1:]); actual={"python-docx":docx.__version__,"Pillow":PIL.__version__}; assert actual == expected, (actual,expected); print(docx.__version__,PIL.__version__)' @requiredPythonPackages | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "Bundled Python packages do not match the runtime contract: $($requiredPythonPackages -join ', ')" }
 & (Join-Path $nodeRoot 'node.exe') -e 'require.resolve(process.argv[1], { paths: [process.argv[2]] })' '@oai/artifact-tool' $runtimeNodeModules
 if ($LASTEXITCODE -ne 0) { throw 'Bundled node_modules cannot resolve @oai/artifact-tool.' }
 

@@ -19,6 +19,6 @@
     "nodeMinimumMajor": 18,
     "pythonMinimum": "3.10",
     "nodePackages": ["@oai/artifact-tool"],
-    "pythonPackages": ["python-docx==1.2.0", "Pillow==12.2.0"]
+    "pythonPackages": ["python-docx==1.2.0", "Pillow==12.3.0"]
   }
 }
