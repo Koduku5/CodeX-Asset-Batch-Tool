@@ -10,7 +10,7 @@ import {
   IMAGE_SHEET_ORDER,
   PROMPT_CATALOG,
 } from "./prompt-context.mjs";
-import { normalizeCustomFieldLabels } from "./prompt-fields.mjs";
+import { makeCustomFieldSchemaFingerprint, normalizeCustomFieldLabels } from "./prompt-fields.mjs";
 import {
   canonicalJson,
   canonicalSha256,
@@ -77,6 +77,11 @@ const validateRouteFingerprintsBySheet = (routeFingerprintsBySheet, enabledSheet
   enabledSheets.every((sheetName) =>
     SHA256_PATTERN.test(cleanText(routeFingerprintsBySheet[sheetName])),
   );
+
+const validateCustomFieldSchemaFingerprintsBySheet = (fingerprints, overrides) =>
+  hasExactKeys(fingerprints, IMAGE_SHEET_ORDER) && IMAGE_SHEET_ORDER.every((sheetName) =>
+    SHA256_PATTERN.test(cleanText(fingerprints[sheetName]))
+    && fingerprints[sheetName] === makeCustomFieldSchemaFingerprint(overrides[sheetName]?.customFieldLabels ?? []));
 
 export const getBuiltinCatalogFingerprint = () => BUILTIN_CATALOG_FINGERPRINT;
 
@@ -179,7 +184,20 @@ export const makeBuiltinRouteFingerprintsBySheet = (
 };
 
 export const validateBuiltinPromptPreset = (preset) => (
-  hasExactKeys(preset, [
+  (hasExactKeys(preset, [
+    "version",
+    "catalogFingerprint",
+    "routeFingerprintsBySheet",
+    "confirmedAt",
+    "promptPresetId",
+    "styleId",
+    "generationLimit",
+    "enabledSheets",
+    "referencesBySheet",
+    "referenceModeBySheet",
+    "promptOverridesBySheet",
+    "customFieldSchemaFingerprintsBySheet",
+  ]) || hasExactKeys(preset, [
     "version",
     "catalogFingerprint",
     "routeFingerprintsBySheet",
@@ -190,10 +208,11 @@ export const validateBuiltinPromptPreset = (preset) => (
     "referencesBySheet",
     "referenceModeBySheet",
     "promptOverridesBySheet",
-  ]) &&
-  preset.version === 6 &&
+  ])) &&
+  [6, 7].includes(preset.version) &&
   SHA256_PATTERN.test(cleanText(preset.catalogFingerprint)) &&
   cleanText(preset.confirmedAt) &&
+  (preset.version === 6 || /^[a-z0-9][a-z0-9._-]*$/u.test(cleanText(preset.promptPresetId))) &&
   cleanText(preset.styleId) &&
   BUILTIN_GENERATION_LIMITS.includes(preset.generationLimit) &&
   validateEnabledSheets(preset.enabledSheets) &&
@@ -201,7 +220,11 @@ export const validateBuiltinPromptPreset = (preset) => (
   Number.isFinite(Date.parse(preset.confirmedAt)) &&
   validateBuiltinReferencesBySheet(preset.referencesBySheet) &&
   validateBuiltinReferenceModeBySheet(preset.referenceModeBySheet, preset.referencesBySheet) &&
-  validateBuiltinPromptOverridesBySheet(preset.promptOverridesBySheet)
+  validateBuiltinPromptOverridesBySheet(preset.promptOverridesBySheet) &&
+  (preset.version === 6 || validateCustomFieldSchemaFingerprintsBySheet(
+    preset.customFieldSchemaFingerprintsBySheet,
+    preset.promptOverridesBySheet,
+  ))
 );
 
 export const validateBuiltinPromptBatch = (batch) => validateBuiltinPromptPreset(batch);

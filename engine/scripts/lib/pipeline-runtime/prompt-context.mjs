@@ -97,6 +97,8 @@ export const resolveCatalogPromptTemplate = ({
   referenceCount,
   productionNotes,
   selectedConditionModuleIds,
+  promptPresetId,
+  customFieldSchemaFingerprint,
 }) => {
   const cacheKey = JSON.stringify({
     style,
@@ -105,6 +107,8 @@ export const resolveCatalogPromptTemplate = ({
     referenceCount,
     productionNotes: String(productionNotes ?? ""),
     selectedConditionModuleIds: selectedConditionModuleIds ?? [],
+    promptPresetId,
+    customFieldSchemaFingerprint,
   });
   if (!RESOLVED_PROMPT_TEMPLATE_CACHE.has(cacheKey)) {
     RESOLVED_PROMPT_TEMPLATE_CACHE.set(
@@ -116,6 +120,8 @@ export const resolveCatalogPromptTemplate = ({
         referenceCount,
         productionNotes,
         selectedConditionModuleIds,
+        promptPresetId,
+        customFieldSchemaFingerprint,
       }),
     );
   }

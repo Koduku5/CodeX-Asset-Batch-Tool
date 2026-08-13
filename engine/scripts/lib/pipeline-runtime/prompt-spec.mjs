@@ -48,6 +48,10 @@ export const makeBuiltinPromptSpec = (definition, batch, item) => {
   const routeMode = referenceImages.length > 0 ? "reference" : "default";
   const configuredReferenceMode = batch.referenceModeBySheet[sheetName];
   const referenceMode = routeMode === "reference" ? configuredReferenceMode : "none";
+  const templateBindingContext = {
+    promptPresetId: batch.promptPresetId,
+    customFieldSchemaFingerprint: batch.customFieldSchemaFingerprintsBySheet?.[sheetName],
+  };
   const resolvedTemplate = resolveCatalogPromptTemplate({
     style: styleId,
     asset: sheetName,
@@ -55,6 +59,7 @@ export const makeBuiltinPromptSpec = (definition, batch, item) => {
     referenceCount: referenceImages.length,
     productionNotes: item?.productionNotes,
     selectedConditionModuleIds: item?.selectedConditionModuleIds ?? [],
+    ...templateBindingContext,
   });
   const unboundResolvedTemplate = resolveCatalogPromptTemplate({
     style: styleId,
@@ -63,6 +68,7 @@ export const makeBuiltinPromptSpec = (definition, batch, item) => {
     referenceCount: referenceImages.length,
     productionNotes: ASSET_BINDING_MARKERS.productionNotes,
     selectedConditionModuleIds: item?.selectedConditionModuleIds ?? [],
+    ...templateBindingContext,
   });
   const hasConditionResolution =
     Array.isArray(item?.selectedConditionModuleIds) && item.selectedConditionModuleIds.length > 0;
@@ -74,6 +80,7 @@ export const makeBuiltinPromptSpec = (definition, batch, item) => {
         referenceCount: referenceImages.length,
         productionNotes: item?.productionNotes,
         selectedConditionModuleIds: [],
+        ...templateBindingContext,
       })
     : resolvedTemplate;
   const route = {

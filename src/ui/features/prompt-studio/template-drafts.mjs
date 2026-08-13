@@ -3,6 +3,41 @@ const PROTECTED_TEMPLATE_FIELD_LABELS = new Set(["use case", "asset type", "inpu
 
 const isRecord = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value)
 const templateDraftKey = (style, asset, referenceMode) => `${style}|${asset}|${referenceMode}`
+const normalizedLabel = (value) => String(value || "").trim().toLocaleLowerCase("zh-CN")
+
+const validCustomFieldLabels = (draft, builtinTargetFields = []) => {
+  if (!Array.isArray(draft?.promptFields)) return []
+  const builtin = new Set(builtinTargetFields.map(normalizedLabel))
+  const seen = new Set()
+  return draft.promptFields.flatMap((field) => {
+    const label = String(field?.label || "").trim()
+    const normalized = normalizedLabel(label)
+    if (
+      !label
+      || label.length > 80
+      || /[:\r\n]/u.test(label)
+      || seen.has(normalized)
+      || builtin.has(normalized)
+      || PROTECTED_TEMPLATE_FIELD_LABELS.has(normalized)
+    ) return []
+    seen.add(normalized)
+    return [label]
+  })
+}
+
+const scopeCombinations = (scope) => (Array.isArray(scope?.styles) ? scope.styles : []).flatMap((style) =>
+  (Array.isArray(scope?.assets) ? scope.assets : []).flatMap((asset) =>
+    (Array.isArray(scope?.referenceModes) ? scope.referenceModes : []).map((referenceMode) => ({
+      style,
+      asset,
+      referenceMode,
+    }))))
+
+export async function customFieldSchemaFingerprint(customFieldLabels) {
+  const bytes = new TextEncoder().encode(JSON.stringify(customFieldLabels))
+  const digest = await globalThis.crypto.subtle.digest("SHA-256", bytes)
+  return [...new Uint8Array(digest)].map((value) => value.toString(16).padStart(2, "0")).join("")
+}
 
 export function readLegacyTemplateDrafts(storage) {
   try {
@@ -46,19 +81,66 @@ export function routeTargetFieldsFromTemplateDrafts(templates, scope, builtinTar
   }
 
   builtinTargetFields.forEach(add)
-  const styles = new Set(Array.isArray(scope?.styles) ? scope.styles : [])
-  const assets = new Set(Array.isArray(scope?.assets) ? scope.assets : [])
-  const referenceModes = new Set(Array.isArray(scope?.referenceModes) ? scope.referenceModes : [])
-  for (const [key, draft] of Object.entries(templateDraftRecords(templates))) {
-    const [style, asset, referenceMode, ...extra] = key.split("|")
-    if (
-      extra.length
-      || !styles.has(style)
-      || !assets.has(asset)
-      || !referenceModes.has(referenceMode)
-      || !Array.isArray(draft?.promptFields)
-    ) continue
-    draft.promptFields.forEach((field) => add(field?.label))
-  }
+  const combinations = scopeCombinations(scope)
+  const labelsByCombination = combinations.map(({ style, asset, referenceMode }) =>
+    validCustomFieldLabels(
+      readTemplateDraft(templates, style, asset, referenceMode),
+      builtinTargetFields,
+    ))
+  if (!labelsByCombination.length) return targetFields
+  const commonKeys = labelsByCombination.slice(1).reduce(
+    (keys, labels) => {
+      const current = new Set(labels.map(normalizedLabel))
+      return new Set([...keys].filter((key) => current.has(key)))
+    },
+    new Set(labelsByCombination[0].map(normalizedLabel)),
+  )
+  labelsByCombination[0].filter((label) => commonKeys.has(normalizedLabel(label))).forEach(add)
   return targetFields
+}
+
+/**
+ * @param {{
+ *   presetId: string,
+ *   templates: unknown,
+ *   scope: { styles?: string[], assets?: string[], referenceModes?: string[] },
+ *   builtinTargetFields?: string[],
+ *   customTargetFields?: string[],
+ * }} options
+ */
+export async function makeTemplateBinding({
+  presetId,
+  templates,
+  scope,
+  builtinTargetFields = [],
+  customTargetFields: requestedCustomTargetFields = [],
+}) {
+  const commonCustomFields = routeTargetFieldsFromTemplateDrafts(templates, scope, builtinTargetFields)
+    .filter((field) => !builtinTargetFields.some((builtin) => normalizedLabel(builtin) === normalizedLabel(field)))
+  const commonByKey = new Map(commonCustomFields.map((field) => [normalizedLabel(field), field]))
+  const customTargetFields = requestedCustomTargetFields.map((field) => commonByKey.get(normalizedLabel(field)))
+  if (customTargetFields.some((field) => !field)) throw new Error("路由自定义字段没有覆盖当前完整 scope，请缩小路由适用范围")
+  const scopes = await Promise.all(scopeCombinations(scope).map(async ({ style, asset, referenceMode }) => {
+    const customFieldLabels = validCustomFieldLabels(
+      readTemplateDraft(templates, style, asset, referenceMode),
+      builtinTargetFields,
+    )
+    return {
+      style,
+      asset,
+      referenceMode,
+      customFieldLabels,
+      schemaFingerprint: await customFieldSchemaFingerprint(customFieldLabels),
+    }
+  }))
+  return { presetId, customTargetFields, scopes }
+}
+
+export function routeModulesReferencingField(modules, fieldLabel) {
+  const target = normalizedLabel(fieldLabel)
+  if (!target) return []
+  return (Array.isArray(modules) ? modules : []).filter((module) =>
+    Array.isArray(module?.operations)
+    && module.operations.some((operation) =>
+      operation?.op !== "replaceWith" && normalizedLabel(operation?.field) === target))
 }

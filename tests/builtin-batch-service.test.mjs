@@ -12,6 +12,7 @@ import {
 const SHEETS = ['角色', '生物', '群演', '场景', '道具'];
 const makeRequest = () => ({
   version: 1,
+  promptPresetId: 'workspace',
   styleId: 'cg',
   generationLimit: 5,
   enabledSheets: [...SHEETS],
@@ -39,9 +40,10 @@ const makeFixture = async () => {
   }];
   const runtime = {
     makeBuiltinRouteFingerprintsBySheet: (batch) => Object.fromEntries(batch.enabledSheets.map((sheet) => [sheet, 'c'.repeat(64)])),
-    validateBuiltinPromptPreset: (preset) => preset.version === 6,
+    validateBuiltinPromptPreset: (preset) => preset.version === 7,
     builtinPromptPresetMatchesCatalog: () => true,
-    makeBuiltinPromptSpec: (_definition, _preset, item) => ({ status: 'configured', message: '', sheetName: item.sheetName })
+    makeBuiltinPromptSpec: (_definition, _preset, item) => ({ status: 'configured', message: '', sheetName: item.sheetName }),
+    makeCustomFieldSchemaFingerprint: (labels) => `${labels.length}`.padStart(64, '0')
   };
   const service = createBuiltinBatchService({
     resolveProjectRoot: async (projectId) => ({ rootPath: projects.get(projectId) }),
@@ -57,7 +59,7 @@ const makeFixture = async () => {
   return { root, projects, references, service };
 };
 
-test('builtin batch configuration writes a valid v6 preset only inside the selected project', async (t) => {
+test('builtin batch configuration writes a valid v7 preset only inside the selected project', async (t) => {
   const fixture = await makeFixture();
   t.after(() => rm(fixture.root, { recursive: true, force: true }));
   const request = makeRequest();
@@ -69,7 +71,8 @@ test('builtin batch configuration writes a valid v6 preset only inside the selec
   assert.equal(Object.hasOwn(summary, 'promptOverridesBySheet'), false);
 
   const preset = JSON.parse(await readFile(join(fixture.projects.get('project-a'), 'cache', 'screenplay', '内置提示词预设.json'), 'utf8'));
-  assert.equal(preset.version, 6);
+  assert.equal(preset.version, 7);
+  assert.equal(preset.promptPresetId, 'workspace');
   assert.equal(preset.referencesBySheet['场景'][0].path, fixture.references[0].path);
   assert.equal(preset.promptOverridesBySheet['场景'].routeMode, 'reference');
   assert.match(preset.promptOverridesBySheet['场景'].promptText, /^Asset type: 场景$/u);

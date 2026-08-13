@@ -21,6 +21,7 @@ const REFERENCE_MODE_MAP = Object.freeze({
 });
 const STYLE_SET = new Set(STYLE_IDS);
 const SHEET_SET = new Set(SHEET_NAMES);
+const PROMPT_PRESET_ID_PATTERN = /^[a-z0-9][a-z0-9._-]*$/u;
 const CORE_PROMPT_FIELD_LABELS = new Set([
   'Use case', 'Input images', 'Asset type', 'Primary request', 'Scene/backdrop',
   'Style/medium', 'Composition/framing', 'Lighting/mood', 'Color/tonality',
@@ -119,10 +120,13 @@ const normalizeEnabledSheets = (value) => {
 
 const normalizeRequest = (value) => {
   if (!exactKeys(value, [
-    'version', 'styleId', 'generationLimit', 'enabledSheets', 'referenceModeBySheet',
+    'version', 'promptPresetId', 'styleId', 'generationLimit', 'enabledSheets', 'referenceModeBySheet',
     'referenceIdsBySheet', 'promptOverridesBySheet'
   ])) fail('INVALID_BATCH_REQUEST', '批次配置字段不完整或包含未知字段');
   if (value.version !== BUILTIN_BATCH_REQUEST_VERSION) fail('INVALID_BATCH_VERSION', '批次请求版本不受支持');
+  if (typeof value.promptPresetId !== 'string' || value.promptPresetId.length > 160 || !PROMPT_PRESET_ID_PATTERN.test(value.promptPresetId)) {
+    fail('INVALID_PROMPT_PRESET', '提示词预设 ID 无效');
+  }
   if (!STYLE_SET.has(value.styleId)) fail('INVALID_BATCH_STYLE', '制作风格无效');
   if (!GENERATION_LIMITS.includes(value.generationLimit)) fail('INVALID_GENERATION_LIMIT', '本次出图数量无效');
   const enabledSheets = normalizeEnabledSheets(value.enabledSheets);
@@ -158,6 +162,7 @@ const normalizeRequest = (value) => {
     }
   }
   return {
+    promptPresetId: value.promptPresetId,
     styleId: value.styleId,
     generationLimit: value.generationLimit,
     enabledSheets,
@@ -314,6 +319,7 @@ export function createBuiltinBatchService({
       promptOverridesBySheet[sheetName] = { routeMode, promptText: renderFields(resolved.promptFields) };
     }
     const base = {
+      promptPresetId: request.promptPresetId,
       styleId: request.styleId,
       generationLimit: request.generationLimit,
       enabledSheets: request.enabledSheets,
@@ -321,8 +327,12 @@ export function createBuiltinBatchService({
       referenceModeBySheet: request.referenceModeBySheet,
       promptOverridesBySheet
     };
+    base.customFieldSchemaFingerprintsBySheet = Object.fromEntries(SHEET_NAMES.map((sheetName) => [
+      sheetName,
+      runtime.makeCustomFieldSchemaFingerprint(promptOverridesBySheet[sheetName].customFieldLabels ?? [])
+    ]));
     const preset = {
-      version: 6,
+      version: 7,
       catalogFingerprint: makeCatalogFingerprint(catalog),
       routeFingerprintsBySheet: runtime.makeBuiltinRouteFingerprintsBySheet(base, catalog),
       confirmedAt: clock().toISOString(),

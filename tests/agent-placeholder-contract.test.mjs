@@ -202,13 +202,14 @@ test('deferred condition operations modify only declared custom prompt fields', 
   ];
   const result = applyDeclaredCustomFieldOperations(fields, [
     { op: 'prepend', field: 'Camera language', value: 'low angle' },
-    { op: 'append', field: 'Production memo', value: 'must not apply' },
-    { op: 'set', field: 'Unknown field', value: 'must not be created' },
   ], ['Camera language']);
   assert.deepEqual(result, [
     { label: 'Camera language', value: 'low angle\n85mm telephoto' },
     { label: 'Production memo', value: 'keep' },
   ]);
+  assert.throws(() => applyDeclaredCustomFieldOperations(fields, [
+    { op: 'append', field: 'Production memo', value: 'must fail closed' },
+  ], ['Camera language']), /不存在的自定义字段/u);
 });
 
 test('builtin promptSpec preserves arbitrary formal and custom field order while enforcing schema membership', () => {

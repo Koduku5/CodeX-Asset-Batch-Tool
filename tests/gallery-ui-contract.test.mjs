@@ -65,6 +65,7 @@ test('gallery UI uses server pages, thumbnails, and generation-bound version his
   assert.match(lightbox, /md:border-t-0 md:border-l/u);
   assert.match(lightbox, /selectedVersion\.outputPurpose === "primary"/u);
   assert.match(lightbox, /version\.derivationTitle/u);
+  assert.match(lightbox, /version\.derivationPresetId/u);
   assert.doesNotMatch(lightbox, /生成角色三视图/u);
   assert.match(dialog, /GalleryDerivationDrawer/u);
   assert.match(dialog, /GalleryToolRail/u);

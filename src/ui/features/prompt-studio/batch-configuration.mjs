@@ -7,6 +7,7 @@ export async function buildBuiltinBatchConfiguration({
   enabledSheets,
   generationLimit,
   promptTemplates,
+  promptPresetId,
   referenceModeBySheet,
   references,
   resolvePrompt,
@@ -65,6 +66,7 @@ export async function buildBuiltinBatchConfiguration({
 
   return {
     version: 1,
+    promptPresetId,
     styleId: style,
     generationLimit: Number(generationLimit),
     enabledSheets,

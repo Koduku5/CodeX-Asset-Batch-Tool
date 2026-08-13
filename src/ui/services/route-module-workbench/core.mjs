@@ -51,7 +51,7 @@ function normalizeOperation(operation) {
 export function normalizeRouteModule(module) {
   const classifier = isObject(module?.classifier) ? module.classifier : {};
   const scope = isObject(module?.scope) ? module.scope : {};
-  return {
+  const normalized = {
     id: String(module?.id || '').trim(),
     displayName: String(module?.displayName || '').trim(),
     family: String(module?.family || '').trim(),
@@ -79,6 +79,8 @@ export function normalizeRouteModule(module) {
     })),
     origin: isObject(module?.origin) ? clone(module.origin) : { kind: 'session-draft' }
   };
+  if (isObject(module?.templateBinding)) normalized.templateBinding = clone(module.templateBinding);
+  return normalized;
 }
 
 const normalizeDisplayName = (value) => String(value || '')
@@ -175,7 +177,10 @@ export function buildClassificationRequest({ style, asset, referenceMode = 'none
   if (!notes) throw new RouteModuleError('PRODUCTION_NOTES_REQUIRED', '必须提供当前资产的完整制作说明');
   const eligible = (Array.isArray(candidates) ? candidates : [])
     .map(normalizeRouteModule)
-    .filter((candidate) => candidate.scope.styles.includes(style) && candidate.scope.assets.includes(asset) && candidate.scope.referenceModes.includes(referenceMode));
+    .filter((candidate) => !candidate.origin?.customTargetFields
+      && candidate.scope.styles.includes(style)
+      && candidate.scope.assets.includes(asset)
+      && candidate.scope.referenceModes.includes(referenceMode));
   if (!eligible.length) throw new RouteModuleError('NO_ELIGIBLE_CANDIDATES', '当前风格、资产类别和参考图方式下没有可供 Agent 判断的分支');
   if (eligible.some((candidate) => candidate.classifier.selectionPolicy !== 'single-dominant')) {
     throw new RouteModuleError('STACK_POLICY_NOT_READY', '当前版本一次只能选择一个主分支；多分支同时生效需等待正式优先级与冲突规则接入');

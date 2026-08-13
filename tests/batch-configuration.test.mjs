@@ -6,7 +6,8 @@ import { buildBuiltinBatchConfiguration } from '../src/ui/features/prompt-studio
 const baseOptions = {
   assets: [{ id: 'character', label: '角色' }],
   enabledSheets: ['角色'],
-  generationLimit: '5',
+    generationLimit: '5',
+    promptPresetId: 'workspace',
   promptTemplates: {},
   references: [{ referenceId: 'ref-1', sheetName: '角色', styleId: 'anime' }],
   selectedReferenceIdsBySheet: { 角色: ['ref-1'] },

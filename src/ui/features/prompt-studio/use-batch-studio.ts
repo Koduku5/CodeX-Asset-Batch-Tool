@@ -300,6 +300,7 @@ export function useBatchStudio({ notify, projectId, runTask }: UseBatchStudioOpt
         enabledSheets,
         generationLimit,
         promptTemplates: activePreset?.templates,
+        promptPresetId: activePreset?.id ?? "workspace",
         referenceModeBySheet,
         references,
         resolvePrompt: catalogAdapter.resolve,

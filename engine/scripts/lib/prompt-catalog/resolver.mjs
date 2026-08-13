@@ -282,6 +282,24 @@ export const resolveSelectedConditionModules = (loaded, selectedIds = [], contex
       module.scope.referenceModes.includes(referenceMode),
       `condition module ${id} 不适用于参考图方式 ${referenceMode}`,
     );
+    if (module.templateBinding) {
+      assert(cleanText(context.promptPresetId), `condition module ${id} 缺少提示词预设绑定上下文`);
+      assert(
+        module.templateBinding.presetId === cleanText(context.promptPresetId),
+        `condition module ${id} 不适用于提示词预设 ${cleanText(context.promptPresetId)}`,
+      );
+      const bindingScope = module.templateBinding.scopes.find((scope) =>
+        scope.style === style && scope.asset === asset && scope.referenceMode === referenceMode);
+      assert(bindingScope, `condition module ${id} 缺少当前模板 scope 绑定`);
+      assert(
+        bindingScope.schemaFingerprint === cleanText(context.customFieldSchemaFingerprint),
+        `condition module ${id} 的自定义字段结构已变化，请重新保存路由`,
+      );
+    }
+    assert(
+      !module.origin?.customTargetFields,
+      `condition module ${id} 使用旧版自定义字段声明，请在 Prompt Studio 中重新保存`,
+    );
     return module;
   });
   const familyOwners = new Map();
@@ -359,7 +377,13 @@ export const resolvePromptTemplate = (loaded, options = {}) => {
   const conditionMatches = resolveSelectedConditionModules(
     loaded,
     options.selectedConditionModuleIds ?? [],
-    { style: requestedStyle, asset: requestedAsset, referenceMode },
+    {
+      style: requestedStyle,
+      asset: requestedAsset,
+      referenceMode,
+      promptPresetId: options.promptPresetId,
+      customFieldSchemaFingerprint: options.customFieldSchemaFingerprint,
+    },
   );
   const deferredTargetFields = conditionMatches.flatMap(({ module }) =>
     module.operations

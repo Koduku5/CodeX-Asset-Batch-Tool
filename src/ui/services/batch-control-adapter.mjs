@@ -53,7 +53,7 @@ const summaryDto = (value) => {
     'referenceCountsBySheet', 'selectedReferenceIdsBySheet', 'referenceModeBySheet', 'catalogFingerprint', 'routeFingerprintsBySheet'
   ])) fail('INVALID_BATCH_RECEIPT', '批次配置回执字段无效');
   styleId(value.styleId);
-  if (value.version !== 6 || !Number.isFinite(Date.parse(value.confirmedAt)) || ![0, 5, 10].includes(value.generationLimit)) fail('INVALID_BATCH_RECEIPT', '批次配置回执无效');
+  if (![6, 7].includes(value.version) || !Number.isFinite(Date.parse(value.confirmedAt)) || ![0, 5, 10].includes(value.generationLimit)) fail('INVALID_BATCH_RECEIPT', '批次配置回执无效');
   if (!Array.isArray(value.enabledSheets) || value.enabledSheets.some((sheet) => !SHEETS.has(sheet)) || !/^[a-f0-9]{64}$/u.test(value.catalogFingerprint)) fail('INVALID_BATCH_RECEIPT', '批次配置回执范围无效');
   if (!exactKeys(value.selectedReferenceIdsBySheet, [...SHEETS])) fail('INVALID_BATCH_RECEIPT', '批次参考图选择回执无效');
   for (const sheet of SHEETS) {

@@ -338,10 +338,20 @@ export async function createPromptBranchClassificationSession(projectRootInput, 
     if (!Array.isArray(modules)) fail('PROMPT_CATALOG_INVALID', '条件分支注册表缺少 modules');
     const semanticItems = [];
     for (const item of base.items) {
-      const candidates = modules.filter((module) =>
-        module.scope.styles.includes(item.style)
-        && module.scope.assets.includes(item.asset)
-        && module.scope.referenceModes.includes(item.referenceMode));
+      const candidates = modules.filter((module) => {
+        if (!module.scope.styles.includes(item.style)
+          || !module.scope.assets.includes(item.asset)
+          || !module.scope.referenceModes.includes(item.referenceMode)) return false;
+        if (module.origin?.customTargetFields) return false;
+        if (!module.templateBinding) return true;
+        if (!item.promptPresetId || !item.customFieldSchemaFingerprint) return false;
+        if (module.templateBinding.presetId !== item.promptPresetId) return false;
+        return module.templateBinding.scopes.some((scope) =>
+          scope.style === item.style
+          && scope.asset === item.asset
+          && scope.referenceMode === item.referenceMode
+          && scope.schemaFingerprint === item.customFieldSchemaFingerprint);
+      });
       if (!candidates.length) {
         automaticAssignments.set(item.key, { selectedConditionModuleIds: [] });
         continue;
@@ -413,7 +423,13 @@ export async function createPromptBranchClassificationSession(projectRootInput, 
         resolvedModules = catalogApi.resolveSelectedConditionModules(
           catalogApi.loaded,
           assignment.selectedConditionModuleIds,
-          { style: item.style, asset: item.asset, referenceMode: item.referenceMode }
+          {
+            style: item.style,
+            asset: item.asset,
+            referenceMode: item.referenceMode,
+            promptPresetId: item.promptPresetId,
+            customFieldSchemaFingerprint: item.customFieldSchemaFingerprint,
+          }
         );
       } catch (error) {
         fail('INVALID_CLASSIFICATION_RESULT', `提示词分支分类为 ${assignment.key} 选择了冲突分支`, error);

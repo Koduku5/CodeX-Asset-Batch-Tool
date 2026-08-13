@@ -110,3 +110,7 @@ export {
   makeBuiltinPromptFingerprint,
   makeBuiltinPromptSpec,
 } from "./pipeline-runtime/prompt-spec.mjs";
+
+export {
+  makeCustomFieldSchemaFingerprint,
+} from "./pipeline-runtime/prompt-fields.mjs";

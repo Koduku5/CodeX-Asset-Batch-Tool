@@ -15,7 +15,7 @@ const reference = {
 };
 
 const summary = {
-  version: 6,
+  version: 7,
   confirmedAt: '2026-08-04T00:00:00.000Z',
   styleId: 'cg',
   generationLimit: 5,
@@ -56,6 +56,13 @@ test('batch adapter binds reference and preset operations to fixed project route
   assert.equal(calls[0].url, '/api/projects/project-a/references/cg/%E5%9C%BA%E6%99%AF');
   assert.equal(calls[0].options.headers['x-ka-filename'], '%E6%A3%AE%E6%9E%97.png');
   assert.equal(calls.every(({ url }) => !url.includes('..') && !url.includes('D:')), true);
+});
+
+test('batch adapter keeps legacy v6 preset summaries readable', async () => {
+  const adapter = new BatchControlAdapter({
+    fetchImpl: async () => jsonResponse({ ok: true, data: { ...summary, version: 6 } }),
+  });
+  assert.equal((await adapter.getBuiltinBatch({ projectId: 'project-a' })).version, 6);
 });
 
 test('batch adapter rejects path-like selectors and malformed server receipts', async () => {

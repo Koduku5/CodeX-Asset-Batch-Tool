@@ -103,6 +103,13 @@ test('invalid modules fail before the formal registry file changes', async (cont
     service.validateModule(undeclaredCustom),
     (error) => error instanceof PromptRegistryServiceError && error.code === 'INVALID_CONDITION_MODULE'
   );
+  const legacyCustom = validModule();
+  legacyCustom.operations[0] = { op: 'append', field: 'Camera language', value: 'legacy' };
+  legacyCustom.origin.customTargetFields = ['Camera language'];
+  await assert.rejects(
+    service.validateModule(legacyCustom),
+    (error) => error instanceof PromptRegistryServiceError && error.code === 'INVALID_CONDITION_MODULE'
+  );
   assert.equal(await readFile(registryPath, 'utf8'), before);
 });
 
@@ -111,7 +118,17 @@ test('formal modules preserve custom template field operations for deferred runt
   const custom = validModule();
   custom.id = 'custom-camera-language';
   custom.operations[0] = { op: 'append', field: 'Camera language', value: '低机位跟拍。' };
-  custom.origin.customTargetFields = ['Camera language'];
+  custom.templateBinding = {
+    presetId: 'workspace',
+    customTargetFields: ['Camera language'],
+    scopes: [{
+      style: 'cg',
+      asset: 'scene',
+      referenceMode: 'none',
+      customFieldLabels: ['Camera language'],
+      schemaFingerprint: '6b47a452e6a51be281d2508cd1b97a34443544582544119d4d417389597b47f7',
+    }],
+  };
 
   const saved = await service.saveModule({
     module: custom,
@@ -125,8 +142,15 @@ test('formal modules preserve custom template field operations for deferred runt
     asset: 'scene',
     referenceMode: 'none',
     selectedConditionModuleIds: [custom.id],
+    promptPresetId: 'workspace',
+    customFieldSchemaFingerprint: custom.templateBinding.scopes[0].schemaFingerprint,
   });
   assert.deepEqual(resolved.deferredConditionOperations, [
     { op: 'append', field: 'Camera language', value: '低机位跟拍。' },
   ]);
+  assert.throws(() => resolvePromptTemplate(loaded, {
+    style: 'cg', asset: 'scene', referenceMode: 'none',
+    selectedConditionModuleIds: [custom.id], promptPresetId: 'other-preset',
+    customFieldSchemaFingerprint: custom.templateBinding.scopes[0].schemaFingerprint,
+  }), /不适用于提示词预设/u);
 });

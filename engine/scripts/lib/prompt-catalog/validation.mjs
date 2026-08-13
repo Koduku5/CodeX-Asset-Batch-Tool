@@ -5,6 +5,8 @@ import {
   CONDITION_MODULE_KEYS,
   CONDITION_ORIGIN_KEYS,
   CONDITION_SCOPE_KEYS,
+  CONDITION_TEMPLATE_BINDING_KEYS,
+  CONDITION_TEMPLATE_SCOPE_KEYS,
   CONDITION_TEST_KEYS,
   MODIFIER_OPERATIONS,
   PROMPT_CATALOG_VERSION,
@@ -15,6 +17,7 @@ import {
   cleanText,
   hasExactKeys,
   isPlainObject,
+  makeCustomFieldSchemaFingerprint,
   own,
   validateAst,
   validateOperation,
@@ -114,7 +117,11 @@ const validateConditionModuleRegistry = (loaded, routeIds) => {
   const moduleIds = new Set();
   for (const [moduleIndex, module] of registry.modules.entries()) {
     const label = `condition module ${moduleIndex + 1}`;
-    assert(hasExactKeys(module, CONDITION_MODULE_KEYS), `${label} 字段不完整或包含未知字段`);
+    assert(
+      hasExactKeys(module, CONDITION_MODULE_KEYS)
+      || hasExactKeys(module, [...CONDITION_MODULE_KEYS, "templateBinding"]),
+      `${label} 字段不完整或包含未知字段`,
+    );
     assert(STABLE_ID_PATTERN.test(module.id), `${label}.id 不是稳定 ID`);
     assert(!moduleIds.has(module.id), `condition module id 重复：${module.id}`);
     moduleIds.add(module.id);
@@ -139,21 +146,67 @@ const validateConditionModuleRegistry = (loaded, routeIds) => {
     assertUniqueNonEmptyStrings(module.classifier.controlDimensions, `${label}.classifier.controlDimensions`);
     assert(typeof module.classifier.tieBreak === "string", `${label}.classifier.tieBreak 必须是字符串`);
     assert(typeof module.classifier.noDefault === "boolean", `${label}.classifier.noDefault 必须是布尔值`);
-    const declaredCustomTargetFields = own(module.origin, "customTargetFields")
+    const templateBinding = own(module, "templateBinding") ? module.templateBinding : null;
+    if (templateBinding) {
+      assert(hasExactKeys(templateBinding, CONDITION_TEMPLATE_BINDING_KEYS), `${label}.templateBinding 字段无效`);
+      assert(
+        typeof templateBinding.presetId === "string"
+        && templateBinding.presetId.length <= 160
+        && STABLE_ID_PATTERN.test(templateBinding.presetId),
+        `${label}.templateBinding.presetId 不是稳定预设 ID`,
+      );
+      assert(Array.isArray(templateBinding.scopes), `${label}.templateBinding.scopes 必须是数组`);
+    }
+    const legacyCustomTargetFields = !templateBinding && own(module.origin, "customTargetFields")
       ? assertUniqueNonEmptyStrings(module.origin.customTargetFields, `${label}.origin.customTargetFields`)
       : [];
+    const declaredCustomTargetFields = templateBinding
+      ? assertUniqueNonEmptyStrings(templateBinding.customTargetFields, `${label}.templateBinding.customTargetFields`)
+      : legacyCustomTargetFields;
     const declaredCustomTargetKeys = declaredCustomTargetFields.map((field) => field.toLocaleLowerCase("zh-CN"));
     const formalTargetKeys = new Set(
       loaded.catalog.fieldSchemas.withInputImages.map((field) => field.toLocaleLowerCase("zh-CN")),
     );
     assert(
       declaredCustomTargetFields.length <= 24
-      && declaredCustomTargetFields.every((field, index) => field === module.origin.customTargetFields[index])
+      && declaredCustomTargetFields.every((field, index) => field === (templateBinding?.customTargetFields ?? module.origin.customTargetFields)[index])
       && declaredCustomTargetFields.every((field) => field.length <= 80 && !/[:\r\n]/u.test(field))
       && new Set(declaredCustomTargetKeys).size === declaredCustomTargetFields.length
       && declaredCustomTargetFields.every((field) => !formalTargetKeys.has(field.toLocaleLowerCase("zh-CN"))),
-      `${label}.origin.customTargetFields 包含无效、重复或系统字段`,
+      `${label}.templateBinding.customTargetFields 包含无效、重复或系统字段`,
     );
+    const customOperations = module.operations.filter((operation) =>
+      operation.op !== "replaceWith"
+      && !registry.allowedTargetFields.includes(operation.field));
+    assert(customOperations.length === 0 || templateBinding || legacyCustomTargetFields.length, `${label} 使用自定义字段时必须绑定提示词预设与字段结构`);
+    if (templateBinding) {
+      const expectedScopeKeys = new Set(styles.flatMap((style) => assets.flatMap((asset) =>
+        referenceModes.map((referenceMode) => `${style}|${asset}|${referenceMode}`))));
+      const actualScopeKeys = new Set();
+      assert(templateBinding.scopes.length === expectedScopeKeys.size, `${label}.templateBinding.scopes 未完整覆盖模块 scope`);
+      templateBinding.scopes.forEach((bindingScope, bindingIndex) => {
+        const bindingLabel = `${label}.templateBinding.scopes[${bindingIndex}]`;
+        assert(hasExactKeys(bindingScope, CONDITION_TEMPLATE_SCOPE_KEYS), `${bindingLabel} 字段无效`);
+        const scopeKey = `${bindingScope.style}|${bindingScope.asset}|${bindingScope.referenceMode}`;
+        assert(expectedScopeKeys.has(scopeKey) && !actualScopeKeys.has(scopeKey), `${bindingLabel} 不属于模块 scope 或重复`);
+        actualScopeKeys.add(scopeKey);
+        const labels = bindingScope.customFieldLabels.length
+          ? assertUniqueNonEmptyStrings(bindingScope.customFieldLabels, `${bindingLabel}.customFieldLabels`)
+          : [];
+        assert(labels.length <= 24, `${bindingLabel}.customFieldLabels 超出上限`);
+        assert(
+          labels.every((field, index) => field === bindingScope.customFieldLabels[index]
+            && field.length <= 80 && !/[:\r\n]/u.test(field)
+            && !formalTargetKeys.has(field.toLocaleLowerCase("zh-CN"))),
+          `${bindingLabel}.customFieldLabels 包含无效或系统字段`,
+        );
+        assert(templateBinding.customTargetFields.every((field) => labels.includes(field)), `${bindingLabel} 缺少模块使用的自定义字段`);
+        assert(
+          bindingScope.schemaFingerprint === makeCustomFieldSchemaFingerprint(labels),
+          `${bindingLabel}.schemaFingerprint 与字段结构不一致`,
+        );
+      });
+    }
     assert(Array.isArray(module.operations) && module.operations.length > 0, `${label}.operations 不能为空`);
     module.operations.forEach((operation, operationIndex) =>
       validateConditionModuleOperation(

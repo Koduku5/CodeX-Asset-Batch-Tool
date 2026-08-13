@@ -5,7 +5,11 @@ import {
   reorderTemplateFields,
   templateFieldReorderIsLocked,
 } from "@/features/prompt-studio/template-field-order.mjs"
-import { readTemplateDraft, withTemplateDraft } from "@/features/prompt-studio/template-drafts.mjs"
+import {
+  readTemplateDraft,
+  routeModulesReferencingField,
+  withTemplateDraft,
+} from "@/features/prompt-studio/template-drafts.mjs"
 import {
   catalogAdapter,
 } from "@/features/workbench/workbench-adapters"
@@ -113,6 +117,9 @@ export function useTemplateStudio(notify: Notify) {
     notify(`已移除自定义字段“${label}”；保留当前草稿后才会更新预设`)
   }
 
+  const routeReferencesForField = (label: string) =>
+    routeModulesReferencingField(activePreset?.modules, label)
+
   const reorderField = (fromIndex: number, toIndex: number) => {
     if (reorderTemplateFields(draftFields, fromIndex, toIndex) === draftFields) return
     setDraftFields((items) => reorderTemplateFields(items, fromIndex, toIndex))
@@ -128,6 +135,7 @@ export function useTemplateStudio(notify: Notify) {
     addCustomField, asset, customFieldCount, draftFields, formalFieldLabels,
     hasSavedDraft, hasUnsavedChanges, isReorderLocked: templateFieldReorderIsLocked,
     loading, referenceMode, removeCustomField, reorderField, restoreFormal, result,
+    routeReferencesForField,
     saveDraft, setAsset, setReferenceMode, setStyle, style, updateField,
   }
 }

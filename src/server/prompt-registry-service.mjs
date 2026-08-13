@@ -136,6 +136,7 @@ export function createPromptRegistryService({
     const { loaded } = await context();
     if (!module || typeof module !== 'object' || Array.isArray(module)) fail('INVALID_CONDITION_MODULE', '分支设置必须是对象', { status: 422 });
     assertModuleId(module.id);
+    if (module.origin?.customTargetFields) fail('INVALID_CONDITION_MODULE', '旧版自定义字段路由必须在 Prompt Studio 中重新保存后才能生效', { status: 422 });
     const registry = structuredClone(loaded.conditionModules);
     const index = registry.modules.findIndex(({ id }) => id === module.id);
     if (index >= 0) registry.modules[index] = structuredClone(module);
@@ -151,6 +152,7 @@ export function createPromptRegistryService({
     if (makeCatalogFingerprint(loaded) !== expected) fail('CATALOG_CONFLICT', '正式提示词库已被其他人更新，请刷新后再保存', { status: 409 });
     if (!module || typeof module !== 'object' || Array.isArray(module)) fail('INVALID_CONDITION_MODULE', '分支设置必须是对象', { status: 422 });
     const id = assertModuleId(module.id);
+    if (module.origin?.customTargetFields) fail('INVALID_CONDITION_MODULE', '旧版自定义字段路由必须在 Prompt Studio 中重新保存后才能生效', { status: 422 });
     const registry = structuredClone(loaded.conditionModules);
     const existingIndex = registry.modules.findIndex((candidate) => candidate.id === id);
     const saved = structuredClone(module);

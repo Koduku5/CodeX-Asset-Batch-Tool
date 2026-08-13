@@ -53,7 +53,9 @@ const groupLabel = (version: GalleryVersion) => version.outputPurpose === "prima
 
 const groupId = (version: GalleryVersion) => version.outputPurpose === "primary"
   ? "primary"
-  : `${version.outputPurpose}:${version.derivationTitle ?? "other"}`
+  : version.derivationPresetId
+    ? `preset:${version.derivationPresetId}`
+    : `legacy:${version.outputPurpose}:${version.derivationTitle ?? "other"}`
 
 const groupVersions = (versions: readonly GalleryVersion[]): VersionGroup[] => {
   const groups = new Map<string, VersionGroup>()

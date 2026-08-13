@@ -14,6 +14,18 @@ export const CONDITION_MODULE_KEYS = Object.freeze([
   "tests",
   "origin",
 ]);
+export const CONDITION_TEMPLATE_BINDING_KEYS = Object.freeze([
+  "presetId",
+  "customTargetFields",
+  "scopes",
+]);
+export const CONDITION_TEMPLATE_SCOPE_KEYS = Object.freeze([
+  "style",
+  "asset",
+  "referenceMode",
+  "customFieldLabels",
+  "schemaFingerprint",
+]);
 export const CONDITION_SCOPE_KEYS = Object.freeze(["styles", "assets", "referenceModes"]);
 export const CONDITION_CLASSIFIER_KEYS = Object.freeze([
   "definition",
@@ -86,6 +98,9 @@ export const canonicalJson = (value) => JSON.stringify(canonicalize(value));
 
 export const semanticFingerprint = (value) =>
   createHash("sha256").update(canonicalJson(value), "utf8").digest("hex");
+
+export const makeCustomFieldSchemaFingerprint = (customFieldLabels) =>
+  semanticFingerprint(customFieldLabels);
 
 export const normalizeStyle = (catalog, value) => {
   const text = cleanText(value);

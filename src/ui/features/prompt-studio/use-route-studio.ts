@@ -12,6 +12,7 @@ import {
   validateRouteModule,
 } from "@/services/route-module-workbench.mjs"
 import {
+  makeTemplateBinding,
   readTemplateDraft,
   routeTargetFieldsFromTemplateDrafts,
 } from "@/features/prompt-studio/template-drafts.mjs"
@@ -342,17 +343,28 @@ export function useRouteStudio({ notify }: UseRouteStudioOptions) {
       notify("正式分支已在其他位置变化，请先选择载入正式版本或保留本地草稿", "warning")
       return
     }
-    const customTargetFields = [...new Set(module.operations
+    const customTargetFields: string[] = [...new Set<string>(module.operations
       .filter((operation: JsonRecord) => operation.op !== "replaceWith")
       .map((operation: JsonRecord) => String(operation.field || "").trim())
       .filter((field: string) => field && !DEFAULT_ALLOWED_TARGET_FIELDS.includes(field)))]
     const { customTargetFields: _staleCustomTargetFields, ...origin } = module.origin ?? { kind: "prompt-studio" }
+    let templateBinding
+    try {
+      templateBinding = customTargetFields.length ? await makeTemplateBinding({
+          presetId: activePresetId,
+          templates: activePreset?.templates,
+          scope: module.scope,
+          builtinTargetFields: [...DEFAULT_ALLOWED_TARGET_FIELDS],
+          customTargetFields,
+        }) : undefined
+    } catch (error) {
+      notify(safeMessage(error, "自定义字段没有覆盖当前路由范围"), "error")
+      return
+    }
     const formalCandidate = {
       ...module,
-      origin: {
-        ...origin,
-        ...(customTargetFields.length ? { customTargetFields } : {}),
-      },
+      origin,
+      templateBinding,
     }
     const validation = validateRouteModule(formalCandidate, { allowedTargetFields: targetFields })
     if (!validation.valid) {

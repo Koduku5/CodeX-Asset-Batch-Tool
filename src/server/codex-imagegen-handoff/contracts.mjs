@@ -7,7 +7,7 @@ export const MAX_LOCK_BYTES = 128 * 1024;
 export const MAX_SKILL_BYTES = 4 * 1024 * 1024;
 
 const QUEUE_VERSION = 4;
-const PRESET_VERSION = 6;
+const PRESET_VERSION = 7;
 const PROGRESS_VERSION = 3;
 const LOCK_PROTOCOL_VERSION = 2;
 const MAX_QUEUE_ITEMS = 100_000;
@@ -127,14 +127,21 @@ export const validateQueue = (queue) => {
 };
 
 export const validatePresetShape = (preset) => {
+  const legacyPreset = preset?.version === 6;
   if (
-    !exactKeys(preset, [
+    !(exactKeys(preset, [
+      'version', 'catalogFingerprint', 'routeFingerprintsBySheet', 'confirmedAt',
+      'promptPresetId', 'styleId', 'generationLimit', 'enabledSheets', 'referencesBySheet',
+      'referenceModeBySheet', 'promptOverridesBySheet', 'customFieldSchemaFingerprintsBySheet'
+    ]) || (legacyPreset && exactKeys(preset, [
       'version', 'catalogFingerprint', 'routeFingerprintsBySheet', 'confirmedAt',
       'styleId', 'generationLimit', 'enabledSheets', 'referencesBySheet',
       'referenceModeBySheet', 'promptOverridesBySheet'
-    ])
-    || preset.version !== PRESET_VERSION
+    ])))
+    || ![6, PRESET_VERSION].includes(preset.version)
     || !SHA256_PATTERN.test(cleanText(preset.catalogFingerprint))
+    || (!legacyPreset && (typeof preset.promptPresetId !== 'string'
+      || !/^[a-z0-9][a-z0-9._-]*$/u.test(preset.promptPresetId)))
     || !Number.isFinite(Date.parse(preset.confirmedAt))
     || !STYLE_SET.has(preset.styleId)
     || !GENERATION_LIMITS.has(preset.generationLimit)
@@ -148,6 +155,7 @@ export const validatePresetShape = (preset) => {
     || !exactKeys(preset.referencesBySheet, SHEET_ORDER)
     || !exactKeys(preset.referenceModeBySheet, SHEET_ORDER)
     || !exactKeys(preset.promptOverridesBySheet, SHEET_ORDER)
+    || (!legacyPreset && !exactKeys(preset.customFieldSchemaFingerprintsBySheet, SHEET_ORDER))
   ) {
     fail('STATE_INVALID', '内置提示词预设结构无效');
   }
@@ -155,6 +163,7 @@ export const validatePresetShape = (preset) => {
     const references = preset.referencesBySheet[sheet];
     const referenceMode = preset.referenceModeBySheet[sheet];
     const override = preset.promptOverridesBySheet[sheet];
+    const schemaFingerprint = preset.customFieldSchemaFingerprintsBySheet?.[sheet];
     if (
       !Array.isArray(references)
       || references.length > 16
@@ -162,6 +171,7 @@ export const validatePresetShape = (preset) => {
       || (references.length === 0 && referenceMode !== 'style')
       || (referenceMode === 'visual_consistency' && references.length < 2)
       || !(exactKeys(override, ['routeMode', 'promptText']) || exactKeys(override, ['routeMode', 'promptText', 'customFieldLabels']))
+      || (!legacyPreset && !SHA256_PATTERN.test(cleanText(schemaFingerprint)))
       || !['default', 'reference'].includes(override.routeMode)
       || typeof override.promptText !== 'string'
       || override.promptText.length > MAX_TEXT_FIELD

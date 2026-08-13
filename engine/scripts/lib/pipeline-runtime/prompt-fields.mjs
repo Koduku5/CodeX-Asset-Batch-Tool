@@ -1,7 +1,7 @@
 import { ASSET_BINDING_MARKERS, bindAssetPromptFields } from "../prompt_catalog.mjs";
 import { analyzeAgentPromptFields, normalizePromptText, textRanges } from "./agent-placeholders.mjs";
 import { BUILTIN_PROMPT_FIELD_ORDER } from "./prompt-context.mjs";
-import { cleanText } from "./runtime-core.mjs";
+import { canonicalSha256, cleanText } from "./runtime-core.mjs";
 
 export const normalizeCustomFieldLabels = (value) => {
   if (value === undefined) return [];
@@ -67,7 +67,9 @@ export const applyDeclaredCustomFieldOperations = (
   if (!allowedFields.size || !Array.isArray(operations) || !operations.length) return fields;
   const values = new Map(fields.map((field) => [field.label, String(field.value ?? "")]));
   for (const operation of operations) {
-    if (!allowedFields.has(operation?.field) || !values.has(operation.field)) continue;
+    if (!allowedFields.has(operation?.field) || !values.has(operation.field)) {
+      throw new Error(`条件路由指向当前模板不存在的自定义字段：${String(operation?.field ?? "<unknown>")}`);
+    }
     const current = values.get(operation.field) ?? "";
     const value = normalizePromptText(operation.value);
     if (operation.op === "set") values.set(operation.field, value);
@@ -75,6 +77,12 @@ export const applyDeclaredCustomFieldOperations = (
     if (operation.op === "append") values.set(operation.field, current && value ? `${current}${separator}${value}` : current || value);
   }
   return fields.map((field) => ({ ...field, value: values.get(field.label) ?? field.value }));
+};
+
+export const makeCustomFieldSchemaFingerprint = (customFieldLabels) => {
+  const normalized = normalizeCustomFieldLabels(customFieldLabels);
+  if (normalized === null) throw new Error("自定义字段结构无效");
+  return canonicalSha256(normalized);
 };
 
 export const bindPromptValue = (value, productionNotes) =>

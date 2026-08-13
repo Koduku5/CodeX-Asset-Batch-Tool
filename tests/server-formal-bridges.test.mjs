@@ -128,6 +128,7 @@ const makeBmp = () => {
 
 const makeBatchConfiguration = (sceneReferenceId = null) => ({
   version: 1,
+  promptPresetId: 'workspace',
   styleId: 'cg',
   generationLimit: 5,
   enabledSheets: [...SHEETS],
@@ -182,7 +183,7 @@ test('formal reference-image and builtin-batch HTTP bridges isolate projects and
     },
     body: image
   });
-  assert.equal(uploaded.response.status, 201);
+  assert.equal(uploaded.response.status, 201, JSON.stringify(uploaded.body));
   assert.equal(uploaded.body.ok, true);
   assert.match(uploaded.body.data.referenceId, /^ref-[a-f0-9]{64}$/u);
   assert.equal(uploaded.body.data.path.startsWith('cache/内置参考图/cg/场景/'), true);

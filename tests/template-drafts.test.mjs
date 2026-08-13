@@ -2,9 +2,12 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+  customFieldSchemaFingerprint,
+  makeTemplateBinding,
   readLegacyTemplateDrafts,
   readTemplateDraft,
   routeTargetFieldsFromTemplateDrafts,
+  routeModulesReferencingField,
   templateDraftRecords,
   withTemplateDraft,
 } from '../src/ui/features/prompt-studio/template-drafts.mjs';
@@ -40,6 +43,51 @@ test('template draft updates are immutable and selected by the complete route ke
   });
   assert.equal(readTemplateDraft(updated, 'cg', 'prop', 'none'), null);
   assert.equal(readTemplateDraft({ 'cg|prop|style': { promptFields: 'invalid' } }, 'cg', 'prop', 'style'), null);
+});
+
+test('route custom targets use the field intersection across the complete scope', () => {
+  const templates = {
+    'cg|scene|none': { promptFields: [{ label: 'Camera language', value: 'wide' }, { label: 'Weather', value: 'rain' }] },
+    'cg|scene|style': { promptFields: [{ label: 'Camera language', value: 'long' }] },
+  };
+
+  assert.deepEqual(routeTargetFieldsFromTemplateDrafts(
+    templates,
+    { styles: ['cg'], assets: ['scene'], referenceModes: ['none', 'style'] },
+    ['Primary request'],
+  ), ['Primary request', 'Camera language']);
+});
+
+test('template binding locks one preset and each scoped custom field schema', async () => {
+  const templates = {
+    'cg|scene|none': { promptFields: [{ label: 'Camera language', value: 'wide' }] },
+  };
+  const binding = await makeTemplateBinding({
+    presetId: 'workspace',
+    templates,
+    scope: { styles: ['cg'], assets: ['scene'], referenceModes: ['none'] },
+    builtinTargetFields: ['Primary request'],
+    customTargetFields: ['Camera language'],
+  });
+
+  assert.equal(binding.presetId, 'workspace');
+  assert.deepEqual(binding.customTargetFields, ['Camera language']);
+  assert.equal(binding.scopes[0].schemaFingerprint, await customFieldSchemaFingerprint(['Camera language']));
+  await assert.rejects(() => makeTemplateBinding({
+    presetId: 'workspace',
+    templates,
+    scope: { styles: ['cg'], assets: ['scene'], referenceModes: ['none', 'style'] },
+    builtinTargetFields: ['Primary request'],
+    customTargetFields: ['Camera language'],
+  }), /完整 scope/u);
+});
+
+test('field deletion can identify every route operation that still references it', () => {
+  const modules = [
+    { id: 'camera', operations: [{ op: 'set', field: 'Camera language', value: 'wide' }] },
+    { id: 'other', operations: [{ op: 'append', field: 'Lighting/mood', value: 'soft' }] },
+  ];
+  assert.deepEqual(routeModulesReferencingField(modules, ' camera LANGUAGE ').map(({ id }) => id), ['camera']);
 });
 
 test('route target fields include safe custom fields declared by matching template drafts', () => {

@@ -83,10 +83,19 @@ export const validateBaseQueue = (queue, catalog) => {
       catalog.legacyNames.referenceModes
     );
     const referenceMode = references.length === 0 ? 'none' : configuredMode;
+    const promptPresetId = String(batch.promptPresetId ?? '').trim();
+    const customFieldSchemaFingerprint = String(batch.customFieldSchemaFingerprintsBySheet?.[sheetName] ?? '').trim();
     if (!asset || !referenceMode) {
       fail('BUILTIN_PROMPT_BATCH_INVALID', `内置提示词批次的 ${sheetName} 路由无效`);
     }
-    return { key, sheetName, assetName, productionNotes, style, asset, referenceMode };
+    if ((promptPresetId || customFieldSchemaFingerprint)
+      && (!/^[a-z0-9][a-z0-9._-]*$/u.test(promptPresetId) || !SHA256_PATTERN.test(customFieldSchemaFingerprint))) {
+      fail('BUILTIN_PROMPT_BATCH_INVALID', `内置提示词批次的 ${sheetName} 模板绑定无效`);
+    }
+    return {
+      key, sheetName, assetName, productionNotes, style, asset, referenceMode,
+      promptPresetId, customFieldSchemaFingerprint,
+    };
   });
   return { items, batch };
 };
