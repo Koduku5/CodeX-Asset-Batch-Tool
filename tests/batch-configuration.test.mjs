@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { buildBuiltinBatchConfiguration } from '../src/ui/features/prompt-studio/batch-configuration.mjs';
+import { withTemplateDraft } from '../src/ui/features/prompt-studio/template-drafts.mjs';
 
 const baseOptions = {
   assets: [{ id: 'character', label: '角色' }],
@@ -41,4 +42,43 @@ test('builtin batch configuration rejects weak visual consistency before resolvi
     resolvePrompt: async () => { resolveCalls += 1; return { promptFields: [] }; },
   }), /视觉一致至少需要选择两张参考图/u);
   assert.equal(resolveCalls, 0);
+});
+
+test('saved custom-field deletion removes the field from later batch configurations', async () => {
+  const formalFields = [
+    { label: 'Use case', value: 'image generation' },
+    { label: 'Asset type', value: 'character' },
+    { label: 'Primary request', value: 'portrait' },
+  ];
+  const withCustomField = withTemplateDraft(
+    {},
+    'anime',
+    'character',
+    'none',
+    [...formalFields, { label: 'Camera language', value: '85mm close-up' }],
+    '2026-08-13T00:00:00.000Z',
+  );
+  const afterDeletion = withTemplateDraft(
+    withCustomField,
+    'anime',
+    'character',
+    'none',
+    formalFields,
+    '2026-08-13T00:01:00.000Z',
+  );
+  const build = (promptTemplates) => buildBuiltinBatchConfiguration({
+    ...baseOptions,
+    customFieldsBySheet: {},
+    promptTemplates,
+    referenceModeBySheet: { 角色: 'none' },
+    resolvePrompt: async () => ({ promptFields: formalFields }),
+  });
+
+  const before = await build(withCustomField);
+  assert.deepEqual(before.promptOverridesBySheet.角色.customFieldLabels, ['Camera language']);
+  assert.match(before.promptOverridesBySheet.角色.promptText, /Camera language: 85mm close-up/u);
+
+  const after = await build(afterDeletion);
+  assert.equal(after.promptOverridesBySheet.角色.customFieldLabels, undefined);
+  assert.doesNotMatch(after.promptOverridesBySheet.角色.promptText, /Camera language/u);
 });

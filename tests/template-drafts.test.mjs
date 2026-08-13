@@ -84,10 +84,17 @@ test('template binding locks one preset and each scoped custom field schema', as
 
 test('field deletion can identify every route operation that still references it', () => {
   const modules = [
-    { id: 'camera', operations: [{ op: 'set', field: 'Camera language', value: 'wide' }] },
+    { id: 'set-camera', operations: [{ op: 'set', field: 'Camera language', value: 'wide' }] },
+    { id: 'append-camera', operations: [{ op: 'append', field: ' camera LANGUAGE ', value: '85mm' }] },
+    { id: 'prepend-camera', operations: [{ op: 'prepend', field: 'Camera Language', value: 'close-up' }] },
+    { id: 'replacement', operations: [{ op: 'replaceWith', routeId: 'builtin.cg.character' }] },
     { id: 'other', operations: [{ op: 'append', field: 'Lighting/mood', value: 'soft' }] },
   ];
-  assert.deepEqual(routeModulesReferencingField(modules, ' camera LANGUAGE ').map(({ id }) => id), ['camera']);
+  assert.deepEqual(routeModulesReferencingField(modules, ' camera LANGUAGE ').map(({ id }) => id), [
+    'set-camera',
+    'append-camera',
+    'prepend-camera',
+  ]);
 });
 
 test('route target fields include safe custom fields declared by matching template drafts', () => {
