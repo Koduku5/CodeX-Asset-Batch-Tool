@@ -7,11 +7,31 @@ import { defineConfig } from "vite"
 
 const projectRoot = path.dirname(fileURLToPath(import.meta.url))
 const backendTarget = "http://127.0.0.1:4174"
+const browserSessionToken = process.env.KA_BROWSER_SESSION_TOKEN
+const capabilityMarker = "__KA_BROWSER_CAPABILITY__"
+
+const backendProxy = () => ({
+  target: backendTarget,
+  changeOrigin: true,
+  configure(proxy: { on: (event: "proxyReq", listener: (request: { removeHeader: (name: string) => void; setHeader: (name: string, value: string) => void }) => void) => void }) {
+    proxy.on("proxyReq", (request) => {
+      if (browserSessionToken) request.setHeader("x-ka-browser-token", browserSessionToken)
+      else request.removeHeader("x-ka-browser-token")
+    })
+  },
+})
+
+const browserCapabilityPlugin = {
+  name: "ka-browser-capability",
+  transformIndexHtml(html: string) {
+    return browserSessionToken ? html.replace(capabilityMarker, browserSessionToken) : html
+  },
+}
 
 export default defineConfig({
   root: path.resolve(projectRoot, "src/ui"),
   base: "./",
-  plugins: [react(), tailwindcss()],
+  plugins: [react(), tailwindcss(), browserCapabilityPlugin],
   resolve: {
     alias: {
       "@": path.resolve(projectRoot, "src/ui"),
@@ -22,10 +42,10 @@ export default defineConfig({
     port: 4173,
     strictPort: true,
     proxy: {
-      "/api": backendTarget,
-      "/desktop": backendTarget,
-      "/health": backendTarget,
-      "/shutdown": backendTarget,
+      "/api": backendProxy(),
+      "/desktop": backendProxy(),
+      "/health": backendProxy(),
+      "/shutdown": backendProxy(),
     },
   },
   build: {

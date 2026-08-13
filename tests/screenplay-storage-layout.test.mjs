@@ -30,6 +30,16 @@ test('screenplay storage resolver defaults to v2 and can explicitly select empty
   assert.equal(screenplayCacheLayoutVersion(canonicalRoot, join(canonicalRoot, 'cache', 'screenplay')), 2);
 });
 
+test('a transaction guard preserves the legacy layout needed for recovery', async (context) => {
+  const root = await mkdtemp(join(tmpdir(), 'ka-screenplay-layout-'));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const legacy = join(root, 'cache');
+  await mkdir(legacy);
+  await writeFile(join(legacy, '.pipeline.transaction.lock'), '{}', 'utf8');
+
+  assert.equal(await resolveScreenplayCacheRoot(root), await realpath(legacy));
+});
+
 test('screenplay storage resolver follows one manifest and rejects two owners', async (context) => {
   const root = await mkdtemp(join(tmpdir(), 'ka-screenplay-layout-'));
   context.after(() => rm(root, { recursive: true, force: true }));

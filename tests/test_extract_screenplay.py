@@ -18,9 +18,17 @@ if str(LIB_ROOT) not in sys.path:
     sys.path.insert(0, str(LIB_ROOT))
 
 from screenplay_sources import read_docx, read_txt
+from screenplay_cache import cache_has_project_data
 
 
 class ExtractScreenplayTests(unittest.TestCase):
+    def test_transaction_guard_is_protocol_state_not_project_data(self):
+        with tempfile.TemporaryDirectory() as directory:
+            cache = Path(directory)
+            (cache / ".pipeline.transaction.lock").write_text("{}\n", encoding="utf-8")
+
+            self.assertFalse(cache_has_project_data(cache))
+
     def test_txt_reader_supports_utf16_bom_and_bomless_files(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

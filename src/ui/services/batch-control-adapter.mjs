@@ -1,3 +1,5 @@
+import { browserApiResourceUrl } from './browser-api-fetch.mjs';
+
 const PROJECT_ID_PATTERN = /^(?=.{1,64}$)[A-Za-z0-9](?:[A-Za-z0-9_-]*[A-Za-z0-9])?$/u;
 const REFERENCE_ID_PATTERN = /^ref-[a-f0-9]{64}$/u;
 const STYLES = new Set(['anime', 'cg', 'live-action']);
@@ -160,7 +162,7 @@ export class BatchControlAdapter {
   referenceContentUrl({ projectId: requestedProjectId, referenceId: requestedReferenceId }) {
     const id = projectId(requestedProjectId);
     const ref = referenceId(requestedReferenceId);
-    return `/api/projects/${encodeURIComponent(id)}/references/${encodeURIComponent(ref)}/content`;
+    return browserApiResourceUrl(`/api/projects/${encodeURIComponent(id)}/references/${encodeURIComponent(ref)}/content`);
   }
 
   async saveBuiltinBatch({ projectId: requestedProjectId, configuration }) {

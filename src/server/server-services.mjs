@@ -1,4 +1,5 @@
-import { resolve } from 'node:path';
+import { lstat, realpath } from 'node:fs/promises';
+import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import {
@@ -8,6 +9,7 @@ import {
   resolvePromptTemplate,
   validatePromptCatalog
 } from '../../engine/scripts/lib/prompt_catalog.mjs';
+import { recoverPendingTransaction } from '../../engine/scripts/lib/pipeline-runtime/transaction-protocol.mjs';
 import { createBuiltinBatchService } from './builtin-batch-service.mjs';
 import { createCodexAgentChatService } from './codex-agent-chat-service.mjs';
 import { createAgentChatSessionStore } from './codex-agent-chat-session-store.mjs';
@@ -22,7 +24,8 @@ import { createGalleryRevisionSupervisor } from './gallery-revision-supervisor.m
 import { createGalleryService } from './gallery-service.mjs';
 import { createPipelineTaskRunner } from './pipeline-task-runner.mjs';
 import { createProjectExecutionCoordinator } from './project-execution-coordinator.mjs';
-import { createProjectRootIndex } from './project-root-index.mjs';
+import { createProjectRootIndex, ProjectRootIndexError } from './project-root-index.mjs';
+import { resolveProjectScreenplayRoot } from './project-storage/layout.mjs';
 import { createPromptRegistryService } from './prompt-registry-service.mjs';
 import { createPromptPresetStateStore } from './prompt-preset-state-store.mjs';
 import { createReferenceImageStore } from './reference-image-store.mjs';
@@ -61,6 +64,79 @@ const requireStatusContract = (service) => {
   return service;
 };
 
+const resolveExistingCacheDirectory = async (projectRoot, declaredCacheDir, offset) => {
+  let cursor = projectRoot;
+  for (const segment of offset.split(sep)) {
+    cursor = resolve(cursor, segment);
+    let info;
+    try {
+      info = await lstat(cursor);
+    } catch (error) {
+      if (error?.code === 'ENOENT') return null;
+      throw error;
+    }
+    if (!info.isDirectory() || info.isSymbolicLink()) {
+      throw new Error('project cache path contains an unsafe component');
+    }
+    const canonical = await realpath(cursor);
+    const samePath = process.platform === 'win32'
+      ? canonical.toLowerCase() === cursor.toLowerCase()
+      : canonical === cursor;
+    if (!samePath) throw new Error('project cache path contains a link or reparse point');
+  }
+  return realpath(declaredCacheDir);
+};
+
+export const recoverIsolatedProjectTransactions = async ({
+  projectIndex,
+  recoverTransaction = recoverPendingTransaction,
+  resolveProjectCache = resolveProjectScreenplayRoot
+}) => {
+  const projects = await projectIndex.scanResolvedProjects();
+  for (const project of projects) {
+    if (project.metadata.storageMode !== 'isolated-project'
+      || project.metadata.availability !== 'available') continue;
+    if (!await projectIndex.verifyProjectResolution(project)) {
+      throw new ProjectRootIndexError(
+        503,
+        'PROJECT_TRANSACTION_RECOVERY_UNAVAILABLE',
+        '项目在事务恢复前发生变化'
+      );
+    }
+    try {
+      const projectRoot = await realpath(project.rootPath);
+      const declaredCacheDir = resolve(await resolveProjectCache(projectRoot));
+      const declaredOffset = relative(projectRoot, declaredCacheDir);
+      if (declaredOffset === ''
+        || declaredOffset === '..'
+        || declaredOffset.startsWith(`..${process.platform === 'win32' ? '\\' : '/'}`)
+        || isAbsolute(declaredOffset)) {
+        throw new Error('project cache directory escapes the project root');
+      }
+      const cacheDir = await resolveExistingCacheDirectory(
+        projectRoot,
+        declaredCacheDir,
+        declaredOffset
+      );
+      if (cacheDir === null) continue;
+      const offset = relative(projectRoot, cacheDir);
+      if (offset === ''
+        || offset === '..'
+        || offset.startsWith(`..${process.platform === 'win32' ? '\\' : '/'}`)
+        || isAbsolute(offset)) {
+        throw new Error('project cache directory escapes the project root');
+      }
+      await recoverTransaction(cacheDir);
+    } catch (error) {
+      throw new ProjectRootIndexError(
+        503,
+        'PROJECT_TRANSACTION_RECOVERY_UNAVAILABLE',
+        '项目事务暂时无法安全恢复'
+      );
+    }
+  }
+};
+
 export const createServerServices = (options = {}) => {
   const resolvedStaticDirectory = resolve(
     options.staticDirectory
@@ -80,13 +156,27 @@ export const createServerServices = (options = {}) => {
   const resolvedInstallationRoot = softwareWorkspace
     ? softwareWorkspace.paths.workspaceRoot
     : resolve(options.installationRoot ?? resolvedEngineRoot);
-  const ensureReady = softwareWorkspace
-    ? () => softwareWorkspace.initialize()
-    : async () => undefined;
   const projectIndex = createProjectRootIndex(resolvedInstallationRoot, { includeLegacy: !softwareWorkspace });
+  const recoverTransaction = options.recoverPendingTransaction ?? recoverPendingTransaction;
+  let readyPromise = null;
+  const ensureReady = softwareWorkspace
+    ? () => {
+      if (readyPromise === null) {
+        readyPromise = (async () => {
+          await softwareWorkspace.initialize();
+          await recoverIsolatedProjectTransactions({ projectIndex, recoverTransaction });
+        })().catch((error) => {
+          readyPromise = null;
+          throw error;
+        });
+      }
+      return readyPromise;
+    }
+    : async () => undefined;
   const resolveProjectRoot = async (projectId) => (await projectIndex.resolveProject(projectId)).rootPath;
   const projectExecutionCoordinator = softwareWorkspace ? createProjectExecutionCoordinator({
-    resolveProjectRoot
+    resolveProjectRoot,
+    recoverTransaction
   }) : null;
   const legacyWorkbenchReader = createWorkbenchSnapshotReader(resolvedInstallationRoot);
   const codexRuntimeConfigStore = options.codexRuntimeConfigStore ?? (softwareWorkspace

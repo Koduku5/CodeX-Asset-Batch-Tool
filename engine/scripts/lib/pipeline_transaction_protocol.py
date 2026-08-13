@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import tempfile
 import uuid
@@ -23,9 +24,25 @@ from pipeline_lock_protocol import (
     process_metadata,
     read_json,
 )
+from pipeline_transaction_guard import (
+    TRANSACTION_GUARD_LOCK_NAME as _TRANSACTION_GUARD_LOCK_NAME,
+    acquire as _acquire_transaction_guard,
+    finish as _finish_transaction_guard,
+    release_error as _transaction_guard_release_error,
+    release_evidence as transaction_guard_release_evidence,
+)
 
 
 TRANSACTION_PROTOCOL_VERSION = 1
+_JOURNAL_NAME = ".pipeline.transaction.json"
+_STAGE_ROOT_NAME = ".pipeline-transactions"
+_TOKEN_PATTERN = re.compile(r"[a-f0-9]{32}")
+_HASH_PATTERN = re.compile(r"[a-f0-9]{64}")
+_PHASES = frozenset({"prepared", "committing", "committed", "rolling_back"})
+_RESERVED_TARGET_ROOTS = frozenset(
+    {_JOURNAL_NAME, _STAGE_ROOT_NAME, _TRANSACTION_GUARD_LOCK_NAME}
+)
+_RESERVED_TARGET_KEYS = frozenset(value.casefold() for value in _RESERVED_TARGET_ROOTS)
 
 
 def _sha256_bytes(value: bytes) -> str:
@@ -38,6 +55,25 @@ def _write_bytes_fsync(path: Path, value: bytes) -> None:
         handle.write(value)
         handle.flush()
         os.fsync(handle.fileno())
+
+
+def _publish_json_exclusive(path: Path, value: object) -> None:
+    serialized = (json.dumps(value, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    descriptor, candidate_name = tempfile.mkstemp(
+        prefix=f"{path.name}.publish-", suffix=".tmp", dir=path.parent
+    )
+    candidate = Path(candidate_name)
+    try:
+        with os.fdopen(descriptor, "wb") as handle:
+            handle.write(serialized)
+            handle.flush()
+            os.fsync(handle.fileno())
+        try:
+            os.link(candidate, path)
+        except FileExistsError:
+            raise ProtocolError("已有活动事务，禁止覆盖事务日志") from None
+    finally:
+        candidate.unlink(missing_ok=True)
 
 
 def _replace_bytes_atomic(target: Path, value: bytes, label: str) -> None:
@@ -57,15 +93,105 @@ def _replace_bytes_atomic(target: Path, value: bytes, label: str) -> None:
             pass
 
 
+def _canonical_relative_parts(value: object, label: str) -> tuple[str, ...]:
+    if not isinstance(value, str) or not value.strip() or "\\" in value:
+        raise ProtocolError(f"事务日志 {label} 必须是规范的 POSIX 相对路径")
+    if value.startswith("/") or re.match(r"^[A-Za-z]:", value):
+        raise ProtocolError(f"事务日志 {label} 越出 Cache")
+    parts = tuple(value.split("/"))
+    if any(not part or part in {".", ".."} for part in parts):
+        raise ProtocolError(f"事务日志 {label} 不是规范路径或越出 Cache")
+    return parts
+
+
 def _safe_stage_dir(cache_dir: Path, journal: dict[str, object]) -> Path:
     token = journal.get("token")
-    if not isinstance(token, str) or not token.strip():
-        raise ProtocolError("事务日志缺少 token")
-    expected = Path(".pipeline-transactions") / token
+    if not isinstance(token, str) or _TOKEN_PATTERN.fullmatch(token) is None:
+        raise ProtocolError("事务日志 token 无效")
+    expected = f"{_STAGE_ROOT_NAME}/{token}"
     stage_value = journal.get("stageDir")
-    if not isinstance(stage_value, str) or Path(stage_value) != expected:
+    if stage_value != expected:
         raise ProtocolError("事务日志 stageDir 与 token 不一致")
+    _canonical_relative_parts(stage_value, "stageDir")
     return _safe_cache_path(cache_dir, stage_value, "stageDir")
+
+
+def _validate_snapshot(entry: dict[str, object], prefix: str) -> None:
+    exists = entry.get(f"{prefix}Exists")
+    snapshot = entry.get(prefix)
+    fingerprint = entry.get(f"{prefix}Sha256")
+    if type(exists) is not bool:
+        raise ProtocolError(f"事务条目 {prefix}Exists 无效")
+    if exists:
+        if (
+            not isinstance(snapshot, str)
+            or not isinstance(fingerprint, str)
+            or _HASH_PATTERN.fullmatch(fingerprint) is None
+        ):
+            raise ProtocolError(f"事务条目 {prefix} 副本无效")
+    elif snapshot is not None or fingerprint is not None:
+        raise ProtocolError(f"事务条目不存在的 {prefix} 副本必须使用 null 字段")
+
+
+def _validate_journal(
+    cache_dir: Path, journal: object
+) -> list[dict[str, object]]:
+    if (
+        not isinstance(journal, dict)
+        or journal.get("protocolVersion") != TRANSACTION_PROTOCOL_VERSION
+        or not isinstance(journal.get("token"), str)
+        or _TOKEN_PATTERN.fullmatch(journal["token"]) is None
+        or not isinstance(journal.get("kind"), str)
+        or not journal["kind"].strip()
+        or journal.get("phase") not in _PHASES
+        or type(journal.get("appliedCount")) is not int
+        or journal["appliedCount"] < 0
+        or not isinstance(journal.get("entries"), list)
+    ):
+        raise ProtocolError("事务日志结构无效，禁止自动处理")
+    entries = journal["entries"]
+    if journal["appliedCount"] > len(entries):
+        raise ProtocolError("事务日志 appliedCount 超出条目范围")
+    stage = _safe_stage_dir(cache_dir, journal)
+    target_keys: set[str] = set()
+    snapshot_keys: set[str] = set()
+    validated: list[dict[str, object]] = []
+    for raw_entry in entries:
+        if not isinstance(raw_entry, dict):
+            raise ProtocolError("事务日志条目无效")
+        _validate_snapshot(raw_entry, "before")
+        _validate_snapshot(raw_entry, "after")
+        target_value = raw_entry.get("target")
+        target_parts = _canonical_relative_parts(target_value, "target")
+        if target_parts[0].casefold() in _RESERVED_TARGET_KEYS:
+            raise ProtocolError(f"事务目标与协议状态重叠：{target_value}")
+        target_key = target_value.casefold()
+        if target_key in target_keys:
+            raise ProtocolError(f"事务包含重复目标：{target_value}")
+        target_keys.add(target_key)
+        _safe_cache_path(cache_dir, target_value, "target")
+        for prefix in ("before", "after"):
+            if not raw_entry[f"{prefix}Exists"]:
+                continue
+            snapshot_value = raw_entry[prefix]
+            snapshot_parts = _canonical_relative_parts(snapshot_value, prefix)
+            if (
+                len(snapshot_parts) != 3
+                or snapshot_parts[0] != _STAGE_ROOT_NAME
+                or snapshot_parts[1] != journal["token"]
+            ):
+                raise ProtocolError(f"事务 {prefix} 副本不在本事务暂存目录中")
+            snapshot_key = snapshot_value.casefold()
+            if snapshot_key in snapshot_keys:
+                raise ProtocolError("事务日志重复使用副本路径")
+            snapshot_keys.add(snapshot_key)
+            snapshot_path = _safe_cache_path(cache_dir, snapshot_value, prefix)
+            try:
+                snapshot_path.relative_to(stage)
+            except ValueError:
+                raise ProtocolError(f"事务 {prefix} 副本不在本事务暂存目录中") from None
+        validated.append(raw_entry)
+    return validated
 
 
 def _entry_bytes(cache_dir: Path, journal: dict[str, object], entry: dict[str, object], field: str) -> bytes:
@@ -96,20 +222,20 @@ def _target_matches(cache_dir: Path, entry: dict[str, object], prefix: str) -> b
 
 
 def _restore_before(cache_dir: Path, journal: dict[str, object]) -> None:
-    entries = journal.get("entries")
-    if not isinstance(entries, list):
-        raise ProtocolError("事务日志 entries 无效")
+    entries = _validate_journal(cache_dir, journal)
     journal["phase"] = "rolling_back"
     journal["updatedAt"] = _now()
-    atomic_write_json(cache_dir / ".pipeline.transaction.json", journal)
-    for raw_entry in reversed(entries):
-        if not isinstance(raw_entry, dict) or not isinstance(raw_entry.get("target"), str):
-            raise ProtocolError("事务日志条目无效")
-        target = _safe_cache_path(cache_dir, raw_entry.get("target"), "target")
+    atomic_write_json(cache_dir / _JOURNAL_NAME, journal)
+    for entry in reversed(entries):
+        if _target_matches(cache_dir, entry, "before"):
+            continue
+        if not _target_matches(cache_dir, entry, "after"):
+            raise ProtocolError("事务目标在回滚前已处于未知状态，禁止覆盖")
+        target = _safe_cache_path(cache_dir, entry["target"], "target")
         target.parent.mkdir(parents=True, exist_ok=True)
-        if raw_entry.get("beforeExists"):
-            data = _entry_bytes(cache_dir, journal, raw_entry, "before")
-            if _sha256_bytes(data) != raw_entry.get("beforeSha256"):
+        if entry["beforeExists"]:
+            data = _entry_bytes(cache_dir, journal, entry, "before")
+            if _sha256_bytes(data) != entry["beforeSha256"]:
                 raise ProtocolError(f"事务回滚副本指纹不匹配：{target}")
             _replace_bytes_atomic(target, data, "rollback")
         else:
@@ -118,16 +244,53 @@ def _restore_before(cache_dir: Path, journal: dict[str, object]) -> None:
         raise ProtocolError("事务回滚后的目标指纹校验失败")
 
 
+def _assert_targets_match_known_state(cache_dir: Path, entries: list[dict[str, object]]) -> None:
+    for entry in entries:
+        if not (
+            _target_matches(cache_dir, entry, "before")
+            or _target_matches(cache_dir, entry, "after")
+        ):
+            raise ProtocolError("未提交事务的目标已处于未知状态，禁止自动回滚")
+
+
+def _journal_owned_by_current_process(journal: dict[str, object]) -> bool:
+    current = process_metadata()
+    journal_host = journal.get("host")
+    current_host = current["host"]
+    return (
+        type(journal.get("processId")) is int
+        and journal.get("processId") == current["processId"]
+        and journal.get("processStartTime") == current["processStartTime"]
+        and isinstance(journal_host, str)
+        and isinstance(current_host, str)
+        and journal_host.casefold() == current_host.casefold()
+    )
+
+
+def _durable_commit_state(cache_dir: Path, token: str) -> str:
+    try:
+        persisted = read_json(cache_dir / ".pipeline.transaction.json")
+    except ProtocolError:
+        return "unknown"
+    if not (
+        isinstance(persisted, dict)
+        and persisted.get("protocolVersion") == TRANSACTION_PROTOCOL_VERSION
+        and persisted.get("token") == token
+    ):
+        return "unknown"
+    if persisted.get("phase") == "committed":
+        return "committed"
+    if persisted.get("phase") in {"prepared", "committing", "rolling_back"}:
+        return "precommit"
+    return "unknown"
+
+
 def _cleanup_transaction(cache_dir: Path, journal: dict[str, object]) -> None:
+    entries = _validate_journal(cache_dir, journal)
     stage = _safe_stage_dir(cache_dir, journal)
     if stage.exists():
         expected_files: set[Path] = set()
-        entries = journal.get("entries")
-        if not isinstance(entries, list):
-            raise ProtocolError("事务日志 entries 无效")
         for entry in entries:
-            if not isinstance(entry, dict):
-                raise ProtocolError("事务日志条目无效")
             for field in ("before", "after"):
                 value = entry.get(field)
                 if value is None:
@@ -139,12 +302,19 @@ def _cleanup_transaction(cache_dir: Path, journal: dict[str, object]) -> None:
                     raise ProtocolError(f"事务条目 {field} 不在本事务暂存目录中") from None
                 expected_files.add(item)
         actual_files = set(stage.iterdir())
-        if actual_files != expected_files or any(not item.is_file() for item in actual_files):
+        if not actual_files.issubset(expected_files) or any(
+            _is_reparse_point(item) or not item.is_file() for item in actual_files
+        ):
             raise ProtocolError("事务暂存目录含未知内容，禁止递归删除")
         for item in actual_files:
             item.unlink()
         stage.rmdir()
-    (cache_dir / ".pipeline.transaction.json").unlink(missing_ok=True)
+    journal_path = cache_dir / _JOURNAL_NAME
+    if journal_path.exists():
+        persisted = read_json(journal_path)
+        if not isinstance(persisted, dict) or persisted.get("token") != journal.get("token"):
+            raise ProtocolError("事务清理期间日志已被其他事务替换，禁止删除")
+        journal_path.unlink()
     stage_root = cache_dir / ".pipeline-transactions"
     try:
         stage_root.rmdir()
@@ -152,49 +322,59 @@ def _cleanup_transaction(cache_dir: Path, journal: dict[str, object]) -> None:
         pass
 
 
-def recover_pending_transaction(cache_dir: Path) -> bool:
-    _assert_safe_cache_root(cache_dir)
-    journal_path = cache_dir / ".pipeline.transaction.json"
+def _recover_pending_transaction_unlocked(
+    cache_dir: Path, *, allow_current_owner: bool = False
+) -> bool:
+    journal_path = cache_dir / _JOURNAL_NAME
     if not journal_path.exists():
         return False
     journal = read_json(journal_path)
-    if (
-        not isinstance(journal, dict)
-        or journal.get("protocolVersion") != TRANSACTION_PROTOCOL_VERSION
-        or not isinstance(journal.get("token"), str)
-        or journal.get("phase") not in {"prepared", "committing", "committed", "rolling_back"}
-    ):
-        raise ProtocolError("事务日志结构无效，禁止自动处理")
+    entries = _validate_journal(cache_dir, journal)
+    if journal["phase"] == "committed":
+        if not all(_target_matches(cache_dir, entry, "after") for entry in entries):
+            raise ProtocolError("已提交事务的目标指纹不匹配，禁止自动回滚")
+        _cleanup_transaction(cache_dir, journal)
+        return True
     owner = {
         **journal,
         "protocolVersion": LOCK_PROTOCOL_VERSION,
         "leaseMode": "transient",
     }
     state = _classify_owner(owner)
-    if state == "alive":
+    is_recoverable_current_owner = (
+        allow_current_owner
+        and state == "alive"
+        and _journal_owned_by_current_process(journal)
+    )
+    if state == "alive" and not is_recoverable_current_owner:
         raise ProtocolError(f"事务仍由活动进程持有：{journal.get('kind', 'unknown')}")
-    if state not in {"dead", "identity_mismatch"}:
+    if state not in {"dead", "identity_mismatch"} and not is_recoverable_current_owner:
         raise ProtocolError("无法确认事务进程已退出，禁止自动恢复")
-    entries = journal.get("entries")
-    if journal["phase"] == "committed" and isinstance(entries, list) and all(
-        isinstance(entry, dict) and _target_matches(cache_dir, entry, "after") for entry in entries
-    ):
-        _cleanup_transaction(cache_dir, journal)
-        return True
+    _assert_targets_match_known_state(cache_dir, entries)
     _restore_before(cache_dir, journal)
     _cleanup_transaction(cache_dir, journal)
     return True
 
 
-def transactional_commit_json(
+def recover_pending_transaction(cache_dir: Path) -> bool:
+    _assert_safe_cache_root(cache_dir)
+    guard = _acquire_transaction_guard(cache_dir)
+    try:
+        return _recover_pending_transaction_unlocked(cache_dir, allow_current_owner=True)
+    finally:
+        evidence = _finish_transaction_guard(cache_dir, guard)
+        if evidence is not None:
+            raise _transaction_guard_release_error(evidence)
+
+
+def _transactional_commit_json_unlocked(
     cache_dir: Path,
     kind: str,
     values: dict[Path, object],
     *,
     delete_paths: tuple[Path, ...] = (),
 ) -> None:
-    _assert_safe_cache_root(cache_dir)
-    recover_pending_transaction(cache_dir)
+    _recover_pending_transaction_unlocked(cache_dir, allow_current_owner=True)
     token = uuid.uuid4().hex
     stage_relative = Path(".pipeline-transactions") / token
     stage = _safe_cache_path(cache_dir, stage_relative.as_posix(), "stageDir")
@@ -202,8 +382,18 @@ def transactional_commit_json(
         (path, (json.dumps(value, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
         for path, value in values.items()
     ] + [(path, None) for path in delete_paths]
-    if len({str(_inside_cache(cache_dir, path)).casefold() for path, _ in targets}) != len(targets):
+    relative_targets = [_inside_cache(cache_dir, path) for path, _ in targets]
+    if any(relative.parts[0].casefold() in _RESERVED_TARGET_KEYS for relative in relative_targets):
+        raise ProtocolError("事务目标与协议状态重叠")
+    if len({str(relative).casefold() for relative in relative_targets}) != len(targets):
         raise ProtocolError("事务包含重复目标")
+    stage_root = cache_dir / _STAGE_ROOT_NAME
+    if stage_root.exists():
+        if not stage_root.is_dir() or _is_reparse_point(stage_root):
+            raise ProtocolError("事务暂存根不是安全的普通目录")
+        if any(stage_root.iterdir()):
+            raise ProtocolError("事务暂存根包含孤立内容")
+        stage_root.rmdir()
     entries: list[dict[str, object]] = []
     stage.mkdir(parents=True, exist_ok=False)
     try:
@@ -243,18 +433,21 @@ def transactional_commit_json(
         "appliedCount": 0,
         "entries": entries,
     }
-    journal_path = cache_dir / ".pipeline.transaction.json"
+    journal_path = cache_dir / _JOURNAL_NAME
     try:
-        atomic_write_json(journal_path, journal)
+        _publish_json_exclusive(journal_path, journal)
     except Exception:
         shutil.rmtree(stage, ignore_errors=True)
         raise
+    committed = False
     try:
         journal["phase"] = "committing"
         atomic_write_json(journal_path, journal)
         for index, entry in enumerate(entries):
             target = _safe_cache_path(cache_dir, entry.get("target"), "target")
             target.parent.mkdir(parents=True, exist_ok=True)
+            if not _target_matches(cache_dir, entry, "before"):
+                raise ProtocolError("事务目标在提交前已发生变化，禁止覆盖")
             if entry["afterExists"]:
                 data = _entry_bytes(cache_dir, journal, entry, "after")
                 _replace_bytes_atomic(target, data, "commit")
@@ -263,16 +456,58 @@ def transactional_commit_json(
             journal["appliedCount"] = index + 1
             journal["updatedAt"] = _now()
             atomic_write_json(journal_path, journal)
+        if not all(_target_matches(cache_dir, entry, "after") for entry in entries):
+            raise ProtocolError("事务提交后的目标指纹校验失败")
         journal["phase"] = "committed"
         journal["updatedAt"] = _now()
         atomic_write_json(journal_path, journal)
-        if not all(_target_matches(cache_dir, entry, "after") for entry in entries):
-            raise ProtocolError("事务提交后的目标指纹校验失败")
+        committed = True
+    except Exception:
+        durable_state = "committed" if committed else _durable_commit_state(cache_dir, token)
+        if durable_state == "committed":
+            if not all(_target_matches(cache_dir, entry, "after") for entry in entries):
+                raise ProtocolError("已提交事务的目标指纹不匹配，禁止自动回滚") from None
+        elif durable_state == "precommit":
+            try:
+                _assert_targets_match_known_state(cache_dir, entries)
+                _restore_before(cache_dir, journal)
+                _cleanup_transaction(cache_dir, journal)
+            except Exception:
+                pass
+            raise
+        else:
+            raise
+    try:
         _cleanup_transaction(cache_dir, journal)
     except Exception:
-        try:
-            _restore_before(cache_dir, journal)
-            _cleanup_transaction(cache_dir, journal)
-        except Exception:
-            pass
+        # The committed journal is the durable success boundary. Cleanup is
+        # intentionally best-effort so a retry can safely finish it later.
+        pass
+
+
+def transactional_commit_json(
+    cache_dir: Path,
+    kind: str,
+    values: dict[Path, object],
+    *,
+    delete_paths: tuple[Path, ...] = (),
+) -> None:
+    _assert_safe_cache_root(cache_dir)
+    guard = _acquire_transaction_guard(cache_dir)
+    try:
+        _transactional_commit_json_unlocked(
+            cache_dir,
+            kind,
+            values,
+            delete_paths=delete_paths,
+        )
+    except Exception as error:
+        evidence = _finish_transaction_guard(cache_dir, guard)
+        if evidence is not None:
+            error.guard_release_error = _transaction_guard_release_error(evidence)
+            error.guard_release_evidence = evidence
         raise
+    # The unlocked helper only returns after the durable committed state.
+    # Guard release cannot turn a successful registration into a failure;
+    # retain the capability for a bounded cleanup attempt before next acquire.
+    _finish_transaction_guard(cache_dir, guard)

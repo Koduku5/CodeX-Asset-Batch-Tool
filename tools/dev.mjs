@@ -1,17 +1,24 @@
 import { spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { resolve } from 'node:path';
 
 const root = resolve(import.meta.dirname, '..');
+const browserSessionToken = randomBytes(32).toString('base64url');
+const developmentEnvironment = {
+  ...process.env,
+  KA_BROWSER_ALLOWED_ORIGIN: 'http://127.0.0.1:4173',
+  KA_BROWSER_SESSION_TOKEN: browserSessionToken
+};
 const processes = [
   spawn(process.execPath, ['src/server/server.mjs'], {
     cwd: root,
-    env: { ...process.env, KA_PROMPT_STUDIO_PORT: '4174' },
+    env: { ...developmentEnvironment, KA_PROMPT_STUDIO_PORT: '4174' },
     stdio: 'inherit',
     windowsHide: true
   }),
   spawn(process.execPath, ['node_modules/vite/bin/vite.js', '--host', '127.0.0.1', '--port', '4173', '--strictPort'], {
     cwd: root,
-    env: process.env,
+    env: developmentEnvironment,
     stdio: 'inherit',
     windowsHide: true
   })

@@ -164,7 +164,8 @@ flowchart LR
 - 每个流水线任务先取得项目执行租约。Agent Worker 入口会把环境中的执行编号与规范化项目根下的活动租约、owner、动作和阶段逐项核对，全部通过后才恢复统一的异步执行上下文。该执行链中的所有嵌套 Node/Python 子进程使用同一个环境构造器：先删除环境中大小写不同或过期的执行编号，再只注入已验证上下文；分支分类模块不会自行从环境变量兜底恢复编号。
 - Python 负责剧本文档与图片处理；Node 流水线通过 `@oai/artifact-tool` 生成 Excel。两条执行路径都使用桌面壳传入的固定运行时，不要求用户安装开发工具链。
 - React 不直接访问文件系统、不执行 PowerShell，也不知道项目绝对路径。
-- Node sidecar 只监听 `127.0.0.1` 的随机端口。WebView 与 native 使用不同随机令牌；敏感桌面端点只接受 native 令牌。
+- 桌面模式的 Node sidecar 只监听 `127.0.0.1` 的随机端口。WebView 与 native 使用不同随机令牌；敏感桌面端点只接受 native 令牌。
+- 非桌面的 `npm start` / `npm run preview` 也不是裸露的 loopback API：服务端严格核对实际监听端口对应的 `Host`，所有 `/api/` 请求还必须带匹配的 `Origin`（无 `Origin` 时核对 `Referer`）和启动时生成的随机 capability。生产静态首页把 capability 注入当前文档的 meta，最早加载的 bootstrap 只把它加入同源 `/api/` 请求；不使用跨端口共享的 Cookie，并设置 `Referrer-Policy: same-origin`，不会把来源带给其他站点。`npm run dev` 则由 Vite 代理在服务端注入同一 capability。桌面模式继续使用原有 WebView/native token 与 IPC 白名单，不经过这套浏览器 bootstrap。
 - WPF 退出时先请求受保护的 `/shutdown`，再通过 Windows Job Object 回收整个 sidecar 进程树。
 - 外部导航、新窗口、下载、网页权限、密码自动保存和生产环境 DevTools 均关闭。
 
@@ -187,6 +188,8 @@ workspace/
 ```
 
 项目 ID 由规范化名称和 SHA-256 短指纹生成；名称、文件名、大小、路径边界、符号链接和目录联接都会校验。Windows 路径授权以规范化真实根和稳定 root identity 为准；候选尚未创建时解析最近存在的祖先，项目根消失或恢复链经过目录联接/符号链接时 fail-closed。同一项目的剧本最终替换、pending 决策、流水线动作和 API 批次经过统一空闲/变更协调，不能在提交旧分析时并发换源。项目创建/删除、剧本覆盖、分类回滚、多文件记录、工作簿交付和 JSON 状态各自使用原子替换或带 journal 的恢复协议；恢复证据不足时明确 fail-closed，不把半完成目录伪装为正常项目。
+
+外部资产 Excel 登记对三个 Cache 文件使用一笔固定顺序的崩溃可恢复事务：先删除 `内置提示词预设.json`，再删除 `提示词分支匹配.json`，最后写入 `出图队列.json`。journal 依次进入 `prepared`、`committing`、`committed`；只有目标指纹全部符合预期才确认提交。Node 与 Python 共用 `.pipeline.transaction.lock` 串行提交和恢复，避免清理旧事务时碰到下一笔事务。sidecar 初始化会扫描隔离项目恢复遗留事务，每次项目执行 claim 和登记服务本身也会再次兜底恢复；发现活动 owner、未知文件状态、越界路径、目录联接或不完整证据时拒绝继续，不会猜测提交或回滚。
 
 ### 3.3 剧本到图片的正式流程
 
@@ -282,7 +285,11 @@ CodeX-Asset-Batch-Tool/
 - `engine/scripts/pipeline/`：保持可由命令行直接调用的薄入口与批次编排。
 - `engine/scripts/lib/api_batch/`：API 传输、文件安全、队列契约、单项状态机、批次锁和并发执行。
 - `engine/scripts/lib/pipeline-runtime/execution-context.mjs`：项目执行上下文与唯一的子进程环境构造器；不从未验证的环境变量恢复上下文。
-- `engine/scripts/lib/pipeline_protocol.py`：锁与可恢复事务的兼容门面；实现分别位于 `pipeline_lock_protocol.py` 和 `pipeline_transaction_protocol.py`。
+- `engine/scripts/lib/pipeline-runtime/transaction-protocol.mjs`：Node 多文件事务的 journal 状态机、指纹校验、提交、回滚和重启恢复。
+- `engine/scripts/lib/pipeline-runtime/transaction-protocol/guard.mjs`：Node/Python 共用事务锁的有界等待、释放与并发串行化。
+- `engine/scripts/lib/pipeline-runtime/transaction-protocol/operations.mjs`：把写入、删除和调用方快照统一成固定事务操作，并在提交前执行 expected-before 指纹校验。
+- `engine/scripts/lib/pipeline-runtime/transaction-protocol/path-safety.mjs`：事务目标、快照与 Cache 根的路径边界、普通文件和目录联接防护。
+- `engine/scripts/lib/pipeline_protocol.py`：锁与可恢复事务的兼容门面；实现分别位于 `pipeline_lock_protocol.py`、`pipeline_transaction_protocol.py` 和独立的 `pipeline_transaction_guard.py`。
 - `engine/scripts/lib/pending_asset_decisions.py`：待确认资产草稿、撤销、CAS 与显式 finalize 编排。
 - `engine/scripts/lib/asset_visual_spec_staging.py`：逐资产 staging、恢复清理和最终合并。
 - `engine/scripts/lib/validation_receipt.mjs`、`workbook/delivery-transaction.mjs`：交付快照和工作簿崩溃恢复。
@@ -305,6 +312,10 @@ CodeX-Asset-Batch-Tool/
 - `workbench-snapshot.mjs`、`workbench-snapshot/workbook-summary.mjs`：持久进度、活动执行、控制权限和可信工作簿收据的只读投影。
 - `reference-image-store.mjs`：参考图校验、归类、内容指纹和快照。
 - `builtin-batch-service.mjs`：批次保存、队列构建与后端参数。
+- `external-asset-registration-service.mjs`：解析外部资产工作簿，保留兼容的队列字段，并以固定三文件事务登记到项目 Cache。
+- `project-execution-coordinator.mjs`：在项目执行 claim 前校验租约、项目根与 Cache 边界，并恢复遗留事务。
+- `server-services.mjs`：组合 sidecar 服务；首次就绪时扫描隔离项目并执行启动恢复。
+- `browser-session-security.mjs`：非桌面源码模式的精确 Host、Origin/Referer 与随机 capability 校验；`browser-bootstrap.mjs` 和 `browser-api-fetch.mjs` 负责把当前文档的 capability 只附加到本页 API 请求。
 - `storage/atomic-json-file.mjs`：保持旧目标可读的同目录 JSON 原子替换。
 - `codex-imagegen-handoff.mjs`：Codex App 交接单。
 - `intinify-canvas-service.mjs`：Infinite Canvas 登录、项目/模型查询和临时会话。
@@ -319,6 +330,12 @@ CodeX-Asset-Batch-Tool/
 - `CodexAutomationThread.cs`：在独立后台 MTA 上执行 Codex UI Automation，隔离跨进程 COM 扫描、读取与点击，避免阻塞 WPF UI 上下文。
 - `MainWindow.cs`：WebView2 安全配置、窗口舞台、导出保存框、剪贴板和 Codex 拉起。
 - `WindowsJobObject.cs`：保证桌面退出时子进程树不残留。
+
+### 5.5 功能到代码
+
+- 浏览器源码运行安全：`src/server/server.mjs` 负责启用边界，`src/server/browser-session-security.mjs` 负责验证，`tools/dev.mjs` 与 `vite.config.ts` 只在开发代理的服务端传递 capability。
+- 外部资产登记：`src/server/external-asset-registration-service.mjs` 负责业务顺序，`engine/scripts/lib/pipeline-runtime/transaction-protocol.mjs` 负责事务状态机，`transaction-protocol/operations.mjs` 负责操作与调用方快照，`transaction-protocol/guard.mjs` 负责跨运行时互斥，`transaction-protocol/path-safety.mjs` 负责路径与快照安全；Python 入口由 `pipeline_transaction_protocol.py` 与 `pipeline_transaction_guard.py` 提供同协议恢复。
+- 遗留事务恢复：`src/server/server-services.mjs` 负责启动扫描，`src/server/project-execution-coordinator.mjs` 负责项目 claim 前恢复，登记服务在读取旧队列前再做一次服务级兜底。
 
 ## 6. HTTP 与原生桥
 
@@ -339,7 +356,9 @@ CodeX-Asset-Batch-Tool/
 - `loadApiCatalog(...)`、`selectApiDirectory(...)`、`startApiBatch(...)`、`getApiBatchStatus(...)`
 - `openApiBatchSettings(...)` 仅保留旧客户端配置校验兼容，不启动任务
 - `prepareBuiltinImagegen({ projectId })`
+- `prepareGalleryImageRevision({ projectId, batchId })`
 - `authorizeCodex()` 打开 Codex App；内置 Agent CLI 登录另走受控 HTTP 接口
+- `checkForUpdate()`、`downloadUpdate()`、`installUpdate()`
 - `setStudioDrawerOpen({ open, width? })`
 - `saveJsonFile({ suggestedName, jsonText })` 受控原子导出
 
@@ -448,7 +467,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\packaging\build-release.ps
 
 `-Offline` 会使用 npm 离线缓存，并关闭 NuGet 审计、忽略不可达源；缺少所需 npm 包或 NuGet 包时仍会失败，不会临时从 PATH 或外部 Codex 目录补运行时。
 
-默认输出为 `artifacts/release/KA-Asset-Batch/`，也可通过 `-OutputRoot` 指定 `artifacts` 下的其他目录。脚本会：校验根 `package.json` 与桌面项目的版本一致；自包含发布 .NET 10 WPF；按 sidecar lockfile 执行生产依赖安装；复制指定的 Node、Python 和 `artifact-tool` 模块根；验证 Node/Python 版本及 Python/Node 必需包；写入 `runtime-contract.json`、`runtime-manifest.json`；把 `packaging/update-config.json` 复制到发布根；移除 PDB/XML；最后生成逐文件大小和 SHA-256 的 `release-manifest.json`。发行目录禁止包含 `workspace`、`.local` 和测试目录。
+默认输出为 `artifacts/release/KA-Asset-Batch/`，也可通过 `-OutputRoot` 指定 `artifacts` 下的其他目录。脚本会：校验根 `package.json`、`packaging/sidecar/package.json` 与桌面项目 `<Version>` 三处版本一致；自包含发布 .NET 10 WPF；按 sidecar lockfile 执行生产依赖安装；复制指定的 Node、Python 和 `artifact-tool` 模块根；验证 Node/Python 版本及 Python/Node 必需包；写入 `runtime-contract.json`、`runtime-manifest.json`；把 `packaging/update-config.json` 复制到发布根；移除 PDB/XML；最后生成逐文件大小和 SHA-256 的 `release-manifest.json`。发行目录禁止包含 `workspace`、`.local` 和测试目录。
 
 发行目录中的主要运行文件为：
 
@@ -483,7 +502,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\packaging\build-installer.
 - `artifacts/installer/SHA256SUMS.txt`
 - `artifacts/installer/update-manifest.json`
 
-脚本先校验根 `package.json` 与桌面项目版本一致并运行完整检查，再构建发行目录；若 `artifacts/prerequisites/MicrosoftEdgeWebview2Setup.exe` 不存在，会下载并验证微软签名的 WebView2 官方引导程序，最后调用 Inno Setup 6。`SHA256SUMS.txt` 保持标准的 `<64 位十六进制哈希><两个空格><安装包文件名>` 格式，`update-manifest.json` 提供同一安装包的结构化版本、大小和哈希信息。`-SkipChecks` 只适合本地重复调试，正式发布不应跳过检查。`build-installer.ps1` 当前没有 `-Offline` 参数，依赖还没有进入 npm/NuGet 缓存或首次获取 WebView2 引导程序时需要联网。不要从 `bin/Release` 或源码目录手工打包，那些位置可能包含开发依赖和测试数据。
+脚本先校验根 `package.json`、`packaging/sidecar/package.json` 与桌面项目 `<Version>` 三处版本一致并运行完整检查，再构建发行目录；若 `artifacts/prerequisites/MicrosoftEdgeWebview2Setup.exe` 不存在，会下载并验证微软签名的 WebView2 官方引导程序，最后调用 Inno Setup 6。`SHA256SUMS.txt` 保持标准的 `<64 位十六进制哈希><两个空格><安装包文件名>` 格式，`update-manifest.json` 提供同一安装包的结构化版本、大小和哈希信息。`-SkipChecks` 只适合本地重复调试，正式发布不应跳过检查。`build-installer.ps1` 当前没有 `-Offline` 参数，依赖还没有进入 npm/NuGet 缓存或首次获取 WebView2 引导程序时需要联网。不要从 `bin/Release` 或源码目录手工打包，那些位置可能包含开发依赖和测试数据。
 
 自动更新交接可使用 `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /KAUPDATE=1 /RESTARTAPP=1` 启动安装包。只有静默模式同时带有 `KAUPDATE=1` 和 `RESTARTAPP=1` 时，安装完成才会重新启动应用；普通安装与手工覆盖安装的启动行为不变。
 
@@ -532,7 +551,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\packaging\build-installer.
 
 ### 8.6 版本发布
 
-1. 更新根 `package.json`、`packaging/sidecar/package.json` 和桌面项目版本。
+1. 同步更新根 `package.json`、`packaging/sidecar/package.json` 和 `desktop/PromptStudio.Desktop/PromptStudio.Desktop.csproj` 中的 `<Version>`。
 2. 更新两个 lockfile。
 3. 更新 README 的当前版本与变更说明。
 4. 执行 `npm run check`。
@@ -547,7 +566,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\packaging\build-installer.
 - Release 标签必须是 `vX.Y.Z`，例如 `v1.1.0`；不能使用草稿或 Pre-release，且新版本应作为最新稳定 Release 发布。
 - 安装包必须精确命名为 `KA-Asset-Batch-Setup-X.Y.Z.exe`，版本须与标签一致。
 - 同一个 Release 必须包含精确命名的 `SHA256SUMS.txt` 和 `update-manifest.json`；构建脚本已经生成所需格式。
-- 发布前应同时更新根 `package.json` 和桌面项目中的 `<Version>`；版本不一致时构建会直接失败。
+- 发布前应同时更新根 `package.json`、`packaging/sidecar/package.json` 和桌面项目中的 `<Version>`；任意一处版本不一致时构建会直接失败。
 - 更新源由 `packaging/update-config.json` 指定，固定使用 Gitea 仓库 `https://git.dopamine.video/vault/koduku5`。该仓库及其 Releases 必须允许匿名读取；客户端不会内置 Gitea 令牌。
 
 发布后，旧版本用户在监听主页面点击“检查更新”即可检测。软件不会在启动时自动请求 Gitea。

@@ -52,6 +52,7 @@ def cache_has_project_data(cache_dir: Path) -> bool:
             ".pipeline.operation.lock",
             ".pipeline.api.guard",
             ".pipeline.transaction.json",
+            ".pipeline.transaction.lock",
             ".validation_receipt.json",
         }:
             continue

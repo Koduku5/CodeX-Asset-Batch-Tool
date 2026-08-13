@@ -12,6 +12,11 @@ import {
 import { CodexAgentChatError } from './codex-agent-chat-service.mjs';
 import { CodexRuntimeConfigError } from './codex-runtime-config.mjs';
 import { CodexSdkStatusError } from './codex-sdk-status.mjs';
+import {
+  createBrowserCapabilityToken,
+  createBrowserSessionSecurity,
+  validateBrowserSessionRequest
+} from './browser-session-security.mjs';
 import { PendingAssetServiceError } from './pending-asset-service.mjs';
 import { PipelineTaskRunnerError } from './pipeline-task-runner.mjs';
 import { readProjectCardSnapshots } from './project-card-snapshot-service.mjs';
@@ -247,6 +252,7 @@ const handleStatic = createStaticRouteHandler(routeContext);
 
 export function createApplicationServer(options = {}) {
   const desktopSecurity = createDesktopSecurity(options);
+  const browserSecurity = createBrowserSessionSecurity(options);
   const { desktopMode } = desktopSecurity;
   const services = createServerServices(options);
   let shutdownRequested = false;
@@ -255,6 +261,7 @@ export function createApplicationServer(options = {}) {
       requireLoopbackRequest(request);
       const pathname = parseRequestPathname(request.url);
       validateDesktopRequest(request, pathname, desktopSecurity);
+      validateBrowserSessionRequest(request, pathname, browserSecurity);
       if (desktopMode && pathname === '/health') {
         requireMethod(request, 'GET');
         sendJson(response, 200, { ok: true, data: { status: 'ready', protocolVersion: 1 } });
@@ -286,7 +293,12 @@ export function createApplicationServer(options = {}) {
       } else if (pathname.startsWith('/api/')) {
         await handleApi(request, response, pathname, services);
       } else {
-        await handleStatic(request, response, pathname, services.staticDirectory);
+        await handleStatic(request, response, pathname, {
+          staticDirectory: services.staticDirectory,
+          browserCapabilityToken: browserSecurity.enabled
+            ? browserSecurity.capabilityToken
+            : null
+        });
       }
     } catch (error) {
       const expected = error instanceof HttpError
@@ -327,7 +339,15 @@ if (isMain) {
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
     throw new Error('KA_PROMPT_STUDIO_PORT 必须是 1 到 65535 的整数');
   }
-  createApplicationServer().listen(port, '127.0.0.1', () => {
+  const browserCapabilityToken = process.env.KA_BROWSER_SESSION_TOKEN
+    || createBrowserCapabilityToken();
+  const browserAllowedOrigin = process.env.KA_BROWSER_ALLOWED_ORIGIN
+    || `http://127.0.0.1:${port}`;
+  createApplicationServer({
+    browserMode: true,
+    browserCapabilityToken,
+    browserAllowedOrigin
+  }).listen(port, '127.0.0.1', () => {
     console.log(`KA Asset Batch: http://127.0.0.1:${port}`);
   });
 }

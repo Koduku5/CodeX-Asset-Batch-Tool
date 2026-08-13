@@ -1,3 +1,5 @@
+import { browserApiResourceUrl } from './browser-api-fetch.mjs';
+
 import {
   ASSET_TYPES,
   BATCH_ID,
@@ -121,13 +123,13 @@ export class GalleryAdapter {
   imageUrl({ projectId: requestedProjectId, imageId: requestedImageId }) {
     const id = projectId(requestedProjectId);
     const imageId = requestedId(requestedImageId, '图片编号', 'INVALID_IMAGE_ID', IMAGE_ID);
-    return `${this.baseUrl}/api/projects/${encodeURIComponent(id)}/gallery/${encodeURIComponent(imageId)}/content`;
+    return browserApiResourceUrl(`${this.baseUrl}/api/projects/${encodeURIComponent(id)}/gallery/${encodeURIComponent(imageId)}/content`);
   }
 
   thumbnailUrl({ projectId: requestedProjectId, imageId: requestedImageId }) {
     const id = projectId(requestedProjectId);
     const imageId = requestedId(requestedImageId, '图片编号', 'INVALID_IMAGE_ID', IMAGE_ID);
-    return `${this.baseUrl}/api/projects/${encodeURIComponent(id)}/gallery/${encodeURIComponent(imageId)}/thumbnail`;
+    return browserApiResourceUrl(`${this.baseUrl}/api/projects/${encodeURIComponent(id)}/gallery/${encodeURIComponent(imageId)}/thumbnail`);
   }
 
   async getState({ projectId: requestedProjectId }) {

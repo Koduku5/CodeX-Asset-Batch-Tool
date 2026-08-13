@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -10,6 +10,7 @@ import {
   readProjectExecutionLease,
   releasePipelineLock
 } from '../engine/scripts/lib/pipeline_runtime.mjs';
+import { PipelineTransactionProtocolError } from '../engine/scripts/lib/pipeline-runtime/transaction-protocol.mjs';
 import { createProjectExecutionCoordinator } from '../src/server/project-execution-coordinator.mjs';
 
 const json = (value) => `${JSON.stringify(value, null, 2)}\n`;
@@ -62,6 +63,80 @@ test('an expired prepared handoff is recoverable only when no inner state is act
   });
   assert.equal((await readProjectExecutionLease(cacheDir)).executionId, replacementId);
   await coordinator.release(replacement);
+});
+
+test('transaction recovery runs after stale lease release and before a new claim', async (context) => {
+  let cacheDir;
+  const fixture = await makeFixture(context, {
+    recoverTransaction: async (candidate) => {
+      cacheDir = candidate;
+      assert.equal(await readProjectExecutionLease(candidate), null);
+    }
+  });
+  await acquireProjectExecutionLease(fixture.cacheDir, {
+    executionId: `execution-${'f'.repeat(32)}`,
+    owner: 'builtin-imagegen', state: 'prepared', phase: 'generation',
+    label: 'stale handoff', startedAt: '2026-08-10T00:00:00.000Z',
+    expiresAt: '2026-08-10T00:05:00.000Z'
+  });
+
+  const claimed = await fixture.coordinator.acquirePipelineTask({
+    projectId: 'project-a', action: 'run-full-pipeline'
+  });
+  assert.equal(cacheDir, await realpath(fixture.cacheDir));
+  await fixture.coordinator.release(claimed);
+});
+
+test('transaction recovery failures fail closed without creating a lease', async (context) => {
+  const cases = [
+    {
+      name: 'live owner',
+      error: new PipelineTransactionProtocolError('Pipeline transaction is still owned by a live process: test'),
+      code: 'PROJECT_TASK_BUSY',
+      status: 409
+    },
+    {
+      name: 'unknown or damaged journal',
+      error: new PipelineTransactionProtocolError('Pipeline transaction journal structure is invalid'),
+      code: 'PROJECT_TRANSACTION_RECOVERY_FAILED',
+      status: 503
+    }
+  ];
+  for (const scenario of cases) {
+    await context.test(scenario.name, async (subtest) => {
+      const { cacheDir, coordinator } = await makeFixture(subtest, {
+        recoverTransaction: async () => { throw scenario.error; }
+      });
+      await assert.rejects(
+        coordinator.acquirePipelineTask({ projectId: 'project-a', action: 'run-full-pipeline' }),
+        (error) => error.code === scenario.code && error.status === scenario.status
+      );
+      assert.equal(await readProjectExecutionLease(cacheDir), null);
+    });
+  }
+});
+
+test('transaction recovery rejects a cache root resolved outside the project', async (context) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'ka-execution-containment-'));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const projectRoot = path.join(root, 'project');
+  const outsideCache = path.join(root, 'outside-cache');
+  await Promise.all([
+    mkdir(projectRoot, { recursive: true }),
+    mkdir(outsideCache, { recursive: true })
+  ]);
+  let recoverCalls = 0;
+  const coordinator = createProjectExecutionCoordinator({
+    resolveProjectRoot: async () => projectRoot,
+    resolveProjectCache: async () => outsideCache,
+    recoverTransaction: async () => { recoverCalls += 1; }
+  });
+
+  await assert.rejects(
+    coordinator.acquirePipelineTask({ projectId: 'project-a', action: 'run-full-pipeline' }),
+    (error) => error.code === 'PROJECT_STATE_UNSAFE' && error.status === 409
+  );
+  assert.equal(recoverCalls, 0);
 });
 
 test('active progress and image locks fail closed without leaving an outer lease', async (context) => {

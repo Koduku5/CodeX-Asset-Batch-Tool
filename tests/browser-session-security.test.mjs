@@ -1,0 +1,165 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { request as httpRequest } from 'node:http';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+
+import {
+  BROWSER_CAPABILITY_HEADER,
+  createBrowserSessionSecurity,
+  validateBrowserSessionRequest
+} from '../src/server/browser-session-security.mjs';
+import { createApplicationServer } from '../src/server/server.mjs';
+
+const TOKEN = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+
+const fakeRequest = (headers = {}, localPort = 4173) => ({ headers, socket: { localPort } });
+
+const request = (port, requestPath, headers = {}) => new Promise((resolve, reject) => {
+  const outgoing = httpRequest({ host: '127.0.0.1', port, path: requestPath, headers }, (incoming) => {
+    const chunks = [];
+    incoming.on('data', (chunk) => chunks.push(chunk));
+    incoming.on('end', () => resolve({
+      status: incoming.statusCode,
+      headers: incoming.headers,
+      text: Buffer.concat(chunks).toString('utf8')
+    }));
+  });
+  outgoing.on('error', reject);
+  outgoing.end();
+});
+
+test('browser security is opt-in and validates configuration before use', () => {
+  assert.deepEqual(createBrowserSessionSecurity(), { enabled: false });
+  assert.deepEqual(
+    createBrowserSessionSecurity({ desktopMode: true, browserMode: true, browserCapabilityToken: 'short' }),
+    { enabled: false }
+  );
+  assert.throws(
+    () => createBrowserSessionSecurity({ browserMode: true, browserCapabilityToken: 'short' }),
+    /32/u
+  );
+  assert.throws(
+    () => createBrowserSessionSecurity({
+      browserMode: true,
+      browserCapabilityToken: TOKEN,
+      browserAllowedOrigin: 'http://localhost:4173'
+    }),
+    /127\.0\.0\.1/u
+  );
+});
+
+test('browser security requires exact host, source origin, and capability for APIs', () => {
+  const security = createBrowserSessionSecurity({
+    browserMode: true,
+    browserCapabilityToken: TOKEN,
+    browserAllowedOrigin: 'http://127.0.0.1:4173'
+  });
+  assert.throws(
+    () => validateBrowserSessionRequest(
+      fakeRequest({ host: 'evil.invalid', origin: 'http://127.0.0.1:4173' }, 4174),
+      '/api/projects',
+      security
+    ),
+    (error) => error.code === 'INVALID_BROWSER_HOST'
+  );
+  assert.throws(
+    () => validateBrowserSessionRequest(fakeRequest({ host: '127.0.0.1:4174' }, 4174), '/api/projects', security),
+    (error) => error.code === 'BROWSER_ORIGIN_REQUIRED'
+  );
+  assert.throws(
+    () => validateBrowserSessionRequest(fakeRequest({
+      host: '127.0.0.1:4174',
+      origin: 'http://evil.invalid',
+      [BROWSER_CAPABILITY_HEADER]: TOKEN
+    }, 4174), '/api/projects', security),
+    (error) => error.code === 'INVALID_BROWSER_ORIGIN'
+  );
+  assert.throws(
+    () => validateBrowserSessionRequest(fakeRequest({
+      host: '127.0.0.1:4174',
+      origin: 'http://127.0.0.1:4173'
+    }, 4174), '/api/projects', security),
+    (error) => error.code === 'BROWSER_TOKEN_REQUIRED'
+  );
+  assert.doesNotThrow(() => validateBrowserSessionRequest(fakeRequest({
+    host: '127.0.0.1:4174',
+    origin: 'http://127.0.0.1:4173',
+    [BROWSER_CAPABILITY_HEADER]: TOKEN
+  }, 4174), '/api/projects', security));
+  assert.doesNotThrow(() => validateBrowserSessionRequest({
+    ...fakeRequest({
+      host: '127.0.0.1:4174',
+      referer: 'http://127.0.0.1:4173/gallery'
+    }, 4174),
+    method: 'GET',
+    url: `/api/projects/project-1/gallery/img-${'a'.repeat(64)}/content?_ka_browser_token=${TOKEN}`
+  }, `/api/projects/project-1/gallery/img-${'a'.repeat(64)}/content`, security));
+  assert.throws(() => validateBrowserSessionRequest({
+    ...fakeRequest({
+      host: '127.0.0.1:4174',
+      referer: 'http://127.0.0.1:4173/gallery'
+    }, 4174),
+    method: 'POST',
+    url: `/api/projects/project-1/gallery/img-${'a'.repeat(64)}/content?_ka_browser_token=${TOKEN}`
+  }, `/api/projects/project-1/gallery/img-${'a'.repeat(64)}/content`, security), (error) => error.code === 'BROWSER_TOKEN_REQUIRED');
+  assert.throws(() => validateBrowserSessionRequest(fakeRequest({
+    host: '127.0.0.1:4174',
+    referer: 'http://127.0.0.1:4173/gallery',
+    cookie: `unrelated=${TOKEN}`
+  }, 4174), '/api/projects', security), (error) => error.code === 'BROWSER_TOKEN_REQUIRED');
+});
+
+test('application server preserves default compatibility and protects explicit browser mode', async (context) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'ka-browser-session-'));
+  const staticDirectory = path.join(root, 'static');
+  await mkdir(staticDirectory);
+  await writeFile(
+    path.join(staticDirectory, 'index.html'),
+    '<!doctype html><meta name="ka-browser-capability" content="__KA_BROWSER_CAPABILITY__"><title>browser</title>',
+    'utf8'
+  );
+
+  const legacy = createApplicationServer({ installationRoot: root, staticDirectory });
+  legacy.listen(0, '127.0.0.1');
+  await once(legacy, 'listening');
+  const legacyPort = legacy.address().port;
+  const legacyNavigation = await request(legacyPort, '/');
+  assert.equal(legacyNavigation.status, 200);
+  const legacyApi = await request(legacyPort, '/api/not-a-route');
+  assert.equal(legacyApi.status, 404);
+  await new Promise((resolve) => legacy.close(resolve));
+
+  const secured = createApplicationServer({
+    installationRoot: root,
+    staticDirectory,
+    browserMode: true,
+    browserCapabilityToken: TOKEN
+  });
+  secured.listen(0, '127.0.0.1');
+  await once(secured, 'listening');
+  const port = secured.address().port;
+  context.after(async () => {
+    if (secured.listening) await new Promise((resolve) => secured.close(resolve));
+    await rm(root, { recursive: true, force: true });
+  });
+  const origin = `http://127.0.0.1:${port}`;
+  const navigation = await request(port, '/');
+  assert.equal(navigation.status, 200);
+  assert.equal(navigation.headers['set-cookie'], undefined);
+  assert.match(navigation.text, new RegExp(`<meta name="ka-browser-capability" content="${TOKEN}"`, 'u'));
+  assert.equal(navigation.headers['referrer-policy'], 'same-origin');
+
+  const rejected = await request(port, '/api/not-a-route', { referer: `${origin}/` });
+  assert.equal(rejected.status, 401);
+  assert.equal(JSON.parse(rejected.text).error.code, 'BROWSER_TOKEN_REQUIRED');
+
+  const accepted = await request(port, '/api/not-a-route', {
+    referer: `${origin}/`,
+    [BROWSER_CAPABILITY_HEADER]: TOKEN
+  });
+  assert.equal(accepted.status, 404);
+  assert.equal(JSON.parse(accepted.text).error.code, 'NOT_FOUND');
+});

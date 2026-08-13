@@ -1,10 +1,14 @@
 import { basename, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { mkdtemp, lstat, open, readFile, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
+import { createHash } from 'node:crypto';
 
+import {
+  recoverPendingTransaction,
+  transactionalCommitJson
+} from '../../engine/scripts/lib/pipeline-runtime/transaction-protocol.mjs';
 import { parseExternalAssetWorkbook } from '../../engine/scripts/lib/workbook/external-asset-registration.mjs';
 import { resolveProjectScreenplayRoot } from './project-storage/layout.mjs';
-import { writeJsonFileAtomic } from './storage/atomic-json-file.mjs';
 
 export const MAX_EXTERNAL_ASSET_WORKBOOK_BYTES = 50 * 1024 * 1024;
 const MAX_QUEUE_BYTES = 64 * 1024 * 1024;
@@ -28,6 +32,8 @@ const isInside = (root, target) => {
   const offset = relative(root, target);
   return offset === '' || (offset !== '..' && !offset.startsWith(`..${sep}`) && !isAbsolute(offset));
 };
+
+const sha256 = (value) => createHash('sha256').update(value).digest('hex');
 
 const assertProjectId = (value) => {
   if (typeof value !== 'string' || !PROJECT_ID.test(value)) fail('INVALID_PROJECT_ID', '项目编号格式无效');
@@ -94,15 +100,19 @@ const readExistingQueue = async (projectRoot, queuePath) => {
   try {
     [info, canonical] = await Promise.all([lstat(queuePath), realpath(queuePath)]);
   } catch (error) {
-    if (error?.code === 'ENOENT') return null;
+    if (error?.code === 'ENOENT') {
+      return Object.freeze({ value: null, exists: false, sha256: null });
+    }
     fail('QUEUE_STATE_UNAVAILABLE', '现有出图队列暂时无法读取', { status: 503, cause: error });
   }
   if (!info.isFile() || info.isSymbolicLink() || info.size <= 0 || info.size > MAX_QUEUE_BYTES || !isInside(projectRoot, canonical)) {
     fail('QUEUE_STATE_UNSAFE', '现有出图队列不是安全的项目文件', { status: 409 });
   }
   let parsed;
+  let raw;
   try {
-    parsed = JSON.parse(await readFile(canonical, 'utf8'));
+    raw = await readFile(canonical);
+    parsed = JSON.parse(raw.toString('utf8'));
   } catch (cause) {
     fail('QUEUE_STATE_INVALID', '现有出图队列不是有效 JSON，已停止注册以保护原队列', { status: 409, cause });
   }
@@ -110,7 +120,7 @@ const readExistingQueue = async (projectRoot, queuePath) => {
     || parsed.version !== 4 || !Array.isArray(parsed.items)) {
     fail('QUEUE_STATE_INVALID', '现有出图队列结构无效，已停止注册以保护原队列', { status: 409 });
   }
-  return parsed;
+  return Object.freeze({ value: parsed, exists: true, sha256: sha256(raw) });
 };
 
 const publicRegistration = (registration) => Object.freeze({
@@ -120,6 +130,19 @@ const publicRegistration = (registration) => Object.freeze({
   assetCount: registration.assetCount
 });
 
+const transactionFailure = (phase, error) => {
+  const conflict = error?.code === 'PIPELINE_TRANSACTION_PROTOCOL';
+  fail(
+    phase === 'recovery'
+      ? 'ASSET_REGISTRATION_TRANSACTION_RECOVERY_FAILED'
+      : 'ASSET_REGISTRATION_TRANSACTION_FAILED',
+    phase === 'recovery'
+      ? '上次资产注册事务尚未安全恢复，暂时无法继续注册'
+      : '资产注册事务未能安全完成，原配置已保护',
+    { status: conflict ? 409 : 503, cause: error }
+  );
+};
+
 /**
  * Receives an XLSX only long enough to validate it, then persists its normalized
  * asset rows inside 出图队列.json. The original director workbook is never kept.
@@ -127,12 +150,20 @@ const publicRegistration = (registration) => Object.freeze({
 export const createExternalAssetRegistrationService = ({
   resolveProjectRoot,
   materializeProjectRuntime,
-  now = () => new Date()
+  now = () => new Date(),
+  parseWorkbook = parseExternalAssetWorkbook,
+  transactionalCommit = transactionalCommitJson,
+  recoverTransaction = recoverPendingTransaction
 } = {}) => {
   if (typeof resolveProjectRoot !== 'function' || typeof materializeProjectRuntime !== 'function') {
     throw new TypeError('resolveProjectRoot and materializeProjectRuntime are required');
   }
   if (typeof now !== 'function') throw new TypeError('now must be a function');
+  if (typeof parseWorkbook !== 'function'
+    || typeof transactionalCommit !== 'function'
+    || typeof recoverTransaction !== 'function') {
+    throw new TypeError('parseWorkbook, transactionalCommit, and recoverTransaction must be functions');
+  }
 
   const registerWorkbook = async ({ projectId, filename, stream }) => {
     const id = assertProjectId(projectId);
@@ -151,7 +182,7 @@ export const createExternalAssetRegistrationService = ({
       await writeUpload(stream, tempWorkbook);
       let registration;
       try {
-        registration = await parseExternalAssetWorkbook({
+        registration = await parseWorkbook({
           filePath: tempWorkbook,
           filename: safeFilename,
           registeredAt: timestamp.toISOString()
@@ -162,17 +193,15 @@ export const createExternalAssetRegistrationService = ({
         }
         throw error;
       }
+      try {
+        await recoverTransaction(cacheRoot);
+      } catch (error) {
+        transactionFailure('recovery', error);
+      }
       const queuePath = join(cacheRoot, '出图队列.json');
       const previousQueue = await readExistingQueue(projectRoot, queuePath);
-      // A prior output configuration was bound to the old queue source. Remove
-      // those cache entries before publishing the new source so no backend,
-      // style, or prompt branch can be silently reused.
-      await Promise.all([
-        rm(join(cacheRoot, '内置提示词预设.json'), { force: true }),
-        rm(join(cacheRoot, '提示词分支匹配.json'), { force: true })
-      ]);
       const nextQueue = {
-        ...(previousQueue ?? { version: 4, items: [] }),
+        ...(previousQueue.value ?? { version: 4, items: [] }),
         version: 4,
         assetRegistration: registration,
         registrationPendingBuild: true
@@ -183,7 +212,23 @@ export const createExternalAssetRegistrationService = ({
       delete nextQueue.conditionMatching;
       delete nextQueue.apiPromptBatch;
       delete nextQueue.builtinPromptBatch;
-      await writeJsonFileAtomic(queuePath, nextQueue);
+      try {
+        await transactionalCommit(cacheRoot, 'external_asset_registration', new Map(), {
+          operations: [
+            { action: 'delete', target: join(cacheRoot, '内置提示词预设.json') },
+            { action: 'delete', target: join(cacheRoot, '提示词分支匹配.json') },
+            {
+              action: 'write-json',
+              target: queuePath,
+              value: nextQueue,
+              expectedBeforeExists: previousQueue.exists,
+              expectedBeforeSha256: previousQueue.sha256
+            }
+          ]
+        });
+      } catch (error) {
+        transactionFailure('commit', error);
+      }
       return Object.freeze({ projectId: id, registration: publicRegistration(registration) });
     } finally {
       await rm(tempDirectory, { recursive: true, force: true }).catch(() => {});

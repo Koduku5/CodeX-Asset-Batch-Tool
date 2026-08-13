@@ -1,0 +1,233 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Readable } from 'node:stream';
+import test from 'node:test';
+
+import { transactionalCommitJson } from '../engine/scripts/lib/pipeline-runtime/transaction-protocol.mjs';
+import {
+  createExternalAssetRegistrationService,
+  ExternalAssetRegistrationServiceError
+} from '../src/server/external-asset-registration-service.mjs';
+
+const fixedNow = new Date('2026-08-13T01:02:03.000Z');
+const registration = Object.freeze({
+  version: 1,
+  source: 'external-workbook',
+  filename: '导演修改版.xlsx',
+  sha256: 'a'.repeat(64),
+  registeredAt: fixedNow.toISOString(),
+  assetCount: 1,
+  assets: {
+    '角色': [{ assetId: 'CHAR-001-EP1', assetName: '林舟', productionNotes: '设定', rowNumber: 2 }]
+  }
+});
+
+const writeJson = (target, value) => writeFile(target, `${JSON.stringify(value, null, 2)}\n`, 'utf8');
+const readJson = async (target) => JSON.parse(await readFile(target, 'utf8'));
+const exists = (target) => readFile(target).then(() => true, (error) => {
+  if (error?.code === 'ENOENT') return false;
+  throw error;
+});
+
+const makeFixture = async (context) => {
+  const createdRoot = await mkdtemp(join(tmpdir(), 'ka-external-registration-'));
+  context.after(() => rm(createdRoot, { recursive: true, force: true }));
+  const projectRoot = await realpath(createdRoot);
+  const declaredCacheRoot = join(projectRoot, 'cache', 'screenplay');
+  await mkdir(declaredCacheRoot, { recursive: true });
+  const cacheRoot = await realpath(declaredCacheRoot);
+  return {
+    projectRoot,
+    cacheRoot,
+    presetPath: join(cacheRoot, '内置提示词预设.json'),
+    routingPath: join(cacheRoot, '提示词分支匹配.json'),
+    queuePath: join(cacheRoot, '出图队列.json')
+  };
+};
+
+const createService = (fixture, dependencies = {}) => createExternalAssetRegistrationService({
+  resolveProjectRoot: async () => fixture.projectRoot,
+  materializeProjectRuntime: async () => undefined,
+  now: () => fixedNow,
+  parseWorkbook: async () => registration,
+  ...dependencies
+});
+
+const upload = () => Readable.from([Buffer.from('xlsx-fixture')]);
+
+test('external asset registration atomically deletes stale configuration before publishing the queue', async (context) => {
+  const fixture = await makeFixture(context);
+  const previousQueue = {
+    version: 4,
+    items: [{ assetId: 'OLD-001' }],
+    customState: { retained: true },
+    validationReceipt: { stale: true },
+    emptyDelivery: true,
+    conditionMatching: { stale: true },
+    apiPromptBatch: { stale: true },
+    builtinPromptBatch: { stale: true }
+  };
+  await Promise.all([
+    writeJson(fixture.presetPath, { value: 'before-preset' }),
+    writeJson(fixture.routingPath, { value: 'before-routing' }),
+    writeJson(fixture.queuePath, previousQueue)
+  ]);
+  assert.deepEqual(await readJson(fixture.presetPath), { value: 'before-preset' });
+  assert.deepEqual(await readJson(fixture.routingPath), { value: 'before-routing' });
+  assert.deepEqual(await readJson(fixture.queuePath), previousQueue);
+
+  const observed = [];
+  const service = createService(fixture, {
+    transactionalCommit: async (cacheRoot, kind, values, options) => {
+      observed.push({ cacheRoot, kind, values, operations: options.operations });
+      return transactionalCommitJson(cacheRoot, kind, values, options);
+    }
+  });
+  const result = await service.registerWorkbook({
+    projectId: 'project-1', filename: '导演修改版.xlsx', stream: upload()
+  });
+
+  assert.deepEqual(result, {
+    projectId: 'project-1',
+    registration: {
+      filename: registration.filename,
+      sha256: registration.sha256,
+      registeredAt: registration.registeredAt,
+      assetCount: registration.assetCount
+    }
+  });
+  assert.equal(observed.length, 1);
+  assert.equal(observed[0].cacheRoot, fixture.cacheRoot);
+  assert.equal(observed[0].kind, 'external_asset_registration');
+  assert.ok(observed[0].values instanceof Map);
+  assert.equal(observed[0].values.size, 0);
+  assert.deepEqual(observed[0].operations.map(({ action, target }) => ({ action, target })), [
+    { action: 'delete', target: fixture.presetPath },
+    { action: 'delete', target: fixture.routingPath },
+    { action: 'write-json', target: fixture.queuePath }
+  ]);
+  assert.equal(await exists(fixture.presetPath), false);
+  assert.equal(await exists(fixture.routingPath), false);
+  const queue = await readJson(fixture.queuePath);
+  assert.deepEqual(queue.items, previousQueue.items);
+  assert.deepEqual(queue.customState, previousQueue.customState);
+  assert.deepEqual(queue.assetRegistration, registration);
+  assert.equal(queue.registrationPendingBuild, true);
+  for (const staleField of [
+    'validationReceipt', 'emptyDelivery', 'conditionMatching', 'apiPromptBatch', 'builtinPromptBatch'
+  ]) {
+    assert.equal(Object.hasOwn(queue, staleField), false, staleField);
+  }
+});
+
+test('workbook parser failure leaves all registration targets untouched', async (context) => {
+  const fixture = await makeFixture(context);
+  const before = { version: 4, items: [], sentinel: 'unchanged' };
+  await Promise.all([
+    writeJson(fixture.presetPath, { sentinel: 'preset' }),
+    writeJson(fixture.routingPath, { sentinel: 'routing' }),
+    writeJson(fixture.queuePath, before)
+  ]);
+  let recoveryCalls = 0;
+  let transactionCalls = 0;
+  const parseError = Object.assign(new Error('工作簿无效'), {
+    code: 'EXTERNAL_ASSET_WORKBOOK_INVALID', status: 422, errors: [{ rowNumber: 2 }]
+  });
+  const service = createService(fixture, {
+    parseWorkbook: async () => { throw parseError; },
+    recoverTransaction: async () => { recoveryCalls += 1; },
+    transactionalCommit: async () => { transactionCalls += 1; }
+  });
+
+  await assert.rejects(
+    service.registerWorkbook({ projectId: 'project-1', filename: 'invalid.xlsx', stream: upload() }),
+    (error) => error instanceof ExternalAssetRegistrationServiceError
+      && error.code === 'EXTERNAL_ASSET_WORKBOOK_INVALID'
+      && error.status === 422
+  );
+  assert.equal(recoveryCalls, 0);
+  assert.equal(transactionCalls, 0);
+  assert.deepEqual(await readJson(fixture.presetPath), { sentinel: 'preset' });
+  assert.deepEqual(await readJson(fixture.routingPath), { sentinel: 'routing' });
+  assert.deepEqual(await readJson(fixture.queuePath), before);
+});
+
+test('registration recovers a pending transaction before reading the queue', async (context) => {
+  const fixture = await makeFixture(context);
+  await writeFile(fixture.queuePath, '{invalid', 'utf8');
+  let recovered = false;
+  const service = createService(fixture, {
+    recoverTransaction: async (cacheRoot) => {
+      assert.equal(cacheRoot, fixture.cacheRoot);
+      recovered = true;
+      await writeJson(fixture.queuePath, { version: 4, items: [], recovered: true });
+    },
+    transactionalCommit: async (_cacheRoot, _kind, _values, options) => {
+      assert.equal(recovered, true);
+      assert.equal(options.operations[2].value.recovered, true);
+    }
+  });
+
+  await service.registerWorkbook({ projectId: 'project-1', filename: 'valid.xlsx', stream: upload() });
+  assert.equal(recovered, true);
+});
+
+test('transaction failure rolls back every target and never returns registration success', async (context) => {
+  const fixture = await makeFixture(context);
+  const beforeQueue = { version: 4, items: [{ assetId: 'OLD-001' }], sentinel: 'old-queue' };
+  await Promise.all([
+    writeJson(fixture.presetPath, { sentinel: 'old-preset' }),
+    writeJson(fixture.routingPath, { sentinel: 'old-routing' }),
+    writeJson(fixture.queuePath, beforeQueue)
+  ]);
+  const service = createService(fixture, {
+    transactionalCommit: (cacheRoot, kind, values, options) => transactionalCommitJson(
+      cacheRoot,
+      kind,
+      values,
+      {
+        ...options,
+        onEvent: (event, { index }) => {
+          if (event === 'target-applied' && index === 0) throw new Error('injected transaction failure');
+        }
+      }
+    )
+  });
+
+  let returned = false;
+  await assert.rejects(
+    service.registerWorkbook({ projectId: 'project-1', filename: 'valid.xlsx', stream: upload() })
+      .then((value) => { returned = true; return value; }),
+    (error) => error instanceof ExternalAssetRegistrationServiceError
+      && error.code === 'ASSET_REGISTRATION_TRANSACTION_FAILED'
+      && error.status === 503
+      && !error.message.includes(fixture.projectRoot)
+  );
+  assert.equal(returned, false);
+  assert.deepEqual(await readJson(fixture.presetPath), { sentinel: 'old-preset' });
+  assert.deepEqual(await readJson(fixture.routingPath), { sentinel: 'old-routing' });
+  assert.deepEqual(await readJson(fixture.queuePath), beforeQueue);
+});
+
+test('registration refuses to overwrite a queue changed after its read snapshot', async (context) => {
+  const fixture = await makeFixture(context);
+  const beforeQueue = { version: 4, items: [], sentinel: 'registration-read' };
+  const concurrentQueue = { version: 4, items: [{ assetId: 'CONCURRENT-001' }], sentinel: 'concurrent' };
+  await writeJson(fixture.queuePath, beforeQueue);
+  const service = createService(fixture, {
+    transactionalCommit: async (cacheRoot, kind, values, options) => {
+      await writeJson(fixture.queuePath, concurrentQueue);
+      return transactionalCommitJson(cacheRoot, kind, values, options);
+    }
+  });
+
+  await assert.rejects(
+    service.registerWorkbook({ projectId: 'project-1', filename: 'valid.xlsx', stream: upload() }),
+    (error) => error instanceof ExternalAssetRegistrationServiceError
+      && error.code === 'ASSET_REGISTRATION_TRANSACTION_FAILED'
+      && error.status === 409
+  );
+  assert.deepEqual(await readJson(fixture.queuePath), concurrentQueue);
+});

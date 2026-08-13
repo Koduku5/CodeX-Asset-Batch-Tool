@@ -9,6 +9,10 @@ import {
   renewProjectExecutionLease,
   runWithProjectExecutionContext
 } from '../../engine/scripts/lib/pipeline_runtime.mjs';
+import {
+  PipelineTransactionProtocolError,
+  recoverPendingTransaction
+} from '../../engine/scripts/lib/pipeline-runtime/transaction-protocol.mjs';
 import { PipelineTaskRunnerError, escapesRoot } from './pipeline-task/contracts.mjs';
 import {
   isResumablePipelineAction,
@@ -61,18 +65,29 @@ const directJson = async (cacheDir, filename, { required = false, maxBytes = MAX
   }
 };
 
-const cacheForProject = async (projectId, resolveProjectRoot) => {
+const cacheForProject = async (projectId, resolveProjectRoot, resolveProjectCache) => {
   const projectRoot = await canonicalProjectRoot(rootPathFromResolution(await resolveProjectRoot(projectId)));
-  const cacheDir = await resolveProjectScreenplayRoot(projectRoot, { create: true });
+  const cacheDir = await realpath(await resolveProjectCache(projectRoot, { create: true }));
+  if (escapesRoot(relative(projectRoot, cacheDir)) || relative(projectRoot, cacheDir) === '') {
+    throw new PipelineTaskRunnerError(
+      'PROJECT_STATE_UNSAFE',
+      '项目缓存目录越出项目根目录',
+      { status: 409 }
+    );
+  }
   return { projectRoot, cacheDir };
 };
 
 export function createProjectExecutionCoordinator({
   resolveProjectRoot,
   now = () => new Date(),
-  builtinLeaseMs = 5 * 60 * 1000
+  builtinLeaseMs = 5 * 60 * 1000,
+  recoverTransaction = recoverPendingTransaction,
+  resolveProjectCache = resolveProjectScreenplayRoot
 } = {}) {
   if (typeof resolveProjectRoot !== 'function') throw new TypeError('resolveProjectRoot must be a function');
+  if (typeof recoverTransaction !== 'function') throw new TypeError('recoverTransaction must be a function');
+  if (typeof resolveProjectCache !== 'function') throw new TypeError('resolveProjectCache must be a function');
   const release = async (context) => {
     if (!context) return false;
     return releaseProjectExecutionLease(context.cacheDir, {
@@ -115,7 +130,11 @@ export function createProjectExecutionCoordinator({
   const claim = async ({
     projectId, owner, state, phase, label, action = null, executionId, apiBatchOperation = null
   }) => {
-    const { projectRoot, cacheDir } = await cacheForProject(projectId, resolveProjectRoot);
+    const { projectRoot, cacheDir } = await cacheForProject(
+      projectId,
+      resolveProjectRoot,
+      resolveProjectCache
+    );
     const blockerRequest = { owner, action, apiBatchOperation };
     const existingValue = await directJson(cacheDir, '.pipeline.execution.lock', {
       maxBytes: MAX_LOCK_BYTES
@@ -131,6 +150,18 @@ export function createProjectExecutionCoordinator({
           executionId: existing.executionId, owner: existing.owner, token: existing.token
         });
       } catch { busy('项目执行租约在恢复期间发生变化，请重试'); }
+    }
+
+    try {
+      await recoverTransaction(cacheDir);
+    } catch (error) {
+      if (error instanceof PipelineTransactionProtocolError
+        && /still owned by a live process/u.test(error.message)) busy();
+      throw new PipelineTaskRunnerError(
+        'PROJECT_TRANSACTION_RECOVERY_FAILED',
+        '项目事务恢复失败，请检查项目状态后重试',
+        { status: 503 }
+      );
     }
 
     const claimedAt = now();

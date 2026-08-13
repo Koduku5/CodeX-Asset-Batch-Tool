@@ -23,7 +23,8 @@
     "视觉规格回填进度.json",
     ".pipeline.lock",
     ".pipeline.execution.lock",
-    ".pipeline.transaction.json"
+    ".pipeline.transaction.json",
+    ".pipeline.transaction.lock"
   ],
   "migrationEntries": [
     "screenplay-manifest.json",
@@ -53,6 +54,7 @@
     ".pipeline.api.guard",
     ".pipeline.mutation.lock",
     ".pipeline.transaction.json",
+    ".pipeline.transaction.lock",
     ".pipeline-transactions",
     ".workbook-delivery.transaction.json",
     ".提示词分支分类.lock"

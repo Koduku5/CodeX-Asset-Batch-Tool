@@ -46,7 +46,11 @@ export function createStaticRouteHandler(context) {
     && left.mtimeMs === right.mtimeMs
     && left.size === right.size;
 
-  return async (request, response, pathname, servedStaticRoot) => {
+  return async (request, response, pathname, staticOptions) => {
+    const services = typeof staticOptions === 'string'
+      ? { staticDirectory: staticOptions, browserCapabilityToken: null }
+      : staticOptions;
+    const servedStaticRoot = services.staticDirectory;
     requireMethod(request, 'GET', 'HEAD');
     const relativePath = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
     const target = resolve(servedStaticRoot, relativePath);
@@ -83,13 +87,25 @@ export function createStaticRouteHandler(context) {
           || !sameCanonicalPath(canonicalTarget, verifiedTarget)
           || escapesRoot(relative(canonicalRoot, verifiedTarget))
         ) throw new HttpError(403, 'FORBIDDEN', '静态文件在读取期间发生变化');
+        if (relativePath === 'index.html'
+          && typeof services?.browserCapabilityToken === 'string') {
+          body = Buffer.from(
+            body.toString('utf8').replace(
+              '__KA_BROWSER_CAPABILITY__',
+              services.browserCapabilityToken
+            ),
+            'utf8'
+          );
+          responseInfo = { ...responseInfo, size: body.length };
+        }
       }
       response.writeHead(200, {
         'content-type': mime[extname(target)] || 'application/octet-stream',
         'content-length': responseInfo.size,
         'cache-control': 'no-store',
         'x-content-type-options': 'nosniff',
-        'content-security-policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+        'content-security-policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+        'referrer-policy': 'same-origin'
       });
       response.end(body ?? undefined);
     } catch (error) {
