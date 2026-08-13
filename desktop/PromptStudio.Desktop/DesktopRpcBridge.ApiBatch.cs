@@ -46,8 +46,10 @@ internal sealed partial class DesktopRpcBridge
         using var response = await _sidecar.HttpClient.SendAsync(
             request,
             HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false);
-        var bytes = await response.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
-        if (bytes.Length is < 1 or > MaxResponseBytes)
+        var bytes = await ReadLimitedResponseBytesAsync(
+            response.Content,
+            new RpcException(-32006, "无限画板 API 配置响应无效。")).ConfigureAwait(false);
+        if (bytes.Length < 1)
             throw new RpcException(-32006, "无限画板 API 配置响应无效。");
         using var document = JsonDocument.Parse(bytes, new JsonDocumentOptions { MaxDepth = 8 });
         if (!response.IsSuccessStatusCode
@@ -84,8 +86,10 @@ internal sealed partial class DesktopRpcBridge
         using var response = await _sidecar.HttpClient.SendAsync(
             request,
             HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false);
-        var bytes = await response.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
-        if (bytes.Length is < 1 or > MaxResponseBytes)
+        var bytes = await ReadLimitedResponseBytesAsync(
+            response.Content,
+            new RpcException(-32006, "无限画板项目与模型响应无效。")).ConfigureAwait(false);
+        if (bytes.Length < 1)
             throw new RpcException(-32006, "无限画板项目与模型响应无效。");
         using var document = JsonDocument.Parse(bytes, new JsonDocumentOptions { MaxDepth = 12 });
         if (!response.IsSuccessStatusCode
@@ -224,8 +228,10 @@ internal sealed partial class DesktopRpcBridge
         using var response = await _sidecar.HttpClient.SendAsync(
             request,
             HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false);
-        var bytes = await response.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
-        if (bytes.Length is < 1 or > MaxResponseBytes)
+        var bytes = await ReadLimitedResponseBytesAsync(
+            response.Content,
+            new RpcException(-32006, "无限画板任务启动响应无效。")).ConfigureAwait(false);
+        if (bytes.Length < 1)
             throw new RpcException(-32006, "无限画板任务启动响应无效。");
         using var document = JsonDocument.Parse(bytes, new JsonDocumentOptions { MaxDepth = 8 });
         if (!response.IsSuccessStatusCode
@@ -260,8 +266,10 @@ internal sealed partial class DesktopRpcBridge
         using var response = await _sidecar.HttpClient.SendAsync(
             request,
             HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false);
-        var bytes = await response.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
-        if (bytes.Length is < 1 or > MaxResponseBytes)
+        var bytes = await ReadLimitedResponseBytesAsync(
+            response.Content,
+            new RpcException(-32006, "无限画板任务状态响应无效。")).ConfigureAwait(false);
+        if (bytes.Length < 1)
             throw new RpcException(-32006, "无限画板任务状态响应无效。");
         using var document = JsonDocument.Parse(bytes, new JsonDocumentOptions { MaxDepth = 8 });
         if (!response.IsSuccessStatusCode

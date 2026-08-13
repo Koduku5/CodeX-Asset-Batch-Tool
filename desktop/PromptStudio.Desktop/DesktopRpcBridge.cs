@@ -1,3 +1,4 @@
+using System.IO;
 using System.Net.Http;
 using System.Text;
 using System.Text.Json;
@@ -41,6 +42,27 @@ internal sealed partial class DesktopRpcBridge : IDisposable
         _checkForUpdate = checkForUpdate;
         _downloadUpdate = downloadUpdate;
         _installUpdate = installUpdate;
+    }
+
+    private static async Task<byte[]> ReadLimitedResponseBytesAsync(
+        HttpContent content,
+        RpcException responseTooLarge)
+    {
+        if (content.Headers.ContentLength > MaxResponseBytes) throw responseTooLarge;
+
+        await using var input = await content.ReadAsStreamAsync().ConfigureAwait(false);
+        using var output = new MemoryStream();
+        var buffer = new byte[32 * 1024];
+        while (true)
+        {
+            var remaining = (MaxResponseBytes + 1) - checked((int)output.Length);
+            var read = await input.ReadAsync(
+                buffer.AsMemory(0, Math.Min(buffer.Length, remaining))).ConfigureAwait(false);
+            if (read == 0) break;
+            if (output.Length + read > MaxResponseBytes) throw responseTooLarge;
+            output.Write(buffer, 0, read);
+        }
+        return output.ToArray();
     }
 
     public async Task HandleAsync(string message)
@@ -172,8 +194,10 @@ internal sealed partial class DesktopRpcBridge : IDisposable
             HttpCompletionOption.ResponseHeadersRead);
         if (!response.IsSuccessStatusCode)
             throw new RpcException(-32005, "当前项目尚不能交给 Codex 内置 ImageGen。");
-        var bytes = await response.Content.ReadAsByteArrayAsync();
-        if (bytes.Length is < 1 or > MaxResponseBytes)
+        var bytes = await ReadLimitedResponseBytesAsync(
+            response.Content,
+            new RpcException(-32005, "内置 ImageGen 交接响应无效。"));
+        if (bytes.Length < 1)
             throw new RpcException(-32005, "内置 ImageGen 交接响应无效。");
         using var document = JsonDocument.Parse(bytes, new JsonDocumentOptions { MaxDepth = 8 });
         var responseRoot = document.RootElement;

@@ -148,8 +148,9 @@ internal sealed partial class DesktopRpcBridge
         using var response = await _sidecar.HttpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead)
             .ConfigureAwait(false);
         if (!response.IsSuccessStatusCode) throw new RpcException(-32001, "项目列表暂时不可用。");
-        var bytes = await response.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
-        if (bytes.Length > MaxResponseBytes) throw new RpcException(-32001, "项目列表响应过大。");
+        var bytes = await ReadLimitedResponseBytesAsync(
+            response.Content,
+            new RpcException(-32001, "项目列表响应过大。")).ConfigureAwait(false);
         using var document = JsonDocument.Parse(bytes, new JsonDocumentOptions { MaxDepth = 12 });
         if (!document.RootElement.TryGetProperty("data", out var data)
             || !data.TryGetProperty("projects", out var projects)

@@ -34,8 +34,10 @@ internal sealed partial class DesktopRpcBridge
         if (!response.IsSuccessStatusCode)
             throw new RpcException(-32007, "当前返修批次尚不能交给 Codex 内置 ImageGen。");
 
-        var bytes = await response.Content.ReadAsByteArrayAsync();
-        if (bytes.Length is < 1 or > MaxResponseBytes)
+        var bytes = await ReadLimitedResponseBytesAsync(
+            response.Content,
+            new RpcException(-32007, "图库返修交接响应无效。"));
+        if (bytes.Length < 1)
             throw new RpcException(-32007, "图库返修交接响应无效。");
         using var document = JsonDocument.Parse(bytes, new JsonDocumentOptions { MaxDepth = 8 });
         var responseRoot = document.RootElement;
