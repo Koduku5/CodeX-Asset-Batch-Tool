@@ -153,6 +153,48 @@ export const createGalleryApiRouteHandler = (context) => {
       return;
     }
 
+    if (resource === 'derivation-presets') {
+      requireMethod(request, 'GET');
+      await requireEmptyBody(request);
+      if (!services.galleryRevisionService) {
+        throw new HttpError(503, 'GALLERY_REVISION_UNAVAILABLE', '图库衍生服务尚未启用');
+      }
+      try {
+        sendJson(response, 200, {
+          ok: true,
+          data: services.galleryRevisionService.listDerivationPresets({ projectId })
+        });
+      } catch (error) {
+        throw serviceHttpError(error);
+      }
+      return;
+    }
+
+    if (resource === 'derivations') {
+      requireMethod(request, 'POST');
+      if (!services.galleryRevisionService) {
+        throw new HttpError(503, 'GALLERY_REVISION_UNAVAILABLE', '图库衍生服务尚未启用');
+      }
+      const input = exactRequestKeys(
+        await readJsonBody(request),
+        ['imageIds', 'presetId'],
+        '图库衍生请求'
+      );
+      try {
+        sendJson(response, 202, {
+          ok: true,
+          data: await services.galleryRevisionService.createDerivation({
+            projectId,
+            imageIds: input.imageIds,
+            presetId: input.presetId
+          })
+        });
+      } catch (error) {
+        throw serviceHttpError(error);
+      }
+      return;
+    }
+
     const assetVersionsMatch = resource.match(/^assets\/([^/]{1,128})\/versions$/u);
     if (assetVersionsMatch) {
       requireMethod(request, 'GET');
@@ -289,4 +331,3 @@ export const createGalleryApiRouteHandler = (context) => {
     throw new HttpError(404, 'NOT_FOUND', '未知 API 端点');
   };
 };
-

@@ -2,6 +2,7 @@ import {
   ASSET_TYPES,
   BATCH_ID,
   createGalleryDtoValidators,
+  DERIVATION_PRESET_ID,
   IMAGE_ID
 } from './gallery-adapter-dto.mjs';
 
@@ -59,6 +60,8 @@ const hasOnlyKeys = (value, required, optional = []) => isObject(value)
 
 const {
   validateCurrentReceipt,
+  validateDerivationPresetList,
+  validateDerivationReceipt,
   validateImageDetail,
   validatePage,
   validateRevisionBatchList,
@@ -253,6 +256,51 @@ export class GalleryAdapter {
     return detail;
   }
 
+  async listDerivationPresets({ projectId: requestedProjectId }) {
+    const id = projectId(requestedProjectId);
+    return this.request(
+      `/api/projects/${encodeURIComponent(id)}/gallery/derivation-presets`,
+      { method: 'GET' },
+      validateDerivationPresetList,
+      '读取图片衍生预设'
+    );
+  }
+
+  async createDerivation({
+    projectId: requestedProjectId,
+    imageIds: requestedImageIds,
+    presetId: requestedPresetId
+  }) {
+    const id = projectId(requestedProjectId);
+    if (!Array.isArray(requestedImageIds) || requestedImageIds.length < 1
+      || requestedImageIds.length > 50) {
+      fail('INVALID_DERIVATION', '请选择 1 至 50 张角色图片');
+    }
+    const imageIds = requestedImageIds.map((imageId, index) => (
+      requestedId(imageId, `图片编号 ${index + 1}`, 'INVALID_DERIVATION', IMAGE_ID)
+    ));
+    if (new Set(imageIds).size !== imageIds.length) fail('INVALID_DERIVATION', '角色图片不得重复');
+    const presetId = requestedId(
+      requestedPresetId,
+      '衍生预设编号',
+      'INVALID_DERIVATION',
+      DERIVATION_PRESET_ID
+    );
+    const receipt = await this.request(
+      `/api/projects/${encodeURIComponent(id)}/gallery/derivations`,
+      { method: 'POST', body: JSON.stringify({ imageIds, presetId }) },
+      validateDerivationReceipt,
+      '创建三视图任务'
+    );
+    if (receipt.projectId !== id
+      || receipt.sourceImageIds.length !== imageIds.length
+      || receipt.sourceImageIds.some((imageId, index) => imageId !== imageIds[index])
+      || receipt.preset.id !== presetId) {
+      fail('PROJECT_MISMATCH', '三视图任务回执与请求不一致');
+    }
+    return receipt;
+  }
+
   async createRevision({ projectId: requestedProjectId, imageIds: requestedImageIds, instruction }) {
     const id = projectId(requestedProjectId);
     if (!Array.isArray(requestedImageIds) || requestedImageIds.length === 0 || requestedImageIds.length > 50) {
@@ -274,6 +322,7 @@ export class GalleryAdapter {
     }
     return receipt;
   }
+
 
   async listRevisionBatches({ projectId: requestedProjectId }) {
     const id = projectId(requestedProjectId);

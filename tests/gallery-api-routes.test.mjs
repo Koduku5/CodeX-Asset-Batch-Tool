@@ -107,6 +107,22 @@ test('gallery API dispatches list, on-demand prompt detail, current selection, a
           status: 'queued',
           imageIds: [`img-${'c'.repeat(64)}`]
         };
+      },
+      listDerivationPresets: (input) => {
+        calls.push(['derivation-presets', input]);
+        return { version: 1, presets: [{ id: 'character-turnaround' }] };
+      },
+      createDerivation: async (input) => {
+        calls.push(['derivation', input]);
+        return {
+          version: 1,
+          projectId: PROJECT_ID,
+          batchId: BATCH_ID,
+           status: 'queued',
+           imageIds: [`img-${'d'.repeat(64)}`],
+           sourceImageIds: [IMAGE_ID],
+           preset: { id: 'character-turnaround' }
+        };
       }
     }
   };
@@ -155,6 +171,29 @@ test('gallery API dispatches list, on-demand prompt detail, current selection, a
   );
   assert.equal(revisions.result.status, 202);
   assert.equal(jsonBody(revisions).data.batchId, BATCH_ID);
+
+  const presets = createResponse();
+  await handler(
+    createRequest(),
+    presets,
+    `/api/projects/${PROJECT_ID}/gallery/derivation-presets`,
+    services
+  );
+  assert.equal(presets.result.status, 200);
+  assert.equal(jsonBody(presets).data.presets[0].id, 'character-turnaround');
+
+  const derivation = createResponse();
+  await handler(
+      createRequest({
+        method: 'POST',
+        body: { imageIds: [IMAGE_ID], presetId: 'character-turnaround' }
+      }),
+    derivation,
+    `/api/projects/${PROJECT_ID}/gallery/derivations`,
+    services
+  );
+  assert.equal(derivation.result.status, 202);
+    assert.deepEqual(jsonBody(derivation).data.sourceImageIds, [IMAGE_ID]);
   assert.deepEqual(calls, [
     ['list', { projectId: PROJECT_ID }],
     ['detail', { projectId: PROJECT_ID, imageId: IMAGE_ID }],
@@ -163,7 +202,13 @@ test('gallery API dispatches list, on-demand prompt detail, current selection, a
       projectId: PROJECT_ID,
       imageIds: [IMAGE_ID],
       instruction: 'Keep everything except the eye color.'
-    }]
+    }],
+    ['derivation-presets', { projectId: PROJECT_ID }],
+      ['derivation', {
+        projectId: PROJECT_ID,
+        imageIds: [IMAGE_ID],
+        presetId: 'character-turnaround'
+      }]
   ]);
 });
 
@@ -173,6 +218,7 @@ test('gallery revision API exposes persistent list, detail, and redispatch contr
     version: 1,
     projectId: PROJECT_ID,
     batchId: BATCH_ID,
+    kind: 'revision',
     status: 'waiting_idle',
     reason: 'pipeline_locked',
     message: '正在等待项目流水线空闲',

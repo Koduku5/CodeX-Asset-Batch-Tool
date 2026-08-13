@@ -6,11 +6,21 @@ import path from 'node:path';
 import test from 'node:test';
 
 import {
+  IMAGE_DERIVATION_ITEM_KEYS,
   IMAGE_REVISION_ITEM_KEYS,
   buildEffectiveRevisionPrompt,
   createImageRevisionQueueItems,
   validateImageRevisionQueueItem
 } from '../engine/scripts/lib/image-revision/queue-contracts.mjs';
+import {
+  CHARACTER_TURNAROUND_PRESET_ID,
+  buildImageDerivationPrompt,
+  getImageDerivationPreset,
+  listImageDerivationPresets,
+  makeImageDerivationPresetSnapshot
+} from '../engine/scripts/lib/image-revision/derivation-presets.mjs';
+import { makeImageRevisionWorkerJob } from '../engine/scripts/lib/image-revision/claim-runtime.mjs';
+import { getImageRevisionPaths } from '../engine/scripts/lib/image-revision/paths.mjs';
 import {
   appendImageRevisionQueueItems,
   readImageRevisionQueue
@@ -127,6 +137,132 @@ test('revision queue items derive immutable prompt, output and fingerprints', as
       })]
     }),
     /资产 ID 与类型不匹配/u
+  );
+});
+
+test('character turnaround preset creates a fixed derivation job from exactly one source image', async (t) => {
+  const source = await fixture();
+  t.after(() => rm(source.root, { recursive: true, force: true }));
+  const preset = getImageDerivationPreset(CHARACTER_TURNAROUND_PRESET_ID);
+  const presetSnapshot = makeImageDerivationPresetSnapshot(preset);
+  const built = await createImageRevisionQueueItems({
+    skillRoot: source.root,
+    batchId: BATCH_ID,
+    requests: [requestFor(source, {
+      revisionInstruction: '内置衍生预设：角色三视图 v1',
+      presetSnapshot
+    })],
+    now: '2026-08-09T00:00:00.000Z'
+  });
+  const item = built.items[0];
+  assert.deepEqual(Object.keys(item).sort(), [...IMAGE_DERIVATION_ITEM_KEYS].sort());
+  assert.equal(item.operation, 'derivation');
+  assert.equal(item.outputPurpose, 'turnaround');
+  assert.deepEqual(item.presetSnapshot, { id: 'character-turnaround', version: 1, title: '角色三视图' });
+  assert.equal(item.effectivePrompt, buildImageDerivationPrompt(item));
+  assert.match(item.effectivePrompt, /严格 90 度侧面全身/u);
+  assert.match(item.effectivePrompt, /正面全身.*背面全身/u);
+  assert.match(item.effectivePrompt, /原图精确提示词/u);
+  assert.doesNotMatch(item.effectivePrompt, /只修改返修意见明确点名/u);
+
+  const job = makeImageRevisionWorkerJob({
+    paths: getImageRevisionPaths(source.root),
+    item,
+    state: {
+      attempts: 1,
+      workerReceiptNonce: '12345678-1234-4123-8123-123456789abc'
+    }
+  });
+  assert.equal(job.operation, 'derivation');
+  assert.equal(job.outputPurpose, 'turnaround');
+  assert.deepEqual(job.presetSnapshot, presetSnapshot);
+  assert.deepEqual(job.referenced_image_paths, [job.sourceImage]);
+
+  const file = { sha256: '1'.repeat(64), size: PNG.length, width: 1, height: 1 };
+  const receipt = makeGalleryReceipt({
+    item,
+    sourceSnapshot: file,
+    outputSnapshot: file,
+    usedPrompt: item.effectivePrompt,
+    createdAt: '2026-08-09T00:00:01.000Z'
+  });
+  assert.equal(receipt.origin.kind, 'derivation');
+  assert.deepEqual(receipt.derivation, {
+    presetId: 'character-turnaround',
+    presetVersion: 1,
+    presetTitle: '角色三视图',
+    outputPurpose: 'turnaround'
+  });
+});
+
+test('revision of a turnaround keeps derivation metadata but uses revision prompt semantics', async (t) => {
+  const source = await fixture();
+  t.after(() => rm(source.root, { recursive: true, force: true }));
+  const presetSnapshot = makeImageDerivationPresetSnapshot(
+    getImageDerivationPreset(CHARACTER_TURNAROUND_PRESET_ID)
+  );
+  const built = await createImageRevisionQueueItems({
+    skillRoot: source.root,
+    batchId: BATCH_ID,
+    requests: [requestFor(source, {
+      operation: 'derivation_revision',
+      revisionInstruction: '只修正背面衣摆',
+      presetSnapshot
+    })],
+    now: '2026-08-09T00:00:00.000Z'
+  });
+  const item = built.items[0];
+  assert.equal(item.operation, 'derivation_revision');
+  assert.equal(item.outputPurpose, 'turnaround');
+  assert.equal(item.effectivePrompt, buildEffectiveRevisionPrompt(item));
+  assert.match(item.effectivePrompt, /只修改返修意见明确点名/u);
+  const file = { sha256: '1'.repeat(64), size: PNG.length, width: 1, height: 1 };
+  const receipt = makeGalleryReceipt({
+    item,
+    sourceSnapshot: file,
+    outputSnapshot: file,
+    usedPrompt: item.effectivePrompt,
+    createdAt: '2026-08-09T00:00:01.000Z'
+  });
+  assert.equal(receipt.origin.kind, 'revision');
+  assert.equal(receipt.derivation.presetTitle, '角色三视图');
+  assert.equal(receipt.derivation.outputPurpose, 'turnaround');
+});
+
+test('derivation registry owns public capabilities and rejects crossed preset metadata', () => {
+  assert.deepEqual(
+    listImageDerivationPresets().map(({ id, version, outputPurpose }) => ({
+      id, version, outputPurpose
+    })),
+    [{ id: 'character-turnaround', version: 1, outputPurpose: 'turnaround' }]
+  );
+  assert.throws(
+    () => validateGalleryReceipt({
+      version: 2,
+      kind: GALLERY_RECEIPT_KIND,
+      imageId: `img-${'9'.repeat(64)}`,
+      asset: { key: 'characters:CHAR-001-EP1', id: 'CHAR-001-EP1', name: '阿青', type: 'characters' },
+      parentImageId: PARENT_ID,
+      origin: { backend: 'builtin', kind: 'derivation' },
+      status: 'pending_review',
+      reviewStatus: 'pending_review',
+      outputPath: '输出/资产图/返修/角色/CHAR-001-EP1/test.png',
+      blobPath: `cache/图库/blobs/${'1'.repeat(2)}/${'1'.repeat(64)}.png`,
+      usedPrompt: 'test',
+      promptSource: 'exact',
+      revisionInstruction: 'test',
+      inputFingerprint: '2'.repeat(64),
+      sourceFile: { path: '输出/资产图/角色/source.png', sha256: '3'.repeat(64), size: 1, width: 1, height: 1 },
+      file: { sha256: '1'.repeat(64), size: 1, width: 1, height: 1 },
+      createdAt: '2026-08-09T00:00:00.000Z',
+      derivation: {
+        presetId: 'character-turnaround',
+        presetVersion: 1,
+        presetTitle: '角色三视图',
+        outputPurpose: 'style-variant'
+      }
+    }),
+    /图库衍生收据元数据无效/u
   );
 });
 

@@ -84,7 +84,7 @@ export function GalleryRevisionDialog({
             <Badge variant="info">已选 {imageIds.length} 张</Badge>
           </div>
           <DialogDescription>
-            同一条返修意见会分别应用到所有选中图片。每张原图都将作为 ImageGen 的参考输入，新结果作为待审核版本保留。
+            同一条返修意见会分别应用到所有选中图片。每张原图都将作为 ImageGen 的参考输入，新结果会归入原图片所在的功能分组。
           </DialogDescription>
         </DialogHeader>
 

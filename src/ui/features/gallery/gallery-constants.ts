@@ -41,7 +41,7 @@ export const GALLERY_PROMPT_SOURCE_LABELS: Record<GalleryPromptSource, string> =
 
 export const GALLERY_REVIEW_LABELS: Record<GalleryReviewStatus, string> = {
   current: "当前版本",
-  pending: "待审核",
+  pending: "新版本",
   history: "历史版本",
 }
 

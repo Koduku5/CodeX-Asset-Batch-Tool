@@ -25,9 +25,10 @@ import {
   GALLERY_ASSET_TYPES,
 } from "@/features/gallery/gallery-constants"
 import { GalleryGrid, GalleryGridSkeleton } from "@/features/gallery/gallery-grid"
+import { GalleryDerivationDrawer } from "@/features/gallery/gallery-derivation-drawer"
 import { GalleryLightbox } from "@/features/gallery/gallery-lightbox"
-import { GalleryRevisionBatches } from "@/features/gallery/gallery-revision-batches"
 import { GalleryRevisionDialog } from "@/features/gallery/gallery-revision-dialog"
+import { GalleryToolRail } from "@/features/gallery/gallery-tool-rail"
 import type {
   GalleryAdapterLike,
   GalleryNotify,
@@ -97,6 +98,12 @@ export function GalleryDialog({
 }) {
   const gallery = useGallery({ adapter, notify, open, projectId })
   const [revisionOpen, setRevisionOpen] = React.useState(false)
+  const [revisionTarget, setRevisionTarget] = React.useState<{
+    asset: (typeof gallery.selectedAssets)[number]
+    imageId: string
+  } | null>(null)
+  const [derivationOpen, setDerivationOpen] = React.useState(false)
+  const derivationTriggerRef = React.useRef<HTMLButtonElement>(null)
   const selectedAssets = React.useMemo(
     () => gallery.selectedAssets,
     [gallery.selectedAssets],
@@ -105,12 +112,36 @@ export function GalleryDialog({
     () => selectedAssets.map((asset) => asset.currentImageId),
     [selectedAssets],
   )
+  const selectedCharacterCount = React.useMemo(
+    () => selectedAssets.filter((asset) => asset.assetType === "characters").length,
+    [selectedAssets],
+  )
+  const visibleSelectedCount = React.useMemo(
+    () => gallery.visibleAssets.reduce(
+      (count, asset) => count + Number(gallery.selectedImageIds.has(asset.currentImageId)),
+      0,
+    ),
+    [gallery.selectedImageIds, gallery.visibleAssets],
+  )
+  const allVisibleSelected = gallery.visibleAssets.length > 0
+    && visibleSelectedCount === gallery.visibleAssets.length
   const imageUrl = React.useCallback(
     (imageId: string) => projectId ? adapter.imageUrl({ projectId, imageId }) : "",
     [adapter, projectId],
   )
 
-  React.useEffect(() => setRevisionOpen(false), [open, projectId])
+  React.useEffect(() => {
+    setRevisionOpen(false)
+    setRevisionTarget(null)
+    setDerivationOpen(false)
+  }, [open, projectId])
+
+  const setDerivationVisibility = React.useCallback((next: boolean) => {
+    setDerivationOpen(next)
+    if (!next) {
+      window.requestAnimationFrame(() => derivationTriggerRef.current?.focus())
+    }
+  }, [])
 
   const terminalRevisionFingerprint = React.useMemo(
     () => revisions.batches
@@ -140,32 +171,55 @@ export function GalleryDialog({
   return (
     <>
       <Dialog open={open} onOpenChange={onOpenChange}>
-        <DialogContent className="grid h-[calc(100dvh-1.5rem)] w-[calc(100vw-1.5rem)] max-w-none grid-rows-[auto_auto_auto_minmax(0,1fr)_auto] gap-0 overflow-hidden p-0 sm:p-0">
-          <DialogHeader className="border-b px-5 py-4 sm:px-6">
+        <DialogContent
+          showCloseButton={!derivationOpen}
+          onEscapeKeyDown={(event) => {
+            if (!derivationOpen) return
+            event.preventDefault()
+            setDerivationVisibility(false)
+          }}
+          className="grid h-[calc(100dvh-1.5rem)] w-[calc(100vw-1.5rem)] max-w-none grid-rows-[auto_auto_minmax(0,1fr)_auto] gap-0 overflow-hidden p-0 sm:p-0"
+        >
+          <DialogHeader className={cn("border-b px-5 py-3 transition-[margin] sm:px-6", derivationOpen && "md:mr-[28rem]")}>
             <div className="flex flex-wrap items-center gap-2">
               <DialogTitle className="flex items-center gap-2"><Images className="size-5" />项目图库</DialogTitle>
               {projectName && <Badge variant="outline">{projectName}</Badge>}
               {gallery.state && <Badge variant="muted">{gallery.matchingAssetCount} 项资产</Badge>}
             </div>
-            <DialogDescription>
-              每项资产只显示图库当前版本；打开大图可查看全部历史版本、提示词与返修记录。
+            <DialogDescription className="sr-only">
+              查看项目资产图片及其衍生版本。
             </DialogDescription>
           </DialogHeader>
 
-          <div className="flex flex-col gap-3 border-b bg-muted/10 px-5 py-3 lg:flex-row lg:items-center lg:justify-between sm:px-6">
-            <fieldset className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2">
-              <legend className="sr-only">按资产类型筛选</legend>
-              {GALLERY_ASSET_TYPES.map(({ value, label }) => (
-                <div key={value} className="flex items-center gap-1.5">
-                  <Checkbox
-                    id={`gallery-filter-${value}`}
-                    checked={gallery.enabledTypes.has(value)}
-                    onCheckedChange={(checked) => gallery.toggleType(value, checked === true)}
-                  />
-                  <Label htmlFor={`gallery-filter-${value}`} className="text-xs font-normal">{label}</Label>
-                </div>
-              ))}
-            </fieldset>
+          <div className={cn("flex flex-col gap-3 border-b bg-muted/10 px-5 py-3 transition-[margin] lg:flex-row lg:items-center lg:justify-between sm:px-6", derivationOpen && "md:mr-[28rem]")}>
+            <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2">
+              <fieldset className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2">
+                <legend className="sr-only">按资产类型筛选</legend>
+                {GALLERY_ASSET_TYPES.map(({ value, label }) => (
+                  <div key={value} className="flex items-center gap-1.5">
+                    <Checkbox
+                      id={`gallery-filter-${value}`}
+                      checked={gallery.enabledTypes.has(value)}
+                      onCheckedChange={(checked) => gallery.toggleType(value, checked === true)}
+                    />
+                    <Label htmlFor={`gallery-filter-${value}`} className="text-xs font-normal">{label}</Label>
+                  </div>
+                ))}
+              </fieldset>
+              <div className="flex items-center gap-1.5 border-l pl-4">
+                <Checkbox
+                  id="gallery-select-visible"
+                  checked={allVisibleSelected
+                    ? true
+                    : visibleSelectedCount > 0 ? "indeterminate" : false}
+                  disabled={!gallery.visibleAssets.length}
+                  onCheckedChange={(checked) => gallery.selectVisibleAssets(checked === true)}
+                />
+                <Label htmlFor="gallery-select-visible" className="text-xs font-medium">
+                  全选已显示（{gallery.visibleAssets.length}）
+                </Label>
+              </div>
+            </div>
             <div className="flex shrink-0 items-center gap-2">
               <div className="relative w-full min-w-0 sm:w-72">
                 <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
@@ -188,15 +242,7 @@ export function GalleryDialog({
             </div>
           </div>
 
-          <GalleryRevisionBatches
-            batches={revisions.batches}
-            dispatchingIds={revisions.dispatchingIds}
-            error={revisions.error}
-            loading={revisions.loading}
-            onRetry={revisions.retryBatch}
-          />
-
-          <main className="min-h-0 overflow-y-auto p-4 sm:p-5" aria-busy={gallery.loading || gallery.refreshing}>
+          <main className={cn("min-h-0 overflow-y-auto p-4 transition-[margin] sm:p-5", derivationOpen && "md:mr-[28rem]")} aria-busy={gallery.loading || gallery.refreshing}>
             {gallery.error && gallery.state && (
               <div role="alert" className="mb-4 flex items-center justify-between gap-3 rounded-lg border border-destructive/35 bg-destructive/8 px-4 py-3 text-xs">
                 <span>{gallery.error}</span>
@@ -220,6 +266,7 @@ export function GalleryDialog({
             ) : (
               <GalleryGrid
                 assets={gallery.visibleAssets}
+                compact={derivationOpen}
                 imageUrl={thumbnailUrl}
                 selectedImageIds={gallery.selectedImageIds}
                 onOpen={gallery.openLightbox}
@@ -236,21 +283,43 @@ export function GalleryDialog({
             )}
           </main>
 
-          <footer className="flex min-h-14 flex-wrap items-center justify-between gap-3 border-t bg-background px-5 py-3 sm:px-6">
+          <footer className={cn("flex min-h-14 flex-wrap items-center justify-between gap-3 border-t bg-background px-5 py-3 transition-[margin] sm:px-6", derivationOpen && "md:mr-[28rem]")}>
             <div className="min-w-0 text-xs" aria-live="polite">
               {orderedSelectedImageIds.length ? (
-                <span><strong>已选择 {orderedSelectedImageIds.length} 张</strong><span className="ml-2 text-muted-foreground">返修会保留所有原图与版本</span></span>
+                <span><strong>已选择 {orderedSelectedImageIds.length} 张</strong><span className="ml-2 text-muted-foreground">可批量返修，或把角色加入衍生生成</span></span>
               ) : (
-                <span className="text-muted-foreground">勾选一张或多张当前版本图片后可统一返修</span>
+                <span className="text-muted-foreground">勾选第一张后，按住 Shift 点击另一张可连续多选</span>
               )}
             </div>
             <div className="flex items-center gap-2">
               {orderedSelectedImageIds.length > 0 && <Button variant="ghost" size="sm" onClick={gallery.clearSelection}>清除选择</Button>}
-              <Button onClick={() => setRevisionOpen(true)} disabled={!orderedSelectedImageIds.length}>
+              <Button variant="outline" onClick={() => {
+                setRevisionTarget(null)
+                setRevisionOpen(true)
+              }} disabled={!orderedSelectedImageIds.length}>
                 <Sparkles />返修所选{orderedSelectedImageIds.length ? `（${orderedSelectedImageIds.length}）` : ""}
               </Button>
             </div>
           </footer>
+
+          <GalleryToolRail
+            ref={derivationTriggerRef}
+            open={derivationOpen}
+            selectedCount={selectedCharacterCount}
+            onOpen={() => setDerivationVisibility(true)}
+          />
+          <GalleryDerivationDrawer
+            open={derivationOpen}
+            onOpenChange={setDerivationVisibility}
+            projectId={projectId}
+            assets={selectedAssets}
+            adapter={adapter}
+            notify={notify}
+            onCreated={async () => {
+              gallery.clearSelection()
+              await Promise.all([gallery.refresh(), revisions.refresh()])
+            }}
+          />
         </DialogContent>
       </Dialog>
 
@@ -270,15 +339,23 @@ export function GalleryDialog({
         loadImageDetail={gallery.loadImageDetail}
         onSetCurrent={gallery.setCurrentVersion}
         updatingImageId={gallery.updatingImageId}
+        onRevise={(asset, imageId) => {
+          gallery.setLightboxOpen(false)
+          setRevisionTarget({ asset, imageId })
+          setRevisionOpen(true)
+        }}
         notify={notify}
       />
 
       <GalleryRevisionDialog
         open={open && revisionOpen}
-        onOpenChange={setRevisionOpen}
+        onOpenChange={(next) => {
+          setRevisionOpen(next)
+          if (!next) setRevisionTarget(null)
+        }}
         projectId={projectId}
-        assets={selectedAssets}
-        imageIds={orderedSelectedImageIds}
+        assets={revisionTarget ? [revisionTarget.asset] : selectedAssets}
+        imageIds={revisionTarget ? [revisionTarget.imageId] : orderedSelectedImageIds}
         adapter={adapter}
         notify={notify}
         onCreated={async () => {
@@ -286,6 +363,7 @@ export function GalleryDialog({
           await Promise.all([gallery.refresh(), revisions.refresh()])
         }}
       />
+
     </>
   )
 }

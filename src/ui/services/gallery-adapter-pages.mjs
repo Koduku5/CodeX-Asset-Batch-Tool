@@ -95,7 +95,7 @@ export const createGalleryRevisionBatchValidators = ({
   };
   const validateRevisionBatchStatus = (value) => {
     if (!exactKeys(value, [
-      'version', 'projectId', 'batchId', 'status', 'reason', 'message', 'createdAt', 'updatedAt',
+      'version', 'projectId', 'batchId', 'kind', 'status', 'reason', 'message', 'createdAt', 'updatedAt',
       'nextRetryAt', 'dispatchAttempts', 'canDispatch', 'canRedispatch', 'pending', 'active',
       'completed', 'failed', 'total'
     ]) || value.version !== 1 || typeof value.canDispatch !== 'boolean'
@@ -107,6 +107,7 @@ export const createGalleryRevisionBatchValidators = ({
       version: 1,
       projectId: projectId(value.projectId),
       batchId: responseId(value.batchId, 'batchId', batchIdPattern),
+      kind: enumValue(value.kind, new Set(['revision', 'derivation']), 'kind'),
       status,
       reason: enumValue(value.reason, reasons, 'reason'),
       message: boundedText(value.message, 'message', { max: 500, empty: true }),

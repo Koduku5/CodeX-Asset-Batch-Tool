@@ -24,7 +24,6 @@ test('the product owns its engine, skills, UI, server and desktop boundaries', a
     'src/ui/features/workbench/workbench-app.tsx',
     'src/ui/features/workbench/workbench-project-actions.tsx',
     'src/ui/features/gallery/gallery-dialog.tsx',
-    'src/ui/features/gallery/gallery-revision-batches.tsx',
     'src/ui/features/gallery/use-gallery-asset-pages.ts',
     'src/ui/features/gallery/use-gallery-image-details.ts',
     'src/ui/features/gallery/use-gallery-revision-batches.ts',

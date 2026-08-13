@@ -171,6 +171,7 @@ test('historical PNG files are imported with backend metadata and list DTO never
   assert.equal(prop.versions[0].promptSource, 'unavailable');
   assert.equal(prop.versions[0].promptAvailable, false);
   assert.equal(Object.hasOwn(prop.versions[0], 'promptPreview'), false);
+  assert.deepEqual(prop.derivationMembers, []);
 
   const detail = await fixture.service.getImage({
     projectId: 'project-a', imageId: character.currentImageId
@@ -197,6 +198,68 @@ test('historical PNG files are imported with backend metadata and list DTO never
   assert.equal(storedIndex.receipts.length, 3);
   assert.equal(storedIndexText.includes(fixture.longPrompt), false);
   assert.equal(storedIndex.receipts.some((receipt) => Object.hasOwn(receipt, 'prompt')), false);
+});
+
+test('asset summaries expose the latest member for each derivation preset even beyond inline history', async () => {
+  const primaryId = imageId('group-primary');
+  const primary = {
+    imageId: primaryId,
+    assetKey: 'characters:CHAR-GROUP',
+    assetId: 'CHAR-GROUP',
+    assetName: '编组角色',
+    assetType: 'characters',
+    parentImageId: null,
+    outputPurpose: 'primary',
+    derivation: null,
+    backend: 'builtin',
+    promptSource: 'unavailable',
+    promptAvailable: false,
+    storedStatus: 'current',
+    source: { width: 1024, height: 1536 },
+    integrityStatus: 'available',
+    lineageStatus: 'root',
+    createdAt: '2026-08-01T00:00:00.000Z'
+  };
+  const history = Array.from({ length: 10 }, (_, index) => ({
+    ...primary,
+    imageId: imageId(`group-history-${index}`),
+    parentImageId: primaryId,
+    storedStatus: 'history',
+    lineageStatus: 'ok',
+    createdAt: `2026-08-${String(index + 2).padStart(2, '0')}T00:00:00.000Z`
+  }));
+  const turnaround = [1, 2].map((day) => ({
+    ...primary,
+    imageId: imageId(`group-turnaround-${day}`),
+    parentImageId: primaryId,
+    outputPurpose: 'turnaround',
+    derivation: {
+      presetId: 'character-turnaround',
+      presetVersion: 1,
+      presetTitle: '角色三视图',
+      outputPurpose: 'turnaround'
+    },
+    storedStatus: 'pending',
+    lineageStatus: 'ok',
+    createdAt: `2026-08-${20 + day}T00:00:00.000Z`
+  }));
+  const index = {
+    receipts: [primary, ...history, ...turnaround],
+    currentByAsset: { [primary.assetKey]: primaryId },
+    approvedImageIds: []
+  };
+  const gallery = await buildGalleryList({
+    projectId: 'project-a',
+    index,
+    loadReceipt: async (receipt) => receipt
+  });
+  const [asset] = gallery.assets;
+  assert.equal(asset.derivationMembers.length, 1);
+  assert.equal(asset.derivationMembers[0].imageId, turnaround[1].imageId);
+  assert.equal(asset.derivationMembers[0].derivationPresetId, 'character-turnaround');
+  assert.equal(asset.derivationMembers[0].derivationTitle, '角色三视图');
+  assert.equal(asset.versions.some((version) => version.imageId === turnaround[1].imageId), true);
+  assert.equal(asset.versions.length, 8);
 });
 
 test('ordinary generation events suppress only their exact historical alias and can rebuild after receipt loss', async (t) => {

@@ -42,6 +42,8 @@ export const toIndexReceipt = (receipt) => Object.freeze({
   assetName: receipt.assetName,
   assetType: receipt.assetType,
   parentImageId: receipt.parentImageId,
+  outputPurpose: receipt.outputPurpose ?? 'primary',
+  derivation: receipt.derivation ?? null,
   backend: receipt.backend,
   promptSource: receipt.promptSource,
   promptAvailable: promptAvailable(receipt),

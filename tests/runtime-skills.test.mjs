@@ -32,7 +32,7 @@ test('software-level skills are separate, fingerprinted and keep ImageGen out of
     'utf8'
   );
   const imagegen = await readFile(path.join(skillRoot, 'ka-builtin-imagegen', 'SKILL.md'), 'utf8');
-  assert.equal(registry.skills['ka-builtin-imagegen'].revision, 11);
+  assert.equal(registry.skills['ka-builtin-imagegen'].revision, 13);
   assert.match(pipeline, /禁止领取内置出图任务/u);
   assert.match(pipeline, /ka-episode-asset-analysis/u);
   assert.doesNotMatch(pipeline, /asset-type-rules\.md|prompt-writing\.md/u);
@@ -47,10 +47,13 @@ test('software-level skills are separate, fingerprinted and keep ImageGen out of
   assert.match(imagegen, /promptSpec\.agentPlaceholderContract/u);
   assert.match(imagegen, /即使为空也不得补写、润色或重算/u);
   assert.match(imagegen, /`revision-worker`/u);
+  assert.match(imagegen, /job\.operation="derivation"/u);
+  assert.match(imagegen, /job\.outputPurpose="turnaround"/u);
   assert.match(imagegen, /get_next_image_revision_job\.mjs/u);
   assert.match(imagegen, /update_image_revision_progress\.mjs/u);
   assert.match(imagegen, /恰好为 `\[job\.sourceImage\]`/u);
   assert.match(imagegen, /usedPrompt.*逐字精确 Prompt/su);
+  assert.match(imagegen, /禁止改写以下任何文本，使用 image_gen 生成/u);
   assert.match(imagegen, /禁止把长 Prompt 放入 shell 参数/u);
   assert.match(imagegen, /image-generation-worker-receipt/u);
   assert.match(imagegen, /resumePhase/u);

@@ -60,6 +60,7 @@ const batchStatus = {
   version: 1,
   projectId: 'project-a',
   batchId,
+  kind: 'revision',
   status: 'waiting_idle',
   reason: 'pipeline_locked',
   message: 'waiting for the project pipeline lock',
@@ -93,6 +94,7 @@ test('gallery adapter loads safe summaries and fetches one full prompt only on d
   assert.equal(result.assets[0].versions[0].promptPreview, originalVersion.promptPreview);
   assert.equal(result.assets[0].versions[1].promptPreview, null);
   assert.equal(result.assets[0].versions[0].revisionInstruction, null);
+  assert.deepEqual(result.assets[0].derivationMembers, []);
   assert.equal(Object.hasOwn(result.assets[0].versions[0], 'prompt'), false);
   assert.equal((await adapter.getImageDetail({ projectId: 'project-a', imageId: originalImageId })).prompt, imageDetail.prompt);
   assert.deepEqual(calls.map(({ url, init }) => [url, init.method]), [
@@ -107,6 +109,25 @@ test('gallery adapter loads safe summaries and fetches one full prompt only on d
     adapter.thumbnailUrl({ projectId: 'project-a', imageId: originalImageId }),
     `/api/projects/project-a/gallery/${originalImageId}/thumbnail`
   );
+});
+
+test('gallery adapter derives grouped members from legacy inline derivation summaries', async () => {
+  const legacyTurnaround = {
+    ...revisionVersion,
+    outputPurpose: 'turnaround',
+    derivationTitle: '角色三视图'
+  };
+  const adapter = new GalleryAdapter({
+    fetchImpl: async () => response({ ok: true, data: {
+      version: 1,
+      projectId: 'project-a',
+      assets: [{ ...asset, versions: [originalVersion, legacyTurnaround] }]
+    } })
+  });
+  const result = await adapter.getState({ projectId: 'project-a' });
+  assert.equal(result.assets[0].derivationMembers.length, 1);
+  assert.equal(result.assets[0].derivationMembers[0].imageId, legacyTurnaround.imageId);
+  assert.equal(result.assets[0].derivationMembers[0].derivationPresetId, null);
 });
 
 test('gallery adapter requests and validates bounded server-side pages', async () => {
@@ -208,6 +229,39 @@ test('gallery adapter binds current-version and revision mutations to project an
           currentImageId: revisionImageId
         } });
       }
+      if (url.endsWith('/derivation-presets')) {
+        return response({ ok: true, data: {
+          version: 1,
+          presets: [{
+            id: 'character-turnaround',
+            version: 1,
+            title: '角色三视图',
+            assetType: 'characters',
+            sourcePurpose: 'primary',
+            outputPurpose: 'turnaround',
+            description: '固定三视图预设'
+          }]
+        } });
+      }
+      if (url.endsWith('/derivations')) {
+        return response({ ok: true, data: {
+          version: 1,
+          projectId: 'project-a',
+          batchId,
+          status: 'queued',
+          imageIds: [childImageId],
+          preset: {
+            id: 'character-turnaround',
+            version: 1,
+            title: '角色三视图',
+            assetType: 'characters',
+            sourcePurpose: 'primary',
+            outputPurpose: 'turnaround',
+            description: '固定三视图预设'
+          },
+           sourceImageIds: [originalImageId]
+        } });
+      }
       return response({ ok: true, data: {
         version: 1,
         projectId: 'project-a',
@@ -253,10 +307,24 @@ test('gallery adapter binds current-version and revision mutations to project an
     sessionDispatched: true,
     dispatchMode: 'codex-desktop-task'
   });
+  const presets = await adapter.listDerivationPresets({ projectId: 'project-a' });
+  assert.equal(presets.presets[0].id, 'character-turnaround');
+   const derivation = await adapter.createDerivation({
+     projectId: 'project-a',
+     imageIds: [originalImageId],
+     presetId: 'character-turnaround'
+   });
+   assert.deepEqual(derivation.sourceImageIds, [originalImageId]);
+   assert.deepEqual(JSON.parse(calls[3].init.body), {
+     imageIds: [originalImageId],
+     presetId: 'character-turnaround'
+   });
   assert.deepEqual(bridgeCalls, [{ projectId: 'project-a', batchId }]);
   assert.deepEqual(calls.map(({ url, init }) => [url, init.method]), [
     [`/api/projects/project-a/gallery/${revisionImageId}/current`, 'POST'],
-    ['/api/projects/project-a/gallery/revisions', 'POST']
+    ['/api/projects/project-a/gallery/revisions', 'POST'],
+    ['/api/projects/project-a/gallery/derivation-presets', 'GET'],
+    ['/api/projects/project-a/gallery/derivations', 'POST']
   ]);
 
   const browserOnly = new GalleryAdapter();

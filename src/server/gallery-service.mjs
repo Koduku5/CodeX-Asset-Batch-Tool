@@ -305,6 +305,9 @@ export function createGalleryService({
         const checkpoint = () => assertRootIdentityUnchanged(context);
         await checkpoint();
         const receipt = findReceipt(context.index, idValue);
+        if ((receipt.outputPurpose ?? 'primary') !== 'primary') {
+          fail('GALLERY_PURPOSE_NOT_CURRENT', '三视图衍生版本不能设为角色主图', { status: 409 });
+        }
         const nowIso = normalizeClock(clock);
         await updateCurrentState(
           projectRoot,

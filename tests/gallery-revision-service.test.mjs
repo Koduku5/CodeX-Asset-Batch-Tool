@@ -188,6 +188,124 @@ test('createBatch maps selected parent versions to new child jobs without changi
   assert.notDeepEqual(result.imageIds, [PARENT_A, PARENT_B]);
 });
 
+test('createDerivation binds every selected character source to one fixed turnaround batch', async () => {
+  let enqueueInput = null;
+  const service = makeService({
+    enqueueBatch: async (input) => {
+      enqueueInput = input;
+      return { batchId: BATCH_ID, items: [{ imageId: CHILD_A }, { imageId: CHILD_B }] };
+    }
+  });
+
+  assert.deepEqual(service.listDerivationPresets({ projectId: PROJECT_ID }), {
+    version: 1,
+    presets: [{
+      id: 'character-turnaround',
+      version: 1,
+      title: '角色三视图',
+      assetType: 'characters',
+      sourcePurpose: 'primary',
+      outputPurpose: 'turnaround',
+      description: '以选中的角色图为参考图 1，生成同一角色的正面、严格侧面和背面全身设定图。'
+    }]
+  });
+  const result = await service.createDerivation({
+    projectId: PROJECT_ID,
+    imageIds: [PARENT_A, PARENT_B],
+    presetId: 'character-turnaround'
+  });
+
+  assert.equal(result.batchId, BATCH_ID);
+  assert.deepEqual(result.imageIds, [CHILD_A, CHILD_B]);
+  assert.deepEqual(result.sourceImageIds, [PARENT_A, PARENT_B]);
+  assert.deepEqual(enqueueInput.requests, [
+    {
+      assetKey: 'characters:CHAR-0001',
+      assetId: 'CHAR-0001',
+      assetName: 'Alpha',
+      assetType: 'characters',
+      parentImageId: PARENT_A,
+      sourcePath: '输出/资产图/角色/CHAR-0001_Alpha.png',
+      sourceSha256: SHA_A,
+      sourceSize: SOURCE_SIZE_A,
+      projectRootIdentity: ROOT_IDENTITY,
+      basePrompt: 'exact parent prompt',
+      revisionInstruction: '内置衍生预设：角色三视图 v1',
+      presetSnapshot: { id: 'character-turnaround', version: 1, title: '角色三视图' }
+    },
+    {
+      assetKey: 'characters:CHAR-0002',
+      assetId: 'CHAR-0002',
+      assetName: 'Beta',
+      assetType: 'characters',
+      parentImageId: PARENT_B,
+      sourcePath: '输出/资产图/角色/CHAR-0002_Beta.png',
+      sourceSha256: SHA_B,
+      sourceSize: SOURCE_SIZE_B,
+      projectRootIdentity: ROOT_IDENTITY,
+      basePrompt: '',
+      revisionInstruction: '内置衍生预设：角色三视图 v1',
+      presetSnapshot: { id: 'character-turnaround', version: 1, title: '角色三视图' }
+    }
+  ]);
+});
+
+test('revising a derivation preserves its preset and output-purpose grouping', async () => {
+  let enqueueInput = null;
+  const service = makeService({
+    gallerySources: [{
+      ...sources[0],
+      outputPurpose: 'turnaround',
+      derivation: {
+        presetId: 'character-turnaround',
+        presetVersion: 1,
+        presetTitle: '角色三视图',
+        outputPurpose: 'turnaround'
+      }
+    }],
+    enqueueBatch: async (input) => {
+      enqueueInput = input;
+      return { batchId: BATCH_ID, items: [{ imageId: CHILD_A }] };
+    }
+  });
+
+  await service.createBatch({
+    projectId: PROJECT_ID,
+    imageIds: [PARENT_A],
+    instruction: '修正背面服装结构'
+  });
+
+  assert.equal(enqueueInput.requests[0].operation, 'derivation_revision');
+  assert.deepEqual(enqueueInput.requests[0].presetSnapshot, {
+    id: 'character-turnaround',
+    version: 1,
+    title: '角色三视图'
+  });
+});
+
+test('createDerivation rejects non-character and derived turnaround sources', async () => {
+  let enqueueCount = 0;
+  const unsupported = [
+    { source: { ...sources[0], assetType: 'props' }, code: 'DERIVATION_ASSET_UNSUPPORTED' },
+    { source: { ...sources[0], outputPurpose: 'turnaround' }, code: 'DERIVATION_SOURCE_UNSUPPORTED' }
+  ];
+  for (const entry of unsupported) {
+    const service = makeService({
+      gallerySources: [entry.source],
+      enqueueBatch: async () => { enqueueCount += 1; }
+    });
+    await assert.rejects(
+        service.createDerivation({
+          projectId: PROJECT_ID,
+          imageIds: [PARENT_A],
+          presetId: 'character-turnaround'
+        }),
+      (error) => error instanceof GalleryRevisionServiceError && error.code === entry.code
+    );
+  }
+  assert.equal(enqueueCount, 0);
+});
+
 test('createBatch preserves an integrity rejection from queue construction', async () => {
   const changed = Object.assign(new Error('source or project root changed'), {
     code: 'REVISION_SOURCE_CHANGED'

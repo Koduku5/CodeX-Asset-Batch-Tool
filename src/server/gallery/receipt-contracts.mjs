@@ -14,6 +14,7 @@ import {
 } from './constants.mjs';
 import { fail } from './errors.mjs';
 import { normalizeProjectRelativePath } from './path-safety.mjs';
+import { validateImageDerivationMetadata } from '../../../engine/scripts/lib/image-revision/derivation-presets.mjs';
 
 const TYPE_SET = new Set(GALLERY_TYPES);
 const BACKEND_SET = new Set(GALLERY_BACKENDS);
@@ -175,6 +176,17 @@ export const normalizeReceipt = (receipt, { snapshot, fallbackCreatedAt = null }
       fail('INVALID_GALLERY_RECEIPT', '图库 blobPath 与文件指纹不一致', { status: 422 });
     }
   }
+  let derivation = null;
+  if (isObject(receipt.derivation)) {
+    try {
+      derivation = validateImageDerivationMetadata(receipt.derivation);
+    } catch {
+      derivation = null;
+    }
+  }
+  if (Object.hasOwn(receipt, 'derivation') && receipt.derivation !== null && !derivation) {
+    fail('INVALID_GALLERY_RECEIPT', '图库衍生元数据无效', { status: 422 });
+  }
   return Object.freeze({
     version: GALLERY_VERSION,
     kind: 'gallery-image-receipt',
@@ -184,6 +196,8 @@ export const normalizeReceipt = (receipt, { snapshot, fallbackCreatedAt = null }
     assetName: asset.assetName,
     assetType: asset.assetType,
     parentImageId,
+    outputPurpose: derivation?.outputPurpose ?? 'primary',
+    derivation,
     backend: normalizeBackend(receipt.backend ?? receipt.origin?.backend),
     prompt,
     promptSource,

@@ -5,14 +5,16 @@ import test from 'node:test';
 const source = (path) => readFile(new URL(`../${path}`, import.meta.url), 'utf8');
 
 test('gallery UI uses server pages, thumbnails, and generation-bound version history', async () => {
-  const [hook, assetPages, versionPages, imageDetails, dialog, lightbox, grid] = await Promise.all([
+  const [hook, assetPages, versionPages, imageDetails, dialog, lightbox, grid, derivationDrawer, toolRail] = await Promise.all([
     source('src/ui/features/gallery/use-gallery.ts'),
     source('src/ui/features/gallery/use-gallery-asset-pages.ts'),
     source('src/ui/features/gallery/use-gallery-version-pages.ts'),
     source('src/ui/features/gallery/use-gallery-image-details.ts'),
     source('src/ui/features/gallery/gallery-dialog.tsx'),
     source('src/ui/features/gallery/gallery-lightbox.tsx'),
-    source('src/ui/features/gallery/gallery-grid.tsx')
+    source('src/ui/features/gallery/gallery-grid.tsx'),
+    source('src/ui/features/gallery/gallery-derivation-drawer.tsx'),
+    source('src/ui/features/gallery/gallery-tool-rail.tsx')
   ]);
   assert.match(hook, /useGalleryAssetPages/u);
   assert.match(hook, /useGalleryVersionPages/u);
@@ -45,14 +47,65 @@ test('gallery UI uses server pages, thumbnails, and generation-bound version his
   assert.match(lightbox, /loadMoreVersions/u);
   assert.match(lightbox, /detail\?\.revisionInstruction/u);
   assert.doesNotMatch(lightbox, /selectedVersion\.revisionInstruction/u);
-  assert.match(lightbox, /已加载 \{versions\.length\}/u);
-  assert.match(grid, /asset\.versionCount/u);
+  assert.match(lightbox, /groupVersions\(versions\)/u);
+  assert.match(lightbox, /view === "group"/u);
+  assert.match(lightbox, /groups\.length > 1 \? "group" : "detail"/u);
+  assert.match(lightbox, /<DialogDescription className="sr-only">选择要查看的图片/u);
+  assert.match(lightbox, /setView\("detail"\)/u);
+  assert.match(lightbox, /<ArrowLeft \/>图片组/u);
+  assert.match(lightbox, /groups\.length > 1 && \(/u);
+  assert.match(lightbox, /if \(groups\.length > 1\) setView\("group"\)/u);
+  assert.doesNotMatch(lightbox, />\{group\.label\}<|个\{activeGroup\.label\}版本|所属分组/u);
+  assert.doesNotMatch(lightbox, /图片用途分组/u);
+  assert.match(lightbox, /大图与历史版本/u);
+  assert.match(lightbox, /上一版本/u);
+  assert.match(lightbox, /下一版本/u);
+  assert.match(lightbox, /返修这张/u);
+  assert.match(lightbox, /md:grid-cols-\[minmax\(0,1fr\)_20rem\]/u);
+  assert.match(lightbox, /md:border-t-0 md:border-l/u);
+  assert.match(lightbox, /selectedVersion\.outputPurpose === "primary"/u);
+  assert.match(lightbox, /version\.derivationTitle/u);
+  assert.doesNotMatch(lightbox, /生成角色三视图/u);
+  assert.match(dialog, /GalleryDerivationDrawer/u);
+  assert.match(dialog, /GalleryToolRail/u);
+  assert.doesNotMatch(dialog, /<GalleryRevisionBatches/u);
+  assert.match(toolRail, /展开图库衍生功能/u);
+  assert.match(derivationDrawer, /adapter\.listDerivationPresets/u);
+  assert.match(derivationDrawer, /adapter\.createDerivation/u);
+  assert.match(derivationDrawer, /<Select value=\{presetId\}/u);
+  assert.match(derivationDrawer, /imageIds: compatibleAssets\.map/u);
+  assert.match(derivationDrawer, /asset\.assetType === preset\.assetType/u);
+  assert.match(derivationDrawer, /top-1\/2 left-0[\s\S]*-translate-y-1\/2/u);
+  assert.match(derivationDrawer, /aria-label="[^"]*衍生生成抽屉"/u);
+  assert.doesNotMatch(derivationDrawer, /兼容资产缩略图列表|图库已选|<article key=\{asset\.assetId\}/u);
+  assert.doesNotMatch(derivationDrawer, /TURNAROUND_PRESET_ID|character-turnaround/u);
+  assert.match(derivationDrawer, /图库衍生生成抽屉/u);
+  assert.match(derivationDrawer, /选择固定预设/u);
+  assert.match(grid, /asset\.derivationMembers/u);
+  assert.match(grid, /member\.outputPurpose === "turnaround"/u);
+  assert.match(grid, /turnaround && \(/u);
+  assert.doesNotMatch(grid, /尚未生成三视图/u);
+  assert.match(grid, /gridTemplateColumns/u);
+  assert.match(grid, /THUMBNAIL_HEIGHT_REM/u);
+  assert.match(grid, /flex flex-wrap items-start/u);
+  assert.match(grid, /h-40/u);
+  assert.match(grid, /onOpen=\{\(\) => onOpen\(asset\.assetId\)\}/u);
+  assert.doesNotMatch(grid, /onOpen\(primary\.imageId\)|onOpen\(turnaround\.imageId\)/u);
+  assert.match(grid, /object-contain/u);
+  assert.match(grid, /key=\{primary\.imageId\}/u);
+  assert.match(grid, /key=\{turnaround\.imageId\}/u);
+  assert.doesNotMatch(grid, /setLoaded\(false\)[\s\S]*\[version\.imageId\]/u);
+  assert.match(lightbox, /columns-2 gap-2[\s\S]*break-inside-avoid/u);
+  assert.doesNotMatch(grid, /blur-xl|opacity-25/u);
+  assert.doesNotMatch(grid, />主图<|>三视图<|>新</u);
+  assert.doesNotMatch(grid, /overflow-x-auto|编组成员/u);
+  assert.match(dialog, /<DialogDescription className="sr-only">/u);
+  assert.match(hook, /for \(const member of base\.derivationMembers\)/u);
 });
 
 test('revision watcher suspends closed idle polling, auto-dispatches queued batches, and bounds rendering', async () => {
-  const [watcher, batches, dialog] = await Promise.all([
+  const [watcher, dialog] = await Promise.all([
     source('src/ui/features/gallery/use-gallery-revision-batches.ts'),
-    source('src/ui/features/gallery/gallery-revision-batches.tsx'),
     source('src/ui/features/gallery/gallery-dialog.tsx')
   ]);
   assert.match(watcher, /batch\.status === "queued" && batch\.canDispatch/u);
@@ -63,8 +116,7 @@ test('revision watcher suspends closed idle polling, auto-dispatches queued batc
   assert.match(watcher, /\[batches, error, open, projectId, refresh\]/u);
   assert.match(watcher, /if \(projectId\) void refresh\(\)/u);
   assert.match(dialog, /void revisions\.refresh\(\)[\s\S]{0,80}setOpen\(true\)/u);
-  assert.match(batches, /batches\.slice\(0, 20\)/u);
-  assert.match(batches, /恢复派发/u);
+  assert.doesNotMatch(dialog, /<GalleryRevisionBatches/u);
 });
 
 test('gallery adapter keeps transport separate from response DTO validation', async () => {

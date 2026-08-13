@@ -30,6 +30,10 @@ import {
   workerReceiptRelativePath,
 } from "./paths.mjs";
 import { installGalleryBlob } from "./blob-store.mjs";
+import {
+  makeImageDerivationMetadata,
+  validateImageDerivationMetadata,
+} from "./derivation-presets.mjs";
 
 export const IMAGE_REVISION_WORKER_RECEIPT_KIND = "image-revision-worker-receipt";
 export const GALLERY_RECEIPT_KIND = "gallery-image-receipt";
@@ -170,8 +174,10 @@ export const validateGalleryReceipt = (value) => {
     "revisionInstruction", "inputFingerprint", "sourceFile", "file", "createdAt",
   ];
   const v2Keys = [...v1Keys, "blobPath"];
+  const v2DerivationKeys = [...v2Keys, "derivation"];
   const isV1 = value?.version === 1 && hasExactKeys(value, v1Keys);
-  const isV2 = value?.version === GALLERY_RECEIPT_VERSION && hasExactKeys(value, v2Keys);
+  const isV2 = value?.version === GALLERY_RECEIPT_VERSION
+    && (hasExactKeys(value, v2Keys) || hasExactKeys(value, v2DerivationKeys));
   if (
     (!isV1 && !isV2) ||
     value.kind !== GALLERY_RECEIPT_KIND ||
@@ -198,12 +204,12 @@ export const validateGalleryReceipt = (value) => {
   if (
     !hasExactKeys(value.origin, ["backend", "kind"]) ||
     !GALLERY_RECEIPT_BACKENDS.includes(value.origin.backend) ||
-    !["generation", "revision", "import"].includes(value.origin.kind)
+    !["generation", "revision", "derivation", "import"].includes(value.origin.kind)
   ) {
     throw new Error("图库图片收据来源无效");
   }
   if (
-    value.origin.kind === "revision" &&
+    ["revision", "derivation"].includes(value.origin.kind) &&
     (
       !IMAGE_ID_PATTERN.test(value.parentImageId) ||
       value.status !== "pending_review" ||
@@ -211,7 +217,19 @@ export const validateGalleryReceipt = (value) => {
       value.sourceFile === null
     )
   ) {
-    throw new Error("图库返修收据必须包含父版本、精确提示词和源文件");
+    throw new Error("图库返修或衍生收据必须包含父版本、精确提示词和源文件");
+  }
+  let derivation;
+  if (value.origin.kind === "derivation" || (
+    value.origin.kind === "revision" && Object.hasOwn(value, "derivation")
+  )) {
+    try {
+      derivation = validateImageDerivationMetadata(value.derivation);
+    } catch {
+      throw new Error("图库衍生收据元数据无效");
+    }
+  } else if (Object.hasOwn(value, "derivation")) {
+    throw new Error("非衍生图库收据不得包含衍生元数据");
   }
   const outputPath = toPosixRelativePath(value.outputPath, "图库输出路径");
   const sourcePath = value.sourceFile === null
@@ -221,7 +239,7 @@ export const validateGalleryReceipt = (value) => {
     allowEmpty: value.promptSource === "unavailable",
   });
   boundedExactString(value.revisionInstruction, "图库返修意见", 20_000, {
-    allowEmpty: value.origin.kind !== "revision",
+    allowEmpty: !["revision", "derivation"].includes(value.origin.kind),
   });
   validateFileRecord(value.file, FILE_KEYS, "图库输出文件");
   if (value.sourceFile !== null) validateFileRecord(value.sourceFile, SOURCE_FILE_KEYS, "图库源文件");
@@ -236,6 +254,7 @@ export const validateGalleryReceipt = (value) => {
     ...value,
     outputPath,
     ...(isV2 ? { blobPath } : {}),
+    ...(derivation ? { derivation } : {}),
     sourceFile: sourcePath === null ? null : { ...value.sourceFile, path: sourcePath },
   });
 };
@@ -255,6 +274,7 @@ export const makeGalleryImageReceipt = ({
   sourceFile = null,
   file,
   createdAt,
+  derivation = null,
 }) => validateGalleryReceipt({
   version: GALLERY_RECEIPT_VERSION,
   kind: GALLERY_RECEIPT_KIND,
@@ -273,6 +293,7 @@ export const makeGalleryImageReceipt = ({
   sourceFile,
   file,
   createdAt,
+  ...(derivation ? { derivation } : {}),
 });
 
 export const makeGalleryReceipt = ({ item, sourceSnapshot, outputSnapshot, usedPrompt, createdAt }) =>
@@ -286,7 +307,7 @@ export const makeGalleryReceipt = ({ item, sourceSnapshot, outputSnapshot, usedP
     },
     parentImageId: item.parentImageId,
     backend: "builtin",
-    originKind: "revision",
+    originKind: item.operation === "derivation" ? "derivation" : "revision",
     status: "pending_review",
     outputPath: item.outputPath,
     usedPrompt,
@@ -307,6 +328,16 @@ export const makeGalleryReceipt = ({ item, sourceSnapshot, outputSnapshot, usedP
       height: outputSnapshot.height,
     },
     createdAt,
+    ...(item.presetSnapshot
+      ? {
+          derivation: {
+            ...makeImageDerivationMetadata({
+              presetSnapshot: item.presetSnapshot,
+              outputPurpose: item.outputPurpose,
+            }),
+          },
+        }
+      : {}),
   });
 
 const readExistingGalleryReceipt = async (targetPath) => {

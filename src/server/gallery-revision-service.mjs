@@ -13,6 +13,7 @@ import {
   enqueueImageRevisionBatch,
   readImageRevisionQueue
 } from '../../engine/scripts/lib/image-revision/queue-store.mjs';
+import { createGalleryDerivationOperations } from './gallery-derivation-operations.mjs';
 import { identifyCanonicalProjectRoot } from './gallery/path-safety.mjs';
 
 const PROJECT_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/u;
@@ -202,10 +203,9 @@ export function createGalleryRevisionService({
     return identified;
   };
 
-  const createBatch = async ({ projectId, imageIds, instruction } = {}) => {
+  const resolveSelection = async ({ projectId, imageIds }) => {
     const id = requireProjectId(projectId);
     const selectedImageIds = requireImageIds(imageIds);
-    const revisionInstruction = requireInstruction(instruction);
     await materializeProjectRuntime({ projectId: id });
     const [project, sources] = await Promise.all([
       resolveRoot(id),
@@ -215,15 +215,21 @@ export function createGalleryRevisionService({
       !Array.isArray(sources)
       || sources.length !== selectedImageIds.length
       || sources.some((source, index) => (
-         source.imageId !== selectedImageIds[index]
-         || !samePath(source.projectRoot, project.projectRoot)
-         || typeof source.rootIdentity !== 'string'
-         || !source.rootIdentity
-         || source.rootIdentity !== project.rootIdentity
-       ))
+        source.imageId !== selectedImageIds[index]
+        || !samePath(source.projectRoot, project.projectRoot)
+        || typeof source.rootIdentity !== 'string'
+        || !source.rootIdentity
+        || source.rootIdentity !== project.rootIdentity
+      ))
     ) {
-      fail('REVISION_SOURCE_MISMATCH', '返修源图与当前项目不一致', { status: 409 });
+      fail('REVISION_SOURCE_MISMATCH', '所选图片与当前项目不一致', { status: 409 });
     }
+    return { id, selectedImageIds, project, sources };
+  };
+
+  const createBatch = async ({ projectId, imageIds, instruction } = {}) => {
+    const revisionInstruction = requireInstruction(instruction);
+    const { id, selectedImageIds, project, sources } = await resolveSelection({ projectId, imageIds });
     const batchId = makeBatchId();
     let enqueued;
     try {
@@ -241,7 +247,15 @@ export function createGalleryRevisionService({
           sourceSize: source.size,
           projectRootIdentity: source.rootIdentity,
           basePrompt: source.prompt ?? '',
-          revisionInstruction
+          revisionInstruction,
+          ...(source.derivation ? {
+            operation: 'derivation_revision',
+            presetSnapshot: {
+              id: source.derivation.presetId,
+              version: source.derivation.presetVersion,
+              title: source.derivation.presetTitle
+            }
+          } : {})
         }))
       });
     } catch (error) {
@@ -270,6 +284,14 @@ export function createGalleryRevisionService({
       imageIds: childImageIds
     };
   };
+
+  const derivations = createGalleryDerivationOperations({
+    assertProjectId: requireProjectId,
+    resolveSelection,
+    enqueueBatch,
+    makeBatchId,
+    fail
+  });
 
   const getBatchStatus = async ({ projectId, batchId } = {}) => {
     if (supervisor) return supervisor.getBatch({ projectId, batchId });
@@ -301,5 +323,12 @@ export function createGalleryRevisionService({
     return supervisor.requestRedispatch({ projectId, batchId });
   };
 
-  return Object.freeze({ createBatch, getBatchStatus, listBatchStatuses, redispatchBatch });
+  return Object.freeze({
+    createBatch,
+    createDerivation: derivations.createDerivation,
+    listDerivationPresets: derivations.listDerivationPresets,
+    getBatchStatus,
+    listBatchStatuses,
+    redispatchBatch
+  });
 }

@@ -1,11 +1,13 @@
 import * as React from "react"
 import {
+  ArrowLeft,
   ChevronLeft,
   ChevronRight,
   ClipboardCopy,
   ImageOff,
   LoaderCircle,
   RefreshCw,
+  Sparkles,
 } from "lucide-react"
 
 import { Badge } from "@/components/ui/badge"
@@ -39,12 +41,38 @@ const formatDateTime = (value: string) => new Intl.DateTimeFormat("zh-CN", {
   timeStyle: "short",
 }).format(new Date(value))
 
+type VersionGroup = {
+  id: string
+  label: string
+  versions: GalleryVersion[]
+}
+
+const groupLabel = (version: GalleryVersion) => version.outputPurpose === "primary"
+  ? "资产主图"
+  : version.derivationTitle ?? "其他衍生图"
+
+const groupId = (version: GalleryVersion) => version.outputPurpose === "primary"
+  ? "primary"
+  : `${version.outputPurpose}:${version.derivationTitle ?? "other"}`
+
+const groupVersions = (versions: readonly GalleryVersion[]): VersionGroup[] => {
+  const groups = new Map<string, VersionGroup>()
+  for (const version of versions) {
+    const id = groupId(version)
+    const existing = groups.get(id)
+    if (existing) existing.versions.push(version)
+    else groups.set(id, { id, label: groupLabel(version), versions: [version] })
+  }
+  return [...groups.values()].sort((left, right) => (
+    Number(left.id !== "primary") - Number(right.id !== "primary")
+    || left.label.localeCompare(right.label, "zh-CN")
+  ))
+}
+
 function VersionBadge({ version }: { version: GalleryVersion }) {
   const variant = version.reviewStatus === "pending"
-    ? "warning"
-    : version.reviewStatus === "current"
-      ? "success"
-      : "muted"
+    ? "info"
+    : version.reviewStatus === "current" ? "success" : "muted"
   return <Badge variant={variant}>{GALLERY_REVIEW_LABELS[version.reviewStatus]}</Badge>
 }
 
@@ -72,7 +100,6 @@ function PromptPanel({
       notify("提示词复制失败", "error")
     }
   }
-
   return (
     <section className="space-y-2" aria-labelledby="gallery-prompt-heading">
       <div className="flex items-center justify-between gap-2">
@@ -82,37 +109,23 @@ function PromptPanel({
             {GALLERY_PROMPT_SOURCE_LABELS[version.promptSource]}
           </p>
         </div>
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={() => void copy()}
-          disabled={!detail?.promptAvailable || loading}
-        >
+        <Button variant="outline" size="sm" onClick={() => void copy()} disabled={!detail?.promptAvailable || loading}>
           <ClipboardCopy />一键复制
         </Button>
       </div>
       {!version.promptAvailable ? (
-        <div className="rounded-lg border bg-muted/25 px-3 py-4 text-xs text-muted-foreground">
-          这个历史版本没有可恢复的提示词。
-        </div>
+        <div className="rounded-lg border bg-muted/25 px-3 py-4 text-xs text-muted-foreground">这个版本没有可恢复的提示词。</div>
       ) : loading && !detail ? (
         <div className="space-y-2 rounded-lg border p-3" aria-label="正在读取完整提示词">
-          <Skeleton className="h-3 w-full" />
-          <Skeleton className="h-3 w-5/6" />
-          <Skeleton className="h-3 w-2/3" />
+          <Skeleton className="h-3 w-full" /><Skeleton className="h-3 w-5/6" /><Skeleton className="h-3 w-2/3" />
         </div>
       ) : error ? (
         <div role="alert" className="rounded-lg border border-destructive/35 bg-destructive/8 p-3 text-xs">
-          <p>{error}</p>
-          <Button variant="outline" size="sm" className="mt-2" onClick={load}><RefreshCw />重试</Button>
+          <p>{error}</p><Button variant="outline" size="sm" className="mt-2" onClick={load}><RefreshCw />重试</Button>
         </div>
       ) : detail ? (
-        <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-lg border bg-muted/20 p-3 font-sans text-[11px] leading-relaxed">
-          {detail.prompt}
-        </pre>
-      ) : (
-        <p className="rounded-lg border p-3 text-xs text-muted-foreground">正在准备提示词详情…</p>
-      )}
+        <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-lg border bg-muted/20 p-3 font-sans text-[11px] leading-relaxed">{detail.prompt}</pre>
+      ) : <p className="rounded-lg border p-3 text-xs text-muted-foreground">正在准备提示词详情…</p>}
     </section>
   )
 }
@@ -132,6 +145,7 @@ export function GalleryLightbox({
   detailErrors,
   loadImageDetail,
   onSetCurrent,
+  onRevise,
   updatingImageId,
   notify,
 }: {
@@ -149,144 +163,178 @@ export function GalleryLightbox({
   detailErrors: ReadonlyMap<string, string>
   loadImageDetail: (imageId: string) => Promise<GalleryImageDetail | null>
   onSetCurrent: (asset: GalleryAsset, imageId: string) => Promise<boolean>
+  onRevise: (asset: GalleryAsset, imageId: string) => void
   updatingImageId: string | null
   notify: GalleryNotify
 }) {
+  const [view, setView] = React.useState<"group" | "detail">("group")
   const [selectedImageId, setSelectedImageId] = React.useState<string | null>(null)
   const [imageFailed, setImageFailed] = React.useState(false)
   const versions = React.useMemo(
-    () => [...(asset?.versions ?? [])].sort((left, right) => Date.parse(left.createdAt) - Date.parse(right.createdAt)),
+    () => [...(asset?.versions ?? [])].sort((left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt)),
     [asset?.versions],
   )
-  const selectedIndex = Math.max(0, versions.findIndex((version) => version.imageId === selectedImageId))
-  const selectedVersion = versions[selectedIndex] ?? null
+  const groups = React.useMemo(() => groupVersions(versions), [versions])
+  const selectedVersion = versions.find((version) => version.imageId === selectedImageId) ?? versions[0] ?? null
+  const activeGroup = groups.find((group) => group.versions.some(
+    (version) => version.imageId === selectedVersion?.imageId,
+  )) ?? groups[0] ?? null
+  const versionIndex = Math.max(0, activeGroup?.versions.findIndex((version) => version.imageId === selectedVersion?.imageId) ?? 0)
 
   React.useEffect(() => {
-    if (open && asset) setSelectedImageId(asset.currentImageId)
-    else setSelectedImageId(null)
-  }, [asset?.assetId, open])
+    if (open && asset) {
+      setView(groups.length > 1 ? "group" : "detail")
+      setSelectedImageId(asset.currentImageId)
+    }
+    else {
+      setView("group")
+      setSelectedImageId(null)
+    }
+  }, [asset?.assetId, groups.length, open])
 
   React.useEffect(() => {
     setImageFailed(false)
     if (selectedVersion) void loadImageDetail(selectedVersion.imageId)
   }, [loadImageDetail, selectedVersion?.imageId])
 
-  const move = React.useCallback((offset: number) => {
-    if (!versions.length) return
-    const nextIndex = (selectedIndex + offset + versions.length) % versions.length
-    setSelectedImageId(versions[nextIndex].imageId)
-  }, [selectedIndex, versions])
+  const moveVersion = React.useCallback((offset: number) => {
+    if (!activeGroup?.versions.length) return
+    const nextIndex = (versionIndex + offset + activeGroup.versions.length) % activeGroup.versions.length
+    setSelectedImageId(activeGroup.versions[nextIndex]!.imageId)
+  }, [activeGroup, versionIndex])
 
   React.useEffect(() => {
-    if (!open || versions.length < 2) return
+    if (!open || (activeGroup?.versions.length ?? 0) < 2) return
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return
       if (event.target instanceof HTMLElement && event.target.closest("input, textarea, select")) return
       event.preventDefault()
-      move(event.key === "ArrowLeft" ? -1 : 1)
+      moveVersion(event.key === "ArrowLeft" ? -1 : 1)
     }
     window.addEventListener("keydown", onKeyDown)
     return () => window.removeEventListener("keydown", onKeyDown)
-  }, [move, open, versions.length])
+  }, [activeGroup?.versions.length, moveVersion, open])
 
-  if (!asset || !selectedVersion) return null
+  if (!asset || !selectedVersion || !activeGroup) return null
   const detail = detailsByImageId.get(selectedVersion.imageId)
   const detailLoading = detailLoadingIds.has(selectedVersion.imageId)
   const detailError = detailErrors.get(selectedVersion.imageId)
   const hasIntegrityFailure = selectedVersion.integrityStatus !== "available"
   const hasLineageFailure = !["root", "ok"].includes(selectedVersion.lineageStatus)
 
+  if (view === "group") {
+    return (
+      <Dialog open={open} onOpenChange={onOpenChange}>
+        <DialogContent className="grid max-h-[min(92dvh,48rem)] max-w-[min(94vw,58rem)] grid-rows-[auto_minmax(0,1fr)] gap-0 overflow-hidden p-0 sm:p-0">
+          <DialogHeader className="border-b px-5 py-4 sm:px-6">
+            <div className="flex flex-wrap items-center gap-2">
+              <DialogTitle>{asset.assetName}</DialogTitle>
+              <Badge variant="outline" className="font-mono">{asset.assetId}</Badge>
+            </div>
+            <DialogDescription className="sr-only">选择要查看的图片。</DialogDescription>
+          </DialogHeader>
+          <ScrollArea className="min-h-0">
+            <div className="columns-2 gap-2 p-3 sm:columns-3 sm:p-4">
+              {groups.map((group) => {
+                const cover = group.id === "primary"
+                  ? group.versions.find((version) => version.imageId === asset.currentImageId) ?? group.versions[0]!
+                  : group.versions[0]!
+                return (
+                  <button
+                    type="button"
+                    key={group.id}
+                    className="group mb-2 block w-full break-inside-avoid overflow-hidden rounded-lg bg-transparent text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+                    onClick={() => {
+                      setSelectedImageId(cover.imageId)
+                      setView("detail")
+                    }}
+                    aria-label={`查看${group.label}`}
+                  >
+                    <span className="relative block overflow-hidden">
+                      <img
+                        src={thumbnailUrl(cover.imageId)}
+                        alt={`${asset.assetName}，${group.label}`}
+                        className="block h-auto w-full transition-[filter,transform] duration-200 group-hover:scale-[1.01] group-hover:brightness-95"
+                      />
+                    </span>
+                  </button>
+                )
+              })}
+            </div>
+          </ScrollArea>
+        </DialogContent>
+      </Dialog>
+    )
+  }
+
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (next) return
+        if (groups.length > 1) setView("group")
+        else onOpenChange(false)
+      }}
+    >
       <DialogContent className="grid h-[min(96dvh,64rem)] max-w-[min(98vw,96rem)] grid-rows-[auto_minmax(0,1fr)] gap-0 overflow-hidden p-0 sm:p-0">
         <DialogHeader className="border-b px-5 py-4 sm:px-6">
           <div className="flex flex-wrap items-center gap-2">
+            {groups.length > 1 && (
+              <Button variant="ghost" size="sm" className="-ml-2" onClick={() => setView("group")}>
+                <ArrowLeft />图片组
+              </Button>
+            )}
             <DialogTitle>{asset.assetName}</DialogTitle>
             <Badge variant="outline" className="font-mono">{asset.assetId}</Badge>
             <VersionBadge version={selectedVersion} />
-            {hasIntegrityFailure && (
-              <Badge variant="destructive">{GALLERY_INTEGRITY_LABELS[selectedVersion.integrityStatus]}</Badge>
-            )}
-            {hasLineageFailure && (
-              <Badge variant="warning">{GALLERY_LINEAGE_LABELS[selectedVersion.lineageStatus]}</Badge>
-            )}
+            {hasIntegrityFailure && <Badge variant="destructive">{GALLERY_INTEGRITY_LABELS[selectedVersion.integrityStatus]}</Badge>}
+            {hasLineageFailure && <Badge variant="warning">{GALLERY_LINEAGE_LABELS[selectedVersion.lineageStatus]}</Badge>}
           </div>
           <DialogDescription>
-            已加载 {versions.length} / {asset.versionCount} 个版本 · {formatDateTime(selectedVersion.createdAt)}
+            {activeGroup.versions.length} 个版本 · {formatDateTime(selectedVersion.createdAt)}
           </DialogDescription>
         </DialogHeader>
 
-        <div className="grid min-h-0 grid-rows-[minmax(16rem,55%)_minmax(0,45%)] overflow-hidden lg:grid-cols-[minmax(0,1fr)_23rem] lg:grid-rows-1">
-          <section className="grid min-h-0 grid-rows-[minmax(0,1fr)_5.5rem] bg-neutral-950" aria-label="大图与版本时间线">
-            <div className="relative grid min-h-0 place-items-center overflow-hidden p-4">
+        <div className="grid min-h-0 grid-rows-[minmax(16rem,55%)_minmax(0,45%)] overflow-hidden md:grid-cols-[minmax(0,1fr)_20rem] md:grid-rows-1 xl:grid-cols-[minmax(0,1fr)_23rem]">
+          <section className="grid min-h-0 grid-rows-[minmax(0,1fr)_auto_auto] bg-neutral-950" aria-label="大图与历史版本">
+            <div className="relative min-h-0 overflow-hidden">
               {hasIntegrityFailure || imageFailed ? (
-                <div className="text-center text-sm text-neutral-400">
-                  <ImageOff className="mx-auto mb-2 size-10" />
-                  {hasIntegrityFailure
-                    ? GALLERY_INTEGRITY_LABELS[selectedVersion.integrityStatus]
-                    : "图片读取失败"}
+                <div className="absolute inset-4 grid place-items-center text-center text-sm text-neutral-400">
+                  <div><ImageOff className="mx-auto mb-2 size-10" />{hasIntegrityFailure ? GALLERY_INTEGRITY_LABELS[selectedVersion.integrityStatus] : "图片读取失败"}</div>
                 </div>
               ) : (
-                <img
-                  key={selectedVersion.imageId}
-                  src={imageUrl(selectedVersion.imageId)}
-                  alt={`${asset.assetName}，所选版本`}
-                  loading="eager"
-                  decoding="async"
-                  className="max-h-full max-w-full object-contain shadow-2xl"
-                  onError={() => setImageFailed(true)}
-                />
-              )}
-              {versions.length > 1 && (
-                <>
-                  <Button variant="secondary" size="icon" className="absolute left-3 rounded-full opacity-90" onClick={() => move(-1)} aria-label="查看上一个版本"><ChevronLeft /></Button>
-                  <Button variant="secondary" size="icon" className="absolute right-3 rounded-full opacity-90" onClick={() => move(1)} aria-label="查看下一个版本"><ChevronRight /></Button>
-                </>
+                <div className="absolute inset-4">
+                  <img key={selectedVersion.imageId} src={imageUrl(selectedVersion.imageId)} alt={`${asset.assetName}，${activeGroup.label}版本`} loading="eager" decoding="async" className="size-full object-contain drop-shadow-2xl" onError={() => setImageFailed(true)} />
+                </div>
               )}
             </div>
+
+            {activeGroup.versions.length > 1 && (
+              <div className="flex items-center justify-center gap-3 border-t border-white/12 bg-black/70 px-3 py-2">
+                <Button variant="secondary" size="sm" onClick={() => moveVersion(-1)}><ChevronLeft />上一版本</Button>
+                <span className="min-w-14 text-center text-xs text-neutral-300">{versionIndex + 1} / {activeGroup.versions.length}</span>
+                <Button variant="secondary" size="sm" onClick={() => moveVersion(1)}>下一版本<ChevronRight /></Button>
+              </div>
+            )}
+
             <div className="overflow-x-auto border-t border-white/12 bg-black/70 px-3 py-2">
-              <ol className="flex min-w-max items-center gap-2" aria-label="版本时间线">
-                {versions.map((version) => (
+              <ol className="flex min-w-max items-center gap-2" aria-label={`${activeGroup.label}版本时间线`}>
+                {activeGroup.versions.map((version) => (
                   <li key={version.imageId}>
-                    <button
-                      type="button"
-                      aria-current={version.imageId === selectedVersion.imageId ? "true" : undefined}
-                      onClick={() => setSelectedImageId(version.imageId)}
-                      className={cn(
-                        "relative h-16 w-20 overflow-hidden rounded-md border-2 border-transparent bg-neutral-900 transition-[border-color,opacity] hover:opacity-100 focus-visible:ring-2 focus-visible:ring-white",
-                        version.imageId === selectedVersion.imageId ? "border-primary opacity-100" : "opacity-65",
-                      )}
-                    >
-                      <img src={thumbnailUrl(version.imageId)} alt="图库版本缩略图" loading="lazy" decoding="async" className="size-full object-cover" />
-                      {version.reviewStatus === "current" && (
-                        <span className="absolute right-1 bottom-1 rounded bg-black/75 px-1 text-[9px] text-white">当前</span>
-                      )}
-                      {version.reviewStatus === "pending" && <span className="absolute top-1 left-1 size-2 rounded-full bg-warning" aria-label="待审核" />}
-                      {(version.integrityStatus !== "available" || !["root", "ok"].includes(version.lineageStatus)) && (
-                        <span className="absolute top-1 right-1 size-2 rounded-full bg-destructive" aria-label="版本完整性异常" />
-                      )}
+                    <button type="button" aria-current={version.imageId === selectedVersion.imageId ? "true" : undefined} onClick={() => setSelectedImageId(version.imageId)} className={cn("relative h-16 w-20 overflow-hidden rounded-md border-2 border-transparent bg-neutral-900 transition-[border-color,opacity] hover:opacity-100 focus-visible:ring-2 focus-visible:ring-white", version.imageId === selectedVersion.imageId ? "border-primary opacity-100" : "opacity-65")}>
+                      <img src={thumbnailUrl(version.imageId)} alt={`${activeGroup.label}版本缩略图`} loading="lazy" decoding="async" className="size-full object-cover" />
+                      {version.reviewStatus === "current" && <span className="absolute right-1 bottom-1 rounded bg-black/75 px-1 text-[9px] text-white">当前</span>}
+                      {(version.integrityStatus !== "available" || !["root", "ok"].includes(version.lineageStatus)) && <span className="absolute top-1 right-1 size-2 rounded-full bg-destructive" aria-label="版本完整性异常" />}
                     </button>
                   </li>
                 ))}
-                {(hasMoreVersions || versionsLoading) && (
-                  <li className="grid h-16 w-24 place-items-center">
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      disabled={versionsLoading}
-                      onClick={() => void loadMoreVersions()}
-                    >
-                      {versionsLoading && <LoaderCircle className="animate-spin" />}
-                      加载更早版本
-                    </Button>
-                  </li>
-                )}
+                {(hasMoreVersions || versionsLoading) && <li className="grid h-16 w-24 place-items-center"><Button variant="secondary" size="sm" disabled={versionsLoading} onClick={() => void loadMoreVersions()}>{versionsLoading && <LoaderCircle className="animate-spin" />}加载更早版本</Button></li>}
               </ol>
               {versionError && <p role="alert" className="mt-1 text-[10px] text-red-300">{versionError}</p>}
             </div>
           </section>
 
-          <ScrollArea className="min-h-0 border-t bg-background lg:border-t-0 lg:border-l">
+          <ScrollArea className="min-h-0 min-w-0 border-t bg-background md:border-t-0 md:border-l">
             <div className="space-y-5 p-5">
               <section className="space-y-2 text-xs" aria-labelledby="gallery-version-info-heading">
                 <h3 id="gallery-version-info-heading" className="font-semibold">版本信息</h3>
@@ -300,34 +348,23 @@ export function GalleryLightbox({
                 </dl>
               </section>
 
-              {detail?.revisionInstruction && (
-                <section className="space-y-2" aria-labelledby="gallery-revision-instruction-heading">
-                  <h3 id="gallery-revision-instruction-heading" className="text-xs font-semibold">本次返修意见</h3>
-                  <p className="whitespace-pre-wrap rounded-lg border border-warning/25 bg-warning/8 p-3 text-[11px] leading-relaxed">
-                    {detail.revisionInstruction}
-                  </p>
-                </section>
-              )}
+              {detail?.revisionInstruction && <section className="space-y-2" aria-labelledby="gallery-revision-instruction-heading"><h3 id="gallery-revision-instruction-heading" className="text-xs font-semibold">本次修改要求</h3><p className="whitespace-pre-wrap rounded-lg border border-warning/25 bg-warning/8 p-3 text-[11px] leading-relaxed">{detail.revisionInstruction}</p></section>}
 
-              <PromptPanel
-                version={selectedVersion}
-                detail={detail}
-                loading={detailLoading}
-                error={detailError}
-                load={() => void loadImageDetail(selectedVersion.imageId)}
-                notify={notify}
-              />
+              <PromptPanel version={selectedVersion} detail={detail} loading={detailLoading} error={detailError} load={() => void loadImageDetail(selectedVersion.imageId)} notify={notify} />
 
-              <Button
-                className="w-full"
-                onClick={() => void onSetCurrent(asset, selectedVersion.imageId)}
-                disabled={selectedVersion.imageId === asset.currentImageId || updatingImageId !== null}
-              >
-                {updatingImageId === selectedVersion.imageId && <LoaderCircle className="animate-spin" />}
-                {selectedVersion.imageId === asset.currentImageId ? "这是图库当前版本" : "设为当前版本"}
-              </Button>
+              <div className="grid gap-2">
+                <Button variant="outline" className="w-full" onClick={() => onRevise(asset, selectedVersion.imageId)}>
+                  <Sparkles />返修这张
+                </Button>
+                {selectedVersion.outputPurpose === "primary" && (
+                  <Button className="w-full" onClick={() => void onSetCurrent(asset, selectedVersion.imageId)} disabled={selectedVersion.imageId === asset.currentImageId || updatingImageId !== null}>
+                    {updatingImageId === selectedVersion.imageId && <LoaderCircle className="animate-spin" />}
+                    {selectedVersion.imageId === asset.currentImageId ? "这是图库当前主图" : "设为当前主图"}
+                  </Button>
+                )}
+              </div>
               <p className="text-[10px] leading-relaxed text-muted-foreground">
-                此操作只改变图库的当前版本，不会替换正式输出文件。
+                {selectedVersion.outputPurpose === "primary" ? "设置当前主图只改变图库选择，不会替换正式输出文件。" : "衍生结果独立归入对应功能分组，不会替换资产主图。"}
               </p>
             </div>
           </ScrollArea>

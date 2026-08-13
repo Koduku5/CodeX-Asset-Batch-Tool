@@ -155,6 +155,8 @@ export function createGalleryReadOperations({
         prompt: receipt.prompt,
         promptSource: receipt.promptSource,
         parentImageId: receipt.parentImageId,
+        outputPurpose: receipt.outputPurpose ?? 'primary',
+        derivation: receipt.derivation ?? null,
         createdAt: receipt.createdAt
       });
     })));

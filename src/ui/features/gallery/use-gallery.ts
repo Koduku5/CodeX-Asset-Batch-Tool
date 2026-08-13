@@ -39,6 +39,7 @@ export function useGallery({
     () => new Map(),
   )
   const contextVersion = React.useRef(0)
+  const selectionAnchorImageId = React.useRef<string | null>(null)
   const activeProjectId = React.useRef(projectId)
   activeProjectId.current = projectId
   const knownAssets = React.useRef(new Map<string, GalleryAsset>())
@@ -50,6 +51,7 @@ export function useGallery({
     contextVersion.current += 1
     knownAssets.current.clear()
     versionRequests.current.clear()
+    selectionAnchorImageId.current = null
     setSelectedImageIds(new Set())
     setLightboxAssetId(null)
     setUpdatingImageId(null)
@@ -106,10 +108,14 @@ export function useGallery({
     const base = knownAssets.current.get(lightboxAssetId)
     if (!base) return null
     const loaded = versionPages.get(lightboxAssetId)
+    const baseVersions = new Map(base.versions.map((version) => [version.imageId, version]))
+    for (const member of base.derivationMembers) baseVersions.set(member.imageId, member)
     if (!loaded || (base.versionGeneration
-      && loaded.generation !== base.versionGeneration)) return base
+      && loaded.generation !== base.versionGeneration)) {
+      return { ...base, versions: [...baseVersions.values()] }
+    }
     const versions = new Map(loaded.versions.map((version) => [version.imageId, version]))
-    for (const version of base.versions) versions.set(version.imageId, version)
+    for (const version of baseVersions.values()) versions.set(version.imageId, version)
     return { ...base, versionCount: loaded.total, versions: [...versions.values()] }
   }, [lightboxAssetId, state?.assets, versionPages])
   const selectedAssets = React.useMemo(() => {
@@ -131,18 +137,71 @@ export function useGallery({
     })
   }, [])
 
-  const toggleSelection = React.useCallback((imageId: string, checked: boolean) => {
-    if (checked && !selectedImageIds.has(imageId) && selectedImageIds.size >= 50) {
-      notify("单次返修最多选择 50 张图片", "warning")
-      return
+  const toggleSelection = React.useCallback((
+    imageId: string,
+    checked: boolean,
+    selectRange = false,
+  ) => {
+    const visibleImageIds = visibleAssets.map((asset) => asset.currentImageId)
+    const anchorIndex = selectionAnchorImageId.current
+      ? visibleImageIds.indexOf(selectionAnchorImageId.current)
+      : -1
+    const targetIndex = visibleImageIds.indexOf(imageId)
+    const hasRange = selectRange && anchorIndex >= 0 && targetIndex >= 0
+    const affectedImageIds = hasRange
+      ? visibleImageIds.slice(
+          Math.min(anchorIndex, targetIndex),
+          Math.max(anchorIndex, targetIndex) + 1,
+        )
+      : [imageId]
+    const additions = checked
+      ? affectedImageIds.filter((candidate) => !selectedImageIds.has(candidate))
+      : []
+    if (selectedImageIds.size + additions.length > 50) {
+      notify("单次批量操作最多选择 50 张图片，已保留前 50 张", "warning")
     }
     setSelectedImageIds((current) => {
       const next = new Set(current)
-      if (checked) next.add(imageId)
-      else next.delete(imageId)
+      for (const affectedImageId of affectedImageIds) {
+        if (checked) {
+          if (next.size >= 50) break
+          next.add(affectedImageId)
+        } else {
+          next.delete(affectedImageId)
+        }
+      }
       return next
     })
-  }, [notify, selectedImageIds])
+    if (!hasRange) selectionAnchorImageId.current = imageId
+  }, [notify, selectedImageIds, visibleAssets])
+
+  const selectVisibleAssets = React.useCallback((checked: boolean) => {
+    const visibleImageIds = visibleAssets.map((asset) => asset.currentImageId)
+    if (checked) {
+      const additions = visibleImageIds.filter((imageId) => !selectedImageIds.has(imageId))
+      if (selectedImageIds.size + additions.length > 50) {
+        notify("单次批量操作最多选择 50 张图片，已保留前 50 张", "warning")
+      }
+    }
+    setSelectedImageIds((current) => {
+      const next = new Set(current)
+      for (const imageId of visibleImageIds) {
+        if (checked) {
+          if (next.size >= 50) break
+          next.add(imageId)
+        } else {
+          next.delete(imageId)
+        }
+      }
+      return next
+    })
+    selectionAnchorImageId.current = checked ? visibleImageIds[0] ?? null : null
+  }, [notify, selectedImageIds, visibleAssets])
+
+  const clearSelection = React.useCallback(() => {
+    selectionAnchorImageId.current = null
+    setSelectedImageIds(new Set())
+  }, [])
 
   const setCurrentVersion = React.useCallback(async (asset: GalleryAsset, imageId: string) => {
     if (!projectId || activeProjectId.current !== projectId || imageId === asset.currentImageId) {
@@ -160,6 +219,9 @@ export function useGallery({
         next.delete(asset.currentImageId)
         return next
       })
+      if (selectionAnchorImageId.current === asset.currentImageId) {
+        selectionAnchorImageId.current = null
+      }
       const base = knownAssets.current.get(asset.assetId) ?? asset
       const selected = asset.versions.find((version) => version.imageId === imageId)
       const summaryVersions = [
@@ -213,7 +275,7 @@ export function useGallery({
   }, [adapter, loadAssetVersions, loadPage, notify, projectId, setState])
 
   return {
-    clearSelection: () => setSelectedImageIds(new Set()),
+    clearSelection,
     ...imageDetails,
     enabledTypes,
     error,
@@ -248,8 +310,13 @@ export function useGallery({
     refreshing,
     selectedAssets,
     selectedImageIds,
+    selectVisibleAssets,
     setCurrentVersion,
-    setLightboxOpen: (next: boolean) => !next && setLightboxAssetId(null),
+    setLightboxOpen: (next: boolean) => {
+      if (!next) {
+        setLightboxAssetId(null)
+      }
+    },
     setQuery,
     state,
     toggleSelection,

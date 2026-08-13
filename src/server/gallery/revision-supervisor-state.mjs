@@ -148,6 +148,9 @@ export const summarizeRevisionBatches = (queue, progress) => {
       else counts.failed += 1;
     }
     group.counts = counts;
+    group.kind = group.items.every((item) => item.operation === 'derivation')
+      ? 'derivation'
+      : 'revision';
     group.activeState = activeState;
     group.lastActivityAt = lastActivityAt;
     group.createdAt = group.items.map((item) => item.createdAt).sort()[0];
@@ -187,6 +190,7 @@ const publicStatus = (projectId, group, record, { canDispatch = false, canRedisp
   version: 1,
   projectId,
   batchId: group.batchId,
+  kind: group.kind,
   status: record.status,
   reason: record.reason,
   message: record.message,
@@ -238,6 +242,7 @@ export function createRevisionSupervisorReconciler({
     const statuses = [];
     for (const group of summaries.groups) {
       const record = store.batches[group.batchId];
+      const batchLabel = group.kind === 'derivation' ? '衍生批次' : '返修批次';
       let canDispatch = false;
       let canRedispatch = false;
 
@@ -247,9 +252,9 @@ export function createRevisionSupervisorReconciler({
         record.dispatchExpiresAt = null;
         record.nextRetryAt = null;
         if (group.counts.completed > 0) {
-          updatePhase(record, 'review', 'pending_review', '返修结果已生成，等待图库审核', nowText);
+          updatePhase(record, 'review', 'pending_review', `${batchLabel}结果已生成，可在图库查看`, nowText);
         } else {
-          updatePhase(record, 'failed', 'terminal_failed', '返修批次已达到生成重试上限', nowText);
+          updatePhase(record, 'failed', 'terminal_failed', `${batchLabel}已达到生成重试上限`, nowText);
         }
       } else if (group.activeState) {
         const exactLock = lock?.kind === 'image_revision'
@@ -262,7 +267,7 @@ export function createRevisionSupervisorReconciler({
           && (recoverableWithoutLock || (exactLock && activityAge >= activeRedispatchMs));
         canDispatch = record.resumeRequested && canRedispatch;
         const message = exactLock
-          ? '返修批次正在执行'
+          ? `${batchLabel}正在执行`
           : recoverableWithoutLock
             ? '返修领取状态需要恢复派发'
             : '返修活动状态与流水线锁不一致，需要人工检查';
@@ -276,10 +281,10 @@ export function createRevisionSupervisorReconciler({
       } else if (dispatchExhausted(group)) {
         record.nextRetryAt = null;
         record.lastError = record.lastError || '连续派发后未观察到 Worker 领取';
-        updatePhase(record, 'failed', 'dispatch_retry_exhausted', '返修批次自动派发已达上限，可人工重派', nowText);
+        updatePhase(record, 'failed', 'dispatch_retry_exhausted', `${batchLabel}自动派发已达上限，可人工重派`, nowText);
         canRedispatch = true;
       } else if (group.batchId !== ownerBatchId) {
-        updatePhase(record, 'waiting_idle', 'earlier_batch_pending', '正在等待更早的返修批次结束', nowText);
+        updatePhase(record, 'waiting_idle', 'earlier_batch_pending', `正在等待更早的图片任务结束`, nowText);
       } else if (projectBusy) {
         updatePhase(record, 'waiting_idle', 'project_task_active', '正在等待项目后台任务结束', nowText);
       } else if (lock) {
@@ -293,7 +298,7 @@ export function createRevisionSupervisorReconciler({
         }
         const expiresAt = record.dispatchExpiresAt ? Date.parse(record.dispatchExpiresAt) : 0;
         if (expiresAt > nowDate.getTime()) {
-          updatePhase(record, 'dispatched', 'dispatch_in_flight', '返修批次已派发，正在等待 Worker 领取', nowText);
+          updatePhase(record, 'dispatched', 'dispatch_in_flight', `${batchLabel}已派发，正在等待 Worker 领取`, nowText);
           canRedispatch = true;
         } else {
           if (record.dispatchedAt && !record.nextRetryAt) {
@@ -307,7 +312,7 @@ export function createRevisionSupervisorReconciler({
             record.dispatchedAt = null;
             record.dispatchExpiresAt = null;
             record.nextRetryAt = null;
-            updatePhase(record, 'queued', 'queued', '返修批次已入队，可以派发', nowText);
+            updatePhase(record, 'queued', 'queued', `${batchLabel}已入队，可以派发`, nowText);
             canDispatch = true;
           }
         }

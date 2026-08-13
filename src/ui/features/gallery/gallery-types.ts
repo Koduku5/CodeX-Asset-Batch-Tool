@@ -26,6 +26,10 @@ export type GalleryVersion = {
   readonly height: number | null
   readonly integrityStatus: GalleryIntegrityStatus
   readonly lineageStatus: GalleryLineageStatus
+  readonly outputPurpose: string
+  readonly derivationPresetId: string | null
+  readonly derivationPresetVersion: number | null
+  readonly derivationTitle: string | null
 }
 
 export type GalleryAsset = {
@@ -36,6 +40,7 @@ export type GalleryAsset = {
   readonly pendingReviewCount: number
   readonly versionCount: number
   readonly versionGeneration: string | null
+  readonly derivationMembers: readonly GalleryVersion[]
   readonly versions: readonly GalleryVersion[]
 }
 
@@ -73,6 +78,26 @@ export type GalleryRevisionReceipt = {
   readonly imageIds: readonly string[]
 }
 
+export type GalleryDerivationPreset = {
+  readonly id: string
+  readonly version: number
+  readonly title: string
+  readonly assetType: GalleryAssetType
+  readonly sourcePurpose: string
+  readonly outputPurpose: string
+  readonly description: string
+}
+
+export type GalleryDerivationReceipt = {
+  readonly version: 1
+  readonly projectId: string
+  readonly batchId: string
+  readonly status: "queued"
+  readonly imageIds: readonly string[]
+  readonly preset: GalleryDerivationPreset
+  readonly sourceImageIds: readonly string[]
+}
+
 export type GalleryPage = {
   readonly version: 2
   readonly projectId: string
@@ -90,6 +115,7 @@ export type GalleryRevisionBatchStatus = {
   readonly version: 1
   readonly projectId: string
   readonly batchId: string
+  readonly kind: "revision" | "derivation"
   readonly status: "queued" | "waiting_idle" | "dispatched" | "active" | "review" | "failed"
   readonly reason:
     | "queued"
@@ -144,6 +170,14 @@ export type GalleryAdapterLike = {
     expectedGeneration?: string | null
   }): Promise<GalleryVersionPage>
   getImageDetail(input: { projectId: string; imageId: string }): Promise<GalleryImageDetail>
+  listDerivationPresets(input: {
+    projectId: string
+  }): Promise<{ version: 1; presets: readonly GalleryDerivationPreset[] }>
+  createDerivation(input: {
+    projectId: string
+    imageIds: string[]
+    presetId: string
+  }): Promise<GalleryDerivationReceipt>
   setCurrent(input: { projectId: string; imageId: string }): Promise<unknown>
   createRevision(input: {
     projectId: string

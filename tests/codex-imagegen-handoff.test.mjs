@@ -194,6 +194,8 @@ test('ready status is bounded and handoff persists only a project execution leas
   assert.match(handoff, /每次只通过 get_next_image_job\.mjs 原子领取一项/u);
   assert.match(handoff, /Codex 内置 image_gen/u);
   assert.match(handoff, /agentPlaceholderContract\.items.*清单外字段即使为空也不得修改/u);
+  assert.match(handoff, /禁止改写以下任何文本，使用 image_gen 生成/u);
+  assert.match(handoff, /实际 image_gen prompt 参数只能逐字使用代码块内部文本/u);
   assert.match(handoff, /update_image_progress\.mjs/u);
   assert.match(handoff, /执行会话编号："execution-[a-f0-9]{32}"/u);
   assert.match(handoff, /桌面宿主、\.NET bridge 和任何 SDK.*绝不能调用或模拟 image_gen/u);

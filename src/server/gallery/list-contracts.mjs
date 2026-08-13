@@ -86,7 +86,13 @@ const versionDto = (receipt, index, preview = null) => ({
   width: receipt.source.width ?? null,
   height: receipt.source.height ?? null,
   integrityStatus: receipt.integrityStatus,
-  lineageStatus: receipt.lineageStatus
+  lineageStatus: receipt.lineageStatus,
+  ...(receipt.outputPurpose !== 'primary' ? { outputPurpose: receipt.outputPurpose } : {}),
+  ...(receipt.derivation ? {
+    derivationPresetId: receipt.derivation.presetId,
+    derivationPresetVersion: receipt.derivation.presetVersion,
+    derivationTitle: receipt.derivation.presetTitle
+  } : {})
 });
 
 const versionGeneration = (versions, currentImageId) => {
@@ -131,10 +137,21 @@ const orderedAssets = ({ index, types, query }) => {
 };
 
 const assetSummaryDto = (entry, index, preview = null) => {
+  const derivationMemberReceipts = [];
+  const seenPresetIds = new Set();
+  for (const item of entry.versions) {
+    const presetId = item.derivation?.presetId;
+    if (!presetId || seenPresetIds.has(presetId)) continue;
+    seenPresetIds.add(presetId);
+    derivationMemberReceipts.push(item);
+  }
   const inlineVersions = [
     entry.versions.find((item) => item.imageId === entry.currentImageId),
+    ...derivationMemberReceipts,
     ...entry.versions.filter((item) => item.imageId !== entry.currentImageId)
-  ].filter(Boolean).slice(0, INLINE_GALLERY_VERSION_LIMIT);
+  ].filter((item, itemIndex, items) => (
+    item && items.findIndex((candidate) => candidate?.imageId === item.imageId) === itemIndex
+  )).slice(0, INLINE_GALLERY_VERSION_LIMIT);
   return {
     assetId: entry.current.assetId,
     assetName: entry.current.assetName,
@@ -143,6 +160,7 @@ const assetSummaryDto = (entry, index, preview = null) => {
     pendingReviewCount: entry.versions.filter((item) => reviewStatus(item, index) === 'pending').length,
     versionCount: entry.versions.length,
     versionGeneration: versionGeneration(entry.versions, entry.currentImageId),
+    derivationMembers: derivationMemberReceipts.map((item) => versionDto(item, index)),
     versions: inlineVersions.map((item) => versionDto(
       item,
       index,

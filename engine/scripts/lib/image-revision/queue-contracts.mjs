@@ -18,6 +18,12 @@ import {
   createRevisionBatchId,
   isIsoDateTime,
 } from "./constants.mjs";
+import {
+  buildImageDerivationPrompt,
+  makeImageDerivationPresetSnapshot,
+  resolveImageDerivationPresetVersion,
+  validateImageDerivationPresetSnapshot,
+} from "./derivation-presets.mjs";
 import { readProjectRootIdentity, readRevisionSourceSnapshot } from "./file-contracts.mjs";
 import {
   getImageRevisionPaths,
@@ -53,6 +59,13 @@ export const IMAGE_REVISION_ITEM_KEYS = Object.freeze([
   "outputPath",
   "inputFingerprint",
   "createdAt",
+]);
+
+export const IMAGE_DERIVATION_ITEM_KEYS = Object.freeze([
+  ...IMAGE_REVISION_ITEM_KEYS,
+  "operation",
+  "outputPurpose",
+  "presetSnapshot",
 ]);
 
 const LEGACY_IMAGE_REVISION_ITEM_KEYS = Object.freeze(
@@ -102,17 +115,22 @@ const fingerprintPayload = (item, keys = IMAGE_REVISION_ITEM_KEYS) => Object.fro
 
 export const makeImageRevisionInputFingerprint = (item) =>
   canonicalSha256({
-    version: Object.hasOwn(item, "projectRootIdentity") ? 2 : 1,
+    version: Object.hasOwn(item, "presetSnapshot")
+      ? 3
+      : Object.hasOwn(item, "projectRootIdentity") ? 2 : 1,
     ...fingerprintPayload(
       item,
-      Object.hasOwn(item, "projectRootIdentity")
+      Object.hasOwn(item, "presetSnapshot")
+        ? IMAGE_DERIVATION_ITEM_KEYS
+        : Object.hasOwn(item, "projectRootIdentity")
         ? IMAGE_REVISION_ITEM_KEYS
         : LEGACY_IMAGE_REVISION_ITEM_KEYS,
     ),
   });
 
 export const validateImageRevisionQueueItem = (value) => {
-  const hasRootIdentity = hasExactKeys(value, IMAGE_REVISION_ITEM_KEYS);
+  const isDerivation = hasExactKeys(value, IMAGE_DERIVATION_ITEM_KEYS);
+  const hasRootIdentity = isDerivation || hasExactKeys(value, IMAGE_REVISION_ITEM_KEYS);
   if (!hasRootIdentity && !hasExactKeys(value, LEGACY_IMAGE_REVISION_ITEM_KEYS)) {
     throw new Error("图片返修队列项字段无效");
   }
@@ -151,8 +169,20 @@ export const validateImageRevisionQueueItem = (value) => {
     "返修最终提示词",
     MAX_REVISION_PROMPT_CHARS,
   );
+  if (isDerivation) {
+    if (!["derivation", "derivation_revision"].includes(item.operation)) {
+      throw new Error("图片衍生 operation 无效");
+    }
+    item.presetSnapshot = validateImageDerivationPresetSnapshot(item.presetSnapshot);
+    const preset = resolveImageDerivationPresetVersion(item.presetSnapshot);
+    if (item.outputPurpose !== preset.outputPurpose) {
+      throw new Error("图片衍生 outputPurpose 与预设不一致");
+    }
+  }
   if (
-    item.effectivePrompt !== buildEffectiveRevisionPrompt(item) ||
+    item.effectivePrompt !== (isDerivation && item.operation === "derivation"
+      ? buildImageDerivationPrompt(item)
+      : buildEffectiveRevisionPrompt(item)) ||
     item.outputPath !== makeRevisionOutputRelativePath(item)
   ) {
     throw new Error("返修最终提示词或输出路径不是受控派生值");
@@ -244,6 +274,20 @@ export const createImageRevisionQueueItems = async ({
       "返修意见",
       MAX_REVISION_INSTRUCTION_CHARS,
     );
+    const presetSnapshot = request.presetSnapshot === undefined
+      ? null
+      : validateImageDerivationPresetSnapshot(request.presetSnapshot);
+    const derivation = presetSnapshot
+      ? {
+          operation: request.operation === "derivation_revision"
+            ? "derivation_revision"
+            : "derivation",
+          outputPurpose: resolveImageDerivationPresetVersion(presetSnapshot).outputPurpose,
+          presetSnapshot: makeImageDerivationPresetSnapshot(
+            resolveImageDerivationPresetVersion(presetSnapshot),
+          ),
+        }
+      : null;
     const draft = {
       batchId,
       imageId,
@@ -255,9 +299,12 @@ export const createImageRevisionQueueItems = async ({
       projectRootIdentity,
       basePrompt,
       revisionInstruction,
-      effectivePrompt: buildEffectiveRevisionPrompt({ basePrompt, revisionInstruction }),
+      effectivePrompt: derivation?.operation === "derivation"
+        ? buildImageDerivationPrompt({ basePrompt, presetSnapshot: derivation.presetSnapshot })
+        : buildEffectiveRevisionPrompt({ basePrompt, revisionInstruction }),
       outputPath: makeRevisionOutputRelativePath({ ...identity, imageId }),
       createdAt: now,
+      ...(derivation ?? {}),
     };
     const item = validateImageRevisionQueueItem({
       ...draft,
@@ -271,4 +318,3 @@ export const createImageRevisionQueueItems = async ({
   }
   return { batchId, items };
 };
-
