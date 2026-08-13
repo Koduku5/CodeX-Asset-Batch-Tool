@@ -59,11 +59,13 @@ export function createGalleryService({
   if (typeof resolveProjectRoot !== 'function') throw new TypeError('resolveProjectRoot is required');
   if (typeof clock !== 'function') throw new TypeError('clock must be a function');
   const loadReceiptsImpl = dependencies.loadReceipts ?? loadReceipts;
+  const buildAndStoreIndexImpl = dependencies.buildAndStoreIndex ?? buildAndStoreIndex;
   const scanHistoricalImagesImpl = dependencies.scanHistoricalImages ?? scanHistoricalImages;
   const readVerifiedPngImpl = dependencies.readVerifiedPng ?? readVerifiedPng;
   const readStoredReceiptImpl = dependencies.readStoredReceipt ?? readStoredReceipt;
   const generateThumbnailImpl = dependencies.generateThumbnail;
   if (typeof loadReceiptsImpl !== 'function'
+    || typeof buildAndStoreIndexImpl !== 'function'
     || typeof scanHistoricalImagesImpl !== 'function'
     || typeof readVerifiedPngImpl !== 'function'
     || typeof readStoredReceiptImpl !== 'function'
@@ -107,7 +109,7 @@ export function createGalleryService({
       receipts.set(imported.imageId, imported);
     }
     await checkpoint();
-    const index = await buildAndStoreIndex(
+    const index = await buildAndStoreIndexImpl(
       projectRoot,
       paths,
       receipts,
@@ -183,7 +185,7 @@ export function createGalleryService({
     try {
       const checkpoint = () => assertRootIdentityUnchanged(context);
       await checkpoint();
-      const index = await buildAndStoreIndex(
+      const index = await buildAndStoreIndexImpl(
         context.projectRoot,
         context.paths,
         receipts,
@@ -319,13 +321,22 @@ export function createGalleryService({
         );
         await checkpoint();
         const receipts = new Map(context.index.receipts.map((item) => [item.imageId, item]));
-        const next = await rebuildAndCache(context, receipts, nowIso);
+        let next;
+        try {
+          next = await rebuildAndCache(context, receipts, nowIso);
+        } catch (error) {
+          if ([
+            'PROJECT_ROOT_CHANGED',
+            'PROJECT_ROOT_UNAVAILABLE',
+            'PROJECT_ROOT_UNSAFE'
+          ].includes(error?.code)) throw error;
+        }
         return {
           version: 1,
           projectId: id,
           assetId: receipt.assetId,
           imageId: receipt.imageId,
-          currentImageId: next.index.currentByAsset[receipt.assetKey]
+          currentImageId: next?.index.currentByAsset[receipt.assetKey] ?? receipt.imageId
         };
       });
     }, { invalidateOnError: true });

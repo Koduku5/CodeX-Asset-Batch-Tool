@@ -18,7 +18,10 @@ import {
   createGalleryService,
   GalleryServiceError
 } from '../src/server/gallery-service.mjs';
-import { loadReceipts } from '../src/server/gallery/gallery-index.mjs';
+import {
+  buildAndStoreIndex,
+  loadReceipts
+} from '../src/server/gallery/gallery-index.mjs';
 import { scanHistoricalImages } from '../src/server/gallery/historical-import.mjs';
 import { readVerifiedPng } from '../src/server/gallery/path-safety.mjs';
 import { makeImportedImageId } from '../src/server/gallery/receipt-contracts.mjs';
@@ -764,6 +767,74 @@ test('revision receipts create pending child versions and current selection rema
   await expectCode(fixture.service.getRevisionSources({
     projectId: 'project-a', imageIds: Array.from({ length: 51 }, (_, index) => imageId(`too-many-${index}`))
   }), 'INVALID_GALLERY_SELECTION');
+});
+
+test('current selection succeeds after durable commit when derived index refresh fails', async (t) => {
+  let failAfterCurrentImageId = null;
+  const fixture = await makeProject({
+    dependencies: {
+      buildAndStoreIndex: async (...args) => {
+        if (failAfterCurrentImageId) {
+          const current = JSON.parse(await readFile(args[1].current, 'utf8'));
+          if (Object.values(current.currentByAsset).includes(failAfterCurrentImageId)) {
+            failAfterCurrentImageId = null;
+            throw new Error('injected derived index refresh failure');
+          }
+        }
+        return buildAndStoreIndex(...args);
+      }
+    }
+  });
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+
+  const before = await fixture.service.list({ projectId: 'project-a', types: ['characters'] });
+  const original = before.assets[0].currentImageId;
+  const revisedId = imageId('post-commit-index-refresh-failure');
+  const outputPath = `输出/资产图/返修/characters/CHAR-001-EP1/${revisedId}.png`;
+  await writePng(fixture.root, outputPath.split('/'), PNG_B);
+  await fixture.service.registerReceipt({
+    projectId: 'project-a',
+    receipt: {
+      version: 1,
+      imageId: revisedId,
+      assetId: 'CHAR-001-EP1',
+      assetName: '赵婉',
+      assetType: 'characters',
+      parentImageId: original,
+      backend: 'builtin',
+      status: 'pending_review',
+      outputPath,
+      usedPrompt: 'post-commit index refresh prompt',
+      promptSource: 'exact',
+      revisionInstruction: 'post-commit index refresh revision',
+      file: { sha256: sha256(PNG_B), size: PNG_B.length, width: 1, height: 1 },
+      createdAt: '2026-08-09T03:30:00.000Z'
+    }
+  });
+
+  failAfterCurrentImageId = revisedId;
+  assert.deepEqual(
+    await fixture.service.setCurrent({ projectId: 'project-a', imageId: revisedId }),
+    {
+      version: 1,
+      projectId: 'project-a',
+      assetId: 'CHAR-001-EP1',
+      imageId: revisedId,
+      currentImageId: revisedId
+    }
+  );
+
+  const currentPath = join(fixture.root, 'cache', '图库', 'current.json');
+  const indexPath = join(fixture.root, 'cache', '图库', 'index.json');
+  const committed = JSON.parse(await readFile(currentPath, 'utf8'));
+  const staleIndex = JSON.parse(await readFile(indexPath, 'utf8'));
+  assert.equal(committed.currentByAsset['characters:CHAR-001-EP1'], revisedId);
+  assert.equal(staleIndex.currentByAsset['characters:CHAR-001-EP1'], original);
+
+  const repaired = await fixture.service.list({ projectId: 'project-a', types: ['characters'] });
+  assert.equal(repaired.assets[0].currentImageId, revisedId);
+  const repairedIndex = JSON.parse(await readFile(indexPath, 'utf8'));
+  assert.equal(repairedIndex.currentByAsset['characters:CHAR-001-EP1'], revisedId);
 });
 
 test('immutable receipt conflicts are rejected and image paths never come from selectors', async (t) => {
