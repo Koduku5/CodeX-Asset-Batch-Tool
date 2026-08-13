@@ -4,6 +4,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
+import { createLatestRequestGate } from '../src/ui/services/latest-request-gate.mjs';
+
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = (filename) => readFile(path.join(root, filename), 'utf8');
 
@@ -666,4 +668,30 @@ test('background polling does not repaint heavy Prompt Studio editors while scro
   assert.match(routeClassification, /const availableForScope = React\.useMemo/u);
   assert.match(routeController, /const classificationStudio = useRouteClassification/u);
   assert.match(routeModuleList, /formalModuleIds\.has\(entry\.id\)/u);
+});
+
+test('editing a route module invalidates an in-flight classification and its receipt', async () => {
+  const routeController = await read('src/ui/features/prompt-studio/use-route-studio.ts');
+  const routeClassification = await read('src/ui/features/prompt-studio/use-route-classification.ts');
+  assert.match(routeController, /const commitModule[\s\S]*?invalidateClassificationRef\.current\(\)[\s\S]*?setModule\(normalized\)/u);
+  assert.match(routeController, /invalidateClassificationRef\.current = classificationStudio\.invalidateClassification/u);
+  assert.match(routeClassification, /const invalidateClassification[\s\S]*?classificationGate\.current\.invalidate\(\)[\s\S]*?setClassificationReceipt\(null\)/u);
+
+  const gate = createLatestRequestGate();
+  let releaseReceipt;
+  let classificationReceipt = { selectedId: 'route-a' };
+  const token = gate.begin();
+  const classification = new Promise((resolve) => { releaseReceipt = resolve; });
+  const result = classification.then((receipt) => {
+    if (gate.isCurrent(token)) classificationReceipt = receipt;
+  });
+
+  gate.invalidate();
+  classificationReceipt = null;
+  assert.equal(gate.isCurrent(token), false);
+  releaseReceipt({ selectedId: 'route-a' });
+  await result;
+  assert.equal(classificationReceipt, null);
+  const savedTests = classificationReceipt?.selectedId === 'route-a' ? 1 : 0;
+  assert.equal(savedTests, 0);
 });

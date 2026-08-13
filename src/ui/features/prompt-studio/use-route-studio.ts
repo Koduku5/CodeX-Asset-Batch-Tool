@@ -71,6 +71,7 @@ export function useRouteStudio({ notify }: UseRouteStudioOptions) {
   const catalogRefreshGate = React.useRef(createLatestRequestGate())
   const previewGate = React.useRef(createLatestRequestGate())
   const previewBusyToken = React.useRef<number | null>(null)
+  const invalidateClassificationRef = React.useRef<() => void>(() => {})
   const formalMutationInFlight = React.useRef(false)
   const formalBaselines = React.useRef(new Map<string, any>())
   const [formalConflicts, setFormalConflicts] = React.useState<Record<string, any>>({})
@@ -191,6 +192,7 @@ export function useRouteStudio({ notify }: UseRouteStudioOptions) {
   }, [notify, setPresets])
 
   const commitModule = React.useCallback((next: RouteModule) => {
+    invalidateClassificationRef.current()
     const normalized = normalizeRouteModule(next)
     invalidatePreview()
     setModule(normalized)
@@ -210,6 +212,7 @@ export function useRouteStudio({ notify }: UseRouteStudioOptions) {
     setBusy,
     targetFieldsForModule,
   })
+  invalidateClassificationRef.current = classificationStudio.invalidateClassification
   const {
     formalModuleIds, setClassificationPreview, setClassificationReceipt, setClassificationRequest,
     testNotes,
