@@ -13,6 +13,7 @@ import {
   type ProjectCard,
   type ToastState,
 } from "@/features/workbench/workbench-types"
+import { createProjectSelectionCoordinator } from "@/features/workbench/project-selection-coordinator.mjs"
 import { createLatestRequestGate } from "@/services/latest-request-gate.mjs"
 import {
   areProjectCardsSemanticallyEqual,
@@ -51,6 +52,7 @@ export function useWorkbenchProjects({ drawerOpen, notify, setBusyAction }: Work
   const projectButtonRefs = React.useRef(new Map<string, HTMLButtonElement>())
   const activeProjectIdRef = React.useRef<string | null>(null)
   const selectionIntent = React.useRef(0)
+  const selectionCoordinator = React.useRef<ReturnType<typeof createProjectSelectionCoordinator> | null>(null)
   const projectListGate = React.useRef(createLatestRequestGate())
   const snapshotGate = React.useRef(createLatestRequestGate())
   const [freshnessStore] = React.useState(createWorkbenchFreshnessStore)
@@ -59,6 +61,12 @@ export function useWorkbenchProjects({ drawerOpen, notify, setBusyAction }: Work
   const snapshotAvailable = Boolean(activeProjectId && snapshot && snapshotProjectId === activeProjectId)
   const snapshotStale = Boolean(activeProjectId) && (!snapshotAvailable || snapshotRequestStale)
   activeProjectIdRef.current = activeProjectId
+  if (!selectionCoordinator.current) {
+    selectionCoordinator.current = createProjectSelectionCoordinator({
+      selectProject: (input: { projectId: string; expectedRevision: number }) => workspaceAdapter.selectProject(input),
+    })
+  }
+  selectionCoordinator.current.synchronize(activeProjectId, selectionRevision)
 
   const refreshProjects = React.useCallback(async (quiet = false) => {
     const requestToken = projectListGate.current.begin()
@@ -85,26 +93,24 @@ export function useWorkbenchProjects({ drawerOpen, notify, setBusyAction }: Work
   }, [freshnessStore, notify])
 
   const selectProject = React.useCallback(async (projectId: string) => {
+    if (projectId === activeProjectIdRef.current && !selectionCoordinator.current?.isRunning()) return
     const intent = ++selectionIntent.current
-    if (projectId === activeProjectId) return
     setSnapshotRequestStale(true)
     if (desktopHost) {
-      try {
-        const result = await workspaceAdapter.selectProject({ projectId, expectedRevision: selectionRevision })
-        if (intent !== selectionIntent.current) return
-        setSelectionRevision(result.selectionRevision)
-      } catch (error) {
-        if (intent !== selectionIntent.current) return
-        notify(safeMessage(error, "切换项目失败"), "error")
-        return
-      }
+      const result = await selectionCoordinator.current!.request(projectId)
+      if (intent !== selectionIntent.current) return
+      setSelectionRevision(result.selectionRevision)
+      if (result.error) notify(safeMessage(result.error, "切换项目失败"), "error")
+      if (!result.changed) return
+      setActiveProjectId(result.projectId)
     } else {
+      activeProjectIdRef.current = projectId
       setSelectionRevision((value) => value + 1)
+      setActiveProjectId(projectId)
     }
-    setActiveProjectId(projectId)
     setSnapshot(null)
     setSnapshotProjectId(null)
-  }, [activeProjectId, desktopHost, notify, selectionRevision])
+  }, [desktopHost, notify])
 
   const focusProjectFromKey = React.useCallback((event: React.KeyboardEvent<HTMLButtonElement>, index: number) => {
     const lastIndex = projects.length - 1

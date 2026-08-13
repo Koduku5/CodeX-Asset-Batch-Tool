@@ -14,6 +14,7 @@ import {
   reconcileFormalModuleDraft,
 } from '../src/ui/services/formal-module-draft.mjs';
 import { createLatestRequestGate } from '../src/ui/services/latest-request-gate.mjs';
+import { createProjectSelectionCoordinator } from '../src/ui/features/workbench/project-selection-coordinator.mjs';
 import {
   classifyApiBatchStatus,
   interruptedApiBatchStatus,
@@ -206,6 +207,54 @@ test('Agent session follower retries transient reads and preserves terminal stat
   assert.equal(shouldReplaceAgentSession(result, { ...base, status: 'running', updatedAt: result.updatedAt }), false);
   assert.equal(shouldReplaceAgentSession(result, { ...base, status: 'running', updatedAt: '2026-08-09T00:01:00.000Z' }), false);
   assert.equal(shouldReplaceAgentSession(base, { ...base, status: 'failed', updatedAt: '2026-08-08T23:59:00.000Z' }), true);
+});
+
+test('project selection serializes host changes and settles on the latest user intent', async () => {
+  const pending = [];
+  const coordinator = createProjectSelectionCoordinator({
+    selectProject: (input) => new Promise((resolve) => pending.push({ input, resolve })),
+  });
+  coordinator.synchronize('project-a', 4);
+
+  const selectB = coordinator.request('project-b');
+  const selectA = coordinator.request('project-a');
+  assert.deepEqual(pending.map(({ input }) => input), [{ projectId: 'project-b', expectedRevision: 4 }]);
+
+  pending[0].resolve({ projectId: 'project-b', selectionRevision: 5 });
+  await Promise.resolve();
+  assert.deepEqual(pending.map(({ input }) => input), [
+    { projectId: 'project-b', expectedRevision: 4 },
+    { projectId: 'project-a', expectedRevision: 5 },
+  ]);
+  pending[1].resolve({ projectId: 'project-a', selectionRevision: 6 });
+
+  const [firstResult, latestResult] = await Promise.all([selectB, selectA]);
+  assert.deepEqual(firstResult, latestResult);
+  assert.deepEqual(latestResult, { projectId: 'project-a', selectionRevision: 6, changed: true, error: null });
+  assert.equal(coordinator.isRunning(), false);
+});
+
+test('project selection exposes the actual host project when a compensating switch fails', async () => {
+  const pending = [];
+  const coordinator = createProjectSelectionCoordinator({
+    selectProject: (input) => new Promise((resolve, reject) => pending.push({ input, resolve, reject })),
+  });
+  coordinator.synchronize('project-a', 4);
+
+  void coordinator.request('project-b');
+  const latest = coordinator.request('project-a');
+  pending[0].resolve({ projectId: 'project-b', selectionRevision: 5 });
+  await Promise.resolve();
+
+  const failure = new Error('project-a is unavailable');
+  pending[1].reject(failure);
+  assert.deepEqual(await latest, {
+    projectId: 'project-b',
+    selectionRevision: 5,
+    changed: true,
+    error: failure,
+  });
+  assert.equal(coordinator.isRunning(), false);
 });
 
 test('Agent session follower suppresses equivalent polls but emits nested and terminal changes', async () => {
