@@ -1,5 +1,6 @@
 import { win32 } from 'node:path';
 
+import { normalizeCanvasBaseUrl } from '../intinify-canvas-service.mjs';
 import { createPromptPresetStateRouteHandler } from './desktop/prompt-preset-state-routes.mjs';
 
 export function createDesktopRouteHandler(context) {
@@ -109,7 +110,6 @@ export function createDesktopRouteHandler(context) {
       if (!services.softwareWorkspace) {
         throw new HttpError(503, 'API_BATCH_UNAVAILABLE', '无限画板 API 仅在正式桌面软件中可用。');
       }
-      await services.ensureReady();
       const projectId = startApiBatchMatch[1];
       const input = exactRequestKeys(await readJsonBody(request), [
         'baseUrl', 'username', 'password', 'remoteProjectId', 'modelId', 'maxWorkers',
@@ -128,6 +128,8 @@ export function createDesktopRouteHandler(context) {
         return value;
       };
       const baseUrl = requiredText('baseUrl', 2048);
+      try { normalizeCanvasBaseUrl(baseUrl); } catch (error) { throw canvasHttpError(error); }
+      await services.ensureReady();
       const username = requiredText('username', 160);
       const password = typeof input.password === 'string' ? input.password : '';
       if (!password || password.length > 4096 || /[\u0000\r\n]/u.test(password)) {

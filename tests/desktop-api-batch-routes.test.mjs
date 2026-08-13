@@ -9,6 +9,7 @@ import {
   API_ASPECT_RATIOS,
   API_IMAGE_SIZES,
   HttpError,
+  canvasHttpError,
   constantTimeTextEqual,
   exactRequestKeys,
   readJsonBody,
@@ -47,6 +48,7 @@ const createHandler = () => createDesktopRouteHandler({
   API_ASPECT_RATIOS,
   API_IMAGE_SIZES,
   HttpError,
+  canvasHttpError,
   constantTimeTextEqual,
   exactRequestKeys,
   isAbsolute,
@@ -58,6 +60,79 @@ const createHandler = () => createDesktopRouteHandler({
   requireMethod,
   resolve,
   sendJson
+});
+
+const directoryRedrawInput = (baseUrl) => ({
+  baseUrl, username: 'operator', password: 'secret',
+  remoteProjectId: 'remote-project', modelId: 'model-1', maxWorkers: 2,
+  aspectRatio: '16:9', imageSize: '1K', operation: 'directory_redraw',
+  sourceRoot: 'C:\\source-images', outputRoot: 'D:\\redraw-output',
+  redrawPrompt: 'Redraw.'
+});
+
+const createBatchHarness = () => {
+  const calls = { ready: 0, resolve: 0, materialize: 0, coordinate: 0, start: 0 };
+  let started;
+  return {
+    calls,
+    services: {
+      ensureReady: async () => { calls.ready += 1; },
+      projectIndex: { resolveProject: async () => { calls.resolve += 1; return { rootPath: resolve('test-project') }; } },
+      softwareWorkspace: { materializeProjectRuntime: async () => { calls.materialize += 1; } },
+      taskRunner: { withApiBatchIdle: async (_id, _operation, run) => { calls.coordinate += 1; return run(); } }
+    },
+    security: {
+      nativeCapabilityToken: nativeToken,
+      startApiBatch: async (value) => { calls.start += 1; started = value; }
+    },
+    getStarted: () => started
+  };
+};
+
+test('desktop API batch rejects unsafe base URLs before starting project work', async (t) => {
+  const cases = [
+    ['protocol', 'ftp://canvas.example.test', 'INVALID_BASE_URL'],
+    ['userinfo', 'https://operator:secret@canvas.example.test', 'INVALID_BASE_URL'],
+    ['query', 'https://canvas.example.test?mode=batch', 'INVALID_BASE_URL'],
+    ['fragment', 'https://canvas.example.test#batch', 'INVALID_BASE_URL'],
+    ['length', `https://canvas.example.test/${'a'.repeat(2048)}`, 'INVALID_BASEURL'],
+    ['line break', 'https://canvas.example.test/unsafe\npath', 'INVALID_BASEURL'],
+    ['public HTTP', 'http://canvas.example.test', 'INSECURE_BASE_URL']
+  ];
+  for (const [label, baseUrl, code] of cases) {
+    await t.test(label, async () => {
+      const { calls, services, security } = createBatchHarness();
+      await assert.rejects(createHandler()(
+        createRequest(directoryRedrawInput(baseUrl)),
+        createResponse(),
+        '/desktop/projects/project-1/start-api-batch',
+        services,
+        security
+      ), (error) => error instanceof HttpError && error.status === 400 && error.code === code);
+      assert.deepEqual(calls, { ready: 0, resolve: 0, materialize: 0, coordinate: 0, start: 0 });
+    });
+  }
+});
+
+test('desktop API batch preserves valid trimmed base URLs for the executor', async (t) => {
+  const cases = [
+    ['HTTPS', '  https://canvas.example.test/api/v1/  ', 'https://canvas.example.test/api/v1/'],
+    ['local HTTP', ' http://127.0.0.1:3000/api/v1/ ', 'http://127.0.0.1:3000/api/v1/'],
+    ['private HTTP', ' http://10.12.0.3:8080/custom/ ', 'http://10.12.0.3:8080/custom/']
+  ];
+  for (const [label, baseUrl, expected] of cases) {
+    await t.test(label, async () => {
+      const { services, security, getStarted } = createBatchHarness();
+      await createHandler()(
+        createRequest(directoryRedrawInput(baseUrl)),
+        createResponse(),
+        '/desktop/projects/project-1/start-api-batch',
+        services,
+        security
+      );
+      assert.equal(getStarted().configuration.baseUrl, expected);
+    });
+  }
 });
 
 test('desktop directory redraw accepts distinct absolute Windows directories and starts the batch', async () => {
