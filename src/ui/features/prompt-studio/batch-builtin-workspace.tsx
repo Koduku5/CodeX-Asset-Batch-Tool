@@ -76,7 +76,7 @@ export function BatchBuiltinWorkspace({ studio }: { studio: BatchBuiltinStudio }
       <CardHeader className="pb-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div><CardTitle className="text-sm">参考图 · {activeSheet}</CardTitle><p className="mt-1 text-xs text-muted-foreground">每个资产类别独立保存自己的参考图。</p></div>
-          <div className="flex items-center gap-2"><Label className="whitespace-nowrap">参考图方式</Label><Select value={referenceModeBySheet[activeSheet]} onValueChange={changeReferenceMode}><SelectTrigger className="w-40"><SelectValue /></SelectTrigger><SelectContent>{REFERENCE_MODES.map((item) => <SelectItem key={item.id} value={item.id}>{item.label}</SelectItem>)}</SelectContent></Select><Badge variant="secondary">{selectedReferenceIds.length} 张已选</Badge></div>
+          <div className="flex items-center gap-2"><Label className="whitespace-nowrap">参考图方式</Label><Select value={referenceModeBySheet[activeSheet]} onValueChange={changeReferenceMode}><SelectTrigger className="w-40" aria-label="参考图方式"><SelectValue /></SelectTrigger><SelectContent>{REFERENCE_MODES.map((item) => <SelectItem key={item.id} value={item.id}>{item.label}</SelectItem>)}</SelectContent></Select><Badge variant="secondary">{selectedReferenceIds.length} 张已选</Badge></div>
         </div>
       </CardHeader>
       <CardContent className="space-y-4">

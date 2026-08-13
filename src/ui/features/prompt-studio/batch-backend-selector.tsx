@@ -44,7 +44,7 @@ export function BatchBackendSelector({ backend, onBackendChange }: BatchBackendS
   }
 
   return <>
-    <div className="flex items-center gap-2"><Label className="shrink-0 whitespace-nowrap">出图后端</Label><Select value={backend} onValueChange={changeBackend}><SelectTrigger className="w-52"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="builtin">Codex 内置 ImageGen</SelectItem><SelectItem value="api">Infinite Canvas API</SelectItem></SelectContent></Select></div>
+    <div className="flex items-center gap-2"><Label className="shrink-0 whitespace-nowrap">出图后端</Label><Select value={backend} onValueChange={changeBackend}><SelectTrigger className="w-52" aria-label="出图后端"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="builtin">Codex 内置 ImageGen</SelectItem><SelectItem value="api">Infinite Canvas API</SelectItem></SelectContent></Select></div>
     <Dialog open={apiAccessDialogOpen} onOpenChange={(open) => { setApiAccessDialogOpen(open); if (!open) { setApiAccessPassword(""); setApiAccessError("") } }}>
       <DialogContent className="sm:max-w-sm">
         <form className="space-y-4" onSubmit={confirmApiBackendAccess}>

@@ -48,8 +48,8 @@ export function BatchApiWorkspace({ loading, projectId, studio }: BatchApiWorksp
         {apiCatalog ? (
           <div className="space-y-3 rounded-xl border border-primary/25 bg-primary/5 p-4">
             <div className="grid gap-4 sm:grid-cols-2">
-              <div className="space-y-2"><Label>目标项目</Label><Select value={apiRemoteProjectId} onValueChange={setApiRemoteProjectId}><SelectTrigger className="w-full"><SelectValue placeholder="选择项目" /></SelectTrigger><SelectContent>{apiCatalog.projects.map((entry) => <SelectItem key={String(entry.id)} value={String(entry.id)}>{String(entry.name)}</SelectItem>)}</SelectContent></Select></div>
-              <div className="space-y-2"><Label>生图模型</Label><Select value={apiModelId} onValueChange={setApiModelId}><SelectTrigger className="w-full"><SelectValue placeholder="选择模型" /></SelectTrigger><SelectContent>{apiCatalog.models.map((entry) => <SelectItem key={String(entry.id)} value={String(entry.id)}>{String(entry.name)}</SelectItem>)}</SelectContent></Select></div>
+              <div className="space-y-2"><Label>目标项目</Label><Select value={apiRemoteProjectId} onValueChange={setApiRemoteProjectId}><SelectTrigger className="w-full" aria-label="目标项目"><SelectValue placeholder="选择项目" /></SelectTrigger><SelectContent>{apiCatalog.projects.map((entry) => <SelectItem key={String(entry.id)} value={String(entry.id)}>{String(entry.name)}</SelectItem>)}</SelectContent></Select></div>
+              <div className="space-y-2"><Label>生图模型</Label><Select value={apiModelId} onValueChange={setApiModelId}><SelectTrigger className="w-full" aria-label="生图模型"><SelectValue placeholder="选择模型" /></SelectTrigger><SelectContent>{apiCatalog.models.map((entry) => <SelectItem key={String(entry.id)} value={String(entry.id)}>{String(entry.name)}</SelectItem>)}</SelectContent></Select></div>
             </div>
             <div className="flex items-center justify-end gap-1.5 text-xs font-medium text-primary"><CheckCircle2 className="size-3.5" />连接成功 · {apiCatalog.projects.length} 个项目 · {apiCatalog.models.length} 个生图模型</div>
           </div>
@@ -82,8 +82,8 @@ export function BatchApiWorkspace({ loading, projectId, studio }: BatchApiWorksp
     <Card>
       <CardContent className="grid gap-4 p-4 sm:grid-cols-3">
         <div className="space-y-2"><Label htmlFor="api-workers">并发数量</Label><Input id="api-workers" type="number" min={1} max={16} inputMode="numeric" value={apiDraft.maxWorkers} onChange={(event) => setApiDraft((value) => ({ ...value, maxWorkers: event.target.value }))} /></div>
-        <div className="space-y-2"><Label>画面比例</Label><Select value={apiDraft.aspectRatio} onValueChange={(aspectRatio) => setApiDraft((value) => ({ ...value, aspectRatio }))}><SelectTrigger className="w-full"><SelectValue /></SelectTrigger><SelectContent>{["21:9", "16:9", "5:4", "4:3", "3:2", "1:1", "2:3", "3:4", "4:5", "9:16"].map((ratio) => <SelectItem key={ratio} value={ratio}>{ratio}</SelectItem>)}</SelectContent></Select></div>
-        <div className="space-y-2"><Label>图片尺寸</Label><Select value={apiDraft.imageSize} onValueChange={(imageSize) => setApiDraft((value) => ({ ...value, imageSize }))}><SelectTrigger className="w-full"><SelectValue /></SelectTrigger><SelectContent>{["1K", "2K"].map((size) => <SelectItem key={size} value={size}>{size}</SelectItem>)}</SelectContent></Select></div>
+        <div className="space-y-2"><Label>画面比例</Label><Select value={apiDraft.aspectRatio} onValueChange={(aspectRatio) => setApiDraft((value) => ({ ...value, aspectRatio }))}><SelectTrigger className="w-full" aria-label="画面比例"><SelectValue /></SelectTrigger><SelectContent>{["21:9", "16:9", "5:4", "4:3", "3:2", "1:1", "2:3", "3:4", "4:5", "9:16"].map((ratio) => <SelectItem key={ratio} value={ratio}>{ratio}</SelectItem>)}</SelectContent></Select></div>
+        <div className="space-y-2"><Label>图片尺寸</Label><Select value={apiDraft.imageSize} onValueChange={(imageSize) => setApiDraft((value) => ({ ...value, imageSize }))}><SelectTrigger className="w-full" aria-label="图片尺寸"><SelectValue /></SelectTrigger><SelectContent>{["1K", "2K"].map((size) => <SelectItem key={size} value={size}>{size}</SelectItem>)}</SelectContent></Select></div>
       </CardContent>
     </Card>
 
