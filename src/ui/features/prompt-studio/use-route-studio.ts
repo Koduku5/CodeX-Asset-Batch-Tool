@@ -4,12 +4,18 @@ import { useRouteClassification } from "@/features/prompt-studio/use-route-class
 import { useRoutePresetActions } from "@/features/prompt-studio/use-route-preset-actions"
 import { clampPage, paginateAssets } from "@/services/list-model.mjs"
 import {
+  DEFAULT_ALLOWED_TARGET_FIELDS,
   DEFAULT_CONTROL_DIMENSIONS,
   applyModuleOperationsPreview,
   createRouteBranchFile,
   normalizeRouteModule,
   validateRouteModule,
 } from "@/services/route-module-workbench.mjs"
+import {
+  readTemplateDraft,
+  routeTargetFieldsFromTemplateDrafts,
+} from "@/features/prompt-studio/template-drafts.mjs"
+import { normalizeTemplateFieldOrder } from "@/features/prompt-studio/template-field-order.mjs"
 import {
   JsonRecord,
   RouteModule,
@@ -94,6 +100,17 @@ export function useRouteStudio({ notify }: UseRouteStudioOptions) {
   } = presetActions
 
   const modules = activePreset?.modules ?? []
+  const targetFieldsForModule = React.useCallback((entry: RouteModule) => (
+    routeTargetFieldsFromTemplateDrafts(
+      activePreset?.templates,
+      entry?.scope,
+      [...DEFAULT_ALLOWED_TARGET_FIELDS],
+    )
+  ), [activePreset?.templates])
+  const targetFields = React.useMemo(
+    () => module ? targetFieldsForModule(module) : [...DEFAULT_ALLOWED_TARGET_FIELDS],
+    [module, targetFieldsForModule],
+  )
   const activeFormalConflict = selectedModuleId
     ? formalConflicts[formalDraftKey(activePresetId, selectedModuleId)] ?? null
     : null
@@ -182,7 +199,16 @@ export function useRouteStudio({ notify }: UseRouteStudioOptions) {
       : preset))
   }, [activePresetId, invalidatePreview, selectedModuleId, setPresets])
 
-  const classificationStudio = useRouteClassification({ catalogStatus, commitModule, module, modules, notify, setBusy })
+  const classificationStudio = useRouteClassification({
+    catalogStatus,
+    commitModule,
+    module,
+    modules,
+    notify,
+    promptTemplates: activePreset?.templates,
+    setBusy,
+    targetFieldsForModule,
+  })
   const {
     formalModuleIds, setClassificationPreview, setClassificationReceipt, setClassificationRequest,
     testNotes,
@@ -316,7 +342,19 @@ export function useRouteStudio({ notify }: UseRouteStudioOptions) {
       notify("正式分支已在其他位置变化，请先选择载入正式版本或保留本地草稿", "warning")
       return
     }
-    const validation = validateRouteModule(module)
+    const customTargetFields = [...new Set(module.operations
+      .filter((operation: JsonRecord) => operation.op !== "replaceWith")
+      .map((operation: JsonRecord) => String(operation.field || "").trim())
+      .filter((field: string) => field && !DEFAULT_ALLOWED_TARGET_FIELDS.includes(field)))]
+    const { customTargetFields: _staleCustomTargetFields, ...origin } = module.origin ?? { kind: "prompt-studio" }
+    const formalCandidate = {
+      ...module,
+      origin: {
+        ...origin,
+        ...(customTargetFields.length ? { customTargetFields } : {}),
+      },
+    }
+    const validation = validateRouteModule(formalCandidate, { allowedTargetFields: targetFields })
     if (!validation.valid) {
       notify(validation.errors[0]?.message || "请先补全分支条件和提示词修改", "error")
       return
@@ -329,6 +367,7 @@ export function useRouteStudio({ notify }: UseRouteStudioOptions) {
       const baseline = formalBaselines.current.get(key)
       if (formal && !baseline) throw new Error("尚未取得该正式分支的草稿基线，请刷新后重试")
       const receipt = await routeAdminAdapter.save(validation.module, {
+        allowedTargetFields: targetFields,
         expectedCatalogFingerprint: baseline?.catalogFingerprint ?? catalogStatus.catalogFingerprint,
       })
       const savedModule = normalizeRouteModule(receipt.module)
@@ -370,7 +409,14 @@ export function useRouteStudio({ notify }: UseRouteStudioOptions) {
         ...(requestedNotes ? { productionNotes: requestedNotes } : {}),
       })
       if (previewGate.current.isCurrent(token)) {
-        setPreview({ base, applied: applyModuleOperationsPreview(base.promptFields, requestedModule) })
+        const style = requestedModule.scope.styles[0] || "cg"
+        const asset = requestedModule.scope.assets[0] || "scene"
+        const referenceMode = requestedModule.scope.referenceModes[0] || "none"
+        const draft = readTemplateDraft(activePreset?.templates, style, asset, referenceMode)
+        const promptFields = draft
+          ? normalizeTemplateFieldOrder(base.promptFields, draft.promptFields)
+          : base.promptFields
+        setPreview({ base: { ...base, promptFields }, applied: applyModuleOperationsPreview(promptFields, requestedModule) })
       }
     } catch (error) {
       if (previewGate.current.isCurrent(token)) notify(safeMessage(error, "提示词预览生成失败"), "error")
@@ -399,7 +445,7 @@ export function useRouteStudio({ notify }: UseRouteStudioOptions) {
 
   const validateBranch = () => {
     if (!module) return
-    const result = validateRouteModule(module)
+    const result = validateRouteModule(module, { allowedTargetFields: targetFields })
     notify(result.valid ? "分支结构校验通过" : result.errors[0]?.message || "校验失败", result.valid ? "good" : "error")
   }
 
@@ -424,7 +470,7 @@ export function useRouteStudio({ notify }: UseRouteStudioOptions) {
   return {
     activeFormalConflict, busy, catalogStatus, classificationStudio, commitModule, dialogStudio, duplicateBranch,
     exportCurrentBranch, module, moduleListStudio, presetsPanelStudio, preview, resolvePreview,
-    resolveFormalConflict, saveFormal, setDeleteBranchOpen, validateBranch,
+    resolveFormalConflict, saveFormal, setDeleteBranchOpen, targetFields, validateBranch,
   }
 }
 

@@ -13,6 +13,7 @@ import {
   validateBuiltinPromptDefinition,
 } from "./prompt-context.mjs";
 import {
+  applyDeclaredCustomFieldOperations,
   bindPromptValue,
   normalizeCustomFieldLabels,
   parsePromptFields,
@@ -151,6 +152,12 @@ export const makeBuiltinPromptSpec = (definition, batch, item) => {
           ? modifiedFields.get(field.label) ?? field.value
           : field.value,
     }));
+    fields = applyDeclaredCustomFieldOperations(
+      fields,
+      resolvedTemplate.deferredConditionOperations,
+      customFieldLabels,
+      PROMPT_CATALOG.catalog.compilation.separator,
+    );
   }
   const liveStylePlaceholder = fields.some(
     (field) =>

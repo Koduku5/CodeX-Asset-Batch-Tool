@@ -26,20 +26,44 @@ import {
   resolveReferenceModifier,
 } from "./resolver.mjs";
 
-const validateConditionModuleOperation = (operation, loaded, label, routeIds) => {
-  validateOperation(operation, loaded.catalog, label);
+const validateConditionModuleOperation = (
+  operation,
+  loaded,
+  label,
+  routeIds,
+  declaredCustomTargetFields,
+) => {
   if (operation.op === "replaceWith") {
+    validateOperation(operation, loaded.catalog, label);
     assert(hasExactKeys(operation, ["op", "routeId"]), `${label} 只允许 op 和 routeId`);
     assert(routeIds.has(operation.routeId), `${label} 指向未注册基础路由：${operation.routeId}`);
     return;
   }
+  const normalizedField = typeof operation?.field === "string"
+    ? cleanText(operation.field)
+    : "";
+  const normalizedFieldKey = normalizedField.toLocaleLowerCase("zh-CN");
+  const formalFieldKeys = new Set(
+    loaded.catalog.fieldSchemas.withInputImages.map((field) => field.toLocaleLowerCase("zh-CN")),
+  );
+  const customTarget = Boolean(
+    normalizedField
+    && normalizedField === operation.field
+    && normalizedField.length <= 80
+    && !/[:\r\n]/u.test(normalizedField)
+    && !formalFieldKeys.has(normalizedFieldKey)
+    && declaredCustomTargetFields.includes(normalizedField),
+  );
+  validateOperation(operation, loaded.catalog, label, {
+    additionalTargetFields: customTarget ? [normalizedField] : [],
+  });
   const payloadKey = own(operation, "phrases") ? "phrases" : "value";
   assert(
     hasExactKeys(operation, ["op", "field", payloadKey]),
     `${label} 只允许 op、field 和 ${payloadKey}`,
   );
   assert(
-    loaded.conditionModules.allowedTargetFields.includes(operation.field),
+    loaded.conditionModules.allowedTargetFields.includes(operation.field) || customTarget,
     `${label} 试图修改受保护、危险或未知字段：${operation.field}`,
   );
   if (payloadKey === "value") {
@@ -115,9 +139,30 @@ const validateConditionModuleRegistry = (loaded, routeIds) => {
     assertUniqueNonEmptyStrings(module.classifier.controlDimensions, `${label}.classifier.controlDimensions`);
     assert(typeof module.classifier.tieBreak === "string", `${label}.classifier.tieBreak 必须是字符串`);
     assert(typeof module.classifier.noDefault === "boolean", `${label}.classifier.noDefault 必须是布尔值`);
+    const declaredCustomTargetFields = own(module.origin, "customTargetFields")
+      ? assertUniqueNonEmptyStrings(module.origin.customTargetFields, `${label}.origin.customTargetFields`)
+      : [];
+    const declaredCustomTargetKeys = declaredCustomTargetFields.map((field) => field.toLocaleLowerCase("zh-CN"));
+    const formalTargetKeys = new Set(
+      loaded.catalog.fieldSchemas.withInputImages.map((field) => field.toLocaleLowerCase("zh-CN")),
+    );
+    assert(
+      declaredCustomTargetFields.length <= 24
+      && declaredCustomTargetFields.every((field, index) => field === module.origin.customTargetFields[index])
+      && declaredCustomTargetFields.every((field) => field.length <= 80 && !/[:\r\n]/u.test(field))
+      && new Set(declaredCustomTargetKeys).size === declaredCustomTargetFields.length
+      && declaredCustomTargetFields.every((field) => !formalTargetKeys.has(field.toLocaleLowerCase("zh-CN"))),
+      `${label}.origin.customTargetFields 包含无效、重复或系统字段`,
+    );
     assert(Array.isArray(module.operations) && module.operations.length > 0, `${label}.operations 不能为空`);
     module.operations.forEach((operation, operationIndex) =>
-      validateConditionModuleOperation(operation, loaded, `${label}.operations[${operationIndex}]`, routeIds),
+      validateConditionModuleOperation(
+        operation,
+        loaded,
+        `${label}.operations[${operationIndex}]`,
+        routeIds,
+        declaredCustomTargetFields,
+      ),
     );
     assert(Array.isArray(module.tests), `${label}.tests 必须是数组`);
     const testIds = new Set();
@@ -174,6 +219,12 @@ const validateConditionModuleRegistry = (loaded, routeIds) => {
       assert(typeof module.origin.reviewRequired === "boolean", `${label}.origin.reviewRequired 必须是布尔值`);
     }
     const referenceCounts = { none: 0, style: 1, "visual-consistency": 2, custom: 1 };
+    const deferredTargetFields = module.operations
+      .filter((operation) =>
+        operation.op !== "replaceWith"
+        && !registry.allowedTargetFields.includes(operation.field),
+      )
+      .map((operation) => operation.field);
     for (const style of styles) {
       for (const asset of assets) {
         for (const referenceMode of referenceModes) {
@@ -184,6 +235,7 @@ const validateConditionModuleRegistry = (loaded, routeIds) => {
             baseRoute,
             modifiers: [fragment, module],
             slots: { referenceCount: referenceCounts[referenceMode] },
+            deferredTargetFields,
           });
         }
       }

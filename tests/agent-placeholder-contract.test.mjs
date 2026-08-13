@@ -12,6 +12,7 @@ import {
   compileLegacyDefinition,
   loadPromptCatalogSync
 } from '../engine/scripts/lib/prompt_catalog.mjs';
+import { applyDeclaredCustomFieldOperations } from '../engine/scripts/lib/pipeline-runtime/prompt-fields.mjs';
 
 const marker = '【由agent 具体判断说明：根据 Excel“制作说明”原文填写】';
 
@@ -192,6 +193,22 @@ test('builtin promptSpec accepts declared custom fields after the formal schema'
   ]);
   assert.match(custom.promptText, /Camera language: 85mm telephoto/u);
   assert.match(custom.promptText, /Production memo: 第一行\n第二行: 仍属于字段内容/u);
+});
+
+test('deferred condition operations modify only declared custom prompt fields', () => {
+  const fields = [
+    { label: 'Camera language', value: '85mm telephoto' },
+    { label: 'Production memo', value: 'keep' },
+  ];
+  const result = applyDeclaredCustomFieldOperations(fields, [
+    { op: 'prepend', field: 'Camera language', value: 'low angle' },
+    { op: 'append', field: 'Production memo', value: 'must not apply' },
+    { op: 'set', field: 'Unknown field', value: 'must not be created' },
+  ], ['Camera language']);
+  assert.deepEqual(result, [
+    { label: 'Camera language', value: 'low angle\n85mm telephoto' },
+    { label: 'Production memo', value: 'keep' },
+  ]);
 });
 
 test('builtin promptSpec preserves arbitrary formal and custom field order while enforcing schema membership', () => {

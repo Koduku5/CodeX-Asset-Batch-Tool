@@ -41,6 +41,7 @@ export const CONDITION_ORIGIN_KEYS = Object.freeze([
   "baseModuleId",
   "variantCount",
   "updateOf",
+  "customTargetFields",
 ]);
 export const STABLE_ID_PATTERN = /^[a-z0-9][a-z0-9._-]*$/u;
 export const COMPILATION_PHASES = Object.freeze([
@@ -239,7 +240,7 @@ export const bindAssetPromptFields = (fieldsOrPromptFields, bindings = {}) => {
   );
 };
 
-export const validateOperation = (operation, catalog, label) => {
+export const validateOperation = (operation, catalog, label, { additionalTargetFields = [] } = {}) => {
   assert(isPlainObject(operation), `${label} 不是对象`);
   assert(MODIFIER_OPERATIONS.includes(operation.op), `${label} 使用未知操作：${operation.op}`);
   if (operation.op === "replaceWith") {
@@ -253,7 +254,11 @@ export const validateOperation = (operation, catalog, label) => {
     );
     return;
   }
-  assert(catalog.fieldSchemas.withInputImages.includes(operation.field), `${label} 指向未知字段：${operation.field}`);
+  assert(
+    catalog.fieldSchemas.withInputImages.includes(operation.field)
+      || additionalTargetFields.includes(operation.field),
+    `${label} 指向未知字段：${operation.field}`,
+  );
   const hasValue = own(operation, "value");
   const hasPhrases = own(operation, "phrases");
   assert(hasValue !== hasPhrases, `${label} 必须且只能提供 value 或 phrases`);

@@ -4,6 +4,7 @@ import test from 'node:test';
 import {
   readLegacyTemplateDrafts,
   readTemplateDraft,
+  routeTargetFieldsFromTemplateDrafts,
   templateDraftRecords,
   withTemplateDraft,
 } from '../src/ui/features/prompt-studio/template-drafts.mjs';
@@ -39,6 +40,29 @@ test('template draft updates are immutable and selected by the complete route ke
   });
   assert.equal(readTemplateDraft(updated, 'cg', 'prop', 'none'), null);
   assert.equal(readTemplateDraft({ 'cg|prop|style': { promptFields: 'invalid' } }, 'cg', 'prop', 'style'), null);
+});
+
+test('route target fields include safe custom fields declared by matching template drafts', () => {
+  const templates = {
+    'cg|scene|none': {
+      promptFields: [
+        { label: 'Use case', value: 'protected' },
+        { label: 'Scene/backdrop', value: 'formal' },
+        { label: 'Camera language', value: '85mm' },
+      ],
+    },
+    'anime|scene|none': {
+      promptFields: [{ label: 'Anime-only field', value: 'ignored' }],
+    },
+  };
+  assert.deepEqual(
+    routeTargetFieldsFromTemplateDrafts(
+      templates,
+      { styles: ['cg'], assets: ['scene'], referenceModes: ['none'] },
+      ['Primary request', 'Scene/backdrop'],
+    ),
+    ['Primary request', 'Scene/backdrop', 'Camera language'],
+  );
 });
 
 test('template field order keeps routing fields fixed and preserves valid custom fields', () => {

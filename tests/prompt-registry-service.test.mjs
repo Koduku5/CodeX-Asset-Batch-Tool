@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import {
   loadPromptCatalog,
   makeCatalogFingerprint,
+  resolvePromptTemplate,
   validatePromptCatalog
 } from '../engine/scripts/lib/prompt_catalog.mjs';
 import {
@@ -96,5 +97,36 @@ test('invalid modules fail before the formal registry file changes', async (cont
     service.saveModule({ module: invalid, expectedCatalogFingerprint: makeCatalogFingerprint(await getCatalog()) }),
     (error) => error instanceof PromptRegistryServiceError && error.code === 'INVALID_CONDITION_MODULE'
   );
+  const undeclaredCustom = validModule();
+  undeclaredCustom.operations[0].field = 'Camera language';
+  await assert.rejects(
+    service.validateModule(undeclaredCustom),
+    (error) => error instanceof PromptRegistryServiceError && error.code === 'INVALID_CONDITION_MODULE'
+  );
   assert.equal(await readFile(registryPath, 'utf8'), before);
+});
+
+test('formal modules preserve custom template field operations for deferred runtime application', async (context) => {
+  const { service, getCatalog } = await fixture(context);
+  const custom = validModule();
+  custom.id = 'custom-camera-language';
+  custom.operations[0] = { op: 'append', field: 'Camera language', value: '低机位跟拍。' };
+  custom.origin.customTargetFields = ['Camera language'];
+
+  const saved = await service.saveModule({
+    module: custom,
+    expectedCatalogFingerprint: makeCatalogFingerprint(await getCatalog()),
+  });
+  assert.equal(saved.module.operations[0].field, 'Camera language');
+
+  const loaded = await getCatalog();
+  const resolved = resolvePromptTemplate(loaded, {
+    style: 'cg',
+    asset: 'scene',
+    referenceMode: 'none',
+    selectedConditionModuleIds: [custom.id],
+  });
+  assert.deepEqual(resolved.deferredConditionOperations, [
+    { op: 'append', field: 'Camera language', value: '低机位跟拍。' },
+  ]);
 });

@@ -61,6 +61,15 @@ test('route branch validation accepts plain-language conditions and rejects prot
   assert.deepEqual(result.errors.map(({ path }) => path), ['id', 'classifier.definition', 'operations[0].field']);
 });
 
+test('route branch validation accepts only explicitly supplied custom target fields', () => {
+  const custom = makeModule('custom-camera-field');
+  custom.operations[0].field = 'Camera language';
+  assert.equal(validateRouteModule(custom).valid, false);
+  assert.equal(validateRouteModule(custom, {
+    allowedTargetFields: ['Scene/backdrop', 'Camera language'],
+  }).valid, true);
+});
+
 test('classification request contains full production notes and candidate descriptions but no prompt operations', () => {
   const forest = makeModule('forest-vegetation');
   const prop = { ...makeModule('technology-prop'), scope: { styles: ['anime'], assets: ['prop'], referenceModes: ['none'] } };

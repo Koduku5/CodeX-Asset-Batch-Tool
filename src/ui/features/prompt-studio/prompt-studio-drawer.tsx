@@ -191,7 +191,7 @@ function RouteStudio({ notify }: { notify: DrawerProps["notify"] }) {
   const {
     activeFormalConflict, busy, catalogStatus, classificationStudio, commitModule, dialogStudio, duplicateBranch,
     exportCurrentBranch, module, moduleListStudio, presetsPanelStudio, preview, resolvePreview,
-    resolveFormalConflict, saveFormal, setDeleteBranchOpen, validateBranch,
+    resolveFormalConflict, saveFormal, setDeleteBranchOpen, targetFields, validateBranch,
   } = controller
 
   return (
@@ -232,6 +232,7 @@ function RouteStudio({ notify }: { notify: DrawerProps["notify"] }) {
                 module={module}
                 preview={preview}
                 resolvePreview={resolvePreview}
+                targetFields={targetFields}
               />
 
               <RouteClassificationWorkspace

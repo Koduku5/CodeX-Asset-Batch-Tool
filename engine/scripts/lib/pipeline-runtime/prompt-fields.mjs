@@ -57,6 +57,26 @@ export const renderPromptFields = (fields) =>
     })
     .join("\n");
 
+export const applyDeclaredCustomFieldOperations = (
+  fields,
+  operations,
+  customFieldLabels,
+  separator = "\n",
+) => {
+  const allowedFields = new Set(normalizeCustomFieldLabels(customFieldLabels) ?? []);
+  if (!allowedFields.size || !Array.isArray(operations) || !operations.length) return fields;
+  const values = new Map(fields.map((field) => [field.label, String(field.value ?? "")]));
+  for (const operation of operations) {
+    if (!allowedFields.has(operation?.field) || !values.has(operation.field)) continue;
+    const current = values.get(operation.field) ?? "";
+    const value = normalizePromptText(operation.value);
+    if (operation.op === "set") values.set(operation.field, value);
+    if (operation.op === "prepend") values.set(operation.field, current && value ? `${value}${separator}${current}` : value || current);
+    if (operation.op === "append") values.set(operation.field, current && value ? `${current}${separator}${value}` : current || value);
+  }
+  return fields.map((field) => ({ ...field, value: values.get(field.label) ?? field.value }));
+};
+
 export const bindPromptValue = (value, productionNotes) =>
   bindAssetPromptFields(
     { value: normalizePromptText(value) },

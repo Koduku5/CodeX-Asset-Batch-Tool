@@ -90,8 +90,8 @@ export class RouteModuleAdminAdapter {
     return envelopeData(payload);
   }
 
-  async validate(module) {
-    const local = validateRouteModule(module);
+  async validate(module, options = {}) {
+    const local = validateRouteModule(module, { allowedTargetFields: options.allowedTargetFields });
     if (!local.valid || !this.getCapabilities().validate) return { source: 'local-validation', ...local };
     const remote = typeof this.bridge?.validateConditionModule === 'function'
       ? envelopeData(await this.bridge.validateConditionModule(local.module))
@@ -125,7 +125,7 @@ export class RouteModuleAdminAdapter {
       || !SHA256_PATTERN.test(String(result?.catalogFingerprint || ''))) {
       throw new RouteModuleError('INVALID_SAVE_RECEIPT', '正式提示词库返回的保存回执无效');
     }
-    const validated = validateRouteModule(result.module);
+    const validated = validateRouteModule(result.module, { allowedTargetFields: options.allowedTargetFields });
     if (!validated.valid) throw new RouteModuleError('INVALID_SAVE_RECEIPT', '正式提示词库返回了无效分支');
     return { saved: normalized.id, module: validated.module, catalogFingerprint: result.catalogFingerprint };
   }

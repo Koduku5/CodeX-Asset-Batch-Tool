@@ -15,6 +15,8 @@ import {
   uniqueId,
 } from "@/features/workbench/workbench-utils"
 import { createLatestRequestGate } from "@/services/latest-request-gate.mjs"
+import { readTemplateDraft } from "@/features/prompt-studio/template-drafts.mjs"
+import { normalizeTemplateFieldOrder } from "@/features/prompt-studio/template-field-order.mjs"
 
 type UseRouteClassificationOptions = {
   catalogStatus: JsonRecord | null
@@ -22,10 +24,12 @@ type UseRouteClassificationOptions = {
   module: RouteModule | null
   modules: RouteModule[]
   notify: (message: string, tone?: ToastState["tone"]) => void
+  promptTemplates: unknown
   setBusy: React.Dispatch<React.SetStateAction<boolean>>
+  targetFieldsForModule: (module: RouteModule) => string[]
 }
 
-export function useRouteClassification({ catalogStatus, commitModule, module, modules, notify, setBusy }: UseRouteClassificationOptions) {
+export function useRouteClassification({ catalogStatus, commitModule, module, modules, notify, promptTemplates, setBusy, targetFieldsForModule }: UseRouteClassificationOptions) {
   const [testStyle, setTestStyle] = React.useState("cg")
   const [testAsset, setTestAsset] = React.useState("scene")
   const [testReferenceMode, setTestReferenceMode] = React.useState("none")
@@ -45,7 +49,7 @@ export function useRouteClassification({ catalogStatus, commitModule, module, mo
     .filter((entry) => entry.scope.styles.includes(testStyle)
       && entry.scope.assets.includes(testAsset)
       && entry.scope.referenceModes.includes(testReferenceMode)
-      && validateRouteModule(entry).valid), [modules, testAsset, testReferenceMode, testStyle])
+      && validateRouteModule(entry, { allowedTargetFields: targetFieldsForModule(entry) }).valid), [modules, targetFieldsForModule, testAsset, testReferenceMode, testStyle])
   const formalModuleIds = React.useMemo(() => new Set<string>(
     (catalogStatus?.catalogSummary?.conditionModules ?? []).map((entry: RouteModule) => entry.id),
   ), [catalogStatus])
@@ -104,12 +108,16 @@ export function useRouteClassification({ catalogStatus, commitModule, module, mo
         productionNotes: String(input.productionNotes ?? "").trim(),
       })
       if (!classificationGate.current.isCurrent(activeToken)) return
+      const draft = readTemplateDraft(promptTemplates, input.style, input.asset, input.referenceMode)
+      const promptFields = draft
+        ? normalizeTemplateFieldOrder(base.promptFields, draft.promptFields)
+        : base.promptFields
       const operations = selected ? [...(selected.origin?.sharedOperations ?? []), ...selected.operations] : []
       const applied = selected
-        ? applyModuleOperationsPreview(base.promptFields, { ...selected, operations })
-        : { fields: base.promptFields, diff: [], deferred: [] }
+        ? applyModuleOperationsPreview(promptFields, { ...selected, operations })
+        : { fields: promptFields, diff: [], deferred: [] }
       setClassificationReceipt({ selectedId, source, reason })
-      setClassificationPreview({ base, applied, selected })
+      setClassificationPreview({ base: { ...base, promptFields }, applied, selected })
       setClassificationMessage(selected ? `命中：${selected.displayName}` : "本次不命中任何分支")
     } catch (error) {
       if (classificationGate.current.isCurrent(activeToken)) setClassificationMessage(safeMessage(error, "无法预演 Agent 判断结果"))

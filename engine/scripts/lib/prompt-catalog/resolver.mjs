@@ -103,11 +103,14 @@ export const applyModifierOperations = ({
   slots = {},
   separator,
   suppressedPhraseIds = [],
+  deferredTargetFields = [],
 }) => {
   assert(loaded?.catalog, "applyModifierOperations 缺少 loaded catalog");
   assert(baseRoute?.id && baseRoute?.fields, "applyModifierOperations 缺少基础路由");
   assert(Array.isArray(modifiers), "modifiers 必须是数组");
   assert(Array.isArray(suppressedPhraseIds), "suppressedPhraseIds 必须是数组");
+  assert(Array.isArray(deferredTargetFields), "deferredTargetFields 必须是数组");
+  const deferredTargetFieldSet = new Set(deferredTargetFields);
   const requestedSuppression = new Set();
   for (const phraseId of suppressedPhraseIds) {
     assert(typeof phraseId === "string" && cleanText(phraseId), "suppressedPhraseIds 只能包含非空字符串");
@@ -130,6 +133,7 @@ export const applyModifierOperations = ({
         operation,
         loaded.catalog,
         `modifier ${modifierId(modifier, modifierIndex)} operation ${operationIndex + 1}`,
+        { additionalTargetFields: [...deferredTargetFieldSet] },
       );
       let effectiveOperation = operation;
       if (Array.isArray(operation.phrases)) {
@@ -190,8 +194,17 @@ export const applyModifierOperations = ({
   const phaseOrder = loaded.catalog.compilation.phases
     .filter((phase) => phase.startsWith("field-"))
     .map((phase) => phase.slice("field-".length));
+  const deferredOperations = [];
   for (const phase of phaseOrder) {
     for (const { operation } of fieldOperations.filter((record) => record.operation.op === phase)) {
+      if (!own(fields, operation.field) && deferredTargetFieldSet.has(operation.field)) {
+        deferredOperations.push({
+          op: phase,
+          field: operation.field,
+          value: renderPromptAst(operation.value, activeSlots),
+        });
+        continue;
+      }
       assert(own(fields, operation.field), `${phase} 指向基础路由中不存在的字段：${operation.field}`);
       const value = renderPromptAst(operation.value, activeSlots);
       const current = String(fields[operation.field] ?? "");
@@ -202,6 +215,7 @@ export const applyModifierOperations = ({
   }
   return {
     baseRoute: activeBase,
+    deferredOperations,
     fields,
     replacedRouteId: replacementOperations.length ? activeBase.id : null,
     visitedRouteIds: [...visitedRouteIds],
@@ -347,11 +361,20 @@ export const resolvePromptTemplate = (loaded, options = {}) => {
     options.selectedConditionModuleIds ?? [],
     { style: requestedStyle, asset: requestedAsset, referenceMode },
   );
+  const deferredTargetFields = conditionMatches.flatMap(({ module }) =>
+    module.operations
+      .filter((operation) =>
+        operation.op !== "replaceWith"
+        && !loaded.conditionModules.allowedTargetFields.includes(operation.field),
+      )
+      .map((operation) => operation.field),
+  );
   const referenceApplied = applyModifierOperations({
     loaded,
     baseRoute: initialBaseRoute,
     modifiers: [referenceMatch.fragment, ...conditionMatches.map(({ module }) => module)],
     slots: { referenceCount },
+    deferredTargetFields,
   });
   const style = referenceApplied.baseRoute.style;
   const asset = referenceApplied.baseRoute.asset;
@@ -401,6 +424,9 @@ export const resolvePromptTemplate = (loaded, options = {}) => {
     promptFields,
     fields: fieldsFromPromptFields(promptFields),
     activeModifiers: modifierFingerprints.map(({ id }) => id),
+    ...(referenceApplied.deferredOperations.length
+      ? { deferredConditionOperations: referenceApplied.deferredOperations }
+      : {}),
     ...(conditionMatches.length
       ? {
           selectedConditionModules: conditionMatches.map(({ id, family, fingerprint }) => ({

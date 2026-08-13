@@ -16,14 +16,13 @@ import {
 import {
   SectionHeading,
 } from "@/features/workbench/workbench-primitives"
-import { DEFAULT_ALLOWED_TARGET_FIELDS } from "@/services/route-module-workbench.mjs"
-
-export function RouteOperationsWorkspace({ busy, commitModule, module, preview, resolvePreview }: {
+export function RouteOperationsWorkspace({ busy, commitModule, module, preview, resolvePreview, targetFields }: {
   busy: boolean
   commitModule: (next: RouteModule) => void
   module: RouteModule
   preview: JsonRecord | null
   resolvePreview: () => Promise<void>
+  targetFields: string[]
 }) {
   return (
     <div className="grid gap-5 xl:grid-cols-2 xl:items-start">
@@ -34,7 +33,7 @@ export function RouteOperationsWorkspace({ busy, commitModule, module, preview, 
             <div key={index} className="space-y-2 rounded-xl border p-3">
               <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)_32px] gap-2">
                 <Select value={operation.op} onValueChange={(value) => commitModule({ ...module, operations: module.operations.map((item: JsonRecord, itemIndex: number) => itemIndex === index ? value === "replaceWith" ? { op: value, routeId: "" } : { op: value, field: item.field || "Scene/backdrop", value: item.value || "" } : item) })}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent>{Object.entries(OPERATION_LABELS).map(([id, label]) => <SelectItem key={id} value={id}>{label}</SelectItem>)}</SelectContent></Select>
-                {operation.op === "replaceWith" ? <Input value={operation.routeId || ""} placeholder="基础路由编号" onChange={(event) => commitModule({ ...module, operations: module.operations.map((item: JsonRecord, itemIndex: number) => itemIndex === index ? { ...item, routeId: event.target.value } : item) })} /> : <Select value={operation.field} onValueChange={(value) => commitModule({ ...module, operations: module.operations.map((item: JsonRecord, itemIndex: number) => itemIndex === index ? { ...item, field: value } : item) })}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent>{DEFAULT_ALLOWED_TARGET_FIELDS.map((field: string) => <SelectItem key={field} value={field}>{field}</SelectItem>)}</SelectContent></Select>}
+                {operation.op === "replaceWith" ? <Input value={operation.routeId || ""} placeholder="基础路由编号" onChange={(event) => commitModule({ ...module, operations: module.operations.map((item: JsonRecord, itemIndex: number) => itemIndex === index ? { ...item, routeId: event.target.value } : item) })} /> : <Select value={operation.field} onValueChange={(value) => commitModule({ ...module, operations: module.operations.map((item: JsonRecord, itemIndex: number) => itemIndex === index ? { ...item, field: value } : item) })}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent>{targetFields.map((field: string) => <SelectItem key={field} value={field}>{field}</SelectItem>)}</SelectContent></Select>}
                 <Button variant="ghost" size="icon-sm" aria-label="删除这条修改" onClick={() => commitModule({ ...module, operations: module.operations.filter((_: unknown, itemIndex: number) => itemIndex !== index) })}><Trash2 /></Button>
               </div>
               {operation.op === "replaceWith" ? <div className="rounded-md bg-muted/35 px-3 py-2 text-xs text-muted-foreground">命中后重新加载指定基础路由</div> : <Textarea rows={3} className="w-full resize-y" value={operation.value || ""} placeholder="写入这个字段的提示词内容" onChange={(event) => commitModule({ ...module, operations: module.operations.map((item: JsonRecord, itemIndex: number) => itemIndex === index ? { ...item, value: event.target.value } : item) })} />}
