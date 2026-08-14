@@ -149,7 +149,7 @@ test('Codex authorization route starts the controlled login service', async (con
 test('Codex Agent chat routes expose local config and project-bound sessions only', async (context) => {
   const runtimeConfig = {
     model: 'gpt-5.6-sol', reasoningEffort: 'xhigh', modelLabel: 'gpt-5.6-sol',
-    reasoningEffortLabel: 'xhigh', source: 'local-codex-config'
+    reasoningEffortLabel: 'xhigh', analysisConcurrency: 3, source: 'local-codex-config'
   };
   const session = {
     sessionId: 'chat-11111111-1111-4111-8111-111111111111', projectId: 'alpha', status: 'running',
@@ -158,7 +158,7 @@ test('Codex Agent chat routes expose local config and project-bound sessions onl
   };
   const savedRuntimeConfig = {
     model: 'gpt-5.6-terra', reasoningEffort: 'medium', modelLabel: 'gpt-5.6-terra',
-    reasoningEffortLabel: 'medium', source: 'software-settings'
+    reasoningEffortLabel: 'medium', analysisConcurrency: 6, source: 'software-settings'
   };
   const calls = [];
   const server = createPrototypeServer({
@@ -186,7 +186,9 @@ test('Codex Agent chat routes expose local config and project-bound sessions onl
   const updateResponse = await fetch(`${baseUrl}/api/codex-agent/runtime-config`, {
     method: 'PUT',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ model: 'gpt-5.6-terra', reasoningEffort: 'medium' })
+    body: JSON.stringify({
+      model: 'gpt-5.6-terra', reasoningEffort: 'medium', analysisConcurrency: 6
+    })
   });
   assert.deepEqual((await updateResponse.json()).data, savedRuntimeConfig);
   const startResponse = await fetch(`${baseUrl}/api/projects/alpha/agent-chat/messages`, {
@@ -211,7 +213,7 @@ test('Codex Agent chat routes expose local config and project-bound sessions onl
   const forgetResponse = await fetch(`${baseUrl}/api/projects/alpha/agent-chat/latest`, { method: 'DELETE' });
   assert.equal((await forgetResponse.json()).data.forgotten, true);
   assert.deepEqual(calls, [
-    ['update', { model: 'gpt-5.6-terra', reasoningEffort: 'medium' }],
+    ['update', { model: 'gpt-5.6-terra', reasoningEffort: 'medium', analysisConcurrency: 6 }],
     ['start', { projectId: 'alpha', sessionId: null, message: '检查当前状态' }],
     ['latest', { projectId: 'alpha' }],
     ['get', { projectId: 'alpha', sessionId: session.sessionId }],

@@ -52,7 +52,7 @@ const runControlledProcess = ({ executable, argumentsList, cwd, input = null, si
   else child.stdin.end(input, 'utf8');
 });
 
-const runProjectPipelineScript = async ({
+export const runProjectPipelineScript = async ({
   projectRoot, runtime, script, argumentsList, input, signal, onActivity, label,
   errorCode = 'ANALYSIS_PIPELINE_FAILED'
 }) => {
@@ -79,6 +79,72 @@ const runProjectPipelineScript = async ({
     throw workerError(errorCode, `${label}失败${detail ? `：${detail}` : ''}`, error);
   }
 };
+
+const parsePipelineReceipt = (text, label) => {
+  const value = parseAgentJson(text, label);
+  if (value?.ok !== true) throw workerError('ANALYSIS_PIPELINE_FAILED', `${label}未返回成功状态`);
+  return value;
+};
+
+export const commitEpisodeCandidatesDefault = async ({
+  projectRoot, episode, analysis, signal, onActivity
+}) => {
+  try {
+    return parsePipelineReceipt(await runProjectPipelineScript({
+      projectRoot, runtime: 'python', script: 'write_episode_candidates.py',
+      argumentsList: [String(episode)], input: JSON.stringify(analysis), signal, onActivity,
+      label: `第 ${episode} 集候选写入`
+    }), `第 ${episode} 集候选写入脚本`);
+  } catch (error) {
+    if (error?.code === 'ANALYSIS_PIPELINE_FAILED'
+      && /候选回执质量不合格/u.test(error?.message ?? '')) {
+      throw workerError('INVALID_AGENT_RESULT', error.message, error);
+    }
+    throw error;
+  }
+};
+
+export const inspectEpisodeCandidatesDefault = async ({ projectRoot, signal, onActivity }) => (
+  parsePipelineReceipt(await runProjectPipelineScript({
+    projectRoot, runtime: 'python', script: 'inspect_episode_candidates.py',
+    argumentsList: [], signal, onActivity, label: '候选检查点校验'
+  }), '候选检查点校验脚本')
+);
+
+export const updateParallelAnalysisProgressDefault = async ({
+  projectRoot, event, argumentsList = [], completedEpisodes = null, signal, onActivity
+}) => parsePipelineReceipt(await runProjectPipelineScript({
+  projectRoot,
+  runtime: 'python',
+  script: 'update_parallel_analysis_progress.py',
+  argumentsList: [event, ...argumentsList.map(String)],
+  input: completedEpisodes === null ? null : JSON.stringify({ completedEpisodes }),
+  signal,
+  onActivity,
+  label: `并发分析进度 ${event}`
+}), '并发分析进度脚本');
+
+export const prepareCoreferenceCasesDefault = async ({ projectRoot, signal, onActivity }) => (
+  parsePipelineReceipt(await runProjectPipelineScript({
+    projectRoot, runtime: 'python', script: 'prepare_asset_coreference.py',
+    argumentsList: [], signal, onActivity, label: '身份与视觉形态案件准备'
+  }), '身份与视觉形态案件准备脚本')
+);
+
+export const commitCoreferenceDecisionDefault = async ({
+  projectRoot, caseId, decision, signal, onActivity
+}) => parsePipelineReceipt(await runProjectPipelineScript({
+  projectRoot, runtime: 'python', script: 'write_coreference_decision.py',
+  argumentsList: [caseId], input: JSON.stringify(decision), signal, onActivity,
+  label: `身份与视觉形态案件 ${caseId} 回执写入`
+}), '身份与视觉形态消解回执脚本');
+
+export const finalizeCoreferenceDefault = async ({ projectRoot, signal, onActivity }) => (
+  parsePipelineReceipt(await runProjectPipelineScript({
+    projectRoot, runtime: 'python', script: 'finalize_asset_coreference.py',
+    argumentsList: [], signal, onActivity, label: '正式资产累计发布'
+  }), '正式资产累计发布脚本')
+);
 
 export const prepareAnalysisEpisodeDefault = async ({ projectRoot, episode, resume, signal, onActivity, onProgress }) => {
   await runProjectPipelineScript({

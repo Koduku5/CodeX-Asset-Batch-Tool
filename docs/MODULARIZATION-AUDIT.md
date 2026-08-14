@@ -17,7 +17,7 @@
 
 - API 出图：队列校验、队列新鲜度、文件安全、单项恢复状态、远端传输、批次锁、并发调度分别位于 `engine/scripts/lib/api_batch/`。
 - 待确认资产：输入/前置条件、可修订草稿、编号沿革、单集回写、最终事务编排分别位于 `pending_asset_contracts.py`、`pending_asset_decisions.py`、`pending_asset_identity.py`、`pending_asset_episode.py`、`pending_asset_resolution.py`。
-- 视觉规格：稳定输入快照、逐资产 staging、request token、恢复清理和一次最终 consolidation 分别位于 `asset_visual_spec_inputs.py`、`asset_visual_spec_staging.py` 与薄编排入口。
+- 视觉规格：稳定输入快照、正式资产级世界观召回、逐资产 staging、request token、恢复清理和一次最终 consolidation 分别位于 `asset_visual_spec_inputs.py`、`asset_world_context.py`、`asset_visual_spec_staging.py` 与薄编排入口。
 - 交付校验：稳定输入快照、validation receipt、队列新鲜度、工作簿 delivery journal 与范围 receipt 分离；工作簿和 receipt 的崩溃恢复位于 `workbook/delivery-transaction.mjs`。
 - Node 工作区：配置、路径安全、项目元数据、生命周期恢复、共享资产、剧本导入 journal、运行时物化分别独立；主类只保留生命周期与项目操作。
 - Node 持久化：通用原子 JSON 写入位于 `src/server/storage/atomic-json-file.mjs`；领域状态继续由各自 schema、CAS 和恢复协议约束。

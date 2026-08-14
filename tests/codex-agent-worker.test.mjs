@@ -18,6 +18,7 @@ import {
   SOFTWARE_PIPELINE_SKILL_PATH
 } from '../src/server/codex-agent-worker.mjs';
 import { EMPTY_WORLD_OVERVIEW_CONTENT } from '../src/server/codex-agent/build-world-overview.mjs';
+import { classifyRuntimeError } from '../src/server/codex-agent/worker-runtime.mjs';
 import { readCodexRuntimeConfig } from '../src/server/codex-runtime-config.mjs';
 import {
   currentProjectExecutionContext,
@@ -164,6 +165,21 @@ const createProject = async (context) => {
   return root;
 };
 
+test('worker CLI resolves the default screenplay root before checking its execution lease', async (context) => {
+  const root = await createProject(context);
+  const executionId = `execution-${'f'.repeat(32)}`;
+  await assert.rejects(
+    runCodexAgentWorkerCli({
+      argv: ['node', 'worker', 'analyze-screenplay', root, 'C:\\skill\\SKILL.md', '', ''],
+      environment: { KA_PROJECT_EXECUTION_ID: executionId },
+      canonicalizeProject: async () => root,
+      runAction: async () => { throw new Error('must not run without a lease'); }
+    }),
+    (error) => error instanceof CodexAgentWorkerError
+      && error.code === 'PROJECT_EXECUTION_MISMATCH'
+  );
+});
+
 const createSoftwareSkill = async (context) => {
   const softwareRoot = await mkdtemp(path.join(os.tmpdir(), 'ka-codex-software-skill-'));
   context.after(() => rm(softwareRoot, { recursive: true, force: true }));
@@ -248,6 +264,56 @@ const standardEvents = async function* (
     }
   };
   yield { type: 'turn.completed', usage: { input_tokens: 100, output_tokens: 20, reasoning_output_tokens: 10 } };
+};
+
+const candidateRecord = ({
+  name = '角色甲', episode = 1, category = 'characters', faction = '本地｜测试',
+  presence = 'speaking'
+} = {}) => ({
+  proposedName: name,
+  aliases: [],
+  scriptSetting: `${name}在第${episode}集实际出现。`,
+  mentions: [{
+    surface: name,
+    sceneAnchorBlockId: `EP${String(episode).padStart(4, '0')}-B00001`,
+    presence,
+    evidenceBlockIds: [`EP${String(episode).padStart(4, '0')}-B00001`]
+  }],
+  explicitIdentityLinks: [],
+  firstRequiredOrder: 1,
+  ...(['characters', 'creatures', 'extras'].includes(category) ? { faction } : {})
+});
+
+const candidateEnvelope = ({
+  episode = 1, source = 'mini.txt', category = 'characters', record = candidateRecord({ episode, category })
+} = {}) => ({
+  source,
+  episode,
+  scriptAnalysis: [],
+  candidates: {
+    characters: [], creatures: [], extras: [], scenes: [], props: [],
+    [category]: [record]
+  },
+  exclusions: []
+});
+
+const candidateEvents = async function* (analysis) {
+  yield { type: 'thread.started', thread_id: 'candidate-thread-private' };
+  yield { type: 'turn.started' };
+  yield {
+    type: 'item.completed',
+    item: {
+      type: 'agent_message',
+      text: JSON.stringify({
+        completed: true,
+        action: 'extract-episode-candidates',
+        summary: '候选提取完成',
+        processedCount: 1,
+        analysis
+      })
+    }
+  };
+  yield { type: 'turn.completed', usage: {} };
 };
 
 const analysisProgress = ({ discovered = [1], completed = [], currentEpisode = null } = {}) => ({
@@ -346,14 +412,11 @@ test('fixed backend owns start, atomic analysis write, sync and complete end to 
   ], { encoding: 'utf8', timeout: 10000 });
   assert.equal(extracted.status, 0, extracted.stderr);
 
-  const analysis = {
-    ...episodeAnalysis(1),
-    source: 'mini.txt'
-  };
+  const analysis = candidateEnvelope();
   const createCodex = async () => ({
     startThread: (options) => ({
       runStreamed: async () => ({
-        events: standardEvents('analyze-screenplay', { episode: 1, analysis })
+        events: candidateEvents(analysis)
       }),
       options
     })
@@ -364,8 +427,8 @@ test('fixed backend owns start, atomic analysis write, sync and complete end to 
       createCodex,
       resolveModelLabel: async () => 'gpt-test',
       emit: () => {},
-      totalTimeoutMs: 10000,
-      idleTimeoutMs: 5000
+      totalTimeoutMs: 30000,
+      idleTimeoutMs: 15000
     }
   );
   assert.equal(result.processedCount, 1);
@@ -374,13 +437,57 @@ test('fixed backend owns start, atomic analysis write, sync and complete end to 
   assert.deepEqual(progress.completedEpisodes, [1]);
   assert.equal(progress.currentEpisode, null);
   assert.equal(progress.status, 'complete');
+  const formalAnalysis = JSON.parse(
+    await readFile(path.join(screenplayCache, '单集分析', '第001集.json'), 'utf8')
+  );
+  assert.equal(formalAnalysis.assets.characters[0].assetName, '角色甲');
+  assert.equal(formalAnalysis.assets.characters[0].assetId, 'CHAR-001-EP1');
+  assert.deepEqual(formalAnalysis.exclusions, []);
+
+  const candidatePath = path.join(screenplayCache, '候选分析', '第001集.json');
+  const staleCandidate = JSON.parse(await readFile(candidatePath, 'utf8'));
+  staleCandidate.scriptAnalysis = [{
+    item: '旧物保管规则｜持有人',
+    content: '本剧中，角色甲在固定地点保管旧物。'
+  }];
+  await writeFile(candidatePath, JSON.stringify(staleCandidate), 'utf8');
+  let repairAttempts = 0;
+  const repairPrompts = [];
+  const repaired = await runCodexAgentAction(
+    { action: 'analyze-screenplay', projectRoot: root },
+    {
+      createCodex: async () => ({
+        startThread: () => ({
+          runStreamed: async (prompt) => {
+            repairPrompts.push(prompt);
+            repairAttempts += 1;
+            const next = candidateEnvelope();
+            if (repairAttempts === 1) {
+              next.scriptAnalysis = [{
+                item: '旧物保管规则｜持有人',
+                content: '本剧中，角色甲在固定地点保管旧物。'
+              }];
+            }
+            return { events: candidateEvents(next) };
+          }
+        })
+      }),
+      resolveModelLabel: async () => 'gpt-test',
+      emit: () => {},
+      totalTimeoutMs: 30000,
+      idleTimeoutMs: 15000
+    }
+  );
+  assert.equal(repaired.processedCount, 1);
+  assert.equal(repairAttempts, 2);
+  assert.match(repairPrompts[1], /scriptAnalysis.*不得写集数.*本集\/本剧/u);
   assert.deepEqual(
-    JSON.parse(await readFile(path.join(screenplayCache, '单集分析', '第001集.json'), 'utf8')).exclusions,
-    analysis.exclusions
+    JSON.parse(await readFile(candidatePath, 'utf8')).scriptAnalysis,
+    []
   );
 });
 
-test('pipeline failures expose the sanitized formal validation reason', async (context) => {
+test('pipeline failures expose the sanitized snapshot validation reason', async (context) => {
   const root = await createProject(context);
   await Promise.all([
     cp(fileURLToPath(new URL('../engine/scripts', import.meta.url)), path.join(root, 'scripts'), { recursive: true }),
@@ -393,15 +500,21 @@ test('pipeline failures expose the sanitized formal validation reason', async (c
   ], { encoding: 'utf8', timeout: 10000 });
   assert.equal(extracted.status, 0, extracted.stderr);
 
-  const analysis = { ...episodeAnalysis(1), source: 'mini.txt' };
-  analysis.assets.extras = [sdkExtraAsset({ faction: '缺少分隔符' })];
+  const validExtra = candidateRecord({ name: '守卫群', category: 'extras' });
+  const analysis = candidateEnvelope({ category: 'extras', record: validExtra });
+  const rawPath = path.join(root, 'cache', 'screenplay', '单集原文', '第001集.json');
   await assert.rejects(
     runCodexAgentAction(
       { action: 'analyze-screenplay', projectRoot: root },
       {
         createCodex: async () => ({
           startThread: () => ({
-            runStreamed: async () => ({ events: standardEvents('analyze-screenplay', { analysis }) })
+            runStreamed: async () => {
+              const changedRaw = JSON.parse(await readFile(rawPath, 'utf8'));
+              changedRaw.title = `${changedRaw.title}（已变化）`;
+              await writeFile(rawPath, JSON.stringify(changedRaw), 'utf8');
+              return { events: candidateEvents(analysis) };
+            }
           })
         }),
         resolveModelLabel: async () => 'gpt-test',
@@ -412,7 +525,7 @@ test('pipeline failures expose the sanitized formal validation reason', async (c
     ),
     (error) => error instanceof CodexAgentWorkerError
       && error.code === 'ANALYSIS_PIPELINE_FAILED'
-      && /assets\.extras\[1\]\.faction 必须且只能包含一个/u.test(error.message)
+      && /第 1 集原文快照与切分指纹不一致/u.test(error.message)
       && !error.message.includes(root)
   );
 });
@@ -435,6 +548,7 @@ test('Codex model label reports only an explicit top-level CLI model', async () 
   }), {
     model: 'gpt-5.6-sol',
     reasoningEffort: 'xhigh',
+    analysisConcurrency: 3,
     modelLabel: 'gpt-5.6-sol',
     reasoningEffortLabel: 'xhigh',
     source: 'local-codex-config'
@@ -516,19 +630,33 @@ test('visual specifications use one read-only SDK thread and one atomic commit p
   const requests = [
     {
       requestToken: 'token-char',
-      worldOverview: '统一的完整世界观总览',
       asset: {
         category: 'characters', assetId: 'CHAR-008-EP3', assetName: '测试角色',
         faction: '测试组织｜测试部门（成员）', scriptSetting: '剧本明确角色事实', aliases: [],
-        firstRequiredEpisode: 3, firstRequiredOrder: 1
+        firstRequiredEpisode: 3, firstRequiredOrder: 1,
+        worldContext: {
+          version: 1, assetId: 'CHAR-008-EP3', globalFrame: '统一的完整世界观总览',
+          scope: { category: 'characters', firstRequiredEpisode: 3, firstRequiredOrder: 1 },
+          relevantWorldFacts: [], retrievalSummary: {
+            sourceFactCount: 0, matchedFactCount: 0, selectedFactCount: 0,
+            omittedAsDuplicate: 0, truncated: false
+          }
+        }
       }
     },
     {
       requestToken: 'token-prop',
-      worldOverview: '统一的完整世界观总览',
       asset: {
         category: 'props', assetId: 'PROP-002-EP4', assetName: '测试道具',
-        scriptSetting: '剧本明确道具事实', aliases: [], firstRequiredEpisode: 4, firstRequiredOrder: 1
+        scriptSetting: '剧本明确道具事实', aliases: [], firstRequiredEpisode: 4, firstRequiredOrder: 1,
+        worldContext: {
+          version: 1, assetId: 'PROP-002-EP4', globalFrame: '统一的完整世界观总览',
+          scope: { category: 'props', firstRequiredEpisode: 4, firstRequiredOrder: 1 },
+          relevantWorldFacts: [], retrievalSummary: {
+            sourceFactCount: 0, matchedFactCount: 0, selectedFactCount: 0,
+            omittedAsDuplicate: 0, truncated: false
+          }
+        }
       }
     }
   ];
@@ -678,7 +806,7 @@ test('worker CLI requires exactly the fixed action, roots and validated model co
   for (const argumentsList of [
     [WORKER_PATH, 'analyze-screenplay', root],
     [WORKER_PATH, 'analyze-screenplay', root, pipelineSkillPath, 'gpt-5.6-sol', 'high', '--unexpected'],
-    [WORKER_PATH, 'analyze-screenplay', root, pipelineSkillPath, 'gpt-5.6-sol', 'max']
+    [WORKER_PATH, 'analyze-screenplay', root, pipelineSkillPath, 'gpt-5.6-sol', 'max', '3']
   ]) {
     const child = spawnSync(process.execPath, argumentsList, { encoding: 'utf8', timeout: 5000 });
     assert.equal(child.status, 1);
@@ -1463,7 +1591,7 @@ test('successful internal commands do not flood the public task log', async (con
   );
 
   assert.equal(emitted.some((line) => line.includes('正式流水线命令已完成')), false);
-  assert.equal(emitted.includes('分析模型：gpt-test-codex；开始逐集分析'), true);
+  assert.equal(emitted.includes('分析模型：gpt-test-codex；并发上限 3 路；开始逐集分析'), true);
   assert.equal(emitted.includes('当前集分析进度已更新'), true);
   assert.equal(emitted.includes('当前集候选资产记录已读取'), true);
   assert.equal(emitted.includes('当前集分析结果已累计保存'), true);
@@ -1803,4 +1931,14 @@ test('sanitizer removes project paths, credentials, usage and control characters
   for (const forbidden of [root, 'very-secret', 'abcdefghijk', '999', '\u0000']) {
     assert.equal(sanitized.includes(forbidden), false);
   }
+});
+
+test('generic SDK failures retain only sanitized diagnostic detail', () => {
+  const error = classifyRuntimeError(new Error(
+    'invalid_json_schema at D:\\private\\schema.json access_token=secret-value'
+  ));
+  assert.equal(error.code, 'CODEX_AGENT_FAILED');
+  assert.match(error.message, /invalid_json_schema/u);
+  assert.equal(error.message.includes('D:\\private'), false);
+  assert.equal(error.message.includes('secret-value'), false);
 });

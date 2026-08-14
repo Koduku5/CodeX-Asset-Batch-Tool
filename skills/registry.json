@@ -2,14 +2,14 @@
   "version": 1,
   "skills": {
     "ka-script-pipeline": {
-      "revision": 8,
+      "revision": 11,
       "entry": "ka-script-pipeline/SKILL.md",
-      "sha256": "acc68bb10aa0110d2853547737ea819832df21ccc01f2bf88f483dd5ed964630"
+      "sha256": "fdd24ba4000c3d77c95ef4a41347bcea82c6ee7e5fce4297373868949962dd95"
     },
     "ka-episode-asset-analysis": {
-      "revision": 6,
+      "revision": 13,
       "entry": "ka-episode-asset-analysis/SKILL.md",
-      "sha256": "f436a71c240c0a8e279d523b8b5ecd3c2af78c7a6b34957b7e90d4ddc01bce71"
+      "sha256": "ae264638f401a6219dbc3bf78cafb95c58593d191aeb3f2d3398ec83181a007e"
     },
     "ka-builtin-imagegen": {
       "revision": 13,

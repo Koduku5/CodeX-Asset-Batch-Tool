@@ -34,12 +34,27 @@ const makeProject = async () => {
     scriptSetting: '第 30 集出场。', firstRequiredEpisode: 30, firstRequiredOrder: 4
   };
   await Promise.all([
-    writeJson(root, ['cache', '待确认记录.json'], [{
-      pendingId: 'PENDING-CHAR-0123456789abcdef', status: 'pending', candidate: draft.assetName,
-      proposedCategory: 'characters', firstRequiredEpisode: 30, firstRequiredOrder: 4,
-      issue: '称呼冲突', conflicts: [{ assetId: 'CHAR-001-EP1', assetName: '赵媛', sharedValue: '赵总' }],
-      draftAsset: draft
-    }]),
+    writeJson(root, ['cache', '待确认记录.json'], [
+      {
+        pendingId: 'PENDING-CHAR-0123456789abcdef', status: 'pending', candidate: draft.assetName,
+        proposedCategory: 'characters', firstRequiredEpisode: 30, firstRequiredOrder: 4,
+        issue: '称呼冲突', conflicts: [{ assetId: 'CHAR-001-EP1', assetName: '赵媛', sharedValue: '赵总' }],
+        draftAsset: draft
+      },
+      {
+        pendingId: 'PENDING-CHAR-fedcba9876543210', status: 'resolved', decision: 'independent',
+        candidate: '年轻韩烈', proposedCategory: 'characters', firstRequiredEpisode: 18,
+        firstRequiredOrder: 2, conflicts: [],
+        draftAsset: {
+          assetName: '年轻韩烈', aliases: [], faction: '求生者｜玩家', scriptSetting: '脸上有疤。',
+          firstRequiredEpisode: 18, firstRequiredOrder: 2
+        },
+        finalAsset: {
+          assetName: '年轻韩烈', aliases: [], faction: '求生者｜玩家', scriptSetting: '脸上有疤。',
+          firstRequiredEpisode: 18, firstRequiredOrder: 2
+        }
+      }
+    ]),
     writeJson(root, ['cache', '阅读进度.json'], {
       status: 'complete', sourceManifest, discoveredEpisodes: [1, 30], completedEpisodes: [1, 30]
     }),
@@ -96,7 +111,10 @@ test('pending asset service exposes ready drafts and submits through the project
   assert.match(state.worldOverviewFingerprint, /^[0-9a-f]{64}$/u);
   assert.match(state.decisionRevision, /^[0-9a-f]{64}$/u);
   assert.equal(state.items[0].draftAsset.firstRequiredEpisode, 30);
+  assert.deepEqual(state.targets.map((target) => target.targetKind), ['asset', 'pending']);
   assert.equal(state.targets[0].assetId, 'CHAR-001-EP1');
+  assert.equal(state.targets[1].pendingId, 'PENDING-CHAR-fedcba9876543210');
+  assert.equal(Object.hasOwn(state.targets[1], 'assetId'), false);
   const receipt = await service.resolvePending({
     projectId: 'project-a',
     decision: { pendingId: state.items[0].pendingId, decision: 'exclude', resolution: '人工排除' }
@@ -142,6 +160,56 @@ test('pending asset service transmits explicit save, undo, and finalize CAS oper
   });
   assert.deepEqual(captured.map((value) => JSON.parse(value).operation), ['save', 'undo', 'finalize']);
   assert.deepEqual(JSON.parse(captured[2]), { operation: 'finalize', ...expected });
+});
+
+test('pending asset service enforces target kind and final-record decision matrix', async (t) => {
+  const root = await makeProject();
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const captured = [];
+  const service = createPendingAssetService({
+    resolveProjectRoot: async () => root,
+    materializeProjectRuntime: async () => {},
+    spawnImpl: () => fakeChild({ ok: true, finalized: false }, captured)
+  });
+  const state = await service.getState({ projectId: 'project-a' });
+  const expected = {
+    expectedSourceManifest: state.sourceManifest,
+    expectedWorldOverviewFingerprint: state.worldOverviewFingerprint,
+    expectedDecisionRevision: state.decisionRevision
+  };
+  await service.resolvePending({
+    projectId: 'project-a',
+    decision: {
+      operation: 'save', pendingId: state.items[0].pendingId, decision: 'merge',
+      resolution: '复用未来资产', targetPendingId: state.targets[1].pendingId, ...expected
+    }
+  });
+  await service.resolvePending({
+    projectId: 'project-a',
+    decision: {
+      operation: 'save', pendingId: state.items[0].pendingId, decision: 'new_form',
+      resolution: '同实体新形态', targetAssetId: state.targets[0].assetId,
+      finalAsset: state.items[0].draftAsset, ...expected
+    }
+  });
+  assert.equal(Object.hasOwn(JSON.parse(captured[0]), 'finalAsset'), false);
+  assert.equal(JSON.parse(captured[1]).decision, 'new_form');
+  await assert.rejects(service.resolvePending({
+    projectId: 'project-a',
+    decision: {
+      operation: 'save', pendingId: state.items[0].pendingId, decision: 'merge',
+      resolution: '混用目标', targetAssetId: state.targets[0].assetId,
+      targetPendingId: state.targets[1].pendingId, ...expected
+    }
+  }), (error) => error instanceof PendingAssetServiceError && error.code === 'INVALID_PENDING_DECISION');
+  await assert.rejects(service.resolvePending({
+    projectId: 'project-a',
+    decision: {
+      operation: 'save', pendingId: state.items[0].pendingId, decision: 'new_form',
+      resolution: '伪造实体编号', targetAssetId: state.targets[0].assetId,
+      finalAsset: { ...state.items[0].draftAsset, entityId: 'ENTITY-999999' }, ...expected
+    }
+  }), (error) => error instanceof PendingAssetServiceError && error.code === 'INVALID_PENDING_DECISION');
 });
 
 test('legacy final decision is saved and then finalized under one project-idle guard', async (t) => {

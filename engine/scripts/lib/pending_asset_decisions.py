@@ -25,6 +25,7 @@ DECISION_FIELDS = {
     "resolution",
     "resolvedAt",
     "targetAssetId",
+    "targetPendingId",
     "finalAsset",
 }
 
@@ -131,9 +132,18 @@ def submit_decision(
             item["resolution"] = clean_text(payload.get("resolution"))
             item["status"] = "resolved"
             item["resolvedAt"] = now_text()
-            if decision == "merge":
-                item["targetAssetId"] = clean_text(payload.get("targetAssetId"))
-            if decision in {"independent", "merge"}:
+            if decision in {"merge", "new_form"}:
+                target_asset_id = clean_text(payload.get("targetAssetId"))
+                target_pending_id = clean_text(payload.get("targetPendingId"))
+                if target_asset_id:
+                    item["targetAssetId"] = target_asset_id
+                if target_pending_id:
+                    item["targetPendingId"] = target_pending_id
+            requires_final_asset = (
+                decision in {"independent", "new_form"}
+                or decision == "merge" and bool(clean_text(payload.get("targetAssetId")))
+            )
+            if requires_final_asset:
                 item["finalAsset"] = deepcopy(payload["finalAsset"])
         _validate_draft_set(cache, pending, discovered, episodes)
         active = _active_pending_items(pending)

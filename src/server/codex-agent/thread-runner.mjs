@@ -15,7 +15,7 @@ export function createCodexThreadRunner({
 }) {
   return async function runThread({
     codex, prompt, outputSchema, sandboxMode, strictClassification = false, strictAnalysis = false,
-    strictVisualSpec = false, strictWorldOverview = false
+    strictVisualSpec = false, strictWorldOverview = false, strictCoreference = false
   }) {
     if (getAbortError()) throw getAbortError();
     let thread;
@@ -38,7 +38,7 @@ export function createCodexThreadRunner({
     let streamed;
     try {
       streamed = await thread.runStreamed(prompt, {
-        outputSchema: strictAnalysis || strictVisualSpec || strictWorldOverview
+        outputSchema: strictAnalysis || strictVisualSpec || strictWorldOverview || strictCoreference
           ? analysisSdkSchema(outputSchema) : outputSchema,
         signal
       });
@@ -61,6 +61,10 @@ export function createCodexThreadRunner({
         if (getAbortError()) throw getAbortError();
         if (event?.type === 'error') {
           lastStreamError = String(event.message || 'Codex stream failed');
+          const classified = classifyRuntimeError(new Error(lastStreamError));
+          // Let the adaptive phase pool own 429 retry/backoff and concurrency.
+          // Aborting the shared controller here would cancel unrelated episodes.
+          if (classified.code === 'CODEX_RATE_LIMITED') throw classified;
           networkRetryCount += 1;
           if (networkRetryCount >= retryLimit) {
             abort(
@@ -78,32 +82,39 @@ export function createCodexThreadRunner({
           finalMessage = event.item.text;
           continue;
         }
-        if ((strictClassification || strictAnalysis || strictVisualSpec || strictWorldOverview)
+        if ((strictClassification || strictAnalysis || strictVisualSpec || strictWorldOverview || strictCoreference)
           && event?.item?.type === 'file_change') {
           throw workerError(
             strictClassification ? 'CLASSIFICATION_WRITE_ATTEMPT'
               : strictVisualSpec ? 'VISUAL_SPECS_WRITE_ATTEMPT'
-                : strictWorldOverview ? 'WORLD_OVERVIEW_WRITE_ATTEMPT' : 'ANALYSIS_WRITE_ATTEMPT',
+                : strictWorldOverview ? 'WORLD_OVERVIEW_WRITE_ATTEMPT'
+                  : strictCoreference ? 'COREFERENCE_WRITE_ATTEMPT' : 'ANALYSIS_WRITE_ATTEMPT',
             strictClassification ? '提示词分支分类 Agent 不允许直接修改项目文件'
               : strictVisualSpec ? '资产视觉规格 Agent 不允许直接修改项目文件'
                 : strictWorldOverview ? '世界观总览 Agent 不允许直接修改项目文件'
-                  : '单集分析 Agent 不允许直接修改项目文件'
+                  : strictCoreference ? '身份与视觉形态消解 Agent 不允许直接修改项目文件'
+                    : '单集分析 Agent 不允许直接修改项目文件'
           );
         }
-        if ((strictClassification || strictAnalysis || strictVisualSpec || strictWorldOverview)
+        if ((strictClassification || strictAnalysis || strictVisualSpec || strictWorldOverview || strictCoreference)
           && (event?.item?.type === 'mcp_tool_call' || event?.item?.type === 'web_search')) {
           throw workerError(
             strictClassification ? 'CLASSIFICATION_TOOL_ATTEMPT'
               : strictVisualSpec ? 'VISUAL_SPECS_TOOL_ATTEMPT'
-                : strictWorldOverview ? 'WORLD_OVERVIEW_TOOL_ATTEMPT' : 'ANALYSIS_EXTERNAL_TOOL_ATTEMPT',
+                : strictWorldOverview ? 'WORLD_OVERVIEW_TOOL_ATTEMPT'
+                  : strictCoreference ? 'COREFERENCE_TOOL_ATTEMPT' : 'ANALYSIS_EXTERNAL_TOOL_ATTEMPT',
             strictClassification ? '提示词分支分类 Agent 不允许调用外部工具'
               : strictVisualSpec ? '资产视觉规格 Agent 不允许调用外部工具'
                 : strictWorldOverview ? '世界观总览 Agent 不允许调用外部工具'
-                  : '单集分析 Agent 不允许调用外部工具'
+                  : strictCoreference ? '身份与视觉形态消解 Agent 不允许调用外部工具'
+                    : '单集分析 Agent 不允许调用外部工具'
           );
         }
-        if (strictVisualSpec && event?.item?.type === 'command_execution') {
-          throw workerError('VISUAL_SPECS_COMMAND_ATTEMPT', '资产视觉规格 Agent 不允许执行命令');
+        if ((strictVisualSpec || strictCoreference) && event?.item?.type === 'command_execution') {
+          throw workerError(
+            strictCoreference ? 'COREFERENCE_COMMAND_ATTEMPT' : 'VISUAL_SPECS_COMMAND_ATTEMPT',
+            strictCoreference ? '身份与视觉形态消解 Agent 不允许执行命令' : '资产视觉规格 Agent 不允许执行命令'
+          );
         }
         if (strictWorldOverview && event?.item?.type === 'command_execution'
           && /(?:page_world_records|finalize_world_overview|build_image_queue|build_workbook|write_episode|sync_episode)/iu

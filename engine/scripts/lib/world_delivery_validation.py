@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from asset_world_context import attach_world_contexts
 from delivery_validation_support import load_json, valid_iso_timestamp
 from world_records_protocol import (
     FINGERPRINT_RE,
@@ -152,6 +153,7 @@ def validate_world_overview(
 def validate_visual_spec_progress(
     cache: Path,
     asset_facts: list[dict[str, object]],
+    world_records: list[dict[str, str]],
     asset_ids: set[str],
     errors: list[str],
 ) -> None:
@@ -168,7 +170,8 @@ def validate_visual_spec_progress(
     if progress.get("status") != "complete":
         errors.append("视觉规格回填尚未完成")
     expected_overview = canonical_sha256(overview)
-    expected_assets = canonical_sha256(asset_facts)
+    contextual_assets = attach_world_contexts(asset_facts, world_records, str(overview["content"]))
+    expected_assets = canonical_sha256(contextual_assets)
     if progress.get("overviewFingerprint") != expected_overview:
         errors.append("视觉规格回填进度与当前世界观总览不一致")
     if progress.get("assetFactsFingerprint") != expected_assets:

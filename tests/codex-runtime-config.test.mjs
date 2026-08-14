@@ -15,7 +15,7 @@ test('software Codex model settings persist atomically and override the local CL
   context.after(() => rm(softwareRoot, { recursive: true, force: true }));
   const fallback = Object.freeze({
     model: 'gpt-5.6-sol', reasoningEffort: 'high', modelLabel: 'gpt-5.6-sol',
-    reasoningEffortLabel: 'high', source: 'local-codex-config'
+    reasoningEffortLabel: 'high', analysisConcurrency: 3, source: 'local-codex-config'
   });
   const createStore = () => createCodexRuntimeConfigStore({
     softwareRoot,
@@ -23,10 +23,12 @@ test('software Codex model settings persist atomically and override the local CL
   });
 
   assert.deepEqual(await createStore().get(), fallback);
-  const saved = await createStore().update({ model: 'gpt-5.6-terra', reasoningEffort: 'xhigh' });
+  const saved = await createStore().update({
+    model: 'gpt-5.6-terra', reasoningEffort: 'xhigh', analysisConcurrency: 6
+  });
   assert.deepEqual(saved, {
     model: 'gpt-5.6-terra', reasoningEffort: 'xhigh', modelLabel: 'gpt-5.6-terra',
-    reasoningEffortLabel: 'xhigh', source: 'software-settings'
+    reasoningEffortLabel: 'xhigh', analysisConcurrency: 6, source: 'software-settings'
   });
   assert.deepEqual(await createStore().get(), saved);
   assert.deepEqual(codexThreadRuntimeOptions(saved), {
@@ -41,6 +43,10 @@ test('software Codex model settings reject unsupported SDK reasoning levels and 
 
   await assert.rejects(
     store.update({ model: 'gpt-5.6-sol', reasoningEffort: 'max' }),
+    (error) => error instanceof CodexRuntimeConfigError && error.code === 'INVALID_CODEX_RUNTIME_CONFIG'
+  );
+  await assert.rejects(
+    store.update({ model: 'gpt-5.6-sol', reasoningEffort: 'high', analysisConcurrency: 13 }),
     (error) => error instanceof CodexRuntimeConfigError && error.code === 'INVALID_CODEX_RUNTIME_CONFIG'
   );
   await assert.rejects(

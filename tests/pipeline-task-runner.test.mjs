@@ -14,7 +14,7 @@ import {
 
 const TEST_RUNTIME_CONFIG = Object.freeze({
   model: 'gpt-5.6-terra', reasoningEffort: 'medium', modelLabel: 'gpt-5.6-terra',
-  reasoningEffortLabel: 'medium', source: 'software-settings'
+  reasoningEffortLabel: 'medium', analysisConcurrency: 3, source: 'software-settings'
 });
 const createPipelineTaskRunner = (options) => createBasePipelineTaskRunner({
   readRuntimeConfig: async () => TEST_RUNTIME_CONFIG,
@@ -28,6 +28,7 @@ const makeProjectRoot = async () => {
     mkdir(path.join(root, 'scripts', 'pipeline'), { recursive: true }),
     mkdir(path.join(root, 'scripts', 'lib'), { recursive: true }),
     mkdir(path.join(root, 'assets', '图片生成', 'prompts', 'modifiers'), { recursive: true }),
+    mkdir(path.join(root, 'assets', '剧本分析'), { recursive: true }),
     mkdir(path.join(root, '输出'), { recursive: true })
   ]);
   await Promise.all([
@@ -44,11 +45,18 @@ const makeProjectRoot = async () => {
     writeFile(path.join(root, 'scripts', 'pipeline', 'write_episode_analysis.py'), '# test analysis writer', 'utf8'),
     writeFile(path.join(root, 'scripts', 'pipeline', 'query_asset_records.py'), '# test record query', 'utf8'),
     writeFile(path.join(root, 'scripts', 'pipeline', 'sync_episode_analysis.py'), '# test analysis sync', 'utf8'),
+    writeFile(path.join(root, 'scripts', 'pipeline', 'write_episode_candidates.py'), '# test candidate writer', 'utf8'),
+    writeFile(path.join(root, 'scripts', 'pipeline', 'inspect_episode_candidates.py'), '# test checkpoint inspector', 'utf8'),
+    writeFile(path.join(root, 'scripts', 'pipeline', 'update_parallel_analysis_progress.py'), '# test parallel progress', 'utf8'),
+    writeFile(path.join(root, 'scripts', 'pipeline', 'prepare_asset_coreference.py'), '# test case builder', 'utf8'),
+    writeFile(path.join(root, 'scripts', 'pipeline', 'write_coreference_decision.py'), '# test decision writer', 'utf8'),
+    writeFile(path.join(root, 'scripts', 'pipeline', 'finalize_asset_coreference.py'), '# test finalizer', 'utf8'),
     writeFile(path.join(root, 'scripts', 'pipeline', 'page_world_records.py'), '# test world pager', 'utf8'),
     writeFile(path.join(root, 'scripts', 'pipeline', 'finalize_world_overview.py'), '# test world finalizer', 'utf8'),
     writeFile(path.join(root, 'scripts', 'pipeline', 'asset_visual_specs.py'), '# test visual specs', 'utf8'),
     writeFile(path.join(root, 'scripts', 'lib', 'prompt_catalog.mjs'), '// test prompt catalog', 'utf8'),
     writeFile(path.join(root, 'assets', '图片生成', 'prompts', 'catalog.json'), '{}\n', 'utf8'),
+    writeFile(path.join(root, 'assets', '剧本分析', '候选召回规则.json'), '{}\n', 'utf8'),
     writeFile(path.join(root, 'assets', '图片生成', 'prompts', 'modifiers', 'condition-modules-v1.json'), '{}\n', 'utf8'),
     writeFile(path.join(root, '输出', '剧本资产制表.xlsx'), 'test workbook', 'utf8')
   ]);
@@ -290,7 +298,7 @@ test('standalone analysis safely splits the screenplay before starting the fixed
   assert.equal(calls[1][0], process.execPath);
   assert.equal(path.basename(calls[1][1][0]), 'codex-agent-worker.mjs');
   assert.deepEqual(calls[1][1].slice(1), [
-    'analyze-screenplay', canonicalRoot, canonicalSkill, 'gpt-5.6-terra', 'medium'
+    'analyze-screenplay', canonicalRoot, canonicalSkill, 'gpt-5.6-terra', 'medium', '3'
   ]);
   children[1].emit('close', 0);
   const complete = await waitFor(() => runner.getTask(task.taskId), (value) => value.status === 'succeeded');
@@ -352,7 +360,7 @@ test('full pipeline resumes an interrupted episode without rerunning screenplay 
   assert.equal(calls[1][0], process.execPath);
   assert.equal(path.basename(calls[1][1][0]), 'codex-agent-worker.mjs');
   assert.deepEqual(calls[1][1].slice(1), [
-    'analyze-screenplay', canonicalRoot, canonicalSkill, 'gpt-5.6-terra', 'medium'
+    'analyze-screenplay', canonicalRoot, canonicalSkill, 'gpt-5.6-terra', 'medium', '3'
   ]);
   assert.equal(calls.some(([, args]) => args.some((value) => /extract_screenplay\.py$/u.test(value))), false);
   const running = runner.getTask(task.taskId);
@@ -394,7 +402,7 @@ test('Agent actions spawn only the fixed local worker in the selected project', 
     assert.equal(path.basename(argumentsList[0]), 'codex-agent-worker.mjs');
     assert.equal(path.isAbsolute(argumentsList[0]), true);
     assert.deepEqual(argumentsList.slice(1), [
-      action, canonicalRoot, canonicalSkill, 'gpt-5.6-terra', 'medium'
+      action, canonicalRoot, canonicalSkill, 'gpt-5.6-terra', 'medium', '3'
     ]);
     assert.equal(options.cwd, canonicalRoot);
     assert.equal(argumentsList.some((value) => /--model|--prompt|--add-dir/iu.test(value)), false);
@@ -439,9 +447,9 @@ test('run-full-pipeline executes the fixed non-image pipeline in order', async (
       path.join(canonicalRoot, 'scripts', 'pipeline', 'extract_screenplay.py'),
       canonicalRoot
     ]],
-    [process.execPath, ['analyze-screenplay', canonicalRoot, canonicalSkill, 'gpt-5.6-terra', 'medium']],
-    [process.execPath, ['build-world-overview', canonicalRoot, canonicalSkill, 'gpt-5.6-terra', 'medium']],
-    [process.execPath, ['complete-asset-visual-specs', canonicalRoot, canonicalSkill, 'gpt-5.6-terra', 'medium']],
+    [process.execPath, ['analyze-screenplay', canonicalRoot, canonicalSkill, 'gpt-5.6-terra', 'medium', '3']],
+    [process.execPath, ['build-world-overview', canonicalRoot, canonicalSkill, 'gpt-5.6-terra', 'medium', '3']],
+    [process.execPath, ['complete-asset-visual-specs', canonicalRoot, canonicalSkill, 'gpt-5.6-terra', 'medium', '3']],
     ['powershell.exe', [
       '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File',
       path.join(canonicalRoot, 'scripts', 'commands', 'python.ps1'),
@@ -610,6 +618,7 @@ test('resumed pipeline renews its execution lease as planned stages advance', as
   const renewals = [];
   const releases = [];
   const children = [];
+  const calls = [];
   const authority = makeAuthorityHarness({
     phase: () => 'world-overview',
     stages: () => [{ id: 'analysis', state: 'complete' }],
@@ -620,7 +629,8 @@ test('resumed pipeline renews its execution lease as planned stages advance', as
     materializeProjectRuntime: async () => {},
     pipelineSkillPath: software.skillPath,
     releaseProjectExecution: async (lease) => { releases.push(lease); },
-    spawnImpl: () => {
+    spawnImpl: (...args) => {
+      calls.push(args);
       const child = makeChild();
       children.push(child);
       return child;
@@ -630,13 +640,16 @@ test('resumed pipeline renews its execution lease as planned stages advance', as
   });
 
   const task = authority.start(runner, { projectId: 'alpha', action: 'run-full-pipeline' });
-  for (let index = 0; index < 5; index += 1) {
+  for (let index = 0; index < 6; index += 1) {
     await waitFor(() => children.length, (length) => length === index + 1);
     children[index].emit('close', 0);
   }
   await waitFor(() => runner.getTask(task.taskId), (candidate) => candidate.status === 'succeeded');
+  assert.deepEqual(calls.slice(1, 3).map(([, argumentsList]) => argumentsList[1]), [
+    'analyze-screenplay', 'build-world-overview'
+  ]);
   assert.deepEqual(renewals.map(({ phase }) => phase).filter(Boolean), [
-    'world-overview', 'asset-visual-specs', 'excel'
+    'analysis', 'world-overview', 'asset-visual-specs', 'excel'
   ]);
   assert.equal(renewals[0].state, 'queued');
   assert.equal(renewals.every(({ taskId }) => taskId === task.taskId), true);
@@ -741,13 +754,13 @@ test('scoped workbook still runs the full analysis chain and only scopes the fin
     children[index].emit('close', 0);
   }
   assert.deepEqual(calls[2][1].slice(1), [
-    'analyze-screenplay', canonicalRoot, canonicalSkill, 'gpt-5.6-terra', 'medium'
+    'analyze-screenplay', canonicalRoot, canonicalSkill, 'gpt-5.6-terra', 'medium', '3'
   ]);
   assert.deepEqual(calls[3][1].slice(1), [
-    'build-world-overview', canonicalRoot, canonicalSkill, 'gpt-5.6-terra', 'medium'
+    'build-world-overview', canonicalRoot, canonicalSkill, 'gpt-5.6-terra', 'medium', '3'
   ]);
   assert.deepEqual(calls[4][1].slice(1), [
-    'complete-asset-visual-specs', canonicalRoot, canonicalSkill, 'gpt-5.6-terra', 'medium'
+    'complete-asset-visual-specs', canonicalRoot, canonicalSkill, 'gpt-5.6-terra', 'medium', '3'
   ]);
   assert.deepEqual(calls[6][1].slice(-4), [
     canonicalRoot, '--episode-start=2', '--episode-end=5', '--asset-types=characters,scenes'

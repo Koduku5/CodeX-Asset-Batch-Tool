@@ -6,6 +6,7 @@ import {
   FileText,
   LoaderCircle,
   Pause,
+  RefreshCw,
   X,
 } from "lucide-react"
 
@@ -28,13 +29,26 @@ export type WorkbenchTaskActivityStudio = {
   activeTask: JsonRecord | null
   failureDismissed: boolean
   open: boolean
+  retryAllowed: boolean
+  retryBusy: boolean
   copyLog: () => void
   dismissFailure: () => void
+  retryFailure: () => void
   setOpen: (open: boolean) => void
 }
 
 export function WorkbenchTaskActivity({ studio }: { studio: WorkbenchTaskActivityStudio }) {
-  const { activeTask, copyLog, dismissFailure, failureDismissed, open, setOpen } = studio
+  const {
+    activeTask,
+    copyLog,
+    dismissFailure,
+    failureDismissed,
+    open,
+    retryAllowed,
+    retryBusy,
+    retryFailure,
+    setOpen,
+  } = studio
 
   return (
     <>
@@ -83,9 +97,22 @@ export function WorkbenchTaskActivity({ studio }: { studio: WorkbenchTaskActivit
             <div className="min-w-0">
               <p className="text-sm font-semibold text-destructive">流水线执行失败</p>
               <p className="mt-1 break-words text-xs text-foreground">{taskFailureSummary(activeTask)}</p>
+              <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
+                从失败阶段恢复会保留当前项目、原剧本和有效检查点；实际恢复阶段由服务器项目快照决定。
+              </p>
             </div>
           </div>
-          <div className="flex shrink-0 items-center gap-1">
+          <div className="flex shrink-0 flex-wrap items-center gap-1">
+            <Button
+              size="sm"
+              onClick={retryFailure}
+              disabled={!retryAllowed || retryBusy}
+              title={!retryAllowed ? "等待项目状态同步完成后才能恢复" : undefined}
+              aria-live="polite"
+            >
+              {retryBusy ? <LoaderCircle className="animate-spin" /> : <RefreshCw />}
+              {retryBusy ? "正在恢复" : "从失败阶段恢复"}
+            </Button>
             <Button variant="outline" size="sm" className="border-destructive/35" onClick={() => setOpen(true)}>展开任务日志</Button>
             <Button variant="ghost" size="icon-sm" onClick={dismissFailure} aria-label="关闭错误提示"><X /></Button>
           </div>

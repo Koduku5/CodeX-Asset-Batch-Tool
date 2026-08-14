@@ -8,12 +8,11 @@ import {
 } from '../../engine/scripts/lib/pipeline_runtime.mjs';
 
 import { createPromptBranchClassificationSession } from './prompt-branch-classification.mjs';
+import { resolveProjectScreenplayRoot } from './project-storage/layout.mjs';
 import { readCodexModelLabel } from './codex-runtime-config.mjs';
 import {
-  nextAnalysisEpisode,
   normalizeAnalysisProgress,
-  readAnalysisProgressFile,
-  verifyEpisodeCommit
+  readAnalysisProgressFile
 } from './codex-agent/analysis-progress.mjs';
 import { runBranchClassificationAction } from './codex-agent/branch-classification-action.mjs';
 import {
@@ -23,14 +22,22 @@ import {
   worldOverviewPagePrompt
 } from './codex-agent/build-world-overview.mjs';
 import { visualSpecPrompt } from './codex-agent/complete-asset-visual-specs.mjs';
+import { runScreenplayAnalysisAction } from './codex-agent/screenplay-analysis-action.mjs';
+import { runLegacyScreenplayAnalysisAction } from './codex-agent/legacy-screenplay-analysis-action.mjs';
 import { resultSchema, visualSpecResultSchema } from './codex-agent/contracts.mjs';
 import { isOutside } from './codex-agent/path-safety.mjs';
 import {
   commitAnalysisEpisodeDefault,
+  commitCoreferenceDecisionDefault,
+  commitEpisodeCandidatesDefault,
   commitWorldOverviewDefault,
+  finalizeCoreferenceDefault,
+  inspectEpisodeCandidatesDefault,
   pageWorldRecordsDefault,
+  prepareCoreferenceCasesDefault,
   prepareAnalysisEpisodeDefault,
-  runVisualSpecScriptDefault
+  runVisualSpecScriptDefault,
+  updateParallelAnalysisProgressDefault
 } from './codex-agent/pipeline-bridge.mjs';
 import {
   parseAgentJson,
@@ -60,12 +67,8 @@ import {
   canonicalProject,
   classifyRuntimeError,
   exactWorkerInput,
-  analysisReceiptRetryProgress,
-  loadDefaultCodex,
-  promptForAnalysisEpisode,
-  promptForAnalysisRetry
+  loadDefaultCodex
 } from './codex-agent/worker-runtime.mjs';
-import { resolveProjectScreenplayRoot } from './project-storage/layout.mjs';
 
 export { CODEX_AGENT_ACTIONS, CodexAgentWorkerError, SOFTWARE_EPISODE_ASSET_SKILL_PATH, SOFTWARE_PIPELINE_SKILL_PATH, readCodexModelLabel, reconcileAnalysisAssetIdentities, sanitizeAgentText };
 
@@ -75,6 +78,12 @@ export async function runCodexAgentAction(input, {
   readAnalysisProgress = readAnalysisProgressFile,
   prepareAnalysisEpisode = prepareAnalysisEpisodeDefault,
   commitAnalysisEpisode = commitAnalysisEpisodeDefault,
+  commitEpisodeCandidates = commitEpisodeCandidatesDefault,
+  prepareCoreferenceCases = prepareCoreferenceCasesDefault,
+  commitCoreferenceDecision = commitCoreferenceDecisionDefault,
+  finalizeCoreference = finalizeCoreferenceDefault,
+  inspectEpisodeCandidates = inspectEpisodeCandidatesDefault,
+  updateParallelAnalysisProgress = updateParallelAnalysisProgressDefault,
   commitWorldOverview = commitWorldOverviewDefault,
   pageWorldRecords = pageWorldRecordsDefault,
   runVisualSpecScript = runVisualSpecScriptDefault,
@@ -89,6 +98,10 @@ export async function runCodexAgentAction(input, {
   if (typeof createCodex !== 'function' || typeof createBranchClassificationSession !== 'function'
     || typeof readAnalysisProgress !== 'function' || typeof resolveModelLabel !== 'function'
     || typeof prepareAnalysisEpisode !== 'function' || typeof commitAnalysisEpisode !== 'function'
+    || typeof commitEpisodeCandidates !== 'function' || typeof prepareCoreferenceCases !== 'function'
+    || typeof commitCoreferenceDecision !== 'function' || typeof finalizeCoreference !== 'function'
+    || typeof inspectEpisodeCandidates !== 'function'
+    || typeof updateParallelAnalysisProgress !== 'function'
     || typeof commitWorldOverview !== 'function'
     || typeof pageWorldRecords !== 'function'
     || typeof runVisualSpecScript !== 'function'
@@ -185,82 +198,47 @@ export async function runCodexAgentAction(input, {
     const reasoningLabel = request.runtimeConfig?.reasoningEffort;
     const runtimeLabel = reasoningLabel ? `${modelLabel} / ${reasoningLabel}` : modelLabel;
     emitProgress(request.action === 'analyze-screenplay'
-      ? `分析模型：${runtimeLabel}；开始逐集分析`
+      ? `分析模型：${runtimeLabel}；并发上限 ${request.runtimeConfig?.analysisConcurrency ?? 3} 路；开始逐集分析`
       : `Codex 配置：${runtimeLabel}；开始执行`);
     if (request.action === 'analyze-screenplay') {
-      const screenplayRoot = await resolveProjectScreenplayRoot(projectRoot);
-      let progress = await loadAnalysisProgress();
-      const totalEpisodes = progress.discoveredEpisodes.length;
-      let episode = nextAnalysisEpisode(progress);
-      let processedCount = 0;
-      let codex = null;
-      while (episode !== null) {
-        resetIdleTimer();
-        emitProgress(`正在分析第 ${episode} 集（${progress.completedEpisodes.length + 1}/${totalEpisodes}）`);
-        await prepareAnalysisEpisode({
-          projectRoot,
-          episode,
-          resume: progress.currentEpisode === episode,
-          signal: controller.signal,
-          onActivity: resetIdleTimer,
-          onProgress: emitProgress
+      const progress = await loadAnalysisProgress();
+      if (progress.analysisProtocolVersion !== 2
+        && progress.completedEpisodes.length === progress.discoveredEpisodes.length) {
+        const result = Object.freeze({
+          completed: true, action: request.action,
+          summary: `全部 ${progress.discoveredEpisodes.length} 集分析均已完成，无需重复处理`,
+          processedCount: 0, softwareSkill: publicSkillReceipt(pipelineSkill)
         });
-        if (abortError) throw abortError;
-        codex ??= await createSdk();
-        const basePrompt = promptForAnalysisEpisode(
-          episode, pipelineSkill, projectRoot, screenplayRoot
-        );
-        let prompt = basePrompt;
-        let parsed = null;
-        for (let attempt = 1; attempt <= 2; attempt += 1) {
-          const finalMessage = await runThread({
-            codex,
-            prompt,
-            outputSchema: resultSchema(request.action, episode),
-            sandboxMode: 'read-only',
-            strictAnalysis: true
-          });
-          try {
-            parsed = parseFinalResult(finalMessage, request.action, projectRoot, episode);
-            if (parsed.processedCount !== 1 || parsed.analysis?.episode !== episode) {
-              throw workerError('INVALID_AGENT_RESULT', `第 ${episode} 集回执必须且只能计入一集`);
-            }
-            await verifySoftwarePipelineSkill(pipelineSkill);
-            await commitAnalysisEpisode({
-              projectRoot,
-              episode,
-              analysis: parsed.analysis,
-              signal: controller.signal,
-              onActivity: resetIdleTimer,
-              onProgress: emitProgress
-            });
-            break;
-          } catch (error) {
-            const retryProgress = analysisReceiptRetryProgress(error?.code, episode);
-            if (!retryProgress || attempt === 2) throw error;
-            prompt = promptForAnalysisRetry(basePrompt);
-            emitProgress(retryProgress);
-          }
-        }
-        if (abortError) throw abortError;
-        const committed = await loadAnalysisProgress();
-        verifyEpisodeCommit(progress, committed, episode);
-        processedCount += 1;
-        emitProgress(`第 ${episode} 集分析已完成并计入累计记录（${committed.completedEpisodes.length}/${totalEpisodes}）`);
-        progress = committed;
-        episode = nextAnalysisEpisode(progress);
+        emit(`KA_AGENT_RESULT ${JSON.stringify(result)}`);
+        return result;
       }
-      const result = Object.freeze({
-        completed: true,
-        action: request.action,
-        summary: processedCount
-          ? `已逐集完成并累计 ${processedCount} 集分析`
-          : `全部 ${totalEpisodes} 集分析均已完成，无需重复处理`,
-        processedCount,
-        softwareSkill: publicSkillReceipt(pipelineSkill)
+      const commonAnalysisInput = {
+        projectRoot, pipelineSkill, progress, createSdk, runThread,
+        signal: controller.signal, resetIdleTimer, emitProgress
+      };
+      const result = progress.analysisProtocolVersion === 2
+        ? await runScreenplayAnalysisAction({
+          ...commonAnalysisInput,
+          codex: null,
+          concurrency: request.runtimeConfig?.analysisConcurrency ?? 3,
+          commitEpisodeCandidates,
+          inspectEpisodeCandidates,
+          updateAnalysisProgress: updateParallelAnalysisProgress,
+          prepareCoreferenceCases,
+          commitCoreferenceDecision,
+          finalizeCoreference
+        })
+        : await runLegacyScreenplayAnalysisAction({
+          ...commonAnalysisInput,
+          loadAnalysisProgress,
+          prepareAnalysisEpisode,
+          commitAnalysisEpisode
+        });
+      const publicResult = Object.freeze({
+        ...result, softwareSkill: publicSkillReceipt(pipelineSkill)
       });
-      emit(`KA_AGENT_RESULT ${JSON.stringify(result)}`);
-      return result;
+      emit(`KA_AGENT_RESULT ${JSON.stringify(publicResult)}`);
+      return publicResult;
     }
     if (request.action === 'complete-asset-visual-specs') {
       let state = await runVisualSpecScript({
@@ -280,7 +258,12 @@ export async function runCodexAgentAction(input, {
         const categoryLabel = {
           characters: '角色', creatures: '生物', extras: '群演', scenes: '场景', props: '道具'
         }[current.asset?.category];
-        if (!categoryLabel || !current.asset?.assetId || !current.requestToken || !current.worldOverview) {
+        const worldContext = current.asset?.worldContext;
+        if (!categoryLabel || !current.asset?.assetId || !current.requestToken
+          || !worldContext || worldContext.assetId !== current.asset.assetId
+          || typeof worldContext.globalFrame !== 'string'
+          || !worldContext.globalFrame.trim()
+          || !Array.isArray(worldContext.relevantWorldFacts)) {
           throw workerError('VISUAL_SPECS_PIPELINE_FAILED', '本地脚本返回的当前资产结构无效');
         }
         emitProgress(`正在生成${categoryLabel} ${current.asset.assetId} 的资产设定（${current.completed + 1}/${current.total}）`);
@@ -466,7 +449,7 @@ export const runCodexAgentWorkerCli = async ({
   readExecutionLease = readProjectExecutionLease,
   classifyExecutionLease = classifyProjectExecutionLease
 } = {}) => {
-  if (!Array.isArray(argv) || argv.length !== 7) {
+  if (!Array.isArray(argv) || ![7, 8].includes(argv.length)) {
     throw workerError('INVALID_WORKER_INPUT', 'Agent worker 只接受固定动作、项目根、软件级 Skill 路径和模型配置');
   }
   const request = exactWorkerInput({
@@ -474,7 +457,8 @@ export const runCodexAgentWorkerCli = async ({
     projectRoot: argv[3],
     runtimeConfig: {
       model: argv[5] || null,
-      reasoningEffort: argv[6] || null
+      reasoningEffort: argv[6] || null,
+      analysisConcurrency: argv.length === 8 ? Number(argv[7]) : 3
     }
   });
   const executionId = executionIdFromEnvironment(environment);

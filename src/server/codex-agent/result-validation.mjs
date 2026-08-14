@@ -28,6 +28,7 @@ export const validateSchemaValue = (value, schema, path = '$') => {
     if (schema.maximum !== undefined && value > schema.maximum) resultSchemaError(path, '大于允许的最大值');
   }
   if (Array.isArray(value)) {
+    if (schema.minItems !== undefined && value.length < schema.minItems) resultSchemaError(path, '条目数小于限制');
     if (schema.maxItems !== undefined && value.length > schema.maxItems) resultSchemaError(path, '条目数超出限制');
     if (schema.uniqueItems && new Set(value.map((item) => JSON.stringify(item))).size !== value.length) {
       resultSchemaError(path, '包含重复条目');

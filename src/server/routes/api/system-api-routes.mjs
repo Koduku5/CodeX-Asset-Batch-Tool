@@ -56,7 +56,7 @@ export const createSystemApiRouteHandler = (context) => {
       }
       const input = exactRequestKeys(
         await readJsonBody(request),
-        ['model', 'reasoningEffort'],
+        ['model', 'reasoningEffort', 'analysisConcurrency'],
         'Codex 模型配置'
       );
       sendJson(response, 200, {

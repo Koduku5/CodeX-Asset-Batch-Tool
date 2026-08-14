@@ -22,6 +22,7 @@ ASSET_ID_PREFIXES = {
     "props": "PROP",
 }
 ASSET_ID_RE = re.compile(r"^(CHAR|CREATURE|CROWD|SCENE|PROP)-(\d{3,})-EP([1-9]\d*)$")
+ENTITY_ID_RE = re.compile(r"^ENTITY-(\d{6,})$")
 FACTION_CATEGORIES = {"characters", "creatures", "extras"}
 SUBJECT_CATEGORIES = {"characters", "creatures", "extras"}
 REQUIRED_ASSET_FIELDS = {
@@ -35,6 +36,7 @@ REQUIRED_ASSET_FIELDS = {
     "firstRequiredOrder",
 }
 ASSET_FIELD_ORDER = (
+    "entityId",
     "assetId",
     "assetName",
     "productionNotes",
@@ -60,9 +62,25 @@ def subject_name(asset_name: str) -> str:
     return SHAPE_SUFFIX_RE.sub("", clean_text(asset_name)).strip()
 
 
+def valid_entity_id(value: object) -> bool:
+    match = ENTITY_ID_RE.fullmatch(clean_text(value))
+    return bool(match and int(match.group(1)) > 0)
+
+
 def same_subject_form_family(
     left: dict[str, object], right: dict[str, object]
 ) -> bool:
+    left_entity = clean_text(left.get("entityId"))
+    right_entity = clean_text(right.get("entityId"))
+    if left_entity and right_entity:
+        left_asset = clean_text(left.get("assetId"))
+        right_asset = clean_text(right.get("assetId"))
+        return (
+            left_entity == right_entity
+            and bool(left_asset)
+            and bool(right_asset)
+            and left_asset != right_asset
+        )
     left_name = clean_text(left.get("assetName"))
     right_name = clean_text(right.get("assetName"))
     if not left_name or not right_name or normalize(left_name) == normalize(right_name):
@@ -92,7 +110,10 @@ def complete_asset_record(
     expected = set(REQUIRED_ASSET_FIELDS)
     if category in FACTION_CATEGORIES:
         expected.add("faction")
-    if set(record) != expected:
+    actual = set(record)
+    if actual not in (expected, expected | {"entityId"}):
+        return False
+    if "entityId" in record and not valid_entity_id(record.get("entityId")):
         return False
     required_text = ("assetId", "assetName", "scriptSetting")
     if not allow_deferred_visual_fields:
@@ -174,11 +195,15 @@ def validate_asset_structure(
     if missing:
         errors.append(f"{location}: 缺少完整记录字段 {', '.join(missing)}")
     allowed = set(REQUIRED_ASSET_FIELDS)
+    allowed.add("entityId")
     if category in FACTION_CATEGORIES:
         allowed.add("faction")
     extra = sorted(set(record).difference(allowed))
     if extra:
         errors.append(f"{location}: 含未定义或已取消字段 {', '.join(extra)}")
+
+    if "entityId" in record and not valid_entity_id(record.get("entityId")):
+        errors.append(f"{location}: entityId 必须是 ENTITY-000001 形式的正整数序号")
 
     name = clean_text(record.get("assetName"))
     if not name:

@@ -33,7 +33,8 @@ const makeCodexAgentCommand = (action, projectRoot, pipelineSkillPath, runtimeCo
     projectRoot,
     pipelineSkillPath,
     runtimeConfig?.model ?? '',
-    runtimeConfig?.reasoningEffort ?? ''
+    runtimeConfig?.reasoningEffort ?? '',
+    String(runtimeConfig?.analysisConcurrency ?? 3)
   ],
   cwd: projectRoot
 });
@@ -148,7 +149,14 @@ const BASE_ACTION_SPECS = Object.freeze({
       Object.freeze(['scripts', 'pipeline', 'update_analysis_progress.mjs']),
       Object.freeze(['scripts', 'pipeline', 'write_episode_analysis.py']),
       Object.freeze(['scripts', 'pipeline', 'query_asset_records.py']),
-      Object.freeze(['scripts', 'pipeline', 'sync_episode_analysis.py'])
+      Object.freeze(['scripts', 'pipeline', 'sync_episode_analysis.py']),
+      Object.freeze(['scripts', 'pipeline', 'write_episode_candidates.py']),
+      Object.freeze(['scripts', 'pipeline', 'inspect_episode_candidates.py']),
+      Object.freeze(['scripts', 'pipeline', 'update_parallel_analysis_progress.py']),
+      Object.freeze(['scripts', 'pipeline', 'prepare_asset_coreference.py']),
+      Object.freeze(['scripts', 'pipeline', 'write_coreference_decision.py']),
+      Object.freeze(['scripts', 'pipeline', 'finalize_asset_coreference.py']),
+      Object.freeze(['assets', '剧本分析', '候选召回规则.json'])
     ]),
     makeCommands(projectRoot, _runtimeFiles, pipelineSkillPath, taskOptions) {
       return [makeCodexAgentCommand('analyze-screenplay', projectRoot, pipelineSkillPath, taskOptions.runtimeConfig)];
@@ -253,7 +261,13 @@ const resumableSteps = (steps, phase, { resetInterruptedAnalysis = false } = {})
       ...steps.slice(2)
     ]);
   }
-  if (phase === 'world-overview') return Object.freeze(['environment-check', ...steps.slice(3)]);
+  if (phase === 'world-overview') {
+    // A world-overview failure can be caused by an analysis checkpoint that was
+    // accepted by an older contract. Re-run the script-owned analysis preflight
+    // before rebuilding the overview: valid episode checkpoints are reused and
+    // only invalid episodes are sent back to the Agent for repair.
+    return Object.freeze(['environment-check', 'analyze-screenplay', ...steps.slice(3)]);
+  }
   if (phase === 'asset-visual-specs') return Object.freeze(['environment-check', ...steps.slice(4)]);
   if (phase === 'excel') return Object.freeze([steps.at(-1)]);
   return null;

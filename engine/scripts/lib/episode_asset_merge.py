@@ -250,6 +250,14 @@ def merge_by_name(
         if name in positions:
             previous = merged[positions[name]]
             replacement = dict(record)
+            previous_entity = clean_text(previous.get("entityId"))
+            supplied_entity = clean_text(replacement.get("entityId"))
+            if supplied_entity and supplied_entity != previous_entity:
+                _fail(f"assets / {name}: 更新旧资产时不得修改 entityId")
+            if previous_entity:
+                replacement["entityId"] = previous_entity
+            else:
+                replacement.pop("entityId", None)
             # Never erase a final visual specification with an episode-level null.
             for field in ("productionNotes", "inferenceBasis"):
                 if replacement.get(field) is None and previous.get(field) is not None:
@@ -323,9 +331,19 @@ def assign_asset_ids(
                 if supplied_id != old_id:
                     _fail(f"assets.{category} / {name}: 更新旧资产时不得修改 assetId")
                 record["assetId"] = old_id
+                old_entity = clean_text(old.get("entityId"))
+                supplied_entity = clean_text(record.get("entityId"))
+                if supplied_entity and supplied_entity != old_entity:
+                    _fail(f"assets.{category} / {name}: 更新旧资产时不得修改 entityId")
+                if old_entity:
+                    record["entityId"] = old_entity
+                else:
+                    record.pop("entityId", None)
             else:
                 if supplied_id:
                     _fail(f"assets.{category} / {name}: 新资产 assetId 由同步脚本自动分配，请勿手填")
+                if "entityId" in record:
+                    _fail(f"assets.{category} / {name}: 新资产 entityId 由正式化脚本分配，请勿手填")
                 new_records.append(record)
 
         new_records.sort(

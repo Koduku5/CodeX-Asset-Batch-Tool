@@ -15,14 +15,16 @@ def upsert_episode_asset(
     if not isinstance(assets, dict) or not isinstance(assets.get(category), list):
         fail(f"单集分析 assets.{category} 结构无效")
     records = assets[category]
+    record_id = clean_text(record.get("assetId"))
+    record_name = normalize(clean_text(record.get("assetName")))
     matches = [
         index
         for index, item in enumerate(records)
         if isinstance(item, dict)
         and (
-            clean_text(item.get("assetId")) == clean_text(record.get("assetId"))
-            or normalize(clean_text(item.get("assetName")))
-            == normalize(clean_text(record.get("assetName")))
+            clean_text(item.get("assetId")) == record_id
+            if record_id
+            else normalize(clean_text(item.get("assetName"))) == record_name
         )
     ]
     if len(matches) > 1:

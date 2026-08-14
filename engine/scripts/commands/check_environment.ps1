@@ -126,7 +126,7 @@ if (-not $ApiOnly) {
   Write-Host "[OK] python-docx $docxVersion"
 
   $pillowRequirement = 'Pillow==12.3.0'
-  $pillowVersionRequired = $pillowRequirement.Split('==', 2)[1]
+  $pillowVersionRequired = ($pillowRequirement -split '==', 2)[1]
   $pillowCheck = "import io, PIL; from PIL import Image, features; assert PIL.__version__ == '$pillowVersionRequired', PIL.__version__; assert features.check('webp'), 'Pillow WebP codec unavailable'; probe=io.BytesIO(); Image.new('RGBA', (2,1), (17,34,51,255)).save(probe, format='WEBP', lossless=True); probe.seek(0); decoded=Image.open(probe); assert decoded.format == 'WEBP', decoded.format; decoded.load(); assert decoded.size == (2,1), decoded.size; assert decoded.convert('RGBA').getpixel((0,0)) == (17,34,51,255); print(PIL.__version__)"
   $pillowVersion = $null
   try {

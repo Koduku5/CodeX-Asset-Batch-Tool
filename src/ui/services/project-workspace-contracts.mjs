@@ -47,6 +47,14 @@ const SUMMARY_STATES = new Set(['active', 'complete', 'waiting', 'warning', 'idl
 const SUMMARY_BATCH_MODES = new Set(['none', 'idle', 'active', 'complete', 'warning']);
 const SUMMARY_BACKENDS = new Set(['none', 'builtin', 'api', 'multiple', 'unknown']);
 const SCREENPLAY_STATES = new Set(['empty', 'ready', 'multiple', 'unavailable']);
+const PARALLEL_ANALYSIS_PHASES = new Set([
+  'ready', 'candidate_extraction', 'coreference_preparation',
+  'coreference_resolution', 'finalizing', 'complete'
+]);
+const COREFERENCE_PROGRESS_STATES = new Set([
+  'not_started', 'preparing', 'in_progress', 'ready_to_finalize',
+  'finalizing', 'pending_review', 'complete'
+]);
 export const DIRECTORY_KINDS = new Set(PROJECT_DIRECTORY_KINDS);
 export const STATE_KEYS = ['schemaVersion', 'projects', 'activeProjectId', 'selectionRevision', 'views', 'projectList'];
 export const VIEW_KEYS = ['snapshot', 'stale', 'error', 'batchDraft', 'requestSequence', 'refreshing'];
@@ -130,9 +138,54 @@ const validateTask = (value, label, { scopeRequired = true, defaultScope = null 
   return task;
 };
 
+const validateAnalysisDetail = (value, label) => {
+  exactKeys(value, ['phase', 'candidate', 'activeEpisodes', 'coreference'], [], label);
+  const phase = shortText(value.phase, `${label}.phase`, { max: 40 });
+  if (!PARALLEL_ANALYSIS_PHASES.has(phase)) fail('INVALID_RESPONSE', `${label}.phase 无效`);
+  exactKeys(value.candidate, ['completed', 'total'], [], `${label}.candidate`);
+  const candidate = {
+    completed: nonNegativeInteger(value.candidate.completed, `${label}.candidate.completed`),
+    total: nonNegativeInteger(value.candidate.total, `${label}.candidate.total`)
+  };
+  if (candidate.completed > candidate.total) {
+    fail('INVALID_RESPONSE', `${label}.candidate.completed 不得大于 total`);
+  }
+  if (!Array.isArray(value.activeEpisodes)
+    || value.activeEpisodes.some((episode) => !Number.isSafeInteger(episode) || episode <= 0)
+    || new Set(value.activeEpisodes).size !== value.activeEpisodes.length) {
+    fail('INVALID_RESPONSE', `${label}.activeEpisodes 无效`);
+  }
+  exactKeys(value.coreference, ['status', 'completed', 'total'], [], `${label}.coreference`);
+  const status = shortText(value.coreference.status, `${label}.coreference.status`, { max: 40 });
+  if (!COREFERENCE_PROGRESS_STATES.has(status)) {
+    fail('INVALID_RESPONSE', `${label}.coreference.status 无效`);
+  }
+  const completed = nonNegativeInteger(
+    value.coreference.completed, `${label}.coreference.completed`, { nullable: true }
+  );
+  const total = nonNegativeInteger(
+    value.coreference.total, `${label}.coreference.total`, { nullable: true }
+  );
+  if ((completed === null) !== (total === null)
+    || (completed !== null && total !== null && completed > total)) {
+    fail('INVALID_RESPONSE', `${label}.coreference.completed/total 无效`);
+  }
+  return {
+    phase,
+    candidate,
+    activeEpisodes: [...value.activeEpisodes],
+    coreference: { status, completed, total }
+  };
+};
+
 const validateStage = (value, index) => {
   const label = `snapshot.pipeline.stages[${index}]`;
-  exactKeys(value, ['id', 'label', 'state', 'progress'], ['currentEpisode', 'action', 'interaction'], label);
+  exactKeys(
+    value,
+    ['id', 'label', 'state', 'progress'],
+    ['currentEpisode', 'analysisDetail', 'action', 'interaction'],
+    label
+  );
   const stage = {
     id: shortText(value.id, `${label}.id`, { max: 48 }),
     label: shortText(value.label, `${label}.label`, { max: 80 }),
@@ -142,7 +195,12 @@ const validateStage = (value, index) => {
   if (!PIPELINE_STAGE_IDS.has(stage.id)) fail('INVALID_RESPONSE', `${label}.id 无效`);
   if (!PIPELINE_STAGE_STATES.has(stage.state)) fail('INVALID_RESPONSE', `${label}.state 无效`);
   if (Object.hasOwn(value, 'currentEpisode')) {
-    stage.currentEpisode = nonNegativeInteger(value.currentEpisode, `${label}.currentEpisode`, { nullable: true });
+    stage.currentEpisode = value.currentEpisode === null
+      ? null : positiveInteger(value.currentEpisode, `${label}.currentEpisode`);
+  }
+  if (Object.hasOwn(value, 'analysisDetail')) {
+    if (stage.id !== 'analysis') fail('INVALID_RESPONSE', `${label}.analysisDetail 只允许分析阶段使用`);
+    stage.analysisDetail = validateAnalysisDetail(value.analysisDetail, `${label}.analysisDetail`);
   }
   if (Object.hasOwn(value, 'action')) {
     stage.action = shortText(value.action, `${label}.action`, { max: 64 });

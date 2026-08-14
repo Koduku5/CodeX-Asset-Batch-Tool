@@ -8,19 +8,42 @@ const CATEGORY_RULES = Object.freeze({
   props: '形成确定的尺度、轮廓、关键部件及连接关系、主要材质配色和影响外观的操作结构；载具、机甲、机械或独立服装按实际类型补齐结构与穿用关系。'
 });
 
+const fixedVisualInput = (request) => {
+  const asset = request?.asset;
+  const context = asset?.worldContext;
+  const scope = context?.scope;
+  const validFacts = Array.isArray(context?.relevantWorldFacts)
+    && context.relevantWorldFacts.every((fact) => fact
+      && typeof fact.factId === 'string' && fact.factId.startsWith('WF-')
+      && typeof fact.item === 'string' && fact.item.trim()
+      && typeof fact.content === 'string' && fact.content.trim()
+      && typeof fact.containsStageBoundary === 'boolean'
+      && Number.isInteger(fact.relevanceScore)
+      && Array.isArray(fact.matchedBy)
+      && fact.matchedBy.every((value) => typeof value === 'string' && value.trim()));
+  if (!asset?.assetId || !CATEGORY_RULES[asset.category]
+    || !context || context.version !== 1 || context.assetId !== asset.assetId
+    || typeof context.globalFrame !== 'string' || !context.globalFrame.trim()
+    || scope?.category !== asset.category
+    || scope?.firstRequiredEpisode !== asset.firstRequiredEpisode
+    || scope?.firstRequiredOrder !== asset.firstRequiredOrder
+    || !validFacts) {
+    throw new TypeError('视觉规格世界观上下文包无效');
+  }
+  return { requestToken: request.requestToken, asset };
+};
+
 export const visualSpecPrompt = (request) => `${COMMON_PROMPT}
 
-本次唯一动作：依据最终世界观总览和当前一个累计资产的剧本事实，生成该资产的最终视觉规格。
-- 当前输入由固定本地脚本从累计 JSON 中提取；只使用下方 worldOverview 与 asset，不得读取项目文件、执行命令、调用工具或索取其他资产。
+本次唯一动作：依据脚本为当前一个正式视觉资产装填的世界观上下文包与资产事实，生成该资产的最终视觉规格。
+- 当前输入结构、资产 ID、宏观世界框架、局部事实、召回理由和排序均由固定本地脚本生成；只使用下方 asset，不得读取项目文件、执行命令、调用工具、索取其他资产或改写输入结构。
+- asset.worldContext.globalFrame 只提供宏观世界前提；relevantWorldFacts 是脚本从世界观事实库召回的局部约束。只采用与当前 asset.scriptSetting、faction 和视觉形态适用范围一致的事实；事实包含互斥阶段时只采用与当前资产一致的阶段，不得混合不同阶段。
+- relevantWorldFacts 中的 factId、relevanceScore、matchedBy 和 retrievalSummary 只是脚本审计信息，不是故事事实，不写入 productionNotes 或 inferenceBasis。
 - productionNotes 必须是脱离剧情上下文仍可直接交付美术或出图模型的完整、确定、风格中立视觉定义。只写可见、稳定且有助于辨识、复现或功能表达的结果；不写依据、设计过程、缺口、候选方案、镜头、构图、生成命令、风格标签、剧情动作或临时情绪，不用姓名和身份代替外观，不使用“可能、可以、或、任选”等未收敛表达。
 - inferenceBasis 只解释实际补全如何受到世界观、环境、功能、身份层级和资源条件约束，区分明确事实、整体约束与最小补全；不复述完整剧本事实或制作说明，不新增身份、经历、能力、阵营、品牌、象征含义、神器功能或剧情结果。若没有发生推演，固定写“无需推演，制作说明均来自剧本明确设定”。
 - 当前类别要求：${CATEGORY_RULES[request.asset.category]}
-- 核心信息缺失时，只做形成一套明确、可制作、可复现方案所必需的最小补全，优先服从 worldOverview 已确定的时代、地域、文化、势力、技术或法术水平、材料、气候和资源条件。
+- 核心信息缺失时，只做形成一套明确、可制作、可复现方案所必需的最小补全，优先服从 worldContext 已确定的时代、地域、文化、势力、技术或法术水平、材料、气候和资源条件。
 - assetId 与 requestToken 必须原样返回；processedCount 必须为 1。完成当前资产后立即停止。
 
 固定输入：
-${JSON.stringify({
-    requestToken: request.requestToken,
-    worldOverview: request.worldOverview,
-    asset: request.asset
-  })}`;
+${JSON.stringify(fixedVisualInput(request))}`;

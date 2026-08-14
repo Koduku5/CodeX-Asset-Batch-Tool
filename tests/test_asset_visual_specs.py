@@ -161,6 +161,17 @@ class AssetVisualSpecsTest(unittest.TestCase):
         self.assertNotIn("productionNotes", current["asset"])
         self.assertNotIn("inferenceBasis", current["asset"])
         self.assertNotIn("assets", current)
+        context = current["asset"]["worldContext"]
+        self.assertEqual(context["assetId"], "CHAR-008-EP1")
+        self.assertEqual(context["version"], 1)
+        self.assertEqual(
+            [fact["item"] for fact in context["relevantWorldFacts"]],
+            ["青云宗｜服饰材料"],
+        )
+        self.assertTrue(any(
+            reason.startswith("anchor_exact:青云宗")
+            for reason in context["relevantWorldFacts"][0]["matchedBy"]
+        ))
 
         committed = self.run_script("commit", {
             "requestToken": current["requestToken"],
@@ -172,11 +183,39 @@ class AssetVisualSpecsTest(unittest.TestCase):
         record = json.loads((self.root / "cache" / "累计记录" / "角色记录.json").read_text(encoding="utf-8"))[0]
         self.assertTrue(record["productionNotes"])
         self.assertTrue(record["inferenceBasis"])
+        self.assertNotIn("worldContext", record)
         progress = json.loads((self.root / "cache" / "视觉规格回填进度.json").read_text(encoding="utf-8"))
         self.assertEqual(progress["status"], "complete")
         self.assertEqual(progress["completedAssetIds"], ["CHAR-008-EP1"])
         self.assertIsNone(progress["current"])
         self.assertTrue(self.run_script("next")["done"])
+
+    def test_entity_id_is_carried_in_visual_fact_and_preserved_on_commit(self) -> None:
+        path = self.root / "cache" / "累计记录" / "角色记录.json"
+        records = json.loads(path.read_text(encoding="utf-8"))
+        records[0]["entityId"] = "ENTITY-000001"
+        write_json(path, records)
+
+        self.run_script("start")
+        current = self.run_script("next")
+        self.assertEqual(current["asset"]["entityId"], "ENTITY-000001")
+        self.assertEqual(current["asset"]["worldContext"]["assetId"], "CHAR-008-EP1")
+        self.assertNotIn("entityId", current["asset"]["worldContext"])
+
+        self.assertTrue(self.commit_current(current, "实体字段保留")["done"])
+        committed = json.loads(path.read_text(encoding="utf-8"))[0]
+        self.assertEqual(committed["entityId"], "ENTITY-000001")
+        self.assertNotIn("worldContext", committed)
+
+    def test_visual_input_rejects_malformed_entity_id(self) -> None:
+        path = self.root / "cache" / "累计记录" / "角色记录.json"
+        records = json.loads(path.read_text(encoding="utf-8"))
+        records[0]["entityId"] = "ENTITY-123"
+        write_json(path, records)
+
+        result = self.invoke_script("start")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("entityId", result.stderr)
 
     def test_empty_world_facts_finalize_and_keep_nonempty_assets_reachable(self) -> None:
         write_json(self.root / "cache" / "累计记录" / "世界观记录.json", {"records": []})
@@ -207,7 +246,9 @@ class AssetVisualSpecsTest(unittest.TestCase):
         self.assertEqual((started["completed"], started["total"], started["done"]), (0, 1, False))
         current = self.run_script("next")
         self.assertEqual(current["asset"]["assetId"], "CHAR-008-EP1")
-        self.assertEqual(current["worldOverview"], empty_overview)
+        self.assertNotIn("worldOverview", current)
+        self.assertEqual(current["asset"]["worldContext"]["globalFrame"], empty_overview)
+        self.assertEqual(current["asset"]["worldContext"]["relevantWorldFacts"], [])
         self.assertTrue(self.commit_current(current, "空世界观")["done"])
 
         raw_episode = {
@@ -423,6 +464,25 @@ class AssetVisualSpecsTest(unittest.TestCase):
             [path.name for path in staging_root.iterdir() if path.is_dir()],
             [],
         )
+
+    def test_tampered_world_context_is_rejected_before_commit(self) -> None:
+        self.run_script("start")
+        current = self.run_script("next")
+        staging_root = self.root / "cache" / ".asset-visual-spec-staging"
+        session = json.loads((staging_root / "session.json").read_text(encoding="utf-8"))
+        work_path = staging_root / session["generation"] / "work" / "00000000.json"
+        work = json.loads(work_path.read_text(encoding="utf-8"))
+        work["asset"]["worldContext"]["globalFrame"] = "伪造的世界规则"
+        write_json(work_path, work)
+
+        result = self.invoke_script("commit", {
+            "requestToken": current["requestToken"],
+            "assetId": current["asset"]["assetId"],
+            "productionNotes": "不会提交",
+            "inferenceBasis": "不会提交",
+        })
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("视觉规格暂存工作项无效", result.stderr)
 
     def test_restart_removes_orphan_and_superseded_staging_generations(self) -> None:
         self.run_script("start")

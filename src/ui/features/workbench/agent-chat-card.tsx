@@ -25,6 +25,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import {
   CODEX_MODEL_OPTIONS,
   CODEX_REASONING_OPTIONS,
+  CODEX_CONCURRENCY_OPTIONS,
 } from "@/features/workbench/workbench-constants"
 import {
   type JsonRecord,
@@ -58,7 +59,9 @@ export function AgentChatCard({
   onSend: () => void
   onCancel: () => void
   onNewConversation: () => void
-  onRuntimeConfigChange: (next: { model: string; reasoningEffort: string }) => void
+  onRuntimeConfigChange: (next: {
+    model: string; reasoningEffort: string; analysisConcurrency: number
+  }) => void
   runtimeConfigSaving: boolean
   runtimeConfigLocked: boolean
   sending: boolean
@@ -74,6 +77,7 @@ export function AgentChatCard({
   const selectedRuntimeConfig = runtimeConfig ?? session?.runtimeConfig ?? null
   const selectedModel = String(selectedRuntimeConfig?.model ?? CODEX_MODEL_OPTIONS[0].value)
   const selectedReasoning = String(selectedRuntimeConfig?.reasoningEffort ?? "medium")
+  const selectedConcurrency = Number(selectedRuntimeConfig?.analysisConcurrency ?? 3)
   const modelOptions = CODEX_MODEL_OPTIONS.some((option) => option.value === selectedModel)
     ? CODEX_MODEL_OPTIONS
     : [{ value: selectedModel, label: selectedModel }, ...CODEX_MODEL_OPTIONS]
@@ -176,10 +180,12 @@ export function AgentChatCard({
           <p id="agent-chat-safety" className="truncate text-[8px] text-muted-foreground">
             {runtimeConfigSaving ? "正在保存配置…" : "Enter 发送 · Shift+Enter 换行"}
           </p>
-          <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] items-center gap-1.5" aria-label="Agent 输入配置与发送">
+          <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_3.75rem_auto] items-center gap-1.5" aria-label="Agent 输入配置与发送">
             <Select
               value={selectedModel}
-              onValueChange={(model) => onRuntimeConfigChange({ model, reasoningEffort: selectedReasoning })}
+              onValueChange={(model) => onRuntimeConfigChange({
+                model, reasoningEffort: selectedReasoning, analysisConcurrency: selectedConcurrency
+              })}
               disabled={configDisabled}
             >
               <SelectTrigger size="sm" className="h-7 w-full min-w-0 px-2 text-[9px]" aria-label="选择 Codex 模型">
@@ -191,7 +197,9 @@ export function AgentChatCard({
             </Select>
             <Select
               value={selectedReasoning}
-              onValueChange={(reasoningEffort) => onRuntimeConfigChange({ model: selectedModel, reasoningEffort })}
+              onValueChange={(reasoningEffort) => onRuntimeConfigChange({
+                model: selectedModel, reasoningEffort, analysisConcurrency: selectedConcurrency
+              })}
               disabled={configDisabled}
             >
               <SelectTrigger size="sm" className="h-7 w-full min-w-0 px-2 text-[9px]" aria-label="选择 Codex 思考等级">
@@ -199,6 +207,24 @@ export function AgentChatCard({
               </SelectTrigger>
               <SelectContent>
                 {CODEX_REASONING_OPTIONS.map((option) => <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>)}
+              </SelectContent>
+            </Select>
+            <Select
+              value={String(selectedConcurrency)}
+              onValueChange={(value) => onRuntimeConfigChange({
+                model: selectedModel,
+                reasoningEffort: selectedReasoning,
+                analysisConcurrency: Number(value),
+              })}
+              disabled={configDisabled}
+            >
+              <SelectTrigger size="sm" className="h-7 w-full min-w-0 px-2 text-[9px]" aria-label="选择并发会话数">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {CODEX_CONCURRENCY_OPTIONS.map((value) => (
+                  <SelectItem key={value} value={String(value)}>{value} 路</SelectItem>
+                ))}
               </SelectContent>
             </Select>
             {running ? (

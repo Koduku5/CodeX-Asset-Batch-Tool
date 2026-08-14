@@ -8,6 +8,8 @@ from typing import NoReturn
 from pipeline_protocol import ProtocolError, read_json, recover_pending_transaction
 from source_manifest_protocol import build_source_manifest, validate_root_and_sources
 from screenplay_storage_layout import resolve_screenplay_cache_root
+from asset_record_validation import valid_entity_id
+from asset_world_context import attach_world_contexts
 from world_records_protocol import (
     PAGE_SIZE,
     RECEIPT_FIELDS,
@@ -36,6 +38,7 @@ FACT_FIELDS = (
     "assetId", "assetName", "scriptSetting", "aliases",
     "firstRequiredEpisode", "firstRequiredOrder",
 )
+OPTIONAL_FACT_FIELDS = ("entityId",)
 MAX_TEXT_LENGTH = 32767
 
 
@@ -93,7 +96,7 @@ def _validate_sources(
         fail("剧本来源在视觉规格回填期间发生变化")
 
 
-def _overview(cache: Path, fail) -> tuple[dict[str, object], str]:
+def _overview(cache: Path, fail) -> tuple[dict[str, object], str, list[dict[str, str]]]:
     records_path = cache / "累计记录" / "世界观记录.json"
     world = _required_json(records_path, "世界观记录", fail)
     records = validate_fact_library(world, fail=fail)
@@ -120,7 +123,7 @@ def _overview(cache: Path, fail) -> tuple[dict[str, object], str]:
         or overview.get("coverageFingerprint") != canonical_sha256(pagination)
     ):
         fail("必须先完成并正式确认全剧世界观总览")
-    return overview, canonical_sha256(overview)
+    return overview, canonical_sha256(overview), records
 
 
 def _pending_finalized(cache: Path, fail) -> None:
@@ -146,8 +149,11 @@ def _asset_record(record: object, category: str, index: int, fail) -> dict[str, 
     required = set(FACT_FIELDS) | {"productionNotes", "inferenceBasis"}
     if category in FACTION_CATEGORIES:
         required.add("faction")
-    if set(record) != required:
+    actual = set(record)
+    if not required.issubset(actual) or not actual.issubset(required | set(OPTIONAL_FACT_FIELDS)):
         fail(f"{location} 字段结构不符合累计资产协议")
+    if "entityId" in record and not valid_entity_id(record.get("entityId")):
+        fail(f"{location}.entityId 必须是 ENTITY-000001 形式的正整数序号")
     for field in ("assetId", "assetName", "scriptSetting"):
         text = _clean(record.get(field))
         if not text or len(text) > MAX_TEXT_LENGTH:
@@ -192,6 +198,8 @@ def _assets(cache: Path, fail) -> tuple[dict[str, list[dict[str, object]]], list
                 "firstRequiredEpisode": record["firstRequiredEpisode"],
                 "firstRequiredOrder": record["firstRequiredOrder"],
             }
+            if "entityId" in record:
+                fact["entityId"] = record["entityId"]
             if category in FACTION_CATEGORIES:
                 fact["faction"] = record["faction"]
             facts.append(fact)
@@ -209,9 +217,10 @@ def load_visual_spec_inputs(root: Path, *, full_source_check: bool, fail) -> dic
     recover_pending_transaction(cache)
     reading = _analysis_complete(_required_json(cache / "阅读进度.json", "阅读进度", fail), fail)
     _validate_sources(source_files, reading, full=full_source_check, fail=fail)
-    overview, overview_fingerprint = _overview(cache, fail)
+    overview, overview_fingerprint, world_records = _overview(cache, fail)
     _pending_finalized(cache, fail)
     by_category, asset_facts = _assets(cache, fail)
+    asset_facts = attach_world_contexts(asset_facts, world_records, str(overview["content"]))
     return {
         "root": root,
         "cache": cache,

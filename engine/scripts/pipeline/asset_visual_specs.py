@@ -129,6 +129,10 @@ def run_next(root: Path) -> dict[str, object]:
     if index is None:
         fail("视觉规格回填进度缺少完成状态")
     asset = validate_work_item(read_work(state["cache"], session, index), session, index)
+    if asset.get("worldContext", {}).get("globalFrame") != read_overview_content(
+        state["cache"], session,
+    ):
+        fail("视觉规格上下文包与当前世界观总览不一致")
     token = request_token(session, asset)
     timestamp = now_text()
     current = {
@@ -147,7 +151,6 @@ def run_next(root: Path) -> dict[str, object]:
         "completed": len(completed),
         "total": progress["total"],
         "requestToken": token,
-        "worldOverview": read_overview_content(state["cache"], session),
         "asset": asset,
     }
 

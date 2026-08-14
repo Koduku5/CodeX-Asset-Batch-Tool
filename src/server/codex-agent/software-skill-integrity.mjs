@@ -82,6 +82,7 @@ export const inspectSoftwarePipelineSkill = async (pipelineSkillPathInput) => {
       episodeAssetSkillPath: canonicalEpisodeAssetSkillPath,
       fileIdentity: `${skillInfo.dev}:${skillInfo.ino}|${episodeAssetSkillInfo.dev}:${episodeAssetSkillInfo.ino}`,
       sha256,
+      episodeAssetSkillContent: episodeAssetSkillContent.toString('utf8'),
     });
   } catch (error) {
     throw workerError('SKILL_UNAVAILABLE', '软件级 ka-script-pipeline 执行规范不可用', error);

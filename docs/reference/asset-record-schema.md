@@ -43,7 +43,7 @@
 }
 ```
 
-`scriptAnalysis` 每项只允许 `item` 和 `content`，并完整遵守 [worldbuilding-analysis.md](../../skills/ka-script-pipeline/references/worldbuilding-analysis.md)。新记录的 `item` 必须写成 `具体锚点｜规则维度`；为读取旧 Cache，校验器仍接受不含分隔符但本身是具体专名的旧 `item`，后续修订时应迁移到新格式。`content` 必须是可独立理解的完整命题，保留原文已有的条件、边界、代价、后果和阶段信息。只登记剧本明确、稳定且可跨情节复用的世界观硬设定，不写 `basis`、题材标签、剧情流水、主题评价、类型常识、短期信息或资产设计推演。五个 `assets` 数组中的每一项都使用下方累计记录的完整对象。新资产首次保存时不写 `assetId`，同步脚本会按类别和首次制作顺序自动编号并原子回写；更新旧资产时必须沿用查询结果中的 `assetId` 和规范 `assetName`。不得复制未变化的全部旧资产；`scriptAnalysis` 只写本集新增或修订项。
+`scriptAnalysis` 每项只允许 `item` 和 `content`，并完整遵守 [worldbuilding-analysis.md](../../skills/ka-script-pipeline/references/worldbuilding-analysis.md)。新记录的 `item` 必须写成 `具体锚点｜规则维度`；为读取旧 Cache，校验器仍接受不含分隔符但本身是具体专名的旧 `item`，后续修订时应迁移到新格式。`content` 必须是可独立理解的完整命题，保留原文已有的条件、边界、代价、后果和阶段信息。只登记剧本明确、稳定且可跨情节复用的世界观硬设定，不写 `basis`、题材标签、剧情流水、主题评价、类型常识、短期信息或资产设计推演。五个 `assets` 数组中的每一项都使用下方累计记录的完整对象。候选提取 Agent 不写 `entityId` 或 `assetId`；身份与视觉形态案件全部完成后，固定脚本才同时分配这两个正式编号。更新旧资产时必须沿用查询结果中的正式编号和规范 `assetName`。不得复制未变化的全部旧资产；`scriptAnalysis` 只写本集新增或修订项。
 
 单集允许没有新增的稳定世界观事实，`scriptAnalysis` 可以是空数组；也允许没有新增或修订资产，五类 `assets` 数组可以同时为空。不得为了填满字段虚构事实或资产。该宽容只适用于单集增量：全项目交付仍必须至少包含一条稳定世界观事实和一项角色、生物、群演、场景或道具资产。
 
@@ -53,6 +53,7 @@
 
 ```json
 {
+  "entityId": "ENTITY-000001",
   "assetId": "CHAR-001-EP1",
   "assetName": "角色甲（初始造型）",
   "productionNotes": "脱离剧本上下文仍完整成立的资产专属视觉定义",
@@ -70,9 +71,10 @@
 - `assetName` 在所属类别内唯一；角色、生物与群演之间也不得重名。
 - 五类数组表示制作路线：`characters` 保存需要专属稳定视觉身份的人形单体资产，`creatures` 保存以非人解剖单体或物种标准为主的资产，`extras` 保存不需要专属视觉身份的可替换单人 NPC 或群体体系，`scenes` 保存空间环境，`props` 保存独立物件、服装、载具和机械主体。剧情身份、姓名或台词不直接决定数组；具体判断遵守 [asset-rules.md](asset-rules.md)。
 - `assetId` 在全部资产中唯一，格式为“类别前缀-顺序号-首次实际制作集数”：角色 `CHAR`、生物 `CREATURE`、群演 `CROWD`、场景 `SCENE`、道具 `PROP`，例如 `CHAR-001-EP1`、`CREATURE-001-EP1`。
+- `entityId` 是类别无关的剧情实体编号，格式为 `ENTITY-000001`。同一实体的全部视觉形态共享一个 `entityId`；每个视觉形态拥有各自唯一的 `assetId`。两个编号都只能由固定脚本生成，Agent 和人工最终记录不得填写或修改。
 - 顺序号在五个类别内分别递增；`EP` 必须等于 `firstRequiredEpisode`。新资产由脚本编号，旧资产更新时禁止改号。
 - `aliases` 只保存用于跨集归并的明确称呼，不输出 Excel。
-- 同一主体的多个明确形态可以共享主体称呼或别名；查询该称呼时返回全部形态。只有主体名不同却共享称呼、无法确认是否同一身份时，才视为名称或别名冲突并进入待确认。
+- 同一 `entityId` 的多个明确形态可以共享主体称呼或别名；查询该称呼时返回全部形态。不同 `entityId` 共享称呼才是身份冲突并进入待确认。读取没有 `entityId` 的旧 Cache 时，校验器仅为兼容而回退到明确形态后缀判断，不据此自动合并旧实体。
 - `firstRequiredEpisode` 是首次实际需要制作的集数。
 - `firstRequiredOrder` 是该 Sheet 在该集内的首次实际需求顺序；同 Sheet、同集不得重号。
 - 不使用优先级或出现位置字段；世界观不使用资产 ID。
@@ -91,6 +93,8 @@
 ```
 
 每项只允许 `item` 和 `content`，不使用 `basis`；五类资产仍以 `inferenceBasis` 保存各自的设计推演依据。一个 `item` 只代表一个稳定语义命题；同名更新必须提交全量整合版 `content`，保留旧记录中仍然有效的信息，阶段性变化必须保留时间边界。不同规则维度另建条目，字面不同但语义相同的事实归并到首次建立的规范 `item`。该文件是供跨集归并、校验和资产设计使用的精确事实库，不直接逐条导出 Excel。
+
+生成视觉规格前，固定脚本会从该库为每个已经正式编号的视觉资产构建临时 `asset.worldContext`：包含当前总览正文形成的 `globalFrame`、最多八条相关 `relevantWorldFacts` 以及脚本生成的召回审计信息。`entityId` 参与正式资产事实与请求指纹，但上下文仍严格按当前 `assetId` 构建；同一实体的不同时期或不同视觉形态不得因为共享 `entityId` 而混包。上下文包不写入五类累计资产 JSON、单集分析或 Excel；候选资产、待确认资产以及尚未取得正式 `assetId` 的对象不得建立上下文包。
 
 ## 全剧世界观总览
 
@@ -180,7 +184,9 @@ Excel `剧本解析` 只导出一行：`世界观总览｜<content>`，绝不展
 
 脚本生成稳定 `pendingId` 并保留完整 `draftAsset`、来源顺序和结构化 `conflicts`。冲突候选不会写入累计资产，但当前集的其他事实与资产仍正常同步，后续集也继续分析。
 
-全部单集分析和世界观总览完成后，软件在视觉规格、Excel 与出图队列之前打开人工确认窗口。每项只能选择 `independent`、`merge` 或 `exclude`；前两者必须提交人工核定的完整最终事实记录，合并还必须绑定一个正式 `targetAssetId`。前 N-1 项决定只暂存，最后一项触发 `resolve_pending_asset.py` 一次性应用全部决定、更新单集结构化引用、按首次需求顺序紧凑整理资产 ID，并写入 `cache/资产编号沿革.json`。该过程完全由固定脚本执行，不重新调用模型。
+全部单集分析和世界观总览完成后，软件在视觉规格、Excel 与出图队列之前打开人工确认窗口。每项有四条资产结论：`independent`（全新实体与全新形态）、`merge`（同实体并复用目标视觉形态）、`new_form`（同实体但建立新视觉形态）或 `exclude`。`merge/new_form` 必须绑定一个正式 `targetAssetId`，或绑定一个已经暂存为会产出资产的 `targetPendingId`；后者用于“全部候选都不确定、尚无正式锚点”的案件。固定脚本对 pending 依赖做拓扑校验，拒绝未知目标、自指、循环、排除目标和类别不兼容。`independent` 新分 `entityId + assetId`，`merge` 继承两者，`new_form` 只继承 `entityId` 并新分 `assetId`。正式资产上的 `merge` 可以提交一份人工核定记录来更新该形态；指向 pending 的 `merge` 只能复用根项记录，子项不得再提交 `finalAsset` 覆盖根项。`new_form` 始终提交当前候选自己的完整形态记录，并可在角色、生物、群演三条主体制作路线之间建立与目标同实体的新形态。前 N-1 项决定只暂存，全部决定到齐后由 `resolve_pending_asset.py` 一次性应用、更新单集结构化引用、按首次需求顺序紧凑整理 `assetId`，并写入 `cache/资产编号沿革.json`；`entityId` 永不随资产紧凑编号改变。该过程完全由固定脚本执行，不重新调用模型。
+
+角色出场统计使用两层存储：公开的 `cache/角色出场统计.json` 保持 version 2，并按 `entityId` 聚合同一角色全部视觉形态的最新 `assetIds`、集数、场景数和说话场景数；私有的 `cache/角色出场统计来源.json` 保存每个主体候选的精确场景事件及其 `entityId` 或 `pendingId` 归属。首次身份与视觉形态消解会在同一事务中生成两者；人工 `independent/merge/new_form/exclude` 应用时，固定脚本移动或删除对应 pending 贡献，再用紧凑编号后的正式资产重建公开统计，并与累计资产一同原子提交。Agent 与网页都不写该来源账本。若旧 Cache 已有公开统计却缺少来源账本，脚本必须失败关闭并要求重跑消解，不得用 `observedEpisodes` 近似猜测场景统计。
 
 旧协议兼容记录若已经绑定累计资产，其归并或拆分关系不明确时使用精确资产引用：
 

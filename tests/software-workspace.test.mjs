@@ -185,6 +185,54 @@ test('project deletion removes exactly one isolated project and preserves siblin
   await assert.rejects(fixture.workspace.deleteProject('../escape'), { code: 'INVALID_PROJECT_ID' });
 });
 
+test('project deletion retries a transient rename failure before committing deletion', async (t) => {
+  let renameAttempts = 0;
+  const fixture = await createFixture(t, {
+    renameProjectTreeImpl: async (source, target) => {
+      renameAttempts += 1;
+      if (renameAttempts < 3) {
+        throw Object.assign(new Error('injected transient rename failure'), { code: 'EBUSY' });
+      }
+      await renamePath(source, target);
+    }
+  });
+  const project = await fixture.workspace.createProject('删除改名重试测试');
+  assert.deepEqual(await fixture.workspace.deleteProject(project.projectId), {
+    projectId: project.projectId,
+    deleted: true
+  });
+  assert.equal(renameAttempts, 3);
+  assert.equal(await lstat(project.projectRoot).catch(() => null), null);
+  assert.deepEqual(
+    (await readdir(fixture.workspace.paths.projectsRoot)).filter((name) => name.startsWith('.deleting-')),
+    []
+  );
+});
+
+test('project deletion leaves the original project intact when rename retries are exhausted', async (t) => {
+  let renameAttempts = 0;
+  const fixture = await createFixture(t, {
+    renameProjectTreeImpl: async () => {
+      renameAttempts += 1;
+      throw Object.assign(new Error('injected persistent rename failure'), { code: 'EACCES' });
+    }
+  });
+  const project = await fixture.workspace.createProject('删除改名持续失败测试');
+  const keepPath = join(project.cacheRoot, 'keep.json');
+  await writeFile(keepPath, '{"keep":true}\n', 'utf8');
+  await assert.rejects(
+    fixture.workspace.deleteProject(project.projectId),
+    (error) => error?.code === 'PROJECT_DELETE_FAILED' && error.cause?.code === 'EACCES'
+  );
+  assert.equal(renameAttempts, 4);
+  assert.equal(await readFile(keepPath, 'utf8'), '{"keep":true}\n');
+  assert.equal((await fixture.workspace.getProject(project.projectId)).projectId, project.projectId);
+  assert.deepEqual(
+    (await readdir(fixture.workspace.paths.projectsRoot)).filter((name) => name.startsWith('.deleting-')),
+    []
+  );
+});
+
 test('project deletion never restores a partially removed staged tree and startup finishes it', async (t) => {
   let stagedDeletionRoot = null;
   const fixture = await createFixture(t, {

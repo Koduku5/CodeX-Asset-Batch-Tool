@@ -157,7 +157,7 @@ $pythonVersionText = (& (Join-Path $pythonRoot 'python.exe') -c 'import sys; pri
 if ($LASTEXITCODE -ne 0 -or [version]$pythonVersionText -lt [version]'3.10') {
     throw "Bundled Python failed the runtime contract: $pythonVersionText"
 }
-& (Join-Path $pythonRoot 'python.exe') -I -c 'import docx,PIL,sys; expected=dict(item.split("==",1) for item in sys.argv[1:]); actual={"python-docx":docx.__version__,"Pillow":PIL.__version__}; assert actual == expected, (actual,expected); print(docx.__version__,PIL.__version__)' @requiredPythonPackages | Out-Null
+& (Join-Path $pythonRoot 'python.exe') -I -c "import docx,PIL,sys; expected=dict(item.split('==',1) for item in sys.argv[1:]); actual={'python-docx':docx.__version__,'Pillow':PIL.__version__}; assert actual == expected, (actual,expected); print(docx.__version__,PIL.__version__)" @requiredPythonPackages | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "Bundled Python packages do not match the runtime contract: $($requiredPythonPackages -join ', ')" }
 & (Join-Path $nodeRoot 'node.exe') -e 'require.resolve(process.argv[1], { paths: [process.argv[2]] })' '@oai/artifact-tool' $runtimeNodeModules
 if ($LASTEXITCODE -ne 0) { throw 'Bundled node_modules cannot resolve @oai/artifact-tool.' }

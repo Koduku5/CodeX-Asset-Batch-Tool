@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   ChevronRight,
   GitMerge,
+  Layers3,
   LoaderCircle,
   RefreshCw,
   Split,
@@ -38,9 +39,16 @@ import {
   editableRecord,
   independentRecord,
   safeMessage,
+  targetDisplayId,
+  targetKey,
+  targetKindLabel,
   type Decision,
   type JsonRecord,
 } from "@/features/pending-assets/pending-asset-model"
+import {
+  IdentityCaseComparisons,
+  SelectedMergeTargetComparison,
+} from "@/features/pending-assets/pending-asset-comparisons"
 import {
   FinalRecordEditor,
   RecordPreview,
@@ -70,7 +78,7 @@ export function PendingAssetDialog({
   const [state, setState] = React.useState<JsonRecord | null>(null)
   const [selectedId, setSelectedId] = React.useState<string | null>(null)
   const [decision, setDecision] = React.useState<Decision>("")
-  const [targetId, setTargetId] = React.useState("")
+  const [selectedTargetKey, setSelectedTargetKey] = React.useState("")
   const [finalRecord, setFinalRecord] = React.useState<JsonRecord | null>(null)
   const [loading, setLoading] = React.useState(false)
   const [submitting, setSubmitting] = React.useState(false)
@@ -82,15 +90,26 @@ export function PendingAssetDialog({
     ?? items[0]
     ?? null
   const targets = compatibleTargets(current, Array.isArray(state?.targets) ? state.targets : [])
-  const selectedTarget = targets.find((target: JsonRecord) => target.assetId === targetId) ?? null
+  const selectedTarget = targets.find((target: JsonRecord) => targetKey(target) === selectedTargetKey) ?? null
+  const comparisons = Array.isArray(current?.comparisons)
+    ? current.comparisons.filter((item: unknown): item is JsonRecord => Boolean(item && typeof item === "object"))
+    : []
+  const comparisonAssetIds = new Set(comparisons.map((item: JsonRecord) => String(item.assetId ?? "")).filter(Boolean))
   const conflictIds = Array.isArray(current?.conflicts)
     ? current.conflicts.map((conflict: JsonRecord) => String(conflict?.assetId ?? "")).filter(Boolean)
     : []
-  const conflictTargets = targets.filter((target: JsonRecord) => conflictIds.includes(String(target.assetId)))
-  const anchoredTarget = targets.find((target: JsonRecord) => target.assetId === current?.draftAsset?.assetId) ?? null
-  const reviewTargets = decision === "merge" && selectedTarget
+  const conflictTargets = targets.filter((target: JsonRecord) => target.targetKind === "asset"
+    && conflictIds.includes(String(target.assetId)))
+  const anchoredTarget = targets.find((target: JsonRecord) => target.targetKind === "asset"
+    && target.assetId === current?.draftAsset?.assetId) ?? null
+  const reviewTargets = decision === "merge" && selectedTarget?.targetKind === "asset"
     ? [selectedTarget]
     : conflictTargets
+  const selectedOutsideComparisons = (decision === "merge" || decision === "new_form") && selectedTarget
+    && (selectedTarget.targetKind === "pending"
+      || !comparisonAssetIds.has(String(selectedTarget.assetId)))
+    ? selectedTarget
+    : null
 
   const resetEditor = React.useCallback((item: JsonRecord | null, nextState: JsonRecord | null) => {
     setError("")
@@ -98,15 +117,21 @@ export function PendingAssetDialog({
     const conflictIds = Array.isArray(item?.conflicts)
       ? item.conflicts.map((conflict: JsonRecord) => String(conflict?.assetId ?? "")).filter(Boolean)
       : []
-    const savedDecision = item?.status === "resolved" && ["independent", "merge", "exclude"].includes(item?.decision)
+    const savedDecision = item?.status === "resolved" && ["independent", "merge", "new_form", "exclude"].includes(item?.decision)
       ? item.decision as Decision
       : ""
-    const nextTargetId = savedDecision === "merge" && item?.targetAssetId
-      ? String(item.targetAssetId)
-      : nextTargets.find((target: JsonRecord) => conflictIds.includes(target.assetId))?.assetId ?? nextTargets[0]?.assetId ?? ""
+    const savedTargetKey = item?.targetAssetId
+      ? `asset:${String(item.targetAssetId)}`
+      : item?.targetPendingId ? `pending:${String(item.targetPendingId)}` : ""
+    const nextTargetKey = savedTargetKey
+      || targetKey(nextTargets.find((target: JsonRecord) => target.targetKind === "asset"
+        && conflictIds.includes(target.assetId)) ?? nextTargets[0])
+    const nextTarget = nextTargets.find((target: JsonRecord) => targetKey(target) === nextTargetKey) ?? null
     setDecision(savedDecision)
-    setTargetId(nextTargetId)
-    setFinalRecord(savedDecision !== "" && savedDecision !== "exclude" ? editableRecord(item?.finalAsset) : null)
+    setSelectedTargetKey(nextTargetKey)
+    const hasEditableRecord = savedDecision === "independent" || savedDecision === "new_form"
+      || (savedDecision === "merge" && nextTarget?.targetKind === "asset")
+    setFinalRecord(hasEditableRecord ? editableRecord(item?.finalAsset) : null)
   }, [])
 
   const load = React.useCallback(async () => {
@@ -146,24 +171,32 @@ export function PendingAssetDialog({
     setError("")
     if (next === "independent") {
       setFinalRecord(independentRecord(current, targets))
+    } else if (next === "new_form") {
+      setFinalRecord(editableRecord(current.draftAsset))
     } else if (next === "merge") {
-      setFinalRecord(editableRecord(selectedTarget?.record))
+      setFinalRecord(selectedTarget?.targetKind === "asset" ? editableRecord(selectedTarget.record) : null)
     } else {
       setFinalRecord(null)
     }
   }
 
-  const changeTarget = (nextId: string) => {
-    setTargetId(nextId)
-    const target = targets.find((item: JsonRecord) => item.assetId === nextId)
-    setFinalRecord(editableRecord(target?.record))
+  const changeTarget = (nextKey: string) => {
+    setSelectedTargetKey(nextKey)
+    const target = targets.find((item: JsonRecord) => targetKey(item) === nextKey) ?? null
+    if (decision === "merge") {
+      setFinalRecord(target?.targetKind === "asset" ? editableRecord(target.record) : null)
+    } else if (decision === "new_form" && !finalRecord) {
+      setFinalRecord(editableRecord(current.draftAsset))
+    }
   }
 
   const validate = () => {
     if (!current) return "请选择待确认项"
-    if (!decision) return "请选择独立建档、合并已有或排除"
-    if (decision === "merge" && !selectedTarget) return "请选择明确的合并目标"
-    if (decision !== "exclude") {
+    if (!decision) return "请选择全新实体、复用已有形态、同实体新形态或排除"
+    if ((decision === "merge" || decision === "new_form") && !selectedTarget) return "请选择明确的实体或形态目标"
+    const needsFinalRecord = decision === "independent" || decision === "new_form"
+      || (decision === "merge" && selectedTarget?.targetKind === "asset")
+    if (needsFinalRecord) {
       if (!finalRecord?.assetName?.trim()) return "最终资产名称不能为空"
       if (!finalRecord?.scriptSetting?.trim()) return "最终剧本事实不能为空"
       if (!Number.isSafeInteger(finalRecord?.firstRequiredEpisode) || finalRecord.firstRequiredEpisode < 1) return "首次需求集数必须是正整数"
@@ -190,6 +223,14 @@ export function PendingAssetDialog({
     setSubmitting(true)
     setError("")
     try {
+      const hasTargetDecision = decision === "merge" || decision === "new_form"
+      const targetReference = hasTargetDecision && selectedTarget
+        ? selectedTarget.targetKind === "asset"
+          ? { targetAssetId: selectedTarget.assetId }
+          : { targetPendingId: selectedTarget.pendingId }
+        : {}
+      const requiresFinalRecord = decision === "independent" || decision === "new_form"
+        || (decision === "merge" && selectedTarget?.targetKind === "asset")
       const receipt = await adapter.resolve({
         projectId,
         operation: "save",
@@ -199,8 +240,8 @@ export function PendingAssetDialog({
         expectedSourceManifest: state.sourceManifest,
         expectedWorldOverviewFingerprint: state.worldOverviewFingerprint,
         expectedDecisionRevision: state.decisionRevision,
-        ...(decision === "merge" ? { targetAssetId: targetId } : {}),
-        ...(decision !== "exclude" ? { finalAsset: finalRecord } : {}),
+        ...targetReference,
+        ...(requiresFinalRecord ? { finalAsset: finalRecord } : {}),
       })
       const next = await adapter.getState({ projectId })
       setState(next)
@@ -271,7 +312,9 @@ export function PendingAssetDialog({
     }
   }
 
-  const finalCategory = decision === "merge" ? String(selectedTarget?.category ?? "") : String(current?.proposedCategory ?? "")
+  const finalCategory = decision === "merge"
+    ? String(selectedTarget?.category ?? "")
+    : String(current?.proposedCategory ?? "")
   return (
     <Dialog open={open} onOpenChange={(next) => !submitting && onOpenChange(next)}>
       <DialogContent className="grid h-[min(92dvh,56rem)] max-w-[min(96vw,80rem)] grid-rows-[auto_minmax(0,1fr)_auto] overflow-hidden p-0 sm:p-0">
@@ -349,25 +392,27 @@ export function PendingAssetDialog({
                       {current.status === "resolved" && <Badge variant="success">决定已暂存</Badge>}
                     </div>
                     <p className="text-xs leading-relaxed text-muted-foreground">
-                      系统只检测到名称或别名重合，不代表双方就是同一资产。请先核对姓名、阵营、首次出场和剧本事实，再选择处理方式。
+                      系统通过名称、别名、正则特征或原文明示关系召回了可能相关的对象，但证据不足以自动定案。请核对两侧原文证据和身份事实后再选择处理方式。
                     </p>
                     {anchoredTarget && (
                       <div className="rounded-lg border border-info/35 bg-info/8 px-3 py-2 text-xs leading-relaxed">
-                        本草稿关联正式资产 <span className="font-mono">{anchoredTarget.assetId}</span> · {anchoredTarget.assetName}；选择“独立建档”会保留并更新这条资产，不会重复新增同一资产。
+                        本草稿关联正式资产 <span className="font-mono">{anchoredTarget.assetId}</span> · {anchoredTarget.assetName}。可以复用该形态，或保留同一实体并新建视觉形态。
                       </div>
                     )}
                   </section>
 
                   <section aria-labelledby="pending-record-review-heading" className="space-y-3">
                     <div>
-                      <h2 id="pending-record-review-heading" className="text-sm font-semibold">核对待确认项与事实冲突项</h2>
-                      <p className="mt-1 text-[11px] text-muted-foreground">右侧正式资产触发了本次冲突；请结合两侧身份事实选择处理方式。</p>
+                      <h2 id="pending-record-review-heading" className="text-sm font-semibold">身份案件并排对比</h2>
+                      <p className="mt-1 text-[11px] text-muted-foreground">左侧是当前待确认候选，右侧是脚本召回的关联候选；下方保留双方进入案件包的原文证据。</p>
                     </div>
-                    {reviewTargets.length ? reviewTargets.map((target: JsonRecord) => {
+                    {comparisons.length ? (
+                      <IdentityCaseComparisons current={current} comparisons={comparisons} targets={targets} />
+                    ) : reviewTargets.length ? reviewTargets.map((target: JsonRecord) => {
                       const conflict = (current.conflicts ?? []).find((item: JsonRecord) => item.assetId === target.assetId)
                       const sharedValues = conflict?.sharedValue ? [String(conflict.sharedValue)] : []
                       return (
-                        <div key={target.assetId} className="space-y-2 rounded-xl border bg-muted/10 p-3">
+                        <div key={targetKey(target)} className="space-y-2 rounded-xl border bg-muted/10 p-3">
                           <div className="flex flex-wrap items-center gap-2">
                             {sharedValues.map((value) => <Badge key={value} variant="warning">别名冲突：{value}</Badge>)}
                             <span className="text-[11px] text-muted-foreground">两侧事实可能来自不同集数，仅供核对人物身份，不作为冲突判定。</span>
@@ -381,16 +426,22 @@ export function PendingAssetDialog({
                     }) : (
                       <RecordPreview title={`当前待确认：${current.candidate}`} category={current.proposedCategory} record={current.draftAsset} />
                     )}
+                    {selectedOutsideComparisons && (
+                      <SelectedMergeTargetComparison current={current} target={selectedOutsideComparisons} decision={decision} />
+                    )}
                   </section>
 
                   <fieldset className="space-y-3" disabled={submitting || !state?.ready || projectBusy}>
                     <legend className="text-sm font-semibold">选择处理方式</legend>
-                    <div className="grid gap-2 sm:grid-cols-3">
+                    <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
                       <Button variant={decision === "independent" ? "default" : "outline"} className="h-auto min-h-16 justify-start whitespace-normal px-3 py-3 text-left" aria-pressed={decision === "independent"} onClick={() => chooseDecision("independent")}>
-                        <Split className="size-4" /><span><span className="block font-semibold">独立建档</span><span className="mt-0.5 block text-[10px] opacity-75">按候选草稿建立新资产</span></span>
+                        <Split className="size-4" /><span><span className="block font-semibold">全新实体</span><span className="mt-0.5 block text-[10px] opacity-75">按当前候选建立新实体和新资产</span></span>
                       </Button>
                       <Button variant={decision === "merge" ? "default" : "outline"} className="h-auto min-h-16 justify-start whitespace-normal px-3 py-3 text-left" aria-pressed={decision === "merge"} onClick={() => chooseDecision("merge")}>
-                        <GitMerge className="size-4" /><span><span className="block font-semibold">合并已有</span><span className="mt-0.5 block text-[10px] opacity-75">沿用既有资产身份锚点</span></span>
+                        <GitMerge className="size-4" /><span><span className="block font-semibold">复用已有形态</span><span className="mt-0.5 block text-[10px] opacity-75">归入目标并复用同一视觉资产</span></span>
+                      </Button>
+                      <Button variant={decision === "new_form" ? "default" : "outline"} className="h-auto min-h-16 justify-start whitespace-normal px-3 py-3 text-left" aria-pressed={decision === "new_form"} onClick={() => chooseDecision("new_form")}>
+                        <Layers3 className="size-4" /><span><span className="block font-semibold">同实体新形态</span><span className="mt-0.5 block text-[10px] opacity-75">关联目标实体，按当前候选制作新画面</span></span>
                       </Button>
                       <Button variant={decision === "exclude" ? "destructive" : "outline"} className="h-auto min-h-16 justify-start whitespace-normal px-3 py-3 text-left" aria-pressed={decision === "exclude"} onClick={() => chooseDecision("exclude")}>
                         <Trash2 className="size-4" /><span><span className="block font-semibold">排除</span><span className="mt-0.5 block text-[10px] opacity-75">不建立独立制作资产</span></span>
@@ -398,39 +449,51 @@ export function PendingAssetDialog({
                     </div>
                   </fieldset>
 
-                  {decision === "merge" && (
+                  {(decision === "merge" || decision === "new_form") && (
                     <div className="space-y-2">
-                      <Label htmlFor="pending-merge-target">合并目标</Label>
-                      <Select value={targetId} onValueChange={changeTarget} disabled={submitting}>
-                        <SelectTrigger id="pending-merge-target"><SelectValue placeholder="选择已有正式资产" /></SelectTrigger>
+                      <Label htmlFor="pending-shape-target">{decision === "merge" ? "复用形态目标" : "所属实体目标"}</Label>
+                      <Select value={selectedTargetKey} onValueChange={changeTarget} disabled={submitting}>
+                        <SelectTrigger id="pending-shape-target"><SelectValue placeholder="选择正式资产或待应用资产" /></SelectTrigger>
                         <SelectContent>
                           {targets.map((target: JsonRecord) => (
-                            <SelectItem key={target.assetId} value={target.assetId}>{target.assetId} · {target.assetName} · {CATEGORY_LABELS[target.category]}</SelectItem>
+                            <SelectItem key={targetKey(target)} value={targetKey(target)}>
+                              {targetKindLabel(target)} · {targetDisplayId(target)} · {target.assetName} · {CATEGORY_LABELS[target.category]}
+                            </SelectItem>
                           ))}
                         </SelectContent>
                       </Select>
                     </div>
                   )}
 
-                  {decision !== "exclude" && finalRecord && (
+                  {finalRecord && (
                     <div className="space-y-3 rounded-xl border-2 border-primary/35 bg-primary/5 p-3">
                       <div className="flex flex-wrap items-start justify-between gap-2 px-1">
                         <div>
                           <p className="text-[10px] font-semibold uppercase tracking-wide text-primary">当前正在编辑</p>
                           <h2 className="mt-1 text-base font-semibold">
                             {decision === "merge"
-                              ? `合并结果：${selectedTarget?.assetName ?? "未选择正式资产"}`
-                              : `独立资产：${current.candidate}`}
+                              ? `复用结果：${selectedTarget?.assetName ?? "未选择正式资产"}`
+                              : decision === "new_form" ? `新视觉形态：${current.candidate}` : `全新实体：${current.candidate}`}
                           </h2>
                           <p className="mt-1 text-xs text-muted-foreground">
                             {decision === "merge"
-                              ? `保存后修改的是所选正式资产 ${selectedTarget?.assetId ?? ""}，${current.candidate}草稿将归并到该资产。`
-                              : `保存后修改的是 ${anchoredTarget?.assetId ? `${anchoredTarget.assetId} · ` : ""}${current.candidate}；右侧事实冲突项不会被修改。`}
+                              ? `保存后修改的是所选正式资产 ${targetDisplayId(selectedTarget)}，${current.candidate}草稿将归并到该资产。`
+                              : decision === "new_form"
+                                ? `保存后保留目标实体关系，但使用 ${current.candidate} 的当前草稿建立全新视觉资产，不覆盖目标形态。`
+                                : `保存后按 ${current.candidate} 建立全新实体；右侧事实冲突项不会被修改。`}
                           </p>
                         </div>
-                        <Badge variant={decision === "merge" ? "warning" : "success"}>{decision === "merge" ? "合并已有" : "独立建档"}</Badge>
+                        <Badge variant={decision === "merge" ? "warning" : "success"}>
+                          {decision === "merge" ? "复用已有形态" : decision === "new_form" ? "同实体新形态" : "全新实体"}
+                        </Badge>
                       </div>
-                      <FinalRecordEditor key={`${current.pendingId}:${decision}:${targetId}`} record={finalRecord} category={finalCategory} onChange={setFinalRecord} errorId={error ? "pending-decision-error" : undefined} />
+                      <FinalRecordEditor key={`${current.pendingId}:${decision}:${selectedTargetKey}`} record={finalRecord} category={finalCategory} onChange={setFinalRecord} errorId={error ? "pending-decision-error" : undefined} />
+                    </div>
+                  )}
+
+                  {decision === "merge" && selectedTarget?.targetKind === "pending" && (
+                    <div className="rounded-xl border border-info/35 bg-info/8 px-4 py-3 text-xs leading-relaxed">
+                      将复用待应用资产 <span className="font-mono">{selectedTarget.pendingId}</span> · {selectedTarget.assetName}。该目标尚未分配正式 assetId，本项不会提交或覆盖 finalAsset；正式应用时由固定脚本绑定到同一个未来资产。
                     </div>
                   )}
 

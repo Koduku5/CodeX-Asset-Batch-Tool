@@ -7,6 +7,35 @@ import { JsonRecord, ProjectCard } from "@/features/workbench/workbench-types"
 import { percent } from "@/features/workbench/workbench-utils"
 import { deriveWorkbenchExecutionState } from "@/services/workbench-execution-state.mjs"
 
+const readableParallelAnalysis = (detail: JsonRecord | null | undefined) => {
+  if (!detail) return null
+  const phase = String(detail.phase ?? "")
+  const candidateCompleted = Number(detail.candidate?.completed)
+  const candidateTotal = Number(detail.candidate?.total)
+  if (phase === "candidate_extraction" || phase === "ready") {
+    if (!Number.isInteger(candidateCompleted) || !Number.isInteger(candidateTotal) || candidateTotal < 1) return null
+    const activeEpisodes = Array.isArray(detail.activeEpisodes)
+      ? detail.activeEpisodes.filter((episode: unknown) => Number.isInteger(episode) && Number(episode) > 0)
+      : []
+    const visible = activeEpisodes.slice(0, 4).map((episode: number) => `第 ${episode} 集`).join("、")
+    const active = visible
+      ? `，正在分析${visible}${activeEpisodes.length > 4 ? `等 ${activeEpisodes.length} 集` : ""}`
+      : ""
+    return `候选提取：${candidateCompleted}/${candidateTotal} 集${active}`
+  }
+  if (phase === "coreference_preparation") return "身份召回：正在构建案件包"
+  if (phase === "coreference_resolution") {
+    const completed = Number(detail.coreference?.completed)
+    const total = Number(detail.coreference?.total)
+    if (Number.isInteger(completed) && Number.isInteger(total) && total >= 0) {
+      return total === 0 ? "身份与视觉形态：没有待判断案件" : `身份与视觉形态：${completed}/${total} 个案件`
+    }
+    return "身份与视觉形态：案件判断中"
+  }
+  if (phase === "finalizing") return "资产合并：正在分配正式 ID"
+  return null
+}
+
 
 export function deriveActivePipelineState({
   snapshot,
@@ -124,19 +153,26 @@ export function derivePipelinePresentation({
     && analysisStage.currentEpisode > 0
       ? analysisStage.currentEpisode
       : null
+  const parallelAnalysisLabel = currentPipelinePhase === "analysis"
+    ? readableParallelAnalysis(analysisStage?.analysisDetail)
+    : null
   const currentStageLabel = pendingAssetsReady && !pipelineActuallyRunning
     ? "等待人工确认"
     : activeTask?.status === "paused" && !pipelineActuallyRunning
-      ? "流水线已暂停"
+      ? parallelAnalysisLabel ? `${parallelAnalysisLabel}（已暂停）` : "流水线已暂停"
     : activeTask?.status === "pausing"
       ? "流水线正在暂停"
       : activeTask?.status === "queued"
         ? "任务已排队"
         : !pipelineActuallyRunning && currentPipelinePhase !== "complete"
-          ? currentPipelinePhase === "analysis" && currentAnalysisEpisode !== null
+          ? parallelAnalysisLabel
+            ? `${parallelAnalysisLabel}（未运行）`
+            : currentPipelinePhase === "analysis" && currentAnalysisEpisode !== null
             ? `剧本分析 - 第 ${currentAnalysisEpisode} 集（未运行）`
             : `${PHASE_LABELS[currentPipelinePhase] ?? "流水线"}（未运行）`
-          : currentPipelinePhase === "analysis" && currentAnalysisEpisode !== null
+          : parallelAnalysisLabel
+            ? parallelAnalysisLabel
+            : currentPipelinePhase === "analysis" && currentAnalysisEpisode !== null
             ? `剧本分析 - 第 ${currentAnalysisEpisode} 集分析中`
             : CURRENT_STAGE_LABELS[currentPipelinePhase] ?? `${PHASE_LABELS[currentPipelinePhase] ?? "流水线"}中`
   const visualSpecsStage = pipelineStages.find((stage: JsonRecord) => stage.id === "asset-visual-specs")

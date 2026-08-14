@@ -14,7 +14,7 @@ const PROJECT_ID_PATTERN = /^(?=.{1,64}$)[A-Za-z0-9](?:[A-Za-z0-9_-]*[A-Za-z0-9]
 const MAX_CACHE_JSON_BYTES = 16 * 1024 * 1024;
 const MAX_PROCESS_OUTPUT_BYTES = 256 * 1024;
 const DEFAULT_TIMEOUT_MS = 30_000;
-const DECISIONS = new Set(['independent', 'merge', 'exclude']);
+const DECISIONS = new Set(['independent', 'merge', 'new_form', 'exclude']);
 const OPERATIONS = new Set(['save', 'undo', 'finalize']);
 const FINGERPRINT_PATTERN = /^[0-9a-f]{64}$/u;
 const SOURCE_MANIFEST_FIELDS = new Set(['name', 'size', 'sha256']);
@@ -159,7 +159,7 @@ const validateOperationInput = (value, operation) => {
     'operation', 'expectedSourceManifest', 'expectedWorldOverviewFingerprint', 'expectedDecisionRevision'
   ];
   const allowed = new Set(operation === 'save'
-    ? [...common, 'pendingId', 'decision', 'resolution', 'targetAssetId', 'finalAsset']
+    ? [...common, 'pendingId', 'decision', 'resolution', 'targetAssetId', 'targetPendingId', 'finalAsset']
     : operation === 'undo' ? [...common, 'pendingId'] : common);
   const extra = Object.keys(value).filter((key) => !allowed.has(key));
   if (extra.length) fail('INVALID_PENDING_DECISION', `人工确认提交包含不允许的字段：${extra.join('、')}`);
@@ -185,20 +185,42 @@ const validateOperationInput = (value, operation) => {
     const resolution = cleanText(value.resolution);
     if (!DECISIONS.has(decision)) fail('INVALID_PENDING_DECISION', 'decision 无效');
     if (!resolution || resolution.length > 32767) fail('INVALID_PENDING_DECISION', 'resolution 无效');
+    const hasTargetAssetId = Object.hasOwn(value, 'targetAssetId');
+    const hasTargetPendingId = Object.hasOwn(value, 'targetPendingId');
     const targetAssetId = cleanText(value.targetAssetId);
-    if (decision === 'merge' && (!targetAssetId || targetAssetId.length > 96)) {
-      fail('INVALID_PENDING_DECISION', '合并决定必须提供有效 targetAssetId');
+    const targetPendingId = cleanText(value.targetPendingId);
+    if (hasTargetAssetId && (!targetAssetId || targetAssetId.length > 96)) {
+      fail('INVALID_PENDING_DECISION', 'targetAssetId 无效');
     }
-    if (decision === 'exclude' && (Object.hasOwn(value, 'targetAssetId') || Object.hasOwn(value, 'finalAsset'))) {
-      fail('INVALID_PENDING_DECISION', '排除决定不得提供目标资产或最终记录');
+    if (hasTargetPendingId && (!targetPendingId || targetPendingId.length > 96)) {
+      fail('INVALID_PENDING_DECISION', 'targetPendingId 无效');
     }
-    if (decision !== 'exclude' && !isObject(value.finalAsset)) {
-      fail('INVALID_PENDING_DECISION', '独立建档或合并决定必须提供最终完整记录');
+    const targetCount = Number(hasTargetAssetId) + Number(hasTargetPendingId);
+    const hasFinalAsset = Object.hasOwn(value, 'finalAsset');
+    if ((decision === 'merge' || decision === 'new_form') && targetCount !== 1) {
+      fail('INVALID_PENDING_DECISION', '复用已有形态或同实体新形态必须且只能提供一个目标');
+    }
+    if ((decision === 'independent' || decision === 'exclude') && targetCount !== 0) {
+      fail('INVALID_PENDING_DECISION', '全新实体或排除决定不得提供目标');
+    }
+    const requiresFinalAsset = decision === 'independent'
+      || decision === 'new_form'
+      || (decision === 'merge' && hasTargetAssetId);
+    if (requiresFinalAsset && !isObject(value.finalAsset)) {
+      fail('INVALID_PENDING_DECISION', '当前决定必须提供最终完整记录');
+    }
+    if (requiresFinalAsset
+      && (Object.hasOwn(value.finalAsset, 'assetId') || Object.hasOwn(value.finalAsset, 'entityId'))) {
+      fail('INVALID_PENDING_DECISION', '最终记录不得填写 entityId 或 assetId');
+    }
+    if (!requiresFinalAsset && hasFinalAsset) {
+      fail('INVALID_PENDING_DECISION', '当前决定不得提供最终记录');
     }
     normalized.decision = decision;
     normalized.resolution = resolution;
-    if (decision === 'merge') normalized.targetAssetId = targetAssetId;
-    if (decision !== 'exclude') normalized.finalAsset = value.finalAsset;
+    if (hasTargetAssetId) normalized.targetAssetId = targetAssetId;
+    if (hasTargetPendingId) normalized.targetPendingId = targetPendingId;
+    if (requiresFinalAsset) normalized.finalAsset = value.finalAsset;
   }
   let encoded;
   try {
@@ -393,14 +415,40 @@ export function createPendingAssetService({
       && isObject(item.draftAsset)
       && (cleanText(item.status) === 'pending' || !cleanText(item.appliedAt)));
     const targets = [];
+    const targetKeys = new Set();
     Object.keys(CATEGORY_FILES).forEach((category, index) => {
       const records = groups[index];
       if (records === null) return;
       if (!Array.isArray(records)) fail('PENDING_STATE_INVALID', `${CATEGORY_FILES[category]} 顶层必须是数组`, 409);
       records.forEach((record) => {
-        if (isObject(record) && cleanText(record.assetId) && cleanText(record.assetName)) {
-          targets.push({ category, assetId: record.assetId, assetName: record.assetName, record });
-        }
+        if (!isObject(record) || !cleanText(record.assetId) || !cleanText(record.assetName)) return;
+        const key = `asset:${record.assetId}`;
+        if (targetKeys.has(key)) fail('PENDING_STATE_INVALID', `正式资产目标 ${record.assetId} 重复`, 409);
+        targetKeys.add(key);
+        targets.push({
+          targetKind: 'asset', category,
+          assetId: record.assetId, assetName: record.assetName, record
+        });
+      });
+    });
+    items.forEach((item) => {
+      const decision = cleanText(item.decision);
+      if (cleanText(item.status) !== 'resolved'
+        || !['independent', 'new_form'].includes(decision)) return;
+      const pendingId = cleanText(item.pendingId);
+      const category = cleanText(item.proposedCategory);
+      const record = item.finalAsset;
+      if (!pendingId || pendingId.length > 96 || !Object.hasOwn(CATEGORY_FILES, category)
+        || !isObject(record) || !cleanText(record.assetName)
+        || Object.hasOwn(record, 'assetId') || Object.hasOwn(record, 'entityId')) {
+        fail('PENDING_STATE_INVALID', `待确认目标 ${pendingId || '未知'} 无效`, 409);
+      }
+      const key = `pending:${pendingId}`;
+      if (targetKeys.has(key)) fail('PENDING_STATE_INVALID', `待确认目标 ${pendingId} 重复`, 409);
+      targetKeys.add(key);
+      targets.push({
+        targetKind: 'pending', category,
+        pendingId, assetName: record.assetName, record
       });
     });
     return {

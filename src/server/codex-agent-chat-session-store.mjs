@@ -65,15 +65,22 @@ const projectIdValue = (value) => {
 };
 
 const validateRuntimeConfig = (value) => {
-  if (!exactKeys(value, ['model', 'reasoningEffort', 'modelLabel', 'reasoningEffortLabel', 'source'])
+  const legacy = exactKeys(value, ['model', 'reasoningEffort', 'modelLabel', 'reasoningEffortLabel', 'source']);
+  const current = exactKeys(value, [
+    'model', 'reasoningEffort', 'analysisConcurrency', 'modelLabel', 'reasoningEffortLabel', 'source'
+  ]);
+  if ((!legacy && !current)
     || (value.model !== null && (typeof value.model !== 'string' || !MODEL_NAME.test(value.model)))
     || (value.reasoningEffort !== null && !REASONING_EFFORTS.has(value.reasoningEffort))
+    || (!legacy && (!Number.isInteger(value.analysisConcurrency)
+      || value.analysisConcurrency < 1 || value.analysisConcurrency > 12))
     || !CONFIG_SOURCES.has(value.source)) {
     fail('INVALID_AGENT_CHAT_SNAPSHOT', 'Agent 对话快照模型配置无效');
   }
   return {
     model: value.model,
     reasoningEffort: value.reasoningEffort,
+    analysisConcurrency: legacy ? 3 : value.analysisConcurrency,
     modelLabel: cleanText(value.modelLabel, 128),
     reasoningEffortLabel: cleanText(value.reasoningEffortLabel, 32),
     source: value.source

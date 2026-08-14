@@ -251,7 +251,9 @@ export function useWorkbenchCodex({
     }
   }, [activeProjectId, activeSession?.status, notify])
 
-  const updateRuntimeConfig = React.useCallback(async (next: { model: string; reasoningEffort: string }) => {
+  const updateRuntimeConfig = React.useCallback(async (next: {
+    model: string; reasoningEffort: string; analysisConcurrency: number
+  }) => {
     if (runtimeConfigSaving || activeProjectHasRunningTask || activeSession?.status === "running"
       || (activeProjectId && sendInFlightProjects.current.has(activeProjectId))) return
     setRuntimeConfigSaving(true)
@@ -276,7 +278,7 @@ export function useWorkbenchCodex({
           return nextSessions
         })
       }
-      notify("Codex 模型配置已保存；新对话和新任务将使用此配置")
+      notify("Codex 模型与并发配置已保存；新对话和新任务将使用此配置")
     } catch (error) {
       notify(safeMessage(error, "Codex 模型配置保存失败"), "error")
     } finally {

@@ -5,7 +5,7 @@ import { PromptBranchClassificationError } from '../prompt-branch-classification
 import { normalizeCodexRuntimeSelection } from '../codex-runtime-config.mjs';
 import { createCodexSdkOptions } from '../codex-sdk-options.mjs';
 import { analysisPrompt, analysisRetryPrompt } from './analyze-screenplay.mjs';
-import { CodexAgentWorkerError, workerError } from './worker-errors.mjs';
+import { CodexAgentWorkerError, sanitizeAgentText, workerError } from './worker-errors.mjs';
 
 export const CODEX_AGENT_ACTIONS = Object.freeze([
   'analyze-screenplay',
@@ -17,7 +17,7 @@ const ACTIONS = new Set(CODEX_AGENT_ACTIONS);
 export const MAX_PROGRESS_EVENTS = 512;
 const DEFAULT_NETWORK_RETRY_LIMIT = 3;
 export const DEFAULT_TIMEOUTS = Object.freeze({
-  'analyze-screenplay': Object.freeze({ total: 2 * 60 * 60 * 1000, idle: 8 * 60 * 1000 }),
+  'analyze-screenplay': Object.freeze({ total: 12 * 60 * 60 * 1000, idle: 15 * 60 * 1000 }),
   'build-world-overview': Object.freeze({ total: 60 * 60 * 1000, idle: 8 * 60 * 1000 }),
   'complete-asset-visual-specs': Object.freeze({ total: 2 * 60 * 60 * 1000, idle: 8 * 60 * 1000 }),
   'classify-prompt-branches': Object.freeze({ total: 2 * 60 * 60 * 1000, idle: 8 * 60 * 1000 })
@@ -135,10 +135,18 @@ export const classifyRuntimeError = (error) => {
   if (/auth|log[ -]?in|sign[ -]?in|unauthori[sz]ed|forbidden|\b401\b|\b403\b/iu.test(message)) {
     return workerError('CODEX_AUTH_UNAVAILABLE', 'Codex 尚未登录或认证不可用', error);
   }
+  if (/(?:\b429\b|rate[ _-]?limit|too many requests|requests per minute|tokens per minute)/iu.test(message)) {
+    return workerError('CODEX_RATE_LIMITED', 'Codex 请求达到速率限制', error);
+  }
   if (/spawn|executable|binary|runtime|ENOENT/iu.test(message)) {
     return workerError('CODEX_RUNTIME_UNAVAILABLE', 'Codex 本地运行时不可用', error);
   }
-  return workerError('CODEX_AGENT_FAILED', 'Codex Agent 执行失败', error);
+  const detail = sanitizeAgentText(error?.message).slice(0, 240);
+  return workerError(
+    'CODEX_AGENT_FAILED',
+    detail ? `Codex Agent 执行失败：${detail}` : 'Codex Agent 执行失败',
+    error
+  );
 };
 
 export const safeEventMessage = (event) => {

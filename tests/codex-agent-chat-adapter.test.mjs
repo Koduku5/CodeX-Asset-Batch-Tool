@@ -11,6 +11,7 @@ const runtimeConfig = {
   reasoningEffort: 'xhigh',
   modelLabel: 'gpt-5.6-sol',
   reasoningEffortLabel: 'xhigh',
+  analysisConcurrency: 3,
   source: 'local-codex-config'
 };
 const session = {
@@ -52,11 +53,11 @@ test('Agent chat adapter binds model summary and project conversation routes exa
 
   assert.deepEqual(await adapter.getRuntimeConfig(), runtimeConfig);
   assert.deepEqual(await adapter.updateRuntimeConfig({
-    model: 'gpt-5.6-terra', reasoningEffort: 'medium'
+    model: 'gpt-5.6-terra', reasoningEffort: 'medium', analysisConcurrency: 6
   }), runtimeConfig);
   assert.equal(calls[1][1].method, 'PUT');
   assert.deepEqual(JSON.parse(calls[1][1].body), {
-    model: 'gpt-5.6-terra', reasoningEffort: 'medium'
+    model: 'gpt-5.6-terra', reasoningEffort: 'medium', analysisConcurrency: 6
   });
   const started = await adapter.sendMessage({ projectId: 'alpha', message: ' 检查当前状态 ' });
   assert.equal(started.sessionId, session.sessionId);

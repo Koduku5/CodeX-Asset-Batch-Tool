@@ -24,7 +24,6 @@ import {
   validateProjectId
 } from './software-workspace/contracts.mjs';
 import {
-  assertTreeHasNoReparsePoints,
   assertPathInside,
   assertPlainExistingEntry,
   assertSafeTargetChain,
@@ -36,6 +35,7 @@ import {
   toPublicProject,
   writeProjectMetadataAtomically
 } from './software-workspace/project-metadata.mjs';
+import { createProjectDeletion } from './software-workspace/project-deletion.mjs';
 import { assertNoPendingProjectDeletion, recoverProjectLifecycle } from './software-workspace/project-lifecycle-recovery.mjs';
 import {
   buildTreeManifest,
@@ -72,15 +72,12 @@ export {
 export class SoftwareWorkspace {
   #initializePromise = null;
   #projectMutations = new Set();
-  #removeProjectTree;
+  #projectDeletion;
   #screenplayImports = new Set();
 
   constructor(options = {}) {
     Object.assign(this, resolveSoftwareWorkspaceConfig(options));
-    this.#removeProjectTree = options.removeProjectTreeImpl ?? rm;
-    if (typeof this.#removeProjectTree !== 'function') {
-      fail('INVALID_OPTION', 'removeProjectTreeImpl 必须是函数');
-    }
+    this.#projectDeletion = createProjectDeletion(this, options);
   }
 
   async initialize() {
@@ -343,24 +340,7 @@ export class SoftwareWorkspace {
       }
       const project = await this.getProject(projectId);
       const { canonicalProjectsRoot } = await this.#canonicalProjectRoot(projectId, project.projectRoot);
-      await assertTreeHasNoReparsePoints(project.projectRoot, `项目 ${projectId}`);
-      const deletionName = `.deleting-${projectId}-${randomUUID()}`;
-      const deletionRoot = join(this.projectsRoot, deletionName);
-      assertPathInside(this.softwareRoot, deletionRoot, `项目 ${projectId} 的删除暂存目录`);
-      await assertSafeTargetChain(this.softwareRoot, deletionRoot, `项目 ${projectId} 的删除暂存目录`);
-      try {
-        await rename(project.projectRoot, deletionRoot);
-        const deletionInfo = await assertPlainExistingEntry(deletionRoot, `项目 ${projectId} 的删除暂存目录`, 'directory');
-        const canonicalDeletionRoot = await realpath(deletionRoot);
-        if (!deletionInfo.isDirectory() || !samePath(canonicalDeletionRoot, join(canonicalProjectsRoot, deletionName))) {
-          fail('PATH_OUTSIDE_SOFTWARE_ROOT', `项目 ${projectId} 的删除暂存目录越过隔离边界`);
-        }
-        // The deletion namespace is the commit point; recovery finishes interrupted removal.
-        await this.#removeProjectTree(deletionRoot, { recursive: true, force: false, maxRetries: 3, retryDelay: 25 });
-      } catch (error) {
-        if (error instanceof SoftwareWorkspaceError) throw error;
-        fail('PROJECT_DELETE_FAILED', `项目 ${projectId} 删除失败`, error);
-      }
+      await this.#projectDeletion.commit(projectId, project.projectRoot, canonicalProjectsRoot);
       return Object.freeze({ projectId, deleted: true });
     });
   }

@@ -1,8 +1,10 @@
 const PROJECT_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/u;
-const DECISIONS = new Set(['independent', 'merge', 'exclude']);
+const DECISIONS = new Set(['independent', 'merge', 'new_form', 'exclude']);
 const OPERATIONS = new Set(['save', 'undo', 'finalize']);
 const CATEGORIES = new Set(['characters', 'creatures', 'extras', 'scenes', 'props']);
 const FINGERPRINT = /^[0-9a-f]{64}$/u;
+const CASE_ID = /^CASE-[0-9a-f]{16}$/u;
+const EVIDENCE_ID = /^EP[0-9]{4}-B[0-9]{5}$/u;
 
 export class PendingAssetAdapterError extends Error {
   constructor(code, message, cause = null) {
@@ -47,10 +49,13 @@ const sourceManifest = (value) => {
   });
 };
 
-const validateAsset = (value, label, { requireId = false } = {}) => {
+const validateAsset = (value, label, { requireId = false, forbidId = false } = {}) => {
   if (!isObject(value)) fail('INVALID_RESPONSE', `${label}必须是对象`);
   for (const field of ['assetName', 'scriptSetting']) text(value[field], `${label}.${field}`);
   if (requireId) text(value.assetId, `${label}.assetId`, 96);
+  if (forbidId && (Object.hasOwn(value, 'assetId') || Object.hasOwn(value, 'entityId'))) {
+    fail('INVALID_RESPONSE', `${label}.entityId和assetId不应存在`);
+  }
   if (!Array.isArray(value.aliases) || value.aliases.some((item) => typeof item !== 'string' || !item.trim())) {
     fail('INVALID_RESPONSE', `${label}.aliases无效`);
   }
@@ -60,10 +65,60 @@ const validateAsset = (value, label, { requireId = false } = {}) => {
   return value;
 };
 
+const validateTextArray = (value, label, { pattern = null } = {}) => {
+  if (!Array.isArray(value)) fail('INVALID_RESPONSE', `${label}必须是数组`);
+  value.forEach((item, index) => {
+    const normalized = text(item, `${label}[${index + 1}]`, 2048);
+    if (pattern && !pattern.test(normalized)) fail('INVALID_RESPONSE', `${label}[${index + 1}]无效`);
+  });
+  return value;
+};
+
+const validateEvidence = (value, label) => {
+  if (!Array.isArray(value)) fail('INVALID_RESPONSE', `${label}必须是数组`);
+  value.forEach((item, index) => {
+    if (!isObject(item)) fail('INVALID_RESPONSE', `${label}[${index + 1}]必须是对象`);
+    const blockId = text(item.blockId, `${label}[${index + 1}].blockId`, 32);
+    if (!EVIDENCE_ID.test(blockId)) fail('INVALID_RESPONSE', `${label}[${index + 1}].blockId无效`);
+    text(item.text, `${label}[${index + 1}].text`);
+  });
+};
+
+const validateComparison = (value, label) => {
+  if (!isObject(value)) fail('INVALID_RESPONSE', `${label}必须是对象`);
+  text(value.candidateId, `${label}.candidateId`, 96);
+  text(value.candidate, `${label}.candidate`);
+  if (!CATEGORIES.has(value.category)) fail('INVALID_RESPONSE', `${label}.category无效`);
+  for (const field of ['episode', 'firstRequiredOrder']) {
+    if (!Number.isSafeInteger(value[field]) || value[field] < 1) fail('INVALID_RESPONSE', `${label}.${field}无效`);
+  }
+  if (value.assetId !== null) text(value.assetId, `${label}.assetId`, 96);
+  validateAsset(value.draftAsset, `${label}.draftAsset`);
+  validateTextArray(value.caseIds, `${label}.caseIds`, { pattern: CASE_ID });
+  validateTextArray(value.sharedValues, `${label}.sharedValues`);
+  if (!Array.isArray(value.retrievalChannels)) fail('INVALID_RESPONSE', `${label}.retrievalChannels必须是数组`);
+  value.retrievalChannels.forEach((channel, index) => {
+    if (!isObject(channel)) fail('INVALID_RESPONSE', `${label}.retrievalChannels[${index + 1}]无效`);
+    text(channel.channel, `${label}.retrievalChannels[${index + 1}].channel`, 64);
+    if (!Number.isSafeInteger(channel.score) || !Array.isArray(channel.matches)) {
+      fail('INVALID_RESPONSE', `${label}.retrievalChannels[${index + 1}]无效`);
+    }
+  });
+  validateEvidence(value.currentEvidence, `${label}.currentEvidence`);
+  validateEvidence(value.peerEvidence, `${label}.peerEvidence`);
+};
+
 const validateState = (value) => {
+  const stateFields = new Set([
+    'version', 'projectId', 'ready', 'analysisComplete', 'overviewComplete',
+    'sourceManifest', 'worldOverviewFingerprint', 'decisionRevision',
+    'pendingCount', 'decidedCount', 'items', 'targets'
+  ]);
   if (!isObject(value) || value.version !== 1 || typeof value.ready !== 'boolean'
     || typeof value.analysisComplete !== 'boolean' || typeof value.overviewComplete !== 'boolean'
-    || !Array.isArray(value.items) || !Array.isArray(value.targets)) {
+    || !Array.isArray(value.items) || !Array.isArray(value.targets)
+    || Object.keys(value).length !== stateFields.size
+    || Object.keys(value).some((key) => !stateFields.has(key))) {
     fail('INVALID_RESPONSE', '待确认窗口状态无效');
   }
   const id = projectId(value.projectId);
@@ -78,15 +133,79 @@ const validateState = (value) => {
     text(item.pendingId, `待确认项 ${index + 1}.pendingId`, 96);
     text(item.candidate, `待确认项 ${index + 1}.candidate`);
     if (!CATEGORIES.has(item.proposedCategory)) fail('INVALID_RESPONSE', `待确认项 ${index + 1}.proposedCategory无效`);
+    if (item.status !== 'pending' && item.status !== 'resolved') {
+      fail('INVALID_RESPONSE', `待确认项 ${index + 1}.status无效`);
+    }
+    for (const field of ['firstRequiredEpisode', 'firstRequiredOrder']) {
+      if (!Number.isSafeInteger(item[field]) || item[field] < 1) {
+        fail('INVALID_RESPONSE', `待确认项 ${index + 1}.${field}无效`);
+      }
+    }
     validateAsset(item.draftAsset, `待确认项 ${index + 1}.draftAsset`);
     if (!Array.isArray(item.conflicts)) fail('INVALID_RESPONSE', `待确认项 ${index + 1}.conflicts无效`);
+    if (Object.hasOwn(item, 'comparisons')) {
+      if (!Array.isArray(item.comparisons)) fail('INVALID_RESPONSE', `待确认项 ${index + 1}.comparisons无效`);
+      item.comparisons.forEach((comparison, comparisonIndex) => (
+        validateComparison(comparison, `待确认项 ${index + 1}.comparisons[${comparisonIndex + 1}]`)
+      ));
+    }
+    if (item.status === 'resolved') {
+      if (!DECISIONS.has(item.decision)) fail('INVALID_RESPONSE', `待确认项 ${index + 1}.decision无效`);
+      const hasAssetTarget = Object.hasOwn(item, 'targetAssetId');
+      const hasPendingTarget = Object.hasOwn(item, 'targetPendingId');
+      const targetCount = Number(hasAssetTarget) + Number(hasPendingTarget);
+      if ((item.decision === 'merge' || item.decision === 'new_form') && targetCount !== 1) {
+        fail('INVALID_RESPONSE', `待确认项 ${index + 1}目标无效`);
+      }
+      if ((item.decision === 'independent' || item.decision === 'exclude') && targetCount !== 0) {
+        fail('INVALID_RESPONSE', `待确认项 ${index + 1}目标无效`);
+      }
+      if (hasAssetTarget) text(item.targetAssetId, `待确认项 ${index + 1}.targetAssetId`, 96);
+      if (hasPendingTarget) text(item.targetPendingId, `待确认项 ${index + 1}.targetPendingId`, 96);
+      const needsFinalAsset = item.decision === 'independent' || item.decision === 'new_form'
+        || (item.decision === 'merge' && hasAssetTarget);
+      if (needsFinalAsset) {
+        validateAsset(item.finalAsset, `待确认项 ${index + 1}.finalAsset`, { forbidId: true });
+      } else if (Object.hasOwn(item, 'finalAsset')) {
+        fail('INVALID_RESPONSE', `待确认项 ${index + 1}.finalAsset不应存在`);
+      }
+    }
     return item;
   });
+  const targetKeys = new Set();
   const targets = value.targets.map((target, index) => {
-    if (!isObject(target) || !CATEGORIES.has(target.category)) fail('INVALID_RESPONSE', `合并目标 ${index + 1} 无效`);
-    text(target.assetId, `合并目标 ${index + 1}.assetId`, 96);
+    const label = `形态目标 ${index + 1}`;
+    if (!isObject(target) || !CATEGORIES.has(target.category)
+      || (target.targetKind !== 'asset' && target.targetKind !== 'pending')) {
+      fail('INVALID_RESPONSE', `${label} 无效`);
+    }
     text(target.assetName, `合并目标 ${index + 1}.assetName`);
-    validateAsset(target.record, `合并目标 ${index + 1}.record`, { requireId: true });
+    const expectedKeys = target.targetKind === 'asset'
+      ? new Set(['targetKind', 'category', 'assetId', 'assetName', 'record'])
+      : new Set(['targetKind', 'category', 'pendingId', 'assetName', 'record']);
+    if (Object.keys(target).length !== expectedKeys.size
+      || Object.keys(target).some((key) => !expectedKeys.has(key))) {
+      fail('INVALID_RESPONSE', `${label} 字段无效`);
+    }
+    if (target.targetKind === 'asset') {
+      text(target.assetId, `${label}.assetId`, 96);
+      if (targetKeys.has(`asset:${target.assetId}`)) fail('INVALID_RESPONSE', `${label}重复`);
+      targetKeys.add(`asset:${target.assetId}`);
+      validateAsset(target.record, `${label}.record`, { requireId: true });
+      if (target.record.assetId !== target.assetId) fail('INVALID_RESPONSE', `${label}.assetId不一致`);
+    } else {
+      text(target.pendingId, `${label}.pendingId`, 96);
+      if (targetKeys.has(`pending:${target.pendingId}`)) fail('INVALID_RESPONSE', `${label}重复`);
+      targetKeys.add(`pending:${target.pendingId}`);
+      validateAsset(target.record, `${label}.record`, { forbidId: true });
+      const source = items.find((item) => item.pendingId === target.pendingId);
+      if (!source || source.status !== 'resolved'
+        || (source.decision !== 'independent' && source.decision !== 'new_form')
+        || source.proposedCategory !== target.category) {
+        fail('INVALID_RESPONSE', `${label}没有对应的未来资产决定`);
+      }
+    }
+    if (target.record.assetName !== target.assetName) fail('INVALID_RESPONSE', `${label}.assetName不一致`);
     return target;
   });
   return Object.freeze({
@@ -110,6 +229,36 @@ const validateReceipt = (value) => {
     fail('INVALID_RESPONSE', '人工确认回执无效');
   }
   return { ...value, projectId: projectId(value.projectId) };
+};
+
+const validateDecisionRequest = (value, operation) => {
+  const common = new Set([
+    'operation', 'expectedSourceManifest', 'expectedWorldOverviewFingerprint', 'expectedDecisionRevision'
+  ]);
+  const allowed = operation === 'save'
+    ? new Set([...common, 'pendingId', 'decision', 'resolution', 'targetAssetId', 'targetPendingId', 'finalAsset'])
+    : operation === 'undo' ? new Set([...common, 'pendingId']) : common;
+  const extra = Object.keys(value).filter((key) => !allowed.has(key));
+  if (extra.length) fail('INVALID_DECISION', `人工决定包含不允许的字段：${extra.join('、')}`);
+  if (operation !== 'save') return;
+  if (!DECISIONS.has(value.decision)) fail('INVALID_DECISION', '人工决定无效');
+  text(value.pendingId, 'pendingId', 96);
+  text(value.resolution, 'resolution');
+  const hasAssetTarget = Object.hasOwn(value, 'targetAssetId');
+  const hasPendingTarget = Object.hasOwn(value, 'targetPendingId');
+  const targetCount = Number(hasAssetTarget) + Number(hasPendingTarget);
+  if (hasAssetTarget) text(value.targetAssetId, 'targetAssetId', 96);
+  if (hasPendingTarget) text(value.targetPendingId, 'targetPendingId', 96);
+  if ((value.decision === 'merge' || value.decision === 'new_form') && targetCount !== 1) {
+    fail('INVALID_DECISION', '复用已有形态或同实体新形态必须且只能选择一个目标');
+  }
+  if ((value.decision === 'independent' || value.decision === 'exclude') && targetCount !== 0) {
+    fail('INVALID_DECISION', '全新实体或排除不得选择目标');
+  }
+  const requiresFinal = value.decision === 'independent' || value.decision === 'new_form'
+    || (value.decision === 'merge' && hasAssetTarget);
+  if (requiresFinal) validateAsset(value.finalAsset, 'finalAsset', { forbidId: true });
+  else if (Object.hasOwn(value, 'finalAsset')) fail('INVALID_DECISION', '当前决定不得提交 finalAsset');
 };
 
 const unwrap = (payload, validator, label) => {
@@ -159,7 +308,7 @@ export class PendingAssetAdapter {
     const id = projectId(requestedProjectId);
     const operation = decision.operation ?? 'save';
     if (!OPERATIONS.has(operation)) fail('INVALID_OPERATION', '人工确认操作无效');
-    if (operation === 'save' && !DECISIONS.has(decision.decision)) fail('INVALID_DECISION', '人工决定无效');
+    validateDecisionRequest(decision, operation);
     const receipt = await this.request(
       `/api/projects/${encodeURIComponent(id)}/pending-assets/resolve`,
       { method: 'POST', body: JSON.stringify({ ...decision, operation }) },

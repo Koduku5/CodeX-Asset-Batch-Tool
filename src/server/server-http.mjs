@@ -54,6 +54,20 @@ const SENSITIVE_RESPONSE_KEY_FRAGMENTS = [
 const SENSITIVE_RESPONSE_VALUE = /(?:^|[^a-z0-9])(?:password|credential|access[-_ ]?token|refresh[-_ ]?token|secret|prompt|api[-_ ]?key|jwt|pid)(?:$|[^a-z0-9])/iu;
 const LOOPBACK_ADDRESSES = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
 const DESKTOP_PROTECTED_PATHS = ['/api/', '/desktop/', '/health', '/shutdown'];
+const PROJECT_DELETE_OS_CODES = new Set(['EACCES', 'EBUSY', 'ENOTEMPTY', 'EPERM']);
+const PROJECT_DELETE_STAGE_BY_SYSCALL = new Map([
+  ['rename', Object.freeze({ stage: 'staging', label: '目录暂存阶段' })],
+  ['lstat', Object.freeze({ stage: 'validation', label: '暂存目录校验阶段' })],
+  ['realpath', Object.freeze({ stage: 'validation', label: '暂存目录校验阶段' })],
+  ['readdir', Object.freeze({ stage: 'cleanup', label: '暂存目录清理阶段' })],
+  ['rmdir', Object.freeze({ stage: 'cleanup', label: '暂存目录清理阶段' })],
+  ['scandir', Object.freeze({ stage: 'cleanup', label: '暂存目录清理阶段' })],
+  ['unlink', Object.freeze({ stage: 'cleanup', label: '暂存目录清理阶段' })]
+]);
+const UNKNOWN_PROJECT_DELETE_STAGE = Object.freeze({
+  stage: 'filesystem',
+  label: '文件系统处理阶段'
+});
 
 export class HttpError extends Error {
   constructor(status, code, message, { allow = null, details = null } = {}) {
@@ -352,7 +366,20 @@ export const workspaceHttpError = (error) => {
           'EMPTY_SCREENPLAY'
         ].includes(error.code) ? 400
           : 503;
-  return new HttpError(status, error.code, error.message);
+  if (error.code !== 'PROJECT_DELETE_FAILED') {
+    return new HttpError(status, error.code, error.message);
+  }
+  const cause = error.cause && typeof error.cause === 'object' ? error.cause : null;
+  const stage = PROJECT_DELETE_STAGE_BY_SYSCALL.get(cause?.syscall) ?? UNKNOWN_PROJECT_DELETE_STAGE;
+  const osCode = PROJECT_DELETE_OS_CODES.has(cause?.code) ? cause.code : null;
+  const details = Object.freeze({ stage: stage.stage, ...(osCode ? { osCode } : {}) });
+  const codeLabel = osCode ? `，系统错误 ${osCode}` : '';
+  return new HttpError(
+    status,
+    error.code,
+    `${error.message}（${stage.label}${codeLabel}）。请关闭可能占用项目文件的程序后重试。`,
+    { details }
+  );
 };
 
 export const decodeUploadFilename = (request) => {

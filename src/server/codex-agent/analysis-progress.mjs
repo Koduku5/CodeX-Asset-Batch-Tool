@@ -71,10 +71,20 @@ export const normalizeAnalysisProgress = (value) => {
     throw workerError('ANALYSIS_PROGRESS_INVALID', '逐集分析进度格式无效');
   }
   const discoveredEpisodes = normalizeEpisodeList(value.discoveredEpisodes, 'discoveredEpisodes');
+  const analysisProtocolVersion = value.analysisProtocolVersion ?? 1;
+  if (![1, 2].includes(analysisProtocolVersion)) {
+    throw workerError('ANALYSIS_PROGRESS_INVALID', '逐集分析进度的 analysisProtocolVersion 无效');
+  }
   const completedEpisodes = normalizeEpisodeList(value.completedEpisodes, 'completedEpisodes');
+  const candidateCompletedEpisodes = normalizeEpisodeList(
+    value.candidateCompletedEpisodes ?? [], 'candidateCompletedEpisodes'
+  );
   const discovered = new Set(discoveredEpisodes);
   if (completedEpisodes.some((episode) => !discovered.has(episode))) {
     throw workerError('ANALYSIS_PROGRESS_INVALID', '已完成集不属于当前切分结果');
+  }
+  if (candidateCompletedEpisodes.some((episode) => !discovered.has(episode))) {
+    throw workerError('ANALYSIS_PROGRESS_INVALID', '候选完成集不属于当前切分结果');
   }
   const currentEpisode = value.currentEpisode == null ? null : value.currentEpisode;
   if (currentEpisode !== null && (!Number.isInteger(currentEpisode) || !discovered.has(currentEpisode))) {
@@ -83,7 +93,10 @@ export const normalizeAnalysisProgress = (value) => {
   if (currentEpisode !== null && (typeof value.currentSessionToken !== 'string' || !value.currentSessionToken.trim())) {
     throw workerError('ANALYSIS_PROGRESS_INVALID', '当前逐集分析会话缺少持久令牌');
   }
-  return Object.freeze({ discoveredEpisodes, completedEpisodes, currentEpisode });
+  return Object.freeze({
+    discoveredEpisodes, completedEpisodes, candidateCompletedEpisodes, currentEpisode,
+    analysisProtocolVersion
+  });
 };
 
 export const nextAnalysisEpisode = (progress) => {

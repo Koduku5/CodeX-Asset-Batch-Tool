@@ -198,25 +198,38 @@ export function createCodexAgentTurnRunner({
       'Codex Agent 本轮对话超过 10 分钟总时限，已停止',
       504
     )), totalTimeout);
+    const executionPromise = executeTurn();
+    const cleanupPromise = executionPromise.then(() => undefined, () => undefined);
+    session.turnCleanupPromise = cleanupPromise;
+    void cleanupPromise.then(() => {
+      if (session.turnCleanupPromise === cleanupPromise) session.turnCleanupPromise = null;
+    });
     try {
-      await Promise.race([executeTurn(), stoppedPromise]);
+      await Promise.race([executionPromise, stoppedPromise]);
     } catch (rawError) {
       const error = forcedError ?? classifyError(rawError);
       if (session.controller !== turnController || session.status === 'cancelled') return;
+      if (session.cancelRequestedController === turnController) return;
       session.status = error.code === 'CHAT_CANCELLED' ? 'cancelled' : 'failed';
       session.error = error.message;
     } finally {
       clearTimeout(idleTimer);
       clearTimeout(totalTimer);
       if (abortListener) turnController.signal.removeEventListener('abort', abortListener);
-      if (session.controller === turnController) session.controller = null;
-      touch(session);
-      try {
-        await persistSession(session);
-      } catch {
-        session.status = 'failed';
-        session.error = 'Agent 对话历史无法写入项目缓存，请检查项目目录后重试';
-        touch(session);
+      if (session.controller === turnController) {
+        session.controller = null;
+        if (session.cancelRequestedController !== turnController) {
+          touch(session);
+          try {
+            await persistSession(session);
+          } catch {
+            if (session.status !== 'cancelled' && !session.controller) {
+              session.status = 'failed';
+              session.error = 'Agent 对话历史无法写入项目缓存，请检查项目目录后重试';
+              touch(session);
+            }
+          }
+        }
       }
     }
   };

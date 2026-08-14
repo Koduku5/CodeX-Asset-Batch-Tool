@@ -18,7 +18,7 @@ from world_records_protocol import (
 )
 
 
-DECISIONS = {"independent", "merge", "exclude"}
+DECISIONS = {"independent", "merge", "new_form", "exclude"}
 OPERATIONS = {"save", "undo", "finalize"}
 FINGERPRINT_RE = re.compile(r"^[0-9a-f]{64}$")
 SOURCE_MANIFEST_FIELDS = {"name", "size", "sha256"}
@@ -128,7 +128,14 @@ def parse_payload() -> dict[str, object]:
         "expectedDecisionRevision",
     }
     allowed = common | (
-        {"pendingId", "decision", "resolution", "targetAssetId", "finalAsset"}
+        {
+            "pendingId",
+            "decision",
+            "resolution",
+            "targetAssetId",
+            "targetPendingId",
+            "finalAsset",
+        }
         if operation == "save"
         else {"pendingId"} if operation == "undo" else set()
     )
@@ -155,13 +162,22 @@ def parse_payload() -> dict[str, object]:
                 fail(f"人工确认提交.{field} 必须是非空字符串")
         decision = clean_text(value.get("decision"))
         if decision not in DECISIONS:
-            fail("人工确认提交.decision 只能是 independent、merge 或 exclude")
-        if decision == "merge" and not clean_text(value.get("targetAssetId")):
-            fail("合并决定必须提供 targetAssetId")
-        if decision in {"independent", "merge"} and not isinstance(value.get("finalAsset"), dict):
-            fail("独立建档或合并决定必须提供人工核定的 finalAsset 完整记录")
-        if decision == "exclude" and ("targetAssetId" in value or "finalAsset" in value):
-            fail("排除决定不得提供 targetAssetId 或 finalAsset")
+            fail("人工确认提交.decision 只能是 independent、merge、new_form 或 exclude")
+        target_asset_id = clean_text(value.get("targetAssetId"))
+        target_pending_id = clean_text(value.get("targetPendingId"))
+        if decision in {"merge", "new_form"}:
+            if bool(target_asset_id) == bool(target_pending_id):
+                fail(f"{decision} 决定必须且只能提供 targetAssetId 或 targetPendingId 之一")
+        elif "targetAssetId" in value or "targetPendingId" in value:
+            fail(f"{decision} 决定不得提供 targetAssetId 或 targetPendingId")
+        requires_final_asset = (
+            decision in {"independent", "new_form"}
+            or decision == "merge" and bool(target_asset_id)
+        )
+        if requires_final_asset and not isinstance(value.get("finalAsset"), dict):
+            fail("当前决定必须提供人工核定的 finalAsset 完整记录")
+        if not requires_final_asset and "finalAsset" in value:
+            fail("当前决定不得提供 finalAsset")
     return value
 
 
@@ -287,14 +303,19 @@ def validate_final_asset(
 ) -> dict[str, object]:
     if not isinstance(value, dict):
         fail("finalAsset 必须是完整记录对象")
-    if "assetId" in value:
-        fail("finalAsset 不得填写 assetId；正式编号由固定脚本统一生成")
+    forbidden_ids = sorted({"assetId", "entityId"}.intersection(value))
+    if forbidden_ids:
+        fail(
+            "finalAsset 不得填写 " + "、".join(forbidden_ids)
+            + "；实体与资产编号由固定脚本统一生成"
+        )
     record = validate_asset_record(
         value,
         category,
         1,
         discovered,
         require_asset_id=False,
+        allow_entity_id=False,
     )
     if record.get("productionNotes") is not None or record.get("inferenceBasis") is not None:
         fail("人工确认阶段不得提前填写视觉规格字段")

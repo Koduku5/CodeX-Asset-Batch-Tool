@@ -24,7 +24,33 @@ const item = {
   firstRequiredOrder: 4,
   issue: '称呼冲突',
   conflicts: [{ assetId: asset.assetId, assetName: asset.assetName, sharedValue: '赵总' }],
+  comparisons: [{
+    candidateId: 'EP0001-CHAR-C0001', category: 'characters', candidate: '赵媛',
+    episode: 1, firstRequiredOrder: 1, assetId: asset.assetId, draftAsset: asset,
+    caseIds: [`CASE-${'d'.repeat(16)}`], sharedValues: ['赵总'],
+    retrievalChannels: [{ channel: 'name_alias', score: 100, matches: [['赵总']] }],
+    currentEvidence: [{ blockId: 'EP0030-B00001', text: '项目赵总来到现场。' }],
+    peerEvidence: [{ blockId: 'EP0001-B00001', text: '赵媛被称为赵总。' }]
+  }],
   draftAsset: { ...asset, assetName: '《那时的我们》项目赵总', firstRequiredEpisode: 30, firstRequiredOrder: 4 }
+};
+const futureItem = {
+  pendingId: 'PENDING-CHAR-fedcba9876543210',
+  status: 'resolved',
+  decision: 'independent',
+  candidate: '年轻韩烈',
+  proposedCategory: 'characters',
+  firstRequiredEpisode: 18,
+  firstRequiredOrder: 2,
+  conflicts: [],
+  draftAsset: {
+    assetName: '年轻韩烈', aliases: ['疤脸男人'], faction: '求生者｜玩家',
+    scriptSetting: '脸上有疤。', firstRequiredEpisode: 18, firstRequiredOrder: 2
+  },
+  finalAsset: {
+    assetName: '年轻韩烈', aliases: ['疤脸男人'], faction: '求生者｜玩家',
+    scriptSetting: '脸上有疤。', firstRequiredEpisode: 18, firstRequiredOrder: 2
+  }
 };
 const state = {
   version: 1,
@@ -37,8 +63,14 @@ const state = {
   decisionRevision: 'c'.repeat(64),
   pendingCount: 1,
   decidedCount: 0,
-  items: [item],
-  targets: [{ category: 'characters', assetId: asset.assetId, assetName: asset.assetName, record: asset }]
+  items: [item, futureItem],
+  targets: [
+    { targetKind: 'asset', category: 'characters', assetId: asset.assetId, assetName: asset.assetName, record: asset },
+    {
+      targetKind: 'pending', category: 'characters', pendingId: futureItem.pendingId,
+      assetName: futureItem.finalAsset.assetName, record: futureItem.finalAsset
+    }
+  ]
 };
 const response = (data, status = 200) => new Response(JSON.stringify(data), {
   status,
@@ -56,7 +88,12 @@ test('pending asset adapter binds reads and decisions to the selected project', 
       return response({ ok: true, data: state });
     }
   });
-  assert.equal((await adapter.getState({ projectId: 'project-a' })).items[0].candidate, item.candidate);
+  const loaded = await adapter.getState({ projectId: 'project-a' });
+  assert.equal(loaded.items[0].candidate, item.candidate);
+  assert.equal(loaded.items[0].comparisons[0].peerEvidence[0].text, '赵媛被称为赵总。');
+  assert.equal(loaded.targets[0].targetKind, 'asset');
+  assert.equal(loaded.targets[1].targetKind, 'pending');
+  assert.equal(Object.hasOwn(loaded.targets[1], 'assetId'), false);
   const receipt = await adapter.resolve({
     projectId: 'project-a',
     operation: 'save',
@@ -81,6 +118,30 @@ test('pending asset adapter binds reads and decisions to the selected project', 
   });
 });
 
+test('pending asset adapter rejects malformed identity comparison evidence', async () => {
+  const malformed = structuredClone(state);
+  malformed.items[0].comparisons[0].peerEvidence[0].blockId = '伪造证据';
+  const adapter = new PendingAssetAdapter({
+    fetchImpl: async () => response({ ok: true, data: malformed })
+  });
+  await assert.rejects(
+    adapter.getState({ projectId: 'project-a' }),
+    (error) => error instanceof PendingAssetAdapterError && error.code === 'INVALID_RESPONSE'
+  );
+});
+
+test('pending asset adapter rejects script-owned IDs in a future pending target', async () => {
+  const malformed = structuredClone(state);
+  malformed.targets[1].record.entityId = 'ENTITY-999999';
+  const adapter = new PendingAssetAdapter({
+    fetchImpl: async () => response({ ok: true, data: malformed })
+  });
+  await assert.rejects(
+    adapter.getState({ projectId: 'project-a' }),
+    (error) => error instanceof PendingAssetAdapterError && error.code === 'INVALID_RESPONSE'
+  );
+});
+
 test('pending asset adapter rejects unsafe projects and crossed receipts', async () => {
   const expectCode = async (promise, code) => assert.rejects(promise, (error) => {
     assert.equal(error instanceof PendingAssetAdapterError, true);
@@ -91,5 +152,48 @@ test('pending asset adapter rejects unsafe projects and crossed receipts', async
     fetchImpl: async () => response({ ok: true, data: { projectId: 'project-b', ok: true, finalized: true } })
   });
   await expectCode(adapter.getState({ projectId: '../project' }), 'INVALID_PROJECT_ID');
-  await expectCode(adapter.resolve({ projectId: 'project-a', decision: 'exclude' }), 'PROJECT_MISMATCH');
+  await expectCode(adapter.resolve({ projectId: 'project-a', operation: 'finalize' }), 'PROJECT_MISMATCH');
+});
+
+test('pending asset adapter keeps formal and pending target IDs mutually exclusive', async () => {
+  const calls = [];
+  const adapter = new PendingAssetAdapter({
+    fetchImpl: async (_url, init) => {
+      calls.push(JSON.parse(init.body));
+      return response({ ok: true, data: { projectId: 'project-a', ok: true, finalized: false } });
+    }
+  });
+  const expected = {
+    expectedSourceManifest: state.sourceManifest,
+    expectedWorldOverviewFingerprint: state.worldOverviewFingerprint,
+    expectedDecisionRevision: state.decisionRevision
+  };
+  await adapter.resolve({
+    projectId: 'project-a', operation: 'save', pendingId: item.pendingId,
+    decision: 'merge', resolution: '复用未来资产', targetPendingId: futureItem.pendingId,
+    ...expected
+  });
+  await adapter.resolve({
+    projectId: 'project-a', operation: 'save', pendingId: item.pendingId,
+    decision: 'new_form', resolution: '同实体新形态', targetAssetId: asset.assetId,
+    finalAsset: futureItem.finalAsset, ...expected
+  });
+  assert.equal(Object.hasOwn(calls[0], 'finalAsset'), false);
+  assert.equal(calls[1].decision, 'new_form');
+  await assert.rejects(
+    adapter.resolve({
+      projectId: 'project-a', operation: 'save', pendingId: item.pendingId,
+      decision: 'merge', resolution: '混用目标', targetAssetId: asset.assetId,
+      targetPendingId: futureItem.pendingId, ...expected
+    }),
+    (error) => error instanceof PendingAssetAdapterError && error.code === 'INVALID_DECISION'
+  );
+  await assert.rejects(
+    adapter.resolve({
+      projectId: 'project-a', operation: 'save', pendingId: item.pendingId,
+      decision: 'new_form', resolution: '伪造实体编号', targetAssetId: asset.assetId,
+      finalAsset: { ...futureItem.finalAsset, entityId: 'ENTITY-999999' }, ...expected
+    }),
+    (error) => error instanceof PendingAssetAdapterError && error.code === 'INVALID_RESPONSE'
+  );
 });

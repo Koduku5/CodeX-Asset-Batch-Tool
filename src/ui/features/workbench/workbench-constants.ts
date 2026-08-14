@@ -100,6 +100,8 @@ export const CODEX_REASONING_OPTIONS = [
   { value: "xhigh", label: "极高 · xhigh" },
 ] as const
 
+export const CODEX_CONCURRENCY_OPTIONS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] as const
+
 export const PRESET_STORAGE_KEY = "ka-prompt-studio.route-presets.v3"
 export const LEGACY_PRESET_STORAGE_KEY = "ka-prompt-studio.route-presets.v2"
 export const ACTIVE_PRESET_STORAGE_KEY = "ka-prompt-studio.active-route-preset.v1"

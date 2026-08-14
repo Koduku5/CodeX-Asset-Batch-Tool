@@ -129,6 +129,8 @@ test('Agent chat is a read-only multi-turn thread with sanitized summaries and c
   assert.match(turnCalls[1].input, /继续严格遵守首轮/u);
   assert.equal(second.sessionId, started.sessionId);
   assert.equal(secondCompleted.messages[3].proposal, null);
+  const unchanged = await service.cancelSession({ projectId: 'alpha', sessionId: started.sessionId });
+  assert.equal(unchanged.status, 'idle');
 });
 
 test('Agent chat blocks write attempts and rejects unsafe inputs', async (context) => {
@@ -172,15 +174,24 @@ test('Agent chat blocks write attempts and rejects unsafe inputs', async (contex
 test('a running Agent chat can be cancelled without producing a false assistant reply', async (context) => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'ka-agent-chat-cancel-'));
   context.after(() => rm(root, { recursive: true, force: true }));
+  let markStreamReady;
+  const streamReady = new Promise((resolve) => { markStreamReady = resolve; });
+  let cleanupComplete = false;
   const service = createCodexAgentChatService({
     resolveProjectRoot: async () => root,
     createCodex: async () => ({
       startThread: () => ({
         runStreamed: async (_input, { signal }) => ({
           events: (async function* () {
-            yield { type: 'turn.started' };
-            await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }));
-            throw new Error('aborted');
+            try {
+              markStreamReady();
+              yield { type: 'turn.started' };
+              await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }));
+              throw new Error('aborted');
+            } finally {
+              await new Promise((resolve) => setTimeout(resolve, 30));
+              cleanupComplete = true;
+            }
           })()
         })
       })
@@ -188,11 +199,66 @@ test('a running Agent chat can be cancelled without producing a false assistant 
     readRuntimeConfig: async () => ({
       model: 'gpt-test', reasoningEffort: 'xhigh', modelLabel: 'gpt-test',
       reasoningEffortLabel: 'xhigh', source: 'local-codex-config'
-    })
+    }),
+    cancelSettleTimeoutMs: 100
   });
   const started = await service.startMessage({ projectId: 'alpha', message: '继续分析' });
-  const cancelled = await service.cancelSession({ projectId: 'alpha', sessionId: started.sessionId });
+  await streamReady;
+  let cancelSettled = false;
+  const cancellation = service.cancelSession({ projectId: 'alpha', sessionId: started.sessionId });
+  void cancellation.then(() => { cancelSettled = true; });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(cancelSettled, false);
+  assert.equal(service.getSession({ projectId: 'alpha', sessionId: started.sessionId }).status, 'running');
+  const cancelled = await cancellation;
   assert.equal(cancelled.status, 'cancelled');
+  assert.equal(cleanupComplete, true);
+  const final = service.getSession({ projectId: 'alpha', sessionId: started.sessionId });
+  assert.equal(final.status, 'cancelled');
+  assert.equal(final.messages.length, 1);
+});
+
+test('Agent chat cancellation is bounded and late SDK output cannot overwrite cancellation', async (context) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'ka-agent-chat-bounded-cancel-'));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  let markStreamReady;
+  let releaseStream;
+  const streamReady = new Promise((resolve) => { markStreamReady = resolve; });
+  const streamRelease = new Promise((resolve) => { releaseStream = resolve; });
+  const service = createCodexAgentChatService({
+    resolveProjectRoot: async () => root,
+    createCodex: async () => ({
+      startThread: () => ({
+        runStreamed: async () => ({
+          events: (async function* () {
+            markStreamReady();
+            yield { type: 'turn.started' };
+            await streamRelease;
+            yield { type: 'item.completed', item: { type: 'agent_message', text: resultMessage('迟到回复') } };
+            yield { type: 'turn.completed', usage: {} };
+          })()
+        })
+      })
+    }),
+    cancelSettleTimeoutMs: 20
+  });
+  const started = await service.startMessage({ projectId: 'alpha', message: '继续分析' });
+  await streamReady;
+  let guardTimer;
+  const cancellation = service.cancelSession({ projectId: 'alpha', sessionId: started.sessionId });
+  assert.equal(service.getSession({ projectId: 'alpha', sessionId: started.sessionId }).status, 'running');
+  try {
+    const cancelled = await Promise.race([
+      cancellation,
+      new Promise((_, reject) => {
+        guardTimer = setTimeout(() => reject(new Error('cancelSession did not return within its bound')), 250);
+      })
+    ]);
+    assert.equal(cancelled.status, 'cancelled');
+  } finally {
+    clearTimeout(guardTimer);
+    releaseStream();
+  }
   await new Promise((resolve) => setTimeout(resolve, 20));
   const final = service.getSession({ projectId: 'alpha', sessionId: started.sessionId });
   assert.equal(final.status, 'cancelled');

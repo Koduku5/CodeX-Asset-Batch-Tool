@@ -20,6 +20,7 @@ from source_manifest_protocol import (  # noqa: E402
     validate_root_and_sources,
 )
 from screenplay_cache import read_json, validate_existing_cache  # noqa: E402
+from candidate_checkpoint_reuse import reusable_candidate_episodes  # noqa: E402
 from screenplay_manifest import (  # noqa: E402
     SCREENPLAY_MANIFEST_FILENAME,
     make_screenplay_manifest,
@@ -93,6 +94,14 @@ def run_locked(skill_root: Path, files: list[Path], cache_dir: Path) -> None:
                 "title": title,
                 "effectiveParagraphs": len(episode_paragraphs),
                 "paragraphs": episode_paragraphs,
+                "blocks": [
+                    {
+                        "blockId": f"EP{episode:04d}-B{index:05d}",
+                        "paragraphIndex": index,
+                        "text": text,
+                    }
+                    for index, text in enumerate(episode_paragraphs, start=1)
+                ],
             }
             if len(discovered) > MAX_DISCOVERED_EPISODES:
                 raise UserError(f"切分结果超过 {MAX_DISCOVERED_EPISODES} 集安全上限")
@@ -104,8 +113,11 @@ def run_locked(skill_root: Path, files: list[Path], cache_dir: Path) -> None:
 
     raw_dir = cache_dir / "单集原文"
     analysis_dir = cache_dir / "单集分析"
+    candidate_dir = cache_dir / "候选分析"
+    case_dir = cache_dir / "身份案件"
+    decision_dir = cache_dir / "身份回执"
     registry_dir = cache_dir / "累计记录"
-    for directory in (raw_dir, analysis_dir, registry_dir):
+    for directory in (raw_dir, analysis_dir, candidate_dir, case_dir, decision_dir, registry_dir):
         directory.mkdir(parents=True, exist_ok=True)
 
     target_values: dict[Path, object] = {
@@ -162,6 +174,10 @@ def run_locked(skill_root: Path, files: list[Path], cache_dir: Path) -> None:
         if not path.exists():
             target_values[path] = value
 
+    protocol_version = previous_progress.get("analysisProtocolVersion")
+    # Completed legacy analyses remain readable and should not be destroyed
+    # merely because new projects use protocol v2. The worker retains its v1
+    # execution path; only a fresh/incomplete split is migrated to v2.
     completed_value = previous_progress.get("completedEpisodes", [])
     completed = (
         sorted({item for item in completed_value if type(item) is int and item in discovered})
@@ -193,6 +209,14 @@ def run_locked(skill_root: Path, files: list[Path], cache_dir: Path) -> None:
             raise UserError(
                 f"第{episode}集属于旧四类或结构不完整的分析，不能安全假定没有生物；请先备份并清空 Cache 后重新分析"
             )
+    candidate_completed = []
+    if not completed:
+        # Candidate workers intentionally never share a progress writer. Reuse
+        # only checkpoints that still validate against the freshly rebuilt raw
+        # snapshot and current rules; mere filename existence is not completion.
+        candidate_completed = reusable_candidate_episodes(
+            skill_root, candidate_dir, discovered,
+        )
     status = "complete" if len(completed) == len(discovered) else "in_progress" if completed else "ready"
     _, current_files = validate_root_and_sources(str(skill_root))
     if build_source_manifest(current_files) != manifest:
@@ -210,6 +234,17 @@ def run_locked(skill_root: Path, files: list[Path], cache_dir: Path) -> None:
         "episodeManifest": episode_manifest,
         "discoveredEpisodes": sorted(discovered),
         "completedEpisodes": completed,
+        "analysisProtocolVersion": (
+            protocol_version
+            if completed and protocol_version not in {None, 2}
+            else 2
+        ),
+        "analysisPhase": "complete" if len(completed) == len(discovered) else "ready",
+        "candidateCompletedEpisodes": candidate_completed,
+        "activeEpisodes": [],
+        "coreferenceStatus": "complete" if len(completed) == len(discovered) else "not_started",
+        "coreferenceCaseTotal": 0,
+        "coreferenceCompletedCaseCount": 0,
         "lastCompletedEpisode": max(completed) if completed else None,
         "currentEpisode": None,
         "currentStartedAt": None,

@@ -1,6 +1,6 @@
 {
   "name": "ka-asset-batch",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "private": true,
   "type": "module",
   "description": "KA Asset Batch 单窗口剧本资产生产与 Prompt Studio 桌面工具",
@@ -12,7 +12,7 @@
     "check:desktop": "dotnet build ./desktop/PromptStudio.Desktop/PromptStudio.Desktop.csproj --nologo",
     "preview": "npm run build && npm start",
     "test": "npm run test:node && npm run test:python",
-    "test:node": "node --test tests/*.test.mjs",
+    "test:node": "node --test --test-concurrency=4 tests/*.test.mjs",
     "test:python": "python -m unittest discover -s tests -p \"test_*.py\" -v",
     "check:codex-runtime": "node tools/check-codex-runtime.mjs",
     "check:node-syntax": "node tools/check-node-modules.mjs",

@@ -55,7 +55,8 @@ export const buildPipelineStages = ({
   generationState,
   episodeTotal,
   splitDone,
-  analysisDone,
+  analysisStageProgress,
+  analysisDetail,
   currentEpisode,
   pageTotal,
   pageDone,
@@ -68,7 +69,11 @@ export const buildPipelineStages = ({
 }) => {
   const standardStages = [
     { id: 'split', label: '剧本切分', state: splitState, progress: episodeTotal > 0 && splitDone !== null ? { mode: 'determinate', done: splitDone, total: episodeTotal } : { mode: 'none' } },
-    { id: 'analysis', label: '分析与累计', state: analysisState, progress: episodeTotal > 0 && analysisDone !== null ? { mode: 'determinate', done: analysisDone, total: episodeTotal } : { mode: 'none' }, currentEpisode },
+    {
+      id: 'analysis', label: '分析与累计', state: analysisState,
+      progress: analysisStageProgress, currentEpisode,
+      ...(analysisDetail ? { analysisDetail } : {})
+    },
     { id: 'world-overview', label: '世界观总览', state: overviewState, progress: pageTotal !== null && pageDone !== null ? { mode: 'determinate', done: Math.min(pageDone, pageTotal), total: pageTotal } : { mode: overviewState === 'active' ? 'indeterminate' : 'none' } },
     { id: 'asset-visual-specs', label: '资产设定', state: visualState, progress: visualTotal !== null && visualCompleted !== null ? { mode: 'determinate', done: Math.min(visualCompleted, visualTotal), total: visualTotal } : { mode: visualActive ? 'indeterminate' : 'none' } },
     { id: 'excel', label: 'Excel 制表', state: excelState, progress: { mode: excelState === 'waiting' && overviewComplete ? 'indeterminate' : 'none' } },

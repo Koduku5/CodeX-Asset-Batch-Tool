@@ -18,6 +18,7 @@
 - `state/prompt-studio/`：Prompt Studio 的项目级草稿；由后端 Prompt Studio 服务拥有，不参与剧本 Cache 身份判断。
 - `state/metrics/`：阶段耗时等观测状态；由后端计时服务拥有，不证明某个剧本已经切分。
 - `cache/screenplay/`：layout v2 的项目生产流水线所有者目录，包含剧本派生数据、生产队列与执行期状态。剧本来源身份由其中的 `screenplay-manifest.json` 明确声明，禁止再以“目录非空”代替身份协议。
+- `cache/screenplay/角色出场统计来源.json`：身份与视觉形态消解脚本私有的精确事件账本；只用于在人工待确认四分支应用后事务化重建公开角色统计，不属于 Agent、网页或工作簿可编辑输入。
 - `cache/图库/`、`cache/内置参考图/`、`cache/图片返修/`：保持各自独立所有权，不进入生产流水线迁移。
 - `assets/`：随项目保存的制作输入与可复用资源；`输出/`：面向用户的交付物；两者都不属于可重建的剧本 Cache。
 
@@ -43,7 +44,7 @@
 
 - 可执行入口保持薄层：解析参数、装配依赖、调用领域模块并映射退出码；业务校验不得重新堆回入口。
 - `engine/scripts/lib/api_batch/` 分别负责队列契约、远端传输、文件安装安全、单项状态机、批次锁与并发调度。
-- API 图片批次入口只装配依赖；`item_transitions.py` 负责单项持久状态迁移，`batch_workflow.py` 负责队列规划、恢复、批次锁和终态收口。视觉规格入口把进度、staging 与旧进度迁移交给 `asset_visual_spec_runtime.py`。
+- API 图片批次入口只装配依赖；`item_transitions.py` 负责单项持久状态迁移，`batch_workflow.py` 负责队列规划、恢复、批次锁和终态收口。视觉规格入口把进度、staging 与旧进度迁移交给 `asset_visual_spec_runtime.py`，正式资产级世界观多通道召回与上下文包构建只由 `asset_world_context.py` 负责。
 - `pipeline_protocol.py` 与 `pipeline_runtime.mjs` 是稳定兼容门面；新增实现进入各自领域模块，不扩大门面。
 - 剧本导入、项目生命周期、分类回滚、视觉规格 staging、pending decisions 和工作簿 delivery transaction 分别拥有独立恢复模块；恢复规则必须与提交协议位于同一领域。
 - Node 服务由 `server.mjs`、`server-services.mjs`、`server-http.mjs` 和 `routes/` 组合；领域服务不得反向依赖 HTTP 路由。

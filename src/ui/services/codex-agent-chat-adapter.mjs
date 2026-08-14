@@ -56,15 +56,28 @@ const sessionId = (value) => {
 };
 
 const runtimeConfigDto = (value) => {
-  exactKeys(value, ['model', 'reasoningEffort', 'modelLabel', 'reasoningEffortLabel', 'source'], 'Codex 配置');
+  const legacyKeys = ['model', 'reasoningEffort', 'modelLabel', 'reasoningEffortLabel', 'source'];
+  const currentKeys = [...legacyKeys, 'analysisConcurrency'];
+  try {
+    exactKeys(value, currentKeys, 'Codex 配置');
+  } catch {
+    exactKeys(value, legacyKeys, 'Codex 配置');
+    value = { ...value, analysisConcurrency: 3 };
+  }
   const model = text(value.model, '模型', 128, { nullable: true });
   const reasoningEffort = text(value.reasoningEffort, '思考等级', 32, { nullable: true });
   const modelLabel = text(value.modelLabel, '模型显示名', 128);
   const reasoningEffortLabel = text(value.reasoningEffortLabel, '思考等级显示名', 32);
+  if (!Number.isInteger(value.analysisConcurrency) || value.analysisConcurrency < 1 || value.analysisConcurrency > 12) {
+    fail('INVALID_RESPONSE', '并发会话数无效');
+  }
   if (!['local-codex-config', 'software-settings'].includes(value.source)) {
     fail('INVALID_RESPONSE', 'Codex 配置来源无效');
   }
-  return Object.freeze({ model, reasoningEffort, modelLabel, reasoningEffortLabel, source: value.source });
+  return Object.freeze({
+    model, reasoningEffort, analysisConcurrency: value.analysisConcurrency,
+    modelLabel, reasoningEffortLabel, source: value.source
+  });
 };
 
 const proposalDto = (value) => {
@@ -185,13 +198,14 @@ export class CodexAgentChatAdapter {
     return this.request('/api/codex-agent/runtime-config', { method: 'GET' }, runtimeConfigDto, '读取 Codex 配置');
   }
 
-  async updateRuntimeConfig({ model, reasoningEffort } = {}) {
-    if (typeof model !== 'string' || !MODEL_NAME.test(model) || !REASONING_EFFORTS.has(reasoningEffort)) {
-      fail('INVALID_CODEX_RUNTIME_CONFIG', '请选择有效的模型和思考等级');
+  async updateRuntimeConfig({ model, reasoningEffort, analysisConcurrency } = {}) {
+    if (typeof model !== 'string' || !MODEL_NAME.test(model) || !REASONING_EFFORTS.has(reasoningEffort)
+      || !Number.isInteger(analysisConcurrency) || analysisConcurrency < 1 || analysisConcurrency > 12) {
+      fail('INVALID_CODEX_RUNTIME_CONFIG', '请选择有效的模型、思考等级和并发会话数');
     }
     return this.request(
       '/api/codex-agent/runtime-config',
-      { method: 'PUT', body: JSON.stringify({ model, reasoningEffort }) },
+      { method: 'PUT', body: JSON.stringify({ model, reasoningEffort, analysisConcurrency }) },
       runtimeConfigDto,
       '保存 Codex 配置'
     );

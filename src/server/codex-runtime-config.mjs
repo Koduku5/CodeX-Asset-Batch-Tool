@@ -7,11 +7,13 @@ import { writeJsonFileAtomic } from './storage/atomic-json-file.mjs';
 const MODEL_NAME = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/u;
 const REASONING_EFFORTS = Object.freeze(['minimal', 'low', 'medium', 'high', 'xhigh']);
 const REASONING_EFFORT_SET = new Set(REASONING_EFFORTS);
-const SETTINGS_VERSION = 1;
+const SETTINGS_VERSION = 2;
+const DEFAULT_ANALYSIS_CONCURRENCY = 3;
 const MAX_SETTINGS_BYTES = 4096;
 
 export const CODEX_MODEL_CHOICES = Object.freeze(['gpt-5.6-sol', 'gpt-5.6-terra']);
 export const CODEX_REASONING_EFFORT_CHOICES = REASONING_EFFORTS;
+export const CODEX_ANALYSIS_CONCURRENCY_RANGE = Object.freeze({ minimum: 1, maximum: 12 });
 
 export class CodexRuntimeConfigError extends Error {
   constructor(code, message, { status = 400, cause = null } = {}) {
@@ -37,29 +39,37 @@ const topLevelTomlString = (content, key, validator) => {
 
 const validModel = (value) => typeof value === 'string' && MODEL_NAME.test(value);
 const validReasoningEffort = (value) => typeof value === 'string' && REASONING_EFFORT_SET.has(value);
+const validAnalysisConcurrency = (value) => Number.isInteger(value)
+  && value >= CODEX_ANALYSIS_CONCURRENCY_RANGE.minimum
+  && value <= CODEX_ANALYSIS_CONCURRENCY_RANGE.maximum;
 
 export const normalizeCodexRuntimeSelection = (value, { nullable = false } = {}) => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     throw configError('INVALID_CODEX_RUNTIME_CONFIG', 'Codex 模型配置必须是对象');
   }
-  const allowed = ['model', 'reasoningEffort'];
+  const allowed = ['model', 'reasoningEffort', 'analysisConcurrency'];
   if (Object.keys(value).some((key) => !allowed.includes(key))) {
     throw configError('INVALID_CODEX_RUNTIME_CONFIG', 'Codex 模型配置包含不允许的字段');
   }
   const model = value.model === null && nullable ? null : value.model;
   const reasoningEffort = value.reasoningEffort === null && nullable ? null : value.reasoningEffort;
+  const analysisConcurrency = value.analysisConcurrency ?? DEFAULT_ANALYSIS_CONCURRENCY;
   if ((model !== null && !validModel(model)) || (reasoningEffort !== null && !validReasoningEffort(reasoningEffort))) {
     throw configError('INVALID_CODEX_RUNTIME_CONFIG', 'Codex 模型或思考等级无效');
   }
   if (!nullable && (model === null || reasoningEffort === null)) {
     throw configError('INVALID_CODEX_RUNTIME_CONFIG', '请选择模型和思考等级');
   }
-  return Object.freeze({ model, reasoningEffort });
+  if (!validAnalysisConcurrency(analysisConcurrency)) {
+    throw configError('INVALID_CODEX_RUNTIME_CONFIG', '并发会话数必须是 1–12 的整数');
+  }
+  return Object.freeze({ model, reasoningEffort, analysisConcurrency });
 };
 
-const publicConfig = ({ model, reasoningEffort, source }) => Object.freeze({
+const publicConfig = ({ model, reasoningEffort, analysisConcurrency = DEFAULT_ANALYSIS_CONCURRENCY, source }) => Object.freeze({
   model,
   reasoningEffort,
+  analysisConcurrency,
   modelLabel: model ?? 'Codex 默认',
   reasoningEffortLabel: reasoningEffort ?? 'Codex 默认',
   source
@@ -68,7 +78,8 @@ const publicConfig = ({ model, reasoningEffort, source }) => Object.freeze({
 export const codexThreadRuntimeOptions = (value) => {
   const selected = normalizeCodexRuntimeSelection({
     model: value?.model ?? null,
-    reasoningEffort: value?.reasoningEffort ?? null
+    reasoningEffort: value?.reasoningEffort ?? null,
+    analysisConcurrency: value?.analysisConcurrency ?? DEFAULT_ANALYSIS_CONCURRENCY
   }, { nullable: true });
   return Object.freeze({
     ...(selected.model ? { model: selected.model } : {}),
@@ -93,7 +104,7 @@ export const readCodexRuntimeConfig = async ({
   } catch {
     // The bundled CLI will fall back to its own defaults when config.toml is absent or unreadable.
   }
-  return publicConfig({ model, reasoningEffort, source: 'local-codex-config' });
+  return publicConfig({ model, reasoningEffort, analysisConcurrency: DEFAULT_ANALYSIS_CONCURRENCY, source: 'local-codex-config' });
 };
 
 const readStoredSelection = async (settingsPath) => {
@@ -116,12 +127,16 @@ const readStoredSelection = async (settingsPath) => {
   const keys = document && typeof document === 'object' && !Array.isArray(document)
     ? Object.keys(document).sort()
     : [];
-  if (keys.join(',') !== 'model,reasoningEffort,version' || document.version !== SETTINGS_VERSION) {
+  const legacy = keys.join(',') === 'model,reasoningEffort,version' && document.version === 1;
+  const current = keys.join(',') === 'analysisConcurrency,model,reasoningEffort,version'
+    && document.version === SETTINGS_VERSION;
+  if (!legacy && !current) {
     throw configError('CODEX_RUNTIME_CONFIG_INVALID', 'Codex 模型配置文件版本或字段无效', { status: 409 });
   }
   return normalizeCodexRuntimeSelection({
     model: document.model,
-    reasoningEffort: document.reasoningEffort
+    reasoningEffort: document.reasoningEffort,
+    analysisConcurrency: legacy ? DEFAULT_ANALYSIS_CONCURRENCY : document.analysisConcurrency
   });
 };
 

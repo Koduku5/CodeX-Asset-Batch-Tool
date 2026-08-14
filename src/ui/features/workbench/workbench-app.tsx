@@ -394,6 +394,17 @@ export default function App() {
                     ? dismissedFailureTaskIds.includes(String(activeTask.taskId))
                     : false,
                   open: taskLogOpen,
+                  retryAllowed: Boolean(
+                    activeTask?.status === "failed"
+                    && startTaskAction
+                    && startTaskAllowed
+                    && !projectBusy
+                    && !pendingAssetsReady
+                  ),
+                  retryBusy: Boolean(startTaskAction && busyAction === startTaskAction),
+                  retryFailure: () => {
+                    if (startTaskAction) void runTask(startTaskAction)
+                  },
                   setOpen: setTaskLogOpen,
                 }}
               />

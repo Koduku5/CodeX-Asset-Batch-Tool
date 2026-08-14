@@ -2,6 +2,7 @@ import { lstat, readdir, readFile, realpath } from 'node:fs/promises';
 import { isAbsolute, relative, resolve } from 'node:path';
 import { classifyProjectExecutionLease, normalizeProjectExecutionLease } from '../../engine/scripts/lib/pipeline_runtime.mjs';
 import { derivePipelineContinuation } from './pipeline-task/continuation.mjs';
+import { deriveAnalysisProgressSnapshot } from './workbench-snapshot/analysis-progress.mjs';
 import { buildPipelineStages, deriveExternalAssetRoute, deriveSnapshotPipelinePhase, externalRegistrationSummary, idleBatchForPendingExternalRegistration } from './workbench-snapshot/pipeline-stages.mjs';
 import { createWorkbookSummaryReader } from './workbench-snapshot/workbook-summary.mjs';
 import {
@@ -391,14 +392,18 @@ export function createWorkbenchSnapshotReader(root, {
     const discovered = Array.isArray(reading?.discoveredEpisodes)
       ? [...new Set(reading.discoveredEpisodes.map(Number).filter(Number.isInteger))]
       : [];
-    const completedEpisodes = Array.isArray(reading?.completedEpisodes)
-      ? [...new Set(reading.completedEpisodes.map(Number).filter(Number.isInteger))]
-      : [];
     const episodeTotal = discovered.length || (originals.known ? originals.count : 0);
     const splitDone = originals.known ? Math.min(originals.count, episodeTotal || originals.count) : null;
-    const analysisDone = completedEpisodes.length || (analyses.known ? Math.min(analyses.count, episodeTotal || analyses.count) : null);
     const splitComplete = episodeTotal > 0 && splitDone === episodeTotal;
-    const analysisComplete = episodeTotal > 0 && analysisDone === episodeTotal && readingStatus === 'complete';
+    const {
+      analysisComplete,
+      analysisDetail,
+      analysisStageProgress,
+      analysisTask,
+      currentEpisode
+    } = deriveAnalysisProgressSnapshot({
+      reading, readingStatus, discovered, episodeTotal, analyses
+    });
     const splitState = splitComplete ? 'complete' : episodeTotal > 0 ? 'active' : 'idle';
     const analysisState = analysisComplete ? 'complete' : readingStatus === 'in_progress' ? 'active' : splitComplete ? 'waiting' : 'idle';
     const overviewComplete = isObject(pagination) && pagination.complete === true && cleanText(overview?.content, 1).length > 0;
@@ -423,16 +428,13 @@ export function createWorkbenchSnapshotReader(root, {
     const generationState = batch.mode === 'active' ? 'active' : batch.mode === 'complete' ? 'complete' : batch.mode === 'warning' ? 'warning' : 'waiting';
     const stages = buildPipelineStages({
       splitState, analysisState, overviewState, visualState, excelState, generationState,
-      episodeTotal, splitDone, analysisDone,
-      currentEpisode: Number.isInteger(Number(reading?.currentEpisode)) ? Number(reading.currentEpisode) : null,
+      episodeTotal, splitDone, analysisStageProgress, analysisDetail,
+      currentEpisode,
       pageTotal, pageDone, visualTotal, visualCompleted, visualActive, overviewComplete,
       batch, externalRegistration: externalAssetRegistration
     });
 
     const startedAtMs = Date.parse(reading?.pipelineStartedAt || '');
-    const analysisTask = readingStatus === 'in_progress' && Number.isInteger(Number(reading?.currentEpisode))
-      ? { taskId: `episode:${Number(reading.currentEpisode)}`, label: `第 ${Number(reading.currentEpisode)} 集分析`, scope: 'analysis', backend: null, startedAt: safeTime(Date.parse(reading?.currentStartedAt || '')), progress: { mode: 'indeterminate' } }
-      : null;
     const visualCurrent = isObject(visualSpecs?.current) ? visualSpecs.current : null;
     const visualAssetId = cleanText(visualCurrent?.assetId, 64);
     const visualCategoryLabel = cleanText(visualCurrent?.categoryLabel, 32);

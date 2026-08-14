@@ -27,6 +27,7 @@ from asset_record_validation import (  # noqa: E402
     CATEGORY_FILES,
     FACTION_CATEGORIES,
     normalize,
+    valid_entity_id,
 )
 from episode_asset_merge import (  # noqa: E402
     EpisodeAssetMergeError,
@@ -104,6 +105,7 @@ def validate_asset_record(
     discovered: set[int],
     *,
     require_asset_id: bool,
+    allow_entity_id: bool = False,
 ) -> dict[str, object]:
     location = f"assets.{category}[{index}]"
     if not isinstance(record, dict):
@@ -117,11 +119,15 @@ def validate_asset_record(
         fail(f"{location} 缺少完整记录字段：{', '.join(missing)}")
     allowed = set(REQUIRED_ASSET_FIELDS)
     allowed.add("assetId")
+    if allow_entity_id:
+        allowed.add("entityId")
     if category in FACTION_CATEGORIES:
         allowed.add("faction")
     extra = sorted(set(record).difference(allowed))
     if extra:
         fail(f"{location} 含未定义或已取消字段：{', '.join(extra)}")
+    if "entityId" in record and not valid_entity_id(record.get("entityId")):
+        fail(f"{location}.entityId 必须是 ENTITY-000001 形式的正整数序号")
 
     asset_name = clean_text(record.get("assetName"))
     if not asset_name:
@@ -360,6 +366,7 @@ def run_sync(root: Path, source_files: list[Path], episode: int, cache: Path) ->
                 index,
                 discovered,
                 require_asset_id=True,
+                allow_entity_id=True,
             )
             for index, record in enumerate(value, start=1)
         ]

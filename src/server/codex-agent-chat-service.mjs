@@ -23,6 +23,23 @@ import { createCodexAgentTurnRunner } from './codex-agent-chat/turn-runner.mjs';
 
 export { CodexAgentChatError } from './codex-agent-chat/contracts.mjs';
 
+const DEFAULT_CANCEL_SETTLE_TIMEOUT_MS = 2_000;
+const MAX_CANCEL_SETTLE_TIMEOUT_MS = 10_000;
+
+const waitForTurnSettlement = async (promises, timeoutMs) => {
+  const pending = promises.filter((promise) => promise && typeof promise.then === 'function');
+  if (!pending.length) return;
+  let timer = null;
+  const timeout = new Promise((resolve) => {
+    timer = setTimeout(resolve, timeoutMs);
+  });
+  try {
+    await Promise.race([Promise.allSettled(pending), timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+};
+
 export function createCodexAgentChatService({
   resolveProjectRoot,
   createCodex = loadDefaultCodex,
@@ -33,7 +50,8 @@ export function createCodexAgentChatService({
   createId = () => randomUUID(),
   idleTimeoutMs,
   totalTimeoutMs,
-  networkRetryLimit
+  networkRetryLimit,
+  cancelSettleTimeoutMs = DEFAULT_CANCEL_SETTLE_TIMEOUT_MS
 } = {}) {
   if (typeof resolveProjectRoot !== 'function'
     || typeof createCodex !== 'function'
@@ -44,6 +62,11 @@ export function createCodexAgentChatService({
     || typeof now !== 'function'
     || typeof createId !== 'function') {
     throw new TypeError('Agent chat service dependencies must be functions');
+  }
+  if (!Number.isInteger(cancelSettleTimeoutMs)
+    || cancelSettleTimeoutMs < 10
+    || cancelSettleTimeoutMs > MAX_CANCEL_SETTLE_TIMEOUT_MS) {
+    throw new TypeError('cancelSettleTimeoutMs must be an integer from 10 through 10000');
   }
   const idleTimeout = boundedTimeout(
     idleTimeoutMs,
@@ -127,7 +150,9 @@ export function createCodexAgentChatService({
       codex: null,
       thread: null,
       controller: null,
-      activePromise: null
+      activePromise: null,
+      turnCleanupPromise: null,
+      cancelRequestedController: null
     };
     sessions.set(sessionId, restored);
     return restored;
@@ -187,7 +212,9 @@ export function createCodexAgentChatService({
         codex: null,
         thread: null,
         controller: null,
-        activePromise: null
+        activePromise: null,
+        turnCleanupPromise: null,
+        cancelRequestedController: null
       };
       sessions.set(session.sessionId, session);
       firstTurn = true;
@@ -223,6 +250,7 @@ export function createCodexAgentChatService({
     session.error = null;
     const controller = new AbortController();
     session.controller = controller;
+    session.cancelRequestedController = null;
     touch(session);
     try {
       await persistSession(session);
@@ -249,10 +277,23 @@ export function createCodexAgentChatService({
 
   const cancelSession = async ({ projectId, sessionId }) => {
     const session = getOwnedSession(projectId, sessionId);
-    if (session.status === 'running') {
+    const turnController = session.controller ?? session.cancelRequestedController;
+    const activePromise = session.activePromise;
+    const turnCleanupPromise = session.turnCleanupPromise;
+    const cancelWasRequested = session.status === 'running' && Boolean(turnController);
+    if (cancelWasRequested) {
+      session.cancelRequestedController = turnController;
+      turnController.abort();
+    }
+    await waitForTurnSettlement(
+      [activePromise, turnCleanupPromise],
+      cancelSettleTimeoutMs
+    );
+    if (cancelWasRequested && session.cancelRequestedController === turnController) {
+      if (session.controller === turnController) session.controller = null;
+      session.cancelRequestedController = null;
       session.status = 'cancelled';
       session.error = null;
-      session.controller?.abort();
       appendActivity(session, 'status', 'Agent 对话已由用户停止');
     }
     await persistSession(session);

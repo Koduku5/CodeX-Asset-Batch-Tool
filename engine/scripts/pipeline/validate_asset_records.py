@@ -121,6 +121,8 @@ def validate_locked() -> int:
                 "firstRequiredEpisode": record["firstRequiredEpisode"],
                 "firstRequiredOrder": record["firstRequiredOrder"],
             }
+            if "entityId" in record:
+                fact["entityId"] = record["entityId"]
             if category in FACTION_CATEGORIES:
                 fact["faction"] = record["faction"]
             asset_facts.append(fact)
@@ -297,7 +299,9 @@ def validate_locked() -> int:
         int(item["firstRequiredOrder"]),
         str(item["assetId"]),
     ))
-    validate_visual_spec_progress(cache, asset_facts, set(asset_id_owners), errors)
+    validate_visual_spec_progress(
+        cache, asset_facts, validated_world_records or [], set(asset_id_owners), errors,
+    )
 
     pending = load_json(cache / "待确认记录.json", "待确认记录.json", errors)
     if not isinstance(pending, list):

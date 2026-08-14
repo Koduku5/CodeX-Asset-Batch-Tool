@@ -1,0 +1,588 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mxfile host="app.diagrams.net" modified="2026-08-14T00:00:00.000Z" agent="Codex" version="24.7.17" type="device" compressed="false">
+  <diagram id="asset-coreference-main" name="完整线性流程">
+    <mxGraphModel dx="1800" dy="11700" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1800" pageHeight="11700" math="0" shadow="0">
+      <root>
+        <mxCell id="0"/>
+        <mxCell id="1" parent="0"/>
+
+        <mxCell id="title" value="剧本资产并发提取、长距离共指消解与正式落库——完整线性流程" style="text;html=1;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;fontSize=26;fontStyle=1;whiteSpace=wrap;" vertex="1" parent="1">
+          <mxGeometry x="40" y="20" width="1720" height="50" as="geometry"/>
+        </mxCell>
+        <mxCell id="legend" value="图例：蓝色＝脚本与 Worker　紫色＝Agent 语义判断　绿色圆柱＝持久化检查点　橙色菱形＝判断或屏障　红色＝失败关闭　黄色＝说明" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f5f5f5;strokeColor=#b3b3b3;fontSize=14;align=center;verticalAlign=middle;" vertex="1" parent="1">
+          <mxGeometry x="140" y="85" width="1520" height="50" as="geometry"/>
+        </mxCell>
+
+        <!-- 阶段 0 -->
+        <mxCell id="stage0" value="阶段 0　任务启动与执行边界" style="swimlane;horizontal=1;startSize=38;container=1;collapsible=0;rounded=1;html=1;fillColor=#f5f5f5;swimlaneFillColor=#ffffff;strokeColor=#b3b3b3;fontSize=16;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="40" y="160" width="1720" height="540" as="geometry"/>
+        </mxCell>
+        <mxCell id="A0" value="用户启动“剧本资产分析”" style="ellipse;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=15;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="700" y="220" width="320" height="55" as="geometry"/>
+        </mxCell>
+        <mxCell id="A1" value="界面 / 脚本&lt;br&gt;读取 userMaxConcurrency：1～12&lt;br&gt;运行中允许自适应降低或恢复" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=14;spacing=8;" vertex="1" parent="1">
+          <mxGeometry x="690" y="300" width="340" height="75" as="geometry"/>
+        </mxCell>
+        <mxCell id="A2" value="固定 Worker 加载并校验&lt;br&gt;Skill、分析协议、Schema 版本&lt;br&gt;strictCoreference：只读沙箱、禁网、禁命令、禁文件修改" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=14;spacing=8;" vertex="1" parent="1">
+          <mxGeometry x="660" y="400" width="400" height="90" as="geometry"/>
+        </mxCell>
+        <mxCell id="A3" value="协议、Skill、输入剧本是否有效？" style="rhombus;whiteSpace=wrap;html=1;fillColor=#ffe6cc;strokeColor=#d79b00;fontSize=14;spacing=6;" vertex="1" parent="1">
+          <mxGeometry x="720" y="520" width="280" height="95" as="geometry"/>
+        </mxCell>
+        <mxCell id="A4" value="建立任务上下文&lt;br&gt;sourceSha256、rulesSha256、schemaVersion" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=14;spacing=8;" vertex="1" parent="1">
+          <mxGeometry x="690" y="635" width="340" height="65" as="geometry"/>
+        </mxCell>
+        <mxCell id="A_STOP" value="停止&lt;br&gt;不启动 Agent&lt;br&gt;不修改正式资产" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f8cecc;strokeColor=#b85450;fontSize=14;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="1230" y="530" width="250" height="75" as="geometry"/>
+        </mxCell>
+
+        <!-- 阶段 1 -->
+        <mxCell id="stage1" value="阶段 1　脚本拆集与原始证据固化" style="swimlane;horizontal=1;startSize=38;container=1;collapsible=0;rounded=1;html=1;fillColor=#f5f5f5;swimlaneFillColor=#ffffff;strokeColor=#b3b3b3;fontSize=16;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="40" y="720" width="1720" height="600" as="geometry"/>
+        </mxCell>
+        <mxCell id="B1" value="Python 拆集脚本&lt;br&gt;把整部剧本拆成 Episode 01…N" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=14;spacing=8;" vertex="1" parent="1">
+          <mxGeometry x="690" y="780" width="340" height="70" as="geometry"/>
+        </mxCell>
+        <mxCell id="B2" value="为每集生成稳定证据块&lt;br&gt;blockId + 原文 content" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=14;spacing=8;" vertex="1" parent="1">
+          <mxGeometry x="690" y="875" width="340" height="70" as="geometry"/>
+        </mxCell>
+        <mxCell id="B3" value="计算每集 rawSha256&lt;br&gt;生成原文清单 manifest" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=14;spacing=8;" vertex="1" parent="1">
+          <mxGeometry x="690" y="970" width="340" height="70" as="geometry"/>
+        </mxCell>
+        <mxCell id="B4" value="raw/episode-001.json&lt;br&gt;raw/episode-002.json&lt;br&gt;…　raw-manifest.json" style="shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;backgroundOutline=1;size=15;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry x="690" y="1065" width="340" height="90" as="geometry"/>
+        </mxCell>
+        <mxCell id="B5" value="集数、blockId、原文 SHA 是否完整一致？" style="rhombus;whiteSpace=wrap;html=1;fillColor=#ffe6cc;strokeColor=#d79b00;fontSize=14;spacing=6;" vertex="1" parent="1">
+          <mxGeometry x="720" y="1180" width="280" height="95" as="geometry"/>
+        </mxCell>
+        <mxCell id="B_STOP" value="停止&lt;br&gt;原始证据不完整&lt;br&gt;不启动 Agent" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f8cecc;strokeColor=#b85450;fontSize=14;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="1230" y="1190" width="250" height="75" as="geometry"/>
+        </mxCell>
+
+        <!-- 阶段 2 -->
+        <mxCell id="stage2" value="阶段 2　候选检查点扫描与续跑规划" style="swimlane;horizontal=1;startSize=38;container=1;collapsible=0;rounded=1;html=1;fillColor=#f5f5f5;swimlaneFillColor=#ffffff;strokeColor=#b3b3b3;fontSize=16;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="40" y="1340" width="1720" height="500" as="geometry"/>
+        </mxCell>
+        <mxCell id="C1" value="脚本逐集扫描已有候选文件" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=14;spacing=8;" vertex="1" parent="1">
+          <mxGeometry x="700" y="1400" width="320" height="60" as="geometry"/>
+        </mxCell>
+        <mxCell id="C2" value="候选文件是否同时满足？&lt;br&gt;Schema、episode、rawSha 正确&lt;br&gt;source/rules 未变化&lt;br&gt;所有 evidenceBlockId 存在" style="rhombus;whiteSpace=wrap;html=1;fillColor=#ffe6cc;strokeColor=#d79b00;fontSize=13;spacing=5;" vertex="1" parent="1">
+          <mxGeometry x="700" y="1490" width="320" height="130" as="geometry"/>
+        </mxCell>
+        <mxCell id="C3" value="有效：completed episode&lt;br&gt;直接复用，不调用 Agent" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=14;spacing=8;" vertex="1" parent="1">
+          <mxGeometry x="360" y="1660" width="300" height="70" as="geometry"/>
+        </mxCell>
+        <mxCell id="C4" value="缺失或失效：pending episode&lt;br&gt;加入待分析队列" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=14;spacing=8;" vertex="1" parent="1">
+          <mxGeometry x="1060" y="1660" width="300" height="70" as="geometry"/>
+        </mxCell>
+        <mxCell id="C5" value="汇总 pendingEpisodes&lt;br&gt;保持集数稳定排序" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=14;spacing=8;" vertex="1" parent="1">
+          <mxGeometry x="700" y="1760" width="320" height="65" as="geometry"/>
+        </mxCell>
+
+        <!-- 阶段 3 -->
+        <mxCell id="stage3" value="阶段 3　并发候选提取、限流控制、双重校验与原子提交" style="swimlane;horizontal=1;startSize=38;container=1;collapsible=0;rounded=1;html=1;fillColor=#f5f5f5;swimlaneFillColor=#ffffff;strokeColor=#b3b3b3;fontSize=16;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="40" y="1860" width="1720" height="1660" as="geometry"/>
+        </mxCell>
+        <mxCell id="D1" value="创建自适应并发池&lt;br&gt;currentLimit = userMaxConcurrency" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=14;spacing=8;" vertex="1" parent="1">
+          <mxGeometry x="690" y="1920" width="340" height="70" as="geometry"/>
+        </mxCell>
+        <mxCell id="D2" value="待分析队列还有集数吗？" style="rhombus;whiteSpace=wrap;html=1;fillColor=#ffe6cc;strokeColor=#d79b00;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry x="730" y="2020" width="260" height="90" as="geometry"/>
+        </mxCell>
+        <mxCell id="D3" value="取得一个并发槽位&lt;br&gt;取出下一集" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=14;spacing=8;" vertex="1" parent="1">
+          <mxGeometry x="700" y="2140" width="320" height="65" as="geometry"/>
+        </mxCell>
+        <mxCell id="D4" value="脚本生成本集分析请求&lt;br&gt;原文证据块 + 空白嵌套模板&lt;br&gt;五类字段 + 枚举 + 必填规则&lt;br&gt;Agent 不得自建 JSON 结构" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=14;spacing=8;" vertex="1" parent="1">
+          <mxGeometry x="660" y="2235" width="400" height="100" as="geometry"/>
+        </mxCell>
+        <mxCell id="D5" value="提取 Agent&lt;br&gt;只读取本集证据、进行语义分析、向模板填值" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e1d5e7;strokeColor=#9673a6;fontSize=14;fontStyle=1;spacing=8;arcSize=30;" vertex="1" parent="1">
+          <mxGeometry x="660" y="2365" width="400" height="80" as="geometry"/>
+        </mxCell>
+        <mxCell id="D6" value="一次填充五类候选&lt;br&gt;characters　creatures　extras　scenes　props" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e1d5e7;strokeColor=#9673a6;fontSize=14;spacing=8;arcSize=30;" vertex="1" parent="1">
+          <mxGeometry x="650" y="2475" width="420" height="75" as="geometry"/>
+        </mxCell>
+        <mxCell id="D7" value="Agent 只填语义字段&lt;br&gt;proposedName、aliases、scriptSetting&lt;br&gt;mentions、explicitIdentityLinks&lt;br&gt;firstRequiredOrder、exclusions" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e1d5e7;strokeColor=#9673a6;fontSize=13;spacing=8;arcSize=30;" vertex="1" parent="1">
+          <mxGeometry x="650" y="2580" width="420" height="105" as="geometry"/>
+        </mxCell>
+        <mxCell id="D8" value="SDK 会话结果？" style="rhombus;whiteSpace=wrap;html=1;fillColor=#ffe6cc;strokeColor=#d79b00;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry x="745" y="2715" width="230" height="90" as="geometry"/>
+        </mxCell>
+        <mxCell id="E1" value="429 / Rate Limit&lt;br&gt;currentLimit 立即减半，最低 1&lt;br&gt;清空本 epoch 恢复计数" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;fontSize=13;spacing=8;" vertex="1" parent="1">
+          <mxGeometry x="120" y="2705" width="330" height="90" as="geometry"/>
+        </mxCell>
+        <mxCell id="E2" value="指数退避 + 随机抖动&lt;br&gt;单任务最多重试 3 次&lt;br&gt;重新进入调用" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;fontSize=13;spacing=8;" vertex="1" parent="1">
+          <mxGeometry x="120" y="2825" width="330" height="85" as="geometry"/>
+        </mxCell>
+        <mxCell id="E_FATAL" value="致命失败&lt;br&gt;停止派发新任务&lt;br&gt;等待已运行任务结束&lt;br&gt;保留全部有效检查点" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f8cecc;strokeColor=#b85450;fontSize=13;fontStyle=1;spacing=8;" vertex="1" parent="1">
+          <mxGeometry x="1270" y="2710" width="300" height="100" as="geometry"/>
+        </mxCell>
+        <mxCell id="E3" value="Node 严格校验 Agent 输出&lt;br&gt;Schema、字段类型、枚举&lt;br&gt;五类嵌套和跨字段约束" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=14;spacing=8;" vertex="1" parent="1">
+          <mxGeometry x="680" y="2835" width="360" height="85" as="geometry"/>
+        </mxCell>
+        <mxCell id="E4" value="语义输出有效？" style="rhombus;whiteSpace=wrap;html=1;fillColor=#ffe6cc;strokeColor=#d79b00;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry x="750" y="2950" width="220" height="85" as="geometry"/>
+        </mxCell>
+        <mxCell id="E5" value="已进行第 2 次语义尝试？" style="rhombus;whiteSpace=wrap;html=1;fillColor=#ffe6cc;strokeColor=#d79b00;fontSize=13;" vertex="1" parent="1">
+          <mxGeometry x="1240" y="2945" width="270" height="95" as="geometry"/>
+        </mxCell>
+        <mxCell id="E6" value="否：重新发送同一集&lt;br&gt;总计最多两次语义尝试" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;fontSize=13;spacing=8;" vertex="1" parent="1">
+          <mxGeometry x="1240" y="3070" width="270" height="70" as="geometry"/>
+        </mxCell>
+        <mxCell id="E7" value="Python 候选写入器再次校验&lt;br&gt;raw/source/rules SHA&lt;br&gt;evidenceBlockId、集数和类别" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=13;spacing=8;" vertex="1" parent="1">
+          <mxGeometry x="680" y="3065" width="360" height="85" as="geometry"/>
+        </mxCell>
+        <mxCell id="E8" value="提交时所有 SHA 仍是当前版本？" style="rhombus;whiteSpace=wrap;html=1;fillColor=#ffe6cc;strokeColor=#d79b00;fontSize=13;" vertex="1" parent="1">
+          <mxGeometry x="720" y="3180" width="280" height="90" as="geometry"/>
+        </mxCell>
+        <mxCell id="E_STALE" value="输入或规则已变化&lt;br&gt;拒绝提交候选&lt;br&gt;正式资产不受影响" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f8cecc;strokeColor=#b85450;fontSize=13;fontStyle=1;spacing=8;" vertex="1" parent="1">
+          <mxGeometry x="1260" y="3185" width="280" height="80" as="geometry"/>
+        </mxCell>
+        <mxCell id="E9" value="脚本补充受控字段&lt;br&gt;candidateId、category、episode、firstRequiredEpisode" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=13;spacing=8;" vertex="1" parent="1">
+          <mxGeometry x="650" y="3300" width="420" height="75" as="geometry"/>
+        </mxCell>
+        <mxCell id="E10" value="原子写入&lt;br&gt;candidates/episode-XXX.json" style="shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;backgroundOutline=1;size=15;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry x="690" y="3400" width="340" height="80" as="geometry"/>
+        </mxCell>
+        <mxCell id="E12" value="本 epoch 累计成功 4 个？" style="rhombus;whiteSpace=wrap;html=1;fillColor=#ffe6cc;strokeColor=#d79b00;fontSize=13;" vertex="1" parent="1">
+          <mxGeometry x="250" y="3385" width="280" height="95" as="geometry"/>
+        </mxCell>
+        <mxCell id="E13" value="是：currentLimit +1&lt;br&gt;但不超过用户设置上限" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;fontSize=13;spacing=8;" vertex="1" parent="1">
+          <mxGeometry x="90" y="3275" width="280" height="70" as="geometry"/>
+        </mxCell>
+
+        <!-- 阶段 4 -->
+        <mxCell id="stage4" value="阶段 4　候选屏障 Barrier 1" style="swimlane;horizontal=1;startSize=38;container=1;collapsible=0;rounded=1;html=1;fillColor=#f5f5f5;swimlaneFillColor=#ffffff;strokeColor=#b3b3b3;fontSize=16;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="40" y="3540" width="1720" height="360" as="geometry"/>
+        </mxCell>
+        <mxCell id="F1" value="每一集都有当前版本的有效候选文件？" style="rhombus;whiteSpace=wrap;html=1;fillColor=#ffe6cc;strokeColor=#d79b00;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry x="700" y="3610" width="320" height="105" as="geometry"/>
+        </mxCell>
+        <mxCell id="F2" value="屏障打开&lt;br&gt;全剧所有候选在同一时间点可见&lt;br&gt;现在才允许开始召回" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=14;fontStyle=1;spacing=8;" vertex="1" parent="1">
+          <mxGeometry x="680" y="3760" width="360" height="85" as="geometry"/>
+        </mxCell>
+        <mxCell id="F_STOP" value="屏障关闭&lt;br&gt;不得提前召回或消解&lt;br&gt;下次从缺失集继续" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f8cecc;strokeColor=#b85450;fontSize=13;fontStyle=1;spacing=8;" vertex="1" parent="1">
+          <mxGeometry x="1240" y="3620" width="280" height="85" as="geometry"/>
+        </mxCell>
+
+        <!-- 阶段 5 -->
+        <mxCell id="stage5" value="阶段 5　文本标准化、枚举锚点、多通道召回与重排" style="swimlane;horizontal=1;startSize=38;container=1;collapsible=0;rounded=1;html=1;fillColor=#f5f5f5;swimlaneFillColor=#ffffff;strokeColor=#b3b3b3;fontSize=16;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="40" y="3920" width="1720" height="1190" as="geometry"/>
+        </mxCell>
+        <mxCell id="G1" value="脚本加载全剧候选&lt;br&gt;再次验证 candidateId、证据和 SHA" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=14;spacing=8;" vertex="1" parent="1">
+          <mxGeometry x="680" y="3980" width="360" height="75" as="geometry"/>
+        </mxCell>
+        <mxCell id="G2" value="文本标准化&lt;br&gt;大小写、空格、标点、称谓变体&lt;br&gt;别名、繁简和常见描述变体" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=14;spacing=8;" vertex="1" parent="1">
+          <mxGeometry x="680" y="4085" width="360" height="85" as="geometry"/>
+        </mxCell>
+        <mxCell id="G3" value="召回时临时正则归一化&lt;br&gt;只读取剧本设定与原文证据&lt;br&gt;不回写第二份候选事实" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=14;spacing=8;" vertex="1" parent="1">
+          <mxGeometry x="680" y="4200" width="360" height="85" as="geometry"/>
+        </mxCell>
+        <mxCell id="G4" value="建立倒排索引&lt;br&gt;只查命中的 posting&lt;br&gt;避免全剧候选两两比较 O(n²)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=14;spacing=8;" vertex="1" parent="1">
+          <mxGeometry x="680" y="4315" width="360" height="85" as="geometry"/>
+        </mxCell>
+        <mxCell id="G_NAME" value="通道 1：名称 / 别名&lt;br&gt;规范名、化名、称谓&lt;br&gt;精确和标准化命中" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=13;spacing=8;" vertex="1" parent="1">
+          <mxGeometry x="90" y="4450" width="360" height="95" as="geometry"/>
+        </mxCell>
+        <mxCell id="G_ENUM" value="通道 2：结构化枚举&lt;br&gt;疤痕、痣、纹身、眼镜、面具&lt;br&gt;部位、职业、关系、阵营等" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=13;spacing=8;" vertex="1" parent="1">
+          <mxGeometry x="500" y="4450" width="360" height="95" as="geometry"/>
+        </mxCell>
+        <mxCell id="G_REGEX" value="通道 3：脚本正则兜底&lt;br&gt;setting、mentions、证据原文&lt;br&gt;“有疤 / 伤痕 / 刀疤”统一召回&lt;br&gt;结合左脸、右脸等位置约束" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=13;spacing=8;" vertex="1" parent="1">
+          <mxGeometry x="910" y="4440" width="380" height="115" as="geometry"/>
+        </mxCell>
+        <mxCell id="G_LINK" value="通道 4：显式身份线索&lt;br&gt;same_as：+140&lt;br&gt;possibly_same：+45&lt;br&gt;different_from：−200" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=13;spacing=8;" vertex="1" parent="1">
+          <mxGeometry x="1340" y="4440" width="330" height="115" as="geometry"/>
+        </mxCell>
+        <mxCell id="G5" value="汇合各通道得分&lt;br&gt;保留命中理由、通道和证据块" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=14;spacing=8;" vertex="1" parent="1">
+          <mxGeometry x="680" y="4610" width="360" height="75" as="geometry"/>
+        </mxCell>
+        <mxCell id="G6" value="类别兼容约束&lt;br&gt;角色 / 群演 / 生物允许受控跨类召回&lt;br&gt;场景和道具只在同类召回" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=14;spacing=8;" vertex="1" parent="1">
+          <mxGeometry x="660" y="4715" width="400" height="85" as="geometry"/>
+        </mxCell>
+        <mxCell id="G7" value="检索剪枝与重排&lt;br&gt;minimumScore = 18　topK = 8&lt;br&gt;strongEdge = 70　maxPosting = 40" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=14;spacing=8;" vertex="1" parent="1">
+          <mxGeometry x="670" y="4830" width="380" height="85" as="geometry"/>
+        </mxCell>
+        <mxCell id="G8" value="高频泛词 posting 超过上限时&lt;br&gt;跳过该泛化通道，避免召回失控" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;fontSize=13;spacing=8;" vertex="1" parent="1">
+          <mxGeometry x="670" y="4945" width="380" height="70" as="geometry"/>
+        </mxCell>
+        <mxCell id="G9" value="保留 Top-K 边&lt;br&gt;显式边和强边不因 Top-K 丢失" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=14;spacing=8;" vertex="1" parent="1">
+          <mxGeometry x="690" y="5040" width="340" height="65" as="geometry"/>
+        </mxCell>
+
+        <!-- 阶段 6 -->
+        <mxCell id="stage6" value="阶段 6　连接分量与不可变案件包" style="swimlane;horizontal=1;startSize=38;container=1;collapsible=0;rounded=1;html=1;fillColor=#f5f5f5;swimlaneFillColor=#ffffff;strokeColor=#b3b3b3;fontSize=16;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="40" y="5130" width="1720" height="820" as="geometry"/>
+        </mxCell>
+        <mxCell id="H1" value="根据召回边建立候选连接图" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry x="700" y="5190" width="320" height="60" as="geometry"/>
+        </mxCell>
+        <mxCell id="H2" value="计算 Connected Components&lt;br&gt;把可能属于同一身份的候选放进同一分量" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=14;spacing=8;" vertex="1" parent="1">
+          <mxGeometry x="660" y="5280" width="400" height="75" as="geometry"/>
+        </mxCell>
+        <mxCell id="H3" value="单个分量是否超过 maxCaseSize = 40？" style="rhombus;whiteSpace=wrap;html=1;fillColor=#ffe6cc;strokeColor=#d79b00;fontSize=13;" vertex="1" parent="1">
+          <mxGeometry x="700" y="5385" width="320" height="100" as="geometry"/>
+        </mxCell>
+        <mxCell id="H_STOP" value="失败关闭&lt;br&gt;拒绝把超大案件交给 Agent&lt;br&gt;调整召回规则后重新构建" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f8cecc;strokeColor=#b85450;fontSize=13;fontStyle=1;spacing=8;" vertex="1" parent="1">
+          <mxGeometry x="1240" y="5395" width="300" height="85" as="geometry"/>
+        </mxCell>
+        <mxCell id="H4" value="为每个分量生成唯一 caseId" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry x="700" y="5515" width="320" height="60" as="geometry"/>
+        </mxCell>
+        <mxCell id="H5" value="脚本嵌套完整案件包&lt;br&gt;candidates：候选事实&lt;br&gt;evidence：对应原文证据&lt;br&gt;retrievalEdges：通道、分数和理由" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=13;spacing=8;" vertex="1" parent="1">
+          <mxGeometry x="650" y="5605" width="420" height="105" as="geometry"/>
+        </mxCell>
+        <mxCell id="H6" value="计算 caseSha256&lt;br&gt;案件包生成后不可由 Agent 修改" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=14;spacing=8;" vertex="1" parent="1">
+          <mxGeometry x="680" y="5740" width="360" height="70" as="geometry"/>
+        </mxCell>
+        <mxCell id="H7" value="cases/case-XXXX.json&lt;br&gt;case-manifest.json" style="shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;backgroundOutline=1;size=15;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry x="690" y="5840" width="340" height="80" as="geometry"/>
+        </mxCell>
+        <mxCell id="H_EXAMPLE" value="跨长集示例&lt;br&gt;E01：旅人，脸上有疤&lt;br&gt;E18：疤脸男人&lt;br&gt;E19：韩烈，脸上伤痕&lt;br&gt;Barrier 后三者同时进入召回范围" style="shape=note;whiteSpace=wrap;html=1;size=20;fillColor=#fff2cc;strokeColor=#d6b656;fontSize=13;spacing=8;" vertex="1" parent="1">
+          <mxGeometry x="150" y="5585" width="350" height="135" as="geometry"/>
+        </mxCell>
+
+        <!-- 阶段 7 -->
+        <mxCell id="stage7" value="阶段 7　Resolver 回执检查点扫描" style="swimlane;horizontal=1;startSize=38;container=1;collapsible=0;rounded=1;html=1;fillColor=#f5f5f5;swimlaneFillColor=#ffffff;strokeColor=#b3b3b3;fontSize=16;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="40" y="5970" width="1720" height="500" as="geometry"/>
+        </mxCell>
+        <mxCell id="I1" value="逐案扫描已有 Resolver 回执" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry x="700" y="6030" width="320" height="60" as="geometry"/>
+        </mxCell>
+        <mxCell id="I2" value="回执是否满足？&lt;br&gt;Schema 正确、caseId 相同&lt;br&gt;caseSha 相同、候选关系有效" style="rhombus;whiteSpace=wrap;html=1;fillColor=#ffe6cc;strokeColor=#d79b00;fontSize=13;" vertex="1" parent="1">
+          <mxGeometry x="700" y="6120" width="320" height="115" as="geometry"/>
+        </mxCell>
+        <mxCell id="I3" value="有效：completedCaseId&lt;br&gt;直接复用回执" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry x="360" y="6270" width="300" height="70" as="geometry"/>
+        </mxCell>
+        <mxCell id="I4" value="缺失或过期：pendingCase&lt;br&gt;加入待消解队列" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry x="1060" y="6270" width="300" height="70" as="geometry"/>
+        </mxCell>
+        <mxCell id="I5" value="生成 pendingCases 队列" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry x="700" y="6380" width="320" height="60" as="geometry"/>
+        </mxCell>
+
+        <!-- 阶段 8 -->
+        <mxCell id="stage8" value="阶段 8　并发案件消解、回执校验与持久化" style="swimlane;horizontal=1;startSize=38;container=1;collapsible=0;rounded=1;html=1;fillColor=#f5f5f5;swimlaneFillColor=#ffffff;strokeColor=#b3b3b3;fontSize=16;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="40" y="6490" width="1720" height="1510" as="geometry"/>
+        </mxCell>
+        <mxCell id="J1" value="启动 Resolver 自适应并发池&lt;br&gt;继承候选阶段降低后的 currentLimit" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry x="680" y="6550" width="360" height="70" as="geometry"/>
+        </mxCell>
+        <mxCell id="J2" value="pendingCases 还有案件吗？" style="rhombus;whiteSpace=wrap;html=1;fillColor=#ffe6cc;strokeColor=#d79b00;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry x="730" y="6650" width="260" height="90" as="geometry"/>
+        </mxCell>
+        <mxCell id="J3" value="取得并发槽位&lt;br&gt;取出一个不可变案件包" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry x="700" y="6770" width="320" height="65" as="geometry"/>
+        </mxCell>
+        <mxCell id="J4" value="脚本发送完整案件包&lt;br&gt;Agent 看见候选、证据和召回边&lt;br&gt;不能访问文件系统，也不能写库" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=14;spacing=8;" vertex="1" parent="1">
+          <mxGeometry x="670" y="6865" width="380" height="85" as="geometry"/>
+        </mxCell>
+        <mxCell id="J5" value="Resolver Agent&lt;br&gt;一次同时判断实体身份与视觉形态" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e1d5e7;strokeColor=#9673a6;fontSize=14;fontStyle=1;arcSize=30;" vertex="1" parent="1">
+          <mxGeometry x="680" y="6980" width="360" height="70" as="geometry"/>
+        </mxCell>
+        <mxCell id="J6" value="按脚本两层模板填回&lt;br&gt;entities：穷尽划分实体&lt;br&gt;visualForms：穷尽划分形态&lt;br&gt;uncertainCandidates：证据不足" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e1d5e7;strokeColor=#9673a6;fontSize=14;spacing=8;arcSize=30;" vertex="1" parent="1">
+          <mxGeometry x="680" y="7080" width="360" height="100" as="geometry"/>
+        </mxCell>
+        <mxCell id="J7" value="Resolver 不生成 entityId / assetId&lt;br&gt;不重排、不合并文件、不修改案件包" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e1d5e7;strokeColor=#9673a6;fontSize=13;spacing=8;arcSize=30;" vertex="1" parent="1">
+          <mxGeometry x="680" y="7210" width="360" height="75" as="geometry"/>
+        </mxCell>
+        <mxCell id="J8" value="SDK 会话结果？" style="rhombus;whiteSpace=wrap;html=1;fillColor=#ffe6cc;strokeColor=#d79b00;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry x="745" y="7315" width="230" height="90" as="geometry"/>
+        </mxCell>
+        <mxCell id="J9" value="429：并发减半&lt;br&gt;退避、抖动、重新入队" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;fontSize=13;" vertex="1" parent="1">
+          <mxGeometry x="120" y="7320" width="300" height="75" as="geometry"/>
+        </mxCell>
+        <mxCell id="J_FATAL" value="致命失败&lt;br&gt;保留其他有效回执&lt;br&gt;不进入正式合并" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f8cecc;strokeColor=#b85450;fontSize=13;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="1290" y="7320" width="280" height="80" as="geometry"/>
+        </mxCell>
+        <mxCell id="J10" value="Node 校验回执 Schema&lt;br&gt;实体层与形态层均须无重叠、无遗漏&lt;br&gt;名称、候选和证据只能来自案件枚举" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=14;spacing=8;" vertex="1" parent="1">
+          <mxGeometry x="680" y="7435" width="360" height="85" as="geometry"/>
+        </mxCell>
+        <mxCell id="J11" value="回执有效？" style="rhombus;whiteSpace=wrap;html=1;fillColor=#ffe6cc;strokeColor=#d79b00;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry x="755" y="7550" width="210" height="80" as="geometry"/>
+        </mxCell>
+        <mxCell id="J12" value="已进行第 2 次语义尝试？" style="rhombus;whiteSpace=wrap;html=1;fillColor=#ffe6cc;strokeColor=#d79b00;fontSize=13;" vertex="1" parent="1">
+          <mxGeometry x="1250" y="7540" width="270" height="95" as="geometry"/>
+        </mxCell>
+        <mxCell id="J13" value="否：重新发送原案件包" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;fontSize=13;" vertex="1" parent="1">
+          <mxGeometry x="1250" y="7665" width="270" height="60" as="geometry"/>
+        </mxCell>
+        <mxCell id="J14" value="Python 再次验证 caseSha256&lt;br&gt;防止旧回执匹配新案件" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry x="680" y="7660" width="360" height="75" as="geometry"/>
+        </mxCell>
+        <mxCell id="J15" value="案件 SHA 仍然一致？" style="rhombus;whiteSpace=wrap;html=1;fillColor=#ffe6cc;strokeColor=#d79b00;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry x="735" y="7765" width="250" height="85" as="geometry"/>
+        </mxCell>
+        <mxCell id="J_STALE" value="案件已变化&lt;br&gt;拒绝写入旧回执&lt;br&gt;重新构建或重新判断" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f8cecc;strokeColor=#b85450;fontSize=13;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="1280" y="7770" width="280" height="75" as="geometry"/>
+        </mxCell>
+        <mxCell id="J16" value="原子写入&lt;br&gt;receipts/case-XXXX.json" style="shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;backgroundOutline=1;size=15;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry x="690" y="7880" width="340" height="80" as="geometry"/>
+        </mxCell>
+        <mxCell id="J_NOTE" value="案件可并发的四个条件&lt;br&gt;1. 每个案件包与回执都不可变&lt;br&gt;2. 重叠候选允许跨案件互相校验&lt;br&gt;3. Resolver 不生成正式 ID&lt;br&gt;4. 全部回执到齐后统一消冲突、合并和排序" style="shape=note;whiteSpace=wrap;html=1;size=20;fillColor=#fff2cc;strokeColor=#d6b656;fontSize=13;spacing=8;" vertex="1" parent="1">
+          <mxGeometry x="1200" y="6810" width="360" height="135" as="geometry"/>
+        </mxCell>
+
+        <!-- 阶段 9 -->
+        <mxCell id="stage9" value="阶段 9　消解屏障 Barrier 2" style="swimlane;horizontal=1;startSize=38;container=1;collapsible=0;rounded=1;html=1;fillColor=#f5f5f5;swimlaneFillColor=#ffffff;strokeColor=#b3b3b3;fontSize=16;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="40" y="8020" width="1720" height="370" as="geometry"/>
+        </mxCell>
+        <mxCell id="K1" value="所有案件都有当前 caseSha 对应的有效回执？" style="rhombus;whiteSpace=wrap;html=1;fillColor=#ffe6cc;strokeColor=#d79b00;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry x="690" y="8090" width="340" height="105" as="geometry"/>
+        </mxCell>
+        <mxCell id="K2" value="屏障打开&lt;br&gt;进入唯一的最终合并阶段" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=14;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="700" y="8240" width="320" height="70" as="geometry"/>
+        </mxCell>
+        <mxCell id="K_STOP" value="屏障关闭&lt;br&gt;不得用部分回执落正式资产&lt;br&gt;下次只续跑缺失案件" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f8cecc;strokeColor=#b85450;fontSize=13;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="1240" y="8100" width="300" height="85" as="geometry"/>
+        </mxCell>
+
+        <!-- 阶段 10 -->
+        <mxCell id="stage10" value="阶段 10　统一合并、冲突检查与 pending 分流" style="swimlane;horizontal=1;startSize=38;container=1;collapsible=0;rounded=1;html=1;fillColor=#f5f5f5;swimlaneFillColor=#ffffff;strokeColor=#b3b3b3;fontSize=16;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="40" y="8410" width="1720" height="990" as="geometry"/>
+        </mxCell>
+        <mxCell id="L1" value="Finalizer 获取 pipeline lock&lt;br&gt;同一项目只允许一个最终提交者" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry x="680" y="8470" width="360" height="70" as="geometry"/>
+        </mxCell>
+        <mxCell id="L2" value="检查并恢复未完成事务&lt;br&gt;支持崩溃后的幂等重试" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry x="680" y="8570" width="360" height="70" as="geometry"/>
+        </mxCell>
+        <mxCell id="L3" value="重读原文、候选、案件和回执&lt;br&gt;验证 source/raw/rules/case/receipt 全链 SHA" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry x="650" y="8670" width="420" height="75" as="geometry"/>
+        </mxCell>
+        <mxCell id="L4" value="指纹、候选覆盖、案件覆盖全部一致？" style="rhombus;whiteSpace=wrap;html=1;fillColor=#ffe6cc;strokeColor=#d79b00;fontSize=13;" vertex="1" parent="1">
+          <mxGeometry x="700" y="8775" width="320" height="100" as="geometry"/>
+        </mxCell>
+        <mxCell id="L5" value="读取 entities&lt;br&gt;第一层 Union-Find 建立实体组" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry x="690" y="8905" width="340" height="70" as="geometry"/>
+        </mxCell>
+        <mxCell id="L6" value="读取 visualForms&lt;br&gt;第二层 Union-Find 建立形态组&lt;br&gt;同时建立身份与形态禁止合并约束" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry x="690" y="9005" width="340" height="70" as="geometry"/>
+        </mxCell>
+        <mxCell id="L7" value="实体组或形态组违反跨案件约束？" style="rhombus;whiteSpace=wrap;html=1;fillColor=#ffe6cc;strokeColor=#d79b00;fontSize=13;" vertex="1" parent="1">
+          <mxGeometry x="710" y="9105" width="300" height="95" as="geometry"/>
+        </mxCell>
+        <mxCell id="L8" value="读取 uncertainCandidates 与冲突项&lt;br&gt;暂时排除出自动正式映射" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry x="690" y="9230" width="340" height="70" as="geometry"/>
+        </mxCell>
+        <mxCell id="L9" value="确定实体中的每个视觉形态组&lt;br&gt;分别成为一个正式视觉资产" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry x="670" y="9330" width="380" height="70" as="geometry"/>
+        </mxCell>
+        <mxCell id="L_STOP" value="失败关闭&lt;br&gt;不发布任何半成品正式资产" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f8cecc;strokeColor=#b85450;fontSize=13;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="1250" y="8935" width="290" height="75" as="geometry"/>
+        </mxCell>
+
+        <!-- 阶段 11 -->
+        <mxCell id="stage11" value="阶段 11　正式资产生成、类别升级与 ID 排序" style="swimlane;horizontal=1;startSize=38;container=1;collapsible=0;rounded=1;html=1;fillColor=#f5f5f5;swimlaneFillColor=#ffffff;strokeColor=#b3b3b3;fontSize=16;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="40" y="9420" width="1720" height="900" as="geometry"/>
+        </mxCell>
+        <mxCell id="M1" value="实体层合并名称与别名&lt;br&gt;形态层只合并本形态剧本事实&lt;br&gt;保留来源集数和 blockId" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry x="690" y="9480" width="340" height="70" as="geometry"/>
+        </mxCell>
+        <mxCell id="M2" value="主体类别升级&lt;br&gt;extras 后续成为重要人物时可升级为 characters&lt;br&gt;不生成重复资产" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry x="650" y="9580" width="420" height="85" as="geometry"/>
+        </mxCell>
+        <mxCell id="M3" value="确定 canonicalName&lt;br&gt;只能从候选名或 aliases 中选择&lt;br&gt;脚本禁止凭空创造名字" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry x="670" y="9695" width="380" height="85" as="geometry"/>
+        </mxCell>
+        <mxCell id="M4" value="合并 aliases&lt;br&gt;移除会造成不同人物混淆的公共歧义别名" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry x="670" y="9810" width="380" height="75" as="geometry"/>
+        </mxCell>
+        <mxCell id="M5" value="同名但明确不同的资产&lt;br&gt;生成确定性、可读的区分限定" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry x="680" y="9915" width="360" height="70" as="geometry"/>
+        </mxCell>
+        <mxCell id="M6" value="按首次需求集数和顺序&lt;br&gt;统一排序并压紧 order" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry x="690" y="10015" width="340" height="70" as="geometry"/>
+        </mxCell>
+        <mxCell id="M7" value="脚本为实体生成 entityId&lt;br&gt;为每个视觉形态生成 assetId&lt;br&gt;Agent 从未参与 ID 分配" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=14;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="690" y="10115" width="340" height="70" as="geometry"/>
+        </mxCell>
+        <mxCell id="M8" value="五类正式资产注册表&lt;br&gt;characters / creatures / extras&lt;br&gt;scenes / props" style="shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;backgroundOutline=1;size=15;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry x="690" y="10210" width="340" height="90" as="geometry"/>
+        </mxCell>
+
+        <!-- 阶段 12 -->
+        <mxCell id="stage12" value="阶段 12　逐集映射、角色统计与事务发布" style="swimlane;horizontal=1;startSize=38;container=1;collapsible=0;rounded=1;html=1;fillColor=#f5f5f5;swimlaneFillColor=#ffffff;strokeColor=#b3b3b3;fontSize=16;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="40" y="10340" width="1720" height="930" as="geometry"/>
+        </mxCell>
+        <mxCell id="N1" value="生成逐集正式投影&lt;br&gt;candidateId → entityId + assetId" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry x="700" y="10400" width="320" height="65" as="geometry"/>
+        </mxCell>
+        <mxCell id="N2" value="按 entityId 聚合正式 characters&lt;br&gt;同时保留该实体全部 assetIds&lt;br&gt;episodeCount、sceneCount 与台词统计" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=13;" vertex="1" parent="1">
+          <mxGeometry x="660" y="10495" width="400" height="90" as="geometry"/>
+        </mxCell>
+        <mxCell id="N3" value="mentioned_only 单独记录&lt;br&gt;不等同于真实画面出场" style="shape=note;whiteSpace=wrap;html=1;size=20;fillColor=#fff2cc;strokeColor=#d6b656;fontSize=13;" vertex="1" parent="1">
+          <mxGeometry x="1160" y="10500" width="300" height="75" as="geometry"/>
+        </mxCell>
+        <mxCell id="N4" value="原子写入逐集投影&lt;br&gt;此时 progress 仍为 incomplete" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry x="680" y="10615" width="360" height="70" as="geometry"/>
+        </mxCell>
+        <mxCell id="N5" value="启动累积资产事务" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=14;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="700" y="10715" width="320" height="60" as="geometry"/>
+        </mxCell>
+        <mxCell id="N6" value="一次事务发布&lt;br&gt;五类注册表、世界事实、待消解记录&lt;br&gt;角色统计、正式映射和进度" style="shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;backgroundOutline=1;size=15;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry x="660" y="10805" width="400" height="100" as="geometry"/>
+        </mxCell>
+        <mxCell id="N7" value="最后写 completion marker&lt;br&gt;下游永远看不到半完成状态" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=14;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="670" y="10935" width="380" height="75" as="geometry"/>
+        </mxCell>
+        <mxCell id="N8" value="存在 uncertain 待人工确认资产？" style="rhombus;whiteSpace=wrap;html=1;fillColor=#ffe6cc;strokeColor=#d79b00;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry x="710" y="11040" width="300" height="100" as="geometry"/>
+        </mxCell>
+
+        <!-- 阶段 13 -->
+        <mxCell id="stage13" value="阶段 13　最终状态与下游" style="swimlane;horizontal=1;startSize=38;container=1;collapsible=0;rounded=1;html=1;fillColor=#f5f5f5;swimlaneFillColor=#ffffff;strokeColor=#b3b3b3;fontSize=16;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="40" y="11290" width="1720" height="340" as="geometry"/>
+        </mxCell>
+        <mxCell id="O1" value="coreferenceStatus = pending_review&lt;br&gt;人工四选一：全新实体 / 复用形态 / 新视觉形态 / 排除&lt;br&gt;脚本完成后才恢复下游" style="shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;backgroundOutline=1;size=15;fillColor=#fff2cc;strokeColor=#d6b656;fontSize=13;" vertex="1" parent="1">
+          <mxGeometry x="280" y="11360" width="400" height="100" as="geometry"/>
+        </mxCell>
+        <mxCell id="O2" value="coreferenceStatus = complete&lt;br&gt;累积资产正式可用" style="shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;backgroundOutline=1;size=15;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=14;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="1040" y="11360" width="360" height="90" as="geometry"/>
+        </mxCell>
+        <mxCell id="O3" value="继续下游&lt;br&gt;世界概览、视觉规格、资产工作簿" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry x="1040" y="11480" width="360" height="70" as="geometry"/>
+        </mxCell>
+        <mxCell id="O4" value="本次资产分析完成" style="ellipse;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=15;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="1060" y="11575" width="320" height="55" as="geometry"/>
+        </mxCell>
+
+        <!-- 主流程连线 -->
+        <mxCell id="e001" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="A0" target="A1"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e002" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="A1" target="A2"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e003" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="A2" target="A3"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e004" value="是" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="A3" target="A4"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e005" value="否" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#b85450;" edge="1" parent="1" source="A3" target="A_STOP"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e006" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="A4" target="B1"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e007" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="B1" target="B2"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e008" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="B2" target="B3"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e009" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="B3" target="B4"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e010" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="B4" target="B5"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e011" value="否" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#b85450;" edge="1" parent="1" source="B5" target="B_STOP"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e012" value="是" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="B5" target="C1"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e013" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="C1" target="C2"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e014" value="有效" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="C2" target="C3"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e015" value="缺失 / 失效" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="C2" target="C4"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e016" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="C3" target="C5"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e017" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="C4" target="C5"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e018" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="C5" target="D1"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e019" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="D1" target="D2"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e020" value="有" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="D2" target="D3"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e021" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="D3" target="D4"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e022" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="D4" target="D5"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e023" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="D5" target="D6"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e024" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="D6" target="D7"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e025" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="D7" target="D8"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e026" value="429" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#d6b656;" edge="1" parent="1" source="D8" target="E1"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e027" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#d6b656;" edge="1" parent="1" source="E1" target="E2"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e028" value="重试" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#d6b656;entryX=0;entryY=0.5;" edge="1" parent="1" source="E2" target="D4"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e029" value="致命错误" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#b85450;" edge="1" parent="1" source="D8" target="E_FATAL"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e030" value="获得输出" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="D8" target="E3"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e031" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="E3" target="E4"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e032" value="否" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="E4" target="E5"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e033" value="否" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#d6b656;" edge="1" parent="1" source="E5" target="E6"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e034" value="再试一次" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#d6b656;entryX=1;entryY=0.5;" edge="1" parent="1" source="E6" target="D4"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e035" value="是" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#b85450;" edge="1" parent="1" source="E5" target="E_FATAL"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e036" value="是" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="E4" target="E7"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e037" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="E7" target="E8"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e038" value="否" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#b85450;" edge="1" parent="1" source="E8" target="E_STALE"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e039" value="是" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="E8" target="E9"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e040" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="E9" target="E10"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e041" value="成功计数 +1" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="E10" target="E12"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e042" value="是" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#d6b656;" edge="1" parent="1" source="E12" target="E13"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e043" value="继续取任务" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;entryX=0;entryY=0.5;" edge="1" parent="1" source="E13" target="D2"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e044" value="否：继续取任务" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;entryX=0;entryY=0.5;" edge="1" parent="1" source="E12" target="D2"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e045" value="没有" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="D2" target="F1"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e046" value="否" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#b85450;" edge="1" parent="1" source="F1" target="F_STOP"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e047" value="是" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="F1" target="F2"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e048" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="F2" target="G1"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e049" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="G1" target="G2"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e050" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="G2" target="G3"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e051" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="G3" target="G4"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e052" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="G4" target="G_NAME"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e053" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="G4" target="G_ENUM"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e054" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="G4" target="G_REGEX"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e055" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="G4" target="G_LINK"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e056" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="G_NAME" target="G5"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e057" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="G_ENUM" target="G5"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e058" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="G_REGEX" target="G5"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e059" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="G_LINK" target="G5"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e060" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="G5" target="G6"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e061" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="G6" target="G7"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e062" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="G7" target="G8"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e063" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="G8" target="G9"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e064" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="G9" target="H1"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e065" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="H1" target="H2"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e066" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="H2" target="H3"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e067" value="是" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#b85450;" edge="1" parent="1" source="H3" target="H_STOP"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e068" value="否" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="H3" target="H4"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e069" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="H4" target="H5"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e070" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="H5" target="H6"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e071" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="H6" target="H7"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e072" value="示例" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;dashed=1;endArrow=open;endFill=0;strokeColor=#d6b656;" edge="1" parent="1" source="H_EXAMPLE" target="H5"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e073" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="H7" target="I1"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e074" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="I1" target="I2"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e075" value="有效" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="I2" target="I3"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e076" value="缺失 / 过期" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="I2" target="I4"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e077" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="I3" target="I5"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e078" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="I4" target="I5"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e079" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="I5" target="J1"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e080" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="J1" target="J2"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e081" value="有" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="J2" target="J3"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e082" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="J3" target="J4"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e083" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="J4" target="J5"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e084" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="J5" target="J6"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e085" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="J6" target="J7"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e086" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="J7" target="J8"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e087" value="429" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#d6b656;" edge="1" parent="1" source="J8" target="J9"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e088" value="重新入队" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#d6b656;entryX=0;entryY=0.5;" edge="1" parent="1" source="J9" target="J3"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e089" value="致命错误" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#b85450;" edge="1" parent="1" source="J8" target="J_FATAL"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e090" value="获得输出" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="J8" target="J10"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e091" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="J10" target="J11"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e092" value="否" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="J11" target="J12"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e093" value="否" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#d6b656;" edge="1" parent="1" source="J12" target="J13"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e094" value="再试一次" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#d6b656;entryX=1;entryY=0.5;" edge="1" parent="1" source="J13" target="J4"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e095" value="是" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#b85450;" edge="1" parent="1" source="J12" target="J_FATAL"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e096" value="是" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="J11" target="J14"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e097" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="J14" target="J15"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e098" value="否" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#b85450;" edge="1" parent="1" source="J15" target="J_STALE"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e099" value="是" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="J15" target="J16"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e100" value="继续取案件" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;entryX=0;entryY=0.5;" edge="1" parent="1" source="J16" target="J2"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e101" value="并发安全条件" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;dashed=1;endArrow=open;endFill=0;strokeColor=#d6b656;" edge="1" parent="1" source="J_NOTE" target="J3"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e102" value="没有" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="J2" target="K1"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e103" value="否" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#b85450;" edge="1" parent="1" source="K1" target="K_STOP"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e104" value="是" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="K1" target="K2"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e105" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="K2" target="L1"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e106" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="L1" target="L2"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e107" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="L2" target="L3"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e108" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="L3" target="L4"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e109" value="否" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#b85450;" edge="1" parent="1" source="L4" target="L_STOP"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e110" value="是" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="L4" target="L5"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e111" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="L5" target="L6"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e112" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="L6" target="L7"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e113" value="是" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#b85450;" edge="1" parent="1" source="L7" target="L_STOP"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e114" value="否" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="L7" target="L8"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e115" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="L8" target="L9"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e116" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="L9" target="M1"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e117" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="M1" target="M2"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e118" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="M2" target="M3"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e119" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="M3" target="M4"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e120" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="M4" target="M5"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e121" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="M5" target="M6"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e122" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="M6" target="M7"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e123" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="M7" target="M8"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e124" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="M8" target="N1"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e125" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="N1" target="N2"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e126" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="N2" target="N4"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e127" value="统计口径" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;dashed=1;endArrow=open;endFill=0;strokeColor=#d6b656;" edge="1" parent="1" source="N3" target="N2"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e128" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="N4" target="N5"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e129" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="N5" target="N6"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e130" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="N6" target="N7"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e131" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="N7" target="N8"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e132" value="有" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#d6b656;" edge="1" parent="1" source="N8" target="O1"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e133" value="没有" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="N8" target="O2"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e134" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="O2" target="O3"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e135" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;endFill=1;strokeWidth=2;" edge="1" parent="1" source="O3" target="O4"><mxGeometry relative="1" as="geometry"/></mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

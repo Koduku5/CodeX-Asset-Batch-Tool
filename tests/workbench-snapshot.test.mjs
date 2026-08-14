@@ -267,6 +267,50 @@ test('analysis snapshot reports real episode and registry counts without a fabri
   assert.equal(JSON.stringify(snapshot).includes('percent'), false);
 });
 
+test('parallel analysis snapshot exposes readable candidate and coreference progress', async (context) => {
+  const root = await makeRoot(); context.after(() => rm(root, { recursive: true, force: true }));
+  await populateRecords(root);
+  await writeJson(root, 'cache/阅读进度.json', {
+    status: 'in_progress', analysisProtocolVersion: 2,
+    analysisPhase: 'candidate_extraction',
+    discoveredEpisodes: [1, 2, 3], completedEpisodes: [],
+    candidateCompletedEpisodes: [1], activeEpisodes: [2, 3],
+    coreferenceStatus: 'not_started', coreferenceCaseTotal: 0,
+    coreferenceCompletedCaseCount: 0,
+    pipelineStartedAt: '2026-08-03T00:00:00.000Z', currentEpisode: null
+  });
+  await Promise.all([1, 2, 3].map((episode) => (
+    writeJson(root, `cache/单集原文/第${String(episode).padStart(3, '0')}集.json`, {})
+  )));
+
+  const candidateSnapshot = await getSnapshot(root);
+  const validatedCandidate = validateWorkbenchSnapshot(candidateSnapshot);
+  const candidateStage = validatedCandidate.pipeline.stages.find((stage) => stage.id === 'analysis');
+  assert.deepEqual(candidateStage.progress, { mode: 'determinate', done: 1, total: 3 });
+  assert.deepEqual(candidateStage.analysisDetail, {
+    phase: 'candidate_extraction',
+    candidate: { completed: 1, total: 3 },
+    activeEpisodes: [2, 3],
+    coreference: { status: 'not_started', completed: 0, total: 0 }
+  });
+  assert.equal(candidateStage.currentEpisode, null);
+  assert.equal(candidateSnapshot.pipeline.currentTask.label, '候选提取 1/3 集');
+
+  await writeJson(root, 'cache/阅读进度.json', {
+    status: 'in_progress', analysisProtocolVersion: 2,
+    analysisPhase: 'coreference_resolution',
+    discoveredEpisodes: [1, 2, 3], completedEpisodes: [],
+    candidateCompletedEpisodes: [1, 2, 3], activeEpisodes: [],
+    coreferenceStatus: 'in_progress', coreferenceCaseTotal: 7,
+    coreferenceCompletedCaseCount: 3,
+    pipelineStartedAt: '2026-08-03T00:00:00.000Z', currentEpisode: null
+  });
+  const resolverSnapshot = await getSnapshot(root);
+  const resolverStage = resolverSnapshot.pipeline.stages.find((stage) => stage.id === 'analysis');
+  assert.deepEqual(resolverStage.progress, { mode: 'determinate', done: 3, total: 7 });
+  assert.equal(resolverSnapshot.pipeline.currentTask.label, '身份与视觉形态 3/7 案件');
+});
+
 test('a live pipeline lease is distinct from resumable progress and supplies server controls', async (context) => {
   const root = await makeRoot(); context.after(() => rm(root, { recursive: true, force: true }));
   await populateRecords(root);
