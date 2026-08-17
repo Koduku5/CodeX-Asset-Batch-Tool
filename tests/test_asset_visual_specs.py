@@ -43,8 +43,6 @@ class AssetVisualSpecsTest(unittest.TestCase):
     def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory(prefix="ka-visual-specs-")
         self.root = Path(self.temp.name)
-        (self.root / "scripts" / "pipeline").mkdir(parents=True)
-        (self.root / "scripts" / "pipeline" / "extract_screenplay.py").write_text("# marker\n", encoding="utf-8")
         source = self.root / "剧本" / "测试剧本.txt"
         source.parent.mkdir(parents=True)
         source.write_text("测试剧本正文", encoding="utf-8")

@@ -18,9 +18,14 @@ from asset_coreference import (  # noqa: E402
     validate_candidate_checkpoint,
     validate_episode_snapshot,
 )
+from asset_coreference_storage import (  # noqa: E402
+    CoreferenceStorageError, ensure_coreference_cache_layout,
+)
 from pipeline_protocol import ProtocolError, atomic_write_json, read_json  # noqa: E402
+from project_storage_layout import screenplay_storage_paths  # noqa: E402
 from screenplay_storage_layout import ScreenplayStorageLayoutError, resolve_screenplay_cache_root  # noqa: E402
 from screenplay_sources import canonical_json_sha256  # noqa: E402
+from semantic_bridge_checkpoint import load_semantic_bridge_decisions  # noqa: E402
 
 
 class UserError(Exception):
@@ -37,23 +42,32 @@ def main() -> None:
     root = Path(sys.argv[1]).resolve(strict=True)
     try:
         cache = resolve_screenplay_cache_root(root)
-    except ScreenplayStorageLayoutError as exc:
+        storage = screenplay_storage_paths(cache)
+        coreference_paths = ensure_coreference_cache_layout(cache)
+    except (CoreferenceStorageError, ScreenplayStorageLayoutError) as exc:
         fail(str(exc))
-    progress = read_json(cache / "阅读进度.json")
+    progress = read_json(storage.reading_progress)
     discovered = progress.get("discoveredEpisodes") if isinstance(progress, dict) else None
     if progress.get("analysisProtocolVersion") != 2 or not isinstance(discovered, list) or not discovered:
         fail("阅读进度尚未初始化并发候选协议")
     rules = load_coreference_rules(root / "assets" / "剧本分析" / "候选召回规则.json")
     analyses, raw_by_episode = [], {}
     for episode in discovered:
-        raw = read_json(cache / "单集原文" / f"第{episode:03d}集.json")
+        raw = read_json(storage.episode_originals / f"第{episode:03d}集.json")
         validate_episode_snapshot(progress, raw, episode)
-        supplied = read_json(cache / "候选分析" / f"第{episode:03d}集.json")
+        supplied = read_json(coreference_paths.candidates / f"第{episode:03d}集.json")
         analyses.append(validate_candidate_checkpoint(supplied, raw, episode, rules))
         raw_by_episode[episode] = raw
-    artifacts = prepare_coreference_artifacts(analyses, raw_by_episode, rules)
-    case_dir = cache / "身份案件"
-    decision_dir = cache / "身份回执"
+    exact_artifacts = prepare_coreference_artifacts(analyses, raw_by_episode, rules)
+    bridge_decisions = load_semantic_bridge_decisions(
+        cache, exact_artifacts.candidates, exact_artifacts.retrieval_edges, rules,
+        analyses, raw_by_episode,
+    )
+    artifacts = exact_artifacts if bridge_decisions is None else prepare_coreference_artifacts(
+        analyses, raw_by_episode, rules, bridge_decisions,
+    )
+    case_dir = coreference_paths.resolver_inputs
+    decision_dir = coreference_paths.resolver_receipts
     case_dir.mkdir(parents=True, exist_ok=True)
     decision_dir.mkdir(parents=True, exist_ok=True)
     expected = set()
@@ -89,7 +103,7 @@ def main() -> None:
     for stale in decision_dir.glob("CASE-*.json"):
         if stale.name not in expected:
             stale.unlink()
-    atomic_write_json(cache / "身份案件清单.json", {
+    atomic_write_json(coreference_paths.resolver_manifest, {
         "schemaVersion": 1, "candidateCount": len(artifacts.candidates),
         "edgeCount": len(artifacts.retrieval_edges), "cases": manifest,
     })

@@ -19,6 +19,7 @@ from pipeline_protocol import (  # noqa: E402
 )
 from source_manifest_protocol import validate_root_and_sources  # noqa: E402
 from screenplay_storage_layout import resolve_screenplay_cache_root  # noqa: E402
+from project_storage_layout import screenplay_storage_paths  # noqa: E402
 from asset_visual_spec_inputs import (  # noqa: E402
     CATEGORY_FILES,
     CATEGORY_LABELS,
@@ -203,7 +204,7 @@ def consolidated_registry_values(
             "inferenceBasis": result["inferenceBasis"],
         }
         touched.add(category)
-    registry = Path(state["cache"]) / "累计记录"
+    registry = screenplay_storage_paths(Path(state["cache"])).cumulative_records
     return {
         registry / CATEGORY_FILES[category]: state["assets"][category]
         for category in CATEGORY_FILES

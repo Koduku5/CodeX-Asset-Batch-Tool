@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { PassThrough, Writable } from 'node:stream';
 import test from 'node:test';
 
@@ -11,6 +11,9 @@ import {
   PendingAssetServiceError
 } from '../src/server/pending-asset-service.mjs';
 import { runWithProjectExecutionContext } from '../engine/scripts/lib/pipeline_runtime.mjs';
+
+const SOFTWARE_SCRIPTS_ROOT = resolve('engine', 'scripts');
+const materializedRuntime = async () => ({ scriptsRoot: SOFTWARE_SCRIPTS_ROOT });
 
 const writeJson = async (root, parts, value) => {
   const target = join(root, ...parts);
@@ -96,7 +99,10 @@ test('pending asset service exposes ready drafts and submits through the project
   const executionId = `execution-${'a'.repeat(32)}`;
   const service = createPendingAssetService({
     resolveProjectRoot: async () => root,
-    materializeProjectRuntime: async ({ projectId }) => { materialized.push(projectId); },
+    materializeProjectRuntime: async ({ projectId }) => {
+      materialized.push(projectId);
+      return { scriptsRoot: SOFTWARE_SCRIPTS_ROOT };
+    },
     withProjectIdle: async (projectId, operation) => {
       guarded.push(projectId);
       return runWithProjectExecutionContext({ executionId, owner: 'server-operation' }, operation);
@@ -134,7 +140,7 @@ test('pending asset service transmits explicit save, undo, and finalize CAS oper
   const captured = [];
   const service = createPendingAssetService({
     resolveProjectRoot: async () => root,
-    materializeProjectRuntime: async () => {},
+    materializeProjectRuntime: materializedRuntime,
     spawnImpl: () => fakeChild({ ok: true, finalized: false, operation: 'save' }, captured)
   });
   const state = await service.getState({ projectId: 'project-a' });
@@ -168,7 +174,7 @@ test('pending asset service enforces target kind and final-record decision matri
   const captured = [];
   const service = createPendingAssetService({
     resolveProjectRoot: async () => root,
-    materializeProjectRuntime: async () => {},
+    materializeProjectRuntime: materializedRuntime,
     spawnImpl: () => fakeChild({ ok: true, finalized: false }, captured)
   });
   const state = await service.getState({ projectId: 'project-a' });
@@ -223,7 +229,7 @@ test('legacy final decision is saved and then finalized under one project-idle g
   let guarded = 0;
   const service = createPendingAssetService({
     resolveProjectRoot: async () => root,
-    materializeProjectRuntime: async () => {},
+    materializeProjectRuntime: materializedRuntime,
     withProjectIdle: async (_projectId, operation) => { guarded += 1; return operation(); },
     spawnImpl: () => fakeChild(receipts.shift(), captured)
   });
@@ -242,7 +248,7 @@ test('pending asset service refuses confirmation while the project task is activ
   t.after(() => rm(root, { recursive: true, force: true }));
   const service = createPendingAssetService({
     resolveProjectRoot: async () => root,
-    materializeProjectRuntime: async () => {},
+    materializeProjectRuntime: materializedRuntime,
     withProjectIdle: async () => { const error = new Error('busy'); error.code = 'PROJECT_TASK_BUSY'; throw error; },
     spawnImpl: () => { throw new Error('must not spawn'); }
   });
@@ -263,7 +269,7 @@ test('pending timeout waits for forced process-tree termination before releasing
   let child;
   const service = createPendingAssetService({
     resolveProjectRoot: async () => root,
-    materializeProjectRuntime: async () => {},
+    materializeProjectRuntime: materializedRuntime,
     timeoutMs: 5,
     withProjectIdle: async (_projectId, operation) => {
       events.push('guard-enter');

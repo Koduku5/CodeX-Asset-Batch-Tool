@@ -8,6 +8,7 @@ if str(LIB_DIR) not in sys.path:
     sys.path.insert(0, str(LIB_DIR))
 
 from screenplay_storage_layout import resolve_screenplay_cache_root  # noqa: E402
+from project_storage_layout import screenplay_storage_paths  # noqa: E402
 
 
 CATEGORY_FILES = {
@@ -51,7 +52,8 @@ def read_records(path: Path) -> list[dict[str, object]]:
 
 
 def load_records(root: Path) -> list[tuple[str, dict[str, object]]]:
-    registry = resolve_screenplay_cache_root(root) / "累计记录"
+    cache = resolve_screenplay_cache_root(root)
+    registry = screenplay_storage_paths(cache).cumulative_records
     records: list[tuple[str, dict[str, object]]] = []
     for category, filename in CATEGORY_FILES.items():
         records.extend((category, record) for record in read_records(registry / filename))

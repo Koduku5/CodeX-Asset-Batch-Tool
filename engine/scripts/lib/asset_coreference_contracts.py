@@ -15,7 +15,11 @@ from world_records_protocol import world_fact_quality_issues
 
 COREF_CATEGORIES = tuple(CATEGORY_FILES)
 SUBJECT_CATEGORIES = frozenset({"characters", "creatures", "extras"})
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 5
+RULES_VERSION = 5
+NAME_CLAIM_ROLES = frozenset({"primary", "alias"})
+VISUAL_EVIDENCE_MODES = frozenset({"explicit", "unspecified"})
+UNSPECIFIED_VISUAL_SETTING = "原文未提供当前候选可用于区分视觉形态的具体外观信息。"
 
 
 class AssetCoreferenceError(ValueError):
@@ -82,80 +86,47 @@ def load_coreference_rules(path: Path) -> dict[str, object]:
         rules = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
         fail(f"候选召回规则不可用：{exc}")
-    required = {
-        "version", "presenceValues", "explicitRelations", "regexRules",
-        "locationRules", "retrieval",
-    }
-    if not isinstance(rules, dict) or set(rules) != required or rules.get("version") != SCHEMA_VERSION:
+    if not isinstance(rules, dict) or rules.get("version") not in {3, 4, RULES_VERSION}:
         fail("候选召回规则版本或字段无效")
-    enum_fields = ("presenceValues", "explicitRelations")
-    for field in enum_fields:
-        values = rules.get(field)
-        if not isinstance(values, list) or not values or any(not clean_text(value) for value in values):
-            fail(f"候选召回规则.{field} 必须是非空字符串数组")
-        if len(values) != len(set(values)):
-            fail(f"候选召回规则.{field} 不得重复")
-    compiled_regex = []
-    regex_ids = set()
-    for index, rule in enumerate(rules.get("regexRules", []), start=1):
-        if not isinstance(rule, dict) or set(rule) != {
-            "id", "pattern", "featureType", "featureValue", "weight",
-        }:
-            fail(f"候选召回规则.regexRules[{index}] 字段无效")
-        rule_id = clean_text(rule.get("id"))
-        feature_type = clean_text(rule.get("featureType"))
-        feature_value = clean_text(rule.get("featureValue"))
-        if not rule_id or rule_id in regex_ids or not feature_type or not feature_value:
-            fail(f"候选召回规则.regexRules[{index}] 标识或特征无效")
-        regex_ids.add(rule_id)
-        try:
-            pattern = re.compile(rule["pattern"], re.IGNORECASE)
-        except (TypeError, re.error) as exc:
-            fail(f"候选召回规则.regexRules[{index}] 正则无效：{exc}")
-        if type(rule["weight"]) is not int or not 1 <= rule["weight"] <= 100:
-            fail(f"候选召回规则.regexRules[{index}].weight 无效")
-        compiled_regex.append({
-            **rule,
-            "id": rule_id,
-            "featureType": feature_type,
-            "featureValue": feature_value,
-            "compiled": pattern,
-        })
-    compiled_locations = []
-    location_ids = set()
-    for index, rule in enumerate(rules.get("locationRules", []), start=1):
-        if not isinstance(rule, dict) or set(rule) != {"id", "pattern", "location"}:
-            fail(f"候选召回规则.locationRules[{index}] 字段无效")
-        rule_id = clean_text(rule.get("id"))
-        location = clean_text(rule.get("location"))
-        if not rule_id or rule_id in location_ids or not location:
-            fail(f"候选召回规则.locationRules[{index}] 标识或位置无效")
-        location_ids.add(rule_id)
-        try:
-            pattern = re.compile(rule["pattern"], re.IGNORECASE)
-        except (TypeError, re.error) as exc:
-            fail(f"候选召回规则.locationRules[{index}] 正则无效：{exc}")
-        compiled_locations.append({
-            **rule, "id": rule_id, "location": location, "compiled": pattern,
-        })
+    required = {"version", "retrieval"}
+    if rules["version"] >= 4:
+        required.add("semanticBridge")
+    if rules["version"] == RULES_VERSION:
+        required.add("residualTargeting")
+    if set(rules) != required:
+        fail("候选召回规则版本或字段无效")
     retrieval = rules.get("retrieval")
-    retrieval_fields = {
-        "minimumScore", "topK", "strongEdgeScore", "maxCaseCandidates", "maxPostingSize",
-    }
+    retrieval_fields = {"maxCaseCandidates", "maxPostingSize"}
     if not isinstance(retrieval, dict) or set(retrieval) != retrieval_fields \
             or any(type(value) is not int or value < 1 for value in retrieval.values()):
         fail("候选召回规则.retrieval 无效")
-    if retrieval["topK"] >= retrieval["maxCaseCandidates"]:
-        fail("候选召回规则 topK 必须小于 maxCaseCandidates")
     if retrieval["maxPostingSize"] > retrieval["maxCaseCandidates"]:
         fail("候选召回规则 maxPostingSize 不得大于 maxCaseCandidates")
-    return {
-        **rules,
-        "presenceValues": frozenset(rules["presenceValues"]),
-        "explicitRelations": frozenset(rules["explicitRelations"]),
-        "compiledRegexRules": tuple(compiled_regex),
-        "compiledLocationRules": tuple(compiled_locations),
+    if rules["version"] == 3:
+        return {**rules, "semanticBridge": None, "residualTargeting": None}
+    semantic_bridge = rules.get("semanticBridge")
+    bridge_fields = {"maxComponentsPerPackage", "maxGroupComponents"}
+    if not isinstance(semantic_bridge, dict) or set(semantic_bridge) != bridge_fields \
+            or any(type(value) is not int or value < 2 for value in semantic_bridge.values()):
+        fail("候选召回规则.semanticBridge 无效")
+    if semantic_bridge["maxGroupComponents"] > semantic_bridge["maxComponentsPerPackage"]:
+        fail("语义补漏每组组件数不得大于每包组件数")
+    if rules["version"] == 4:
+        return {**rules, "residualTargeting": None}
+    residual_targeting = rules.get("residualTargeting")
+    residual_fields = {
+        "maxTargetsPerCandidate", "maxFeaturePostingSize",
+        "minRetrievalScore", "minSharedNameBigrams",
     }
+    if not isinstance(residual_targeting, dict) or set(residual_targeting) != residual_fields \
+            or any(type(value) is not int or value < 1 for value in residual_targeting.values()):
+        fail("候选召回规则.residualTargeting 无效")
+    if residual_targeting["maxTargetsPerCandidate"] \
+            > residual_targeting["maxFeaturePostingSize"]:
+        fail("残余复查每候选目标数不得大于特征倒排上限")
+    if residual_targeting["minRetrievalScore"] > 100:
+        fail("残余复查最低召回分不得大于 100")
+    return rules
 
 
 def raw_blocks(raw_episode: object, episode: int) -> dict[str, dict[str, object]]:
@@ -201,29 +172,39 @@ def clean_string_array(value: object, label: str, *, maximum: int = 100) -> list
     return result
 
 
-def _validate_mention(
-    mention: object,
+def validate_name_claims(
+    value: object,
     label: str,
     blocks: dict[str, dict[str, object]],
-    rules: dict[str, object],
-) -> dict[str, object]:
-    expected = {"surface", "sceneAnchorBlockId", "presence", "evidenceBlockIds"}
-    if not isinstance(mention, dict) or set(mention) != expected:
-        fail(f"{label} 字段无效")
-    surface = clean_text(mention.get("surface"))
-    scene_anchor = clean_text(mention.get("sceneAnchorBlockId"))
-    presence = clean_text(mention.get("presence"))
-    evidence = clean_string_array(mention.get("evidenceBlockIds"), f"{label}.evidenceBlockIds")
-    if not surface or scene_anchor not in blocks or presence not in rules["presenceValues"]:
-        fail(f"{label} 的 surface、sceneAnchorBlockId 或 presence 无效")
-    if not evidence or any(block_id not in blocks for block_id in evidence):
-        fail(f"{label}.evidenceBlockIds 含不存在的 blockId")
-    return {
-        "surface": surface,
-        "sceneAnchorBlockId": scene_anchor,
-        "presence": presence,
-        "evidenceBlockIds": evidence,
-    }
+) -> list[dict[str, object]]:
+    if not isinstance(value, list) or not value or len(value) > 101:
+        fail(f"{label} 必须是 1 到 101 项的数组")
+    result = []
+    seen = set()
+    for index, claim in enumerate(value, start=1):
+        claim_label = f"{label}[{index}]"
+        if not isinstance(claim, dict) or set(claim) != {"text", "role", "evidenceBlockIds"}:
+            fail(f"{claim_label} 字段无效")
+        text = clean_text(claim.get("text"))
+        role = clean_text(claim.get("role"))
+        expected_role = "primary" if index == 1 else "alias"
+        key = normalized_text(text)
+        if not text or not key or role not in NAME_CLAIM_ROLES or role != expected_role:
+            fail(f"{label} 第一项必须是 primary，其余项必须是 alias")
+        if key in seen:
+            fail(f"{label} 的称呼不得标准化后重复")
+        seen.add(key)
+        evidence_ids = clean_string_array(
+            claim.get("evidenceBlockIds"), f"{claim_label}.evidenceBlockIds",
+        )
+        if not evidence_ids or any(block_id not in blocks for block_id in evidence_ids):
+            fail(f"{claim_label}.evidenceBlockIds 必须引用本集原文")
+        result.append({
+            "text": text,
+            "role": role,
+            "evidenceBlockIds": evidence_ids,
+        })
+    return result
 
 
 def validate_candidate_analysis(
@@ -268,18 +249,26 @@ def validate_candidate_analysis(
         for index, record in enumerate(records, start=1):
             label = f"candidates.{category}[{index}]"
             expected = {
-                "proposedName", "aliases", "scriptSetting", "mentions",
-                "explicitIdentityLinks", "firstRequiredOrder",
+                "nameClaims", "visualEvidenceMode", "scriptSetting",
+                "evidenceBlockIds", "firstRequiredOrder",
             }
             if category in FACTION_CATEGORIES:
                 expected.add("faction")
             if not isinstance(record, dict) or set(record) != expected:
                 fail(f"{label} 字段无效")
-            name = clean_text(record.get("proposedName"))
             script_setting = clean_text(record.get("scriptSetting"))
+            visual_evidence_mode = clean_text(record.get("visualEvidenceMode"))
             order = record.get("firstRequiredOrder")
-            if not name or not script_setting or type(order) is not int or order < 1:
-                fail(f"{label} 名称、剧本设定或首次顺序无效")
+            if not script_setting or type(order) is not int or order < 1:
+                fail(f"{label} 剧本设定或首次顺序无效")
+            if visual_evidence_mode not in VISUAL_EVIDENCE_MODES:
+                fail(f"{label}.visualEvidenceMode 必须是 explicit 或 unspecified")
+            if visual_evidence_mode == "unspecified" \
+                    and script_setting != UNSPECIFIED_VISUAL_SETTING:
+                fail(f"{label}.visualEvidenceMode 为 unspecified 时必须使用固定的无视觉信息说明")
+            if visual_evidence_mode == "explicit" \
+                    and script_setting == UNSPECIFIED_VISUAL_SETTING:
+                fail(f"{label}.visualEvidenceMode 为 explicit 时必须填写原文明示的具体视觉形态")
             if order in used_orders:
                 fail(f"candidates.{category} 的 firstRequiredOrder 不得重复")
             used_orders.add(order)
@@ -288,40 +277,24 @@ def validate_candidate_analysis(
                 not faction or faction.count("｜") != 1 or not all(part.strip() for part in faction.split("｜"))
             ):
                 fail(f"{label}.faction 必须且只能包含一个全角｜，两侧均不能为空")
-            mentions = record.get("mentions")
-            if not isinstance(mentions, list) or not mentions or len(mentions) > 500:
-                fail(f"{label}.mentions 必须是非空数组")
-            normalized_mentions = [
-                _validate_mention(mention, f"{label}.mentions[{mention_index}]", blocks, rules)
-                for mention_index, mention in enumerate(mentions, start=1)
-            ]
-            links = record.get("explicitIdentityLinks")
-            if not isinstance(links, list) or len(links) > 100:
-                fail(f"{label}.explicitIdentityLinks 必须是数组")
-            normalized_links = []
-            for link_index, link in enumerate(links, start=1):
-                link_label = f"{label}.explicitIdentityLinks[{link_index}]"
-                if not isinstance(link, dict) or set(link) != {"relation", "targetText", "evidenceBlockIds"}:
-                    fail(f"{link_label} 字段无效")
-                relation = clean_text(link.get("relation"))
-                target_text = clean_text(link.get("targetText"))
-                evidence = clean_string_array(link.get("evidenceBlockIds"), f"{link_label}.evidenceBlockIds")
-                if relation not in rules["explicitRelations"] or not target_text or not evidence \
-                        or any(item not in blocks for item in evidence):
-                    fail(f"{link_label} 内容无效")
-                normalized_links.append({
-                    "relation": relation, "targetText": target_text, "evidenceBlockIds": evidence,
-                })
+            evidence_ids = clean_string_array(
+                record.get("evidenceBlockIds"), f"{label}.evidenceBlockIds",
+            )
+            if not evidence_ids or any(block_id not in blocks for block_id in evidence_ids):
+                fail(f"{label}.evidenceBlockIds 必须引用本集原文")
+            name_claims = validate_name_claims(record.get("nameClaims"), f"{label}.nameClaims", blocks)
+            name = name_claims[0]["text"]
             candidate_id = f"EP{episode:04d}-{ASSET_ID_PREFIXES[category]}-C{index:04d}"
             normalized_candidates[category].append({
                 "candidateId": candidate_id,
                 "category": category,
                 "episode": episode,
                 "proposedName": name,
-                "aliases": clean_string_array(record.get("aliases"), f"{label}.aliases"),
+                "aliases": [claim["text"] for claim in name_claims[1:]],
+                "nameClaims": name_claims,
+                "visualEvidenceMode": visual_evidence_mode,
                 "scriptSetting": script_setting,
-                "mentions": normalized_mentions,
-                "explicitIdentityLinks": normalized_links,
+                "evidenceBlockIds": evidence_ids,
                 "firstRequiredEpisode": episode,
                 "firstRequiredOrder": order,
                 **({"faction": faction} if category in FACTION_CATEGORIES else {}),
@@ -380,7 +353,8 @@ def candidate_analysis_payload(value: object) -> dict[str, object]:
         fail("候选分析 candidates 必须是对象")
     cleaned_categories = {category: [] for category in COREF_CATEGORIES}
     script_owned = {
-        "candidateId", "category", "episode", "firstRequiredEpisode", "_regexMatches",
+        "candidateId", "category", "episode", "proposedName", "aliases",
+        "firstRequiredEpisode", "_regexMatches",
     }
     for category in COREF_CATEGORIES:
         records = categories.get(category)

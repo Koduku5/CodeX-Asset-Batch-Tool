@@ -7,6 +7,7 @@ import {
   resolveProjectScreenplayRoot,
   resolveProjectStorageOwnerRoot
 } from './project-storage/layout.mjs';
+import { screenplayStoragePaths } from '../../engine/scripts/lib/project-storage-layout.mjs';
 
 export const BUILTIN_BATCH_REQUEST_VERSION = 1;
 export const BUILTIN_BATCH_DRAFT_VERSION = 1;
@@ -351,7 +352,7 @@ export function createBuiltinBatchService({
         fail('BUILTIN_PROMPT_NOT_CONFIGURED', `${sheetName} 的正式提示词尚未配置：${promptSpec.message}`, { status: 422 });
       }
     }
-    const target = join(cacheRoot, '内置提示词预设.json');
+    const target = screenplayStoragePaths(cacheRoot).builtinPromptPreset;
     if (!isInside(projectRoot, target)) fail('PROJECT_ROOT_UNSAFE', '批次预设路径不安全', { status: 409 });
     await writeJsonFileAtomic(target, preset);
     return publicPresetSummary(preset, referenceEntries);
@@ -360,7 +361,7 @@ export function createBuiltinBatchService({
   const readPreset = async ({ projectId }) => {
     const projectRoot = await canonicalProjectRoot(rootFromResolution(await resolveProjectRoot(projectId)));
     const cacheRoot = await resolveProjectScreenplayRoot(projectRoot);
-    const target = join(cacheRoot, '内置提示词预设.json');
+    const target = screenplayStoragePaths(cacheRoot).builtinPromptPreset;
     if (!isInside(projectRoot, target)) fail('PROJECT_ROOT_UNSAFE', '批次预设路径不安全', { status: 409 });
     try {
       const preset = JSON.parse(await readFile(target, 'utf8'));

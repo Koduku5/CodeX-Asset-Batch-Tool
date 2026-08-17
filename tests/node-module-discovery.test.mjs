@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { readFile } from 'node:fs/promises';
+import { access, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
 import { promisify } from 'node:util';
@@ -30,11 +30,21 @@ test('automatic Node syntax discovery covers every source module', async () => {
     ],
     { cwd: root, encoding: 'utf8', maxBuffer: 4 * 1024 * 1024 }
   );
-  const expected = stdout
+  const candidates = stdout
     .split('\0')
     .filter(Boolean)
     .map(toPosixPath)
-    .filter((relativePath) => moduleExtensions.has(path.extname(relativePath).toLowerCase()))
+    .filter((relativePath) => moduleExtensions.has(path.extname(relativePath).toLowerCase()));
+  const expected = (await Promise.all(candidates.map(async (relativePath) => {
+    try {
+      await access(path.join(root, relativePath));
+      return relativePath;
+    } catch (error) {
+      if (error?.code === 'ENOENT') return null;
+      throw error;
+    }
+  })))
+    .filter(Boolean)
     .sort((left, right) => left.localeCompare(right));
   const discovered = await discoverNodeModules(root);
 

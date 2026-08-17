@@ -8,7 +8,7 @@ import re
 from pathlib import Path
 
 
-SOURCE_SUFFIXES = {".docx", ".txt"}
+SOURCE_SUFFIXES = {".docx", ".md", ".txt"}
 MAX_SOURCE_FILE_BYTES = 200 * 1024 * 1024
 MAX_SOURCE_FILES = 1_000
 MAX_TOTAL_SOURCE_BYTES = 1024 * 1024 * 1024
@@ -59,16 +59,13 @@ def build_source_manifest(files: list[Path]) -> list[dict[str, object]]:
     return manifest
 
 
-def validate_root_and_sources(skill_root_arg: str) -> tuple[Path, list[Path]]:
-    """校验 Skill 根目录，并按自然顺序返回有效剧本文件。"""
-    skill_root = Path(skill_root_arg).expanduser().resolve()
-    if not skill_root.is_dir():
-        raise UserError(f"Skill 根目录不存在或不是文件夹：{skill_root}")
-    marker = skill_root / "scripts" / "pipeline" / "extract_screenplay.py"
-    if not marker.is_file():
-        raise UserError(f"目录不是有效的剧本资产 Skill（缺少 {marker}）")
+def validate_root_and_sources(project_root_arg: str) -> tuple[Path, list[Path]]:
+    """校验项目根目录，并按自然顺序返回有效剧本文件。"""
+    project_root = Path(project_root_arg).expanduser().resolve()
+    if not project_root.is_dir():
+        raise UserError(f"项目根目录不存在或不是文件夹：{project_root}")
 
-    script_dir = skill_root / "剧本"
+    script_dir = project_root / "剧本"
     if not script_dir.is_dir():
         raise UserError(f"缺少剧本文件夹：{script_dir}")
     script_dir_resolved = script_dir.resolve()
@@ -106,5 +103,5 @@ def validate_root_and_sources(skill_root_arg: str) -> tuple[Path, list[Path]]:
             files.append(resolved)
     files.sort(key=_natural_key)
     if not files:
-        raise UserError("剧本/ 中没有可读取的 .docx 或 .txt 文件")
-    return skill_root, files
+        raise UserError("剧本/ 中没有可读取的 .docx、.md 或 .txt 文件")
+    return project_root, files

@@ -9,7 +9,8 @@ import {
   waitForProcessTreeTermination
 } from './pipeline-task/process-tree.mjs';
 import { resolveProjectScreenplayRoot } from './project-storage/layout.mjs';
-
+import { screenplayStoragePaths } from '../../engine/scripts/lib/project-storage-layout.mjs';
+import { canonicalSoftwareScriptsRoot, resolveSoftwareScriptFile } from './software-runtime-layout.mjs';
 const PROJECT_ID_PATTERN = /^(?=.{1,64}$)[A-Za-z0-9](?:[A-Za-z0-9_-]*[A-Za-z0-9])?$/u;
 const MAX_CACHE_JSON_BYTES = 16 * 1024 * 1024;
 const MAX_PROCESS_OUTPUT_BYTES = 256 * 1024;
@@ -45,11 +46,9 @@ export class PendingAssetServiceError extends Error {
     this.status = status;
   }
 }
-
 const fail = (code, message, status = 400) => {
   throw new PendingAssetServiceError(code, message, { status });
 };
-
 const cleanText = (value) => typeof value === 'string' ? value.trim() : '';
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const sameKeys = (value, expected) => isObject(value)
@@ -94,8 +93,8 @@ const canonicalProjectRoot = async (value) => {
   return canonical;
 };
 
-const readProjectJson = async (projectRoot, relativePath, label, { optional = false } = {}) => {
-  const target = join(projectRoot, ...relativePath);
+const readProjectJson = async (projectRoot, targetValue, label, { optional = false } = {}) => {
+  const target = resolve(targetValue);
   let info;
   let canonical;
   try {
@@ -390,23 +389,28 @@ export function createPendingAssetService({
   ) {
     throw new TypeError('resolveProjectRoot, materializeProjectRuntime, and withProjectIdle are required');
   }
-
   const prepare = async (projectId) => {
     const id = assertProjectId(projectId);
-    await materializeProjectRuntime({ projectId: id });
-    return canonicalProjectRoot(await resolveProjectRoot(id));
+    const runtime = await materializeProjectRuntime({ projectId: id });
+    const projectRoot = await canonicalProjectRoot(await resolveProjectRoot(id));
+    try {
+      return { projectRoot, scriptsRoot: await canonicalSoftwareScriptsRoot(runtime?.scriptsRoot, { projectRoot }) };
+    } catch (error) {
+      throw new PendingAssetServiceError('PENDING_RUNTIME_UNAVAILABLE', '待确认处理的软件脚本根不可用',
+        { status: 503, cause: error });
+    }
   };
-
   const getState = async ({ projectId } = {}) => {
     const id = assertProjectId(projectId);
     const projectRoot = await canonicalProjectRoot(await resolveProjectRoot(id));
     const cacheRoot = await resolveProjectScreenplayRoot(projectRoot);
+    const storage = screenplayStoragePaths(cacheRoot);
     const [pending, progress, overview, ...groups] = await Promise.all([
-      readProjectJson(cacheRoot, ['待确认记录.json'], '待确认记录', { optional: true }),
-      readProjectJson(cacheRoot, ['阅读进度.json'], '阅读进度', { optional: true }),
-      readProjectJson(cacheRoot, ['世界观总览.json'], '世界观总览', { optional: true }),
-      ...Object.values(CATEGORY_FILES).map((filename) => (
-        readProjectJson(cacheRoot, ['累计记录', filename], filename, { optional: true })
+      readProjectJson(cacheRoot, storage.pendingRecords, '待确认记录', { optional: true }),
+      readProjectJson(cacheRoot, storage.readingProgress, '阅读进度', { optional: true }),
+      readProjectJson(cacheRoot, storage.worldOverview, '世界观总览', { optional: true }),
+      ...Object.values(CATEGORY_FILES).map((filename) => readProjectJson(
+        cacheRoot, join(storage.cumulativeRecords, filename), filename, { optional: true }
       ))
     ]);
     const snapshot = pendingStateSnapshot(pending, progress, overview);
@@ -466,14 +470,13 @@ export function createPendingAssetService({
       targets
     };
   };
-
   const resolvePending = async ({ projectId, decision } = {}) => {
     const id = assertProjectId(projectId);
     try {
       return await withProjectIdle(id, async () => {
-        const projectRoot = await prepare(id);
-        const pythonRunner = join(projectRoot, 'scripts', 'commands', 'python.ps1');
-        const resolver = join(projectRoot, 'scripts', 'pipeline', 'resolve_pending_asset.py');
+        const { projectRoot, scriptsRoot } = await prepare(id);
+        const pythonRunner = await resolveSoftwareScriptFile(scriptsRoot, ['commands', 'python.ps1']);
+        const resolver = await resolveSoftwareScriptFile(scriptsRoot, ['pipeline', 'resolve_pending_asset.py']);
         if (!isObject(decision)) fail('INVALID_PENDING_DECISION', '人工确认提交必须是对象');
         const operation = cleanText(decision.operation) || 'save';
         const expectedFields = [
@@ -487,10 +490,11 @@ export function createPendingAssetService({
         let candidate = decision;
         if (legacy) {
           const cacheRoot = await resolveProjectScreenplayRoot(projectRoot);
+          const storage = screenplayStoragePaths(cacheRoot);
           const [pending, progress, overview] = await Promise.all([
-            readProjectJson(cacheRoot, ['待确认记录.json'], '待确认记录'),
-            readProjectJson(cacheRoot, ['阅读进度.json'], '阅读进度'),
-            readProjectJson(cacheRoot, ['世界观总览.json'], '世界观总览')
+            readProjectJson(cacheRoot, storage.pendingRecords, '待确认记录'),
+            readProjectJson(cacheRoot, storage.readingProgress, '阅读进度'),
+            readProjectJson(cacheRoot, storage.worldOverview, '世界观总览')
           ]);
           const snapshot = pendingStateSnapshot(pending, progress, overview);
           if (!snapshot.ready) {

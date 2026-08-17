@@ -17,7 +17,7 @@ LIB_ROOT = ROOT / "engine" / "scripts" / "lib"
 if str(LIB_ROOT) not in sys.path:
     sys.path.insert(0, str(LIB_ROOT))
 
-from screenplay_sources import read_docx, read_txt
+from screenplay_sources import read_docx, read_text, read_txt
 from screenplay_cache import cache_has_project_data
 
 
@@ -65,15 +65,44 @@ class ExtractScreenplayTests(unittest.TestCase):
                 read_docx(path),
             )
 
+    def test_markdown_reader_and_headings_split_into_episodes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            project = Path(directory)
+            screenplay = project / "剧本"
+            screenplay.mkdir(parents=True)
+            source = screenplay / "雾港盲测.md"
+            source.write_text(
+                "# 雾港没有第十四盏灯\n\n"
+                "## 第1集：雾潮\n场景一\n角色：对白\n\n"
+                "## 第2集 失灯\n场景二\n角色：对白\n",
+                encoding="utf-8",
+            )
+
+            self.assertEqual("# 雾港没有第十四盏灯", read_text(source)[0])
+            environment = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUTF8": "1"}
+            completed = subprocess.run(
+                [sys.executable, str(EXTRACT_SCRIPT), str(project)],
+                check=False,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                env=environment,
+            )
+
+            self.assertEqual(0, completed.returncode, completed.stderr)
+            self.assertEqual([1, 2], json.loads(completed.stdout)["episodes"])
+            cache = project / "cache" / "screenplay" / "单集原文"
+            first = json.loads((cache / "第001集.json").read_text(encoding="utf-8"))
+            second = json.loads((cache / "第002集.json").read_text(encoding="utf-8"))
+            self.assertEqual("雾港盲测.md", first["source"])
+            self.assertEqual("第1集：雾潮", first["title"])
+            self.assertEqual("第2集 失灯", second["title"])
+
     def test_filename_fallback_supports_arabic_txt_and_chinese_docx_episode_numbers(self):
         with tempfile.TemporaryDirectory() as directory:
             project = Path(directory)
             screenplay = project / "剧本"
             screenplay.mkdir(parents=True)
-            marker = project / "scripts" / "pipeline" / "extract_screenplay.py"
-            marker.parent.mkdir(parents=True)
-            marker.write_text("# project runtime marker\n", encoding="utf-8")
-
             (screenplay / "第12集.txt").write_text(
                 "没有正文集标题的纯文本剧本内容\n第二段内容\n",
                 encoding="utf-8",
@@ -108,24 +137,29 @@ class ExtractScreenplayTests(unittest.TestCase):
             self.assertEqual("第十三集.docx", raw_13["source"])
             self.assertEqual(13, raw_13["episode"])
             manifest = json.loads(
-                (cache / "screenplay-manifest.json").read_text(encoding="utf-8")
+                (cache / "元数据" / "screenplay-manifest.json").read_text(encoding="utf-8")
             )
             self.assertEqual(1, manifest["protocolVersion"])
             self.assertEqual(2, manifest["layoutVersion"])
             self.assertEqual("screenplay-pipeline", manifest["owner"])
             self.assertEqual(
-                json.loads((cache / "阅读进度.json").read_text(encoding="utf-8"))["sourceManifest"],
+                json.loads(
+                    (cache / "元数据" / "阅读进度.json").read_text(encoding="utf-8")
+                )["sourceManifest"],
                 manifest["sourceManifest"],
             )
+            self.assertEqual(
+                {"version": 3, "owner": "ka-project-storage"},
+                json.loads(
+                    (project / "cache" / ".layout.json").read_text(encoding="utf-8")
+                ),
+            )
 
-    def test_legacy_project_state_does_not_claim_screenplay_cache_ownership(self):
+    def test_legacy_project_state_requires_layout_migration_before_extraction(self):
         with tempfile.TemporaryDirectory() as directory:
             project = Path(directory)
             screenplay = project / "剧本"
             screenplay.mkdir(parents=True)
-            marker = project / "scripts" / "pipeline" / "extract_screenplay.py"
-            marker.parent.mkdir(parents=True)
-            marker.write_text("# project runtime marker\n", encoding="utf-8")
             (screenplay / "第1集.txt").write_text("第1集\n场景一\n角色：对白\n", encoding="utf-8")
             cache = project / "cache"
             cache.mkdir()
@@ -133,6 +167,7 @@ class ExtractScreenplayTests(unittest.TestCase):
                 json.dumps({"version": 1, "updatedAt": "2026-08-11T00:00:00Z", "styles": {"cg": {}}}),
                 encoding="utf-8",
             )
+            self.assertFalse(cache_has_project_data(cache))
 
             environment = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUTF8": "1"}
             completed = subprocess.run(
@@ -144,8 +179,10 @@ class ExtractScreenplayTests(unittest.TestCase):
                 env=environment,
             )
 
-            self.assertEqual(0, completed.returncode, completed.stderr)
-            self.assertTrue((cache / "screenplay" / "screenplay-manifest.json").is_file())
+            self.assertEqual(1, completed.returncode, completed.stderr)
+            self.assertIn("发现旧版项目状态文件，必须先运行项目布局迁移", completed.stderr)
+            self.assertFalse((cache / ".layout.json").exists())
+            self.assertFalse((cache / "screenplay" / "元数据" / "screenplay-manifest.json").exists())
             self.assertTrue((cache / "prompt-studio-batch-drafts.v1.json").is_file())
 
 

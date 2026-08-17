@@ -13,17 +13,21 @@ if str(LIB) not in sys.path:
 from asset_coreference import (  # noqa: E402
     AssetCoreferenceError,
     build_formal_assets,
-    character_appearance_statistics,
+    build_semantic_bridge_packages,
     load_coreference_rules,
     pending_records,
     prepare_coreference_artifacts,
     resolved_groups,
+    semantic_alias_claims,
     validate_candidate_analysis,
+    validate_semantic_bridge_decision,
 )
+from asset_alias_ledger import build_initial_alias_ledger  # noqa: E402
 
 
 RULES_PATH = ROOT / "engine" / "assets" / "剧本分析" / "候选召回规则.json"
 CATEGORIES = ("characters", "creatures", "extras", "scenes", "props")
+UNSPECIFIED_VISUAL_SETTING = "原文未提供当前候选可用于区分视觉形态的具体外观信息。"
 
 
 def raw(episode, *texts):
@@ -37,21 +41,25 @@ def raw(episode, *texts):
     }
 
 
-def candidate(name, episode, *, category="characters", aliases=(), setting=None,
-              links=(), presence="visible", order=1):
+def candidate(
+    name, episode, *, category="characters", aliases=(), setting=None,
+    order=1, visual_mode="explicit",
+):
     block_id = f"EP{episode:04d}-B00001"
+    if setting is None:
+        setting = UNSPECIFIED_VISUAL_SETTING if visual_mode == "unspecified" \
+            else f"第{episode}集出现{name}。"
     value = {
-        "proposedName": name,
-        "aliases": list(aliases),
-        "scriptSetting": setting or f"第{episode}集出现{name}。",
-        "mentions": [{
-            "surface": name, "sceneAnchorBlockId": block_id,
-            "presence": presence, "evidenceBlockIds": [block_id],
-        }],
-        "explicitIdentityLinks": [{
-            "relation": relation, "targetText": target,
-            "evidenceBlockIds": [block_id],
-        } for relation, target in links],
+        "nameClaims": [
+            {"text": name, "role": "primary", "evidenceBlockIds": [block_id]},
+            *(
+                {"text": alias, "role": "alias", "evidenceBlockIds": [block_id]}
+                for alias in aliases
+            ),
+        ],
+        "visualEvidenceMode": visual_mode,
+        "scriptSetting": setting,
+        "evidenceBlockIds": [block_id],
         "firstRequiredOrder": order,
     }
     if category in {"characters", "creatures", "extras"}:
@@ -93,24 +101,21 @@ def decision_for(case, entities=None, uncertain=()):
     for spec in specs:
         ids = list(spec["ids"])
         canonical_id = spec.get("canonical", ids[0])
-        canonical_name = spec.get("name", by_id[canonical_id]["proposedName"])
         form_specs = spec.get("forms", [ids])
         normalized_entities.append({
             "candidateIds": ids,
             "canonicalCandidateId": canonical_id,
-            "canonicalName": canonical_name,
             "supportingEvidenceIds": evidence(ids),
             "visualForms": [{
                 "candidateIds": list(form_ids),
                 "canonicalCandidateId": list(form_ids)[0],
-                "canonicalName": by_id[list(form_ids)[0]]["proposedName"],
                 "supportingEvidenceIds": evidence(list(form_ids)),
             } for form_ids in form_specs],
         })
     return {
         "caseId": case["caseId"],
         "entities": normalized_entities,
-        "uncertainCandidates": [{
+        "uncertainIdentityCandidates": [{
             "candidateId": candidate_id,
             "supportingEvidenceIds": evidence([candidate_id]),
         } for candidate_id in uncertain],
@@ -130,13 +135,13 @@ class AssetCoreferenceTests(unittest.TestCase):
         }
         supplied = [
             (1, envelope(1, raws[1], [("extras", candidate(
-                "旅人", 1, category="extras", presence="speaking",
+                "旅人", 1, category="extras",
             ))])),
             (18, envelope(18, raws[18], [("characters", candidate(
                 "疤脸男人", 18,
             ))])),
             (19, envelope(19, raws[19], [("characters", candidate(
-                "韩烈", 19, aliases=("疤脸男人",), links=(("same_as", "疤脸男人"),),
+                "韩烈", 19, aliases=("疤脸男人", "旅人"),
             ))])),
         ]
         analyses = normalize_all(supplied, self.rules, raws)
@@ -162,14 +167,6 @@ class AssetCoreferenceTests(unittest.TestCase):
         self.assertEqual("CHAR-001-EP1", asset["assetId"])
         self.assertEqual("韩烈", asset["assetName"])
         self.assertEqual({"旅人", "疤脸男人"}, set(asset["aliases"]))
-        stats = character_appearance_statistics(
-            artifacts.candidates, mapping, entity_mapping,
-        )
-        self.assertEqual("ENTITY-000001", stats[0]["entityId"])
-        self.assertEqual(3, stats[0]["episodeCount"])
-        self.assertEqual(3, stats[0]["sceneCount"])
-        self.assertEqual(1, stats[0]["speakingSceneCount"])
-
     def test_world_fact_analysis_trace_is_rejected_before_checkpoint_commit(self):
         raw_value = raw(1, "渡魂契约必须由双方自愿签订。")
         supplied = envelope(1, raw_value, [])
@@ -185,6 +182,37 @@ class AssetCoreferenceTests(unittest.TestCase):
         normalized = validate_candidate_analysis(supplied, raw_value, 1, self.rules)
         self.assertEqual(supplied["scriptAnalysis"], normalized["scriptAnalysis"])
 
+    def test_name_claim_evidence_drives_retrieval_and_survives_into_the_case(self):
+        raws = {
+            1: raw(1, "沈砚穿灰色雨斗篷出现。", "众人称沈砚为砚台。"),
+            2: raw(2, "砚台穿深蓝工装出现。"),
+        }
+        first = candidate("沈砚", 1, aliases=("砚台",), setting="穿灰色雨斗篷。")
+        first["nameClaims"][1]["evidenceBlockIds"] = ["EP0001-B00002"]
+        supplied = [
+            (1, envelope(1, raws[1], [("characters", first)])),
+            (2, envelope(2, raws[2], [("characters", candidate(
+                "砚台", 2, setting="穿深蓝工装。",
+            ))])),
+        ]
+
+        analyses = normalize_all(supplied, self.rules, raws)
+        normalized = analyses[0]["candidates"]["characters"][0]
+        self.assertEqual("沈砚", normalized["proposedName"])
+        self.assertEqual(["砚台"], normalized["aliases"])
+        self.assertEqual("EP0001-B00002", normalized["nameClaims"][1]["evidenceBlockIds"][0])
+
+        artifacts = prepare_coreference_artifacts(analyses, raws, self.rules)
+        self.assertEqual(1, len(artifacts.cases))
+        first_case_candidate = next(
+            item for item in artifacts.cases[0]["candidates"] if item["episode"] == 1
+        )
+        self.assertIn("砚台", [claim["text"] for claim in first_case_candidate["nameClaims"]])
+        self.assertIn(
+            "EP0001-B00002",
+            {item["blockId"] for item in first_case_candidate["evidence"]},
+        )
+
     def test_pending_identity_record_keeps_peer_comparison_and_evidence(self):
         raws = {
             1: raw(1, "旅人的右脸有一道旧疤。"),
@@ -195,7 +223,7 @@ class AssetCoreferenceTests(unittest.TestCase):
                 "旅人", 1,
             ))])),
             (50, envelope(50, raws[50], [("characters", candidate(
-                "疤脸男人", 50,
+                "疤脸男人", 50, aliases=("旅人",),
             ))])),
         ]
         analyses = normalize_all(supplied, self.rules, raws)
@@ -281,7 +309,7 @@ class AssetCoreferenceTests(unittest.TestCase):
         self.assertEqual(2, len(set(mapping.values())))
         self.assertEqual(2, len(set(entity_mapping.values())))
 
-    def test_regex_fallback_recalls_equivalent_unstructured_scar_descriptions(self):
+    def test_unstructured_visual_similarity_does_not_trigger_identity_recall(self):
         raws = {
             1: raw(1, "旅人的右脸有一道旧疤。"),
             900: raw(900, "韩烈右面颊的伤痕十分醒目。"),
@@ -299,14 +327,11 @@ class AssetCoreferenceTests(unittest.TestCase):
             normalize_all(supplied, self.rules, raws), raws, self.rules,
         )
 
-        self.assertEqual(1, len(artifacts.cases))
-        self.assertIn(
-            "regex",
-            {channel["channel"] for channel in artifacts.retrieval_edges[0]["channels"]},
-        )
+        self.assertEqual((), artifacts.retrieval_edges)
+        self.assertEqual((), artifacts.cases)
         self.assertTrue(all(
             "identityAnchors" not in item and "_regexMatches" not in item
-            for item in artifacts.cases[0]["candidates"]
+            for item in artifacts.candidates
         ))
 
     def test_exact_name_is_scored_once_without_a_parallel_anchor_channel(self):
@@ -332,7 +357,7 @@ class AssetCoreferenceTests(unittest.TestCase):
             channel["channel"] for channel in edge["channels"]
         ])
 
-    def test_regex_posting_cap_suppresses_a_generic_high_fanout_anchor(self):
+    def test_exact_alias_posting_cap_suppresses_a_generic_high_fanout_label(self):
         count = self.rules["retrieval"]["maxPostingSize"] + 1
         raws = {
             episode: raw(episode, f"路人{episode}右脸有疤。")
@@ -340,7 +365,7 @@ class AssetCoreferenceTests(unittest.TestCase):
         }
         supplied = [
             (episode, envelope(episode, raws[episode], [("characters", candidate(
-                f"路人{episode}", episode, setting=f"路人{episode}右脸有疤。",
+                f"路人{episode}", episode, aliases=("路人",), setting=f"路人{episode}右脸有疤。",
             ))]))
             for episode in range(1, count + 1)
         ]
@@ -412,7 +437,9 @@ class AssetCoreferenceTests(unittest.TestCase):
 
     def test_cross_case_same_different_conflict_fails_safe_to_uncertain(self):
         candidate_ids = ["one", "two", "three"]
-        candidates = [{"candidateId": candidate_id} for candidate_id in candidate_ids]
+        candidates = [{
+            "candidateId": candidate_id, "visualEvidenceMode": "explicit",
+        } for candidate_id in candidate_ids]
 
         def case(case_id, ids):
             return {
@@ -422,6 +449,8 @@ class AssetCoreferenceTests(unittest.TestCase):
                     "category": "characters",
                     "proposedName": candidate_id,
                     "aliases": [],
+                    "visualEvidenceMode": "explicit",
+                    "evidenceBlockIds": [f"block-{candidate_id}"],
                     "evidence": [{"blockId": f"block-{candidate_id}"}],
                 } for candidate_id in ids],
                 "retrievalEdges": [{
@@ -444,62 +473,24 @@ class AssetCoreferenceTests(unittest.TestCase):
         self.assertEqual(3, len(uncertain))
         self.assertEqual(0, len(groups))
 
-    def test_explicit_different_relation_survives_negative_score(self):
-        raws = {1: raw(1, "阿明不是另一位同名的阿明。"), 20: raw(20, "另一个人也叫阿明。")}
+    def test_exact_alias_posting_uses_a_linear_chain_without_pairwise_clique(self):
+        episodes = (1, 2, 3, 4)
+        raws = {episode: raw(episode, f"第{episode}位同名阿明出现。") for episode in episodes}
         supplied = [
-            (1, envelope(1, raws[1], [("characters", candidate(
-                "阿明", 1, links=(("different_from", "阿明"),),
-            ))])),
-            (20, envelope(20, raws[20], [("characters", candidate("阿明", 20))])),
-        ]
-        artifacts = prepare_coreference_artifacts(normalize_all(supplied, self.rules, raws), raws, self.rules)
-        self.assertEqual(1, len(artifacts.cases))
-        edge = artifacts.retrieval_edges[0]
-        self.assertLess(edge["score"], 0)
-        self.assertIn("explicit_identity", {item["channel"] for item in edge["channels"]})
-
-    def test_agent_cannot_merge_an_explicitly_different_pair_into_formal_assets(self):
-        raws = {1: raw(1, "阿明不是另一位同名的阿明。"), 20: raw(20, "另一个人也叫阿明。")}
-        supplied = [
-            (1, envelope(1, raws[1], [("characters", candidate(
-                "阿明", 1, links=(("different_from", "阿明"),),
-            ))])),
-            (20, envelope(20, raws[20], [("characters", candidate("阿明", 20))])),
+            (episode, envelope(episode, raws[episode], [(
+                "characters", candidate("阿明", episode),
+            )])) for episode in episodes
         ]
         artifacts = prepare_coreference_artifacts(
             normalize_all(supplied, self.rules, raws), raws, self.rules,
         )
-        case = artifacts.cases[0]
-        ids = [item["candidateId"] for item in case["candidates"]]
-        invalid_merge = decision_for(case, [{"ids": ids, "forms": [ids]}])
-
-        groups, forms, uncertain, _ = resolved_groups(
-            artifacts.candidates, artifacts.cases, [invalid_merge],
-        )
-
-        self.assertEqual(set(ids), uncertain)
-        self.assertEqual([], groups)
-        self.assertEqual([], forms)
-
-    def test_all_explicit_relations_survive_top_k_truncation(self):
-        episodes = (1, 2, 3, 4)
-        raws = {episode: raw(episode, f"第{episode}位同名阿明出现。") for episode in episodes}
-        supplied = [
-            (episode, envelope(episode, raws[episode], [("characters", candidate(
-                "阿明", episode,
-                links=(("different_from", "阿明"),) if episode == 1 else (),
-            ))])) for episode in episodes
-        ]
-        rules = {**self.rules, "retrieval": {**self.rules["retrieval"], "topK": 1}}
-        artifacts = prepare_coreference_artifacts(
-            normalize_all(supplied, rules, raws), raws, rules,
-        )
-        explicit_negative = [
-            edge for edge in artifacts.retrieval_edges
-            if edge["score"] < 0
-            and any(channel["channel"] == "explicit_identity" for channel in edge["channels"])
-        ]
-        self.assertEqual(3, len(explicit_negative))
+        self.assertEqual(1, len(artifacts.cases))
+        self.assertEqual(len(episodes) - 1, len(artifacts.retrieval_edges))
+        self.assertTrue(all(edge["score"] == 100 for edge in artifacts.retrieval_edges))
+        self.assertTrue(all(
+            [channel["channel"] for channel in edge["channels"]] == ["name_alias"]
+            for edge in artifacts.retrieval_edges
+        ))
 
     def test_uncertain_candidate_is_not_assigned_a_formal_id(self):
         raws = {1: raw(1, "蒙面人走来。"), 50: raw(50, "蒙面人再次出现。")}
@@ -531,11 +522,50 @@ class AssetCoreferenceTests(unittest.TestCase):
         with self.assertRaises(AssetCoreferenceError):
             validate_candidate_analysis(value, raws[1], 1, self.rules)
         value = envelope(1, raws[1], [("characters", candidate("旅人", 1))])
+        value["candidates"]["characters"][0]["explicitIdentityLinks"] = []
+        with self.assertRaises(AssetCoreferenceError):
+            validate_candidate_analysis(value, raws[1], 1, self.rules)
+        value = envelope(1, raws[1], [("characters", candidate("旅人", 1))])
+        value["candidates"]["characters"][0]["proposedName"] = "Agent 编名"
+        with self.assertRaises(AssetCoreferenceError):
+            validate_candidate_analysis(value, raws[1], 1, self.rules)
+        value = envelope(1, raws[1], [("characters", candidate("旅人", 1))])
+        value["candidates"]["characters"][0]["aliases"] = []
+        with self.assertRaises(AssetCoreferenceError):
+            validate_candidate_analysis(value, raws[1], 1, self.rules)
+        value = envelope(1, raws[1], [("characters", candidate("旅人", 1))])
         value["candidates"]["characters"][0]["productionNotes"] = None
         with self.assertRaises(AssetCoreferenceError):
             validate_candidate_analysis(value, raws[1], 1, self.rules)
 
-    def test_confirmed_same_name_people_are_formally_disambiguated_without_shared_alias(self):
+    def test_name_claims_require_one_primary_then_unique_evidenced_aliases(self):
+        raws = {1: raw(1, "沈砚又被称作砚台。")}
+        value = envelope(1, raws[1], [("characters", candidate(
+            "沈砚", 1, aliases=("砚台",),
+        ))])
+        value["candidates"]["characters"][0]["nameClaims"][0]["role"] = "alias"
+        with self.assertRaisesRegex(AssetCoreferenceError, "第一项必须是 primary"):
+            validate_candidate_analysis(value, raws[1], 1, self.rules)
+
+        value = envelope(1, raws[1], [("characters", candidate(
+            "沈砚", 1, aliases=("砚台",),
+        ))])
+        value["candidates"]["characters"][0]["nameClaims"].append({
+            "text": "沈 砚", "role": "alias", "evidenceBlockIds": ["EP0001-B00001"],
+        })
+        with self.assertRaisesRegex(AssetCoreferenceError, "标准化后重复"):
+            validate_candidate_analysis(value, raws[1], 1, self.rules)
+
+        value = envelope(1, raws[1], [("characters", candidate(
+            "沈砚", 1, aliases=("砚台",),
+        ))])
+        value["candidates"]["characters"][0]["nameClaims"][1]["evidenceBlockIds"] = [
+            "EP0001-B99999",
+        ]
+        with self.assertRaisesRegex(AssetCoreferenceError, "必须引用本集原文"):
+            validate_candidate_analysis(value, raws[1], 1, self.rules)
+
+    def test_confirmed_same_name_people_keep_shared_alias_after_entity_split(self):
         raws = {1: raw(1, "阿明甲出现。"), 20: raw(20, "另一个阿明出现。")}
         supplied = [
             (episode, envelope(episode, raws[episode], [
@@ -558,7 +588,7 @@ class AssetCoreferenceTests(unittest.TestCase):
         names = [item["assetName"] for item in formal["characters"]]
         self.assertEqual(2, len(set(names)))
         self.assertTrue(all(name.startswith("阿明（第") for name in names))
-        self.assertTrue(all("阿明" not in item["aliases"] for item in formal["characters"]))
+        self.assertTrue(all("阿明" in item["aliases"] for item in formal["characters"]))
 
     def test_cross_category_upgrade_recompacts_formal_orders(self):
         raws = {1: raw(1, "旅人与韩烈同时出现。", "另一角色出现。")}
@@ -599,21 +629,21 @@ class AssetCoreferenceTests(unittest.TestCase):
         case = artifacts.cases[0]
         ids = [item["candidateId"] for item in case["candidates"]]
         decision = decision_for(case, [{"ids": ids, "forms": [ids]}])
-        decision["uncertainCandidates"] = [{
+        decision["uncertainIdentityCandidates"] = [{
             "candidateId": ids[0],
             "supportingEvidenceIds": [case["candidates"][0]["evidence"][0]["blockId"]],
         }]
         with self.assertRaises(AssetCoreferenceError):
             resolved_groups(artifacts.candidates, artifacts.cases, [decision])
 
-    def test_resolver_cannot_invent_a_canonical_name(self):
+    def test_resolver_rejects_the_removed_canonical_name_field(self):
         raws = {
             1: raw(1, "旅人右脸有一道刀疤。"),
             2: raw(2, "疤脸男人右面颊伤痕清晰可见。"),
         }
         supplied = [
             (episode, envelope(episode, raws[episode], [("characters", candidate(
-                name, episode,
+                name, episode, aliases=("旅人",) if episode == 2 else (),
             ))])) for episode, name in ((1, "旅人"), (2, "疤脸男人"))
         ]
         artifacts = prepare_coreference_artifacts(
@@ -665,6 +695,71 @@ class AssetCoreferenceTests(unittest.TestCase):
         self.assertNotEqual(mapping[ids[0]], mapping[ids[1]])
         self.assertEqual(entity_mapping[ids[0]], entity_mapping[ids[1]])
 
+    def test_unspecified_candidate_reuses_explicit_form_and_placeholder_is_ignored(self):
+        raws = {
+            1: raw(1, "苏绮穿象牙白长裙出现。"),
+            2: raw(2, "苏绮走进档案室。"),
+        }
+        supplied = [
+            (1, envelope(1, raws[1], [("characters", candidate(
+                "苏绮", 1, setting="苏绮穿象牙白长裙。",
+            ))])),
+            (2, envelope(2, raws[2], [("characters", candidate(
+                "苏绮", 2, visual_mode="unspecified",
+            ))])),
+        ]
+        analyses = normalize_all(supplied, self.rules, raws)
+        artifacts = prepare_coreference_artifacts(analyses, raws, self.rules)
+        case = artifacts.cases[0]
+        ids = [item["candidateId"] for item in case["candidates"]]
+
+        split = decision_for(case, [{"ids": ids, "forms": [[ids[0]], [ids[1]]]}])
+        with self.assertRaisesRegex(AssetCoreferenceError, "unspecified"):
+            resolved_groups(artifacts.candidates, artifacts.cases, [split])
+
+        reuse = decision_for(case, [{"ids": ids, "forms": [ids]}])
+        groups, forms, uncertain, decisions = resolved_groups(
+            artifacts.candidates, artifacts.cases, [reuse],
+        )
+        formal, mapping, _ = build_formal_assets(
+            artifacts.candidates, groups, forms, decisions,
+        )
+        self.assertFalse(uncertain)
+        self.assertEqual(mapping[ids[0]], mapping[ids[1]])
+        self.assertEqual(1, len(formal["characters"]))
+        self.assertEqual("苏绮穿象牙白长裙。", formal["characters"][0]["scriptSetting"])
+
+    def test_all_unspecified_candidates_can_only_keep_one_baseline_form(self):
+        raws = {
+            1: raw(1, "苏绮走进大厅。"),
+            2: raw(2, "苏绮再次出现。"),
+        }
+        supplied = [
+            (episode, envelope(episode, raws[episode], [("characters", candidate(
+                "苏绮", episode, visual_mode="unspecified",
+            ))])) for episode in (1, 2)
+        ]
+        analyses = normalize_all(supplied, self.rules, raws)
+        artifacts = prepare_coreference_artifacts(analyses, raws, self.rules)
+        case = artifacts.cases[0]
+        ids = [item["candidateId"] for item in case["candidates"]]
+        split = decision_for(case, [{"ids": ids, "forms": [[ids[0]], [ids[1]]]}])
+        with self.assertRaisesRegex(AssetCoreferenceError, "基准"):
+            resolved_groups(artifacts.candidates, artifacts.cases, [split])
+
+        reuse = decision_for(case, [{"ids": ids, "forms": [ids]}])
+        groups, forms, uncertain, decisions = resolved_groups(
+            artifacts.candidates, artifacts.cases, [reuse],
+        )
+        formal, _, _ = build_formal_assets(
+            artifacts.candidates, groups, forms, decisions,
+        )
+        self.assertFalse(uncertain)
+        self.assertEqual(1, len(formal["characters"]))
+        self.assertEqual(
+            UNSPECIFIED_VISUAL_SETTING, formal["characters"][0]["scriptSetting"],
+        )
+
     def test_visual_partition_must_exactly_cover_entity(self):
         raws = {1: raw(1, "韩烈出现。"), 2: raw(2, "韩烈再次出现。")}
         supplied = [
@@ -681,8 +776,11 @@ class AssetCoreferenceTests(unittest.TestCase):
         with self.assertRaisesRegex(AssetCoreferenceError, "精确覆盖"):
             resolved_groups(artifacts.candidates, artifacts.cases, [decision])
 
-    def test_cross_case_visual_reuse_and_new_form_conflict_defers_only_the_forms(self):
-        candidates = [{"candidateId": "one"}, {"candidateId": "two"}]
+    def test_cross_case_visual_conflict_keeps_identity_and_splits_forms(self):
+        candidates = [
+            {"candidateId": "one", "visualEvidenceMode": "explicit"},
+            {"candidateId": "two", "visualEvidenceMode": "explicit"},
+        ]
 
         def make_case(case_id):
             return {
@@ -692,6 +790,8 @@ class AssetCoreferenceTests(unittest.TestCase):
                     "category": "characters",
                     "proposedName": "韩烈",
                     "aliases": [],
+                    "visualEvidenceMode": "explicit",
+                    "evidenceBlockIds": [f"block-{candidate_id}"],
                     "evidence": [{"blockId": f"block-{candidate_id}"}],
                 } for candidate_id in ("one", "two")],
                 "retrievalEdges": [{
@@ -713,9 +813,190 @@ class AssetCoreferenceTests(unittest.TestCase):
             candidates, [reuse_case, split_case], [reuse, split],
         )
 
-        self.assertEqual({"one", "two"}, uncertain)
-        self.assertEqual([], groups)
-        self.assertEqual([], forms)
+        self.assertFalse(uncertain)
+        self.assertEqual(1, len(groups))
+        self.assertEqual({"one", "two"}, set(groups[0]))
+        self.assertEqual({("one",), ("two",)}, {tuple(group) for group in forms})
+
+    def test_semantic_bridge_only_adds_a_resolver_case_without_merging(self):
+        raws = {
+            1: raw(1, "黄铜钥匙被收进左靴。"),
+            2: raw(2, "十三号钥匙从左靴边露出。"),
+            3: raw(3, "仓库管理员拿着备用钥匙。"),
+        }
+        supplied = [
+            (1, envelope(1, raws[1], [("props", candidate(
+                "黄铜钥匙", 1, category="props", setting="刻有十三，收进左靴。",
+            ))])),
+            (2, envelope(2, raws[2], [("props", candidate(
+                "十三号钥匙", 2, category="props", setting="黄铜钥匙，从左靴边露出。",
+            ))])),
+            (3, envelope(3, raws[3], [("props", candidate(
+                "备用钥匙", 3, category="props", setting="仓库管理员持有的另一把钥匙。",
+            ))])),
+        ]
+        analyses = normalize_all(supplied, self.rules, raws)
+        exact = prepare_coreference_artifacts(analyses, raws, self.rules)
+        self.assertEqual(0, len(exact.retrieval_edges))
+        self.assertEqual(0, len(exact.cases))
+        packages = build_semantic_bridge_packages(
+            exact.candidates, exact.retrieval_edges, self.rules,
+        )
+        self.assertEqual(1, len(packages))
+        package = packages[0]
+        component_by_name = {
+            component["candidates"][0]["proposedName"]: component["componentId"]
+            for component in package["components"]
+        }
+        decision = {
+            "bridgeId": package["bridgeId"],
+            "bridgeGroups": [{"componentIds": [
+                component_by_name["黄铜钥匙"], component_by_name["十三号钥匙"],
+            ]}],
+            "aliasClaims": [],
+        }
+
+        bridged = prepare_coreference_artifacts(
+            analyses, raws, self.rules, [decision],
+        )
+
+        self.assertEqual(1, len(bridged.retrieval_edges))
+        self.assertEqual("semantic_bridge", bridged.retrieval_edges[0]["channels"][0]["channel"])
+        self.assertEqual(1, len(bridged.cases))
+        self.assertEqual(
+            {"黄铜钥匙", "十三号钥匙"},
+            {item["proposedName"] for item in bridged.cases[0]["candidates"]},
+        )
+        self.assertNotIn(
+            "备用钥匙",
+            {item["proposedName"] for item in bridged.cases[0]["candidates"]},
+        )
+
+    def test_semantic_alias_is_mapped_after_resolver_split_and_may_have_two_owners(self):
+        raws = {
+            1: raw(1, "沈砚在码头被人称作鸦先生。"),
+            2: raw(2, "顾长川在地下交易时也使用密名鸦先生。"),
+        }
+        supplied = [
+            (1, envelope(1, raws[1], [("characters", candidate(
+                "沈砚", 1, aliases=("鸦先生",),
+            ))])),
+            (2, envelope(2, raws[2], [("characters", candidate(
+                "顾长川", 2,
+            ))])),
+        ]
+        analyses = normalize_all(supplied, self.rules, raws)
+        exact = prepare_coreference_artifacts(analyses, raws, self.rules)
+        package = build_semantic_bridge_packages(
+            exact.candidates, exact.retrieval_edges, self.rules, analyses, raws,
+        )[0]
+        components = {
+            component["candidates"][0]["proposedName"]: component
+            for component in package["components"]
+        }
+        gu = components["顾长川"]["candidates"][0]
+        decision = {
+            "bridgeId": package["bridgeId"],
+            "bridgeGroups": [{"componentIds": [
+                components["沈砚"]["componentId"],
+                components["顾长川"]["componentId"],
+            ]}],
+            "aliasClaims": [{
+                "targetCandidateId": gu["candidateId"],
+                "alias": "鸦先生",
+                "claimType": "attested",
+                "context": "顾长川在地下交易中使用该密名",
+                "evidenceRefs": [gu["identityEvidence"][0]["refId"]],
+            }],
+        }
+
+        bridged = prepare_coreference_artifacts(
+            analyses, raws, self.rules, [decision],
+        )
+        self.assertEqual(1, len(bridged.cases))
+        case = bridged.cases[0]
+        resolver_decision = decision_for(case)  # 明确拆成两个主体
+        entity_groups, visual_groups, uncertain, normalized = resolved_groups(
+            bridged.candidates, bridged.cases, [resolver_decision],
+        )
+        formal, _, candidate_to_entity = build_formal_assets(
+            bridged.candidates, entity_groups, visual_groups, normalized,
+            bridged.alias_claims,
+        )
+
+        self.assertFalse(uncertain)
+        self.assertEqual(2, len(formal["characters"]))
+        self.assertTrue(all(
+            "鸦先生" in record["aliases"] for record in formal["characters"]
+        ))
+        ledger = build_initial_alias_ledger(
+            bridged.candidates, bridged.alias_claims, candidate_to_entity,
+            uncertain, [],
+        )
+        owners = {
+            claim["entityId"] for claim in ledger["claims"]
+            if claim["alias"] == "鸦先生"
+        }
+        self.assertEqual(2, len(owners))
+
+    def test_attested_semantic_alias_must_occur_in_its_evidence(self):
+        raws = {
+            1: raw(1, "沈砚出现。"),
+            2: raw(2, "顾长川出现。"),
+        }
+        supplied = [
+            (episode, envelope(episode, raws[episode], [("characters", candidate(
+                name, episode,
+            ))]))
+            for episode, name in ((1, "沈砚"), (2, "顾长川"))
+        ]
+        analyses = normalize_all(supplied, self.rules, raws)
+        exact = prepare_coreference_artifacts(analyses, raws, self.rules)
+        package = build_semantic_bridge_packages(
+            exact.candidates, exact.retrieval_edges, self.rules, analyses, raws,
+        )[0]
+        gu = next(
+            candidate
+            for component in package["components"]
+            for candidate in component["candidates"]
+            if candidate["proposedName"] == "顾长川"
+        )
+        with self.assertRaisesRegex(AssetCoreferenceError, "未在所引证据中出现"):
+            semantic_alias_claims([package], [{
+                "bridgeId": package["bridgeId"],
+                "bridgeGroups": [],
+                "aliasClaims": [{
+                    "targetCandidateId": gu["candidateId"],
+                    "alias": "鸦先生",
+                    "claimType": "attested",
+                    "context": "无直接证据的错误声明",
+                    "evidenceRefs": [gu["identityEvidence"][0]["refId"]],
+                }],
+            }])
+
+    def test_semantic_bridge_rejects_reusing_one_component_in_two_groups(self):
+        raws = {episode: raw(episode, f"角色{episode}出现。") for episode in (1, 2, 3)}
+        supplied = [
+            (episode, envelope(episode, raws[episode], [
+                ("characters", candidate(f"角色{episode}", episode)),
+            ])) for episode in raws
+        ]
+        exact = prepare_coreference_artifacts(
+            normalize_all(supplied, self.rules, raws), raws, self.rules,
+        )
+        package = build_semantic_bridge_packages(
+            exact.candidates, exact.retrieval_edges, self.rules,
+        )[0]
+        ids = [component["componentId"] for component in package["components"]]
+        with self.assertRaisesRegex(AssetCoreferenceError, "不得.*重复分组"):
+            validate_semantic_bridge_decision({
+                "bridgeId": package["bridgeId"],
+                "bridgeGroups": [
+                    {"componentIds": ids[:2]},
+                    {"componentIds": ids[1:]},
+                ],
+                "aliasClaims": [],
+            }, package)
 
 
 if __name__ == "__main__":

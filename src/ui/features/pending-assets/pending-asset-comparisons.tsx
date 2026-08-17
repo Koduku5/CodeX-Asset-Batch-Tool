@@ -8,6 +8,8 @@ import { RecordPreview } from "@/features/pending-assets/pending-asset-records"
 
 const RETRIEVAL_CHANNEL_LABELS: Record<string, string> = {
   name_alias: "名称/别名",
+  semantic_bridge: "跨集语义补漏",
+  residual_target: "脚本有限残余目标",
   structured_enum: "旧版结构化身份锚点",
   regex: "正则特征",
   explicit_identity: "原文明示身份",

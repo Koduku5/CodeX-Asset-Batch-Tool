@@ -102,9 +102,9 @@ const snapshot = ({ active = false, warning = false, observedAt = '2026-08-04T00
       known: true,
       state: 'ready',
       count: 1,
-      files: ['测试剧本.txt'],
-      filename: '测试剧本.txt',
-      label: '测试剧本.txt',
+      files: ['测试剧本.md'],
+      filename: '测试剧本.md',
+      label: '测试剧本.md',
       truncated: false
     },
     batch: {
@@ -178,9 +178,9 @@ test('screenplay snapshot exposes only bounded safe source names and rejects inc
     known: true,
     state: 'ready',
     count: 1,
-    files: ['测试剧本.txt'],
-    filename: '测试剧本.txt',
-    label: '测试剧本.txt',
+    files: ['测试剧本.md'],
+    filename: '测试剧本.md',
+    label: '测试剧本.md',
     truncated: false
   });
 

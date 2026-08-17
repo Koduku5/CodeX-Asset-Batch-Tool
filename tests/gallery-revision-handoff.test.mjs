@@ -14,7 +14,10 @@ const makeService = (status = 'ready') => createGalleryRevisionHandoffService({
   resolveNativeWorkerContext: async ({ projectId }) => ({
     projectId,
     projectRoot: path.resolve('fixture', projectId),
-    builtinImagegenSkillPath: path.resolve('skills', 'ka-builtin-imagegen', 'SKILL.md')
+    builtinImagegenSkillPath: path.resolve(
+      'skills', '.agents', 'skills', 'ka-builtin-imagegen', 'SKILL.md'
+    ),
+    softwareScriptsRoot: path.resolve('engine', 'scripts')
   }),
   getBatchStatus: async ({ projectId, batchId }) => ({
     projectId,
@@ -35,6 +38,7 @@ test('gallery revision handoff exposes one bounded batch without prompts or imag
   assert.match(handoff, /模式：revision-worker/u);
   assert.match(handoff, /get_next_image_revision_job\.mjs/u);
   assert.match(handoff, /--batch-id/u);
+  assert.match(handoff, /软件脚本根/u);
   assert.match(handoff, new RegExp(BATCH_ID, 'u'));
   assert.doesNotMatch(handoff, /PRIVATE_PROMPT|CHAR-0001_PRIVATE\.png/u);
 });
@@ -58,7 +62,10 @@ test('gallery revision handoff claims the persistent dispatch phase before expos
     resolveNativeWorkerContext: async ({ projectId }) => ({
       projectId,
       projectRoot: path.resolve('fixture', projectId),
-      builtinImagegenSkillPath: path.resolve('skills', 'ka-builtin-imagegen', 'SKILL.md')
+      builtinImagegenSkillPath: path.resolve(
+        'skills', '.agents', 'skills', 'ka-builtin-imagegen', 'SKILL.md'
+      ),
+      softwareScriptsRoot: path.resolve('engine', 'scripts')
     }),
     beginDispatch: async (input) => {
       calls.push(input);

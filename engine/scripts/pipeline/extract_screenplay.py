@@ -21,10 +21,10 @@ from source_manifest_protocol import (  # noqa: E402
 )
 from screenplay_cache import read_json, validate_existing_cache  # noqa: E402
 from candidate_checkpoint_reuse import reusable_candidate_episodes  # noqa: E402
-from screenplay_manifest import (  # noqa: E402
-    SCREENPLAY_MANIFEST_FILENAME,
-    make_screenplay_manifest,
-)
+from asset_coreference_storage import CoreferenceStorageError, ensure_coreference_cache_layout  # noqa: E402
+from screenplay_manifest import make_screenplay_manifest  # noqa: E402
+from project_storage_layout import initialize_empty_project_storage_layout, screenplay_storage_paths  # noqa: E402
+from screenplay_extraction_publication import prepare_episode_snapshot_publication  # noqa: E402
 from screenplay_sources import (  # noqa: E402
     EPISODE_RE,
     MAX_DISCOVERED_EPISODES,
@@ -33,7 +33,7 @@ from screenplay_sources import (  # noqa: E402
     canonical_json_sha256,
     chinese_number,
     read_docx,
-    read_txt,
+    read_text,
     split_episodes,
 )
 from screenplay_storage_layout import (  # noqa: E402
@@ -42,8 +42,8 @@ from screenplay_storage_layout import (  # noqa: E402
     screenplay_cache_layout_version,
 )
 
-
 def run_locked(skill_root: Path, files: list[Path], cache_dir: Path) -> None:
+    storage = screenplay_storage_paths(cache_dir)
     manifest = build_source_manifest(files)
     layout_version = screenplay_cache_layout_version(skill_root, cache_dir)
     previous_progress, previous_ownership_manifest = validate_existing_cache(
@@ -51,6 +51,7 @@ def run_locked(skill_root: Path, files: list[Path], cache_dir: Path) -> None:
         manifest,
         layout_version=layout_version,
     )
+    coreference_paths = ensure_coreference_cache_layout(cache_dir)
     previous_started_at = previous_progress.get("pipelineStartedAt")
     pipeline_started_at = (
         previous_started_at.strip()
@@ -63,7 +64,7 @@ def run_locked(skill_root: Path, files: list[Path], cache_dir: Path) -> None:
     total_paragraphs = 0
     total_characters = 0
     for source in files:
-        paragraphs = read_docx(source) if source.suffix.casefold() == ".docx" else read_txt(source)
+        paragraphs = read_docx(source) if source.suffix.casefold() == ".docx" else read_text(source)
         if not paragraphs:
             raise UserError(f"剧本“{source.name}”没有可读取的正文")
         total_paragraphs += len(paragraphs)
@@ -111,31 +112,17 @@ def run_locked(skill_root: Path, files: list[Path], cache_dir: Path) -> None:
     if build_source_manifest(current_files) != manifest:
         raise UserError("剧本文件在切分过程中发生变化，请关闭编辑窗口后重新运行")
 
-    raw_dir = cache_dir / "单集原文"
-    analysis_dir = cache_dir / "单集分析"
-    candidate_dir = cache_dir / "候选分析"
-    case_dir = cache_dir / "身份案件"
-    decision_dir = cache_dir / "身份回执"
-    registry_dir = cache_dir / "累计记录"
+    raw_dir = storage.episode_originals
+    analysis_dir = storage.episode_results
+    candidate_dir = coreference_paths.candidates
+    case_dir = coreference_paths.resolver_inputs
+    decision_dir = coreference_paths.resolver_receipts
+    registry_dir = storage.cumulative_records
     for directory in (raw_dir, analysis_dir, candidate_dir, case_dir, decision_dir, registry_dir):
         directory.mkdir(parents=True, exist_ok=True)
 
-    target_values: dict[Path, object] = {
-        raw_dir / f"第{episode:03d}集.json": record
-        for episode, record in sorted(discovered.items())
-    }
-    episode_manifest = [
-        {
-            "episode": episode,
-            "sha256": canonical_json_sha256(record),
-        }
-        for episode, record in sorted(discovered.items())
-    ]
-    expected_files = {f"第{episode:03d}集.json" for episode in discovered}
-    stale_paths = tuple(
-        stale_path
-        for stale_path in raw_dir.glob("第*集.json")
-        if stale_path.name not in expected_files
+    target_values, episode_manifest, stale_paths = prepare_episode_snapshot_publication(
+        discovered, raw_dir,
     )
 
     defaults = {
@@ -150,13 +137,16 @@ def run_locked(skill_root: Path, files: list[Path], cache_dir: Path) -> None:
         path = registry_dir / name
         if not path.exists():
             target_values[path] = value
-    overview_path = cache_dir / "世界观总览.json"
+    overview_path = storage.world_overview
     if not overview_path.exists():
         target_values[overview_path] = {"content": ""}
-    pending_path = cache_dir / "待确认记录.json"
+    pending_path = storage.pending_records
     if not pending_path.exists():
         target_values[pending_path] = []
-    pagination_path = cache_dir / "世界观分页进度.json"
+    alias_ledger_path = coreference_paths.alias_ledger
+    if not alias_ledger_path.exists():
+        target_values[alias_ledger_path] = {"version": 1, "claims": []}
+    pagination_path = storage.world_pagination_progress
     if not pagination_path.exists():
         target_values[pagination_path] = {
             "factsFingerprint": "",
@@ -166,24 +156,32 @@ def run_locked(skill_root: Path, files: list[Path], cache_dir: Path) -> None:
             "nextOffset": 0,
             "complete": False,
         }
-    for name, value in {
-        "出图队列.json": {"version": 4, "items": []},
-        "出图进度.json": {"version": 3, "items": {}},
+    for path, value in {
+        storage.image_queue: {"version": 4, "items": []},
+        storage.image_progress: {"version": 3, "items": {}},
     }.items():
-        path = cache_dir / name
         if not path.exists():
             target_values[path] = value
 
     protocol_version = previous_progress.get("analysisProtocolVersion")
-    # Completed legacy analyses remain readable and should not be destroyed
-    # merely because new projects use protocol v2. The worker retains its v1
-    # execution path; only a fresh/incomplete split is migrated to v2.
+    # Completed legacy analyses remain readable and should not be destroyed.
+    # Incomplete legacy analyses must restart on protocol v2; the worker no
+    # longer has a v1 SDK Prompt path.
     completed_value = previous_progress.get("completedEpisodes", [])
     completed = (
         sorted({item for item in completed_value if type(item) is int and item in discovered})
         if isinstance(completed_value, list)
         else []
     )
+    if (
+        protocol_version not in {None, 2}
+        and completed
+        and len(completed) != len(discovered)
+    ):
+        raise UserError(
+            "项目包含未完成的旧版逐集分析；请先备份并运行“清空Cache.cmd”后重新切分，"
+            "软件不会继续调用旧版 SDK Prompt"
+        )
     for episode in completed:
         old_raw_path = raw_dir / f"第{episode:03d}集.json"
         old_analysis_path = analysis_dir / f"第{episode:03d}集.json"
@@ -222,13 +220,13 @@ def run_locked(skill_root: Path, files: list[Path], cache_dir: Path) -> None:
     if build_source_manifest(current_files) != manifest:
         raise UserError("剧本文件在切分写入期间发生变化，请清空 Cache 后重新运行")
     updated_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
-    target_values[cache_dir / SCREENPLAY_MANIFEST_FILENAME] = make_screenplay_manifest(
+    target_values[storage.manifest] = make_screenplay_manifest(
         manifest,
         updated_at,
         previous_ownership_manifest,
         layout_version=layout_version,
     )
-    target_values[cache_dir / "阅读进度.json"] = {
+    target_values[storage.reading_progress] = {
         "sources": [path.name for path in files],
         "sourceManifest": manifest,
         "episodeManifest": episode_manifest,
@@ -245,6 +243,9 @@ def run_locked(skill_root: Path, files: list[Path], cache_dir: Path) -> None:
         "coreferenceStatus": "complete" if len(completed) == len(discovered) else "not_started",
         "coreferenceCaseTotal": 0,
         "coreferenceCompletedCaseCount": 0,
+        "residualStatus": "complete" if len(completed) == len(discovered) else "not_started",
+        "residualCaseTotal": 0,
+        "residualCompletedCaseCount": 0,
         "lastCompletedEpisode": max(completed) if completed else None,
         "currentEpisode": None,
         "currentStartedAt": None,
@@ -262,7 +263,6 @@ def run_locked(skill_root: Path, files: list[Path], cache_dir: Path) -> None:
     )
     print(json.dumps({"ok": True, "sources": len(files), "episodes": sorted(discovered)}, ensure_ascii=False))
 
-
 def main() -> None:
     if len(sys.argv) != 2:
         raise UserError("用法：extract_screenplay.py <skill-root>")
@@ -271,7 +271,10 @@ def main() -> None:
     skill_root, files = validate_root_and_sources(sys.argv[1])
     try:
         cache_dir = resolve_screenplay_cache_root(skill_root)
+        initialize_empty_project_storage_layout(cache_dir)
     except ScreenplayStorageLayoutError as exc:
+        raise UserError(str(exc)) from None
+    except ValueError as exc:
         raise UserError(str(exc)) from None
     lock = acquire_pipeline_lock(
         cache_dir,
@@ -289,7 +292,7 @@ def main() -> None:
 if __name__ == "__main__":
     try:
         main()
-    except (UserError, ProtocolError) as exc:
+    except (UserError, CoreferenceStorageError, ProtocolError) as exc:
         print(f"错误：{exc}", file=sys.stderr)
         raise SystemExit(1) from None
     except Exception as exc:

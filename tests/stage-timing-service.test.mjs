@@ -30,7 +30,7 @@ test('stage timing service persists owned project state and restores it', async 
     stages: { analysis: 5673, 'world-overview': 473 }
   });
   assert.deepEqual(saved.stages, { analysis: 5673, 'world-overview': 473 });
-  assert.deepEqual(JSON.parse(await readFile(path.join(root, 'state', 'metrics', STAGE_TIMING_FILENAME), 'utf8')), {
+  assert.deepEqual(JSON.parse(await readFile(path.join(root, '.ka', 'state', 'metrics', STAGE_TIMING_FILENAME), 'utf8')), {
     version: 1,
     updatedAt: '2026-08-07T12:00:00.000Z',
     stages: { analysis: 5673, 'world-overview': 473 }

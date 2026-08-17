@@ -9,6 +9,7 @@ import {
 } from '../../engine/scripts/lib/pipeline-runtime/transaction-protocol.mjs';
 import { parseExternalAssetWorkbook } from '../../engine/scripts/lib/workbook/external-asset-registration.mjs';
 import { resolveProjectScreenplayRoot } from './project-storage/layout.mjs';
+import { screenplayStoragePaths } from '../../engine/scripts/lib/project-storage-layout.mjs';
 
 export const MAX_EXTERNAL_ASSET_WORKBOOK_BYTES = 50 * 1024 * 1024;
 const MAX_QUEUE_BYTES = 64 * 1024 * 1024;
@@ -198,7 +199,8 @@ export const createExternalAssetRegistrationService = ({
       } catch (error) {
         transactionFailure('recovery', error);
       }
-      const queuePath = join(cacheRoot, '出图队列.json');
+      const storage = screenplayStoragePaths(cacheRoot);
+      const queuePath = storage.imageQueue;
       const previousQueue = await readExistingQueue(projectRoot, queuePath);
       const nextQueue = {
         ...(previousQueue.value ?? { version: 4, items: [] }),
@@ -215,8 +217,8 @@ export const createExternalAssetRegistrationService = ({
       try {
         await transactionalCommit(cacheRoot, 'external_asset_registration', new Map(), {
           operations: [
-            { action: 'delete', target: join(cacheRoot, '内置提示词预设.json') },
-            { action: 'delete', target: join(cacheRoot, '提示词分支匹配.json') },
+            { action: 'delete', target: storage.builtinPromptPreset },
+            { action: 'delete', target: storage.promptBranchMatches },
             {
               action: 'write-json',
               target: queuePath,

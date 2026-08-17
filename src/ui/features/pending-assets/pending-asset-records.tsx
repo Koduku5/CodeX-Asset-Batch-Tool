@@ -58,7 +58,7 @@ export function RecordPreview({ title, category, record, empty, sharedValues = [
                 {Array.isArray(record.aliases) && record.aliases.length
                   ? record.aliases.map((alias: string) => {
                     const isShared = shared.has(alias.replace(/\s+/gu, "").toLocaleLowerCase())
-                    return <Badge key={alias} variant={isShared ? "warning" : "muted"}>{isShared ? `别名冲突：${alias}` : alias}</Badge>
+                    return <Badge key={alias} variant={isShared ? "warning" : "muted"}>{isShared ? `共同召回线索：${alias}` : alias}</Badge>
                   })
                   : <span className="text-muted-foreground">无</span>}
               </div>

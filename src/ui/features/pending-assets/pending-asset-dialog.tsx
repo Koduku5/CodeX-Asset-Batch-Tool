@@ -392,7 +392,7 @@ export function PendingAssetDialog({
                       {current.status === "resolved" && <Badge variant="success">决定已暂存</Badge>}
                     </div>
                     <p className="text-xs leading-relaxed text-muted-foreground">
-                      系统通过名称、别名、正则特征或原文明示关系召回了可能相关的对象，但证据不足以自动定案。请核对两侧原文证据和身份事实后再选择处理方式。
+                      系统通过精确名称/别名、跨集语义补漏或脚本生成的有限残余目标，将可能相关的对象送入同一身份案件。若证据仍不足以自动定案，请核对两侧原文证据和身份事实后再选择处理方式。
                     </p>
                     {anchoredTarget && (
                       <div className="rounded-lg border border-info/35 bg-info/8 px-3 py-2 text-xs leading-relaxed">
@@ -414,12 +414,12 @@ export function PendingAssetDialog({
                       return (
                         <div key={targetKey(target)} className="space-y-2 rounded-xl border bg-muted/10 p-3">
                           <div className="flex flex-wrap items-center gap-2">
-                            {sharedValues.map((value) => <Badge key={value} variant="warning">别名冲突：{value}</Badge>)}
+                            {sharedValues.map((value) => <Badge key={value} variant="warning">共同召回线索：{value}</Badge>)}
                             <span className="text-[11px] text-muted-foreground">两侧事实可能来自不同集数，仅供核对人物身份，不作为冲突判定。</span>
                           </div>
                           <div className="grid gap-3 xl:grid-cols-2">
                             <RecordPreview title={`当前待确认：${current.candidate}`} category={current.proposedCategory} record={current.draftAsset} sharedValues={sharedValues} tone="pending" />
-                            <RecordPreview title={`事实冲突项：${target.assetName}`} category={target.category} record={target.record} sharedValues={sharedValues} tone="conflict" />
+                            <RecordPreview title={`关联候选：${target.assetName}`} category={target.category} record={target.record} sharedValues={sharedValues} tone="conflict" />
                           </div>
                         </div>
                       )
@@ -480,7 +480,7 @@ export function PendingAssetDialog({
                               ? `保存后修改的是所选正式资产 ${targetDisplayId(selectedTarget)}，${current.candidate}草稿将归并到该资产。`
                               : decision === "new_form"
                                 ? `保存后保留目标实体关系，但使用 ${current.candidate} 的当前草稿建立全新视觉资产，不覆盖目标形态。`
-                                : `保存后按 ${current.candidate} 建立全新实体；右侧事实冲突项不会被修改。`}
+                                : `保存后按 ${current.candidate} 建立全新实体；右侧关联候选不会被修改。`}
                           </p>
                         </div>
                         <Badge variant={decision === "merge" ? "warning" : "success"}>

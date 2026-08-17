@@ -103,7 +103,7 @@ const deletedProjectDto = (value) => {
 const screenplayDto = (value) => {
   exactKeys(value, ['projectId', 'filename', 'size'], [], 'screenplay');
   const filename = shortText(value.filename, 'filename', 180);
-  if (!/\.(?:txt|docx)$/iu.test(filename) || /[\\/]/u.test(filename)) fail('INVALID_RESPONSE', '剧本文件名无效');
+  if (!/\.(?:txt|md|docx)$/iu.test(filename) || /[\\/]/u.test(filename)) fail('INVALID_RESPONSE', '剧本文件名无效');
   if (!Number.isSafeInteger(value.size) || value.size <= 0 || value.size > MAX_SCREENPLAY_BYTES) {
     fail('INVALID_RESPONSE', '剧本大小无效');
   }
@@ -196,8 +196,8 @@ const displayNameInput = (value) => {
 const screenplayInput = (file) => {
   if (!file || typeof file !== 'object') fail('INVALID_SCREENPLAY', '请选择剧本文件');
   const filename = String(file.name || '');
-  if (!filename || filename.length > 180 || /[\\/\u0000-\u001f\u007f]/u.test(filename) || !/\.(?:txt|docx)$/iu.test(filename)) {
-    fail('INVALID_SCREENPLAY', '只允许导入文件名安全的 TXT 或 DOCX 剧本');
+  if (!filename || filename.length > 180 || /[\\/\u0000-\u001f\u007f]/u.test(filename) || !/\.(?:txt|md|docx)$/iu.test(filename)) {
+    fail('INVALID_SCREENPLAY', '只允许导入文件名安全的 TXT、Markdown 或 DOCX 剧本');
   }
   if (!Number.isSafeInteger(file.size) || file.size <= 0 || file.size > MAX_SCREENPLAY_BYTES) {
     fail('INVALID_SCREENPLAY', '剧本必须非空且不超过 200 MiB');

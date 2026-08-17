@@ -1,12 +1,12 @@
 import { fileURLToPath } from 'node:url';
 
+import { DEFAULT_SOFTWARE_SKILLS_REGISTRY_PATH } from '../software-skill-layout.mjs';
+
 const CODEX_AGENT_WORKER_PATH = fileURLToPath(
   new URL('../codex-agent-worker.mjs', import.meta.url)
 );
 
-export const DEFAULT_PIPELINE_SKILL_PATH = fileURLToPath(
-  new URL('../../../skills/ka-script-pipeline/SKILL.md', import.meta.url)
-);
+export { DEFAULT_SOFTWARE_SKILLS_REGISTRY_PATH };
 
 const PIPELINE_STAGE_BY_ACTION = Object.freeze({
   'environment-check': 'split',
@@ -25,13 +25,20 @@ const PIPELINE_STAGE_BY_ACTION = Object.freeze({
   'run-excel-stage': 'excel'
 });
 
-const makeCodexAgentCommand = (action, projectRoot, pipelineSkillPath, runtimeConfig) => ({
+const makeCodexAgentCommand = (
+  action,
+  projectRoot,
+  softwareSkillsRegistryPath,
+  softwareScriptsRoot,
+  runtimeConfig
+) => ({
   executable: process.execPath,
   arguments: [
     CODEX_AGENT_WORKER_PATH,
     action,
     projectRoot,
-    pipelineSkillPath,
+    softwareSkillsRegistryPath,
+    softwareScriptsRoot,
     runtimeConfig?.model ?? '',
     runtimeConfig?.reasoningEffort ?? '',
     String(runtimeConfig?.analysisConcurrency ?? 3)
@@ -54,6 +61,8 @@ const BASE_ACTION_SPECS = Object.freeze({
           'Bypass',
           '-File',
           environmentCheck,
+          '-ProjectRoot',
+          projectRoot,
           '-NoInstall'
         ],
         cwd: projectRoot
@@ -112,6 +121,8 @@ const BASE_ACTION_SPECS = Object.freeze({
           'Bypass',
           '-File',
           nodeRunner,
+          '-ProjectRoot',
+          projectRoot,
           buildWorkbook,
           projectRoot
         ],
@@ -134,6 +145,8 @@ const BASE_ACTION_SPECS = Object.freeze({
           'Bypass',
           '-File',
           nodeRunner,
+          '-ProjectRoot',
+          projectRoot,
           buildImageQueue,
           projectRoot
         ],
@@ -142,49 +155,58 @@ const BASE_ACTION_SPECS = Object.freeze({
     }
   }),
   'analyze-screenplay': Object.freeze({
-    requiresPipelineSkill: true,
+    requiresSoftwareSkills: true,
     requiredFiles: Object.freeze([
       Object.freeze(['scripts', 'commands', 'node.ps1']),
       Object.freeze(['scripts', 'commands', 'python.ps1']),
-      Object.freeze(['scripts', 'pipeline', 'update_analysis_progress.mjs']),
-      Object.freeze(['scripts', 'pipeline', 'write_episode_analysis.py']),
-      Object.freeze(['scripts', 'pipeline', 'query_asset_records.py']),
-      Object.freeze(['scripts', 'pipeline', 'sync_episode_analysis.py']),
       Object.freeze(['scripts', 'pipeline', 'write_episode_candidates.py']),
       Object.freeze(['scripts', 'pipeline', 'inspect_episode_candidates.py']),
       Object.freeze(['scripts', 'pipeline', 'update_parallel_analysis_progress.py']),
+      Object.freeze(['scripts', 'pipeline', 'prepare_semantic_bridge.py']),
+      Object.freeze(['scripts', 'pipeline', 'write_semantic_bridge_decision.py']),
       Object.freeze(['scripts', 'pipeline', 'prepare_asset_coreference.py']),
       Object.freeze(['scripts', 'pipeline', 'write_coreference_decision.py']),
+      Object.freeze(['scripts', 'pipeline', 'prepare_residual_cases.py']),
+      Object.freeze(['scripts', 'pipeline', 'write_residual_coreference_decision.py']),
       Object.freeze(['scripts', 'pipeline', 'finalize_asset_coreference.py']),
       Object.freeze(['assets', '剧本分析', '候选召回规则.json'])
     ]),
-    makeCommands(projectRoot, _runtimeFiles, pipelineSkillPath, taskOptions) {
-      return [makeCodexAgentCommand('analyze-screenplay', projectRoot, pipelineSkillPath, taskOptions.runtimeConfig)];
+    makeCommands(projectRoot, _runtimeFiles, softwareSkillsRegistryPath, taskOptions) {
+      return [makeCodexAgentCommand(
+        'analyze-screenplay', projectRoot, softwareSkillsRegistryPath,
+        taskOptions.softwareScriptsRoot, taskOptions.runtimeConfig
+      )];
     }
   }),
   'build-world-overview': Object.freeze({
-    requiresPipelineSkill: true,
+    requiresSoftwareSkills: true,
     requiredFiles: Object.freeze([
       Object.freeze(['scripts', 'commands', 'python.ps1']),
       Object.freeze(['scripts', 'pipeline', 'page_world_records.py']),
       Object.freeze(['scripts', 'pipeline', 'finalize_world_overview.py'])
     ]),
-    makeCommands(projectRoot, _runtimeFiles, pipelineSkillPath, taskOptions) {
-      return [makeCodexAgentCommand('build-world-overview', projectRoot, pipelineSkillPath, taskOptions.runtimeConfig)];
+    makeCommands(projectRoot, _runtimeFiles, softwareSkillsRegistryPath, taskOptions) {
+      return [makeCodexAgentCommand(
+        'build-world-overview', projectRoot, softwareSkillsRegistryPath,
+        taskOptions.softwareScriptsRoot, taskOptions.runtimeConfig
+      )];
     }
   }),
   'complete-asset-visual-specs': Object.freeze({
-    requiresPipelineSkill: true,
+    requiresSoftwareSkills: true,
     requiredFiles: Object.freeze([
       Object.freeze(['scripts', 'commands', 'python.ps1']),
       Object.freeze(['scripts', 'pipeline', 'asset_visual_specs.py'])
     ]),
-    makeCommands(projectRoot, _runtimeFiles, pipelineSkillPath, taskOptions) {
-      return [makeCodexAgentCommand('complete-asset-visual-specs', projectRoot, pipelineSkillPath, taskOptions.runtimeConfig)];
+    makeCommands(projectRoot, _runtimeFiles, softwareSkillsRegistryPath, taskOptions) {
+      return [makeCodexAgentCommand(
+        'complete-asset-visual-specs', projectRoot, softwareSkillsRegistryPath,
+        taskOptions.softwareScriptsRoot, taskOptions.runtimeConfig
+      )];
     }
   }),
   'classify-prompt-branches': Object.freeze({
-    requiresPipelineSkill: true,
+    requiresSoftwareSkills: true,
     requiredFiles: Object.freeze([
       Object.freeze(['scripts', 'commands', 'node.ps1']),
       Object.freeze(['scripts', 'pipeline', 'build_image_queue.mjs']),
@@ -193,8 +215,11 @@ const BASE_ACTION_SPECS = Object.freeze({
       Object.freeze(['assets', '图片生成', 'prompts', 'modifiers', 'condition-modules-v1.json']),
       Object.freeze(['输出', '剧本资产制表.xlsx'])
     ]),
-    makeCommands(projectRoot, _runtimeFiles, pipelineSkillPath, taskOptions) {
-      return [makeCodexAgentCommand('classify-prompt-branches', projectRoot, pipelineSkillPath, taskOptions.runtimeConfig)];
+    makeCommands(projectRoot, _runtimeFiles, softwareSkillsRegistryPath, taskOptions) {
+      return [makeCodexAgentCommand(
+        'classify-prompt-branches', projectRoot, softwareSkillsRegistryPath,
+        taskOptions.softwareScriptsRoot, taskOptions.runtimeConfig
+      )];
     }
   })
 });
@@ -225,7 +250,7 @@ const ANALYZE_SCREENPLAY_STEPS = Object.freeze(['split', 'analyze-screenplay']);
 const SCOPED_WORKBOOK_FINALIZE_SPEC = Object.freeze({
   pipelineStage: 'excel',
   requiredFiles: BASE_ACTION_SPECS['validate-and-build-workbook'].requiredFiles,
-  makeCommands(projectRoot, [pythonRunner, validateRecords, nodeRunner, buildWorkbook], _pipelineSkillPath, taskOptions) {
+  makeCommands(projectRoot, [pythonRunner, validateRecords, nodeRunner, buildWorkbook], _softwareSkillsRegistryPath, taskOptions) {
     return [{
       executable: 'powershell.exe',
       arguments: [
@@ -237,7 +262,7 @@ const SCOPED_WORKBOOK_FINALIZE_SPEC = Object.freeze({
       executable: 'powershell.exe',
       arguments: [
         '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File',
-        nodeRunner, buildWorkbook, projectRoot,
+        nodeRunner, '-ProjectRoot', projectRoot, buildWorkbook, projectRoot,
         `--episode-start=${taskOptions.workbookEpisodeStart}`,
         `--episode-end=${taskOptions.workbookEpisodeEnd}`,
         `--asset-types=${taskOptions.workbookAssetTypes.join(',')}`
@@ -279,9 +304,9 @@ const makeSequencedActionSpec = (actions) => {
     spec: typeof action === 'string' ? BASE_ACTION_SPECS[action] : action
   })));
   return Object.freeze({
-    requiresPipelineSkill: steps.some(({ spec }) => spec.requiresPipelineSkill),
+    requiresSoftwareSkills: steps.some(({ spec }) => spec.requiresSoftwareSkills),
     requiredFiles: Object.freeze(steps.flatMap(({ spec }) => spec.requiredFiles)),
-    makeCommands(projectRoot, runtimeFiles, pipelineSkillPath, taskOptions) {
+    makeCommands(projectRoot, runtimeFiles, softwareSkillsRegistryPath, taskOptions) {
       let offset = 0;
       return steps.flatMap(({ id, spec }) => {
         const stepFiles = runtimeFiles.slice(offset, offset + spec.requiredFiles.length);
@@ -290,7 +315,7 @@ const makeSequencedActionSpec = (actions) => {
         const pipelineStage = id === 'environment-check'
           ? null
           : spec.pipelineStage ?? PIPELINE_STAGE_BY_ACTION[id] ?? null;
-        return spec.makeCommands(projectRoot, stepFiles, pipelineSkillPath, taskOptions)
+        return spec.makeCommands(projectRoot, stepFiles, softwareSkillsRegistryPath, taskOptions)
           .map((command) => pipelineStage ? { ...command, pipelineStage } : command);
       });
     }

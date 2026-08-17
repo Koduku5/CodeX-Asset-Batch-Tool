@@ -14,8 +14,13 @@ import {
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 import { writeJsonFileAtomic } from './storage/atomic-json-file.mjs';
+import {
+  canonicalSoftwareScriptsRoot,
+  resolveSoftwareScriptFile
+} from './software-runtime-layout.mjs';
 
 export const REFERENCE_INDEX_VERSION = 1;
+export const REFERENCE_INDEX_FILENAME = '索引.json';
 export const MAX_REFERENCE_IMAGE_BYTES = 20 * 1024 * 1024;
 export const MAX_REFERENCE_IMAGE_PIXELS = 24 * 1024 * 1024;
 export const REFERENCE_STYLES = Object.freeze(['anime', 'cg', 'live-action']);
@@ -29,6 +34,7 @@ const REFERENCE_ID_PATTERN = /^ref-[a-f0-9]{64}$/u;
 const STORED_IMAGE_PATTERN = /^[a-f0-9]{64}\.png$/u;
 const DELETE_QUARANTINE_PATTERN = /^\.deleting-(ref-[a-f0-9]{64})-([a-f0-9-]{36})\.png$/u;
 const STALE_UPLOAD_PATTERN = /^\.(?:upload-[a-f0-9-]{36}\.(?:png|jpe?g|bmp|webp)|normalized-[a-f0-9-]{36}\.png)$/u;
+const LEGACY_REFERENCE_INDEX_FILENAME = '提示词参考图索引.json';
 const SAFE_ENVIRONMENT_KEYS = Object.freeze([
   'ALLUSERSPROFILE', 'APPDATA', 'COMSPEC', 'HOMEDRIVE', 'HOMEPATH', 'LOCALAPPDATA',
   'NUMBER_OF_PROCESSORS', 'OS', 'PATH', 'PATHEXT', 'PROCESSOR_ARCHITECTURE',
@@ -48,6 +54,11 @@ export class ReferenceImageStoreError extends Error {
 const fail = (code, message, options) => {
   throw new ReferenceImageStoreError(code, message, options);
 };
+
+const lstatOrNull = async (target) => lstat(target).catch((error) => {
+  if (error?.code === 'ENOENT') return null;
+  throw error;
+});
 
 const samePath = (left, right) => process.platform === 'win32'
   ? String(left).toLowerCase() === String(right).toLowerCase()
@@ -323,17 +334,39 @@ export function createReferenceImageStore({
   };
 
   const getContext = async (projectId, { materialize = false } = {}) => {
-    if (materialize) await materializeProjectRuntime({ projectId });
+    const runtime = materialize ? await materializeProjectRuntime({ projectId }) : null;
     const projectRoot = await canonicalProjectRoot(rootFromResolution(await resolveProjectRoot(projectId)));
+    let scriptsRoot = null;
+    if (runtime) {
+      try {
+        scriptsRoot = await canonicalSoftwareScriptsRoot(runtime?.scriptsRoot, { projectRoot });
+      } catch (error) {
+        fail('REFERENCE_RUNTIME_UNAVAILABLE', '参考图处理的软件脚本根不可用', { status: 503, cause: error });
+      }
+    }
     const cacheRoot = join(projectRoot, 'cache');
     await assertSafePath(projectRoot, cacheRoot, { mustExist: true });
     const storeRoot = join(cacheRoot, '内置参考图');
-    const indexPath = join(cacheRoot, '提示词参考图索引.json');
+    const indexPath = join(storeRoot, REFERENCE_INDEX_FILENAME);
+    const legacyIndexPath = join(cacheRoot, LEGACY_REFERENCE_INDEX_FILENAME);
     await assertSafePath(projectRoot, storeRoot);
     await assertSafePath(projectRoot, indexPath);
+    await assertSafePath(projectRoot, legacyIndexPath);
     await mkdir(storeRoot, { recursive: true });
     await assertSafePath(projectRoot, storeRoot, { mustExist: true });
-    return { projectRoot, cacheRoot, storeRoot, indexPath };
+    const [indexInfo, legacyIndexInfo] = await Promise.all([
+      lstatOrNull(indexPath), lstatOrNull(legacyIndexPath)
+    ]);
+    if (indexInfo && legacyIndexInfo) {
+      fail('REFERENCE_INDEX_CONFLICT', '新旧参考图索引同时存在', { status: 409 });
+    }
+    for (const info of [indexInfo, legacyIndexInfo]) {
+      if (info && (!info.isFile() || info.isSymbolicLink())) {
+        fail('REFERENCE_PATH_UNSAFE', '参考图索引路径不安全', { status: 409 });
+      }
+    }
+    if (!indexInfo && legacyIndexInfo) await renameImpl(legacyIndexPath, indexPath);
+    return { projectRoot, scriptsRoot, cacheRoot, storeRoot, indexPath };
   };
 
   const importImage = ({ projectId, styleId, sheetName, filename, stream }) => withProjectWrite(projectId, async () => {
@@ -356,10 +389,8 @@ export function createReferenceImageStore({
       if (typeof normalizeImageImpl === 'function') {
         await normalizeImageImpl({ source: uploadPath, destination: normalizedPath, projectRoot: context.projectRoot });
       } else {
-        const pythonRunner = join(context.projectRoot, 'scripts', 'commands', 'python.ps1');
-        const normalizer = join(context.projectRoot, 'scripts', 'pipeline', 'normalize_reference_image.py');
-        await assertSafePath(context.projectRoot, pythonRunner, { mustExist: true, file: true });
-        await assertSafePath(context.projectRoot, normalizer, { mustExist: true, file: true });
+        const pythonRunner = await resolveSoftwareScriptFile(context.scriptsRoot, ['commands', 'python.ps1']);
+        const normalizer = await resolveSoftwareScriptFile(context.scriptsRoot, ['pipeline', 'normalize_reference_image.py']);
         await runFixedCommand({
           executable: 'powershell.exe',
           arguments: [
@@ -370,11 +401,14 @@ export function createReferenceImageStore({
           spawnImpl,
           environment
         });
-        const nodeRunner = join(context.projectRoot, 'scripts', 'commands', 'node.ps1');
-        const validator = join(context.projectRoot, 'scripts', 'pipeline', 'validate_reference_image.mjs');
+        const nodeRunner = await resolveSoftwareScriptFile(context.scriptsRoot, ['commands', 'node.ps1']);
+        const validator = await resolveSoftwareScriptFile(context.scriptsRoot, ['pipeline', 'validate_reference_image.mjs']);
         await runFixedCommand({
           executable: 'powershell.exe',
-          arguments: ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', nodeRunner, validator, normalizedPath],
+          arguments: [
+            '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File',
+            nodeRunner, '-ProjectRoot', context.projectRoot, validator, normalizedPath
+          ],
           cwd: context.projectRoot,
           spawnImpl,
           environment

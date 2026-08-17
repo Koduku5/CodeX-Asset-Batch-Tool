@@ -5,6 +5,7 @@ import {
   acquirePipelineLock,
   releasePipelineLock,
 } from "../lock-protocol.mjs";
+import { screenplayStoragePaths } from "../../project-storage-layout.mjs";
 
 export const PIPELINE_TRANSACTION_GUARD_NAME = ".pipeline.transaction.lock";
 
@@ -46,10 +47,21 @@ const readJson = async (target) => {
   }
 };
 
+const mutationPathForGuard = (guard) => {
+  if (guard.mutationPath) return guard.mutationPath;
+  const guardDirectory = path.dirname(guard.guardPath);
+  if (path.basename(guardDirectory) === "locks"
+    && path.basename(path.dirname(guardDirectory)) === ".runtime") {
+    const cacheRoot = path.dirname(path.dirname(guardDirectory));
+    return screenplayStoragePaths(cacheRoot).mutationLock;
+  }
+  return path.join(guardDirectory, LOCK_MUTATION_GUARD_NAME);
+};
+
 const captureOwnedMutationGuard = async (guard) => {
   if (guard.mutationToken) return;
   const { guardPath } = guard;
-  const mutationPath = path.join(path.dirname(guardPath), LOCK_MUTATION_GUARD_NAME);
+  const mutationPath = mutationPathForGuard(guard);
   const mutation = await readJson(mutationPath);
   if (mutation === null) return;
   if (mutation.kind !== "lock_mutation"
@@ -67,7 +79,7 @@ const captureOwnedMutationGuard = async (guard) => {
 
 const cleanCapturedMutationGuard = async (guard) => {
   if (!guard.mutationToken) return;
-  const mutationPath = path.join(path.dirname(guard.guardPath), LOCK_MUTATION_GUARD_NAME);
+  const mutationPath = mutationPathForGuard(guard);
   const current = await readJson(mutationPath);
   if (current === null) {
     guard.mutationToken = null;
@@ -162,7 +174,7 @@ const makePendingReleaseError = (evidence) => {
 };
 
 export const getPipelineTransactionGuardReleaseEvidence = (cacheRoot) => {
-  const key = guardKey(path.resolve(cacheRoot, PIPELINE_TRANSACTION_GUARD_NAME));
+  const key = guardKey(screenplayStoragePaths(cacheRoot).transactionGuard);
   const pending = pendingGuardReleases.get(key);
   return pending ? { ...pending.evidence } : null;
 };
@@ -183,7 +195,8 @@ const retryPendingGuardRelease = async (guardPath) => {
 };
 
 const acquireTransactionGuard = async (cacheRoot, { onBusy = null } = {}) => {
-  const guardPath = path.join(cacheRoot, PIPELINE_TRANSACTION_GUARD_NAME);
+  const storage = screenplayStoragePaths(cacheRoot);
+  const guardPath = storage.transactionGuard;
   await retryPendingGuardRelease(guardPath);
   const deadline = Date.now() + GUARD_TIMEOUT_MS;
   let lastError;
@@ -197,7 +210,7 @@ const acquireTransactionGuard = async (cacheRoot, { onBusy = null } = {}) => {
         // The guard exists to recover that pending transaction.
         checkTransaction: false,
       });
-      return { guardPath, lock };
+      return { guardPath, mutationPath: storage.mutationLock, lock };
     } catch (error) {
       if (error?.code !== "PIPELINE_LOCKED") throw error;
       lastError = error;

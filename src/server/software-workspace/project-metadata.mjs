@@ -1,12 +1,14 @@
 import { randomUUID } from 'node:crypto';
-import { readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { SOFTWARE_WORKSPACE_SCHEMA_VERSION, fail, validateDisplayName } from './contracts.mjs';
 import { assertPathInside, assertPlainExistingEntry, assertSafeTargetChain } from './path-safety.mjs';
+import { projectEnvelopePaths } from './project-envelope.mjs';
+import { renameWithRetry } from './rename-retry.mjs';
 
 export const readProjectMetadata = async (projectRoot, expectedProjectId, maximumDisplayNameLength) => {
-  const metadataPath = join(projectRoot, 'project.json');
+  const { metadataPath } = projectEnvelopePaths(projectRoot);
   await assertPlainExistingEntry(metadataPath, `项目 ${expectedProjectId} 的 project.json`, 'file');
   let value;
   try {
@@ -38,11 +40,11 @@ export const readProjectMetadata = async (projectRoot, expectedProjectId, maximu
 };
 
 export const writeProjectMetadataAtomically = async (softwareRoot, projectRoot, metadata) => {
-  const metadataPath = join(projectRoot, 'project.json');
-  const stagePath = join(projectRoot, `.project-${randomUUID()}.json`);
+  const { internalRoot, metadataPath } = projectEnvelopePaths(projectRoot);
+  const stagePath = join(internalRoot, `.project-${randomUUID()}.json`);
   assertPathInside(softwareRoot, metadataPath, `项目 ${metadata.projectId} 的 project.json`);
   assertPathInside(softwareRoot, stagePath, `项目 ${metadata.projectId} 的 project.json 临时文件`);
-  await assertSafeTargetChain(softwareRoot, projectRoot, `项目 ${metadata.projectId}`);
+  await assertSafeTargetChain(softwareRoot, internalRoot, `项目 ${metadata.projectId} 的内部目录`);
   await assertPlainExistingEntry(metadataPath, `项目 ${metadata.projectId} 的 project.json`, 'file');
   try {
     await writeFile(stagePath, `${JSON.stringify(metadata, null, 2)}\n`, {
@@ -50,9 +52,9 @@ export const writeProjectMetadataAtomically = async (softwareRoot, projectRoot, 
       flag: 'wx',
       mode: 0o600
     });
-    await assertSafeTargetChain(softwareRoot, projectRoot, `项目 ${metadata.projectId}`);
+    await assertSafeTargetChain(softwareRoot, internalRoot, `项目 ${metadata.projectId} 的内部目录`);
     await assertPlainExistingEntry(metadataPath, `项目 ${metadata.projectId} 的 project.json`, 'file');
-    await rename(stagePath, metadataPath);
+    await renameWithRetry(stagePath, metadataPath);
   } finally {
     await rm(stagePath, { force: true }).catch(() => {});
   }

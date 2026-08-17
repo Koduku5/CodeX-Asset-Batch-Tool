@@ -11,6 +11,7 @@ import { readImageRevisionProgress } from "../lib/image-revision/progress-contra
 import { readImageRevisionQueue } from "../lib/image-revision/queue-store.mjs";
 import { cleanText, readJsonFile } from "../lib/pipeline_runtime.mjs";
 import { resolveScreenplayCacheRoot } from "../lib/screenplay-storage-layout.mjs";
+import { screenplayStoragePaths } from "../lib/project-storage-layout.mjs";
 
 const args = process.argv.slice(2);
 if (
@@ -30,10 +31,11 @@ const skillRoot = path.resolve(skillRootArg);
 
 const resolveClaim = async () => {
   if (claimType === "generation") {
-    const cacheDir = await resolveScreenplayCacheRoot(skillRoot);
+const cacheDir = await resolveScreenplayCacheRoot(skillRoot);
+const storage = screenplayStoragePaths(cacheDir);
     const [queue, progress] = await Promise.all([
-      readJsonFile(path.join(cacheDir, "出图队列.json"), { label: "出图队列", retries: 2 }),
-      readJsonFile(path.join(cacheDir, "出图进度.json"), { label: "出图进度", retries: 2 }),
+      readJsonFile(storage.imageQueue, { label: "出图队列", retries: 2 }),
+      readJsonFile(storage.imageProgress, { label: "出图进度", retries: 2 }),
     ]);
     const item = queue?.items?.find((candidate) => candidate?.key === claimId);
     const state = progress?.items?.[claimId];

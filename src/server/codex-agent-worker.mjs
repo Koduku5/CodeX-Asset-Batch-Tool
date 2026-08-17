@@ -1,14 +1,11 @@
-import { join, resolve } from 'node:path';
+import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-import {
-  classifyProjectExecutionLease,
-  readProjectExecutionLease,
-  runWithProjectExecutionContext
-} from '../../engine/scripts/lib/pipeline_runtime.mjs';
-
 import { createPromptBranchClassificationSession } from './prompt-branch-classification.mjs';
-import { resolveProjectScreenplayRoot } from './project-storage/layout.mjs';
+import {
+  canonicalSoftwareScriptsRoot,
+  DEFAULT_SOFTWARE_SCRIPTS_ROOT
+} from './software-runtime-layout.mjs';
 import { readCodexModelLabel } from './codex-runtime-config.mjs';
 import {
   normalizeAnalysisProgress,
@@ -18,24 +15,25 @@ import { runBranchClassificationAction } from './codex-agent/branch-classificati
 import {
   commitWorldOverviewWithQualityRetry,
   EMPTY_WORLD_OVERVIEW_CONTENT,
-  validateWorldOverviewPage,
-  worldOverviewPagePrompt
+  validateWorldOverviewPage
 } from './codex-agent/build-world-overview.mjs';
+import { worldOverviewPagePrompt } from './codex-agent/world-overview-prompt.mjs';
 import { visualSpecPrompt } from './codex-agent/complete-asset-visual-specs.mjs';
 import { runScreenplayAnalysisAction } from './codex-agent/screenplay-analysis-action.mjs';
-import { runLegacyScreenplayAnalysisAction } from './codex-agent/legacy-screenplay-analysis-action.mjs';
 import { resultSchema, visualSpecResultSchema } from './codex-agent/contracts.mjs';
 import { isOutside } from './codex-agent/path-safety.mjs';
 import {
-  commitAnalysisEpisodeDefault,
   commitCoreferenceDecisionDefault,
   commitEpisodeCandidatesDefault,
+  commitResidualCoreferenceDecisionDefault,
+  commitSemanticBridgeDecisionDefault,
   commitWorldOverviewDefault,
   finalizeCoreferenceDefault,
   inspectEpisodeCandidatesDefault,
   pageWorldRecordsDefault,
   prepareCoreferenceCasesDefault,
-  prepareAnalysisEpisodeDefault,
+  prepareResidualCasesDefault,
+  prepareSemanticBridgesDefault,
   runVisualSpecScriptDefault,
   updateParallelAnalysisProgressDefault
 } from './codex-agent/pipeline-bridge.mjs';
@@ -46,13 +44,15 @@ import {
   validateSchemaValue
 } from './codex-agent/result-validation.mjs';
 import {
-  publicSkillReceipt,
+  publicSkillsReceipt,
+  SOFTWARE_ASSET_VISUAL_SPEC_SKILL_PATH,
   SOFTWARE_EPISODE_ASSET_SKILL_PATH,
-  SOFTWARE_PIPELINE_SKILL_PATH,
-  inspectSoftwarePipelineSkill,
-  verifySoftwarePipelineSkill
+  SOFTWARE_SKILLS_REGISTRY_PATH,
+  inspectSoftwareSkills,
+  verifySoftwareSkills
 } from './codex-agent/software-skill-integrity.mjs';
 import { createCodexThreadRunner } from './codex-agent/thread-runner.mjs';
+import { runCodexAgentWorkerCli as runCodexAgentWorkerCliDefault } from './codex-agent/worker-cli.mjs';
 import {
   CodexAgentWorkerError,
   sanitizeAgentText,
@@ -70,17 +70,22 @@ import {
   loadDefaultCodex
 } from './codex-agent/worker-runtime.mjs';
 
-export { CODEX_AGENT_ACTIONS, CodexAgentWorkerError, SOFTWARE_EPISODE_ASSET_SKILL_PATH, SOFTWARE_PIPELINE_SKILL_PATH, readCodexModelLabel, reconcileAnalysisAssetIdentities, sanitizeAgentText };
+export {
+  CODEX_AGENT_ACTIONS, CodexAgentWorkerError, SOFTWARE_ASSET_VISUAL_SPEC_SKILL_PATH,
+  SOFTWARE_EPISODE_ASSET_SKILL_PATH, SOFTWARE_SKILLS_REGISTRY_PATH, readCodexModelLabel, reconcileAnalysisAssetIdentities, sanitizeAgentText
+};
 
 export async function runCodexAgentAction(input, {
   createCodex = loadDefaultCodex,
   createBranchClassificationSession = createPromptBranchClassificationSession,
   readAnalysisProgress = readAnalysisProgressFile,
-  prepareAnalysisEpisode = prepareAnalysisEpisodeDefault,
-  commitAnalysisEpisode = commitAnalysisEpisodeDefault,
   commitEpisodeCandidates = commitEpisodeCandidatesDefault,
+  prepareSemanticBridges = prepareSemanticBridgesDefault,
+  commitSemanticBridgeDecision = commitSemanticBridgeDecisionDefault,
   prepareCoreferenceCases = prepareCoreferenceCasesDefault,
   commitCoreferenceDecision = commitCoreferenceDecisionDefault,
+  prepareResidualCases = prepareResidualCasesDefault,
+  commitResidualCoreferenceDecision = commitResidualCoreferenceDecisionDefault,
   finalizeCoreference = finalizeCoreferenceDefault,
   inspectEpisodeCandidates = inspectEpisodeCandidatesDefault,
   updateParallelAnalysisProgress = updateParallelAnalysisProgressDefault,
@@ -89,7 +94,8 @@ export async function runCodexAgentAction(input, {
   runVisualSpecScript = runVisualSpecScriptDefault,
   resolveModelLabel = readCodexModelLabel,
   emit = (line) => process.stdout.write(`${line}\n`),
-  pipelineSkillPath = SOFTWARE_PIPELINE_SKILL_PATH,
+  softwareSkillsRegistryPath = SOFTWARE_SKILLS_REGISTRY_PATH,
+  softwareScriptsRoot: configuredSoftwareScriptsRoot = DEFAULT_SOFTWARE_SCRIPTS_ROOT,
   signal = null,
   totalTimeoutMs,
   idleTimeoutMs,
@@ -97,9 +103,10 @@ export async function runCodexAgentAction(input, {
 } = {}) {
   if (typeof createCodex !== 'function' || typeof createBranchClassificationSession !== 'function'
     || typeof readAnalysisProgress !== 'function' || typeof resolveModelLabel !== 'function'
-    || typeof prepareAnalysisEpisode !== 'function' || typeof commitAnalysisEpisode !== 'function'
-    || typeof commitEpisodeCandidates !== 'function' || typeof prepareCoreferenceCases !== 'function'
-    || typeof commitCoreferenceDecision !== 'function' || typeof finalizeCoreference !== 'function'
+    || typeof commitEpisodeCandidates !== 'function' || typeof prepareSemanticBridges !== 'function'
+    || typeof commitSemanticBridgeDecision !== 'function' || typeof prepareCoreferenceCases !== 'function'
+    || typeof commitCoreferenceDecision !== 'function' || typeof prepareResidualCases !== 'function'
+    || typeof commitResidualCoreferenceDecision !== 'function' || typeof finalizeCoreference !== 'function'
     || typeof inspectEpisodeCandidates !== 'function'
     || typeof updateParallelAnalysisProgress !== 'function'
     || typeof commitWorldOverview !== 'function'
@@ -110,11 +117,23 @@ export async function runCodexAgentAction(input, {
   }
   const request = exactWorkerInput(input);
   const projectRoot = await canonicalProject(request.projectRoot);
-  const pipelineSkill = await inspectSoftwarePipelineSkill(pipelineSkillPath);
-  if (!isOutside(projectRoot, pipelineSkill.path)
-    || !isOutside(pipelineSkill.root, projectRoot)
-    || !isOutside(projectRoot, pipelineSkill.episodeAssetSkillPath)
-    || !isOutside(pipelineSkill.episodeAssetSkillRoot, projectRoot)) {
+  let softwareScriptsRoot;
+  try {
+    softwareScriptsRoot = await canonicalSoftwareScriptsRoot(configuredSoftwareScriptsRoot, {
+      projectRoot
+    });
+  } catch (error) {
+    throw workerError(
+      error?.code === 'SOFTWARE_SCRIPTS_UNSAFE'
+        ? 'SOFTWARE_SCRIPTS_UNSAFE'
+        : 'SOFTWARE_SCRIPTS_UNAVAILABLE',
+      error?.message || '软件级 scripts 根不可用',
+      error
+    );
+  }
+  const softwareSkills = await inspectSoftwareSkills(softwareSkillsRegistryPath);
+  if (!isOutside(projectRoot, softwareSkills.skillsRoot)
+    || !isOutside(softwareSkills.skillsRoot, projectRoot)) {
     throw workerError('PROJECT_ROOT_UNSAFE', '项目根不能与软件级 Skill 目录重叠');
   }
   const defaults = DEFAULT_TIMEOUTS[request.action];
@@ -182,6 +201,11 @@ export async function runCodexAgentAction(input, {
     }
   };
 
+  const bindSoftwareRuntime = (operation) => (operationInput) => operation({
+    ...operationInput,
+    softwareScriptsRoot
+  });
+
   const runThread = createCodexThreadRunner({
     projectRoot,
     runtimeConfig: request.runtimeConfig,
@@ -202,54 +226,58 @@ export async function runCodexAgentAction(input, {
       : `Codex 配置：${runtimeLabel}；开始执行`);
     if (request.action === 'analyze-screenplay') {
       const progress = await loadAnalysisProgress();
-      if (progress.analysisProtocolVersion !== 2
-        && progress.completedEpisodes.length === progress.discoveredEpisodes.length) {
+      if (progress.analysisProtocolVersion !== 2) {
+        if (progress.completedEpisodes.length !== progress.discoveredEpisodes.length) {
+          throw workerError(
+            'ANALYSIS_PROTOCOL_OBSOLETE',
+            '旧版逐集分析尚未完成；请备份项目并重新切分，软件不会再把旧版 Prompt 发送给 SDK'
+          );
+        }
         const result = Object.freeze({
           completed: true, action: request.action,
-          summary: `全部 ${progress.discoveredEpisodes.length} 集分析均已完成，无需重复处理`,
-          processedCount: 0, softwareSkill: publicSkillReceipt(pipelineSkill)
+          summary: `旧版项目的全部 ${progress.discoveredEpisodes.length} 集分析均已完成，无需启动 SDK`,
+          processedCount: 0, softwareSkill: publicSkillsReceipt(softwareSkills)
         });
         emit(`KA_AGENT_RESULT ${JSON.stringify(result)}`);
         return result;
       }
       const commonAnalysisInput = {
-        projectRoot, pipelineSkill, progress, createSdk, runThread,
+        projectRoot, softwareSkills, progress, createSdk, runThread,
         signal: controller.signal, resetIdleTimer, emitProgress
       };
-      const result = progress.analysisProtocolVersion === 2
-        ? await runScreenplayAnalysisAction({
-          ...commonAnalysisInput,
-          codex: null,
-          concurrency: request.runtimeConfig?.analysisConcurrency ?? 3,
-          commitEpisodeCandidates,
-          inspectEpisodeCandidates,
-          updateAnalysisProgress: updateParallelAnalysisProgress,
-          prepareCoreferenceCases,
-          commitCoreferenceDecision,
-          finalizeCoreference
-        })
-        : await runLegacyScreenplayAnalysisAction({
-          ...commonAnalysisInput,
-          loadAnalysisProgress,
-          prepareAnalysisEpisode,
-          commitAnalysisEpisode
-        });
+      const result = await runScreenplayAnalysisAction({
+        ...commonAnalysisInput,
+        codex: null,
+        concurrency: request.runtimeConfig?.analysisConcurrency ?? 3,
+        commitEpisodeCandidates: bindSoftwareRuntime(commitEpisodeCandidates),
+        prepareSemanticBridges: bindSoftwareRuntime(prepareSemanticBridges),
+        commitSemanticBridgeDecision: bindSoftwareRuntime(commitSemanticBridgeDecision),
+        inspectEpisodeCandidates: bindSoftwareRuntime(inspectEpisodeCandidates),
+        updateAnalysisProgress: bindSoftwareRuntime(updateParallelAnalysisProgress),
+        prepareCoreferenceCases: bindSoftwareRuntime(prepareCoreferenceCases),
+        commitCoreferenceDecision: bindSoftwareRuntime(commitCoreferenceDecision),
+        prepareResidualCases: bindSoftwareRuntime(prepareResidualCases),
+        commitResidualCoreferenceDecision: bindSoftwareRuntime(commitResidualCoreferenceDecision),
+        finalizeCoreference: bindSoftwareRuntime(finalizeCoreference)
+      });
       const publicResult = Object.freeze({
-        ...result, softwareSkill: publicSkillReceipt(pipelineSkill)
+        ...result, softwareSkill: publicSkillsReceipt(softwareSkills)
       });
       emit(`KA_AGENT_RESULT ${JSON.stringify(publicResult)}`);
       return publicResult;
     }
     if (request.action === 'complete-asset-visual-specs') {
       let state = await runVisualSpecScript({
-        projectRoot, command: 'start', signal: controller.signal, onActivity: resetIdleTimer
+        projectRoot, softwareScriptsRoot, command: 'start',
+        signal: controller.signal, onActivity: resetIdleTimer
       });
       let processedCount = 0;
       let codex = null;
       emitProgress(`资产设定生成准备完成（${state.completed}/${state.total}）`);
       while (!state.done) {
         const current = await runVisualSpecScript({
-          projectRoot, command: 'next', signal: controller.signal, onActivity: resetIdleTimer
+          projectRoot, softwareScriptsRoot, command: 'next',
+          signal: controller.signal, onActivity: resetIdleTimer
         });
         if (current.done) {
           state = current;
@@ -273,16 +301,22 @@ export async function runCodexAgentAction(input, {
           prompt: visualSpecPrompt(current),
           outputSchema: visualSpecResultSchema(current),
           sandboxMode: 'read-only',
-          strictVisualSpec: true
+          strictVisualSpec: true,
+          workingDirectory: softwareSkills.skillsRoot,
+          strictSkillReadPath: softwareSkills.assetVisualSpecSkillPath,
+          strictSkillReferencePaths: [
+            softwareSkills.assetVisualSpecReferencePaths[current.asset.category]
+          ]
         });
         const visualResult = parseAgentJson(finalMessage, '资产视觉规格');
         validateSchemaValue(visualResult, visualSpecResultSchema(current));
         if (!visualResult.completed) {
           throw workerError('AGENT_REPORTED_INCOMPLETE', sanitizeAgentText(visualResult.summary, projectRoot));
         }
-        await verifySoftwarePipelineSkill(pipelineSkill);
+        await verifySoftwareSkills(softwareSkills);
         state = await runVisualSpecScript({
           projectRoot,
+          softwareScriptsRoot,
           command: 'commit',
           payload: {
             requestToken: visualResult.requestToken,
@@ -303,7 +337,7 @@ export async function runCodexAgentAction(input, {
           ? `已完成 ${processedCount} 项资产视觉规格并写回累计记录`
           : '全部资产视觉规格均已完成，无需重复处理',
         processedCount,
-        softwareSkill: publicSkillReceipt(pipelineSkill)
+        softwareSkill: publicSkillsReceipt(softwareSkills)
       });
       emit(`KA_AGENT_RESULT ${JSON.stringify(result)}`);
       return result;
@@ -318,6 +352,7 @@ export async function runCodexAgentAction(input, {
       while (offset !== null) {
         const page = await pageWorldRecords({
           projectRoot,
+          softwareScriptsRoot,
           offset,
           signal: controller.signal,
           onActivity: resetIdleTimer,
@@ -340,10 +375,14 @@ export async function runCodexAgentAction(input, {
         codex ??= await createSdk();
         const finalMessage = await runThread({
           codex,
-          prompt: worldOverviewPagePrompt({ pipelineSkillPath: pipelineSkill.path, page, previousDraft: draft }),
+          prompt: worldOverviewPagePrompt({ page, previousDraft: draft }),
           outputSchema: resultSchema(request.action),
           sandboxMode: 'read-only',
-          strictWorldOverview: true
+          strictWorldOverview: true,
+          workingDirectory: softwareSkills.skillsRoot,
+          strictSkillReadPath: softwareSkills.worldOverviewSkillPath,
+          strictSkillLabel: '世界观总览汇总',
+          strictSkillErrorPrefix: 'WORLD_OVERVIEW_SKILL'
         });
         const parsed = parseFinalResult(finalMessage, request.action, projectRoot);
         if (parsed.processedCount !== 1 || !parsed.worldOverview) {
@@ -357,7 +396,8 @@ export async function runCodexAgentAction(input, {
         offset = page.nextOffset;
       }
       draft = await commitWorldOverviewWithQualityRetry({
-        projectRoot, pipelineSkill, draft, codex, createSdk, runThread, commitWorldOverview,
+        projectRoot, softwareSkills, draft, codex, createSdk, runThread,
+        commitWorldOverview: bindSoftwareRuntime(commitWorldOverview),
         signal: controller.signal, onActivity: resetIdleTimer, onProgress: emitProgress
       });
       const result = Object.freeze({
@@ -367,7 +407,7 @@ export async function runCodexAgentAction(input, {
           ? `已完成 ${processedCount} 页世界观事实归并并正式提交`
           : '世界观事实为空；已正式提交无全局约束总览',
         processedCount,
-        softwareSkill: publicSkillReceipt(pipelineSkill)
+        softwareSkill: publicSkillsReceipt(softwareSkills)
       });
       emit(`KA_AGENT_RESULT ${JSON.stringify(result)}`);
       return result;
@@ -375,9 +415,12 @@ export async function runCodexAgentAction(input, {
     if (request.action === 'classify-prompt-branches') {
       return runBranchClassificationAction({
         projectRoot,
-        pipelineSkill,
+        softwareSkills,
         signal: controller.signal,
-        createSession: createBranchClassificationSession,
+        createSession: (root, options) => createBranchClassificationSession(root, {
+          ...options,
+          softwareScriptsRoot
+        }),
         createSdk,
         runThread,
         resetIdleTimer,
@@ -398,107 +441,10 @@ export async function runCodexAgentAction(input, {
   }
 }
 
-const executionIdFromEnvironment = (environment) => {
-  const matches = Object.entries(environment ?? {})
-    .filter(([key]) => key.toUpperCase() === 'KA_PROJECT_EXECUTION_ID');
-  if (matches.length !== 1) {
-    throw workerError('PROJECT_EXECUTION_LOST', 'Agent worker 缺少唯一的项目执行上下文');
-  }
-  const executionId = matches[0][1];
-  if (typeof executionId !== 'string' || !/^execution-[a-f0-9]{32}$/u.test(executionId)) {
-    throw workerError('PROJECT_EXECUTION_INVALID', 'Agent worker 的项目执行上下文无效');
-  }
-  return executionId;
-};
-
-const WORKER_LEASE_AUTHORIZATION = Object.freeze({
-  'analyze-screenplay': new Set([
-    'analyze-screenplay:analysis',
-    'run-full-pipeline:analysis',
-    'build-scoped-workbook:analysis',
-    'run-analysis-stage:analysis'
-  ]),
-  'build-world-overview': new Set([
-    'build-world-overview:world-overview',
-    'run-full-pipeline:world-overview',
-    'build-scoped-workbook:world-overview',
-    'run-world-overview-stage:world-overview'
-  ]),
-  'complete-asset-visual-specs': new Set([
-    'complete-asset-visual-specs:asset-visual-specs',
-    'run-full-pipeline:asset-visual-specs',
-    'build-scoped-workbook:asset-visual-specs',
-    'finalize-after-confirmation:asset-visual-specs',
-    'run-asset-visual-specs-stage:asset-visual-specs'
-  ]),
-  'classify-prompt-branches': new Set([
-    'classify-prompt-branches:excel'
-  ])
+export const runCodexAgentWorkerCli = (options = {}) => runCodexAgentWorkerCliDefault({
+  ...options,
+  runAction: options.runAction ?? runCodexAgentAction
 });
-
-const workerActionAuthorizedByLease = (workerAction, lease) => (
-  WORKER_LEASE_AUTHORIZATION[workerAction]?.has(`${lease?.action}:${lease?.phase}`) === true
-);
-
-export const runCodexAgentWorkerCli = async ({
-  argv = process.argv,
-  environment = process.env,
-  signal = null,
-  runAction = runCodexAgentAction,
-  canonicalizeProject = canonicalProject,
-  readExecutionLease = readProjectExecutionLease,
-  classifyExecutionLease = classifyProjectExecutionLease
-} = {}) => {
-  if (!Array.isArray(argv) || ![7, 8].includes(argv.length)) {
-    throw workerError('INVALID_WORKER_INPUT', 'Agent worker 只接受固定动作、项目根、软件级 Skill 路径和模型配置');
-  }
-  const request = exactWorkerInput({
-    action: argv[2],
-    projectRoot: argv[3],
-    runtimeConfig: {
-      model: argv[5] || null,
-      reasoningEffort: argv[6] || null,
-      analysisConcurrency: argv.length === 8 ? Number(argv[7]) : 3
-    }
-  });
-  const executionId = executionIdFromEnvironment(environment);
-  const projectRoot = await canonicalizeProject(request.projectRoot);
-  const cacheRoot = readExecutionLease === readProjectExecutionLease
-    ? await resolveProjectScreenplayRoot(projectRoot)
-    : join(projectRoot, 'cache');
-  let lease;
-  try {
-    lease = await readExecutionLease(cacheRoot);
-  } catch (error) {
-    throw workerError('PROJECT_EXECUTION_INVALID', 'Agent worker 无法校验项目执行租约', error);
-  }
-  if (!lease || lease.owner !== 'pipeline' || lease.executionId !== executionId) {
-    throw workerError('PROJECT_EXECUTION_MISMATCH', 'Agent worker 与当前项目执行租约不匹配');
-  }
-  let classification;
-  try {
-    classification = await classifyExecutionLease(lease);
-  } catch (error) {
-    throw workerError('PROJECT_EXECUTION_INVALID', 'Agent worker 无法确认项目执行租约状态', error);
-  }
-  if (classification !== 'active') {
-    throw workerError('PROJECT_EXECUTION_LOST', 'Agent worker 的项目执行租约已失效');
-  }
-  if (!workerActionAuthorizedByLease(request.action, lease)) {
-    throw workerError(
-      'PROJECT_EXECUTION_ACTION_MISMATCH',
-      'Agent worker 动作未获当前项目执行租约授权'
-    );
-  }
-  return runWithProjectExecutionContext({ executionId, owner: 'pipeline' }, () => runAction(
-    {
-      action: request.action,
-      projectRoot,
-      runtimeConfig: request.runtimeConfig
-    },
-    { signal, pipelineSkillPath: argv[4] }
-  ));
-};
 
 const cliMain = async () => {
   const controller = new AbortController();

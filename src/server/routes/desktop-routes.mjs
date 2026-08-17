@@ -1,6 +1,10 @@
 import { win32 } from 'node:path';
 
 import { normalizeCanvasBaseUrl } from '../intinify-canvas-service.mjs';
+import {
+  canonicalSoftwareScriptsRoot,
+  resolveSoftwareScriptFile
+} from '../software-runtime-layout.mjs';
 import { createPromptPresetStateRouteHandler } from './desktop/prompt-preset-state-routes.mjs';
 
 export function createDesktopRouteHandler(context) {
@@ -175,14 +179,18 @@ export function createDesktopRouteHandler(context) {
         promptTemplates = Object.fromEntries(expectedSheets.map((sheet) => [sheet, input.promptTemplates[sheet].trim()]));
       }
       const start = async () => {
-        await services.softwareWorkspace.materializeProjectRuntime(projectId);
+        const runtime = await services.softwareWorkspace.materializeProjectRuntime(projectId);
         const project = await services.projectIndex.resolveProject(projectId);
-        const scriptCandidate = resolve(project.rootPath, 'scripts', 'commands', 'start_api_batch.ps1');
-        const scriptInfo = await lstat(scriptCandidate).catch(() => null);
-        const scriptPath = scriptInfo && scriptInfo.isFile() && !scriptInfo.isSymbolicLink()
-          ? await realpath(scriptCandidate).catch(() => null)
-          : null;
-        if (!scriptPath || escapesRoot(relative(project.rootPath, scriptPath))) {
+        let scriptPath;
+        try {
+          const scriptsRoot = await canonicalSoftwareScriptsRoot(runtime?.scriptsRoot, {
+            projectRoot: project.rootPath
+          });
+          scriptPath = await resolveSoftwareScriptFile(
+            scriptsRoot,
+            ['commands', 'start_api_batch.ps1']
+          );
+        } catch {
           throw new HttpError(503, 'API_BATCH_UNAVAILABLE', '当前项目缺少安全的无限画板 API 执行入口。');
         }
         return security.startApiBatch({

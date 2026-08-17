@@ -1,13 +1,17 @@
 import { lstat, readFile, readdir, realpath } from 'node:fs/promises';
 import { isAbsolute, relative, resolve, win32 } from 'node:path';
 
+import {
+  PROJECT_INTERNAL_DIRECTORY,
+  PROJECT_METADATA_FILENAME
+} from './software-workspace/project-envelope.mjs';
+
 export const PROJECT_INDEX_SCHEMA_VERSION = 1;
 export const PROJECT_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 export const LEGACY_PROJECT_ID = 'current-package';
 export const MAX_PROJECT_COUNT = 256;
 
 const PROJECTS_DIRECTORY = 'projects';
-const PROJECT_METADATA_FILE = 'project.json';
 const MAX_METADATA_BYTES = 32 * 1024;
 const MAX_DISPLAY_NAME_LENGTH = 80;
 const LEGACY_DISPLAY_NAME = '当前安装包项目';
@@ -74,12 +78,12 @@ const inspectDirectory = async (candidate, canonicalParent, expectedName) => {
 };
 
 const readDisplayName = async (projectRoot, canonicalProjectRoot, fallback) => {
-  const metadataPath = resolve(projectRoot, PROJECT_METADATA_FILE);
+  const metadataPath = resolve(projectRoot, PROJECT_METADATA_FILENAME);
   try {
     const info = await lstat(metadataPath);
     if (info.isSymbolicLink() || !info.isFile() || info.size > MAX_METADATA_BYTES) return fallback;
     const canonicalMetadata = await realpath(metadataPath);
-    if (!isDirectChild(canonicalProjectRoot, canonicalMetadata, PROJECT_METADATA_FILE)) return fallback;
+    if (!isDirectChild(canonicalProjectRoot, canonicalMetadata, PROJECT_METADATA_FILENAME)) return fallback;
     const contents = await readFile(metadataPath, 'utf8');
     const verifiedInfo = await lstat(metadataPath);
     const verifiedCanonical = await realpath(metadataPath);
@@ -91,7 +95,7 @@ const readDisplayName = async (projectRoot, canonicalProjectRoot, fallback) => {
       || verifiedInfo.birthtimeMs !== info.birthtimeMs
       || verifiedInfo.mtimeMs !== info.mtimeMs
       || verifiedInfo.size !== info.size
-      || !isDirectChild(canonicalProjectRoot, verifiedCanonical, PROJECT_METADATA_FILE)
+      || !isDirectChild(canonicalProjectRoot, verifiedCanonical, PROJECT_METADATA_FILENAME)
     ) return fallback;
     const metadata = JSON.parse(contents);
     if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return fallback;
@@ -99,6 +103,22 @@ const readDisplayName = async (projectRoot, canonicalProjectRoot, fallback) => {
   } catch {
     return fallback;
   }
+};
+
+const readIsolatedDisplayName = async (projectRoot, canonicalProjectRoot, fallback) => {
+  const internalRoot = resolve(projectRoot, PROJECT_INTERNAL_DIRECTORY);
+  const inspected = await inspectDirectory(
+    internalRoot,
+    canonicalProjectRoot,
+    PROJECT_INTERNAL_DIRECTORY
+  );
+  if (inspected.safe) return readDisplayName(internalRoot, inspected.canonical, fallback);
+  if (inspected.missing) {
+    // Read-only compatibility for a project that has not yet been opened by the
+    // workspace migrator. The first normal project open moves this file into .ka.
+    return readDisplayName(projectRoot, canonicalProjectRoot, fallback);
+  }
+  return fallback;
 };
 
 const publicMetadata = ({ projectId, displayName, storageMode, availability }) => Object.freeze({
@@ -208,7 +228,7 @@ export function createProjectRootIndex(installationRoot, { includeLegacy = true 
       projects.push({
         metadata: publicMetadata({
           projectId: entry.name,
-          displayName: await readDisplayName(candidate, inspected.canonical, entry.name),
+          displayName: await readIsolatedDisplayName(candidate, inspected.canonical, entry.name),
           storageMode: 'isolated-project',
           availability: 'available'
         }),

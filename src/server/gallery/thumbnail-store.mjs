@@ -123,7 +123,7 @@ export const generateThumbnailWithPillow = async (sourceBytes) => new Promise((r
 });
 
 const thumbnailRelativePath = (sha256) => (
-  `cache/图库/thumbnails/v${THUMBNAIL_VERSION}/${sha256.slice(0, 2)}/${sha256}-w${GALLERY_THUMBNAIL_MAX_EDGE}.png`
+  `.ka/state/gallery/thumbnails/v${THUMBNAIL_VERSION}/${sha256.slice(0, 2)}/${sha256}-w${GALLERY_THUMBNAIL_MAX_EDGE}.png`
 );
 
 const metadataRelativePath = (thumbnailPath) => `${thumbnailPath}.json`;

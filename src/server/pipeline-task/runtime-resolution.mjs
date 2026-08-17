@@ -7,6 +7,11 @@ import {
   escapesRoot
 } from './contracts.mjs';
 import { resolveProjectScreenplayRoot } from '../project-storage/layout.mjs';
+import { screenplayStoragePaths } from '../../../engine/scripts/lib/project-storage-layout.mjs';
+import {
+  canonicalSoftwareScriptsRoot as canonicalSoftwareScriptsRootDefault,
+  resolveSoftwareScriptFile
+} from '../software-runtime-layout.mjs';
 
 
 const MAX_ANALYSIS_RESUME_STATE_BYTES = 4 * 1024 * 1024;
@@ -20,7 +25,7 @@ const ANALYSIS_RESUME_ACTIONS = new Set([
 
 const unresolvedPendingAssetCount = async (projectRoot) => {
   const cacheRoot = await resolveProjectScreenplayRoot(projectRoot);
-  const target = join(cacheRoot, '待确认记录.json');
+  const target = screenplayStoragePaths(cacheRoot).pendingRecords;
   let info;
   try {
     info = await lstat(target);
@@ -72,9 +77,8 @@ const canonicalProjectRoot = async (candidate) => {
   return canonical;
 };
 
-const readDirectJsonState = async (projectRoot, cacheRoot, filename) => {
+const readDirectJsonState = async (projectRoot, target) => {
   try {
-    const target = join(cacheRoot, filename);
     const info = await lstat(target);
     if (!info.isFile() || info.isSymbolicLink()
       || info.size <= 0 || info.size > MAX_ANALYSIS_RESUME_STATE_BYTES) return null;
@@ -91,9 +95,10 @@ const readDirectJsonState = async (projectRoot, cacheRoot, filename) => {
 
 const resumableAnalysisEpisode = async (projectRoot) => {
   const cacheRoot = await resolveProjectScreenplayRoot(projectRoot);
+  const storage = screenplayStoragePaths(cacheRoot);
   const [progress, lock] = await Promise.all([
-    readDirectJsonState(projectRoot, cacheRoot, '阅读进度.json'),
-    readDirectJsonState(projectRoot, cacheRoot, '.pipeline.lock')
+    readDirectJsonState(projectRoot, storage.readingProgress),
+    readDirectJsonState(projectRoot, storage.pipelineLock)
   ]);
   const episode = progress?.currentEpisode;
   const token = progress?.currentSessionToken;
@@ -128,36 +133,36 @@ const resumableAnalysisEpisode = async (projectRoot) => {
     : null;
 };
 
-const normalizePipelineSkillPath = (value) => {
+const normalizeSoftwareSkillsRegistryPath = (value) => {
   if (typeof value !== 'string' || !isAbsolute(value)) {
-    throw new TypeError('pipelineSkillPath must be an absolute path');
+    throw new TypeError('softwareSkillsRegistryPath must be an absolute path');
   }
   const normalized = resolve(value);
-  if (basename(normalized).toLowerCase() !== 'skill.md'
-    || basename(resolve(normalized, '..')).toLowerCase() !== 'ka-script-pipeline') {
-    throw new TypeError('pipelineSkillPath must identify ka-script-pipeline/SKILL.md');
+  if (basename(normalized).toLowerCase() !== 'registry.json'
+    || basename(resolve(normalized, '..')).toLowerCase() !== 'skills') {
+    throw new TypeError('softwareSkillsRegistryPath must identify skills/registry.json');
   }
   return normalized;
 };
 
-const canonicalPipelineSkillPath = async (candidate, projectRoot) => {
+const canonicalSoftwareSkillsRegistryPath = async (candidate, projectRoot) => {
   const parent = resolve(candidate, '..');
   try {
     const [parentInfo, fileInfo] = await Promise.all([lstat(parent), lstat(candidate)]);
     if (!parentInfo.isDirectory() || parentInfo.isSymbolicLink()
       || !fileInfo.isFile() || fileInfo.isSymbolicLink() || fileInfo.size <= 0) {
-      throw new Error('pipeline skill is not an ordinary file');
+      throw new Error('software Skill registry is not an ordinary file');
     }
     const [canonicalParent, canonicalFile] = await Promise.all([realpath(parent), realpath(candidate)]);
     if (escapesRoot(relative(canonicalParent, canonicalFile))) {
-      throw new Error('pipeline skill escapes its software directory');
+      throw new Error('software Skill registry escapes its software directory');
     }
     const skillContainsProject = !escapesRoot(relative(canonicalParent, projectRoot));
     const projectContainsSkill = !escapesRoot(relative(projectRoot, canonicalFile));
     if (skillContainsProject || projectContainsSkill) {
       throw new PipelineTaskRunnerError(
-        'PIPELINE_SKILL_UNSAFE',
-        '软件级执行规范不能与项目根重叠',
+        'SOFTWARE_SKILLS_UNSAFE',
+        '软件级 Skill 注册表不能与项目根重叠',
         { status: 409 }
       );
     }
@@ -165,14 +170,48 @@ const canonicalPipelineSkillPath = async (candidate, projectRoot) => {
   } catch (error) {
     if (error instanceof PipelineTaskRunnerError) throw error;
     throw new PipelineTaskRunnerError(
-      'PIPELINE_SKILL_UNAVAILABLE',
-      '软件级 ka-script-pipeline 执行规范不可用',
+      'SOFTWARE_SKILLS_UNAVAILABLE',
+      '软件级 Skill 注册表不可用',
       { status: 503 }
     );
   }
 };
 
-const resolveRuntimeFile = async (projectRoot, segments) => {
+const canonicalSoftwareScriptsRoot = async (candidate, projectRoot) => {
+  try {
+    return await canonicalSoftwareScriptsRootDefault(candidate, { projectRoot });
+  } catch (error) {
+    throw new PipelineTaskRunnerError(
+      error?.code === 'SOFTWARE_SCRIPTS_UNSAFE'
+        ? 'SOFTWARE_SCRIPTS_UNSAFE'
+        : 'SOFTWARE_SCRIPTS_UNAVAILABLE',
+      error?.code === 'SOFTWARE_SCRIPTS_UNSAFE'
+        ? '软件级 scripts 根不能与项目根重叠'
+        : '软件级 scripts 根不可用',
+      { status: error?.code === 'SOFTWARE_SCRIPTS_UNSAFE' ? 409 : 503 }
+    );
+  }
+};
+
+const resolveRuntimeFile = async (projectRoot, segments, softwareScriptsRoot = null) => {
+  if (segments?.[0] === 'scripts') {
+    if (typeof softwareScriptsRoot !== 'string') {
+      throw new PipelineTaskRunnerError('SOFTWARE_SCRIPTS_UNAVAILABLE', '软件级 scripts 根不可用', { status: 503 });
+    }
+    try {
+      return await resolveSoftwareScriptFile(softwareScriptsRoot, segments.slice(1));
+    } catch (error) {
+      throw new PipelineTaskRunnerError(
+        /UNSAFE/u.test(error?.code ?? '')
+          ? 'RUNTIME_FILE_UNSAFE'
+          : 'RUNTIME_FILE_MISSING',
+        /UNSAFE/u.test(error?.code ?? '')
+          ? '软件运行文件不安全'
+          : '软件运行文件缺失',
+        { status: /UNSAFE/u.test(error?.code ?? '') ? 409 : 503 }
+      );
+    }
+  }
   const target = resolve(projectRoot, ...segments);
   if (escapesRoot(relative(projectRoot, target))) {
     throw new PipelineTaskRunnerError('RUNTIME_FILE_UNSAFE', '项目运行文件不安全', { status: 409 });
@@ -202,9 +241,10 @@ const resolveRuntimeFile = async (projectRoot, segments) => {
 
 export {
   ANALYSIS_RESUME_ACTIONS,
-  canonicalPipelineSkillPath,
+  canonicalSoftwareScriptsRoot,
+  canonicalSoftwareSkillsRegistryPath,
   canonicalProjectRoot,
-  normalizePipelineSkillPath,
+  normalizeSoftwareSkillsRegistryPath,
   resumableAnalysisEpisode,
   resolveRuntimeFile,
   rootPathFromResolution,

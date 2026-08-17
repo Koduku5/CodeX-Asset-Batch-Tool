@@ -38,8 +38,8 @@ export const MAX_PROMPT_BYTES = 512 * 1024;
 export const MAX_REVISION_INSTRUCTION_BYTES = 64 * 1024;
 export const PROMPT_PREVIEW_LENGTH = 160;
 
-export const GALLERY_RELATIVE_ROOT = Object.freeze(['cache', '图库']);
-export const RECEIPTS_RELATIVE_ROOT = Object.freeze(['cache', '图库', 'receipts']);
-export const BLOBS_RELATIVE_ROOT = Object.freeze(['cache', '图库', 'blobs']);
+export const GALLERY_RELATIVE_ROOT = Object.freeze(['.ka', 'state', 'gallery']);
+export const RECEIPTS_RELATIVE_ROOT = Object.freeze(['.ka', 'state', 'gallery', 'receipts']);
+export const BLOBS_RELATIVE_ROOT = Object.freeze(['.ka', 'state', 'gallery', 'blobs']);
 export const IMAGE_OUTPUT_RELATIVE_ROOT = Object.freeze(['输出', '资产图']);
 import { MAX_VALIDATED_PNG_BYTES } from '../../../engine/scripts/lib/pipeline-runtime/image-validation.mjs';

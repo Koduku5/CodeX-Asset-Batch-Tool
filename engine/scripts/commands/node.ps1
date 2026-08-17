@@ -1,5 +1,12 @@
+[CmdletBinding(PositionalBinding=$false)]
+param(
+  [string]$ProjectRoot = '',
+  [Parameter(ValueFromRemainingArguments=$true)]
+  [string[]]$RuntimeArguments = @()
+)
+
 $ErrorActionPreference = 'Stop'
-$runtimeArguments = @($args)
+$runtimeArguments = @($RuntimeArguments)
 $utf8 = [Text.UTF8Encoding]::new($false)
 $OutputEncoding = $utf8
 try { [Console]::InputEncoding = $utf8 } catch {}
@@ -41,8 +48,32 @@ if (-not $runtimeExe) {
 }
 
 $previousModules = [Environment]::GetEnvironmentVariable('CODEX_NODE_MODULES', 'Process')
+$previousProjectCatalog = [Environment]::GetEnvironmentVariable('KA_PROJECT_PROMPT_CATALOG', 'Process')
 $runtimeExitCode = 1
 try {
+  if ($ProjectRoot) {
+    if (-not [IO.Path]::IsPathRooted($ProjectRoot)) {
+      throw '-ProjectRoot must be an absolute path.'
+    }
+    $resolvedProjectRoot = [IO.Path]::GetFullPath($ProjectRoot)
+    if (-not (Test-Path -LiteralPath $resolvedProjectRoot -PathType Container)) {
+      throw "-ProjectRoot does not identify an existing project directory: $resolvedProjectRoot"
+    }
+    $imageGenerationDirectory = "$([char]0x56FE)$([char]0x7247)$([char]0x751F)$([char]0x6210)"
+    $projectAssetsRoot = [IO.Path]::Combine($resolvedProjectRoot, 'assets')
+    $projectPromptsRoot = [IO.Path]::Combine($projectAssetsRoot, $imageGenerationDirectory, 'prompts')
+    $projectCatalog = [IO.Path]::Combine($projectPromptsRoot, 'catalog.json')
+    if (-not (Test-Path -LiteralPath $projectCatalog -PathType Leaf)) {
+      throw "Project Prompt Catalog is missing: $projectCatalog"
+    }
+    [Environment]::SetEnvironmentVariable(
+      'KA_PROJECT_PROMPT_CATALOG',
+      [IO.Path]::GetFullPath($projectCatalog),
+      'Process'
+    )
+  } else {
+    [Environment]::SetEnvironmentVariable('KA_PROJECT_PROMPT_CATALOG', $null, 'Process')
+  }
   if ($bundledModules) {
     [Environment]::SetEnvironmentVariable('CODEX_NODE_MODULES', $bundledModules, 'Process')
   }
@@ -53,6 +84,7 @@ try {
   $runtimeExitCode = 1
 } finally {
   [Environment]::SetEnvironmentVariable('CODEX_NODE_MODULES', $previousModules, 'Process')
+  [Environment]::SetEnvironmentVariable('KA_PROJECT_PROMPT_CATALOG', $previousProjectCatalog, 'Process')
 }
 
 exit $runtimeExitCode

@@ -80,7 +80,7 @@ test('React desktop shell preserves the production-first single-column layout', 
     '项目任务',
     '项目用时',
     '资产拆分概览',
-    '拖入 TXT / DOCX 剧本',
+    '拖入 TXT / Markdown / DOCX 剧本',
     '自动以剧本名新建独立项目',
     '开始任务',
     'BATCH GENERATION',
@@ -90,10 +90,11 @@ test('React desktop shell preserves the production-first single-column layout', 
   assert.doesNotMatch(app, /lg:grid-cols-\[220px_minmax\(0,1fr\)_270px\]/u);
   assert.doesNotMatch(app, />流水线操作</u);
   assert.match(app, /if \(startTaskAction\) void runTask\(startTaskAction\)/u);
-  assert.ok(app.indexOf('项目任务') < app.indexOf('拖入 TXT / DOCX 剧本'));
+  assert.ok(app.indexOf('项目任务') < app.indexOf('拖入 TXT / Markdown / DOCX 剧本'));
   assert.ok(appShell.indexOf('<WorkbenchProjectPanel') < appShell.indexOf('<WorkbenchPipelineOverview'));
   assert.ok(appShell.indexOf('<WorkbenchPipelineOverview') < appShell.indexOf('<AssetOverview'));
   assert.match(app, /createProjectFromScreenplay/u);
+  assert.match(app, /accept="\.txt,\.md,\.docx"/u);
   assert.match(app, /controlAdapter\.createProject/u);
   assert.match(app, /controlAdapter\.uploadScreenplay\(\{ projectId: created\.projectId/u);
   assert.match(app, /重命名当前项目/u);
@@ -218,9 +219,10 @@ test('pending asset review separates model rules, record editing, and dialog orc
   assert.match(dialog, /身份案件并排对比/u);
   assert.match(comparisons, /召回通道：/u);
   assert.match(comparisons, /共同线索：/u);
+  assert.match(comparisons, /residual_target: "脚本有限残余目标"/u);
   assert.match(comparisons, /currentEvidence/u);
   assert.match(comparisons, /peerEvidence/u);
-  assert.match(dialog, /事实冲突项：/u);
+  assert.match(dialog, /关联候选：/u);
   assert.match(dialog, /当前待确认：/u);
   assert.match(dialog, /当前正在编辑/u);
   assert.match(dialog, /全新实体/u);
@@ -230,7 +232,9 @@ test('pending asset review separates model rules, record editing, and dialog orc
   assert.match(model, /targetKind === "pending"/u);
   assert.match(dialog, /\$\{current\.candidate\}草稿将归并到该资产/u);
   assert.doesNotMatch(dialog, /董宜草稿将归并到该资产/u);
-  assert.match(dialog, /右侧事实冲突项不会被修改/u);
+  assert.match(dialog, /右侧关联候选不会被修改/u);
+  assert.match(dialog, /跨集语义补漏或脚本生成的有限残余目标/u);
+  assert.doesNotMatch(dialog, /正则特征或原文明示关系/u);
   assert.doesNotMatch(dialog, /冲突参考/u);
   assert.match(records, /tone === "conflict" && "border-border bg-muted\/50 text-muted-foreground"/u);
   assert.match(records, /tone === "conflict" && "text-muted-foreground"/u);

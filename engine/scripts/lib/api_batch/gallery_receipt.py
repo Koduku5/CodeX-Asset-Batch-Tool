@@ -13,6 +13,11 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
 from api_batch.image_validation import read_validated_png_snapshot
+from project_storage_layout import (
+    PROJECT_STORAGE_LAYOUT_VERSION,
+    project_owner_path,
+    project_storage_layout_version_for_screenplay_root,
+)
 
 
 _SKILL_ROOT = Path(".")
@@ -62,7 +67,7 @@ def _is_link_or_reparse(path: Path) -> bool:
 def _require_plain_directory(path: Path, parent: Path) -> None:
     resolved_parent = parent.resolve()
     if not _is_within(path.resolve(), resolved_parent) or path.resolve() == resolved_parent:
-        raise GalleryReceiptError(f"图库收据目录越出项目 Cache：{path}")
+        raise GalleryReceiptError(f"图库收据目录越出项目目录：{path}")
     try:
         if _is_link_or_reparse(path) or not path.is_dir():
             raise GalleryReceiptError(f"图库收据目录不是安全普通目录：{path}")
@@ -92,7 +97,21 @@ def _safe_relative_output(value: object) -> str:
 def _blob_relative_path(sha256: str) -> str:
     if len(sha256) != 64 or any(char not in "0123456789abcdef" for char in sha256):
         raise GalleryReceiptError("图库 blob sha256 无效")
-    return f"cache/图库/blobs/{sha256[:2]}/{sha256}.png"
+    prefix = ".ka/state/gallery" if _uses_grouped_layout(_SKILL_ROOT) else "cache/图库"
+    return f"{prefix}/blobs/{sha256[:2]}/{sha256}.png"
+
+
+def _uses_grouped_layout(root: Path) -> bool:
+    screenplay_root = root / "cache" / "screenplay"
+    return (
+        project_storage_layout_version_for_screenplay_root(screenplay_root)
+        == PROJECT_STORAGE_LAYOUT_VERSION
+    )
+
+
+def _gallery_directory(root: Path) -> Path:
+    return project_owner_path(root, "gallery") if _uses_grouped_layout(root) \
+        else root / "cache" / "图库"
 
 
 def _sha256_text(*parts: str) -> str:
@@ -230,6 +249,28 @@ def _read_existing(path: Path) -> dict:
 def _same_receipt(existing: dict, receipt: dict) -> bool:
     if _canonical(existing) == _canonical(receipt):
         return True
+    if existing.get("version") == 2 and receipt.get("version") == 2:
+        file_record = receipt.get("file")
+        if not isinstance(file_record, dict):
+            return False
+        digest = str(file_record.get("sha256") or "")
+        if len(digest) != 64 or any(char not in "0123456789abcdef" for char in digest):
+            return False
+        allowed_blob_paths = {
+            f"cache/图库/blobs/{digest[:2]}/{digest}.png",
+            f"state/gallery/blobs/{digest[:2]}/{digest}.png",
+            f".ka/state/gallery/blobs/{digest[:2]}/{digest}.png",
+        }
+        if (
+            existing.get("blobPath") not in allowed_blob_paths
+            or receipt.get("blobPath") not in allowed_blob_paths
+        ):
+            return False
+        existing_compatible = dict(existing)
+        receipt_compatible = dict(receipt)
+        existing_compatible.pop("blobPath", None)
+        receipt_compatible.pop("blobPath", None)
+        return _canonical(existing_compatible) == _canonical(receipt_compatible)
     if existing.get("version") != 1 or receipt.get("version") != 2:
         return False
     compatible = dict(receipt)
@@ -284,11 +325,12 @@ def _install_gallery_blob(root: Path, receipt: dict) -> Path:
     expected_relative = _blob_relative_path(str(expected.get("sha256") or ""))
     if receipt.get("version") == 2 and receipt.get("blobPath") != expected_relative:
         raise GalleryReceiptError("图库 blobPath 与文件指纹不一致")
-    gallery_dir = root / "cache" / "图库"
+    gallery_dir = _gallery_directory(root)
     blob_root = gallery_dir / "blobs"
     shard = blob_root / expected["sha256"][:2]
     for directory, parent in (
-        (gallery_dir, root / "cache"),
+        (gallery_dir.parent, root),
+        (gallery_dir, gallery_dir.parent),
         (blob_root, gallery_dir),
         (shard, blob_root),
     ):
@@ -330,12 +372,11 @@ def _install_gallery_blob(root: Path, receipt: dict) -> Path:
 def write_gallery_receipt_immutable(skill_root: Path, receipt: dict) -> dict:
     """Install a receipt once; identical retries reuse it and conflicts fail closed."""
     root = skill_root.resolve()
-    cache_dir = root / "cache"
-    gallery_dir = cache_dir / "图库"
+    gallery_dir = _gallery_directory(root)
     receipt_dir = gallery_dir / "receipts"
     for directory, parent in (
-        (cache_dir, root),
-        (gallery_dir, cache_dir),
+        (gallery_dir.parent, root),
+        (gallery_dir, gallery_dir.parent),
         (receipt_dir, gallery_dir),
     ):
         _require_plain_directory(directory, parent)

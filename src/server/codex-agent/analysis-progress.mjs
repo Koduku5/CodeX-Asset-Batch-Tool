@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { isOutside } from './path-safety.mjs';
 import { workerError } from './worker-errors.mjs';
 import { resolveProjectScreenplayRoot } from '../project-storage/layout.mjs';
+import { screenplayStoragePaths } from '../../../engine/scripts/lib/project-storage-layout.mjs';
 
 const MAX_ANALYSIS_PROGRESS_BYTES = 4 * 1024 * 1024;
 const MAX_ASSET_REGISTRY_BYTES = 16 * 1024 * 1024;
@@ -14,7 +15,7 @@ const ASSET_REGISTRY_FILES = Object.freeze({
 
 export const readAnalysisProgressFile = async (projectRoot) => {
   const cacheRoot = await resolveProjectScreenplayRoot(projectRoot);
-  const target = join(cacheRoot, '阅读进度.json');
+  const target = screenplayStoragePaths(cacheRoot).readingProgress;
   try {
     const info = await lstat(target);
     if (!info.isFile() || info.isSymbolicLink() || info.size <= 0 || info.size > MAX_ANALYSIS_PROGRESS_BYTES) {
@@ -34,7 +35,7 @@ export const readAssetRegistries = async (projectRoot) => {
   const cacheRoot = await resolveProjectScreenplayRoot(projectRoot);
   return Object.fromEntries(await Promise.all(
   Object.entries(ASSET_REGISTRY_FILES).map(async ([category, filename]) => {
-    const target = join(cacheRoot, '累计记录', filename);
+    const target = join(screenplayStoragePaths(cacheRoot).cumulativeRecords, filename);
     try {
       const info = await lstat(target);
       if (!info.isFile() || info.isSymbolicLink() || info.size <= 0 || info.size > MAX_ASSET_REGISTRY_BYTES) {
@@ -66,6 +67,28 @@ const normalizeEpisodeList = (value, label) => {
   return Object.freeze([...value]);
 };
 
+const RESIDUAL_PROGRESS_STATES = new Set([
+  'not_started', 'preparing', 'in_progress', 'ready', 'complete'
+]);
+
+const normalizeResidualProgress = (value) => {
+  const storedStatus = value.residualStatus ?? 'not_started';
+  const status = storedStatus === 'pending_review' ? 'complete' : storedStatus;
+  const total = value.residualCaseTotal ?? 0;
+  const completed = value.residualCompletedCaseCount ?? 0;
+  if (!RESIDUAL_PROGRESS_STATES.has(status)
+    || !Number.isInteger(total) || total < 0
+    || !Number.isInteger(completed) || completed < 0 || completed > total) {
+    throw workerError('ANALYSIS_PROGRESS_INVALID', '逐集分析进度的残余复查状态无效');
+  }
+  if ((['not_started', 'preparing'].includes(status) && (total !== 0 || completed !== 0))
+    || (status === 'in_progress' && completed >= total)
+    || (['ready', 'complete'].includes(status) && completed !== total)) {
+    throw workerError('ANALYSIS_PROGRESS_INVALID', '逐集分析进度的残余复查计数与状态不一致');
+  }
+  return { residualStatus: status, residualCaseTotal: total, residualCompletedCaseCount: completed };
+};
+
 export const normalizeAnalysisProgress = (value) => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     throw workerError('ANALYSIS_PROGRESS_INVALID', '逐集分析进度格式无效');
@@ -93,9 +116,10 @@ export const normalizeAnalysisProgress = (value) => {
   if (currentEpisode !== null && (typeof value.currentSessionToken !== 'string' || !value.currentSessionToken.trim())) {
     throw workerError('ANALYSIS_PROGRESS_INVALID', '当前逐集分析会话缺少持久令牌');
   }
+  const residualProgress = normalizeResidualProgress(value);
   return Object.freeze({
     discoveredEpisodes, completedEpisodes, candidateCompletedEpisodes, currentEpisode,
-    analysisProtocolVersion
+    analysisProtocolVersion, ...residualProgress
   });
 };
 

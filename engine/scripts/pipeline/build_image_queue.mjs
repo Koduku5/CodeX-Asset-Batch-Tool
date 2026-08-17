@@ -38,6 +38,7 @@ import {
 } from "../lib/image_queue_progress.mjs";
 import { requireCurrentValidationReceipt } from "../lib/validation_receipt.mjs";
 import { resolveScreenplayCacheRoot } from "../lib/screenplay-storage-layout.mjs";
+import { screenplayStoragePaths } from "../lib/project-storage-layout.mjs";
 
 const args = process.argv.slice(2);
 const optionArgs = args.slice(1);
@@ -59,10 +60,11 @@ if (referenceRedrawMode && !apiPromptMode) {
 
 const skillRoot = path.resolve(args[0]);
 const cacheDir = await resolveScreenplayCacheRoot(skillRoot);
-const queuePath = path.join(cacheDir, "出图队列.json");
-const progressPath = path.join(cacheDir, "出图进度.json");
-const lockPath = path.join(cacheDir, ".pipeline.lock");
-const pendingPath = path.join(cacheDir, "待确认记录.json");
+const storage = screenplayStoragePaths(cacheDir);
+const queuePath = storage.imageQueue;
+const progressPath = storage.imageProgress;
+const lockPath = storage.pipelineLock;
+const pendingPath = storage.pendingRecords;
 const routesPath = path.join(skillRoot, "assets", "图片生成", "出图路由.json");
 const builtinDefinitionPath = path.join(
   skillRoot,
@@ -70,8 +72,8 @@ const builtinDefinitionPath = path.join(
   "图片生成",
   "内置imagegen字段.json",
 );
-const builtinPresetPath = path.join(cacheDir, "内置提示词预设.json");
-const conditionMatchingPath = path.join(cacheDir, "提示词分支匹配.json");
+const builtinPresetPath = storage.builtinPromptPreset;
+const conditionMatchingPath = storage.promptBranchMatches;
 const imageOutputRoot = path.join(skillRoot, "输出", "资产图");
 const redrawBaseRoot = path.join(imageOutputRoot, "API重绘");
 let redrawOutputRoot = redrawBaseRoot;

@@ -9,6 +9,7 @@ from pathlib import Path
 from pipeline_lock_protocol import (
     ProtocolError,
     _PipelineLockedError,
+    _lock_path,
     _now,
     acquire_pipeline_lock,
     read_json,
@@ -26,13 +27,13 @@ _PENDING_RELEASES: dict[str, dict[str, object]] = {}
 
 
 def _key(cache_dir: Path) -> str:
-    return os.path.normcase(str((cache_dir / TRANSACTION_GUARD_LOCK_NAME).resolve()))
+    return os.path.normcase(str(_lock_path(cache_dir, TRANSACTION_GUARD_LOCK_NAME).resolve()))
 
 
 def _capture_mutation_lock(cache_dir: Path, guard: dict[str, object]) -> None:
     if str(guard.get("mutationToken", "")).strip():
         return
-    mutation_path = cache_dir / _LOCK_MUTATION_GUARD_NAME
+    mutation_path = _lock_path(cache_dir, _LOCK_MUTATION_GUARD_NAME)
     if not mutation_path.exists():
         return
     mutation = read_json(mutation_path)
@@ -52,7 +53,7 @@ def _clean_captured_mutation_lock(cache_dir: Path, guard: dict[str, object]) -> 
     token = str(guard.get("mutationToken", "")).strip()
     if not token:
         return
-    mutation_path = cache_dir / _LOCK_MUTATION_GUARD_NAME
+    mutation_path = _lock_path(cache_dir, _LOCK_MUTATION_GUARD_NAME)
     if not mutation_path.exists():
         guard.pop("mutationToken", None)
         return
@@ -66,7 +67,7 @@ def _clean_captured_mutation_lock(cache_dir: Path, guard: dict[str, object]) -> 
 def release_with_retry(
     cache_dir: Path, guard: dict[str, object]
 ) -> tuple[bool, Exception | None, int]:
-    guard_path = cache_dir / TRANSACTION_GUARD_LOCK_NAME
+    guard_path = _lock_path(cache_dir, TRANSACTION_GUARD_LOCK_NAME)
     last_error: Exception | None = None
     for attempt in range(1, _RELEASE_ATTEMPTS + 1):
         try:

@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { execFile } from "node:child_process";
+import { constants as fsConstants } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -13,6 +14,7 @@ import {
   writeJsonAtomic,
 } from "./runtime-core.mjs";
 import { currentProjectExecutionContext } from "./execution-context.mjs";
+import { screenplayStoragePaths } from "../project-storage-layout.mjs";
 
 export const PIPELINE_LOCK_PROTOCOL_VERSION = 2;
 
@@ -22,7 +24,34 @@ const currentHost = os.hostname();
 const MUTATION_GUARD_WAIT_MS = 10;
 const MUTATION_GUARD_TIMEOUT_MS = 5000;
 const EXECUTION_ID = /^execution-[a-f0-9]{32}$/u;
-const EXECUTION_PROTECTED_LOCKS = new Set([".pipeline.lock", ".pipeline.operation.lock"]);
+
+const samePath = (left, right) => (
+  process.platform === "win32"
+    ? path.resolve(left).toLocaleLowerCase() === path.resolve(right).toLocaleLowerCase()
+    : path.resolve(left) === path.resolve(right)
+);
+
+const lockLayout = (lockPathValue) => {
+  const lockPath = path.resolve(lockPathValue);
+  const lockDirectory = path.dirname(lockPath);
+  const currentLayout = path.basename(lockDirectory) === "locks"
+    && path.basename(path.dirname(lockDirectory)) === ".runtime";
+  const cacheRoot = currentLayout
+    ? path.dirname(path.dirname(lockDirectory))
+    : lockDirectory;
+  const storage = screenplayStoragePaths(cacheRoot);
+  const known = [
+    storage.pipelineLock, storage.operationLock, storage.executionLock,
+    storage.apiGuard, storage.mutationLock, storage.transactionGuard,
+    storage.promptBranchLock, storage.parallelAnalysisProgressLock,
+  ].some((candidate) => samePath(candidate, lockPath));
+  return { cacheRoot, storage, known };
+};
+
+const executionProtected = (lockPath) => {
+  const { storage } = lockLayout(lockPath);
+  return samePath(lockPath, storage.pipelineLock) || samePath(lockPath, storage.operationLock);
+};
 
 const makeLockError = (lock) => {
   const error = new Error(
@@ -133,9 +162,9 @@ const bindProjectExecution = async (
   current = null,
   { allowAnalysisRebind = false } = {},
 ) => {
-  if (!EXECUTION_PROTECTED_LOCKS.has(path.basename(lockPath))) return payload;
+  if (!executionProtected(lockPath)) return payload;
   const executionId = executionIdForLock(payload);
-  const executionLock = await readPipelineLock(path.join(path.dirname(lockPath), ".pipeline.execution.lock"));
+  const executionLock = await readPipelineLock(lockLayout(lockPath).storage.executionLock);
   if (!executionLock) return executionId ? { ...payload, executionId } : payload;
   if (executionLock.protocolVersion !== PIPELINE_LOCK_PROTOCOL_VERSION
     || executionLock.kind !== "project_execution"
@@ -160,7 +189,12 @@ const bindProjectExecution = async (
 export const publishJsonExclusive = async (
   targetPath,
   value,
-  { beforePublish = null, link = fs.link } = {},
+  {
+    beforePublish = null,
+    copyFile = fs.copyFile,
+    link = fs.link,
+    platform = process.platform,
+  } = {},
 ) => {
   const serialized = `${JSON.stringify(value, null, 2)}\n`;
   const directory = path.dirname(targetPath);
@@ -179,7 +213,14 @@ export const publishJsonExclusive = async (
     await handle.close();
     handle = null;
     if (beforePublish) await beforePublish(candidatePath, targetPath);
-    await link(candidatePath, targetPath);
+    if (platform === "win32") {
+      // Hard-link publication makes later atomic replacement intermittently
+      // fail with EPERM on Windows filter drivers. COPYFILE_EXCL retains the
+      // one-winner contract without creating a hard-linked target.
+      await copyFile(candidatePath, targetPath, fsConstants.COPYFILE_EXCL);
+    } else {
+      await link(candidatePath, targetPath);
+    }
   } finally {
     if (created) {
       try {
@@ -196,7 +237,10 @@ const acquirePipelineLockUncoordinated = async (
   payload,
   { recoverStale = true, checkTransaction = true } = {},
 ) => {
-  const transactionPath = path.join(path.dirname(lockPath), ".pipeline.transaction.json");
+  const layout = lockLayout(lockPath);
+  const transactionPath = layout.known
+    ? layout.storage.transactionJournal
+    : path.join(path.dirname(lockPath), ".pipeline.transaction.json");
   if (checkTransaction && await fs.stat(transactionPath).then((stat) => stat.isFile()).catch(() => false)) {
     const error = new Error(
       "检测到未恢复的 Cache 写入事务；禁止接管或启动其他流水线任务，请先重跑切分/同步脚本完成恢复",
@@ -247,7 +291,10 @@ const releasePipelineLockUncoordinated = async (lockPath, expected) => {
 };
 
 const acquireMutationGuard = async (lockPath) => {
-  const guardPath = path.join(path.dirname(lockPath), ".pipeline.mutation.lock");
+  const layout = lockLayout(lockPath);
+  const guardPath = layout.known
+    ? layout.storage.mutationLock
+    : path.join(path.dirname(lockPath), ".pipeline.mutation.lock");
   const deadline = Date.now() + MUTATION_GUARD_TIMEOUT_MS;
   let lastError;
   while (Date.now() <= deadline) {

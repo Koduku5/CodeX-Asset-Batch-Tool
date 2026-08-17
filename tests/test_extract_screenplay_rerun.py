@@ -42,9 +42,6 @@ class ExtractScreenplayRerunTests(unittest.TestCase):
             project = Path(directory)
             screenplay = project / "剧本"
             screenplay.mkdir(parents=True)
-            marker = project / "scripts" / "pipeline" / "extract_screenplay.py"
-            marker.parent.mkdir(parents=True)
-            marker.write_text("# project runtime marker\n", encoding="utf-8")
             (screenplay / "第1集.txt").write_text(
                 "第1集\n场景一\n角色：对白\n",
                 encoding="utf-8",
@@ -56,13 +53,13 @@ class ExtractScreenplayRerunTests(unittest.TestCase):
 
             cache = project / "cache" / "screenplay"
             raw_path = cache / "单集原文" / "第001集.json"
-            progress_path = cache / "阅读进度.json"
-            analysis_path = cache / "单集分析" / "第001集.json"
+            progress_path = cache / "元数据" / "阅读进度.json"
+            analysis_path = cache / "单集正式结果" / "第001集.json"
             original_raw = json.loads(raw_path.read_text(encoding="utf-8"))
             progress = json.loads(progress_path.read_text(encoding="utf-8"))
             pipeline_started_at = progress["pipelineStartedAt"]
             ownership_manifest = json.loads(
-                (cache / "screenplay-manifest.json").read_text(encoding="utf-8")
+                (cache / "元数据" / "screenplay-manifest.json").read_text(encoding="utf-8")
             )
             progress.update(
                 {
@@ -103,11 +100,11 @@ class ExtractScreenplayRerunTests(unittest.TestCase):
             self.assertEqual("complete", updated_progress["status"])
             self.assertEqual(pipeline_started_at, updated_progress["pipelineStartedAt"])
             updated_manifest = json.loads(
-                (cache / "screenplay-manifest.json").read_text(encoding="utf-8")
+                (cache / "元数据" / "screenplay-manifest.json").read_text(encoding="utf-8")
             )
             self.assertEqual(ownership_manifest["createdAt"], updated_manifest["createdAt"])
             self.assertEqual(updated_progress["sourceManifest"], updated_manifest["sourceManifest"])
-            self.assertFalse((cache / ".pipeline.lock").exists())
+            self.assertFalse((cache / ".runtime" / "locks" / "pipeline.json").exists())
 
             updated_progress["sourceManifest"][0]["sha256"] = "0" * 64
             progress_path.write_text(
@@ -126,25 +123,24 @@ class ExtractScreenplayRerunTests(unittest.TestCase):
             rules_path = project / "assets" / "剧本分析" / "候选召回规则.json"
             rules_path.parent.mkdir(parents=True)
             rules_path.write_bytes(COREFERENCE_RULES.read_bytes())
-            marker = project / "scripts" / "pipeline" / "extract_screenplay.py"
-            marker.parent.mkdir(parents=True)
-            marker.write_text("# project runtime marker\n", encoding="utf-8")
             (screenplay / "第1集.txt").write_text("第1集\n旅人进城。\n", encoding="utf-8")
             self.assertEqual(0, run_extract(project).returncode)
             cache = project / "cache" / "screenplay"
-            candidate_path = cache / "候选分析" / "第001集.json"
+            candidate_path = cache / "身份消解" / "候选" / "第001集.json"
             candidate_path.write_text('{"checkpoint": true}\n', encoding="utf-8")
 
             rerun = run_extract(project)
 
             self.assertEqual(0, rerun.returncode, rerun.stderr)
-            progress = json.loads((cache / "阅读进度.json").read_text(encoding="utf-8"))
+            progress = json.loads(
+                (cache / "元数据" / "阅读进度.json").read_text(encoding="utf-8")
+            )
             self.assertEqual([], progress["candidateCompletedEpisodes"])
             self.assertEqual('{"checkpoint": true}\n', candidate_path.read_text(encoding="utf-8"))
 
             raw = json.loads((cache / "单集原文" / "第001集.json").read_text(encoding="utf-8"))
             valid_checkpoint = {
-                "schemaVersion": 2,
+                "schemaVersion": 5,
                 "rawSha256": canonical_sha256(raw),
                 "source": raw["source"],
                 "episode": 1,
@@ -163,7 +159,9 @@ class ExtractScreenplayRerunTests(unittest.TestCase):
             valid_rerun = run_extract(project)
 
             self.assertEqual(0, valid_rerun.returncode, valid_rerun.stderr)
-            progress = json.loads((cache / "阅读进度.json").read_text(encoding="utf-8"))
+            progress = json.loads(
+                (cache / "元数据" / "阅读进度.json").read_text(encoding="utf-8")
+            )
             self.assertEqual([1], progress["candidateCompletedEpisodes"])
 
 

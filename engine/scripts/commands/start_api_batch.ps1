@@ -1,10 +1,11 @@
 ﻿[CmdletBinding()]
 param(
+  [Parameter(Mandatory=$true)]
+  [string]$ProjectRoot,
   [string]$OnlyQueueKey = '',
   [string]$Operation = '',
   [switch]$Headless
 )
-
 $ErrorActionPreference = 'Stop'
 trap {
   try {
@@ -24,18 +25,25 @@ $OutputEncoding = $utf8
 try { [Console]::InputEncoding = $utf8 } catch {}
 try { [Console]::OutputEncoding = $utf8 } catch {}
 chcp.com 65001 | Out-Null
-
-$skillRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
-$pipelineLockHelper = Join-Path $skillRoot 'scripts\lib\pipeline_lock.ps1'
-$boundedStreamHelper = Join-Path $skillRoot 'scripts\lib\bounded_stream.ps1'
+if (-not [IO.Path]::IsPathRooted($ProjectRoot)) {
+  throw '-ProjectRoot must be an absolute path.'
+}
+$projectRoot = [IO.Path]::GetFullPath($ProjectRoot)
+if (-not (Test-Path -LiteralPath $projectRoot -PathType Container)) {
+  throw "Project root is unavailable: $projectRoot"
+}
+$runtimeScriptsRoot = Split-Path -Parent $PSScriptRoot
+$pipelineLockHelper = Join-Path $runtimeScriptsRoot 'lib\pipeline_lock.ps1'
+$boundedStreamHelper = Join-Path $runtimeScriptsRoot 'lib\bounded_stream.ps1'
 $environmentCheck = Join-Path $PSScriptRoot 'check_environment.ps1'
 $nodeRunner = Join-Path $PSScriptRoot 'node.ps1'
 $pythonRunner = Join-Path $PSScriptRoot 'python.ps1'
-$promptCatalogCli = Join-Path $skillRoot 'scripts\pipeline\prompt_catalog_cli.mjs'
-$queueBuilder = Join-Path $skillRoot 'scripts\pipeline\build_image_queue.mjs'
-$directoryRedrawQueueBuilder = Join-Path $skillRoot 'scripts\pipeline\build_directory_redraw_queue.mjs'
-$batchRunner = Join-Path $skillRoot 'scripts\pipeline\batch_generate_images.py'
-$screenplayCacheResolver = Join-Path $skillRoot 'scripts\pipeline\resolve_screenplay_cache.py'
+$promptCatalogCli = Join-Path $runtimeScriptsRoot 'pipeline\prompt_catalog_cli.mjs'
+$queueBuilder = Join-Path $runtimeScriptsRoot 'pipeline\build_image_queue.mjs'
+$directoryRedrawQueueBuilder = Join-Path $runtimeScriptsRoot 'pipeline\build_directory_redraw_queue.mjs'
+$batchRunner = Join-Path $runtimeScriptsRoot 'pipeline\batch_generate_images.py'
+$screenplayCacheResolver = Join-Path $runtimeScriptsRoot 'pipeline\resolve_screenplay_cache.py'
+$projectCatalog = Join-Path $projectRoot 'assets\图片生成\prompts\catalog.json'
 $sheetOrder = @('角色', '生物', '群演', '场景', '道具')
 $OnlyQueueKey = $OnlyQueueKey.Trim()
 if ($OnlyQueueKey -match "[`r`n]") {
@@ -46,7 +54,6 @@ if ($Operation -and $Operation -notin @('generate', 'reference_redraw', 'directo
   throw "无效的 API 操作模式：$Operation"
 }
 $defaultApiPromptTemplates = $null
-
 foreach ($required in @(
   $pipelineLockHelper,
   $boundedStreamHelper,
@@ -58,13 +65,13 @@ foreach ($required in @(
   $directoryRedrawQueueBuilder,
   $batchRunner,
   $screenplayCacheResolver
+  $projectCatalog
 )) {
   if (-not (Test-Path -LiteralPath $required -PathType Leaf)) {
     throw "缺少 API 批量出图组件：$required"
   }
 }
-
-$screenplayCacheOutput = @(& $pythonRunner $screenplayCacheResolver $skillRoot 2>&1)
+$screenplayCacheOutput = @(& $pythonRunner $screenplayCacheResolver $projectRoot 2>&1)
 $screenplayCacheExitCode = $LASTEXITCODE
 if ($screenplayCacheExitCode -ne 0) {
   $detail = ($screenplayCacheOutput | ForEach-Object { [string]$_ }) -join "`n"
@@ -75,16 +82,37 @@ $screenplayCachePath = (($screenplayCacheOutput | ForEach-Object { [string]$_ })
 if (-not [IO.Path]::IsPathRooted($screenplayCachePath)) {
   throw '项目生产流水线目录解析结果不是绝对路径。'
 }
-$lockPath = Join-Path $screenplayCachePath '.pipeline.lock'
-$queuePath = Join-Path $screenplayCachePath '出图队列.json'
-$progressPath = Join-Path $screenplayCachePath '出图进度.json'
-$directoryRedrawCachePath = Join-Path $screenplayCachePath '批量重绘'
+$layoutMarkerPath = Join-Path $projectRoot 'cache\.layout.json'
+$usesGroupedLayout = Test-Path -LiteralPath $layoutMarkerPath -PathType Leaf
+if ($usesGroupedLayout) {
+  try { $layoutMarker = Get-Content -LiteralPath $layoutMarkerPath -Raw -Encoding UTF8 | ConvertFrom-Json }
+  catch { throw "项目存储布局标记无效：$($_.Exception.Message)" }
+  $markerFields = @($layoutMarker.PSObject.Properties.Name | Sort-Object)
+  if (($markerFields -join '|') -cne 'owner|version' -or
+      [int]$layoutMarker.version -ne 3 -or
+      [string]$layoutMarker.owner -cne 'ka-project-storage') {
+    throw '项目存储布局标记版本或所有者无效。'
+  }
+}
+$lockPath = if ($usesGroupedLayout) {
+  Join-Path $screenplayCachePath '.runtime\locks\pipeline.json'
+} else { Join-Path $screenplayCachePath '.pipeline.lock' }
+$queuePath = if ($usesGroupedLayout) {
+  Join-Path $screenplayCachePath '出图\队列.json'
+} else { Join-Path $screenplayCachePath '出图队列.json' }
+$progressPath = if ($usesGroupedLayout) {
+  Join-Path $screenplayCachePath '出图\进度.json'
+} else { Join-Path $screenplayCachePath '出图进度.json' }
+$directoryRedrawCachePath = if ($usesGroupedLayout) {
+  Join-Path $screenplayCachePath '出图\批量重绘'
+} else { Join-Path $screenplayCachePath '批量重绘' }
 $directoryRedrawQueuePath = Join-Path $directoryRedrawCachePath '队列.json'
 $directoryRedrawProgressPath = Join-Path $directoryRedrawCachePath '进度.json'
-
 $apiTemplateOutput = @()
 try {
-  $apiTemplateOutput = @(& $nodeRunner $promptCatalogCli 'api-defaults' '--legacy-names' 2>&1)
+  $apiTemplateOutput = @(
+    & $nodeRunner -ProjectRoot $projectRoot $promptCatalogCli 'api-defaults' '--catalog' $projectCatalog '--legacy-names' 2>&1
+  )
   $apiTemplateExitCode = $LASTEXITCODE
 } catch {
   throw "API 默认提示词注册表 CLI 无法启动：$($_.Exception.Message)"

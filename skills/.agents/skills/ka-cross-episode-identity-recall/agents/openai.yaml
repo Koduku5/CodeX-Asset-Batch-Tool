@@ -1,0 +1,7 @@
+interface:
+  display_name: "跨集身份线索查找"
+  short_description: "按资产类别召回需共同复核的跨集候选，并补录有证据的候选别名"
+  default_prompt: "使用 $ka-cross-episode-identity-recall 分析下面这一个跨集身份线索 JSON，并按本次调用提供的 output schema 返回结果。"
+
+policy:
+  allow_implicit_invocation: false

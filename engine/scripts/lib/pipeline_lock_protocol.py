@@ -11,6 +11,8 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
+from atomic_file_protocol import publish_file_exclusive, replace_with_retry
+from project_storage_layout import screenplay_storage_paths
 from pipeline_lock_execution import (
     EXECUTION_PROTECTED_LOCKS,
     ProtocolError,
@@ -29,10 +31,32 @@ LOCK_PROTOCOL_VERSION = 2
 _MUTATION_GUARD_LOCK_NAME = ".pipeline.mutation.lock"
 _MUTATION_GUARD_WAIT_SECONDS = 0.01
 _MUTATION_GUARD_TIMEOUT_SECONDS = 5.0
+_LOCK_RELEASE_RETRY_ATTEMPTS = 20
+_LOCK_RELEASE_RETRY_SECONDS = 0.01
+_LAYOUT_LOCK_FIELDS = {
+    ".pipeline.lock": "pipeline_lock",
+    ".pipeline.operation.lock": "operation_lock",
+    ".pipeline.execution.lock": "execution_lock",
+    ".pipeline.api.guard": "api_guard",
+    ".pipeline.mutation.lock": "mutation_lock",
+    ".pipeline.transaction.lock": "transaction_guard",
+    ".提示词分支分类.lock": "prompt_branch_lock",
+    ".parallel-analysis-progress.lock": "parallel_analysis_progress_lock",
+}
 
 
 class _PipelineLockedError(ProtocolError):
     pass
+
+
+def _lock_path(cache_dir: Path, lock_name: str) -> Path:
+    logical_name = Path(lock_name).name
+    if logical_name != lock_name:
+        raise ProtocolError(f"流水线锁名称不是安全文件名：{lock_name}")
+    field = _LAYOUT_LOCK_FIELDS.get(logical_name)
+    if field is None:
+        return cache_dir / logical_name
+    return getattr(screenplay_storage_paths(cache_dir), field)
 
 
 def _now() -> str:
@@ -75,7 +99,7 @@ def atomic_write_json(path: Path, value: object) -> None:
             handle.write("\n")
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(temp_name, path)
+        replace_with_retry(temp_name, path)
     except Exception:
         try:
             os.unlink(temp_name)
@@ -100,7 +124,7 @@ def _publish_json_exclusive(path: Path, value: object, *, before_publish=None) -
             os.fsync(handle.fileno())
         if before_publish is not None:
             before_publish(candidate, path)
-        os.link(candidate, path)
+        publish_file_exclusive(candidate, path)
     finally:
         candidate.unlink(missing_ok=True)
 
@@ -173,7 +197,7 @@ def _acquire_pipeline_lock_uncoordinated(
         raise ProtocolError(f"Cache 目录不能是链接或重解析点：{cache_dir}")
     cache_dir.mkdir(parents=True, exist_ok=True)
     _assert_safe_cache_root(cache_dir)
-    lock_path = cache_dir / lock_name
+    lock_path = _lock_path(cache_dir, lock_name)
     _, execution_id = _execution_binding(cache_dir, lock_name)
     now = _now()
     lock: dict[str, object] = {
@@ -201,7 +225,9 @@ def _acquire_pipeline_lock_uncoordinated(
                 current = read_json(lock_path)
                 if not isinstance(current, dict) or current.get("token") != existing.get("token"):
                     raise ProtocolError("流水线锁在恢复期间发生变化，禁止继续") from None
-                quarantine = cache_dir / f"{lock_name}.stale.{existing['token']}.{uuid.uuid4().hex}"
+                quarantine = lock_path.with_name(
+                    f"{lock_path.name}.stale.{existing['token']}.{uuid.uuid4().hex}"
+                )
                 try:
                     os.replace(lock_path, quarantine)
                     quarantine.unlink(missing_ok=True)
@@ -222,7 +248,7 @@ def _acquire_pipeline_lock_uncoordinated(
 
 def _acquire_mutation_guard(cache_dir: Path, lock_name: str) -> dict[str, object]:
     deadline = time.monotonic() + _MUTATION_GUARD_TIMEOUT_SECONDS
-    guard_path = cache_dir / _MUTATION_GUARD_LOCK_NAME
+    guard_path = _lock_path(cache_dir, _MUTATION_GUARD_LOCK_NAME)
     last_error: ProtocolError | None = None
     while time.monotonic() <= deadline:
         try:
@@ -327,7 +353,7 @@ def require_pipeline_lock(
     lock_name: str = ".pipeline.lock",
 ) -> dict[str, object]:
     _assert_safe_cache_root(cache_dir)
-    lock_path = cache_dir / lock_name
+    lock_path = _lock_path(cache_dir, lock_name)
     if not lock_path.is_file():
         raise ProtocolError("当前任务未持有流水线锁")
     lock = read_json(lock_path)
@@ -348,7 +374,7 @@ def _expected_pipeline_lock(
     expected: dict[str, object],
     lock_name: str,
 ) -> dict[str, object]:
-    lock_path = cache_dir / lock_name
+    lock_path = _lock_path(cache_dir, lock_name)
     if not lock_path.is_file():
         raise ProtocolError("当前任务未持有流水线锁")
     return require_expected_lock(
@@ -373,7 +399,7 @@ def _rotate_current_pipeline_lock(
         token=uuid.uuid4().hex,
         process_metadata=process_metadata(),
     )
-    atomic_write_json(cache_dir / lock_name, rotated)
+    atomic_write_json(_lock_path(cache_dir, lock_name), rotated)
     return rotated
 
 
@@ -433,7 +459,26 @@ def _release_pipeline_lock_uncoordinated(
         lock_name=lock_name,
     )
     _require_current_execution(cache_dir, lock_name, current)
-    (cache_dir / lock_name).unlink()
+    lock_path = _lock_path(cache_dir, lock_name)
+    for attempt in range(_LOCK_RELEASE_RETRY_ATTEMPTS):
+        try:
+            lock_path.unlink()
+            return
+        except PermissionError:
+            if attempt + 1 >= _LOCK_RELEASE_RETRY_ATTEMPTS:
+                raise
+            try:
+                retry_current = read_json(lock_path)
+            except (FileNotFoundError, OSError, ValueError) as exc:
+                raise ProtocolError("流水线锁在释放重试期间无法复核，禁止继续") from exc
+            if (
+                not isinstance(retry_current, dict)
+                or retry_current.get("kind") != current.get("kind")
+                or retry_current.get("key") != current.get("key")
+                or retry_current.get("token") != current.get("token")
+            ):
+                raise ProtocolError("流水线锁在释放重试期间发生变化，禁止继续")
+            time.sleep(_LOCK_RELEASE_RETRY_SECONDS)
 
 
 def release_pipeline_lock(

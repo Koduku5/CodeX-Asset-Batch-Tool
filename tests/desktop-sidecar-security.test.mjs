@@ -291,9 +291,12 @@ test('desktop mode protects privileged routes and rejects rebinding/cross-origin
 test('desktop project opener resolves a project id and fixed directory kind server-side without returning paths', async (context) => {
   const openedRoots = [];
   const setupRoot = await mkdtemp(path.join(os.tmpdir(), 'ka-desktop-project-'));
-  await mkdir(path.join(setupRoot, 'projects', 'alpha', '\u8f93\u51fa'), { recursive: true });
+  await Promise.all([
+    mkdir(path.join(setupRoot, 'projects', 'alpha', '\u8f93\u51fa'), { recursive: true }),
+    mkdir(path.join(setupRoot, 'projects', 'alpha', '.ka'), { recursive: true })
+  ]);
   await writeFile(
-    path.join(setupRoot, 'projects', 'alpha', 'project.json'),
+    path.join(setupRoot, 'projects', 'alpha', '.ka', 'project.json'),
     `${JSON.stringify({ displayName: 'Alpha' })}\n`,
     'utf8'
   );
@@ -418,6 +421,8 @@ test('desktop ImageGen handoff exposes only a safe summary and requires both web
   assert.equal(
     accepted.body.data.handoffText.includes(JSON.stringify(path.join(
       SKILLS_ROOT,
+      '.agents',
+      'skills',
       'ka-builtin-imagegen',
       'SKILL.md'
     ))),

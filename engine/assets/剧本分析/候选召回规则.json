@@ -1,141 +1,17 @@
 {
-  "version": 2,
-  "presenceValues": [
-    "speaking",
-    "silent",
-    "visible",
-    "mentioned_only"
-  ],
-  "explicitRelations": [
-    "same_as",
-    "different_from",
-    "possibly_same_as"
-  ],
-  "regexRules": [
-    {
-      "id": "scar",
-      "pattern": "疤痕|伤疤|刀疤|疤|伤痕",
-      "featureType": "facial_mark",
-      "featureValue": "scar",
-      "weight": 26
-    },
-    {
-      "id": "mole",
-      "pattern": "痣|黑痣|泪痣",
-      "featureType": "facial_mark",
-      "featureValue": "mole",
-      "weight": 24
-    },
-    {
-      "id": "tattoo",
-      "pattern": "纹身|刺青|纹有|刺有",
-      "featureType": "body_mark",
-      "featureValue": "tattoo",
-      "weight": 24
-    },
-    {
-      "id": "birthmark",
-      "pattern": "胎记",
-      "featureType": "body_mark",
-      "featureValue": "birthmark",
-      "weight": 28
-    },
-    {
-      "id": "burn-mark",
-      "pattern": "烧伤|烫伤|灼伤",
-      "featureType": "body_mark",
-      "featureValue": "burn_mark",
-      "weight": 24
-    },
-    {
-      "id": "eye-patch",
-      "pattern": "眼罩|独眼罩",
-      "featureType": "accessory",
-      "featureValue": "eye_patch",
-      "weight": 22
-    },
-    {
-      "id": "glasses",
-      "pattern": "眼镜|镜框|镜片",
-      "featureType": "accessory",
-      "featureValue": "glasses",
-      "weight": 16
-    },
-    {
-      "id": "mask",
-      "pattern": "面具|面罩|蒙面|覆面",
-      "featureType": "accessory",
-      "featureValue": "mask",
-      "weight": 18
-    },
-    {
-      "id": "beard",
-      "pattern": "胡须|胡子|络腮胡|山羊胡",
-      "featureType": "facial_mark",
-      "featureValue": "beard",
-      "weight": 14
-    },
-    {
-      "id": "bald",
-      "pattern": "光头|秃头|秃顶",
-      "featureType": "hair",
-      "featureValue": "bald",
-      "weight": 16
-    },
-    {
-      "id": "long-hair",
-      "pattern": "长发|长头发|及腰发",
-      "featureType": "hair",
-      "featureValue": "long_hair",
-      "weight": 9
-    },
-    {
-      "id": "short-hair",
-      "pattern": "短发|短头发|寸头",
-      "featureType": "hair",
-      "featureValue": "short_hair",
-      "weight": 9
-    },
-    {
-      "id": "uniform",
-      "pattern": "制服|制式服装|工作服|校服",
-      "featureType": "clothing",
-      "featureValue": "uniform",
-      "weight": 9
-    },
-    {
-      "id": "armor",
-      "pattern": "盔甲|铠甲|战甲|甲胄",
-      "featureType": "clothing",
-      "featureValue": "armor",
-      "weight": 12
-    },
-    {
-      "id": "robe",
-      "pattern": "长袍|道袍|法袍|斗篷",
-      "featureType": "clothing",
-      "featureValue": "robe",
-      "weight": 9
-    }
-  ],
-  "locationRules": [
-    { "id": "right-face", "pattern": "右脸|右颊|右面颊|右侧脸", "location": "right_face" },
-    { "id": "left-face", "pattern": "左脸|左颊|左面颊|左侧脸", "location": "left_face" },
-    { "id": "face", "pattern": "脸上|面部|面颊|脸颊|额头|眉间", "location": "face" },
-    { "id": "right-eye", "pattern": "右眼", "location": "right_eye" },
-    { "id": "left-eye", "pattern": "左眼", "location": "left_eye" },
-    { "id": "eye", "pattern": "眼睛|双眼|眼部", "location": "eye" },
-    { "id": "right-arm", "pattern": "右臂|右胳膊", "location": "right_arm" },
-    { "id": "left-arm", "pattern": "左臂|左胳膊", "location": "left_arm" },
-    { "id": "right-hand", "pattern": "右手", "location": "right_hand" },
-    { "id": "left-hand", "pattern": "左手", "location": "left_hand" },
-    { "id": "body", "pattern": "身上|身体|躯干|胸口|背部", "location": "body" }
-  ],
+  "version": 5,
   "retrieval": {
-    "minimumScore": 18,
-    "topK": 8,
-    "strongEdgeScore": 70,
     "maxCaseCandidates": 40,
     "maxPostingSize": 40
+  },
+  "semanticBridge": {
+    "maxComponentsPerPackage": 160,
+    "maxGroupComponents": 12
+  },
+  "residualTargeting": {
+    "maxTargetsPerCandidate": 6,
+    "maxFeaturePostingSize": 80,
+    "minRetrievalScore": 48,
+    "minSharedNameBigrams": 2
   }
 }

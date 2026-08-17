@@ -87,13 +87,48 @@ test('release build is self-contained and installs only production dependencies'
     'sidecar\\engine\\scripts\\lib\\api_batch\\gallery_receipt.py',
     'sidecar\\engine\\scripts\\lib\\image-revision\\blob-store.mjs',
     'sidecar\\engine\\scripts\\pipeline\\get_next_image_revision_job.mjs',
-    'sidecar\\skills\\ka-builtin-imagegen\\SKILL.md'
+    'sidecar\\skills\\.agents\\skills\\ka-episode-asset-analysis\\SKILL.md',
+    'sidecar\\skills\\.agents\\skills\\ka-episode-asset-analysis\\agents\\openai.yaml',
+    'sidecar\\skills\\.agents\\skills\\ka-episode-asset-analysis\\references\\characters-extras.md',
+    'sidecar\\skills\\.agents\\skills\\ka-episode-asset-analysis\\references\\creatures.md',
+    'sidecar\\skills\\.agents\\skills\\ka-episode-asset-analysis\\references\\scenes.md',
+    'sidecar\\skills\\.agents\\skills\\ka-episode-asset-analysis\\references\\props.md',
+    'sidecar\\skills\\.agents\\skills\\ka-cross-episode-identity-recall\\SKILL.md',
+    'sidecar\\skills\\.agents\\skills\\ka-cross-episode-identity-recall\\agents\\openai.yaml',
+    'sidecar\\skills\\.agents\\skills\\ka-cross-episode-identity-recall\\references\\characters-extras.md',
+    'sidecar\\skills\\.agents\\skills\\ka-cross-episode-identity-recall\\references\\creatures.md',
+    'sidecar\\skills\\.agents\\skills\\ka-cross-episode-identity-recall\\references\\props.md',
+    'sidecar\\skills\\.agents\\skills\\ka-cross-episode-identity-recall\\references\\alias-claims.md',
+    'sidecar\\skills\\.agents\\skills\\ka-asset-identity-visual-resolution\\SKILL.md',
+    'sidecar\\skills\\.agents\\skills\\ka-asset-identity-visual-resolution\\agents\\openai.yaml',
+    'sidecar\\skills\\.agents\\skills\\ka-asset-identity-visual-resolution\\references\\characters-extras.md',
+    'sidecar\\skills\\.agents\\skills\\ka-asset-identity-visual-resolution\\references\\creatures.md',
+    'sidecar\\skills\\.agents\\skills\\ka-asset-identity-visual-resolution\\references\\scenes.md',
+    'sidecar\\skills\\.agents\\skills\\ka-asset-identity-visual-resolution\\references\\props.md',
+    'sidecar\\skills\\.agents\\skills\\ka-world-overview-synthesis\\SKILL.md',
+    'sidecar\\skills\\.agents\\skills\\ka-world-overview-synthesis\\agents\\openai.yaml',
+    'sidecar\\skills\\.agents\\skills\\ka-asset-visual-specs\\SKILL.md',
+    'sidecar\\skills\\.agents\\skills\\ka-asset-visual-specs\\agents\\openai.yaml',
+    'sidecar\\skills\\.agents\\skills\\ka-asset-visual-specs\\references\\characters.md',
+    'sidecar\\skills\\.agents\\skills\\ka-asset-visual-specs\\references\\creatures.md',
+    'sidecar\\skills\\.agents\\skills\\ka-asset-visual-specs\\references\\extras-npcs.md',
+    'sidecar\\skills\\.agents\\skills\\ka-asset-visual-specs\\references\\scenes.md',
+    'sidecar\\skills\\.agents\\skills\\ka-asset-visual-specs\\references\\props.md',
+    'sidecar\\skills\\.agents\\skills\\ka-builtin-imagegen\\SKILL.md',
+    'sidecar\\skills\\.agents\\skills\\ka-builtin-imagegen\\agents\\openai.yaml'
   ]) assert.ok(release.includes(`'${requiredGalleryPath}'`), `missing gallery release anchor: ${requiredGalleryPath}`);
   assert.match(release, /await import\(process\.argv\[1\]\)[\s\S]*'\.\/src\/server\/server-services\.mjs'/u);
   assert.match(release, /ast\.parse\(open\(sys\.argv\[1\],encoding=sys\.argv\[2\]\)\.read\(\)\)/u);
   assert.match(release, /generateThumbnailWithPillow/u);
   assert.match(release, /Packaged gallery thumbnail runtime smoke failed/u);
   assert.match(release, /Number\.isSafeInteger\(x\.revision\)[\s\S]*x\.entry!==process\.argv\[9\][\s\S]*x\.sha256/u);
+  assert.match(release, /Packaged native ka-episode-asset-analysis Skill fingerprint is invalid/u);
+  assert.match(release, /Packaged native ka-cross-episode-identity-recall Skill fingerprint is invalid/u);
+  assert.match(release, /Packaged native ka-asset-identity-visual-resolution Skill fingerprint is invalid/u);
+  assert.match(release, /Packaged native ka-world-overview-synthesis Skill fingerprint is invalid/u);
+  assert.match(release, /Packaged native ka-asset-visual-specs Skill fingerprint is invalid/u);
+  assert.match(release, /Packaged native ka-builtin-imagegen Skill fingerprint is invalid/u);
+  assert.match(release, /Get-ChildItem -LiteralPath \$releaseRoot -Recurse -File -Force/u);
   assert.doesNotMatch(release, /x\.revision!==\d+/u);
   assert.match(release, /\$files\.Count -lt 100/u);
   assert.match(release, /Where-Object \{ \$_\.Extension -in/u);

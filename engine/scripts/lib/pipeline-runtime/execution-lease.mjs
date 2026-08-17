@@ -10,6 +10,7 @@ import {
   rotatePipelineLock,
 } from "./lock-protocol.mjs";
 import { cleanText, isObject } from "./runtime-core.mjs";
+import { screenplayStoragePaths } from "../project-storage-layout.mjs";
 
 export const PROJECT_EXECUTION_KIND = "project_execution";
 export const PROJECT_EXECUTION_LOCK_NAME = ".pipeline.execution.lock";
@@ -40,7 +41,7 @@ export const createProjectExecutionId = () => (
 );
 
 export const projectExecutionLockPath = (cacheDir) => (
-  path.join(cacheDir, PROJECT_EXECUTION_LOCK_NAME)
+  screenplayStoragePaths(cacheDir).executionLock
 );
 
 export function normalizeProjectExecutionLease(value) {

@@ -22,6 +22,7 @@ from screenplay_storage_layout import (  # noqa: E402
     ScreenplayStorageLayoutError,
     resolve_screenplay_cache_root,
 )
+from project_storage_layout import screenplay_storage_paths  # noqa: E402
 
 
 MAX_SYNC_PAYLOAD_BYTES = 64 * 1024
@@ -105,6 +106,9 @@ def update_progress(progress: dict[str, object], event: str, arguments: list[str
             "coreferenceStatus": "not_started",
             "coreferenceCaseTotal": 0,
             "coreferenceCompletedCaseCount": 0,
+            "residualStatus": "not_started",
+            "residualCaseTotal": 0,
+            "residualCompletedCaseCount": 0,
         })
     elif event in {"candidate-start", "candidate-complete"}:
         if len(arguments) != 1:
@@ -128,6 +132,9 @@ def update_progress(progress: dict[str, object], event: str, arguments: list[str
             "candidateCompletedEpisodes": episode_list(completed, "candidateCompletedEpisodes", discovered),
             "activeEpisodes": episode_list(active, "activeEpisodes", discovered),
             "coreferenceStatus": "not_started",
+            "residualStatus": "not_started",
+            "residualCaseTotal": 0,
+            "residualCompletedCaseCount": 0,
         })
     elif event == "coreference-preparing":
         if arguments:
@@ -141,6 +148,9 @@ def update_progress(progress: dict[str, object], event: str, arguments: list[str
             "coreferenceStatus": "preparing",
             "coreferenceCaseTotal": 0,
             "coreferenceCompletedCaseCount": 0,
+            "residualStatus": "not_started",
+            "residualCaseTotal": 0,
+            "residualCompletedCaseCount": 0,
         })
     elif event == "coreference-resolving":
         if len(arguments) != 2:
@@ -159,6 +169,9 @@ def update_progress(progress: dict[str, object], event: str, arguments: list[str
             "coreferenceStatus": "in_progress" if resolved < total else "ready_to_finalize",
             "coreferenceCaseTotal": total,
             "coreferenceCompletedCaseCount": resolved,
+            "residualStatus": "not_started",
+            "residualCaseTotal": 0,
+            "residualCompletedCaseCount": 0,
         })
     elif event == "case-complete":
         if len(arguments) != 1:
@@ -178,6 +191,70 @@ def update_progress(progress: dict[str, object], event: str, arguments: list[str
             "coreferenceStatus": "in_progress" if resolved < total else "ready_to_finalize",
             "coreferenceCompletedCaseCount": resolved,
         })
+    elif event == "residual-preparing":
+        if arguments:
+            fail("residual-preparing 不接受位置参数")
+        total = nonnegative_int(progress.get("coreferenceCaseTotal"), "首轮案件总数")
+        resolved = nonnegative_int(
+            progress.get("coreferenceCompletedCaseCount"), "首轮已完成案件数",
+        )
+        if completed != discovered or resolved != total \
+                or progress.get("coreferenceStatus") != "ready_to_finalize":
+            fail("首轮身份与视觉形态案件尚未全部回执，不能复查残余候选")
+        progress.update({
+            "analysisPhase": "residual_targeting",
+            "activeEpisodes": [],
+            "residualStatus": "preparing",
+            "residualCaseTotal": 0,
+            "residualCompletedCaseCount": 0,
+        })
+    elif event == "residual-resolving":
+        if len(arguments) != 2:
+            fail("residual-resolving 必须提供残余案件总数和已完成数")
+        try:
+            total = nonnegative_int(int(arguments[0]), "残余案件总数")
+            resolved = nonnegative_int(int(arguments[1]), "已完成残余案件数")
+        except ValueError:
+            fail("残余案件数量必须是非负整数")
+        if completed != discovered or resolved > total \
+                or progress.get("analysisPhase") not in {
+                    "residual_review", "residual_targeting", "residual_resolution",
+                } \
+                or progress.get("residualStatus") not in {"preparing", "in_progress", "ready"}:
+            fail("残余身份与视觉形态进度与单次复查状态不一致")
+        previous_total = nonnegative_int(progress.get("residualCaseTotal", 0), "原残余案件总数")
+        previous = nonnegative_int(
+            progress.get("residualCompletedCaseCount", 0), "原已完成残余案件数",
+        )
+        if progress.get("analysisPhase") == "residual_resolution" \
+                and (total != previous_total or resolved < previous):
+            fail("残余身份与视觉形态案件进度发生回退或案件总数变化")
+        progress.update({
+            "analysisPhase": "residual_resolution",
+            "activeEpisodes": [],
+            "residualStatus": "in_progress" if resolved < total else "ready",
+            "residualCaseTotal": total,
+            "residualCompletedCaseCount": resolved,
+        })
+    elif event == "residual-case-complete":
+        if len(arguments) != 1:
+            fail("residual-case-complete 必须提供已完成残余案件数")
+        try:
+            resolved = nonnegative_int(int(arguments[0]), "已完成残余案件数")
+        except ValueError:
+            fail("已完成残余案件数必须是非负整数")
+        total = nonnegative_int(progress.get("residualCaseTotal"), "残余案件总数")
+        previous = nonnegative_int(
+            progress.get("residualCompletedCaseCount"), "原已完成残余案件数",
+        )
+        if progress.get("analysisPhase") != "residual_resolution" \
+                or progress.get("residualStatus") not in {"in_progress", "ready"} \
+                or resolved < previous or resolved > total:
+            fail("残余身份与视觉形态案件完成进度发生回退或越界")
+        progress.update({
+            "residualStatus": "in_progress" if resolved < total else "ready",
+            "residualCompletedCaseCount": resolved,
+        })
     elif event == "finalizing":
         if arguments:
             fail("finalizing 不接受位置参数")
@@ -185,8 +262,14 @@ def update_progress(progress: dict[str, object], event: str, arguments: list[str
         resolved = nonnegative_int(
             progress.get("coreferenceCompletedCaseCount"), "已完成案件数",
         )
-        if completed != discovered or resolved != total:
-            fail("身份与视觉形态案件尚未全部回执，不能进入正式合并")
+        residual_total = nonnegative_int(progress.get("residualCaseTotal"), "残余案件总数")
+        residual_resolved = nonnegative_int(
+            progress.get("residualCompletedCaseCount"), "已完成残余案件数",
+        )
+        if completed != discovered or resolved != total \
+                or progress.get("residualStatus") != "ready" \
+                or residual_resolved != residual_total:
+            fail("首轮或残余身份与视觉形态案件尚未全部回执，不能进入正式合并")
         progress.update({
             "analysisPhase": "finalizing",
             "activeEpisodes": [],
@@ -213,7 +296,7 @@ def main() -> None:
         cache = resolve_screenplay_cache_root(root)
     except ScreenplayStorageLayoutError as exc:
         fail(str(exc))
-    progress_path = cache / "阅读进度.json"
+    progress_path = screenplay_storage_paths(cache).reading_progress
     lock = acquire_pipeline_lock(
         cache,
         "parallel_analysis_progress",
@@ -238,6 +321,9 @@ def main() -> None:
         "activeEpisodes": progress.get("activeEpisodes", []),
         "coreferenceCompleted": progress.get("coreferenceCompletedCaseCount", 0),
         "coreferenceTotal": progress.get("coreferenceCaseTotal", 0),
+        "residualStatus": progress.get("residualStatus", "not_started"),
+        "residualCompleted": progress.get("residualCompletedCaseCount", 0),
+        "residualTotal": progress.get("residualCaseTotal", 0),
     }, ensure_ascii=False))
 
 

@@ -17,6 +17,10 @@ if str(LIB_DIR) not in sys.path:
 import pipeline_transaction_protocol as protocol  # noqa: E402
 import pipeline_transaction_guard as transaction_guard  # noqa: E402
 from pipeline_lock_protocol import ProtocolError, atomic_write_json, process_metadata  # noqa: E402
+from project_storage_layout import (  # noqa: E402
+    initialize_empty_project_storage_layout,
+    screenplay_storage_paths,
+)
 
 
 def serialized(value: object) -> bytes:
@@ -248,6 +252,30 @@ class PipelineTransactionProtocolTests(unittest.TestCase):
                     )
                 self.assertFalse((cache / ".pipeline.transaction.json").exists())
                 self.assertFalse((cache / ".pipeline.transaction.lock").exists())
+
+    def test_layout_v3_only_reserves_exact_transaction_protocol_paths(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        cache = Path(temporary.name) / "project" / "cache" / "screenplay"
+        initialize_empty_project_storage_layout(cache)
+        paths = screenplay_storage_paths(cache)
+        target = paths.visual_spec_staging / "generation" / "results" / "00000000.json"
+
+        protocol.transactional_commit_json(
+            cache, "visual-spec-result", {target: {"ok": True}}
+        )
+        self.assertEqual({"ok": True}, json.loads(target.read_text(encoding="utf-8")))
+
+        for reserved in (
+            paths.transaction_journal,
+            paths.transaction_stages / "payload.json",
+            paths.transaction_guard,
+        ):
+            with self.subTest(reserved=reserved):
+                with self.assertRaisesRegex(ProtocolError, "协议状态重叠"):
+                    protocol.transactional_commit_json(
+                        cache, "reserved-target", {reserved: {"unsafe": True}}
+                    )
 
     def test_recovery_rejects_malicious_journal_schema_without_touching_target(self):
         mutations = {

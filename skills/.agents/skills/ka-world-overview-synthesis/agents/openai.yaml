@@ -1,0 +1,7 @@
+interface:
+  display_name: "世界观总览汇总"
+  short_description: "分页合并稳定世界观事实并修订正式总览"
+  default_prompt: "使用 $ka-world-overview-synthesis 处理下面这一个世界观总览任务 JSON，并按本次调用提供的 output schema 返回结果。"
+
+policy:
+  allow_implicit_invocation: false

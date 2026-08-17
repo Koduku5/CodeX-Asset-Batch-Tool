@@ -8,6 +8,7 @@ from datetime import datetime
 from pathlib import Path
 
 from source_manifest_protocol import UserError
+from project_storage_layout import screenplay_storage_paths
 from screenplay_storage_layout import SUPPORTED_SCREENPLAY_LAYOUT_VERSIONS
 
 
@@ -62,7 +63,7 @@ def read_screenplay_manifest(
     cache_dir: Path,
     expected_layout_version: int | None = None,
 ) -> dict[str, object] | None:
-    path = cache_dir / SCREENPLAY_MANIFEST_FILENAME
+    path = screenplay_storage_paths(cache_dir).manifest
     if path.is_symlink():
         raise UserError("剧本 Cache manifest 必须是 Cache 内的普通文件。")
     if not path.exists():

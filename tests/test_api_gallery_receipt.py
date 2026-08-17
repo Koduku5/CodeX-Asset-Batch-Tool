@@ -26,6 +26,10 @@ from api_batch.gallery_receipt import (  # noqa: E402
     write_api_generation_gallery_receipt,
     write_gallery_receipt_immutable,
 )
+from project_storage_layout import (  # noqa: E402
+    PROJECT_STORAGE_LAYOUT_MARKER_OWNER,
+    PROJECT_STORAGE_LAYOUT_VERSION,
+)
 
 
 PNG = bytes.fromhex(
@@ -110,6 +114,44 @@ class ApiGalleryReceiptTest(unittest.TestCase):
         conflict["usedPrompt"] = "不同 Prompt"
         with self.assertRaisesRegex(GalleryReceiptError, "禁止覆盖"):
             write_gallery_receipt_immutable(self.root, conflict)
+
+    def test_grouped_layout_writes_gallery_ledger_below_project_envelope(self) -> None:
+        (self.root / ".ka" / "state").mkdir(parents=True)
+        (self.root / "cache" / ".layout.json").write_text(
+            json.dumps({
+                "version": PROJECT_STORAGE_LAYOUT_VERSION,
+                "owner": PROJECT_STORAGE_LAYOUT_MARKER_OWNER,
+            }),
+            encoding="utf-8",
+        )
+        receipt = make_api_generation_gallery_receipt(
+            self.item,
+            self.output,
+            self.generation_identity,
+        )
+        output_sha = hashlib.sha256(PNG).hexdigest()
+        self.assertEqual(
+            receipt["blobPath"],
+            f".ka/state/gallery/blobs/{output_sha[:2]}/{output_sha}.png",
+        )
+
+        written = write_gallery_receipt_immutable(self.root, receipt)
+
+        self.assertEqual(
+            written["path"].parent,
+            self.root.resolve() / ".ka" / "state" / "gallery" / "receipts",
+        )
+        self.assertTrue(self.root.joinpath(*receipt["blobPath"].split("/")).is_file())
+        self.assertFalse((self.root / "state").exists())
+
+        pre_envelope_receipt = dict(receipt)
+        pre_envelope_receipt["blobPath"] = receipt["blobPath"].removeprefix(".ka/")
+        written["path"].write_text(
+            json.dumps(pre_envelope_receipt, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        reused = write_gallery_receipt_immutable(self.root, receipt)
+        self.assertTrue(reused["reused"])
 
     def test_identical_pngs_from_distinct_remote_events_share_blob_not_receipt(self) -> None:
         first = write_api_generation_gallery_receipt(

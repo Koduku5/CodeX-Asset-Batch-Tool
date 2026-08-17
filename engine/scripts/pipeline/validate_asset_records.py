@@ -36,6 +36,7 @@ from source_manifest_protocol import (  # noqa: E402
     validate_root_and_sources,
 )
 from screenplay_storage_layout import resolve_screenplay_cache_root  # noqa: E402
+from project_storage_layout import screenplay_storage_paths  # noqa: E402
 from world_delivery_validation import (  # noqa: E402
     validate_visual_spec_progress,
     validate_world_overview,
@@ -60,11 +61,12 @@ def validate_locked() -> int:
             source_manifest = []
 
     cache = resolve_screenplay_cache_root(root)
-    receipt_path = cache / ".validation_receipt.json"
+    storage = screenplay_storage_paths(cache)
+    receipt_path = storage.validation_receipt
     if root_arg is not None:
         receipt_path.unlink(missing_ok=True)
     start_snapshot = validation_snapshot(root, cache) if root_arg is not None else []
-    registry = cache / "累计记录"
+    registry = storage.cumulative_records
 
     analysis = validate_analysis_delivery(root, source_manifest, errors)
     analysis_complete = analysis.analysis_complete
@@ -191,15 +193,16 @@ def validate_locked() -> int:
                 "scenes": "场景",
                 "props": "道具",
             }[identity_group]
-            for identity in [name, *aliases]:
-                key = normalize(identity)
-                prior = identity_owners[identity_group].get(key)
-                if prior and not same_subject_form_family(record, prior):
-                    prior_name = clean_text(prior.get("assetName"))
-                    errors.append(
-                        f"{identity_label}名称或别名冲突：“{name}”与“{prior_name}”共享“{identity}”"
-                    )
-                identity_owners[identity_group][key] = record
+            # Aliases are many-to-many lookup labels.  Only the canonical
+            # assetName is required to stay unique inside an identity group.
+            key = normalize(name)
+            prior = identity_owners[identity_group].get(key)
+            if prior and not same_subject_form_family(record, prior):
+                prior_name = clean_text(prior.get("assetName"))
+                errors.append(
+                    f"{identity_label}规范名称冲突：“{name}”与“{prior_name}”使用相同 assetName"
+                )
+            identity_owners[identity_group][key] = record
         ordered_sequences = [
             item[2] for item in sorted(sequence_order, key=lambda item: (item[0], item[1]))
         ]
@@ -303,7 +306,7 @@ def validate_locked() -> int:
         cache, asset_facts, validated_world_records or [], set(asset_id_owners), errors,
     )
 
-    pending = load_json(cache / "待确认记录.json", "待确认记录.json", errors)
+    pending = load_json(storage.pending_records, "待确认记录.json", errors)
     if not isinstance(pending, list):
         if pending is not None:
             errors.append("待确认记录.json 顶层必须是数组")

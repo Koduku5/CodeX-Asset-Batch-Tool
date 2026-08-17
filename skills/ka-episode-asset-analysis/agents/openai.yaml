@@ -1,4 +1,0 @@
-interface:
-  display_name: "单集剧本资产分析"
-  short_description: "分析剧本并填写五类视觉资产候选"
-  default_prompt: "使用 $ka-episode-asset-analysis 分析当前单集剧本，并按调用方提供的 schema 返回结果。"

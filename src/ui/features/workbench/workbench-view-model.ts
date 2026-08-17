@@ -32,6 +32,17 @@ const readableParallelAnalysis = (detail: JsonRecord | null | undefined) => {
     }
     return "身份与视觉形态：案件判断中"
   }
+  if (phase === "residual_targeting") return "残余目标生成：脚本正在生成有限候选"
+  if (phase === "residual_resolution") {
+    const completed = Number(detail.residual?.completed)
+    const total = Number(detail.residual?.total)
+    if (Number.isInteger(completed) && Number.isInteger(total) && total >= 0) {
+      return total === 0
+        ? "残余身份与视觉形态：没有受影响案件"
+        : `残余身份与视觉形态：${completed}/${total} 个案件`
+    }
+    return "残余身份与视觉形态：案件判断中"
+  }
   if (phase === "finalizing") return "资产合并：正在分配正式 ID"
   return null
 }

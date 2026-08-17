@@ -4,6 +4,12 @@ artifacts/
 .local/
 workspace/
 .verify/
+.test-run/
+.test-tmp/
+.node-test-tmp/
+.python-test-tmp/
+.test-python-packages/
+.pytest_cache/
 desktop/**/bin/
 desktop/**/obj/
 desktop/WebView2*/

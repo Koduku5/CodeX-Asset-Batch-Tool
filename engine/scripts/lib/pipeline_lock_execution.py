@@ -11,6 +11,8 @@ from typing import Callable
 from ctypes import wintypes
 from datetime import datetime, timezone
 
+from project_storage_layout import screenplay_storage_paths
+
 
 EXECUTION_LOCK_NAME = ".pipeline.execution.lock"
 EXECUTION_PROTECTED_LOCKS = frozenset({".pipeline.lock", ".pipeline.operation.lock"})
@@ -171,7 +173,7 @@ def read_execution_binding(
 ) -> tuple[dict[str, object] | None, str | None]:
     if Path(lock_name).name not in EXECUTION_PROTECTED_LOCKS:
         return None, None
-    execution_path = cache_dir / EXECUTION_LOCK_NAME
+    execution_path = screenplay_storage_paths(cache_dir).execution_lock
     if not execution_path.is_file():
         return None, None
     execution_lock = read_json(execution_path)

@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import NoReturn
 
 from pipeline_protocol import ProtocolError, read_json, recover_pending_transaction
+from project_storage_layout import screenplay_storage_paths
 from source_manifest_protocol import build_source_manifest, validate_root_and_sources
 from screenplay_storage_layout import resolve_screenplay_cache_root
 from asset_record_validation import valid_entity_id
@@ -97,11 +98,12 @@ def _validate_sources(
 
 
 def _overview(cache: Path, fail) -> tuple[dict[str, object], str, list[dict[str, str]]]:
-    records_path = cache / "累计记录" / "世界观记录.json"
+    paths = screenplay_storage_paths(cache)
+    records_path = paths.cumulative_records / "世界观记录.json"
     world = _required_json(records_path, "世界观记录", fail)
     records = validate_fact_library(world, fail=fail)
     fact_fingerprint = facts_fingerprint(records)
-    pagination = _required_json(cache / "世界观分页进度.json", "世界观分页进度", fail)
+    pagination = _required_json(paths.world_pagination_progress, "世界观分页进度", fail)
     if (
         not isinstance(pagination, dict)
         or set(pagination) != RECEIPT_FIELDS
@@ -113,7 +115,7 @@ def _overview(cache: Path, fail) -> tuple[dict[str, object], str, list[dict[str,
         or pagination.get("coveredOffsets") != list(range(0, len(records), PAGE_SIZE))
     ):
         fail("世界观分页尚未完整完成或已经失效")
-    overview = _required_json(cache / "世界观总览.json", "世界观总览", fail)
+    overview = _required_json(paths.world_overview, "世界观总览", fail)
     if (
         not isinstance(overview, dict)
         or overview.get("version") != 2
@@ -127,7 +129,7 @@ def _overview(cache: Path, fail) -> tuple[dict[str, object], str, list[dict[str,
 
 
 def _pending_finalized(cache: Path, fail) -> None:
-    value = _required_json(cache / "待确认记录.json", "待确认记录", fail)
+    value = _required_json(screenplay_storage_paths(cache).pending_records, "待确认记录", fail)
     if not isinstance(value, list):
         fail("待确认记录.json 顶层必须是数组")
     blockers = [
@@ -174,7 +176,7 @@ def _asset_record(record: object, category: str, index: int, fail) -> dict[str, 
 
 
 def _assets(cache: Path, fail) -> tuple[dict[str, list[dict[str, object]]], list[dict[str, object]]]:
-    registry = cache / "累计记录"
+    registry = screenplay_storage_paths(cache).cumulative_records
     by_category: dict[str, list[dict[str, object]]] = {}
     facts: list[dict[str, object]] = []
     seen_ids: set[str] = set()
@@ -214,8 +216,9 @@ def _assets(cache: Path, fail) -> tuple[dict[str, list[dict[str, object]]], list
 def load_visual_spec_inputs(root: Path, *, full_source_check: bool, fail) -> dict[str, object]:
     root, source_files = validate_root_and_sources(str(root))
     cache = resolve_screenplay_cache_root(root)
+    paths = screenplay_storage_paths(cache)
     recover_pending_transaction(cache)
-    reading = _analysis_complete(_required_json(cache / "阅读进度.json", "阅读进度", fail), fail)
+    reading = _analysis_complete(_required_json(paths.reading_progress, "阅读进度", fail), fail)
     _validate_sources(source_files, reading, full=full_source_check, fail=fail)
     overview, overview_fingerprint, world_records = _overview(cache, fail)
     _pending_finalized(cache, fail)
@@ -235,11 +238,12 @@ def load_visual_spec_inputs(root: Path, *, full_source_check: bool, fail) -> dic
 
 def tracked_input_paths(state: dict[str, object]) -> list[Path]:
     cache = Path(state["cache"])
-    registry = cache / "累计记录"
+    paths = screenplay_storage_paths(cache)
+    registry = paths.cumulative_records
     return [
-        *state["sourceFiles"], cache / "阅读进度.json",
-        registry / "世界观记录.json", cache / "世界观分页进度.json",
-        cache / "世界观总览.json", cache / "待确认记录.json",
+        *state["sourceFiles"], paths.reading_progress,
+        registry / "世界观记录.json", paths.world_pagination_progress,
+        paths.world_overview, paths.pending_records,
         *(registry / filename for filename in CATEGORY_FILES.values()),
     ]
 

@@ -120,7 +120,7 @@ test('stage timing API persists readable elapsed seconds inside the selected pro
   assert.equal(saved.response.status, 200);
   assert.deepEqual(saved.body.data.stages, { analysis: 5673, 'world-overview': 473 });
   const projectFile = path.join(
-    softwareRoot, 'workspace', 'projects', project.projectId, 'state', 'metrics', '阶段用时.json'
+    softwareRoot, 'workspace', 'projects', project.projectId, '.ka', 'state', 'metrics', '阶段用时.json'
   );
   assert.deepEqual(JSON.parse(await readFile(projectFile, 'utf8')).stages, {
     analysis: 5673,
@@ -162,7 +162,7 @@ test('a persisted ImageGen execution lease rejects task POST before task history
   await releaseProjectExecutionLease(cacheDir, { executionId, owner: 'builtin-imagegen' });
 });
 
-test('software mode creates isolated projects, imports scripts, runs real split, and leaves package sources unchanged', async (context) => {
+test('software mode runs isolated projects from global scripts and leaves package sources unchanged', async (context) => {
   const softwareRoot = await makeRoot();
   context.after(() => rm(softwareRoot, { recursive: true, force: true }));
   const sourceRoots = [path.join(engineRoot, 'assets'), path.join(engineRoot, 'scripts')];
@@ -207,10 +207,10 @@ test('software mode creates isolated projects, imports scripts, runs real split,
   const alphaRoot = path.join(projectsRoot, alpha.projectId);
   const betaRoot = path.join(projectsRoot, beta.projectId);
   const [alphaProgress, betaProgress, alphaManifest, betaManifest, alphaEpisode, betaEpisode] = await Promise.all([
-    readFile(path.join(alphaRoot, 'cache', 'screenplay', '阅读进度.json'), 'utf8').then(JSON.parse),
-    readFile(path.join(betaRoot, 'cache', 'screenplay', '阅读进度.json'), 'utf8').then(JSON.parse),
-    readFile(path.join(alphaRoot, 'cache', 'screenplay', 'screenplay-manifest.json'), 'utf8').then(JSON.parse),
-    readFile(path.join(betaRoot, 'cache', 'screenplay', 'screenplay-manifest.json'), 'utf8').then(JSON.parse),
+    readFile(path.join(alphaRoot, 'cache', 'screenplay', '元数据', '阅读进度.json'), 'utf8').then(JSON.parse),
+    readFile(path.join(betaRoot, 'cache', 'screenplay', '元数据', '阅读进度.json'), 'utf8').then(JSON.parse),
+    readFile(path.join(alphaRoot, 'cache', 'screenplay', '元数据', 'screenplay-manifest.json'), 'utf8').then(JSON.parse),
+    readFile(path.join(betaRoot, 'cache', 'screenplay', '元数据', 'screenplay-manifest.json'), 'utf8').then(JSON.parse),
     readFile(path.join(alphaRoot, 'cache', 'screenplay', '单集原文', '第001集.json'), 'utf8'),
     readFile(path.join(betaRoot, 'cache', 'screenplay', '单集原文', '第001集.json'), 'utf8')
   ]);
@@ -227,7 +227,10 @@ test('software mode creates isolated projects, imports scripts, runs real split,
       stat(path.join(projectRoot, '剧本')).then((info) => assert.equal(info.isDirectory(), true)),
       stat(path.join(projectRoot, 'cache')).then((info) => assert.equal(info.isDirectory(), true)),
       stat(path.join(projectRoot, '输出')).then((info) => assert.equal(info.isDirectory(), true)),
-      stat(path.join(projectRoot, 'scripts')).then((info) => assert.equal(info.isDirectory(), true)),
+      lstat(path.join(projectRoot, 'scripts')).catch((error) => {
+        assert.equal(error?.code, 'ENOENT');
+        return null;
+      }),
       stat(path.join(projectRoot, 'assets')).then((info) => assert.equal(info.isDirectory(), true))
     ]);
   }
@@ -251,7 +254,7 @@ test('fixed project PATCH and DELETE routes rename and remove only the bound iso
   const sharedMarker = path.join(softwareRoot, 'workspace', 'shared-assets', 'keep-shared.txt');
   await writeFile(path.join(betaRoot, '输出', 'keep.txt'), 'keep project\n');
   await writeFile(sharedMarker, 'keep shared\n');
-  const metadataBefore = JSON.parse(await readFile(path.join(alphaRoot, 'project.json'), 'utf8'));
+  const metadataBefore = JSON.parse(await readFile(path.join(alphaRoot, '.ka', 'project.json'), 'utf8'));
 
   const wrongMethod = await jsonRequest(`${baseUrl}/api/projects/${alpha.projectId}`, { method: 'POST' });
   assert.equal(wrongMethod.response.status, 405);
@@ -279,7 +282,7 @@ test('fixed project PATCH and DELETE routes rename and remove only the bound iso
       availability: 'available'
     }
   });
-  assert.deepEqual(JSON.parse(await readFile(path.join(alphaRoot, 'project.json'), 'utf8')), {
+  assert.deepEqual(JSON.parse(await readFile(path.join(alphaRoot, '.ka', 'project.json'), 'utf8')), {
     ...metadataBefore,
     displayName: '已重命名项目'
   });

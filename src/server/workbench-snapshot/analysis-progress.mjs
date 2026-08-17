@@ -1,6 +1,7 @@
 const PARALLEL_ANALYSIS_PHASES = new Set([
   'ready', 'candidate_extraction', 'coreference_preparation',
-  'coreference_resolution', 'finalizing', 'complete'
+  'coreference_resolution', 'residual_targeting', 'residual_resolution',
+  'finalizing', 'complete'
 ]);
 
 const cleanText = (value, maxLength = 160) => typeof value === 'string'
@@ -33,7 +34,9 @@ export const deriveAnalysisProgressSnapshot = ({
     ? orderedEpisodeList(reading?.activeEpisodes, discovered)
       .filter((episode) => !candidateCompletedSet.has(episode))
     : [];
-  const recordedAnalysisPhase = cleanText(reading?.analysisPhase, 40);
+  const rawAnalysisPhase = cleanText(reading?.analysisPhase, 40);
+  const recordedAnalysisPhase = rawAnalysisPhase === 'residual_review'
+    ? 'residual_targeting' : rawAnalysisPhase;
   const analysisPhase = parallelAnalysis
     ? PARALLEL_ANALYSIS_PHASES.has(recordedAnalysisPhase) ? recordedAnalysisPhase
       : readingStatus === 'complete' ? 'complete' : 'ready'
@@ -46,10 +49,27 @@ export const deriveAnalysisProgressSnapshot = ({
     && recordedCoreferenceCompleted !== null
     && recordedCoreferenceCompleted <= coreferenceCaseTotal
     ? recordedCoreferenceCompleted : null;
+  const residualCaseTotal = parallelAnalysis
+    ? reading?.residualCaseTotal === undefined
+      ? 0 : nonnegativeInteger(reading.residualCaseTotal)
+    : null;
+  const recordedResidualCompleted = parallelAnalysis
+    ? reading?.residualCompletedCaseCount === undefined
+      ? 0 : nonnegativeInteger(reading.residualCompletedCaseCount)
+    : null;
+  const residualCompletedCaseCount = residualCaseTotal !== null
+    && recordedResidualCompleted !== null
+    && recordedResidualCompleted <= residualCaseTotal
+    ? recordedResidualCompleted : null;
   const formalAnalysisDone = completedEpisodes.length
     || (analyses.known ? Math.min(analyses.count, episodeTotal || analyses.count) : null);
   const analysisComplete = episodeTotal > 0
     && formalAnalysisDone === episodeTotal && readingStatus === 'complete';
+  const rawResidualStatus = cleanText(reading?.residualStatus, 40) || 'not_started';
+  const residualStatus = rawResidualStatus === 'pending_review'
+    && residualCaseTotal !== null
+    && residualCompletedCaseCount === residualCaseTotal
+    ? 'complete' : rawResidualStatus;
   const analysisDetail = parallelAnalysis ? {
     phase: analysisPhase,
     candidate: { completed: candidateCompletedEpisodes.length, total: episodeTotal },
@@ -58,6 +78,11 @@ export const deriveAnalysisProgressSnapshot = ({
       status: cleanText(reading?.coreferenceStatus, 40) || 'not_started',
       completed: coreferenceCompletedCaseCount,
       total: coreferenceCaseTotal
+    },
+    residual: {
+      status: residualStatus,
+      completed: residualCompletedCaseCount,
+      total: residualCaseTotal
     }
   } : null;
   const analysisStageProgress = analysisComplete
@@ -74,6 +99,14 @@ export const deriveAnalysisProgressSnapshot = ({
             done: coreferenceCompletedCaseCount,
             total: coreferenceCaseTotal
           }
+        : parallelAnalysis && analysisPhase === 'residual_resolution'
+          && residualCaseTotal !== null && residualCaseTotal > 0
+          && residualCompletedCaseCount !== null
+          ? {
+              mode: 'determinate',
+              done: residualCompletedCaseCount,
+              total: residualCaseTotal
+            }
         : parallelAnalysis && readingStatus === 'in_progress'
           ? { mode: 'indeterminate' }
           : episodeTotal > 0 && formalAnalysisDone !== null
@@ -88,6 +121,11 @@ export const deriveAnalysisProgressSnapshot = ({
         ? coreferenceCaseTotal !== null && coreferenceCompletedCaseCount !== null
           ? `身份与视觉形态 ${coreferenceCompletedCaseCount}/${coreferenceCaseTotal} 案件`
           : '身份与视觉形态'
+      : analysisPhase === 'residual_targeting' ? '残余目标生成'
+          : analysisPhase === 'residual_resolution'
+            ? residualCaseTotal !== null && residualCompletedCaseCount !== null
+              ? `残余身份与视觉形态 ${residualCompletedCaseCount}/${residualCaseTotal} 案件`
+              : '残余身份与视觉形态'
         : analysisPhase === 'finalizing' ? '正式资产合并与 ID 分配'
           : '并发剧本分析';
   const analysisTask = readingStatus !== 'in_progress' ? null

@@ -2,6 +2,9 @@ const NON_EMPTY_TEXT_SCHEMA = Object.freeze({ type: 'string', minLength: 1, maxL
 const DEFERRED_TEXT_SCHEMA = Object.freeze({ type: ['string', 'null'], maxLength: 32767 });
 const ALIAS_TEXT_SCHEMA = Object.freeze({ type: 'string', maxLength: 32767 });
 const ASSET_ID_SCHEMA = Object.freeze({ type: ['string', 'null'], minLength: 1, maxLength: 128 });
+const VISUAL_EVIDENCE_MODE_SCHEMA = Object.freeze({
+  type: 'string', enum: ['explicit', 'unspecified']
+});
 const ASSET_COMMON_PROPERTIES = Object.freeze({
   assetId: ASSET_ID_SCHEMA,
   assetName: NON_EMPTY_TEXT_SCHEMA,
@@ -71,12 +74,14 @@ const analysisSchema = (episode) => ({
 export const resultSchema = (action, episode = null) => ({
   type: 'object',
   properties: {
-    completed: action === 'analyze-screenplay'
+    completed: action === 'analyze-screenplay' || action === 'build-world-overview'
       ? { type: 'boolean', enum: [true] }
       : { type: 'boolean' },
     action: { type: 'string', enum: [action] },
     summary: { type: 'string', minLength: 1, maxLength: 240 },
-    processedCount: { type: 'integer', minimum: 0, maximum: action === 'classify-prompt-branches' ? 50000 : 10000 },
+    processedCount: action === 'build-world-overview'
+      ? { type: 'integer', enum: [1] }
+      : { type: 'integer', minimum: 0, maximum: action === 'classify-prompt-branches' ? 50000 : 10000 },
     ...(action === 'analyze-screenplay' ? { analysis: analysisSchema(episode) } : {}),
     ...(action === 'build-world-overview' ? { worldOverview: NON_EMPTY_TEXT_SCHEMA } : {})
   },
@@ -94,38 +99,22 @@ const evidenceIdsSchema = (blockIds) => ({
   items: enumText(blockIds), uniqueItems: true
 });
 
-const candidateRecordSchema = ({ category, blockIds, rules }) => {
+const candidateRecordSchema = ({ category, blockIds }) => {
+  const nameClaimSchema = {
+    type: 'object',
+    properties: {
+      text: NON_EMPTY_TEXT_SCHEMA,
+      role: { type: 'string', enum: ['primary', 'alias'] },
+      evidenceBlockIds: evidenceIdsSchema(blockIds)
+    },
+    required: ['text', 'role', 'evidenceBlockIds'],
+    additionalProperties: false
+  };
   const properties = {
-    proposedName: NON_EMPTY_TEXT_SCHEMA,
-    aliases: { type: 'array', items: ALIAS_TEXT_SCHEMA, maxItems: 100 },
+    nameClaims: { type: 'array', minItems: 1, maxItems: 101, items: nameClaimSchema },
+    visualEvidenceMode: VISUAL_EVIDENCE_MODE_SCHEMA,
     scriptSetting: NON_EMPTY_TEXT_SCHEMA,
-    mentions: {
-      type: 'array', minItems: 1, maxItems: 500,
-      items: {
-        type: 'object',
-        properties: {
-          surface: NON_EMPTY_TEXT_SCHEMA,
-          sceneAnchorBlockId: enumText(blockIds),
-          presence: enumText(rules.presenceValues),
-          evidenceBlockIds: evidenceIdsSchema(blockIds)
-        },
-        required: ['surface', 'sceneAnchorBlockId', 'presence', 'evidenceBlockIds'],
-        additionalProperties: false
-      }
-    },
-    explicitIdentityLinks: {
-      type: 'array', maxItems: 100,
-      items: {
-        type: 'object',
-        properties: {
-          relation: enumText(rules.explicitRelations),
-          targetText: NON_EMPTY_TEXT_SCHEMA,
-          evidenceBlockIds: evidenceIdsSchema(blockIds)
-        },
-        required: ['relation', 'targetText', 'evidenceBlockIds'],
-        additionalProperties: false
-      }
-    },
+    evidenceBlockIds: evidenceIdsSchema(blockIds),
     firstRequiredOrder: { type: 'integer', minimum: 1, maximum: 10000 },
     ...(['characters', 'creatures', 'extras'].includes(category)
       ? { faction: NON_EMPTY_TEXT_SCHEMA } : {})
@@ -135,7 +124,7 @@ const candidateRecordSchema = ({ category, blockIds, rules }) => {
   };
 };
 
-export const candidateResultSchema = ({ episode, source, blockIds, rules }) => {
+export const candidateResultSchema = ({ episode, source, blockIds }) => {
   const categories = ['characters', 'creatures', 'extras', 'scenes', 'props'];
   const analysisProperties = {
     source: { type: 'string', enum: [source] },
@@ -152,7 +141,7 @@ export const candidateResultSchema = ({ episode, source, blockIds, rules }) => {
       type: 'object',
       properties: Object.fromEntries(categories.map((category) => [category, {
         type: 'array', maxItems: 10000,
-        items: candidateRecordSchema({ category, blockIds, rules })
+        items: candidateRecordSchema({ category, blockIds })
       }])),
       required: categories, additionalProperties: false
     },
@@ -187,9 +176,6 @@ export const candidateResultSchema = ({ episode, source, blockIds, rules }) => {
 
 export const coreferenceDecisionSchema = (casePackage) => {
   const candidateIds = casePackage.candidates.map((candidate) => candidate.candidateId);
-  const candidateNames = [...new Set(casePackage.candidates.flatMap(
-    (candidate) => [candidate.proposedName, ...candidate.aliases]
-  ))];
   const evidenceIds = [...new Set(casePackage.candidates.flatMap(
     (candidate) => candidate.evidence.map((item) => item.blockId)
   ))];
@@ -200,13 +186,11 @@ export const coreferenceDecisionSchema = (casePackage) => {
   const visualFormProperties = {
     candidateIds: candidateSet,
     canonicalCandidateId: enumText(candidateIds),
-    canonicalName: enumText(candidateNames),
     supportingEvidenceIds: evidenceIdsSchema(evidenceIds)
   };
   const entityProperties = {
     candidateIds: candidateSet,
     canonicalCandidateId: enumText(candidateIds),
-    canonicalName: enumText(candidateNames),
     supportingEvidenceIds: evidenceIdsSchema(evidenceIds),
     visualForms: {
       type: 'array', minItems: 1, maxItems: candidateIds.length,
@@ -225,7 +209,7 @@ export const coreferenceDecisionSchema = (casePackage) => {
         required: Object.keys(entityProperties), additionalProperties: false
       }
     },
-    uncertainCandidates: {
+    uncertainIdentityCandidates: {
       type: 'array', maxItems: candidateIds.length,
       items: {
         type: 'object',
@@ -240,6 +224,67 @@ export const coreferenceDecisionSchema = (casePackage) => {
   return {
     type: 'object', properties: decisionProperties,
     required: Object.keys(decisionProperties), additionalProperties: false
+  };
+};
+
+export const semanticBridgeDecisionSchema = (bridgePackage) => {
+  const componentIds = bridgePackage.components.map((component) => component.componentId);
+  const candidateIds = bridgePackage.components.flatMap(
+    (component) => component.candidates.map((candidate) => candidate.candidateId)
+  );
+  const evidenceRefs = [...new Set([
+    ...(bridgePackage.identityFacts ?? []).map((fact) => fact.factId),
+    ...bridgePackage.components.flatMap((component) => component.candidates.flatMap(
+      (candidate) => (candidate.identityEvidence ?? []).map((item) => item.refId)
+    ))
+  ])];
+  // Scout packages can contain far more candidates and evidence refs than a
+  // Resolver case. Keep the Structured Outputs enum budget bounded, while
+  // the mandatory local semantic validator still enforces exact membership.
+  let remainingEnumBudget = Math.max(0, 900 - componentIds.length);
+  const candidateIdSchema = candidateIds.length <= remainingEnumBudget
+    ? enumText(candidateIds) : NON_EMPTY_TEXT_SCHEMA;
+  if (candidateIds.length <= remainingEnumBudget) remainingEnumBudget -= candidateIds.length;
+  const evidenceRefSchema = evidenceRefs.length <= remainingEnumBudget
+    ? enumText(evidenceRefs) : NON_EMPTY_TEXT_SCHEMA;
+  const groupProperties = {
+    componentIds: {
+      type: 'array', minItems: 2,
+      maxItems: Math.min(bridgePackage.maxGroupComponents, componentIds.length),
+      items: enumText(componentIds), uniqueItems: true
+    }
+  };
+  const aliasClaimProperties = {
+    targetCandidateId: candidateIdSchema,
+    alias: NON_EMPTY_TEXT_SCHEMA,
+    claimType: { type: 'string', enum: ['attested', 'derived'] },
+    context: { type: 'string', minLength: 1, maxLength: 500 },
+    evidenceRefs: {
+      type: 'array', minItems: 1, maxItems: 12,
+      items: evidenceRefSchema, uniqueItems: true
+    }
+  };
+  return {
+    type: 'object',
+    properties: {
+      bridgeId: { type: 'string', enum: [bridgePackage.bridgeId] },
+      bridgeGroups: {
+        type: 'array', maxItems: componentIds.length,
+        items: {
+          type: 'object', properties: groupProperties,
+          required: Object.keys(groupProperties), additionalProperties: false
+        }
+      },
+      aliasClaims: {
+        type: 'array', maxItems: candidateIds.length * 16,
+        items: {
+          type: 'object', properties: aliasClaimProperties,
+          required: Object.keys(aliasClaimProperties), additionalProperties: false
+        }
+      }
+    },
+    required: ['bridgeId', 'bridgeGroups', 'aliasClaims'],
+    additionalProperties: false
   };
 };
 

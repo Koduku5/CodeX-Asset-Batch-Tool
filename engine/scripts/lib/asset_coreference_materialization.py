@@ -6,8 +6,9 @@ from collections import defaultdict
 from datetime import datetime, timezone
 from typing import Iterable
 
-from asset_coreference_contracts import COREF_CATEGORIES, FACTION_CATEGORIES, fail, stable_id
-from asset_coreference_resolution import merge_text
+from asset_coreference_contracts import (
+    COREF_CATEGORIES, FACTION_CATEGORIES, fail, normalized_text, stable_id,
+)
 from delivery_validation_support import clean_text
 
 
@@ -15,14 +16,22 @@ def now_text() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
-def _candidate_draft(candidate: dict[str, object]) -> dict[str, object]:
+def _candidate_draft(
+    candidate: dict[str, object], extra_aliases: Iterable[object] = (),
+) -> dict[str, object]:
     category = candidate["category"]
+    aliases, seen = [], {normalized_text(candidate["proposedName"])}
+    for value in [*candidate.get("aliases", []), *extra_aliases]:
+        text, key = clean_text(value), normalized_text(value)
+        if text and key and key not in seen:
+            seen.add(key)
+            aliases.append(text)
     return {
         "assetName": candidate["proposedName"],
         "productionNotes": None,
         "scriptSetting": candidate["scriptSetting"],
         "inferenceBasis": None,
-        "aliases": list(candidate.get("aliases", [])),
+        "aliases": aliases,
         **({"faction": candidate.get("faction") or "未明确｜未明确"}
            if category in FACTION_CATEGORIES else {}),
         "firstRequiredEpisode": candidate["episode"],
@@ -107,9 +116,16 @@ def pending_records(
     cases: Iterable[dict[str, object]],
     uncertain: set[str],
     candidate_to_asset: dict[str, str] | None = None,
+    alias_claims: Iterable[dict[str, object]] = (),
 ) -> list[dict[str, object]]:
     formal_mapping = candidate_to_asset or {}
     by_id = {candidate["candidateId"]: candidate for candidate in candidates}
+    semantic_aliases: dict[str, list[str]] = defaultdict(list)
+    for claim in alias_claims:
+        candidate_id = clean_text(claim.get("targetCandidateId"))
+        alias = clean_text(claim.get("alias"))
+        if candidate_id in by_id and alias:
+            _append_unique(semantic_aliases[candidate_id], alias)
     cases_by_candidate = defaultdict(list)
     for case in cases:
         for candidate in case["candidates"]:
@@ -140,7 +156,7 @@ def pending_records(
                     "episode": peer["episode"],
                     "firstRequiredOrder": peer["firstRequiredOrder"],
                     "assetId": formal_mapping.get(peer_id),
-                    "draftAsset": _candidate_draft(peer),
+                    "draftAsset": _candidate_draft(peer, semantic_aliases.get(peer_id, [])),
                     "caseIds": [],
                     "sharedValues": [],
                     "retrievalChannels": [],
@@ -176,7 +192,7 @@ def pending_records(
             or "身份召回命中",
         } for comparison in comparisons]
         category = candidate["category"]
-        draft = _candidate_draft(candidate)
+        draft = _candidate_draft(candidate, semantic_aliases.get(candidate_id, []))
         result.append({
             "pendingId": f"PENDING-{candidate_id.split('-')[1]}-{stable_id('X', candidate_id).split('-', 1)[1]}",
             "episode": candidate["episode"], "observedEpisodes": [candidate["episode"]],
@@ -189,7 +205,7 @@ def pending_records(
                 f"案件 {'、'.join(case['caseId'] for case in related_cases[:3])}"
                 f"{' 等' if len(related_cases) > 3 else ''} 未取得稳定身份结论。"
             ),
-            "impact": "影响资产归并、独立建档与别名唯一性；人工确认前暂不写入累计资产。",
+            "impact": "影响资产归并与独立建档；人工确认前暂不写入累计资产。",
             "status": "pending",
         })
     return result

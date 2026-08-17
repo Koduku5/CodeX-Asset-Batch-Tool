@@ -13,10 +13,10 @@ from datetime import datetime
 from pathlib import Path
 
 from pipeline_protocol import ProtocolError, atomic_write_json, read_json
+from project_storage_layout import screenplay_storage_paths
 
 
 STAGING_VERSION = 1
-STAGING_ROOT_NAME = ".asset-visual-spec-staging"
 SESSION_FIELDS = {
     "version",
     "generation",
@@ -78,12 +78,12 @@ def _safe_input_path(root: Path, relative_value: object) -> Path:
 
 
 def _safe_staging_root(cache: Path, *, create: bool) -> Path:
-    root = cache / STAGING_ROOT_NAME
+    root = screenplay_storage_paths(cache).visual_spec_staging
     if root.exists():
         if not root.is_dir() or _is_reparse_point(root):
             _fail("视觉规格暂存目录不是安全目录")
     elif create:
-        root.mkdir(parents=False)
+        root.mkdir(parents=True)
     return root
 
 
@@ -221,7 +221,7 @@ def _validate_session(value: object) -> dict[str, object]:
 
 
 def session_path(cache: Path) -> Path:
-    return cache / STAGING_ROOT_NAME / "session.json"
+    return screenplay_storage_paths(cache).visual_spec_staging / "session.json"
 
 
 def read_session(cache: Path) -> dict[str, object] | None:

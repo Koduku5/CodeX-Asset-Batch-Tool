@@ -40,6 +40,7 @@ import {
   removeTerminalImageGenerationWorkerArtifacts,
 } from "../lib/image-job/worker-artifacts.mjs";
 import { resolveScreenplayCacheRoot } from "../lib/screenplay-storage-layout.mjs";
+import { screenplayStoragePaths } from "../lib/project-storage-layout.mjs";
 
 
 const maybeInjectCrash = (point) => {
@@ -91,11 +92,12 @@ const { skillRoot, resume, onlyKey, executionId } = parseImageJobCommandArgument
   process.argv.slice(2),
 );
 const cacheDir = await resolveScreenplayCacheRoot(skillRoot);
-const queuePath = path.join(cacheDir, "出图队列.json");
-const progressPath = path.join(cacheDir, "出图进度.json");
+const storage = screenplayStoragePaths(cacheDir);
+const queuePath = storage.imageQueue;
+const progressPath = storage.imageProgress;
 const builtinReferenceRoot = path.join(skillRoot, "cache", "内置参考图");
-const pendingPath = path.join(cacheDir, "待确认记录.json");
-const lockPath = path.join(cacheDir, ".pipeline.lock");
+const pendingPath = storage.pendingRecords;
+const lockPath = storage.pipelineLock;
 const builtinDefinitionPath = path.join(
   skillRoot,
   "assets",

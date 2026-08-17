@@ -23,6 +23,7 @@ import {
   releasePipelineLock,
 } from "../lib/pipeline_runtime.mjs";
 import { resolveScreenplayCacheRoot } from "../lib/screenplay-storage-layout.mjs";
+import { screenplayStoragePaths } from "../lib/project-storage-layout.mjs";
 
 const args = process.argv.slice(2);
 if (!args.length) {
@@ -32,21 +33,19 @@ const workbookScope = parseWorkbookScope(args);
 
 const skillRoot = path.resolve(args[0]);
 const cacheDir = await resolveScreenplayCacheRoot(skillRoot);
+const storage = screenplayStoragePaths(cacheDir);
 const templatePath = path.join(skillRoot, "assets", "Excel模板", "剧本资产制表模板.xlsx");
-const overviewPath = path.join(cacheDir, "世界观总览.json");
-const readingProgressPath = path.join(cacheDir, "阅读进度.json");
-const registryDir = path.join(cacheDir, "累计记录");
+const overviewPath = storage.worldOverview;
+const readingProgressPath = storage.readingProgress;
+const registryDir = storage.cumulativeRecords;
 const screenplayDir = path.join(skillRoot, "剧本");
 const outputPath = path.join(skillRoot, "输出", "剧本资产制表.xlsx");
-const lockPath = path.join(cacheDir, ".pipeline.lock");
-const transactionPath = path.join(cacheDir, ".pipeline.transaction.json");
-const workbookDeliveryTransactionPath = path.join(
-  cacheDir,
-  ".workbook-delivery.transaction.json",
-);
-const validationReceiptPath = path.join(cacheDir, ".validation_receipt.json");
-const pendingPath = path.join(cacheDir, "待确认记录.json");
-const workbookScopeReceiptPath = path.join(cacheDir, "资产表范围.json");
+const lockPath = storage.pipelineLock;
+const transactionPath = storage.transactionJournal;
+const workbookDeliveryTransactionPath = storage.workbookDeliveryTransaction;
+const validationReceiptPath = storage.validationReceipt;
+const pendingPath = storage.pendingRecords;
+const workbookScopeReceiptPath = storage.workbookScope;
 
 const {
   readWorkbookScopeReceipt,
@@ -58,6 +57,7 @@ const {
   snapshotsMatch,
 } = createWorkbookValidation({
   skillRoot,
+  cacheDir,
   workbookScopeReceiptPath,
   readingProgressPath,
   registryDir,

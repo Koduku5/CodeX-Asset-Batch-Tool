@@ -7,13 +7,14 @@ import {
   classifyTransientPipelineLockOwner,
   publishJsonExclusive,
 } from "./lock-protocol.mjs";
-import { writeJsonAtomic } from "./runtime-core.mjs";
+import { syncDirectoryBestEffort, writeJsonAtomic } from "./runtime-core.mjs";
 import { createTransactionPathSafety } from "./transaction-protocol/path-safety.mjs";
 import { createTransactionOperations } from "./transaction-protocol/operations.mjs";
 import {
   PIPELINE_TRANSACTION_GUARD_NAME,
   withPipelineTransactionGuard,
 } from "./transaction-protocol/guard.mjs";
+import { screenplayStoragePaths } from "../project-storage-layout.mjs";
 
 export const PIPELINE_TRANSACTION_PROTOCOL_VERSION = 1;
 
@@ -41,26 +42,45 @@ const {
   assertOrdinaryDirectory,
   assertSafeCacheRoot,
   parseRelativePath,
-  rejectOrphanedStageContent,
   safeJournalPath,
-  targetFromInput,
 } = createTransactionPathSafety({
   fail,
   journalName: JOURNAL_NAME,
   stageRootName: STAGE_ROOT_NAME,
 });
 
-const fsyncDirectory = async (directory) => {
-  let handle;
-  try {
-    handle = await fs.open(directory, "r");
-    await handle.sync();
-  } catch {
-    // Directory fsync is unavailable on some Windows filesystems.
-  } finally {
-    await handle?.close().catch(() => {});
-  }
+const portableRelative = (root, target) => path.relative(root, target).split(path.sep).join("/");
+
+const overlapsProtocolPath = (relative, reserved) => {
+  const key = relative.toLocaleLowerCase();
+  const reservedKey = reserved.toLocaleLowerCase();
+  return key === reservedKey || key.startsWith(`${reservedKey}/`);
 };
+
+const transactionLayout = (cacheRoot) => {
+  const storage = screenplayStoragePaths(cacheRoot);
+  const journalRelative = portableRelative(cacheRoot, storage.transactionJournal);
+  const stageRootRelative = portableRelative(cacheRoot, storage.transactionStages);
+  const guardRelative = portableRelative(cacheRoot, storage.transactionGuard);
+  const safety = createTransactionPathSafety({
+    fail,
+    journalName: journalRelative,
+    stageRootName: stageRootRelative,
+  });
+  return {
+    journalPath: storage.transactionJournal,
+    journalRelative,
+    stageRoot: storage.transactionStages,
+    stageRootRelative,
+    guardRelative,
+    reservedPaths: [journalRelative, stageRootRelative, guardRelative],
+    safety,
+  };
+};
+
+const isReservedTarget = (layout, relative) => layout.reservedPaths.some(
+  (reserved) => overlapsProtocolPath(relative, reserved)
+);
 
 const sha256 = (value) => crypto.createHash("sha256").update(value).digest("hex");
 
@@ -87,7 +107,7 @@ const replaceBytesAtomic = async (target, value, label) => {
     await handle.close();
     handle = undefined;
     await fs.rename(temporary, target);
-    await fsyncDirectory(parent);
+    await syncDirectoryBestEffort(parent);
   } catch (error) {
     await handle?.close().catch(() => {});
     await fs.rm(temporary, { force: true }).catch(() => {});
@@ -98,7 +118,7 @@ const replaceBytesAtomic = async (target, value, label) => {
 const unlinkDurable = async (target) => {
   try {
     await fs.unlink(target);
-    await fsyncDirectory(path.dirname(target));
+    await syncDirectoryBestEffort(path.dirname(target));
   } catch (error) {
     if (error?.code !== "ENOENT") throw error;
   }
@@ -110,7 +130,7 @@ const unlinkJournalIfOwned = async (cacheRoot, expectedToken) => {
   if (current?.token !== expectedToken) {
     fail("Pipeline transaction journal changed during cleanup");
   }
-  await unlinkDurable(path.join(cacheRoot, JOURNAL_NAME));
+  await unlinkDurable(transactionLayout(cacheRoot).journalPath);
   return true;
 };
 
@@ -150,7 +170,8 @@ const validateJournal = async (cacheRoot, journal) => {
     || !Array.isArray(journal.entries)) {
     fail("Pipeline transaction journal structure is invalid");
   }
-  const expectedStage = `${STAGE_ROOT_NAME}/${journal.token}`;
+  const layout = transactionLayout(cacheRoot);
+  const expectedStage = `${layout.stageRootRelative}/${journal.token}`;
   if (journal.stageDir !== expectedStage || journal.appliedCount > journal.entries.length) {
     fail("Pipeline transaction journal stage or applied count is invalid");
   }
@@ -166,16 +187,17 @@ const validateJournal = async (cacheRoot, journal) => {
     validateSnapshot(rawEntry, "after");
     const target = await safeJournalPath(cacheRoot, rawEntry.target, "target");
     const targetKey = rawEntry.target.toLocaleLowerCase();
-    const firstPart = parseRelativePath(rawEntry.target, "target")[0];
-    if (firstPart === JOURNAL_NAME || firstPart === STAGE_ROOT_NAME
-      || firstPart === PIPELINE_TRANSACTION_GUARD_NAME || targets.has(targetKey)) {
+    parseRelativePath(rawEntry.target, "target");
+    if (isReservedTarget(layout, rawEntry.target) || targets.has(targetKey)) {
       fail(`Pipeline transaction contains a duplicate or reserved target: ${rawEntry.target}`);
     }
     targets.add(targetKey);
     for (const prefix of ["before", "after"]) {
       if (!rawEntry[`${prefix}Exists`]) continue;
       const parts = parseRelativePath(rawEntry[prefix], prefix);
-      if (parts.length !== 3 || parts[0] !== STAGE_ROOT_NAME || parts[1] !== journal.token) {
+      const expectedPrefix = parseRelativePath(expectedStage, "stageDir");
+      if (parts.length !== expectedPrefix.length + 1
+        || expectedPrefix.some((part, index) => parts[index] !== part)) {
         fail(`Transaction ${prefix} snapshot is outside its stage directory`);
       }
       const snapshotKey = rawEntry[prefix].toLocaleLowerCase();
@@ -185,11 +207,11 @@ const validateJournal = async (cacheRoot, journal) => {
     }
     entries.push({ ...rawEntry, targetPath: target });
   }
-  return { journal, stage, entries, expectedSnapshots: snapshots };
+  return { journal, stage, stageRelative: expectedStage, entries, expectedSnapshots: snapshots };
 };
 
 const readJournal = async (cacheRoot) => {
-  const journalPath = path.join(cacheRoot, JOURNAL_NAME);
+  const journalPath = transactionLayout(cacheRoot).journalPath;
   let stat;
   try {
     stat = await fs.lstat(journalPath);
@@ -208,7 +230,7 @@ const readJournal = async (cacheRoot) => {
   }
 };
 
-const inspectStage = async ({ stage, expectedSnapshots }) => {
+const inspectStage = async ({ stage, stageRelative, expectedSnapshots }) => {
   let items;
   try {
     items = await fs.readdir(stage, { withFileTypes: true });
@@ -218,7 +240,7 @@ const inspectStage = async ({ stage, expectedSnapshots }) => {
   }
   const actual = [];
   for (const item of items) {
-    const relative = `${path.basename(path.dirname(stage))}/${path.basename(stage)}/${item.name}`;
+    const relative = `${stageRelative}/${item.name}`;
     if (!item.isFile() || item.isSymbolicLink() || !expectedSnapshots.has(relative.toLocaleLowerCase())) {
       fail(`Transaction stage contains unknown content: ${item.name}`);
     }
@@ -262,7 +284,7 @@ const normalizeOperations = createTransactionOperations({ fail, hashPattern: HAS
 const updateJournal = async (cacheRoot, journal, dependencies) => {
   journal.updatedAt = dependencies.now();
   await dependencies.beforeJournalWrite?.(journal);
-  await writeJsonAtomic(path.join(cacheRoot, JOURNAL_NAME), journal);
+  await writeJsonAtomic(transactionLayout(cacheRoot).journalPath, journal);
 };
 
 const restoreBefore = async (cacheRoot, state, dependencies) => {
@@ -294,7 +316,7 @@ const cleanupTransaction = async (cacheRoot, state, dependencies) => {
   const actual = await inspectStage(state);
   await dependencies.onEvent?.("before-cleanup", { journal: state.journal });
   for (const item of actual) await fs.unlink(item);
-  if (actual.length) await fsyncDirectory(state.stage);
+  if (actual.length) await syncDirectoryBestEffort(state.stage);
   try {
     await fs.rmdir(state.stage);
   } catch (error) {
@@ -302,8 +324,9 @@ const cleanupTransaction = async (cacheRoot, state, dependencies) => {
   }
   await unlinkJournalIfOwned(cacheRoot, state.journal.token);
   try {
-    await fs.rmdir(path.join(cacheRoot, STAGE_ROOT_NAME));
-    await fsyncDirectory(cacheRoot);
+    const stageRoot = transactionLayout(cacheRoot).stageRoot;
+    await fs.rmdir(stageRoot);
+    await syncDirectoryBestEffort(path.dirname(stageRoot));
   } catch (error) {
     if (error?.code !== "ENOENT" && error?.code !== "ENOTEMPTY") throw error;
   }
@@ -362,8 +385,9 @@ const transactionalCommitJsonUnlocked = async (cacheRoot, kind, values, options 
   const targets = [];
   const seen = new Set();
   for (const operation of operations) {
-    const resolved = await targetFromInput(cacheRoot, operation.target);
-    if (resolved.relative.split("/", 1)[0] === PIPELINE_TRANSACTION_GUARD_NAME) {
+    const layout = transactionLayout(cacheRoot);
+    const resolved = await layout.safety.targetFromInput(cacheRoot, operation.target);
+    if (isReservedTarget(layout, resolved.relative)) {
       fail(`Transaction target overlaps protocol state: ${resolved.relative}`);
     }
     const key = resolved.relative.toLocaleLowerCase();
@@ -372,13 +396,14 @@ const transactionalCommitJsonUnlocked = async (cacheRoot, kind, values, options 
     targets.push({ ...operation, ...resolved });
   }
 
-  await rejectOrphanedStageContent(cacheRoot);
+  const layout = transactionLayout(cacheRoot);
+  await layout.safety.rejectOrphanedStageContent(cacheRoot);
   const token = dependencies.tokenFactory();
   if (!TOKEN_PATTERN.test(token)) fail("Transaction token must be 32 lowercase hexadecimal characters");
-  const stageRelative = `${STAGE_ROOT_NAME}/${token}`;
-  const stageRoot = path.join(cacheRoot, STAGE_ROOT_NAME);
+  const stageRelative = `${layout.stageRootRelative}/${token}`;
+  const stageRoot = layout.stageRoot;
   try {
-    await fs.mkdir(stageRoot);
+    await fs.mkdir(stageRoot, { recursive: true });
   } catch (error) {
     if (error?.code !== "EEXIST") throw error;
   }
@@ -418,7 +443,7 @@ const transactionalCommitJsonUnlocked = async (cacheRoot, kind, values, options 
         afterSha256: operation.after === null ? null : sha256(operation.after),
       });
     }
-    await fsyncDirectory(stage);
+    await syncDirectoryBestEffort(stage);
   } catch (error) {
     await removeOwnStage(stage, createdFiles);
     await fs.rmdir(stageRoot).catch(() => {});
@@ -441,8 +466,8 @@ const transactionalCommitJsonUnlocked = async (cacheRoot, kind, values, options 
     entries,
   };
   try {
-    await publishJsonExclusive(path.join(cacheRoot, JOURNAL_NAME), journal);
-    await fsyncDirectory(cacheRoot);
+    await publishJsonExclusive(layout.journalPath, journal);
+    await syncDirectoryBestEffort(path.dirname(layout.journalPath));
   } catch (error) {
     await removeOwnStage(stage, createdFiles);
     throw error;

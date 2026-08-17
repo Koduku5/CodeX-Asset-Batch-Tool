@@ -13,7 +13,8 @@ if str(LIB) not in sys.path:
 
 from asset_coreference import (  # noqa: E402
     build_formal_assets,
-    character_appearance_statistics,
+    build_residual_target_artifacts,
+    build_semantic_bridge_packages,
     load_coreference_rules,
     prepare_coreference_artifacts,
     resolved_groups,
@@ -42,12 +43,10 @@ def case_decision(case, entity_groups, uncertain=(), visual_groups=None):
         entities.append({
             "candidateIds": ids,
             "canonicalCandidateId": ids[-1],
-            "canonicalName": by_id[ids[-1]]["proposedName"],
             "supportingEvidenceIds": evidence(ids),
             "visualForms": [{
                 "candidateIds": form,
                 "canonicalCandidateId": form[-1],
-                "canonicalName": by_id[form[-1]]["proposedName"],
                 "supportingEvidenceIds": evidence(form),
             } for form in entity_forms],
         })
@@ -55,7 +54,7 @@ def case_decision(case, entity_groups, uncertain=(), visual_groups=None):
     return {
         "caseId": case["caseId"],
         "entities": entities,
-        "uncertainCandidates": [{
+        "uncertainIdentityCandidates": [{
             "candidateId": candidate_id,
             "supportingEvidenceIds": evidence([candidate_id]),
         } for candidate_id in uncertain],
@@ -85,14 +84,15 @@ class AssetCoreferenceStressTests(unittest.TestCase):
                 raws[episode] = raw
                 category = "extras" if offset == 0 and identity % 5 == 0 else "characters"
                 record = {
-                    "proposedName": surface, "aliases": [alias],
+                    "nameClaims": [
+                        {"text": surface, "role": "primary", "evidenceBlockIds": [block_id]},
+                        *([{"text": alias, "role": "alias", "evidenceBlockIds": [block_id]}]
+                          if alias != surface else []),
+                    ],
+                    "visualEvidenceMode": "explicit",
                     "scriptSetting": text,
-                    "mentions": [{
-                        "surface": surface, "sceneAnchorBlockId": block_id,
-                        "presence": "speaking" if offset == 2 else "visible",
-                        "evidenceBlockIds": [block_id],
-                    }],
-                    "explicitIdentityLinks": [], "firstRequiredOrder": 1,
+                    "evidenceBlockIds": [block_id],
+                    "firstRequiredOrder": 1,
                     "faction": "压力测试｜主体",
                 }
                 groups = {item: [] for item in CATEGORIES}
@@ -109,6 +109,20 @@ class AssetCoreferenceStressTests(unittest.TestCase):
         artifacts = prepare_coreference_artifacts(analyses, raws, rules)
         retrieval_seconds = time.perf_counter() - started
         self.assertEqual(identity_count, len(artifacts.cases))
+        bridge_started = time.perf_counter()
+        bridge_packages = build_semantic_bridge_packages(
+            artifacts.candidates, artifacts.retrieval_edges, rules, analyses, raws,
+        )
+        bridge_preparation_seconds = time.perf_counter() - bridge_started
+        covered_components = {
+            component["componentId"]
+            for package in bridge_packages for component in package["components"]
+        }
+        self.assertEqual(identity_count, len(covered_components))
+        self.assertTrue(all(
+            len(package["components"]) <= rules["semanticBridge"]["maxComponentsPerPackage"]
+            for package in bridge_packages
+        ))
         retrieved_truths = {
             truth_by_candidate[item["candidateId"]]
             for case in artifacts.cases for item in case["candidates"]
@@ -121,8 +135,8 @@ class AssetCoreferenceStressTests(unittest.TestCase):
             for edge in artifacts.retrieval_edges
         )
         retrieval_edge_precision = correct_edges / max(len(artifacts.retrieval_edges), 1)
-        expected_identity_pairs = identity_count * (occurrences * (occurrences - 1) // 2)
-        retrieval_pair_recall = correct_edges / expected_identity_pairs
+        expected_connections = identity_count * (occurrences - 1)
+        retrieval_connection_recall = correct_edges / expected_connections
 
         decisions = []
         deliberately_uncertain = set()
@@ -153,6 +167,27 @@ class AssetCoreferenceStressTests(unittest.TestCase):
         groups, forms, uncertain, normalized_decisions = resolved_groups(
             artifacts.candidates, artifacts.cases, decisions,
         )
+        residual_started = time.perf_counter()
+        residual_artifacts = build_residual_target_artifacts(
+            artifacts.candidates, artifacts.cases, decisions, [], rules, analyses, raws,
+        )
+        residual_preparation_seconds = time.perf_counter() - residual_started
+        self.assertEqual(deliberately_uncertain, set(residual_artifacts.residual_candidate_ids))
+        targets_by_candidate = defaultdict(int)
+        for target in residual_artifacts.targets:
+            targets_by_candidate[target["residualCandidateId"]] += 1
+        maximum_targets = rules["residualTargeting"]["maxTargetsPerCandidate"]
+        self.assertTrue(
+            set(targets_by_candidate).issubset(residual_artifacts.residual_candidate_ids),
+        )
+        self.assertTrue(all(
+            targets_by_candidate[candidate_id] <= maximum_targets
+            for candidate_id in residual_artifacts.residual_candidate_ids
+        ))
+        self.assertLessEqual(
+            len(residual_artifacts.targets),
+            len(residual_artifacts.residual_candidate_ids) * maximum_targets,
+        )
         formal, mapping, entity_mapping = build_formal_assets(
             artifacts.candidates, groups, forms, normalized_decisions,
         )
@@ -181,35 +216,40 @@ class AssetCoreferenceStressTests(unittest.TestCase):
         )
         receipt_application_accuracy = correctly_applied / identity_count
         automatic_merge_coverage = len(normal_truths | deliberately_new_form) / identity_count
-        stats = character_appearance_statistics(
-            artifacts.candidates, mapping, entity_mapping,
-        )
         metrics = {
             "episodes": len(analyses), "candidates": len(artifacts.candidates),
             "cases": len(artifacts.cases), "edges": len(artifacts.retrieval_edges),
             "formalAssets": sum(len(items) for items in formal.values()),
-            "uncertainCandidates": len(uncertain), "differentCaseReceipts": deliberately_different,
+            "uncertainIdentityCandidates": len(uncertain), "differentCaseReceipts": deliberately_different,
             "newVisualFormReceipts": len(deliberately_new_form),
             "retrievalSeconds": round(retrieval_seconds, 4),
+            "semanticBridgePackages": len(bridge_packages),
+            "semanticBridgePreparationSeconds": round(bridge_preparation_seconds, 4),
+            "residualCandidates": len(residual_artifacts.residual_candidate_ids),
+            "residualTargetCount": len(residual_artifacts.targets),
+            "residualPreparationSeconds": round(residual_preparation_seconds, 4),
             "resolutionSeconds": round(resolution_seconds, 4),
             "throughputCandidatesPerSecond": round(
                 len(artifacts.candidates) / max(retrieval_seconds + resolution_seconds, 0.000001), 1
             ),
             "retrievalIdentityRecall": round(retrieval_recall, 6),
-            "retrievalPairRecall": round(retrieval_pair_recall, 6),
+            "retrievalConnectionRecall": round(retrieval_connection_recall, 6),
             "retrievalEdgePrecision": round(retrieval_edge_precision, 6),
             "receiptApplicationAccuracy": round(receipt_application_accuracy, 6),
             "automaticMergeCoverage": round(automatic_merge_coverage, 6),
-            "characterStatRecords": len(stats),
         }
         print("COREFERENCE_STRESS_METRICS " + json.dumps(metrics, ensure_ascii=False))
         self.assertEqual(deliberately_uncertain, uncertain)
         self.assertEqual(1.0, retrieval_recall)
-        self.assertEqual(1.0, retrieval_pair_recall)
+        self.assertEqual(1.0, retrieval_connection_recall)
         self.assertEqual(1.0, retrieval_edge_precision)
         self.assertEqual(1.0, receipt_application_accuracy)
         self.assertEqual(0.98, automatic_merge_coverage)
-        self.assertLess(retrieval_seconds + resolution_seconds, 8.0)
+        self.assertLess(
+            retrieval_seconds + bridge_preparation_seconds
+            + residual_preparation_seconds + resolution_seconds,
+            8.0,
+        )
 
 
 if __name__ == "__main__":

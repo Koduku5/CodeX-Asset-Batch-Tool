@@ -21,6 +21,8 @@ const BACKEND_SET = new Set(GALLERY_BACKENDS);
 const PROMPT_SOURCE_SET = new Set(PROMPT_SOURCES);
 const OUTPUT_PREFIX = `${IMAGE_OUTPUT_RELATIVE_ROOT.join('/')}/`;
 const BLOB_PREFIX = `${BLOBS_RELATIVE_ROOT.join('/')}/`;
+const LEGACY_BLOB_PREFIX = 'cache/图库/blobs/';
+const PRE_ENVELOPE_BLOB_PREFIX = 'state/gallery/blobs/';
 
 export const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 export const cleanText = (value) => typeof value === 'string' ? value.trim() : '';
@@ -172,7 +174,11 @@ export const normalizeReceipt = (receipt, { snapshot, fallbackCreatedAt = null }
   const blobPath = makeGalleryBlobPath(digest);
   if (receipt.version === 2) {
     const suppliedBlobPath = normalizeProjectRelativePath(receipt.blobPath);
-    if (suppliedBlobPath !== blobPath) {
+    const legacyBlobPath = `${LEGACY_BLOB_PREFIX}${digest.slice(0, 2)}/${digest}.png`;
+    const preEnvelopeBlobPath = `${PRE_ENVELOPE_BLOB_PREFIX}${digest.slice(0, 2)}/${digest}.png`;
+    if (suppliedBlobPath !== blobPath
+      && suppliedBlobPath !== legacyBlobPath
+      && suppliedBlobPath !== preEnvelopeBlobPath) {
       fail('INVALID_GALLERY_RECEIPT', '图库 blobPath 与文件指纹不一致', { status: 422 });
     }
   }

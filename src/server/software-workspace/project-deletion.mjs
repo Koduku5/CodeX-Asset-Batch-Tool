@@ -10,30 +10,7 @@ import {
   assertTreeHasNoReparsePoints,
   samePath
 } from './path-safety.mjs';
-
-const RENAME_RETRY_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
-const RENAME_MAX_RETRIES = 3;
-const RENAME_RETRY_DELAY_MS = 25;
-
-const delay = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
-
-const renameForDeletion = async (renameProjectTree, projectRoot, deletionRoot) => {
-  for (let retry = 0; ; retry += 1) {
-    try {
-      await renameProjectTree(projectRoot, deletionRoot);
-      return;
-    } catch (error) {
-      if (
-        error instanceof SoftwareWorkspaceError
-        || !RENAME_RETRY_CODES.has(error?.code)
-        || retry >= RENAME_MAX_RETRIES
-      ) {
-        throw error;
-      }
-      await delay(RENAME_RETRY_DELAY_MS * (retry + 1));
-    }
-  }
-};
+import { renameWithRetry } from './rename-retry.mjs';
 
 async function commitProjectDeletion({
   softwareRoot,
@@ -50,7 +27,10 @@ async function commitProjectDeletion({
   assertPathInside(softwareRoot, deletionRoot, `项目 ${projectId} 的删除暂存目录`);
   await assertSafeTargetChain(softwareRoot, deletionRoot, `项目 ${projectId} 的删除暂存目录`);
   try {
-    await renameForDeletion(renameProjectTree, projectRoot, deletionRoot);
+    await renameWithRetry(projectRoot, deletionRoot, {
+      renameImpl: renameProjectTree,
+      maxRetries: 3
+    });
     const deletionInfo = await assertPlainExistingEntry(
       deletionRoot,
       `项目 ${projectId} 的删除暂存目录`,

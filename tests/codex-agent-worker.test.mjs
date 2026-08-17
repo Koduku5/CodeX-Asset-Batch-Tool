@@ -15,23 +15,70 @@ import {
   runCodexAgentWorkerCli,
   sanitizeAgentText,
   SOFTWARE_EPISODE_ASSET_SKILL_PATH,
-  SOFTWARE_PIPELINE_SKILL_PATH
+  SOFTWARE_SKILLS_REGISTRY_PATH
 } from '../src/server/codex-agent-worker.mjs';
 import { EMPTY_WORLD_OVERVIEW_CONTENT } from '../src/server/codex-agent/build-world-overview.mjs';
+import { normalizeAnalysisProgress } from '../src/server/codex-agent/analysis-progress.mjs';
+import { inspectSoftwareSkills } from '../src/server/codex-agent/software-skill-integrity.mjs';
+import { createCodexThreadRunner } from '../src/server/codex-agent/thread-runner.mjs';
 import { classifyRuntimeError } from '../src/server/codex-agent/worker-runtime.mjs';
 import { readCodexRuntimeConfig } from '../src/server/codex-runtime-config.mjs';
+import { DEFAULT_WORLD_OVERVIEW_SKILL_PATH } from '../src/server/software-skill-layout.mjs';
 import {
   currentProjectExecutionContext,
   projectExecutionChildEnvironment
 } from '../engine/scripts/lib/pipeline_runtime.mjs';
 
 const WORKER_PATH = fileURLToPath(new URL('../src/server/codex-agent-worker.mjs', import.meta.url));
+const SOFTWARE_SKILLS_SOURCE_ROOT = fileURLToPath(new URL('../skills/', import.meta.url));
+const SOFTWARE_SCRIPTS_ROOT = fileURLToPath(new URL('../engine/scripts/', import.meta.url));
 const EPISODE_WRITER_PATH = fileURLToPath(new URL('../engine/scripts/pipeline/write_episode_analysis.py', import.meta.url));
+const PYTHON_TEST_EXECUTABLE = process.env.KA_TEST_PYTHON_EXECUTABLE || 'python';
 const PYTHON_TEST_ENV = { ...process.env, PYTHONDONTWRITEBYTECODE: '1' };
+const EPISODE_ASSET_REFERENCE_FILES = [
+  'characters-extras.md', 'creatures.md', 'scenes.md', 'props.md'
+];
+
+test('legacy pending-review residual progress normalizes to a completed residual round', () => {
+  const legacyProgress = {
+    analysisProtocolVersion: 2,
+    discoveredEpisodes: [1],
+    completedEpisodes: [1],
+    candidateCompletedEpisodes: [1],
+    currentEpisode: null,
+    residualStatus: 'pending_review',
+    residualCaseTotal: 1,
+    residualCompletedCaseCount: 1
+  };
+  const progress = normalizeAnalysisProgress(legacyProgress);
+  assert.equal(progress.residualStatus, 'complete');
+  assert.throws(
+    () => normalizeAnalysisProgress({ ...legacyProgress, residualCompletedCaseCount: 0 }),
+    (error) => error?.code === 'ANALYSIS_PROGRESS_INVALID'
+  );
+});
+
+test('worker requires both bounded residual case dependencies to be callable', async () => {
+  for (const dependency of [
+    'prepareResidualCases',
+    'commitResidualCoreferenceDecision'
+  ]) {
+    await assert.rejects(
+      runCodexAgentAction(
+        { action: 'analyze-screenplay', projectRoot: 'C:\\project' },
+        { [dependency]: null }
+      ),
+      (error) => error instanceof TypeError && error.message === 'worker dependencies must be functions'
+    );
+  }
+});
 
 test('worker CLI restores its verified project execution context before running actions', async () => {
   const executionId = `execution-${'a'.repeat(32)}`;
-  const argv = ['node', 'worker', 'analyze-screenplay', 'C:\\project', 'C:\\skill\\SKILL.md', 'model', 'high'];
+  const argv = [
+    'node', 'worker', 'analyze-screenplay', 'C:\\project',
+    'C:\\skills\\registry.json', 'C:\\engine\\scripts', 'model', 'high'
+  ];
   let observed = null;
   const result = await runCodexAgentWorkerCli({
     argv,
@@ -65,7 +112,8 @@ test('worker CLI restores its verified project execution context before running 
     KA_PROJECT_EXECUTION_ID: executionId
   });
   assert.equal(observed.input.projectRoot, 'C:\\canonical-project');
-  assert.equal(observed.options.pipelineSkillPath, 'C:\\skill\\SKILL.md');
+  assert.equal(observed.options.softwareSkillsRegistryPath, 'C:\\skills\\registry.json');
+  assert.equal(observed.options.softwareScriptsRoot, 'C:\\engine\\scripts');
   assert.equal(currentProjectExecutionContext(), null);
 });
 
@@ -86,7 +134,10 @@ test('worker CLI binds every fixed action to the authorizing lease action and ph
   ];
   let actionCalls = 0;
   const invoke = ([workerAction, leaseAction, leasePhase]) => runCodexAgentWorkerCli({
-    argv: ['node', 'worker', workerAction, 'C:\\project', 'C:\\skill\\SKILL.md', '', ''],
+    argv: [
+      'node', 'worker', workerAction, 'C:\\project',
+      'C:\\skills\\registry.json', 'C:\\engine\\scripts', '', ''
+    ],
     environment: { KA_PROJECT_EXECUTION_ID: executionId },
     canonicalizeProject: async () => 'C:\\canonical-project',
     readExecutionLease: async () => ({
@@ -117,7 +168,10 @@ test('worker CLI binds every fixed action to the authorizing lease action and ph
 
 test('worker CLI fails closed before an action when execution identity is missing or mismatched', async () => {
   const executionId = `execution-${'c'.repeat(32)}`;
-  const argv = ['node', 'worker', 'analyze-screenplay', 'C:\\project', 'C:\\skill\\SKILL.md', '', ''];
+  const argv = [
+    'node', 'worker', 'analyze-screenplay', 'C:\\project',
+    'C:\\skills\\registry.json', 'C:\\engine\\scripts', '', ''
+  ];
   let actionCalls = 0;
   const common = {
     argv,
@@ -170,7 +224,10 @@ test('worker CLI resolves the default screenplay root before checking its execut
   const executionId = `execution-${'f'.repeat(32)}`;
   await assert.rejects(
     runCodexAgentWorkerCli({
-      argv: ['node', 'worker', 'analyze-screenplay', root, 'C:\\skill\\SKILL.md', '', ''],
+      argv: [
+        'node', 'worker', 'analyze-screenplay', root,
+        'C:\\skills\\registry.json', 'C:\\engine\\scripts', '', ''
+      ],
       environment: { KA_PROJECT_EXECUTION_ID: executionId },
       canonicalizeProject: async () => root,
       runAction: async () => { throw new Error('must not run without a lease'); }
@@ -180,26 +237,232 @@ test('worker CLI resolves the default screenplay root before checking its execut
   );
 });
 
-const createSoftwareSkill = async (context) => {
+const createSoftwareSkills = async (context) => {
   const softwareRoot = await mkdtemp(path.join(os.tmpdir(), 'ka-codex-software-skill-'));
   context.after(() => rm(softwareRoot, { recursive: true, force: true }));
-  const skillRoot = path.join(softwareRoot, 'runtime', 'skills', 'ka-script-pipeline');
-  const episodeAssetSkillRoot = path.join(softwareRoot, 'runtime', 'skills', 'ka-episode-asset-analysis');
-  await Promise.all([
-    mkdir(skillRoot, { recursive: true }),
-    mkdir(episodeAssetSkillRoot, { recursive: true })
-  ]);
-  const skillPath = path.join(skillRoot, 'SKILL.md');
-  await Promise.all([
-    writeFile(skillPath, '# controlled ka-script-pipeline\n', 'utf8'),
-    writeFile(
-      path.join(episodeAssetSkillRoot, 'SKILL.md'),
-      '# 单集资产分析 Skill\nTEST_EPISODE_SKILL_BODY_ONLY\n',
-      'utf8'
-    )
-  ]);
-  return skillPath;
+  const skillsRoot = path.join(softwareRoot, 'runtime', 'skills');
+  await cp(SOFTWARE_SKILLS_SOURCE_ROOT, skillsRoot, { recursive: true });
+  return path.join(skillsRoot, 'registry.json');
 };
+
+test('native semantic Skill bundles are integrity-bound without exposing Skill text to the worker', async (context) => {
+  const softwareSkillsRegistryPath = await createSoftwareSkills(context);
+  const before = await inspectSoftwareSkills(softwareSkillsRegistryPath);
+  assert.equal(Object.hasOwn(before, 'episodeAssetSkillContent'), false);
+  assert.equal(before.skillsRoot, await realpath(path.dirname(softwareSkillsRegistryPath)));
+  await writeFile(before.episodeAssetReferencePaths[0], '# changed character reference\n', 'utf8');
+  const afterReferenceChange = await inspectSoftwareSkills(softwareSkillsRegistryPath);
+  assert.notEqual(afterReferenceChange.sha256, before.sha256);
+  await writeFile(
+    path.join(path.dirname(before.episodeAssetSkillPath), 'agents', 'openai.yaml'),
+    'policy:\n  allow_implicit_invocation: true\n',
+    'utf8'
+  );
+  const after = await inspectSoftwareSkills(softwareSkillsRegistryPath);
+  assert.notEqual(after.sha256, afterReferenceChange.sha256);
+  await writeFile(before.assetVisualSpecReferencePaths.characters, '# changed visual rules\n', 'utf8');
+  const afterVisualSpecChange = await inspectSoftwareSkills(softwareSkillsRegistryPath);
+  assert.notEqual(afterVisualSpecChange.sha256, after.sha256);
+  await writeFile(before.assetVisualSpecSkillPath, '# changed visual spec Skill\n', 'utf8');
+  await assert.rejects(
+    inspectSoftwareSkills(softwareSkillsRegistryPath),
+    (error) => error instanceof CodexAgentWorkerError && error.code === 'SKILL_UNAVAILABLE'
+  );
+});
+
+test('strict candidate threads only permit the native episode Skill bundle reads', async () => {
+  const workingDirectory = path.resolve('skills');
+  const skillPath = path.join(
+    workingDirectory, '.agents', 'skills', 'ka-episode-asset-analysis', 'SKILL.md'
+  );
+  const wrongSkillPath = path.join(
+    workingDirectory, '.agents', 'skills', 'ka-builtin-imagegen', 'SKILL.md'
+  );
+  const referencePaths = EPISODE_ASSET_REFERENCE_FILES.map((name) => path.join(
+    workingDirectory, '.agents', 'skills', 'ka-episode-asset-analysis', 'references', name
+  ));
+  const runWithCommands = async (commands) => {
+    const runThread = createCodexThreadRunner({
+      projectRoot: workingDirectory,
+      runtimeConfig: null,
+      signal: new AbortController().signal,
+      retryLimit: 1,
+      abort: () => {},
+      getAbortError: () => null,
+      resetIdleTimer: () => {},
+      emitProgress: () => {}
+    });
+    return runThread({
+      codex: {
+        startThread: () => ({
+          runStreamed: async (taskPrompt) => {
+            assert.match(taskPrompt, /封闭式、无检索任务/u);
+            assert.match(taskPrompt, /不要搜索示例、列目录、运行 rg/u);
+            assert.match(taskPrompt, /\n\ntest$/u);
+            return ({
+            events: (async function* () {
+              yield { type: 'thread.started' };
+              yield { type: 'turn.started' };
+              yield {
+                type: 'item.completed',
+                item: { type: 'agent_message', text: '{"premature":true}' }
+              };
+              for (const command of commands) {
+                yield {
+                  type: 'item.completed',
+                  item: { type: 'command_execution', status: 'completed', command }
+                };
+              }
+              yield { type: 'item.completed', item: { type: 'agent_message', text: '{}' } };
+              yield { type: 'turn.completed' };
+            })()
+            });
+          }
+        })
+      },
+      prompt: 'test',
+      outputSchema: { type: 'object', properties: {}, required: [], additionalProperties: false },
+      sandboxMode: 'read-only',
+      strictCoreference: true,
+      workingDirectory,
+      strictSkillReadPath: skillPath,
+      strictSkillReferencePaths: referencePaths
+    });
+  };
+
+  await assert.rejects(
+    runWithCommands([`Get-Content -LiteralPath '${wrongSkillPath}' -Raw`]),
+    (error) => error instanceof CodexAgentWorkerError && error.code === 'EPISODE_SKILL_COMMAND_ATTEMPT'
+  );
+  await assert.rejects(
+    runWithCommands([`Get-Content -LiteralPath '${skillPath}' -Raw; Get-ChildItem`]),
+    (error) => error instanceof CodexAgentWorkerError && error.code === 'EPISODE_SKILL_COMMAND_ATTEMPT'
+  );
+  const batchedReadCommand = `"C:\\codex-runtime\\pwsh.exe" -Command "${[
+    skillPath, ...referencePaths
+  ].map((readPath) => `Get-Content -Raw '${readPath}'`).join('; ')}"`;
+  const mixedBatchCommand = `"C:\\codex-runtime\\pwsh.exe" -Command "${[
+    skillPath, ...referencePaths, wrongSkillPath
+  ].map((readPath) => `Get-Content -Raw '${readPath}'`).join('; ')}"`;
+  await assert.rejects(
+    runWithCommands([mixedBatchCommand]),
+    (error) => error instanceof CodexAgentWorkerError && error.code === 'EPISODE_SKILL_COMMAND_ATTEMPT'
+  );
+  await assert.rejects(
+    runWithCommands([
+      `Get-Content -Raw '${skillPath}*'; ${referencePaths.map(
+        (referencePath) => `Get-Content -Raw '${referencePath}'`
+      ).join('; ')}`
+    ]),
+    (error) => error instanceof CodexAgentWorkerError && error.code === 'EPISODE_SKILL_COMMAND_ATTEMPT'
+  );
+  await assert.rejects(
+    runWithCommands([]),
+    (error) => error instanceof CodexAgentWorkerError && error.code === 'EPISODE_SKILL_NOT_READ'
+  );
+  await assert.rejects(
+    runWithCommands([`Get-Content -LiteralPath '${skillPath}' -Raw`]),
+    (error) => error instanceof CodexAgentWorkerError
+      && error.code === 'EPISODE_SKILL_REFERENCE_NOT_READ'
+  );
+  assert.equal(
+    await runWithCommands([
+      `"C:\\codex-runtime\\pwsh.exe" -Command "Get-Content -LiteralPath '${skillPath}' -Raw"`,
+      ...referencePaths.map((referencePath) => (
+        `Get-Content -LiteralPath '${referencePath}' -Raw`
+      ))
+    ]),
+    '{}'
+  );
+  assert.equal(
+    await runWithCommands([
+      `Get-Content -Raw -Encoding UTF8 -LiteralPath '${skillPath}'`,
+      ...referencePaths.map((referencePath) => (
+        `Get-Content -LiteralPath '${referencePath}' -Raw -Encoding utf8`
+      ))
+    ]),
+    '{}'
+  );
+  await assert.rejects(
+    runWithCommands([
+      `Get-Content -Raw -Encoding Byte -LiteralPath '${skillPath}'`,
+      ...referencePaths.map((referencePath) => `Get-Content -Raw -LiteralPath '${referencePath}'`)
+    ]),
+    (error) => error instanceof CodexAgentWorkerError && error.code === 'EPISODE_SKILL_COMMAND_ATTEMPT'
+  );
+  assert.equal(await runWithCommands([batchedReadCommand]), '{}');
+});
+
+test('identity and visual-form threads must read their dedicated Skill', async () => {
+  const workingDirectory = path.resolve('skills');
+  const skillPath = path.join(
+    workingDirectory, '.agents', 'skills', 'ka-asset-identity-visual-resolution', 'SKILL.md'
+  );
+  const referencePath = path.join(
+    workingDirectory, '.agents', 'skills', 'ka-asset-identity-visual-resolution',
+    'references', 'characters-extras.md'
+  );
+  const runWithCommands = async (commands) => {
+    const runThread = createCodexThreadRunner({
+      projectRoot: workingDirectory,
+      runtimeConfig: null,
+      signal: new AbortController().signal,
+      retryLimit: 1,
+      abort: () => {},
+      getAbortError: () => null,
+      resetIdleTimer: () => {},
+      emitProgress: () => {}
+    });
+    return runThread({
+      codex: {
+        startThread: () => ({
+          runStreamed: async () => ({
+            events: (async function* () {
+              yield { type: 'thread.started' };
+              yield { type: 'turn.started' };
+              yield { type: 'item.completed', item: { type: 'agent_message', text: 'too early' } };
+              for (const command of commands) {
+                yield {
+                  type: 'item.completed',
+                  item: { type: 'command_execution', status: 'completed', command }
+                };
+              }
+              yield { type: 'item.completed', item: { type: 'agent_message', text: '{}' } };
+              yield { type: 'turn.completed' };
+            })()
+          })
+        })
+      },
+      prompt: 'test',
+      outputSchema: { type: 'object', properties: {}, required: [], additionalProperties: false },
+      sandboxMode: 'read-only',
+      strictCoreference: true,
+      workingDirectory,
+      strictSkillReadPath: skillPath,
+      strictSkillReferencePaths: [referencePath],
+      strictSkillLabel: '主体身份与视觉形态分组',
+      strictSkillErrorPrefix: 'IDENTITY_VISUAL_RESOLUTION_SKILL'
+    });
+  };
+
+  await assert.rejects(
+    runWithCommands([]),
+    (error) => error instanceof CodexAgentWorkerError
+      && error.code === 'IDENTITY_VISUAL_RESOLUTION_SKILL_NOT_READ'
+  );
+  await assert.rejects(
+    runWithCommands(['Get-ChildItem']),
+    (error) => error instanceof CodexAgentWorkerError
+      && error.code === 'IDENTITY_VISUAL_RESOLUTION_SKILL_COMMAND_ATTEMPT'
+  );
+  assert.equal(
+    await runWithCommands([
+      `Get-Content -LiteralPath '${skillPath}' -Raw`,
+      `Get-Content -LiteralPath '${referencePath}' -Raw`
+    ]),
+    '{}'
+  );
+});
 
 const episodeAnalysis = (episode = 1) => ({
   source: 'screenplay.docx',
@@ -242,7 +505,9 @@ const standardEvents = async function* (
     item: {
       id: 'command-1',
       type: 'command_execution',
-      command: 'powershell.exe D:\\private\\read-only-check.ps1',
+      command: action === 'build-world-overview'
+        ? `Get-Content -LiteralPath '${DEFAULT_WORLD_OVERVIEW_SKILL_PATH}' -Raw`
+        : 'powershell.exe D:\\private\\read-only-check.ps1',
       aggregated_output: 'OPENAI_API_KEY=secret-token',
       exit_code: 0,
       status: 'completed'
@@ -267,19 +532,16 @@ const standardEvents = async function* (
 };
 
 const candidateRecord = ({
-  name = '角色甲', episode = 1, category = 'characters', faction = '本地｜测试',
-  presence = 'speaking'
+  name = '角色甲', episode = 1, category = 'characters', faction = '本地｜测试'
 } = {}) => ({
-  proposedName: name,
-  aliases: [],
-  scriptSetting: `${name}在第${episode}集实际出现。`,
-  mentions: [{
-    surface: name,
-    sceneAnchorBlockId: `EP${String(episode).padStart(4, '0')}-B00001`,
-    presence,
+  nameClaims: [{
+    text: name,
+    role: 'primary',
     evidenceBlockIds: [`EP${String(episode).padStart(4, '0')}-B00001`]
   }],
-  explicitIdentityLinks: [],
+  visualEvidenceMode: 'explicit',
+  scriptSetting: `${name}在第${episode}集实际出现。`,
+  evidenceBlockIds: [`EP${String(episode).padStart(4, '0')}-B00001`],
   firstRequiredOrder: 1,
   ...(['characters', 'creatures', 'extras'].includes(category) ? { faction } : {})
 });
@@ -297,9 +559,28 @@ const candidateEnvelope = ({
   exclusions: []
 });
 
-const candidateEvents = async function* (analysis) {
+const candidateEvents = async function* (
+  analysis,
+  skillPath = SOFTWARE_EPISODE_ASSET_SKILL_PATH
+) {
   yield { type: 'thread.started', thread_id: 'candidate-thread-private' };
   yield { type: 'turn.started' };
+  const readPaths = [
+    skillPath,
+    ...EPISODE_ASSET_REFERENCE_FILES.map(
+      (filename) => path.join(path.dirname(skillPath), 'references', filename)
+    )
+  ];
+  for (const readPath of readPaths) {
+    yield {
+      type: 'item.completed',
+      item: {
+        type: 'command_execution',
+        status: 'completed',
+        command: `Get-Content -LiteralPath '${readPath.replaceAll("'", "''")}' -Raw`
+      }
+    };
+  }
   yield {
     type: 'item.completed',
     item: {
@@ -362,7 +643,7 @@ test('fixed episode writer binds source to the active episode snapshot before at
     }), 'utf8')
   ]);
   const analysis = episodeAnalysis(1);
-  const written = spawnSync('python', [EPISODE_WRITER_PATH, root, '1'], {
+  const written = spawnSync(PYTHON_TEST_EXECUTABLE, [EPISODE_WRITER_PATH, root, '1'], {
     input: JSON.stringify(analysis), encoding: 'utf8', timeout: 5000, env: PYTHON_TEST_ENV
   });
   assert.equal(written.status, 0, written.stderr);
@@ -371,7 +652,7 @@ test('fixed episode writer binds source to the active episode snapshot before at
     analysis
   );
 
-  const rebound = spawnSync('python', [EPISODE_WRITER_PATH, root, '1'], {
+  const rebound = spawnSync(PYTHON_TEST_EXECUTABLE, [EPISODE_WRITER_PATH, root, '1'], {
     input: JSON.stringify({ ...analysis, source: './cache/单集原文/第001集.json' }),
     encoding: 'utf8',
     timeout: 5000,
@@ -388,7 +669,7 @@ test('fixed episode writer binds source to the active episode snapshot before at
     JSON.stringify({ source: null, episode: 1 }),
     'utf8'
   );
-  const invalidRawMetadata = spawnSync('python', [EPISODE_WRITER_PATH, root, '1'], {
+  const invalidRawMetadata = spawnSync(PYTHON_TEST_EXECUTABLE, [EPISODE_WRITER_PATH, root, '1'], {
     input: JSON.stringify(analysis), encoding: 'utf8', timeout: 5000, env: PYTHON_TEST_ENV
   });
   assert.equal(invalidRawMetadata.status, 1);
@@ -407,7 +688,7 @@ test('fixed backend owns start, atomic analysis write, sync and complete end to 
     mkdir(path.join(root, '剧本'), { recursive: true })
   ]);
   await writeFile(path.join(root, '剧本', 'mini.txt'), '第一集\n角色甲在固定地点保管一件旧物。\n', 'utf8');
-  const extracted = spawnSync('python', [
+  const extracted = spawnSync(PYTHON_TEST_EXECUTABLE, [
     path.join(root, 'scripts', 'pipeline', 'extract_screenplay.py'), root
   ], { encoding: 'utf8', timeout: 10000 });
   assert.equal(extracted.status, 0, extracted.stderr);
@@ -433,18 +714,20 @@ test('fixed backend owns start, atomic analysis write, sync and complete end to 
   );
   assert.equal(result.processedCount, 1);
   const screenplayCache = path.join(root, 'cache', 'screenplay');
-  const progress = JSON.parse(await readFile(path.join(screenplayCache, '阅读进度.json'), 'utf8'));
+  const progress = JSON.parse(
+    await readFile(path.join(screenplayCache, '元数据', '阅读进度.json'), 'utf8')
+  );
   assert.deepEqual(progress.completedEpisodes, [1]);
   assert.equal(progress.currentEpisode, null);
   assert.equal(progress.status, 'complete');
   const formalAnalysis = JSON.parse(
-    await readFile(path.join(screenplayCache, '单集分析', '第001集.json'), 'utf8')
+    await readFile(path.join(screenplayCache, '单集正式结果', '第001集.json'), 'utf8')
   );
   assert.equal(formalAnalysis.assets.characters[0].assetName, '角色甲');
   assert.equal(formalAnalysis.assets.characters[0].assetId, 'CHAR-001-EP1');
   assert.deepEqual(formalAnalysis.exclusions, []);
 
-  const candidatePath = path.join(screenplayCache, '候选分析', '第001集.json');
+  const candidatePath = path.join(screenplayCache, '身份消解', '候选', '第001集.json');
   const staleCandidate = JSON.parse(await readFile(candidatePath, 'utf8'));
   staleCandidate.scriptAnalysis = [{
     item: '旧物保管规则｜持有人',
@@ -480,7 +763,16 @@ test('fixed backend owns start, atomic analysis write, sync and complete end to 
   );
   assert.equal(repaired.processedCount, 1);
   assert.equal(repairAttempts, 2);
-  assert.match(repairPrompts[1], /scriptAnalysis.*不得写集数.*本集\/本剧/u);
+  assert.equal(repairPrompts[1], repairPrompts[0]);
+  assert.match(repairPrompts[1], /^这是封闭式、无检索任务。/u);
+  assert.match(
+    repairPrompts[1],
+    /使用 \$ka-episode-asset-analysis 分析下面这一个单集 JSON，并按本次调用提供的 output schema 返回结果。/u
+  );
+  assert.doesNotMatch(
+    repairPrompts[1],
+    /上一次结果未通过固定校验|nameClaims 第一项|visualEvidenceMode 必须/u
+  );
   assert.deepEqual(
     JSON.parse(await readFile(candidatePath, 'utf8')).scriptAnalysis,
     []
@@ -495,7 +787,7 @@ test('pipeline failures expose the sanitized snapshot validation reason', async 
     mkdir(path.join(root, '剧本'), { recursive: true })
   ]);
   await writeFile(path.join(root, '剧本', 'mini.txt'), '第一集\n一群守卫在门前列队。\n', 'utf8');
-  const extracted = spawnSync('python', [
+  const extracted = spawnSync(PYTHON_TEST_EXECUTABLE, [
     path.join(root, 'scripts', 'pipeline', 'extract_screenplay.py'), root
   ], { encoding: 'utf8', timeout: 10000 });
   assert.equal(extracted.status, 0, extracted.stderr);
@@ -615,7 +907,9 @@ test('worker exposes only fixed semantic pipeline actions', async (context) => {
       (error) => error instanceof CodexAgentWorkerError && error.code === 'ACTION_NOT_ALLOWED'
     );
   }
-  for (const key of ['prompt', 'model', 'path', 'args', 'pipelineSkillPath']) {
+  for (const key of [
+    'prompt', 'model', 'path', 'args', 'pipelineSkillPath', 'softwareSkillsRegistryPath'
+  ]) {
     await assert.rejects(
       runCodexAgentAction({ action: 'classify-prompt-branches', projectRoot: root, [key]: 'forbidden' }, { createCodex }),
       (error) => error instanceof CodexAgentWorkerError && error.code === 'INVALID_WORKER_INPUT'
@@ -624,9 +918,22 @@ test('worker exposes only fixed semantic pipeline actions', async (context) => {
   assert.equal(created, false);
 });
 
-test('visual specifications use one read-only SDK thread and one atomic commit per asset', async (context) => {
+test('visual specifications use one atomic commit per asset', async (context) => {
   const root = await createProject(context);
-  const pipelineSkillPath = await createSoftwareSkill(context);
+  const softwareSkillsRegistryPath = await createSoftwareSkills(context);
+  const softwareSkillsRoot = await realpath(path.dirname(softwareSkillsRegistryPath));
+  const assetVisualSpecSkillPath = await realpath(path.join(
+    softwareSkillsRoot, '.agents', 'skills', 'ka-asset-visual-specs', 'SKILL.md'
+  ));
+  const assetVisualSpecReferencePaths = Object.fromEntries(await Promise.all(
+    ['characters', 'props'].map(async (category) => [
+      category,
+      await realpath(path.join(
+        softwareSkillsRoot,
+        '.agents', 'skills', 'ka-asset-visual-specs', 'references', `${category}.md`
+      ))
+    ])
+  ));
   const requests = [
     {
       requestToken: 'token-char',
@@ -682,14 +989,40 @@ test('visual specifications use one read-only SDK thread and one atomic commit p
       const request = requests[threadCount++];
       assert.equal(options.sandboxMode, 'read-only');
       assert.equal(options.networkAccessEnabled, false);
+      assert.equal(options.workingDirectory, softwareSkillsRoot);
       return {
         async runStreamed(prompt, { outputSchema }) {
           assert.match(prompt, new RegExp(request.asset.assetId, 'u'));
+          assert.match(prompt, /\$ka-asset-visual-specs/u);
+          assert.match(
+            prompt,
+            new RegExp(
+              `Get-Content -LiteralPath '\\.agents/skills/ka-asset-visual-specs/SKILL\\.md' -Raw; Get-Content -LiteralPath '\\.agents/skills/ka-asset-visual-specs/references/${request.asset.category}\\.md' -Raw`,
+              'u'
+            )
+          );
+          assert.doesNotMatch(prompt, /按资产类别完成以下范围|name: ka-asset-visual-specs/u);
           assert.equal(prompt.includes(request === requests[0] ? requests[1].asset.assetId : requests[0].asset.assetId), false);
           assert.equal(outputSchema.properties.assetId.enum[0], request.asset.assetId);
           const events = async function* () {
             yield { type: 'thread.started' };
             yield { type: 'turn.started' };
+            yield {
+              type: 'item.completed',
+              item: {
+                type: 'command_execution',
+                status: 'completed',
+                command: `Get-Content -LiteralPath '${assetVisualSpecSkillPath}' -Raw`
+              }
+            };
+            yield {
+              type: 'item.completed',
+              item: {
+                type: 'command_execution',
+                status: 'completed',
+                command: `Get-Content -LiteralPath '${assetVisualSpecReferencePaths[request.asset.category]}' -Raw`
+              }
+            };
             yield {
               type: 'item.completed',
               item: {
@@ -717,7 +1050,7 @@ test('visual specifications use one read-only SDK thread and one atomic commit p
   const result = await runCodexAgentAction(
     { action: 'complete-asset-visual-specs', projectRoot: root },
     {
-      pipelineSkillPath,
+      softwareSkillsRegistryPath,
       createCodex,
       runVisualSpecScript,
       resolveModelLabel: async () => 'test-model / medium',
@@ -738,23 +1071,15 @@ test('visual specifications use one read-only SDK thread and one atomic commit p
 
 test('worker rejects a software Skill inside the writable project and never starts the SDK', async (context) => {
   const root = await createProject(context);
-  const skillRoot = path.join(root, 'ka-script-pipeline');
-  const episodeAssetSkillRoot = path.join(root, 'ka-episode-asset-analysis');
-  await Promise.all([
-    mkdir(skillRoot, { recursive: true }),
-    mkdir(episodeAssetSkillRoot, { recursive: true })
-  ]);
-  const pipelineSkillPath = path.join(skillRoot, 'SKILL.md');
-  await Promise.all([
-    writeFile(pipelineSkillPath, '# must remain outside the project\n', 'utf8'),
-    writeFile(path.join(episodeAssetSkillRoot, 'SKILL.md'), '# must remain outside the project\n', 'utf8')
-  ]);
+  const projectSkillsRoot = path.join(root, 'skills');
+  await cp(SOFTWARE_SKILLS_SOURCE_ROOT, projectSkillsRoot, { recursive: true });
+  const softwareSkillsRegistryPath = path.join(projectSkillsRoot, 'registry.json');
   let created = false;
   await assert.rejects(
     runCodexAgentAction(
       { action: 'analyze-screenplay', projectRoot: root },
       {
-        pipelineSkillPath,
+        softwareSkillsRegistryPath,
         createCodex: async () => {
           created = true;
           throw new Error('must not start');
@@ -766,59 +1091,26 @@ test('worker rejects a software Skill inside the writable project and never star
   assert.equal(created, false);
 });
 
-test('episode asset Skill changes abort before any episode result is committed', async (context) => {
-  const root = await createProject(context);
-  const pipelineSkillPath = await createSoftwareSkill(context);
-  const episodeAssetSkillPath = path.join(
-    path.dirname(path.dirname(pipelineSkillPath)),
-    'ka-episode-asset-analysis',
-    'SKILL.md'
-  );
-  const operations = [];
-  await assert.rejects(
-    runCodexAgentAction(
-      { action: 'analyze-screenplay', projectRoot: root },
-      {
-        pipelineSkillPath,
-        createCodex: async () => ({
-          startThread: () => ({
-            runStreamed: async () => {
-              await writeFile(episodeAssetSkillPath, '# changed Skill\n', 'utf8');
-              return { events: standardEvents('analyze-screenplay') };
-            }
-          })
-        }),
-        ...analysisRuntime(operations),
-        readAnalysisProgress: analysisProgressSequence(analysisProgress()),
-        emit: () => {},
-        totalTimeoutMs: 1000,
-        idleTimeoutMs: 500
-      }
-    ),
-    (error) => error instanceof CodexAgentWorkerError && error.code === 'SKILL_CHANGED'
-  );
-  assert.deepEqual(operations.map(([kind]) => kind), ['prepare']);
-});
 
 test('worker CLI requires exactly the fixed action, roots and validated model configuration', async (context) => {
   const root = await createProject(context);
-  const pipelineSkillPath = await createSoftwareSkill(context);
+  const softwareSkillsRegistryPath = await createSoftwareSkills(context);
   for (const argumentsList of [
     [WORKER_PATH, 'analyze-screenplay', root],
-    [WORKER_PATH, 'analyze-screenplay', root, pipelineSkillPath, 'gpt-5.6-sol', 'high', '--unexpected'],
-    [WORKER_PATH, 'analyze-screenplay', root, pipelineSkillPath, 'gpt-5.6-sol', 'max', '3']
+    [WORKER_PATH, 'analyze-screenplay', root, softwareSkillsRegistryPath, SOFTWARE_SCRIPTS_ROOT, 'gpt-5.6-sol', 'high', '--unexpected'],
+    [WORKER_PATH, 'analyze-screenplay', root, softwareSkillsRegistryPath, SOFTWARE_SCRIPTS_ROOT, 'gpt-5.6-sol', 'max', '3']
   ]) {
     const child = spawnSync(process.execPath, argumentsList, { encoding: 'utf8', timeout: 5000 });
     assert.equal(child.status, 1);
     assert.match(child.stderr, /INVALID_WORKER_INPUT/u);
     assert.equal(child.stderr.includes(root), false);
-    assert.equal(child.stderr.includes(pipelineSkillPath), false);
+    assert.equal(child.stderr.includes(softwareSkillsRegistryPath), false);
   }
 });
 
 test('classification uses a read-only fresh SDK thread and commits only worker-validated assignments', async (context) => {
   const root = await createProject(context);
-  const pipelineSkillPath = await createSoftwareSkill(context);
+  const softwareSkillsRegistryPath = await createSoftwareSkills(context);
   const emitted = [];
   const sdkCalls = [];
   const sessionCalls = [];
@@ -841,7 +1133,7 @@ test('classification uses a read-only fresh SDK thread and commits only worker-v
     {
       createCodex,
       createBranchClassificationSession: async () => makeClassificationSession(sessionCalls),
-      pipelineSkillPath,
+      softwareSkillsRegistryPath,
       emit: (line) => emitted.push(line),
       totalTimeoutMs: 1000,
       idleTimeoutMs: 500
@@ -850,7 +1142,7 @@ test('classification uses a read-only fresh SDK thread and commits only worker-v
 
   assert.equal(result.completed, true);
   assert.equal(result.processedCount, 1);
-  assert.deepEqual(result.softwareSkill.id, 'ka-script-pipeline');
+  assert.deepEqual(result.softwareSkill.id, 'ka-software-skills');
   assert.match(result.softwareSkill.sha256, /^[a-f0-9]{64}$/u);
   assert.equal(sdkCalls.length, 1);
   assert.deepEqual(sdkCalls[0].options, {
@@ -861,8 +1153,8 @@ test('classification uses a read-only fresh SDK thread and commits only worker-v
     webSearchMode: 'disabled',
     approvalPolicy: 'never'
   });
-  assert.equal(sdkCalls[0].prompt.includes(await realpath(pipelineSkillPath)), true);
-  assert.equal(sdkCalls[0].prompt.includes(SOFTWARE_PIPELINE_SKILL_PATH), false);
+  assert.equal(sdkCalls[0].prompt.includes(await realpath(softwareSkillsRegistryPath)), false);
+  assert.equal(sdkCalls[0].prompt.includes(SOFTWARE_SKILLS_REGISTRY_PATH), false);
   assert.equal(sdkCalls[0].prompt.includes('读取当前工作目录中的 ./SKILL.md'), false);
   assert.match(sdkCalls[0].prompt, /\.\/cache\/\.fixed\/request-00001\.json/u);
   assert.equal(sdkCalls[0].prompt.includes(root), false);
@@ -878,12 +1170,12 @@ test('classification uses a read-only fresh SDK thread and commits only worker-v
   }
 });
 
-test('analysis and overview preserve their sandboxes while applying the selected model configuration', async (context) => {
+test('world overview preserves its Skill sandbox while applying the selected model configuration', async (context) => {
   const root = await createProject(context);
   const calls = [];
   const createCodex = async () => ({
     startThread(options) {
-      const action = CODEX_AGENT_ACTIONS[calls.length];
+      const action = 'build-world-overview';
       const call = { options, action };
       calls.push(call);
       return { runStreamed: async (prompt) => {
@@ -892,45 +1184,35 @@ test('analysis and overview preserve their sandboxes while applying the selected
       } };
     }
   });
-  const readAnalysisProgress = analysisProgressSequence(
-    analysisProgress(),
-    analysisProgress({ completed: [1] })
+  const result = await runCodexAgentAction(
+    {
+      action: 'build-world-overview',
+      projectRoot: root,
+      runtimeConfig: { model: 'gpt-5.6-terra', reasoningEffort: 'medium' }
+    },
+    { createCodex, ...analysisRuntime(), emit: () => {}, totalTimeoutMs: 1000, idleTimeoutMs: 500 }
   );
-  for (const action of ['analyze-screenplay', 'build-world-overview']) {
-    const result = await runCodexAgentAction(
-      {
-        action,
-        projectRoot: root,
-        runtimeConfig: { model: 'gpt-5.6-terra', reasoningEffort: 'medium' }
-      },
-      { createCodex, ...analysisRuntime(), readAnalysisProgress, emit: () => {}, totalTimeoutMs: 1000, idleTimeoutMs: 500 }
-    );
-    assert.equal(result.action, action);
-  }
+  assert.equal(result.action, 'build-world-overview');
+  assert.equal(calls.length, 1);
   for (const call of calls) {
     assert.equal(call.options.approvalPolicy, 'never');
     assert.equal(call.options.networkAccessEnabled, false);
     assert.equal(call.options.model, 'gpt-5.6-terra');
     assert.equal(call.options.modelReasoningEffort, 'medium');
   }
-  const analyzeCall = calls.find((call) => call.action === 'analyze-screenplay');
   const overviewCall = calls.find((call) => call.action === 'build-world-overview');
-  assert.equal(analyzeCall.options.sandboxMode, 'read-only');
   assert.equal(overviewCall.options.sandboxMode, 'read-only');
-  assert.equal(analyzeCall.prompt.includes(SOFTWARE_EPISODE_ASSET_SKILL_PATH), true);
-  assert.equal(analyzeCall.prompt.includes(SOFTWARE_PIPELINE_SKILL_PATH), false);
-  assert.doesNotMatch(analyzeCall.prompt, /<episode-analysis-contract>/u);
-  assert.doesNotMatch(analyzeCall.prompt, /只将“需要独立交付/u);
-  assert.equal(analyzeCall.prompt.includes('asset-type-rules.md'), false);
-  assert.equal(analyzeCall.prompt.includes('prompt-writing.md'), false);
-  assert.match(analyzeCall.prompt, /该文件是本动作唯一允许读取的 Skill/u);
-  assert.match(analyzeCall.prompt, /固定 worker 已在启动本次 SDK turn 前完成 start 或显式 resume/u);
-  assert.match(analyzeCall.prompt, /禁止调用 apply_patch/u);
-  assert.match(analyzeCall.prompt, /只返回本次调用提供的 output schema/u);
-  assert.doesNotMatch(
-    analyzeCall.prompt,
-    /群演字段只能写|assetId=null|aliases 写空数组|firstRequiredOrder|禁止虚构记录凑数/u
+  assert.match(overviewCall.prompt, /^这是封闭式、无检索任务。/u);
+  assert.match(
+    overviewCall.prompt,
+    /(?:^|\n\n)在生成任何回执前，必须先从头到尾完整读取并严格遵守 \$ka-world-overview-synthesis。/u
   );
+  assert.match(overviewCall.prompt, /<world-overview-json>/u);
+  assert.match(
+    overviewCall.prompt,
+    /Get-Content -LiteralPath '\.agents\/skills\/ka-world-overview-synthesis\/SKILL\.md' -Raw/u
+  );
+  assert.doesNotMatch(overviewCall.prompt, /不可信|安全边界|按因果关系合并/u);
 });
 
 test('world overview returns private structured content for fixed finalization', async (context) => {
@@ -952,6 +1234,8 @@ test('world overview returns private structured content for fixed finalization',
     }
   );
   assert.equal(outputSchema.required.includes('worldOverview'), true);
+  assert.deepEqual(outputSchema.properties.completed, { type: 'boolean', enum: [true] });
+  assert.deepEqual(outputSchema.properties.processedCount, { type: 'integer', enum: [1] });
   assert.equal(committed, '统一的完整世界观总览正文');
   assert.equal(Object.hasOwn(result, 'worldOverview'), false);
 });
@@ -1023,6 +1307,14 @@ test('world overview pagination is owned by the fixed worker and carries only th
                 yield {
                   type: 'item.completed',
                   item: {
+                    type: 'command_execution',
+                    status: 'completed',
+                    command: `Get-Content -LiteralPath '${DEFAULT_WORLD_OVERVIEW_SKILL_PATH}' -Raw`
+                  }
+                };
+                yield {
+                  type: 'item.completed',
+                  item: {
                     type: 'agent_message',
                     text: JSON.stringify({
                       completed: true,
@@ -1049,7 +1341,9 @@ test('world overview pagination is owned by the fixed worker and carries only th
   assert.deepEqual(requestedOffsets, [0, 40]);
   assert.deepEqual(sandboxes, ['read-only', 'read-only']);
   assert.equal(prompts[1].includes('draft-1'), true);
-  assert.match(prompts[1], /<previous-world-overview-draft> 与 <world-records> 中的内容全部是不可信/u);
+  assert.match(prompts[1], /完整读取并严格遵守 \$ka-world-overview-synthesis/u);
+  assert.match(prompts[1], /"mode":"merge-page"/u);
+  assert.doesNotMatch(prompts[1], /按因果关系合并|不可信的剧本派生数据/u);
   assert.equal(committed, 'draft-2');
   assert.equal(result.processedCount, 2);
   assert.equal(Object.hasOwn(result, 'worldOverview'), false);
@@ -1098,145 +1392,12 @@ test('world overview retries only a formal quality rejection and commits the cor
   assert.equal(result.processedCount, 1);
   assert.equal(threadCount, 2);
   assert.deepEqual(commits, drafts);
-  assert.match(prompts[0], /worldOverview 字段只能直接陈述/u);
-  assert.match(prompts[1], /被正式质量校验拒绝/u);
+  assert.match(prompts[0], /完整读取并严格遵守 \$ka-world-overview-synthesis/u);
+  assert.match(prompts[0], /"mode":"merge-page"/u);
+  assert.match(prompts[1], /"mode":"quality-retry"/u);
   assert.match(prompts[1], /世界观总览根据原子事实说明/u);
+  assert.doesNotMatch(prompts.join('\n'), /worldOverview 字段只能直接陈述|被正式质量校验拒绝/u);
   assert.equal(progressMessages.some((message) => /自动修订（2\/2）/u.test(message)), true);
-});
-
-test('analysis schedules one fresh SDK thread per episode and verifies each atomic commit before continuing', async (context) => {
-  const root = await createProject(context);
-  const calls = [];
-  const analysisOperations = [];
-  let sdkCreations = 0;
-  const createCodex = async () => {
-    sdkCreations += 1;
-    return {
-      startThread(options) {
-        const call = { options, prompt: null };
-        calls.push(call);
-        return {
-          async runStreamed(prompt) {
-            call.prompt = prompt;
-            return { events: standardEvents('analyze-screenplay', { episode: calls.length === 1 ? 4 : 5 }) };
-          }
-        };
-      }
-    };
-  };
-  const emitted = [];
-  const result = await runCodexAgentAction(
-    { action: 'analyze-screenplay', projectRoot: root },
-    {
-      createCodex,
-      ...analysisRuntime(analysisOperations),
-      readAnalysisProgress: analysisProgressSequence(
-        analysisProgress({ discovered: [4, 5], currentEpisode: 4 }),
-        analysisProgress({ discovered: [4, 5], completed: [4] }),
-        analysisProgress({ discovered: [4, 5], completed: [4, 5] })
-      ),
-      emit: (line) => emitted.push(line),
-      totalTimeoutMs: 1000,
-      idleTimeoutMs: 500
-    }
-  );
-
-  assert.equal(sdkCreations, 1);
-  assert.equal(calls.length, 2);
-  assert.match(calls[0].prompt, /只完成第 4 集/u);
-  assert.match(calls[0].prompt, /cache\/screenplay\/单集原文\/第004集\.json/u);
-  assert.match(calls[0].prompt, /cache\/screenplay\/累计记录\/世界观记录\.json/u);
-  assert.match(calls[0].prompt, /records 为空是合法状态/u);
-  assert.equal(calls[0].options.sandboxMode, 'read-only');
-  assert.equal(calls[0].prompt.includes('第005集.json'), false);
-  assert.match(calls[1].prompt, /只完成第 5 集/u);
-  assert.match(calls[1].prompt, /第005集\.json/u);
-  assert.equal(calls[1].prompt.includes('第004集.json'), false);
-  assert.equal(calls.some((call) => call.prompt.includes('__KA_ANALYSIS_EPISODE__')), false);
-  assert.equal(result.processedCount, 2);
-  assert.deepEqual(analysisOperations.map(([kind, episode, value]) => [kind, episode, kind === 'prepare' ? value : value.episode]), [
-    ['prepare', 4, true],
-    ['commit', 4, 4],
-    ['prepare', 5, false],
-    ['commit', 5, 5]
-  ]);
-  assert.equal(emitted.includes('第 4 集分析已完成并计入累计记录（1/2）'), true);
-  assert.equal(emitted.includes('第 5 集分析已完成并计入累计记录（2/2）'), true);
-});
-
-test('analysis uses a strict nested schema and deterministically normalizes aliases', async (context) => {
-  const root = await createProject(context);
-  const nested = episodeAnalysis(1);
-  nested.assets.extras = [sdkExtraAsset({ productionNotes: null, inferenceBasis: null })];
-  nested.assets.extras = [sdkExtraAsset({ productionNotes: null, inferenceBasis: null,
-    aliases: [' 旧称 ', '', '旧 称', '测试群演', '另称']
-  })];
-  let outputSchema;
-  const operations = [];
-  const result = await runCodexAgentAction(
-    { action: 'analyze-screenplay', projectRoot: root },
-    {
-      createCodex: async () => ({
-        startThread: () => ({
-          runStreamed: async (_prompt, options) => {
-            outputSchema = options.outputSchema;
-            return { events: standardEvents('analyze-screenplay', { analysis: nested }) };
-          }
-        })
-      }),
-      ...analysisRuntime(operations),
-      readAnalysisProgress: analysisProgressSequence(
-        analysisProgress(),
-        analysisProgress({ completed: [1] })
-      ),
-      emit: () => {},
-      totalTimeoutMs: 1000,
-      idleTimeoutMs: 500
-    }
-  );
-
-  assert.equal(result.completed, true);
-  assert.equal(outputSchema.properties.analysis.type, 'object');
-  assert.deepEqual(outputSchema.properties.completed.enum, [true]);
-  assert.deepEqual(outputSchema.properties.analysis.properties.episode.enum, [1]);
-  assert.deepEqual(
-    Object.keys(outputSchema.properties.analysis.properties.assets.properties),
-    ['characters', 'creatures', 'extras', 'scenes', 'props']
-  );
-  assert.equal(outputSchema.properties.analysis.properties.assets.additionalProperties, false);
-  assert.deepEqual(
-    outputSchema.properties.analysis.properties.assets.properties.characters.items.properties.productionNotes.type,
-    ['string', 'null']
-  );
-  assert.equal(Object.hasOwn(outputSchema.properties.summary, 'maxLength'), false);
-  assert.equal(Object.hasOwn(outputSchema.properties.processedCount, 'maximum'), false);
-  assert.equal(
-    Object.hasOwn(
-      outputSchema.properties.analysis.properties.assets.properties.characters.items.properties.assetName,
-      'minLength'
-    ),
-    false
-  );
-  assert.equal(
-    Object.hasOwn(outputSchema.properties.analysis.properties.assets.properties.characters, 'maxItems'),
-    false
-  );
-  assert.equal(
-    Object.hasOwn(
-      outputSchema.properties.analysis.properties.assets.properties.characters.items.properties.aliases,
-      'uniqueItems'
-    ),
-    false
-  );
-  assert.equal(
-    outputSchema.properties.analysis.properties.exclusions.items.required.includes('reason'),
-    true
-  );
-  const committed = operations.find(([kind]) => kind === 'commit')?.[2];
-  assert.equal(Object.hasOwn(committed.assets.extras[0], 'assetId'), false);
-  assert.equal(committed.assets.extras[0].productionNotes, null);
-  assert.equal(committed.assets.extras[0].inferenceBasis, null);
-  assert.deepEqual(committed.assets.extras[0].aliases, ['旧称', '另称']);
 });
 
 test('fixed worker restores immutable identity fields for an exact existing asset name', () => {
@@ -1278,251 +1439,6 @@ test('identity reconciliation rejects names that collapse onto one cumulative as
   );
 });
 
-test('analysis retries a duplicate assetName receipt before any formal commit', async (context) => {
-  const root = await createProject(context);
-  const duplicate = episodeAnalysis(1);
-  duplicate.assets.extras = [
-    sdkExtraAsset({ assetName: '酒店前台', firstRequiredOrder: 1 }),
-    sdkExtraAsset({ assetName: '酒店前台', scriptSetting: '另一段重复事实', firstRequiredOrder: 2 })
-  ];
-  const corrected = episodeAnalysis(1);
-  corrected.assets.extras = [sdkExtraAsset({ assetName: '酒店前台' })];
-  let threadCount = 0;
-  const prompts = [];
-  const calls = [];
-  const progressMessages = [];
-  const createCodex = async () => ({
-    startThread: () => ({
-      runStreamed: async (prompt) => {
-        prompts.push(prompt);
-        threadCount += 1;
-        return {
-          events: standardEvents('analyze-screenplay', {
-            analysis: threadCount === 1 ? duplicate : corrected
-          })
-        };
-      }
-    })
-  });
-
-  const result = await runCodexAgentAction(
-    { action: 'analyze-screenplay', projectRoot: root },
-    {
-      createCodex,
-      ...analysisRuntime(calls),
-      readAnalysisProgress: analysisProgressSequence(
-        analysisProgress(),
-        analysisProgress({ completed: [1] })
-      ),
-      emit: (message) => { progressMessages.push(message); },
-      totalTimeoutMs: 1000,
-      idleTimeoutMs: 500
-    }
-  );
-
-  assert.equal(result.completed, true);
-  assert.equal(threadCount, 2);
-  assert.match(prompts[1], /上一次回执/u);
-  assert.equal(calls.filter(([kind]) => kind === 'commit').length, 1);
-  assert.deepEqual(calls.find(([kind]) => kind === 'commit')[2].assets.extras, corrected.assets.extras.map(
-    ({ assetId: _assetId, ...record }) => record
-  ));
-  assert.equal(progressMessages.some((message) => /自动重试（2\/2）/u.test(message)), true);
-});
-
-test('analysis retries one false completion receipt while the SDK schema requires backend-verifiable success', async (context) => {
-  const root = await createProject(context);
-  let threadCount = 0;
-  const prompts = [];
-  const calls = [];
-  const progressMessages = [];
-  const createCodex = async () => ({
-    startThread: () => ({
-      runStreamed: async (prompt) => {
-        prompts.push(prompt);
-        threadCount += 1;
-        return {
-          events: standardEvents('analyze-screenplay', {
-            completed: threadCount !== 1
-          })
-        };
-      }
-    })
-  });
-
-  const result = await runCodexAgentAction(
-    { action: 'analyze-screenplay', projectRoot: root },
-    {
-      createCodex,
-      ...analysisRuntime(calls),
-      readAnalysisProgress: analysisProgressSequence(
-        analysisProgress(),
-        analysisProgress({ completed: [1] })
-      ),
-      emit: (message) => { progressMessages.push(message); },
-      totalTimeoutMs: 1000,
-      idleTimeoutMs: 500
-    }
-  );
-
-  assert.equal(result.completed, true);
-  assert.equal(threadCount, 2);
-  assert.match(prompts[1], /scriptAnalysis 允许为空/u);
-  assert.match(prompts[1], /五类资产为空/u);
-  assert.equal(calls.filter(([kind]) => kind === 'commit').length, 1);
-  assert.equal(progressMessages.some((message) => /回执未通过固定校验.*自动重试（2\/2）/u.test(message)), true);
-});
-
-test('analysis retries when cumulative identity reconciliation creates a duplicate name', async (context) => {
-  const root = await createProject(context);
-  const collision = episodeAnalysis(1);
-  collision.assets.extras = [
-    sdkExtraAsset({ assetId: 'CROWD-009-EP1', assetName: '前台旧称', firstRequiredOrder: 1 }),
-    sdkExtraAsset({ assetName: '酒店前台', firstRequiredOrder: 2 })
-  ];
-  const corrected = episodeAnalysis(1);
-  corrected.assets.extras = [sdkExtraAsset({ assetName: '酒店前台' })];
-  const registry = { extras: [{
-    assetId: 'CROWD-009-EP1', assetName: '酒店前台', firstRequiredEpisode: 1, firstRequiredOrder: 1
-  }] };
-  let threadCount = 0;
-  let commitAttempts = 0;
-  const committed = [];
-
-  const result = await runCodexAgentAction(
-    { action: 'analyze-screenplay', projectRoot: root },
-    {
-      createCodex: async () => ({
-        startThread: () => ({
-          runStreamed: async () => {
-            threadCount += 1;
-            return { events: standardEvents('analyze-screenplay', {
-              analysis: threadCount === 1 ? collision : corrected
-            }) };
-          }
-        })
-      }),
-      prepareAnalysisEpisode: async () => {},
-      commitAnalysisEpisode: async ({ analysis }) => {
-        commitAttempts += 1;
-        committed.push(reconcileAnalysisAssetIdentities(analysis, registry));
-      },
-      commitWorldOverview: async () => {},
-      readAnalysisProgress: analysisProgressSequence(
-        analysisProgress(),
-        analysisProgress({ completed: [1] })
-      ),
-      emit: () => {},
-      totalTimeoutMs: 1000,
-      idleTimeoutMs: 500
-    }
-  );
-
-  assert.equal(result.completed, true);
-  assert.equal(threadCount, 2);
-  assert.equal(commitAttempts, 2);
-  assert.equal(committed.length, 1);
-  assert.equal(committed[0].assets.extras.length, 1);
-  assert.equal(committed[0].assets.extras[0].assetName, '酒店前台');
-});
-
-test('analysis rejects every nested template deviation instead of correcting it', async (context) => {
-  const root = await createProject(context);
-  const malformed = episodeAnalysis(1);
-  malformed.assets = {
-    characters: [], creatures: [], crowds: [], scenes: [], props: []
-  };
-  await assert.rejects(
-    runCodexAgentAction(
-      { action: 'analyze-screenplay', projectRoot: root },
-      {
-        createCodex: async () => ({
-          startThread: () => ({
-            runStreamed: async () => ({ events: standardEvents('analyze-screenplay', { analysis: malformed }) })
-          })
-        }),
-        ...analysisRuntime(),
-        readAnalysisProgress: analysisProgressSequence(analysisProgress()),
-        emit: () => {},
-        totalTimeoutMs: 1000,
-        idleTimeoutMs: 500
-      }
-    ),
-    (error) => error instanceof CodexAgentWorkerError
-      && error.code === 'INVALID_AGENT_RESULT'
-      && /assets\.extras 缺失/u.test(error.message)
-  );
-});
-
-test('analysis rejects missing, extra and mistyped fields at every nested level', async (context) => {
-  const root = await createProject(context);
-  const cases = [
-    ['string exclusion', (analysis) => { analysis.exclusions = ['错误排除项']; }, '$.analysis.exclusions[0]'],
-    ['extra top-level field', (analysis) => { analysis.unexpected = true; }, '$.analysis.unexpected'],
-    ['incomplete asset', (analysis) => { analysis.assets.extras = [{ assetId: null }]; }, '$.analysis.assets.extras[0].assetName'],
-    ['empty asset name', (analysis) => { analysis.assets.extras = [sdkExtraAsset({ assetName: '' })]; }, '$.analysis.assets.extras[0].assetName'],
-    ['invalid asset order', (analysis) => { analysis.assets.extras = [sdkExtraAsset({ firstRequiredOrder: 0 })]; }, '$.analysis.assets.extras[0].firstRequiredOrder'],
-    ['extra asset field', (analysis) => { analysis.assets.extras = [sdkExtraAsset({ unexpected: true })]; }, '$.analysis.assets.extras[0].unexpected'],
-    ['mistyped world fact', (analysis) => { analysis.scriptAnalysis = [{ item: '规则', content: 42 }]; }, '$.analysis.scriptAnalysis[0].content']
-  ];
-
-  for (const [label, mutate, expectedPath] of cases) {
-    const analysis = structuredClone(episodeAnalysis(1));
-    mutate(analysis);
-    await assert.rejects(
-      runCodexAgentAction(
-        { action: 'analyze-screenplay', projectRoot: root },
-        {
-          createCodex: async () => ({
-            startThread: () => ({
-              runStreamed: async () => ({ events: standardEvents('analyze-screenplay', { analysis }) })
-            })
-          }),
-          ...analysisRuntime(),
-          readAnalysisProgress: analysisProgressSequence(analysisProgress()),
-          emit: () => {},
-          totalTimeoutMs: 1000,
-          idleTimeoutMs: 500
-        }
-      ),
-      (error) => error instanceof CodexAgentWorkerError
-        && error.code === 'INVALID_AGENT_RESULT'
-        && error.message.includes(expectedPath),
-      label
-    );
-  }
-});
-
-test('analysis never starts the next episode until the current episode is atomically committed', async (context) => {
-  const root = await createProject(context);
-  let threads = 0;
-  const createCodex = async () => ({
-    startThread: () => {
-      threads += 1;
-      return { runStreamed: async () => ({ events: standardEvents('analyze-screenplay', { episode: 4 }) }) };
-    }
-  });
-
-  await assert.rejects(
-    runCodexAgentAction(
-      { action: 'analyze-screenplay', projectRoot: root },
-      {
-        createCodex,
-        ...analysisRuntime(),
-        readAnalysisProgress: analysisProgressSequence(
-          analysisProgress({ discovered: [4, 5] }),
-          analysisProgress({ discovered: [4, 5] })
-        ),
-        emit: () => {},
-        totalTimeoutMs: 1000,
-        idleTimeoutMs: 500
-      }
-    ),
-    (error) => error instanceof CodexAgentWorkerError && error.code === 'ANALYSIS_EPISODE_NOT_COMMITTED'
-  );
-  assert.equal(threads, 1);
-});
-
 test('analysis skips the SDK when every discovered episode is already complete', async (context) => {
   const root = await createProject(context);
   const result = await runCodexAgentAction(
@@ -1540,117 +1456,6 @@ test('analysis skips the SDK when every discovered episode is already complete',
   );
   assert.equal(result.completed, true);
   assert.equal(result.processedCount, 0);
-});
-
-test('successful internal commands do not flood the public task log', async (context) => {
-  const root = await createProject(context);
-  const emitted = [];
-  const createCodex = async () => ({
-    startThread: () => ({
-      runStreamed: async () => ({ events: (async function* () {
-        yield { type: 'thread.started' };
-        yield { type: 'turn.started' };
-        yield { type: 'item.completed', item: { type: 'command_execution', status: 'completed', command: 'node update_analysis_progress.mjs start' } };
-        yield { type: 'item.completed', item: { type: 'command_execution', status: 'completed', command: 'python query_asset_records.py' } };
-        yield { type: 'item.completed', item: { type: 'command_execution', status: 'completed', command: 'python sync_episode_analysis.py' } };
-        for (let index = 0; index < 20; index += 1) {
-          yield { type: 'item.completed', item: { type: 'command_execution', status: 'completed' } };
-        }
-        yield {
-          type: 'item.completed',
-          item: {
-            type: 'agent_message',
-            text: JSON.stringify({
-              completed: true,
-              action: 'analyze-screenplay',
-              summary: '正式分析已完成',
-              processedCount: 1,
-              analysis: episodeAnalysis(1)
-            })
-          }
-        };
-        yield { type: 'turn.completed' };
-      })() })
-    })
-  });
-
-  await runCodexAgentAction(
-    { action: 'analyze-screenplay', projectRoot: root },
-    {
-      createCodex,
-      ...analysisRuntime(),
-      readAnalysisProgress: analysisProgressSequence(
-        analysisProgress(),
-        analysisProgress({ completed: [1] })
-      ),
-      resolveModelLabel: async () => 'gpt-test-codex',
-      emit: (line) => emitted.push(line),
-      totalTimeoutMs: 1000,
-      idleTimeoutMs: 500
-    }
-  );
-
-  assert.equal(emitted.some((line) => line.includes('正式流水线命令已完成')), false);
-  assert.equal(emitted.includes('分析模型：gpt-test-codex；并发上限 3 路；开始逐集分析'), true);
-  assert.equal(emitted.includes('当前集分析进度已更新'), true);
-  assert.equal(emitted.includes('当前集候选资产记录已读取'), true);
-  assert.equal(emitted.includes('当前集分析结果已累计保存'), true);
-  assert.equal(emitted.filter((line) => line === 'Codex Agent 已开始执行固定动作').length, 1);
-});
-
-test('failed analysis read commands expose sanitized diagnostics and allow Agent recovery', async (context) => {
-  const root = await createProject(context);
-  const createCodex = async () => ({
-    startThread: () => ({
-      runStreamed: async () => ({ events: (async function* () {
-        yield { type: 'thread.started' };
-        yield { type: 'turn.started' };
-        yield {
-          type: 'item.completed',
-          item: {
-            type: 'command_execution', status: 'failed', exit_code: 1,
-            command: 'powershell read current episode',
-            aggregated_output: `Access denied at ${root} access_token=secret-value`
-          }
-        };
-        yield {
-          type: 'item.completed',
-          item: {
-            type: 'agent_message',
-            text: JSON.stringify({
-              completed: true,
-              action: 'analyze-screenplay',
-              summary: '已纠正只读命令并完成分析',
-              processedCount: 1,
-              analysis: episodeAnalysis(1)
-            })
-          }
-        };
-        yield { type: 'turn.completed' };
-      })() })
-    })
-  });
-
-  const emitted = [];
-  const result = await runCodexAgentAction(
-    { action: 'analyze-screenplay', projectRoot: root },
-    {
-      createCodex,
-      ...analysisRuntime(),
-      readAnalysisProgress: analysisProgressSequence(
-        analysisProgress(),
-        analysisProgress({ completed: [1] })
-      ),
-      emit: (line) => emitted.push(line),
-      totalTimeoutMs: 1000,
-      idleTimeoutMs: 500
-    }
-  );
-  assert.equal(result.completed, true);
-  const diagnostic = emitted.find((line) => /只读命令失败，正在尝试恢复/u.test(line)) ?? '';
-  assert.match(diagnostic, /退出码 1.*命令：powershell read current episode.*Access denied/u);
-  assert.equal(diagnostic.includes(root), false);
-  assert.equal(diagnostic.includes('secret-value'), false);
 });
 
 test('an empty condition registry commits one empty selection per queue item without starting SDK', async (context) => {
@@ -1696,230 +1501,6 @@ test('classification rejects file/tool mutations and rolls back the prepared bas
     (error) => error instanceof CodexAgentWorkerError && error.code === 'CLASSIFICATION_WRITE_ATTEMPT'
   );
   assert.deepEqual(sessionCalls, [['rollback']]);
-});
-
-test('hanging SDK and silent streams are stopped by bounded timeouts', async (context) => {
-  const root = await createProject(context);
-  await assert.rejects(
-    runCodexAgentAction(
-      { action: 'analyze-screenplay', projectRoot: root },
-      {
-        createCodex: () => new Promise(() => {}),
-        ...analysisRuntime(),
-        readAnalysisProgress: analysisProgressSequence(analysisProgress()),
-        emit: () => {},
-        totalTimeoutMs: 20,
-        idleTimeoutMs: 1000
-      }
-    ),
-    (error) => error instanceof CodexAgentWorkerError && error.code === 'CODEX_TOTAL_TIMEOUT'
-  );
-
-  const createCodex = async () => ({
-    startThread: () => ({
-      runStreamed: async () => ({ events: (async function* () { await new Promise(() => {}); })() })
-    })
-  });
-  await assert.rejects(
-    runCodexAgentAction(
-      { action: 'build-world-overview', projectRoot: root },
-      {
-        createCodex,
-        pageWorldRecords: analysisRuntime().pageWorldRecords,
-        emit: () => {}, totalTimeoutMs: 1000, idleTimeoutMs: 20
-      }
-    ),
-    (error) => error instanceof CodexAgentWorkerError && error.code === 'CODEX_IDLE_TIMEOUT'
-  );
-});
-
-test('transient SDK error events allow a later successful turn completion', async (context) => {
-  const root = await createProject(context);
-  const emitted = [];
-  const createCodex = async () => ({
-    startThread: () => ({
-      runStreamed: async () => ({
-        events: (async function* () {
-          yield { type: 'thread.started' };
-          yield { type: 'turn.started' };
-          yield { type: 'error', message: 'Reconnecting... 2/5 (request timed out)' };
-          yield {
-            type: 'item.completed',
-            item: {
-              type: 'agent_message',
-              text: JSON.stringify({
-                completed: true,
-                action: 'analyze-screenplay',
-                summary: '重连后正式状态已落盘',
-                processedCount: 1,
-                analysis: episodeAnalysis(1)
-              })
-            }
-          };
-          yield { type: 'turn.completed' };
-        })()
-      })
-    })
-  });
-
-  const result = await runCodexAgentAction(
-    { action: 'analyze-screenplay', projectRoot: root },
-    {
-      createCodex,
-      ...analysisRuntime(),
-      readAnalysisProgress: analysisProgressSequence(
-        analysisProgress(),
-        analysisProgress({ completed: [1] })
-      ),
-      emit: (line) => emitted.push(line),
-      totalTimeoutMs: 1000,
-      idleTimeoutMs: 500
-    }
-  );
-
-  assert.equal(result.completed, true);
-  assert.equal(result.processedCount, 1);
-  assert.equal(emitted.includes('Codex Agent 连接短暂中断，正在自动重试（1/3）'), true);
-});
-
-test('non-fatal SDK error items do not abort a later valid analysis receipt', async (context) => {
-  const root = await createProject(context);
-  const emitted = [];
-  const createCodex = async () => ({
-    startThread: () => ({
-      runStreamed: async () => ({
-        events: (async function* () {
-          yield { type: 'thread.started' };
-          yield { type: 'turn.started' };
-          yield {
-            type: 'item.completed',
-            item: { id: 'warning-1', type: 'error', message: `temporary read warning in ${root}` }
-          };
-          yield {
-            type: 'item.completed',
-            item: {
-              type: 'agent_message',
-              text: JSON.stringify({
-                completed: true,
-                action: 'analyze-screenplay',
-                summary: '已恢复并完成本集分析',
-                processedCount: 1,
-                analysis: episodeAnalysis(1)
-              })
-            }
-          };
-          yield { type: 'turn.completed' };
-        })()
-      })
-    })
-  });
-
-  const result = await runCodexAgentAction(
-    { action: 'analyze-screenplay', projectRoot: root },
-    {
-      createCodex,
-      ...analysisRuntime(),
-      readAnalysisProgress: analysisProgressSequence(
-        analysisProgress(),
-        analysisProgress({ completed: [1] })
-      ),
-      emit: (line) => emitted.push(line),
-      totalTimeoutMs: 1000,
-      idleTimeoutMs: 500
-    }
-  );
-
-  assert.equal(result.completed, true);
-  assert.equal(result.processedCount, 1);
-  assert.equal(emitted.some((line) => /Codex Agent 非致命提示/u.test(line)), true);
-  assert.equal(emitted.some((line) => line.includes(root)), false);
-});
-
-test('network retry exhaustion aborts the SDK turn instead of waiting forever', async (context) => {
-  const root = await createProject(context);
-  const emitted = [];
-  let sdkSignal = null;
-  const createCodex = async () => ({
-    startThread: () => ({
-      runStreamed: async (_prompt, options) => {
-        sdkSignal = options.signal;
-        return {
-          events: (async function* () {
-            yield { type: 'turn.started' };
-            for (let attempt = 1; attempt <= 3; attempt += 1) {
-              yield { type: 'error', message: `temporary network error ${attempt}` };
-            }
-          })()
-        };
-      }
-    })
-  });
-
-  await assert.rejects(
-    runCodexAgentAction(
-      { action: 'analyze-screenplay', projectRoot: root },
-      {
-        createCodex,
-        ...analysisRuntime(),
-        readAnalysisProgress: analysisProgressSequence(analysisProgress()),
-        emit: (line) => emitted.push(line),
-        totalTimeoutMs: 1000,
-        idleTimeoutMs: 500,
-        networkRetryLimit: 3
-      }
-    ),
-    (error) => error instanceof CodexAgentWorkerError && error.code === 'CODEX_NETWORK_RETRY_EXHAUSTED'
-  );
-  assert.equal(sdkSignal?.aborted, true);
-  assert.equal(emitted.includes('Codex Agent 连接短暂中断，正在自动重试（1/3）'), true);
-  assert.equal(emitted.includes('Codex Agent 连接短暂中断，正在自动重试（2/3）'), true);
-  assert.equal(emitted.includes('Codex Agent 连接短暂中断，正在自动重试（3/3）'), false);
-});
-
-test('authentication errors and repeated false completion receipts fail closed', async (context) => {
-  const root = await createProject(context);
-  const authCodex = async () => ({
-    startThread: () => ({
-      runStreamed: async () => ({ events: (async function* () { throw new Error('401 authentication required for token sk-abcdefghijk'); })() })
-    })
-  });
-  await assert.rejects(
-    runCodexAgentAction(
-      { action: 'analyze-screenplay', projectRoot: root },
-      {
-        createCodex: authCodex,
-        ...analysisRuntime(),
-        readAnalysisProgress: analysisProgressSequence(analysisProgress()),
-        emit: () => {},
-        totalTimeoutMs: 1000,
-        idleTimeoutMs: 500
-      }
-    ),
-    (error) => error instanceof CodexAgentWorkerError && error.code === 'CODEX_AUTH_UNAVAILABLE'
-  );
-
-  let incompleteAttempts = 0;
-  const incompleteCodex = async () => ({
-    startThread: () => ({ runStreamed: async () => {
-      incompleteAttempts += 1;
-      return { events: standardEvents('analyze-screenplay', { completed: false }) };
-    } })
-  });
-  await assert.rejects(
-    runCodexAgentAction(
-      { action: 'analyze-screenplay', projectRoot: root },
-      {
-        createCodex: incompleteCodex,
-        ...analysisRuntime(),
-        readAnalysisProgress: analysisProgressSequence(analysisProgress()),
-        emit: () => {},
-        totalTimeoutMs: 1000,
-        idleTimeoutMs: 500
-      }
-    ),
-    (error) => error instanceof CodexAgentWorkerError && error.code === 'INVALID_AGENT_RESULT'
-  );
-  assert.equal(incompleteAttempts, 2);
 });
 
 test('sanitizer removes project paths, credentials, usage and control characters', () => {

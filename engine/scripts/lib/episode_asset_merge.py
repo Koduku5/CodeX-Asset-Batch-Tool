@@ -43,14 +43,6 @@ def identity_group(category: str) -> str:
     return "subjects" if category in FACTION_CATEGORIES else category
 
 
-def identity_values(record: dict[str, object]) -> list[tuple[str, str]]:
-    values = [clean_text(record.get("assetName"))]
-    aliases = record.get("aliases", [])
-    if isinstance(aliases, list):
-        values.extend(clean_text(value) for value in aliases)
-    return [(normalize(value), value) for value in values if value]
-
-
 def pending_id(category: str, record: dict[str, object]) -> str:
     seed = "\n".join(
         (
@@ -85,7 +77,7 @@ def defer_identity_conflicts(
 
     for category, record in all_incoming:
         name = clean_text(record.get("assetName"))
-        own_tokens = {token: value for token, value in identity_values(record)}
+        own_name_token = normalize(name)
         conflicts: list[dict[str, object]] = []
         supplied_id = clean_text(record.get("assetId"))
         updates_existing = any(
@@ -122,19 +114,15 @@ def defer_identity_conflicts(
                 if conflict not in conflicts:
                     conflicts.append(conflict)
                 continue
-            for peer_token, peer_value in identity_values(peer):
-                if peer_token not in own_tokens:
-                    continue
-                # Distinct, explicitly named forms of one subject are expected to
-                # share the subject's canonical name and dialogue aliases.  That is
-                # a one-to-many lookup key, not an unresolved identity collision.
-                if same_subject_form_family(record, peer):
-                    continue
+            # Only canonical asset names are unique.  Aliases are many-to-many
+            # retrieval labels and may legitimately be shared by distinct entities.
+            if normalize(peer_name) == own_name_token \
+                    and not same_subject_form_family(record, peer):
                 conflict = {
                     "category": peer_category,
                     "assetId": clean_text(peer.get("assetId")) or None,
                     "assetName": peer_name,
-                    "sharedValue": own_tokens[peer_token] or peer_value,
+                    "sharedValue": name,
                 }
                 if conflict not in conflicts:
                     conflicts.append(conflict)
@@ -209,8 +197,8 @@ def defer_identity_conflicts(
                 "conflicts": conflicts,
                 "assetIds": [],
                 "assetNames": [],
-                "issue": f"候选资产与既有或本集候选发生名称/别名冲突：{conflict_text}。",
-                "impact": "影响资产归并、独立建档与别名唯一性；人工确认前暂不写入累计资产。",
+            "issue": f"候选资产与既有或本集候选发生规范名称冲突：{conflict_text}。",
+            "impact": "影响资产归并与独立建档；人工确认前暂不写入累计资产。",
                 "status": "pending",
             }
         )
@@ -219,26 +207,22 @@ def defer_identity_conflicts(
 
 
 def ensure_no_exact_identity_conflicts(records: dict[str, list[dict[str, object]]]) -> None:
-    """Reject ambiguous identities while allowing one subject's explicit forms."""
+    """Keep canonical asset names unique while allowing shared aliases."""
     for label, group in category_groups(records):
         owners: dict[str, dict[str, object]] = {}
         for record in group:
             name = clean_text(record.get("assetName"))
-            aliases = record.get("aliases", [])
-            values = [name, *(aliases if isinstance(aliases, list) else [])]
-            for value in values:
-                text = clean_text(value)
-                if not text:
-                    continue
-                token = normalize(text)
-                prior = owners.get(token)
-                if prior is not None and not same_subject_form_family(record, prior):
-                    prior_name = clean_text(prior.get("assetName"))
-                    _fail(
-                        f"{label}名称/别名冲突：“{name}”与“{prior_name}”共享称呼“{text}”。"
-                        "脚本不会自动判断归并，请由 Agent 写入待确认记录。"
-                    )
-                owners[token] = record
+            if not name:
+                continue
+            token = normalize(name)
+            prior = owners.get(token)
+            if prior is not None:
+                prior_name = clean_text(prior.get("assetName"))
+                _fail(
+                    f"{label}规范名称冲突：“{name}”与“{prior_name}”使用相同 assetName。"
+                    "请由 Agent 或人工明确选择不同规范名称。"
+                )
+            owners[token] = record
 
 def merge_by_name(
     existing: list[dict[str, object]], incoming: list[dict[str, object]]

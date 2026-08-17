@@ -1,6 +1,12 @@
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import {
+  PROJECT_STORAGE_LAYOUT_VERSION,
+  projectOwnerPath,
+  projectStorageLayoutVersionForScreenplayRoot,
+  screenplayStoragePaths,
+} from "../project-storage-layout.mjs";
 
 import {
   assertSafeOutputPath,
@@ -39,8 +45,14 @@ const boundedExactString = (value, label, maxLength, { allowEmpty = false } = {}
 
 export const getImageGenerationReceiptPaths = (skillRootArg, cacheDirArg = null) => {
   const skillRoot = path.resolve(skillRootArg);
-  const cacheDir = cacheDirArg ? path.resolve(cacheDirArg) : path.join(skillRoot, "cache");
-  const workerCacheDir = path.join(cacheDir, "内置出图");
+  const currentScreenplayRoot = projectOwnerPath(skillRoot, "screenplay");
+  const cacheDir = cacheDirArg
+    ? path.resolve(cacheDirArg)
+    : projectStorageLayoutVersionForScreenplayRoot(currentScreenplayRoot)
+        === PROJECT_STORAGE_LAYOUT_VERSION
+      ? currentScreenplayRoot
+      : path.join(skillRoot, "cache");
+  const workerCacheDir = screenplayStoragePaths(cacheDir).builtinGeneration;
   return Object.freeze({
     skillRoot,
     cacheDir,

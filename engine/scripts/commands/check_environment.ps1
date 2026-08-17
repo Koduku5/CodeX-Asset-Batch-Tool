@@ -1,5 +1,7 @@
 [CmdletBinding()]
 param(
+  [Parameter(Mandatory=$true)]
+  [string]$ProjectRoot,
   [switch]$NoInstall,
   [switch]$InstallMissing,
   [switch]$ApiOnly
@@ -16,7 +18,13 @@ try { [Console]::InputEncoding = $utf8 } catch {}
 try { [Console]::OutputEncoding = $utf8 } catch {}
 chcp.com 65001 | Out-Null
 
-$skillRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+if (-not [IO.Path]::IsPathRooted($ProjectRoot)) {
+  throw '-ProjectRoot must be an absolute path.'
+}
+$projectRoot = [IO.Path]::GetFullPath($ProjectRoot)
+if (-not (Test-Path -LiteralPath $projectRoot -PathType Container)) {
+  throw "Project root is unavailable: $projectRoot"
+}
 $nodeRunner = Join-Path $PSScriptRoot 'node.ps1'
 $pythonRunner = Join-Path $PSScriptRoot 'python.ps1'
 
@@ -24,12 +32,17 @@ function Invoke-Checked {
   param(
     [string]$Executable,
     [string[]]$Arguments,
+    [hashtable]$NamedArguments = @{},
     [string]$FailureMessage
   )
   $previousPreference = $ErrorActionPreference
   try {
     $ErrorActionPreference = 'Continue'
-    $output = & $Executable @Arguments 2>&1
+    # Array splatting is positional in Windows PowerShell: a string such as
+    # '-ProjectRoot' inside $Arguments is not rebound as a named script
+    # parameter. Keep wrapper parameters in a hashtable splat so they cannot
+    # leak through node.ps1 into node.exe as runtime flags.
+    $output = & $Executable @NamedArguments @Arguments 2>&1
     $exitCode = $LASTEXITCODE
   } finally {
     $ErrorActionPreference = $previousPreference
@@ -70,7 +83,12 @@ Write-Host "[OK] Node.js $nodeVersionText"
 if (-not $ApiOnly) {
   $nodeCheckPath = Join-Path $PSScriptRoot 'check_node_environment.mjs'
   try {
-    Invoke-Checked -Executable $nodeRunner -Arguments @($nodeCheckPath, $skillRoot) -FailureMessage 'Codex spreadsheet dependency or Excel template smoke test failed.' | Out-Null
+    Invoke-Checked `
+      -Executable $nodeRunner `
+      -NamedArguments @{ ProjectRoot = $projectRoot } `
+      -Arguments @($nodeCheckPath, $projectRoot) `
+      -FailureMessage 'Codex spreadsheet dependency or Excel template smoke test failed.' |
+    Out-Null
   } catch {
     throw "$($_.Exception.Message)`nUse the Codex Desktop bundled runtime; this dependency is not installed automatically from npm."
   }
@@ -156,4 +174,4 @@ if (-not $ApiOnly) {
 Write-Host '[INFO] Built-in image_gen is checked when used. API batch generation and folder redraw validate credentials only when started.'
 Write-Host ''
 Write-Host 'Environment check passed.' -ForegroundColor Green
-Write-Host "Skill root: $skillRoot"
+Write-Host "Project root: $projectRoot"

@@ -2,7 +2,6 @@ import { createHash } from 'node:crypto';
 import { lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { lstat, readFile, realpath } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, relative, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 
 import {
   classifyProjectExecutionLease,
@@ -11,6 +10,16 @@ import {
 } from '../../engine/scripts/lib/pipeline_runtime.mjs';
 import { PROJECT_ID_PATTERN } from './project-root-index.mjs';
 import { resolveProjectScreenplayRoot } from './project-storage/layout.mjs';
+import { screenplayStoragePaths } from '../../engine/scripts/lib/project-storage-layout.mjs';
+import {
+  DEFAULT_SOFTWARE_SKILLS_ROOT,
+  resolveSoftwareSkillPath
+} from './software-skill-layout.mjs';
+import {
+  canonicalSoftwareScriptsRoot,
+  DEFAULT_SOFTWARE_SCRIPTS_ROOT,
+  resolveSoftwareScriptFile
+} from './software-runtime-layout.mjs';
 import {
   MAX_LOCK_BYTES,
   MAX_SKILL_BYTES,
@@ -37,7 +46,7 @@ export {
   CodexImagegenHandoffError
 } from './codex-imagegen-handoff/contracts.mjs';
 
-const DEFAULT_SOFTWARE_ROOT = resolve(fileURLToPath(new URL('../../', import.meta.url)));
+const DEFAULT_SOFTWARE_ROOT = DEFAULT_SOFTWARE_SKILLS_ROOT;
 
 const pathNameEquals = (left, right) => process.platform === 'win32'
   ? left.toLocaleLowerCase('en-US') === right.toLocaleLowerCase('en-US')
@@ -79,7 +88,10 @@ const captureBuiltinSkillSnapshot = ({ builtinImagegenSkillPath, softwareRoot })
   }
   const configuredRoot = resolve(softwareRoot);
   const configuredSkill = resolve(builtinImagegenSkillPath);
-  if (!isWithin(configuredRoot, configuredSkill) || basename(configuredSkill) !== 'SKILL.md') {
+  const expectedSkill = resolveSoftwareSkillPath(configuredRoot, 'ka-builtin-imagegen');
+  if (!pathNameEquals(configuredSkill, expectedSkill)
+    || !isWithin(configuredRoot, configuredSkill)
+    || basename(configuredSkill) !== 'SKILL.md') {
     fail('BUILTIN_SKILL_UNTRUSTED', '内置 ImageGen 通用 Skill 不在受信任的软件目录内', { status: 500 });
   }
   try {
@@ -179,12 +191,15 @@ const inspectDirectory = async (parent, expectedName, { required = true } = {}) 
   }
 };
 
-const inspectDirectFile = async (parent, expectedName, {
+const inspectDirectFile = async (parent, target, {
   required = true,
   maxBytes = MAX_STATE_BYTES,
   read = true
 } = {}) => {
-  const candidate = resolve(parent, expectedName);
+  const candidate = resolve(target);
+  if (!isWithin(parent, candidate)) {
+    fail('STATE_FILE_UNSAFE', '项目状态文件越出项目边界', { status: 403 });
+  }
   let found = false;
   try {
     const before = await lstat(candidate);
@@ -193,7 +208,7 @@ const inspectDirectFile = async (parent, expectedName, {
       fail('STATE_FILE_UNSAFE', '项目状态文件不安全或超过读取上限', { status: 403 });
     }
     const canonical = await realpath(candidate);
-    if (!isDirectChild(parent, canonical, expectedName)) {
+    if (!isWithin(parent, canonical) || !pathNameEquals(resolve(candidate), resolve(canonical))) {
       fail('STATE_FILE_UNSAFE', '项目状态文件越出项目边界', { status: 403 });
     }
     const contents = read ? await readFile(candidate, 'utf8') : null;
@@ -203,7 +218,8 @@ const inspectDirectFile = async (parent, expectedName, {
       after.isSymbolicLink()
       || !after.isFile()
       || !sameSnapshot(before, after)
-      || !isDirectChild(parent, verifiedCanonical, expectedName)
+      || !isWithin(parent, verifiedCanonical)
+      || !pathNameEquals(resolve(candidate), resolve(verifiedCanonical))
       || !pathNameEquals(canonical, verifiedCanonical)
     ) {
       fail('STATE_CHANGED_DURING_READ', '项目状态在检查期间发生变化，请重试', { status: 409 });
@@ -216,8 +232,8 @@ const inspectDirectFile = async (parent, expectedName, {
   }
 };
 
-const verifyDirectFileSnapshot = async (parent, expectedName, snapshot, options = {}) => {
-  const current = await inspectDirectFile(parent, expectedName, { ...options, required: true, read: false });
+const verifyDirectFileSnapshot = async (parent, target, snapshot, options = {}) => {
+  const current = await inspectDirectFile(parent, target, { ...options, required: true, read: false });
   if (!sameSnapshot(snapshot.info, current.info)) {
     fail('STATE_CHANGED_DURING_READ', '项目状态在检查期间发生变化，请重试', { status: 409 });
   }
@@ -290,11 +306,31 @@ export function createCodexImagegenHandoffService({
   resolveProjectRoot,
   beginProjectExecution,
   builtinImagegenSkillPath,
-  softwareRoot = DEFAULT_SOFTWARE_ROOT
+  softwareRoot = DEFAULT_SOFTWARE_ROOT,
+  softwareScriptsRoot = DEFAULT_SOFTWARE_SCRIPTS_ROOT
 } = {}) {
   if (typeof resolveProjectRoot !== 'function') throw new TypeError('resolveProjectRoot must be a function');
   if (typeof beginProjectExecution !== 'function') throw new TypeError('beginProjectExecution must be a function');
   const builtinSkill = captureBuiltinSkillSnapshot({ builtinImagegenSkillPath, softwareRoot });
+
+  const resolveWorkerScriptsRoot = async (projectRoot) => {
+    try {
+      const scriptsRoot = await canonicalSoftwareScriptsRoot(softwareScriptsRoot, { projectRoot });
+      await Promise.all([
+        resolveSoftwareScriptFile(scriptsRoot, ['commands', 'node.ps1']),
+        resolveSoftwareScriptFile(scriptsRoot, ['pipeline', 'get_next_image_job.mjs']),
+        resolveSoftwareScriptFile(scriptsRoot, ['pipeline', 'update_image_progress.mjs']),
+        resolveSoftwareScriptFile(scriptsRoot, ['pipeline', 'get_next_image_revision_job.mjs']),
+        resolveSoftwareScriptFile(scriptsRoot, ['pipeline', 'update_image_revision_progress.mjs'])
+      ]);
+      return scriptsRoot;
+    } catch (error) {
+      fail('SOFTWARE_SCRIPTS_UNAVAILABLE', '内置 ImageGen 软件脚本根不可用', {
+        status: 503,
+        cause: error
+      });
+    }
+  };
 
   const activeExecutionLock = async (file) => {
     if (!file) return null;
@@ -323,15 +359,16 @@ export function createCodexImagegenHandoffService({
         summary: publicSummary({ projectId, status: 'blocked', reasonCode: 'QUEUE_NOT_BUILT' })
       };
     }
+    const storage = screenplayStoragePaths(cache.path);
 
     const [queueFile, presetFile, progressFile, lockFile, operationLockFile, executionLockFile, transactionFile] = await Promise.all([
-      inspectDirectFile(cache.path, '出图队列.json', { required: false }),
-      inspectDirectFile(cache.path, '内置提示词预设.json', { required: false }),
-      inspectDirectFile(cache.path, '出图进度.json', { required: false }),
-      inspectDirectFile(cache.path, '.pipeline.lock', { required: false, maxBytes: MAX_LOCK_BYTES }),
-      inspectDirectFile(cache.path, '.pipeline.operation.lock', { required: false, maxBytes: MAX_LOCK_BYTES }),
-      inspectDirectFile(cache.path, '.pipeline.execution.lock', { required: false, maxBytes: MAX_LOCK_BYTES }),
-      inspectDirectFile(cache.path, '.pipeline.transaction.json', { required: false, maxBytes: MAX_STATE_BYTES, read: false })
+      inspectDirectFile(cache.path, storage.imageQueue, { required: false }),
+      inspectDirectFile(cache.path, storage.builtinPromptPreset, { required: false }),
+      inspectDirectFile(cache.path, storage.imageProgress, { required: false }),
+      inspectDirectFile(cache.path, storage.pipelineLock, { required: false, maxBytes: MAX_LOCK_BYTES }),
+      inspectDirectFile(cache.path, storage.operationLock, { required: false, maxBytes: MAX_LOCK_BYTES }),
+      inspectDirectFile(cache.path, storage.executionLock, { required: false, maxBytes: MAX_LOCK_BYTES }),
+      inspectDirectFile(cache.path, storage.transactionJournal, { required: false, maxBytes: MAX_STATE_BYTES, read: false })
     ]);
 
     const mainLock = lockFile ? validateLock(parseJsonFile(lockFile, '流水线锁')) : null;
@@ -418,18 +455,18 @@ export function createCodexImagegenHandoffService({
     }
 
     const [lateLock, lateOperationLock, lateExecutionLockFile, lateTransaction] = await Promise.all([
-      inspectDirectFile(cache.path, '.pipeline.lock', { required: false, maxBytes: MAX_LOCK_BYTES, read: false }),
-      inspectDirectFile(cache.path, '.pipeline.operation.lock', { required: false, maxBytes: MAX_LOCK_BYTES, read: false }),
-      inspectDirectFile(cache.path, '.pipeline.execution.lock', { required: false, maxBytes: MAX_LOCK_BYTES }),
-      inspectDirectFile(cache.path, '.pipeline.transaction.json', { required: false, maxBytes: MAX_STATE_BYTES, read: false })
+      inspectDirectFile(cache.path, storage.pipelineLock, { required: false, maxBytes: MAX_LOCK_BYTES, read: false }),
+      inspectDirectFile(cache.path, storage.operationLock, { required: false, maxBytes: MAX_LOCK_BYTES, read: false }),
+      inspectDirectFile(cache.path, storage.executionLock, { required: false, maxBytes: MAX_LOCK_BYTES }),
+      inspectDirectFile(cache.path, storage.transactionJournal, { required: false, maxBytes: MAX_STATE_BYTES, read: false })
     ]);
     if (lateLock || lateOperationLock || await activeExecutionLock(lateExecutionLockFile) || lateTransaction) {
       fail('STATE_CHANGED_DURING_READ', '项目状态在检查期间发生变化，请重试', { status: 409 });
     }
     await Promise.all([
-      verifyDirectFileSnapshot(cache.path, '出图队列.json', queueFile),
-      verifyDirectFileSnapshot(cache.path, '内置提示词预设.json', presetFile),
-      verifyDirectFileSnapshot(cache.path, '出图进度.json', progressFile)
+      verifyDirectFileSnapshot(cache.path, storage.imageQueue, queueFile),
+      verifyDirectFileSnapshot(cache.path, storage.builtinPromptPreset, presetFile),
+      verifyDirectFileSnapshot(cache.path, storage.imageProgress, progressFile)
     ]);
     await verifyBuiltinSkillSnapshot(builtinSkill);
     await verifyDirectoryIdentity(cache, 'STATE_CHANGED_DURING_READ', '项目 Cache 在检查期间发生变化，请重试');
@@ -448,10 +485,12 @@ export function createCodexImagegenHandoffService({
   const resolveNativeWorkerContext = async ({ projectId } = {}) => {
     await verifyBuiltinSkillSnapshot(builtinSkill);
     const project = await validateProjectRoot(projectId, resolveProjectRoot);
+    const scriptsRoot = await resolveWorkerScriptsRoot(project.path);
     return Object.freeze({
       projectId,
       projectRoot: project.path,
-      builtinImagegenSkillPath: builtinSkill.path
+      builtinImagegenSkillPath: builtinSkill.path,
+      softwareScriptsRoot: scriptsRoot
     });
   };
 
@@ -466,7 +505,14 @@ export function createCodexImagegenHandoffService({
       fail('HANDOFF_NOT_READY', summary.message || '项目尚不能交给 Codex 执行内置出图');
     }
     const executionId = createProjectExecutionId();
-    const handoffText = makeHandoffText(request.projectId, project.path, builtinSkill.path, executionId);
+    const scriptsRoot = await resolveWorkerScriptsRoot(project.path);
+    const handoffText = makeHandoffText(
+      request.projectId,
+      project.path,
+      builtinSkill.path,
+      scriptsRoot,
+      executionId
+    );
     await beginProjectExecution({ projectId: request.projectId, executionId });
     return handoffText;
   };

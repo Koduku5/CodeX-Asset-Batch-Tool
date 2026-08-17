@@ -22,6 +22,7 @@ import {
   PIPELINE_STATES,
   validatePipelineControl,
   validatePipelineExecution,
+  validateResidualAnalysisProgress,
   validatePipelineSemantics,
 } from './project-workspace-pipeline-contracts.mjs';
 
@@ -49,7 +50,8 @@ const SUMMARY_BACKENDS = new Set(['none', 'builtin', 'api', 'multiple', 'unknown
 const SCREENPLAY_STATES = new Set(['empty', 'ready', 'multiple', 'unavailable']);
 const PARALLEL_ANALYSIS_PHASES = new Set([
   'ready', 'candidate_extraction', 'coreference_preparation',
-  'coreference_resolution', 'finalizing', 'complete'
+  'coreference_resolution', 'residual_targeting', 'residual_resolution',
+  'finalizing', 'complete'
 ]);
 const COREFERENCE_PROGRESS_STATES = new Set([
   'not_started', 'preparing', 'in_progress', 'ready_to_finalize',
@@ -139,7 +141,7 @@ const validateTask = (value, label, { scopeRequired = true, defaultScope = null 
 };
 
 const validateAnalysisDetail = (value, label) => {
-  exactKeys(value, ['phase', 'candidate', 'activeEpisodes', 'coreference'], [], label);
+  exactKeys(value, ['phase', 'candidate', 'activeEpisodes', 'coreference', 'residual'], [], label);
   const phase = shortText(value.phase, `${label}.phase`, { max: 40 });
   if (!PARALLEL_ANALYSIS_PHASES.has(phase)) fail('INVALID_RESPONSE', `${label}.phase 无效`);
   exactKeys(value.candidate, ['completed', 'total'], [], `${label}.candidate`);
@@ -170,11 +172,13 @@ const validateAnalysisDetail = (value, label) => {
     || (completed !== null && total !== null && completed > total)) {
     fail('INVALID_RESPONSE', `${label}.coreference.completed/total 无效`);
   }
+  const residual = validateResidualAnalysisProgress(value.residual, `${label}.residual`);
   return {
     phase,
     candidate,
     activeEpisodes: [...value.activeEpisodes],
-    coreference: { status, completed, total }
+    coreference: { status, completed, total },
+    residual
   };
 };
 
@@ -268,7 +272,7 @@ const validateScreenplay = (value) => {
   }
   const files = value.files.map((filename, index) => {
     const safe = shortText(filename, `snapshot.screenplay.files[${index}]`, { max: 255 });
-    if (!/\.(?:txt|docx)$/iu.test(safe) || /[\\/]/u.test(safe)) {
+    if (!/\.(?:txt|md|docx)$/iu.test(safe) || /[\\/]/u.test(safe)) {
       fail('INVALID_RESPONSE', `snapshot.screenplay.files[${index}] 不是安全的剧本文件名`);
     }
     return safe;

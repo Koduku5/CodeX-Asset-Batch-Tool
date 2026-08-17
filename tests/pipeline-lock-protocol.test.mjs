@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { constants as fsConstants } from 'node:fs';
+import { copyFile, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -84,6 +85,25 @@ test('exclusive JSON publish never overwrites an existing target', async (contex
     (error) => error?.code === 'EEXIST'
   );
   assert.equal(await readFile(lockPath, 'utf8'), original);
+  await assertGuardClean(root);
+});
+
+test('Windows exclusive JSON publication copies instead of creating a hard-linked target', async (context) => {
+  const { root, lockPath } = await makeLockPath(context);
+  const calls = [];
+  await publishJsonExclusive(lockPath, { owner: 'windows-copy' }, {
+    platform: 'win32',
+    copyFile: async (source, target, mode) => {
+      calls.push([path.basename(source), path.basename(target), mode]);
+      await copyFile(source, target, mode);
+    },
+    link: async () => { throw new Error('Windows publication must not create a hard link'); }
+  });
+
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][1], '.pipeline.lock');
+  assert.equal(calls[0][2], fsConstants.COPYFILE_EXCL);
+  assert.deepEqual(JSON.parse(await readFile(lockPath, 'utf8')), { owner: 'windows-copy' });
   await assertGuardClean(root);
 });
 

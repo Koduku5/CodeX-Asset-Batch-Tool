@@ -23,6 +23,7 @@ from pipeline_protocol import (  # noqa: E402
     acquire_pipeline_lock,
     release_pipeline_lock,
 )
+from asset_coreference_storage import CoreferenceStorageError  # noqa: E402
 from pending_asset_contracts import (  # noqa: E402
     UserError,
     fail,
@@ -74,6 +75,6 @@ def main() -> None:
 if __name__ == "__main__":
     try:
         main()
-    except (UserError, SourceUserError, ProtocolError) as exc:
+    except (UserError, SourceUserError, CoreferenceStorageError, ProtocolError) as exc:
         print(f"错误：待确认资产处理失败：{exc}", file=sys.stderr)
         raise SystemExit(1)

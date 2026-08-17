@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { spawn as nodeSpawn } from 'node:child_process';
 import {
-  DEFAULT_PIPELINE_SKILL_PATH,
+  DEFAULT_SOFTWARE_SKILLS_REGISTRY_PATH,
   PIPELINE_TASK_ACTIONS,
   pipelinePhaseForTaskAction,
   resolvePipelineActionSpec
@@ -27,9 +27,10 @@ import {
 } from './pipeline-task/contracts.mjs';
 import {
   ANALYSIS_RESUME_ACTIONS,
-  canonicalPipelineSkillPath,
+  canonicalSoftwareScriptsRoot,
+  canonicalSoftwareSkillsRegistryPath,
   canonicalProjectRoot,
-  normalizePipelineSkillPath,
+  normalizeSoftwareSkillsRegistryPath,
   resumableAnalysisEpisode,
   resolveRuntimeFile,
   rootPathFromResolution,
@@ -45,7 +46,7 @@ import {
   waitForProcessTreeTermination
 } from './pipeline-task/process-tree.mjs';
 
-export { DEFAULT_PIPELINE_SKILL_PATH, PIPELINE_TASK_ACTIONS };
+export { DEFAULT_SOFTWARE_SKILLS_REGISTRY_PATH, PIPELINE_TASK_ACTIONS };
 export { PipelineTaskRunnerError } from './pipeline-task/contracts.mjs';
 
 const EXECUTION_ID = /^execution-[a-f0-9]{32}$/u;
@@ -53,7 +54,7 @@ const EXECUTION_ID = /^execution-[a-f0-9]{32}$/u;
 export function createPipelineTaskRunner({
   resolveProjectRoot,
   materializeProjectRuntime,
-  pipelineSkillPath = DEFAULT_PIPELINE_SKILL_PATH,
+  softwareSkillsRegistryPath = DEFAULT_SOFTWARE_SKILLS_REGISTRY_PATH,
   spawnImpl = nodeSpawn,
   now = () => new Date(),
   createTaskId = () => `task-${randomUUID()}`,
@@ -82,7 +83,9 @@ export function createPipelineTaskRunner({
     throw new TypeError('project execution coordination functions must be functions');
   }
   if (typeof now !== 'function' || typeof createTaskId !== 'function') throw new TypeError('clock and task id factory must be functions');
-  const configuredPipelineSkillPath = normalizePipelineSkillPath(pipelineSkillPath);
+  const configuredSoftwareSkillsRegistryPath = normalizeSoftwareSkillsRegistryPath(
+    softwareSkillsRegistryPath
+  );
   const logLimit = boundedInteger(maxLogCharacters, DEFAULT_MAX_LOG_CHARACTERS, 256, 64 * 1024, 'maxLogCharacters');
   const taskLimit = boundedInteger(maxRetainedTasks, DEFAULT_MAX_RETAINED_TASKS, 8, 2048, 'maxRetainedTasks');
   const tasks = new Map();
@@ -237,7 +240,10 @@ export function createPipelineTaskRunner({
       const initialRoot = await canonicalProjectRoot(rootPathFromResolution(
         await resolveProjectRoot(task.projectId)
       ));
-      await materializeProjectRuntime({ projectId: task.projectId, projectRoot: initialRoot });
+      const materializedRuntime = await materializeProjectRuntime({
+        projectId: task.projectId,
+        projectRoot: initialRoot
+      });
       const verifiedRoot = await canonicalProjectRoot(rootPathFromResolution(
         await resolveProjectRoot(task.projectId)
       ));
@@ -245,6 +251,10 @@ export function createPipelineTaskRunner({
         throw new PipelineTaskRunnerError('PROJECT_ROOT_CHANGED', '项目运行目录在准备期间发生变化', { status: 409 });
       }
       task.projectRoot = verifiedRoot;
+      const softwareScriptsRoot = await canonicalSoftwareScriptsRoot(
+        materializedRuntime?.scriptsRoot,
+        verifiedRoot
+      );
       const resumeAnalysisEpisode = ANALYSIS_RESUME_ACTIONS.has(task.action)
         ? await resumableAnalysisEpisode(verifiedRoot)
         : null;
@@ -270,23 +280,27 @@ export function createPipelineTaskRunner({
           { status: 409 }
         );
       }
-      task.runtimeConfig = spec.requiresPipelineSkill ? await readRuntimeConfig() : null;
+      task.runtimeConfig = spec.requiresSoftwareSkills ? await readRuntimeConfig() : null;
       const runtimeFiles = [];
       for (const segments of spec.requiredFiles) {
-        runtimeFiles.push(await resolveRuntimeFile(verifiedRoot, segments));
+        runtimeFiles.push(await resolveRuntimeFile(verifiedRoot, segments, softwareScriptsRoot));
       }
-      const pipelineSkill = spec.requiresPipelineSkill
-        ? await canonicalPipelineSkillPath(configuredPipelineSkillPath, verifiedRoot)
+      const softwareSkillsRegistry = spec.requiresSoftwareSkills
+        ? await canonicalSoftwareSkillsRegistryPath(
+          configuredSoftwareSkillsRegistryPath,
+          verifiedRoot
+        )
         : null;
       if (Number.isInteger(resumeAnalysisEpisode)) {
         appendLog(task, `检测到第 ${resumeAnalysisEpisode} 集分析恢复状态，跳过剧本拆分并继续逐集分析\n`);
       }
-      const commands = spec.makeCommands(verifiedRoot, runtimeFiles, pipelineSkill, {
+      const commands = spec.makeCommands(verifiedRoot, runtimeFiles, softwareSkillsRegistry, {
         workbookEpisodeStart: task.workbookEpisodeStart,
         workbookEpisodeEnd: task.workbookEpisodeEnd,
         workbookAssetTypes: task.workbookAssetTypes,
         runtimeConfig: task.runtimeConfig,
-        resumeAnalysisEpisode
+        resumeAnalysisEpisode,
+        softwareScriptsRoot
       });
       const initialExecutionPhase = commands.find((command) => command.pipelineStage)?.pipelineStage
         ?? pipelinePhaseForTaskAction(task.action);

@@ -28,11 +28,18 @@ import {
 import {
   CLASSIFICATION_JOURNAL_NAME,
   CLASSIFICATION_TRANSACTION_VERSION,
+  classificationStageRoot,
   prepareClassificationOperation,
   releaseClassificationOperation
 } from './prompt-branch-classification/recovery.mjs';
 import { writeJsonFileAtomic } from './storage/atomic-json-file.mjs';
 import { resolveProjectScreenplayRoot } from './project-storage/layout.mjs';
+import { screenplayStoragePaths } from '../../engine/scripts/lib/project-storage-layout.mjs';
+import {
+  canonicalSoftwareScriptsRoot,
+  DEFAULT_SOFTWARE_SCRIPTS_ROOT,
+  resolveSoftwareScriptFile
+} from './software-runtime-layout.mjs';
 
 export { PromptBranchClassificationError } from './prompt-branch-classification/contracts.mjs';
 
@@ -116,6 +123,8 @@ const runFixedBuildQueue = async ({ projectRoot, nodeRunner, buildScript, signal
         'Bypass',
         '-File',
         nodeRunner,
+        '-ProjectRoot',
+        projectRoot,
         buildScript,
         projectRoot
       ], {
@@ -209,6 +218,7 @@ const replaceFromBackup = async (root, backup, target, token) => {
 };
 
 export async function createPromptBranchClassificationSession(projectRootInput, {
+  softwareScriptsRoot = DEFAULT_SOFTWARE_SCRIPTS_ROOT,
   signal = null,
   spawnImpl = nodeSpawn,
   runBuildQueue = null,
@@ -224,24 +234,31 @@ export async function createPromptBranchClassificationSession(projectRootInput, 
   const rootInfo = await lstatOrNull(requestedRoot);
   if (!rootInfo?.isDirectory() || rootInfo.isSymbolicLink()) fail('INVALID_PROJECT_ROOT', '提示词分支分类项目根不可用');
   const projectRoot = await realpath(requestedRoot);
+  let scriptsRoot;
+  try {
+    scriptsRoot = await canonicalSoftwareScriptsRoot(softwareScriptsRoot, { projectRoot });
+  } catch (error) {
+    fail('SOFTWARE_SCRIPTS_UNAVAILABLE', '提示词分支分类的软件脚本根不可用', error);
+  }
   const token = createToken();
   if (typeof token !== 'string' || !/^[A-Za-z0-9-]{8,80}$/u.test(token)) throw new TypeError('createToken returned an invalid token');
   const cacheRoot = await resolveProjectScreenplayRoot(projectRoot, { create: true });
   await assertPlain(projectRoot, cacheRoot, 'directory', '项目 cache');
-  const lockPath = safeTarget(cacheRoot, '.提示词分支分类.lock');
-  const stageRoot = safeTarget(cacheRoot, `.提示词分支分类-${token}`);
+  const storage = screenplayStoragePaths(cacheRoot);
+  const lockPath = storage.promptBranchLock;
+  const stageRoot = classificationStageRoot(cacheRoot, token);
   const paths = {
-    matching: safeTarget(cacheRoot, '提示词分支匹配.json'),
-    queue: safeTarget(cacheRoot, '出图队列.json'),
-    progress: safeTarget(cacheRoot, '出图进度.json')
+    matching: storage.promptBranchMatches,
+    queue: storage.imageQueue,
+    progress: storage.imageProgress
   };
   const runtime = {
-    nodeRunner: safeTarget(projectRoot, 'scripts', 'commands', 'node.ps1'),
-    buildScript: safeTarget(projectRoot, 'scripts', 'pipeline', 'build_image_queue.mjs'),
-    promptCatalogModule: safeTarget(projectRoot, 'scripts', 'lib', 'prompt_catalog.mjs'),
+    nodeRunner: await resolveSoftwareScriptFile(scriptsRoot, ['commands', 'node.ps1']),
+    buildScript: await resolveSoftwareScriptFile(scriptsRoot, ['pipeline', 'build_image_queue.mjs']),
+    promptCatalogModule: await resolveSoftwareScriptFile(scriptsRoot, ['lib', 'prompt_catalog.mjs']),
     catalogPath: safeTarget(projectRoot, 'assets', '图片生成', 'prompts', 'catalog.json')
   };
-  for (const [label, target] of Object.entries(runtime)) await assertPlain(projectRoot, target, 'file', label);
+  await assertPlain(projectRoot, runtime.catalogPath, 'file', 'catalogPath');
 
   const classificationLock = await prepareClassificationOperation({
     projectRoot,

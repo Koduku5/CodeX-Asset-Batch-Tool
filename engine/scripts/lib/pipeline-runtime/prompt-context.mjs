@@ -1,3 +1,5 @@
+import path from "node:path";
+
 import {
   compileLegacyDefinition,
   loadPromptCatalogSync,
@@ -6,7 +8,12 @@ import {
 } from "../prompt_catalog.mjs";
 import { canonicalJson, cleanText, hasExactKeys, isObject } from "./runtime-core.mjs";
 
-export const PROMPT_CATALOG = loadPromptCatalogSync();
+const configuredProjectCatalog = process.env.KA_PROJECT_PROMPT_CATALOG;
+if (configuredProjectCatalog && !path.isAbsolute(configuredProjectCatalog)) {
+  throw new Error("KA_PROJECT_PROMPT_CATALOG 必须是绝对路径");
+}
+
+export const PROMPT_CATALOG = loadPromptCatalogSync(configuredProjectCatalog || undefined);
 export const COMPILED_LEGACY_PROMPT_DEFINITION = compileLegacyDefinition(PROMPT_CATALOG);
 export const BUILTIN_CATALOG_FINGERPRINT = makeCatalogFingerprint(PROMPT_CATALOG);
 export const VALIDATED_LEGACY_PROMPT_DEFINITIONS = new WeakSet();

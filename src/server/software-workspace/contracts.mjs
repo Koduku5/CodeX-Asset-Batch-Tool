@@ -6,6 +6,7 @@ export const PROJECT_ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
 export const MAX_SCREENPLAY_BYTES = 200 * 1024 * 1024;
 export const MAX_SCREENPLAY_FILES = 1_000;
 export const MAX_TOTAL_SCREENPLAY_BYTES = 1024 * 1024 * 1024;
+export const SCREENPLAY_SUFFIXES = Object.freeze(['.docx', '.md', '.txt']);
 
 const WINDOWS_RESERVED_BASENAMES = new Set([
   'con', 'prn', 'aux', 'nul',
@@ -82,8 +83,8 @@ export function sanitizeScreenplayFilename(filename) {
     .replace(/[\u0000-\u001f\u007f<>:"|?*]/gu, '_')
     .replace(/[. ]+$/gu, '');
   const extension = extname(safeName).toLocaleLowerCase('en-US');
-  if (extension !== '.txt' && extension !== '.docx') {
-    fail('UNSUPPORTED_SCREENPLAY_TYPE', '只允许导入 .txt 或 .docx 剧本');
+  if (!SCREENPLAY_SUFFIXES.includes(extension)) {
+    fail('UNSUPPORTED_SCREENPLAY_TYPE', '只允许导入 .txt、.md 或 .docx 剧本');
   }
   let stem = safeName.slice(0, -extension.length).replace(/[. ]+$/gu, '');
   if (!stem) fail('INVALID_FILENAME', '剧本文件名缺少有效名称');

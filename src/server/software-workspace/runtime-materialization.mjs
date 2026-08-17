@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { readdir, rename, rm } from 'node:fs/promises';
+import { readdir, rm } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 
 import { fail } from './contracts.mjs';
@@ -14,7 +14,9 @@ import {
   copySafeTree,
   sameTreeManifest
 } from './shared-assets.mjs';
-import { migrateProjectScreenplayStorage } from '../project-storage/screenplay-migration.mjs';
+import { migrateProjectStorageLayout } from '../project-storage/project-layout-migration.mjs';
+import { canonicalSoftwareScriptsRoot } from '../software-runtime-layout.mjs';
+import { renameWithRetry } from './rename-retry.mjs';
 
 
 const treeLimits = ({ maxRuntimeFiles, maxRuntimeBytes }) => ({
@@ -60,7 +62,7 @@ export async function recoverDirectoryReplacement(context, targetRoot, label) {
     fail('RUNTIME_RECOVERY_REQUIRED', `${label} 存在多个备份，无法安全选择自动恢复版本`);
   }
   if (!targetInfo && backupRoots.length === 1) {
-    await rename(backupRoots[0], targetRoot);
+    await renameWithRetry(backupRoots[0], targetRoot);
     backupRoots.length = 0;
     targetInfo = await lstatOrNull(targetRoot);
   }
@@ -99,7 +101,7 @@ export async function replaceDirectory(context, sourceRoot, targetRoot, label, {
     if (current !== null) {
       await assertSafeTargetChain(softwareRoot, targetRoot, label);
       if (!current.isDirectory()) fail('INVALID_RUNTIME_DIRECTORY', `${label} 不是普通目录`);
-      await rename(targetRoot, backupRoot);
+      await renameWithRetry(targetRoot, backupRoot);
       hasBackup = true;
       if (expectedTargetManifest) {
         const actualTargetManifest = await buildTreeManifest(
@@ -108,17 +110,17 @@ export async function replaceDirectory(context, sourceRoot, targetRoot, label, {
           treeLimits(context)
         );
         if (!sameTreeManifest(actualTargetManifest, expectedTargetManifest)) {
-          await rename(backupRoot, targetRoot);
+          await renameWithRetry(backupRoot, targetRoot);
           hasBackup = false;
           return false;
         }
       }
     }
     try {
-      await rename(stageRoot, targetRoot);
+      await renameWithRetry(stageRoot, targetRoot);
     } catch (error) {
       if (hasBackup) {
-        await rename(backupRoot, targetRoot);
+        await renameWithRetry(backupRoot, targetRoot);
         hasBackup = false;
       }
       throw error;
@@ -132,7 +134,7 @@ export async function replaceDirectory(context, sourceRoot, targetRoot, label, {
     if (await lstatOrNull(stageRoot)) await rm(stageRoot, { recursive: true, force: true });
     if (hasBackup && await lstatOrNull(backupRoot) && !(await lstatOrNull(targetRoot))) {
       try {
-        await rename(backupRoot, targetRoot);
+        await renameWithRetry(backupRoot, targetRoot);
         hasBackup = false;
       } catch {
         // Preserve the only known-good runtime snapshot for next-start recovery.
@@ -153,11 +155,28 @@ async function targetManifest(context, targetRoot, label) {
   return buildTreeManifest(targetRoot, label, treeLimits(context));
 }
 
+async function removeLegacyProjectScripts(context, projectId, projectRoot) {
+  const scriptsRoot = join(projectRoot, 'scripts');
+  const label = `项目 ${projectId}/scripts 旧运行副本`;
+  await recoverDirectoryReplacement(context, scriptsRoot, label);
+  const info = await lstatOrNull(scriptsRoot);
+  if (info === null) return false;
+  await assertSafeTargetChain(context.softwareRoot, scriptsRoot, label);
+  if (!info.isDirectory() || info.isSymbolicLink()) {
+    fail('INVALID_RUNTIME_DIRECTORY', `${label} 不是普通目录`);
+  }
+  await assertTreeHasNoReparsePoints(scriptsRoot, label);
+  await rm(scriptsRoot, { recursive: true, force: true });
+  return true;
+}
+
 export async function materializeProjectRuntime(context, project) {
   const { projectId, projectRoot } = project;
-  const engineScriptsRoot = join(context.engineRoot, 'scripts');
-  const scriptsSourceManifest = await buildTreeManifest(
-    engineScriptsRoot,
+  const scriptsRoot = await canonicalSoftwareScriptsRoot(join(context.engineRoot, 'scripts'), {
+    projectRoot
+  });
+  await buildTreeManifest(
+    scriptsRoot,
     'engineRoot/scripts',
     treeLimits(context)
   );
@@ -166,16 +185,8 @@ export async function materializeProjectRuntime(context, project) {
     'sharedAssetsRoot',
     treeLimits(context)
   );
-  const scriptsRoot = join(projectRoot, 'scripts');
   const assetsRoot = join(projectRoot, 'assets');
 
-  const scriptsTargetManifest = await targetManifest(context, scriptsRoot, `项目 ${projectId}/scripts`);
-  if (!sameTreeManifest(scriptsSourceManifest, scriptsTargetManifest)) {
-    await replaceDirectory(context, engineScriptsRoot, scriptsRoot, `项目 ${projectId}/scripts`, {
-      expectedTargetManifest: scriptsTargetManifest,
-      sourceManifest: scriptsSourceManifest
-    });
-  }
   const assetsTargetManifest = await targetManifest(context, assetsRoot, `项目 ${projectId}/assets`);
   if (!sameTreeManifest(assetsSourceManifest, assetsTargetManifest)) {
     await replaceDirectory(context, context.sharedAssetsRoot, assetsRoot, `项目 ${projectId}/assets`, {
@@ -183,6 +194,16 @@ export async function materializeProjectRuntime(context, project) {
       sourceManifest: assetsSourceManifest
     });
   }
-  await migrateProjectScreenplayStorage(projectRoot);
-  return Object.freeze({ projectId, projectRoot, scriptsRoot, assetsRoot });
+  const migration = await migrateProjectStorageLayout(projectRoot);
+  const removedLegacyScripts = migration.deferred
+    ? false
+    : await removeLegacyProjectScripts(context, projectId, projectRoot);
+  return Object.freeze({
+    projectId,
+    projectRoot,
+    scriptsRoot,
+    assetsRoot,
+    removedLegacyScripts,
+    scriptsCleanupDeferred: migration.deferred === true
+  });
 }

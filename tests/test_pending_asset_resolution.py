@@ -16,6 +16,7 @@ for module_root in (LIB_DIR, PIPELINE_DIR):
 import pending_asset_resolution as MODULE  # noqa: E402
 import pending_asset_decisions as DECISION_MODULE  # noqa: E402
 from pending_asset_contracts import canonical_sha256, pending_revision  # noqa: E402
+from pending_asset_facts import merge_pending_draft_facts  # noqa: E402
 import pipeline_protocol  # noqa: E402
 import pipeline_transaction_protocol  # noqa: E402
 
@@ -43,7 +44,24 @@ def write_json(path, value):
     path.write_text(json.dumps(value, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
+def alias_ledger_path(cache):
+    return cache / "身份消解" / "账本" / "别名称呼.json"
+
+
 class PendingAssetResolutionTests(unittest.TestCase):
+    def test_unspecified_visual_placeholder_does_not_pollute_pending_merge(self):
+        placeholder = "原文未提供当前候选可用于区分视觉形态的具体外观信息。"
+        target = asset("苏绮", 1, 1, "CHAR-001-EP1", setting="苏绮穿象牙白长裙。")
+        draft = asset("苏绮", 2, 1, None, setting=placeholder)
+
+        merge_pending_draft_facts(target, draft, "characters")
+
+        self.assertEqual("苏绮穿象牙白长裙。", target["scriptSetting"])
+
+        baseline = asset("苏绮", 1, 1, "CHAR-001-EP1", setting=placeholder)
+        merge_pending_draft_facts(baseline, draft, "characters")
+        self.assertEqual(placeholder, baseline["scriptSetting"])
+
     def make_cache(self):
         temporary = tempfile.TemporaryDirectory()
         cache = Path(temporary.name) / "cache"
@@ -116,16 +134,6 @@ class PendingAssetResolutionTests(unittest.TestCase):
         for category, filename in MODULE.CATEGORY_FILES.items():
             write_json(registry / filename, assets[category])
         write_json(cache / "待确认记录.json", pending_items)
-        self.write_appearance_ledger(cache, [
-            self.appearance_contribution(
-                f"CAND-PENDING-{index:04d}",
-                pending_id=item["pendingId"],
-                episode=int(item["firstRequiredEpisode"]),
-                scene=f"PENDING-{index:04d}",
-            )
-            for index, item in enumerate(pending_items, start=1)
-            if item.get("proposedCategory") in {"characters", "creatures", "extras"}
-        ])
         source_manifest = [{
             "name": "测试剧本.txt",
             "size": 12,
@@ -169,34 +177,6 @@ class PendingAssetResolutionTests(unittest.TestCase):
             value.pop(field, None)
         value["status"] = "pending"
         return value
-
-    @staticmethod
-    def write_appearance_ledger(cache, contributions):
-        write_json(cache / "角色出场统计来源.json", {
-            "version": 1,
-            "contributions": contributions,
-        })
-
-    @staticmethod
-    def appearance_contribution(
-        candidate_id,
-        *,
-        entity_id=None,
-        pending_id=None,
-        episode=30,
-        scene="SCENE-1",
-        speaking=False,
-    ):
-        scene_id = f"EP{episode:04d}:{scene}"
-        return {
-            "candidateId": candidate_id,
-            "entityId": entity_id,
-            "pendingId": pending_id,
-            "episodeIds": [episode],
-            "sceneIds": [scene_id],
-            "speakingSceneIds": [scene_id] if speaking else [],
-            "mentionedOnlySceneIds": [],
-        }
 
     @staticmethod
     def operation_payload(operation, source_manifest, overview_fingerprint, revision, **values):
@@ -325,6 +305,39 @@ class PendingAssetResolutionTests(unittest.TestCase):
         self.assertEqual(["CHAR-001-EP8"], pending[0]["assetIds"])
         self.assertEqual(characters[0]["entityId"], pending[0]["entityId"])
 
+    def test_pending_alias_claim_moves_to_resolved_entity_and_updates_asset(self):
+        temporary, cache, assets = self.make_cache()
+        self.addCleanup(temporary.cleanup)
+        target = without_id(
+            asset("赵媛", 8, 1, "CHAR-001-EP8", ["赵总"], "人工合并后的完整事实")
+        )
+        pending = [self.pending("merge", target, "CHAR-001-EP8")]
+        write_json(alias_ledger_path(cache), {
+            "version": 1,
+            "claims": [{
+                "claimId": "ALIAS-0123456789abcdef",
+                "candidateId": "EP0030-CHAR-C0001",
+                "entityId": None,
+                "pendingId": pending[0]["pendingId"],
+                "alias": "赵老板",
+                "role": "alias",
+                "source": "semantic_scout",
+                "claimType": "attested",
+                "context": "第30集原文直接称呼",
+                "evidenceRefs": ["EP0030-B00001"],
+            }],
+        })
+
+        values, _ = MODULE.apply_staged_decisions(
+            cache, assets, pending, {8, 30}, [8, 30]
+        )
+
+        characters = values[cache / "累计记录" / MODULE.CATEGORY_FILES["characters"]]
+        self.assertIn("赵老板", characters[0]["aliases"])
+        claim = values[alias_ledger_path(cache)]["claims"][0]
+        self.assertIsNone(claim["pendingId"])
+        self.assertEqual(characters[0]["entityId"], claim["entityId"])
+
     def test_new_form_reuses_entity_but_allocates_a_distinct_asset(self):
         temporary, cache, assets = self.make_cache()
         self.addCleanup(temporary.cleanup)
@@ -343,130 +356,6 @@ class PendingAssetResolutionTests(unittest.TestCase):
         self.assertEqual(original["entityId"], new_form["entityId"])
         self.assertNotEqual(original["assetId"], new_form["assetId"])
         self.assertEqual(new_form["entityId"], pending[0]["entityId"])
-
-    def test_new_character_form_preserves_prior_extra_appearances_in_statistics(self):
-        temporary, cache, assets = self.make_cache()
-        self.addCleanup(temporary.cleanup)
-        prior = asset("神秘旅人", 8, 2, "EXTRA-001-EP8", ["旅人"])
-        prior["entityId"] = "ENTITY-000100"
-        assets["extras"].append(prior)
-        final = without_id(asset("韩烈", 30, 1, "TEMP", ["疤脸男人"]))
-        pending_item = self.pending("new_form", final, "EXTRA-001-EP8")
-        self.write_appearance_ledger(cache, [
-            self.appearance_contribution(
-                "CAND-EP0008-EXTRA-001",
-                entity_id="ENTITY-000100",
-                episode=8,
-                scene="ROAD",
-            ),
-            self.appearance_contribution(
-                "CAND-EP0030-CHAR-001",
-                pending_id=pending_item["pendingId"],
-                episode=30,
-                scene="REVEAL",
-                speaking=True,
-            ),
-        ])
-
-        values, _ = MODULE.apply_staged_decisions(
-            cache, assets, [pending_item], {8, 30}, [8, 30]
-        )
-
-        source = values[cache / "角色出场统计来源.json"]
-        self.assertTrue(all(item["pendingId"] is None for item in source["contributions"]))
-        statistics = values[cache / "角色出场统计.json"]
-        record = next(item for item in statistics["records"] if item["entityId"] == "ENTITY-000100")
-        self.assertEqual(2, record["episodeCount"])
-        self.assertEqual(2, record["sceneCount"])
-        self.assertEqual(1, record["speakingSceneCount"])
-        compacted_extra = next(
-            item["assetId"]
-            for item in values[
-                cache / "累计记录" / MODULE.CATEGORY_FILES["extras"]
-            ]
-            if item["entityId"] == "ENTITY-000100"
-        )
-        self.assertEqual(
-            {compacted_extra, pending_item["finalAssetId"]},
-            set(record["assetIds"]),
-        )
-
-    def test_pending_chain_unions_exact_events_under_one_entity(self):
-        temporary, cache, assets = self.make_cache()
-        self.addCleanup(temporary.cleanup)
-        root_id = "PENDING-CHAR-0000000000000041"
-        child_id = "PENDING-CHAR-0000000000000042"
-        root = self.pending(
-            "independent", without_id(asset("韩烈", 30, 1, "TEMP", [])),
-        )
-        root["pendingId"] = root_id
-        child = self.pending("merge", target_pending=root_id)
-        child["pendingId"] = child_id
-        child["candidate"] = "韩烈"
-        child["draftAsset"].update({"assetName": "韩烈", "aliases": []})
-        self.write_appearance_ledger(cache, [
-            self.appearance_contribution(
-                "CAND-EP0030-CHAR-041", pending_id=root_id, scene="REVEAL",
-            ),
-            self.appearance_contribution(
-                "CAND-EP0030-CHAR-042", pending_id=child_id, scene="CHASE", speaking=True,
-            ),
-        ])
-
-        values, _ = MODULE.apply_staged_decisions(
-            cache, assets, [child, root], {8, 30}, [8, 30]
-        )
-
-        statistics = values[cache / "角色出场统计.json"]
-        record = next(item for item in statistics["records"] if item["entityId"] == root["entityId"])
-        self.assertEqual(1, record["episodeCount"])
-        self.assertEqual(2, record["sceneCount"])
-        self.assertEqual(1, record["speakingSceneCount"])
-        self.assertEqual(root["assetIds"], record["assetIds"])
-
-    def test_exclude_removes_exact_pending_appearance_contribution(self):
-        temporary, cache, assets = self.make_cache()
-        self.addCleanup(temporary.cleanup)
-        pending_item = self.pending("exclude")
-        self.write_appearance_ledger(cache, [
-            self.appearance_contribution(
-                "CAND-EP0030-CHAR-EXCLUDED",
-                pending_id=pending_item["pendingId"],
-            ),
-        ])
-
-        values, _ = MODULE.apply_staged_decisions(
-            cache, assets, [pending_item], {8, 30}, [8, 30]
-        )
-
-        self.assertEqual([], values[cache / "角色出场统计来源.json"]["contributions"])
-
-    def test_scene_or_prop_pending_does_not_require_a_subject_appearance_contribution(self):
-        temporary, cache, assets = self.make_cache()
-        self.addCleanup(temporary.cleanup)
-        pending_item = self.pending("exclude")
-        pending_item["proposedCategory"] = "props"
-        self.write_appearance_ledger(cache, [])
-
-        values, _ = MODULE.apply_staged_decisions(
-            cache, assets, [pending_item], {8, 30}, [8, 30]
-        )
-
-        self.assertEqual([], values[cache / "角色出场统计来源.json"]["contributions"])
-
-    def test_public_appearance_statistics_without_source_ledger_fails_closed(self):
-        temporary, cache, assets = self.make_cache()
-        self.addCleanup(temporary.cleanup)
-        write_json(cache / "角色出场统计.json", {
-            "version": 2,
-            "definitions": {},
-            "records": [],
-        })
-
-        with self.assertRaisesRegex(MODULE.UserError, "缺少角色出场统计来源"):
-            MODULE.apply_staged_decisions(
-                cache, assets, [self.pending("exclude")], {8, 30}, [8, 30]
-            )
 
     def test_episode_upsert_with_asset_id_never_overwrites_a_same_name_form(self):
         existing = asset("同名形态", 30, 1, "CHAR-001-EP30", [])
@@ -841,16 +730,8 @@ class PendingAssetResolutionTests(unittest.TestCase):
             (cache / "累计记录" / MODULE.CATEGORY_FILES["characters"]).read_text(encoding="utf-8")
         )
         self.assertIn("赵总（独立）", [record["assetName"] for record in committed_assets])
-        committed_source = json.loads(
-            (cache / "角色出场统计来源.json").read_text(encoding="utf-8")
-        )
-        committed_statistics = json.loads(
-            (cache / "角色出场统计.json").read_text(encoding="utf-8")
-        )
-        self.assertIsNone(committed_source["contributions"][0]["pendingId"])
-        self.assertEqual(1, max(
-            record["episodeCount"] for record in committed_statistics["records"]
-        ))
+        self.assertFalse((cache / "角色出场统计.json").exists())
+        self.assertFalse((cache / "身份消解" / "账本" / "角色出场.json").exists())
         self.assertEqual(pending_revision(committed_pending), finalized["decisionRevision"])
 
     def test_saved_pending_target_decisions_finalize_in_dependency_order(self):

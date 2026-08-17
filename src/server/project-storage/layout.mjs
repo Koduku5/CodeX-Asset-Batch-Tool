@@ -1,13 +1,20 @@
 import { lstat, mkdir, realpath } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import {
+  PROJECT_STORAGE_LAYOUT_VERSION as CURRENT_PROJECT_STORAGE_LAYOUT_VERSION
+} from '../../../engine/scripts/lib/project-storage-layout.mjs';
 import { resolveScreenplayCacheRoot } from '../../../engine/scripts/lib/screenplay-storage-layout.mjs';
 
-export const PROJECT_STORAGE_LAYOUT_VERSION = 2;
+export const PROJECT_STORAGE_LAYOUT_VERSION = CURRENT_PROJECT_STORAGE_LAYOUT_VERSION;
 
 const OWNER_ROOTS = Object.freeze({
   legacyCache: Object.freeze(['cache']),
-  metrics: Object.freeze(['state', 'metrics']),
-  promptStudio: Object.freeze(['state', 'prompt-studio'])
+  gallery: Object.freeze(['.ka', 'state', 'gallery']),
+  imageRevisions: Object.freeze(['.ka', 'state', 'image-revisions']),
+  builtinReferences: Object.freeze(['cache', '内置参考图']),
+  metrics: Object.freeze(['.ka', 'state', 'metrics']),
+  promptStudio: Object.freeze(['.ka', 'state', 'prompt-studio']),
+  agentChat: Object.freeze(['.ka', 'state', 'agent-chat'])
 });
 
 const isInside = (root, target, { allowRoot = false } = {}) => {

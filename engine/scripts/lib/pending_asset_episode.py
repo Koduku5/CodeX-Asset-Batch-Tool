@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from pending_asset_contracts import LEDGER_PATH, fail, read_json
+from pending_asset_contracts import fail, read_json
+from project_storage_layout import screenplay_storage_paths
 from sync_episode_analysis import clean_text, normalize
 
 
@@ -78,8 +79,9 @@ def add_episode_exclusion(analysis: dict[str, object], candidate: str, reason: s
 
 def load_analyses(cache: Path, episodes: list[int]) -> dict[Path, dict[str, object]]:
     result: dict[Path, dict[str, object]] = {}
+    results_root = screenplay_storage_paths(cache).episode_results
     for episode in episodes:
-        path = cache / "单集分析" / f"第{episode:03d}集.json"
+        path = results_root / f"第{episode:03d}集.json"
         value = read_json(path, f"第{episode:03d}集分析")
         if not isinstance(value, dict):
             fail(f"第{episode:03d}集分析顶层必须是对象")
@@ -88,7 +90,7 @@ def load_analyses(cache: Path, episodes: list[int]) -> dict[Path, dict[str, obje
 
 
 def load_ledger(cache: Path) -> dict[str, object]:
-    path = cache / LEDGER_PATH.name
+    path = screenplay_storage_paths(cache).asset_id_history
     if not path.exists():
         return {"version": 1, "revisions": []}
     value = read_json(path, "资产编号沿革")

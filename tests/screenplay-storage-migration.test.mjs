@@ -29,6 +29,7 @@ const makeLegacyProject = async () => {
     mkdir(join(cache, '累计记录'), { recursive: true }),
     mkdir(join(cache, '单集原文'), { recursive: true }),
     mkdir(join(cache, '单集分析'), { recursive: true }),
+    mkdir(join(cache, '候选分析'), { recursive: true }),
     mkdir(join(cache, '图库'), { recursive: true }),
     mkdir(join(cache, '内置参考图'), { recursive: true })
   ]);
@@ -43,6 +44,8 @@ const makeLegacyProject = async () => {
     }),
     writeJson(join(cache, '阅读进度.json'), { sourceManifest, discoveredEpisodes: [1] }),
     writeJson(join(cache, '累计记录', '角色记录.json'), []),
+    writeJson(join(cache, '候选分析', '第001集.json'), { episode: 1 }),
+    writeJson(join(cache, '实体别名称呼账本.json'), { version: 1, claims: [] }),
     writeJson(join(cache, '出图队列.json'), { version: 4, items: [] }),
     writeJson(join(cache, '图库', 'index.json'), { version: 2 }),
     writeJson(join(cache, 'prompt-studio-batch-drafts.v1.json'), { version: 1 }),
@@ -71,6 +74,8 @@ test('screenplay storage migration atomically publishes only the declared owner 
   assert.equal(await resolveScreenplayCacheRoot(project.root), await realpath(target));
   assert.equal(await exists(join(target, '阅读进度.json')), true);
   assert.equal(await exists(join(target, '累计记录', '角色记录.json')), true);
+  assert.equal(await exists(join(target, '候选分析', '第001集.json')), true);
+  assert.equal(await exists(join(target, '实体别名称呼账本.json')), true);
   assert.equal(await exists(join(target, '出图队列.json')), true);
   const manifest = JSON.parse(await readFile(join(target, 'screenplay-manifest.json'), 'utf8'));
   assert.equal(manifest.layoutVersion, 2);
@@ -83,6 +88,23 @@ test('screenplay storage migration atomically publishes only the declared owner 
     '阶段用时.json',
     'agent-chat-latest.v1.json'
   ]) assert.equal(await exists(join(project.cache, ...relative.split('/'))), true, relative);
+  assert.equal(await exists(join(project.cache, '阅读进度.json')), false);
+  assert.equal(await exists(join(project.cache, '候选分析')), false);
+});
+
+test('screenplay storage migration accepts a pre-created empty owner directory', async (context) => {
+  const project = await makeLegacyProject();
+  context.after(() => rm(project.root, { recursive: true, force: true }));
+  await mkdir(join(project.cache, 'screenplay'));
+
+  const result = await migrateProjectScreenplayStorage(project.root, {
+    now: () => new Date('2026-08-11T00:00:00.000Z'),
+    createToken: () => '12121212-1212-4212-8212-121212121212'
+  });
+
+  assert.equal(result.layoutVersion, 2);
+  assert.equal(result.migrated, true);
+  assert.equal(await exists(join(project.cache, 'screenplay', '阅读进度.json')), true);
   assert.equal(await exists(join(project.cache, '阅读进度.json')), false);
 });
 

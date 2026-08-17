@@ -8,6 +8,7 @@ import test from 'node:test';
 import {
   createReferenceImageStore,
   MAX_REFERENCE_IMAGE_BYTES,
+  REFERENCE_INDEX_FILENAME,
   ReferenceImageStoreError
 } from '../src/server/reference-image-store.mjs';
 import { writeJsonFileAtomic } from '../src/server/storage/atomic-json-file.mjs';
@@ -48,6 +49,10 @@ test('reference images are normalized into each project cache and exposed only b
   assert.equal(first.sourceName, '树林.webp');
   assert.equal(Object.values(first).some((value) => typeof value === 'string' && value.includes(fixture.root)), false);
   assert.deepEqual(fixture.materialized, ['project-a']);
+  assert.equal(
+    JSON.parse(await readFile(join(fixture.projects.get('project-a'), 'cache', '内置参考图', REFERENCE_INDEX_FILENAME), 'utf8')).entries.length,
+    1
+  );
 
   const duplicate = await fixture.store.importImage({
     projectId: 'project-a', styleId: 'cg', sheetName: '场景', filename: '同图.jpg', stream: Readable.from([bytes])
@@ -71,6 +76,21 @@ test('reference images are normalized into each project cache and exposed only b
   );
   assert.equal((await fixture.store.listImages({ projectId: 'project-a', sheetName: '场景' })).length, 0);
   assert.equal((await fixture.store.listImages({ projectId: 'project-a', sheetName: '道具' })).length, 1);
+});
+
+test('legacy root-level reference index is moved into the reference owner directory', async (t) => {
+  const fixture = await makeFixture();
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const projectRoot = fixture.projects.get('project-a');
+  const legacyIndex = join(projectRoot, 'cache', '提示词参考图索引.json');
+  await writeJsonFileAtomic(legacyIndex, { version: 1, entries: [] });
+
+  assert.deepEqual(await fixture.store.listImages({ projectId: 'project-a' }), []);
+  assert.deepEqual(
+    JSON.parse(await readFile(join(projectRoot, 'cache', '内置参考图', REFERENCE_INDEX_FILENAME), 'utf8')),
+    { version: 1, entries: [] }
+  );
+  await assert.rejects(readFile(legacyIndex, 'utf8'), (error) => error?.code === 'ENOENT');
 });
 
 test('the seventeenth reference is rejected before publication and leaves the published file set unchanged', async (t) => {

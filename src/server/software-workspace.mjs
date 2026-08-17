@@ -4,9 +4,7 @@ import {
   mkdir,
   readdir,
   realpath,
-  rename,
-  rm,
-  writeFile
+  rm
 } from 'node:fs/promises';
 import { join } from 'node:path';
 
@@ -35,6 +33,10 @@ import {
   toPublicProject,
   writeProjectMetadataAtomically
 } from './software-workspace/project-metadata.mjs';
+import {
+  createProjectEnvelope,
+  migrateProjectEnvelope
+} from './software-workspace/project-envelope.mjs';
 import { createProjectDeletion } from './software-workspace/project-deletion.mjs';
 import { assertNoPendingProjectDeletion, recoverProjectLifecycle } from './software-workspace/project-lifecycle-recovery.mjs';
 import {
@@ -57,6 +59,7 @@ import {
   recoverDirectoryReplacement,
   replaceDirectory
 } from './software-workspace/runtime-materialization.mjs';
+import { renameWithRetry } from './software-workspace/rename-retry.mjs';
 
 export {
   MAX_SCREENPLAY_BYTES,
@@ -111,6 +114,7 @@ export class SoftwareWorkspace {
       softwareRoot: this.softwareRoot,
       projectsRoot: this.projectsRoot
     });
+    await this.#migrateProjectEnvelopes();
 
     const engineAssetsRoot = join(this.engineRoot, 'assets');
     const engineAssetsManifest = await buildTreeManifest(engineAssetsRoot, 'engineRoot/assets', {
@@ -141,7 +145,7 @@ export class SoftwareWorkspace {
           fail('SOURCE_CHANGED_DURING_COPY', 'engineRoot/assets 在复制期间发生变化');
         }
         try {
-          await rename(stagingRoot, this.sharedAssetsRoot);
+          await renameWithRetry(stagingRoot, this.sharedAssetsRoot);
         } catch (error) {
           if ((error?.code === 'EEXIST' || error?.code === 'ENOTEMPTY') && await lstatOrNull(this.sharedAssetsRoot)) {
             // Another initializer completed the same first-run snapshot.
@@ -192,6 +196,21 @@ export class SoftwareWorkspace {
     const projectRoot = join(this.projectsRoot, projectId);
     assertPathInside(this.softwareRoot, projectRoot, `项目 ${projectId}`);
     return projectRoot;
+  }
+
+  async #migrateProjectEnvelopes() {
+    const entries = await readdir(this.projectsRoot, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!PROJECT_ID_PATTERN.test(entry.name)) continue;
+      const projectRoot = join(this.projectsRoot, entry.name);
+      const info = await lstat(projectRoot);
+      if (info.isSymbolicLink()) fail('UNSAFE_REPARSE_POINT', 'projects 目录中含有符号链接或目录联接');
+      if (!entry.isDirectory() || !info.isDirectory()) {
+        fail('INVALID_PROJECT_DIRECTORY', `${entry.name} 不是项目目录`);
+      }
+      await assertSafeTargetChain(this.softwareRoot, projectRoot, `项目 ${entry.name}`);
+      await migrateProjectEnvelope(this.softwareRoot, projectRoot);
+    }
   }
 
   async #canonicalProjectRoot(projectId, projectRoot) {
@@ -254,6 +273,7 @@ export class SoftwareWorkspace {
     await this.initialize();
     await assertSafeTargetChain(this.softwareRoot, projectRoot, `项目 ${projectId}`);
     await assertPlainExistingEntry(projectRoot, `项目 ${projectId}`, 'directory');
+    await migrateProjectEnvelope(this.softwareRoot, projectRoot);
     const { metadata } = await readProjectMetadata(projectRoot, projectId, this.maxDisplayNameLength);
     for (const directoryName of ['剧本', 'cache', '输出']) {
       await assertPlainExistingEntry(join(projectRoot, directoryName), `项目 ${projectId}/${directoryName}`, 'directory');
@@ -295,8 +315,8 @@ export class SoftwareWorkspace {
         await mkdir(join(stagingRoot, directoryName), { recursive: false });
       }
       await mkdir(join(stagingRoot, 'cache', 'screenplay'), { recursive: false });
-      await writeFile(join(stagingRoot, 'project.json'), `${JSON.stringify(metadata, null, 2)}\n`, { encoding: 'utf8', flag: 'wx' });
-      await rename(stagingRoot, projectRoot);
+      await createProjectEnvelope(stagingRoot, metadata);
+      await renameWithRetry(stagingRoot, projectRoot);
     } catch (error) {
       if (await lstatOrNull(stagingRoot)) await rm(stagingRoot, { recursive: true, force: true });
       if (error?.code === 'EEXIST' || error?.code === 'ENOTEMPTY') {

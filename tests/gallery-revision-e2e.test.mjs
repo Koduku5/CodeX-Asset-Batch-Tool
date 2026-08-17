@@ -32,6 +32,7 @@ import {
   createGalleryRevisionService
 } from '../src/server/gallery-revision-service.mjs';
 import { createGalleryService } from '../src/server/gallery-service.mjs';
+import { migrateProjectStorageLayout } from '../src/server/project-storage/project-layout-migration.mjs';
 import {
   makeImagegenPromptEvidence,
   writeImagegenPromptEvidence
@@ -125,7 +126,8 @@ test('gallery revision completes from selected parent through review and current
   const resolveProjectRoot = async () => ({ rootPath: project.root });
   const galleryService = createGalleryService({
     resolveProjectRoot,
-    clock: () => new Date('2026-08-09T08:00:00.000Z')
+    clock: () => new Date('2026-08-09T08:00:00.000Z'),
+    migrateProjectLayout: migrateProjectStorageLayout
   });
 
   const initial = await galleryService.list({
@@ -137,8 +139,9 @@ test('gallery revision completes from selected parent through review and current
   const parentImageId = initial.assets[0].currentImageId;
   const parentReceiptPath = path.join(
     project.root,
-    'cache',
-    '图库',
+    '.ka',
+    'state',
+    'gallery',
     'receipts',
     `${parentImageId}.json`
   );
@@ -166,7 +169,7 @@ test('gallery revision completes from selected parent through review and current
   assert.equal(batch.status, 'queued');
   assert.equal(batch.imageIds.length, 1);
   const childImageId = batch.imageIds[0];
-  const parentBlobRelative = `cache/图库/blobs/${sha256(ORIGINAL_PNG).slice(0, 2)}/${sha256(ORIGINAL_PNG)}.png`;
+  const parentBlobRelative = `.ka/state/gallery/blobs/${sha256(ORIGINAL_PNG).slice(0, 2)}/${sha256(ORIGINAL_PNG)}.png`;
   const parentBlobAbsolute = path.join(project.root, ...parentBlobRelative.split('/'));
 
   const revisionPaths = getImageRevisionPaths(project.root);

@@ -16,6 +16,7 @@ from screenplay_storage_layout import (  # noqa: E402
     ScreenplayStorageLayoutError,
     resolve_screenplay_cache_root,
 )
+from project_storage_layout import screenplay_storage_paths  # noqa: E402
 
 
 MAX_ANALYSIS_BYTES = 1024 * 1024
@@ -47,7 +48,8 @@ def main() -> None:
         cache = resolve_screenplay_cache_root(root)
     except ScreenplayStorageLayoutError as exc:
         fail(str(exc))
-    progress = read_json(cache / "阅读进度.json")
+    storage = screenplay_storage_paths(cache)
+    progress = read_json(storage.reading_progress)
     if not isinstance(progress, dict):
         fail("阅读进度顶层必须是对象")
     token = progress.get("currentSessionToken")
@@ -76,7 +78,7 @@ def main() -> None:
         fail("单集分析字段必须且只能包含 source、episode、scriptAnalysis、assets、exclusions")
     if analysis.get("episode") != episode:
         fail(f"单集分析 episode 必须为 {episode}")
-    raw = read_json(cache / "单集原文" / f"第{episode:03d}集.json")
+    raw = read_json(storage.episode_originals / f"第{episode:03d}集.json")
     raw_source = raw.get("source") if isinstance(raw, dict) else None
     if (
         not isinstance(raw_source, str)
@@ -89,7 +91,7 @@ def main() -> None:
     # Always bind it to the locked episode snapshot before the atomic write.
     analysis["source"] = raw_source
 
-    target = cache / "单集分析" / f"第{episode:03d}集.json"
+    target = storage.episode_results / f"第{episode:03d}集.json"
     atomic_write_json(target, analysis)
     print(json.dumps({"ok": True, "episode": episode}, ensure_ascii=False))
 

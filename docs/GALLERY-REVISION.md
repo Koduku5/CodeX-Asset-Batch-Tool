@@ -22,7 +22,7 @@
 
 同一资产的图片以 `parentImageId` 组成版本关系。返修成功后创建新的 child 版本，原图和历史版本均保留；child 初始为“待审核”，不会自动成为 current。用户在大图中检查后，必须显式点击“设为当前版本”。
 
-每份 v2 receipt 都绑定 `cache/图库/blobs/<sha256前两位>/<sha256>.png`。blob 在 receipt 发布前由来源文件独立复制、同步并校验，不与正式输出建立硬链接；receipt 后续只引用这个不可变副本。`outputPath` 仅记录交付来源，交付文件被覆盖、移动或删除不会改变图库版本。旧 v1 receipt 在原输出仍可验证时会懒迁移；缺失或损坏的版本保留在谱系中并显示完整性诊断，不会级联隐藏后代。
+每份 v2 receipt 都绑定 `.ka/state/gallery/blobs/<sha256前两位>/<sha256>.png`。blob 在 receipt 发布前由来源文件独立复制、同步并校验，不与正式输出建立硬链接；receipt 后续只引用这个不可变副本。`outputPath` 仅记录交付来源，交付文件被覆盖、移动或删除不会改变图库版本。旧 v1 receipt 在原输出仍可验证时会懒迁移；缺失或损坏的版本保留在谱系中并显示完整性诊断，不会级联隐藏后代。
 
 返修由 Codex 内置 ImageGen 执行，即使源版本来自 Infinite Canvas API 或历史导入。选择源图时得到的 SHA-256、字节数和项目根身份会随请求进入队列，并在队列原子提交、领取和完成前复核；同路径文件或项目根在窗口内变化时会拒绝旧请求。执行器只得到当前任务的单张 `sourceImage`、合成后的 `effectivePrompt`、目标路径和一次性 worker receipt；成功回执必须记录实际 Prompt，失败也必须经固定脚本回写。
 
@@ -30,28 +30,30 @@
 
 ```text
 <projectRoot>/
-├─ cache/
-│  ├─ 图库/
-│  │  ├─ receipts/<imageId>.json   # 不可变图片回执
-│  │  ├─ blobs/<sha前两位>/<sha>.png # 内容寻址的不可变图库图片
-│  │  ├─ thumbnails/v1/<sha前两位>/<sha>-w384.png      # 可丢弃缩略图缓存
-│  │  ├─ thumbnails/v1/<sha前两位>/<sha>-w384.png.json # 绑定源图与缩略图 SHA 的缓存凭证
-│  │  ├─ index.json                # metadata-only 可重建索引
-│  │  └─ current.json              # 每个资产的逻辑 current 与已审核图片
-│  ├─ 图片返修/
-│  │  ├─ 队列.json                 # 追加式返修队列
-│  │  ├─ 进度.json                 # 返修状态、重试与完成回执
-│  │  ├─ supervisor.json           # 可恢复的批次调度状态机
-│  │  ├─ worker-receipt.json       # 当前领取项的一次性 worker 回执
-│  │  ├─ .queue.lock               # 队列写锁
-│  │  └─ .supervisor.lock          # supervisor 短事务锁
-│  └─ .pipeline.lock               # 普通出图与返修共享的项目流水线锁
+├─ cache/screenplay/.runtime/locks/
+│  └─ pipeline.json                # 普通出图与返修共享的项目流水线锁
+├─ .ka/
+│  └─ state/
+│     ├─ gallery/
+│     │  ├─ receipts/<imageId>.json   # 不可变图片回执
+│     │  ├─ blobs/<sha前两位>/<sha>.png # 内容寻址的不可变图库图片
+│     │  ├─ thumbnails/v1/<sha前两位>/<sha>-w384.png      # 可丢弃缩略图缓存
+│     │  ├─ thumbnails/v1/<sha前两位>/<sha>-w384.png.json # 绑定源图与缩略图 SHA 的缓存凭证
+│     │  ├─ index.json                # metadata-only 可重建索引
+│     │  └─ current.json              # 每个资产的逻辑 current 与已审核图片
+│     └─ image-revisions/
+│        ├─ 队列.json                 # 追加式返修队列
+│        ├─ 进度.json                 # 返修状态、重试与完成回执
+│        ├─ supervisor.json           # 可恢复的批次调度状态机
+│        ├─ worker-receipt.json       # 当前领取项的一次性 worker 回执
+│        ├─ .queue.lock               # 队列写锁
+│        └─ .supervisor.lock          # supervisor 短事务锁
 └─ 输出/资产图/
    ├─ <资产类别>/<资产ID>_<名称>.png      # canonical 文件，图库不替换
    └─ 返修/<资产类别>/<资产ID>/<imageId>.png
 ```
 
-`cache/图库/receipts` 与内容寻址 blob 是事实来源，`index.json` 只保存列表/谱系元数据，可由回执和已验证 blob 重建，且不会复制完整 Prompt。所有路径都必须位于已登记项目根内；图片、回执和队列使用指纹、原子写入及符号链接/目录联接检查。
+`.ka/state/gallery/receipts` 与内容寻址 blob 是事实来源，`index.json` 只保存列表/谱系元数据，可由回执和已验证 blob 重建，且不会复制完整 Prompt。所有路径都必须位于已登记项目根内；图片、回执和队列使用指纹、原子写入及符号链接/目录联接检查。
 
 ## HTTP 契约
 
@@ -74,7 +76,7 @@
 
 ## 返修批次 supervisor
 
-创建批次只负责原子追加队列和持久化 supervisor 记录，不以一次桌面 RPC 的成功代表整批完成。状态机为 `queued → waiting_idle → dispatched → active → review/failed`：普通流水线、前序返修批次或共享 `.pipeline.lock` 占用时进入等待；桌面派发失败或未领取的租约按有界退避回到可派发状态；进程重启会从队列、进度、锁和 supervisor 文件重建状态。达到自动派发上限会明确进入 `failed`，不会形成不可见的永久搁置批次。
+创建批次只负责原子追加队列和持久化 supervisor 记录，不以一次桌面 RPC 的成功代表整批完成。状态机为 `queued → waiting_idle → dispatched → active → review/failed`：普通流水线、前序返修批次或共享 `cache/screenplay/.runtime/locks/pipeline.json` 占用时进入等待；桌面派发失败或未领取的租约按有界退避回到可派发状态；进程重启会从队列、进度、锁和 supervisor 文件重建状态。达到自动派发上限会明确进入 `failed`，不会形成不可见的永久搁置批次。
 
 UI 在图库关闭后仍可轮询批次面板，显示等待原因并提供受控的“重新派发”。自动派发只处理 `queued && canDispatch`；`active` 批次即使长时间没有进度也不会自动恢复，以免两个 ImageGen worker 复用同一 durable claim。只有用户确认、supervisor 返回 `canRedispatch=true` 后才使用 `--resume` 人工恢复。
 

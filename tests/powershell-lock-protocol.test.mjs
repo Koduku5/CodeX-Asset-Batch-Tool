@@ -36,8 +36,25 @@ test('PowerShell API batch helpers classify locks but never mutate pipeline lock
   assert.match(form, /\$recoverableStaleQueueBuild\s*=\s*Test-RecoverableStaleQueueBuildBeforeForm/u);
   assert.match(launch, /\$recoverStaleQueueBuild\s*=\s*\$true/u);
   assert.match(launch, /固定建队器将通过共享锁协议安全恢复/u);
-  assert.match(launch, /& \$nodeRunner \$directoryRedrawQueueBuilder \$skillRoot/u);
+  assert.match(
+    launch,
+    /& \$nodeRunner -ProjectRoot \$projectRoot \$directoryRedrawQueueBuilder \$projectRoot/u
+  );
   assert.match(launch, /& \$nodeRunner @queueArguments/u);
+});
+
+test('environment check binds node.ps1 ProjectRoot as a named PowerShell parameter', async () => {
+  const source = await readSource('engine/scripts/commands/check_environment.ps1');
+  assert.match(source, /\[hashtable\]\$NamedArguments\s*=\s*@\{\}/u);
+  assert.match(source, /& \$Executable @NamedArguments @Arguments/u);
+  assert.match(
+    source,
+    /-NamedArguments @\{ ProjectRoot = \$projectRoot \}[\s\S]*-Arguments @\(\$nodeCheckPath, \$projectRoot\)/u
+  );
+  assert.doesNotMatch(
+    source,
+    /-Arguments @\('-ProjectRoot', \$projectRoot, \$nodeCheckPath/u
+  );
 });
 
 test('the Node queue-lock protocol serializes recovery of a dead transient queue builder', async (context) => {

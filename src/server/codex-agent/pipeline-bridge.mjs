@@ -1,9 +1,11 @@
 import { spawn } from 'node:child_process';
-import { join } from 'node:path';
 
 import { projectExecutionChildEnvironment } from '../../../engine/scripts/lib/pipeline_runtime.mjs';
-import { readAssetRegistries } from './analysis-progress.mjs';
-import { parseAgentJson, reconcileAnalysisAssetIdentities } from './result-validation.mjs';
+import {
+  DEFAULT_SOFTWARE_SCRIPTS_ROOT,
+  resolveSoftwareScriptFile
+} from '../software-runtime-layout.mjs';
+import { parseAgentJson } from './result-validation.mjs';
 import { sanitizeAgentText, workerError } from './worker-errors.mjs';
 
 const MAX_PIPELINE_COMMAND_OUTPUT_BYTES = 64 * 1024;
@@ -53,17 +55,27 @@ const runControlledProcess = ({ executable, argumentsList, cwd, input = null, si
 });
 
 export const runProjectPipelineScript = async ({
-  projectRoot, runtime, script, argumentsList, input, signal, onActivity, label,
+  projectRoot,
+  softwareScriptsRoot = DEFAULT_SOFTWARE_SCRIPTS_ROOT,
+  runtime, script, argumentsList, input, signal, onActivity, label,
   errorCode = 'ANALYSIS_PIPELINE_FAILED'
 }) => {
-  const runner = join(projectRoot, 'scripts', 'commands', `${runtime}.ps1`);
-  const scriptPath = join(projectRoot, 'scripts', 'pipeline', script);
   try {
+    const runner = await resolveSoftwareScriptFile(
+      softwareScriptsRoot,
+      ['commands', `${runtime}.ps1`]
+    );
+    const scriptPath = await resolveSoftwareScriptFile(
+      softwareScriptsRoot,
+      ['pipeline', script]
+    );
     return await runControlledProcess({
       executable: 'powershell.exe',
       argumentsList: [
         '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File',
-        runner, scriptPath, projectRoot, ...argumentsList
+        runner,
+        ...(runtime === 'node' ? ['-ProjectRoot', projectRoot] : []),
+        scriptPath, projectRoot, ...argumentsList
       ],
       cwd: projectRoot,
       input,
@@ -87,11 +99,11 @@ const parsePipelineReceipt = (text, label) => {
 };
 
 export const commitEpisodeCandidatesDefault = async ({
-  projectRoot, episode, analysis, signal, onActivity
+  projectRoot, softwareScriptsRoot, episode, analysis, signal, onActivity
 }) => {
   try {
     return parsePipelineReceipt(await runProjectPipelineScript({
-      projectRoot, runtime: 'python', script: 'write_episode_candidates.py',
+      projectRoot, softwareScriptsRoot, runtime: 'python', script: 'write_episode_candidates.py',
       argumentsList: [String(episode)], input: JSON.stringify(analysis), signal, onActivity,
       label: `第 ${episode} 集候选写入`
     }), `第 ${episode} 集候选写入脚本`);
@@ -104,17 +116,17 @@ export const commitEpisodeCandidatesDefault = async ({
   }
 };
 
-export const inspectEpisodeCandidatesDefault = async ({ projectRoot, signal, onActivity }) => (
+export const inspectEpisodeCandidatesDefault = async ({ projectRoot, softwareScriptsRoot, signal, onActivity }) => (
   parsePipelineReceipt(await runProjectPipelineScript({
-    projectRoot, runtime: 'python', script: 'inspect_episode_candidates.py',
+    projectRoot, softwareScriptsRoot, runtime: 'python', script: 'inspect_episode_candidates.py',
     argumentsList: [], signal, onActivity, label: '候选检查点校验'
   }), '候选检查点校验脚本')
 );
 
 export const updateParallelAnalysisProgressDefault = async ({
-  projectRoot, event, argumentsList = [], completedEpisodes = null, signal, onActivity
+  projectRoot, softwareScriptsRoot, event, argumentsList = [], completedEpisodes = null, signal, onActivity
 }) => parsePipelineReceipt(await runProjectPipelineScript({
-  projectRoot,
+  projectRoot, softwareScriptsRoot,
   runtime: 'python',
   script: 'update_parallel_analysis_progress.py',
   argumentsList: [event, ...argumentsList.map(String)],
@@ -124,80 +136,61 @@ export const updateParallelAnalysisProgressDefault = async ({
   label: `并发分析进度 ${event}`
 }), '并发分析进度脚本');
 
-export const prepareCoreferenceCasesDefault = async ({ projectRoot, signal, onActivity }) => (
+export const prepareCoreferenceCasesDefault = async ({ projectRoot, softwareScriptsRoot, signal, onActivity }) => (
   parsePipelineReceipt(await runProjectPipelineScript({
-    projectRoot, runtime: 'python', script: 'prepare_asset_coreference.py',
+    projectRoot, softwareScriptsRoot, runtime: 'python', script: 'prepare_asset_coreference.py',
     argumentsList: [], signal, onActivity, label: '身份与视觉形态案件准备'
   }), '身份与视觉形态案件准备脚本')
 );
 
-export const commitCoreferenceDecisionDefault = async ({
-  projectRoot, caseId, decision, signal, onActivity
+export const prepareSemanticBridgesDefault = async ({ projectRoot, softwareScriptsRoot, signal, onActivity }) => (
+  parsePipelineReceipt(await runProjectPipelineScript({
+    projectRoot, softwareScriptsRoot, runtime: 'python', script: 'prepare_semantic_bridge.py',
+    argumentsList: [], signal, onActivity, label: '跨集身份线索案件准备'
+  }), '跨集身份线索案件准备脚本')
+);
+
+export const commitSemanticBridgeDecisionDefault = async ({
+  projectRoot, softwareScriptsRoot, bridgeId, decision, signal, onActivity
 }) => parsePipelineReceipt(await runProjectPipelineScript({
-  projectRoot, runtime: 'python', script: 'write_coreference_decision.py',
+  projectRoot, softwareScriptsRoot, runtime: 'python', script: 'write_semantic_bridge_decision.py',
+  argumentsList: [bridgeId], input: JSON.stringify(decision), signal, onActivity,
+  label: `跨集身份线索案件 ${bridgeId} 回执写入`
+}), '跨集身份线索回执脚本');
+
+export const commitCoreferenceDecisionDefault = async ({
+  projectRoot, softwareScriptsRoot, caseId, decision, signal, onActivity
+}) => parsePipelineReceipt(await runProjectPipelineScript({
+  projectRoot, softwareScriptsRoot, runtime: 'python', script: 'write_coreference_decision.py',
   argumentsList: [caseId], input: JSON.stringify(decision), signal, onActivity,
   label: `身份与视觉形态案件 ${caseId} 回执写入`
 }), '身份与视觉形态消解回执脚本');
 
-export const finalizeCoreferenceDefault = async ({ projectRoot, signal, onActivity }) => (
+export const prepareResidualCasesDefault = async ({ projectRoot, softwareScriptsRoot, signal, onActivity }) => (
   parsePipelineReceipt(await runProjectPipelineScript({
-    projectRoot, runtime: 'python', script: 'finalize_asset_coreference.py',
+    projectRoot, softwareScriptsRoot, runtime: 'python', script: 'prepare_residual_cases.py',
+    argumentsList: [], signal, onActivity, label: '第二轮受影响案件准备'
+  }), '第二轮受影响案件准备脚本')
+);
+
+export const commitResidualCoreferenceDecisionDefault = async ({
+  projectRoot, softwareScriptsRoot, caseId, decision, signal, onActivity
+}) => parsePipelineReceipt(await runProjectPipelineScript({
+  projectRoot, softwareScriptsRoot, runtime: 'python', script: 'write_residual_coreference_decision.py',
+  argumentsList: [caseId], input: JSON.stringify(decision), signal, onActivity,
+  label: `第二轮身份与视觉形态案件 ${caseId} 回执写入`
+}), '第二轮身份与视觉形态消解回执脚本');
+
+export const finalizeCoreferenceDefault = async ({ projectRoot, softwareScriptsRoot, signal, onActivity }) => (
+  parsePipelineReceipt(await runProjectPipelineScript({
+    projectRoot, softwareScriptsRoot, runtime: 'python', script: 'finalize_asset_coreference.py',
     argumentsList: [], signal, onActivity, label: '正式资产累计发布'
   }), '正式资产累计发布脚本')
 );
 
-export const prepareAnalysisEpisodeDefault = async ({ projectRoot, episode, resume, signal, onActivity, onProgress }) => {
-  await runProjectPipelineScript({
-    projectRoot,
-    runtime: 'node',
-    script: 'update_analysis_progress.mjs',
-    argumentsList: ['start', String(episode), ...(resume ? ['--resume'] : [])],
-    signal,
-    onActivity,
-    label: `第 ${episode} 集开始标记`
-  });
-  onProgress?.('当前集分析进度已更新');
-};
-
-export const commitAnalysisEpisodeDefault = async ({ projectRoot, episode, analysis, signal, onActivity, onProgress }) => {
-  const registries = await readAssetRegistries(projectRoot);
-  const reconciledAnalysis = reconcileAnalysisAssetIdentities(analysis, registries);
-  await runProjectPipelineScript({
-    projectRoot,
-    runtime: 'python',
-    script: 'write_episode_analysis.py',
-    argumentsList: [String(episode)],
-    input: JSON.stringify(reconciledAnalysis),
-    signal,
-    onActivity,
-    label: `第 ${episode} 集分析文件写入`
-  });
-  onProgress?.('当前集分析文件已安全保存');
-  await runProjectPipelineScript({
-    projectRoot,
-    runtime: 'python',
-    script: 'sync_episode_analysis.py',
-    argumentsList: [String(episode)],
-    signal,
-    onActivity,
-    label: `第 ${episode} 集累计同步`
-  });
-  onProgress?.('当前集分析结果已累计保存');
-  await runProjectPipelineScript({
-    projectRoot,
-    runtime: 'node',
-    script: 'update_analysis_progress.mjs',
-    argumentsList: ['complete', String(episode)],
-    signal,
-    onActivity,
-    label: `第 ${episode} 集完成标记`
-  });
-  onProgress?.('当前集分析进度已更新');
-};
-
-export const runVisualSpecScriptDefault = async ({ projectRoot, command, payload = null, signal, onActivity }) => {
+export const runVisualSpecScriptDefault = async ({ projectRoot, softwareScriptsRoot, command, payload = null, signal, onActivity }) => {
   const text = await runProjectPipelineScript({
-    projectRoot,
+    projectRoot, softwareScriptsRoot,
     runtime: 'python',
     script: 'asset_visual_specs.py',
     argumentsList: [command],
@@ -212,12 +205,12 @@ export const runVisualSpecScriptDefault = async ({ projectRoot, command, payload
   return result;
 };
 
-export const pageWorldRecordsDefault = async ({ projectRoot, offset, signal, onActivity, onProgress }) => {
+export const pageWorldRecordsDefault = async ({ projectRoot, softwareScriptsRoot, offset, signal, onActivity, onProgress }) => {
   if (!Number.isInteger(offset) || offset < 0) {
     throw new TypeError('世界观分页 offset 必须是非负整数');
   }
   const text = await runProjectPipelineScript({
-    projectRoot,
+    projectRoot, softwareScriptsRoot,
     runtime: 'python',
     script: 'page_world_records.py',
     argumentsList: [String(offset)],
@@ -235,9 +228,9 @@ export const pageWorldRecordsDefault = async ({ projectRoot, offset, signal, onA
   return page;
 };
 
-export const commitWorldOverviewDefault = async ({ projectRoot, content, signal, onActivity, onProgress }) => {
+export const commitWorldOverviewDefault = async ({ projectRoot, softwareScriptsRoot, content, signal, onActivity, onProgress }) => {
   const text = await runProjectPipelineScript({
-    projectRoot,
+    projectRoot, softwareScriptsRoot,
     runtime: 'python',
     script: 'finalize_world_overview.py',
     argumentsList: [],

@@ -13,6 +13,7 @@ from api_batch.file_runtime import cached_file_sha256, is_within
 from api_batch.image_validation import valid_reference_image
 from api_batch.progress_store import clean_text
 from api_batch.queue_validation import queue_operation, safe_relative_parts, valid_api_prompt_batch
+from project_storage_layout import screenplay_storage_paths
 from screenplay_storage_layout import resolve_screenplay_cache_root
 from world_records_protocol import canonical_sha256
 
@@ -45,7 +46,7 @@ def validation_receipt_errors(queue: dict, *, skill_root: Path) -> list[str]:
     if not isinstance(binding, dict) or set(binding) != binding_fields:
         return ["队列缺少正式资产校验回执绑定"]
     cache = resolve_screenplay_cache_root(skill_root)
-    receipt_path = cache / ".validation_receipt.json"
+    receipt_path = screenplay_storage_paths(cache).validation_receipt
     try:
         receipt = json.loads(receipt_path.read_text(encoding="utf-8-sig"))
     except (OSError, json.JSONDecodeError):
@@ -203,7 +204,7 @@ def queue_freshness_errors(
         errors.append("外部资产表已注册，但尚未重新完成出图配置")
     elif not external_asset_registration_valid(queue):
         errors.extend(validation_receipt_errors(queue, skill_root=skill_root))
-        pending_path = cache_dir / "待确认记录.json"
+        pending_path = screenplay_storage_paths(cache_dir).pending_records
         try:
             if file_sha256(pending_path) != queue.get("eligibilityFingerprint"):
                 errors.append("待确认记录已变化")

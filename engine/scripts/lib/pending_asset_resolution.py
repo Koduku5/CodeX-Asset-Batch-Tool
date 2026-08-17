@@ -2,14 +2,11 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
-from asset_record_validation import SUBJECT_CATEGORIES
 from pending_asset_contracts import (
     CATEGORY_FILES,
     EMPTY_DOWNSTREAM_PLACEHOLDERS,
-    LEDGER_PATH,
     UserError,
     assert_no_downstream_artifacts,
     canonical_sha256,
@@ -17,6 +14,8 @@ from pending_asset_contracts import (
     now_text,
     validate_final_asset,
 )
+from project_storage_layout import screenplay_storage_paths
+from pending_asset_alias import PendingAliasState, pending_revision_snapshot
 from pending_asset_episode import (
     add_episode_exclusion,
     load_analyses,
@@ -32,11 +31,6 @@ from pending_asset_identity import (
     remap_pending_references,
 )
 from pending_asset_facts import merge_pending_draft_facts
-from pending_asset_appearance import (
-    appearance_transaction_values,
-    load_pending_appearance_ledger,
-    resolve_pending_appearances,
-)
 from pending_asset_targets import (
     compatible_categories,
     ordered_staged_decisions,
@@ -59,8 +53,8 @@ def apply_staged_decisions(
     discovered: set[int],
     episodes: list[int],
 ) -> tuple[dict[Path, object], dict[str, object]]:
+    storage = screenplay_storage_paths(cache)
     analyses = load_analyses(cache, episodes)
-    appearance_ledger = load_pending_appearance_ledger(cache)
     staged = [
         item
         for item in pending
@@ -72,19 +66,9 @@ def apply_staged_decisions(
     ordered_staged, pending_by_id = ordered_staged_decisions(pending, staged)
     seen_merge_targets: set[tuple[str, str]] = set()
     resolved_pending: dict[str, dict[str, str]] = {}
-    appearance_assignments: dict[str, str] = {}
-    appearance_exclusions: set[str] = set()
+    alias_state = PendingAliasState.load(cache)
     applied: list[dict[str, object]] = []
-    before = json.loads(
-        json.dumps(
-            {
-                "assets": assets,
-                "analyses": {path.name: value for path, value in analyses.items()},
-                "pending": pending,
-            },
-            ensure_ascii=False,
-        )
-    )
+    before = pending_revision_snapshot(assets, analyses, pending, alias_state.ledger)
     preexisting_ids = {
         clean_text(record.get("assetId"))
         for records in assets.values()
@@ -178,20 +162,18 @@ def apply_staged_decisions(
             target_reference(item)
             for episode in observed:
                 add_episode_exclusion(
-                    analyses[cache / "单集分析" / f"第{episode:03d}集.json"],
+                    analyses[storage.episode_results / f"第{episode:03d}集.json"],
                     candidate,
                     clean_text(item.get("resolution")),
                 )
-            if category in SUBJECT_CATEGORIES:
-                appearance_exclusions.add(pending_id)
+            alias_state.exclude(pending_id)
             applied.append({"pending": item, "decision": decision, "sourceAssetId": None})
             continue
         else:
             fail(f"待确认项缺少有效人工决定：{item.get('pendingId')}")
         if not clean_text(final.get("entityId")):
             fail(f"待确认项 {pending_id} 未能解析实体编号")
-        if category in SUBJECT_CATEGORIES:
-            appearance_assignments[pending_id] = clean_text(final.get("entityId"))
+        alias_state.assign(pending_id, clean_text(final.get("entityId")))
         corrected_episode = int(final["firstRequiredEpisode"])
         if corrected_episode not in observed:
             observed.append(corrected_episode)
@@ -211,9 +193,7 @@ def apply_staged_decisions(
             "category": category,
         }
 
-    appearance_ledger = resolve_pending_appearances(
-        appearance_ledger, appearance_assignments, appearance_exclusions,
-    )
+    alias_ledger = alias_state.apply(assets)
     ensure_order_unique(assets)
     ensure_no_exact_identity_conflicts(assets)
     compacted, mapping, lineage_entries = compact_asset_ids(assets)
@@ -260,7 +240,7 @@ def apply_staged_decisions(
             )
             for episode in entry["observed"]:
                 upsert_episode_asset(
-                    analyses[cache / "单集分析" / f"第{episode:03d}集.json"],
+                    analyses[storage.episode_results / f"第{episode:03d}集.json"],
                     final_category,
                     final_record,
                 )
@@ -282,11 +262,7 @@ def apply_staged_decisions(
         and entry["oldAssetId"] != entry["newAssetId"]
     ]
     created = [entry for entry in lineage_entries if entry["oldAssetId"] not in preexisting_ids]
-    after = {
-        "assets": compacted,
-        "analyses": {path.name: value for path, value in analyses.items()},
-        "pending": pending,
-    }
+    after = pending_revision_snapshot(compacted, analyses, pending, alias_ledger)
     revisions.append(
         {
             "revision": len(revisions) + 1,
@@ -300,14 +276,14 @@ def apply_staged_decisions(
     )
 
     values: dict[Path, object] = {
-        cache / "待确认记录.json": pending,
-        cache / LEDGER_PATH.name: ledger,
+        storage.pending_records: pending,
+        storage.asset_id_history: ledger,
         **analyses,
     }
-    registry = cache / "累计记录"
+    values.update(alias_state.transaction_values(cache))
+    registry = storage.cumulative_records
     for category, filename in CATEGORY_FILES.items():
         values[registry / filename] = compacted[category]
-    values.update(appearance_transaction_values(cache, appearance_ledger, compacted))
     return values, {
         "finalized": True,
         "appliedCount": len(applied),

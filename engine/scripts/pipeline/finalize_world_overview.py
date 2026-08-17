@@ -19,6 +19,7 @@ from source_manifest_protocol import (  # noqa: E402
     validate_root_and_sources,
 )
 from screenplay_storage_layout import resolve_screenplay_cache_root  # noqa: E402
+from project_storage_layout import screenplay_storage_paths  # noqa: E402
 from world_records_protocol import (  # noqa: E402
     FINGERPRINT_RE,
     PAGE_SIZE,
@@ -131,6 +132,7 @@ def main() -> None:
         fail("用法：finalize_world_overview.py <skill-root>")
     root, source_files = validate_root_and_sources(sys.argv[1])
     cache = resolve_screenplay_cache_root(root)
+    storage = screenplay_storage_paths(cache)
     lock = acquire_pipeline_lock(
         cache,
         kind="world_overview_finalize",
@@ -140,7 +142,7 @@ def main() -> None:
     try:
         recover_pending_transaction(cache)
         source_manifest = build_source_manifest(source_files)
-        progress = read_json(cache / "阅读进度.json", "阅读进度.json")
+        progress = read_json(storage.reading_progress, "阅读进度.json")
         if not isinstance(progress, dict):
             fail("阅读进度.json 顶层必须是对象")
         if progress.get("sourceManifest") != source_manifest:
@@ -163,18 +165,18 @@ def main() -> None:
             fail("阅读进度.currentEpisode 必须为空")
 
         facts = read_json(
-            cache / "累计记录" / "世界观记录.json",
+            storage.cumulative_records / "世界观记录.json",
             "世界观记录.json",
         )
         records = validate_fact_library(facts, fail=fail)
         fingerprint = facts_fingerprint(records)
         receipt = validate_complete_receipt(
-            read_json(cache / "世界观分页进度.json", "世界观分页进度.json"),
+            read_json(storage.world_pagination_progress, "世界观分页进度.json"),
             expected_fingerprint=fingerprint,
             total_records=len(records),
         )
         coverage_fingerprint = canonical_sha256(receipt)
-        overview_path = cache / "世界观总览.json"
+        overview_path = storage.world_overview
         content = clean_overview_content(read_overview_candidate(overview_path))
         quality_issues = world_overview_quality_issues(content, len(records))
         if quality_issues:

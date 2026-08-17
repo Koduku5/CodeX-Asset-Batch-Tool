@@ -54,10 +54,14 @@ const makeSerializer = () => {
 export function createGalleryService({
   resolveProjectRoot,
   clock = () => new Date(),
-  dependencies = {}
+  dependencies = {},
+  migrateProjectLayout = null
 } = {}) {
   if (typeof resolveProjectRoot !== 'function') throw new TypeError('resolveProjectRoot is required');
   if (typeof clock !== 'function') throw new TypeError('clock must be a function');
+  if (migrateProjectLayout !== null && typeof migrateProjectLayout !== 'function') {
+    throw new TypeError('migrateProjectLayout must be a function');
+  }
   const loadReceiptsImpl = dependencies.loadReceipts ?? loadReceipts;
   const buildAndStoreIndexImpl = dependencies.buildAndStoreIndex ?? buildAndStoreIndex;
   const scanHistoricalImagesImpl = dependencies.scanHistoricalImages ?? scanHistoricalImages;
@@ -74,11 +78,23 @@ export function createGalleryService({
   }
   const serialize = makeSerializer();
   const indexCache = new Map();
+  const preparedLayouts = new Map();
+
+  const ensureProjectLayout = async ({ projectRoot, rootIdentity }) => {
+    if (migrateProjectLayout === null) return;
+    if (preparedLayouts.get(projectRoot) === rootIdentity) return;
+    const migration = await migrateProjectLayout(projectRoot);
+    if (migration?.deferred) {
+      fail('PROJECT_LAYOUT_BUSY', '项目存储正在被任务占用，暂时无法迁移图库', { status: 409 });
+    }
+    preparedLayouts.set(projectRoot, rootIdentity);
+  };
 
   const prepare = async (projectId) => {
     const id = assertProjectId(projectId);
     const resolution = await resolveProjectRoot(id);
     const identified = await identifyCanonicalProjectRoot(rootFromResolution(resolution));
+    await ensureProjectLayout(identified);
     return { id, ...identified };
   };
 
@@ -138,7 +154,10 @@ export function createGalleryService({
 
   const invalidateChangedRoot = (id, prepared) => {
     const cached = indexCache.get(id);
-    if (cached && !sameRootIdentity(cached, prepared)) indexCache.delete(id);
+    if (cached && !sameRootIdentity(cached, prepared)) {
+      indexCache.delete(id);
+      preparedLayouts.delete(cached.projectRoot);
+    }
     return cached && sameRootIdentity(cached, prepared) ? cached : null;
   };
 

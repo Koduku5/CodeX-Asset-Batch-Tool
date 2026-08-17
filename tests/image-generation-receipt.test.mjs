@@ -35,6 +35,7 @@ import {
 import { getImageRevisionPaths } from "../engine/scripts/lib/image-revision/paths.mjs";
 import { installGalleryBlob } from "../engine/scripts/lib/image-revision/blob-store.mjs";
 import { writeGalleryReceiptImmutable } from "../engine/scripts/lib/image-revision/receipt-contracts.mjs";
+import { fixedValidationInputPaths } from "../engine/scripts/lib/workbook/validation-inputs.mjs";
 import {
   makeImagegenPromptEvidence,
   writeImagegenPromptEvidence,
@@ -155,10 +156,10 @@ const makeProject = async () => {
     items: [item],
     builtinPromptBatch: batch,
   };
-  const validationManifest = JSON.parse(await readFile(validationInputManifest, "utf8"));
+  const validationPaths = await fixedValidationInputPaths(cacheDir);
   const validationFiles = await Promise.all(
-    validationManifest.fixedScreenplayRelativePaths
-      .map((relativePath) => `cache/${relativePath}`)
+    validationPaths
+      .map((target) => path.relative(root, target).split(path.sep).join("/"))
       .sort((left, right) => left.localeCompare(right, "zh-CN"))
       .map(async (relativePath) => {
         try {

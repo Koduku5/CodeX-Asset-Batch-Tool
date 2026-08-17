@@ -1,4 +1,4 @@
-"""Validated TXT/DOCX screenplay readers and episode splitting."""
+"""Validated TXT/Markdown/DOCX screenplay readers and episode splitting."""
 
 from __future__ import annotations
 
@@ -9,15 +9,11 @@ import stat
 import zipfile
 from pathlib import Path, PurePosixPath
 
-from docx import Document
-from docx.oxml.ns import qn
-from docx.table import Table
-
 from source_manifest_protocol import MAX_SOURCE_FILE_BYTES, UserError
 
 
 EPISODE_RE = re.compile(
-    r"^第\s*([0-9零〇一二两三四五六七八九十百]+)\s*集(?P<suffix>.*)$"
+    r"^(?:#{1,6}[ \t]+)?第\s*([0-9零〇一二两三四五六七八九十百]+)\s*集(?P<suffix>.*)$"
 )
 HEADING_SEPARATORS = "：:、.-—"
 COMPACT_SENTENCE_ENDINGS = "。；;，,"
@@ -128,6 +124,8 @@ def chinese_number(value: str) -> int:
 
 def _textbox_lines(element: object) -> list[str]:
     """Return visible paragraphs stored in DrawingML/VML text boxes below an element."""
+    from docx.oxml.ns import qn
+
     lines: list[str] = []
     for textbox in element.iter(qn("w:txbxContent")):
         for paragraph in textbox.iter(qn("w:p")):
@@ -139,6 +137,11 @@ def _textbox_lines(element: object) -> list[str]:
 
 def read_docx(path: Path) -> list[str]:
     validate_docx_container(path)
+    try:
+        from docx import Document
+        from docx.table import Table
+    except ImportError:
+        raise UserError("当前 Python 运行时缺少 python-docx，无法读取 Word 剧本") from None
     try:
         document = Document(path)
     except Exception as exc:
@@ -206,7 +209,7 @@ def _decode_screenplay_text(raw: bytes, filename: str) -> str:
     raise UserError(f"无法识别文本剧本“{filename}”的编码，或文件包含二进制/NUL 内容")
 
 
-def read_txt(path: Path) -> list[str]:
+def read_text(path: Path) -> list[str]:
     try:
         size = path.stat().st_size
     except OSError as exc:
@@ -219,6 +222,11 @@ def read_txt(path: Path) -> list[str]:
         raise UserError(f"无法读取文本剧本“{path.name}”：{exc}") from None
     text = _decode_screenplay_text(raw, path.name)
     return [line.strip() for line in text.splitlines() if line.strip()]
+
+
+def read_txt(path: Path) -> list[str]:
+    """Backward-compatible alias for callers that predate Markdown input."""
+    return read_text(path)
 
 
 def split_episodes(paragraphs: list[str]) -> list[tuple[int, str, list[str]]]:
@@ -244,7 +252,8 @@ def split_episodes(paragraphs: list[str]) -> list[tuple[int, str, list[str]]]:
             if len(text) > 80 or text.endswith(tuple(COMPACT_SENTENCE_ENDINGS)):
                 continue
             seen_compact.add(episode)
-        starts.append((index, episode, text))
+        title = text.lstrip("#").strip() if text.startswith("#") else text
+        starts.append((index, episode, title))
     if not starts:
         return []
 
@@ -255,6 +264,4 @@ def split_episodes(paragraphs: list[str]) -> list[tuple[int, str, list[str]]]:
         end = starts[position + 1][0] if position + 1 < len(starts) else len(paragraphs)
         result.append((episode, title, paragraphs[start:end]))
     return result
-
-
 

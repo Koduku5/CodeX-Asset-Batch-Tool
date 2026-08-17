@@ -12,6 +12,10 @@ export const createTransactionPathSafety = ({
   journalName,
   stageRootName,
 }) => {
+  const journalParts = journalName.split("/");
+  const stageRootParts = stageRootName.split("/");
+  const beginsWith = (parts, prefix) => prefix.length <= parts.length
+    && prefix.every((part, index) => parts[index] === part);
   const assertOrdinaryDirectory = async (directory, label) => {
     let stat;
     try {
@@ -101,7 +105,7 @@ export const createTransactionPathSafety = ({
     }
     const portable = relative.split(path.sep).join("/");
     const parts = parseRelativePath(portable, "target");
-    if (parts[0] === journalName || parts[0] === stageRootName) {
+    if (beginsWith(parts, journalParts) || beginsWith(parts, stageRootParts)) {
       fail(`Transaction target overlaps protocol state: ${portable}`);
     }
     await assertSafePathComponents(cacheRoot, parts, "target");
@@ -109,7 +113,7 @@ export const createTransactionPathSafety = ({
   };
 
   const rejectOrphanedStageContent = async (cacheRoot) => {
-    const stageRoot = path.join(cacheRoot, stageRootName);
+    const stageRoot = path.join(cacheRoot, ...stageRootParts);
     let items;
     try {
       items = await fs.readdir(stageRoot);

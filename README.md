@@ -35,9 +35,9 @@ KA Asset Batch 是面向剧本资产生产的 Windows 桌面软件。它把项�
 
 ### 1.3 正常工作流程
 
-1. 新建项目，或把 `.txt` / `.docx` 剧本拖入监听页；拖入剧本会建立项目并保存原始剧本。
+1. 新建项目，或把 `.txt` / `.md` / `.docx` 剧本拖入监听页；拖入剧本会建立项目并保存原始剧本。
 2. 启动或继续任务后，监听页依次显示剧本切分、剧本分析累计、世界观总览、资产设定、Excel 制表和资产生成状态。继续任务由服务端从当前可信阶段规划剩余步骤；例如已经进入 Excel 阶段时只执行正式校验和制表，不会重新切分剧本或生成资产设定。
-3. 名称或别名身份冲突不会中断分集分析；候选会带完整事实草稿和首次需求顺序进入人工确认窗口。决定可以暂存、修订或撤销，最后再显式正式应用；来源、世界观或 revision 已变化时会拒绝旧决定。正式应用后固定脚本统一纳入、整理资产 ID，并自动续跑资产设定与 Excel。
+3. 全部单集候选并发完成后，固定脚本先按精确称呼连接候选，再让“跨集身份线索查找 Agent”读取 `ka-cross-episode-identity-recall` Skill，补充需要共同复核的组件和候选级别名；随后“主体身份与视觉形态分组 Agent”读取 `ka-asset-identity-visual-resolution` Skill，分别输出同一实体分组和视觉资产复用分组。脚本只在内存中构建无正式 ID 的临时实体索引，并为真正孤立或身份待定的候选生成最多一次完整 `RCASE` 重审。所有回执通过固定校验后，脚本才统一分配 `entityId`、`assetId` 并写入正式资产与证据账本。字段和逐步分工见 [单集候选到正式资产流程](docs/CANDIDATE-TO-FORMAL-ASSET-FLOW.md)。
 4. 每个项目拥有独立剧本、Cache、输出、队列和锁；切换当前项目或打开 Prompt Studio 不会停止后台任务，项目卡片会继续跟踪阶段切换和实际耗时。
 5. 打开“批量出图 / Prompt Studio”，选择制作风格、资产类别、出图限制、后端和各类别参考图。
 6. Prompt Studio 根据基础路由、参考图修饰器和 Agent 命中的条件分支生成最终 Prompt 与队列。
@@ -65,7 +65,7 @@ KA Asset Batch 是面向剧本资产生产的 Windows 桌面软件。它把项�
 - 继续与暂停：持久进度只表示可恢复游标，真实运行状态以项目执行租约为准。任务失败或空闲超时并释放租约后可继续但不可暂停；执行状态无法可信读取时两个动作都会安全禁用。
 - 资产拆分概览：角色、生物、群演、场景、道具数量。
 - 项目图库：打开当前项目独立图库，以瀑布流查看每个资产的 current 图片、历史版本和待审核返修图。
-- 剧本入口：拖入或选择 TXT/DOCX，创建项目并启动正式流水线。TXT 支持 UTF-8、UTF-16（含无 BOM 文本）和 GB18030；DOCX 读取正文、表格和文本框。单文件上限 200 MiB，来源最多 1,000 个文件、合计 1 GiB；覆盖旧剧本必须显式确认。
+- 剧本入口：拖入或选择 TXT/Markdown/DOCX，创建项目并启动正式流水线。TXT 与 Markdown 支持 UTF-8、UTF-16（含无 BOM 文本）和 GB18030；DOCX 读取正文、表格和文本框。单文件上限 200 MiB，来源最多 1,000 个文件、合计 1 GiB；覆盖旧剧本必须显式确认。
 - 任务隔离：同一窗口可观察多个独立项目；每个项目的后台进程、Cache、队列和锁互不覆盖。
 - 窗口响应性：项目列表和快照在业务内容未变化时不重复发布 React 状态；阶段计时由状态栏与流水线叶组件共享单一时钟订阅，避免根工作台每秒重渲染。
 
@@ -124,6 +124,7 @@ Prompt Studio 作为覆盖在监听窗口上的同窗口工作台。桌面壳会
 - 点击卡片可查看大图并分页加载历史版本。完整 Prompt 和返修意见只在打开具体图片版本后按 `imageId` 加载，支持一键复制；列表、索引和批量端点不会保存或返回整批完整 Prompt。
 - Codex 内置 ImageGen、Infinite Canvas API 普通出图和 canonical 目录中的历史 PNG 都会收录；新出图保存精确 Prompt，旧图按可恢复程度标为“重建”或“不可用”。
 - 支持单选或多选返修。首版对所选图片使用一条统一意见，每张图片分别作为自己任务的唯一参考图；原图始终保留，新 child 版本先进入待审核状态。
+- 角色主图可通过固定 `character-turnaround` 衍生预设生成正面、严格侧面和背面三视图；三视图使用独立 `turnaround` 用途分组，可继续返修，但不能误设为角色主图。
 - 返修批次持久化为 `queued → waiting_idle → dispatched → active → review/failed` 状态机；普通流水线或前序批次占锁时会等待，应用重启后仍可恢复，派发失败可在批次面板中重新派发。为避免重复 ImageGen，运行中任务只允许人工确认后恢复，不按静默时长自动重派。
 - 图库关闭且没有非终态返修批次时停止定时刷新；项目切换、打开图库、已知非终态批次或上次读取失败时仍按可见性策略刷新，避免空闲轮询，也不会漏掉恢复中的任务。
 - 用户在大图中显式“设为当前版本”后才更新图库逻辑 current。此操作不会替换 `输出/资产图/<类别>/<资产ID>_<名称>.png`，因此不改变既有 canonical 输出契约。
@@ -179,13 +180,30 @@ workspace/
 ├─ .shared-assets-source.json        # 公共资产来源指纹
 └─ projects/
    └─ <projectId>/
-      ├─ project.json
+      ├─ .ka/                         # 软件内部项目信封；不作为用户交付物
+      │  ├─ layout.json               # .ka 布局版本与 owner
+      │  ├─ project.json              # 项目身份与显示名称
+      │  └─ state/
+      │     ├─ gallery/、image-revisions/
+      │     └─ metrics/、prompt-studio/、agent-chat/
       ├─ 剧本/
-      ├─ cache/                       # 状态、指纹、分支匹配、队列、进度、锁
+      ├─ cache/
+      │  ├─ .layout.json
+      │  ├─ screenplay/
+      │  │  ├─ 元数据/{screenplay-manifest.json,阅读进度.json}
+      │  │  ├─ 单集原文/             # 不随分析改写的切分快照
+      │  │  ├─ 单集正式结果/         # 本集最终使用的正式资产完整副本
+      │  │  ├─ 累计记录/             # 正式资产唯一事实源与 Excel 输入
+      │  │  ├─ 身份消解/             # 候选、召回、案件、回执和证据账本
+      │  │  ├─ 待确认/、统计/、世界观/、视觉规格/
+      │  │  ├─ 出图/、交付/
+      │  │  └─ .runtime/             # 锁、事务与暂存
+      │  └─ 内置参考图/              # 图片与同目录索引
       ├─ 输出/                        # 世界观、资产 Excel、生成图片
-      ├─ scripts/                     # 受控流水线脚本快照
       └─ assets/                      # 当前项目使用的 Prompt/模板快照
 ```
+
+流水线脚本只有一份，固定来自软件目录 `engine/scripts/`；项目目录不再生成或保留 `scripts/` 副本。项目只保存自己的剧本、Cache、状态、资产快照和输出，因此升级脚本无需逐项目同步，也不会出现不同项目执行不同版本代码。`.ka/` 统一收纳项目身份与软件运行账本，图库成品仍在 `输出/资产图/`。旧项目根部的 `project.json` 与 `state/` 会通过独立 journal 和暂存目录搬入 `.ka/`；新旧副本并存时拒绝猜测覆盖。旧项目遗留的脚本副本会在项目空闲且存储迁移完成后安全移除；若存在活动锁或待恢复事务，则延后清理。
 
 项目 ID 由规范化名称和 SHA-256 短指纹生成；名称、文件名、大小、路径边界、符号链接和目录联接都会校验。Windows 路径授权以规范化真实根和稳定 root identity 为准；候选尚未创建时解析最近存在的祖先，项目根消失或恢复链经过目录联接/符号链接时 fail-closed。同一项目的剧本最终替换、pending 决策、流水线动作和 API 批次经过统一空闲/变更协调，不能在提交旧分析时并发换源。项目创建/删除、剧本覆盖、分类回滚、多文件记录、工作簿交付和 JSON 状态各自使用原子替换或带 journal 的恢复协议；恢复证据不足时明确 fail-closed，不把半完成目录伪装为正常项目。
 
@@ -195,7 +213,7 @@ workspace/
 
 ```mermaid
 flowchart TD
-  A["导入 TXT / DOCX"] --> B["来源指纹与剧本切分"]
+  A["导入 TXT / Markdown / DOCX"] --> B["来源指纹与剧本切分"]
   B --> C["Codex Agent 分集分析"]
   C --> D["跨集资产归并与世界观汇总"]
   D --> P{"存在待确认候选？"}
@@ -213,6 +231,8 @@ flowchart TD
   I --> K["Infinite Canvas API"]
   J --> L["图片落盘、进度回写、断点续跑"]
   K --> L
+  L --> M["不可变图库回执与版本可见"]
+  M --> N["角色三视图衍生与返修"]
 ```
 
 关键原则：
@@ -237,9 +257,15 @@ CodeX-Asset-Batch-Tool/
 │     ├─ commands/              # 固定命令入口
 │     ├─ lib/                   # 原子 IO、锁、协议、安全与运行时
 │     └─ pipeline/              # 切分、汇总、制表、队列和进度动作
-├─ skills/                      # 软件运行时内置的两套公共 Skill
-│  ├─ ka-script-pipeline/       # 剧本分析与最终队列，不调用 image_gen
-│  └─ ka-builtin-imagegen/      # Codex App 调度与逐项 ImageGen 执行
+├─ skills/                      # 软件运行时内置的六套公共 Skill
+│  ├─ .agents/skills/
+│  │  ├─ ka-episode-asset-analysis/ # SDK 原生发现并显式调用的单集资产候选提取
+│  │  ├─ ka-cross-episode-identity-recall/ # 跨集身份线索查找与候选别名补录
+│  │  ├─ ka-asset-identity-visual-resolution/ # 主体身份与视觉形态两层分组
+│  │  ├─ ka-world-overview-synthesis/ # 稳定世界观事实的分页汇总与一次修订
+│  │  ├─ ka-asset-visual-specs/ # SDK 原生发现并显式调用的单资产视觉规格装填
+│  │  └─ ka-builtin-imagegen/   # Codex App 调度与逐项 ImageGen 执行
+│  └─ registry.json             # 六套 Skill 的统一入口、revision 与内容指纹
 ├─ src/
 │  ├─ server/                   # 本地 API、项目隔离、编排、Catalog、后端服务
 │  └─ ui/
@@ -429,6 +455,8 @@ npm run check:codex-runtime
 
 `npm run check` 不会执行 `npm run check:codex-runtime`，也不会调用真实 ImageGen 或 Infinite Canvas API；这些外部闭环需要在具备账号和网络的验收环境单独进行。它也只检查打包脚本语法和契约，不会自动生成发行目录或安装程序。
 
+真实闭环验收必须另外保留剧本来源指纹、正式工作簿、工作簿注册队列、任务 claim、worker receipt、实际提示词证据、图库回执和最终图片哈希。最近一次单资产盲测已串通“剧本 → 工作簿 → 正式队列 → 主图 → `character-turnaround` 三视图 → 返修 → 图库”，完整范围与未执行的全量生产部分见 [`docs/MODULARIZATION-AUDIT.md`](docs/MODULARIZATION-AUDIT.md)。
+
 ### 7.3 构建发行目录
 
 发行构建必须明确提供三份输入，不能依赖 PATH 或某个开发者的 Codex 缓存：
@@ -529,7 +557,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\packaging\build-installer.
 1. 协议和通用 IO 放 `engine/scripts/lib/`，具体动作放 `engine/scripts/pipeline/`，固定入口放 `engine/scripts/commands/`。
 2. 由 `pipeline-task-runner.mjs` 注册明确动作；不允许前端传入任意脚本。
 3. 每项动作必须支持项目根边界、锁、幂等/恢复、原子写入和清晰失败状态。
-4. 更新软件级 `skills/ka-script-pipeline/SKILL.md`，不要把 Skill 复制进每个项目。
+4. 流水线编排属于宿主代码，更新对应的 `src/server/` 与 `engine/scripts/` 契约；模型语义只更新 `skills/.agents/skills/` 下对应的原生 Skill。单集候选提取使用 `ka-episode-asset-analysis`，跨集身份线索查找使用 `ka-cross-episode-identity-recall`，主体与视觉形态分组使用 `ka-asset-identity-visual-resolution`，世界观总览使用 `ka-world-overview-synthesis`，正式资产视觉规格装填使用 `ka-asset-visual-specs`。不要在 `skills/` 根或每个项目中另建 Skill 副本。
 
 ### 8.4 增加提示词路由/分支
 
@@ -610,5 +638,5 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\packaging\build-installer.
 - `docs/MODULARIZATION-AUDIT.md`：模块化完成标准、自动门禁和保留长模块说明。
 - `docs/DESKTOP-BRIDGE.md`：桌面令牌和 RPC 安全边界。
 - `desktop/README.md`：WPF/WebView2 生命周期与发布布局。
-- `skills/*/references/`：对应 Skill 在运行期必须读取的补充协议。
+- `skills/.agents/skills/*/references/`：对应 Skill 在运行期必须读取的补充协议。
 - `docs/reference/`：资产数据、提示词写法和 Infinite Canvas API 等开发参考，不参与运行。

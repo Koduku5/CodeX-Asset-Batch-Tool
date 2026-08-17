@@ -16,6 +16,7 @@ from pending_asset_contracts import (
 )
 from pending_asset_resolution import apply_staged_decisions
 from pipeline_protocol import recover_pending_transaction, transactional_commit_json
+from project_storage_layout import screenplay_storage_paths
 from screenplay_storage_layout import resolve_screenplay_cache_root
 from sync_episode_analysis import clean_text
 
@@ -88,6 +89,7 @@ def submit_decision(
     cache: Path | None = None,
 ) -> dict[str, object]:
     cache = cache if cache is not None else resolve_screenplay_cache_root(root)
+    paths = screenplay_storage_paths(cache)
     recover_pending_transaction(cache)
     discovered, episodes = load_progress(
         cache,
@@ -96,7 +98,7 @@ def submit_decision(
         payload.get("expectedWorldOverviewFingerprint"),
     )
     assert_no_downstream_artifacts(root, cache)
-    pending_path = cache / "待确认记录.json"
+    pending_path = paths.pending_records
     value = read_json(pending_path, "待确认记录")
     if not isinstance(value, list):
         fail("待确认记录.json 顶层必须是数组")

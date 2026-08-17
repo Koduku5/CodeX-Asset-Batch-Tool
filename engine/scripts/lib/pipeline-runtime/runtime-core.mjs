@@ -7,6 +7,14 @@ import { isPathWithinOrSame } from "./image-validation.mjs";
 export const IMAGE_BACKENDS = Object.freeze(["builtin", "api"]);
 export const MAX_EXCEL_CELL_CHARACTERS = 32_767;
 
+const ATOMIC_RENAME_RETRY_CODES = new Set(["EACCES", "EBUSY", "EPERM"]);
+const ATOMIC_RENAME_MAX_RETRIES = process.platform === "win32" ? 20 : 8;
+const ATOMIC_RENAME_RETRY_DELAY_MS = 25;
+const ATOMIC_RENAME_RETRY_DELAY_CEILING_MS = 500;
+const DIRECTORY_SYNC_UNSUPPORTED_CODES = new Set([
+  "EACCES", "EBADF", "EINVAL", "EISDIR", "ENOSYS", "ENOTSUP", "EPERM",
+]);
+
 export const cleanText = (value) => String(value ?? "").trim();
 export const isObject = (value) => value && typeof value === "object" && !Array.isArray(value);
 
@@ -160,7 +168,55 @@ export const readJsonFile = async (filePath, options = {}) => {
   return fallback;
 };
 
-export const writeJsonAtomic = async (filePath, value) => {
+const delay = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+
+const replaceAtomicFile = async (
+  temporary,
+  target,
+  {
+    renameImpl = fs.rename,
+    delayImpl = delay,
+    maxRetries = ATOMIC_RENAME_MAX_RETRIES,
+  } = {},
+) => {
+  for (let retry = 0; ; retry += 1) {
+    try {
+      await renameImpl(temporary, target);
+      return;
+    } catch (error) {
+      if (!ATOMIC_RENAME_RETRY_CODES.has(error?.code) || retry >= maxRetries) throw error;
+      await delayImpl(Math.min(
+        ATOMIC_RENAME_RETRY_DELAY_MS * (2 ** retry),
+        ATOMIC_RENAME_RETRY_DELAY_CEILING_MS,
+      ));
+    }
+  }
+};
+
+export const syncDirectoryBestEffort = async (
+  directory,
+  {
+    platform = process.platform,
+    openImpl = fs.open,
+  } = {},
+) => {
+  // Opening a directory handle can itself block child renames on Windows,
+  // where directory fsync is not a supported durability primitive.
+  if (platform === "win32") return false;
+  let handle;
+  try {
+    handle = await openImpl(directory, "r");
+    await handle.sync();
+    return true;
+  } catch (error) {
+    if (DIRECTORY_SYNC_UNSUPPORTED_CODES.has(error?.code)) return false;
+    throw error;
+  } finally {
+    await handle?.close().catch(() => {});
+  }
+};
+
+export const writeJsonAtomic = async (filePath, value, options = {}) => {
   const parentPath = path.dirname(filePath);
   await fs.mkdir(parentPath, { recursive: true });
   const parentStat = await fs.lstat(parentPath);
@@ -175,16 +231,8 @@ export const writeJsonAtomic = async (filePath, value) => {
     await handle.sync();
     await handle.close();
     handle = undefined;
-    await fs.rename(tempPath, filePath);
-    let directoryHandle;
-    try {
-      directoryHandle = await fs.open(parentPath, "r");
-      await directoryHandle.sync();
-    } catch {
-      // Directory fsync is unavailable on some Windows filesystems.
-    } finally {
-      await directoryHandle?.close().catch(() => {});
-    }
+    await replaceAtomicFile(tempPath, filePath, options);
+    await syncDirectoryBestEffort(parentPath);
   } catch (error) {
     await handle?.close().catch(() => {});
     await fs.rm(tempPath, { force: true }).catch(() => {});

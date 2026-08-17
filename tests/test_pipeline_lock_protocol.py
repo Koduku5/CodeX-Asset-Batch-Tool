@@ -171,6 +171,51 @@ class PipelineLockMutationGuardTests(unittest.TestCase):
             protocol.release_pipeline_lock(cache, replacement)
             self.assert_guard_clean(cache)
 
+    def test_release_retries_a_transient_windows_sharing_violation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            cache = Path(directory) / "cache"
+            lock = protocol.acquire_pipeline_lock(cache, "test", "transient-release")
+            original_unlink = Path.unlink
+            attempts = 0
+
+            def transient_unlink(target: Path, *args, **kwargs):
+                nonlocal attempts
+                if target.name == ".pipeline.lock" and attempts < 2:
+                    attempts += 1
+                    raise PermissionError("injected sharing violation")
+                return original_unlink(target, *args, **kwargs)
+
+            with patch.object(Path, "unlink", transient_unlink):
+                protocol.release_pipeline_lock(cache, lock)
+
+            self.assertEqual(2, attempts)
+            self.assertFalse((cache / ".pipeline.lock").exists())
+            self.assert_guard_clean(cache)
+
+    def test_release_retry_refuses_a_replaced_lock(self):
+        with tempfile.TemporaryDirectory() as directory:
+            cache = Path(directory) / "cache"
+            lock = protocol.acquire_pipeline_lock(cache, "test", "original-release")
+            lock_path = cache / ".pipeline.lock"
+            original_unlink = Path.unlink
+            injected = False
+
+            def replace_before_retry(target: Path, *args, **kwargs):
+                nonlocal injected
+                if target == lock_path and not injected:
+                    injected = True
+                    replacement = {**lock, "key": "replacement", "token": "replacement-token"}
+                    target.write_text(f"{json.dumps(replacement)}\n", encoding="utf-8")
+                    raise PermissionError("injected sharing violation")
+                return original_unlink(target, *args, **kwargs)
+
+            with patch.object(Path, "unlink", replace_before_retry):
+                with self.assertRaisesRegex(protocol.ProtocolError, "释放重试期间发生变化"):
+                    protocol.release_pipeline_lock(cache, lock)
+
+            self.assertEqual("replacement-token", protocol.read_json(lock_path)["token"])
+            self.assert_guard_clean(cache)
+
     def test_dead_mutation_guard_is_recovered(self):
         with tempfile.TemporaryDirectory() as directory:
             cache = Path(directory) / "cache"

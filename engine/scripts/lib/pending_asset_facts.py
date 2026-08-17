@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 
+from asset_coreference_contracts import UNSPECIFIED_VISUAL_SETTING
 from asset_record_validation import FACTION_CATEGORIES
 from pending_asset_contracts import fail
 from sync_episode_analysis import clean_text
@@ -27,7 +28,13 @@ def _merge_script_settings(left: object, right: object) -> str:
     clauses: list[object] = []
     for value in (left, right):
         clauses.extend(part for part in clean_text(value).split("；") if clean_text(part))
-    merged = "；".join(_unique_sorted(clauses))
+    concrete = [
+        clause for clause in clauses
+        if clean_text(clause) != UNSPECIFIED_VISUAL_SETTING
+    ]
+    merged = "；".join(_unique_sorted(concrete))
+    if not merged and any(clean_text(clause) == UNSPECIFIED_VISUAL_SETTING for clause in clauses):
+        merged = UNSPECIFIED_VISUAL_SETTING
     if not merged:
         fail("pending 形态合并后 scriptSetting 不得为空")
     return merged

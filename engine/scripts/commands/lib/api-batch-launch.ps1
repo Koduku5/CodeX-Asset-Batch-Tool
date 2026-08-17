@@ -38,9 +38,9 @@ try {
 
   Write-Host '正在检查运行环境，请稍候……' -ForegroundColor Cyan
   if ($isDirectoryRedraw) {
-    & $environmentCheck -ApiOnly
+    & $environmentCheck -ProjectRoot $projectRoot -ApiOnly
   } else {
-    & $environmentCheck
+    & $environmentCheck -ProjectRoot $projectRoot
   }
   if ($LASTEXITCODE -ne 0) {
     throw "运行环境检查失败，退出码：$LASTEXITCODE"
@@ -136,7 +136,7 @@ try {
   if ($isDirectoryRedraw) {
     if (-not $resume -and -not $activeRemote) {
       Write-Host '正在扫描原图文件夹并建立独立的批量重绘队列……' -ForegroundColor Cyan
-      & $nodeRunner $directoryRedrawQueueBuilder $skillRoot
+      & $nodeRunner -ProjectRoot $projectRoot $directoryRedrawQueueBuilder $projectRoot
       if ($LASTEXITCODE -ne 0) { throw "文件夹批量重绘队列建立失败，退出码：$LASTEXITCODE" }
       $newRedrawQueue = Get-Content -LiteralPath $directoryRedrawQueuePath -Raw -Encoding UTF8 | ConvertFrom-Json
       $newRedrawTotal = @($newRedrawQueue.items).Count
@@ -163,7 +163,7 @@ try {
     }
     $queueAction = if ($isLegacyReferenceRedraw) { '参考图重绘' } else { '出图' }
     Write-Host "正在校验 Excel 并建立 API $queueAction 队列……" -ForegroundColor Cyan
-    $queueArguments = @($queueBuilder, $skillRoot, '--api-prompts-env')
+    $queueArguments = @('-ProjectRoot', $projectRoot, $queueBuilder, $projectRoot, '--api-prompts-env')
     if ($isLegacyReferenceRedraw) { $queueArguments += '--reference-redraw' }
     & $nodeRunner @queueArguments
     if ($LASTEXITCODE -ne 0) { throw "出图队列建立失败，退出码：$LASTEXITCODE" }
@@ -172,7 +172,7 @@ try {
   }
 
   Write-Host "开始 $operationTitle。请保留此窗口，详细进度可在只读进度窗口查看。" -ForegroundColor Cyan
-  $batchArguments = @($batchRunner, $skillRoot)
+  $batchArguments = @($batchRunner, $projectRoot)
   if ($isDirectoryRedraw) { $batchArguments += '--directory-redraw' }
   if ($resume) { $batchArguments += '--resume' }
   if ($OnlyQueueKey) {

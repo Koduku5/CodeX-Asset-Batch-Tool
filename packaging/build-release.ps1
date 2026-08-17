@@ -184,7 +184,7 @@ foreach ($name in $forbidden) {
     }
 }
 
-$files = Get-ChildItem -LiteralPath $releaseRoot -Recurse -File | Sort-Object FullName
+$files = Get-ChildItem -LiteralPath $releaseRoot -Recurse -File -Force | Sort-Object FullName
 $requiredFiles = @(
     'KA.PromptStudio.exe',
     'runtime\node\node.exe',
@@ -212,9 +212,37 @@ $requiredFiles = @(
     'sidecar\engine\scripts\pipeline\get_next_image_revision_job.mjs',
     'sidecar\engine\scripts\pipeline\record_imagegen_prompt_evidence.mjs',
     'sidecar\engine\scripts\pipeline\update_image_revision_progress.mjs',
-    'sidecar\skills\ka-builtin-imagegen\SKILL.md',
-    'sidecar\skills\ka-builtin-imagegen\references\asset-type-rules.md',
-    'sidecar\skills\ka-builtin-imagegen\references\builtin-prompt-field-contract.md',
+    'sidecar\skills\.agents\skills\ka-episode-asset-analysis\SKILL.md',
+    'sidecar\skills\.agents\skills\ka-episode-asset-analysis\agents\openai.yaml',
+    'sidecar\skills\.agents\skills\ka-episode-asset-analysis\references\characters-extras.md',
+    'sidecar\skills\.agents\skills\ka-episode-asset-analysis\references\creatures.md',
+    'sidecar\skills\.agents\skills\ka-episode-asset-analysis\references\scenes.md',
+    'sidecar\skills\.agents\skills\ka-episode-asset-analysis\references\props.md',
+    'sidecar\skills\.agents\skills\ka-cross-episode-identity-recall\SKILL.md',
+    'sidecar\skills\.agents\skills\ka-cross-episode-identity-recall\agents\openai.yaml',
+    'sidecar\skills\.agents\skills\ka-cross-episode-identity-recall\references\characters-extras.md',
+    'sidecar\skills\.agents\skills\ka-cross-episode-identity-recall\references\creatures.md',
+    'sidecar\skills\.agents\skills\ka-cross-episode-identity-recall\references\props.md',
+    'sidecar\skills\.agents\skills\ka-cross-episode-identity-recall\references\alias-claims.md',
+    'sidecar\skills\.agents\skills\ka-asset-identity-visual-resolution\SKILL.md',
+    'sidecar\skills\.agents\skills\ka-asset-identity-visual-resolution\agents\openai.yaml',
+    'sidecar\skills\.agents\skills\ka-asset-identity-visual-resolution\references\characters-extras.md',
+    'sidecar\skills\.agents\skills\ka-asset-identity-visual-resolution\references\creatures.md',
+    'sidecar\skills\.agents\skills\ka-asset-identity-visual-resolution\references\scenes.md',
+    'sidecar\skills\.agents\skills\ka-asset-identity-visual-resolution\references\props.md',
+    'sidecar\skills\.agents\skills\ka-world-overview-synthesis\SKILL.md',
+    'sidecar\skills\.agents\skills\ka-world-overview-synthesis\agents\openai.yaml',
+    'sidecar\skills\.agents\skills\ka-asset-visual-specs\SKILL.md',
+    'sidecar\skills\.agents\skills\ka-asset-visual-specs\agents\openai.yaml',
+    'sidecar\skills\.agents\skills\ka-asset-visual-specs\references\characters.md',
+    'sidecar\skills\.agents\skills\ka-asset-visual-specs\references\creatures.md',
+    'sidecar\skills\.agents\skills\ka-asset-visual-specs\references\extras-npcs.md',
+    'sidecar\skills\.agents\skills\ka-asset-visual-specs\references\scenes.md',
+    'sidecar\skills\.agents\skills\ka-asset-visual-specs\references\props.md',
+    'sidecar\skills\.agents\skills\ka-builtin-imagegen\SKILL.md',
+    'sidecar\skills\.agents\skills\ka-builtin-imagegen\agents\openai.yaml',
+    'sidecar\skills\.agents\skills\ka-builtin-imagegen\references\asset-type-rules.md',
+    'sidecar\skills\.agents\skills\ka-builtin-imagegen\references\builtin-prompt-field-contract.md',
     'sidecar\skills\registry.json',
     'sidecar\dist\renderer\index.html',
     'sidecar\node_modules\@openai\codex-sdk\package.json',
@@ -249,9 +277,23 @@ try {
     $env:KA_PYTHON_RUNTIME = $previousGalleryPythonRuntime
 }
 $skillRegistry = Join-Path $sidecarRoot 'skills\registry.json'
-$imagegenSkill = Join-Path $sidecarRoot 'skills\ka-builtin-imagegen\SKILL.md'
-& $releaseNode -e 'const fs=process.getBuiltinModule(process.argv[1]),c=process.getBuiltinModule(process.argv[2]);const r=JSON.parse(fs.readFileSync(process.argv[3],process.argv[5]));const s=fs.readFileSync(process.argv[4],process.argv[5]).replaceAll(String.fromCharCode(13,10),String.fromCharCode(10));const x=r.skills[process.argv[6]];if(!x||!Number.isSafeInteger(x.revision)||x.revision<1||x.entry!==process.argv[9]||c.createHash(process.argv[7]).update(s).digest(process.argv[8])!==x.sha256)process.exit(1)' 'node:fs' 'node:crypto' $skillRegistry $imagegenSkill 'utf8' 'ka-builtin-imagegen' 'sha256' 'hex' 'ka-builtin-imagegen/SKILL.md'
-if ($LASTEXITCODE -ne 0) { throw 'Packaged ka-builtin-imagegen Skill fingerprint is invalid.' }
+$episodeAssetSkill = Join-Path $sidecarRoot 'skills\.agents\skills\ka-episode-asset-analysis\SKILL.md'
+$crossEpisodeIdentitySkill = Join-Path $sidecarRoot 'skills\.agents\skills\ka-cross-episode-identity-recall\SKILL.md'
+$identityVisualResolutionSkill = Join-Path $sidecarRoot 'skills\.agents\skills\ka-asset-identity-visual-resolution\SKILL.md'
+$worldOverviewSkill = Join-Path $sidecarRoot 'skills\.agents\skills\ka-world-overview-synthesis\SKILL.md'
+$assetVisualSpecSkill = Join-Path $sidecarRoot 'skills\.agents\skills\ka-asset-visual-specs\SKILL.md'
+$imagegenSkill = Join-Path $sidecarRoot 'skills\.agents\skills\ka-builtin-imagegen\SKILL.md'
+function Assert-PackagedSkillFingerprint {
+    param([string]$SkillPath, [string]$SkillName, [string]$Entry, [string]$FailureMessage)
+    & $releaseNode -e 'const fs=process.getBuiltinModule(process.argv[1]),c=process.getBuiltinModule(process.argv[2]);const r=JSON.parse(fs.readFileSync(process.argv[3],process.argv[5]));const s=fs.readFileSync(process.argv[4],process.argv[5]).replaceAll(String.fromCharCode(13,10),String.fromCharCode(10));const x=r.skills[process.argv[6]];if(!x||!Number.isSafeInteger(x.revision)||x.revision<1||x.entry!==process.argv[9]||c.createHash(process.argv[7]).update(s).digest(process.argv[8])!==x.sha256)process.exit(1)' 'node:fs' 'node:crypto' $skillRegistry $SkillPath 'utf8' $SkillName 'sha256' 'hex' $Entry
+    if ($LASTEXITCODE -ne 0) { throw $FailureMessage }
+}
+Assert-PackagedSkillFingerprint $episodeAssetSkill 'ka-episode-asset-analysis' '.agents/skills/ka-episode-asset-analysis/SKILL.md' 'Packaged native ka-episode-asset-analysis Skill fingerprint is invalid.'
+Assert-PackagedSkillFingerprint $crossEpisodeIdentitySkill 'ka-cross-episode-identity-recall' '.agents/skills/ka-cross-episode-identity-recall/SKILL.md' 'Packaged native ka-cross-episode-identity-recall Skill fingerprint is invalid.'
+Assert-PackagedSkillFingerprint $identityVisualResolutionSkill 'ka-asset-identity-visual-resolution' '.agents/skills/ka-asset-identity-visual-resolution/SKILL.md' 'Packaged native ka-asset-identity-visual-resolution Skill fingerprint is invalid.'
+Assert-PackagedSkillFingerprint $worldOverviewSkill 'ka-world-overview-synthesis' '.agents/skills/ka-world-overview-synthesis/SKILL.md' 'Packaged native ka-world-overview-synthesis Skill fingerprint is invalid.'
+Assert-PackagedSkillFingerprint $assetVisualSpecSkill 'ka-asset-visual-specs' '.agents/skills/ka-asset-visual-specs/SKILL.md' 'Packaged native ka-asset-visual-specs Skill fingerprint is invalid.'
+Assert-PackagedSkillFingerprint $imagegenSkill 'ka-builtin-imagegen' '.agents/skills/ka-builtin-imagegen/SKILL.md' 'Packaged native ka-builtin-imagegen Skill fingerprint is invalid.'
 if ($files.Count -lt 100) {
     throw "Release file count is unexpectedly low: $($files.Count)"
 }

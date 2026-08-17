@@ -16,6 +16,11 @@ import {
   releasePipelineLock
 } from '../../../engine/scripts/lib/pipeline-runtime/lock-protocol.mjs';
 import { exactKeys, fail } from './contracts.mjs';
+import {
+  PROJECT_STORAGE_LAYOUT_VERSION,
+  projectStorageLayoutVersionForScreenplayRoot,
+  screenplayStoragePaths
+} from '../../../engine/scripts/lib/project-storage-layout.mjs';
 
 export const CLASSIFICATION_LOCK_KIND = 'prompt_branch_classification';
 export const CLASSIFICATION_LOCK_KEY = 'prompt_routes';
@@ -23,6 +28,7 @@ export const CLASSIFICATION_TRANSACTION_VERSION = 1;
 export const CLASSIFICATION_JOURNAL_NAME = 'transaction.json';
 
 const STAGE_NAME_PATTERN = /^\.提示词分支分类-([A-Za-z0-9-]{8,80})$/u;
+const SESSION_TOKEN_PATTERN = /^[A-Za-z0-9-]{8,80}$/u;
 const MAX_JOURNAL_BYTES = 1024 * 1024;
 
 const outside = (root, candidate) => {
@@ -39,8 +45,21 @@ const lstatOrNull = async (target) => {
   }
 };
 
+const usesGroupedStages = (cacheRoot) => (
+  projectStorageLayoutVersionForScreenplayRoot(cacheRoot) === PROJECT_STORAGE_LAYOUT_VERSION
+);
+
+export const classificationStageRoot = (cacheRoot, sessionToken) => {
+  if (!SESSION_TOKEN_PATTERN.test(sessionToken)) {
+    fail('CLASSIFICATION_RECOVERY_REQUIRED', '提示词分支分类会话标记无效');
+  }
+  return usesGroupedStages(cacheRoot)
+    ? resolve(screenplayStoragePaths(cacheRoot).promptBranchStaging, sessionToken)
+    : resolve(cacheRoot, `.提示词分支分类-${sessionToken}`);
+};
+
 const safeStageRoot = (projectRoot, cacheRoot, sessionToken) => {
-  const target = resolve(cacheRoot, `.提示词分支分类-${sessionToken}`);
+  const target = classificationStageRoot(cacheRoot, sessionToken);
   if (outside(projectRoot, target)) {
     fail('CLASSIFICATION_RECOVERY_REQUIRED', '提示词分支分类恢复目录越出项目根');
   }
@@ -101,9 +120,17 @@ const replaceFromBackup = async (projectRoot, backup, target, sessionToken) => {
 };
 
 const cleanupOrphanStages = async (cacheRoot) => {
-  for (const entry of await readdir(cacheRoot, { withFileTypes: true })) {
-    if (entry.isDirectory() && STAGE_NAME_PATTERN.test(entry.name)) {
-      await rm(join(cacheRoot, entry.name), { recursive: true, force: true });
+  const grouped = usesGroupedStages(cacheRoot);
+  const container = grouped ? screenplayStoragePaths(cacheRoot).promptBranchStaging : cacheRoot;
+  let entries;
+  try { entries = await readdir(container, { withFileTypes: true }); } catch (error) {
+    if (error?.code === 'ENOENT') return;
+    throw error;
+  }
+  for (const entry of entries) {
+    const matches = grouped ? SESSION_TOKEN_PATTERN.test(entry.name) : STAGE_NAME_PATTERN.test(entry.name);
+    if (entry.isDirectory() && matches) {
+      await rm(join(container, entry.name), { recursive: true, force: true });
     }
   }
 };

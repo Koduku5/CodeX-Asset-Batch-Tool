@@ -38,6 +38,7 @@ import {
   renewImageGenerationExecutionSession,
 } from "../lib/image-job/execution-session.mjs";
 import { resolveScreenplayCacheRoot } from "../lib/screenplay-storage-layout.mjs";
+import { screenplayStoragePaths } from "../lib/project-storage-layout.mjs";
 import {
   IMAGEGEN_PROMPT_EVIDENCE_VERSION,
   assertImagegenPromptEvidenceMatchesClaim,
@@ -58,9 +59,10 @@ const { skillRoot, key, status, executionId } = parseImageProgressCommandArgumen
   process.argv.slice(2),
 );
 const cacheDir = await resolveScreenplayCacheRoot(skillRoot);
-const queuePath = path.join(cacheDir, "出图队列.json");
-const progressPath = path.join(cacheDir, "出图进度.json");
-const lockPath = path.join(cacheDir, ".pipeline.lock");
+const storage = screenplayStoragePaths(cacheDir);
+const queuePath = storage.imageQueue;
+const progressPath = storage.imageProgress;
+const lockPath = storage.pipelineLock;
 const builtinDefinitionPath = path.join(
   skillRoot,
   "assets",

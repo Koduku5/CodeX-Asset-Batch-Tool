@@ -14,6 +14,10 @@ import {
 
 const makeRoot = () => mkdtemp(path.join(os.tmpdir(), 'ka-project-index-'));
 const writeJson = (filename, value) => writeFile(filename, JSON.stringify(value, null, 2), 'utf8');
+const writeIsolatedMetadata = async (projectRoot, value) => {
+  await mkdir(path.join(projectRoot, '.ka'), { recursive: true });
+  await writeJson(path.join(projectRoot, '.ka', 'project.json'), value);
+};
 const scanMetadata = async (index) => (await index.scanResolvedProjects()).map(({ metadata }) => metadata);
 
 test('project ids use a bounded ASCII-only non-path grammar', () => {
@@ -76,10 +80,10 @@ test('enumeration accepts only direct safe project roots and whitelists displayN
     mkdir(path.join(projects, 'bad.name'), { recursive: true })
   ]);
   await Promise.all([
-    writeJson(path.join(projects, 'alpha', 'project.json'), {
+    writeIsolatedMetadata(path.join(projects, 'alpha'), {
       displayName: '甲项目', path: 'C:\\private', prompt: 'private prompt', pid: 1234
     }),
-    writeJson(path.join(projects, 'beta-2', 'project.json'), {
+    writeIsolatedMetadata(path.join(projects, 'beta-2'), {
       displayName: 'C:\\must-not-leak', password: 'private password'
     }),
     writeFile(path.join(projects, 'ordinary-file'), 'not a project', 'utf8')
@@ -171,11 +175,11 @@ test('resolution verification ignores displayName changes but rejects root repla
   context.after(() => rm(root, { recursive: true, force: true }));
   const projectRoot = path.join(root, 'projects', 'alpha');
   await mkdir(projectRoot, { recursive: true });
-  await writeJson(path.join(projectRoot, 'project.json'), { displayName: 'Alpha' });
+  await writeIsolatedMetadata(projectRoot, { displayName: 'Alpha' });
   const index = createProjectRootIndex(root, { includeLegacy: false });
   const [expected] = await index.scanResolvedProjects();
 
-  await writeJson(path.join(projectRoot, 'project.json'), { displayName: 'Renamed' });
+  await writeIsolatedMetadata(projectRoot, { displayName: 'Renamed' });
   assert.equal(await index.verifyProjectResolution(expected), true);
   assert.deepEqual(await index.verifyProjectResolutions([expected]), [true]);
 

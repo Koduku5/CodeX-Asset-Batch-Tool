@@ -7,12 +7,13 @@ import { Readable } from 'node:stream';
 import {
   MAX_SCREENPLAY_FILES,
   MAX_TOTAL_SCREENPLAY_BYTES,
+  SCREENPLAY_SUFFIXES,
   fail,
   sanitizeScreenplayFilename
 } from './contracts.mjs';
 import { assertPathInside, assertSafeTargetChain, lstatOrNull, samePath } from './path-safety.mjs';
 
-const SCREENPLAY_SUFFIXES = new Set(['.docx', '.txt']);
+const SCREENPLAY_SUFFIX_SET = new Set(SCREENPLAY_SUFFIXES);
 const IMPORT_JOURNAL_PATTERN = /^\.upload-journal-([0-9a-f-]{36})\.json$/u;
 const IMPORT_JOURNAL_STAGE_PATTERN = /^\.upload-journal-stage-([0-9a-f-]{36})\.tmp$/u;
 const IMPORT_TEMP_PATTERN = /^\.upload-([0-9a-f-]{36})\.tmp$/u;
@@ -249,7 +250,7 @@ export const validateScreenplayCollection = async ({
   let totalBytes = incomingSize;
   const entries = await readdir(screenplayRoot, { withFileTypes: true });
   for (const entry of entries) {
-    if (entry.name.startsWith('~$') || !SCREENPLAY_SUFFIXES.has(extname(entry.name).toLocaleLowerCase('en-US'))) {
+    if (entry.name.startsWith('~$') || !SCREENPLAY_SUFFIX_SET.has(extname(entry.name).toLocaleLowerCase('en-US'))) {
       continue;
     }
     const entryPath = join(screenplayRoot, entry.name);

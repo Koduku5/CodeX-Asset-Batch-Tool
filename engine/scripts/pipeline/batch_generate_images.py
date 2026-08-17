@@ -45,6 +45,7 @@ from api_batch.batch_lock import (  # noqa: E402
 )
 from api_batch.batch_workflow import BatchWorkflowConfig, run_batch  # noqa: E402
 from screenplay_storage_layout import resolve_screenplay_cache_root  # noqa: E402
+from project_storage_layout import screenplay_storage_paths  # noqa: E402
 
 
 PROCESS_START_TIME = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
@@ -120,19 +121,20 @@ def parse_args() -> tuple[Path, bool, str, bool]:
 
 SKILL_ROOT, RESUME, ONLY_KEY, DIRECTORY_REDRAW_MODE = parse_args()
 CACHE_DIR = resolve_screenplay_cache_root(SKILL_ROOT)
-DIRECTORY_REDRAW_CACHE_DIR = CACHE_DIR / "批量重绘"
+STORAGE = screenplay_storage_paths(CACHE_DIR)
+DIRECTORY_REDRAW_CACHE_DIR = STORAGE.directory_redraw
 QUEUE_PATH = (
     DIRECTORY_REDRAW_CACHE_DIR / "队列.json"
     if DIRECTORY_REDRAW_MODE
-    else CACHE_DIR / "出图队列.json"
+    else STORAGE.image_queue
 )
 PROGRESS_PATH = (
     DIRECTORY_REDRAW_CACHE_DIR / "进度.json"
     if DIRECTORY_REDRAW_MODE
-    else CACHE_DIR / "出图进度.json"
+    else STORAGE.image_progress
 )
-LOCK_PATH = CACHE_DIR / ".pipeline.lock"
-GUARD_PATH = CACHE_DIR / ".pipeline.api.guard"
+LOCK_PATH = STORAGE.pipeline_lock
+GUARD_PATH = STORAGE.api_guard
 IMAGE_OUTPUT_ROOT_PATH = SKILL_ROOT / "输出" / "资产图"
 IMAGE_OUTPUT_ROOT = IMAGE_OUTPUT_ROOT_PATH.resolve()
 

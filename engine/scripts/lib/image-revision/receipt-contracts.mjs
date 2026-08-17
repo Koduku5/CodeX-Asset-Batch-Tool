@@ -243,11 +243,15 @@ export const validateGalleryReceipt = (value) => {
   });
   validateFileRecord(value.file, FILE_KEYS, "图库输出文件");
   if (value.sourceFile !== null) validateFileRecord(value.sourceFile, SOURCE_FILE_KEYS, "图库源文件");
-  const expectedBlobPath = galleryBlobRelativePath(value.file.sha256);
+  const expectedBlobPaths = new Set([
+    galleryBlobRelativePath(value.file.sha256),
+    path.posix.join(".ka", "state", "gallery", "blobs", value.file.sha256.slice(0, 2), `${value.file.sha256}.png`),
+    path.posix.join("state", "gallery", "blobs", value.file.sha256.slice(0, 2), `${value.file.sha256}.png`),
+  ]);
   const blobPath = isV2
     ? toPosixRelativePath(value.blobPath, "图库 blob 路径")
     : null;
-  if (isV2 && blobPath !== expectedBlobPath) {
+  if (isV2 && !expectedBlobPaths.has(blobPath)) {
     throw new Error("图库 blobPath 与输出文件指纹不一致");
   }
   return Object.freeze({
@@ -375,7 +379,13 @@ export const writeGalleryReceiptImmutable = async (
   if (typeof syncReceiptDirectory !== "function") {
     throw new TypeError("syncReceiptDirectory must be a function");
   }
-  const receipt = validateGalleryReceipt(value);
+  const validatedReceipt = validateGalleryReceipt(value);
+  const receipt = validatedReceipt.version === GALLERY_RECEIPT_VERSION
+    ? Object.freeze({
+        ...validatedReceipt,
+        blobPath: galleryBlobRelativePath(validatedReceipt.file.sha256, paths),
+      })
+    : validatedReceipt;
   const output = resolveProjectRelativePath(paths, receipt.outputPath, "图库输出路径");
   await assertSafeOutputPath(paths.imageOutputRoot, output.absolute, { targetMayBeMissing: false });
   const blob = await installGalleryBlob({
@@ -390,9 +400,9 @@ export const writeGalleryReceiptImmutable = async (
     const source = resolveRevisionSourcePath(paths, receipt.sourceFile.path);
     await assertSafeOutputPath(source.allowedRoot, source.absolute, { targetMayBeMissing: false });
   }
-  await assertSafeOutputPath(paths.cacheDir, paths.galleryReceiptRoot);
+  await assertSafeOutputPath(paths.galleryRoot, paths.galleryReceiptRoot);
   await fs.mkdir(paths.galleryReceiptRoot, { recursive: true });
-  await assertSafeOutputPath(paths.cacheDir, paths.galleryReceiptRoot);
+  await assertSafeOutputPath(paths.galleryRoot, paths.galleryReceiptRoot);
   const targetPath = path.join(paths.galleryReceiptRoot, `${receipt.imageId}.json`);
   await assertSafeOutputPath(paths.galleryReceiptRoot, targetPath);
   try {

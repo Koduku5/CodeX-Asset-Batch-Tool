@@ -1,0 +1,7 @@
+interface:
+  display_name: "单资产视觉规格装填"
+  short_description: "依据正式资产事实与世界上下文补全可制作的确定视觉规格"
+  default_prompt: "使用 $ka-asset-visual-specs 为下面这一个正式资产 JSON 生成视觉规格，并按本次调用提供的 output schema 返回结果。"
+
+policy:
+  allow_implicit_invocation: false

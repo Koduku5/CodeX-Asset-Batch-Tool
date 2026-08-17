@@ -100,10 +100,10 @@ export function WorkbenchProjectPanel({ studio }: { studio: WorkbenchProjectPane
             </div>
           </div>
           <div>
-            <input ref={fileInputRef} className="sr-only" type="file" accept=".txt,.docx" aria-label="导入剧本文件" onChange={(event) => event.target.files?.[0] && createFromScreenplay(event.target.files[0])} />
+            <input ref={fileInputRef} className="sr-only" type="file" accept=".txt,.md,.docx" aria-label="导入剧本文件" onChange={(event) => event.target.files?.[0] && createFromScreenplay(event.target.files[0])} />
             <button type="button" disabled={busyAction === "screenplay-project"} onClick={() => fileInputRef.current?.click()} onDragOver={(event) => event.preventDefault()} onDrop={(event) => { event.preventDefault(); const file = event.dataTransfer.files?.[0]; if (file) createFromScreenplay(file) }} className="flex min-h-24 w-full items-center gap-3 rounded-xl border border-dashed bg-muted/15 px-4 text-left transition-colors hover:border-primary/45 hover:bg-primary/5 disabled:opacity-50">
               <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-background shadow-sm ring-1 ring-border">{busyAction === "screenplay-project" ? <LoaderCircle className="size-4 animate-spin text-primary" /> : <Upload className="size-4 text-primary" />}</span>
-              <span className="min-w-0"><span className="block text-sm font-medium">拖入 TXT / DOCX 剧本</span><span className="mt-1 block text-[11px] leading-relaxed text-muted-foreground">自动以剧本名新建独立项目</span></span>
+              <span className="min-w-0"><span className="block text-sm font-medium">拖入 TXT / Markdown / DOCX 剧本</span><span className="mt-1 block text-[11px] leading-relaxed text-muted-foreground">自动以剧本名新建独立项目</span></span>
             </button>
           </div>
         </div>

@@ -177,14 +177,15 @@ test('external asset registration marks unrun pipeline stages as skipped and wai
   });
 });
 
-test('screenplay source lists only direct TXT and DOCX names and follows safe reading-source order', async (context) => {
+test('screenplay source lists only direct TXT, Markdown, and DOCX names and follows safe reading-source order', async (context) => {
   const root = await makeRoot(); context.after(() => rm(root, { recursive: true, force: true }));
   await mkdir(path.join(root, '剧本'), { recursive: true });
   await mkdir(path.join(root, 'cache'), { recursive: true });
   await Promise.all([
     writeFile(path.join(root, '剧本', '第一部.txt'), 'private screenplay body one', 'utf8'),
     writeFile(path.join(root, '剧本', '第二部.docx'), 'private screenplay body two', 'utf8'),
-    writeFile(path.join(root, '剧本', '说明.md'), 'not a screenplay', 'utf8'),
+    writeFile(path.join(root, '剧本', '第三部.md'), 'private screenplay body three', 'utf8'),
+    writeFile(path.join(root, '剧本', '说明.pdf'), 'not a screenplay', 'utf8'),
     mkdir(path.join(root, '剧本', '假文件.txt')),
     writeJson(root, 'cache/阅读进度.json', {
       status: 'not_started',
@@ -197,15 +198,15 @@ test('screenplay source lists only direct TXT and DOCX names and follows safe re
   assert.deepEqual(snapshot.screenplay, {
     known: true,
     state: 'multiple',
-    count: 2,
-    files: ['第二部.docx', '第一部.txt'],
+    count: 3,
+    files: ['第二部.docx', '第三部.md', '第一部.txt'],
     filename: '第二部.docx',
-    label: '第二部.docx 等 2 个文件',
+    label: '第二部.docx 等 3 个文件',
     truncated: false
   });
   assert.equal(snapshot.source.files.screenplays.state, 'directory');
   const serialized = JSON.stringify(snapshot);
-  for (const secret of ['private screenplay body one', 'private screenplay body two', 'must-not-be-exposed', '../outside.txt']) {
+  for (const secret of ['private screenplay body one', 'private screenplay body two', 'private screenplay body three', 'must-not-be-exposed', '../outside.txt']) {
     assert.equal(serialized.includes(secret), false);
   }
 });
@@ -291,7 +292,8 @@ test('parallel analysis snapshot exposes readable candidate and coreference prog
     phase: 'candidate_extraction',
     candidate: { completed: 1, total: 3 },
     activeEpisodes: [2, 3],
-    coreference: { status: 'not_started', completed: 0, total: 0 }
+    coreference: { status: 'not_started', completed: 0, total: 0 },
+    residual: { status: 'not_started', completed: 0, total: 0 }
   });
   assert.equal(candidateStage.currentEpisode, null);
   assert.equal(candidateSnapshot.pipeline.currentTask.label, '候选提取 1/3 集');
@@ -309,6 +311,58 @@ test('parallel analysis snapshot exposes readable candidate and coreference prog
   const resolverStage = resolverSnapshot.pipeline.stages.find((stage) => stage.id === 'analysis');
   assert.deepEqual(resolverStage.progress, { mode: 'determinate', done: 3, total: 7 });
   assert.equal(resolverSnapshot.pipeline.currentTask.label, '身份与视觉形态 3/7 案件');
+
+  await writeJson(root, 'cache/阅读进度.json', {
+    status: 'in_progress', analysisProtocolVersion: 2,
+    analysisPhase: 'residual_review',
+    discoveredEpisodes: [1, 2, 3], completedEpisodes: [],
+    candidateCompletedEpisodes: [1, 2, 3], activeEpisodes: [],
+    coreferenceStatus: 'ready_to_finalize', coreferenceCaseTotal: 7,
+    coreferenceCompletedCaseCount: 7,
+    residualStatus: 'preparing', residualCaseTotal: 0,
+    residualCompletedCaseCount: 0,
+    pipelineStartedAt: '2026-08-03T00:00:00.000Z', currentEpisode: null
+  });
+  const legacyResidualTargetingSnapshot = validateWorkbenchSnapshot(await getSnapshot(root));
+  const residualTargetingStage = legacyResidualTargetingSnapshot.pipeline.stages.find(
+    (stage) => stage.id === 'analysis'
+  );
+  assert.equal(residualTargetingStage.analysisDetail.phase, 'residual_targeting');
+  assert.deepEqual(residualTargetingStage.progress, { mode: 'indeterminate' });
+  assert.equal(legacyResidualTargetingSnapshot.pipeline.currentTask.label, '残余目标生成');
+
+  await writeJson(root, 'cache/阅读进度.json', {
+    status: 'in_progress', analysisProtocolVersion: 2,
+    analysisPhase: 'residual_resolution',
+    discoveredEpisodes: [1, 2, 3], completedEpisodes: [],
+    candidateCompletedEpisodes: [1, 2, 3], activeEpisodes: [],
+    coreferenceStatus: 'ready_to_finalize', coreferenceCaseTotal: 7,
+    coreferenceCompletedCaseCount: 7,
+    residualStatus: 'in_progress', residualCaseTotal: 4,
+    residualCompletedCaseCount: 2,
+    pipelineStartedAt: '2026-08-03T00:00:00.000Z', currentEpisode: null
+  });
+  const residualResolverSnapshot = await getSnapshot(root);
+  const residualResolverStage = residualResolverSnapshot.pipeline.stages.find((stage) => stage.id === 'analysis');
+  assert.deepEqual(residualResolverStage.progress, { mode: 'determinate', done: 2, total: 4 });
+  assert.equal(residualResolverSnapshot.pipeline.currentTask.label, '残余身份与视觉形态 2/4 案件');
+
+  await writeJson(root, 'cache/阅读进度.json', {
+    status: 'complete', analysisProtocolVersion: 2,
+    analysisPhase: 'complete',
+    discoveredEpisodes: [1, 2, 3], completedEpisodes: [1, 2, 3],
+    candidateCompletedEpisodes: [1, 2, 3], activeEpisodes: [],
+    coreferenceStatus: 'pending_review', coreferenceCaseTotal: 7,
+    coreferenceCompletedCaseCount: 7,
+    residualStatus: 'complete', residualCaseTotal: 4,
+    residualCompletedCaseCount: 4,
+    pipelineStartedAt: '2026-08-03T00:00:00.000Z', currentEpisode: null
+  });
+  const completedSnapshot = validateWorkbenchSnapshot(await getSnapshot(root));
+  const completedAnalysisStage = completedSnapshot.pipeline.stages.find(
+    (stage) => stage.id === 'analysis'
+  );
+  assert.equal(completedAnalysisStage.analysisDetail.residual.status, 'complete');
 });
 
 test('a live pipeline lease is distinct from resumable progress and supplies server controls', async (context) => {

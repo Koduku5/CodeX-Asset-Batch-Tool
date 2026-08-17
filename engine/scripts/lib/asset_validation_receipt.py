@@ -10,11 +10,12 @@ from pathlib import Path, PurePosixPath
 
 from asset_record_validation import VALIDATION_RECEIPT_VERSION, VALIDATOR_PROTOCOL_VERSION
 from pipeline_protocol import atomic_write_json
+from project_storage_layout import screenplay_storage_paths
 from screenplay_storage_layout import resolve_screenplay_cache_root
 from world_records_protocol import canonical_sha256
 
 
-VALIDATION_INPUT_MANIFEST_VERSION = 2
+VALIDATION_INPUT_MANIFEST_VERSION = 3
 VALIDATION_INPUT_MANIFEST_PATH = Path(__file__).with_name("asset_validation_inputs.json")
 
 
@@ -38,6 +39,19 @@ def fixed_validation_input_paths(root: Path, cache: Path | None = None) -> list[
     ):
         raise RuntimeError("资产校验输入清单路径必须是非空且不重复的字符串")
     cache_root = cache if cache is not None else resolve_screenplay_cache_root(root)
+    paths = screenplay_storage_paths(cache_root)
+    actual_by_canonical = {
+        "元数据/screenplay-manifest.json": paths.manifest,
+        "元数据/阅读进度.json": paths.reading_progress,
+        "待确认/记录.json": paths.pending_records,
+        "世界观/分页进度.json": paths.world_pagination_progress,
+        "世界观/总览.json": paths.world_overview,
+        "视觉规格/回填进度.json": paths.visual_spec_progress,
+        **{
+            f"累计记录/{name}记录.json": paths.cumulative_records / f"{name}记录.json"
+            for name in ("世界观", "角色", "生物", "群演", "场景", "道具")
+        },
+    }
     fixed: list[Path] = []
     for relative in relative_paths:
         candidate = PurePosixPath(relative)
@@ -47,16 +61,20 @@ def fixed_validation_input_paths(root: Path, cache: Path | None = None) -> list[
             or any(part in {"", ".", ".."} for part in candidate.parts)
         ):
             raise RuntimeError(f"资产校验输入清单路径不安全：{relative}")
-        fixed.append(cache_root.joinpath(*candidate.parts))
+        try:
+            fixed.append(actual_by_canonical[relative])
+        except KeyError:
+            raise RuntimeError(f"资产校验输入清单包含未知逻辑路径：{relative}") from None
     return fixed
 
 
 def validation_input_paths(root: Path, cache: Path | None = None) -> list[Path]:
     cache = cache if cache is not None else resolve_screenplay_cache_root(root)
+    paths = screenplay_storage_paths(cache)
     fixed = fixed_validation_input_paths(root, cache)
     discovered = []
     try:
-        progress = json.loads((cache / "阅读进度.json").read_text(encoding="utf-8-sig"))
+        progress = json.loads(paths.reading_progress.read_text(encoding="utf-8-sig"))
         if isinstance(progress, dict) and isinstance(progress.get("discoveredEpisodes"), list):
             discovered = [
                 value
@@ -66,9 +84,9 @@ def validation_input_paths(root: Path, cache: Path | None = None) -> list[Path]:
     except (OSError, json.JSONDecodeError):
         pass
     episode_paths = [
-        cache / directory / f"第{episode:03d}集.json"
+        directory / f"第{episode:03d}集.json"
         for episode in discovered
-        for directory in ("单集原文", "单集分析")
+        for directory in (paths.episode_originals, paths.episode_results)
     ]
     sources = []
     screenplay = root / "剧本"
@@ -133,8 +151,9 @@ def write_validation_receipt(
     cache: Path | None = None,
 ) -> None:
     cache_root = cache if cache is not None else resolve_screenplay_cache_root(root)
+    paths = screenplay_storage_paths(cache_root)
     atomic_write_json(
-        cache_root / ".validation_receipt.json",
+        paths.validation_receipt,
         {
             "version": VALIDATION_RECEIPT_VERSION,
             "validatorProtocolVersion": VALIDATOR_PROTOCOL_VERSION,

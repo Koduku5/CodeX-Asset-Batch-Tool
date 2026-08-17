@@ -48,7 +48,7 @@ export const uniqueId = (prefix: string) => `${prefix}-${Date.now().toString(36)
 export const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value)) as T
 
 export const projectNameFromScreenplay = (filename: string) => {
-  const withoutExtension = filename.replace(/\.(?:txt|docx)$/iu, "")
+  const withoutExtension = filename.replace(/\.(?:txt|md|docx)$/iu, "")
   const safe = withoutExtension
     .normalize("NFC")
     .replace(/[\u0000-\u001f\u007f<>:"/\\|?*]+/gu, "-")

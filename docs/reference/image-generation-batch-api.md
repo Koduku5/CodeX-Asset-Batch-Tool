@@ -1,6 +1,6 @@
 # 图片生成批量任务 API 使用指南
 
-> 本 Skill 有两套互不覆盖的正式任务状态：普通 API 资产出图使用 `cache/出图队列.json` 和 `cache/出图进度.json`；用户自行选择目录的 API 批量重绘使用 `cache/批量重绘/队列.json` 和 `cache/批量重绘/进度.json`。两种模式共用 API 执行能力和流水线锁，但不得混写队列或进度。
+> 本 Skill 有两套互不覆盖的正式任务状态：普通 API 资产出图使用 `cache/screenplay/出图/队列.json` 和 `cache/screenplay/出图/进度.json`；用户自行选择目录的 API 批量重绘使用 `cache/screenplay/出图/批量重绘/队列.json` 和 `cache/screenplay/出图/批量重绘/进度.json`。两种模式共用 API 执行能力和流水线锁，但不得混写队列或进度。
 
 本文面向需要通过 HTTP 批量执行图片生成任务的程序或 AI Agent，覆盖以下完整流程：
 
@@ -705,8 +705,8 @@ image_upload_save_failed
 不勾选批量重绘时，现有普通 API 出图逻辑保持不变：
 
 1. API 窗口显示角色、生物、群演、场景、道具五类模板，生物固定放在角色后。
-2. [`scripts/pipeline/build_image_queue.mjs`](../../engine/scripts/pipeline/build_image_queue.mjs) 读取 `cache/累计记录/` 下五类正式 JSON，并要求当前 `cache/.validation_receipt.json` 与所有校验输入仍完全一致；按“对应模板 + 空行 + JSON 中的 productionNotes”生成每项最终 Prompt。Excel 是交付视图，手工修改 Excel 不会反向进入出图队列。
-3. 任务写入 `cache/出图队列.json`，远端与下载状态写入 `cache/出图进度.json`。
+2. [`scripts/pipeline/build_image_queue.mjs`](../../engine/scripts/pipeline/build_image_queue.mjs) 读取 `cache/screenplay/累计记录/` 下五类正式 JSON，并要求当前 `cache/screenplay/交付/validation-receipt.json` 与所有校验输入仍完全一致；按“对应模板 + 空行 + JSON 中的 productionNotes”生成每项最终 Prompt。Excel 是交付视图，手工修改 Excel 不会反向进入出图队列。
+3. 任务写入 `cache/screenplay/出图/队列.json`，远端与下载状态写入 `cache/screenplay/出图/进度.json`。
 4. [`scripts/pipeline/batch_generate_images.py`](../../engine/scripts/pipeline/batch_generate_images.py) 登录、有限并发提交、轮询、校验并原子保存 PNG；整批完成后按现有协议合并画布节点。
 
 普通出图与旧 `reference_redraw` 恢复任务都禁止覆盖未被当前状态绑定的目标文件。新远端提交要求目标不存在并保存缺失基线；下载完成后先持久化候选文件的大小和 SHA-256，再以“不替换已有路径”的方式发布。进程若在发布与状态提交之间中断，只有目标内容与该候选指纹完全一致时才能自动认领；旧状态缺少候选证据或用户在期间放入了文件时停止恢复，不猜测文件归属。
@@ -739,7 +739,7 @@ cache/批量重绘/队列.json
 cache/批量重绘/进度.json
 ```
 
-队列的 `operation` 固定为 `directory_redraw`。Python 执行器以 `--directory-redraw` 读取这组文件，逐项上传一张原图并把返回 URL 作为 `images` 提交；远端任务、下载和失败状态只写入专用进度，不得改写普通 `cache/出图队列.json` 或 `cache/出图进度.json`。目录批量重绘不进行画布合并。
+队列的 `operation` 固定为 `directory_redraw`。Python 执行器以 `--directory-redraw` 读取这组文件，逐项上传一张原图并把返回 URL 作为 `images` 提交；远端任务、下载和失败状态只写入专用进度，不得改写普通 `cache/screenplay/出图/队列.json` 或 `cache/screenplay/出图/进度.json`。目录批量重绘不进行画布合并。
 
 相同未完成批次再次启动时，原图目录、结果目录、统一 Prompt 和 API 非密钥配置必须保持一致；匹配的 `request_id`、`task_id` 和逐项进度继续使用。输入发生变化时，不得覆盖可恢复状态或为状态不明的任务重复提交。过去由 `operation=reference_redraw` 表示的资产 ID 绑定重绘只保留为已有未完成任务的隐藏恢复兼容，用户界面不再建立这种队列。
 
@@ -757,11 +757,11 @@ API 服务地址必须是完整的 `http://` 或 `https://` 地址，可以包�
 
 普通资产进度中的 `attemptLedger` 分别保存 `builtin` 与 `api` 的 `inputFingerprint`、`attempts`、`lastError` 和 `updatedAt`。切换出图后端时必须保留另一后端账本；重新切回 API 仍沿用此前 API 已消耗的次数，不能借切换绕过两次上限。只有 API 输入指纹变化时才重置 API 项，内置提示词指纹变化时只重置内置项。旧版只有顶层 `backend`、`attempts` 的状态在首次读取时按当前后端懒迁移；目录批量重绘只有 API 后端，继续使用原单账本结构。
 
-结果图只允许从 `BASE_URL` 同源地址下载，下载请求不携带 JWT。Python 执行器的 API 与图片请求只允许同源重定向，跨主机、端口、协议或 HTTPS 降级均拒绝；配置窗口中的连接、项目和模型探测更严格，任何 30x 都拒绝。两种 API 模式共用 `.pipeline.lock` 和隐藏 API 独占锁，因此普通资产出图、目录批量重绘及各自恢复任务不能并发运行。不要手工删除锁文件。
+结果图只允许从 `BASE_URL` 同源地址下载，下载请求不携带 JWT。Python 执行器的 API 与图片请求只允许同源重定向，跨主机、端口、协议或 HTTPS 降级均拒绝；配置窗口中的连接、项目和模型探测更严格，任何 30x 都拒绝。两种 API 模式共用 `cache/screenplay/.runtime/locks/pipeline.json` 和 API 独占锁，因此普通资产出图、目录批量重绘及各自恢复任务不能并发运行。不要手工删除锁文件。
 
 清空 Cache 时只把 `cache/批量重绘/队列.json` 和 `cache/批量重绘/进度.json` 恢复为空状态。原图目录和结果目录位于用户指定位置，不属于 Skill Cache 或交付输出；清空 Cache 不得压缩备份、删除、移动或修改这些外部目录中的任何文件。
 
-普通模式的画布更新失败仍只记录在 `cache/出图进度.json` 的 `apiBatch` 中，不改变已经下载并校验通过的图片。目录批量重绘没有画布同步阶段，其进度窗口直接依据专用队列和进度显示完成、运行、重试、失败及跳过项。
+普通模式的画布更新失败仍只记录在 `cache/screenplay/出图/进度.json` 的 `apiBatch` 中，不改变已经下载并校验通过的图片。目录批量重绘没有画布同步阶段，其进度窗口直接依据专用队列和进度显示完成、运行、重试、失败及跳过项。
 
 ## 12. 实现依据
 

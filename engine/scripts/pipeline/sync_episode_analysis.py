@@ -43,6 +43,7 @@ from screenplay_storage_layout import (  # noqa: E402
     ScreenplayStorageLayoutError,
     resolve_screenplay_cache_root,
 )
+from project_storage_layout import screenplay_storage_paths  # noqa: E402
 
 
 REQUIRED_ASSET_FIELDS = {
@@ -235,8 +236,9 @@ def main() -> None:
 
 
 def run_sync(root: Path, source_files: list[Path], episode: int, cache: Path) -> None:
+    storage = screenplay_storage_paths(cache)
     recover_pending_transaction(cache)
-    progress = read_json(cache / "阅读进度.json", "阅读进度")
+    progress = read_json(storage.reading_progress, "阅读进度")
     if not isinstance(progress, dict):
         fail("阅读进度.json 顶层必须是对象")
     session_token = clean_text(progress.get("currentSessionToken"))
@@ -261,8 +263,8 @@ def run_sync(root: Path, source_files: list[Path], episode: int, cache: Path) ->
     if progress.get("status") != "in_progress" or progress.get("currentEpisode") != episode:
         fail(f"第{episode}集尚未执行 start，不能同步单集分析")
 
-    raw_path = cache / "单集原文" / f"第{episode:03d}集.json"
-    analysis_path = cache / "单集分析" / f"第{episode:03d}集.json"
+    raw_path = storage.episode_originals / f"第{episode:03d}集.json"
+    analysis_path = storage.episode_results / f"第{episode:03d}集.json"
     raw = read_json(raw_path, "单集原文")
     analysis = read_json(analysis_path, "单集分析")
     if not isinstance(raw, dict) or not isinstance(analysis, dict):
@@ -351,7 +353,7 @@ def run_sync(root: Path, source_files: list[Path], episode: int, cache: Path) ->
         if len(set(names)) != len(names):
             fail(f"assets.{category} 中存在重复 assetName")
 
-    registry = cache / "累计记录"
+    registry = storage.cumulative_records
     existing: dict[str, list[dict[str, object]]] = {}
     target_values: dict[Path, object] = {}
     for category, filename in CATEGORY_FILES.items():
@@ -372,7 +374,7 @@ def run_sync(root: Path, source_files: list[Path], episode: int, cache: Path) ->
         ]
     ensure_no_exact_identity_conflicts(existing)
     protect_first_requirement(existing, incoming, episode)
-    pending_path = cache / "待确认记录.json"
+    pending_path = storage.pending_records
     pending_records = read_json(pending_path, "待确认记录.json")
     if not isinstance(pending_records, list):
         fail("待确认记录.json 顶层必须是数组")

@@ -118,7 +118,7 @@ test('initialization and project creation write only below softwareRoot while pa
   assert.match(created.projectId, PROJECT_ID_PATTERN);
   assert.equal(created.projectId, projectIdFromDisplayName('高速公路测试'));
   assert.equal(created.projectRoot.startsWith(fixture.softwareRoot), true);
-  assert.deepEqual(JSON.parse(await readFile(join(created.projectRoot, 'project.json'), 'utf8')), {
+  assert.deepEqual(JSON.parse(await readFile(join(created.projectRoot, '.ka', 'project.json'), 'utf8')), {
     schemaVersion: 1,
     projectId: created.projectId,
     displayName: '高速公路测试',
@@ -127,15 +127,47 @@ test('initialization and project creation write only below softwareRoot while pa
   for (const directoryName of ['剧本', 'cache', '输出']) {
     assert.equal((await lstat(join(created.projectRoot, directoryName))).isDirectory(), true);
   }
+  assert.deepEqual(JSON.parse(await readFile(join(created.projectRoot, '.ka', 'layout.json'), 'utf8')), {
+    version: 1,
+    owner: 'ka-project-envelope'
+  });
+  assert.equal((await lstat(join(created.projectRoot, '.ka', 'state'))).isDirectory(), true);
+  assert.equal(await lstat(join(created.projectRoot, 'project.json')).catch(() => null), null);
+  assert.equal(await lstat(join(created.projectRoot, 'state')).catch(() => null), null);
   assert.deepEqual(await treeDigest(fixture.packageRoot), packageBefore);
   assert.deepEqual((await fixture.workspace.listProjects()).map(({ projectId }) => projectId), [created.projectId]);
+});
+
+test('initialization safely adopts legacy root metadata and state into .ka', async (t) => {
+  const fixture = await createFixture(t);
+  const projectRoot = join(fixture.softwareRoot, 'workspace', 'projects', 'legacy-project');
+  await Promise.all([
+    mkdir(join(projectRoot, '剧本'), { recursive: true }),
+    mkdir(join(projectRoot, 'cache', 'screenplay'), { recursive: true }),
+    mkdir(join(projectRoot, '输出'), { recursive: true }),
+    mkdir(join(projectRoot, 'state', 'gallery'), { recursive: true })
+  ]);
+  await writeFile(join(projectRoot, 'project.json'), `${JSON.stringify({
+    schemaVersion: 1,
+    projectId: 'legacy-project',
+    displayName: '旧项目',
+    createdAt: '2026-08-01T00:00:00.000Z'
+  }, null, 2)}\n`, 'utf8');
+  await writeFile(join(projectRoot, 'state', 'gallery', 'keep.json'), '{"keep":true}\n', 'utf8');
+
+  await fixture.workspace.initialize();
+
+  assert.equal((await fixture.workspace.getProject('legacy-project')).displayName, '旧项目');
+  assert.equal(await readFile(join(projectRoot, '.ka', 'state', 'gallery', 'keep.json'), 'utf8'), '{"keep":true}\n');
+  assert.equal(await lstat(join(projectRoot, 'project.json')).catch(() => null), null);
+  assert.equal(await lstat(join(projectRoot, 'state')).catch(() => null), null);
 });
 
 test('project rename atomically changes only displayName while preserving project identity and contents', async (t) => {
   const fixture = await createFixture(t, { clock: () => new Date('2026-08-04T00:00:00.000Z') });
   const created = await fixture.workspace.createProject('原项目名');
   await writeFile(join(created.cacheRoot, 'keep.json'), '{"keep":true}\n');
-  const metadataPath = join(created.projectRoot, 'project.json');
+  const metadataPath = join(created.projectRoot, '.ka', 'project.json');
   const metadataBefore = {
     ...JSON.parse(await readFile(metadataPath, 'utf8')),
     extension: { keep: true }
@@ -152,7 +184,7 @@ test('project rename atomically changes only displayName while preserving projec
     displayName: '新项目名'
   });
   assert.equal(await readFile(join(created.cacheRoot, 'keep.json'), 'utf8'), '{"keep":true}\n');
-  assert.deepEqual((await readdir(created.projectRoot)).filter((name) => name.startsWith('.project-')), []);
+  assert.deepEqual((await readdir(join(created.projectRoot, '.ka'))).filter((name) => name.startsWith('.project-')), []);
   assert.equal((await fixture.workspace.getProject(created.projectId)).displayName, '新项目名');
   await assert.rejects(fixture.workspace.renameProject(created.projectId, '../escape'), { code: 'INVALID_DISPLAY_NAME' });
 });
@@ -379,7 +411,7 @@ test('recorded source manifest never authorizes overwriting user-modified shared
   assert.equal(await readFile(manifestPath, 'utf8'), manifestBefore);
 });
 
-test('runtime materialization snapshots read-only sources and keeps projects isolated', async (t) => {
+test('runtime materialization keeps one software script root and removes project copies', async (t) => {
   const fixture = await createFixture(t);
   await mkdir(join(fixture.packageRoot, 'scripts', 'pipeline', '__pycache__'));
   await writeFile(join(fixture.packageRoot, 'scripts', 'pipeline', '__pycache__', 'ignored.pyc'), 'generated cache');
@@ -387,10 +419,18 @@ test('runtime materialization snapshots read-only sources and keeps projects iso
   const packageBefore = await treeDigest(fixture.packageRoot);
   const alpha = await fixture.workspace.createProject('项目 Alpha');
   const beta = await fixture.workspace.createProject('项目 Beta');
-  await fixture.workspace.materializeProjectRuntime(alpha.projectId);
-  await fixture.workspace.materializeProjectRuntime(beta.projectId);
+  await mkdir(join(alpha.projectRoot, 'scripts', 'pipeline'), { recursive: true });
+  await writeFile(join(alpha.projectRoot, 'scripts', 'pipeline', 'legacy.py'), '# obsolete copy\n');
+  const alphaRuntime = await fixture.workspace.materializeProjectRuntime(alpha.projectId);
+  const betaRuntime = await fixture.workspace.materializeProjectRuntime(beta.projectId);
 
-  const stableScriptPath = join(alpha.projectRoot, 'scripts', 'pipeline', 'extract_screenplay.py');
+  assert.equal(alphaRuntime.scriptsRoot, betaRuntime.scriptsRoot);
+  assert.equal(alphaRuntime.scriptsRoot, join(fixture.packageRoot, 'scripts'));
+  assert.equal(alphaRuntime.removedLegacyScripts, true);
+  assert.equal(await lstat(join(alpha.projectRoot, 'scripts')).catch(() => null), null);
+  assert.equal(await lstat(join(beta.projectRoot, 'scripts')).catch(() => null), null);
+
+  const stableScriptPath = join(alphaRuntime.scriptsRoot, 'pipeline', 'extract_screenplay.py');
   const stableScriptBefore = await lstat(stableScriptPath);
   await new Promise((resolve) => setTimeout(resolve, 25));
   await fixture.workspace.materializeProjectRuntime(alpha.projectId);
@@ -399,14 +439,12 @@ test('runtime materialization snapshots read-only sources and keeps projects iso
 
   assert.equal(await lstat(join(alpha.projectRoot, 'SKILL.md')).catch(() => null), null);
   assert.equal(await lstat(join(alpha.projectRoot, 'references')).catch(() => null), null);
-  assert.equal(await lstat(join(alpha.projectRoot, 'scripts', 'pipeline', '__pycache__')).catch(() => null), null);
-  assert.equal(await lstat(join(alpha.projectRoot, 'scripts', 'pipeline', 'ignored.pyc')).catch(() => null), null);
 
   const alphaCatalog = join(alpha.projectRoot, 'assets', 'prompts', 'catalog.json');
   const betaCatalog = join(beta.projectRoot, 'assets', 'prompts', 'catalog.json');
   await writeFile(alphaCatalog, '{"project":"alpha"}\n');
   assert.equal(await readFile(betaCatalog, 'utf8'), '{"schemaVersion":1}\n');
-  assert.equal(await readFile(join(alpha.projectRoot, 'scripts', 'pipeline', 'extract_screenplay.py'), 'utf8'), 'print("split")\n');
+  assert.equal(await readFile(stableScriptPath, 'utf8'), 'print("split")\n');
 
   await writeFile(join(fixture.workspace.paths.sharedAssetsRoot, 'prompts', 'catalog.json'), '{"shared":2}\n');
   await writeFile(join(alpha.cacheRoot, 'user-state.json'), '{"keep":true}\n');
@@ -445,13 +483,15 @@ test('startup restores a managed shared-assets backup before inspecting or upgra
   assert.equal(await lstat(stageRoot).catch(() => null), null);
 });
 
-test('runtime materialization repairs a crash window and removes stale replacement directories', async (t) => {
+test('runtime materialization removes recovered legacy project-script replacement directories', async (t) => {
   const fixture = await createFixture(t);
   const project = await fixture.workspace.createProject('Runtime recovery');
   const runtime = await fixture.workspace.materializeProjectRuntime(project.projectId);
-  const backupRoot = `${runtime.scriptsRoot}.backup-33333333-3333-4333-8333-333333333333`;
-  const stageRoot = `${runtime.scriptsRoot}.stage-44444444-4444-4444-8444-444444444444`;
-  await renamePath(runtime.scriptsRoot, backupRoot);
+  const legacyScriptsRoot = join(project.projectRoot, 'scripts');
+  const backupRoot = `${legacyScriptsRoot}.backup-33333333-3333-4333-8333-333333333333`;
+  const stageRoot = `${legacyScriptsRoot}.stage-44444444-4444-4444-8444-444444444444`;
+  await mkdir(join(backupRoot, 'pipeline'), { recursive: true });
+  await writeFile(join(backupRoot, 'pipeline', 'legacy.py'), '# old generated copy\n');
   await mkdir(stageRoot, { recursive: true });
   await writeFile(join(stageRoot, 'partial.txt'), 'partial\n', 'utf8');
   await writeFile(
@@ -466,6 +506,7 @@ test('runtime materialization repairs a crash window and removes stale replaceme
     await readFile(join(runtime.scriptsRoot, 'pipeline', 'extract_screenplay.py'), 'utf8'),
     'print("split-v2")\n'
   );
+  assert.equal(await lstat(legacyScriptsRoot).catch(() => null), null);
   assert.equal(await lstat(backupRoot).catch(() => null), null);
   assert.equal(await lstat(stageRoot).catch(() => null), null);
 });
@@ -559,6 +600,7 @@ test('screenplays support buffer and stream imports, sanitize names, and require
   const project = await fixture.workspace.createProject('导入测试');
 
   assert.equal(sanitizeScreenplayFilename(' 第 1 集:草稿.TXT '), '第 1 集_草稿.txt');
+  assert.equal(sanitizeScreenplayFilename(' 雾港:盲测.MD '), '雾港_盲测.md');
   const first = await fixture.workspace.importScreenplay(project.projectId, {
     filename: ' 第 1 集:草稿.TXT ',
     buffer: Buffer.from('first')

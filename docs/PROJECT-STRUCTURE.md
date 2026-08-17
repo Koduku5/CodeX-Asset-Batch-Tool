@@ -4,8 +4,8 @@
 
 ## 所有权边界
 
-- `engine/`：正式流水线资源。只放 `assets/` 和 `scripts/`；不得放说明文档、项目 Cache、输出、测试副本或桌面构建产物。
-- `skills/`：软件级公共 Skills。运行期必须读取的补充协议放在对应 Skill 自己的 `references/`，但不得复制到用户项目。
+- `engine/`：正式流水线资源。只放 `assets/` 和全软件唯一的 `scripts/`；不得放说明文档、项目 Cache、输出、测试副本或桌面构建产物。所有项目都直接执行这里的脚本，不再各自保存脚本快照。
+- `skills/`：软件级公共 Skills 的容器；`registry.json` 留在该根目录，所有 Skill 目录无例外统一放入 `skills/.agents/skills/<skill-id>/`。运行期必须读取的补充协议放在对应 Skill 自己的 `references/`，不得在 `skills/` 根或用户项目中保留第二份 Skill。
 - `docs/reference/`：只供开发者查阅的数据结构、资产规则、提示词写法和外部 API 说明，不参与运行，也不进入桌面 sidecar。
 - `src/ui/`：React 页面。界面组件、主题、交互和布局放在这里；HTTP/native 调用统一经过 `src/ui/services/`。
 - `src/server/`：本地 API、项目隔离、任务调度和原生桥服务端。不得依赖任何仓库外固定路径。
@@ -15,16 +15,64 @@
 
 ## 运行时项目存储所有权
 
-- `state/prompt-studio/`：Prompt Studio 的项目级草稿；由后端 Prompt Studio 服务拥有，不参与剧本 Cache 身份判断。
-- `state/metrics/`：阶段耗时等观测状态；由后端计时服务拥有，不证明某个剧本已经切分。
-- `cache/screenplay/`：layout v2 的项目生产流水线所有者目录，包含剧本派生数据、生产队列与执行期状态。剧本来源身份由其中的 `screenplay-manifest.json` 明确声明，禁止再以“目录非空”代替身份协议。
-- `cache/screenplay/角色出场统计来源.json`：身份与视觉形态消解脚本私有的精确事件账本；只用于在人工待确认四分支应用后事务化重建公开角色统计，不属于 Agent、网页或工作簿可编辑输入。
-- `cache/图库/`、`cache/内置参考图/`、`cache/图片返修/`：保持各自独立所有权，不进入生产流水线迁移。
-- `assets/`：随项目保存的制作输入与可复用资源；`输出/`：面向用户的交付物；两者都不属于可重建的剧本 Cache。
+项目内部信封使用 v1，剧本 Cache 使用 layout v3；组合后的项目目录固定为：
 
-新代码必须通过 `src/server/project-storage/layout.mjs` 取得后端状态所有者路径。旧 layout v1 项目在无锁、无待恢复事务的安全点，通过 journal 和暂存目录迁移到 `cache/screenplay/`；图库、参考图、返修、聊天、旧草稿与旧计时不随之移动。兼容读取不得演变成第二个写入源。
+```text
+<projectRoot>/
+├─ .ka/
+│  ├─ layout.json
+│  ├─ project.json
+│  └─ state/
+│     ├─ gallery/
+│     ├─ image-revisions/
+│     ├─ metrics/阶段用时.json
+│     ├─ prompt-studio/prompt-studio-batch-drafts.v1.json
+│     └─ agent-chat/agent-chat-latest.v1.json
+├─ 剧本/
+├─ cache/
+│  ├─ .layout.json
+│  ├─ screenplay/
+│  │  ├─ 元数据/{screenplay-manifest.json,阅读进度.json}
+│  │  ├─ 单集原文/第NNN集.json
+│  │  ├─ 单集正式结果/第NNN集.json
+│  │  ├─ 身份消解/
+│  │  │  ├─ 候选/
+│  │  │  ├─ 召回/{输入,回执,清单.json}
+│  │  │  ├─ 案件/{输入,回执,清单.json}
+│  │  │  ├─ 残余复查/案件/{输入,回执,清单.json}
+│  │  │  └─ 账本/别名称呼.json
+│  │  ├─ 累计记录/{角色记录.json,生物记录.json,群演记录.json,场景记录.json,道具记录.json,世界观记录.json,资产编号沿革.json}
+│  │  ├─ 待确认/记录.json
+│  │  ├─ 统计/角色出场.json
+│  │  ├─ 世界观/{总览.json,分页进度.json}
+│  │  ├─ 视觉规格/回填进度.json
+│  │  ├─ 出图/
+│  │  │  ├─ 队列.json
+│  │  │  ├─ 进度.json
+│  │  │  ├─ 配置/{内置提示词预设.json,提示词分支匹配.json}
+│  │  │  ├─ 批量重绘/
+│  │  │  └─ 内置出图/
+│  │  ├─ 交付/{validation-receipt.json,资产表范围.json}
+│  │  └─ .runtime/{locks,transactions,staging}/
+│  └─ 内置参考图/
+│     ├─ 索引.json
+│     └─ <风格>/<资产类别>/<sha256>.png
+├─ assets/
+└─ 输出/
+```
 
-`screenplay-manifest.json` 使用独立的 `protocolVersion`、`layoutVersion` 和固定 owner，保存剧本来源文件的名称、大小与 SHA-256，并与 `阅读进度.json` 在同一个可恢复事务内提交。协议版本控制字段语义，布局版本控制物理目录；两者的来源指纹不一致、manifest 损坏、迁移未完成或未知版本时必须失败关闭。
+- `累计记录/` 是正式资产和世界观事实的唯一事实来源，也是 Excel 制表唯一读取源；不能把它降级成统计目录。
+- `单集正式结果/` 保存“这一集最终用了哪些正式资产”的完整副本，方便逐集查看；它不是索引，也不是第二套正式账本，可由 `累计记录/` 重建。
+- `单集原文/` 是切分后不可随分析改写的原文快照。场次结构需要时直接由快照计算，不再持久化 `单集结构/`。
+- `统计/` 只放可重建的汇总统计；进度分别跟随所属领域放在 `元数据/`、`身份消解/`、`世界观/`、`视觉规格/`、`出图/` 和 `.runtime/`，不再平铺到根目录。
+- `身份消解/` 是身份与视觉形态流水线的脚本私有子树。候选、召回、案件、残余复查和证据账本都不能写回 `cache/screenplay/` 根目录。
+- `.ka/project.json` 保存项目身份；`.ka/state/` 保存不属于剧本生产 Cache 的项目状态。图库账本和返修状态不占用 `cache` 根目录，图库成品仍在 `输出/资产图/`。
+- `assets/` 是随项目保存的制作输入与可复用资源；`输出/` 是面向用户的交付物，两者均不是剧本 Cache。
+- 项目根禁止出现 `scripts/`。执行代码统一来自软件根 `engine/scripts/`；旧项目中的历史脚本副本只在项目空闲、无待恢复事务且路径安全校验通过后删除，否则延后到下一次安全物化。
+
+新代码必须通过固定布局 helper 取得所有者路径。项目内部信封采用独立的 `.ka/layout.json` 版本，不改写 `cache/.layout.json` 的 screenplay layout v3 语义。旧项目根部的 `project.json` 和 `state/` 通过 journal 与暂存目录原子搬入 `.ka/`；旧 layout v1/v2 的剧本数据则只在无活动锁、无待恢复事务的安全点迁入上述领域目录，图库、返修、计时、Prompt Studio 草稿和 Agent 对话最终归入 `.ka/state/`，参考图索引归入 `cache/内置参考图/`。新旧目标同时存在时失败关闭，不猜测覆盖；兼容读取不能演变成第二个写入源。
+
+`元数据/screenplay-manifest.json` 使用独立的 `protocolVersion`、`layoutVersion` 和固定 owner，保存剧本来源文件的名称、大小与 SHA-256，并与 `元数据/阅读进度.json` 在同一个可恢复事务内提交。协议版本控制字段语义，布局版本控制物理目录；两者的来源指纹不一致、manifest 损坏、迁移未完成或未知版本时必须失败关闭。
 
 ## 新功能放置规则
 
@@ -56,7 +104,7 @@
 
 ## 图库数据与网页边界
 
-- 每个项目在 `cache/图库/` 保存不可变图片回执、可重建索引和逻辑 current；返修队列与进度位于 `cache/图片返修/`，返修图片位于 `输出/资产图/返修/`。
+- 每个项目在 `.ka/state/gallery/` 保存不可变图片回执、可重建索引和逻辑 current；返修队列与进度位于 `.ka/state/image-revisions/`，返修图片位于 `输出/资产图/返修/`。
 - `输出/资产图/<类别>/<资产ID>_<名称>.png` 仍是既有 canonical 输出。“设为当前版本”只更新图库指针，不覆盖该文件。
 - 图库列表只返回当前项目的资产/版本摘要、Prompt 可用状态和有界预览。完整队列以及整批 Prompt 永远不返回网页。
 - 完整 Prompt 仅允许由当前项目作用域内的 `GET /api/projects/<id>/gallery/<imageId>` 返回单张图片详情；服务端必须同时验证项目 ID、固定格式的 `imageId` 和回执归属。图片内容同样只通过按 `imageId` 的受控端点读取，网页不接触磁盘路径。

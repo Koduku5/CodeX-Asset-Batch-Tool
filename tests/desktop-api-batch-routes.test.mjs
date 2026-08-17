@@ -19,6 +19,8 @@ import {
 } from '../src/server/server-http.mjs';
 
 const nativeToken = 'native-capability-token-for-route-tests';
+const TEST_PROJECT_ROOT = resolve('tests');
+const SOFTWARE_SCRIPTS_ROOT = resolve('engine', 'scripts');
 
 const createRequest = (body) => {
   const request = Readable.from([Buffer.from(JSON.stringify(body), 'utf8')]);
@@ -77,8 +79,13 @@ const createBatchHarness = () => {
     calls,
     services: {
       ensureReady: async () => { calls.ready += 1; },
-      projectIndex: { resolveProject: async () => { calls.resolve += 1; return { rootPath: resolve('test-project') }; } },
-      softwareWorkspace: { materializeProjectRuntime: async () => { calls.materialize += 1; } },
+      projectIndex: { resolveProject: async () => { calls.resolve += 1; return { rootPath: TEST_PROJECT_ROOT }; } },
+      softwareWorkspace: {
+        materializeProjectRuntime: async () => {
+          calls.materialize += 1;
+          return { scriptsRoot: SOFTWARE_SCRIPTS_ROOT };
+        }
+      },
       taskRunner: { withApiBatchIdle: async (_id, _operation, run) => { calls.coordinate += 1; return run(); } }
     },
     security: {
@@ -136,7 +143,7 @@ test('desktop API batch preserves valid trimmed base URLs for the executor', asy
 });
 
 test('desktop directory redraw accepts distinct absolute Windows directories and starts the batch', async () => {
-  const projectRoot = resolve('test-project');
+  const projectRoot = TEST_PROJECT_ROOT;
   let started = null;
   let coordination = null;
   const response = createResponse();
@@ -146,7 +153,7 @@ test('desktop directory redraw accepts distinct absolute Windows directories and
       resolveProject: async () => ({ id: 'project-1', rootPath: projectRoot })
     },
     softwareWorkspace: {
-      materializeProjectRuntime: async () => {}
+      materializeProjectRuntime: async () => ({ scriptsRoot: SOFTWARE_SCRIPTS_ROOT })
     },
     taskRunner: {
       withApiBatchIdle: async (projectId, apiOperation, operation) => {
@@ -190,12 +197,14 @@ test('desktop directory redraw accepts distinct absolute Windows directories and
 });
 
 test('desktop API batch start fails closed when the project idle coordinator is unavailable', async () => {
-  const projectRoot = resolve('test-project');
+  const projectRoot = TEST_PROJECT_ROOT;
   let startCalls = 0;
   const services = {
     ensureReady: async () => {},
     projectIndex: { resolveProject: async () => ({ id: 'project-1', rootPath: projectRoot }) },
-    softwareWorkspace: { materializeProjectRuntime: async () => {} }
+    softwareWorkspace: {
+      materializeProjectRuntime: async () => ({ scriptsRoot: SOFTWARE_SCRIPTS_ROOT })
+    }
   };
   const security = {
     nativeCapabilityToken: nativeToken,
@@ -242,11 +251,13 @@ test('legacy API settings cannot launch a batch and the sole desktop launch is s
 });
 
 test('desktop API batch start reports the supervised job receipt and status endpoint', async () => {
-  const projectRoot = resolve('test-project');
+  const projectRoot = TEST_PROJECT_ROOT;
   const services = {
     ensureReady: async () => {},
     projectIndex: { resolveProject: async () => ({ id: 'project-1', rootPath: projectRoot }) },
-    softwareWorkspace: { materializeProjectRuntime: async () => {} },
+    softwareWorkspace: {
+      materializeProjectRuntime: async () => ({ scriptsRoot: SOFTWARE_SCRIPTS_ROOT })
+    },
     taskRunner: {
       withApiBatchIdle: async (_projectId, _apiOperation, operation) => operation()
     }

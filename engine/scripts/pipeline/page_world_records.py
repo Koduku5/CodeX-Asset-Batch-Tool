@@ -18,6 +18,7 @@ from source_manifest_protocol import (  # noqa: E402
     validate_root_and_sources,
 )
 from screenplay_storage_layout import resolve_screenplay_cache_root  # noqa: E402
+from project_storage_layout import screenplay_storage_paths  # noqa: E402
 from world_records_protocol import (  # noqa: E402
     FINGERPRINT_RE,
     PAGE_SIZE,
@@ -58,7 +59,10 @@ def read_json(path: Path, label: str) -> object:
 
 
 def read_records(cache: Path) -> list[dict[str, str]]:
-    value = read_json(cache / "累计记录" / "世界观记录.json", "世界观记录.json")
+    value = read_json(
+        screenplay_storage_paths(cache).cumulative_records / "世界观记录.json",
+        "世界观记录.json",
+    )
     return validate_fact_library(value, fail=fail)
 
 
@@ -91,7 +95,10 @@ def validate_receipt(value: object) -> dict[str, object]:
 
 
 def validate_ready_progress(cache: Path, source_manifest: list[dict[str, object]]) -> None:
-    progress = read_json(cache / "阅读进度.json", "阅读进度.json")
+    progress = read_json(
+        screenplay_storage_paths(cache).reading_progress,
+        "阅读进度.json",
+    )
     if not isinstance(progress, dict):
         fail("阅读进度.json 顶层必须是对象")
     if progress.get("sourceManifest") != source_manifest:
@@ -124,6 +131,7 @@ def main() -> None:
         fail(f"世界观分页大小固定为 {PAGE_SIZE}，不得使用其他 limit")
 
     cache = resolve_screenplay_cache_root(root)
+    storage = screenplay_storage_paths(cache)
     lock = acquire_pipeline_lock(
         cache,
         kind="world_records_page",
@@ -136,7 +144,7 @@ def main() -> None:
         validate_ready_progress(cache, source_manifest)
         records = read_records(cache)
         fingerprint = facts_fingerprint(records)
-        receipt_path = cache / "世界观分页进度.json"
+        receipt_path = storage.world_pagination_progress
 
         if offset == 0:
             covered: list[int] = []

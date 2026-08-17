@@ -1,4 +1,4 @@
-import { lstat, mkdir, readFile, realpath, rm } from 'node:fs/promises';
+import { lstat, readFile, realpath, rm } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 import {
@@ -7,6 +7,7 @@ import {
   MAX_MESSAGE_CHARACTERS,
   MAX_REPLY_CHARACTERS
 } from './codex-agent-chat/contracts.mjs';
+import { resolveProjectStorageOwnerRoot } from './project-storage/layout.mjs';
 import { writeJsonFileAtomic } from './storage/atomic-json-file.mjs';
 
 export const AGENT_CHAT_SNAPSHOT_VERSION = 1;
@@ -197,7 +198,7 @@ export function createAgentChatSessionStore({
     throw new TypeError('Agent chat session store dependencies must be functions');
   }
   const writeQueues = new Map();
-  const resolveTarget = async (projectId, { createCache = false } = {}) => {
+  const resolveTarget = async (projectId, { createState = false } = {}) => {
     projectIdValue(projectId);
     const candidate = await resolveProjectRoot(projectId);
     if (typeof candidate !== 'string' || !isAbsolute(candidate)) fail('PROJECT_ROOT_UNAVAILABLE', 'Agent 项目目录不可用', { status: 503 });
@@ -210,21 +211,34 @@ export function createAgentChatSessionStore({
       if (error instanceof AgentChatSessionStoreError) throw error;
       fail('PROJECT_ROOT_UNAVAILABLE', 'Agent 项目目录不可用', { status: 503, cause: error });
     }
-    const cacheRoot = join(projectRoot, 'cache');
-    if (!isInside(projectRoot, cacheRoot)) fail('PROJECT_ROOT_UNSAFE', 'Agent 对话缓存路径越界');
-    let cacheInfo = await lstatOrNull(cacheRoot);
-    if (!cacheInfo && createCache) {
-      await mkdir(cacheRoot);
-      cacheInfo = await lstatOrNull(cacheRoot);
+    let stateRoot;
+    let legacyRoot;
+    try {
+      [stateRoot, legacyRoot] = await Promise.all([
+        resolveProjectStorageOwnerRoot(projectRoot, 'agentChat', { create: createState }),
+        resolveProjectStorageOwnerRoot(projectRoot, 'legacyCache', { create: false })
+      ]);
+    } catch (error) {
+      fail(error?.code ?? 'PROJECT_ROOT_UNSAFE', 'Agent 对话状态目录不安全', { cause: error });
     }
-    if (!cacheInfo) return { target: null };
-    if (!cacheInfo.isDirectory() || cacheInfo.isSymbolicLink()
-      || !isInside(projectRoot, await realpath(cacheRoot))) {
-      fail('PROJECT_ROOT_UNSAFE', 'Agent 对话缓存目录不安全');
+    const target = stateRoot ? join(stateRoot, AGENT_CHAT_SNAPSHOT_FILENAME) : null;
+    const legacyTarget = legacyRoot ? join(legacyRoot, AGENT_CHAT_SNAPSHOT_FILENAME) : null;
+    if ((target && !isInside(projectRoot, target)) || (legacyTarget && !isInside(projectRoot, legacyTarget))) {
+      fail('PROJECT_ROOT_UNSAFE', 'Agent 对话状态文件越界');
     }
-    const target = join(cacheRoot, AGENT_CHAT_SNAPSHOT_FILENAME);
-    if (!isInside(projectRoot, target)) fail('PROJECT_ROOT_UNSAFE', 'Agent 对话缓存文件越界');
-    return { target };
+    return { target, legacyTarget };
+  };
+  const existingSnapshot = async ({ target, legacyTarget }) => {
+    const [currentInfo, legacyInfo] = await Promise.all([
+      target ? lstatOrNull(target) : null,
+      legacyTarget ? lstatOrNull(legacyTarget) : null
+    ]);
+    for (const info of [currentInfo, legacyInfo]) {
+      if (info && (!info.isFile() || info.isSymbolicLink() || info.size > MAX_AGENT_CHAT_SNAPSHOT_BYTES)) {
+        fail('INVALID_AGENT_CHAT_SNAPSHOT', 'Agent 对话快照文件不安全或超出限制');
+      }
+    }
+    return currentInfo ? target : (legacyInfo ? legacyTarget : null);
   };
   const enqueue = (projectId, operation) => {
     const prior = writeQueues.get(projectId) ?? Promise.resolve();
@@ -236,13 +250,8 @@ export function createAgentChatSessionStore({
   return Object.freeze({
     async get({ projectId }) {
       const id = projectIdValue(projectId);
-      const { target } = await resolveTarget(id);
+      const target = await existingSnapshot(await resolveTarget(id));
       if (!target) return null;
-      const info = await lstatOrNull(target);
-      if (!info) return null;
-      if (!info.isFile() || info.isSymbolicLink() || info.size > MAX_AGENT_CHAT_SNAPSHOT_BYTES) {
-        fail('INVALID_AGENT_CHAT_SNAPSHOT', 'Agent 对话快照文件不安全或超出限制');
-      }
       let wrapper;
       try {
         const content = await readFile(target, 'utf8');
@@ -270,8 +279,15 @@ export function createAgentChatSessionStore({
         fail('AGENT_CHAT_SNAPSHOT_TOO_LARGE', 'Agent 对话快照超出持久化限制', { status: 413 });
       }
       return enqueue(id, async () => {
-        const { target } = await resolveTarget(id, { createCache: true });
+        const { target, legacyTarget } = await resolveTarget(id, { createState: true });
         await writeJson(target, wrapper);
+        if (legacyTarget && resolve(legacyTarget) !== resolve(target)) {
+          const legacyInfo = await lstatOrNull(legacyTarget);
+          if (legacyInfo && (!legacyInfo.isFile() || legacyInfo.isSymbolicLink())) {
+            fail('INVALID_AGENT_CHAT_SNAPSHOT', '旧版 Agent 对话快照文件不安全');
+          }
+          if (legacyInfo) await rm(legacyTarget);
+        }
         return normalized;
       });
     },
@@ -279,13 +295,15 @@ export function createAgentChatSessionStore({
     forget({ projectId }) {
       const id = projectIdValue(projectId);
       return enqueue(id, async () => {
-        const { target } = await resolveTarget(id);
-        if (!target) return { projectId: id, forgotten: true };
-        const info = await lstatOrNull(target);
-        if (info && (!info.isFile() || info.isSymbolicLink())) {
-          fail('INVALID_AGENT_CHAT_SNAPSHOT', 'Agent 对话快照文件不安全');
+        const { target, legacyTarget } = await resolveTarget(id);
+        for (const candidate of [target, legacyTarget]) {
+          if (!candidate) continue;
+          const info = await lstatOrNull(candidate);
+          if (info && (!info.isFile() || info.isSymbolicLink())) {
+            fail('INVALID_AGENT_CHAT_SNAPSHOT', 'Agent 对话快照文件不安全');
+          }
+          if (info) await rm(candidate);
         }
-        if (info) await rm(target);
         return { projectId: id, forgotten: true };
       });
     }

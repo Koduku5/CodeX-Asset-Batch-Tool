@@ -31,6 +31,7 @@ import {
   validatePreviousState,
 } from "../lib/directory-redraw/queue-state.mjs";
 import { resolveScreenplayCacheRoot } from "../lib/screenplay-storage-layout.mjs";
+import { screenplayStoragePaths } from "../lib/project-storage-layout.mjs";
 
 const args = process.argv.slice(2);
 if (args.length !== 1) {
@@ -39,10 +40,11 @@ if (args.length !== 1) {
 
 const skillRoot = path.resolve(args[0]);
 const cacheDir = await resolveScreenplayCacheRoot(skillRoot);
-const redrawCacheDir = path.join(cacheDir, "批量重绘");
+const storage = screenplayStoragePaths(cacheDir);
+const redrawCacheDir = storage.directoryRedraw;
 const queuePath = path.join(redrawCacheDir, "队列.json");
 const progressPath = path.join(redrawCacheDir, "进度.json");
-const lockPath = path.join(cacheDir, ".pipeline.lock");
+const lockPath = storage.pipelineLock;
 const supportedExtensions = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp"]);
 const maxReferenceBytes = 20 * 1024 * 1024;
 const maxScannedEntries = 100_000;

@@ -2,6 +2,12 @@ import fs from "node:fs/promises";
 import path from "node:path";
 
 import { assertSafeOutputPath, cleanText, isPathWithinOrSame } from "../pipeline_runtime.mjs";
+import {
+  PROJECT_STORAGE_LAYOUT_VERSION,
+  projectOwnerPath,
+  projectStorageLayoutVersionForScreenplayRoot,
+  screenplayStoragePaths,
+} from "../project-storage-layout.mjs";
 import { IMAGE_REVISION_ASSET_FOLDERS, SHA256_PATTERN } from "./constants.mjs";
 
 const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/u;
@@ -32,12 +38,23 @@ export const toPosixRelativePath = (value, label = "项目相对路径") => {
 
 export const getImageRevisionPaths = (skillRootArg) => {
   const skillRoot = path.resolve(skillRootArg);
-  const cacheDir = path.join(skillRoot, "cache");
-  const revisionCacheDir = path.join(cacheDir, "图片返修");
-  const galleryRoot = path.join(cacheDir, "图库");
+  const projectCacheRoot = path.join(skillRoot, "cache");
+  const screenplayRoot = projectOwnerPath(skillRoot, "screenplay");
+  const groupedLayout = projectStorageLayoutVersionForScreenplayRoot(screenplayRoot)
+    === PROJECT_STORAGE_LAYOUT_VERSION;
+  const cacheDir = groupedLayout ? screenplayRoot : projectCacheRoot;
+  const revisionCacheDir = groupedLayout
+    ? projectOwnerPath(skillRoot, "imageRevisions")
+    : path.join(projectCacheRoot, "图片返修");
+  const galleryRoot = groupedLayout
+    ? projectOwnerPath(skillRoot, "gallery")
+    : path.join(projectCacheRoot, "图库");
   const imageOutputRoot = path.join(skillRoot, "输出", "资产图");
   return Object.freeze({
     skillRoot,
+    groupedLayout,
+    projectCacheRoot,
+    screenplayRoot,
     cacheDir,
     revisionCacheDir,
     queuePath: path.join(revisionCacheDir, "队列.json"),
@@ -45,7 +62,9 @@ export const getImageRevisionPaths = (skillRootArg) => {
     workerReceiptPath: path.join(revisionCacheDir, "worker-receipt.json"),
     promptEvidencePath: path.join(revisionCacheDir, "prompt-evidence.json"),
     queueMutationLockPath: path.join(revisionCacheDir, ".queue.lock"),
-    pipelineLockPath: path.join(cacheDir, ".pipeline.lock"),
+    pipelineLockPath: groupedLayout
+      ? screenplayStoragePaths(screenplayRoot).pipelineLock
+      : path.join(cacheDir, ".pipeline.lock"),
     imageOutputRoot,
     revisionOutputRoot: path.join(imageOutputRoot, "返修"),
     galleryRoot,
@@ -58,9 +77,9 @@ export const ensureImageRevisionCache = async (paths) => {
   await assertSafeOutputPath(paths.skillRoot, paths.cacheDir);
   await fs.mkdir(paths.cacheDir, { recursive: true });
   await assertSafeOutputPath(paths.skillRoot, paths.cacheDir);
-  await assertSafeOutputPath(paths.cacheDir, paths.revisionCacheDir);
+  await assertSafeOutputPath(paths.skillRoot, paths.revisionCacheDir);
   await fs.mkdir(paths.revisionCacheDir, { recursive: true });
-  await assertSafeOutputPath(paths.cacheDir, paths.revisionCacheDir);
+  await assertSafeOutputPath(paths.skillRoot, paths.revisionCacheDir);
   for (const target of [
     paths.queuePath,
     paths.progressPath,
@@ -84,28 +103,54 @@ export const resolveProjectRelativePath = (paths, relativePath, label) => {
   return { relative, absolute };
 };
 
+const normalizeGroupedGalleryBlobPath = (paths, value) => {
+  const relative = toPosixRelativePath(value, "返修源图路径");
+  if (!paths.groupedLayout) return relative;
+  for (const prefix of ["cache/图库/blobs/", "state/gallery/blobs/"]) {
+    if (!relative.startsWith(prefix)) continue;
+    const parts = relative.slice(prefix.length).split("/");
+    const filename = parts.length === 2 ? parts[1] : "";
+    const digest = filename.endsWith(".png") ? filename.slice(0, -4) : "";
+    if (SHA256_PATTERN.test(digest) && parts[0] === digest.slice(0, 2)) {
+      return galleryBlobRelativePath(digest, paths);
+    }
+  }
+  return relative;
+};
+
 export const resolveRevisionSourcePath = (paths, relativePath) => {
-  const resolved = resolveProjectRelativePath(paths, relativePath, "返修源图路径");
+  const compatibleRelative = normalizeGroupedGalleryBlobPath(paths, relativePath);
+  const resolved = resolveProjectRelativePath(paths, compatibleRelative, "返修源图路径");
   const allowedRoot = [paths.imageOutputRoot, paths.galleryBlobRoot].find((root) => (
     isPathWithinOrSame(resolved.absolute, root) && resolved.absolute !== root
   ));
   if (!allowedRoot) {
-    throw new Error(`返修源图必须位于 输出/资产图 或 cache/图库/blobs：${resolved.relative}`);
+    const galleryLabel = path.relative(paths.skillRoot, paths.galleryBlobRoot)
+      .split(path.sep)
+      .join("/");
+    throw new Error(`返修源图必须位于 输出/资产图 或 ${galleryLabel}：${resolved.relative}`);
   }
-  if (allowedRoot === paths.galleryBlobRoot
-    && !/^cache\/图库\/blobs\/[a-f0-9]{2}\/[a-f0-9]{64}\.png$/u.test(resolved.relative)) {
-    throw new Error(`返修图库 blob 路径格式无效：${resolved.relative}`);
+  if (allowedRoot === paths.galleryBlobRoot) {
+    const filename = path.posix.basename(resolved.relative);
+    const digest = filename.endsWith(".png") ? filename.slice(0, -4) : "";
+    if (!SHA256_PATTERN.test(digest)
+      || resolved.relative !== galleryBlobRelativePath(digest, paths)) {
+      throw new Error(`返修图库 blob 路径格式无效：${resolved.relative}`);
+    }
   }
   return { ...resolved, allowedRoot };
 };
 
-export const galleryBlobRelativePath = (sha256) => {
+export const galleryBlobRelativePath = (sha256, paths = null) => {
   if (!SHA256_PATTERN.test(sha256)) throw new Error("图库 blob sha256 无效");
-  return path.posix.join("cache", "图库", "blobs", sha256.slice(0, 2), `${sha256}.png`);
+  const blobRoot = paths
+    ? path.relative(paths.skillRoot, paths.galleryBlobRoot).split(path.sep).join("/")
+    : path.posix.join("cache", "图库", "blobs");
+  return path.posix.join(blobRoot, sha256.slice(0, 2), `${sha256}.png`);
 };
 
 export const resolveGalleryBlobPath = (paths, sha256) => {
-  const relative = galleryBlobRelativePath(sha256);
+  const relative = galleryBlobRelativePath(sha256, paths);
   const resolved = resolveProjectRelativePath(paths, relative, "图库 blob 路径");
   if (!isPathWithinOrSame(resolved.absolute, paths.galleryBlobRoot)) {
     throw new Error(`图库 blob 路径越出图库存储：${relative}`);

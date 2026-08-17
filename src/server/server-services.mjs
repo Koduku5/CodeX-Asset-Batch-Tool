@@ -26,10 +26,12 @@ import { createPipelineTaskRunner } from './pipeline-task-runner.mjs';
 import { createProjectExecutionCoordinator } from './project-execution-coordinator.mjs';
 import { createProjectRootIndex, ProjectRootIndexError } from './project-root-index.mjs';
 import { resolveProjectScreenplayRoot } from './project-storage/layout.mjs';
+import { migrateProjectStorageLayout } from './project-storage/project-layout-migration.mjs';
 import { createPromptRegistryService } from './prompt-registry-service.mjs';
 import { createPromptPresetStateStore } from './prompt-preset-state-store.mjs';
 import { createReferenceImageStore } from './reference-image-store.mjs';
 import { createSoftwareWorkspace } from './software-workspace.mjs';
+import { resolveSoftwareSkillPath } from './software-skill-layout.mjs';
 import { createStageTimingService } from './stage-timing-service.mjs';
 import { createWorkbenchSnapshotReader } from './workbench-snapshot.mjs';
 
@@ -197,7 +199,7 @@ export const createServerServices = (options = {}) => {
   const taskRunner = softwareWorkspace ? createPipelineTaskRunner({
     resolveProjectRoot,
     materializeProjectRuntime: async ({ projectId }) => softwareWorkspace.materializeProjectRuntime(projectId),
-    pipelineSkillPath: resolve(resolvedSkillsRoot, 'ka-script-pipeline', 'SKILL.md'),
+    softwareSkillsRegistryPath: resolve(resolvedSkillsRoot, 'registry.json'),
     releaseProjectExecution: projectExecutionCoordinator.release,
     renewProjectExecution: projectExecutionCoordinator.renew,
     withProjectExecution: projectExecutionCoordinator.withProjectExecution,
@@ -270,10 +272,14 @@ export const createServerServices = (options = {}) => {
   const imagegenHandoffService = softwareWorkspace ? createCodexImagegenHandoffService({
     resolveProjectRoot,
     beginProjectExecution: projectExecutionCoordinator.beginBuiltinImagegen,
-    builtinImagegenSkillPath: resolve(resolvedSkillsRoot, 'ka-builtin-imagegen', 'SKILL.md'),
-    softwareRoot: resolvedSkillsRoot
+    builtinImagegenSkillPath: resolveSoftwareSkillPath(resolvedSkillsRoot, 'ka-builtin-imagegen'),
+    softwareRoot: resolvedSkillsRoot,
+    softwareScriptsRoot: resolve(resolvedEngineRoot, 'scripts')
   }) : null;
-  const galleryService = softwareWorkspace ? createGalleryService({ resolveProjectRoot }) : null;
+  const galleryService = softwareWorkspace ? createGalleryService({
+    resolveProjectRoot,
+    migrateProjectLayout: migrateProjectStorageLayout
+  }) : null;
   const galleryRevisionSupervisor = softwareWorkspace ? createGalleryRevisionSupervisor({
     resolveProjectRoot,
     withProjectIdle: taskRunner.withProjectIdle,

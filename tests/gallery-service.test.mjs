@@ -20,6 +20,7 @@ import {
 } from '../src/server/gallery-service.mjs';
 import {
   buildAndStoreIndex,
+  galleryPaths,
   loadReceipts
 } from '../src/server/gallery/gallery-index.mjs';
 import { scanHistoricalImages } from '../src/server/gallery/historical-import.mjs';
@@ -83,7 +84,7 @@ const writeGenerationReceipt = async ({
     status: 'current',
     reviewStatus: 'current',
     outputPath,
-    blobPath: `cache/图库/blobs/${digest.slice(0, 2)}/${digest}.png`,
+    blobPath: `.ka/state/gallery/blobs/${digest.slice(0, 2)}/${digest}.png`,
     usedPrompt: prompt,
     promptSource: 'exact',
     revisionInstruction: '',
@@ -92,7 +93,7 @@ const writeGenerationReceipt = async ({
     file: { sha256: digest, size: bytes.length, width: 1, height: 1 },
     createdAt
   };
-  await writeJson(join(root, 'cache', '图库', 'receipts', `${id}.json`), receipt);
+  await writeJson(join(root, '.ka', 'state', 'gallery', 'receipts', `${id}.json`), receipt);
   return receipt;
 };
 
@@ -151,6 +152,25 @@ const expectCode = async (promise, code) => assert.rejects(promise, (error) => {
   return true;
 });
 
+test('pre-envelope state/gallery receipt paths remain readable after the directory moves into .ka', async (t) => {
+  const fixture = await makeProject();
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const id = imageId('pre-envelope-receipt');
+  const receipt = await writeGenerationReceipt({
+    root: fixture.root,
+    id,
+    outputPath: fixture.characterPath,
+    bytes: PNG_A
+  });
+  receipt.blobPath = receipt.blobPath.slice('.ka/'.length);
+  await writeJson(join(fixture.root, '.ka', 'state', 'gallery', 'receipts', `${id}.json`), receipt);
+
+  const loaded = await loadReceipts(fixture.root, galleryPaths(fixture.root));
+
+  assert.equal(loaded.get(id)?.blobPath, `.ka/${receipt.blobPath}`);
+  assert.equal(loaded.get(id)?.integrityStatus, 'available');
+});
+
 test('historical PNG files are imported with backend metadata and list DTO never exposes full prompts', async (t) => {
   const fixture = await makeProject();
   t.after(() => rm(fixture.root, { recursive: true, force: true }));
@@ -195,7 +215,7 @@ test('historical PNG files are imported with backend metadata and list DTO never
   assert.equal(content.etag, `"${sha256(PNG_A)}"`);
   assert.equal(Number.isFinite(Date.parse(content.lastModified)), true);
 
-  const storedIndexText = await readFile(join(fixture.root, 'cache', '图库', 'index.json'), 'utf8');
+  const storedIndexText = await readFile(join(fixture.root, '.ka', 'state', 'gallery', 'index.json'), 'utf8');
   const storedIndex = JSON.parse(storedIndexText);
   assert.equal(storedIndex.version, 2);
   assert.equal(storedIndex.receipts.length, 3);
@@ -283,7 +303,7 @@ test('ordinary generation events suppress only their exact historical alias and 
     sha256: sha256(PNG_A)
   });
   const historicalReceiptPath = join(
-    fixture.root, 'cache', '图库', 'receipts', `${historicalId}.json`
+    fixture.root, '.ka', 'state', 'gallery', 'receipts', `${historicalId}.json`
   );
 
   const first = await fixture.service.list({
@@ -300,7 +320,7 @@ test('ordinary generation events suppress only their exact historical alias and 
   assert.equal(prop.versionCount, 1, 'same SHA on another asset/path must still import');
 
   await Promise.all(eventIds.map((id) => rm(join(
-    fixture.root, 'cache', '图库', 'receipts', `${id}.json`
+    fixture.root, '.ka', 'state', 'gallery', 'receipts', `${id}.json`
   ))));
   const rebuilt = await fixture.service.list({
     projectId: 'project-a', limit: 20, offset: 0, refresh: true
@@ -663,7 +683,7 @@ test('current selection leaves a replacement root untouched when reconciliation 
     imageId: selected.currentImageId
   }), 'PROJECT_ROOT_CHANGED');
   await assert.rejects(
-    readFile(join(fixture.root, 'cache', '图库', 'current.json')),
+    readFile(join(fixture.root, '.ka', 'state', 'gallery', 'current.json')),
     (error) => error?.code === 'ENOENT'
   );
 });
@@ -745,7 +765,7 @@ test('revision receipts create pending child versions and current selection rema
   assert.equal(source.projectRoot, await realpath(fixture.root));
   assert.equal(
     source.sourcePath,
-    `cache/图库/blobs/${sha256(PNG_B).slice(0, 2)}/${sha256(PNG_B)}.png`
+    `.ka/state/gallery/blobs/${sha256(PNG_B).slice(0, 2)}/${sha256(PNG_B)}.png`
   );
   assert.deepEqual((await fixture.service.readImage({
     projectId: 'project-a', imageId: revisedId
@@ -824,8 +844,8 @@ test('current selection succeeds after durable commit when derived index refresh
     }
   );
 
-  const currentPath = join(fixture.root, 'cache', '图库', 'current.json');
-  const indexPath = join(fixture.root, 'cache', '图库', 'index.json');
+  const currentPath = join(fixture.root, '.ka', 'state', 'gallery', 'current.json');
+  const indexPath = join(fixture.root, '.ka', 'state', 'gallery', 'index.json');
   const committed = JSON.parse(await readFile(currentPath, 'utf8'));
   const staleIndex = JSON.parse(await readFile(indexPath, 'utf8'));
   assert.equal(committed.currentByAsset['characters:CHAR-001-EP1'], revisedId);
@@ -872,7 +892,7 @@ test('a corrupt index is rebuilt without losing the durable current-version poin
   const first = await fixture.service.list({ projectId: 'project-a' });
   const selected = first.assets.find((asset) => asset.assetId === 'SCENE-002-EP2').currentImageId;
   await fixture.service.setCurrent({ projectId: 'project-a', imageId: selected });
-  const indexPath = join(fixture.root, 'cache', '图库', 'index.json');
+  const indexPath = join(fixture.root, '.ka', 'state', 'gallery', 'index.json');
   await writeFile(indexPath, '{broken index', 'utf8');
 
   const rebuilt = await fixture.service.list({ projectId: 'project-a' });
@@ -943,7 +963,7 @@ test('in-flight canonical outputs are not imported before an exact receipt can b
   const activeId = `img-${createHash('sha256')
     .update(activeAssetKey).update('\0').update(sha256(PNG_A)).digest('hex')}`;
   await assert.rejects(
-    readFile(join(root, 'cache', '图库', 'receipts', `${activeId}.json`)),
+    readFile(join(root, '.ka', 'state', 'gallery', 'receipts', `${activeId}.json`)),
     (error) => error?.code === 'ENOENT'
   );
 });
@@ -1065,7 +1085,7 @@ test('explicit paged refresh discovers an externally finalized immutable receipt
   const sourcePath = `输出/资产图/返修/characters/CHAR-777-EP1/${externalId}.png`;
   await writePng(fixture.root, sourcePath.split('/'), PNG_B);
   await writeJson(join(
-    fixture.root, 'cache', '图库', 'receipts', `${externalId}.json`
+    fixture.root, '.ka', 'state', 'gallery', 'receipts', `${externalId}.json`
   ), {
     version: 1,
     imageId: externalId,
@@ -1106,7 +1126,7 @@ test('explicit paged refresh discovers an externally finalized immutable receipt
   const detail = await fixture.service.getImage({ projectId: 'project-a', imageId: externalId });
   assert.equal(detail.prompt, '只存在于不可变回执的外部提示词');
   assert.equal(detail.revisionInstruction, 'SECRET-EXTERNAL-REVISION-INSTRUCTION');
-  const indexText = await readFile(join(fixture.root, 'cache', '图库', 'index.json'), 'utf8');
+  const indexText = await readFile(join(fixture.root, '.ka', 'state', 'gallery', 'index.json'), 'utf8');
   assert.equal(indexText.includes(detail.prompt), false);
   assert.equal(indexText.includes(detail.revisionInstruction), false);
 });
@@ -1129,7 +1149,7 @@ test('one asset with 1000 versions stays response-bounded and generation-protect
     revisionInstruction: `SECRET-LARGE-INSTRUCTION-${index}-${'x'.repeat(20_000)}`,
     storedStatus: index ? 'pending' : 'current',
     inputFingerprint: '',
-    blobPath: `cache/图库/blobs/${sha256(PNG_A).slice(0, 2)}/${sha256(PNG_A)}.png`,
+    blobPath: `.ka/state/gallery/blobs/${sha256(PNG_A).slice(0, 2)}/${sha256(PNG_A)}.png`,
     source: {
       path: `输出/资产图/返修/characters/${assetId}/${index}.png`,
       size: PNG_A.length,

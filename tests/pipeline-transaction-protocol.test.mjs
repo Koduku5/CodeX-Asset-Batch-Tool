@@ -22,6 +22,11 @@ import {
   setPipelineTransactionGuardReleaseForTesting,
 } from "../engine/scripts/lib/pipeline-runtime/transaction-protocol/guard.mjs";
 import { releasePipelineLock } from "../engine/scripts/lib/pipeline-runtime/lock-protocol.mjs";
+import {
+  PROJECT_STORAGE_LAYOUT_MARKER_OWNER,
+  PROJECT_STORAGE_LAYOUT_VERSION,
+  screenplayStoragePaths,
+} from "../engine/scripts/lib/project-storage-layout.mjs";
 
 const makeCache = async (context) => {
   const cache = await mkdtemp(path.join(os.tmpdir(), "ka-pipeline-transaction-"));
@@ -504,6 +509,38 @@ test("out-of-cache, protocol-state, and duplicate targets are rejected before pu
   );
   assert.deepEqual(await transactionArtifacts(cache), []);
   assert.equal(await exists(outside), false);
+});
+
+test("layout v3 reserves exact transaction paths without blocking sibling runtime staging", async (context) => {
+  const projectRoot = await mkdtemp(path.join(os.tmpdir(), "ka-pipeline-transaction-v3-"));
+  context.after(() => rm(projectRoot, { recursive: true, force: true }));
+  const cacheRoot = path.join(projectRoot, "cache");
+  const screenplayRoot = path.join(cacheRoot, "screenplay");
+  await mkdir(screenplayRoot, { recursive: true });
+  await writeJson(path.join(cacheRoot, ".layout.json"), {
+    version: PROJECT_STORAGE_LAYOUT_VERSION,
+    owner: PROJECT_STORAGE_LAYOUT_MARKER_OWNER,
+  });
+  const storage = screenplayStoragePaths(screenplayRoot);
+  const target = path.join(
+    storage.visualSpecStaging, "generation", "results", "00000000.json"
+  );
+
+  await transactionalCommitJson(screenplayRoot, "visual-spec-result", new Map([
+    [target, { ok: true }],
+  ]));
+  assert.deepEqual(await readJson(target), { ok: true });
+
+  for (const reserved of [
+    storage.transactionJournal,
+    path.join(storage.transactionStages, "payload.json"),
+    storage.transactionGuard,
+  ]) {
+    await assert.rejects(
+      transactionalCommitJson(screenplayRoot, "reserved", new Map([[reserved, {}]])),
+      /overlaps protocol state|reserved target/u,
+    );
+  }
 });
 
 test("explicit write operations reject non-JSON values before publishing", async (context) => {

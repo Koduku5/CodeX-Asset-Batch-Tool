@@ -1,8 +1,10 @@
 import {
   exactKeys,
   fail,
+  nonNegativeInteger,
   nullableText,
   nullableTimestamp,
+  shortText,
 } from './project-workspace-contract-primitives.mjs';
 
 const EXECUTION_LIVENESS = new Set(['live', 'stopped', 'unknown']);
@@ -24,6 +26,31 @@ export const PIPELINE_STAGE_ACTION_BY_ID = Object.freeze({
 export const PIPELINE_STAGE_INTERACTION_BY_ID = Object.freeze({
   generation: 'configure-generation'
 });
+
+const RESIDUAL_PROGRESS_STATES = new Set([
+  'not_started', 'preparing', 'in_progress', 'ready', 'complete'
+]);
+
+export const validateResidualAnalysisProgress = (value, label) => {
+  exactKeys(value, ['status', 'completed', 'total'], [], label);
+  const status = shortText(value.status, `${label}.status`, { max: 40 });
+  if (!RESIDUAL_PROGRESS_STATES.has(status)) {
+    fail('INVALID_RESPONSE', `${label}.status 无效`);
+  }
+  const completed = nonNegativeInteger(value.completed, `${label}.completed`, { nullable: true });
+  const total = nonNegativeInteger(value.total, `${label}.total`, { nullable: true });
+  if ((completed === null) !== (total === null)
+    || (completed !== null && total !== null && completed > total)) {
+    fail('INVALID_RESPONSE', `${label}.completed/total 无效`);
+  }
+  if (completed !== null && total !== null
+    && ((['not_started', 'preparing'].includes(status) && (completed !== 0 || total !== 0))
+      || (status === 'in_progress' && completed >= total)
+      || (['ready', 'complete'].includes(status) && completed !== total))) {
+    fail('INVALID_RESPONSE', `${label} 状态与进度不一致`);
+  }
+  return { status, completed, total };
+};
 const CONTINUATION_ACTIONS = new Set(['run-full-pipeline', 'finalize-after-confirmation', 'validate-and-build-workbook']);
 const CONTINUATION_INTENTS = new Set(['start', 'resume', 'none']);
 const CONTINUATION_REASONS = new Set([

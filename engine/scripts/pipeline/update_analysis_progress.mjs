@@ -15,6 +15,7 @@ import {
   writeJsonAtomic,
 } from "../lib/pipeline_runtime.mjs";
 import { resolveScreenplayCacheRoot } from "../lib/screenplay-storage-layout.mjs";
+import { screenplayStoragePaths } from "../lib/project-storage-layout.mjs";
 
 const [skillRootArg, action, episodeArg, ...flags] = process.argv.slice(2);
 const resumeRequested = flags.includes("--resume");
@@ -32,10 +33,11 @@ if (!Number.isInteger(episode) || episode < 1) throw new Error(`无效集数：$
 
 const skillRoot = path.resolve(skillRootArg);
 const cacheDir = await resolveScreenplayCacheRoot(skillRoot);
-const progressPath = path.join(cacheDir, "阅读进度.json");
-const analysisPath = path.join(cacheDir, "单集分析", `第${String(episode).padStart(3, "0")}集.json`);
-const originalPath = path.join(cacheDir, "单集原文", `第${String(episode).padStart(3, "0")}集.json`);
-const registryDir = path.join(cacheDir, "累计记录");
+const storage = screenplayStoragePaths(cacheDir);
+const progressPath = storage.readingProgress;
+const analysisPath = path.join(storage.episodeResults, `第${String(episode).padStart(3, "0")}集.json`);
+const originalPath = path.join(storage.episodeOriginals, `第${String(episode).padStart(3, "0")}集.json`);
+const registryDir = storage.cumulativeRecords;
 const screenplayDir = path.join(skillRoot, "剧本");
 
 const readJson = async (filePath, label) => {
@@ -214,9 +216,9 @@ const verifyEpisodeWasSynced = async () => {
 };
 
 const lockKey = `episode:${episode}`;
-const lockPath = path.join(cacheDir, ".pipeline.lock");
-const operationLockPath = path.join(cacheDir, ".pipeline.operation.lock");
-const transactionPath = path.join(cacheDir, ".pipeline.transaction.json");
+const lockPath = storage.pipelineLock;
+const operationLockPath = storage.operationLock;
+const transactionPath = storage.transactionJournal;
 const operationLock = await acquirePipelineLock(operationLockPath, {
   kind: `analysis_${action}`,
   key: lockKey,

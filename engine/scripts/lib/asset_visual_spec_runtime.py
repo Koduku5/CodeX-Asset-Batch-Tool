@@ -21,6 +21,7 @@ from asset_visual_spec_staging import (
     verify_inputs,
 )
 from pipeline_protocol import read_json
+from project_storage_layout import screenplay_storage_paths
 from world_records_protocol import canonical_sha256
 
 
@@ -41,7 +42,7 @@ def clean_text(value: object) -> str:
 
 
 def progress_path(state: dict[str, object]) -> Path:
-    return Path(state["cache"]) / "视觉规格回填进度.json"
+    return screenplay_storage_paths(Path(state["cache"])).visual_spec_progress
 
 
 def validate_saved_progress(value: object) -> dict[str, object] | None:

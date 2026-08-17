@@ -352,14 +352,21 @@ export const quotaSummary = (batch, progress, queueInfo) => {
 
 export const batchMatchesPreset = (batch, preset) => isDeepStrictEqual(batch.presetFields, preset);
 
-const makeWorkerPayload = (projectId, projectRoot, builtinImagegenSkillPath, executionId) => [
+const makeWorkerPayload = (
+  projectId,
+  projectRoot,
+  builtinImagegenSkillPath,
+  softwareScriptsRoot,
+  executionId
+) => [
   '<KA_IMAGEGEN_WORKER_PAYLOAD>',
   '模式：worker',
   `软件项目编号：${JSON.stringify(projectId)}`,
   `执行会话编号：${JSON.stringify(executionId)}`,
   `唯一项目根：${JSON.stringify(projectRoot)}`,
   `软件级通用 Skill：${JSON.stringify(builtinImagegenSkillPath)}`,
-  '你是这个软件项目唯一的长期主出图任务。先从头到尾完整读取上述软件级 ka-builtin-imagegen/SKILL.md，再严格按 worker 模式执行。项目目录不保存 Skill 副本，不得寻找或依赖项目根中的 SKILL.md。',
+  `软件脚本根：${JSON.stringify(softwareScriptsRoot)}`,
+  '你是这个软件项目唯一的长期主出图任务。先从头到尾完整读取上述软件级 .agents/skills/ka-builtin-imagegen/SKILL.md，再严格按 worker 模式执行。项目目录不保存 Skill 副本，不得寻找或依赖项目根中的 SKILL.md。',
   '把唯一项目根作为所有正式流水线命令的根参数；每次只通过 get_next_image_job.mjs 原子领取一项，不要整体展开队列或全部提示词，不要改用队列中的 API prompt。',
   '只使用该单项正式返回的 productionNotes、promptSpec 与 referenceImages 调用 Codex 内置 image_gen；只可替换 promptSpec.agentPlaceholderContract.items 明确授权的占位符，清单外字段即使为空也不得修改；参考图存在时按 SKILL.md 作为 referenced_image_paths 传入。',
   '每次调用前固定执行“禁止改写以下任何文本，使用 image_gen 生成：”模板；模板下方代码块只放占位符处理完毕的完整发送字段。实际 image_gen prompt 参数只能逐字使用代码块内部文本，不得把模板首行、代码围栏或任何其他前后缀传入。',
@@ -369,7 +376,13 @@ const makeWorkerPayload = (projectId, projectRoot, builtinImagegenSkillPath, exe
   '</KA_IMAGEGEN_WORKER_PAYLOAD>'
 ].join('\n');
 
-export const makeHandoffText = (projectId, projectRoot, builtinImagegenSkillPath, executionId) => {
+export const makeHandoffText = (
+  projectId,
+  projectRoot,
+  builtinImagegenSkillPath,
+  softwareScriptsRoot,
+  executionId
+) => {
   const workerTitle = `出图｜${projectId}`;
   const workerDirectoryName = `ka-imagegen-${projectId}`;
   return [
@@ -380,8 +393,15 @@ export const makeHandoffText = (projectId, projectRoot, builtinImagegenSkillPath
     `主出图任务标题：${JSON.stringify(workerTitle)}`,
     `独立任务目录名：${JSON.stringify(workerDirectoryName)}`,
     `软件级通用 Skill：${JSON.stringify(builtinImagegenSkillPath)}`,
-    '先从头到尾完整读取上述 ka-builtin-imagegen/SKILL.md，并严格执行其中的 dispatch 模式。读取 Codex App 任务列表，只复用标题和独立任务目录名都精确匹配的 projectless 任务；不存在时新建 projectless 任务。不得依赖、注册或进入任何外部 Codex 项目，不得创建 worktree。',
+    `软件脚本根：${JSON.stringify(softwareScriptsRoot)}`,
+    '先从头到尾完整读取上述 .agents/skills/ka-builtin-imagegen/SKILL.md，并严格执行其中的 dispatch 模式。读取 Codex App 任务列表，只复用标题和独立任务目录名都精确匹配的 projectless 任务；不存在时新建 projectless 任务。不得依赖、注册或进入任何外部 Codex 项目，不得创建 worktree。',
     '新建或复用后，把下面完整的 KA_IMAGEGEN_WORKER_PAYLOAD 原样作为初始指令或后续消息发送，再固定并打开该任务。禁止删改 Payload，禁止在当前调度任务领取队列或调用 image_gen。',
-    makeWorkerPayload(projectId, projectRoot, builtinImagegenSkillPath, executionId)
+    makeWorkerPayload(
+      projectId,
+      projectRoot,
+      builtinImagegenSkillPath,
+      softwareScriptsRoot,
+      executionId
+    )
   ].join('\n');
 };

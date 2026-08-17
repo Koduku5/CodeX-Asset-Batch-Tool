@@ -1,4 +1,4 @@
-"""Indexed multi-channel retrieval and non-overlapping coreference case packaging."""
+"""Exact alias-posting retrieval and bounded coreference case packaging."""
 
 from __future__ import annotations
 
@@ -6,13 +6,14 @@ from collections import defaultdict
 from dataclasses import dataclass
 from typing import Iterable
 
-from asset_coreference_contracts import SUBJECT_CATEGORIES, fail, normalized_text, stable_id
+from asset_coreference_contracts import SUBJECT_CATEGORIES, normalized_text, stable_id
 from delivery_validation_support import clean_text
 
 
 SUBJECT_PRIORITY = {"characters": 0, "creatures": 1, "extras": 2}
 MAX_CASE_ALIASES_PER_CANDIDATE = 8
 MAX_CASE_EVIDENCE_PER_CANDIDATE = 12
+MAX_CASE_NAME_CLAIMS_PER_CANDIDATE = MAX_CASE_ALIASES_PER_CANDIDATE + 1
 
 
 def compatible_categories(left: str, right: str) -> bool:
@@ -22,88 +23,44 @@ def compatible_categories(left: str, right: str) -> bool:
 
 
 def all_evidence_ids(candidate: dict[str, object]) -> list[str]:
-    result = []
-    for field in ("mentions", "explicitIdentityLinks"):
-        for item in candidate.get(field, []):
-            result.extend(item.get("evidenceBlockIds", []))
-    return list(dict.fromkeys(result))
+    values = list(candidate.get("evidenceBlockIds", []))
+    for claim in candidate.get("nameClaims", []):
+        values.extend(claim.get("evidenceBlockIds", []))
+    return list(dict.fromkeys(values))
 
 
-def case_evidence_ids(candidate: dict[str, object]) -> list[str]:
-    """Keep the strongest evidence choices bounded for Structured Outputs."""
+def case_evidence_ids(
+    candidate: dict[str, object], selected_claims: Iterable[dict[str, object]],
+) -> list[str]:
+    """Keep both visual facts and name-claim facts visible to the Resolver."""
+    visual = list(dict.fromkeys(candidate.get("evidenceBlockIds", [])))
+    identity = []
+    for claim in selected_claims:
+        identity.extend(claim.get("evidenceBlockIds", []))
+    for claim in candidate.get("nameClaims", []):
+        identity.extend(claim.get("evidenceBlockIds", []))
+    identity = list(dict.fromkeys(identity))
     result = []
-    # Explicit identity statements carry more identity information than
-    # repeated scene mentions, so preserve them first.
-    for field in ("explicitIdentityLinks", "mentions"):
-        for item in candidate.get(field, []):
-            result.extend(item.get("evidenceBlockIds", []))
-    return list(dict.fromkeys(result))[:MAX_CASE_EVIDENCE_PER_CANDIDATE]
+    for values in (visual[:6], identity[:6], visual[6:], identity[6:]):
+        for block_id in values:
+            if block_id not in result:
+                result.append(block_id)
+            if len(result) == MAX_CASE_EVIDENCE_PER_CANDIDATE:
+                return result
+    return result
 
 
 def enrich_candidate(
     candidate: dict[str, object], evidence: dict[str, str], rules: dict[str, object]
 ) -> dict[str, object]:
-    searchable_parts = [
-        clean_text(candidate.get("proposedName")),
-        *[clean_text(value) for value in candidate.get("aliases", [])],
-        clean_text(candidate.get("scriptSetting")),
-        *[clean_text(mention.get("surface")) for mention in candidate.get("mentions", [])],
-        *[evidence.get(block_id, "") for block_id in all_evidence_ids(candidate)],
-    ]
-    searchable = "\n".join(part for part in searchable_parts if part)
-    matches = []
-    for regex_rule in rules["compiledRegexRules"]:
-        if not regex_rule["compiled"].search(searchable):
-            continue
-        location = "unknown"
-        for location_rule in rules["compiledLocationRules"]:
-            if location_rule["compiled"].search(searchable):
-                location = location_rule["location"]
-                break
-        matches.append({
-            "featureType": regex_rule["featureType"],
-            "featureValue": regex_rule["featureValue"],
-            "location": location,
-            "ruleId": regex_rule["id"],
-            "weight": regex_rule["weight"],
-        })
-    unique = {}
-    for match in matches:
-        key = (match["featureType"], match["featureValue"], match["location"])
-        unique[key] = max(unique.get(key, match), match, key=lambda value: value["weight"])
-    return {**candidate, "_regexMatches": list(unique.values())}
+    """Return a detached candidate without deriving fuzzy identity features."""
+    del evidence, rules
+    return {**candidate}
 
 
 def name_tokens(candidate: dict[str, object]) -> dict[str, str]:
-    values = [clean_text(candidate.get("proposedName")), *candidate.get("aliases", [])]
+    values = [clean_text(claim.get("text")) for claim in candidate.get("nameClaims", [])]
     return {normalized_text(value): value for value in values if normalized_text(value)}
-
-
-def regex_tokens(candidate: dict[str, object]) -> dict[str, tuple[int, list[str]]]:
-    result = {}
-    for match in candidate.get("_regexMatches", []):
-        parts = [match["featureType"], match["featureValue"], match["location"]]
-        result["|".join(parts)] = (int(match["weight"]), parts)
-    return result
-
-
-def _channel_indexes(records: list[dict[str, object]]):
-    token_maps = {}
-    indexes = {
-        "name_alias": defaultdict(list),
-        "regex": defaultdict(list),
-    }
-    for candidate in records:
-        candidate_id = candidate["candidateId"]
-        maps = {
-            "name_alias": {key: (100, [display]) for key, display in name_tokens(candidate).items()},
-            "regex": regex_tokens(candidate),
-        }
-        token_maps[candidate_id] = maps
-        for channel, values in maps.items():
-            for token in values:
-                indexes[channel][token].append(candidate_id)
-    return token_maps, indexes
 
 
 def _pair_key(left: str, right: str) -> tuple[str, str]:
@@ -113,102 +70,50 @@ def _pair_key(left: str, right: str) -> tuple[str, str]:
 def retrieve_pairs(
     candidates: Iterable[dict[str, object]], rules: dict[str, object]
 ) -> list[dict[str, object]]:
-    """Retrieve plausible pairs through bounded postings instead of an O(n²) scan."""
+    """Connect exact name/alias postings in linear space, without fuzzy scoring."""
     records = list(candidates)
     by_id = {record["candidateId"]: record for record in records}
-    token_maps, indexes = _channel_indexes(records)
+    index: dict[str, list[str]] = defaultdict(list)
+    displays: dict[tuple[str, str], str] = {}
+    for candidate in records:
+        candidate_id = candidate["candidateId"]
+        for token, display in name_tokens(candidate).items():
+            index[token].append(candidate_id)
+            displays[(candidate_id, token)] = display
     maximum_posting = int(rules["retrieval"]["maxPostingSize"])
-    contributions: dict[tuple[str, str], dict[str, dict[str, object]]] = defaultdict(dict)
-    for channel, index in indexes.items():
-        for token, member_ids in index.items():
-            if len(member_ids) < 2 or len(member_ids) > maximum_posting:
+    contributions: dict[tuple[str, str], dict[str, str]] = defaultdict(dict)
+    for token, posting in sorted(index.items()):
+        buckets: dict[str, list[str]] = defaultdict(list)
+        for candidate_id in posting:
+            category = by_id[candidate_id]["category"]
+            bucket = "subjects" if category in SUBJECT_CATEGORIES else category
+            buckets[bucket].append(candidate_id)
+        for member_ids in buckets.values():
+            ordered = sorted(set(member_ids), key=lambda candidate_id: (
+                int(by_id[candidate_id]["episode"]),
+                int(by_id[candidate_id]["firstRequiredOrder"]),
+                candidate_id,
+            ))
+            if len(ordered) < 2 or len(ordered) > maximum_posting:
                 continue
-            for left_index, left_id in enumerate(member_ids):
-                for right_id in member_ids[left_index + 1:]:
-                    if not compatible_categories(by_id[left_id]["category"], by_id[right_id]["category"]):
-                        continue
-                    left_value = token_maps[left_id][channel][token]
-                    right_value = token_maps[right_id][channel][token]
-                    weight = max(left_value[0], right_value[0])
-                    key = _pair_key(left_id, right_id)
-                    item = contributions[key].setdefault(channel, {"score": 0, "matches": []})
-                    item["score"] += weight
-                    item["matches"].append(left_value[1])
-    # Explicit links are directional and must survive even when they assert
-    # different_from (negative score). They are indexed against names/aliases.
-    names_index = indexes["name_alias"]
-    for source in records:
-        source_id = source["candidateId"]
-        for link in source.get("explicitIdentityLinks", []):
-            token = normalized_text(link.get("targetText"))
-            target_posting = names_index.get(token, [])
-            if len(target_posting) > maximum_posting:
-                continue
-            for target_id in target_posting:
-                if target_id == source_id or not compatible_categories(
-                    source["category"], by_id[target_id]["category"]
-                ):
-                    continue
-                key = _pair_key(source_id, target_id)
-                item = contributions[key].setdefault("explicit_identity", {"score": 0, "matches": []})
-                relation_score = {"same_as": 140, "different_from": -200, "possibly_same_as": 45}[
-                    link["relation"]
-                ]
-                # One explicit contradiction dominates all positive fuzzy channels.
-                item["score"] = min(item["score"], relation_score) \
-                    if relation_score < 0 else max(item["score"], relation_score)
-                item["matches"].append({
-                    "relation": link["relation"], "targetText": link["targetText"],
-                })
-    edges = []
-    minimum = int(rules["retrieval"]["minimumScore"])
-    for (left_id, right_id), channel_values in contributions.items():
-        channels = []
-        score = 0
-        explicit_negative = False
-        for channel in ("name_alias", "regex", "explicit_identity"):
-            item = channel_values.get(channel)
-            if not item:
-                continue
-            channel_score = min(100, item["score"]) if channel != "explicit_identity" else item["score"]
-            if channel == "explicit_identity" and channel_score < 0:
-                explicit_negative = True
-            score += channel_score
-            channels.append({"channel": channel, "score": channel_score, "matches": item["matches"]})
-        if score < minimum and not explicit_negative:
-            continue
-        edges.append({
-            "leftCandidateId": left_id, "rightCandidateId": right_id,
-            "score": score, "channels": channels,
-        })
-    # Mutual top-K keeps recall bounded without depending on candidate completion order.
-    top_k = int(rules["retrieval"]["topK"])
-    by_candidate = {record["candidateId"]: [] for record in records}
-    for edge in edges:
-        by_candidate[edge["leftCandidateId"]].append(edge)
-        by_candidate[edge["rightCandidateId"]].append(edge)
-    # Explicit screenplay identity statements are authoritative retrieval
-    # signals. In particular, a negative different_from edge sorts below fuzzy
-    # matches and must not disappear merely because both endpoints hit top-K.
-    strong_edge_score = int(rules["retrieval"]["strongEdgeScore"])
-    selected = {
-        (edge["leftCandidateId"], edge["rightCandidateId"])
-        for edge in edges
-        if edge["score"] >= strong_edge_score
-        or any(channel["channel"] == "explicit_identity" for channel in edge["channels"])
-    }
-    edge_by_key = {
-        (edge["leftCandidateId"], edge["rightCandidateId"]): edge
-        for edge in edges
-        if (edge["leftCandidateId"], edge["rightCandidateId"]) in selected
-    }
-    for candidate_edges in by_candidate.values():
-        candidate_edges.sort(key=lambda item: (-item["score"], item["leftCandidateId"], item["rightCandidateId"]))
-        for edge in candidate_edges[:top_k]:
-            key = (edge["leftCandidateId"], edge["rightCandidateId"])
-            selected.add(key)
-            edge_by_key[key] = edge
-    return [edge_by_key[key] for key in sorted(selected)]
+            # A deterministic chain connects the complete exact-label posting.
+            # It preserves the component while avoiding a quadratic pair clique.
+            for left_id, right_id in zip(ordered, ordered[1:]):
+                key = _pair_key(left_id, right_id)
+                contributions[key][token] = displays[(left_id, token)]
+    return [
+        {
+            "leftCandidateId": left_id,
+            "rightCandidateId": right_id,
+            "score": 100,
+            "channels": [{
+                "channel": "name_alias",
+                "score": 100,
+                "matches": [[display] for display in contributions[(left_id, right_id)].values()],
+            }],
+        }
+        for left_id, right_id in sorted(contributions)
+    ]
 
 
 class UnionFind:
@@ -290,19 +195,45 @@ def _bounded_edge_packages(
     return packages
 
 
+def _selected_name_claims(
+    candidate: dict[str, object], relevant_tokens: set[str],
+) -> list[dict[str, object]]:
+    claims = list(candidate.get("nameClaims", []))
+    selected = []
+    for claim in [
+        *(item for item in claims if item.get("role") == "primary"),
+        *(item for item in claims if normalized_text(item.get("text")) in relevant_tokens),
+        *claims,
+    ]:
+        token = normalized_text(claim.get("text"))
+        if token and all(normalized_text(item.get("text")) != token for item in selected):
+            selected.append(claim)
+        if len(selected) == MAX_CASE_NAME_CLAIMS_PER_CANDIDATE:
+            break
+    return [{
+        "text": clean_text(claim.get("text")),
+        "role": clean_text(claim.get("role")),
+        "evidenceBlockIds": list(claim.get("evidenceBlockIds", [])),
+    } for claim in selected]
+
+
 def _case_candidate(
-    candidate: dict[str, object], evidence: dict[str, str]
+    candidate: dict[str, object], evidence: dict[str, str], relevant_tokens: set[str],
 ) -> dict[str, object]:
-    selected_evidence = case_evidence_ids(candidate)
+    selected_claims = _selected_name_claims(candidate, relevant_tokens)
+    selected_evidence = case_evidence_ids(candidate, selected_claims)
     return {
         key: candidate[key]
         for key in (
-            "candidateId", "category", "episode", "proposedName", "scriptSetting",
-            "explicitIdentityLinks", "firstRequiredOrder",
+            "candidateId", "category", "episode", "proposedName",
+            "visualEvidenceMode", "scriptSetting", "evidenceBlockIds",
+            "firstRequiredOrder",
         )
     } | {
-        "aliases": list(candidate.get("aliases", []))[:MAX_CASE_ALIASES_PER_CANDIDATE],
-        "mentions": candidate.get("mentions", []),
+        "aliases": [
+            claim["text"] for claim in selected_claims if claim["role"] == "alias"
+        ],
+        "nameClaims": selected_claims,
         "evidence": [
             {"blockId": block_id, "text": evidence[block_id]}
             for block_id in selected_evidence if block_id in evidence
@@ -315,9 +246,11 @@ def build_case_packages(
     edges: Iterable[dict[str, object]],
     evidence: dict[str, str],
     rules: dict[str, object],
+    alias_claims: Iterable[dict[str, object]] = (),
 ) -> list[dict[str, object]]:
     by_id = {candidate["candidateId"]: candidate for candidate in candidates}
     edge_list = list(edges)
+    claim_list = list(alias_claims)
     union = UnionFind(by_id)
     for edge in edge_list:
         union.union(edge["leftCandidateId"], edge["rightCandidateId"])
@@ -339,7 +272,31 @@ def build_case_packages(
         ]
         bounded_packages = _bounded_edge_packages(ordered_ids, selected_edges, maximum)
         for package_ids, package_edges in bounded_packages:
-            case_candidates = [_case_candidate(by_id[candidate_id], evidence) for candidate_id in package_ids]
+            relevant_tokens: dict[str, set[str]] = defaultdict(set)
+            for edge in package_edges:
+                for channel in edge.get("channels", []):
+                    channel_name = channel.get("channel")
+                    if channel_name not in {"name_alias", "residual_target"}:
+                        continue
+                    tokens = {
+                        normalized_text(value)
+                        for match in channel.get("matches", [])
+                        if isinstance(match, list) and match
+                        for value in (
+                            match[:1] if channel_name == "name_alias" else match[:2]
+                        )
+                        if normalized_text(value)
+                    }
+                    candidate_ids = (
+                        (edge["leftCandidateId"], edge["rightCandidateId"])
+                        if channel_name == "name_alias" else package_ids
+                    )
+                    for candidate_id in candidate_ids:
+                        relevant_tokens[candidate_id].update(tokens)
+            case_candidates = [
+                _case_candidate(by_id[candidate_id], evidence, relevant_tokens[candidate_id])
+                for candidate_id in package_ids
+            ]
             case_category = min(
                 (candidate["category"] for candidate in case_candidates),
                 key=lambda value: SUBJECT_PRIORITY.get(value, 10),
@@ -349,10 +306,21 @@ def build_case_packages(
                 *(f"{edge['leftCandidateId']}|{edge['rightCandidateId']}" for edge in package_edges),
             ]
             cases.append({
-                "schemaVersion": 1,
+                "schemaVersion": 5,
                 "caseId": stable_id("CASE", *case_identity),
                 "category": case_category,
                 "candidates": case_candidates,
+                "aliasClaims": [
+                    {
+                        key: claim[key]
+                        for key in (
+                            "aliasClaimId", "targetCandidateId", "alias", "claimType",
+                            "context", "evidenceRefs", "sourceBridgeIds", "evidence",
+                        )
+                    }
+                    for claim in claim_list
+                    if claim["targetCandidateId"] in package_ids
+                ],
                 "retrievalEdges": sorted(
                     package_edges,
                     key=lambda item: (-item["score"], item["leftCandidateId"], item["rightCandidateId"]),
@@ -366,17 +334,20 @@ class CoreferenceArtifacts:
     candidates: tuple[dict[str, object], ...]
     retrieval_edges: tuple[dict[str, object], ...]
     cases: tuple[dict[str, object], ...]
+    alias_claims: tuple[dict[str, object], ...]
 
 
 def prepare_coreference_artifacts(
     analyses: Iterable[dict[str, object]],
     raw_by_episode: dict[int, dict[str, object]],
     rules: dict[str, object],
+    semantic_bridge_decisions: Iterable[dict[str, object]] | None = None,
 ) -> CoreferenceArtifacts:
     from asset_coreference_contracts import COREF_CATEGORIES, raw_blocks
 
+    analysis_records = sorted(analyses, key=lambda value: int(value["episode"]))
     candidates, evidence = [], {}
-    for analysis in sorted(analyses, key=lambda value: int(value["episode"])):
+    for analysis in analysis_records:
         episode = int(analysis["episode"])
         raw = raw_by_episode[episode]
         blocks = raw_blocks(raw, episode)
@@ -386,5 +357,22 @@ def prepare_coreference_artifacts(
             for candidate in analysis["candidates"][category]:
                 candidates.append(enrich_candidate(candidate, episode_evidence, rules))
     edges = retrieve_pairs(candidates, rules)
-    cases = build_case_packages(candidates, edges, evidence, rules)
-    return CoreferenceArtifacts(tuple(candidates), tuple(edges), tuple(cases))
+    alias_claims: list[dict[str, object]] = []
+    if semantic_bridge_decisions is not None:
+        from asset_coreference_semantic_bridge import (
+            build_semantic_bridge_packages,
+            semantic_alias_claims,
+            semantic_bridge_edges,
+        )
+        packages = build_semantic_bridge_packages(
+            candidates, edges, rules, analysis_records, raw_by_episode,
+        )
+        alias_claims = semantic_alias_claims(packages, semantic_bridge_decisions)
+        edges = [
+            *edges,
+            *semantic_bridge_edges(packages, semantic_bridge_decisions),
+        ]
+    cases = build_case_packages(candidates, edges, evidence, rules, alias_claims)
+    return CoreferenceArtifacts(
+        tuple(candidates), tuple(edges), tuple(cases), tuple(alias_claims),
+    )

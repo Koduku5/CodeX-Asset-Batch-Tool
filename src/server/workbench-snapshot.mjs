@@ -8,6 +8,7 @@ import { createWorkbookSummaryReader } from './workbench-snapshot/workbook-summa
 import {
   MAX_SCREENPLAY_FILES,
   RECORD_TYPES,
+  resolveWorkbenchScreenplayFile,
   WORKBENCH_FILES as FILES
 } from './workbench-snapshot/storage-layout.mjs';
 import { resolveProjectScreenplayRoot } from './project-storage/layout.mjs';
@@ -102,8 +103,7 @@ export function createWorkbenchSnapshotReader(root, {
     const screenplayOwned = configured.startsWith('@screenplay/');
     const resolvedRoot = await canonicalRoot();
     const base = screenplayOwned ? await screenplayRoot() : resolvedRoot;
-    const relativePath = screenplayOwned ? configured.slice('@screenplay/'.length) : configured;
-    const candidate = resolve(base, relativePath);
+    const candidate = screenplayOwned ? resolveWorkbenchScreenplayFile(base, key) : resolve(base, configured);
     const rel = relative(resolvedRoot, candidate);
     if (rel.startsWith('..') || isAbsolute(rel)) throw new Error(`固定来源越界：${key}`);
     return candidate;
@@ -192,7 +192,7 @@ export function createWorkbenchSnapshotReader(root, {
         const scanWarnings = [];
         for (const entry of entries) {
           const candidate = entry.name;
-          if (!/\.(?:txt|docx)$/iu.test(candidate)) continue;
+          if (!/\.(?:txt|md|docx)$/iu.test(candidate)) continue;
           if (entry.isSymbolicLink()) {
             scanWarnings.push('SOURCE_LINK_REJECTED:screenplays');
             continue;

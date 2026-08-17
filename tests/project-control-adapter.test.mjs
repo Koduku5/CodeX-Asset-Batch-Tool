@@ -87,7 +87,7 @@ test('bridge mutations are project-bound and validate every returned envelope', 
       createProject: async (input) => (calls.push(['create', input]), envelope(project)),
       renameProject: async (input) => (calls.push(['rename', input]), envelope({ ...project, displayName: input.displayName })),
       deleteProject: async (input) => (calls.push(['delete', input]), envelope(deletedProject)),
-      uploadScreenplay: async (input) => (calls.push(['upload', input.projectId, input.file.name]), envelope({ projectId: 'alpha', filename: '第1集.txt', size: 8 })),
+      uploadScreenplay: async (input) => (calls.push(['upload', input.projectId, input.file.name]), envelope({ projectId: 'alpha', filename: '第1集.md', size: 8 })),
       startProjectTask: async (input) => (calls.push(['start', input]), envelope(task)),
       getProjectTask: async (input) => (calls.push(['get', input]), envelope(task)),
       listProjectTasks: async (input) => (calls.push(['list', input]), envelope({ tasks: [task] })),
@@ -95,12 +95,12 @@ test('bridge mutations are project-bound and validate every returned envelope', 
     },
     fetchImpl: () => { throw new Error('HTTP fallback must not run'); }
   });
-  const file = { name: '第1集.txt', size: 8, type: 'text/plain' };
+  const file = { name: '第1集.md', size: 8, type: 'text/markdown' };
 
   assert.deepEqual(await adapter.createProject({ displayName: ' 甲项目 ' }), project);
   assert.equal((await adapter.renameProject({ projectId: 'alpha', displayName: ' 新项目 ' })).displayName, '新项目');
   assert.deepEqual(await adapter.deleteProject({ projectId: 'alpha' }), deletedProject);
-  assert.equal((await adapter.uploadScreenplay({ projectId: 'alpha', file })).filename, '第1集.txt');
+  assert.equal((await adapter.uploadScreenplay({ projectId: 'alpha', file })).filename, '第1集.md');
   assert.equal((await adapter.startTask({ projectId: 'alpha', action: 'split' })).status, 'running');
   assert.equal((await adapter.getTask({ projectId: 'alpha', taskId: 'task-1' })).taskId, 'task-1');
   assert.equal((await adapter.listTasks({ projectId: 'alpha' })).tasks.length, 1);

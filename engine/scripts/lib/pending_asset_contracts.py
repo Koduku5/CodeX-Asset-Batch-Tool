@@ -9,6 +9,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+from project_storage_layout import screenplay_storage_paths
 from sync_episode_analysis import CATEGORY_FILES, clean_text, validate_asset_record
 from world_records_protocol import (
     PAGE_SIZE as WORLD_PAGE_SIZE,
@@ -29,19 +30,12 @@ WORLD_OVERVIEW_FIELDS = {
     "coverageFingerprint",
     "finalizedAt",
 }
-DOWNSTREAM_PATHS = (
-    Path("cache/视觉规格回填进度.json"),
-    Path("cache/.validation_receipt.json"),
-    Path("cache/资产表范围.json"),
-    Path("cache/出图队列.json"),
-    Path("cache/出图进度.json"),
-    Path("输出/剧本资产制表.xlsx"),
-)
+# Public compatibility fixture for unmarked layout-v1 projects. Runtime path
+# checks below always resolve the active layout through screenplay_storage_paths.
 EMPTY_DOWNSTREAM_PLACEHOLDERS = {
     Path("cache/出图队列.json"): {"version": 4, "items": []},
     Path("cache/出图进度.json"): {"version": 3, "items": {}},
 }
-LEDGER_PATH = Path("cache/资产编号沿革.json")
 
 
 class UserError(Exception):
@@ -187,7 +181,8 @@ def load_progress(
     expected_source_manifest: object,
     expected_overview_fingerprint: object,
 ) -> tuple[set[int], list[int]]:
-    progress = read_json(cache / "阅读进度.json", "阅读进度")
+    paths = screenplay_storage_paths(cache)
+    progress = read_json(paths.reading_progress, "阅读进度")
     if not isinstance(progress, dict):
         fail("阅读进度.json 顶层必须是对象")
     discovered = progress.get("discoveredEpisodes")
@@ -210,7 +205,7 @@ def load_progress(
     if progress_manifest != expected_source_manifest:
         fail("待确认页面依据的剧本来源已经过期，请刷新后重试")
 
-    overview = read_json(cache / "世界观总览.json", "世界观总览")
+    overview = read_json(paths.world_overview, "世界观总览")
     if (
         not isinstance(overview, dict)
         or set(overview) != WORLD_OVERVIEW_FIELDS
@@ -226,11 +221,11 @@ def load_progress(
         fail("待确认页面依据的世界观总览已经过期，请刷新后重试")
 
     facts = validate_fact_library(
-        read_json(cache / "累计记录" / "世界观记录.json", "世界观记录"),
+        read_json(paths.cumulative_records / "世界观记录.json", "世界观记录"),
         fail=fail,
     )
     facts_fingerprint = world_facts_fingerprint(facts)
-    receipt = read_json(cache / "世界观分页进度.json", "世界观分页进度")
+    receipt = read_json(paths.world_pagination_progress, "世界观分页进度")
     expected_offsets = list(range(0, len(facts), WORLD_PAGE_SIZE))
     if (
         overview.get("factsFingerprint") != facts_fingerprint
@@ -250,16 +245,19 @@ def load_progress(
 
 def assert_no_downstream_artifacts(root: Path, cache: Path | None = None) -> None:
     cache_root = cache if cache is not None else root / "cache"
+    paths = screenplay_storage_paths(cache_root)
+    downstream = (
+        (paths.visual_spec_progress, None),
+        (paths.validation_receipt, None),
+        (paths.workbook_scope, None),
+        (paths.image_queue, {"version": 4, "items": []}),
+        (paths.image_progress, {"version": 3, "items": {}}),
+        (root / "输出" / "剧本资产制表.xlsx", None),
+    )
     existing = []
-    for relative in DOWNSTREAM_PATHS:
-        path = (
-            cache_root.joinpath(*relative.parts[1:])
-            if relative.parts and relative.parts[0] == "cache"
-            else root / relative
-        )
+    for path, placeholder in downstream:
         if not path.exists():
             continue
-        placeholder = EMPTY_DOWNSTREAM_PLACEHOLDERS.get(relative)
         if placeholder is not None:
             try:
                 if json.loads(path.read_text(encoding="utf-8-sig")) == placeholder:
@@ -272,7 +270,7 @@ def assert_no_downstream_artifacts(root: Path, cache: Path | None = None) -> Non
 
 
 def load_assets(cache: Path) -> dict[str, list[dict[str, object]]]:
-    registry = cache / "累计记录"
+    registry = screenplay_storage_paths(cache).cumulative_records
     result: dict[str, list[dict[str, object]]] = {}
     for category, filename in CATEGORY_FILES.items():
         value = read_json(registry / filename, filename)

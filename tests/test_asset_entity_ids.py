@@ -101,7 +101,7 @@ class AssetEntityIdTests(unittest.TestCase):
         legacy_right = asset("韩烈（战损造型）", "CHAR-002-EP18")
         self.assertTrue(same_subject_form_family(legacy_left, legacy_right))
 
-    def test_identity_conflicts_only_allow_shared_alias_for_same_entity_or_legacy_forms(self) -> None:
+    def test_shared_alias_is_many_to_many_but_canonical_name_stays_unique(self) -> None:
         same_entity = {
             "characters": [
                 asset("旅人", "CHAR-001-EP1", "ENTITY-000001"),
@@ -118,8 +118,20 @@ class AssetEntityIdTests(unittest.TestCase):
                 dict(same_entity["characters"][1], entityId="ENTITY-000002"),
             ],
         }
+        ensure_no_exact_identity_conflicts(different_entities)
+
+        canonical_collision = {
+            **same_entity,
+            "characters": [
+                same_entity["characters"][0],
+                dict(
+                    same_entity["characters"][1],
+                    assetName="旅人", entityId="ENTITY-000002",
+                ),
+            ],
+        }
         with self.assertRaises(EpisodeAssetMergeError):
-            ensure_no_exact_identity_conflicts(different_entities)
+            ensure_no_exact_identity_conflicts(canonical_collision)
 
     def test_legacy_agent_input_cannot_supply_entity_id_but_registry_can_read_it(self) -> None:
         current = asset("韩烈（常服造型）", entity_id="ENTITY-000001")

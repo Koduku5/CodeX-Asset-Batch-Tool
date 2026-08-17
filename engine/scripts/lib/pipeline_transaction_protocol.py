@@ -11,6 +11,8 @@ import tempfile
 import uuid
 from pathlib import Path
 
+from atomic_file_protocol import publish_file_exclusive, replace_with_retry
+from project_storage_layout import screenplay_storage_paths
 from pipeline_lock_protocol import (
     LOCK_PROTOCOL_VERSION,
     ProtocolError,
@@ -25,7 +27,6 @@ from pipeline_lock_protocol import (
     read_json,
 )
 from pipeline_transaction_guard import (
-    TRANSACTION_GUARD_LOCK_NAME as _TRANSACTION_GUARD_LOCK_NAME,
     acquire as _acquire_transaction_guard,
     finish as _finish_transaction_guard,
     release_error as _transaction_guard_release_error,
@@ -34,15 +35,38 @@ from pipeline_transaction_guard import (
 
 
 TRANSACTION_PROTOCOL_VERSION = 1
-_JOURNAL_NAME = ".pipeline.transaction.json"
-_STAGE_ROOT_NAME = ".pipeline-transactions"
 _TOKEN_PATTERN = re.compile(r"[a-f0-9]{32}")
 _HASH_PATTERN = re.compile(r"[a-f0-9]{64}")
 _PHASES = frozenset({"prepared", "committing", "committed", "rolling_back"})
-_RESERVED_TARGET_ROOTS = frozenset(
-    {_JOURNAL_NAME, _STAGE_ROOT_NAME, _TRANSACTION_GUARD_LOCK_NAME}
-)
-_RESERVED_TARGET_KEYS = frozenset(value.casefold() for value in _RESERVED_TARGET_ROOTS)
+
+
+def _journal_path(cache_dir: Path) -> Path:
+    return screenplay_storage_paths(cache_dir).transaction_journal
+
+
+def _stage_root(cache_dir: Path) -> Path:
+    return screenplay_storage_paths(cache_dir).transaction_stages
+
+
+def _stage_root_relative(cache_dir: Path) -> Path:
+    return _inside_cache(cache_dir, _stage_root(cache_dir))
+
+
+def _reserved_target_paths(cache_dir: Path) -> tuple[str, ...]:
+    paths = screenplay_storage_paths(cache_dir)
+    targets = (paths.transaction_journal, paths.transaction_stages, paths.transaction_guard)
+    return tuple(
+        _inside_cache(cache_dir, target).as_posix().casefold()
+        for target in targets
+    )
+
+
+def _target_overlaps_protocol_state(cache_dir: Path, relative_value: str) -> bool:
+    key = relative_value.casefold()
+    return any(
+        key == reserved or key.startswith(f"{reserved}/")
+        for reserved in _reserved_target_paths(cache_dir)
+    )
 
 
 def _sha256_bytes(value: bytes) -> str:
@@ -69,7 +93,7 @@ def _publish_json_exclusive(path: Path, value: object) -> None:
             handle.flush()
             os.fsync(handle.fileno())
         try:
-            os.link(candidate, path)
+            publish_file_exclusive(candidate, path)
         except FileExistsError:
             raise ProtocolError("已有活动事务，禁止覆盖事务日志") from None
     finally:
@@ -85,7 +109,7 @@ def _replace_bytes_atomic(target: Path, value: bytes, label: str) -> None:
             handle.write(value)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(temp_name, target)
+        replace_with_retry(temp_name, target)
     finally:
         try:
             os.unlink(temp_name)
@@ -108,7 +132,7 @@ def _safe_stage_dir(cache_dir: Path, journal: dict[str, object]) -> Path:
     token = journal.get("token")
     if not isinstance(token, str) or _TOKEN_PATTERN.fullmatch(token) is None:
         raise ProtocolError("事务日志 token 无效")
-    expected = f"{_STAGE_ROOT_NAME}/{token}"
+    expected = (_stage_root_relative(cache_dir) / token).as_posix()
     stage_value = journal.get("stageDir")
     if stage_value != expected:
         raise ProtocolError("事务日志 stageDir 与 token 不一致")
@@ -163,7 +187,7 @@ def _validate_journal(
         _validate_snapshot(raw_entry, "after")
         target_value = raw_entry.get("target")
         target_parts = _canonical_relative_parts(target_value, "target")
-        if target_parts[0].casefold() in _RESERVED_TARGET_KEYS:
+        if _target_overlaps_protocol_state(cache_dir, target_value):
             raise ProtocolError(f"事务目标与协议状态重叠：{target_value}")
         target_key = target_value.casefold()
         if target_key in target_keys:
@@ -174,13 +198,7 @@ def _validate_journal(
             if not raw_entry[f"{prefix}Exists"]:
                 continue
             snapshot_value = raw_entry[prefix]
-            snapshot_parts = _canonical_relative_parts(snapshot_value, prefix)
-            if (
-                len(snapshot_parts) != 3
-                or snapshot_parts[0] != _STAGE_ROOT_NAME
-                or snapshot_parts[1] != journal["token"]
-            ):
-                raise ProtocolError(f"事务 {prefix} 副本不在本事务暂存目录中")
+            _canonical_relative_parts(snapshot_value, prefix)
             snapshot_key = snapshot_value.casefold()
             if snapshot_key in snapshot_keys:
                 raise ProtocolError("事务日志重复使用副本路径")
@@ -190,6 +208,8 @@ def _validate_journal(
                 snapshot_path.relative_to(stage)
             except ValueError:
                 raise ProtocolError(f"事务 {prefix} 副本不在本事务暂存目录中") from None
+            if snapshot_path.parent != stage:
+                raise ProtocolError(f"事务 {prefix} 副本不在本事务暂存目录中")
         validated.append(raw_entry)
     return validated
 
@@ -225,7 +245,7 @@ def _restore_before(cache_dir: Path, journal: dict[str, object]) -> None:
     entries = _validate_journal(cache_dir, journal)
     journal["phase"] = "rolling_back"
     journal["updatedAt"] = _now()
-    atomic_write_json(cache_dir / _JOURNAL_NAME, journal)
+    atomic_write_json(_journal_path(cache_dir), journal)
     for entry in reversed(entries):
         if _target_matches(cache_dir, entry, "before"):
             continue
@@ -269,7 +289,7 @@ def _journal_owned_by_current_process(journal: dict[str, object]) -> bool:
 
 def _durable_commit_state(cache_dir: Path, token: str) -> str:
     try:
-        persisted = read_json(cache_dir / ".pipeline.transaction.json")
+        persisted = read_json(_journal_path(cache_dir))
     except ProtocolError:
         return "unknown"
     if not (
@@ -309,13 +329,13 @@ def _cleanup_transaction(cache_dir: Path, journal: dict[str, object]) -> None:
         for item in actual_files:
             item.unlink()
         stage.rmdir()
-    journal_path = cache_dir / _JOURNAL_NAME
+    journal_path = _journal_path(cache_dir)
     if journal_path.exists():
         persisted = read_json(journal_path)
         if not isinstance(persisted, dict) or persisted.get("token") != journal.get("token"):
             raise ProtocolError("事务清理期间日志已被其他事务替换，禁止删除")
         journal_path.unlink()
-    stage_root = cache_dir / ".pipeline-transactions"
+    stage_root = _stage_root(cache_dir)
     try:
         stage_root.rmdir()
     except OSError:
@@ -325,7 +345,7 @@ def _cleanup_transaction(cache_dir: Path, journal: dict[str, object]) -> None:
 def _recover_pending_transaction_unlocked(
     cache_dir: Path, *, allow_current_owner: bool = False
 ) -> bool:
-    journal_path = cache_dir / _JOURNAL_NAME
+    journal_path = _journal_path(cache_dir)
     if not journal_path.exists():
         return False
     journal = read_json(journal_path)
@@ -376,18 +396,21 @@ def _transactional_commit_json_unlocked(
 ) -> None:
     _recover_pending_transaction_unlocked(cache_dir, allow_current_owner=True)
     token = uuid.uuid4().hex
-    stage_relative = Path(".pipeline-transactions") / token
+    stage_relative = _stage_root_relative(cache_dir) / token
     stage = _safe_cache_path(cache_dir, stage_relative.as_posix(), "stageDir")
     targets: list[tuple[Path, bytes | None]] = [
         (path, (json.dumps(value, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
         for path, value in values.items()
     ] + [(path, None) for path in delete_paths]
     relative_targets = [_inside_cache(cache_dir, path) for path, _ in targets]
-    if any(relative.parts[0].casefold() in _RESERVED_TARGET_KEYS for relative in relative_targets):
+    if any(
+        _target_overlaps_protocol_state(cache_dir, relative.as_posix())
+        for relative in relative_targets
+    ):
         raise ProtocolError("事务目标与协议状态重叠")
     if len({str(relative).casefold() for relative in relative_targets}) != len(targets):
         raise ProtocolError("事务包含重复目标")
-    stage_root = cache_dir / _STAGE_ROOT_NAME
+    stage_root = _stage_root(cache_dir)
     if stage_root.exists():
         if not stage_root.is_dir() or _is_reparse_point(stage_root):
             raise ProtocolError("事务暂存根不是安全的普通目录")
@@ -433,7 +456,7 @@ def _transactional_commit_json_unlocked(
         "appliedCount": 0,
         "entries": entries,
     }
-    journal_path = cache_dir / _JOURNAL_NAME
+    journal_path = _journal_path(cache_dir)
     try:
         _publish_json_exclusive(journal_path, journal)
     except Exception:

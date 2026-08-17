@@ -84,6 +84,8 @@ const startApiBatch = async ({ projectId, projectRoot, scriptPath, configuration
       'Bypass',
       '-File',
       scriptPath,
+      '-ProjectRoot',
+      projectRoot,
       '-Headless',
       '-Operation',
       configuration.operation

@@ -24,6 +24,8 @@ import {
   rootPathFromResolution
 } from './pipeline-task/runtime-resolution.mjs';
 import { resolveProjectScreenplayRoot } from './project-storage/layout.mjs';
+import { migrateProjectStorageLayout } from './project-storage/project-layout-migration.mjs';
+import { screenplayStoragePaths } from '../../engine/scripts/lib/project-storage-layout.mjs';
 const MAX_STATE_BYTES = 16 * 1024 * 1024;
 const MAX_LOCK_BYTES = 64 * 1024;
 const ACTION_PHASE = Object.freeze({
@@ -42,8 +44,12 @@ const busy = (message = '该项目已有任务或出图会话正在运行') => {
   throw new PipelineTaskRunnerError('PROJECT_TASK_BUSY', message, { status: 409 });
 };
 
-const directJson = async (cacheDir, filename, { required = false, maxBytes = MAX_STATE_BYTES } = {}) => {
-  const target = resolve(cacheDir, filename);
+const directJson = async (cacheDir, targetValue, { required = false, maxBytes = MAX_STATE_BYTES } = {}) => {
+  const target = resolve(targetValue);
+  const expectedRelative = relative(cacheDir, target);
+  if (!expectedRelative || escapesRoot(expectedRelative)) {
+    throw new PipelineTaskRunnerError('PROJECT_STATE_UNSAFE', '项目执行状态文件越出 Cache', { status: 409 });
+  }
   let info;
   try {
     info = await lstat(target);
@@ -55,7 +61,7 @@ const directJson = async (cacheDir, filename, { required = false, maxBytes = MAX
     throw new PipelineTaskRunnerError('PROJECT_STATE_UNSAFE', '项目执行状态文件不安全', { status: 409 });
   }
   const canonical = await realpath(target);
-  if (escapesRoot(relative(cacheDir, canonical)) || relative(cacheDir, canonical) !== filename) {
+  if (escapesRoot(relative(cacheDir, canonical)) || relative(cacheDir, canonical) !== expectedRelative) {
     throw new PipelineTaskRunnerError('PROJECT_STATE_UNSAFE', '项目执行状态文件越出 Cache', { status: 409 });
   }
   try {
@@ -65,16 +71,24 @@ const directJson = async (cacheDir, filename, { required = false, maxBytes = MAX
   }
 };
 
-const cacheForProject = async (projectId, resolveProjectRoot, resolveProjectCache) => {
+const cacheForProject = async (
+  projectId, resolveProjectRoot, resolveProjectCache, migrateProjectLayout
+) => {
   const projectRoot = await canonicalProjectRoot(rootPathFromResolution(await resolveProjectRoot(projectId)));
-  const cacheDir = await realpath(await resolveProjectCache(projectRoot, { create: true }));
-  if (escapesRoot(relative(projectRoot, cacheDir)) || relative(projectRoot, cacheDir) === '') {
-    throw new PipelineTaskRunnerError(
-      'PROJECT_STATE_UNSAFE',
-      '项目缓存目录越出项目根目录',
-      { status: 409 }
-    );
-  }
+  const resolveContainedCache = async () => {
+    const cacheDir = await realpath(await resolveProjectCache(projectRoot, { create: true }));
+    if (escapesRoot(relative(projectRoot, cacheDir)) || relative(projectRoot, cacheDir) === '') {
+      throw new PipelineTaskRunnerError(
+        'PROJECT_STATE_UNSAFE',
+        '项目缓存目录越出项目根目录',
+        { status: 409 }
+      );
+    }
+    return cacheDir;
+  };
+  await resolveContainedCache();
+  await migrateProjectLayout(projectRoot);
+  const cacheDir = await resolveContainedCache();
   return { projectRoot, cacheDir };
 };
 
@@ -83,11 +97,13 @@ export function createProjectExecutionCoordinator({
   now = () => new Date(),
   builtinLeaseMs = 5 * 60 * 1000,
   recoverTransaction = recoverPendingTransaction,
-  resolveProjectCache = resolveProjectScreenplayRoot
+  resolveProjectCache = resolveProjectScreenplayRoot,
+  migrateProjectLayout = migrateProjectStorageLayout
 } = {}) {
   if (typeof resolveProjectRoot !== 'function') throw new TypeError('resolveProjectRoot must be a function');
   if (typeof recoverTransaction !== 'function') throw new TypeError('recoverTransaction must be a function');
   if (typeof resolveProjectCache !== 'function') throw new TypeError('resolveProjectCache must be a function');
+  if (typeof migrateProjectLayout !== 'function') throw new TypeError('migrateProjectLayout must be a function');
   const release = async (context) => {
     if (!context) return false;
     return releaseProjectExecutionLease(context.cacheDir, {
@@ -112,10 +128,11 @@ export function createProjectExecutionCoordinator({
   };
 
   const inspectBlockers = async (projectRoot, cacheDir, request) => {
+    const storage = screenplayStoragePaths(cacheDir);
     const [mainLock, operationLock, progress] = await Promise.all([
-      directJson(cacheDir, '.pipeline.lock', { maxBytes: MAX_LOCK_BYTES }),
-      directJson(cacheDir, '.pipeline.operation.lock', { maxBytes: MAX_LOCK_BYTES }),
-      directJson(cacheDir, '出图进度.json')
+      directJson(cacheDir, storage.pipelineLock, { maxBytes: MAX_LOCK_BYTES }),
+      directJson(cacheDir, storage.operationLock, { maxBytes: MAX_LOCK_BYTES }),
+      directJson(cacheDir, storage.imageProgress)
     ]);
     const analysisResumeRequest = (request.owner === 'pipeline'
       && isResumablePipelineAction(request.action))
@@ -133,10 +150,12 @@ export function createProjectExecutionCoordinator({
     const { projectRoot, cacheDir } = await cacheForProject(
       projectId,
       resolveProjectRoot,
-      resolveProjectCache
+      resolveProjectCache,
+      migrateProjectLayout
     );
+    const storage = screenplayStoragePaths(cacheDir);
     const blockerRequest = { owner, action, apiBatchOperation };
-    const existingValue = await directJson(cacheDir, '.pipeline.execution.lock', {
+    const existingValue = await directJson(cacheDir, storage.executionLock, {
       maxBytes: MAX_LOCK_BYTES
     });
     if (existingValue) {

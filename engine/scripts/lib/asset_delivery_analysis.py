@@ -9,6 +9,7 @@ from pathlib import Path
 
 from asset_record_validation import CATEGORY_FILES, normalize, validate_analysis
 from delivery_validation_support import clean_text, load_json, valid_iso_timestamp
+from project_storage_layout import screenplay_storage_paths
 from screenplay_storage_layout import resolve_screenplay_cache_root
 from world_records_protocol import FINGERPRINT_RE
 
@@ -29,7 +30,8 @@ def validate_analysis_delivery(
     errors: list[str],
 ) -> AnalysisValidationState:
     cache = resolve_screenplay_cache_root(root)
-    progress = load_json(cache / "阅读进度.json", "阅读进度", errors)
+    paths = screenplay_storage_paths(cache)
+    progress = load_json(paths.reading_progress, "阅读进度", errors)
     analysis_complete = isinstance(progress, dict) and progress.get("status") == "complete"
     discovered: set[int] = set()
     completed: set[int] = set()
@@ -111,8 +113,10 @@ def validate_analysis_delivery(
         errors.append("阅读进度.json 顶层必须是对象")
 
     expected_episode_files = {f"第{episode:03d}集.json" for episode in discovered}
-    for directory_name in ("单集原文", "单集分析"):
-        directory = cache / directory_name
+    for directory_name, directory in (
+        ("单集原文", paths.episode_originals),
+        ("单集正式结果", paths.episode_results),
+    ):
         if not directory.is_dir():
             errors.append(f"缺少{directory_name}文件夹：{directory}")
             continue
@@ -133,7 +137,11 @@ def validate_analysis_delivery(
         category: {} for category in CATEGORY_FILES
     }
     for episode in sorted(discovered):
-        raw = load_json(cache / "单集原文" / f"第{episode:03d}集.json", f"第{episode:03d}集原文", errors)
+        raw = load_json(
+            paths.episode_originals / f"第{episode:03d}集.json",
+            f"第{episode:03d}集原文",
+            errors,
+        )
         raw_dict = raw if isinstance(raw, dict) else None
         if raw is not None and raw_dict is None:
             errors.append(f"第{episode:03d}集原文顶层必须是对象")
@@ -161,8 +169,8 @@ def validate_analysis_delivery(
             if episode_manifest.get(episode) != raw_fingerprint:
                 errors.append(f"第{episode:03d}集原文与阅读进度.episodeManifest 指纹不一致")
         analysis = load_json(
-            cache / "单集分析" / f"第{episode:03d}集.json",
-            f"第{episode:03d}集分析",
+            paths.episode_results / f"第{episode:03d}集.json",
+            f"第{episode:03d}集正式结果",
             errors,
         )
         episode_world_records, episode_assets = validate_analysis(

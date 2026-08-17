@@ -39,9 +39,10 @@ const readExistingBlob = async (paths, target, expected) => {
 };
 
 const ensureBlobParent = async (paths, target) => {
+  const galleryOwnerRoot = path.dirname(paths.galleryRoot);
   for (const [root, directory] of [
-    [paths.skillRoot, paths.cacheDir],
-    [paths.cacheDir, paths.galleryRoot],
+    [paths.skillRoot, galleryOwnerRoot],
+    [galleryOwnerRoot, paths.galleryRoot],
     [paths.galleryRoot, paths.galleryBlobRoot],
     [paths.galleryBlobRoot, path.dirname(target.absolute)],
   ]) {

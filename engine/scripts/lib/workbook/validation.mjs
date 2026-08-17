@@ -11,12 +11,14 @@ import {
 } from '../pipeline_runtime.mjs';
 import { fixedValidationInputPaths } from './validation-inputs.mjs';
 import { parseWorkbookScopeReceipt } from './scope-receipt.mjs';
+import { screenplayStoragePaths } from '../project-storage-layout.mjs';
 
 const VALIDATION_RECEIPT_VERSION = 1;
 const VALIDATOR_PROTOCOL_VERSION = 6;
 
 export function createWorkbookValidation({
   skillRoot,
+  cacheDir,
   workbookScopeReceiptPath,
   readingProgressPath,
   registryDir,
@@ -25,7 +27,8 @@ export function createWorkbookValidation({
   validationReceiptPath,
   pendingPath
 }) {
-  const cacheDir = path.dirname(readingProgressPath);
+  const resolvedCacheDir = cacheDir ?? path.dirname(registryDir);
+  const storage = screenplayStoragePaths(resolvedCacheDir);
   const readWorkbookScopeReceipt = async () => {
     try {
       const receipt = await readJsonFile(workbookScopeReceiptPath, { label: "资产表范围" });
@@ -57,10 +60,10 @@ export function createWorkbookValidation({
     const discovered = Array.isArray(progress?.discoveredEpisodes)
       ? progress.discoveredEpisodes.filter((value) => Number.isInteger(value) && value > 0)
       : [];
-    const fixed = await fixedValidationInputPaths(cacheDir);
+    const fixed = await fixedValidationInputPaths(resolvedCacheDir);
     const episodePaths = discovered.flatMap((episode) =>
-      ["单集原文", "单集分析"].map((directory) =>
-        path.join(cacheDir, directory, `第${String(episode).padStart(3, "0")}集.json`),
+      [storage.episodeOriginals, storage.episodeResults].map((directory) =>
+        path.join(directory, `第${String(episode).padStart(3, "0")}集.json`),
       ),
     );
     const sourceEntries = await fs.readdir(screenplayDir, { withFileTypes: true });

@@ -4,6 +4,7 @@ from pathlib import Path
 
 from asset_world_context import attach_world_contexts
 from delivery_validation_support import load_json, valid_iso_timestamp
+from project_storage_layout import screenplay_storage_paths
 from world_records_protocol import (
     FINGERPRINT_RE,
     PAGE_SIZE as WORLD_PAGE_SIZE,
@@ -42,7 +43,8 @@ def validate_world_overview(
     fact_records: list[dict[str, str]] | None,
     errors: list[str],
 ) -> None:
-    receipt = load_json(cache / "世界观分页进度.json", "世界观分页进度.json", errors)
+    paths = screenplay_storage_paths(cache)
+    receipt = load_json(paths.world_pagination_progress, "世界观分页进度.json", errors)
     expected_fingerprint = (
         world_facts_fingerprint(fact_records) if fact_records is not None else None
     )
@@ -102,7 +104,7 @@ def validate_world_overview(
         if receipt_valid:
             coverage_fingerprint = canonical_sha256(receipt)
 
-    overview = load_json(cache / "世界观总览.json", "世界观总览.json", errors)
+    overview = load_json(paths.world_overview, "世界观总览.json", errors)
     if overview is None:
         return
     if not analysis_complete:
@@ -157,8 +159,9 @@ def validate_visual_spec_progress(
     asset_ids: set[str],
     errors: list[str],
 ) -> None:
-    overview = load_json(cache / "世界观总览.json", "世界观总览.json", errors)
-    progress = load_json(cache / "视觉规格回填进度.json", "视觉规格回填进度.json", errors)
+    paths = screenplay_storage_paths(cache)
+    overview = load_json(paths.world_overview, "世界观总览.json", errors)
+    progress = load_json(paths.visual_spec_progress, "视觉规格回填进度.json", errors)
     if not isinstance(overview, dict) or set(overview) != WORLD_OVERVIEW_FIELDS:
         return
     if not isinstance(progress, dict) or set(progress) != VISUAL_PROGRESS_FIELDS:

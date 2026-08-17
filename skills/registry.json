@@ -1,20 +1,35 @@
 {
   "version": 1,
   "skills": {
-    "ka-script-pipeline": {
-      "revision": 11,
-      "entry": "ka-script-pipeline/SKILL.md",
-      "sha256": "fdd24ba4000c3d77c95ef4a41347bcea82c6ee7e5fce4297373868949962dd95"
-    },
     "ka-episode-asset-analysis": {
-      "revision": 13,
-      "entry": "ka-episode-asset-analysis/SKILL.md",
-      "sha256": "ae264638f401a6219dbc3bf78cafb95c58593d191aeb3f2d3398ec83181a007e"
+      "revision": 19,
+      "entry": ".agents/skills/ka-episode-asset-analysis/SKILL.md",
+      "sha256": "45acce50d7c316c21247eb0e5c35031ac7b63cf65061b90f18f8116a76b82966"
+    },
+    "ka-cross-episode-identity-recall": {
+      "revision": 3,
+      "entry": ".agents/skills/ka-cross-episode-identity-recall/SKILL.md",
+      "sha256": "36f359e94c7c0680c769e7cbcc6ed1b6e407c3bd4f94b784f82a3e0bd6948aed"
+    },
+    "ka-asset-identity-visual-resolution": {
+      "revision": 4,
+      "entry": ".agents/skills/ka-asset-identity-visual-resolution/SKILL.md",
+      "sha256": "701a4e13ddc74a44b3ef18e36b5138f4f7f025e551650097cb1590cc7e1894b3"
+    },
+    "ka-world-overview-synthesis": {
+      "revision": 3,
+      "entry": ".agents/skills/ka-world-overview-synthesis/SKILL.md",
+      "sha256": "6befa9964bd312b7568c6883f5d70843c2b84534675ffdd557a0d38aa967269e"
+    },
+    "ka-asset-visual-specs": {
+      "revision": 3,
+      "entry": ".agents/skills/ka-asset-visual-specs/SKILL.md",
+      "sha256": "f6cb457079484f2cc005dc7a01691f8274aaaffb77c252291b0659de85254a42"
     },
     "ka-builtin-imagegen": {
-      "revision": 13,
-      "entry": "ka-builtin-imagegen/SKILL.md",
-      "sha256": "e644e0769e94b38dc6aa73ba8a7e5a067b25b8f245f50f71b46c4fc52bf24df9"
+      "revision": 15,
+      "entry": ".agents/skills/ka-builtin-imagegen/SKILL.md",
+      "sha256": "e46fea8e09856ffa84617ef9dc338e6fe5fba4bc32818a9c86de20d75dee2629"
     }
   }
 }

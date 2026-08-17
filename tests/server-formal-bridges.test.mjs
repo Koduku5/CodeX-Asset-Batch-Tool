@@ -220,7 +220,8 @@ test('formal reference-image and builtin-batch HTTP bridges isolate projects and
   assertNoPrivateResponseData(savedBatch.body, 'builtin batch save receipt');
 
   const presetPath = path.join(
-    softwareRoot, 'workspace', 'projects', alpha.projectId, 'cache', 'screenplay', '内置提示词预设.json'
+    softwareRoot, 'workspace', 'projects', alpha.projectId, 'cache', 'screenplay',
+    '出图', '配置', '内置提示词预设.json'
   );
   const persistedPreset = JSON.parse(await readFile(presetPath, 'utf8'));
   assert.equal(typeof persistedPreset.promptOverridesBySheet['场景'].promptText, 'string');

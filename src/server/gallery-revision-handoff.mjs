@@ -58,10 +58,10 @@ export function createGalleryRevisionHandoffService({
       batchId,
       projectRoot: context.projectRoot,
       builtinImagegenSkillPath: context.builtinImagegenSkillPath,
+      softwareScriptsRoot: context.softwareScriptsRoot,
       resume: status.resume === true
     });
   };
 
   return Object.freeze({ createNativeBridgeHandoffText });
 }
-

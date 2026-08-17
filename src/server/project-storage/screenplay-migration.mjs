@@ -3,8 +3,10 @@ import {
   lstat,
   mkdir,
   readFile,
+  readdir,
   realpath,
   rename,
+  rmdir,
   rm
 } from 'node:fs/promises';
 import { dirname, join, relative, resolve, sep } from 'node:path';
@@ -237,15 +239,22 @@ export const migrateProjectScreenplayStorage = async (
   const recovering = journal !== null;
 
   if (!journal) {
-    const targetInfo = await assertPlainEntry(targetRoot, '新版剧本存储根');
+    let targetInfo = await assertPlainEntry(targetRoot, '新版剧本存储根');
     const entries = [];
     for (const name of ownedEntries) {
       if (await assertPlainEntry(join(legacyRoot, name), `旧版剧本存储条目 ${name}`)) entries.push(name);
     }
     if (targetInfo !== null) {
       if (!targetInfo.isDirectory()) fail('MIGRATION_TARGET_CONFLICT', '新版剧本存储根不是目录');
-      if (entries.length) fail('MIGRATION_TARGET_CONFLICT', '新旧剧本存储根同时含有所有者数据');
-      return Object.freeze({ migrated: false, recovered: false, deferred: false, layoutVersion: 2 });
+      if (entries.length) {
+        if ((await readdir(targetRoot)).length) {
+          fail('MIGRATION_TARGET_CONFLICT', '新旧剧本存储根同时含有所有者数据');
+        }
+        await rmdir(targetRoot);
+        targetInfo = null;
+      } else {
+        return Object.freeze({ migrated: false, recovered: false, deferred: false, layoutVersion: 2 });
+      }
     }
     if (!entries.length) {
       return Object.freeze({ migrated: false, recovered: false, deferred: false, layoutVersion: null });
@@ -254,6 +263,9 @@ export const migrateProjectScreenplayStorage = async (
     const blockers = [];
     for (const name of blockingEntries) {
       if (await lstatOrNull(join(legacyRoot, name))) blockers.push(name);
+    }
+    for (const entry of await readdir(legacyRoot)) {
+      if (/^\.提示词分支分类-/u.test(entry)) blockers.push(entry);
     }
     if (blockers.length) {
       return Object.freeze({

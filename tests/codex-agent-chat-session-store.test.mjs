@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -59,7 +59,7 @@ test('failed atomic install leaves the previous Agent chat snapshot readable', a
   context.after(() => rm(root, { recursive: true, force: true }));
   const stable = createAgentChatSessionStore({ resolveProjectRoot: async () => root });
   await stable.set({ projectId: 'alpha', session: makeSession({ text: '旧历史' }) });
-  const target = path.join(root, 'cache', AGENT_CHAT_SNAPSHOT_FILENAME);
+  const target = path.join(root, '.ka', 'state', 'agent-chat', AGENT_CHAT_SNAPSHOT_FILENAME);
   const before = await readFile(target, 'utf8');
   const failing = createAgentChatSessionStore({
     resolveProjectRoot: async () => root,
@@ -78,4 +78,23 @@ test('failed atomic install leaves the previous Agent chat snapshot readable', a
   );
   assert.equal(await readFile(target, 'utf8'), before);
   assert.equal((await stable.get({ projectId: 'alpha' })).messages[0].text, '旧历史');
+});
+
+test('legacy Agent chat snapshot is read once and retired by the next canonical write', async (context) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'ka-agent-chat-legacy-'));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const legacyRoot = path.join(root, 'cache');
+  const legacyTarget = path.join(legacyRoot, AGENT_CHAT_SNAPSHOT_FILENAME);
+  await mkdir(legacyRoot);
+  await writeJsonFileAtomic(legacyTarget, {
+    version: 1,
+    session: makeSession({ text: '旧版历史' })
+  });
+  const store = createAgentChatSessionStore({ resolveProjectRoot: async () => root });
+
+  assert.equal((await store.get({ projectId: 'alpha' })).messages[0].text, '旧版历史');
+  await store.set({ projectId: 'alpha', session: makeSession({ text: '新版历史' }) });
+  assert.equal((await store.get({ projectId: 'alpha' })).messages[0].text, '新版历史');
+  await assert.rejects(readFile(legacyTarget, 'utf8'), (error) => error?.code === 'ENOENT');
+  assert.ok(await readFile(path.join(root, '.ka', 'state', 'agent-chat', AGENT_CHAT_SNAPSHOT_FILENAME), 'utf8'));
 });

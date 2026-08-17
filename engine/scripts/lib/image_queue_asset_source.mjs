@@ -1,6 +1,7 @@
 import path from "node:path";
 
 import { cleanText, isObject, readJsonFile } from "./pipeline_runtime.mjs";
+import { screenplayStoragePaths } from "./project-storage-layout.mjs";
 import {
   EXTERNAL_ASSET_SHEET_ORDER,
   validateExternalAssetRegistration
@@ -41,11 +42,12 @@ export const readOrderedAssetRecords = async (cacheDir, sheetOrder, { externalRe
       externalRegistration.assets[sheetName].map((record) => ({ ...record }))
     ]));
   }
+  const registryDir = screenplayStoragePaths(cacheDir).cumulativeRecords;
   return new Map(
     await Promise.all(sheetOrder.map(async (sheetName) => {
     const filename = ASSET_RECORD_FILES[sheetName];
     if (!filename) throw new Error(`未知资产类别：${sheetName}`);
-    const records = await readJsonFile(path.join(cacheDir, "累计记录", filename), {
+    const records = await readJsonFile(path.join(registryDir, filename), {
       label: `${sheetName}累计记录`,
     });
     if (!Array.isArray(records)) throw new Error(`${sheetName}累计记录必须是数组`);

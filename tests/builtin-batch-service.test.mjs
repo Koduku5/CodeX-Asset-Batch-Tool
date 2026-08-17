@@ -158,7 +158,7 @@ test('batch custom-field drafts persist per project and style with strict schema
   assert.deepEqual((await fixture.service.readDraft({ projectId: 'project-a', styleId: 'anime' })).customFieldsBySheet, animeFields);
 
   const persisted = JSON.parse(await readFile(
-    join(fixture.projects.get('project-a'), 'state', 'prompt-studio', 'prompt-studio-batch-drafts.v1.json'),
+    join(fixture.projects.get('project-a'), '.ka', 'state', 'prompt-studio', 'prompt-studio-batch-drafts.v1.json'),
     'utf8'
   ));
   assert.deepEqual(Object.keys(persisted.styles).sort(), ['anime', 'cg']);
@@ -191,7 +191,7 @@ test('batch custom-field drafts read the legacy Cache location and migrate on th
     draft: { version: 1, styleId: 'cg', customFieldsBySheet: fields }
   });
   assert.deepEqual(
-    JSON.parse(await readFile(join(fixture.projects.get('project-a'), 'state', 'prompt-studio', 'prompt-studio-batch-drafts.v1.json'), 'utf8')).styles.cg,
+    JSON.parse(await readFile(join(fixture.projects.get('project-a'), '.ka', 'state', 'prompt-studio', 'prompt-studio-batch-drafts.v1.json'), 'utf8')).styles.cg,
     fields
   );
 });

@@ -31,6 +31,16 @@ def merge_text(values: Iterable[object]) -> str:
     return "；".join(result)
 
 
+def _form_script_setting(
+    members: list[dict[str, object]], earliest: dict[str, object],
+) -> str:
+    explicit = [
+        record["scriptSetting"] for record in members
+        if record.get("visualEvidenceMode") == "explicit"
+    ]
+    return merge_text(explicit) if explicit else clean_text(earliest["scriptSetting"])
+
+
 def _formal_category(records: list[dict[str, object]], preferred: dict[str, object]) -> str:
     categories = {record["category"] for record in records}
     if len(categories) == 1:
@@ -43,11 +53,7 @@ def _formal_category(records: list[dict[str, object]], preferred: dict[str, obje
 
 
 def _candidate_rank(candidate: dict[str, object]) -> tuple[int, int, int, str]:
-    evidence_count = sum(
-        len(item.get("evidenceBlockIds", []))
-        for field in ("explicitIdentityLinks", "mentions")
-        for item in candidate.get(field, [])
-    )
+    evidence_count = len(candidate.get("evidenceBlockIds", []))
     return (
         evidence_count,
         int(candidate["episode"]),
@@ -58,18 +64,19 @@ def _candidate_rank(candidate: dict[str, object]) -> tuple[int, int, int, str]:
 
 def _canonical_choice(
     member_ids: list[str],
-    choices: list[tuple[set[str], str, str]],
+    choices: list[tuple[set[str], str]],
     by_id: dict[str, dict[str, object]],
 ) -> tuple[dict[str, object], str]:
     options = [
-        (by_id[canonical_id], canonical_name)
-        for choice_ids, canonical_id, canonical_name in choices
+        by_id[canonical_id]
+        for choice_ids, canonical_id in choices
         if canonical_id in member_ids and choice_ids.intersection(member_ids)
     ]
     if not options:
         preferred = by_id[member_ids[0]]
         return preferred, preferred["proposedName"]
-    return max(options, key=lambda item: _candidate_rank(item[0]))
+    preferred = max(options, key=_candidate_rank)
+    return preferred, preferred["proposedName"]
 
 
 def _identity_bucket(records: list[dict[str, object]]) -> str:
@@ -95,23 +102,31 @@ def build_formal_assets(
     entity_groups: Iterable[Iterable[str]],
     visual_groups: Iterable[Iterable[str]],
     decisions: Iterable[dict[str, object]],
+    alias_claims: Iterable[dict[str, object]] = (),
 ) -> tuple[dict[str, list[dict[str, object]]], dict[str, str], dict[str, str]]:
     records = list(candidates)
     by_id = {candidate["candidateId"]: candidate for candidate in records}
-    entity_choices: list[tuple[set[str], str, str]] = []
-    form_choices: list[tuple[set[str], str, str]] = []
+    semantic_aliases: dict[str, list[str]] = defaultdict(list)
+    for claim in alias_claims:
+        candidate_id = clean_text(claim.get("targetCandidateId"))
+        alias = clean_text(claim.get("alias"))
+        if candidate_id not in by_id or not normalized_text(alias):
+            fail("跨集别名声明引用未知候选或空别名")
+        if all(normalized_text(value) != normalized_text(alias)
+               for value in semantic_aliases[candidate_id]):
+            semantic_aliases[candidate_id].append(alias)
+    entity_choices: list[tuple[set[str], str]] = []
+    form_choices: list[tuple[set[str], str]] = []
     for decision in decisions:
         for entity in decision["entities"]:
             entity_choices.append((
                 set(entity["candidateIds"]),
                 entity["canonicalCandidateId"],
-                entity["canonicalName"],
             ))
             for form in entity["visualForms"]:
                 form_choices.append((
                     set(form["candidateIds"]),
                     form["canonicalCandidateId"],
-                    form["canonicalName"],
                 ))
 
     entity_prepared = []
@@ -191,18 +206,8 @@ def build_formal_assets(
         item["earliest"]["candidateId"],
     ))
 
-    # Names and aliases are owned at entity level. They may be shared by visual
-    # forms of the same entity, but never silently shared across entities.
-    token_owners = defaultdict(set)
-    for entity_index, entity in enumerate(entity_prepared):
-        for member in entity["members"]:
-            for value in (member["proposedName"], *member.get("aliases", [])):
-                token = normalized_text(value)
-                if token:
-                    token_owners[(entity["bucket"], token)].add(entity_index)
-    ambiguous_tokens = {
-        key for key, owners in token_owners.items() if len(owners) > 1
-    }
+    # Canonical entity and asset IDs own identity.  Aliases are evidence-backed
+    # search labels and may legitimately point to multiple resolved entities.
     result = {category: [] for category in COREF_CATEGORIES}
     candidate_to_asset = {}
     candidate_to_entity = {
@@ -241,9 +246,12 @@ def build_formal_assets(
         used_asset_names.add((entity["bucket"], normalized_text(asset_name)))
         aliases, alias_seen = [], {normalized_text(asset_name)}
         for record in entity["members"]:
-            for value in [record["proposedName"], *record.get("aliases", [])]:
+            for value in [
+                record["proposedName"], *record.get("aliases", []),
+                *semantic_aliases.get(record["candidateId"], []),
+            ]:
                 key = normalized_text(value)
-                if key and (entity["bucket"], key) not in ambiguous_tokens and key not in alias_seen:
+                if key and key not in alias_seen:
                     alias_seen.add(key)
                     aliases.append(clean_text(value))
         sequence = sequence_by_category[category]
@@ -259,7 +267,7 @@ def build_formal_assets(
             "assetId": asset_id,
             "assetName": asset_name,
             "productionNotes": None,
-            "scriptSetting": merge_text(record["scriptSetting"] for record in members),
+            "scriptSetting": _form_script_setting(members, earliest),
             "inferenceBasis": None,
             "aliases": aliases,
             **({"faction": faction} if category in FACTION_CATEGORIES else {}),
@@ -272,50 +280,3 @@ def build_formal_assets(
         for candidate_id in member_ids:
             candidate_to_asset[candidate_id] = asset_id
     return result, candidate_to_asset, candidate_to_entity
-
-
-def character_appearance_statistics(
-    candidates: Iterable[dict[str, object]],
-    candidate_to_asset: dict[str, str],
-    candidate_to_entity: dict[str, str],
-) -> list[dict[str, object]]:
-    entity_assets = defaultdict(set)
-    for candidate_id, entity_id in candidate_to_entity.items():
-        asset_id = candidate_to_asset.get(candidate_id)
-        if asset_id:
-            entity_assets[entity_id].add(asset_id)
-    character_entities = {
-        entity_id for entity_id, asset_ids in entity_assets.items()
-        if any(asset_id.startswith("CHAR-") for asset_id in asset_ids)
-    }
-    stats = {}
-    for candidate in candidates:
-        entity_id = candidate_to_entity.get(candidate["candidateId"])
-        if entity_id not in character_entities:
-            continue
-        record = stats.setdefault(entity_id, {
-            "episodes": set(), "scenes": set(), "speakingScenes": set(), "mentionOnlyScenes": set(),
-        })
-        for mention in candidate.get("mentions", []):
-            scene_key = f"EP{candidate['episode']:04d}:{clean_text(mention.get('sceneAnchorBlockId'))}"
-            if mention["presence"] in {"speaking", "silent", "visible"}:
-                record["episodes"].add(candidate["episode"])
-                record["scenes"].add(scene_key)
-                if mention["presence"] == "speaking":
-                    record["speakingScenes"].add(scene_key)
-            elif mention["presence"] == "mentioned_only":
-                record["mentionOnlyScenes"].add(scene_key)
-    return [{
-        "entityId": entity_id,
-        "assetIds": sorted(entity_assets[entity_id]),
-        # Kept for old readers; it is only the primary character-form asset.
-        "assetId": next(
-            asset_id for asset_id in sorted(entity_assets[entity_id])
-            if asset_id.startswith("CHAR-")
-        ),
-        "episodeCount": len(record["episodes"]),
-        "sceneCount": len(record["scenes"]),
-        "speakingSceneCount": len(record["speakingScenes"]),
-        "mentionedOnlySceneCount": len(record["mentionOnlyScenes"]),
-        "episodeIds": sorted(record["episodes"]),
-    } for entity_id, record in sorted(stats.items())]

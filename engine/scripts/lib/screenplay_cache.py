@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from project_storage_layout import screenplay_storage_paths
 from screenplay_manifest import read_screenplay_manifest
 from source_manifest_protocol import UserError
 
@@ -43,27 +44,43 @@ def cache_has_project_data(cache_dir: Path) -> bool:
         return False
     if not cache_dir.is_dir():
         raise UserError(f"Cache 路径不是文件夹：{cache_dir}")
+    paths = screenplay_storage_paths(cache_dir)
+    runtime_root = (
+        paths.pipeline_lock.parent.parent
+        if paths.pipeline_lock.parent.name == "locks"
+        else None
+    )
+    protocol_files = {
+        paths.pipeline_lock,
+        paths.operation_lock,
+        paths.execution_lock,
+        paths.api_guard,
+        paths.mutation_lock,
+        paths.transaction_guard,
+        paths.transaction_journal,
+        paths.workbook_delivery_transaction,
+        paths.prompt_branch_lock,
+        paths.parallel_analysis_progress_lock,
+        paths.validation_receipt,
+    }
+    protocol_directories = (
+        paths.transaction_stages,
+        paths.prompt_branch_staging,
+        paths.visual_spec_staging,
+    )
     for path in cache_dir.rglob("*"):
         if not path.is_file() or path.name.endswith(".tmp"):
             continue
-        if path.name in {
-            ".pipeline.lock",
-            ".pipeline.execution.lock",
-            ".pipeline.operation.lock",
-            ".pipeline.api.guard",
-            ".pipeline.transaction.json",
-            ".pipeline.transaction.lock",
-            ".validation_receipt.json",
-        }:
-            continue
-        if path.is_relative_to(cache_dir / ".pipeline-transactions"):
+        if (runtime_root is not None and path.is_relative_to(runtime_root)) \
+                or path in protocol_files \
+                or any(path.is_relative_to(directory) for directory in protocol_directories):
             continue
         # UI preferences and elapsed-time metadata may be saved before the first
         # screenplay import. They are not evidence that a screenplay project has
         # already populated this Cache.
         if path.parent == cache_dir and path.name in LEGACY_PROJECT_STATE_FILES:
             continue
-        if path == cache_dir / "内置提示词预设.json":
+        if path == paths.builtin_prompt_preset:
             continue
         if path.parent == cache_dir and (
             path.name == "阶段用时.json"
@@ -74,16 +91,17 @@ def cache_has_project_data(cache_dir: Path) -> bool:
         # Folder redraw is an independent API workspace. Its blank schema and
         # completed history do not identify the screenplay currently loaded in
         # this Skill, so they must not trigger the cross-screenplay Cache guard.
-        if path.is_relative_to(cache_dir / "批量重绘"):
+        if path.is_relative_to(paths.directory_redraw):
             continue
-        if path.parent.name in {"单集原文", "单集分析"} and path.suffix.casefold() == ".json":
+        if path.parent in {paths.episode_originals, paths.episode_results} \
+                and path.suffix.casefold() == ".json":
             return True
         if path.suffix.casefold() != ".json":
             if path.stat().st_size:
                 return True
             continue
         value = read_json(path)
-        if path.name == "阅读进度.json" and isinstance(value, dict):
+        if path == paths.reading_progress and isinstance(value, dict):
             if any(
                 value_has_data(value.get(field))
                 for field in (
@@ -102,7 +120,7 @@ def cache_has_project_data(cache_dir: Path) -> bool:
             if value_has_data(value.get("records")):
                 return True
             continue
-        if path.name == "世界观分页进度.json" and isinstance(value, dict):
+        if path == paths.world_pagination_progress and isinstance(value, dict):
             empty_pagination = {
                 "factsFingerprint": "",
                 "totalRecords": 0,
@@ -114,7 +132,7 @@ def cache_has_project_data(cache_dir: Path) -> bool:
             if value != empty_pagination:
                 return True
             continue
-        if path.name in {"出图队列.json", "出图进度.json"} and isinstance(value, dict):
+        if path in {paths.image_queue, paths.image_progress} and isinstance(value, dict):
             if value_has_data(value.get("items")):
                 return True
             continue
@@ -129,7 +147,7 @@ def validate_existing_cache(
     *,
     layout_version: int = 1,
 ) -> tuple[dict[str, object], dict[str, object] | None]:
-    progress_path = cache_dir / "阅读进度.json"
+    progress_path = screenplay_storage_paths(cache_dir).reading_progress
     ownership_manifest = read_screenplay_manifest(cache_dir, layout_version)
     has_data = cache_has_project_data(cache_dir)
     if not progress_path.exists():

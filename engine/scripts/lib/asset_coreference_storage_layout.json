@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "root": "身份消解",
+  "paths": {
+    "candidates": ["候选"],
+    "scoutInputs": ["召回", "输入"],
+    "scoutReceipts": ["召回", "回执"],
+    "scoutManifest": ["召回", "清单.json"],
+    "resolverInputs": ["案件", "输入"],
+    "resolverReceipts": ["案件", "回执"],
+    "resolverManifest": ["案件", "清单.json"],
+    "residualResolverInputs": ["残余复查", "案件", "输入"],
+    "residualResolverReceipts": ["残余复查", "案件", "回执"],
+    "residualResolverManifest": ["残余复查", "案件", "清单.json"],
+    "ledgers": ["账本"],
+    "aliasLedger": ["账本", "别名称呼.json"]
+  },
+  "legacyPaths": {
+    "candidates": ["候选分析"],
+    "scoutInputs": ["语义补漏案件"],
+    "scoutReceipts": ["语义补漏回执"],
+    "scoutManifest": ["语义补漏清单.json"],
+    "resolverInputs": ["身份案件"],
+    "resolverReceipts": ["身份回执"],
+    "resolverManifest": ["身份案件清单.json"],
+    "aliasLedger": ["实体别名称呼账本.json"]
+  }
+}

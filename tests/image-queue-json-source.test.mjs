@@ -8,21 +8,23 @@ import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 
 import { canonicalSha256, sha256 } from '../engine/scripts/lib/pipeline_runtime.mjs';
+import { fixedValidationInputPaths } from '../engine/scripts/lib/workbook/validation-inputs.mjs';
 
 const run = promisify(execFile);
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const queueBuilder = path.join(root, 'engine', 'scripts', 'pipeline', 'build_image_queue.mjs');
 const queueClaimer = path.join(root, 'engine', 'scripts', 'pipeline', 'get_next_image_job.mjs');
 const imageAssets = path.join(root, 'engine', 'assets', '图片生成');
-const validationInputManifest = path.join(root, 'engine', 'scripts', 'lib', 'asset_validation_inputs.json');
 const sheets = ['角色', '生物', '群演', '场景', '道具'];
 
 const writeJson = (target, value) => writeFile(target, `${JSON.stringify(value, null, 2)}\n`, 'utf8');
 
 const writeValidationReceipt = async (project) => {
-  const manifest = JSON.parse(await readFile(validationInputManifest, 'utf8'));
+  const screenplayRoot = path.join(project, 'cache', 'screenplay');
   const relativePaths = [
-    ...manifest.fixedScreenplayRelativePaths.map((relativePath) => `cache/screenplay/${relativePath}`),
+    ...(await fixedValidationInputPaths(screenplayRoot)).map(
+      (target) => path.relative(project, target).split(path.sep).join('/')
+    ),
     '剧本/source.txt'
   ]
     .sort((left, right) => left.localeCompare(right, 'zh-CN'));
@@ -51,13 +53,11 @@ test('image queue reads cumulative JSON directly and sorts by first requirement 
       mkdir(records, { recursive: true }),
       mkdir(assets, { recursive: true }),
       mkdir(path.join(project, '输出'), { recursive: true }),
-      mkdir(path.join(project, '剧本'), { recursive: true }),
-      mkdir(path.join(project, 'scripts', 'lib'), { recursive: true })
+      mkdir(path.join(project, '剧本'), { recursive: true })
     ]);
     await Promise.all([
       copyFile(path.join(imageAssets, '出图路由.json'), path.join(assets, '出图路由.json')),
       copyFile(path.join(imageAssets, '内置imagegen字段.json'), path.join(assets, '内置imagegen字段.json')),
-      copyFile(validationInputManifest, path.join(project, 'scripts', 'lib', 'asset_validation_inputs.json')),
       writeJson(path.join(cache, 'screenplay-manifest.json'), {
         protocolVersion: 1,
         owner: 'screenplay-pipeline',

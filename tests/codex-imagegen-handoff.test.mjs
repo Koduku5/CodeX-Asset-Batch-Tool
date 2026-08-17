@@ -9,6 +9,7 @@ import {
   createCodexImagegenHandoffService
 } from '../src/server/codex-imagegen-handoff.mjs';
 import { createProjectExecutionCoordinator } from '../src/server/project-execution-coordinator.mjs';
+import { screenplayStoragePaths } from '../engine/scripts/lib/project-storage-layout.mjs';
 
 const SHEETS = ['角色', '生物', '群演', '场景', '道具'];
 const hex = (character) => character.repeat(64);
@@ -72,9 +73,10 @@ const makeProgress = () => ({
 const makeFixture = async (context) => {
   const installationRoot = await mkdtemp(path.join(os.tmpdir(), 'ka-imagegen-handoff-'));
   context.after(() => rm(installationRoot, { recursive: true, force: true }));
+  const skillsRoot = path.join(installationRoot, 'runtime', 'skills');
   const builtinImagegenSkillPath = path.join(
-    installationRoot,
-    'runtime',
+    skillsRoot,
+    '.agents',
     'skills',
     'ka-builtin-imagegen',
     'SKILL.md'
@@ -105,13 +107,14 @@ const makeFixture = async (context) => {
   });
   const executionCoordinator = createProjectExecutionCoordinator({ resolveProjectRoot });
   const service = createCodexImagegenHandoffService({
-    softwareRoot: installationRoot,
+    softwareRoot: skillsRoot,
     builtinImagegenSkillPath,
     resolveProjectRoot,
     beginProjectExecution: executionCoordinator.beginBuiltinImagegen
   });
   return {
     installationRoot,
+    skillsRoot,
     builtinImagegenSkillPath,
     roots,
     preset,
@@ -124,6 +127,8 @@ const makeFixture = async (context) => {
 
 test('the repository software-level ImageGen skill is accepted by the default software root', () => {
   const builtinImagegenSkillPath = path.resolve(
+    'skills',
+    '.agents',
     'skills',
     'ka-builtin-imagegen',
     'SKILL.md'
@@ -188,7 +193,7 @@ test('ready status is bounded and handoff persists only a project execution leas
   assert.match(handoff, /主出图任务标题："出图｜project-a"/u);
   assert.match(handoff, /<KA_IMAGEGEN_WORKER_PAYLOAD>[\s\S]*模式：worker/u);
   assert.match(handoff, /新建或复用一个用户可见出图任务/u);
-  assert.match(handoff, /完整读取上述软件级 ka-builtin-imagegen\/SKILL\.md/u);
+  assert.match(handoff, /完整读取上述软件级 \.agents\/skills\/ka-builtin-imagegen\/SKILL\.md/u);
   assert.match(handoff, /项目目录不保存 Skill 副本/u);
   assert.equal(handoff.includes('项目快照 ./SKILL.md'), false);
   assert.match(handoff, /每次只通过 get_next_image_job\.mjs 原子领取一项/u);
@@ -211,13 +216,14 @@ test('ready status is bounded and handoff persists only a project execution leas
   ]) assert.equal(handoff.includes(forbidden), false);
 
   const afterNames = await readdir(cacheRoot);
-  assert.deepEqual(afterNames.filter((name) => name !== '.pipeline.execution.lock').sort(), beforeNames.sort());
-  for (const [name, contents] of Object.entries(beforeFiles)) {
-    assert.equal(await readFile(path.join(cacheRoot, name), 'utf8'), contents);
-  }
-  assert.equal(afterNames.includes('.pipeline.lock'), false);
+  assert.deepEqual(afterNames.sort(), ['.layout.json', 'screenplay']);
+  const storage = screenplayStoragePaths(path.join(cacheRoot, 'screenplay'));
+  assert.equal(await readFile(storage.builtinPromptPreset, 'utf8'), beforeFiles['内置提示词预设.json']);
+  assert.equal(await readFile(storage.imageQueue, 'utf8'), beforeFiles['出图队列.json']);
+  assert.equal(await readFile(storage.imageProgress, 'utf8'), beforeFiles['出图进度.json']);
+  await assert.rejects(readFile(storage.pipelineLock, 'utf8'), { code: 'ENOENT' });
   const executionLease = JSON.parse(
-    await readFile(path.join(cacheRoot, '.pipeline.execution.lock'), 'utf8')
+    await readFile(storage.executionLock, 'utf8')
   );
   assert.equal(executionLease.kind, 'project_execution');
   assert.equal(executionLease.owner, 'builtin-imagegen');
@@ -354,7 +360,7 @@ test('preset drift, malformed JSON and path-like project ids all fail closed', a
 
   let resolverCalled = false;
   const service = createCodexImagegenHandoffService({
-    softwareRoot: fixture.installationRoot,
+    softwareRoot: fixture.skillsRoot,
     builtinImagegenSkillPath: fixture.builtinImagegenSkillPath,
     beginProjectExecution: async () => {},
     resolveProjectRoot: async () => {
@@ -379,13 +385,27 @@ test('the common builtin skill must remain an unchanged ordinary file inside the
       && !error.message.includes(fixture.builtinImagegenSkillPath)
   );
 
+  const misplacedSkill = path.join(fixture.skillsRoot, 'ka-builtin-imagegen', 'SKILL.md');
+  await mkdir(path.dirname(misplacedSkill), { recursive: true });
+  await writeFile(misplacedSkill, '# misplaced skill\n', 'utf8');
+  assert.throws(
+    () => createCodexImagegenHandoffService({
+      softwareRoot: fixture.skillsRoot,
+      builtinImagegenSkillPath: misplacedSkill,
+      beginProjectExecution: async () => {},
+      resolveProjectRoot: async () => fixture.roots.get('project-a')
+    }),
+    (error) => error instanceof CodexImagegenHandoffError
+      && error.code === 'BUILTIN_SKILL_UNTRUSTED'
+  );
+
   const outsideRoot = await mkdtemp(path.join(os.tmpdir(), 'ka-imagegen-skill-outside-'));
   context.after(() => rm(outsideRoot, { recursive: true, force: true }));
   const outsideSkill = path.join(outsideRoot, 'SKILL.md');
   await writeFile(outsideSkill, '# outside skill\n', 'utf8');
   assert.throws(
     () => createCodexImagegenHandoffService({
-      softwareRoot: fixture.installationRoot,
+      softwareRoot: fixture.skillsRoot,
       builtinImagegenSkillPath: outsideSkill,
       beginProjectExecution: async () => {},
       resolveProjectRoot: async () => fixture.roots.get('project-a')
@@ -396,8 +416,8 @@ test('the common builtin skill must remain an unchanged ordinary file inside the
   );
   assert.throws(
     () => createCodexImagegenHandoffService({
-      softwareRoot: fixture.installationRoot,
-      builtinImagegenSkillPath: 'skills/ka-builtin-imagegen/SKILL.md',
+      softwareRoot: fixture.skillsRoot,
+      builtinImagegenSkillPath: 'skills/.agents/skills/ka-builtin-imagegen/SKILL.md',
       beginProjectExecution: async () => {},
       resolveProjectRoot: async () => fixture.roots.get('project-a')
     }),

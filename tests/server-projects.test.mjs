@@ -155,13 +155,15 @@ test('project APIs isolate two roots, expose summaries, and preserve the legacy 
   await Promise.all([
     mkdir(alpha, { recursive: true }),
     mkdir(beta, { recursive: true }),
+    mkdir(path.join(alpha, '.ka'), { recursive: true }),
+    mkdir(path.join(beta, '.ka'), { recursive: true }),
     populateSnapshot(root, { episode: 9, assetTotal: 3, secretMarker: 'legacy' }),
     populateSnapshot(alpha, { episode: 1, assetTotal: 1, secretMarker: 'alpha' }),
     populateSnapshot(beta, { episode: 2, assetTotal: 2, secretMarker: 'beta' })
   ]);
   await Promise.all([
-    writeJson(alpha, 'project.json', { displayName: '甲项目', prompt: 'metadata-prompt-alpha', absolutePath: alpha }),
-    writeJson(beta, 'project.json', { displayName: '乙项目', password: 'metadata-password-beta', pid: 987654 })
+    writeJson(alpha, '.ka/project.json', { displayName: '甲项目', prompt: 'metadata-prompt-alpha', absolutePath: alpha }),
+    writeJson(beta, '.ka/project.json', { displayName: '乙项目', password: 'metadata-password-beta', pid: 987654 })
   ]);
 
   const { baseUrl } = await startServer(root, context);

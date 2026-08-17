@@ -14,7 +14,11 @@ from asset_coreference import (  # noqa: E402
     AssetCoreferenceError, load_coreference_rules, validate_candidate_checkpoint,
     validate_episode_snapshot,
 )
+from asset_coreference_storage import (  # noqa: E402
+    CoreferenceStorageError, ensure_coreference_cache_layout,
+)
 from pipeline_protocol import ProtocolError, read_json  # noqa: E402
+from project_storage_layout import screenplay_storage_paths  # noqa: E402
 from screenplay_storage_layout import ScreenplayStorageLayoutError, resolve_screenplay_cache_root  # noqa: E402
 
 
@@ -28,19 +32,21 @@ def main() -> None:
     root = Path(sys.argv[1]).resolve(strict=True)
     try:
         cache = resolve_screenplay_cache_root(root)
-    except ScreenplayStorageLayoutError as exc:
+        storage = screenplay_storage_paths(cache)
+        coreference_paths = ensure_coreference_cache_layout(cache)
+    except (CoreferenceStorageError, ScreenplayStorageLayoutError) as exc:
         raise UserError(str(exc)) from exc
-    progress = read_json(cache / "阅读进度.json")
+    progress = read_json(storage.reading_progress)
     discovered = progress.get("discoveredEpisodes") if isinstance(progress, dict) else None
     if progress.get("analysisProtocolVersion") != 2 or not isinstance(discovered, list):
         raise UserError("阅读进度尚未初始化并发候选协议")
     rules = load_coreference_rules(root / "assets" / "剧本分析" / "候选召回规则.json")
     completed = []
     for episode in discovered:
-        path = cache / "候选分析" / f"第{episode:03d}集.json"
+        path = coreference_paths.candidates / f"第{episode:03d}集.json"
         if not path.is_file():
             continue
-        raw = read_json(cache / "单集原文" / f"第{episode:03d}集.json")
+        raw = read_json(storage.episode_originals / f"第{episode:03d}集.json")
         validate_episode_snapshot(progress, raw, episode)
         try:
             supplied = read_json(path)

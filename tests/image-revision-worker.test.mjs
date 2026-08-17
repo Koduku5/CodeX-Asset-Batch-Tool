@@ -12,6 +12,10 @@ import {
   resolveRevisionSourcePath
 } from '../engine/scripts/lib/image-revision/paths.mjs';
 import {
+  PROJECT_STORAGE_LAYOUT_MARKER_OWNER,
+  PROJECT_STORAGE_LAYOUT_VERSION
+} from '../engine/scripts/lib/project-storage-layout.mjs';
+import {
   readProjectRootIdentity,
   readRevisionSourceSnapshot
 } from '../engine/scripts/lib/image-revision/file-contracts.mjs';
@@ -96,6 +100,34 @@ async function writeActualPromptEvidence(paths, job, prompt, bytes = PNG) {
     })
   });
 }
+
+test('grouped revision queues remap pre-envelope and pre-v3 gallery blob paths', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'ka-image-revision-legacy-blob-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const digest = sha256(PNG);
+  const currentRelative = `.ka/state/gallery/blobs/${digest.slice(0, 2)}/${digest}.png`;
+  await Promise.all([
+    mkdir(path.join(root, '.ka', 'state', 'gallery', 'blobs', digest.slice(0, 2)), { recursive: true }),
+    mkdir(path.join(root, 'cache', 'screenplay'), { recursive: true })
+  ]);
+  await Promise.all([
+    writeFile(path.join(root, ...currentRelative.split('/')), PNG),
+    writeFile(path.join(root, 'cache', '.layout.json'), `${JSON.stringify({
+      version: PROJECT_STORAGE_LAYOUT_VERSION,
+      owner: PROJECT_STORAGE_LAYOUT_MARKER_OWNER
+    })}\n`, 'utf8')
+  ]);
+  const paths = getImageRevisionPaths(root);
+
+  for (const legacyRelative of [
+    `state/gallery/blobs/${digest.slice(0, 2)}/${digest}.png`,
+    `cache/图库/blobs/${digest.slice(0, 2)}/${digest}.png`
+  ]) {
+    const resolved = resolveRevisionSourcePath(paths, legacyRelative);
+    assert.equal(resolved.relative, currentRelative);
+    assert.equal(resolved.absolute, path.join(root, ...currentRelative.split('/')));
+  }
+});
 
 test('revision worker claim completes via fixed receipt and writes pending gallery receipt', async (t) => {
   const project = await makeProject('2');
