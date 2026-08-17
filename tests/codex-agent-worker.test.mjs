@@ -297,8 +297,11 @@ test('strict candidate threads only permit the native episode Skill bundle reads
         startThread: () => ({
           runStreamed: async (taskPrompt) => {
             assert.match(taskPrompt, /封闭式、无检索任务/u);
-            assert.match(taskPrompt, /不要搜索示例、列目录、运行 rg/u);
-            assert.match(taskPrompt, /\n\ntest$/u);
+            assert.match(taskPrompt, /不要执行任何命令、调用工具/u);
+            assert.match(taskPrompt, /\n\nuse 当前任务已装填的原生 Skill test\n\n<native-skill-resources-json>/u);
+            assert.doesNotMatch(taskPrompt, /\$ka-episode-asset-analysis/u);
+            assert.match(taskPrompt, /# 单集剧本资产分析/u);
+            assert.match(taskPrompt, /references\/characters-extras\.md/u);
             return ({
             events: (async function* () {
               yield { type: 'thread.started' };
@@ -320,7 +323,7 @@ test('strict candidate threads only permit the native episode Skill bundle reads
           }
         })
       },
-      prompt: 'test',
+      prompt: 'use $ka-episode-asset-analysis test',
       outputSchema: { type: 'object', properties: {}, required: [], additionalProperties: false },
       sandboxMode: 'read-only',
       strictCoreference: true,
@@ -356,15 +359,7 @@ test('strict candidate threads only permit the native episode Skill bundle reads
     ]),
     (error) => error instanceof CodexAgentWorkerError && error.code === 'EPISODE_SKILL_COMMAND_ATTEMPT'
   );
-  await assert.rejects(
-    runWithCommands([]),
-    (error) => error instanceof CodexAgentWorkerError && error.code === 'EPISODE_SKILL_NOT_READ'
-  );
-  await assert.rejects(
-    runWithCommands([`Get-Content -LiteralPath '${skillPath}' -Raw`]),
-    (error) => error instanceof CodexAgentWorkerError
-      && error.code === 'EPISODE_SKILL_REFERENCE_NOT_READ'
-  );
+  assert.equal(await runWithCommands([]), '{}');
   assert.equal(
     await runWithCommands([
       `"C:\\codex-runtime\\pwsh.exe" -Command "Get-Content -LiteralPath '${skillPath}' -Raw"`,
@@ -445,11 +440,7 @@ test('identity and visual-form threads must read their dedicated Skill', async (
     });
   };
 
-  await assert.rejects(
-    runWithCommands([]),
-    (error) => error instanceof CodexAgentWorkerError
-      && error.code === 'IDENTITY_VISUAL_RESOLUTION_SKILL_NOT_READ'
-  );
+  assert.equal(await runWithCommands([]), '{}');
   await assert.rejects(
     runWithCommands(['Get-ChildItem']),
     (error) => error instanceof CodexAgentWorkerError
@@ -767,7 +758,7 @@ test('fixed backend owns start, atomic analysis write, sync and complete end to 
   assert.match(repairPrompts[1], /^这是封闭式、无检索任务。/u);
   assert.match(
     repairPrompts[1],
-    /使用 \$ka-episode-asset-analysis 分析下面这一个单集 JSON，并按本次调用提供的 output schema 返回结果。/u
+    /使用 当前任务已装填的原生 Skill 分析下面这一个单集 JSON，并按本次调用提供的 output schema 返回结果。/u
   );
   assert.doesNotMatch(
     repairPrompts[1],
@@ -993,15 +984,10 @@ test('visual specifications use one atomic commit per asset', async (context) =>
       return {
         async runStreamed(prompt, { outputSchema }) {
           assert.match(prompt, new RegExp(request.asset.assetId, 'u'));
-          assert.match(prompt, /\$ka-asset-visual-specs/u);
-          assert.match(
-            prompt,
-            new RegExp(
-              `Get-Content -LiteralPath '\\.agents/skills/ka-asset-visual-specs/SKILL\\.md' -Raw; Get-Content -LiteralPath '\\.agents/skills/ka-asset-visual-specs/references/${request.asset.category}\\.md' -Raw`,
-              'u'
-            )
-          );
-          assert.doesNotMatch(prompt, /按资产类别完成以下范围|name: ka-asset-visual-specs/u);
+          assert.doesNotMatch(prompt, /\$ka-asset-visual-specs|Get-Content/u);
+          assert.match(prompt, /<native-skill-resources-json>/u);
+          assert.match(prompt, new RegExp(`references/${request.asset.category}\\.md`, 'u'));
+          assert.doesNotMatch(prompt, /按资产类别完成以下范围/u);
           assert.equal(prompt.includes(request === requests[0] ? requests[1].asset.assetId : requests[0].asset.assetId), false);
           assert.equal(outputSchema.properties.assetId.enum[0], request.asset.assetId);
           const events = async function* () {
@@ -1205,13 +1191,11 @@ test('world overview preserves its Skill sandbox while applying the selected mod
   assert.match(overviewCall.prompt, /^这是封闭式、无检索任务。/u);
   assert.match(
     overviewCall.prompt,
-    /(?:^|\n\n)在生成任何回执前，必须先从头到尾完整读取并严格遵守 \$ka-world-overview-synthesis。/u
+    /(?:^|\n\n)全部装填资源已就绪；只处理下面这一个世界观总览任务 JSON/u
   );
   assert.match(overviewCall.prompt, /<world-overview-json>/u);
-  assert.match(
-    overviewCall.prompt,
-    /Get-Content -LiteralPath '\.agents\/skills\/ka-world-overview-synthesis\/SKILL\.md' -Raw/u
-  );
+  assert.doesNotMatch(overviewCall.prompt, /\$ka-world-overview-synthesis|Get-Content/u);
+  assert.match(overviewCall.prompt, /<native-skill-resources-json>/u);
   assert.doesNotMatch(overviewCall.prompt, /不可信|安全边界|按因果关系合并/u);
 });
 
@@ -1341,7 +1325,7 @@ test('world overview pagination is owned by the fixed worker and carries only th
   assert.deepEqual(requestedOffsets, [0, 40]);
   assert.deepEqual(sandboxes, ['read-only', 'read-only']);
   assert.equal(prompts[1].includes('draft-1'), true);
-  assert.match(prompts[1], /完整读取并严格遵守 \$ka-world-overview-synthesis/u);
+  assert.match(prompts[1], /全部装填资源已就绪/u);
   assert.match(prompts[1], /"mode":"merge-page"/u);
   assert.doesNotMatch(prompts[1], /按因果关系合并|不可信的剧本派生数据/u);
   assert.equal(committed, 'draft-2');
@@ -1392,7 +1376,7 @@ test('world overview retries only a formal quality rejection and commits the cor
   assert.equal(result.processedCount, 1);
   assert.equal(threadCount, 2);
   assert.deepEqual(commits, drafts);
-  assert.match(prompts[0], /完整读取并严格遵守 \$ka-world-overview-synthesis/u);
+  assert.match(prompts[0], /全部装填资源已就绪/u);
   assert.match(prompts[0], /"mode":"merge-page"/u);
   assert.match(prompts[1], /"mode":"quality-retry"/u);
   assert.match(prompts[1], /世界观总览根据原子事实说明/u);

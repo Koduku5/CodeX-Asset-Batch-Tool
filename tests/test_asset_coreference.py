@@ -19,6 +19,7 @@ from asset_coreference import (  # noqa: E402
     prepare_coreference_artifacts,
     resolved_groups,
     semantic_alias_claims,
+    semantic_bridge_edges,
     validate_candidate_analysis,
     validate_semantic_bridge_decision,
 )
@@ -974,7 +975,7 @@ class AssetCoreferenceTests(unittest.TestCase):
                 }],
             }])
 
-    def test_semantic_bridge_rejects_reusing_one_component_in_two_groups(self):
+    def test_semantic_bridge_keeps_overlapping_anchor_groups_connected(self):
         raws = {episode: raw(episode, f"角色{episode}出现。") for episode in (1, 2, 3)}
         supplied = [
             (episode, envelope(episode, raws[episode], [
@@ -988,15 +989,31 @@ class AssetCoreferenceTests(unittest.TestCase):
             exact.candidates, exact.retrieval_edges, self.rules,
         )[0]
         ids = [component["componentId"] for component in package["components"]]
-        with self.assertRaisesRegex(AssetCoreferenceError, "不得.*重复分组"):
-            validate_semantic_bridge_decision({
-                "bridgeId": package["bridgeId"],
-                "bridgeGroups": [
-                    {"componentIds": ids[:2]},
-                    {"componentIds": ids[1:]},
-                ],
-                "aliasClaims": [],
-            }, package)
+        decision = {
+            "bridgeId": package["bridgeId"],
+            "bridgeGroups": [
+                {"componentIds": ids[:2]},
+                {"componentIds": ids[1:]},
+            ],
+            "aliasClaims": [],
+        }
+        self.assertEqual(
+            decision, validate_semantic_bridge_decision(decision, package),
+        )
+        edges = semantic_bridge_edges([package], [decision])
+        self.assertEqual(2, len(edges))
+        self.assertEqual({
+            tuple(sorted((
+                component["candidates"][0]["candidateId"],
+                next_component["candidates"][0]["candidateId"],
+            )))
+            for component, next_component in zip(
+                package["components"], package["components"][1:],
+            )
+        }, {
+            (edge["leftCandidateId"], edge["rightCandidateId"])
+            for edge in edges
+        })
 
 
 if __name__ == "__main__":

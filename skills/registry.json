@@ -7,9 +7,9 @@
       "sha256": "45acce50d7c316c21247eb0e5c35031ac7b63cf65061b90f18f8116a76b82966"
     },
     "ka-cross-episode-identity-recall": {
-      "revision": 3,
+      "revision": 5,
       "entry": ".agents/skills/ka-cross-episode-identity-recall/SKILL.md",
-      "sha256": "36f359e94c7c0680c769e7cbcc6ed1b6e407c3bd4f94b784f82a3e0bd6948aed"
+      "sha256": "c6eb69e3a620cf5d41bdba6158ed96b2c308a5acb9380fdb9219c8c94780b5b9"
     },
     "ka-asset-identity-visual-resolution": {
       "revision": 4,

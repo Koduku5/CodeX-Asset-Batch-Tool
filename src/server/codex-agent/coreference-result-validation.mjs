@@ -227,7 +227,6 @@ export const validateSemanticBridgeDecisionSemantics = (decision, bridgePackage)
   if (components.size !== bridgePackage.components.length) {
     invalid('语义补漏案件不得包含重复 componentId');
   }
-  const used = new Set();
   for (const [index, group] of decision.bridgeGroups.entries()) {
     const label = `bridgeGroups[${index}]`;
     if (!Array.isArray(group.componentIds) || group.componentIds.length < 2
@@ -238,8 +237,6 @@ export const validateSemanticBridgeDecisionSemantics = (decision, bridgePackage)
     for (const componentId of group.componentIds) {
       const component = components.get(componentId);
       if (!component) invalid(`${label}.componentIds 引用了案件外组件`);
-      if (used.has(componentId)) invalid('同一语义补漏组件不得重复分组');
-      used.add(componentId);
       for (const episode of component.episodes ?? []) episodes.add(episode);
     }
     if (episodes.size < 2) invalid(`${label} 必须连接不同集数`);

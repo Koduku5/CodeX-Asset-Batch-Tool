@@ -196,14 +196,14 @@ test('semantic bridge schema and semantics only accept cross-episode component g
     validateSemanticBridgeDecisionSemantics(structuredClone(decision), bridgePackage),
     decision
   );
-  const reused = structuredClone(decision);
-  reused.bridgeGroups.push({ componentIds: [
+  const anchored = structuredClone(decision);
+  anchored.bridgeGroups.push({ componentIds: [
     bridgePackage.components[1].componentId,
     bridgePackage.components[2].componentId
   ] });
-  assert.throws(
-    () => validateSemanticBridgeDecisionSemantics(reused, bridgePackage),
-    (error) => error?.code === 'INVALID_AGENT_RESULT'
+  assert.deepEqual(
+    validateSemanticBridgeDecisionSemantics(structuredClone(anchored), bridgePackage),
+    anchored
   );
 });
 
@@ -262,6 +262,7 @@ test('parallel analysis obeys its barrier and keeps writes in fixed script callb
   const episodes = [1, 2, 3, 4, 5, 6];
   let active = 0;
   let maximumActive = 0;
+  let bridgeThreadCalls = 0;
   const candidateCommits = [];
   const operations = [];
   const cases = [
@@ -340,6 +341,7 @@ test('parallel analysis obeys its barrier and keeps writes in fixed script callb
       });
     }
     if (outputSchema.properties.bridgeId) {
+      bridgeThreadCalls += 1;
       assert.match(prompt, /使用 \$ka-cross-episode-identity-recall/u);
       assert.doesNotMatch(prompt, /泛称相同|拿不准就不要召回|角色与道具不得互连/u);
       assert.equal(strictCoreference, true);
@@ -354,8 +356,12 @@ test('parallel analysis obeys its barrier and keeps writes in fixed script callb
         'D:\\runtime\\skills\\.agents\\skills\\ka-cross-episode-identity-recall\\references\\characters-extras.md',
         'D:\\runtime\\skills\\.agents\\skills\\ka-cross-episode-identity-recall\\references\\alias-claims.md'
       ]);
+      if (bridgeThreadCalls === 2) {
+        assert.match(prompt, /bridgeId/u);
+      }
       return JSON.stringify({
-        bridgeId: bridgePackage.bridgeId,
+        bridgeId: bridgeThreadCalls === 1
+          ? `BRIDGE-${'d'.repeat(16)}` : bridgePackage.bridgeId,
         bridgeGroups: [{
           componentIds: bridgePackage.components.map((component) => component.componentId)
         }],
@@ -477,6 +483,7 @@ test('parallel analysis obeys its barrier and keeps writes in fixed script callb
     verifySkills: async () => {}
   });
   assert.equal(maximumActive, 3);
+  assert.equal(bridgeThreadCalls, 2);
   assert.equal(operations.indexOf('prepare') > Math.max(...episodes.map((episode) => operations.indexOf(`candidate:${episode}`))), true);
   assert.equal(operations.indexOf(`bridge:${bridgePackage.bridgeId}`) < operations.indexOf('prepare'), true);
   assert.equal(operations.includes('progress:candidate-sync'), true);

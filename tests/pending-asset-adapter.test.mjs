@@ -27,7 +27,7 @@ const item = {
   comparisons: [{
     candidateId: 'EP0001-CHAR-C0001', category: 'characters', candidate: '赵媛',
     episode: 1, firstRequiredOrder: 1, assetId: asset.assetId, draftAsset: asset,
-    caseIds: [`CASE-${'d'.repeat(16)}`], sharedValues: ['赵总'],
+    caseIds: [`CASE-${'d'.repeat(16)}`, `RCASE-${'e'.repeat(16)}`], sharedValues: ['赵总'],
     retrievalChannels: [{ channel: 'name_alias', score: 100, matches: [['赵总']] }],
     currentEvidence: [{ blockId: 'EP0030-B00001', text: '项目赵总来到现场。' }],
     peerEvidence: [{ blockId: 'EP0001-B00001', text: '赵媛被称为赵总。' }]
@@ -90,6 +90,7 @@ test('pending asset adapter binds reads and decisions to the selected project', 
   });
   const loaded = await adapter.getState({ projectId: 'project-a' });
   assert.equal(loaded.items[0].candidate, item.candidate);
+  assert.deepEqual(loaded.items[0].comparisons[0].caseIds, item.comparisons[0].caseIds);
   assert.equal(loaded.items[0].comparisons[0].peerEvidence[0].text, '赵媛被称为赵总。');
   assert.equal(loaded.targets[0].targetKind, 'asset');
   assert.equal(loaded.targets[1].targetKind, 'pending');

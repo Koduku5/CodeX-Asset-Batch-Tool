@@ -12,6 +12,7 @@ import {
   PipelineTaskRunnerError
 } from '../src/server/pipeline-task-runner.mjs';
 import { resolvePipelineActionSpec } from '../src/server/pipeline-task/action-specs.mjs';
+import { resolveRuntimeFile } from '../src/server/pipeline-task/runtime-resolution.mjs';
 import { DEFAULT_SOFTWARE_SCRIPTS_ROOT } from '../src/server/software-runtime-layout.mjs';
 
 const SOFTWARE_SCRIPTS_ROOT = await realpath(DEFAULT_SOFTWARE_SCRIPTS_ROOT);
@@ -410,6 +411,9 @@ test('Agent actions spawn only the fixed local worker in the selected project', 
   const canonicalRegistry = await realpath(software.registryPath);
 
   for (const action of ['build-world-overview', 'classify-prompt-branches']) {
+    if (action === 'classify-prompt-branches') {
+      await rm(path.join(root, '输出', '剧本资产制表.xlsx'));
+    }
     const task = runner.startTask({ projectId: 'alpha', action });
     await waitFor(() => calls.length, (length) => length === taskNumber);
     const [executable, argumentsList, options] = calls.at(-1);
@@ -427,6 +431,18 @@ test('Agent actions spawn only the fixed local worker in the selected project', 
     const complete = await waitFor(() => runner.getTask(task.taskId), (value) => value.status === 'succeeded');
     assert.equal(complete.action, action);
   }
+});
+
+test('missing project runtime errors identify the safe relative file path', async (context) => {
+  const root = await makeProjectRoot();
+  context.after(() => rm(root, { recursive: true, force: true }));
+
+  await assert.rejects(
+    resolveRuntimeFile(root, ['assets', 'missing.json'], SOFTWARE_SCRIPTS_ROOT),
+    (error) => error instanceof PipelineTaskRunnerError
+      && error.code === 'RUNTIME_FILE_MISSING'
+      && error.message === '项目运行文件缺失：assets/missing.json'
+  );
 });
 
 test('run-full-pipeline executes the fixed non-image pipeline in order', async (context) => {

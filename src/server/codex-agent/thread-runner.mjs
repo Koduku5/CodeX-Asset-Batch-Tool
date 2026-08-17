@@ -1,4 +1,5 @@
-import { isAbsolute, resolve } from 'node:path';
+import { readFile } from 'node:fs/promises';
+import { basename, isAbsolute, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { codexThreadRuntimeOptions } from '../codex-runtime-config.mjs';
@@ -174,6 +175,21 @@ export function createCodexThreadRunner({
     const strictSkillReferenceKeys = strictSkillReferencePaths.map(
       (referencePath) => pathKey(resolve(referencePath))
     );
+    let nativeSkillResources = [];
+    if (strictSkillReadPath) {
+      try {
+        nativeSkillResources = await Promise.all(strictSkillAllowedPaths.map(async (resourcePath, index) => ({
+          name: index === 0 ? 'SKILL.md' : `references/${basename(resourcePath)}`,
+          content: await readFile(resourcePath, 'utf8')
+        })));
+      } catch (error) {
+        throw workerError(
+          `${nativeSkillErrorPrefix}_READ_FAILED`,
+          `${nativeSkillLabel}原生 Skill 资源装填失败`,
+          error
+        );
+      }
+    }
     if (getAbortError()) throw getAbortError();
     let thread;
     try {
@@ -195,7 +211,9 @@ export function createCodexThreadRunner({
     let streamed;
     try {
       const effectivePrompt = strictSkillReadPath
-        ? withClosedNativeSkillTaskBoundary(prompt)
+        ? withClosedNativeSkillTaskBoundary(prompt, {
+          skillId: basename(strictSkillRoot), resources: nativeSkillResources
+        })
         : prompt;
       streamed = await thread.runStreamed(effectivePrompt, {
         outputSchema: strictVisualSpec || strictWorldOverview || strictCoreference
@@ -214,7 +232,7 @@ export function createCodexThreadRunner({
     let lastStreamError = '';
     let lastItemError = '';
     let networkRetryCount = 0;
-    const nativeSkillReadsCompleted = new Set();
+    const nativeSkillReadsCompleted = new Set(strictSkillAllowedPathsByKey.keys());
     const allNativeSkillReadsCompleted = () => strictSkillAllowedPathsByKey.size > 0
       && nativeSkillReadsCompleted.size === strictSkillAllowedPathsByKey.size;
     try {

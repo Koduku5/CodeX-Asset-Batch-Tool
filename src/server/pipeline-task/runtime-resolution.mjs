@@ -234,7 +234,11 @@ const resolveRuntimeFile = async (projectRoot, segments, softwareScriptsRoot = n
     return canonicalTarget;
   } catch (error) {
     if (error instanceof PipelineTaskRunnerError) throw error;
-    throw new PipelineTaskRunnerError('RUNTIME_FILE_MISSING', '项目运行文件缺失', { status: 503 });
+    throw new PipelineTaskRunnerError(
+      'RUNTIME_FILE_MISSING',
+      `项目运行文件缺失：${segments.join('/')}`,
+      { status: 503 }
+    );
   }
 };
 

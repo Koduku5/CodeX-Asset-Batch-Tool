@@ -3,7 +3,7 @@ const DECISIONS = new Set(['independent', 'merge', 'new_form', 'exclude']);
 const OPERATIONS = new Set(['save', 'undo', 'finalize']);
 const CATEGORIES = new Set(['characters', 'creatures', 'extras', 'scenes', 'props']);
 const FINGERPRINT = /^[0-9a-f]{64}$/u;
-const CASE_ID = /^CASE-[0-9a-f]{16}$/u;
+const CASE_ID = /^(?:CASE|RCASE)-[0-9a-f]{16}$/u;
 const EVIDENCE_ID = /^EP[0-9]{4}-B[0-9]{5}$/u;
 
 export class PendingAssetAdapterError extends Error {

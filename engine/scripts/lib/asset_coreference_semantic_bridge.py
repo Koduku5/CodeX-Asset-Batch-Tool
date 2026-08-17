@@ -340,7 +340,6 @@ def validate_semantic_bridge_decision(
         component["componentId"]: component for component in package["components"]
     }
     maximum = int(package["maxGroupComponents"])
-    used: set[str] = set()
     normalized_groups = []
     for index, group in enumerate(groups, start=1):
         label = f"bridgeGroups[{index}]"
@@ -350,15 +349,12 @@ def validate_semantic_bridge_decision(
         if len(component_ids) < 2 or len(component_ids) > maximum \
                 or any(component_id not in components for component_id in component_ids):
             fail(f"语义补漏回执.{label}.componentIds 无效")
-        if used.intersection(component_ids):
-            fail("同一语义补漏组件不得在一个案件中重复分组")
         episodes = {
             episode for component_id in component_ids
             for episode in components[component_id]["episodes"]
         }
         if len(episodes) < 2:
             fail(f"语义补漏回执.{label} 必须连接不同集数")
-        used.update(component_ids)
         normalized_groups.append({"componentIds": component_ids})
     return {
         "bridgeId": package["bridgeId"],

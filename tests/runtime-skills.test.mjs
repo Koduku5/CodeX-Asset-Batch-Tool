@@ -61,7 +61,7 @@ test('all production Skills are registered, fingerprinted and explicitly invoked
     }
   }
 
-  assert.equal(registry.skills['ka-cross-episode-identity-recall'].revision, 3);
+  assert.equal(registry.skills['ka-cross-episode-identity-recall'].revision, 5);
   assert.equal(registry.skills['ka-asset-identity-visual-resolution'].revision, 4);
 });
 
@@ -83,6 +83,8 @@ test('cross-episode identity rules live in their Skill, not in the call prompt',
 
   assert.match(skill, /输入已经完成候选汇总、精确名称或别名连接和范围裁剪/u);
   assert.match(skill, /`bridgeGroups` 只是扩大后续复核的召回范围，不是同一实体结论/u);
+  assert.match(skill, /超过 `maxGroupComponents`.*有重叠锚点/u);
+  assert.match(skill, /同一组件可以在多个分组中复用为身份链锚点/u);
   assert.match(skill, /根据输入组件实际包含的类别，完整读取对应 reference/u);
   for (const referenceName of [
     'characters-extras.md', 'creatures.md', 'props.md', 'alias-claims.md'

@@ -292,10 +292,11 @@ export async function runScreenplayAnalysisAction({
       resetIdleTimer();
       const bridgePackage = await readBridge(projectRoot, descriptor);
       const schema = semanticBridgeDecisionSchema(bridgePackage);
+      let validationFailure = null;
       for (let attempt = 1; attempt <= 2; attempt += 1) {
         const message = await runThread({
           codex: await ensureSdk(),
-          prompt: semanticBridgePrompt(bridgePackage),
+          prompt: semanticBridgePrompt(bridgePackage, validationFailure),
           outputSchema: schema,
           sandboxMode: 'read-only',
           strictCoreference: true,
@@ -320,6 +321,7 @@ export async function runScreenplayAnalysisAction({
           break;
         } catch (error) {
           if (attempt === 2 || error?.code !== 'INVALID_AGENT_RESULT') throw error;
+          validationFailure = error;
           emitProgress(`跨集身份线索案件 ${descriptor.bridgeId} 回执未通过固定校验，正在重试（2/2）`);
         }
       }

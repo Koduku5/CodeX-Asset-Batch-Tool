@@ -154,6 +154,21 @@ test('coreference retry prompt carries bounded validator feedback before the unc
   assert.match(prompt, /<coreference-case-json>\n\{.*\}\n<\/coreference-case-json>$/su);
 });
 
+test('semantic bridge retry prompt carries bounded validator feedback', () => {
+  const bridgePackage = {
+    bridgeId: 'BRIDGE-0000000000000001', bucket: 'subjects',
+    components: [], identityFacts: [], maxGroupComponents: 12
+  };
+  const prompt = semanticBridgePrompt(
+    bridgePackage,
+    new Error('同一语义补漏组件不得重复分组')
+  );
+  assert.match(prompt, /上一次 JSON 未通过本次 output schema 或语义规则校验/u);
+  assert.match(prompt, /同一语义补漏组件不得重复分组/u);
+  assert.equal((prompt.match(/\$ka-/gu) ?? []).length, 1);
+  assert.match(prompt, /<semantic-bridge-json>\n\{.*\}\n<\/semantic-bridge-json>$/su);
+});
+
 test('semantic Skill sources contain task rules instead of pipeline architecture prose', async () => {
   const skillIds = [
     'ka-episode-asset-analysis',
