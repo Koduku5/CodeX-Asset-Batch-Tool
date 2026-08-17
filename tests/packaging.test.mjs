@@ -186,6 +186,22 @@ test('installer uses a stable identity, supports upgrade, and preserves workspac
   assert.doesNotMatch(installer, /Source:.*workspace/iu);
 });
 
+test('installer removes only the obsolete 1.0.2 program paths during upgrade', async () => {
+  const installer = await read('packaging/installer.iss');
+  const installDelete = installer.match(/\[InstallDelete\]([\s\S]*?)(?=\r?\n\[[A-Za-z]+\]|$)/u)?.[1] ?? '';
+  const targets = [...installDelete.matchAll(/Name:\s*"([^"]+)"/gu)].map((match) => match[1]);
+
+  assert.deepEqual(targets, [
+    '{app}\\sidecar\\skills\\ka-episode-asset-analysis',
+    '{app}\\sidecar\\skills\\ka-script-pipeline',
+    '{app}\\sidecar\\skills\\ka-builtin-imagegen',
+    '{app}\\sidecar\\src\\server\\codex-agent\\analyze-screenplay.mjs',
+    '{app}\\sidecar\\src\\server\\codex-agent\\common-prompt.mjs'
+  ]);
+  assert.doesNotMatch(targets.join('\n'), /workspace|\\\.local/iu);
+  assert.doesNotMatch(targets.join('\n'), /[*?]/u);
+});
+
 test('installer build verifies prerequisites and emits a checksum', async () => {
   const build = await read('packaging/build-installer.ps1');
 

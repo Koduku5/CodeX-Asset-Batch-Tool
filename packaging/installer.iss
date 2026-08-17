@@ -49,6 +49,15 @@ Name: "default"; MessagesFile: "compiler:Default.isl"
 [Tasks]
 Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: "快捷方式："; Flags: unchecked
 
+[InstallDelete]
+; Remove only program-owned paths retired by the 1.0.3 native Skill refactor.
+; User data remains isolated under {app}\workspace and {app}\.local.
+Type: filesandordirs; Name: "{app}\sidecar\skills\ka-episode-asset-analysis"
+Type: filesandordirs; Name: "{app}\sidecar\skills\ka-script-pipeline"
+Type: filesandordirs; Name: "{app}\sidecar\skills\ka-builtin-imagegen"
+Type: files; Name: "{app}\sidecar\src\server\codex-agent\analyze-screenplay.mjs"
+Type: files; Name: "{app}\sidecar\src\server\codex-agent\common-prompt.mjs"
+
 [Files]
 Source: "{#ReleaseDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#PrerequisiteDir}\MicrosoftEdgeWebview2Setup.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall; Check: NeedWebView2
