@@ -303,7 +303,7 @@ export function useBatchStudio({ notify, projectId, runTask }: UseBatchStudioOpt
         promptPresetId: activePreset?.id ?? "workspace",
         referenceModeBySheet,
         references,
-        resolvePrompt: catalogAdapter.resolve,
+        resolvePrompt: catalogAdapter.resolve.bind(catalogAdapter),
         selectedReferenceIdsBySheet,
         sheets: SHEETS,
         style,

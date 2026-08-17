@@ -599,6 +599,8 @@ test('batch classification stays in the formal batch panel and template drafts f
   const routeSource = await readComponentSource('RouteStudio');
 
   assert.match(batchController, /runTask\("classify-prompt-branches"\)/u);
+  assert.match(batchController, /resolvePrompt:\s*catalogAdapter\.resolve\.bind\(catalogAdapter\)/u);
+  assert.doesNotMatch(batchController, /resolvePrompt:\s*catalogAdapter\.resolve\s*[,}]/u);
   assert.doesNotMatch(routeSource, /runTask\("classify-prompt-branches"\)/u);
   assert.match(batchConfiguration, /readTemplateDraft/u);
   assert.match(batchConfiguration, /promptOverridesBySheet/u);
