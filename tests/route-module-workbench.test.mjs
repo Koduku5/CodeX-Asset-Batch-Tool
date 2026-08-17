@@ -199,6 +199,47 @@ test('preset export and import round-trip preserves branch tests and source vers
   );
 });
 
+test('preset export and import preserve template-backed custom target fields', () => {
+  const module = makeModule('custom-camera-field');
+  module.operations[0].field = 'Camera language';
+  const templates = {
+    'cg|scene|none': {
+      promptFields: [
+        { label: 'Scene/backdrop', value: '基础场景' },
+        { label: 'Camera language', value: '基础镜头' }
+      ],
+      updatedAt: '2026-08-03T00:00:00.000Z'
+    },
+    'cg|scene|style': {
+      promptFields: [
+        { label: 'Scene/backdrop', value: '基础场景' },
+        { label: 'Camera language', value: '基础镜头' }
+      ],
+      updatedAt: '2026-08-03T00:00:00.000Z'
+    }
+  };
+  assert.equal(validateRouteModule(module, {
+    allowedTargetFields: ['Scene/backdrop', 'Camera language']
+  }).valid, true);
+  const exported = createRoutePresetPackage({
+    preset: { id: 'custom-field-preset', name: '自定义字段预设', revision: 1 },
+    modules: [module],
+    templates
+  });
+  assert.equal(exported.modules[0].operations[0].field, 'Camera language');
+  const parsed = parseRoutePresetPackage(exported);
+  assert.equal(parsed.modules[0].operations[0].field, 'Camera language');
+  assert.throws(
+    () => createRoutePresetPackage({
+      preset: { id: 'missing-custom-field', name: '缺少字段覆盖', revision: 1 },
+      modules: [module],
+      templates: { 'cg|scene|none': templates['cg|scene|none'] }
+    }),
+    (error) => error.code === 'INVALID_MODULE'
+      && error.details.some(({ path }) => path === 'operations[0].field')
+  );
+});
+
 test('explicit branch files and preset packages are distinguishable while legacy v1 stays readable', () => {
   const module = makeModule('forest-vegetation');
   const branchFile = createRouteBranchFile({

@@ -221,9 +221,12 @@ export async function runCodexAgentAction(input, {
     const modelLabel = request.runtimeConfig?.model ?? await resolveModelLabel();
     const reasoningLabel = request.runtimeConfig?.reasoningEffort;
     const runtimeLabel = reasoningLabel ? `${modelLabel} / ${reasoningLabel}` : modelLabel;
+    const configuredConcurrency = request.runtimeConfig?.analysisConcurrency ?? 3;
     emitProgress(request.action === 'analyze-screenplay'
-      ? `分析模型：${runtimeLabel}；并发上限 ${request.runtimeConfig?.analysisConcurrency ?? 3} 路；开始逐集分析`
-      : `Codex 配置：${runtimeLabel}；开始执行`);
+      ? `分析模型：${runtimeLabel}；并发上限 ${configuredConcurrency} 路；开始逐集分析`
+      : request.action === 'classify-prompt-branches'
+        ? `Codex 配置：${runtimeLabel}；并发上限 ${configuredConcurrency} 路；开始提示词分支判断`
+        : `Codex 配置：${runtimeLabel}；开始执行`);
     if (request.action === 'analyze-screenplay') {
       const progress = await loadAnalysisProgress();
       if (progress.analysisProtocolVersion !== 2) {
@@ -425,7 +428,8 @@ export async function runCodexAgentAction(input, {
         runThread,
         resetIdleTimer,
         emitProgress,
-        emit
+        emit,
+        concurrency: configuredConcurrency
       });
     }
 

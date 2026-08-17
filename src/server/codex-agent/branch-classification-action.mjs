@@ -1,4 +1,5 @@
 import { classificationPagePrompt } from './classify-prompt-branches.mjs';
+import { runAdaptivePool } from './adaptive-concurrency.mjs';
 import { parseAgentJson } from './result-validation.mjs';
 import {
   publicSkillsReceipt,
@@ -15,7 +16,8 @@ export async function runBranchClassificationAction({
   runThread,
   resetIdleTimer,
   emitProgress,
-  emit
+  emit,
+  concurrency = 3
 }) {
   let session = null;
   try {
@@ -26,12 +28,14 @@ export async function runBranchClassificationAction({
         emitProgress(message);
       }
     });
-    const pageResults = [];
-    if (session.pages.length) {
+    const pendingPages = session.pendingPages ?? session.pages;
+    let completedPages = session.completedPageCount ?? 0;
+    let pageResults = [];
+    if (pendingPages.length) {
       const codex = await createSdk();
-      for (const page of session.pages) {
+      pageResults = await runAdaptivePool(pendingPages, async (page) => {
         resetIdleTimer();
-        emitProgress(`正在判断提示词分支（第 ${page.page}/${session.pages.length} 页）`);
+        emitProgress(`正在判断提示词分支（第 ${page.page}/${session.pages.length} 项）`);
         const finalMessage = await runThread({
           codex,
           prompt: classificationPagePrompt(page),
@@ -40,16 +44,37 @@ export async function runBranchClassificationAction({
           strictClassification: true,
           workingDirectory: projectRoot
         });
-        pageResults.push(session.validatePageResult(
+        const validated = session.validatePageResult(
           page,
           parseAgentJson(finalMessage, '提示词分支分类')
-        ));
-      }
+        );
+        const saved = typeof session.savePageResult === 'function'
+          ? await session.savePageResult(page, validated)
+          : validated;
+        completedPages += 1;
+        emitProgress(`提示词分支判断已校验保存（${completedPages}/${session.pages.length}）`);
+        return saved;
+      }, {
+        maxConcurrency: concurrency,
+        signal,
+        onConcurrencyChange: ({ concurrency: current, reason }) => emitProgress(
+          reason === 'rate-limit'
+            ? `提示词分支判断触发限流，并发已降至 ${current} 路`
+            : `提示词分支判断并发已恢复至 ${current} 路`
+        ),
+        onRetry: ({ item, attempt }) => emitProgress(
+          `提示词分支第 ${item.page} 项触发限流，正在重试（${attempt}/3）`
+        )
+      });
     } else {
-      emitProgress('当前没有适用的条件分支，正在生成逐项空选择');
+      emitProgress(session.pages.length
+        ? `已从断点恢复全部 ${session.pages.length} 项提示词分支判断`
+        : '当前没有适用的条件分支，正在生成逐项空选择');
     }
     await verifySoftwareSkills(softwareSkills);
-    const committed = await session.commit(pageResults);
+    const committed = typeof session.savePageResult === 'function'
+      ? await session.commit()
+      : await session.commit(pageResults);
     const result = Object.freeze({
       completed: true,
       action: 'classify-prompt-branches',

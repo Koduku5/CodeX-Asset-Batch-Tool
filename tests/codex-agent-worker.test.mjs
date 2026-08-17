@@ -1156,6 +1156,96 @@ test('classification uses a read-only fresh SDK thread and commits only worker-v
   }
 });
 
+test('classification runs isolated pages at configured concurrency and checkpoints before commit', async (context) => {
+  const root = await createProject(context);
+  const softwareSkillsRegistryPath = await createSoftwareSkills(context);
+  const pages = Array.from({ length: 4 }, (_, index) => ({
+    page: index + 1,
+    relativeRequestPath: `cache/.fixed/request-${String(index + 1).padStart(5, '0')}.json`,
+    outputSchema: { type: 'object', properties: { action: { enum: ['classify-prompt-branches'] } } }
+  }));
+  let active = 0;
+  let maximumActive = 0;
+  let nextThread = 0;
+  let sdkCreations = 0;
+  const savedPages = [];
+  let commitArgumentCount = null;
+  const createCodex = async () => {
+    sdkCreations += 1;
+    return {
+      startThread() {
+        const page = pages[nextThread++];
+        return {
+          async runStreamed() {
+            return { events: (async function* () {
+              active += 1;
+              maximumActive = Math.max(maximumActive, active);
+              await new Promise((resolve) => setTimeout(resolve, 20));
+              yield {
+                type: 'item.completed',
+                item: {
+                  type: 'agent_message',
+                  text: JSON.stringify({
+                    completed: true,
+                    action: 'classify-prompt-branches',
+                    summary: '本页判断完成',
+                    assignments: [{
+                      key: `场景:SCENE-${page.page}`,
+                      selectedConditionModuleIds: [`branch-${page.page}`]
+                    }]
+                  })
+                }
+              };
+              active -= 1;
+              yield { type: 'turn.completed', usage: {} };
+            })() };
+          }
+        };
+      }
+    };
+  };
+  const session = {
+    pages,
+    pendingPages: pages,
+    completedPageCount: 0,
+    validatePageResult(page, value) {
+      assert.equal(value.assignments[0].key, `场景:SCENE-${page.page}`);
+      return value.assignments;
+    },
+    async savePageResult(page, result) {
+      savedPages.push(page.page);
+      return result;
+    },
+    async commit(...args) {
+      commitArgumentCount = args.length;
+      return { processedCount: pages.length, semanticPageCount: pages.length };
+    },
+    async rollback() {}
+  };
+
+  const result = await runCodexAgentAction(
+    {
+      action: 'classify-prompt-branches',
+      projectRoot: root,
+      runtimeConfig: { model: 'gpt-5.6-terra', reasoningEffort: 'medium', analysisConcurrency: 3 }
+    },
+    {
+      createCodex,
+      createBranchClassificationSession: async () => session,
+      softwareSkillsRegistryPath,
+      emit: () => {},
+      totalTimeoutMs: 3000,
+      idleTimeoutMs: 1000
+    }
+  );
+
+  assert.equal(result.processedCount, 4);
+  assert.equal(sdkCreations, 1);
+  assert.equal(maximumActive, 3);
+  assert.deepEqual(savedPages.sort((left, right) => left - right), [1, 2, 3, 4]);
+  assert.equal(commitArgumentCount, 0);
+});
+
 test('world overview preserves its Skill sandbox while applying the selected model configuration', async (context) => {
   const root = await createProject(context);
   const calls = [];

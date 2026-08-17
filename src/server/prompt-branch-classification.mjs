@@ -28,6 +28,7 @@ import {
 import {
   CLASSIFICATION_JOURNAL_NAME,
   CLASSIFICATION_TRANSACTION_VERSION,
+  classificationCheckpointPath,
   classificationStageRoot,
   prepareClassificationOperation,
   releaseClassificationOperation
@@ -35,6 +36,7 @@ import {
 import { writeJsonFileAtomic } from './storage/atomic-json-file.mjs';
 import { resolveProjectScreenplayRoot } from './project-storage/layout.mjs';
 import { screenplayStoragePaths } from '../../engine/scripts/lib/project-storage-layout.mjs';
+import { createClassificationCheckpointStore } from './prompt-branch-classification/checkpoint.mjs';
 import {
   canonicalSoftwareScriptsRoot,
   DEFAULT_SOFTWARE_SCRIPTS_ROOT,
@@ -42,7 +44,6 @@ import {
 } from './software-runtime-layout.mjs';
 
 export { PromptBranchClassificationError } from './prompt-branch-classification/contracts.mjs';
-
 // Production notes originate from screenplay-derived content. Keep each Agent turn
 // scoped to one queue item so one item's text cannot influence another assignment.
 const ITEMS_PER_AGENT_TURN = 1;
@@ -247,11 +248,8 @@ export async function createPromptBranchClassificationSession(projectRootInput, 
   const storage = screenplayStoragePaths(cacheRoot);
   const lockPath = storage.promptBranchLock;
   const stageRoot = classificationStageRoot(cacheRoot, token);
-  const paths = {
-    matching: storage.promptBranchMatches,
-    queue: storage.imageQueue,
-    progress: storage.imageProgress
-  };
+  const checkpointPath = classificationCheckpointPath(cacheRoot);
+  const paths = { matching: storage.promptBranchMatches, queue: storage.imageQueue, progress: storage.imageProgress };
   const runtime = {
     nodeRunner: await resolveSoftwareScriptFile(scriptsRoot, ['commands', 'node.ps1']),
     buildScript: await resolveSoftwareScriptFile(scriptsRoot, ['pipeline', 'build_image_queue.mjs']),
@@ -319,9 +317,7 @@ export async function createPromptBranchClassificationSession(projectRootInput, 
   };
 
   const buildQueue = runBuildQueue ?? ((input) => runFixedBuildQueue({ ...input, spawnImpl }));
-  let catalogApi;
-  let base;
-  let pages;
+  let catalogApi, base, pages;
   const automaticAssignments = new Map();
   try {
     await snapshot('matching', paths.matching);
@@ -406,21 +402,14 @@ export async function createPromptBranchClassificationSession(projectRootInput, 
     throw error;
   }
 
-  const validatePageResult = (page, value) => {
+  const validateAssignments = (page, assignments) => {
     if (!pages.includes(page)) fail('INVALID_CLASSIFICATION_PAGE', '提示词分支分类分页无效');
-    if (!exactKeys(value, ['completed', 'action', 'summary', 'assignments'])
-      || value.completed !== true
-      || value.action !== 'classify-prompt-branches'
-      || typeof value.summary !== 'string'
-      || !value.summary.trim()
-      || value.summary.length > 240
-      || !Array.isArray(value.assignments)
-      || value.assignments.length !== page.items.length) {
-      fail('INVALID_CLASSIFICATION_RESULT', '提示词分支分类回执结构无效');
+    if (!Array.isArray(assignments) || assignments.length !== page.items.length) {
+      fail('INVALID_CLASSIFICATION_RESULT', '提示词分支分类项数量无效');
     }
     const byKey = new Map(page.items.map((item) => [item.key, item]));
     const seen = new Set();
-    return value.assignments.map((assignment) => {
+    return assignments.map((assignment) => {
       if (!exactKeys(assignment, ['key', 'selectedConditionModuleIds'])
         || typeof assignment.key !== 'string'
         || !byKey.has(assignment.key)
@@ -458,11 +447,42 @@ export async function createPromptBranchClassificationSession(projectRootInput, 
     });
   };
 
-  const commit = async (pageResults = []) => {
+  const validatePageResult = (page, value) => {
+    if (!exactKeys(value, ['completed', 'action', 'summary', 'assignments'])
+      || value.completed !== true
+      || value.action !== 'classify-prompt-branches'
+      || typeof value.summary !== 'string'
+      || !value.summary.trim()
+      || value.summary.length > 240) {
+      fail('INVALID_CLASSIFICATION_RESULT', '提示词分支分类回执结构无效');
+    }
+    return validateAssignments(page, value.assignments);
+  };
+
+  const checkpointStore = await createClassificationCheckpointStore({
+    projectRoot,
+    target: checkpointPath,
+    token,
+    catalogApi,
+    semanticItems: pages.flatMap(({ items }) => items),
+    pages,
+    validateAssignments,
+    onProgress
+  });
+  const { results: checkpointResults } = checkpointStore;
+
+  const savePageResult = (page, result) => {
+    const validated = validateAssignments(page, result);
+    return checkpointStore.save(page, validated);
+  };
+
+  const commit = async (pageResults = null) => {
     if (closed) fail('CLASSIFICATION_SESSION_CLOSED', '提示词分支分类会话已结束');
     try {
+      await checkpointStore.wait();
+      const completedResults = pageResults ?? pages.map((page) => checkpointResults.get(page.page));
       const assignments = new Map(automaticAssignments);
-      for (const group of pageResults) {
+      for (const group of completedResults) {
         if (!Array.isArray(group)) fail('INVALID_CLASSIFICATION_RESULT', '提示词分支分类分页结果无效');
         for (const item of group) {
           if (assignments.has(item.key)) fail('INVALID_CLASSIFICATION_RESULT', `提示词分支分类 key 重复：${item.key}`);
@@ -504,6 +524,7 @@ export async function createPromptBranchClassificationSession(projectRootInput, 
       closed = true;
       committed = true;
       await rm(stageRoot, { recursive: true, force: true }).catch(() => {});
+      await rm(checkpointPath, { force: true }).catch(() => {});
       return Object.freeze({ processedCount: base.items.length, semanticPageCount: pages.length });
     } catch (error) {
       await restore().catch((rollbackError) => {
@@ -516,9 +537,12 @@ export async function createPromptBranchClassificationSession(projectRootInput, 
   return Object.freeze({
     projectRoot,
     pages: Object.freeze(pages),
+    pendingPages: Object.freeze(pages.filter((page) => !checkpointResults.has(page.page))),
+    completedPageCount: checkpointResults.size,
     totalItems: base.items.length,
     automaticCount: automaticAssignments.size,
     validatePageResult,
+    savePageResult,
     commit,
     rollback: restore,
     get committed() { return committed; }

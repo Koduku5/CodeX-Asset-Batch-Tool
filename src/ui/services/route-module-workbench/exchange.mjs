@@ -1,4 +1,5 @@
 import {
+  DEFAULT_ALLOWED_TARGET_FIELDS,
   RouteModuleError,
   SUPPORTED_ROUTE_ASSETS,
   SUPPORTED_ROUTE_REFERENCE_MODES,
@@ -15,6 +16,7 @@ import {
   MAX_PROMPT_PRESET_NAME_LENGTH,
   PROMPT_PRESET_ID_PATTERN,
 } from '../../../shared/prompt-preset-state-contract.mjs';
+import { routeTargetFieldsFromTemplateDrafts } from '../../features/prompt-studio/template-drafts.mjs';
 
 export const ROUTE_MODULE_PACKAGE_KIND = 'ka-prompt-route-module-package';
 export const ROUTE_MODULE_PACKAGE_VERSION = 1;
@@ -108,9 +110,18 @@ const canonicalJson = (value) => {
   return Object.fromEntries(Object.keys(value).sort().map((key) => [key, canonicalJson(value[key])]));
 };
 
-const validatedModules = (modules, emptyMessage = '至少需要一个分支', allowEmpty = false) => {
+const validatedModules = (
+  modules,
+  emptyMessage = '至少需要一个分支',
+  allowEmpty = false,
+  resolveAllowedTargetFields = null,
+) => {
   const normalized = (Array.isArray(modules) ? modules : []).map((module) => {
-    const result = validateRouteModule(module);
+    const allowedTargetFields = resolveAllowedTargetFields?.(module);
+    const result = validateRouteModule(
+      module,
+      allowedTargetFields ? { allowedTargetFields } : undefined,
+    );
     if (!result.valid) throw new RouteModuleError('INVALID_MODULE', `分支 ${result.module.displayName || result.module.id || '（未命名）'} 未通过检查`, result.errors);
     return result.module;
   });
@@ -168,6 +179,12 @@ export function createRoutePresetPackage({ preset, modules, templates = {}, sour
   if (!name || name.length > MAX_PROMPT_PRESET_NAME_LENGTH) {
     throw new RouteModuleError('INVALID_PRESET_NAME', `整套预设名称不能为空且不能超过 ${MAX_PROMPT_PRESET_NAME_LENGTH} 个字符`);
   }
+  const normalizedTemplates = presetTemplates(templates);
+  const resolveAllowedTargetFields = (module) => routeTargetFieldsFromTemplateDrafts(
+    normalizedTemplates,
+    module?.scope,
+    [...DEFAULT_ALLOWED_TARGET_FIELDS],
+  );
   return {
     kind: ROUTE_PRESET_PACKAGE_KIND,
     formatVersion: ROUTE_PRESET_PACKAGE_VERSION,
@@ -175,8 +192,8 @@ export function createRoutePresetPackage({ preset, modules, templates = {}, sour
     exportedAt,
     author: String(author || '').trim(),
     source: exchangeSource(source),
-    templates: presetTemplates(templates),
-    modules: validatedModules(modules, '整套预设中没有分支', true)
+    templates: normalizedTemplates,
+    modules: validatedModules(modules, '整套预设中没有分支', true, resolveAllowedTargetFields)
   };
 }
 
@@ -195,11 +212,17 @@ export function parseRoutePresetPackage(input) {
   if (!preset.name || preset.name.length > MAX_PROMPT_PRESET_NAME_LENGTH) {
     throw new RouteModuleError('INVALID_PRESET_NAME', `整套预设名称不能为空且不能超过 ${MAX_PROMPT_PRESET_NAME_LENGTH} 个字符`);
   }
+  const normalizedTemplates = presetTemplates(value.templates ?? {});
+  const resolveAllowedTargetFields = (module) => routeTargetFieldsFromTemplateDrafts(
+    normalizedTemplates,
+    module?.scope,
+    [...DEFAULT_ALLOWED_TARGET_FIELDS],
+  );
   return {
     ...clone(value),
     preset,
-    templates: presetTemplates(value.templates ?? {}),
-    modules: validatedModules(value.modules, '整套预设中没有分支', true)
+    templates: normalizedTemplates,
+    modules: validatedModules(value.modules, '整套预设中没有分支', true, resolveAllowedTargetFields)
   };
 }
 

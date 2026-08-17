@@ -58,6 +58,12 @@ export const classificationStageRoot = (cacheRoot, sessionToken) => {
     : resolve(cacheRoot, `.提示词分支分类-${sessionToken}`);
 };
 
+export const classificationCheckpointPath = (cacheRoot) => (
+  usesGroupedStages(cacheRoot)
+    ? resolve(screenplayStoragePaths(cacheRoot).promptBranchStaging, 'checkpoint.json')
+    : resolve(cacheRoot, '.提示词分支分类.checkpoint.json')
+);
+
 const safeStageRoot = (projectRoot, cacheRoot, sessionToken) => {
   const target = classificationStageRoot(cacheRoot, sessionToken);
   if (outside(projectRoot, target)) {

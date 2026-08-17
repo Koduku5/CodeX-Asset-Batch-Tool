@@ -3,6 +3,7 @@ import { EventEmitter } from 'node:events';
 import {
   mkdir,
   mkdtemp,
+  lstat,
   readFile,
   readdir,
   rm,
@@ -27,6 +28,7 @@ const screenplayRoot = (root) => path.join(root, 'cache', 'screenplay');
 const queuePath = (root) => path.join(screenplayRoot(root), '出图队列.json');
 const progressPath = (root) => path.join(screenplayRoot(root), '出图进度.json');
 const matchingPath = (root) => path.join(screenplayRoot(root), '提示词分支匹配.json');
+const checkpointPath = (root) => path.join(screenplayRoot(root), '.提示词分支分类.checkpoint.json');
 
 const writeJson = (target, value) => writeFile(target, `${JSON.stringify(value, null, 2)}\n`, 'utf8');
 const readJson = async (target) => JSON.parse(await readFile(target, 'utf8'));
@@ -146,6 +148,13 @@ const assertSessionArtifactsRemoved = async (root) => {
   const names = await readdir(screenplayRoot(root));
   assert.equal(names.some((name) => name.startsWith('.提示词分支分类')), false);
 };
+
+const validatedSelection = (session, page, selectedConditionModuleIds) => session.validatePageResult(page, {
+  completed: true,
+  action: 'classify-prompt-branches',
+  summary: 'validated test selection',
+  assignments: [{ key: page.items[0].key, selectedConditionModuleIds }]
+});
 
 test('fixed queue builder inherits only the active project execution id', async (context) => {
   const root = await makeProjectRoot();
@@ -366,6 +375,70 @@ test('each semantic queue item is isolated in its own Agent request', async (con
   ]);
   await session.rollback();
   await assertSessionArtifactsRemoved(root);
+});
+
+test('validated single-item results survive interruption and resume only missing pages', async (context) => {
+  const root = await makeProjectRoot();
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const module = makeModule();
+  const baseQueue = makeBaseQueue(['高速公路', '高架桥', '收费站'].map((assetName, index) => ({
+    key: `场景:SCENE-00${index + 1}`,
+    sheetName: '场景', assetName, productionNotes: `${assetName}的明确制作说明。`
+  })));
+  const createSession = (token) => createPromptBranchClassificationSession(root, {
+    createToken: () => token,
+    loadCatalog: async () => makeCatalogApi([module]),
+    runBuildQueue: makeBuildQueue({ baseQueue })
+  });
+
+  const interrupted = await createSession('classification-checkpoint-0001');
+  await Promise.all(interrupted.pages.slice(0, 2).map((page) => (
+    interrupted.savePageResult(page, validatedSelection(interrupted, page, [module.id]))
+  )));
+  await interrupted.rollback();
+  assert.equal((await readJson(checkpointPath(root))).results.length, 2);
+
+  const resumed = await createSession('classification-checkpoint-0002');
+  assert.equal(resumed.completedPageCount, 2);
+  assert.deepEqual(resumed.pendingPages.map(({ page }) => page), [3]);
+  await resumed.savePageResult(
+    resumed.pendingPages[0],
+    validatedSelection(resumed, resumed.pendingPages[0], [module.id])
+  );
+  await resumed.commit();
+  assert.deepEqual(
+    Object.values((await readJson(matchingPath(root))).items)
+      .map(({ selectedConditionModuleIds }) => selectedConditionModuleIds),
+    [[module.id], [module.id], [module.id]]
+  );
+  assert.equal(await lstat(checkpointPath(root)).then(() => true, () => false), false);
+});
+
+test('a changed classification input invalidates every persisted page result', async (context) => {
+  const root = await makeProjectRoot();
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const module = makeModule();
+  const originalQueue = makeBaseQueue();
+  const interrupted = await createPromptBranchClassificationSession(root, {
+    createToken: () => 'classification-fingerprint-0001',
+    loadCatalog: async () => makeCatalogApi([module]),
+    runBuildQueue: makeBuildQueue({ baseQueue: originalQueue })
+  });
+  await interrupted.savePageResult(
+    interrupted.pages[0],
+    validatedSelection(interrupted, interrupted.pages[0], [module.id])
+  );
+  await interrupted.rollback();
+
+  const changedQueue = makeBaseQueue([{ ...originalQueue.items[0], productionNotes: '已修改的制作说明。' }]);
+  const restarted = await createPromptBranchClassificationSession(root, {
+    createToken: () => 'classification-fingerprint-0002',
+    loadCatalog: async () => makeCatalogApi([module]),
+    runBuildQueue: makeBuildQueue({ baseQueue: changedQueue })
+  });
+  assert.equal(restarted.completedPageCount, 0);
+  assert.deepEqual(restarted.pendingPages.map(({ page }) => page), [1]);
+  await restarted.rollback();
 });
 
 test('an empty condition registry writes one empty selection for every queue key without Agent pages', async (context) => {
