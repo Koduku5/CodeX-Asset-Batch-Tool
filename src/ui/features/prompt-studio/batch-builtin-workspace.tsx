@@ -25,10 +25,12 @@ import {
 import {
   styleLabel,
 } from "@/features/workbench/workbench-utils"
+import { TaskProgressCard } from "@/features/workbench/task-progress-card"
 
 export type BatchBuiltinStudio = {
   activePreviewReference: JsonRecord | null
   activeSheet: string
+  activeTask: JsonRecord | null
   changeReferenceMode: (value: string) => void
   customFieldsBySheet: JsonRecord
   enabledSheets: string[]
@@ -53,13 +55,14 @@ export type BatchBuiltinStudio = {
 
 export function BatchBuiltinWorkspace({ studio }: { studio: BatchBuiltinStudio }) {
   const {
-    activePreviewReference, activeSheet, changeReferenceMode, customFieldsBySheet, enabledSheets,
+    activePreviewReference, activeSheet, activeTask, changeReferenceMode, customFieldsBySheet, enabledSheets,
     loading, prepareImagegen, projectId, referenceModeBySheet, removeReference, saveAndBuildFinalQueue,
     saveBatch, selectedReferenceIds, setActiveSheet, setCustomFieldsBySheet, setPreviewReferenceId,
     style, toggleReferenceSelection, toggleSheet, uploadRef, uploadReferences, visibleReferences,
   } = studio
 
   return <>
+    <TaskProgressCard task={activeTask} compact />
     <section>
       <SectionHeading title="本次生成类别" description="勾选是否生成；点击类别名称切换该类参考图。" />
       <div className="mt-3 flex flex-wrap gap-2">

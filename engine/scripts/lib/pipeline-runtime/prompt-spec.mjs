@@ -267,6 +267,10 @@ export const makeBuiltinPromptSpec = (definition, batch, item) => {
     referencePolicy: defaultRoute.referencePolicy,
     promptText,
     fields,
+    // The worker must be able to distinguish formally configured fields from
+    // the user-declared custom whitelist. Without this explicit list, a valid
+    // 11+N field prompt is indistinguishable from an invalid extra-field prompt.
+    customFieldLabels,
     agentPlaceholderContract: {
       version: agentPlaceholderAnalysis.version,
       items: agentPlaceholderAnalysis.items,
@@ -297,5 +301,10 @@ export const makeAssetFingerprint = (item) =>
     }),
   );
 
-export const makeBuiltinPromptFingerprint = (assetFingerprint, promptSpec) =>
-  sha256(JSON.stringify({ version: 1, assetFingerprint, promptSpec }));
+export const makeBuiltinPromptFingerprint = (assetFingerprint, promptSpec) => {
+  // customFieldLabels is an explicit worker-facing schema hint. The ordered
+  // fields already carry the same structure, so keep this metadata out of the
+  // semantic fingerprint and preserve claims created before the hint existed.
+  const { customFieldLabels: _customFieldLabels, ...fingerprintSpec } = promptSpec ?? {};
+  return sha256(JSON.stringify({ version: 1, assetFingerprint, promptSpec: fingerprintSpec }));
+};

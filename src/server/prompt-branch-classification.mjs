@@ -335,6 +335,7 @@ export async function createPromptBranchClassificationSession(projectRootInput, 
     onProgress('正在建立无分支的基础队列候选');
     await buildQueue({ projectRoot, ...runtime, signal });
     if (signal?.aborted) fail('CLASSIFICATION_INTERRUPTED', '提示词分支分类已中断');
+    onProgress('基础队列候选已建立，正在读取并校验待判断项目');
     const baseQueue = await readJsonBounded(projectRoot, paths.queue, '基础出图队列');
     catalogApi = loadCatalog
       ? await loadCatalog({ projectRoot, ...runtime, token })
@@ -505,6 +506,7 @@ export async function createPromptBranchClassificationSession(projectRootInput, 
       onProgress('正在用正式建队脚本校验并应用提示词分支匹配');
       await buildQueue({ projectRoot, ...runtime, signal });
       if (signal?.aborted) fail('CLASSIFICATION_INTERRUPTED', '提示词分支分类已中断');
+      onProgress('最终出图队列已建立，正在执行分支匹配一致性校验');
       const finalQueue = await readJsonBounded(projectRoot, paths.queue, '最终出图队列');
       if (finalQueue.conditionMatching?.catalogFingerprint !== catalogApi.catalogFingerprint
         || finalQueue.conditionMatching?.conditionRegistryFingerprint !== catalogApi.conditionRegistryFingerprint
@@ -525,6 +527,7 @@ export async function createPromptBranchClassificationSession(projectRootInput, 
       committed = true;
       await rm(stageRoot, { recursive: true, force: true }).catch(() => {});
       await rm(checkpointPath, { force: true }).catch(() => {});
+      onProgress('提示词分支判断与最终队列建立已完成');
       return Object.freeze({ processedCount: base.items.length, semanticPageCount: pages.length });
     } catch (error) {
       await restore().catch((rollbackError) => {

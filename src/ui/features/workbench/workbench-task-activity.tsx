@@ -24,6 +24,7 @@ import {
   type JsonRecord,
 } from "@/features/workbench/workbench-types"
 import { cn } from "@/lib/utils"
+import { TaskProgressCard } from "@/features/workbench/task-progress-card"
 
 export type WorkbenchTaskActivityStudio = {
   activeTask: JsonRecord | null
@@ -52,6 +53,7 @@ export function WorkbenchTaskActivity({ studio }: { studio: WorkbenchTaskActivit
 
   return (
     <>
+      <TaskProgressCard task={activeTask} />
       <Card className="gap-0 py-0 shadow-panel">
         <div className="flex flex-wrap items-center gap-2 px-3 py-2">
           <Button variant="ghost" size="sm" className="min-w-0 flex-1 justify-start px-1" onClick={() => setOpen(!open)} aria-expanded={open} aria-controls="active-task-log">

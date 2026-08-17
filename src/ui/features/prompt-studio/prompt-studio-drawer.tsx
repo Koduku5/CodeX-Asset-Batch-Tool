@@ -33,6 +33,7 @@ import { ValidationStudio } from "@/features/prompt-studio/validation-studio"
 import {
   ToastState,
   PromptPresetContextValue,
+  type JsonRecord,
 } from "@/features/workbench/workbench-types"
 import {
   PromptPresetContext,
@@ -47,6 +48,7 @@ type DrawerProps = {
   open: boolean
   projectId: string | null
   projectName: string | null
+  activeTask: JsonRecord | null
   tab: string
   setTab: (tab: string) => void
   runTask: (action: string) => Promise<boolean>
@@ -60,7 +62,7 @@ const MemoRouteStudio = React.memo(RouteStudio)
 const MemoTemplateStudio = React.memo(TemplateStudio)
 const MemoValidationStudio = React.memo(ValidationStudio)
 
-export function PromptStudioDrawer({ className, open, projectId, projectName, tab, setTab, runTask, notify, onClose }: DrawerProps) {
+export function PromptStudioDrawer({ className, open, projectId, projectName, activeTask, tab, setTab, runTask, notify, onClose }: DrawerProps) {
   const {
     presets, setPresets, activePresetId, setActivePresetId, persistenceStatus,
     recoverPersistenceWithCurrentState, retryPersistence,
@@ -140,7 +142,7 @@ export function PromptStudioDrawer({ className, open, projectId, projectName, ta
           ))}
         </TabsList>
         <TabsContent value="batch" className="h-full min-h-0 overflow-hidden">
-          <MemoBatchStudio projectId={projectId} runTask={runTask} notify={notify} />
+          <MemoBatchStudio activeTask={activeTask} projectId={projectId} runTask={runTask} notify={notify} />
         </TabsContent>
         <TabsContent value="templates" className="h-full min-h-0 overflow-hidden">
           <MemoTemplateStudio notify={notify} />
@@ -157,7 +159,7 @@ export function PromptStudioDrawer({ className, open, projectId, projectName, ta
   )
 }
 
-function BatchStudio({ projectId, runTask, notify }: { projectId: string | null; runTask: (action: string) => Promise<boolean>; notify: DrawerProps["notify"] }) {
+function BatchStudio({ activeTask, projectId, runTask, notify }: { activeTask: JsonRecord | null; projectId: string | null; runTask: (action: string) => Promise<boolean>; notify: DrawerProps["notify"] }) {
   const studio = useBatchStudio({ notify, projectId, runTask })
   const {
     apiStudio, backend, builtinStudio, changeStyle, generationLimit, handoff, loading,
@@ -178,7 +180,7 @@ function BatchStudio({ projectId, runTask, notify }: { projectId: string | null;
         />
 
         {backend === "builtin"
-          ? <BatchBuiltinWorkspace studio={builtinStudio} />
+          ? <BatchBuiltinWorkspace studio={{ ...builtinStudio, activeTask }} />
           : <BatchApiWorkspace loading={loading} projectId={projectId} studio={apiStudio} />}
       </div>
 

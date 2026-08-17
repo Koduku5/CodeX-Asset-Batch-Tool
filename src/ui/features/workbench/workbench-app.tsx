@@ -443,6 +443,7 @@ export default function App() {
           open={drawerOpen}
           projectId={activeProject?.projectId ?? null}
           projectName={activeProject?.displayName ?? null}
+          activeTask={activeTask}
           tab={drawerTab}
           setTab={setDrawerTab}
           runTask={runTask}

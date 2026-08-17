@@ -404,7 +404,9 @@ test('Prompt Studio React migration keeps the four left modes and test workbench
   assert.match(batchSource, /const studio = useBatchStudio/u);
   assert.match(batchControllerSource, /const apiStudio = useBatchApiStudio/u);
   assert.match(batchSource, /<BatchApiWorkspace loading=\{loading\} projectId=\{projectId\} studio=\{apiStudio\} \/>/u);
-  assert.match(batchSource, /<BatchBuiltinWorkspace studio=\{builtinStudio\} \/>/u);
+  assert.match(batchSource, /<BatchBuiltinWorkspace studio=\{\{ \.\.\.builtinStudio, activeTask \}\} \/>/u);
+  assert.match(batchSource, /activeTask: JsonRecord \| null/u);
+  assert.match(batchBuiltinSource, /<TaskProgressCard task=\{activeTask\} compact \/>/u);
   assert.match(batchSource, /<BatchStudioToolbar/u);
   assert.doesNotMatch(batchSource, /<BatchBackendSelector/u);
   assert.doesNotMatch(batchSource, /队列状态/u);

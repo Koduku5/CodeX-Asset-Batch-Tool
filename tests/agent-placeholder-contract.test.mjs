@@ -5,6 +5,7 @@ import {
   AGENT_PLACEHOLDER_CONTRACT_VERSION,
   IMAGE_SHEET_ORDER,
   analyzeAgentPromptFields,
+  makeBuiltinPromptFingerprint,
   makeBuiltinPromptSpec
 } from '../engine/scripts/lib/pipeline_runtime.mjs';
 import {
@@ -178,6 +179,8 @@ test('builtin promptSpec accepts declared custom fields after the formal schema'
   };
   const item = { sheetName: '场景', productionNotes: '现代城市室内大厅。' };
   const formal = makeBuiltinPromptSpec(definition, batch, item);
+  assert.equal(formal.fields.length, 11);
+  assert.deepEqual(formal.customFieldLabels, []);
   const customBatch = structuredClone(batch);
   customBatch.promptOverridesBySheet['场景'] = {
     routeMode: 'default',
@@ -187,12 +190,18 @@ test('builtin promptSpec accepts declared custom fields after the formal schema'
 
   const custom = makeBuiltinPromptSpec(definition, customBatch, item);
   assert.equal(custom.status, 'configured');
+  assert.deepEqual(custom.customFieldLabels, ['Camera language', 'Production memo']);
+  assert.equal(custom.fields.length, 13);
   assert.deepEqual(custom.fields.slice(-2), [
     { label: 'Camera language', value: '85mm telephoto' },
     { label: 'Production memo', value: '第一行\n第二行: 仍属于字段内容' }
   ]);
   assert.match(custom.promptText, /Camera language: 85mm telephoto/u);
   assert.match(custom.promptText, /Production memo: 第一行\n第二行: 仍属于字段内容/u);
+  assert.equal(
+    makeBuiltinPromptFingerprint('asset-fingerprint', custom),
+    makeBuiltinPromptFingerprint('asset-fingerprint', { ...custom, customFieldLabels: undefined }),
+  );
 });
 
 test('deferred condition operations modify only declared custom prompt fields', () => {

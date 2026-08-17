@@ -27,9 +27,9 @@
       "sha256": "f6cb457079484f2cc005dc7a01691f8274aaaffb77c252291b0659de85254a42"
     },
     "ka-builtin-imagegen": {
-      "revision": 15,
+      "revision": 16,
       "entry": ".agents/skills/ka-builtin-imagegen/SKILL.md",
-      "sha256": "e46fea8e09856ffa84617ef9dc338e6fe5fba4bc32818a9c86de20d75dee2629"
+      "sha256": "12fa57d9e1468c7ca31ae9090b394f25cd02cbdefffa6e6aff7ca722c9a704a1"
     }
   }
 }

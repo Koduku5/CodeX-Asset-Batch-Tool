@@ -49,7 +49,10 @@ description: 在 Codex App 中调度或执行 KA Asset Batch 的内置 ImageGen 
 3. 以 `promptSpec.promptText` 和 `promptSpec.fields` 为用户确认后的唯一基础模板。`promptSpec.agentPlaceholderContract` 必须存在且 `version=1`；缺失、版本不同、条目字段不存在、同一 occurrence 对不上或 marker 与字段原文不一致时立即失败，不调用 `image_gen`。
 4. 只处理 `agentPlaceholderContract.items` 明确列出的占位符。`mode=field` 时用判断结果替换该字段的完整值；`mode=inline` 时只替换该条目的精确 marker。判断只使用该条目的 instruction、当前资产完整制作说明及允许读取的参考图；没有原文依据时替换为空，不新增剧情事实。
 5. 未列入清单的字段值全部视为用户固定内容，即使为空也不得补写、润色或重算；禁止改名、新增、删除或重排字段，禁止改用队列中的 API Prompt。完成替换后必须确认清单中的每个 marker 都已移除，且没有清单外字段发生变化；任何 Agent 占位符都不得发送给 `image_gen`。
-6. 无参考图时确认 `routeMode=default`、`referenceMode=none`、11 字段且无 `Input images`。有参考图时确认 `routeMode=reference`、12 字段及参考方式，按原顺序将所有绝对路径传给 `referenced_image_paths`。
+6. 先读取 `promptSpec.customFieldLabels`。它是当前用户确认批次声明的自定义字段白名单，必须是唯一来源；不得根据字段值、资产类型、空值或字段名自行猜测白名单。将 `promptSpec.fields` 与该白名单拆分核对：
+   - 无参考图时确认 `routeMode=default`、`referenceMode=none`、基础字段为 11 个且不含 `Input images`；最终字段总数必须是 `11 + promptSpec.customFieldLabels.length`。
+   - 有参考图时确认 `routeMode=reference`、基础字段为 12 个且包含 `Input images`；最终字段总数必须是 `12 + promptSpec.customFieldLabels.length`，并按原顺序将所有绝对路径传给 `referenced_image_paths`。
+   - 自定义字段只能使用 `promptSpec.customFieldLabels` 中逐字匹配的标签；它们可以按用户已确认的字段顺序出现在基础字段之间，但不能改名、重复、删除、重排或新增。无参考图任务出现 15 个字段时，只有在白名单恰好包含 4 个自定义字段且其余 11 个基础字段完整时才通过；不能再用“固定 11 字段”直接拒绝。
 7. 完成所有占位符替换后的最终 Prompt，才是实际发送给 `image_gen` 的 `usedPrompt`。调用工具前必须使用下面的固定操作模板，不得自行换一种说法：
 
    ````text

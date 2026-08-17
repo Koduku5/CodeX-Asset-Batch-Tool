@@ -8,7 +8,7 @@
 
 `Use case` → `Input images` → `Asset type` → `Primary request` → `Scene/backdrop` → `Style/medium` → `Composition/framing` → `Lighting/mood` → `Color/tonality` → `Materials/textures` → `Constraints` → `Avoid`
 
-基础路由按参考图状态固定结构：无参考图时使用不含 `Input images` 的 11 字段普通骨架；存在参考图时才使用上述 12 字段骨架。每种活动模式的字段名、数量和顺序固定，批次配置只允许修改冒号后的字段值，不能删除、改名、新增、重复或重排字段。条件修饰器只能在基础路由编译完成后运行，且只能修改自身声明的字段白名单。
+基础路由按参考图状态固定结构：无参考图时使用不含 `Input images` 的 11 字段普通骨架；存在参考图时才使用上述 12 字段骨架。批次配置还可以通过 `promptOverridesBySheet.customFieldLabels` 声明用户确认的自定义字段白名单；运行时 `promptSpec.customFieldLabels` 必须逐字回显该白名单，最终字段数量因此是无图 `11 + N` 或有图 `12 + N`。每种活动模式的基础字段名、数量和顺序固定，批次配置只允许修改冒号后的字段值并按已确认字段顺序保留自定义字段，不能删除、改名、新增、重复或重排字段。条件修饰器只能在基础路由编译完成后运行，且只能修改自身声明的字段白名单。
 
 ## Agent 占位符协议
 
@@ -16,7 +16,7 @@
 
 运行时在最终字段组装完成后生成严格的 `agentPlaceholderContract={version:1,items:[...]}`。每项固定包含 `field`、同字段内从 1 开始的 `occurrence`、`mode`、原始 `marker` 和去掉外层标记后的 `instruction`。Excel“制作说明”属于数据，不属于提示词配置；即使制作说明原文恰好包含同样文字，也不得被登记为 Agent 占位符。未闭合或不符合格式的配置返回 `invalid_agent_placeholder`，批次确认、建队和领取均必须停止。
 
-只有清单内的条目授权 Agent 修改：`field` 替换整个字段值，`inline` 只替换精确 marker。没有清单条目的普通文字和空值都属于用户固定配置，不得由 Agent 补写、润色或重新判断。调用 `image_gen` 前必须逐项确认所有已登记 marker 均已消失、清单外字段值以及字段名称、数量、顺序完全不变。程序不得根据字段名称、资产类别或空值自行扩大 Agent 权限。
+只有 `promptSpec.agentPlaceholderContract.items` 清单内的条目授权 Agent 修改：`field` 替换整个字段值，`inline` 只替换精确 marker。`promptSpec.customFieldLabels` 只是用户字段结构白名单，不是 Agent 修改授权；自定义字段没有占位符时仍是用户固定内容。没有清单条目的普通文字和空值都属于用户固定配置，不得由 Agent 补写、润色或重新判断。调用 `image_gen` 前必须逐项确认所有已登记 marker 均已消失、清单外字段值以及字段名称、数量、顺序完全不变。程序不得根据字段名称、资产类别或空值自行扩大 Agent 权限。
 
 ## 路由规则
 
@@ -37,7 +37,7 @@
 
 CG 场景没有专属卡片、专属环境枚举、专属增强器或独立预览协议。树林、山体、高速公路等场景细分和科技、复古等其他资产细分，都必须作为普通可编辑条件分支注册；其匹配条件、适用风格、资产类别、参考图方式、字段操作和测试样例与其他分支使用相同 schema、校验、指纹和队列字段。
 
-Agent 只能从当前资产上下文允许的候选分支中选择，并遵守同一分组冲突规则；没有充分依据时不选。最终 Prompt 始终只包含当前参考图模式对应的 11 或 12 个基础字段，不包含分支内部编号、判断理由或文件名。
+Agent 只能从当前资产上下文允许的候选分支中选择，并遵守同一分组冲突规则；没有充分依据时不选。最终 Prompt 始终只包含当前参考图模式对应的 11 或 12 个基础字段，加上 `promptSpec.customFieldLabels` 中已经确认的自定义字段；不包含分支内部编号、判断理由或文件名。
 
 ## 当前状态
 
@@ -47,7 +47,7 @@ Agent 只能从当前资产上下文允许的候选分支中选择，并遵守�
 | CG | 已配置 | 已配置 | 已配置 | 已配置 | 已配置 |
 | 真人 | 待填写 `Style/medium` | 待填写 `Style/medium` | 待填写 `Style/medium` | 待填写 `Style/medium` | 待填写 `Style/medium` |
 
-真人路由同样按无图 11 字段、有图 12 字段切换；`placeholder` 只表示真人 `Style/medium` 尚未填写，不表示该路由没有字段契约。用户在当前批次填写有效真人风格内容并移除占位文字后，该路由可按自定义配置执行。
+真人路由同样按无图 11 个基础字段、有图 12 个基础字段切换，并按 `promptSpec.customFieldLabels` 加上已确认的自定义字段；`placeholder` 只表示真人 `Style/medium` 尚未填写，不表示该路由没有字段契约。用户在当前批次填写有效真人风格内容并移除占位文字后，该路由可按自定义配置执行。
 
 ## 变更协议
 
