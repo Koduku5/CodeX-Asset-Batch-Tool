@@ -116,18 +116,11 @@ export function useRouteStudio({ notify }: UseRouteStudioOptions) {
   const activeFormalConflict = selectedModuleId
     ? formalConflicts[formalDraftKey(activePresetId, selectedModuleId)] ?? null
     : null
-  const scopeFilteredModules = React.useMemo(() => {
-    if (!module) return modules
-    return modules.filter((entry) =>
-      entry.scope.assets.some((value: string) => module.scope.assets.includes(value))
-      && entry.scope.styles.some((value: string) => module.scope.styles.includes(value))
-      && entry.scope.referenceModes.some((value: string) => module.scope.referenceModes.includes(value)))
-  }, [module, modules])
   const filteredModules = React.useMemo(() => {
     const query = routeFilter.trim().toLocaleLowerCase("zh-CN")
-    if (!query) return scopeFilteredModules
-    return scopeFilteredModules.filter((entry) => `${entry.displayName} ${entry.id}`.toLocaleLowerCase("zh-CN").includes(query))
-  }, [routeFilter, scopeFilteredModules])
+    if (!query) return modules
+    return modules.filter((entry) => `${entry.displayName} ${entry.id}`.toLocaleLowerCase("zh-CN").includes(query))
+  }, [modules, routeFilter])
   const routePageCount = Math.max(1, Math.ceil(filteredModules.length / ROUTE_LIST_PAGE_SIZE))
   const visibleModules = React.useMemo(
     () => paginateAssets(filteredModules, routePage, ROUTE_LIST_PAGE_SIZE),

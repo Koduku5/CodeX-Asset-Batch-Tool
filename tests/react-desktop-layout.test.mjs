@@ -563,6 +563,8 @@ test('route preset and branch exchange uses desktop save and atomic multi-file c
   assert.match(routeSource, /const controller = useRouteStudio\(\{ notify \}\)/u);
   assert.match(routeController, /const presetActions = useRoutePresetActions/u);
   assert.match(routeController, /const classificationStudio = useRouteClassification/u);
+  assert.doesNotMatch(routeController, /scopeFilteredModules/u);
+  assert.match(routeController, /if \(!query\) return modules/u);
   assert.doesNotMatch(routeSource, /React\.useState|React\.useEffect|catalogAdapter\.|routeAdminAdapter\./u);
   assert.match(routePresetActions, /const snapshot = importStateRef\.current!\.snapshot\(\)/u);
   assert.match(routePresetActions, /planRouteImport\(\{[\s\S]{0,240}presets: snapshotPresets/u);

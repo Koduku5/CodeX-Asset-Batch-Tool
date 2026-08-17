@@ -49,7 +49,7 @@ export function RouteModuleList({ studio }: { studio: RouteModuleListStudio }) {
       <div className="flex items-center justify-between border-b px-3 py-3"><span className="text-xs font-medium">路由分支</span><Button variant="ghost" size="icon-sm" onClick={newBranch} aria-label="新建分支"><Plus /></Button></div>
       <div className="space-y-1.5 border-b p-2">
         <Input value={routeFilter} onChange={(event) => setRouteFilter(event.target.value)} placeholder="搜索名称或唯一编号" aria-label="搜索路由分支" className="h-8 text-xs" />
-        <p className="px-1 text-[10px] text-muted-foreground">当前条件 {filteredModules.length} 个分支 · 每页最多 {ROUTE_LIST_PAGE_SIZE} 个</p>
+        <p className="px-1 text-[10px] text-muted-foreground">当前列表 {filteredModules.length} 个分支 · 每页最多 {ROUTE_LIST_PAGE_SIZE} 个</p>
       </div>
       <ScrollArea className="min-h-0 flex-1">
         <div className="space-y-1 p-2">
