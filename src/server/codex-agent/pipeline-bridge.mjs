@@ -205,6 +205,29 @@ export const runVisualSpecScriptDefault = async ({ projectRoot, softwareScriptsR
   return result;
 };
 
+// V3 owns a separate validation store while it is being benchmarked.  The
+// bridge deliberately exposes only JSON receipts; no SDK worker gets direct
+// filesystem write access to its state.
+export const runAssetV3ScriptDefault = async ({
+  projectRoot, softwareScriptsRoot, command, runId, identifier = null,
+  payload = null, maxMembers = null, signal, onActivity
+}) => {
+  const argumentsList = [command, runId];
+  if (identifier !== null) argumentsList.push(identifier);
+  if (maxMembers !== null) argumentsList.push('--max-members', String(maxMembers));
+  const text = await runProjectPipelineScript({
+    projectRoot, softwareScriptsRoot, runtime: 'python', script: 'asset_v3_shadow.py',
+    argumentsList, input: payload === null ? null : JSON.stringify(payload), signal, onActivity,
+    label: `V3 资产流程 ${command}`,
+    errorCode: 'ASSET_V3_PIPELINE_FAILED'
+  });
+  const receipt = parseAgentJson(text, 'V3 资产流程本地脚本');
+  if (receipt?.ok !== true || (receipt.shadow !== true && receipt.mode !== 'shadow')) {
+    throw workerError('ASSET_V3_PIPELINE_FAILED', 'V3 资产流程本地脚本未返回有效 shadow 回执');
+  }
+  return receipt;
+};
+
 export const pageWorldRecordsDefault = async ({ projectRoot, softwareScriptsRoot, offset, signal, onActivity, onProgress }) => {
   if (!Number.isInteger(offset) || offset < 0) {
     throw new TypeError('世界观分页 offset 必须是非负整数');

@@ -20,6 +20,7 @@ import {
 import { worldOverviewPagePrompt } from './codex-agent/world-overview-prompt.mjs';
 import { visualSpecPrompt } from './codex-agent/complete-asset-visual-specs.mjs';
 import { runScreenplayAnalysisAction } from './codex-agent/screenplay-analysis-action.mjs';
+import { runScreenplayAnalysisV3Action } from './codex-agent/screenplay-analysis-v3-action.mjs';
 import { resultSchema, visualSpecResultSchema } from './codex-agent/contracts.mjs';
 import { isOutside } from './codex-agent/path-safety.mjs';
 import {
@@ -35,6 +36,7 @@ import {
   prepareResidualCasesDefault,
   prepareSemanticBridgesDefault,
   runVisualSpecScriptDefault,
+  runAssetV3ScriptDefault,
   updateParallelAnalysisProgressDefault
 } from './codex-agent/pipeline-bridge.mjs';
 import {
@@ -49,6 +51,7 @@ import {
   SOFTWARE_EPISODE_ASSET_SKILL_PATH,
   SOFTWARE_SKILLS_REGISTRY_PATH,
   inspectSoftwareSkills,
+  inspectV3SoftwareSkills,
   verifySoftwareSkills
 } from './codex-agent/software-skill-integrity.mjs';
 import { createCodexThreadRunner } from './codex-agent/thread-runner.mjs';
@@ -92,6 +95,7 @@ export async function runCodexAgentAction(input, {
   commitWorldOverview = commitWorldOverviewDefault,
   pageWorldRecords = pageWorldRecordsDefault,
   runVisualSpecScript = runVisualSpecScriptDefault,
+  runAssetV3Script = runAssetV3ScriptDefault,
   resolveModelLabel = readCodexModelLabel,
   emit = (line) => process.stdout.write(`${line}\n`),
   softwareSkillsRegistryPath = SOFTWARE_SKILLS_REGISTRY_PATH,
@@ -112,6 +116,7 @@ export async function runCodexAgentAction(input, {
     || typeof commitWorldOverview !== 'function'
     || typeof pageWorldRecords !== 'function'
     || typeof runVisualSpecScript !== 'function'
+    || typeof runAssetV3Script !== 'function'
     || typeof emit !== 'function') {
     throw new TypeError('worker dependencies must be functions');
   }
@@ -131,7 +136,9 @@ export async function runCodexAgentAction(input, {
       error
     );
   }
-  const softwareSkills = await inspectSoftwareSkills(softwareSkillsRegistryPath);
+  const softwareSkills = await (request.action === 'analyze-screenplay-v3'
+    ? inspectV3SoftwareSkills(softwareSkillsRegistryPath)
+    : inspectSoftwareSkills(softwareSkillsRegistryPath));
   if (!isOutside(projectRoot, softwareSkills.skillsRoot)
     || !isOutside(softwareSkills.skillsRoot, projectRoot)) {
     throw workerError('PROJECT_ROOT_UNSAFE', '项目根不能与软件级 Skill 目录重叠');
@@ -222,7 +229,7 @@ export async function runCodexAgentAction(input, {
     const reasoningLabel = request.runtimeConfig?.reasoningEffort;
     const runtimeLabel = reasoningLabel ? `${modelLabel} / ${reasoningLabel}` : modelLabel;
     const configuredConcurrency = request.runtimeConfig?.analysisConcurrency ?? 3;
-    emitProgress(request.action === 'analyze-screenplay'
+    emitProgress(request.action === 'analyze-screenplay' || request.action === 'analyze-screenplay-v3'
       ? `分析模型：${runtimeLabel}；并发上限 ${configuredConcurrency} 路；开始逐集分析`
       : request.action === 'classify-prompt-branches'
         ? `Codex 配置：${runtimeLabel}；并发上限 ${configuredConcurrency} 路；开始提示词分支判断`
@@ -262,6 +269,22 @@ export async function runCodexAgentAction(input, {
         prepareResidualCases: bindSoftwareRuntime(prepareResidualCases),
         commitResidualCoreferenceDecision: bindSoftwareRuntime(commitResidualCoreferenceDecision),
         finalizeCoreference: bindSoftwareRuntime(finalizeCoreference)
+      });
+      const publicResult = Object.freeze({
+        ...result, softwareSkill: publicSkillsReceipt(softwareSkills)
+      });
+      emit(`KA_AGENT_RESULT ${JSON.stringify(publicResult)}`);
+      return publicResult;
+    }
+    if (request.action === 'analyze-screenplay-v3') {
+      const progress = await loadAnalysisProgress();
+      const runId = 'active-v3';
+      const result = await runScreenplayAnalysisV3Action({
+        projectRoot, softwareSkills, progress, runId,
+        concurrency: request.runtimeConfig?.analysisConcurrency ?? 3,
+        createSdk, runThread,
+        runAssetV3Script: bindSoftwareRuntime(runAssetV3Script),
+        signal: controller.signal, resetIdleTimer, emitProgress
       });
       const publicResult = Object.freeze({
         ...result, softwareSkill: publicSkillsReceipt(softwareSkills)

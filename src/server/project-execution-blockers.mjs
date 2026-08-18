@@ -2,7 +2,7 @@ import { classifyTransientPipelineLockOwner } from '../../engine/scripts/lib/pip
 
 const ACTIVE_TRANSITIONS = new Set(['claim_pending', 'pause_pending']);
 const RESUMABLE_PIPELINE_ACTIONS = new Set([
-  'analyze-screenplay', 'build-scoped-workbook', 'run-full-pipeline'
+  'analyze-screenplay', 'analyze-screenplay-v3', 'build-scoped-workbook', 'run-full-pipeline'
 ]);
 const API_BATCH_LOCKS = Object.freeze({
   generate: Object.freeze({ key: 'api_batch', operation: 'generate' }),

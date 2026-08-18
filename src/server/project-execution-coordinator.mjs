@@ -29,7 +29,7 @@ import { screenplayStoragePaths } from '../../engine/scripts/lib/project-storage
 const MAX_STATE_BYTES = 16 * 1024 * 1024;
 const MAX_LOCK_BYTES = 64 * 1024;
 const ACTION_PHASE = Object.freeze({
-  'environment-check': 'split', split: 'split', 'analyze-screenplay': 'analysis',
+  'environment-check': 'split', split: 'split', 'analyze-screenplay': 'analysis', 'analyze-screenplay-v3': 'analysis',
   'build-world-overview': 'world-overview', 'complete-asset-visual-specs': 'asset-visual-specs',
   'finalize-after-confirmation': 'asset-visual-specs', 'validate-and-build-workbook': 'excel',
   'build-scoped-workbook': 'split', 'build-builtin-queue': 'excel',

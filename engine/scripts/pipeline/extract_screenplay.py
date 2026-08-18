@@ -41,6 +41,7 @@ from screenplay_storage_layout import (  # noqa: E402
     resolve_screenplay_cache_root,
     screenplay_cache_layout_version,
 )
+from screenplay_structure import link_episode_structures, parse_episode_structure  # noqa: E402
 
 def run_locked(skill_root: Path, files: list[Path], cache_dir: Path) -> None:
     storage = screenplay_storage_paths(cache_dir)
@@ -89,25 +90,28 @@ def run_locked(skill_root: Path, files: list[Path], cache_dir: Path) -> None:
             if episode in discovered:
                 prior = discovered[episode]["source"]
                 raise UserError(f"重复集数：第{episode}集同时存在于“{prior}”与“{source.name}”")
+            blocks = [
+                {
+                    "blockId": f"EP{episode:04d}-B{index:05d}",
+                    "paragraphIndex": index,
+                    "text": text,
+                }
+                for index, text in enumerate(episode_paragraphs, start=1)
+            ]
             discovered[episode] = {
                 "source": source.name,
                 "episode": episode,
                 "title": title,
                 "effectiveParagraphs": len(episode_paragraphs),
                 "paragraphs": episode_paragraphs,
-                "blocks": [
-                    {
-                        "blockId": f"EP{episode:04d}-B{index:05d}",
-                        "paragraphIndex": index,
-                        "text": text,
-                    }
-                    for index, text in enumerate(episode_paragraphs, start=1)
-                ],
+                "blocks": blocks,
+                "structure": parse_episode_structure(episode, blocks),
             }
             if len(discovered) > MAX_DISCOVERED_EPISODES:
                 raise UserError(f"切分结果超过 {MAX_DISCOVERED_EPISODES} 集安全上限")
     if not discovered:
         raise UserError("没有从剧本中切分出任何可处理内容")
+    link_episode_structures(discovered)
     _, current_files = validate_root_and_sources(str(skill_root))
     if build_source_manifest(current_files) != manifest:
         raise UserError("剧本文件在切分过程中发生变化，请关闭编辑窗口后重新运行")

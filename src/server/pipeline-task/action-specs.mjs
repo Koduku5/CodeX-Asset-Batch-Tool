@@ -12,6 +12,7 @@ const PIPELINE_STAGE_BY_ACTION = Object.freeze({
   'environment-check': 'split',
   split: 'split',
   'analyze-screenplay': 'analysis',
+  'analyze-screenplay-v3': 'analysis',
   'build-world-overview': 'world-overview',
   'complete-asset-visual-specs': 'asset-visual-specs',
   'finalize-after-confirmation': 'asset-visual-specs',
@@ -174,6 +175,20 @@ const BASE_ACTION_SPECS = Object.freeze({
     makeCommands(projectRoot, _runtimeFiles, softwareSkillsRegistryPath, taskOptions) {
       return [makeCodexAgentCommand(
         'analyze-screenplay', projectRoot, softwareSkillsRegistryPath,
+        taskOptions.softwareScriptsRoot, taskOptions.runtimeConfig
+      )];
+    }
+  }),
+  'analyze-screenplay-v3': Object.freeze({
+    requiresSoftwareSkills: true,
+    requiredFiles: Object.freeze([
+      Object.freeze(['scripts', 'commands', 'node.ps1']),
+      Object.freeze(['scripts', 'commands', 'python.ps1']),
+      Object.freeze(['scripts', 'pipeline', 'asset_v3_shadow.py'])
+    ]),
+    makeCommands(projectRoot, _runtimeFiles, softwareSkillsRegistryPath, taskOptions) {
+      return [makeCodexAgentCommand(
+        'analyze-screenplay-v3', projectRoot, softwareSkillsRegistryPath,
         taskOptions.softwareScriptsRoot, taskOptions.runtimeConfig
       )];
     }

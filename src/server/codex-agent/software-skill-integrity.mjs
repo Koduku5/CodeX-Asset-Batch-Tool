@@ -53,6 +53,10 @@ const BUNDLE_SPECS = Object.freeze([
     references: Object.freeze(['asset-type-rules.md', 'builtin-prompt-field-contract.md'])
   })
 ]);
+const V3_BUNDLE_SPECS = Object.freeze([
+  Object.freeze({ id: 'ka-episode-asset-analysis', references: EPISODE_ASSET_REFERENCE_FILES }),
+  Object.freeze({ id: 'ka-world-overview-synthesis', references: Object.freeze([]) })
+]);
 
 export const SOFTWARE_SKILLS_REGISTRY_PATH = DEFAULT_SOFTWARE_SKILLS_REGISTRY_PATH;
 export const SOFTWARE_EPISODE_ASSET_SKILL_PATH = DEFAULT_EPISODE_ASSET_SKILL_PATH;
@@ -262,10 +266,74 @@ export const inspectSoftwareSkills = async (registryPathInput) => {
   }
 };
 
+// V3 deliberately has no authority over the removed cross-episode and visual
+// Skills.  Its identity/visual contracts are versioned code, while this
+// snapshot binds only the two user-approved source-of-truth Skills.
+export const inspectV3SoftwareSkills = async (registryPathInput) => {
+  if (typeof registryPathInput !== 'string' || !isAbsolute(registryPathInput)) {
+    throw workerError('SKILL_UNAVAILABLE', '软件级 Skill 注册表路径无效');
+  }
+  const configuredPath = resolve(registryPathInput);
+  const configuredSkillsRoot = resolve(configuredPath, '..');
+  try {
+    const skillsRoot = await inspectDirectory(configuredSkillsRoot, null, 'software Skills');
+    const registry = await inspectFile(configuredPath, skillsRoot.path, MAX_REGISTRY_BYTES, 'software Skill registry');
+    const agentsRoot = await inspectDirectory(join(configuredSkillsRoot, '.agents'), skillsRoot.path, '.agents');
+    const nativeSkillsRoot = await inspectDirectory(join(configuredSkillsRoot, '.agents', 'skills'), agentsRoot.path, 'native Skills');
+    const registryValue = JSON.parse(registry.bytes.toString('utf8'));
+    if (!registryValue || typeof registryValue !== 'object' || Array.isArray(registryValue)
+      || registryValue.version !== 1 || !registryValue.skills || typeof registryValue.skills !== 'object') {
+      throw new Error('invalid software Skill registry');
+    }
+    const bundles = new Map();
+    const hash = createHash('sha256');
+    const identityParts = [skillsRoot.info, registry.info, agentsRoot.info, nativeSkillsRoot.info]
+      .map((info) => `${info.dev}:${info.ino}`);
+    for (const spec of V3_BUNDLE_SPECS) {
+      const bundle = await inspectBundle(nativeSkillsRoot.path, spec);
+      const record = registryValue.skills[spec.id];
+      if (!record || typeof record !== 'object' || Array.isArray(record)
+        || !Number.isSafeInteger(record.revision) || record.revision < 1
+        || record.entry !== relativeBundleEntry(spec.id, 'SKILL.md')
+        || typeof record.sha256 !== 'string' || !SHA256.test(record.sha256)
+        || canonicalSkillHash(bundle.skill.bytes) !== record.sha256) {
+        throw new Error(`invalid V3 Skill registry record for ${spec.id}`);
+      }
+      bundles.set(spec.id, bundle);
+      appendFingerprintEntry(hash, relativeBundleEntry(spec.id, 'SKILL.md'), bundle.skill.bytes);
+      appendFingerprintEntry(hash, relativeBundleEntry(spec.id, 'agents/openai.yaml'), bundle.metadata.bytes);
+      identityParts.push(`${bundle.root.info.dev}:${bundle.root.info.ino}`, `${bundle.skill.info.dev}:${bundle.skill.info.ino}`);
+      for (const [index, reference] of bundle.references.entries()) {
+        appendFingerprintEntry(hash, relativeBundleEntry(spec.id, `references/${spec.references[index]}`), reference.bytes);
+        identityParts.push(`${reference.info.dev}:${reference.info.ino}`);
+      }
+    }
+    const episode = bundles.get('ka-episode-asset-analysis');
+    const worldOverview = bundles.get('ka-world-overview-synthesis');
+    return Object.freeze({
+      id: 'ka-software-skills-v3', configuredPath, skillsRoot: skillsRoot.path,
+      episodeAssetSkillPath: episode.skill.path,
+      episodeAssetReferencePaths: Object.freeze(episode.references.map((reference) => reference.path)),
+      worldOverviewSkillPath: worldOverview.skill.path,
+      fileIdentity: identityParts.join('|'), sha256: hash.digest('hex')
+    });
+  } catch (error) {
+    if (error?.code === 'SKILL_UNAVAILABLE') throw error;
+    throw workerError('SKILL_UNAVAILABLE', 'V3 所需软件级 Skill 不可用', error);
+  }
+};
+
 export const verifySoftwareSkills = async (snapshot) => {
   const current = await inspectSoftwareSkills(snapshot.configuredPath);
   if (current.fileIdentity !== snapshot.fileIdentity || current.sha256 !== snapshot.sha256) {
     throw workerError('SKILL_CHANGED', '软件级 Skill 在任务期间发生变化');
+  }
+};
+
+export const verifyV3SoftwareSkills = async (snapshot) => {
+  const current = await inspectV3SoftwareSkills(snapshot.configuredPath);
+  if (current.fileIdentity !== snapshot.fileIdentity || current.sha256 !== snapshot.sha256) {
+    throw workerError('SKILL_CHANGED', 'V3 所需软件级 Skill 在任务期间发生变化');
   }
 };
 
