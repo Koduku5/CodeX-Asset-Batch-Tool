@@ -1,0 +1,129 @@
+CREATE TABLE IF NOT EXISTS engine_meta (
+    key VARCHAR PRIMARY KEY,
+    value JSON NOT NULL
+);
+
+CREATE SEQUENCE IF NOT EXISTS commit_seq START 1;
+
+CREATE TABLE IF NOT EXISTS blocks (
+    block_id VARCHAR PRIMARY KEY,
+    episode INTEGER NOT NULL,
+    scene_id VARCHAR NOT NULL,
+    ordinal INTEGER NOT NULL,
+    block_type VARCHAR NOT NULL,
+    speaker VARCHAR,
+    raw_text VARCHAR NOT NULL,
+    commit_seq BIGINT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS receipts (
+    receipt_id VARCHAR PRIMARY KEY,
+    packet_id VARCHAR NOT NULL,
+    payload_sha256 VARCHAR NOT NULL,
+    source_sha256 VARCHAR NOT NULL,
+    committed_at TIMESTAMP NOT NULL DEFAULT current_timestamp,
+    commit_seq BIGINT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS local_subjects (
+    subject_id VARCHAR PRIMARY KEY,
+    packet_id VARCHAR NOT NULL,
+    episode INTEGER NOT NULL,
+    scene_id VARCHAR NOT NULL,
+    domain VARCHAR NOT NULL,
+    surface VARCHAR NOT NULL,
+    normalized_surface VARCHAR NOT NULL,
+    aliases VARCHAR[] NOT NULL DEFAULT [],
+    identity_anchors VARCHAR[] NOT NULL DEFAULT [],
+    relation_anchors VARCHAR[] NOT NULL DEFAULT [],
+    evidence_block_ids VARCHAR[] NOT NULL,
+    source_category VARCHAR,
+    attributes JSON NOT NULL DEFAULT '{}',
+    commit_seq BIGINT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS appearances (
+    appearance_id VARCHAR PRIMARY KEY,
+    subject_id VARCHAR NOT NULL,
+    episode INTEGER NOT NULL,
+    scene_id VARCHAR NOT NULL,
+    order_in_episode INTEGER NOT NULL,
+    presence_mode VARCHAR NOT NULL,
+    requires_independent_reference BOOLEAN NOT NULL,
+    visual_facts VARCHAR[] NOT NULL DEFAULT [],
+    evidence_block_ids VARCHAR[] NOT NULL,
+    commit_seq BIGINT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS facts (
+    fact_id VARCHAR PRIMARY KEY,
+    subject_id VARCHAR,
+    fact_kind VARCHAR NOT NULL,
+    predicate VARCHAR NOT NULL,
+    statement VARCHAR NOT NULL,
+    evidence_block_ids VARCHAR[] NOT NULL,
+    valid_from_episode INTEGER,
+    valid_to_episode INTEGER,
+    commit_seq BIGINT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS pair_features (
+    left_id VARCHAR NOT NULL,
+    right_id VARCHAR NOT NULL,
+    domain VARCHAR NOT NULL,
+    features JSON NOT NULL,
+    model_input_version VARCHAR NOT NULL,
+    PRIMARY KEY (left_id, right_id, model_input_version)
+);
+
+CREATE TABLE IF NOT EXISTS pair_scores (
+    left_id VARCHAR NOT NULL,
+    right_id VARCHAR NOT NULL,
+    model_version VARCHAR NOT NULL,
+    match_probability DOUBLE NOT NULL,
+    match_weight DOUBLE NOT NULL,
+    terminal_state VARCHAR NOT NULL,
+    PRIMARY KEY (left_id, right_id, model_version)
+);
+
+CREATE TABLE IF NOT EXISTS hard_constraints (
+    constraint_id VARCHAR PRIMARY KEY,
+    left_id VARCHAR NOT NULL,
+    right_id VARCHAR NOT NULL,
+    kind VARCHAR NOT NULL,
+    reason VARCHAR NOT NULL,
+    evidence_block_ids VARCHAR[] NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS entity_memberships (
+    run_id VARCHAR NOT NULL,
+    entity_id VARCHAR NOT NULL,
+    subject_id VARCHAR NOT NULL,
+    solver_version VARCHAR NOT NULL,
+    PRIMARY KEY (run_id, subject_id)
+);
+
+CREATE TABLE IF NOT EXISTS form_memberships (
+    run_id VARCHAR NOT NULL,
+    entity_id VARCHAR NOT NULL,
+    form_id VARCHAR NOT NULL,
+    appearance_id VARCHAR NOT NULL,
+    solver_version VARCHAR NOT NULL,
+    PRIMARY KEY (run_id, appearance_id)
+);
+
+CREATE TABLE IF NOT EXISTS stage_events (
+    event_id VARCHAR PRIMARY KEY,
+    run_id VARCHAR NOT NULL,
+    packet_id VARCHAR,
+    episode INTEGER,
+    stage VARCHAR NOT NULL,
+    started_at TIMESTAMP NOT NULL,
+    finished_at TIMESTAMP,
+    agent_seconds DOUBLE NOT NULL DEFAULT 0,
+    input_tokens BIGINT NOT NULL DEFAULT 0,
+    output_tokens BIGINT NOT NULL DEFAULT 0,
+    retry_count INTEGER NOT NULL DEFAULT 0,
+    details JSON NOT NULL DEFAULT '{}'
+);
+
