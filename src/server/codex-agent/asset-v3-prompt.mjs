@@ -15,6 +15,7 @@ ${JSON.stringify(rawEpisode)}
 export const v3IdentityPrompt = (packageInput, validationFailure = null) => `只依据下面已封账的跨集主体家族，完成身份实体的完整分区。不要使用旧案件包、旧桥接包或两两比较。
 
 每个 allMemberSubjectIds 必须恰好出现在一个 partitions.memberSubjectIds 中。没有充分证据时仍建立单例分区，并将该主体列入 unresolvedSubjectIds；不能遗漏。cannotLinks 表示明确不同，relatedLinks 表示有关联但非同一实体。
+localCandidateLinks 只是本地结构解析得到的候选路由（例如直接称呼后紧接同场动作），绝不是 same 结论；必须结合其中的原文证据和主体事实完成分区。
 ${validationFailure ? `上次回执未通过：${String(validationFailure.message ?? validationFailure).slice(0, 400)}` : ''}
 
 <sealed-family-json>
@@ -32,7 +33,7 @@ ${JSON.stringify(packageInput)}
 
 export const v3VisualPrompt = (packageInput, validationFailure = null) => `只依据下面一个已确认实体的完整 appearance 时间线，完成视觉制作形态的完整分区。
 
-每个 appearanceId 必须恰好属于一个 form。只有原文明确的、会改变独立制作参考图的整体年龄阶段、完整服装体系、稳定伪装/变身、解剖重构、主要结构变化或空间结构变化才拆形态；普通姿势、昼夜、轻微污损、手持物和镜头变化不拆。不能判定时保守拆为独立 form，并列入 unresolvedAppearanceIds。
+每个 appearanceId 必须恰好属于一个 form。只有原文明确的、会改变独立制作参考图的整体年龄阶段、完整服装体系、稳定伪装/变身、解剖重构、主要结构变化或空间结构变化才拆形态；普通姿势、昼夜、轻微污损、手持物和镜头变化不拆。mustLinkAppearanceGroups 是确定性连续继承约束，组内 appearance 必须同形态。没有 visualFactIds 且没有明确转场/转变的重复出现，不得因“证据不足”单拆形态或产生人工确认；除此以外确实不能判定时才独立 form 并列入 unresolvedAppearanceIds。
 ${validationFailure ? `上次回执未通过：${String(validationFailure.message ?? validationFailure).slice(0, 400)}` : ''}
 
 <entity-timeline-json>
