@@ -77,15 +77,6 @@ const receiptPaths = getImageGenerationReceiptPaths(skillRoot, cacheDir);
 const resolveImageOutput = (relativePath) =>
   resolveImageOutputPath(skillRoot, imageOutputRoot, relativePath);
 
-const isFatalReferenceDecodeFailure = (failure) =>
-  failure.startsWith("FATAL_REFERENCE_DECODE:")
-  || failure.includes("无法被图像查看工具解码")
-  || (
-    failure.includes("必需参考图")
-    && failure.includes("图像查看工具")
-    && failure.includes("无法")
-  );
-
 const readPngInfo = async (filePath) => {
   const info = await readValidatedPngInfo(filePath);
   if (!info) throw new Error(`完成失败：输出不是完整有效的 PNG 文件：${filePath}`);
@@ -300,11 +291,15 @@ if (status === "completed") {
 } else {
   const failure = cleanText(workerReceipt.error).slice(0, 2000);
   if (!failure) throw new Error("failed worker receipt 必须提供非空错误信息");
-  stopGenerationSession = isFatalReferenceDecodeFailure(failure);
+  // A failed receipt means the native worker has stopped and must not leave the
+  // project session blocking Pause/Cancel. Keep a valid output for manual
+  // inspection, but never promote it to a completed gallery image.
+  stopGenerationSession = true;
   await removeFailedGenerationOutput({
     imageOutputRoot,
     outputPath: queueOutput.absolute,
     outputBaseline: previous.outputBaseline,
+    preserveValidOutput: true,
   });
   const updatedAt = new Date().toISOString();
   attemptLedger.builtin = {

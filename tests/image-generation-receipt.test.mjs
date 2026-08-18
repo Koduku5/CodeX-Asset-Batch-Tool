@@ -377,6 +377,41 @@ test("fatal reference decode receipt stops the whole built-in generation session
   );
 });
 
+test("failed worker receipt preserves a valid untrusted output but releases its session", async (t) => {
+  const project = await makeProject();
+  t.after(() => rm(project.root, { recursive: true, force: true }));
+  const executionId = `execution-${"b".repeat(32)}`;
+  await acquireProjectExecutionLease(path.join(project.root, "cache"), {
+    executionId,
+    owner: "builtin-imagegen",
+    state: "prepared",
+    phase: "generation",
+    label: "等待内置 ImageGen 接管",
+    startedAt: new Date().toISOString(),
+    expiresAt: new Date(Date.now() + 5 * 60 * 1000).toISOString(),
+  });
+  const claimed = await runJson(getScript, [project.root, "--execution-id", executionId]);
+  const paths = getImageGenerationReceiptPaths(project.root);
+  await writeFile(project.outputAbsolute, PNG);
+  await writeImageGenerationWorkerReceipt(paths, makeImageGenerationWorkerReceipt({
+    nonce: claimed.job.workerReceipt.nonce,
+    key: project.item.key,
+    status: "failed",
+    outputPath: project.item.outputPath,
+    error: "发送字段发生非授权文本改写",
+  }));
+
+  const failed = await runJson(updateScript, [
+    project.root, project.item.key, "failed", "--execution-id", executionId,
+  ]);
+  assert.equal(failed.status, "failed");
+  assert.deepEqual(await readFile(project.outputAbsolute), PNG);
+  const progress = JSON.parse(await readFile(path.join(project.root, "cache", "出图进度.json"), "utf8"));
+  assert.match(progress.items[project.item.key].error, /非授权文本改写/u);
+  await assert.rejects(stat(path.join(project.root, "cache", ".pipeline.lock")), /ENOENT/u);
+  assert.equal(await readProjectExecutionLease(path.join(project.root, "cache")), null);
+});
+
 test("a targeted resume restores only its matching claimed ImageGen job", async (t) => {
   const project = await makeProject();
   t.after(() => rm(project.root, { recursive: true, force: true }));

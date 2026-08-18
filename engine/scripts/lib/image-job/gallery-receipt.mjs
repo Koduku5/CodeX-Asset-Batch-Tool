@@ -121,6 +121,7 @@ export const removeFailedGenerationOutput = async ({
   imageOutputRoot,
   outputPath,
   outputBaseline,
+  preserveValidOutput = false,
 }) => {
   if (
     outputBaseline === null ||
@@ -138,6 +139,7 @@ export const removeFailedGenerationOutput = async ({
       throw new Error("失败的内置出图输出不是安全普通文件，禁止自动清理");
     }
     if (await readValidatedPngInfo(outputPath)) {
+      if (preserveValidOutput) return false;
       throw new Error("内置出图输出已是有效 PNG，禁止按失败输出自动清理");
     }
     const current = await fs.lstat(outputPath);
