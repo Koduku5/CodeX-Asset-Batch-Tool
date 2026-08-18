@@ -1,0 +1,287 @@
+from __future__ import annotations
+
+import json
+import hashlib
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from jsonschema import Draft202012Validator
+
+from .store import EvidenceStore
+from .normalization import normalize_surface
+
+
+@dataclass(frozen=True, slots=True)
+class ExclusionAuditValidationReport:
+    exclusion_count: int
+    confirmed_count: int
+    promoted_exclusion_count: int
+    promotion_count: int
+    unresolved_count: int
+
+
+def build_exclusion_audit_batch(store: EvidenceStore) -> dict[str, Any]:
+    rows = store.connection.execute(
+        """
+        SELECT exclusion_id, packet_id, item, reason, evidence_block_ids
+        FROM exclusions ORDER BY exclusion_id
+        """
+    ).fetchall()
+    exclusions = []
+    for exclusion_id, packet_id, item, reason, evidence_ids in rows:
+        placeholders = ", ".join("?" for _ in evidence_ids)
+        evidence = store.connection.execute(
+            f"""
+            SELECT block_id, episode, scene_id, block_type, speaker, raw_text
+            FROM blocks WHERE block_id IN ({placeholders}) ORDER BY block_id
+            """,
+            list(evidence_ids),
+        ).fetchall()
+        exclusions.append({
+            "exclusionId": exclusion_id,
+            "packetId": packet_id,
+            "item": item,
+            "originalReason": reason,
+            "evidence": [
+                {
+                    "blockId": row[0],
+                    "episode": int(row[1]),
+                    "sceneId": row[2],
+                    "blockType": row[3],
+                    "speaker": row[4],
+                    "rawText": row[5],
+                }
+                for row in evidence
+            ],
+        })
+    return {
+        "schemaVersion": 1,
+        "batchId": "EXCLUSION-AUDIT-001",
+        "exclusions": exclusions,
+    }
+
+
+def build_exclusion_audit_prompt(batch: dict[str, Any]) -> str:
+    return f"""你是 Asset Evidence Compiler 的漏召回审计器。下面每项都是观察阶段认为“不应建立局部主体”的排除项。你必须重新依据正式制作规则独立复核，不能因为 originalReason 已经给出就默认同意。
+
+正式规则：
+1. 只提及、仅声音、名单文字而没有对象本体画面呈现，确认排除。
+2. 实际呈现的人形主体：若必须固定具体身份则是 character；可替换的单人 NPC、岗位或群体但需要视觉控制则是 extra。仅不可辨识背景且无需控制才排除。
+3. 道具必须可从角色/场景分离，并且需要特写读取、反复操作、跨镜头复用、专属结构或复杂叙事功能的独立参考；普通物件仅可见、一次性普通持取不够。角色完整日常服装默认属于角色形态，除非独立展示、转交、复用或单独交付。
+4. 场景固定结构和普通陈设并入 scene；可分离、可操作且自身需要连续性的对象才是 prop。
+5. 实际承载画面且需要稳定空间设计的地点是 scene；只被提到的地点排除。
+6. 一个 exclusion 可能把多个对象混在一句话里。若其中某一个满足条件，把该 exclusion 标为 PROMOTE，并为每个应恢复的对象分别写 promotions；其余仍由 reason 说明。
+7. 不得因为旧标准答案计过某物就晋升，只看本批证据与上述规则。普通铜钱、杯子、门卡等若没有独立交付需求应继续排除。
+8. decisions 必须无遗漏无重复地覆盖全部 exclusionId。PROMOTE 的 exclusionId 必须至少有一条 promotion；CONFIRMED 不得有 promotion。
+9. 只能引用输入 evidence 中存在的 blockId，不得补美术设计事实。确实两解且无法判断才写 unresolved。
+
+输入：
+{json.dumps(batch, ensure_ascii=False, indent=2)}
+"""
+
+
+def write_exclusion_audit(
+    output_directory: str | Path,
+    batch: dict[str, Any],
+) -> None:
+    root = Path(output_directory)
+    root.mkdir(parents=True, exist_ok=True)
+    batch_id = batch["batchId"]
+    (root / f"{batch_id}.json").write_text(
+        json.dumps(batch, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+    (root / f"{batch_id}.txt").write_text(
+        build_exclusion_audit_prompt(batch),
+        encoding="utf-8",
+    )
+
+
+def validate_exclusion_audit_receipt(
+    receipt: dict[str, Any],
+    batch: dict[str, Any],
+) -> ExclusionAuditValidationReport:
+    schema = json.loads(
+        Path(__file__).with_name("exclusion-audit-receipt.schema.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    Draft202012Validator(schema).validate(receipt)
+    if receipt["batchId"] != batch["batchId"]:
+        raise ValueError("Exclusion audit batchId mismatch")
+    allowed = {row["exclusionId"] for row in batch["exclusions"]}
+    decisions = [row["exclusionId"] for row in receipt["decisions"]]
+    if len(decisions) != len(set(decisions)) or set(decisions) != allowed:
+        raise ValueError("Exclusion decisions do not exactly cover input")
+    decision_by_id = {row["exclusionId"]: row for row in receipt["decisions"]}
+    promotions_by_id: dict[str, list[dict[str, Any]]] = {}
+    allowed_evidence_by_id = {
+        row["exclusionId"]: {evidence["blockId"] for evidence in row["evidence"]}
+        for row in batch["exclusions"]
+    }
+    for promotion in receipt["promotions"]:
+        exclusion_id = promotion["exclusionId"]
+        if exclusion_id not in allowed:
+            raise ValueError(f"Unknown promoted exclusion: {exclusion_id}")
+        promotions_by_id.setdefault(exclusion_id, []).append(promotion)
+        unknown = set(promotion["evidenceBlockIds"]) - allowed_evidence_by_id[exclusion_id]
+        if unknown:
+            raise ValueError(f"Promotion has unknown evidence: {sorted(unknown)}")
+    for exclusion_id, decision in decision_by_id.items():
+        if decision["status"] == "PROMOTE" and exclusion_id not in promotions_by_id:
+            raise ValueError(f"PROMOTE has no promotion rows: {exclusion_id}")
+        if decision["status"] == "CONFIRMED" and exclusion_id in promotions_by_id:
+            raise ValueError(f"CONFIRMED has promotion rows: {exclusion_id}")
+        unknown = set(decision["evidenceBlockIds"]) - allowed_evidence_by_id[exclusion_id]
+        if unknown:
+            raise ValueError(f"Decision has unknown evidence: {sorted(unknown)}")
+    unresolved_ids = {row["exclusionId"] for row in receipt["unresolved"]}
+    if unresolved_ids - allowed:
+        raise ValueError("Unresolved contains unknown exclusions")
+    return ExclusionAuditValidationReport(
+        exclusion_count=len(allowed),
+        confirmed_count=sum(
+            1 for row in receipt["decisions"] if row["status"] == "CONFIRMED"
+        ),
+        promoted_exclusion_count=sum(
+            1 for row in receipt["decisions"] if row["status"] == "PROMOTE"
+        ),
+        promotion_count=len(receipt["promotions"]),
+        unresolved_count=len(receipt["unresolved"]),
+    )
+
+
+def _promotion_id(exclusion_id: str, promotion_key: str) -> str:
+    digest = hashlib.sha256(
+        f"{exclusion_id}\0{promotion_key}".encode("utf-8")
+    ).hexdigest()[:16]
+    return f"XP-{digest}"
+
+
+def apply_exclusion_promotions(
+    store: EvidenceStore,
+    *,
+    receipt: dict[str, Any],
+    batch: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """Commit recovered observations, then let normal entity resolution dedupe them."""
+
+    validate_exclusion_audit_receipt(receipt, batch)
+    exclusions = {row["exclusionId"]: row for row in batch["exclusions"]}
+    reports: list[dict[str, Any]] = []
+    for promotion in receipt["promotions"]:
+        promotion_id = _promotion_id(
+            promotion["exclusionId"],
+            promotion["promotionKey"],
+        )
+        subject_id = f"RECOVERY:{promotion_id}"
+        appearance_id = f"{subject_id}:appearance"
+        canonical_payload = json.dumps(
+            promotion,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        existing = store.connection.execute(
+            "SELECT payload FROM exclusion_promotions WHERE promotion_id = ?",
+            [promotion_id],
+        ).fetchone()
+        if existing:
+            existing_payload = (
+                json.loads(existing[0]) if isinstance(existing[0], str) else existing[0]
+            )
+            if json.dumps(
+                existing_payload,
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+            ) != canonical_payload:
+                raise ValueError(f"Promotion changed after commit: {promotion_id}")
+            reports.append({
+                "promotionId": promotion_id,
+                "subjectId": subject_id,
+                "skipped": True,
+            })
+            continue
+
+        evidence_ids = promotion["evidenceBlockIds"]
+        block_rows = store.connection.execute(
+            """
+            SELECT block_id, episode, scene_id, ordinal
+            FROM blocks WHERE block_id IN (SELECT unnest(?::VARCHAR[]))
+            ORDER BY episode, scene_id, ordinal
+            """,
+            [evidence_ids],
+        ).fetchall()
+        if len(block_rows) != len(evidence_ids):
+            raise ValueError(f"Promotion evidence is incomplete: {promotion_id}")
+        episode = int(block_rows[0][1])
+        scene_id = block_rows[0][2]
+        packet_id = f"RECOVERY:{promotion['exclusionId']}"
+        commit_seq = store.next_commit_seq()
+        attributes = {
+            "recoveredFromExclusion": promotion["exclusionId"],
+            "promotionKey": promotion["promotionKey"],
+            "originalExclusion": exclusions[promotion["exclusionId"]],
+        }
+        connection = store.connection
+        connection.execute("BEGIN TRANSACTION")
+        try:
+            connection.execute(
+                "INSERT INTO local_subjects VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [
+                    subject_id,
+                    packet_id,
+                    episode,
+                    scene_id,
+                    promotion["domain"],
+                    promotion["preferredSurface"],
+                    normalize_surface(promotion["preferredSurface"]),
+                    [promotion["preferredSurface"]],
+                    [],
+                    [],
+                    evidence_ids,
+                    promotion["sourceCategory"],
+                    json.dumps(attributes, ensure_ascii=False),
+                    commit_seq,
+                ],
+            )
+            connection.execute(
+                "INSERT INTO appearances VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [
+                    appearance_id,
+                    subject_id,
+                    episode,
+                    scene_id,
+                    10000 + int(block_rows[0][3]),
+                    promotion["presenceMode"],
+                    True,
+                    "排除项反向审计确认需要独立制作参考",
+                    promotion["visualFacts"],
+                    evidence_ids,
+                    commit_seq,
+                ],
+            )
+            connection.execute(
+                "INSERT INTO exclusion_promotions VALUES (?, ?, ?, ?, ?, ?)",
+                [
+                    promotion_id,
+                    promotion["exclusionId"],
+                    subject_id,
+                    appearance_id,
+                    canonical_payload,
+                    commit_seq,
+                ],
+            )
+            connection.execute("COMMIT")
+        except Exception:
+            connection.execute("ROLLBACK")
+            raise
+        store.index_surface(subject_id=subject_id, surface=promotion["preferredSurface"])
+        reports.append({
+            "promotionId": promotion_id,
+            "subjectId": subject_id,
+            "skipped": False,
+        })
+    return reports

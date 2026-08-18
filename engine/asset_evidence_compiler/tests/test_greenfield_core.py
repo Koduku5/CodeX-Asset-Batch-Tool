@@ -5,7 +5,10 @@ import unittest
 from pathlib import Path
 
 from engine.asset_evidence_compiler.constraint_solver import solve_consistent_partition
-from engine.asset_evidence_compiler.component_builder import _is_related_object_pair
+from engine.asset_evidence_compiler.component_builder import (
+    _is_containment_identity_candidate,
+    _is_related_object_pair,
+)
 from engine.asset_evidence_compiler.contracts import (
     AppearanceRecord,
     ConstraintKind,
@@ -40,6 +43,18 @@ class GreenfieldCoreTest(unittest.TestCase):
         self.assertFalse(_is_related_object_pair("actor", {
             "normalized_surface_right": "零点镜片",
             "common_suffix_length": 2,
+            "rapidfuzz_partial_ratio": 1.0,
+        }))
+
+    def test_descriptive_surface_containment_reaches_identity_adjudication(self) -> None:
+        self.assertTrue(_is_containment_identity_candidate("actor", {
+            "normalized_surface_left": "码头工人",
+            "normalized_surface_right": "调整信号板的码头工人",
+            "rapidfuzz_partial_ratio": 1.0,
+        }))
+        self.assertFalse(_is_containment_identity_candidate("actor", {
+            "normalized_surface_left": "男人",
+            "normalized_surface_right": "灰斗篷男人",
             "rapidfuzz_partial_ratio": 1.0,
         }))
 

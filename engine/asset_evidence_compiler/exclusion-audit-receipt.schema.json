@@ -1,0 +1,77 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Asset Evidence Compiler exclusion audit receipt",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "batchId", "decisions", "promotions", "unresolved"],
+  "properties": {
+    "schemaVersion": { "type": "integer", "enum": [1] },
+    "batchId": { "type": "string", "minLength": 1 },
+    "decisions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["exclusionId", "status", "reason", "evidenceBlockIds"],
+        "properties": {
+          "exclusionId": { "type": "string", "minLength": 1 },
+          "status": { "enum": ["CONFIRMED", "PROMOTE"] },
+          "reason": { "type": "string", "minLength": 1 },
+          "evidenceBlockIds": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": { "type": "string", "minLength": 1 }
+          }
+        }
+      }
+    },
+    "promotions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "exclusionId", "promotionKey", "preferredSurface", "domain",
+          "sourceCategory", "presenceMode", "visualFacts", "evidenceBlockIds"
+        ],
+        "properties": {
+          "exclusionId": { "type": "string", "minLength": 1 },
+          "promotionKey": { "type": "string", "minLength": 1 },
+          "preferredSurface": { "type": "string", "minLength": 1 },
+          "domain": { "enum": ["actor", "object", "place"] },
+          "sourceCategory": {
+            "enum": ["character", "creature", "extra", "scene", "prop"]
+          },
+          "presenceMode": { "enum": ["direct", "clear_media"] },
+          "visualFacts": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1 }
+          },
+          "evidenceBlockIds": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": { "type": "string", "minLength": 1 }
+          }
+        }
+      }
+    },
+    "unresolved": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["exclusionId", "reason", "evidenceBlockIds"],
+        "properties": {
+          "exclusionId": { "type": "string", "minLength": 1 },
+          "reason": { "type": "string", "minLength": 1 },
+          "evidenceBlockIds": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": { "type": "string", "minLength": 1 }
+          }
+        }
+      }
+    }
+  }
+}

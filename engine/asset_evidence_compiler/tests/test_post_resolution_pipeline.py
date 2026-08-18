@@ -1,0 +1,264 @@
+from __future__ import annotations
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from engine.asset_evidence_compiler.exclusion_audit import (
+    apply_exclusion_promotions,
+    build_exclusion_audit_batch,
+    validate_exclusion_audit_receipt,
+)
+from engine.asset_evidence_compiler.component_builder import build_resolution_components
+from engine.asset_evidence_compiler.form_materialization import materialize_forms
+from engine.asset_evidence_compiler.production_decision import validate_production_receipt
+from engine.asset_evidence_compiler.production_materialization import (
+    materialize_production_assets,
+)
+from engine.asset_evidence_compiler.store import EvidenceStore
+from engine.asset_evidence_compiler.visual_form_validation import (
+    validate_visual_form_receipt,
+)
+
+
+class PostResolutionPipelineTest(unittest.TestCase):
+    def _seed_entity_store(self, root: Path) -> EvidenceStore:
+        store = EvidenceStore(root)
+        store.initialize()
+        connection = store.connection
+        connection.execute(
+            "INSERT INTO blocks VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            ["EP001-S001-B0001", 1, "EP001-S001", 1, "action", None, "沈砚脱下灰斗篷。", 1],
+        )
+        connection.execute(
+            "INSERT INTO local_subjects VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [
+                "EP001-P001:shen", "EP001-P001", 1, "EP001-S001", "actor", "沈砚", "沈砚",
+                ["沈砚"], [], [], ["EP001-S001-B0001"], "character", "{}", 1,
+            ],
+        )
+        connection.executemany(
+            "INSERT INTO appearances VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [
+                [
+                    "EP001-P001:shen-visible", "EP001-P001:shen", 1, "EP001-S001", 1,
+                    "direct", True, "固定身份角色", ["灰斗篷"], ["EP001-S001-B0001"], 1,
+                ],
+                [
+                    "EP001-P001:shen-voice", "EP001-P001:shen", 1, "EP001-S001", 2,
+                    "voice_only", False, None, [], ["EP001-S001-B0001"], 1,
+                ],
+            ],
+        )
+        connection.execute(
+            "INSERT INTO change_events VALUES (?, ?, ?, ?, ?, ?)",
+            ["EP001-P001:change-1", "EP001-P001:shen", "wardrobe", "脱下灰斗篷", ["EP001-S001-B0001"], 1],
+        )
+        connection.execute(
+            "INSERT INTO facts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [
+                "EP001-P001:fact-1", "EP001-P001:shen", "identity", "identity", "沈砚是调查员",
+                ["EP001-S001-B0001"], 1, None, 1,
+            ],
+        )
+        connection.execute(
+            "INSERT INTO entities VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [
+                "entity-run", "ENT-1", "actor", "沈砚", ["沈砚"], 1, 1, True, True,
+                "cp-sat-v1",
+            ],
+        )
+        connection.execute(
+            "INSERT INTO entity_memberships VALUES (?, ?, ?, ?)",
+            ["entity-run", "ENT-1", "EP001-P001:shen", "cp-sat-v1"],
+        )
+        return store
+
+    def test_exclusion_promotion_is_validated_and_idempotent(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            store = EvidenceStore(Path(temporary))
+            store.initialize()
+            store.connection.execute(
+                "INSERT INTO blocks VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                ["EP001-S001-B0001", 1, "EP001-S001", 1, "action", None, "桌上有一只怀表。", 1],
+            )
+            store.connection.execute(
+                "INSERT INTO exclusions VALUES (?, ?, ?, ?, ?, ?)",
+                ["EX-1", "EP001-P001", "怀表", "普通物件", ["EP001-S001-B0001"], 1],
+            )
+            batch = build_exclusion_audit_batch(store)
+            receipt = {
+                "schemaVersion": 1,
+                "batchId": batch["batchId"],
+                "decisions": [{
+                    "exclusionId": "EX-1", "status": "PROMOTE", "reason": "有明确可见本体",
+                    "evidenceBlockIds": ["EP001-S001-B0001"],
+                }],
+                "promotions": [{
+                    "exclusionId": "EX-1", "promotionKey": "pocket-watch", "preferredSurface": "怀表",
+                    "domain": "object", "sourceCategory": "prop", "presenceMode": "direct",
+                    "visualFacts": ["桌上有一只怀表"], "evidenceBlockIds": ["EP001-S001-B0001"],
+                }],
+                "unresolved": [],
+            }
+            report = validate_exclusion_audit_receipt(receipt, batch)
+            self.assertEqual(report.promotion_count, 1)
+            first = apply_exclusion_promotions(store, receipt=receipt, batch=batch)
+            second = apply_exclusion_promotions(store, receipt=receipt, batch=batch)
+            self.assertFalse(first[0]["skipped"])
+            self.assertTrue(second[0]["skipped"])
+            self.assertEqual(
+                store.connection.execute("SELECT count(*) FROM local_subjects").fetchone()[0], 1,
+            )
+            store.close()
+
+    def test_component_statistics_keep_must_and_cannot_separate(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            store = EvidenceStore(Path(temporary))
+            store.initialize()
+            connection = store.connection
+            connection.execute(
+                "INSERT INTO blocks VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                ["EP001-S001-B0001", 1, "EP001-S001", 1, "action", None, "周炎出现。", 1],
+            )
+            for subject_id, packet_id, surface in [
+                ("original", "EP001-P001", "周炎"),
+                ("recovery", "RECOVERY:EX-1", "灰周炎"),
+            ]:
+                connection.execute(
+                    "INSERT INTO local_subjects VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    [
+                        subject_id, packet_id, 1, "EP001-S001", "actor", surface, surface,
+                        [surface], [], [], ["EP001-S001-B0001"], "character", "{}", 1,
+                    ],
+                )
+                connection.execute(
+                    "INSERT INTO appearances VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    [
+                        f"{subject_id}:appearance", subject_id, 1, "EP001-S001", 1,
+                        "direct", True, "角色", [], ["EP001-S001-B0001"], 1,
+                    ],
+                )
+            _, report = build_resolution_components(store)
+            self.assertEqual(report.hard_must_count, 1)
+            self.assertEqual(report.hard_cannot_count, 0)
+            store.close()
+
+    def test_visual_form_materialization_covers_visual_and_nonvisual_appearances(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            store = self._seed_entity_store(root / "store")
+            case = {
+                "caseId": "VF-1", "entityId": "ENT-1",
+                "appearances": [
+                    {"appearanceId": "EP001-P001:shen-visible", "presenceMode": "direct"},
+                    {"appearanceId": "EP001-P001:shen-voice", "presenceMode": "voice_only"},
+                ],
+                "changeEvents": [{"eventId": "EP001-P001:change-1"}],
+                "evidence": [{"blockId": "EP001-S001-B0001"}],
+            }
+            receipt = {
+                "schemaVersion": 1, "caseId": "VF-1", "entityId": "ENT-1",
+                "forms": [{
+                    "formKey": "cloak-off", "label": "脱斗篷后", "requiresSeparateProductionAsset": True,
+                    "appearanceIds": ["EP001-P001:shen-visible"], "eventIds": ["EP001-P001:change-1"],
+                    "visualFacts": [{"statement": "灰斗篷", "evidenceBlockIds": ["EP001-S001-B0001"]}],
+                    "evidenceBlockIds": ["EP001-S001-B0001"],
+                }],
+                "neutralAppearanceIds": [],
+                "nonVisualAppearanceIds": ["EP001-P001:shen-voice"],
+                "transitions": [{
+                    "eventId": "EP001-P001:change-1", "fromFormKey": None, "toFormKey": "cloak-off",
+                    "productionImpact": "new_form", "evidenceBlockIds": ["EP001-S001-B0001"],
+                }],
+                "unresolved": [],
+            }
+            validation = validate_visual_form_receipt(receipt, case)
+            self.assertEqual(validation.nonvisual_appearance_count, 1)
+            cases, adjudications = root / "cases", root / "adjudications"
+            cases.mkdir()
+            adjudications.mkdir()
+            (cases / "VF-1.json").write_text(json.dumps(case), encoding="utf-8")
+            (adjudications / "VF-1.json").write_text(json.dumps(receipt), encoding="utf-8")
+            forms, report = materialize_forms(
+                store, entity_run_id="entity-run", cases_directory=cases,
+                adjudications_directory=adjudications, run_id="form-run",
+            )
+            self.assertEqual(report.appearance_count, 2)
+            self.assertEqual(report.form_count, 2)
+            self.assertEqual(report.transition_count, 1)
+            self.assertEqual({row["formKind"] for row in forms}, {"explicit", "nonvisual"})
+            store.close()
+
+    def test_production_materialization_keeps_design_proposals_out_of_facts(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            store = self._seed_entity_store(root / "store")
+            cases, adjudications = root / "cases", root / "adjudications"
+            cases.mkdir()
+            adjudications.mkdir()
+            case = {
+                "caseId": "VF-1", "entityId": "ENT-1",
+                "appearances": [
+                    {"appearanceId": "EP001-P001:shen-visible", "presenceMode": "direct"},
+                    {"appearanceId": "EP001-P001:shen-voice", "presenceMode": "voice_only"},
+                ], "changeEvents": [{"eventId": "EP001-P001:change-1"}],
+                "evidence": [{"blockId": "EP001-S001-B0001"}],
+            }
+            visual_receipt = {
+                "schemaVersion": 1, "caseId": "VF-1", "entityId": "ENT-1",
+                "forms": [{
+                    "formKey": "cloak-off", "label": "脱斗篷后", "requiresSeparateProductionAsset": True,
+                    "appearanceIds": ["EP001-P001:shen-visible"], "eventIds": ["EP001-P001:change-1"],
+                    "visualFacts": [{"statement": "灰斗篷", "evidenceBlockIds": ["EP001-S001-B0001"]}],
+                    "evidenceBlockIds": ["EP001-S001-B0001"],
+                }], "neutralAppearanceIds": [], "nonVisualAppearanceIds": ["EP001-P001:shen-voice"],
+                "transitions": [{
+                    "eventId": "EP001-P001:change-1", "fromFormKey": None, "toFormKey": "cloak-off",
+                    "productionImpact": "new_form", "evidenceBlockIds": ["EP001-S001-B0001"],
+                }], "unresolved": [],
+            }
+            (cases / "VF-1.json").write_text(json.dumps(case), encoding="utf-8")
+            (adjudications / "VF-1.json").write_text(json.dumps(visual_receipt), encoding="utf-8")
+            forms, _ = materialize_forms(
+                store, entity_run_id="entity-run", cases_directory=cases,
+                adjudications_directory=adjudications, run_id="form-run",
+            )
+            form_id = next(row["formId"] for row in forms if row["formKind"] == "explicit")
+            batch = {
+                "schemaVersion": 1, "batchId": "PRODUCTION-001", "entities": [{
+                    "entityId": "ENT-1", "evidence": [{"blockId": "EP001-S001-B0001"}],
+                    "forms": [{"formId": form_id, "formKind": "explicit"}],
+                }],
+            }
+            receipt = {
+                "schemaVersion": 1, "batchId": "PRODUCTION-001", "decisions": [{
+                    "entityId": "ENT-1", "include": True, "route": "character",
+                    "productionFormIds": [form_id], "suppressIntoEntityId": None, "suppressionMode": None,
+                    "reasonCode": "specific_identity_continuity", "reason": "固定身份",
+                    "evidenceBlockIds": ["EP001-S001-B0001"],
+                }], "unresolved": [],
+            }
+            self.assertEqual(validate_production_receipt(receipt, batch).included_count, 1)
+            batches, receipts = root / "batches", root / "receipts"
+            batches.mkdir()
+            receipts.mkdir()
+            (batches / "PRODUCTION-001.json").write_text(json.dumps(batch), encoding="utf-8")
+            (receipts / "PRODUCTION-001.json").write_text(json.dumps(receipt), encoding="utf-8")
+            assets, report = materialize_production_assets(
+                store, entity_run_id="entity-run", form_run_id="form-run",
+                batches_directory=batches, receipts_directory=receipts, run_id="production-run",
+            )
+            self.assertEqual(report.asset_count, 1)
+            self.assertEqual(report.design_proposal_count, 0)
+            self.assertEqual(assets[0]["route"], "character")
+            self.assertEqual(assets[0]["designProposals"], [])
+            self.assertIn("scriptFacts", assets[0])
+            self.assertIn("baseDesignInput", assets[0])
+            self.assertIn("formDesignInput", assets[0])
+            store.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,346 @@
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from jsonschema import Draft202012Validator
+
+from .store import EvidenceStore
+
+
+@dataclass(frozen=True, slots=True)
+class ProductionDecisionValidationReport:
+    batch_id: str
+    entity_count: int
+    included_count: int
+    excluded_count: int
+    transferred_form_count: int
+    unresolved_count: int
+    route_counts: dict[str, int]
+
+
+def _entity_dossier(
+    store: EvidenceStore,
+    *,
+    entity_run_id: str,
+    form_run_id: str,
+    entity_id: str,
+) -> dict[str, Any]:
+    entity = store.connection.execute(
+        """
+        SELECT canonical_surface, aliases, domain, first_episode, last_episode,
+               produces_asset_candidate
+        FROM entities WHERE run_id = ? AND entity_id = ?
+        """,
+        [entity_run_id, entity_id],
+    ).fetchone()
+    members = store.connection.execute(
+        """
+        SELECT ls.subject_id, ls.surface, ls.source_category, ls.episode,
+               ls.identity_anchors, ls.evidence_block_ids
+        FROM entity_memberships em
+        JOIN local_subjects ls ON ls.subject_id = em.subject_id
+        WHERE em.run_id = ? AND em.entity_id = ?
+        ORDER BY ls.episode, ls.subject_id
+        """,
+        [entity_run_id, entity_id],
+    ).fetchall()
+    appearances = store.connection.execute(
+        """
+        SELECT a.appearance_id, a.episode, a.scene_id, a.presence_mode,
+               a.requires_independent_reference, a.production_reason,
+               a.visual_facts, a.evidence_block_ids
+        FROM entity_memberships em
+        JOIN appearances a ON a.subject_id = em.subject_id
+        WHERE em.run_id = ? AND em.entity_id = ?
+        ORDER BY a.episode, a.order_in_episode, a.appearance_id
+        """,
+        [entity_run_id, entity_id],
+    ).fetchall()
+    forms = store.connection.execute(
+        """
+        SELECT form_id, label, form_kind, requires_separate_production_asset,
+               visual_facts, evidence_block_ids
+        FROM forms WHERE run_id = ? AND entity_id = ? ORDER BY form_id
+        """,
+        [form_run_id, entity_id],
+    ).fetchall()
+    facts = store.connection.execute(
+        """
+        SELECT f.fact_id, f.fact_kind, f.predicate, f.statement,
+               f.evidence_block_ids
+        FROM entity_memberships em
+        JOIN facts f ON f.subject_id = em.subject_id
+        WHERE em.run_id = ? AND em.entity_id = ?
+        ORDER BY f.fact_id
+        """,
+        [entity_run_id, entity_id],
+    ).fetchall()
+    relation_rows = store.connection.execute(
+        """
+        SELECT er.relation_id, er.source_entity_id, se.canonical_surface,
+               er.target_entity_id, te.canonical_surface, er.relation,
+               er.evidence_block_ids
+        FROM entity_relations er
+        JOIN entities se ON se.run_id = ? AND se.entity_id = er.source_entity_id
+        JOIN entities te ON te.run_id = ? AND te.entity_id = er.target_entity_id
+        WHERE er.run_id = ?
+          AND (er.source_entity_id = ? OR er.target_entity_id = ?)
+        ORDER BY er.relation_id
+        """,
+        [entity_run_id, entity_run_id, entity_run_id, entity_id, entity_id],
+    ).fetchall()
+    evidence_ids = {
+        evidence_id
+        for row in members
+        for evidence_id in (row[5] or [])
+    }
+    for row in appearances:
+        evidence_ids.update(row[7] or [])
+    for row in forms:
+        evidence_ids.update(row[5] or [])
+    for row in facts:
+        evidence_ids.update(row[4] or [])
+    for row in relation_rows:
+        evidence_ids.update(row[6] or [])
+    evidence = []
+    if evidence_ids:
+        placeholders = ", ".join("?" for _ in evidence_ids)
+        evidence = store.connection.execute(
+            f"""
+            SELECT block_id, episode, scene_id, ordinal, block_type, speaker, raw_text
+            FROM blocks WHERE block_id IN ({placeholders})
+            ORDER BY episode, scene_id, ordinal
+            """,
+            sorted(evidence_ids),
+        ).fetchall()
+    return {
+        "entityId": entity_id,
+        "canonicalSurface": entity[0],
+        "aliases": entity[1] or [],
+        "domain": entity[2],
+        "firstEpisode": int(entity[3]),
+        "lastEpisode": int(entity[4]),
+        "preliminaryCandidate": bool(entity[5]),
+        "members": [
+            {
+                "subjectId": row[0],
+                "surface": row[1],
+                "sourceCategory": row[2],
+                "episode": int(row[3]),
+                "identityAnchors": row[4] or [],
+                "evidenceBlockIds": row[5] or [],
+            }
+            for row in members
+        ],
+        "appearances": [
+            {
+                "appearanceId": row[0],
+                "episode": int(row[1]),
+                "sceneId": row[2],
+                "presenceMode": row[3],
+                "preliminaryRequiresIndependentReference": bool(row[4]),
+                "preliminaryReason": row[5],
+                "visualFacts": row[6] or [],
+                "evidenceBlockIds": row[7] or [],
+            }
+            for row in appearances
+        ],
+        "forms": [
+            {
+                "formId": row[0],
+                "label": row[1],
+                "formKind": row[2],
+                "preliminaryProductionForm": bool(row[3]),
+                "visualFacts": json.loads(row[4]) if isinstance(row[4], str) else row[4],
+                "evidenceBlockIds": row[5] or [],
+            }
+            for row in forms
+        ],
+        "facts": [
+            {
+                "factId": row[0],
+                "kind": row[1],
+                "predicate": row[2],
+                "statement": row[3],
+                "evidenceBlockIds": row[4] or [],
+            }
+            for row in facts
+        ],
+        "entityRelations": [
+            {
+                "relationId": row[0],
+                "sourceEntityId": row[1],
+                "sourceSurface": row[2],
+                "targetEntityId": row[3],
+                "targetSurface": row[4],
+                "relation": row[5],
+                "evidenceBlockIds": row[6] or [],
+            }
+            for row in relation_rows
+        ],
+        "evidence": [
+            {
+                "blockId": row[0],
+                "episode": int(row[1]),
+                "sceneId": row[2],
+                "ordinal": int(row[3]),
+                "blockType": row[4],
+                "speaker": row[5],
+                "rawText": row[6],
+            }
+            for row in evidence
+        ],
+    }
+
+
+def build_production_batches(
+    store: EvidenceStore,
+    *,
+    entity_run_id: str,
+    form_run_id: str,
+) -> list[dict[str, Any]]:
+    rows = store.connection.execute(
+        "SELECT entity_id, domain FROM entities WHERE run_id = ? ORDER BY domain, entity_id",
+        [entity_run_id],
+    ).fetchall()
+    by_domain: dict[str, list[str]] = {}
+    for entity_id, domain in rows:
+        by_domain.setdefault(domain, []).append(entity_id)
+    return [
+        {
+            "schemaVersion": 1,
+            "batchId": f"PRODUCTION-{domain.upper()}",
+            "domain": domain,
+            "entities": [
+                _entity_dossier(
+                    store,
+                    entity_run_id=entity_run_id,
+                    form_run_id=form_run_id,
+                    entity_id=entity_id,
+                )
+                for entity_id in entity_ids
+            ],
+        }
+        for domain, entity_ids in sorted(by_domain.items())
+    ]
+
+
+def build_production_prompt(batch: dict[str, Any]) -> str:
+    return f"""你是 Asset Evidence Compiler 的最终制作资格与五类路由编译器。身份实体和视觉形态已经完成；你必须独立重判每个实体是否形成制作资产。preliminaryCandidate、preliminaryRequiresIndependentReference 和 preliminaryProductionForm 只是上游证据，不是决定，不能照抄。
+
+通用规则：
+1. 只实际 direct/clear_media 呈现的对象可产资产；只有 mentioned/voice_only 的实体必须排除，但别名和事实继续保留。
+2. 五条路由互斥：character、creature、extra、scene、prop。同一个生产目标只能有一条路由。
+3. character 是必须保持这个具体个体的脸部/身份连续性且不可替换的人形主体；普通具名、说话或关键动作不能单独升级。可替换的单人 NPC、岗位或群体视觉体系为 extra。非人解剖为 creature。机械结构、载具、固定机械主体为 prop。
+4. 实际承载画面且需要稳定空间布局的地点为 scene。不同角度不拆；固定门、灯架、灯箱、机关、控制台等通常并入 scene。
+5. prop 必须可分离制作，并需要特写读取、反复操作、跨镜头复用、专属结构或复杂叙事功能。普通物件仅可见、一次性普通持取不够。角色完整服装默认属于角色形态；脱下、转交、独立展示、多人复用或单独操作且需要稳定参考时才另建 prop。
+6. forms 中 explicit 是可用视觉形态。纳入实体时 productionFormIds 只列确实需要分别交付的完整形态；neutral/nonvisual form 永不产资产。轻微污损、姿势、手持变化、光照和普通开关状态不能拆形态。
+7. 如果两个实体实际是同一生产目标，保留一个 include=true 的 canonical 实体；另一个 include=false 并 suppressIntoEntityId 指向 canonical。same_asset_state 可以把本实体列出的 productionFormIds 转移为 canonical 的不同形态；duplicate_observation 不转移重复 form。
+8. 集合/组成关系节点若其各独立部件和拼合整体已经各自有生产目标，使用 aggregate_relation 排除集合节点，不重复交付。part_of 的独立子件若需要独立参考仍可各自纳入。
+9. 固定场景设施用 scene_fixture 排除；角色/场景从属元素用 dependent_element；普通物件用 not_production_required 或 ordinary_object；无视觉本体用 nonvisual_only。
+10. decisions 必须无遗漏无重复地覆盖输入每个 entityId。include=true 时 route 非空、suppress 字段为空且至少列一个 explicit productionFormId；include=false 时 route 必须为空。只有 same_asset_state 可以在排除决定中保留待转移的 productionFormIds，其他排除模式必须为空。
+11. suppressIntoEntityId 只能指向本批中另一个最终 include=true 的实体。无法确定的实体仍给出保守决定，并同时写 unresolved；不得删除。
+12. 只引用该实体 evidence 中存在且直接支持决定的 blockId。不补设计提案，不参考外部资料或旧标准答案。
+
+输入批次：
+{json.dumps(batch, ensure_ascii=False, indent=2)}
+"""
+
+
+def write_production_batches(
+    output_directory: str | Path,
+    batches: list[dict[str, Any]],
+) -> None:
+    root = Path(output_directory)
+    root.mkdir(parents=True, exist_ok=True)
+    for batch in batches:
+        batch_id = batch["batchId"]
+        (root / f"{batch_id}.json").write_text(
+            json.dumps(batch, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        (root / f"{batch_id}.txt").write_text(
+            build_production_prompt(batch),
+            encoding="utf-8",
+        )
+
+
+def validate_production_receipt(
+    receipt: dict[str, Any],
+    batch: dict[str, Any],
+) -> ProductionDecisionValidationReport:
+    schema = json.loads(
+        Path(__file__).with_name("production-decision-receipt.schema.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    Draft202012Validator(schema).validate(receipt)
+    if receipt["batchId"] != batch["batchId"]:
+        raise ValueError("Production batchId mismatch")
+    entities = {row["entityId"]: row for row in batch["entities"]}
+    decision_ids = [row["entityId"] for row in receipt["decisions"]]
+    if len(decision_ids) != len(set(decision_ids)) or set(decision_ids) != set(entities):
+        raise ValueError("Production decisions do not exactly cover input entities")
+    decision_by_id = {row["entityId"]: row for row in receipt["decisions"]}
+    for entity_id, decision in decision_by_id.items():
+        entity = entities[entity_id]
+        allowed_forms = {
+            row["formId"] for row in entity["forms"] if row["formKind"] == "explicit"
+        }
+        unknown_forms = set(decision["productionFormIds"]) - allowed_forms
+        if unknown_forms:
+            raise ValueError(f"{entity_id} contains unknown forms: {sorted(unknown_forms)}")
+        allowed_evidence = {row["blockId"] for row in entity["evidence"]}
+        unknown_evidence = set(decision["evidenceBlockIds"]) - allowed_evidence
+        if unknown_evidence:
+            raise ValueError(f"{entity_id} contains unknown evidence: {sorted(unknown_evidence)}")
+        if decision["include"]:
+            if (
+                decision["route"] is None
+                or decision["suppressIntoEntityId"] is not None
+                or decision["suppressionMode"] is not None
+                or not decision["productionFormIds"]
+            ):
+                raise ValueError(f"Malformed included production entity: {entity_id}")
+        else:
+            if decision["route"] is not None:
+                raise ValueError(f"Excluded entity has a route: {entity_id}")
+            target = decision["suppressIntoEntityId"]
+            mode = decision["suppressionMode"]
+            if target is not None:
+                if target not in entities or target == entity_id:
+                    raise ValueError(f"Invalid suppression target for {entity_id}")
+                if not decision_by_id[target]["include"]:
+                    raise ValueError(f"Suppression target is not included: {target}")
+                if mode is None:
+                    raise ValueError(f"Suppression target without mode: {entity_id}")
+            if mode != "same_asset_state" and decision["productionFormIds"]:
+                raise ValueError(f"Excluded entity unexpectedly retains forms: {entity_id}")
+    unresolved_ids = {
+        entity_id
+        for row in receipt["unresolved"]
+        for entity_id in row["entityIds"]
+    }
+    if unresolved_ids - set(entities):
+        raise ValueError("Production unresolved contains unknown entities")
+    route_counts: dict[str, int] = {}
+    for decision in receipt["decisions"]:
+        if decision["include"]:
+            route = str(decision["route"])
+            route_counts[route] = route_counts.get(route, 0) + 1
+    return ProductionDecisionValidationReport(
+        batch_id=batch["batchId"],
+        entity_count=len(entities),
+        included_count=sum(1 for row in receipt["decisions"] if row["include"]),
+        excluded_count=sum(1 for row in receipt["decisions"] if not row["include"]),
+        transferred_form_count=sum(
+            len(row["productionFormIds"])
+            for row in receipt["decisions"]
+            if not row["include"]
+        ),
+        unresolved_count=len(receipt["unresolved"]),
+        route_counts=dict(sorted(route_counts.items())),
+    )

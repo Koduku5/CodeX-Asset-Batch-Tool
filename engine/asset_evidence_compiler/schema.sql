@@ -84,6 +84,15 @@ CREATE TABLE IF NOT EXISTS exclusions (
     commit_seq BIGINT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS exclusion_promotions (
+    promotion_id VARCHAR PRIMARY KEY,
+    exclusion_id VARCHAR NOT NULL,
+    subject_id VARCHAR NOT NULL,
+    appearance_id VARCHAR NOT NULL,
+    payload JSON NOT NULL,
+    commit_seq BIGINT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS facts (
     fact_id VARCHAR PRIMARY KEY,
     subject_id VARCHAR,
@@ -181,6 +190,84 @@ CREATE TABLE IF NOT EXISTS form_memberships (
     appearance_id VARCHAR NOT NULL,
     solver_version VARCHAR NOT NULL,
     PRIMARY KEY (run_id, appearance_id)
+);
+
+CREATE TABLE IF NOT EXISTS forms (
+    run_id VARCHAR NOT NULL,
+    entity_id VARCHAR NOT NULL,
+    form_id VARCHAR NOT NULL,
+    label VARCHAR NOT NULL,
+    form_kind VARCHAR NOT NULL,
+    requires_separate_production_asset BOOLEAN NOT NULL,
+    visual_facts JSON NOT NULL,
+    evidence_block_ids VARCHAR[] NOT NULL,
+    solver_version VARCHAR NOT NULL,
+    PRIMARY KEY (run_id, form_id)
+);
+
+CREATE TABLE IF NOT EXISTS form_evidence_links (
+    run_id VARCHAR NOT NULL,
+    form_id VARCHAR NOT NULL,
+    appearance_id VARCHAR NOT NULL,
+    PRIMARY KEY (run_id, form_id, appearance_id)
+);
+
+CREATE TABLE IF NOT EXISTS form_transitions (
+    run_id VARCHAR NOT NULL,
+    entity_id VARCHAR NOT NULL,
+    event_id VARCHAR NOT NULL,
+    from_form_id VARCHAR,
+    to_form_id VARCHAR,
+    production_impact VARCHAR NOT NULL,
+    evidence_block_ids VARCHAR[] NOT NULL,
+    PRIMARY KEY (run_id, event_id)
+);
+
+CREATE TABLE IF NOT EXISTS visual_adjudications (
+    run_id VARCHAR NOT NULL,
+    case_id VARCHAR NOT NULL,
+    entity_id VARCHAR NOT NULL,
+    payload JSON NOT NULL,
+    PRIMARY KEY (run_id, case_id)
+);
+
+CREATE TABLE IF NOT EXISTS visual_human_components (
+    run_id VARCHAR NOT NULL,
+    case_id VARCHAR NOT NULL,
+    unresolved JSON NOT NULL,
+    PRIMARY KEY (run_id, case_id)
+);
+
+CREATE TABLE IF NOT EXISTS production_decisions (
+    run_id VARCHAR NOT NULL,
+    entity_id VARCHAR NOT NULL,
+    include BOOLEAN NOT NULL,
+    route VARCHAR,
+    production_form_ids VARCHAR[] NOT NULL,
+    suppress_into_entity_id VARCHAR,
+    suppression_mode VARCHAR,
+    reason_code VARCHAR NOT NULL,
+    reason VARCHAR NOT NULL,
+    evidence_block_ids VARCHAR[] NOT NULL,
+    PRIMARY KEY (run_id, entity_id)
+);
+
+CREATE TABLE IF NOT EXISTS production_assets (
+    run_id VARCHAR NOT NULL,
+    asset_id VARCHAR NOT NULL,
+    canonical_entity_id VARCHAR NOT NULL,
+    source_entity_id VARCHAR NOT NULL,
+    form_id VARCHAR NOT NULL,
+    route VARCHAR NOT NULL,
+    asset_name VARCHAR NOT NULL,
+    script_facts JSON NOT NULL,
+    visual_facts JSON NOT NULL,
+    world_constraints JSON NOT NULL,
+    base_design_input JSON NOT NULL,
+    form_design_input JSON NOT NULL,
+    design_proposals JSON NOT NULL,
+    evidence_block_ids VARCHAR[] NOT NULL,
+    PRIMARY KEY (run_id, asset_id)
 );
 
 CREATE TABLE IF NOT EXISTS stage_events (

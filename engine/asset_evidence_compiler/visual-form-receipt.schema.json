@@ -1,0 +1,132 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Asset Evidence Compiler visual form adjudication receipt",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "caseId",
+    "entityId",
+    "forms",
+    "neutralAppearanceIds",
+    "nonVisualAppearanceIds",
+    "transitions",
+    "unresolved"
+  ],
+  "properties": {
+    "schemaVersion": { "type": "integer", "enum": [1] },
+    "caseId": { "type": "string", "minLength": 1 },
+    "entityId": { "type": "string", "minLength": 1 },
+    "forms": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "formKey",
+          "label",
+          "requiresSeparateProductionAsset",
+          "appearanceIds",
+          "eventIds",
+          "visualFacts",
+          "evidenceBlockIds"
+        ],
+        "properties": {
+          "formKey": { "type": "string", "minLength": 1 },
+          "label": { "type": "string", "minLength": 1 },
+          "requiresSeparateProductionAsset": { "type": "boolean" },
+          "appearanceIds": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": { "type": "string", "minLength": 1 }
+          },
+          "eventIds": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": { "type": "string", "minLength": 1 }
+          },
+          "visualFacts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["statement", "evidenceBlockIds"],
+              "properties": {
+                "statement": { "type": "string", "minLength": 1 },
+                "evidenceBlockIds": {
+                  "type": "array",
+                  "minItems": 1,
+                  "uniqueItems": true,
+                  "items": { "type": "string", "minLength": 1 }
+                }
+              }
+            }
+          },
+          "evidenceBlockIds": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": { "type": "string", "minLength": 1 }
+          }
+        }
+      }
+    },
+    "neutralAppearanceIds": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "nonVisualAppearanceIds": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "transitions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "eventId",
+          "fromFormKey",
+          "toFormKey",
+          "productionImpact",
+          "evidenceBlockIds"
+        ],
+        "properties": {
+          "eventId": { "type": "string", "minLength": 1 },
+          "fromFormKey": { "type": ["string", "null"] },
+          "toFormKey": { "type": ["string", "null"] },
+          "productionImpact": {
+            "type": "string",
+            "enum": ["same_form", "new_form", "destroyed", "state_only"]
+          },
+          "evidenceBlockIds": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": { "type": "string", "minLength": 1 }
+          }
+        }
+      }
+    },
+    "unresolved": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["itemId", "reason", "evidenceBlockIds"],
+        "properties": {
+          "itemId": { "type": "string", "minLength": 1 },
+          "reason": { "type": "string", "minLength": 1 },
+          "evidenceBlockIds": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": { "type": "string", "minLength": 1 }
+          }
+        }
+      }
+    }
+  }
+}

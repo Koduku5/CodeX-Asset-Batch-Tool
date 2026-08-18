@@ -20,6 +20,11 @@ _OBJECT_FAMILY_SUFFIXES = {
     "镜片", "碎片", "钥匙", "账册", "账页", "印章", "徽章",
     "灯芯", "制服", "面具", "斗篷", "围巾", "证书", "档案",
 }
+_GENERIC_CONTAINMENT_TERMS = {
+    "人", "男人", "女人", "老人", "孩子", "人员", "群体",
+    "东西", "物品", "守卫", "钥匙", "账页", "账册", "镜片",
+    "房间", "建筑", "记录", "文件", "装置",
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -28,6 +33,7 @@ class ComponentBuildReport:
     ambiguous_edge_count: int
     auto_same_edge_count: int
     related_candidate_edge_count: int
+    hard_must_count: int
     hard_cannot_count: int
     component_sizes: tuple[int, ...]
     component_edge_counts: tuple[int, ...]
@@ -58,7 +64,31 @@ def _is_related_object_pair(domain: str, features: dict[str, Any]) -> bool:
     )
 
 
+def _is_containment_identity_candidate(
+    domain: str,
+    features: dict[str, Any],
+) -> bool:
+    if domain not in {"actor", "object", "place"}:
+        return False
+    left = str(features.get("normalized_surface_left", ""))
+    right = str(features.get("normalized_surface_right", ""))
+    shorter = min((left, right), key=len)
+    if len(shorter) < 2 or shorter in _GENERIC_CONTAINMENT_TERMS:
+        return False
+    return (
+        shorter in max((left, right), key=len)
+        and float(features.get("rapidfuzz_partial_ratio", 0)) >= 0.999
+    )
+
+
 def derive_covisible_actor_constraints(store: EvidenceStore) -> list[HardConstraint]:
+    store.connection.execute(
+        "DELETE FROM hard_constraints WHERE reason IN (?, ?)",
+        [
+            "同一场中作为两个独立可见行动主体出现",
+            "排除项恢复记录与原观察引用同一可见主体和同一原文块",
+        ],
+    )
     rows = store.connection.execute(
         """
         WITH visible AS (
@@ -74,24 +104,54 @@ def derive_covisible_actor_constraints(store: EvidenceStore) -> list[HardConstra
         SELECT
             l.subject_id,
             r.subject_id,
-            list_distinct(list_concat(l.evidence_block_ids, r.evidence_block_ids))
+            list_distinct(list_concat(l.evidence_block_ids, r.evidence_block_ids)),
+            ls.packet_id,
+            rs.packet_id,
+            ls.surface,
+            rs.surface,
+            l.evidence_block_ids,
+            r.evidence_block_ids,
+            ls.source_category,
+            rs.source_category
         FROM visible l
         JOIN visible r
           ON l.scene_id = r.scene_id
          AND l.subject_id < r.subject_id
+        JOIN local_subjects ls ON ls.subject_id = l.subject_id
+        JOIN local_subjects rs ON rs.subject_id = r.subject_id
         ORDER BY l.subject_id, r.subject_id
         """
     ).fetchall()
-    constraints = [
-        HardConstraint(
+    constraints: list[HardConstraint] = []
+    for row in rows:
+        left_evidence = set(row[7] or [])
+        right_evidence = set(row[8] or [])
+        left_surface = normalize_surface(row[5])
+        right_surface = normalize_surface(row[6])
+        recovery_duplicate = (
+            (str(row[3]).startswith("RECOVERY:") or str(row[4]).startswith("RECOVERY:"))
+            and bool(left_evidence & right_evidence)
+            and row[9] == row[10]
+            and (
+                left_surface in right_surface
+                or right_surface in left_surface
+            )
+        )
+        constraints.append(HardConstraint(
             left_id=row[0],
             right_id=row[1],
-            kind=ConstraintKind.CANNOT_LINK,
-            reason="同一场中作为两个独立可见行动主体出现",
+            kind=(
+                ConstraintKind.MUST_LINK
+                if recovery_duplicate
+                else ConstraintKind.CANNOT_LINK
+            ),
+            reason=(
+                "排除项恢复记录与原观察引用同一可见主体和同一原文块"
+                if recovery_duplicate
+                else "同一场中作为两个独立可见行动主体出现"
+            ),
             evidence_block_ids=tuple(row[2] or []),
-        )
-        for row in rows
-    ]
+        ))
     for constraint in constraints:
         store.connection.execute(
             "INSERT OR REPLACE INTO hard_constraints VALUES (?, ?, ?, ?, ?, ?)",
@@ -312,9 +372,19 @@ def build_resolution_components(
     for left_id, right_id, probability, weight, state, domain, raw_features in score_rows:
         features = json.loads(raw_features) if isinstance(raw_features, str) else raw_features
         related_candidate = _is_related_object_pair(domain, features)
-        if state not in {"AUTO_SAME", "AMBIGUOUS"} and not related_candidate:
+        containment_candidate = _is_containment_identity_candidate(domain, features)
+        if (
+            state not in {"AUTO_SAME", "AMBIGUOUS"}
+            and not related_candidate
+            and not containment_candidate
+        ):
             continue
-        effective_state = "RELATED_ONLY" if related_candidate and state == "AUTO_DIFFERENT" else state
+        if containment_candidate and state == "AUTO_DIFFERENT":
+            effective_state = "AMBIGUOUS"
+        elif related_candidate and state == "AUTO_DIFFERENT":
+            effective_state = "RELATED_ONLY"
+        else:
+            effective_state = state
         included_score_rows.append(
             (left_id, right_id, probability, weight, effective_state, features)
         )
@@ -383,7 +453,14 @@ def build_resolution_components(
         ambiguous_edge_count=sum(1 for row in included_score_rows if row[4] == PairTerminalState.AMBIGUOUS.value),
         auto_same_edge_count=sum(1 for row in included_score_rows if row[4] == PairTerminalState.AUTO_SAME.value),
         related_candidate_edge_count=sum(1 for row in included_score_rows if row[4] == PairTerminalState.RELATED_ONLY.value),
-        hard_cannot_count=len(constraints),
+        hard_must_count=sum(
+            1 for constraint in constraints
+            if constraint.kind == ConstraintKind.MUST_LINK
+        ),
+        hard_cannot_count=sum(
+            1 for constraint in constraints
+            if constraint.kind == ConstraintKind.CANNOT_LINK
+        ),
         component_sizes=tuple(len(component["memberIds"]) for component in components),
         component_edge_counts=tuple(len(component["scoredEdges"]) for component in components),
     )
