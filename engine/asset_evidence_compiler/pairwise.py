@@ -10,6 +10,15 @@ from .contracts import LocalSubjectRecord, PairFeatures
 from .normalization import normalize_set, normalize_surface
 
 
+def _common_suffix_length(left: str, right: str) -> int:
+    length = 0
+    for left_character, right_character in zip(reversed(left), reversed(right)):
+        if left_character != right_character:
+            break
+        length += 1
+    return length
+
+
 def pair_count_by_domain(records: list[LocalSubjectRecord]) -> dict[str, int]:
     counts: dict[str, int] = defaultdict(int)
     for record in records:
@@ -50,7 +59,15 @@ def build_exhaustive_pair_features(
                     relation_anchor_overlap=len(left_relations & right_relations),
                     rapidfuzz_ratio=fuzz.ratio(left_surface, right_surface) / 100.0,
                     rapidfuzz_wratio=fuzz.WRatio(left_surface, right_surface) / 100.0,
+                    rapidfuzz_partial_ratio=fuzz.partial_ratio(
+                        left_surface,
+                        right_surface,
+                    ) / 100.0,
                     jaro_winkler=JaroWinkler.normalized_similarity(
+                        left_surface,
+                        right_surface,
+                    ),
+                    common_suffix_length=_common_suffix_length(
                         left_surface,
                         right_surface,
                     ),
@@ -59,4 +76,3 @@ def build_exhaustive_pair_features(
                 )
             )
     return rows
-

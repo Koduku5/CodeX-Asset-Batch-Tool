@@ -50,7 +50,36 @@ CREATE TABLE IF NOT EXISTS appearances (
     order_in_episode INTEGER NOT NULL,
     presence_mode VARCHAR NOT NULL,
     requires_independent_reference BOOLEAN NOT NULL,
+    production_reason VARCHAR,
     visual_facts VARCHAR[] NOT NULL DEFAULT [],
+    evidence_block_ids VARCHAR[] NOT NULL,
+    commit_seq BIGINT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS relations (
+    relation_id VARCHAR PRIMARY KEY,
+    source_subject_id VARCHAR NOT NULL,
+    predicate VARCHAR NOT NULL,
+    target_subject_id VARCHAR NOT NULL,
+    statement VARCHAR NOT NULL,
+    evidence_block_ids VARCHAR[] NOT NULL,
+    commit_seq BIGINT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS change_events (
+    event_id VARCHAR PRIMARY KEY,
+    subject_id VARCHAR NOT NULL,
+    change_kind VARCHAR NOT NULL,
+    statement VARCHAR NOT NULL,
+    evidence_block_ids VARCHAR[] NOT NULL,
+    commit_seq BIGINT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS exclusions (
+    exclusion_id VARCHAR PRIMARY KEY,
+    packet_id VARCHAR NOT NULL,
+    item VARCHAR NOT NULL,
+    reason VARCHAR NOT NULL,
     evidence_block_ids VARCHAR[] NOT NULL,
     commit_seq BIGINT NOT NULL
 );
@@ -103,6 +132,48 @@ CREATE TABLE IF NOT EXISTS entity_memberships (
     PRIMARY KEY (run_id, subject_id)
 );
 
+CREATE TABLE IF NOT EXISTS entities (
+    run_id VARCHAR NOT NULL,
+    entity_id VARCHAR NOT NULL,
+    domain VARCHAR NOT NULL,
+    canonical_surface VARCHAR NOT NULL,
+    aliases VARCHAR[] NOT NULL,
+    first_episode INTEGER NOT NULL,
+    last_episode INTEGER NOT NULL,
+    has_visual_presence BOOLEAN NOT NULL,
+    produces_asset_candidate BOOLEAN NOT NULL,
+    solver_version VARCHAR NOT NULL,
+    PRIMARY KEY (run_id, entity_id)
+);
+
+CREATE TABLE IF NOT EXISTS agent_judgements (
+    run_id VARCHAR NOT NULL,
+    component_id VARCHAR NOT NULL,
+    decision_key VARCHAR NOT NULL,
+    decision_kind VARCHAR NOT NULL,
+    member_ids VARCHAR[] NOT NULL,
+    relation VARCHAR,
+    evidence_block_ids VARCHAR[] NOT NULL,
+    PRIMARY KEY (run_id, component_id, decision_key)
+);
+
+CREATE TABLE IF NOT EXISTS entity_relations (
+    run_id VARCHAR NOT NULL,
+    relation_id VARCHAR NOT NULL,
+    source_entity_id VARCHAR NOT NULL,
+    target_entity_id VARCHAR NOT NULL,
+    relation VARCHAR NOT NULL,
+    evidence_block_ids VARCHAR[] NOT NULL,
+    PRIMARY KEY (run_id, relation_id)
+);
+
+CREATE TABLE IF NOT EXISTS human_components (
+    run_id VARCHAR NOT NULL,
+    component_id VARCHAR NOT NULL,
+    unresolved_pairs JSON NOT NULL,
+    PRIMARY KEY (run_id, component_id)
+);
+
 CREATE TABLE IF NOT EXISTS form_memberships (
     run_id VARCHAR NOT NULL,
     entity_id VARCHAR NOT NULL,
@@ -126,4 +197,3 @@ CREATE TABLE IF NOT EXISTS stage_events (
     retry_count INTEGER NOT NULL DEFAULT 0,
     details JSON NOT NULL DEFAULT '{}'
 );
-

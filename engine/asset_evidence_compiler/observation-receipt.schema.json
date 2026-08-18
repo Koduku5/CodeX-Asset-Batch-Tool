@@ -1,0 +1,222 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Asset Evidence Compiler observation receipt",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "packetId",
+    "subjects",
+    "presences",
+    "facts",
+    "relations",
+    "changeEvents",
+    "exclusions",
+    "coverage"
+  ],
+  "properties": {
+    "schemaVersion": { "type": "integer", "enum": [1] },
+    "packetId": { "type": "string", "minLength": 1 },
+    "subjects": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "subjectKey",
+          "domain",
+          "preferredSurface",
+          "aliases",
+          "sourceCategory",
+          "identityAnchors",
+          "evidenceBlockIds"
+        ],
+        "properties": {
+          "subjectKey": { "type": "string", "minLength": 1 },
+          "domain": { "enum": ["actor", "object", "place"] },
+          "preferredSurface": { "type": "string", "minLength": 1 },
+          "aliases": {
+            "type": "array",
+            "items": { "$ref": "#/$defs/evidencedText" }
+          },
+          "sourceCategory": {
+            "enum": ["character", "creature", "extra", "scene", "prop", "unknown"]
+          },
+          "identityAnchors": {
+            "type": "array",
+            "items": { "$ref": "#/$defs/evidencedText" }
+          },
+          "evidenceBlockIds": { "$ref": "#/$defs/evidenceIds" }
+        }
+      }
+    },
+    "presences": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "presenceKey",
+          "subjectKey",
+          "sceneId",
+          "orderInPacket",
+          "presenceMode",
+          "requiresIndependentReference",
+          "productionReason",
+          "visualFacts",
+          "evidenceBlockIds"
+        ],
+        "properties": {
+          "presenceKey": { "type": "string", "minLength": 1 },
+          "subjectKey": { "type": "string", "minLength": 1 },
+          "sceneId": { "type": "string", "minLength": 1 },
+          "orderInPacket": { "type": "integer", "minimum": 1 },
+          "presenceMode": {
+            "enum": ["direct", "clear_media", "voice_only", "mentioned"]
+          },
+          "requiresIndependentReference": { "type": "boolean" },
+          "productionReason": { "type": ["string", "null"] },
+          "visualFacts": {
+            "type": "array",
+            "items": { "$ref": "#/$defs/evidencedFact" }
+          },
+          "evidenceBlockIds": { "$ref": "#/$defs/evidenceIds" }
+        }
+      }
+    },
+    "facts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "factKey",
+          "kind",
+          "subjectKey",
+          "predicate",
+          "statement",
+          "evidenceBlockIds"
+        ],
+        "properties": {
+          "factKey": { "type": "string", "minLength": 1 },
+          "kind": { "enum": ["identity", "world", "production", "visual"] },
+          "subjectKey": { "type": ["string", "null"] },
+          "predicate": { "type": "string", "minLength": 1 },
+          "statement": { "type": "string", "minLength": 1 },
+          "evidenceBlockIds": { "$ref": "#/$defs/evidenceIds" }
+        }
+      }
+    },
+    "relations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "relationKey",
+          "sourceSubjectKey",
+          "predicate",
+          "targetSubjectKey",
+          "statement",
+          "evidenceBlockIds"
+        ],
+        "properties": {
+          "relationKey": { "type": "string", "minLength": 1 },
+          "sourceSubjectKey": { "type": "string", "minLength": 1 },
+          "predicate": { "type": "string", "minLength": 1 },
+          "targetSubjectKey": { "type": "string", "minLength": 1 },
+          "statement": { "type": "string", "minLength": 1 },
+          "evidenceBlockIds": { "$ref": "#/$defs/evidenceIds" }
+        }
+      }
+    },
+    "changeEvents": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "eventKey",
+          "subjectKey",
+          "changeKind",
+          "statement",
+          "evidenceBlockIds"
+        ],
+        "properties": {
+          "eventKey": { "type": "string", "minLength": 1 },
+          "subjectKey": { "type": "string", "minLength": 1 },
+          "changeKind": {
+            "enum": [
+              "wardrobe",
+              "disguise",
+              "transformation",
+              "growth",
+              "mechanization",
+              "deploy_fold",
+              "structural_damage",
+              "spatial_rebuild",
+              "surface_identity",
+              "minor_transient",
+              "unknown"
+            ]
+          },
+          "statement": { "type": "string", "minLength": 1 },
+          "evidenceBlockIds": { "$ref": "#/$defs/evidenceIds" }
+        }
+      }
+    },
+    "exclusions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["item", "reason", "evidenceBlockIds"],
+        "properties": {
+          "item": { "type": "string", "minLength": 1 },
+          "reason": { "type": "string", "minLength": 1 },
+          "evidenceBlockIds": { "$ref": "#/$defs/evidenceIds" }
+        }
+      }
+    },
+    "coverage": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["blockId", "status", "note"],
+        "properties": {
+          "blockId": { "type": "string", "minLength": 1 },
+          "status": { "enum": ["processed", "unresolved"] },
+          "note": { "type": ["string", "null"] }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "evidenceIds": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "evidencedText": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["text", "evidenceBlockIds"],
+      "properties": {
+        "text": { "type": "string", "minLength": 1 },
+        "evidenceBlockIds": { "$ref": "#/$defs/evidenceIds" }
+      }
+    },
+    "evidencedFact": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["dimension", "statement", "evidenceBlockIds"],
+      "properties": {
+        "dimension": { "type": "string", "minLength": 1 },
+        "statement": { "type": "string", "minLength": 1 },
+        "evidenceBlockIds": { "$ref": "#/$defs/evidenceIds" }
+      }
+    }
+  }
+}

@@ -4,7 +4,7 @@ from typing import Any
 
 import duckdb
 import splink.comparison_library as comparison_library
-from splink import DuckDBAPI, Linker, SettingsCreator
+from splink import DuckDBAPI, Linker, SettingsCreator, block_on
 
 
 def create_full_pair_linker(
@@ -12,6 +12,7 @@ def create_full_pair_linker(
     table_name: str,
     *,
     probability_two_random_records_match: float = 0.01,
+    exhaustive_within_domain: bool = True,
 ) -> Linker:
     """Create an unblocked linker.
 
@@ -23,7 +24,9 @@ def create_full_pair_linker(
         link_type="dedupe_only",
         unique_id_column_name="subject_id",
         probability_two_random_records_match=probability_two_random_records_match,
-        blocking_rules_to_generate_predictions=[],
+        blocking_rules_to_generate_predictions=(
+            [block_on("domain")] if exhaustive_within_domain else []
+        ),
         comparisons=[
             comparison_library.JaroWinklerAtThresholds(
                 "normalized_surface",
@@ -63,4 +66,3 @@ def predict_all_pairs(linker: Linker) -> list[dict[str, Any]]:
         threshold_match_weight=None,
     )
     return predictions.as_record_dict()
-

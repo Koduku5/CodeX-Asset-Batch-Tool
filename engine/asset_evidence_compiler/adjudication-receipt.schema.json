@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Asset Evidence Compiler component adjudication receipt",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "componentId",
+    "entityGroups",
+    "relatedLinks",
+    "unresolvedPairs"
+  ],
+  "properties": {
+    "schemaVersion": { "type": "integer", "enum": [1] },
+    "componentId": { "type": "string", "minLength": 1 },
+    "entityGroups": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["groupKey", "memberIds", "evidenceBlockIds"],
+        "properties": {
+          "groupKey": { "type": "string", "minLength": 1 },
+          "memberIds": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": { "type": "string", "minLength": 1 }
+          },
+          "evidenceBlockIds": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": { "type": "string", "minLength": 1 }
+          }
+        }
+      }
+    },
+    "relatedLinks": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/pairDecision" }
+    },
+    "unresolvedPairs": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/pairDecision" }
+    }
+  },
+  "$defs": {
+    "pairDecision": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["leftId", "rightId", "relation", "evidenceBlockIds"],
+      "properties": {
+        "leftId": { "type": "string", "minLength": 1 },
+        "rightId": { "type": "string", "minLength": 1 },
+        "relation": { "type": "string", "minLength": 1 },
+        "evidenceBlockIds": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1 }
+        }
+      }
+    }
+  }
+}
+

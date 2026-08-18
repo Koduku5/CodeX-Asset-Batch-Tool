@@ -101,11 +101,15 @@ class EvidenceStore:
             )
             parameters = (f"%{query}%", limit)
         else:
+            # FTS5 MATCH has its own query grammar. Treat source text as a
+            # literal phrase so punctuation, hyphens and quotes from the
+            # screenplay cannot accidentally become operators.
+            literal_phrase = f'"{query.replace(chr(34), chr(34) * 2)}"'
             sql = (
                 "SELECT evidence_id, evidence_type, raw_text FROM evidence_fts "
                 "WHERE evidence_fts MATCH ? ORDER BY rank LIMIT ?"
             )
-            parameters = (query, limit)
+            parameters = (literal_phrase, limit)
         with closing(sqlite3.connect(self.fts_path)) as fts:
             rows = fts.execute(sql, parameters).fetchall()
         return [

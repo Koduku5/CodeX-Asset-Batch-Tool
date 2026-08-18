@@ -85,7 +85,8 @@ class PairFeatures:
     relation_anchor_overlap: int
     rapidfuzz_ratio: float
     rapidfuzz_wratio: float
+    rapidfuzz_partial_ratio: float
     jaro_winkler: float
+    common_suffix_length: int
     same_scene: bool
     episode_distance: int
-

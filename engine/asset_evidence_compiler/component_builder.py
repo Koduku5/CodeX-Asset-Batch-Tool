@@ -1,0 +1,402 @@
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import networkx as nx
+
+from .contracts import ConstraintKind, HardConstraint, PairTerminalState
+from .normalization import normalize_surface
+from .store import EvidenceStore
+
+
+_IGNORED_RELATED_SUFFIXES = {
+    "东西", "物品", "记录", "文件", "装置", "人员", "男人",
+}
+_OBJECT_FAMILY_SUFFIXES = {
+    "镜片", "碎片", "钥匙", "账册", "账页", "印章", "徽章",
+    "灯芯", "制服", "面具", "斗篷", "围巾", "证书", "档案",
+}
+
+
+@dataclass(frozen=True, slots=True)
+class ComponentBuildReport:
+    component_count: int
+    ambiguous_edge_count: int
+    auto_same_edge_count: int
+    related_candidate_edge_count: int
+    hard_cannot_count: int
+    component_sizes: tuple[int, ...]
+    component_edge_counts: tuple[int, ...]
+
+
+def _constraint_id(left_id: str, right_id: str, kind: str) -> str:
+    payload = "\0".join(sorted([left_id, right_id]) + [kind])
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:24]
+
+
+def _is_related_object_pair(domain: str, features: dict[str, Any]) -> bool:
+    if domain != "object":
+        return False
+    suffix_length = int(features.get("common_suffix_length", 0))
+    if suffix_length < 2:
+        return False
+    right_surface = str(features.get("normalized_surface_right", ""))
+    common_suffix = right_surface[-suffix_length:]
+    type_suffix = right_surface[-2:]
+    if common_suffix in _IGNORED_RELATED_SUFFIXES:
+        return False
+    # A shared production noun is enough to establish a semantic family edge.
+    # It is deliberately RELATED_ONLY, never SAME. For other nouns require a
+    # much stronger whole-string containment signal.
+    return (
+        type_suffix in _OBJECT_FAMILY_SUFFIXES
+        or float(features.get("rapidfuzz_partial_ratio", 0)) >= 0.75
+    )
+
+
+def derive_covisible_actor_constraints(store: EvidenceStore) -> list[HardConstraint]:
+    rows = store.connection.execute(
+        """
+        WITH visible AS (
+            SELECT DISTINCT
+                s.subject_id,
+                s.scene_id,
+                a.evidence_block_ids
+            FROM local_subjects s
+            JOIN appearances a ON a.subject_id = s.subject_id
+            WHERE s.domain = 'actor'
+              AND a.presence_mode IN ('direct', 'clear_media')
+        )
+        SELECT
+            l.subject_id,
+            r.subject_id,
+            list_distinct(list_concat(l.evidence_block_ids, r.evidence_block_ids))
+        FROM visible l
+        JOIN visible r
+          ON l.scene_id = r.scene_id
+         AND l.subject_id < r.subject_id
+        ORDER BY l.subject_id, r.subject_id
+        """
+    ).fetchall()
+    constraints = [
+        HardConstraint(
+            left_id=row[0],
+            right_id=row[1],
+            kind=ConstraintKind.CANNOT_LINK,
+            reason="同一场中作为两个独立可见行动主体出现",
+            evidence_block_ids=tuple(row[2] or []),
+        )
+        for row in rows
+    ]
+    for constraint in constraints:
+        store.connection.execute(
+            "INSERT OR REPLACE INTO hard_constraints VALUES (?, ?, ?, ?, ?, ?)",
+            [
+                _constraint_id(
+                    constraint.left_id,
+                    constraint.right_id,
+                    constraint.kind.value,
+                ),
+                constraint.left_id,
+                constraint.right_id,
+                constraint.kind.value,
+                constraint.reason,
+                list(constraint.evidence_block_ids),
+            ],
+        )
+    return constraints
+
+
+def _member_document(store: EvidenceStore, subject_id: str) -> dict[str, Any]:
+    subject = store.connection.execute(
+        """
+        SELECT packet_id, episode, scene_id, domain, surface, aliases,
+               identity_anchors, relation_anchors, evidence_block_ids,
+               source_category
+        FROM local_subjects WHERE subject_id = ?
+        """,
+        [subject_id],
+    ).fetchone()
+    presences = store.connection.execute(
+        """
+        SELECT appearance_id, episode, scene_id, presence_mode,
+               requires_independent_reference, production_reason,
+               visual_facts, evidence_block_ids
+        FROM appearances WHERE subject_id = ? ORDER BY order_in_episode
+        """,
+        [subject_id],
+    ).fetchall()
+    facts = store.connection.execute(
+        """
+        SELECT fact_kind, predicate, statement, evidence_block_ids
+        FROM facts WHERE subject_id = ? ORDER BY fact_id
+        """,
+        [subject_id],
+    ).fetchall()
+    relations = store.connection.execute(
+        """
+        SELECT r.predicate, r.statement, r.evidence_block_ids,
+               CASE WHEN r.source_subject_id = ? THEN r.target_subject_id
+                    ELSE r.source_subject_id END AS other_subject_id,
+               other.surface
+        FROM relations r
+        JOIN local_subjects other
+          ON other.subject_id = CASE WHEN r.source_subject_id = ? THEN r.target_subject_id
+                                     ELSE r.source_subject_id END
+        WHERE r.source_subject_id = ? OR r.target_subject_id = ?
+        ORDER BY r.relation_id
+        """,
+        [subject_id, subject_id, subject_id, subject_id],
+    ).fetchall()
+    evidence_ids = set(subject[8] or [])
+    for presence in presences:
+        evidence_ids.update(presence[7] or [])
+    for fact in facts:
+        evidence_ids.update(fact[3] or [])
+    for relation in relations:
+        evidence_ids.update(relation[2] or [])
+    evidence_rows = []
+    if evidence_ids:
+        placeholders = ", ".join("?" for _ in evidence_ids)
+        evidence_rows = store.connection.execute(
+            f"""
+            SELECT block_id, block_type, speaker, raw_text
+            FROM blocks WHERE block_id IN ({placeholders}) ORDER BY block_id
+            """,
+            sorted(evidence_ids),
+        ).fetchall()
+    return {
+        "subjectId": subject_id,
+        "packetId": subject[0],
+        "episode": int(subject[1]),
+        "sceneId": subject[2],
+        "domain": subject[3],
+        "surface": subject[4],
+        "aliases": subject[5] or [],
+        "identityAnchors": subject[6] or [],
+        "relationAnchors": subject[7] or [],
+        "sourceCategory": subject[9],
+        "presences": [
+            {
+                "appearanceId": row[0],
+                "episode": int(row[1]),
+                "sceneId": row[2],
+                "presenceMode": row[3],
+                "requiresIndependentReference": bool(row[4]),
+                "productionReason": row[5],
+                "visualFacts": row[6] or [],
+                "evidenceBlockIds": row[7] or [],
+            }
+            for row in presences
+        ],
+        "facts": [
+            {
+                "kind": row[0],
+                "predicate": row[1],
+                "statement": row[2],
+                "evidenceBlockIds": row[3] or [],
+            }
+            for row in facts
+        ],
+        "relations": [
+            {
+                "predicate": row[0],
+                "statement": row[1],
+                "evidenceBlockIds": row[2] or [],
+                "otherSubjectId": row[3],
+                "otherSurface": row[4],
+            }
+            for row in relations
+        ],
+        "evidence": [
+            {
+                "blockId": row[0],
+                "blockType": row[1],
+                "speaker": row[2],
+                "rawText": row[3],
+            }
+            for row in evidence_rows
+        ],
+    }
+
+
+def _retrieved_component_evidence(
+    store: EvidenceStore,
+    members: list[dict[str, Any]],
+    *,
+    per_term_limit: int = 8,
+) -> list[dict[str, Any]]:
+    """Retrieve corroborating screenplay blocks without changing graph edges.
+
+    This is deliberately evidence expansion, not candidate generation: every
+    component member was already selected by exhaustive pair scoring or a
+    RELATED_ONLY edge. FTS may give the adjudicator more context, but a hit can
+    never create SAME by itself.
+    """
+
+    generic_terms = {
+        "男人", "女人", "老人", "孩子", "人员", "东西", "物品",
+        "守卫", "钥匙", "账页", "账册", "镜片", "房间", "建筑",
+    }
+    direct_ids = {
+        evidence["blockId"]
+        for member in members
+        for evidence in member["evidence"]
+    }
+    terms: set[str] = set()
+    family_term_counts: dict[str, int] = {}
+    for member in members:
+        for term in [member["surface"], *member["aliases"]]:
+            normalized = term.strip()
+            if normalized and normalized not in generic_terms:
+                terms.add(normalized)
+        if member["domain"] == "object":
+            normalized_surface = normalize_surface(member["surface"])
+            type_suffix = normalized_surface[-2:]
+            if type_suffix in _OBJECT_FAMILY_SUFFIXES:
+                family_term_counts[type_suffix] = family_term_counts.get(type_suffix, 0) + 1
+    family_terms = {
+        term for term, count in family_term_counts.items() if count >= 2
+    }
+    terms.update(family_terms)
+
+    retrieved: dict[str, dict[str, Any]] = {}
+    for term in sorted(terms, key=lambda value: (-len(value), value)):
+        limit = 64 if term in family_terms else per_term_limit
+        for hit in store.search_evidence(term, limit=limit):
+            if hit["evidenceType"] != "block" or hit["evidenceId"] in direct_ids:
+                continue
+            row = retrieved.setdefault(
+                hit["evidenceId"],
+                {
+                    "blockId": hit["evidenceId"],
+                    "rawText": hit["rawText"],
+                    "matchedTerms": [],
+                },
+            )
+            row["matchedTerms"].append(term)
+    return [
+        {
+            **row,
+            "matchedTerms": sorted(set(row["matchedTerms"])),
+        }
+        for _, row in sorted(retrieved.items())
+    ]
+
+
+def build_resolution_components(
+    store: EvidenceStore,
+    *,
+    model_version: str = "splink-seeded-v1",
+) -> tuple[list[dict[str, Any]], ComponentBuildReport]:
+    constraints = derive_covisible_actor_constraints(store)
+    score_rows = store.connection.execute(
+        """
+        SELECT s.left_id, s.right_id, s.match_probability, s.match_weight,
+               s.terminal_state, f.domain, f.features
+        FROM pair_scores s
+        JOIN pair_features f
+          ON f.left_id = s.left_id AND f.right_id = s.right_id
+         AND f.model_input_version = 'aec-pair-v1'
+        WHERE s.model_version = ?
+        ORDER BY s.left_id, s.right_id
+        """,
+        [model_version],
+    ).fetchall()
+    graph = nx.Graph()
+    included_score_rows = []
+    for left_id, right_id, probability, weight, state, domain, raw_features in score_rows:
+        features = json.loads(raw_features) if isinstance(raw_features, str) else raw_features
+        related_candidate = _is_related_object_pair(domain, features)
+        if state not in {"AUTO_SAME", "AMBIGUOUS"} and not related_candidate:
+            continue
+        effective_state = "RELATED_ONLY" if related_candidate and state == "AUTO_DIFFERENT" else state
+        included_score_rows.append(
+            (left_id, right_id, probability, weight, effective_state, features)
+        )
+        graph.add_edge(
+            left_id,
+            right_id,
+            probability=float(probability),
+            weight=float(weight),
+            state=effective_state,
+            features=features,
+        )
+    components: list[dict[str, Any]] = []
+    for ordinal, member_ids in enumerate(
+        sorted(nx.connected_components(graph), key=lambda values: sorted(values)),
+        1,
+    ):
+        member_set = set(member_ids)
+        edges = []
+        for left_id, right_id, edge in graph.subgraph(member_set).edges(data=True):
+            edges.append(
+                {
+                    "edgeId": f"{min(left_id, right_id)}::{max(left_id, right_id)}",
+                    "leftId": left_id,
+                    "rightId": right_id,
+                    "terminalState": edge["state"],
+                    "matchProbability": edge["probability"],
+                    "matchWeight": edge["weight"],
+                    "features": edge["features"],
+                }
+            )
+        component_constraints = [
+            constraint
+            for constraint in constraints
+            if constraint.left_id in member_set and constraint.right_id in member_set
+        ]
+        member_documents = [
+            _member_document(store, subject_id)
+            for subject_id in sorted(member_set)
+        ]
+        components.append(
+            {
+                "schemaVersion": 1,
+                "componentId": f"RC-{ordinal:04d}",
+                "modelVersion": model_version,
+                "memberIds": sorted(member_set),
+                "members": member_documents,
+                "retrievedEvidence": _retrieved_component_evidence(
+                    store,
+                    member_documents,
+                ),
+                "scoredEdges": sorted(edges, key=lambda row: row["edgeId"]),
+                "hardConstraints": [
+                    {
+                        "leftId": constraint.left_id,
+                        "rightId": constraint.right_id,
+                        "kind": constraint.kind.value,
+                        "reason": constraint.reason,
+                        "evidenceBlockIds": constraint.evidence_block_ids,
+                    }
+                    for constraint in component_constraints
+                ],
+            }
+        )
+    return components, ComponentBuildReport(
+        component_count=len(components),
+        ambiguous_edge_count=sum(1 for row in included_score_rows if row[4] == PairTerminalState.AMBIGUOUS.value),
+        auto_same_edge_count=sum(1 for row in included_score_rows if row[4] == PairTerminalState.AUTO_SAME.value),
+        related_candidate_edge_count=sum(1 for row in included_score_rows if row[4] == PairTerminalState.RELATED_ONLY.value),
+        hard_cannot_count=len(constraints),
+        component_sizes=tuple(len(component["memberIds"]) for component in components),
+        component_edge_counts=tuple(len(component["scoredEdges"]) for component in components),
+    )
+
+
+def write_resolution_components(
+    output_directory: str | Path,
+    components: list[dict[str, Any]],
+) -> None:
+    root = Path(output_directory)
+    root.mkdir(parents=True, exist_ok=True)
+    for component in components:
+        (root / f"{component['componentId']}.json").write_text(
+            json.dumps(component, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )

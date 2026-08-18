@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 
 from engine.asset_evidence_compiler.constraint_solver import solve_consistent_partition
+from engine.asset_evidence_compiler.component_builder import _is_related_object_pair
 from engine.asset_evidence_compiler.contracts import (
     AppearanceRecord,
     ConstraintKind,
@@ -14,6 +15,11 @@ from engine.asset_evidence_compiler.contracts import (
 )
 from engine.asset_evidence_compiler.pairwise import build_exhaustive_pair_features
 from engine.asset_evidence_compiler.prototype import run_prototype
+from engine.asset_evidence_compiler.receipt_validation import validate_observation_receipt
+from engine.asset_evidence_compiler.screenplay_parser import (
+    build_scene_packets,
+    parse_screenplay_markdown,
+)
 from engine.asset_evidence_compiler.store import EvidenceStore
 
 
@@ -24,6 +30,18 @@ class GreenfieldCoreTest(unittest.TestCase):
             for index in range(5)
         ]
         self.assertEqual(len(build_exhaustive_pair_features(records)), 10)
+
+    def test_shared_object_family_suffix_creates_related_not_same_candidate(self) -> None:
+        self.assertTrue(_is_related_object_pair("object", {
+            "normalized_surface_right": "零点镜片",
+            "common_suffix_length": 2,
+            "rapidfuzz_partial_ratio": 0.44,
+        }))
+        self.assertFalse(_is_related_object_pair("actor", {
+            "normalized_surface_right": "零点镜片",
+            "common_suffix_length": 2,
+            "rapidfuzz_partial_ratio": 1.0,
+        }))
 
     def test_voice_only_and_mentioned_do_not_produce_assets(self) -> None:
         voice = AppearanceRecord(
@@ -84,6 +102,20 @@ class GreenfieldCoreTest(unittest.TestCase):
             self.assertEqual(store.exact_surface_ids("周七"), ["SUBJECT-1"])
             store.close()
 
+    def test_fts_treats_punctuation_as_literal_source_text(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            store = EvidenceStore(Path(temporary))
+            store.initialize()
+            store.index_evidence(
+                evidence_id="B1",
+                evidence_type="block",
+                raw_text='沈砚将“零点-镜片”拼合。',
+                commit_seq=1,
+            )
+            hits = store.search_evidence('零点-镜片')
+            self.assertEqual([hit["evidenceId"] for hit in hits], ["B1"])
+            store.close()
+
     def test_all_open_source_components_execute_in_one_vertical_slice(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             report = run_prototype(Path(temporary))
@@ -92,6 +124,77 @@ class GreenfieldCoreTest(unittest.TestCase):
         self.assertGreaterEqual(report["networkxComponentCount"], 1)
         self.assertGreaterEqual(report["ftsHitCount"], 1)
         self.assertEqual(report["exactShortSurfaceHits"], ["A4"])
+
+    def test_markdown_parser_preserves_episode_scene_and_block_structure(self) -> None:
+        source = """# 《测试》
+
+## 第1集：开始
+
+【仓库，夜。】
+
+老周：开门。
+
+周炎敲了三下。
+
+## 第2集：继续
+
+【仓库外，晨。】
+
+铁血侠走出来。
+"""
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "script.md"
+            path.write_text(source, encoding="utf-8")
+            document = parse_screenplay_markdown(path)
+        self.assertEqual(document.title, "测试")
+        self.assertEqual(len(document.episodes), 2)
+        self.assertEqual(len(document.blocks), 5)
+        self.assertEqual(document.blocks[1].speaker, "老周")
+        packets = build_scene_packets(document, max_characters=1000)
+        self.assertEqual([packet.episode for packet in packets], [1, 2])
+        self.assertIn("EP001-S001-B0002", packets[0].text)
+
+    def test_receipt_validation_rejects_mentioned_asset_creation(self) -> None:
+        packet = {
+            "packet_id": "EP001-P001",
+            "scene_ids": ["EP001-S001"],
+            "block_ids": ["EP001-S001-B0001"],
+        }
+        receipt = {
+            "schemaVersion": 1,
+            "packetId": "EP001-P001",
+            "subjects": [{
+                "subjectKey": "S1",
+                "domain": "actor",
+                "preferredSurface": "未出场者",
+                "aliases": [],
+                "sourceCategory": "character",
+                "identityAnchors": [],
+                "evidenceBlockIds": ["EP001-S001-B0001"],
+            }],
+            "presences": [{
+                "presenceKey": "P1",
+                "subjectKey": "S1",
+                "sceneId": "EP001-S001",
+                "orderInPacket": 1,
+                "presenceMode": "mentioned",
+                "requiresIndependentReference": True,
+                "productionReason": "错误",
+                "visualFacts": [],
+                "evidenceBlockIds": ["EP001-S001-B0001"],
+            }],
+            "facts": [],
+            "relations": [],
+            "changeEvents": [],
+            "exclusions": [],
+            "coverage": [{
+                "blockId": "EP001-S001-B0001",
+                "status": "processed",
+                "note": None,
+            }],
+        }
+        with self.assertRaisesRegex(ValueError, "cannot produce an asset"):
+            validate_observation_receipt(receipt, packet)
 
 
 if __name__ == "__main__":

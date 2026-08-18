@@ -1,0 +1,293 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from .normalization import normalize_surface
+from .receipt_validation import ReceiptValidationReport, validate_observation_receipt
+from .store import EvidenceStore
+
+
+_PACKET_LINE = re.compile(r"^\[([^\]]+)](.*)$")
+_DIALOGUE = re.compile(r"^([^：:]{1,40})[：:](.*)$")
+
+
+@dataclass(frozen=True, slots=True)
+class IngestionReport:
+    packet_id: str
+    commit_seq: int
+    skipped: bool
+    validation: ReceiptValidationReport
+
+
+def _payload_sha256(value: dict[str, Any]) -> str:
+    canonical = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _global_id(packet_id: str, local_key: str) -> str:
+    return f"{packet_id}:{local_key}"
+
+
+def _packet_blocks(packet: dict[str, Any]) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for line in packet["text"].splitlines():
+        match = _PACKET_LINE.match(line)
+        if not match:
+            raise ValueError(f"Malformed packet line: {line[:80]}")
+        block_id, content = match.groups()
+        scene_id = block_id.rsplit("-B", 1)[0]
+        ordinal = int(block_id.rsplit("-B", 1)[1])
+        speaker = None
+        if content.startswith("【") and content.endswith("】"):
+            block_type = "scene_heading"
+            raw_text = content[1:-1]
+        else:
+            dialogue = _DIALOGUE.match(content)
+            if dialogue:
+                block_type = "dialogue"
+                speaker = dialogue.group(1).strip()
+                raw_text = dialogue.group(2).strip()
+            else:
+                block_type = "action"
+                raw_text = content
+        rows.append(
+            {
+                "block_id": block_id,
+                "episode": int(packet["episode"]),
+                "scene_id": scene_id,
+                "ordinal": ordinal,
+                "block_type": block_type,
+                "speaker": speaker,
+                "raw_text": raw_text,
+            }
+        )
+    if [row["block_id"] for row in rows] != packet["block_ids"]:
+        raise ValueError("Rendered packet blocks do not match packet block_ids")
+    return rows
+
+
+def ingest_receipt(
+    store: EvidenceStore,
+    *,
+    receipt: dict[str, Any],
+    packet: dict[str, Any],
+    source_sha256: str,
+) -> IngestionReport:
+    validation = validate_observation_receipt(receipt, packet)
+    packet_id = validation.packet_id
+    payload_sha256 = _payload_sha256(receipt)
+    existing = store.connection.execute(
+        "SELECT payload_sha256, commit_seq FROM receipts WHERE receipt_id = ?",
+        [packet_id],
+    ).fetchone()
+    if existing:
+        if existing[0] != payload_sha256:
+            raise ValueError(f"Receipt {packet_id} changed after it was committed")
+        return IngestionReport(packet_id, int(existing[1]), True, validation)
+
+    commit_seq = store.next_commit_seq()
+    blocks = _packet_blocks(packet)
+    subjects_by_key = {row["subjectKey"]: row for row in receipt["subjects"]}
+    relation_anchors: dict[str, list[str]] = {key: [] for key in subjects_by_key}
+    for relation in receipt["relations"]:
+        source = relation["sourceSubjectKey"]
+        target = relation["targetSubjectKey"]
+        relation_anchors[source].extend(
+            [relation["predicate"], subjects_by_key[target]["preferredSurface"]]
+        )
+        relation_anchors[target].extend(
+            [relation["predicate"], subjects_by_key[source]["preferredSurface"]]
+        )
+
+    connection = store.connection
+    connection.execute("BEGIN TRANSACTION")
+    try:
+        connection.executemany(
+            "INSERT INTO blocks VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            [
+                (
+                    block["block_id"],
+                    block["episode"],
+                    block["scene_id"],
+                    block["ordinal"],
+                    block["block_type"],
+                    block["speaker"],
+                    block["raw_text"],
+                    commit_seq,
+                )
+                for block in blocks
+            ],
+        )
+        for subject in receipt["subjects"]:
+            subject_id = _global_id(packet_id, subject["subjectKey"])
+            aliases = [
+                subject["preferredSurface"],
+                *(alias["text"] for alias in subject["aliases"]),
+            ]
+            identity_anchors = [anchor["text"] for anchor in subject["identityAnchors"]]
+            attributes = {
+                "aliases": subject["aliases"],
+                "identityAnchors": subject["identityAnchors"],
+            }
+            connection.execute(
+                """
+                INSERT INTO local_subjects VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    subject_id,
+                    packet_id,
+                    int(packet["episode"]),
+                    subject["evidenceBlockIds"][0].rsplit("-B", 1)[0],
+                    subject["domain"],
+                    subject["preferredSurface"],
+                    normalize_surface(subject["preferredSurface"]),
+                    list(dict.fromkeys(aliases)),
+                    list(dict.fromkeys(identity_anchors)),
+                    list(dict.fromkeys(relation_anchors[subject["subjectKey"]])),
+                    subject["evidenceBlockIds"],
+                    subject["sourceCategory"],
+                    json.dumps(attributes, ensure_ascii=False),
+                    commit_seq,
+                ],
+            )
+
+        for presence in receipt["presences"]:
+            connection.execute(
+                "INSERT INTO appearances VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [
+                    _global_id(packet_id, presence["presenceKey"]),
+                    _global_id(packet_id, presence["subjectKey"]),
+                    int(packet["episode"]),
+                    presence["sceneId"],
+                    presence["orderInPacket"],
+                    presence["presenceMode"],
+                    presence["requiresIndependentReference"],
+                    presence["productionReason"],
+                    [fact["statement"] for fact in presence["visualFacts"]],
+                    presence["evidenceBlockIds"],
+                    commit_seq,
+                ],
+            )
+        for fact in receipt["facts"]:
+            connection.execute(
+                "INSERT INTO facts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [
+                    _global_id(packet_id, fact["factKey"]),
+                    None
+                    if fact["subjectKey"] is None
+                    else _global_id(packet_id, fact["subjectKey"]),
+                    fact["kind"],
+                    fact["predicate"],
+                    fact["statement"],
+                    fact["evidenceBlockIds"],
+                    int(packet["episode"]),
+                    None,
+                    commit_seq,
+                ],
+            )
+        for relation in receipt["relations"]:
+            connection.execute(
+                "INSERT INTO relations VALUES (?, ?, ?, ?, ?, ?, ?)",
+                [
+                    _global_id(packet_id, relation["relationKey"]),
+                    _global_id(packet_id, relation["sourceSubjectKey"]),
+                    relation["predicate"],
+                    _global_id(packet_id, relation["targetSubjectKey"]),
+                    relation["statement"],
+                    relation["evidenceBlockIds"],
+                    commit_seq,
+                ],
+            )
+        for event in receipt["changeEvents"]:
+            connection.execute(
+                "INSERT INTO change_events VALUES (?, ?, ?, ?, ?, ?)",
+                [
+                    _global_id(packet_id, event["eventKey"]),
+                    _global_id(packet_id, event["subjectKey"]),
+                    event["changeKind"],
+                    event["statement"],
+                    event["evidenceBlockIds"],
+                    commit_seq,
+                ],
+            )
+        for index, exclusion in enumerate(receipt["exclusions"], 1):
+            connection.execute(
+                "INSERT INTO exclusions VALUES (?, ?, ?, ?, ?, ?)",
+                [
+                    f"{packet_id}:EX{index:04d}",
+                    packet_id,
+                    exclusion["item"],
+                    exclusion["reason"],
+                    exclusion["evidenceBlockIds"],
+                    commit_seq,
+                ],
+            )
+        connection.execute(
+            "INSERT INTO receipts(receipt_id, packet_id, payload_sha256, source_sha256, commit_seq) "
+            "VALUES (?, ?, ?, ?, ?)",
+            [packet_id, packet_id, payload_sha256, source_sha256, commit_seq],
+        )
+        connection.execute("COMMIT")
+    except Exception:
+        connection.execute("ROLLBACK")
+        raise
+
+    for block in blocks:
+        store.index_evidence(
+            evidence_id=block["block_id"],
+            evidence_type="block",
+            raw_text=block["raw_text"],
+            commit_seq=commit_seq,
+        )
+    for subject in receipt["subjects"]:
+        subject_id = _global_id(packet_id, subject["subjectKey"])
+        store.index_surface(subject_id=subject_id, surface=subject["preferredSurface"])
+        for alias in subject["aliases"]:
+            store.index_surface(subject_id=subject_id, surface=alias["text"])
+    for fact in receipt["facts"]:
+        store.index_evidence(
+            evidence_id=_global_id(packet_id, fact["factKey"]),
+            evidence_type="fact",
+            raw_text=fact["statement"],
+            commit_seq=commit_seq,
+        )
+    return IngestionReport(packet_id, commit_seq, False, validation)
+
+
+def ingest_run(
+    store: EvidenceStore,
+    *,
+    parse_directory: str | Path,
+    receipt_directory: str | Path,
+) -> list[IngestionReport]:
+    parse_root = Path(parse_directory)
+    receipt_root = Path(receipt_directory)
+    manifest = json.loads((parse_root / "manifest.json").read_text(encoding="utf-8"))
+    store.connection.execute(
+        "INSERT INTO engine_meta(key, value) VALUES ('source_manifest', ?) "
+        "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        [json.dumps(manifest, ensure_ascii=False)],
+    )
+    reports = []
+    for packet_descriptor in manifest["packets"]:
+        packet_id = packet_descriptor["packetId"]
+        packet = json.loads(
+            (parse_root / "packets" / f"{packet_id}.json").read_text(encoding="utf-8")
+        )
+        receipt = json.loads(
+            (receipt_root / f"{packet_id}.json").read_text(encoding="utf-8")
+        )
+        reports.append(
+            ingest_receipt(
+                store,
+                receipt=receipt,
+                packet=packet,
+                source_sha256=manifest["sourceSha256"],
+            )
+        )
+    return reports

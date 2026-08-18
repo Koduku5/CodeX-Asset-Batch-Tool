@@ -1,0 +1,68 @@
+from __future__ import annotations
+
+import argparse
+import json
+from dataclasses import asdict
+from pathlib import Path
+
+from .observation_prompt import build_observation_prompt
+from .screenplay_parser import build_scene_packets, parse_screenplay_markdown
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("screenplay", type=Path)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--max-characters", type=int, default=8_000)
+    arguments = parser.parse_args()
+
+    document = parse_screenplay_markdown(arguments.screenplay)
+    packets = build_scene_packets(document, max_characters=arguments.max_characters)
+    arguments.output.mkdir(parents=True, exist_ok=True)
+    packet_directory = arguments.output / "packets"
+    prompt_directory = arguments.output / "prompts"
+    packet_directory.mkdir(exist_ok=True)
+    prompt_directory.mkdir(exist_ok=True)
+
+    for packet in packets:
+        (packet_directory / f"{packet.packet_id}.json").write_text(
+            json.dumps(asdict(packet), ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        (prompt_directory / f"{packet.packet_id}.txt").write_text(
+            build_observation_prompt(packet),
+            encoding="utf-8",
+        )
+
+    manifest = {
+        "schemaVersion": 1,
+        "title": document.title,
+        "sourcePath": str(arguments.screenplay.resolve()),
+        "sourceSha256": document.source_sha256,
+        "episodeCount": len(document.episodes),
+        "sceneCount": sum(len(episode.scenes) for episode in document.episodes),
+        "blockCount": len(document.blocks),
+        "packetCount": len(packets),
+        "maxCharacters": arguments.max_characters,
+        "packets": [
+            {
+                "packetId": packet.packet_id,
+                "episode": packet.episode,
+                "sceneIds": packet.scene_ids,
+                "blockIds": packet.block_ids,
+                "characterCount": packet.character_count,
+            }
+            for packet in packets
+        ],
+    }
+    (arguments.output / "manifest.json").write_text(
+        json.dumps(manifest, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+    print(json.dumps(manifest, ensure_ascii=False, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+
