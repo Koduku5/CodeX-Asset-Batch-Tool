@@ -13,7 +13,10 @@ from engine.asset_evidence_compiler.exclusion_audit import (
 from engine.asset_evidence_compiler.component_builder import build_resolution_components
 from engine.asset_evidence_compiler.form_materialization import materialize_forms
 from engine.asset_evidence_compiler.incremental_pairs import compute_incremental_pair_features
-from engine.asset_evidence_compiler.production_decision import validate_production_receipt
+from engine.asset_evidence_compiler.production_decision import (
+    build_production_batches,
+    validate_production_receipt,
+)
 from engine.asset_evidence_compiler.production_materialization import (
     materialize_production_assets,
 )
@@ -273,6 +276,14 @@ class PostResolutionPipelineTest(unittest.TestCase):
                 adjudications_directory=adjudications, run_id="form-run",
             )
             form_id = next(row["formId"] for row in forms if row["formKind"] == "explicit")
+            generated_batches = build_production_batches(
+                store, entity_run_id="entity-run", form_run_id="form-run", max_estimated_tokens=500,
+            )
+            self.assertEqual(
+                [entity["entityId"] for batch in generated_batches for entity in batch["entities"]],
+                ["ENT-1"],
+            )
+            self.assertLessEqual(generated_batches[0]["estimatedTokens"], 500)
             batch = {
                 "schemaVersion": 1, "batchId": "PRODUCTION-001", "entities": [{
                     "entityId": "ENT-1", "evidence": [{"blockId": "EP001-S001-B0001"}],
