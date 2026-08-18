@@ -97,7 +97,6 @@ if (
 if (cleanText(queue.operation) && queue.operation !== "generate") {
   throw new Error("当前队列属于 API 参考图批量重绘，不能写入内置 image_gen 进度");
 }
-assertConditionMatchingQueueCurrent(queue);
 const matches = queue.items.filter((item) => item?.key === key);
 if (matches.length !== 1) {
   throw new Error(matches.length ? `出图队列存在重复 key：${key}` : `任务不在当前出图队列：${key}`);
@@ -107,41 +106,6 @@ if (!cleanText(item.inputFingerprint)) throw new Error(`任务缺少输入指纹
 if (!cleanText(item.assetFingerprint) || item.assetFingerprint !== makeAssetFingerprint(item)) {
   throw new Error(`任务缺少有效的内置资产指纹：${key}`);
 }
-const builtinDefinitionRaw = await fs.readFile(builtinDefinitionPath, "utf8");
-const builtinDefinition = parseJsonText(builtinDefinitionRaw, "内置 image_gen 固定字段");
-if (!validateBuiltinPromptDefinition(builtinDefinition)) {
-  throw new Error("内置 image_gen 固定字段结构无效");
-}
-if (!validateBuiltinPromptBatch(queue.builtinPromptBatch)) {
-  throw new Error("当前队列缺少已确认的内置 image_gen 提示词配置");
-}
-if (!builtinPromptBatchMatchesCatalog(queue.builtinPromptBatch)) {
-  throw new Error("内置 image_gen 当前活动风格路由已变化，请重新确认本批次配置");
-}
-if (!builtinSheetIsEnabled(queue.builtinPromptBatch, item)) {
-  throw new Error(`任务所属类型未在本批次勾选：${item.sheetName}`);
-}
-const promptSpec = makeBuiltinPromptSpec(
-  builtinDefinition,
-  queue.builtinPromptBatch,
-  item,
-);
-if (promptSpec.status !== "configured") {
-  throw new Error(
-    `任务提示词路由尚未配置：${promptSpec.styleId}/${item.sheetName}：${promptSpec.message || promptSpec.status}`,
-  );
-}
-if (promptSpec.referencePolicy === "required" && promptSpec.referenceImages.length === 0) {
-  throw new Error(`任务缺少必填参考图片：${promptSpec.styleId}/${item.sheetName}`);
-}
-const builtinPromptFingerprint = makeBuiltinPromptFingerprint(
-  item.assetFingerprint,
-  promptSpec,
-);
-
-const queueOutput = resolveImageOutput(item.outputPath);
-await assertSafeOutputPath(imageOutputRoot, queueOutput.absolute);
-
 const progress = await readJsonFile(progressPath, {
   fallback: { version: 3, items: {} },
   label: "出图进度",
@@ -168,6 +132,34 @@ const previous =
   savedPrevious.assetFingerprint === item.assetFingerprint
     ? savedPrevious
     : {};
+if (previous.status !== "generating" || previous.backend !== "builtin"
+  || !/^[a-f0-9]{64}$/u.test(cleanText(previous.builtinPromptFingerprint))) {
+  throw new Error(`${status === "completed" ? "完成" : "失败"}写入失败：${key} 当前不是内置出图任务`);
+}
+let builtinPromptFingerprint = previous.builtinPromptFingerprint;
+if (status === "completed") {
+  assertConditionMatchingQueueCurrent(queue);
+  const builtinDefinitionRaw = await fs.readFile(builtinDefinitionPath, "utf8");
+  const builtinDefinition = parseJsonText(builtinDefinitionRaw, "内置 image_gen 固定字段");
+  if (!validateBuiltinPromptDefinition(builtinDefinition)) throw new Error("内置 image_gen 固定字段结构无效");
+  if (!validateBuiltinPromptBatch(queue.builtinPromptBatch)) throw new Error("当前队列缺少已确认的内置 image_gen 提示词配置");
+  if (!builtinPromptBatchMatchesCatalog(queue.builtinPromptBatch)) throw new Error("内置 image_gen 当前活动风格路由已变化，请重新确认本批次配置");
+  if (!builtinSheetIsEnabled(queue.builtinPromptBatch, item)) throw new Error(`任务所属类型未在本批次勾选：${item.sheetName}`);
+  const promptSpec = makeBuiltinPromptSpec(builtinDefinition, queue.builtinPromptBatch, item);
+  if (promptSpec.status !== "configured") {
+    throw new Error(`任务提示词路由尚未配置：${promptSpec.styleId}/${item.sheetName}：${promptSpec.message || promptSpec.status}`);
+  }
+  if (promptSpec.referencePolicy === "required" && promptSpec.referenceImages.length === 0) {
+    throw new Error(`任务缺少必填参考图片：${promptSpec.styleId}/${item.sheetName}`);
+  }
+  builtinPromptFingerprint = makeBuiltinPromptFingerprint(item.assetFingerprint, promptSpec);
+  if (previous.builtinPromptFingerprint !== builtinPromptFingerprint) {
+    throw new Error(`完成写入失败：${key} 的内置提示词配置已变化，请重新建立队列`);
+  }
+}
+
+const queueOutput = resolveImageOutput(item.outputPath);
+await assertSafeOutputPath(imageOutputRoot, queueOutput.absolute);
 const attemptLedger = normalizeAttemptLedger(savedPrevious);
 const builtinAttempt = attemptEntryFor(
   attemptLedger,
@@ -176,14 +168,6 @@ const builtinAttempt = attemptEntryFor(
 );
 attemptLedger.builtin = builtinAttempt;
 const previousAttempts = builtinAttempt.attempts;
-
-if (
-  previous.status !== "generating" ||
-  previous.backend !== "builtin" ||
-  previous.builtinPromptFingerprint !== builtinPromptFingerprint
-) {
-  throw new Error(`${status === "completed" ? "完成" : "失败"}写入失败：${key} 当前不是内置出图任务`);
-}
 
 const lock = await requirePipelineLock(lockPath, {
   kind: "image_generation",

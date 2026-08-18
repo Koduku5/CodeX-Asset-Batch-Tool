@@ -377,7 +377,7 @@ test("fatal reference decode receipt stops the whole built-in generation session
   );
 });
 
-test("failed worker receipt preserves a valid untrusted output but releases its session", async (t) => {
+test("failed worker receipt preserves a valid untrusted output and releases a session after catalog changes", async (t) => {
   const project = await makeProject();
   t.after(() => rm(project.root, { recursive: true, force: true }));
   const executionId = `execution-${"b".repeat(32)}`;
@@ -393,6 +393,10 @@ test("failed worker receipt preserves a valid untrusted output but releases its 
   const claimed = await runJson(getScript, [project.root, "--execution-id", executionId]);
   const paths = getImageGenerationReceiptPaths(project.root);
   await writeFile(project.outputAbsolute, PNG);
+  const queuePath = path.join(project.root, "cache", "出图队列.json");
+  const staleQueue = JSON.parse(await readFile(queuePath, "utf8"));
+  staleQueue.builtinPromptBatch.catalogFingerprint = "0".repeat(64);
+  await writeJson(queuePath, staleQueue);
   await writeImageGenerationWorkerReceipt(paths, makeImageGenerationWorkerReceipt({
     nonce: claimed.job.workerReceipt.nonce,
     key: project.item.key,
