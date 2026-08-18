@@ -272,6 +272,7 @@ export const createServerServices = (options = {}) => {
   const imagegenHandoffService = softwareWorkspace ? createCodexImagegenHandoffService({
     resolveProjectRoot,
     beginProjectExecution: projectExecutionCoordinator.beginBuiltinImagegen,
+    releaseProjectExecution: projectExecutionCoordinator.release,
     builtinImagegenSkillPath: resolveSoftwareSkillPath(resolvedSkillsRoot, 'ka-builtin-imagegen'),
     softwareRoot: resolvedSkillsRoot,
     softwareScriptsRoot: resolve(resolvedEngineRoot, 'scripts')

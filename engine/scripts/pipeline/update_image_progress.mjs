@@ -15,6 +15,7 @@ import {
   normalizeAttemptLedger,
   parseJsonText,
   readJsonFile,
+  readProjectExecutionLease,
   readValidatedPngInfo,
   requirePipelineLock,
   releasePipelineLock,
@@ -34,6 +35,7 @@ import {
   removeImageGenerationWorkerReceipt,
 } from "../lib/image-job/worker-receipt.mjs";
 import {
+  completeImageGenerationExecutionSession,
   parseImageProgressCommandArguments,
   renewImageGenerationExecutionSession,
 } from "../lib/image-job/execution-session.mjs";
@@ -74,6 +76,15 @@ const receiptPaths = getImageGenerationReceiptPaths(skillRoot, cacheDir);
 
 const resolveImageOutput = (relativePath) =>
   resolveImageOutputPath(skillRoot, imageOutputRoot, relativePath);
+
+const isFatalReferenceDecodeFailure = (failure) =>
+  failure.startsWith("FATAL_REFERENCE_DECODE:")
+  || failure.includes("无法被图像查看工具解码")
+  || (
+    failure.includes("必需参考图")
+    && failure.includes("图像查看工具")
+    && failure.includes("无法")
+  );
 
 const readPngInfo = async (filePath) => {
   const info = await readValidatedPngInfo(filePath);
@@ -197,6 +208,19 @@ if (executionId && cleanText(lock.executionId) && executionId !== lock.execution
   throw new Error("当前出图锁不属于指定的项目执行会话");
 }
 const projectExecutionId = executionId || cleanText(lock.executionId);
+const executionSession = projectExecutionId
+  ? await readProjectExecutionLease(cacheDir)
+  : null;
+if (
+  projectExecutionId
+  && (
+    !executionSession
+    || executionSession.owner !== "builtin-imagegen"
+    || executionSession.executionId !== projectExecutionId
+  )
+) {
+  throw new Error("内置 ImageGen 执行租约已丢失，禁止写入当前任务终态");
+}
 const workerReceipt = assertImageGenerationWorkerReceiptMatchesClaim({
   receipt: await readImageGenerationWorkerReceipt(receiptPaths),
   item,
@@ -205,6 +229,7 @@ const workerReceipt = assertImageGenerationWorkerReceiptMatchesClaim({
 });
 
 let nextState;
+let stopGenerationSession = false;
 if (status === "completed") {
   const currentOutput = await readPngInfo(queueOutput.absolute);
   const baseline = previous.outputBaseline;
@@ -275,6 +300,7 @@ if (status === "completed") {
 } else {
   const failure = cleanText(workerReceipt.error).slice(0, 2000);
   if (!failure) throw new Error("failed worker receipt 必须提供非空错误信息");
+  stopGenerationSession = isFatalReferenceDecodeFailure(failure);
   await removeFailedGenerationOutput({
     imageOutputRoot,
     outputPath: queueOutput.absolute,
@@ -316,7 +342,14 @@ progress.items[key] = nextState;
 await writeJsonAtomic(progressPath, progress);
 maybeInjectCrash("after_generation_terminal_progress");
 try {
-  await renewImageGenerationExecutionSession(cacheDir, projectExecutionId);
+  if (stopGenerationSession && projectExecutionId) {
+    await completeImageGenerationExecutionSession(cacheDir, {
+      executionId: projectExecutionId,
+      token: executionSession.token,
+    });
+  } else {
+    await renewImageGenerationExecutionSession(cacheDir, projectExecutionId);
+  }
   await releasePipelineLock(lockPath, {
     token: lock.token,
     ...(projectExecutionId ? { executionId: projectExecutionId } : {}),

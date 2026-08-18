@@ -189,6 +189,7 @@ const main = async () => {
     pendingPath,
     builtinDefinitionPath,
     builtinReferenceRoot,
+    viewerReferenceRoot: path.join(storage.builtinGeneration, "reference-views"),
     imageOutputRoot,
     resolveImageOutput,
   });
@@ -217,6 +218,7 @@ const main = async () => {
     builtinPromptBatch,
     progress.items,
     queueKeys,
+    executionSession?.executionId ?? null,
   );
   const quotaDetails = (claimed = generationQuota.claimed) => ({
     generationLimit: generationQuota.generationLimit,
@@ -258,6 +260,7 @@ const main = async () => {
 
   const recovery = await recoverImageJobState({
     resume,
+    onlyKey,
     executionId: executionSession?.executionId ?? null,
     lockPath,
     progressPath,

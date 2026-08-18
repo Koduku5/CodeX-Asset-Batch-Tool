@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { spawn } from 'node:child_process';
 import { lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { lstat, readFile, realpath } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, relative, resolve } from 'node:path';
@@ -6,8 +7,10 @@ import { basename, dirname, isAbsolute, relative, resolve } from 'node:path';
 import {
   classifyProjectExecutionLease,
   createProjectExecutionId,
-  normalizeProjectExecutionLease
+  normalizeProjectExecutionLease,
+  writeJsonAtomic
 } from '../../engine/scripts/lib/pipeline_runtime.mjs';
+import { isBuiltinTransitionMarker } from '../../engine/scripts/lib/image-job/claim-contracts.mjs';
 import { PROJECT_ID_PATTERN } from './project-root-index.mjs';
 import { resolveProjectScreenplayRoot } from './project-storage/layout.mjs';
 import { screenplayStoragePaths } from '../../engine/scripts/lib/project-storage-layout.mjs';
@@ -305,12 +308,14 @@ const verifyDirectoryIdentity = async ({ path, identity }, code, message) => {
 export function createCodexImagegenHandoffService({
   resolveProjectRoot,
   beginProjectExecution,
+  releaseProjectExecution = async () => false,
   builtinImagegenSkillPath,
   softwareRoot = DEFAULT_SOFTWARE_ROOT,
   softwareScriptsRoot = DEFAULT_SOFTWARE_SCRIPTS_ROOT
 } = {}) {
   if (typeof resolveProjectRoot !== 'function') throw new TypeError('resolveProjectRoot must be a function');
   if (typeof beginProjectExecution !== 'function') throw new TypeError('beginProjectExecution must be a function');
+  if (typeof releaseProjectExecution !== 'function') throw new TypeError('releaseProjectExecution must be a function');
   const builtinSkill = captureBuiltinSkillSnapshot({ builtinImagegenSkillPath, softwareRoot });
 
   const resolveWorkerScriptsRoot = async (projectRoot) => {
@@ -435,7 +440,7 @@ export function createCodexImagegenHandoffService({
     if (!progressFile || !progress || !progressInfo) {
       return { project, summary: publicSummary({ ...base, status: 'blocked', reasonCode: 'PROGRESS_NOT_READY' }) };
     }
-    base.quota = quotaSummary(batch, progress, queueInfo);
+    base.quota = quotaSummary(batch, progress, queueInfo, executionLock?.executionId ?? '');
     if (counts.selected === 0) {
       return { project, summary: publicSummary({ ...base, status: 'blocked', reasonCode: 'NO_SELECTED_ITEMS' }) };
     }
@@ -479,6 +484,132 @@ export function createCodexImagegenHandoffService({
 
   const getStatus = async (request) => (await inspect(request)).summary;
 
+  const runPauseScript = async ({ scriptPath, projectRoot, key, token }) => new Promise((resolvePause, rejectPause) => {
+    const child = spawn(process.execPath, [scriptPath, projectRoot, key, token], {
+      stdio: ['ignore', 'ignore', 'pipe'],
+      windowsHide: true
+    });
+    let stderr = '';
+    child.stderr.setEncoding('utf8');
+    child.stderr.on('data', (chunk) => { stderr = `${stderr}${chunk}`.slice(-2_048); });
+    child.once('error', rejectPause);
+    child.once('close', (code) => {
+      if (code === 0) return resolvePause();
+      rejectPause(new Error(stderr || `pause script exited with ${code}`));
+    });
+  });
+
+  // This is intentionally a queue pause, not an attempt to interrupt the in-flight
+  // Codex image_gen call. Releasing the claimed item makes its later receipt fail
+  // closed and prevents the worker from advancing to another queue item.
+  const pauseCurrent = async ({ projectId } = {}) => {
+    await verifyBuiltinSkillSnapshot(builtinSkill);
+    const project = await validateProjectRoot(projectId, resolveProjectRoot);
+    const cacheTarget = await resolveProjectScreenplayRoot(project.path);
+    const cache = await inspectDirectory(dirname(cacheTarget), basename(cacheTarget));
+    const storage = screenplayStoragePaths(cache.path);
+    const [lockFile, executionLockFile] = await Promise.all([
+      inspectDirectFile(cache.path, storage.pipelineLock, { required: false, maxBytes: MAX_LOCK_BYTES }),
+      inspectDirectFile(cache.path, storage.executionLock, { required: false, maxBytes: MAX_LOCK_BYTES })
+    ]);
+    const lock = lockFile ? validateLock(parseJsonFile(lockFile, '流水线锁')) : null;
+    if (!lock || lock.kind !== 'image_generation' || lock.leaseMode !== 'durable') {
+      fail('IMAGEGEN_NOT_ACTIVE', '当前没有可暂停的内置出图项');
+    }
+    // A long-running image_gen call can outlive its short outer lease. The
+    // durable item lock is the authoritative pause target; a stale or rotated
+    // outer lease must never prevent the user from stopping that item.
+    let execution = null;
+    if (executionLockFile) {
+      try {
+        execution = normalizeProjectExecutionLease(validateLock(parseJsonFile(executionLockFile, '项目执行租约')));
+      } catch (error) {
+        if (error instanceof CodexImagegenHandoffError) throw error;
+        fail('STATE_INVALID', '项目执行租约结构无效', { cause: error });
+      }
+    }
+    const matchingExecution = execution?.owner === 'builtin-imagegen'
+      && execution.executionId === String(lock.executionId ?? '').trim()
+      ? execution
+      : null;
+    const scriptsRoot = await resolveWorkerScriptsRoot(project.path);
+    const pauseScript = await resolveSoftwareScriptFile(scriptsRoot, ['pipeline', 'pause_current_image_job.mjs']);
+    try {
+      await runPauseScript({ scriptPath: pauseScript, projectRoot: project.path, key: lock.key, token: lock.token });
+      if (matchingExecution) {
+        await releaseProjectExecution({
+          projectId,
+          cacheDir: cache.path,
+          executionId: matchingExecution.executionId,
+          owner: matchingExecution.owner,
+          token: matchingExecution.token
+        });
+      }
+    } catch (error) {
+      if (error instanceof CodexImagegenHandoffError) throw error;
+      fail('IMAGEGEN_PAUSE_FAILED', '内置出图未能安全暂停；当前锁和队列均已保留', { cause: error });
+    }
+    return Object.freeze({ projectId, paused: true });
+  };
+
+  // Cancel is deliberately different from pause: it removes the verified
+  // pause marker only after the builtin execution lease is gone, restoring the
+  // item to its prior attempt ledger so the user can rebuild a different queue.
+  const cancelCurrent = async ({ projectId } = {}) => {
+    await verifyBuiltinSkillSnapshot(builtinSkill);
+    const project = await validateProjectRoot(projectId, resolveProjectRoot);
+    const cacheTarget = await resolveProjectScreenplayRoot(project.path);
+    const cache = await inspectDirectory(dirname(cacheTarget), basename(cacheTarget));
+    const storage = screenplayStoragePaths(cache.path);
+    const initialLockFile = await inspectDirectFile(cache.path, storage.pipelineLock, { required: false, maxBytes: MAX_LOCK_BYTES });
+    if (initialLockFile) {
+      const initialLock = validateLock(parseJsonFile(initialLockFile, '流水线锁'));
+      if (initialLock.kind !== 'image_generation' || initialLock.leaseMode !== 'durable') {
+        fail('IMAGEGEN_NOT_ACTIVE', '当前没有可取消的内置出图项');
+      }
+      await pauseCurrent({ projectId });
+    }
+
+    const [queueFile, progressFile, lockFile, executionLockFile] = await Promise.all([
+      inspectDirectFile(cache.path, storage.imageQueue),
+      inspectDirectFile(cache.path, storage.imageProgress),
+      inspectDirectFile(cache.path, storage.pipelineLock, { required: false, maxBytes: MAX_LOCK_BYTES }),
+      inspectDirectFile(cache.path, storage.executionLock, { required: false, maxBytes: MAX_LOCK_BYTES })
+    ]);
+    if (lockFile) fail('IMAGEGEN_CANCEL_CONFLICT', '当前出图锁仍在变化，未取消队列');
+    const queue = parseJsonFile(queueFile, '出图队列');
+    const queueInfo = validateQueue(queue);
+    const progress = parseJsonFile(progressFile, '出图进度');
+    validateProgress(progress, queue, queueInfo);
+    const pausedEntries = Object.entries(progress.items).filter(([, state]) => (
+      isBuiltinTransitionMarker(state) && state.transition === 'pause_pending'
+    ));
+    if (pausedEntries.length > 1) fail('STATE_INVALID', '存在多个暂停标记，未取消队列');
+    if (executionLockFile) {
+      const execution = normalizeProjectExecutionLease(validateLock(parseJsonFile(executionLockFile, '项目执行租约')));
+      if (execution.owner !== 'builtin-imagegen') {
+        fail('IMAGEGEN_CANCEL_CONFLICT', '项目已由其他任务接管，未取消队列');
+      }
+      const released = await releaseProjectExecution({
+        projectId, cacheDir: cache.path, executionId: execution.executionId,
+        owner: execution.owner, token: execution.token
+      });
+      if (released !== true) fail('IMAGEGEN_CANCEL_CONFLICT', '内置出图会话仍在变化，未取消队列');
+    }
+    // A dispatch can fail before the worker has claimed its first item. In that
+    // case there is no pause marker to clear, but releasing this prepared lease
+    // is precisely what makes the project dispatchable again.
+    if (pausedEntries.length === 0) {
+      if (executionLockFile) return Object.freeze({ projectId, cancelled: true });
+      fail('IMAGEGEN_NOT_PAUSED', '当前没有可取消的内置出图派发');
+    }
+    const [key, marker] = pausedEntries[0];
+    if (!queueInfo.keys.has(key)) fail('STATE_INVALID', '暂停标记不属于当前出图队列');
+    progress.items[key] = { attemptLedger: marker.attemptLedger };
+    await writeJsonAtomic(storage.imageProgress, progress);
+    return Object.freeze({ projectId, cancelled: true });
+  };
+
   // Internal native-host context for other ImageGen work domains. This method
   // deliberately returns canonical paths and must never be exposed through a
   // renderer-facing HTTP route.
@@ -517,5 +648,5 @@ export function createCodexImagegenHandoffService({
     return handoffText;
   };
 
-  return Object.freeze({ getStatus, createNativeBridgeHandoffText, resolveNativeWorkerContext });
+  return Object.freeze({ getStatus, pauseCurrent, cancelCurrent, createNativeBridgeHandoffText, resolveNativeWorkerContext });
 }

@@ -8,8 +8,10 @@ import {
   CodexImagegenHandoffError,
   createCodexImagegenHandoffService
 } from '../src/server/codex-imagegen-handoff.mjs';
+import { quotaSummary } from '../src/server/codex-imagegen-handoff/contracts.mjs';
 import { createProjectExecutionCoordinator } from '../src/server/project-execution-coordinator.mjs';
 import { screenplayStoragePaths } from '../engine/scripts/lib/project-storage-layout.mjs';
+import { canonicalSha256 } from '../engine/scripts/lib/pipeline_runtime.mjs';
 
 const SHEETS = ['角色', '生物', '群演', '场景', '道具'];
 const hex = (character) => character.repeat(64);
@@ -110,7 +112,8 @@ const makeFixture = async (context) => {
     softwareRoot: skillsRoot,
     builtinImagegenSkillPath,
     resolveProjectRoot,
-    beginProjectExecution: executionCoordinator.beginBuiltinImagegen
+    beginProjectExecution: executionCoordinator.beginBuiltinImagegen,
+    releaseProjectExecution: executionCoordinator.release
   });
   return {
     installationRoot,
@@ -328,7 +331,7 @@ test('an active builtin claim is summarized without exposing its key, token, pid
   assert.equal(summary.reasonCode, 'BUILTIN_ACTIVE');
   assert.equal(summary.activeBackend, 'builtin');
   assert.equal(summary.counts.active, 1);
-  assert.deepEqual(summary.quota, { limit: 5, claimed: 1, remaining: 4 });
+  assert.deepEqual(summary.quota, { limit: 5, claimed: 0, remaining: 5 });
   const serialized = JSON.stringify(summary);
   for (const forbidden of [projectRoot, 'CHAR-0001', 'PRIVATE-LOCK-TOKEN', 'PRIVATE-HOST', '54321']) {
     assert.equal(serialized.includes(forbidden), false);
@@ -337,6 +340,83 @@ test('an active builtin claim is summarized without exposing its key, token, pid
     fixture.service.createNativeBridgeHandoffText({ projectId: 'project-a' }),
     (error) => error instanceof CodexImagegenHandoffError && error.code === 'HANDOFF_NOT_READY'
   );
+});
+
+test('a new ImageGen dispatch receives its own generation quota while completed assets remain in queue progress', () => {
+  const batch = { presetFields: { confirmedAt: '2026-08-04T01:02:03.000Z', generationLimit: 5 } };
+  const queueInfo = { keys: new Set(['角色:CHAR-0001', '场景:SCENE-0001']) };
+  const progress = {
+    items: {
+      '角色:CHAR-0001': {
+        backend: 'builtin',
+        status: 'completed',
+        builtinGenerationSession: 'execution-previous'
+      }
+    }
+  };
+
+  assert.deepEqual(
+    quotaSummary(batch, progress, queueInfo, 'execution-next'),
+    { limit: 5, claimed: 0, remaining: 5 }
+  );
+});
+
+test('cancelling an unclaimed builtin handoff releases its prepared execution lease', async (context) => {
+  const fixture = await makeFixture(context);
+  const cacheRoot = path.join(fixture.roots.get('project-a'), 'cache');
+  await fixture.service.createNativeBridgeHandoffText({ projectId: 'project-a' });
+  const storage = screenplayStoragePaths(path.join(cacheRoot, 'screenplay'));
+  const cancelled = await fixture.service.cancelCurrent({ projectId: 'project-a' });
+  assert.deepEqual(cancelled, { projectId: 'project-a', cancelled: true });
+  await assert.rejects(readFile(storage.executionLock, 'utf8'), { code: 'ENOENT' });
+  assert.equal((await fixture.service.getStatus({ projectId: 'project-a' })).status, 'ready');
+});
+
+test('pausing builtin ImageGen releases its current claim and outer execution lease without deleting queue progress', async (context) => {
+  const fixture = await makeFixture(context);
+  const cacheRoot = path.join(fixture.roots.get('project-a'), 'cache');
+  await mkdir(path.join(fixture.roots.get('project-a'), '输出', '资产图'), { recursive: true });
+  await fixture.service.createNativeBridgeHandoffText({ projectId: 'project-a' });
+  const storage = screenplayStoragePaths(path.join(cacheRoot, 'screenplay'));
+  const execution = JSON.parse(await readFile(storage.executionLock, 'utf8'));
+  const item = fixture.queue.items[0];
+  const token = 'pause-token';
+  const now = '2026-08-04T01:05:00.000Z';
+  const configFingerprint = canonicalSha256(fixture.queue.builtinPromptBatch);
+  const progress = makeProgress();
+  progress.items[item.key] = {
+    status: 'generating', backend: 'builtin', attempts: 1,
+    outputPath: item.outputPath, error: '', updatedAt: now,
+    inputFingerprint: item.inputFingerprint, assetFingerprint: item.assetFingerprint,
+    builtinPromptFingerprint: hex('2'), builtinGenerationSession: execution.executionId,
+    attemptLedger: {}
+  };
+  await Promise.all([
+    writeJson(storage.imageProgress, progress),
+    writeJson(storage.pipelineLock, {
+      protocolVersion: 2, kind: 'image_generation', leaseMode: 'durable',
+      key: item.key, token, processId: 54321, processStartTime: now, host: 'test-host',
+      createdAt: now, updatedAt: now, executionId: execution.executionId,
+      inputFingerprint: item.inputFingerprint, assetFingerprint: item.assetFingerprint,
+      builtinPromptFingerprint: hex('2'), configFingerprint,
+      queueFingerprint: fixture.queue.routingFingerprint
+    })
+  ]);
+
+  const result = await fixture.service.pauseCurrent({ projectId: 'project-a' });
+  assert.deepEqual(result, { projectId: 'project-a', paused: true });
+  await assert.rejects(readFile(storage.pipelineLock, 'utf8'), { code: 'ENOENT' });
+  await assert.rejects(readFile(storage.executionLock, 'utf8'), { code: 'ENOENT' });
+  const paused = JSON.parse(await readFile(storage.imageProgress, 'utf8'));
+  assert.equal(paused.items[item.key].transition, 'pause_pending');
+  assert.equal(paused.items[item.key].attemptLedger.builtin.attempts, 0);
+  const cancelled = await fixture.service.cancelCurrent({ projectId: 'project-a' });
+  assert.deepEqual(cancelled, { projectId: 'project-a', cancelled: true });
+  const cancelledProgress = JSON.parse(await readFile(storage.imageProgress, 'utf8'));
+  assert.deepEqual(cancelledProgress.items[item.key], {
+    attemptLedger: paused.items[item.key].attemptLedger
+  });
+  assert.equal((await fixture.service.getStatus({ projectId: 'project-a' })).status, 'ready');
 });
 
 test('preset drift, malformed JSON and path-like project ids all fail closed', async (context) => {

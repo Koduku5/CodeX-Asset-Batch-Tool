@@ -24,6 +24,18 @@ const boundedText = (value, label, max = 240) => {
   return value;
 };
 const count = (value) => Number.isSafeInteger(value) && value >= 0 ? value : fail('INVALID_RESPONSE', '队列数量无效');
+const pauseDto = (value) => {
+  if (!exactKeys(value, ['projectId', 'paused']) || projectId(value.projectId) === '' || value.paused !== true) {
+    fail('INVALID_RESPONSE', '内置出图暂停响应无效');
+  }
+  return Object.freeze({ projectId: projectId(value.projectId), paused: true });
+};
+const cancelDto = (value) => {
+  if (!exactKeys(value, ['projectId', 'cancelled']) || projectId(value.projectId) === '' || value.cancelled !== true) {
+    fail('INVALID_RESPONSE', '内置出图取消响应无效');
+  }
+  return Object.freeze({ projectId: projectId(value.projectId), cancelled: true });
+};
 
 const statusDto = (value) => {
   if (!exactKeys(value, [
@@ -115,5 +127,43 @@ export class ImagegenHandoffAdapter {
       sessionDispatched: data.sessionDispatched,
       dispatchMode: data.dispatchMode
     });
+  }
+
+  async pause({ projectId: requestedProjectId }) {
+    const id = projectId(requestedProjectId);
+    if (typeof this.fetchImpl !== 'function') fail('HANDOFF_UNAVAILABLE', '内置出图暂停接口不可用');
+    let response;
+    try {
+      response = await this.fetchImpl(`${this.baseUrl}/api/projects/${encodeURIComponent(id)}/imagegen-handoff/pause`, {
+        method: 'POST', headers: { accept: 'application/json' }
+      });
+    } catch (error) {
+      fail('HANDOFF_NETWORK_ERROR', '暂停内置出图失败', error);
+    }
+    let payload;
+    try { payload = await response.json(); } catch (error) { fail('INVALID_RESPONSE', '内置出图暂停响应不是有效 JSON', error); }
+    if (!response.ok || payload?.ok === false) fail(payload?.error?.code || 'HANDOFF_PAUSE_FAILED', payload?.error?.message || '暂停内置出图失败');
+    const result = envelope(payload, pauseDto, '内置出图暂停');
+    if (result.projectId !== id) fail('PROJECT_MISMATCH', '内置出图暂停结果不属于当前项目');
+    return result;
+  }
+
+  async cancel({ projectId: requestedProjectId }) {
+    const id = projectId(requestedProjectId);
+    if (typeof this.fetchImpl !== 'function') fail('HANDOFF_UNAVAILABLE', '内置出图取消接口不可用');
+    let response;
+    try {
+      response = await this.fetchImpl(`${this.baseUrl}/api/projects/${encodeURIComponent(id)}/imagegen-handoff/cancel`, {
+        method: 'POST', headers: { accept: 'application/json' }
+      });
+    } catch (error) {
+      fail('HANDOFF_NETWORK_ERROR', '取消内置出图派发失败', error);
+    }
+    let payload;
+    try { payload = await response.json(); } catch (error) { fail('INVALID_RESPONSE', '内置出图取消响应不是有效 JSON', error); }
+    if (!response.ok || payload?.ok === false) fail(payload?.error?.code || 'HANDOFF_CANCEL_FAILED', payload?.error?.message || '取消内置出图派发失败');
+    const result = envelope(payload, cancelDto, '内置出图取消');
+    if (result.projectId !== id) fail('PROJECT_MISMATCH', '内置出图取消结果不属于当前项目');
+    return result;
   }
 }

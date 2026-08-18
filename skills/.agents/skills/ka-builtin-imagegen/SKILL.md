@@ -44,7 +44,7 @@ description: 在 Codex App 中调度或执行 KA Asset Batch 的内置 ImageGen 
 
    `powershell -NoProfile -ExecutionPolicy Bypass -File "<软件脚本根>/commands/node.ps1" -ProjectRoot "<项目根>" "<软件脚本根>/pipeline/get_next_image_job.mjs" "<项目根>" --execution-id <执行会话编号>`
 
-   定向测试时只可由交付信息再附加 `--only-key <精确 Key>`；恢复已领取项时只可再附加 `--resume`。
+   定向任务时只可由交付信息再附加 `--only-key <精确 Key>`；恢复该定向已领取项时必须同时附加 `--only-key <精确 Key> --resume`。固定脚本会拒绝锁 Key 与指定 Key 不一致的恢复；非定向恢复只附加 `--resume`。
 2. 领取结果 `done=true` 时停止，此时固定脚本已完成外层执行会话。否则只使用返回的单项 `productionNotes`、`promptSpec`、`referenceImages`、输出路径、指纹、`executionId`、`resumePhase`、可选的 `promptEvidence` 与 `workerReceipt`。返回的 `executionId` 必须与交接单一致；领取和 `--resume` 都必须返回同一个 claim 的 nonce-bound `workerReceipt`。新领取项必须同时返回 `promptEvidence.version=1`；升级前已经活动且不含该字段的旧 claim 按旧协议完成，不补录历史证据。
 3. 以 `promptSpec.promptText` 和 `promptSpec.fields` 为用户确认后的唯一基础模板。`promptSpec.agentPlaceholderContract` 必须存在且 `version=1`；缺失、版本不同、条目字段不存在、同一 occurrence 对不上或 marker 与字段原文不一致时立即失败，不调用 `image_gen`。
 4. 只处理 `agentPlaceholderContract.items` 明确列出的占位符。`mode=field` 时用判断结果替换该字段的完整值；`mode=inline` 时只替换该条目的精确 marker。判断只使用该条目的 instruction、当前资产完整制作说明及允许读取的参考图；没有原文依据时替换为空，不新增剧情事实。
@@ -73,7 +73,7 @@ description: 在 Codex App 中调度或执行 KA Asset Batch 的内置 ImageGen 
    `{"version":1,"kind":"image-generation-worker-receipt","nonce":"<job.workerReceipt.nonce>","key":"<job.key>","status":"completed","outputPath":"<job.outputPath 的项目相对 POSIX 路径>","usedPrompt":"<实际传给 image_gen 的逐字最终 Prompt>","error":""}`
 
    `version`、`kind`、`nonce`、`key` 和相对 `outputPath` 必须逐字采用领取结果。`usedPrompt` 保留实际 Prompt 的完整内容、换行与尾随空格，不得改用 `promptSpec.promptText`、API Prompt、摘要或重构文本。先在同一目录创建临时 JSON 文件、完整写入并同步后再原子改名到固定路径；禁止把 Prompt 放入 shell 参数、环境变量、日志或终态命令。
-9. `image_gen` 失败时不得伪造图片或 exact Prompt。写 failed receipt：`usedPrompt` 必须为空，`error` 为不超过 2000 字符的具体错误。随后调用固定终态脚本，命令不携带 Prompt、输出路径或错误正文：
+9. `image_gen` 失败时不得伪造图片或 exact Prompt。写 failed receipt：`usedPrompt` 必须为空，`error` 为不超过 2000 字符的具体错误。若任何必需参考图无法被图像查看工具读取或解码，`error` 必须以 `FATAL_REFERENCE_DECODE:` 开头并包含文件名；随后仍只调用一次固定终态脚本。该回写会自动释放整轮执行会话，当前 Worker 必须立即停止，禁止领取下一项。其他失败才可按正常规则继续。终态命令不携带 Prompt、输出路径或错误正文：
 
    `powershell -NoProfile -ExecutionPolicy Bypass -File "<软件脚本根>/commands/node.ps1" -ProjectRoot "<项目根>" "<软件脚本根>/pipeline/update_image_progress.mjs" "<项目根>" <job.key> <completed|failed> --execution-id <job.executionId>`
 

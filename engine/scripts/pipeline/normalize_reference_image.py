@@ -13,6 +13,8 @@ from PIL import Image, ImageFile, ImageOps, UnidentifiedImageError
 
 HARD_MAX_BYTES: Final = 20 * 1024 * 1024
 HARD_MAX_PIXELS: Final = 24 * 1024 * 1024
+VIEWER_MAX_BYTES: Final = 3 * 1024 * 1024
+VIEWER_MAX_EDGE: Final = 2048
 SUPPORTED_SUFFIXES: Final = {
     ".png": "PNG",
     ".jpg": "JPEG",
@@ -145,7 +147,42 @@ def decode_and_convert(
         raise NormalizationError(f"图片无法完整解码或文件已损坏：{error}") from error
 
 
-def save_png_atomically(image: Image.Image, destination: Path) -> None:
+def encode_viewer_safe_png(image: Image.Image) -> bytes:
+    output = io.BytesIO()
+    image.save(output, format="PNG", compress_level=6)
+    return output.getvalue()
+
+
+def constrain_for_image_viewer(image: Image.Image) -> tuple[Image.Image, bytes]:
+    """Keep normalized references below the Desktop image viewer transport limit."""
+    width, height = image.size
+    longest_edge = max(width, height)
+    current = image
+    if longest_edge > VIEWER_MAX_EDGE:
+        scale = VIEWER_MAX_EDGE / longest_edge
+        current = image.resize(
+            (max(1, round(width * scale)), max(1, round(height * scale))),
+            Image.Resampling.LANCZOS,
+        )
+        image.close()
+
+    while True:
+        payload = encode_viewer_safe_png(current)
+        if len(payload) <= VIEWER_MAX_BYTES:
+            return current, payload
+        width, height = current.size
+        if width == 1 and height == 1:
+            raise NormalizationError("参考图片无法压缩到图像查看工具可读取的大小")
+        scale = min(0.9, max(0.5, (VIEWER_MAX_BYTES / len(payload)) ** 0.5 * 0.9))
+        resized = current.resize(
+            (max(1, round(width * scale)), max(1, round(height * scale))),
+            Image.Resampling.LANCZOS,
+        )
+        current.close()
+        current = resized
+
+
+def save_png_atomically(payload: bytes, destination: Path) -> None:
     if destination.suffix.lower() != ".png":
         raise NormalizationError(f"目标文件必须使用 .png 扩展名：{destination}")
 
@@ -163,7 +200,7 @@ def save_png_atomically(image: Image.Image, destination: Path) -> None:
     temporary = Path(temporary_name)
     try:
         with os.fdopen(file_descriptor, "wb") as stream:
-            image.save(stream, format="PNG", compress_level=6)
+            stream.write(payload)
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temporary, destination)
@@ -194,7 +231,9 @@ def normalize_reference_image(
     image_size = inspect_image(payload, expected_format, max_pixels)
     normalized = decode_and_convert(payload, expected_format, image_size)
     try:
-        save_png_atomically(normalized, destination)
+        viewer_safe, encoded = constrain_for_image_viewer(normalized)
+        normalized = viewer_safe
+        save_png_atomically(encoded, destination)
     finally:
         normalized.close()
 

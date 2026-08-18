@@ -259,20 +259,27 @@ export const builtinPromptPresetMatchesCatalog = (
   }
 };
 
-export const getBuiltinGenerationQuotaState = (batch, progressItems, queueKeys = null) => {
+export const getBuiltinGenerationQuotaState = (
+  batch,
+  progressItems,
+  queueKeys = null,
+  generationSession = null,
+) => {
   const generationLimit = BUILTIN_GENERATION_LIMITS.includes(batch?.generationLimit)
     ? batch.generationLimit
     : 5;
-  const generationSession = cleanText(batch?.confirmedAt);
+  const resolvedGenerationSession = generationSession === null
+    ? cleanText(batch?.confirmedAt)
+    : cleanText(generationSession);
   const allowedKeys = queueKeys instanceof Set ? queueKeys : null;
   const claimedKeys = new Set();
-  if (generationSession && isObject(progressItems)) {
+  if (resolvedGenerationSession && isObject(progressItems)) {
     for (const [key, state] of Object.entries(progressItems)) {
       if (
         (!allowedKeys || allowedKeys.has(key)) &&
         isObject(state) &&
         state.backend === "builtin" &&
-        cleanText(state.builtinGenerationSession) === generationSession
+        cleanText(state.builtinGenerationSession) === resolvedGenerationSession
       ) {
         claimedKeys.add(key);
       }
@@ -282,7 +289,7 @@ export const getBuiltinGenerationQuotaState = (batch, progressItems, queueKeys =
   const claimed = claimedKeys.size;
   return {
     generationLimit,
-    generationSession,
+    generationSession: resolvedGenerationSession,
     claimedKeys,
     claimed,
     remaining: unlimited ? null : Math.max(0, generationLimit - claimed),
