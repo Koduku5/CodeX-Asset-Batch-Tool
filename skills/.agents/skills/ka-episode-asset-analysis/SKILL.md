@@ -50,7 +50,7 @@ description: 分析一集剧本原文，提取稳定世界观事实和五类视�
 
 此模式的产物是“剧本事实账本”，不是候选资产表，也不在本轮作任何独立制作资格、排除或最终类别决定。调用方会提供另一份 Observation schema；只填写该 schema 的字段。
 
-1. 先完整阅读四份类别 reference，仍以它们的实际出场、身份锚点、可比较视觉事实、形态变化和场景边界定义为准；不得把 reference 中的“是否独立制作”条件当成 Observation 的过滤条件。
+1. 读取调用方装填的 `references/observation-mode.md`。它是四份类别 reference 对“实际出场、身份锚点、可比较视觉事实、形态变化和场景边界”的 Observation 专用汇编；不得把旧 reference 中的“是否独立制作”条件当成 Observation 的过滤条件。旧候选资产模式仍按原执行顺序完整读取四份类别 reference。
 2. 只要本体在画面中直接出现或通过清晰照片、屏幕、投影出现，均建立局部 subject 与 appearance：人形/非人主体、可分离物件、明确服装和可穿戴物、容器、固定设施及实际承载画面的空间都不得因为普通、一次性、从属、无特写或暂不值得制作而漏掉。它们后续可以被制作层排除，但不能在这里丢失。
 3. 直接视觉 appearance 的 `requiresIndependentReference` 一律填 `false`，`productionReason` 填 `null`。这里的 `false` 只表示“已召回但尚未证明需要独立制作”，绝不表示排除、不可见或不再处理。
 4. 只有声音、对白、名册、告示或转述的对象可保留 identity/world 等事实，但不得伪造 direct/clear_media appearance；其 `requiresIndependentReference` 必须为 `false`，不能单独进入制作资产。

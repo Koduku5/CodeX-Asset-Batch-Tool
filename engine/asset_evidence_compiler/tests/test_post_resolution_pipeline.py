@@ -12,11 +12,13 @@ from engine.asset_evidence_compiler.exclusion_audit import (
 )
 from engine.asset_evidence_compiler.component_builder import build_resolution_components
 from engine.asset_evidence_compiler.form_materialization import materialize_forms
+from engine.asset_evidence_compiler.incremental_pairs import compute_incremental_pair_features
 from engine.asset_evidence_compiler.production_decision import validate_production_receipt
 from engine.asset_evidence_compiler.production_materialization import (
     materialize_production_assets,
 )
 from engine.asset_evidence_compiler.store import EvidenceStore
+from engine.asset_evidence_compiler.visual_case_builder import build_visual_cases
 from engine.asset_evidence_compiler.visual_form_validation import (
     validate_visual_form_receipt,
 )
@@ -145,6 +147,31 @@ class PostResolutionPipelineTest(unittest.TestCase):
             self.assertEqual(report.hard_cannot_count, 0)
             store.close()
 
+    def test_incremental_pairs_compare_new_subject_with_every_compatible_prior_subject(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            store = EvidenceStore(Path(temporary))
+            store.initialize()
+            def insert_subject(subject_id: str, packet_id: str, episode: int, surface: str) -> None:
+                store.connection.execute(
+                    "INSERT INTO local_subjects VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    [
+                        subject_id, packet_id, episode, f"EP{episode:03d}-S001", "actor", surface, surface,
+                        [surface], [], [], [f"EP{episode:03d}-S001-B0001"], "character", "{}", episode,
+                    ],
+                )
+            insert_subject("one", "EP001-P001", 1, "老周")
+            first = compute_incremental_pair_features(store, packet_id="EP001-P001")
+            insert_subject("two", "EP002-P001", 2, "周炎")
+            insert_subject("three", "EP002-P001", 2, "铁血侠")
+            second = compute_incremental_pair_features(store, packet_id="EP002-P001")
+            self.assertEqual(first.inserted_pair_count, 0)
+            self.assertEqual(second.inserted_pair_count, 3)
+            self.assertEqual(
+                store.connection.execute("SELECT count(*) FROM pair_audit WHERE state = 'FEATURE_READY'").fetchone()[0],
+                3,
+            )
+            store.close()
+
     def test_visual_form_materialization_covers_visual_and_nonvisual_appearances(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -189,6 +216,26 @@ class PostResolutionPipelineTest(unittest.TestCase):
             self.assertEqual(report.form_count, 2)
             self.assertEqual(report.transition_count, 1)
             self.assertEqual({row["formKind"] for row in forms}, {"explicit", "nonvisual"})
+            store.close()
+
+    def test_visual_case_uses_appearance_fact_variation_without_change_event(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            store = self._seed_entity_store(Path(temporary) / "store")
+            store.connection.execute("DELETE FROM change_events")
+            store.connection.execute(
+                "INSERT INTO appearances VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [
+                    "EP002-P001:shen-visible", "EP001-P001:shen", 2, "EP002-S001", 1,
+                    "direct", False, None, ["深蓝工装"], ["EP001-S001-B0001"], 2,
+                ],
+            )
+            cases, report = build_visual_cases(store, entity_run_id="entity-run")
+            self.assertEqual(len(cases), 1)
+            self.assertEqual(report.visual_fact_variation_case_count, 1)
+            self.assertEqual(
+                {row["appearanceId"] for row in cases[0]["appearances"]},
+                {"EP001-P001:shen-visible", "EP001-P001:shen-voice", "EP002-P001:shen-visible"},
+            )
             store.close()
 
     def test_production_materialization_keeps_design_proposals_out_of_facts(self) -> None:

@@ -284,3 +284,22 @@ CREATE TABLE IF NOT EXISTS stage_events (
     retry_count INTEGER NOT NULL DEFAULT 0,
     details JSON NOT NULL DEFAULT '{}'
 );
+
+CREATE TABLE IF NOT EXISTS pair_audit (
+    left_id VARCHAR NOT NULL,
+    right_id VARCHAR NOT NULL,
+    model_input_version VARCHAR NOT NULL,
+    state VARCHAR NOT NULL,
+    source_packet_id VARCHAR NOT NULL,
+    commit_seq BIGINT NOT NULL,
+    PRIMARY KEY (left_id, right_id, model_input_version)
+);
+
+CREATE TABLE IF NOT EXISTS run_checkpoints (
+    run_id VARCHAR NOT NULL,
+    checkpoint_key VARCHAR NOT NULL,
+    payload JSON NOT NULL,
+    commit_seq BIGINT NOT NULL,
+    completed_at TIMESTAMP NOT NULL,
+    PRIMARY KEY (run_id, checkpoint_key)
+);

@@ -25,6 +25,7 @@ class VisualCaseBuildReport:
     production_candidate_entity_count: int
     dynamic_case_count: int
     significant_event_count: int
+    visual_fact_variation_case_count: int
     appearance_count: int
 
 
@@ -73,6 +74,7 @@ def build_visual_cases(
     cases: list[dict[str, Any]] = []
     total_appearances = 0
     significant_event_count = 0
+    visual_fact_variation_case_count = 0
     production_candidate_count = 0
     for entity_id, canonical_surface, domain, aliases, produces_candidate in entities:
         if produces_candidate:
@@ -106,9 +108,26 @@ def build_visual_cases(
         significant_events = [
             event for event in events if event[2] in SIGNIFICANT_FORM_CHANGE_KINDS
         ]
-        if not produces_candidate or not significant_events:
+        visual_appearances = [
+            appearance for appearance in appearances
+            if appearance[6] in {"direct", "clear_media"}
+        ]
+        visual_fact_signatures = {
+            tuple(sorted(str(fact) for fact in (appearance[9] or [])))
+            for appearance in visual_appearances
+        }
+        has_fact_variation = len(visual_fact_signatures) > 1
+        # Full appearance partition does not depend on the extractor spotting
+        # a change event.  A visible entity with differing explicit appearance
+        # facts receives one adjudication case even when no transition was
+        # emitted; otherwise deterministic base-form materialization covers
+        # every appearance without wasting an Agent call on a true singleton.
+        if not produces_candidate or not visual_appearances or (
+            not significant_events and not has_fact_variation
+        ):
             continue
         significant_event_count += len(significant_events)
+        visual_fact_variation_case_count += int(has_fact_variation)
         facts = store.connection.execute(
             """
             SELECT f.fact_id, f.fact_kind, f.predicate, f.statement,
@@ -181,6 +200,7 @@ def build_visual_cases(
         production_candidate_entity_count=production_candidate_count,
         dynamic_case_count=len(cases),
         significant_event_count=significant_event_count,
+        visual_fact_variation_case_count=visual_fact_variation_case_count,
         appearance_count=total_appearances,
     )
 

@@ -21,6 +21,7 @@ from engine.asset_evidence_compiler.prototype import run_prototype
 from engine.asset_evidence_compiler.receipt_validation import validate_observation_receipt
 from engine.asset_evidence_compiler.ingestion import ingest_receipt
 from engine.asset_evidence_compiler.observation_prompt import build_observation_prompt
+from engine.asset_evidence_compiler.rule_snapshot import snapshot_rule_sources
 from engine.asset_evidence_compiler.screenplay_parser import (
     build_scene_packets,
     parse_screenplay_markdown,
@@ -144,6 +145,15 @@ class GreenfieldCoreTest(unittest.TestCase):
             hits = store.search_evidence('零点-镜片')
             self.assertEqual([hit["evidenceId"] for hit in hits], ["B1"])
             store.close()
+
+    def test_observation_manifest_snapshots_the_two_approved_rule_sources(self) -> None:
+        sources = snapshot_rule_sources()
+        self.assertEqual(
+            [source["skillId"] for source in sources],
+            ["ka-episode-asset-analysis", "ka-world-overview-synthesis"],
+        )
+        self.assertEqual(len(sources[0]["references"]), 5)
+        self.assertTrue(sources[0]["bundleSha256"])
 
     def test_all_open_source_components_execute_in_one_vertical_slice(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

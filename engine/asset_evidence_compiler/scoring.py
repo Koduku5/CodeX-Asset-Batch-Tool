@@ -82,6 +82,30 @@ def _terminal_state(probability: float) -> PairTerminalState:
     return PairTerminalState.AMBIGUOUS
 
 
+def verify_pair_feature_coverage(
+    store: EvidenceStore,
+    features: list[Any],
+    *,
+    model_input_version: str = "aec-pair-v1",
+) -> None:
+    """Seal that streaming ingestion produced every compatible-domain pair."""
+
+    expected = {(row.left_id, row.right_id) for row in features}
+    actual = {
+        (row[0], row[1])
+        for row in store.connection.execute(
+            "SELECT left_id, right_id FROM pair_features WHERE model_input_version = ?",
+            [model_input_version],
+        ).fetchall()
+    }
+    missing = sorted(expected - actual)
+    unknown = sorted(actual - expected)
+    if missing or unknown:
+        raise ValueError(
+            f"Pair feature seal failed; missing={missing[:10]}, unknown={unknown[:10]}"
+        )
+
+
 def score_all_pairs(
     store: EvidenceStore,
     *,
@@ -90,19 +114,26 @@ def score_all_pairs(
     subjects = _load_subjects(store)
     features = build_exhaustive_pair_features(subjects)
     connection = store.connection
-    connection.execute("DELETE FROM pair_features WHERE model_input_version = 'aec-pair-v1'")
-    connection.executemany(
-        "INSERT INTO pair_features VALUES (?, ?, ?, ?, 'aec-pair-v1')",
-        [
-            (
-                feature.left_id,
-                feature.right_id,
-                feature.domain,
-                json.dumps(asdict(feature), ensure_ascii=False),
-            )
-            for feature in features
-        ],
-    )
+    existing_feature_count = int(connection.execute(
+        "SELECT count(*) FROM pair_features WHERE model_input_version = 'aec-pair-v1'"
+    ).fetchone()[0])
+    if existing_feature_count == 0:
+        # Compatibility for a manually imported legacy run. New observation
+        # runs fill this table packet-by-packet and take the strict seal path.
+        connection.executemany(
+            "INSERT INTO pair_features VALUES (?, ?, ?, ?, 'aec-pair-v1')",
+            [
+                (
+                    feature.left_id,
+                    feature.right_id,
+                    feature.domain,
+                    json.dumps(asdict(feature), ensure_ascii=False),
+                )
+                for feature in features
+            ],
+        )
+    else:
+        verify_pair_feature_coverage(store, features)
 
     unsafe = sorted(_UNSAFE_EXACT_SEED_SURFACES)
     placeholders = ", ".join("?" for _ in unsafe)
@@ -169,6 +200,14 @@ def score_all_pairs(
             (left_id, right_id, model_version, probability, weight, state.value)
         )
     connection.executemany("INSERT INTO pair_scores VALUES (?, ?, ?, ?, ?, ?)", scored_rows)
+    if scored_rows:
+        connection.executemany(
+            "INSERT OR REPLACE INTO pair_audit VALUES (?, ?, ?, ?, ?, ?)",
+            [
+                (left_id, right_id, "aec-pair-v1", "SCORED", "SEAL", store.next_commit_seq())
+                for left_id, right_id, _, _, _, _ in scored_rows
+            ],
+        )
 
     probabilities.sort()
     def quantile(fraction: float) -> float:
@@ -193,4 +232,3 @@ def score_all_pairs(
             "p100": quantile(1),
         },
     )
-

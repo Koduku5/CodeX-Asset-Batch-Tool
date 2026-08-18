@@ -5,6 +5,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import networkx as nx
+
 from jsonschema import Draft202012Validator
 
 from .store import EvidenceStore
@@ -201,30 +203,71 @@ def build_production_batches(
     *,
     entity_run_id: str,
     form_run_id: str,
+    max_estimated_tokens: int = 6_000,
 ) -> list[dict[str, Any]]:
+    if max_estimated_tokens < 500:
+        raise ValueError("max_estimated_tokens must be at least 500")
     rows = store.connection.execute(
-        "SELECT entity_id, domain FROM entities WHERE run_id = ? ORDER BY domain, entity_id",
+        "SELECT entity_id, domain FROM entities WHERE run_id = ? ORDER BY entity_id",
         [entity_run_id],
     ).fetchall()
-    by_domain: dict[str, list[str]] = {}
-    for entity_id, domain in rows:
-        by_domain.setdefault(domain, []).append(entity_id)
+    dossiers = {
+        entity_id: _entity_dossier(
+            store, entity_run_id=entity_run_id, form_run_id=form_run_id, entity_id=entity_id,
+        )
+        for entity_id, _ in rows
+    }
+    graph = nx.Graph()
+    graph.add_nodes_from(dossiers)
+    relation_rows = store.connection.execute(
+        """
+        SELECT DISTINCT source_membership.entity_id, target_membership.entity_id
+        FROM relations relation
+        JOIN entity_memberships source_membership
+          ON source_membership.run_id = ? AND source_membership.subject_id = relation.source_subject_id
+        JOIN entity_memberships target_membership
+          ON target_membership.run_id = ? AND target_membership.subject_id = relation.target_subject_id
+        WHERE source_membership.entity_id <> target_membership.entity_id
+        """,
+        [entity_run_id, entity_run_id],
+    ).fetchall()
+    graph.add_edges_from((row[0], row[1]) for row in relation_rows)
+    components = [
+        sorted(component) for component in nx.connected_components(graph)
+    ]
+    components.sort(key=lambda component: component[0])
+
+    def estimated_tokens(entity_ids: list[str]) -> int:
+        payload = [dossiers[entity_id] for entity_id in entity_ids]
+        return max(1, len(json.dumps(payload, ensure_ascii=False)) // 4)
+
+    batches: list[list[str]] = []
+    current: list[str] = []
+    for component in components:
+        # An irreducibly over-budget relation component is partitioned only at
+        # explicit entity boundaries. Its shared relation evidence remains in
+        # every entity dossier, so no relation is silently discarded.
+        pieces = [component]
+        if estimated_tokens(component) > max_estimated_tokens:
+            pieces = [[entity_id] for entity_id in component]
+        for piece in pieces:
+            candidate = [*current, *piece]
+            if current and estimated_tokens(candidate) > max_estimated_tokens:
+                batches.append(current)
+                current = list(piece)
+            else:
+                current = candidate
+    if current:
+        batches.append(current)
     return [
         {
             "schemaVersion": 1,
-            "batchId": f"PRODUCTION-{domain.upper()}",
-            "domain": domain,
-            "entities": [
-                _entity_dossier(
-                    store,
-                    entity_run_id=entity_run_id,
-                    form_run_id=form_run_id,
-                    entity_id=entity_id,
-                )
-                for entity_id in entity_ids
-            ],
+            "batchId": f"PRODUCTION-{index:03d}",
+            "estimatedTokens": estimated_tokens(entity_ids),
+            "entityIds": entity_ids,
+            "entities": [dossiers[entity_id] for entity_id in entity_ids],
         }
-        for domain, entity_ids in sorted(by_domain.items())
+        for index, entity_ids in enumerate(batches, 1)
     ]
 
 

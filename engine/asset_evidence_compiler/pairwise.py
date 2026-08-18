@@ -38,41 +38,45 @@ def build_exhaustive_pair_features(
     rows: list[PairFeatures] = []
     for domain, domain_records in sorted(by_domain.items()):
         for left, right in combinations(sorted(domain_records, key=lambda item: item.subject_id), 2):
-            left_surface = normalize_surface(left.surface)
-            right_surface = normalize_surface(right.surface)
-            left_aliases = normalize_set((left.surface, *left.aliases))
-            right_aliases = normalize_set((right.surface, *right.aliases))
-            left_identity = normalize_set(left.identity_anchors)
-            right_identity = normalize_set(right.identity_anchors)
-            left_relations = normalize_set(left.relation_anchors)
-            right_relations = normalize_set(right.relation_anchors)
-            rows.append(
-                PairFeatures(
-                    left_id=left.subject_id,
-                    right_id=right.subject_id,
-                    domain=domain,
-                    normalized_surface_left=left_surface,
-                    normalized_surface_right=right_surface,
-                    exact_surface=left_surface == right_surface,
-                    alias_overlap=len(left_aliases & right_aliases),
-                    identity_anchor_overlap=len(left_identity & right_identity),
-                    relation_anchor_overlap=len(left_relations & right_relations),
-                    rapidfuzz_ratio=fuzz.ratio(left_surface, right_surface) / 100.0,
-                    rapidfuzz_wratio=fuzz.WRatio(left_surface, right_surface) / 100.0,
-                    rapidfuzz_partial_ratio=fuzz.partial_ratio(
-                        left_surface,
-                        right_surface,
-                    ) / 100.0,
-                    jaro_winkler=JaroWinkler.normalized_similarity(
-                        left_surface,
-                        right_surface,
-                    ),
-                    common_suffix_length=_common_suffix_length(
-                        left_surface,
-                        right_surface,
-                    ),
-                    same_scene=left.scene_id == right.scene_id,
-                    episode_distance=abs(left.episode - right.episode),
-                )
-            )
+            rows.append(build_pair_feature(left, right, domain=domain))
     return rows
+
+
+def build_pair_feature(
+    left: LocalSubjectRecord,
+    right: LocalSubjectRecord,
+    *,
+    domain: str | None = None,
+) -> PairFeatures:
+    """Build one canonical compatible-domain comparison without blocking."""
+
+    if left.domain != right.domain:
+        raise ValueError("Pair features require compatible domains")
+    if right.subject_id < left.subject_id:
+        left, right = right, left
+    left_surface = normalize_surface(left.surface)
+    right_surface = normalize_surface(right.surface)
+    left_aliases = normalize_set((left.surface, *left.aliases))
+    right_aliases = normalize_set((right.surface, *right.aliases))
+    left_identity = normalize_set(left.identity_anchors)
+    right_identity = normalize_set(right.identity_anchors)
+    left_relations = normalize_set(left.relation_anchors)
+    right_relations = normalize_set(right.relation_anchors)
+    return PairFeatures(
+        left_id=left.subject_id,
+        right_id=right.subject_id,
+        domain=domain or left.domain,
+        normalized_surface_left=left_surface,
+        normalized_surface_right=right_surface,
+        exact_surface=left_surface == right_surface,
+        alias_overlap=len(left_aliases & right_aliases),
+        identity_anchor_overlap=len(left_identity & right_identity),
+        relation_anchor_overlap=len(left_relations & right_relations),
+        rapidfuzz_ratio=fuzz.ratio(left_surface, right_surface) / 100.0,
+        rapidfuzz_wratio=fuzz.WRatio(left_surface, right_surface) / 100.0,
+        rapidfuzz_partial_ratio=fuzz.partial_ratio(left_surface, right_surface) / 100.0,
+        jaro_winkler=JaroWinkler.normalized_similarity(left_surface, right_surface),
+        common_suffix_length=_common_suffix_length(left_surface, right_surface),
+        same_scene=left.scene_id == right.scene_id,
+        episode_distance=abs(left.episode - right.episode),
+    )

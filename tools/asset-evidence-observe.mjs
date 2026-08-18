@@ -1,5 +1,6 @@
+import { spawn } from 'node:child_process';
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
-import { basename, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 
 import { Codex } from '@openai/codex-sdk';
 
@@ -17,7 +18,8 @@ const parseArguments = (values) => {
     concurrency: 3,
     model: 'gpt-5.6-sol',
     reasoningEffort: 'medium',
-    packet: null
+    packet: null,
+    store: null
   };
   for (let index = 0; index < values.length; index += 1) {
     const key = values[index];
@@ -30,9 +32,11 @@ const parseArguments = (values) => {
     else if (key === '--model') result.model = value;
     else if (key === '--reasoning') result.reasoningEffort = value;
     else if (key === '--packet') result.packet = value;
+    else if (key === '--store') result.store = resolve(value);
     else throw new Error(`Unknown argument: ${key}`);
   }
   if (!result.input || !result.output) throw new Error('--input and --output are required');
+  result.store ??= resolve(dirname(result.output), 'evidence-store');
   if (!Number.isInteger(result.concurrency) || result.concurrency < 1 || result.concurrency > 12) {
     throw new Error('--concurrency must be an integer from 1 through 12');
   }
@@ -45,10 +49,22 @@ const emit = (event) => process.stdout.write(`${JSON.stringify({
 })}\n`);
 
 const argumentsValue = parseArguments(process.argv.slice(2));
+const sourceManifest = JSON.parse(await readFile(join(argumentsValue.input, 'manifest.json'), 'utf8'));
+if (sourceManifest.observationMode !== 'evidence_observation') {
+  throw new Error('Input parse run does not use the high-recall observation contract');
+}
+const runId = `observation-${String(sourceManifest.sourceSha256 ?? '').slice(0, 16)}`;
+if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/u.test(runId)) {
+  throw new Error('Input parse run has an invalid source fingerprint');
+}
 const skillSnapshot = await inspectV3SoftwareSkills(resolve('skills/registry.json'));
+const observationReferencePath = skillSnapshot.episodeAssetReferencePaths.find(
+  (path) => basename(path) === 'observation-mode.md'
+);
+if (!observationReferencePath) throw new Error('Observation Skill reference is unavailable');
 const nativeSkillResources = await Promise.all([
   skillSnapshot.episodeAssetSkillPath,
-  ...skillSnapshot.episodeAssetReferencePaths
+  observationReferencePath
 ].map(async (path, index) => ({
   name: index === 0 ? 'SKILL.md' : `references/${basename(path)}`,
   content: await readFile(path, 'utf8')
@@ -79,6 +95,36 @@ const codex = new Codex(createCodexSdkOptions());
 const startedAt = Date.now();
 let nextIndex = 0;
 const results = [];
+let ingestionTail = Promise.resolve();
+
+const runPython = (argumentsList) => new Promise((resolvePromise, reject) => {
+  const python = process.platform === 'win32' ? resolve('.venv/Scripts/python.exe') : 'python3';
+  const child = spawn(python, argumentsList, {
+    cwd: resolve('.'), windowsHide: true, stdio: ['ignore', 'pipe', 'pipe']
+  });
+  let stdout = '';
+  let stderr = '';
+  child.stdout.on('data', (chunk) => { stdout += chunk; });
+  child.stderr.on('data', (chunk) => { stderr += chunk; });
+  child.once('error', reject);
+  child.once('close', (code) => {
+    if (code !== 0) {
+      reject(new Error(`Observation checkpoint failed (${code}): ${stderr || stdout}`));
+      return;
+    }
+    try {
+      resolvePromise(JSON.parse(stdout));
+    } catch (error) {
+      reject(new Error(`Observation checkpoint returned invalid JSON: ${error.message}`));
+    }
+  });
+});
+
+const enqueueIngestion = (operation) => {
+  const queued = ingestionTail.then(operation);
+  ingestionTail = queued.catch(() => undefined);
+  return queued;
+};
 
 const runPacket = async (filename) => {
   const packetId = basename(filename, '.txt');
@@ -119,8 +165,16 @@ const runPacket = async (filename) => {
     writeFile(join(argumentsValue.output, `${packetId}.json`), `${JSON.stringify(receipt, null, 2)}\n`, 'utf8'),
     writeFile(join(argumentsValue.output, `${packetId}.meta.json`), `${JSON.stringify(metadata, null, 2)}\n`, 'utf8')
   ]);
+  const checkpoint = await enqueueIngestion(() => runPython([
+    '-m', 'engine.asset_evidence_compiler.ingest_packet_cli',
+    '--packet', join(argumentsValue.input, 'packets', `${packetId}.json`),
+    '--receipt', join(argumentsValue.output, `${packetId}.json`),
+    '--run-directory', argumentsValue.store,
+    '--run-id', runId,
+    '--source-sha256', sourceManifest.sourceSha256
+  ]));
   emit({ type: 'packet.completed', packetId, durationMs, usage: turn.usage });
-  return metadata;
+  return { ...metadata, checkpoint };
 };
 
 const worker = async () => {
@@ -173,6 +227,8 @@ const report = {
   concurrency: argumentsValue.concurrency,
   model: argumentsValue.model,
   reasoningEffort: argumentsValue.reasoningEffort,
+  runId,
+  store: argumentsValue.store,
   skill: { id: skillSnapshot.id, sha256: skillSnapshot.sha256 },
   packetCount: results.length,
   completedCount: results.filter((result) => result.usage).length,

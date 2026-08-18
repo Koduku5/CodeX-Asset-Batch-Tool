@@ -20,7 +20,7 @@ const MAX_SKILL_METADATA_BYTES = 64 * 1024;
 const SHA256 = /^[a-f0-9]{64}$/u;
 
 export const EPISODE_ASSET_REFERENCE_FILES = Object.freeze([
-  'characters-extras.md', 'creatures.md', 'scenes.md', 'props.md'
+  'characters-extras.md', 'creatures.md', 'scenes.md', 'props.md', 'observation-mode.md'
 ]);
 export const CROSS_EPISODE_IDENTITY_REFERENCE_FILES = Object.freeze([
   'characters-extras.md', 'creatures.md', 'props.md', 'alias-claims.md'

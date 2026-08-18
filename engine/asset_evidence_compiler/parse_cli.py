@@ -6,6 +6,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from .observation_prompt import build_observation_prompt
+from .rule_snapshot import snapshot_rule_sources
 from .screenplay_parser import build_scene_packets, parse_screenplay_markdown
 
 
@@ -14,6 +15,7 @@ def main() -> int:
     parser.add_argument("screenplay", type=Path)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--max-characters", type=int, default=8_000)
+    parser.add_argument("--skills-root", type=Path)
     arguments = parser.parse_args()
 
     document = parse_screenplay_markdown(arguments.screenplay)
@@ -45,6 +47,7 @@ def main() -> int:
         "blockCount": len(document.blocks),
         "packetCount": len(packets),
         "maxCharacters": arguments.max_characters,
+        "ruleSources": snapshot_rule_sources(arguments.skills_root),
         "packets": [
             {
                 "packetId": packet.packet_id,
