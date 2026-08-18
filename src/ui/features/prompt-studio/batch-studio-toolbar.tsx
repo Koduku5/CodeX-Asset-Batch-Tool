@@ -18,7 +18,7 @@ import {
 } from "@/features/workbench/workbench-types"
 import { Pause, Square } from "lucide-react"
 
-export function BatchStudioToolbar({ backend, generationLimit, handoff, onBackendChange, onCancelImagegen, onGenerationLimitChange, onPauseImagegen, onStyleChange, pauseImagegenDisabled, style }: {
+export function BatchStudioToolbar({ backend, generationLimit, handoff, onBackendChange, onCancelImagegen, onGenerationLimitChange, onPauseImagegen, onStyleChange, pauseImagegenDisabled, showImagegenControls, style }: {
   backend: string
   generationLimit: string
   handoff: JsonRecord | null
@@ -28,6 +28,7 @@ export function BatchStudioToolbar({ backend, generationLimit, handoff, onBacken
   onPauseImagegen: () => void
   onStyleChange: (value: string) => void
   pauseImagegenDisabled: boolean
+  showImagegenControls: boolean
   style: string
 }) {
   return (
@@ -44,7 +45,7 @@ export function BatchStudioToolbar({ backend, generationLimit, handoff, onBacken
           <span className="min-w-0 flex-1 truncate text-muted-foreground">{handoff?.message ?? "等待批次配置与队列"}</span>
           <Badge variant="outline" className="shrink-0">{formatCount(handoff?.counts?.pending)} 待处理</Badge>
         </div>
-        {backend === "builtin" && <div className="flex flex-wrap items-center justify-end gap-2" aria-label="内置出图队列控制">
+        {showImagegenControls && <div className="flex flex-wrap items-center justify-end gap-2" aria-label="内置出图队列控制">
           <Button variant="outline" size="sm" onClick={onPauseImagegen} disabled={pauseImagegenDisabled}><Pause />暂停出图</Button>
           <Button variant="destructive" size="sm" onClick={onCancelImagegen} disabled={pauseImagegenDisabled}><Square />取消本次派发</Button>
         </div>}

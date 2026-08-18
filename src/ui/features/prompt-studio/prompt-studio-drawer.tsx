@@ -179,6 +179,7 @@ function BatchStudio({ activeTask, projectId, runTask, notify }: { activeTask: J
           onPauseImagegen={() => void builtinStudio.pauseImagegen()}
           onStyleChange={changeStyle}
           pauseImagegenDisabled={loading || !projectId || handoff?.status !== "active" || handoff?.activeBackend !== "builtin"}
+          showImagegenControls={handoff?.status === "active" && handoff?.activeBackend === "builtin"}
           style={style}
         />
 
