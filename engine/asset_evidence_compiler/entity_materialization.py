@@ -189,7 +189,11 @@ def _entity_document(
         "firstEpisode": min(int(row[4]) for row in rows),
         "lastEpisode": max(int(row[4]) for row in rows),
         "hasVisualPresence": int(presence[0]) > 0,
-        "producesAssetCandidate": int(presence[1]) > 0,
+        # Observation records every directly visible object before the later
+        # production qualification.  The legacy-looking column name is kept
+        # for the current vertical slice, but it now means "has a visual
+        # candidate to qualify", not "already proved independently producible".
+        "producesAssetCandidate": int(presence[0]) > 0,
         "solverVersion": solver_version,
     }
 

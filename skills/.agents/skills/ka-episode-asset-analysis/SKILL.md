@@ -43,3 +43,17 @@ description: 分析一集剧本原文，提取稳定世界观事实和五类视�
 提交前按每个类别自己的 reference 逐字段复查，不得用角色的外观、身份或动作标准代替生物、群演、场景或道具标准。
 
 所有 `evidenceBlockIds` 都必须引用能直接支持对应结论的真实 `blockId`。
+
+## 新引擎 Observation 模式（`engineMode: "evidence_observation"`）
+
+仅当调用输入明确给出 `engineMode: "evidence_observation"` 时启用本节；没有该字段时，必须继续执行上面的旧候选资产模式，旧流水线的行为和输出语义不得变化。
+
+此模式的产物是“剧本事实账本”，不是候选资产表，也不在本轮作任何独立制作资格、排除或最终类别决定。调用方会提供另一份 Observation schema；只填写该 schema 的字段。
+
+1. 先完整阅读四份类别 reference，仍以它们的实际出场、身份锚点、可比较视觉事实、形态变化和场景边界定义为准；不得把 reference 中的“是否独立制作”条件当成 Observation 的过滤条件。
+2. 只要本体在画面中直接出现或通过清晰照片、屏幕、投影出现，均建立局部 subject 与 appearance：人形/非人主体、可分离物件、明确服装和可穿戴物、容器、固定设施及实际承载画面的空间都不得因为普通、一次性、从属、无特写或暂不值得制作而漏掉。它们后续可以被制作层排除，但不能在这里丢失。
+3. 直接视觉 appearance 的 `requiresIndependentReference` 一律填 `false`，`productionReason` 填 `null`。这里的 `false` 只表示“已召回但尚未证明需要独立制作”，绝不表示排除、不可见或不再处理。
+4. 只有声音、对白、名册、告示或转述的对象可保留 identity/world 等事实，但不得伪造 direct/clear_media appearance；其 `requiresIndependentReference` 必须为 `false`，不能单独进入制作资产。
+5. 同一块中同时出现整体空间与固定设施时，两者都保留：空间建 `place`，设施可建 `object`，并以 `sourceCategory: "scene"` 表示其初始归属只是待判定路由。服装和装备即使暂时从属于角色，也要以 object 事实保留，后续由制作层决定是否并入角色形态。
+6. `exclusions` 只能记录未实际呈现、纯声音/纯提及或无法还原出任何具体本体的审计项；绝不能把已经建立 direct/clear_media appearance 的可见对象再写为 exclusion。
+7. `sourceCategory`、`requiresIndependentReference` 和 `productionReason` 在此模式均不是最终制作结论；`visualFacts`、身份事实、关系、变化事件和证据才是后续实体、形态、制作及人工确认的依据。

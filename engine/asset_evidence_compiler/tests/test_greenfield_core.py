@@ -19,6 +19,8 @@ from engine.asset_evidence_compiler.contracts import (
 from engine.asset_evidence_compiler.pairwise import build_exhaustive_pair_features
 from engine.asset_evidence_compiler.prototype import run_prototype
 from engine.asset_evidence_compiler.receipt_validation import validate_observation_receipt
+from engine.asset_evidence_compiler.ingestion import ingest_receipt
+from engine.asset_evidence_compiler.observation_prompt import build_observation_prompt
 from engine.asset_evidence_compiler.screenplay_parser import (
     build_scene_packets,
     parse_screenplay_markdown,
@@ -88,6 +90,18 @@ class GreenfieldCoreTest(unittest.TestCase):
         )
         self.assertFalse(voice.can_produce_asset)
         self.assertFalse(mentioned.can_produce_asset)
+        self.assertTrue(visible.can_produce_asset)
+
+    def test_direct_visible_item_stays_eligible_without_independent_reference(self) -> None:
+        visible = AppearanceRecord(
+            "A4",
+            "S4",
+            1,
+            "SC1",
+            4,
+            PresenceMode.DIRECT,
+            False,
+        )
         self.assertTrue(visible.can_produce_asset)
 
     def test_cp_sat_enforces_must_and_cannot_transitively(self) -> None:
@@ -168,6 +182,9 @@ class GreenfieldCoreTest(unittest.TestCase):
         packets = build_scene_packets(document, max_characters=1000)
         self.assertEqual([packet.episode for packet in packets], [1, 2])
         self.assertIn("EP001-S001-B0002", packets[0].text)
+        prompt = build_observation_prompt(packets[0])
+        self.assertIn('engineMode: evidence_observation', prompt)
+        self.assertIn('requiresIndependentReference` 一律为 false', prompt)
 
     def test_receipt_validation_rejects_mentioned_asset_creation(self) -> None:
         packet = {
@@ -176,7 +193,8 @@ class GreenfieldCoreTest(unittest.TestCase):
             "block_ids": ["EP001-S001-B0001"],
         }
         receipt = {
-            "schemaVersion": 1,
+            "schemaVersion": 2,
+            "observationMode": "evidence_observation",
             "packetId": "EP001-P001",
             "subjects": [{
                 "subjectKey": "S1",
@@ -210,6 +228,58 @@ class GreenfieldCoreTest(unittest.TestCase):
         }
         with self.assertRaisesRegex(ValueError, "cannot produce an asset"):
             validate_observation_receipt(receipt, packet)
+
+    def test_high_recall_observation_ingests_all_visible_movable_props(self) -> None:
+        prop_names = [
+            "铜钱", "钟壳", "记录册", "油布信袋", "假通行证", "烧焦封角", "怀表",
+            "钥匙", "信件", "玻璃瓶", "手电筒", "铁盒", "录音机", "门卡",
+        ]
+        block_ids = [f"EP001-S001-B{index:04d}" for index in range(1, len(prop_names) + 1)]
+        packet = {
+            "packet_id": "EP001-P001", "episode": 1, "scene_ids": ["EP001-S001"],
+            "block_ids": block_ids,
+            "text": "\n".join(f"[{block_id}]{name}在桌上。" for block_id, name in zip(block_ids, prop_names)),
+        }
+        receipt = {
+            "schemaVersion": 2, "observationMode": "evidence_observation", "packetId": "EP001-P001",
+            "subjects": [
+                {
+                    "subjectKey": f"prop-{index}", "domain": "object", "preferredSurface": name,
+                    "aliases": [], "sourceCategory": "prop", "identityAnchors": [],
+                    "evidenceBlockIds": [block_ids[index - 1]],
+                }
+                for index, name in enumerate(prop_names, 1)
+            ],
+            "presences": [
+                {
+                    "presenceKey": f"presence-{index}", "subjectKey": f"prop-{index}",
+                    "sceneId": "EP001-S001", "orderInPacket": index, "presenceMode": "direct",
+                    "requiresIndependentReference": False, "productionReason": None, "visualFacts": [],
+                    "evidenceBlockIds": [block_ids[index - 1]],
+                }
+                for index in range(1, len(prop_names) + 1)
+            ],
+            "facts": [], "relations": [], "changeEvents": [], "exclusions": [],
+            "coverage": [
+                {"blockId": block_id, "status": "processed", "note": None}
+                for block_id in block_ids
+            ],
+        }
+        with tempfile.TemporaryDirectory() as temporary:
+            store = EvidenceStore(Path(temporary))
+            store.initialize()
+            report = ingest_receipt(
+                store, receipt=receipt, packet=packet, source_sha256="test-source",
+            )
+            self.assertEqual(report.validation.subject_count, 14)
+            self.assertEqual(
+                store.connection.execute(
+                    "SELECT count(*) FROM appearances WHERE presence_mode = 'direct' "
+                    "AND requires_independent_reference = false"
+                ).fetchone()[0],
+                14,
+            )
+            store.close()
 
 
 if __name__ == "__main__":

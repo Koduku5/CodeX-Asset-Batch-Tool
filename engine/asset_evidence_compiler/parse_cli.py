@@ -35,7 +35,8 @@ def main() -> int:
         )
 
     manifest = {
-        "schemaVersion": 1,
+        "schemaVersion": 2,
+        "observationMode": "evidence_observation",
         "title": document.title,
         "sourcePath": str(arguments.screenplay.resolve()),
         "sourceSha256": document.source_sha256,
@@ -65,4 +66,3 @@ def main() -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
-

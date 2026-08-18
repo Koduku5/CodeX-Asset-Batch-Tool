@@ -4,7 +4,9 @@ import { basename, join, resolve } from 'node:path';
 import { Codex } from '@openai/codex-sdk';
 
 import { analysisSdkSchema } from '../src/server/codex-agent/contracts.mjs';
+import { withClosedNativeSkillTaskBoundary } from '../src/server/codex-agent/native-skill-task-boundary.mjs';
 import { parseAgentJson } from '../src/server/codex-agent/result-validation.mjs';
+import { inspectV3SoftwareSkills, verifyV3SoftwareSkills } from '../src/server/codex-agent/software-skill-integrity.mjs';
 import { codexThreadRuntimeOptions } from '../src/server/codex-runtime-config.mjs';
 import { createCodexSdkOptions } from '../src/server/codex-sdk-options.mjs';
 
@@ -43,6 +45,17 @@ const emit = (event) => process.stdout.write(`${JSON.stringify({
 })}\n`);
 
 const argumentsValue = parseArguments(process.argv.slice(2));
+const skillSnapshot = await inspectV3SoftwareSkills(resolve('skills/registry.json'));
+const nativeSkillResources = await Promise.all([
+  skillSnapshot.episodeAssetSkillPath,
+  ...skillSnapshot.episodeAssetReferencePaths
+].map(async (path, index) => ({
+  name: index === 0 ? 'SKILL.md' : `references/${basename(path)}`,
+  content: await readFile(path, 'utf8')
+})));
+const withObservationSkill = (prompt) => withClosedNativeSkillTaskBoundary(prompt, {
+  skillId: 'ka-episode-asset-analysis', resources: nativeSkillResources
+});
 const schemaPath = resolve('engine/asset_evidence_compiler/observation-receipt.schema.json');
 const rawSchema = JSON.parse(await readFile(schemaPath, 'utf8'));
 const { $schema: _schemaDialect, title: _schemaTitle, ...schemaCore } = rawSchema;
@@ -75,7 +88,7 @@ const runPacket = async (filename) => {
   const packetStartedAt = Date.now();
   emit({ type: 'packet.started', packetId });
   const thread = codex.startThread({
-    workingDirectory: resolve('.'),
+    workingDirectory: skillSnapshot.skillsRoot,
     skipGitRepoCheck: true,
     sandboxMode: 'read-only',
     networkAccessEnabled: false,
@@ -87,14 +100,18 @@ const runPacket = async (filename) => {
       analysisConcurrency: argumentsValue.concurrency
     })
   });
-  const turn = await thread.run(prompt, { outputSchema: analysisSdkSchema(outputSchema) });
+  const turn = await thread.run(withObservationSkill(prompt), {
+    outputSchema: analysisSdkSchema(outputSchema)
+  });
   const receipt = parseAgentJson(turn.finalResponse, `${packetId} observation receipt`);
+  await verifyV3SoftwareSkills(skillSnapshot);
   const durationMs = Date.now() - packetStartedAt;
   const metadata = {
     packetId,
     durationMs,
     threadId: thread.id,
     usage: turn.usage,
+    skill: { id: skillSnapshot.id, sha256: skillSnapshot.sha256 },
     model: argumentsValue.model,
     reasoningEffort: argumentsValue.reasoningEffort
   };
@@ -156,6 +173,7 @@ const report = {
   concurrency: argumentsValue.concurrency,
   model: argumentsValue.model,
   reasoningEffort: argumentsValue.reasoningEffort,
+  skill: { id: skillSnapshot.id, sha256: skillSnapshot.sha256 },
   packetCount: results.length,
   completedCount: results.filter((result) => result.usage).length,
   failedCount: results.filter((result) => !result.usage).length,

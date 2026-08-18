@@ -5,6 +5,7 @@
   "additionalProperties": false,
   "required": [
     "schemaVersion",
+    "observationMode",
     "packetId",
     "subjects",
     "presences",
@@ -15,7 +16,8 @@
     "coverage"
   ],
   "properties": {
-    "schemaVersion": { "type": "integer", "enum": [1] },
+    "schemaVersion": { "type": "integer", "enum": [2] },
+    "observationMode": { "type": "string", "enum": ["evidence_observation"] },
     "packetId": { "type": "string", "minLength": 1 },
     "subjects": {
       "type": "array",

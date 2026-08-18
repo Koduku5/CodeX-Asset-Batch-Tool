@@ -57,10 +57,16 @@ class AppearanceRecord:
 
     @property
     def can_produce_asset(self) -> bool:
+        """Whether an appearance may continue to downstream qualification.
+
+        Evidence observation deliberately does not decide independent
+        production eligibility.  Direct visual presence is therefore enough
+        to keep the record alive; production later decides include/exclude.
+        """
         return self.presence_mode in {
             PresenceMode.DIRECT,
             PresenceMode.CLEAR_MEDIA,
-        } and self.requires_independent_reference
+        }
 
 
 @dataclass(frozen=True, slots=True)
