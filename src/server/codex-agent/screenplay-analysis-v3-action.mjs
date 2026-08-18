@@ -52,10 +52,22 @@ export async function runScreenplayAnalysisV3Action({
   if (!Array.isArray(expectedEpisodes) || expectedEpisodes.length === 0) {
     throw workerError('ANALYSIS_INPUT_INVALID', 'V3 未读取到冻结集数');
   }
-  await runAssetV3Script({
+  const stageTimings = [];
+  const timeStage = async (name, operation) => {
+    const startedAt = Date.now();
+    emitProgress(`V3 阶段开始：${name}`);
+    try {
+      return await operation();
+    } finally {
+      const elapsedMs = Date.now() - startedAt;
+      stageTimings.push(Object.freeze({ name, elapsedMs }));
+      emitProgress(`V3 阶段完成：${name}，耗时 ${(elapsedMs / 1000).toFixed(1)} 秒`);
+    }
+  };
+  await timeStage('初始化与回滚节点', () => runAssetV3Script({
     projectRoot, command: 'init', runId, payload: { expectedEpisodes }, signal,
     onActivity: resetIdleTimer
-  });
+  }));
   const before = await runAssetV3Script({
     projectRoot, command: 'status', runId, signal, onActivity: resetIdleTimer
   });
@@ -67,7 +79,7 @@ export async function runScreenplayAnalysisV3Action({
   };
   const episodes = expectedEpisodes.filter((episode) => !completed.has(episode));
   emitProgress(`V3 单集事实提取：已完成 ${completed.size}/${expectedEpisodes.length} 集，${episodes.length} 集待处理，最大 ${concurrency} 路并发`);
-  await runAdaptivePool(episodes, async (episode) => {
+  await timeStage('单集事实提取', () => runAdaptivePool(episodes, async (episode) => {
     resetIdleTimer();
     const input = await readEpisodeInput(projectRoot, episode);
     const schema = v3EpisodeResultSchema({ episode, blockIds: input.blockIds });
@@ -99,18 +111,18 @@ export async function runScreenplayAnalysisV3Action({
     }
     emitProgress(`第 ${episode} 集 V3 事实已保存（${completed.size}/${expectedEpisodes.length}）`);
     return episode;
-  }, poolOptions({ concurrency, signal, emitProgress, phase: 'V3 单集事实提取' }));
+  }, poolOptions({ concurrency, signal, emitProgress, phase: 'V3 单集事实提取' })));
 
-  const sealed = await runAssetV3Script({
+  const sealed = await timeStage('封账与候选家族', () => runAssetV3Script({
     projectRoot, command: 'seal', runId, signal, onActivity: resetIdleTimer
-  });
+  }));
   emitProgress(`V3 封账完成：${sealed.familyCount} 个候选家族，${sealed.recallAuditCount} 个无锚点主体进入召回审计`);
-  const auditPreparation = await runAssetV3Script({
+  const auditPreparation = await timeStage('召回审计包生成', () => runAssetV3Script({
     projectRoot, command: 'prepare-recall-audit', runId, signal, onActivity: resetIdleTimer
-  });
+  }));
   const auditIds = auditPreparation.auditIds;
   if (!Array.isArray(auditIds)) throw workerError('ASSET_V3_PIPELINE_FAILED', 'V3 召回审计输入回执无效');
-  await runAdaptivePool(auditIds, async (auditId) => {
+  await timeStage('跨集召回审计', () => runAdaptivePool(auditIds, async (auditId) => {
     const packageInput = await readRecallAuditInput(projectRoot, runId, auditId);
     const schema = v3RecallAuditDecisionSchema(packageInput);
     let validationFailure = null;
@@ -129,17 +141,17 @@ export async function runScreenplayAnalysisV3Action({
       }
     }
     return auditId;
-  }, poolOptions({ concurrency, signal, emitProgress, phase: 'V3 跨集召回审计' }));
-  const auditApplied = await runAssetV3Script({
+  }, poolOptions({ concurrency, signal, emitProgress, phase: 'V3 跨集召回审计' })));
+  const auditApplied = await timeStage('召回审计应用', () => runAssetV3Script({
     projectRoot, command: 'apply-recall-audit', runId, signal, onActivity: resetIdleTimer
-  });
+  }));
   emitProgress(`V3 召回审计完成：${auditIds.length} 个审计包，合并 ${auditApplied.mergedFamilyCount} 个候选家族`);
-  const identityPreparation = await runAssetV3Script({
+  const identityPreparation = await timeStage('身份分区包生成', () => runAssetV3Script({
     projectRoot, command: 'prepare-identity', runId, signal, onActivity: resetIdleTimer
-  });
+  }));
   const familyIds = identityPreparation.familyIds;
   if (!Array.isArray(familyIds)) throw workerError('ASSET_V3_PIPELINE_FAILED', 'V3 身份输入回执无效');
-  await runAdaptivePool(familyIds, async (familyId) => {
+  await timeStage('跨集身份分区', () => runAdaptivePool(familyIds, async (familyId) => {
     const packageInput = await readIdentityInput(projectRoot, runId, familyId);
     const schema = v3IdentityDecisionSchema(packageInput);
     let validationFailure = null;
@@ -158,13 +170,13 @@ export async function runScreenplayAnalysisV3Action({
       }
     }
     return familyId;
-  }, poolOptions({ concurrency, signal, emitProgress, phase: 'V3 跨集身份分区' }));
+  }, poolOptions({ concurrency, signal, emitProgress, phase: 'V3 跨集身份分区' })));
 
-  const entityReceipt = await runAssetV3Script({ projectRoot, command: 'entities', runId, signal, onActivity: resetIdleTimer });
-  const visualPreparation = await runAssetV3Script({ projectRoot, command: 'prepare-visual', runId, signal, onActivity: resetIdleTimer });
+  const entityReceipt = await timeStage('实体化', () => runAssetV3Script({ projectRoot, command: 'entities', runId, signal, onActivity: resetIdleTimer }));
+  const visualPreparation = await timeStage('视觉形态包生成', () => runAssetV3Script({ projectRoot, command: 'prepare-visual', runId, signal, onActivity: resetIdleTimer }));
   const entityIds = visualPreparation.agentEntityIds;
   if (!Array.isArray(entityIds)) throw workerError('ASSET_V3_PIPELINE_FAILED', 'V3 视觉输入回执无效');
-  await runAdaptivePool(entityIds, async (entityId) => {
+  await timeStage('视觉形态分区', () => runAdaptivePool(entityIds, async (entityId) => {
     const packageInput = await readVisualInput(projectRoot, runId, entityId);
     const schema = v3VisualDecisionSchema(packageInput);
     let validationFailure = null;
@@ -183,15 +195,16 @@ export async function runScreenplayAnalysisV3Action({
       }
     }
     return entityId;
-  }, poolOptions({ concurrency, signal, emitProgress, phase: 'V3 视觉形态分区' }));
-  const projection = await runAssetV3Script({ projectRoot, command: 'project', runId, signal, onActivity: resetIdleTimer });
+  }, poolOptions({ concurrency, signal, emitProgress, phase: 'V3 视觉形态分区' })));
+  const projection = await timeStage('影子投影', () => runAssetV3Script({ projectRoot, command: 'project', runId, signal, onActivity: resetIdleTimer }));
   return Object.freeze({
     completed: true, action: 'analyze-screenplay-v3', processedCount: episodes.length,
     summary: `V3 已完成 ${expectedEpisodes.length} 集事实、${familyIds.length} 个身份家族、${entityReceipt.entityCount} 个实体和 ${projection.assetCount} 个影子资产`,
     metrics: Object.freeze({
       runId, familyCount: familyIds.length, recallAuditCount: auditIds.length,
       entityCount: entityReceipt.entityCount, visualAgentEntityCount: entityIds.length,
-      assetCount: projection.assetCount, concurrency
+      assetCount: projection.assetCount, concurrency,
+      stageTimings: Object.freeze(stageTimings)
     })
   });
 }

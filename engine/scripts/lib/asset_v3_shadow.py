@@ -260,8 +260,10 @@ def validate_episode(
             "evidenceBlockIds": evidence, "continuity": continuity, "formHint": form_hint,
         })
         subject_appearance_count[subject_id] += 1
-    if set(subject_ids) != set(subject_appearance_count):
-        raise AssetV3ShadowError("每个 subject 必须至少有一条实际视觉 appearance")
+    # Identity observations and visual asset observations are intentionally
+    # separate. A subject may be mentioned or established by dialogue without
+    # appearing on screen; only subjects with appearances become production
+    # asset candidates downstream.
     coverage = _require_keys(data["coverage"], {"processedBlockIds", "unresolvedBlockIds"}, "coverage")
     processed = _unique_strings(coverage["processedBlockIds"], "coverage.processedBlockIds")
     unresolved = coverage["unresolvedBlockIds"]
@@ -851,6 +853,7 @@ class V3ShadowStore:
                     "familyId": family_id, "partitionId": partition["partitionId"],
                     "memberSubjectIds": partition["memberSubjectIds"], "canonicalSubjectId": partition["canonicalSubjectId"],
                     "category": next(iter(categories)), "unresolved": bool(set(partition["memberSubjectIds"]) & set(unresolved)),
+                    "visuallyPresent": any(subject_meta[item]["appearanceCount"] > 0 for item in partition["memberSubjectIds"]),
                 })
         entities.sort(key=lambda item: min((subject_meta[member]["episode"], member) for member in item["memberSubjectIds"]))
         for index, entity in enumerate(entities, start=1):
@@ -875,6 +878,8 @@ class V3ShadowStore:
                     facts_by_subject[prefix + fact["subjectId"]].append({**fact, "episode": episode["episode"]})
         pending = []
         for entity in entities_doc["entities"]:
+            if entity.get("visuallyPresent") is not True:
+                continue
             timeline = sorted(
                 [appearance for subject in entity["memberSubjectIds"] for appearance in by_subject[subject]],
                 key=lambda item: (item["episode"], item["presentationOrder"], item["globalAppearanceId"]),
@@ -958,6 +963,8 @@ class V3ShadowStore:
         design_inputs = []
         serial = 0
         for entity in entities_doc["entities"]:
+            if entity.get("visuallyPresent") is not True:
+                continue
             entity_id = entity["entityId"]
             current = plan[entity_id]
             if current["auto"]:

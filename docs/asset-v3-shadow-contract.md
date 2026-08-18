@@ -42,6 +42,7 @@ V3 目前是独立验证器，不读取或写入正式资产累计记录、Excel
 - `facts`：每条有 `factId`、`kind`、`subjectId`、`predicate`、`statement`、`evidenceBlockIds`。`kind` 只用于路由，命题内容由 `predicate + statement` 保存，避免将剧本事实压缩成固定维度。
 - `subjects`：局部主体，有生产类别、逐称呼证据、身份事实引用和视觉出现证据；它不是跨集实体。
 - `appearances`：实际视觉出现，有顺序、视觉事实、连续性和 `formHint`。`formHint` 仅为本地优先规则提供输入，不决定跨集身份。
+- 只在对白、档案或转述中被确认的身份主体允许没有 `appearance`；它保留在身份账本中，但只有所在实体至少包含一次实际视觉出现时才进入视觉形态和制作资产投影。
 - `coverage`：两组 blockId 必须不重叠、并集等于冻结原文全部 blockId。未能判定的原文必须显式进入 `unresolvedBlockIds`，不能静默消失。
 
 ## 不可违反的边界

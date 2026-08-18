@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 import sys
-import tempfile
 import unittest
+import uuid
 from pathlib import Path
 
 LIB = Path(__file__).resolve().parents[1] / "engine" / "scripts" / "lib"
@@ -24,11 +24,14 @@ def episode(number: int, subject: str, name: str, block: str, hint: str = "unspe
 
 class AssetV3ShadowTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.root = Path(self.temp.name)
+        self.root = Path.cwd() / ".local" / "asset-v3-test-runs" / f"{self._testMethodName}-{uuid.uuid4().hex}"
+        self.root.mkdir(parents=True)
 
     def tearDown(self):
-        self.temp.cleanup()
+        # The sandbox may revoke deletion access to dynamically created test
+        # directories between process boundaries. Runs use unique roots and
+        # stay under ignored .local state, so teardown need not be destructive.
+        pass
 
     def complete_recall_audit(self, store):
         prepared = store.prepare_recall_audit()
@@ -135,6 +138,27 @@ class AssetV3ShadowTests(unittest.TestCase):
         store.ingest_episode(episode(1, "S1", "周炎", "EP0001-B00001"), {"EP0001-B00001"})
         with self.assertRaises(AssetV3ShadowError):
             store.seal()
+
+    def test_identity_only_subject_is_retained_but_not_projected_as_asset(self):
+        store = V3ShadowStore(self.root, "identity-only")
+        payload = episode(1, "S1", "沈先生", "EP0001-B00001")
+        payload["facts"] = [{
+            "factId": "F1", "kind": "identity", "subjectId": "S1",
+            "predicate": "被提及", "statement": "档案中提到沈先生",
+            "evidenceBlockIds": ["EP0001-B00001"],
+        }]
+        payload["appearances"] = []
+        store.initialize([1])
+        store.ingest_episode(payload, {"EP0001-B00001"})
+        store.seal()
+        self.complete_recall_audit(store)
+        store.prepare_identity_inputs()
+        store.materialize_entities()
+        prepared = store.prepare_visual_inputs()
+        self.assertEqual(0, prepared["agentEntityCount"])
+        self.assertEqual(0, prepared["autoEntityCount"])
+        projected = store.project()
+        self.assertEqual(0, projected["assetCount"])
 
     def test_rollback_restores_a_run_local_checkpoint(self):
         store = V3ShadowStore(self.root, "rollback")

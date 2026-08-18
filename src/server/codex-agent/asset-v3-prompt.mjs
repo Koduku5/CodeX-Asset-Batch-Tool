@@ -3,6 +3,7 @@ export const v3EpisodeFactsPrompt = ({ rawEpisode }) => `使用 $ka-episode-asse
 这不是旧候选资产表。先提取带原文 blockId 的原子剧本事实，再提取局部主体与实际视觉出现：
 - subject 只代表本集对象，不能假定跨集身份；
 - appearance 只记录对象实际出现在画面中，提及或对白不够；
+- 仅由对白、档案或转述建立的身份主体可以没有 appearance；不要为了满足结构而伪造视觉出现；
 - visualFactIds 只能引用 visual_state / visual_transition；
 - formHint 只描述本集原文是否明确支持同形态、新制作形态或仍有歧义，不能依据猜测；
 - processedBlockIds 与 unresolvedBlockIds 必须不重叠并完整覆盖本集全部 block。
