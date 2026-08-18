@@ -22,6 +22,7 @@ from engine.asset_evidence_compiler.production_materialization import (
 )
 from engine.asset_evidence_compiler.store import EvidenceStore
 from engine.asset_evidence_compiler.visual_case_builder import build_visual_cases
+from engine.asset_evidence_compiler.review_cases import build_review_cases
 from engine.asset_evidence_compiler.visual_form_validation import (
     validate_visual_form_receipt,
 )
@@ -239,6 +240,30 @@ class PostResolutionPipelineTest(unittest.TestCase):
                 {row["appearanceId"] for row in cases[0]["appearances"]},
                 {"EP001-P001:shen-visible", "EP001-P001:shen-voice", "EP002-P001:shen-visible"},
             )
+            store.close()
+
+    def test_review_cases_are_client_decision_cards_not_pair_rows(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            store = EvidenceStore(Path(temporary))
+            store.initialize()
+            store.connection.execute(
+                "INSERT INTO human_components VALUES (?, ?, ?)",
+                ["entity-run", "RC-0001", json.dumps([{
+                    "leftId": "EP001:gray-man", "rightId": "EP003:man",
+                    "relation": "ambiguous", "evidenceBlockIds": ["B1"],
+                }])],
+            )
+            store.connection.execute(
+                "INSERT INTO visual_human_components VALUES (?, ?, ?)",
+                ["form-run", "VF-1", json.dumps([{
+                    "itemId": "appearance-group", "reason": "服装事实冲突", "evidenceBlockIds": ["B2"],
+                }])],
+            )
+            cases, report = build_review_cases(store, entity_run_id="entity-run", form_run_id="form-run")
+            self.assertEqual(report.case_count, 2)
+            self.assertEqual(cases[0]["question"], "这些出现和称呼，是同一个人吗？")
+            self.assertEqual(cases[0]["options"][0]["caseOptionId"], "same")
+            self.assertEqual(cases[1]["options"][1]["caseOptionId"], "new_form")
             store.close()
 
     def test_production_materialization_keeps_design_proposals_out_of_facts(self) -> None:
