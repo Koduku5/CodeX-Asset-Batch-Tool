@@ -282,6 +282,7 @@ class ObservationInputTest(unittest.TestCase):
         }]
         Draft202012Validator(observation_delta_v2_schema(packet_dict)).validate(wire)
         receipt = rehydrate_delta_v2_receipt(wire, packet_dict)
+        validate_observation_receipt(receipt, packet_dict)
         presence = next(row for row in receipt["presences"] if row["visualFacts"])
         self.assertEqual(
             presence["visualFacts"],
@@ -297,6 +298,7 @@ class ObservationInputTest(unittest.TestCase):
         contextual = deepcopy(wire)
         contextual["h"][0]["p"][0]["q"][0]["d"] = "interaction"
         contextual_receipt = rehydrate_delta_v2_receipt(contextual, packet_dict)
+        validate_observation_receipt(contextual_receipt, packet_dict)
         contextual_presence = next(
             row for row in contextual_receipt["presences"] if row["visualFacts"]
         )

@@ -49,7 +49,7 @@ from .visual_form_prompt import build_visual_form_prompt
 from .visual_form_validation import validate_visual_form_receipt
 
 
-ENGINE_VERSION = "asset-engine-v1-wire-v2-contract-v6"
+ENGINE_VERSION = "asset-engine-v1-wire-v2-contract-v7"
 PAIR_MODEL_VERSION = "splink-seeded-v1"
 PAIR_INPUT_VERSION = "aec-pair-v1"
 ENTITY_RUN_SUFFIX = "identity"

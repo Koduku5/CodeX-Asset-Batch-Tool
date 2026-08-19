@@ -216,6 +216,7 @@
       "required": ["dimension", "statement", "evidenceBlockIds"],
       "properties": {
         "dimension": { "type": "string", "minLength": 1 },
+        "formRelevant": { "type": "boolean" },
         "statement": { "type": "string", "minLength": 1 },
         "evidenceBlockIds": { "$ref": "#/$defs/evidenceIds" }
       }
