@@ -772,6 +772,10 @@ def advance_stage(
         existing_items = _stage_items(store, run_id, stage)
         if existing_items or (prepared_key and _has_checkpoint(store, run_id, prepared_key)):
             if stage == "production" and existing_items:
+                pending_item_ids = {
+                    item["itemId"] for item in existing_items
+                    if item["status"] == "PENDING"
+                }
                 batches = build_production_batches(
                     store,
                     entity_run_id=f"{run_id}:{ENTITY_RUN_SUFFIX}",
@@ -780,6 +784,7 @@ def advance_stage(
                 rows = [
                     (batch["batchId"], build_production_prompt(batch), batch, True)
                     for batch in batches
+                    if batch["batchId"] in pending_item_ids
                 ]
                 _prepare_stage_items(
                     store, run_id, stage, rows, refresh_pending_input=True,
