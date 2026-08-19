@@ -54,7 +54,7 @@ if (sourceManifest.observationMode !== 'evidence_observation') {
   throw new Error('Input parse run does not use the high-recall observation contract');
 }
 const observationContract = sourceManifest.observationContract ?? 'full_v2';
-if (!['full_v2', 'delta_v1'].includes(observationContract)) {
+if (!['full_v2', 'delta_v1', 'delta_v2'].includes(observationContract)) {
   throw new Error(`Unsupported Observation contract: ${observationContract}`);
 }
 const runId = `observation-${String(sourceManifest.sourceSha256 ?? '').slice(0, 16)}`;
@@ -77,9 +77,11 @@ const withObservationSkill = (prompt) => withClosedNativeSkillTaskBoundary(promp
   skillId: 'ka-episode-asset-analysis', resources: nativeSkillResources
 });
 const schemaPath = resolve(
-  observationContract === 'delta_v1'
-    ? 'engine/asset_evidence_compiler/observation-delta-receipt.schema.json'
-    : 'engine/asset_evidence_compiler/observation-receipt.schema.json'
+  observationContract === 'full_v2'
+    ? 'engine/asset_evidence_compiler/observation-receipt.schema.json'
+    : observationContract === 'delta_v1'
+      ? 'engine/asset_evidence_compiler/observation-delta-receipt.schema.json'
+      : 'engine/asset_evidence_compiler/observation-delta-v2-receipt.schema.json'
 );
 const rawSchema = JSON.parse(await readFile(schemaPath, 'utf8'));
 const { $schema: _schemaDialect, title: _schemaTitle, ...schemaCore } = rawSchema;

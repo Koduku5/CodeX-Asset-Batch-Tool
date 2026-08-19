@@ -34,6 +34,7 @@
 - 一个主体只输出一次 observation；其 appearance、视觉事实、别名与身份锚点嵌入该 observation。不要重复主体总证据；确有仅表明该主体被提到但无其他结构化事实的 block 才写 `mentionBlockOrdinals`。
 - 若满足“可见实例优先”，先输出群体体系 observation，再按原文可区分顺序输出各实例 observation，并为每个实例输出 `member_of` relation；不得把多个实例压成一个带人数名称的 subject。
 - 紧凑模式不改变召回标准：直接可见的主体、物件、服装、容器、固定设施与空间仍必须有 direct/clear_media appearance。它只是将可确定的机械字段下放给本地代码。
+- 当调用参数为 `engineMode: observation_delta_v2` 时，调用方的 wire schema 使用缩写键；只按 schema 填写。`b` 是 block 序号数组，`q` 是最短可比较原文短语。事实、关系、变化只输出其类型/谓词、主体键和 `b`，不得复述原文；本地会使用对应 block 原文回填 statement。排除项只输出名称与 `b`，理由由本地审计层补齐。
 
 ## 事实与形态证据
 

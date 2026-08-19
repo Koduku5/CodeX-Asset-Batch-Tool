@@ -6,6 +6,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from .observation_delta_prompt import build_observation_delta_prompt
+from .observation_delta_v2_prompt import build_observation_delta_v2_prompt
 from .observation_prompt import build_observation_prompt
 from .rule_snapshot import snapshot_rule_sources
 from .screenplay_parser import build_scene_packets, parse_screenplay_markdown
@@ -18,7 +19,7 @@ def main() -> int:
     parser.add_argument("--max-characters", type=int, default=8_000)
     parser.add_argument("--skills-root", type=Path)
     parser.add_argument(
-        "--observation-contract", choices=["full_v2", "delta_v1"], default="full_v2",
+        "--observation-contract", choices=["full_v2", "delta_v1", "delta_v2"], default="full_v2",
         help="full_v2 preserves the legacy Observation output; delta_v1 is the compact B contract.",
     )
     arguments = parser.parse_args()
@@ -36,11 +37,11 @@ def main() -> int:
             json.dumps(asdict(packet), ensure_ascii=False, indent=2),
             encoding="utf-8",
         )
-        prompt = (
-            build_observation_prompt(packet)
-            if arguments.observation_contract == "full_v2"
-            else build_observation_delta_prompt(packet)
-        )
+        prompt = {
+            "full_v2": build_observation_prompt,
+            "delta_v1": build_observation_delta_prompt,
+            "delta_v2": build_observation_delta_v2_prompt,
+        }[arguments.observation_contract](packet)
         (prompt_directory / f"{packet.packet_id}.txt").write_text(
             prompt,
             encoding="utf-8",
