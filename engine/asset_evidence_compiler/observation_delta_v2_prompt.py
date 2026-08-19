@@ -23,7 +23,7 @@ def build_observation_delta_v2_prompt(packet: ScenePacket) -> str:
 - `h` 只能按 seed key 补别名、身份锚点、视觉 cue 或额外 appearance，不含可改写 seed 的字段；
 - `y` 只给 `z` 中类别码为 `u` 的 actor seed 补 character/creature/extra 分类；
 - `o` 只能创建 key 以 `new_` 开头的新主体，严禁把 seed 放进 `o`，也不得另起 key 复制同场 seed。
-事实、关系和事件可直接引用 seed key 或 new subject key。
+事实、关系和事件可直接引用 seed key 或 new subject key；它们没有记录 ID，记录 ID 由本地按数组顺序生成。`a` 只能放被原文证明为该主体稳定称呼的别名；“今晚都可这样叫”“临时称呼”“所有戴某物的人都可这样叫”一类语境化或共用称呼绝不能放进 `a`。音效、OS、电话、广播和其他仅声音证据不得放入 `p`，它们不产生视觉 appearance。
 
 逐块扫描 `script`：补齐 seed 以外所有实际可见主体、物件、服装、容器、固定设施，以及必要关系、视觉事实和变化事件。声音/提及不产 appearance；可区分群体逐实例并以 `member_of` 连接。每个新建或增强 observation 必须有支持证据；所有 block 必须处理或列入 `u`，不得用虚构主体闭合 coverage。
 

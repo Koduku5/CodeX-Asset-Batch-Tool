@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import tempfile
 import unittest
+from copy import deepcopy
 from pathlib import Path
 
 from jsonschema import Draft202012Validator, ValidationError
@@ -252,7 +253,7 @@ class ObservationInputTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "reserved seed key"):
             rehydrate_delta_v2_receipt(illegal, packet_dict)
 
-    def test_shared_event_salutation_is_not_accepted_as_stable_alias(self) -> None:
+    def test_shared_event_salutation_is_audited_but_not_accepted_as_stable_alias(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             source = Path(temporary) / "salutation.md"
             source.write_text(
@@ -288,8 +289,51 @@ class ObservationInputTest(unittest.TestCase):
             "a": [{"t": "鸦先生", "b": alias_evidence}],
             "i": [], "m": man_seed["evidenceOrdinals"], "p": [],
         }]
-        with self.assertRaisesRegex(ValueError, "contextual/shared salutation"):
-            rehydrate_delta_v2_receipt(wire, packet_dict)
+        receipt = rehydrate_delta_v2_receipt(wire, packet_dict)
+        man = next(row for row in receipt["subjects"] if row["subjectKey"] == man_seed["key"])
+        self.assertEqual(man["aliases"], [])
+        self.assertEqual(receipt["exclusions"][0]["item"], "别名：鸦先生")
+
+    def test_local_engine_owns_fact_relation_and_event_record_keys(self) -> None:
+        packet = self._packet()
+        packet_dict = {
+            "packet_id": packet.packet_id,
+            "episode": packet.episode,
+            "scene_ids": list(packet.scene_ids),
+            "block_ids": list(packet.block_ids),
+            "text": packet.text,
+            "structure_hints": list(packet.structure_hints),
+            "block_metadata": list(packet.block_metadata),
+            "scene_metadata": list(packet.scene_metadata),
+        }
+        seeds = build_deterministic_seeds(packet)
+        actor = next(row for row in seeds if row["domain"] == "actor")
+        place = next(row for row in seeds if row["domain"] == "place")
+        wire = _empty_wire(packet.packet_id)
+        wire["f"] = [
+            {"t": "identity", "s": actor["key"], "p": "matching_fields", "b": actor["evidenceOrdinals"]},
+            {"t": "identity", "s": actor["key"], "p": "matching_fields", "b": actor["evidenceOrdinals"]},
+        ]
+        wire["r"] = [
+            {"s": actor["key"], "p": "spatial", "t": place["key"], "b": actor["evidenceOrdinals"]},
+            {"s": actor["key"], "p": "spatial", "t": place["key"], "b": actor["evidenceOrdinals"]},
+        ]
+        wire["e"] = [
+            {"s": actor["key"], "c": "minor_transient", "b": actor["evidenceOrdinals"]},
+            {"s": actor["key"], "c": "minor_transient", "b": actor["evidenceOrdinals"]},
+        ]
+        Draft202012Validator(observation_delta_v2_schema(packet_dict)).validate(wire)
+        receipt = rehydrate_delta_v2_receipt(wire, packet_dict)
+        self.assertEqual([row["factKey"] for row in receipt["facts"]], ["wire:fact:1", "wire:fact:2"])
+        self.assertEqual(
+            [row["relationKey"] for row in receipt["relations"][:2]],
+            ["wire:relation:1", "wire:relation:2"],
+        )
+        self.assertEqual([row["eventKey"] for row in receipt["changeEvents"]], ["wire:event:1", "wire:event:2"])
+        invalid = deepcopy(wire)
+        invalid["f"][0]["k"] = "matching_fields"
+        with self.assertRaises(ValidationError):
+            Draft202012Validator(observation_delta_v2_schema(packet_dict)).validate(invalid)
 
     def test_appearance_cannot_cross_scenes_or_use_audio_only_evidence(self) -> None:
         packet = self._packet()
@@ -333,8 +377,11 @@ class ObservationInputTest(unittest.TestCase):
             "a": [], "i": [], "m": [second_scene_audio],
             "p": [{"b": [second_scene_audio], "m": "direct", "q": []}],
         }]
-        with self.assertRaisesRegex(ValueError, "incompatible"):
-            rehydrate_delta_v2_receipt(audio_only, packet_dict)
+        receipt = rehydrate_delta_v2_receipt(audio_only, packet_dict)
+        self.assertFalse(any(
+            row["subjectKey"] == "new_steps" for row in receipt["presences"]
+        ))
+        self.assertEqual(receipt["exclusions"][0]["item"], "视觉出现：new_steps")
 
     def test_visible_media_and_audio_carriers_remain_direct_objects(self) -> None:
         packet = self._packet()
@@ -384,8 +431,11 @@ class ObservationInputTest(unittest.TestCase):
             "a": [], "i": [], "m": [media_action],
             "p": [{"b": [media_action], "m": "direct", "q": []}],
         }]
-        with self.assertRaisesRegex(ValueError, "poster_person.*incompatible"):
-            rehydrate_delta_v2_receipt(media_actor, packet_dict)
+        receipt = rehydrate_delta_v2_receipt(media_actor, packet_dict)
+        self.assertFalse(any(
+            row["subjectKey"] == "new_poster_person" for row in receipt["presences"]
+        ))
+        self.assertEqual(receipt["exclusions"][0]["item"], "视觉出现：new_poster_person")
 
 
 if __name__ == "__main__":

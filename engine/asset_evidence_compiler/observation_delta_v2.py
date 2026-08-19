@@ -87,12 +87,12 @@ def _source_text(ordinals: list[int], text_by_ordinal: dict[int, str]) -> str:
     return " ".join(text_by_ordinal[value] for value in ordinals).strip()
 
 
-def _reject_contextual_alias(
+def _contextual_alias_reason(
     alias_text: str,
     ordinals: list[int],
     text_by_ordinal: dict[int, str],
     packet: dict[str, Any],
-) -> None:
+) -> str | None:
     blocks = list(packet.get("block_metadata") or [])
     evidence_scene = {
         blocks[value - 1].get("scene_id")
@@ -108,10 +108,11 @@ def _reject_contextual_alias(
     ]
     context = _source_text(context_ordinals, text_by_ordinal)
     if any(pattern.search(context) for pattern in _CONTEXTUAL_ALIAS_PATTERNS):
-        raise ValueError(
-            f"alias {alias_text!r} is explicitly a contextual/shared salutation, "
-            "not a stable same-entity surface"
+        return (
+            f"“{alias_text}”在原文中被明确限定为语境化/共用称呼，"
+            "不能作为稳定同一实体别名。"
         )
+    return None
 
 
 def rehydrate_delta_v2_receipt(wire: dict[str, Any], packet: dict[str, Any]) -> dict[str, Any]:
@@ -124,6 +125,7 @@ def rehydrate_delta_v2_receipt(wire: dict[str, Any], packet: dict[str, Any]) -> 
     subjects_by_key: dict[str, dict[str, Any]] = {}
     presences: list[dict[str, Any]] = []
     presence_counts: dict[str, int] = defaultdict(int)
+    local_exclusions: list[dict[str, Any]] = []
     seeds = build_deterministic_seeds(packet)
     seed_by_key = {seed["key"]: seed for seed in seeds}
     for seed in seeds:
@@ -149,7 +151,16 @@ def rehydrate_delta_v2_receipt(wire: dict[str, Any], packet: dict[str, Any]) -> 
         aliases = []
         for alias in row["a"]:
             alias_ids = _ids(alias["b"], by_ordinal)
-            _reject_contextual_alias(alias["t"], alias["b"], text_by_ordinal, packet)
+            rejection_reason = _contextual_alias_reason(
+                alias["t"], alias["b"], text_by_ordinal, packet
+            )
+            if rejection_reason:
+                local_exclusions.append({
+                    "item": f"别名：{alias['t']}",
+                    "reason": rejection_reason,
+                    "evidenceBlockIds": alias_ids,
+                })
+                continue
             aliases.append({"text": alias["t"], "evidenceBlockIds": alias_ids})
             references[subject_key].update(alias["b"])
         anchors = []
@@ -170,14 +181,29 @@ def rehydrate_delta_v2_receipt(wire: dict[str, Any], packet: dict[str, Any]) -> 
     ) -> None:
         for appearance in row["p"]:
             evidence_ids = _ids(appearance["b"], by_ordinal)
+            try:
+                scene_id = validate_appearance_evidence(
+                    packet,
+                    subject_key=subject_key,
+                    subject_domain=subject_domain,
+                    presence_mode=appearance["m"],
+                    ordinals=appearance["b"],
+                )
+            except ValueError as error:
+                # The compiler is authoritative about an audio-only block.  Keeping
+                # this model atom would create a false visual asset, whereas
+                # discarding it preserves the already-recorded voice/mention fact.
+                # Other structural violations (for example cross-scene evidence)
+                # remain fail-closed and get the bounded semantic repair attempt.
+                if "incompatible with compiler visibility" not in str(error):
+                    raise
+                local_exclusions.append({
+                    "item": f"视觉出现：{subject_key}",
+                    "reason": "引用仅支持声音或非视觉呈现，不能建立视觉 appearance。",
+                    "evidenceBlockIds": evidence_ids,
+                })
+                continue
             references[subject_key].update(appearance["b"])
-            scene_id = validate_appearance_evidence(
-                packet,
-                subject_key=subject_key,
-                subject_domain=subject_domain,
-                presence_mode=appearance["m"],
-                ordinals=appearance["b"],
-            )
             if seed is not None and scene_id != seed["sceneId"]:
                 raise ValueError(
                     f"deterministic seed appearance escapes its scene: {subject_key}"
@@ -290,21 +316,23 @@ def rehydrate_delta_v2_receipt(wire: dict[str, Any], packet: dict[str, Any]) -> 
             "evidenceBlockIds": _ids(seed["evidenceOrdinals"], by_ordinal),
         })
     facts = []
-    for fact in wire["f"]:
+    for fact_index, fact in enumerate(wire["f"], 1):
         if fact["s"] is not None:
             references[fact["s"]].update(fact["b"])
         facts.append({
-            "factKey": fact["k"], "kind": fact["t"], "subjectKey": fact["s"],
+            "factKey": f"wire:fact:{fact_index}",
+            "kind": fact["t"], "subjectKey": fact["s"],
             "predicate": fact["p"],
             "statement": f"{fact['p']}：{_source_text(fact['b'], text_by_ordinal)}",
             "evidenceBlockIds": _ids(fact["b"], by_ordinal),
         })
     relations = []
-    for relation in wire["r"]:
+    for relation_index, relation in enumerate(wire["r"], 1):
         references[relation["s"]].update(relation["b"])
         references[relation["t"]].update(relation["b"])
         relations.append({
-            "relationKey": relation["k"], "sourceSubjectKey": relation["s"],
+            "relationKey": f"wire:relation:{relation_index}",
+            "sourceSubjectKey": relation["s"],
             "predicate": relation["p"], "targetSubjectKey": relation["t"],
             "statement": (
                 f"{relation['p']}：{_source_text(relation['b'], text_by_ordinal)}"
@@ -334,10 +362,11 @@ def rehydrate_delta_v2_receipt(wire: dict[str, Any], packet: dict[str, Any]) -> 
         })
         relation_triples.add(triple)
     events = []
-    for event in wire["e"]:
+    for event_index, event in enumerate(wire["e"], 1):
         references[event["s"]].update(event["b"])
         events.append({
-            "eventKey": event["k"], "subjectKey": event["s"], "changeKind": event["c"],
+            "eventKey": f"wire:event:{event_index}",
+            "subjectKey": event["s"], "changeKind": event["c"],
             "statement": f"{event['c']}：{_source_text(event['b'], text_by_ordinal)}",
             "evidenceBlockIds": _ids(event["b"], by_ordinal),
         })
@@ -357,7 +386,7 @@ def rehydrate_delta_v2_receipt(wire: dict[str, Any], packet: dict[str, Any]) -> 
         "exclusions": [{
             "item": row["i"], "reason": "仅作为非视觉审计项；证据见原文。",
             "evidenceBlockIds": _ids(row["b"], by_ordinal),
-        } for row in wire["x"]],
+        } for row in wire["x"]] + local_exclusions,
         "coverage": [{
             "blockId": block_id, "status": "unresolved" if ordinal in unresolved else "processed",
             "note": None,
