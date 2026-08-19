@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import tempfile
+from copy import deepcopy
 from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
@@ -100,25 +101,55 @@ def _production_output_schema(batch: dict[str, Any]) -> dict[str, Any]:
 
     schema = _read_schema("production")
     entity_ids = [str(entity_id) for entity_id in batch["entityIds"]]
-    form_ids = sorted({
-        str(form["formId"])
-        for entity in batch["entities"]
-        for form in entity["forms"]
-        if form["formKind"] == "explicit"
-    })
     properties = schema["properties"]
     properties["batchId"] = {"type": "string", "enum": [batch["batchId"]]}
-    decision_properties = properties["decisions"]["items"]["properties"]
-    decision_properties["entityId"] = {"type": "string", "enum": entity_ids}
-    decision_properties["productionFormIds"]["items"] = {
-        "type": "string", "enum": form_ids,
-    }
-    decision_properties["suppressIntoEntityId"] = {
-        "type": ["string", "null"], "enum": [*entity_ids, None],
-    }
+    decision_template = properties["decisions"]["items"]
+    decision_variants: list[dict[str, Any]] = []
+    all_evidence_indexes: set[int] = set()
+    for entity in batch["entities"]:
+        entity_id = str(entity["entityId"])
+        form_ids = sorted(
+            str(form["formId"])
+            for form in entity["forms"]
+            if form["formKind"] == "explicit"
+        )
+        evidence_indexes = sorted(
+            int(evidence["evidenceIndex"])
+            for evidence in entity.get("evidence", [])
+        )
+        all_evidence_indexes.update(evidence_indexes)
+        variant = deepcopy(decision_template)
+        decision_properties = variant["properties"]
+        # The discriminator makes the other fields scoped to the selected
+        # entity. A single batch-wide enum only prevents invented IDs; it does
+        # not prevent an otherwise valid evidence index from entity B being
+        # attached to entity A.
+        decision_properties["entityId"] = {"type": "string", "enum": [entity_id]}
+        decision_properties["productionFormIds"]["items"] = (
+            {"type": "string", "enum": form_ids}
+            if form_ids else False
+        )
+        decision_properties["evidenceIndexes"]["items"] = (
+            {"type": "integer", "enum": evidence_indexes}
+            if evidence_indexes else False
+        )
+        decision_properties["suppressIntoEntityId"] = {
+            "type": ["string", "null"],
+            "enum": [candidate for candidate in entity_ids if candidate != entity_id] + [None],
+        }
+        decision_variants.append(variant)
+    properties["decisions"]["items"] = {"oneOf": decision_variants}
     properties["unresolved"]["items"]["properties"]["entityIds"]["items"] = {
         "type": "string", "enum": entity_ids,
     }
+    # An unresolved component can name several entities. Its evidence index
+    # therefore has to be the union of those entities' indexes here; the
+    # local semantic validator additionally checks the exact selected subset
+    # before it is accepted into DuckDB.
+    properties["unresolved"]["items"]["properties"]["evidenceIndexes"]["items"] = (
+        {"type": "integer", "enum": sorted(all_evidence_indexes)}
+        if all_evidence_indexes else False
+    )
     return schema
 
 
@@ -437,6 +468,19 @@ def _stage_input_descriptors(items: Iterable[dict[str, Any]]) -> list[dict[str, 
     ]
 
 
+def _stage_descriptors(items: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Return the transport-safe stage manifest, never prompts or source text."""
+
+    return [
+        {
+            "itemId": item["itemId"],
+            "inputSha256": item["inputSha256"],
+            "status": item["status"],
+        }
+        for item in items
+    ]
+
+
 def _assert_stage_complete(store: EvidenceStore, run_id: str, stage: str) -> None:
     pending = store.connection.execute(
         "SELECT item_id FROM stage_items WHERE run_id = ? AND stage = ? AND status = 'PENDING' "
@@ -645,13 +689,34 @@ def _record_agent_receipt(
         [store.next_commit_seq(), run_id, stage, item_id],
     )
     timing = timing if isinstance(timing, dict) else {}
+    # A stage receipt arrives after an Agent call, but the worker already knows
+    # when that call was started and finished.  Persist those timestamps rather
+    # than two copies of the commit time: otherwise a concurrent run has no
+    # auditable wall-clock trace and its throughput cannot be reconstructed.
+    def timing_timestamp(field: str) -> datetime | None:
+        value = timing.get(field)
+        if not isinstance(value, str) or not value.strip():
+            return None
+        try:
+            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        if parsed.tzinfo is not None:
+            parsed = parsed.astimezone(timezone.utc).replace(tzinfo=None)
+        return parsed
+
+    started_at = timing_timestamp("startedAt")
+    finished_at = timing_timestamp("finishedAt")
+    if started_at is not None and finished_at is not None and finished_at < started_at:
+        raise ValueError("Agent timing finishedAt precedes startedAt")
     event_id = f"{run_id}:{stage}:{item_id}"
     store.connection.execute(
         "INSERT OR REPLACE INTO stage_events "
         "(event_id, run_id, packet_id, episode, stage, started_at, finished_at, "
         "agent_seconds, input_tokens, output_tokens, retry_count, details) "
-        "VALUES (?, ?, ?, NULL, ?, current_timestamp, current_timestamp, ?, ?, ?, ?, ?)",
+        "VALUES (?, ?, ?, NULL, ?, coalesce(?, current_timestamp), coalesce(?, current_timestamp), ?, ?, ?, ?, ?)",
         [event_id, run_id, item_id if stage == "observation" else None, stage,
+         started_at, finished_at,
          max(0.0, float(timing.get("agentSeconds", 0))),
          max(0, int(timing.get("inputTokens", 0))),
          max(0, int(timing.get("outputTokens", 0))),
@@ -668,7 +733,7 @@ def commit_stage_item(
     *,
     skills_root: str | Path | None = None,
 ) -> dict[str, Any]:
-    project, compilation, run, _, store = _open_current(project_root, skills_root=skills_root)
+    project, compilation, run, paths, store = _open_current(project_root, skills_root=skills_root)
     try:
         items = {row["itemId"]: row for row in _stage_items(store, run["runId"], stage)}
         item = items.get(item_id)
@@ -679,6 +744,21 @@ def commit_stage_item(
         receipt = envelope.get("receipt")
         if not isinstance(receipt, dict):
             raise ValueError("Agent receipt must be an object")
+        payload_sha256 = _sha256(receipt)
+        # The Agent response is durable before any validation or DuckDB write.
+        # If the writer crashes, the exact same input-bound receipt can be
+        # replayed locally without spending another SDK call.
+        receipt_path = paths.receipts / stage / f"{item_id}.{payload_sha256}.json"
+        _atomic_json(receipt_path, {
+            "schemaVersion": 1,
+            "runId": run["runId"],
+            "stage": stage,
+            "itemId": item_id,
+            "inputSha256": item["inputSha256"],
+            "payloadSha256": payload_sha256,
+            "receipt": receipt,
+            "timing": envelope.get("timing") if isinstance(envelope.get("timing"), dict) else {},
+        })
         business = item["payload"]["businessPayload"]
         Draft202012Validator(item["payload"]["outputSchema"]).validate(receipt)
         report: object
@@ -793,7 +873,7 @@ def advance_stage(
             return {
                 "ok": True, "runId": run_id, "stage": stage,
                 "resumed": True,
-                "items": _stage_input_descriptors(existing_items),
+                "items": _stage_descriptors(existing_items),
             }
         if stage == "exclusion":
             _assert_stage_complete(store, run_id, "observation")
@@ -863,7 +943,7 @@ def advance_stage(
         return {
             "ok": True, "runId": run_id, "stage": stage,
             "resumed": False,
-            "items": _stage_input_descriptors(_stage_items(store, run_id, stage)),
+            "items": _stage_descriptors(_stage_items(store, run_id, stage)),
         }
     finally:
         store.close()

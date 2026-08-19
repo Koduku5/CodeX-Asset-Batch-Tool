@@ -59,7 +59,8 @@ test('new extraction action runs all stages and serializes local commits', async
       skillsRoot: 'C:/skills',
       episodeAssetSkillPath: 'C:/skills/episode/SKILL.md',
       episodeAssetReferencePaths: ['C:/skills/episode/references/all.md'],
-      episodeAssetObservationReferencePaths: ['C:/skills/episode/references/observation.md']
+      episodeAssetObservationReferencePaths: ['C:/skills/episode/references/observation.md'],
+      episodeAssetProductionReferencePaths: ['C:/skills/episode/references/production.md']
     },
     concurrency: 3,
     codex: {},
@@ -93,7 +94,7 @@ test('new extraction action runs all stages and serializes local commits', async
   assert.deepEqual(
     referencesByPrompt.find(({ prompt }) => prompt.startsWith('production:'))
       .strictSkillReferencePaths,
-    ['C:/skills/episode/references/all.md']
+    ['C:/skills/episode/references/production.md']
   );
   assert.deepEqual(
     referencesByPrompt.map(({ outputSchema, sdkOutputSchema }) => ({ outputSchema, sdkOutputSchema })),

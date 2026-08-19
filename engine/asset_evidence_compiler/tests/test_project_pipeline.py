@@ -77,17 +77,27 @@ class ProjectPipelineTest(unittest.TestCase):
             "entities": [
                 {"entityId": "ENT-A", "forms": [
                     {"formId": "FORM-A", "formKind": "explicit"},
-                ]},
+                ], "evidence": [{"evidenceIndex": 1}]},
                 {"entityId": "ENT-B", "forms": [
                     {"formId": "FORM-B", "formKind": "neutral"},
-                ]},
+                ], "evidence": [{"evidenceIndex": 2}]},
             ],
         }
         schema = _production_output_schema(batch)
         self.assertEqual(schema["properties"]["batchId"]["enum"], ["PRODUCTION-001"])
-        decision = schema["properties"]["decisions"]["items"]["properties"]
-        self.assertEqual(decision["entityId"]["enum"], ["ENT-A", "ENT-B"])
-        self.assertEqual(decision["productionFormIds"]["items"]["enum"], ["FORM-A"])
+        decisions = schema["properties"]["decisions"]["items"]["oneOf"]
+        decision_a = next(
+            decision for decision in decisions
+            if decision["properties"]["entityId"]["enum"] == ["ENT-A"]
+        )
+        decision_b = next(
+            decision for decision in decisions
+            if decision["properties"]["entityId"]["enum"] == ["ENT-B"]
+        )
+        self.assertEqual(decision_a["properties"]["productionFormIds"]["items"]["enum"], ["FORM-A"])
+        self.assertFalse(decision_b["properties"]["productionFormIds"]["items"])
+        self.assertEqual(decision_a["properties"]["evidenceIndexes"]["items"]["enum"], [1])
+        self.assertEqual(decision_b["properties"]["evidenceIndexes"]["items"]["enum"], [2])
         self.assertEqual(
             schema["properties"]["unresolved"]["items"]["properties"]["entityIds"]["items"]["enum"],
             ["ENT-A", "ENT-B"],
@@ -100,6 +110,18 @@ class ProjectPipelineTest(unittest.TestCase):
         }
         with self.assertRaises(ValidationError):
             Draft202012Validator(schema).validate(invalid)
+        invalid_scoped_evidence = {
+            "schemaVersion": 1, "batchId": "PRODUCTION-001", "decisions": [{
+                "entityId": "ENT-A", "include": True, "route": "character",
+                "productionFormIds": ["FORM-A"], "suppressIntoEntityId": None,
+                "suppressionMode": None, "reasonCode": "specific_identity_continuity",
+                "reason": "x", "evidenceIndexes": [2],
+            }], "unresolved": [],
+        }
+        # Index 2 really exists in this batch, but belongs to ENT-B. The
+        # entity-specific SDK variant must reject it before semantic commit.
+        with self.assertRaises(ValidationError):
+            Draft202012Validator(schema).validate(invalid_scoped_evidence)
 
     def test_prepare_rejects_a_new_run_when_workbook_exists(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

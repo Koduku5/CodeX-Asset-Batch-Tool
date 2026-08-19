@@ -48,6 +48,7 @@ class AssetEnginePaths:
     lock: Path
     timings: Path
     pause: Path
+    receipts: Path
 
 
 def asset_engine_root(project_root: str | Path) -> Path:
@@ -73,6 +74,7 @@ def asset_engine_paths(project_root: str | Path) -> AssetEnginePaths:
         lock=_path(root, "runtime", "lock"),
         timings=_path(root, "runtime", "timings"),
         pause=_path(root, "runtime", "pause"),
+        receipts=_path(root, "runtime", "receipts"),
     )
 
 

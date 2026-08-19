@@ -126,10 +126,12 @@ export async function runAssetExtractionAction({
     // again per item: on Windows even a just-closed prepare process can briefly
     // retain the file handle needed by the next Python reader.
     const preparedInputs = new Map();
-    const stageSkillReferences = stage === 'observation'
+    const stageSkillReferences = stage === 'observation' || stage === 'exclusion'
       ? (softwareSkills.episodeAssetObservationReferencePaths
         ?? softwareSkills.episodeAssetReferencePaths)
-      : softwareSkills.episodeAssetReferencePaths;
+      : stage === 'production'
+        ? (softwareSkills.episodeAssetProductionReferencePaths ?? [])
+        : [];
     for (const descriptor of pending) {
       resetIdleTimer();
       if (typeof descriptor.prompt !== 'string' || !descriptor.prompt
@@ -143,6 +145,7 @@ export async function runAssetExtractionAction({
       resetIdleTimer();
       const input = preparedInputs.get(descriptor.itemId);
       const started = performance.now();
+      const startedAt = new Date().toISOString();
       const message = await runBoundedThread({
         codex: await ensureSdk(),
         prompt: input.prompt,
@@ -157,12 +160,13 @@ export async function runAssetExtractionAction({
         strictSkillErrorPrefix: 'EPISODE_ASSET_SKILL'
       }, `${phase} ${descriptor.itemId}`);
       const agentSeconds = Math.max(0, (performance.now() - started) / 1000);
+      const finishedAt = new Date().toISOString();
       const receipt = parseAgentJson(message, `${phase} ${descriptor.itemId}`);
       await verifySkills(softwareSkills);
       await serializeMutation(() => callEngine('commit', stage, descriptor.itemId, {
         inputSha256: descriptor.inputSha256,
         receipt,
-        timing: { agentSeconds, retryCount: 0, retryReasons: [] }
+        timing: { startedAt, finishedAt, agentSeconds, retryCount: 0, retryReasons: [] }
       }));
       agentItemCount += 1;
       emitProgress(`${phase} ${descriptor.itemId} 已严格校验并提交`);
@@ -174,7 +178,8 @@ export async function runAssetExtractionAction({
   await runPendingItems('observation', observationList, 'Observation');
 
   for (const stage of ['exclusion', 'identity']) {
-    const prepared = await serializeMutation(() => callEngine('advance', stage));
+    await serializeMutation(() => callEngine('advance', stage));
+    const prepared = await callEngine('inputs', stage);
     await runPendingItems(
       stage,
       { ...prepared, stage },
@@ -186,12 +191,14 @@ export async function runAssetExtractionAction({
     }
   }
 
-  const visual = await serializeMutation(() => callEngine('advance', 'visual'));
-  await runPendingItems('visual', { ...visual, stage: 'visual' }, '视觉形态分区');
+  await serializeMutation(() => callEngine('advance', 'visual'));
+  const visual = await callEngine('inputs', 'visual');
+  await runPendingItems('visual', visual, '视觉形态分区');
   await serializeMutation(() => callEngine('materialize', 'visual'));
 
-  const production = await serializeMutation(() => callEngine('advance', 'production'));
-  await runPendingItems('production', { ...production, stage: 'production' }, '制作资格与五路路由');
+  await serializeMutation(() => callEngine('advance', 'production'));
+  const production = await callEngine('inputs', 'production');
+  await runPendingItems('production', production, '制作资格与五路路由');
   await serializeMutation(() => callEngine('materialize', 'production'));
 
   emitProgress('实体、形态和制作分区完成；正在生成组件级待确认并发布兼容累计 JSON');

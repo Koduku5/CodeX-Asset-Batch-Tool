@@ -13,6 +13,15 @@ import sys
 from pathlib import Path
 
 
+def _configure_utf8_stdio() -> None:
+    """The bridge transports screenplay JSON; never inherit a Windows code page."""
+
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            reconfigure(encoding="utf-8", errors="strict")
+
+
 REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
 if str(REPOSITORY_ROOT) not in sys.path:
     sys.path.insert(0, str(REPOSITORY_ROOT))
@@ -51,6 +60,7 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def main() -> None:
+    _configure_utf8_stdio()
     args = _parser().parse_args()
     common = {"skills_root": args.skills_root}
     if args.command == "prepare":

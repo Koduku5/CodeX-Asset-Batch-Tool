@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "root": ["cache", "asset-engine"],
   "state": {
     "run": ["state", "run.json"],
@@ -13,6 +13,7 @@
   "runtime": {
     "lock": ["runtime", "engine.lock"],
     "timings": ["runtime", "timings.json"],
-    "pause": ["runtime", "pause.json"]
+    "pause": ["runtime", "pause.json"],
+    "receipts": ["runtime", "receipts"]
   }
 }
