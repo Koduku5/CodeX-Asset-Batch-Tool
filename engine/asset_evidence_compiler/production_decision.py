@@ -297,15 +297,29 @@ def build_production_batches(
 
 
 def build_production_prompt(batch: dict[str, Any]) -> str:
-    # Keep the true block IDs private: the response may only use stable,
-    # batch-local indexes, which the local validator expands after return.
+    # Keep each script block once per batch.  Entity dossiers routinely share
+    # scene/action evidence; serializing its raw text into every dossier was a
+    # pure token multiplier, not additional evidence.  The business batch is
+    # deliberately left intact for semantic validation and local rehydration.
     prompt_batch = deepcopy(batch)
+    evidence_catalog: dict[int, dict[str, Any]] = {}
     for entity in prompt_batch["entities"]:
-        for evidence in entity["evidence"]:
-            evidence.pop("blockId", None)
+        evidence_indexes = []
+        for evidence in entity.pop("evidence", []):
+            index = int(evidence["evidenceIndex"])
+            evidence_indexes.append(index)
+            projected = {key: value for key, value in evidence.items() if key != "blockId"}
+            existing = evidence_catalog.get(index)
+            if existing is not None and existing != projected:
+                raise ValueError(f"Production batch reuses evidenceIndex {index} for different evidence")
+            evidence_catalog[index] = projected
+        entity["evidenceIndexes"] = sorted(set(evidence_indexes))
+    prompt_batch["evidenceCatalog"] = [
+        evidence_catalog[index] for index in sorted(evidence_catalog)
+    ]
     return f"""使用 $ka-episode-asset-analysis 及随附角色/生物/场景/道具 reference，完成最终制作资格与五路互斥路由。Skill/reference 是唯一类别与制作资格规则源；preliminary 字段只是事实召回证据，不是决定，不得照抄，也不得自行补一套类别规则。
 
-固定输出约束：decisions 无遗漏无重复覆盖每个 entityId；include=true 必须且只能选择 character/creature/extra/scene/prop 之一，并至少引用一个 explicit productionFormId；neutral/nonvisual 不产资产。include=false 时 route 为空，只有 same_asset_state 可转移 productionFormIds。suppressIntoEntityId 只能指向本批另一个 include=true 实体。`member_of` 实例可在制作层压入一个群演体系，但不得删除事实与关系。每个 dossier 的 evidence 只提供 evidenceIndex；回执必须返回这些数字索引，不能书写 blockId、集号或场号，本地会恢复真实证据。证据无法消除两个近似等价制作结论时，给出保守决定并同时写 unresolved。所有 batchId、entityId、productionFormId、suppression target 与 unresolved entityId 都由 SDK 的本批受控枚举约束；只能从输入中选，绝不能发明或改写 ID。
+固定输出约束：decisions 无遗漏无重复覆盖每个 entityId；include=true 必须且只能选择 character/creature/extra/scene/prop 之一，并至少引用一个 explicit productionFormId；neutral/nonvisual 不产资产。include=false 时 route 为空，只有 same_asset_state 可转移 productionFormIds。suppressIntoEntityId 只能指向本批另一个 include=true 实体。`member_of` 实例可在制作层压入一个群演体系，但不得删除事实与关系。每个 dossier 的 evidenceIndexes 指向下方全局 evidenceCatalog；回执必须返回这些数字索引，不能书写 blockId、集号或场号，本地会恢复真实证据。证据无法消除两个近似等价制作结论时，给出保守决定并同时写 unresolved。所有 batchId、entityId、productionFormId、suppression target 与 unresolved entityId 都由 SDK 的本批受控枚举约束；只能从输入中选，绝不能发明或改写 ID。
 
 输入批次：
 {json.dumps(prompt_batch, ensure_ascii=False, indent=2)}

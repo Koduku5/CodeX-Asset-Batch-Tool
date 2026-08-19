@@ -656,6 +656,39 @@ class PostResolutionPipelineTest(unittest.TestCase):
             )
             store.close()
 
+    def test_production_prompt_catalogues_shared_evidence_once(self) -> None:
+        batch = {
+            "schemaVersion": 1,
+            "batchId": "PRODUCTION-001",
+            "entities": [
+                {
+                    "entityId": "ENT-A",
+                    "evidence": [{
+                        "evidenceIndex": 1, "blockId": "EP001-S001-B0001",
+                        "episode": 1, "sceneId": "EP001-S001", "ordinal": 1,
+                        "blockType": "action", "speaker": None, "rawText": "甲递出钥匙。",
+                    }],
+                },
+                {
+                    "entityId": "ENT-B",
+                    "evidence": [{
+                        "evidenceIndex": 1, "blockId": "EP001-S001-B0001",
+                        "episode": 1, "sceneId": "EP001-S001", "ordinal": 1,
+                        "blockType": "action", "speaker": None, "rawText": "甲递出钥匙。",
+                    }],
+                },
+            ],
+        }
+        prompt = build_production_prompt(batch)
+        payload = json.loads(prompt.split("输入批次：\n", 1)[1])
+        self.assertEqual(payload["entities"][0]["evidenceIndexes"], [1])
+        self.assertEqual(payload["entities"][1]["evidenceIndexes"], [1])
+        self.assertEqual(len(payload["evidenceCatalog"]), 1)
+        self.assertNotIn("blockId", payload["evidenceCatalog"][0])
+        # The immutable business payload remains suitable for later semantic
+        # validation and index-to-block rehydration.
+        self.assertEqual(batch["entities"][0]["evidence"][0]["blockId"], "EP001-S001-B0001")
+
 
 if __name__ == "__main__":
     unittest.main()
