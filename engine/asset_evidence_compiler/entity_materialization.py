@@ -301,6 +301,37 @@ def _local_related_rows(
     return related_rows, judgement_rows
 
 
+def _deduplicate_related_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Collapse repeated, identical relation audit rows before one DB transaction.
+
+    Multiple scored edges can legitimately describe the same deterministic
+    RELATED_ONLY relationship.  They each retain their pair-level judgement,
+    but ``entity_relations`` is a relationship ledger keyed by ``relationId``
+    and therefore stores that exact relationship once.  A repeated ID with
+    different payload is never safe to coalesce: treat it as an ID integrity
+    failure rather than silently losing evidence.
+    """
+
+    unique: dict[str, dict[str, Any]] = {}
+    fields = (
+        "sourceEntityId",
+        "targetEntityId",
+        "relation",
+        "evidenceBlockIds",
+    )
+    for row in rows:
+        relation_id = str(row["relationId"])
+        existing = unique.get(relation_id)
+        if existing is None:
+            unique[relation_id] = row
+            continue
+        if any(existing[field] != row[field] for field in fields):
+            raise ValueError(
+                f"Relation ID collision has different audit payload: {relation_id}"
+            )
+    return [unique[relation_id] for relation_id in sorted(unique)]
+
+
 def materialize_entities(
     store: EvidenceStore,
     *,
@@ -453,6 +484,8 @@ def materialize_entities(
                     pair["relation"],
                     pair["evidenceBlockIds"],
                 ))
+
+    related_rows = _deduplicate_related_rows(related_rows)
 
     connection = store.connection
     connection.execute("BEGIN TRANSACTION")

@@ -15,7 +15,10 @@ from engine.asset_evidence_compiler.component_builder import (
     component_requires_agent,
     derive_covisible_actor_constraints,
 )
-from engine.asset_evidence_compiler.entity_materialization import _local_related_rows
+from engine.asset_evidence_compiler.entity_materialization import (
+    _deduplicate_related_rows,
+    _local_related_rows,
+)
 from engine.asset_evidence_compiler.form_materialization import materialize_forms
 from engine.asset_evidence_compiler.incremental_pairs import compute_incremental_pair_features
 from engine.asset_evidence_compiler.production_decision import (
@@ -315,6 +318,33 @@ class PostResolutionPipelineTest(unittest.TestCase):
             self.assertEqual(rows[0]["evidenceBlockIds"], ["EP001-S001-B0001", "EP002-S001-B0002"])
             self.assertEqual(judgements[0][3], "RELATED")
             store.close()
+
+    def test_repeated_identical_related_relation_is_one_ledger_row(self) -> None:
+        relation = {
+            "relationId": "REL-same",
+            "sourceEntityId": "ENT-LEFT",
+            "targetEntityId": "ENT-RIGHT",
+            "relation": "local_related_object_candidate",
+            "evidenceBlockIds": ["EP001-S001-B0001", "EP002-S001-B0002"],
+        }
+        self.assertEqual(
+            _deduplicate_related_rows([relation, {**relation}]),
+            [relation],
+        )
+
+    def test_duplicate_relation_id_with_different_evidence_is_rejected(self) -> None:
+        relation = {
+            "relationId": "REL-same",
+            "sourceEntityId": "ENT-LEFT",
+            "targetEntityId": "ENT-RIGHT",
+            "relation": "local_related_object_candidate",
+            "evidenceBlockIds": ["EP001-S001-B0001"],
+        }
+        with self.assertRaisesRegex(ValueError, "different audit payload"):
+            _deduplicate_related_rows([
+                relation,
+                {**relation, "evidenceBlockIds": ["EP002-S001-B0002"]},
+            ])
 
     def test_visual_form_materialization_covers_visual_and_nonvisual_appearances(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
