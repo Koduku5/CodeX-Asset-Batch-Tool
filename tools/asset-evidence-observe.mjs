@@ -6,7 +6,6 @@ import { Codex } from '@openai/codex-sdk';
 
 import { analysisSdkSchema } from '../src/server/codex-agent/contracts.mjs';
 import { withClosedNativeSkillTaskBoundary } from '../src/server/codex-agent/native-skill-task-boundary.mjs';
-import { selectObservationSkillResources } from '../src/server/codex-agent/observation-skill-resource-policy.mjs';
 import { parseAgentJson } from '../src/server/codex-agent/result-validation.mjs';
 import { inspectV3SoftwareSkills, verifyV3SoftwareSkills } from '../src/server/codex-agent/software-skill-integrity.mjs';
 import { codexThreadRuntimeOptions } from '../src/server/codex-runtime-config.mjs';
@@ -67,14 +66,12 @@ const observationReferencePath = skillSnapshot.episodeAssetReferencePaths.find(
   (path) => basename(path) === 'observation-mode.md'
 );
 if (!observationReferencePath) throw new Error('Observation Skill reference is unavailable');
-const observationSkillResourcePolicy = selectObservationSkillResources({
-  observationContract,
-  episodeAssetSkillPath: skillSnapshot.episodeAssetSkillPath,
+const nativeSkillResources = await Promise.all([
+  skillSnapshot.episodeAssetSkillPath,
   observationReferencePath
-});
-const nativeSkillResources = await Promise.all(observationSkillResourcePolicy.resources.map(async (resource) => ({
-  name: resource.name,
-  content: await readFile(resource.path, 'utf8')
+].map(async (path, index) => ({
+  name: index === 0 ? 'SKILL.md' : `references/${basename(path)}`,
+  content: await readFile(path, 'utf8')
 })));
 const withObservationSkill = (prompt) => withClosedNativeSkillTaskBoundary(prompt, {
   skillId: 'ka-episode-asset-analysis', resources: nativeSkillResources
@@ -245,7 +242,6 @@ const report = {
   runId,
   store: argumentsValue.store,
   skill: { id: skillSnapshot.id, sha256: skillSnapshot.sha256 },
-  skillResourceMode: observationSkillResourcePolicy.mode,
   packetCount: results.length,
   completedCount: results.filter((result) => result.usage).length,
   failedCount: results.filter((result) => !result.usage).length,
