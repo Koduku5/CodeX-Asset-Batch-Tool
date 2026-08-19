@@ -342,6 +342,99 @@ class PostResolutionPipelineTest(unittest.TestCase):
             self.assertIn("formDesignInput", assets[0])
             store.close()
 
+    def test_visible_group_instances_can_merge_to_one_extra_without_losing_membership_evidence(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            store = self._seed_entity_store(root / "store")
+            connection = store.connection
+            connection.execute(
+                "INSERT INTO local_subjects VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [
+                    "EP001-P001:lantern-system", "EP001-P001", 1, "EP001-S001", "actor",
+                    "夜航局巡灯员体系", "夜航局巡灯员体系", ["夜航局巡灯员体系"], [], [],
+                    ["EP001-S001-B0001"], "extra", "{}", 1,
+                ],
+            )
+            connection.execute(
+                "INSERT INTO appearances VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [
+                    "EP001-P001:lantern-system-visible", "EP001-P001:lantern-system", 1,
+                    "EP001-S001", 1, "direct", False, None, ["统一巡灯制服"],
+                    ["EP001-S001-B0001"], 1,
+                ],
+            )
+            connection.execute(
+                "INSERT INTO relations VALUES (?, ?, ?, ?, ?, ?, ?)",
+                [
+                    "EP001-P001:member-of", "EP001-P001:shen", "member_of",
+                    "EP001-P001:lantern-system", "巡灯员甲属于夜航局巡灯员体系。",
+                    ["EP001-S001-B0001"], 1,
+                ],
+            )
+            connection.execute(
+                "INSERT INTO entities VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [
+                    "entity-run", "ENT-GROUP", "actor", "夜航局巡灯员体系", ["巡灯员体系"],
+                    1, 1, True, True, "cp-sat-v1",
+                ],
+            )
+            connection.execute(
+                "INSERT INTO entity_memberships VALUES (?, ?, ?, ?)",
+                ["entity-run", "ENT-GROUP", "EP001-P001:lantern-system", "cp-sat-v1"],
+            )
+            connection.execute(
+                "INSERT INTO forms VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [
+                    "form-run", "ENT-GROUP", "FORM-GROUP", "巡灯员统一制服", "explicit", True,
+                    json.dumps([{"statement": "统一巡灯制服"}]), ["EP001-S001-B0001"], "visual-v1",
+                ],
+            )
+            batches, receipts = root / "batches", root / "receipts"
+            batches.mkdir()
+            receipts.mkdir()
+            batch = {
+                "schemaVersion": 1, "batchId": "PRODUCTION-001", "entities": [
+                    {"entityId": "ENT-GROUP", "evidence": [{"blockId": "EP001-S001-B0001"}],
+                     "forms": [{"formId": "FORM-GROUP", "formKind": "explicit"}]},
+                    {"entityId": "ENT-1", "evidence": [{"blockId": "EP001-S001-B0001"}], "forms": []},
+                ],
+            }
+            receipt = {
+                "schemaVersion": 1, "batchId": "PRODUCTION-001", "decisions": [
+                    {
+                        "entityId": "ENT-GROUP", "include": True, "route": "extra",
+                        "productionFormIds": ["FORM-GROUP"], "suppressIntoEntityId": None,
+                        "suppressionMode": None, "reasonCode": "replaceable_extra_system",
+                        "reason": "成员共用统一巡灯制服体系", "evidenceBlockIds": ["EP001-S001-B0001"],
+                    },
+                    {
+                        "entityId": "ENT-1", "include": False, "route": None,
+                        "productionFormIds": [], "suppressIntoEntityId": "ENT-GROUP",
+                        "suppressionMode": "duplicate_observation", "reasonCode": "aggregate_only",
+                        "reason": "作为体系中的可见实例，未出现独立制作差异", "evidenceBlockIds": ["EP001-S001-B0001"],
+                    },
+                ], "unresolved": [],
+            }
+            validate_production_receipt(receipt, batch)
+            (batches / "PRODUCTION-001.json").write_text(json.dumps(batch), encoding="utf-8")
+            (receipts / "PRODUCTION-001.json").write_text(json.dumps(receipt), encoding="utf-8")
+            assets, report = materialize_production_assets(
+                store, entity_run_id="entity-run", form_run_id="form-run",
+                batches_directory=batches, receipts_directory=receipts, run_id="production-group-run",
+            )
+            self.assertEqual(report.asset_count, 1)
+            self.assertEqual(assets[0]["canonicalEntityId"], "ENT-GROUP")
+            self.assertEqual(assets[0]["route"], "extra")
+            self.assertIn(
+                "巡灯员甲属于夜航局巡灯员体系。",
+                [fact["statement"] for fact in assets[0]["scriptFacts"]],
+            )
+            self.assertEqual(
+                connection.execute("SELECT count(*) FROM relations WHERE predicate = 'member_of'").fetchone()[0],
+                1,
+            )
+            store.close()
+
 
 if __name__ == "__main__":
     unittest.main()

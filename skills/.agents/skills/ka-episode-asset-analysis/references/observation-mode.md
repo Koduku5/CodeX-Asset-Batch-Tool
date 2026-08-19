@@ -19,11 +19,20 @@
 4. 固定设施：门、锁、柜台、阀门、棚顶、楼梯、舞台、窗等实际可见固定组件也建 `object`，`sourceCategory` 用 `scene` 表示初始归属待后续判断；不要把它们误当独立制作结论。
 5. 同一块里整体空间和其中设施可同时记录；整体、容器、组成部件也可同时记录，但能明确 `part_of` / `contains` / `held_by` / `transferred_to` 时要写 relation，避免后续把关系误作同一实体。
 
+### 可见实例优先
+
+- 新引擎事实账本不沿用旧候选资产模式的“群体只保留一个 extras 候选”粒度。它必须先保留每一个可辨识、实际入画的主体实例；是否只制作一份群演体系参考图由制作层决定。
+- 当原文明示人数，且成员被分别点名、分别动作、分别位置可辨，或后续可能分别承担关系、身份或视觉状态时，同时建立：一个群体体系 subject，及每个可见成员的实例 subject。实例 `subjectKey` 使用稳定序号，例如 `lantern_keeper_1`、`lantern_keeper_2`；实例的 `preferredSurface` 使用可区分的称呼，例如“巡灯员甲”“巡灯员乙”。
+- 每个实例都必须有自己的 direct/clear_media appearance、时间位置和直接证据。每个实例以 `member_of` relation 指向群体体系 subject；体系 subject 不得冒充其中任一实例。
+- 仅知道“有一队人”“有人经过”或成员无法按原文区分时，只建立群体体系 subject；不得凭人数、队形或推测虚构成员实例。
+- 相同制服、岗位或可替换性不构成删除可见实例的理由；它们只影响后续是否合并制作为同一个 `extra` 资产。
+
 ## 紧凑回执模式
 
 - 当调用参数为 `engineMode: evidence_observation_delta` 时，block 只以输入中方括号里的正整数序号引用，写入 `blockOrdinals`；不得重新输出完整 blockId。
 - `coverage`、`sceneId`、首次顺序、`requiresIndependentReference`、`productionReason` 由本地解析器补齐，因此不应输出。除明确不能判断的 block 序号外，所有 block 默认已处理。
 - 一个主体只输出一次 observation；其 appearance、视觉事实、别名与身份锚点嵌入该 observation。不要重复主体总证据；确有仅表明该主体被提到但无其他结构化事实的 block 才写 `mentionBlockOrdinals`。
+- 若满足“可见实例优先”，先输出群体体系 observation，再按原文可区分顺序输出各实例 observation，并为每个实例输出 `member_of` relation；不得把多个实例压成一个带人数名称的 subject。
 - 紧凑模式不改变召回标准：直接可见的主体、物件、服装、容器、固定设施与空间仍必须有 direct/clear_media appearance。它只是将可确定的机械字段下放给本地代码。
 
 ## 事实与形态证据

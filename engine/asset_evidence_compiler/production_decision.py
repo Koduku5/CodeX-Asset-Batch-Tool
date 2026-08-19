@@ -284,9 +284,10 @@ def build_production_prompt(batch: dict[str, Any]) -> str:
 7. 如果两个实体实际是同一生产目标，保留一个 include=true 的 canonical 实体；另一个 include=false 并 suppressIntoEntityId 指向 canonical。same_asset_state 可以把本实体列出的 productionFormIds 转移为 canonical 的不同形态；duplicate_observation 不转移重复 form。
 8. 集合/组成关系节点若其各独立部件和拼合整体已经各自有生产目标，使用 aggregate_relation 排除集合节点，不重复交付。part_of 的独立子件若需要独立参考仍可各自纳入。
 9. 固定场景设施用 scene_fixture 排除；角色/场景从属元素用 dependent_element；普通物件用 not_production_required 或 ordinary_object；无视觉本体用 nonvisual_only。
-10. decisions 必须无遗漏无重复地覆盖输入每个 entityId。include=true 时 route 非空、suppress 字段为空且至少列一个 explicit productionFormId；include=false 时 route 必须为空。只有 same_asset_state 可以在排除决定中保留待转移的 productionFormIds，其他排除模式必须为空。
-11. suppressIntoEntityId 只能指向本批中另一个最终 include=true 的实体。无法确定的实体仍给出保守决定，并同时写 unresolved；不得删除。
-12. 只引用该实体 evidence 中存在且直接支持决定的 blockId。不补设计提案，不参考外部资料或旧标准答案。
+10. `member_of` 表示“可见实例属于群体体系”，不是同一实体。若成员服装、体型、岗位、行为责任与视觉形态没有独立制作差异，默认仅纳入群体体系为一个 extra 制作资产；成员以 duplicate_observation 压入该体系。实例的原始事实、关系和证据必须保留，不能因合并制作而删除。成员存在独立制作差异时才保留为单独资产或以 same_asset_state 转移其独立形态。
+11. decisions 必须无遗漏无重复地覆盖输入每个 entityId。include=true 时 route 非空、suppress 字段为空且至少列一个 explicit productionFormId；include=false 时 route 必须为空。只有 same_asset_state 可以在排除决定中保留待转移的 productionFormIds，其他排除模式必须为空。
+12. suppressIntoEntityId 只能指向本批中另一个最终 include=true 的实体。无法确定的实体仍给出保守决定，并同时写 unresolved；不得删除。
+13. 只引用该实体 evidence 中存在且直接支持决定的 blockId。不补设计提案，不参考外部资料或旧标准答案。
 
 输入批次：
 {json.dumps(batch, ensure_ascii=False, indent=2)}

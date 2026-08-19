@@ -82,6 +82,88 @@ class CompactContractTest(unittest.TestCase):
         ])
         validate_observation_receipt(receipt, packet)
 
+    def test_visible_numbered_group_members_remain_separate_instances(self) -> None:
+        packet = {
+            "packet_id": "EP003-P001", "scene_ids": ["EP003-S001"],
+            "block_ids": ["EP003-S001-B0001", "EP003-S001-B0002"],
+        }
+        delta = {
+            "compactSchemaVersion": 1, "contract": "observation_delta_v1",
+            "packetId": "EP003-P001", "unresolvedBlockOrdinals": [],
+            "observations": [
+                {
+                    "subjectKey": "lantern_keeper_system", "domain": "actor",
+                    "preferredSurface": "夜航局巡灯员体系", "sourceCategory": "extra",
+                    "aliases": [], "identityAnchors": [], "mentionBlockOrdinals": [1],
+                    "appearances": [{"blockOrdinals": [1], "presenceMode": "direct", "visualFacts": []}],
+                },
+                {
+                    "subjectKey": "lantern_keeper_1", "domain": "actor",
+                    "preferredSurface": "巡灯员甲", "sourceCategory": "extra",
+                    "aliases": [], "identityAnchors": [], "mentionBlockOrdinals": [],
+                    "appearances": [{"blockOrdinals": [1], "presenceMode": "direct", "visualFacts": []}],
+                },
+                {
+                    "subjectKey": "lantern_keeper_2", "domain": "actor",
+                    "preferredSurface": "巡灯员乙", "sourceCategory": "extra",
+                    "aliases": [], "identityAnchors": [], "mentionBlockOrdinals": [],
+                    "appearances": [{"blockOrdinals": [2], "presenceMode": "direct", "visualFacts": []}],
+                },
+            ],
+            "facts": [],
+            "relations": [
+                {
+                    "relationKey": "member-1", "sourceSubjectKey": "lantern_keeper_1",
+                    "predicate": "member_of", "targetSubjectKey": "lantern_keeper_system",
+                    "statement": "巡灯员甲属于夜航局巡灯员体系。", "blockOrdinals": [1],
+                },
+                {
+                    "relationKey": "member-2", "sourceSubjectKey": "lantern_keeper_2",
+                    "predicate": "member_of", "targetSubjectKey": "lantern_keeper_system",
+                    "statement": "巡灯员乙属于夜航局巡灯员体系。", "blockOrdinals": [2],
+                },
+            ],
+            "changeEvents": [], "exclusions": [],
+        }
+        receipt = rehydrate_delta_receipt(delta, packet)
+        validate_observation_receipt(receipt, packet)
+        visible_members = {
+            presence["subjectKey"]
+            for presence in receipt["presences"]
+            if presence["presenceMode"] == "direct"
+        }
+        self.assertEqual(visible_members, {
+            "lantern_keeper_system", "lantern_keeper_1", "lantern_keeper_2",
+        })
+        self.assertEqual(
+            {(relation["sourceSubjectKey"], relation["predicate"], relation["targetSubjectKey"])
+             for relation in receipt["relations"]},
+            {
+                ("lantern_keeper_1", "member_of", "lantern_keeper_system"),
+                ("lantern_keeper_2", "member_of", "lantern_keeper_system"),
+            },
+        )
+
+    def test_indistinguishable_crowd_does_not_invent_members(self) -> None:
+        packet = {
+            "packet_id": "EP003-P001", "scene_ids": ["EP003-S001"],
+            "block_ids": ["EP003-S001-B0001"],
+        }
+        delta = {
+            "compactSchemaVersion": 1, "contract": "observation_delta_v1",
+            "packetId": "EP003-P001", "unresolvedBlockOrdinals": [],
+            "observations": [{
+                "subjectKey": "passing_crowd", "domain": "actor", "preferredSurface": "路过的人群",
+                "sourceCategory": "extra", "aliases": [], "identityAnchors": [],
+                "mentionBlockOrdinals": [1],
+                "appearances": [{"blockOrdinals": [1], "presenceMode": "direct", "visualFacts": []}],
+            }],
+            "facts": [], "relations": [], "changeEvents": [], "exclusions": [],
+        }
+        receipt = rehydrate_delta_receipt(delta, packet)
+        validate_observation_receipt(receipt, packet)
+        self.assertEqual([subject["subjectKey"] for subject in receipt["subjects"]], ["passing_crowd"])
+
 
 if __name__ == "__main__":
     unittest.main()
