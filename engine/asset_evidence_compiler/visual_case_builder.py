@@ -112,9 +112,37 @@ def build_visual_cases(
             appearance for appearance in appearances
             if appearance[6] in {"direct", "clear_media"}
         ]
+        appearance_ids = [appearance[0] for appearance in appearances]
+        cues_by_appearance: dict[str, list[dict[str, Any]]] = {
+            appearance_id: [] for appearance_id in appearance_ids
+        }
+        if appearance_ids:
+            placeholders = ", ".join("?" for _ in appearance_ids)
+            cue_rows = store.connection.execute(
+                f"""
+                SELECT appearance_id, cue_ordinal, dimension, form_relevant,
+                       statement, evidence_block_ids
+                FROM appearance_visual_cues
+                WHERE appearance_id IN ({placeholders})
+                ORDER BY appearance_id, cue_ordinal
+                """,
+                appearance_ids,
+            ).fetchall()
+            for appearance_id, _, dimension, form_relevant, statement, evidence_ids in cue_rows:
+                cues_by_appearance[str(appearance_id)].append({
+                    "dimension": str(dimension),
+                    "formRelevant": bool(form_relevant),
+                    "statement": str(statement),
+                    "evidenceBlockIds": evidence_ids or [],
+                })
         visual_fact_signatures = {
-            tuple(sorted(str(fact) for fact in (appearance[9] or [])))
+            signature
             for appearance in visual_appearances
+            if (signature := tuple(sorted(
+                (cue["dimension"], cue["statement"])
+                for cue in cues_by_appearance[appearance[0]]
+                if cue["formRelevant"]
+            )))
         }
         has_fact_variation = len(visual_fact_signatures) > 1
         # Full appearance partition does not depend on the extractor spotting
@@ -168,6 +196,7 @@ def build_visual_cases(
                     "requiresIndependentReference": bool(row[7]),
                     "productionReason": row[8],
                     "visualFacts": row[9] or [],
+                    "visualCues": cues_by_appearance[row[0]],
                     "evidenceBlockIds": row[10] or [],
                 }
                 for row in appearances

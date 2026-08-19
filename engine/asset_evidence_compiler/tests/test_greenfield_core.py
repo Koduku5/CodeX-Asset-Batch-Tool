@@ -159,7 +159,7 @@ class GreenfieldCoreTest(unittest.TestCase):
             self.assertEqual([hit["evidenceId"] for hit in hits], ["B1"])
             store.close()
 
-    def test_observation_manifest_snapshots_the_two_approved_rule_sources(self) -> None:
+    def test_observation_manifest_snapshots_only_the_three_approved_rule_sources(self) -> None:
         sources = snapshot_rule_sources()
         self.assertEqual(
             [source["skillId"] for source in sources],
@@ -170,10 +170,6 @@ class GreenfieldCoreTest(unittest.TestCase):
             [
                 "compiler-observation-contract.md",
                 "observation-category-ontology.md",
-                "characters-extras.md",
-                "creatures.md",
-                "scenes.md",
-                "props.md",
                 "observation-mode.md",
             ],
         )

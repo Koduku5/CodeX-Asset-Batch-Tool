@@ -535,6 +535,22 @@ def build_resolution_components(
     )
 
 
+def component_requires_agent(component: dict[str, Any]) -> bool:
+    """Whether a resolution component contains an actual identity ambiguity.
+
+    ``RELATED_ONLY`` is deliberately not an identity question.  It means the
+    deterministic scorer found an object-family/containment relationship while
+    retaining a DIFFERENT entity partition.  Sending those cases to an Agent
+    wastes a call and, worse, lets a settled terminal relation regress into a
+    speculative identity merge.
+    """
+
+    return any(
+        edge.get("terminalState") == PairTerminalState.AMBIGUOUS.value
+        for edge in component.get("scoredEdges", [])
+    )
+
+
 def write_resolution_components(
     output_directory: str | Path,
     components: list[dict[str, Any]],

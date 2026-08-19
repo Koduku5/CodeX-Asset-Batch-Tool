@@ -32,3 +32,12 @@
 - 能明确判断时使用 `part_of`、`contains`、`held_by`、`transferred_to`、`worn_by`、`located_in`、`member_of` 等关系，避免后续把关系误判为同一实体。
 - 服装、面具、徽章、手套、靴子即使最终并入角色形态，也必须在 Observation 保留 object 事实。
 - 可区分的群体成员逐实例保留；不可区分群众只建立体系，不按人数虚构成员。
+
+## Wire V2 视觉 cue 维度
+
+每个 visual cue 的 `d` 必须从下列受控值中选择；本地会由 `d` 确定性派生 `formRelevant`，Agent 不得自行命名维度或填写制作判定：
+
+- `body`、`wardrobe`、`marking`、`stable_state`、`silhouette`、`material`、`color`、`structure`、`wear_configuration`、`functional_form`、`layout`、`fixed_structure`、`permanent_dressing`、`structural_state`：本地派生为 `formRelevant=true`。这些是可比较的稳定外观/结构事实，后续可作为视觉形态分区证据。
+- `relation_context`、`staging_location`、`interaction`、`transient`：本地派生为 `formRelevant=false`。它们仍是剧本事实并保留原文证据，但不能单独触发视觉形态拆分。
+
+同一 cue 只标注它最直接的一种维度。拿取、放置、佩戴位置、相邻物、人物调度、普通开关、普通污损、光照和临时效果优先使用 `interaction`、`staging_location` 或 `transient`；不要把它们伪装成稳定外观。

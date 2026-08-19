@@ -56,6 +56,17 @@ CREATE TABLE IF NOT EXISTS appearances (
     commit_seq BIGINT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS appearance_visual_cues (
+    appearance_id VARCHAR NOT NULL,
+    cue_ordinal INTEGER NOT NULL,
+    dimension VARCHAR NOT NULL,
+    form_relevant BOOLEAN NOT NULL,
+    statement VARCHAR NOT NULL,
+    evidence_block_ids VARCHAR[] NOT NULL,
+    commit_seq BIGINT NOT NULL,
+    PRIMARY KEY (appearance_id, cue_ordinal)
+);
+
 CREATE TABLE IF NOT EXISTS relations (
     relation_id VARCHAR PRIMARY KEY,
     source_subject_id VARCHAR NOT NULL,

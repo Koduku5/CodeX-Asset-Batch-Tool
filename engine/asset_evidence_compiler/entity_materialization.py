@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from .adjudication_validation import validate_adjudication_receipt
+from .component_builder import component_requires_agent
 from .constraint_solver import solve_consistent_partition
 from .contracts import ConstraintKind, HardConstraint
 from .normalization import normalize_surface
@@ -237,6 +238,69 @@ def _entity_document(
     }
 
 
+def _local_related_rows(
+    store: EvidenceStore,
+    *,
+    run_id: str,
+    component_id: str,
+    component: dict[str, Any],
+    entity_by_member: dict[str, str],
+) -> tuple[list[dict[str, Any]], list[tuple[Any, ...]]]:
+    """Materialize deterministic RELATED_ONLY edges without an Agent receipt.
+
+    A related edge is not evidence that two subjects are the same entity.  The
+    CP-SAT partition has already kept them distinct; this function preserves
+    that fact as an auditable relationship so the later pair seal reaches the
+    terminal state ``RELATED`` rather than silently collapsing it to
+    ``DIFFERENT``.
+    """
+
+    related_rows: list[dict[str, Any]] = []
+    judgement_rows: list[tuple[Any, ...]] = []
+    for edge in component.get("scoredEdges", []):
+        if edge.get("terminalState") != "RELATED_ONLY":
+            continue
+        left_id, right_id = str(edge["leftId"]), str(edge["rightId"])
+        source_entity_id = entity_by_member[left_id]
+        target_entity_id = entity_by_member[right_id]
+        if source_entity_id == target_entity_id:
+            raise ValueError(
+                f"RELATED_ONLY edge collapsed inside one entity in {component_id}"
+            )
+        evidence_rows = store.connection.execute(
+            """
+            SELECT evidence_block_ids FROM local_subjects WHERE subject_id IN (?, ?)
+            """,
+            [left_id, right_id],
+        ).fetchall()
+        evidence_ids = sorted({
+            str(block_id)
+            for row in evidence_rows
+            for block_id in (row[0] or [])
+        })
+        relation = "local_related_object_candidate"
+        relation_id = _stable_id(
+            "REL", [source_entity_id, target_entity_id, relation, *evidence_ids], ordered=True
+        )
+        related_rows.append({
+            "relationId": relation_id,
+            "sourceEntityId": source_entity_id,
+            "targetEntityId": target_entity_id,
+            "relation": relation,
+            "evidenceBlockIds": evidence_ids,
+        })
+        judgement_rows.append((
+            run_id,
+            component_id,
+            f"local-related:{edge['edgeId']}",
+            "RELATED",
+            [left_id, right_id],
+            relation,
+            evidence_ids,
+        ))
+    return related_rows, judgement_rows
+
+
 def materialize_entities(
     store: EvidenceStore,
     *,
@@ -270,10 +334,7 @@ def materialize_entities(
         if overlap:
             raise ValueError(f"Resolution components overlap: {sorted(overlap)}")
         covered_component_members.update(member_ids)
-        needs_adjudication = any(
-            edge["terminalState"] in {"AMBIGUOUS", "RELATED_ONLY"}
-            for edge in component["scoredEdges"]
-        )
+        needs_adjudication = component_requires_agent(component)
         receipt = receipts.get(component_id)
         if needs_adjudication and receipt is None:
             raise ValueError(f"Missing adjudication for {component_id}")
@@ -327,6 +388,22 @@ def materialize_entities(
     related_rows: list[dict[str, Any]] = []
     human_rows: list[tuple[str, list[dict[str, Any]]]] = []
     judgement_rows: list[tuple[Any, ...]] = []
+    components_without_agent = {
+        component_id: component
+        for component_id, component in components.items()
+        if not component_requires_agent(component)
+    }
+    for component_id, component in sorted(components_without_agent.items()):
+        rows, judgements = _local_related_rows(
+            store,
+            run_id=run_id,
+            component_id=component_id,
+            component=component,
+            entity_by_member=entity_by_member,
+        )
+        related_rows.extend(rows)
+        judgement_rows.extend(judgements)
+
     for component_id, receipt in sorted(receipts.items()):
         for group in receipt["entityGroups"]:
             judgement_rows.append((

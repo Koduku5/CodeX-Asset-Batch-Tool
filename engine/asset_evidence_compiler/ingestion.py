@@ -193,10 +193,11 @@ def ingest_receipt(
             )
 
         for presence in receipt["presences"]:
+            appearance_id = _global_id(packet_id, presence["presenceKey"])
             connection.execute(
                 "INSERT INTO appearances VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 [
-                    _global_id(packet_id, presence["presenceKey"]),
+                    appearance_id,
                     _global_id(packet_id, presence["subjectKey"]),
                     int(packet["episode"]),
                     presence["sceneId"],
@@ -209,6 +210,22 @@ def ingest_receipt(
                     commit_seq,
                 ],
             )
+            if presence["visualFacts"]:
+                connection.executemany(
+                    "INSERT INTO appearance_visual_cues VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    [
+                        (
+                            appearance_id,
+                            ordinal,
+                            fact["dimension"],
+                            bool(fact["formRelevant"]),
+                            fact["statement"],
+                            fact["evidenceBlockIds"],
+                            commit_seq,
+                        )
+                        for ordinal, fact in enumerate(presence["visualFacts"], 1)
+                    ],
+                )
         for fact in receipt["facts"]:
             connection.execute(
                 "INSERT INTO facts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",

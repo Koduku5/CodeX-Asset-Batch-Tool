@@ -12,8 +12,10 @@ from engine.asset_evidence_compiler.exclusion_audit import (
 )
 from engine.asset_evidence_compiler.component_builder import (
     build_resolution_components,
+    component_requires_agent,
     derive_covisible_actor_constraints,
 )
+from engine.asset_evidence_compiler.entity_materialization import _local_related_rows
 from engine.asset_evidence_compiler.form_materialization import materialize_forms
 from engine.asset_evidence_compiler.incremental_pairs import compute_incremental_pair_features
 from engine.asset_evidence_compiler.production_decision import (
@@ -268,6 +270,52 @@ class PostResolutionPipelineTest(unittest.TestCase):
             )
             store.close()
 
+    def test_related_only_component_is_deterministic_not_an_agent_identity_case(self) -> None:
+        component = {
+            "componentId": "RC-RELATED",
+            "scoredEdges": [{
+                "edgeId": "cloak::rain-cloak",
+                "terminalState": "RELATED_ONLY",
+            }],
+        }
+        self.assertFalse(component_requires_agent(component))
+        self.assertTrue(component_requires_agent({
+            "componentId": "RC-AMBIGUOUS",
+            "scoredEdges": [{"edgeId": "a::b", "terminalState": "AMBIGUOUS"}],
+        }))
+
+    def test_related_only_edge_writes_local_related_audit_without_agent(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            store = EvidenceStore(Path(temporary))
+            store.initialize()
+            store.connection.executemany(
+                "INSERT INTO local_subjects VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [
+                    [
+                        "left", "EP001-P001", 1, "EP001-S001", "object", "旧雨披", "旧雨披",
+                        ["旧雨披"], [], [], ["EP001-S001-B0001"], "prop", "{}", 1,
+                    ],
+                    [
+                        "right", "EP002-P001", 2, "EP002-S001", "object", "灰斗篷", "灰斗篷",
+                        ["灰斗篷"], [], [], ["EP002-S001-B0002"], "prop", "{}", 2,
+                    ],
+                ],
+            )
+            rows, judgements = _local_related_rows(
+                store,
+                run_id="entity-run",
+                component_id="RC-RELATED",
+                component={"scoredEdges": [{
+                    "edgeId": "left::right", "leftId": "left", "rightId": "right",
+                    "terminalState": "RELATED_ONLY",
+                }]},
+                entity_by_member={"left": "ENT-LEFT", "right": "ENT-RIGHT"},
+            )
+            self.assertEqual(rows[0]["relation"], "local_related_object_candidate")
+            self.assertEqual(rows[0]["evidenceBlockIds"], ["EP001-S001-B0001", "EP002-S001-B0002"])
+            self.assertEqual(judgements[0][3], "RELATED")
+            store.close()
+
     def test_visual_form_materialization_covers_visual_and_nonvisual_appearances(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -325,6 +373,20 @@ class PostResolutionPipelineTest(unittest.TestCase):
                     "direct", False, None, ["深蓝工装"], ["EP001-S001-B0001"], 2,
                 ],
             )
+            store.connection.execute(
+                "INSERT INTO appearance_visual_cues VALUES (?, ?, ?, ?, ?, ?, ?)",
+                [
+                    "EP001-P001:shen-visible", 1, "wardrobe", True,
+                    "灰斗篷", ["EP001-S001-B0001"], 1,
+                ],
+            )
+            store.connection.execute(
+                "INSERT INTO appearance_visual_cues VALUES (?, ?, ?, ?, ?, ?, ?)",
+                [
+                    "EP002-P001:shen-visible", 1, "wardrobe", True,
+                    "深蓝工装", ["EP001-S001-B0001"], 2,
+                ],
+            )
             cases, report = build_visual_cases(store, entity_run_id="entity-run")
             self.assertEqual(len(cases), 1)
             self.assertEqual(report.visual_fact_variation_case_count, 1)
@@ -332,6 +394,36 @@ class PostResolutionPipelineTest(unittest.TestCase):
                 {row["appearanceId"] for row in cases[0]["appearances"]},
                 {"EP001-P001:shen-visible", "EP001-P001:shen-voice", "EP002-P001:shen-visible"},
             )
+            store.close()
+
+    def test_visual_case_uses_only_form_relevant_cue_variation(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            store = self._seed_entity_store(Path(temporary) / "store")
+            store.connection.execute("DELETE FROM change_events")
+            store.connection.execute(
+                "INSERT INTO appearance_visual_cues VALUES (?, ?, ?, ?, ?, ?, ?)",
+                [
+                    "EP001-P001:shen-visible", 1, "staging_location", False,
+                    "柜台上", ["EP001-S001-B0001"], 1,
+                ],
+            )
+            store.connection.execute(
+                "INSERT INTO appearances VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [
+                    "EP002-P001:shen-visible", "EP001-P001:shen", 2, "EP002-S001", 1,
+                    "direct", False, None, ["拿起钥匙"], ["EP001-S001-B0001"], 2,
+                ],
+            )
+            store.connection.execute(
+                "INSERT INTO appearance_visual_cues VALUES (?, ?, ?, ?, ?, ?, ?)",
+                [
+                    "EP002-P001:shen-visible", 1, "interaction", False,
+                    "拿起钥匙", ["EP001-S001-B0001"], 2,
+                ],
+            )
+            cases, report = build_visual_cases(store, entity_run_id="entity-run")
+            self.assertEqual(cases, [])
+            self.assertEqual(report.visual_fact_variation_case_count, 0)
             store.close()
 
     def test_review_cases_are_client_decision_cards_not_pair_rows(self) -> None:

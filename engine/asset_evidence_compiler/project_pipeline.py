@@ -14,7 +14,7 @@ from jsonschema import Draft202012Validator
 from .adjudication_prompt import build_adjudication_prompt
 from .adjudication_validation import validate_adjudication_receipt
 from .cache_layout import AssetEnginePaths, initialize_asset_engine_layout
-from .component_builder import build_resolution_components
+from .component_builder import build_resolution_components, component_requires_agent
 from .entity_materialization import materialize_entities
 from .exclusion_audit import (
     apply_exclusion_promotions,
@@ -49,7 +49,7 @@ from .visual_form_prompt import build_visual_form_prompt
 from .visual_form_validation import validate_visual_form_receipt
 
 
-ENGINE_VERSION = "asset-engine-v1-wire-v2-contract-v4"
+ENGINE_VERSION = "asset-engine-v1-wire-v2-contract-v6"
 PAIR_MODEL_VERSION = "splink-seeded-v1"
 PAIR_INPUT_VERSION = "aec-pair-v1"
 ENTITY_RUN_SUFFIX = "identity"
@@ -753,10 +753,7 @@ def advance_stage(
             components, component_report = build_resolution_components(store)
             rows = []
             for component in components:
-                needs_agent = any(
-                    edge["terminalState"] in {"AMBIGUOUS", "RELATED_ONLY"}
-                    for edge in component["scoredEdges"]
-                )
+                needs_agent = component_requires_agent(component)
                 rows.append((
                     component["componentId"], build_adjudication_prompt(component),
                     component, needs_agent,

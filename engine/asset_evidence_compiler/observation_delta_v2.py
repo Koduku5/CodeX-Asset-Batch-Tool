@@ -19,6 +19,11 @@ from .observation_input import build_deterministic_seeds, validate_appearance_ev
 
 DELTA_V2_SCHEMA_VERSION = 2
 DELTA_V2_CONTRACT = "observation_delta_v2"
+FORM_RELEVANT_CUE_DIMENSIONS = frozenset({
+    "body", "wardrobe", "marking", "stable_state", "silhouette", "material",
+    "color", "structure", "wear_configuration", "functional_form", "layout",
+    "fixed_structure", "permanent_dressing", "structural_state",
+})
 _PACKET_LINE = re.compile(r"^\[([^\]]+)](.*)$")
 _CONTEXTUAL_ALIAS_PATTERNS = (
     re.compile(r"(?:都|谁都|任何人|所有人).{0,12}(?:可以)?叫(?:这个|这名|这称呼)"),
@@ -215,7 +220,9 @@ def rehydrate_delta_v2_receipt(wire: dict[str, Any], packet: dict[str, Any]) -> 
                 if cue_scenes != {scene_id}:
                     raise ValueError("visual cue evidence must stay in its appearance scene")
                 visual_facts.append({
-                    "dimension": cue["d"], "statement": cue["q"],
+                    "dimension": cue["d"],
+                    "formRelevant": cue["d"] in FORM_RELEVANT_CUE_DIMENSIONS,
+                    "statement": cue["q"],
                     "evidenceBlockIds": cue_ids,
                 })
                 references[subject_key].update(cue["b"])

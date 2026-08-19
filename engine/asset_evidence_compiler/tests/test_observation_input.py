@@ -253,6 +253,59 @@ class ObservationInputTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "reserved seed key"):
             rehydrate_delta_v2_receipt(illegal, packet_dict)
 
+    def test_visual_cue_dimension_controls_form_relevance_and_is_rehydrated(self) -> None:
+        packet = self._packet()
+        packet_dict = {
+            "packet_id": packet.packet_id,
+            "episode": packet.episode,
+            "scene_ids": list(packet.scene_ids),
+            "block_ids": list(packet.block_ids),
+            "text": packet.text,
+            "structure_hints": list(packet.structure_hints),
+            "block_metadata": list(packet.block_metadata),
+            "scene_metadata": list(packet.scene_metadata),
+        }
+        lin_mo = next(
+            row for row in build_deterministic_seeds(packet) if row["name"] == "林墨"
+        )
+        wire = _empty_wire(packet.packet_id)
+        wire["h"] = [{
+            "k": lin_mo["key"], "a": [], "i": [],
+            "m": lin_mo["evidenceOrdinals"],
+            "p": [{
+                "b": lin_mo["evidenceOrdinals"], "m": "direct",
+                "q": [{
+                    "d": "wardrobe", "q": "沾血的外套",
+                    "b": lin_mo["evidenceOrdinals"],
+                }],
+            }],
+        }]
+        Draft202012Validator(observation_delta_v2_schema(packet_dict)).validate(wire)
+        receipt = rehydrate_delta_v2_receipt(wire, packet_dict)
+        presence = next(row for row in receipt["presences"] if row["visualFacts"])
+        self.assertEqual(
+            presence["visualFacts"],
+            [{
+                "dimension": "wardrobe", "formRelevant": True,
+                "statement": "沾血的外套",
+                "evidenceBlockIds": [
+                    packet.block_ids[ordinal - 1]
+                    for ordinal in lin_mo["evidenceOrdinals"]
+                ],
+            }],
+        )
+        contextual = deepcopy(wire)
+        contextual["h"][0]["p"][0]["q"][0]["d"] = "interaction"
+        contextual_receipt = rehydrate_delta_v2_receipt(contextual, packet_dict)
+        contextual_presence = next(
+            row for row in contextual_receipt["presences"] if row["visualFacts"]
+        )
+        self.assertFalse(contextual_presence["visualFacts"][0]["formRelevant"])
+        invalid = deepcopy(wire)
+        invalid["h"][0]["p"][0]["q"][0]["d"] = "made_up_dimension"
+        with self.assertRaises(ValidationError):
+            Draft202012Validator(observation_delta_v2_schema(packet_dict)).validate(invalid)
+
     def test_shared_event_salutation_is_audited_but_not_accepted_as_stable_alias(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             source = Path(temporary) / "salutation.md"
