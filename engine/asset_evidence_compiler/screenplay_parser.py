@@ -95,6 +95,7 @@ class ScreenplayEpisode:
     source_heading_paragraph_index: int | None
     renumbered: bool
     numbering_reasons: tuple[str, ...]
+    source_name: str
     title: str
     scenes: tuple[ScreenplayScene, ...]
 
@@ -456,7 +457,7 @@ def _content_block(line: SourceLine) -> ScreenplayBlock:
     return _provisional_block(line, block_type="action")
 
 
-def _parse_episode(section: _EpisodeSection) -> ScreenplayEpisode:
+def _parse_episode(section: _EpisodeSection, *, source_name: str) -> ScreenplayEpisode:
     number = section.execution_episode
     lines = section.lines
     scenes: list[ScreenplayScene] = []
@@ -576,6 +577,7 @@ def _parse_episode(section: _EpisodeSection) -> ScreenplayEpisode:
         source_heading_paragraph_index=section.source_heading_paragraph_index,
         renumbered=number != section.declared_episode,
         numbering_reasons=section.numbering_reasons,
+        source_name=source_name,
         title=section.title,
         scenes=tuple(scenes),
     )
@@ -596,7 +598,10 @@ def parse_screenplay(path: str | Path) -> ScreenplayDocument:
         if title_match:
             title = title_match.group("title").strip().strip("《》")
             break
-    episodes = tuple(_parse_episode(section) for section in sections)
+    episodes = tuple(
+        _parse_episode(section, source_name=source_path.name)
+        for section in sections
+    )
     return ScreenplayDocument(
         title=title,
         source_sha256=hashlib.sha256(raw).hexdigest(),

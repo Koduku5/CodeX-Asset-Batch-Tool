@@ -196,6 +196,7 @@ class ShortDramaCompilerTest(unittest.TestCase):
                 "declaredEpisode": 1,
                 "declaredOccurrence": 2,
                 "sourceHeadingParagraphIndex": 4,
+                "sourceName": "duplicate.md",
                 "title": "第1集",
                 "renumbered": True,
                 "reasons": [

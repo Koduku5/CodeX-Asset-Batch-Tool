@@ -19,6 +19,7 @@ def _episode_numbering(document) -> list[dict[str, object]]:
             "declaredEpisode": episode.declared_episode,
             "declaredOccurrence": episode.declared_occurrence,
             "sourceHeadingParagraphIndex": episode.source_heading_paragraph_index,
+            "sourceName": episode.source_name,
             "title": episode.title,
             "renumbered": episode.renumbered,
             "reasons": list(episode.numbering_reasons),

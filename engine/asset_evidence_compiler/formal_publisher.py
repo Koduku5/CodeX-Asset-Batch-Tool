@@ -1,0 +1,536 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import tempfile
+from collections import defaultdict
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Iterable
+
+from .cache_layout import AssetEnginePaths, initialize_asset_engine_layout
+from .project_compiler import ProjectCompilation
+from .store import EvidenceStore
+
+
+CATEGORY_FILES = {
+    "characters": "角色记录.json",
+    "creatures": "生物记录.json",
+    "extras": "群演记录.json",
+    "scenes": "场景记录.json",
+    "props": "道具记录.json",
+}
+ROUTE_TO_CATEGORY = {
+    "character": "characters",
+    "creature": "creatures",
+    "extra": "extras",
+    "scene": "scenes",
+    "prop": "props",
+}
+CATEGORY_PREFIX = {
+    "characters": "CHAR",
+    "creatures": "CREATURE",
+    "extras": "CROWD",
+    "scenes": "SCENE",
+    "props": "PROP",
+}
+FACTION_CATEGORIES = {"characters", "creatures", "extras"}
+_BLOCK_EPISODE = re.compile(r"^EP(?P<episode>[0-9]+)-")
+
+
+@dataclass(frozen=True, slots=True)
+class FormalPublicationBundle:
+    source_sha256: str
+    cumulative: dict[str, list[dict[str, Any]]]
+    world_records: dict[str, list[dict[str, str]]]
+    episode_results: dict[int, dict[str, Any]]
+    aliases: dict[str, Any]
+    asset_id_history: dict[str, Any]
+    pending_records: list[dict[str, Any]]
+
+
+def _json_value(value: object, fallback: Any) -> Any:
+    if value is None:
+        return fallback
+    if isinstance(value, str):
+        return json.loads(value)
+    return value
+
+
+def _normalized(value: object) -> str:
+    return "".join(str(value or "").split()).casefold()
+
+
+def _unique_text(values: Iterable[object]) -> list[str]:
+    result: list[str] = []
+    seen: set[str] = set()
+    for value in values:
+        text = str(value or "").strip()
+        key = _normalized(text)
+        if text and key not in seen:
+            seen.add(key)
+            result.append(text)
+    return result
+
+
+def _episode_from_block(block_id: object, block_episodes: dict[str, int]) -> int | None:
+    value = str(block_id or "")
+    if value in block_episodes:
+        return block_episodes[value]
+    match = _BLOCK_EPISODE.match(value)
+    return int(match.group("episode")) if match else None
+
+
+def _evidence_episodes(
+    evidence_block_ids: Iterable[object],
+    block_episodes: dict[str, int],
+) -> set[int]:
+    return {
+        episode
+        for block_id in evidence_block_ids
+        if (episode := _episode_from_block(block_id, block_episodes)) is not None
+    }
+
+
+def _episode_order_rows(
+    store: EvidenceStore,
+    *,
+    form_run_id: str,
+    production_run_id: str,
+) -> dict[str, list[tuple[int, int]]]:
+    rows = store.connection.execute(
+        """
+        SELECT pa.asset_id, a.episode, a.order_in_episode
+        FROM production_assets pa
+        JOIN form_evidence_links fel
+          ON fel.run_id = ? AND fel.form_id = pa.form_id
+        JOIN appearances a ON a.appearance_id = fel.appearance_id
+        WHERE pa.run_id = ?
+        ORDER BY pa.asset_id, a.episode, a.order_in_episode, a.appearance_id
+        """,
+        [form_run_id, production_run_id],
+    ).fetchall()
+    result: defaultdict[str, list[tuple[int, int]]] = defaultdict(list)
+    for asset_id, episode, order in rows:
+        pair = (int(episode), int(order))
+        if pair not in result[str(asset_id)]:
+            result[str(asset_id)].append(pair)
+    return dict(result)
+
+
+def _publication_rows(
+    store: EvidenceStore,
+    *,
+    entity_run_id: str,
+    form_run_id: str,
+    production_run_id: str,
+) -> list[dict[str, Any]]:
+    episode_orders = _episode_order_rows(
+        store,
+        form_run_id=form_run_id,
+        production_run_id=production_run_id,
+    )
+    rows = store.connection.execute(
+        """
+        SELECT pa.asset_id, pa.canonical_entity_id, pa.source_entity_id,
+               pa.form_id, pa.route, pa.asset_name, pa.script_facts,
+               pa.visual_facts, pa.evidence_block_ids,
+               e.canonical_surface, e.aliases
+        FROM production_assets pa
+        JOIN entities e
+          ON e.run_id = ? AND e.entity_id = pa.canonical_entity_id
+        WHERE pa.run_id = ?
+        ORDER BY pa.asset_id
+        """,
+        [entity_run_id, production_run_id],
+    ).fetchall()
+    result: list[dict[str, Any]] = []
+    for row in rows:
+        internal_asset_id = str(row[0])
+        if str(row[4]) not in ROUTE_TO_CATEGORY:
+            raise ValueError(f"Unsupported production route: {row[4]}")
+        occurrence_rows = episode_orders.get(internal_asset_id, [])
+        if not occurrence_rows:
+            raise ValueError(
+                f"Production asset has no formal visual occurrence: {internal_asset_id}"
+            )
+        script_facts = _json_value(row[6], [])
+        visual_facts = _json_value(row[7], [])
+        if not isinstance(script_facts, list) or not isinstance(visual_facts, list):
+            raise ValueError(f"Production facts are malformed: {internal_asset_id}")
+        statements = _unique_text([
+            *(fact.get("statement") for fact in script_facts if isinstance(fact, dict)),
+            *(fact.get("statement") for fact in visual_facts if isinstance(fact, dict)),
+        ])
+        canonical_surface = str(row[9]).strip()
+        asset_name = str(row[5]).strip()
+        aliases = _unique_text(_json_value(row[10], []))
+        excluded_aliases = {_normalized(asset_name), _normalized(canonical_surface)}
+        result.append({
+            "internalAssetId": internal_asset_id,
+            "internalEntityId": str(row[1]),
+            "sourceEntityId": str(row[2]),
+            "formId": str(row[3]),
+            "route": str(row[4]),
+            "category": ROUTE_TO_CATEGORY[str(row[4])],
+            "assetName": asset_name,
+            "canonicalSurface": canonical_surface,
+            "aliases": [alias for alias in aliases if _normalized(alias) not in excluded_aliases],
+            "scriptSetting": "；".join(statements) or canonical_surface or asset_name,
+            "firstEpisode": occurrence_rows[0][0],
+            "firstOrder": occurrence_rows[0][1],
+            "occurrenceRows": occurrence_rows,
+            "evidenceBlockIds": list(row[8] or []),
+        })
+    return result
+
+
+def _assign_public_ids(
+    rows: list[dict[str, Any]],
+) -> tuple[
+    dict[str, list[dict[str, Any]]],
+    dict[str, dict[str, Any]],
+    dict[str, str],
+]:
+    earliest_by_entity: dict[str, tuple[int, int, str]] = {}
+    surface_by_entity: dict[str, str] = {}
+    for row in rows:
+        entity_id = row["internalEntityId"]
+        rank = (row["firstEpisode"], row["firstOrder"], row["internalAssetId"])
+        earliest_by_entity[entity_id] = min(earliest_by_entity.get(entity_id, rank), rank)
+        surface_by_entity[entity_id] = row["canonicalSurface"]
+    ordered_entities = sorted(
+        earliest_by_entity,
+        key=lambda entity_id: (
+            earliest_by_entity[entity_id],
+            _normalized(surface_by_entity[entity_id]),
+            entity_id,
+        ),
+    )
+    public_entity_ids = {
+        entity_id: f"ENTITY-{index:06d}"
+        for index, entity_id in enumerate(ordered_entities, 1)
+    }
+    cumulative = {category: [] for category in CATEGORY_FILES}
+    by_internal_asset: dict[str, dict[str, Any]] = {}
+    for category in CATEGORY_FILES:
+        category_rows = sorted(
+            (row for row in rows if row["category"] == category),
+            key=lambda row: (
+                row["firstEpisode"], row["firstOrder"],
+                _normalized(row["assetName"]), row["internalAssetId"],
+            ),
+        )
+        per_episode_order: defaultdict[int, int] = defaultdict(int)
+        for sequence, row in enumerate(category_rows, 1):
+            episode = int(row["firstEpisode"])
+            per_episode_order[episode] += 1
+            record = {
+                "entityId": public_entity_ids[row["internalEntityId"]],
+                "assetId": (
+                    f"{CATEGORY_PREFIX[category]}-{sequence:03d}-EP{episode}"
+                ),
+                "assetName": row["assetName"],
+                "productionNotes": None,
+                "scriptSetting": row["scriptSetting"],
+                "inferenceBasis": None,
+                "aliases": row["aliases"],
+                **({"faction": "未明确｜未明确"} if category in FACTION_CATEGORIES else {}),
+                "firstRequiredEpisode": episode,
+                "firstRequiredOrder": per_episode_order[episode],
+            }
+            cumulative[category].append(record)
+            by_internal_asset[row["internalAssetId"]] = {
+                "category": category,
+                "record": record,
+                "occurrenceRows": row["occurrenceRows"],
+                "formId": row["formId"],
+                "internalEntityId": row["internalEntityId"],
+            }
+    return cumulative, by_internal_asset, public_entity_ids
+
+
+def _world_records_by_episode(
+    store: EvidenceStore,
+    block_episodes: dict[str, int],
+) -> dict[int, list[dict[str, str]]]:
+    rows = store.connection.execute(
+        """
+        SELECT fact_id, predicate, statement, evidence_block_ids, commit_seq
+        FROM facts
+        WHERE fact_kind = 'world'
+        ORDER BY commit_seq, fact_id
+        """
+    ).fetchall()
+    grouped: defaultdict[int, dict[str, list[str]]] = defaultdict(dict)
+    labels: defaultdict[int, dict[str, str]] = defaultdict(dict)
+    for _, predicate, statement, evidence_ids, _ in rows:
+        item = str(predicate).strip() or "剧本事实"
+        content = str(statement).strip()
+        if not content:
+            continue
+        for episode in _evidence_episodes(evidence_ids or [], block_episodes):
+            key = _normalized(item)
+            labels[episode].setdefault(key, item)
+            grouped[episode].setdefault(key, [])
+            if content not in grouped[episode][key]:
+                grouped[episode][key].append(content)
+    return {
+        episode: [
+            {"item": labels[episode][key], "content": "；".join(contents)}
+            for key, contents in items.items()
+        ]
+        for episode, items in grouped.items()
+    }
+
+
+def _exclusions_by_episode(
+    store: EvidenceStore,
+    *,
+    entity_run_id: str,
+    production_run_id: str,
+    block_episodes: dict[str, int],
+) -> dict[int, list[dict[str, str]]]:
+    result: defaultdict[int, list[dict[str, str]]] = defaultdict(list)
+    seen: defaultdict[int, set[tuple[str, str]]] = defaultdict(set)
+
+    def append(episode: int, item: object, reason: object) -> None:
+        value = {"item": str(item).strip(), "reason": str(reason).strip()}
+        key = (_normalized(value["item"]), _normalized(value["reason"]))
+        if value["item"] and value["reason"] and key not in seen[episode]:
+            seen[episode].add(key)
+            result[episode].append(value)
+
+    for item, reason, evidence_ids in store.connection.execute(
+        "SELECT item, reason, evidence_block_ids FROM exclusions ORDER BY commit_seq, exclusion_id"
+    ).fetchall():
+        for episode in _evidence_episodes(evidence_ids or [], block_episodes):
+            append(episode, item, reason)
+
+    rows = store.connection.execute(
+        """
+        SELECT pd.entity_id, e.canonical_surface, pd.reason,
+               pd.evidence_block_ids, a.episode
+        FROM production_decisions pd
+        JOIN entities e ON e.run_id = ? AND e.entity_id = pd.entity_id
+        LEFT JOIN entity_memberships em
+          ON em.run_id = ? AND em.entity_id = pd.entity_id
+        LEFT JOIN appearances a ON a.subject_id = em.subject_id
+        WHERE pd.run_id = ? AND pd.include = false
+        ORDER BY pd.entity_id, a.episode
+        """,
+        [entity_run_id, entity_run_id, production_run_id],
+    ).fetchall()
+    for _, surface, reason, evidence_ids, appearance_episode in rows:
+        episodes = _evidence_episodes(evidence_ids or [], block_episodes)
+        if appearance_episode is not None:
+            episodes.add(int(appearance_episode))
+        for episode in episodes:
+            append(episode, surface, reason)
+    return dict(result)
+
+
+def _pending_records(
+    review_cases: Iterable[dict[str, Any]],
+    block_episodes: dict[str, int],
+) -> list[dict[str, Any]]:
+    result: list[dict[str, Any]] = []
+    for case in review_cases:
+        evidence_ids = sorted({
+            str(block_id)
+            for issue in case.get("unresolved", [])
+            if isinstance(issue, dict)
+            for block_id in issue.get("evidenceBlockIds", [])
+        })
+        episodes = sorted(_evidence_episodes(evidence_ids, block_episodes))
+        episode = episodes[0] if episodes else min(block_episodes.values(), default=1)
+        participants = [str(value) for value in case.get("participants", [])]
+        candidate = "、".join(participants) or str(case.get("question") or "待确认资产")
+        result.append({
+            "pendingId": "PENDING-CASE-" + hashlib.sha256(
+                str(case.get("reviewCaseId", candidate)).encode("utf-8")
+            ).hexdigest()[:16],
+            "episode": episode,
+            "observedEpisodes": episodes or [episode],
+            "candidate": candidate,
+            "issue": str(case.get("question") or "需要人工确认资产结论"),
+            "impact": "确认前暂存该歧义组件及其依赖资产，不进入后续出图队列。",
+            "status": "pending",
+            "assetIds": [],
+            "assetNames": [],
+            "reviewCase": case,
+        })
+    return result
+
+
+def build_formal_publication(
+    store: EvidenceStore,
+    compilation: ProjectCompilation,
+    *,
+    entity_run_id: str,
+    form_run_id: str,
+    production_run_id: str,
+    review_cases: Iterable[dict[str, Any]] = (),
+    previous_history: dict[str, Any] | None = None,
+) -> FormalPublicationBundle:
+    """Project globally resolved state into legacy-compatible formal outputs.
+
+    The per-episode documents produced here are formal accumulated-asset views.
+    They are intentionally built after entity, visual-form and production
+    materialization and are never used as Observation inputs or checkpoints.
+    """
+
+    known_episodes = {episode.episode for episode in compilation.document.episodes}
+    block_episodes = {
+        str(block_id): int(episode)
+        for block_id, episode in store.connection.execute(
+            "SELECT block_id, episode FROM blocks"
+        ).fetchall()
+    }
+    unknown_block_episodes = set(block_episodes.values()).difference(known_episodes)
+    if unknown_block_episodes:
+        raise ValueError(
+            f"Evidence store contains episodes outside current screenplay: {sorted(unknown_block_episodes)}"
+        )
+    rows = _publication_rows(
+        store,
+        entity_run_id=entity_run_id,
+        form_run_id=form_run_id,
+        production_run_id=production_run_id,
+    )
+    cumulative, by_internal_asset, public_entity_ids = _assign_public_ids(rows)
+    world_by_episode = _world_records_by_episode(store, block_episodes)
+    exclusions_by_episode = _exclusions_by_episode(
+        store,
+        entity_run_id=entity_run_id,
+        production_run_id=production_run_id,
+        block_episodes=block_episodes,
+    )
+    assets_by_episode: defaultdict[int, dict[str, list[dict[str, Any]]]] = defaultdict(
+        lambda: {category: [] for category in CATEGORY_FILES}
+    )
+    for value in by_internal_asset.values():
+        for episode in sorted({pair[0] for pair in value["occurrenceRows"]}):
+            assets_by_episode[episode][value["category"]].append(dict(value["record"]))
+    for groups in assets_by_episode.values():
+        for category in CATEGORY_FILES:
+            groups[category].sort(key=lambda record: record["assetId"])
+
+    source_by_episode = {
+        episode.episode: episode.source_name
+        for episode in compilation.document.episodes
+    }
+    episode_results = {
+        episode: {
+            "source": source_by_episode[episode],
+            "episode": episode,
+            "scriptAnalysis": world_by_episode.get(episode, []),
+            "assets": assets_by_episode[episode],
+            "exclusions": exclusions_by_episode.get(episode, []),
+        }
+        for episode in sorted(known_episodes)
+    }
+    world_latest: dict[str, dict[str, str]] = {}
+    for episode in sorted(world_by_episode):
+        for record in world_by_episode[episode]:
+            world_latest[_normalized(record["item"])] = record
+
+    aliases = {
+        "version": 1,
+        "entities": [
+            {
+                "entityId": public_entity_ids[row[0]],
+                "internalEntityId": row[0],
+                "canonicalSurface": row[1],
+                "aliases": _unique_text(_json_value(row[2], [])),
+            }
+            for row in store.connection.execute(
+                """
+                SELECT entity_id, canonical_surface, aliases
+                FROM entities WHERE run_id = ? ORDER BY entity_id
+                """,
+                [entity_run_id],
+            ).fetchall()
+            if row[0] in public_entity_ids
+        ],
+    }
+    prior_bindings = (
+        previous_history.get("bindings", {})
+        if isinstance(previous_history, dict) and isinstance(previous_history.get("bindings"), dict)
+        else {}
+    )
+    bindings = {
+        internal_id: value["record"]["assetId"]
+        for internal_id, value in sorted(by_internal_asset.items())
+    }
+    revisions = list(previous_history.get("revisions", [])) \
+        if isinstance(previous_history, dict) and isinstance(previous_history.get("revisions"), list) \
+        else []
+    if prior_bindings and prior_bindings != bindings:
+        revisions.append({
+            "sourceSha256": compilation.document.source_sha256,
+            "previousBindings": prior_bindings,
+            "newBindings": bindings,
+            "reason": "full_publication_renumber",
+        })
+    history = {"version": 1, "revisions": revisions, "bindings": bindings}
+    return FormalPublicationBundle(
+        source_sha256=compilation.document.source_sha256,
+        cumulative=cumulative,
+        world_records={"records": list(world_latest.values())},
+        episode_results=episode_results,
+        aliases=aliases,
+        asset_id_history=history,
+        pending_records=_pending_records(review_cases, block_episodes),
+    )
+
+
+def _atomic_write_json(path: Path, payload: object) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temporary_name = tempfile.mkstemp(
+        prefix=f".{path.name}.", suffix=".tmp", dir=path.parent
+    )
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as handle:
+            json.dump(payload, handle, ensure_ascii=False, indent=2)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary_name, path)
+    except Exception:
+        try:
+            os.unlink(temporary_name)
+        except FileNotFoundError:
+            pass
+        raise
+
+
+def write_formal_publication(
+    project_root: str | Path,
+    bundle: FormalPublicationBundle,
+) -> AssetEnginePaths:
+    """Write only formal published outputs; no source or Agent snapshot is created."""
+
+    paths = initialize_asset_engine_layout(project_root)
+    for category, filename in CATEGORY_FILES.items():
+        _atomic_write_json(paths.cumulative_records / filename, bundle.cumulative[category])
+    _atomic_write_json(paths.cumulative_records / "世界观记录.json", bundle.world_records)
+    for episode, result in sorted(bundle.episode_results.items()):
+        _atomic_write_json(
+            paths.formal_episode_results / f"第{episode:03d}集.json",
+            result,
+        )
+    _atomic_write_json(paths.aliases, bundle.aliases)
+    _atomic_write_json(paths.asset_id_history, bundle.asset_id_history)
+    _atomic_write_json(paths.pending_records, bundle.pending_records)
+    return paths
+
+
+__all__ = [
+    "CATEGORY_FILES",
+    "FormalPublicationBundle",
+    "build_formal_publication",
+    "write_formal_publication",
+]

@@ -303,3 +303,26 @@ CREATE TABLE IF NOT EXISTS run_checkpoints (
     completed_at TIMESTAMP NOT NULL,
     PRIMARY KEY (run_id, checkpoint_key)
 );
+
+CREATE TABLE IF NOT EXISTS stage_items (
+    run_id VARCHAR NOT NULL,
+    stage VARCHAR NOT NULL,
+    item_id VARCHAR NOT NULL,
+    input_sha256 VARCHAR NOT NULL,
+    payload JSON NOT NULL,
+    status VARCHAR NOT NULL,
+    commit_seq BIGINT NOT NULL,
+    PRIMARY KEY (run_id, stage, item_id)
+);
+
+CREATE TABLE IF NOT EXISTS agent_receipts (
+    run_id VARCHAR NOT NULL,
+    stage VARCHAR NOT NULL,
+    item_id VARCHAR NOT NULL,
+    input_sha256 VARCHAR NOT NULL,
+    payload_sha256 VARCHAR NOT NULL,
+    payload JSON NOT NULL,
+    commit_seq BIGINT NOT NULL,
+    committed_at TIMESTAMP NOT NULL DEFAULT current_timestamp,
+    PRIMARY KEY (run_id, stage, item_id)
+);
