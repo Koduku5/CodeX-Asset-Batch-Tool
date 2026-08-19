@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 from dataclasses import asdict, dataclass
 
+import pandas as pd
+
 from .contracts import LocalSubjectRecord
 from .pairwise import build_pair_feature
 from .store import EvidenceStore
@@ -80,24 +82,30 @@ def compute_incremental_pair_features(
             candidates.append(build_pair_feature(left, right))
     candidates.sort(key=lambda row: (row.left_id, row.right_id))
     if candidates:
-        store.connection.executemany(
-            "INSERT INTO pair_features VALUES (?, ?, ?, ?, ?)",
-            [
-                (
-                    row.left_id, row.right_id, row.domain,
-                    json.dumps(asdict(row), ensure_ascii=False), model_input_version,
-                )
-                for row in candidates
-            ],
-        )
-        store.connection.executemany(
-            "INSERT OR REPLACE INTO pair_audit VALUES (?, ?, ?, ?, ?, ?)",
-            [
-                (row.left_id, row.right_id, model_input_version, "FEATURE_READY", packet_id,
-                 store.next_commit_seq())
-                for row in candidates
-            ],
-        )
+        frame = pd.DataFrame.from_records([
+            {
+                "left_id": row.left_id, "right_id": row.right_id,
+                "domain": row.domain,
+                "features": json.dumps(asdict(row), ensure_ascii=False),
+                "model_input_version": model_input_version,
+            }
+            for row in candidates
+        ])
+        store.connection.register("_incremental_pairs", frame)
+        try:
+            store.connection.execute(
+                "INSERT INTO pair_features SELECT left_id, right_id, domain, features, "
+                "model_input_version FROM _incremental_pairs"
+            )
+            audit_commit_seq = store.next_commit_seq()
+            store.connection.execute(
+                "INSERT OR REPLACE INTO pair_audit "
+                "SELECT left_id, right_id, model_input_version, 'FEATURE_READY', ?, ? "
+                "FROM _incremental_pairs",
+                [packet_id, audit_commit_seq],
+            )
+        finally:
+            store.connection.unregister("_incremental_pairs")
     return IncrementalPairReport(
         packet_id=packet_id,
         new_subject_count=len(new_ids),

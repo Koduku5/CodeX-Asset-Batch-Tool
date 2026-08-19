@@ -6,6 +6,7 @@ from collections import Counter
 from pathlib import Path
 
 from engine.asset_evidence_compiler.constraint_solver import solve_consistent_partition
+from engine.asset_evidence_compiler.adjudication_validation import preserve_continuity_ambiguities
 from engine.asset_evidence_compiler.component_builder import (
     _is_containment_identity_candidate,
     _is_related_object_pair,
@@ -32,6 +33,73 @@ from engine.asset_evidence_compiler.store import EvidenceStore
 
 
 class GreenfieldCoreTest(unittest.TestCase):
+    def test_adjacent_physical_object_continuity_cannot_silently_become_different(self) -> None:
+        component = {
+            "hardConstraints": [],
+            "members": [
+                {"subjectId": "A", "evidence": [{"blockId": "EP004-S003-B0002"}]},
+                {"subjectId": "B", "evidence": [{"blockId": "EP005-S002-B0004"}]},
+            ],
+            "scoredEdges": [{
+                "leftId": "A", "rightId": "B", "terminalState": "AMBIGUOUS",
+                "features": {
+                    "domain": "object", "episode_distance": 1,
+                    "relation_anchor_overlap": 1, "rapidfuzz_partial_ratio": 2 / 3,
+                    "normalized_surface_left": "烧焦的调度记录页",
+                    "normalized_surface_right": "烧焦账页",
+                },
+            }],
+        }
+        separated = {
+            "entityGroups": [
+                {"groupKey": "one", "memberIds": ["A"]},
+                {"groupKey": "two", "memberIds": ["B"]},
+            ],
+            "unresolvedPairs": [],
+        }
+        effective = preserve_continuity_ambiguities(separated, component)
+        self.assertEqual(len(effective["unresolvedPairs"]), 1)
+        self.assertEqual(
+            effective["unresolvedPairs"][0]["relation"],
+            "physical_continuity_requires_confirmation",
+        )
+        joined = {
+            "entityGroups": [{"groupKey": "one", "memberIds": ["A", "B"]}],
+            "unresolvedPairs": [],
+        }
+        self.assertEqual(preserve_continuity_ambiguities(joined, component)["unresolvedPairs"], [])
+
+    def test_colored_lens_fragment_shorthand_cannot_silently_become_different(self) -> None:
+        component = {
+            "hardConstraints": [],
+            "members": [
+                {"subjectId": "fragment", "evidence": [{"blockId": "B1"}]},
+                {"subjectId": "short", "evidence": [{"blockId": "B2"}]},
+            ],
+            "scoredEdges": [{
+                "leftId": "fragment", "rightId": "short", "terminalState": "AMBIGUOUS",
+                "features": {
+                    "domain": "object", "episode_distance": 3,
+                    "relation_anchor_overlap": 0, "rapidfuzz_partial_ratio": 2 / 3,
+                    "normalized_surface_left": "银色镜片碎片",
+                    "normalized_surface_right": "银片",
+                },
+            }],
+        }
+        receipt = {
+            "entityGroups": [
+                {"groupKey": "one", "memberIds": ["fragment"]},
+                {"groupKey": "two", "memberIds": ["short"]},
+            ],
+            "unresolvedPairs": [],
+        }
+        effective = preserve_continuity_ambiguities(receipt, component)
+        self.assertEqual(len(effective["unresolvedPairs"]), 1)
+        self.assertEqual(
+            effective["unresolvedPairs"][0]["relation"],
+            "physical_fragment_shorthand_requires_confirmation",
+        )
+
     def test_revealed_actor_name_beats_more_frequent_generic_surface(self) -> None:
         counts = Counter({"男人": 5, "沈砚": 4, "砚台": 1})
         surfaces = {value: {value} for value in counts}
@@ -72,6 +140,28 @@ class GreenfieldCoreTest(unittest.TestCase):
             "normalized_surface_left": "男人",
             "normalized_surface_right": "灰斗篷男人",
             "rapidfuzz_partial_ratio": 1.0,
+        }))
+        self.assertFalse(_is_containment_identity_candidate("actor", {
+            "normalized_surface_left": "巡灯员",
+            "normalized_surface_right": "巡灯员甲",
+            "rapidfuzz_partial_ratio": 1.0,
+        }))
+        self.assertFalse(_is_containment_identity_candidate("place", {
+            "normalized_surface_left": "潮汐档案库",
+            "normalized_surface_right": "潮汐档案库封存走廊",
+            "rapidfuzz_partial_ratio": 1.0,
+        }))
+        self.assertFalse(_is_containment_identity_candidate("object", {
+            "normalized_surface_left": "舞台",
+            "normalized_surface_right": "白色舞台杂工服",
+            "rapidfuzz_partial_ratio": 1.0,
+            "rapidfuzz_wratio": 0.9,
+        }))
+        self.assertTrue(_is_containment_identity_candidate("object", {
+            "normalized_surface_left": "黄铜钥匙",
+            "normalized_surface_right": "黄铜十三号钥匙",
+            "rapidfuzz_partial_ratio": 1.0,
+            "rapidfuzz_wratio": 0.73,
         }))
 
     def test_voice_only_and_mentioned_do_not_produce_assets(self) -> None:

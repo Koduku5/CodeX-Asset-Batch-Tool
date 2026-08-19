@@ -6,11 +6,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from jsonschema import Draft202012Validator, ValidationError
-
 from engine.asset_evidence_compiler.cache_layout import asset_engine_paths
 from engine.asset_evidence_compiler.project_pipeline import (
-    _production_output_schema,
     advance_stage,
     commit_stage_item,
     list_stage_items,
@@ -70,59 +67,6 @@ class ProjectPipelineTest(unittest.TestCase):
             self.assertTrue(inputs["items"][0]["prompt"])
             self.assertEqual(inputs["items"][0]["outputSchema"]["type"], "object")
 
-    def test_production_schema_binds_dynamic_ids_for_sdk(self) -> None:
-        batch = {
-            "batchId": "PRODUCTION-001",
-            "entityIds": ["ENT-A", "ENT-B"],
-            "entities": [
-                {"entityId": "ENT-A", "forms": [
-                    {"formId": "FORM-A", "formKind": "explicit"},
-                ], "evidence": [{"evidenceIndex": 1}]},
-                {"entityId": "ENT-B", "forms": [
-                    {"formId": "FORM-B", "formKind": "neutral"},
-                ], "evidence": [{"evidenceIndex": 2}]},
-            ],
-        }
-        schema = _production_output_schema(batch)
-        self.assertEqual(schema["properties"]["batchId"]["enum"], ["PRODUCTION-001"])
-        decisions = schema["properties"]["decisions"]["items"]["oneOf"]
-        decision_a = next(
-            decision for decision in decisions
-            if decision["properties"]["entityId"]["enum"] == ["ENT-A"]
-        )
-        decision_b = next(
-            decision for decision in decisions
-            if decision["properties"]["entityId"]["enum"] == ["ENT-B"]
-        )
-        self.assertEqual(decision_a["properties"]["productionFormIds"]["items"]["enum"], ["FORM-A"])
-        self.assertFalse(decision_b["properties"]["productionFormIds"]["items"])
-        self.assertEqual(decision_a["properties"]["evidenceIndexes"]["items"]["enum"], [1])
-        self.assertEqual(decision_b["properties"]["evidenceIndexes"]["items"]["enum"], [2])
-        self.assertEqual(
-            schema["properties"]["unresolved"]["items"]["properties"]["entityIds"]["items"]["enum"],
-            ["ENT-A", "ENT-B"],
-        )
-        invalid = {
-            "schemaVersion": 1, "batchId": "PRODUCTION-001", "decisions": [],
-            "unresolved": [{
-                "entityIds": ["ENT-NOT-IN-BATCH"], "reason": "x", "evidenceIndexes": [],
-            }],
-        }
-        with self.assertRaises(ValidationError):
-            Draft202012Validator(schema).validate(invalid)
-        invalid_scoped_evidence = {
-            "schemaVersion": 1, "batchId": "PRODUCTION-001", "decisions": [{
-                "entityId": "ENT-A", "include": True, "route": "character",
-                "productionFormIds": ["FORM-A"], "suppressIntoEntityId": None,
-                "suppressionMode": None, "reasonCode": "specific_identity_continuity",
-                "reason": "x", "evidenceIndexes": [2],
-            }], "unresolved": [],
-        }
-        # Index 2 really exists in this batch, but belongs to ENT-B. The
-        # entity-specific SDK variant must reject it before semantic commit.
-        with self.assertRaises(ValidationError):
-            Draft202012Validator(schema).validate(invalid_scoped_evidence)
-
     def test_prepare_rejects_a_new_run_when_workbook_exists(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             project = self._project(Path(temporary))
@@ -139,6 +83,25 @@ class ProjectPipelineTest(unittest.TestCase):
             paths = asset_engine_paths(project)
             run = json.loads(paths.run.read_text(encoding="utf-8"))
             self.assertEqual(run["runId"], prepared["runId"])
+
+    def test_pending_item_exposes_one_exact_durable_receipt_for_local_replay(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            project = self._project(Path(temporary))
+            prepare_project(project)
+            observation = list_stage_items(project, "observation")["items"][0]
+            envelope = {
+                "inputSha256": observation["inputSha256"],
+                "receipt": {},
+                "timing": {"agentSeconds": 12.5, "retryCount": 0},
+            }
+            with self.assertRaises(Exception):
+                commit_stage_item(
+                    project, "observation", observation["itemId"], envelope,
+                )
+
+            replay = read_stage_inputs(project, "observation")["items"][0]
+            self.assertEqual(replay["status"], "PENDING")
+            self.assertEqual(replay["cachedReceipt"], envelope)
 
     def test_one_packet_runs_through_formal_publication(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -179,41 +142,13 @@ class ProjectPipelineTest(unittest.TestCase):
             materialize_stage(project, "visual")
             production = advance_stage(project, "production")["items"]
             self.assertEqual(len(production), 1)
+            self.assertEqual(production[0]["status"], "AUTO")
             resumed_production = advance_stage(project, "production")
             self.assertTrue(resumed_production["resumed"])
             self.assertEqual(
                 resumed_production["items"][0]["inputSha256"],
                 production[0]["inputSha256"],
             )
-            batch = self._stage_business_payload(project, "production", production[0]["itemId"])
-            decisions = []
-            for entity in batch["entities"]:
-                explicit_form = next(
-                    row for row in entity["forms"] if row["formKind"] == "explicit"
-                )
-                evidence_index = entity["evidence"][0]["evidenceIndex"]
-                route = "character" if entity["domain"] == "actor" else "scene"
-                reason_code = (
-                    "specific_identity_continuity"
-                    if route == "character"
-                    else "stable_scene_space"
-                )
-                decisions.append({
-                    "entityId": entity["entityId"], "include": True,
-                    "route": route, "productionFormIds": [explicit_form["formId"]],
-                    "suppressIntoEntityId": None, "suppressionMode": None,
-                    "reasonCode": reason_code, "reason": "明确制作目标",
-                    "evidenceIndexes": [evidence_index],
-                })
-            receipt = {
-                "schemaVersion": 1,
-                "batchId": batch["batchId"],
-                "decisions": decisions,
-                "unresolved": [],
-            }
-            commit_stage_item(project, "production", production[0]["itemId"], {
-                "inputSha256": production[0]["inputSha256"], "receipt": receipt,
-            })
             materialize_stage(project, "production")
             self.assertTrue(materialize_stage(project, "production")["resumed"])
             published = publish_project(project)

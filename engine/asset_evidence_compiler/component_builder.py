@@ -10,6 +10,7 @@ import networkx as nx
 
 from .contracts import ConstraintKind, HardConstraint, PairTerminalState
 from .normalization import normalize_surface
+from .scoring import LOCAL_PAIR_MODEL_VERSION
 from .store import EvidenceStore
 
 
@@ -25,8 +26,9 @@ _GENERIC_CONTAINMENT_TERMS = {
     "东西", "物品", "守卫", "钥匙", "账页", "账册", "镜片",
     "房间", "建筑", "记录", "文件", "装置",
 }
-_EXPLICIT_IDENTITY_PREDICATES = {"same_as"}
+_EXPLICIT_IDENTITY_PREDICATES = {"same_as", "same_identity_as"}
 _EXPLICIT_IDENTITY_REASON = "剧本显式关系声明两个主体为同一实体"
+_LOCAL_IDENTITY_REASON = "确定性非泛称同名或身份锚点"
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,17 +79,54 @@ def _is_containment_identity_candidate(
     shorter = min((left, right), key=len)
     if len(shorter) < 2 or shorter in _GENERIC_CONTAINMENT_TERMS:
         return False
-    return (
+    literal_containment = (
         shorter in max((left, right), key=len)
         and float(features.get("rapidfuzz_partial_ratio", 0)) >= 0.999
     )
+    if domain == "place":
+        # “潮汐档案库”与“潮汐档案库·封存走廊”是空间层级，
+        # 不是同一场景实体的简称关系。
+        return False
+    if domain == "actor":
+        # The compiler intentionally emits both the visible group system and
+        # numbered bodies.  A system label followed by 甲/乙/丙 is member_of,
+        # not an identity ambiguity.  Other descriptive actor containment
+        # (e.g. “码头工人” -> “调整信号板的码头工人”) still deserves review.
+        longer = max((left, right), key=len)
+        if literal_containment and longer == f"{shorter}{longer[-1]}" and longer[-1] in {
+            "甲", "乙", "丙", "丁",
+        }:
+            return False
+        return literal_containment
+    shared_object_family = any(
+        left.endswith(suffix) and right.endswith(suffix)
+        for suffix in _OBJECT_FAMILY_SUFFIXES
+    )
+    # Chinese production nouns are often shortened by dropping interior
+    # modifiers: “蓝色镜片碎片” -> “蓝片”, or
+    # “黄铜十三号钥匙” -> “黄铜钥匙”.  They are not literal
+    # substrings, but a shared concrete prefix/head plus moderate fuzzy
+    # similarity is enough to ask SAME-vs-RELATED, never enough to auto-merge.
+    abbreviated_object = (
+        domain == "object"
+        and left[0] == right[0]
+        and left[-1] == right[-1]
+        and min(len(left), len(right)) <= 6
+        and float(features.get("rapidfuzz_wratio", 0)) >= 0.60
+    )
+    # Literal containment alone is far too broad for objects: “舞台” is a
+    # substring of “白色舞台杂工服”, and “后门” of “后台门”.  Require a shared
+    # concrete production head; the special abbreviation rule below covers
+    # “蓝片”/“蓝色镜片碎片” and similar modifier-dropping shorthand.
+    return (literal_containment and shared_object_family) or abbreviated_object
 
 
 def derive_covisible_actor_constraints(store: EvidenceStore) -> list[HardConstraint]:
     store.connection.execute(
-        "DELETE FROM hard_constraints WHERE reason IN (?, ?, ?)",
+        "DELETE FROM hard_constraints WHERE reason IN (?, ?, ?, ?)",
         [
             "同一场中作为两个独立可见行动主体出现",
+            "同一证据块中作为两个独立可见行动主体出现",
             "排除项恢复记录与原观察引用同一可见主体和同一原文块",
             _EXPLICIT_IDENTITY_REASON,
         ],
@@ -121,7 +160,7 @@ def derive_covisible_actor_constraints(store: EvidenceStore) -> list[HardConstra
         WITH visible AS (
             SELECT DISTINCT
                 s.subject_id,
-                s.scene_id,
+                a.scene_id,
                 a.evidence_block_ids
             FROM local_subjects s
             JOIN appearances a ON a.subject_id = s.subject_id
@@ -155,9 +194,10 @@ def derive_covisible_actor_constraints(store: EvidenceStore) -> list[HardConstra
         right_evidence = set(row[8] or [])
         left_surface = normalize_surface(row[5])
         right_surface = normalize_surface(row[6])
+        evidence_overlap = left_evidence & right_evidence
         recovery_duplicate = (
             (str(row[3]).startswith("RECOVERY:") or str(row[4]).startswith("RECOVERY:"))
-            and bool(left_evidence & right_evidence)
+            and bool(evidence_overlap)
             and row[9] == row[10]
             and (
                 left_surface in right_surface
@@ -169,6 +209,12 @@ def derive_covisible_actor_constraints(store: EvidenceStore) -> list[HardConstra
             and explicit_component_by_subject.get(row[0])
             == explicit_component_by_subject.get(row[1])
         )
+        # Sharing a scene is not co-visibility: the same character can be
+        # referred to under a different description several beats later.  A
+        # hard CANNOT requires evidence that both bodies are present in the
+        # same screenplay block (or an explicit identity/recovery override).
+        if not (recovery_duplicate or explicitly_same or evidence_overlap):
+            continue
         constraints.append(HardConstraint(
             left_id=row[0],
             right_id=row[1],
@@ -184,7 +230,7 @@ def derive_covisible_actor_constraints(store: EvidenceStore) -> list[HardConstra
                     else _EXPLICIT_IDENTITY_REASON
                 )
                 if recovery_duplicate or explicitly_same
-                else "同一场中作为两个独立可见行动主体出现"
+                else "同一证据块中作为两个独立可见行动主体出现"
             ),
             evidence_block_ids=tuple(sorted(
                 explicit_evidence.get(tuple(sorted((row[0], row[1]))), set())
@@ -406,7 +452,7 @@ def _retrieved_component_evidence(
 def build_resolution_components(
     store: EvidenceStore,
     *,
-    model_version: str = "splink-seeded-v1",
+    model_version: str = LOCAL_PAIR_MODEL_VERSION,
 ) -> tuple[list[dict[str, Any]], ComponentBuildReport]:
     constraints = derive_covisible_actor_constraints(store)
     score_rows = store.connection.execute(
@@ -422,6 +468,34 @@ def build_resolution_components(
         """,
         [model_version],
     ).fetchall()
+    constrained_pairs = {
+        tuple(sorted((constraint.left_id, constraint.right_id))): constraint.kind
+        for constraint in constraints
+    }
+    # AUTO_SAME is emitted only by deterministic non-generic exact-name/identity
+    # rules. Promote it to a transitive must-link so a long reveal chain is not
+    # broken by unrelated negative pairs. A co-visible CANNOT remains
+    # authoritative and is never overwritten here.
+    for left_id, right_id, _, _, state, _, _ in score_rows:
+        pair = tuple(sorted((str(left_id), str(right_id))))
+        if (
+            state == PairTerminalState.AUTO_SAME.value
+            and pair not in constrained_pairs
+        ):
+            constraint = HardConstraint(
+                left_id=pair[0], right_id=pair[1], kind=ConstraintKind.MUST_LINK,
+                reason=_LOCAL_IDENTITY_REASON, evidence_block_ids=(),
+            )
+            constraints.append(constraint)
+            constrained_pairs[pair] = constraint.kind
+            store.connection.execute(
+                "INSERT OR REPLACE INTO hard_constraints VALUES (?, ?, ?, ?, ?, ?)",
+                [
+                    _constraint_id(pair[0], pair[1], constraint.kind.value),
+                    pair[0], pair[1], constraint.kind.value,
+                    constraint.reason, [],
+                ],
+            )
     graph = nx.Graph()
     included_score_rows = []
     for left_id, right_id, probability, weight, state, domain, raw_features in score_rows:
@@ -435,7 +509,12 @@ def build_resolution_components(
         ):
             continue
         if containment_candidate and state == "AUTO_DIFFERENT":
-            effective_state = "AMBIGUOUS"
+            # Strong surface containment is exactly where local string rules
+            # cannot decide SAME versus RELATED: “蓝片” may be the later short
+            # name of “蓝色镜片碎片”, while “零点镜片” can be the
+            # assembled whole.  Admit the pair to one bounded adjudication
+            # component; never hard-seal it as DIFFERENT before evidence review.
+            effective_state = PairTerminalState.AMBIGUOUS.value
         elif related_candidate and state == "AUTO_DIFFERENT":
             effective_state = "RELATED_ONLY"
         else:
@@ -473,11 +552,12 @@ def build_resolution_components(
         member_set = set(member_ids)
         edges = []
         for left_id, right_id, edge in graph.subgraph(member_set).edges(data=True):
+            normalized_left, normalized_right = sorted((left_id, right_id))
             edges.append(
                 {
-                    "edgeId": f"{min(left_id, right_id)}::{max(left_id, right_id)}",
-                    "leftId": left_id,
-                    "rightId": right_id,
+                    "edgeId": f"{normalized_left}::{normalized_right}",
+                    "leftId": normalized_left,
+                    "rightId": normalized_right,
                     "terminalState": edge["state"],
                     "matchProbability": edge["probability"],
                     "matchWeight": edge["weight"],
@@ -505,16 +585,16 @@ def build_resolution_components(
                     member_documents,
                 ),
                 "scoredEdges": sorted(edges, key=lambda row: row["edgeId"]),
-                "hardConstraints": [
+                "hardConstraints": sorted([
                     {
-                        "leftId": constraint.left_id,
-                        "rightId": constraint.right_id,
+                        "leftId": min(constraint.left_id, constraint.right_id),
+                        "rightId": max(constraint.left_id, constraint.right_id),
                         "kind": constraint.kind.value,
                         "reason": constraint.reason,
-                        "evidenceBlockIds": constraint.evidence_block_ids,
+                        "evidenceBlockIds": sorted(constraint.evidence_block_ids),
                     }
                     for constraint in component_constraints
-                ],
+                ], key=lambda row: (row["leftId"], row["rightId"], row["kind"], row["reason"])),
             }
         )
     return components, ComponentBuildReport(

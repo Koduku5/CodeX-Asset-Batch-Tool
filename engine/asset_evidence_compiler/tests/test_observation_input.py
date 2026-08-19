@@ -15,6 +15,7 @@ from engine.asset_evidence_compiler.observation_delta_v2_prompt import (
     build_observation_delta_v2_prompt,
 )
 from engine.asset_evidence_compiler.observation_input import (
+    _noun_candidates,
     build_deterministic_ledger,
     build_deterministic_seeds,
     build_observation_input_view,
@@ -74,10 +75,38 @@ class ObservationInputTest(unittest.TestCase):
         self.assertEqual(audio["visibilitySemantics"], "audio_only")
         self.assertEqual(media["visibilitySemantics"], "onscreen_media")
 
+    def test_named_documents_and_marks_are_deterministic_noun_candidates(self) -> None:
+        values = _noun_candidates(
+            "她从柜中取出两份卷宗。一份是沈砚的死亡证明，"
+            "另一份是黑潮火灾当晚的值勤记录。"
+        )
+        self.assertIn("沈砚的死亡证明", values)
+        self.assertIn("黑潮火灾当晚的值勤记录", values)
+        marks = _noun_candidates(
+            "叶蘅翻开黑潮账页，将残缺印泥与死亡证明上的鸦形印章并在一起。"
+        )
+        self.assertIn("黑潮账页", marks)
+        self.assertIn("残缺印泥", marks)
+        self.assertIn("死亡证明上的鸦形印章", marks)
+
+    def test_autonomous_guard_sliding_into_view_is_an_actor_seed(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "guard.md"
+            source.write_text(
+                "第1集\n【旧灯塔·机芯室，夜。】\n"
+                "灯塔自动守卫从墙中滑出，金属臂锁住通道。\n",
+                encoding="utf-8",
+            )
+            packet = build_scene_packets(parse_screenplay(source))[0]
+        seeds = build_deterministic_seeds(packet)
+        guard = next(row for row in seeds if row["name"] == "灯塔自动守卫")
+        self.assertEqual(guard["domain"], "actor")
+        self.assertEqual(guard["presenceMode"], "direct")
+
     def test_view_covers_every_block_and_indexes_scene_and_speaker(self) -> None:
         packet = self._packet()
         view = build_observation_input_view(packet)
-        self.assertEqual(view["inputViewVersion"], 3)
+        self.assertEqual(view["inputViewVersion"], 5)
         self.assertEqual(len(view["b"]), len(packet.block_ids))
         self.assertEqual({row[0] for row in view["b"]}, set(range(1, len(packet.block_ids) + 1)))
         self.assertEqual(len(view["sc"]), 2)
@@ -90,9 +119,11 @@ class ObservationInputTest(unittest.TestCase):
         self.assertTrue(view["df"])
 
         prompt = build_observation_delta_v2_prompt(packet)
-        self.assertIn('"inputViewVersion":3', prompt)
+        self.assertIn('"inputViewVersion":5', prompt)
         self.assertIn('"z":', prompt)
         self.assertIn('"df":', prompt)
+        self.assertIn("`o.p[*].b`", prompt)
+        self.assertIn("按场拆成多个 `p` 项", prompt)
         self.assertNotIn("EP001-S001-B0001", prompt)
 
     def test_action_fact_ledger_is_materialized_without_an_agent_receipt(self) -> None:
@@ -263,6 +294,63 @@ class ObservationInputTest(unittest.TestCase):
         ]
         self.assertEqual(actor_names, ["群众"])
 
+    def test_single_count_and_locative_prefix_do_not_invent_actor_instances(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "actor-boundaries.md"
+            source.write_text(
+                "第1集\n"
+                "1-1 日/内 卷宗室\n"
+                "一名陌生男人走入卷宗室。\n"
+                "她从柜中取出两份卷宗。\n",
+                encoding="utf-8",
+            )
+            packet = build_scene_packets(parse_screenplay(source))[0]
+        actor_names = {
+            row["name"] for row in build_deterministic_seeds(packet)
+            if row["domain"] == "actor"
+        }
+        self.assertIn("陌生男人", actor_names)
+        self.assertNotIn("陌生男人甲", actor_names)
+        self.assertNotIn("从柜中", actor_names)
+
+    def test_adjacent_explicit_broadcast_cue_keeps_speaker_voice_only(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "broadcast.md"
+            source.write_text(
+                "第1集\n"
+                "1-1 日/外 码头\n"
+                "城民广播员的声音传遍雾港。\n"
+                "城民广播员：调度命令现予公开。\n"
+                "林墨走进码头。\n"
+                "林墨：我听见了。\n",
+                encoding="utf-8",
+            )
+            packet = build_scene_packets(parse_screenplay(source))[0]
+        modes = {
+            row["name"]: row["presenceMode"]
+            for row in build_deterministic_seeds(packet)
+            if row["domain"] == "actor"
+        }
+        self.assertEqual(modes["城民广播员"], "voice_only")
+        self.assertEqual(modes["林墨"], "direct")
+
+    def test_explicit_object_candidate_stops_before_following_predicate(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "object-boundary.md"
+            source.write_text(
+                "第1集\n"
+                "1-1 日/内 钟表铺\n"
+                "学徒阿砾抱着一摞钟壳停住脚步。\n",
+                encoding="utf-8",
+            )
+            packet = build_scene_packets(parse_screenplay(source))[0]
+        names = {
+            row["name"] for row in build_deterministic_seeds(packet)
+            if row["domain"] == "object"
+        }
+        self.assertIn("摞钟壳", names)
+        self.assertNotIn("摞钟壳停住脚步", names)
+
     def test_seed_overlay_merges_instead_of_creating_a_second_subject(self) -> None:
         packet = self._packet()
         packet_dict = {
@@ -290,6 +378,37 @@ class ObservationInputTest(unittest.TestCase):
         self.assertEqual(len(matching), 1)
         self.assertEqual(matching[0]["sourceCategory"], "character")
         self.assertEqual(matching[0]["aliases"][0]["text"], "小林")
+
+    def test_duplicate_seed_enhancement_atoms_merge_without_a_repair_call(self) -> None:
+        packet = self._packet()
+        packet_dict = {
+            "packet_id": packet.packet_id,
+            "episode": packet.episode,
+            "scene_ids": list(packet.scene_ids),
+            "block_ids": list(packet.block_ids),
+            "text": packet.text,
+            "structure_hints": list(packet.structure_hints),
+            "block_metadata": list(packet.block_metadata),
+            "scene_metadata": list(packet.scene_metadata),
+        }
+        seed = next(row for row in build_deterministic_seeds(packet) if row["name"] == "林墨")
+        ordinal = seed["evidenceOrdinals"][0]
+        wire = _empty_wire(packet.packet_id)
+        wire["h"] = [
+            {
+                "k": seed["key"], "a": [{"t": "小林", "b": [ordinal]}],
+                "i": [], "m": [ordinal], "p": [],
+            },
+            {
+                "k": seed["key"], "a": [],
+                "i": [{"q": "门已经开了", "b": [ordinal]}],
+                "m": [ordinal], "p": [],
+            },
+        ]
+        receipt = rehydrate_delta_v2_receipt(wire, packet_dict)
+        subject = next(row for row in receipt["subjects"] if row["subjectKey"] == seed["key"])
+        self.assertEqual([row["text"] for row in subject["aliases"]], ["小林"])
+        self.assertEqual([row["text"] for row in subject["identityAnchors"]], ["门已经开了"])
 
     def test_seed_fields_have_no_agent_write_surface(self) -> None:
         packet = self._packet()
@@ -427,6 +546,142 @@ class ObservationInputTest(unittest.TestCase):
         self.assertEqual(man["aliases"], [])
         self.assertEqual(receipt["exclusions"][0]["item"], "别名：鸦先生")
 
+    def test_leading_vocative_is_not_attached_to_the_dialogue_speaker(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "vocative.md"
+            source.write_text(
+                "第1集\n"
+                "1-1 夜/内 档案室\n"
+                "周小满站在桌前。\n"
+                "沈砚推门而入。\n"
+                "周小满：灰雀！最后一页找到了！\n",
+                encoding="utf-8",
+            )
+            packet = build_scene_packets(parse_screenplay(source))[0]
+        packet_dict = {
+            "packet_id": packet.packet_id,
+            "episode": packet.episode,
+            "scene_ids": list(packet.scene_ids),
+            "block_ids": list(packet.block_ids),
+            "text": packet.text,
+            "structure_hints": list(packet.structure_hints),
+            "block_metadata": list(packet.block_metadata),
+            "scene_metadata": list(packet.scene_metadata),
+        }
+        seeds = build_deterministic_seeds(packet)
+        zhou = next(row for row in seeds if row["name"] == "周小满")
+        shen = next(row for row in seeds if row["name"] == "沈砚")
+        alias_ordinal = next(
+            index for index, row in enumerate(packet.block_metadata, 1)
+            if "灰雀" in row["raw_text"]
+        )
+        wire = _empty_wire(packet.packet_id)
+        wire["h"] = [
+            {
+                "k": zhou["key"], "a": [{"t": "灰雀", "b": [alias_ordinal]}],
+                "i": [], "m": zhou["evidenceOrdinals"], "p": [],
+            },
+            {
+                "k": shen["key"], "a": [{"t": "灰雀", "b": [alias_ordinal]}],
+                "i": [], "m": shen["evidenceOrdinals"], "p": [],
+            },
+        ]
+        receipt = rehydrate_delta_v2_receipt(wire, packet_dict)
+        by_key = {row["subjectKey"]: row for row in receipt["subjects"]}
+        self.assertEqual(by_key[zhou["key"]]["aliases"], [])
+        self.assertEqual(by_key[shen["key"]]["aliases"][0]["text"], "灰雀")
+        self.assertIn("句首的呼语", receipt["exclusions"][0]["reason"])
+
+    def test_spoken_object_name_is_not_attached_as_the_speakers_alias(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "object-name.md"
+            source.write_text(
+                "第1集\n"
+                "1-1 夜/内 修理间\n"
+                "苏绮站在桌前。\n"
+                "苏绮：零点镜片。\n",
+                encoding="utf-8",
+            )
+            packet = build_scene_packets(parse_screenplay(source))[0]
+        packet_dict = {
+            "packet_id": packet.packet_id,
+            "episode": packet.episode,
+            "scene_ids": list(packet.scene_ids),
+            "block_ids": list(packet.block_ids),
+            "text": packet.text,
+            "structure_hints": list(packet.structure_hints),
+            "block_metadata": list(packet.block_metadata),
+            "scene_metadata": list(packet.scene_metadata),
+        }
+        su_qi = next(row for row in build_deterministic_seeds(packet) if row["name"] == "苏绮")
+        dialogue = next(
+            index for index, row in enumerate(packet.block_metadata, 1)
+            if "零点镜片" in row["raw_text"]
+        )
+        wire = _empty_wire(packet.packet_id)
+        wire["h"] = [{
+            "k": su_qi["key"],
+            "a": [{"t": "零点镜片", "b": [dialogue]}],
+            "i": [], "m": su_qi["evidenceOrdinals"], "p": [],
+        }]
+        wire["o"] = [{
+            "k": "new_zero_point_lens", "d": "object", "c": "prop",
+            "n": "零点镜片", "a": [], "i": [], "m": [dialogue], "p": [],
+        }]
+        receipt = rehydrate_delta_v2_receipt(wire, packet_dict)
+        subject = next(row for row in receipt["subjects"] if row["subjectKey"] == su_qi["key"])
+        self.assertEqual(subject["aliases"], [])
+        self.assertIn("非人物主体名", receipt["exclusions"][0]["reason"])
+
+    def test_unique_in_scene_surname_honorific_is_resolved_locally(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "honorific.md"
+            source.write_text(
+                "第1集\n"
+                "1-1 夜/内 档案室\n"
+                "沈砚：我已经到了。\n"
+                "苏绮：沈先生，账册要开始广播了。\n",
+                encoding="utf-8",
+            )
+            packet = build_scene_packets(parse_screenplay(source))[0]
+        packet_dict = {
+            "packet_id": packet.packet_id, "episode": packet.episode,
+            "scene_ids": list(packet.scene_ids), "block_ids": list(packet.block_ids),
+            "text": packet.text, "structure_hints": list(packet.structure_hints),
+            "block_metadata": list(packet.block_metadata), "scene_metadata": list(packet.scene_metadata),
+        }
+        receipt = rehydrate_delta_v2_receipt(_empty_wire(packet.packet_id), packet_dict)
+        validate_observation_receipt(receipt, packet_dict)
+        shen = next(row for row in receipt["subjects"] if row["preferredSurface"] == "沈砚")
+        su = next(row for row in receipt["subjects"] if row["preferredSurface"] == "苏绮")
+        self.assertEqual([row["text"] for row in shen["aliases"]], ["沈先生"])
+        self.assertEqual(su["aliases"], [])
+        self.assertTrue(shen["aliases"][0]["evidenceBlockIds"])
+
+    def test_ambiguous_surname_honorific_is_not_force_linked(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "ambiguous-honorific.md"
+            source.write_text(
+                "第1集\n"
+                "1-1 夜/内 档案室\n"
+                "沈砚：我已经到了。\n"
+                "沈舟：我也到了。\n"
+                "苏绮：沈先生，请看这里。\n",
+                encoding="utf-8",
+            )
+            packet = build_scene_packets(parse_screenplay(source))[0]
+        packet_dict = {
+            "packet_id": packet.packet_id, "episode": packet.episode,
+            "scene_ids": list(packet.scene_ids), "block_ids": list(packet.block_ids),
+            "text": packet.text, "structure_hints": list(packet.structure_hints),
+            "block_metadata": list(packet.block_metadata), "scene_metadata": list(packet.scene_metadata),
+        }
+        receipt = rehydrate_delta_v2_receipt(_empty_wire(packet.packet_id), packet_dict)
+        by_surface = {row["preferredSurface"]: row for row in receipt["subjects"]}
+        self.assertEqual(by_surface["沈砚"]["aliases"], [])
+        self.assertEqual(by_surface["沈舟"]["aliases"], [])
+        self.assertEqual(by_surface["苏绮"]["aliases"], [])
+
     def test_local_engine_owns_fact_relation_and_event_record_keys(self) -> None:
         packet = self._packet()
         packet_dict = {
@@ -468,7 +723,29 @@ class ObservationInputTest(unittest.TestCase):
         with self.assertRaises(ValidationError):
             Draft202012Validator(observation_delta_v2_schema(packet_dict)).validate(invalid)
 
-    def test_appearance_cannot_cross_scenes_or_use_audio_only_evidence(self) -> None:
+    def test_structured_schema_rejects_literal_subject_names_and_values(self) -> None:
+        packet = self._packet()
+        packet_dict = {
+            "packet_id": packet.packet_id,
+            "episode": packet.episode,
+            "scene_ids": list(packet.scene_ids),
+            "block_ids": list(packet.block_ids),
+            "text": packet.text,
+            "structure_hints": list(packet.structure_hints),
+            "block_metadata": list(packet.block_metadata),
+            "scene_metadata": list(packet.scene_metadata),
+        }
+        schema = observation_delta_v2_schema(packet_dict)
+        invalid = _empty_wire(packet.packet_id)
+        invalid["f"] = [{"t": "identity", "s": "夜航局第七信使", "p": "former_role", "b": [1]}]
+        with self.assertRaises(ValidationError):
+            Draft202012Validator(schema).validate(invalid)
+
+        valid = _empty_wire(packet.packet_id)
+        valid["f"] = [{"t": "world", "s": None, "p": "recorded_status", "b": [1]}]
+        Draft202012Validator(schema).validate(valid)
+
+    def test_cross_scene_new_subject_appearance_is_split_and_audio_only_is_excluded(self) -> None:
         packet = self._packet()
         packet_dict = {
             "packet_id": packet.packet_id,
@@ -495,14 +772,32 @@ class ObservationInputTest(unittest.TestCase):
             and packet.block_metadata[value - 1]["visibility_semantics"] == "audio_only"
         )
 
+        second_scene_visual = next(
+            value for value, metadata in enumerate(packet.block_metadata, 1)
+            if metadata["scene_id"] == packet.scene_ids[1]
+            and metadata["visibility_semantics"] in {"direct_visual", "direct_visual_candidate"}
+        )
         cross_scene = _empty_wire(packet.packet_id)
         cross_scene["o"] = [{
             "k": "new_key", "d": "object", "n": "钥匙", "c": "prop",
             "a": [], "i": [], "m": [first_scene_action],
-            "p": [{"b": [first_scene_action, second_scene_audio], "m": "direct", "q": []}],
+            "p": [{
+                "b": [first_scene_action, second_scene_visual], "m": "direct",
+                "q": [{
+                    "d": "material", "q": "黄铜",
+                    "b": [first_scene_action, second_scene_visual],
+                }],
+            }],
         }]
-        with self.assertRaisesRegex(ValueError, "cross scene"):
-            rehydrate_delta_v2_receipt(cross_scene, packet_dict)
+        receipt = rehydrate_delta_v2_receipt(cross_scene, packet_dict)
+        presences = [
+            row for row in receipt["presences"] if row["subjectKey"] == "new_key"
+        ]
+        self.assertEqual([row["sceneId"] for row in presences], list(packet.scene_ids))
+        self.assertEqual(
+            [row["visualFacts"][0]["evidenceBlockIds"] for row in presences],
+            [[packet.block_ids[first_scene_action - 1]], [packet.block_ids[second_scene_visual - 1]]],
+        )
 
         audio_only = _empty_wire(packet.packet_id)
         audio_only["o"] = [{

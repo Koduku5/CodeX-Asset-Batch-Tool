@@ -248,6 +248,39 @@ class PostResolutionPipelineTest(unittest.TestCase):
             self.assertIn("显式关系", matching[0].reason)
             store.close()
 
+    def test_same_scene_different_beats_are_not_a_hard_cannot_link(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            store = EvidenceStore(Path(temporary))
+            store.initialize()
+            connection = store.connection
+            connection.executemany(
+                "INSERT INTO blocks VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                [
+                    ["EP001-S001-B0001", 1, "EP001-S001", 1, "action", None, "沈砚走入。", 1],
+                    ["EP001-S001-B0002", 1, "EP001-S001", 2, "action", None, "穿斗篷的人离开。", 1],
+                ],
+            )
+            for subject_id, surface, evidence_id in [
+                ("named", "沈砚", "EP001-S001-B0001"),
+                ("described", "穿斗篷的人", "EP001-S001-B0002"),
+            ]:
+                connection.execute(
+                    "INSERT INTO local_subjects VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    [subject_id, "EP001-P001", 1, "EP001-S001", "actor", surface,
+                     surface, [surface], [], [], [evidence_id], "character", "{}", 1],
+                )
+                connection.execute(
+                    "INSERT INTO appearances VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    [f"{subject_id}:appearance", subject_id, 1, "EP001-S001", 1,
+                     "direct", False, None, [], [evidence_id], 1],
+                )
+            constraints = derive_covisible_actor_constraints(store)
+            self.assertFalse(any(
+                {row.left_id, row.right_id} == {"named", "described"}
+                for row in constraints
+            ))
+            store.close()
+
     def test_incremental_pairs_compare_new_subject_with_every_compatible_prior_subject(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             store = EvidenceStore(Path(temporary))
@@ -397,6 +430,13 @@ class PostResolutionPipelineTest(unittest.TestCase):
             store = self._seed_entity_store(Path(temporary) / "store")
             store.connection.execute("DELETE FROM change_events")
             store.connection.execute(
+                "INSERT INTO blocks VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                [
+                    "EP001-S001-B0002", 1, "EP001-S001", 2, "dialogue", "叶蘅",
+                    "左眉的疤。", 1,
+                ],
+            )
+            store.connection.execute(
                 "INSERT INTO appearances VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 [
                     "EP002-P001:shen-visible", "EP001-P001:shen", 2, "EP002-S001", 1,
@@ -407,7 +447,7 @@ class PostResolutionPipelineTest(unittest.TestCase):
                 "INSERT INTO appearance_visual_cues VALUES (?, ?, ?, ?, ?, ?, ?)",
                 [
                     "EP001-P001:shen-visible", 1, "wardrobe", True,
-                    "灰斗篷", ["EP001-S001-B0001"], 1,
+                    "灰斗篷", ["EP001-S001-B0002"], 1,
                 ],
             )
             store.connection.execute(
@@ -423,6 +463,10 @@ class PostResolutionPipelineTest(unittest.TestCase):
             self.assertEqual(
                 {row["appearanceId"] for row in cases[0]["appearances"]},
                 {"EP001-P001:shen-visible", "EP001-P001:shen-voice", "EP002-P001:shen-visible"},
+            )
+            self.assertIn(
+                "EP001-S001-B0002",
+                {row["blockId"] for row in cases[0]["evidence"]},
             )
             store.close()
 

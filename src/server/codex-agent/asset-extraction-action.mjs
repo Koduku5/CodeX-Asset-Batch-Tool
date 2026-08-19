@@ -34,6 +34,15 @@ const validateDescriptors = (value, stage) => {
       || ids.has(item.itemId)) {
       throw workerError('ANALYSIS_PIPELINE_FAILED', `${stage} 阶段项目描述无效`);
     }
+    if (item.cachedReceipt !== undefined) {
+      const cached = item.cachedReceipt;
+      if (item.status !== 'PENDING' || !cached || typeof cached !== 'object'
+        || cached.inputSha256 !== item.inputSha256
+        || !cached.receipt || typeof cached.receipt !== 'object' || Array.isArray(cached.receipt)
+        || !cached.timing || typeof cached.timing !== 'object' || Array.isArray(cached.timing)) {
+        throw workerError('ANALYSIS_PIPELINE_FAILED', `${stage} 阶段持久回执描述无效`);
+      }
+    }
     ids.add(item.itemId);
   }
   return value.items;
@@ -121,7 +130,21 @@ export async function runAssetExtractionAction({
   const runPendingItems = async (stage, descriptorReceipt, phase) => {
     const descriptors = validateDescriptors(descriptorReceipt, stage);
     const pending = descriptors.filter((item) => item.status === 'PENDING');
-    emitProgress(`${phase}：${descriptors.length} 个组件，${pending.length} 个需要 Agent，最大 ${concurrency} 路并发`);
+    const replayable = pending.filter((item) => item.cachedReceipt);
+    const agentPending = pending.filter((item) => !item.cachedReceipt);
+    emitProgress(`${phase}：${descriptors.length} 个组件，${agentPending.length} 个需要 Agent，${replayable.length} 个持久回执本地重放，最大 ${concurrency} 路并发`);
+    // A raw Agent response is durable before semantic validation. Replay an
+    // exact input-bound response through the current validator and writer
+    // before making any new SDK call. If it is still invalid, fail closed;
+    // never hide a deterministic validation defect behind another model answer.
+    for (const descriptor of replayable) {
+      resetIdleTimer();
+      await verifySkills(softwareSkills);
+      await serializeMutation(() => callEngine(
+        'commit', stage, descriptor.itemId, descriptor.cachedReceipt
+      ));
+      emitProgress(`${phase} ${descriptor.itemId} 已从持久回执严格校验并提交（未调用 Agent）`);
+    }
     // Inputs are returned by one stage-level engine call. Do not open DuckDB
     // again per item: on Windows even a just-closed prepare process can briefly
     // retain the file handle needed by the next Python reader.
@@ -132,7 +155,7 @@ export async function runAssetExtractionAction({
       : stage === 'production'
         ? (softwareSkills.episodeAssetProductionReferencePaths ?? [])
         : [];
-    for (const descriptor of pending) {
+    for (const descriptor of agentPending) {
       resetIdleTimer();
       if (typeof descriptor.prompt !== 'string' || !descriptor.prompt
         || !descriptor.outputSchema || typeof descriptor.outputSchema !== 'object'
@@ -141,7 +164,7 @@ export async function runAssetExtractionAction({
       }
       preparedInputs.set(descriptor.itemId, descriptor);
     }
-    await runAdaptivePool(pending, async (descriptor) => {
+    await runAdaptivePool(agentPending, async (descriptor) => {
       resetIdleTimer();
       const input = preparedInputs.get(descriptor.itemId);
       const started = performance.now();
@@ -177,28 +200,21 @@ export async function runAssetExtractionAction({
   const observationList = await callEngine('inputs', 'observation');
   await runPendingItems('observation', observationList, 'Observation');
 
-  for (const stage of ['exclusion', 'identity']) {
-    await serializeMutation(() => callEngine('advance', stage));
-    const prepared = await callEngine('inputs', stage);
-    await runPendingItems(
-      stage,
-      { ...prepared, stage },
-      stage === 'exclusion' ? '排除反审计' : '跨集实体组件消歧'
-    );
-    if (stage === 'identity') {
-      emitProgress('实体组件回执齐备；正在用 CP-SAT 统一分区并封存全部 pair 终态');
-      await serializeMutation(() => callEngine('materialize', stage));
-    }
-  }
+  emitProgress('Observation 已入库；正在本地执行排除反审计与增量 pair 封账');
+  await serializeMutation(() => callEngine('advance', 'exclusion'));
 
+  await serializeMutation(() => callEngine('advance', 'identity'));
+  const identity = await callEngine('inputs', 'identity');
+  await runPendingItems('identity', identity, '跨集身份灰区小组件消歧');
+  emitProgress('身份灰区回执齐备；正在用本地硬约束与 CP-SAT 统一分区');
+  await serializeMutation(() => callEngine('materialize', 'identity'));
+
+  emitProgress('正在本地执行实体内视觉形态状态机');
   await serializeMutation(() => callEngine('advance', 'visual'));
-  const visual = await callEngine('inputs', 'visual');
-  await runPendingItems('visual', visual, '视觉形态分区');
   await serializeMutation(() => callEngine('materialize', 'visual'));
 
+  emitProgress('正在本地执行制作资格与五路互斥路由');
   await serializeMutation(() => callEngine('advance', 'production'));
-  const production = await callEngine('inputs', 'production');
-  await runPendingItems('production', production, '制作资格与五路路由');
   await serializeMutation(() => callEngine('materialize', 'production'));
 
   emitProgress('实体、形态和制作分区完成；正在生成组件级待确认并发布兼容累计 JSON');

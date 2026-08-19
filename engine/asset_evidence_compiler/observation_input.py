@@ -14,7 +14,7 @@ import re
 from typing import Any
 
 
-OBSERVATION_INPUT_VIEW_VERSION = 3
+OBSERVATION_INPUT_VIEW_VERSION = 5
 
 _BLOCK_CODES = {
     "scene_heading": "h",
@@ -77,7 +77,8 @@ _DIRECT_VISIBILITY = {"direct_visual", "direct_visual_candidate", "mixed", "mixe
 _ACTION_ACTOR_RE = re.compile(
     r"(?:^|[，。；;])\s*(?P<actor>[\u4e00-\u9fffA-Za-z0-9·]{1,12}?)"
     r"(?:突然|猛地|缓缓|立刻|正)?"
-    r"(?P<verb>推门而入|破门而入|走入|走进|走出|进入|离开|冲入|跑入|跑进|"
+    r"(?:从[\u4e00-\u9fffA-Za-z0-9·]{1,8})?"
+    r"(?P<verb>推门而入|破门而入|走入|走进|走出|滑入|滑出|进入|离开|冲入|跑入|跑进|"
     r"现身|出现|站在|坐在|跪在|躲在|跟着|跟随|提着|拿着|握着|抓着|抱着|"
     r"背着|扛着|穿着|身穿|戴着|披着|换上|拿出|掏出|取出|拿起|捡起)"
 )
@@ -102,18 +103,26 @@ _WARDROBE_RE = re.compile(
 )
 _OBJECT_SUFFIX_RE = re.compile(
     r"(?:钥匙|船票|信袋|告示|斗篷|工装|护目镜|眼镜|靴|钟壳|记录册|怀表|表芯|"
-    r"碎片|栈道|木门|锈锁|通风窗|窄梯|柜台|箱|盒|瓶|杯|碗|刀|剑|枪|书|册|"
-    r"纸|镜|面具|手套|外套|披风|手机|屏幕|电脑|桌|椅|床|门|窗|梯|封角|"
-    r"铜钱|硬币|尸体|血迹)"
+    r"死亡证明|值勤记录|调度记录页|记录页|账页|账册|印泥|印章|胸花|胸针|徽章|"
+    r"信号旗|信号板|请柬|通行证|长袍|制服|围巾|灯座|灯芯|碎片|栈道|木门|锈锁|"
+    r"通风窗|窄梯|柜台|箱|盒|瓶|杯|碗|刀|剑|枪|书|册|纸|镜|面具|手套|外套|"
+    r"披风|手机|屏幕|电脑|桌|椅|床|门|窗|梯|封角|铜钱|硬币|尸体|血迹)"
 )
-_ENTRY_VERBS = {"推门而入", "破门而入", "走入", "走进", "进入", "冲入", "跑入", "跑进", "现身", "出现"}
+_ENTRY_VERBS = {"推门而入", "破门而入", "走入", "走进", "滑入", "滑出", "进入", "冲入", "跑入", "跑进", "现身", "出现"}
 _EXIT_VERBS = {"走出", "离开"}
 _HOLDING_VERBS = {"提着", "拿着", "握着", "抓着", "抱着", "背着", "扛着", "拖回", "拿起", "捡起", "取出", "掏出", "拿出"}
 _CLOTHING_VERBS = {"穿着", "身穿", "戴着", "披着", "换上", "穿上", "戴上", "披上"}
 _OBJECT_PREFIX_RE = re.compile(r"^(?:一|两|三|数|几)?(?:枚|把|只|件|套|张|本|个|台|部|柄|块|串|盏|面|支)?")
-_OBJECT_STOP_RE = re.compile(r"(?:，|。|；|！|？|并|然后|后又|同时|转身|回头|看向|朝着).*$")
+_OBJECT_STOP_RE = re.compile(
+    r"(?:，|。|；|！|？|并|然后|后又|同时|转身|回头|看向|朝着|"
+    r"停住|站住|顿住|停下|走入|走进|走出|跑入|跑进|离开|现身|出现).*$"
+)
 _INVALID_OBJECT_SURFACES = {"他", "她", "它", "自己", "手", "手中", "身后", "门", "门口", "原地"}
-_NOUN_LEFT_BREAKS = frozenset("，。；;！!？?：:把将拿提递塞收取出换穿戴披叠拖扭推开关从到向看起了回进见着在用抬手嵌和与及")
+_NOUN_LEFT_BREAKS = frozenset("，。；;！!？?：:把将拿提递塞收取出换穿戴披叠拖扭推开关从到向看起了回进见着在用抬手嵌和与及是")
+_AUDIO_SPEAKER_CONTEXT_RE = re.compile(
+    r"(?:声音|话音|广播|录音|画外音).{0,18}(?:传来|传出|响起|传遍|播出|播放)|"
+    r"(?:传来|传出|响起|传遍|播出|播放).{0,18}(?:声音|话音|广播|录音|画外音)"
+)
 
 
 def _packet_value(packet: object, name: str, default: Any = None) -> Any:
@@ -201,6 +210,22 @@ def _surface(value: str) -> str | None:
     return value
 
 
+def _actor_surface(value: str) -> str | None:
+    """Reject grammatical/locative prefixes accidentally captured as actors."""
+
+    raw = value.strip()
+    if raw in {"他", "她", "它", "其", "有人"}:
+        return None
+    if raw[:1] in {"他", "她", "它"} and any(token in raw[1:] for token in "从向把将在到用朝跟和与"):
+        return None
+    if any(token in raw for token in ("从柜", "从门", "从箱", "从桌", "从怀", "从袖")):
+        return None
+    value = _surface(raw)
+    if value in {"从柜中", "从门后", "从箱中", "从桌上", "从怀里", "从袖中"}:
+        return None
+    return value
+
+
 def _candidate_span(text: str, value: str) -> tuple[int, int] | None:
     start = text.find(value)
     return None if start < 0 else (start, start + len(value))
@@ -237,6 +262,33 @@ def _visible_action(block: dict[str, Any]) -> bool:
     return (
         block.get("block_type") in {"action", "stage_direction", "bracket_annotation"}
         and _visibility(block) in _DIRECT_VISIBILITY | {"onscreen_media"}
+    )
+
+
+def _speaker_is_audio_only(
+    name: str,
+    *,
+    previous_block: dict[str, Any] | None,
+) -> bool:
+    """Interpret an adjacent explicit audio cue without changing parser output.
+
+    Short-drama scripts often put ``某人的声音从设备里传来`` immediately
+    before a normal ``某人：...`` dialogue line.  The parser preserves the
+    dialogue structure; the Observation projection owns visibility semantics.
+    """
+
+    if not previous_block:
+        return False
+    text = str(
+        previous_block.get("direction_text")
+        or previous_block.get("source_text")
+        or previous_block.get("raw_text")
+        or ""
+    )
+    if not text or not _AUDIO_SPEAKER_CONTEXT_RE.search(text):
+        return False
+    return name in text or any(
+        token in text for token in ("广播员", "播音员", "系统音", "电话那头")
     )
 
 
@@ -330,11 +382,22 @@ def build_deterministic_ledger(packet: object) -> dict[str, list[dict[str, Any]]
                     presence="mentioned", ordinal=cast_ordinals[0], kind="declared_cast",
                 )
                 note_mention(actor, cast_ordinals[0], str(blocks[cast_ordinals[0] - 1].get("source_text") or ""), hints=["actor", "declared_cast"])
-        for ordinal, block in scene_blocks:
+        for scene_block_index, (ordinal, block) in enumerate(scene_blocks):
             name = str(block.get("speaker") or "").strip()
             if not name:
                 continue
-            direct = block.get("delivery_mode") in {None, "in_scene"} and block.get("block_type") != "voice_dialogue"
+            previous_block = (
+                scene_blocks[scene_block_index - 1][1]
+                if scene_block_index > 0 else None
+            )
+            direct = (
+                block.get("delivery_mode") in {None, "in_scene"}
+                and block.get("block_type") != "voice_dialogue"
+                and not _speaker_is_audio_only(
+                    name,
+                    previous_block=previous_block,
+                )
+            )
             actor = add_seed(
                 scene_id=scene_id, domain="actor", name=name, category="unknown",
                 presence="direct" if direct else "voice_only", ordinal=ordinal,
@@ -385,7 +448,7 @@ def build_deterministic_ledger(packet: object) -> dict[str, list[dict[str, Any]]
                 })
                 # The fact ledger retains every explicitly counted visual body;
                 # production may later collapse these into one crowd reference.
-                if count <= len(_INSTANCE_SUFFIXES):
+                if 2 <= count <= len(_INSTANCE_SUFFIXES):
                     for index in range(count):
                         member = add_seed(
                             scene_id=scene_id, domain="actor", name=f"{group['name']}{_INSTANCE_SUFFIXES[index]}",
@@ -396,7 +459,7 @@ def build_deterministic_ledger(packet: object) -> dict[str, list[dict[str, Any]]
                 action_actor = group
         actor_match = _ACTION_ACTOR_RE.search(text)
         if action_actor is None and actor_match:
-            name = _surface(actor_match.group("actor"))
+            name = _actor_surface(actor_match.group("actor"))
             if name:
                 action_actor = add_seed(
                     scene_id=scene_id, domain="actor", name=name, category="unknown",

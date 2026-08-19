@@ -4,23 +4,25 @@ import hashlib
 import json
 import os
 import tempfile
-from copy import deepcopy
 from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
 from jsonschema import Draft202012Validator
+import pandas as pd
 
 from .adjudication_prompt import build_adjudication_prompt
-from .adjudication_validation import validate_adjudication_receipt
+from .adjudication_validation import (
+    preserve_continuity_ambiguities,
+    validate_adjudication_receipt,
+)
 from .cache_layout import AssetEnginePaths, initialize_asset_engine_layout
 from .component_builder import build_resolution_components, component_requires_agent
 from .entity_materialization import materialize_entities
 from .exclusion_audit import (
     apply_exclusion_promotions,
     build_exclusion_audit_batch,
-    build_exclusion_audit_prompt,
     validate_exclusion_audit_receipt,
 )
 from .form_materialization import materialize_forms
@@ -31,27 +33,30 @@ from .formal_publisher import (
 )
 from .incremental_pairs import compute_incremental_pair_features
 from .ingestion import ingest_receipt
+from .local_decisions import (
+    build_local_exclusion_receipt,
+    build_local_production_receipt,
+    build_local_visual_receipt,
+)
 from .observation_delta_v2 import observation_delta_v2_schema, rehydrate_delta_v2_receipt
 from .observation_delta_v2_prompt import build_observation_delta_v2_prompt
 from .observation_input import OBSERVATION_INPUT_VIEW_VERSION
 from .production_decision import (
     build_production_batches,
-    build_production_prompt,
     validate_production_receipt,
 )
 from .production_materialization import materialize_production_assets
 from .project_compiler import ProjectCompilation, compile_project
 from .review_cases import build_review_cases
 from .rule_snapshot import snapshot_rule_sources
-from .scoring import score_all_pairs
+from .scoring import LOCAL_PAIR_MODEL_VERSION, score_all_pairs
 from .store import EvidenceStore
 from .visual_case_builder import build_visual_cases
-from .visual_form_prompt import build_visual_form_prompt
 from .visual_form_validation import validate_visual_form_receipt
 
 
-ENGINE_VERSION = "asset-engine-v1-wire-v2-contract-v7"
-PAIR_MODEL_VERSION = "splink-seeded-v1"
+ENGINE_VERSION = "asset-engine-v1-wire-v2-local-post-v11"
+PAIR_MODEL_VERSION = LOCAL_PAIR_MODEL_VERSION
 PAIR_INPUT_VERSION = "aec-pair-v1"
 ENTITY_RUN_SUFFIX = "identity"
 FORM_RUN_SUFFIX = "visual-form"
@@ -86,71 +91,6 @@ def _read_schema(stage: str) -> dict[str, Any]:
     return json.loads(
         Path(__file__).with_name(_SCHEMAS[stage]).read_text(encoding="utf-8")
     )
-
-
-def _production_output_schema(batch: dict[str, Any]) -> dict[str, Any]:
-    """Bind production receipt identifiers to the current batch before SDK use.
-
-    The static receipt contract can describe field shapes, but it cannot know
-    which entity/form/evidence identifiers exist in one production component.
-    Passing it unchanged lets a structured response contain a well-typed but
-    nonexistent identifier, which is discovered only by the local semantic
-    validator. Bind the dynamic identifier universe into the schema so the
-    SDK rejects that value before a receipt is produced.
-    """
-
-    schema = _read_schema("production")
-    entity_ids = [str(entity_id) for entity_id in batch["entityIds"]]
-    properties = schema["properties"]
-    properties["batchId"] = {"type": "string", "enum": [batch["batchId"]]}
-    decision_template = properties["decisions"]["items"]
-    decision_variants: list[dict[str, Any]] = []
-    all_evidence_indexes: set[int] = set()
-    for entity in batch["entities"]:
-        entity_id = str(entity["entityId"])
-        form_ids = sorted(
-            str(form["formId"])
-            for form in entity["forms"]
-            if form["formKind"] == "explicit"
-        )
-        evidence_indexes = sorted(
-            int(evidence["evidenceIndex"])
-            for evidence in entity.get("evidence", [])
-        )
-        all_evidence_indexes.update(evidence_indexes)
-        variant = deepcopy(decision_template)
-        decision_properties = variant["properties"]
-        # The discriminator makes the other fields scoped to the selected
-        # entity. A single batch-wide enum only prevents invented IDs; it does
-        # not prevent an otherwise valid evidence index from entity B being
-        # attached to entity A.
-        decision_properties["entityId"] = {"type": "string", "enum": [entity_id]}
-        decision_properties["productionFormIds"]["items"] = (
-            {"type": "string", "enum": form_ids}
-            if form_ids else False
-        )
-        decision_properties["evidenceIndexes"]["items"] = (
-            {"type": "integer", "enum": evidence_indexes}
-            if evidence_indexes else False
-        )
-        decision_properties["suppressIntoEntityId"] = {
-            "type": ["string", "null"],
-            "enum": [candidate for candidate in entity_ids if candidate != entity_id] + [None],
-        }
-        decision_variants.append(variant)
-    properties["decisions"]["items"] = {"oneOf": decision_variants}
-    properties["unresolved"]["items"]["properties"]["entityIds"]["items"] = {
-        "type": "string", "enum": entity_ids,
-    }
-    # An unresolved component can name several entities. Its evidence index
-    # therefore has to be the union of those entities' indexes here; the
-    # local semantic validator additionally checks the exact selected subset
-    # before it is accepted into DuckDB.
-    properties["unresolved"]["items"]["properties"]["evidenceIndexes"]["items"] = (
-        {"type": "integer", "enum": sorted(all_evidence_indexes)}
-        if all_evidence_indexes else False
-    )
-    return schema
 
 
 def _sdk_output_schema(value: Any) -> Any:
@@ -386,9 +326,7 @@ def _stage_payload(
     *,
     output_schema: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    local_schema = output_schema if output_schema is not None else (
-        _production_output_schema(payload) if stage == "production" else _read_schema(stage)
-    )
+    local_schema = output_schema if output_schema is not None else _read_schema(stage)
     return {
         "stage": stage,
         "itemId": item_id,
@@ -420,14 +358,21 @@ def _put_stage_item(
         [run_id, stage, item_id],
     ).fetchone()
     if existing and existing[0] != input_sha:
-        if not refresh_pending_input or str(existing[1]) != "PENDING":
+        existing_status = str(existing[1])
+        if refresh_pending_input and existing_status == "COMMITTED":
+            # A committed receipt is immutable. Run identity already seals the
+            # screenplay and Skill bundle; retain its original request SHA
+            # while allowing unfinished siblings to receive a wire-only fix.
+            input_sha = str(existing[0])
+        elif not refresh_pending_input or existing_status != "PENDING":
             raise ValueError(f"Stage item changed inside one run: {stage}/{item_id}")
-        store.connection.execute(
-            "UPDATE stage_items SET input_sha256 = ?, payload = ?, commit_seq = ? "
-            "WHERE run_id = ? AND stage = ? AND item_id = ? AND status = 'PENDING'",
-            [input_sha, _canonical_json(model_input), store.next_commit_seq(),
-             run_id, stage, item_id],
-        )
+        else:
+            store.connection.execute(
+                "UPDATE stage_items SET input_sha256 = ?, payload = ?, commit_seq = ? "
+                "WHERE run_id = ? AND stage = ? AND item_id = ? AND status = 'PENDING'",
+                [input_sha, _canonical_json(model_input), store.next_commit_seq(),
+                 run_id, stage, item_id],
+            )
     status = str(existing[1]) if existing else ("PENDING" if needs_agent else "AUTO")
     if not existing:
         store.connection.execute(
@@ -454,8 +399,62 @@ def _stage_items(store: EvidenceStore, run_id: str, stage: str) -> list[dict[str
     ]
 
 
-def _stage_input_descriptors(items: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
-    return [
+def _cached_receipt_envelope(
+    paths: AssetEnginePaths,
+    *,
+    run_id: str,
+    stage: str,
+    item: dict[str, Any],
+) -> dict[str, Any] | None:
+    """Return one exact input-bound durable receipt, or decline to guess.
+
+    Agent output is written before semantic validation.  A validator or writer
+    crash therefore leaves a replayable receipt on disk while the stage item
+    remains PENDING.  Multiple distinct payloads for one input are deliberately
+    not auto-selected: choosing between model answers is not a recovery action.
+    """
+
+    directory = paths.receipts / stage
+    if item.get("status") != "PENDING" or not directory.is_dir():
+        return None
+    candidates: dict[str, dict[str, Any]] = {}
+    for path in sorted(directory.glob(f"{item['itemId']}.*.json")):
+        try:
+            wrapper = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if not isinstance(wrapper, dict):
+            continue
+        receipt = wrapper.get("receipt")
+        payload_sha = wrapper.get("payloadSha256")
+        if (
+            wrapper.get("runId") != run_id
+            or wrapper.get("stage") != stage
+            or wrapper.get("itemId") != item["itemId"]
+            or wrapper.get("inputSha256") != item["inputSha256"]
+            or not isinstance(receipt, dict)
+            or not isinstance(payload_sha, str)
+            or payload_sha != _sha256(receipt)
+        ):
+            continue
+        candidates[payload_sha] = {
+            "inputSha256": item["inputSha256"],
+            "receipt": receipt,
+            "timing": wrapper.get("timing") if isinstance(wrapper.get("timing"), dict) else {},
+        }
+    if len(candidates) != 1:
+        return None
+    return next(iter(candidates.values()))
+
+
+def _stage_input_descriptors(
+    items: Iterable[dict[str, Any]],
+    *,
+    paths: AssetEnginePaths | None = None,
+    run_id: str | None = None,
+    stage: str | None = None,
+) -> list[dict[str, Any]]:
+    descriptors = [
         {
             "itemId": item["itemId"],
             "inputSha256": item["inputSha256"],
@@ -466,6 +465,19 @@ def _stage_input_descriptors(items: Iterable[dict[str, Any]]) -> list[dict[str, 
         }
         for item in items
     ]
+    if paths is None or run_id is None or stage is None:
+        return descriptors
+    by_id = {item["itemId"]: item for item in items}
+    for descriptor in descriptors:
+        cached = _cached_receipt_envelope(
+            paths,
+            run_id=run_id,
+            stage=stage,
+            item=by_id[descriptor["itemId"]],
+        )
+        if cached is not None:
+            descriptor["cachedReceipt"] = cached
+    return descriptors
 
 
 def _stage_descriptors(items: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -561,6 +573,10 @@ def prepare_project(
                 prompt=build_observation_delta_v2_prompt(packet),
                 payload=packet_value,
                 output_schema=observation_delta_v2_schema(packet_value),
+                # A code-only wire clarification may safely refresh unfinished
+                # packets. Committed receipts retain their original input SHA;
+                # source/rule changes still produce a different run ID.
+                refresh_pending_input=True,
             )
         completed_packets = {
             row[0] for row in store.connection.execute(
@@ -624,12 +640,14 @@ def read_stage_inputs(
     while the serialized commit subprocess is active.
     """
 
-    _, _, run, _, store = _open_current(project_root, skills_root=skills_root)
+    _, _, run, paths, store = _open_current(project_root, skills_root=skills_root)
     try:
         items = _stage_items(store, run["runId"], stage)
         return {
             "ok": True, "runId": run["runId"], "stage": stage,
-            "items": _stage_input_descriptors(items),
+            "items": _stage_input_descriptors(
+                items, paths=paths, run_id=run["runId"], stage=stage,
+            ),
         }
     finally:
         store.close()
@@ -761,6 +779,8 @@ def commit_stage_item(
         })
         business = item["payload"]["businessPayload"]
         Draft202012Validator(item["payload"]["outputSchema"]).validate(receipt)
+        if stage == "identity":
+            receipt = preserve_continuity_ambiguities(receipt, business)
         report: object
         if stage == "observation":
             expanded = rehydrate_delta_v2_receipt(receipt, business)
@@ -851,25 +871,6 @@ def advance_stage(
         }.get(stage)
         existing_items = _stage_items(store, run_id, stage)
         if existing_items or (prepared_key and _has_checkpoint(store, run_id, prepared_key)):
-            if stage == "production" and existing_items:
-                pending_item_ids = {
-                    item["itemId"] for item in existing_items
-                    if item["status"] == "PENDING"
-                }
-                batches = build_production_batches(
-                    store,
-                    entity_run_id=f"{run_id}:{ENTITY_RUN_SUFFIX}",
-                    form_run_id=f"{run_id}:{FORM_RUN_SUFFIX}",
-                )
-                rows = [
-                    (batch["batchId"], build_production_prompt(batch), batch, True)
-                    for batch in batches
-                    if batch["batchId"] in pending_item_ids
-                ]
-                _prepare_stage_items(
-                    store, run_id, stage, rows, refresh_pending_input=True,
-                )
-                existing_items = _stage_items(store, run_id, stage)
             return {
                 "ok": True, "runId": run_id, "stage": stage,
                 "resumed": True,
@@ -878,12 +879,23 @@ def advance_stage(
         if stage == "exclusion":
             _assert_stage_complete(store, run_id, "observation")
             batch = build_exclusion_audit_batch(store)
-            rows = [] if not batch["exclusions"] else [(
-                batch["batchId"], build_exclusion_audit_prompt(batch), batch, True,
-            )]
-            descriptors = _prepare_stage_items(store, run_id, stage, rows)
-            if not rows:
-                _checkpoint(store, run_id, "exclusion", {"count": 0})
+            receipt = build_local_exclusion_receipt(batch)
+            validation = validate_exclusion_audit_receipt(receipt, batch)
+            promotions = apply_exclusion_promotions(store, receipt=receipt, batch=batch)
+            recovery_packets = sorted({
+                str(row[0]) for row in store.connection.execute(
+                    "SELECT DISTINCT packet_id FROM local_subjects WHERE packet_id LIKE 'RECOVERY:%'"
+                ).fetchall()
+            })
+            pair_reports = [
+                asdict(compute_incremental_pair_features(store, packet_id=packet_id))
+                for packet_id in recovery_packets
+            ]
+            descriptors = []
+            _checkpoint(store, run_id, "exclusion", {
+                "mode": "LOCAL", "validation": asdict(validation),
+                "promotions": promotions, "pairs": pair_reports,
+            })
         elif stage == "identity":
             _assert_stage_complete(store, run_id, "exclusion")
             pair_count = int(store.connection.execute(
@@ -916,7 +928,7 @@ def advance_stage(
                 store, entity_run_id=f"{run_id}:{ENTITY_RUN_SUFFIX}",
             )
             rows = [
-                (case["caseId"], build_visual_form_prompt(case), case, True)
+                (case["caseId"], "LOCAL_VISUAL_STATE_MACHINE", case, False)
                 for case in cases
             ]
             descriptors = _prepare_stage_items(store, run_id, stage, rows)
@@ -928,9 +940,12 @@ def advance_stage(
                 store,
                 entity_run_id=f"{run_id}:{ENTITY_RUN_SUFFIX}",
                 form_run_id=f"{run_id}:{FORM_RUN_SUFFIX}",
+                # Production is now local; token-budget batching is an Agent
+                # concern and would prevent cross-component suppression.
+                max_estimated_tokens=1_000_000_000,
             )
             rows = [
-                (batch["batchId"], build_production_prompt(batch), batch, True)
+                (batch["batchId"], "LOCAL_PRODUCTION_ROUTER", batch, False)
                 for batch in batches
             ]
             descriptors = _prepare_stage_items(store, run_id, stage, rows)
@@ -1008,6 +1023,8 @@ def _seal_pair_terminals(store: EvidenceStore, *, entity_run_id: str) -> dict[st
         "SELECT left_id, right_id FROM pair_features WHERE model_input_version = ? "
         "ORDER BY left_id, right_id", [PAIR_INPUT_VERSION]
     ).fetchall()
+    updates: list[tuple[str, str, str, str]] = []
+    seal_commit_seq = store.next_commit_seq()
     for left_id, right_id in rows:
         pair = tuple(sorted((left_id, right_id)))
         if pair in human_pairs:
@@ -1019,11 +1036,23 @@ def _seal_pair_terminals(store: EvidenceStore, *, entity_run_id: str) -> dict[st
         else:
             state = "DIFFERENT"
         counts[state] = counts.get(state, 0) + 1
-        store.connection.execute(
-            "UPDATE pair_audit SET state = ?, commit_seq = ? WHERE left_id = ? AND right_id = ? "
-            "AND model_input_version = ?",
-            [state, store.next_commit_seq(), left_id, right_id, PAIR_INPUT_VERSION],
+        updates.append((left_id, right_id, PAIR_INPUT_VERSION, state))
+    if updates:
+        frame = pd.DataFrame.from_records(
+            updates,
+            columns=["left_id", "right_id", "model_input_version", "terminal_state"],
         )
+        store.connection.register("_pair_terminal_updates", frame)
+        try:
+            store.connection.execute(
+                "UPDATE pair_audit AS target SET state = source.terminal_state, commit_seq = ? "
+                "FROM _pair_terminal_updates AS source "
+                "WHERE target.left_id = source.left_id AND target.right_id = source.right_id "
+                "AND target.model_input_version = source.model_input_version",
+                [seal_commit_seq],
+            )
+        finally:
+            store.connection.unregister("_pair_terminal_updates")
     audit = store.connection.execute(
         "SELECT state, count(*) FROM pair_audit WHERE model_input_version = ? GROUP BY state",
         [PAIR_INPUT_VERSION],
@@ -1070,6 +1099,7 @@ def materialize_stage(
                     store, components_directory=inputs,
                     adjudication_directories=[receipts],
                     run_id=f"{run_id}:{ENTITY_RUN_SUFFIX}",
+                    model_version=PAIR_MODEL_VERSION,
                 )
                 terminals = _seal_pair_terminals(
                     store, entity_run_id=f"{run_id}:{ENTITY_RUN_SUFFIX}",
@@ -1078,7 +1108,13 @@ def materialize_stage(
                           "entityCount": len(entities)}
             elif stage == "visual":
                 _write_temp_payloads(inputs, items, receipts=False)
-                _write_temp_payloads(receipts, items, receipts=True)
+                local_items = [
+                    {**item, "receipt": build_local_visual_receipt(
+                        item["payload"]["businessPayload"]
+                    )}
+                    for item in items
+                ]
+                _write_temp_payloads(receipts, local_items, receipts=True)
                 forms, report = materialize_forms(
                     store, entity_run_id=f"{run_id}:{ENTITY_RUN_SUFFIX}",
                     cases_directory=inputs, adjudications_directory=receipts,
@@ -1087,7 +1123,13 @@ def materialize_stage(
                 result = {"report": asdict(report), "formCount": len(forms)}
             elif stage == "production":
                 _write_temp_payloads(inputs, items, receipts=False)
-                _write_temp_payloads(receipts, items, receipts=True)
+                local_items = [
+                    {**item, "receipt": build_local_production_receipt(
+                        item["payload"]["businessPayload"]
+                    )}
+                    for item in items
+                ]
+                _write_temp_payloads(receipts, local_items, receipts=True)
                 assets, report = materialize_production_assets(
                     store, entity_run_id=f"{run_id}:{ENTITY_RUN_SUFFIX}",
                     form_run_id=f"{run_id}:{FORM_RUN_SUFFIX}",

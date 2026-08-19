@@ -135,6 +135,52 @@ def build_visual_cases(
                     "statement": str(statement),
                     "evidenceBlockIds": evidence_ids or [],
                 })
+        # Wardrobe relations are frozen script facts. Feed them into the local
+        # form state machine when the compact wire omitted a duplicate cue.
+        wardrobe_evidence_ids: set[str] = set()
+        member_ids = [
+            str(row[0]) for row in store.connection.execute(
+                "SELECT subject_id FROM entity_memberships WHERE run_id = ? AND entity_id = ?",
+                [entity_run_id, entity_id],
+            ).fetchall()
+        ]
+        if member_ids:
+            member_placeholders = ", ".join("?" for _ in member_ids)
+            wardrobe_rows = store.connection.execute(
+                f"""
+                SELECT r.source_subject_id, r.target_subject_id,
+                       r.evidence_block_ids, source.surface, target.surface
+                FROM relations r
+                JOIN local_subjects source ON source.subject_id = r.source_subject_id
+                JOIN local_subjects target ON target.subject_id = r.target_subject_id
+                WHERE r.predicate IN ('wears', 'worn_by')
+                  AND (r.source_subject_id IN ({member_placeholders})
+                    OR r.target_subject_id IN ({member_placeholders}))
+                ORDER BY r.relation_id
+                """,
+                [*member_ids, *member_ids],
+            ).fetchall()
+            member_set = set(member_ids)
+            for source_id, _, relation_evidence, source_surface, target_surface in wardrobe_rows:
+                other_surface = target_surface if source_id in member_set else source_surface
+                relation_evidence = relation_evidence or []
+                wardrobe_evidence_ids.update(relation_evidence)
+                relation_scenes = {value.rsplit("-B", 1)[0] for value in relation_evidence}
+                for appearance in appearances:
+                    if appearance[6] not in {"direct", "clear_media"}:
+                        continue
+                    if not (
+                        appearance[4] in relation_scenes
+                        or bool(set(appearance[10] or []) & set(relation_evidence))
+                    ):
+                        continue
+                    cue = {
+                        "dimension": "wardrobe", "formRelevant": True,
+                        "statement": str(other_surface),
+                        "evidenceBlockIds": relation_evidence,
+                    }
+                    if cue not in cues_by_appearance[appearance[0]]:
+                        cues_by_appearance[appearance[0]].append(cue)
         visual_fact_signatures = {
             signature
             for appearance in visual_appearances
@@ -169,8 +215,11 @@ def build_visual_cases(
             [entity_run_id, entity_id],
         ).fetchall()
         evidence_ids: set[str] = set()
+        evidence_ids.update(wardrobe_evidence_ids)
         for appearance in appearances:
             evidence_ids.update(appearance[10] or [])
+            for cue in cues_by_appearance.get(str(appearance[0]), []):
+                evidence_ids.update(cue["evidenceBlockIds"])
         for event in events:
             evidence_ids.update(event[4] or [])
         for fact in facts:

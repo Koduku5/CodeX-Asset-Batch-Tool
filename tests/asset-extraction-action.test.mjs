@@ -75,13 +75,12 @@ test('new extraction action runs all stages and serializes local commits', async
     signal: null
   });
   assert.equal(result.completed, true);
-  assert.equal(result.processedCount, 3);
+  assert.equal(result.processedCount, 2);
   assert.equal(maximumActiveCommits, 1);
   assert.deepEqual(materialized, ['identity', 'visual', 'production']);
   assert.deepEqual(committed.map(({ stage, itemId }) => `${stage}:${itemId}`).sort(), [
     'observation:EP001-P001',
-    'observation:EP002-P001',
-    'production:PRODUCTION-001'
+    'observation:EP002-P001'
   ]);
   assert.deepEqual(
     referencesByPrompt.filter(({ prompt }) => prompt.startsWith('observation:'))
@@ -92,13 +91,8 @@ test('new extraction action runs all stages and serializes local commits', async
     ]
   );
   assert.deepEqual(
-    referencesByPrompt.find(({ prompt }) => prompt.startsWith('production:'))
-      .strictSkillReferencePaths,
-    ['C:/skills/episode/references/production.md']
-  );
-  assert.deepEqual(
     referencesByPrompt.map(({ outputSchema, sdkOutputSchema }) => ({ outputSchema, sdkOutputSchema })),
-    Array.from({ length: 3 }, () => ({
+    Array.from({ length: 2 }, () => ({
       outputSchema: { type: 'object' }, sdkOutputSchema: { type: 'object' }
     }))
   );
@@ -141,6 +135,63 @@ test('new extraction action fails closed on an invalid receipt without a repair 
   assert.equal(calls, 1);
   assert.equal(commits, 1);
   assert.equal(progress.some((message) => message.includes('修复重试')), false);
+});
+
+test('new extraction action replays one exact durable receipt before any Agent call', async () => {
+  const cachedReceipt = {
+    inputSha256: 'a'.repeat(64),
+    receipt: { k: 'observation_delta_v2', v: 2 },
+    timing: { agentSeconds: 42, retryCount: 0 }
+  };
+  const observation = [{ ...descriptor('EP004-P001'), cachedReceipt }];
+  const commits = [];
+  let calls = 0;
+  const progress = [];
+  const runAssetEngine = async ({ command, stage, itemId, payload }) => {
+    if (command === 'inputs') {
+      return { ok: true, stage, items: stage === 'observation' ? observation : [] };
+    }
+    if (command === 'commit') {
+      commits.push({ stage, itemId, payload });
+      return { ok: true };
+    }
+    if (command === 'advance' || command === 'materialize') return { ok: true, stage, items: [] };
+    if (command === 'publish') {
+      return {
+        ok: true,
+        runId: 'AERUN-test',
+        episodes: 1,
+        assets: { characters: 0, creatures: 0, extras: 0, scenes: 0, props: 0 },
+        pending: 0
+      };
+    }
+    throw new Error(`unexpected ${command}`);
+  };
+  const result = await runAssetExtractionAction({
+    projectRoot: 'C:/project',
+    softwareSkills: {
+      skillsRoot: 'C:/skills',
+      episodeAssetSkillPath: 'C:/skills/episode/SKILL.md',
+      episodeAssetReferencePaths: []
+    },
+    concurrency: 1,
+    codex: {},
+    runThread: async () => {
+      calls += 1;
+      throw new Error('Agent must not be called for an exact durable receipt');
+    },
+    runAssetEngine,
+    resetIdleTimer() {},
+    emitProgress(message) { progress.push(message); },
+    verifySkills: async () => {},
+    signal: null
+  });
+  assert.equal(result.processedCount, 0);
+  assert.equal(calls, 0);
+  assert.deepEqual(commits, [{
+    stage: 'observation', itemId: 'EP004-P001', payload: cachedReceipt
+  }]);
+  assert.ok(progress.some((message) => message.includes('未调用 Agent')));
 });
 
 test('new extraction action aborts a hung item at the per-item deadline and keeps it pending', async () => {

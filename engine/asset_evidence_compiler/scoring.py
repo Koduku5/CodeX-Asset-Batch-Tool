@@ -1,41 +1,35 @@
 from __future__ import annotations
 
 import json
+import math
+import re
 from dataclasses import asdict, dataclass
 from typing import Any
 
-from .contracts import LocalSubjectRecord, PairTerminalState
+import pandas as pd
+
+from .contracts import LocalSubjectRecord, PairFeatures, PairTerminalState
+from .normalization import normalize_set, normalize_surface
 from .pairwise import build_exhaustive_pair_features, pair_count_by_domain
-from .splink_resolver import create_full_pair_linker, predict_all_pairs
 from .store import EvidenceStore
 
 
-_UNSAFE_EXACT_SEED_SURFACES = {
-    "男人",
-    "七哥",
-    "鸦先生",
-    "老师",
-    "师父",
-    "局长",
-    "顾局长",
-    "沈先生",
-    "钥匙",
-    "账册",
-    "账页",
-    "镜片",
-    "守卫",
-    "巡灯员",
-    "巡档员",
-    "市政厅",
-    "雾港",
+LOCAL_PAIR_MODEL_VERSION = "local-rules-v3"
+_DESCRIPTIVE_ACTOR_RE = re.compile(
+    r"(?:的人|身影|来客|陌生人|蒙面人|黑衣人)$"
+)
+_GENERIC_ACTOR_SURFACES = {
+    "人", "男人", "女人", "老人", "孩子", "男孩", "女孩", "男子", "女子",
 }
-
 
 @dataclass(frozen=True, slots=True)
 class ScoringReport:
     subject_count: int
     pair_count_by_domain: dict[str, int]
     exhaustive_pair_count: int
+    local_prediction_count: int
+    # Compatibility metric: online resolution must always report zero. Splink
+    # belongs to the post-run Parquet evaluation/calibration path.
     splink_prediction_count: int
     seed_labelled_subject_count: int
     seed_entity_count: int
@@ -55,31 +49,14 @@ def _load_subjects(store: EvidenceStore) -> list[LocalSubjectRecord]:
     ).fetchall()
     return [
         LocalSubjectRecord(
-            subject_id=row[0],
-            packet_id=row[1],
-            episode=int(row[2]),
-            scene_id=row[3],
-            domain=row[4],
-            surface=row[5],
-            aliases=tuple(row[6] or []),
-            identity_anchors=tuple(row[7] or []),
-            relation_anchors=tuple(row[8] or []),
-            evidence_block_ids=tuple(row[9] or []),
-            source_category=row[10],
+            subject_id=row[0], packet_id=row[1], episode=int(row[2]), scene_id=row[3],
+            domain=row[4], surface=row[5], aliases=tuple(row[6] or []),
+            identity_anchors=tuple(row[7] or []), relation_anchors=tuple(row[8] or []),
+            evidence_block_ids=tuple(row[9] or []), source_category=row[10],
             attributes=json.loads(row[11]) if isinstance(row[11], str) else (row[11] or {}),
         )
         for row in rows
     ]
-
-
-def _terminal_state(probability: float) -> PairTerminalState:
-    # Provisional conservative routing thresholds. They are deliberately not
-    # described as calibrated until the acceptance evaluator has run.
-    if probability >= 0.995:
-        return PairTerminalState.AUTO_SAME
-    if probability < 0.01:
-        return PairTerminalState.AUTO_DIFFERENT
-    return PairTerminalState.AMBIGUOUS
 
 
 def verify_pair_feature_coverage(
@@ -88,8 +65,6 @@ def verify_pair_feature_coverage(
     *,
     model_input_version: str = "aec-pair-v1",
 ) -> None:
-    """Seal that streaming ingestion produced every compatible-domain pair."""
-
     expected = {(row.left_id, row.right_id) for row in features}
     actual = {
         (row[0], row[1])
@@ -106,129 +81,197 @@ def verify_pair_feature_coverage(
         )
 
 
+def _specific_alias_overlap(left: LocalSubjectRecord, right: LocalSubjectRecord) -> bool:
+    left_surface = normalize_surface(left.surface)
+    right_surface = normalize_surface(right.surface)
+    left_aliases = set(normalize_set(left.aliases))
+    right_aliases = set(normalize_set(right.aliases))
+    left_aliases.discard(left_surface)
+    right_aliases.discard(right_surface)
+    return bool(
+        left_aliases & right_aliases
+        or left_surface in right_aliases
+        or right_surface in left_aliases
+    )
+
+
+def _block_ordinals(record: LocalSubjectRecord) -> set[int]:
+    ordinals: set[int] = set()
+    for block_id in record.evidence_block_ids:
+        match = re.search(r"-B(\d+)$", str(block_id))
+        if match:
+            ordinals.add(int(match.group(1)))
+    return ordinals
+
+
+def _nearby_descriptive_actor_pair(
+    feature: PairFeatures,
+    left: LocalSubjectRecord,
+    right: LocalSubjectRecord,
+) -> bool:
+    if feature.domain != "actor" or not feature.same_scene:
+        return False
+    descriptive = (
+        bool(_DESCRIPTIVE_ACTOR_RE.search(normalize_surface(left.surface))),
+        bool(_DESCRIPTIVE_ACTOR_RE.search(normalize_surface(right.surface))),
+    )
+    if descriptive[0] == descriptive[1]:
+        return False
+    specific = right if descriptive[0] else left
+    if specific.source_category == "extra":
+        return False
+    left_ordinals = _block_ordinals(left)
+    right_ordinals = _block_ordinals(right)
+    return bool(
+        left_ordinals
+        and right_ordinals
+        and min(abs(a - b) for a in left_ordinals for b in right_ordinals) <= 1
+    )
+
+
+def _local_terminal(
+    feature: PairFeatures,
+    left: LocalSubjectRecord,
+    right: LocalSubjectRecord,
+) -> tuple[float, float, PairTerminalState]:
+    left_surface = normalize_surface(left.surface)
+    right_surface = normalize_surface(right.surface)
+    alias_same = _specific_alias_overlap(left, right)
+
+    # Explicit identity anchors are deterministic positive evidence. Aliases
+    # are extracted semantic claims and may be misattached or shared; they are
+    # candidate edges for the adjudicator, never hard must-links by themselves.
+    if feature.identity_anchor_overlap > 0:
+        return 0.999, 12.0, PairTerminalState.AUTO_SAME
+    if alias_same:
+        probability = 0.82
+        return probability, math.log(probability / (1.0 - probability)), PairTerminalState.AMBIGUOUS
+    # Exact named surfaces share a production-reference identity. Bare actor
+    # descriptions such as “男人” are not identity proof in either direction:
+    # the same screenplay can deliberately carry one unnamed character through
+    # several scenes before revealing a name.  Keep those pairs in the bounded
+    # adjudication graph instead of hard-splitting the chain locally.
+    if feature.exact_surface:
+        if feature.domain == "actor" and left_surface in _GENERIC_ACTOR_SURFACES:
+            probability = 0.5
+            return probability, 0.0, PairTerminalState.AMBIGUOUS
+        return 0.998, 10.0, PairTerminalState.AUTO_SAME
+
+    # Descriptive continuations are admitted to one small identity component,
+    # not silently declared SAME or DIFFERENT. This is the all-different-name
+    # audit path for phrases such as “穿过它的人”.
+    if _nearby_descriptive_actor_pair(feature, left, right):
+        probability = 0.58
+        return probability, math.log(probability / (1.0 - probability)), PairTerminalState.AMBIGUOUS
+
+    # Only a strong *actor-name* near-match remains an online identity grey
+    # edge. Shared relation predicates describe context (e.g. both "wears")
+    # and must never manufacture identity ambiguity for props or scene parts.
+    strong_actor_name = (
+        feature.domain == "actor"
+        and left.source_category != "extra"
+        and right.source_category != "extra"
+        and (feature.rapidfuzz_wratio >= 0.92 or feature.jaro_winkler >= 0.93)
+    )
+    if strong_actor_name:
+        probability = 0.62
+        return probability, math.log(probability / (1.0 - probability)), PairTerminalState.AMBIGUOUS
+
+    # No Top-K: every remaining compatible-domain pair receives an audited
+    # local DIFFERENT candidate and is sealed after CP-SAT.
+    return 0.001, -10.0, PairTerminalState.AUTO_DIFFERENT
+
+
 def score_all_pairs(
     store: EvidenceStore,
     *,
-    model_version: str = "splink-seeded-v1",
+    model_version: str = LOCAL_PAIR_MODEL_VERSION,
 ) -> ScoringReport:
+    """Score the online exhaustive matrix without training or invoking Splink."""
+
     subjects = _load_subjects(store)
+    subject_by_id = {row.subject_id: row for row in subjects}
     features = build_exhaustive_pair_features(subjects)
     connection = store.connection
     existing_feature_count = int(connection.execute(
         "SELECT count(*) FROM pair_features WHERE model_input_version = 'aec-pair-v1'"
     ).fetchone()[0])
     if existing_feature_count == 0:
-        # Compatibility for a manually imported legacy run. New observation
-        # runs fill this table packet-by-packet and take the strict seal path.
-        connection.executemany(
-            "INSERT INTO pair_features VALUES (?, ?, ?, ?, 'aec-pair-v1')",
-            [
-                (
-                    feature.left_id,
-                    feature.right_id,
-                    feature.domain,
-                    json.dumps(asdict(feature), ensure_ascii=False),
+        feature_frame = pd.DataFrame.from_records([
+            {
+                "left_id": row.left_id, "right_id": row.right_id, "domain": row.domain,
+                "features": json.dumps(asdict(row), ensure_ascii=False),
+                "model_input_version": "aec-pair-v1",
+            }
+            for row in features
+        ])
+        if not feature_frame.empty:
+            connection.register("_local_pair_features", feature_frame)
+            try:
+                connection.execute(
+                    "INSERT INTO pair_features SELECT left_id, right_id, domain, features, "
+                    "model_input_version FROM _local_pair_features"
                 )
-                for feature in features
-            ],
-        )
+            finally:
+                connection.unregister("_local_pair_features")
     else:
         verify_pair_feature_coverage(store, features)
 
-    unsafe = sorted(_UNSAFE_EXACT_SEED_SURFACES)
-    placeholders = ", ".join("?" for _ in unsafe)
-    connection.execute(
-        f"""
-        CREATE OR REPLACE TABLE splink_subjects AS
-        WITH base AS (
-            SELECT *, count(*) OVER (
-                PARTITION BY domain, normalized_surface
-            ) AS exact_surface_count
-            FROM local_subjects
-        )
-        SELECT
-            subject_id,
-            normalized_surface,
-            aliases,
-            identity_anchors,
-            relation_anchors,
-            domain,
-            episode,
-            scene_id,
-            CASE
-                WHEN exact_surface_count >= 2
-                 AND surface NOT IN ({placeholders})
-                THEN domain || ':' || normalized_surface
-                ELSE NULL
-            END AS seed_entity_id
-        FROM base
-        """,
-        unsafe,
-    )
-    seed_labelled_subject_count, seed_entity_count = connection.execute(
-        """
-        SELECT count(seed_entity_id), count(DISTINCT seed_entity_id)
-        FROM splink_subjects
-        """
-    ).fetchone()
-
-    linker = create_full_pair_linker(
-        connection,
-        "splink_subjects",
-        probability_two_random_records_match=0.02,
-        exhaustive_within_domain=True,
-    )
-    linker.training.estimate_u_using_random_sampling(max_pairs=1_000_000, seed=17)
-    linker.training.estimate_m_from_label_column("seed_entity_id")
-    predictions = predict_all_pairs(linker)
-
     connection.execute("DELETE FROM pair_scores WHERE model_version = ?", [model_version])
     scored_rows: list[tuple[str, str, str, float, float, str]] = []
-    state_counts: dict[str, int] = {}
+    states: dict[str, int] = {}
     probabilities: list[float] = []
-    for prediction in predictions:
-        left_id = str(prediction["subject_id_l"])
-        right_id = str(prediction["subject_id_r"])
-        if right_id < left_id:
-            left_id, right_id = right_id, left_id
-        probability = float(prediction["match_probability"])
-        weight = float(prediction["match_weight"])
-        state = _terminal_state(probability)
-        state_counts[state.value] = state_counts.get(state.value, 0) + 1
-        probabilities.append(probability)
-        scored_rows.append(
-            (left_id, right_id, model_version, probability, weight, state.value)
+    for feature in features:
+        probability, weight, state = _local_terminal(
+            feature, subject_by_id[feature.left_id], subject_by_id[feature.right_id]
         )
-    connection.executemany("INSERT INTO pair_scores VALUES (?, ?, ?, ?, ?, ?)", scored_rows)
+        probabilities.append(probability)
+        states[state.value] = states.get(state.value, 0) + 1
+        scored_rows.append((
+            feature.left_id, feature.right_id, model_version,
+            probability, weight, state.value,
+        ))
     if scored_rows:
-        connection.executemany(
-            "INSERT OR REPLACE INTO pair_audit VALUES (?, ?, ?, ?, ?, ?)",
-            [
-                (left_id, right_id, "aec-pair-v1", "SCORED", "SEAL", store.next_commit_seq())
-                for left_id, right_id, _, _, _, _ in scored_rows
+        score_frame = pd.DataFrame.from_records(
+            scored_rows,
+            columns=[
+                "left_id", "right_id", "model_version", "match_probability",
+                "match_weight", "terminal_state",
             ],
+        )
+        connection.register("_local_pair_scores", score_frame)
+        try:
+            connection.execute(
+                "INSERT INTO pair_scores SELECT left_id, right_id, model_version, "
+                "match_probability, match_weight, terminal_state FROM _local_pair_scores"
+            )
+        finally:
+            connection.unregister("_local_pair_scores")
+        audit_commit_seq = store.next_commit_seq()
+        connection.execute(
+            "UPDATE pair_audit SET state = 'SCORED_LOCAL', source_packet_id = 'ONLINE_LOCAL', "
+            "commit_seq = ? WHERE model_input_version = 'aec-pair-v1'",
+            [audit_commit_seq],
         )
 
     probabilities.sort()
+
     def quantile(fraction: float) -> float:
         if not probabilities:
             return 0.0
-        index = round((len(probabilities) - 1) * fraction)
-        return probabilities[index]
+        return probabilities[round((len(probabilities) - 1) * fraction)]
 
     return ScoringReport(
         subject_count=len(subjects),
         pair_count_by_domain=pair_count_by_domain(subjects),
         exhaustive_pair_count=len(features),
-        splink_prediction_count=len(predictions),
-        seed_labelled_subject_count=int(seed_labelled_subject_count),
-        seed_entity_count=int(seed_entity_count),
-        terminal_state_counts=state_counts,
+        local_prediction_count=len(scored_rows),
+        splink_prediction_count=0,
+        seed_labelled_subject_count=0,
+        seed_entity_count=0,
+        terminal_state_counts=dict(sorted(states.items())),
         probability_quantiles={
-            "p00": quantile(0),
-            "p50": quantile(0.5),
-            "p90": quantile(0.9),
-            "p99": quantile(0.99),
-            "p100": quantile(1),
+            "p00": quantile(0), "p50": quantile(0.5), "p90": quantile(0.9),
+            "p99": quantile(0.99), "p100": quantile(1),
         },
     )

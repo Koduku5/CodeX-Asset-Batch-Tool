@@ -13,6 +13,7 @@ from .component_builder import component_requires_agent
 from .constraint_solver import solve_consistent_partition
 from .contracts import ConstraintKind, HardConstraint
 from .normalization import normalize_surface
+from .scoring import LOCAL_PAIR_MODEL_VERSION
 from .store import EvidenceStore
 
 
@@ -264,9 +265,10 @@ def _local_related_rows(
         source_entity_id = entity_by_member[left_id]
         target_entity_id = entity_by_member[right_id]
         if source_entity_id == target_entity_id:
-            raise ValueError(
-                f"RELATED_ONLY edge collapsed inside one entity in {component_id}"
-            )
+            # A stronger deterministic must-link (for example a revealed key
+            # descriptor chain) can legitimately subsume a weaker surface-
+            # family RELATED edge in the same component.
+            continue
         evidence_rows = store.connection.execute(
             """
             SELECT evidence_block_ids FROM local_subjects WHERE subject_id IN (?, ?)
@@ -338,7 +340,7 @@ def materialize_entities(
     components_directory: str | Path,
     adjudication_directories: list[str | Path],
     run_id: str,
-    model_version: str = "splink-seeded-v1",
+    model_version: str = LOCAL_PAIR_MODEL_VERSION,
     solver_version: str = "cp-sat-entity-v1",
 ) -> tuple[list[dict[str, Any]], EntityMaterializationReport]:
     components = _load_json_files(Path(components_directory), "RC-*.json")
@@ -484,6 +486,31 @@ def materialize_entities(
                     pair["relation"],
                     pair["evidenceBlockIds"],
                 ))
+
+    # Preserve every script relation at entity level. Pairwise RELATED_ONLY is
+    # an additional audit relation, not a replacement for member_of, wears,
+    # holding, part_of and the other facts needed by production routing.
+    for relation_id, source_subject_id, predicate, target_subject_id, evidence_ids in (
+        store.connection.execute(
+            "SELECT relation_id, source_subject_id, predicate, target_subject_id, "
+            "evidence_block_ids FROM relations ORDER BY relation_id"
+        ).fetchall()
+    ):
+        source_entity_id = entity_by_member.get(str(source_subject_id))
+        target_entity_id = entity_by_member.get(str(target_subject_id))
+        if (
+            source_entity_id is None
+            or target_entity_id is None
+            or source_entity_id == target_entity_id
+        ):
+            continue
+        related_rows.append({
+            "relationId": f"SCRIPT-{relation_id}",
+            "sourceEntityId": source_entity_id,
+            "targetEntityId": target_entity_id,
+            "relation": str(predicate),
+            "evidenceBlockIds": evidence_ids or [],
+        })
 
     related_rows = _deduplicate_related_rows(related_rows)
 

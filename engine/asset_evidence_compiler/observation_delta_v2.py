@@ -32,6 +32,13 @@ _CONTEXTUAL_ALIAS_PATTERNS = (
     re.compile(r"(?:都|谁都|任何人|所有人).{0,12}(?:可以)?叫(?:这个|这名|这称呼)"),
     re.compile(r"(?:临时|今晚|当晚).{0,8}(?:称呼|名字|代号)"),
 )
+_DIALOGUE_LINE_RE = re.compile(r"^[\s△▲]*([^:：]{1,40})[:：](.*)$")
+_HONORIFIC_VOCATIVE_RE = re.compile(
+    r"^\s*[（(【\[]?"
+    r"(?P<surname>[\u3400-\u9fff]{1,2}?)"
+    r"(?P<title>先生|女士|小姐|师傅|老师|老板|队长|主任|局长|馆长|医生|警官)"
+    r"[）)】\]]?\s*[，,!！：:]"
+)
 
 
 def observation_delta_v2_schema(packet: object) -> dict[str, Any]:
@@ -59,6 +66,24 @@ def observation_delta_v2_schema(packet: object) -> dict[str, Any]:
     schema["$defs"]["seedClassification"]["properties"]["k"] = {
         "type": "string", "enum": classifiable_keys or ["__no_unknown_seed__"],
     }
+    # Structured output must constrain every subject reference to the actual
+    # packet namespace.  A fact value such as "第七信使" is prose, not a
+    # subject key; allowing arbitrary strings merely postpones the same error
+    # until rehydration.  New observations cannot be enumerated in advance, so
+    # they retain the contract's reserved ``new_`` namespace.
+    subject_reference = {
+        "anyOf": [
+            {"type": "string", "enum": seed_keys or ["__no_seed__"]},
+            {"type": "string", "pattern": "^new_[A-Za-z0-9_-]+$"},
+        ]
+    }
+    nullable_subject_reference = {
+        "anyOf": [{"type": "null"}, *subject_reference["anyOf"]]
+    }
+    schema["$defs"]["fact"]["properties"]["s"] = nullable_subject_reference
+    schema["$defs"]["relation"]["properties"]["s"] = subject_reference
+    schema["$defs"]["relation"]["properties"]["t"] = subject_reference
+    schema["$defs"]["event"]["properties"]["s"] = subject_reference
     return schema
 
 
@@ -124,6 +149,150 @@ def _contextual_alias_reason(
     return None
 
 
+def _speaker_vocative_alias_reason(
+    subject_surface: str,
+    alias_text: str,
+    ordinals: list[int],
+    packet: dict[str, Any],
+) -> str | None:
+    """Reject a leading vocative misattached to the dialogue speaker.
+
+    In ``周小满：灰雀！……`` the token ``灰雀`` addresses somebody else; it
+    is not an alias of ``周小满``.  This is screenplay grammar, so it belongs to
+    deterministic receipt rehydration rather than an identity Agent.  If any
+    cited block is not this exact self-vocative pattern, the evidence is left
+    for normal identity adjudication instead of being discarded here.
+    """
+
+    blocks = list(packet.get("block_metadata") or [])
+    if not blocks:
+        return None
+
+    normalized_subject = "".join(subject_surface.split()).casefold()
+    normalized_alias = "".join(alias_text.split()).casefold()
+    if not normalized_subject or not normalized_alias:
+        return None
+
+    matched = 0
+    for ordinal in ordinals:
+        if not 1 <= ordinal <= len(blocks):
+            return None
+        block = blocks[ordinal - 1]
+        if block.get("block_type") not in {"dialogue", "voice_dialogue"}:
+            return None
+        speaker = "".join(str(block.get("speaker") or "").split()).casefold()
+        if speaker != normalized_subject:
+            return None
+        source = str(block.get("source_text", block.get("raw_text", "")))
+        dialogue = _DIALOGUE_LINE_RE.match(source)
+        utterance = dialogue.group(2) if dialogue else source
+        vocative = re.match(
+            rf"^\s*[（(【\[]?{re.escape(alias_text)}[）)】\]]?\s*[，,!！?？：:]",
+            utterance,
+        )
+        if vocative is None:
+            return None
+        matched += 1
+
+    if matched == len(ordinals):
+        return (
+            f"“{alias_text}”在引用对白中是说话人“{subject_surface}”句首的呼语，"
+            "指向被称呼者，不能作为说话人自身的稳定别名。"
+        )
+    return None
+
+
+def _speaker_asset_reference_alias_reason(
+    subject_surface: str,
+    alias_text: str,
+    ordinals: list[int],
+    packet: dict[str, Any],
+    non_actor_surfaces: set[str],
+) -> str | None:
+    """Reject ``苏绮：零点镜片。`` as an alias of the speaker.
+
+    A one-phrase dialogue line can name an object without vocative punctuation.
+    It is only safe to resolve this locally when the same wire/ledger already
+    declares that phrase as a non-actor subject.  Otherwise the alias remains
+    available to normal identity adjudication.
+    """
+
+    normalized_alias = "".join(alias_text.split()).casefold()
+    normalized_subject = "".join(subject_surface.split()).casefold()
+    if not normalized_alias or normalized_alias not in non_actor_surfaces:
+        return None
+    blocks = list(packet.get("block_metadata") or [])
+    if not blocks:
+        return None
+    for ordinal in ordinals:
+        if not 1 <= ordinal <= len(blocks):
+            return None
+        block = blocks[ordinal - 1]
+        if block.get("block_type") not in {"dialogue", "voice_dialogue"}:
+            return None
+        speaker = "".join(str(block.get("speaker") or "").split()).casefold()
+        if speaker != normalized_subject:
+            return None
+        source = str(block.get("source_text", block.get("raw_text", "")))
+        dialogue = _DIALOGUE_LINE_RE.match(source)
+        utterance = dialogue.group(2) if dialogue else source
+        if re.fullmatch(
+            rf"\s*[“\"‘']?{re.escape(alias_text)}[”\"’']?\s*[。.!！?？…]*\s*",
+            utterance,
+        ) is None:
+            return None
+    return (
+        f"“{alias_text}”在说话人“{subject_surface}”的对白中是已登记的非人物主体名，"
+        "不能作为说话人自身的稳定别名。"
+    )
+
+
+def _deterministic_honorific_aliases(
+    packet: dict[str, Any],
+    seeds: list[dict[str, Any]],
+) -> list[tuple[str, str, int]]:
+    """Resolve an unambiguous in-scene surname honorific from screenplay grammar.
+
+    ``苏绮：沈先生，……`` names the addressee, not the speaker.  When exactly
+    one directly present actor in that scene has the matching surname, the
+    compiler can preserve the vocative as that actor's alias without asking an
+    Agent to rediscover dialogue syntax.  Multiple matching actors deliberately
+    produce no local link.
+    """
+
+    blocks = list(packet.get("block_metadata") or [])
+    if not blocks:
+        return []
+    actor_seeds_by_scene: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for seed in seeds:
+        if seed["domain"] == "actor" and seed["presenceMode"] == "direct":
+            actor_seeds_by_scene[str(seed["sceneId"])].append(seed)
+
+    resolved: list[tuple[str, str, int]] = []
+    for ordinal, block in enumerate(blocks, 1):
+        if block.get("block_type") != "dialogue":
+            continue
+        source = str(block.get("source_text", block.get("raw_text", "")))
+        dialogue = _DIALOGUE_LINE_RE.match(source)
+        utterance = dialogue.group(2) if dialogue else source
+        match = _HONORIFIC_VOCATIVE_RE.match(utterance)
+        if match is None:
+            continue
+        surname = match.group("surname")
+        alias = surname + match.group("title")
+        normalized_speaker = "".join(str(block.get("speaker") or "").split()).casefold()
+        candidates = []
+        for seed in actor_seeds_by_scene.get(str(block.get("scene_id") or ""), []):
+            normalized_name = "".join(str(seed["name"]).split()).casefold()
+            if normalized_name == normalized_speaker or normalized_name == alias.casefold():
+                continue
+            if normalized_name.startswith(surname.casefold()):
+                candidates.append(seed)
+        if len(candidates) == 1:
+            resolved.append((candidates[0]["key"], alias, ordinal))
+    return resolved
+
+
 def rehydrate_delta_v2_receipt(wire: dict[str, Any], packet: dict[str, Any]) -> dict[str, Any]:
     if wire.get("v") != DELTA_V2_SCHEMA_VERSION or wire.get("k") != DELTA_V2_CONTRACT:
         raise ValueError("unsupported observation delta v2 receipt")
@@ -138,6 +307,18 @@ def rehydrate_delta_v2_receipt(wire: dict[str, Any], packet: dict[str, Any]) -> 
     ledger = build_deterministic_ledger(packet)
     seeds = ledger["seeds"]
     seed_by_key = {seed["key"]: seed for seed in seeds}
+    non_actor_surfaces = {
+        "".join(seed["name"].split()).casefold()
+        for seed in seeds
+        if seed["domain"] != "actor"
+    }
+    for observation in wire["o"]:
+        if observation["d"] == "actor":
+            continue
+        non_actor_surfaces.add("".join(observation["n"].split()).casefold())
+        non_actor_surfaces.update(
+            "".join(alias["t"].split()).casefold() for alias in observation["a"]
+        )
     for seed in seeds:
         subject_key = seed["key"]
         subjects_by_key[subject_key] = {
@@ -157,6 +338,8 @@ def rehydrate_delta_v2_receipt(wire: dict[str, Any], packet: dict[str, Any]) -> 
         row: dict[str, Any],
         *,
         subject_key: str,
+        subject_surface: str,
+        subject_domain: str,
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         aliases = []
         for alias in row["a"]:
@@ -164,6 +347,13 @@ def rehydrate_delta_v2_receipt(wire: dict[str, Any], packet: dict[str, Any]) -> 
             rejection_reason = _contextual_alias_reason(
                 alias["t"], alias["b"], text_by_ordinal, packet
             )
+            rejection_reason = rejection_reason or _speaker_vocative_alias_reason(
+                subject_surface, alias["t"], alias["b"], packet
+            )
+            if subject_domain == "actor":
+                rejection_reason = rejection_reason or _speaker_asset_reference_alias_reason(
+                    subject_surface, alias["t"], alias["b"], packet, non_actor_surfaces
+                )
             if rejection_reason:
                 local_exclusions.append({
                     "item": f"别名：{alias['t']}",
@@ -190,67 +380,107 @@ def rehydrate_delta_v2_receipt(wire: dict[str, Any], packet: dict[str, Any]) -> 
         seed: dict[str, Any] | None = None,
     ) -> None:
         for appearance in row["p"]:
-            evidence_ids = _ids(appearance["b"], by_ordinal)
-            try:
-                scene_id = validate_appearance_evidence(
-                    packet,
-                    subject_key=subject_key,
-                    subject_domain=subject_domain,
-                    presence_mode=appearance["m"],
-                    ordinals=appearance["b"],
-                )
-            except ValueError as error:
-                # The compiler is authoritative about an audio-only block.  Keeping
-                # this model atom would create a false visual asset, whereas
-                # discarding it preserves the already-recorded voice/mention fact.
-                # Other structural violations (for example cross-scene evidence)
-                # remain fail-closed and get the bounded semantic repair attempt.
-                if "incompatible with compiler visibility" not in str(error):
-                    raise
-                local_exclusions.append({
-                    "item": f"视觉出现：{subject_key}",
-                    "reason": "引用仅支持声音或非视觉呈现，不能建立视觉 appearance。",
-                    "evidenceBlockIds": evidence_ids,
-                })
-                continue
-            references[subject_key].update(appearance["b"])
-            if seed is not None and scene_id != seed["sceneId"]:
+            # One new subject may recur in several scenes.  The wire stays compact
+            # by allowing one appearance atom to cite all of those mentions; the
+            # compiler-owned block map is authoritative for turning it back into
+            # scene-local appearances.  Deterministic seeds remain scene-local.
+            ordinals_by_scene: dict[str, list[int]] = defaultdict(list)
+            for ordinal in appearance["b"]:
+                block_id = _ids([ordinal], by_ordinal)[0]
+                ordinals_by_scene[block_id.rsplit("-B", 1)[0]].append(ordinal)
+            if seed is not None and set(ordinals_by_scene) != {seed["sceneId"]}:
                 raise ValueError(
                     f"deterministic seed appearance escapes its scene: {subject_key}"
                 )
-            visual_facts = []
-            for cue in appearance["q"]:
-                cue_ids = _ids(cue["b"], by_ordinal)
-                cue_scenes = {value.rsplit("-B", 1)[0] for value in cue_ids}
-                if cue_scenes != {scene_id}:
-                    raise ValueError("visual cue evidence must stay in its appearance scene")
-                visual_facts.append({
-                    "dimension": cue["d"],
-                    "formRelevant": cue["d"] in FORM_RELEVANT_CUE_DIMENSIONS,
-                    "statement": cue["q"],
-                    "evidenceBlockIds": cue_ids,
+
+            for expected_scene_id, scene_ordinals in ordinals_by_scene.items():
+                evidence_ids = _ids(scene_ordinals, by_ordinal)
+                try:
+                    scene_id = validate_appearance_evidence(
+                        packet,
+                        subject_key=subject_key,
+                        subject_domain=subject_domain,
+                        presence_mode=appearance["m"],
+                        ordinals=scene_ordinals,
+                    )
+                except ValueError as error:
+                    # The compiler is authoritative about an audio-only block.
+                    # Keeping this atom would create a false visual asset, whereas
+                    # discarding it preserves the identity/world mention.
+                    if "incompatible with compiler visibility" not in str(error):
+                        raise
+                    local_exclusions.append({
+                        "item": f"视觉出现：{subject_key}",
+                        "reason": "引用仅支持声音或非视觉呈现，不能建立视觉 appearance。",
+                        "evidenceBlockIds": evidence_ids,
+                    })
+                    continue
+                if scene_id != expected_scene_id:
+                    raise ValueError("compiler scene partition mismatch")
+                references[subject_key].update(scene_ordinals)
+                visual_facts = []
+                for cue in appearance["q"]:
+                    cue_ordinals = [
+                        ordinal for ordinal in cue["b"]
+                        if by_ordinal.get(ordinal, "").rsplit("-B", 1)[0] == scene_id
+                    ]
+                    if not cue_ordinals:
+                        continue
+                    cue_ids = _ids(cue_ordinals, by_ordinal)
+                    visual_facts.append({
+                        "dimension": cue["d"],
+                        "formRelevant": cue["d"] in FORM_RELEVANT_CUE_DIMENSIONS,
+                        "statement": cue["q"],
+                        "evidenceBlockIds": cue_ids,
+                    })
+                    references[subject_key].update(cue_ordinals)
+                first_ordinal = min(scene_ordinals)
+                presence_counts[subject_key] += 1
+                presences.append({
+                    "presenceKey": f"{subject_key}:p{presence_counts[subject_key]}",
+                    "subjectKey": subject_key,
+                    "sceneId": scene_id,
+                    "orderInPacket": first_ordinal, "presenceMode": appearance["m"],
+                    "requiresIndependentReference": False, "productionReason": None,
+                    "visualFacts": visual_facts, "evidenceBlockIds": evidence_ids,
                 })
-                references[subject_key].update(cue["b"])
-            first_ordinal = min(appearance["b"])
-            presence_counts[subject_key] += 1
-            presences.append({
-                "presenceKey": f"{subject_key}:p{presence_counts[subject_key]}",
-                "subjectKey": subject_key,
-                "sceneId": scene_id,
-                "orderInPacket": first_ordinal, "presenceMode": appearance["m"],
-                "requiresIndependentReference": False, "productionReason": None,
-                "visualFacts": visual_facts, "evidenceBlockIds": evidence_ids,
-            })
+
+    # JSON Schema can constrain the seed-key enum but cannot express uniqueness
+    # by an object property. A model may therefore emit two valid overlays for
+    # one seed (for example an alias atom and a wardrobe atom). Collapse those
+    # atoms locally; semantic/evidence conflicts still fail below.
+    merged_enhancements: dict[str, dict[str, Any]] = {}
+    for enhancement in wire["h"]:
+        subject_key = enhancement["k"]
+        target = merged_enhancements.setdefault(subject_key, {
+            "k": subject_key, "a": [], "i": [], "m": [], "p": [],
+        })
+        for field in ("a", "i", "p"):
+            existing = {
+                json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+                for value in target[field]
+            }
+            for value in enhancement[field]:
+                signature = json.dumps(
+                    value, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+                )
+                if signature not in existing:
+                    target[field].append(value)
+                    existing.add(signature)
+        target["m"] = sorted(set(target["m"]) | set(enhancement["m"]))
 
     enhancement_keys: set[str] = set()
-    for enhancement in wire["h"]:
+    for enhancement in merged_enhancements.values():
         subject_key = enhancement["k"]
         if subject_key not in seed_by_key:
             raise ValueError(f"seed enhancement references unknown seed: {subject_key}")
-        if subject_key in enhancement_keys:
-            raise ValueError(f"duplicate seed enhancement: {subject_key}")
         enhancement_keys.add(subject_key)
-        aliases, anchors = semantic_additions(enhancement, subject_key=subject_key)
+        aliases, anchors = semantic_additions(
+            enhancement,
+            subject_key=subject_key,
+            subject_surface=seed_by_key[subject_key]["name"],
+            subject_domain=seed_by_key[subject_key]["domain"],
+        )
         subject = subjects_by_key[subject_key]
         subject["aliases"].extend(aliases)
         subject["identityAnchors"].extend(anchors)
@@ -301,7 +531,12 @@ def rehydrate_delta_v2_receipt(wire: dict[str, Any], packet: dict[str, Any]) -> 
                 f"{subject_key} -> {duplicate_seed['key']}"
             )
         wire_subject_keys.add(subject_key)
-        aliases, anchors = semantic_additions(observation, subject_key=subject_key)
+        aliases, anchors = semantic_additions(
+            observation,
+            subject_key=subject_key,
+            subject_surface=observation["n"],
+            subject_domain=observation["d"],
+        )
         subjects_by_key[subject_key] = {
             "subjectKey": subject_key,
             "domain": observation["d"],
@@ -316,6 +551,19 @@ def rehydrate_delta_v2_receipt(wire: dict[str, Any], packet: dict[str, Any]) -> 
             subject_key=subject_key,
             subject_domain=observation["d"],
         )
+    for subject_key, alias, ordinal in _deterministic_honorific_aliases(packet, seeds):
+        subject = subjects_by_key[subject_key]
+        normalized_alias = "".join(alias.split()).casefold()
+        if any(
+            "".join(str(row["text"]).split()).casefold() == normalized_alias
+            for row in subject["aliases"]
+        ):
+            continue
+        subject["aliases"].append({
+            "text": alias,
+            "evidenceBlockIds": _ids([ordinal], by_ordinal),
+        })
+        references[subject_key].add(ordinal)
     for seed in seeds:
         if seed["presenceMode"] != "direct":
             continue

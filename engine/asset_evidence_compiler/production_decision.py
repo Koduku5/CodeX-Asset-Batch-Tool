@@ -62,6 +62,26 @@ def _entity_dossier(
         """,
         [entity_run_id, entity_id],
     ).fetchall()
+    appearance_cues = store.connection.execute(
+        """
+        SELECT a.appearance_id, c.dimension, c.form_relevant, c.statement,
+               c.evidence_block_ids
+        FROM entity_memberships em
+        JOIN appearances a ON a.subject_id = em.subject_id
+        JOIN appearance_visual_cues c ON c.appearance_id = a.appearance_id
+        WHERE em.run_id = ? AND em.entity_id = ?
+        ORDER BY a.episode, a.order_in_episode, a.appearance_id, c.cue_ordinal
+        """,
+        [entity_run_id, entity_id],
+    ).fetchall()
+    cues_by_appearance: dict[str, list[dict[str, Any]]] = {}
+    for row in appearance_cues:
+        cues_by_appearance.setdefault(str(row[0]), []).append({
+            "dimension": row[1],
+            "formRelevant": bool(row[2]),
+            "statement": row[3],
+            "evidenceBlockIds": row[4] or [],
+        })
     forms = store.connection.execute(
         """
         SELECT form_id, label, form_kind, requires_separate_production_asset,
@@ -147,6 +167,7 @@ def _entity_dossier(
                 "preliminaryRequiresIndependentReference": bool(row[4]),
                 "preliminaryReason": row[5],
                 "visualFacts": row[6] or [],
+                "visualCues": cues_by_appearance.get(str(row[0]), []),
                 "evidenceBlockIds": row[7] or [],
             }
             for row in appearances
