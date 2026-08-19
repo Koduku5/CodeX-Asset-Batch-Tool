@@ -214,6 +214,34 @@ export const createProjectApiRouteHandler = (context) => {
       sendJson(response, 200, { ok: true, data: status });
       return;
     }
+    const imagegenPauseMatch = pathname.match(/^\/api\/projects\/([^/]+)\/imagegen-handoff\/pause$/u);
+    if (imagegenPauseMatch) {
+      if (!services.imagegenHandoffService) throw new HttpError(404, 'NOT_FOUND', '未知 API 端点');
+      requireMethod(request, 'POST');
+      await requireEmptyBody(request);
+      let result;
+      try {
+        result = await services.imagegenHandoffService.pauseCurrent({ projectId: imagegenPauseMatch[1] });
+      } catch (error) {
+        throw serviceHttpError(error);
+      }
+      sendJson(response, 200, { ok: true, data: result });
+      return;
+    }
+    const imagegenCancelMatch = pathname.match(/^\/api\/projects\/([^/]+)\/imagegen-handoff\/cancel$/u);
+    if (imagegenCancelMatch) {
+      if (!services.imagegenHandoffService) throw new HttpError(404, 'NOT_FOUND', '未知 API 端点');
+      requireMethod(request, 'POST');
+      await requireEmptyBody(request);
+      let result;
+      try {
+        result = await services.imagegenHandoffService.cancelCurrent({ projectId: imagegenCancelMatch[1] });
+      } catch (error) {
+        throw serviceHttpError(error);
+      }
+      sendJson(response, 200, { ok: true, data: result });
+      return;
+    }
     const agentChatMessagesMatch = pathname.match(/^\/api\/projects\/([^/]+)\/agent-chat\/messages$/u);
     if (agentChatMessagesMatch) {
       requireMethod(request, 'POST');

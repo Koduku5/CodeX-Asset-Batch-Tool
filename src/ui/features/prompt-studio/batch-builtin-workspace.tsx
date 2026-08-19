@@ -39,8 +39,9 @@ export type BatchBuiltinStudio = {
   projectId: string | null
   referenceModeBySheet: Record<string, string>
   removeReference: (referenceId: string) => Promise<void>
-  saveAndBuildFinalQueue: () => Promise<void>
+  reclassifyAndBuildFinalQueue: () => Promise<boolean>
   saveBatch: () => Promise<boolean>
+  saveAndUpdateFinalQueue: () => Promise<boolean>
   selectedReferenceIds: string[]
   setActiveSheet: React.Dispatch<React.SetStateAction<string>>
   setCustomFieldsBySheet: React.Dispatch<React.SetStateAction<JsonRecord>>
@@ -56,8 +57,8 @@ export type BatchBuiltinStudio = {
 export function BatchBuiltinWorkspace({ studio }: { studio: BatchBuiltinStudio }) {
   const {
     activePreviewReference, activeSheet, activeTask, changeReferenceMode, customFieldsBySheet, enabledSheets,
-    loading, prepareImagegen, projectId, referenceModeBySheet, removeReference, saveAndBuildFinalQueue,
-    saveBatch, selectedReferenceIds, setActiveSheet, setCustomFieldsBySheet, setPreviewReferenceId,
+    loading, prepareImagegen, projectId, reclassifyAndBuildFinalQueue, referenceModeBySheet, removeReference,
+    saveAndUpdateFinalQueue, saveBatch, selectedReferenceIds, setActiveSheet, setCustomFieldsBySheet, setPreviewReferenceId,
     style, toggleReferenceSelection, toggleSheet, uploadRef, uploadReferences, visibleReferences,
   } = studio
 
@@ -114,7 +115,8 @@ export function BatchBuiltinWorkspace({ studio }: { studio: BatchBuiltinStudio }
 
     <div className="sticky bottom-0 -mx-5 flex flex-wrap items-center justify-end gap-2 border-t bg-background px-5 py-4">
       <Button variant="outline" onClick={() => void saveBatch()} disabled={loading || !projectId || !enabledSheets.length}><Save />保存批次配置</Button>
-      <Button variant="secondary" onClick={() => void saveAndBuildFinalQueue()} disabled={loading || !projectId}><Boxes />判断分支并建立最终队列</Button>
+      <Button variant="secondary" onClick={() => void saveAndUpdateFinalQueue()} disabled={loading || !projectId}><Boxes />保存并更新最终队列</Button>
+      <Button variant="outline" onClick={() => void reclassifyAndBuildFinalQueue()} disabled={loading || !projectId}><Boxes />重新判断分支</Button>
       <Button onClick={() => void prepareImagegen()} disabled={loading || !projectId}><Sparkles />交给内置 ImageGen</Button>
     </div>
   </>

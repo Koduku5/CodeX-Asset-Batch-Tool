@@ -174,8 +174,12 @@ function BatchStudio({ activeTask, projectId, runTask, notify }: { activeTask: J
           generationLimit={generationLimit}
           handoff={handoff}
           onBackendChange={setBackend}
+          onCancelImagegen={() => void builtinStudio.cancelImagegen()}
           onGenerationLimitChange={setGenerationLimit}
+          onPauseImagegen={() => void builtinStudio.pauseImagegen()}
           onStyleChange={changeStyle}
+          pauseImagegenDisabled={loading || !projectId || handoff?.status !== "active" || handoff?.activeBackend !== "builtin"}
+          showImagegenControls={handoff?.status === "active" && handoff?.activeBackend === "builtin"}
           style={style}
         />
 

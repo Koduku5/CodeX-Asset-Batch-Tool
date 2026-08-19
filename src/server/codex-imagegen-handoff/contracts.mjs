@@ -338,8 +338,10 @@ export const activeReason = (backend) => backend === 'builtin'
       ? 'MULTIPLE_ACTIVE'
       : 'PIPELINE_ACTIVE';
 
-export const quotaSummary = (batch, progress, queueInfo) => {
-  const session = batch.presetFields.confirmedAt;
+export const quotaSummary = (batch, progress, queueInfo, generationSession = null) => {
+  const session = generationSession === null
+    ? batch.presetFields.confirmedAt
+    : cleanText(generationSession);
   const claimed = Object.entries(progress.items).filter(([key, state]) => (
     queueInfo.keys.has(key)
     && isObject(state)

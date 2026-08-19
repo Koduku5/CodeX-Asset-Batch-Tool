@@ -11,7 +11,7 @@ const EXECUTION_ID = /^execution-[a-f0-9]{32}$/u;
 const SESSION_TTL_MS = 5 * 60 * 1000;
 const usage = (command) => {
   const suffix = command === "get"
-    ? "[--resume | --only-key <queue-key>] [--execution-id <execution-id>]"
+    ? "[--resume] [--only-key <queue-key>] [--execution-id <execution-id>]"
     : "<queue-key> <completed|failed> [--execution-id <execution-id>]";
   throw new Error(`用法：node ${command === "get" ? "get_next_image_job" : "update_image_progress"}.mjs <skill-root> ${suffix}`);
 };
@@ -23,11 +23,11 @@ export function parseImageJobCommandArguments(args) {
   let executionId = "";
   for (let index = 1; index < args.length; index += 1) {
     const argument = args[index];
-    if (argument === "--resume" && !resume && !onlyKey) {
+    if (argument === "--resume" && !resume) {
       resume = true;
       continue;
     }
-    if (argument === "--only-key" && !resume && !onlyKey && cleanText(args[index + 1])) {
+    if (argument === "--only-key" && !onlyKey && cleanText(args[index + 1])) {
       onlyKey = cleanText(args[index + 1]);
       index += 1;
       continue;

@@ -407,6 +407,8 @@ test('Prompt Studio React migration keeps the four left modes and test workbench
   assert.match(batchSource, /<BatchBuiltinWorkspace studio=\{\{ \.\.\.builtinStudio, activeTask \}\} \/>/u);
   assert.match(batchSource, /activeTask: JsonRecord \| null/u);
   assert.match(batchBuiltinSource, /<TaskProgressCard task=\{activeTask\} compact \/>/u);
+  assert.match(batchToolbarSource, /暂停出图/u);
+  assert.match(batchToolbarSource, /取消本次派发/u);
   assert.match(batchSource, /<BatchStudioToolbar/u);
   assert.doesNotMatch(batchSource, /<BatchBackendSelector/u);
   assert.doesNotMatch(batchSource, /队列状态/u);
@@ -602,7 +604,10 @@ test('batch classification stays in the formal batch panel and template drafts f
   const batchConfiguration = await read('src/ui/features/prompt-studio/batch-configuration.mjs');
   const routeSource = await readComponentSource('RouteStudio');
 
-  assert.match(batchController, /runTask\("classify-prompt-branches"\)/u);
+  assert.match(batchController, /runTask\(action\)/u);
+  assert.match(batchController, /"build-builtin-queue" \| "classify-prompt-branches"/u);
+  assert.match(batchController, /batchConfigurationDirty\.current[\s\S]*保存并更新最终队列/u);
+  assert.match(batchController, /const waitForImagegenReady[\s\S]*next\.status === "ready"[\s\S]*await waitForImagegenReady\(requestedProjectId\)/u);
   assert.match(batchController, /resolvePrompt:\s*catalogAdapter\.resolve\.bind\(catalogAdapter\)/u);
   assert.doesNotMatch(batchController, /resolvePrompt:\s*catalogAdapter\.resolve\s*[,}]/u);
   assert.doesNotMatch(routeSource, /runTask\("classify-prompt-branches"\)/u);

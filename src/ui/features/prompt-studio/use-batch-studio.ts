@@ -56,12 +56,17 @@ export function useBatchStudio({ notify, projectId, runTask }: UseBatchStudioOpt
   const customFieldsLoadGeneration = React.useRef(0)
   const savedBatchLoadGate = React.useRef(createLatestRequestGate())
   const batchConfigGeneration = React.useRef(0)
+  const builtQueueConfigGeneration = React.useRef<number | null>(null)
+  const batchConfigurationDirty = React.useRef(false)
+  const activePresetKey = React.useRef<string | null>(null)
   const batchSaveInFlight = React.useRef(false)
   const [customFieldsReadyKey, setCustomFieldsReadyKey] = React.useState<string | null>(null)
   const apiStudio = useBatchApiStudio({ backend, notify, onBackendChange: setBackend, projectId, setLoading })
 
   const markBatchConfigurationEdited = React.useCallback(() => {
     batchConfigGeneration.current += 1
+    builtQueueConfigGeneration.current = null
+    batchConfigurationDirty.current = true
     savedBatchLoadGate.current.invalidate()
   }, [])
 
@@ -120,6 +125,9 @@ export function useBatchStudio({ notify, projectId, runTask }: UseBatchStudioOpt
   React.useEffect(() => {
     savedBatchLoadGate.current.invalidate()
     batchConfigGeneration.current += 1
+    builtQueueConfigGeneration.current = null
+    batchConfigurationDirty.current = false
+    activePresetKey.current = null
     setSelectedReferenceIdsBySheet(blankReferenceSelections())
     setReferenceModeBySheet(blankReferenceModes())
     setCustomFieldsBySheet(blankCustomReferenceFields())
@@ -134,8 +142,18 @@ export function useBatchStudio({ notify, projectId, runTask }: UseBatchStudioOpt
   }, [reloadSavedBatch])
 
   React.useEffect(() => {
-    batchConfigGeneration.current += 1
-  }, [activePreset?.id, activePreset?.revision])
+    const nextKey = `${activePreset?.id ?? ""}|${activePreset?.revision ?? ""}`
+    if (activePresetKey.current !== null && activePresetKey.current !== nextKey) {
+      markBatchConfigurationEdited()
+    }
+    activePresetKey.current = nextKey
+  }, [activePreset?.id, activePreset?.revision, markBatchConfigurationEdited])
+
+  React.useEffect(() => {
+    if (!projectId) return
+    const timer = window.setInterval(() => { void reloadHandoff() }, 2_000)
+    return () => window.clearInterval(timer)
+  }, [projectId, reloadHandoff])
 
   React.useEffect(() => {
     const generation = ++customFieldsLoadGeneration.current
@@ -331,37 +349,106 @@ export function useBatchStudio({ notify, projectId, runTask }: UseBatchStudioOpt
     }
   }
 
-  const saveAndBuildFinalQueue = async () => {
+  const saveAndRunQueueAction = async (action: "build-builtin-queue" | "classify-prompt-branches") => {
     const requestedProjectId = projectId
-    if (await saveBatch()) {
-      if (uploadContextRef.current.projectId !== requestedProjectId) {
-        notify("项目已切换；原项目配置已保存，但没有在新项目误建队列", "warning")
-        return
-      }
-      await runTask("classify-prompt-branches")
+    const requestedGeneration = batchConfigGeneration.current
+    if (!(await saveBatch())) return false
+    if (uploadContextRef.current.projectId !== requestedProjectId) {
+      notify("项目已切换；原项目配置已保存，但没有在新项目误建队列", "warning")
+      return false
+    }
+    const started = await runTask(action)
+    if (started && batchConfigGeneration.current === requestedGeneration) {
+      builtQueueConfigGeneration.current = requestedGeneration
+      batchConfigurationDirty.current = false
+    }
+    return started
+  }
+
+  const saveAndUpdateFinalQueue = async () => {
+    if (!projectId) return false
+    try {
+      const current = await imagegenAdapter.getStatus({ projectId })
+      setHandoff(current)
+      return saveAndRunQueueAction(
+        current.queueEstablished ? "build-builtin-queue" : "classify-prompt-branches",
+      )
+    } catch (error) {
+      notify(safeMessage(error, "当前队列状态读取失败"), "error")
+      return false
     }
   }
+
+  const reclassifyAndBuildFinalQueue = async () => saveAndRunQueueAction("classify-prompt-branches")
+
+  const waitForImagegenReady = async (requestedProjectId: string) => {
+    const deadline = Date.now() + 60_000
+    while (Date.now() < deadline) {
+      const next = await imagegenAdapter.getStatus({ projectId: requestedProjectId })
+      if (uploadContextRef.current.projectId !== requestedProjectId) return false
+      setHandoff(next)
+      if (next.status === "ready") return true
+      if (next.status === "active") {
+        notify("当前项目已有出图任务在运行，已停止重复派发", "warning")
+        return false
+      }
+      await new Promise((resolve) => window.setTimeout(resolve, 500))
+    }
+    notify("当前类别的出图队列仍在建立，尚未派发 ImageGen；请稍后重试", "warning")
+    return false
+  }
+
   const prepareImagegen = async () => {
     if (!projectId) return
+    const requestedProjectId = projectId
+    if (batchConfigurationDirty.current) {
+      notify("当前选择尚未更新到正式队列；请先点击“保存并更新最终队列”", "warning")
+      return
+    }
     setLoading(true)
     try {
-      const prepared = await imagegenAdapter.prepare({ projectId })
+      if (!(await waitForImagegenReady(requestedProjectId))) return
+      const prepared = await imagegenAdapter.prepare({ projectId: requestedProjectId })
       notify(prepared.sessionDispatched
-        ? "已自动创建 Codex 调度任务并发送交接指令；将按项目新建或复用出图任务"
+        ? "已按当前类别创建 Codex 出图任务并发送交接指令"
         : prepared.codexOpened
           ? "自动派发未完成；交接指令已复制，请在已打开的 Codex 新任务中粘贴"
           : "自动派发未完成；交接指令已复制，请手动打开 Codex 并粘贴",
       prepared.sessionDispatched ? "good" : "warning")
       await reloadHandoff()
     } catch (error) {
-      notify(safeMessage(error, "请先建立队列，并在桌面版中执行 ImageGen 交接"), "warning")
+      notify(safeMessage(error, "当前类别队列未就绪，未派发 ImageGen"), "warning")
+    } finally { setLoading(false) }
+  }
+
+  const pauseImagegen = async () => {
+    if (!projectId) return
+    setLoading(true)
+    try {
+      await imagegenAdapter.pause({ projectId })
+      notify("已暂停本次内置出图派发；已完成图片和剩余队列均已保留", "warning")
+      await reloadHandoff()
+    } catch (error) {
+      notify(safeMessage(error, "内置出图暂停失败"), "error")
+    } finally { setLoading(false) }
+  }
+
+  const cancelImagegen = async () => {
+    if (!projectId) return
+    setLoading(true)
+    try {
+      await imagegenAdapter.cancel({ projectId })
+      notify("已取消本次内置出图派发；已完成图片保留，现在可以重新保存并按当前类别建队", "warning")
+      await reloadHandoff()
+    } catch (error) {
+      notify(safeMessage(error, "内置出图取消失败"), "error")
     } finally { setLoading(false) }
   }
 
   const builtinStudio = {
     activePreviewReference, activeSheet, changeReferenceMode, customFieldsBySheet, enabledSheets,
-    loading, prepareImagegen, projectId, referenceModeBySheet, removeReference, saveAndBuildFinalQueue,
-    saveBatch, selectedReferenceIds, setActiveSheet,
+    cancelImagegen, loading, pauseImagegen, prepareImagegen, projectId, reclassifyAndBuildFinalQueue, referenceModeBySheet, removeReference,
+    saveAndUpdateFinalQueue, saveBatch, selectedReferenceIds, setActiveSheet,
     setCustomFieldsBySheet: ((value) => {
       markBatchConfigurationEdited()
       setCustomFieldsBySheet(value)

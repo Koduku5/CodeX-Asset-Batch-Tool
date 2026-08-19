@@ -1,5 +1,7 @@
+import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import {
   ASSET_ID_PATTERNS,
@@ -27,6 +29,61 @@ import {
 } from '../validation_receipt.mjs';
 import { externalAssetRegistrationFromQueue } from '../image_queue_asset_source.mjs';
 
+const VIEWER_SAFE_REFERENCE_MAX_BYTES = 3 * 1024 * 1024;
+const NORMALIZER_PATH = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  '..', '..', 'pipeline', 'normalize_reference_image.py'
+);
+
+const runReferenceNormalizer = (source, destination) => new Promise((resolvePromise, rejectPromise) => {
+  const executable = cleanText(process.env.KA_PYTHON_RUNTIME) || 'python';
+  const child = spawn(executable, [
+    NORMALIZER_PATH,
+    source,
+    destination,
+    String(20 * 1024 * 1024),
+    String(24 * 1024 * 1024)
+  ], { shell: false, windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
+  let errorText = '';
+  child.stderr?.setEncoding('utf8');
+  child.stderr?.on('data', (chunk) => { errorText = `${errorText}${chunk}`.slice(-2048); });
+  child.once('error', () => rejectPromise(new Error('参考图查看副本处理工具无法启动')));
+  child.once('close', (code) => {
+    if (code === 0) resolvePromise();
+    else rejectPromise(new Error(`参考图查看副本生成失败：${errorText.trim() || '未知错误'}`));
+  });
+});
+
+const materializeViewerSafeReference = async ({
+  skillRoot,
+  viewerReferenceRoot,
+  source,
+  sourceInfo
+}) => {
+  const target = path.join(viewerReferenceRoot, `${sourceInfo.sha256}.png`);
+  await assertSafeOutputPath(skillRoot, viewerReferenceRoot, { targetMayBeMissing: true });
+  await fs.mkdir(viewerReferenceRoot, { recursive: true });
+  await assertSafeOutputPath(skillRoot, viewerReferenceRoot, { targetMayBeMissing: false });
+  await assertSafeOutputPath(viewerReferenceRoot, target, { targetMayBeMissing: true });
+  const current = await readValidatedReferenceImageInfo(target);
+  if (current && current.size <= VIEWER_SAFE_REFERENCE_MAX_BYTES) return target;
+
+  await runReferenceNormalizer(source, target);
+  const sourceAfterNormalization = await readValidatedReferenceImageInfo(source);
+  if (
+    !sourceAfterNormalization
+    || sourceAfterNormalization.size !== sourceInfo.size
+    || sourceAfterNormalization.sha256 !== sourceInfo.sha256
+  ) {
+    throw new Error('内置参考图片在生成查看副本期间发生变化，请重新建立出图队列');
+  }
+  const normalized = await readValidatedReferenceImageInfo(target);
+  if (!normalized || normalized.size > VIEWER_SAFE_REFERENCE_MAX_BYTES) {
+    throw new Error('参考图查看副本超出图像查看工具可读取的限制');
+  }
+  return target;
+};
+
 export async function loadImageJobQueueContext({
   skillRoot,
   onlyKey,
@@ -34,6 +91,7 @@ export async function loadImageJobQueueContext({
   pendingPath,
   builtinDefinitionPath,
   builtinReferenceRoot,
+  viewerReferenceRoot,
   imageOutputRoot,
   resolveImageOutput
 }) {
@@ -128,6 +186,7 @@ export async function loadImageJobQueueContext({
   const builtinPromptFingerprintByKey = new Map();
   const referencePathsByKey = new Map();
   const validatedReferencePaths = new Map();
+  const viewerReferencePaths = new Map();
   for (const item of queue.items) {
     if (
       !isObject(item)
@@ -163,9 +222,17 @@ export async function loadImageJobQueueContext({
         if (!info || info.size !== snapshot.size || info.sha256 !== snapshot.sha256) {
           throw new Error(`内置参考图片已变化、格式无效或损坏：${snapshot.path}`);
         }
-        validatedReferencePaths.set(cacheKey, absolute);
+        validatedReferencePaths.set(cacheKey, { absolute, info });
       }
-      referencePaths.push(validatedReferencePaths.get(cacheKey));
+      if (!viewerReferencePaths.has(cacheKey)) {
+        viewerReferencePaths.set(cacheKey, await materializeViewerSafeReference({
+          skillRoot,
+          viewerReferenceRoot,
+          source: validatedReferencePaths.get(cacheKey).absolute,
+          sourceInfo: validatedReferencePaths.get(cacheKey).info
+        }));
+      }
+      referencePaths.push(viewerReferencePaths.get(cacheKey));
     }
     if (
       builtinSheetIsEnabled(builtinPromptBatch, item)

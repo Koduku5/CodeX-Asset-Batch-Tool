@@ -18,6 +18,7 @@ import {
 
 export async function recoverImageJobState({
   resume,
+  onlyKey,
   executionId,
   lockPath,
   progressPath,
@@ -46,6 +47,9 @@ export async function recoverImageJobState({
     lock?.queueFingerprint === queue.routingFingerprint;
 
   let activeLock = await readPipelineLock(lockPath);
+  if (resume && onlyKey && activeLock && activeLock.key !== onlyKey) {
+    throw new Error(`恢复任务与指定 Key 不一致：${activeLock.key}`);
+  }
   let recoveredFinalization = false;
   let recoveredTransition = false;
   if (!activeLock && await cleanupOrphanedReceipt?.()) {
@@ -126,6 +130,9 @@ export async function recoverImageJobState({
 
   if (transitionLikeEntries.length === 1) {
     const [transitionKey, marker] = transitionLikeEntries[0];
+    if (resume && onlyKey && transitionKey !== onlyKey) {
+      throw new Error(`恢复任务与指定 Key 不一致：${transitionKey}`);
+    }
     const item = itemByKey.get(transitionKey);
     if (!transitionMatchesCurrentQueue(transitionKey, marker)) {
       throw new Error(

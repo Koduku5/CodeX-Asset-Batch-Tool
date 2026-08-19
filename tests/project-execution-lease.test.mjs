@@ -91,6 +91,9 @@ test('worker argument parsers preserve legacy calls and bind an optional executi
   assert.deepEqual(parseImageJobCommandArguments(['.', '--execution-id', executionId, '--only-key', '角色:A']), {
     skillRoot: path.resolve('.'), resume: false, onlyKey: '角色:A', executionId
   });
+  assert.deepEqual(parseImageJobCommandArguments(['.', '--only-key', '角色:A', '--resume', '--execution-id', executionId]), {
+    skillRoot: path.resolve('.'), resume: true, onlyKey: '角色:A', executionId
+  });
   assert.deepEqual(parseImageProgressCommandArguments(['.', '角色:A', 'completed']), {
     skillRoot: path.resolve('.'), key: '角色:A', status: 'completed', executionId: ''
   });
