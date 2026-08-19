@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Asset Evidence Compiler compact observation delta",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["compactSchemaVersion", "contract", "packetId", "observations", "facts", "relations", "changeEvents", "exclusions", "unresolvedBlockOrdinals"],
+  "properties": {
+    "compactSchemaVersion": {"const": 1},
+    "contract": {"const": "observation_delta_v1"},
+    "packetId": {"type": "string"},
+    "observations": {"type": "array", "items": {"$ref": "#/$defs/observation"}},
+    "facts": {"type": "array", "items": {"$ref": "#/$defs/fact"}},
+    "relations": {"type": "array", "items": {"$ref": "#/$defs/relation"}},
+    "changeEvents": {"type": "array", "items": {"$ref": "#/$defs/event"}},
+    "exclusions": {"type": "array", "items": {"$ref": "#/$defs/exclusion"}},
+    "unresolvedBlockOrdinals": {"type": "array", "items": {"type": "integer", "minimum": 1}, "uniqueItems": true}
+  },
+  "$defs": {
+    "ordinals": {"type": "array", "minItems": 1, "items": {"type": "integer", "minimum": 1}, "uniqueItems": true},
+    "evidencedText": {"type": "object", "additionalProperties": false, "required": ["statement", "blockOrdinals"], "properties": {"statement": {"type": "string", "minLength": 1}, "blockOrdinals": {"$ref": "#/$defs/ordinals"}}},
+    "alias": {"type": "object", "additionalProperties": false, "required": ["text", "blockOrdinals"], "properties": {"text": {"type": "string", "minLength": 1}, "blockOrdinals": {"$ref": "#/$defs/ordinals"}}},
+    "visualFact": {"type": "object", "additionalProperties": false, "required": ["dimension", "statement", "blockOrdinals"], "properties": {"dimension": {"type": "string", "minLength": 1}, "statement": {"type": "string", "minLength": 1}, "blockOrdinals": {"$ref": "#/$defs/ordinals"}}},
+    "appearance": {"type": "object", "additionalProperties": false, "required": ["blockOrdinals", "presenceMode", "visualFacts"], "properties": {"blockOrdinals": {"$ref": "#/$defs/ordinals"}, "presenceMode": {"enum": ["direct", "clear_media"]}, "visualFacts": {"type": "array", "items": {"$ref": "#/$defs/visualFact"}}}},
+    "observation": {"type": "object", "additionalProperties": false, "required": ["subjectKey", "domain", "preferredSurface", "sourceCategory", "aliases", "identityAnchors", "mentionBlockOrdinals", "appearances"], "properties": {"subjectKey": {"type": "string", "minLength": 1}, "domain": {"enum": ["actor", "object", "place"]}, "preferredSurface": {"type": "string", "minLength": 1}, "sourceCategory": {"enum": ["character", "creature", "extra", "scene", "prop", "unknown"]}, "aliases": {"type": "array", "items": {"$ref": "#/$defs/alias"}}, "identityAnchors": {"type": "array", "items": {"$ref": "#/$defs/evidencedText"}}, "mentionBlockOrdinals": {"type": "array", "items": {"type": "integer", "minimum": 1}, "uniqueItems": true}, "appearances": {"type": "array", "items": {"$ref": "#/$defs/appearance"}}}},
+    "fact": {"type": "object", "additionalProperties": false, "required": ["factKey", "kind", "subjectKey", "predicate", "statement", "blockOrdinals"], "properties": {"factKey": {"type": "string", "minLength": 1}, "kind": {"enum": ["identity", "world", "production", "visual"]}, "subjectKey": {"type": ["string", "null"]}, "predicate": {"type": "string", "minLength": 1}, "statement": {"type": "string", "minLength": 1}, "blockOrdinals": {"$ref": "#/$defs/ordinals"}}},
+    "relation": {"type": "object", "additionalProperties": false, "required": ["relationKey", "sourceSubjectKey", "predicate", "targetSubjectKey", "statement", "blockOrdinals"], "properties": {"relationKey": {"type": "string", "minLength": 1}, "sourceSubjectKey": {"type": "string", "minLength": 1}, "predicate": {"type": "string", "minLength": 1}, "targetSubjectKey": {"type": "string", "minLength": 1}, "statement": {"type": "string", "minLength": 1}, "blockOrdinals": {"$ref": "#/$defs/ordinals"}}},
+    "event": {"type": "object", "additionalProperties": false, "required": ["eventKey", "subjectKey", "changeKind", "statement", "blockOrdinals"], "properties": {"eventKey": {"type": "string", "minLength": 1}, "subjectKey": {"type": "string", "minLength": 1}, "changeKind": {"enum": ["wardrobe", "disguise", "transformation", "growth", "mechanization", "deploy_fold", "structural_damage", "spatial_rebuild", "surface_identity", "minor_transient", "unknown"]}, "statement": {"type": "string", "minLength": 1}, "blockOrdinals": {"$ref": "#/$defs/ordinals"}}},
+    "exclusion": {"type": "object", "additionalProperties": false, "required": ["item", "reason", "blockOrdinals"], "properties": {"item": {"type": "string", "minLength": 1}, "reason": {"type": "string", "minLength": 1}, "blockOrdinals": {"$ref": "#/$defs/ordinals"}}}
+  }
+}

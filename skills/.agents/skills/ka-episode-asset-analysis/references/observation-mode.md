@@ -19,6 +19,13 @@
 4. 固定设施：门、锁、柜台、阀门、棚顶、楼梯、舞台、窗等实际可见固定组件也建 `object`，`sourceCategory` 用 `scene` 表示初始归属待后续判断；不要把它们误当独立制作结论。
 5. 同一块里整体空间和其中设施可同时记录；整体、容器、组成部件也可同时记录，但能明确 `part_of` / `contains` / `held_by` / `transferred_to` 时要写 relation，避免后续把关系误作同一实体。
 
+## 紧凑回执模式
+
+- 当调用参数为 `engineMode: evidence_observation_delta` 时，block 只以输入中方括号里的正整数序号引用，写入 `blockOrdinals`；不得重新输出完整 blockId。
+- `coverage`、`sceneId`、首次顺序、`requiresIndependentReference`、`productionReason` 由本地解析器补齐，因此不应输出。除明确不能判断的 block 序号外，所有 block 默认已处理。
+- 一个主体只输出一次 observation；其 appearance、视觉事实、别名与身份锚点嵌入该 observation。不要重复主体总证据；确有仅表明该主体被提到但无其他结构化事实的 block 才写 `mentionBlockOrdinals`。
+- 紧凑模式不改变召回标准：直接可见的主体、物件、服装、容器、固定设施与空间仍必须有 direct/clear_media appearance。它只是将可确定的机械字段下放给本地代码。
+
 ## 事实与形态证据
 
 - `visualFacts` 只记录原文明示、可比较的外观或结构：人体/非人解剖、完整服装体系、材质颜色纹样、部件连接、空间布局、固定结构。

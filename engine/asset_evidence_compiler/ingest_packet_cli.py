@@ -8,6 +8,7 @@ from pathlib import Path
 
 from .incremental_pairs import compute_incremental_pair_features
 from .ingestion import ingest_receipt
+from .observation_delta import rehydrate_delta_receipt
 from .store import EvidenceStore
 
 
@@ -22,9 +23,14 @@ def main() -> int:
     parser.add_argument("--run-directory", type=Path, required=True)
     parser.add_argument("--run-id", required=True)
     parser.add_argument("--source-sha256", required=True)
+    parser.add_argument("--receipt-contract", choices=["full_v2", "delta_v1"], default="full_v2")
     arguments = parser.parse_args()
     packet = json.loads(arguments.packet.read_text(encoding="utf-8"))
-    receipt = json.loads(arguments.receipt.read_text(encoding="utf-8"))
+    raw_receipt = json.loads(arguments.receipt.read_text(encoding="utf-8"))
+    receipt = (
+        raw_receipt if arguments.receipt_contract == "full_v2"
+        else rehydrate_delta_receipt(raw_receipt, packet)
+    )
     store = EvidenceStore(arguments.run_directory)
     store.initialize()
     try:
@@ -36,6 +42,7 @@ def main() -> int:
             "packetId": ingestion.packet_id,
             "receiptSha256": _sha256(arguments.receipt),
             "sourceSha256": arguments.source_sha256,
+            "receiptContract": arguments.receipt_contract,
             "ingestion": asdict(ingestion),
             "pairs": asdict(pairs),
         }

@@ -53,6 +53,10 @@ const sourceManifest = JSON.parse(await readFile(join(argumentsValue.input, 'man
 if (sourceManifest.observationMode !== 'evidence_observation') {
   throw new Error('Input parse run does not use the high-recall observation contract');
 }
+const observationContract = sourceManifest.observationContract ?? 'full_v2';
+if (!['full_v2', 'delta_v1'].includes(observationContract)) {
+  throw new Error(`Unsupported Observation contract: ${observationContract}`);
+}
 const runId = `observation-${String(sourceManifest.sourceSha256 ?? '').slice(0, 16)}`;
 if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/u.test(runId)) {
   throw new Error('Input parse run has an invalid source fingerprint');
@@ -72,7 +76,11 @@ const nativeSkillResources = await Promise.all([
 const withObservationSkill = (prompt) => withClosedNativeSkillTaskBoundary(prompt, {
   skillId: 'ka-episode-asset-analysis', resources: nativeSkillResources
 });
-const schemaPath = resolve('engine/asset_evidence_compiler/observation-receipt.schema.json');
+const schemaPath = resolve(
+  observationContract === 'delta_v1'
+    ? 'engine/asset_evidence_compiler/observation-delta-receipt.schema.json'
+    : 'engine/asset_evidence_compiler/observation-receipt.schema.json'
+);
 const rawSchema = JSON.parse(await readFile(schemaPath, 'utf8'));
 const { $schema: _schemaDialect, title: _schemaTitle, ...schemaCore } = rawSchema;
 let promptFiles = (await readdir(join(argumentsValue.input, 'prompts'), { withFileTypes: true }))
@@ -171,7 +179,8 @@ const runPacket = async (filename) => {
     '--receipt', join(argumentsValue.output, `${packetId}.json`),
     '--run-directory', argumentsValue.store,
     '--run-id', runId,
-    '--source-sha256', sourceManifest.sourceSha256
+    '--source-sha256', sourceManifest.sourceSha256,
+    '--receipt-contract', observationContract
   ]));
   emit({ type: 'packet.completed', packetId, durationMs, usage: turn.usage });
   return { ...metadata, checkpoint };

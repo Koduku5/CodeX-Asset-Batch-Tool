@@ -5,6 +5,7 @@ import json
 from dataclasses import asdict
 from pathlib import Path
 
+from .observation_delta_prompt import build_observation_delta_prompt
 from .observation_prompt import build_observation_prompt
 from .rule_snapshot import snapshot_rule_sources
 from .screenplay_parser import build_scene_packets, parse_screenplay_markdown
@@ -16,6 +17,10 @@ def main() -> int:
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--max-characters", type=int, default=8_000)
     parser.add_argument("--skills-root", type=Path)
+    parser.add_argument(
+        "--observation-contract", choices=["full_v2", "delta_v1"], default="full_v2",
+        help="full_v2 preserves the legacy Observation output; delta_v1 is the compact B contract.",
+    )
     arguments = parser.parse_args()
 
     document = parse_screenplay_markdown(arguments.screenplay)
@@ -31,14 +36,20 @@ def main() -> int:
             json.dumps(asdict(packet), ensure_ascii=False, indent=2),
             encoding="utf-8",
         )
+        prompt = (
+            build_observation_prompt(packet)
+            if arguments.observation_contract == "full_v2"
+            else build_observation_delta_prompt(packet)
+        )
         (prompt_directory / f"{packet.packet_id}.txt").write_text(
-            build_observation_prompt(packet),
+            prompt,
             encoding="utf-8",
         )
 
     manifest = {
         "schemaVersion": 2,
         "observationMode": "evidence_observation",
+        "observationContract": arguments.observation_contract,
         "title": document.title,
         "sourcePath": str(arguments.screenplay.resolve()),
         "sourceSha256": document.source_sha256,
