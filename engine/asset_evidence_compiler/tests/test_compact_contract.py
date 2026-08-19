@@ -175,17 +175,17 @@ class CompactContractTest(unittest.TestCase):
             ),
         }
         wire = {
-            "v": 2, "k": "observation_delta_v2", "p": "EP003-P001", "u": [],
+            "v": 2, "k": "observation_delta_v2", "p": "EP003-P001", "h": [], "y": [], "u": [],
             "o": [
-                {"k": "inspectors", "d": "actor", "n": "夜航局巡灯员", "c": "extra",
+                {"k": "new_inspectors", "d": "actor", "n": "夜航局巡灯员", "c": "extra",
                  "a": [], "i": [], "m": [1], "p": [{"b": [1], "m": "direct", "q": []}]},
-                {"k": "inspector_1", "d": "actor", "n": "巡灯员甲", "c": "extra",
+                {"k": "new_inspector_1", "d": "actor", "n": "巡灯员甲", "c": "extra",
                  "a": [], "i": [], "m": [1], "p": [{"b": [1], "m": "direct", "q": []}]},
-                {"k": "inspector_2", "d": "actor", "n": "巡灯员乙", "c": "extra",
+                {"k": "new_inspector_2", "d": "actor", "n": "巡灯员乙", "c": "extra",
                  "a": [], "i": [], "m": [1], "p": [{"b": [1], "m": "direct", "q": []}]},
             ],
-            "f": [{"k": "f1", "t": "identity", "s": "inspector_1", "p": "member_role", "b": [2]}],
-            "r": [{"k": "r1", "s": "inspector_1", "p": "member_of", "t": "inspectors", "b": [2]}],
+            "f": [{"k": "f1", "t": "identity", "s": "new_inspector_1", "p": "member_role", "b": [2]}],
+            "r": [{"k": "r1", "s": "new_inspector_1", "p": "member_of", "t": "new_inspectors", "b": [2]}],
             "e": [], "x": [{"i": "未入画者", "b": [2]}],
         }
         receipt = rehydrate_delta_v2_receipt(wire, packet)

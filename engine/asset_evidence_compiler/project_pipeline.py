@@ -30,7 +30,7 @@ from .formal_publisher import (
 )
 from .incremental_pairs import compute_incremental_pair_features
 from .ingestion import ingest_receipt
-from .observation_delta_v2 import rehydrate_delta_v2_receipt
+from .observation_delta_v2 import observation_delta_v2_schema, rehydrate_delta_v2_receipt
 from .observation_delta_v2_prompt import build_observation_delta_v2_prompt
 from .observation_input import OBSERVATION_INPUT_VIEW_VERSION
 from .production_decision import (
@@ -49,7 +49,7 @@ from .visual_form_prompt import build_visual_form_prompt
 from .visual_form_validation import validate_visual_form_receipt
 
 
-ENGINE_VERSION = "asset-engine-v1-wire-v2-input-v2.3"
+ENGINE_VERSION = "asset-engine-v1-wire-v2-contract-v3"
 PAIR_MODEL_VERSION = "splink-seeded-v1"
 PAIR_INPUT_VERSION = "aec-pair-v1"
 ENTITY_RUN_SUFFIX = "identity"
@@ -62,6 +62,10 @@ _SCHEMAS = {
     "identity": "adjudication-receipt.schema.json",
     "visual": "visual-form-receipt.schema.json",
     "production": "production-decision-receipt.schema.json",
+}
+_SDK_UNSUPPORTED_SCHEMA_KEYWORDS = {
+    "minLength", "maxLength", "minItems", "maxItems",
+    "minimum", "maximum", "uniqueItems",
 }
 
 
@@ -81,6 +85,25 @@ def _read_schema(stage: str) -> dict[str, Any]:
     return json.loads(
         Path(__file__).with_name(_SCHEMAS[stage]).read_text(encoding="utf-8")
     )
+
+
+def _sdk_output_schema(value: Any) -> Any:
+    """Make the engine-owned SDK projection explicit and fingerprinted.
+
+    The Node worker receives this already-compatible projection and never
+    applies the legacy shared schema adapter to asset-engine receipts. Local
+    validation still receives the complete contract below.
+    """
+
+    if isinstance(value, list):
+        return [_sdk_output_schema(item) for item in value]
+    if not isinstance(value, dict):
+        return value
+    return {
+        key: _sdk_output_schema(child)
+        for key, child in value.items()
+        if key not in _SDK_UNSUPPORTED_SCHEMA_KEYWORDS
+    }
 
 
 def _atomic_json(path: Path, value: object) -> None:
@@ -289,12 +312,21 @@ def _open_current(
     return project, compilation, stored, paths, store
 
 
-def _stage_payload(stage: str, item_id: str, prompt: str, payload: dict[str, Any]) -> dict[str, Any]:
+def _stage_payload(
+    stage: str,
+    item_id: str,
+    prompt: str,
+    payload: dict[str, Any],
+    *,
+    output_schema: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    local_schema = output_schema if output_schema is not None else _read_schema(stage)
     return {
         "stage": stage,
         "itemId": item_id,
         "prompt": prompt,
-        "outputSchema": _read_schema(stage),
+        "outputSchema": local_schema,
+        "sdkOutputSchema": _sdk_output_schema(local_schema),
         "businessPayload": payload,
     }
 
@@ -308,8 +340,11 @@ def _put_stage_item(
     prompt: str,
     payload: dict[str, Any],
     needs_agent: bool = True,
+    output_schema: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    model_input = _stage_payload(stage, item_id, prompt, payload)
+    model_input = _stage_payload(
+        stage, item_id, prompt, payload, output_schema=output_schema,
+    )
     input_sha = _sha256(model_input)
     existing = store.connection.execute(
         "SELECT input_sha256, status FROM stage_items WHERE run_id = ? AND stage = ? AND item_id = ?",
@@ -351,6 +386,7 @@ def _stage_input_descriptors(items: Iterable[dict[str, Any]]) -> list[dict[str, 
             "status": item["status"],
             "prompt": item["payload"]["prompt"],
             "outputSchema": item["payload"]["outputSchema"],
+            "sdkOutputSchema": item["payload"]["sdkOutputSchema"],
         }
         for item in items
     ]
@@ -435,6 +471,7 @@ def prepare_project(
                 item_id=packet.packet_id,
                 prompt=build_observation_delta_v2_prompt(packet),
                 payload=packet_value,
+                output_schema=observation_delta_v2_schema(packet_value),
             )
         completed_packets = {
             row[0] for row in store.connection.execute(

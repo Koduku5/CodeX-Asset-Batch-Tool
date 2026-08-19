@@ -8,7 +8,7 @@ def build_visual_form_prompt(case: dict[str, Any]) -> str:
     return f"""你是 Asset Evidence Compiler 的视觉形态裁决器。实体身份已经确定；你只判断同一实体在剧本中需要哪些不同的完整制作形态。不要重新拆实体，不要做美术设计补全，只返回 output schema 要求的 JSON。
 
 规则：
-1. forms 表示能够作为独立、稳定参考目标的完整视觉形态。整体服装体系、稳定伪装、变身、主要结构、展开/闭合或损毁重构如果导致旧参考图无法稳定复现新状态，应拆形态。
+1. primaryForm 是必填的首个完整视觉形态；additionalForms 只放其余需要独立、稳定参考的形态。整体服装体系、稳定伪装、变身、主要结构、展开/闭合或损毁重构如果导致旧参考图无法稳定复现新状态，应拆形态。
 2. 表情、姿势、手持物变化、光照、雨水、煤灰、墨迹、轻微破损和短暂动作通常不拆形态；用 same_form/state_only transition 表示。
 3. 只依据输入的剧本事实。不得补颜色、材质、五官或设计提案；角色设计会在下游通过 baseDesignInput/formDesignInput 单独完成。
 4. appearance 的 presenceMode 为 direct/clear_media 才是视觉 appearance。每个视觉 appearance 必须至少进入一个 form，或进入 neutralAppearanceIds；没有足够服装/结构证据且无法从连续性确定形态时放 neutral，不得猜测。

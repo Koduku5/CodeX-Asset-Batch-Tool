@@ -267,7 +267,7 @@ test('strict Observation threads only permit the native episode Skill bundle rea
     return runThread({
       codex: {
         startThread: () => ({
-          runStreamed: async (taskPrompt) => {
+          runStreamed: async (taskPrompt, { outputSchema }) => {
             assert.match(taskPrompt, /封闭式、无检索任务/u);
             assert.match(taskPrompt, /不要执行任何命令、调用工具/u);
             assert.match(taskPrompt, /\n\nuse 当前任务已装填的原生 Skill test\n\n<native-skill-resources-json>/u);
@@ -279,6 +279,9 @@ test('strict Observation threads only permit the native episode Skill bundle rea
               taskPrompt,
               /"name":"references\/characters-extras\.md"/u
             );
+            assert.deepEqual(outputSchema, {
+              type: 'object', properties: {}, required: [], additionalProperties: false
+            });
             return ({
             events: (async function* () {
               yield { type: 'thread.started' };
@@ -302,6 +305,7 @@ test('strict Observation threads only permit the native episode Skill bundle rea
       },
       prompt: 'use $ka-episode-asset-analysis test',
       outputSchema: { type: 'object', properties: {}, required: [], additionalProperties: false },
+      sdkOutputSchema: { type: 'object', properties: {}, required: [], additionalProperties: false },
       sandboxMode: 'read-only',
       strictAssetEngine: true,
       workingDirectory,

@@ -18,6 +18,7 @@ from engine.asset_evidence_compiler.form_materialization import materialize_form
 from engine.asset_evidence_compiler.incremental_pairs import compute_incremental_pair_features
 from engine.asset_evidence_compiler.production_decision import (
     build_production_batches,
+    build_production_prompt,
     validate_production_receipt,
 )
 from engine.asset_evidence_compiler.production_materialization import (
@@ -282,12 +283,12 @@ class PostResolutionPipelineTest(unittest.TestCase):
             }
             receipt = {
                 "schemaVersion": 1, "caseId": "VF-1", "entityId": "ENT-1",
-                "forms": [{
+                "primaryForm": {
                     "formKey": "cloak-off", "label": "脱斗篷后", "requiresSeparateProductionAsset": True,
                     "appearanceIds": ["EP001-P001:shen-visible"], "eventIds": ["EP001-P001:change-1"],
                     "visualFacts": [{"statement": "灰斗篷", "evidenceBlockIds": ["EP001-S001-B0001"]}],
                     "evidenceBlockIds": ["EP001-S001-B0001"],
-                }],
+                }, "additionalForms": [],
                 "neutralAppearanceIds": [],
                 "nonVisualAppearanceIds": ["EP001-P001:shen-voice"],
                 "transitions": [{
@@ -374,12 +375,12 @@ class PostResolutionPipelineTest(unittest.TestCase):
             }
             visual_receipt = {
                 "schemaVersion": 1, "caseId": "VF-1", "entityId": "ENT-1",
-                "forms": [{
+                "primaryForm": {
                     "formKey": "cloak-off", "label": "脱斗篷后", "requiresSeparateProductionAsset": True,
                     "appearanceIds": ["EP001-P001:shen-visible"], "eventIds": ["EP001-P001:change-1"],
                     "visualFacts": [{"statement": "灰斗篷", "evidenceBlockIds": ["EP001-S001-B0001"]}],
                     "evidenceBlockIds": ["EP001-S001-B0001"],
-                }], "neutralAppearanceIds": [], "nonVisualAppearanceIds": ["EP001-P001:shen-voice"],
+                }, "additionalForms": [], "neutralAppearanceIds": [], "nonVisualAppearanceIds": ["EP001-P001:shen-voice"],
                 "transitions": [{
                     "eventId": "EP001-P001:change-1", "fromFormKey": None, "toFormKey": "cloak-off",
                     "productionImpact": "new_form", "evidenceBlockIds": ["EP001-S001-B0001"],
@@ -402,7 +403,7 @@ class PostResolutionPipelineTest(unittest.TestCase):
             self.assertLessEqual(generated_batches[0]["estimatedTokens"], 500)
             batch = {
                 "schemaVersion": 1, "batchId": "PRODUCTION-001", "entities": [{
-                    "entityId": "ENT-1", "evidence": [{"blockId": "EP001-S001-B0001"}],
+                    "entityId": "ENT-1", "evidence": [{"evidenceIndex": 1, "blockId": "EP001-S001-B0001"}],
                     "forms": [{"formId": form_id, "formKind": "explicit"}],
                 }],
             }
@@ -411,10 +412,17 @@ class PostResolutionPipelineTest(unittest.TestCase):
                     "entityId": "ENT-1", "include": True, "route": "character",
                     "productionFormIds": [form_id], "suppressIntoEntityId": None, "suppressionMode": None,
                     "reasonCode": "specific_identity_continuity", "reason": "固定身份",
-                    "evidenceBlockIds": ["EP001-S001-B0001"],
+                    "evidenceIndexes": [1],
                 }], "unresolved": [],
             }
+            prompt = build_production_prompt(batch)
+            self.assertIn('"evidenceIndex": 1', prompt)
+            self.assertNotIn("EP001-S001-B0001", prompt)
             self.assertEqual(validate_production_receipt(receipt, batch).included_count, 1)
+            invalid_index_receipt = json.loads(json.dumps(receipt))
+            invalid_index_receipt["decisions"][0]["evidenceIndexes"] = [99]
+            with self.assertRaisesRegex(ValueError, "unknown evidence indexes"):
+                validate_production_receipt(invalid_index_receipt, batch)
             batches, receipts = root / "batches", root / "receipts"
             batches.mkdir()
             receipts.mkdir()
@@ -485,9 +493,9 @@ class PostResolutionPipelineTest(unittest.TestCase):
             receipts.mkdir()
             batch = {
                 "schemaVersion": 1, "batchId": "PRODUCTION-001", "entities": [
-                    {"entityId": "ENT-GROUP", "evidence": [{"blockId": "EP001-S001-B0001"}],
+                    {"entityId": "ENT-GROUP", "evidence": [{"evidenceIndex": 1, "blockId": "EP001-S001-B0001"}],
                      "forms": [{"formId": "FORM-GROUP", "formKind": "explicit"}]},
-                    {"entityId": "ENT-1", "evidence": [{"blockId": "EP001-S001-B0001"}], "forms": []},
+                    {"entityId": "ENT-1", "evidence": [{"evidenceIndex": 1, "blockId": "EP001-S001-B0001"}], "forms": []},
                 ],
             }
             receipt = {
@@ -496,13 +504,13 @@ class PostResolutionPipelineTest(unittest.TestCase):
                         "entityId": "ENT-GROUP", "include": True, "route": "extra",
                         "productionFormIds": ["FORM-GROUP"], "suppressIntoEntityId": None,
                         "suppressionMode": None, "reasonCode": "replaceable_extra_system",
-                        "reason": "成员共用统一巡灯制服体系", "evidenceBlockIds": ["EP001-S001-B0001"],
+                        "reason": "成员共用统一巡灯制服体系", "evidenceIndexes": [1],
                     },
                     {
                         "entityId": "ENT-1", "include": False, "route": None,
                         "productionFormIds": [], "suppressIntoEntityId": "ENT-GROUP",
                         "suppressionMode": "duplicate_observation", "reasonCode": "aggregate_only",
-                        "reason": "作为体系中的可见实例，未出现独立制作差异", "evidenceBlockIds": ["EP001-S001-B0001"],
+                        "reason": "作为体系中的可见实例，未出现独立制作差异", "evidenceIndexes": [1],
                     },
                 ], "unresolved": [],
             }

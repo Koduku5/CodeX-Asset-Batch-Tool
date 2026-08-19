@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -259,25 +260,55 @@ def build_production_batches(
                 current = candidate
     if current:
         batches.append(current)
-    return [
-        {
+    result = []
+    for index, entity_ids in enumerate(batches, 1):
+        entity_rows = [dossiers[entity_id] for entity_id in entity_ids]
+        evidence_by_block_id = {
+            row["blockId"]: row
+            for entity in entity_rows
+            for row in entity["evidence"]
+        }
+        evidence_indexes = {
+            block_id: ordinal
+            for ordinal, block_id in enumerate(sorted(evidence_by_block_id), 1)
+        }
+        projected_entities = []
+        for entity in entity_rows:
+            projected = {**entity}
+            projected["evidence"] = [
+                {
+                    "evidenceIndex": evidence_indexes[row["blockId"]],
+                    "blockId": row["blockId"],
+                    "episode": row["episode"], "sceneId": row["sceneId"],
+                    "ordinal": row["ordinal"], "blockType": row["blockType"],
+                    "speaker": row["speaker"], "rawText": row["rawText"],
+                }
+                for row in entity["evidence"]
+            ]
+            projected_entities.append(projected)
+        result.append({
             "schemaVersion": 1,
             "batchId": f"PRODUCTION-{index:03d}",
             "estimatedTokens": estimated_tokens(entity_ids),
             "entityIds": entity_ids,
-            "entities": [dossiers[entity_id] for entity_id in entity_ids],
-        }
-        for index, entity_ids in enumerate(batches, 1)
-    ]
+            "entities": projected_entities,
+        })
+    return result
 
 
 def build_production_prompt(batch: dict[str, Any]) -> str:
+    # Keep the true block IDs private: the response may only use stable,
+    # batch-local indexes, which the local validator expands after return.
+    prompt_batch = deepcopy(batch)
+    for entity in prompt_batch["entities"]:
+        for evidence in entity["evidence"]:
+            evidence.pop("blockId", None)
     return f"""使用 $ka-episode-asset-analysis 及随附角色/生物/场景/道具 reference，完成最终制作资格与五路互斥路由。Skill/reference 是唯一类别与制作资格规则源；preliminary 字段只是事实召回证据，不是决定，不得照抄，也不得自行补一套类别规则。
 
-固定输出约束：decisions 无遗漏无重复覆盖每个 entityId；include=true 必须且只能选择 character/creature/extra/scene/prop 之一，并至少引用一个 explicit productionFormId；neutral/nonvisual 不产资产。include=false 时 route 为空，只有 same_asset_state 可转移 productionFormIds。suppressIntoEntityId 只能指向本批另一个 include=true 实体。`member_of` 实例可在制作层压入一个群演体系，但不得删除事实与关系。只引用 dossier 中真实 evidence blockId，不补设计提案；证据无法消除两个近似等价制作结论时，给出保守决定并同时写 unresolved。
+固定输出约束：decisions 无遗漏无重复覆盖每个 entityId；include=true 必须且只能选择 character/creature/extra/scene/prop 之一，并至少引用一个 explicit productionFormId；neutral/nonvisual 不产资产。include=false 时 route 为空，只有 same_asset_state 可转移 productionFormIds。suppressIntoEntityId 只能指向本批另一个 include=true 实体。`member_of` 实例可在制作层压入一个群演体系，但不得删除事实与关系。每个 dossier 的 evidence 只提供 evidenceIndex；回执必须返回这些数字索引，不能书写 blockId、集号或场号，本地会恢复真实证据。证据无法消除两个近似等价制作结论时，给出保守决定并同时写 unresolved。
 
 输入批次：
-{json.dumps(batch, ensure_ascii=False, indent=2)}
+{json.dumps(prompt_batch, ensure_ascii=False, indent=2)}
 """
 
 
@@ -309,6 +340,7 @@ def validate_production_receipt(
         )
     )
     Draft202012Validator(schema).validate(receipt)
+    receipt = expand_production_receipt(receipt, batch)
     if receipt["batchId"] != batch["batchId"]:
         raise ValueError("Production batchId mismatch")
     entities = {row["entityId"]: row for row in batch["entities"]}
@@ -375,3 +407,38 @@ def validate_production_receipt(
         unresolved_count=len(receipt["unresolved"]),
         route_counts=dict(sorted(route_counts.items())),
     )
+
+
+def expand_production_receipt(
+    receipt: dict[str, Any],
+    batch: dict[str, Any],
+) -> dict[str, Any]:
+    """Restore private block IDs from agent-visible batch-local indexes."""
+
+    evidence_by_entity = {
+        entity["entityId"]: {
+            int(row["evidenceIndex"]): str(row["blockId"])
+            for row in entity["evidence"]
+        }
+        for entity in batch["entities"]
+    }
+    expanded = deepcopy(receipt)
+    for decision in expanded["decisions"]:
+        mapping = evidence_by_entity[decision["entityId"]]
+        indexes = decision.pop("evidenceIndexes")
+        unknown = sorted(set(indexes) - set(mapping))
+        if unknown:
+            raise ValueError(f"{decision['entityId']} contains unknown evidence indexes: {unknown}")
+        decision["evidenceBlockIds"] = [mapping[index] for index in indexes]
+    for unresolved in expanded["unresolved"]:
+        mapping = {
+            index: block_id
+            for entity_id in unresolved["entityIds"]
+            for index, block_id in evidence_by_entity.get(entity_id, {}).items()
+        }
+        indexes = unresolved.pop("evidenceIndexes")
+        unknown = sorted(set(indexes) - set(mapping))
+        if unknown:
+            raise ValueError(f"Production unresolved contains unknown evidence indexes: {unknown}")
+        unresolved["evidenceBlockIds"] = [mapping[index] for index in indexes]
+    return expanded

@@ -4,7 +4,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from jsonschema import Draft202012Validator, ValidationError
+
 from engine.asset_evidence_compiler.observation_delta_v2 import (
+    observation_delta_v2_schema,
     rehydrate_delta_v2_receipt,
 )
 from engine.asset_evidence_compiler.observation_delta_v2_prompt import (
@@ -29,6 +32,8 @@ def _empty_wire(packet_id: str) -> dict:
         "v": 2,
         "k": "observation_delta_v2",
         "p": packet_id,
+        "h": [],
+        "y": [],
         "o": [],
         "f": [],
         "r": [],
@@ -210,16 +215,42 @@ class ObservationInputTest(unittest.TestCase):
         }
         seed = next(row for row in build_deterministic_seeds(packet) if row["name"] == "林墨")
         wire = _empty_wire(packet.packet_id)
-        wire["o"] = [{
-            "k": seed["key"], "d": "actor", "n": "林墨", "c": "character",
+        wire["h"] = [{
+            "k": seed["key"],
             "a": [{"t": "小林", "b": seed["evidenceOrdinals"]}],
             "i": [], "m": seed["evidenceOrdinals"], "p": [],
+        }]
+        wire["y"] = [{
+            "k": seed["key"], "c": "character", "b": seed["evidenceOrdinals"],
         }]
         receipt = rehydrate_delta_v2_receipt(wire, packet_dict)
         matching = [row for row in receipt["subjects"] if row["preferredSurface"] == "林墨"]
         self.assertEqual(len(matching), 1)
         self.assertEqual(matching[0]["sourceCategory"], "character")
         self.assertEqual(matching[0]["aliases"][0]["text"], "小林")
+
+    def test_seed_fields_have_no_agent_write_surface(self) -> None:
+        packet = self._packet()
+        packet_dict = {
+            "packet_id": packet.packet_id,
+            "episode": packet.episode,
+            "scene_ids": list(packet.scene_ids),
+            "block_ids": list(packet.block_ids),
+            "text": packet.text,
+            "structure_hints": list(packet.structure_hints),
+            "block_metadata": list(packet.block_metadata),
+            "scene_metadata": list(packet.scene_metadata),
+        }
+        seed = next(row for row in build_deterministic_seeds(packet) if row["name"] == "林墨")
+        illegal = _empty_wire(packet.packet_id)
+        illegal["o"] = [{
+            "k": seed["key"], "d": "actor", "n": "林墨", "c": "extra",
+            "a": [], "i": [], "m": seed["evidenceOrdinals"], "p": [],
+        }]
+        with self.assertRaises(ValidationError):
+            Draft202012Validator(observation_delta_v2_schema(packet_dict)).validate(illegal)
+        with self.assertRaisesRegex(ValueError, "reserved seed key"):
+            rehydrate_delta_v2_receipt(illegal, packet_dict)
 
     def test_shared_event_salutation_is_not_accepted_as_stable_alias(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -252,8 +283,8 @@ class ObservationInputTest(unittest.TestCase):
             if "鸦先生" in row["raw_text"]
         ]
         wire = _empty_wire(packet.packet_id)
-        wire["o"] = [{
-            "k": man_seed["key"], "d": "actor", "n": "男人", "c": "character",
+        wire["h"] = [{
+            "k": man_seed["key"],
             "a": [{"t": "鸦先生", "b": alias_evidence}],
             "i": [], "m": man_seed["evidenceOrdinals"], "p": [],
         }]
@@ -289,7 +320,7 @@ class ObservationInputTest(unittest.TestCase):
 
         cross_scene = _empty_wire(packet.packet_id)
         cross_scene["o"] = [{
-            "k": "key", "d": "object", "n": "钥匙", "c": "prop",
+            "k": "new_key", "d": "object", "n": "钥匙", "c": "prop",
             "a": [], "i": [], "m": [first_scene_action],
             "p": [{"b": [first_scene_action, second_scene_audio], "m": "direct", "q": []}],
         }]
@@ -298,7 +329,7 @@ class ObservationInputTest(unittest.TestCase):
 
         audio_only = _empty_wire(packet.packet_id)
         audio_only["o"] = [{
-            "k": "steps", "d": "actor", "n": "脚步声来源", "c": "unknown",
+            "k": "new_steps", "d": "actor", "n": "脚步声来源", "c": "unknown",
             "a": [], "i": [], "m": [second_scene_audio],
             "p": [{"b": [second_scene_audio], "m": "direct", "q": []}],
         }]
@@ -330,12 +361,12 @@ class ObservationInputTest(unittest.TestCase):
         carrier = _empty_wire(packet.packet_id)
         carrier["o"] = [
             {
-                "k": "phone", "d": "object", "n": "手机", "c": "prop",
+                "k": "new_phone", "d": "object", "n": "手机", "c": "prop",
                 "a": [], "i": [], "m": [media_action],
                 "p": [{"b": [media_action], "m": "direct", "q": []}],
             },
             {
-                "k": "door", "d": "object", "n": "门", "c": "prop",
+                "k": "new_door", "d": "object", "n": "门", "c": "prop",
                 "a": [], "i": [], "m": [audio_action],
                 "p": [{"b": [audio_action], "m": "direct", "q": []}],
             },
@@ -349,7 +380,7 @@ class ObservationInputTest(unittest.TestCase):
 
         media_actor = _empty_wire(packet.packet_id)
         media_actor["o"] = [{
-            "k": "poster_person", "d": "actor", "n": "通缉令上的人", "c": "character",
+            "k": "new_poster_person", "d": "actor", "n": "通缉令上的人", "c": "character",
             "a": [], "i": [], "m": [media_action],
             "p": [{"b": [media_action], "m": "direct", "q": []}],
         }]

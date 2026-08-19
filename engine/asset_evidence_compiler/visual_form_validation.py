@@ -21,6 +21,17 @@ class VisualFormValidationReport:
     unresolved_count: int
 
 
+def visual_forms(receipt: dict[str, Any]) -> list[dict[str, Any]]:
+    """Return the mandatory primary form followed by optional forms.
+
+    The wire contract deliberately avoids an optional/empty ``forms`` array:
+    the SDK must construct one complete primary form whenever a visual case is
+    sent to an Agent.
+    """
+
+    return [receipt["primaryForm"], *receipt["additionalForms"]]
+
+
 def validate_visual_form_receipt(
     receipt: dict[str, Any],
     case: dict[str, Any],
@@ -45,13 +56,14 @@ def validate_visual_form_receipt(
     allowed_appearance_ids = visual_ids | nonvisual_ids
     if set(receipt["nonVisualAppearanceIds"]) != nonvisual_ids:
         raise ValueError("nonVisualAppearanceIds do not exactly cover mention/voice appearances")
-    form_keys = [form["formKey"] for form in receipt["forms"]]
+    forms = visual_forms(receipt)
+    form_keys = [form["formKey"] for form in forms]
     if len(form_keys) != len(set(form_keys)):
         raise ValueError("Duplicate visual form keys")
     form_key_set = set(form_keys)
     form_appearance_ids = [
         appearance_id
-        for form in receipt["forms"]
+        for form in forms
         for appearance_id in form["appearanceIds"]
     ]
     unknown_appearances = set(form_appearance_ids) - visual_ids
@@ -71,7 +83,7 @@ def validate_visual_form_receipt(
         raise ValueError("A change event has multiple transition decisions")
     if set(transition_event_ids) != allowed_event_ids:
         raise ValueError("Transitions do not exactly cover all change events")
-    for form in receipt["forms"]:
+    for form in forms:
         if set(form["eventIds"]) - allowed_event_ids:
             raise ValueError(f"Form {form['formKey']} contains unknown events")
         if not form["appearanceIds"] and not form["eventIds"]:
@@ -94,7 +106,7 @@ def validate_visual_form_receipt(
             raise ValueError("same_form transition cannot connect different forms")
 
     allowed_evidence = {row["blockId"] for row in case["evidence"]}
-    for form in receipt["forms"]:
+    for form in forms:
         evidence_collections = [form["evidenceBlockIds"]] + [
             fact["evidenceBlockIds"] for fact in form["visualFacts"]
         ]
@@ -113,9 +125,9 @@ def validate_visual_form_receipt(
     return VisualFormValidationReport(
         case_id=case["caseId"],
         entity_id=case["entityId"],
-        form_count=len(receipt["forms"]),
+        form_count=len(forms),
         production_form_count=sum(
-            1 for form in receipt["forms"] if form["requiresSeparateProductionAsset"]
+            1 for form in forms if form["requiresSeparateProductionAsset"]
         ),
         visual_appearance_count=len(visual_ids),
         neutral_appearance_count=len(neutral_ids),

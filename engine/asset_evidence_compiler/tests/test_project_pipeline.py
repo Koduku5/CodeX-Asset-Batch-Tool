@@ -95,8 +95,9 @@ class ProjectPipelineTest(unittest.TestCase):
             )
             wire = {
                 "v": 2, "k": "observation_delta_v2", "p": observation["itemId"],
+                "h": [], "y": [],
                 "o": [{
-                    "k": "shen_yan", "d": "actor", "n": "沈砚", "c": "character",
+                    "k": "new_shen_yan", "d": "actor", "n": "沈砚", "c": "character",
                     "a": [], "i": [], "m": [action_ordinal],
                     "p": [{"b": [action_ordinal], "m": "direct", "q": []}],
                 }],
@@ -127,7 +128,7 @@ class ProjectPipelineTest(unittest.TestCase):
                 explicit_form = next(
                     row for row in entity["forms"] if row["formKind"] == "explicit"
                 )
-                evidence_id = entity["evidence"][0]["blockId"]
+                evidence_index = entity["evidence"][0]["evidenceIndex"]
                 route = "character" if entity["domain"] == "actor" else "scene"
                 reason_code = (
                     "specific_identity_continuity"
@@ -139,7 +140,7 @@ class ProjectPipelineTest(unittest.TestCase):
                     "route": route, "productionFormIds": [explicit_form["formId"]],
                     "suppressIntoEntityId": None, "suppressionMode": None,
                     "reasonCode": reason_code, "reason": "明确制作目标",
-                    "evidenceBlockIds": [evidence_id],
+                    "evidenceIndexes": [evidence_index],
                 })
             receipt = {
                 "schemaVersion": 1,

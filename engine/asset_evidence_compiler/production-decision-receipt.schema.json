@@ -15,7 +15,7 @@
         "required": [
           "entityId", "include", "route", "productionFormIds",
           "suppressIntoEntityId", "suppressionMode", "reasonCode",
-          "reason", "evidenceBlockIds"
+          "reason", "evidenceIndexes"
         ],
         "properties": {
           "entityId": { "type": "string", "minLength": 1 },
@@ -61,10 +61,10 @@
             ]
           },
           "reason": { "type": "string", "minLength": 1 },
-          "evidenceBlockIds": {
+          "evidenceIndexes": {
             "type": "array",
             "uniqueItems": true,
-            "items": { "type": "string", "minLength": 1 }
+            "items": { "type": "integer", "minimum": 1 }
           }
         }
       }
@@ -74,7 +74,7 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["entityIds", "reason", "evidenceBlockIds"],
+        "required": ["entityIds", "reason", "evidenceIndexes"],
         "properties": {
           "entityIds": {
             "type": "array",
@@ -83,10 +83,10 @@
             "items": { "type": "string", "minLength": 1 }
           },
           "reason": { "type": "string", "minLength": 1 },
-          "evidenceBlockIds": {
+          "evidenceIndexes": {
             "type": "array",
             "uniqueItems": true,
-            "items": { "type": "string", "minLength": 1 }
+            "items": { "type": "integer", "minimum": 1 }
           }
         }
       }

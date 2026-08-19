@@ -122,6 +122,8 @@ export function createCodexThreadRunner({
   return async function runThread({
     codex, prompt, outputSchema, sandboxMode, strictClassification = false,
     strictVisualSpec = false, strictWorldOverview = false, strictAssetEngine = false,
+    signal: operationSignal = signal,
+    sdkOutputSchema = null,
     workingDirectory = CONTROLLED_AGENT_WORKING_DIRECTORY,
     strictSkillReadPath = null,
     strictSkillReferencePaths = [],
@@ -130,6 +132,10 @@ export function createCodexThreadRunner({
   }) {
     const strictTask = strictClassification || strictVisualSpec
       || strictWorldOverview || strictAssetEngine;
+    if (strictAssetEngine && (!sdkOutputSchema || typeof sdkOutputSchema !== 'object'
+      || Array.isArray(sdkOutputSchema))) {
+      throw workerError('INVALID_WORKER_INPUT', '新资产引擎缺少已固定的 SDK 输出合同');
+    }
     if (strictSkillReadPath !== null
       && (!strictTask || !isAbsolute(strictSkillReadPath))) {
       throw workerError('NATIVE_SKILL_UNAVAILABLE', '原生 Skill 只读路径无效');
@@ -190,7 +196,9 @@ export function createCodexThreadRunner({
         );
       }
     }
-    if (getAbortError()) throw getAbortError();
+    const effectiveAbortError = () => getAbortError()
+      ?? (operationSignal?.aborted ? operationSignal.reason ?? new Error('aborted') : null);
+    if (effectiveAbortError()) throw effectiveAbortError();
     let thread;
     try {
       thread = codex.startThread({
@@ -216,14 +224,15 @@ export function createCodexThreadRunner({
         })
         : prompt;
       streamed = await thread.runStreamed(effectivePrompt, {
-        outputSchema: strictVisualSpec || strictWorldOverview || strictAssetEngine
-          ? analysisSdkSchema(outputSchema) : outputSchema,
-        signal
+        outputSchema: strictAssetEngine ? sdkOutputSchema
+          : strictVisualSpec || strictWorldOverview ? analysisSdkSchema(outputSchema)
+            : outputSchema,
+        signal: operationSignal
       });
     } catch (error) {
       throw classifyRuntimeError(error);
     }
-    if (getAbortError()) throw getAbortError();
+    if (effectiveAbortError()) throw effectiveAbortError();
     if (!streamed?.events || typeof streamed.events[Symbol.asyncIterator] !== 'function') {
       throw workerError('CODEX_SDK_UNAVAILABLE', 'Codex SDK 未返回事件流');
     }
@@ -237,7 +246,7 @@ export function createCodexThreadRunner({
       && nativeSkillReadsCompleted.size === strictSkillAllowedPathsByKey.size;
     try {
       for await (const event of streamed.events) {
-        if (getAbortError()) throw getAbortError();
+        if (effectiveAbortError()) throw effectiveAbortError();
         if (event?.type === 'error') {
           lastStreamError = String(event.message || 'Codex stream failed');
           const classified = classifyRuntimeError(new Error(lastStreamError));
@@ -250,7 +259,7 @@ export function createCodexThreadRunner({
               'CODEX_NETWORK_RETRY_EXHAUSTED',
               `Codex 网络重试已达到 ${retryLimit} 次上限，任务已停止，可从当前进度继续`
             );
-            throw getAbortError();
+            throw effectiveAbortError();
           }
           emitProgress(`Codex Agent 连接短暂中断，正在自动重试（${networkRetryCount}/${retryLimit}）`);
           continue;
@@ -342,7 +351,7 @@ export function createCodexThreadRunner({
         emitProgress(safeEventMessage(event));
       }
     } catch (error) {
-      if (getAbortError()) throw getAbortError();
+      if (effectiveAbortError()) throw effectiveAbortError();
       throw classifyRuntimeError(error);
     }
     if (!turnCompleted) {

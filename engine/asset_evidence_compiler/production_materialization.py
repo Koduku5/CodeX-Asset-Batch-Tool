@@ -9,7 +9,7 @@ from typing import Any
 from rapidfuzz import fuzz
 
 from .normalization import normalize_surface
-from .production_decision import validate_production_receipt
+from .production_decision import expand_production_receipt, validate_production_receipt
 from .store import EvidenceStore
 
 
@@ -118,6 +118,10 @@ def materialize_production_assets(
         validate_production_receipt(receipts[batch_id], batch)
         for batch_id, batch in sorted(batches.items())
     ]
+    receipts = {
+        batch_id: expand_production_receipt(receipts[batch_id], batch)
+        for batch_id, batch in sorted(batches.items())
+    }
     decisions = {
         decision["entityId"]: decision
         for receipt in receipts.values()

@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from .store import EvidenceStore
-from .visual_form_validation import validate_visual_form_receipt
+from .visual_form_validation import validate_visual_form_receipt, visual_forms
 
 
 @dataclass(frozen=True, slots=True)
@@ -181,7 +181,7 @@ def materialize_forms(
                 json.dumps(receipt, ensure_ascii=False),
             ))
             form_id_by_key: dict[str, str] = {}
-            for form in receipt["forms"]:
+            for form in visual_forms(receipt):
                 support_ids = sorted(set(form["appearanceIds"] + form["eventIds"]))
                 form_id = _hash_id(
                     "FORM",

@@ -7,8 +7,11 @@ the packet before the existing v2 receipt validator and store see the data.
 
 from __future__ import annotations
 
+import json
 import re
 from collections import defaultdict
+from copy import deepcopy
+from pathlib import Path
 from typing import Any
 
 from .observation_input import build_deterministic_seeds, validate_appearance_evidence
@@ -21,6 +24,33 @@ _CONTEXTUAL_ALIAS_PATTERNS = (
     re.compile(r"(?:都|谁都|任何人|所有人).{0,12}(?:可以)?叫(?:这个|这名|这称呼)"),
     re.compile(r"(?:临时|今晚|当晚).{0,8}(?:称呼|名字|代号)"),
 )
+
+
+def observation_delta_v2_schema(packet: object) -> dict[str, Any]:
+    """Build the packet-bound, least-privilege Observation output schema.
+
+    Deterministic seed keys are exposed only as references.  The only mutable
+    operation on them is an enrichment, and only actor seeds whose local
+    category is unknown may receive a semantic category classification.
+    """
+
+    schema = deepcopy(json.loads(
+        Path(__file__).with_name("observation-delta-v2-receipt.schema.json")
+        .read_text(encoding="utf-8")
+    ))
+    seeds = build_deterministic_seeds(packet)
+    seed_keys = [seed["key"] for seed in seeds]
+    classifiable_keys = [
+        seed["key"] for seed in seeds
+        if seed["domain"] == "actor" and seed["sourceCategory"] == "unknown"
+    ]
+    schema["$defs"]["seedEnhancement"]["properties"]["k"] = {
+        "type": "string", "enum": seed_keys or ["__no_seed__"],
+    }
+    schema["$defs"]["seedClassification"]["properties"]["k"] = {
+        "type": "string", "enum": classifiable_keys or ["__no_unknown_seed__"],
+    }
+    return schema
 
 
 def _block_maps(packet: dict[str, Any]) -> tuple[dict[int, str], dict[int, str]]:
@@ -111,57 +141,44 @@ def rehydrate_delta_v2_receipt(wire: dict[str, Any], packet: dict[str, Any]) -> 
             _ids([ordinal], by_ordinal)
             references[subject_key].add(ordinal)
 
-    wire_subject_keys: set[str] = set()
-    for observation in wire["o"]:
-        subject_key = observation["k"]
-        if subject_key in wire_subject_keys:
-            raise ValueError(f"duplicate wire subject key: {subject_key}")
-        wire_subject_keys.add(subject_key)
+    def semantic_additions(
+        row: dict[str, Any],
+        *,
+        subject_key: str,
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         aliases = []
-        for alias in observation["a"]:
+        for alias in row["a"]:
             alias_ids = _ids(alias["b"], by_ordinal)
             _reject_contextual_alias(alias["t"], alias["b"], text_by_ordinal, packet)
             aliases.append({"text": alias["t"], "evidenceBlockIds": alias_ids})
             references[subject_key].update(alias["b"])
         anchors = []
-        for anchor in observation["i"]:
+        for anchor in row["i"]:
             anchors.append({"text": anchor["q"], "evidenceBlockIds": _ids(anchor["b"], by_ordinal)})
             references[subject_key].update(anchor["b"])
-        for ordinal in observation["m"]:
+        for ordinal in row["m"]:
             _ids([ordinal], by_ordinal)
             references[subject_key].add(ordinal)
-        if subject_key in seed_by_key:
-            seed = seed_by_key[subject_key]
-            if observation["d"] != seed["domain"] or observation["n"] != seed["name"]:
-                raise ValueError(f"wire observation rewrites deterministic seed: {subject_key}")
-            subject = subjects_by_key[subject_key]
-            subject["aliases"].extend(aliases)
-            subject["identityAnchors"].extend(anchors)
-            if subject["sourceCategory"] == "unknown":
-                subject["sourceCategory"] = observation["c"]
-            elif observation["c"] not in {"unknown", subject["sourceCategory"]}:
-                raise ValueError(f"wire observation changes deterministic seed category: {subject_key}")
-        else:
-            subjects_by_key[subject_key] = {
-                "subjectKey": subject_key,
-                "domain": observation["d"],
-                "preferredSurface": observation["n"],
-                "aliases": aliases,
-                "sourceCategory": observation["c"],
-                "identityAnchors": anchors,
-                "evidenceBlockIds": [],
-            }
-        for appearance in observation["p"]:
+        return aliases, anchors
+
+    def append_appearances(
+        row: dict[str, Any],
+        *,
+        subject_key: str,
+        subject_domain: str,
+        seed: dict[str, Any] | None = None,
+    ) -> None:
+        for appearance in row["p"]:
             evidence_ids = _ids(appearance["b"], by_ordinal)
             references[subject_key].update(appearance["b"])
             scene_id = validate_appearance_evidence(
                 packet,
                 subject_key=subject_key,
-                subject_domain=observation["d"],
+                subject_domain=subject_domain,
                 presence_mode=appearance["m"],
                 ordinals=appearance["b"],
             )
-            if subject_key in seed_by_key and scene_id != seed_by_key[subject_key]["sceneId"]:
+            if seed is not None and scene_id != seed["sceneId"]:
                 raise ValueError(
                     f"deterministic seed appearance escapes its scene: {subject_key}"
                 )
@@ -186,6 +203,64 @@ def rehydrate_delta_v2_receipt(wire: dict[str, Any], packet: dict[str, Any]) -> 
                 "requiresIndependentReference": False, "productionReason": None,
                 "visualFacts": visual_facts, "evidenceBlockIds": evidence_ids,
             })
+
+    enhancement_keys: set[str] = set()
+    for enhancement in wire["h"]:
+        subject_key = enhancement["k"]
+        if subject_key not in seed_by_key:
+            raise ValueError(f"seed enhancement references unknown seed: {subject_key}")
+        if subject_key in enhancement_keys:
+            raise ValueError(f"duplicate seed enhancement: {subject_key}")
+        enhancement_keys.add(subject_key)
+        aliases, anchors = semantic_additions(enhancement, subject_key=subject_key)
+        subject = subjects_by_key[subject_key]
+        subject["aliases"].extend(aliases)
+        subject["identityAnchors"].extend(anchors)
+        append_appearances(
+            enhancement,
+            subject_key=subject_key,
+            subject_domain=seed_by_key[subject_key]["domain"],
+            seed=seed_by_key[subject_key],
+        )
+
+    classified_seed_keys: set[str] = set()
+    for classification in wire["y"]:
+        subject_key = classification["k"]
+        seed = seed_by_key.get(subject_key)
+        if seed is None:
+            raise ValueError(f"seed classification references unknown seed: {subject_key}")
+        if subject_key in classified_seed_keys:
+            raise ValueError(f"duplicate seed classification: {subject_key}")
+        if seed["domain"] != "actor" or seed["sourceCategory"] != "unknown":
+            raise ValueError(f"seed classification cannot rewrite a fixed seed: {subject_key}")
+        classified_seed_keys.add(subject_key)
+        _ids(classification["b"], by_ordinal)
+        references[subject_key].update(classification["b"])
+        subjects_by_key[subject_key]["sourceCategory"] = classification["c"]
+
+    wire_subject_keys: set[str] = set()
+    for observation in wire["o"]:
+        subject_key = observation["k"]
+        if not subject_key.startswith("new_") or subject_key in seed_by_key:
+            raise ValueError(f"new observation uses a reserved seed key: {subject_key}")
+        if subject_key in wire_subject_keys:
+            raise ValueError(f"duplicate new subject key: {subject_key}")
+        wire_subject_keys.add(subject_key)
+        aliases, anchors = semantic_additions(observation, subject_key=subject_key)
+        subjects_by_key[subject_key] = {
+            "subjectKey": subject_key,
+            "domain": observation["d"],
+            "preferredSurface": observation["n"],
+            "aliases": aliases,
+            "sourceCategory": observation["c"],
+            "identityAnchors": anchors,
+            "evidenceBlockIds": [],
+        }
+        append_appearances(
+            observation,
+            subject_key=subject_key,
+            subject_domain=observation["d"],
+        )
     for seed in seeds:
         if seed["presenceMode"] != "direct":
             continue

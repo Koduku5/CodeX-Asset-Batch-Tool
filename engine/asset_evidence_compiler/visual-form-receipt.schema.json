@@ -7,7 +7,8 @@
     "schemaVersion",
     "caseId",
     "entityId",
-    "forms",
+    "primaryForm",
+    "additionalForms",
     "neutralAppearanceIds",
     "nonVisualAppearanceIds",
     "transitions",
@@ -17,61 +18,8 @@
     "schemaVersion": { "type": "integer", "enum": [1] },
     "caseId": { "type": "string", "minLength": 1 },
     "entityId": { "type": "string", "minLength": 1 },
-    "forms": {
-      "type": "array",
-      "minItems": 1,
-      "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "formKey",
-          "label",
-          "requiresSeparateProductionAsset",
-          "appearanceIds",
-          "eventIds",
-          "visualFacts",
-          "evidenceBlockIds"
-        ],
-        "properties": {
-          "formKey": { "type": "string", "minLength": 1 },
-          "label": { "type": "string", "minLength": 1 },
-          "requiresSeparateProductionAsset": { "type": "boolean" },
-          "appearanceIds": {
-            "type": "array",
-            "uniqueItems": true,
-            "items": { "type": "string", "minLength": 1 }
-          },
-          "eventIds": {
-            "type": "array",
-            "uniqueItems": true,
-            "items": { "type": "string", "minLength": 1 }
-          },
-          "visualFacts": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["statement", "evidenceBlockIds"],
-              "properties": {
-                "statement": { "type": "string", "minLength": 1 },
-                "evidenceBlockIds": {
-                  "type": "array",
-                  "minItems": 1,
-                  "uniqueItems": true,
-                  "items": { "type": "string", "minLength": 1 }
-                }
-              }
-            }
-          },
-          "evidenceBlockIds": {
-            "type": "array",
-            "minItems": 1,
-            "uniqueItems": true,
-            "items": { "type": "string", "minLength": 1 }
-          }
-        }
-      }
-    },
+    "primaryForm": { "$ref": "#/$defs/form" },
+    "additionalForms": { "type": "array", "items": { "$ref": "#/$defs/form" } },
     "neutralAppearanceIds": {
       "type": "array",
       "uniqueItems": true,
@@ -126,6 +74,32 @@
             "items": { "type": "string", "minLength": 1 }
           }
         }
+      }
+    }
+  },
+  "$defs": {
+    "form": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["formKey", "label", "requiresSeparateProductionAsset", "appearanceIds", "eventIds", "visualFacts", "evidenceBlockIds"],
+      "properties": {
+        "formKey": { "type": "string", "minLength": 1 },
+        "label": { "type": "string", "minLength": 1 },
+        "requiresSeparateProductionAsset": { "type": "boolean" },
+        "appearanceIds": { "type": "array", "uniqueItems": true, "items": { "type": "string", "minLength": 1 } },
+        "eventIds": { "type": "array", "uniqueItems": true, "items": { "type": "string", "minLength": 1 } },
+        "visualFacts": {
+          "type": "array",
+          "items": {
+            "type": "object", "additionalProperties": false,
+            "required": ["statement", "evidenceBlockIds"],
+            "properties": {
+              "statement": { "type": "string", "minLength": 1 },
+              "evidenceBlockIds": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "minLength": 1 } }
+            }
+          }
+        },
+        "evidenceBlockIds": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "minLength": 1 } }
       }
     }
   }
