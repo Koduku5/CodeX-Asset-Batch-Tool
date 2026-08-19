@@ -19,6 +19,7 @@ from engine.asset_evidence_compiler.project_pipeline import (
     publish_project,
     read_stage_inputs,
 )
+from engine.asset_evidence_compiler.observation_input import build_deterministic_seeds
 from engine.asset_evidence_compiler.store import EvidenceStore
 
 LIB_DIRECTORY = Path(__file__).resolve().parents[2] / "scripts" / "lib"
@@ -127,14 +128,20 @@ class ProjectPipelineTest(unittest.TestCase):
                 index for index, block in enumerate(packet["block_metadata"], 1)
                 if block["block_type"] == "stage_direction"
             )
+            shen_yan = next(
+                row for row in build_deterministic_seeds(packet)
+                if row["name"] == "沈砚"
+            )
             wire = {
                 "v": 2, "k": "observation_delta_v2", "p": observation["itemId"],
-                "h": [], "y": [],
-                "o": [{
-                    "k": "new_shen_yan", "d": "actor", "n": "沈砚", "c": "character",
-                    "a": [], "i": [], "m": [action_ordinal],
-                    "p": [{"b": [action_ordinal], "m": "direct", "q": []}],
+                "h": [{
+                    "k": shen_yan["key"], "a": [], "i": [],
+                    "m": [action_ordinal], "p": [],
                 }],
+                "y": [{
+                    "k": shen_yan["key"], "c": "character", "b": [action_ordinal],
+                }],
+                "o": [],
                 "f": [], "r": [], "e": [], "x": [], "u": [],
             }
             commit_stage_item(project, "observation", observation["itemId"], {

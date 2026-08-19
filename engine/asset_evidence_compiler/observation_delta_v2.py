@@ -14,7 +14,10 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
-from .observation_input import build_deterministic_seeds, validate_appearance_evidence
+from .observation_input import (
+    build_deterministic_ledger,
+    validate_appearance_evidence,
+)
 
 
 DELTA_V2_SCHEMA_VERSION = 2
@@ -43,7 +46,8 @@ def observation_delta_v2_schema(packet: object) -> dict[str, Any]:
         Path(__file__).with_name("observation-delta-v2-receipt.schema.json")
         .read_text(encoding="utf-8")
     ))
-    seeds = build_deterministic_seeds(packet)
+    ledger = build_deterministic_ledger(packet)
+    seeds = ledger["seeds"]
     seed_keys = [seed["key"] for seed in seeds]
     classifiable_keys = [
         seed["key"] for seed in seeds
@@ -131,7 +135,8 @@ def rehydrate_delta_v2_receipt(wire: dict[str, Any], packet: dict[str, Any]) -> 
     presences: list[dict[str, Any]] = []
     presence_counts: dict[str, int] = defaultdict(int)
     local_exclusions: list[dict[str, Any]] = []
-    seeds = build_deterministic_seeds(packet)
+    ledger = build_deterministic_ledger(packet)
+    seeds = ledger["seeds"]
     seed_by_key = {seed["key"]: seed for seed in seeds}
     for seed in seeds:
         subject_key = seed["key"]
@@ -278,6 +283,23 @@ def rehydrate_delta_v2_receipt(wire: dict[str, Any], packet: dict[str, Any]) -> 
             raise ValueError(f"new observation uses a reserved seed key: {subject_key}")
         if subject_key in wire_subject_keys:
             raise ValueError(f"duplicate new subject key: {subject_key}")
+        observation_scenes = {
+            by_ordinal[ordinal].rsplit("-B", 1)[0]
+            for ordinal in observation["m"]
+            if ordinal in by_ordinal
+        }
+        normalized_surface = "".join(observation["n"].split()).casefold()
+        duplicate_seed = next((
+            seed for seed in seeds
+            if seed["domain"] == observation["d"]
+            and "".join(seed["name"].split()).casefold() == normalized_surface
+            and seed["sceneId"] in observation_scenes
+        ), None)
+        if duplicate_seed is not None:
+            raise ValueError(
+                "new observation duplicates deterministic seed: "
+                f"{subject_key} -> {duplicate_seed['key']}"
+            )
         wire_subject_keys.add(subject_key)
         aliases, anchors = semantic_additions(observation, subject_key=subject_key)
         subjects_by_key[subject_key] = {
@@ -323,6 +345,15 @@ def rehydrate_delta_v2_receipt(wire: dict[str, Any], packet: dict[str, Any]) -> 
             "evidenceBlockIds": _ids(seed["evidenceOrdinals"], by_ordinal),
         })
     facts = []
+    for fact_index, fact in enumerate(ledger["facts"], 1):
+        subject_key = fact["subjectKey"]
+        evidence_ids = _ids(fact["evidenceOrdinals"], by_ordinal)
+        references[subject_key].update(fact["evidenceOrdinals"])
+        facts.append({
+            "factKey": f"local:fact:{fact_index}", "kind": fact["kind"],
+            "subjectKey": subject_key, "predicate": fact["predicate"],
+            "statement": fact["statement"], "evidenceBlockIds": evidence_ids,
+        })
     for fact_index, fact in enumerate(wire["f"], 1):
         if fact["s"] is not None:
             references[fact["s"]].update(fact["b"])
@@ -334,6 +365,18 @@ def rehydrate_delta_v2_receipt(wire: dict[str, Any], packet: dict[str, Any]) -> 
             "evidenceBlockIds": _ids(fact["b"], by_ordinal),
         })
     relations = []
+    for relation_index, relation in enumerate(ledger["relations"], 1):
+        source_key = relation["sourceSubjectKey"]
+        target_key = relation["targetSubjectKey"]
+        evidence_ids = _ids(relation["evidenceOrdinals"], by_ordinal)
+        references[source_key].update(relation["evidenceOrdinals"])
+        references[target_key].update(relation["evidenceOrdinals"])
+        relations.append({
+            "relationKey": f"local:relation:{relation_index}",
+            "sourceSubjectKey": source_key, "predicate": relation["predicate"],
+            "targetSubjectKey": target_key, "statement": relation["statement"],
+            "evidenceBlockIds": evidence_ids,
+        })
     for relation_index, relation in enumerate(wire["r"], 1):
         references[relation["s"]].update(relation["b"])
         references[relation["t"]].update(relation["b"])

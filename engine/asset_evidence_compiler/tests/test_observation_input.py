@@ -15,6 +15,7 @@ from engine.asset_evidence_compiler.observation_delta_v2_prompt import (
     build_observation_delta_v2_prompt,
 )
 from engine.asset_evidence_compiler.observation_input import (
+    build_deterministic_ledger,
     build_deterministic_seeds,
     build_observation_input_view,
 )
@@ -76,7 +77,7 @@ class ObservationInputTest(unittest.TestCase):
     def test_view_covers_every_block_and_indexes_scene_and_speaker(self) -> None:
         packet = self._packet()
         view = build_observation_input_view(packet)
-        self.assertEqual(view["inputViewVersion"], 2)
+        self.assertEqual(view["inputViewVersion"], 3)
         self.assertEqual(len(view["b"]), len(packet.block_ids))
         self.assertEqual({row[0] for row in view["b"]}, set(range(1, len(packet.block_ids) + 1)))
         self.assertEqual(len(view["sc"]), 2)
@@ -85,11 +86,71 @@ class ObservationInputTest(unittest.TestCase):
         speaker_rows = [row for row in view["b"] if row[4]]
         self.assertEqual(len(speaker_rows), 3)
         self.assertEqual(len(view["z"]), len(build_deterministic_seeds(packet)))
+        self.assertTrue(view["cm"])
+        self.assertTrue(view["df"])
 
         prompt = build_observation_delta_v2_prompt(packet)
-        self.assertIn('"inputViewVersion":2', prompt)
+        self.assertIn('"inputViewVersion":3', prompt)
         self.assertIn('"z":', prompt)
+        self.assertIn('"df":', prompt)
         self.assertNotIn("EP001-S001-B0001", prompt)
+
+    def test_action_fact_ledger_is_materialized_without_an_agent_receipt(self) -> None:
+        packet = self._packet()
+        ledger = build_deterministic_ledger(packet)
+        object_seed = next(row for row in ledger["seeds"] if row["name"] == "沾血的钥匙")
+        actor_seed = next(row for row in ledger["seeds"] if row["name"] == "林墨")
+        self.assertEqual(object_seed["domain"], "object")
+        self.assertEqual(object_seed["presenceMode"], "direct")
+        self.assertTrue(any(
+            row["sourceSubjectKey"] == actor_seed["key"]
+            and row["targetSubjectKey"] == object_seed["key"]
+            and row["predicate"] == "transfers_or_places"
+            for row in ledger["relations"]
+        ))
+        packet_dict = {
+            "packet_id": packet.packet_id, "episode": packet.episode,
+            "scene_ids": list(packet.scene_ids), "block_ids": list(packet.block_ids),
+            "text": packet.text, "structure_hints": list(packet.structure_hints),
+            "block_metadata": list(packet.block_metadata), "scene_metadata": list(packet.scene_metadata),
+        }
+        receipt = rehydrate_delta_v2_receipt(_empty_wire(packet.packet_id), packet_dict)
+        self.assertIn(object_seed["key"], {row["subjectKey"] for row in receipt["subjects"]})
+        self.assertTrue(any(
+            row["predicate"] == "transfers_or_places"
+            for row in receipt["relations"]
+        ))
+        self.assertTrue(any(
+            row["kind"] == "script" and row["subjectKey"] == object_seed["key"]
+            for row in receipt["facts"]
+        ))
+
+    def test_weak_noun_span_is_read_only_candidate_not_auto_prop(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "noun-span.md"
+            source.write_text(
+                "第1集\n1-1 夜/外 渡口\n△一阵风卷起墙边的夜航局通缉告示。\n",
+                encoding="utf-8",
+            )
+            packet = build_scene_packets(parse_screenplay(source))[0]
+        ledger = build_deterministic_ledger(packet)
+        self.assertTrue(any(
+            row["candidateKey"].startswith("cand_")
+            for row in ledger["candidateMentions"]
+        ))
+        self.assertNotIn("夜航局通缉告示", [
+            row["name"] for row in ledger["seeds"] if row["domain"] == "object"
+        ])
+        packet_dict = {
+            "packet_id": packet.packet_id, "episode": packet.episode,
+            "scene_ids": list(packet.scene_ids), "block_ids": list(packet.block_ids),
+            "text": packet.text, "structure_hints": list(packet.structure_hints),
+            "block_metadata": list(packet.block_metadata), "scene_metadata": list(packet.scene_metadata),
+        }
+        receipt = rehydrate_delta_v2_receipt(_empty_wire(packet.packet_id), packet_dict)
+        self.assertNotIn("夜航局通缉告示", [
+            row["preferredSurface"] for row in receipt["subjects"]
+        ])
 
     def test_seeds_keep_visible_speakers_and_nonvisual_mentions_distinct(self) -> None:
         packet = self._packet()
@@ -253,6 +314,23 @@ class ObservationInputTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "reserved seed key"):
             rehydrate_delta_v2_receipt(illegal, packet_dict)
 
+    def test_new_subject_cannot_duplicate_a_deterministic_candidate(self) -> None:
+        packet = self._packet()
+        packet_dict = {
+            "packet_id": packet.packet_id, "episode": packet.episode,
+            "scene_ids": list(packet.scene_ids), "block_ids": list(packet.block_ids),
+            "text": packet.text, "structure_hints": list(packet.structure_hints),
+            "block_metadata": list(packet.block_metadata), "scene_metadata": list(packet.scene_metadata),
+        }
+        lin_mo = next(row for row in build_deterministic_seeds(packet) if row["name"] == "林墨")
+        duplicate = _empty_wire(packet.packet_id)
+        duplicate["o"] = [{
+            "k": "new_lin_mo", "d": "actor", "n": "林墨", "c": "character",
+            "a": [], "i": [], "m": lin_mo["evidenceOrdinals"], "p": [],
+        }]
+        with self.assertRaisesRegex(ValueError, "duplicates deterministic seed"):
+            rehydrate_delta_v2_receipt(duplicate, packet_dict)
+
     def test_visual_cue_dimension_controls_form_relevance_and_is_rehydrated(self) -> None:
         packet = self._packet()
         packet_dict = {
@@ -379,9 +457,9 @@ class ObservationInputTest(unittest.TestCase):
         ]
         Draft202012Validator(observation_delta_v2_schema(packet_dict)).validate(wire)
         receipt = rehydrate_delta_v2_receipt(wire, packet_dict)
-        self.assertEqual([row["factKey"] for row in receipt["facts"]], ["wire:fact:1", "wire:fact:2"])
+        self.assertEqual([row["factKey"] for row in receipt["facts"]][-2:], ["wire:fact:1", "wire:fact:2"])
         self.assertEqual(
-            [row["relationKey"] for row in receipt["relations"][:2]],
+            [row["relationKey"] for row in receipt["relations"]][-2:],
             ["wire:relation:1", "wire:relation:2"],
         )
         self.assertEqual([row["eventKey"] for row in receipt["changeEvents"]], ["wire:event:1", "wire:event:2"])

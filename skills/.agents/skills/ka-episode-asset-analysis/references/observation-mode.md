@@ -35,9 +35,10 @@
 
 ## Wire V2 紧凑回执
 
-- 当前调用固定为 `engineMode: observation_delta_v2` 和 `inputViewVersion: 2`。先按 compiler-observation-contract 读取全量 block 语义视图；block 只以输入中方括号里的正整数序号引用，不得重新输出完整 block ID。
+- 当前调用固定为 `engineMode: observation_delta_v2` 和 `inputViewVersion: 3`。先按 compiler-observation-contract 读取全量 block 语义视图及 `z/cm/df/dr` Fact/Candidate IR；block 只以输入中方括号里的正整数序号引用，不得重新输出完整 block ID。
 - `coverage`、scene、首次顺序、`requiresIndependentReference`、`productionReason` 和可从原文恢复的陈述由本地解析器补齐，因此不应输出。
-- `z` 中的 subject seed 已由本地建立，其中也可能包含由明确两/三人动作确定的群体体系与甲/乙/丙实例；对应 `member_of` 关系由本地补齐。可直接在事实、关系和事件里引用 seedKey；只有需要增加别名、锚点、视觉 cue、额外 appearance 或初始类别时才用同一 key 输出增强 observation，不得另起 key 复制 seed。
+- `z` 中的 subject seed 已由本地建立，其中也可能包含由明确两/三人动作确定的群体体系与甲/乙/丙实例；对应 `member_of` 关系由本地补齐。`df/dr` 也已落本地事实账本。可直接在事实、关系和事件里引用 seedKey；只有需要增加别名、锚点、视觉 cue、额外 appearance 或初始类别时才用 `h/y` 增强同一 key，不得另起 key 复制 seed。
+- `cm` 中 `cand_` 是本地发现的待裁决 noun span，不是 subject key。它可能是已有 seed 的修饰、部件或别称；先绑定/增强已有 seed。只有确认是没有 seed 覆盖的实际可见本体时，才在 `o` 中用 `new_` key 建 subject。模型不得用 `cand_` 作为 `h/y/f/r/e` 的主体引用，也不得逐条复述 `df/dr`。
 - 一个主体只输出一次 observation；appearance、视觉事实、别名与身份锚点嵌入该 observation。不要重复主体总证据。
 - 若满足“可见实例优先”，先输出群体体系 observation，再按原文可区分顺序输出各实例 observation，并为每个实例输出 `member_of` relation；不得把多个实例压成一个带人数名称的 subject。
 - 调用方的 wire schema 使用缩写键；只按 schema 填写。`b` 是 block 序号数组，`q` 是最短可比较原文短语。事实、关系、变化只输出其类型/谓词、主体键和 `b`，不得复述原文；本地会使用对应 block 原文回填 statement。排除项只输出名称与 `b`，理由由本地审计层补齐。

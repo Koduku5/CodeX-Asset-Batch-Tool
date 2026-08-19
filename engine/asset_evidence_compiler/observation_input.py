@@ -1,20 +1,20 @@
 """Deterministic compiler-to-Observation input projection.
 
-The screenplay compiler owns syntax and provenance.  This module exposes that
-work to the Agent as a compact, total semantic view and derives the subjects
-that must never depend on model recall (scene locations and explicit speakers).
-The model still owns open-world semantic extraction such as objects, relations,
-aliases and visual facts.
+The compiler owns every fact which can be read from screenplay syntax without
+semantic guesswork: scene setting, dialogue speakers, direct action mentions,
+small explicit groups, explicit object/wardrobe candidates and the unambiguous
+action relations between them.  The Agent receives that ledger as read-only
+input.  It resolves identity/category/visual semantics and fills genuine
+open-world gaps; it must not redo the mechanical first pass.
 """
 
 from __future__ import annotations
 
-from collections import OrderedDict
 import re
 from typing import Any
 
 
-OBSERVATION_INPUT_VIEW_VERSION = 2
+OBSERVATION_INPUT_VIEW_VERSION = 3
 
 _BLOCK_CODES = {
     "scene_heading": "h",
@@ -68,8 +68,52 @@ _CATEGORY_CODES = {
     "prop": "p",
     "unknown": "u",
 }
-_SMALL_GROUP_COUNTS = {"二": 2, "两": 2, "2": 2, "三": 3, "3": 3}
+_CHINESE_COUNTS = {
+    "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5,
+    "六": 6, "七": 7, "八": 8, "九": 9, "十": 10,
+}
 _INSTANCE_SUFFIXES = ("甲", "乙", "丙")
+_DIRECT_VISIBILITY = {"direct_visual", "direct_visual_candidate", "mixed", "mixed_or_unknown"}
+_ACTION_ACTOR_RE = re.compile(
+    r"(?:^|[，。；;])\s*(?P<actor>[\u4e00-\u9fffA-Za-z0-9·]{1,12}?)"
+    r"(?:突然|猛地|缓缓|立刻|正)?"
+    r"(?P<verb>推门而入|破门而入|走入|走进|走出|进入|离开|冲入|跑入|跑进|"
+    r"现身|出现|站在|坐在|跪在|躲在|跟着|跟随|提着|拿着|握着|抓着|抱着|"
+    r"背着|扛着|穿着|身穿|戴着|披着|换上|拿出|掏出|取出|拿起|捡起)"
+)
+_GROUP_RE = re.compile(
+    r"(?P<count>[一二两三四五六七八九十\d]+)\s*(?:名|位|个)\s*"
+    r"(?P<name>[\u4e00-\u9fffA-Za-z0-9·]{1,14}?)(?=推开|走入|走进|走出|走到|进入|"
+    r"离开|冲入|跑入|跑进|跟着|跟随|站在|守在|出现|现身|分别|各自)"
+)
+_HOLDING_RE = re.compile(
+    r"(?P<actor>[\u4e00-\u9fffA-Za-z0-9·]{1,12}?)(?:正|一直)?"
+    r"(?P<verb>提着|拿着|握着|抓着|抱着|背着|扛着|拖回|拿起|捡起|取出|掏出|拿出)"
+    r"(?P<object>[^，。；;！!？?]{1,18})"
+)
+_PUT_RE = re.compile(
+    r"(?:把|将)(?P<object>[^，。；;！!？?]{1,18}?)"
+    r"(?P<verb>塞进|放进|收进|递给|交给|塞给|抢走|放下|放到|摆在|拍在|挂在|系在)"
+)
+_WARDROBE_RE = re.compile(
+    r"(?P<actor>[\u4e00-\u9fffA-Za-z0-9·]{1,12}?)(?:正|已)?"
+    r"(?P<verb>穿着|身穿|戴着|披着|换上|穿上|戴上|披上)"
+    r"(?P<object>[^，。；;！!？?]{1,18})"
+)
+_OBJECT_SUFFIX_RE = re.compile(
+    r"(?:钥匙|船票|信袋|告示|斗篷|工装|护目镜|眼镜|靴|钟壳|记录册|怀表|表芯|"
+    r"碎片|栈道|木门|锈锁|通风窗|窄梯|柜台|箱|盒|瓶|杯|碗|刀|剑|枪|书|册|"
+    r"纸|镜|面具|手套|外套|披风|手机|屏幕|电脑|桌|椅|床|门|窗|梯|封角|"
+    r"铜钱|硬币|尸体|血迹)"
+)
+_ENTRY_VERBS = {"推门而入", "破门而入", "走入", "走进", "进入", "冲入", "跑入", "跑进", "现身", "出现"}
+_EXIT_VERBS = {"走出", "离开"}
+_HOLDING_VERBS = {"提着", "拿着", "握着", "抓着", "抱着", "背着", "扛着", "拖回", "拿起", "捡起", "取出", "掏出", "拿出"}
+_CLOTHING_VERBS = {"穿着", "身穿", "戴着", "披着", "换上", "穿上", "戴上", "披上"}
+_OBJECT_PREFIX_RE = re.compile(r"^(?:一|两|三|数|几)?(?:枚|把|只|件|套|张|本|个|台|部|柄|块|串|盏|面|支)?")
+_OBJECT_STOP_RE = re.compile(r"(?:，|。|；|！|？|并|然后|后又|同时|转身|回头|看向|朝着).*$")
+_INVALID_OBJECT_SURFACES = {"他", "她", "它", "自己", "手", "手中", "身后", "门", "门口", "原地"}
+_NOUN_LEFT_BREAKS = frozenset("，。；;！!？?：:把将拿提递塞收取出换穿戴披叠拖扭推开关从到向看起了回进见着在用抬手嵌和与及")
 
 
 def _packet_value(packet: object, name: str, default: Any = None) -> Any:
@@ -137,176 +181,315 @@ def _visibility(block: dict[str, Any]) -> str:
     return "mixed_or_unknown"
 
 
-def _explicit_small_group(
-    name: str,
-    scene_blocks: list[tuple[int, dict[str, Any]]],
-) -> tuple[int, list[int]] | None:
-    """Find a directly visible, explicit two/three-person mention.
+def _count(value: str) -> int | None:
+    value = value.strip()
+    if value.isdigit():
+        return int(value)
+    return _CHINESE_COUNTS.get(value)
 
-    The compiler only expands a quantified noun phrase when the same scene
-    also gives that actor phrase a stable speaker/cast surface.  This avoids
-    inventing a noun boundary from arbitrary action prose while ensuring that
-    visible bodies are not collapsed merely because they share one cue.
+
+def _surface(value: str) -> str | None:
+    """Keep a concrete noun phrase, without pretending to solve its identity."""
+
+    value = _OBJECT_STOP_RE.sub("", value).strip().strip("：:、，。；;！!？? ")
+    value = _OBJECT_PREFIX_RE.sub("", value).strip()
+    value = re.sub(r"^(?:他|她|它|那件|这件|该件)", "", value).strip()
+    if not value or len(value) > 18 or value in _INVALID_OBJECT_SURFACES:
+        return None
+    if any(token in value for token in ("地", "起来", "过去", "回来", "一下")):
+        return None
+    return value
+
+
+def _candidate_span(text: str, value: str) -> tuple[int, int] | None:
+    start = text.find(value)
+    return None if start < 0 else (start, start + len(value))
+
+
+def _noun_candidates(text: str) -> list[str]:
+    """Return direct-object noun phrases from explicit measure words/suffixes.
+
+    Chinese has no whitespace noun boundaries, so this deliberately emits
+    *candidates*, never an ontology or production decision.  A measure word is
+    high-confidence; suffix recovery covers unmeasured wardrobe/facility nouns
+    in action prose.  Contained strings are removed in favour of the longest
+    phrase from the same block.
     """
 
-    if not name:
-        return None
-    pattern = re.compile(
-        rf"(?P<count>[二两三23])\s*(?:名|位|个)?"
-        rf"[^，。！？；：\n]{{0,12}}?{re.escape(name)}"
+    values: list[str] = []
+    for match in _OBJECT_SUFFIX_RE.finditer(text):
+        limit = max(0, match.start() - 12)
+        start = match.start()
+        while start > limit and text[start - 1] not in _NOUN_LEFT_BREAKS:
+            start -= 1
+        value = _surface(text[start:match.end()])
+        if value:
+            values.append(value)
+    retained: list[str] = []
+    for value in sorted(set(values), key=lambda item: (-len(item), item)):
+        if any(value in existing for existing in retained):
+            continue
+        retained.append(value)
+    return retained
+
+
+def _visible_action(block: dict[str, Any]) -> bool:
+    return (
+        block.get("block_type") in {"action", "stage_direction", "bracket_annotation"}
+        and _visibility(block) in _DIRECT_VISIBILITY | {"onscreen_media"}
     )
-    matches: list[tuple[int, int]] = []
-    for ordinal, block in scene_blocks:
-        if block.get("block_type") not in {"action", "stage_direction"}:
-            continue
-        if _visibility(block) not in {
-            "direct_visual", "direct_visual_candidate", "mixed", "mixed_or_unknown",
-        }:
-            continue
-        text = str(block.get("raw_text") or block.get("source_text") or "")
-        match = pattern.search(text)
-        if match:
-            matches.append((_SMALL_GROUP_COUNTS[match.group("count")], ordinal))
-    if not matches:
-        return None
-    count = matches[0][0]
-    return count, sorted({ordinal for value, ordinal in matches if value == count})
 
 
-def build_deterministic_seeds(packet: object) -> list[dict[str, Any]]:
-    """Return local subjects guaranteed by screenplay syntax.
+def build_deterministic_ledger(packet: object) -> dict[str, list[dict[str, Any]]]:
+    """Compile explicit screenplay facts and resolvable mentions before Agent work.
 
-    Seeds are packet-local and deliberately do not perform identity resolution.
-    A cast declaration or nonvisual speaker creates an identity seed without an
-    appearance; only a scene location or ordinary in-scene speaker creates a
-    deterministic direct presence.
+    Every row stays packet-local and is backed by one or more block ordinals.
+    The ledger intentionally favours false *candidates* over missed visible
+    mentions.  It never asserts cross-scene identity, production eligibility or
+    a visual-form split.
     """
 
     blocks = _block_metadata(packet)
     scenes = _scene_metadata(packet)
     if not blocks or not scenes:
-        return []
+        return {"seeds": [], "candidateMentions": [], "facts": [], "relations": []}
     scene_index = {str(row["scene_id"]): index for index, row in enumerate(scenes, 1)}
-    blocks_by_scene: dict[str, list[tuple[int, dict[str, Any]]]] = {
-        scene_id: [] for scene_id in scene_index
-    }
+    blocks_by_scene: dict[str, list[tuple[int, dict[str, Any]]]] = {scene_id: [] for scene_id in scene_index}
     for ordinal, block in enumerate(blocks, 1):
         scene_id = str(block.get("scene_id", ""))
         if scene_id in blocks_by_scene:
             blocks_by_scene[scene_id].append((ordinal, block))
 
     seeds: list[dict[str, Any]] = []
+    mentions: list[dict[str, Any]] = []
+    local_facts: list[dict[str, Any]] = []
+    local_relations: list[dict[str, Any]] = []
+    by_identity: dict[tuple[str, str, str], dict[str, Any]] = {}
+
+    def add_seed(
+        *, scene_id: str, domain: str, name: str, category: str,
+        presence: str, ordinal: int, kind: str, member_of: str | None = None,
+        member_index: int | None = None,
+    ) -> dict[str, Any]:
+        normalized = "".join(name.split()).casefold()
+        key = (scene_id, domain, normalized)
+        row = by_identity.get(key)
+        if row is None:
+            index = scene_index[scene_id]
+            ordinal_in_domain = 1 + sum(
+                1 for value in seeds
+                if value["sceneId"] == scene_id and value["domain"] == domain
+            )
+            row = {
+                "key": f"seed_s{index}_{domain}_{ordinal_in_domain}",
+                "domain": domain, "name": name, "sourceCategory": category,
+                "sceneId": scene_id, "sceneIndex": index, "presenceMode": presence,
+                "evidenceOrdinals": [], "seedKind": kind,
+            }
+            if member_of:
+                row["memberOfKey"] = member_of
+                row["memberIndex"] = member_index
+            seeds.append(row)
+            by_identity[key] = row
+        row["evidenceOrdinals"].append(ordinal)
+        if presence == "direct":
+            if row["presenceMode"] != "direct":
+                row["seedKind"] = kind
+            row["presenceMode"] = "direct"
+        elif presence == "voice_only" and row["presenceMode"] == "mentioned":
+            row["seedKind"] = kind
+            row["presenceMode"] = "voice_only"
+        return row
+
+    def note_mention(seed: dict[str, Any], ordinal: int, text: str, *, hints: list[str]) -> None:
+        span = _candidate_span(text, seed["name"])
+        mentions.append({
+            "candidateKey": seed["key"], "blockOrdinal": ordinal,
+            "charStart": None if span is None else span[0],
+            "charEnd": None if span is None else span[1], "typeHints": hints,
+        })
+
+    # Structure-derived scene setting, cast and dialogue are exact source facts.
     for scene in scenes:
         scene_id = str(scene["scene_id"])
-        index = scene_index[scene_id]
         scene_blocks = blocks_by_scene[scene_id]
-        heading_ordinals = [
-            ordinal for ordinal, block in scene_blocks
-            if block.get("block_type") == "scene_heading"
-        ]
+        heading_ordinals = [ordinal for ordinal, block in scene_blocks if block.get("block_type") == "scene_heading"]
         location = str(scene.get("location") or "").strip()
         if location and heading_ordinals:
-            seeds.append({
-                "key": f"seed_s{index}_place",
-                "domain": "place",
-                "name": location,
-                "sourceCategory": "scene",
-                "sceneId": scene_id,
-                "sceneIndex": index,
-                "presenceMode": "direct",
-                "evidenceOrdinals": heading_ordinals[:1],
-                "seedKind": "scene_location",
-            })
-
-        actors: OrderedDict[str, dict[str, Any]] = OrderedDict()
-
-        def actor(name: str) -> dict[str, Any]:
-            normalized = "".join(name.split()).casefold()
-            if normalized not in actors:
-                actors[normalized] = {
-                    "name": name.strip(),
-                    "direct": False,
-                    "voice": False,
-                    "cast": False,
-                    "evidence": [],
-                    "memberCount": 0,
-                    "memberEvidence": [],
-                }
-            return actors[normalized]
-
-        cast_ordinals = [
-            ordinal for ordinal, block in scene_blocks
-            if block.get("block_type") == "scene_cast"
-        ]
+            place = add_seed(
+                scene_id=scene_id, domain="place", name=location, category="scene",
+                presence="direct", ordinal=heading_ordinals[0], kind="scene_location",
+            )
+            note_mention(place, heading_ordinals[0], str(blocks[heading_ordinals[0] - 1].get("source_text") or ""), hints=["scene", "location"])
+        cast_ordinals = [ordinal for ordinal, block in scene_blocks if block.get("block_type") == "scene_cast"]
         for name in scene.get("declared_cast") or []:
             value = str(name).strip()
-            if not value or not cast_ordinals:
-                continue
-            row = actor(value)
-            row["cast"] = True
-            row["evidence"].extend(cast_ordinals)
-
+            if value and cast_ordinals:
+                actor = add_seed(
+                    scene_id=scene_id, domain="actor", name=value, category="unknown",
+                    presence="mentioned", ordinal=cast_ordinals[0], kind="declared_cast",
+                )
+                note_mention(actor, cast_ordinals[0], str(blocks[cast_ordinals[0] - 1].get("source_text") or ""), hints=["actor", "declared_cast"])
         for ordinal, block in scene_blocks:
             name = str(block.get("speaker") or "").strip()
             if not name:
                 continue
-            row = actor(name)
-            row["evidence"].append(ordinal)
-            if block.get("delivery_mode") in {None, "in_scene"} \
-                    and block.get("block_type") != "voice_dialogue":
-                row["direct"] = True
-            else:
-                row["voice"] = True
+            direct = block.get("delivery_mode") in {None, "in_scene"} and block.get("block_type") != "voice_dialogue"
+            actor = add_seed(
+                scene_id=scene_id, domain="actor", name=name, category="unknown",
+                presence="direct" if direct else "voice_only", ordinal=ordinal,
+                kind="in_scene_speaker" if direct else "nonvisual_speaker",
+            )
+            note_mention(actor, ordinal, str(block.get("source_text") or ""), hints=["actor", "dialogue_speaker"])
 
-        for row in actors.values():
-            quantified = _explicit_small_group(row["name"], scene_blocks)
-            if quantified is None:
-                continue
-            row["memberCount"], row["memberEvidence"] = quantified
-            row["direct"] = True
-            row["evidence"].extend(row["memberEvidence"])
-
-        for actor_index, row in enumerate(actors.values(), 1):
-            if row["direct"]:
-                presence_mode = "direct"
-                seed_kind = "in_scene_speaker"
-            elif row["voice"]:
-                presence_mode = "voice_only"
-                seed_kind = "nonvisual_speaker"
-            else:
-                presence_mode = "mentioned"
-                seed_kind = "declared_cast"
-            group_key = f"seed_s{index}_actor_{actor_index}"
-            seeds.append({
-                "key": group_key,
-                "domain": "actor",
-                "name": row["name"],
-                "sourceCategory": "extra" if row["memberCount"] else "unknown",
-                "sceneId": scene_id,
-                "sceneIndex": index,
-                "presenceMode": presence_mode,
-                "evidenceOrdinals": sorted(set(row["evidence"])),
-                "seedKind": "visible_group" if row["memberCount"] else seed_kind,
-            })
-            for member_index in range(row["memberCount"]):
-                seeds.append({
-                    "key": f"{group_key}_member_{member_index + 1}",
-                    "domain": "actor",
-                    "name": f"{row['name']}{_INSTANCE_SUFFIXES[member_index]}",
-                    "sourceCategory": "extra",
-                    "sceneId": scene_id,
-                    "sceneIndex": index,
-                    "presenceMode": "direct",
-                    "evidenceOrdinals": list(row["memberEvidence"]),
-                    "seedKind": "visible_group_member",
-                    "memberOfKey": group_key,
-                    "memberIndex": member_index + 1,
+    for ordinal, block in enumerate(blocks, 1):
+        if not _visible_action(block):
+            continue
+        scene_id = str(block["scene_id"])
+        text = str(block.get("direction_text") or block.get("source_text") or "")
+        # Known speakers/cast names occurring in visible action receive a local
+        # appearance fact; no identity claim is made across scenes.
+        action_actor: dict[str, Any] | None = None
+        for seed in list(seeds):
+            if seed["sceneId"] == scene_id and seed["domain"] == "actor" and seed["name"] in text:
+                seed["evidenceOrdinals"].append(ordinal)
+                seed["presenceMode"] = "direct"
+                note_mention(seed, ordinal, text, hints=["actor", "action_subject"])
+                action_actor = seed
+                break
+        group_match = _GROUP_RE.search(text)
+        if group_match:
+            count = _count(group_match.group("count"))
+            name = _surface(group_match.group("name"))
+            if count and name:
+                # Prefer an explicitly declared/dialogue group surface ("巡灯员")
+                # over the longer prose modifier ("夜航局巡灯员").  The modifier
+                # stays in the evidence text; the local key stays stable.
+                existing_groups = [
+                    seed for seed in seeds
+                    if seed["sceneId"] == scene_id and seed["domain"] == "actor"
+                    and (name.endswith(seed["name"]) or seed["name"].endswith(name))
+                ]
+                group = max(existing_groups, key=lambda seed: len(seed["name"])) if existing_groups else add_seed(
+                    scene_id=scene_id, domain="actor", name=name, category="extra",
+                    presence="direct", ordinal=ordinal, kind="visible_group",
+                )
+                group["sourceCategory"] = "extra"
+                group["presenceMode"] = "direct"
+                if ordinal not in group["evidenceOrdinals"]:
+                    group["evidenceOrdinals"].append(ordinal)
+                note_mention(group, ordinal, text, hints=["actor", "group", "explicit_count"])
+                local_facts.append({
+                    "kind": "script", "subjectKey": group["key"], "predicate": "explicit_count",
+                    "statement": f"明确数量：{count}名{name}", "evidenceOrdinals": [ordinal],
                 })
-    return seeds
+                # The fact ledger retains every explicitly counted visual body;
+                # production may later collapse these into one crowd reference.
+                if count <= len(_INSTANCE_SUFFIXES):
+                    for index in range(count):
+                        member = add_seed(
+                            scene_id=scene_id, domain="actor", name=f"{group['name']}{_INSTANCE_SUFFIXES[index]}",
+                            category="extra", presence="direct", ordinal=ordinal,
+                            kind="visible_group_member", member_of=group["key"], member_index=index + 1,
+                        )
+                        note_mention(member, ordinal, text, hints=["actor", "group_member", "explicit_count"])
+                action_actor = group
+        actor_match = _ACTION_ACTOR_RE.search(text)
+        if action_actor is None and actor_match:
+            name = _surface(actor_match.group("actor"))
+            if name:
+                action_actor = add_seed(
+                    scene_id=scene_id, domain="actor", name=name, category="unknown",
+                    presence="direct", ordinal=ordinal, kind="explicit_action_actor",
+                )
+                note_mention(action_actor, ordinal, text, hints=["actor", "action_subject"])
+        if action_actor and actor_match:
+            verb = actor_match.group("verb")
+            if verb in _ENTRY_VERBS | _EXIT_VERBS:
+                local_facts.append({
+                    "kind": "script", "subjectKey": action_actor["key"],
+                    "predicate": "enter" if verb in _ENTRY_VERBS else "leave",
+                    "statement": f"{verb}：{text}", "evidenceOrdinals": [ordinal],
+                })
+
+        object_rows: list[tuple[str, str]] = []
+        for match in _HOLDING_RE.finditer(text):
+            value = _surface(match.group("object"))
+            if value:
+                object_rows.append((match.group("verb"), value))
+        for match in _PUT_RE.finditer(text):
+            value = _surface(match.group("object"))
+            if value:
+                object_rows.append((match.group("verb"), value))
+        for match in _WARDROBE_RE.finditer(text):
+            value = _surface(match.group("object"))
+            if value:
+                object_rows.append((match.group("verb"), value))
+        # A visible noun need not participate in a verb relation ("灰斗篷被叠
+        # 好", "墙边的告示", "两条栈道").  These are *resolvable mentions*,
+        # not deterministic subjects: the Agent decides whether context makes
+        # them a visible object, wardrobe, fixed facility or non-asset.  This
+        # prevents weak lexical hits from silently becoming formal props.
+        existing_values = {value for _, value in object_rows}
+        for candidate_index, value in enumerate(_noun_candidates(text), 1):
+            if value in existing_values:
+                continue
+            span = _candidate_span(text, value)
+            mentions.append({
+                "candidateKey": f"cand_s{scene_index[scene_id]}_b{ordinal}_noun_{candidate_index}",
+                "blockOrdinal": ordinal,
+                "charStart": None if span is None else span[0],
+                "charEnd": None if span is None else span[1],
+                "typeHints": ["object", "noun_span", "needs_context"],
+            })
+        for verb, value in object_rows:
+            obj = add_seed(
+                scene_id=scene_id, domain="object", name=value, category="prop",
+                presence="direct", ordinal=ordinal,
+                kind="wardrobe_candidate" if verb in _CLOTHING_VERBS else "explicit_object_candidate",
+            )
+            note_mention(obj, ordinal, text, hints=["wardrobe" if verb in _CLOTHING_VERBS else "object", "explicit_action_object"])
+            if action_actor:
+                local_relations.append({
+                    "sourceSubjectKey": action_actor["key"],
+                    "predicate": "wears" if verb in _CLOTHING_VERBS else ("holding" if verb in _HOLDING_VERBS else "transfers_or_places"),
+                    "targetSubjectKey": obj["key"], "statement": f"{verb}：{text}",
+                    "evidenceOrdinals": [ordinal],
+                })
+
+    # Source facts are materialized locally, so an empty Agent receipt still
+    # preserves deterministic scene, appearance, dialogue and count evidence.
+    for seed in seeds:
+        seed["evidenceOrdinals"] = sorted(set(seed["evidenceOrdinals"]))
+        local_facts.append({
+            "kind": "script", "subjectKey": seed["key"],
+            "predicate": (
+                "explicit_visual_mention" if seed["presenceMode"] == "direct"
+                else "voice_mention" if seed["presenceMode"] == "voice_only"
+                else "declared_or_mentioned"
+            ),
+            "statement": f"{seed['seedKind']}：{seed['name']}",
+            "evidenceOrdinals": list(seed["evidenceOrdinals"]),
+        })
+    for row in mentions:
+        row["typeHints"] = sorted(set(row["typeHints"]))
+    return {"seeds": seeds, "candidateMentions": mentions, "facts": local_facts, "relations": local_relations}
+
+
+def build_deterministic_seeds(packet: object) -> list[dict[str, Any]]:
+    """Compatibility projection for seed-aware schema and rehydration code."""
+
+    return build_deterministic_ledger(packet)["seeds"]
 
 
 def build_observation_input_view(packet: object) -> dict[str, Any]:
-    """Project every compiler block into a fixed-layout, compact Agent view."""
+    """Project compiler structure plus the read-only Fact/Candidate IR.
+
+    ``df`` contains deterministic facts and relations as ordinal-backed rows;
+    ``cm`` is the noun/actor mention index.  They are deliberately compact but
+    not lossy: the original screenplay remains in ``script`` for semantic
+    adjudication and open-world supplementation.
+    """
 
     blocks = _block_metadata(packet)
     block_ids = list(_packet_value(packet, "block_ids", []))
@@ -366,6 +549,7 @@ def build_observation_input_view(packet: object) -> dict[str, Any]:
         ]
         for index, scene in enumerate(scenes, 1)
     ]
+    ledger = build_deterministic_ledger(packet)
     seed_rows = [
         [
             seed["key"],
@@ -376,7 +560,28 @@ def build_observation_input_view(packet: object) -> dict[str, Any]:
             {"direct": "d", "voice_only": "v", "mentioned": "m"}[seed["presenceMode"]],
             seed["evidenceOrdinals"],
         ]
-        for seed in build_deterministic_seeds(packet)
+        for seed in ledger["seeds"]
+    ]
+    mention_rows = [
+        [
+            row["candidateKey"], row["blockOrdinal"], row["charStart"], row["charEnd"],
+            row["typeHints"],
+        ]
+        for row in ledger["candidateMentions"]
+    ]
+    fact_rows = [
+        [
+            row["kind"], row["subjectKey"], row["predicate"], row["statement"],
+            row["evidenceOrdinals"],
+        ]
+        for row in ledger["facts"]
+    ]
+    relation_rows = [
+        [
+            row["sourceSubjectKey"], row["predicate"], row["targetSubjectKey"],
+            row["statement"], row["evidenceOrdinals"],
+        ]
+        for row in ledger["relations"]
     ]
     return {
         "inputViewVersion": OBSERVATION_INPUT_VIEW_VERSION,
@@ -387,6 +592,9 @@ def build_observation_input_view(packet: object) -> dict[str, Any]:
         "pc": cues,
         "b": block_rows,
         "z": seed_rows,
+        "cm": mention_rows,
+        "df": fact_rows,
+        "dr": relation_rows,
     }
 
 
@@ -456,6 +664,7 @@ def validate_appearance_evidence(
 
 __all__ = [
     "OBSERVATION_INPUT_VIEW_VERSION",
+    "build_deterministic_ledger",
     "build_deterministic_seeds",
     "build_observation_input_view",
     "validate_appearance_evidence",

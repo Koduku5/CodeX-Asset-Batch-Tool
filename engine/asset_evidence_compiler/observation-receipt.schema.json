@@ -101,7 +101,7 @@
         ],
         "properties": {
           "factKey": { "type": "string", "minLength": 1 },
-          "kind": { "enum": ["identity", "world", "production", "visual"] },
+          "kind": { "enum": ["script", "identity", "world", "production", "visual"] },
           "subjectKey": { "type": ["string", "null"] },
           "predicate": { "type": "string", "minLength": 1 },
           "statement": { "type": "string", "minLength": 1 },

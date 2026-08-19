@@ -88,7 +88,8 @@ test('asset-engine prompt is Wire V2 and rule content remains in the native Skil
   assert.match(promptSource, /observation_delta_v2/u);
   assert.match(promptSource, /使用 \$ka-episode-asset-analysis/u);
   assert.match(promptSource, /数字证据序号|block 正整数序号/u);
-  assert.match(ruleSnapshot, /characters-extras\.md[\s\S]*observation-mode\.md/u);
+  assert.match(ruleSnapshot, /compiler-observation-contract\.md[\s\S]*observation-category-ontology\.md[\s\S]*observation-mode\.md/u);
+  assert.doesNotMatch(ruleSnapshot, /characters-extras\.md|props\.md|scenes\.md/u);
   assert.match(skill, /Wire V2/u);
   assert.match(observation, /可见实例优先/u);
   assert.doesNotMatch(skill, /旧候选资产模式|旧流水线/u);
