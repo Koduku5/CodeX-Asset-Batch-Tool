@@ -53,9 +53,11 @@ test('only production Skills are registered and fingerprinted', async () => {
   }
 });
 
-test('Wire V2 observation rules are the sole screenplay asset Skill contract', async () => {
-  const [skill, observation, characters, creatures, scenes, props] = await Promise.all([
+test('Wire V2 observation rules are separated from production qualification', async () => {
+  const [skill, compiler, ontology, observation, characters, creatures, scenes, props] = await Promise.all([
     readSkill('ka-episode-asset-analysis'),
+    readSkill('ka-episode-asset-analysis', path.join('references', 'compiler-observation-contract.md')),
+    readSkill('ka-episode-asset-analysis', path.join('references', 'observation-category-ontology.md')),
     readSkill('ka-episode-asset-analysis', path.join('references', 'observation-mode.md')),
     readSkill('ka-episode-asset-analysis', path.join('references', 'characters-extras.md')),
     readSkill('ka-episode-asset-analysis', path.join('references', 'creatures.md')),
@@ -63,9 +65,14 @@ test('Wire V2 observation rules are the sole screenplay asset Skill contract', a
     readSkill('ka-episode-asset-analysis', path.join('references', 'props.md'))
   ]);
   for (const reference of [
+    'compiler-observation-contract.md', 'observation-category-ontology.md',
     'characters-extras.md', 'creatures.md', 'scenes.md', 'props.md', 'observation-mode.md'
   ]) assert.match(skill, new RegExp(`\\]\\(references/${reference}\\)`, 'u'));
   assert.match(skill, /Wire V2/u);
+  assert.match(skill, /不得在 Observation 调用中读取或套用上述四份制作门槛/u);
+  assert.match(compiler, /inputViewVersion/u);
+  assert.match(compiler, /subject seed/u);
+  assert.match(ontology, /不包含“是否值得单独制作”的门槛/u);
   assert.match(observation, /可见实例优先/u);
   assert.match(observation, /member_of/u);
   assert.match(observation, /直接看到、清晰媒介中看到的对象必须先被召回/u);

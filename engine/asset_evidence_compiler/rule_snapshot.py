@@ -7,6 +7,8 @@ from typing import Any
 
 
 _EPISODE_REFERENCES = (
+    "compiler-observation-contract.md",
+    "observation-category-ontology.md",
     "characters-extras.md",
     "creatures.md",
     "scenes.md",

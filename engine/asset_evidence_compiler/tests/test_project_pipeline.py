@@ -122,19 +122,29 @@ class ProjectPipelineTest(unittest.TestCase):
                 production[0]["inputSha256"],
             )
             batch = self._stage_business_payload(project, "production", production[0]["itemId"])
-            entity = batch["entities"][0]
-            explicit_form = next(row for row in entity["forms"] if row["formKind"] == "explicit")
-            evidence_id = entity["evidence"][0]["blockId"]
+            decisions = []
+            for entity in batch["entities"]:
+                explicit_form = next(
+                    row for row in entity["forms"] if row["formKind"] == "explicit"
+                )
+                evidence_id = entity["evidence"][0]["blockId"]
+                route = "character" if entity["domain"] == "actor" else "scene"
+                reason_code = (
+                    "specific_identity_continuity"
+                    if route == "character"
+                    else "stable_scene_space"
+                )
+                decisions.append({
+                    "entityId": entity["entityId"], "include": True,
+                    "route": route, "productionFormIds": [explicit_form["formId"]],
+                    "suppressIntoEntityId": None, "suppressionMode": None,
+                    "reasonCode": reason_code, "reason": "明确制作目标",
+                    "evidenceBlockIds": [evidence_id],
+                })
             receipt = {
                 "schemaVersion": 1,
                 "batchId": batch["batchId"],
-                "decisions": [{
-                    "entityId": entity["entityId"], "include": True,
-                    "route": "character", "productionFormIds": [explicit_form["formId"]],
-                    "suppressIntoEntityId": None, "suppressionMode": None,
-                    "reasonCode": "specific_identity_continuity", "reason": "明确角色",
-                    "evidenceBlockIds": [evidence_id],
-                }],
+                "decisions": decisions,
                 "unresolved": [],
             }
             commit_stage_item(project, "production", production[0]["itemId"], {

@@ -311,14 +311,21 @@ def parse_dialogue(text: str) -> dict[str, str | None] | None:
     }
 
 
-def compile_stage_direction(text: str) -> dict[str, Any] | None:
-    """Compile a △/▲ line into non-destructive semantic routing hints."""
+def _compile_direction_text(
+    text: str,
+    *,
+    marker: str | None,
+    default_visibility: str,
+) -> dict[str, Any]:
+    """Classify a scene action without discarding its exact source spelling.
 
-    match = TRIANGLE_DIRECTION_RE.match(text)
-    if not match:
-        return None
-    marker = match.group("marker")
-    direction_text = match.group("text").strip()
+    Triangle-prefixed stage directions and ordinary prose action lines share the
+    same routing vocabulary.  The only intentional difference is the fallback:
+    an ordinary line inside a parsed scene is a visual candidate, while an
+    unclassified explicit stage directive remains uncertain.
+    """
+
+    direction_text = text.strip()
     tags: list[str] = []
 
     def tag(name: str, pattern: re.Pattern[str]) -> None:
@@ -361,13 +368,11 @@ def compile_stage_direction(text: str) -> dict[str, Any] | None:
     elif has_structural:
         visibility = "structural"
     else:
-        # Most triangle lines are stage action, but absence of a matched verb is
-        # not enough to assert visibility.  The Agent receives the complete text.
-        visibility = "mixed_or_unknown"
+        visibility = default_visibility
 
     return {
         "marker": marker,
-        "rawText": text.strip(),
+        "rawText": f"{marker}{direction_text}" if marker else direction_text,
         "directionText": direction_text,
         "directionTags": tags,
         "visibilitySemantics": visibility,
@@ -375,6 +380,35 @@ def compile_stage_direction(text: str) -> dict[str, Any] | None:
         "visualChangeCandidate": "appearance_state" in tags,
         "formSplitDecision": "unresolved" if "appearance_state" in tags else None,
     }
+
+
+def compile_stage_direction(text: str) -> dict[str, Any] | None:
+    """Compile a △/▲ line into non-destructive semantic routing hints."""
+
+    match = TRIANGLE_DIRECTION_RE.match(text)
+    if not match:
+        return None
+    return _compile_direction_text(
+        match.group("text"),
+        marker=match.group("marker"),
+        default_visibility="mixed_or_unknown",
+    )
+
+
+def compile_action_line(text: str) -> dict[str, Any]:
+    """Compile an ordinary in-scene action line with the stage vocabulary.
+
+    Screenplay action prose is normally intended to describe the image even
+    when authors omit △/▲.  Audio, media, structural and conditional patterns
+    still override that fallback, so the label is a high-recall routing hint and
+    never a production decision.
+    """
+
+    return _compile_direction_text(
+        text,
+        marker=None,
+        default_visibility="direct_visual_candidate",
+    )
 
 
 def compile_bracket_annotation(text: str) -> dict[str, Any] | None:

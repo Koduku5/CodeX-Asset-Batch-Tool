@@ -165,7 +165,18 @@ class GreenfieldCoreTest(unittest.TestCase):
             [source["skillId"] for source in sources],
             ["ka-episode-asset-analysis", "ka-world-overview-synthesis"],
         )
-        self.assertEqual(len(sources[0]["references"]), 5)
+        self.assertEqual(
+            [Path(row["path"]).name for row in sources[0]["references"]],
+            [
+                "compiler-observation-contract.md",
+                "observation-category-ontology.md",
+                "characters-extras.md",
+                "creatures.md",
+                "scenes.md",
+                "props.md",
+                "observation-mode.md",
+            ],
+        )
         self.assertTrue(sources[0]["bundleSha256"])
 
     def test_all_open_source_components_execute_in_one_vertical_slice(self) -> None:

@@ -1,6 +1,6 @@
 # Observation 高召回与 Wire V2 规则
 
-本 reference 是当前资产引擎唯一的剧本事实观察合同。四份分类 reference 只提供类别词义、命名和视觉维度；其中的独立制作门槛不得用于过滤本事实账本。
+本 reference 是当前资产引擎唯一的剧本事实观察合同。Observation 专用类别本体只提供类别词义、命名和视觉维度；生产资格 reference 不参与本阶段，任何独立制作门槛都不得用于过滤本事实账本。
 
 ## 目标与边界
 
@@ -22,20 +22,27 @@
 ### 可见实例优先
 
 - 新引擎事实账本不沿用旧候选资产模式的“群体只保留一个 extras 候选”粒度。它必须先保留每一个可辨识、实际入画的主体实例；是否只制作一份群演体系参考图由制作层决定。
-- 当原文明示人数，且成员被分别点名、分别动作、分别位置可辨，或后续可能分别承担关系、身份或视觉状态时，同时建立：一个群体体系 subject，及每个可见成员的实例 subject。实例 `subjectKey` 使用稳定序号，例如 `lantern_keeper_1`、`lantern_keeper_2`；实例的 `preferredSurface` 使用可区分的称呼，例如“巡灯员甲”“巡灯员乙”。
+- 当画面动作原文明示两个或三个人实际入画，且使用了可稳定识别的岗位/群体称呼时，即使成员暂时共同行动，也同时建立：一个群体体系 subject，及每个可见成员的实例 subject。成员被分别点名、分别动作、分别位置可辨，或后续可能分别承担关系、身份或视觉状态时同样适用。实例 `subjectKey` 使用稳定序号，例如 `lantern_keeper_1`、`lantern_keeper_2`；实例的 `preferredSurface` 使用可区分的称呼，例如“巡灯员甲”“巡灯员乙”。
 - 每个实例都必须有自己的 direct/clear_media appearance、时间位置和直接证据。每个实例以 `member_of` relation 指向群体体系 subject；体系 subject 不得冒充其中任一实例。
 - 仅知道“有一队人”“有人经过”或成员无法按原文区分时，只建立群体体系 subject；不得凭人数、队形或推测虚构成员实例。
 - 相同制服、岗位或可替换性不构成删除可见实例的理由；它们只影响后续是否合并制作为同一个 `extra` 资产。
 
+### 称呼不是一律等于稳定 alias
+
+- 对话中对当前可见主体的专属称呼、误称或化名即使被本人否认，只要该称呼在此处明确指向该主体，仍可作为“同一指称”alias，身份真假另写 fact。
+- 原文明说“任何人/所有人/戴某种标志的人今晚都可以这样叫”的舞会称谓、临时席位名、通用口令不是稳定 alias；不得因为一次招呼把它挂到角色的跨集别名账本。
+- 称呼证据不得另建一个 direct actor。目标已是 `z` 中可见 seed 时应增强该 seed；确实无法确定目标时保留提及/审计，不得在排除反审计中复制一个描述性角色主体。
+
 ## Wire V2 紧凑回执
 
-- 当前调用固定为 `engineMode: observation_delta_v2`。block 只以输入中方括号里的正整数序号引用；不得重新输出完整 block ID。
+- 当前调用固定为 `engineMode: observation_delta_v2` 和 `inputViewVersion: 2`。先按 compiler-observation-contract 读取全量 block 语义视图；block 只以输入中方括号里的正整数序号引用，不得重新输出完整 block ID。
 - `coverage`、scene、首次顺序、`requiresIndependentReference`、`productionReason` 和可从原文恢复的陈述由本地解析器补齐，因此不应输出。
+- `z` 中的 subject seed 已由本地建立，其中也可能包含由明确两/三人动作确定的群体体系与甲/乙/丙实例；对应 `member_of` 关系由本地补齐。可直接在事实、关系和事件里引用 seedKey；只有需要增加别名、锚点、视觉 cue、额外 appearance 或初始类别时才用同一 key 输出增强 observation，不得另起 key 复制 seed。
 - 一个主体只输出一次 observation；appearance、视觉事实、别名与身份锚点嵌入该 observation。不要重复主体总证据。
 - 若满足“可见实例优先”，先输出群体体系 observation，再按原文可区分顺序输出各实例 observation，并为每个实例输出 `member_of` relation；不得把多个实例压成一个带人数名称的 subject。
 - 调用方的 wire schema 使用缩写键；只按 schema 填写。`b` 是 block 序号数组，`q` 是最短可比较原文短语。事实、关系、变化只输出其类型/谓词、主体键和 `b`，不得复述原文；本地会使用对应 block 原文回填 statement。排除项只输出名称与 `b`，理由由本地审计层补齐。
-- v2 的每个 observation 必须在 `m` 记录至少一个直接支持其存在或提及的 block 序号；没有证据、appearance、事实或关系支撑的空 subject 不得输出。`m` 是支持证据，不代表必须是 mentioned presence。
-- v2 中 `f.s` 非空时必须引用已输出的 observation `k`。只有纯全局世界事实才写 `f.s: null`；提及或声音主体若需要承载身份事实，建立无 appearance 的 observation，并以 `m` 给出其提及证据。
+- v2 的每个新建或增强 observation 必须在 `m` 记录至少一个直接支持其存在、提及或增强事实的 block 序号；没有证据、appearance、事实或关系支撑的空 subject 不得输出。`m` 是支持证据，不代表必须是 mentioned presence。
+- v2 中 `f.s` 非空时必须引用 `z` 中的 seedKey 或已输出的 observation `k`。只有纯全局世界事实才写 `f.s: null`；非 seed 的提及或声音主体若需要承载身份事实，建立无 appearance 的 observation，并以 `m` 给出证据。
 
 ## 事实与形态证据
 

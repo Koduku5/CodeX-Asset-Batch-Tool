@@ -10,7 +10,10 @@ from engine.asset_evidence_compiler.exclusion_audit import (
     build_exclusion_audit_batch,
     validate_exclusion_audit_receipt,
 )
-from engine.asset_evidence_compiler.component_builder import build_resolution_components
+from engine.asset_evidence_compiler.component_builder import (
+    build_resolution_components,
+    derive_covisible_actor_constraints,
+)
 from engine.asset_evidence_compiler.form_materialization import materialize_forms
 from engine.asset_evidence_compiler.incremental_pairs import compute_incremental_pair_features
 from engine.asset_evidence_compiler.production_decision import (
@@ -119,6 +122,47 @@ class PostResolutionPipelineTest(unittest.TestCase):
             )
             store.close()
 
+    def test_dialogue_only_vocative_cannot_promote_a_duplicate_direct_actor(self) -> None:
+        batch = {
+            "schemaVersion": 1,
+            "batchId": "EXCLUSION-AUDIT-001",
+            "exclusions": [{
+                "exclusionId": "EX-1",
+                "packetId": "EP001-P001",
+                "item": "梁师傅",
+                "originalReason": "称呼",
+                "evidence": [
+                    {
+                        "blockId": "EP001-S001-B0001", "episode": 1,
+                        "sceneId": "EP001-S001", "blockType": "dialogue",
+                        "speaker": "闻骁", "rawText": "闻骁：梁师傅，你迟了。",
+                    },
+                    {
+                        "blockId": "EP001-S001-B0002", "episode": 1,
+                        "sceneId": "EP001-S001", "blockType": "dialogue",
+                        "speaker": "男人", "rawText": "男人：我不姓梁。",
+                    },
+                ],
+            }],
+        }
+        receipt = {
+            "schemaVersion": 1,
+            "batchId": "EXCLUSION-AUDIT-001",
+            "decisions": [{
+                "exclusionId": "EX-1", "status": "PROMOTE", "reason": "称呼有目标",
+                "evidenceBlockIds": ["EP001-S001-B0001", "EP001-S001-B0002"],
+            }],
+            "promotions": [{
+                "exclusionId": "EX-1", "promotionKey": "liang", "preferredSurface": "男人",
+                "domain": "actor", "sourceCategory": "character", "presenceMode": "direct",
+                "visualFacts": [],
+                "evidenceBlockIds": ["EP001-S001-B0001", "EP001-S001-B0002"],
+            }],
+            "unresolved": [],
+        }
+        with self.assertRaisesRegex(ValueError, "Direct actor promotion needs action/stage evidence"):
+            validate_exclusion_audit_receipt(receipt, batch)
+
     def test_component_statistics_keep_must_and_cannot_separate(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             store = EvidenceStore(Path(temporary))
@@ -149,6 +193,53 @@ class PostResolutionPipelineTest(unittest.TestCase):
             _, report = build_resolution_components(store)
             self.assertEqual(report.hard_must_count, 1)
             self.assertEqual(report.hard_cannot_count, 0)
+            store.close()
+
+    def test_explicit_same_as_overrides_same_scene_covisibility(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            store = EvidenceStore(Path(temporary))
+            store.initialize()
+            connection = store.connection
+            connection.executemany(
+                "INSERT INTO blocks VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                [
+                    ["EP001-S001-B0001", 1, "EP001-S001", 1, "dialogue", "男人", "男人：沈砚。", 1],
+                    ["EP001-S001-B0002", 1, "EP001-S001", 2, "action", None, "沈砚走到灯座前。", 1],
+                ],
+            )
+            for subject_id, surface, evidence_id in [
+                ("man", "男人", "EP001-S001-B0001"),
+                ("shen", "沈砚", "EP001-S001-B0002"),
+            ]:
+                connection.execute(
+                    "INSERT INTO local_subjects VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    [
+                        subject_id, "EP001-P001", 1, "EP001-S001", "actor", surface,
+                        surface, [surface], [], [], [evidence_id], "character", "{}", 1,
+                    ],
+                )
+                connection.execute(
+                    "INSERT INTO appearances VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    [
+                        f"{subject_id}:appearance", subject_id, 1, "EP001-S001", 1,
+                        "direct", False, None, [], [evidence_id], 1,
+                    ],
+                )
+            connection.execute(
+                "INSERT INTO relations VALUES (?, ?, ?, ?, ?, ?, ?)",
+                [
+                    "same-as", "man", "same_as", "shen", "男人自报姓名为沈砚。",
+                    ["EP001-S001-B0001", "EP001-S001-B0002"], 1,
+                ],
+            )
+            constraints = derive_covisible_actor_constraints(store)
+            matching = [
+                constraint for constraint in constraints
+                if {constraint.left_id, constraint.right_id} == {"man", "shen"}
+            ]
+            self.assertEqual(len(matching), 1)
+            self.assertEqual(matching[0].kind.value, "MUST_LINK")
+            self.assertIn("显式关系", matching[0].reason)
             store.close()
 
     def test_incremental_pairs_compare_new_subject_with_every_compatible_prior_subject(self) -> None:

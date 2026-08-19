@@ -102,6 +102,8 @@ test('release build is self-contained and installs only production dependencies'
     'sidecar\\skills\\.agents\\skills\\ka-episode-asset-analysis\\references\\creatures.md',
     'sidecar\\skills\\.agents\\skills\\ka-episode-asset-analysis\\references\\scenes.md',
     'sidecar\\skills\\.agents\\skills\\ka-episode-asset-analysis\\references\\props.md',
+    'sidecar\\skills\\.agents\\skills\\ka-episode-asset-analysis\\references\\compiler-observation-contract.md',
+    'sidecar\\skills\\.agents\\skills\\ka-episode-asset-analysis\\references\\observation-category-ontology.md',
     'sidecar\\skills\\.agents\\skills\\ka-episode-asset-analysis\\references\\observation-mode.md',
     'sidecar\\skills\\.agents\\skills\\ka-world-overview-synthesis\\SKILL.md',
     'sidecar\\skills\\.agents\\skills\\ka-world-overview-synthesis\\agents\\openai.yaml',

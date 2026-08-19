@@ -30,7 +30,9 @@ const WORKER_PATH = fileURLToPath(new URL('../src/server/codex-agent-worker.mjs'
 const SOFTWARE_SKILLS_SOURCE_ROOT = fileURLToPath(new URL('../skills/', import.meta.url));
 const SOFTWARE_SCRIPTS_ROOT = fileURLToPath(new URL('../engine/scripts/', import.meta.url));
 const EPISODE_ASSET_REFERENCE_FILES = [
-  'characters-extras.md', 'creatures.md', 'scenes.md', 'props.md', 'observation-mode.md'
+  'compiler-observation-contract.md',
+  'observation-category-ontology.md',
+  'observation-mode.md'
 ];
 
 test('worker requires the replacement asset-engine bridge to be callable', async () => {
@@ -271,7 +273,12 @@ test('strict Observation threads only permit the native episode Skill bundle rea
             assert.match(taskPrompt, /\n\nuse 当前任务已装填的原生 Skill test\n\n<native-skill-resources-json>/u);
             assert.doesNotMatch(taskPrompt, /\$ka-episode-asset-analysis/u);
             assert.match(taskPrompt, /# 剧本资产事实观察（Wire V2）/u);
-            assert.match(taskPrompt, /references\/characters-extras\.md/u);
+            assert.match(taskPrompt, /references\/compiler-observation-contract\.md/u);
+            assert.match(taskPrompt, /references\/observation-category-ontology\.md/u);
+            assert.doesNotMatch(
+              taskPrompt,
+              /"name":"references\/characters-extras\.md"/u
+            );
             return ({
             events: (async function* () {
               yield { type: 'thread.started' };

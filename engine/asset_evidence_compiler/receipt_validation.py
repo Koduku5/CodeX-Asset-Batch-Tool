@@ -100,6 +100,23 @@ def validate_observation_receipt(
             raise ValueError(f"presences[{index}] references unknown subject")
         if presence["sceneId"] not in allowed_scenes:
             raise ValueError(f"presences[{index}] references unknown scene")
+        evidence_scenes = {
+            block_id.rsplit("-B", 1)[0]
+            for block_id in presence["evidenceBlockIds"]
+        }
+        if evidence_scenes != {presence["sceneId"]}:
+            raise ValueError(
+                f"presences[{index}] evidence crosses or contradicts its scene"
+            )
+        for fact_index, visual_fact in enumerate(presence["visualFacts"]):
+            visual_scenes = {
+                block_id.rsplit("-B", 1)[0]
+                for block_id in visual_fact["evidenceBlockIds"]
+            }
+            if visual_scenes != {presence["sceneId"]}:
+                raise ValueError(
+                    f"presences[{index}].visualFacts[{fact_index}] contradicts its scene"
+                )
         if presence["presenceMode"] in {"voice_only", "mentioned"} and presence[
             "requiresIndependentReference"
         ]:
@@ -145,4 +162,3 @@ def validate_receipt_files(
     receipt = json.loads(Path(receipt_path).read_text(encoding="utf-8"))
     packet = json.loads(Path(packet_path).read_text(encoding="utf-8"))
     return validate_observation_receipt(receipt, packet)
-

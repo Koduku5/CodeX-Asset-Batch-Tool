@@ -2,9 +2,9 @@
   "version": 1,
   "skills": {
     "ka-episode-asset-analysis": {
-      "revision": 22,
+      "revision": 25,
       "entry": ".agents/skills/ka-episode-asset-analysis/SKILL.md",
-      "sha256": "20284fa527a78dfcbc5c20b659e6de7bc8b2df2ebf452bf373ce07138bcec0ef"
+      "sha256": "3775945333b0007950a5693e7538f6538e50e759f8fc74dcc7e2bf51628483d0"
     },
     "ka-world-overview-synthesis": {
       "revision": 3,

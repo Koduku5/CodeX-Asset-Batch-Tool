@@ -20,6 +20,7 @@ test('new extraction action runs all stages and serializes local commits', async
   let activeInputs = 0;
   let activeCommits = 0;
   let maximumActiveCommits = 0;
+  const referencesByPrompt = [];
   const listByStage = { observation, exclusion: [], identity: [], visual: [], production };
   const runAssetEngine = async ({ command, stage, itemId, payload, skillsRoot }) => {
     assert.equal(skillsRoot, 'C:/skills');
@@ -56,11 +57,15 @@ test('new extraction action runs all stages and serializes local commits', async
     softwareSkills: {
       skillsRoot: 'C:/skills',
       episodeAssetSkillPath: 'C:/skills/episode/SKILL.md',
-      episodeAssetReferencePaths: ['C:/skills/episode/references/observation.md']
+      episodeAssetReferencePaths: ['C:/skills/episode/references/all.md'],
+      episodeAssetObservationReferencePaths: ['C:/skills/episode/references/observation.md']
     },
     concurrency: 3,
     codex: {},
-    runThread: async ({ prompt }) => JSON.stringify({ acceptedPrompt: prompt }),
+    runThread: async ({ prompt, strictSkillReferencePaths }) => {
+      referencesByPrompt.push({ prompt, strictSkillReferencePaths });
+      return JSON.stringify({ acceptedPrompt: prompt });
+    },
     runAssetEngine,
     resetIdleTimer() {},
     emitProgress() {},
@@ -76,6 +81,19 @@ test('new extraction action runs all stages and serializes local commits', async
     'observation:EP002-P001',
     'production:PRODUCTION-001'
   ]);
+  assert.deepEqual(
+    referencesByPrompt.filter(({ prompt }) => prompt.startsWith('observation:'))
+      .map(({ strictSkillReferencePaths }) => strictSkillReferencePaths),
+    [
+      ['C:/skills/episode/references/observation.md'],
+      ['C:/skills/episode/references/observation.md']
+    ]
+  );
+  assert.deepEqual(
+    referencesByPrompt.find(({ prompt }) => prompt.startsWith('production:'))
+      .strictSkillReferencePaths,
+    ['C:/skills/episode/references/all.md']
+  );
 });
 
 test('new extraction action performs only one schema repair retry', async () => {

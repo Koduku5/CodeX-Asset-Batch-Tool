@@ -10,6 +10,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Iterable
 
 from .short_drama_grammar import (
+    compile_action_line,
     compile_bracket_annotation,
     compile_stage_direction,
     is_scene_card_number,
@@ -130,6 +131,7 @@ class ScenePacket:
     text: str
     structure_hints: tuple[dict[str, Any], ...]
     block_metadata: tuple[dict[str, Any], ...]
+    scene_metadata: tuple[dict[str, Any], ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -445,6 +447,11 @@ def _content_block(line: SourceLine) -> ScreenplayBlock:
 
     dialogue = parse_dialogue(line.text)
     if dialogue:
+        visibility = (
+            "direct_visual_candidate"
+            if dialogue["deliveryMode"] == "in_scene"
+            else "audio_only"
+        )
         return _provisional_block(
             line,
             block_type="dialogue" if dialogue["deliveryMode"] == "in_scene" else "voice_dialogue",
@@ -453,8 +460,19 @@ def _content_block(line: SourceLine) -> ScreenplayBlock:
             speaker_cue=dialogue["speakerCue"],
             performance_cue=dialogue["performanceCue"],
             delivery_mode=dialogue["deliveryMode"],
+            stage={
+                "marker": None,
+                "directionText": dialogue["dialogueText"],
+                "directionTags": [],
+                "visibilitySemantics": visibility,
+                "visualChangeCandidate": False,
+            },
         )
-    return _provisional_block(line, block_type="action")
+    return _provisional_block(
+        line,
+        block_type="action",
+        stage=compile_action_line(line.text),
+    )
 
 
 def _parse_episode(section: _EpisodeSection, *, source_name: str) -> ScreenplayEpisode:
@@ -693,6 +711,18 @@ def build_scene_packets(
                     text="\n".join(rendered_lines),
                     structure_hints=hints,
                     block_metadata=tuple(_block_metadata(block) for block in blocks),
+                    scene_metadata=tuple({
+                        "scene_id": scene.scene_id,
+                        "ordinal": scene.ordinal,
+                        "heading": scene.heading,
+                        "heading_profile": scene.heading_profile,
+                        "location": scene.location,
+                        "time": scene.time,
+                        "interior_exterior": scene.interior_exterior,
+                        "declared_episode": scene.declared_episode,
+                        "declared_scene": scene.declared_scene,
+                        "declared_cast": list(scene.declared_cast),
+                    } for scene in current),
                 )
             )
             current = []

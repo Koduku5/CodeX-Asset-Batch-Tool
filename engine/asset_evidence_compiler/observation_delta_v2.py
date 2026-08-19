@@ -11,24 +11,37 @@ import re
 from collections import defaultdict
 from typing import Any
 
+from .observation_input import build_deterministic_seeds, validate_appearance_evidence
+
 
 DELTA_V2_SCHEMA_VERSION = 2
 DELTA_V2_CONTRACT = "observation_delta_v2"
 _PACKET_LINE = re.compile(r"^\[([^\]]+)](.*)$")
+_CONTEXTUAL_ALIAS_PATTERNS = (
+    re.compile(r"(?:都|谁都|任何人|所有人).{0,12}(?:可以)?叫(?:这个|这名|这称呼)"),
+    re.compile(r"(?:临时|今晚|当晚).{0,8}(?:称呼|名字|代号)"),
+)
 
 
 def _block_maps(packet: dict[str, Any]) -> tuple[dict[int, str], dict[int, str]]:
     by_ordinal = {index: block_id for index, block_id in enumerate(packet["block_ids"], 1)}
+    ordinal_by_id = {block_id: index for index, block_id in by_ordinal.items()}
+    if len(ordinal_by_id) != len(by_ordinal):
+        raise ValueError("packet contains duplicate block IDs")
     text_by_ordinal: dict[int, str] = {}
     for line in packet["text"].splitlines():
         match = _PACKET_LINE.match(line)
         if not match:
             raise ValueError("malformed packet text")
         block_id, text = match.groups()
-        ordinal = next((key for key, value in by_ordinal.items() if value == block_id), None)
+        ordinal = ordinal_by_id.get(block_id)
         if ordinal is None:
             raise ValueError("packet text contains an unknown block")
+        if ordinal in text_by_ordinal:
+            raise ValueError("packet text repeats a block")
         text_by_ordinal[ordinal] = text
+    if set(text_by_ordinal) != set(by_ordinal):
+        raise ValueError("packet text is missing a block")
     return by_ordinal, text_by_ordinal
 
 
@@ -44,6 +57,33 @@ def _source_text(ordinals: list[int], text_by_ordinal: dict[int, str]) -> str:
     return " ".join(text_by_ordinal[value] for value in ordinals).strip()
 
 
+def _reject_contextual_alias(
+    alias_text: str,
+    ordinals: list[int],
+    text_by_ordinal: dict[int, str],
+    packet: dict[str, Any],
+) -> None:
+    blocks = list(packet.get("block_metadata") or [])
+    evidence_scene = {
+        blocks[value - 1].get("scene_id")
+        for value in ordinals
+        if 1 <= value <= len(blocks)
+    }
+    start = min(ordinals)
+    stop = min(len(text_by_ordinal), max(ordinals) + 2)
+    context_ordinals = [
+        value for value in range(start, stop + 1)
+        if not blocks
+        or blocks[value - 1].get("scene_id") in evidence_scene
+    ]
+    context = _source_text(context_ordinals, text_by_ordinal)
+    if any(pattern.search(context) for pattern in _CONTEXTUAL_ALIAS_PATTERNS):
+        raise ValueError(
+            f"alias {alias_text!r} is explicitly a contextual/shared salutation, "
+            "not a stable same-entity surface"
+        )
+
+
 def rehydrate_delta_v2_receipt(wire: dict[str, Any], packet: dict[str, Any]) -> dict[str, Any]:
     if wire.get("v") != DELTA_V2_SCHEMA_VERSION or wire.get("k") != DELTA_V2_CONTRACT:
         raise ValueError("unsupported observation delta v2 receipt")
@@ -51,17 +91,37 @@ def rehydrate_delta_v2_receipt(wire: dict[str, Any], packet: dict[str, Any]) -> 
         raise ValueError("observation delta v2 packetId mismatch")
     by_ordinal, text_by_ordinal = _block_maps(packet)
     references: dict[str, set[int]] = defaultdict(set)
-    subjects: list[dict[str, Any]] = []
+    subjects_by_key: dict[str, dict[str, Any]] = {}
     presences: list[dict[str, Any]] = []
-    subject_keys: set[str] = set()
+    presence_counts: dict[str, int] = defaultdict(int)
+    seeds = build_deterministic_seeds(packet)
+    seed_by_key = {seed["key"]: seed for seed in seeds}
+    for seed in seeds:
+        subject_key = seed["key"]
+        subjects_by_key[subject_key] = {
+            "subjectKey": subject_key,
+            "domain": seed["domain"],
+            "preferredSurface": seed["name"],
+            "aliases": [],
+            "sourceCategory": seed["sourceCategory"],
+            "identityAnchors": [],
+            "evidenceBlockIds": [],
+        }
+        for ordinal in seed["evidenceOrdinals"]:
+            _ids([ordinal], by_ordinal)
+            references[subject_key].add(ordinal)
+
+    wire_subject_keys: set[str] = set()
     for observation in wire["o"]:
         subject_key = observation["k"]
-        if subject_key in subject_keys:
+        if subject_key in wire_subject_keys:
             raise ValueError(f"duplicate wire subject key: {subject_key}")
-        subject_keys.add(subject_key)
+        wire_subject_keys.add(subject_key)
         aliases = []
         for alias in observation["a"]:
-            aliases.append({"text": alias["t"], "evidenceBlockIds": _ids(alias["b"], by_ordinal)})
+            alias_ids = _ids(alias["b"], by_ordinal)
+            _reject_contextual_alias(alias["t"], alias["b"], text_by_ordinal, packet)
+            aliases.append({"text": alias["t"], "evidenceBlockIds": alias_ids})
             references[subject_key].update(alias["b"])
         anchors = []
         for anchor in observation["i"]:
@@ -70,30 +130,90 @@ def rehydrate_delta_v2_receipt(wire: dict[str, Any], packet: dict[str, Any]) -> 
         for ordinal in observation["m"]:
             _ids([ordinal], by_ordinal)
             references[subject_key].add(ordinal)
-        subjects.append({
-            "subjectKey": subject_key, "domain": observation["d"],
-            "preferredSurface": observation["n"], "aliases": aliases,
-            "sourceCategory": observation["c"], "identityAnchors": anchors,
-            "evidenceBlockIds": [],
-        })
-        for index, appearance in enumerate(observation["p"], 1):
+        if subject_key in seed_by_key:
+            seed = seed_by_key[subject_key]
+            if observation["d"] != seed["domain"] or observation["n"] != seed["name"]:
+                raise ValueError(f"wire observation rewrites deterministic seed: {subject_key}")
+            subject = subjects_by_key[subject_key]
+            subject["aliases"].extend(aliases)
+            subject["identityAnchors"].extend(anchors)
+            if subject["sourceCategory"] == "unknown":
+                subject["sourceCategory"] = observation["c"]
+            elif observation["c"] not in {"unknown", subject["sourceCategory"]}:
+                raise ValueError(f"wire observation changes deterministic seed category: {subject_key}")
+        else:
+            subjects_by_key[subject_key] = {
+                "subjectKey": subject_key,
+                "domain": observation["d"],
+                "preferredSurface": observation["n"],
+                "aliases": aliases,
+                "sourceCategory": observation["c"],
+                "identityAnchors": anchors,
+                "evidenceBlockIds": [],
+            }
+        for appearance in observation["p"]:
             evidence_ids = _ids(appearance["b"], by_ordinal)
             references[subject_key].update(appearance["b"])
+            scene_id = validate_appearance_evidence(
+                packet,
+                subject_key=subject_key,
+                subject_domain=observation["d"],
+                presence_mode=appearance["m"],
+                ordinals=appearance["b"],
+            )
+            if subject_key in seed_by_key and scene_id != seed_by_key[subject_key]["sceneId"]:
+                raise ValueError(
+                    f"deterministic seed appearance escapes its scene: {subject_key}"
+                )
             visual_facts = []
             for cue in appearance["q"]:
+                cue_ids = _ids(cue["b"], by_ordinal)
+                cue_scenes = {value.rsplit("-B", 1)[0] for value in cue_ids}
+                if cue_scenes != {scene_id}:
+                    raise ValueError("visual cue evidence must stay in its appearance scene")
                 visual_facts.append({
                     "dimension": cue["d"], "statement": cue["q"],
-                    "evidenceBlockIds": _ids(cue["b"], by_ordinal),
+                    "evidenceBlockIds": cue_ids,
                 })
                 references[subject_key].update(cue["b"])
             first_ordinal = min(appearance["b"])
+            presence_counts[subject_key] += 1
             presences.append({
-                "presenceKey": f"{subject_key}:p{index}", "subjectKey": subject_key,
-                "sceneId": by_ordinal[first_ordinal].rsplit("-B", 1)[0],
+                "presenceKey": f"{subject_key}:p{presence_counts[subject_key]}",
+                "subjectKey": subject_key,
+                "sceneId": scene_id,
                 "orderInPacket": first_ordinal, "presenceMode": appearance["m"],
                 "requiresIndependentReference": False, "productionReason": None,
                 "visualFacts": visual_facts, "evidenceBlockIds": evidence_ids,
             })
+    for seed in seeds:
+        if seed["presenceMode"] != "direct":
+            continue
+        subject_key = seed["key"]
+        if any(
+            row["subjectKey"] == subject_key and row["sceneId"] == seed["sceneId"]
+            for row in presences
+        ):
+            continue
+        validate_appearance_evidence(
+            packet,
+            subject_key=subject_key,
+            subject_domain=seed["domain"],
+            presence_mode="direct",
+            ordinals=seed["evidenceOrdinals"],
+        )
+        presence_counts[subject_key] += 1
+        presences.append({
+            "presenceKey": f"{subject_key}:p{presence_counts[subject_key]}",
+            "subjectKey": subject_key,
+            "sceneId": seed["sceneId"],
+            "orderInPacket": min(seed["evidenceOrdinals"]),
+            "presenceMode": "direct",
+            "requiresIndependentReference": False,
+            "productionReason": None,
+            "visualFacts": [],
+            "evidenceBlockIds": _ids(seed["evidenceOrdinals"], by_ordinal),
+        })
     facts = []
     for fact in wire["f"]:
         if fact["s"] is not None:
@@ -116,6 +236,28 @@ def rehydrate_delta_v2_receipt(wire: dict[str, Any], packet: dict[str, Any]) -> 
             ),
             "evidenceBlockIds": _ids(relation["b"], by_ordinal),
         })
+    relation_triples = {
+        (row["sourceSubjectKey"], row["predicate"], row["targetSubjectKey"])
+        for row in relations
+    }
+    for seed in seeds:
+        group_key = seed.get("memberOfKey")
+        if not group_key:
+            continue
+        triple = (seed["key"], "member_of", group_key)
+        if triple in relation_triples:
+            continue
+        references[seed["key"]].update(seed["evidenceOrdinals"])
+        references[group_key].update(seed["evidenceOrdinals"])
+        relations.append({
+            "relationKey": f"local:{seed['key']}:member_of",
+            "sourceSubjectKey": seed["key"],
+            "predicate": "member_of",
+            "targetSubjectKey": group_key,
+            "statement": f"member_of：{_source_text(seed['evidenceOrdinals'], text_by_ordinal)}",
+            "evidenceBlockIds": _ids(seed["evidenceOrdinals"], by_ordinal),
+        })
+        relation_triples.add(triple)
     events = []
     for event in wire["e"]:
         references[event["s"]].update(event["b"])
@@ -124,6 +266,7 @@ def rehydrate_delta_v2_receipt(wire: dict[str, Any], packet: dict[str, Any]) -> 
             "statement": f"{event['c']}：{_source_text(event['b'], text_by_ordinal)}",
             "evidenceBlockIds": _ids(event["b"], by_ordinal),
         })
+    subjects = list(subjects_by_key.values())
     for subject in subjects:
         ordinals = sorted(references[subject["subjectKey"]])
         if not ordinals:

@@ -32,6 +32,7 @@ from .incremental_pairs import compute_incremental_pair_features
 from .ingestion import ingest_receipt
 from .observation_delta_v2 import rehydrate_delta_v2_receipt
 from .observation_delta_v2_prompt import build_observation_delta_v2_prompt
+from .observation_input import OBSERVATION_INPUT_VIEW_VERSION
 from .production_decision import (
     build_production_batches,
     build_production_prompt,
@@ -48,7 +49,7 @@ from .visual_form_prompt import build_visual_form_prompt
 from .visual_form_validation import validate_visual_form_receipt
 
 
-ENGINE_VERSION = "asset-engine-v1-wire-v2"
+ENGINE_VERSION = "asset-engine-v1-wire-v2-input-v2.3"
 PAIR_MODEL_VERSION = "splink-seeded-v1"
 PAIR_INPUT_VERSION = "aec-pair-v1"
 ENTITY_RUN_SUFFIX = "identity"
@@ -115,6 +116,7 @@ def _run_identity(compilation: ProjectCompilation, rules: list[dict[str, Any]]) 
         "sourceManifest": list(compilation.source_manifest),
         "rules": rules,
         "packetMaxCharacters": 8_000,
+        "observationInputViewVersion": OBSERVATION_INPUT_VIEW_VERSION,
     }
     digest = _sha256(basis)
     episodes = []
@@ -137,6 +139,7 @@ def _run_identity(compilation: ProjectCompilation, rules: list[dict[str, Any]]) 
         "sourceManifest": list(compilation.source_manifest),
         "rules": rules,
         "ruleBundleSha256": _sha256([row["bundleSha256"] for row in rules]),
+        "observationInputViewVersion": OBSERVATION_INPUT_VIEW_VERSION,
         "episodes": episodes,
         "packetCount": len(compilation.packets),
         "createdAt": _utc_now(),

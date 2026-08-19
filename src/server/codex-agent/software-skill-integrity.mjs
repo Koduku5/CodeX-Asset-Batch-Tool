@@ -17,8 +17,19 @@ const MAX_SKILL_RESOURCE_BYTES = 256 * 1024;
 const MAX_SKILL_METADATA_BYTES = 64 * 1024;
 const SHA256 = /^[a-f0-9]{64}$/u;
 
+export const EPISODE_ASSET_OBSERVATION_REFERENCE_FILES = Object.freeze([
+  'compiler-observation-contract.md',
+  'observation-category-ontology.md',
+  'observation-mode.md'
+]);
+export const EPISODE_ASSET_PRODUCTION_REFERENCE_FILES = Object.freeze([
+  'characters-extras.md', 'creatures.md', 'scenes.md', 'props.md'
+]);
 export const EPISODE_ASSET_REFERENCE_FILES = Object.freeze([
-  'characters-extras.md', 'creatures.md', 'scenes.md', 'props.md', 'observation-mode.md'
+  'compiler-observation-contract.md',
+  'observation-category-ontology.md',
+  ...EPISODE_ASSET_PRODUCTION_REFERENCE_FILES,
+  'observation-mode.md'
 ]);
 export const ASSET_VISUAL_SPEC_REFERENCE_FILES = Object.freeze([
   'characters.md', 'creatures.md', 'extras-npcs.md', 'scenes.md', 'props.md'
@@ -204,6 +215,11 @@ export const inspectSoftwareSkills = async (registryPathInput) => {
     const episode = bundles.get('ka-episode-asset-analysis');
     const worldOverview = bundles.get('ka-world-overview-synthesis');
     const visualSpec = bundles.get('ka-asset-visual-specs');
+    const episodeReferences = Object.freeze(Object.fromEntries(
+      EPISODE_ASSET_REFERENCE_FILES.map((filename, index) => [
+        filename, episode.references[index].path
+      ])
+    ));
     return Object.freeze({
       id: 'ka-software-skills',
       configuredPath,
@@ -212,6 +228,12 @@ export const inspectSoftwareSkills = async (registryPathInput) => {
       episodeAssetSkillPath: episode.skill.path,
       episodeAssetReferencePaths: Object.freeze(
         episode.references.map((reference) => reference.path)
+      ),
+      episodeAssetObservationReferencePaths: Object.freeze(
+        EPISODE_ASSET_OBSERVATION_REFERENCE_FILES.map((filename) => episodeReferences[filename])
+      ),
+      episodeAssetProductionReferencePaths: Object.freeze(
+        EPISODE_ASSET_PRODUCTION_REFERENCE_FILES.map((filename) => episodeReferences[filename])
       ),
       worldOverviewSkillPath: worldOverview.skill.path,
       assetVisualSpecSkillPath: visualSpec.skill.path,
@@ -274,10 +296,21 @@ export const inspectAssetEngineSoftwareSkills = async (registryPathInput) => {
     }
     const episode = bundles.get('ka-episode-asset-analysis');
     const worldOverview = bundles.get('ka-world-overview-synthesis');
+    const episodeReferences = Object.freeze(Object.fromEntries(
+      EPISODE_ASSET_REFERENCE_FILES.map((filename, index) => [
+        filename, episode.references[index].path
+      ])
+    ));
     return Object.freeze({
       id: 'ka-asset-engine-skills', configuredPath, skillsRoot: skillsRoot.path,
       episodeAssetSkillPath: episode.skill.path,
       episodeAssetReferencePaths: Object.freeze(episode.references.map((reference) => reference.path)),
+      episodeAssetObservationReferencePaths: Object.freeze(
+        EPISODE_ASSET_OBSERVATION_REFERENCE_FILES.map((filename) => episodeReferences[filename])
+      ),
+      episodeAssetProductionReferencePaths: Object.freeze(
+        EPISODE_ASSET_PRODUCTION_REFERENCE_FILES.map((filename) => episodeReferences[filename])
+      ),
       worldOverviewSkillPath: worldOverview.skill.path,
       fileIdentity: identityParts.join('|'), sha256: hash.digest('hex')
     });

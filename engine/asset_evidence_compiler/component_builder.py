@@ -25,6 +25,8 @@ _GENERIC_CONTAINMENT_TERMS = {
     "东西", "物品", "守卫", "钥匙", "账页", "账册", "镜片",
     "房间", "建筑", "记录", "文件", "装置",
 }
+_EXPLICIT_IDENTITY_PREDICATES = {"same_as"}
+_EXPLICIT_IDENTITY_REASON = "剧本显式关系声明两个主体为同一实体"
 
 
 @dataclass(frozen=True, slots=True)
@@ -83,12 +85,37 @@ def _is_containment_identity_candidate(
 
 def derive_covisible_actor_constraints(store: EvidenceStore) -> list[HardConstraint]:
     store.connection.execute(
-        "DELETE FROM hard_constraints WHERE reason IN (?, ?)",
+        "DELETE FROM hard_constraints WHERE reason IN (?, ?, ?)",
         [
             "同一场中作为两个独立可见行动主体出现",
             "排除项恢复记录与原观察引用同一可见主体和同一原文块",
+            _EXPLICIT_IDENTITY_REASON,
         ],
     )
+    explicit_rows = store.connection.execute(
+        """
+        SELECT r.source_subject_id, r.target_subject_id, r.evidence_block_ids
+        FROM relations r
+        JOIN local_subjects l ON l.subject_id = r.source_subject_id
+        JOIN local_subjects t ON t.subject_id = r.target_subject_id
+        WHERE r.predicate IN (SELECT unnest(?))
+          AND l.domain = 'actor'
+          AND t.domain = 'actor'
+          AND r.source_subject_id <> r.target_subject_id
+        ORDER BY r.source_subject_id, r.target_subject_id
+        """,
+        [sorted(_EXPLICIT_IDENTITY_PREDICATES)],
+    ).fetchall()
+    explicit_graph = nx.Graph()
+    explicit_evidence: dict[tuple[str, str], set[str]] = {}
+    for left_id, right_id, evidence_ids in explicit_rows:
+        explicit_graph.add_edge(left_id, right_id)
+        pair = tuple(sorted((left_id, right_id)))
+        explicit_evidence.setdefault(pair, set()).update(evidence_ids or [])
+    explicit_component_by_subject: dict[str, int] = {}
+    for component_index, members in enumerate(nx.connected_components(explicit_graph), 1):
+        for member in members:
+            explicit_component_by_subject[member] = component_index
     rows = store.connection.execute(
         """
         WITH visible AS (
@@ -137,21 +164,49 @@ def derive_covisible_actor_constraints(store: EvidenceStore) -> list[HardConstra
                 or right_surface in left_surface
             )
         )
+        explicitly_same = (
+            explicit_component_by_subject.get(row[0]) is not None
+            and explicit_component_by_subject.get(row[0])
+            == explicit_component_by_subject.get(row[1])
+        )
         constraints.append(HardConstraint(
             left_id=row[0],
             right_id=row[1],
             kind=(
                 ConstraintKind.MUST_LINK
-                if recovery_duplicate
+                if recovery_duplicate or explicitly_same
                 else ConstraintKind.CANNOT_LINK
             ),
             reason=(
-                "排除项恢复记录与原观察引用同一可见主体和同一原文块"
-                if recovery_duplicate
+                (
+                    "排除项恢复记录与原观察引用同一可见主体和同一原文块"
+                    if recovery_duplicate
+                    else _EXPLICIT_IDENTITY_REASON
+                )
+                if recovery_duplicate or explicitly_same
                 else "同一场中作为两个独立可见行动主体出现"
             ),
-            evidence_block_ids=tuple(row[2] or []),
+            evidence_block_ids=tuple(sorted(
+                explicit_evidence.get(tuple(sorted((row[0], row[1]))), set())
+                or set(row[2] or [])
+            )),
         ))
+    constrained_pairs = {
+        tuple(sorted((constraint.left_id, constraint.right_id)))
+        for constraint in constraints
+    }
+    for left_id, right_id, evidence_ids in explicit_rows:
+        pair = tuple(sorted((left_id, right_id)))
+        if pair in constrained_pairs:
+            continue
+        constraints.append(HardConstraint(
+            left_id=pair[0],
+            right_id=pair[1],
+            kind=ConstraintKind.MUST_LINK,
+            reason=_EXPLICIT_IDENTITY_REASON,
+            evidence_block_ids=tuple(sorted(evidence_ids or [])),
+        ))
+        constrained_pairs.add(pair)
     for constraint in constraints:
         store.connection.execute(
             "INSERT OR REPLACE INTO hard_constraints VALUES (?, ?, ?, ?, ?, ?)",
@@ -395,6 +450,20 @@ def build_resolution_components(
             weight=float(weight),
             state=effective_state,
             features=features,
+        )
+    for constraint in constraints:
+        if constraint.kind != ConstraintKind.MUST_LINK:
+            continue
+        graph.add_edge(
+            constraint.left_id,
+            constraint.right_id,
+            probability=1.0,
+            weight=1_000_000.0,
+            state=PairTerminalState.AUTO_SAME.value,
+            features={
+                "hard_constraint": constraint.kind.value,
+                "reason": constraint.reason,
+            },
         )
     components: list[dict[str, Any]] = []
     for ordinal, member_ids in enumerate(

@@ -25,6 +25,8 @@ test('the product owns its engine, skills, UI, server and desktop boundaries', a
     'skills/.agents/skills/ka-episode-asset-analysis/references/creatures.md',
     'skills/.agents/skills/ka-episode-asset-analysis/references/scenes.md',
     'skills/.agents/skills/ka-episode-asset-analysis/references/props.md',
+    'skills/.agents/skills/ka-episode-asset-analysis/references/compiler-observation-contract.md',
+    'skills/.agents/skills/ka-episode-asset-analysis/references/observation-category-ontology.md',
     'skills/.agents/skills/ka-episode-asset-analysis/references/observation-mode.md',
     'skills/.agents/skills/ka-asset-visual-specs/SKILL.md',
     'skills/.agents/skills/ka-asset-visual-specs/agents/openai.yaml',

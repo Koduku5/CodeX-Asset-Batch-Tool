@@ -65,7 +65,7 @@ def build_exclusion_audit_batch(store: EvidenceStore) -> dict[str, Any]:
 def build_exclusion_audit_prompt(batch: dict[str, Any]) -> str:
     return f"""使用 $ka-episode-asset-analysis 及随附分类 reference，复核 Observation 的排除项。Skill/reference 是唯一资产类别与制作资格规则源；不得采用本提示以外的手抄分类标准，也不得参考旧答案。
 
-本阶段只执行反向漏召回审计：originalReason 不是结论。若排除项中的可见本体按 Skill 应回到事实账本，标记 PROMOTE，并把每个本体分别写入 promotions；否则 CONFIRMED。decisions 必须无遗漏无重复覆盖全部 exclusionId，PROMOTE 至少有一条 promotion，CONFIRMED 不得有 promotion。只能引用输入 evidence 中真实 blockId，不补设计事实；确有两个近似等价解释且证据不足时才写 unresolved。
+本阶段只执行反向漏召回审计：originalReason 不是结论。若排除项中的可见本体按 Skill 应回到事实账本，标记 PROMOTE，并把每个本体分别写入 promotions；否则 CONFIRMED。对话中的称呼、误称、否认姓名只构成身份/称呼证据，不能仅凭这些对白 PROMOTE 一个新的 direct actor；若它指向同场已有可见主体，应保持排除而不是复制主体。decisions 必须无遗漏无重复覆盖全部 exclusionId，PROMOTE 至少有一条 promotion，CONFIRMED 不得有 promotion。只能引用输入 evidence 中真实 blockId，不补设计事实；确有两个近似等价解释且证据不足时才写 unresolved。
 
 输入：
 {json.dumps(batch, ensure_ascii=False, indent=2)}
@@ -111,6 +111,12 @@ def validate_exclusion_audit_receipt(
         row["exclusionId"]: {evidence["blockId"] for evidence in row["evidence"]}
         for row in batch["exclusions"]
     }
+    evidence_rows_by_id = {
+        row["exclusionId"]: {
+            evidence["blockId"]: evidence for evidence in row["evidence"]
+        }
+        for row in batch["exclusions"]
+    }
     for promotion in receipt["promotions"]:
         exclusion_id = promotion["exclusionId"]
         if exclusion_id not in allowed:
@@ -119,6 +125,20 @@ def validate_exclusion_audit_receipt(
         unknown = set(promotion["evidenceBlockIds"]) - allowed_evidence_by_id[exclusion_id]
         if unknown:
             raise ValueError(f"Promotion has unknown evidence: {sorted(unknown)}")
+        if promotion["domain"] == "actor" and promotion["presenceMode"] == "direct":
+            evidence_rows = [
+                evidence_rows_by_id[exclusion_id][block_id]
+                for block_id in promotion["evidenceBlockIds"]
+            ]
+            has_visual_action = any(
+                row["blockType"] in {"action", "stage_direction"}
+                for row in evidence_rows
+            )
+            if not has_visual_action:
+                raise ValueError(
+                    "Direct actor promotion needs action/stage evidence; "
+                    "vocative or denial dialogue alone must not duplicate a visible actor"
+                )
     for exclusion_id, decision in decision_by_id.items():
         if decision["status"] == "PROMOTE" and exclusion_id not in promotions_by_id:
             raise ValueError(f"PROMOTE has no promotion rows: {exclusion_id}")

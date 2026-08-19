@@ -94,6 +94,10 @@ export async function runAssetExtractionAction({
     // again per item: on Windows even a just-closed prepare process can briefly
     // retain the file handle needed by the next Python reader.
     const preparedInputs = new Map();
+    const stageSkillReferences = stage === 'observation'
+      ? (softwareSkills.episodeAssetObservationReferencePaths
+        ?? softwareSkills.episodeAssetReferencePaths)
+      : softwareSkills.episodeAssetReferencePaths;
     for (const descriptor of pending) {
       resetIdleTimer();
       if (typeof descriptor.prompt !== 'string' || !descriptor.prompt
@@ -119,7 +123,7 @@ export async function runAssetExtractionAction({
           strictAssetEngine: true,
           workingDirectory: softwareSkills.skillsRoot,
           strictSkillReadPath: softwareSkills.episodeAssetSkillPath,
-          strictSkillReferencePaths: softwareSkills.episodeAssetReferencePaths,
+          strictSkillReferencePaths: stageSkillReferences,
           strictSkillLabel: '单集资产分析 Observation 规则',
           strictSkillErrorPrefix: 'EPISODE_ASSET_SKILL'
         });
