@@ -66,6 +66,7 @@ class ScreenplayStoragePaths:
     episode_originals: Path
     episode_results: Path
     coreference: Path
+    coreference_alias_ledger: Path
     cumulative_records: Path
     asset_id_history: Path
     pending_records: Path
@@ -223,6 +224,7 @@ def _screenplay_paths(root: Path, configured: dict[str, tuple[str, ...]]) -> Scr
         episode_originals=values["episodeOriginals"],
         episode_results=values["episodeResults"],
         coreference=values["coreference"],
+        coreference_alias_ledger=values["coreferenceAliasLedger"],
         cumulative_records=values["cumulativeRecords"],
         asset_id_history=values["assetIdHistory"],
         pending_records=values["pendingRecords"],

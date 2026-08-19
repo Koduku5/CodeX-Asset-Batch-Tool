@@ -4,9 +4,7 @@ import { basename, isAbsolute, join, resolve } from 'node:path';
 
 import {
   DEFAULT_ASSET_VISUAL_SPEC_SKILL_PATH,
-  DEFAULT_CROSS_EPISODE_IDENTITY_SKILL_PATH,
   DEFAULT_EPISODE_ASSET_SKILL_PATH,
-  DEFAULT_IDENTITY_VISUAL_RESOLUTION_SKILL_PATH,
   DEFAULT_SOFTWARE_SKILLS_REGISTRY_PATH,
   DEFAULT_WORLD_OVERVIEW_SKILL_PATH
 } from '../software-skill-layout.mjs';
@@ -22,25 +20,12 @@ const SHA256 = /^[a-f0-9]{64}$/u;
 export const EPISODE_ASSET_REFERENCE_FILES = Object.freeze([
   'characters-extras.md', 'creatures.md', 'scenes.md', 'props.md', 'observation-mode.md'
 ]);
-export const CROSS_EPISODE_IDENTITY_REFERENCE_FILES = Object.freeze([
-  'characters-extras.md', 'creatures.md', 'props.md', 'alias-claims.md'
-]);
-export const IDENTITY_VISUAL_RESOLUTION_REFERENCE_FILES = Object.freeze([
-  'characters-extras.md', 'creatures.md', 'scenes.md', 'props.md'
-]);
 export const ASSET_VISUAL_SPEC_REFERENCE_FILES = Object.freeze([
   'characters.md', 'creatures.md', 'extras-npcs.md', 'scenes.md', 'props.md'
 ]);
 const BUNDLE_SPECS = Object.freeze([
   Object.freeze({
     id: 'ka-episode-asset-analysis', references: EPISODE_ASSET_REFERENCE_FILES
-  }),
-  Object.freeze({
-    id: 'ka-cross-episode-identity-recall', references: CROSS_EPISODE_IDENTITY_REFERENCE_FILES
-  }),
-  Object.freeze({
-    id: 'ka-asset-identity-visual-resolution',
-    references: IDENTITY_VISUAL_RESOLUTION_REFERENCE_FILES
   }),
   Object.freeze({
     id: 'ka-world-overview-synthesis', references: Object.freeze([])
@@ -53,17 +38,13 @@ const BUNDLE_SPECS = Object.freeze([
     references: Object.freeze(['asset-type-rules.md', 'builtin-prompt-field-contract.md'])
   })
 ]);
-const V3_BUNDLE_SPECS = Object.freeze([
+const ASSET_ENGINE_BUNDLE_SPECS = Object.freeze([
   Object.freeze({ id: 'ka-episode-asset-analysis', references: EPISODE_ASSET_REFERENCE_FILES }),
   Object.freeze({ id: 'ka-world-overview-synthesis', references: Object.freeze([]) })
 ]);
 
 export const SOFTWARE_SKILLS_REGISTRY_PATH = DEFAULT_SOFTWARE_SKILLS_REGISTRY_PATH;
 export const SOFTWARE_EPISODE_ASSET_SKILL_PATH = DEFAULT_EPISODE_ASSET_SKILL_PATH;
-export const SOFTWARE_CROSS_EPISODE_IDENTITY_SKILL_PATH =
-  DEFAULT_CROSS_EPISODE_IDENTITY_SKILL_PATH;
-export const SOFTWARE_IDENTITY_VISUAL_RESOLUTION_SKILL_PATH =
-  DEFAULT_IDENTITY_VISUAL_RESOLUTION_SKILL_PATH;
 export const SOFTWARE_WORLD_OVERVIEW_SKILL_PATH = DEFAULT_WORLD_OVERVIEW_SKILL_PATH;
 export const SOFTWARE_ASSET_VISUAL_SPEC_SKILL_PATH = DEFAULT_ASSET_VISUAL_SPEC_SKILL_PATH;
 
@@ -221,8 +202,6 @@ export const inspectSoftwareSkills = async (registryPathInput) => {
       }
     }
     const episode = bundles.get('ka-episode-asset-analysis');
-    const crossEpisodeIdentity = bundles.get('ka-cross-episode-identity-recall');
-    const identityVisualResolution = bundles.get('ka-asset-identity-visual-resolution');
     const worldOverview = bundles.get('ka-world-overview-synthesis');
     const visualSpec = bundles.get('ka-asset-visual-specs');
     return Object.freeze({
@@ -234,21 +213,6 @@ export const inspectSoftwareSkills = async (registryPathInput) => {
       episodeAssetReferencePaths: Object.freeze(
         episode.references.map((reference) => reference.path)
       ),
-      crossEpisodeIdentitySkillPath: crossEpisodeIdentity.skill.path,
-      crossEpisodeIdentityReferencePaths: Object.freeze({
-        charactersExtras: crossEpisodeIdentity.references[0].path,
-        creatures: crossEpisodeIdentity.references[1].path,
-        props: crossEpisodeIdentity.references[2].path,
-        aliasClaims: crossEpisodeIdentity.references[3].path
-      }),
-      identityVisualResolutionSkillPath: identityVisualResolution.skill.path,
-      identityVisualResolutionReferencePaths: Object.freeze({
-        characters: identityVisualResolution.references[0].path,
-        extras: identityVisualResolution.references[0].path,
-        creatures: identityVisualResolution.references[1].path,
-        scenes: identityVisualResolution.references[2].path,
-        props: identityVisualResolution.references[3].path
-      }),
       worldOverviewSkillPath: worldOverview.skill.path,
       assetVisualSpecSkillPath: visualSpec.skill.path,
       assetVisualSpecReferencePaths: Object.freeze(Object.fromEntries(
@@ -266,10 +230,10 @@ export const inspectSoftwareSkills = async (registryPathInput) => {
   }
 };
 
-// V3 deliberately has no authority over the removed cross-episode and visual
-// Skills.  Its identity/visual contracts are versioned code, while this
-// snapshot binds only the two user-approved source-of-truth Skills.
-export const inspectV3SoftwareSkills = async (registryPathInput) => {
+// The replacement asset engine binds only the two rule sources that feed its
+// audited run manifest. Identity, visual-form and production contracts are
+// versioned engine code rather than hidden duplicate Skills.
+export const inspectAssetEngineSoftwareSkills = async (registryPathInput) => {
   if (typeof registryPathInput !== 'string' || !isAbsolute(registryPathInput)) {
     throw workerError('SKILL_UNAVAILABLE', '软件级 Skill 注册表路径无效');
   }
@@ -289,7 +253,7 @@ export const inspectV3SoftwareSkills = async (registryPathInput) => {
     const hash = createHash('sha256');
     const identityParts = [skillsRoot.info, registry.info, agentsRoot.info, nativeSkillsRoot.info]
       .map((info) => `${info.dev}:${info.ino}`);
-    for (const spec of V3_BUNDLE_SPECS) {
+    for (const spec of ASSET_ENGINE_BUNDLE_SPECS) {
       const bundle = await inspectBundle(nativeSkillsRoot.path, spec);
       const record = registryValue.skills[spec.id];
       if (!record || typeof record !== 'object' || Array.isArray(record)
@@ -297,7 +261,7 @@ export const inspectV3SoftwareSkills = async (registryPathInput) => {
         || record.entry !== relativeBundleEntry(spec.id, 'SKILL.md')
         || typeof record.sha256 !== 'string' || !SHA256.test(record.sha256)
         || canonicalSkillHash(bundle.skill.bytes) !== record.sha256) {
-        throw new Error(`invalid V3 Skill registry record for ${spec.id}`);
+        throw new Error(`invalid asset-engine Skill registry record for ${spec.id}`);
       }
       bundles.set(spec.id, bundle);
       appendFingerprintEntry(hash, relativeBundleEntry(spec.id, 'SKILL.md'), bundle.skill.bytes);
@@ -311,7 +275,7 @@ export const inspectV3SoftwareSkills = async (registryPathInput) => {
     const episode = bundles.get('ka-episode-asset-analysis');
     const worldOverview = bundles.get('ka-world-overview-synthesis');
     return Object.freeze({
-      id: 'ka-software-skills-v3', configuredPath, skillsRoot: skillsRoot.path,
+      id: 'ka-asset-engine-skills', configuredPath, skillsRoot: skillsRoot.path,
       episodeAssetSkillPath: episode.skill.path,
       episodeAssetReferencePaths: Object.freeze(episode.references.map((reference) => reference.path)),
       worldOverviewSkillPath: worldOverview.skill.path,
@@ -319,7 +283,7 @@ export const inspectV3SoftwareSkills = async (registryPathInput) => {
     });
   } catch (error) {
     if (error?.code === 'SKILL_UNAVAILABLE') throw error;
-    throw workerError('SKILL_UNAVAILABLE', 'V3 所需软件级 Skill 不可用', error);
+    throw workerError('SKILL_UNAVAILABLE', '新资产引擎所需软件级 Skill 不可用', error);
   }
 };
 
@@ -330,10 +294,10 @@ export const verifySoftwareSkills = async (snapshot) => {
   }
 };
 
-export const verifyV3SoftwareSkills = async (snapshot) => {
-  const current = await inspectV3SoftwareSkills(snapshot.configuredPath);
+export const verifyAssetEngineSoftwareSkills = async (snapshot) => {
+  const current = await inspectAssetEngineSoftwareSkills(snapshot.configuredPath);
   if (current.fileIdentity !== snapshot.fileIdentity || current.sha256 !== snapshot.sha256) {
-    throw workerError('SKILL_CHANGED', 'V3 所需软件级 Skill 在任务期间发生变化');
+    throw workerError('SKILL_CHANGED', '新资产引擎所需软件级 Skill 在任务期间发生变化');
   }
 };
 

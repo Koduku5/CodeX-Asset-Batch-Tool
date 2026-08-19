@@ -9,8 +9,16 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+from asset_record_validation import (
+    ASSET_ID_PREFIXES,
+    ASSET_ID_RE,
+    CATEGORY_FILES,
+    FACTION_CATEGORIES,
+    normalize,
+    valid_entity_id,
+)
+from delivery_validation_support import clean_text
 from project_storage_layout import screenplay_storage_paths
-from sync_episode_analysis import CATEGORY_FILES, clean_text, validate_asset_record
 from world_records_protocol import (
     PAGE_SIZE as WORLD_PAGE_SIZE,
     RECEIPT_FIELDS as WORLD_RECEIPT_FIELDS,
@@ -36,6 +44,15 @@ EMPTY_DOWNSTREAM_PLACEHOLDERS = {
     Path("cache/出图队列.json"): {"version": 4, "items": []},
     Path("cache/出图进度.json"): {"version": 3, "items": {}},
 }
+REQUIRED_PENDING_ASSET_FIELDS = {
+    "assetName",
+    "productionNotes",
+    "scriptSetting",
+    "inferenceBasis",
+    "aliases",
+    "firstRequiredEpisode",
+    "firstRequiredOrder",
+}
 
 
 class UserError(Exception):
@@ -44,6 +61,90 @@ class UserError(Exception):
 
 def fail(message: str) -> None:
     raise UserError(message)
+
+
+def _validate_aliases(value: object, location: str, asset_name: str) -> list[str]:
+    if not isinstance(value, list):
+        fail(f"{location}.aliases 必须是数组")
+    aliases: list[str] = []
+    seen: set[str] = set()
+    for index, alias in enumerate(value, start=1):
+        text = clean_text(alias)
+        if not text:
+            fail(f"{location}.aliases[{index}] 必须是非空字符串")
+        key = normalize(text)
+        if key == normalize(asset_name):
+            fail(f"{location}.aliases 不要重复资产名称“{asset_name}”")
+        if key in seen:
+            fail(f"{location}.aliases 存在重复称呼“{text}”")
+        seen.add(key)
+        aliases.append(text)
+    return aliases
+
+
+def validate_asset_record(
+    record: object,
+    category: str,
+    index: int,
+    discovered: set[int],
+    *,
+    require_asset_id: bool,
+    allow_entity_id: bool = False,
+) -> dict[str, object]:
+    """Validate the frozen cumulative-record contract for legacy review only."""
+    location = f"assets.{category}[{index}]"
+    if category not in CATEGORY_FILES or not isinstance(record, dict):
+        fail(f"{location} 必须是完整记录对象")
+    missing = sorted(REQUIRED_PENDING_ASSET_FIELDS.difference(record))
+    if category in FACTION_CATEGORIES and "faction" not in record:
+        missing.append("faction")
+    if require_asset_id and "assetId" not in record:
+        missing.append("assetId")
+    if missing:
+        fail(f"{location} 缺少完整记录字段：{', '.join(missing)}")
+    allowed = set(REQUIRED_PENDING_ASSET_FIELDS) | {"assetId"}
+    if allow_entity_id:
+        allowed.add("entityId")
+    if category in FACTION_CATEGORIES:
+        allowed.add("faction")
+    extra = sorted(set(record).difference(allowed))
+    if extra:
+        fail(f"{location} 含未定义或已取消字段：{', '.join(extra)}")
+    if "entityId" in record and not valid_entity_id(record.get("entityId")):
+        fail(f"{location}.entityId 必须是 ENTITY-000001 形式的正整数序号")
+    asset_name = clean_text(record.get("assetName"))
+    if not asset_name or not clean_text(record.get("scriptSetting")):
+        fail(f"{location}.assetName 和 scriptSetting 必须是非空字符串")
+    for field in ("productionNotes", "inferenceBasis"):
+        value = record.get(field)
+        if value is not None and not clean_text(value):
+            fail(f"{location}.{field} 必须是字符串或 null")
+    aliases = _validate_aliases(record.get("aliases"), location, asset_name)
+    for field in ("firstRequiredEpisode", "firstRequiredOrder"):
+        value = record.get(field)
+        if type(value) is not int or value < 1:
+            fail(f"{location}.{field} 必须是正整数")
+    if record["firstRequiredEpisode"] not in discovered:
+        fail(f"{location}.firstRequiredEpisode 不在已切分集数中")
+    asset_id = clean_text(record.get("assetId"))
+    if asset_id:
+        match = ASSET_ID_RE.fullmatch(asset_id)
+        if not match or match.group(1) != ASSET_ID_PREFIXES[category]:
+            fail(f"{location}.assetId 格式或类别前缀无效：{asset_id}")
+        if int(match.group(2)) < 1 or int(match.group(3)) != record["firstRequiredEpisode"]:
+            fail(f"{location}.assetId 顺序号或 EP 锚点无效")
+    elif require_asset_id:
+        fail(f"{location}.assetId 不能为空")
+    if category in FACTION_CATEGORIES:
+        faction = clean_text(record.get("faction"))
+        if faction.count("｜") != 1 or not all(part.strip() for part in faction.split("｜")):
+            fail(f"{location}.faction 必须且只能包含一个“｜”，两侧均不能为空")
+    result = dict(record)
+    result["assetName"] = asset_name
+    result["aliases"] = aliases
+    if asset_id:
+        result["assetId"] = asset_id
+    return result
 
 
 def now_text() -> str:

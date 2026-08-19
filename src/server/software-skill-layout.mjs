@@ -3,8 +3,6 @@ import { fileURLToPath } from 'node:url';
 
 export const SOFTWARE_SKILL_IDS = Object.freeze([
   'ka-episode-asset-analysis',
-  'ka-cross-episode-identity-recall',
-  'ka-asset-identity-visual-resolution',
   'ka-world-overview-synthesis',
   'ka-asset-visual-specs',
   'ka-builtin-imagegen'
@@ -38,16 +36,6 @@ export const DEFAULT_SOFTWARE_SKILLS_REGISTRY_PATH = resolve(
 export const DEFAULT_EPISODE_ASSET_SKILL_PATH = resolveSoftwareSkillPath(
   DEFAULT_SOFTWARE_SKILLS_ROOT,
   'ka-episode-asset-analysis'
-);
-
-export const DEFAULT_CROSS_EPISODE_IDENTITY_SKILL_PATH = resolveSoftwareSkillPath(
-  DEFAULT_SOFTWARE_SKILLS_ROOT,
-  'ka-cross-episode-identity-recall'
-);
-
-export const DEFAULT_IDENTITY_VISUAL_RESOLUTION_SKILL_PATH = resolveSoftwareSkillPath(
-  DEFAULT_SOFTWARE_SKILLS_ROOT,
-  'ka-asset-identity-visual-resolution'
 );
 
 export const DEFAULT_WORLD_OVERVIEW_SKILL_PATH = resolveSoftwareSkillPath(

@@ -2,7 +2,7 @@ import { performance } from 'node:perf_hooks';
 
 import { runAdaptivePool } from './adaptive-concurrency.mjs';
 import { parseAgentJson } from './result-validation.mjs';
-import { verifyV3SoftwareSkills } from './software-skill-integrity.mjs';
+import { verifyAssetEngineSoftwareSkills } from './software-skill-integrity.mjs';
 import { workerError } from './worker-errors.mjs';
 
 
@@ -48,7 +48,7 @@ export async function runAssetExtractionAction({
   signal,
   resetIdleTimer,
   emitProgress,
-  verifySkills = verifyV3SoftwareSkills
+  verifySkills = verifyAssetEngineSoftwareSkills
 }) {
   if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 12) {
     throw workerError('INVALID_WORKER_INPUT', '并发会话数无效');
@@ -116,7 +116,7 @@ export async function runAssetExtractionAction({
           prompt: `${input.prompt}${repairSuffix}`,
           outputSchema: input.outputSchema,
           sandboxMode: 'read-only',
-          strictCoreference: true,
+          strictAssetEngine: true,
           workingDirectory: softwareSkills.skillsRoot,
           strictSkillReadPath: softwareSkills.episodeAssetSkillPath,
           strictSkillReferencePaths: softwareSkills.episodeAssetReferencePaths,

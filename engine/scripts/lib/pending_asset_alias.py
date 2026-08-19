@@ -7,14 +7,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Mapping
 
-from asset_alias_ledger import (
+from pending_asset_alias_ledger import (
     ALIAS_LEDGER_VERSION,
     apply_alias_ledger_to_assets,
     resolve_pending_aliases,
     validate_alias_ledger,
 )
-from asset_coreference_storage import ensure_coreference_cache_layout
 from pending_asset_contracts import read_json
+from project_storage_layout import screenplay_storage_paths
 
 
 ALIAS_LEDGER_FILENAME = "别名称呼.json"
@@ -28,7 +28,7 @@ class PendingAliasState:
 
     @classmethod
     def load(cls, cache: Path) -> "PendingAliasState":
-        path = ensure_coreference_cache_layout(cache).alias_ledger
+        path = screenplay_storage_paths(cache).coreference_alias_ledger
         value = read_json(path, "实体别名称呼账本") if path.is_file() else {
             "version": ALIAS_LEDGER_VERSION,
             "claims": [],
@@ -49,7 +49,7 @@ class PendingAliasState:
         return self.ledger
 
     def transaction_values(self, cache: Path) -> dict[Path, object]:
-        return {ensure_coreference_cache_layout(cache).alias_ledger: self.ledger}
+        return {screenplay_storage_paths(cache).coreference_alias_ledger: self.ledger}
 
 
 def pending_revision_snapshot(

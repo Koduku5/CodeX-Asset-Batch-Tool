@@ -53,8 +53,6 @@ WebView2 加载的是 React 19 + Vite 8 构建产物，样式使用 Tailwind CSS
 │  ├─ skills/
 │  │  ├─ .agents/skills/
 │  │  │  ├─ ka-episode-asset-analysis/
-│  │  │  ├─ ka-cross-episode-identity-recall/
-│  │  │  ├─ ka-asset-identity-visual-resolution/
 │  │  │  ├─ ka-world-overview-synthesis/
 │  │  │  ├─ ka-asset-visual-specs/
 │  │  │  └─ ka-builtin-imagegen/

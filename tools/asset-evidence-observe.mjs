@@ -7,7 +7,10 @@ import { Codex } from '@openai/codex-sdk';
 import { analysisSdkSchema } from '../src/server/codex-agent/contracts.mjs';
 import { withClosedNativeSkillTaskBoundary } from '../src/server/codex-agent/native-skill-task-boundary.mjs';
 import { parseAgentJson } from '../src/server/codex-agent/result-validation.mjs';
-import { inspectV3SoftwareSkills, verifyV3SoftwareSkills } from '../src/server/codex-agent/software-skill-integrity.mjs';
+import {
+  inspectAssetEngineSoftwareSkills,
+  verifyAssetEngineSoftwareSkills
+} from '../src/server/codex-agent/software-skill-integrity.mjs';
 import { codexThreadRuntimeOptions } from '../src/server/codex-runtime-config.mjs';
 import { createCodexSdkOptions } from '../src/server/codex-sdk-options.mjs';
 
@@ -61,7 +64,7 @@ const runId = `observation-${String(sourceManifest.sourceSha256 ?? '').slice(0, 
 if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/u.test(runId)) {
   throw new Error('Input parse run has an invalid source fingerprint');
 }
-const skillSnapshot = await inspectV3SoftwareSkills(resolve('skills/registry.json'));
+const skillSnapshot = await inspectAssetEngineSoftwareSkills(resolve('skills/registry.json'));
 const observationReferencePath = skillSnapshot.episodeAssetReferencePaths.find(
   (path) => basename(path) === 'observation-mode.md'
 );
@@ -161,7 +164,7 @@ const runPacket = async (filename) => {
     outputSchema: analysisSdkSchema(outputSchema)
   });
   const receipt = parseAgentJson(turn.finalResponse, `${packetId} observation receipt`);
-  await verifyV3SoftwareSkills(skillSnapshot);
+  await verifyAssetEngineSoftwareSkills(skillSnapshot);
   const durationMs = Date.now() - packetStartedAt;
   const metadata = {
     packetId,

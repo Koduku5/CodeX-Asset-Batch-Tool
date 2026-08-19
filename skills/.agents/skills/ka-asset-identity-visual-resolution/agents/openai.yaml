@@ -1,7 +1,0 @@
-interface:
-  display_name: "主体与视觉形态分组"
-  short_description: "依据案件原文证据完成主体身份与视觉形态两层分组并返回严格证据引用"
-  default_prompt: "使用 $ka-asset-identity-visual-resolution 解析下面这一个资产身份与视觉形态判定 JSON，并按本次调用提供的 output schema 返回结果。"
-
-policy:
-  allow_implicit_invocation: false

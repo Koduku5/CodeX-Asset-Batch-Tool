@@ -121,7 +121,7 @@ export function createCodexThreadRunner({
 }) {
   return async function runThread({
     codex, prompt, outputSchema, sandboxMode, strictClassification = false,
-    strictVisualSpec = false, strictWorldOverview = false, strictCoreference = false,
+    strictVisualSpec = false, strictWorldOverview = false, strictAssetEngine = false,
     workingDirectory = CONTROLLED_AGENT_WORKING_DIRECTORY,
     strictSkillReadPath = null,
     strictSkillReferencePaths = [],
@@ -129,7 +129,7 @@ export function createCodexThreadRunner({
     strictSkillErrorPrefix = null
   }) {
     const strictTask = strictClassification || strictVisualSpec
-      || strictWorldOverview || strictCoreference;
+      || strictWorldOverview || strictAssetEngine;
     if (strictSkillReadPath !== null
       && (!strictTask || !isAbsolute(strictSkillReadPath))) {
       throw workerError('NATIVE_SKILL_UNAVAILABLE', '原生 Skill 只读路径无效');
@@ -216,7 +216,7 @@ export function createCodexThreadRunner({
         })
         : prompt;
       streamed = await thread.runStreamed(effectivePrompt, {
-        outputSchema: strictVisualSpec || strictWorldOverview || strictCoreference
+        outputSchema: strictVisualSpec || strictWorldOverview || strictAssetEngine
           ? analysisSdkSchema(outputSchema) : outputSchema,
         signal
       });
@@ -262,7 +262,7 @@ export function createCodexThreadRunner({
           finalMessage = event.item.text;
           continue;
         }
-        if ((strictClassification || strictVisualSpec || strictWorldOverview || strictCoreference)
+        if ((strictClassification || strictVisualSpec || strictWorldOverview || strictAssetEngine)
           && event?.item?.type === 'file_change') {
           throw workerError(
             strictClassification ? 'CLASSIFICATION_WRITE_ATTEMPT'
@@ -275,7 +275,7 @@ export function createCodexThreadRunner({
                   : `${nativeSkillLabel} Agent 不允许直接修改项目文件`
           );
         }
-        if ((strictClassification || strictVisualSpec || strictWorldOverview || strictCoreference)
+        if ((strictClassification || strictVisualSpec || strictWorldOverview || strictAssetEngine)
           && (event?.item?.type === 'mcp_tool_call' || event?.item?.type === 'web_search')) {
           throw workerError(
             strictClassification ? 'CLASSIFICATION_TOOL_ATTEMPT'
@@ -288,7 +288,7 @@ export function createCodexThreadRunner({
                   : `${nativeSkillLabel} Agent 不允许调用外部工具`
           );
         }
-        if ((strictCoreference || strictVisualSpec || strictWorldOverview)
+        if ((strictAssetEngine || strictVisualSpec || strictWorldOverview)
           && event?.item?.type === 'command_execution') {
           const allowedSkillPaths = strictSkillReadPath
             ? nativeSkillReadPaths(

@@ -120,7 +120,7 @@ window.kaDesktopBridge = {
 
 领取图片和生成图片不是 SDK task action。`claim-next-builtin-image` 与 `generate-next-builtin-image` 必须拒绝。
 
-流水线编排固定在宿主代码中，不再伪装成一套 `ka-script-pipeline` Skill。需要模型语义的回合只读取注册表列出的原生 Skill：分集提取使用 `ka-episode-asset-analysis`，跨集召回使用 `ka-cross-episode-identity-recall`，身份与视觉形态分组使用 `ka-asset-identity-visual-resolution`，世界观总览使用 `ka-world-overview-synthesis`，视觉规格使用 `ka-asset-visual-specs`；分类仍使用固定宿主 Prompt。所有回合均以 read-only sandbox 运行，需要落盘的分页、分析、规格、匹配和进度由固定 bridge/脚本按 schema、指纹和事务协议提交。项目根中的 `SKILL.md` 不在软件 Skill 注册表内，因此不会加载。`classify-prompt-branches` 先建立受控候选，Agent 只返回候选稳定 ID，服务端校验后原子写入匹配并重建最终队列。
+流水线编排固定在宿主代码中，不再伪装成一套总控 Skill。剧本事实观察只读取 `ka-episode-asset-analysis` 及其完整 reference bundle；实体、视觉形态和制作资格由新引擎的版本化合同、组件 Agent 与确定性求解器完成，不再加载独立的跨集召回或身份分组 Skill。世界观总览使用 `ka-world-overview-synthesis`，视觉规格使用 `ka-asset-visual-specs`，图片生成继续使用 `ka-builtin-imagegen`；分类仍使用固定宿主 Prompt。所有 SDK 回合均为只读，落盘由固定 bridge/脚本按 schema、输入指纹和事务协议提交。项目根中的 `SKILL.md` 不在软件 Skill 注册表内，因此不会加载。
 
 ## ImageGen 交接
 

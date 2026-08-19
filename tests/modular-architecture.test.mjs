@@ -61,7 +61,6 @@ test('public entries and compatibility facades remain thin', async () => {
     ['engine/scripts/lib/pipeline_protocol.py', 60],
     ['engine/scripts/lib/api_batch/queue_runtime.py', 300],
     ['engine/scripts/lib/pending_asset_resolution.py', 320],
-    ['engine/scripts/pipeline/extract_screenplay.py', 300],
     ['engine/scripts/pipeline/resolve_pending_asset.py', 100],
     ['engine/scripts/pipeline/validate_asset_records.py', 400],
     ['engine/scripts/commands/start_api_batch.ps1', 180],

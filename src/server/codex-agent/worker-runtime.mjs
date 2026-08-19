@@ -131,7 +131,6 @@ export const safeEventMessage = (event) => {
     const command = String(item.command || '');
     if (/update_analysis_progress\.mjs/iu.test(command)) return '当前集分析进度已更新';
     if (/query_asset_records\.py/iu.test(command)) return '当前集候选资产记录已读取';
-    if (/sync_episode_analysis\.py/iu.test(command)) return '当前集分析结果已累计保存';
     if (/page_world_records\.py/iu.test(command)) return '世界观事实分页已读取';
     if (/finalize_world_overview\.py/iu.test(command)) return '世界观总览已完成正式校验';
     return null;

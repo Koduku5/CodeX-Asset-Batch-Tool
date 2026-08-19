@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from asset_record_validation import normalize
+from delivery_validation_support import clean_text
 from pending_asset_contracts import fail, read_json
 from project_storage_layout import screenplay_storage_paths
-from sync_episode_analysis import clean_text, normalize
 
 
 def upsert_episode_asset(

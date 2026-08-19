@@ -83,10 +83,14 @@ def validation_input_paths(root: Path, cache: Path | None = None) -> list[Path]:
             ]
     except (OSError, json.JSONDecodeError):
         pass
+    new_engine = isinstance(progress, dict) and progress.get("assetEngineProtocolVersion") == 1
+    episode_directories = (paths.episode_results,) if new_engine else (
+        paths.episode_originals, paths.episode_results,
+    )
     episode_paths = [
         directory / f"第{episode:03d}集.json"
         for episode in discovered
-        for directory in (paths.episode_originals, paths.episode_results)
+        for directory in episode_directories
     ]
     sources = []
     screenplay = root / "剧本"
@@ -97,7 +101,7 @@ def validation_input_paths(root: Path, cache: Path | None = None) -> list[Path]:
                 for path in screenplay.iterdir()
                 if path.is_file()
                 and not path.name.startswith("~$")
-                and path.suffix.casefold() in {".docx", ".txt"}
+                and path.suffix.casefold() in {".docx", ".md", ".txt"}
             ),
             key=lambda path: path.name.casefold(),
         )

@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 from asset_record_validation import SUBJECT_CATEGORIES
+from delivery_validation_support import clean_text
 from pending_asset_contracts import fail, find_asset
-from sync_episode_analysis import clean_text
 
 
 TARGETED_DECISIONS = {"merge", "new_form"}

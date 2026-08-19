@@ -97,102 +97,6 @@ export const runProjectPipelineScript = async ({
   }
 };
 
-const parsePipelineReceipt = (text, label) => {
-  const value = parseAgentJson(text, label);
-  if (value?.ok !== true) throw workerError('ANALYSIS_PIPELINE_FAILED', `${label}未返回成功状态`);
-  return value;
-};
-
-export const commitEpisodeCandidatesDefault = async ({
-  projectRoot, softwareScriptsRoot, episode, analysis, signal, onActivity
-}) => {
-  try {
-    return parsePipelineReceipt(await runProjectPipelineScript({
-      projectRoot, softwareScriptsRoot, runtime: 'python', script: 'write_episode_candidates.py',
-      argumentsList: [String(episode)], input: JSON.stringify(analysis), signal, onActivity,
-      label: `第 ${episode} 集候选写入`
-    }), `第 ${episode} 集候选写入脚本`);
-  } catch (error) {
-    if (error?.code === 'ANALYSIS_PIPELINE_FAILED'
-      && /候选回执质量不合格/u.test(error?.message ?? '')) {
-      throw workerError('INVALID_AGENT_RESULT', error.message, error);
-    }
-    throw error;
-  }
-};
-
-export const inspectEpisodeCandidatesDefault = async ({ projectRoot, softwareScriptsRoot, signal, onActivity }) => (
-  parsePipelineReceipt(await runProjectPipelineScript({
-    projectRoot, softwareScriptsRoot, runtime: 'python', script: 'inspect_episode_candidates.py',
-    argumentsList: [], signal, onActivity, label: '候选检查点校验'
-  }), '候选检查点校验脚本')
-);
-
-export const updateParallelAnalysisProgressDefault = async ({
-  projectRoot, softwareScriptsRoot, event, argumentsList = [], completedEpisodes = null, signal, onActivity
-}) => parsePipelineReceipt(await runProjectPipelineScript({
-  projectRoot, softwareScriptsRoot,
-  runtime: 'python',
-  script: 'update_parallel_analysis_progress.py',
-  argumentsList: [event, ...argumentsList.map(String)],
-  input: completedEpisodes === null ? null : JSON.stringify({ completedEpisodes }),
-  signal,
-  onActivity,
-  label: `并发分析进度 ${event}`
-}), '并发分析进度脚本');
-
-export const prepareCoreferenceCasesDefault = async ({ projectRoot, softwareScriptsRoot, signal, onActivity }) => (
-  parsePipelineReceipt(await runProjectPipelineScript({
-    projectRoot, softwareScriptsRoot, runtime: 'python', script: 'prepare_asset_coreference.py',
-    argumentsList: [], signal, onActivity, label: '身份与视觉形态案件准备'
-  }), '身份与视觉形态案件准备脚本')
-);
-
-export const prepareSemanticBridgesDefault = async ({ projectRoot, softwareScriptsRoot, signal, onActivity }) => (
-  parsePipelineReceipt(await runProjectPipelineScript({
-    projectRoot, softwareScriptsRoot, runtime: 'python', script: 'prepare_semantic_bridge.py',
-    argumentsList: [], signal, onActivity, label: '跨集身份线索案件准备'
-  }), '跨集身份线索案件准备脚本')
-);
-
-export const commitSemanticBridgeDecisionDefault = async ({
-  projectRoot, softwareScriptsRoot, bridgeId, decision, signal, onActivity
-}) => parsePipelineReceipt(await runProjectPipelineScript({
-  projectRoot, softwareScriptsRoot, runtime: 'python', script: 'write_semantic_bridge_decision.py',
-  argumentsList: [bridgeId], input: JSON.stringify(decision), signal, onActivity,
-  label: `跨集身份线索案件 ${bridgeId} 回执写入`
-}), '跨集身份线索回执脚本');
-
-export const commitCoreferenceDecisionDefault = async ({
-  projectRoot, softwareScriptsRoot, caseId, decision, signal, onActivity
-}) => parsePipelineReceipt(await runProjectPipelineScript({
-  projectRoot, softwareScriptsRoot, runtime: 'python', script: 'write_coreference_decision.py',
-  argumentsList: [caseId], input: JSON.stringify(decision), signal, onActivity,
-  label: `身份与视觉形态案件 ${caseId} 回执写入`
-}), '身份与视觉形态消解回执脚本');
-
-export const prepareResidualCasesDefault = async ({ projectRoot, softwareScriptsRoot, signal, onActivity }) => (
-  parsePipelineReceipt(await runProjectPipelineScript({
-    projectRoot, softwareScriptsRoot, runtime: 'python', script: 'prepare_residual_cases.py',
-    argumentsList: [], signal, onActivity, label: '第二轮受影响案件准备'
-  }), '第二轮受影响案件准备脚本')
-);
-
-export const commitResidualCoreferenceDecisionDefault = async ({
-  projectRoot, softwareScriptsRoot, caseId, decision, signal, onActivity
-}) => parsePipelineReceipt(await runProjectPipelineScript({
-  projectRoot, softwareScriptsRoot, runtime: 'python', script: 'write_residual_coreference_decision.py',
-  argumentsList: [caseId], input: JSON.stringify(decision), signal, onActivity,
-  label: `第二轮身份与视觉形态案件 ${caseId} 回执写入`
-}), '第二轮身份与视觉形态消解回执脚本');
-
-export const finalizeCoreferenceDefault = async ({ projectRoot, softwareScriptsRoot, signal, onActivity }) => (
-  parsePipelineReceipt(await runProjectPipelineScript({
-    projectRoot, softwareScriptsRoot, runtime: 'python', script: 'finalize_asset_coreference.py',
-    argumentsList: [], signal, onActivity, label: '正式资产累计发布'
-  }), '正式资产累计发布脚本')
-);
-
 export const runVisualSpecScriptDefault = async ({ projectRoot, softwareScriptsRoot, command, payload = null, signal, onActivity }) => {
   const text = await runProjectPipelineScript({
     projectRoot, softwareScriptsRoot,
@@ -208,29 +112,6 @@ export const runVisualSpecScriptDefault = async ({ projectRoot, softwareScriptsR
   const result = parseAgentJson(text, '资产视觉规格本地脚本');
   if (result?.ok !== true) throw workerError('VISUAL_SPECS_PIPELINE_FAILED', '资产视觉规格本地脚本未返回成功状态');
   return result;
-};
-
-// V3 owns a separate validation store while it is being benchmarked.  The
-// bridge deliberately exposes only JSON receipts; no SDK worker gets direct
-// filesystem write access to its state.
-export const runAssetV3ScriptDefault = async ({
-  projectRoot, softwareScriptsRoot, command, runId, identifier = null,
-  payload = null, maxMembers = null, signal, onActivity
-}) => {
-  const argumentsList = [command, runId];
-  if (identifier !== null) argumentsList.push(identifier);
-  if (maxMembers !== null) argumentsList.push('--max-members', String(maxMembers));
-  const text = await runProjectPipelineScript({
-    projectRoot, softwareScriptsRoot, runtime: 'python', script: 'asset_v3_shadow.py',
-    argumentsList, input: payload === null ? null : JSON.stringify(payload), signal, onActivity,
-    label: `V3 资产流程 ${command}`,
-    errorCode: 'ASSET_V3_PIPELINE_FAILED'
-  });
-  const receipt = parseAgentJson(text, 'V3 资产流程本地脚本');
-  if (receipt?.ok !== true || (receipt.shadow !== true && receipt.mode !== 'shadow')) {
-    throw workerError('ASSET_V3_PIPELINE_FAILED', 'V3 资产流程本地脚本未返回有效 shadow 回执');
-  }
-  return receipt;
 };
 
 export const runAssetEngineScriptDefault = async ({

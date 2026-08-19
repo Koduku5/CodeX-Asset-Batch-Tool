@@ -37,7 +37,7 @@ KA Asset Batch 是面向剧本资产生产的 Windows 桌面软件。它把项�
 
 1. 新建项目，或把 `.txt` / `.md` / `.docx` 剧本拖入监听页；拖入剧本会建立项目并保存原始剧本。
 2. 启动或继续任务后，监听页依次显示剧本切分、剧本分析累计、世界观总览、资产设定、Excel 制表和资产生成状态。继续任务由服务端从当前可信阶段规划剩余步骤；例如已经进入 Excel 阶段时只执行正式校验和制表，不会重新切分剧本或生成资产设定。
-3. 全部单集候选并发完成后，固定脚本先按精确称呼连接候选，再让“跨集身份线索查找 Agent”读取 `ka-cross-episode-identity-recall` Skill，补充需要共同复核的组件和候选级别名；随后“主体身份与视觉形态分组 Agent”读取 `ka-asset-identity-visual-resolution` Skill，分别输出同一实体分组和视觉资产复用分组。脚本只在内存中构建无正式 ID 的临时实体索引，并为真正孤立或身份待定的候选生成最多一次完整 `RCASE` 重审。所有回执通过固定校验后，脚本才统一分配 `entityId`、`assetId` 并写入正式资产与证据账本。字段和逐步分工见 [单集候选到正式资产流程](docs/CANDIDATE-TO-FORMAL-ASSET-FLOW.md)。
+3. “剧本切分”由新确定性编译器建立集、场、动作、对白、说话人、可见性和稳定证据编号；“资产分析”以 Wire V2 并发提取高召回事实，随后在本地证据仓库完成跨集实体、视觉形态、制作资格、组件级人工确认和正式累计发布。页面阶段及五类累计 JSON 不变，现有世界观、视觉规格、Excel、注册资产和出图队列继续直接消费。完整分工见 [剧本到正式累计资产](docs/SCREENPLAY-TO-CUMULATIVE-ASSETS.md)。
 4. 每个项目拥有独立剧本、Cache、输出、队列和锁；切换当前项目或打开 Prompt Studio 不会停止后台任务，项目卡片会继续跟踪阶段切换和实际耗时。
 5. 打开“批量出图 / Prompt Studio”，选择制作风格、资产类别、出图限制、后端和各类别参考图。
 6. Prompt Studio 根据基础路由、参考图修饰器和 Agent 命中的条件分支生成最终 Prompt 与队列。
@@ -257,15 +257,13 @@ CodeX-Asset-Batch-Tool/
 │     ├─ commands/              # 固定命令入口
 │     ├─ lib/                   # 原子 IO、锁、协议、安全与运行时
 │     └─ pipeline/              # 切分、汇总、制表、队列和进度动作
-├─ skills/                      # 软件运行时内置的六套公共 Skill
+├─ skills/                      # 软件运行时内置的四套公共 Skill
 │  ├─ .agents/skills/
-│  │  ├─ ka-episode-asset-analysis/ # SDK 原生发现并显式调用的单集资产候选提取
-│  │  ├─ ka-cross-episode-identity-recall/ # 跨集身份线索查找与候选别名补录
-│  │  ├─ ka-asset-identity-visual-resolution/ # 主体身份与视觉形态两层分组
+│  │  ├─ ka-episode-asset-analysis/ # Wire V2 高召回事实观察规则
 │  │  ├─ ka-world-overview-synthesis/ # 稳定世界观事实的分页汇总与一次修订
 │  │  ├─ ka-asset-visual-specs/ # SDK 原生发现并显式调用的单资产视觉规格装填
 │  │  └─ ka-builtin-imagegen/   # Codex App 调度与逐项 ImageGen 执行
-│  └─ registry.json             # 六套 Skill 的统一入口、revision 与内容指纹
+│  └─ registry.json             # 四套 Skill 的统一入口、revision 与内容指纹
 ├─ src/
 │  ├─ server/                   # 本地 API、项目隔离、编排、Catalog、后端服务
 │  └─ ui/
@@ -557,7 +555,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\packaging\build-installer.
 1. 协议和通用 IO 放 `engine/scripts/lib/`，具体动作放 `engine/scripts/pipeline/`，固定入口放 `engine/scripts/commands/`。
 2. 由 `pipeline-task-runner.mjs` 注册明确动作；不允许前端传入任意脚本。
 3. 每项动作必须支持项目根边界、锁、幂等/恢复、原子写入和清晰失败状态。
-4. 流水线编排属于宿主代码，更新对应的 `src/server/` 与 `engine/scripts/` 契约；模型语义只更新 `skills/.agents/skills/` 下对应的原生 Skill。单集候选提取使用 `ka-episode-asset-analysis`，跨集身份线索查找使用 `ka-cross-episode-identity-recall`，主体与视觉形态分组使用 `ka-asset-identity-visual-resolution`，世界观总览使用 `ka-world-overview-synthesis`，正式资产视觉规格装填使用 `ka-asset-visual-specs`。不要在 `skills/` 根或每个项目中另建 Skill 副本。
+4. 流水线编排属于宿主代码，更新对应的 `src/server/`、`engine/asset_evidence_compiler/` 与 `engine/scripts/` 契约；模型语义只更新 `skills/.agents/skills/` 下对应的原生 Skill。剧本事实观察使用 `ka-episode-asset-analysis`，实体、形态和制作规则由版本化新引擎合同管理，世界观总览使用 `ka-world-overview-synthesis`，正式资产视觉规格装填使用 `ka-asset-visual-specs`。不要在 `skills/` 根或每个项目中另建 Skill 副本。
 
 ### 8.4 增加提示词路由/分支
 

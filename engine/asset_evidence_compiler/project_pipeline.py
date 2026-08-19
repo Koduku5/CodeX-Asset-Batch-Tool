@@ -397,6 +397,14 @@ def prepare_project(
     run = _run_identity(compilation, snapshot_rule_sources(skills_root))
     paths = initialize_asset_engine_layout(project)
     existing = _safe_json_file(paths.run)
+    if (not existing or existing.get("runId") != run["runId"]):
+        artifacts = _downstream_artifacts(project)
+        if artifacts:
+            raise ValueError(
+                "Existing visual specifications, workbook, registered assets or image state "
+                "blocks preparation of a different asset-engine run: "
+                + ", ".join(artifacts[:10])
+            )
     if existing and existing.get("runId") != run["runId"]:
         _clear_internal_database(paths)
         run["createdAt"] = _utc_now()
@@ -926,6 +934,13 @@ def _downstream_artifacts(project_root: Path) -> list[str]:
         str(path.relative_to(project_root))
         for path in project_root.glob("*.xlsx") if path.is_file() and not path.is_symlink()
     )
+    delivery_root = project_root / "输出"
+    if delivery_root.exists():
+        found.extend(
+            str(path.relative_to(project_root))
+            for path in delivery_root.rglob("*.xlsx")
+            if path.is_file() and not path.is_symlink()
+        )
     return sorted(set(found))
 
 

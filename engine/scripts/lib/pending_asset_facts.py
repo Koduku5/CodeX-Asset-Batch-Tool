@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import re
 
-from asset_coreference_contracts import UNSPECIFIED_VISUAL_SETTING
 from asset_record_validation import FACTION_CATEGORIES
+from delivery_validation_support import clean_text
 from pending_asset_contracts import fail
-from sync_episode_analysis import clean_text
+
+
+UNSPECIFIED_VISUAL_SETTING = "原文未提供当前候选可用于区分视觉形态的具体外观信息。"
 
 
 def _key(value: object) -> str:

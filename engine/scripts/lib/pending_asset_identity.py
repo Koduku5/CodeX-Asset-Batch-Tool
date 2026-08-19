@@ -4,9 +4,15 @@ from __future__ import annotations
 
 import hashlib
 
-from asset_record_validation import ENTITY_ID_RE, valid_entity_id
+from asset_record_validation import (
+    ASSET_ID_PREFIXES,
+    CATEGORY_FILES,
+    ENTITY_ID_RE,
+    normalize,
+    valid_entity_id,
+)
+from delivery_validation_support import clean_text
 from pending_asset_contracts import fail
-from sync_episode_analysis import ASSET_ID_PREFIXES, clean_text
 
 
 def _entity_sequence(value: object) -> int:
@@ -132,3 +138,59 @@ def remap_pending_references(record: dict[str, object], mapping: dict[str, str])
                 old_id = clean_text(comparison.get("assetId"))
                 if old_id:
                     comparison["assetId"] = mapping.get(old_id, old_id)
+
+
+def ensure_asset_ids_unique(records: dict[str, list[dict[str, object]]]) -> None:
+    owners: dict[str, str] = {}
+    for group in records.values():
+        for record in group:
+            asset_id = clean_text(record.get("assetId"))
+            name = clean_text(record.get("assetName"))
+            prior = owners.get(asset_id)
+            if not asset_id or prior is not None:
+                fail(
+                    f"assetId 无效或重复：{asset_id or '<empty>'}"
+                    + (f" 同时分配给“{prior}”与“{name}”" if prior else "")
+                )
+            owners[asset_id] = name
+
+
+def ensure_no_exact_identity_conflicts(
+    records: dict[str, list[dict[str, object]]],
+) -> None:
+    grouped = (
+        ("角色/生物/群演", [
+            *records["characters"], *records["creatures"], *records["extras"],
+        ]),
+        ("场景", records["scenes"]),
+        ("道具", records["props"]),
+    )
+    for label, group in grouped:
+        owners: dict[str, str] = {}
+        for record in group:
+            name = clean_text(record.get("assetName"))
+            token = normalize(name)
+            if not token:
+                continue
+            prior = owners.get(token)
+            if prior is not None:
+                fail(
+                    f"{label}规范名称冲突：“{name}”与“{prior}”使用相同 assetName。"
+                    "请人工明确选择不同规范名称。"
+                )
+            owners[token] = name
+
+
+def ensure_order_unique(records: dict[str, list[dict[str, object]]]) -> None:
+    for category, group in records.items():
+        owners: dict[tuple[int, int], str] = {}
+        for record in group:
+            name = clean_text(record.get("assetName"))
+            key = (int(record["firstRequiredEpisode"]), int(record["firstRequiredOrder"]))
+            prior = owners.get(key)
+            if prior is not None:
+                fail(
+                    f"{CATEGORY_FILES[category]}：第{key[0]}集 firstRequiredOrder={key[1]} "
+                    f"同时分配给“{prior}”与“{name}”"
+                )
+            owners[key] = name

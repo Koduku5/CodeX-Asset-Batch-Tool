@@ -17,13 +17,8 @@ from asset_record_validation import (  # noqa: E402
     same_subject_form_family,
     validate_asset_structure,
 )
-from episode_asset_merge import (  # noqa: E402
-    EpisodeAssetMergeError,
-    assign_asset_ids,
-    ensure_no_exact_identity_conflicts,
-    merge_by_name,
-)
-from sync_episode_analysis import UserError, validate_asset_record  # noqa: E402
+from pending_asset_contracts import UserError, validate_asset_record  # noqa: E402
+from pending_asset_identity import ensure_no_exact_identity_conflicts  # noqa: E402
 
 
 def asset(
@@ -130,7 +125,7 @@ class AssetEntityIdTests(unittest.TestCase):
                 ),
             ],
         }
-        with self.assertRaises(EpisodeAssetMergeError):
+        with self.assertRaises(UserError):
             ensure_no_exact_identity_conflicts(canonical_collision)
 
     def test_legacy_agent_input_cannot_supply_entity_id_but_registry_can_read_it(self) -> None:
@@ -160,30 +155,6 @@ class AssetEntityIdTests(unittest.TestCase):
                 require_asset_id=True,
                 allow_entity_id=True,
             )
-
-    def test_legacy_update_preserves_script_owned_entity_id(self) -> None:
-        existing_record = asset(
-            "韩烈（常服造型）", "CHAR-001-EP1", "ENTITY-000001",
-        )
-        incoming_record = asset("韩烈（常服造型）", "CHAR-001-EP1")
-        existing = {
-            "characters": [existing_record],
-            "creatures": [], "extras": [], "scenes": [], "props": [],
-        }
-        incoming = {
-            "characters": [incoming_record],
-            "creatures": [], "extras": [], "scenes": [], "props": [],
-        }
-
-        assign_asset_ids(existing, incoming)
-        self.assertEqual(incoming_record["entityId"], "ENTITY-000001")
-        merged = merge_by_name(existing["characters"], incoming["characters"])
-        self.assertEqual(merged[0]["entityId"], "ENTITY-000001")
-
-        forged = dict(incoming_record, entityId="ENTITY-000002")
-        with self.assertRaises(EpisodeAssetMergeError):
-            merge_by_name(existing["characters"], [forged])
-
 
 if __name__ == "__main__":
     unittest.main()

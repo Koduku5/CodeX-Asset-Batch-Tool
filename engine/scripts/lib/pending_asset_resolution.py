@@ -25,7 +25,10 @@ from pending_asset_episode import (
 )
 from pending_asset_identity import (
     compact_asset_ids,
+    ensure_asset_ids_unique,
     ensure_entity_ids,
+    ensure_no_exact_identity_conflicts,
+    ensure_order_unique,
     next_entity_id,
     next_temporary_id,
     remap_pending_references,
@@ -38,12 +41,7 @@ from pending_asset_targets import (
     resolve_target,
     target_reference,
 )
-from sync_episode_analysis import (
-    clean_text,
-    ensure_asset_ids_unique,
-    ensure_no_exact_identity_conflicts,
-    ensure_order_unique,
-)
+from delivery_validation_support import clean_text
 
 
 def apply_staged_decisions(

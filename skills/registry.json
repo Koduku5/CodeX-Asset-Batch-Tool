@@ -2,19 +2,9 @@
   "version": 1,
   "skills": {
     "ka-episode-asset-analysis": {
-      "revision": 21,
+      "revision": 22,
       "entry": ".agents/skills/ka-episode-asset-analysis/SKILL.md",
-      "sha256": "b301da3cea3bb711ea982289c2301d66e65417b9eeadac8f54c1b66551f6fca8"
-    },
-    "ka-cross-episode-identity-recall": {
-      "revision": 5,
-      "entry": ".agents/skills/ka-cross-episode-identity-recall/SKILL.md",
-      "sha256": "c6eb69e3a620cf5d41bdba6158ed96b2c308a5acb9380fdb9219c8c94780b5b9"
-    },
-    "ka-asset-identity-visual-resolution": {
-      "revision": 4,
-      "entry": ".agents/skills/ka-asset-identity-visual-resolution/SKILL.md",
-      "sha256": "701a4e13ddc74a44b3ef18e36b5138f4f7f025e551650097cb1590cc7e1894b3"
+      "sha256": "20284fa527a78dfcbc5c20b659e6de7bc8b2df2ebf452bf373ce07138bcec0ef"
     },
     "ka-world-overview-synthesis": {
       "revision": 3,

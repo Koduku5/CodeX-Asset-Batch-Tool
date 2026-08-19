@@ -39,12 +39,10 @@ const makeProjectRoot = async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'ka-pipeline-task-'));
   await Promise.all([
     mkdir(path.join(root, 'assets', '图片生成', 'prompts', 'modifiers'), { recursive: true }),
-    mkdir(path.join(root, 'assets', '剧本分析'), { recursive: true }),
     mkdir(path.join(root, '输出'), { recursive: true })
   ]);
   await Promise.all([
     writeFile(path.join(root, 'assets', '图片生成', 'prompts', 'catalog.json'), '{}\n', 'utf8'),
-    writeFile(path.join(root, 'assets', '剧本分析', '候选召回规则.json'), '{}\n', 'utf8'),
     writeFile(path.join(root, 'assets', '图片生成', 'prompts', 'modifiers', 'condition-modules-v1.json'), '{}\n', 'utf8'),
     writeFile(path.join(root, '输出', '剧本资产制表.xlsx'), 'test workbook', 'utf8')
   ]);

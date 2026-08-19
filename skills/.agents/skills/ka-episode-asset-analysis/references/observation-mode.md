@@ -1,6 +1,6 @@
-# 新引擎 Observation 规则（`engineMode: evidence_observation`）
+# Observation 高召回与 Wire V2 规则
 
-本 reference 仅供新引擎的事实账本调用使用。它不取代旧候选资产模式的四份分类 reference；旧模式仍按原规则运行。
+本 reference 是当前资产引擎唯一的剧本事实观察合同。四份分类 reference 只提供类别词义、命名和视觉维度；其中的独立制作门槛不得用于过滤本事实账本。
 
 ## 目标与边界
 
@@ -27,14 +27,13 @@
 - 仅知道“有一队人”“有人经过”或成员无法按原文区分时，只建立群体体系 subject；不得凭人数、队形或推测虚构成员实例。
 - 相同制服、岗位或可替换性不构成删除可见实例的理由；它们只影响后续是否合并制作为同一个 `extra` 资产。
 
-## 紧凑回执模式
+## Wire V2 紧凑回执
 
-- 当调用参数为 `engineMode: evidence_observation_delta` 时，block 只以输入中方括号里的正整数序号引用，写入 `blockOrdinals`；不得重新输出完整 blockId。
-- `coverage`、`sceneId`、首次顺序、`requiresIndependentReference`、`productionReason` 由本地解析器补齐，因此不应输出。除明确不能判断的 block 序号外，所有 block 默认已处理。
-- 一个主体只输出一次 observation；其 appearance、视觉事实、别名与身份锚点嵌入该 observation。不要重复主体总证据；确有仅表明该主体被提到但无其他结构化事实的 block 才写 `mentionBlockOrdinals`。
+- 当前调用固定为 `engineMode: observation_delta_v2`。block 只以输入中方括号里的正整数序号引用；不得重新输出完整 block ID。
+- `coverage`、scene、首次顺序、`requiresIndependentReference`、`productionReason` 和可从原文恢复的陈述由本地解析器补齐，因此不应输出。
+- 一个主体只输出一次 observation；appearance、视觉事实、别名与身份锚点嵌入该 observation。不要重复主体总证据。
 - 若满足“可见实例优先”，先输出群体体系 observation，再按原文可区分顺序输出各实例 observation，并为每个实例输出 `member_of` relation；不得把多个实例压成一个带人数名称的 subject。
-- 紧凑模式不改变召回标准：直接可见的主体、物件、服装、容器、固定设施与空间仍必须有 direct/clear_media appearance。它只是将可确定的机械字段下放给本地代码。
-- 当调用参数为 `engineMode: observation_delta_v2` 时，调用方的 wire schema 使用缩写键；只按 schema 填写。`b` 是 block 序号数组，`q` 是最短可比较原文短语。事实、关系、变化只输出其类型/谓词、主体键和 `b`，不得复述原文；本地会使用对应 block 原文回填 statement。排除项只输出名称与 `b`，理由由本地审计层补齐。
+- 调用方的 wire schema 使用缩写键；只按 schema 填写。`b` 是 block 序号数组，`q` 是最短可比较原文短语。事实、关系、变化只输出其类型/谓词、主体键和 `b`，不得复述原文；本地会使用对应 block 原文回填 statement。排除项只输出名称与 `b`，理由由本地审计层补齐。
 - v2 的每个 observation 必须在 `m` 记录至少一个直接支持其存在或提及的 block 序号；没有证据、appearance、事实或关系支撑的空 subject 不得输出。`m` 是支持证据，不代表必须是 mentioned presence。
 - v2 中 `f.s` 非空时必须引用已输出的 observation `k`。只有纯全局世界事实才写 `f.s: null`；提及或声音主体若需要承载身份事实，建立无 appearance 的 observation，并以 `m` 给出其提及证据。
 

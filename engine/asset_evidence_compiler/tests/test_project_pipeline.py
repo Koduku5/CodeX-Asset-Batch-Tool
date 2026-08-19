@@ -66,6 +66,23 @@ class ProjectPipelineTest(unittest.TestCase):
             self.assertTrue(inputs["items"][0]["prompt"])
             self.assertEqual(inputs["items"][0]["outputSchema"]["type"], "object")
 
+    def test_prepare_rejects_a_new_run_when_workbook_exists(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            project = self._project(Path(temporary))
+            prepared = prepare_project(project)
+            workbook = project / "输出" / "剧本资产制表.xlsx"
+            workbook.parent.mkdir(parents=True)
+            workbook.write_bytes(b"existing-workbook")
+            source = project / "剧本" / "demo.md"
+            source.write_text(source.read_text(encoding="utf-8") + "△新增镜头。\n", encoding="utf-8")
+
+            with self.assertRaisesRegex(ValueError, "blocks preparation"):
+                prepare_project(project)
+
+            paths = asset_engine_paths(project)
+            run = json.loads(paths.run.read_text(encoding="utf-8"))
+            self.assertEqual(run["runId"], prepared["runId"])
+
     def test_one_packet_runs_through_formal_publication(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             project = self._project(Path(temporary))

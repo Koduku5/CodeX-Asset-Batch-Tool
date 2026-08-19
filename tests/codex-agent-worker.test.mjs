@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -10,15 +10,12 @@ import {
   CODEX_AGENT_ACTIONS,
   CodexAgentWorkerError,
   readCodexModelLabel,
-  reconcileAnalysisAssetIdentities,
   runCodexAgentAction,
   runCodexAgentWorkerCli,
   sanitizeAgentText,
-  SOFTWARE_EPISODE_ASSET_SKILL_PATH,
   SOFTWARE_SKILLS_REGISTRY_PATH
 } from '../src/server/codex-agent-worker.mjs';
 import { EMPTY_WORLD_OVERVIEW_CONTENT } from '../src/server/codex-agent/build-world-overview.mjs';
-import { normalizeAnalysisProgress } from '../src/server/codex-agent/analysis-progress.mjs';
 import { inspectSoftwareSkills } from '../src/server/codex-agent/software-skill-integrity.mjs';
 import { createCodexThreadRunner } from '../src/server/codex-agent/thread-runner.mjs';
 import { classifyRuntimeError } from '../src/server/codex-agent/worker-runtime.mjs';
@@ -32,31 +29,9 @@ import {
 const WORKER_PATH = fileURLToPath(new URL('../src/server/codex-agent-worker.mjs', import.meta.url));
 const SOFTWARE_SKILLS_SOURCE_ROOT = fileURLToPath(new URL('../skills/', import.meta.url));
 const SOFTWARE_SCRIPTS_ROOT = fileURLToPath(new URL('../engine/scripts/', import.meta.url));
-const EPISODE_WRITER_PATH = fileURLToPath(new URL('../engine/scripts/pipeline/write_episode_analysis.py', import.meta.url));
-const PYTHON_TEST_EXECUTABLE = process.env.KA_TEST_PYTHON_EXECUTABLE || 'python';
-const PYTHON_TEST_ENV = { ...process.env, PYTHONDONTWRITEBYTECODE: '1' };
 const EPISODE_ASSET_REFERENCE_FILES = [
-  'characters-extras.md', 'creatures.md', 'scenes.md', 'props.md'
+  'characters-extras.md', 'creatures.md', 'scenes.md', 'props.md', 'observation-mode.md'
 ];
-
-test('legacy pending-review residual progress normalizes to a completed residual round', () => {
-  const legacyProgress = {
-    analysisProtocolVersion: 2,
-    discoveredEpisodes: [1],
-    completedEpisodes: [1],
-    candidateCompletedEpisodes: [1],
-    currentEpisode: null,
-    residualStatus: 'pending_review',
-    residualCaseTotal: 1,
-    residualCompletedCaseCount: 1
-  };
-  const progress = normalizeAnalysisProgress(legacyProgress);
-  assert.equal(progress.residualStatus, 'complete');
-  assert.throws(
-    () => normalizeAnalysisProgress({ ...legacyProgress, residualCompletedCaseCount: 0 }),
-    (error) => error?.code === 'ANALYSIS_PROGRESS_INVALID'
-  );
-});
 
 test('worker requires the replacement asset-engine bridge to be callable', async () => {
   await assert.rejects(
@@ -265,7 +240,7 @@ test('native semantic Skill bundles are integrity-bound without exposing Skill t
   );
 });
 
-test('strict candidate threads only permit the native episode Skill bundle reads', async () => {
+test('strict Observation threads only permit the native episode Skill bundle reads', async () => {
   const workingDirectory = path.resolve('skills');
   const skillPath = path.join(
     workingDirectory, '.agents', 'skills', 'ka-episode-asset-analysis', 'SKILL.md'
@@ -295,7 +270,7 @@ test('strict candidate threads only permit the native episode Skill bundle reads
             assert.match(taskPrompt, /不要执行任何命令、调用工具/u);
             assert.match(taskPrompt, /\n\nuse 当前任务已装填的原生 Skill test\n\n<native-skill-resources-json>/u);
             assert.doesNotMatch(taskPrompt, /\$ka-episode-asset-analysis/u);
-            assert.match(taskPrompt, /# 单集剧本资产分析/u);
+            assert.match(taskPrompt, /# 剧本资产事实观察（Wire V2）/u);
             assert.match(taskPrompt, /references\/characters-extras\.md/u);
             return ({
             events: (async function* () {
@@ -321,7 +296,7 @@ test('strict candidate threads only permit the native episode Skill bundle reads
       prompt: 'use $ka-episode-asset-analysis test',
       outputSchema: { type: 'object', properties: {}, required: [], additionalProperties: false },
       sandboxMode: 'read-only',
-      strictCoreference: true,
+      strictAssetEngine: true,
       workingDirectory,
       strictSkillReadPath: skillPath,
       strictSkillReferencePaths: referencePaths
@@ -383,92 +358,12 @@ test('strict candidate threads only permit the native episode Skill bundle reads
   assert.equal(await runWithCommands([batchedReadCommand]), '{}');
 });
 
-test('identity and visual-form threads must read their dedicated Skill', async () => {
-  const workingDirectory = path.resolve('skills');
-  const skillPath = path.join(
-    workingDirectory, '.agents', 'skills', 'ka-asset-identity-visual-resolution', 'SKILL.md'
-  );
-  const referencePath = path.join(
-    workingDirectory, '.agents', 'skills', 'ka-asset-identity-visual-resolution',
-    'references', 'characters-extras.md'
-  );
-  const runWithCommands = async (commands) => {
-    const runThread = createCodexThreadRunner({
-      projectRoot: workingDirectory,
-      runtimeConfig: null,
-      signal: new AbortController().signal,
-      retryLimit: 1,
-      abort: () => {},
-      getAbortError: () => null,
-      resetIdleTimer: () => {},
-      emitProgress: () => {}
-    });
-    return runThread({
-      codex: {
-        startThread: () => ({
-          runStreamed: async () => ({
-            events: (async function* () {
-              yield { type: 'thread.started' };
-              yield { type: 'turn.started' };
-              yield { type: 'item.completed', item: { type: 'agent_message', text: 'too early' } };
-              for (const command of commands) {
-                yield {
-                  type: 'item.completed',
-                  item: { type: 'command_execution', status: 'completed', command }
-                };
-              }
-              yield { type: 'item.completed', item: { type: 'agent_message', text: '{}' } };
-              yield { type: 'turn.completed' };
-            })()
-          })
-        })
-      },
-      prompt: 'test',
-      outputSchema: { type: 'object', properties: {}, required: [], additionalProperties: false },
-      sandboxMode: 'read-only',
-      strictCoreference: true,
-      workingDirectory,
-      strictSkillReadPath: skillPath,
-      strictSkillReferencePaths: [referencePath],
-      strictSkillLabel: '主体身份与视觉形态分组',
-      strictSkillErrorPrefix: 'IDENTITY_VISUAL_RESOLUTION_SKILL'
-    });
-  };
-
-  assert.equal(await runWithCommands([]), '{}');
-  await assert.rejects(
-    runWithCommands(['Get-ChildItem']),
-    (error) => error instanceof CodexAgentWorkerError
-      && error.code === 'IDENTITY_VISUAL_RESOLUTION_SKILL_COMMAND_ATTEMPT'
-  );
-  assert.equal(
-    await runWithCommands([
-      `Get-Content -LiteralPath '${skillPath}' -Raw`,
-      `Get-Content -LiteralPath '${referencePath}' -Raw`
-    ]),
-    '{}'
-  );
-});
-
 const episodeAnalysis = (episode = 1) => ({
   source: 'screenplay.docx',
   episode,
   scriptAnalysis: [],
   assets: { characters: [], creatures: [], extras: [], scenes: [], props: [] },
   exclusions: [{ item: '本集检查', reason: '测试夹具没有需要登记的记录' }]
-});
-
-const sdkExtraAsset = (overrides = {}) => ({
-  assetId: null,
-  assetName: '测试群演',
-  productionNotes: '完整制作说明',
-  faction: '测试组织｜测试群体',
-  scriptSetting: '剧本明确设定',
-  inferenceBasis: '可复核推演依据',
-  aliases: [],
-  firstRequiredEpisode: 1,
-  firstRequiredOrder: 1,
-  ...overrides
 });
 
 const standardEvents = async function* (
@@ -517,89 +412,6 @@ const standardEvents = async function* (
   yield { type: 'turn.completed', usage: { input_tokens: 100, output_tokens: 20, reasoning_output_tokens: 10 } };
 };
 
-const candidateRecord = ({
-  name = '角色甲', episode = 1, category = 'characters', faction = '本地｜测试'
-} = {}) => ({
-  nameClaims: [{
-    text: name,
-    role: 'primary',
-    evidenceBlockIds: [`EP${String(episode).padStart(4, '0')}-B00001`]
-  }],
-  visualEvidenceMode: 'explicit',
-  scriptSetting: `${name}在第${episode}集实际出现。`,
-  evidenceBlockIds: [`EP${String(episode).padStart(4, '0')}-B00001`],
-  firstRequiredOrder: 1,
-  ...(['characters', 'creatures', 'extras'].includes(category) ? { faction } : {})
-});
-
-const candidateEnvelope = ({
-  episode = 1, source = 'mini.txt', category = 'characters', record = candidateRecord({ episode, category })
-} = {}) => ({
-  source,
-  episode,
-  scriptAnalysis: [],
-  candidates: {
-    characters: [], creatures: [], extras: [], scenes: [], props: [],
-    [category]: [record]
-  },
-  exclusions: []
-});
-
-const candidateEvents = async function* (
-  analysis,
-  skillPath = SOFTWARE_EPISODE_ASSET_SKILL_PATH
-) {
-  yield { type: 'thread.started', thread_id: 'candidate-thread-private' };
-  yield { type: 'turn.started' };
-  const readPaths = [
-    skillPath,
-    ...EPISODE_ASSET_REFERENCE_FILES.map(
-      (filename) => path.join(path.dirname(skillPath), 'references', filename)
-    )
-  ];
-  for (const readPath of readPaths) {
-    yield {
-      type: 'item.completed',
-      item: {
-        type: 'command_execution',
-        status: 'completed',
-        command: `Get-Content -LiteralPath '${readPath.replaceAll("'", "''")}' -Raw`
-      }
-    };
-  }
-  yield {
-    type: 'item.completed',
-    item: {
-      type: 'agent_message',
-      text: JSON.stringify({
-        completed: true,
-        action: 'extract-episode-candidates',
-        summary: '候选提取完成',
-        processedCount: 1,
-        analysis
-      })
-    }
-  };
-  yield { type: 'turn.completed', usage: {} };
-};
-
-const analysisProgress = ({ discovered = [1], completed = [], currentEpisode = null } = {}) => ({
-  discoveredEpisodes: discovered,
-  completedEpisodes: completed,
-  currentEpisode,
-  currentSessionToken: currentEpisode === null ? null : 'private-session-token'
-});
-
-const analysisProgressSequence = (...states) => {
-  let index = 0;
-  return async () => {
-    if (index >= states.length) throw new Error('unexpected analysis progress read');
-    const state = states[index];
-    index += 1;
-    return state;
-  };
-};
-
 const analysisRuntime = (calls = []) => ({
   prepareAnalysisEpisode: async (input) => { calls.push(['prepare', input.episode, input.resume]); },
   commitAnalysisEpisode: async (input) => { calls.push(['commit', input.episode, input.analysis]); },
@@ -611,59 +423,6 @@ const analysisRuntime = (calls = []) => ({
     records: [{ item: '测试事实', content: '测试世界观事实' }]
   }),
   commitWorldOverview: async () => {}
-});
-
-test('fixed episode writer binds source to the active episode snapshot before atomic write', async (context) => {
-  const root = await createProject(context);
-  const cache = path.join(root, 'cache');
-  await mkdir(path.join(cache, '单集原文'), { recursive: true });
-  await Promise.all([
-    writeFile(path.join(cache, '阅读进度.json'), JSON.stringify({
-      status: 'in_progress', currentEpisode: 1, currentSessionToken: 'fixed-token'
-    }), 'utf8'),
-    writeFile(path.join(cache, '.pipeline.lock'), JSON.stringify({
-      kind: 'analysis_episode', key: 'episode:1', token: 'fixed-token'
-    }), 'utf8'),
-    writeFile(path.join(cache, '单集原文', '第001集.json'), JSON.stringify({
-      source: 'screenplay.docx', episode: 1
-    }), 'utf8')
-  ]);
-  const analysis = episodeAnalysis(1);
-  const written = spawnSync(PYTHON_TEST_EXECUTABLE, [EPISODE_WRITER_PATH, root, '1'], {
-    input: JSON.stringify(analysis), encoding: 'utf8', timeout: 5000, env: PYTHON_TEST_ENV
-  });
-  assert.equal(written.status, 0, written.stderr);
-  assert.deepEqual(
-    JSON.parse(await readFile(path.join(cache, '单集分析', '第001集.json'), 'utf8')),
-    analysis
-  );
-
-  const rebound = spawnSync(PYTHON_TEST_EXECUTABLE, [EPISODE_WRITER_PATH, root, '1'], {
-    input: JSON.stringify({ ...analysis, source: './cache/单集原文/第001集.json' }),
-    encoding: 'utf8',
-    timeout: 5000,
-    env: PYTHON_TEST_ENV
-  });
-  assert.equal(rebound.status, 0, rebound.stderr);
-  assert.deepEqual(
-    JSON.parse(await readFile(path.join(cache, '单集分析', '第001集.json'), 'utf8')),
-    analysis
-  );
-
-  await writeFile(
-    path.join(cache, '单集原文', '第001集.json'),
-    JSON.stringify({ source: null, episode: 1 }),
-    'utf8'
-  );
-  const invalidRawMetadata = spawnSync(PYTHON_TEST_EXECUTABLE, [EPISODE_WRITER_PATH, root, '1'], {
-    input: JSON.stringify(analysis), encoding: 'utf8', timeout: 5000, env: PYTHON_TEST_ENV
-  });
-  assert.equal(invalidRawMetadata.status, 1);
-  assert.notEqual(invalidRawMetadata.stderr.trim(), '');
-  assert.deepEqual(
-    JSON.parse(await readFile(path.join(cache, '单集分析', '第001集.json'), 'utf8')),
-    analysis
-  );
 });
 
 test('Codex model label reports only an explicit top-level CLI model', async () => {
@@ -1325,45 +1084,6 @@ test('world overview retries only a formal quality rejection and commits the cor
   assert.match(prompts[1], /世界观总览根据原子事实说明/u);
   assert.doesNotMatch(prompts.join('\n'), /worldOverview 字段只能直接陈述|被正式质量校验拒绝/u);
   assert.equal(progressMessages.some((message) => /自动修订（2\/2）/u.test(message)), true);
-});
-
-test('fixed worker restores immutable identity fields for an exact existing asset name', () => {
-  const analysis = episodeAnalysis(37);
-  analysis.assets.scenes = [{
-    assetName: '庆大中心食堂大厅', scriptSetting: '第 37 集补充的完整场景事实',
-    aliases: ['食堂公共区域'], firstRequiredEpisode: 37, firstRequiredOrder: 1
-  }];
-  const reconciled = reconcileAnalysisAssetIdentities(analysis, { scenes: [{
-    assetId: 'SCENE-020-EP36', assetName: '庆大中心食堂大厅',
-    firstRequiredEpisode: 36, firstRequiredOrder: 1
-  }] });
-  assert.deepEqual(reconciled.assets.scenes[0], {
-    ...analysis.assets.scenes[0], assetId: 'SCENE-020-EP36', firstRequiredEpisode: 36, firstRequiredOrder: 1
-  });
-  assert.equal(analysis.assets.scenes[0].firstRequiredEpisode, 37);
-});
-
-test('identity reconciliation rejects names that collapse onto one cumulative asset', () => {
-  const analysis = episodeAnalysis(37);
-  analysis.assets.scenes = [
-    {
-      assetId: 'SCENE-020-EP36', assetName: '食堂旧称', scriptSetting: '旧称命中的更新',
-      aliases: [], firstRequiredEpisode: 36, firstRequiredOrder: 1
-    },
-    {
-      assetName: '庆大中心食堂大厅', scriptSetting: '规范名称命中的更新',
-      aliases: [], firstRequiredEpisode: 37, firstRequiredOrder: 2
-    }
-  ];
-  assert.throws(
-    () => reconcileAnalysisAssetIdentities(analysis, { scenes: [{
-      assetId: 'SCENE-020-EP36', assetName: '庆大中心食堂大厅',
-      firstRequiredEpisode: 36, firstRequiredOrder: 1
-    }] }),
-    (error) => error instanceof CodexAgentWorkerError
-      && error.code === 'INVALID_AGENT_RESULT'
-      && /assetName 重复/u.test(error.message)
-  );
 });
 
 test('an empty condition registry commits one empty selection per queue item without starting SDK', async (context) => {

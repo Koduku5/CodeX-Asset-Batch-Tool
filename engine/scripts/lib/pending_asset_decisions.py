@@ -18,7 +18,7 @@ from pending_asset_resolution import apply_staged_decisions
 from pipeline_protocol import recover_pending_transaction, transactional_commit_json
 from project_storage_layout import screenplay_storage_paths
 from screenplay_storage_layout import resolve_screenplay_cache_root
-from sync_episode_analysis import clean_text
+from delivery_validation_support import clean_text
 
 
 DECISION_FIELDS = {

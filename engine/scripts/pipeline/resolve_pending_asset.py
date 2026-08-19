@@ -26,7 +26,7 @@ from pipeline_protocol import (  # noqa: E402
     acquire_pipeline_lock,
     release_pipeline_lock,
 )
-from asset_coreference_storage import CoreferenceStorageError  # noqa: E402
+from pending_asset_alias_ledger import PendingAliasLedgerError  # noqa: E402
 from pending_asset_contracts import (  # noqa: E402
     UserError,
     fail,
@@ -35,7 +35,7 @@ from pending_asset_contracts import (  # noqa: E402
 from pending_asset_decisions import (  # noqa: E402
     submit_decision,
 )
-from sync_episode_analysis import clean_text  # noqa: E402
+from delivery_validation_support import clean_text  # noqa: E402
 from source_manifest_protocol import (  # noqa: E402
     UserError as SourceUserError,
     build_source_manifest,
@@ -103,7 +103,7 @@ if __name__ == "__main__":
     try:
         main()
     except (
-        UserError, SourceUserError, CoreferenceStorageError, ProtocolError,
+        UserError, SourceUserError, PendingAliasLedgerError, ProtocolError,
         ReviewResolutionError,
     ) as exc:
         print(f"错误：待确认资产处理失败：{exc}", file=sys.stderr)

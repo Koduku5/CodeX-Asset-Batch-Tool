@@ -17,6 +17,7 @@ import pending_asset_resolution as MODULE  # noqa: E402
 import pending_asset_decisions as DECISION_MODULE  # noqa: E402
 from pending_asset_contracts import canonical_sha256, pending_revision  # noqa: E402
 from pending_asset_facts import merge_pending_draft_facts  # noqa: E402
+from project_storage_layout import screenplay_storage_paths  # noqa: E402
 import pipeline_protocol  # noqa: E402
 import pipeline_transaction_protocol  # noqa: E402
 
@@ -45,7 +46,7 @@ def write_json(path, value):
 
 
 def alias_ledger_path(cache):
-    return cache / "身份消解" / "账本" / "别名称呼.json"
+    return screenplay_storage_paths(cache).coreference_alias_ledger
 
 
 class PendingAssetResolutionTests(unittest.TestCase):

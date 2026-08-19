@@ -39,7 +39,7 @@ const createFixture = async (t, options = {}) => {
   await mkdir(join(packageRoot, 'scripts', 'pipeline'), { recursive: true });
   await mkdir(join(packageRoot, 'references'), { recursive: true });
   await writeFile(join(packageRoot, 'assets', 'prompts', 'catalog.json'), '{"schemaVersion":1}\n');
-  await writeFile(join(packageRoot, 'scripts', 'pipeline', 'extract_screenplay.py'), 'print("split")\n');
+  await writeFile(join(packageRoot, 'scripts', 'pipeline', 'asset_engine.py'), 'print("prepare")\n');
   await writeFile(join(packageRoot, 'SKILL.md'), '# Isolated project instructions\n');
   await writeFile(join(packageRoot, 'references', 'asset-rules.md'), '# Asset rules\n');
   const workspace = createSoftwareWorkspace({ softwareRoot, packageRoot, ...options });
@@ -430,7 +430,7 @@ test('runtime materialization keeps one software script root and removes project
   assert.equal(await lstat(join(alpha.projectRoot, 'scripts')).catch(() => null), null);
   assert.equal(await lstat(join(beta.projectRoot, 'scripts')).catch(() => null), null);
 
-  const stableScriptPath = join(alphaRuntime.scriptsRoot, 'pipeline', 'extract_screenplay.py');
+  const stableScriptPath = join(alphaRuntime.scriptsRoot, 'pipeline', 'asset_engine.py');
   const stableScriptBefore = await lstat(stableScriptPath);
   await new Promise((resolve) => setTimeout(resolve, 25));
   await fixture.workspace.materializeProjectRuntime(alpha.projectId);
@@ -444,7 +444,7 @@ test('runtime materialization keeps one software script root and removes project
   const betaCatalog = join(beta.projectRoot, 'assets', 'prompts', 'catalog.json');
   await writeFile(alphaCatalog, '{"project":"alpha"}\n');
   assert.equal(await readFile(betaCatalog, 'utf8'), '{"schemaVersion":1}\n');
-  assert.equal(await readFile(stableScriptPath, 'utf8'), 'print("split")\n');
+  assert.equal(await readFile(stableScriptPath, 'utf8'), 'print("prepare")\n');
 
   await writeFile(join(fixture.workspace.paths.sharedAssetsRoot, 'prompts', 'catalog.json'), '{"shared":2}\n');
   await writeFile(join(alpha.cacheRoot, 'user-state.json'), '{"keep":true}\n');
@@ -495,16 +495,16 @@ test('runtime materialization removes recovered legacy project-script replacemen
   await mkdir(stageRoot, { recursive: true });
   await writeFile(join(stageRoot, 'partial.txt'), 'partial\n', 'utf8');
   await writeFile(
-    join(fixture.packageRoot, 'scripts', 'pipeline', 'extract_screenplay.py'),
-    'print("split-v2")\n',
+    join(fixture.packageRoot, 'scripts', 'pipeline', 'asset_engine.py'),
+    'print("prepare-v2")\n',
     'utf8'
   );
 
   await fixture.workspace.materializeProjectRuntime(project.projectId);
 
   assert.equal(
-    await readFile(join(runtime.scriptsRoot, 'pipeline', 'extract_screenplay.py'), 'utf8'),
-    'print("split-v2")\n'
+    await readFile(join(runtime.scriptsRoot, 'pipeline', 'asset_engine.py'), 'utf8'),
+    'print("prepare-v2")\n'
   );
   assert.equal(await lstat(legacyScriptsRoot).catch(() => null), null);
   assert.equal(await lstat(backupRoot).catch(() => null), null);

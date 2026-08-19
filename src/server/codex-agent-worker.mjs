@@ -27,7 +27,6 @@ import {
 import {
   parseAgentJson,
   parseFinalResult,
-  reconcileAnalysisAssetIdentities,
   validateSchemaValue
 } from './codex-agent/result-validation.mjs';
 import {
@@ -35,7 +34,7 @@ import {
   SOFTWARE_ASSET_VISUAL_SPEC_SKILL_PATH,
   SOFTWARE_EPISODE_ASSET_SKILL_PATH,
   SOFTWARE_SKILLS_REGISTRY_PATH,
-  inspectV3SoftwareSkills,
+  inspectAssetEngineSoftwareSkills,
   inspectSoftwareSkills,
   verifySoftwareSkills
 } from './codex-agent/software-skill-integrity.mjs';
@@ -60,7 +59,7 @@ import {
 
 export {
   CODEX_AGENT_ACTIONS, CodexAgentWorkerError, SOFTWARE_ASSET_VISUAL_SPEC_SKILL_PATH,
-  SOFTWARE_EPISODE_ASSET_SKILL_PATH, SOFTWARE_SKILLS_REGISTRY_PATH, readCodexModelLabel, reconcileAnalysisAssetIdentities, sanitizeAgentText
+  SOFTWARE_EPISODE_ASSET_SKILL_PATH, SOFTWARE_SKILLS_REGISTRY_PATH, readCodexModelLabel, sanitizeAgentText
 };
 
 export async function runCodexAgentAction(input, {
@@ -105,7 +104,7 @@ export async function runCodexAgentAction(input, {
     );
   }
   const softwareSkills = request.action === 'analyze-screenplay'
-    ? await inspectV3SoftwareSkills(softwareSkillsRegistryPath)
+    ? await inspectAssetEngineSoftwareSkills(softwareSkillsRegistryPath)
     : await inspectSoftwareSkills(softwareSkillsRegistryPath);
   if (!isOutside(projectRoot, softwareSkills.skillsRoot)
     || !isOutside(softwareSkills.skillsRoot, projectRoot)) {

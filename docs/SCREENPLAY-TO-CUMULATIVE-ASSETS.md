@@ -1,81 +1,72 @@
-# 剧本拆分到累计资产装填：实际调用链
+# 剧本到正式累计资产：新引擎实际调用链
 
-本文只覆盖：剧本拆分 → 单集候选 → 跨集召回 → 身份与视觉形态分组 → 正式累计资产 → 世界观总览 → 单资产视觉规格装填。
+页面仍显示“剧本切分 → 资产分析 → 世界观总览 → 资产设定 → Excel 制表”。本页说明前两个阶段如何由新引擎实现，以及正式累计 JSON 如何继续服务现有下游。
 
-提示词分支分类、Excel、出图队列和图片生成不在本文边界内。
+## 公开入口与内部阶段
 
-## SDK 唯一出口
+| 页面/公开动作 | 当前实现 | 正式副作用 |
+|---|---|---|
+| 剧本切分 / `split` / `run-split-stage` | `asset_engine.py <project> prepare` | 写来源 manifest、兼容阅读进度和新引擎 run manifest；不写单集原文、分场、Packet 或 Prompt 文件 |
+| 资产分析 / `analyze-screenplay` / `run-analysis-stage` | `asset-extraction-action.mjs` 调度 Wire V2 与本地引擎阶段 | 完成后发布五类累计 JSON、世界事实、逐集正式结果、别名账本和待确认记录 |
+| 世界观总览 | 现有分页与总览动作 | 读取 `累计记录/世界观记录.json`，不读取 DuckDB |
+| 资产设定 | 现有视觉规格动作 | 只回填累计记录的 `productionNotes` 与 `inferenceBasis` |
+| Excel 制表及出图 | 现有校验、注册、队列和出图动作 | 继续只消费正式累计 JSON 和现有 receipt |
 
-所有模型调用最终只经过：
+## 新引擎纵向链路
 
-```js
-thread.runStreamed(prompt, { outputSchema, signal })
+1. `prepare`：直接读取项目 `剧本` 目录中的 DOCX、Markdown 和 TXT；确定性解析集、场、标题、动作、对白、说话人、位置、时间、可见性与稳定 block ID；处理重复/缺失集号及多文件连续重编号；生成稳定 Scene Packet 和确定性 run ID。
+2. `observation`：Agent 按 `observation_delta_v2` 只返回紧凑语义原子与数字证据序号。本地恢复完整 block/scene/顺序/coverage/陈述文本，严格拒绝越界、重复、空证据、错误 Packet 或悬空 subject 引用，然后事务写入 DuckDB。
+3. `exclusion-audit`：复查被误排除的可见本体，合法 promotion 回到账本，同时保留原 exclusion 与 promotion 来源。
+4. `identity`：增量计算所有兼容 subject pair；RapidFuzz、Splink 与确定性规则产生特征，NetworkX 只组连通组件，Agent 只处理歧义组件，CP-SAT 统一执行 must-link/cannot-link/硬冲突分区，并审计完全异名链。
+5. `visual-form`：在实体内部对全部 appearance 分区。稳定服装、身体、结构或空间布局差异可拆形态；姿势、光照、普通手持、临时污损与轻微状态不拆；mentioned/voice-only 进入 nonvisual sentinel。
+6. `production`：按 token 预算和关系组件小批处理，互斥路由到 character、creature、extra、scene、prop 或带原因排除。可见实例事实不会因合并制作而删除。
+7. `review`：身份、形态和制作歧义按组件生成客户可判断的案件。简单决定映射旧四种决定；复杂组件只接受服务端预先保存的 `caseOptionId`。
+8. `publish`：把最终 `(entity, form, route)` 投影为现有五类累计记录、逐集实际引用、世界事实、编号沿革、别名账本和待确认记录。新引擎内部字段不进入累计 JSON。
+
+## 并发、恢复与规则绑定
+
+- Scene Packet Agent 调用使用自适应并发池；验收固定并发 3。
+- Agent 调用可并发，DuckDB 提交通过进程内队列串行执行。
+- 每份回执绑定 `inputSha256`；提交前重新编译输入并核对。
+- 每个兼容 pair 最终必须具有 `SAME / DIFFERENT / RELATED / HUMAN` 审计终态，不使用 Top-K 截断。
+- 暂停保留已提交回执、pair、checkpoint 和计时；恢复只处理未提交或指纹失效项。
+- 新引擎运行清单固定 `ka-episode-asset-analysis`、全部 Observation references 与 `ka-world-overview-synthesis` 的完整 bundle SHA。
+
+## 存储边界
+
+新引擎内部状态只在：
+
+```text
+cache/asset-engine/
+├─ state/run.json
+├─ state/evidence.duckdb
+├─ state/evidence-fts.sqlite3
+├─ review/cases.json
+├─ review/decisions.json
+└─ runtime/
 ```
 
-实现位于 `src/server/codex-agent/thread-runner.mjs`。线程固定使用只读 sandbox、关闭网络和 Web 搜索、禁止审批，并在原生 Skill 任务中把工作目录固定为软件的 `skills` 目录。SDK 因此从 `skills/.agents/skills/` 原生发现 `$Skill`。模型只允许读取当前任务白名单中的 `SKILL.md` 和 reference；不能读项目文件、写文件或调用外部工具。
+正式数据只在 `cache/screenplay`：
 
-应用代码不会读取 `SKILL.md` 后把“Skill 原文”拼进 prompt。每次原生 Skill 调用的 `prompt` 只有一句完整调用意图（使用哪个 `$Skill`、处理下面哪种 JSON、按本次 `output schema` 返回）和一个当前 JSON；Skill 原文及其 reference 由 SDK 原生机制按需读取。
+```text
+元数据/                 来源 manifest 与阅读进度
+单集正式结果/           定稿后每集实际引用的正式累计资产
+累计记录/               世界观及角色/生物/群演/场景/道具 JSON、编号沿革
+身份消解/账本/          正式别名称呼账本
+待确认/                 当前人工确认记录
+世界观/ 视觉规格/ 出图/ 交付/   现有下游状态
+```
 
-`outputSchema` 是独立 SDK 参数。它只定义字段、类型、枚举、允许编号和结构边界，不承载资产判断规则。
+`cache/asset-engine` 不保存正式累计副本；`cache/asset-engine/published` 不存在。单集正式结果不是 Observation 输入或恢复 checkpoint。
 
-## 阶段调用表
+## 人工确认与失败关闭
 
-| 阶段 | 固定调度/准备 | 发给 SDK 的 prompt | 原生 Skill 规则源 | SDK 当前数据 | 固定校验/写盘 |
-|---|---|---|---|---|---|
-| 1. 剧本拆分 | `engine/scripts/pipeline/extract_screenplay.py` | 不调用 SDK | 无 | 无 | 原子写入 `单集原文/第NNN集.json`、阅读进度及初始累计文件 |
-| 2. 单集候选 | `src/server/codex-agent/screenplay-analysis-action.mjs` | `episode-candidate-prompt.mjs` | `ka-episode-asset-analysis/SKILL.md` + 4 个类别 reference | “使用 `$ka-episode-asset-analysis` 分析下面这一个单集 JSON，并按本次调用提供的 output schema 返回结果” + 当前单集 JSON | `write_episode_candidates.py` 校验并写候选检查点 |
-| 3. 跨集身份召回 | `prepare_semantic_bridge.py` + `screenplay-analysis-action.mjs` | `semantic-bridge-prompt.mjs` | `ka-cross-episode-identity-recall/SKILL.md` + 当前包涉及的类别 reference + `alias-claims.md` | “使用 `$ka-cross-episode-identity-recall` 分析下面这一个跨集身份线索 JSON，并按本次调用提供的 output schema 返回结果” + 当前 bridge JSON | `write_semantic_bridge_decision.py` 校验并写召回回执 |
-| 4. 身份与视觉形态分组 | `prepare_asset_coreference.py` + `screenplay-analysis-action.mjs` | `coreference-resolution-prompt.mjs` | `ka-asset-identity-visual-resolution/SKILL.md` + 当前案件类别 reference | “使用 `$ka-asset-identity-visual-resolution` 解析下面这一个资产身份与视觉形态判定 JSON，并按本次调用提供的 output schema 返回结果” + 当前 case JSON | `write_coreference_decision.py` 校验并写首轮回执 |
-| 5. 有界残余轮 | `prepare_residual_cases.py` + `screenplay-analysis-action.mjs` | 与阶段 4 相同 | 与阶段 4 相同 | 与阶段 4 完全相同的调用意图 + 当前 residual case JSON | `write_residual_coreference_decision.py`；最多这一轮 |
-| 6. 正式累计发布 | `finalize_asset_coreference.py` | 不调用 SDK | 无 | 无 | 分配正式 `entityId`/`assetId`，发布逐集投影、五类累计记录、待确认记录、别名/出场账本和世界观事实 |
-| 7. 世界观总览 | `page_world_records.py` + `codex-agent-worker.mjs` | `world-overview-prompt.mjs` | `ka-world-overview-synthesis/SKILL.md` | “使用 `$ka-world-overview-synthesis` 处理下面这一个世界观总览任务 JSON，并按本次调用提供的 output schema 返回结果” + 当前任务 JSON | `finalize_world_overview.py` 做正式质量校验并提交；拒绝时只允许一次同 Skill 修订 |
-| 8. 待确认资产人工裁决 | `pending-asset-service.mjs` + `resolve_pending_asset.py` | 不调用 SDK | 无 | 人工提交的独立、合并、新形态或排除决定 | 固定脚本校验来源、世界观和决定集版本，最终事务更新累计记录、逐集投影、别名/出场账本和待确认记录 |
-| 9. 单资产视觉规格装填 | `asset_visual_specs.py` + `codex-agent-worker.mjs` | `complete-asset-visual-specs.mjs` | `ka-asset-visual-specs/SKILL.md` + 当前资产类别 reference | “使用 `$ka-asset-visual-specs` 为下面这一个正式资产 JSON 生成视觉规格，并按本次调用提供的 output schema 返回结果” + 当前正式资产 JSON | 每项先暂存；全部完成且输入指纹未变时，事务写回累计记录的 `productionNotes` 和 `inferenceBasis` |
+- 旧项目的逐候选 `independent / merge / new_form / exclude` 记录仍可 save、undo、finalize。
+- 新案件提交 `reviewCaseId + caseOptionId`；客户端不能上传任意变更集，服务端从已保存案件确定性应用决定并重新发布。
+- 来源 manifest、世界观 fingerprint 与 decision revision 继续执行 CAS。
+- 待确认未清零时，视觉规格、Excel 和出图继续阻断。
+- 已存在视觉规格、Excel、注册资产或出图状态时，重新分析不得覆盖累计资产，必须失败关闭。
 
-## 五个 prompt 序列化器的边界
+## 已删除的运行时
 
-这五个文件不保存业务规则，只把一句完整的 `$Skill` 调用意图和当前 JSON 组合成字符串：
-
-- `src/server/codex-agent/episode-candidate-prompt.mjs`
-- `src/server/codex-agent/semantic-bridge-prompt.mjs`
-- `src/server/codex-agent/coreference-resolution-prompt.mjs`
-- `src/server/codex-agent/world-overview-prompt.mjs`
-- `src/server/codex-agent/complete-asset-visual-specs.mjs`
-
-候选校验失败后的第二次尝试重发完全相同的 `$Skill 调用意图 + 当前单集 JSON`，不再拼接第二份规则或临时重试提示。
-
-## `screenplay-analysis-action.mjs` 中的中文是什么
-
-该文件是固定编排器，不是总 prompt。文件里的中文只有以下用途：
-
-- 用户可见进度；
-- 输入、schema 或固定脚本回执失败时的错误消息；
-- 为原生 Skill 只读门禁提供任务标签。
-
-真正传入 SDK 的文本只能来自上表五个 prompt 序列化器；编排器里的进度和错误文字不会自动拼进 prompt。
-
-## 单一规则源
-
-- 模型如何判断：只在对应原生 Skill 及其 references。
-- SDK 输出长什么样：只在 `src/server/codex-agent/contracts.mjs` 的结构 schema。
-- SDK 输出是否可接受：在 `coreference-result-validation.mjs` 和 Python 固定脚本中执行确定性校验。
-- 文件如何写：只由固定 Python 脚本完成，模型没有写权限。
-- Skill 集合、主文件哈希、metadata 和 references 的任务期完整性：由 `software-skill-integrity.mjs` 和 `skills/registry.json` 绑定。
-
-结构 schema 和确定性校验会重复约束“字段必须存在、编号必须来自输入、分组必须完整”等可机器验证的不变量；它们不是第二份模型判断说明。
-
-五个模型 Skill 的原文和 references 只保留语义任务规则，不再向模型解释“固定脚本”“流水线文件”“项目文件”或安全边界；这些执行边界全部由宿主代码强制。
-
-## 已禁止的旧入口
-
-以下旧式混合 prompt 文件不再存在，也不应重新引入：
-
-- `src/server/codex-agent/analyze-screenplay.mjs`
-- `src/server/codex-agent/common-prompt.mjs`
-- `src/server/codex-agent/legacy-screenplay-analysis-action.mjs`
-- `src/server/codex-agent/legacy-screenplay-analysis-prompt.mjs`
-- `skills/.agents/skills/ka-script-pipeline/SKILL.md`
-
-不完整的旧分析协议会在启动 SDK 前失败；已完成旧项目只保持只读兼容，不会再次发送旧 prompt。
-
-过时的 `artifacts/split-to-fill-current/` 源码快照及同名 ZIP 也已删除，并由回归测试禁止重新出现。需要核对流程时直接查看本文列出的实时源文件，不再复制一套会过期的源码树。
+旧 `extract_screenplay.py`、单集候选写入、semantic bridge、coreference case、residual round、V3 shadow 及其 Prompt、合同、脚本和两项专用 Skill 已从运行时代码删除。公开页面与动作没有第二个隐藏入口；需要恢复旧引擎只能回滚 Git 检查点。
