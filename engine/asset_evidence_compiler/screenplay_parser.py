@@ -4,7 +4,7 @@ import hashlib
 import re
 import stat
 import zipfile
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import asdict, dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any, Iterable
@@ -74,6 +74,7 @@ class ScreenplayScene:
     location: str | None
     time: str | None
     interior_exterior: str | None
+    declared_episode: int | None
     declared_scene: int | None
     declared_cast: tuple[str, ...]
     blocks: tuple[ScreenplayBlock, ...]
@@ -85,7 +86,15 @@ class ScreenplayScene:
 
 @dataclass(frozen=True, slots=True)
 class ScreenplayEpisode:
+    # `episode` is the unique, continuous execution number used by every
+    # downstream identifier.  The source-declared number is immutable audit
+    # provenance and may be duplicated, missing or out of order.
     episode: int
+    declared_episode: int
+    declared_occurrence: int
+    source_heading_paragraph_index: int | None
+    renumbered: bool
+    numbering_reasons: tuple[str, ...]
     title: str
     scenes: tuple[ScreenplayScene, ...]
 
@@ -120,6 +129,17 @@ class ScenePacket:
     text: str
     structure_hints: tuple[dict[str, Any], ...]
     block_metadata: tuple[dict[str, Any], ...]
+
+
+@dataclass(frozen=True, slots=True)
+class _EpisodeSection:
+    execution_episode: int
+    declared_episode: int
+    declared_occurrence: int
+    source_heading_paragraph_index: int | None
+    title: str
+    numbering_reasons: tuple[str, ...]
+    lines: list[SourceLine]
 
 
 def _chinese_number(value: str) -> int:
@@ -279,8 +299,8 @@ def _read_source(path: Path) -> tuple[list[SourceLine], bytes, str]:
 
 def _episode_sections(
     lines: list[SourceLine],
-) -> tuple[list[SourceLine], list[tuple[int, str, list[SourceLine]]], list[str]]:
-    starts: list[tuple[int, int, str]] = []
+) -> tuple[list[SourceLine], list[_EpisodeSection], list[str]]:
+    starts: list[tuple[int, int, str, SourceLine]] = []
     for index, line in enumerate(lines):
         match = _EPISODE_HEADING.match(line.text)
         if not match:
@@ -293,28 +313,73 @@ def _episode_sections(
             raise ValueError(f"Episode number must be positive: {number}")
         suffix = match.group("suffix").strip().lstrip("：:、.-— ")
         title = suffix or f"第{number}集"
-        starts.append((index, number, title))
+        starts.append((index, number, title, line))
     if not starts:
-        return [], [(1, "第1集", lines)], []
+        return [], [
+            _EpisodeSection(
+                execution_episode=1,
+                declared_episode=1,
+                declared_occurrence=1,
+                source_heading_paragraph_index=None,
+                title="第1集",
+                numbering_reasons=("implicit_single_episode",),
+                lines=lines,
+            )
+        ], []
 
-    numbers = [number for _, number, _ in starts]
-    counts = Counter(numbers)
-    duplicates = sorted(number for number, count in counts.items() if count > 1)
-    if duplicates:
-        raise ValueError("Duplicate episode numbers: " + ", ".join(map(str, duplicates)))
     if len(starts) > _MAX_EPISODES:
         raise ValueError(f"Screenplay exceeds {_MAX_EPISODES} episodes")
+
+    numbers = [number for _, number, _, _ in starts]
+    counts = Counter(numbers)
+    duplicates = sorted(number for number, count in counts.items() if count > 1)
     warnings: list[str] = []
     expected = set(range(min(numbers), max(numbers) + 1))
     missing = sorted(expected - set(numbers))
+    if duplicates:
+        warnings.append(
+            "Duplicate declared episode numbers retained and renumbered by source order: "
+            + ", ".join(map(str, duplicates))
+        )
     if missing:
-        warnings.append("Missing episode numbers: " + ", ".join(map(str, missing)))
+        warnings.append(
+            "Missing declared episode numbers normalized by source order: "
+            + ", ".join(map(str, missing))
+        )
+
+    first_declared = numbers[0]
+    execution_numbers = [first_declared + position for position in range(len(starts))]
+    if any(left >= right for left, right in zip(numbers, numbers[1:])):
+        warnings.append("Non-increasing declared episode order normalized by source order")
+    if numbers != execution_numbers:
+        warnings.append(
+            f"Execution episode numbers are continuous from {first_declared}; "
+            "see episodeNumbering for the source mapping"
+        )
 
     front_matter = lines[: starts[0][0]]
-    sections: list[tuple[int, str, list[SourceLine]]] = []
-    for position, (start, number, title) in enumerate(starts):
+    sections: list[_EpisodeSection] = []
+    occurrences: defaultdict[int, int] = defaultdict(int)
+    for position, (start, declared, title, heading_line) in enumerate(starts):
         end = starts[position + 1][0] if position + 1 < len(starts) else len(lines)
-        sections.append((number, title, lines[start + 1:end]))
+        execution = execution_numbers[position]
+        occurrences[declared] += 1
+        reasons: list[str] = []
+        if counts[declared] > 1:
+            reasons.append("duplicate_declared_episode")
+        if execution != declared:
+            reasons.append("source_order_sequence_normalization")
+        sections.append(
+            _EpisodeSection(
+                execution_episode=execution,
+                declared_episode=declared,
+                declared_occurrence=occurrences[declared],
+                source_heading_paragraph_index=heading_line.source_paragraph_index,
+                title=title,
+                numbering_reasons=tuple(reasons),
+                lines=lines[start + 1:end],
+            )
+        )
     return front_matter, sections, warnings
 
 
@@ -391,7 +456,9 @@ def _content_block(line: SourceLine) -> ScreenplayBlock:
     return _provisional_block(line, block_type="action")
 
 
-def _parse_episode(number: int, title: str, lines: list[SourceLine]) -> ScreenplayEpisode:
+def _parse_episode(section: _EpisodeSection) -> ScreenplayEpisode:
+    number = section.execution_episode
+    lines = section.lines
     scenes: list[ScreenplayScene] = []
     preamble: list[SourceLine] = []
     current_info: dict[str, Any] | None = None
@@ -443,6 +510,7 @@ def _parse_episode(number: int, title: str, lines: list[SourceLine]) -> Screenpl
                 location=current_info.get("location"),
                 time=current_info.get("time"),
                 interior_exterior=current_info.get("interiorExterior"),
+                declared_episode=current_info.get("declaredEpisode"),
                 declared_scene=current_info.get("declaredScene"),
                 declared_cast=tuple(dict.fromkeys(current_cast)),
                 blocks=rebuilt,
@@ -501,7 +569,16 @@ def _parse_episode(number: int, title: str, lines: list[SourceLine]) -> Screenpl
             append_line(line)
         preamble = []
     flush_scene()
-    return ScreenplayEpisode(number, title, tuple(scenes))
+    return ScreenplayEpisode(
+        episode=number,
+        declared_episode=section.declared_episode,
+        declared_occurrence=section.declared_occurrence,
+        source_heading_paragraph_index=section.source_heading_paragraph_index,
+        renumbered=number != section.declared_episode,
+        numbering_reasons=section.numbering_reasons,
+        title=section.title,
+        scenes=tuple(scenes),
+    )
 
 
 def parse_screenplay(path: str | Path) -> ScreenplayDocument:
@@ -519,7 +596,7 @@ def parse_screenplay(path: str | Path) -> ScreenplayDocument:
         if title_match:
             title = title_match.group("title").strip().strip("《》")
             break
-    episodes = tuple(_parse_episode(number, episode_title, body) for number, episode_title, body in sections)
+    episodes = tuple(_parse_episode(section) for section in sections)
     return ScreenplayDocument(
         title=title,
         source_sha256=hashlib.sha256(raw).hexdigest(),

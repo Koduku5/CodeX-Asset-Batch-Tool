@@ -12,6 +12,21 @@ from .rule_snapshot import snapshot_rule_sources
 from .screenplay_parser import build_scene_packets, parse_screenplay
 
 
+def _episode_numbering(document) -> list[dict[str, object]]:
+    return [
+        {
+            "executionEpisode": episode.episode,
+            "declaredEpisode": episode.declared_episode,
+            "declaredOccurrence": episode.declared_occurrence,
+            "sourceHeadingParagraphIndex": episode.source_heading_paragraph_index,
+            "title": episode.title,
+            "renumbered": episode.renumbered,
+            "reasons": list(episode.numbering_reasons),
+        }
+        for episode in document.episodes
+    ]
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("screenplay", type=Path)
@@ -53,6 +68,7 @@ def main() -> int:
                 "schemaVersion": 1,
                 "frontMatter": [asdict(line) for line in document.front_matter],
                 "warnings": document.warnings,
+                "episodeNumbering": _episode_numbering(document),
             },
             ensure_ascii=False,
             indent=2,
@@ -71,6 +87,7 @@ def main() -> int:
         "frontMatterLineCount": len(document.front_matter),
         "warnings": document.warnings,
         "episodeCount": len(document.episodes),
+        "episodeNumbering": _episode_numbering(document),
         "sceneCount": sum(len(episode.scenes) for episode in document.episodes),
         "blockCount": len(document.blocks),
         "packetCount": len(packets),

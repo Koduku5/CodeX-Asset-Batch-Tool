@@ -10,6 +10,7 @@ from engine.asset_evidence_compiler.ingestion import _packet_blocks
 from engine.asset_evidence_compiler.observation_delta_v2_prompt import (
     build_observation_delta_v2_prompt,
 )
+from engine.asset_evidence_compiler.parse_cli import _episode_numbering
 from engine.asset_evidence_compiler.screenplay_parser import (
     build_scene_packets,
     parse_screenplay,
@@ -151,15 +152,14 @@ class ShortDramaCompilerTest(unittest.TestCase):
                 "block_metadata": tampered_metadata,
             })
 
-    def test_duplicate_episodes_fail_closed_and_gaps_are_reported(self) -> None:
+    def test_duplicate_and_missing_episode_numbers_are_auditably_renumbered(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             duplicate = Path(temporary) / "duplicate.md"
             duplicate.write_text(
                 "第1集\n1-1 日/内 房间\n△甲走入。\n第1集\n1-1 夜/内 房间\n△乙走入。",
                 encoding="utf-8",
             )
-            with self.assertRaisesRegex(ValueError, "Duplicate episode numbers: 1"):
-                parse_screenplay(duplicate)
+            duplicate_parsed = parse_screenplay(duplicate)
 
             gap = Path(temporary) / "gap.md"
             gap.write_text(
@@ -167,7 +167,64 @@ class ShortDramaCompilerTest(unittest.TestCase):
                 encoding="utf-8",
             )
             parsed = parse_screenplay(gap)
-        self.assertEqual(parsed.warnings, ("Missing episode numbers: 2",))
+        self.assertEqual(
+            [episode.episode for episode in duplicate_parsed.episodes],
+            [1, 2],
+        )
+        self.assertEqual(
+            [episode.declared_episode for episode in duplicate_parsed.episodes],
+            [1, 1],
+        )
+        self.assertEqual(
+            [episode.declared_occurrence for episode in duplicate_parsed.episodes],
+            [1, 2],
+        )
+        self.assertEqual(
+            [episode.renumbered for episode in duplicate_parsed.episodes],
+            [False, True],
+        )
+        self.assertEqual(
+            [episode.scenes[0].scene_id for episode in duplicate_parsed.episodes],
+            ["EP001-S001", "EP002-S001"],
+        )
+        self.assertIn("duplicate_declared_episode", duplicate_parsed.episodes[1].numbering_reasons)
+        self.assertIn("Duplicate declared episode numbers", duplicate_parsed.warnings[0])
+        self.assertEqual(
+            _episode_numbering(duplicate_parsed)[1],
+            {
+                "executionEpisode": 2,
+                "declaredEpisode": 1,
+                "declaredOccurrence": 2,
+                "sourceHeadingParagraphIndex": 4,
+                "title": "第1集",
+                "renumbered": True,
+                "reasons": [
+                    "duplicate_declared_episode",
+                    "source_order_sequence_normalization",
+                ],
+            },
+        )
+
+        self.assertEqual([episode.episode for episode in parsed.episodes], [1, 2])
+        self.assertEqual([episode.declared_episode for episode in parsed.episodes], [1, 3])
+        self.assertFalse(parsed.episodes[0].renumbered)
+        self.assertTrue(parsed.episodes[1].renumbered)
+        self.assertEqual(parsed.episodes[1].source_heading_paragraph_index, 4)
+        self.assertIn("Missing declared episode numbers", parsed.warnings[0])
+
+    def test_normal_episode_numbers_preserve_execution_identity(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "normal.md"
+            source.write_text(
+                "第7集\n7-1 日/内 房间\n△甲走入。\n第8集\n8-1 夜/内 房间\n△乙走入。",
+                encoding="utf-8",
+            )
+            parsed = parse_screenplay(source)
+
+        self.assertEqual([episode.episode for episode in parsed.episodes], [7, 8])
+        self.assertEqual([episode.declared_episode for episode in parsed.episodes], [7, 8])
+        self.assertEqual([episode.renumbered for episode in parsed.episodes], [False, False])
+        self.assertEqual(parsed.warnings, ())
 
     def test_episode_end_marker_is_not_mistaken_for_a_duplicate_start(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
