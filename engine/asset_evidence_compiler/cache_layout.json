@@ -10,39 +10,9 @@
     "cases": ["review", "cases.json"],
     "decisions": ["review", "decisions.json"]
   },
-  "published": {
-    "formalEpisodeResults": ["published", "episodes"],
-    "cumulative": ["published", "cumulative"],
-    "assetIdHistory": ["published", "asset-id-history.json"],
-    "aliases": ["published", "aliases.json"],
-    "pendingRecords": ["published", "review", "records.json"],
-    "worldOverview": ["published", "world", "overview.json"],
-    "worldPaginationProgress": ["published", "world", "pagination-progress.json"],
-    "appearanceStatistics": ["published", "statistics", "appearance.json"]
-  },
-  "downstream": {
-    "visualSpecProgress": ["downstream", "visual-specs", "progress.json"],
-    "imageQueue": ["downstream", "image", "queue.json"],
-    "imageProgress": ["downstream", "image", "progress.json"],
-    "directoryRedraw": ["downstream", "image", "directory-redraw"],
-    "builtinGeneration": ["downstream", "image", "builtin-generation"],
-    "builtinPromptPreset": ["downstream", "image", "config", "builtin-prompt-preset.json"],
-    "promptBranchMatches": ["downstream", "image", "config", "prompt-branch-matches.json"],
-    "validationReceipt": ["downstream", "delivery", "validation-receipt.json"],
-    "workbookScope": ["downstream", "delivery", "workbook-scope.json"]
-  },
   "runtime": {
-    "pipelineLock": ["runtime", "locks", "pipeline.json"],
-    "operationLock": ["runtime", "locks", "operation.json"],
-    "executionLock": ["runtime", "locks", "execution.json"],
-    "apiGuard": ["runtime", "locks", "api-guard.json"],
-    "mutationLock": ["runtime", "locks", "mutation.json"],
-    "transactionGuard": ["runtime", "locks", "transaction.json"],
-    "transactionJournal": ["runtime", "transactions", "pipeline.json"],
-    "transactionStages": ["runtime", "transactions", "stages"],
-    "workbookDeliveryTransaction": ["runtime", "transactions", "workbook-delivery.json"],
-    "promptBranchLock": ["runtime", "locks", "prompt-branch-classification.json"],
-    "promptBranchStaging": ["runtime", "staging", "prompt-branch-classification"],
-    "visualSpecStaging": ["runtime", "staging", "visual-specs"]
+    "lock": ["runtime", "engine.lock"],
+    "timings": ["runtime", "timings.json"],
+    "pause": ["runtime", "pause.json"]
   }
 }

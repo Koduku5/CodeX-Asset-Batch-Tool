@@ -17,6 +17,9 @@ if str(LIB_DIR) not in sys.path:
 PIPELINE_DIR = Path(__file__).resolve().parent
 if str(PIPELINE_DIR) not in sys.path:
     sys.path.insert(0, str(PIPELINE_DIR))
+REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
+if str(REPOSITORY_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPOSITORY_ROOT))
 
 from pipeline_protocol import (  # noqa: E402
     ProtocolError,
@@ -39,6 +42,25 @@ from source_manifest_protocol import (  # noqa: E402
     validate_root_and_sources,
 )
 from screenplay_storage_layout import resolve_screenplay_cache_root  # noqa: E402
+from engine.asset_evidence_compiler.review_resolution import (  # noqa: E402
+    ReviewResolutionError,
+    submit_review_decision,
+)
+
+
+def _uses_new_review(root: Path, cache: Path) -> bool:
+    run = root / "cache" / "asset-engine" / "state" / "run.json"
+    pending = cache / "待确认" / "记录.json"
+    if not run.is_file() or not pending.is_file():
+        return False
+    try:
+        value = json.loads(pending.read_text(encoding="utf-8-sig"))
+    except (OSError, json.JSONDecodeError):
+        return False
+    return isinstance(value, list) and any(
+        isinstance(item, dict) and isinstance(item.get("reviewCase"), dict)
+        for item in value
+    )
 
 
 def main() -> None:
@@ -60,13 +82,18 @@ def main() -> None:
             _, latest_files = validate_root_and_sources(str(root))
             return build_source_manifest(latest_files)
 
-        result = submit_decision(
-            root,
-            payload,
-            source_manifest,
-            refresh_source_manifest=refresh_source_manifest,
-            cache=cache,
-        )
+        if _uses_new_review(root, cache):
+            result = submit_review_decision(root, payload, source_manifest)
+            if refresh_source_manifest() != source_manifest:
+                raise ReviewResolutionError("剧本来源在提交过程中发生变化，请重试")
+        else:
+            result = submit_decision(
+                root,
+                payload,
+                source_manifest,
+                refresh_source_manifest=refresh_source_manifest,
+                cache=cache,
+            )
     finally:
         release_pipeline_lock(cache, lock)
     print(json.dumps({"ok": True, **result}, ensure_ascii=False))
@@ -75,6 +102,9 @@ def main() -> None:
 if __name__ == "__main__":
     try:
         main()
-    except (UserError, SourceUserError, CoreferenceStorageError, ProtocolError) as exc:
+    except (
+        UserError, SourceUserError, CoreferenceStorageError, ProtocolError,
+        ReviewResolutionError,
+    ) as exc:
         print(f"错误：待确认资产处理失败：{exc}", file=sys.stderr)
         raise SystemExit(1)

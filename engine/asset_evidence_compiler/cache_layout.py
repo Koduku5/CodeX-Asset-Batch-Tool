@@ -45,35 +45,9 @@ class AssetEnginePaths:
     fts: Path
     review_cases: Path
     review_decisions: Path
-    formal_episode_results: Path
-    cumulative_records: Path
-    asset_id_history: Path
-    aliases: Path
-    pending_records: Path
-    world_overview: Path
-    world_pagination_progress: Path
-    appearance_statistics: Path
-    visual_spec_progress: Path
-    image_queue: Path
-    image_progress: Path
-    directory_redraw: Path
-    builtin_generation: Path
-    builtin_prompt_preset: Path
-    prompt_branch_matches: Path
-    validation_receipt: Path
-    workbook_scope: Path
-    pipeline_lock: Path
-    operation_lock: Path
-    execution_lock: Path
-    api_guard: Path
-    mutation_lock: Path
-    transaction_guard: Path
-    transaction_journal: Path
-    transaction_stages: Path
-    workbook_delivery_transaction: Path
-    prompt_branch_lock: Path
-    prompt_branch_staging: Path
-    visual_spec_staging: Path
+    lock: Path
+    timings: Path
+    pause: Path
 
 
 def asset_engine_root(project_root: str | Path) -> Path:
@@ -96,35 +70,9 @@ def asset_engine_paths(project_root: str | Path) -> AssetEnginePaths:
         fts=_path(root, "state", "fts"),
         review_cases=_path(root, "review", "cases"),
         review_decisions=_path(root, "review", "decisions"),
-        formal_episode_results=_path(root, "published", "formalEpisodeResults"),
-        cumulative_records=_path(root, "published", "cumulative"),
-        asset_id_history=_path(root, "published", "assetIdHistory"),
-        aliases=_path(root, "published", "aliases"),
-        pending_records=_path(root, "published", "pendingRecords"),
-        world_overview=_path(root, "published", "worldOverview"),
-        world_pagination_progress=_path(root, "published", "worldPaginationProgress"),
-        appearance_statistics=_path(root, "published", "appearanceStatistics"),
-        visual_spec_progress=_path(root, "downstream", "visualSpecProgress"),
-        image_queue=_path(root, "downstream", "imageQueue"),
-        image_progress=_path(root, "downstream", "imageProgress"),
-        directory_redraw=_path(root, "downstream", "directoryRedraw"),
-        builtin_generation=_path(root, "downstream", "builtinGeneration"),
-        builtin_prompt_preset=_path(root, "downstream", "builtinPromptPreset"),
-        prompt_branch_matches=_path(root, "downstream", "promptBranchMatches"),
-        validation_receipt=_path(root, "downstream", "validationReceipt"),
-        workbook_scope=_path(root, "downstream", "workbookScope"),
-        pipeline_lock=_path(root, "runtime", "pipelineLock"),
-        operation_lock=_path(root, "runtime", "operationLock"),
-        execution_lock=_path(root, "runtime", "executionLock"),
-        api_guard=_path(root, "runtime", "apiGuard"),
-        mutation_lock=_path(root, "runtime", "mutationLock"),
-        transaction_guard=_path(root, "runtime", "transactionGuard"),
-        transaction_journal=_path(root, "runtime", "transactionJournal"),
-        transaction_stages=_path(root, "runtime", "transactionStages"),
-        workbook_delivery_transaction=_path(root, "runtime", "workbookDeliveryTransaction"),
-        prompt_branch_lock=_path(root, "runtime", "promptBranchLock"),
-        prompt_branch_staging=_path(root, "runtime", "promptBranchStaging"),
-        visual_spec_staging=_path(root, "runtime", "visualSpecStaging"),
+        lock=_path(root, "runtime", "lock"),
+        timings=_path(root, "runtime", "timings"),
+        pause=_path(root, "runtime", "pause"),
     )
 
 

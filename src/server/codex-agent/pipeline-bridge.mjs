@@ -10,7 +10,10 @@ import { sanitizeAgentText, workerError } from './worker-errors.mjs';
 
 const MAX_PIPELINE_COMMAND_OUTPUT_BYTES = 64 * 1024;
 
-const runControlledProcess = ({ executable, argumentsList, cwd, input = null, signal, onActivity }) => new Promise((resolve, reject) => {
+const runControlledProcess = ({
+  executable, argumentsList, cwd, input = null, signal, onActivity,
+  maxOutputBytes = MAX_PIPELINE_COMMAND_OUTPUT_BYTES
+}) => new Promise((resolve, reject) => {
   let stdout = Buffer.alloc(0);
   let stderr = Buffer.alloc(0);
   let settled = false;
@@ -23,8 +26,8 @@ const runControlledProcess = ({ executable, argumentsList, cwd, input = null, si
   });
   const append = (current, chunk) => {
     const combined = Buffer.concat([current, Buffer.from(chunk)]);
-    return combined.length > MAX_PIPELINE_COMMAND_OUTPUT_BYTES
-      ? combined.subarray(combined.length - MAX_PIPELINE_COMMAND_OUTPUT_BYTES)
+    return combined.length > maxOutputBytes
+      ? combined.subarray(combined.length - maxOutputBytes)
       : combined;
   };
   child.stdout.on('data', (chunk) => {
@@ -58,7 +61,8 @@ export const runProjectPipelineScript = async ({
   projectRoot,
   softwareScriptsRoot = DEFAULT_SOFTWARE_SCRIPTS_ROOT,
   runtime, script, argumentsList, input, signal, onActivity, label,
-  errorCode = 'ANALYSIS_PIPELINE_FAILED'
+  errorCode = 'ANALYSIS_PIPELINE_FAILED',
+  maxOutputBytes = MAX_PIPELINE_COMMAND_OUTPUT_BYTES
 }) => {
   try {
     const runner = await resolveSoftwareScriptFile(
@@ -80,7 +84,8 @@ export const runProjectPipelineScript = async ({
       cwd: projectRoot,
       input,
       signal,
-      onActivity
+      onActivity,
+      maxOutputBytes
     });
   } catch (error) {
     if (signal?.aborted) throw signal.reason ?? error;
@@ -224,6 +229,54 @@ export const runAssetV3ScriptDefault = async ({
   const receipt = parseAgentJson(text, 'V3 资产流程本地脚本');
   if (receipt?.ok !== true || (receipt.shadow !== true && receipt.mode !== 'shadow')) {
     throw workerError('ASSET_V3_PIPELINE_FAILED', 'V3 资产流程本地脚本未返回有效 shadow 回执');
+  }
+  return receipt;
+};
+
+export const runAssetEngineScriptDefault = async ({
+  projectRoot,
+  softwareScriptsRoot,
+  command,
+  stage = null,
+  itemId = null,
+  skillsRoot = null,
+  payload = null,
+  signal,
+  onActivity
+}) => {
+  const argumentsList = [command];
+  if (stage !== null) argumentsList.push(stage);
+  if (itemId !== null) argumentsList.push(itemId);
+  if (skillsRoot !== null) argumentsList.push('--skills-root', skillsRoot);
+  const lockRetryDelays = [100, 250, 500, 1000, 2000];
+  let text = null;
+  for (let attempt = 0; attempt <= lockRetryDelays.length; attempt += 1) {
+    try {
+      text = await runProjectPipelineScript({
+        projectRoot,
+        softwareScriptsRoot,
+        runtime: 'python',
+        script: 'asset_engine.py',
+        argumentsList,
+        input: payload === null ? null : JSON.stringify(payload),
+        signal,
+        onActivity,
+        label: `新资产引擎 ${command}${stage ? `/${stage}` : ''}`,
+        errorCode: command === 'commit' ? 'INVALID_AGENT_RESULT' : 'ANALYSIS_PIPELINE_FAILED',
+        maxOutputBytes: 16 * 1024 * 1024
+      });
+      break;
+    } catch (error) {
+      const detail = `${error?.message ?? ''}\n${error?.cause?.message ?? ''}`;
+      const isTransientDuckDbLock = /IO Error: Cannot open file[\s\S]*(?:File is already open|另一个程序正在使用)/iu.test(detail);
+      if (!isTransientDuckDbLock || attempt === lockRetryDelays.length || signal?.aborted) throw error;
+      await new Promise((resolve) => setTimeout(resolve, lockRetryDelays[attempt]));
+      onActivity?.();
+    }
+  }
+  const receipt = parseAgentJson(text, `新资产引擎 ${command}`);
+  if (receipt?.ok !== true) {
+    throw workerError('ANALYSIS_PIPELINE_FAILED', `新资产引擎 ${command} 未返回成功状态`);
   }
   return receipt;
 };

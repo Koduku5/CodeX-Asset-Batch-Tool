@@ -5,12 +5,12 @@ import json
 import os
 import re
 import tempfile
+from copy import deepcopy
 from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable
 
-from .cache_layout import AssetEnginePaths, initialize_asset_engine_layout
 from .project_compiler import ProjectCompilation
 from .store import EvidenceStore
 
@@ -49,6 +49,37 @@ class FormalPublicationBundle:
     aliases: dict[str, Any]
     asset_id_history: dict[str, Any]
     pending_records: list[dict[str, Any]]
+
+
+@dataclass(frozen=True, slots=True)
+class FormalOutputPaths:
+    """The existing public screenplay contract, deliberately outside engine state."""
+
+    root: Path
+    manifest: Path
+    reading_progress: Path
+    formal_episode_results: Path
+    cumulative_records: Path
+    asset_id_history: Path
+    aliases: Path
+    pending_records: Path
+
+
+def formal_output_paths(project_root: str | Path) -> FormalOutputPaths:
+    project = Path(project_root).expanduser().resolve()
+    if not project.is_dir() or project.is_symlink():
+        raise ValueError("Project root must be an ordinary directory")
+    root = project / "cache" / "screenplay"
+    return FormalOutputPaths(
+        root=root,
+        manifest=root / "元数据" / "screenplay-manifest.json",
+        reading_progress=root / "元数据" / "阅读进度.json",
+        formal_episode_results=root / "单集正式结果",
+        cumulative_records=root / "累计记录",
+        asset_id_history=root / "累计记录" / "资产编号沿革.json",
+        aliases=root / "身份消解" / "账本" / "别名称呼.json",
+        pending_records=root / "待确认" / "记录.json",
+    )
 
 
 def _json_value(value: object, fallback: Any) -> Any:
@@ -335,7 +366,9 @@ def _exclusions_by_episode(
 def _pending_records(
     review_cases: Iterable[dict[str, Any]],
     block_episodes: dict[str, int],
+    affected_rows: Iterable[dict[str, Any]] = (),
 ) -> list[dict[str, Any]]:
+    rows = list(affected_rows)
     result: list[dict[str, Any]] = []
     for case in review_cases:
         evidence_ids = sorted({
@@ -344,10 +377,51 @@ def _pending_records(
             if isinstance(issue, dict)
             for block_id in issue.get("evidenceBlockIds", [])
         })
+        evidence_ids.extend(
+            str(item.get("blockId"))
+            for item in case.get("evidence", []) if isinstance(item, dict) and item.get("blockId")
+        )
+        evidence_ids = _unique_text(evidence_ids)
         episodes = sorted(_evidence_episodes(evidence_ids, block_episodes))
+        participants = [value for value in case.get("participants", []) if isinstance(value, dict)]
+        participant_ids = {str(value.get("objectId")) for value in participants}
+        case_rows = [
+            row for row in rows
+            if row["internalEntityId"] in participant_ids
+            or row["sourceEntityId"] in participant_ids
+        ]
+        participant_episodes = sorted({
+            int(episode)
+            for participant in participants
+            for episode in participant.get("episodes", [])
+            if isinstance(episode, int) and episode > 0
+        })
+        episodes = sorted(set(episodes) | set(participant_episodes))
         episode = episodes[0] if episodes else min(block_episodes.values(), default=1)
-        participants = [str(value) for value in case.get("participants", [])]
-        candidate = "、".join(participants) or str(case.get("question") or "待确认资产")
+        names = _unique_text(
+            [*(value.get("name") for value in participants), *(row["assetName"] for row in case_rows)]
+        )
+        candidate = "、".join(names) or str(case.get("question") or "待确认资产")
+        category = str(case.get("proposedCategory") or "props")
+        if category not in CATEGORY_FILES:
+            category = "props"
+        aliases = _unique_text(case.get("nameChain", []))
+        normalized_names = {_normalized(value) for value in names}
+        script_statements = _unique_text([
+            *(row["scriptSetting"] for row in case_rows),
+            *(value.get("reason") for value in case.get("conflictFacts", []) if isinstance(value, dict)),
+            case.get("currentResult"),
+        ])
+        draft_asset = {
+            "assetName": names[0] if names else candidate,
+            "scriptSetting": "；".join(script_statements) or str(case.get("question") or candidate),
+            "aliases": [value for value in aliases if _normalized(value) not in normalized_names],
+            **({"faction": "未明确｜未明确"} if category in FACTION_CATEGORIES else {}),
+            "firstRequiredEpisode": episode,
+            "firstRequiredOrder": min(
+                (int(row["firstOrder"]) for row in case_rows), default=1,
+            ),
+        }
         result.append({
             "pendingId": "PENDING-CASE-" + hashlib.sha256(
                 str(case.get("reviewCaseId", candidate)).encode("utf-8")
@@ -355,13 +429,189 @@ def _pending_records(
             "episode": episode,
             "observedEpisodes": episodes or [episode],
             "candidate": candidate,
+            "proposedCategory": category,
+            "firstRequiredEpisode": draft_asset["firstRequiredEpisode"],
+            "firstRequiredOrder": draft_asset["firstRequiredOrder"],
+            "draftAsset": draft_asset,
+            "conflicts": [],
             "issue": str(case.get("question") or "需要人工确认资产结论"),
             "impact": "确认前暂存该歧义组件及其依赖资产，不进入后续出图队列。",
             "status": "pending",
+            # These legacy fields may only point at already-published public
+            # assets. Ambiguous component assets are intentionally withheld.
             "assetIds": [],
             "assetNames": [],
             "reviewCase": case,
         })
+    return result
+
+
+def _review_affected_entity_ids(
+    store: EvidenceStore,
+    review_cases: Iterable[dict[str, Any]],
+    *,
+    entity_run_id: str,
+) -> set[str]:
+    entity_ids = {
+        str(row[0]) for row in store.connection.execute(
+            "SELECT entity_id FROM entities WHERE run_id = ?", [entity_run_id]
+        ).fetchall()
+    }
+    subject_to_entity = {
+        str(row[0]): str(row[1]) for row in store.connection.execute(
+            "SELECT subject_id, entity_id FROM entity_memberships WHERE run_id = ?",
+            [entity_run_id],
+        ).fetchall()
+    }
+    affected: set[str] = set()
+    for case in review_cases:
+        for participant in case.get("participants", []):
+            if not isinstance(participant, dict):
+                continue
+            object_id = str(participant.get("objectId") or "")
+            if object_id in entity_ids:
+                affected.add(object_id)
+            if object_id in subject_to_entity:
+                affected.add(subject_to_entity[object_id])
+    return affected
+
+
+def _apply_review_decisions(
+    store: EvidenceStore,
+    rows: list[dict[str, Any]],
+    review_cases: list[dict[str, Any]],
+    decisions: dict[str, str],
+    *,
+    entity_run_id: str,
+    form_run_id: str,
+) -> list[dict[str, Any]]:
+    """Apply controlled review options to the public projection, never to facts.
+
+    The evidence store remains an immutable audit of the provisional solver run.
+    Human overrides are projected here and persisted separately by the review
+    finalizer.  This keeps every source fact while allowing deterministic public
+    entity/form/production boundaries.
+    """
+
+    result = deepcopy(rows)
+    subject_to_entity = {
+        str(row[0]): str(row[1]) for row in store.connection.execute(
+            "SELECT subject_id, entity_id FROM entity_memberships WHERE run_id = ?",
+            [entity_run_id],
+        ).fetchall()
+    }
+
+    def affected_ids(case: dict[str, Any]) -> set[str]:
+        values: set[str] = set()
+        for participant in case.get("participants", []):
+            if not isinstance(participant, dict):
+                continue
+            object_id = str(participant.get("objectId") or "")
+            values.add(subject_to_entity.get(object_id, object_id))
+        return {value for value in values if value}
+
+    for case in review_cases:
+        case_id = str(case.get("reviewCaseId") or "")
+        option = decisions.get(case_id)
+        if not option or option == "defer":
+            continue
+        impacted = affected_ids(case)
+        if case.get("kind") == "identity" and option == "same" and impacted:
+            entity_id = "ENT-REVIEW-" + hashlib.sha256(case_id.encode("utf-8")).hexdigest()[:16]
+            names = _unique_text(
+                participant.get("name") for participant in case.get("participants", [])
+                if isinstance(participant, dict)
+            )
+            aliases = _unique_text(case.get("nameChain", []))
+            for row in result:
+                if row["internalEntityId"] not in impacted and row["sourceEntityId"] not in impacted:
+                    continue
+                row["internalEntityId"] = entity_id
+                row["sourceEntityId"] = entity_id
+                if names:
+                    row["canonicalSurface"] = names[0]
+                row["aliases"] = _unique_text([*row["aliases"], *aliases])
+        elif case.get("kind") == "identity" and option == "different" and len(impacted) == 1:
+            participant_by_subject = {
+                str(participant.get("objectId")): participant
+                for participant in case.get("participants", []) if isinstance(participant, dict)
+            }
+            split_rows: list[dict[str, Any]] = []
+            for row in result:
+                if row["internalEntityId"] not in impacted and row["sourceEntityId"] not in impacted:
+                    split_rows.append(row)
+                    continue
+                appearances = store.connection.execute(
+                    """
+                    SELECT a.subject_id, a.episode, a.order_in_episode
+                    FROM form_evidence_links fel
+                    JOIN appearances a ON a.appearance_id = fel.appearance_id
+                    WHERE fel.run_id = ? AND fel.form_id = ?
+                    ORDER BY a.episode, a.order_in_episode, a.appearance_id
+                    """,
+                    [form_run_id, row["formId"]],
+                ).fetchall()
+                grouped: defaultdict[str, list[tuple[int, int]]] = defaultdict(list)
+                for subject_id, episode, order in appearances:
+                    if str(subject_id) in participant_by_subject:
+                        grouped[str(subject_id)].append((int(episode), int(order)))
+                if not grouped:
+                    split_rows.append(row)
+                    continue
+                for subject_id, occurrences in sorted(grouped.items()):
+                    participant = participant_by_subject[subject_id]
+                    copy = deepcopy(row)
+                    suffix = hashlib.sha256(
+                        f"{case_id}\0{subject_id}\0{row['internalAssetId']}".encode("utf-8")
+                    ).hexdigest()[:12]
+                    split_entity = "ENT-REVIEW-" + hashlib.sha256(
+                        f"{case_id}\0{subject_id}".encode("utf-8")
+                    ).hexdigest()[:16]
+                    copy["internalAssetId"] = f"{row['internalAssetId']}:review:{suffix}"
+                    copy["internalEntityId"] = split_entity
+                    copy["sourceEntityId"] = split_entity
+                    copy["canonicalSurface"] = str(participant.get("name") or row["canonicalSurface"])
+                    copy["assetName"] = str(participant.get("name") or row["assetName"])
+                    copy["aliases"] = _unique_text(participant.get("aliases", []))
+                    copy["occurrenceRows"] = sorted(set(occurrences))
+                    copy["firstEpisode"], copy["firstOrder"] = copy["occurrenceRows"][0]
+                    split_rows.append(copy)
+            result = split_rows
+        elif case.get("kind") == "visual" and option == "same_form" and impacted:
+            untouched = [
+                row for row in result
+                if row["internalEntityId"] not in impacted and row["sourceEntityId"] not in impacted
+            ]
+            grouped_rows: defaultdict[tuple[str, str, str], list[dict[str, Any]]] = defaultdict(list)
+            for row in result:
+                if row not in untouched:
+                    grouped_rows[(row["internalEntityId"], row["route"], row["category"])].append(row)
+            merged: list[dict[str, Any]] = []
+            for key, values in sorted(grouped_rows.items()):
+                base = deepcopy(min(values, key=lambda value: (
+                    value["firstEpisode"], value["firstOrder"], value["internalAssetId"]
+                )))
+                base["internalAssetId"] = "ASSET-REVIEW-" + hashlib.sha256(
+                    f"{case_id}\0{'\0'.join(sorted(value['internalAssetId'] for value in values))}".encode("utf-8")
+                ).hexdigest()[:16]
+                base["occurrenceRows"] = sorted({
+                    occurrence for value in values for occurrence in value["occurrenceRows"]
+                })
+                base["firstEpisode"], base["firstOrder"] = base["occurrenceRows"][0]
+                base["evidenceBlockIds"] = _unique_text(
+                    block_id for value in values for block_id in value["evidenceBlockIds"]
+                )
+                base["scriptSetting"] = "；".join(_unique_text(
+                    value["scriptSetting"] for value in values
+                ))
+                base["aliases"] = _unique_text(alias for value in values for alias in value["aliases"])
+                merged.append(base)
+            result = [*untouched, *merged]
+        elif case.get("kind") == "production" and option == "exclude":
+            result = [
+                row for row in result
+                if row["internalEntityId"] not in impacted and row["sourceEntityId"] not in impacted
+            ]
     return result
 
 
@@ -373,6 +623,7 @@ def build_formal_publication(
     form_run_id: str,
     production_run_id: str,
     review_cases: Iterable[dict[str, Any]] = (),
+    review_decisions: dict[str, str] | None = None,
     previous_history: dict[str, Any] | None = None,
 ) -> FormalPublicationBundle:
     """Project globally resolved state into legacy-compatible formal outputs.
@@ -394,12 +645,31 @@ def build_formal_publication(
         raise ValueError(
             f"Evidence store contains episodes outside current screenplay: {sorted(unknown_block_episodes)}"
         )
-    rows = _publication_rows(
+    cases = list(review_cases)
+    all_rows = _publication_rows(
         store,
         entity_run_id=entity_run_id,
         form_run_id=form_run_id,
         production_run_id=production_run_id,
     )
+    decisions = review_decisions or {}
+    all_rows = _apply_review_decisions(
+        store, all_rows, cases, decisions,
+        entity_run_id=entity_run_id, form_run_id=form_run_id,
+    )
+    unresolved_cases = [
+        case for case in cases
+        if decisions.get(str(case.get("reviewCaseId") or "")) in {None, "defer"}
+    ]
+    affected_entity_ids = _review_affected_entity_ids(
+        store, unresolved_cases, entity_run_id=entity_run_id,
+    )
+    affected_rows = [
+        row for row in all_rows
+        if row["internalEntityId"] in affected_entity_ids
+        or row["sourceEntityId"] in affected_entity_ids
+    ]
+    rows = [row for row in all_rows if row not in affected_rows]
     cumulative, by_internal_asset, public_entity_ids = _assign_public_ids(rows)
     world_by_episode = _world_records_by_episode(store, block_episodes)
     exclusions_by_episode = _exclusions_by_episode(
@@ -437,23 +707,19 @@ def build_formal_publication(
         for record in world_by_episode[episode]:
             world_latest[_normalized(record["item"])] = record
 
+    rows_by_entity: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        rows_by_entity.setdefault(row["internalEntityId"], row)
     aliases = {
         "version": 1,
         "entities": [
             {
-                "entityId": public_entity_ids[row[0]],
-                "internalEntityId": row[0],
-                "canonicalSurface": row[1],
-                "aliases": _unique_text(_json_value(row[2], [])),
+                "entityId": public_entity_ids[entity_id],
+                "internalEntityId": entity_id,
+                "canonicalSurface": value["canonicalSurface"],
+                "aliases": _unique_text([value["canonicalSurface"], *value["aliases"]]),
             }
-            for row in store.connection.execute(
-                """
-                SELECT entity_id, canonical_surface, aliases
-                FROM entities WHERE run_id = ? ORDER BY entity_id
-                """,
-                [entity_run_id],
-            ).fetchall()
-            if row[0] in public_entity_ids
+            for entity_id, value in sorted(rows_by_entity.items())
         ],
     }
     prior_bindings = (
@@ -483,7 +749,7 @@ def build_formal_publication(
         episode_results=episode_results,
         aliases=aliases,
         asset_id_history=history,
-        pending_records=_pending_records(review_cases, block_episodes),
+        pending_records=_pending_records(unresolved_cases, block_episodes, affected_rows),
     )
 
 
@@ -510,10 +776,10 @@ def _atomic_write_json(path: Path, payload: object) -> None:
 def write_formal_publication(
     project_root: str | Path,
     bundle: FormalPublicationBundle,
-) -> AssetEnginePaths:
+) -> FormalOutputPaths:
     """Write only formal published outputs; no source or Agent snapshot is created."""
 
-    paths = initialize_asset_engine_layout(project_root)
+    paths = formal_output_paths(project_root)
     for category, filename in CATEGORY_FILES.items():
         _atomic_write_json(paths.cumulative_records / filename, bundle.cumulative[category])
     _atomic_write_json(paths.cumulative_records / "世界观记录.json", bundle.world_records)
@@ -530,7 +796,9 @@ def write_formal_publication(
 
 __all__ = [
     "CATEGORY_FILES",
+    "FormalOutputPaths",
     "FormalPublicationBundle",
     "build_formal_publication",
+    "formal_output_paths",
     "write_formal_publication",
 ]

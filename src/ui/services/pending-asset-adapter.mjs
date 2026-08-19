@@ -108,6 +108,53 @@ const validateComparison = (value, label) => {
   validateEvidence(value.peerEvidence, `${label}.peerEvidence`);
 };
 
+const validateReviewCase = (value, label) => {
+  if (!isObject(value)) fail('INVALID_RESPONSE', `${label}必须是对象`);
+  text(value.reviewCaseId, `${label}.reviewCaseId`, 160);
+  if (!['identity', 'visual', 'production'].includes(value.kind)) {
+    fail('INVALID_RESPONSE', `${label}.kind无效`);
+  }
+  text(value.question, `${label}.question`);
+  text(value.currentResult, `${label}.currentResult`);
+  if (!CATEGORIES.has(value.proposedCategory)) fail('INVALID_RESPONSE', `${label}.proposedCategory无效`);
+  for (const field of ['participants', 'timeline', 'nameChain', 'conflictFacts', 'visualDifferences', 'options', 'evidence']) {
+    if (!Array.isArray(value[field])) fail('INVALID_RESPONSE', `${label}.${field}必须是数组`);
+  }
+  value.participants.forEach((participant, index) => {
+    const participantLabel = `${label}.participants[${index + 1}]`;
+    if (!isObject(participant)) fail('INVALID_RESPONSE', `${participantLabel}无效`);
+    text(participant.objectId, `${participantLabel}.objectId`, 160);
+    text(participant.name, `${participantLabel}.name`);
+    text(participant.domain, `${participantLabel}.domain`, 64);
+    validateTextArray(participant.aliases, `${participantLabel}.aliases`);
+    if (!Array.isArray(participant.episodes)
+      || participant.episodes.some((episode) => !Number.isSafeInteger(episode) || episode < 1)) {
+      fail('INVALID_RESPONSE', `${participantLabel}.episodes无效`);
+    }
+  });
+  const optionIds = new Set();
+  value.options.forEach((option, index) => {
+    const optionLabel = `${label}.options[${index + 1}]`;
+    if (!isObject(option)) fail('INVALID_RESPONSE', `${optionLabel}无效`);
+    const id = text(option.caseOptionId, `${optionLabel}.caseOptionId`, 64);
+    if (optionIds.has(id)) fail('INVALID_RESPONSE', `${optionLabel}.caseOptionId重复`);
+    optionIds.add(id);
+    text(option.label, `${optionLabel}.label`, 256);
+    text(option.resultPreview, `${optionLabel}.resultPreview`);
+  });
+  if (optionIds.size < 2) fail('INVALID_RESPONSE', `${label}.options不足`);
+  value.evidence.forEach((evidence, index) => {
+    const evidenceLabel = `${label}.evidence[${index + 1}]`;
+    if (!isObject(evidence)) fail('INVALID_RESPONSE', `${evidenceLabel}无效`);
+    text(evidence.blockId, `${evidenceLabel}.blockId`, 96);
+    text(evidence.text, `${evidenceLabel}.text`);
+    if (!Number.isSafeInteger(evidence.episode) || evidence.episode < 1) {
+      fail('INVALID_RESPONSE', `${evidenceLabel}.episode无效`);
+    }
+  });
+  return optionIds;
+};
+
 const validateState = (value) => {
   const stateFields = new Set([
     'version', 'projectId', 'ready', 'analysisComplete', 'overviewComplete',
@@ -143,6 +190,9 @@ const validateState = (value) => {
     }
     validateAsset(item.draftAsset, `待确认项 ${index + 1}.draftAsset`);
     if (!Array.isArray(item.conflicts)) fail('INVALID_RESPONSE', `待确认项 ${index + 1}.conflicts无效`);
+    const reviewOptionIds = Object.hasOwn(item, 'reviewCase')
+      ? validateReviewCase(item.reviewCase, `待确认项 ${index + 1}.reviewCase`)
+      : null;
     if (Object.hasOwn(item, 'comparisons')) {
       if (!Array.isArray(item.comparisons)) fail('INVALID_RESPONSE', `待确认项 ${index + 1}.comparisons无效`);
       item.comparisons.forEach((comparison, comparisonIndex) => (
@@ -150,6 +200,13 @@ const validateState = (value) => {
       ));
     }
     if (item.status === 'resolved') {
+      if (reviewOptionIds) {
+        if (typeof item.caseOptionId !== 'string' || !reviewOptionIds.has(item.caseOptionId)
+          || item.caseOptionId === 'defer') {
+          fail('INVALID_RESPONSE', `待确认项 ${index + 1}.caseOptionId无效`);
+        }
+        return item;
+      }
       if (!DECISIONS.has(item.decision)) fail('INVALID_RESPONSE', `待确认项 ${index + 1}.decision无效`);
       const hasAssetTarget = Object.hasOwn(item, 'targetAssetId');
       const hasPendingTarget = Object.hasOwn(item, 'targetPendingId');
@@ -236,13 +293,27 @@ const validateDecisionRequest = (value, operation) => {
     'operation', 'expectedSourceManifest', 'expectedWorldOverviewFingerprint', 'expectedDecisionRevision'
   ]);
   const allowed = operation === 'save'
-    ? new Set([...common, 'pendingId', 'decision', 'resolution', 'targetAssetId', 'targetPendingId', 'finalAsset'])
-    : operation === 'undo' ? new Set([...common, 'pendingId']) : common;
+    ? new Set([...common, 'pendingId', 'decision', 'resolution', 'targetAssetId', 'targetPendingId', 'finalAsset',
+      'reviewCaseId', 'caseOptionId'])
+    : operation === 'undo' ? new Set([...common, 'pendingId', 'reviewCaseId']) : common;
   const extra = Object.keys(value).filter((key) => !allowed.has(key));
   if (extra.length) fail('INVALID_DECISION', `人工决定包含不允许的字段：${extra.join('、')}`);
+  if (operation !== 'finalize') {
+    const hasPending = Object.hasOwn(value, 'pendingId');
+    const hasReview = Object.hasOwn(value, 'reviewCaseId');
+    if (hasPending === hasReview) fail('INVALID_DECISION', '必须且只能提供 pendingId 或 reviewCaseId');
+    if (hasReview) text(value.reviewCaseId, 'reviewCaseId', 160);
+    else text(value.pendingId, 'pendingId', 96);
+  }
   if (operation !== 'save') return;
+  if (Object.hasOwn(value, 'reviewCaseId')) {
+    text(value.caseOptionId, 'caseOptionId', 64);
+    const forbidden = ['decision', 'resolution', 'targetAssetId', 'targetPendingId', 'finalAsset']
+      .filter((field) => Object.hasOwn(value, field));
+    if (forbidden.length) fail('INVALID_DECISION', '组件级确认不得提交任意资产变更字段');
+    return;
+  }
   if (!DECISIONS.has(value.decision)) fail('INVALID_DECISION', '人工决定无效');
-  text(value.pendingId, 'pendingId', 96);
   text(value.resolution, 'resolution');
   const hasAssetTarget = Object.hasOwn(value, 'targetAssetId');
   const hasPendingTarget = Object.hasOwn(value, 'targetPendingId');

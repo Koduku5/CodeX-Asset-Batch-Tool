@@ -272,22 +272,9 @@ def build_production_batches(
 
 
 def build_production_prompt(batch: dict[str, Any]) -> str:
-    return f"""你是 Asset Evidence Compiler 的最终制作资格与五类路由编译器。身份实体和视觉形态已经完成；你必须独立重判每个实体是否形成制作资产。preliminaryCandidate、preliminaryRequiresIndependentReference 和 preliminaryProductionForm 只是上游证据，不是决定，不能照抄。
+    return f"""使用 $ka-episode-asset-analysis 及随附角色/生物/场景/道具 reference，完成最终制作资格与五路互斥路由。Skill/reference 是唯一类别与制作资格规则源；preliminary 字段只是事实召回证据，不是决定，不得照抄，也不得自行补一套类别规则。
 
-通用规则：
-1. 只实际 direct/clear_media 呈现的对象可产资产；只有 mentioned/voice_only 的实体必须排除，但别名和事实继续保留。
-2. 五条路由互斥：character、creature、extra、scene、prop。同一个生产目标只能有一条路由。
-3. character 是必须保持这个具体个体的脸部/身份连续性且不可替换的人形主体；普通具名、说话或关键动作不能单独升级。可替换的单人 NPC、岗位或群体视觉体系为 extra。非人解剖为 creature。机械结构、载具、固定机械主体为 prop。
-4. 实际承载画面且需要稳定空间布局的地点为 scene。不同角度不拆；固定门、灯架、灯箱、机关、控制台等通常并入 scene。
-5. prop 必须可分离制作，并需要特写读取、反复操作、跨镜头复用、专属结构或复杂叙事功能。普通物件仅可见、一次性普通持取不够。角色完整服装默认属于角色形态；脱下、转交、独立展示、多人复用或单独操作且需要稳定参考时才另建 prop。
-6. forms 中 explicit 是可用视觉形态。纳入实体时 productionFormIds 只列确实需要分别交付的完整形态；neutral/nonvisual form 永不产资产。轻微污损、姿势、手持变化、光照和普通开关状态不能拆形态。
-7. 如果两个实体实际是同一生产目标，保留一个 include=true 的 canonical 实体；另一个 include=false 并 suppressIntoEntityId 指向 canonical。same_asset_state 可以把本实体列出的 productionFormIds 转移为 canonical 的不同形态；duplicate_observation 不转移重复 form。
-8. 集合/组成关系节点若其各独立部件和拼合整体已经各自有生产目标，使用 aggregate_relation 排除集合节点，不重复交付。part_of 的独立子件若需要独立参考仍可各自纳入。
-9. 固定场景设施用 scene_fixture 排除；角色/场景从属元素用 dependent_element；普通物件用 not_production_required 或 ordinary_object；无视觉本体用 nonvisual_only。
-10. `member_of` 表示“可见实例属于群体体系”，不是同一实体。若成员服装、体型、岗位、行为责任与视觉形态没有独立制作差异，默认仅纳入群体体系为一个 extra 制作资产；成员以 duplicate_observation 压入该体系。实例的原始事实、关系和证据必须保留，不能因合并制作而删除。成员存在独立制作差异时才保留为单独资产或以 same_asset_state 转移其独立形态。
-11. decisions 必须无遗漏无重复地覆盖输入每个 entityId。include=true 时 route 非空、suppress 字段为空且至少列一个 explicit productionFormId；include=false 时 route 必须为空。只有 same_asset_state 可以在排除决定中保留待转移的 productionFormIds，其他排除模式必须为空。
-12. suppressIntoEntityId 只能指向本批中另一个最终 include=true 的实体。无法确定的实体仍给出保守决定，并同时写 unresolved；不得删除。
-13. 只引用该实体 evidence 中存在且直接支持决定的 blockId。不补设计提案，不参考外部资料或旧标准答案。
+固定输出约束：decisions 无遗漏无重复覆盖每个 entityId；include=true 必须且只能选择 character/creature/extra/scene/prop 之一，并至少引用一个 explicit productionFormId；neutral/nonvisual 不产资产。include=false 时 route 为空，只有 same_asset_state 可转移 productionFormIds。suppressIntoEntityId 只能指向本批另一个 include=true 实体。`member_of` 实例可在制作层压入一个群演体系，但不得删除事实与关系。只引用 dossier 中真实 evidence blockId，不补设计提案；证据无法消除两个近似等价制作结论时，给出保守决定并同时写 unresolved。
 
 输入批次：
 {json.dumps(batch, ensure_ascii=False, indent=2)}

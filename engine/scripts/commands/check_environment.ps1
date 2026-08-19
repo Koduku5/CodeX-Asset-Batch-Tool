@@ -169,6 +169,45 @@ if (-not $ApiOnly) {
     ).ToString().Trim()
   }
   Write-Host "[OK] Pillow $pillowVersion (WebP encode/decode)"
+
+  $assetEngineRequirements = @(
+    'duckdb==1.5.5',
+    'jsonschema==4.26.0',
+    'networkx==3.6.1',
+    'ortools==9.15.6755',
+    'rapidfuzz==3.14.5',
+    'splink==4.0.16'
+  )
+  $assetEngineProbe = "from importlib.metadata import version; expected=dict(item.split('==',1) for item in __import__('sys').argv[2:]); actual={name:version(name) for name in expected}; assert actual==expected,(actual,expected); import duckdb,jsonschema,networkx,ortools,rapidfuzz,splink; print(' '.join(f'{name}={value}' for name,value in actual.items()))"
+  $assetEngineVersions = $null
+  try {
+    $assetEngineVersions = (
+      Invoke-Checked `
+        -Executable $pythonRunner `
+        -Arguments ((New-SafePythonProbeArguments -Program $assetEngineProbe) + $assetEngineRequirements) `
+        -FailureMessage 'New asset-engine Python dependencies are missing or version-mismatched.' |
+      Select-Object -First 1
+    ).ToString().Trim()
+  } catch {
+    if (-not $InstallMissing) {
+      $noInstallDetail = if ($NoInstall) { '-NoInstall was specified, so no package was installed.' } else { 'No package was installed.' }
+      throw "$($_.Exception.Message)`n$noInstallDetail Install the pinned asset-engine requirements, or explicitly rerun this check with -InstallMissing."
+    }
+    Write-Host '[FIX] Explicitly authorized: installing pinned new asset-engine dependencies...' -ForegroundColor Yellow
+    Invoke-Checked `
+      -Executable $pythonRunner `
+      -Arguments (@('-m', 'pip', 'install', '--user', '--disable-pip-version-check') + $assetEngineRequirements) `
+      -FailureMessage 'Automatic new asset-engine dependency installation failed.' |
+    Out-Null
+    $assetEngineVersions = (
+      Invoke-Checked `
+        -Executable $pythonRunner `
+        -Arguments ((New-SafePythonProbeArguments -Program $assetEngineProbe) + $assetEngineRequirements) `
+        -FailureMessage 'New asset-engine dependencies are still unavailable after installation.' |
+      Select-Object -First 1
+    ).ToString().Trim()
+  }
+  Write-Host "[OK] New asset engine: $assetEngineVersions"
 }
 
 Write-Host '[INFO] Built-in image_gen is checked when used. API batch generation and folder redraw validate credentials only when started.'

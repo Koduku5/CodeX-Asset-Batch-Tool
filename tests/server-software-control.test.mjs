@@ -206,22 +206,29 @@ test('software mode runs isolated projects from global scripts and leaves packag
   const projectsRoot = path.join(softwareRoot, 'workspace', 'projects');
   const alphaRoot = path.join(projectsRoot, alpha.projectId);
   const betaRoot = path.join(projectsRoot, beta.projectId);
-  const [alphaProgress, betaProgress, alphaManifest, betaManifest, alphaEpisode, betaEpisode] = await Promise.all([
+  const [alphaProgress, betaProgress, alphaManifest, betaManifest, alphaRun, betaRun] = await Promise.all([
     readFile(path.join(alphaRoot, 'cache', 'screenplay', '元数据', '阅读进度.json'), 'utf8').then(JSON.parse),
     readFile(path.join(betaRoot, 'cache', 'screenplay', '元数据', '阅读进度.json'), 'utf8').then(JSON.parse),
     readFile(path.join(alphaRoot, 'cache', 'screenplay', '元数据', 'screenplay-manifest.json'), 'utf8').then(JSON.parse),
     readFile(path.join(betaRoot, 'cache', 'screenplay', '元数据', 'screenplay-manifest.json'), 'utf8').then(JSON.parse),
-    readFile(path.join(alphaRoot, 'cache', 'screenplay', '单集原文', '第001集.json'), 'utf8'),
-    readFile(path.join(betaRoot, 'cache', 'screenplay', '单集原文', '第001集.json'), 'utf8')
+    readFile(path.join(alphaRoot, 'cache', 'asset-engine', 'state', 'run.json'), 'utf8').then(JSON.parse),
+    readFile(path.join(betaRoot, 'cache', 'asset-engine', 'state', 'run.json'), 'utf8').then(JSON.parse)
   ]);
   assert.deepEqual(alphaProgress.discoveredEpisodes, [1, 2]);
   assert.deepEqual(betaProgress.discoveredEpisodes, [1]);
   assert.deepEqual(alphaManifest.sourceManifest, alphaProgress.sourceManifest);
   assert.deepEqual(betaManifest.sourceManifest, betaProgress.sourceManifest);
-  assert.match(alphaEpisode, /甲项目内容/u);
-  assert.doesNotMatch(alphaEpisode, /乙项目独有内容/u);
-  assert.match(betaEpisode, /乙项目独有内容/u);
-  assert.doesNotMatch(betaEpisode, /甲项目内容/u);
+  assert.deepEqual(alphaRun.episodes.map(({ episode }) => episode), [1, 2]);
+  assert.deepEqual(betaRun.episodes.map(({ episode }) => episode), [1]);
+  assert.equal(alphaRun.sourceManifest[0].name, '甲剧本.txt');
+  assert.equal(betaRun.sourceManifest[0].name, '乙剧本.txt');
+  assert.notEqual(alphaRun.sourceSha256, betaRun.sourceSha256);
+  await Promise.all([alphaRoot, betaRoot].map((projectRoot) => (
+    lstat(path.join(projectRoot, 'cache', 'screenplay', '单集原文')).then(
+      () => assert.fail('新确定性编译器不得生成单集原文缓存'),
+      (error) => assert.equal(error?.code, 'ENOENT')
+    )
+  )));
   for (const projectRoot of [alphaRoot, betaRoot]) {
     await Promise.all([
       stat(path.join(projectRoot, '剧本')).then((info) => assert.equal(info.isDirectory(), true)),

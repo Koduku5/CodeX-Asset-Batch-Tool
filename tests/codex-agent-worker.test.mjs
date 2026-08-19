@@ -58,19 +58,14 @@ test('legacy pending-review residual progress normalizes to a completed residual
   );
 });
 
-test('worker requires both bounded residual case dependencies to be callable', async () => {
-  for (const dependency of [
-    'prepareResidualCases',
-    'commitResidualCoreferenceDecision'
-  ]) {
-    await assert.rejects(
-      runCodexAgentAction(
-        { action: 'analyze-screenplay', projectRoot: 'C:\\project' },
-        { [dependency]: null }
-      ),
-      (error) => error instanceof TypeError && error.message === 'worker dependencies must be functions'
-    );
-  }
+test('worker requires the replacement asset-engine bridge to be callable', async () => {
+  await assert.rejects(
+    runCodexAgentAction(
+      { action: 'analyze-screenplay', projectRoot: 'C:\\project' },
+      { runAssetEngine: null }
+    ),
+    (error) => error instanceof TypeError && error.message === 'worker dependencies must be functions'
+  );
 });
 
 test('worker CLI restores its verified project execution context before running actions', async () => {
@@ -668,148 +663,6 @@ test('fixed episode writer binds source to the active episode snapshot before at
   assert.deepEqual(
     JSON.parse(await readFile(path.join(cache, '单集分析', '第001集.json'), 'utf8')),
     analysis
-  );
-});
-
-test('fixed backend owns start, atomic analysis write, sync and complete end to end', async (context) => {
-  const root = await createProject(context);
-  await Promise.all([
-    cp(fileURLToPath(new URL('../engine/scripts', import.meta.url)), path.join(root, 'scripts'), { recursive: true }),
-    cp(fileURLToPath(new URL('../engine/assets', import.meta.url)), path.join(root, 'assets'), { recursive: true }),
-    mkdir(path.join(root, '剧本'), { recursive: true })
-  ]);
-  await writeFile(path.join(root, '剧本', 'mini.txt'), '第一集\n角色甲在固定地点保管一件旧物。\n', 'utf8');
-  const extracted = spawnSync(PYTHON_TEST_EXECUTABLE, [
-    path.join(root, 'scripts', 'pipeline', 'extract_screenplay.py'), root
-  ], { encoding: 'utf8', timeout: 10000 });
-  assert.equal(extracted.status, 0, extracted.stderr);
-
-  const analysis = candidateEnvelope();
-  const createCodex = async () => ({
-    startThread: (options) => ({
-      runStreamed: async () => ({
-        events: candidateEvents(analysis)
-      }),
-      options
-    })
-  });
-  const result = await runCodexAgentAction(
-    { action: 'analyze-screenplay', projectRoot: root },
-    {
-      createCodex,
-      resolveModelLabel: async () => 'gpt-test',
-      emit: () => {},
-      totalTimeoutMs: 30000,
-      idleTimeoutMs: 15000
-    }
-  );
-  assert.equal(result.processedCount, 1);
-  const screenplayCache = path.join(root, 'cache', 'screenplay');
-  const progress = JSON.parse(
-    await readFile(path.join(screenplayCache, '元数据', '阅读进度.json'), 'utf8')
-  );
-  assert.deepEqual(progress.completedEpisodes, [1]);
-  assert.equal(progress.currentEpisode, null);
-  assert.equal(progress.status, 'complete');
-  const formalAnalysis = JSON.parse(
-    await readFile(path.join(screenplayCache, '单集正式结果', '第001集.json'), 'utf8')
-  );
-  assert.equal(formalAnalysis.assets.characters[0].assetName, '角色甲');
-  assert.equal(formalAnalysis.assets.characters[0].assetId, 'CHAR-001-EP1');
-  assert.deepEqual(formalAnalysis.exclusions, []);
-
-  const candidatePath = path.join(screenplayCache, '身份消解', '候选', '第001集.json');
-  const staleCandidate = JSON.parse(await readFile(candidatePath, 'utf8'));
-  staleCandidate.scriptAnalysis = [{
-    item: '旧物保管规则｜持有人',
-    content: '本剧中，角色甲在固定地点保管旧物。'
-  }];
-  await writeFile(candidatePath, JSON.stringify(staleCandidate), 'utf8');
-  let repairAttempts = 0;
-  const repairPrompts = [];
-  const repaired = await runCodexAgentAction(
-    { action: 'analyze-screenplay', projectRoot: root },
-    {
-      createCodex: async () => ({
-        startThread: () => ({
-          runStreamed: async (prompt) => {
-            repairPrompts.push(prompt);
-            repairAttempts += 1;
-            const next = candidateEnvelope();
-            if (repairAttempts === 1) {
-              next.scriptAnalysis = [{
-                item: '旧物保管规则｜持有人',
-                content: '本剧中，角色甲在固定地点保管旧物。'
-              }];
-            }
-            return { events: candidateEvents(next) };
-          }
-        })
-      }),
-      resolveModelLabel: async () => 'gpt-test',
-      emit: () => {},
-      totalTimeoutMs: 30000,
-      idleTimeoutMs: 15000
-    }
-  );
-  assert.equal(repaired.processedCount, 1);
-  assert.equal(repairAttempts, 2);
-  assert.equal(repairPrompts[1], repairPrompts[0]);
-  assert.match(repairPrompts[1], /^这是封闭式、无检索任务。/u);
-  assert.match(
-    repairPrompts[1],
-    /使用 当前任务已装填的原生 Skill 分析下面这一个单集 JSON，并按本次调用提供的 output schema 返回结果。/u
-  );
-  assert.doesNotMatch(
-    repairPrompts[1],
-    /上一次结果未通过固定校验|nameClaims 第一项|visualEvidenceMode 必须/u
-  );
-  assert.deepEqual(
-    JSON.parse(await readFile(candidatePath, 'utf8')).scriptAnalysis,
-    []
-  );
-});
-
-test('pipeline failures expose the sanitized snapshot validation reason', async (context) => {
-  const root = await createProject(context);
-  await Promise.all([
-    cp(fileURLToPath(new URL('../engine/scripts', import.meta.url)), path.join(root, 'scripts'), { recursive: true }),
-    cp(fileURLToPath(new URL('../engine/assets', import.meta.url)), path.join(root, 'assets'), { recursive: true }),
-    mkdir(path.join(root, '剧本'), { recursive: true })
-  ]);
-  await writeFile(path.join(root, '剧本', 'mini.txt'), '第一集\n一群守卫在门前列队。\n', 'utf8');
-  const extracted = spawnSync(PYTHON_TEST_EXECUTABLE, [
-    path.join(root, 'scripts', 'pipeline', 'extract_screenplay.py'), root
-  ], { encoding: 'utf8', timeout: 10000 });
-  assert.equal(extracted.status, 0, extracted.stderr);
-
-  const validExtra = candidateRecord({ name: '守卫群', category: 'extras' });
-  const analysis = candidateEnvelope({ category: 'extras', record: validExtra });
-  const rawPath = path.join(root, 'cache', 'screenplay', '单集原文', '第001集.json');
-  await assert.rejects(
-    runCodexAgentAction(
-      { action: 'analyze-screenplay', projectRoot: root },
-      {
-        createCodex: async () => ({
-          startThread: () => ({
-            runStreamed: async () => {
-              const changedRaw = JSON.parse(await readFile(rawPath, 'utf8'));
-              changedRaw.title = `${changedRaw.title}（已变化）`;
-              await writeFile(rawPath, JSON.stringify(changedRaw), 'utf8');
-              return { events: candidateEvents(analysis) };
-            }
-          })
-        }),
-        resolveModelLabel: async () => 'gpt-test',
-        emit: () => {},
-        totalTimeoutMs: 10000,
-        idleTimeoutMs: 5000
-      }
-    ),
-    (error) => error instanceof CodexAgentWorkerError
-      && error.code === 'ANALYSIS_PIPELINE_FAILED'
-      && /第 1 集原文快照与切分指纹不一致/u.test(error.message)
-      && !error.message.includes(root)
   );
 });
 
@@ -1511,25 +1364,6 @@ test('identity reconciliation rejects names that collapse onto one cumulative as
       && error.code === 'INVALID_AGENT_RESULT'
       && /assetName 重复/u.test(error.message)
   );
-});
-
-test('analysis skips the SDK when every discovered episode is already complete', async (context) => {
-  const root = await createProject(context);
-  const result = await runCodexAgentAction(
-    { action: 'analyze-screenplay', projectRoot: root },
-    {
-      createCodex: async () => { throw new Error('SDK must not start'); },
-      ...analysisRuntime(),
-      readAnalysisProgress: analysisProgressSequence(
-        analysisProgress({ discovered: [1, 2], completed: [1, 2] })
-      ),
-      emit: () => {},
-      totalTimeoutMs: 1000,
-      idleTimeoutMs: 500
-    }
-  );
-  assert.equal(result.completed, true);
-  assert.equal(result.processedCount, 0);
 });
 
 test('an empty condition registry commits one empty selection per queue item without starting SDK', async (context) => {

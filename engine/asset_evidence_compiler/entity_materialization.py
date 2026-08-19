@@ -15,6 +15,18 @@ from .normalization import normalize_surface
 from .store import EvidenceStore
 
 
+_GENERIC_ACTOR_SURFACES = {
+    "男人", "女人", "男子", "女子", "老人", "老者", "少年", "少女",
+    "男孩", "女孩", "孩子", "小孩", "婴儿", "路人", "客人", "无名客",
+    "神秘男人", "神秘女人", "人影", "黑影", "声音",
+}
+_ACTOR_TITLE_SUFFIXES = (
+    "先生", "小姐", "师傅", "师父", "老板", "局长", "队长", "领班",
+    "夫人", "经理", "医生", "老师", "侍者", "守卫", "巡灯员", "调查员",
+    "档案员", "船工", "工人", "学徒", "信使",
+)
+
+
 @dataclass(frozen=True, slots=True)
 class EntityMaterializationReport:
     run_id: str
@@ -37,6 +49,38 @@ def _stable_id(
     payload = "\0".join(values if ordered else sorted(values))
     digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
     return f"{prefix}-{digest}"
+
+
+def _looks_like_actor_name(surface: str) -> bool:
+    text = "".join(str(surface).split())
+    if text in _GENERIC_ACTOR_SURFACES or not 2 <= len(text) <= 4:
+        return False
+    if not all("\u3400" <= character <= "\u9fff" for character in text):
+        return False
+    return not text.endswith(_ACTOR_TITLE_SUFFIXES)
+
+
+def _canonical_surface(
+    domain: str,
+    surface_counts: Counter[str],
+    surfaces_by_normalized: dict[str, set[str]],
+) -> str:
+    candidates = list(surface_counts)
+    if domain == "actor":
+        named = [
+            normalized for normalized in candidates
+            if any(_looks_like_actor_name(value) for value in surfaces_by_normalized[normalized])
+        ]
+        if named:
+            candidates = named
+    canonical_normalized = min(
+        candidates,
+        key=lambda value: (-surface_counts[value], -len(value), value),
+    )
+    return min(
+        surfaces_by_normalized[canonical_normalized],
+        key=lambda value: (-len(value), value),
+    )
 
 
 def _load_json_files(directory: Path, pattern: str) -> dict[str, dict[str, Any]]:
@@ -159,13 +203,8 @@ def _entity_document(
         surfaces_by_normalized.setdefault(normalize_surface(surface), set()).add(surface)
         aliases.add(surface)
         aliases.update(row_aliases or [])
-    canonical_normalized = min(
-        surface_counts,
-        key=lambda value: (-surface_counts[value], -len(value), value),
-    )
-    canonical_surface = min(
-        surfaces_by_normalized[canonical_normalized],
-        key=lambda value: (-len(value), value),
+    canonical_surface = _canonical_surface(
+        next(iter(domains)), surface_counts, surfaces_by_normalized,
     )
     presence = store.connection.execute(
         f"""

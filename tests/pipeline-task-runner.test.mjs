@@ -150,17 +150,11 @@ const makeAuthorityHarness = ({
   };
 };
 
-test('analysis preflight requires every semantic bridge and residual Resolver script', () => {
+test('analysis preflight requires only the replacement asset-engine bridge', () => {
   const required = resolvePipelineActionSpec('run-analysis-stage').requiredFiles
     .map((segments) => segments.join('/'));
-  for (const filename of [
-    'prepare_semantic_bridge.py',
-    'write_semantic_bridge_decision.py',
-    'prepare_residual_cases.py',
-    'write_residual_coreference_decision.py'
-  ]) {
-    assert.equal(required.includes(`scripts/pipeline/${filename}`), true);
-  }
+  assert.equal(required.includes('scripts/pipeline/asset_engine.py'), true);
+  assert.equal(required.some((value) => /semantic_bridge|residual|coreference/u.test(value)), false);
 });
 
 test('only fixed script and Agent actions with fixed request fields are accepted', async (context) => {
@@ -303,7 +297,8 @@ test('standalone analysis safely splits the screenplay before starting the fixed
   const task = runner.startTask({ projectId: 'alpha', action: 'analyze-screenplay' });
   await waitFor(() => calls.length, (length) => length === 1);
   assert.equal(calls[0][0], 'powershell.exe');
-  assert.equal(path.basename(calls[0][1].at(-2)), 'extract_screenplay.py');
+  assert.equal(path.basename(calls[0][1].at(-3)), 'asset_engine.py');
+  assert.equal(calls[0][1].at(-1), 'prepare');
   children[0].emit('close', 0);
   await waitFor(() => calls.length, (length) => length === 2);
   assert.equal(calls[1][0], process.execPath);
@@ -477,8 +472,9 @@ test('run-full-pipeline executes the fixed non-image pipeline in order', async (
     ['powershell.exe', [
       '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File',
       path.join(SOFTWARE_SCRIPTS_ROOT, 'commands', 'python.ps1'),
-      path.join(SOFTWARE_SCRIPTS_ROOT, 'pipeline', 'extract_screenplay.py'),
-      canonicalRoot
+      path.join(SOFTWARE_SCRIPTS_ROOT, 'pipeline', 'asset_engine.py'),
+      canonicalRoot,
+      'prepare'
     ]],
     [process.execPath, ['analyze-screenplay', canonicalRoot, canonicalRegistry, SOFTWARE_SCRIPTS_ROOT, 'gpt-5.6-terra', 'medium', '3']],
     [process.execPath, ['build-world-overview', canonicalRoot, canonicalRegistry, SOFTWARE_SCRIPTS_ROOT, 'gpt-5.6-terra', 'medium', '3']],
@@ -992,8 +988,9 @@ test('split uses the project snapshot wrappers with an argument array and return
     'Bypass',
     '-File',
     path.join(SOFTWARE_SCRIPTS_ROOT, 'commands', 'python.ps1'),
-    path.join(SOFTWARE_SCRIPTS_ROOT, 'pipeline', 'extract_screenplay.py'),
-    canonicalRoot
+    path.join(SOFTWARE_SCRIPTS_ROOT, 'pipeline', 'asset_engine.py'),
+    canonicalRoot,
+    'prepare'
   ]);
   assert.equal(options.cwd, canonicalRoot);
   assert.equal(options.shell, false);

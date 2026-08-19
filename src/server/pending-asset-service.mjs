@@ -11,12 +11,11 @@ import {
 import { resolveProjectScreenplayRoot } from './project-storage/layout.mjs';
 import { screenplayStoragePaths } from '../../engine/scripts/lib/project-storage-layout.mjs';
 import { canonicalSoftwareScriptsRoot, resolveSoftwareScriptFile } from './software-runtime-layout.mjs';
+import { validatePendingOperationInput } from './pending-asset-operation-contract.mjs';
 const PROJECT_ID_PATTERN = /^(?=.{1,64}$)[A-Za-z0-9](?:[A-Za-z0-9_-]*[A-Za-z0-9])?$/u;
 const MAX_CACHE_JSON_BYTES = 16 * 1024 * 1024;
 const MAX_PROCESS_OUTPUT_BYTES = 256 * 1024;
 const DEFAULT_TIMEOUT_MS = 30_000;
-const DECISIONS = new Set(['independent', 'merge', 'new_form', 'exclude']);
-const OPERATIONS = new Set(['save', 'undo', 'finalize']);
 const FINGERPRINT_PATTERN = /^[0-9a-f]{64}$/u;
 const SOURCE_MANIFEST_FIELDS = new Set(['name', 'size', 'sha256']);
 const WORLD_OVERVIEW_FIELDS = new Set([
@@ -142,95 +141,6 @@ const validateSourceManifest = (value) => {
     names.add(name);
     return { name, size: item.size, sha256: item.sha256 };
   });
-};
-
-const validateFingerprint = (value, label) => {
-  if (typeof value !== 'string' || !FINGERPRINT_PATTERN.test(value)) {
-    fail('INVALID_PENDING_DECISION', `${label} 必须是小写 SHA-256`);
-  }
-  return value;
-};
-
-const validateOperationInput = (value, operation) => {
-  if (!OPERATIONS.has(operation)) fail('INVALID_PENDING_DECISION', '人工确认操作无效');
-  if (!isObject(value)) fail('INVALID_PENDING_DECISION', '人工确认提交必须是对象');
-  const common = [
-    'operation', 'expectedSourceManifest', 'expectedWorldOverviewFingerprint', 'expectedDecisionRevision'
-  ];
-  const allowed = new Set(operation === 'save'
-    ? [...common, 'pendingId', 'decision', 'resolution', 'targetAssetId', 'targetPendingId', 'finalAsset']
-    : operation === 'undo' ? [...common, 'pendingId'] : common);
-  const extra = Object.keys(value).filter((key) => !allowed.has(key));
-  if (extra.length) fail('INVALID_PENDING_DECISION', `人工确认提交包含不允许的字段：${extra.join('、')}`);
-  const normalized = {
-    operation,
-    expectedSourceManifest: validateSourceManifest(value.expectedSourceManifest),
-    expectedWorldOverviewFingerprint: validateFingerprint(
-      value.expectedWorldOverviewFingerprint,
-      'expectedWorldOverviewFingerprint'
-    ),
-    expectedDecisionRevision: validateFingerprint(
-      value.expectedDecisionRevision,
-      'expectedDecisionRevision'
-    )
-  };
-  if (operation !== 'finalize') {
-    const pendingId = cleanText(value.pendingId);
-    if (!pendingId || pendingId.length > 96) fail('INVALID_PENDING_DECISION', 'pendingId 无效');
-    normalized.pendingId = pendingId;
-  }
-  if (operation === 'save') {
-    const decision = cleanText(value.decision);
-    const resolution = cleanText(value.resolution);
-    if (!DECISIONS.has(decision)) fail('INVALID_PENDING_DECISION', 'decision 无效');
-    if (!resolution || resolution.length > 32767) fail('INVALID_PENDING_DECISION', 'resolution 无效');
-    const hasTargetAssetId = Object.hasOwn(value, 'targetAssetId');
-    const hasTargetPendingId = Object.hasOwn(value, 'targetPendingId');
-    const targetAssetId = cleanText(value.targetAssetId);
-    const targetPendingId = cleanText(value.targetPendingId);
-    if (hasTargetAssetId && (!targetAssetId || targetAssetId.length > 96)) {
-      fail('INVALID_PENDING_DECISION', 'targetAssetId 无效');
-    }
-    if (hasTargetPendingId && (!targetPendingId || targetPendingId.length > 96)) {
-      fail('INVALID_PENDING_DECISION', 'targetPendingId 无效');
-    }
-    const targetCount = Number(hasTargetAssetId) + Number(hasTargetPendingId);
-    const hasFinalAsset = Object.hasOwn(value, 'finalAsset');
-    if ((decision === 'merge' || decision === 'new_form') && targetCount !== 1) {
-      fail('INVALID_PENDING_DECISION', '复用已有形态或同实体新形态必须且只能提供一个目标');
-    }
-    if ((decision === 'independent' || decision === 'exclude') && targetCount !== 0) {
-      fail('INVALID_PENDING_DECISION', '全新实体或排除决定不得提供目标');
-    }
-    const requiresFinalAsset = decision === 'independent'
-      || decision === 'new_form'
-      || (decision === 'merge' && hasTargetAssetId);
-    if (requiresFinalAsset && !isObject(value.finalAsset)) {
-      fail('INVALID_PENDING_DECISION', '当前决定必须提供最终完整记录');
-    }
-    if (requiresFinalAsset
-      && (Object.hasOwn(value.finalAsset, 'assetId') || Object.hasOwn(value.finalAsset, 'entityId'))) {
-      fail('INVALID_PENDING_DECISION', '最终记录不得填写 entityId 或 assetId');
-    }
-    if (!requiresFinalAsset && hasFinalAsset) {
-      fail('INVALID_PENDING_DECISION', '当前决定不得提供最终记录');
-    }
-    normalized.decision = decision;
-    normalized.resolution = resolution;
-    if (hasTargetAssetId) normalized.targetAssetId = targetAssetId;
-    if (hasTargetPendingId) normalized.targetPendingId = targetPendingId;
-    if (requiresFinalAsset) normalized.finalAsset = value.finalAsset;
-  }
-  let encoded;
-  try {
-    encoded = JSON.stringify(normalized);
-  } catch {
-    fail('INVALID_PENDING_DECISION', '人工确认提交无法序列化');
-  }
-  if (Buffer.byteLength(encoded, 'utf8') > 128 * 1024) {
-    fail('INVALID_PENDING_DECISION', '人工确认提交超过大小上限', 413);
-  }
-  return JSON.parse(encoded);
 };
 
 const pendingStateSnapshot = (pending, progress, overview) => {
@@ -507,7 +417,9 @@ export function createPendingAssetService({
             expectedDecisionRevision: snapshot.decisionRevision
           };
         }
-        const input = validateOperationInput(candidate, operation);
+        const input = validatePendingOperationInput(candidate, operation, {
+          fail, validateSourceManifest
+        });
         const invokeResolver = async (payload) => {
           const child = spawnImpl('powershell.exe', [
             '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File',
@@ -528,12 +440,12 @@ export function createPendingAssetService({
         };
         let receipt = await invokeResolver(input);
         if (legacy && receipt.finalized !== true && receipt.readyToFinalize === true) {
-          receipt = await invokeResolver(validateOperationInput({
+          receipt = await invokeResolver(validatePendingOperationInput({
             operation: 'finalize',
             expectedSourceManifest: input.expectedSourceManifest,
             expectedWorldOverviewFingerprint: input.expectedWorldOverviewFingerprint,
             expectedDecisionRevision: receipt.decisionRevision
-          }, 'finalize'));
+          }, 'finalize', { fail, validateSourceManifest }));
         }
         return { projectId: id, ...receipt };
       });

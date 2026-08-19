@@ -7,10 +7,6 @@ import {
   DEFAULT_SOFTWARE_SCRIPTS_ROOT
 } from './software-runtime-layout.mjs';
 import { readCodexModelLabel } from './codex-runtime-config.mjs';
-import {
-  normalizeAnalysisProgress,
-  readAnalysisProgressFile
-} from './codex-agent/analysis-progress.mjs';
 import { runBranchClassificationAction } from './codex-agent/branch-classification-action.mjs';
 import {
   commitWorldOverviewWithQualityRetry,
@@ -19,23 +15,14 @@ import {
 } from './codex-agent/build-world-overview.mjs';
 import { worldOverviewPagePrompt } from './codex-agent/world-overview-prompt.mjs';
 import { visualSpecPrompt } from './codex-agent/complete-asset-visual-specs.mjs';
-import { runScreenplayAnalysisAction } from './codex-agent/screenplay-analysis-action.mjs';
+import { runAssetExtractionAction } from './codex-agent/asset-extraction-action.mjs';
 import { resultSchema, visualSpecResultSchema } from './codex-agent/contracts.mjs';
 import { isOutside } from './codex-agent/path-safety.mjs';
 import {
-  commitCoreferenceDecisionDefault,
-  commitEpisodeCandidatesDefault,
-  commitResidualCoreferenceDecisionDefault,
-  commitSemanticBridgeDecisionDefault,
   commitWorldOverviewDefault,
-  finalizeCoreferenceDefault,
-  inspectEpisodeCandidatesDefault,
   pageWorldRecordsDefault,
-  prepareCoreferenceCasesDefault,
-  prepareResidualCasesDefault,
-  prepareSemanticBridgesDefault,
-  runVisualSpecScriptDefault,
-  updateParallelAnalysisProgressDefault
+  runAssetEngineScriptDefault,
+  runVisualSpecScriptDefault
 } from './codex-agent/pipeline-bridge.mjs';
 import {
   parseAgentJson,
@@ -48,6 +35,7 @@ import {
   SOFTWARE_ASSET_VISUAL_SPEC_SKILL_PATH,
   SOFTWARE_EPISODE_ASSET_SKILL_PATH,
   SOFTWARE_SKILLS_REGISTRY_PATH,
+  inspectV3SoftwareSkills,
   inspectSoftwareSkills,
   verifySoftwareSkills
 } from './codex-agent/software-skill-integrity.mjs';
@@ -78,20 +66,10 @@ export {
 export async function runCodexAgentAction(input, {
   createCodex = loadDefaultCodex,
   createBranchClassificationSession = createPromptBranchClassificationSession,
-  readAnalysisProgress = readAnalysisProgressFile,
-  commitEpisodeCandidates = commitEpisodeCandidatesDefault,
-  prepareSemanticBridges = prepareSemanticBridgesDefault,
-  commitSemanticBridgeDecision = commitSemanticBridgeDecisionDefault,
-  prepareCoreferenceCases = prepareCoreferenceCasesDefault,
-  commitCoreferenceDecision = commitCoreferenceDecisionDefault,
-  prepareResidualCases = prepareResidualCasesDefault,
-  commitResidualCoreferenceDecision = commitResidualCoreferenceDecisionDefault,
-  finalizeCoreference = finalizeCoreferenceDefault,
-  inspectEpisodeCandidates = inspectEpisodeCandidatesDefault,
-  updateParallelAnalysisProgress = updateParallelAnalysisProgressDefault,
   commitWorldOverview = commitWorldOverviewDefault,
   pageWorldRecords = pageWorldRecordsDefault,
   runVisualSpecScript = runVisualSpecScriptDefault,
+  runAssetEngine = runAssetEngineScriptDefault,
   resolveModelLabel = readCodexModelLabel,
   emit = (line) => process.stdout.write(`${line}\n`),
   softwareSkillsRegistryPath = SOFTWARE_SKILLS_REGISTRY_PATH,
@@ -102,16 +80,11 @@ export async function runCodexAgentAction(input, {
   networkRetryLimit
 } = {}) {
   if (typeof createCodex !== 'function' || typeof createBranchClassificationSession !== 'function'
-    || typeof readAnalysisProgress !== 'function' || typeof resolveModelLabel !== 'function'
-    || typeof commitEpisodeCandidates !== 'function' || typeof prepareSemanticBridges !== 'function'
-    || typeof commitSemanticBridgeDecision !== 'function' || typeof prepareCoreferenceCases !== 'function'
-    || typeof commitCoreferenceDecision !== 'function' || typeof prepareResidualCases !== 'function'
-    || typeof commitResidualCoreferenceDecision !== 'function' || typeof finalizeCoreference !== 'function'
-    || typeof inspectEpisodeCandidates !== 'function'
-    || typeof updateParallelAnalysisProgress !== 'function'
+    || typeof resolveModelLabel !== 'function'
     || typeof commitWorldOverview !== 'function'
     || typeof pageWorldRecords !== 'function'
     || typeof runVisualSpecScript !== 'function'
+    || typeof runAssetEngine !== 'function'
     || typeof emit !== 'function') {
     throw new TypeError('worker dependencies must be functions');
   }
@@ -131,7 +104,9 @@ export async function runCodexAgentAction(input, {
       error
     );
   }
-  const softwareSkills = await inspectSoftwareSkills(softwareSkillsRegistryPath);
+  const softwareSkills = request.action === 'analyze-screenplay'
+    ? await inspectV3SoftwareSkills(softwareSkillsRegistryPath)
+    : await inspectSoftwareSkills(softwareSkillsRegistryPath);
   if (!isOutside(projectRoot, softwareSkills.skillsRoot)
     || !isOutside(softwareSkills.skillsRoot, projectRoot)) {
     throw workerError('PROJECT_ROOT_UNSAFE', '项目根不能与软件级 Skill 目录重叠');
@@ -192,15 +167,6 @@ export async function runCodexAgentAction(input, {
     }
   };
 
-  const loadAnalysisProgress = async () => {
-    try {
-      return normalizeAnalysisProgress(await readAnalysisProgress(projectRoot));
-    } catch (error) {
-      if (error instanceof CodexAgentWorkerError) throw error;
-      throw workerError('ANALYSIS_PROGRESS_UNAVAILABLE', '逐集分析进度不可用', error);
-    }
-  };
-
   const bindSoftwareRuntime = (operation) => (operationInput) => operation({
     ...operationInput,
     softwareScriptsRoot
@@ -228,40 +194,15 @@ export async function runCodexAgentAction(input, {
         ? `Codex 配置：${runtimeLabel}；并发上限 ${configuredConcurrency} 路；开始提示词分支判断`
         : `Codex 配置：${runtimeLabel}；开始执行`);
     if (request.action === 'analyze-screenplay') {
-      const progress = await loadAnalysisProgress();
-      if (progress.analysisProtocolVersion !== 2) {
-        if (progress.completedEpisodes.length !== progress.discoveredEpisodes.length) {
-          throw workerError(
-            'ANALYSIS_PROTOCOL_OBSOLETE',
-            '旧版逐集分析尚未完成；请备份项目并重新切分，软件不会再把旧版 Prompt 发送给 SDK'
-          );
-        }
-        const result = Object.freeze({
-          completed: true, action: request.action,
-          summary: `旧版项目的全部 ${progress.discoveredEpisodes.length} 集分析均已完成，无需启动 SDK`,
-          processedCount: 0, softwareSkill: publicSkillsReceipt(softwareSkills)
-        });
-        emit(`KA_AGENT_RESULT ${JSON.stringify(result)}`);
-        return result;
-      }
       const commonAnalysisInput = {
-        projectRoot, softwareSkills, progress, createSdk, runThread,
+        projectRoot, softwareSkills, createSdk, runThread,
         signal: controller.signal, resetIdleTimer, emitProgress
       };
-      const result = await runScreenplayAnalysisAction({
+      const result = await runAssetExtractionAction({
         ...commonAnalysisInput,
         codex: null,
         concurrency: request.runtimeConfig?.analysisConcurrency ?? 3,
-        commitEpisodeCandidates: bindSoftwareRuntime(commitEpisodeCandidates),
-        prepareSemanticBridges: bindSoftwareRuntime(prepareSemanticBridges),
-        commitSemanticBridgeDecision: bindSoftwareRuntime(commitSemanticBridgeDecision),
-        inspectEpisodeCandidates: bindSoftwareRuntime(inspectEpisodeCandidates),
-        updateAnalysisProgress: bindSoftwareRuntime(updateParallelAnalysisProgress),
-        prepareCoreferenceCases: bindSoftwareRuntime(prepareCoreferenceCases),
-        commitCoreferenceDecision: bindSoftwareRuntime(commitCoreferenceDecision),
-        prepareResidualCases: bindSoftwareRuntime(prepareResidualCases),
-        commitResidualCoreferenceDecision: bindSoftwareRuntime(commitResidualCoreferenceDecision),
-        finalizeCoreference: bindSoftwareRuntime(finalizeCoreference)
+        runAssetEngine: bindSoftwareRuntime(runAssetEngine)
       });
       const publicResult = Object.freeze({
         ...result, softwareSkill: publicSkillsReceipt(softwareSkills)

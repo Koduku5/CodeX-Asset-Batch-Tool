@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import tempfile
 import unittest
+from collections import Counter
 from pathlib import Path
 
 from engine.asset_evidence_compiler.constraint_solver import solve_consistent_partition
@@ -20,6 +21,7 @@ from engine.asset_evidence_compiler.pairwise import build_exhaustive_pair_featur
 from engine.asset_evidence_compiler.prototype import run_prototype
 from engine.asset_evidence_compiler.receipt_validation import validate_observation_receipt
 from engine.asset_evidence_compiler.ingestion import ingest_receipt
+from engine.asset_evidence_compiler.entity_materialization import _canonical_surface
 from engine.asset_evidence_compiler.observation_prompt import build_observation_prompt
 from engine.asset_evidence_compiler.rule_snapshot import snapshot_rule_sources
 from engine.asset_evidence_compiler.screenplay_parser import (
@@ -30,6 +32,17 @@ from engine.asset_evidence_compiler.store import EvidenceStore
 
 
 class GreenfieldCoreTest(unittest.TestCase):
+    def test_revealed_actor_name_beats_more_frequent_generic_surface(self) -> None:
+        counts = Counter({"男人": 5, "沈砚": 4, "砚台": 1})
+        surfaces = {value: {value} for value in counts}
+        self.assertEqual(_canonical_surface("actor", counts, surfaces), "沈砚")
+        self.assertEqual(
+            _canonical_surface("object", Counter({"男人": 5, "沈砚": 4}), {
+                "男人": {"男人"}, "沈砚": {"沈砚"},
+            }),
+            "男人",
+        )
+
     def test_exhaustive_pairing_has_no_top_k_gate(self) -> None:
         records = [
             LocalSubjectRecord(str(index), "P", index, f"S{index}", "actor", f"名称{index}")

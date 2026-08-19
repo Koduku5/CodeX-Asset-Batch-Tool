@@ -198,3 +198,67 @@ test('pending asset adapter keeps formal and pending target IDs mutually exclusi
     (error) => error instanceof PendingAssetAdapterError && error.code === 'INVALID_RESPONSE'
   );
 });
+
+test('pending asset adapter accepts a controlled reviewCase and submits only saved option ids', async () => {
+  const controlled = structuredClone(state);
+  controlled.items = [{
+    pendingId: 'PENDING-CASE-0123456789abcdef', status: 'pending', candidate: '老周、周炎',
+    proposedCategory: 'characters', firstRequiredEpisode: 1, firstRequiredOrder: 1,
+    conflicts: [], draftAsset: {
+      assetName: '老周', aliases: ['周炎'], faction: '未明确｜未明确',
+      scriptSetting: '两处称呼可能指向同一人。', firstRequiredEpisode: 1, firstRequiredOrder: 1
+    },
+    reviewCase: {
+      reviewCaseId: 'review:identity:RC-0001', kind: 'identity', status: 'pending',
+      question: '这些出现和称呼，是同一个人吗？', currentResult: '系统当前分为两个实体。',
+      proposedCategory: 'characters',
+      participants: [{
+        objectId: 'SUB-1', name: '老周', domain: 'character', aliases: ['周炎'], episodes: [1, 30],
+        presenceModes: ['direct'], visualFacts: [], evidenceBlockIds: ['EP0001-S001-B00001']
+      }],
+      timeline: [], nameChain: ['老周', '周炎'], conflictFacts: [], visualDifferences: [],
+      evidence: [{
+        blockId: 'EP0001-S001-B00001', episode: 1, sceneId: 'EP0001-S001', order: 1,
+        blockType: 'action', speaker: null, text: '老周走进灯塔。'
+      }],
+      options: [
+        { caseOptionId: 'same', label: '是同一个对象', resultPreview: '合并为一个实体。' },
+        { caseOptionId: 'different', label: '不是同一个对象', resultPreview: '保留两个实体。' },
+        { caseOptionId: 'defer', label: '暂不定稿', resultPreview: '继续阻断下游。' }
+      ],
+      unresolved: []
+    }
+  }];
+  controlled.targets = [];
+  const calls = [];
+  const adapter = new PendingAssetAdapter({
+    fetchImpl: async (_url, init) => {
+      if (init.method === 'POST') calls.push(JSON.parse(init.body));
+      return init.method === 'POST'
+        ? response({ ok: true, data: { projectId: 'project-a', ok: true, finalized: false } })
+        : response({ ok: true, data: controlled });
+    }
+  });
+  const loaded = await adapter.getState({ projectId: 'project-a' });
+  assert.equal(loaded.items[0].reviewCase.options[0].caseOptionId, 'same');
+  await adapter.resolve({
+    projectId: 'project-a', operation: 'save',
+    reviewCaseId: 'review:identity:RC-0001', caseOptionId: 'same',
+    expectedSourceManifest: state.sourceManifest,
+    expectedWorldOverviewFingerprint: state.worldOverviewFingerprint,
+    expectedDecisionRevision: state.decisionRevision
+  });
+  assert.deepEqual(calls[0], {
+    operation: 'save', reviewCaseId: 'review:identity:RC-0001', caseOptionId: 'same',
+    expectedSourceManifest: state.sourceManifest,
+    expectedWorldOverviewFingerprint: state.worldOverviewFingerprint,
+    expectedDecisionRevision: state.decisionRevision
+  });
+  await assert.rejects(adapter.resolve({
+    projectId: 'project-a', operation: 'save',
+    reviewCaseId: 'review:identity:RC-0001', caseOptionId: 'same', decision: 'merge',
+    expectedSourceManifest: state.sourceManifest,
+    expectedWorldOverviewFingerprint: state.worldOverviewFingerprint,
+    expectedDecisionRevision: state.decisionRevision
+  }), (error) => error instanceof PendingAssetAdapterError && error.code === 'INVALID_DECISION');
+});

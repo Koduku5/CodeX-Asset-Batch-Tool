@@ -63,18 +63,9 @@ def build_exclusion_audit_batch(store: EvidenceStore) -> dict[str, Any]:
 
 
 def build_exclusion_audit_prompt(batch: dict[str, Any]) -> str:
-    return f"""你是 Asset Evidence Compiler 的漏召回审计器。下面每项都是观察阶段认为“不应建立局部主体”的排除项。你必须重新依据正式制作规则独立复核，不能因为 originalReason 已经给出就默认同意。
+    return f"""使用 $ka-episode-asset-analysis 及随附分类 reference，复核 Observation 的排除项。Skill/reference 是唯一资产类别与制作资格规则源；不得采用本提示以外的手抄分类标准，也不得参考旧答案。
 
-正式规则：
-1. 只提及、仅声音、名单文字而没有对象本体画面呈现，确认排除。
-2. 实际呈现的人形主体：若必须固定具体身份则是 character；可替换的单人 NPC、岗位或群体但需要视觉控制则是 extra。仅不可辨识背景且无需控制才排除。
-3. 道具必须可从角色/场景分离，并且需要特写读取、反复操作、跨镜头复用、专属结构或复杂叙事功能的独立参考；普通物件仅可见、一次性普通持取不够。角色完整日常服装默认属于角色形态，除非独立展示、转交、复用或单独交付。
-4. 场景固定结构和普通陈设并入 scene；可分离、可操作且自身需要连续性的对象才是 prop。
-5. 实际承载画面且需要稳定空间设计的地点是 scene；只被提到的地点排除。
-6. 一个 exclusion 可能把多个对象混在一句话里。若其中某一个满足条件，把该 exclusion 标为 PROMOTE，并为每个应恢复的对象分别写 promotions；其余仍由 reason 说明。
-7. 不得因为旧标准答案计过某物就晋升，只看本批证据与上述规则。普通铜钱、杯子、门卡等若没有独立交付需求应继续排除。
-8. decisions 必须无遗漏无重复地覆盖全部 exclusionId。PROMOTE 的 exclusionId 必须至少有一条 promotion；CONFIRMED 不得有 promotion。
-9. 只能引用输入 evidence 中存在的 blockId，不得补美术设计事实。确实两解且无法判断才写 unresolved。
+本阶段只执行反向漏召回审计：originalReason 不是结论。若排除项中的可见本体按 Skill 应回到事实账本，标记 PROMOTE，并把每个本体分别写入 promotions；否则 CONFIRMED。decisions 必须无遗漏无重复覆盖全部 exclusionId，PROMOTE 至少有一条 promotion，CONFIRMED 不得有 promotion。只能引用输入 evidence 中真实 blockId，不补设计事实；确有两个近似等价解释且证据不足时才写 unresolved。
 
 输入：
 {json.dumps(batch, ensure_ascii=False, indent=2)}

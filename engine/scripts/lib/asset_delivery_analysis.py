@@ -36,7 +36,8 @@ def validate_analysis_delivery(
     discovered: set[int] = set()
     completed: set[int] = set()
     manifest_names: set[str] = set()
-    episode_manifest: dict[int, str] = {}
+    episode_manifest: dict[int, object] = {}
+    new_engine = isinstance(progress, dict) and progress.get("assetEngineProtocolVersion") == 1
     if isinstance(progress, dict):
         if progress.get("status") != "complete":
             errors.append("阅读进度.status 必须是 complete，全部单集完成后才能导出")
@@ -54,24 +55,52 @@ def validate_analysis_delivery(
         ]
         if progress.get("sources") != expected_sources:
             errors.append("阅读进度.sources 必须与当前 sourceManifest 的文件顺序完全一致")
+        if new_engine:
+            run_path = root / "cache" / "asset-engine" / "state" / "run.json"
+            run = load_json(run_path, "新资产引擎运行清单", errors)
+            if not isinstance(run, dict):
+                errors.append("新资产引擎运行清单必须是对象")
+            elif (
+                run.get("runId") != progress.get("assetEngineRunId")
+                or run.get("sourceSha256") != progress.get("sourceSha256")
+                or run.get("sourceManifest") != source_manifest
+            ):
+                errors.append("新资产引擎运行清单与阅读进度或当前来源指纹不一致")
         episode_manifest_value = progress.get("episodeManifest")
         if not isinstance(episode_manifest_value, list):
-            errors.append("阅读进度.episodeManifest 缺失；旧 Cache 请重新运行 extract_screenplay.py")
+            errors.append("阅读进度.episodeManifest 缺失；请重新运行剧本切分")
         else:
             for item in episode_manifest_value:
-                if (
-                    not isinstance(item, dict)
-                    or set(item) != {"episode", "sha256"}
-                    or type(item.get("episode")) is not int
-                    or item["episode"] < 1
-                    or not isinstance(item.get("sha256"), str)
-                    or not FINGERPRINT_RE.fullmatch(item["sha256"])
-                    or item["episode"] in episode_manifest
-                ):
+                old_valid = (
+                    isinstance(item, dict)
+                    and set(item) == {"episode", "sha256"}
+                    and type(item.get("episode")) is int
+                    and item["episode"] >= 1
+                    and isinstance(item.get("sha256"), str)
+                    and FINGERPRINT_RE.fullmatch(item["sha256"])
+                )
+                new_valid = (
+                    new_engine
+                    and isinstance(item, dict)
+                    and set(item) == {
+                        "episode", "declaredEpisode", "declaredOccurrence", "source",
+                        "renumbered", "numberingReasons",
+                    }
+                    and type(item.get("episode")) is int
+                    and item["episode"] >= 1
+                    and type(item.get("declaredEpisode")) is int
+                    and type(item.get("declaredOccurrence")) is int
+                    and item["declaredOccurrence"] >= 1
+                    and clean_text(item.get("source")) in manifest_names
+                    and isinstance(item.get("renumbered"), bool)
+                    and isinstance(item.get("numberingReasons"), list)
+                    and all(isinstance(reason, str) and reason for reason in item["numberingReasons"])
+                )
+                if not (old_valid or new_valid) or item["episode"] in episode_manifest:
                     errors.append("阅读进度.episodeManifest 含无效或重复条目")
                     episode_manifest = {}
                     break
-                episode_manifest[item["episode"]] = item["sha256"]
+                episode_manifest[item["episode"]] = item if new_valid else item["sha256"]
         discovered_value = progress.get("discoveredEpisodes")
         if not isinstance(discovered_value, list) or not discovered_value:
             errors.append("阅读进度.discoveredEpisodes 必须是非空数组")
@@ -113,10 +142,10 @@ def validate_analysis_delivery(
         errors.append("阅读进度.json 顶层必须是对象")
 
     expected_episode_files = {f"第{episode:03d}集.json" for episode in discovered}
-    for directory_name, directory in (
-        ("单集原文", paths.episode_originals),
-        ("单集正式结果", paths.episode_results),
-    ):
+    directories = [("单集正式结果", paths.episode_results)]
+    if not new_engine:
+        directories.insert(0, ("单集原文", paths.episode_originals))
+    for directory_name, directory in directories:
         if not directory.is_dir():
             errors.append(f"缺少{directory_name}文件夹：{directory}")
             continue
@@ -137,14 +166,16 @@ def validate_analysis_delivery(
         category: {} for category in CATEGORY_FILES
     }
     for episode in sorted(discovered):
-        raw = load_json(
-            paths.episode_originals / f"第{episode:03d}集.json",
-            f"第{episode:03d}集原文",
-            errors,
-        )
-        raw_dict = raw if isinstance(raw, dict) else None
-        if raw is not None and raw_dict is None:
-            errors.append(f"第{episode:03d}集原文顶层必须是对象")
+        raw_dict = None
+        if not new_engine:
+            raw = load_json(
+                paths.episode_originals / f"第{episode:03d}集.json",
+                f"第{episode:03d}集原文",
+                errors,
+            )
+            raw_dict = raw if isinstance(raw, dict) else None
+            if raw is not None and raw_dict is None:
+                errors.append(f"第{episode:03d}集原文顶层必须是对象")
         if raw_dict is not None:
             if raw_dict.get("episode") != episode:
                 errors.append(f"第{episode:03d}集原文.episode 必须等于 {episode}")
@@ -173,6 +204,11 @@ def validate_analysis_delivery(
             f"第{episode:03d}集正式结果",
             errors,
         )
+        if new_engine and isinstance(analysis, dict):
+            episode_source = episode_manifest.get(episode)
+            expected_source = episode_source.get("source") if isinstance(episode_source, dict) else None
+            if analysis.get("source") != expected_source:
+                errors.append(f"第{episode:03d}集正式结果.source 与运行集号映射不一致")
         episode_world_records, episode_assets = validate_analysis(
             analysis, raw_dict, episode, discovered, errors
         )

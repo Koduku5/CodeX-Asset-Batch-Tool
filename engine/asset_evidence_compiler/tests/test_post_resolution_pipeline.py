@@ -261,7 +261,7 @@ class PostResolutionPipelineTest(unittest.TestCase):
             )
             cases, report = build_review_cases(store, entity_run_id="entity-run", form_run_id="form-run")
             self.assertEqual(report.case_count, 2)
-            self.assertEqual(cases[0]["question"], "这些出现和称呼，是同一个人吗？")
+            self.assertEqual(cases[0]["question"], "这些跨集出现和称呼，指的是同一个对象吗？")
             self.assertEqual(cases[0]["options"][0]["caseOptionId"], "same")
             self.assertEqual(cases[1]["options"][1]["caseOptionId"], "new_form")
             store.close()

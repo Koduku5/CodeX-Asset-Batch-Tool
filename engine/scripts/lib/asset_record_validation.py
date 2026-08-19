@@ -7,13 +7,9 @@ import re
 from delivery_validation_support import clean_text
 from world_records_protocol import world_fact_quality_issues
 
-CATEGORY_FILES = {
-    "characters": "角色记录.json",
-    "creatures": "生物记录.json",
-    "extras": "群演记录.json",
-    "scenes": "场景记录.json",
-    "props": "道具记录.json",
-}
+CATEGORY_FILES = {"characters": "角色记录.json", "creatures": "生物记录.json",
+                  "extras": "群演记录.json", "scenes": "场景记录.json",
+                  "props": "道具记录.json"}
 ASSET_ID_PREFIXES = {
     "characters": "CHAR",
     "creatures": "CREATURE",
@@ -409,6 +405,8 @@ def validate_pending_record(
         if not clean_text(record.get(field)):
             errors.append(f"{location}.{field} 必须是非空字符串")
     status = clean_text(record.get("status"))
+    review_case = record.get("reviewCase")
+    is_review_case = isinstance(review_case, dict)
     if status and status not in ALLOWED_PENDING_STATUS:
         errors.append(f"{location}.status 只能是 pending 或 resolved")
     if "resolution" in record and not isinstance(record.get("resolution"), str):
@@ -428,7 +426,7 @@ def validate_pending_record(
             errors.append(f"{location}.draftAsset 必须是对象")
         else:
             candidate = clean_text(record.get("candidate"))
-            if clean_text(draft.get("assetName")) != candidate:
+            if not is_review_case and clean_text(draft.get("assetName")) != candidate:
                 errors.append(f"{location}.draftAsset.assetName 必须等于 candidate")
             for field in ("firstRequiredEpisode", "firstRequiredOrder"):
                 value = record.get(field)
@@ -460,7 +458,7 @@ def validate_pending_record(
         ):
             errors.append(f"{location}.observedEpisodes 必须是已切分集数的非空数组")
         conflicts = record.get("conflicts")
-        if not isinstance(conflicts, list) or not conflicts:
+        if not isinstance(conflicts, list) or (not conflicts and not is_review_case):
             errors.append(f"{location}.conflicts 必须是非空数组")
         else:
             for conflict_index, conflict in enumerate(conflicts, start=1):
@@ -477,6 +475,29 @@ def validate_pending_record(
                 conflict_id = conflict.get("assetId")
                 if conflict_id is not None and not clean_text(conflict_id):
                     errors.append(f"{conflict_location}.assetId 必须是字符串或 null")
+
+    if is_review_case:
+        review_case_id = clean_text(review_case.get("reviewCaseId"))
+        options = review_case.get("options")
+        if not review_case_id or not clean_text(review_case.get("question")):
+            errors.append(f"{location}.reviewCase 缺少案件编号或判断问题")
+        if not isinstance(options, list) or len(options) < 2:
+            errors.append(f"{location}.reviewCase.options 至少需要两个受控结论")
+            option_ids: set[str] = set()
+        else:
+            option_ids = {
+                clean_text(option.get("caseOptionId"))
+                for option in options if isinstance(option, dict)
+                and clean_text(option.get("caseOptionId"))
+                and clean_text(option.get("label"))
+                and clean_text(option.get("resultPreview"))
+            }
+            if len(option_ids) != len(options):
+                errors.append(f"{location}.reviewCase.options 含无效或重复选项")
+        if status == "resolved":
+            selected = clean_text(record.get("caseOptionId"))
+            if selected not in option_ids or selected == "defer":
+                errors.append(f"{location}.caseOptionId 不是可定稿的受控选项")
 
     # A not-yet-created candidate deliberately has two empty reference arrays.
     # Non-empty references still have to resolve exactly to cumulative assets.

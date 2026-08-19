@@ -100,9 +100,11 @@ class FormalPublisherTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             project = Path(temporary)
             paths = initialize_asset_engine_layout(project)
-            self.assertEqual(paths.formal_episode_results, project / "cache" / "asset-engine" / "published" / "episodes")
+            self.assertEqual(paths.database, project / "cache" / "asset-engine" / "state" / "evidence.duckdb")
             self.assertFalse(hasattr(paths, "episode_originals"))
-            self.assertFalse(hasattr(paths, "published_episodes"))
+            self.assertFalse(hasattr(paths, "formal_episode_results"))
+            self.assertFalse((paths.root / "published").exists())
+            self.assertFalse((paths.root / "downstream").exists())
 
     def test_episode_result_is_projected_from_formal_global_asset(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -132,6 +134,65 @@ class FormalPublisherTest(unittest.TestCase):
             self.assertEqual(published, bundle.episode_results[1])
             self.assertFalse((paths.root / "snapshots").exists())
             self.assertFalse((paths.root / "packets").exists())
+            self.assertEqual(
+                paths.formal_episode_results,
+                project / "cache" / "screenplay" / "单集正式结果",
+            )
+            store.close()
+
+    def test_review_component_withholds_assets_until_a_controlled_option_is_applied(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            _, compilation = self._project(root)
+            store = self._seed_store(root / "store")
+            review_case = {
+                "reviewCaseId": "review:production:PB-1:01",
+                "kind": "production",
+                "question": "这个可见对象是否需要成为独立制作资产？",
+                "currentResult": "系统保留了事实，等待制作资格定稿。",
+                "proposedCategory": "characters",
+                "participants": [{
+                    "objectId": "ENT-HASH", "name": "沈砚", "domain": "character",
+                    "aliases": ["沈先生"], "episodes": [1, 2],
+                    "presenceModes": ["direct"], "visualFacts": ["灰斗篷"],
+                    "evidenceBlockIds": ["EP001-S001-B0001"],
+                }],
+                "timeline": [], "nameChain": ["沈砚", "沈先生"],
+                "conflictFacts": [{"reason": "是否需要独立参考尚未自动定案"}],
+                "visualDifferences": [],
+                "evidence": [{"blockId": "EP001-S001-B0001"}],
+                "options": [
+                    {"caseOptionId": "independent", "label": "独立制作", "resultPreview": "生成资产"},
+                    {"caseOptionId": "exclude", "label": "不制作", "resultPreview": "排除资产"},
+                ],
+                "unresolved": [{
+                    "entityIds": ["ENT-HASH"], "reason": "制作资格待确认",
+                    "evidenceBlockIds": ["EP001-S001-B0001"],
+                }],
+            }
+            staged = build_formal_publication(
+                store, compilation, entity_run_id="entity-run", form_run_id="form-run",
+                production_run_id="production-run", review_cases=[review_case],
+            )
+            self.assertEqual(staged.cumulative["characters"], [])
+            self.assertEqual(len(staged.pending_records), 1)
+            pending = staged.pending_records[0]
+            self.assertEqual(pending["proposedCategory"], "characters")
+            self.assertEqual(pending["draftAsset"]["assetName"], "沈砚")
+            included = build_formal_publication(
+                store, compilation, entity_run_id="entity-run", form_run_id="form-run",
+                production_run_id="production-run", review_cases=[review_case],
+                review_decisions={"review:production:PB-1:01": "independent"},
+            )
+            self.assertEqual(len(included.cumulative["characters"]), 1)
+            self.assertEqual(included.pending_records, [])
+            excluded = build_formal_publication(
+                store, compilation, entity_run_id="entity-run", form_run_id="form-run",
+                production_run_id="production-run", review_cases=[review_case],
+                review_decisions={"review:production:PB-1:01": "exclude"},
+            )
+            self.assertEqual(excluded.cumulative["characters"], [])
+            self.assertEqual(excluded.pending_records, [])
             store.close()
 
 

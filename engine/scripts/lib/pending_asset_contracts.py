@@ -129,9 +129,11 @@ def parse_payload() -> dict[str, object]:
             "targetAssetId",
             "targetPendingId",
             "finalAsset",
+            "reviewCaseId",
+            "caseOptionId",
         }
         if operation == "save"
-        else {"pendingId"} if operation == "undo" else set()
+        else {"pendingId", "reviewCaseId"} if operation == "undo" else set()
     )
     extra = sorted(set(value).difference(allowed))
     if extra:
@@ -148,9 +150,25 @@ def parse_payload() -> dict[str, object]:
         value.get("expectedDecisionRevision"),
         "expectedDecisionRevision",
     )
-    if operation in {"save", "undo"} and not clean_text(value.get("pendingId")):
-        fail("人工确认提交.pendingId 必须是非空字符串")
+    review_case_id = clean_text(value.get("reviewCaseId"))
+    is_review_case = bool(review_case_id)
+    if operation in {"save", "undo"} and not (
+        clean_text(value.get("pendingId")) or review_case_id
+    ):
+        fail("人工确认提交必须提供 pendingId 或 reviewCaseId")
     if operation == "save":
+        if is_review_case:
+            if clean_text(value.get("pendingId")):
+                fail("组件级人工确认不得同时提交 pendingId")
+            case_option_id = clean_text(value.get("caseOptionId"))
+            if not case_option_id:
+                fail("组件级人工确认必须提供 caseOptionId")
+            forbidden = {
+                "decision", "resolution", "targetAssetId", "targetPendingId", "finalAsset",
+            }.intersection(value)
+            if forbidden:
+                fail("组件级人工确认不得提交任意资产变更字段")
+            return value
         for field in ("decision", "resolution"):
             if not clean_text(value.get(field)):
                 fail(f"人工确认提交.{field} 必须是非空字符串")
@@ -172,6 +190,8 @@ def parse_payload() -> dict[str, object]:
             fail("当前决定必须提供人工核定的 finalAsset 完整记录")
         if not requires_final_asset and "finalAsset" in value:
             fail("当前决定不得提供 finalAsset")
+    if operation == "undo" and is_review_case and clean_text(value.get("pendingId")):
+        fail("组件级撤销不得同时提交 pendingId")
     return value
 
 

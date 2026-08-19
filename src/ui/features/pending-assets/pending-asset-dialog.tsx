@@ -3,24 +3,13 @@ import {
   AlertTriangle,
   CheckCircle2,
   ChevronRight,
-  GitMerge,
-  Layers3,
   LoaderCircle,
   RefreshCw,
-  Split,
-  Trash2,
 } from "lucide-react"
 
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog"
+import { Dialog, DialogContent, DialogFooter } from "@/components/ui/dialog"
 import { Label } from "@/components/ui/label"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import {
@@ -53,11 +42,18 @@ import {
   FinalRecordEditor,
   RecordPreview,
 } from "@/features/pending-assets/pending-asset-records"
+import { ReviewCaseEvidence } from "@/features/pending-assets/review-case-evidence"
+import {
+  LegacyDecisionOptions,
+  ReviewDecisionOptions,
+} from "@/features/pending-assets/pending-decision-options"
+import { PendingDialogHeader } from "@/features/pending-assets/pending-dialog-header"
 import { cn } from "@/lib/utils"
 
 import { PendingAssetAdapter } from "../../services/pending-asset-adapter.mjs"
 
 const adapter = new PendingAssetAdapter()
+
 export function PendingAssetDialog({
   open,
   onOpenChange,
@@ -78,6 +74,7 @@ export function PendingAssetDialog({
   const [state, setState] = React.useState<JsonRecord | null>(null)
   const [selectedId, setSelectedId] = React.useState<string | null>(null)
   const [decision, setDecision] = React.useState<Decision>("")
+  const [selectedCaseOptionId, setSelectedCaseOptionId] = React.useState("")
   const [selectedTargetKey, setSelectedTargetKey] = React.useState("")
   const [finalRecord, setFinalRecord] = React.useState<JsonRecord | null>(null)
   const [loading, setLoading] = React.useState(false)
@@ -89,6 +86,9 @@ export function PendingAssetDialog({
     ?? items.find((item: JsonRecord) => item.status === "pending")
     ?? items[0]
     ?? null
+  const reviewCase = current?.reviewCase && typeof current.reviewCase === "object"
+    ? current.reviewCase as JsonRecord
+    : null
   const targets = compatibleTargets(current, Array.isArray(state?.targets) ? state.targets : [])
   const selectedTarget = targets.find((target: JsonRecord) => targetKey(target) === selectedTargetKey) ?? null
   const comparisons = Array.isArray(current?.comparisons)
@@ -113,6 +113,7 @@ export function PendingAssetDialog({
 
   const resetEditor = React.useCallback((item: JsonRecord | null, nextState: JsonRecord | null) => {
     setError("")
+    setSelectedCaseOptionId(item?.status === "resolved" ? String(item.caseOptionId ?? "") : "")
     const nextTargets = compatibleTargets(item, Array.isArray(nextState?.targets) ? nextState.targets : [])
     const conflictIds = Array.isArray(item?.conflicts)
       ? item.conflicts.map((conflict: JsonRecord) => String(conflict?.assetId ?? "")).filter(Boolean)
@@ -192,6 +193,11 @@ export function PendingAssetDialog({
 
   const validate = () => {
     if (!current) return "请选择待确认项"
+    if (reviewCase) {
+      if (!selectedCaseOptionId) return "请选择一个明确结论"
+      if (selectedCaseOptionId === "defer") return "暂不定稿不会保存决定；可以关闭窗口后补充证据"
+      return ""
+    }
     if (!decision) return "请选择全新实体、复用已有形态、同实体新形态或排除"
     if ((decision === "merge" || decision === "new_form") && !selectedTarget) return "请选择明确的实体或形态目标"
     const needsFinalRecord = decision === "independent" || decision === "new_form"
@@ -223,6 +229,29 @@ export function PendingAssetDialog({
     setSubmitting(true)
     setError("")
     try {
+      if (reviewCase) {
+        const receipt = await adapter.resolve({
+          projectId,
+          operation: "save",
+          reviewCaseId: reviewCase.reviewCaseId,
+          caseOptionId: selectedCaseOptionId,
+          expectedSourceManifest: state.sourceManifest,
+          expectedWorldOverviewFingerprint: state.worldOverviewFingerprint,
+          expectedDecisionRevision: state.decisionRevision,
+        })
+        const next = await adapter.getState({ projectId })
+        setState(next)
+        const nextItem = next.items.find((item: JsonRecord) => item.status === "pending")
+          ?? next.items.find((item: JsonRecord) => item.pendingId === current.pendingId)
+          ?? next.items[0] ?? null
+        setSelectedId(nextItem?.pendingId ?? null)
+        resetEditor(nextItem, next)
+        notify(receipt.readyToFinalize
+          ? "全部歧义组件已确认；请检查后正式应用。"
+          : `本组件结论已暂存，还剩 ${receipt.remaining ?? next.pendingCount} 个组件。`)
+        await onCommitted()
+        return
+      }
       const hasTargetDecision = decision === "merge" || decision === "new_form"
       const targetReference = hasTargetDecision && selectedTarget
         ? selectedTarget.targetKind === "asset"
@@ -270,7 +299,9 @@ export function PendingAssetDialog({
       await adapter.resolve({
         projectId,
         operation: "undo",
-        pendingId: current.pendingId,
+        ...(reviewCase
+          ? { reviewCaseId: reviewCase.reviewCaseId }
+          : { pendingId: current.pendingId }),
         expectedSourceManifest: state.sourceManifest,
         expectedWorldOverviewFingerprint: state.worldOverviewFingerprint,
         expectedDecisionRevision: state.decisionRevision,
@@ -318,15 +349,7 @@ export function PendingAssetDialog({
   return (
     <Dialog open={open} onOpenChange={(next) => !submitting && onOpenChange(next)}>
       <DialogContent className="grid h-[min(92dvh,56rem)] max-w-[min(96vw,80rem)] grid-rows-[auto_minmax(0,1fr)_auto] overflow-hidden p-0 sm:p-0">
-        <DialogHeader className="border-b px-5 py-4 sm:px-6">
-          <div className="flex flex-wrap items-center gap-2">
-            <DialogTitle>人工确认待定资产</DialogTitle>
-            {state && <Badge variant={state.ready ? "warning" : "muted"}>{state.pendingCount} 项待确认</Badge>}
-          </div>
-          <DialogDescription>
-            单集分析已经保留候选事实和首次出现顺序。全部确认完成后，固定脚本才会正式纳入并统一整理资产 ID。
-          </DialogDescription>
-        </DialogHeader>
+        <PendingDialogHeader ready={Boolean(state?.ready)} pendingCount={state?.pendingCount ?? 0} />
 
         <div className="grid min-h-0 grid-rows-[10rem_minmax(0,1fr)] overflow-hidden lg:grid-cols-[18rem_minmax(0,1fr)] lg:grid-rows-1">
           <aside className="min-h-0 border-b bg-muted/15 lg:border-r lg:border-b-0" aria-label="待确认资产列表">
@@ -392,7 +415,9 @@ export function PendingAssetDialog({
                       {current.status === "resolved" && <Badge variant="success">决定已暂存</Badge>}
                     </div>
                     <p className="text-xs leading-relaxed text-muted-foreground">
-                      系统通过精确名称/别名、跨集语义补漏或脚本生成的有限残余目标，将可能相关的对象送入同一身份案件。若证据仍不足以自动定案，请核对两侧原文证据和身份事实后再选择处理方式。
+                      {reviewCase
+                        ? "系统已保留事实和证据，但不会替您猜测歧义结论。请根据时序、称呼、冲突和视觉差异选择一个结果；选择后的资产变化会先预览、后统一定稿。"
+                        : "系统通过精确名称/别名、跨集语义补漏或脚本生成的有限残余目标，将可能相关的对象送入同一身份案件。若证据仍不足以自动定案，请核对两侧原文证据和身份事实后再选择处理方式。"}
                     </p>
                     {anchoredTarget && (
                       <div className="rounded-lg border border-info/35 bg-info/8 px-3 py-2 text-xs leading-relaxed">
@@ -400,6 +425,8 @@ export function PendingAssetDialog({
                       </div>
                     )}
                   </section>
+
+                  {reviewCase && <ReviewCaseEvidence reviewCase={reviewCase} />}
 
                   <section aria-labelledby="pending-record-review-heading" className="space-y-3">
                     <div>
@@ -431,25 +458,14 @@ export function PendingAssetDialog({
                     )}
                   </section>
 
-                  <fieldset className="space-y-3" disabled={submitting || !state?.ready || projectBusy}>
-                    <legend className="text-sm font-semibold">选择处理方式</legend>
-                    <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
-                      <Button variant={decision === "independent" ? "default" : "outline"} className="h-auto min-h-16 justify-start whitespace-normal px-3 py-3 text-left" aria-pressed={decision === "independent"} onClick={() => chooseDecision("independent")}>
-                        <Split className="size-4" /><span><span className="block font-semibold">全新实体</span><span className="mt-0.5 block text-[10px] opacity-75">按当前候选建立新实体和新资产</span></span>
-                      </Button>
-                      <Button variant={decision === "merge" ? "default" : "outline"} className="h-auto min-h-16 justify-start whitespace-normal px-3 py-3 text-left" aria-pressed={decision === "merge"} onClick={() => chooseDecision("merge")}>
-                        <GitMerge className="size-4" /><span><span className="block font-semibold">复用已有形态</span><span className="mt-0.5 block text-[10px] opacity-75">归入目标并复用同一视觉资产</span></span>
-                      </Button>
-                      <Button variant={decision === "new_form" ? "default" : "outline"} className="h-auto min-h-16 justify-start whitespace-normal px-3 py-3 text-left" aria-pressed={decision === "new_form"} onClick={() => chooseDecision("new_form")}>
-                        <Layers3 className="size-4" /><span><span className="block font-semibold">同实体新形态</span><span className="mt-0.5 block text-[10px] opacity-75">关联目标实体，按当前候选制作新画面</span></span>
-                      </Button>
-                      <Button variant={decision === "exclude" ? "destructive" : "outline"} className="h-auto min-h-16 justify-start whitespace-normal px-3 py-3 text-left" aria-pressed={decision === "exclude"} onClick={() => chooseDecision("exclude")}>
-                        <Trash2 className="size-4" /><span><span className="block font-semibold">排除</span><span className="mt-0.5 block text-[10px] opacity-75">不建立独立制作资产</span></span>
-                      </Button>
-                    </div>
-                  </fieldset>
+                  {reviewCase ? (
+                    <ReviewDecisionOptions options={reviewCase.options ?? []} selected={selectedCaseOptionId}
+                      disabled={submitting || !state?.ready || projectBusy}
+                      onSelect={(optionId) => { setSelectedCaseOptionId(optionId); setError("") }} />
+                  ) : <LegacyDecisionOptions decision={decision}
+                    disabled={submitting || !state?.ready || projectBusy} onSelect={chooseDecision} />}
 
-                  {(decision === "merge" || decision === "new_form") && (
+                  {!reviewCase && (decision === "merge" || decision === "new_form") && (
                     <div className="space-y-2">
                       <Label htmlFor="pending-shape-target">{decision === "merge" ? "复用形态目标" : "所属实体目标"}</Label>
                       <Select value={selectedTargetKey} onValueChange={changeTarget} disabled={submitting}>
@@ -465,7 +481,7 @@ export function PendingAssetDialog({
                     </div>
                   )}
 
-                  {finalRecord && (
+                  {!reviewCase && finalRecord && (
                     <div className="space-y-3 rounded-xl border-2 border-primary/35 bg-primary/5 p-3">
                       <div className="flex flex-wrap items-start justify-between gap-2 px-1">
                         <div>
@@ -491,7 +507,7 @@ export function PendingAssetDialog({
                     </div>
                   )}
 
-                  {decision === "merge" && selectedTarget?.targetKind === "pending" && (
+                  {!reviewCase && decision === "merge" && selectedTarget?.targetKind === "pending" && (
                     <div className="rounded-xl border border-info/35 bg-info/8 px-4 py-3 text-xs leading-relaxed">
                       将复用待应用资产 <span className="font-mono">{selectedTarget.pendingId}</span> · {selectedTarget.assetName}。该目标尚未分配正式 assetId，本项不会提交或覆盖 finalAsset；正式应用时由固定脚本绑定到同一个未来资产。
                     </div>
@@ -516,7 +532,7 @@ export function PendingAssetDialog({
           {current?.status === "resolved" && (
             <Button variant="outline" onClick={() => void undo()} disabled={!state?.ready || projectBusy || submitting}>撤销本项</Button>
           )}
-          <Button onClick={() => void submit()} disabled={!current || !decision || !state?.ready || projectBusy || submitting}>
+          <Button onClick={() => void submit()} disabled={!current || !(reviewCase ? selectedCaseOptionId : decision) || !state?.ready || projectBusy || submitting}>
             {submitting && <LoaderCircle className="animate-spin" />}
             {current?.status === "resolved" ? "更新本项决定" : "暂存本项决定"}
           </Button>

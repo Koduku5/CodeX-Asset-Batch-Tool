@@ -15,7 +15,13 @@ if ($env:KA_PYTHON_RUNTIME) {
     exit 9009
   }
   $runtimeExe = [IO.Path]::GetFullPath($configuredRuntime)
-} elseif ($env:USERPROFILE) {
+} else {
+  $workspaceVenv = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\..\.venv\Scripts\python.exe'))
+  if (Test-Path -LiteralPath $workspaceVenv -PathType Leaf) {
+    $runtimeExe = $workspaceVenv
+  }
+}
+if (-not $runtimeExe -and $env:USERPROFILE) {
   $bundledExe = [IO.Path]::Combine($env:USERPROFILE, '.cache\codex-runtimes\codex-primary-runtime\dependencies\python\python.exe')
   if (Test-Path -LiteralPath $bundledExe -PathType Leaf) {
     $runtimeExe = $bundledExe

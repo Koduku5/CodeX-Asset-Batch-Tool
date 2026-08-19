@@ -72,9 +72,9 @@ const BASE_ACTION_SPECS = Object.freeze({
   split: Object.freeze({
     requiredFiles: Object.freeze([
       Object.freeze(['scripts', 'commands', 'python.ps1']),
-      Object.freeze(['scripts', 'pipeline', 'extract_screenplay.py'])
+      Object.freeze(['scripts', 'pipeline', 'asset_engine.py'])
     ]),
-    makeCommands(projectRoot, [pythonRunner, extractScreenplay]) {
+    makeCommands(projectRoot, [pythonRunner, assetEngine]) {
       return [{
         executable: 'powershell.exe',
         arguments: [
@@ -84,8 +84,9 @@ const BASE_ACTION_SPECS = Object.freeze({
           'Bypass',
           '-File',
           pythonRunner,
-          extractScreenplay,
-          projectRoot
+          assetEngine,
+          projectRoot,
+          'prepare'
         ],
         cwd: projectRoot
       }];
@@ -157,19 +158,8 @@ const BASE_ACTION_SPECS = Object.freeze({
   'analyze-screenplay': Object.freeze({
     requiresSoftwareSkills: true,
     requiredFiles: Object.freeze([
-      Object.freeze(['scripts', 'commands', 'node.ps1']),
       Object.freeze(['scripts', 'commands', 'python.ps1']),
-      Object.freeze(['scripts', 'pipeline', 'write_episode_candidates.py']),
-      Object.freeze(['scripts', 'pipeline', 'inspect_episode_candidates.py']),
-      Object.freeze(['scripts', 'pipeline', 'update_parallel_analysis_progress.py']),
-      Object.freeze(['scripts', 'pipeline', 'prepare_semantic_bridge.py']),
-      Object.freeze(['scripts', 'pipeline', 'write_semantic_bridge_decision.py']),
-      Object.freeze(['scripts', 'pipeline', 'prepare_asset_coreference.py']),
-      Object.freeze(['scripts', 'pipeline', 'write_coreference_decision.py']),
-      Object.freeze(['scripts', 'pipeline', 'prepare_residual_cases.py']),
-      Object.freeze(['scripts', 'pipeline', 'write_residual_coreference_decision.py']),
-      Object.freeze(['scripts', 'pipeline', 'finalize_asset_coreference.py']),
-      Object.freeze(['assets', '剧本分析', '候选召回规则.json'])
+      Object.freeze(['scripts', 'pipeline', 'asset_engine.py'])
     ]),
     makeCommands(projectRoot, _runtimeFiles, softwareSkillsRegistryPath, taskOptions) {
       return [makeCodexAgentCommand(
