@@ -3,7 +3,7 @@ import { performance } from 'node:perf_hooks';
 import { runAdaptivePool } from './adaptive-concurrency.mjs';
 import { parseAgentJson } from './result-validation.mjs';
 import { verifyAssetEngineSoftwareSkills } from './software-skill-integrity.mjs';
-import { sanitizeAgentText, workerError } from './worker-errors.mjs';
+import { workerError } from './worker-errors.mjs';
 
 
 const poolOptions = ({ concurrency, adaptiveState, signal, emitProgress, phase }) => ({
@@ -93,13 +93,6 @@ export async function runAssetExtractionAction({
   const adaptiveState = { current: concurrency };
   let agentItemCount = 0;
 
-  const validationFailureDetail = (error) => {
-    const detail = sanitizeAgentText(error?.message, projectRoot)
-      .replace(/\s+/gu, ' ')
-      .trim();
-    return detail || '固定 schema/语义校验未给出具体原因';
-  };
-
   const runBoundedThread = async (options, label) => {
     const controller = new AbortController();
     const timeoutError = workerError(
@@ -149,47 +142,31 @@ export async function runAssetExtractionAction({
     await runAdaptivePool(pending, async (descriptor) => {
       resetIdleTimer();
       const input = preparedInputs.get(descriptor.itemId);
-      let validationFailure = null;
-      const retryReasons = [];
-      for (let attempt = 1; attempt <= 2; attempt += 1) {
-        const repairSuffix = validationFailure
-          ? `\n\n上次回执未通过固定 schema/语义校验：${validationFailure.message}。只修复结构和被指出的字段，不扩大任务。`
-          : '';
-        const started = performance.now();
-        const message = await runBoundedThread({
-          codex: await ensureSdk(),
-          prompt: `${input.prompt}${repairSuffix}`,
-          outputSchema: input.outputSchema,
-          sdkOutputSchema: input.sdkOutputSchema,
-          sandboxMode: 'read-only',
-          strictAssetEngine: true,
-          workingDirectory: softwareSkills.skillsRoot,
-          strictSkillReadPath: softwareSkills.episodeAssetSkillPath,
-          strictSkillReferencePaths: stageSkillReferences,
-          strictSkillLabel: '单集资产分析 Observation 规则',
-          strictSkillErrorPrefix: 'EPISODE_ASSET_SKILL'
-        }, `${phase} ${descriptor.itemId}`);
-        const agentSeconds = Math.max(0, (performance.now() - started) / 1000);
-        try {
-          const receipt = parseAgentJson(message, `${phase} ${descriptor.itemId}`);
-          await verifySkills(softwareSkills);
-          await serializeMutation(() => callEngine('commit', stage, descriptor.itemId, {
-            inputSha256: descriptor.inputSha256,
-            receipt,
-            timing: { agentSeconds, retryCount: attempt - 1, retryReasons }
-          }));
-          agentItemCount += 1;
-          emitProgress(`${phase} ${descriptor.itemId} 已严格校验并提交`);
-          return descriptor.itemId;
-        } catch (error) {
-          if (attempt === 2 || !['INVALID_AGENT_RESULT'].includes(error?.code)) throw error;
-          const detail = validationFailureDetail(error);
-          retryReasons.push(detail);
-          validationFailure = { message: detail };
-          emitProgress(`${phase} ${descriptor.itemId} 回执无效：${detail}；执行唯一一次修复重试（2/2）`);
-        }
-      }
-      throw workerError('INVALID_AGENT_RESULT', `${phase} ${descriptor.itemId} 回执未提交`);
+      const started = performance.now();
+      const message = await runBoundedThread({
+        codex: await ensureSdk(),
+        prompt: input.prompt,
+        outputSchema: input.outputSchema,
+        sdkOutputSchema: input.sdkOutputSchema,
+        sandboxMode: 'read-only',
+        strictAssetEngine: true,
+        workingDirectory: softwareSkills.skillsRoot,
+        strictSkillReadPath: softwareSkills.episodeAssetSkillPath,
+        strictSkillReferencePaths: stageSkillReferences,
+        strictSkillLabel: '单集资产分析 Observation 规则',
+        strictSkillErrorPrefix: 'EPISODE_ASSET_SKILL'
+      }, `${phase} ${descriptor.itemId}`);
+      const agentSeconds = Math.max(0, (performance.now() - started) / 1000);
+      const receipt = parseAgentJson(message, `${phase} ${descriptor.itemId}`);
+      await verifySkills(softwareSkills);
+      await serializeMutation(() => callEngine('commit', stage, descriptor.itemId, {
+        inputSha256: descriptor.inputSha256,
+        receipt,
+        timing: { agentSeconds, retryCount: 0, retryReasons: [] }
+      }));
+      agentItemCount += 1;
+      emitProgress(`${phase} ${descriptor.itemId} 已严格校验并提交`);
+      return descriptor.itemId;
     }, poolOptions({ concurrency, adaptiveState, signal, emitProgress, phase }));
   };
 

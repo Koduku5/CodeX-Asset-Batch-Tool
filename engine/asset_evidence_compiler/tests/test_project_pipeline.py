@@ -6,8 +6,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from jsonschema import Draft202012Validator, ValidationError
+
 from engine.asset_evidence_compiler.cache_layout import asset_engine_paths
 from engine.asset_evidence_compiler.project_pipeline import (
+    _production_output_schema,
     advance_stage,
     commit_stage_item,
     list_stage_items,
@@ -65,6 +68,37 @@ class ProjectPipelineTest(unittest.TestCase):
             self.assertEqual(len(inputs["items"]), 1)
             self.assertTrue(inputs["items"][0]["prompt"])
             self.assertEqual(inputs["items"][0]["outputSchema"]["type"], "object")
+
+    def test_production_schema_binds_dynamic_ids_for_sdk(self) -> None:
+        batch = {
+            "batchId": "PRODUCTION-001",
+            "entityIds": ["ENT-A", "ENT-B"],
+            "entities": [
+                {"entityId": "ENT-A", "forms": [
+                    {"formId": "FORM-A", "formKind": "explicit"},
+                ]},
+                {"entityId": "ENT-B", "forms": [
+                    {"formId": "FORM-B", "formKind": "neutral"},
+                ]},
+            ],
+        }
+        schema = _production_output_schema(batch)
+        self.assertEqual(schema["properties"]["batchId"]["enum"], ["PRODUCTION-001"])
+        decision = schema["properties"]["decisions"]["items"]["properties"]
+        self.assertEqual(decision["entityId"]["enum"], ["ENT-A", "ENT-B"])
+        self.assertEqual(decision["productionFormIds"]["items"]["enum"], ["FORM-A"])
+        self.assertEqual(
+            schema["properties"]["unresolved"]["items"]["properties"]["entityIds"]["items"]["enum"],
+            ["ENT-A", "ENT-B"],
+        )
+        invalid = {
+            "schemaVersion": 1, "batchId": "PRODUCTION-001", "decisions": [],
+            "unresolved": [{
+                "entityIds": ["ENT-NOT-IN-BATCH"], "reason": "x", "evidenceIndexes": [],
+            }],
+        }
+        with self.assertRaises(ValidationError):
+            Draft202012Validator(schema).validate(invalid)
 
     def test_prepare_rejects_a_new_run_when_workbook_exists(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

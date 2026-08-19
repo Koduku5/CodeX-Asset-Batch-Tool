@@ -103,7 +103,7 @@ test('new extraction action runs all stages and serializes local commits', async
   );
 });
 
-test('new extraction action performs only one schema repair retry', async () => {
+test('new extraction action fails closed on an invalid receipt without a repair retry', async () => {
   const observation = [descriptor('EP001-P001')];
   let calls = 0;
   let commits = 0;
@@ -137,71 +137,9 @@ test('new extraction action performs only one schema repair retry', async () => 
     verifySkills: async () => {},
     signal: null
   }), /semantic validation failed/u);
-  assert.equal(calls, 2);
-  assert.equal(commits, 2);
-  assert.ok(progress.some((message) => (
-    message.includes('回执无效：semantic validation failed')
-    && message.includes('唯一一次修复重试（2/2）')
-  )));
-});
-
-test('new extraction action persists the first-pass validation reason after repair succeeds', async () => {
-  const observation = [descriptor('EP001-P001')];
-  const prompts = [];
-  let commitAttempt = 0;
-  let committedPayload = null;
-  const runAssetEngine = async ({ command, stage, payload }) => {
-    if (command === 'inputs') return { ok: true, stage, items: observation };
-    if (command === 'commit') {
-      commitAttempt += 1;
-      if (commitAttempt === 1) {
-        const error = new Error('证据序号 99 超出 Scene Packet 范围 C:/private/project');
-        error.code = 'INVALID_AGENT_RESULT';
-        throw error;
-      }
-      committedPayload = payload;
-      return { ok: true };
-    }
-    if (command === 'advance') return { ok: true, stage, items: [] };
-    if (command === 'materialize') return { ok: true };
-    if (command === 'publish') {
-      return {
-        ok: true,
-        runId: 'AERUN-test',
-        episodes: 1,
-        assets: { characters: 0, creatures: 0, extras: 0, scenes: 0, props: 0 },
-        pending: 0
-      };
-    }
-    throw new Error(`unexpected ${command}`);
-  };
-  const result = await runAssetExtractionAction({
-    projectRoot: 'C:/private/project',
-    softwareSkills: {
-      skillsRoot: 'C:/skills',
-      episodeAssetSkillPath: 'C:/skills/episode/SKILL.md',
-      episodeAssetReferencePaths: []
-    },
-    concurrency: 1,
-    codex: {},
-    runThread: async ({ prompt }) => {
-      prompts.push(prompt);
-      return '{}';
-    },
-    runAssetEngine,
-    resetIdleTimer() {},
-    emitProgress() {},
-    verifySkills: async () => {},
-    signal: null
-  });
-
-  assert.equal(result.completed, true);
-  assert.equal(prompts.length, 2);
-  assert.match(prompts[1], /证据序号 99 超出 Scene Packet 范围 \[project\]/u);
-  assert.deepEqual(committedPayload.timing.retryReasons, [
-    '证据序号 99 超出 Scene Packet 范围 [project]'
-  ]);
-  assert.equal(committedPayload.timing.retryCount, 1);
+  assert.equal(calls, 1);
+  assert.equal(commits, 1);
+  assert.equal(progress.some((message) => message.includes('修复重试')), false);
 });
 
 test('new extraction action aborts a hung item at the per-item deadline and keeps it pending', async () => {

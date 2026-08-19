@@ -87,6 +87,41 @@ def _read_schema(stage: str) -> dict[str, Any]:
     )
 
 
+def _production_output_schema(batch: dict[str, Any]) -> dict[str, Any]:
+    """Bind production receipt identifiers to the current batch before SDK use.
+
+    The static receipt contract can describe field shapes, but it cannot know
+    which entity/form/evidence identifiers exist in one production component.
+    Passing it unchanged lets a structured response contain a well-typed but
+    nonexistent identifier, which is discovered only by the local semantic
+    validator. Bind the dynamic identifier universe into the schema so the
+    SDK rejects that value before a receipt is produced.
+    """
+
+    schema = _read_schema("production")
+    entity_ids = [str(entity_id) for entity_id in batch["entityIds"]]
+    form_ids = sorted({
+        str(form["formId"])
+        for entity in batch["entities"]
+        for form in entity["forms"]
+        if form["formKind"] == "explicit"
+    })
+    properties = schema["properties"]
+    properties["batchId"] = {"type": "string", "enum": [batch["batchId"]]}
+    decision_properties = properties["decisions"]["items"]["properties"]
+    decision_properties["entityId"] = {"type": "string", "enum": entity_ids}
+    decision_properties["productionFormIds"]["items"] = {
+        "type": "string", "enum": form_ids,
+    }
+    decision_properties["suppressIntoEntityId"] = {
+        "type": ["string", "null"], "enum": [*entity_ids, None],
+    }
+    properties["unresolved"]["items"]["properties"]["entityIds"]["items"] = {
+        "type": "string", "enum": entity_ids,
+    }
+    return schema
+
+
 def _sdk_output_schema(value: Any) -> Any:
     """Make the engine-owned SDK projection explicit and fingerprinted.
 
@@ -320,7 +355,9 @@ def _stage_payload(
     *,
     output_schema: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    local_schema = output_schema if output_schema is not None else _read_schema(stage)
+    local_schema = output_schema if output_schema is not None else (
+        _production_output_schema(payload) if stage == "production" else _read_schema(stage)
+    )
     return {
         "stage": stage,
         "itemId": item_id,
@@ -341,6 +378,7 @@ def _put_stage_item(
     payload: dict[str, Any],
     needs_agent: bool = True,
     output_schema: dict[str, Any] | None = None,
+    refresh_pending_input: bool = False,
 ) -> dict[str, Any]:
     model_input = _stage_payload(
         stage, item_id, prompt, payload, output_schema=output_schema,
@@ -351,7 +389,14 @@ def _put_stage_item(
         [run_id, stage, item_id],
     ).fetchone()
     if existing and existing[0] != input_sha:
-        raise ValueError(f"Stage item changed inside one run: {stage}/{item_id}")
+        if not refresh_pending_input or str(existing[1]) != "PENDING":
+            raise ValueError(f"Stage item changed inside one run: {stage}/{item_id}")
+        store.connection.execute(
+            "UPDATE stage_items SET input_sha256 = ?, payload = ?, commit_seq = ? "
+            "WHERE run_id = ? AND stage = ? AND item_id = ? AND status = 'PENDING'",
+            [input_sha, _canonical_json(model_input), store.next_commit_seq(),
+             run_id, stage, item_id],
+        )
     status = str(existing[1]) if existing else ("PENDING" if needs_agent else "AUTO")
     if not existing:
         store.connection.execute(
@@ -696,12 +741,15 @@ def _prepare_stage_items(
     run_id: str,
     stage: str,
     rows: Iterable[tuple[str, str, dict[str, Any], bool]],
+    *,
+    refresh_pending_input: bool = False,
 ) -> list[dict[str, Any]]:
     result = []
     for item_id, prompt, payload, needs_agent in rows:
         result.append(_put_stage_item(
             store, run_id=run_id, stage=stage, item_id=item_id,
             prompt=prompt, payload=payload, needs_agent=needs_agent,
+            refresh_pending_input=refresh_pending_input,
         ))
     return result
 
@@ -723,6 +771,20 @@ def advance_stage(
         }.get(stage)
         existing_items = _stage_items(store, run_id, stage)
         if existing_items or (prepared_key and _has_checkpoint(store, run_id, prepared_key)):
+            if stage == "production" and existing_items:
+                batches = build_production_batches(
+                    store,
+                    entity_run_id=f"{run_id}:{ENTITY_RUN_SUFFIX}",
+                    form_run_id=f"{run_id}:{FORM_RUN_SUFFIX}",
+                )
+                rows = [
+                    (batch["batchId"], build_production_prompt(batch), batch, True)
+                    for batch in batches
+                ]
+                _prepare_stage_items(
+                    store, run_id, stage, rows, refresh_pending_input=True,
+                )
+                existing_items = _stage_items(store, run_id, stage)
             return {
                 "ok": True, "runId": run_id, "stage": stage,
                 "resumed": True,
