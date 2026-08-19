@@ -5,8 +5,8 @@
   "additionalProperties": false,
   "required": ["compactSchemaVersion", "contract", "packetId", "observations", "facts", "relations", "changeEvents", "exclusions", "unresolvedBlockOrdinals"],
   "properties": {
-    "compactSchemaVersion": {"const": 1},
-    "contract": {"const": "observation_delta_v1"},
+    "compactSchemaVersion": {"type": "integer", "enum": [1]},
+    "contract": {"type": "string", "enum": ["observation_delta_v1"]},
     "packetId": {"type": "string"},
     "observations": {"type": "array", "items": {"$ref": "#/$defs/observation"}},
     "facts": {"type": "array", "items": {"$ref": "#/$defs/fact"}},
