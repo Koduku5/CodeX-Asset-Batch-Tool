@@ -43,7 +43,7 @@ const boundedExactString = (value, label, maxLength, { allowEmpty = false } = {}
   return value;
 };
 
-export const getImageGenerationReceiptPaths = (skillRootArg, cacheDirArg = null) => {
+export const getImageGenerationReceiptPaths = (skillRootArg, cacheDirArg = null, { nonce = '' } = {}) => {
   const skillRoot = path.resolve(skillRootArg);
   const currentScreenplayRoot = projectOwnerPath(skillRoot, "screenplay");
   const cacheDir = cacheDirArg
@@ -53,12 +53,18 @@ export const getImageGenerationReceiptPaths = (skillRootArg, cacheDirArg = null)
       ? currentScreenplayRoot
       : path.join(skillRoot, "cache");
   const workerCacheDir = screenplayStoragePaths(cacheDir).builtinGeneration;
+  const claimNonce = cleanText(nonce);
+  if (claimNonce && !WORKER_RECEIPT_NONCE_PATTERN.test(claimNonce)) {
+    throw new Error('内置出图 claim nonce 无效');
+  }
+  const claimDirectory = claimNonce ? path.join(workerCacheDir, 'claims', claimNonce) : workerCacheDir;
   return Object.freeze({
     skillRoot,
     cacheDir,
     workerCacheDir,
-    workerReceiptPath: path.join(workerCacheDir, "worker-receipt.json"),
-    promptEvidencePath: path.join(workerCacheDir, "prompt-evidence.json"),
+    claimNonce,
+    workerReceiptPath: path.join(claimDirectory, "worker-receipt.json"),
+    promptEvidencePath: path.join(claimDirectory, "prompt-evidence.json"),
   });
 };
 
@@ -69,6 +75,12 @@ export const ensureImageGenerationReceiptDirectory = async (paths) => {
   await assertSafeOutputPath(paths.cacheDir, paths.workerCacheDir);
   await fs.mkdir(paths.workerCacheDir, { recursive: true });
   await assertSafeOutputPath(paths.cacheDir, paths.workerCacheDir);
+  const receiptDirectory = path.dirname(paths.workerReceiptPath);
+  if (path.resolve(receiptDirectory) !== path.resolve(paths.workerCacheDir)) {
+    await assertSafeOutputPath(paths.workerCacheDir, receiptDirectory, { targetMayBeMissing: true });
+    await fs.mkdir(receiptDirectory, { recursive: true });
+    await assertSafeOutputPath(paths.workerCacheDir, receiptDirectory);
+  }
   await assertSafeOutputPath(paths.workerCacheDir, paths.workerReceiptPath);
   await assertSafeOutputPath(paths.workerCacheDir, paths.promptEvidencePath);
 };

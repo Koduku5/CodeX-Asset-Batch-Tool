@@ -16,6 +16,8 @@ test('gallery revision dispatch uses a dedicated bounded native RPC path', async
   assert.match(revisionBridge, /property\.Name is not \("projectId" or "batchId"\)/u);
   assert.match(revisionBridge, /CreateNativeRequest\([\s\S]*gallery-revisions\/\{Uri\.EscapeDataString\(batchId\)\}\/prepare-handoff/u);
   assert.match(revisionBridge, /CodexDesktopTaskDispatcher\.DispatchAsync\(handoffText\)/u);
+  assert.match(revisionBridge, /if \(!dispatch\.SessionDispatched\)[\s\S]*ReportGalleryRevisionDispatchFallbackAsync/u);
+  assert.match(revisionBridge, /gallery-revisions\/\{Uri\.EscapeDataString\(batchId\)\}\/dispatch-fallback/u);
   assert.match(revisionBridge, /GalleryRevisionBatchIdPattern/u);
   assert.match(script, /call\('prepareGalleryImageRevision', input, 30000\)/u);
   assert.match(declarations, /prepareGalleryImageRevision\?: \(input: \{ projectId: string; batchId: string \}\)/u);

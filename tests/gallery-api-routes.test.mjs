@@ -5,12 +5,14 @@ import test from 'node:test';
 import { createApiRouteHandler } from '../src/server/routes/api-routes.mjs';
 import {
   HttpError,
+  decodeUploadFilename,
   exactRequestKeys,
   readJsonBody,
   requireEmptyBody,
   requireMethod,
   sendJson,
-  serviceHttpError
+  serviceHttpError,
+  validateReferenceUploadLength
 } from '../src/server/server-http.mjs';
 import { GalleryServiceError } from '../src/server/gallery/errors.mjs';
 
@@ -50,12 +52,79 @@ const jsonBody = (response) => JSON.parse(response.result.bytes.toString('utf8')
 
 const createHandler = () => createApiRouteHandler({
   HttpError,
+  decodeUploadFilename,
   exactRequestKeys,
   readJsonBody,
   requireEmptyBody,
   requireMethod,
   sendJson,
-  serviceHttpError
+  serviceHttpError,
+  validateReferenceUploadLength
+});
+
+test('gallery pool configuration route reads and updates the project concurrency', async () => {
+  const calls = [];
+  const services = {
+    galleryService: {},
+    galleryImagegenPoolConfigStore: {
+      get: async (input) => {
+        calls.push(['get', input]);
+        return { version: 1, configured: 3, effective: 2 };
+      },
+      update: async (input) => {
+        calls.push(['update', input]);
+        return { version: 1, configured: input.concurrency, effective: input.concurrency };
+      }
+    }
+  };
+  const handler = createHandler();
+  const getResponse = createResponse();
+  await handler(createRequest(), getResponse, `/api/projects/${PROJECT_ID}/gallery/pool-config`, services);
+  assert.equal(jsonBody(getResponse).data.effective, 2);
+  const putResponse = createResponse();
+  await handler(createRequest({ method: 'PUT', body: { concurrency: 4 } }), putResponse,
+    `/api/projects/${PROJECT_ID}/gallery/pool-config`, services);
+  assert.equal(jsonBody(putResponse).data.configured, 4);
+  assert.deepEqual(calls, [
+    ['get', { projectId: PROJECT_ID }],
+    ['update', { projectId: PROJECT_ID, concurrency: 4 }]
+  ]);
+});
+
+test('gallery revision reference upload is isolated from ordinary gallery and Prompt Studio routes', async () => {
+  const calls = [];
+  const referenceId = `img-${'e'.repeat(64)}`;
+  const services = {
+    galleryService: {},
+    galleryRevisionReferenceStore: {
+      importImage: async (input) => {
+        calls.push(input);
+        for await (const _chunk of input.stream) { /* consume request */ }
+        return {
+          referenceId,
+          sourceName: input.filename,
+          size: 68,
+          sha256: 'e'.repeat(64),
+          createdAt: '2026-08-19T02:03:04.000Z'
+        };
+      }
+    }
+  };
+  const handler = createHandler();
+  const response = createResponse();
+  await handler(createRequest({
+    method: 'PUT',
+    body: 'png bytes',
+    headers: {
+      'content-type': 'application/octet-stream',
+      'content-length': '9',
+      'x-ka-filename': encodeURIComponent('supplement.png')
+    }
+  }), response, `/api/projects/${PROJECT_ID}/gallery/revision-references`, services);
+  assert.equal(response.result.status, 201);
+  assert.equal(jsonBody(response).data.referenceId, referenceId);
+  assert.equal(calls[0].projectId, PROJECT_ID);
+  assert.equal(calls[0].filename, 'supplement.png');
 });
 
 test('gallery API dispatches list, on-demand prompt detail, current selection, and revision creation', async () => {
@@ -248,6 +317,14 @@ test('gallery revision API exposes persistent list, detail, and redispatch contr
       redispatchBatch: async (input) => {
         calls.push(['redispatch', input]);
         return { ...batchStatus, status: 'queued', reason: 'queued', canDispatch: true };
+      },
+      recoverBatch: async (input) => {
+        calls.push(['recover', input]);
+        return { ...batchStatus, status: 'queued', reason: 'queued', canDispatch: true };
+      },
+      retryPreparation: async (input) => {
+        calls.push(['preparation-retry', input]);
+        return { version: 1, projectId: PROJECT_ID, batchId: BATCH_ID, restarted: 2 };
       }
     }
   };
@@ -272,10 +349,30 @@ test('gallery revision API exposes persistent list, detail, and redispatch contr
   );
   assert.equal(redispatch.result.status, 202);
   assert.equal(jsonBody(redispatch).data.canDispatch, true);
+  const recovery = createResponse();
+  await handler(
+    createRequest({ method: 'POST' }),
+    recovery,
+    `/api/projects/${PROJECT_ID}/gallery/revisions/${BATCH_ID}/recover`,
+    services
+  );
+  assert.equal(recovery.result.status, 202);
+  assert.equal(jsonBody(recovery).data.canDispatch, true);
+  const preparationRetry = createResponse();
+  await handler(
+    createRequest({ method: 'POST' }),
+    preparationRetry,
+    `/api/projects/${PROJECT_ID}/gallery/revisions/${BATCH_ID}/preparation-retry`,
+    services
+  );
+  assert.equal(preparationRetry.result.status, 202);
+  assert.equal(jsonBody(preparationRetry).data.restarted, 2);
   assert.deepEqual(calls, [
     ['list', { projectId: PROJECT_ID }],
     ['detail', { projectId: PROJECT_ID, batchId: BATCH_ID }],
-    ['redispatch', { projectId: PROJECT_ID, batchId: BATCH_ID }]
+    ['redispatch', { projectId: PROJECT_ID, batchId: BATCH_ID }],
+    ['recover', { projectId: PROJECT_ID, batchId: BATCH_ID }],
+    ['preparation-retry', { projectId: PROJECT_ID, batchId: BATCH_ID }]
   ]);
 });
 

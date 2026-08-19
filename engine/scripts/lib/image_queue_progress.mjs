@@ -72,12 +72,16 @@ export const buildPreservedProgressItems = ({
     const previous = previousItems[item.key];
     const attemptLedger = normalizeAttemptLedger(previous);
     attemptLedger.api = attemptEntryFor(attemptLedger, "api", item.inputFingerprint);
+    const inCurrentBuiltinScope = Boolean(
+      selectedBuiltinBatch?.enabledSheets?.includes(item.sheetName),
+    );
     let currentBuiltinPromptFingerprint = "";
-    if (!referenceRedrawMode && selectedBuiltinBatch) {
-      currentBuiltinPromptFingerprint = makeBuiltinPromptFingerprint(
-        item.assetFingerprint,
-        makeBuiltinPromptSpec(builtinDefinition, selectedBuiltinBatch, item),
-      );
+    if (!referenceRedrawMode && selectedBuiltinBatch && inCurrentBuiltinScope) {
+      currentBuiltinPromptFingerprint = cleanText(item?.builtinRequest?.promptFingerprint)
+        || makeBuiltinPromptFingerprint(
+          item.assetFingerprint,
+          makeBuiltinPromptSpec(builtinDefinition, selectedBuiltinBatch, item),
+        );
       attemptLedger.builtin = attemptEntryFor(
         attemptLedger,
         "builtin",
@@ -99,9 +103,18 @@ export const buildPreservedProgressItems = ({
         previous.builtinPromptFingerprint === currentBuiltinPromptFingerprint);
     const apiOrLegacyMatches =
       previous?.backend !== "builtin" && previous?.inputFingerprint === item.inputFingerprint;
+    // Changing the selected category is not a request to invalidate completed
+    // work in every other category. Its asset/output identity remains durable;
+    // when it is selected again the new prompt fingerprint decides whether it
+    // can still be reused.
+    const excludedBuiltinMatches =
+      !referenceRedrawMode
+      && !inCurrentBuiltinScope
+      && previous?.backend === "builtin"
+      && previous.assetFingerprint === item.assetFingerprint;
     if (
       !isObject(previous) ||
-      (!builtinMatches && !legacyBuiltinMatches && !apiOrLegacyMatches) ||
+      (!builtinMatches && !legacyBuiltinMatches && !apiOrLegacyMatches && !excludedBuiltinMatches) ||
       !validStatuses.has(previous.status)
     ) {
       preservedItems[item.key] = { attemptLedger };

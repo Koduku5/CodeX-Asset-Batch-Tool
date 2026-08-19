@@ -69,6 +69,32 @@ const normalizeStoredStatus = (value, parentImageId) => {
   return parentImageId ? 'pending' : 'current';
 };
 
+const normalizePromptLineage = (value, actualPrompt) => {
+  if (value === undefined || value === null) return null;
+  if (!isObject(value)
+    || !['historical_prompt', 'reconstructed_from_image'].includes(value.source)
+    || !Array.isArray(value.referenceImageIds)
+    || value.referenceImageIds.length > 4
+    || new Set(value.referenceImageIds).size !== value.referenceImageIds.length
+    || value.referenceImageIds.some((imageId) => !IMAGE_ID_PATTERN.test(cleanText(imageId)))) {
+    fail('INVALID_GALLERY_RECEIPT', 'Prompt 重绘提示词谱系无效', { status: 422 });
+  }
+  const basePrompt = boundedPrompt(value.basePrompt);
+  const submittedPrompt = boundedPrompt(value.submittedPrompt);
+  const usedPrompt = boundedPrompt(value.usedPrompt);
+  if (!submittedPrompt.trim() || !usedPrompt.trim() || usedPrompt !== actualPrompt) {
+    fail('INVALID_GALLERY_RECEIPT', 'Prompt 重绘提示词谱系与实际提示词不一致', { status: 422 });
+  }
+  return Object.freeze({
+    basePrompt,
+    submittedPrompt,
+    usedPrompt,
+    source: value.source,
+    diff: boundedText(value.diff, { field: 'promptLineage.diff', maxBytes: MAX_PROMPT_BYTES }),
+    referenceImageIds: Object.freeze(value.referenceImageIds.map(cleanText))
+  });
+};
+
 export const receiptSourcePath = (receipt) => cleanText(
   receipt?.source?.path
     ?? receipt?.outputPath
@@ -163,6 +189,7 @@ export const normalizeReceipt = (receipt, { snapshot, fallbackCreatedAt = null }
   if (promptSource === 'unavailable' && prompt !== '') {
     fail('INVALID_GALLERY_RECEIPT', 'promptSource 不可用时不得携带提示词', { status: 422 });
   }
+  const promptLineage = normalizePromptLineage(receipt.promptLineage, prompt);
   const imageIdValue = cleanText(receipt.imageId)
     || makeImportedImageId({ assetKey: expectedAssetKey, sha256: digest });
   if (!IMAGE_ID_PATTERN.test(imageIdValue)) {
@@ -207,6 +234,7 @@ export const normalizeReceipt = (receipt, { snapshot, fallbackCreatedAt = null }
     backend: normalizeBackend(receipt.backend ?? receipt.origin?.backend),
     prompt,
     promptSource,
+    promptLineage,
     revisionInstruction: boundedText(receipt.revisionInstruction, {
       field: 'revisionInstruction', maxBytes: MAX_REVISION_INSTRUCTION_BYTES
     }),

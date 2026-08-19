@@ -19,7 +19,6 @@ import {
   CLASSIFICATION_VERSION,
   SHA256_PATTERN,
   PromptBranchClassificationError,
-  candidateForRequest,
   exactKeys,
   fail,
   pageSchema,
@@ -37,6 +36,14 @@ import { writeJsonFileAtomic } from './storage/atomic-json-file.mjs';
 import { resolveProjectScreenplayRoot } from './project-storage/layout.mjs';
 import { screenplayStoragePaths } from '../../engine/scripts/lib/project-storage-layout.mjs';
 import { createClassificationCheckpointStore } from './prompt-branch-classification/checkpoint.mjs';
+import { outside, safeTarget } from './prompt-branch-classification/safe-path.mjs';
+import {
+  makeClassificationMatching,
+  validateClassificationPageResult,
+  validatePlaceholderValues
+} from './prompt-branch-classification/result-contracts.mjs';
+import { createReferenceAnalysisStore, prepareReferenceAnalysisGroups } from './prompt-branch-classification/reference-analysis.mjs';
+import { buildSemanticClassificationItems } from './prompt-branch-classification/semantic-items.mjs';
 import {
   canonicalSoftwareScriptsRoot,
   DEFAULT_SOFTWARE_SCRIPTS_ROOT,
@@ -48,18 +55,6 @@ export { PromptBranchClassificationError } from './prompt-branch-classification/
 // scoped to one queue item so one item's text cannot influence another assignment.
 const ITEMS_PER_AGENT_TURN = 1;
 const MAX_JSON_BYTES = 512 * 1024 * 1024;
-
-const outside = (root, candidate) => {
-  const offset = relative(root, candidate);
-  return offset === '..' || offset.startsWith(`..${sep}`) || isAbsolute(offset);
-};
-
-const safeTarget = (root, ...segments) => {
-  const target = resolve(root, ...segments);
-  if (outside(root, target)) fail('UNSAFE_PROJECT_PATH', '提示词分支分类路径越出项目根');
-  return target;
-};
-
 const lstatOrNull = async (target) => {
   try {
     return await lstat(target);
@@ -317,8 +312,7 @@ export async function createPromptBranchClassificationSession(projectRootInput, 
   };
 
   const buildQueue = runBuildQueue ?? ((input) => runFixedBuildQueue({ ...input, spawnImpl }));
-  let catalogApi, base, pages;
-  const automaticAssignments = new Map();
+  let catalogApi, base, pages, semanticReferenceItems, automaticAssignments;
   try {
     await snapshot('matching', paths.matching);
     await snapshot('queue', paths.queue);
@@ -348,33 +342,9 @@ export async function createPromptBranchClassificationSession(projectRootInput, 
       fail('PROMPT_CATALOG_INVALID', '项目 Prompt Catalog 指纹无效');
     }
     base = validateBaseQueue(baseQueue, catalogApi.loaded.catalog);
-    const modules = catalogApi.loaded.conditionModules.modules;
-    if (!Array.isArray(modules)) fail('PROMPT_CATALOG_INVALID', '条件分支注册表缺少 modules');
-    const semanticItems = [];
-    for (const item of base.items) {
-      const candidates = modules.filter((module) => {
-        if (!module.scope.styles.includes(item.style)
-          || !module.scope.assets.includes(item.asset)
-          || !module.scope.referenceModes.includes(item.referenceMode)) return false;
-        if (module.origin?.customTargetFields) return false;
-        if (!module.templateBinding) return true;
-        if (!item.promptPresetId || !item.customFieldSchemaFingerprint) return false;
-        if (module.templateBinding.presetId !== item.promptPresetId) return false;
-        return module.templateBinding.scopes.some((scope) =>
-          scope.style === item.style
-          && scope.asset === item.asset
-          && scope.referenceMode === item.referenceMode
-          && scope.schemaFingerprint === item.customFieldSchemaFingerprint);
-      });
-      if (!candidates.length) {
-        automaticAssignments.set(item.key, { selectedConditionModuleIds: [] });
-        continue;
-      }
-      semanticItems.push({
-        ...item,
-        candidates: candidates.map(candidateForRequest)
-      });
-    }
+    const semantic = buildSemanticClassificationItems(base, catalogApi.loaded.conditionModules.modules);
+    ({ automaticAssignments, semanticReferenceItems } = semantic);
+    const { semanticItems } = semantic;
     pages = [];
     for (let offset = 0; offset < semanticItems.length; offset += ITEMS_PER_AGENT_TURN) {
       const items = semanticItems.slice(offset, offset + ITEMS_PER_AGENT_TURN);
@@ -411,15 +381,19 @@ export async function createPromptBranchClassificationSession(projectRootInput, 
     const byKey = new Map(page.items.map((item) => [item.key, item]));
     const seen = new Set();
     return assignments.map((assignment) => {
-      if (!exactKeys(assignment, ['key', 'selectedConditionModuleIds'])
+      const item = typeof assignment?.key === 'string' ? byKey.get(assignment.key) : null;
+      const allowsLegacyEmptyPlaceholderValues = item?.placeholderPlan?.length === 0
+        && exactKeys(assignment, ['key', 'selectedConditionModuleIds']);
+      if (!(exactKeys(assignment, ['key', 'selectedConditionModuleIds', 'placeholderValues'])
+        || allowsLegacyEmptyPlaceholderValues)
         || typeof assignment.key !== 'string'
         || !byKey.has(assignment.key)
         || seen.has(assignment.key)
-        || !Array.isArray(assignment.selectedConditionModuleIds)) {
+        || !Array.isArray(assignment.selectedConditionModuleIds)
+        || (assignment.placeholderValues !== undefined && !Array.isArray(assignment.placeholderValues))) {
         fail('INVALID_CLASSIFICATION_RESULT', '提示词分支分类项结构无效');
       }
       seen.add(assignment.key);
-      const item = byKey.get(assignment.key);
       const candidates = new Set(item.candidates.map(({ id }) => id));
       if (assignment.selectedConditionModuleIds.some((id) => typeof id !== 'string' || !candidates.has(id))
         || new Set(assignment.selectedConditionModuleIds).size !== assignment.selectedConditionModuleIds.length) {
@@ -441,23 +415,17 @@ export async function createPromptBranchClassificationSession(projectRootInput, 
       } catch (error) {
         fail('INVALID_CLASSIFICATION_RESULT', `提示词分支分类为 ${assignment.key} 选择了冲突分支`, error);
       }
+      const placeholderValues = validatePlaceholderValues({ assignment, item, fail });
       return Object.freeze({
         key: assignment.key,
-        selectedConditionModuleIds: resolvedModules.map(({ id }) => id)
+        selectedConditionModuleIds: resolvedModules.map(({ id }) => id),
+        placeholderValues
       });
     });
   };
 
   const validatePageResult = (page, value) => {
-    if (!exactKeys(value, ['completed', 'action', 'summary', 'assignments'])
-      || value.completed !== true
-      || value.action !== 'classify-prompt-branches'
-      || typeof value.summary !== 'string'
-      || !value.summary.trim()
-      || value.summary.length > 240) {
-      fail('INVALID_CLASSIFICATION_RESULT', '提示词分支分类回执结构无效');
-    }
-    return validateAssignments(page, value.assignments);
+    return validateClassificationPageResult({ value, validateAssignments, page, fail });
   };
 
   const checkpointStore = await createClassificationCheckpointStore({
@@ -471,6 +439,19 @@ export async function createPromptBranchClassificationSession(projectRootInput, 
     onProgress
   });
   const { results: checkpointResults } = checkpointStore;
+  const pendingPages = pages.filter((page) => !checkpointResults.has(page.page));
+  const pendingKeys = new Set(pendingPages.flatMap(({ items }) => items.map(({ key }) => key)));
+  const referenceGroups = await prepareReferenceAnalysisGroups(
+    projectRoot,
+    semanticReferenceItems.filter(({ key }) => pendingKeys.has(key))
+  );
+  const referenceStore = await createReferenceAnalysisStore({
+    projectRoot,
+    target: join(resolve(checkpointPath, '..'), 'reference-analysis.v1.json'),
+    token,
+    groups: referenceGroups,
+    onProgress
+  });
 
   const savePageResult = (page, result) => {
     const validated = validateAssignments(page, result);
@@ -480,7 +461,8 @@ export async function createPromptBranchClassificationSession(projectRootInput, 
   const commit = async (pageResults = null) => {
     if (closed) fail('CLASSIFICATION_SESSION_CLOSED', '提示词分支分类会话已结束');
     try {
-      await checkpointStore.wait();
+      await Promise.all([checkpointStore.wait(), referenceStore.wait()]);
+      referenceStore.assertReadyForPages(pendingPages);
       const completedResults = pageResults ?? pages.map((page) => checkpointResults.get(page.page));
       const assignments = new Map(automaticAssignments);
       for (const group of completedResults) {
@@ -488,7 +470,8 @@ export async function createPromptBranchClassificationSession(projectRootInput, 
         for (const item of group) {
           if (assignments.has(item.key)) fail('INVALID_CLASSIFICATION_RESULT', `提示词分支分类 key 重复：${item.key}`);
           assignments.set(item.key, {
-            selectedConditionModuleIds: [...item.selectedConditionModuleIds]
+            selectedConditionModuleIds: [...item.selectedConditionModuleIds],
+            placeholderValues: [...item.placeholderValues]
           });
         }
       }
@@ -496,12 +479,12 @@ export async function createPromptBranchClassificationSession(projectRootInput, 
         fail('INVALID_CLASSIFICATION_RESULT', '提示词分支分类没有与基础队列逐项对应');
       }
       const items = Object.fromEntries(base.items.map(({ key }) => [key, assignments.get(key)]));
-      const matching = {
-        version: CLASSIFICATION_VERSION,
-        catalogFingerprint: catalogApi.catalogFingerprint,
-        conditionRegistryFingerprint: catalogApi.conditionRegistryFingerprint,
-        items
-      };
+      const matching = makeClassificationMatching({
+        base,
+        items,
+        classificationVersion: CLASSIFICATION_VERSION,
+        catalogApi
+      });
       await writeJsonAtomic(projectRoot, paths.matching, matching, token);
       onProgress('正在用正式建队脚本校验并应用提示词分支匹配');
       await buildQueue({ projectRoot, ...runtime, signal });
@@ -511,7 +494,7 @@ export async function createPromptBranchClassificationSession(projectRootInput, 
       if (finalQueue.conditionMatching?.catalogFingerprint !== catalogApi.catalogFingerprint
         || finalQueue.conditionMatching?.conditionRegistryFingerprint !== catalogApi.conditionRegistryFingerprint
         || !Array.isArray(finalQueue.items)
-        || finalQueue.items.length !== base.items.length) {
+        || finalQueue.items.filter((item) => base.items.some(({ key }) => key === item?.key)).length !== base.items.length) {
         fail('FINAL_QUEUE_VALIDATION_FAILED', '最终队列没有绑定当前提示词分支匹配');
       }
       const finalByKey = new Map(finalQueue.items.map((item) => [item?.key, item]));
@@ -526,7 +509,6 @@ export async function createPromptBranchClassificationSession(projectRootInput, 
       closed = true;
       committed = true;
       await rm(stageRoot, { recursive: true, force: true }).catch(() => {});
-      await rm(checkpointPath, { force: true }).catch(() => {});
       onProgress('提示词分支判断与最终队列建立已完成');
       return Object.freeze({ processedCount: base.items.length, semanticPageCount: pages.length });
     } catch (error) {
@@ -540,8 +522,11 @@ export async function createPromptBranchClassificationSession(projectRootInput, 
   return Object.freeze({
     projectRoot,
     pages: Object.freeze(pages),
-    pendingPages: Object.freeze(pages.filter((page) => !checkpointResults.has(page.page))),
+    pendingPages: Object.freeze(pendingPages),
     completedPageCount: checkpointResults.size,
+    pendingReferenceAnalyses: referenceStore.pending,
+    saveReferenceAnalysis: referenceStore.save,
+    referenceObservationsForPage: referenceStore.observationsForPage,
     totalItems: base.items.length,
     automaticCount: automaticAssignments.size,
     validatePageResult,

@@ -8,12 +8,15 @@ import {
   assertProgressMatchesQueueItem
 } from '../../../engine/scripts/lib/image-revision/progress-contracts.mjs';
 
+const ACTIVE_REVISION_STATUS_SET = new Set(ACTIVE_REVISION_STATUSES);
+
 const SHA256_PATTERN = /^[a-f0-9]{64}$/u;
 const SUPERVISOR_VERSION = 1;
 const SUPERVISOR_KIND = 'gallery-revision-supervisor';
 const SUPERVISOR_STATUSES = new Set([
   'queued',
   'waiting_idle',
+  'preparing',
   'dispatched',
   'active',
   'review',
@@ -26,11 +29,13 @@ const SUPERVISOR_REASONS = new Set([
   'earlier_batch_pending',
   'dispatch_backoff',
   'dispatch_in_flight',
+  'manual_handoff',
   'worker_active',
   'worker_recovery_required',
   'pending_review',
   'terminal_failed',
-  'dispatch_retry_exhausted'
+  'dispatch_retry_exhausted',
+  'prompt_preparing'
 ]);
 const RECORD_KEYS = Object.freeze([
   'batchId',
@@ -119,10 +124,8 @@ export const summarizeRevisionBatches = (queue, progress) => {
     const item = itemById.get(imageId);
     if (!item) throw new Error(`图片返修进度引用了队列外任务：${imageId}`);
     assertProgressMatchesQueueItem(state, item);
-    if (ACTIVE_REVISION_STATUSES.includes(state.status)) activeStates.push({ item, state });
+    if (ACTIVE_REVISION_STATUS_SET.has(state.status)) activeStates.push({ item, state });
   }
-  if (activeStates.length > 1) throw new Error('图片返修进度存在多个活动任务');
-
   const groups = new Map();
   for (const item of queue.items) {
     if (!groups.has(item.batchId)) groups.set(item.batchId, { batchId: item.batchId, items: [] });
@@ -130,17 +133,30 @@ export const summarizeRevisionBatches = (queue, progress) => {
   }
   for (const group of groups.values()) {
     const counts = { pending: 0, active: 0, completed: 0, retryableFailed: 0, failed: 0 };
+    let preparing = 0;
+    let preparationFailed = 0;
     let lastActivityAt = null;
-    let activeState = null;
+    let lastActivityTime = Number.NEGATIVE_INFINITY;
+    let createdAt = null;
+    const activeStatesForGroup = [];
     for (const item of group.items) {
       const state = progress.items[item.imageId];
-      if (state?.updatedAt && (!lastActivityAt || Date.parse(state.updatedAt) > Date.parse(lastActivityAt))) {
+      const activityTime = state?.updatedAt ? Date.parse(state.updatedAt) : Number.NEGATIVE_INFINITY;
+      if (activityTime > lastActivityTime) {
+        lastActivityTime = activityTime;
         lastActivityAt = state.updatedAt;
       }
-      if (!state) counts.pending += 1;
-      else if (ACTIVE_REVISION_STATUSES.includes(state.status)) {
+      if (createdAt === null || item.createdAt < createdAt) createdAt = item.createdAt;
+      if (!state && item.operation === 'prompt_redraw' && item.preparation?.status === 'preparing') {
+        counts.pending += 1;
+        preparing += 1;
+      } else if (!state && item.operation === 'prompt_redraw' && item.preparation?.status === 'preparation_failed') {
+        counts.failed += 1;
+        preparationFailed += 1;
+      } else if (!state) counts.pending += 1;
+      else if (ACTIVE_REVISION_STATUS_SET.has(state.status)) {
         counts.active += 1;
-        activeState = { item, state };
+        activeStatesForGroup.push({ item, state });
       } else if (state.status === 'completed') counts.completed += 1;
       else if (state.status === 'failed'
         && !state.terminal
@@ -148,17 +164,22 @@ export const summarizeRevisionBatches = (queue, progress) => {
       else counts.failed += 1;
     }
     group.counts = counts;
-    group.kind = group.items.every((item) => item.operation === 'derivation')
+    group.preparing = preparing;
+    group.preparationFailed = preparationFailed;
+    group.kind = group.items.every((item) => ['derivation', 'derivation_revision'].includes(item.operation))
       ? 'derivation'
-      : 'revision';
-    group.activeState = activeState;
+      : group.items.every((item) => item.operation === 'prompt_redraw')
+        ? 'prompt_redraw'
+        : 'revision';
+    group.activeState = activeStatesForGroup[0] ?? null;
+    group.activeStates = activeStatesForGroup;
     group.lastActivityAt = lastActivityAt;
-    group.createdAt = group.items.map((item) => item.createdAt).sort()[0];
+    group.createdAt = createdAt;
     group.queueFingerprint = recordFingerprint(group.items);
-    group.executable = counts.pending + counts.retryableFailed + counts.active > 0;
+    group.executable = counts.pending - preparing + counts.retryableFailed + counts.active > 0;
     group.terminal = counts.completed + counts.failed === group.items.length;
   }
-  return { groups: [...groups.values()], active: activeStates[0] ?? null };
+  return { groups: [...groups.values()], active: activeStates[0] ?? null, activeStates };
 };
 
 const initialRecord = (group, nowText) => ({
@@ -200,6 +221,8 @@ const publicStatus = (projectId, group, record, { canDispatch = false, canRedisp
   dispatchAttempts: record.dispatchAttempts,
   canDispatch,
   canRedispatch,
+  canRetryPreparation: group.preparationFailed > 0,
+  preparationFailed: group.preparationFailed,
   pending: group.counts.pending + group.counts.retryableFailed,
   active: group.counts.active,
   completed: group.counts.completed,
@@ -228,25 +251,28 @@ export function createRevisionSupervisorReconciler({
       }
     }
 
-    const activeBatchId = summaries.active?.item.batchId ?? null;
     const dispatchExhausted = (group) => {
       const record = store.batches[group.batchId];
       return record.dispatchAttempts >= maxDispatchAttempts
         && record.dispatchExpiresAt
         && Date.parse(record.dispatchExpiresAt) <= nowDate.getTime();
     };
-    const ownerBatchId = activeBatchId ?? summaries.groups.find((group) => (
-      group.executable && !dispatchExhausted(group)
-    ))?.batchId ?? null;
-
     const statuses = [];
     for (const group of summaries.groups) {
       const record = store.batches[group.batchId];
-      const batchLabel = group.kind === 'derivation' ? '衍生批次' : '返修批次';
+      const batchLabel = group.kind === 'derivation'
+        ? '衍生批次'
+        : group.kind === 'prompt_redraw' ? 'Prompt 重绘批次' : '返修批次';
       let canDispatch = false;
       let canRedispatch = false;
 
-      if (group.terminal) {
+      if (group.preparing > 0) {
+        record.resumeRequested = false;
+        record.dispatchedAt = null;
+        record.dispatchExpiresAt = null;
+        record.nextRetryAt = null;
+        updatePhase(record, 'preparing', 'prompt_preparing', `正在由 SDK 准备 ${group.preparing} 项 Prompt 重绘请求`, nowText);
+      } else if (group.terminal) {
         record.resumeRequested = false;
         record.dispatchedAt = null;
         record.dispatchExpiresAt = null;
@@ -257,34 +283,50 @@ export function createRevisionSupervisorReconciler({
           updatePhase(record, 'failed', 'terminal_failed', `${batchLabel}已达到生成重试上限`, nowText);
         }
       } else if (group.activeState) {
+        const pooledClaims = group.activeStates.filter(({ state }) => (
+          state.status === 'generating'
+          && typeof state.workerExecutionId === 'string'
+          && Number.isInteger(state.workerSlot)
+        ));
         const exactLock = lock?.kind === 'image_revision'
           && lock.batchId === group.batchId
-          && lock.key === group.activeState.item.imageId;
+          && group.activeStates.some(({ item }) => item.imageId === lock.key);
         const activityAge = nowDate.getTime() - Date.parse(group.activeState.state.updatedAt);
-        const foreignLock = Boolean(lock && !exactLock);
+        const pooledActive = pooledClaims.length === group.activeStates.length;
+        const foreignLock = Boolean(lock && !exactLock && !pooledActive);
         const recoverableWithoutLock = !lock && group.activeState.state.status === 'claim_pending';
         canRedispatch = !foreignLock
-          && (recoverableWithoutLock || (exactLock && activityAge >= activeRedispatchMs));
+          && (recoverableWithoutLock
+            || ((exactLock || pooledActive) && activityAge >= activeRedispatchMs));
         canDispatch = record.resumeRequested && canRedispatch;
-        const message = exactLock
-          ? `${batchLabel}正在执行`
+        const message = exactLock || pooledActive
+          ? `${batchLabel}正在执行（${group.counts.active} 个活动槽位）`
           : recoverableWithoutLock
             ? '返修领取状态需要恢复派发'
             : '返修活动状态与流水线锁不一致，需要人工检查';
         updatePhase(
           record,
           'active',
-          exactLock ? 'worker_active' : 'worker_recovery_required',
+          exactLock || pooledActive ? 'worker_active' : 'worker_recovery_required',
           message,
           nowText
         );
+      } else if (record.reason === 'manual_handoff' && record.dispatchedAt) {
+        record.dispatchExpiresAt = null;
+        record.nextRetryAt = null;
+        updatePhase(
+          record,
+          'dispatched',
+          'manual_handoff',
+          `${batchLabel}交接指令已复制，等待在 Codex 中手动提交`,
+          nowText
+        );
+        canRedispatch = true;
       } else if (dispatchExhausted(group)) {
         record.nextRetryAt = null;
         record.lastError = record.lastError || '连续派发后未观察到 Worker 领取';
         updatePhase(record, 'failed', 'dispatch_retry_exhausted', `${batchLabel}自动派发已达上限，可人工重派`, nowText);
         canRedispatch = true;
-      } else if (group.batchId !== ownerBatchId) {
-        updatePhase(record, 'waiting_idle', 'earlier_batch_pending', `正在等待更早的图片任务结束`, nowText);
       } else if (projectBusy) {
         updatePhase(record, 'waiting_idle', 'project_task_active', '正在等待项目后台任务结束', nowText);
       } else if (lock) {

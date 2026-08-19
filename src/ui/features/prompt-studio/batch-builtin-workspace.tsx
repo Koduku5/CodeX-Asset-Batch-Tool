@@ -35,6 +35,7 @@ export type BatchBuiltinStudio = {
   customFieldsBySheet: JsonRecord
   enabledSheets: string[]
   loading: boolean
+  imagegenReady: boolean
   prepareImagegen: () => Promise<void>
   projectId: string | null
   referenceModeBySheet: Record<string, string>
@@ -57,7 +58,7 @@ export type BatchBuiltinStudio = {
 export function BatchBuiltinWorkspace({ studio }: { studio: BatchBuiltinStudio }) {
   const {
     activePreviewReference, activeSheet, activeTask, changeReferenceMode, customFieldsBySheet, enabledSheets,
-    loading, prepareImagegen, projectId, reclassifyAndBuildFinalQueue, referenceModeBySheet, removeReference,
+    imagegenReady, loading, prepareImagegen, projectId, reclassifyAndBuildFinalQueue, referenceModeBySheet, removeReference,
     saveAndUpdateFinalQueue, saveBatch, selectedReferenceIds, setActiveSheet, setCustomFieldsBySheet, setPreviewReferenceId,
     style, toggleReferenceSelection, toggleSheet, uploadRef, uploadReferences, visibleReferences,
   } = studio
@@ -115,9 +116,9 @@ export function BatchBuiltinWorkspace({ studio }: { studio: BatchBuiltinStudio }
 
     <div className="sticky bottom-0 -mx-5 flex flex-wrap items-center justify-end gap-2 border-t bg-background px-5 py-4">
       <Button variant="outline" onClick={() => void saveBatch()} disabled={loading || !projectId || !enabledSheets.length}><Save />保存批次配置</Button>
-      <Button variant="secondary" onClick={() => void saveAndUpdateFinalQueue()} disabled={loading || !projectId}><Boxes />保存并更新最终队列</Button>
-      <Button variant="outline" onClick={() => void reclassifyAndBuildFinalQueue()} disabled={loading || !projectId}><Boxes />重新判断分支</Button>
-      <Button onClick={() => void prepareImagegen()} disabled={loading || !projectId}><Sparkles />交给内置 ImageGen</Button>
+      <Button variant="secondary" onClick={() => void saveAndUpdateFinalQueue()} disabled={loading || !projectId}><Boxes />保存并准备所选类别</Button>
+      <Button variant="outline" onClick={() => void reclassifyAndBuildFinalQueue()} disabled={loading || !projectId}><Boxes />重新判断所选类别</Button>
+      <Button onClick={() => void prepareImagegen()} disabled={loading || !projectId || !imagegenReady}><Sparkles />交给内置 ImageGen</Button>
     </div>
   </>
 }

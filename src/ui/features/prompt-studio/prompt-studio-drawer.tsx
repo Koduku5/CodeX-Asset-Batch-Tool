@@ -162,8 +162,8 @@ export function PromptStudioDrawer({ className, open, projectId, projectName, ac
 function BatchStudio({ activeTask, projectId, runTask, notify }: { activeTask: JsonRecord | null; projectId: string | null; runTask: (action: string) => Promise<boolean>; notify: DrawerProps["notify"] }) {
   const studio = useBatchStudio({ notify, projectId, runTask })
   const {
-    apiStudio, backend, builtinStudio, changeStyle, generationLimit, handoff, loading,
-    setBackend, setGenerationLimit, style,
+    apiStudio, backend, builtinConcurrency, builtinStudio, changeStyle, generationLimit, handoff, loading,
+    setBackend, setBuiltinConcurrency, setGenerationLimit, style,
   } = studio
 
   return (
@@ -171,15 +171,19 @@ function BatchStudio({ activeTask, projectId, runTask, notify }: { activeTask: J
       <div className="space-y-5 p-5">
         <BatchStudioToolbar
           backend={backend}
+          builtinConcurrency={builtinConcurrency}
           generationLimit={generationLimit}
           handoff={handoff}
           onBackendChange={setBackend}
+          onBuiltinConcurrencyChange={setBuiltinConcurrency}
           onCancelImagegen={() => void builtinStudio.cancelImagegen()}
           onGenerationLimitChange={setGenerationLimit}
           onPauseImagegen={() => void builtinStudio.pauseImagegen()}
           onStyleChange={changeStyle}
+          cancelImagegenDisabled={loading || !projectId || !((handoff?.status === "active" && handoff?.activeBackend === "builtin") || handoff?.reasonCode === "ACTIVE_STATE_UNOWNED")}
           pauseImagegenDisabled={loading || !projectId || handoff?.status !== "active" || handoff?.activeBackend !== "builtin"}
-          showImagegenControls={handoff?.status === "active" && handoff?.activeBackend === "builtin"}
+          recoverOrphanedImagegen={handoff?.reasonCode === "ACTIVE_STATE_UNOWNED"}
+          showImagegenControls={(handoff?.status === "active" && handoff?.activeBackend === "builtin") || handoff?.reasonCode === "ACTIVE_STATE_UNOWNED"}
           style={style}
         />
 

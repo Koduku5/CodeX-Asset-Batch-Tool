@@ -17,7 +17,7 @@ test('Prompt Studio select triggers expose stable accessible names', async () =>
     ['batch-api-workspace.tsx', ['目标项目', '生图模型', '画面比例', '图片尺寸']],
     ['batch-backend-selector.tsx', ['出图后端']],
     ['batch-builtin-workspace.tsx', ['参考图方式']],
-    ['batch-studio-toolbar.tsx', ['制作风格', '出图限制数量']],
+    ['batch-studio-toolbar.tsx', ['制作风格', '内置 ImageGen 并发会话', '出图限制数量']],
     ['route-classification-workspace.tsx', ['制作风格', '资产类型', '参考图方式', '模拟判断结果']],
     ['route-module-settings.tsx', ['资产类型', '多个分支都合适时']],
     ['template-studio.tsx', ['制作风格', '资产类型', '参考图方式']],

@@ -1,12 +1,11 @@
 import { isAbsolute, posix, win32 } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
-export const CODEX_IMAGEGEN_HANDOFF_SUMMARY_VERSION = 1;
+export const CODEX_IMAGEGEN_HANDOFF_SUMMARY_VERSION = 2;
 export const MAX_STATE_BYTES = 64 * 1024 * 1024;
 export const MAX_LOCK_BYTES = 128 * 1024;
-export const MAX_SKILL_BYTES = 4 * 1024 * 1024;
 
-const QUEUE_VERSION = 4;
+const QUEUE_VERSION = 5;
 const PRESET_VERSION = 7;
 const PROGRESS_VERSION = 3;
 const LOCK_PROTOCOL_VERSION = 2;
@@ -15,7 +14,9 @@ const MAX_TEXT_FIELD = 1024 * 1024;
 const SHEET_ORDER = Object.freeze(['角色', '生物', '群演', '场景', '道具']);
 const SHEET_SET = new Set(SHEET_ORDER);
 const STYLE_SET = new Set(['anime', 'cg', 'live-action']);
-const GENERATION_LIMITS = new Set([5, 0, 10]);
+const MAX_GENERATION_LIMIT = 100_000;
+const validGenerationLimit = (value) => Number.isSafeInteger(value)
+  && value >= 0 && value <= MAX_GENERATION_LIMIT;
 const REFERENCE_MODES = new Set(['style', 'visual_consistency', 'custom']);
 const PROGRESS_STATUSES = new Set(['generating', 'completed', 'failed']);
 const PROGRESS_BACKENDS = new Set(['builtin', 'api']);
@@ -39,6 +40,7 @@ const REASON_MESSAGES = Object.freeze({
   CACHE_NOT_READY: '项目 Cache 尚未建立',
   QUEUE_NOT_BUILT: '项目出图队列尚未建立',
   QUEUE_EMPTY: '项目出图队列没有可检查的资产项',
+  QUEUE_PREPARATION_REQUIRED: '旧版队列必须先保存并准备所选类别',
   QUEUE_MODE_UNSUPPORTED: '当前队列不是普通资产生成队列',
   PRESET_NOT_CONFIGURED: '内置提示词批次尚未确认',
   BATCH_NOT_ATTACHED: '当前队列尚未装填内置提示词批次',
@@ -50,7 +52,7 @@ const REASON_MESSAGES = Object.freeze({
   BUILTIN_ACTIVE: '项目当前已有内置出图任务',
   API_ACTIVE: '项目当前已有 API 出图任务',
   MULTIPLE_ACTIVE: '项目当前存在多个活动出图状态',
-  ACTIVE_STATE_UNOWNED: '出图进度显示任务进行中，但无法确认对应流水线锁'
+  ACTIVE_STATE_UNOWNED: '检测到无主的内置出图 claim：原会话可能已失败。可取消并重新派发；系统会作废旧回执且保留已消耗的尝试次数'
 });
 
 export class CodexImagegenHandoffError extends Error {
@@ -89,7 +91,7 @@ const isSafeRelativePath = (value, { prefix = null } = {}) => {
 export const validateQueue = (queue) => {
   const externalRegistration = validExternalAssetRegistration(queue);
   if (
-    queue.version !== QUEUE_VERSION
+    ![4, QUEUE_VERSION].includes(queue.version)
     || !Number.isFinite(Date.parse(queue.builtAt))
     || !SHA256_PATTERN.test(cleanText(queue.routingFingerprint))
     || (!externalRegistration && !SHA256_PATTERN.test(cleanText(queue.eligibilityFingerprint)))
@@ -123,13 +125,73 @@ export const validateQueue = (queue) => {
     keys.add(item.key);
     itemsByKey.set(item.key, item);
   }
-  return Object.freeze({ operation, keys, itemsByKey });
+  if (queue.version === QUEUE_VERSION) {
+    const scope = queue.activeScope;
+    if (
+      !exactKeys(scope, ['version', 'enabledSheets', 'itemKeys'])
+      || scope.version !== 1
+      || !Array.isArray(scope.enabledSheets)
+      || !scope.enabledSheets.length
+      || new Set(scope.enabledSheets).size !== scope.enabledSheets.length
+      || scope.enabledSheets.some((sheet) => !SHEET_SET.has(sheet))
+      || !isDeepStrictEqual(scope.enabledSheets, SHEET_ORDER.filter((sheet) => scope.enabledSheets.includes(sheet)))
+      || !Array.isArray(scope.itemKeys)
+      || !scope.itemKeys.length
+      || new Set(scope.itemKeys).size !== scope.itemKeys.length
+      || scope.itemKeys.some((key) => !keys.has(key))
+      || scope.itemKeys.some((key) => !scope.enabledSheets.includes(itemsByKey.get(key).sheetName))
+      || !isDeepStrictEqual(
+        scope.itemKeys,
+        queue.items.filter((item) => scope.enabledSheets.includes(item.sheetName)).map((item) => item.key)
+      )
+    ) {
+      fail('STATE_INVALID', '出图队列当前批次作用域无效');
+    }
+    const scopeKeys = new Set(scope.itemKeys);
+    for (const item of queue.items) {
+      if (!scopeKeys.has(item.key)) continue;
+      const request = item.builtinRequest;
+      if (
+        !exactKeys(request, ['version', 'prompt', 'promptFingerprint', 'referenceSnapshots'])
+        || request.version !== 1
+        || typeof request.prompt !== 'string'
+        || !request.prompt
+        || request.prompt.length > MAX_TEXT_FIELD
+        || !SHA256_PATTERN.test(cleanText(request.promptFingerprint))
+        || !Array.isArray(request.referenceSnapshots)
+        || request.referenceSnapshots.length > 16
+      ) {
+        fail('STATE_INVALID', '出图队列缺少已定稿的 ImageGen 请求');
+      }
+    }
+    return Object.freeze({
+      version: queue.version,
+      operation,
+      keys,
+      scopedKeys: scopeKeys,
+      enabledSheets: new Set(scope.enabledSheets),
+      itemsByKey
+    });
+  }
+  return Object.freeze({
+    version: queue.version,
+    operation,
+    keys,
+    scopedKeys: new Set(),
+    enabledSheets: new Set(),
+    itemsByKey
+  });
 };
 
 export const validatePresetShape = (preset) => {
   const legacyPreset = preset?.version === 6;
+  const concurrentPreset = preset?.version === 8;
   if (
     !(exactKeys(preset, [
+      'version', 'catalogFingerprint', 'routeFingerprintsBySheet', 'confirmedAt',
+      'promptPresetId', 'styleId', 'generationLimit', 'builtinConcurrency', 'enabledSheets', 'referencesBySheet',
+      'referenceModeBySheet', 'promptOverridesBySheet', 'customFieldSchemaFingerprintsBySheet'
+    ]) || exactKeys(preset, [
       'version', 'catalogFingerprint', 'routeFingerprintsBySheet', 'confirmedAt',
       'promptPresetId', 'styleId', 'generationLimit', 'enabledSheets', 'referencesBySheet',
       'referenceModeBySheet', 'promptOverridesBySheet', 'customFieldSchemaFingerprintsBySheet'
@@ -138,13 +200,14 @@ export const validatePresetShape = (preset) => {
       'styleId', 'generationLimit', 'enabledSheets', 'referencesBySheet',
       'referenceModeBySheet', 'promptOverridesBySheet'
     ])))
-    || ![6, PRESET_VERSION].includes(preset.version)
+    || ![6, PRESET_VERSION, 8].includes(preset.version)
     || !SHA256_PATTERN.test(cleanText(preset.catalogFingerprint))
     || (!legacyPreset && (typeof preset.promptPresetId !== 'string'
       || !/^[a-z0-9][a-z0-9._-]*$/u.test(preset.promptPresetId)))
     || !Number.isFinite(Date.parse(preset.confirmedAt))
     || !STYLE_SET.has(preset.styleId)
-    || !GENERATION_LIMITS.has(preset.generationLimit)
+    || !validGenerationLimit(preset.generationLimit)
+    || (concurrentPreset && (!Number.isInteger(preset.builtinConcurrency) || preset.builtinConcurrency < 1 || preset.builtinConcurrency > 4))
     || !Array.isArray(preset.enabledSheets)
     || !preset.enabledSheets.length
     || new Set(preset.enabledSheets).size !== preset.enabledSheets.length
@@ -229,13 +292,13 @@ export const validateProgress = (progress, queue, queueInfo) => {
     if (!queueInfo.keys.has(key)) fail('STATE_INVALID', '出图进度包含当前队列之外的资产项');
   }
   const counts = emptyCounts();
-  counts.total = queue.items.length;
-  const enabled = new Set(queue.builtinPromptBatch?.enabledSheets || []);
+  const scopedItems = queueInfo.version === QUEUE_VERSION
+    ? queue.items.filter((item) => queueInfo.scopedKeys.has(item.key))
+    : queue.items.filter((item) => queue.builtinPromptBatch?.enabledSheets?.includes(item.sheetName));
+  counts.total = scopedItems.length;
+  counts.selected = scopedItems.length;
   const activeBackends = new Set();
-  for (const item of queue.items) {
-    const selected = enabled.has(item.sheetName);
-    if (selected) counts.selected += 1;
-    else counts.unselected += 1;
+  for (const item of scopedItems) {
     const state = progress.items[item.key];
     if (state === undefined) {
       counts.pending += 1;
@@ -303,7 +366,9 @@ export const publicSummary = ({
   presetConfigured = false,
   counts = emptyCounts(),
   quota = { limit: null, claimed: 0, remaining: null },
-  activeBackend = null
+  activeBackend = null,
+  enabledSheets = [],
+  concurrency = { configured: 3, effective: 3 }
 }) => Object.freeze({
   version: CODEX_IMAGEGEN_HANDOFF_SUMMARY_VERSION,
   projectId,
@@ -314,7 +379,9 @@ export const publicSummary = ({
   presetConfigured,
   counts: Object.freeze({ ...counts }),
   quota: Object.freeze({ ...quota }),
-  activeBackend
+  activeBackend,
+  enabledSheets: Object.freeze([...enabledSheets]),
+  concurrency: Object.freeze({ ...concurrency })
 });
 
 export const activeBackendFrom = (backends, locks) => {
@@ -343,7 +410,7 @@ export const quotaSummary = (batch, progress, queueInfo, generationSession = nul
     ? batch.presetFields.confirmedAt
     : cleanText(generationSession);
   const claimed = Object.entries(progress.items).filter(([key, state]) => (
-    queueInfo.keys.has(key)
+    ((queueInfo.scopedKeys?.size ? queueInfo.scopedKeys : queueInfo.keys).has(key))
     && isObject(state)
     && state.backend === 'builtin'
     && cleanText(state.builtinGenerationSession) === session
@@ -354,56 +421,54 @@ export const quotaSummary = (batch, progress, queueInfo, generationSession = nul
 
 export const batchMatchesPreset = (batch, preset) => isDeepStrictEqual(batch.presetFields, preset);
 
-const makeWorkerPayload = (
+const makeWorkerPayload = ({
   projectId,
+  projectName,
   projectRoot,
-  builtinImagegenSkillPath,
   softwareScriptsRoot,
-  executionId
-) => [
+  executionId,
+  slot,
+  concurrency
+}) => [
   '<KA_IMAGEGEN_WORKER_PAYLOAD>',
-  '模式：worker',
+  '模式：imagegen-worker',
   `软件项目编号：${JSON.stringify(projectId)}`,
+  `项目名称：${JSON.stringify(projectName)}`,
   `执行会话编号：${JSON.stringify(executionId)}`,
+  `槽位：${JSON.stringify(slot)}/${JSON.stringify(concurrency)}`,
   `唯一项目根：${JSON.stringify(projectRoot)}`,
-  `软件级通用 Skill：${JSON.stringify(builtinImagegenSkillPath)}`,
   `软件脚本根：${JSON.stringify(softwareScriptsRoot)}`,
-  '你是这个软件项目唯一的长期主出图任务。先从头到尾完整读取上述软件级 .agents/skills/ka-builtin-imagegen/SKILL.md，再严格按 worker 模式执行。项目目录不保存 Skill 副本，不得寻找或依赖项目根中的 SKILL.md。',
-  '把唯一项目根作为所有正式流水线命令的根参数；每次只通过 get_next_image_job.mjs 原子领取一项，不要整体展开队列或全部提示词，不要改用队列中的 API prompt。',
-  '只使用该单项正式返回的 productionNotes、promptSpec 与 referenceImages 调用 Codex 内置 image_gen；只可替换 promptSpec.agentPlaceholderContract.items 明确授权的占位符，清单外字段即使为空也不得修改；promptSpec.customFieldLabels 是当前批次确认的自定义字段白名单，无图字段总数为 11 + 白名单长度，有图字段总数为 12 + 白名单长度；参考图存在时按 SKILL.md 作为 referenced_image_paths 传入。',
-  '每次调用前固定执行“禁止改写以下任何文本，使用 image_gen 生成：”模板；模板下方代码块只放占位符处理完毕的完整发送字段。实际 image_gen prompt 参数只能逐字使用代码块内部文本，不得把模板首行、代码围栏或任何其他前后缀传入。',
-  '每项完成或失败后立即按 SKILL.md 调用 update_image_progress.mjs 回写正式进度；只有落盘校验成功才可报告完成。',
-  '桌面宿主、.NET bridge 和任何 SDK 都只负责建立交接；服务端只会预建外层 .pipeline.execution.lock。它们绝不能调用或模拟 image_gen，不能预先运行领取命令，也不能创建单项 .pipeline.lock 或改写进度。',
-  '遇到活动锁、指纹不一致、恢复条件不明确、缺文件、项目根不可访问或工具不可用时立即失败关闭；不得删除或伪造锁，不得猜测恢复，不得输出凭据。',
+  `领取命令：node ${JSON.stringify(`${softwareScriptsRoot}/pipeline/imagegen_worker.mjs`)} ${JSON.stringify(projectRoot)} generation start --execution-id ${JSON.stringify(executionId)} --slot ${slot}`,
+  `完成命令模板：node ${JSON.stringify(`${softwareScriptsRoot}/pipeline/imagegen_worker.mjs`)} ${JSON.stringify(projectRoot)} generation complete-and-next --execution-id ${JSON.stringify(executionId)} --slot ${slot} --generated-path <ImageGen返回PNG绝对路径>`,
+  `失败命令模板：node ${JSON.stringify(`${softwareScriptsRoot}/pipeline/imagegen_worker.mjs`)} ${JSON.stringify(projectRoot)} generation fail-and-next --execution-id ${JSON.stringify(executionId)} --slot ${slot} --error-code <固定大写错误码>`,
+  `循环执行：保持静默，不得在任何 commentary、普通回复、任务标题或转述中显示、复述、解释 imagegenRequest.prompt，也不得把领取命令的 JSON 输出回显给用户。运行领取命令；若返回资产，使用任务重命名能力和返回的 assetName，立即把当前任务标题改为“出图｜${projectName}｜<assetName>｜${slot}/${concurrency}”，随即将 imagegenRequest.prompt 原样作为 image_gen 的 prompt，且仅将 referenced_image_paths 作为参考图。不得读取项目资料、拼装字段或改写 Prompt。成功后运行完成命令并传回图片路径；失败运行失败命令。若 done=true：paused 时标题改为“出图｜${projectName}｜已暂停｜${slot}/${concurrency}”，busy 时改为“出图｜${projectName}｜准备中｜${slot}/${concurrency}”，否则改为“出图｜${projectName}｜已完成｜${slot}/${concurrency}”，然后结束。`,
   '</KA_IMAGEGEN_WORKER_PAYLOAD>'
 ].join('\n');
 
-export const makeHandoffText = (
+export const makeHandoffText = ({
   projectId,
+  projectName,
   projectRoot,
-  builtinImagegenSkillPath,
   softwareScriptsRoot,
-  executionId
-) => {
-  const workerTitle = `出图｜${projectId}`;
-  const workerDirectoryName = `ka-imagegen-${projectId}`;
+  executionId,
+  concurrency = 3
+}) => {
+  const workerTitle = `出图｜${projectName}｜准备中｜1/${concurrency}`;
+  const workerDirectoryName = `ka-imagegen-${projectId}-generation`;
   return [
     '模式：dispatch',
-    '这是用户明确要求的新任务调度交接。当前任务只负责在 Codex App 中为这个软件项目新建或复用一个用户可见出图任务，不得在当前任务出图。',
+    '这是用户明确要求的新任务调度交接。为普通出图池创建或恢复指定数量的 projectless worker 任务；不要在当前任务调用 image_gen。按 projectId + businessType(generation) + slot 持久化维护 threadId/hostId；任务身份由该映射或稳定目录名确定，不能依据用户可见标题复用。',
     `软件项目编号：${JSON.stringify(projectId)}`,
+    `项目名称：${JSON.stringify(projectName)}`,
     `执行会话编号：${JSON.stringify(executionId)}`,
-    `主出图任务标题：${JSON.stringify(workerTitle)}`,
-    `独立任务目录名：${JSON.stringify(workerDirectoryName)}`,
-    `软件级通用 Skill：${JSON.stringify(builtinImagegenSkillPath)}`,
+    `并发槽位数：${JSON.stringify(concurrency)}`,
+    `初始任务标题：${JSON.stringify(workerTitle)}`,
+    `独立任务目录前缀：${JSON.stringify(workerDirectoryName)}`,
     `软件脚本根：${JSON.stringify(softwareScriptsRoot)}`,
-    '先从头到尾完整读取上述 .agents/skills/ka-builtin-imagegen/SKILL.md，并严格执行其中的 dispatch 模式。读取 Codex App 任务列表，只复用标题和独立任务目录名都精确匹配的 projectless 任务；不存在时新建 projectless 任务。不得依赖、注册或进入任何外部 Codex 项目，不得创建 worktree。',
-    '新建或复用后，把下面完整的 KA_IMAGEGEN_WORKER_PAYLOAD 原样作为初始指令或后续消息发送，再固定并打开该任务。禁止删改 Payload，禁止在当前调度任务领取队列或调用 image_gen。',
-    makeWorkerPayload(
-      projectId,
-      projectRoot,
-      builtinImagegenSkillPath,
-      softwareScriptsRoot,
-      executionId
-    )
+    `每个槽位新建或恢复后，将对应的 payload 原样发送。空闲标题使用“出图｜${projectName}｜准备中｜槽位/池大小”，暂停使用“已暂停”，全部完成使用“已完成”。项目改名后的下次同步必须刷新标题。`,
+    ...Array.from({ length: concurrency }, (_, index) => makeWorkerPayload({
+      projectId, projectName, projectRoot, softwareScriptsRoot, executionId,
+      slot: index + 1, concurrency
+    }))
   ].join('\n');
 };

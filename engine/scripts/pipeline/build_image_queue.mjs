@@ -218,7 +218,7 @@ try {
         "conditionRegistryFingerprint",
         "items",
       ]) ||
-      parsed.version !== 1 ||
+      ![1, 2].includes(parsed.version) ||
       !isObject(parsed.items)
     ) {
       throw new Error("提示词分支匹配必须使用严格 v1 协议");
@@ -310,8 +310,17 @@ try {
     skillRoot,
   });
   const builtAt = new Date().toISOString();
+  const activeScope = selectedBuiltinBatch
+    ? {
+        version: 1,
+        enabledSheets: [...selectedBuiltinBatch.enabledSheets],
+        itemKeys: items
+          .filter((item) => selectedBuiltinBatch.enabledSheets.includes(item.sheetName))
+          .map((item) => item.key),
+      }
+    : null;
   const queue = {
-    version: 4,
+    version: selectedBuiltinBatch ? 5 : 4,
     builtAt,
     routingConfig: path.relative(skillRoot, routesPath).split(path.sep).join("/"),
     routingFingerprint,
@@ -352,6 +361,7 @@ try {
   if (apiPromptBatch) queue.apiPromptBatch = apiPromptBatch;
   if (selectedBuiltinBatch) {
     queue.builtinPromptBatch = selectedBuiltinBatch;
+    queue.activeScope = activeScope;
   }
 
   if (

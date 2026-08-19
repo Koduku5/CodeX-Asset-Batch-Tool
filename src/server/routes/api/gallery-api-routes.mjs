@@ -83,12 +83,14 @@ const parseVersionPageQuery = (request, pathname, HttpError) => {
 export const createGalleryApiRouteHandler = (context) => {
   const {
     HttpError,
+    decodeUploadFilename,
     exactRequestKeys,
     readJsonBody,
     requireEmptyBody,
     requireMethod,
     sendJson,
-    serviceHttpError
+    serviceHttpError,
+    validateReferenceUploadLength
   } = context;
 
   return async (request, response, pathname, services) => {
@@ -116,6 +118,31 @@ export const createGalleryApiRouteHandler = (context) => {
       return;
     }
 
+    if (resource === 'pool-config') {
+      if (!services.galleryImagegenPoolConfigStore) {
+        throw new HttpError(503, 'GALLERY_POOL_CONFIG_UNAVAILABLE', '图库任务并发配置尚未启用');
+      }
+      try {
+        if (request.method === 'GET') {
+          await requireEmptyBody(request);
+          sendJson(response, 200, { ok: true, data: await services.galleryImagegenPoolConfigStore.get({ projectId }) });
+          return;
+        }
+        requireMethod(request, 'PUT');
+        const input = exactRequestKeys(await readJsonBody(request), ['concurrency'], '图库任务并发配置');
+        sendJson(response, 200, {
+          ok: true,
+          data: await services.galleryImagegenPoolConfigStore.update({
+            projectId,
+            concurrency: input.concurrency
+          })
+        });
+      } catch (error) {
+        throw serviceHttpError(error);
+      }
+      return;
+    }
+
     if (resource === 'revisions') {
       if (!services.galleryRevisionService) {
         throw new HttpError(503, 'GALLERY_REVISION_UNAVAILABLE', '图库返修服务尚未启用');
@@ -135,7 +162,7 @@ export const createGalleryApiRouteHandler = (context) => {
       requireMethod(request, 'POST');
       const input = exactRequestKeys(
         await readJsonBody(request),
-        ['imageIds', 'instruction'],
+        ['imageIds', 'instruction', 'mode', 'referenceIds'],
         '图库返修请求'
       );
       try {
@@ -144,9 +171,52 @@ export const createGalleryApiRouteHandler = (context) => {
           data: await services.galleryRevisionService.createBatch({
             projectId,
             imageIds: input.imageIds,
-            instruction: input.instruction
+            instruction: input.instruction,
+            ...(input.mode === undefined ? {} : {
+              mode: input.mode,
+              referenceIds: input.referenceIds
+            })
           })
         });
+      } catch (error) {
+        throw serviceHttpError(error);
+      }
+      return;
+    }
+
+    if (resource === 'revision-references') {
+      requireMethod(request, 'PUT');
+      if (!services.galleryRevisionReferenceStore) {
+        throw new HttpError(503, 'GALLERY_REVISION_REFERENCE_UNAVAILABLE', '图库返修参考图服务尚未启用');
+      }
+      validateReferenceUploadLength(request);
+      try {
+        sendJson(response, 201, {
+          ok: true,
+          data: await services.galleryRevisionReferenceStore.importImage({
+            projectId,
+            filename: decodeUploadFilename(request),
+            stream: request
+          })
+        });
+      } catch (error) {
+        throw serviceHttpError(error);
+      }
+      return;
+    }
+
+    const revisionReferenceContentMatch = resource.match(new RegExp(`^revision-references\/(${IMAGE_ID})\/content$`, 'u'));
+    if (revisionReferenceContentMatch) {
+      requireMethod(request, 'GET');
+      await requireEmptyBody(request);
+      if (!services.galleryRevisionReferenceStore) {
+        throw new HttpError(503, 'GALLERY_REVISION_REFERENCE_UNAVAILABLE', '图库返修参考图服务尚未启用');
+      }
+      try {
+        sendImmutablePng(request, response, await services.galleryRevisionReferenceStore.readImage({
+          projectId,
+          referenceId: revisionReferenceContentMatch[1]
+        }));
       } catch (error) {
         throw serviceHttpError(error);
       }
@@ -229,6 +299,52 @@ export const createGalleryApiRouteHandler = (context) => {
           data: await services.galleryRevisionService.redispatchBatch({
             projectId,
             batchId: revisionRedispatchMatch[1]
+          })
+        });
+      } catch (error) {
+        throw serviceHttpError(error);
+      }
+      return;
+    }
+
+    const revisionRecoveryMatch = resource.match(
+      new RegExp(`^revisions\/(${REVISION_BATCH_ID})\/recover$`, 'u')
+    );
+    if (revisionRecoveryMatch) {
+      requireMethod(request, 'POST');
+      await requireEmptyBody(request);
+      if (!services.galleryRevisionService) {
+        throw new HttpError(503, 'GALLERY_REVISION_UNAVAILABLE', '图库返修服务尚未启用');
+      }
+      try {
+        sendJson(response, 202, {
+          ok: true,
+          data: await services.galleryRevisionService.recoverBatch({
+            projectId,
+            batchId: revisionRecoveryMatch[1]
+          })
+        });
+      } catch (error) {
+        throw serviceHttpError(error);
+      }
+      return;
+    }
+
+    const preparationRetryMatch = resource.match(
+      new RegExp(`^revisions\/(${REVISION_BATCH_ID})\/preparation-retry$`, 'u')
+    );
+    if (preparationRetryMatch) {
+      requireMethod(request, 'POST');
+      await requireEmptyBody(request);
+      if (!services.galleryRevisionService) {
+        throw new HttpError(503, 'GALLERY_REVISION_UNAVAILABLE', '图库返修服务尚未启用');
+      }
+      try {
+        sendJson(response, 202, {
+          ok: true,
+          data: await services.galleryRevisionService.retryPreparation({
+            projectId,
+            batchId: preparationRetryMatch[1]
           })
         });
       } catch (error) {

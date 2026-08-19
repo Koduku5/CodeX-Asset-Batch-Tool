@@ -606,7 +606,7 @@ test('batch classification stays in the formal batch panel and template drafts f
 
   assert.match(batchController, /runTask\(action\)/u);
   assert.match(batchController, /"build-builtin-queue" \| "classify-prompt-branches"/u);
-  assert.match(batchController, /batchConfigurationDirty\.current[\s\S]*保存并更新最终队列/u);
+  assert.match(batchController, /batchConfigurationDirty\.current[\s\S]*保存并准备所选类别/u);
   assert.match(batchController, /const waitForImagegenReady[\s\S]*next\.status === "ready"[\s\S]*await waitForImagegenReady\(requestedProjectId\)/u);
   assert.match(batchController, /resolvePrompt:\s*catalogAdapter\.resolve\.bind\(catalogAdapter\)/u);
   assert.doesNotMatch(batchController, /resolvePrompt:\s*catalogAdapter\.resolve\s*[,}]/u);

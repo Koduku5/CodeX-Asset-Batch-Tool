@@ -12,6 +12,7 @@ import {
   validatePngBytes,
 } from "./pipeline_runtime.mjs";
 import { composeApiPrompt } from "./image_queue_prompt_builder.mjs";
+import { compileFinalBuiltinPrompt } from "./image-job/final-request.mjs";
 
 
 export async function buildImageQueueItems({
@@ -110,11 +111,17 @@ export async function buildImageQueueItems({
           .join("/");
         const prompt = composeApiPrompt(promptTemplates[sheetName], productionNotes);
         const queueKey = `${sheetName}:${assetId}`;
+        const builtinSelected = Boolean(
+          selectedBuiltinBatch && builtinSheetIsEnabled(selectedBuiltinBatch, { sheetName }),
+        );
         let conditionAssignment = null;
-        if (conditionMatching) {
+        if (conditionMatching && builtinSelected) {
           conditionAssignment = conditionMatching.items[queueKey];
           if (
-            !hasExactKeys(conditionAssignment, ["selectedConditionModuleIds"]) ||
+            !(
+              hasExactKeys(conditionAssignment, ["selectedConditionModuleIds"])
+              || hasExactKeys(conditionAssignment, ["selectedConditionModuleIds", "placeholderValues"])
+            ) ||
             !Array.isArray(conditionAssignment.selectedConditionModuleIds) ||
             conditionAssignment.selectedConditionModuleIds.some(
               (id) => typeof id !== "string" || !cleanText(id),
@@ -123,6 +130,15 @@ export async function buildImageQueueItems({
               conditionAssignment.selectedConditionModuleIds.length
           ) {
             throw new Error(`提示词分支匹配缺少或破坏了队列项：${queueKey}`);
+          }
+          if (conditionAssignment.placeholderValues !== undefined && (
+            !Array.isArray(conditionAssignment.placeholderValues)
+            || conditionAssignment.placeholderValues.some((entry) => !hasExactKeys(
+              entry,
+              ["field", "occurrence", "marker", "value"],
+            ))
+          )) {
+            throw new Error(`提示词分支匹配的 Agent 占位符解析无效：${queueKey}`);
           }
         }
         const assetFingerprint = makeAssetFingerprint({
@@ -148,7 +164,6 @@ export async function buildImageQueueItems({
             referenceSnapshots,
           });
         }
-        const inputFingerprint = sha256(JSON.stringify(inputPayload));
         const item = {
           key: queueKey,
           sheetName,
@@ -159,7 +174,6 @@ export async function buildImageQueueItems({
           prompt,
           outputPath: relativeOutputPath,
           assetFingerprint,
-          inputFingerprint,
           ...(conditionAssignment
             ? {
                 selectedConditionModuleIds: [...conditionAssignment.selectedConditionModuleIds],
@@ -172,8 +186,7 @@ export async function buildImageQueueItems({
           item.referenceSnapshots = referenceSnapshots;
         }
         const shouldValidateBuiltinPrompt =
-          selectedBuiltinBatch &&
-          builtinSheetIsEnabled(selectedBuiltinBatch, item) &&
+          builtinSelected &&
           (!apiPromptMode || conditionAssignment);
         if (shouldValidateBuiltinPrompt) {
           const promptSpec = makeBuiltinPromptSpec(builtinDefinition, selectedBuiltinBatch, item);
@@ -182,7 +195,27 @@ export async function buildImageQueueItems({
               `任务提示词配置无效：${item.key}：${promptSpec.message || promptSpec.status}`,
             );
           }
+          // The first, unclassified builder pass intentionally leaves the
+          // prompt as a candidate.  Only a committed matching file may turn it
+          // into a worker-visible final request.
+          if (conditionMatching) {
+            const finalPrompt = compileFinalBuiltinPrompt(
+              promptSpec,
+              conditionAssignment?.placeholderValues ?? [],
+            );
+            item.builtinRequest = {
+              ...finalPrompt,
+              referenceSnapshots: promptSpec.referenceImages.map((snapshot) => ({ ...snapshot })),
+            };
+            inputPayload.builtinRequest = item.builtinRequest;
+          } else if (promptSpec.agentPlaceholderContract.items.length) {
+            item.promptPreparationPlan = {
+              version: promptSpec.agentPlaceholderContract.version,
+              items: promptSpec.agentPlaceholderContract.items.map((entry) => ({ ...entry })),
+            };
+          }
         }
+        item.inputFingerprint = sha256(JSON.stringify(inputPayload));
         items.push(item);
       }
       counts[sheetName] = assetOrder;
@@ -194,7 +227,9 @@ export async function buildImageQueueItems({
       );
     }
     if (conditionMatching) {
-      const queueKeys = new Set(items.map((item) => item.key));
+      const queueKeys = new Set(items
+        .filter((item) => builtinSheetIsEnabled(selectedBuiltinBatch, item))
+        .map((item) => item.key));
       const matchingKeys = Object.keys(conditionMatching.items);
       const extraKeys = matchingKeys.filter((key) => !queueKeys.has(key));
       if (matchingKeys.length !== queueKeys.size || extraKeys.length > 0) {
@@ -206,4 +241,3 @@ export async function buildImageQueueItems({
   
   return { counts, items, skippedMissingSources, skippedPending };
 }
-

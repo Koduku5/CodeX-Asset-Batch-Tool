@@ -47,6 +47,7 @@ import {
   readImagegenPromptEvidence,
   removeImagegenPromptEvidence,
 } from "../lib/imagegen-prompt-evidence.mjs";
+import { validateFinalBuiltinRequest } from "../lib/image-job/final-request.mjs";
 
 const maybeInjectCrash = (point) => {
   if (
@@ -86,7 +87,7 @@ const readPngInfo = async (filePath) => {
 const queue = await readJsonFile(queuePath, { label: "出图队列", retries: 2 });
 if (
   !isObject(queue) ||
-  queue.version !== 4 ||
+  ![4, 5].includes(queue.version) ||
   !Array.isArray(queue.items) ||
   !cleanText(queue.builtAt) ||
   !cleanText(queue.routingFingerprint) ||
@@ -152,7 +153,12 @@ if (status === "completed") {
   if (promptSpec.referencePolicy === "required" && promptSpec.referenceImages.length === 0) {
     throw new Error(`任务缺少必填参考图片：${promptSpec.styleId}/${item.sheetName}`);
   }
-  builtinPromptFingerprint = makeBuiltinPromptFingerprint(item.assetFingerprint, promptSpec);
+  const finalRequest = queue.version === 5 ? item.builtinRequest : null;
+  if (queue.version === 5 && !validateFinalBuiltinRequest(finalRequest)) {
+    throw new Error(`完成写入失败：${key} 缺少已定稿的最终 Prompt`);
+  }
+  builtinPromptFingerprint = finalRequest?.promptFingerprint
+    ?? makeBuiltinPromptFingerprint(item.assetFingerprint, promptSpec);
   if (previous.builtinPromptFingerprint !== builtinPromptFingerprint) {
     throw new Error(`完成写入失败：${key} 的内置提示词配置已变化，请重新建立队列`);
   }

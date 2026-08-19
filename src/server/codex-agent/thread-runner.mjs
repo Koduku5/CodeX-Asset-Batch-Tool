@@ -1,5 +1,5 @@
 import { readFile } from 'node:fs/promises';
-import { basename, isAbsolute, resolve } from 'node:path';
+import { basename, isAbsolute, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { codexThreadRuntimeOptions } from '../codex-runtime-config.mjs';
@@ -125,6 +125,7 @@ export function createCodexThreadRunner({
     signal: operationSignal = signal,
     sdkOutputSchema = null,
     workingDirectory = CONTROLLED_AGENT_WORKING_DIRECTORY,
+    localImagePaths = [],
     strictSkillReadPath = null,
     strictSkillReferencePaths = [],
     strictSkillLabel = null,
@@ -135,6 +136,14 @@ export function createCodexThreadRunner({
     if (strictAssetEngine && (!sdkOutputSchema || typeof sdkOutputSchema !== 'object'
       || Array.isArray(sdkOutputSchema))) {
       throw workerError('INVALID_WORKER_INPUT', '新资产引擎缺少已固定的 SDK 输出合同');
+    }
+    if (!Array.isArray(localImagePaths) || localImagePaths.length > 16
+      || localImagePaths.some((imagePath) => {
+        if (typeof imagePath !== 'string' || !isAbsolute(imagePath)) return true;
+        const offset = relative(projectRoot, resolve(imagePath));
+        return offset === '..' || offset.startsWith(`..${sep}`) || isAbsolute(offset);
+      })) {
+      throw workerError('INVALID_LOCAL_IMAGE_INPUT', 'Codex SDK 本地图片输入无效');
     }
     if (strictSkillReadPath !== null
       && (!strictTask || !isAbsolute(strictSkillReadPath))) {
@@ -223,7 +232,11 @@ export function createCodexThreadRunner({
           skillId: basename(strictSkillRoot), resources: nativeSkillResources
         })
         : prompt;
-      streamed = await thread.runStreamed(effectivePrompt, {
+      const sdkInput = localImagePaths.length ? [
+        { type: 'text', text: effectivePrompt },
+        ...localImagePaths.map((imagePath) => ({ type: 'local_image', path: imagePath }))
+      ] : effectivePrompt;
+      streamed = await thread.runStreamed(sdkInput, {
         outputSchema: strictAssetEngine ? sdkOutputSchema
           : strictVisualSpec || strictWorldOverview ? analysisSdkSchema(outputSchema)
             : outputSchema,

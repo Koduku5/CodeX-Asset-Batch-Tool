@@ -153,6 +153,26 @@ export const createProjectApiRouteHandler = (context) => {
       sendJson(response, 200, { ok: true, data: preset });
       return;
     }
+    const classificationCacheMatch = pathname.match(
+      /^\/api\/projects\/([^/]+)\/builtin-batch\/classification-cache$/u
+    );
+    if (classificationCacheMatch) {
+      if (!services.builtinBatchService) throw new HttpError(404, 'NOT_FOUND', '未知 API 端点');
+      requireMethod(request, 'DELETE');
+      const projectId = classificationCacheMatch[1];
+      let result;
+      try {
+        await requireEmptyBody(request);
+        result = await withProjectIdle(projectId, () => (
+          services.builtinBatchService.invalidateClassificationCache({ projectId })
+        ));
+      } catch (error) {
+        if (typeof PipelineTaskRunnerError === 'function' && error instanceof PipelineTaskRunnerError) throw error;
+        throw serviceHttpError(error);
+      }
+      sendJson(response, 200, { ok: true, data: result });
+      return;
+    }
     const builtinBatchDraftMatch = pathname.match(/^\/api\/projects\/([^/]+)\/builtin-batch-draft\/(anime|cg|live-action)$/u);
     if (builtinBatchDraftMatch) {
       if (!services.builtinBatchService) throw new HttpError(404, 'NOT_FOUND', '未知 API 端点');

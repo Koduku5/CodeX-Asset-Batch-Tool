@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import {
   mkdir,
@@ -29,6 +30,7 @@ const queuePath = (root) => path.join(screenplayRoot(root), '出图队列.json')
 const progressPath = (root) => path.join(screenplayRoot(root), '出图进度.json');
 const matchingPath = (root) => path.join(screenplayRoot(root), '提示词分支匹配.json');
 const checkpointPath = (root) => path.join(screenplayRoot(root), '.提示词分支分类.checkpoint.json');
+const referenceAnalysisPath = (root) => path.join(screenplayRoot(root), 'reference-analysis.v1.json');
 
 const writeJson = (target, value) => writeFile(target, `${JSON.stringify(value, null, 2)}\n`, 'utf8');
 const readJson = async (target) => JSON.parse(await readFile(target, 'utf8'));
@@ -107,11 +109,14 @@ const makeCatalogApi = (modules = []) => {
   };
 };
 
-const makeModule = ({ id = 'scene.environment.highway', family = 'scene.environment' } = {}) => ({
+const makeModule = ({
+  id = 'scene.environment.highway', family = 'scene.environment', asset = 'scene',
+  referenceMode = 'none'
+} = {}) => ({
   id,
   displayName: '高速公路',
   family,
-  scope: { styles: ['cg'], assets: ['scene'], referenceModes: ['none'] },
+  scope: { styles: ['cg'], assets: [asset], referenceModes: [referenceMode] },
   classifier: {
     definition: '制作说明明确描述现代高速公路时选择。',
     selectionPolicy: '仅在语义明确时选择。',
@@ -146,7 +151,8 @@ const makeBuildQueue = ({ baseQueue, failFinal = false, mutateProgress = true } 
 
 const assertSessionArtifactsRemoved = async (root) => {
   const names = await readdir(screenplayRoot(root));
-  assert.equal(names.some((name) => name.startsWith('.提示词分支分类')), false);
+  assert.equal(names.some((name) => name.startsWith('.提示词分支分类')
+    && name !== path.basename(checkpointPath(root))), false);
 };
 
 const validatedSelection = (session, page, selectedConditionModuleIds) => session.validatePageResult(page, {
@@ -396,7 +402,7 @@ test('validated single-item results survive interruption and resume only missing
     interrupted.savePageResult(page, validatedSelection(interrupted, page, [module.id]))
   )));
   await interrupted.rollback();
-  assert.equal((await readJson(checkpointPath(root))).results.length, 2);
+  assert.equal((await readJson(checkpointPath(root))).items.length, 2);
 
   const resumed = await createSession('classification-checkpoint-0002');
   assert.equal(resumed.completedPageCount, 2);
@@ -411,34 +417,135 @@ test('validated single-item results survive interruption and resume only missing
       .map(({ selectedConditionModuleIds }) => selectedConditionModuleIds),
     [[module.id], [module.id], [module.id]]
   );
-  assert.equal(await lstat(checkpointPath(root)).then(() => true, () => false), false);
+  assert.equal((await readJson(checkpointPath(root))).items.length, 3);
 });
 
-test('a changed classification input invalidates every persisted page result', async (context) => {
+test('a changed classification input invalidates only the corresponding persisted item', async (context) => {
   const root = await makeProjectRoot();
   context.after(() => rm(root, { recursive: true, force: true }));
   const module = makeModule();
-  const originalQueue = makeBaseQueue();
+  const originalQueue = makeBaseQueue([
+    { key: '场景:SCENE-001', sheetName: '场景', assetName: '高速公路', productionNotes: '高速公路。' },
+    { key: '场景:SCENE-002', sheetName: '场景', assetName: '高架桥', productionNotes: '高架桥。' }
+  ]);
   const interrupted = await createPromptBranchClassificationSession(root, {
     createToken: () => 'classification-fingerprint-0001',
     loadCatalog: async () => makeCatalogApi([module]),
     runBuildQueue: makeBuildQueue({ baseQueue: originalQueue })
   });
-  await interrupted.savePageResult(
-    interrupted.pages[0],
-    validatedSelection(interrupted, interrupted.pages[0], [module.id])
-  );
+  await Promise.all(interrupted.pages.map((page) => interrupted.savePageResult(
+    page, validatedSelection(interrupted, page, [module.id])
+  )));
   await interrupted.rollback();
 
-  const changedQueue = makeBaseQueue([{ ...originalQueue.items[0], productionNotes: '已修改的制作说明。' }]);
+  const changedQueue = makeBaseQueue([
+    { ...originalQueue.items[0], productionNotes: '已修改的制作说明。' },
+    originalQueue.items[1]
+  ]);
   const restarted = await createPromptBranchClassificationSession(root, {
     createToken: () => 'classification-fingerprint-0002',
     loadCatalog: async () => makeCatalogApi([module]),
     runBuildQueue: makeBuildQueue({ baseQueue: changedQueue })
   });
-  assert.equal(restarted.completedPageCount, 0);
+  assert.equal(restarted.completedPageCount, 1);
   assert.deepEqual(restarted.pendingPages.map(({ page }) => page), [1]);
   await restarted.rollback();
+});
+
+test('classification cache survives successful selected-category switches', async (context) => {
+  const root = await makeProjectRoot();
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const characterModule = makeModule({
+    id: 'character.presentation.standard', family: 'character.presentation', asset: 'character'
+  });
+  const sceneModule = makeModule();
+  const items = [
+    { key: '角色:CHAR-001', sheetName: '角色', assetName: '林默', productionNotes: '林默角色立绘。' },
+    { key: '场景:SCENE-001', sheetName: '场景', assetName: '高架桥', productionNotes: '高架桥场景。' }
+  ];
+  const scopedQueue = (enabledSheets) => {
+    const queue = makeBaseQueue(items);
+    queue.version = 5;
+    queue.builtinPromptBatch.enabledSheets = enabledSheets;
+    queue.activeScope = {
+      version: 1,
+      enabledSheets,
+      itemKeys: items.filter((item) => enabledSheets.includes(item.sheetName)).map(({ key }) => key)
+    };
+    return queue;
+  };
+  const createSession = (token, enabledSheets) => createPromptBranchClassificationSession(root, {
+    createToken: () => token,
+    loadCatalog: async () => makeCatalogApi([characterModule, sceneModule]),
+    runBuildQueue: makeBuildQueue({ baseQueue: scopedQueue(enabledSheets) })
+  });
+
+  const characters = await createSession('classification-category-0001', ['角色']);
+  assert.deepEqual(characters.pages.map((page) => page.items[0].key), ['角色:CHAR-001']);
+  await characters.savePageResult(
+    characters.pages[0], validatedSelection(characters, characters.pages[0], [characterModule.id])
+  );
+  await characters.commit();
+
+  const scenes = await createSession('classification-category-0002', ['场景']);
+  assert.equal(scenes.completedPageCount, 0);
+  await scenes.savePageResult(
+    scenes.pages[0], validatedSelection(scenes, scenes.pages[0], [sceneModule.id])
+  );
+  await scenes.commit();
+  assert.equal((await readJson(checkpointPath(root))).items.length, 2);
+
+  const charactersAgain = await createSession('classification-category-0003', ['角色']);
+  assert.equal(charactersAgain.completedPageCount, 1);
+  assert.deepEqual(charactersAgain.pendingPages, []);
+  await charactersAgain.rollback();
+});
+
+test('one SHA reference set is visually analyzed once and its neutral observations are reused by multiple assets', async (context) => {
+  const root = await makeProjectRoot();
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const bytes = Buffer.from('immutable reference image fixture');
+  const sha256 = createHash('sha256').update(bytes).digest('hex');
+  const relativeReferencePath = `cache/内置参考图/${sha256}.png`;
+  await mkdir(path.dirname(path.join(root, relativeReferencePath)), { recursive: true });
+  await writeFile(path.join(root, relativeReferencePath), bytes);
+  const baseQueue = makeBaseQueue([
+    { key: '场景:SCENE-001', sheetName: '场景', assetName: '公路', productionNotes: '夜间公路。' },
+    { key: '场景:SCENE-002', sheetName: '场景', assetName: '高架桥', productionNotes: '夜间高架桥。' }
+  ]);
+  baseQueue.builtinPromptBatch.referencesBySheet.场景 = [{
+    path: relativeReferencePath, sourceName: 'style.png', size: bytes.length, sha256
+  }];
+  const module = makeModule({ referenceMode: 'style' });
+  const createSession = (token) => createPromptBranchClassificationSession(root, {
+    createToken: () => token,
+    loadCatalog: async () => makeCatalogApi([module]),
+    runBuildQueue: makeBuildQueue({ baseQueue })
+  });
+
+  const first = await createSession('classification-reference-0001');
+  assert.equal(first.pendingReferenceAnalyses.length, 1);
+  assert.equal(first.pendingReferenceAnalyses[0].localImagePaths.length, 1);
+  await first.saveReferenceAnalysis(first.pendingReferenceAnalyses[0], {
+    completed: true,
+    action: 'analyze-prompt-references',
+    summary: 'neutral observations cached',
+    observations: ['低饱和冷色照明占主导。', '透视线条集中指向画面纵深。']
+  });
+  assert.deepEqual(first.referenceObservationsForPage(first.pages[0]), [
+    '低饱和冷色照明占主导。', '透视线条集中指向画面纵深。'
+  ]);
+  await first.rollback();
+
+  const second = await createSession('classification-reference-0002');
+  assert.equal(second.pendingReferenceAnalyses.length, 0);
+  assert.deepEqual(second.referenceObservationsForPage(second.pages[1]), [
+    '低饱和冷色照明占主导。', '透视线条集中指向画面纵深。'
+  ]);
+  const cache = await readJson(referenceAnalysisPath(root));
+  assert.equal(cache.entries.length, 1);
+  assert.deepEqual(cache.entries[0].referenceSha256, [sha256]);
+  await second.rollback();
 });
 
 test('an empty condition registry writes one empty selection for every queue key without Agent pages', async (context) => {

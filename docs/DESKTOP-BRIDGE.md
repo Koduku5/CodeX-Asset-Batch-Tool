@@ -120,7 +120,7 @@ window.kaDesktopBridge = {
 
 领取图片和生成图片不是 SDK task action。`claim-next-builtin-image` 与 `generate-next-builtin-image` 必须拒绝。
 
-流水线编排固定在宿主代码中，不再伪装成一套总控 Skill。剧本事实观察只读取 `ka-episode-asset-analysis` 及其完整 reference bundle；实体、视觉形态和制作资格由新引擎的版本化合同、组件 Agent 与确定性求解器完成，不再加载独立的跨集召回或身份分组 Skill。世界观总览使用 `ka-world-overview-synthesis`，视觉规格使用 `ka-asset-visual-specs`，图片生成继续使用 `ka-builtin-imagegen`；分类仍使用固定宿主 Prompt。所有 SDK 回合均为只读，落盘由固定 bridge/脚本按 schema、输入指纹和事务协议提交。项目根中的 `SKILL.md` 不在软件 Skill 注册表内，因此不会加载。
+流水线编排固定在宿主代码中，不再伪装成一套总控 Skill。剧本事实观察只读取 `ka-episode-asset-analysis` 及其完整 reference bundle；实体、视觉形态和制作资格由新引擎的版本化合同、组件 Agent 与确定性求解器完成，不再加载独立的跨集召回或身份分组 Skill。世界观总览使用 `ka-world-overview-synthesis`，视觉规格使用 `ka-asset-visual-specs`；图片任务由确定性领取命令直接向内置 ImageGen 交付已经定稿的请求，分类仍使用固定宿主 Prompt。所有 SDK 回合均为只读，落盘由固定 bridge/脚本按 schema、输入指纹和事务协议提交。项目根中的 `SKILL.md` 不在软件 Skill 注册表内，因此不会加载。
 
 ## ImageGen 交接
 
@@ -132,7 +132,7 @@ WebView 点击
   → sidecar 只读复核队列/批次/进度/锁及公共 Skill SHA-256
   → .NET 建立新的可见 Codex 任务并提交精确交接文本
   → 深链或提交失败时才复制到剪贴板供人工恢复
-  → ka-builtin-imagegen Skill 每次 claim 一项、调用内置 image_gen、回写一项
+  → 命令驱动 worker 每次 claim 一项、原样调用内置 image_gen、回写一项
 ```
 
 .NET、Node sidecar、Codex SDK 和浏览器都不得调用或模拟内置 `image_gen`，也不得在交接前 claim、建锁、改进度。只有新的可见 Codex 任务具备工具能力。

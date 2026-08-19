@@ -175,9 +175,12 @@ export const validateGalleryReceipt = (value) => {
   ];
   const v2Keys = [...v1Keys, "blobPath"];
   const v2DerivationKeys = [...v2Keys, "derivation"];
+  const v2PromptRedrawKeys = [...v2Keys, "promptLineage"];
   const isV1 = value?.version === 1 && hasExactKeys(value, v1Keys);
   const isV2 = value?.version === GALLERY_RECEIPT_VERSION
-    && (hasExactKeys(value, v2Keys) || hasExactKeys(value, v2DerivationKeys));
+    && (hasExactKeys(value, v2Keys)
+      || hasExactKeys(value, v2DerivationKeys)
+      || hasExactKeys(value, v2PromptRedrawKeys));
   if (
     (!isV1 && !isV2) ||
     value.kind !== GALLERY_RECEIPT_KIND ||
@@ -204,12 +207,12 @@ export const validateGalleryReceipt = (value) => {
   if (
     !hasExactKeys(value.origin, ["backend", "kind"]) ||
     !GALLERY_RECEIPT_BACKENDS.includes(value.origin.backend) ||
-    !["generation", "revision", "derivation", "import"].includes(value.origin.kind)
+    !["generation", "revision", "prompt_redraw", "derivation", "import"].includes(value.origin.kind)
   ) {
     throw new Error("图库图片收据来源无效");
   }
   if (
-    ["revision", "derivation"].includes(value.origin.kind) &&
+    ["revision", "prompt_redraw", "derivation"].includes(value.origin.kind) &&
     (
       !IMAGE_ID_PATTERN.test(value.parentImageId) ||
       value.status !== "pending_review" ||
@@ -231,6 +234,33 @@ export const validateGalleryReceipt = (value) => {
   } else if (Object.hasOwn(value, "derivation")) {
     throw new Error("非衍生图库收据不得包含衍生元数据");
   }
+  let promptLineage;
+  if (Object.hasOwn(value, "promptLineage")) {
+    const lineage = value.promptLineage;
+    if (value.origin.kind !== "prompt_redraw"
+      || !hasExactKeys(lineage, [
+        "basePrompt", "submittedPrompt", "usedPrompt", "source", "diff", "referenceImageIds",
+      ])
+      || !["historical_prompt", "reconstructed_from_image"].includes(lineage.source)
+      || !Array.isArray(lineage.referenceImageIds)
+      || lineage.referenceImageIds.length > 4
+      || new Set(lineage.referenceImageIds).size !== lineage.referenceImageIds.length
+      || lineage.referenceImageIds.some((imageId) => !IMAGE_ID_PATTERN.test(imageId))) {
+      throw new Error("Prompt 重绘提示词谱系无效");
+    }
+    boundedExactString(lineage.basePrompt, "Prompt 重绘 basePrompt", MAX_REVISION_PROMPT_CHARS, {
+      allowEmpty: true,
+    });
+    boundedExactString(lineage.submittedPrompt, "Prompt 重绘 submittedPrompt", MAX_REVISION_PROMPT_CHARS);
+    boundedExactString(lineage.usedPrompt, "Prompt 重绘 usedPrompt", MAX_REVISION_PROMPT_CHARS);
+    boundedExactString(lineage.diff, "Prompt 重绘 diff", 32_000, { allowEmpty: true });
+    if (lineage.usedPrompt !== value.usedPrompt) {
+      throw new Error("Prompt 重绘谱系 usedPrompt 与图库实际提示词不一致");
+    }
+    promptLineage = Object.freeze({ ...lineage, referenceImageIds: [...lineage.referenceImageIds] });
+  } else if (value.origin.kind === "prompt_redraw") {
+    throw new Error("Prompt 重绘图库收据缺少提示词谱系");
+  }
   const outputPath = toPosixRelativePath(value.outputPath, "图库输出路径");
   const sourcePath = value.sourceFile === null
     ? null
@@ -239,7 +269,7 @@ export const validateGalleryReceipt = (value) => {
     allowEmpty: value.promptSource === "unavailable",
   });
   boundedExactString(value.revisionInstruction, "图库返修意见", 20_000, {
-    allowEmpty: !["revision", "derivation"].includes(value.origin.kind),
+    allowEmpty: !["revision", "prompt_redraw", "derivation"].includes(value.origin.kind),
   });
   validateFileRecord(value.file, FILE_KEYS, "图库输出文件");
   if (value.sourceFile !== null) validateFileRecord(value.sourceFile, SOURCE_FILE_KEYS, "图库源文件");
@@ -259,6 +289,7 @@ export const validateGalleryReceipt = (value) => {
     outputPath,
     ...(isV2 ? { blobPath } : {}),
     ...(derivation ? { derivation } : {}),
+    ...(promptLineage ? { promptLineage } : {}),
     sourceFile: sourcePath === null ? null : { ...value.sourceFile, path: sourcePath },
   });
 };
@@ -279,6 +310,7 @@ export const makeGalleryImageReceipt = ({
   file,
   createdAt,
   derivation = null,
+  promptLineage = null,
 }) => validateGalleryReceipt({
   version: GALLERY_RECEIPT_VERSION,
   kind: GALLERY_RECEIPT_KIND,
@@ -298,6 +330,7 @@ export const makeGalleryImageReceipt = ({
   file,
   createdAt,
   ...(derivation ? { derivation } : {}),
+  ...(promptLineage ? { promptLineage } : {}),
 });
 
 export const makeGalleryReceipt = ({ item, sourceSnapshot, outputSnapshot, usedPrompt, createdAt }) =>
@@ -311,7 +344,9 @@ export const makeGalleryReceipt = ({ item, sourceSnapshot, outputSnapshot, usedP
     },
     parentImageId: item.parentImageId,
     backend: "builtin",
-    originKind: item.operation === "derivation" ? "derivation" : "revision",
+    originKind: item.operation === "derivation"
+      ? "derivation"
+      : item.operation === "prompt_redraw" ? "prompt_redraw" : "revision",
     status: "pending_review",
     outputPath: item.outputPath,
     usedPrompt,
@@ -339,6 +374,18 @@ export const makeGalleryReceipt = ({ item, sourceSnapshot, outputSnapshot, usedP
               presetSnapshot: item.presetSnapshot,
               outputPurpose: item.outputPurpose,
             }),
+          },
+        }
+      : {}),
+    ...(item.operation === "prompt_redraw"
+      ? {
+          promptLineage: {
+            basePrompt: item.basePrompt,
+            submittedPrompt: item.effectivePrompt,
+            usedPrompt,
+            source: item.preparation.source,
+            diff: item.preparation.diff,
+            referenceImageIds: item.promptRedraw.referenceSnapshots.map((reference) => reference.imageId),
           },
         }
       : {}),

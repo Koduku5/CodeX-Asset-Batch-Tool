@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path';
 
 import { fail } from './errors.mjs';
 import { assertSafePath, ensureSafeDirectory } from './path-safety.mjs';
+import { mapWithConcurrency } from './async-pool.mjs';
 
 const jsonText = (value) => `${JSON.stringify(value, null, 2)}\n`;
 
@@ -135,18 +136,18 @@ export const listSafeFiles = async (projectRoot, directory, { optional = false }
     if (optional && error?.code === 'GALLERY_PATH_MISSING') return [];
     throw error;
   }
-  const files = [];
-  for (const entry of entries) {
+  const inspected = await mapWithConcurrency(entries, 16, async (entry) => {
     const target = join(directory, entry.name);
     if (entry.isSymbolicLink()) {
       fail('GALLERY_PATH_UNSAFE', '图库扫描目录不得包含符号链接或目录联接', { status: 409 });
     }
     if (entry.isFile()) {
       await assertSafePath(projectRoot, target, { type: 'file' });
-      files.push({ name: entry.name, path: target });
+      return { name: entry.name, path: target };
     } else if (entry.isDirectory()) {
       await assertSafePath(projectRoot, target, { type: 'directory' });
     }
-  }
-  return files;
+    return null;
+  });
+  return inspected.filter(Boolean);
 };

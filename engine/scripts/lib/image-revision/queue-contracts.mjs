@@ -68,6 +68,16 @@ export const IMAGE_DERIVATION_ITEM_KEYS = Object.freeze([
   "presetSnapshot",
 ]);
 
+// Prompt redraw deliberately retains the historical source only for audit and
+// SDK preparation.  The immutable supplementary snapshots are the only image
+// paths that may later be sent to ImageGen.
+export const IMAGE_PROMPT_REDRAW_ITEM_KEYS = Object.freeze([
+  ...IMAGE_REVISION_ITEM_KEYS,
+  "operation",
+  "promptRedraw",
+  "preparation",
+]);
+
 const LEGACY_IMAGE_REVISION_ITEM_KEYS = Object.freeze(
   IMAGE_REVISION_ITEM_KEYS.filter((key) => key !== "projectRootIdentity"),
 );
@@ -107,6 +117,32 @@ export const buildEffectiveRevisionPrompt = ({ basePrompt, revisionInstruction }
   return prompt;
 };
 
+export const buildPromptRedrawPrompt = ({ basePrompt, revisionInstruction }) => {
+  const original = boundedString(basePrompt, "历史实际提示词", MAX_REVISION_PROMPT_CHARS, {
+    allowEmpty: true,
+  });
+  const instruction = boundedString(
+    revisionInstruction,
+    "返修意见",
+    MAX_REVISION_INSTRUCTION_CHARS,
+  );
+  const prompt = [
+    "这是按 Prompt 重绘任务。",
+    "",
+    "文字底稿：",
+    original || "（没有可信的历史实际 Prompt；请依据已完成的语义准备结果重建画面。）",
+    "",
+    "重绘要求：",
+    instruction,
+    "",
+    "输出一张完整 PNG。不要引用未在本次请求中提供的图片。",
+  ].join("\n");
+  if (prompt.length > MAX_REVISION_PROMPT_CHARS) {
+    throw new Error(`Prompt 重绘最终提示词超过 ${MAX_REVISION_PROMPT_CHARS} 字符`);
+  }
+  return prompt;
+};
+
 const fingerprintPayload = (item, keys = IMAGE_REVISION_ITEM_KEYS) => Object.fromEntries(
   keys
     .filter((key) => key !== "inputFingerprint")
@@ -115,12 +151,16 @@ const fingerprintPayload = (item, keys = IMAGE_REVISION_ITEM_KEYS) => Object.fro
 
 export const makeImageRevisionInputFingerprint = (item) =>
   canonicalSha256({
-    version: Object.hasOwn(item, "presetSnapshot")
+    version: Object.hasOwn(item, "promptRedraw")
+      ? 4
+      : Object.hasOwn(item, "presetSnapshot")
       ? 3
       : Object.hasOwn(item, "projectRootIdentity") ? 2 : 1,
     ...fingerprintPayload(
       item,
-      Object.hasOwn(item, "presetSnapshot")
+      Object.hasOwn(item, "promptRedraw")
+        ? IMAGE_PROMPT_REDRAW_ITEM_KEYS
+        : Object.hasOwn(item, "presetSnapshot")
         ? IMAGE_DERIVATION_ITEM_KEYS
         : Object.hasOwn(item, "projectRootIdentity")
         ? IMAGE_REVISION_ITEM_KEYS
@@ -130,7 +170,8 @@ export const makeImageRevisionInputFingerprint = (item) =>
 
 export const validateImageRevisionQueueItem = (value) => {
   const isDerivation = hasExactKeys(value, IMAGE_DERIVATION_ITEM_KEYS);
-  const hasRootIdentity = isDerivation || hasExactKeys(value, IMAGE_REVISION_ITEM_KEYS);
+  const isPromptRedraw = hasExactKeys(value, IMAGE_PROMPT_REDRAW_ITEM_KEYS);
+  const hasRootIdentity = isPromptRedraw || isDerivation || hasExactKeys(value, IMAGE_REVISION_ITEM_KEYS);
   if (!hasRootIdentity && !hasExactKeys(value, LEGACY_IMAGE_REVISION_ITEM_KEYS)) {
     throw new Error("图片返修队列项字段无效");
   }
@@ -168,7 +209,50 @@ export const validateImageRevisionQueueItem = (value) => {
     item.effectivePrompt,
     "返修最终提示词",
     MAX_REVISION_PROMPT_CHARS,
+    { allowEmpty: isPromptRedraw },
   );
+  if (isPromptRedraw) {
+    if (item.operation !== "prompt_redraw" || !hasExactKeys(item.promptRedraw, [
+      "sourceImageId", "sourcePromptSource", "referenceSnapshots",
+    ]) || item.promptRedraw.sourceImageId !== item.parentImageId
+      || !["exact", "reconstructed", "unavailable"].includes(item.promptRedraw.sourcePromptSource)
+      || !Array.isArray(item.promptRedraw.referenceSnapshots)
+      || item.promptRedraw.referenceSnapshots.length > 4
+      || new Set(item.promptRedraw.referenceSnapshots.map((reference) => reference?.imageId)).size
+        !== item.promptRedraw.referenceSnapshots.length) {
+      throw new Error("Prompt 重绘队列项结构无效");
+    }
+    for (const reference of item.promptRedraw.referenceSnapshots) {
+      if (!hasExactKeys(reference, ["imageId", "sourcePath", "sha256", "size"])
+        || !IMAGE_ID_PATTERN.test(reference.imageId)
+        || reference.imageId === item.parentImageId
+        || !SHA256_PATTERN.test(reference.sha256)
+        || !Number.isSafeInteger(reference.size) || reference.size <= 0) {
+        throw new Error("Prompt 重绘补充参考图快照无效");
+      }
+      reference.sourcePath = toPosixRelativePath(reference.sourcePath, "Prompt 重绘补充参考路径");
+    }
+    if (!hasExactKeys(item.preparation, ["status", "source", "promptFingerprint", "diff", "error"])
+      || !["preparing", "ready", "preparation_failed"].includes(item.preparation.status)
+      || typeof item.preparation.diff !== "string" || item.preparation.diff.length > 32_000
+      || typeof item.preparation.error !== "string" || item.preparation.error.length > 2_000) {
+      throw new Error("Prompt 重绘准备状态无效");
+    }
+    if (item.preparation.status === "preparing" && (
+      item.effectivePrompt !== "" || item.preparation.source !== "" || item.preparation.promptFingerprint !== ""
+        || item.preparation.diff !== "" || item.preparation.error !== ""
+    )) throw new Error("Prompt 重绘 preparing 状态包含最终 Prompt");
+    if (item.preparation.status === "ready" && (
+      !["historical_prompt", "reconstructed_from_image"].includes(item.preparation.source)
+      || !SHA256_PATTERN.test(item.preparation.promptFingerprint)
+      || item.preparation.promptFingerprint !== canonicalSha256(item.effectivePrompt)
+      || !item.effectivePrompt || item.preparation.error !== ""
+    )) throw new Error("Prompt 重绘 ready 状态缺少定稿 Prompt");
+    if (item.preparation.status === "preparation_failed" && (
+      item.effectivePrompt !== "" || item.preparation.source !== "" || item.preparation.promptFingerprint !== ""
+        || item.preparation.diff !== "" || !item.preparation.error.trim()
+    )) throw new Error("Prompt 重绘失败状态无效");
+  }
   if (isDerivation) {
     if (!["derivation", "derivation_revision"].includes(item.operation)) {
       throw new Error("图片衍生 operation 无效");
@@ -180,9 +264,9 @@ export const validateImageRevisionQueueItem = (value) => {
     }
   }
   if (
-    item.effectivePrompt !== (isDerivation && item.operation === "derivation"
+    (!isPromptRedraw && item.effectivePrompt !== (isDerivation && item.operation === "derivation"
       ? buildImageDerivationPrompt(item)
-      : buildEffectiveRevisionPrompt(item)) ||
+      : buildEffectiveRevisionPrompt(item))) ||
     item.outputPath !== makeRevisionOutputRelativePath(item)
   ) {
     throw new Error("返修最终提示词或输出路径不是受控派生值");
@@ -277,7 +361,9 @@ export const createImageRevisionQueueItems = async ({
     const presetSnapshot = request.presetSnapshot === undefined
       ? null
       : validateImageDerivationPresetSnapshot(request.presetSnapshot);
-    const derivation = presetSnapshot
+    const isPromptRedraw = request.operation === "prompt_redraw";
+    const promptRedraw = isPromptRedraw ? request.promptRedraw : null;
+    const derivation = !isPromptRedraw && presetSnapshot
       ? {
           operation: request.operation === "derivation_revision"
             ? "derivation_revision"
@@ -299,12 +385,20 @@ export const createImageRevisionQueueItems = async ({
       projectRootIdentity,
       basePrompt,
       revisionInstruction,
-      effectivePrompt: derivation?.operation === "derivation"
+      effectivePrompt: isPromptRedraw
+        ? ""
+        : derivation?.operation === "derivation"
         ? buildImageDerivationPrompt({ basePrompt, presetSnapshot: derivation.presetSnapshot })
         : buildEffectiveRevisionPrompt({ basePrompt, revisionInstruction }),
       outputPath: makeRevisionOutputRelativePath({ ...identity, imageId }),
       createdAt: now,
-      ...(derivation ?? {}),
+      ...(isPromptRedraw ? {
+        operation: "prompt_redraw",
+        promptRedraw,
+        preparation: request.preparation ?? {
+          status: "preparing", source: "", promptFingerprint: "", diff: "", error: "",
+        },
+      } : derivation ?? {}),
     };
     const item = validateImageRevisionQueueItem({
       ...draft,

@@ -17,6 +17,7 @@ import {
 import { assertSafePath, readSafeJson } from './path-safety.mjs';
 import { resolveProjectScreenplayRoot } from '../project-storage/layout.mjs';
 import { screenplayStoragePaths } from '../../../engine/scripts/lib/project-storage-layout.mjs';
+import { mapWithConcurrency } from './async-pool.mjs';
 
 const INDEX_VERSION = 2;
 const INTEGRITY_STATUSES = new Set(['available', 'missing', 'corrupt']);
@@ -133,22 +134,21 @@ const snapshotEntry = async (projectRoot, target) => {
   });
 };
 
-const addDirectoryFiles = async (projectRoot, directory, targets) => {
-  const files = await listSafeFiles(projectRoot, directory, { optional: true });
-  for (const file of files) targets.set(relativePath(projectRoot, file.path), file.path);
-};
-
 export const captureGalleryFileSnapshot = async (projectRoot, paths, receipts) => {
   const targets = new Map();
   const screenplayRoot = await resolveProjectScreenplayRoot(projectRoot);
   const storage = screenplayStoragePaths(screenplayRoot);
-  await addDirectoryFiles(projectRoot, paths.receipts, targets);
-  for (const directoryName of Object.values(TYPE_DIRECTORIES)) {
-    await addDirectoryFiles(
-      projectRoot,
-      join(projectRoot, ...IMAGE_OUTPUT_RELATIVE_ROOT, directoryName),
-      targets
-    );
+  const directories = [
+    paths.receipts,
+    ...Object.values(TYPE_DIRECTORIES).map((directoryName) => (
+      join(projectRoot, ...IMAGE_OUTPUT_RELATIVE_ROOT, directoryName)
+    ))
+  ];
+  const directoryFiles = await Promise.all(directories.map((directory) => (
+    listSafeFiles(projectRoot, directory, { optional: true })
+  )));
+  for (const files of directoryFiles) {
+    for (const file of files) targets.set(relativePath(projectRoot, file.path), file.path);
   }
   for (const target of [storage.imageQueue, storage.imageProgress]) {
     targets.set(relativePath(projectRoot, target), target);
@@ -162,10 +162,12 @@ export const captureGalleryFileSnapshot = async (projectRoot, paths, receipts) =
       targets.set(relativePath(projectRoot, target), target);
     }
   }
-  const entries = [];
-  for (const [, target] of [...targets].sort(([left], [right]) => left.localeCompare(right))) {
-    entries.push(await snapshotEntry(projectRoot, target));
-  }
+  const orderedTargets = [...targets].sort(([left], [right]) => left.localeCompare(right));
+  const entries = await mapWithConcurrency(
+    orderedTargets,
+    16,
+    ([, target]) => snapshotEntry(projectRoot, target)
+  );
   return Object.freeze({ version: 1, entries: Object.freeze(entries) });
 };
 

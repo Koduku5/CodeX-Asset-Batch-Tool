@@ -47,6 +47,7 @@ const createHandler = () => createDesktopRouteHandler({
 });
 
 const endpoint = `/desktop/projects/${PROJECT_ID}/gallery-revisions/${BATCH_ID}/prepare-handoff`;
+const fallbackEndpoint = `/desktop/projects/${PROJECT_ID}/gallery-revisions/${BATCH_ID}/dispatch-fallback`;
 
 test('native gallery revision handoff route forwards only the canonical project and batch identifiers', async () => {
   const calls = [];
@@ -77,6 +78,37 @@ test('native gallery revision handoff route forwards only the canonical project 
   assert.deepEqual(JSON.parse(response.result.body), {
     ok: true,
     data: { projectId: PROJECT_ID, batchId: BATCH_ID, handoffText }
+  });
+});
+
+test('native gallery revision fallback route durably records clipboard handoff', async () => {
+  const calls = [];
+  const response = createResponse();
+  await createHandler()(
+    createRequest(),
+    response,
+    fallbackEndpoint,
+    {
+      galleryRevisionSupervisor: {
+        markManualHandoff: async (input) => {
+          calls.push(input);
+          return { status: 'dispatched', reason: 'manual_handoff' };
+        }
+      }
+    },
+    { nativeCapabilityToken: NATIVE_TOKEN }
+  );
+
+  assert.equal(response.result.status, 200);
+  assert.deepEqual(calls, [{ projectId: PROJECT_ID, batchId: BATCH_ID }]);
+  assert.deepEqual(JSON.parse(response.result.body), {
+    ok: true,
+    data: {
+      projectId: PROJECT_ID,
+      batchId: BATCH_ID,
+      status: 'dispatched',
+      reason: 'manual_handoff'
+    }
   });
 });
 

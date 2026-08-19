@@ -113,19 +113,29 @@ test('revision watcher suspends closed idle polling, auto-dispatches queued batc
   assert.doesNotMatch(watcher, /batch\.status === "active" && batch\.canRedispatch/u);
   assert.match(watcher, /activeProjectId\.current === requestProjectId/u);
   assert.match(watcher, /batch\.status === "review" \|\| batch\.status === "failed"/u);
-  assert.match(watcher, /if \(!open && !hasActive && !error\) return/u);
-  assert.match(watcher, /\[batches, error, open, projectId, refresh\]/u);
+  assert.match(watcher, /if \(!open && !hasActiveBatches && !error\) return/u);
+  assert.match(watcher, /\[error, hasActiveBatches, open, projectId, refresh\]/u);
   assert.match(watcher, /if \(projectId\) void refresh\(\)/u);
+  assert.match(watcher, /refreshInFlight\.current/u);
+  assert.match(watcher, /if \(stopped \|\| polling \|\| timer !== null\) return/u);
+  assert.match(watcher, /document\.visibilityState === "visible"\) void poll\(\)/u);
+  assert.match(watcher, /batch\.reason !== "manual_handoff"/u);
+  assert.match(watcher, /!handoff\.sessionDispatched/u);
+  assert.match(watcher, /返修交接指令已复制/u);
   assert.match(dialog, /void revisions\.refresh\(\)[\s\S]{0,80}setOpen\(true\)/u);
+  assert.match(dialog, /batch\.reason === "manual_handoff"/u);
+  assert.match(dialog, /<RefreshCw \/>重新派发/u);
   assert.doesNotMatch(dialog, /<GalleryRevisionBatches/u);
 });
 
 test('gallery adapter keeps transport separate from response DTO validation', async () => {
-  const [adapter, dto] = await Promise.all([
+  const [adapter, contracts, dto] = await Promise.all([
     source('src/ui/services/gallery-adapter.mjs'),
+    source('src/ui/services/gallery-adapter-contracts.mjs'),
     source('src/ui/services/gallery-adapter-dto.mjs')
   ]);
-  assert.match(adapter, /createGalleryDtoValidators/u);
+  assert.match(adapter, /from '\.\/gallery-adapter-contracts\.mjs'/u);
+  assert.match(contracts, /createGalleryDtoValidators/u);
   assert.doesNotMatch(adapter, /const validateVersion =|const validateAsset =/u);
   assert.match(dto, /const validateVersion =/u);
   assert.match(dto, /const validateAsset =/u);

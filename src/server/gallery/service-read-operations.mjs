@@ -68,13 +68,14 @@ export function createGalleryReadOperations({
       const receipt = await readStoredReceipt(projectRoot, paths, idValue, { expected: indexed });
       await readVerifiedPng(projectRoot, receipt.blobPath, { expected: receipt.source });
       return {
-        version: 1,
+        version: receipt.promptLineage ? 2 : 1,
         projectId: id,
         imageId: receipt.imageId,
         prompt: receipt.prompt,
         promptSource: receipt.promptSource,
         promptAvailable: Boolean(receipt.prompt),
-        revisionInstruction: receipt.revisionInstruction || null
+        revisionInstruction: receipt.revisionInstruction || null,
+        ...(receipt.promptLineage ? { promptLineage: receipt.promptLineage } : {})
       };
     });
   };

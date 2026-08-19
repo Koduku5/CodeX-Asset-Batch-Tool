@@ -18,7 +18,7 @@ import type {
   GalleryDerivationPreset,
   GalleryNotify,
 } from "@/features/gallery/gallery-types"
-import { safeMessage } from "@/features/workbench/workbench-utils"
+import { safeMessage } from "@/lib/error-message"
 import { cn } from "@/lib/utils"
 
 export function GalleryDerivationDrawer({

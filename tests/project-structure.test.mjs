@@ -16,7 +16,6 @@ test('the product owns its engine, skills, UI, server and desktop boundaries', a
     'skills/registry.json',
     'skills/.agents/skills/ka-episode-asset-analysis/references',
     'skills/.agents/skills/ka-asset-visual-specs/references',
-    'skills/.agents/skills/ka-builtin-imagegen/references',
     'skills/.agents/skills/ka-episode-asset-analysis/SKILL.md',
     'skills/.agents/skills/ka-episode-asset-analysis/agents/openai.yaml',
     'skills/.agents/skills/ka-world-overview-synthesis/SKILL.md',
@@ -35,8 +34,6 @@ test('the product owns its engine, skills, UI, server and desktop boundaries', a
     'skills/.agents/skills/ka-asset-visual-specs/references/extras-npcs.md',
     'skills/.agents/skills/ka-asset-visual-specs/references/scenes.md',
     'skills/.agents/skills/ka-asset-visual-specs/references/props.md',
-    'skills/.agents/skills/ka-builtin-imagegen/SKILL.md',
-    'skills/.agents/skills/ka-builtin-imagegen/agents/openai.yaml',
     'src/ui/App.tsx',
     'src/ui/features/README.md',
     'src/ui/features/workbench/workbench-app.tsx',
@@ -206,7 +203,6 @@ test('the product owns its engine, skills, UI, server and desktop boundaries', a
     'skills/ka-script-pipeline',
     'skills/ka-episode-asset-analysis',
     'skills/ka-asset-visual-specs',
-    'skills/ka-builtin-imagegen',
     'src/server/codex-agent/screenplay-analysis-action.mjs',
     'src/server/codex-agent/screenplay-analysis-v3-action.mjs'
   ]) {
@@ -251,8 +247,7 @@ test('the product owns its engine, skills, UI, server and desktop boundaries', a
 test('software skills only link to files that exist inside this repository', async () => {
   for (const relativeSkill of [
     'skills/.agents/skills/ka-episode-asset-analysis/SKILL.md',
-    'skills/.agents/skills/ka-asset-visual-specs/SKILL.md',
-    'skills/.agents/skills/ka-builtin-imagegen/SKILL.md'
+    'skills/.agents/skills/ka-asset-visual-specs/SKILL.md'
   ]) {
     const skillPath = path.join(root, relativeSkill);
     const skill = await readFile(skillPath, 'utf8');

@@ -50,6 +50,7 @@ export const getImageRevisionPaths = (skillRootArg) => {
     ? projectOwnerPath(skillRoot, "gallery")
     : path.join(projectCacheRoot, "图库");
   const imageOutputRoot = path.join(skillRoot, "输出", "资产图");
+  const revisionReferenceRoot = path.join(revisionCacheDir, "references", "blobs");
   return Object.freeze({
     skillRoot,
     groupedLayout,
@@ -61,12 +62,15 @@ export const getImageRevisionPaths = (skillRootArg) => {
     progressPath: path.join(revisionCacheDir, "进度.json"),
     workerReceiptPath: path.join(revisionCacheDir, "worker-receipt.json"),
     promptEvidencePath: path.join(revisionCacheDir, "prompt-evidence.json"),
+    poolConfigPath: path.join(revisionCacheDir, "pool-config.v1.json"),
+    poolStatePath: path.join(revisionCacheDir, "pool-state.v1.json"),
     queueMutationLockPath: path.join(revisionCacheDir, ".queue.lock"),
     pipelineLockPath: groupedLayout
       ? screenplayStoragePaths(screenplayRoot).pipelineLock
       : path.join(cacheDir, ".pipeline.lock"),
     imageOutputRoot,
     revisionOutputRoot: path.join(imageOutputRoot, "返修"),
+    revisionReferenceRoot,
     galleryRoot,
     galleryBlobRoot: path.join(galleryRoot, "blobs"),
     galleryReceiptRoot: path.join(galleryRoot, "receipts"),
@@ -85,6 +89,8 @@ export const ensureImageRevisionCache = async (paths) => {
     paths.progressPath,
     paths.workerReceiptPath,
     paths.promptEvidencePath,
+    paths.poolConfigPath,
+    paths.poolStatePath,
     paths.queueMutationLockPath,
     paths.pipelineLockPath,
   ]) {
@@ -121,14 +127,14 @@ const normalizeGroupedGalleryBlobPath = (paths, value) => {
 export const resolveRevisionSourcePath = (paths, relativePath) => {
   const compatibleRelative = normalizeGroupedGalleryBlobPath(paths, relativePath);
   const resolved = resolveProjectRelativePath(paths, compatibleRelative, "返修源图路径");
-  const allowedRoot = [paths.imageOutputRoot, paths.galleryBlobRoot].find((root) => (
+  const allowedRoot = [paths.imageOutputRoot, paths.galleryBlobRoot, paths.revisionReferenceRoot].find((root) => (
     isPathWithinOrSame(resolved.absolute, root) && resolved.absolute !== root
   ));
   if (!allowedRoot) {
     const galleryLabel = path.relative(paths.skillRoot, paths.galleryBlobRoot)
       .split(path.sep)
       .join("/");
-    throw new Error(`返修源图必须位于 输出/资产图 或 ${galleryLabel}：${resolved.relative}`);
+    throw new Error(`返修源图必须位于 输出/资产图、${galleryLabel} 或图库返修参考存储：${resolved.relative}`);
   }
   if (allowedRoot === paths.galleryBlobRoot) {
     const filename = path.posix.basename(resolved.relative);
@@ -136,6 +142,14 @@ export const resolveRevisionSourcePath = (paths, relativePath) => {
     if (!SHA256_PATTERN.test(digest)
       || resolved.relative !== galleryBlobRelativePath(digest, paths)) {
       throw new Error(`返修图库 blob 路径格式无效：${resolved.relative}`);
+    }
+  }
+  if (allowedRoot === paths.revisionReferenceRoot) {
+    const filename = path.posix.basename(resolved.relative);
+    const digest = filename.endsWith(".png") ? filename.slice(0, -4) : "";
+    const parent = path.posix.basename(path.posix.dirname(resolved.relative));
+    if (!SHA256_PATTERN.test(digest) || parent !== digest.slice(0, 2)) {
+      throw new Error(`图库返修参考图路径格式无效：${resolved.relative}`);
     }
   }
   return { ...resolved, allowedRoot };

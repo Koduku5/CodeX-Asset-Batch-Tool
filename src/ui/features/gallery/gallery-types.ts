@@ -51,13 +51,21 @@ export type GalleryState = {
 }
 
 export type GalleryImageDetail = {
-  readonly version: 1
+  readonly version: 1 | 2
   readonly projectId: string
   readonly imageId: string
   readonly prompt: string
   readonly promptSource: GalleryPromptSource
   readonly promptAvailable: boolean
   readonly revisionInstruction: string | null
+  readonly promptLineage: {
+    readonly basePrompt: string
+    readonly submittedPrompt: string
+    readonly usedPrompt: string
+    readonly source: "historical_prompt" | "reconstructed_from_image"
+    readonly diff: string
+    readonly referenceImageIds: readonly string[]
+  } | null
 }
 
 export type GalleryVersionPage = {
@@ -71,11 +79,27 @@ export type GalleryVersionPage = {
 }
 
 export type GalleryRevisionReceipt = {
-  readonly version: 1
+  readonly version: 1 | 2
   readonly projectId: string
   readonly batchId: string
-  readonly status: "queued" | "ready"
+  readonly status: "queued" | "ready" | "preparing"
   readonly imageIds: readonly string[]
+  readonly concurrency: number
+  readonly mode?: "prompt_redraw"
+}
+
+export type GalleryRevisionReference = {
+  readonly referenceId: string
+  readonly sourceName: string
+  readonly size: number
+  readonly sha256: string
+  readonly createdAt: string
+}
+
+export type GalleryPoolConfig = {
+  readonly version: 1
+  readonly configured: number
+  readonly effective: number
 }
 
 export type GalleryDerivationPreset = {
@@ -115,15 +139,17 @@ export type GalleryRevisionBatchStatus = {
   readonly version: 1
   readonly projectId: string
   readonly batchId: string
-  readonly kind: "revision" | "derivation"
-  readonly status: "queued" | "waiting_idle" | "dispatched" | "active" | "review" | "failed"
+  readonly kind: "revision" | "prompt_redraw" | "derivation"
+  readonly status: "queued" | "preparing" | "waiting_idle" | "dispatched" | "active" | "review" | "failed"
   readonly reason:
     | "queued"
+    | "prompt_preparing"
     | "project_task_active"
     | "pipeline_locked"
     | "earlier_batch_pending"
     | "dispatch_backoff"
     | "dispatch_in_flight"
+    | "manual_handoff"
     | "worker_active"
     | "worker_recovery_required"
     | "pending_review"
@@ -136,6 +162,12 @@ export type GalleryRevisionBatchStatus = {
   readonly dispatchAttempts: number
   readonly canDispatch: boolean
   readonly canRedispatch: boolean
+  readonly canRetryPreparation: boolean
+  readonly preparationFailed: number
+  readonly concurrency: {
+    readonly configured: number
+    readonly effective: number
+  }
   readonly pending: number
   readonly active: number
   readonly completed: number
@@ -183,7 +215,19 @@ export type GalleryAdapterLike = {
     projectId: string
     imageIds: string[]
     instruction: string
+    mode?: "image_edit" | "prompt_redraw"
+    referenceIds?: string[]
   }): Promise<GalleryRevisionReceipt>
+  uploadRevisionReference(input: {
+    projectId: string
+    file: File
+  }): Promise<GalleryRevisionReference>
+  revisionReferenceContentUrl(input: { projectId: string; referenceId: string }): string
+  getGalleryPoolConfig(input: { projectId: string }): Promise<GalleryPoolConfig>
+  updateGalleryPoolConfig(input: {
+    projectId: string
+    concurrency: number
+  }): Promise<GalleryPoolConfig>
   listRevisionBatches(input: { projectId: string }): Promise<GalleryRevisionBatchList>
   getRevisionBatch(input: {
     projectId: string
@@ -193,6 +237,14 @@ export type GalleryAdapterLike = {
     projectId: string
     batchId: string
   }): Promise<GalleryRevisionBatchStatus>
+  recoverRevision(input: {
+    projectId: string
+    batchId: string
+  }): Promise<GalleryRevisionBatchStatus>
+  retryRevisionPreparation(input: {
+    projectId: string
+    batchId: string
+  }): Promise<{ version: 1; projectId: string; batchId: string; restarted: number }>
   prepareRevision(input: {
     projectId: string
     batchId: string

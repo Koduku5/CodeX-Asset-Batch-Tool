@@ -16,8 +16,6 @@ export const selectImageRevisionJob = ({ queue, progress, batchId = "" }) => {
     assertProgressMatchesQueueItem(state, item);
     if (ACTIVE_REVISION_STATUSES.includes(state.status)) active.push({ item, state });
   }
-  if (active.length > 1) throw new Error("图片返修进度存在多个活动任务，禁止并发继续");
-
   const scoped = batchId
     ? queue.items.filter((item) => item.batchId === batchId)
     : queue.items;
@@ -26,6 +24,8 @@ export const selectImageRevisionJob = ({ queue, progress, batchId = "" }) => {
   let failedAfterRetry = 0;
   let retryableFailed = 0;
   let pending = 0;
+  let preparing = 0;
+  let preparationFailed = 0;
   for (const item of scoped) {
     const state = progress.items[item.imageId];
     assertProgressMatchesQueueItem(state, item);
@@ -43,11 +43,17 @@ export const selectImageRevisionJob = ({ queue, progress, batchId = "" }) => {
       continue;
     }
     if (ACTIVE_REVISION_STATUSES.includes(state?.status)) continue;
+    if (item.operation === "prompt_redraw" && item.preparation?.status !== "ready") {
+      if (item.preparation?.status === "preparation_failed") preparationFailed += 1;
+      else preparing += 1;
+      continue;
+    }
     pending += 1;
     if (!selected) selected = { item, prior: null };
   }
   return {
     active: active[0] ?? null,
+    activeItems: active,
     selected,
     summary: {
       total: scoped.length,
@@ -55,8 +61,10 @@ export const selectImageRevisionJob = ({ queue, progress, batchId = "" }) => {
       failedAfterRetry,
       retryableFailed,
       pending,
+      preparing,
+      preparationFailed,
+      active: active.filter(({ item }) => !batchId || item.batchId === batchId).length,
       batchId: batchId || undefined,
     },
   };
 };
-

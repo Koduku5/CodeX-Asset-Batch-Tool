@@ -1,93 +1,32 @@
 import { browserApiResourceUrl } from './browser-api-fetch.mjs';
-
 import {
   ASSET_TYPES,
   BATCH_ID,
-  createGalleryDtoValidators,
+  DISPATCH_MODES,
   DERIVATION_PRESET_ID,
-  IMAGE_ID
-} from './gallery-adapter-dto.mjs';
-
-const PROJECT_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/u;
-const DISPATCH_MODES = new Set(['codex-desktop-task', 'clipboard-fallback']);
-
-export class GalleryAdapterError extends Error {
-  constructor(code, message, cause = null) {
-    super(message);
-    this.name = 'GalleryAdapterError';
-    this.code = code;
-    this.cause = cause;
-  }
-}
-
-const fail = (code, message, cause) => { throw new GalleryAdapterError(code, message, cause); };
-const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
-const exactKeys = (value, keys) => isObject(value)
-  && Object.keys(value).sort().join('\0') === [...keys].sort().join('\0');
-const projectId = (value) => {
-  if (typeof value !== 'string' || !PROJECT_ID.test(value)) fail('INVALID_PROJECT_ID', '项目编号无效');
-  return value;
-};
-const responseId = (value, label, pattern) => {
-  if (typeof value !== 'string' || !pattern.test(value)) fail('INVALID_RESPONSE', `${label}无效`);
-  return value;
-};
-const requestedId = (value, label, code, pattern) => {
-  if (typeof value !== 'string' || !pattern.test(value)) fail(code, `${label}无效`);
-  return value;
-};
-const boundedText = (value, label, { max = 32767, empty = false } = {}) => {
-  if (typeof value !== 'string' || (!empty && !value.trim()) || value.length > max || value.includes('\0')) {
-    fail('INVALID_RESPONSE', `${label}无效`);
-  }
-  return value;
-};
-const nullableText = (value, label, max = 32767) => value === undefined || value === null || value === ''
-  ? null
-  : boundedText(value, label, { max });
-const count = (value, label) => Number.isSafeInteger(value) && value >= 0
-  ? value
-  : fail('INVALID_RESPONSE', `${label}无效`);
-const dimension = (value, label) => value === null
-  ? null
-  : Number.isSafeInteger(value) && value > 0
-    ? value
-    : fail('INVALID_RESPONSE', `${label}无效`);
-const enumValue = (value, values, label) => values.has(value)
-  ? value
-  : fail('INVALID_RESPONSE', `${label}无效`);
-const hasOnlyKeys = (value, required, optional = []) => isObject(value)
-  && required.every((key) => Object.hasOwn(value, key))
-  && Object.keys(value).every((key) => required.includes(key) || optional.includes(key));
-
-const {
+  IMAGE_ID,
+  count,
+  envelope,
+  exactKeys,
+  fail,
+  projectId,
+  requestedId,
+  responseId,
   validateCurrentReceipt,
   validateDerivationPresetList,
   validateDerivationReceipt,
   validateImageDetail,
   validatePage,
+  validatePoolConfig,
   validateRevisionBatchList,
   validateRevisionBatchStatus,
   validateRevisionReceipt,
+  validateRevisionReference,
   validateState,
   validateVersionPage
-} = createGalleryDtoValidators({
-  exactKeys,
-  hasOnlyKeys,
-  projectId,
-  responseId,
-  boundedText,
-  nullableText,
-  count,
-  dimension,
-  enumValue,
-  fail
-});
+} from './gallery-adapter-contracts.mjs';
 
-const envelope = (payload, validator, label) => {
-  if (!exactKeys(payload, ['ok', 'data']) || payload.ok !== true) fail('INVALID_RESPONSE', `${label}响应无效`);
-  return validator(payload.data);
-};
+export { GalleryAdapterError } from './gallery-adapter-contracts.mjs';
 
 export class GalleryAdapter {
   constructor({
@@ -108,7 +47,8 @@ export class GalleryAdapter {
         ...init,
         headers: {
           accept: 'application/json',
-          ...(typeof init.body === 'string' ? { 'content-type': 'application/json' } : {})
+          ...(typeof init.body === 'string' ? { 'content-type': 'application/json' } : {}),
+          ...init.headers
         }
       });
     } catch (error) {
@@ -303,7 +243,10 @@ export class GalleryAdapter {
     return receipt;
   }
 
-  async createRevision({ projectId: requestedProjectId, imageIds: requestedImageIds, instruction }) {
+  async createRevision({
+    projectId: requestedProjectId, imageIds: requestedImageIds, instruction,
+    mode = 'image_edit', referenceIds = /** @type {string[]} */ ([])
+  }) {
     const id = projectId(requestedProjectId);
     if (!Array.isArray(requestedImageIds) || requestedImageIds.length === 0 || requestedImageIds.length > 50) {
       fail('INVALID_REVISION', '请选择 1 至 50 张需要返修的图片');
@@ -313,9 +256,25 @@ export class GalleryAdapter {
     if (typeof instruction !== 'string' || !instruction.trim() || instruction.length > 4000 || instruction.includes('\0')) {
       fail('INVALID_REVISION', '请输入不超过 4000 字的返修意见');
     }
+    if (!['image_edit', 'prompt_redraw'].includes(mode)
+      || !Array.isArray(referenceIds) || referenceIds.length > 4
+      || new Set(referenceIds).size !== referenceIds.length
+      || referenceIds.some((imageId) => !IMAGE_ID.test(imageId))) {
+      fail('INVALID_REVISION', '返修模式或补充参考图无效');
+    }
+    if (mode !== 'prompt_redraw' && referenceIds.length) {
+      fail('INVALID_REVISION', '只有按 Prompt 重绘可以使用补充参考图');
+    }
     const receipt = await this.request(
       `/api/projects/${encodeURIComponent(id)}/gallery/revisions`,
-      { method: 'POST', body: JSON.stringify({ imageIds, instruction: instruction.trim() }) },
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          imageIds,
+          instruction: instruction.trim(),
+          ...(mode === 'prompt_redraw' ? { mode, referenceIds } : {})
+        })
+      },
       validateRevisionReceipt,
       '创建返修批次'
     );
@@ -325,7 +284,40 @@ export class GalleryAdapter {
     return receipt;
   }
 
+  async uploadRevisionReference({ projectId: requestedProjectId, file }) {
+    const id = projectId(requestedProjectId);
+    if (!(file instanceof Blob) || typeof file.name !== 'string' || !file.name) {
+      fail('INVALID_REVISION_REFERENCE', '请选择图库返修参考图片');
+    }
+    return this.request(
+      `/api/projects/${encodeURIComponent(id)}/gallery/revision-references`,
+      {
+        method: 'PUT',
+        headers: { 'content-type': 'application/octet-stream', 'x-ka-filename': encodeURIComponent(file.name) },
+        body: file
+      },
+      validateRevisionReference,
+      '上传图库返修参考图'
+    );
+  }
 
+  revisionReferenceContentUrl({ projectId: requestedProjectId, referenceId }) {
+    const id = projectId(requestedProjectId);
+    const ref = requestedId(referenceId, '图库返修参考图编号', 'INVALID_REVISION_REFERENCE', IMAGE_ID);
+    return browserApiResourceUrl(`/api/projects/${encodeURIComponent(id)}/gallery/revision-references/${encodeURIComponent(ref)}/content`);
+  }
+
+  async getGalleryPoolConfig({ projectId: requestedProjectId }) {
+    const id = projectId(requestedProjectId);
+    return this.request(`/api/projects/${encodeURIComponent(id)}/gallery/pool-config`, { method: 'GET' }, validatePoolConfig, '读取图库任务并发配置');
+  }
+  async updateGalleryPoolConfig({ projectId: requestedProjectId, concurrency }) {
+    const id = projectId(requestedProjectId);
+    if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 4)
+      fail('INVALID_GALLERY_CONCURRENCY', '图库任务并发必须为 1 至 4');
+    return this.request(`/api/projects/${encodeURIComponent(id)}/gallery/pool-config`,
+      { method: 'PUT', body: JSON.stringify({ concurrency }) }, validatePoolConfig, '保存图库任务并发配置');
+  }
   async listRevisionBatches({ projectId: requestedProjectId }) {
     const id = projectId(requestedProjectId);
     const result = await this.request(
@@ -368,6 +360,41 @@ export class GalleryAdapter {
     if (result.projectId !== id || result.batchId !== batchId) {
       fail('PROJECT_MISMATCH', '返修批次重派回执与请求不一致');
     }
+    return result;
+  }
+
+  async recoverRevision({ projectId: requestedProjectId, batchId: requestedBatchId }) {
+    const id = projectId(requestedProjectId);
+    const batchId = requestedId(requestedBatchId, '返修批次编号', 'INVALID_REVISION', BATCH_ID);
+    const result = await this.request(
+      `/api/projects/${encodeURIComponent(id)}/gallery/revisions/${encodeURIComponent(batchId)}/recover`,
+      { method: 'POST' },
+      validateRevisionBatchStatus,
+      '回收卡住的图库会话'
+    );
+    if (result.projectId !== id || result.batchId !== batchId) {
+      fail('PROJECT_MISMATCH', '图库会话回收回执与请求不一致');
+    }
+    return result;
+  }
+
+  async retryRevisionPreparation({ projectId: requestedProjectId, batchId: requestedBatchId }) {
+    const id = projectId(requestedProjectId);
+    const batchId = requestedId(requestedBatchId, '返修批次编号', 'INVALID_REVISION', BATCH_ID);
+    const result = await this.request(
+      `/api/projects/${encodeURIComponent(id)}/gallery/revisions/${encodeURIComponent(batchId)}/preparation-retry`,
+      { method: 'POST' },
+      (value) => {
+        if (!exactKeys(value, ['version', 'projectId', 'batchId', 'restarted'])
+          || value.version !== 1 || projectId(value.projectId) !== id
+          || responseId(value.batchId, 'batchId', BATCH_ID) !== batchId) {
+          fail('INVALID_RESPONSE', 'Prompt 重绘重新准备回执无效');
+        }
+        return Object.freeze({ ...value, restarted: count(value.restarted, 'restarted') });
+      },
+      '重新准备 Prompt 重绘'
+    );
+    if (result.restarted < 1) fail('INVALID_RESPONSE', 'Prompt 重绘没有重新准备任何项目');
     return result;
   }
 

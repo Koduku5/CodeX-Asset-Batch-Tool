@@ -8,6 +8,8 @@ import {
   MAX_EXTERNAL_ASSET_WORKBOOK_BYTES
 } from './external-asset-registration-service.mjs';
 import { GalleryRevisionHandoffError } from './gallery-revision-handoff.mjs';
+import { GalleryImagegenPoolConfigStoreError } from './gallery-imagegen-pool-config-store.mjs';
+import { GalleryRevisionReferenceStoreError } from './gallery-revision-reference-store.mjs';
 import { GalleryRevisionServiceError } from './gallery-revision-service.mjs';
 import { GalleryRevisionSupervisorError } from './gallery-revision-supervisor.mjs';
 import { GalleryServiceError } from './gallery-service.mjs';
@@ -296,6 +298,8 @@ export const serviceHttpError = (error) => {
     || error instanceof PromptRegistryServiceError
     || error instanceof CodexImagegenHandoffError
     || error instanceof GalleryRevisionHandoffError
+    || error instanceof GalleryImagegenPoolConfigStoreError
+    || error instanceof GalleryRevisionReferenceStoreError
     || error instanceof GalleryRevisionServiceError
     || error instanceof GalleryRevisionSupervisorError
     || error instanceof GalleryServiceError

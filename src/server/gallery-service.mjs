@@ -200,7 +200,7 @@ export function createGalleryService({
     }
   });
 
-  const rebuildAndCache = async (context, receipts, nowIso) => {
+  const rebuildAndCache = async (context, receipts, nowIso, buildOptions = {}) => {
     try {
       const checkpoint = () => assertRootIdentityUnchanged(context);
       await checkpoint();
@@ -209,7 +209,7 @@ export function createGalleryService({
         context.paths,
         receipts,
         nowIso,
-        { beforeWrite: checkpoint }
+        { beforeWrite: checkpoint, ...buildOptions }
       );
       await checkpoint();
       return cacheContext({ ...context, index });
@@ -283,7 +283,7 @@ export function createGalleryService({
           { beforeWrite: () => assertRootIdentityUnchanged(prepared) }
         );
         await assertRootIdentityUnchanged(prepared);
-        const context = await reconcileAndCache(prepared, { allowStored: false });
+        const context = await reconcileAndCache(prepared, { allowStored: true });
         await assertRootIdentityUnchanged(context);
         if (normalized.parentImageId) {
           const parent = findReceipt(context.index, normalized.parentImageId);
@@ -322,7 +322,7 @@ export function createGalleryService({
       const prepared = await prepare(id);
       return runWithRootCheckpoint(prepared, async ({ projectRoot }) => {
         invalidateChangedRoot(id, prepared);
-        const context = await reconcileAndCache(prepared, { allowStored: false });
+        const context = await reconcileAndCache(prepared, { allowStored: true });
         const checkpoint = () => assertRootIdentityUnchanged(context);
         await checkpoint();
         const receipt = findReceipt(context.index, idValue);
@@ -330,7 +330,7 @@ export function createGalleryService({
           fail('GALLERY_PURPOSE_NOT_CURRENT', '三视图衍生版本不能设为角色主图', { status: 409 });
         }
         const nowIso = normalizeClock(clock);
-        await updateCurrentState(
+        const currentState = await updateCurrentState(
           projectRoot,
           context.paths,
           context.index,
@@ -342,7 +342,10 @@ export function createGalleryService({
         const receipts = new Map(context.index.receipts.map((item) => [item.imageId, item]));
         let next;
         try {
-          next = await rebuildAndCache(context, receipts, nowIso);
+          next = await rebuildAndCache(context, receipts, nowIso, {
+            currentState,
+            persistCurrent: false
+          });
         } catch (error) {
           if ([
             'PROJECT_ROOT_CHANGED',

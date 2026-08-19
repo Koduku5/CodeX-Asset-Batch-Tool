@@ -58,6 +58,8 @@ internal sealed partial class DesktopRpcBridge
             throw new RpcException(-32007, "图库返修交接内容无效。");
         Clipboard.SetText(handoffText, TextDataFormat.UnicodeText);
         var dispatch = await CodexDesktopTaskDispatcher.DispatchAsync(handoffText).ConfigureAwait(true);
+        if (!dispatch.SessionDispatched)
+            await ReportGalleryRevisionDispatchFallbackAsync(projectId, batchId);
         return new
         {
             projectId,
@@ -67,6 +69,18 @@ internal sealed partial class DesktopRpcBridge
             sessionDispatched = dispatch.SessionDispatched,
             dispatchMode = dispatch.DispatchMode
         };
+    }
+
+    private async Task ReportGalleryRevisionDispatchFallbackAsync(string projectId, string batchId)
+    {
+        using var request = _sidecar.CreateNativeRequest(
+            HttpMethod.Post,
+            $"/desktop/projects/{Uri.EscapeDataString(projectId)}/gallery-revisions/{Uri.EscapeDataString(batchId)}/dispatch-fallback");
+        using var response = await _sidecar.HttpClient.SendAsync(
+            request,
+            HttpCompletionOption.ResponseHeadersRead);
+        if (!response.IsSuccessStatusCode)
+            throw new RpcException(-32007, "返修交接指令已复制，但未能登记手动交接状态，请重试。");
     }
 
     [GeneratedRegex("^rev-batch-[a-f0-9]{32}$", RegexOptions.CultureInvariant)]

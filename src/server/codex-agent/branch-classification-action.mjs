@@ -1,4 +1,8 @@
 import { classificationPagePrompt } from './classify-prompt-branches.mjs';
+import {
+  referenceAnalysisOutputSchema,
+  referenceAnalysisPrompt
+} from '../prompt-branch-classification/reference-analysis.mjs';
 import { runAdaptivePool } from './adaptive-concurrency.mjs';
 import { parseAgentJson } from './result-validation.mjs';
 import {
@@ -29,16 +33,45 @@ export async function runBranchClassificationAction({
       }
     });
     const pendingPages = session.pendingPages ?? session.pages;
+    const pendingReferenceAnalyses = session.pendingReferenceAnalyses ?? [];
     let completedPages = session.completedPageCount ?? 0;
     let pageResults = [];
+    let codex = null;
+    if (pendingReferenceAnalyses.length) {
+      codex = await createSdk();
+      let completedGroups = 0;
+      await runAdaptivePool(pendingReferenceAnalyses, async (group) => {
+        resetIdleTimer();
+        emitProgress(`正在分析提示词参考图（${completedGroups + 1}/${pendingReferenceAnalyses.length} 组）`);
+        const finalMessage = await runThread({
+          codex,
+          prompt: referenceAnalysisPrompt(group),
+          outputSchema: referenceAnalysisOutputSchema,
+          sandboxMode: 'read-only',
+          strictClassification: true,
+          workingDirectory: projectRoot,
+          localImagePaths: group.localImagePaths
+        });
+        const saved = await session.saveReferenceAnalysis(
+          group,
+          parseAgentJson(finalMessage, '提示词参考图视觉分析')
+        );
+        completedGroups += 1;
+        emitProgress(`提示词参考图视觉分析已缓存（${completedGroups}/${pendingReferenceAnalyses.length} 组）`);
+        return saved;
+      }, { maxConcurrency: concurrency, signal });
+    }
     if (pendingPages.length) {
-      const codex = await createSdk();
+      codex ??= await createSdk();
       pageResults = await runAdaptivePool(pendingPages, async (page) => {
         resetIdleTimer();
         emitProgress(`正在判断提示词分支（第 ${page.page}/${session.pages.length} 项）`);
         const finalMessage = await runThread({
           codex,
-          prompt: classificationPagePrompt(page),
+          prompt: classificationPagePrompt(
+            page,
+            session.referenceObservationsForPage?.(page) ?? []
+          ),
           outputSchema: page.outputSchema,
           sandboxMode: 'read-only',
           strictClassification: true,

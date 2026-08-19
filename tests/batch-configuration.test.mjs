@@ -33,6 +33,24 @@ test('builtin batch configuration injects validated custom reference fields', as
   assert.match(configuration.promptOverridesBySheet.角色.promptText, /Primary request: 保持服装一致/u);
 });
 
+test('builtin batch configuration preserves a user-defined positive generation limit', async () => {
+  const configuration = await buildBuiltinBatchConfiguration({
+    ...baseOptions,
+    generationLimit: '37',
+    customFieldsBySheet: {},
+    referenceModeBySheet: { 角色: 'none' },
+    resolvePrompt: async () => ({ promptFields: [] }),
+  });
+  assert.equal(configuration.generationLimit, 37);
+  await assert.rejects(() => buildBuiltinBatchConfiguration({
+    ...baseOptions,
+    generationLimit: '',
+    customFieldsBySheet: {},
+    referenceModeBySheet: { 角色: 'none' },
+    resolvePrompt: async () => ({ promptFields: [] }),
+  }), /出图限制数量/u);
+});
+
 test('builtin batch configuration rejects weak visual consistency before resolving prompts', async () => {
   let resolveCalls = 0;
   await assert.rejects(() => buildBuiltinBatchConfiguration({

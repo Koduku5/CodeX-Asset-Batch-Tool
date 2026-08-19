@@ -16,17 +16,19 @@ const LINEAGE_STATUSES = new Set([
   'root', 'ok', 'missing_parent', 'parent_asset_mismatch', 'cycle', 'ancestor_invalid'
 ]);
 const OUTPUT_PURPOSE_PATTERN = /^[a-z][a-z0-9-]{0,63}$/u;
-const REVISION_STATUSES = new Set(['queued', 'ready']);
+const REVISION_STATUSES = new Set(['queued', 'ready', 'preparing']);
 const REVISION_BATCH_STATUSES = new Set([
-  'queued', 'waiting_idle', 'dispatched', 'active', 'review', 'failed'
+  'queued', 'preparing', 'waiting_idle', 'dispatched', 'active', 'review', 'failed'
 ]);
 const REVISION_BATCH_REASONS = new Set([
   'queued',
+  'prompt_preparing',
   'project_task_active',
   'pipeline_locked',
   'earlier_batch_pending',
   'dispatch_backoff',
   'dispatch_in_flight',
+  'manual_handoff',
   'worker_active',
   'worker_recovery_required',
   'pending_review',
@@ -118,16 +120,39 @@ export const createGalleryDtoValidators = ({
     if (!hasOnlyKeys(
       value,
       ['version', 'projectId', 'imageId', 'prompt', 'promptSource', 'promptAvailable'],
-      ['revisionInstruction']
-    ) || value.version !== 1 || typeof value.promptAvailable !== 'boolean') {
+      ['revisionInstruction', 'promptLineage']
+    ) || ![1, 2].includes(value.version) || typeof value.promptAvailable !== 'boolean') {
       fail('INVALID_RESPONSE', '图片详情无效');
     }
     const promptSource = enumValue(value.promptSource, PROMPT_SOURCES, 'promptSource');
     if (value.promptAvailable !== (promptSource !== 'unavailable')) {
       fail('INVALID_RESPONSE', '图片详情提示词状态不一致');
     }
+    let promptLineage = null;
+    if (value.promptLineage !== undefined) {
+      const lineage = value.promptLineage;
+      if (!hasOnlyKeys(lineage, [
+        'basePrompt', 'submittedPrompt', 'usedPrompt', 'source', 'diff', 'referenceImageIds'
+      ]) || !['historical_prompt', 'reconstructed_from_image'].includes(lineage.source)
+        || !Array.isArray(lineage.referenceImageIds) || lineage.referenceImageIds.length > 4) {
+        fail('INVALID_RESPONSE', '图片详情 Prompt 重绘谱系无效');
+      }
+      promptLineage = Object.freeze({
+        basePrompt: boundedText(lineage.basePrompt, 'promptLineage.basePrompt', { max: 512 * 1024, empty: true }),
+        submittedPrompt: boundedText(lineage.submittedPrompt, 'promptLineage.submittedPrompt', { max: 512 * 1024 }),
+        usedPrompt: boundedText(lineage.usedPrompt, 'promptLineage.usedPrompt', { max: 512 * 1024 }),
+        source: lineage.source,
+        diff: boundedText(lineage.diff, 'promptLineage.diff', { max: 512 * 1024, empty: true }),
+        referenceImageIds: Object.freeze(lineage.referenceImageIds.map((imageId) => (
+          responseId(imageId, 'promptLineage.referenceImageIds', IMAGE_ID)
+        )))
+      });
+    }
+    if ((value.version === 2) !== Boolean(promptLineage)) {
+      fail('INVALID_RESPONSE', '图片详情版本与 Prompt 重绘谱系不一致');
+    }
     return Object.freeze({
-      version: 1,
+      version: value.version,
       projectId: projectId(value.projectId),
       imageId: responseId(value.imageId, 'imageId', IMAGE_ID),
       prompt: boundedText(value.prompt, 'prompt', {
@@ -136,7 +161,8 @@ export const createGalleryDtoValidators = ({
       }),
       promptSource,
       promptAvailable: value.promptAvailable,
-      revisionInstruction: nullableText(value.revisionInstruction, 'revisionInstruction', 64 * 1024)
+      revisionInstruction: nullableText(value.revisionInstruction, 'revisionInstruction', 64 * 1024),
+      promptLineage
     });
   };
 
@@ -240,9 +266,36 @@ export const createGalleryDtoValidators = ({
     });
   };
 
+  const validateRevisionReference = (value) => {
+    if (!exactKeys(value, ['referenceId', 'sourceName', 'size', 'sha256', 'createdAt'])
+      || !IMAGE_ID.test(value.referenceId) || typeof value.sourceName !== 'string'
+      || !value.sourceName.trim() || value.sourceName.length > 255
+      || !Number.isSafeInteger(value.size) || value.size < 1 || value.size > 20 * 1024 * 1024
+      || typeof value.sha256 !== 'string' || value.referenceId !== `img-${value.sha256}`
+      || typeof value.createdAt !== 'string' || !Number.isFinite(Date.parse(value.createdAt))) {
+      fail('INVALID_RESPONSE', '图库返修参考图回执无效');
+    }
+    return Object.freeze({ ...value });
+  };
+
+  const validatePoolConfig = (value) => {
+    if (!exactKeys(value, ['version', 'configured', 'effective']) || value.version !== 1
+      || !Number.isInteger(value.configured) || value.configured < 1 || value.configured > 4
+      || !Number.isInteger(value.effective) || value.effective < 1 || value.effective > value.configured) {
+      fail('INVALID_RESPONSE', '图库任务并发配置响应无效');
+    }
+    return Object.freeze({ ...value });
+  };
+
   const validateRevisionReceipt = (value) => {
-    if (!exactKeys(value, ['version', 'projectId', 'batchId', 'status', 'imageIds'])
-      || value.version !== 1 || !Array.isArray(value.imageIds) || value.imageIds.length === 0) {
+    const redraw = value?.version === 2
+      && hasOnlyKeys(value, ['version', 'projectId', 'batchId', 'status', 'imageIds', 'mode'], ['concurrency'])
+      && value.mode === 'prompt_redraw';
+    const concurrency = value?.concurrency ?? 3;
+    if (!(redraw || (hasOnlyKeys(value, [
+      'version', 'projectId', 'batchId', 'status', 'imageIds'
+    ], ['concurrency']) && value.version === 1)) || !Array.isArray(value.imageIds) || value.imageIds.length === 0
+      || !Number.isInteger(concurrency) || concurrency < 1 || concurrency > 4) {
       fail('INVALID_RESPONSE', '返修批次回执无效');
     }
     const imageIds = value.imageIds.map((item, index) => (
@@ -252,11 +305,13 @@ export const createGalleryDtoValidators = ({
       fail('INVALID_RESPONSE', '返修批次图片编号重复');
     }
     return Object.freeze({
-      version: 1,
+      version: redraw ? 2 : 1,
       projectId: projectId(value.projectId),
       batchId: responseId(value.batchId, 'batchId', BATCH_ID),
       status: enumValue(value.status, REVISION_STATUSES, 'status'),
-      imageIds: Object.freeze(imageIds)
+      imageIds: Object.freeze(imageIds),
+      concurrency,
+      ...(redraw ? { mode: 'prompt_redraw' } : {})
     });
   };
 
@@ -346,9 +401,11 @@ export const createGalleryDtoValidators = ({
     validateDerivationReceipt,
     validateImageDetail,
     validatePage,
+    validatePoolConfig,
     validateRevisionBatchList,
     validateRevisionBatchStatus,
     validateRevisionReceipt,
+    validateRevisionReference,
     validateState,
     validateVersionPage
   });

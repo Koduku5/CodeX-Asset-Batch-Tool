@@ -17,6 +17,7 @@ import {
 import { listSafeFiles, writeJsonAtomic, writeJsonImmutable } from './persistence.mjs';
 import { isObject, normalizeReceipt, receiptsEquivalent } from './receipt-contracts.mjs';
 import { ensureSafeDirectory, readSafeJson } from './path-safety.mjs';
+import { mapWithConcurrency } from './async-pool.mjs';
 
 export const galleryPaths = (projectRoot) => Object.freeze({
   root: join(projectRoot, ...GALLERY_RELATIVE_ROOT),
@@ -81,9 +82,11 @@ const readReceiptFile = async (
 
 export const loadReceipts = async (projectRoot, paths, { beforeWrite = null } = {}) => {
   const files = await listSafeFiles(projectRoot, paths.receipts);
+  const loaded = await mapWithConcurrency(files, 8, (file) => (
+    readReceiptFile(projectRoot, file, { beforeWrite })
+  ));
   const receipts = new Map();
-  for (const file of files) {
-    const receipt = await readReceiptFile(projectRoot, file, { beforeWrite });
+  for (const receipt of loaded) {
     if (!receipt) continue;
     if (receipts.has(receipt.imageId)) {
       fail('GALLERY_RECEIPT_CONFLICT', '图库存在重复 imageId', { status: 409 });
@@ -198,14 +201,14 @@ export const buildAndStoreIndex = async (
   paths,
   receipts,
   nowIso,
-  { beforeWrite = null } = {}
+  { beforeWrite = null, currentState: suppliedCurrentState = null, persistCurrent = true } = {}
 ) => {
   const metadata = new Map([...receipts].map(([imageId, receipt]) => [
     imageId,
     toIndexReceipt(receipt)
   ]));
   const indexedReceipts = annotateLineage(metadata);
-  const saved = await safeCurrentState(projectRoot, paths);
+  const saved = suppliedCurrentState ?? await safeCurrentState(projectRoot, paths);
   const approved = new Set((saved?.approvedImageIds ?? []).filter((id) => IMAGE_ID_PATTERN.test(id)));
   const grouped = new Map();
   for (const receipt of indexedReceipts.values()) {
@@ -238,7 +241,9 @@ export const buildAndStoreIndex = async (
         integrityStatus: receipt.integrityStatus,
         lineageStatus: receipt.lineageStatus
       }));
-  await writeJsonAtomic(projectRoot, paths.current, currentState, { beforeWrite });
+  if (persistCurrent) {
+    await writeJsonAtomic(projectRoot, paths.current, currentState, { beforeWrite });
+  }
   const fileSnapshot = await captureGalleryFileSnapshot(projectRoot, paths, orderedReceipts);
   const index = {
     version: INDEX_VERSION,

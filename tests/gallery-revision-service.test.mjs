@@ -15,6 +15,7 @@ const PARENT_A = `img-${'1'.repeat(64)}`;
 const PARENT_B = `img-${'2'.repeat(64)}`;
 const CHILD_A = `img-${'3'.repeat(64)}`;
 const CHILD_B = `img-${'4'.repeat(64)}`;
+const REFERENCE_IMAGE = `img-${'9'.repeat(64)}`;
 const SHA_A = '5'.repeat(64);
 const SHA_B = '6'.repeat(64);
 const FINGERPRINT_A = '7'.repeat(64);
@@ -99,6 +100,14 @@ const makeService = ({
   }),
   queue = { items: [] },
   progress = { items: {} },
+  supervisor = null,
+  readQueueImpl = null,
+  readProgressImpl = null,
+  preparePromptRedraw = async () => ({
+    submittedPrompt: 'prepared prompt', source: 'historical_prompt', diff: 'updated'
+  }),
+  settlePreparation = async () => {},
+  retryPreparations = async () => ({ items: [] }),
   events = []
 } = {}) => createGalleryRevisionService({
   galleryService: {
@@ -115,16 +124,58 @@ const makeService = ({
     events.push(['materialize', request]);
   },
   identifyProjectRoot,
+  supervisor,
   enqueueBatch,
   readQueue: async (paths) => {
     events.push(['queue', paths]);
-    return queue;
+    return readQueueImpl ? readQueueImpl(paths) : queue;
   },
   readProgress: async (paths) => {
     events.push(['progress', paths]);
-    return progress;
+    return readProgressImpl ? readProgressImpl(paths) : progress;
   },
-  makeBatchId: () => BATCH_ID
+  makeBatchId: () => BATCH_ID,
+  preparePromptRedraw,
+  settlePreparation,
+  retryPreparations
+});
+
+test('failed Prompt redraw preparation can be reset and scheduled without recreating the batch', async () => {
+  const events = [];
+  const failedItem = {
+    batchId: BATCH_ID,
+    imageId: CHILD_A,
+    sourcePath: sources[0].sourcePath,
+    basePrompt: sources[0].prompt,
+    revisionInstruction: 'make it warmer',
+    operation: 'prompt_redraw',
+    promptRedraw: {
+      sourcePromptSource: 'exact',
+      referenceSnapshots: []
+    },
+    preparation: { status: 'preparing' }
+  };
+  const service = makeService({
+    events,
+    retryPreparations: async ({ batchId }) => {
+      events.push(['retry', batchId]);
+      return { items: [failedItem] };
+    },
+    preparePromptRedraw: async (input) => {
+      events.push(['prepare', input.item.imageId]);
+      return { submittedPrompt: 'prepared prompt', source: 'historical_prompt', diff: 'updated' };
+    },
+    settlePreparation: async (input) => events.push(['settle', input.imageId, Boolean(input.result)])
+  });
+
+  const result = await service.retryPreparation({ projectId: PROJECT_ID, batchId: BATCH_ID });
+  assert.deepEqual(result, {
+    version: 1, projectId: PROJECT_ID, batchId: BATCH_ID, restarted: 1
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(events.filter(([kind]) => ['retry', 'prepare', 'settle'].includes(kind)), [
+    ['retry', BATCH_ID], ['prepare', CHILD_A], ['settle', CHILD_A, true]
+  ]);
 });
 
 test('createBatch maps selected parent versions to new child jobs without changing their order', async () => {
@@ -152,6 +203,7 @@ test('createBatch maps selected parent versions to new child jobs without changi
     projectId: PROJECT_ID,
     batchId: BATCH_ID,
     status: 'queued',
+    concurrency: 3,
     imageIds: [CHILD_A, CHILD_B]
   });
   assert.equal(events[0][0], 'materialize');
@@ -186,6 +238,121 @@ test('createBatch maps selected parent versions to new child jobs without changi
     }
   ]);
   assert.notDeepEqual(result.imageIds, [PARENT_A, PARENT_B]);
+});
+
+test('Prompt redraw queues immutable supplementary snapshots while keeping the historical source out of ImageGen references', async () => {
+  const reference = makeSource({
+    imageId: REFERENCE_IMAGE,
+    assetKey: 'characters:CHAR-0003',
+    assetId: 'CHAR-0003',
+    assetName: 'Reference',
+    sourcePath: '输出/资产图/角色/CHAR-0003_Reference.png',
+    prompt: 'reference prompt',
+    sha256: 'a'.repeat(64),
+    size: 70
+  });
+  let enqueueInput = null;
+  const service = createGalleryRevisionService({
+    galleryService: {
+      getRevisionSources: async ({ imageIds }) => imageIds.map((imageId) => (
+        imageId === PARENT_A ? sources[0] : imageId === REFERENCE_IMAGE ? reference : null
+      ))
+    },
+    resolveProjectRoot: async () => ({ rootPath: PROJECT_ROOT }),
+    materializeProjectRuntime: async () => {},
+    identifyProjectRoot: async () => ({ projectRoot: PROJECT_ROOT, rootIdentity: ROOT_IDENTITY }),
+    enqueueBatch: async (input) => {
+      enqueueInput = input;
+      return { batchId: BATCH_ID, items: [{ imageId: CHILD_A }] };
+    },
+    preparePromptRedraw: async () => ({
+      submittedPrompt: 'SDK final redraw prompt', source: 'historical_prompt', diff: '测试差异'
+    }),
+    settlePreparation: async () => {},
+    makeBatchId: () => BATCH_ID
+  });
+
+  const receipt = await service.createBatch({
+    projectId: PROJECT_ID,
+    imageIds: [PARENT_A],
+    instruction: '重绘为雨夜版本，保持人物身份。',
+    mode: 'prompt_redraw',
+    referenceIds: [REFERENCE_IMAGE]
+  });
+
+  assert.deepEqual(receipt, {
+    version: 2, projectId: PROJECT_ID, batchId: BATCH_ID,
+    status: 'preparing', imageIds: [CHILD_A], concurrency: 3, mode: 'prompt_redraw'
+  });
+  assert.equal(enqueueInput.requests[0].operation, 'prompt_redraw');
+  assert.deepEqual(enqueueInput.requests[0].promptRedraw, {
+    sourceImageId: PARENT_A,
+    sourcePromptSource: 'unavailable',
+    referenceSnapshots: [{
+      imageId: REFERENCE_IMAGE,
+      sourcePath: reference.sourcePath,
+      sha256: reference.sha256,
+      size: reference.size
+    }]
+  });
+});
+
+test('Prompt redraw resolves uploaded batch references without treating them as gallery assets', async () => {
+  const uploadedId = `img-${'e'.repeat(64)}`;
+  const uploaded = {
+    projectRoot: PROJECT_ROOT,
+    rootIdentity: ROOT_IDENTITY,
+    imageId: uploadedId,
+    sourcePath: '.ka/state/image-revisions/references/blobs/ee/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee.png',
+    sha256: 'e'.repeat(64),
+    size: 71,
+    width: 1,
+    height: 1
+  };
+  const galleryCalls = [];
+  let enqueueInput = null;
+  const service = createGalleryRevisionService({
+    galleryService: {
+      getRevisionSources: async ({ imageIds }) => {
+        galleryCalls.push(imageIds);
+        return imageIds.map(() => sources[0]);
+      }
+    },
+    revisionReferenceStore: {
+      findSources: async () => new Map([[uploadedId, uploaded]])
+    },
+    resolveProjectRoot: async () => ({ rootPath: PROJECT_ROOT }),
+    materializeProjectRuntime: async () => {},
+    identifyProjectRoot: async () => ({ projectRoot: PROJECT_ROOT, rootIdentity: ROOT_IDENTITY }),
+    enqueueBatch: async (input) => {
+      enqueueInput = input;
+      return { batchId: BATCH_ID, items: [{ imageId: CHILD_A }] };
+    },
+    preparePromptRedraw: async () => ({
+      submittedPrompt: 'SDK final redraw prompt', source: 'historical_prompt', diff: '测试差异'
+    }),
+    settlePreparation: async () => {},
+    makeBatchId: () => BATCH_ID
+  });
+
+  const request = {
+    projectId: PROJECT_ID,
+    imageIds: [PARENT_A],
+    instruction: '沿用上传图片的灯光氛围。',
+    mode: 'prompt_redraw',
+    referenceIds: [uploadedId]
+  };
+  uploaded.sha256 = SHA_A;
+  await assert.rejects(service.createBatch(request), { code: 'INVALID_REVISION_REFERENCES' });
+  uploaded.sha256 = 'e'.repeat(64);
+  await service.createBatch(request);
+  assert.deepEqual(galleryCalls, [[PARENT_A], [PARENT_A]]);
+  assert.deepEqual(enqueueInput.requests[0].promptRedraw.referenceSnapshots, [{
+    imageId: uploadedId,
+    sourcePath: uploaded.sourcePath,
+    sha256: uploaded.sha256,
+    size: uploaded.size
+  }]);
 });
 
 test('createDerivation binds every selected character source to one fixed turnaround batch', async () => {
@@ -491,4 +658,124 @@ test('getBatchStatus rejects malformed and missing batch identifiers', async () 
       && error.code === 'REVISION_BATCH_NOT_FOUND'
       && error.status === 404
   );
+});
+
+test('fallback batch status reuses one queue snapshot for recovery and status projection', async () => {
+  const events = [];
+  await makeService({ events, queue: { items: [makeQueueItem()] } }).getBatchStatus({
+    projectId: PROJECT_ID,
+    batchId: BATCH_ID
+  });
+  assert.equal(events.filter(([kind]) => kind === 'root').length, 1);
+  assert.equal(events.filter(([kind]) => kind === 'queue').length, 1);
+  assert.equal(events.filter(([kind]) => kind === 'progress').length, 1);
+});
+
+test('supervisor status polling does not duplicate queue reads for non-preparing batches', async () => {
+  const events = [];
+  const status = {
+    projectId: PROJECT_ID,
+    batchId: BATCH_ID,
+    status: 'queued',
+    updatedAt: '2026-08-20T01:00:00.000Z',
+    pending: 1,
+    active: 0,
+    completed: 0,
+    failed: 0,
+    total: 1
+  };
+  const supervisor = {
+    listBatches: async () => ({ version: 1, projectId: PROJECT_ID, batches: [status] }),
+    getBatch: async () => status,
+    requestRedispatch: async () => status
+  };
+  const service = makeService({ events, supervisor });
+  await service.listBatchStatuses({ projectId: PROJECT_ID });
+  await service.getBatchStatus({ projectId: PROJECT_ID, batchId: BATCH_ID });
+  assert.equal(events.filter(([kind]) => kind === 'root').length, 0);
+  assert.equal(events.filter(([kind]) => kind === 'queue').length, 0);
+  assert.equal(events.filter(([kind]) => kind === 'progress').length, 0);
+});
+
+test('preparing recovery coalesces concurrent and unchanged supervisor polls', async () => {
+  const events = [];
+  const preparingItem = {
+    batchId: BATCH_ID,
+    imageId: CHILD_A,
+    inputFingerprint: FINGERPRINT_A,
+    projectRootIdentity: ROOT_IDENTITY,
+    sourcePath: sources[0].sourcePath,
+    basePrompt: sources[0].prompt,
+    revisionInstruction: 'make it warmer',
+    operation: 'prompt_redraw',
+    promptRedraw: {
+      sourcePromptSource: 'exact',
+      referenceSnapshots: []
+    },
+    preparation: { status: 'preparing' }
+  };
+  let status = {
+    projectId: PROJECT_ID,
+    batchId: BATCH_ID,
+    status: 'preparing',
+    updatedAt: '2026-08-20T01:00:00.000Z',
+    pending: 1,
+    active: 0,
+    completed: 0,
+    failed: 0,
+    total: 1
+  };
+  const supervisor = {
+    listBatches: async () => ({ version: 1, projectId: PROJECT_ID, batches: [status] }),
+    getBatch: async () => status,
+    requestRedispatch: async () => status
+  };
+  let releaseQueueRead;
+  const queueReadGate = new Promise((resolve) => { releaseQueueRead = resolve; });
+  let queueReads = 0;
+  let releasePreparation;
+  const preparationGate = new Promise((resolve) => { releasePreparation = resolve; });
+  const service = makeService({
+    events,
+    supervisor,
+    readQueueImpl: async () => {
+      queueReads += 1;
+      if (queueReads === 1) await queueReadGate;
+      return { items: [preparingItem] };
+    },
+    preparePromptRedraw: async () => {
+      events.push(['prepare', CHILD_A]);
+      await preparationGate;
+      return { submittedPrompt: 'prepared prompt', source: 'historical_prompt', diff: 'updated' };
+    },
+    settlePreparation: async (input) => events.push([
+      'settle',
+      input.imageId,
+      input.expectedProjectRootIdentity,
+      input.expectedInputFingerprint
+    ])
+  });
+
+  const firstPoll = service.listBatchStatuses({ projectId: PROJECT_ID });
+  const secondPoll = service.listBatchStatuses({ projectId: PROJECT_ID });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(queueReads, 1);
+  releaseQueueRead();
+  await Promise.all([firstPoll, secondPoll]);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(events.filter(([kind]) => kind === 'prepare').length, 1);
+
+  await service.listBatchStatuses({ projectId: PROJECT_ID });
+  assert.equal(queueReads, 1);
+
+  status = { ...status, updatedAt: '2026-08-20T01:00:01.000Z' };
+  await service.listBatchStatuses({ projectId: PROJECT_ID });
+  assert.equal(queueReads, 2);
+  assert.equal(events.filter(([kind]) => kind === 'prepare').length, 1);
+
+  releasePreparation();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(events.filter(([kind]) => kind === 'settle'), [[
+    'settle', CHILD_A, ROOT_IDENTITY, FINGERPRINT_A
+  ]]);
 });

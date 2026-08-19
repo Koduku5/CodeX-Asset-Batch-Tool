@@ -43,10 +43,6 @@ const BUNDLE_SPECS = Object.freeze([
   }),
   Object.freeze({
     id: 'ka-asset-visual-specs', references: ASSET_VISUAL_SPEC_REFERENCE_FILES
-  }),
-  Object.freeze({
-    id: 'ka-builtin-imagegen',
-    references: Object.freeze(['asset-type-rules.md', 'builtin-prompt-field-contract.md'])
   })
 ]);
 const ASSET_ENGINE_BUNDLE_SPECS = Object.freeze([

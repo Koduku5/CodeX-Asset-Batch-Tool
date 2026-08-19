@@ -43,27 +43,31 @@ const writeJson = (filename, value) => writeFile(filename, `${JSON.stringify(val
 
 const makeReadyImagegenState = () => {
   const preset = {
-    version: 6,
+    version: 8,
     catalogFingerprint: hex('a'),
     routeFingerprintsBySheet: { '场景': hex('b') },
     confirmedAt: '2026-08-04T01:02:03.000Z',
+    promptPresetId: 'cg-default',
     styleId: 'cg',
     generationLimit: 5,
+    builtinConcurrency: 3,
     enabledSheets: ['场景'],
     referencesBySheet: Object.fromEntries(SHEETS.map((sheet) => [sheet, []])),
     referenceModeBySheet: Object.fromEntries(SHEETS.map((sheet) => [sheet, 'style'])),
     promptOverridesBySheet: Object.fromEntries(SHEETS.map((sheet) => [sheet, {
       routeMode: 'default',
       promptText: sheet === '场景' ? 'PRIVATE PROMPT OPENAI_API_KEY=must-not-leak' : ''
-    }]))
+    }])),
+    customFieldSchemaFingerprintsBySheet: Object.fromEntries(SHEETS.map((sheet) => [sheet, hex('c')]))
   };
   const queue = {
-    version: 4,
+    version: 5,
     builtAt: '2026-08-04T01:03:00.000Z',
     routingConfig: 'assets/图片生成/出图路由.json',
     routingFingerprint: hex('d'),
     routingResourceFingerprints: {},
     eligibilityFingerprint: hex('e'),
+    activeScope: { version: 1, enabledSheets: ['场景'], itemKeys: ['场景:SCENE-0001'] },
     items: [{
       key: '场景:SCENE-0001',
       sheetName: '场景',
@@ -74,7 +78,13 @@ const makeReadyImagegenState = () => {
       prompt: 'PRIVATE API PROMPT must-not-leak',
       outputPath: '输出/资产图/场景/SCENE-0001_PRIVATE.png',
       assetFingerprint: hex('f'),
-      inputFingerprint: hex('1')
+      inputFingerprint: hex('1'),
+      builtinRequest: {
+        version: 1,
+        prompt: 'final ImageGen prompt',
+        promptFingerprint: hex('7'),
+        referenceSnapshots: []
+      }
     }],
     builtinPromptBatch: structuredClone(preset)
   };
@@ -418,16 +428,7 @@ test('desktop ImageGen handoff exposes only a safe summary and requires both web
   assert.equal(accepted.body.data.projectId, fixture.projectId);
   assert.equal(typeof accepted.body.data.handoffText, 'string');
   assert.equal(accepted.body.data.handoffText.includes(JSON.stringify(await realpath(fixture.projectRoot))), true);
-  assert.equal(
-    accepted.body.data.handoffText.includes(JSON.stringify(path.join(
-      SKILLS_ROOT,
-      '.agents',
-      'skills',
-      'ka-builtin-imagegen',
-      'SKILL.md'
-    ))),
-    true
-  );
+  assert.equal(accepted.body.data.handoffText.includes('builtin-imagegen'), false);
   for (const secret of [
     'PRIVATE PROMPT',
     'PRIVATE ASSET NAME',

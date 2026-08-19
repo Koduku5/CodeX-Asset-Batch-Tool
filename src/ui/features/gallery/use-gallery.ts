@@ -13,7 +13,7 @@ import {
   type VersionPageState,
   useGalleryVersionPages,
 } from "@/features/gallery/use-gallery-version-pages"
-import { safeMessage } from "@/features/workbench/workbench-utils"
+import { safeMessage } from "@/lib/error-message"
 
 export function useGallery({
   adapter,

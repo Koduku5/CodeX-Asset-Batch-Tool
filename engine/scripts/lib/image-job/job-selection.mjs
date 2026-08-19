@@ -9,6 +9,55 @@ import {
 } from '../pipeline_runtime.mjs';
 import { makeClaimSelectionBinding } from './claim-contracts.mjs';
 
+// Keep queue order within one category, but rotate categories between claims.
+// This prevents a large "角色" selection from starving an equally selected
+// "场景" selection when several desktop slots are working concurrently.
+const roundRobinItems = (items, sheetOrder, startSheetIndex) => {
+  if (!Array.isArray(sheetOrder) || sheetOrder.length < 2) return items;
+  const sheets = [...new Set(sheetOrder)].filter((sheet) => typeof sheet === 'string' && sheet);
+  if (sheets.length < 2) return items;
+  const grouped = new Map(sheets.map((sheet) => [sheet, []]));
+  const remainder = [];
+  for (const item of items) {
+    const group = grouped.get(item.sheetName);
+    if (group) group.push(item);
+    else remainder.push(item);
+  }
+  const normalizedStart = Number.isInteger(startSheetIndex)
+    ? ((startSheetIndex % sheets.length) + sheets.length) % sheets.length
+    : 0;
+  const ordered = [];
+  for (let offset = 0; offset < sheets.length; offset += 1) {
+    ordered.push(...grouped.get(sheets[(normalizedStart + offset) % sheets.length]));
+  }
+  return [...ordered, ...remainder];
+};
+
+function* lazyRoundRobinItems(items, sheetOrder, startSheetIndex) {
+  if (!Array.isArray(sheetOrder) || sheetOrder.length < 2) {
+    yield* items;
+    return;
+  }
+  const sheets = [...new Set(sheetOrder)].filter((sheet) => typeof sheet === 'string' && sheet);
+  if (sheets.length < 2) {
+    yield* items;
+    return;
+  }
+  const normalizedStart = Number.isInteger(startSheetIndex)
+    ? ((startSheetIndex % sheets.length) + sheets.length) % sheets.length
+    : 0;
+  const knownSheets = new Set(sheets);
+  for (let offset = 0; offset < sheets.length; offset += 1) {
+    const sheet = sheets[(normalizedStart + offset) % sheets.length];
+    for (const item of items) {
+      if (item.sheetName === sheet) yield item;
+    }
+  }
+  for (const item of items) {
+    if (!knownSheets.has(item.sheetName)) yield item;
+  }
+}
+
 export async function selectNextImageJob({
   queue,
   onlyKey,
@@ -18,7 +67,10 @@ export async function selectNextImageJob({
   progress,
   generationQuota,
   resolveImageOutput,
-  validPngFile
+  validPngFile,
+  sheetOrder = [],
+  startSheetIndex = 0,
+  stopAfterSelection = false
 }) {
   let completed = 0;
   let blocked = 0;
@@ -26,7 +78,10 @@ export async function selectNextImageJob({
   let unconfigured = 0;
   let limited = 0;
   let selected = null;
-  for (const item of queue.items) {
+  const orderedItems = stopAfterSelection
+    ? lazyRoundRobinItems(queue.items, onlyKey ? [] : sheetOrder, startSheetIndex)
+    : roundRobinItems(queue.items, onlyKey ? [] : sheetOrder, startSheetIndex);
+  for (const item of orderedItems) {
     if (onlyKey && item.key !== onlyKey) continue;
     if (!builtinSheetIsEnabled(builtinPromptBatch, item)) {
       if (onlyKey) {
@@ -58,6 +113,10 @@ export async function selectNextImageJob({
       priorMatches && !(rawPrior.backend === 'api' && rawPrior.status === 'failed')
         ? rawPrior
         : {};
+    // A v5 queue can have several independent desktop slots. A generating
+    // item belongs to one of them and must never be selected by another.
+    // The owning slot is recovered before selection by imagegen_worker.
+    if (prior.status === 'generating' || prior.transition) continue;
     const queueOutput = resolveImageOutput(item.outputPath);
     let recordedOutputMatches = false;
     if (cleanText(prior.outputPath)) {
@@ -104,6 +163,12 @@ export async function selectNextImageJob({
           builtinPromptFingerprint
         )
       };
+      // Pool workers need only the next claim.  Avoid probing every remaining
+      // output file after the answer is known; the legacy single-worker CLI
+      // keeps the default full scan because it publishes aggregate counters.
+      if (stopAfterSelection) {
+        return Object.freeze({ selected, completed, blocked, notSelected, unconfigured, limited });
+      }
     }
   }
   return Object.freeze({ selected, completed, blocked, notSelected, unconfigured, limited });

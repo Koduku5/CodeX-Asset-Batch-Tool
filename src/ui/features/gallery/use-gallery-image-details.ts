@@ -4,7 +4,7 @@ import type {
   GalleryAdapterLike,
   GalleryImageDetail,
 } from "@/features/gallery/gallery-types"
-import { safeMessage } from "@/features/workbench/workbench-utils"
+import { safeMessage } from "@/lib/error-message"
 
 type SharedRef<T> = { current: T }
 

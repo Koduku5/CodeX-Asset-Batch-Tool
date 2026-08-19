@@ -248,7 +248,7 @@ test('strict Observation threads only permit the native episode Skill bundle rea
     workingDirectory, '.agents', 'skills', 'ka-episode-asset-analysis', 'SKILL.md'
   );
   const wrongSkillPath = path.join(
-    workingDirectory, '.agents', 'skills', 'ka-builtin-imagegen', 'SKILL.md'
+    workingDirectory, '.agents', 'skills', 'ka-asset-visual-specs', 'SKILL.md'
   );
   const referencePaths = EPISODE_ASSET_REFERENCE_FILES.map((name) => path.join(
     workingDirectory, '.agents', 'skills', 'ka-episode-asset-analysis', 'references', name
@@ -367,6 +367,37 @@ test('strict Observation threads only permit the native episode Skill bundle rea
     (error) => error instanceof CodexAgentWorkerError && error.code === 'EPISODE_SKILL_COMMAND_ATTEMPT'
   );
   assert.equal(await runWithCommands([batchedReadCommand]), '{}');
+});
+
+test('thread runner honors an operation-specific abort signal', async () => {
+  const workerController = new AbortController();
+  const itemController = new AbortController();
+  const timeoutError = new CodexAgentWorkerError('CODEX_AGENT_TIMEOUT', 'item deadline');
+  const runThread = createCodexThreadRunner({
+    projectRoot: path.resolve('.'),
+    runtimeConfig: null,
+    signal: workerController.signal,
+    retryLimit: 1,
+    abort: () => {},
+    getAbortError: () => null,
+    resetIdleTimer: () => {},
+    emitProgress: () => {}
+  });
+  const pending = runThread({
+    codex: {
+      startThread: () => ({
+        runStreamed: async (prompt, { signal }) => new Promise((resolve, reject) => {
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+        })
+      })
+    },
+    prompt: 'bounded operation',
+    outputSchema: { type: 'object' },
+    sandboxMode: 'read-only',
+    signal: itemController.signal
+  });
+  itemController.abort(timeoutError);
+  await assert.rejects(pending, (error) => error === timeoutError);
 });
 
 const episodeAnalysis = (episode = 1) => ({
@@ -777,6 +808,84 @@ test('classification uses a read-only fresh SDK thread and commits only worker-v
   for (const forbidden of ['SCENE-001-EP1', 'forest-highway', 'classification-thread-private']) {
     assert.equal(serialized.includes(forbidden), false);
   }
+});
+
+test('classification sends each reference SHA set once as SDK local images before reusing neutral observations', async (context) => {
+  const root = await createProject(context);
+  const softwareSkillsRegistryPath = await createSoftwareSkills(context);
+  const imagePath = path.join(root, 'reference.png');
+  await writeFile(imagePath, 'reference fixture');
+  const calls = [];
+  const group = {
+    fingerprint: 'a'.repeat(64),
+    referenceSha256: ['b'.repeat(64)],
+    localImagePaths: [imagePath]
+  };
+  const page = {
+    page: 1,
+    relativeRequestPath: 'cache/.fixed/request-00001.json',
+    outputSchema: { type: 'object', properties: { action: { enum: ['classify-prompt-branches'] } } }
+  };
+  const session = {
+    pages: [page], pendingPages: [page], completedPageCount: 0,
+    pendingReferenceAnalyses: [group],
+    async saveReferenceAnalysis(received, result) {
+      assert.equal(received, group);
+      assert.deepEqual(result.observations, ['低饱和冷色照明。']);
+      return result;
+    },
+    referenceObservationsForPage: () => ['低饱和冷色照明。'],
+    validatePageResult: (_page, value) => value.assignments,
+    savePageResult: async (_page, value) => value,
+    commit: async () => ({ processedCount: 1, semanticPageCount: 1 }),
+    rollback: async () => {}
+  };
+  const createCodex = async () => ({
+    startThread: () => ({
+      async runStreamed(input) {
+        calls.push(input);
+        const analysis = Array.isArray(input);
+        return { events: (async function* () {
+          yield {
+            type: 'item.completed',
+            item: {
+              type: 'agent_message',
+              text: JSON.stringify(analysis ? {
+                completed: true,
+                action: 'analyze-prompt-references',
+                summary: 'visual facts captured',
+                observations: ['低饱和冷色照明。']
+              } : {
+                completed: true,
+                action: 'classify-prompt-branches',
+                summary: 'classified with cached observations',
+                assignments: [{
+                  key: '场景:SCENE-001-EP1', selectedConditionModuleIds: ['forest-highway']
+                }]
+              })
+            }
+          };
+          yield { type: 'turn.completed', usage: {} };
+        })() };
+      }
+    })
+  });
+
+  await runCodexAgentAction(
+    { action: 'classify-prompt-branches', projectRoot: root },
+    {
+      createCodex,
+      createBranchClassificationSession: async () => session,
+      softwareSkillsRegistryPath,
+      emit: () => {}, totalTimeoutMs: 1000, idleTimeoutMs: 500
+    }
+  );
+
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls[0].slice(1), [{ type: 'local_image', path: imagePath }]);
+  assert.match(calls[0][0].text, /可跨资产复用的中性视觉观察/u);
+  assert.equal(typeof calls[1], 'string');
+  assert.match(calls[1], /低饱和冷色照明/u);
 });
 
 test('classification runs isolated pages at configured concurrency and checkpoints before commit', async (context) => {

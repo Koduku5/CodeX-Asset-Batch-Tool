@@ -19,6 +19,9 @@ import { createCodexSdkStatusService } from './codex-sdk-status.mjs';
 import { createExternalAssetRegistrationService } from './external-asset-registration-service.mjs';
 import { createPendingAssetService } from './pending-asset-service.mjs';
 import { createGalleryRevisionHandoffService } from './gallery-revision-handoff.mjs';
+import { createGalleryImagegenPoolConfigStore } from './gallery-imagegen-pool-config-store.mjs';
+import { createGalleryPromptRedrawPreparer } from './gallery-prompt-redraw-preparer.mjs';
+import { createGalleryRevisionReferenceStore } from './gallery-revision-reference-store.mjs';
 import { createGalleryRevisionService } from './gallery-revision-service.mjs';
 import { createGalleryRevisionSupervisor } from './gallery-revision-supervisor.mjs';
 import { createGalleryService } from './gallery-service.mjs';
@@ -31,7 +34,6 @@ import { createPromptRegistryService } from './prompt-registry-service.mjs';
 import { createPromptPresetStateStore } from './prompt-preset-state-store.mjs';
 import { createReferenceImageStore } from './reference-image-store.mjs';
 import { createSoftwareWorkspace } from './software-workspace.mjs';
-import { resolveSoftwareSkillPath } from './software-skill-layout.mjs';
 import { createStageTimingService } from './stage-timing-service.mjs';
 import { createWorkbenchSnapshotReader } from './workbench-snapshot.mjs';
 
@@ -273,28 +275,41 @@ export const createServerServices = (options = {}) => {
     resolveProjectRoot,
     beginProjectExecution: projectExecutionCoordinator.beginBuiltinImagegen,
     releaseProjectExecution: projectExecutionCoordinator.release,
-    builtinImagegenSkillPath: resolveSoftwareSkillPath(resolvedSkillsRoot, 'ka-builtin-imagegen'),
-    softwareRoot: resolvedSkillsRoot,
     softwareScriptsRoot: resolve(resolvedEngineRoot, 'scripts')
   }) : null;
   const galleryService = softwareWorkspace ? createGalleryService({
     resolveProjectRoot,
     migrateProjectLayout: migrateProjectStorageLayout
   }) : null;
+  const galleryRevisionReferenceStore = softwareWorkspace ? createGalleryRevisionReferenceStore({
+    resolveProjectRoot,
+    materializeProjectRuntime
+  }) : null;
+  const galleryImagegenPoolConfigStore = softwareWorkspace ? createGalleryImagegenPoolConfigStore({
+    resolveProjectRoot,
+    defaultConcurrency: options.galleryConcurrency ?? 3
+  }) : null;
   const galleryRevisionSupervisor = softwareWorkspace ? createGalleryRevisionSupervisor({
     resolveProjectRoot,
     withProjectIdle: taskRunner.withProjectIdle,
-    hasActiveTask: taskRunner.hasActiveTask
+    hasActiveTask: taskRunner.hasActiveTask,
+    galleryConcurrency: options.galleryConcurrency ?? 3,
+    getGalleryConcurrency: galleryImagegenPoolConfigStore.getConfiguredConcurrency
   }) : null;
   const galleryRevisionService = softwareWorkspace ? createGalleryRevisionService({
     galleryService,
+    revisionReferenceStore: galleryRevisionReferenceStore,
     resolveProjectRoot,
     materializeProjectRuntime,
-    supervisor: galleryRevisionSupervisor
+    supervisor: galleryRevisionSupervisor,
+    preparePromptRedraw: createGalleryPromptRedrawPreparer(),
+    galleryConcurrency: options.galleryConcurrency ?? 3,
+    getGalleryConcurrency: galleryImagegenPoolConfigStore.getConfiguredConcurrency
   }) : null;
   const galleryRevisionHandoffService = softwareWorkspace ? createGalleryRevisionHandoffService({
     resolveNativeWorkerContext: imagegenHandoffService.resolveNativeWorkerContext,
-    beginDispatch: galleryRevisionSupervisor.beginDispatch
+    beginDispatch: galleryRevisionSupervisor.beginDispatch,
+    galleryConcurrency: options.galleryConcurrency ?? 3
   }) : null;
   const pendingAssetService = softwareWorkspace ? createPendingAssetService({
     resolveProjectRoot,
@@ -329,6 +344,8 @@ export const createServerServices = (options = {}) => {
     galleryService,
     galleryRevisionSupervisor,
     galleryRevisionService,
+    galleryRevisionReferenceStore,
+    galleryImagegenPoolConfigStore,
     galleryRevisionHandoffService,
     pendingAssetService,
     externalAssetRegistrationService,

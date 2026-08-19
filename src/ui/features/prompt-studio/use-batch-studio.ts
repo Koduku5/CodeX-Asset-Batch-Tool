@@ -41,6 +41,7 @@ export function useBatchStudio({ notify, projectId, runTask }: UseBatchStudioOpt
   const [style, setStyle] = React.useState("anime")
   const [backend, setBackend] = React.useState("builtin")
   const [generationLimit, setGenerationLimit] = React.useState("5")
+  const [builtinConcurrency, setBuiltinConcurrency] = React.useState("3")
   const [enabledSheets, setEnabledSheets] = React.useState<string[]>([...SHEETS])
   const [activeSheet, setActiveSheet] = React.useState<string>("角色")
   const [referenceModeBySheet, setReferenceModeBySheet] = React.useState<Record<string, string>>(blankReferenceModes)
@@ -108,6 +109,7 @@ export function useBatchStudio({ notify, projectId, runTask }: UseBatchStudioOpt
       batchConfigGeneration.current += 1
       setStyle(saved.styleId)
       setGenerationLimit(String(saved.generationLimit))
+      setBuiltinConcurrency(String(saved.builtinConcurrency ?? 3))
       setEnabledSheets(saved.enabledSheets)
       const restoredSelections = { ...blankReferenceSelections(), ...(saved.selectedReferenceIdsBySheet ?? {}) }
       setSelectedReferenceIdsBySheet(restoredSelections)
@@ -314,6 +316,7 @@ export function useBatchStudio({ notify, projectId, runTask }: UseBatchStudioOpt
     try {
       const configuration = await buildBuiltinBatchConfiguration({
         assets: ASSETS,
+        builtinConcurrency,
         customFieldsBySheet,
         enabledSheets,
         generationLimit,
@@ -349,13 +352,25 @@ export function useBatchStudio({ notify, projectId, runTask }: UseBatchStudioOpt
     }
   }
 
-  const saveAndRunQueueAction = async (action: "build-builtin-queue" | "classify-prompt-branches") => {
+  const saveAndRunQueueAction = async (
+    action: "build-builtin-queue" | "classify-prompt-branches",
+    { forceSelected = false } = {},
+  ) => {
     const requestedProjectId = projectId
     const requestedGeneration = batchConfigGeneration.current
     if (!(await saveBatch())) return false
     if (uploadContextRef.current.projectId !== requestedProjectId) {
       notify("项目已切换；原项目配置已保存，但没有在新项目误建队列", "warning")
       return false
+    }
+    if (forceSelected) {
+      try {
+        const invalidated = await batchAdapter.invalidateSelectedClassification({ projectId: requestedProjectId })
+        notify(`已清除所选类别的 ${invalidated.invalidatedCount} 项判断缓存`)
+      } catch (error) {
+        notify(safeMessage(error, "无法重新判断所选类别"), "error")
+        return false
+      }
     }
     const started = await runTask(action)
     if (started && batchConfigGeneration.current === requestedGeneration) {
@@ -367,19 +382,16 @@ export function useBatchStudio({ notify, projectId, runTask }: UseBatchStudioOpt
 
   const saveAndUpdateFinalQueue = async () => {
     if (!projectId) return false
-    try {
-      const current = await imagegenAdapter.getStatus({ projectId })
-      setHandoff(current)
-      return saveAndRunQueueAction(
-        current.queueEstablished ? "build-builtin-queue" : "classify-prompt-branches",
-      )
-    } catch (error) {
-      notify(safeMessage(error, "当前队列状态读取失败"), "error")
-      return false
-    }
+    // Every save is a preparation pass for the current selection.  The
+    // server's per-item fingerprints decide what can be reused; the presence
+    // of an older queue must never suppress branch/placeholder preparation.
+    return saveAndRunQueueAction("classify-prompt-branches")
   }
 
-  const reclassifyAndBuildFinalQueue = async () => saveAndRunQueueAction("classify-prompt-branches")
+  const reclassifyAndBuildFinalQueue = async () => saveAndRunQueueAction(
+    "classify-prompt-branches",
+    { forceSelected: true },
+  )
 
   const waitForImagegenReady = async (requestedProjectId: string) => {
     const deadline = Date.now() + 60_000
@@ -402,7 +414,7 @@ export function useBatchStudio({ notify, projectId, runTask }: UseBatchStudioOpt
     if (!projectId) return
     const requestedProjectId = projectId
     if (batchConfigurationDirty.current) {
-      notify("当前选择尚未更新到正式队列；请先点击“保存并更新最终队列”", "warning")
+      notify("当前选择尚未准备为正式队列；请先点击“保存并准备所选类别”", "warning")
       return
     }
     setLoading(true)
@@ -447,7 +459,8 @@ export function useBatchStudio({ notify, projectId, runTask }: UseBatchStudioOpt
 
   const builtinStudio = {
     activePreviewReference, activeSheet, changeReferenceMode, customFieldsBySheet, enabledSheets,
-    cancelImagegen, loading, pauseImagegen, prepareImagegen, projectId, reclassifyAndBuildFinalQueue, referenceModeBySheet, removeReference,
+    cancelImagegen, imagegenReady: handoff?.status === "ready" && !batchConfigurationDirty.current,
+    loading, pauseImagegen, prepareImagegen, projectId, reclassifyAndBuildFinalQueue, referenceModeBySheet, removeReference,
     saveAndUpdateFinalQueue, saveBatch, selectedReferenceIds, setActiveSheet,
     setCustomFieldsBySheet: ((value) => {
       markBatchConfigurationEdited()
@@ -458,11 +471,15 @@ export function useBatchStudio({ notify, projectId, runTask }: UseBatchStudioOpt
   }
 
   return {
-    apiStudio, backend, builtinStudio, changeStyle, generationLimit, handoff, loading,
+    apiStudio, backend, builtinConcurrency, builtinStudio, changeStyle, generationLimit, handoff, loading,
     setBackend,
     setGenerationLimit: (value: React.SetStateAction<string>) => {
       markBatchConfigurationEdited()
       setGenerationLimit(value)
+    },
+    setBuiltinConcurrency: (value: React.SetStateAction<string>) => {
+      markBatchConfigurationEdited()
+      setBuiltinConcurrency(value)
     },
     style,
   }

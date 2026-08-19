@@ -114,8 +114,6 @@ test('release build is self-contained and installs only production dependencies'
     'sidecar\\skills\\.agents\\skills\\ka-asset-visual-specs\\references\\extras-npcs.md',
     'sidecar\\skills\\.agents\\skills\\ka-asset-visual-specs\\references\\scenes.md',
     'sidecar\\skills\\.agents\\skills\\ka-asset-visual-specs\\references\\props.md',
-    'sidecar\\skills\\.agents\\skills\\ka-builtin-imagegen\\SKILL.md',
-    'sidecar\\skills\\.agents\\skills\\ka-builtin-imagegen\\agents\\openai.yaml'
   ]) assert.ok(release.includes(`'${requiredGalleryPath}'`), `missing gallery release anchor: ${requiredGalleryPath}`);
   assert.match(release, /await import\(process\.argv\[1\]\)[\s\S]*'\.\/src\/server\/server-services\.mjs'/u);
   assert.match(release, /ast\.parse\(open\(sys\.argv\[1\],encoding=sys\.argv\[2\]\)\.read\(\)\)/u);
@@ -125,7 +123,7 @@ test('release build is self-contained and installs only production dependencies'
   assert.match(release, /Packaged native ka-episode-asset-analysis Skill fingerprint is invalid/u);
   assert.match(release, /Packaged native ka-world-overview-synthesis Skill fingerprint is invalid/u);
   assert.match(release, /Packaged native ka-asset-visual-specs Skill fingerprint is invalid/u);
-  assert.match(release, /Packaged native ka-builtin-imagegen Skill fingerprint is invalid/u);
+  assert.doesNotMatch(release, /builtin-imagegen/u);
   assert.match(release, /Get-ChildItem -LiteralPath \$releaseRoot -Recurse -File -Force/u);
   assert.doesNotMatch(release, /x\.revision!==\d+/u);
   assert.match(release, /\$files\.Count -lt 100/u);
@@ -193,7 +191,6 @@ test('installer removes only the obsolete 1.0.2 program paths during upgrade', a
   assert.deepEqual(targets, [
     '{app}\\sidecar\\skills\\ka-episode-asset-analysis',
     '{app}\\sidecar\\skills\\ka-script-pipeline',
-    '{app}\\sidecar\\skills\\ka-builtin-imagegen',
     '{app}\\sidecar\\src\\server\\codex-agent\\analyze-screenplay.mjs',
     '{app}\\sidecar\\src\\server\\codex-agent\\common-prompt.mjs'
   ]);

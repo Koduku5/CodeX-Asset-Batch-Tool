@@ -48,7 +48,9 @@ const storage = screenplayStoragePaths(cacheDir);
     ) {
       throw new Error(`普通出图任务不属于启用实际提示词证据的活动 claim：${claimId}`);
     }
-    const paths = getImageGenerationReceiptPaths(skillRoot, cacheDir);
+    const paths = getImageGenerationReceiptPaths(skillRoot, cacheDir, {
+      nonce: state.workerReceiptNonce,
+    });
     return {
       nonce: state.workerReceiptNonce,
       evidenceRoot: paths.workerCacheDir,

@@ -233,10 +233,6 @@ $requiredFiles = @(
     'sidecar\skills\.agents\skills\ka-asset-visual-specs\references\extras-npcs.md',
     'sidecar\skills\.agents\skills\ka-asset-visual-specs\references\scenes.md',
     'sidecar\skills\.agents\skills\ka-asset-visual-specs\references\props.md',
-    'sidecar\skills\.agents\skills\ka-builtin-imagegen\SKILL.md',
-    'sidecar\skills\.agents\skills\ka-builtin-imagegen\agents\openai.yaml',
-    'sidecar\skills\.agents\skills\ka-builtin-imagegen\references\asset-type-rules.md',
-    'sidecar\skills\.agents\skills\ka-builtin-imagegen\references\builtin-prompt-field-contract.md',
     'sidecar\skills\registry.json',
     'sidecar\dist\renderer\index.html',
     'sidecar\node_modules\@openai\codex-sdk\package.json',
@@ -274,7 +270,6 @@ $skillRegistry = Join-Path $sidecarRoot 'skills\registry.json'
 $episodeAssetSkill = Join-Path $sidecarRoot 'skills\.agents\skills\ka-episode-asset-analysis\SKILL.md'
 $worldOverviewSkill = Join-Path $sidecarRoot 'skills\.agents\skills\ka-world-overview-synthesis\SKILL.md'
 $assetVisualSpecSkill = Join-Path $sidecarRoot 'skills\.agents\skills\ka-asset-visual-specs\SKILL.md'
-$imagegenSkill = Join-Path $sidecarRoot 'skills\.agents\skills\ka-builtin-imagegen\SKILL.md'
 function Assert-PackagedSkillFingerprint {
     param([string]$SkillPath, [string]$SkillName, [string]$Entry, [string]$FailureMessage)
     & $releaseNode -e 'const fs=process.getBuiltinModule(process.argv[1]),c=process.getBuiltinModule(process.argv[2]);const r=JSON.parse(fs.readFileSync(process.argv[3],process.argv[5]));const s=fs.readFileSync(process.argv[4],process.argv[5]).replaceAll(String.fromCharCode(13,10),String.fromCharCode(10));const x=r.skills[process.argv[6]];if(!x||!Number.isSafeInteger(x.revision)||x.revision<1||x.entry!==process.argv[9]||c.createHash(process.argv[7]).update(s).digest(process.argv[8])!==x.sha256)process.exit(1)' 'node:fs' 'node:crypto' $skillRegistry $SkillPath 'utf8' $SkillName 'sha256' 'hex' $Entry
@@ -283,7 +278,6 @@ function Assert-PackagedSkillFingerprint {
 Assert-PackagedSkillFingerprint $episodeAssetSkill 'ka-episode-asset-analysis' '.agents/skills/ka-episode-asset-analysis/SKILL.md' 'Packaged native ka-episode-asset-analysis Skill fingerprint is invalid.'
 Assert-PackagedSkillFingerprint $worldOverviewSkill 'ka-world-overview-synthesis' '.agents/skills/ka-world-overview-synthesis/SKILL.md' 'Packaged native ka-world-overview-synthesis Skill fingerprint is invalid.'
 Assert-PackagedSkillFingerprint $assetVisualSpecSkill 'ka-asset-visual-specs' '.agents/skills/ka-asset-visual-specs/SKILL.md' 'Packaged native ka-asset-visual-specs Skill fingerprint is invalid.'
-Assert-PackagedSkillFingerprint $imagegenSkill 'ka-builtin-imagegen' '.agents/skills/ka-builtin-imagegen/SKILL.md' 'Packaged native ka-builtin-imagegen Skill fingerprint is invalid.'
 if ($files.Count -lt 100) {
     throw "Release file count is unexpectedly low: $($files.Count)"
 }

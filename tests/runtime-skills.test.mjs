@@ -28,7 +28,6 @@ test('only production Skills are registered and fingerprinted', async () => {
   const registry = JSON.parse(await readFile(path.join(skillRoot, 'registry.json'), 'utf8'));
   const expectedIds = [
     'ka-asset-visual-specs',
-    'ka-builtin-imagegen',
     'ka-episode-asset-analysis',
     'ka-world-overview-synthesis'
   ];

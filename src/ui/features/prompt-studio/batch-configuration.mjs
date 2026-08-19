@@ -3,6 +3,7 @@ import { normalizeTemplateFieldOrder } from "./template-field-order.mjs"
 
 export async function buildBuiltinBatchConfiguration({
   assets,
+  builtinConcurrency,
   customFieldsBySheet,
   enabledSheets,
   generationLimit,
@@ -64,11 +65,19 @@ export async function buildBuiltinBatchConfiguration({
     }]
   })))
 
+  const generationLimitText = String(generationLimit).trim()
+  const normalizedGenerationLimit = Number(generationLimitText)
+  if (!/^(?:0|[1-9]\d*)$/u.test(generationLimitText)
+    || !Number.isSafeInteger(normalizedGenerationLimit) || normalizedGenerationLimit > 100_000) {
+    throw new Error("出图限制数量必须为全部或 1 至 100000 的整数")
+  }
+
   return {
-    version: 1,
+    version: 2,
     promptPresetId,
     styleId: style,
-    generationLimit: Number(generationLimit),
+    generationLimit: normalizedGenerationLimit,
+    builtinConcurrency: Number(builtinConcurrency),
     enabledSheets,
     referenceModeBySheet: normalizedReferenceModeBySheet,
     referenceIdsBySheet,

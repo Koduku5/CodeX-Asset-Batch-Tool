@@ -81,6 +81,7 @@ test('active coordinators keep extension headroom below the general ceiling', as
     ['src/server/codex-agent-chat-service.mjs', 480],
     ['src/ui/features/gallery/use-gallery.ts', 480],
     ['src/ui/services/gallery-adapter.mjs', 480],
+    ['engine/scripts/lib/image-revision/pooled-worker.mjs', 480],
     ['engine/scripts/pipeline/asset_visual_specs.py', 480],
     ['engine/scripts/lib/api_batch/item_runner.py', 480],
     ['engine/scripts/pipeline/batch_generate_images.py', 480]
@@ -121,6 +122,18 @@ test('domain partitions do not depend back on their configured facades', async (
   for (const [relativePath, forbidden] of forbiddenImports) {
     assert.doesNotMatch(await read(relativePath), forbidden, `${relativePath} reverses its dependency direction`);
   }
+});
+
+test('gallery UI remains independent from the workbench feature', async () => {
+  const violations = [];
+  for (const relativePath of await sourceFiles('src/ui/features/gallery')) {
+    if (/@\/features\/workbench\//u.test(await read(relativePath))) violations.push(relativePath);
+  }
+  assert.deepEqual(
+    violations,
+    [],
+    `gallery feature imports workbench implementation details: ${violations.join(', ')}`
+  );
 });
 
 test('composed entrypoints load every required partition in dependency order', async () => {

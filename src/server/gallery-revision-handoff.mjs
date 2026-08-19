@@ -10,13 +10,17 @@ export { GALLERY_REVISION_HANDOFF_VERSION, GalleryRevisionHandoffError };
 export function createGalleryRevisionHandoffService({
   resolveNativeWorkerContext,
   beginDispatch,
-  getBatchStatus = null
+  getBatchStatus = null,
+  galleryConcurrency = 3
 } = {}) {
   if (typeof resolveNativeWorkerContext !== 'function') {
     throw new TypeError('resolveNativeWorkerContext must be a function');
   }
   if (typeof beginDispatch !== 'function' && typeof getBatchStatus !== 'function') {
     throw new TypeError('beginDispatch must be a function');
+  }
+  if (!Number.isInteger(galleryConcurrency) || galleryConcurrency < 1 || galleryConcurrency > 4) {
+    throw new TypeError('galleryConcurrency must be an integer from 1 to 4');
   }
 
   const createNativeBridgeHandoffText = async ({ projectId, batchId } = {}) => {
@@ -55,11 +59,13 @@ export function createGalleryRevisionHandoffService({
     }
     return makeGalleryRevisionHandoffText({
       projectId,
+      projectName: context.projectName,
       batchId,
       projectRoot: context.projectRoot,
-      builtinImagegenSkillPath: context.builtinImagegenSkillPath,
       softwareScriptsRoot: context.softwareScriptsRoot,
-      resume: status.resume === true
+      resume: status.resume === true,
+      batchKind: status.kind,
+      concurrency: status.concurrency?.configured ?? galleryConcurrency
     });
   };
 

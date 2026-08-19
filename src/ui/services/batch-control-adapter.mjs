@@ -4,6 +4,7 @@ const PROJECT_ID_PATTERN = /^(?=.{1,64}$)[A-Za-z0-9](?:[A-Za-z0-9_-]*[A-Za-z0-9]
 const REFERENCE_ID_PATTERN = /^ref-[a-f0-9]{64}$/u;
 const STYLES = new Set(['anime', 'cg', 'live-action']);
 const SHEETS = new Set(['角色', '生物', '群演', '场景', '道具']);
+const validGenerationLimit = (value) => Number.isSafeInteger(value) && value >= 0 && value <= 100_000;
 
 export class BatchControlAdapterError extends Error {
   constructor(code, message, details = null) {
@@ -50,12 +51,20 @@ const referenceDto = (value) => {
 };
 
 const summaryDto = (value) => {
-  if (!exactKeys(value, [
+  const expectedKeys = [
     'version', 'confirmedAt', 'styleId', 'generationLimit', 'enabledSheets',
     'referenceCountsBySheet', 'selectedReferenceIdsBySheet', 'referenceModeBySheet', 'catalogFingerprint', 'routeFingerprintsBySheet'
-  ])) fail('INVALID_BATCH_RECEIPT', '批次配置回执字段无效');
+  ];
+  if (value?.version === 8) expectedKeys.push('builtinConcurrency');
+  if (!exactKeys(value, expectedKeys)) fail('INVALID_BATCH_RECEIPT', '批次配置回执字段无效');
   styleId(value.styleId);
-  if (![6, 7].includes(value.version) || !Number.isFinite(Date.parse(value.confirmedAt)) || ![0, 5, 10].includes(value.generationLimit)) fail('INVALID_BATCH_RECEIPT', '批次配置回执无效');
+  if (![6, 7, 8].includes(value.version)
+    || !Number.isFinite(Date.parse(value.confirmedAt))
+    || !validGenerationLimit(value.generationLimit)
+    || (value.version === 8 && (!Number.isInteger(value.builtinConcurrency)
+      || value.builtinConcurrency < 1 || value.builtinConcurrency > 4))) {
+    fail('INVALID_BATCH_RECEIPT', '批次配置回执无效');
+  }
   if (!Array.isArray(value.enabledSheets) || value.enabledSheets.some((sheet) => !SHEETS.has(sheet)) || !/^[a-f0-9]{64}$/u.test(value.catalogFingerprint)) fail('INVALID_BATCH_RECEIPT', '批次配置回执范围无效');
   if (!exactKeys(value.selectedReferenceIdsBySheet, [...SHEETS])) fail('INVALID_BATCH_RECEIPT', '批次参考图选择回执无效');
   for (const sheet of SHEETS) {
@@ -84,6 +93,16 @@ const draftDto = (value) => {
     }
   }
   return structuredClone(value);
+};
+
+const invalidationDto = (value) => {
+  if (!exactKeys(value, ['invalidatedCount', 'enabledSheets'])
+    || !Number.isSafeInteger(value.invalidatedCount) || value.invalidatedCount < 0
+    || !Array.isArray(value.enabledSheets)
+    || value.enabledSheets.some((sheet) => !SHEETS.has(sheet))) {
+    fail('INVALID_CLASSIFICATION_INVALIDATION', '提示词分支缓存失效回执无效');
+  }
+  return { invalidatedCount: value.invalidatedCount, enabledSheets: [...value.enabledSheets] };
 };
 
 const envelopeData = (value, validator, label) => {
@@ -184,6 +203,17 @@ export class BatchControlAdapter {
       : await parseResponse(await this.fetchImpl(`/api/projects/${encodeURIComponent(id)}/builtin-batch`, { method: 'GET' }), '读取批次配置');
     const data = result?.ok === true ? result.data : result;
     return data === null ? null : summaryDto(data);
+  }
+
+  async invalidateSelectedClassification({ projectId: requestedProjectId }) {
+    const id = projectId(requestedProjectId);
+    const result = typeof this.bridge?.invalidateSelectedClassification === 'function'
+      ? await this.bridge.invalidateSelectedClassification({ projectId: id })
+      : await parseResponse(await this.fetchImpl(
+        `/api/projects/${encodeURIComponent(id)}/builtin-batch/classification-cache`,
+        { method: 'DELETE' }
+      ), '重新判断所选类别');
+    return envelopeData(result, invalidationDto, '重新判断所选类别');
   }
 
   async getBuiltinBatchDraft({ projectId: requestedProjectId, styleId: requestedStyle }) {

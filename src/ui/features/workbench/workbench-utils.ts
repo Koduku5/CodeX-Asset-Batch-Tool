@@ -1,10 +1,10 @@
 import { ASSETS, REFERENCE_MODES, STYLES } from "@/features/workbench/workbench-constants"
 import type { JsonRecord } from "@/features/workbench/workbench-types"
+import { safeMessage } from "@/lib/error-message"
+
+export { safeMessage } from "@/lib/error-message"
 
 export const nowIso = () => new Date().toISOString()
-
-export const safeMessage = (error: unknown, fallback: string) =>
-  error instanceof Error && error.message ? error.message : fallback
 
 export const taskFailureSummary = (task: JsonRecord | null) => {
   const lines = String(task?.log?.text ?? "").split(/\r?\n/u).map((line) => line.trim()).filter(Boolean)

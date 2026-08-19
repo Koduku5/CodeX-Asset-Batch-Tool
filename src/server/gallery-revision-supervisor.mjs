@@ -20,6 +20,7 @@ import {
   readImageRevisionProgress
 } from '../../engine/scripts/lib/image-revision/progress-contracts.mjs';
 import { readImageRevisionQueue } from '../../engine/scripts/lib/image-revision/queue-store.mjs';
+import { readImagegenPoolState } from '../../engine/scripts/lib/imagegen-pool-state.mjs';
 import {
   createRevisionSupervisorReconciler,
   makeEmptySupervisorStore,
@@ -78,7 +79,9 @@ export function createGalleryRevisionSupervisor({
   dispatchLeaseMs = 120_000,
   activeRedispatchMs = 15 * 60_000,
   retryBaseMs = 5_000,
-  maxDispatchAttempts = 8
+  maxDispatchAttempts = 8,
+  galleryConcurrency = 3,
+  getGalleryConcurrency = async () => galleryConcurrency
 } = {}) {
   if (typeof resolveProjectRoot !== 'function') throw new TypeError('resolveProjectRoot is required');
   if (typeof withProjectIdle !== 'function'
@@ -92,9 +95,14 @@ export function createGalleryRevisionSupervisor({
   if (!Number.isSafeInteger(maxDispatchAttempts) || maxDispatchAttempts < 1 || maxDispatchAttempts > 100) {
     throw new TypeError('maxDispatchAttempts must be between 1 and 100');
   }
+  if (!Number.isInteger(galleryConcurrency) || galleryConcurrency < 1 || galleryConcurrency > 4) {
+    throw new TypeError('galleryConcurrency must be an integer from 1 to 4');
+  }
+  if (typeof getGalleryConcurrency !== 'function') throw new TypeError('getGalleryConcurrency must be a function');
 
   const resolveRoot = async (projectId) => rootPathFromResolution(await resolveProjectRoot(projectId));
   const projectSerial = new Map();
+  const sharedSnapshots = new Map();
 
   const withProjectSerial = async (projectId, operation) => {
     const previous = projectSerial.get(projectId) ?? Promise.resolve();
@@ -114,9 +122,7 @@ export function createGalleryRevisionSupervisor({
     retryBaseMs
   });
 
-  const withSnapshot = async (projectId, mutate = null) => {
-    const id = requireProjectId(projectId);
-    return withProjectSerial(id, async () => {
+  const runSnapshot = (id, mutate = null) => withProjectSerial(id, async () => {
       const projectRoot = await resolveRoot(id);
       const paths = await ensureImageRevisionCache(getImageRevisionPaths(projectRoot));
       const supervisorPath = path.join(paths.revisionCacheDir, 'supervisor.json');
@@ -127,7 +133,11 @@ export function createGalleryRevisionSupervisor({
         leaseMode: 'transient'
       });
       try {
-        const [queue, progress, rawPipelineLock, rawStore, projectBusy] = await Promise.all([
+        const configuredConcurrency = await getGalleryConcurrency({ projectId: id });
+        if (!Number.isInteger(configuredConcurrency) || configuredConcurrency < 1 || configuredConcurrency > 4) {
+          fail('REVISION_SUPERVISOR_UNAVAILABLE', '图库任务并发配置无效', { status: 503 });
+        }
+        const [queue, progress, rawPipelineLock, rawStore, projectBusy, poolState] = await Promise.all([
           readQueue(paths),
           readProgress(paths),
           readLock(paths.pipelineLockPath),
@@ -136,7 +146,8 @@ export function createGalleryRevisionSupervisor({
             label: '图库返修 supervisor',
             retries: 2
           }),
-          Promise.resolve(hasActiveTask(id))
+          Promise.resolve(hasActiveTask(id)),
+          readImagegenPoolState(paths.poolStatePath, configuredConcurrency)
         ]);
         const staleTransientOwner = rawPipelineLock?.leaseMode === 'transient'
           ? await classifyLockOwner(rawPipelineLock)
@@ -147,24 +158,31 @@ export function createGalleryRevisionSupervisor({
         const store = validateSupervisorStore(rawStore);
         const before = canonicalSha256(store.batches);
         const summaries = summarizeRevisionBatches(queue, progress);
-        let statuses = reconcile({
+        const withConcurrency = (values) => values.map((status) => ({
+          ...status,
+          concurrency: {
+            configured: poolState.configuredConcurrency,
+            effective: poolState.effectiveConcurrency
+          }
+        }));
+        let statuses = withConcurrency(reconcile({
           projectId: id,
           summaries,
           store,
           lock: pipelineLock,
           projectBusy: Boolean(projectBusy),
           nowDate: now()
-        });
+        }));
         if (mutate) {
           await mutate({ id, paths, store, summaries, statuses });
-          statuses = reconcile({
+          statuses = withConcurrency(reconcile({
             projectId: id,
             summaries,
             store,
             lock: pipelineLock,
             projectBusy: Boolean(projectBusy),
             nowDate: now()
-          });
+          }));
         }
         if (canonicalSha256(store.batches) !== before) {
           store.updatedAt = iso(now());
@@ -181,6 +199,18 @@ export function createGalleryRevisionSupervisor({
         await releasePipelineLock(supervisorLockPath, { token: guard.token });
       }
     });
+  const withSnapshot = async (projectId, mutate = null) => {
+    const id = requireProjectId(projectId);
+    if (mutate) return runSnapshot(id, mutate);
+    const existing = sharedSnapshots.get(id);
+    if (existing) return existing;
+    const current = runSnapshot(id);
+    sharedSnapshots.set(id, current);
+    try {
+      return await current;
+    } finally {
+      if (sharedSnapshots.get(id) === current) sharedSnapshots.delete(id);
+    }
   };
 
   const listBatches = async ({ projectId } = {}) => {
@@ -234,6 +264,28 @@ export function createGalleryRevisionSupervisor({
     }
   };
 
+  const markManualHandoff = async ({ projectId, batchId } = {}) => {
+    const batch = requireBatchId(batchId);
+    const snapshot = await withSnapshot(projectId, ({ store, statuses }) => {
+      const current = statuses.find((candidate) => candidate.batchId === batch);
+      if (!current) fail('REVISION_BATCH_NOT_FOUND', '返修批次不存在', { status: 404 });
+      if (current.reason === 'manual_handoff') return;
+      if (current.status !== 'dispatched' || current.reason !== 'dispatch_in_flight') {
+        fail('REVISION_BATCH_NOT_DISPATCHED', current.message || '返修批次当前不在派发中');
+      }
+      const record = store.batches[batch];
+      record.status = 'dispatched';
+      record.reason = 'manual_handoff';
+      record.message = '返修批次交接指令已复制，等待在 Codex 中手动提交';
+      record.updatedAt = iso(now());
+      record.dispatchExpiresAt = null;
+      record.nextRetryAt = null;
+      record.lastError = '';
+      record.resumeRequested = false;
+    });
+    return Object.freeze(snapshot.statuses.find((candidate) => candidate.batchId === batch));
+  };
+
   const requestRedispatch = async ({ projectId, batchId } = {}) => {
     const batch = requireBatchId(batchId);
     const snapshot = await withSnapshot(projectId, ({ store, statuses }) => {
@@ -259,5 +311,11 @@ export function createGalleryRevisionSupervisor({
     });
     return Object.freeze(snapshot.statuses.find((candidate) => candidate.batchId === batch));
   };
-  return Object.freeze({ listBatches, getBatch, beginDispatch, requestRedispatch });
+  return Object.freeze({
+    listBatches,
+    getBatch,
+    beginDispatch,
+    markManualHandoff,
+    requestRedispatch
+  });
 }

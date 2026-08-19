@@ -101,6 +101,11 @@ export const makeImageRevisionWorkerJob = ({
 }) => {
   const source = resolveRevisionSourcePath(paths, item.sourcePath);
   const output = resolveRevisionOutputPath(paths, item.outputPath);
+  const redrawReferences = item.operation === "prompt_redraw"
+    ? item.promptRedraw.referenceSnapshots.map((reference) => (
+      resolveRevisionSourcePath(paths, reference.sourcePath).absolute
+    ))
+    : [source.absolute];
   return {
     batchId: item.batchId,
     imageId: item.imageId,
@@ -109,12 +114,12 @@ export const makeImageRevisionWorkerJob = ({
     assetName: item.assetName,
     assetType: item.assetType,
     parentImageId: item.parentImageId,
-    sourceImage: source.absolute,
-    referenced_image_paths: [source.absolute],
+    ...(item.operation === "prompt_redraw" ? {} : { sourceImage: source.absolute }),
+    referenced_image_paths: redrawReferences,
     basePrompt: item.basePrompt,
     revisionInstruction: item.revisionInstruction,
     effectivePrompt: item.effectivePrompt,
-    operation: item.operation ?? "revision",
+    operation: item.operation ?? "image_revision",
     outputPurpose: item.outputPurpose ?? "primary",
     ...(item.presetSnapshot ? { presetSnapshot: item.presetSnapshot } : {}),
     outputPath: output.absolute,

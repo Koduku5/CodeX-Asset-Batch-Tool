@@ -261,9 +261,8 @@ CodeX-Asset-Batch-Tool/
 │  ├─ .agents/skills/
 │  │  ├─ ka-episode-asset-analysis/ # Wire V2 高召回事实观察规则
 │  │  ├─ ka-world-overview-synthesis/ # 稳定世界观事实的分页汇总与一次修订
-│  │  ├─ ka-asset-visual-specs/ # SDK 原生发现并显式调用的单资产视觉规格装填
-│  │  └─ ka-builtin-imagegen/   # Codex App 调度与逐项 ImageGen 执行
-│  └─ registry.json             # 四套 Skill 的统一入口、revision 与内容指纹
+│  │  └─ ka-asset-visual-specs/ # SDK 原生发现并显式调用的单资产视觉规格装填
+│  └─ registry.json             # 生产 Skill 的统一入口、revision 与内容指纹
 ├─ src/
 │  ├─ server/                   # 本地 API、项目隔离、编排、Catalog、后端服务
 │  └─ ui/

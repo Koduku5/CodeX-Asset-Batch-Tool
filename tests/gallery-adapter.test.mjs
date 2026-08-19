@@ -386,11 +386,15 @@ test('gallery adapter rejects prompt leaks, unsafe ids, crossed data and incoher
   await expectCode(incoherent.getState({ projectId: 'project-a' }), 'INVALID_RESPONSE');
 });
 
-test('gallery adapter validates persistent revision status, list and redispatch contracts', async () => {
+test('gallery adapter validates persistent revision status, redispatch, and forced recovery contracts', async () => {
   const calls = [];
   const adapter = new GalleryAdapter({
     fetchImpl: async (url, init) => {
       calls.push([url, init.method]);
+      if (url.endsWith('/preparation-retry')) return response({
+        ok: true,
+        data: { version: 1, projectId: 'project-a', batchId, restarted: 1 }
+      });
       return response({
         ok: true,
         data: url.endsWith('/revisions')
@@ -403,11 +407,33 @@ test('gallery adapter validates persistent revision status, list and redispatch 
   assert.equal(list.batches[0].reason, 'pipeline_locked');
   assert.equal((await adapter.getRevisionBatch({ projectId: 'project-a', batchId })).batchId, batchId);
   assert.equal((await adapter.redispatchRevision({ projectId: 'project-a', batchId })).canDispatch, true);
+  assert.equal((await adapter.recoverRevision({ projectId: 'project-a', batchId })).canDispatch, true);
+  assert.equal((await adapter.retryRevisionPreparation({ projectId: 'project-a', batchId })).restarted, 1);
   assert.deepEqual(calls, [
     ['/api/projects/project-a/gallery/revisions', 'GET'],
     [`/api/projects/project-a/gallery/revisions/${batchId}`, 'GET'],
-    [`/api/projects/project-a/gallery/revisions/${batchId}/redispatch`, 'POST']
+    [`/api/projects/project-a/gallery/revisions/${batchId}/redispatch`, 'POST'],
+    [`/api/projects/project-a/gallery/revisions/${batchId}/recover`, 'POST'],
+    [`/api/projects/project-a/gallery/revisions/${batchId}/preparation-retry`, 'POST']
   ]);
+
+  const manual = new GalleryAdapter({
+    fetchImpl: async () => response({ ok: true, data: {
+      version: 1,
+      projectId: 'project-a',
+      batches: [{
+        ...batchStatus,
+        status: 'dispatched',
+        reason: 'manual_handoff',
+        message: 'clipboard handoff awaits manual submission',
+        canRedispatch: true
+      }]
+    } })
+  });
+  assert.equal(
+    (await manual.listRevisionBatches({ projectId: 'project-a' })).batches[0].reason,
+    'manual_handoff'
+  );
 
   const invalid = new GalleryAdapter({
     fetchImpl: async () => response({ ok: true, data: {
@@ -419,4 +445,50 @@ test('gallery adapter validates persistent revision status, list and redispatch 
     invalid.getRevisionBatch({ projectId: 'project-a', batchId }),
     { code: 'INVALID_RESPONSE' }
   );
+});
+
+test('gallery adapter uploads Prompt-redraw references through the isolated binary route', async () => {
+  const referenceId = `img-${'e'.repeat(64)}`;
+  const calls = [];
+  const adapter = new GalleryAdapter({
+    fetchImpl: async (url, init) => {
+      calls.push({ url, init });
+      return response({ ok: true, data: {
+        referenceId,
+        sourceName: 'lighting.png',
+        size: 68,
+        sha256: 'e'.repeat(64),
+        createdAt: '2026-08-19T02:03:04.000Z'
+      } });
+    }
+  });
+  const file = Object.assign(new Blob(['png']), { name: 'lighting.png' });
+  const uploaded = await adapter.uploadRevisionReference({ projectId: 'project-a', file });
+  assert.equal(uploaded.referenceId, referenceId);
+  assert.equal(calls[0].url, '/api/projects/project-a/gallery/revision-references');
+  assert.equal(calls[0].init.method, 'PUT');
+  assert.equal(calls[0].init.body, file);
+  assert.match(adapter.revisionReferenceContentUrl({
+    projectId: 'project-a', referenceId
+  }), /\/gallery\/revision-references\/img-[a-f0-9]{64}\/content/u);
+});
+
+test('gallery adapter reads and updates bounded gallery pool concurrency', async () => {
+  const calls = [];
+  const adapter = new GalleryAdapter({
+    fetchImpl: async (url, init) => {
+      calls.push([url, init.method, init.body ?? null]);
+      const configured = init.method === 'PUT' ? JSON.parse(init.body).concurrency : 3;
+      return response({ ok: true, data: { version: 1, configured, effective: configured } });
+    }
+  });
+  assert.equal((await adapter.getGalleryPoolConfig({ projectId: 'project-a' })).configured, 3);
+  assert.equal((await adapter.updateGalleryPoolConfig({ projectId: 'project-a', concurrency: 4 })).configured, 4);
+  assert.deepEqual(calls, [
+    ['/api/projects/project-a/gallery/pool-config', 'GET', null],
+    ['/api/projects/project-a/gallery/pool-config', 'PUT', JSON.stringify({ concurrency: 4 })]
+  ]);
+  await assert.rejects(adapter.updateGalleryPoolConfig({ projectId: 'project-a', concurrency: 0 }), {
+    code: 'INVALID_GALLERY_CONCURRENCY'
+  });
 });

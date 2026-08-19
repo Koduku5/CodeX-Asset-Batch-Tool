@@ -94,20 +94,36 @@ export const createGalleryRevisionBatchValidators = ({
     return result;
   };
   const validateRevisionBatchStatus = (value) => {
-    if (!exactKeys(value, [
+    const baseKeys = [
       'version', 'projectId', 'batchId', 'kind', 'status', 'reason', 'message', 'createdAt', 'updatedAt',
       'nextRetryAt', 'dispatchAttempts', 'canDispatch', 'canRedispatch', 'pending', 'active',
       'completed', 'failed', 'total'
-    ]) || value.version !== 1 || typeof value.canDispatch !== 'boolean'
+    ];
+    const hasPreparationRetry = Object.hasOwn(value ?? {}, 'canRetryPreparation')
+      || Object.hasOwn(value ?? {}, 'preparationFailed');
+    const hasConcurrency = Object.hasOwn(value ?? {}, 'concurrency');
+    const expectedKeys = [
+      ...baseKeys,
+      ...(hasPreparationRetry ? ['canRetryPreparation', 'preparationFailed'] : []),
+      ...(hasConcurrency ? ['concurrency'] : [])
+    ];
+    if (!exactKeys(value, expectedKeys) || value.version !== 1 || typeof value.canDispatch !== 'boolean'
       || typeof value.canRedispatch !== 'boolean') {
       fail('INVALID_RESPONSE', '返修批次状态无效');
+    }
+    const concurrency = hasConcurrency ? value.concurrency : { configured: 3, effective: 3 };
+    if (!exactKeys(concurrency, ['configured', 'effective'])
+      || !Number.isInteger(concurrency.configured) || concurrency.configured < 1 || concurrency.configured > 4
+      || !Number.isInteger(concurrency.effective) || concurrency.effective < 1
+      || concurrency.effective > concurrency.configured) {
+      fail('INVALID_RESPONSE', '返修批次有效并发状态无效');
     }
     const status = enumValue(value.status, statuses, 'status');
     const result = Object.freeze({
       version: 1,
       projectId: projectId(value.projectId),
       batchId: responseId(value.batchId, 'batchId', batchIdPattern),
-      kind: enumValue(value.kind, new Set(['revision', 'derivation']), 'kind'),
+      kind: enumValue(value.kind, new Set(['revision', 'prompt_redraw', 'derivation']), 'kind'),
       status,
       reason: enumValue(value.reason, reasons, 'reason'),
       message: boundedText(value.message, 'message', { max: 500, empty: true }),
@@ -117,13 +133,19 @@ export const createGalleryRevisionBatchValidators = ({
       dispatchAttempts: count(value.dispatchAttempts, 'dispatchAttempts'),
       canDispatch: value.canDispatch,
       canRedispatch: value.canRedispatch,
+      canRetryPreparation: hasPreparationRetry ? value.canRetryPreparation : false,
+      preparationFailed: hasPreparationRetry ? count(value.preparationFailed, 'preparationFailed') : 0,
+      concurrency: Object.freeze({ ...concurrency }),
       pending: count(value.pending, 'pending'),
       active: count(value.active, 'active'),
       completed: count(value.completed, 'completed'),
       failed: count(value.failed, 'failed'),
       total: count(value.total, 'total')
     });
-    if (result.pending + result.active + result.completed + result.failed !== result.total
+    if (typeof result.canRetryPreparation !== 'boolean'
+      || result.canRetryPreparation !== (result.preparationFailed > 0)
+      || result.preparationFailed > result.failed
+      || result.pending + result.active + result.completed + result.failed !== result.total
       || (result.canDispatch && !['queued', 'active'].includes(status))) {
       fail('INVALID_RESPONSE', '返修批次状态计数或派发标记无效');
     }

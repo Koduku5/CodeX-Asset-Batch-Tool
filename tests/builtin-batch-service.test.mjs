@@ -40,7 +40,7 @@ const makeFixture = async () => {
   }];
   const runtime = {
     makeBuiltinRouteFingerprintsBySheet: (batch) => Object.fromEntries(batch.enabledSheets.map((sheet) => [sheet, 'c'.repeat(64)])),
-    validateBuiltinPromptPreset: (preset) => preset.version === 7,
+    validateBuiltinPromptPreset: (preset) => preset.version === 8,
     builtinPromptPresetMatchesCatalog: () => true,
     makeBuiltinPromptSpec: (_definition, _preset, item) => ({ status: 'configured', message: '', sheetName: item.sheetName }),
     makeCustomFieldSchemaFingerprint: (labels) => `${labels.length}`.padStart(64, '0')
@@ -59,7 +59,7 @@ const makeFixture = async () => {
   return { root, projects, references, service };
 };
 
-test('builtin batch configuration writes a valid v7 preset only inside the selected project', async (t) => {
+test('builtin batch configuration writes a valid v8 preset with normal-worker concurrency only inside the selected project', async (t) => {
   const fixture = await makeFixture();
   t.after(() => rm(fixture.root, { recursive: true, force: true }));
   const request = makeRequest();
@@ -71,7 +71,8 @@ test('builtin batch configuration writes a valid v7 preset only inside the selec
   assert.equal(Object.hasOwn(summary, 'promptOverridesBySheet'), false);
 
   const preset = JSON.parse(await readFile(join(fixture.projects.get('project-a'), 'cache', 'screenplay', '内置提示词预设.json'), 'utf8'));
-  assert.equal(preset.version, 7);
+  assert.equal(preset.version, 8);
+  assert.equal(preset.builtinConcurrency, 3);
   assert.equal(preset.promptPresetId, 'workspace');
   assert.equal(preset.referencesBySheet['场景'][0].path, fixture.references[0].path);
   assert.equal(preset.promptOverridesBySheet['场景'].routeMode, 'reference');
@@ -80,6 +81,47 @@ test('builtin batch configuration writes a valid v7 preset only inside the selec
   const loaded = await fixture.service.readPreset({ projectId: 'project-a' });
   assert.equal(loaded.styleId, 'cg');
   assert.deepEqual(loaded.selectedReferenceIdsBySheet['场景'], [fixture.references[0].referenceId]);
+});
+
+test('builtin batch configuration accepts a custom positive generation limit and rejects values above the queue bound', async (t) => {
+  const fixture = await makeFixture();
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const custom = makeRequest();
+  custom.generationLimit = 37;
+  const saved = await fixture.service.savePreset({ projectId: 'project-a', configuration: custom });
+  assert.equal(saved.generationLimit, 37);
+  const excessive = makeRequest();
+  excessive.generationLimit = 100_001;
+  await assert.rejects(
+    fixture.service.savePreset({ projectId: 'project-a', configuration: excessive }),
+    (error) => error instanceof BuiltinBatchServiceError && error.code === 'INVALID_GENERATION_LIMIT'
+  );
+});
+
+test('reclassification invalidates only cache entries from the selected categories', async (t) => {
+  const fixture = await makeFixture();
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const request = makeRequest();
+  request.enabledSheets = ['角色'];
+  await fixture.service.savePreset({ projectId: 'project-a', configuration: request });
+  const checkpoint = join(
+    fixture.projects.get('project-a'), 'cache', 'screenplay', '.提示词分支分类.checkpoint.json'
+  );
+  const assignment = (key) => ({ key, selectedConditionModuleIds: [], placeholderValues: [] });
+  await writeFile(checkpoint, JSON.stringify({
+    version: 2,
+    catalogFingerprint: 'a'.repeat(64),
+    conditionRegistryFingerprint: 'b'.repeat(64),
+    items: [
+      { key: '角色:CHAR-001', classificationFingerprint: 'c'.repeat(64), assignment: assignment('角色:CHAR-001') },
+      { key: '场景:SCENE-001', classificationFingerprint: 'd'.repeat(64), assignment: assignment('场景:SCENE-001') }
+    ]
+  }), 'utf8');
+
+  const result = await fixture.service.invalidateClassificationCache({ projectId: 'project-a' });
+  assert.deepEqual(result, { invalidatedCount: 1, enabledSheets: ['角色'] });
+  const cached = JSON.parse(await readFile(checkpoint, 'utf8'));
+  assert.deepEqual(cached.items.map(({ key }) => key), ['场景:SCENE-001']);
 });
 
 test('builtin batch configuration rejects cross-style references, weak visual unification and unknown fields', async (t) => {

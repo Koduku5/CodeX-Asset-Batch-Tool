@@ -1,4 +1,4 @@
-import { lstat, mkdir, readFile, realpath } from 'node:fs/promises';
+import { lstat, mkdir, readFile, realpath, rm } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 import { writeJsonFileAtomic } from './storage/atomic-json-file.mjs';
@@ -8,12 +8,15 @@ import {
   resolveProjectStorageOwnerRoot
 } from './project-storage/layout.mjs';
 import { screenplayStoragePaths } from '../../engine/scripts/lib/project-storage-layout.mjs';
+import { classificationCheckpointPath } from './prompt-branch-classification/recovery.mjs';
 
-export const BUILTIN_BATCH_REQUEST_VERSION = 1;
+export const BUILTIN_BATCH_REQUEST_VERSION = 2;
 export const BUILTIN_BATCH_DRAFT_VERSION = 1;
 const STYLE_IDS = Object.freeze(['anime', 'cg', 'live-action']);
 const SHEET_NAMES = Object.freeze(['角色', '生物', '群演', '场景', '道具']);
-const GENERATION_LIMITS = Object.freeze([5, 0, 10]);
+const MAX_GENERATION_LIMIT = 100_000;
+const validGenerationLimit = (value) => Number.isSafeInteger(value)
+  && value >= 0 && value <= MAX_GENERATION_LIMIT;
 const REFERENCE_MODE_MAP = Object.freeze({
   style: 'style',
   'visual-consistency': 'visual_consistency',
@@ -120,16 +123,28 @@ const normalizeEnabledSheets = (value) => {
 };
 
 const normalizeRequest = (value) => {
-  if (!exactKeys(value, [
+  const legacy = value?.version === 1;
+  if (!(legacy
+    ? exactKeys(value, [
+      'version', 'promptPresetId', 'styleId', 'generationLimit', 'enabledSheets', 'referenceModeBySheet',
+      'referenceIdsBySheet', 'promptOverridesBySheet'
+    ])
+    : exactKeys(value, [
     'version', 'promptPresetId', 'styleId', 'generationLimit', 'enabledSheets', 'referenceModeBySheet',
-    'referenceIdsBySheet', 'promptOverridesBySheet'
-  ])) fail('INVALID_BATCH_REQUEST', '批次配置字段不完整或包含未知字段');
-  if (value.version !== BUILTIN_BATCH_REQUEST_VERSION) fail('INVALID_BATCH_VERSION', '批次请求版本不受支持');
+    'referenceIdsBySheet', 'promptOverridesBySheet', 'builtinConcurrency'
+  ]))) fail('INVALID_BATCH_REQUEST', '批次配置字段不完整或包含未知字段');
+  if (![1, BUILTIN_BATCH_REQUEST_VERSION].includes(value.version)) fail('INVALID_BATCH_VERSION', '批次请求版本不受支持');
   if (typeof value.promptPresetId !== 'string' || value.promptPresetId.length > 160 || !PROMPT_PRESET_ID_PATTERN.test(value.promptPresetId)) {
     fail('INVALID_PROMPT_PRESET', '提示词预设 ID 无效');
   }
   if (!STYLE_SET.has(value.styleId)) fail('INVALID_BATCH_STYLE', '制作风格无效');
-  if (!GENERATION_LIMITS.includes(value.generationLimit)) fail('INVALID_GENERATION_LIMIT', '本次出图数量无效');
+  if (!validGenerationLimit(value.generationLimit)) {
+    fail('INVALID_GENERATION_LIMIT', `本次出图数量必须为 0（全部）或 1 至 ${MAX_GENERATION_LIMIT} 的整数`);
+  }
+  const builtinConcurrency = legacy ? 3 : value.builtinConcurrency;
+  if (!Number.isInteger(builtinConcurrency) || builtinConcurrency < 1 || builtinConcurrency > 4) {
+    fail('INVALID_BUILTIN_CONCURRENCY', '内置 ImageGen 并发必须为 1 至 4');
+  }
   const enabledSheets = normalizeEnabledSheets(value.enabledSheets);
   validateFullSheetObject(value.referenceModeBySheet, '参考图方式');
   validateFullSheetObject(value.referenceIdsBySheet, '参考图选择');
@@ -166,6 +181,7 @@ const normalizeRequest = (value) => {
     promptPresetId: value.promptPresetId,
     styleId: value.styleId,
     generationLimit: value.generationLimit,
+    builtinConcurrency,
     enabledSheets,
     referenceModeBySheet,
     referenceIdsBySheet,
@@ -233,6 +249,7 @@ const publicPresetSummary = (preset, referenceEntries = []) => {
     confirmedAt: preset.confirmedAt,
     styleId: preset.styleId,
     generationLimit: preset.generationLimit,
+    builtinConcurrency: preset.builtinConcurrency ?? 3,
     enabledSheets: [...preset.enabledSheets],
     referenceCountsBySheet: Object.fromEntries(SHEET_NAMES.map((sheetName) => [sheetName, preset.referencesBySheet[sheetName].length])),
     selectedReferenceIdsBySheet: Object.fromEntries(SHEET_NAMES.map((sheetName) => [
@@ -323,6 +340,7 @@ export function createBuiltinBatchService({
       promptPresetId: request.promptPresetId,
       styleId: request.styleId,
       generationLimit: request.generationLimit,
+      builtinConcurrency: request.builtinConcurrency,
       enabledSheets: request.enabledSheets,
       referencesBySheet,
       referenceModeBySheet: request.referenceModeBySheet,
@@ -333,7 +351,7 @@ export function createBuiltinBatchService({
       runtime.makeCustomFieldSchemaFingerprint(promptOverridesBySheet[sheetName].customFieldLabels ?? [])
     ]));
     const preset = {
-      version: 7,
+      version: 8,
       catalogFingerprint: makeCatalogFingerprint(catalog),
       routeFingerprintsBySheet: runtime.makeBuiltinRouteFingerprintsBySheet(base, catalog),
       confirmedAt: clock().toISOString(),
@@ -378,6 +396,37 @@ export function createBuiltinBatchService({
       fail('BUILTIN_PRESET_INVALID', '当前项目的批次预设无法读取', { status: 409, cause: error });
     }
   };
+
+  const invalidateClassificationCache = ({ projectId }) => withProjectWrite(projectId, async () => {
+    const preset = await readPreset({ projectId });
+    if (!preset) fail('BUILTIN_PRESET_REQUIRED', '请先保存当前内置出图批次', { status: 409 });
+    const projectRoot = await canonicalProjectRoot(rootFromResolution(await resolveProjectRoot(projectId)));
+    const cacheRoot = await resolveProjectScreenplayRoot(projectRoot, { create: true });
+    const target = classificationCheckpointPath(cacheRoot);
+    if (!isInside(projectRoot, target)) fail('PROJECT_ROOT_UNSAFE', '提示词分支缓存路径不安全', { status: 409 });
+    let info;
+    try { info = await lstat(target); } catch (error) {
+      if (error?.code === 'ENOENT') return { invalidatedCount: 0, enabledSheets: [...preset.enabledSheets] };
+      throw error;
+    }
+    if (!info.isFile() || info.isSymbolicLink() || info.size > 64 * 1024 * 1024) {
+      fail('CLASSIFICATION_CACHE_UNSAFE', '提示词分支缓存文件不安全', { status: 409 });
+    }
+    let document;
+    try { document = JSON.parse(await readFile(target, 'utf8')); } catch {
+      await rm(target, { force: true });
+      return { invalidatedCount: 0, enabledSheets: [...preset.enabledSheets] };
+    }
+    if (document?.version !== 2 || !Array.isArray(document.items)) {
+      await rm(target, { force: true });
+      return { invalidatedCount: 0, enabledSheets: [...preset.enabledSheets] };
+    }
+    const selected = new Set(preset.enabledSheets);
+    const retained = document.items.filter((item) => !selected.has(String(item?.key ?? '').split(':', 1)[0]));
+    const invalidatedCount = document.items.length - retained.length;
+    await writeJsonFileAtomic(target, { ...document, items: retained });
+    return { invalidatedCount, enabledSheets: [...preset.enabledSheets] };
+  });
 
   const readDraftFileAt = async (projectRoot, ownerRoot) => {
     const target = join(ownerRoot, BATCH_DRAFT_FILENAME);
@@ -451,5 +500,7 @@ export function createBuiltinBatchService({
     };
   });
 
-  return Object.freeze({ savePreset, readPreset, saveDraft, readDraft });
+  return Object.freeze({
+    savePreset, readPreset, invalidateClassificationCache, saveDraft, readDraft
+  });
 }

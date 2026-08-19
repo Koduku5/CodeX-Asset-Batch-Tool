@@ -72,6 +72,8 @@ export {
 export {
   ASSET_ID_PATTERNS,
   BUILTIN_GENERATION_LIMITS,
+  MAX_BUILTIN_GENERATION_LIMIT,
+  isBuiltinGenerationLimit,
   BUILTIN_PROMPT_FIELD_ORDER,
   BUILTIN_REFERENCE_MODE_IDS,
   CUSTOM_INPUT_IMAGES_MARKER,
@@ -114,3 +116,5 @@ export {
 export {
   makeCustomFieldSchemaFingerprint,
 } from "./pipeline-runtime/prompt-fields.mjs";
+
+export { assertStableProjectRootIdentity, readStableProjectRootIdentity } from "./pipeline-runtime/project-root-identity.mjs";

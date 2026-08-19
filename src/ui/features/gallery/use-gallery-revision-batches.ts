@@ -5,7 +5,7 @@ import type {
   GalleryNotify,
   GalleryRevisionBatchStatus,
 } from "@/features/gallery/gallery-types"
-import { safeMessage } from "@/features/workbench/workbench-utils"
+import { safeMessage } from "@/lib/error-message"
 
 const ACTIVE_POLL_MS = 2_500
 const IDLE_POLL_MS = 30_000
@@ -50,33 +50,49 @@ export function useGalleryRevisionBatches({
   activeProjectId.current = projectId
   const inFlight = React.useRef(new Set<string>())
   const localAttempts = React.useRef(new Map<string, LocalAttempt>())
+  const refreshInFlight = React.useRef<{
+    projectId: string
+    promise: Promise<readonly GalleryRevisionBatchStatus[]>
+  } | null>(null)
 
-  const refresh = React.useCallback(async ({ quiet = false } = {}) => {
-    if (!projectId || activeProjectId.current !== projectId) return []
+  const refresh = React.useCallback(({ quiet = false } = {}) => {
+    if (!projectId || activeProjectId.current !== projectId) {
+      return Promise.resolve<readonly GalleryRevisionBatchStatus[]>([])
+    }
     const requestProjectId = projectId
     const context = contextVersion.current
-    const request = ++requestVersion.current
     if (!quiet) setLoading(true)
-    try {
-      const result = await adapter.listRevisionBatches({ projectId })
-      if (context === contextVersion.current && request === requestVersion.current
-        && activeProjectId.current === requestProjectId) {
-        setBatches(result.batches)
-        setError("")
-      }
-      return result.batches
-    } catch (loadError) {
-      if (context === contextVersion.current && request === requestVersion.current
-        && activeProjectId.current === requestProjectId) {
-        setError(safeMessage(loadError, "返修批次状态读取失败"))
-      }
-      return []
-    } finally {
-      if (context === contextVersion.current && request === requestVersion.current
+    let operation = refreshInFlight.current
+    if (!operation || operation.projectId !== requestProjectId) {
+      const request = ++requestVersion.current
+      const promise = adapter.listRevisionBatches({ projectId }).then((result) => {
+        if (context === contextVersion.current && request === requestVersion.current
+          && activeProjectId.current === requestProjectId) {
+          setBatches(result.batches)
+          setError("")
+        }
+        return result.batches
+      }).catch((loadError) => {
+        if (context === contextVersion.current && request === requestVersion.current
+          && activeProjectId.current === requestProjectId) {
+          setError(safeMessage(loadError, "返修批次状态读取失败"))
+        }
+        return []
+      }).finally(() => {
+        if (refreshInFlight.current?.projectId === requestProjectId
+          && request === requestVersion.current) {
+          refreshInFlight.current = null
+        }
+      })
+      operation = { projectId: requestProjectId, promise }
+      refreshInFlight.current = operation
+    }
+    return operation.promise.finally(() => {
+      if (context === contextVersion.current
         && activeProjectId.current === requestProjectId && !quiet) {
         setLoading(false)
       }
-    }
+    })
   }, [adapter, projectId])
 
   React.useEffect(() => {
@@ -84,6 +100,7 @@ export function useGalleryRevisionBatches({
     requestVersion.current += 1
     inFlight.current.clear()
     localAttempts.current.clear()
+    refreshInFlight.current = null
     setBatches([])
     setError("")
     setLoading(false)
@@ -91,26 +108,43 @@ export function useGalleryRevisionBatches({
     if (projectId) void refresh()
   }, [projectId, refresh])
 
+  const hasActiveBatches = batches.some((batch) =>
+    !isTerminal(batch) && batch.reason !== "manual_handoff")
+
   React.useEffect(() => {
     if (!projectId) return
-    const hasActive = batches.some((batch) => !isTerminal(batch))
-    if (!open && !hasActive && !error) return
+    if (!open && !hasActiveBatches && !error) return
     let stopped = false
+    let polling = false
     let timer: number | null = null
+
     const schedule = () => {
-      if (stopped) return
+      if (stopped || polling || timer !== null) return
       const delay = typeof document !== "undefined" && document.visibilityState === "hidden"
         ? HIDDEN_POLL_MS
-        : hasActive ? ACTIVE_POLL_MS : IDLE_POLL_MS
-      timer = window.setTimeout(async () => {
-        await refresh({ quiet: true })
-        schedule()
+        : hasActiveBatches ? ACTIVE_POLL_MS : IDLE_POLL_MS
+      timer = window.setTimeout(() => {
+        timer = null
+        void poll()
       }, delay)
     }
+    const poll = async () => {
+      if (stopped || polling) return
+      polling = true
+      try {
+        await refresh({ quiet: true })
+      } finally {
+        polling = false
+        schedule()
+      }
+    }
     const onVisibility = () => {
-      if (timer !== null) window.clearTimeout(timer)
-      if (document.visibilityState === "visible") void refresh({ quiet: true })
-      schedule()
+      if (timer !== null) {
+        window.clearTimeout(timer)
+        timer = null
+      }
+      if (document.visibilityState === "visible") void poll()
+      else schedule()
     }
     schedule()
     document.addEventListener("visibilitychange", onVisibility)
@@ -119,7 +153,7 @@ export function useGalleryRevisionBatches({
       if (timer !== null) window.clearTimeout(timer)
       document.removeEventListener("visibilitychange", onVisibility)
     }
-  }, [batches, error, open, projectId, refresh])
+  }, [error, hasActiveBatches, open, projectId, refresh])
 
   const dispatchBatch = React.useCallback(async (
     batch: GalleryRevisionBatchStatus,
@@ -150,7 +184,14 @@ export function useGalleryRevisionBatches({
         failures: 0,
         retryAt: Number.POSITIVE_INFINITY,
       })
-      if (manual) notify("返修批次已重新派发")
+      if (!handoff.sessionDispatched) {
+        notify(
+          handoff.codexOpened
+            ? "自动派发未完成；返修交接指令已复制，请在已打开的 Codex 新任务中粘贴"
+            : "自动派发未完成；返修交接指令已复制，请手动打开 Codex 并粘贴",
+          "warning",
+        )
+      } else if (manual) notify("返修批次已重新派发")
       await refresh({ quiet: true })
       return true
     } catch (dispatchError) {
@@ -183,9 +224,59 @@ export function useGalleryRevisionBatches({
   }, [batches, dispatchBatch])
 
   const retryBatch = React.useCallback(async (batch: GalleryRevisionBatchStatus) => {
+    if (batch.canRetryPreparation) {
+      if (!projectId) return false
+      if (inFlight.current.has(batch.batchId)) return false
+      inFlight.current.add(batch.batchId)
+      setDispatchingIds((current) => new Set(current).add(batch.batchId))
+      try {
+        const result = await adapter.retryRevisionPreparation({ projectId, batchId: batch.batchId })
+        notify(`已重新准备 ${result.restarted} 个 Prompt 重绘项目`)
+        await refresh({ quiet: true })
+        return true
+      } catch (retryError) {
+        notify(safeMessage(retryError, "Prompt 重绘重新准备失败"), "error")
+        return false
+      } finally {
+        inFlight.current.delete(batch.batchId)
+        setDispatchingIds((current) => {
+          const next = new Set(current)
+          next.delete(batch.batchId)
+          return next
+        })
+      }
+    }
     localAttempts.current.delete(batch.batchId)
     return dispatchBatch(batch, { manual: true })
-  }, [dispatchBatch])
+  }, [adapter, dispatchBatch, notify, projectId, refresh])
+
+  const recoverBatch = React.useCallback(async (batch: GalleryRevisionBatchStatus) => {
+    if (!projectId || batch.projectId !== projectId || inFlight.current.has(batch.batchId)) return false
+    const context = contextVersion.current
+    const requestProjectId = projectId
+    inFlight.current.add(batch.batchId)
+    setDispatchingIds((current) => new Set(current).add(batch.batchId))
+    try {
+      await adapter.recoverRevision({ projectId, batchId: batch.batchId })
+      notify("已恢复图库任务状态；未完成项目会按原槽位重新派发")
+      await refresh({ quiet: true })
+      return true
+    } catch (recoveryError) {
+      if (context === contextVersion.current && activeProjectId.current === requestProjectId) {
+        notify(safeMessage(recoveryError, "回收卡住的图库会话失败"), "error")
+      }
+      return false
+    } finally {
+      inFlight.current.delete(batch.batchId)
+      if (context === contextVersion.current && activeProjectId.current === requestProjectId) {
+        setDispatchingIds((current) => {
+          const next = new Set(current)
+          next.delete(batch.batchId)
+          return next
+        })
+      }
+    }
+  }, [adapter, notify, projectId, refresh])
 
   return {
     batches,
@@ -193,6 +284,7 @@ export function useGalleryRevisionBatches({
     error,
     loading,
     refresh,
+    recoverBatch,
     retryBatch,
   }
 }

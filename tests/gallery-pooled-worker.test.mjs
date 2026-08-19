@@ -1,0 +1,267 @@
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { promisify } from 'node:util';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+import {
+  readProjectRootIdentity,
+  readRevisionSourceSnapshot
+} from '../engine/scripts/lib/image-revision/file-contracts.mjs';
+import {
+  getImageRevisionPaths,
+  resolveRevisionSourcePath
+} from '../engine/scripts/lib/image-revision/paths.mjs';
+import { readImageRevisionProgress } from '../engine/scripts/lib/image-revision/progress-contracts.mjs';
+import {
+  completePooledImageRevisionWorker,
+  recoverPooledImageRevisionBatch
+} from '../engine/scripts/lib/image-revision/pooled-worker.mjs';
+import { enqueueImageRevisionBatch } from '../engine/scripts/lib/image-revision/queue-store.mjs';
+import { writeImagegenPoolConfig } from '../engine/scripts/lib/imagegen-pool-config.mjs';
+
+const execFileAsync = promisify(execFile);
+const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const workerScript = path.join(repositoryRoot, 'engine', 'scripts', 'pipeline', 'imagegen_worker.mjs');
+const PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+  'base64'
+);
+
+const runWorker = async (root, command, common, additional = [], env = {}) => {
+  const { stdout } = await execFileAsync(process.execPath, [
+    workerScript,
+    root,
+    'gallery',
+    command,
+    ...common,
+    ...additional
+  ], { cwd: repositoryRoot, encoding: 'utf8', env: { ...process.env, ...env } });
+  return JSON.parse(stdout);
+};
+
+test('gallery pool claims without duplicates and lowers only its effective concurrency on throttling', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'ka-gallery-pool-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const paths = getImageRevisionPaths(root);
+  const sourceRecords = [];
+  for (let index = 1; index <= 4; index += 1) {
+    const assetId = `PROP-00${index}-EP1`;
+    const sourcePath = `输出/资产图/道具/${assetId}_道具.png`;
+    const absolute = path.join(root, ...sourcePath.split('/'));
+    await mkdir(path.dirname(absolute), { recursive: true });
+    await writeFile(absolute, PNG);
+    const source = resolveRevisionSourcePath(paths, sourcePath);
+    const snapshot = await readRevisionSourceSnapshot(paths, source);
+    sourceRecords.push({ assetId, sourcePath, snapshot });
+  }
+  const projectRootIdentity = await readProjectRootIdentity(paths);
+  const batchId = `rev-batch-${'b'.repeat(32)}`;
+  await enqueueImageRevisionBatch({
+    skillRoot: root,
+    batchId,
+    requests: sourceRecords.map(({ assetId, sourcePath, snapshot }, index) => ({
+      assetKey: `props:${assetId}`,
+      assetId,
+      assetName: `道具 ${index + 1}`,
+      assetType: 'props',
+      parentImageId: `img-${String(index + 1).repeat(64)}`,
+      sourcePath,
+      sourceSha256: snapshot.sha256,
+      sourceSize: snapshot.size,
+      projectRootIdentity,
+      basePrompt: `道具 ${index + 1} 的原始提示词`,
+      revisionInstruction: '只调整材质，不改变构图'
+    }))
+  });
+
+  const executionId = `execution-${'c'.repeat(32)}`;
+  const commonFor = (slot, id = executionId) => [
+    '--execution-id', id,
+    '--batch-id', batchId,
+    '--slot', String(slot),
+    '--concurrency', '3'
+  ];
+  const claims = await Promise.all([1, 2, 3].map((slot) => (
+    runWorker(root, 'start', commonFor(slot))
+  )));
+  assert.equal(new Set(claims.map((claim) => claim.claimId)).size, 3);
+  assert.equal(new Set(claims.map((claim) => claim.assetName)).size, 3);
+  assert.equal(claims.every((claim) => claim.done === false), true);
+  assert.equal(claims.every((claim) => claim.imagegenRequest.prompt.includes('只调整材质')), true);
+
+  const resumed = await runWorker(root, 'start', commonFor(1));
+  assert.equal(resumed.claimId, claims[0].claimId);
+  const blocked = await runWorker(root, 'start', commonFor(1, `execution-${'d'.repeat(32)}`));
+  assert.deepEqual(blocked, { done: true, busy: true });
+
+  const codexRoot = path.join(root, 'codex-home');
+  const sessionId = '019f7d28-1b8c-7de1-a6ed-a317330fe8b9';
+  const callId = 'exec-0d65b63d-8925-47b4-b695-fbf755f502d8';
+  const generatedPath = path.join(codexRoot, 'generated_images', sessionId, `${callId}.png`);
+  await mkdir(path.dirname(generatedPath), { recursive: true });
+  await writeFile(generatedPath, PNG);
+  const sessionPath = path.join(codexRoot, 'sessions', '2026', `${sessionId}.jsonl`);
+  await mkdir(path.dirname(sessionPath), { recursive: true });
+  await writeFile(sessionPath, `${JSON.stringify({
+    timestamp: '2026-08-19T01:02:03.000Z',
+    type: 'event_msg',
+    payload: {
+      type: 'image_generation_end',
+      status: 'completed',
+      call_id: callId,
+      saved_path: generatedPath,
+      revised_prompt: 'ImageGen 实际使用的返修提示词'
+    }
+  })}\n`, 'utf8');
+  const completed = await runWorker(root, 'complete-and-next', commonFor(1), [
+    '--generated-path', generatedPath
+  ], { CODEX_HOME: codexRoot });
+  assert.equal(completed.completed.claimId, claims[0].claimId);
+  assert.equal(completed.next.done, false);
+  const completedState = Object.values((await readImageRevisionProgress(paths)).items)
+    .find((state) => state.status === 'completed');
+  assert.ok(completedState);
+  const galleryReceipt = JSON.parse(await readFile(
+    path.resolve(root, ...completedState.galleryReceiptPath.split('/')),
+    'utf8'
+  ));
+  assert.equal(galleryReceipt.usedPrompt, 'ImageGen 实际使用的返修提示词');
+
+  await writeImagegenPoolConfig(paths.poolConfigPath, 2);
+  const retried = await runWorker(root, 'fail-and-next', commonFor(2), [
+    '--error-code', 'SERVICE_BUSY'
+  ]);
+  assert.equal(retried.failed.claimId, claims[1].claimId);
+  assert.deepEqual(retried.next, {
+    done: true,
+    busy: true,
+    throttled: true,
+    effectiveConcurrency: 1,
+    configuredConcurrency: 2
+  });
+
+  const progress = await readImageRevisionProgress(paths);
+  const states = Object.values(progress.items);
+  assert.equal(states.filter((state) => state.status === 'generating').length, 2);
+  assert.equal(states.filter((state) => state.status === 'completed').length, 1);
+  assert.equal(states.filter((state) => state.status === 'failed').length, 1);
+  assert.equal(states.some((state) => state.status === 'failed' && state.retryable === true), true);
+  const poolState = JSON.parse(await readFile(paths.poolStatePath, 'utf8'));
+  assert.equal(poolState.configuredConcurrency, 2);
+  assert.equal(poolState.effectiveConcurrency, 1);
+});
+
+test('server recovery revokes unstaged claims and atomically adopts a fully staged completion', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'ka-gallery-orphan-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const paths = getImageRevisionPaths(root);
+  const assetId = 'PROP-099-EP1';
+  const sourcePath = `输出/资产图/道具/${assetId}_道具.png`;
+  const absolute = path.join(root, ...sourcePath.split('/'));
+  await mkdir(path.dirname(absolute), { recursive: true });
+  await writeFile(absolute, PNG);
+  const source = resolveRevisionSourcePath(paths, sourcePath);
+  const snapshot = await readRevisionSourceSnapshot(paths, source);
+  const projectRootIdentity = await readProjectRootIdentity(paths);
+  const batchId = `rev-batch-${'e'.repeat(32)}`;
+  await enqueueImageRevisionBatch({
+    skillRoot: root,
+    batchId,
+    requests: [{
+      assetKey: `props:${assetId}`,
+      assetId,
+      assetName: '失联会话测试道具',
+      assetType: 'props',
+      parentImageId: `img-${'f'.repeat(64)}`,
+      sourcePath,
+      sourceSha256: snapshot.sha256,
+      sourceSize: snapshot.size,
+      projectRootIdentity,
+      basePrompt: '不会展示给用户的最终提示词',
+      revisionInstruction: '修复边缘'
+    }]
+  });
+  const executionId = `execution-${'a'.repeat(32)}`;
+  const common = [
+    '--execution-id', executionId,
+    '--batch-id', batchId,
+    '--slot', '1',
+    '--concurrency', '1'
+  ];
+  const claimed = await runWorker(root, 'start', common);
+  assert.equal(claimed.done, false);
+  const recovered = await recoverPooledImageRevisionBatch({ root, batchId });
+  assert.deepEqual(recovered.revoked.length, 1);
+  const progress = await readImageRevisionProgress(paths);
+  const state = Object.values(progress.items)[0];
+  assert.ok(state);
+  assert.equal(state.status, 'failed');
+  assert.equal(state.error, 'IMAGEGEN_WORKER_ORPHANED');
+  assert.equal(state.attempts, 1);
+  assert.equal(state.retryable, true);
+  await assert.rejects(
+    runWorker(root, 'fail-and-next', common, ['--error-code', 'SERVICE_BUSY']),
+    /没有可失败的 claim/u
+  );
+  const replacement = await runWorker(root, 'start', [
+    '--execution-id', `execution-${'b'.repeat(32)}`,
+    '--batch-id', batchId,
+    '--slot', '1',
+    '--concurrency', '1'
+  ]);
+  assert.equal(replacement.done, false);
+  assert.equal(replacement.attempts, 2);
+
+  const replacementProgress = await readImageRevisionProgress(paths);
+  const replacementEntry = Object.entries(replacementProgress.items)
+    .find(([, current]) => current.workerReceiptNonce === replacement.claimId);
+  assert.ok(replacementEntry);
+  const [replacementImageId, replacementState] = replacementEntry;
+  const codexRoot = path.join(root, 'late-codex-home');
+  const sessionId = '019f7d28-1b8c-7de1-a6ed-a317330fe8b9';
+  const callId = 'exec-0d65b63d-8925-47b4-b695-fbf755f502d8';
+  const generatedPath = path.join(codexRoot, 'generated_images', sessionId, `${callId}.png`);
+  await mkdir(path.dirname(generatedPath), { recursive: true });
+  await writeFile(generatedPath, PNG);
+  const sessionRoot = path.join(codexRoot, 'sessions');
+  await mkdir(sessionRoot, { recursive: true });
+  await writeFile(path.join(sessionRoot, `${sessionId}.jsonl`), `${JSON.stringify({
+    timestamp: '2026-08-19T02:03:04.000Z',
+    type: 'event_msg',
+    payload: {
+      type: 'image_generation_end',
+      status: 'completed',
+      call_id: callId,
+      saved_path: generatedPath,
+      revised_prompt: '这份迟到结果不得进入图库'
+    }
+  })}\n`, 'utf8');
+  let recoveryDuringCommit = null;
+  await assert.rejects(
+    completePooledImageRevisionWorker({
+      root,
+      executionId: `execution-${'b'.repeat(32)}`,
+      batchId,
+      slot: 1,
+      concurrency: 1,
+      generatedPath,
+      generatedImageRoot: path.join(codexRoot, 'generated_images'),
+      sessionRoots: [sessionRoot],
+      maybeFault: async (phase) => {
+        if (phase !== 'before_final_commit') return;
+        recoveryDuringCommit = await recoverPooledImageRevisionBatch({ root, batchId });
+      }
+    }),
+    /完成提交时槽位 claim 已变化/u
+  );
+  assert.deepEqual(recoveryDuringCommit?.revoked, []);
+  assert.deepEqual(recoveryDuringCommit?.completed, [replacementImageId]);
+  const finalOutput = path.resolve(root, ...replacementState.outputPath.split('/'));
+  assert.equal((await stat(finalOutput)).isFile(), true);
+  assert.equal((await stat(path.join(paths.galleryReceiptRoot, `${replacementImageId}.json`))).isFile(), true);
+  assert.equal((await readImageRevisionProgress(paths)).items[replacementImageId].status, 'completed');
+});

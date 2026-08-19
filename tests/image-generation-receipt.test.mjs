@@ -40,6 +40,8 @@ import {
   makeImagegenPromptEvidence,
   writeImagegenPromptEvidence,
 } from "../engine/scripts/lib/imagegen-prompt-evidence.mjs";
+import { runImageGenerationWorkerCommand } from "../engine/scripts/lib/image-job/pooled-worker.mjs";
+import { recoverCommittingPooledGenerationClaims } from "../engine/scripts/lib/image-job/pooled-finalization.mjs";
 
 const execFileAsync = promisify(execFile);
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -56,6 +58,13 @@ const updateScript = path.join(
   "scripts",
   "pipeline",
   "update_image_progress.mjs",
+);
+const pooledWorkerScript = path.join(
+  repositoryRoot,
+  "engine",
+  "scripts",
+  "pipeline",
+  "imagegen_worker.mjs",
 );
 const definitionSource = path.join(
   repositoryRoot,
@@ -206,6 +215,183 @@ const runJson = async (script, args) => {
   });
   return JSON.parse(stdout);
 };
+
+const preparePooledProject = async ({ project, finalPrompt, executionId }) => {
+  const queuePath = path.join(project.root, "cache", "出图队列.json");
+  const queue = JSON.parse(await readFile(queuePath, "utf8"));
+  queue.version = 5;
+  queue.activeScope = {
+    version: 1,
+    enabledSheets: ["角色"],
+    itemKeys: [project.item.key],
+  };
+  queue.items[0].builtinRequest = {
+    version: 1,
+    prompt: finalPrompt,
+    promptFingerprint: sha256(JSON.stringify({ version: 1, prompt: finalPrompt })),
+    referenceSnapshots: [],
+  };
+  await writeJson(queuePath, queue);
+  await acquireProjectExecutionLease(path.join(project.root, "cache"), {
+    executionId,
+    owner: "builtin-imagegen",
+    state: "prepared",
+    phase: "generation",
+    label: "等待内置 ImageGen 接管",
+    startedAt: new Date().toISOString(),
+    expiresAt: new Date(Date.now() + 5 * 60 * 1000).toISOString(),
+  });
+  return { queue, queuePath };
+};
+
+const writeGeneratedEvent = async ({ projectRoot, prompt, directory = "late-codex-home" }) => {
+  const codexRoot = path.join(projectRoot, directory);
+  const sessionId = "019f7d28-1b8c-7de1-a6ed-a317330fe8b9";
+  const callId = "exec-0d65b63d-8925-47b4-b695-fbf755f502d8";
+  const generatedImageRoot = path.join(codexRoot, "generated_images");
+  const generatedPath = path.join(generatedImageRoot, sessionId, `${callId}.png`);
+  await mkdir(path.dirname(generatedPath), { recursive: true });
+  await writeFile(generatedPath, PNG);
+  const sessionRoot = path.join(codexRoot, "sessions");
+  await mkdir(sessionRoot, { recursive: true });
+  await writeFile(path.join(sessionRoot, `${sessionId}.jsonl`), `${JSON.stringify({
+    timestamp: "2026-08-19T02:03:04.000Z",
+    type: "event_msg",
+    payload: {
+      type: "image_generation_end",
+      status: "completed",
+      call_id: callId,
+      saved_path: generatedPath,
+      revised_prompt: prompt,
+    },
+  })}\n`, "utf8");
+  return { generatedImageRoot, generatedPath, sessionRoots: [sessionRoot] };
+};
+
+test("pooled generation worker claims and retries through the thin CLI", async (t) => {
+  const project = await makeProject();
+  t.after(() => rm(project.root, { recursive: true, force: true }));
+  const finalPrompt = "immutable pooled ImageGen prompt";
+  const executionId = `execution-${"9".repeat(32)}`;
+  await preparePooledProject({ project, finalPrompt, executionId });
+  const common = [
+    project.root,
+    "generation",
+    "start",
+    "--execution-id",
+    executionId,
+    "--slot",
+    "1",
+  ];
+  const claimed = await runJson(pooledWorkerScript, common);
+  assert.equal(claimed.done, false);
+  assert.equal(claimed.attempts, 1);
+  assert.equal(claimed.imagegenRequest.prompt, finalPrompt);
+
+  const retried = await runJson(pooledWorkerScript, [
+    project.root,
+    "generation",
+    "fail-and-next",
+    "--execution-id",
+    executionId,
+    "--slot",
+    "1",
+    "--error-code",
+    "SERVICE_BUSY",
+  ]);
+  assert.equal(retried.failed.claimId, claimed.claimId);
+  assert.equal(retried.next.done, false);
+  assert.equal(retried.next.attempts, 2);
+  assert.notEqual(retried.next.claimId, claimed.claimId);
+
+  const generated = await writeGeneratedEvent({
+    projectRoot: project.root,
+    prompt: "这份迟到结果不得进入普通出图库",
+  });
+  await assert.rejects(
+    runImageGenerationWorkerCommand({
+      root: project.root,
+      command: "complete-and-next",
+      executionId,
+      slot: 1,
+      ...generated,
+      maybeFault: async (phase) => {
+        if (phase !== "before_final_commit") return;
+        const progressPath = path.join(project.root, "cache", "出图进度.json");
+        const progress = JSON.parse(await readFile(progressPath, "utf8"));
+        const active = progress.items[project.item.key];
+        progress.items[project.item.key] = { attemptLedger: active.attemptLedger };
+        progress.updatedAt = new Date().toISOString();
+        await writeJson(progressPath, progress);
+      },
+    }),
+    /完成提交时当前槽位 claim 已变化/u,
+  );
+  await assert.rejects(stat(project.outputAbsolute), /ENOENT/u);
+  const lateImageId = makeGenerationGalleryImageId({
+    assetKey: "characters:CHAR-001-EP1",
+    sha256: sha256(PNG),
+    backend: "builtin",
+    generationIdentity: retried.next.claimId,
+  });
+  await assert.rejects(
+    stat(path.join(project.root, "cache", "图库", "receipts", `${lateImageId}.json`)),
+    /ENOENT/u,
+  );
+});
+
+test("pooled generation recovery completes a crash after the durable commit marker", async (t) => {
+  const project = await makeProject();
+  t.after(() => rm(project.root, { recursive: true, force: true }));
+  const executionId = `execution-${"8".repeat(32)}`;
+  const prepared = await preparePooledProject({
+    project,
+    finalPrompt: "durable pooled completion prompt",
+    executionId,
+  });
+  const claim = await runImageGenerationWorkerCommand({
+    root: project.root,
+    command: "start",
+    executionId,
+    slot: 1,
+  });
+  assert.equal(claim.done, false);
+  const generated = await writeGeneratedEvent({
+    projectRoot: project.root,
+    prompt: "ImageGen 已完成但 worker 在提交中崩溃",
+    directory: "commit-crash-codex-home",
+  });
+  await assert.rejects(
+    runImageGenerationWorkerCommand({
+      root: project.root,
+      command: "complete-and-next",
+      executionId,
+      slot: 1,
+      ...generated,
+      maybeFault: (phase) => {
+        if (phase === "after_committing_marker") throw new Error("simulated commit crash");
+      },
+    }),
+    /simulated commit crash/u,
+  );
+  const progressPath = path.join(project.root, "cache", "出图进度.json");
+  const interrupted = JSON.parse(await readFile(progressPath, "utf8"));
+  assert.equal(interrupted.items[project.item.key].completionPhase, "committing");
+  await assert.rejects(stat(project.outputAbsolute), /ENOENT/u);
+
+  const recovery = await recoverCommittingPooledGenerationClaims({
+    root: project.root,
+    cacheDir: path.join(project.root, "cache"),
+    queue: prepared.queue,
+    progress: interrupted,
+    activeEntries: [[project.item.key, interrupted.items[project.item.key]]],
+  });
+  assert.deepEqual([...recovery.completed], [project.item.key]);
+  assert.equal((await stat(project.outputAbsolute)).isFile(), true);
+  const completed = JSON.parse(await readFile(progressPath, "utf8"));
+  assert.equal(completed.items[project.item.key].status, "completed");
+  assert.equal(completed.items[project.item.key].completionPhase, "completed");
+});
 
 const writeActualPromptEvidence = async ({ paths, claim, prompt, bytes = PNG }) => {
   const evidence = makeImagegenPromptEvidence({

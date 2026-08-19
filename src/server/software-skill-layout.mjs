@@ -4,8 +4,7 @@ import { fileURLToPath } from 'node:url';
 export const SOFTWARE_SKILL_IDS = Object.freeze([
   'ka-episode-asset-analysis',
   'ka-world-overview-synthesis',
-  'ka-asset-visual-specs',
-  'ka-builtin-imagegen'
+  'ka-asset-visual-specs'
 ]);
 
 const softwareSkillIdSet = new Set(SOFTWARE_SKILL_IDS);
@@ -46,9 +45,4 @@ export const DEFAULT_WORLD_OVERVIEW_SKILL_PATH = resolveSoftwareSkillPath(
 export const DEFAULT_ASSET_VISUAL_SPEC_SKILL_PATH = resolveSoftwareSkillPath(
   DEFAULT_SOFTWARE_SKILLS_ROOT,
   'ka-asset-visual-specs'
-);
-
-export const DEFAULT_BUILTIN_IMAGEGEN_SKILL_PATH = resolveSoftwareSkillPath(
-  DEFAULT_SOFTWARE_SKILLS_ROOT,
-  'ka-builtin-imagegen'
 );

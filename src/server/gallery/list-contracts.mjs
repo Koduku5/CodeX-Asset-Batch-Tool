@@ -12,7 +12,9 @@ export const MAX_GALLERY_OFFSET = 10_000_000;
 export const INLINE_GALLERY_VERSION_LIMIT = 8;
 
 const TYPE_SET = new Set(GALLERY_TYPES);
+const TYPE_ORDER = new Map(GALLERY_TYPES.map((type, index) => [type, index]));
 const GENERATION_PATTERN = /^[a-f0-9]{64}$/u;
+const indexProjectionCache = new WeakMap();
 
 const assertExpectedGeneration = (value, label) => {
   if (value !== null && (typeof value !== 'string' || !GENERATION_PATTERN.test(value))) {
@@ -60,9 +62,97 @@ export const normalizeGalleryPage = ({ limit, offset } = {}) => {
   });
 };
 
+const compareVersions = (left, right) => (
+  Date.parse(right.createdAt) - Date.parse(left.createdAt)
+  || right.imageId.localeCompare(left.imageId)
+);
+
+const versionGeneration = (versions, currentImageId) => {
+  const hash = createHash('sha256').update(currentImageId ?? '').update('\0');
+  for (const receipt of versions) hash.update(receipt.imageId).update('\0');
+  return hash.digest('hex');
+};
+
+const inlineVersionProjection = (versions, currentImageId) => {
+  const derivationMemberReceipts = [];
+  const seenPresetIds = new Set();
+  for (const item of versions) {
+    const presetId = item.derivation?.presetId;
+    if (!presetId || seenPresetIds.has(presetId)) continue;
+    seenPresetIds.add(presetId);
+    derivationMemberReceipts.push(item);
+  }
+  const inlineVersions = [];
+  const inlineImageIds = new Set();
+  const appendInline = (item) => {
+    if (!item || inlineVersions.length >= INLINE_GALLERY_VERSION_LIMIT || inlineImageIds.has(item.imageId)) return;
+    inlineImageIds.add(item.imageId);
+    inlineVersions.push(item);
+  };
+  appendInline(versions.find((item) => item.imageId === currentImageId));
+  for (const item of derivationMemberReceipts) appendInline(item);
+  for (const item of versions) appendInline(item);
+  return {
+    derivationMemberReceipts: Object.freeze(derivationMemberReceipts),
+    inlineVersions: Object.freeze(inlineVersions)
+  };
+};
+
+const indexProjection = (index) => {
+  const cached = indexProjectionCache.get(index);
+  if (cached) return cached;
+  const approvedImageIds = new Set(index.approvedImageIds);
+  const groupedByAssetKey = new Map();
+  for (const receipt of index.receipts) {
+    if (!groupedByAssetKey.has(receipt.assetKey)) groupedByAssetKey.set(receipt.assetKey, []);
+    groupedByAssetKey.get(receipt.assetKey).push(receipt);
+  }
+  const assets = [];
+  const assetsByAssetId = new Map();
+  for (const versions of groupedByAssetKey.values()) {
+    versions.sort(compareVersions);
+    const requestedCurrentImageId = index.currentByAsset[versions[0].assetKey];
+    const current = versions.find((item) => item.imageId === requestedCurrentImageId) ?? versions[0];
+    const currentImageId = current.imageId;
+    const immutableVersions = Object.freeze(versions);
+    const entry = Object.freeze({
+      current,
+      currentImageId,
+      versions: immutableVersions,
+      pendingReviewCount: versions.reduce((count, item) => count + Number(
+        item.imageId !== currentImageId
+        && item.storedStatus === 'pending'
+        && !approvedImageIds.has(item.imageId)
+      ), 0),
+      versionGeneration: versionGeneration(versions, currentImageId),
+      searchText: `${current.assetId}\0${current.assetName}`.toLocaleLowerCase(),
+      ...inlineVersionProjection(versions, currentImageId)
+    });
+    assets.push(entry);
+    const assetIdEntries = assetsByAssetId.get(current.assetId) ?? [];
+    assetIdEntries.push(entry);
+    assetsByAssetId.set(current.assetId, assetIdEntries);
+  }
+  assets.sort((left, right) => (
+    TYPE_ORDER.get(left.current.assetType) - TYPE_ORDER.get(right.current.assetType)
+    || left.current.assetId.localeCompare(right.current.assetId)
+    || left.current.assetName.localeCompare(right.current.assetName)
+  ));
+  for (const [assetId, entries] of assetsByAssetId) {
+    assetsByAssetId.set(assetId, Object.freeze(entries));
+  }
+  const projection = Object.freeze({
+    approvedImageIds,
+    assets: Object.freeze(assets),
+    assetsByAssetId
+  });
+  indexProjectionCache.set(index, projection);
+  return projection;
+};
+
 const reviewStatus = (receipt, index) => {
   if (index.currentByAsset[receipt.assetKey] === receipt.imageId) return 'current';
-  if (receipt.storedStatus === 'pending' && !index.approvedImageIds.includes(receipt.imageId)) {
+  if (receipt.storedStatus === 'pending' && !indexProjection(index).approvedImageIds.has(receipt.imageId)) {
     return 'pending';
   }
   return 'history';
@@ -95,73 +185,37 @@ const versionDto = (receipt, index, preview = null) => ({
   } : {})
 });
 
-const versionGeneration = (versions, currentImageId) => {
-  const hash = createHash('sha256').update(currentImageId ?? '').update('\0');
-  for (const receipt of versions) hash.update(receipt.imageId).update('\0');
-  return hash.digest('hex');
-};
-
 const assetCollectionGeneration = (entries) => {
   const hash = createHash('sha256');
   for (const entry of entries) {
     hash.update(entry.current.assetKey).update('\0');
-    hash.update(versionGeneration(entry.versions, entry.currentImageId)).update('\0');
+    hash.update(entry.versionGeneration).update('\0');
   }
   return hash.digest('hex');
 };
 
 const orderedAssets = ({ index, types, query }) => {
-  const grouped = new Map();
-  for (const receipt of index.receipts) {
-    if (!grouped.has(receipt.assetKey)) grouped.set(receipt.assetKey, []);
-    grouped.get(receipt.assetKey).push(receipt);
-  }
   const assets = [];
-  for (const versions of grouped.values()) {
-    const currentImageId = index.currentByAsset[versions[0].assetKey];
-    const current = versions.find((item) => item.imageId === currentImageId) ?? versions[0];
+  for (const entry of indexProjection(index).assets) {
+    const { current } = entry;
     if (types && !types.has(current.assetType)) continue;
-    if (query && !`${current.assetId}\0${current.assetName}`.toLocaleLowerCase().includes(query)) continue;
-    assets.push({ current, currentImageId, versions: [...versions].sort((left, right) => (
-      Date.parse(right.createdAt) - Date.parse(left.createdAt)
-      || right.imageId.localeCompare(left.imageId)
-    )) });
+    if (query && !entry.searchText.includes(query)) continue;
+    assets.push(entry);
   }
-  const typeOrder = new Map(GALLERY_TYPES.map((type, indexValue) => [type, indexValue]));
-  assets.sort((left, right) => (
-    typeOrder.get(left.current.assetType) - typeOrder.get(right.current.assetType)
-    || left.current.assetId.localeCompare(right.current.assetId)
-    || left.current.assetName.localeCompare(right.current.assetName)
-  ));
   return assets;
 };
 
 const assetSummaryDto = (entry, index, preview = null) => {
-  const derivationMemberReceipts = [];
-  const seenPresetIds = new Set();
-  for (const item of entry.versions) {
-    const presetId = item.derivation?.presetId;
-    if (!presetId || seenPresetIds.has(presetId)) continue;
-    seenPresetIds.add(presetId);
-    derivationMemberReceipts.push(item);
-  }
-  const inlineVersions = [
-    entry.versions.find((item) => item.imageId === entry.currentImageId),
-    ...derivationMemberReceipts,
-    ...entry.versions.filter((item) => item.imageId !== entry.currentImageId)
-  ].filter((item, itemIndex, items) => (
-    item && items.findIndex((candidate) => candidate?.imageId === item.imageId) === itemIndex
-  )).slice(0, INLINE_GALLERY_VERSION_LIMIT);
   return {
     assetId: entry.current.assetId,
     assetName: entry.current.assetName,
     assetType: entry.current.assetType,
     currentImageId: entry.currentImageId,
-    pendingReviewCount: entry.versions.filter((item) => reviewStatus(item, index) === 'pending').length,
+    pendingReviewCount: entry.pendingReviewCount,
     versionCount: entry.versions.length,
-    versionGeneration: versionGeneration(entry.versions, entry.currentImageId),
-    derivationMembers: derivationMemberReceipts.map((item) => versionDto(item, index)),
-    versions: inlineVersions.map((item) => versionDto(
+    versionGeneration: entry.versionGeneration,
+    derivationMembers: entry.derivationMemberReceipts.map((item) => versionDto(item, index)),
+    versions: entry.inlineVersions.map((item) => versionDto(
       item,
       index,
       item.imageId === entry.currentImageId ? preview : null
@@ -186,18 +240,14 @@ export const buildGalleryVersionPage = ({
     || assetId.includes('\0') || assetId.includes('/')) {
     fail('INVALID_GALLERY_ASSET_ID', '图库资产编号无效');
   }
-  const matched = index.receipts.filter((receipt) => receipt.assetId === assetId);
+  const matched = indexProjection(index).assetsByAssetId.get(assetId) ?? [];
   if (!matched.length) fail('GALLERY_ASSET_NOT_FOUND', '图库资产不存在', { status: 404 });
-  if (new Set(matched.map((receipt) => receipt.assetKey)).size !== 1) {
+  if (matched.length !== 1) {
     fail('GALLERY_ASSET_CONFLICT', '图库资产编号存在冲突', { status: 409 });
   }
-  const ordered = [...matched].sort((left, right) => (
-    Date.parse(right.createdAt) - Date.parse(left.createdAt)
-    || right.imageId.localeCompare(left.imageId)
-  ));
-  const currentImageId = index.currentByAsset[matched[0].assetKey] ?? ordered[0].imageId;
-  const currentVersion = ordered.find((receipt) => receipt.imageId === currentImageId) ?? ordered[0];
-  const generation = versionGeneration(ordered, currentImageId);
+  const entry = matched[0];
+  const ordered = entry.versions;
+  const generation = entry.versionGeneration;
   if (page.offset > 0 && typeof expectedGeneration !== 'string') {
     fail('INVALID_GALLERY_PAGE', '后续版本分页必须绑定 generation');
   }
@@ -216,7 +266,7 @@ export const buildGalleryVersionPage = ({
     projectId,
     assetId,
     generation,
-    asset: assetSummaryDto({ current: currentVersion, currentImageId, versions: ordered }, index),
+    asset: assetSummaryDto(entry, index),
     versions,
     page: {
       offset: page.offset,

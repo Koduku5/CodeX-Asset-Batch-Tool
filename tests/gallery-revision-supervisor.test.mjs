@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -9,6 +9,7 @@ import {
   createGalleryRevisionSupervisor
 } from '../src/server/gallery-revision-supervisor.mjs';
 import { HttpError, serviceHttpError } from '../src/server/server-http.mjs';
+import { getImageRevisionPaths } from '../engine/scripts/lib/image-revision/paths.mjs';
 
 const PROJECT_ID = 'project-a';
 const BATCH_A = `rev-batch-${'a'.repeat(32)}`;
@@ -25,6 +26,36 @@ test('revision supervisor errors keep their public HTTP status and code', () => 
   assert.equal(mapped instanceof HttpError, true);
   assert.equal(mapped.status, 404);
   assert.equal(mapped.code, 'REVISION_BATCH_NOT_FOUND');
+});
+
+test('revision supervisor exposes Prompt redraw preparation failures separately', async (t) => {
+  const { root, state, first, create } = await fixture(t);
+  first.operation = 'prompt_redraw';
+  first.preparation = { status: 'preparation_failed' };
+  const supervisor = create();
+  let status = await supervisor.getBatch({ projectId: PROJECT_ID, batchId: BATCH_A });
+  assert.equal(status.kind, 'prompt_redraw');
+  assert.equal(status.preparationFailed, 1);
+  assert.equal(status.canRetryPreparation, true);
+  assert.deepEqual(status.concurrency, { configured: 3, effective: 3 });
+  const paths = getImageRevisionPaths(root);
+  await writeFile(paths.poolStatePath, `${JSON.stringify({
+    version: 1,
+    configuredConcurrency: 3,
+    effectiveConcurrency: 1,
+    successStreak: 0,
+    throttledAt: '2026-08-09T00:00:08.000Z',
+    updatedAt: '2026-08-09T00:00:08.000Z'
+  })}\n`, 'utf8');
+  status = await supervisor.getBatch({ projectId: PROJECT_ID, batchId: BATCH_A });
+  assert.deepEqual(status.concurrency, { configured: 3, effective: 1 });
+});
+
+test('derivation revisions stay on the separate derivation task identity', async (t) => {
+  const { first, create } = await fixture(t);
+  first.operation = 'derivation_revision';
+  const status = await create().getBatch({ projectId: PROJECT_ID, batchId: BATCH_A });
+  assert.equal(status.kind, 'derivation');
 });
 
 const queueItem = ({
@@ -71,6 +102,7 @@ const fixture = async (t, { twoBatches = false } = {}) => {
     projectBusy: false,
     idleCalls: 0,
     queueReads: 0,
+    queueReadTotal: 0,
     maxConcurrentQueueReads: 0,
     queueReadDelayMs: 0
   };
@@ -78,6 +110,7 @@ const fixture = async (t, { twoBatches = false } = {}) => {
     resolveProjectRoot: async () => root,
     readQueue: async () => {
       state.queueReads += 1;
+      state.queueReadTotal += 1;
       state.maxConcurrentQueueReads = Math.max(state.maxConcurrentQueueReads, state.queueReads);
       try {
         if (state.queueReadDelayMs) {
@@ -145,7 +178,32 @@ test('revision supervisor persists queued, dispatched, active, and review phases
   assert.equal(review.canDispatch, false);
 });
 
-test('revision supervisor serializes batches, retries expired dispatch, and keeps later work reachable', async (t) => {
+test('clipboard fallback persists as a manual handoff without automatic redispatch', async (t) => {
+  const { state, create } = await fixture(t);
+  const supervisor = create();
+
+  await supervisor.beginDispatch({ projectId: PROJECT_ID, batchId: BATCH_A });
+  const manual = await supervisor.markManualHandoff({ projectId: PROJECT_ID, batchId: BATCH_A });
+  assert.equal(manual.status, 'dispatched');
+  assert.equal(manual.reason, 'manual_handoff');
+  assert.equal(manual.dispatchAttempts, 1);
+  assert.equal(manual.nextRetryAt, null);
+  assert.equal(manual.canDispatch, false);
+  assert.equal(manual.canRedispatch, true);
+
+  state.now = new Date('2026-08-09T01:00:00.000Z');
+  const restarted = create();
+  const durable = await restarted.getBatch({ projectId: PROJECT_ID, batchId: BATCH_A });
+  assert.equal(durable.reason, 'manual_handoff');
+  assert.equal(durable.dispatchAttempts, 1);
+
+  const queued = await restarted.requestRedispatch({ projectId: PROJECT_ID, batchId: BATCH_A });
+  assert.equal(queued.status, 'queued');
+  assert.equal(queued.reason, 'queued');
+  assert.equal(queued.canDispatch, true);
+});
+
+test('revision supervisor dispatches revision and derivation batches independently while the worker pool caps claims', async (t) => {
   const { state, first, second, create } = await fixture(t, { twoBatches: true });
   const supervisor = create();
 
@@ -153,13 +211,9 @@ test('revision supervisor serializes batches, retries expired dispatch, and keep
   const firstStatus = initial.batches.find((batch) => batch.batchId === BATCH_A);
   const secondStatus = initial.batches.find((batch) => batch.batchId === BATCH_B);
   assert.equal(firstStatus.status, 'queued');
-  assert.equal(secondStatus.status, 'waiting_idle');
-  assert.equal(secondStatus.reason, 'earlier_batch_pending');
-  await assert.rejects(
-    supervisor.beginDispatch({ projectId: PROJECT_ID, batchId: BATCH_B }),
-    (error) => error instanceof GalleryRevisionSupervisorError
-      && error.code === 'REVISION_BATCH_NOT_READY'
-  );
+  assert.equal(secondStatus.status, 'queued');
+  assert.equal(secondStatus.canDispatch, true);
+  await supervisor.beginDispatch({ projectId: PROJECT_ID, batchId: BATCH_B });
 
   await supervisor.beginDispatch({ projectId: PROJECT_ID, batchId: BATCH_A });
   state.now = new Date('2026-08-09T00:00:11.100Z');
@@ -276,6 +330,7 @@ test('revision supervisor serializes concurrent status reads and ignores dead tr
   )));
   assert.equal(statuses.every((status) => status.status === 'queued'), true);
   assert.equal(state.maxConcurrentQueueReads, 1);
+  assert.equal(state.queueReadTotal, 1);
 
   state.lock = {
     protocolVersion: 2,

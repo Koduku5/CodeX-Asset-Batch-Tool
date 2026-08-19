@@ -21,26 +21,13 @@ REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
 if str(REPOSITORY_ROOT) not in sys.path:
     sys.path.insert(0, str(REPOSITORY_ROOT))
 
-from pipeline_protocol import (  # noqa: E402
-    ProtocolError,
-    acquire_pipeline_lock,
-    release_pipeline_lock,
-)
+from pipeline_protocol import ProtocolError, acquire_pipeline_lock, release_pipeline_lock  # noqa: E402
 from pending_asset_alias_ledger import PendingAliasLedgerError  # noqa: E402
-from pending_asset_contracts import (  # noqa: E402
-    UserError,
-    fail,
-    parse_payload,
-)
-from pending_asset_decisions import (  # noqa: E402
-    submit_decision,
-)
+from pending_asset_contracts import UserError, fail, parse_payload  # noqa: E402
+from pending_asset_decisions import submit_decision  # noqa: E402
 from delivery_validation_support import clean_text  # noqa: E402
-from source_manifest_protocol import (  # noqa: E402
-    UserError as SourceUserError,
-    build_source_manifest,
-    validate_root_and_sources,
-)
+from source_manifest_protocol import UserError as SourceUserError  # noqa: E402
+from source_manifest_protocol import build_source_manifest, validate_root_and_sources  # noqa: E402
 from screenplay_storage_layout import resolve_screenplay_cache_root  # noqa: E402
 from engine.asset_evidence_compiler.review_resolution import (  # noqa: E402
     ReviewResolutionError,

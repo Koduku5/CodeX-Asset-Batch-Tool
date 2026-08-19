@@ -40,17 +40,23 @@ const cancelDto = (value) => {
 const statusDto = (value) => {
   if (!exactKeys(value, [
     'version', 'projectId', 'status', 'reasonCode', 'message', 'queueEstablished',
-    'presetConfigured', 'counts', 'quota', 'activeBackend'
+    'presetConfigured', 'counts', 'quota', 'activeBackend', 'enabledSheets', 'concurrency'
   ])) fail('INVALID_RESPONSE', '内置出图交接状态字段无效');
-  if (value.version !== 1 || !STATUS.has(value.status) || typeof value.queueEstablished !== 'boolean' || typeof value.presetConfigured !== 'boolean' || !BACKENDS.has(value.activeBackend)) {
+  if (value.version !== 2 || !STATUS.has(value.status) || typeof value.queueEstablished !== 'boolean' || typeof value.presetConfigured !== 'boolean' || !BACKENDS.has(value.activeBackend)) {
     fail('INVALID_RESPONSE', '内置出图交接状态无效');
   }
   if (!exactKeys(value.counts, ['total', 'selected', 'unselected', 'pending', 'completed', 'failed', 'active'])) fail('INVALID_RESPONSE', '内置出图数量字段无效');
   if (!exactKeys(value.quota, ['limit', 'claimed', 'remaining'])) fail('INVALID_RESPONSE', '内置出图额度字段无效');
+  if (!Array.isArray(value.enabledSheets) || value.enabledSheets.some((sheet) => typeof sheet !== 'string')) fail('INVALID_RESPONSE', '当前类别范围无效');
+  if (!exactKeys(value.concurrency, ['configured', 'effective'])
+    || !Number.isInteger(value.concurrency.configured) || value.concurrency.configured < 1 || value.concurrency.configured > 4
+    || !Number.isInteger(value.concurrency.effective) || value.concurrency.effective < 1 || value.concurrency.effective > value.concurrency.configured) {
+    fail('INVALID_RESPONSE', '内置出图并发配置无效');
+  }
   const normalizedCounts = Object.fromEntries(Object.entries(value.counts).map(([key, item]) => [key, count(item)]));
   const nullableCount = (item) => item === null ? null : count(item);
   return Object.freeze({
-    version: 1,
+    version: 2,
     projectId: projectId(value.projectId),
     status: value.status,
     reasonCode: boundedText(value.reasonCode, 'reasonCode', 80),
@@ -63,7 +69,9 @@ const statusDto = (value) => {
       claimed: count(value.quota.claimed),
       remaining: nullableCount(value.quota.remaining)
     }),
-    activeBackend: value.activeBackend
+    activeBackend: value.activeBackend,
+    enabledSheets: Object.freeze([...value.enabledSheets]),
+    concurrency: Object.freeze({ ...value.concurrency })
   });
 };
 

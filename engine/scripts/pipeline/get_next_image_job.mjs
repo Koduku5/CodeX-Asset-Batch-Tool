@@ -20,6 +20,7 @@ import { recoverImageJobState } from "../lib/image-job/claim-recovery.mjs";
 import { selectNextImageJob } from "../lib/image-job/job-selection.mjs";
 import { makeClaimSelectionBinding } from "../lib/image-job/claim-contracts.mjs";
 import { inspectImageGenerationResume } from "../lib/image-job/resume-inspection.mjs";
+import { makeImageGenerationJobResponse } from "../lib/image-job/job-response.mjs";
 import {
   completeImageGenerationExecutionSession,
   ensureImageGenerationExecutionSession,
@@ -181,6 +182,7 @@ const main = async () => {
     builtinConfigFingerprint,
     builtinPromptSpecByKey,
     builtinPromptFingerprintByKey,
+    finalRequestByKey,
     referencePathsByKey,
   } = await loadImageJobQueueContext({
     skillRoot,
@@ -230,32 +232,19 @@ const main = async () => {
   });
 
   const makeJob = (item, prior, details = {}) => {
-    return {
-      key: item.key,
-      sheetName: item.sheetName,
-      rowNumber: item.rowNumber,
-      assetId: item.assetId,
-      assetName: item.assetName,
-      productionNotes: item.productionNotes,
+    const finalRequest = finalRequestByKey.get(item.key);
+    return makeImageGenerationJobResponse({
+      item,
+      prior,
+      details,
+      finalRequest,
       promptSpec: builtinPromptSpecByKey.get(item.key),
-      referenceImages: referencePathsByKey.get(item.key) ?? [],
-      builtinPromptFingerprint: builtinPromptFingerprintByKey.get(item.key),
-      outputPath: item.outputPath,
-      assetFingerprint: item.assetFingerprint,
-      inputFingerprint: item.inputFingerprint,
-      previousStatus: prior.status ?? "pending",
-      attempts: Number.isInteger(prior.attempts) ? prior.attempts : 0,
+      referencePaths: referencePathsByKey.get(item.key) ?? [],
+      promptFingerprint: builtinPromptFingerprintByKey.get(item.key),
       workerReceipt: workerReceiptDescriptor(item, prior),
-      ...(makeImageGenerationPromptEvidenceDescriptor({ item, state: prior, receiptPaths })
-        ? { promptEvidence: makeImageGenerationPromptEvidenceDescriptor({
-            item,
-            state: prior,
-            receiptPaths,
-          }) }
-        : {}),
-      ...(executionSession ? { executionId: executionSession.executionId } : {}),
-      ...details,
-    };
+      promptEvidence: makeImageGenerationPromptEvidenceDescriptor({ item, state: prior, receiptPaths }),
+      executionId: executionSession?.executionId ?? "",
+    });
   };
 
   const recovery = await recoverImageJobState({

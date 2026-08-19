@@ -5,7 +5,7 @@ import {
 import { MAX_REFERENCE_IMAGE_BYTES } from "./image-validation.mjs";
 import {
   BUILTIN_CATALOG_FINGERPRINT,
-  BUILTIN_GENERATION_LIMITS,
+  isBuiltinGenerationLimit,
   BUILTIN_REFERENCE_MODE_IDS,
   IMAGE_SHEET_ORDER,
   PROMPT_CATALOG,
@@ -109,7 +109,9 @@ export const assertConditionMatchingQueueCurrent = (queue) => {
   ) {
     throw new Error("提示词分支匹配与当前 Prompt Catalog 或分支注册表不一致，请重新执行智能匹配并建立队列");
   }
+  const enabledSheets = new Set(queue?.builtinPromptBatch?.enabledSheets ?? []);
   for (const item of items) {
+    if (!enabledSheets.has(cleanText(item?.sheetName))) continue;
     if (
       !isObject(item) ||
       !Object.hasOwn(item, "selectedConditionModuleIds") ||
@@ -197,6 +199,20 @@ export const validateBuiltinPromptPreset = (preset) => (
     "referenceModeBySheet",
     "promptOverridesBySheet",
     "customFieldSchemaFingerprintsBySheet",
+    "builtinConcurrency",
+  ]) || hasExactKeys(preset, [
+    "version",
+    "catalogFingerprint",
+    "routeFingerprintsBySheet",
+    "confirmedAt",
+    "promptPresetId",
+    "styleId",
+    "generationLimit",
+    "enabledSheets",
+    "referencesBySheet",
+    "referenceModeBySheet",
+    "promptOverridesBySheet",
+    "customFieldSchemaFingerprintsBySheet",
   ]) || hasExactKeys(preset, [
     "version",
     "catalogFingerprint",
@@ -209,12 +225,13 @@ export const validateBuiltinPromptPreset = (preset) => (
     "referenceModeBySheet",
     "promptOverridesBySheet",
   ])) &&
-  [6, 7].includes(preset.version) &&
+  [6, 7, 8].includes(preset.version) &&
   SHA256_PATTERN.test(cleanText(preset.catalogFingerprint)) &&
   cleanText(preset.confirmedAt) &&
   (preset.version === 6 || /^[a-z0-9][a-z0-9._-]*$/u.test(cleanText(preset.promptPresetId))) &&
+  (preset.version !== 8 || (Number.isInteger(preset.builtinConcurrency) && preset.builtinConcurrency >= 1 && preset.builtinConcurrency <= 4)) &&
   cleanText(preset.styleId) &&
-  BUILTIN_GENERATION_LIMITS.includes(preset.generationLimit) &&
+  isBuiltinGenerationLimit(preset.generationLimit) &&
   validateEnabledSheets(preset.enabledSheets) &&
   validateRouteFingerprintsBySheet(preset.routeFingerprintsBySheet, preset.enabledSheets) &&
   Number.isFinite(Date.parse(preset.confirmedAt)) &&
@@ -265,7 +282,7 @@ export const getBuiltinGenerationQuotaState = (
   queueKeys = null,
   generationSession = null,
 ) => {
-  const generationLimit = BUILTIN_GENERATION_LIMITS.includes(batch?.generationLimit)
+  const generationLimit = isBuiltinGenerationLimit(batch?.generationLimit)
     ? batch.generationLimit
     : 5;
   const resolvedGenerationSession = generationSession === null

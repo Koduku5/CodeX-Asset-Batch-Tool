@@ -14,6 +14,7 @@ import { cleanText, isObject, makeAssetKey, makeImportedImageId, normalizeReceip
 import { normalizeProjectRelativePath, readSafeJson, readVerifiedPng } from './path-safety.mjs';
 import { resolveProjectScreenplayRoot } from '../project-storage/layout.mjs';
 import { screenplayStoragePaths } from '../../../engine/scripts/lib/project-storage-layout.mjs';
+import { mapWithConcurrency } from './async-pool.mjs';
 
 const toRelativePath = (projectRoot, target) => relative(projectRoot, target).split(sep).join('/');
 
@@ -90,50 +91,56 @@ const fallbackAsset = ({ type, filename, relativePath }) => {
 
 export const scanHistoricalImages = async (projectRoot, { beforeWrite = null } = {}) => {
   const generationByPath = await loadGenerationMetadata(projectRoot);
-  const receipts = [];
-  for (const [assetType, directoryName] of Object.entries(TYPE_DIRECTORIES)) {
+  const candidates = [];
+  const directories = await Promise.all(Object.entries(TYPE_DIRECTORIES).map(async (
+    [assetType, directoryName]
+  ) => {
     const directory = join(projectRoot, ...IMAGE_OUTPUT_RELATIVE_ROOT, directoryName);
     const files = await listSafeFiles(projectRoot, directory, { optional: true });
-    for (const file of files) {
-      if (extname(file.name).toLowerCase() !== '.png') continue;
-      const sourcePath = toRelativePath(projectRoot, file.path);
-      const matched = generationByPath.get(sourcePath);
-      if (matched && !matched.completed) continue;
-      const verified = await readVerifiedPng(projectRoot, sourcePath);
-      const blob = await installGalleryBlob(
-        projectRoot,
-        sourcePath,
-        verified.snapshot,
-        { beforeWrite }
-      );
-      const matchedAsset = matched
-        && matched.assetType === assetType
-        && matched.assetId
-        && matched.assetName
-        ? { assetId: matched.assetId, assetName: matched.assetName }
-        : null;
-      const asset = matchedAsset ?? fallbackAsset({
-        type: assetType,
-        filename: file.name,
-        relativePath: sourcePath
-      });
-      const assetKey = makeAssetKey(assetType, asset.assetId);
-      receipts.push(normalizeReceipt({
-        version: 2,
-        imageId: makeImportedImageId({ assetKey, sha256: verified.snapshot.sha256 }),
-        ...asset,
-        assetType,
-        parentImageId: null,
-        backend: matched?.backend ?? 'imported',
-        prompt: matched?.prompt ?? '',
-        promptSource: matched?.prompt ? 'reconstructed' : 'unavailable',
-        revisionInstruction: '',
-        storedStatus: 'current',
-        blobPath: blob.blobPath,
-        source: { path: sourcePath, ...verified.snapshot },
-        createdAt: matched?.createdAt ?? new Date(verified.mtimeMs).toISOString()
-      }, { snapshot: verified.snapshot }));
-    }
-  }
-  return receipts;
+    return files
+      .filter((file) => extname(file.name).toLowerCase() === '.png')
+      .map((file) => ({ assetType, file }));
+  }));
+  for (const files of directories) candidates.push(...files);
+
+  const receipts = await mapWithConcurrency(candidates, 4, async ({ assetType, file }) => {
+    const sourcePath = toRelativePath(projectRoot, file.path);
+    const matched = generationByPath.get(sourcePath);
+    if (matched && !matched.completed) return null;
+    const verified = await readVerifiedPng(projectRoot, sourcePath);
+    const blob = await installGalleryBlob(
+      projectRoot,
+      sourcePath,
+      verified.snapshot,
+      { beforeWrite }
+    );
+    const matchedAsset = matched
+      && matched.assetType === assetType
+      && matched.assetId
+      && matched.assetName
+      ? { assetId: matched.assetId, assetName: matched.assetName }
+      : null;
+    const asset = matchedAsset ?? fallbackAsset({
+      type: assetType,
+      filename: file.name,
+      relativePath: sourcePath
+    });
+    const assetKey = makeAssetKey(assetType, asset.assetId);
+    return normalizeReceipt({
+      version: 2,
+      imageId: makeImportedImageId({ assetKey, sha256: verified.snapshot.sha256 }),
+      ...asset,
+      assetType,
+      parentImageId: null,
+      backend: matched?.backend ?? 'imported',
+      prompt: matched?.prompt ?? '',
+      promptSource: matched?.prompt ? 'reconstructed' : 'unavailable',
+      revisionInstruction: '',
+      storedStatus: 'current',
+      blobPath: blob.blobPath,
+      source: { path: sourcePath, ...verified.snapshot },
+      createdAt: matched?.createdAt ?? new Date(verified.mtimeMs).toISOString()
+    }, { snapshot: verified.snapshot });
+  });
+  return receipts.filter(Boolean);
 };

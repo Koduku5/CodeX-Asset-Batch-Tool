@@ -31,6 +31,12 @@ export const BUILTIN_REFERENCE_MODE_IDS = Object.freeze(
     .map((referenceMode) => referenceMode.replaceAll("-", "_")),
 );
 export const BUILTIN_GENERATION_LIMITS = Object.freeze([5, 0, 10]);
+export const MAX_BUILTIN_GENERATION_LIMIT = 100_000;
+export const isBuiltinGenerationLimit = (value) => (
+  Number.isSafeInteger(value)
+  && value >= 0
+  && value <= MAX_BUILTIN_GENERATION_LIMIT
+);
 
 const CUSTOM_REFERENCE_TEMPLATE = resolvePromptTemplate(PROMPT_CATALOG, {
   style: "anime",

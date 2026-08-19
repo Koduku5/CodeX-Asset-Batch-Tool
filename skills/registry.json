@@ -15,11 +15,6 @@
       "revision": 3,
       "entry": ".agents/skills/ka-asset-visual-specs/SKILL.md",
       "sha256": "f6cb457079484f2cc005dc7a01691f8274aaaffb77c252291b0659de85254a42"
-    },
-    "ka-builtin-imagegen": {
-      "revision": 18,
-      "entry": ".agents/skills/ka-builtin-imagegen/SKILL.md",
-      "sha256": "752ed961827f88e2438607cc03a4af5a776825f348506e84032da289326513b5"
     }
   }
 }

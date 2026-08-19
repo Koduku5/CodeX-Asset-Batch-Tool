@@ -22,6 +22,13 @@ import {
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select"
+import {
   GALLERY_ASSET_TYPES,
 } from "@/features/gallery/gallery-constants"
 import { GalleryGrid, GalleryGridSkeleton } from "@/features/gallery/gallery-grid"
@@ -35,6 +42,7 @@ import type {
 } from "@/features/gallery/gallery-types"
 import { useGallery } from "@/features/gallery/use-gallery"
 import { useGalleryRevisionBatches } from "@/features/gallery/use-gallery-revision-batches"
+import { useGalleryPoolConfig } from "@/features/gallery/use-gallery-pool-config"
 import { cn } from "@/lib/utils"
 
 export function GalleryLauncher({
@@ -97,6 +105,7 @@ export function GalleryDialog({
   revisions: ReturnType<typeof useGalleryRevisionBatches>
 }) {
   const gallery = useGallery({ adapter, notify, open, projectId })
+  const pool = useGalleryPoolConfig({ adapter, notify, open, projectId })
   const [revisionOpen, setRevisionOpen] = React.useState(false)
   const [revisionTarget, setRevisionTarget] = React.useState<{
     asset: (typeof gallery.selectedAssets)[number]
@@ -150,6 +159,11 @@ export function GalleryDialog({
       .join("|"),
     [revisions.batches],
   )
+  const retryablePreparationBatch = revisions.batches.find((batch) => batch.canRetryPreparation) ?? null
+  const manualHandoffBatch = revisions.batches.find((batch) => batch.reason === "manual_handoff") ?? null
+  const activeGalleryWorkerBatch = revisions.batches.find((batch) => (
+    batch.status === "active" && ["worker_active", "worker_recovery_required"].includes(batch.reason)
+  )) ?? null
   const thumbnailUrl = React.useCallback(
     (imageId: string) => projectId ? adapter.thumbnailUrl({ projectId, imageId }) : "",
     [adapter, projectId],
@@ -157,6 +171,9 @@ export function GalleryDialog({
   const hasActiveFilters = Boolean(gallery.query)
     || gallery.enabledTypes.size !== GALLERY_ASSET_TYPES.length
   const previousTerminalFingerprint = React.useRef<string | null>(null)
+  const observedConcurrency = revisions.batches.find((batch) => (
+    batch.concurrency.configured === pool.config?.configured
+  ))?.concurrency ?? pool.config
 
   React.useEffect(() => {
     if (!open) {
@@ -221,6 +238,24 @@ export function GalleryDialog({
               </div>
             </div>
             <div className="flex shrink-0 items-center gap-2">
+              <Label htmlFor="gallery-pool-concurrency" className="whitespace-nowrap text-xs text-muted-foreground">
+                图库并发
+              </Label>
+              <Select
+                value={pool.config ? String(pool.config.configured) : undefined}
+                onValueChange={(value) => void pool.update(Number(value))}
+                disabled={!pool.config || pool.saving}
+              >
+                <SelectTrigger id="gallery-pool-concurrency" size="sm" className="w-20" aria-label="图库任务并发">
+                  <SelectValue placeholder="3" />
+                </SelectTrigger>
+                <SelectContent>
+                  {[1, 2, 3, 4].map((value) => <SelectItem key={value} value={String(value)}>{value} 路</SelectItem>)}
+                </SelectContent>
+              </Select>
+              {observedConcurrency && observedConcurrency.effective < observedConcurrency.configured && (
+                <Badge variant="outline">限流中 {observedConcurrency.effective}/{observedConcurrency.configured}</Badge>
+              )}
               <div className="relative w-full min-w-0 sm:w-72">
                 <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
                 <Input
@@ -243,6 +278,53 @@ export function GalleryDialog({
           </div>
 
           <main className={cn("min-h-0 overflow-y-auto p-4 transition-[margin] sm:p-5", derivationOpen && "md:mr-[28rem]")} aria-busy={gallery.loading || gallery.refreshing}>
+            {retryablePreparationBatch && (
+              <div role="alert" className="mb-4 flex items-center justify-between gap-3 rounded-lg border border-destructive/35 bg-destructive/8 px-4 py-3 text-xs">
+                <span>
+                  Prompt 重绘有 {retryablePreparationBatch.preparationFailed} 项准备失败；其他已准备项目不受影响。
+                </span>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={revisions.dispatchingIds.has(retryablePreparationBatch.batchId)}
+                  onClick={() => void revisions.retryBatch(retryablePreparationBatch)}
+                >
+                  <RefreshCw />重新准备失败项
+                </Button>
+              </div>
+            )}
+            {manualHandoffBatch && (
+              <div role="alert" className="mb-4 flex items-center justify-between gap-3 rounded-lg border border-warning/35 bg-warning/8 px-4 py-3 text-xs">
+                <span>
+                  自动派发未完成，返修交接指令已复制。请在 Codex 新任务中粘贴；也可以重新尝试自动派发。
+                </span>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={revisions.dispatchingIds.has(manualHandoffBatch.batchId)}
+                  onClick={() => void revisions.retryBatch(manualHandoffBatch)}
+                >
+                  <RefreshCw />重新派发
+                </Button>
+              </div>
+            )}
+            {activeGalleryWorkerBatch && (
+              <div role="alert" className="mb-4 flex items-center justify-between gap-3 rounded-lg border border-warning/35 bg-warning/8 px-4 py-3 text-xs">
+                <span>
+                  {activeGalleryWorkerBatch.reason === "worker_recovery_required"
+                    ? "图库任务状态与 worker 不一致。若确认原会话已失败，可回收该 claim 并按原槽位重新派发。"
+                    : "图库任务正在执行；只有确认对应 Codex 会话已经卡死或退出时，才回收该 claim。已发出的 ImageGen 请求无法中止。"}
+                </span>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={revisions.dispatchingIds.has(activeGalleryWorkerBatch.batchId)}
+                  onClick={() => void revisions.recoverBatch(activeGalleryWorkerBatch)}
+                >
+                  <RefreshCw />回收卡住会话
+                </Button>
+              </div>
+            )}
             {gallery.error && gallery.state && (
               <div role="alert" className="mb-4 flex items-center justify-between gap-3 rounded-lg border border-destructive/35 bg-destructive/8 px-4 py-3 text-xs">
                 <span>{gallery.error}</span>
@@ -356,6 +438,8 @@ export function GalleryDialog({
         projectId={projectId}
         assets={revisionTarget ? [revisionTarget.asset] : selectedAssets}
         imageIds={revisionTarget ? [revisionTarget.imageId] : orderedSelectedImageIds}
+        referenceAssets={gallery.state?.assets ?? []}
+        thumbnailUrl={thumbnailUrl}
         adapter={adapter}
         notify={notify}
         onCreated={async () => {

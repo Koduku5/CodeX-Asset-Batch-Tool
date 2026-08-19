@@ -362,6 +362,7 @@ test('same asset and SHA on another canonical path does not hide a real historic
 test('cached detail and content reads do not repeat full receipt or historical scans', async (t) => {
   let loadCount = 0;
   let scanCount = 0;
+  let buildCount = 0;
   const fixture = await makeProject({
     dependencies: {
       loadReceipts: async (...args) => {
@@ -371,6 +372,10 @@ test('cached detail and content reads do not repeat full receipt or historical s
       scanHistoricalImages: async (...args) => {
         scanCount += 1;
         return scanHistoricalImages(...args);
+      },
+      buildAndStoreIndex: async (...args) => {
+        buildCount += 1;
+        return buildAndStoreIndex(...args);
       }
     }
   });
@@ -378,7 +383,9 @@ test('cached detail and content reads do not repeat full receipt or historical s
 
   const listed = await fixture.service.list({ projectId: 'project-a' });
   const currentImageId = listed.assets[0].currentImageId;
-  assert.deepEqual({ loadCount, scanCount }, { loadCount: 1, scanCount: 1 });
+  assert.deepEqual({ loadCount, scanCount, buildCount }, {
+    loadCount: 1, scanCount: 1, buildCount: 1
+  });
 
   await fixture.service.getImage({ projectId: 'project-a', imageId: currentImageId });
   await fixture.service.getImage({ projectId: 'project-a', imageId: currentImageId });
@@ -387,7 +394,9 @@ test('cached detail and content reads do not repeat full receipt or historical s
   await fixture.service.getRevisionSources({
     projectId: 'project-a', imageIds: [currentImageId]
   });
-  assert.deepEqual({ loadCount, scanCount }, { loadCount: 1, scanCount: 1 });
+  assert.deepEqual({ loadCount, scanCount, buildCount }, {
+    loadCount: 1, scanCount: 1, buildCount: 1
+  });
 
   const selectedAsset = listed.assets[0];
   const revisedId = imageId('cache-consistency-revision');
@@ -413,22 +422,32 @@ test('cached detail and content reads do not repeat full receipt or historical s
     }
   });
   assert.equal(registered.imageId, revisedId);
-  assert.deepEqual({ loadCount, scanCount }, { loadCount: 2, scanCount: 2 });
+  assert.deepEqual({ loadCount, scanCount, buildCount }, {
+    loadCount: 1, scanCount: 1, buildCount: 2
+  });
   assert.equal((await fixture.service.getImage({
     projectId: 'project-a', imageId: revisedId
   })).imageId, revisedId);
-  assert.deepEqual({ loadCount, scanCount }, { loadCount: 2, scanCount: 2 });
+  assert.deepEqual({ loadCount, scanCount, buildCount }, {
+    loadCount: 1, scanCount: 1, buildCount: 2
+  });
 
   const selected = await fixture.service.setCurrent({ projectId: 'project-a', imageId: revisedId });
   assert.equal(selected.currentImageId, revisedId);
-  assert.deepEqual({ loadCount, scanCount }, { loadCount: 3, scanCount: 3 });
+  assert.deepEqual({ loadCount, scanCount, buildCount }, {
+    loadCount: 1, scanCount: 1, buildCount: 3
+  });
   assert.deepEqual((await fixture.service.readImage({
     projectId: 'project-a', imageId: revisedId
   })).bytes, PNG_B);
-  assert.deepEqual({ loadCount, scanCount }, { loadCount: 3, scanCount: 3 });
+  assert.deepEqual({ loadCount, scanCount, buildCount }, {
+    loadCount: 1, scanCount: 1, buildCount: 3
+  });
 
   await fixture.service.reconcile({ projectId: 'project-a' });
-  assert.deepEqual({ loadCount, scanCount }, { loadCount: 4, scanCount: 4 });
+  assert.deepEqual({ loadCount, scanCount, buildCount }, {
+    loadCount: 2, scanCount: 2, buildCount: 4
+  });
 });
 
 test('a project root identity change invalidates the cached gallery index', async (t) => {
@@ -650,20 +669,19 @@ test('receipt mutation does not report success when the project root changes mid
   );
 });
 
-test('current selection leaves a replacement root untouched when reconciliation changes roots', async (t) => {
+test('current selection leaves a replacement root untouched when index refresh changes roots', async (t) => {
   let armed = false;
   let replacementRoot = '';
   let movedRoot = '';
   const fixture = await makeProject({
     dependencies: {
-      scanHistoricalImages: async (...args) => {
-        const historical = await scanHistoricalImages(...args);
+      buildAndStoreIndex: async (...args) => {
         if (armed) {
           armed = false;
           await rename(args[0], movedRoot);
           await rename(replacementRoot, args[0]);
         }
-        return historical;
+        return buildAndStoreIndex(...args);
       }
     }
   });

@@ -283,6 +283,30 @@ export function createDesktopRouteHandler(context) {
       return;
     }
 
+    const galleryRevisionFallbackMatch = pathname.match(
+      /^\/desktop\/projects\/([^/]+)\/gallery-revisions\/(rev-batch-[a-f0-9]{32})\/dispatch-fallback$/u
+    );
+    if (galleryRevisionFallbackMatch) {
+      requireMethod(request, 'POST');
+      requireNativeDesktopCapability(request, security);
+      await requireEmptyBody(request);
+      if (!services.galleryRevisionSupervisor) {
+        throw new HttpError(503, 'GALLERY_REVISION_SUPERVISOR_UNAVAILABLE', '图库返修调度状态服务尚未启用');
+      }
+      const [, projectId, batchId] = galleryRevisionFallbackMatch;
+      let status;
+      try {
+        status = await services.galleryRevisionSupervisor.markManualHandoff({ projectId, batchId });
+      } catch (error) {
+        throw serviceHttpError(error);
+      }
+      sendJson(response, 200, {
+        ok: true,
+        data: { projectId, batchId, status: status.status, reason: status.reason }
+      });
+      return;
+    }
+
     const handoffMatch = pathname.match(/^\/desktop\/projects\/([^/]+)\/prepare-imagegen-handoff$/u);
     if (handoffMatch) {
       requireMethod(request, 'POST');

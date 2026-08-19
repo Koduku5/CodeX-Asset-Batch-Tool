@@ -126,7 +126,24 @@ function PromptPanel({
           <p>{error}</p><Button variant="outline" size="sm" className="mt-2" onClick={load}><RefreshCw />重试</Button>
         </div>
       ) : detail ? (
-        <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-lg border bg-muted/20 p-3 font-sans text-[11px] leading-relaxed">{detail.prompt}</pre>
+        <>
+          <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-lg border bg-muted/20 p-3 font-sans text-[11px] leading-relaxed">{detail.prompt}</pre>
+          {detail.promptLineage && <details className="rounded-lg border bg-muted/10 p-3 text-[11px]">
+            <summary className="cursor-pointer font-medium">查看 Prompt 重绘底稿、提交文本与差异</summary>
+            <div className="mt-3 space-y-3">
+              <p className="text-muted-foreground">
+                {detail.promptLineage.source === "historical_prompt"
+                  ? "来源：可信历史实际 Prompt"
+                  : "来源：SDK 根据历史源图重新构筑"}
+                {` · ImageGen 实际引用 ${detail.promptLineage.referenceImageIds.length} 张补充参考图`}
+              </p>
+              <div><h4 className="mb-1 font-medium">历史文字底稿</h4><pre className="max-h-40 overflow-auto whitespace-pre-wrap rounded border p-2">{detail.promptLineage.basePrompt || "无可信历史 Prompt；本次由 SDK 看图重构。"}</pre></div>
+              <div><h4 className="mb-1 font-medium">SDK 最终提交 Prompt</h4><pre className="max-h-56 overflow-auto whitespace-pre-wrap rounded border p-2">{detail.promptLineage.submittedPrompt}</pre></div>
+              <div><h4 className="mb-1 font-medium">文本差异</h4><pre className="max-h-40 overflow-auto whitespace-pre-wrap rounded border p-2">{detail.promptLineage.diff || "未提供文字差异摘要"}</pre></div>
+              <div><h4 className="mb-1 font-medium">ImageGen 实际 revised_prompt</h4><pre className="max-h-56 overflow-auto whitespace-pre-wrap rounded border p-2">{detail.promptLineage.usedPrompt}</pre></div>
+            </div>
+          </details>}
+        </>
       ) : <p className="rounded-lg border p-3 text-xs text-muted-foreground">正在准备提示词详情…</p>}
     </section>
   )

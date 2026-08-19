@@ -1,4 +1,4 @@
-import { ASSETS } from "@/features/workbench/workbench-constants"
+import { ASSETS } from "@/lib/asset-catalog"
 
 import type {
   GalleryAssetType,

@@ -4,16 +4,18 @@ import test from 'node:test';
 import { ImagegenHandoffAdapter } from '../src/ui/services/imagegen-handoff-adapter.mjs';
 
 const summary = {
-  version: 1,
+  version: 2,
   projectId: 'project-a',
   status: 'ready',
   reasonCode: 'READY',
   message: '可以交给 Codex',
   queueEstablished: true,
   presetConfigured: true,
-  counts: { total: 3, selected: 2, unselected: 1, pending: 2, completed: 0, failed: 0, active: 0 },
+  counts: { total: 2, selected: 2, unselected: 0, pending: 2, completed: 0, failed: 0, active: 0 },
   quota: { limit: 5, claimed: 0, remaining: 5 },
-  activeBackend: null
+  activeBackend: null,
+  enabledSheets: ['角色'],
+  concurrency: { configured: 3, effective: 3 }
 };
 
 test('handoff adapter exposes a safe status over HTTP and uses only the native bridge for preparation', async () => {
