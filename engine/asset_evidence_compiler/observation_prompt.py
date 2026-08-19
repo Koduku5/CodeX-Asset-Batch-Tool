@@ -12,6 +12,7 @@ def build_observation_prompt(packet: ScenePacket) -> str:
         "episode": packet.episode,
         "sceneIds": packet.scene_ids,
         "blockIds": packet.block_ids,
+        "structureHints": packet.structure_hints,
         "screenplay": packet.text,
     }
     return f"""使用 $ka-episode-asset-analysis 完成这一个独立场景包的 `engineMode: evidence_observation` 任务。严格读取该 Skill 的全部分类 reference；新引擎 Observation 模式优先于旧候选资产模式。
@@ -24,7 +25,8 @@ def build_observation_prompt(packet: ScenePacket) -> str:
 3. 只在画面直接呈现或经清晰照片/屏幕/投影呈现时使用 direct/clear_media；只有声音使用 voice_only，只有对白、名册、告示或转述使用 mentioned。
 4. direct/clear_media 的 `requiresIndependentReference` 一律为 false、`productionReason` 为 null：false 表示已召回但尚未证明独立制作，不是排除。voice_only/mentioned 同样不得产生制作资产。
 5. 同一包内的姓名、化名、头衔和岗位称呼写入 aliases；相同表面称呼但指向不明时建立不同 subjectKey，不能按字符串硬合并。
-6. identityAnchors、visualFacts、facts、relations 与 changeEvents 仅记录原文明示且可由 blockId 直接支持的内容；轻微瞬时状态写 minor_transient，不直接拆形态。
+6. `structureHints` 是本地确定性结构路由：`b` 为本包 block 顺序，`k` 为块类型，`v` 为可见性，`t` 为舞台指示多标签。它不删除原文，也不替代语义抽取；mixed_or_unknown 必须阅读原文，declared_not_visible 不算实际出场。
+7. identityAnchors、visualFacts、facts、relations 与 changeEvents 仅记录原文明示且可由 blockId 直接支持的内容；`form: unresolved` 只是视觉变化候选，轻微瞬时状态仍写 minor_transient，不直接拆形态。
 
 输入：
 {json.dumps(input_envelope, ensure_ascii=False, indent=2)}

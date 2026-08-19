@@ -9,7 +9,7 @@ from .observation_delta_prompt import build_observation_delta_prompt
 from .observation_delta_v2_prompt import build_observation_delta_v2_prompt
 from .observation_prompt import build_observation_prompt
 from .rule_snapshot import snapshot_rule_sources
-from .screenplay_parser import build_scene_packets, parse_screenplay_markdown
+from .screenplay_parser import build_scene_packets, parse_screenplay
 
 
 def main() -> int:
@@ -24,7 +24,7 @@ def main() -> int:
     )
     arguments = parser.parse_args()
 
-    document = parse_screenplay_markdown(arguments.screenplay)
+    document = parse_screenplay(arguments.screenplay)
     packets = build_scene_packets(document, max_characters=arguments.max_characters)
     arguments.output.mkdir(parents=True, exist_ok=True)
     packet_directory = arguments.output / "packets"
@@ -47,13 +47,29 @@ def main() -> int:
             encoding="utf-8",
         )
 
+    (arguments.output / "source-context.json").write_text(
+        json.dumps(
+            {
+                "schemaVersion": 1,
+                "frontMatter": [asdict(line) for line in document.front_matter],
+                "warnings": document.warnings,
+            },
+            ensure_ascii=False,
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+
     manifest = {
         "schemaVersion": 2,
         "observationMode": "evidence_observation",
         "observationContract": arguments.observation_contract,
         "title": document.title,
-        "sourcePath": str(arguments.screenplay.resolve()),
+        "sourcePath": document.source_path,
         "sourceSha256": document.source_sha256,
+        "sourceFormat": document.source_format,
+        "frontMatterLineCount": len(document.front_matter),
+        "warnings": document.warnings,
         "episodeCount": len(document.episodes),
         "sceneCount": sum(len(episode.scenes) for episode in document.episodes),
         "blockCount": len(document.blocks),

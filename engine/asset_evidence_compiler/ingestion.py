@@ -34,6 +34,42 @@ def _global_id(packet_id: str, local_key: str) -> str:
 
 
 def _packet_blocks(packet: dict[str, Any]) -> list[dict[str, Any]]:
+    metadata = packet.get("block_metadata")
+    if isinstance(metadata, list):
+        rows = []
+        rendered_lines = []
+        for item in metadata:
+            if not isinstance(item, dict):
+                raise ValueError("Malformed packet block metadata")
+            block_id = item.get("block_id")
+            if not isinstance(block_id, str) or "-B" not in block_id:
+                raise ValueError("Malformed packet block metadata ID")
+            scene_id, ordinal_text = block_id.rsplit("-B", 1)
+            source_text = item.get("source_text", item.get("raw_text", ""))
+            if (
+                item.get("scene_id") != scene_id
+                or int(item.get("ordinal", 0)) != int(ordinal_text)
+                or int(item.get("episode", 0)) != int(packet["episode"])
+                or not isinstance(source_text, str)
+            ):
+                raise ValueError("Packet block metadata provenance mismatch")
+            rendered_lines.append(f"[{block_id}]{source_text}")
+            rows.append({
+                "block_id": block_id,
+                "episode": int(item["episode"]),
+                "scene_id": item["scene_id"],
+                "ordinal": int(item["ordinal"]),
+                "block_type": item["block_type"],
+                "speaker": item.get("speaker"),
+                # Preserve the exact source line, including △/▲ and speaker cue.
+                "raw_text": source_text,
+            })
+        if [row["block_id"] for row in rows] != packet["block_ids"]:
+            raise ValueError("Packet block metadata does not match packet block_ids")
+        if rendered_lines != packet["text"].splitlines():
+            raise ValueError("Packet block metadata text does not match rendered packet")
+        return rows
+
     rows: list[dict[str, Any]] = []
     for line in packet["text"].splitlines():
         match = _PACKET_LINE.match(line)
