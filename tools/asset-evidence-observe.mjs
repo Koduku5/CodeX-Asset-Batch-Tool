@@ -140,7 +140,8 @@ const runPacket = async (filename) => {
   const packetId = basename(filename, '.txt');
   const prompt = await readFile(join(argumentsValue.input, 'prompts', filename), 'utf8');
   const outputSchema = structuredClone(schemaCore);
-  outputSchema.properties.packetId = { type: 'string', enum: [packetId] };
+  const packetIdField = observationContract === 'delta_v2' ? 'p' : 'packetId';
+  outputSchema.properties[packetIdField] = { type: 'string', enum: [packetId] };
   const packetStartedAt = Date.now();
   emit({ type: 'packet.started', packetId });
   const thread = codex.startThread({
