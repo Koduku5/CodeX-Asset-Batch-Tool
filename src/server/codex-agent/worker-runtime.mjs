@@ -8,7 +8,6 @@ import { CodexAgentWorkerError, sanitizeAgentText, workerError } from './worker-
 
 export const CODEX_AGENT_ACTIONS = Object.freeze([
   'analyze-screenplay',
-  'analyze-screenplay-v3',
   'build-world-overview',
   'complete-asset-visual-specs',
   'classify-prompt-branches'
@@ -18,7 +17,6 @@ export const MAX_PROGRESS_EVENTS = 512;
 const DEFAULT_NETWORK_RETRY_LIMIT = 3;
 export const DEFAULT_TIMEOUTS = Object.freeze({
   'analyze-screenplay': Object.freeze({ total: 12 * 60 * 60 * 1000, idle: 15 * 60 * 1000 }),
-  'analyze-screenplay-v3': Object.freeze({ total: 12 * 60 * 60 * 1000, idle: 15 * 60 * 1000 }),
   'build-world-overview': Object.freeze({ total: 60 * 60 * 1000, idle: 8 * 60 * 1000 }),
   'complete-asset-visual-specs': Object.freeze({ total: 2 * 60 * 60 * 1000, idle: 8 * 60 * 1000 }),
   'classify-prompt-branches': Object.freeze({ total: 2 * 60 * 60 * 1000, idle: 8 * 60 * 1000 })

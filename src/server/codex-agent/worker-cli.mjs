@@ -29,9 +29,6 @@ const WORKER_LEASE_AUTHORIZATION = Object.freeze({
     'build-scoped-workbook:analysis',
     'run-analysis-stage:analysis'
   ]),
-  'analyze-screenplay-v3': new Set([
-    'analyze-screenplay-v3:analysis'
-  ]),
   'build-world-overview': new Set([
     'build-world-overview:world-overview',
     'run-full-pipeline:world-overview',

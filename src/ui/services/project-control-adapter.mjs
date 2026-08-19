@@ -4,7 +4,6 @@ export const PROJECT_CONTROL_ACTIONS = Object.freeze([
   'validate-and-build-workbook',
   'build-builtin-queue',
   'analyze-screenplay',
-  'analyze-screenplay-v3',
   'build-scoped-workbook',
   'build-world-overview',
   'complete-asset-visual-specs',
