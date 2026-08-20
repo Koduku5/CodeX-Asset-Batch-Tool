@@ -1,3 +1,5 @@
+"""Offline-only Splink adapter; never imported by the production engine."""
+
 from __future__ import annotations
 
 from typing import Any

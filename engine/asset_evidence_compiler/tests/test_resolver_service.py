@@ -48,9 +48,11 @@ class ResolverServiceTests(unittest.TestCase):
             op: str,
             *,
             skills_root: object = None,
+            current_opener: object = None,
             **_values: object,
         ) -> dict[str, object]:
-            leased = resolver_service._pipeline._open_current(
+            self.assertTrue(callable(current_opener))
+            leased = current_opener(
                 project_root, skills_root=skills_root
             )[4]
             leased.close()  # public pipeline finally block: a resident no-op
@@ -227,6 +229,7 @@ class ResolverServiceTests(unittest.TestCase):
             input_sha256=digest,
             payload=payload,
             skills_root=None,
+            current_opener=service.context.open_current,
         )
 
     def test_execute_commit_rejects_transport_payload_sha_mismatch(self) -> None:

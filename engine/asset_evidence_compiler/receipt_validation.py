@@ -1,11 +1,9 @@
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any
 
-from jsonschema import Draft202012Validator
+from .schema_cache import schema_validator
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,12 +47,7 @@ def validate_observation_receipt(
     receipt: dict[str, Any],
     packet: dict[str, Any],
 ) -> ReceiptValidationReport:
-    schema = json.loads(
-        Path(__file__).with_name("observation-expanded-receipt.schema.json").read_text(
-            encoding="utf-8"
-        )
-    )
-    Draft202012Validator(schema).validate(receipt)
+    schema_validator("observation-expanded-receipt.schema.json").validate(receipt)
     packet_id = str(packet["packet_id"])
     if receipt["packetId"] != packet_id:
         raise ValueError(f"packetId mismatch: {receipt['packetId']} != {packet_id}")

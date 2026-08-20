@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from ortools.sat.python import cp_model
 
 from .contracts import ConstraintKind, HardConstraint
+from .disjoint_set import DisjointSet
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,27 +32,6 @@ class PartitionNotOptimalError(RuntimeError):
             f"best_bound={solution.best_objective_bound}, "
             f"wall_seconds={solution.wall_time_seconds}"
         )
-
-
-class _UnionFind:
-    def __init__(self, values: list[str]):
-        self.parent = {value: value for value in values}
-
-    def find(self, value: str) -> str:
-        parent = self.parent[value]
-        if parent != value:
-            self.parent[value] = self.find(parent)
-        return self.parent[value]
-
-    def union(self, left: str, right: str) -> None:
-        left_root = self.find(left)
-        right_root = self.find(right)
-        if left_root == right_root:
-            return
-        # Stable roots keep solver inputs and resulting ids deterministic.
-        if right_root < left_root:
-            left_root, right_root = right_root, left_root
-        self.parent[right_root] = left_root
 
 
 def solve_consistent_partition(
@@ -86,7 +66,7 @@ def solve_consistent_partition(
     # redundant labels/booleans while preserving the exact objective: weights
     # inside a MUST_LINK class become a constant, and weights between classes
     # are summed onto one quotient-graph edge.
-    union_find = _UnionFind(ordered)
+    union_find = DisjointSet(ordered)
     for constraint in all_constraints:
         if constraint.kind == ConstraintKind.MUST_LINK:
             union_find.union(constraint.left_id, constraint.right_id)

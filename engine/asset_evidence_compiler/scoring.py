@@ -2,15 +2,12 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from typing import Any
-
-from .contracts import LocalSubjectRecord, PairFeatures, PairTerminalState
+from .contracts import LocalSubjectRecord
 from .incremental_pairs import ensure_exhaustive_pair_features
 from .pairwise import (
     LOCAL_PAIR_RULE_VERSION,
     PAIR_MODEL_INPUT_VERSION,
     pair_count_by_domain,
-    score_local_pair,
 )
 from .store import EvidenceStore
 
@@ -53,40 +50,6 @@ def _load_subjects(store: EvidenceStore) -> list[LocalSubjectRecord]:
         )
         for row in rows
     ]
-
-
-def verify_pair_feature_coverage(
-    store: EvidenceStore,
-    features: list[Any],
-    *,
-    model_input_version: str = PAIR_MODEL_INPUT_VERSION,
-) -> None:
-    """Legacy list-based seal retained for callers and focused unit tests."""
-
-    expected = {(row.left_id, row.right_id) for row in features}
-    actual = {
-        (row[0], row[1])
-        for row in store.connection.execute(
-            "SELECT left_id, right_id FROM pair_features_compat WHERE model_input_version = ?",
-            [model_input_version],
-        ).fetchall()
-    }
-    missing = sorted(expected - actual)
-    unknown = sorted(actual - expected)
-    if missing or unknown:
-        raise ValueError(
-            f"Pair feature seal failed; missing={missing[:10]}, unknown={unknown[:10]}"
-        )
-
-
-def _local_terminal(
-    feature: PairFeatures,
-    left: LocalSubjectRecord,
-    right: LocalSubjectRecord,
-) -> tuple[float, float, PairTerminalState]:
-    """Compatibility wrapper for the unchanged local-rules-v3 scorer."""
-
-    return score_local_pair(feature, left, right)
 
 
 def _pair_examples(

@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from jsonschema import Draft202012Validator
+from .schema_cache import schema_validator
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,10 +116,7 @@ def validate_adjudication_receipt(
     receipt: dict[str, Any],
     component: dict[str, Any],
 ) -> AdjudicationValidationReport:
-    schema = json.loads(
-        Path(__file__).with_name("adjudication-receipt.schema.json").read_text(encoding="utf-8")
-    )
-    Draft202012Validator(schema).validate(receipt)
+    schema_validator("adjudication-receipt.schema.json").validate(receipt)
     if receipt["componentId"] != component["componentId"]:
         raise ValueError("componentId mismatch")
     allowed_members = set(component["memberIds"])

@@ -41,38 +41,6 @@ def _load_payloads(directory: Path, prefix: str) -> dict[str, dict[str, Any]]:
     return result
 
 
-def _appearance_rows(
-    store: EvidenceStore,
-    *,
-    entity_run_id: str,
-    entity_id: str,
-) -> list[dict[str, Any]]:
-    rows = store.connection.execute(
-        """
-        SELECT a.appearance_id, a.presence_mode,
-               a.requires_independent_reference, a.visual_facts,
-               a.evidence_block_ids, a.episode, a.scene_id
-        FROM entity_memberships em
-        JOIN appearances a ON a.subject_id = em.subject_id
-        WHERE em.run_id = ? AND em.entity_id = ?
-        ORDER BY a.episode, a.order_in_episode, a.appearance_id
-        """,
-        [entity_run_id, entity_id],
-    ).fetchall()
-    return [
-        {
-            "appearanceId": row[0],
-            "presenceMode": row[1],
-            "requiresIndependentReference": bool(row[2]),
-            "visualFacts": row[3] or [],
-            "evidenceBlockIds": row[4] or [],
-            "episode": int(row[5]),
-            "sceneId": row[6],
-        }
-        for row in rows
-    ]
-
-
 def _appearance_rows_by_entity(
     store: EvidenceStore,
     *,

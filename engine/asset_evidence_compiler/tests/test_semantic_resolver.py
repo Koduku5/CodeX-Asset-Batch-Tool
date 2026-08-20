@@ -6,10 +6,8 @@ from pathlib import Path
 
 from jsonschema import Draft202012Validator
 
-from engine.asset_evidence_compiler.clause_evidence import (
-    SEMANTIC_SCHEMA_VERSION,
-    compile_packet_semantics,
-)
+from engine.asset_evidence_compiler.clause_evidence import compile_packet_semantics
+from engine.asset_evidence_compiler.semantic_contract import SEMANTIC_SCHEMA_VERSION
 from engine.asset_evidence_compiler.ingestion import ingest_receipt
 from engine.asset_evidence_compiler.observation_delta_v3 import (
     observation_delta_v3_schema,

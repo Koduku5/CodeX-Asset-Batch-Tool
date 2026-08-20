@@ -173,11 +173,12 @@ if (-not $ApiOnly) {
   $assetEngineRequirements = @(
     'duckdb==1.5.5',
     'jsonschema==4.26.0',
-    'networkx==3.6.1',
+    'numpy==2.5.2',
     'ortools==9.15.6755',
+    'pandas==3.0.5',
     'rapidfuzz==3.14.5'
   )
-  $assetEngineProbe = "from importlib.metadata import version; expected=dict(item.split('==',1) for item in __import__('sys').argv[2:]); actual={name:version(name) for name in expected}; assert actual==expected,(actual,expected); import duckdb,jsonschema,networkx,ortools,rapidfuzz; print(' '.join(f'{name}={value}' for name,value in actual.items()))"
+  $assetEngineProbe = "from importlib.metadata import version; expected=dict(item.split('==',1) for item in __import__('sys').argv[2:]); actual={name:version(name) for name in expected}; assert actual==expected,(actual,expected); import duckdb,jsonschema,numpy,ortools,pandas,rapidfuzz; print(' '.join(f'{name}={value}' for name,value in actual.items()))"
   $assetEngineVersions = $null
   try {
     $assetEngineVersions = (

@@ -27,7 +27,6 @@ from engine.asset_evidence_compiler.pairwise import (
     build_pair_feature,
     build_pair_features_batch,
 )
-from engine.asset_evidence_compiler.prototype import run_prototype
 from engine.asset_evidence_compiler.receipt_validation import validate_observation_receipt
 from engine.asset_evidence_compiler.ingestion import ingest_receipt
 from engine.asset_evidence_compiler.entity_materialization import _canonical_surface
@@ -345,15 +344,6 @@ class GreenfieldCoreTest(unittest.TestCase):
             ],
         )
         self.assertTrue(sources[0]["bundleSha256"])
-
-    def test_all_open_source_components_execute_in_one_vertical_slice(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary:
-            report = run_prototype(Path(temporary))
-        self.assertEqual(report["exhaustivePairCount"], 28)
-        self.assertEqual(report["splinkPredictionCount"], 28)
-        self.assertGreaterEqual(report["networkxComponentCount"], 1)
-        self.assertGreaterEqual(report["ftsHitCount"], 1)
-        self.assertEqual(report["exactShortSurfaceHits"], ["A4"])
 
     def test_markdown_parser_preserves_episode_scene_and_block_structure(self) -> None:
         source = """# 《测试》

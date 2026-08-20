@@ -67,14 +67,6 @@ SELECT
            clause.source_end - clause.source_start) AS clause_text,
     event.span_id AS event_id,
     event.ordinal AS event_ordinal,
-    argument.span_id AS argument_id,
-    argument.subject_id AS argument_subject_id,
-    argument.candidate_key AS argument_candidate_key,
-    argument.role AS argument_role,
-    argument.source_start AS argument_source_start,
-    argument.source_end AS argument_source_end,
-    substr(b.raw_text, argument.source_start + 1,
-           argument.source_end - argument.source_start) AS argument_text,
     r.subject_id,
     event.source_start,
     event.source_end,
@@ -94,6 +86,24 @@ JOIN semantic_spans event
   ON event.span_id = r.event_id AND event.span_kind = 'EVENT'
 JOIN semantic_spans clause
   ON clause.span_id = event.parent_span_id AND clause.span_kind = 'CLAUSE'
+JOIN blocks b ON b.block_id = event.block_id;
+
+CREATE OR REPLACE VIEW resolved_semantic_arguments_view AS
+SELECT
+    event.block_id,
+    argument.parent_span_id AS event_id,
+    argument.span_id AS argument_id,
+    argument.ordinal AS argument_ordinal,
+    argument.subject_id,
+    argument.candidate_key,
+    argument.role,
+    argument.source_start,
+    argument.source_end,
+    substr(b.raw_text, argument.source_start + 1,
+           argument.source_end - argument.source_start) AS argument_text,
+    argument.commit_seq
+FROM semantic_spans argument
+JOIN semantic_spans event
+  ON event.span_id = argument.parent_span_id AND event.span_kind = 'EVENT'
 JOIN blocks b ON b.block_id = event.block_id
-LEFT JOIN semantic_spans argument
-  ON argument.parent_span_id = event.span_id AND argument.span_kind = 'ARGUMENT';
+WHERE argument.span_kind = 'ARGUMENT';

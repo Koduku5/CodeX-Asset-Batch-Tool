@@ -73,7 +73,7 @@ test('the full check uses automatic Node and Python module discovery', async () 
   );
   assert.equal(
     packageJson.scripts['check:python-dependencies'],
-    'powershell -NoProfile -ExecutionPolicy Bypass -File engine/scripts/commands/python.ps1 -I tools/check-python-environment.py --include-prototype'
+    'powershell -NoProfile -ExecutionPolicy Bypass -File engine/scripts/commands/python.ps1 -I tools/check-python-environment.py --include-experiments'
   );
   assert.equal(
     Object.values(packageJson.scripts).some((command) => command.includes('node --check')),

@@ -6,21 +6,11 @@ from collections import defaultdict
 from copy import deepcopy
 from typing import Any, Iterable, Mapping
 
-from .clause_evidence import SEMANTIC_RESOLVER_VERSION
-
-
-PREDICATE_VALUES = {
-    "EVENT_MODALITY": frozenset({
-        "visual", "audio", "media", "structural", "conditional",
-    }),
-    "DELIVERY": frozenset({
-        "in_scene", "off_screen", "voice_over", "phone", "broadcast",
-        "recorded_media", "system_voice", "text_message", "internal_monologue",
-    }),
-    "SUBJECT_PRESENCE": frozenset({
-        "direct", "clear_media", "voice_only", "mention_only", "absent",
-    }),
-}
+from .semantic_contract import (
+    PREDICATE_VALUES,
+    SEMANTIC_RESOLVER_VERSION,
+    WIRE_PREDICATES,
+)
 _MULTI_VALUE_PREDICATES = frozenset({"EVENT_MODALITY"})
 
 
@@ -141,11 +131,7 @@ def validate_agent_semantic_assertions(
         event_ordinal = row.get("e")
         if not isinstance(event_ordinal, int) or event_ordinal not in events_by_ordinal:
             raise ValueError(f"semantic assertion {index} references an invalid event")
-        predicate = {
-            "presence": "SUBJECT_PRESENCE",
-            "delivery": "DELIVERY",
-            "modality": "EVENT_MODALITY",
-        }.get(str(row.get("p")))
+        predicate = WIRE_PREDICATES.get(str(row.get("p")))
         if predicate is None or row.get("v") not in PREDICATE_VALUES[predicate]:
             raise ValueError(f"semantic assertion {index} has an invalid predicate/value")
         subject_key = row.get("g")
@@ -228,11 +214,7 @@ def build_semantic_assertions(
         append_agent(
             event_ordinal=int(row["e"]),
             subject_key=None if row.get("g") is None else str(row["g"]),
-            predicate={
-                "presence": "SUBJECT_PRESENCE",
-                "delivery": "DELIVERY",
-                "modality": "EVENT_MODALITY",
-            }[str(row["p"])],
+            predicate=WIRE_PREDICATES[str(row["p"])],
             value=str(row["v"]),
             stance="SUPPORT" if row["a"] == "support" else "REFUTE",
         )
@@ -446,16 +428,11 @@ def filter_resolved_appearances(
     return result
 
 
-def semantic_conflicts(resolutions: Iterable[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
-    return [row for row in resolutions if row["status"] == "CONFLICT"]
-
-
 __all__ = [
     "PREDICATE_VALUES",
     "build_semantic_assertions",
     "filter_resolved_appearances",
     "resolve_semantic_assertions",
     "resolution_index",
-    "semantic_conflicts",
     "validate_agent_semantic_assertions",
 ]
