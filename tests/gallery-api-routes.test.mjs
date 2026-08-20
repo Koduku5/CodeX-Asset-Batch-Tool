@@ -5,6 +5,7 @@ import test from 'node:test';
 import { createApiRouteHandler } from '../src/server/routes/api-routes.mjs';
 import {
   HttpError,
+  MAX_BATCH_BODY_BYTES,
   decodeUploadFilename,
   exactRequestKeys,
   readJsonBody,
@@ -52,6 +53,7 @@ const jsonBody = (response) => JSON.parse(response.result.bytes.toString('utf8')
 
 const createHandler = () => createApiRouteHandler({
   HttpError,
+  MAX_BATCH_BODY_BYTES,
   decodeUploadFilename,
   exactRequestKeys,
   readJsonBody,
@@ -60,6 +62,41 @@ const createHandler = () => createApiRouteHandler({
   sendJson,
   serviceHttpError,
   validateReferenceUploadLength
+});
+
+test('gallery batch routes accept selections larger than the ordinary JSON body limit', async () => {
+  const imageIds = Array.from(
+    { length: 1_000 },
+    (_, index) => `img-${index.toString(16).padStart(64, '0')}`
+  );
+  const services = {
+    galleryService: {},
+    galleryRevisionService: {
+      createDerivation: async (input) => ({
+        version: 1,
+        projectId: input.projectId,
+        batchId: BATCH_ID,
+        status: 'queued',
+        imageIds: [],
+        sourceImageIds: input.imageIds,
+        preset: { id: input.presetId }
+      })
+    }
+  };
+  const response = createResponse();
+
+  await createHandler()(
+    createRequest({
+      method: 'POST',
+      body: { imageIds, presetId: 'character-turnaround' }
+    }),
+    response,
+    `/api/projects/${PROJECT_ID}/gallery/derivations`,
+    services
+  );
+
+  assert.equal(response.result.status, 202);
+  assert.equal(jsonBody(response).data.sourceImageIds.length, imageIds.length);
 });
 
 test('gallery pool configuration route reads and updates the project concurrency', async () => {

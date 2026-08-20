@@ -1,3 +1,4 @@
+import { MAX_GALLERY_IMAGE_BATCH_ITEMS } from '../../shared/gallery-batch-contract.mjs';
 import { browserApiResourceUrl } from './browser-api-fetch.mjs';
 import {
   ASSET_TYPES,
@@ -215,8 +216,8 @@ export class GalleryAdapter {
   }) {
     const id = projectId(requestedProjectId);
     if (!Array.isArray(requestedImageIds) || requestedImageIds.length < 1
-      || requestedImageIds.length > 50) {
-      fail('INVALID_DERIVATION', '请选择 1 至 50 张角色图片');
+      || requestedImageIds.length > MAX_GALLERY_IMAGE_BATCH_ITEMS) {
+      fail('INVALID_DERIVATION', `请选择 1 至 ${MAX_GALLERY_IMAGE_BATCH_ITEMS} 张角色图片`);
     }
     const imageIds = requestedImageIds.map((imageId, index) => (
       requestedId(imageId, `图片编号 ${index + 1}`, 'INVALID_DERIVATION', IMAGE_ID)
@@ -248,8 +249,9 @@ export class GalleryAdapter {
     mode = 'image_edit', referenceIds = /** @type {string[]} */ ([])
   }) {
     const id = projectId(requestedProjectId);
-    if (!Array.isArray(requestedImageIds) || requestedImageIds.length === 0 || requestedImageIds.length > 50) {
-      fail('INVALID_REVISION', '请选择 1 至 50 张需要返修的图片');
+    if (!Array.isArray(requestedImageIds) || requestedImageIds.length === 0
+      || requestedImageIds.length > MAX_GALLERY_IMAGE_BATCH_ITEMS) {
+      fail('INVALID_REVISION', `请选择 1 至 ${MAX_GALLERY_IMAGE_BATCH_ITEMS} 张需要返修的图片`);
     }
     const imageIds = requestedImageIds.map((item) => requestedId(item, '图片编号', 'INVALID_REVISION', IMAGE_ID));
     if (new Set(imageIds).size !== imageIds.length) fail('INVALID_REVISION', '返修图片不得重复');

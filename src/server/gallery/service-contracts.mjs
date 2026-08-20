@@ -1,3 +1,4 @@
+import { MAX_GALLERY_IMAGE_BATCH_ITEMS } from '../../shared/gallery-batch-contract.mjs';
 import {
   IMAGE_ID_PATTERN,
   PROJECT_ID_PATTERN
@@ -20,8 +21,12 @@ export const assertImageId = (value) => {
 };
 
 export const normalizeImageIds = (value) => {
-  if (!Array.isArray(value) || value.length < 1 || value.length > 50) {
-    fail('INVALID_GALLERY_SELECTION', '返修图片选择必须包含 1 至 50 张图片');
+  if (!Array.isArray(value) || value.length < 1
+    || value.length > MAX_GALLERY_IMAGE_BATCH_ITEMS) {
+    fail(
+      'INVALID_GALLERY_SELECTION',
+      `图库图片选择必须包含 1 至 ${MAX_GALLERY_IMAGE_BATCH_ITEMS} 张图片`
+    );
   }
   const ids = value.map(assertImageId);
   if (new Set(ids).size !== ids.length) {

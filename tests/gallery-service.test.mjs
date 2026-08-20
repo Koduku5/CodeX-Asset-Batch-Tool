@@ -30,6 +30,7 @@ import {
   buildGalleryList,
   buildGalleryVersionPage
 } from '../src/server/gallery/list-contracts.mjs';
+import { MAX_GALLERY_IMAGE_BATCH_ITEMS } from '../src/shared/gallery-batch-contract.mjs';
 
 const PNG_A = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
@@ -803,7 +804,11 @@ test('revision receipts create pending child versions and current selection rema
     projectId: 'project-a', imageIds: [original, original]
   }), 'INVALID_GALLERY_SELECTION');
   await expectCode(fixture.service.getRevisionSources({
-    projectId: 'project-a', imageIds: Array.from({ length: 51 }, (_, index) => imageId(`too-many-${index}`))
+    projectId: 'project-a',
+    imageIds: Array.from(
+      { length: MAX_GALLERY_IMAGE_BATCH_ITEMS + 1 },
+      (_, index) => imageId(`too-many-${index}`)
+    )
   }), 'INVALID_GALLERY_SELECTION');
 });
 

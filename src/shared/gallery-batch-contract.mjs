@@ -1,0 +1,1 @@
+export const MAX_GALLERY_IMAGE_BATCH_ITEMS = 10_000;

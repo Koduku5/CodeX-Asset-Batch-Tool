@@ -83,6 +83,7 @@ const parseVersionPageQuery = (request, pathname, HttpError) => {
 export const createGalleryApiRouteHandler = (context) => {
   const {
     HttpError,
+    MAX_BATCH_BODY_BYTES,
     decodeUploadFilename,
     exactRequestKeys,
     readJsonBody,
@@ -161,7 +162,7 @@ export const createGalleryApiRouteHandler = (context) => {
       }
       requireMethod(request, 'POST');
       const input = exactRequestKeys(
-        await readJsonBody(request),
+        await readJsonBody(request, MAX_BATCH_BODY_BYTES),
         ['imageIds', 'instruction', 'mode', 'referenceIds'],
         '图库返修请求'
       );
@@ -246,7 +247,7 @@ export const createGalleryApiRouteHandler = (context) => {
         throw new HttpError(503, 'GALLERY_REVISION_UNAVAILABLE', '图库衍生服务尚未启用');
       }
       const input = exactRequestKeys(
-        await readJsonBody(request),
+        await readJsonBody(request, MAX_BATCH_BODY_BYTES),
         ['imageIds', 'presetId'],
         '图库衍生请求'
       );

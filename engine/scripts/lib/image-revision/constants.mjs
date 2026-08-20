@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 
+import { MAX_GALLERY_IMAGE_BATCH_ITEMS } from "../../../../src/shared/gallery-batch-contract.mjs";
 import { ASSET_ID_PATTERNS, sha256 } from "../pipeline_runtime.mjs";
 
 export const IMAGE_REVISION_QUEUE_VERSION = 1;
@@ -8,8 +9,8 @@ export const IMAGE_REVISION_WORKER_RECEIPT_VERSION = 1;
 export const GALLERY_RECEIPT_VERSION = 2;
 
 export const MAX_IMAGE_REVISION_ATTEMPTS = 2;
-export const MAX_IMAGE_REVISION_QUEUE_ITEMS = 10_000;
-export const MAX_IMAGE_REVISION_BATCH_ITEMS = MAX_IMAGE_REVISION_QUEUE_ITEMS;
+export const MAX_IMAGE_REVISION_QUEUE_ITEMS = MAX_GALLERY_IMAGE_BATCH_ITEMS;
+export const MAX_IMAGE_REVISION_BATCH_ITEMS = MAX_GALLERY_IMAGE_BATCH_ITEMS;
 export const MAX_REVISION_INSTRUCTION_CHARS = 20_000;
 export const MAX_REVISION_PROMPT_CHARS = 120_000;
 export const MAX_WORKER_RECEIPT_BYTES = 512 * 1024;
