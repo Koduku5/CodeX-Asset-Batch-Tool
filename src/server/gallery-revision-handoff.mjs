@@ -1,8 +1,8 @@
 import {
   GALLERY_REVISION_HANDOFF_VERSION,
   GalleryRevisionHandoffError,
-  failGalleryRevisionHandoff,
-  makeGalleryRevisionHandoffText
+  createGalleryRevisionDispatchTicket,
+  failGalleryRevisionHandoff
 } from './gallery-revision-handoff/contracts.mjs';
 
 export { GALLERY_REVISION_HANDOFF_VERSION, GalleryRevisionHandoffError };
@@ -23,9 +23,9 @@ export function createGalleryRevisionHandoffService({
     throw new TypeError('galleryConcurrency must be an integer from 1 to 4');
   }
 
-  const createNativeBridgeHandoffText = async ({ projectId, batchId } = {}) => {
+  const createNativeBridgeHandoff = async ({ projectId, batchId } = {}) => {
     const context = await resolveNativeWorkerContext({ projectId });
-    if (!context || context.projectId !== projectId) {
+    if (!context || context.projectId !== projectId || !context.workingDirectory) {
       failGalleryRevisionHandoff(
         'REVISION_HANDOFF_CONTEXT_INVALID',
         '返修交接项目上下文无效',
@@ -57,7 +57,7 @@ export function createGalleryRevisionHandoffService({
           : status.message || '返修批次当前不可派发';
       failGalleryRevisionHandoff('REVISION_BATCH_NOT_READY', message);
     }
-    return makeGalleryRevisionHandoffText({
+    const handoff = await createGalleryRevisionDispatchTicket({
       projectId,
       projectName: context.projectName,
       batchId,
@@ -67,7 +67,11 @@ export function createGalleryRevisionHandoffService({
       batchKind: status.kind,
       concurrency: status.concurrency?.configured ?? galleryConcurrency
     });
+    return Object.freeze({
+      handoffText: handoff.handoffText,
+      workingDirectory: context.workingDirectory
+    });
   };
 
-  return Object.freeze({ createNativeBridgeHandoffText });
+  return Object.freeze({ createNativeBridgeHandoff });
 }

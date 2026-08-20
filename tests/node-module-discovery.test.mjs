@@ -69,11 +69,11 @@ test('the full check uses automatic Node and Python module discovery', async () 
   assert.match(packageJson.scripts.check, /npm run check:node-syntax/u);
   assert.equal(
     packageJson.scripts['check:engine-python'],
-    'python -I -m compileall -q -f engine/scripts'
+    'powershell -NoProfile -ExecutionPolicy Bypass -File engine/scripts/commands/python.ps1 -I -m compileall -q -f engine/scripts engine/asset_evidence_compiler'
   );
   assert.equal(
     packageJson.scripts['check:python-dependencies'],
-    'python -I -c "import site; site.addsitedir(site.getusersitepackages()); import docx; import PIL"'
+    'powershell -NoProfile -ExecutionPolicy Bypass -File engine/scripts/commands/python.ps1 -I tools/check-python-environment.py --include-prototype'
   );
   assert.equal(
     Object.values(packageJson.scripts).some((command) => command.includes('node --check')),

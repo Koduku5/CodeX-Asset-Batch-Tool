@@ -40,6 +40,7 @@ test('the product owns its engine, skills, UI, server and desktop boundaries', a
     'skills/.agents/skills/ka-imagegen-orchestrator/references/ticket-contract.md',
     'skills/.agents/skills/ka-imagegen-orchestrator/references/supervisor.md',
     'skills/.agents/skills/ka-imagegen-orchestrator/references/worker.md',
+    'skills/.agents/skills/ka-imagegen-orchestrator/references/gallery-worker.md',
     'src/ui/App.tsx',
     'src/ui/features/README.md',
     'src/ui/features/workbench/workbench-app.tsx',
@@ -248,7 +249,7 @@ test('the product owns its engine, skills, UI, server and desktop boundaries', a
   assert.match(project, /sidecar\\skills/u);
   assert.match(project, /src\\server\\\*\*\\\*\.mjs/u);
   assert.match(project, /sidecar\\src\\server\\%\(RecursiveDir\)/u);
-  assert.match(project, /Exclude="[^"]*__pycache__[^"]*\*\.pyc"/u);
+  assert.match(project, /Exclude="[^"]*__pycache__[^"]*\*\.pyc[^"]*"/u);
 
   const requirements = await read('requirements.txt');
   assert.match(requirements, /^python-docx==1\.2\.0$/mu);

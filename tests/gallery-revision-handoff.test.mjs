@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { mkdtemp, mkdir, readFile, rm } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
@@ -10,88 +12,113 @@ import {
 const PROJECT_ID = 'project-a';
 const BATCH_ID = `rev-batch-${'a'.repeat(32)}`;
 
-const makeService = (status = 'ready') => createGalleryRevisionHandoffService({
-  resolveNativeWorkerContext: async ({ projectId }) => ({
-    projectId,
-    projectRoot: path.resolve('fixture', projectId),
-    projectName: '雾都档案',
-    softwareScriptsRoot: path.resolve('engine', 'scripts')
-  }),
-  getBatchStatus: async ({ projectId, batchId }) => ({
-    projectId,
-    batchId,
-    status,
-    pending: status === 'ready' ? 2 : 0,
-    message: ''
-  })
-});
+const makeService = async (context, status = 'ready', overrides = {}) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'ka-gallery-handoff-'));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const projectRoot = path.join(root, PROJECT_ID);
+  await mkdir(projectRoot, { recursive: true });
+  const workingDirectory = path.resolve('skills');
+  return createGalleryRevisionHandoffService({
+    resolveNativeWorkerContext: async ({ projectId }) => ({
+      projectId,
+      projectRoot,
+      projectName: '雾都档案',
+      softwareScriptsRoot: path.resolve('engine', 'scripts'),
+      workingDirectory
+    }),
+    getBatchStatus: async ({ projectId, batchId }) => ({
+      projectId,
+      batchId,
+      kind: 'revision',
+      status,
+      pending: status === 'ready' ? 2 : 0,
+      message: '',
+      concurrency: { configured: 3, effective: 3 }
+    }),
+    ...overrides
+  });
+};
 
-test('gallery revision handoff exposes three bounded command workers without prompts or image paths', async () => {
-  const handoff = await makeService().createNativeBridgeHandoffText({
+const ticketPathFrom = (handoffText) => {
+  const prefix = '$ka-imagegen-orchestrator supervisor --ticket ';
+  assert.equal(handoffText.startsWith(prefix), true);
+  return JSON.parse(handoffText.slice(prefix.length));
+};
+
+test('gallery revision handoff creates a compact Skill ticket without exposing worker payloads', async (context) => {
+  const service = await makeService(context);
+  const handoff = await service.createNativeBridgeHandoff({
     projectId: PROJECT_ID,
     batchId: BATCH_ID
   });
 
-  assert.match(handoff, /模式：dispatch/u);
-  assert.equal((handoff.match(/模式：gallery-worker/gu) ?? []).length, 3);
-  assert.match(handoff, /imagegen_worker\.mjs/u);
-  assert.match(handoff, /complete-and-next/u);
-  assert.match(handoff, /fail-and-next/u);
-  assert.match(handoff, /--batch-id/u);
-  assert.match(handoff, /软件脚本根/u);
-  assert.match(handoff, /返修｜雾都档案｜准备中｜1\/3/u);
-  assert.match(handoff, /返修｜雾都档案｜准备中｜3\/3/u);
-  assert.match(handoff, /返修｜雾都档案｜<assetName>｜1\/3/u);
-  assert.doesNotMatch(handoff, /｜项目名称｜/u);
-  assert.match(handoff, /projectId \+ businessType\(revision\) \+ slot 持久化维护 threadId\/hostId/u);
-  assert.match(handoff, /不要用用户可见标题作为复用条件/u);
-  assert.doesNotMatch(handoff, /builtin-imagegen/u);
-  assert.match(handoff, new RegExp(BATCH_ID, 'u'));
-  assert.doesNotMatch(handoff, /PRIVATE_PROMPT|CHAR-0001_PRIVATE\.png/u);
+  assert.equal(handoff.workingDirectory, path.resolve('skills'));
+  assert.doesNotMatch(
+    handoff.handoffText,
+    /KA_IMAGEGEN_WORKER_PAYLOAD|gallery-worker|imagegen_worker|complete-and-next|fail-and-next|雾都档案/u
+  );
+  const ticket = JSON.parse(await readFile(ticketPathFrom(handoff.handoffText), 'utf8'));
+  assert.deepEqual(Object.keys(ticket), [
+    'version', 'kind', 'workKind', 'projectId', 'projectName', 'dispatcherTitle',
+    'projectRoot', 'softwareScriptsRoot', 'executionId', 'batchId', 'concurrency',
+    'resume'
+  ]);
+  assert.equal(ticket.version, 2);
+  assert.equal(ticket.kind, 'ka-imagegen-orchestrator');
+  assert.equal(ticket.workKind, 'gallery-revision');
+  assert.equal(ticket.projectId, PROJECT_ID);
+  assert.equal(ticket.projectName, '雾都档案');
+  assert.equal(ticket.dispatcherTitle, '雾都档案返修项目调度会话');
+  assert.equal(ticket.executionId, `execution-${'a'.repeat(32)}`);
+  assert.equal(ticket.batchId, BATCH_ID);
+  assert.equal(ticket.concurrency, 3);
+  assert.equal(ticket.resume, false);
 });
 
-test('gallery revision handoff rejects completed and malformed batches', async () => {
+test('gallery revision handoff rejects completed and malformed batches', async (context) => {
+  const completed = await makeService(context, 'complete');
   await assert.rejects(
-    makeService('complete').createNativeBridgeHandoffText({ projectId: PROJECT_ID, batchId: BATCH_ID }),
+    completed.createNativeBridgeHandoff({ projectId: PROJECT_ID, batchId: BATCH_ID }),
     (error) => error instanceof GalleryRevisionHandoffError
       && error.code === 'REVISION_BATCH_NOT_READY'
   );
+  const ready = await makeService(context);
   await assert.rejects(
-    makeService().createNativeBridgeHandoffText({ projectId: PROJECT_ID, batchId: '../escape' }),
+    ready.createNativeBridgeHandoff({ projectId: PROJECT_ID, batchId: '../escape' }),
     (error) => error instanceof GalleryRevisionHandoffError
       && error.code === 'INVALID_REVISION_BATCH_ID'
   );
 });
 
-test('gallery revision handoff claims the persistent dispatch phase before exposing native text', async () => {
+test('gallery revision handoff records persistent recovery in the private ticket', async (context) => {
   const calls = [];
-  const service = createGalleryRevisionHandoffService({
-    resolveNativeWorkerContext: async ({ projectId }) => ({
-      projectId,
-      projectRoot: path.resolve('fixture', projectId),
-      projectName: '雾都档案',
-      softwareScriptsRoot: path.resolve('engine', 'scripts')
-    }),
+  const service = await makeService(context, 'ready', {
+    getBatchStatus: null,
     beginDispatch: async (input) => {
       calls.push(input);
       return {
         version: 1,
         projectId: input.projectId,
         batchId: input.batchId,
+        kind: 'derivation',
         status: 'active',
         pending: 0,
         active: 1,
         resume: true,
-        message: '正在恢复'
+        message: '正在恢复',
+        concurrency: { configured: 4, effective: 3 }
       };
     }
   });
-  const handoff = await service.createNativeBridgeHandoffText({
+  const handoff = await service.createNativeBridgeHandoff({
     projectId: PROJECT_ID,
     batchId: BATCH_ID
   });
+  const ticket = JSON.parse(await readFile(ticketPathFrom(handoff.handoffText), 'utf8'));
+
   assert.deepEqual(calls, [{ projectId: PROJECT_ID, batchId: BATCH_ID }]);
-  assert.match(handoff, /start 会自动恢复/u);
-  assert.match(handoff, /持久化恢复派发/u);
-  assert.doesNotMatch(handoff, /builtin-imagegen/u);
+  assert.equal(ticket.workKind, 'gallery-derivation');
+  assert.equal(ticket.dispatcherTitle, '雾都档案衍生项目调度会话');
+  assert.equal(ticket.resume, true);
+  assert.equal(ticket.concurrency, 4);
 });

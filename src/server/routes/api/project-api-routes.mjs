@@ -262,6 +262,22 @@ export const createProjectApiRouteHandler = (context) => {
       sendJson(response, 200, { ok: true, data: result });
       return;
     }
+    const imagegenDiscardQueueMatch = pathname.match(/^\/api\/projects\/([^/]+)\/imagegen-handoff\/queue$/u);
+    if (imagegenDiscardQueueMatch) {
+      if (!services.imagegenHandoffService) throw new HttpError(404, 'NOT_FOUND', '未知 API 端点');
+      requireMethod(request, 'DELETE');
+      await requireEmptyBody(request);
+      let result;
+      try {
+        result = await services.imagegenHandoffService.discardQueue({
+          projectId: imagegenDiscardQueueMatch[1]
+        });
+      } catch (error) {
+        throw serviceHttpError(error);
+      }
+      sendJson(response, 200, { ok: true, data: result });
+      return;
+    }
     const projectControlMatch = pathname.match(/^\/api\/projects\/([^/]+)\/(screenplay|tasks)(?:\/([^/]+))?$/u);
     if (projectControlMatch) {
       if (!services.softwareWorkspace || !services.taskRunner) {

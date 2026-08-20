@@ -45,6 +45,7 @@ export function useGenerationActions({ activeTask, configuration, imagegenStatus
   const [queueBusy, setQueueBusy] = React.useState(false)
   const [classificationStopBusy, setClassificationStopBusy] = React.useState(false)
   const [handoffBusy, setHandoffBusy] = React.useState(false)
+  const [discardQueueBusy, setDiscardQueueBusy] = React.useState(false)
   const saveInFlightRef = React.useRef(false)
   const queueInFlightRef = React.useRef(false)
   const handoffInFlightRef = React.useRef(false)
@@ -195,7 +196,7 @@ export function useGenerationActions({ activeTask, configuration, imagegenStatus
     if (!projectId) return false
     const prepared = await generationImagegenAdapter.prepare({ projectId })
     notify(prepared.sessionDispatched
-      ? "已创建 Codex 出图任务并自动发送交接指令"
+      ? "交接指令已自动发送，正在等待项目调度会话接管"
       : prepared.codexOpened
         ? "自动发送未成功；交接指令仍在剪贴板中，也可以点击“重新尝试接管”"
         : "未能打开 Codex；交接指令仍在剪贴板中，也可以点击“重新尝试接管”",
@@ -294,10 +295,33 @@ export function useGenerationActions({ activeTask, configuration, imagegenStatus
     }
   }, [imagegenStatus, notify, projectId, stateRef])
 
+  const discardCurrentQueue = React.useCallback(async () => {
+    if (!projectId || stateRef.current.projectId !== projectId || discardQueueBusy) return false
+    setDiscardQueueBusy(true)
+    try {
+      const current = await imagegenStatus.refresh()
+      if (["HANDOFF_PENDING", "ACTIVE_STATE_UNOWNED"].includes(String(current?.reasonCode ?? ""))) {
+        await generationImagegenAdapter.cancel({ projectId })
+      }
+      await generationImagegenAdapter.discardQueue({ projectId })
+      dispatch({ type: "QUEUE_DISCARDED", projectId })
+      notify("当前队列已取消；已生成图片和历史进度均已保留，重新建立队列后才能继续", "warning")
+      await imagegenStatus.refresh()
+      return true
+    } catch (error) {
+      notify(safeMessage(error, "取消当前队列失败"), "error")
+      return false
+    } finally {
+      setDiscardQueueBusy(false)
+    }
+  }, [discardQueueBusy, dispatch, imagegenStatus, notify, projectId, stateRef])
+
   return {
     cancelImagegen: () => runHandoffCommand("cancel"),
     classificationStopBusy,
     configurationBusy,
+    discardCurrentQueue,
+    discardQueueBusy,
     handoffBusy,
     pauseImagegen: () => runHandoffCommand("pause"),
     prepareImagegen,

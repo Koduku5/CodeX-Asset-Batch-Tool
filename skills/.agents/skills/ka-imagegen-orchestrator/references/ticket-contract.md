@@ -3,10 +3,13 @@
 ## 读取与校验
 
 1. `--ticket` 必须出现一次且只出现一次，值必须是绝对路径。不要接受粘贴的 JSON、XML payload、网络地址或第二个票据。
-2. 只读取该文件；确认它是普通文件而不是符号链接，大小为 1–64 KiB，读取期间没有更换。
-3. JSON 必须只有以下字段：`version`、`kind`、`projectId`、`projectName`、`dispatcherTitle`、`projectRoot`、`softwareScriptsRoot`、`executionId`、`concurrency`、`createdAt`。
-4. `version` 必须为 `1`，`kind` 必须为 `ka-imagegen-orchestrator`，`executionId` 必须匹配 `execution-[a-f0-9]{32}`，`concurrency` 必须是 1–4 的整数，两个根路径必须是绝对路径，`createdAt` 必须是有效 ISO 时间。
-5. `dispatcherTitle` 必须严格等于 `projectName + "项目调度会话"`。任何未知字段、空文本、格式错误、文件变化或读取失败都必须停止，返回 `KA_IMAGEGEN_ORCHESTRATOR_ATTENTION INVALID_TICKET`，不得猜测或修补。
+2. 必须实际调用本地文件系统工具读取该文件，不得只根据路径、当前工作目录或经验猜测其有效性。确认它是普通文件而不是符号链接，文件字节数必须大于 0 且不超过 65,536 字节，读取期间没有更换。
+3. JSON 必须严格匹配以下一种形态，不允许混合字段：
+   - 普通资产出图：`version`、`kind`、`projectId`、`projectName`、`dispatcherTitle`、`projectRoot`、`softwareScriptsRoot`、`executionId`、`concurrency`。
+   - 图库任务：在以上字段中增加 `workKind`、`batchId`、`resume`；`workKind` 只能是 `gallery-revision` 或 `gallery-derivation`。
+4. `version` 必须为 `2`，`kind` 必须为 `ka-imagegen-orchestrator`，`executionId` 必须匹配 `execution-[a-f0-9]{32}`，`concurrency` 必须是 1–4 的整数，两个根路径必须是绝对路径。
+5. 普通资产出图的 `dispatcherTitle` 必须严格等于 `projectName + "项目调度会话"`。图库任务的 `batchId` 必须匹配 `rev-batch-[a-f0-9]{32}`，其十六进制部分必须与 `executionId` 一致；`resume` 必须为布尔值；返修标题必须等于 `projectName + "返修项目调度会话"`，衍生标题必须等于 `projectName + "衍生项目调度会话"`。
+6. 任何未知字段、空文本、格式错误、文件变化或真实读取失败都必须停止，返回 `KA_IMAGEGEN_ORCHESTRATOR_ATTENTION INVALID_TICKET`，不得猜测或修补；没有执行文件检查时禁止返回 `INVALID_TICKET`。
 
 ## 数据边界
 

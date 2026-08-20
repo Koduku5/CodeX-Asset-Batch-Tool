@@ -84,3 +84,24 @@ test('handoff adapter preserves a truthful clipboard fallback and rejects false 
   });
   await assert.rejects(() => falseReceipt.prepare({ projectId: 'project-a' }), { code: 'INVALID_RESPONSE' });
 });
+
+test('handoff adapter cancels the current queue through an explicit destructive endpoint', async () => {
+  const calls = [];
+  const adapter = new ImagegenHandoffAdapter({
+    fetchImpl: async (url, init) => {
+      calls.push({ url, init });
+      return {
+        ok: true,
+        async json() {
+          return { ok: true, data: { projectId: 'project-a', discarded: true } };
+        }
+      };
+    }
+  });
+  assert.deepEqual(await adapter.discardQueue({ projectId: 'project-a' }), {
+    projectId: 'project-a', discarded: true
+  });
+  assert.deepEqual(calls.map(({ url, init }) => [url, init.method]), [
+    ['/api/projects/project-a/imagegen-handoff/queue', 'DELETE']
+  ]);
+});

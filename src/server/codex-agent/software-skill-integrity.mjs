@@ -36,7 +36,7 @@ export const ASSET_VISUAL_SPEC_REFERENCE_FILES = Object.freeze([
   'characters.md', 'creatures.md', 'extras-npcs.md', 'scenes.md', 'props.md'
 ]);
 export const IMAGEGEN_ORCHESTRATOR_REFERENCE_FILES = Object.freeze([
-  'ticket-contract.md', 'supervisor.md', 'worker.md'
+  'ticket-contract.md', 'supervisor.md', 'worker.md', 'gallery-worker.md'
 ]);
 const BUNDLE_SPECS = Object.freeze([
   Object.freeze({

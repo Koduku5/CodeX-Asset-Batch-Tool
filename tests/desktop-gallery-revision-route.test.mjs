@@ -52,20 +52,17 @@ const fallbackEndpoint = `/desktop/projects/${PROJECT_ID}/gallery-revisions/${BA
 test('native gallery revision handoff route forwards only the canonical project and batch identifiers', async () => {
   const calls = [];
   const response = createResponse();
-  const handoffText = [
-    '任务目录："C:\\trusted\\project-a"',
-    `批次：${BATCH_ID}`,
-    '命令：get_next_image_revision_job.mjs'
-  ].join('\n');
+  const handoffText = `$ka-imagegen-orchestrator supervisor --ticket "C:\\trusted\\ticket.json"`;
+  const workingDirectory = 'C:\\trusted\\skills';
   await createHandler()(
     createRequest(),
     response,
     endpoint,
     {
       galleryRevisionHandoffService: {
-        createNativeBridgeHandoffText: async (input) => {
+        createNativeBridgeHandoff: async (input) => {
           calls.push(input);
-          return handoffText;
+          return { handoffText, workingDirectory };
         }
       }
     },
@@ -77,7 +74,7 @@ test('native gallery revision handoff route forwards only the canonical project 
   assert.deepEqual(calls, [{ projectId: PROJECT_ID, batchId: BATCH_ID }]);
   assert.deepEqual(JSON.parse(response.result.body), {
     ok: true,
-    data: { projectId: PROJECT_ID, batchId: BATCH_ID, handoffText }
+    data: { projectId: PROJECT_ID, batchId: BATCH_ID, handoffText, workingDirectory }
   });
 });
 
@@ -116,7 +113,7 @@ test('native gallery revision handoff rejects missing and incorrect native capab
   let calls = 0;
   const services = {
     galleryRevisionHandoffService: {
-      createNativeBridgeHandoffText: async () => {
+      createNativeBridgeHandoff: async () => {
         calls += 1;
         return 'must not dispatch';
       }
@@ -156,7 +153,7 @@ test('native gallery revision handoff rejects bodies and non-canonical batch ide
   let calls = 0;
   const services = {
     galleryRevisionHandoffService: {
-      createNativeBridgeHandoffText: async () => {
+      createNativeBridgeHandoff: async () => {
         calls += 1;
         return 'must not dispatch';
       }

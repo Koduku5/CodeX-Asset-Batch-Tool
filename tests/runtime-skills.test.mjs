@@ -61,12 +61,19 @@ test('ImageGen orchestration protocol is hidden behind one explicit native Skill
     readSkill('ka-imagegen-orchestrator', path.join('references', 'worker.md')),
     readSkill('ka-imagegen-orchestrator', path.join('agents', 'openai.yaml'))
   ]);
-  for (const reference of ['ticket-contract.md', 'supervisor.md', 'worker.md']) {
+  for (const reference of [
+    'ticket-contract.md', 'supervisor.md', 'worker.md', 'gallery-worker.md'
+  ]) {
     assert.match(skill, new RegExp(`\\]\\(references/${reference}\\)`, 'u'));
   }
   assert.match(ticket, /项目调度会话/u);
+  assert.match(ticket, /文件字节数必须大于 0 且不超过 65,536 字节/u);
+  assert.match(ticket, /没有执行文件检查时禁止返回 `INVALID_TICKET`/u);
   assert.match(supervisor, /固定当前任务/u);
   assert.match(supervisor, /KA_IMAGEGEN_WORKER_CONTINUE/u);
+  assert.match(supervisor, /不得退化为 projectless 任务/u);
+  assert.match(supervisor, /Codex `projectId` 与当前项目一致/u);
+  assert.match(supervisor, /禁止使用 projectless 或为每个槽位创建独立目录/u);
   assert.match(worker, /每个 Codex turn 最多调用 6 次/u);
   assert.match(worker, /失败登记成功前不得领取下一条/u);
   assert.match(metadata, /allow_implicit_invocation: false/u);

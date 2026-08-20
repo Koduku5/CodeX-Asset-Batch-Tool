@@ -30,12 +30,41 @@ const makeHandler = ({ workspaceHttpError = (error) => error } = {}) => createPr
   requireMethod(request, ...allowed) {
     assert.equal(allowed.includes(request.method), true);
   },
+  requireEmptyBody: async () => undefined,
+  serviceHttpError: (error) => error,
   sendJson(response, status, body) {
     response.status = status;
     response.body = body;
   },
   validateUploadLength: () => undefined,
   workspaceHttpError
+});
+
+
+test('queue cancellation has a distinct destructive endpoint', async () => {
+  const response = {};
+  const handler = makeHandler();
+  let discarded = 0;
+  await handler(
+    { method: 'DELETE' },
+    response,
+    '/api/projects/project-a/imagegen-handoff/queue',
+    {
+      imagegenHandoffService: {
+        async discardQueue(input) {
+          discarded += 1;
+          assert.deepEqual(input, { projectId: 'project-a' });
+          return { projectId: 'project-a', discarded: true };
+        }
+      }
+    }
+  );
+  assert.equal(discarded, 1);
+  assert.equal(response.status, 200);
+  assert.deepEqual(response.body, {
+    ok: true,
+    data: { projectId: 'project-a', discarded: true }
+  });
 });
 
 

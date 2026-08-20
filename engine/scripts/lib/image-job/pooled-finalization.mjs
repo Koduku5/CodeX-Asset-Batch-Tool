@@ -124,8 +124,14 @@ export const recoverCommittingPooledGenerationClaims = async ({
     state.completionPhase === "committing"
   ));
   const opened = needsCommitRecovery ? await openContext({ root }) : null;
-  if (opened && path.resolve(opened.cacheDir) !== path.resolve(cacheDir)) {
-    throw new Error("出图回收缓存根与当前项目不一致");
+  if (opened) {
+    const [openedCacheDir, requestedCacheDir] = await Promise.all([
+      fs.realpath(opened.cacheDir),
+      fs.realpath(cacheDir),
+    ]);
+    if (openedCacheDir !== requestedCacheDir) {
+      throw new Error("出图回收缓存根与当前项目不一致");
+    }
   }
   const outputContext = opened ?? { imageOutputRoot: path.join(root, "输出", "资产图") };
   const completed = new Set();

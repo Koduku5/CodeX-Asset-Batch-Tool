@@ -1,6 +1,7 @@
 import * as React from "react"
 
 import { ALL_GALLERY_ASSET_TYPES } from "@/features/gallery/gallery-constants"
+import { updateGallerySelection } from "@/features/gallery/gallery-selection.mjs"
 import type {
   GalleryAdapterLike,
   GalleryAsset,
@@ -154,49 +155,19 @@ export function useGallery({
           Math.max(anchorIndex, targetIndex) + 1,
         )
       : [imageId]
-    const additions = checked
-      ? affectedImageIds.filter((candidate) => !selectedImageIds.has(candidate))
-      : []
-    if (selectedImageIds.size + additions.length > 50) {
-      notify("单次批量操作最多选择 50 张图片，已保留前 50 张", "warning")
-    }
-    setSelectedImageIds((current) => {
-      const next = new Set(current)
-      for (const affectedImageId of affectedImageIds) {
-        if (checked) {
-          if (next.size >= 50) break
-          next.add(affectedImageId)
-        } else {
-          next.delete(affectedImageId)
-        }
-      }
-      return next
-    })
+    setSelectedImageIds((current) => (
+      updateGallerySelection(current, affectedImageIds, checked)
+    ))
     if (!hasRange) selectionAnchorImageId.current = imageId
-  }, [notify, selectedImageIds, visibleAssets])
+  }, [visibleAssets])
 
   const selectVisibleAssets = React.useCallback((checked: boolean) => {
     const visibleImageIds = visibleAssets.map((asset) => asset.currentImageId)
-    if (checked) {
-      const additions = visibleImageIds.filter((imageId) => !selectedImageIds.has(imageId))
-      if (selectedImageIds.size + additions.length > 50) {
-        notify("单次批量操作最多选择 50 张图片，已保留前 50 张", "warning")
-      }
-    }
-    setSelectedImageIds((current) => {
-      const next = new Set(current)
-      for (const imageId of visibleImageIds) {
-        if (checked) {
-          if (next.size >= 50) break
-          next.add(imageId)
-        } else {
-          next.delete(imageId)
-        }
-      }
-      return next
-    })
+    setSelectedImageIds((current) => (
+      updateGallerySelection(current, visibleImageIds, checked)
+    ))
     selectionAnchorImageId.current = checked ? visibleImageIds[0] ?? null : null
-  }, [notify, selectedImageIds, visibleAssets])
+  }, [visibleAssets])
 
   const clearSelection = React.useCallback(() => {
     selectionAnchorImageId.current = null

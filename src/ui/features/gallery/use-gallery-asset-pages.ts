@@ -195,7 +195,7 @@ export function useGalleryAssetPages({
     const firstLoad = initialRefreshKey.current !== key
     initialRefreshKey.current = key
     const timer = window.setTimeout(() => {
-      void loadPage({ forceRefresh: firstLoad })
+      void loadPage()
     }, firstLoad ? 0 : SEARCH_DEBOUNCE_MS)
     return () => window.clearTimeout(timer)
   }, [contextVersion, enabledTypes, loadPage, open, projectId, query])

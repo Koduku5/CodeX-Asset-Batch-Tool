@@ -8,17 +8,27 @@ export function deriveGenerationCommandState({
   const recoverOrphaned = handoff?.reasonCode === "ACTIVE_STATE_UNOWNED"
   const handoffPending = handoff?.reasonCode === "HANDOFF_PENDING"
   const activeBuiltin = handoff?.status === "active" && handoff?.activeBackend === "builtin"
-  const hasReusableProgress = Number(handoff?.counts?.completed ?? 0) > 0
-    || Number(handoff?.counts?.failed ?? 0) > 0
-    || Number(handoff?.counts?.active ?? 0) > 0
-    || Number(handoff?.quota?.claimed ?? 0) > 0
+  const queueCancelled = handoff?.reasonCode === "QUEUE_CANCELLED"
+  const hasPendingWork = Number(handoff?.counts?.pending ?? 0) > 0
+  const hasReusableProgress = hasPendingWork && (
+    Number(handoff?.counts?.completed ?? 0) > 0
+      || Number(handoff?.counts?.failed ?? 0) > 0
+      || Number(handoff?.counts?.active ?? 0) > 0
+      || Number(handoff?.quota?.claimed ?? 0) > 0
+  )
   return Object.freeze({
     cancelDisabled: busy || !projectId || !(activeBuiltin || recoverOrphaned || handoffPending),
+    discardQueueDisabled: busy || !projectId || !handoff?.queueEstablished
+      || handoff?.status === "active",
     pauseDisabled: busy || !projectId || !activeBuiltin,
     primaryDisabled: busy || !projectId || !enabledSheetCount || !prepared || handoff?.status !== "ready",
-    primaryLabel: hasReusableProgress ? "继续内置出图" : "开始内置出图",
+    primaryLabel: queueCancelled
+      ? "当前队列已取消"
+      : handoff?.status === "completed" ? "本批次已完成"
+      : hasReusableProgress ? "继续内置出图" : "开始内置出图",
     handoffPending,
     recoverOrphaned,
+    showDiscardQueue: handoff?.queueEstablished === true && !queueCancelled,
     showQueueControls: activeBuiltin || recoverOrphaned || handoffPending,
   })
 }

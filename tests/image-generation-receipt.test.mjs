@@ -283,6 +283,16 @@ test("pooled generation worker claims and retries through the thin CLI", async (
     "--slot",
     "1",
   ];
+  const waiting = await runJson(pooledWorkerScript, [
+    project.root,
+    "generation",
+    "status",
+    "--execution-id",
+    executionId,
+    "--slot",
+    "1",
+  ]);
+  assert.deepEqual(waiting, { done: false });
   const claimed = await runJson(pooledWorkerScript, common);
   assert.equal(claimed.done, false);
   assert.equal(claimed.attempts, 1);
@@ -391,6 +401,13 @@ test("pooled generation recovery completes a crash after the durable commit mark
   const completed = JSON.parse(await readFile(progressPath, "utf8"));
   assert.equal(completed.items[project.item.key].status, "completed");
   assert.equal(completed.items[project.item.key].completionPhase, "completed");
+  const status = await runImageGenerationWorkerCommand({
+    root: project.root,
+    command: "status",
+    executionId,
+    slot: 1,
+  });
+  assert.deepEqual(status, { done: true });
 });
 
 const writeActualPromptEvidence = async ({ paths, claim, prompt, bytes = PNG }) => {

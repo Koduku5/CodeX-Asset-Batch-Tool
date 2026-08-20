@@ -85,6 +85,10 @@ export function generationDraftReducer(state, action) {
       return state.projectId === action.projectId && state.draftRevision === action.revision
         ? { ...state, preparedRevision: null }
         : state
+    case "QUEUE_DISCARDED":
+      return state.projectId === action.projectId
+        ? { ...state, preparedRevision: null }
+        : state
     default:
       return state
   }

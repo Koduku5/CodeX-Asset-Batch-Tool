@@ -1,0 +1,50 @@
+import { rm } from 'node:fs/promises';
+import { isAbsolute, join } from 'node:path';
+
+import { writeJsonAtomic } from '../../engine/scripts/lib/pipeline_runtime.mjs';
+
+export const IMAGEGEN_DISPATCH_TICKET_VERSION = 2;
+export const IMAGEGEN_ORCHESTRATOR_SKILL_ID = 'ka-imagegen-orchestrator';
+export const IMAGEGEN_EXECUTION_ID_PATTERN = /^execution-[a-f0-9]{32}$/u;
+
+const requireTicketRoot = (value) => {
+  if (typeof value !== 'string' || !isAbsolute(value) || value.includes('\0')) {
+    throw new TypeError('ImageGen dispatch ticket root must be an absolute path');
+  }
+  return value;
+};
+
+export const imagegenOrchestratorTicketPath = ({ ticketRoot, executionId }) => {
+  const root = requireTicketRoot(ticketRoot);
+  if (!IMAGEGEN_EXECUTION_ID_PATTERN.test(executionId)) {
+    throw new TypeError('invalid ImageGen execution id');
+  }
+  return join(root, '调度票据', `${executionId}.json`);
+};
+
+export const writeImagegenOrchestratorTicket = async ({
+  ticketRoot,
+  executionId,
+  ticket
+}) => {
+  if (!ticket || ticket.version !== IMAGEGEN_DISPATCH_TICKET_VERSION
+    || ticket.kind !== IMAGEGEN_ORCHESTRATOR_SKILL_ID
+    || ticket.executionId !== executionId) {
+    throw new TypeError('invalid ImageGen orchestrator ticket');
+  }
+  const ticketPath = imagegenOrchestratorTicketPath({ ticketRoot, executionId });
+  await writeJsonAtomic(ticketPath, ticket);
+  return ticketPath;
+};
+
+export const removeImagegenOrchestratorTicket = async ({ ticketRoot, executionId }) => {
+  await rm(imagegenOrchestratorTicketPath({ ticketRoot, executionId }), { force: true });
+};
+
+export const makeImagegenOrchestratorHandoffText = ({ ticketPath }) => {
+  if (typeof ticketPath !== 'string' || !isAbsolute(ticketPath)
+    || /[\u0000\r\n]/u.test(ticketPath)) {
+    throw new TypeError('ticketPath must be a safe absolute path');
+  }
+  return `$ka-imagegen-orchestrator supervisor --ticket ${JSON.stringify(ticketPath)}`;
+};

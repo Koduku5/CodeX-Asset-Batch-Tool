@@ -12,6 +12,7 @@ import {
 import { recoverPendingTransaction } from '../../engine/scripts/lib/pipeline-runtime/transaction-protocol.mjs';
 import { createBuiltinBatchService } from './builtin-batch-service.mjs';
 import { createCodexImagegenHandoffService } from './codex-imagegen-handoff.mjs';
+import { createCodexProjectWorkspaceMaterializer } from './codex-project-workspace.mjs';
 import { createCodexRuntimeConfigStore } from './codex-runtime-config.mjs';
 import { createCodexSdkStatusService } from './codex-sdk-status.mjs';
 import { createExternalAssetRegistrationService } from './external-asset-registration-service.mjs';
@@ -160,7 +161,8 @@ export const createServerServices = (options = {}) => {
       return readyPromise;
     }
     : async () => undefined;
-  const resolveProjectRoot = async (projectId) => (await projectIndex.resolveProject(projectId)).rootPath;
+  const resolveProjectRecord = async (projectId) => projectIndex.resolveProject(projectId);
+  const resolveProjectRoot = async (projectId) => (await resolveProjectRecord(projectId)).rootPath;
   const projectExecutionCoordinator = softwareWorkspace ? createProjectExecutionCoordinator({
     resolveProjectRoot,
     recoverTransaction
@@ -241,11 +243,15 @@ export const createServerServices = (options = {}) => {
     validatePromptCatalog
   }) : null;
   const imagegenHandoffService = softwareWorkspace ? createCodexImagegenHandoffService({
-    resolveProjectRoot,
+    resolveProjectRoot: resolveProjectRecord,
     beginProjectExecution: projectExecutionCoordinator.beginBuiltinImagegen,
     releaseProjectExecution: projectExecutionCoordinator.release,
+    withProjectExecution: projectExecutionCoordinator.withProjectExecution,
     softwareScriptsRoot: resolve(resolvedEngineRoot, 'scripts'),
-    softwareSkillsRoot: resolvedSkillsRoot
+    softwareSkillsRoot: resolvedSkillsRoot,
+    prepareOrchestratorWorkspace: createCodexProjectWorkspaceMaterializer({
+      softwareSkillsRoot: resolvedSkillsRoot
+    })
   }) : null;
   const galleryService = softwareWorkspace ? createGalleryService({
     resolveProjectRoot,

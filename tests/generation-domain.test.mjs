@@ -43,6 +43,9 @@ test('generation draft revisions reject stale save and preparation receipts', ()
   assert.equal(generationDraftIsPrepared(state), false);
   state = generationDraftReducer(state, { type: 'PREPARE_CONFIRMED', projectId: 'project-a', revision: state.draftRevision });
   assert.equal(generationDraftIsPrepared(state), true);
+  state = generationDraftReducer(state, { type: 'QUEUE_DISCARDED', projectId: 'project-a' });
+  assert.equal(generationDraftIsPrepared(state), false);
+  assert.equal(generationDraftIsSaved(state), true);
   state = generationDraftReducer(state, { type: 'PREPARE_STARTED', projectId: 'project-a', revision: state.draftRevision });
   assert.equal(generationDraftIsPrepared(state), false);
   assert.equal(generationDraftIsSaved(state), true);
@@ -139,21 +142,30 @@ test('custom-field hydration invalidates preparation only when persisted content
 });
 
 test('generation command state distinguishes start, resume, pending handoff, active and orphan recovery', () => {
-  const ready = deriveGenerationCommandState({ projectId: 'project-a', enabledSheetCount: 1, prepared: true, handoff: { status: 'ready', counts: { completed: 0 }, quota: { claimed: 0 } } });
+  const ready = deriveGenerationCommandState({ projectId: 'project-a', enabledSheetCount: 1, prepared: true, handoff: { status: 'ready', counts: { pending: 1, completed: 0 }, quota: { claimed: 0 } } });
   assert.equal(ready.primaryLabel, '开始内置出图');
   assert.equal(ready.primaryDisabled, false);
-  const resume = deriveGenerationCommandState({ projectId: 'project-a', enabledSheetCount: 1, prepared: true, handoff: { status: 'ready', counts: { completed: 2 }, quota: { claimed: 2 } } });
+  const resume = deriveGenerationCommandState({ projectId: 'project-a', enabledSheetCount: 1, prepared: true, handoff: { status: 'ready', counts: { pending: 3, completed: 2 }, quota: { claimed: 2 } } });
   assert.equal(resume.primaryLabel, '继续内置出图');
-  const retry = deriveGenerationCommandState({ projectId: 'project-a', enabledSheetCount: 1, prepared: true, handoff: { status: 'ready', counts: { completed: 0, failed: 1, active: 0 }, quota: { claimed: 0 } } });
+  const retry = deriveGenerationCommandState({ projectId: 'project-a', enabledSheetCount: 1, prepared: true, handoff: { status: 'ready', counts: { pending: 2, completed: 0, failed: 1, active: 0 }, quota: { claimed: 0 } } });
   assert.equal(retry.primaryLabel, '继续内置出图');
+  const terminal = deriveGenerationCommandState({ projectId: 'project-a', enabledSheetCount: 1, prepared: true, handoff: { status: 'completed', queueEstablished: true, counts: { pending: 0, completed: 2, failed: 1 }, quota: { claimed: 0 } } });
+  assert.equal(terminal.primaryLabel, '本批次已完成');
+  assert.equal(terminal.primaryDisabled, true);
+  assert.equal(terminal.showDiscardQueue, true);
+  assert.equal(terminal.discardQueueDisabled, false);
+  const cancelled = deriveGenerationCommandState({ projectId: 'project-a', enabledSheetCount: 1, prepared: true, handoff: { status: 'cancelled', reasonCode: 'QUEUE_CANCELLED', queueEstablished: true, counts: { pending: 0 } } });
+  assert.equal(cancelled.primaryLabel, '当前队列已取消');
+  assert.equal(cancelled.showDiscardQueue, false);
   const active = deriveGenerationCommandState({ projectId: 'project-a', handoff: { status: 'active', activeBackend: 'builtin' } });
   assert.equal(active.showQueueControls, true);
   assert.equal(active.pauseDisabled, false);
-  const pending = deriveGenerationCommandState({ projectId: 'project-a', handoff: { status: 'blocked', reasonCode: 'HANDOFF_PENDING', activeBackend: 'builtin' } });
+  const pending = deriveGenerationCommandState({ projectId: 'project-a', handoff: { status: 'blocked', reasonCode: 'HANDOFF_PENDING', activeBackend: 'builtin', queueEstablished: true } });
   assert.equal(pending.handoffPending, true);
   assert.equal(pending.showQueueControls, true);
   assert.equal(pending.cancelDisabled, false);
   assert.equal(pending.pauseDisabled, true);
+  assert.equal(pending.discardQueueDisabled, false);
   const orphaned = deriveGenerationCommandState({ projectId: 'project-a', handoff: { status: 'blocked', reasonCode: 'ACTIVE_STATE_UNOWNED' } });
   assert.equal(orphaned.recoverOrphaned, true);
   assert.equal(orphaned.cancelDisabled, false);
@@ -178,7 +190,7 @@ test('ready formal queue restores preparation only for an untouched matching hyd
   };
   const handoff = {
     projectId: 'project-a', status: 'ready', reasonCode: 'READY', queueEstablished: true,
-    presetConfigured: true, enabledSheets: ['角色'], counts: { selected: 121, completed: 73 },
+    presetConfigured: true, enabledSheets: ['角色'], counts: { selected: 121, pending: 48, completed: 73 },
     quota: { limit: 0 }, concurrency: { configured: 4 },
   };
   assert.equal(readyQueueCanRestorePreparedSnapshot({ configurationReady: true, handoff, state }), true);

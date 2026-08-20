@@ -36,6 +36,11 @@ test('release version contract requires root, sidecar and desktop versions to ma
   await writeFile(path.join(fixture, 'package.json'), '{"version":"2.3.4"}\n', 'utf8');
   await writeFile(path.join(fixture, 'packaging', 'sidecar', 'package.json'), '{"version":"2.3.4"}\n', 'utf8');
   await writeFile(path.join(fixture, 'desktop', 'PromptStudio.Desktop', 'PromptStudio.Desktop.csproj'), '<Project><PropertyGroup><Version>2.3.4</Version></PropertyGroup></Project>\n', 'utf8');
+  await writeFile(
+    path.join(fixture, 'README.md'),
+    '# Fixture\n\n\u5f53\u524d\u7248\u672c\uff1a`2.3.4`\u3002\n',
+    'utf8'
+  );
 
   const matching = await resolveReleaseVersion(fixture);
   assert.equal(matching.code, 0, matching.stderr);
@@ -75,9 +80,17 @@ test('release build is self-contained and installs only production dependencies'
   assert.deepEqual(runtimeContract.requirements.pythonPackages, [
     'python-docx==1.2.0', 'Pillow==12.3.0', 'duckdb==1.5.5',
     'jsonschema==4.26.0', 'networkx==3.6.1', 'ortools==9.15.6755',
-    'rapidfuzz==3.14.5', 'splink==4.0.16'
+    'rapidfuzz==3.14.5'
   ]);
   assert.match(release, /runtime-manifest\.json/u);
+  assert.match(release, /Release builds require a clean Git working tree/u);
+  assert.match(release, /\.release-staging-/u);
+  assert.match(release, /\.release-previous-/u);
+  assert.match(release, /source = \[ordered\]@\{[\s\S]*revision = \$sourceRevision[\s\S]*dirty = \$sourceDirty/u);
+  assert.ok(
+    release.indexOf("tools\\check-python-environment.py") < release.indexOf("$releaseRoot = Join-Path $artifactsRoot ('.release-staging-"),
+    'runtime inputs must be verified before a staging release is created'
+  );
   assert.doesNotMatch(release, /Get-Command node\.exe/u);
   assert.match(release, /release-manifest\.json/u);
   assert.match(release, /update-config\.json/u);
@@ -144,7 +157,7 @@ test('release build is self-contained and installs only production dependencies'
   assert.equal(sidecar.devDependencies, undefined);
 });
 
-test('Python probes support 3.10 without trusting environment or the working directory', async () => {
+test('Python probes isolate the Python 3.12 runtime from the working directory', async () => {
   const [release, environmentCheck, thumbnailStore] = await Promise.all([
     read('packaging/build-release.ps1'),
     read('engine/scripts/commands/check_environment.ps1'),
@@ -157,9 +170,22 @@ test('Python probes support 3.10 without trusting environment or the working dir
   assert.match(release, /python\.exe'\) -I -c ["']from importlib\.metadata import version; import sys/u);
   assert.match(environmentCheck, /function New-SafePythonProbeArguments[\s\S]*'-I', '-c'[\s\S]*site\.addsitedir\(site\.getusersitepackages\(\)\)/u);
   assert.equal((environmentCheck.match(/New-SafePythonProbeArguments -Program/g) ?? []).length, 6);
+  assert.match(environmentCheck, /Python 3\.12 or later is required/u);
   assert.match(environmentCheck, /New asset-engine Python dependencies are missing or version-mismatched/u);
   assert.match(environmentCheck, /\$pillowRequirement = 'Pillow==12\.3\.0'[\s\S]*assert PIL\.__version__ == '\$pillowVersionRequired'/u);
   assert.match(thumbnailStore, /safePythonProbeArguments[\s\S]*'-I', '-c'[\s\S]*site\.addsitedir\(site\.getusersitepackages\(\)\)/u);
+});
+
+test('desktop packaging excludes development-only Python surfaces', async () => {
+  const project = await read('desktop/PromptStudio.Desktop/PromptStudio.Desktop.csproj');
+
+  for (const excluded of [
+    String.raw`engine\**\tests\**`,
+    String.raw`engine\asset_evidence_compiler\*_cli.py`,
+    String.raw`engine\asset_evidence_compiler\prototype.py`,
+    String.raw`engine\asset_evidence_compiler\splink_resolver.py`,
+    String.raw`engine\asset_evidence_compiler\requirements-prototype.txt`,
+  ]) assert.ok(project.includes(excluded), `missing packaged-engine exclusion: ${excluded}`);
 });
 
 test('Pillow requirement parsing preserves the exact version on Windows PowerShell', async () => {
@@ -217,6 +243,7 @@ test('installer build verifies prerequisites and emits a checksum', async () => 
   assert.match(build, /SHA256SUMS\.txt/u);
   assert.match(build, /update-manifest\.json/u);
   assert.match(build, /-NodeRuntimeRoot \$NodeRuntimeRoot -PythonRuntimeRoot \$PythonRuntimeRoot -NodeModulesRoot \$NodeModulesRoot/u);
+  assert.match(build, /-Offline:\$Offline -AllowDirty:\$AllowDirty/u);
 });
 
 test('desktop release injects and wrappers prioritize the explicit runtime contract', async () => {

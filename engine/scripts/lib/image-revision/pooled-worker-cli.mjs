@@ -5,6 +5,7 @@ import { REVISION_BATCH_ID_PATTERN } from "./constants.mjs";
 import {
   completePooledImageRevisionWorker,
   failPooledImageRevisionWorker,
+  getPooledImageRevisionWorkerStatus,
   startPooledImageRevisionWorker,
 } from "./pooled-worker.mjs";
 
@@ -13,14 +14,14 @@ const ERROR_CODE_PATTERN = /^[A-Z][A-Z0-9_]{0,63}$/u;
 
 const usage = () => {
   throw new Error(
-    "用法：node imagegen_worker.mjs <项目根> gallery <start|complete-and-next|fail-and-next> --execution-id <execution-id> --batch-id <batchId> --slot <1-4> --concurrency <1-4> [--generated-path <PNG路径>|--error-code <代码>]",
+    "用法：node imagegen_worker.mjs <项目根> gallery <status|start|complete-and-next|fail-and-next> --execution-id <execution-id> --batch-id <batchId> --slot <1-4> --concurrency <1-4> [--generated-path <PNG路径>|--error-code <代码>]",
   );
 };
 
 const parse = (args) => {
   if (args.length < 11 || args[1] !== "gallery") usage();
   const command = args[2];
-  if (!["start", "complete-and-next", "fail-and-next"].includes(command)) usage();
+  if (!["status", "start", "complete-and-next", "fail-and-next"].includes(command)) usage();
   const options = {
     root: path.resolve(args[0]),
     command,
@@ -55,6 +56,11 @@ const parse = (args) => {
 
 export const runGalleryImagegenWorker = async (args) => {
   const options = parse(args);
+  if (options.command === "status") {
+    const result = await getPooledImageRevisionWorkerStatus(options);
+    process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+    return;
+  }
   const current = options.command === "start"
     ? null
     : options.command === "complete-and-next"

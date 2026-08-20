@@ -214,6 +214,20 @@ export const startPooledImageRevisionWorker = async ({
   });
 };
 
+export const getPooledImageRevisionWorkerStatus = async ({ root, batchId }) => {
+  const paths = getImageRevisionPaths(root);
+  const [queue, progress] = await Promise.all([
+    readImageRevisionQueue(paths),
+    readImageRevisionProgress(paths),
+  ]);
+  if (progress.paused === true) return { done: true, paused: true };
+  const active = Object.values(progress.items).some(
+    (state) => state?.batchId === batchId && isActive(state),
+  );
+  if (active) return { done: false, active: true };
+  return selectedItem({ queue, progress, batchId }) ? { done: false } : { done: true };
+};
+
 const persistGeneratedPath = async ({ root, executionId, slot, generatedPath }) => {
   const paths = getImageRevisionPaths(root);
   return withPoolTransaction({

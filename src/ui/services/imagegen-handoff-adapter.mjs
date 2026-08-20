@@ -1,5 +1,5 @@
 const PROJECT_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/u;
-const STATUS = new Set(['ready', 'blocked', 'active']);
+const STATUS = new Set(['ready', 'blocked', 'active', 'completed', 'cancelled']);
 const BACKENDS = new Set([null, 'builtin', 'api', 'multiple', 'other']);
 const DISPATCH_MODES = new Set(['codex-desktop-task', 'clipboard-fallback']);
 
@@ -35,6 +35,13 @@ const cancelDto = (value) => {
     fail('INVALID_RESPONSE', '内置出图取消响应无效');
   }
   return Object.freeze({ projectId: projectId(value.projectId), cancelled: true });
+};
+const discardQueueDto = (value) => {
+  if (!exactKeys(value, ['projectId', 'discarded'])
+    || projectId(value.projectId) === '' || value.discarded !== true) {
+    fail('INVALID_RESPONSE', '取消当前队列响应无效');
+  }
+  return Object.freeze({ projectId: projectId(value.projectId), discarded: true });
 };
 
 const statusDto = (value) => {
@@ -172,6 +179,25 @@ export class ImagegenHandoffAdapter {
     if (!response.ok || payload?.ok === false) fail(payload?.error?.code || 'HANDOFF_CANCEL_FAILED', payload?.error?.message || '取消内置出图派发失败');
     const result = envelope(payload, cancelDto, '内置出图取消');
     if (result.projectId !== id) fail('PROJECT_MISMATCH', '内置出图取消结果不属于当前项目');
+    return result;
+  }
+
+  async discardQueue({ projectId: requestedProjectId }) {
+    const id = projectId(requestedProjectId);
+    if (typeof this.fetchImpl !== 'function') fail('HANDOFF_UNAVAILABLE', '取消当前队列接口不可用');
+    let response;
+    try {
+      response = await this.fetchImpl(`${this.baseUrl}/api/projects/${encodeURIComponent(id)}/imagegen-handoff/queue`, {
+        method: 'DELETE', headers: { accept: 'application/json' }
+      });
+    } catch (error) {
+      fail('HANDOFF_NETWORK_ERROR', '取消当前队列失败', error);
+    }
+    let payload;
+    try { payload = await response.json(); } catch (error) { fail('INVALID_RESPONSE', '取消当前队列响应不是有效 JSON', error); }
+    if (!response.ok || payload?.ok === false) fail(payload?.error?.code || 'QUEUE_DISCARD_FAILED', payload?.error?.message || '取消当前队列失败');
+    const result = envelope(payload, discardQueueDto, '取消当前队列');
+    if (result.projectId !== id) fail('PROJECT_MISMATCH', '取消队列结果不属于当前项目');
     return result;
   }
 }

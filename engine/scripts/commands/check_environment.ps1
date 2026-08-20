@@ -99,8 +99,8 @@ if (-not (Test-Path -LiteralPath $pythonRunner -PathType Leaf)) {
   throw "Python runtime wrapper is missing: $pythonRunner"
 }
 $pythonVersion = (Invoke-Checked -Executable $pythonRunner -Arguments @('-c', 'import sys; print(sys.version.split()[0])') -FailureMessage 'Python failed to start.' | Select-Object -First 1).ToString().Trim()
-if ([version]$pythonVersion -lt [version]'3.10') {
-  throw "Python 3.10 or later is required. Found: $pythonVersion"
+if ([version]$pythonVersion -lt [version]'3.12') {
+  throw "Python 3.12 or later is required. Found: $pythonVersion"
 }
 Write-Host "[OK] Python $pythonVersion"
 
@@ -175,10 +175,9 @@ if (-not $ApiOnly) {
     'jsonschema==4.26.0',
     'networkx==3.6.1',
     'ortools==9.15.6755',
-    'rapidfuzz==3.14.5',
-    'splink==4.0.16'
+    'rapidfuzz==3.14.5'
   )
-  $assetEngineProbe = "from importlib.metadata import version; expected=dict(item.split('==',1) for item in __import__('sys').argv[2:]); actual={name:version(name) for name in expected}; assert actual==expected,(actual,expected); import duckdb,jsonschema,networkx,ortools,rapidfuzz,splink; print(' '.join(f'{name}={value}' for name,value in actual.items()))"
+  $assetEngineProbe = "from importlib.metadata import version; expected=dict(item.split('==',1) for item in __import__('sys').argv[2:]); actual={name:version(name) for name in expected}; assert actual==expected,(actual,expected); import duckdb,jsonschema,networkx,ortools,rapidfuzz; print(' '.join(f'{name}={value}' for name,value in actual.items()))"
   $assetEngineVersions = $null
   try {
     $assetEngineVersions = (

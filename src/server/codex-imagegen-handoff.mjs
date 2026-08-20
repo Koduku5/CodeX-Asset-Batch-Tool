@@ -59,12 +59,18 @@ export function createCodexImagegenHandoffService({
   resolveProjectRoot,
   beginProjectExecution,
   releaseProjectExecution = async () => false,
+  withProjectExecution = async (_projectId, operation) => operation(),
   softwareScriptsRoot = DEFAULT_SOFTWARE_SCRIPTS_ROOT,
-  softwareSkillsRoot = DEFAULT_SOFTWARE_SKILLS_ROOT
+  softwareSkillsRoot = DEFAULT_SOFTWARE_SKILLS_ROOT,
+  prepareOrchestratorWorkspace = null
 } = {}) {
   if (typeof resolveProjectRoot !== 'function') throw new TypeError('resolveProjectRoot must be a function');
   if (typeof beginProjectExecution !== 'function') throw new TypeError('beginProjectExecution must be a function');
   if (typeof releaseProjectExecution !== 'function') throw new TypeError('releaseProjectExecution must be a function');
+  if (typeof withProjectExecution !== 'function') throw new TypeError('withProjectExecution must be a function');
+  if (prepareOrchestratorWorkspace !== null && typeof prepareOrchestratorWorkspace !== 'function') {
+    throw new TypeError('prepareOrchestratorWorkspace must be a function');
+  }
   const resolveWorkerScriptsRoot = async (projectRoot) => {
     try {
       const scriptsRoot = await canonicalSoftwareScriptsRoot(softwareScriptsRoot, { projectRoot });
@@ -81,13 +87,19 @@ export function createCodexImagegenHandoffService({
       });
     }
   };
-  const resolveOrchestratorWorkingDirectory = async (projectRoot) => {
+  const resolveOrchestratorWorkingDirectory = async (project) => {
     try {
       const skills = await inspectSoftwareSkills(resolve(softwareSkillsRoot, 'registry.json'));
-      if (!isOutside(projectRoot, skills.skillsRoot) || !isOutside(skills.skillsRoot, projectRoot)) {
+      if (!isOutside(project.path, skills.skillsRoot) || !isOutside(skills.skillsRoot, project.path)) {
         throw new Error('software Skills overlap the project root');
       }
-      return skills.skillsRoot;
+      return prepareOrchestratorWorkspace
+        ? await prepareOrchestratorWorkspace({
+            projectId: project.projectId,
+            projectName: project.displayName,
+            projectRoot: project.path
+          })
+        : skills.skillsRoot;
     } catch (error) {
       fail('SOFTWARE_SKILLS_UNAVAILABLE', '内置 ImageGen 调度 Skill 不可用', {
         status: 503,
@@ -189,6 +201,9 @@ export function createCodexImagegenHandoffService({
     if (queue.items.length === 0) {
       return { project, summary: publicSummary({ ...base, status: 'blocked', reasonCode: 'QUEUE_EMPTY' }) };
     }
+    if (progress?.queueCancellation) {
+      return { project, summary: publicSummary({ ...base, status: 'cancelled', reasonCode: 'QUEUE_CANCELLED' }) };
+    }
     if (!presetFile) {
       return { project, summary: publicSummary({ ...base, status: 'blocked', reasonCode: 'PRESET_NOT_CONFIGURED' }) };
     }
@@ -278,15 +293,46 @@ export function createCodexImagegenHandoffService({
     });
     await verifyDirectoryIdentity(cache, 'STATE_CHANGED_DURING_READ', '项目 Cache 在检查期间发生变化，请重试');
     await verifyDirectoryIdentity(project, 'PROJECT_ROOT_CHANGED', '项目根在检查期间发生变化，请重试');
+    const terminal = counts.pending === 0;
     return {
       project,
       cache,
       storage,
-      summary: publicSummary({ ...base, status: 'ready', reasonCode: 'READY' })
+      summary: publicSummary({
+        ...base,
+        status: terminal ? 'completed' : 'ready',
+        reasonCode: terminal ? 'QUEUE_TERMINAL' : 'READY'
+      })
     };
   };
 
   const getStatus = async (request) => (await inspect(request)).summary;
+
+  const discardQueue = async ({ projectId } = {}) => withProjectExecution(projectId, async () => {
+    const project = await validateProjectRoot(projectId, resolveProjectRoot);
+    const cacheTarget = await resolveProjectScreenplayRoot(project.path);
+    const cache = await inspectDirectory(dirname(cacheTarget), basename(cacheTarget));
+    const storage = screenplayStoragePaths(cache.path);
+    const [queueFile, progressFile] = await Promise.all([
+      inspectDirectFile(cache.path, storage.imageQueue),
+      inspectDirectFile(cache.path, storage.imageProgress)
+    ]);
+    const queue = parseJsonFile(queueFile, '出图队列');
+    const queueInfo = validateQueue(queue);
+    if (queueInfo.operation !== 'generate') {
+      fail('QUEUE_MODE_UNSUPPORTED', '当前队列不是可取消的普通资产生成队列');
+    }
+    const progress = parseJsonFile(progressFile, '出图进度');
+    const { counts } = validateProgress(progress, queue, queueInfo);
+    if (counts.active > 0) fail('IMAGEGEN_STILL_ACTIVE', '当前仍有出图任务，不能取消队列');
+    progress.queueCancellation = {
+      version: 1,
+      routingFingerprint: queue.routingFingerprint,
+      cancelledAt: new Date().toISOString()
+    };
+    await writeJsonAtomic(storage.imageProgress, progress);
+    return Object.freeze({ projectId, discarded: true });
+  });
 
   // This is intentionally a queue pause, not an attempt to interrupt an
   // in-flight Codex image_gen call.  The current claim remains eligible to
@@ -430,12 +476,16 @@ export function createCodexImagegenHandoffService({
   // renderer-facing HTTP route.
   const resolveNativeWorkerContext = async ({ projectId } = {}) => {
     const project = await validateProjectRoot(projectId, resolveProjectRoot);
-    const scriptsRoot = await resolveWorkerScriptsRoot(project.path);
+    const [scriptsRoot, workingDirectory] = await Promise.all([
+      resolveWorkerScriptsRoot(project.path),
+      resolveOrchestratorWorkingDirectory({ ...project, projectId })
+    ]);
     return Object.freeze({
       projectId,
       projectRoot: project.path,
       projectName: project.displayName,
-      softwareScriptsRoot: scriptsRoot
+      softwareScriptsRoot: scriptsRoot,
+      workingDirectory
     });
   };
 
@@ -448,7 +498,7 @@ export function createCodexImagegenHandoffService({
     const executionId = createProjectExecutionId();
     const [scriptsRoot, workingDirectory] = await Promise.all([
       resolveWorkerScriptsRoot(project.path),
-      resolveOrchestratorWorkingDirectory(project.path)
+      resolveOrchestratorWorkingDirectory({ ...project, projectId: request.projectId })
     ]);
     let ticketPath = null;
     try {
@@ -478,5 +528,8 @@ export function createCodexImagegenHandoffService({
     });
   };
 
-  return Object.freeze({ getStatus, pauseCurrent, cancelCurrent, createNativeBridgeHandoff, resolveNativeWorkerContext });
+  return Object.freeze({
+    getStatus, pauseCurrent, cancelCurrent, discardQueue,
+    createNativeBridgeHandoff, resolveNativeWorkerContext
+  });
 }

@@ -270,16 +270,24 @@ export function createDesktopRouteHandler(context) {
         throw new HttpError(503, 'GALLERY_REVISION_HANDOFF_UNAVAILABLE', '图库返修交接服务尚未启用');
       }
       const [, projectId, batchId] = galleryRevisionHandoffMatch;
-      let handoffText;
+      let handoff;
       try {
-        handoffText = await services.galleryRevisionHandoffService.createNativeBridgeHandoffText({
+        handoff = await services.galleryRevisionHandoffService.createNativeBridgeHandoff({
           projectId,
           batchId
         });
       } catch (error) {
         throw serviceHttpError(error);
       }
-      sendJson(response, 200, { ok: true, data: { projectId, batchId, handoffText } });
+      sendJson(response, 200, {
+        ok: true,
+        data: {
+          projectId,
+          batchId,
+          handoffText: handoff.handoffText,
+          workingDirectory: handoff.workingDirectory
+        }
+      });
       return;
     }
 

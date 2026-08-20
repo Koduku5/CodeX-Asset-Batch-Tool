@@ -22,6 +22,7 @@ test('gallery UI uses server pages, thumbnails, and generation-bound version his
   assert.doesNotMatch(hook, /adapter\.listPage|adapter\.listVersions|adapter\.getImageDetail/u);
   assert.match(assetPages, /adapter\.listPage/u);
   assert.match(assetPages, /forceRefresh: true/u);
+  assert.doesNotMatch(assetPages, /loadPage\(\{ forceRefresh: firstLoad \}\)/u);
   assert.match(assetPages, /loadPage\(\{ append: true, offset: nextOffset \}\)/u);
   assert.match(assetPages, /expectedGeneration/u);
   assert.match(assetPages, /GALLERY_PAGE_CHANGED/u);
@@ -102,6 +103,8 @@ test('gallery UI uses server pages, thumbnails, and generation-bound version his
   assert.doesNotMatch(grid, /overflow-x-auto|编组成员/u);
   assert.match(dialog, /<DialogDescription className="sr-only">/u);
   assert.match(hook, /for \(const member of base\.derivationMembers\)/u);
+  assert.match(hook, /updateGallerySelection/u);
+  assert.doesNotMatch(hook, /next\.size >= 50|最多选择 50 张/u);
 });
 
 test('revision watcher suspends closed idle polling, auto-dispatches queued batches, and bounds rendering', async () => {

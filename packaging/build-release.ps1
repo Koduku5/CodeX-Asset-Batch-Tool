@@ -5,7 +5,8 @@ param(
     [string]$NodeRuntimeRoot,
     [string]$PythonRuntimeRoot,
     [string]$NodeModulesRoot,
-    [switch]$Offline
+    [switch]$Offline,
+    [switch]$AllowDirty
 )
 
 $ErrorActionPreference = 'Stop'
@@ -20,10 +21,10 @@ $desktopBinaryVersion = "$Version.0"
 if ([string]::IsNullOrWhiteSpace($OutputRoot)) {
     $OutputRoot = Join-Path $artifactsRoot 'release\KA-Asset-Batch'
 }
-$releaseRoot = [System.IO.Path]::GetFullPath($OutputRoot)
+$finalReleaseRoot = [System.IO.Path]::GetFullPath($OutputRoot)
 $requiredPrefix = $artifactsRoot.TrimEnd('\') + '\'
-if (-not $releaseRoot.StartsWith($requiredPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
-    throw "Release directory must stay under $artifactsRoot; received $releaseRoot"
+if (-not $finalReleaseRoot.StartsWith($requiredPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+    throw "Release directory must stay under $artifactsRoot; received $finalReleaseRoot"
 }
 
 if ([string]::IsNullOrWhiteSpace($NodeRuntimeRoot)) { $NodeRuntimeRoot = $env:KA_RELEASE_NODE_RUNTIME_ROOT }
@@ -91,11 +92,48 @@ if (-not [string]::Equals([string]$updateConfig.owner, $expectedUpdateOwner, [Sy
     throw "Release update source must be $expectedUpdateBaseUrl/$expectedUpdateOwner/$expectedUpdateRepository."
 }
 
-if (Test-Path -LiteralPath $releaseRoot) {
-    Remove-Item -LiteralPath $releaseRoot -Recurse -Force
+$runtimeContractSource = Join-Path $PSScriptRoot 'runtime-contract.json'
+$runtimeContract = Get-Content -LiteralPath $runtimeContractSource -Raw -Encoding UTF8 | ConvertFrom-Json
+if ($runtimeContract.version -ne 1) { throw "Unsupported runtime contract version: $($runtimeContract.version)" }
+$requiredPythonPackages = @($runtimeContract.requirements.pythonPackages | ForEach-Object { [string]$_ })
+$nodeMinimumVersion = [version]("{0}.0" -f [int]$runtimeContract.requirements.nodeMinimumMajor)
+$pythonMinimumVersion = [version]([string]$runtimeContract.requirements.pythonMinimum)
+
+$sourceRevision = $null
+$sourceDirty = $null
+if (Test-Path -LiteralPath (Join-Path $sourceRoot '.git')) {
+    $sourceRevision = (& git -C $sourceRoot rev-parse HEAD).Trim()
+    if ($LASTEXITCODE -ne 0 -or $sourceRevision -notmatch '^[0-9a-f]{40}$') {
+        throw 'Unable to resolve the Git revision for the release source.'
+    }
+    $sourceDirty = @(& git -C $sourceRoot status --porcelain=v1 --untracked-files=all).Count -gt 0
+    if ($LASTEXITCODE -ne 0) { throw 'Unable to inspect the Git working tree for the release source.' }
+    if ($sourceDirty -and -not $AllowDirty) {
+        throw 'Release builds require a clean Git working tree. Commit the verified source, or pass -AllowDirty only for a non-published diagnostic build.'
+    }
 }
+
+$nodeVersionText = (& $nodeSourceExe --version).Trim()
+if ($LASTEXITCODE -ne 0 -or [version]$nodeVersionText.TrimStart('v') -lt $nodeMinimumVersion) {
+    throw "Node.js runtime input failed the runtime contract: $nodeVersionText"
+}
+$pythonVersionText = (& $pythonSourceExe -c 'import sys; print(sys.version.split()[0])').Trim()
+if ($LASTEXITCODE -ne 0 -or [version]$pythonVersionText -lt $pythonMinimumVersion) {
+    throw "Python runtime input failed the runtime contract: $pythonVersionText"
+}
+& $pythonSourceExe -I (Join-Path $sourceRoot 'tools\check-python-environment.py')
+if ($LASTEXITCODE -ne 0) {
+    throw "Python runtime input packages do not match the runtime contract: $($requiredPythonPackages -join ', ')"
+}
+$nodeModulesParent = Split-Path -Parent $nodeModulesSourceRoot
+& $nodeSourceExe -e 'require.resolve(process.argv[1], { paths: [process.argv[2]] })' '@oai/artifact-tool' $nodeModulesParent
+if ($LASTEXITCODE -ne 0) { throw 'Node module input cannot resolve @oai/artifact-tool and its dependencies.' }
+
+$releaseRoot = Join-Path $artifactsRoot ('.release-staging-' + [guid]::NewGuid().ToString('N'))
+$releaseCommitted = $false
 New-Item -ItemType Directory -Path $releaseRoot -Force | Out-Null
 
+try {
 $desktopProject = Join-Path $sourceRoot 'desktop\PromptStudio.Desktop\PromptStudio.Desktop.csproj'
 if ($Offline) {
     $dotnetRestoreArgs = @(
@@ -151,18 +189,14 @@ if (Test-Path -LiteralPath (Join-Path $runtimeNodeModules 'node_modules')) {
     throw 'Packaged Node modules root must not contain a duplicate top-level node_modules directory.'
 }
 
-$runtimeContractSource = Join-Path $PSScriptRoot 'runtime-contract.json'
 $runtimeContractTarget = Join-Path $releaseRoot 'runtime\runtime-contract.json'
 Copy-Item -LiteralPath $runtimeContractSource -Destination $runtimeContractTarget -Force
-$runtimeContract = Get-Content -LiteralPath $runtimeContractTarget -Raw -Encoding UTF8 | ConvertFrom-Json
-if ($runtimeContract.version -ne 1) { throw "Unsupported runtime contract version: $($runtimeContract.version)" }
-$requiredPythonPackages = @($runtimeContract.requirements.pythonPackages | ForEach-Object { [string]$_ })
 $nodeVersionText = (& (Join-Path $nodeRoot 'node.exe') --version).Trim()
-if ($LASTEXITCODE -ne 0 -or [version]$nodeVersionText.TrimStart('v') -lt [version]'18.0') {
+if ($LASTEXITCODE -ne 0 -or [version]$nodeVersionText.TrimStart('v') -lt $nodeMinimumVersion) {
     throw "Bundled Node.js failed the runtime contract: $nodeVersionText"
 }
 $pythonVersionText = (& (Join-Path $pythonRoot 'python.exe') -c 'import sys; print(sys.version.split()[0])').Trim()
-if ($LASTEXITCODE -ne 0 -or [version]$pythonVersionText -lt [version]'3.10') {
+if ($LASTEXITCODE -ne 0 -or [version]$pythonVersionText -lt $pythonMinimumVersion) {
     throw "Bundled Python failed the runtime contract: $pythonVersionText"
 }
 & (Join-Path $pythonRoot 'python.exe') -I -c "from importlib.metadata import version; import sys; expected=dict(item.split('==',1) for item in sys.argv[1:]); actual={name:version(name) for name in expected}; assert actual == expected,(actual,expected); print(' '.join(f'{name}={value}' for name,value in actual.items()))" @requiredPythonPackages | Out-Null
@@ -248,6 +282,7 @@ $requiredFiles = @(
     'sidecar\skills\.agents\skills\ka-imagegen-orchestrator\references\ticket-contract.md',
     'sidecar\skills\.agents\skills\ka-imagegen-orchestrator\references\supervisor.md',
     'sidecar\skills\.agents\skills\ka-imagegen-orchestrator\references\worker.md',
+    'sidecar\skills\.agents\skills\ka-imagegen-orchestrator\references\gallery-worker.md',
     'sidecar\skills\registry.json',
     'sidecar\dist\renderer\index.html',
     'sidecar\node_modules\@openai\codex-sdk\package.json',
@@ -310,11 +345,37 @@ $manifest = [ordered]@{
     version = $Version
     target = 'win-x64'
     builtAtUtc = [DateTime]::UtcNow.ToString('o')
+    source = [ordered]@{
+        revision = $sourceRevision
+        dirty = $sourceDirty
+    }
     fileCount = $manifestFiles.Count
     files = $manifestFiles
 }
 $manifest | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $releaseRoot 'release-manifest.json') -Encoding UTF8
 
-Write-Host "RELEASE_READY=$releaseRoot"
+$previousReleaseRoot = Join-Path $artifactsRoot ('.release-previous-' + [guid]::NewGuid().ToString('N'))
+if (Test-Path -LiteralPath $finalReleaseRoot) {
+    Move-Item -LiteralPath $finalReleaseRoot -Destination $previousReleaseRoot
+}
+try {
+    Move-Item -LiteralPath $releaseRoot -Destination $finalReleaseRoot
+    $releaseCommitted = $true
+    if (Test-Path -LiteralPath $previousReleaseRoot) {
+        Remove-Item -LiteralPath $previousReleaseRoot -Recurse -Force
+    }
+} catch {
+    if (-not (Test-Path -LiteralPath $finalReleaseRoot) -and (Test-Path -LiteralPath $previousReleaseRoot)) {
+        Move-Item -LiteralPath $previousReleaseRoot -Destination $finalReleaseRoot
+    }
+    throw
+}
+} finally {
+    if (-not $releaseCommitted -and (Test-Path -LiteralPath $releaseRoot)) {
+        Remove-Item -LiteralPath $releaseRoot -Recurse -Force
+    }
+}
+
+Write-Host "RELEASE_READY=$finalReleaseRoot"
 Write-Host "RELEASE_FILES=$($manifestFiles.Count)"
-Write-Host "RELEASE_BYTES=$((Get-ChildItem -LiteralPath $releaseRoot -Recurse -File | Measure-Object Length -Sum).Sum)"
+Write-Host "RELEASE_BYTES=$((Get-ChildItem -LiteralPath $finalReleaseRoot -Recurse -File | Measure-Object Length -Sum).Sum)"

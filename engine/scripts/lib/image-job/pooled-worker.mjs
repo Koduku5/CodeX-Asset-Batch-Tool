@@ -314,6 +314,16 @@ const failClaim = async ({ root, executionId, slot, errorCode }) => {
 };
 
 export const runImageGenerationWorkerCommand = async (options) => {
+  if (options.command === "status") {
+    const opened = await openContext({ root: options.root });
+    const progress = await readProgress(opened.progressPath, opened.context.queue.routingFingerprint);
+    if (progress.paused === true) return { done: true, paused: true };
+    const pending = [...opened.context.activeScopeKeys].some((key) => {
+      const state = progress.items[key];
+      return !state || !["completed", "failed"].includes(state.status);
+    });
+    return pending ? { done: false } : { done: true };
+  }
   if (options.command === "start") return claimNext(options);
   if (options.command === "complete-and-next") {
     const completed = await finalize(options);

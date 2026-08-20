@@ -50,6 +50,25 @@ test('source modules stay below the reviewable implementation ceiling', async ()
   );
 });
 
+test('asset evidence compiler hotspots cannot grow during staged decomposition', async () => {
+  const paths = (await sourceFiles('engine/asset_evidence_compiler'))
+    .filter((relativePath) => !relativePath.includes('/tests/'));
+  const stagedCeilings = new Map([
+    ['engine/asset_evidence_compiler/project_pipeline.py', 1700],
+  ]);
+  const oversized = [];
+  for (const relativePath of paths) {
+    const ceiling = stagedCeilings.get(relativePath) ?? 900;
+    const lines = countLines(await read(relativePath));
+    if (lines > ceiling) oversized.push(`${relativePath} (${lines} > ${ceiling})`);
+  }
+  assert.deepEqual(
+    oversized,
+    [],
+    `asset compiler modules must be decomposed before growing further: ${oversized.join(', ')}`
+  );
+});
+
 test('public entries and compatibility facades remain thin', async () => {
   const ceilings = new Map([
     ['src/ui/App.tsx', 10],

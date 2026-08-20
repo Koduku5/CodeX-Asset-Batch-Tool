@@ -123,9 +123,9 @@ test('v5 handoff creates a compact Skill ticket without exposing the worker prot
   const ticket = JSON.parse(await readFile(ticketPath, 'utf8'));
   assert.deepEqual(Object.keys(ticket), [
     'version', 'kind', 'projectId', 'projectName', 'dispatcherTitle', 'projectRoot',
-    'softwareScriptsRoot', 'executionId', 'concurrency', 'createdAt'
+    'softwareScriptsRoot', 'executionId', 'concurrency'
   ]);
-  assert.equal(ticket.version, 1);
+  assert.equal(ticket.version, 2);
   assert.equal(ticket.kind, 'ka-imagegen-orchestrator');
   assert.equal(ticket.projectId, 'project-a');
   assert.equal(ticket.projectName, '雾都档案');
@@ -133,7 +133,6 @@ test('v5 handoff creates a compact Skill ticket without exposing the worker prot
   assert.equal(ticket.projectRoot, await realpath(fixture.projectRoot));
   assert.equal(ticket.concurrency, 3);
   assert.match(ticket.executionId, /^execution-[a-f0-9]{32}$/u);
-  assert.equal(Number.isFinite(Date.parse(ticket.createdAt)), true);
 });
 
 test('maximum worker pool handoff remains below the desktop deep-link limit', () => {
@@ -259,6 +258,53 @@ test('recovered historical completions do not consume a future execution quota',
     claimed: 0,
     remaining: 5
   });
+});
+
+test('a terminal queue cannot be dispatched or reused as ready work', async (context) => {
+  const fixture = await makeFixture(context);
+  const item = fixture.queue.items[0];
+  await writeJson(fixture.storage.imageProgress, {
+    ...fixture.progress,
+    items: {
+      [item.key]: {
+        backend: 'builtin', status: 'failed', terminal: true,
+        inputFingerprint: item.inputFingerprint,
+        assetFingerprint: item.assetFingerprint,
+        builtinPromptFingerprint: item.builtinRequest.promptFingerprint,
+        attemptLedger: { builtin: { attempts: 2, updatedAt: '2026-08-04T01:05:00.000Z' } }
+      }
+    }
+  });
+
+  const summary = await fixture.service.getStatus({ projectId: 'project-a' });
+  assert.equal(summary.status, 'completed');
+  assert.equal(summary.reasonCode, 'QUEUE_TERMINAL');
+  assert.equal(summary.counts.pending, 0);
+  await assert.rejects(
+    fixture.service.createNativeBridgeHandoff({ projectId: 'project-a' }),
+    (error) => error instanceof CodexImagegenHandoffError && error.code === 'HANDOFF_NOT_READY'
+  );
+});
+
+test('discarding a queue preserves progress while preventing automatic reuse', async (context) => {
+  const fixture = await makeFixture(context);
+  const result = await fixture.service.discardQueue({ projectId: 'project-a' });
+  assert.deepEqual(result, { projectId: 'project-a', discarded: true });
+
+  const progress = JSON.parse(await readFile(fixture.storage.imageProgress, 'utf8'));
+  assert.equal(progress.version, 3);
+  assert.deepEqual(progress.items, {});
+  assert.equal(progress.queueCancellation.version, 1);
+  assert.equal(progress.queueCancellation.routingFingerprint, fixture.queue.routingFingerprint);
+  assert.equal(Number.isFinite(Date.parse(progress.queueCancellation.cancelledAt)), true);
+
+  const summary = await fixture.service.getStatus({ projectId: 'project-a' });
+  assert.equal(summary.status, 'cancelled');
+  assert.equal(summary.reasonCode, 'QUEUE_CANCELLED');
+  await assert.rejects(
+    fixture.service.createNativeBridgeHandoff({ projectId: 'project-a' }),
+    (error) => error instanceof CodexImagegenHandoffError && error.code === 'HANDOFF_NOT_READY'
+  );
 });
 
 test('status fails closed for an invalid project id without resolving project storage', async (context) => {

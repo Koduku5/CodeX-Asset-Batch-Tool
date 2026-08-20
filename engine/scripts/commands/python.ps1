@@ -42,7 +42,7 @@ if (-not $runtimeExe) {
   }
 }
 if (-not $runtimeExe) {
-  [Console]::Error.WriteLine('[ERROR] Python was not found. Install Python 3.10+ or run this Skill inside Codex Desktop.')
+  [Console]::Error.WriteLine('[ERROR] Python was not found. Install Python 3.12 or run this Skill inside Codex Desktop.')
   exit 9009
 }
 

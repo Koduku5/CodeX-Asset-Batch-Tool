@@ -520,7 +520,7 @@ test('createBatch fails closed when the canonical project root is unavailable', 
   assert.equal(enqueueCount, 0);
 });
 
-test('createBatch rejects empty, duplicate, oversized, and cross-project selections before enqueue', async () => {
+test('createBatch rejects empty, duplicate, malformed, and cross-project selections before enqueue', async () => {
   let enqueueCount = 0;
   const service = makeService({
     enqueueBatch: async () => {

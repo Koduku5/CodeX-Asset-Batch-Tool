@@ -1,6 +1,8 @@
 import { isAbsolute, posix, win32 } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
+import { makeImagegenOrchestratorHandoffText } from '../imagegen-orchestrator-ticket.mjs';
+
 export const CODEX_IMAGEGEN_HANDOFF_SUMMARY_VERSION = 2;
 export const MAX_STATE_BYTES = 64 * 1024 * 1024;
 export const MAX_LOCK_BYTES = 128 * 1024;
@@ -37,6 +39,8 @@ const validExternalAssetRegistration = (queue) => {
 
 const REASON_MESSAGES = Object.freeze({
   READY: '项目已具备交给 Codex 执行单项内置出图的基本状态',
+  QUEUE_TERMINAL: '当前批次已无待处理资产；已完成项和已终止失败项不会自动重跑',
+  QUEUE_CANCELLED: '当前队列已由用户取消；已生成图片和历史进度均已保留，重新建立队列后才能继续',
   CACHE_NOT_READY: '项目 Cache 尚未建立',
   QUEUE_NOT_BUILT: '项目出图队列尚未建立',
   QUEUE_EMPTY: '项目出图队列没有可检查的资产项',
@@ -286,6 +290,12 @@ export const validateProgress = (progress, queue, queueInfo) => {
     progress.version !== PROGRESS_VERSION
     || progress.routingFingerprint !== queue.routingFingerprint
     || !isObject(progress.items)
+    || (progress.queueCancellation !== undefined && (
+      !exactKeys(progress.queueCancellation, ['version', 'routingFingerprint', 'cancelledAt'])
+      || progress.queueCancellation.version !== 1
+      || progress.queueCancellation.routingFingerprint !== queue.routingFingerprint
+      || !Number.isFinite(Date.parse(progress.queueCancellation.cancelledAt))
+    ))
   ) {
     fail('STATE_INVALID', '出图进度结构或队列绑定无效');
   }
@@ -422,9 +432,4 @@ export const quotaSummary = (batch, progress, queueInfo, generationSession = nul
 
 export const batchMatchesPreset = (batch, preset) => isDeepStrictEqual(batch.presetFields, preset);
 
-export const makeHandoffText = ({ ticketPath }) => {
-  if (typeof ticketPath !== 'string' || !isAbsolute(ticketPath) || /[\u0000\r\n]/u.test(ticketPath)) {
-    throw new TypeError('ticketPath must be a safe absolute path');
-  }
-  return `$ka-imagegen-orchestrator supervisor --ticket ${JSON.stringify(ticketPath)}`;
-};
+export const makeHandoffText = makeImagegenOrchestratorHandoffText;

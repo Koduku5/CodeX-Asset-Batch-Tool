@@ -7,7 +7,7 @@
       "sha256": "3775945333b0007950a5693e7538f6538e50e759f8fc74dcc7e2bf51628483d0"
     },
     "ka-world-overview-synthesis": {
-      "revision": 3,
+      "revision": 6,
       "entry": ".agents/skills/ka-world-overview-synthesis/SKILL.md",
       "sha256": "6befa9964bd312b7568c6883f5d70843c2b84534675ffdd557a0d38aa967269e"
     },
@@ -17,9 +17,9 @@
       "sha256": "f6cb457079484f2cc005dc7a01691f8274aaaffb77c252291b0659de85254a42"
     },
     "ka-imagegen-orchestrator": {
-      "revision": 1,
+      "revision": 6,
       "entry": ".agents/skills/ka-imagegen-orchestrator/SKILL.md",
-      "sha256": "8f9c6a7210478173da83b311de982c9132f6fa2be8983271726b22415b6c7e55"
+      "sha256": "57ce4048089fb3e97235611260fc5bbd19aafceb83f03d6f8d27818b6bde210a"
     }
   }
 }

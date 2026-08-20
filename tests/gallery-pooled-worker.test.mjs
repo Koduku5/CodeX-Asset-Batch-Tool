@@ -18,6 +18,7 @@ import {
 import { readImageRevisionProgress } from '../engine/scripts/lib/image-revision/progress-contracts.mjs';
 import {
   completePooledImageRevisionWorker,
+  getPooledImageRevisionWorkerStatus,
   recoverPooledImageRevisionBatch
 } from '../engine/scripts/lib/image-revision/pooled-worker.mjs';
 import { enqueueImageRevisionBatch } from '../engine/scripts/lib/image-revision/queue-store.mjs';
@@ -85,6 +86,8 @@ test('gallery pool claims without duplicates and lowers only its effective concu
     '--slot', String(slot),
     '--concurrency', '3'
   ];
+  const waiting = await runWorker(root, 'status', commonFor(1));
+  assert.deepEqual(waiting, { done: false });
   const claims = await Promise.all([1, 2, 3].map((slot) => (
     runWorker(root, 'start', commonFor(slot))
   )));
@@ -264,4 +267,8 @@ test('server recovery revokes unstaged claims and atomically adopts a fully stag
   assert.equal((await stat(finalOutput)).isFile(), true);
   assert.equal((await stat(path.join(paths.galleryReceiptRoot, `${replacementImageId}.json`))).isFile(), true);
   assert.equal((await readImageRevisionProgress(paths)).items[replacementImageId].status, 'completed');
+  assert.deepEqual(
+    await getPooledImageRevisionWorkerStatus({ root, batchId }),
+    { done: true }
+  );
 });

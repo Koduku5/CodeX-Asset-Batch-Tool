@@ -6,12 +6,12 @@
 
 1. 可执行入口只负责参数、依赖装配、事务编排和退出码，不重新实现领域规则。
 2. 稳定兼容门面继续保留原导入路径；实现模块不得反向依赖门面。
-3. 单个源码模块不超过 550 行；公开入口使用更严格的逐文件上限。
+3. `src`、`engine/scripts` 与 `desktop` 的单个源码模块不超过 550 行，公开入口使用更严格的逐文件上限；`engine/asset_evidence_compiler` 在分阶段拆分完成前使用独立的 900 行门禁，历史 `project_pipeline.py` 暂以 1700 行封顶且不得继续增长。
 4. React、Node、Python、PowerShell 与 WPF 的边界均有自动测试或编译门禁。
 5. `npm ci`、类型检查、生产构建、Node/Python 全量测试、PowerShell AST 检查全部通过。
 6. WPF 必须在装有 .NET 10 SDK 的环境执行 `npm run check:desktop`；本机缺少 SDK 时不得伪报为已编译。
 
-上述 1–4 由 `tests/modular-architecture.test.mjs` 和 `tests/project-structure.test.mjs` 自动执行，后续代码一旦把职责堆回入口会直接使测试失败。
+上述 1–4 由 `tests/modular-architecture.test.mjs` 和 `tests/project-structure.test.mjs` 自动执行；门禁同时覆盖资产证据编译器的分阶段债务上限，后续代码不能在拆分前继续扩大历史热点。
 
 ## 当前领域分区
 

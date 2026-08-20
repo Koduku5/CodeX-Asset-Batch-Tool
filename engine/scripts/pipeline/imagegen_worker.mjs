@@ -9,7 +9,7 @@ const ERROR_CODE = /^[A-Z][A-Z0-9_]{0,63}$/u;
 
 const usage = () => {
   throw new Error(
-    "用法：node imagegen_worker.mjs <项目根> generation <start|complete-and-next|fail-and-next> --execution-id <execution-id> --slot <1-4> [--generated-path <PNG路径>|--error-code <代码>]",
+    "用法：node imagegen_worker.mjs <项目根> generation <status|start|complete-and-next|fail-and-next> --execution-id <execution-id> --slot <1-4> [--generated-path <PNG路径>|--error-code <代码>]",
   );
 };
 
@@ -18,7 +18,7 @@ const parse = (args) => {
   const root = path.resolve(args[0]);
   const pool = args[1];
   const command = args[2];
-  if (pool !== "generation" || !["start", "complete-and-next", "fail-and-next"].includes(command)) usage();
+  if (pool !== "generation" || !["status", "start", "complete-and-next", "fail-and-next"].includes(command)) usage();
   const options = { root, command, executionId: "", slot: 1, generatedPath: "", errorCode: "" };
   let slotSeen = false;
   for (let index = 3; index < args.length; index += 1) {

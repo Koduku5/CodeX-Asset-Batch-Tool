@@ -1,3 +1,4 @@
+using System.IO;
 using System.Net.Http;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -50,14 +51,24 @@ internal sealed partial class DesktopRpcBridge
             || !data.TryGetProperty("batchId", out var responseBatchId)
             || responseBatchId.GetString() != batchId
             || !data.TryGetProperty("handoffText", out var textValue)
-            || textValue.ValueKind != JsonValueKind.String)
+            || textValue.ValueKind != JsonValueKind.String
+            || !data.TryGetProperty("workingDirectory", out var workingDirectoryValue)
+            || workingDirectoryValue.ValueKind != JsonValueKind.String)
             throw new RpcException(-32007, "图库返修交接响应格式无效。");
 
         var handoffText = textValue.GetString() ?? string.Empty;
         if (handoffText.Length is < 1 or > 256 * 1024 || handoffText.IndexOf('\0') >= 0)
             throw new RpcException(-32007, "图库返修交接内容无效。");
+        var workingDirectory = workingDirectoryValue.GetString() ?? string.Empty;
+        if (workingDirectory.Length is < 1 or > 32767
+            || workingDirectory.IndexOf('\0') >= 0
+            || !Path.IsPathFullyQualified(workingDirectory)
+            || !Directory.Exists(workingDirectory))
+            throw new RpcException(-32007, "图库返修调度 Skill 目录无效。");
         Clipboard.SetText(handoffText, TextDataFormat.UnicodeText);
-        var dispatch = await CodexDesktopTaskDispatcher.DispatchAsync(handoffText).ConfigureAwait(true);
+        var dispatch = await CodexDesktopTaskDispatcher.DispatchAsync(
+            handoffText,
+            workingDirectory).ConfigureAwait(true);
         if (!dispatch.SessionDispatched)
             await ReportGalleryRevisionDispatchFallbackAsync(projectId, batchId);
         return new

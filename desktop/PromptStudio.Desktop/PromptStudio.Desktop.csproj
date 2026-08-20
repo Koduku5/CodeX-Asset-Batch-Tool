@@ -42,7 +42,8 @@
       <CopyToOutputDirectory>Always</CopyToOutputDirectory>
       <CopyToPublishDirectory>Always</CopyToPublishDirectory>
     </Content>
-    <Content Include="..\..\engine\**\*" Exclude="..\..\engine\**\__pycache__\**;..\..\engine\**\*.pyc">
+    <Content Include="..\..\engine\**\*"
+             Exclude="..\..\engine\**\__pycache__\**;..\..\engine\**\*.pyc;..\..\engine\**\tests\**;..\..\engine\asset_evidence_compiler\*_cli.py;..\..\engine\asset_evidence_compiler\prototype.py;..\..\engine\asset_evidence_compiler\splink_resolver.py;..\..\engine\asset_evidence_compiler\requirements-prototype.txt">
       <Link>sidecar\engine\%(RecursiveDir)%(Filename)%(Extension)</Link>
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>

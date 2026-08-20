@@ -1,6 +1,11 @@
 import { Boxes, ImagePlus, Sparkles, Trash2 } from "lucide-react"
 
 import { Badge } from "@/components/ui/badge"
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
+  AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+  AlertDialogTrigger,
+} from "@/components/ui/alert-dialog"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Checkbox } from "@/components/ui/checkbox"
@@ -76,6 +81,26 @@ export function BuiltinGenerationWorkspace({ activeTask, projectId, studio }: {
     </Card>
 
     <div className="sticky bottom-0 -mx-5 flex flex-wrap items-center justify-end gap-2 border-t bg-background px-5 py-4">
+      {commandState.showDiscardQueue && <AlertDialog>
+        <AlertDialogTrigger asChild>
+          <Button variant="outline" disabled={commandState.discardQueueDisabled}><Trash2 />取消当前队列</Button>
+        </AlertDialogTrigger>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>取消当前队列？</AlertDialogTitle>
+            <AlertDialogDescription>
+              当前队列将不再被自动复用。等待接管或无主的旧会话会先被回收；已经生成的图片和历史进度会保留。如需继续，必须重新保存并建立队列。
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>返回</AlertDialogCancel>
+            <AlertDialogAction
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+              onClick={() => void actions.discardCurrentQueue()}
+            >确认取消队列</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>}
       <Button variant="secondary" onClick={() => void actions.saveAndUpdateFinalQueue()} disabled={busy || !projectId}><Boxes />保存并准备所选类别</Button>
       <Button variant="outline" onClick={() => void actions.reclassifyAndBuildFinalQueue()} disabled={busy || !projectId}><Boxes />重新判断并重建队列</Button>
       <Button onClick={() => void actions.prepareImagegen()} disabled={commandState.primaryDisabled}><Sparkles />{commandState.primaryLabel}</Button>

@@ -427,7 +427,16 @@ test('desktop ImageGen handoff exposes only a safe summary and requires both web
   assert.equal(accepted.body.ok, true);
   assert.equal(accepted.body.data.projectId, fixture.projectId);
   assert.equal(typeof accepted.body.data.handoffText, 'string');
-  assert.equal(accepted.body.data.workingDirectory, await realpath(SKILLS_ROOT));
+  assert.equal(
+    accepted.body.data.workingDirectory,
+    await realpath(path.join(
+      fixture.projectRoot,
+      '.ka',
+      'codex-projects',
+      fixture.projectId,
+      '内置出图安全测试'
+    ))
+  );
   assert.match(accepted.body.data.handoffText, /^\$ka-imagegen-orchestrator supervisor --ticket /u);
   assert.equal(accepted.body.data.handoffText.includes('KA_IMAGEGEN_WORKER_PAYLOAD'), false);
   const ticketPath = JSON.parse(accepted.body.data.handoffText.replace(

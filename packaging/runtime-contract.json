@@ -17,7 +17,7 @@
   },
   "requirements": {
     "nodeMinimumMajor": 18,
-    "pythonMinimum": "3.10",
+    "pythonMinimum": "3.12",
     "nodePackages": ["@oai/artifact-tool"],
     "pythonPackages": [
       "python-docx==1.2.0",
@@ -26,8 +26,7 @@
       "jsonschema==4.26.0",
       "networkx==3.6.1",
       "ortools==9.15.6755",
-      "rapidfuzz==3.14.5",
-      "splink==4.0.16"
+      "rapidfuzz==3.14.5"
     ]
   }
 }

@@ -1,0 +1,2 @@
+# Offline Shadow/Prototype only. The packaged desktop runtime does not use Splink.
+splink==4.0.16

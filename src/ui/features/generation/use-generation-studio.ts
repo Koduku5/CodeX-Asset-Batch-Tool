@@ -37,7 +37,7 @@ export function useGenerationStudio({ active, activeTask, notify, projectId, pro
   })
   const busy = configuration.state.projectId !== projectId
     || configuration.busy || references.busy || api.busy
-    || actions.configurationBusy || actions.queueBusy || actions.handoffBusy
+    || actions.configurationBusy || actions.queueBusy || actions.handoffBusy || actions.discardQueueBusy
   const canRestorePreparedQueue = readyQueueCanRestorePreparedSnapshot({
     configurationReady: !configuration.busy && !references.busy,
     handoff: imagegenStatus.handoff,

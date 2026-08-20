@@ -2,7 +2,7 @@
 
 KA Asset Batch 是面向剧本资产生产的 Windows 桌面软件。它把项目管理、剧本拆分、资产分析、世界观汇总、Excel 制表、提示词路由、参考图、批量队列和出图交接放在同一个窗口中；Prompt Studio 是其中的开发者工作台，不是另一套独立软件。
 
-当前版本：`1.0.3`。支持 Windows 10/11 x64。
+当前版本：`1.0.5`。支持 Windows 10/11 x64。
 
 ## 1. 用户快速开始
 
@@ -17,14 +17,14 @@ KA Asset Batch 是面向剧本资产生产的 Windows 桌面软件。它把项�
 
 ### 1.2 安装
 
-运行 `KA-Asset-Batch-Setup-1.0.3.exe`。安装程序默认优先选择 `D:\KA Asset Batch`；没有 D 盘时使用当前用户的 LocalAppData，也可以在安装向导中改到其他有足够空间的目录。
+运行 `KA-Asset-Batch-Setup-1.0.5.exe`。安装程序默认优先选择 `D:\KA Asset Batch`；没有 D 盘时使用当前用户的 LocalAppData，也可以在安装向导中改到其他有足够空间的目录。
 
 安装包包含：
 
 - .NET 10 自包含 WPF 桌面壳；
 - React 生产页面；
 - 完整的 Node.js 与 Python 运行时；
-- Excel 制表所需的 `@oai/artifact-tool` 及其依赖，以及 Python 侧的 `python-docx`、Pillow；
+- Excel 制表所需的 `@oai/artifact-tool` 及其依赖，以及 Python 侧的文档、图片和正式资产引擎依赖；
 - 锁定版本的 Node sidecar 生产依赖，包括 Codex SDK、Codex CLI 和 Windows x64 Codex 可执行文件；
 - 正式流水线、Prompt Catalog 和软件级 Skills；
 - WebView2 官方引导程序。
@@ -278,7 +278,7 @@ CodeX-Asset-Batch-Tool/
 └─ vite.config.ts
 ```
 
-`node_modules`、`dist`、`artifacts`、`.local`、`workspace`、`.verify`、桌面 `bin/obj` 都是可重建或运行时目录，不属于源码。
+`node_modules`、`.venv`、`dist`、`artifacts`、`.verify`、桌面 `bin/obj` 是可重建的开发或构建目录，不属于源码。`workspace` 与 `.local` 同样不属于源码，但它们保存项目、Cache、输出和本地状态，不能按构建垃圾删除；只有在明确重置数据并完成备份后才能清理。
 
 ## 5. 主要实现模块
 
@@ -385,7 +385,7 @@ CodeX-Asset-Batch-Tool/
 ### 7.1 工具链
 
 - Node.js 与 npm；Vite 8 的开发/构建环境要求 Node.js `^20.19.0` 或 `>=22.12.0`
-- Python 3.10+（当前依赖为 `python-docx==1.2.0`、`Pillow==12.3.0`；仓库依赖探针使用 3.10 已支持的 `-I` 隔离模式，再显式加入所选解释器的用户 site-packages，不要求 3.11 的 `-P`）
+- Python 3.12；项目使用根目录 `.venv`，正式运行依赖与离线 Splink 原型依赖分别锁定，测试环境安装两者，桌面发行包只包含正式运行依赖
 - .NET 10 SDK
 - Windows 10/11 x64 与 PowerShell
 - Inno Setup 6（只在制作安装包时需要）
@@ -397,7 +397,7 @@ CodeX-Asset-Batch-Tool/
 ```powershell
 cd <源码目录>
 npm ci
-python -m pip install -r requirements.txt
+npm run setup:python
 dotnet restore .\desktop\PromptStudio.Desktop\PromptStudio.Desktop.csproj
 ```
 
@@ -452,7 +452,7 @@ npm run check:codex-runtime
 发行构建必须明确提供三份输入，不能依赖 PATH 或某个开发者的 Codex 缓存：
 
 - `NodeRuntimeRoot`：完整 Node.js 运行时根，`node.exe` 位于根目录或 `bin` 子目录，运行时合同要求 Node.js 18+；
-- `PythonRuntimeRoot`：包含 `python.exe` 的完整 Python 3.10+ 运行时，并已安装合同要求的 `python-docx==1.2.0` 与 `Pillow==12.3.0`；
+- `PythonRuntimeRoot`：包含根级 `python.exe` 的完整 Python 3.12+ 运行时，并精确安装 `packaging/runtime-contract.json` 列出的全部正式 Python 包；离线 Splink 原型不进入桌面运行时；
 - `NodeModulesRoot`：生产 `node_modules` 根，必须包含可解析的 `@oai/artifact-tool` 及其依赖。
 
 可以直接传参：
@@ -485,7 +485,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\packaging\build-release.ps
 
 `-Offline` 会使用 npm 离线缓存，并关闭 NuGet 审计、忽略不可达源；缺少所需 npm 包或 NuGet 包时仍会失败，不会临时从 PATH 或外部 Codex 目录补运行时。
 
-默认输出为 `artifacts/release/KA-Asset-Batch/`，也可通过 `-OutputRoot` 指定 `artifacts` 下的其他目录。脚本会：校验根 `package.json`、`packaging/sidecar/package.json` 与桌面项目 `<Version>` 三处版本一致；自包含发布 .NET 10 WPF；按 sidecar lockfile 执行生产依赖安装；复制指定的 Node、Python 和 `artifact-tool` 模块根；验证 Node/Python 版本及 Python/Node 必需包；写入 `runtime-contract.json`、`runtime-manifest.json`；把 `packaging/update-config.json` 复制到发布根；移除 PDB/XML；最后生成逐文件大小和 SHA-256 的 `release-manifest.json`。发行目录禁止包含 `workspace`、`.local` 和测试目录。
+默认输出为 `artifacts/release/KA-Asset-Batch/`，也可通过 `-OutputRoot` 指定 `artifacts` 下的其他目录。脚本会先校验 README、根 `package.json`、`packaging/sidecar/package.json` 与桌面项目 `<Version>` 的版本一致，并在创建 staging 前验证 Node、Python、全部正式 Python 包和 `artifact-tool`；正式构建默认拒绝未提交源码。随后自包含发布 .NET 10 WPF、按 sidecar lockfile 安装生产依赖、写入运行时合同和包含 Git revision／dirty 状态的 `release-manifest.json`。所有烟测通过后才原子替换正式 release，失败构建不会删除上一份可用输出。发行目录禁止包含 `workspace`、`.local`、测试、离线 Splink 原型和开发 CLI。
 
 发行目录中的主要运行文件为：
 
@@ -516,11 +516,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\packaging\build-installer.
 
 输出：
 
-- `artifacts/installer/KA-Asset-Batch-Setup-1.0.3.exe`
+- `artifacts/installer/KA-Asset-Batch-Setup-1.0.5.exe`
 - `artifacts/installer/SHA256SUMS.txt`
 - `artifacts/installer/update-manifest.json`
 
-脚本先校验根 `package.json`、`packaging/sidecar/package.json` 与桌面项目 `<Version>` 三处版本一致并运行完整检查，再构建发行目录；若 `artifacts/prerequisites/MicrosoftEdgeWebview2Setup.exe` 不存在，会下载并验证微软签名的 WebView2 官方引导程序，最后调用 Inno Setup 6。`SHA256SUMS.txt` 保持标准的 `<64 位十六进制哈希><两个空格><安装包文件名>` 格式，`update-manifest.json` 提供同一安装包的结构化版本、大小和哈希信息。`-SkipChecks` 只适合本地重复调试，正式发布不应跳过检查。`build-installer.ps1` 当前没有 `-Offline` 参数，依赖还没有进入 npm/NuGet 缓存或首次获取 WebView2 引导程序时需要联网。不要从 `bin/Release` 或源码目录手工打包，那些位置可能包含开发依赖和测试数据。
+脚本先校验 README、根 `package.json`、`packaging/sidecar/package.json` 与桌面项目 `<Version>` 四处版本一致并运行完整检查，再构建发行目录；若 `artifacts/prerequisites/MicrosoftEdgeWebview2Setup.exe` 不存在，会下载并验证微软签名的 WebView2 官方引导程序，最后调用 Inno Setup 6。`SHA256SUMS.txt` 保持标准的 `<64 位十六进制哈希><两个空格><安装包文件名>` 格式，`update-manifest.json` 提供同一安装包的结构化版本、大小和哈希信息。`-SkipChecks` 和 `-AllowDirty` 只适合本地诊断，正式发布不应使用；已有完整 npm、NuGet 和 WebView2 缓存时可向脚本传入 `-Offline`。不要从 `bin/Release` 或源码目录手工打包，那些位置可能包含开发依赖和测试数据。
 
 自动更新交接可使用 `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /KAUPDATE=1 /RESTARTAPP=1` 启动安装包。只有静默模式同时带有 `KAUPDATE=1` 和 `RESTARTAPP=1` 时，安装完成才会重新启动应用；普通安装与手工覆盖安装的启动行为不变。
 

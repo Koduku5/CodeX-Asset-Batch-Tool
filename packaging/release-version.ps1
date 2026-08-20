@@ -11,6 +11,7 @@ function Resolve-ReleaseVersion {
     $packagePath = Join-Path $SourceRoot 'package.json'
     $sidecarPackagePath = Join-Path $SourceRoot 'packaging\sidecar\package.json'
     $desktopProjectPath = Join-Path $SourceRoot 'desktop\PromptStudio.Desktop\PromptStudio.Desktop.csproj'
+    $readmePath = Join-Path $SourceRoot 'README.md'
     $package = Get-Content -LiteralPath $packagePath -Raw -Encoding UTF8 | ConvertFrom-Json
     $sidecarPackage = Get-Content -LiteralPath $sidecarPackagePath -Raw -Encoding UTF8 | ConvertFrom-Json
     $packageVersion = [string]$package.version
@@ -35,9 +36,22 @@ function Resolve-ReleaseVersion {
         throw "Desktop project must declare exactly one <Version>: $desktopProjectPath"
     }
     $desktopVersion = [string]$desktopVersions[0]
+    $readmeText = Get-Content -LiteralPath $readmePath -Raw -Encoding UTF8
+    # Keep the script source ASCII-safe for Windows PowerShell 5.1, which may
+    # decode BOM-less UTF-8 scripts through the active system code page.
+    $readmeVersionMatch = [regex]::Match(
+        $readmeText,
+        '^\u5F53\u524D\u7248\u672C\uFF1A`(?<version>\d+\.\d+\.\d+)`',
+        [System.Text.RegularExpressions.RegexOptions]::Multiline
+    )
+    if (-not $readmeVersionMatch.Success) {
+        throw "README.md must declare the current version: $readmePath"
+    }
+    $readmeVersion = $readmeVersionMatch.Groups['version'].Value
     if (-not [string]::Equals($packageVersion, $desktopVersion, [System.StringComparison]::Ordinal) -or
-        -not [string]::Equals($packageVersion, $sidecarVersion, [System.StringComparison]::Ordinal)) {
-        throw "Release version mismatch: package.json=$packageVersion, sidecar package.json=$sidecarVersion, desktop project=$desktopVersion"
+        -not [string]::Equals($packageVersion, $sidecarVersion, [System.StringComparison]::Ordinal) -or
+        -not [string]::Equals($packageVersion, $readmeVersion, [System.StringComparison]::Ordinal)) {
+        throw "Release version mismatch: package.json=$packageVersion, sidecar package.json=$sidecarVersion, desktop project=$desktopVersion, README.md=$readmeVersion"
     }
 
     if ([string]::IsNullOrWhiteSpace($RequestedVersion)) {

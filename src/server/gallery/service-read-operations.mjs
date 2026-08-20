@@ -10,6 +10,7 @@ import {
   findReceipt,
   normalizeImageIds
 } from './service-contracts.mjs';
+import { mapWithConcurrency } from './async-pool.mjs';
 import { readOrCreateGalleryThumbnail } from './thumbnail-store.mjs';
 
 export function createGalleryReadOperations({
@@ -133,7 +134,7 @@ export function createGalleryReadOperations({
     const idValues = normalizeImageIds(imageIds);
     return withCachedIndex(projectId, async ({
       projectRoot, rootIdentity, paths, index
-    }) => Promise.all(idValues.map(async (idValue) => {
+    }) => mapWithConcurrency(idValues, 8, async (idValue) => {
       const indexed = findReceipt(index, idValue);
       const receipt = await readStoredReceipt(projectRoot, paths, idValue, { expected: indexed });
       const verified = await readVerifiedPng(projectRoot, receipt.blobPath, {
@@ -160,7 +161,7 @@ export function createGalleryReadOperations({
         derivation: receipt.derivation ?? null,
         createdAt: receipt.createdAt
       });
-    })));
+    }));
   };
 
   const getRevisionSource = async ({ projectId, imageId } = {}) => {
