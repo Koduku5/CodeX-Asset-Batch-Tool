@@ -100,7 +100,10 @@ class FormalPublisherTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             project = Path(temporary)
             paths = initialize_asset_engine_layout(project)
-            self.assertEqual(paths.database, project / "cache" / "asset-engine" / "state" / "evidence.duckdb")
+            self.assertEqual(
+                paths.database,
+                (project / "cache" / "asset-engine" / "state" / "evidence.duckdb").resolve(),
+            )
             self.assertFalse(hasattr(paths, "episode_originals"))
             self.assertFalse(hasattr(paths, "formal_episode_results"))
             self.assertFalse((paths.root / "published").exists())
@@ -136,7 +139,7 @@ class FormalPublisherTest(unittest.TestCase):
             self.assertFalse((paths.root / "packets").exists())
             self.assertEqual(
                 paths.formal_episode_results,
-                project / "cache" / "screenplay" / "单集正式结果",
+                (project / "cache" / "screenplay" / "单集正式结果").resolve(),
             )
             store.close()
 
