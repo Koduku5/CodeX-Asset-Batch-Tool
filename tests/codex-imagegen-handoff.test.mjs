@@ -102,7 +102,7 @@ const makeFixture = async (context, { queueVersion = 5, beginProjectExecution = 
 test('v5 handoff creates a compact Skill ticket without exposing the worker protocol', async (context) => {
   const fixture = await makeFixture(context);
   const summary = await fixture.service.getStatus({ projectId: 'project-a' });
-  assert.equal(summary.version, 2);
+  assert.equal(summary.version, 3);
   assert.equal(summary.status, 'ready');
   assert.deepEqual(summary.enabledSheets, ['角色']);
   assert.deepEqual(summary.counts, {
@@ -209,6 +209,37 @@ test('prepared desktop handoff remains cancellable without pretending a worker i
   assert.equal(summary.activeBackend, 'builtin');
   assert.equal(summary.counts.active, 0);
   assert.match(summary.message, /等待 Codex 任务接管/u);
+});
+
+test('manual pause is a durable USER_PAUSED state and resume clears only that gate', async (context) => {
+  const fixture = await makeFixture(context);
+  assert.deepEqual(await fixture.service.pauseCurrent({ projectId: 'project-a' }), {
+    projectId: 'project-a', paused: true
+  });
+  let summary = await fixture.service.getStatus({ projectId: 'project-a' });
+  assert.equal(summary.version, 3);
+  assert.equal(summary.status, 'blocked');
+  assert.equal(summary.reasonCode, 'USER_PAUSED');
+
+  assert.deepEqual(await fixture.service.resumeCurrent({ projectId: 'project-a' }), {
+    projectId: 'project-a', resumed: true
+  });
+  summary = await fixture.service.getStatus({ projectId: 'project-a' });
+  assert.equal(summary.status, 'ready');
+  assert.equal(summary.reasonCode, 'READY');
+});
+
+test('a changed preset is never hidden by or resumed as an old paused queue', async (context) => {
+  const fixture = await makeFixture(context);
+  await fixture.service.pauseCurrent({ projectId: 'project-a' });
+  await writeJson(fixture.storage.builtinPromptPreset, {
+    ...fixture.preset,
+    confirmedAt: '2026-08-20T09:00:00.000Z'
+  });
+
+  const summary = await fixture.service.getStatus({ projectId: 'project-a' });
+  assert.equal(summary.status, 'blocked');
+  assert.equal(summary.reasonCode, 'BATCH_OUT_OF_SYNC');
 });
 
 test('v4 queues are rejected until the selected categories are prepared as v5', async (context) => {

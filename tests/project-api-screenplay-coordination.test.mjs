@@ -27,6 +27,11 @@ const makeHandler = ({ workspaceHttpError = (error) => error } = {}) => createPr
   PipelineTaskRunnerError: TestPipelineTaskRunnerError,
   decodeOverwrite: () => false,
   decodeUploadFilename: () => 'episode.txt',
+  exactRequestKeys(value, keys) {
+    assert.deepEqual(Object.keys(value).sort(), [...keys].sort());
+    return value;
+  },
+  readJsonBody: async (request) => request.body,
   requireMethod(request, ...allowed) {
     assert.equal(allowed.includes(request.method), true);
   },
@@ -41,30 +46,44 @@ const makeHandler = ({ workspaceHttpError = (error) => error } = {}) => createPr
 });
 
 
-test('queue cancellation has a distinct destructive endpoint', async () => {
-  const response = {};
-  const handler = makeHandler();
-  let discarded = 0;
-  await handler(
-    { method: 'DELETE' },
-    response,
-    '/api/projects/project-a/imagegen-handoff/queue',
-    {
-      imagegenHandoffService: {
-        async discardQueue(input) {
-          discarded += 1;
-          assert.deepEqual(input, { projectId: 'project-a' });
-          return { projectId: 'project-a', discarded: true };
-        }
-      }
+test('builtin generation run routes expose one strict project-scoped command surface', async () => {
+  const calls = [];
+  const status = { version: 1, projectId: 'project-a', phase: 'classifying' };
+  const services = {
+    builtinGenerationSupervisor: {
+      async start(input) { calls.push(['start', input]); return status; },
+      async continueRun(input) { calls.push(['continue', input]); return status; },
+      async pause(input) { calls.push(['pause', input]); return status; },
+      async getStatus(input) { calls.push(['get', input]); return status; },
+      async cancel(input) { calls.push(['cancel', input]); return status; }
     }
-  );
-  assert.equal(discarded, 1);
-  assert.equal(response.status, 200);
-  assert.deepEqual(response.body, {
-    ok: true,
-    data: { projectId: 'project-a', discarded: true }
-  });
+  };
+  const handler = makeHandler();
+  const requests = [
+    [{ method: 'POST', body: {
+      mode: 'reuse-or-build', expectedPresetConfirmedAt: '2026-08-20T08:00:00.000Z'
+    } }, '/api/projects/project-a/builtin-generation/run/start', 202],
+    [{ method: 'POST' }, '/api/projects/project-a/builtin-generation/run/continue', 200],
+    [{ method: 'POST' }, '/api/projects/project-a/builtin-generation/run/pause', 200],
+    [{ method: 'GET' }, '/api/projects/project-a/builtin-generation/run', 200],
+    [{ method: 'DELETE' }, '/api/projects/project-a/builtin-generation/run', 200]
+  ];
+  for (const [request, pathname, expectedStatus] of requests) {
+    const response = {};
+    await handler(request, response, pathname, services);
+    assert.equal(response.status, expectedStatus);
+    assert.deepEqual(response.body, { ok: true, data: status });
+  }
+  assert.deepEqual(calls, [
+    ['start', {
+      projectId: 'project-a', mode: 'reuse-or-build',
+      expectedPresetConfirmedAt: '2026-08-20T08:00:00.000Z'
+    }],
+    ['continue', { projectId: 'project-a' }],
+    ['pause', { projectId: 'project-a' }],
+    ['get', { projectId: 'project-a' }],
+    ['cancel', { projectId: 'project-a' }]
+  ]);
 });
 
 

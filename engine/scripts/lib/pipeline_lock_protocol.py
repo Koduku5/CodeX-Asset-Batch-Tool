@@ -217,7 +217,16 @@ def _acquire_pipeline_lock_uncoordinated(
         try:
             _publish_json_exclusive(lock_path, lock)
         except FileExistsError:
-            existing = read_json(lock_path)
+            try:
+                existing = read_json(lock_path)
+            except ProtocolError:
+                # The exclusive publish proves the lock existed at that instant,
+                # but a concurrent owner may release it before this read. Retry
+                # only when the path has actually disappeared; a malformed lock
+                # that is still present must continue to fail closed.
+                if not lock_path.exists():
+                    continue
+                raise
             state = _classify_owner(existing)
             if attempt == 0 and state in {"dead", "identity_mismatch"}:
                 if not isinstance(existing, dict) or not str(existing.get("token", "")).strip():

@@ -1,4 +1,4 @@
-import { Pause, RefreshCw, Square } from "lucide-react"
+import { Pause } from "lucide-react"
 
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -12,31 +12,37 @@ import type { JsonRecord } from "@/lib/app-types"
 import { GenerationBackendSelector } from "@/features/generation/backends/generation-backend-selector"
 
 const formatCount = (value: unknown) => Number.isInteger(value) ? Number(value).toLocaleString("zh-CN") : "—"
-
-type CommandState = {
-  cancelDisabled: boolean
-  handoffPending: boolean
-  pauseDisabled: boolean
-  recoverOrphaned: boolean
-  showQueueControls: boolean
+const formatRetryTime = (value: unknown) => {
+  if (typeof value !== "string" || !Number.isFinite(Date.parse(value))) return ""
+  return new Date(value).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", second: "2-digit" })
 }
 
-export function GenerationToolbar({ backend, builtinConcurrency, commandState, generationLimit, handoff, onBackendChange, onBuiltinConcurrencyChange, onCancelImagegen, onGenerationLimitChange, onPauseImagegen, onRetryImagegen, onStyleChange, style }: {
+type CommandState = {
+  pauseDisabled: boolean
+  showPause: boolean
+}
+
+export function GenerationToolbar({ backend, builtinConcurrency, commandState, generationLimit, onBackendChange, onBuiltinConcurrencyChange, onGenerationLimitChange, onPauseTask, onStyleChange, runStatus, style }: {
   backend: string
   builtinConcurrency: string
   commandState: CommandState
   generationLimit: string
-  handoff: JsonRecord | null
   onBackendChange: (value: string) => void
   onBuiltinConcurrencyChange: (value: string) => void
-  onCancelImagegen: () => void
   onGenerationLimitChange: (value: string) => void
-  onPauseImagegen: () => void
-  onRetryImagegen: () => void
+  onPauseTask: () => void
   onStyleChange: (value: string) => void
+  runStatus: JsonRecord | null
   style: string
 }) {
   const customLimit = !["0", "5", "10"].includes(generationLimit)
+  const phase = String(runStatus?.phase ?? "idle")
+  const dotState = phase === "completed"
+    ? "complete"
+    : ["classifying", "queue-ready", "dispatching", "generating", "recovering"].includes(phase)
+      ? "active" : "waiting"
+  const nextRetryTime = formatRetryTime(runStatus?.retry?.nextRetryAt)
+  const lastError = typeof runStatus?.retry?.lastError === "string" ? runStatus.retry.lastError : ""
   return <Card>
     <CardContent className="space-y-3 p-3">
       <div className="flex min-w-0 flex-wrap items-center gap-x-8 gap-y-2">
@@ -46,16 +52,15 @@ export function GenerationToolbar({ backend, builtinConcurrency, commandState, g
         <GenerationBackendSelector backend={backend} onBackendChange={onBackendChange} />
       </div>
       <div className="flex min-w-0 flex-wrap items-center gap-2 rounded-md border bg-muted/20 px-3 py-2 text-xs">
-        <span className="font-medium">队列状态</span>
-        <StatusDot state={handoff?.status === "active" ? "active" : handoff?.status === "ready" ? "complete" : "waiting"} />
-        <span className="min-w-0 flex-1 whitespace-normal text-muted-foreground">{handoff?.message ?? "等待批次配置与队列"}</span>
-        <Badge variant="outline" className="shrink-0">{formatCount(handoff?.counts?.pending)} 待处理</Badge>
+        <span className="font-medium">任务状态</span>
+        <StatusDot state={dotState} />
+        <span className="min-w-0 flex-1 whitespace-normal text-muted-foreground">{runStatus?.message ?? "等待保存配置并开始任务"}</span>
+        <Badge variant="outline" className="shrink-0">{formatCount(runStatus?.counts?.pending)} 待处理</Badge>
+        {Number(runStatus?.retry?.attempt ?? 0) > 0 && <Badge variant="secondary">自动恢复 {formatCount(runStatus?.retry?.attempt)} 次</Badge>}
+        {nextRetryTime && <Badge variant="outline">下次重试 {nextRetryTime}</Badge>}
+        {lastError && <span className="max-w-80 truncate text-destructive" title={lastError}>{lastError}</span>}
+        {commandState.showPause && <Button variant="outline" size="sm" onClick={onPauseTask} disabled={commandState.pauseDisabled}><Pause />暂停任务</Button>}
       </div>
-      {commandState.showQueueControls && <div className="flex flex-wrap items-center justify-end gap-2" aria-label="内置出图队列控制">
-        {commandState.handoffPending && <Button variant="default" size="sm" onClick={onRetryImagegen} disabled={commandState.cancelDisabled}><RefreshCw />重新尝试接管</Button>}
-        {!commandState.recoverOrphaned && !commandState.handoffPending && <Button variant="outline" size="sm" onClick={onPauseImagegen} disabled={commandState.pauseDisabled}><Pause />暂停出图</Button>}
-        <Button variant="destructive" size="sm" onClick={onCancelImagegen} disabled={commandState.cancelDisabled}><Square />{commandState.recoverOrphaned ? "回收卡住会话" : "取消本次派发"}</Button>
-      </div>}
     </CardContent>
   </Card>
 }

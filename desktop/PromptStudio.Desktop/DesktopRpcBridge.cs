@@ -90,7 +90,6 @@ internal sealed partial class DesktopRpcBridge : IDisposable
                 "selectApiDirectory" => SelectApiDirectory(root),
                 "startApiBatch" => await StartApiBatchAsync(root).ConfigureAwait(true),
                 "getApiBatchStatus" => await GetApiBatchStatusAsync(root).ConfigureAwait(true),
-                "prepareBuiltinImagegen" => await PrepareBuiltinImagegenAsync(root).ConfigureAwait(true),
                 "prepareGalleryImageRevision" => await PrepareGalleryImageRevisionAsync(root).ConfigureAwait(true),
                 "authorizeCodex" => AuthorizeCodex(root),
                 "checkForUpdate" => await CheckForUpdateAsync(root).ConfigureAwait(true),
@@ -152,63 +151,6 @@ internal sealed partial class DesktopRpcBridge : IDisposable
             .ConfigureAwait(false);
         if (!response.IsSuccessStatusCode) throw new RpcException(-32002, "项目文件夹暂时无法打开。");
         return new { projectId, kind, opened = true };
-    }
-
-    private async Task<object> PrepareBuiltinImagegenAsync(JsonElement root)
-    {
-        var parameters = ReadParameters(root);
-        foreach (var property in parameters.EnumerateObject())
-        {
-            if (property.Name != "projectId")
-                throw new RpcException(-32602, "prepareBuiltinImagegen params 包含未知字段。");
-        }
-        var projectId = ReadProjectId(parameters);
-        await EnsureProjectExistsAsync(projectId);
-        using var request = _sidecar.CreateNativeRequest(
-            HttpMethod.Post,
-            $"/desktop/projects/{Uri.EscapeDataString(projectId)}/prepare-imagegen-handoff");
-        using var response = await _sidecar.HttpClient.SendAsync(
-            request,
-            HttpCompletionOption.ResponseHeadersRead);
-        if (!response.IsSuccessStatusCode)
-            throw new RpcException(-32005, "当前项目尚不能交给 Codex 内置 ImageGen。");
-        var bytes = await ReadLimitedResponseBytesAsync(
-            response.Content,
-            new RpcException(-32005, "内置 ImageGen 交接响应无效。"));
-        if (bytes.Length < 1)
-            throw new RpcException(-32005, "内置 ImageGen 交接响应无效。");
-        using var document = JsonDocument.Parse(bytes, new JsonDocumentOptions { MaxDepth = 8 });
-        var responseRoot = document.RootElement;
-        if (!responseRoot.TryGetProperty("ok", out var ok)
-            || ok.ValueKind != JsonValueKind.True
-            || !responseRoot.TryGetProperty("data", out var data)
-            || data.ValueKind != JsonValueKind.Object
-            || !data.TryGetProperty("projectId", out var responseProjectId)
-            || responseProjectId.GetString() != projectId
-            || !data.TryGetProperty("handoffText", out var textValue)
-            || textValue.ValueKind != JsonValueKind.String
-            || !data.TryGetProperty("workingDirectory", out var workingDirectoryValue)
-            || workingDirectoryValue.ValueKind != JsonValueKind.String)
-            throw new RpcException(-32005, "内置 ImageGen 交接响应格式无效。");
-        var handoffText = textValue.GetString() ?? string.Empty;
-        if (handoffText.Length is < 1 or > 256 * 1024 || handoffText.IndexOf('\0') >= 0)
-            throw new RpcException(-32005, "内置 ImageGen 交接内容无效。");
-        var workingDirectory = workingDirectoryValue.GetString() ?? string.Empty;
-        if (workingDirectory.Length is < 1 or > 32767
-            || workingDirectory.IndexOf('\0') >= 0
-            || !Path.IsPathFullyQualified(workingDirectory)
-            || !Directory.Exists(workingDirectory))
-            throw new RpcException(-32005, "内置 ImageGen 调度 Skill 目录无效。");
-        Clipboard.SetText(handoffText, TextDataFormat.UnicodeText);
-        var dispatch = await CodexDesktopTaskDispatcher.DispatchAsync(handoffText, workingDirectory);
-        return new
-        {
-            projectId,
-            copied = true,
-            codexOpened = dispatch.CodexOpened,
-            sessionDispatched = dispatch.SessionDispatched,
-            dispatchMode = dispatch.DispatchMode
-        };
     }
 
 }

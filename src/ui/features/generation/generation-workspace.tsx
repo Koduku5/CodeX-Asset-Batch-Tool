@@ -1,3 +1,4 @@
+import { Button } from "@/components/ui/button"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { ApiGenerationWorkspace } from "@/features/generation/backends/api-generation-workspace"
 import { BuiltinGenerationWorkspace } from "@/features/generation/configuration/builtin-generation-workspace"
@@ -7,7 +8,7 @@ import { useGenerationStudio } from "@/features/generation/use-generation-studio
 
 export function GenerationWorkspace({ active, activeTask, notify, projectId, promptSource, runTask }: GenerationWorkspaceProps) {
   const studio = useGenerationStudio({ active, activeTask, notify, projectId, promptSource, runTask })
-  const { actions, api, commandState, configuration, handoff } = studio
+  const { actions, api, commandState, configuration, runStatus } = studio
   const { state } = configuration
 
   return <ScrollArea className="h-full">
@@ -17,16 +18,18 @@ export function GenerationWorkspace({ active, activeTask, notify, projectId, pro
         builtinConcurrency={state.builtinConcurrency}
         commandState={commandState}
         generationLimit={state.generationLimit}
-        handoff={handoff}
         onBackendChange={configuration.setBackend}
         onBuiltinConcurrencyChange={(value) => configuration.edit({ builtinConcurrency: value })}
-        onCancelImagegen={() => void actions.cancelImagegen()}
         onGenerationLimitChange={(value) => configuration.edit({ generationLimit: value })}
-        onPauseImagegen={() => void actions.pauseImagegen()}
-        onRetryImagegen={() => void actions.retryImagegenHandoff()}
+        onPauseTask={() => void actions.pauseTask()}
         onStyleChange={configuration.changeStyle}
+        runStatus={runStatus}
         style={state.style}
       />
+      {studio.runStatusError && <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-destructive/35 bg-destructive/5 px-4 py-3 text-sm">
+        <span>任务状态暂时无法读取：{studio.runStatusError}</span>
+        <Button variant="outline" size="sm" onClick={() => void studio.refreshRunStatus()}>重试读取</Button>
+      </div>}
       {state.backend === "builtin"
         ? <BuiltinGenerationWorkspace activeTask={activeTask} projectId={projectId} studio={studio} />
         : <ApiGenerationWorkspace projectId={projectId} studio={api} />}

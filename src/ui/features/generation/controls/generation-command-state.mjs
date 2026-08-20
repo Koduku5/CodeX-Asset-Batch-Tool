@@ -1,64 +1,44 @@
+const ACTIVE_LABELS = Object.freeze({
+  'waiting-safe-stop': '等待当前项目收尾…',
+  preparing: '正在准备任务…',
+  classifying: '正在判断提示词分支…',
+  'queue-ready': '正在自动接管…',
+  dispatching: '正在自动接管…',
+  generating: '任务进行中',
+  recovering: '正在自动恢复…',
+  pausing: '正在暂停…'
+});
+
 export function deriveGenerationCommandState({
   busy = false,
+  dirty = false,
   enabledSheetCount = 0,
-  handoff = null,
-  prepared = false,
   projectId = null,
+  run = null
 } = {}) {
-  const recoverOrphaned = handoff?.reasonCode === "ACTIVE_STATE_UNOWNED"
-  const handoffPending = handoff?.reasonCode === "HANDOFF_PENDING"
-  const activeBuiltin = handoff?.status === "active" && handoff?.activeBackend === "builtin"
-  const queueCancelled = handoff?.reasonCode === "QUEUE_CANCELLED"
-  const hasPendingWork = Number(handoff?.counts?.pending ?? 0) > 0
-  const hasReusableProgress = hasPendingWork && (
-    Number(handoff?.counts?.completed ?? 0) > 0
-      || Number(handoff?.counts?.failed ?? 0) > 0
-      || Number(handoff?.counts?.active ?? 0) > 0
-      || Number(handoff?.quota?.claimed ?? 0) > 0
-  )
+  const phase = String(run?.phase ?? 'idle');
+  const active = Object.hasOwn(ACTIVE_LABELS, phase);
+  const canContinue = run?.canContinue === true && !dirty;
+  const completed = phase === 'completed' && !dirty && run?.canStart !== true;
+  const cancelled = phase === 'cancelled';
+  const primaryAction = active
+    ? null
+    : canContinue ? 'continue'
+      : completed && !dirty ? null : 'start';
+  const primaryLabel = active
+    ? ACTIVE_LABELS[phase]
+    : canContinue ? (phase === 'attention-required' ? '处理后继续任务' : '继续任务')
+      : completed && !dirty ? '本批次已完成'
+        : cancelled && !dirty ? '保存并开始新任务'
+          : '保存并开始任务';
   return Object.freeze({
-    cancelDisabled: busy || !projectId || !(activeBuiltin || recoverOrphaned || handoffPending),
-    discardQueueDisabled: busy || !projectId || !handoff?.queueEstablished
-      || handoff?.status === "active",
-    pauseDisabled: busy || !projectId || !activeBuiltin,
-    primaryDisabled: busy || !projectId || !enabledSheetCount || !prepared || handoff?.status !== "ready",
-    primaryLabel: queueCancelled
-      ? "当前队列已取消"
-      : handoff?.status === "completed" ? "本批次已完成"
-      : hasReusableProgress ? "继续内置出图" : "开始内置出图",
-    handoffPending,
-    recoverOrphaned,
-    showDiscardQueue: handoff?.queueEstablished === true && !queueCancelled,
-    showQueueControls: activeBuiltin || recoverOrphaned || handoffPending,
-  })
-}
-
-export function readyQueueCanRestorePreparedSnapshot({ configurationReady = false, handoff = null, state = null } = {}) {
-  const enabledSheets = Array.isArray(state?.enabledSheets) ? state.enabledSheets : []
-  const generationLimit = Number(String(state?.generationLimit ?? "").trim())
-  const concurrency = Number(String(state?.builtinConcurrency ?? "").trim())
-  return configurationReady
-    && Boolean(state?.projectId)
-    && state.userEditRevision === 0
-    && handoff?.projectId === state.projectId
-    && handoff?.status === "ready"
-    && handoff?.reasonCode === "READY"
-    && handoff?.queueEstablished === true
-    && handoff?.presetConfigured === true
-    && Number(handoff?.counts?.selected ?? 0) > 0
-    && Number.isSafeInteger(generationLimit)
-    && generationLimit >= 0
-    && handoff?.quota?.limit === generationLimit
-    && Number.isSafeInteger(concurrency)
-    && handoff?.concurrency?.configured === concurrency
-    && Array.isArray(handoff?.enabledSheets)
-    && enabledSheets.length === handoff.enabledSheets.length
-    && enabledSheets.every((sheet, index) => sheet === handoff.enabledSheets[index])
-}
-
-export function preparedSnapshotIsCurrent({ projectId, revision, state } = {}) {
-  return Boolean(projectId)
-    && state?.projectId === projectId
-    && state?.draftRevision === revision
-    && state?.preparedRevision === revision
+    discardQueueDisabled: busy || !projectId || run?.canCancel !== true,
+    pauseDisabled: busy || !projectId || run?.canPause !== true,
+    primaryAction,
+    primaryDisabled: busy || !projectId || !enabledSheetCount || primaryAction === null,
+    primaryLabel,
+    reclassifyDisabled: busy || !projectId || !enabledSheetCount || run?.canReclassify === false,
+    showDiscardQueue: run?.canCancel === true,
+    showPause: run?.canPause === true
+  });
 }

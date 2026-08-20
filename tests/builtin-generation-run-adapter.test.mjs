@@ -1,0 +1,110 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import {
+  BuiltinGenerationRunAdapter,
+  BuiltinGenerationRunAdapterError,
+  builtinGenerationRunDto
+} from '../src/ui/services/builtin-generation-run-adapter.mjs';
+
+const status = (overrides = {}) => ({
+  version: 1,
+  projectId: 'project-a',
+  runId: 'builtin-run-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+  desiredState: 'running',
+  mode: 'reuse-or-build',
+  phase: 'classifying',
+  reasonCode: 'QUEUE_NOT_BUILT',
+  message: '正在判断提示词分支并建立最终队列',
+  counts: {
+    total: 3, selected: 3, unselected: 0, pending: 3, completed: 0, failed: 0, active: 0
+  },
+  retry: { attempt: 0, nextRetryAt: null, lastError: '' },
+  presetConfirmedAt: '2026-08-20T08:00:00.000Z',
+  updatedAt: '2026-08-20T08:00:01.000Z',
+  canStart: false,
+  canPause: true,
+  canContinue: false,
+  canReclassify: true,
+  canCancel: true,
+  ...overrides
+});
+
+const response = (data, { ok = true, statusCode = 200 } = {}) => ({
+  ok: statusCode >= 200 && statusCode < 300,
+  async json() {
+    return ok ? { ok: true, data } : { ok: false, error: { code: 'FAILED', message: 'failed' } };
+  }
+});
+
+test('builtin generation run adapter uses the strict project-scoped command protocol', async () => {
+  const calls = [];
+  const adapter = new BuiltinGenerationRunAdapter({
+    baseUrl: 'http://127.0.0.1:3100/',
+    async fetchImpl(url, options) {
+      calls.push({ url, options });
+      return response(status());
+    }
+  });
+
+  await adapter.getStatus({ projectId: 'project-a' });
+  await adapter.start({
+    projectId: 'project-a',
+    mode: 'reclassify-selected',
+    expectedPresetConfirmedAt: '2026-08-20T08:00:00.000Z'
+  });
+  await adapter.continueRun({ projectId: 'project-a' });
+  await adapter.pause({ projectId: 'project-a' });
+  await adapter.cancel({ projectId: 'project-a' });
+
+  assert.deepEqual(calls.map(({ url, options }) => [url, options.method]), [
+    ['http://127.0.0.1:3100/api/projects/project-a/builtin-generation/run', 'GET'],
+    ['http://127.0.0.1:3100/api/projects/project-a/builtin-generation/run/start', 'POST'],
+    ['http://127.0.0.1:3100/api/projects/project-a/builtin-generation/run/continue', 'POST'],
+    ['http://127.0.0.1:3100/api/projects/project-a/builtin-generation/run/pause', 'POST'],
+    ['http://127.0.0.1:3100/api/projects/project-a/builtin-generation/run', 'DELETE']
+  ]);
+  assert.deepEqual(JSON.parse(calls[1].options.body), {
+    mode: 'reclassify-selected',
+    expectedPresetConfirmedAt: '2026-08-20T08:00:00.000Z'
+  });
+  assert.equal(calls[2].options.body, undefined);
+});
+
+test('builtin generation run DTO rejects protocol drift and unknown fields', () => {
+  assert.throws(
+    () => builtinGenerationRunDto({ ...status(), version: 2 }),
+    (error) => error instanceof BuiltinGenerationRunAdapterError
+      && error.code === 'INVALID_RESPONSE'
+  );
+  assert.throws(
+    () => builtinGenerationRunDto({ ...status(), workerPayload: 'secret' }),
+    (error) => error instanceof BuiltinGenerationRunAdapterError
+      && error.code === 'INVALID_RESPONSE'
+  );
+  assert.throws(
+    () => builtinGenerationRunDto(status({ runId: 'bad-run-id' })),
+    (error) => error instanceof BuiltinGenerationRunAdapterError
+      && error.code === 'INVALID_RESPONSE'
+  );
+});
+
+test('builtin generation run adapter rejects stale project and invalid start snapshots', async () => {
+  const adapter = new BuiltinGenerationRunAdapter({
+    async fetchImpl() { return response(status({ projectId: 'project-b' })); }
+  });
+  await assert.rejects(
+    adapter.getStatus({ projectId: 'project-a' }),
+    (error) => error instanceof BuiltinGenerationRunAdapterError
+      && error.code === 'PROJECT_MISMATCH'
+  );
+  assert.throws(
+    () => adapter.start({
+      projectId: 'project-a',
+      mode: 'reuse-or-build',
+      expectedPresetConfirmedAt: 'not-a-time'
+    }),
+    (error) => error instanceof BuiltinGenerationRunAdapterError
+      && error.code === 'INVALID_RUN_REQUEST'
+  );
+});

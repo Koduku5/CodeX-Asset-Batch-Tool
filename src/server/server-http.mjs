@@ -2,6 +2,7 @@ import { timingSafeEqual } from 'node:crypto';
 import { isAbsolute, win32 } from 'node:path';
 
 import { BuiltinBatchServiceError } from './builtin-batch-service.mjs';
+import { BuiltinGenerationSupervisorError } from './builtin-generation-supervisor.mjs';
 import { CodexImagegenHandoffError } from './codex-imagegen-handoff.mjs';
 import {
   ExternalAssetRegistrationServiceError,
@@ -295,6 +296,7 @@ export const requireEmptyBody = async (request) => {
 export const serviceHttpError = (error) => {
   if (error instanceof ReferenceImageStoreError
     || error instanceof BuiltinBatchServiceError
+    || error instanceof BuiltinGenerationSupervisorError
     || error instanceof PromptRegistryServiceError
     || error instanceof CodexImagegenHandoffError
     || error instanceof GalleryRevisionHandoffError

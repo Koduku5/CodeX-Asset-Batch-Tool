@@ -30,8 +30,8 @@ export function BuiltinGenerationWorkspace({ activeTask, projectId, studio }: {
   return <>
     <GenerationProgress
       task={activeTask}
-      stopping={actions.classificationStopBusy}
-      onStop={() => void actions.stopClassification()}
+      stopping={actions.runBusy}
+      onStop={() => void actions.pauseTask()}
     />
     {configuration.unavailable && <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-destructive/35 bg-destructive/5 px-4 py-3 text-sm">
       <span>已保存的批次配置或自定义字段暂时无法读取。为避免用默认值覆盖现有数据，保存与队列操作已暂停。</span>
@@ -96,14 +96,34 @@ export function BuiltinGenerationWorkspace({ activeTask, projectId, studio }: {
             <AlertDialogCancel>返回</AlertDialogCancel>
             <AlertDialogAction
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
-              onClick={() => void actions.discardCurrentQueue()}
+              onClick={() => void actions.cancelTask()}
             >确认取消队列</AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>}
-      <Button variant="secondary" onClick={() => void actions.saveAndUpdateFinalQueue()} disabled={busy || !projectId}><Boxes />保存并准备所选类别</Button>
-      <Button variant="outline" onClick={() => void actions.reclassifyAndBuildFinalQueue()} disabled={busy || !projectId}><Boxes />重新判断并重建队列</Button>
-      <Button onClick={() => void actions.prepareImagegen()} disabled={commandState.primaryDisabled}><Sparkles />{commandState.primaryLabel}</Button>
+      <AlertDialog>
+        <AlertDialogTrigger asChild>
+          <Button variant="outline" disabled={commandState.reclassifyDisabled}><Boxes />重新判断并重建队列</Button>
+        </AlertDialogTrigger>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>从零重新判断所选类别？</AlertDialogTitle>
+            <AlertDialogDescription>
+              系统会立即停止领取新图片，等待当前最多 4 个在途项目安全收尾，再清除所选类别的判断缓存并重建队列。最终请求未变化的成功图片仍会保留，队列就绪后自动继续出图。
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>返回</AlertDialogCancel>
+            <AlertDialogAction onClick={() => void actions.reclassifyAndBuildFinalQueue()}>确认重新判断</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+      <Button
+        onClick={() => void (commandState.primaryAction === "continue"
+          ? actions.continueTask()
+          : actions.saveAndStartTask())}
+        disabled={commandState.primaryDisabled}
+      ><Sparkles />{commandState.primaryLabel}</Button>
     </div>
   </>
 }

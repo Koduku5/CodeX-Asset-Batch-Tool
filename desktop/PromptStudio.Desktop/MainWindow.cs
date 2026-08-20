@@ -19,6 +19,7 @@ internal sealed partial class MainWindow : Window
     private readonly CancellationTokenSource _lifetime = new();
     private DesktopSidecar? _sidecar;
     private DesktopRpcBridge? _bridge;
+    private BuiltinGenerationCoordinator? _builtinGenerationCoordinator;
     private bool _closing;
 
     public MainWindow()
@@ -57,6 +58,8 @@ internal sealed partial class MainWindow : Window
         {
             var paths = DesktopPaths.Resolve();
             _sidecar = await DesktopSidecar.StartAsync(paths, _lifetime.Token);
+            _builtinGenerationCoordinator = new BuiltinGenerationCoordinator(_sidecar, _lifetime.Token);
+            _builtinGenerationCoordinator.Start();
             var environment = await CoreWebView2Environment.CreateAsync(null, paths.WebViewDataRoot);
             await _webView.EnsureCoreWebView2Async(environment);
             ConfigureWebView(_webView.CoreWebView2, _sidecar);
@@ -184,6 +187,7 @@ internal sealed partial class MainWindow : Window
         _closing = true;
         _lifetime.Cancel();
         _bridge?.Dispose();
+        _builtinGenerationCoordinator?.Dispose();
         _updateCoordinator.Dispose();
         _sidecar?.Dispose();
         _webView.Dispose();

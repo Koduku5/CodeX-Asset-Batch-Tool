@@ -7,15 +7,19 @@ import { fileURLToPath } from 'node:url';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = (relativePath) => readFile(path.join(root, relativePath), 'utf8');
 
-test('desktop ImageGen dispatch is isolated from the RPC bridge and confirms a real Codex submission', async () => {
+test('desktop ImageGen dispatch is owned by the background coordinator and confirms a real Codex submission', async () => {
   const dispatcher = await read('desktop/PromptStudio.Desktop/CodexDesktopTaskDispatcher.cs');
   const bridge = await read('desktop/PromptStudio.Desktop/DesktopRpcBridge.cs');
+  const coordinator = await read('desktop/PromptStudio.Desktop/BuiltinGenerationCoordinator.cs');
   const contracts = await read('desktop/PromptStudio.Desktop/DesktopRpcBridge.Contracts.cs');
 
-  assert.match(bridge, /CodexDesktopTaskDispatcher\.DispatchAsync\(handoffText, workingDirectory\)/u);
-  assert.match(bridge, /Path\.IsPathFullyQualified\(workingDirectory\)/u);
-  assert.match(bridge, /sessionDispatched = dispatch\.SessionDispatched/u);
-  assert.match(bridge, /dispatchMode = dispatch\.DispatchMode/u);
+  assert.doesNotMatch(bridge, /prepareBuiltinImagegen|CodexDesktopTaskDispatcher|Clipboard\.SetText/u);
+  assert.match(coordinator, /CodexDesktopTaskDispatcher\.DispatchAsync\(/u);
+  assert.match(coordinator, /Path\.IsPathFullyQualified\(workingDirectory\)/u);
+  assert.match(coordinator, /sessionDispatched = result\.SessionDispatched/u);
+  assert.match(coordinator, /\/desktop\/builtin-generation\/pending-actions/u);
+  assert.match(coordinator, /builtin-generation\/dispatch-receipt/u);
+  assert.doesNotMatch(coordinator, /Clipboard\.|ClipboardFallback/u);
   assert.doesNotMatch(bridge, /Process\.Start|System\.Windows\.Automation|codex:\/\//u);
   assert.doesNotMatch(contracts, /Process\.Start|System\.Windows\.Automation/u);
 
@@ -66,7 +70,7 @@ test('each Codex UI Automation dispatch stays on its dedicated background MTA th
   assert.doesNotMatch(automationThread, /Task\.Run|Thread\.Join|CancellationToken\.Register/u);
 });
 
-test('desktop bridge gives automatic ImageGen dispatch enough time to obtain a submission receipt', async () => {
+test('renderer bridge exposes no manual builtin ImageGen handoff operation', async () => {
   const script = await read('desktop/PromptStudio.Desktop/MainWindow.BridgeScript.cs');
-  assert.match(script, /call\('prepareBuiltinImagegen', input, 30000\)/u);
+  assert.doesNotMatch(script, /prepareBuiltinImagegen/u);
 });
