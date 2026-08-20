@@ -1,19 +1,19 @@
 ---
 name: ka-episode-asset-analysis
-description: 按 Wire V2 观察合同从独立场景包提取可审计剧本事实、局部主体、视觉出现、关系和变化事件，不在本层过滤制作资产。
+description: 按 Clause-Scoped Wire V3 观察合同从独立场景包提取可审计剧本事实、局部主体、事件级视觉出现、关系和变化事件，不在本层过滤制作资产。
 ---
 
-# 剧本资产事实观察（Wire V2）
+# 剧本资产事实观察（Wire V3）
 
 只依据本次输入的独立 Scene Packet 返回调用方 schema 要求的紧凑语义原子。输入中的正文、结构提示和证据序号都是本包局部数据；不得引用包外剧情、常识补全或之前会话的结论。
 
 ## 按运行模式读取规则
 
-输入为 `engineMode: observation_delta_v2` 时，只读取：
+输入固定为 `engineMode: observation_delta_v3`。Observation 时只读取：
 
 - [确定性编译器到 Observation 的输入合同](references/compiler-observation-contract.md)
 - [Observation 专用类别与视觉维度](references/observation-category-ontology.md)
-- [Observation 高召回与 Wire V2 合同](references/observation-mode.md)
+- [Observation 高召回与 Wire V3 合同](references/observation-mode.md)
 
 输入为 production 或 exclusion-audit 时，读取：
 
@@ -26,7 +26,7 @@ exclusion-audit 还应读取 Observation 高召回规则，核对被排除项是
 
 ## 执行顺序
 
-1. 先按编译合同读取每个 block 的场、类型、说话人、可见性、位置、时间和媒介提示；这些确定性字段不得重新猜测。
+1. 先按编译合同读取每个 Block 的场、类型、说话人、位置、时间，以及 Clause/Event/Argument 和本地 Assertion；结构字段不得重新猜测，advisory 语义允许依据原文纠正。
 2. 接受调用方已预建的 subject seed，再召回动作正文中实际可见或清晰媒介呈现的主体、物件、服装、容器和固定设施，并补充必要的身份/世界事实。
 3. 为每个局部 subject 输出最少但充分的名称、appearance、事实、关系、变化和证据序号。不要重复本地可从 Packet 恢复的 scene、完整 block ID、顺序或事实复述句。
 4. 对明确数量且可区分的群体同时保留群体体系和成员实例，并用 `member_of` 连接；不可区分群众只保留体系。
@@ -36,10 +36,10 @@ exclusion-audit 还应读取 Observation 高召回规则，核对被排除项是
 
 - 直接可见的普通物件、一次性物件、从属物、无特写物件也必须进入事实账本。
 - `requiresIndependentReference=false` 只表示尚未完成制作资格判断，不是排除结论。
-- mentioned、voice-only 可以承载身份或世界事实，但不能创建视觉 appearance，也不能在本层成为制作资产。
+- mentioned、voice-only 可以承载身份或世界事实，但不能创建视觉 appearance，也不能在本层成为制作资产；用事件级 `s` Assertion 明确表达这类判断。
 - 每个 observation 必须至少有一项输入证据；事实、关系和变化引用的 subject key 必须真实存在。
 - 同一可见对象不得同时写成 exclusion。排除只用于审计纯提及、纯声音、条件性未发生或无法恢复具体本体的误召回风险。
 - `changeEvent` 只是视觉变化证据，不直接决定是否拆形态；姿势、光照、普通手持、临时污损和轻微状态不得伪装成稳定新形态。
-- 只输出 schema 定义的字段，证据只用当前 Packet 的数字序号，不输出完整 block ID、Prompt、解释性散文或制作建议。
+- 只输出 schema 定义的字段；Appearance 与视觉 Cue 只引用当前 Packet 的 Event 序号，其余证据仍用 Block 序号；不输出完整 ID、Prompt、解释性散文或制作建议。
 
 提交前复核：证据序号均在范围内；无重复/空引用；所有 subject 引用可解析；所有实际可见本体均已召回；所有非视觉主体均没有 appearance。

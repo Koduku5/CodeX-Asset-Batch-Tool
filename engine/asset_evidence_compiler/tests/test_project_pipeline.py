@@ -5,7 +5,11 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
+from jsonschema import ValidationError
+
+import engine.asset_evidence_compiler.project_pipeline as pipeline_module
 from engine.asset_evidence_compiler.cache_layout import asset_engine_paths
 from engine.asset_evidence_compiler.project_pipeline import (
     advance_stage,
@@ -50,7 +54,7 @@ class ProjectPipelineTest(unittest.TestCase):
         finally:
             store.close()
 
-    def test_prepare_writes_only_engine_state_and_compatibility_metadata(self) -> None:
+    def test_prepare_writes_only_engine_state_and_public_progress_metadata(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             project = self._project(Path(temporary))
             result = prepare_project(project)
@@ -67,6 +71,231 @@ class ProjectPipelineTest(unittest.TestCase):
             self.assertEqual(len(inputs["items"]), 1)
             self.assertTrue(inputs["items"][0]["prompt"])
             self.assertEqual(inputs["items"][0]["outputSchema"]["type"], "object")
+
+    def test_wire_v3_commit_is_atomic_idempotent_and_barrier_complete(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            project = self._project(Path(temporary))
+            prepared = prepare_project(project)
+            self.assertEqual(prepared["observationInputViewVersion"], 6)
+            self.assertEqual(prepared["observationWireVersion"], 3)
+            self.assertEqual(prepared["clauseEvidenceVersion"], 2)
+            self.assertEqual(prepared["semanticSchemaVersion"], 1)
+            self.assertEqual(prepared["semanticResolverVersion"], 1)
+
+            observation = list_stage_items(project, "observation")["items"][0]
+            packet = self._stage_business_payload(
+                project, "observation", observation["itemId"],
+            )
+            semantic = packet["_semanticEvidence"]
+            action_ordinal = next(
+                index for index, block in enumerate(packet["block_metadata"], 1)
+                if block["block_type"] == "stage_direction"
+            )
+            event_ordinal = next(
+                index for index, event in enumerate(semantic["events"], 1)
+                if event["blockOrdinal"] == action_ordinal
+            )
+            shen_yan = next(
+                row for row in build_deterministic_seeds(packet)
+                if row["name"] == "沈砚"
+            )
+            wire = {
+                "v": 3,
+                "k": "observation_delta_v3",
+                "p": observation["itemId"],
+                "h": [{
+                    "k": shen_yan["key"],
+                    "a": [],
+                    "i": [],
+                    "m": [action_ordinal],
+                    "p": [{"e": [event_ordinal], "m": "direct", "q": []}],
+                }],
+                "y": [{
+                    "k": shen_yan["key"], "c": "character", "b": [action_ordinal],
+                }],
+                "o": [],
+                "f": [],
+                "r": [],
+                "e": [],
+                "x": [],
+                "u": [],
+                "s": [],
+            }
+            envelope = {
+                "inputSha256": observation["inputSha256"],
+                "receipt": wire,
+                "timing": {},
+            }
+            commit_stage_item(
+                project, "observation", observation["itemId"], envelope,
+            )
+            # A byte-identical spool replay must be a no-op for the semantic graph.
+            commit_stage_item(
+                project, "observation", observation["itemId"], envelope,
+            )
+            self.assertEqual(advance_stage(project, "exclusion")["items"], [])
+
+            paths = asset_engine_paths(project)
+            store = EvidenceStore(paths.run.parent)
+            try:
+                counts = store.connection.execute(
+                    "SELECT "
+                    "(SELECT count(*) FROM semantic_spans), "
+                    "(SELECT count(*) FROM semantic_assertions), "
+                    "(SELECT count(*) FROM semantic_resolutions), "
+                    "(SELECT count(*) FROM appearances), "
+                    "(SELECT count(*) FROM receipts), "
+                    "(SELECT count(*) FROM agent_receipts)"
+                ).fetchone()
+                self.assertGreaterEqual(counts[0], 2)
+                self.assertGreaterEqual(counts[1], 1)
+                self.assertGreaterEqual(counts[2], 2)
+                self.assertGreaterEqual(counts[3], 1)
+                self.assertEqual(counts[4:], (1, 1))
+                sequence_count = store.connection.execute(
+                    "SELECT count(DISTINCT commit_seq) FROM ("
+                    "SELECT commit_seq FROM blocks UNION ALL "
+                    "SELECT commit_seq FROM semantic_spans UNION ALL "
+                    "SELECT commit_seq FROM semantic_assertions UNION ALL "
+                    "SELECT commit_seq FROM semantic_resolutions UNION ALL "
+                    "SELECT commit_seq FROM appearances UNION ALL "
+                    "SELECT commit_seq FROM receipts UNION ALL "
+                    "SELECT commit_seq FROM agent_receipts)"
+                ).fetchone()[0]
+                self.assertEqual(sequence_count, 1)
+                resolved = store.connection.execute(
+                    "SELECT status, resolved_values, evidence_text "
+                    "FROM resolved_semantic_view "
+                    "WHERE predicate = 'SUBJECT_PRESENCE' AND subject_id = ?",
+                    [f"{observation['itemId']}:{shen_yan['key']}"],
+                ).fetchone()
+                self.assertEqual(resolved[0], "SUPPORTED")
+                self.assertEqual(resolved[1], ["direct"])
+                self.assertIn("沈砚站在门口", resolved[2])
+            finally:
+                store.close()
+
+    def test_observation_rejects_every_non_v3_receipt_before_semantic_ingestion(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            project = self._project(Path(temporary))
+            prepared = prepare_project(project)
+            observation = list_stage_items(project, "observation")["items"][0]
+            retired_wire = {
+                "v": 2,
+                "k": "retired_observation_contract",
+                "p": observation["itemId"],
+            }
+            with self.assertRaises(ValidationError):
+                commit_stage_item(
+                    project,
+                    "observation",
+                    observation["itemId"],
+                    {
+                        "inputSha256": observation["inputSha256"],
+                        "receipt": retired_wire,
+                        "timing": {},
+                    },
+                )
+
+            paths = asset_engine_paths(project)
+            store = EvidenceStore(paths.run.parent)
+            try:
+                counts = store.connection.execute(
+                    "SELECT "
+                    "(SELECT count(*) FROM blocks), "
+                    "(SELECT count(*) FROM semantic_spans), "
+                    "(SELECT count(*) FROM semantic_assertions), "
+                    "(SELECT count(*) FROM semantic_resolutions), "
+                    "(SELECT count(*) FROM receipts), "
+                    "(SELECT count(*) FROM agent_receipts)"
+                ).fetchone()
+                self.assertEqual(counts, (0, 0, 0, 0, 0, 0))
+                status = store.connection.execute(
+                    "SELECT status FROM stage_items "
+                    "WHERE run_id = ? AND stage = 'observation' AND item_id = ?",
+                    [prepared["runId"], observation["itemId"]],
+                ).fetchone()[0]
+                self.assertEqual(status, "PENDING")
+            finally:
+                store.close()
+
+    def test_wire_v3_rolls_back_semantics_but_keeps_the_raw_spool(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            project = self._project(Path(temporary))
+            prepare_project(project)
+            observation = list_stage_items(project, "observation")["items"][0]
+            packet = self._stage_business_payload(
+                project, "observation", observation["itemId"],
+            )
+            action_ordinal = next(
+                index for index, block in enumerate(packet["block_metadata"], 1)
+                if block["block_type"] == "stage_direction"
+            )
+            shen_yan = next(
+                row for row in build_deterministic_seeds(packet)
+                if row["name"] == "沈砚"
+            )
+            wire = {
+                "v": 3,
+                "k": "observation_delta_v3",
+                "p": observation["itemId"],
+                "h": [{
+                    "k": shen_yan["key"], "a": [], "i": [],
+                    "m": [action_ordinal], "p": [],
+                }],
+                "y": [{
+                    "k": shen_yan["key"], "c": "character", "b": [action_ordinal],
+                }],
+                "o": [], "f": [], "r": [], "e": [], "x": [], "u": [], "s": [],
+            }
+            envelope = {
+                "inputSha256": observation["inputSha256"],
+                "receipt": wire,
+                "timing": {},
+            }
+            with patch.object(
+                pipeline_module,
+                "_record_agent_receipt",
+                side_effect=RuntimeError("fault after semantic ingestion"),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "fault after semantic ingestion"):
+                    commit_stage_item(
+                        project, "observation", observation["itemId"], envelope,
+                    )
+
+            paths = asset_engine_paths(project)
+            self.assertEqual(
+                len(list((paths.receipts / "observation").glob("*.json"))),
+                1,
+            )
+            store = EvidenceStore(paths.run.parent)
+            try:
+                counts = store.connection.execute(
+                    "SELECT "
+                    "(SELECT count(*) FROM blocks), "
+                    "(SELECT count(*) FROM semantic_spans), "
+                    "(SELECT count(*) FROM semantic_assertions), "
+                    "(SELECT count(*) FROM semantic_resolutions), "
+                    "(SELECT count(*) FROM receipts), "
+                    "(SELECT count(*) FROM agent_receipts)"
+                ).fetchone()
+                self.assertEqual(counts, (0, 0, 0, 0, 0, 0))
+                status = store.connection.execute(
+                    "SELECT status FROM stage_items WHERE stage = 'observation' AND item_id = ?",
+                    [observation["itemId"]],
+                ).fetchone()[0]
+                self.assertEqual(status, "PENDING")
+            finally:
+                store.close()
+
+            # The exact durable spool can be replayed without changing its payload.
+            commit_stage_item(
+                project, "observation", observation["itemId"], envelope,
+            )
+            self.assertEqual(
+                read_stage_inputs(project, "observation")["items"][0]["status"],
+                "COMMITTED",
+            )
 
     def test_prepare_rejects_a_new_run_when_workbook_exists(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -134,25 +363,31 @@ class ProjectPipelineTest(unittest.TestCase):
             prepared = prepare_project(project)
             observation = list_stage_items(project, "observation")["items"][0]
             packet = self._stage_business_payload(project, "observation", observation["itemId"])
+            semantic = packet["_semanticEvidence"]
             action_ordinal = next(
                 index for index, block in enumerate(packet["block_metadata"], 1)
                 if block["block_type"] == "stage_direction"
+            )
+            event_ordinal = next(
+                index for index, event in enumerate(semantic["events"], 1)
+                if event["blockOrdinal"] == action_ordinal
             )
             shen_yan = next(
                 row for row in build_deterministic_seeds(packet)
                 if row["name"] == "沈砚"
             )
             wire = {
-                "v": 2, "k": "observation_delta_v2", "p": observation["itemId"],
+                "v": 3, "k": "observation_delta_v3", "p": observation["itemId"],
                 "h": [{
                     "k": shen_yan["key"], "a": [], "i": [],
-                    "m": [action_ordinal], "p": [],
+                    "m": [action_ordinal],
+                    "p": [{"e": [event_ordinal], "m": "direct", "q": []}],
                 }],
                 "y": [{
                     "k": shen_yan["key"], "c": "character", "b": [action_ordinal],
                 }],
                 "o": [],
-                "f": [], "r": [], "e": [], "x": [], "u": [],
+                "f": [], "r": [], "e": [], "x": [], "u": [], "s": [],
             }
             commit_stage_item(project, "observation", observation["itemId"], {
                 "inputSha256": observation["inputSha256"], "receipt": wire,

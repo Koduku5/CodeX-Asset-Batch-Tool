@@ -63,6 +63,8 @@ class ScreenplayBlock:
     direction_tags: tuple[str, ...] = ()
     visibility_semantics: str | None = None
     visual_change_candidate: bool = False
+    semantic_source_start: int = 0
+    semantic_source_end: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -416,6 +418,12 @@ def _provisional_block(
         direction_tags=tuple(stage["directionTags"]) if stage else (),
         visibility_semantics=stage["visibilitySemantics"] if stage else None,
         visual_change_candidate=bool(stage and stage["visualChangeCandidate"]),
+        semantic_source_start=int(stage.get("semanticSourceStart", 0)) if stage else 0,
+        semantic_source_end=(
+            int(stage["semanticSourceEnd"])
+            if stage and stage.get("semanticSourceEnd") is not None
+            else len(line.text)
+        ),
     )
 
 
@@ -463,6 +471,8 @@ def _content_block(line: SourceLine) -> ScreenplayBlock:
             stage={
                 "marker": None,
                 "directionText": dialogue["dialogueText"],
+                "semanticSourceStart": dialogue["semanticSourceStart"],
+                "semanticSourceEnd": dialogue["semanticSourceEnd"],
                 "directionTags": [],
                 "visibilitySemantics": visibility,
                 "visualChangeCandidate": False,
@@ -516,6 +526,8 @@ def _parse_episode(section: _EpisodeSection, *, source_name: str) -> ScreenplayE
                 direction_tags=block.direction_tags,
                 visibility_semantics=block.visibility_semantics,
                 visual_change_candidate=block.visual_change_candidate,
+                semantic_source_start=block.semantic_source_start,
+                semantic_source_end=block.semantic_source_end,
             )
             for ordinal, block in enumerate(current_blocks, 1)
         )

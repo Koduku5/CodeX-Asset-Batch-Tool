@@ -19,6 +19,7 @@ export { isResidentAssetEngineReceipt, markResidentAssetEngineReceipt };
 
 const runControlledProcess = ({
   executable, argumentsList, cwd, input = null, signal, onActivity,
+  environmentOverrides = null,
   maxOutputBytes = MAX_PIPELINE_COMMAND_OUTPUT_BYTES
 }) => new Promise((resolve, reject) => {
   let stdout = Buffer.alloc(0);
@@ -26,7 +27,10 @@ const runControlledProcess = ({
   let settled = false;
   const child = spawn(executable, argumentsList, {
     cwd,
-    env: projectExecutionChildEnvironment(process.env),
+    env: {
+      ...projectExecutionChildEnvironment(process.env),
+      ...(environmentOverrides ?? {})
+    },
     windowsHide: true,
     signal,
     stdio: ['pipe', 'pipe', 'pipe']
@@ -68,6 +72,7 @@ export const runProjectPipelineScript = async ({
   projectRoot,
   softwareScriptsRoot = DEFAULT_SOFTWARE_SCRIPTS_ROOT,
   runtime, script, argumentsList, input, signal, onActivity, label,
+  environmentOverrides = null,
   errorCode = 'ANALYSIS_PIPELINE_FAILED',
   maxOutputBytes = MAX_PIPELINE_COMMAND_OUTPUT_BYTES
 }) => {
@@ -92,6 +97,7 @@ export const runProjectPipelineScript = async ({
       input,
       signal,
       onActivity,
+      environmentOverrides,
       maxOutputBytes
     });
   } catch (error) {
@@ -197,7 +203,7 @@ export const createAssetEngineScriptRunner = ({
     };
 
     if (!policy.resident) {
-      // The compatibility coordinator commits synchronously, so its stage
+      // The one-shot coordinator commits synchronously, so its stage
       // barrier and lifecycle operations have no resident process to manage.
       if (command === 'barrier' || command === 'cancel' || command === 'shutdown') {
         onActivity?.();

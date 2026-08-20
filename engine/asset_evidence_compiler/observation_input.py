@@ -13,8 +13,14 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from .clause_evidence import (
+    CLAUSE_EVIDENCE_VERSION,
+    compile_block_clause_evidence,
+    compile_packet_semantics,
+)
 
-OBSERVATION_INPUT_VIEW_VERSION = 5
+
+OBSERVATION_INPUT_VIEW_VERSION = 6
 
 _BLOCK_CODES = {
     "scene_heading": "h",
@@ -123,15 +129,6 @@ _AUDIO_SPEAKER_CONTEXT_RE = re.compile(
     r"(?:声音|话音|广播|录音|画外音).{0,18}(?:传来|传出|响起|传遍|播出|播放)|"
     r"(?:传来|传出|响起|传遍|播出|播放).{0,18}(?:声音|话音|广播|录音|画外音)"
 )
-_ACTION_CLAUSE_SPLIT_RE = re.compile(r"[，,。；;！!？?\n]+")
-_EXPLICIT_ACTOR_ACTION_RE = re.compile(
-    r"[^，,。；;！!？?\n]{0,12}?"
-    r"(?:调整|操作|整理|搬动|搬|抬|放下|放到|挂上|挂在|折起|推开|拉开|"
-    r"走入|走进|走出|走到|进入|离开|冲入|跑入|跑进|现身|出现|"
-    r"站在|坐在|跪在|躲在|跟着|跟随|提着|拿着|握着|抓着|抱着|"
-    r"背着|扛着|穿着|身穿|戴着|披着|换上|拿出|掏出|取出|拿起|捡起)"
-)
-
 
 def _packet_value(packet: object, name: str, default: Any = None) -> Any:
     if isinstance(packet, dict):
@@ -418,6 +415,7 @@ def build_deterministic_ledger(packet: object) -> dict[str, list[dict[str, Any]]
             continue
         scene_id = str(block["scene_id"])
         text = str(block.get("direction_text") or block.get("source_text") or "")
+        source_text = str(block.get("source_text") or text)
         # Known speakers/cast names occurring in visible action receive a local
         # appearance fact; no identity claim is made across scenes.
         action_actor: dict[str, Any] | None = None
@@ -425,7 +423,7 @@ def build_deterministic_ledger(packet: object) -> dict[str, list[dict[str, Any]]
             if seed["sceneId"] == scene_id and seed["domain"] == "actor" and seed["name"] in text:
                 seed["evidenceOrdinals"].append(ordinal)
                 seed["presenceMode"] = "direct"
-                note_mention(seed, ordinal, text, hints=["actor", "action_subject"])
+                note_mention(seed, ordinal, source_text, hints=["actor", "action_subject"])
                 action_actor = seed
                 break
         group_match = _GROUP_RE.search(text)
@@ -449,7 +447,10 @@ def build_deterministic_ledger(packet: object) -> dict[str, list[dict[str, Any]]
                 group["presenceMode"] = "direct"
                 if ordinal not in group["evidenceOrdinals"]:
                     group["evidenceOrdinals"].append(ordinal)
-                note_mention(group, ordinal, text, hints=["actor", "group", "explicit_count"])
+                note_mention(
+                    group, ordinal, source_text,
+                    hints=["actor", "group", "explicit_count"],
+                )
                 local_facts.append({
                     "kind": "script", "subjectKey": group["key"], "predicate": "explicit_count",
                     "statement": f"明确数量：{count}名{name}", "evidenceOrdinals": [ordinal],
@@ -463,7 +464,10 @@ def build_deterministic_ledger(packet: object) -> dict[str, list[dict[str, Any]]
                             category="extra", presence="direct", ordinal=ordinal,
                             kind="visible_group_member", member_of=group["key"], member_index=index + 1,
                         )
-                        note_mention(member, ordinal, text, hints=["actor", "group_member", "explicit_count"])
+                        note_mention(
+                            member, ordinal, source_text,
+                            hints=["actor", "group_member", "explicit_count"],
+                        )
                 action_actor = group
         actor_match = _ACTION_ACTOR_RE.search(text)
         if action_actor is None and actor_match:
@@ -473,7 +477,10 @@ def build_deterministic_ledger(packet: object) -> dict[str, list[dict[str, Any]]
                     scene_id=scene_id, domain="actor", name=name, category="unknown",
                     presence="direct", ordinal=ordinal, kind="explicit_action_actor",
                 )
-                note_mention(action_actor, ordinal, text, hints=["actor", "action_subject"])
+                note_mention(
+                    action_actor, ordinal, source_text,
+                    hints=["actor", "action_subject"],
+                )
         if action_actor and actor_match:
             verb = actor_match.group("verb")
             if verb in _ENTRY_VERBS | _EXIT_VERBS:
@@ -505,7 +512,7 @@ def build_deterministic_ledger(packet: object) -> dict[str, list[dict[str, Any]]
         for candidate_index, value in enumerate(_noun_candidates(text), 1):
             if value in existing_values:
                 continue
-            span = _candidate_span(text, value)
+            span = _candidate_span(source_text, value)
             mentions.append({
                 "candidateKey": f"cand_s{scene_index[scene_id]}_b{ordinal}_noun_{candidate_index}",
                 "blockOrdinal": ordinal,
@@ -519,7 +526,13 @@ def build_deterministic_ledger(packet: object) -> dict[str, list[dict[str, Any]]
                 presence="direct", ordinal=ordinal,
                 kind="wardrobe_candidate" if verb in _CLOTHING_VERBS else "explicit_object_candidate",
             )
-            note_mention(obj, ordinal, text, hints=["wardrobe" if verb in _CLOTHING_VERBS else "object", "explicit_action_object"])
+            note_mention(
+                obj, ordinal, source_text,
+                hints=[
+                    "wardrobe" if verb in _CLOTHING_VERBS else "object",
+                    "explicit_action_object",
+                ],
+            )
             if action_actor:
                 local_relations.append({
                     "sourceSubjectKey": action_actor["key"],
@@ -548,18 +561,24 @@ def build_deterministic_ledger(packet: object) -> dict[str, list[dict[str, Any]]
 
 
 def build_deterministic_seeds(packet: object) -> list[dict[str, Any]]:
-    """Compatibility projection for seed-aware schema and rehydration code."""
+    """Return the deterministic Seed subset for schema and rehydration code."""
 
     return build_deterministic_ledger(packet)["seeds"]
 
 
-def build_observation_input_view(packet: object) -> dict[str, Any]:
+def build_observation_input_view(
+    packet: object,
+    *,
+    semantic: dict[str, Any] | None = None,
+    ledger: dict[str, list[dict[str, Any]]] | None = None,
+) -> dict[str, Any]:
     """Project compiler structure plus the read-only Fact/Candidate IR.
 
     ``df`` contains deterministic facts and relations as ordinal-backed rows;
-    ``cm`` is the noun/actor mention index.  They are deliberately compact but
-    not lossy: the original screenplay remains in ``script`` for semantic
-    adjudication and open-world supplementation.
+    ``cm`` is the noun/actor mention index. ``cl/ev/ar/sa`` add lossless clause
+    scopes plus advisory local assertions; they do not replace Agent semantic
+    adjudication.  The original screenplay remains in ``script`` for
+    open-world supplementation and correction.
     """
 
     blocks = _block_metadata(packet)
@@ -620,7 +639,7 @@ def build_observation_input_view(packet: object) -> dict[str, Any]:
         ]
         for index, scene in enumerate(scenes, 1)
     ]
-    ledger = build_deterministic_ledger(packet)
+    ledger = ledger or build_deterministic_ledger(packet)
     seed_rows = [
         [
             seed["key"],
@@ -654,6 +673,66 @@ def build_observation_input_view(packet: object) -> dict[str, Any]:
         ]
         for row in ledger["relations"]
     ]
+    clause_rows: list[list[object]] = []
+    event_rows: list[list[object]] = []
+    argument_rows: list[list[object]] = []
+    assertion_rows: list[list[object]] = []
+    semantic = semantic or compile_packet_semantics(
+        blocks,
+        candidate_mentions=ledger["candidateMentions"],
+    )
+    clause_indexes = {
+        str(row["clauseId"]): index
+        for index, row in enumerate(semantic["clauses"], 1)
+    }
+    event_indexes = {
+        str(row["eventId"]): index
+        for index, row in enumerate(semantic["events"], 1)
+    }
+    clause_rows = [
+        [
+            clause_indexes[str(row["clauseId"])], row["blockOrdinal"],
+            row["semanticStart"], row["semanticEnd"],
+            row["sourceStart"], row["sourceEnd"],
+        ]
+        for row in semantic["clauses"]
+    ]
+    # Visibility/delivery live only in `sa`; `ev` carries hierarchy and
+    # non-duplicated parser tags so the prompt does not pay twice.
+    event_rows = [
+        [
+            event_indexes[str(row["eventId"])],
+            clause_indexes[str(row["clauseId"])],
+            "".join(
+                _TAG_CODES[tag]
+                for tag in row.get("tags") or []
+                if tag in _TAG_CODES
+            ),
+        ]
+        for row in semantic["events"]
+    ]
+    argument_rows = [
+        [
+            row.get("candidateKey"),
+            event_indexes[str(row["eventId"])],
+            row["sourceStart"], row["sourceEnd"], row.get("role") or "",
+        ]
+        for row in semantic["arguments"]
+    ]
+    assertion_rows = [
+        [
+            event_indexes[str(row["eventId"])],
+            row.get("subjectKey"),
+            {"PARSER_RULE": "p", "LOCAL_RULE": "l"}.get(row["producer"], "u"),
+            {"HARD": "h", "ADVISORY": "a"}.get(row["authority"], "u"),
+            {"EVENT_MODALITY": "m", "DELIVERY": "d", "SUBJECT_PRESENCE": "p"}
+            .get(row["predicate"], "u"),
+            row["value"],
+            {"SUPPORT": "s", "REFUTE": "r", "ABSTAIN": "a"}
+            .get(row["stance"], "a"),
+        ]
+        for row in semantic["assertions"]
+    ]
     return {
         "inputViewVersion": OBSERVATION_INPUT_VIEW_VERSION,
         "p": _packet_value(packet, "packet_id"),
@@ -666,6 +745,11 @@ def build_observation_input_view(packet: object) -> dict[str, Any]:
         "cm": mention_rows,
         "df": fact_rows,
         "dr": relation_rows,
+        "cv": CLAUSE_EVIDENCE_VERSION,
+        "cl": clause_rows,
+        "ev": event_rows,
+        "ar": argument_rows,
+        "sa": assertion_rows,
     }
 
 
@@ -711,18 +795,17 @@ def validate_appearance_evidence(
         surface = re.sub(r"\s+", "", subject_surface)
         if not surface:
             return False
-        source = str(
-            block.get("direction_text")
-            or block.get("source_text")
-            or block.get("raw_text")
-            or ""
-        )
-        for clause in _ACTION_CLAUSE_SPLIT_RE.split(source):
+        compiled = compile_block_clause_evidence(block, block_ordinal=1)
+        semantic = str(compiled["semanticText"])
+        for event in compiled["events"]:
+            clause = semantic[int(event["semanticStart"]):int(event["semanticEnd"])]
             compact = re.sub(r"\s+", "", clause)
             if surface not in compact or _AUDIO_SPEAKER_CONTEXT_RE.search(compact):
                 continue
-            suffix = compact.split(surface, 1)[1]
-            if _EXPLICIT_ACTOR_ACTION_RE.match(suffix):
+            if event["visibility"] in {
+                "direct_visual", "direct_visual_candidate", "mixed",
+                "mixed_or_unknown",
+            }:
                 return True
         return False
 

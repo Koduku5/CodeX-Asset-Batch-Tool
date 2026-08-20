@@ -267,7 +267,7 @@ def _delivery_mode(value: str) -> str:
     return "in_scene"
 
 
-def parse_dialogue(text: str) -> dict[str, str | None] | None:
+def parse_dialogue(text: str) -> dict[str, Any] | None:
     """Parse a dialogue cue without mistaking structural labels for speakers."""
 
     match = _DIALOGUE_RE.match(text)
@@ -302,12 +302,18 @@ def parse_dialogue(text: str) -> dict[str, str | None] | None:
         return None
     if cue in {"旁白", "画外音", "心声", "系统音", "广播"}:
         delivery_mode = _delivery_mode(cue)
+    raw_dialogue = match.group("text")
+    left_trimmed = len(raw_dialogue) - len(raw_dialogue.lstrip())
+    dialogue_start = match.start("text") + left_trimmed
+    dialogue_text = raw_dialogue.strip()
     return {
         "speaker": speaker,
         "speakerCue": cue,
-        "dialogueText": match.group("text").strip(),
+        "dialogueText": dialogue_text,
         "deliveryMode": delivery_mode,
         "performanceCue": performance_cue,
+        "semanticSourceStart": dialogue_start,
+        "semanticSourceEnd": dialogue_start + len(dialogue_text),
     }
 
 
@@ -316,6 +322,7 @@ def _compile_direction_text(
     *,
     marker: str | None,
     default_visibility: str,
+    semantic_source_start: int = 0,
 ) -> dict[str, Any]:
     """Classify a scene action without discarding its exact source spelling.
 
@@ -325,7 +332,9 @@ def _compile_direction_text(
     unclassified explicit stage directive remains uncertain.
     """
 
+    leading = len(text) - len(text.lstrip())
     direction_text = text.strip()
+    source_start = semantic_source_start + leading
     tags: list[str] = []
 
     def tag(name: str, pattern: re.Pattern[str]) -> None:
@@ -374,6 +383,8 @@ def _compile_direction_text(
         "marker": marker,
         "rawText": f"{marker}{direction_text}" if marker else direction_text,
         "directionText": direction_text,
+        "semanticSourceStart": source_start,
+        "semanticSourceEnd": source_start + len(direction_text),
         "directionTags": tags,
         "visibilitySemantics": visibility,
         "embeddedDialogue": embedded_dialogue,
@@ -392,6 +403,7 @@ def compile_stage_direction(text: str) -> dict[str, Any] | None:
         match.group("text"),
         marker=match.group("marker"),
         default_visibility="mixed_or_unknown",
+        semantic_source_start=match.start("text"),
     )
 
 
@@ -408,6 +420,7 @@ def compile_action_line(text: str) -> dict[str, Any]:
         text,
         marker=None,
         default_visibility="direct_visual_candidate",
+        semantic_source_start=0,
     )
 
 
@@ -417,7 +430,10 @@ def compile_bracket_annotation(text: str) -> dict[str, Any] | None:
     match = BRACKET_SCENE_RE.match(text)
     if not match or parse_scene_heading(text) is not None:
         return None
-    body = match.group("body").strip()
+    raw_body = match.group("body")
+    body_leading = len(raw_body) - len(raw_body.lstrip())
+    body = raw_body.strip()
+    source_start = match.start("body") + body_leading
     tags = ["bracket_annotation"]
     has_transition = bool(_TRANSITION_RE.search(body) or "插入闪回" in body)
     has_audio = bool(_AUDIO_RE.search(body) or re.match(r"^(?:音效|声音|BGM|SFX)\s*[：:]", body, re.I))
@@ -442,6 +458,8 @@ def compile_bracket_annotation(text: str) -> dict[str, Any] | None:
         "marker": None,
         "rawText": text.strip(),
         "directionText": body,
+        "semanticSourceStart": source_start,
+        "semanticSourceEnd": source_start + len(body),
         "directionTags": tags,
         "visibilitySemantics": visibility,
         "embeddedDialogue": None,

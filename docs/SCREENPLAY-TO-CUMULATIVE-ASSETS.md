@@ -7,7 +7,7 @@
 | 页面/公开动作 | 当前实现 | 正式副作用 |
 |---|---|---|
 | 剧本切分 / `split` / `run-split-stage` | `asset_engine.py <project> prepare` | 写来源 manifest、兼容阅读进度和新引擎 run manifest；不写单集原文、分场、Packet 或 Prompt 文件 |
-| 资产分析 / `analyze-screenplay` / `run-analysis-stage` | `asset-extraction-action.mjs` 调度 Wire V2 与本地引擎阶段 | 完成后发布五类累计 JSON、世界事实、逐集正式结果、别名账本和待确认记录 |
+| 资产分析 / `analyze-screenplay` / `run-analysis-stage` | `asset-extraction-action.mjs` 调度 Clause-Scoped Wire V3 与本地引擎阶段 | 完成后发布五类累计 JSON、世界事实、逐集正式结果、别名账本和待确认记录 |
 | 世界观总览 | 现有分页与总览动作 | 读取 `累计记录/世界观记录.json`，不读取 DuckDB |
 | 资产设定 | 现有视觉规格动作 | 只回填累计记录的 `productionNotes` 与 `inferenceBasis` |
 | Excel 制表及出图 | 现有校验、注册、队列和出图动作 | 继续只消费正式累计 JSON 和现有 receipt |
@@ -15,7 +15,7 @@
 ## 新引擎纵向链路
 
 1. `prepare`：直接读取项目 `剧本` 目录中的 DOCX、Markdown 和 TXT；确定性解析集、场、标题、动作、对白、说话人、位置、时间、可见性与稳定 block ID；处理重复/缺失集号及多文件连续重编号；生成稳定 Scene Packet 和确定性 run ID。
-2. `observation`：Agent 按 `observation_delta_v2` 只返回紧凑语义原子与数字证据序号。本地恢复完整 block/scene/顺序/coverage/陈述文本，严格拒绝越界、重复、空证据、错误 Packet 或悬空 subject 引用，然后事务写入 DuckDB。
+2. `observation`：本地把稳定 Block 编译为无损 Clause/Event/Argument 与 Parser/Local Assertion；Agent 按唯一的 `observation_delta_v3` 返回开放语义原子、事件级 Appearance 和 scoped Assertion。确定性 Resolver 统一仲裁后才派生 Appearance；完整 Block evidence、scene、顺序、coverage 和陈述文本仍由本地恢复。Event/Subject 越界、旧 Wire、冲突、空证据、错误 Packet 或悬空引用都会失败关闭，语义跨度、Assertion、Resolution、派生 Appearance 与回执在同一 DuckDB 事务提交。
 3. `exclusion-audit`：复查被误排除的可见本体，合法 promotion 回到账本，同时保留原 exclusion 与 promotion 来源。
 4. `identity`：增量计算所有兼容 subject pair；RapidFuzz、Splink 与确定性规则产生特征，NetworkX 只组连通组件，Agent 只处理歧义组件，CP-SAT 统一执行 must-link/cannot-link/硬冲突分区，并审计完全异名链。
 5. `visual-form`：在实体内部对全部 appearance 分区。稳定服装、身体、结构或空间布局差异可拆形态；姿势、光照、普通手持、临时污损与轻微状态不拆；mentioned/voice-only 进入 nonvisual sentinel。
@@ -27,7 +27,7 @@
 
 - Scene Packet Agent 调用使用自适应并发池；验收固定并发 3。
 - Agent 调用可并发，DuckDB 提交通过进程内队列串行执行。
-- 每份回执绑定 `inputSha256`；提交前重新编译输入并核对。
+- 每份回执绑定 `inputSha256`；提交前重新编译输入并核对。Observation 固定使用 Input View 6、Wire 3、Clause Evidence 2，不存在运行时旧 Wire 兼容分支。
 - 每个兼容 pair 最终必须具有 `SAME / DIFFERENT / RELATED / HUMAN` 审计终态，不使用 Top-K 截断。
 - 暂停保留已提交回执、pair、checkpoint 和计时；恢复只处理未提交或指纹失效项。
 - 新引擎运行清单固定 `ka-episode-asset-analysis`、全部 Observation references 与 `ka-world-overview-synthesis` 的完整 bundle SHA。
@@ -69,4 +69,4 @@ cache/asset-engine/
 
 ## 已删除的运行时
 
-旧 `extract_screenplay.py`、单集候选写入、semantic bridge、coreference case、residual round、V3 shadow 及其 Prompt、合同、脚本和两项专用 Skill 已从运行时代码删除。公开页面与动作没有第二个隐藏入口；需要恢复旧引擎只能回滚 Git 检查点。
+旧 `extract_screenplay.py`、单集候选写入、旧 Observation Wire、semantic bridge、coreference case、residual round、旧 shadow 及其 Prompt、合同、脚本和两项专用 Skill 已从运行时代码删除。Clause-Scoped Observation 没有 UI 开关、项目开关或旧 Receipt 适配器；需要恢复只能回滚 Git 检查点。

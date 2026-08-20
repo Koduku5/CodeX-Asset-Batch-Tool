@@ -211,7 +211,10 @@ def _record_failed_solver_run(
     """Persist a non-optimal outcome before propagating the fail-closed error."""
 
     store.connection.execute(
-        "INSERT OR REPLACE INTO solver_runs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT OR REPLACE INTO solver_runs "
+        "(run_id, component_id, status, objective_value, best_objective_bound, "
+        "wall_time_seconds, deterministic_time_seconds, conflicts, branches) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
         list(_solver_run_row(run_id, component_id, solution)),
     )
 
@@ -602,7 +605,10 @@ def materialize_entities(
         ]:
             connection.execute(f"DELETE FROM {table} WHERE run_id = ?", [run_id])
         connection.executemany(
-            "INSERT INTO entities VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO entities "
+            "(run_id, entity_id, domain, canonical_surface, aliases, first_episode, "
+            "last_episode, has_visual_presence, produces_asset_candidate, solver_version) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             [(
                 run_id,
                 entity["entityId"],
@@ -617,7 +623,8 @@ def materialize_entities(
             ) for entity in entities],
         )
         connection.executemany(
-            "INSERT INTO entity_memberships VALUES (?, ?, ?, ?)",
+            "INSERT INTO entity_memberships "
+            "(run_id, entity_id, subject_id, solver_version) VALUES (?, ?, ?, ?)",
             [
                 (run_id, entity["entityId"], member_id, solver_version)
                 for entity in entities
@@ -626,17 +633,24 @@ def materialize_entities(
         )
         if solver_rows:
             connection.executemany(
-                "INSERT INTO solver_runs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO solver_runs "
+                "(run_id, component_id, status, objective_value, best_objective_bound, "
+                "wall_time_seconds, deterministic_time_seconds, conflicts, branches) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 solver_rows,
             )
         if judgement_rows:
             connection.executemany(
-                "INSERT INTO agent_judgements VALUES (?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO agent_judgements "
+                "(run_id, component_id, decision_key, decision_kind, member_ids, relation, "
+                "evidence_block_ids) VALUES (?, ?, ?, ?, ?, ?, ?)",
                 judgement_rows,
             )
         if related_rows:
             connection.executemany(
-                "INSERT INTO entity_relations VALUES (?, ?, ?, ?, ?, ?)",
+                "INSERT INTO entity_relations "
+                "(run_id, relation_id, source_entity_id, target_entity_id, relation, "
+                "evidence_block_ids) VALUES (?, ?, ?, ?, ?, ?)",
                 [(
                     run_id,
                     row["relationId"],
@@ -648,7 +662,8 @@ def materialize_entities(
             )
         if human_rows:
             connection.executemany(
-                "INSERT INTO human_components VALUES (?, ?, ?)",
+                "INSERT INTO human_components "
+                "(run_id, component_id, unresolved_pairs) VALUES (?, ?, ?)",
                 [
                     (run_id, component_id, json.dumps(pairs, ensure_ascii=False))
                     for component_id, pairs in human_rows

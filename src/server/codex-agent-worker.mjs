@@ -198,7 +198,7 @@ export async function runCodexAgentAction(input, {
     const runtimeLabel = reasoningLabel ? `${modelLabel} / ${reasoningLabel}` : modelLabel;
     const configuredConcurrency = request.runtimeConfig?.analysisConcurrency ?? 3;
     emitProgress(request.action === 'analyze-screenplay'
-      ? `分析模型：${runtimeLabel}；并发上限 ${configuredConcurrency} 路；资产引擎 ${enginePolicy.version}${enginePolicy.shadow ? '（禁止正式发布）' : ''}；Prompt Cache Shadow ${cacheFirstPrompt ? '开启' : '关闭'}；开始逐集分析`
+      ? `分析模型：${runtimeLabel}；并发上限 ${configuredConcurrency} 路；资产引擎 ${enginePolicy.version}${enginePolicy.shadow ? '（禁止正式发布）' : ''}；Clause-Scoped Evidence；Prompt Cache Shadow ${cacheFirstPrompt ? '开启' : '关闭'}；开始逐集分析`
       : request.action === 'classify-prompt-branches'
         ? `Codex 配置：${runtimeLabel}；并发上限 ${configuredConcurrency} 路；开始提示词分支判断`
         : `Codex 配置：${runtimeLabel}；开始执行`);

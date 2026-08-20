@@ -1,12 +1,12 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Asset Evidence Compiler compact observation delta wire v2",
+  "title": "Asset Evidence Compiler internal observation delta core",
   "type": "object",
   "additionalProperties": false,
   "required": ["v", "k", "p", "h", "y", "o", "f", "r", "e", "x", "u"],
   "properties": {
-    "v": {"type": "integer", "enum": [2]},
-    "k": {"type": "string", "enum": ["observation_delta_v2"]},
+    "v": {"type": "integer", "enum": [1]},
+    "k": {"type": "string", "enum": ["observation_delta_core"]},
     "p": {"type": "string"},
     "h": {"type": "array", "items": {"$ref": "#/$defs/seedEnhancement"}},
     "y": {"type": "array", "items": {"$ref": "#/$defs/seedClassification"}},

@@ -145,6 +145,15 @@ def execute_command(
             raise ValueError(
                 f"Stage {stage} has uncommitted items: {pending[:10]}"
             )
+        _, _, current_run, _, store = _pipeline._open_current(
+            project_root, **common
+        )
+        try:
+            _pipeline._assert_stage_complete(
+                store, str(current_run["runId"]), stage
+            )
+        finally:
+            store.close()
         return {
             "ok": True,
             "runId": manifest.get("runId"),
@@ -443,10 +452,16 @@ class ResolverService:
         if target is None:
             return
         path, run_id = target
+        run = _pipeline._safe_json_file(path.parent.parent / "run.json") or {}
         _pipeline._atomic_json(path, {
             "schemaVersion": 1,
             "protocolVersion": PROTOCOL_VERSION,
             "runId": run_id,
+            "observationInputViewVersion": run.get("observationInputViewVersion"),
+            "observationWireVersion": run.get("observationWireVersion"),
+            "clauseEvidenceVersion": run.get("clauseEvidenceVersion"),
+            "semanticSchemaVersion": run.get("semanticSchemaVersion"),
+            "semanticResolverVersion": run.get("semanticResolverVersion"),
             "startupSeconds": (
                 max(0.0, float(self.startup_seconds))
                 if self.startup_seconds is not None else None

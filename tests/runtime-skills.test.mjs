@@ -79,7 +79,7 @@ test('ImageGen orchestration protocol is hidden behind one explicit native Skill
   assert.match(metadata, /allow_implicit_invocation: false/u);
 });
 
-test('Wire V2 observation rules are separated from production qualification', async () => {
+test('Wire V3 observation rules are separated from production qualification', async () => {
   const [skill, compiler, ontology, observation, characters, creatures, scenes, props] = await Promise.all([
     readSkill('ka-episode-asset-analysis'),
     readSkill('ka-episode-asset-analysis', path.join('references', 'compiler-observation-contract.md')),
@@ -94,7 +94,7 @@ test('Wire V2 observation rules are separated from production qualification', as
     'compiler-observation-contract.md', 'observation-category-ontology.md',
     'characters-extras.md', 'creatures.md', 'scenes.md', 'props.md', 'observation-mode.md'
   ]) assert.match(skill, new RegExp(`\\]\\(references/${reference}\\)`, 'u'));
-  assert.match(skill, /Wire V2/u);
+  assert.match(skill, /Wire V3/u);
   assert.match(skill, /不得在 Observation 调用中读取或套用上述四份制作门槛/u);
   assert.match(compiler, /inputViewVersion/u);
   assert.match(compiler, /subject seed/u);

@@ -50,7 +50,9 @@ def validate_observation_receipt(
     packet: dict[str, Any],
 ) -> ReceiptValidationReport:
     schema = json.loads(
-        Path(__file__).with_name("observation-receipt.schema.json").read_text(encoding="utf-8")
+        Path(__file__).with_name("observation-expanded-receipt.schema.json").read_text(
+            encoding="utf-8"
+        )
     )
     Draft202012Validator(schema).validate(receipt)
     packet_id = str(packet["packet_id"])
