@@ -354,6 +354,8 @@ $manifest = [ordered]@{
 }
 $manifest | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $releaseRoot 'release-manifest.json') -Encoding UTF8
 
+$finalReleaseParent = Split-Path -Parent $finalReleaseRoot
+New-Item -ItemType Directory -Path $finalReleaseParent -Force | Out-Null
 $previousReleaseRoot = Join-Path $artifactsRoot ('.release-previous-' + [guid]::NewGuid().ToString('N'))
 if (Test-Path -LiteralPath $finalReleaseRoot) {
     Move-Item -LiteralPath $finalReleaseRoot -Destination $previousReleaseRoot

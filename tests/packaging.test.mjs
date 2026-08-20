@@ -86,6 +86,10 @@ test('release build is self-contained and installs only production dependencies'
   assert.match(release, /Release builds require a clean Git working tree/u);
   assert.match(release, /\.release-staging-/u);
   assert.match(release, /\.release-previous-/u);
+  assert.match(
+    release,
+    /\$finalReleaseParent = Split-Path -Parent \$finalReleaseRoot[\s\S]*New-Item -ItemType Directory -Path \$finalReleaseParent -Force[\s\S]*Move-Item -LiteralPath \$releaseRoot -Destination \$finalReleaseRoot/u
+  );
   assert.match(release, /source = \[ordered\]@\{[\s\S]*revision = \$sourceRevision[\s\S]*dirty = \$sourceDirty/u);
   assert.ok(
     release.indexOf("tools\\check-python-environment.py") < release.indexOf("$releaseRoot = Join-Path $artifactsRoot ('.release-staging-"),
