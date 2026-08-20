@@ -22,7 +22,6 @@ import {
 import { cn } from "@/lib/utils"
 
 export type WorkbenchProjectPanelStudio = {
-  activeAgentChatRunning: boolean
   activeProject: ProjectCard | null
   projectBusy: boolean
   activeProjectId: string | null
@@ -43,7 +42,6 @@ export type WorkbenchProjectPanelStudio = {
 
 export function WorkbenchProjectPanel({ studio }: { studio: WorkbenchProjectPanelStudio }) {
   const {
-    activeAgentChatRunning,
     activeProject,
     projectBusy,
     activeProjectId,
@@ -72,7 +70,7 @@ export function WorkbenchProjectPanel({ studio }: { studio: WorkbenchProjectPane
             <div className="flex flex-wrap justify-end gap-2">
               <Button size="sm" variant="outline" onClick={openCreate}><Plus />新建项目</Button>
               <Button size="sm" variant="outline" onClick={() => activeProject && openRename(activeProject.displayName)} disabled={!activeProjectIsIsolated}><Pencil />重命名当前项目</Button>
-              <Button size="sm" variant="destructive" onClick={openDelete} disabled={!activeProjectIsIsolated || projectBusy || activeAgentChatRunning}><Trash2 />删除当前项目</Button>
+              <Button size="sm" variant="destructive" onClick={openDelete} disabled={!activeProjectIsIsolated || projectBusy}><Trash2 />删除当前项目</Button>
             </div>
           )}
         />

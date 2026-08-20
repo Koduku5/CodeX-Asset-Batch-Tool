@@ -13,8 +13,7 @@ const OWNER_ROOTS = Object.freeze({
   imageRevisions: Object.freeze(['.ka', 'state', 'image-revisions']),
   builtinReferences: Object.freeze(['cache', '内置参考图']),
   metrics: Object.freeze(['.ka', 'state', 'metrics']),
-  promptStudio: Object.freeze(['.ka', 'state', 'prompt-studio']),
-  agentChat: Object.freeze(['.ka', 'state', 'agent-chat'])
+  promptStudio: Object.freeze(['.ka', 'state', 'prompt-studio'])
 });
 
 const isInside = (root, target, { allowRoot = false } = {}) => {

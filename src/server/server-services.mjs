@@ -11,8 +11,6 @@ import {
 } from '../../engine/scripts/lib/prompt_catalog.mjs';
 import { recoverPendingTransaction } from '../../engine/scripts/lib/pipeline-runtime/transaction-protocol.mjs';
 import { createBuiltinBatchService } from './builtin-batch-service.mjs';
-import { createCodexAgentChatService } from './codex-agent-chat-service.mjs';
-import { createAgentChatSessionStore } from './codex-agent-chat-session-store.mjs';
 import { createCodexImagegenHandoffService } from './codex-imagegen-handoff.mjs';
 import { createCodexRuntimeConfigStore } from './codex-runtime-config.mjs';
 import { createCodexSdkStatusService } from './codex-sdk-status.mjs';
@@ -43,21 +41,6 @@ const builtRendererRoot = resolve(applicationRoot, 'dist/renderer');
 const defaultEngineRoot = resolve(applicationRoot, 'engine');
 const defaultSkillsRoot = resolve(applicationRoot, 'skills');
 const defaultSoftwareRoot = resolve(applicationRoot, '.local');
-
-const requireChatContract = (service) => {
-  if (!service
-    || typeof service.startMessage !== 'function'
-    || typeof service.getSession !== 'function'
-    || typeof service.cancelSession !== 'function'
-    || typeof service.getLatestSession !== 'function'
-    || typeof service.forgetLatestSession !== 'function'
-    || typeof service.getRuntimeConfig !== 'function'
-    || typeof service.updateRuntimeConfig !== 'function'
-    || typeof service.shutdown !== 'function') {
-    throw new TypeError('codexAgentChatService must expose the complete chat contract');
-  }
-  return service;
-};
 
 const requireStatusContract = (service) => {
   if (!service
@@ -183,9 +166,8 @@ export const createServerServices = (options = {}) => {
     recoverTransaction
   }) : null;
   const legacyWorkbenchReader = createWorkbenchSnapshotReader(resolvedInstallationRoot);
-  const codexRuntimeConfigStore = options.codexRuntimeConfigStore ?? (softwareWorkspace
-    ? createCodexRuntimeConfigStore({ softwareRoot: resolvedSoftwareRoot })
-    : null);
+  const codexRuntimeConfigStore = options.codexRuntimeConfigStore
+    ?? createCodexRuntimeConfigStore({ softwareRoot: resolvedSoftwareRoot });
   const projectReaders = new Map();
   const getProjectReader = (project) => {
     if (project.metadata.storageMode === 'legacy-root') return legacyWorkbenchReader;
@@ -209,19 +191,6 @@ export const createServerServices = (options = {}) => {
     withApiBatchExecution: projectExecutionCoordinator.withApiBatchExecution,
     ...(codexRuntimeConfigStore ? { readRuntimeConfig: codexRuntimeConfigStore.get } : {})
   }) : null;
-  const resolveChatProjectRoot = async (projectId) => (await projectIndex.resolveProject(projectId)).rootPath;
-  const agentChatSessionStore = options.agentChatSessionStore
-    ?? createAgentChatSessionStore({ resolveProjectRoot: resolveChatProjectRoot });
-  const codexAgentChatService = requireChatContract(
-    options.codexAgentChatService ?? createCodexAgentChatService({
-      resolveProjectRoot: resolveChatProjectRoot,
-      sessionStore: agentChatSessionStore,
-      ...(codexRuntimeConfigStore ? {
-        readRuntimeConfig: codexRuntimeConfigStore.get,
-        writeRuntimeConfig: codexRuntimeConfigStore.update
-      } : {})
-    })
-  );
   const codexStatusService = requireStatusContract(
     options.codexStatusService ?? createCodexSdkStatusService()
   );
@@ -334,8 +303,7 @@ export const createServerServices = (options = {}) => {
     projectIndex,
     projectExecutionCoordinator,
     taskRunner,
-    codexAgentChatService,
-    agentChatSessionStore,
+    codexRuntimeConfigStore,
     codexStatusService,
     referenceStore,
     builtinBatchService,

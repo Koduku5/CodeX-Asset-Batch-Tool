@@ -34,11 +34,10 @@
 - `api_batch/item_runner.py`：546 → 444 行；单项持久状态迁移与下载回调进入 `api_batch/item_transitions.py`。
 - `gallery-revision-supervisor.mjs`：550 → 263 行；状态契约、汇总和状态机进入 `gallery/revision-supervisor-state.mjs`。
 - `gallery-service.mjs`：534 → 343 行；纯契约与只读操作分别进入 `gallery/service-contracts.mjs`、`gallery/service-read-operations.mjs`。
-- `codex-agent-chat-service.mjs`：536 → 340 行；SDK 流式 turn、超时、取消和重试进入 `codex-agent-chat/turn-runner.mjs`。
 - `use-gallery.ts`：532 → 260 行；资产分页、版本分页和图片详情进入三个独立 hook。
 - `gallery-adapter.mjs`：518 → 357 行；DTO 校验进入 `gallery-adapter-dto.mjs`。
 
-上述 8 个活跃主模块另设 480 行余量门禁；若继续增长，必须先扩展相应子域。`build_workbook.mjs` 仍是较长的连续交付编排，但继续受 550 行总门禁约束。公开门面的更严格上限保持不变。
+上述 7 个活跃主模块另设 480 行余量门禁；若继续增长，必须先扩展相应子域。`build_workbook.mjs` 仍是较长的连续交付编排，但继续受 550 行总门禁约束。公开门面的更严格上限保持不变。
 
 ## 本次验收结果（2026-08-10）
 

@@ -30,7 +30,6 @@ type WorkbenchProjectOptions = {
 }
 
 type DeleteProjectOptions = {
-  agentChatRunning: boolean
   onDeleted: (projectId: string) => void
 }
 
@@ -162,12 +161,8 @@ export function useWorkbenchProjects({ drawerOpen, notify, setBusyAction }: Work
     }
   }, [activeProject, notify, renameProjectName, setBusyAction])
 
-  const deleteCurrentProject = React.useCallback(async ({ agentChatRunning, onDeleted }: DeleteProjectOptions) => {
+  const deleteCurrentProject = React.useCallback(async ({ onDeleted }: DeleteProjectOptions) => {
     if (!activeProject) return
-    if (agentChatRunning) {
-      notify("请先停止当前项目的 Agent 对话，再删除项目", "warning")
-      return
-    }
     const projectId = activeProject.projectId
     const projectName = activeProject.displayName
     setBusyAction("delete-project")

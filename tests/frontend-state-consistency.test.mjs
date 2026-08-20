@@ -2,13 +2,6 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
-  followAgentSession,
-  forgetAgentSession,
-  readStoredAgentSessions,
-  rememberAgentSession,
-  shouldReplaceAgentSession,
-} from '../src/ui/services/agent-chat-session-state.mjs';
-import {
   acceptFormalConflict,
   createFormalModuleBaseline,
   reconcileFormalModuleDraft,
@@ -156,57 +149,16 @@ test('formal reconciliation fast-forwards untouched drafts and flags revision mi
   assert.equal(deleted.conflict.kind, 'deleted');
 });
 
-test('safe web storage and Agent session persistence tolerate denied storage', () => {
+test('safe web storage tolerates denied storage', () => {
   const denied = {
     getItem() { throw new Error('denied'); },
     setItem() { throw new Error('denied'); },
   };
   assert.equal(safeStorageGet('key', denied), null);
   assert.equal(safeStorageSet('key', 'value', denied), false);
-  assert.deepEqual(readStoredAgentSessions(denied), {});
   const inaccessible = new Proxy({}, { get() { throw new Error('storage getter denied'); } });
   assert.equal(safeStorageGet('key', inaccessible), null);
   assert.equal(safeStorageSet('key', 'value', inaccessible), false);
-
-  const records = new Map();
-  const storage = {
-    getItem: (key) => records.get(key) ?? null,
-    setItem: (key, value) => records.set(key, value),
-  };
-  const sessionId = 'chat-00000000-0000-4000-8000-000000000000';
-  assert.equal(rememberAgentSession('project-1', sessionId, storage), true);
-  assert.deepEqual(readStoredAgentSessions(storage), { 'project-1': sessionId });
-  assert.equal(forgetAgentSession('project-1', storage), true);
-  assert.deepEqual(readStoredAgentSessions(storage), {});
-});
-
-test('Agent session follower retries transient reads and preserves terminal state ordering', async () => {
-  const base = {
-    sessionId: 'chat-00000000-0000-4000-8000-000000000000',
-    status: 'running',
-    updatedAt: '2026-08-09T00:00:00.000Z',
-  };
-  let calls = 0;
-  const observed = [];
-  const result = await followAgentSession({
-    projectId: 'project-1',
-    initialSession: base,
-    wait: async () => {},
-    getSession: async () => {
-      calls += 1;
-      if (calls < 3) throw new Error('temporary disconnect');
-      if (calls === 3) return { ...base, updatedAt: '2026-08-09T00:00:01.000Z' };
-      return { ...base, status: 'idle', updatedAt: '2026-08-09T00:00:02.000Z' };
-    },
-    onSession: (session) => observed.push(session.status),
-  });
-  assert.equal(calls, 4);
-  assert.deepEqual(observed, ['running', 'idle']);
-  assert.equal(result.status, 'idle');
-  assert.equal(shouldReplaceAgentSession(result, { ...base, updatedAt: '2026-08-09T00:00:01.000Z' }), false);
-  assert.equal(shouldReplaceAgentSession(result, { ...base, status: 'running', updatedAt: result.updatedAt }), false);
-  assert.equal(shouldReplaceAgentSession(result, { ...base, status: 'running', updatedAt: '2026-08-09T00:01:00.000Z' }), false);
-  assert.equal(shouldReplaceAgentSession(base, { ...base, status: 'failed', updatedAt: '2026-08-08T23:59:00.000Z' }), true);
 });
 
 test('project selection serializes host changes and settles on the latest user intent', async () => {
@@ -255,70 +207,6 @@ test('project selection exposes the actual host project when a compensating swit
     error: failure,
   });
   assert.equal(coordinator.isRunning(), false);
-});
-
-test('Agent session follower suppresses equivalent polls but emits nested and terminal changes', async () => {
-  const sessionId = 'chat-00000000-0000-4000-8000-000000000000';
-  const base = {
-    sessionId,
-    status: 'running',
-    updatedAt: '2026-08-09T00:00:00.000Z',
-    messages: [{ messageId: 'message-1', role: 'assistant', text: 'first' }],
-  };
-  const responses = [
-    {
-      messages: [{ text: 'first', role: 'assistant', messageId: 'message-1' }],
-      updatedAt: base.updatedAt,
-      status: 'running',
-      sessionId,
-    },
-    {
-      ...base,
-      messages: [...base.messages, { messageId: 'message-2', role: 'assistant', text: 'second' }],
-    },
-    {
-      ...base,
-      status: 'idle',
-      updatedAt: '2026-08-09T00:00:01.000Z',
-      messages: [...base.messages, { messageId: 'message-2', role: 'assistant', text: 'second' }],
-    },
-  ];
-  const observed = [];
-
-  const result = await followAgentSession({
-    projectId: 'project-1',
-    initialSession: base,
-    getSession: async () => responses.shift(),
-    onSession: (session) => observed.push({ status: session.status, messages: session.messages.length }),
-    wait: async () => {},
-  });
-
-  assert.deepEqual(observed, [
-    { status: 'running', messages: 2 },
-    { status: 'idle', messages: 2 },
-  ]);
-  assert.equal(result.status, 'idle');
-});
-
-test('Agent session follower propagates observer failures instead of retrying them', async () => {
-  const base = {
-    sessionId: 'chat-00000000-0000-4000-8000-000000000000',
-    status: 'running',
-    updatedAt: '2026-08-09T00:00:00.000Z',
-  };
-  const observerFailure = new Error('observer failed');
-  let getCalls = 0;
-  await assert.rejects(() => followAgentSession({
-    projectId: 'project-1',
-    initialSession: base,
-    getSession: async () => {
-      getCalls += 1;
-      return { ...base, status: 'idle', updatedAt: '2026-08-09T00:00:01.000Z' };
-    },
-    onSession: () => { throw observerFailure; },
-    wait: async () => {},
-  }), (error) => error === observerFailure);
-  assert.equal(getCalls, 1);
 });
 
 test('workbench snapshot publication ignores freshness metadata but detects nested content changes', () => {

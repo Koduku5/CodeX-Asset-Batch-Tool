@@ -66,7 +66,6 @@ window.kaDesktopBridge = {
 | `/api/projects/<id>/stage-timings` | `GET` / `PUT` | 读取或串行、原子持久化阶段计时。 |
 | `/api/projects/<id>/pending-assets` | `GET` | 读取待确认资产及来源/世界观/revision 快照。 |
 | `/api/projects/<id>/pending-assets/resolve` | `POST` | 暂存、撤销或正式应用人工决定。 |
-| `/api/projects/<id>/agent-chat/*` | `GET` / `POST` | 读写项目隔离的 Agent 会话与提案确认状态。 |
 | `/api/projects/<id>/references` | `GET` | 列出当前项目参考图摘要。 |
 | `/api/projects/<id>/references/<style>/<sheet>` | `PUT` | 按固定风格/类别导入参考图。 |
 | `/api/projects/<id>/references/<refId>` | `DELETE` | 删除当前项目参考图。 |

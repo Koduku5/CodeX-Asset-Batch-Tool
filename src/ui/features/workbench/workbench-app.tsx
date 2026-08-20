@@ -4,7 +4,6 @@ import { Activity, ChevronLeft, Database } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 import { PendingAssetDialog } from "@/features/pending-assets/pending-asset-dialog"
-import { AgentChatCard } from "@/features/workbench/agent-chat-card"
 import { WorkbenchPipelineOverview } from "@/features/workbench/workbench-pipeline-overview"
 import { WorkbenchProjectPanel } from "@/features/workbench/workbench-project-panel"
 import { WorkbenchProjectActions } from "@/features/workbench/workbench-project-actions"
@@ -20,7 +19,6 @@ import { useWorkbenchPipelineActions } from "@/features/workbench/use-workbench-
 import {
   ExternalAssetWorkbookRegistrationControls,
 } from "@/features/workbench/external-asset-workbook-registration"
-import { useWorkbenchAgentProposals } from "@/features/workbench/use-workbench-agent-proposals"
 import { useWorkbenchStageCardActions } from "@/features/workbench/use-workbench-stage-card-actions"
 import { useWorkbenchStageTimings } from "@/features/workbench/use-workbench-stage-timings"
 import { useWorkbenchTasks } from "@/features/workbench/use-workbench-tasks"
@@ -135,27 +133,18 @@ export default function App() {
   })
 
   const {
-    activeDraft: activeAgentChatDraft,
-    activeSession: activeAgentChat,
     authorize: authorizeCodex,
-    cancelSession: cancelAgentChat,
     checkStatus: checkCodexStatus,
     codexAuthorizing,
     codexChecking,
     codexStatus,
-    confirmedProposalIds: confirmedAgentProposalIds,
     connected: codexConnected,
-    markProposalConfirmed,
-    newConversation: newAgentConversation,
     refreshRuntimeConfig: refreshCodexRuntimeConfig,
     runtimeConfig: codexRuntimeConfig,
     runtimeConfigLocked: codexRuntimeConfigLocked,
     runtimeConfigSaving: codexRuntimeConfigSaving,
-    sendMessage: sendAgentChatMessage,
-    sendingMessage: agentChatSending,
-    setActiveDraft: setActiveAgentChatDraft,
     updateRuntimeConfig: updateCodexRuntimeConfig,
-  } = useWorkbenchCodex({ activeProjectHasRunningTask: projectBusy, activeProjectId, notify })
+  } = useWorkbenchCodex({ activeProjectHasRunningTask: projectBusy, notify })
 
   const removeDeletedProjectState = React.useCallback((projectId: string) => {
     removeProjectTask(projectId)
@@ -195,11 +184,6 @@ export default function App() {
     activeProjectId, notify, projectBusy, refreshProject: refreshActiveProjectState,
     setBusyAction, runTask, setStudioOpen,
   })
-  const { confirmAgentProposal } = useWorkbenchAgentProposals({
-    activeProjectId, confirmedProposalIds: confirmedAgentProposalIds, markProposalConfirmed,
-    notify, pauseCurrentTask, pauseTaskAllowed, pauseTaskId, projectBusy, refreshProjects, runTask,
-  })
-
   const {
     activeProjectIsIsolated,
     batchCounts,
@@ -271,23 +255,10 @@ export default function App() {
                     authorizing={codexAuthorizing}
                     authorize={() => void authorizeCodex()}
                     check={() => void checkCodexStatus()}
-                  />
-                  <AgentChatCard
-                    projectId={activeProjectId}
-                    connected={codexConnected}
                     runtimeConfig={codexRuntimeConfig}
-                    session={activeAgentChat}
-                    draft={activeAgentChatDraft}
-                    confirmedProposalIds={confirmedAgentProposalIds}
-                    onDraftChange={setActiveAgentChatDraft}
-                    onSend={() => void sendAgentChatMessage()}
-                    onCancel={() => void cancelAgentChat()}
-                    onNewConversation={newAgentConversation}
-                    onRuntimeConfigChange={(next) => void updateCodexRuntimeConfig(next)}
-                    runtimeConfigSaving={codexRuntimeConfigSaving}
                     runtimeConfigLocked={codexRuntimeConfigLocked}
-                    sending={agentChatSending}
-                    onConfirmProposal={(message) => void confirmAgentProposal(message)}
+                    runtimeConfigSaving={codexRuntimeConfigSaving}
+                    updateRuntimeConfig={(next) => void updateCodexRuntimeConfig(next)}
                   />
                   <div className="min-w-0">
                     <div className="mb-1 flex items-center gap-2 text-xs text-muted-foreground"><Activity className="size-3.5" />生产监听</div>
@@ -304,7 +275,6 @@ export default function App() {
 
               <WorkbenchProjectPanel
                 studio={{
-                  activeAgentChatRunning: activeAgentChat?.status === "running",
                   activeProject,
                   projectBusy,
                   activeProjectId,
@@ -484,7 +454,6 @@ export default function App() {
             projectHasRunningTask: projectBusy,
             setOpen: setDeleteProjectOpen,
             submit: () => void deleteCurrentProject({
-              agentChatRunning: activeAgentChat?.status === "running",
               onDeleted: removeDeletedProjectState,
             }),
           },

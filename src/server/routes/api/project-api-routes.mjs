@@ -262,61 +262,6 @@ export const createProjectApiRouteHandler = (context) => {
       sendJson(response, 200, { ok: true, data: result });
       return;
     }
-    const agentChatMessagesMatch = pathname.match(/^\/api\/projects\/([^/]+)\/agent-chat\/messages$/u);
-    if (agentChatMessagesMatch) {
-      requireMethod(request, 'POST');
-      const input = exactRequestKeys(
-        await readJsonBody(request),
-        ['message', 'sessionId'],
-        'Agent 对话请求'
-      );
-      const session = await services.codexAgentChatService.startMessage({
-        projectId: agentChatMessagesMatch[1],
-        sessionId: input.sessionId ?? null,
-        message: input.message
-      });
-      sendJson(response, 202, { ok: true, data: session });
-      return;
-    }
-    const agentChatLatestMatch = pathname.match(/^\/api\/projects\/([^/]+)\/agent-chat\/latest$/u);
-    if (agentChatLatestMatch) {
-      requireMethod(request, 'GET', 'DELETE');
-      await requireEmptyBody(request);
-      const projectId = agentChatLatestMatch[1];
-      const result = request.method === 'DELETE'
-        ? await services.codexAgentChatService.forgetLatestSession({ projectId })
-        : await services.codexAgentChatService.getLatestSession({ projectId });
-      sendJson(response, 200, { ok: true, data: result });
-      return;
-    }
-    const agentChatProposalConfirmationMatch = pathname.match(
-      /^\/api\/projects\/([^/]+)\/agent-chat\/sessions\/([^/]+)\/proposals\/([^/]+)\/confirmation$/u
-    );
-    if (agentChatProposalConfirmationMatch) {
-      requireMethod(request, 'PUT');
-      await requireEmptyBody(request);
-      const session = await services.codexAgentChatService.confirmProposal({
-        projectId: agentChatProposalConfirmationMatch[1],
-        sessionId: agentChatProposalConfirmationMatch[2],
-        messageId: agentChatProposalConfirmationMatch[3]
-      });
-      sendJson(response, 200, { ok: true, data: session });
-      return;
-    }
-    const agentChatSessionMatch = pathname.match(/^\/api\/projects\/([^/]+)\/agent-chat\/sessions\/([^/]+)$/u);
-    if (agentChatSessionMatch) {
-      requireMethod(request, 'GET', 'DELETE');
-      await requireEmptyBody(request);
-      const input = {
-        projectId: agentChatSessionMatch[1],
-        sessionId: agentChatSessionMatch[2]
-      };
-      const session = request.method === 'DELETE'
-        ? await services.codexAgentChatService.cancelSession(input)
-        : await services.codexAgentChatService.getSession(input);
-      sendJson(response, 200, { ok: true, data: session });
-      return;
-    }
     const projectControlMatch = pathname.match(/^\/api\/projects\/([^/]+)\/(screenplay|tasks)(?:\/([^/]+))?$/u);
     if (projectControlMatch) {
       if (!services.softwareWorkspace || !services.taskRunner) {

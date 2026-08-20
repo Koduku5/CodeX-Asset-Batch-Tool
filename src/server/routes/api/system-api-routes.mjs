@@ -50,7 +50,7 @@ export const createSystemApiRouteHandler = (context) => {
         await requireEmptyBody(request);
         sendJson(response, 200, {
           ok: true,
-          data: await services.codexAgentChatService.getRuntimeConfig()
+          data: await services.codexRuntimeConfigStore.get()
         });
         return;
       }
@@ -61,7 +61,7 @@ export const createSystemApiRouteHandler = (context) => {
       );
       sendJson(response, 200, {
         ok: true,
-        data: await services.codexAgentChatService.updateRuntimeConfig(input)
+        data: await services.codexRuntimeConfigStore.update(input)
       });
       return;
     }

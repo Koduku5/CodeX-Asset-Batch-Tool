@@ -49,8 +49,7 @@ const makeLegacyProject = async () => {
     writeJson(join(cache, '出图队列.json'), { version: 4, items: [] }),
     writeJson(join(cache, '图库', 'index.json'), { version: 2 }),
     writeJson(join(cache, 'prompt-studio-batch-drafts.v1.json'), { version: 1 }),
-    writeJson(join(cache, '阶段用时.json'), { version: 1 }),
-    writeJson(join(cache, 'agent-chat-latest.v1.json'), { version: 1 })
+    writeJson(join(cache, '阶段用时.json'), { version: 1 })
   ]);
   return { root, cache };
 };
@@ -85,8 +84,7 @@ test('screenplay storage migration atomically publishes only the declared owner 
   for (const relative of [
     '图库/index.json',
     'prompt-studio-batch-drafts.v1.json',
-    '阶段用时.json',
-    'agent-chat-latest.v1.json'
+    '阶段用时.json'
   ]) assert.equal(await exists(join(project.cache, ...relative.split('/'))), true, relative);
   assert.equal(await exists(join(project.cache, '阅读进度.json')), false);
   assert.equal(await exists(join(project.cache, '候选分析')), false);

@@ -67,7 +67,6 @@ const makeLayoutV2Project = async () => {
     writeJson(join(cache, '图片返修', '队列.json'), { version: 1 }),
     writeJson(join(cache, '阶段用时.json'), { version: 1 }),
     writeJson(join(cache, 'prompt-studio-batch-drafts.v1.json'), { version: 1 }),
-    writeJson(join(cache, 'agent-chat-latest.v1.json'), { version: 1 }),
     writeJson(join(cache, '提示词参考图索引.json'), { version: 1, entries: [] })
   ]);
   return { root, cache, screenplay };
@@ -122,13 +121,12 @@ test('project layout v3 groups screenplay state, removes derived structures, and
   const projectPaths = projectStoragePaths(project.root);
   assert.equal(await exists(projectPaths.stageTimings), true);
   assert.equal(await exists(projectPaths.promptStudioDrafts), true);
-  assert.equal(await exists(projectPaths.agentChatSnapshot), true);
   assert.equal(await exists(projectPaths.builtinReferenceIndex), true);
   assert.equal(await exists(join(project.cache, '图库')), false);
   assert.equal(await exists(join(project.cache, '图片返修')), false);
   for (const name of [
     '阶段用时.json', 'prompt-studio-batch-drafts.v1.json',
-    'agent-chat-latest.v1.json', '提示词参考图索引.json'
+    '提示词参考图索引.json'
   ]) assert.equal(await exists(join(project.cache, name)), false, name);
   assert.deepEqual(screenplayStoragePaths(project.screenplay), paths);
 

@@ -8,8 +8,7 @@
     "imageRevisions": [".ka", "state", "image-revisions"],
     "builtinReferences": ["cache", "内置参考图"],
     "metrics": [".ka", "state", "metrics"],
-    "promptStudio": [".ka", "state", "prompt-studio"],
-    "agentChat": [".ka", "state", "agent-chat"]
+    "promptStudio": [".ka", "state", "prompt-studio"]
   },
   "legacyOwners": {
     "gallery": ["cache", "图库"],
@@ -18,13 +17,11 @@
   "projectPaths": {
     "stageTimings": [".ka", "state", "metrics", "阶段用时.json"],
     "promptStudioDrafts": [".ka", "state", "prompt-studio", "prompt-studio-batch-drafts.v1.json"],
-    "agentChatSnapshot": [".ka", "state", "agent-chat", "agent-chat-latest.v1.json"],
     "builtinReferenceIndex": ["cache", "内置参考图", "索引.json"]
   },
   "legacyProjectPaths": {
     "stageTimings": ["cache", "阶段用时.json"],
     "promptStudioDrafts": ["cache", "prompt-studio-batch-drafts.v1.json"],
-    "agentChatSnapshot": ["cache", "agent-chat-latest.v1.json"],
     "builtinReferenceIndex": ["cache", "提示词参考图索引.json"]
   },
   "requiredScreenplayDirectories": [

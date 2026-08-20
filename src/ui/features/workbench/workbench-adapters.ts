@@ -1,6 +1,6 @@
 import { BatchControlAdapter } from "@/services/batch-control-adapter.mjs"
 import { CatalogResolverAdapter } from "@/services/catalog-adapter.mjs"
-import { CodexAgentChatAdapter } from "@/services/codex-agent-chat-adapter.mjs"
+import { CodexRuntimeConfigAdapter } from "@/services/codex-runtime-config-adapter.mjs"
 import { CodexStatusAdapter } from "@/services/codex-status-adapter.mjs"
 import { GalleryAdapter } from "@/services/gallery-adapter.mjs"
 import { ImagegenHandoffAdapter } from "@/services/imagegen-handoff-adapter.mjs"
@@ -11,7 +11,7 @@ import { RouteClassifierAdapter, RouteModuleAdminAdapter } from "@/services/rout
 export const workspaceAdapter = new ProjectWorkspaceAdapter()
 export const controlAdapter = new ProjectControlAdapter()
 export const codexStatusAdapter = new CodexStatusAdapter()
-export const codexAgentChatAdapter = new CodexAgentChatAdapter()
+export const codexRuntimeConfigAdapter = new CodexRuntimeConfigAdapter()
 export const galleryAdapter = new GalleryAdapter()
 export const batchAdapter = new BatchControlAdapter()
 export const catalogAdapter = new CatalogResolverAdapter()

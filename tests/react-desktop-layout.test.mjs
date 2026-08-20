@@ -45,11 +45,9 @@ const readWorkbenchSource = async () => (await Promise.all([
   read('src/ui/features/workbench/workbench-pipeline-overview.tsx'),
   read('src/ui/features/workbench/workbench-stage-card.tsx'),
   read('src/ui/features/workbench/external-asset-workbook-registration.tsx'),
-  read('src/ui/features/workbench/use-workbench-agent-proposals.ts'),
   read('src/ui/features/workbench/use-workbench-stage-card-actions.ts'),
   read('src/ui/features/workbench/workbench-project-summary.tsx'),
   read('src/ui/features/workbench/workbench-task-activity.tsx'),
-  read('src/ui/features/workbench/agent-chat-card.tsx'),
   read('src/ui/features/workbench/workbench-project-dialogs.tsx')
 ])).join('\n');
 
@@ -101,12 +99,11 @@ test('React desktop shell preserves the production-first single-column layout', 
   assert.match(app, /删除当前项目/u);
   assert.match(app, /永久删除该项目的独立目录/u);
   assert.match(app, /Codex SDK 授权状态检测/u);
-  assert.ok(appShell.indexOf('<CodexStatusCard') < appShell.indexOf('<AgentChatCard'));
-  assert.ok(appShell.indexOf('<AgentChatCard') < appShell.indexOf('{activeProject?.displayName ?? "选择一个项目"}'));
+  assert.ok(appShell.indexOf('<CodexStatusCard') < appShell.indexOf('{activeProject?.displayName ?? "选择一个项目"}'));
   assert.match(app, /sm:right-\[calc\(100%\+1rem\)\]/u);
   assert.match(app, /sm:absolute sm:top-1\/2/u);
   assert.match(app, /w-\[320px\]/u);
-  assert.match(app, /CardContent className="flex items-center gap-1\.5 px-2\.5 py-3/u);
+  assert.match(app, /CardContent className="space-y-2 px-2\.5 py-3/u);
   assert.doesNotMatch(app, /CardContent className="flex flex-wrap items-center gap-2 px-3 py-2"/u);
   assert.match(app, /授权 Codex SDK/u);
   assert.match(app, /codexStatusAdapter\.startLogin\(\)/u);
@@ -178,30 +175,14 @@ test('React desktop shell preserves the production-first single-column layout', 
   assert.match(app, /role=\{toast\.tone === "error" \? "alert" : "status"\}/u);
   assert.doesNotMatch(app, /summary\.currentTaskLabel/u);
   const authorizationCard = appShell.indexOf('<CodexStatusCard');
-  const chatPlacement = appShell.indexOf('<AgentChatCard', authorizationCard);
-  const projectTitle = appShell.indexOf('{activeProject?.displayName ?? "选择一个项目"}', chatPlacement);
-  assert.ok(authorizationCard >= 0 && authorizationCard < chatPlacement && chatPlacement < projectTitle);
-  const chatSource = await readComponentSource('AgentChatCard');
-  assert.match(chatSource, /Agent 对话/u);
-  assert.match(chatSource, /只读讨论 · 操作需确认/u);
-  assert.match(chatSource, /w-\[320px\]/u);
-  assert.match(chatSource, /h-\[440px\]/u);
-  assert.match(chatSource, /min-h-20/u);
-  assert.match(chatSource, /sm:top-\[calc\(50%\+3\.25rem\)\] sm:right-\[calc\(100%\+1rem\)\]/u);
-  assert.match(chatSource, /确认执行/u);
-  assert.match(chatSource, /Enter 发送 · Shift\+Enter 换行/u);
-  assert.match(chatSource, /<Select/u);
-  assert.match(chatSource, /Agent 输入配置与发送/u);
-  assert.match(chatSource, /选择 Codex 模型/u);
-  assert.match(chatSource, /选择 Codex 思考等级/u);
-  assert.doesNotMatch(app, /Agent 运行配置/u);
-  assert.ok((app.match(/w-\[320px\]/gu) ?? []).length >= 2);
-  assert.match(app, /codexAgentChatAdapter\.updateRuntimeConfig/u);
-  assert.match(app, /codexAgentChatAdapter\.sendMessage/u);
-  assert.match(app, /codexAgentChatAdapter\.getSession/u);
-  assert.match(app, /codexAgentChatAdapter\.cancelSession/u);
-  assert.match(app, /codexAgentChatAdapter\.getLatestSession/u);
-  assert.match(app, /codexAgentChatAdapter\.forgetLatestSession/u);
+  const projectTitle = appShell.indexOf('{activeProject?.displayName ?? "选择一个项目"}', authorizationCard);
+  assert.ok(authorizationCard >= 0 && authorizationCard < projectTitle);
+  assert.match(app, /Codex 任务运行配置/u);
+  assert.match(app, /选择 Codex 模型/u);
+  assert.match(app, /选择 Codex 思考等级/u);
+  assert.match(app, /选择分析并发数/u);
+  assert.match(app, /codexRuntimeConfigAdapter\.update/u);
+  assert.doesNotMatch(app, /AgentChat|agentChat|agent-chat|Agent 对话|Agent 操作建议/u);
 });
 
 test('pending asset review separates model rules, record editing, and dialog orchestration', async () => {
@@ -249,7 +230,6 @@ test('workbench separates controllers, shared domains and app orchestration', as
   const constants = await read('src/ui/features/workbench/workbench-constants.ts');
   const primitives = await read('src/ui/features/workbench/workbench-primitives.tsx');
   const promptPresetStore = await read('src/ui/features/prompt-studio/prompt-preset-store.tsx');
-  const agentChat = await read('src/ui/features/workbench/agent-chat-card.tsx');
   const pipelineOverview = await read('src/ui/features/workbench/workbench-pipeline-overview.tsx');
   const stageContextMenu = await read('src/ui/features/workbench/workbench-stage-context-menu.tsx');
   const projectPanel = await read('src/ui/features/workbench/workbench-project-panel.tsx');
@@ -258,13 +238,11 @@ test('workbench separates controllers, shared domains and app orchestration', as
   const statusBar = await read('src/ui/features/workbench/workbench-status-bar.tsx');
   const taskActivity = await read('src/ui/features/workbench/workbench-task-activity.tsx');
   const codexController = await read('src/ui/features/workbench/use-workbench-codex.ts');
-  const agentProposals = await read('src/ui/features/workbench/use-workbench-agent-proposals.ts');
   const projectController = await read('src/ui/features/workbench/use-workbench-projects.ts');
   const pipelineActions = await read('src/ui/features/workbench/use-workbench-pipeline-actions.ts');
   const stageTimings = await read('src/ui/features/workbench/use-workbench-stage-timings.ts');
   const taskController = await read('src/ui/features/workbench/use-workbench-tasks.ts');
 
-  assert.match(app, /from "@\/features\/workbench\/agent-chat-card"/u);
   assert.match(app, /<WorkbenchProjectPanel/u);
   assert.match(app, /<PromptStudioLauncher/u);
   assert.match(app, /<WorkbenchPipelineOverview/u);
@@ -276,8 +254,7 @@ test('workbench separates controllers, shared domains and app orchestration', as
   assert.match(app, /useWorkbenchPipelineActions\(\{/u);
   assert.match(app, /useWorkbenchStageTimings\(\{/u);
   assert.match(app, /useWorkbenchTasks\(\{/u);
-  assert.doesNotMatch(app, /<Dialog open=|<AlertDialog open=|<Progress|id="active-task-log"|Codex SDK 授权状态检测|title="项目任务"|saveStageTimingsWithRetry|stageTimingSaveQueues|codexAgentChatAdapter|watchedAgentChatIds|workspaceAdapter\.listProjects|controlAdapter\.createProject|controlAdapter\.getTask|controlAdapter\.listTasks/u);
-  assert.match(agentChat, /export function AgentChatCard/u);
+  assert.doesNotMatch(app, /<Dialog open=|<AlertDialog open=|<Progress|id="active-task-log"|Codex SDK 授权状态检测|title="项目任务"|saveStageTimingsWithRetry|stageTimingSaveQueues|workspaceAdapter\.listProjects|controlAdapter\.createProject|controlAdapter\.getTask|controlAdapter\.listTasks/u);
   assert.match(pipelineOverview, /export function WorkbenchPipelineOverview/u);
   assert.match(stageContextMenu, /createPortal[\s\S]*className="fixed z-\[100\][\s\S]*document\.body/u);
   assert.match(projectPanel, /export function WorkbenchProjectPanel/u);
@@ -285,12 +262,8 @@ test('workbench separates controllers, shared domains and app orchestration', as
   assert.match(projectDialogs, /export function WorkbenchProjectDialogs/u);
   assert.match(statusBar, /export function WorkbenchStatusBar[\s\S]*export function CodexStatusCard/u);
   assert.match(taskActivity, /export function WorkbenchTaskActivity/u);
-  assert.match(codexController, /export function useWorkbenchCodex[\s\S]*codexStatusAdapter\.startLogin\(\)[\s\S]*codexAgentChatAdapter\.sendMessage/u);
-  assert.match(codexController, /activeSession\.messages[\s\S]{0,240}proposalConfirmed === true/u);
-  assert.match(codexController, /codexAgentChatAdapter\.confirmProposal\(\{ projectId, sessionId, messageId \}\)/u);
-  assert.match(agentProposals, /confirmingAgentProposals\.current\.has\(proposalKey\)/u);
-  assert.match(agentProposals, /if \(!\(await markProposalConfirmed\(messageId\)\)\) return[\s\S]{0,240}await runTask/u);
-  assert.doesNotMatch(codexController, /readStoredAgentSessions/u);
+  assert.match(codexController, /export function useWorkbenchCodex[\s\S]*codexStatusAdapter\.startLogin\(\)[\s\S]*codexRuntimeConfigAdapter\.update/u);
+  assert.doesNotMatch(codexController, /AgentChat|agentChat|agent-chat|Agent 对话|Agent 操作建议/u);
   assert.match(projectController, /export function useWorkbenchProjects[\s\S]*workspaceAdapter\.listProjects\(\)[\s\S]*controlAdapter\.createProject/u);
   assert.match(projectController, /selectionIntent[\s\S]*intent !== selectionIntent\.current/u);
   assert.match(pipelineActions, /export function useWorkbenchPipelineActions[\s\S]*controlAdapter\.startTask[\s\S]*resumesAfterDesktopRestart/u);

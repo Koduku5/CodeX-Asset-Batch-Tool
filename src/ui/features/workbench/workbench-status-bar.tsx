@@ -13,9 +13,19 @@ import {
 
 import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select"
 import { Separator } from "@/components/ui/separator"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import {
+  CODEX_CONCURRENCY_OPTIONS,
+  CODEX_MODEL_OPTIONS,
+  CODEX_REASONING_OPTIONS,
   PHASE_LABELS,
 } from "@/features/workbench/workbench-constants"
 import {
@@ -85,6 +95,10 @@ export function CodexStatusCard({
   authorizing,
   authorize,
   check,
+  runtimeConfig,
+  runtimeConfigLocked,
+  runtimeConfigSaving,
+  updateRuntimeConfig,
 }: {
   checking: boolean
   connected: boolean
@@ -92,15 +106,31 @@ export function CodexStatusCard({
   authorizing: boolean
   authorize: () => void
   check: () => void
+  runtimeConfig: JsonRecord | null
+  runtimeConfigLocked: boolean
+  runtimeConfigSaving: boolean
+  updateRuntimeConfig: (next: {
+    model: string
+    reasoningEffort: string
+    analysisConcurrency: number
+  }) => void
 }) {
+  const selectedModel = String(runtimeConfig?.model ?? CODEX_MODEL_OPTIONS[0].value)
+  const selectedReasoning = String(runtimeConfig?.reasoningEffort ?? "medium")
+  const selectedConcurrency = Number(runtimeConfig?.analysisConcurrency ?? 3)
+  const modelOptions = CODEX_MODEL_OPTIONS.some((option) => option.value === selectedModel)
+    ? CODEX_MODEL_OPTIONS
+    : [{ value: selectedModel, label: selectedModel }, ...CODEX_MODEL_OPTIONS]
+  const configDisabled = !runtimeConfig || runtimeConfigLocked || runtimeConfigSaving
   return (
     <Card className={cn(
       "z-10 w-[320px] max-w-full shrink-0 gap-0 py-0 shadow-panel transition-colors sm:absolute sm:top-1/2 sm:right-[calc(100%+1rem)] sm:-translate-y-1/2",
       !checking && connected && "border-success/70 bg-success/5",
       !checking && !connected && "border-destructive/55 bg-destructive/5",
     )}>
-      <CardContent className="flex items-center gap-1.5 px-2.5 py-3">
-        <div className="flex min-w-0 flex-1 items-center gap-1.5" aria-live="polite">
+      <CardContent className="space-y-2 px-2.5 py-3">
+        <div className="flex items-center gap-1.5">
+          <div className="flex min-w-0 flex-1 items-center gap-1.5" aria-live="polite">
           <span className={cn(
             "grid size-7 shrink-0 place-items-center rounded-full border-2 bg-background",
             checking ? "border-muted-foreground/35 text-muted-foreground" : connected ? "border-success text-success" : "border-destructive text-destructive",
@@ -120,8 +150,8 @@ export function CodexStatusCard({
               </p>
             )}
           </div>
-        </div>
-        <div className="flex shrink-0 items-center">
+          </div>
+          <div className="flex shrink-0 items-center">
           <Tooltip>
             <TooltipTrigger asChild>
               <Button className="size-7" variant="ghost" size="icon-sm" onClick={check} disabled={checking} aria-label={connected ? "重新检测 Codex SDK" : "检测 Codex SDK 连接"}>
@@ -130,7 +160,61 @@ export function CodexStatusCard({
             </TooltipTrigger>
             <TooltipContent>{connected ? "重新检测" : "检测连接"}</TooltipContent>
           </Tooltip>
+          </div>
         </div>
+        <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_3.75rem] gap-1.5 border-t pt-2" aria-label="Codex 任务运行配置">
+          <Select
+            value={selectedModel}
+            onValueChange={(model) => updateRuntimeConfig({
+              model,
+              reasoningEffort: selectedReasoning,
+              analysisConcurrency: selectedConcurrency,
+            })}
+            disabled={configDisabled}
+          >
+            <SelectTrigger size="sm" className="h-7 w-full min-w-0 px-2 text-[9px]" aria-label="选择 Codex 模型">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {modelOptions.map((option) => <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>)}
+            </SelectContent>
+          </Select>
+          <Select
+            value={selectedReasoning}
+            onValueChange={(reasoningEffort) => updateRuntimeConfig({
+              model: selectedModel,
+              reasoningEffort,
+              analysisConcurrency: selectedConcurrency,
+            })}
+            disabled={configDisabled}
+          >
+            <SelectTrigger size="sm" className="h-7 w-full min-w-0 px-2 text-[9px]" aria-label="选择 Codex 思考等级">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {CODEX_REASONING_OPTIONS.map((option) => <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>)}
+            </SelectContent>
+          </Select>
+          <Select
+            value={String(selectedConcurrency)}
+            onValueChange={(value) => updateRuntimeConfig({
+              model: selectedModel,
+              reasoningEffort: selectedReasoning,
+              analysisConcurrency: Number(value),
+            })}
+            disabled={configDisabled}
+          >
+            <SelectTrigger size="sm" className="h-7 w-full min-w-0 px-2 text-[9px]" aria-label="选择分析并发数">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {CODEX_CONCURRENCY_OPTIONS.map((value) => (
+                <SelectItem key={value} value={String(value)}>{value} 路</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+        {runtimeConfigSaving && <p className="text-[9px] text-muted-foreground">正在保存任务运行配置…</p>}
       </CardContent>
     </Card>
   )

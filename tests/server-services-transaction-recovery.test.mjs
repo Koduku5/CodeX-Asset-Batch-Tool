@@ -35,7 +35,6 @@ test('ensureReady eagerly recovers each available isolated project exactly once'
   assert.deepEqual(recovered, [await realpath(path.join(project.projectRoot, 'cache', 'screenplay'))]);
   await services.ensureReady();
   assert.equal(recovered.length, 1);
-  await services.codexAgentChatService.shutdown();
 });
 
 test('ensureReady treats a missing screenplay cache as having no transaction to recover', async (context) => {
@@ -48,7 +47,6 @@ test('ensureReady treats a missing screenplay cache as having no transaction to 
   await services.ensureReady();
 
   assert.equal(recoverCalls, 0);
-  await services.codexAgentChatService.shutdown();
 });
 
 test('ensureReady fails closed and permits retry when project recovery fails', async (context) => {
@@ -64,7 +62,6 @@ test('ensureReady fails closed and permits retry when project recovery fails', a
   );
   await services.ensureReady();
   assert.equal(attempts, 2);
-  await services.codexAgentChatService.shutdown();
 });
 
 test('eager recovery rejects a cache root resolved outside its verified project', async (context) => {

@@ -131,12 +131,6 @@ Prompt Studio 作为覆盖在监听窗口上的同窗口工作台。桌面壳会
 
 数据位置、HTTP 契约和桌面 native 交接安全边界见 [`docs/GALLERY-REVISION.md`](docs/GALLERY-REVISION.md)。
 
-### 2.6 Agent 对话与建议
-
-- 每个项目保存最近一次 Agent 诊断会话、消息和操作建议快照，不与其他项目混用。
-- Agent 只能提出建议，不能自行启动、暂停或刷新任务；用户确认状态必须先成功持久化，随后界面才分派对应动作，并在当前窗口内阻止重复点击。
-- sidecar 重启后仍处于运行态的旧会话会标记为已中断，不会假装仍在后台执行；当前只保留每个项目最新一份会话快照。
-
 ## 3. 运行时架构
 
 ```mermaid
@@ -185,7 +179,7 @@ workspace/
       │  ├─ project.json              # 项目身份与显示名称
       │  └─ state/
       │     ├─ gallery/、image-revisions/
-      │     └─ metrics/、prompt-studio/、agent-chat/
+      │     └─ metrics/、prompt-studio/
       ├─ 剧本/
       ├─ cache/
       │  ├─ .layout.json
@@ -299,7 +293,7 @@ CodeX-Asset-Batch-Tool/
 - `src/ui/services/catalog-adapter.mjs`：基础路由、字段解析和 Catalog 调用。
 - `src/ui/services/route-module-workbench.mjs`：分支草稿、预设导入导出与冲突模型。
 - `src/ui/services/imagegen-handoff-adapter.mjs`：内置 ImageGen 交接状态。
-- `src/ui/services/task-watch-loop.mjs`、`agent-chat-session-state.mjs`、`json-dto-equality.mjs`：任务/Agent 观察收敛；完整 DTO 未发生语义变化时不触发 UI 回调。
+- `src/ui/services/task-watch-loop.mjs`、`json-dto-equality.mjs`：任务观察收敛；完整 DTO 未发生语义变化时不触发 UI 回调。
 - `src/ui/services/workbench-semantic-publication.mjs`、`stage-timing-model.mjs`、`stage-timing-clock.mjs`：工作台业务状态与新鲜度分离、按项目订阅，以及可恢复阶段计时的单时钟叶级发布。
 - `src/ui/services/latest-request-gate.mjs`、`preset-import-state.mjs`：项目/请求代际和基于最新状态的预设导入。
 
@@ -329,7 +323,6 @@ CodeX-Asset-Batch-Tool/
 - `pipeline-task-runner.mjs`、`pipeline-task/continuation.mjs`：任务状态机、服务端续跑决策、阶段后缀规划与执行租约续期。
 - `api-batch-supervisor.mjs`：无限画板 API 批次 job、状态和同项目任务互斥。
 - `codex-agent-worker.mjs`：Codex SDK Agent 调度，也是跨进程执行编号进入统一上下文的唯一信任边界。
-- `codex-agent-chat-session-store.mjs`：项目隔离的 Agent 会话、提案确认和原子快照。
 - `prompt-registry-service.mjs`：Catalog schema、版本、指纹、基础路由和条件修饰器。
 - `prompt-branch-classification.mjs`：候选分支请求、Agent 回执校验和匹配原子写入。
 - `workbench-snapshot.mjs`、`workbench-snapshot/workbook-summary.mjs`：持久进度、活动执行、控制权限和可信工作簿收据的只读投影。
@@ -572,7 +565,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\packaging\build-installer.
 3. `npm run check` 同时执行自动语法发现、服务组合入口导入、领域合同测试、类型检查、前端构建和桌面构建。保留的领域级 `check:*` 是兼容入口并复用自动发现；真实入口与跨模块协议由 import smoke 和测试套件验证。
 4. 生产模块继续遵守 550 行硬上限；接近上限的 coordinator、service、hook 或 runner 必须先按状态机、协议、持久化、分页/查询或执行阶段拆分，再增加功能。不得通过提高门禁上限或把多种职责搬进另一个大文件来绕过检查。
 5. 拆分出的内部模块保持单向依赖：入口负责组合，领域服务负责业务规则，存储/协议模块负责 IO 与校验；UI 组件只能经 hook/adapter 调用本地服务。公共导出、CLI 参数、HTTP DTO 和落盘协议的兼容性必须由回归测试固定。
-6. 当前图库、Agent Chat、视觉规格和 API 图片批次已按上述规则拆为状态机/只读操作/DTO、分页与详情 hook、turn runner、进度 runtime、单项 transition 和 batch workflow。后续功能应扩展对应子模块，不要把职责重新堆回总 service、hook 或脚本入口。
+6. 当前图库、视觉规格和 API 图片批次已按上述规则拆为状态机/只读操作/DTO、分页与详情 hook、进度 runtime、单项 transition 和 batch workflow。后续功能应扩展对应子模块，不要把职责重新堆回总 service、hook 或脚本入口。
 
 ### 8.6 版本发布
 
@@ -623,7 +616,6 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\packaging\build-installer.
 - 在线更新使用公开 Gitea Releases，且只在用户手动点击“检查更新”时联网；没有启动检查或后台静默下载。
 - Codex 内置 ImageGen 仍以 Codex App 任务为执行权来源；Node SDK 不冒充图像生成能力。
 - Infinite Canvas 作业状态只保存在当前 sidecar 内存中；队列和单项进度会落在项目里，但关闭桌面程序后不能承诺恢复原 job ID。
-- Agent 对话当前只保留每个项目最新一份快照；运行中的会话在 sidecar 重启后按中断处理。
 - 本机预设状态有原子文件写入和前端编辑代际保护，但没有跨桌面进程 CAS；桌面单实例限制是默认并发边界。正式共享 Catalog 仍使用 fingerprint CAS。
 - 发行安装包未商业签名，跨机器分发可能触发 SmartScreen。
 - `App.tsx` 只保留应用入口；工作台与 Prompt Studio 已按 feature 放在 `src/ui/features/`，现有布局和动效契约保持不变。

@@ -78,7 +78,6 @@ test('active coordinators keep extension headroom below the general ceiling', as
   const ceilings = new Map([
     ['src/server/gallery-revision-supervisor.mjs', 480],
     ['src/server/gallery-service.mjs', 480],
-    ['src/server/codex-agent-chat-service.mjs', 480],
     ['src/ui/features/gallery/use-gallery.ts', 480],
     ['src/ui/services/gallery-adapter.mjs', 480],
     ['engine/scripts/lib/image-revision/pooled-worker.mjs', 480],
@@ -107,7 +106,6 @@ test('domain partitions do not depend back on their configured facades', async (
     ['src/server/gallery/revision-supervisor-state.mjs', /gallery-revision-supervisor\.mjs/u],
     ['src/server/gallery/service-contracts.mjs', /gallery-service\.mjs/u],
     ['src/server/gallery/service-read-operations.mjs', /gallery-service\.mjs/u],
-    ['src/server/codex-agent-chat/turn-runner.mjs', /codex-agent-chat-service\.mjs/u],
     ['src/ui/features/gallery/use-gallery-asset-pages.ts', /use-gallery(?:\.ts)?["']/u],
     ['src/ui/features/gallery/use-gallery-image-details.ts', /use-gallery(?:\.ts)?["']/u],
     ['src/ui/features/gallery/use-gallery-version-pages.ts', /use-gallery(?:\.ts)?["']/u],
@@ -133,6 +131,27 @@ test('gallery UI remains independent from the workbench feature', async () => {
     violations,
     [],
     `gallery feature imports workbench implementation details: ${violations.join(', ')}`
+  );
+});
+
+test('removed conversational agent surface remains absent from production code and docs', async () => {
+  const paths = [
+    ...await sourceFiles('src'),
+    'engine/scripts/lib/project_storage_layout.json',
+    'README.md',
+    'docs/DESKTOP-BRIDGE.md',
+    'docs/MODULARIZATION-AUDIT.md',
+    'docs/PROJECT-STRUCTURE.md'
+  ];
+  const forbidden = /agent-chat|agentChat|AgentChat|AGENT_CHAT|Agent 对话|Agent 操作建议/iu;
+  const violations = [];
+  for (const relativePath of paths) {
+    if (forbidden.test(await read(relativePath))) violations.push(relativePath);
+  }
+  assert.deepEqual(
+    violations,
+    [],
+    `removed conversational agent feature resurfaced in: ${violations.join(', ')}`
   );
 });
 

@@ -9,7 +9,6 @@ import {
   makeCatalogFingerprint,
   resolvePromptTemplate
 } from '../../engine/scripts/lib/prompt_catalog.mjs';
-import { CodexAgentChatError } from './codex-agent-chat-service.mjs';
 import { CodexRuntimeConfigError } from './codex-runtime-config.mjs';
 import { CodexSdkStatusError } from './codex-sdk-status.mjs';
 import {
@@ -273,8 +272,7 @@ export function createApplicationServer(options = {}) {
         shutdownRequested = true;
         response.once('finish', () => {
           void Promise.allSettled([
-            Promise.resolve(services.taskRunner?.shutdown()),
-            Promise.resolve(services.codexAgentChatService.shutdown())
+            Promise.resolve(services.taskRunner?.shutdown())
           ]).finally(() => {
             server.close(() => {
               Promise.resolve(options.onShutdown?.()).catch(() => undefined);
@@ -304,7 +302,6 @@ export function createApplicationServer(options = {}) {
       const expected = error instanceof HttpError
         || error instanceof ProjectRootIndexError
         || error instanceof PipelineTaskRunnerError
-        || error instanceof CodexAgentChatError
         || error instanceof CodexRuntimeConfigError;
       const status = expected ? error.status : 500;
       const code = expected ? error.code : 'INTERNAL_SERVER_ERROR';
@@ -319,8 +316,7 @@ export function createApplicationServer(options = {}) {
   });
   Object.defineProperty(server, 'shutdownTasks', {
     value: () => Promise.allSettled([
-      Promise.resolve(services.taskRunner?.shutdown()),
-      Promise.resolve(services.codexAgentChatService.shutdown())
+      Promise.resolve(services.taskRunner?.shutdown())
     ]),
     enumerable: false
   });

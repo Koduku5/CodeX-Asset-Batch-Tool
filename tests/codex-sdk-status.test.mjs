@@ -146,15 +146,10 @@ test('Codex authorization route starts the controlled login service', async (con
   assert.equal(starts, 1);
 });
 
-test('Codex Agent chat routes expose local config and project-bound sessions only', async (context) => {
+test('Codex runtime configuration routes use the independent configuration store', async (context) => {
   const runtimeConfig = {
     model: 'gpt-5.6-sol', reasoningEffort: 'xhigh', modelLabel: 'gpt-5.6-sol',
     reasoningEffortLabel: 'xhigh', analysisConcurrency: 3, source: 'local-codex-config'
-  };
-  const session = {
-    sessionId: 'chat-11111111-1111-4111-8111-111111111111', projectId: 'alpha', status: 'running',
-    createdAt: '2026-08-05T00:00:00.000Z', updatedAt: '2026-08-05T00:00:01.000Z',
-    runtimeConfig, messages: [], activities: [], error: null
   };
   const savedRuntimeConfig = {
     model: 'gpt-5.6-terra', reasoningEffort: 'medium', modelLabel: 'gpt-5.6-terra',
@@ -164,16 +159,9 @@ test('Codex Agent chat routes expose local config and project-bound sessions onl
   const server = createPrototypeServer({
     softwareMode: false,
     installationRoot: process.cwd(),
-    codexAgentChatService: {
-      getRuntimeConfig: async () => runtimeConfig,
-      updateRuntimeConfig: async (input) => (calls.push(['update', input]), savedRuntimeConfig),
-      startMessage: async (input) => (calls.push(['start', input]), session),
-      getSession: (input) => (calls.push(['get', input]), session),
-      cancelSession: (input) => (calls.push(['cancel', input]), { ...session, status: 'cancelled' }),
-      confirmProposal: async (input) => (calls.push(['confirm', input]), session),
-      getLatestSession: (input) => (calls.push(['latest', input]), session),
-      forgetLatestSession: (input) => (calls.push(['forget', input]), { ...input, forgotten: true }),
-      shutdown: async () => {}
+    codexRuntimeConfigStore: {
+      get: async () => runtimeConfig,
+      update: async (input) => (calls.push(['update', input]), savedRuntimeConfig)
     }
   });
   server.listen(0, '127.0.0.1');
@@ -191,36 +179,28 @@ test('Codex Agent chat routes expose local config and project-bound sessions onl
     })
   });
   assert.deepEqual((await updateResponse.json()).data, savedRuntimeConfig);
-  const startResponse = await fetch(`${baseUrl}/api/projects/alpha/agent-chat/messages`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ sessionId: null, message: '检查当前状态' })
-  });
-  assert.equal(startResponse.status, 202);
-  assert.equal((await startResponse.json()).data.sessionId, session.sessionId);
-  const latestResponse = await fetch(`${baseUrl}/api/projects/alpha/agent-chat/latest`);
-  assert.equal((await latestResponse.json()).data.sessionId, session.sessionId);
-  await fetch(`${baseUrl}/api/projects/alpha/agent-chat/sessions/${session.sessionId}`);
-  const cancelResponse = await fetch(`${baseUrl}/api/projects/alpha/agent-chat/sessions/${session.sessionId}`, { method: 'DELETE' });
-  assert.equal((await cancelResponse.json()).data.status, 'cancelled');
-  const proposalMessageId = 'message-22222222-2222-4222-8222-222222222222';
-  const confirmationResponse = await fetch(
-    `${baseUrl}/api/projects/alpha/agent-chat/sessions/${session.sessionId}`
-      + `/proposals/${proposalMessageId}/confirmation`,
-    { method: 'PUT' }
-  );
-  assert.equal((await confirmationResponse.json()).data.sessionId, session.sessionId);
-  const forgetResponse = await fetch(`${baseUrl}/api/projects/alpha/agent-chat/latest`, { method: 'DELETE' });
-  assert.equal((await forgetResponse.json()).data.forgotten, true);
   assert.deepEqual(calls, [
-    ['update', { model: 'gpt-5.6-terra', reasoningEffort: 'medium', analysisConcurrency: 6 }],
-    ['start', { projectId: 'alpha', sessionId: null, message: '检查当前状态' }],
-    ['latest', { projectId: 'alpha' }],
-    ['get', { projectId: 'alpha', sessionId: session.sessionId }],
-    ['cancel', { projectId: 'alpha', sessionId: session.sessionId }],
-    ['confirm', { projectId: 'alpha', sessionId: session.sessionId, messageId: proposalMessageId }],
-    ['forget', { projectId: 'alpha' }]
+    ['update', { model: 'gpt-5.6-terra', reasoningEffort: 'medium', analysisConcurrency: 6 }]
   ]);
+});
+
+test('removed project conversation endpoints are no longer exposed', async (context) => {
+  const server = createPrototypeServer({
+    softwareMode: false,
+    installationRoot: process.cwd()
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  context.after(() => new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve())));
+
+  const response = await fetch(
+    `http://127.0.0.1:${server.address().port}/api/projects/example/agent-chat/latest`
+  );
+  assert.equal(response.status, 404);
+  assert.deepEqual(await response.json(), {
+    ok: false,
+    error: { code: 'NOT_FOUND', message: '未知 API 端点' }
+  });
 });
 
 test('Codex status adapter validates the exact public response contract', async () => {

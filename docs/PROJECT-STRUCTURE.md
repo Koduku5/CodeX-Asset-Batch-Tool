@@ -26,8 +26,7 @@
 │     ├─ gallery/
 │     ├─ image-revisions/
 │     ├─ metrics/阶段用时.json
-│     ├─ prompt-studio/prompt-studio-batch-drafts.v1.json
-│     └─ agent-chat/agent-chat-latest.v1.json
+│     └─ prompt-studio/prompt-studio-batch-drafts.v1.json
 ├─ 剧本/
 ├─ cache/
 │  ├─ .layout.json
@@ -70,7 +69,7 @@
 - `assets/` 是随项目保存的制作输入与可复用资源；`输出/` 是面向用户的交付物，两者均不是剧本 Cache。
 - 项目根禁止出现 `scripts/`。执行代码统一来自软件根 `engine/scripts/`；旧项目中的历史脚本副本只在项目空闲、无待恢复事务且路径安全校验通过后删除，否则延后到下一次安全物化。
 
-新代码必须通过固定布局 helper 取得所有者路径。项目内部信封采用独立的 `.ka/layout.json` 版本，不改写 `cache/.layout.json` 的 screenplay layout v3 语义。旧项目根部的 `project.json` 和 `state/` 通过 journal 与暂存目录原子搬入 `.ka/`；旧 layout v1/v2 的剧本数据则只在无活动锁、无待恢复事务的安全点迁入上述领域目录，图库、返修、计时、Prompt Studio 草稿和 Agent 对话最终归入 `.ka/state/`，参考图索引归入 `cache/内置参考图/`。新旧目标同时存在时失败关闭，不猜测覆盖；兼容读取不能演变成第二个写入源。
+新代码必须通过固定布局 helper 取得所有者路径。项目内部信封采用独立的 `.ka/layout.json` 版本，不改写 `cache/.layout.json` 的 screenplay layout v3 语义。旧项目根部的 `project.json` 和 `state/` 通过 journal 与暂存目录原子搬入 `.ka/`；旧 layout v1/v2 的剧本数据则只在无活动锁、无待恢复事务的安全点迁入上述领域目录，图库、返修、计时和 Prompt Studio 草稿最终归入 `.ka/state/`，参考图索引归入 `cache/内置参考图/`。新旧目标同时存在时失败关闭，不猜测覆盖；兼容读取不能演变成第二个写入源。
 
 `元数据/screenplay-manifest.json` 使用独立的 `protocolVersion`、`layoutVersion` 和固定 owner，保存剧本来源文件的名称、大小与 SHA-256，并与 `元数据/阅读进度.json` 在同一个可恢复事务内提交。协议版本控制字段语义，布局版本控制物理目录；两者的来源指纹不一致、manifest 损坏、迁移未完成或未知版本时必须失败关闭。
 
@@ -96,7 +95,7 @@
 - `pipeline_protocol.py` 与 `pipeline_runtime.mjs` 是稳定兼容门面；新增实现进入各自领域模块，不扩大门面。
 - 剧本导入、项目生命周期、分类回滚、视觉规格 staging、pending decisions 和工作簿 delivery transaction 分别拥有独立恢复模块；恢复规则必须与提交协议位于同一领域。
 - Node 服务由 `server.mjs`、`server-services.mjs`、`server-http.mjs` 和 `routes/` 组合；领域服务不得反向依赖 HTTP 路由。
-- 图库 supervisor 状态机位于 `gallery/revision-supervisor-state.mjs`，图库纯契约与只读操作分别位于 `gallery/service-contracts.mjs`、`gallery/service-read-operations.mjs`；Agent Chat 的 SDK turn 生命周期位于 `codex-agent-chat/turn-runner.mjs`。
+- 图库 supervisor 状态机位于 `gallery/revision-supervisor-state.mjs`，图库纯契约与只读操作分别位于 `gallery/service-contracts.mjs`、`gallery/service-read-operations.mjs`。
 - WPF 使用 partial class 按窗口舞台、桥接脚本、API 批次 RPC 和通用 RPC 契约分离；原生互操作只留在桌面层。
 - 桌面在线更新以 `ReleaseUpdater` 为供应商无关门面；配置读取、Gitea API 适配、下载校验与缓存所有权分别放在 `ReleaseUpdater.cs`、`ReleaseUpdater.Gitea.cs`、`ReleaseUpdater.Download.cs` 和 `ReleaseUpdater.Storage.cs`。供应商 URL、令牌或跳转规则不得散落到 UI/协调器。
 - React 根入口不保存业务逻辑；工作台副作用进入 hook/controller，视图进入对应 feature，协议校验进入 service adapter。
