@@ -1,8 +1,10 @@
-"""Compact v2 Observation wire contract.
+"""Internal Observation receipt construction shared by Wire V3.
 
 The model emits only semantic atoms and short visual cues.  Stable screenplay
 text, evidence IDs, explanatory statements and audit wording are rebuilt from
-the packet before the existing v2 receipt validator and store see the data.
+the packet before the canonical receipt validator and store see the data.  This
+module is not an accepted wire contract; only Observation Wire V3 is public to
+new Runs.
 """
 
 from __future__ import annotations
@@ -20,8 +22,8 @@ from .observation_input import (
 )
 
 
-DELTA_V2_SCHEMA_VERSION = 2
-DELTA_V2_CONTRACT = "observation_delta_v2"
+DELTA_CORE_SCHEMA_VERSION = 1
+DELTA_CORE_CONTRACT = "observation_delta_core"
 FORM_RELEVANT_CUE_DIMENSIONS = frozenset({
     "body", "wardrobe", "marking", "stable_state", "silhouette", "material",
     "color", "structure", "wear_configuration", "functional_form", "layout",
@@ -41,7 +43,7 @@ _HONORIFIC_VOCATIVE_RE = re.compile(
 )
 
 
-def observation_delta_v2_schema(packet: object) -> dict[str, Any]:
+def observation_delta_core_schema(packet: object) -> dict[str, Any]:
     """Build the packet-bound, least-privilege Observation output schema.
 
     Deterministic seed keys are exposed only as references.  The only mutable
@@ -50,7 +52,7 @@ def observation_delta_v2_schema(packet: object) -> dict[str, Any]:
     """
 
     schema = deepcopy(json.loads(
-        Path(__file__).with_name("observation-delta-v2-receipt.schema.json")
+        Path(__file__).with_name("observation-delta-core.schema.json")
         .read_text(encoding="utf-8")
     ))
     ledger = build_deterministic_ledger(packet)
@@ -293,11 +295,16 @@ def _deterministic_honorific_aliases(
     return resolved
 
 
-def rehydrate_delta_v2_receipt(wire: dict[str, Any], packet: dict[str, Any]) -> dict[str, Any]:
-    if wire.get("v") != DELTA_V2_SCHEMA_VERSION or wire.get("k") != DELTA_V2_CONTRACT:
-        raise ValueError("unsupported observation delta v2 receipt")
+def rehydrate_delta_core_receipt(
+    wire: dict[str, Any],
+    packet: dict[str, Any],
+    *,
+    scoped_semantic_authority: bool = False,
+) -> dict[str, Any]:
+    if wire.get("v") != DELTA_CORE_SCHEMA_VERSION or wire.get("k") != DELTA_CORE_CONTRACT:
+        raise ValueError("unsupported internal observation delta core")
     if wire.get("p") != packet["packet_id"]:
-        raise ValueError("observation delta v2 packetId mismatch")
+        raise ValueError("observation delta core packetId mismatch")
     by_ordinal, text_by_ordinal = _block_maps(packet)
     references: dict[str, set[int]] = defaultdict(set)
     subjects_by_key: dict[str, dict[str, Any]] = {}
@@ -396,27 +403,33 @@ def rehydrate_delta_v2_receipt(wire: dict[str, Any], packet: dict[str, Any]) -> 
 
             for expected_scene_id, scene_ordinals in ordinals_by_scene.items():
                 evidence_ids = _ids(scene_ordinals, by_ordinal)
-                try:
-                    scene_id = validate_appearance_evidence(
-                        packet,
-                        subject_key=subject_key,
-                        subject_surface=subject_surface,
-                        subject_domain=subject_domain,
-                        presence_mode=appearance["m"],
-                        ordinals=scene_ordinals,
-                    )
-                except ValueError as error:
-                    # The compiler is authoritative about an audio-only block.
-                    # Keeping this atom would create a false visual asset, whereas
-                    # discarding it preserves the identity/world mention.
-                    if "incompatible with compiler visibility" not in str(error):
-                        raise
-                    local_exclusions.append({
-                        "item": f"视觉出现：{subject_key}",
-                        "reason": "引用仅支持声音或非视觉呈现，不能建立视觉 appearance。",
-                        "evidenceBlockIds": evidence_ids,
-                    })
-                    continue
+                if scoped_semantic_authority:
+                    # V3 already validates the Event, Subject and Scene and
+                    # records a DECISIVE assertion.  The broad Block hint is
+                    # advisory in that mode and must not veto Agent semantics.
+                    scene_id = expected_scene_id
+                else:
+                    try:
+                        scene_id = validate_appearance_evidence(
+                            packet,
+                            subject_key=subject_key,
+                            subject_surface=subject_surface,
+                            subject_domain=subject_domain,
+                            presence_mode=appearance["m"],
+                            ordinals=scene_ordinals,
+                        )
+                    except ValueError as error:
+                        # The compiler is authoritative about an audio-only block.
+                        # Keeping this atom would create a false visual asset, whereas
+                        # discarding it preserves the identity/world mention.
+                        if "incompatible with compiler visibility" not in str(error):
+                            raise
+                        local_exclusions.append({
+                            "item": f"视觉出现：{subject_key}",
+                            "reason": "引用仅支持声音或非视觉呈现，不能建立视觉 appearance。",
+                            "evidenceBlockIds": evidence_ids,
+                        })
+                        continue
                 if scene_id != expected_scene_id:
                     raise ValueError("compiler scene partition mismatch")
                 references[subject_key].update(scene_ordinals)
@@ -577,14 +590,15 @@ def rehydrate_delta_v2_receipt(wire: dict[str, Any], packet: dict[str, Any]) -> 
             for row in presences
         ):
             continue
-        validate_appearance_evidence(
-            packet,
-            subject_key=subject_key,
-            subject_surface=seed["name"],
-            subject_domain=seed["domain"],
-            presence_mode="direct",
-            ordinals=seed["evidenceOrdinals"],
-        )
+        if not scoped_semantic_authority:
+            validate_appearance_evidence(
+                packet,
+                subject_key=subject_key,
+                subject_surface=seed["name"],
+                subject_domain=seed["domain"],
+                presence_mode="direct",
+                ordinals=seed["evidenceOrdinals"],
+            )
         presence_counts[subject_key] += 1
         presences.append({
             "presenceKey": f"{subject_key}:p{presence_counts[subject_key]}",

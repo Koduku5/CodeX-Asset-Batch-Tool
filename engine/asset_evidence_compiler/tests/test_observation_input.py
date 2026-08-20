@@ -7,12 +7,13 @@ from pathlib import Path
 
 from jsonschema import Draft202012Validator, ValidationError
 
-from engine.asset_evidence_compiler.observation_delta_v2 import (
-    observation_delta_v2_schema,
-    rehydrate_delta_v2_receipt,
+from engine.asset_evidence_compiler.clause_evidence import compile_packet_semantics
+from engine.asset_evidence_compiler.observation_delta_core import (
+    observation_delta_core_schema,
+    rehydrate_delta_core_receipt,
 )
-from engine.asset_evidence_compiler.observation_delta_v2_prompt import (
-    build_observation_delta_v2_prompt,
+from engine.asset_evidence_compiler.observation_delta_v3_prompt import (
+    build_observation_delta_v3_prompt,
 )
 from engine.asset_evidence_compiler.observation_input import (
     _noun_candidates,
@@ -32,8 +33,8 @@ from engine.asset_evidence_compiler.short_drama_grammar import compile_action_li
 
 def _empty_wire(packet_id: str) -> dict:
     return {
-        "v": 2,
-        "k": "observation_delta_v2",
+        "v": 1,
+        "k": "observation_delta_core",
         "p": packet_id,
         "h": [],
         "y": [],
@@ -103,10 +104,29 @@ class ObservationInputTest(unittest.TestCase):
         self.assertEqual(guard["domain"], "actor")
         self.assertEqual(guard["presenceMode"], "direct")
 
+    def test_action_candidate_offsets_are_always_source_relative(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "offset.md"
+            source.write_text(
+                "第1集\n【码头，夜。】\n人物：沈砚\n△片刻后，沈砚推开铁门。\n",
+                encoding="utf-8",
+            )
+            packet = build_scene_packets(parse_screenplay(source))[0]
+        ledger = build_deterministic_ledger(packet)
+        mention = next(
+            row for row in ledger["candidateMentions"]
+            if "action_subject" in row["typeHints"]
+        )
+        block = packet.block_metadata[mention["blockOrdinal"] - 1]
+        self.assertEqual(
+            block["source_text"][mention["charStart"]:mention["charEnd"]],
+            "沈砚",
+        )
+
     def test_view_covers_every_block_and_indexes_scene_and_speaker(self) -> None:
         packet = self._packet()
         view = build_observation_input_view(packet)
-        self.assertEqual(view["inputViewVersion"], 5)
+        self.assertEqual(view["inputViewVersion"], 6)
         self.assertEqual(len(view["b"]), len(packet.block_ids))
         self.assertEqual({row[0] for row in view["b"]}, set(range(1, len(packet.block_ids) + 1)))
         self.assertEqual(len(view["sc"]), 2)
@@ -117,13 +137,26 @@ class ObservationInputTest(unittest.TestCase):
         self.assertEqual(len(view["z"]), len(build_deterministic_seeds(packet)))
         self.assertTrue(view["cm"])
         self.assertTrue(view["df"])
+        self.assertIn("cl", view)
+        self.assertEqual(view["cv"], 2)
+        self.assertGreaterEqual(len(view["cl"]), len(packet.block_ids))
+        self.assertEqual(len(view["cl"]), len(view["ev"]))
+        self.assertTrue(view["sa"])
 
-        prompt = build_observation_delta_v2_prompt(packet)
-        self.assertIn('"inputViewVersion":5', prompt)
+        ledger = build_deterministic_ledger(packet)
+        semantic = compile_packet_semantics(
+            packet.block_metadata,
+            candidate_mentions=ledger["candidateMentions"],
+        )
+        prompt = build_observation_delta_v3_prompt(
+            packet, semantic=semantic, ledger=ledger,
+        )
+        self.assertIn('"inputViewVersion":6', prompt)
         self.assertIn('"z":', prompt)
         self.assertIn('"df":', prompt)
-        self.assertIn("`o.p[*].b`", prompt)
-        self.assertIn("按场拆成多个 `p` 项", prompt)
+        self.assertIn('"cl":', prompt)
+        self.assertIn("Block 内 Clause/Event/Argument/Assertion", prompt)
+        self.assertIn("`o.p[*].e`", prompt)
         self.assertNotIn("EP001-S001-B0001", prompt)
 
     def test_action_fact_ledger_is_materialized_without_an_agent_receipt(self) -> None:
@@ -145,7 +178,7 @@ class ObservationInputTest(unittest.TestCase):
             "text": packet.text, "structure_hints": list(packet.structure_hints),
             "block_metadata": list(packet.block_metadata), "scene_metadata": list(packet.scene_metadata),
         }
-        receipt = rehydrate_delta_v2_receipt(_empty_wire(packet.packet_id), packet_dict)
+        receipt = rehydrate_delta_core_receipt(_empty_wire(packet.packet_id), packet_dict)
         self.assertIn(object_seed["key"], {row["subjectKey"] for row in receipt["subjects"]})
         self.assertTrue(any(
             row["predicate"] == "transfers_or_places"
@@ -178,7 +211,7 @@ class ObservationInputTest(unittest.TestCase):
             "text": packet.text, "structure_hints": list(packet.structure_hints),
             "block_metadata": list(packet.block_metadata), "scene_metadata": list(packet.scene_metadata),
         }
-        receipt = rehydrate_delta_v2_receipt(_empty_wire(packet.packet_id), packet_dict)
+        receipt = rehydrate_delta_core_receipt(_empty_wire(packet.packet_id), packet_dict)
         self.assertNotIn("夜航局通缉告示", [
             row["preferredSurface"] for row in receipt["subjects"]
         ])
@@ -210,7 +243,7 @@ class ObservationInputTest(unittest.TestCase):
             "k": "f1", "t": "identity", "s": old_zhou["key"],
             "p": "warns", "b": old_zhou["evidenceOrdinals"],
         }]
-        receipt = rehydrate_delta_v2_receipt(wire, packet_dict)
+        receipt = rehydrate_delta_core_receipt(wire, packet_dict)
         validate_observation_receipt(receipt, packet_dict)
         subjects = {row["preferredSurface"]: row for row in receipt["subjects"]}
         self.assertIn("老周", subjects)
@@ -265,7 +298,7 @@ class ObservationInputTest(unittest.TestCase):
             "block_metadata": list(packet.block_metadata),
             "scene_metadata": list(packet.scene_metadata),
         }
-        receipt = rehydrate_delta_v2_receipt(_empty_wire(packet.packet_id), packet_dict)
+        receipt = rehydrate_delta_core_receipt(_empty_wire(packet.packet_id), packet_dict)
         validate_observation_receipt(receipt, packet_dict)
         member_relations = [
             row for row in receipt["relations"] if row["predicate"] == "member_of"
@@ -373,7 +406,7 @@ class ObservationInputTest(unittest.TestCase):
         wire["y"] = [{
             "k": seed["key"], "c": "character", "b": seed["evidenceOrdinals"],
         }]
-        receipt = rehydrate_delta_v2_receipt(wire, packet_dict)
+        receipt = rehydrate_delta_core_receipt(wire, packet_dict)
         matching = [row for row in receipt["subjects"] if row["preferredSurface"] == "林墨"]
         self.assertEqual(len(matching), 1)
         self.assertEqual(matching[0]["sourceCategory"], "character")
@@ -405,7 +438,7 @@ class ObservationInputTest(unittest.TestCase):
                 "m": [ordinal], "p": [],
             },
         ]
-        receipt = rehydrate_delta_v2_receipt(wire, packet_dict)
+        receipt = rehydrate_delta_core_receipt(wire, packet_dict)
         subject = next(row for row in receipt["subjects"] if row["subjectKey"] == seed["key"])
         self.assertEqual([row["text"] for row in subject["aliases"]], ["小林"])
         self.assertEqual([row["text"] for row in subject["identityAnchors"]], ["门已经开了"])
@@ -429,9 +462,9 @@ class ObservationInputTest(unittest.TestCase):
             "a": [], "i": [], "m": seed["evidenceOrdinals"], "p": [],
         }]
         with self.assertRaises(ValidationError):
-            Draft202012Validator(observation_delta_v2_schema(packet_dict)).validate(illegal)
+            Draft202012Validator(observation_delta_core_schema(packet_dict)).validate(illegal)
         with self.assertRaisesRegex(ValueError, "reserved seed key"):
-            rehydrate_delta_v2_receipt(illegal, packet_dict)
+            rehydrate_delta_core_receipt(illegal, packet_dict)
 
     def test_new_subject_cannot_duplicate_a_deterministic_candidate(self) -> None:
         packet = self._packet()
@@ -448,7 +481,7 @@ class ObservationInputTest(unittest.TestCase):
             "a": [], "i": [], "m": lin_mo["evidenceOrdinals"], "p": [],
         }]
         with self.assertRaisesRegex(ValueError, "duplicates deterministic seed"):
-            rehydrate_delta_v2_receipt(duplicate, packet_dict)
+            rehydrate_delta_core_receipt(duplicate, packet_dict)
 
     def test_visual_cue_dimension_controls_form_relevance_and_is_rehydrated(self) -> None:
         packet = self._packet()
@@ -477,8 +510,8 @@ class ObservationInputTest(unittest.TestCase):
                 }],
             }],
         }]
-        Draft202012Validator(observation_delta_v2_schema(packet_dict)).validate(wire)
-        receipt = rehydrate_delta_v2_receipt(wire, packet_dict)
+        Draft202012Validator(observation_delta_core_schema(packet_dict)).validate(wire)
+        receipt = rehydrate_delta_core_receipt(wire, packet_dict)
         validate_observation_receipt(receipt, packet_dict)
         presence = next(row for row in receipt["presences"] if row["visualFacts"])
         self.assertEqual(
@@ -494,7 +527,7 @@ class ObservationInputTest(unittest.TestCase):
         )
         contextual = deepcopy(wire)
         contextual["h"][0]["p"][0]["q"][0]["d"] = "interaction"
-        contextual_receipt = rehydrate_delta_v2_receipt(contextual, packet_dict)
+        contextual_receipt = rehydrate_delta_core_receipt(contextual, packet_dict)
         validate_observation_receipt(contextual_receipt, packet_dict)
         contextual_presence = next(
             row for row in contextual_receipt["presences"] if row["visualFacts"]
@@ -503,7 +536,7 @@ class ObservationInputTest(unittest.TestCase):
         invalid = deepcopy(wire)
         invalid["h"][0]["p"][0]["q"][0]["d"] = "made_up_dimension"
         with self.assertRaises(ValidationError):
-            Draft202012Validator(observation_delta_v2_schema(packet_dict)).validate(invalid)
+            Draft202012Validator(observation_delta_core_schema(packet_dict)).validate(invalid)
 
     def test_shared_event_salutation_is_audited_but_not_accepted_as_stable_alias(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -541,7 +574,7 @@ class ObservationInputTest(unittest.TestCase):
             "a": [{"t": "鸦先生", "b": alias_evidence}],
             "i": [], "m": man_seed["evidenceOrdinals"], "p": [],
         }]
-        receipt = rehydrate_delta_v2_receipt(wire, packet_dict)
+        receipt = rehydrate_delta_core_receipt(wire, packet_dict)
         man = next(row for row in receipt["subjects"] if row["subjectKey"] == man_seed["key"])
         self.assertEqual(man["aliases"], [])
         self.assertEqual(receipt["exclusions"][0]["item"], "别名：鸦先生")
@@ -586,7 +619,7 @@ class ObservationInputTest(unittest.TestCase):
                 "i": [], "m": shen["evidenceOrdinals"], "p": [],
             },
         ]
-        receipt = rehydrate_delta_v2_receipt(wire, packet_dict)
+        receipt = rehydrate_delta_core_receipt(wire, packet_dict)
         by_key = {row["subjectKey"]: row for row in receipt["subjects"]}
         self.assertEqual(by_key[zhou["key"]]["aliases"], [])
         self.assertEqual(by_key[shen["key"]]["aliases"][0]["text"], "灰雀")
@@ -628,7 +661,7 @@ class ObservationInputTest(unittest.TestCase):
             "k": "new_zero_point_lens", "d": "object", "c": "prop",
             "n": "零点镜片", "a": [], "i": [], "m": [dialogue], "p": [],
         }]
-        receipt = rehydrate_delta_v2_receipt(wire, packet_dict)
+        receipt = rehydrate_delta_core_receipt(wire, packet_dict)
         subject = next(row for row in receipt["subjects"] if row["subjectKey"] == su_qi["key"])
         self.assertEqual(subject["aliases"], [])
         self.assertIn("非人物主体名", receipt["exclusions"][0]["reason"])
@@ -650,7 +683,7 @@ class ObservationInputTest(unittest.TestCase):
             "text": packet.text, "structure_hints": list(packet.structure_hints),
             "block_metadata": list(packet.block_metadata), "scene_metadata": list(packet.scene_metadata),
         }
-        receipt = rehydrate_delta_v2_receipt(_empty_wire(packet.packet_id), packet_dict)
+        receipt = rehydrate_delta_core_receipt(_empty_wire(packet.packet_id), packet_dict)
         validate_observation_receipt(receipt, packet_dict)
         shen = next(row for row in receipt["subjects"] if row["preferredSurface"] == "沈砚")
         su = next(row for row in receipt["subjects"] if row["preferredSurface"] == "苏绮")
@@ -676,7 +709,7 @@ class ObservationInputTest(unittest.TestCase):
             "text": packet.text, "structure_hints": list(packet.structure_hints),
             "block_metadata": list(packet.block_metadata), "scene_metadata": list(packet.scene_metadata),
         }
-        receipt = rehydrate_delta_v2_receipt(_empty_wire(packet.packet_id), packet_dict)
+        receipt = rehydrate_delta_core_receipt(_empty_wire(packet.packet_id), packet_dict)
         by_surface = {row["preferredSurface"]: row for row in receipt["subjects"]}
         self.assertEqual(by_surface["沈砚"]["aliases"], [])
         self.assertEqual(by_surface["沈舟"]["aliases"], [])
@@ -710,8 +743,8 @@ class ObservationInputTest(unittest.TestCase):
             {"s": actor["key"], "c": "minor_transient", "b": actor["evidenceOrdinals"]},
             {"s": actor["key"], "c": "minor_transient", "b": actor["evidenceOrdinals"]},
         ]
-        Draft202012Validator(observation_delta_v2_schema(packet_dict)).validate(wire)
-        receipt = rehydrate_delta_v2_receipt(wire, packet_dict)
+        Draft202012Validator(observation_delta_core_schema(packet_dict)).validate(wire)
+        receipt = rehydrate_delta_core_receipt(wire, packet_dict)
         self.assertEqual([row["factKey"] for row in receipt["facts"]][-2:], ["wire:fact:1", "wire:fact:2"])
         self.assertEqual(
             [row["relationKey"] for row in receipt["relations"]][-2:],
@@ -721,7 +754,7 @@ class ObservationInputTest(unittest.TestCase):
         invalid = deepcopy(wire)
         invalid["f"][0]["k"] = "matching_fields"
         with self.assertRaises(ValidationError):
-            Draft202012Validator(observation_delta_v2_schema(packet_dict)).validate(invalid)
+            Draft202012Validator(observation_delta_core_schema(packet_dict)).validate(invalid)
 
     def test_structured_schema_rejects_literal_subject_names_and_values(self) -> None:
         packet = self._packet()
@@ -735,7 +768,7 @@ class ObservationInputTest(unittest.TestCase):
             "block_metadata": list(packet.block_metadata),
             "scene_metadata": list(packet.scene_metadata),
         }
-        schema = observation_delta_v2_schema(packet_dict)
+        schema = observation_delta_core_schema(packet_dict)
         invalid = _empty_wire(packet.packet_id)
         invalid["f"] = [{"t": "identity", "s": "夜航局第七信使", "p": "former_role", "b": [1]}]
         with self.assertRaises(ValidationError):
@@ -789,7 +822,7 @@ class ObservationInputTest(unittest.TestCase):
                 }],
             }],
         }]
-        receipt = rehydrate_delta_v2_receipt(cross_scene, packet_dict)
+        receipt = rehydrate_delta_core_receipt(cross_scene, packet_dict)
         presences = [
             row for row in receipt["presences"] if row["subjectKey"] == "new_key"
         ]
@@ -805,7 +838,7 @@ class ObservationInputTest(unittest.TestCase):
             "a": [], "i": [], "m": [second_scene_audio],
             "p": [{"b": [second_scene_audio], "m": "direct", "q": []}],
         }]
-        receipt = rehydrate_delta_v2_receipt(audio_only, packet_dict)
+        receipt = rehydrate_delta_core_receipt(audio_only, packet_dict)
         self.assertFalse(any(
             row["subjectKey"] == "new_steps" for row in receipt["presences"]
         ))
@@ -861,8 +894,8 @@ class ObservationInputTest(unittest.TestCase):
                 "p": [{"b": [action_ordinal], "m": "direct", "q": []}],
             },
         ]
-        Draft202012Validator(observation_delta_v2_schema(packet_dict)).validate(wire)
-        receipt = rehydrate_delta_v2_receipt(wire, packet_dict)
+        Draft202012Validator(observation_delta_core_schema(packet_dict)).validate(wire)
+        receipt = rehydrate_delta_core_receipt(wire, packet_dict)
         validate_observation_receipt(receipt, packet_dict)
 
         visible_subjects = {row["subjectKey"] for row in receipt["presences"]}
@@ -912,7 +945,7 @@ class ObservationInputTest(unittest.TestCase):
                 "p": [{"b": [audio_action], "m": "direct", "q": []}],
             },
         ]
-        receipt = rehydrate_delta_v2_receipt(carrier, packet_dict)
+        receipt = rehydrate_delta_core_receipt(carrier, packet_dict)
         validate_observation_receipt(receipt, packet_dict)
         self.assertEqual(
             {subject["preferredSurface"] for subject in receipt["subjects"]} & {"手机", "门"},
@@ -925,7 +958,7 @@ class ObservationInputTest(unittest.TestCase):
             "a": [], "i": [], "m": [media_action],
             "p": [{"b": [media_action], "m": "direct", "q": []}],
         }]
-        receipt = rehydrate_delta_v2_receipt(media_actor, packet_dict)
+        receipt = rehydrate_delta_core_receipt(media_actor, packet_dict)
         self.assertFalse(any(
             row["subjectKey"] == "new_poster_person" for row in receipt["presences"]
         ))

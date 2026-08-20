@@ -330,7 +330,10 @@ def materialize_forms(
         ]:
             connection.execute(f"DELETE FROM {table} WHERE run_id = ?", [run_id])
         connection.executemany(
-            "INSERT INTO forms VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO forms "
+            "(run_id, entity_id, form_id, label, form_kind, "
+            "requires_separate_production_asset, visual_facts, evidence_block_ids, "
+            "solver_version) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             [(
                 run_id,
                 form["entityId"],
@@ -344,7 +347,8 @@ def materialize_forms(
             ) for form in forms],
         )
         connection.executemany(
-            "INSERT INTO form_evidence_links VALUES (?, ?, ?)",
+            "INSERT INTO form_evidence_links "
+            "(run_id, form_id, appearance_id) VALUES (?, ?, ?)",
             [
                 (run_id, form["formId"], appearance_id)
                 for form in forms
@@ -352,7 +356,9 @@ def materialize_forms(
             ],
         )
         connection.executemany(
-            "INSERT INTO form_memberships VALUES (?, ?, ?, ?, ?)",
+            "INSERT INTO form_memberships "
+            "(run_id, entity_id, form_id, appearance_id, solver_version) "
+            "VALUES (?, ?, ?, ?, ?)",
             [
                 (run_id, entity_id, form_id, appearance_id, solver_version)
                 for appearance_id, (entity_id, form_id) in sorted(
@@ -362,7 +368,9 @@ def materialize_forms(
         )
         if transitions:
             connection.executemany(
-                "INSERT INTO form_transitions VALUES (?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO form_transitions "
+                "(run_id, entity_id, event_id, from_form_id, to_form_id, "
+                "production_impact, evidence_block_ids) VALUES (?, ?, ?, ?, ?, ?, ?)",
                 [(
                     run_id,
                     row["entityId"],
@@ -375,12 +383,14 @@ def materialize_forms(
             )
         if adjudication_rows:
             connection.executemany(
-                "INSERT INTO visual_adjudications VALUES (?, ?, ?, ?)",
+                "INSERT INTO visual_adjudications "
+                "(run_id, case_id, entity_id, payload) VALUES (?, ?, ?, ?)",
                 adjudication_rows,
             )
         if human_rows:
             connection.executemany(
-                "INSERT INTO visual_human_components VALUES (?, ?, ?)",
+                "INSERT INTO visual_human_components "
+                "(run_id, case_id, unresolved) VALUES (?, ?, ?)",
                 human_rows,
             )
         connection.execute("COMMIT")

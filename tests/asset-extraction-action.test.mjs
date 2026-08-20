@@ -182,7 +182,7 @@ test('new extraction action fails closed on an invalid receipt without a repair 
 test('new extraction action replays one exact durable receipt before any Agent call', async () => {
   const cachedReceipt = {
     inputSha256: 'a'.repeat(64),
-    receipt: { k: 'observation_delta_v2', v: 2 },
+    receipt: { k: 'observation_delta_v3', v: 3 },
     timing: { agentSeconds: 42, retryCount: 0 }
   };
   const observation = [{ ...descriptor('EP004-P001'), cachedReceipt }];
@@ -278,10 +278,12 @@ test('new extraction action aborts a hung item at the per-item deadline and keep
   )));
 });
 
-test('v4-shadow action sends a shadow publish payload, marks its result, and shuts down', async () => {
+test('v4-shadow action sends a shadow publish payload, records Wire V3, and shuts down', async () => {
   const calls = [];
   let publishCall = null;
-  const runAssetEngine = async ({ command, stage, payload, assetEngineVersion }) => {
+  const runAssetEngine = async ({
+    command, stage, payload, assetEngineVersion
+  }) => {
     calls.push(`${command}:${stage ?? ''}`);
     assert.equal(assetEngineVersion, 'v4-shadow');
     let result;
@@ -323,6 +325,11 @@ test('v4-shadow action sends a shadow publish payload, marks its result, and shu
   assert.equal(result.completed, true);
   assert.equal(result.shadow, true);
   assert.equal(result.assetEngineVersion, 'v4-shadow');
+  assert.equal(result.observationInputViewVersion, 6);
+  assert.equal(result.observationWireVersion, 3);
+  assert.equal(result.clauseEvidenceVersion, 2);
+  assert.equal(result.semanticSchemaVersion, 1);
+  assert.equal(result.semanticResolverVersion, 1);
   assert.match(result.summary, /未正式发布/u);
   assert.deepEqual(publishCall, {
     payload: { mode: 'shadow' },

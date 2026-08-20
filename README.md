@@ -37,7 +37,7 @@ KA Asset Batch 是面向剧本资产生产的 Windows 桌面软件。它把项�
 
 1. 新建项目，或把 `.txt` / `.md` / `.docx` 剧本拖入监听页；拖入剧本会建立项目并保存原始剧本。
 2. 启动或继续任务后，监听页依次显示剧本切分、剧本分析累计、世界观总览、资产设定、Excel 制表和资产生成状态。继续任务由服务端从当前可信阶段规划剩余步骤；例如已经进入 Excel 阶段时只执行正式校验和制表，不会重新切分剧本或生成资产设定。
-3. “剧本切分”由新确定性编译器建立集、场、动作、对白、说话人、可见性和稳定证据编号；“资产分析”以 Wire V2 并发提取高召回事实，随后在本地证据仓库完成跨集实体、视觉形态、制作资格、组件级人工确认和正式累计发布。页面阶段及五类累计 JSON 不变，现有世界观、视觉规格、Excel、注册资产和出图队列继续直接消费。完整分工见 [剧本到正式累计资产](docs/SCREENPLAY-TO-CUMULATIVE-ASSETS.md)。
+3. “剧本切分”由确定性编译器建立 Episode/Scene/Block 与稳定证据编号，并在 Block 内无损编译 Clause/Event/Argument；“资产分析”以唯一的 Clause-Scoped Wire V3 让 Agent 并发判断开放语义，再由本地 Resolver 统一仲裁 Assertion，随后完成跨集实体、视觉形态、制作资格、组件级人工确认和正式累计发布。页面阶段及五类累计 JSON 不变，现有世界观、视觉规格、Excel、注册资产和出图队列继续直接消费。完整分工见 [剧本到正式累计资产](docs/SCREENPLAY-TO-CUMULATIVE-ASSETS.md)。
 4. 每个项目拥有独立剧本、Cache、输出、队列和锁；切换当前项目或打开 Prompt Studio 不会停止后台任务，项目卡片会继续跟踪阶段切换和实际耗时。
 5. 打开“批量出图 / Prompt Studio”，选择制作风格、资产类别、出图限制、后端和各类别参考图。
 6. Prompt Studio 根据基础路由、参考图修饰器和 Agent 命中的条件分支生成最终 Prompt 与队列。
@@ -253,7 +253,7 @@ CodeX-Asset-Batch-Tool/
 │     └─ pipeline/              # 切分、汇总、制表、队列和进度动作
 ├─ skills/                      # 软件运行时内置的四套公共 Skill
 │  ├─ .agents/skills/
-│  │  ├─ ka-episode-asset-analysis/ # Wire V2 高召回事实观察规则
+│  │  ├─ ka-episode-asset-analysis/ # Clause-Scoped Wire V3 高召回事实观察规则
 │  │  ├─ ka-world-overview-synthesis/ # 稳定世界观事实的分页汇总与一次修订
 │  │  └─ ka-asset-visual-specs/ # SDK 原生发现并显式调用的单资产视觉规格装填
 │  └─ registry.json             # 生产 Skill 的统一入口、revision 与内容指纹

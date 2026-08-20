@@ -11,10 +11,11 @@ export const assetEnginePolicy = (value = DEFAULT_ASSET_ENGINE_VERSION) => {
   if (!isAssetEngineVersion(value)) {
     throw new TypeError('assetEngineVersion must be v3, v4-shadow, or v4');
   }
-  // `v3` names the current compatibility coordinator path: one Python
+  // `v3` names the current one-shot coordinator path: one Python
   // process per operation with normal publication. The repository no longer
   // contains a byte-identical copy of the removed historical V3 engine, so
-  // this switch must never be described as selecting that deleted runtime.
+  // this process/publication switch must never be described as an
+  // Observation Wire compatibility selector.
   return Object.freeze({
     version: value,
     resident: value !== 'v3',

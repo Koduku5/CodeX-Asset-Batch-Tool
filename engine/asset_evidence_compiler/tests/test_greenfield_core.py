@@ -31,7 +31,6 @@ from engine.asset_evidence_compiler.prototype import run_prototype
 from engine.asset_evidence_compiler.receipt_validation import validate_observation_receipt
 from engine.asset_evidence_compiler.ingestion import ingest_receipt
 from engine.asset_evidence_compiler.entity_materialization import _canonical_surface
-from engine.asset_evidence_compiler.observation_prompt import build_observation_prompt
 from engine.asset_evidence_compiler.rule_snapshot import snapshot_rule_sources
 from engine.asset_evidence_compiler.screenplay_parser import (
     build_scene_packets,
@@ -384,9 +383,6 @@ class GreenfieldCoreTest(unittest.TestCase):
         packets = build_scene_packets(document, max_characters=1000)
         self.assertEqual([packet.episode for packet in packets], [1, 2])
         self.assertIn("EP001-S001-B0002", packets[0].text)
-        prompt = build_observation_prompt(packets[0])
-        self.assertIn('engineMode: evidence_observation', prompt)
-        self.assertIn('requiresIndependentReference` 一律为 false', prompt)
 
     def test_receipt_validation_rejects_mentioned_asset_creation(self) -> None:
         packet = {

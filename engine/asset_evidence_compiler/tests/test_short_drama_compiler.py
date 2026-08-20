@@ -6,10 +6,12 @@ from pathlib import Path
 
 from docx import Document
 
+from engine.asset_evidence_compiler.clause_evidence import compile_packet_semantics
 from engine.asset_evidence_compiler.ingestion import _packet_blocks
-from engine.asset_evidence_compiler.observation_delta_v2_prompt import (
-    build_observation_delta_v2_prompt,
+from engine.asset_evidence_compiler.observation_delta_v3_prompt import (
+    build_observation_delta_v3_prompt,
 )
+from engine.asset_evidence_compiler.observation_input import build_deterministic_ledger
 from engine.asset_evidence_compiler.parse_cli import _episode_numbering
 from engine.asset_evidence_compiler.screenplay_parser import (
     build_scene_packets,
@@ -131,7 +133,14 @@ class ShortDramaCompilerTest(unittest.TestCase):
         self.assertEqual(hint_by_block[3]["v"], "declared_not_visible")
         self.assertEqual(hint_by_block[4]["v"], "direct_visual")
         self.assertEqual(hint_by_block[5]["v"], "audio_only")
-        self.assertIn('"h"', build_observation_delta_v2_prompt(packet))
+        ledger = build_deterministic_ledger(packet)
+        semantic = compile_packet_semantics(
+            packet.block_metadata,
+            candidate_mentions=ledger["candidateMentions"],
+        )
+        self.assertIn('"h"', build_observation_delta_v3_prompt(
+            packet, semantic=semantic, ledger=ledger,
+        ))
 
         rows = _packet_blocks({
             "episode": packet.episode,

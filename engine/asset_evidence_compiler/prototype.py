@@ -149,7 +149,9 @@ def run_prototype(run_directory: Path) -> dict[str, object]:
         "B2": "ENTITY_SU_QI",
     }
     connection.executemany(
-        "INSERT INTO prototype_subjects VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO prototype_subjects "
+        "(subject_id, normalized_surface, aliases, identity_anchors, relation_anchors, "
+        "domain, episode, scene_id, gold_entity_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
         [
             (
                 subject.subject_id,
@@ -276,4 +278,3 @@ def main() -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
-

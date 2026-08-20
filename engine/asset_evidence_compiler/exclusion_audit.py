@@ -240,7 +240,11 @@ def apply_exclusion_promotions(
         connection.execute("BEGIN TRANSACTION")
         try:
             connection.execute(
-                "INSERT INTO local_subjects VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO local_subjects "
+                "(subject_id, packet_id, episode, scene_id, domain, surface, "
+                "normalized_surface, aliases, identity_anchors, relation_anchors, "
+                "evidence_block_ids, source_category, attributes, commit_seq) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 [
                     subject_id,
                     packet_id,
@@ -259,7 +263,11 @@ def apply_exclusion_promotions(
                 ],
             )
             connection.execute(
-                "INSERT INTO appearances VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO appearances "
+                "(appearance_id, subject_id, episode, scene_id, order_in_episode, "
+                "presence_mode, requires_independent_reference, production_reason, "
+                "visual_facts, evidence_block_ids, commit_seq) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 [
                     appearance_id,
                     subject_id,
@@ -275,7 +283,9 @@ def apply_exclusion_promotions(
                 ],
             )
             connection.execute(
-                "INSERT INTO exclusion_promotions VALUES (?, ?, ?, ?, ?, ?)",
+                "INSERT INTO exclusion_promotions "
+                "(promotion_id, exclusion_id, subject_id, appearance_id, payload, commit_seq) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
                 [
                     promotion_id,
                     promotion["exclusionId"],

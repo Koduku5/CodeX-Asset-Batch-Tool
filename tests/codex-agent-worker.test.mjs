@@ -141,6 +141,7 @@ test('worker CLI defaults to v3 with Cache-First off and rejects ambiguous inter
     runAction: async () => { actionCalls += 1; }
   }), (error) => error?.code === 'INVALID_WORKER_INPUT');
   assert.equal(actionCalls, 0);
+
 });
 
 test('worker CLI binds every fixed action to the authorizing lease action and phase', async () => {
@@ -326,7 +327,7 @@ test('strict Observation threads only permit the native episode Skill bundle rea
             assert.match(taskPrompt, /不要执行任何命令、调用工具/u);
             assert.match(taskPrompt, /\n\nuse 当前任务已装填的原生 Skill test\n\n<native-skill-resources-json>/u);
             assert.doesNotMatch(taskPrompt, /\$ka-episode-asset-analysis/u);
-            assert.match(taskPrompt, /# 剧本资产事实观察（Wire V2）/u);
+  assert.match(taskPrompt, /# 剧本资产事实观察（Wire V3）/u);
             assert.match(taskPrompt, /references\/compiler-observation-contract\.md/u);
             assert.match(taskPrompt, /references\/observation-category-ontology\.md/u);
             assert.doesNotMatch(

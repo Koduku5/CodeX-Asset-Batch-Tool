@@ -255,7 +255,9 @@ def derive_covisible_actor_constraints(store: EvidenceStore) -> list[HardConstra
         constrained_pairs.add(pair)
     for constraint in constraints:
         store.connection.execute(
-            "INSERT OR REPLACE INTO hard_constraints VALUES (?, ?, ?, ?, ?, ?)",
+            "INSERT OR REPLACE INTO hard_constraints "
+            "(constraint_id, left_id, right_id, kind, reason, evidence_block_ids) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
             [
                 _constraint_id(
                     constraint.left_id,
@@ -638,7 +640,9 @@ def build_resolution_components(
             constraints.append(constraint)
             constrained_pairs[pair] = constraint.kind
             store.connection.execute(
-                "INSERT OR REPLACE INTO hard_constraints VALUES (?, ?, ?, ?, ?, ?)",
+                "INSERT OR REPLACE INTO hard_constraints "
+                "(constraint_id, left_id, right_id, kind, reason, evidence_block_ids) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
                 [
                     _constraint_id(pair[0], pair[1], constraint.kind.value),
                     pair[0], pair[1], constraint.kind.value,

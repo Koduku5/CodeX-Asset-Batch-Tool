@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Asset Evidence Compiler observation receipt",
+  "title": "Asset Evidence Compiler private expanded observation receipt",
   "type": "object",
   "additionalProperties": false,
   "required": [
