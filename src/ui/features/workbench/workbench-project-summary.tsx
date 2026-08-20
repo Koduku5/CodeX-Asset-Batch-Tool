@@ -9,18 +9,13 @@ import {
 } from "lucide-react"
 
 import { Card, CardContent } from "@/components/ui/card"
-import {
-  ASSETS,
-} from "@/features/workbench/workbench-constants"
-import {
-  SectionHeading,
-} from "@/features/workbench/workbench-primitives"
+import { SectionHeading } from "@/components/ui/feature-primitives"
+import { preloadPromptStudioDrawer } from "@/features/prompt-studio/prompt-studio-loader"
 import {
   formatCount,
 } from "@/features/workbench/workbench-utils"
-import {
-  type JsonRecord,
-} from "@/features/workbench/workbench-types"
+import type { JsonRecord } from "@/lib/app-types"
+import { ASSETS } from "@/lib/asset-catalog"
 
 export function PendingAssetBanner({ count, projectAvailable, open }: {
   count: number
@@ -77,6 +72,8 @@ export function PromptStudioLauncher({
       ref={buttonRef}
       type="button"
       onClick={toggle}
+      onPointerEnter={preloadPromptStudioDrawer}
+      onFocus={preloadPromptStudioDrawer}
       disabled={Boolean(activeProject && pendingAssetCount > 0)}
       aria-expanded={drawerOpen}
       aria-controls="prompt-studio-drawer"

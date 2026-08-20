@@ -56,7 +56,7 @@ test('automatic Node syntax discovery covers every source module', async () => {
     'src/server/codex-agent/asset-engine-version.mjs',
     'src/server/gallery/index-cache.mjs',
     'src/server/storage/atomic-json-file.mjs',
-    'src/ui/features/prompt-studio/template-drafts.mjs',
+    'src/ui/features/prompt-studio/templates/template-drafts.mjs',
     'tools/check-codex-runtime.mjs'
   ]) {
     assert.ok(discovered.includes(required), `automatic syntax scan omitted ${required}`);

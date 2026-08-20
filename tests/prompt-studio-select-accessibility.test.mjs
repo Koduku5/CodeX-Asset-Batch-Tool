@@ -2,26 +2,26 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 
-const promptStudioPath = new URL('../src/ui/features/prompt-studio/', import.meta.url)
+const featurePath = new URL('../src/ui/features/', import.meta.url)
 
-async function readSource(fileName) {
-  return readFile(new URL(fileName, promptStudioPath), 'utf8')
+async function readSource(relativePath) {
+  return readFile(new URL(relativePath, featurePath), 'utf8')
 }
 
 function selectTriggers(source) {
   return [...source.matchAll(/<SelectTrigger\b([^>]*)>/gu)].map((match) => match[1])
 }
 
-test('Prompt Studio select triggers expose stable accessible names', async () => {
+test('Prompt Studio and Generation select triggers expose stable accessible names', async () => {
   const expectedLabelsByFile = new Map([
-    ['batch-api-workspace.tsx', ['目标项目', '生图模型', '画面比例', '图片尺寸']],
-    ['batch-backend-selector.tsx', ['出图后端']],
-    ['batch-builtin-workspace.tsx', ['参考图方式']],
-    ['batch-studio-toolbar.tsx', ['制作风格', '内置 ImageGen 并发会话', '出图限制数量']],
-    ['route-classification-workspace.tsx', ['制作风格', '资产类型', '参考图方式', '模拟判断结果']],
-    ['route-module-settings.tsx', ['资产类型', '多个分支都合适时']],
-    ['template-studio.tsx', ['制作风格', '资产类型', '参考图方式']],
-    ['validation-studio.tsx', ['制作风格', '资产类型', '参考图方式']],
+    ['generation/backends/api-generation-workspace.tsx', ['目标项目', '生图模型', '画面比例', '图片尺寸']],
+    ['generation/backends/generation-backend-selector.tsx', ['出图后端']],
+    ['generation/configuration/builtin-generation-workspace.tsx', ['参考图方式']],
+    ['generation/controls/generation-toolbar.tsx', ['制作风格', '内置 ImageGen 并发会话', '出图限制数量']],
+    ['prompt-studio/routes/route-classification-workspace.tsx', ['制作风格', '资产类型', '参考图方式', '模拟判断结果']],
+    ['prompt-studio/routes/route-module-settings.tsx', ['资产类型', '多个分支都合适时']],
+    ['prompt-studio/templates/template-studio.tsx', ['制作风格', '资产类型', '参考图方式']],
+    ['prompt-studio/validation/validation-studio.tsx', ['制作风格', '资产类型', '参考图方式']],
   ])
 
   for (const [fileName, expectedLabels] of expectedLabelsByFile) {
@@ -38,7 +38,7 @@ test('Prompt Studio select triggers expose stable accessible names', async () =>
 })
 
 test('route operation selects include their row number in the accessible name', async () => {
-  const source = await readSource('route-operations-workspace.tsx')
+  const source = await readSource('prompt-studio/routes/route-operations-workspace.tsx')
   const triggers = selectTriggers(source)
 
   assert.equal(triggers.length, 2)

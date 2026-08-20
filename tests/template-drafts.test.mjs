@@ -10,14 +10,14 @@ import {
   routeModulesReferencingField,
   templateDraftRecords,
   withTemplateDraft,
-} from '../src/ui/features/prompt-studio/template-drafts.mjs';
+} from '../src/ui/features/prompt-studio/templates/template-drafts.mjs';
 import {
   customTemplateFieldLabelError,
   MAX_CUSTOM_TEMPLATE_FIELDS,
   normalizeTemplateFieldOrder,
   reorderTemplateFields,
   templateFieldReorderIsLocked,
-} from '../src/ui/features/prompt-studio/template-field-order.mjs';
+} from '../src/ui/features/prompt-studio/fields/template-field-order.mjs';
 
 test('template drafts migrate valid legacy storage and reject malformed values', () => {
   const valid = { getItem: () => JSON.stringify({ 'anime|prop|none': { promptFields: [] } }) };

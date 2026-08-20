@@ -16,7 +16,7 @@ import {
   MAX_PROMPT_PRESET_NAME_LENGTH,
   PROMPT_PRESET_ID_PATTERN,
 } from '../../../shared/prompt-preset-state-contract.mjs';
-import { routeTargetFieldsFromTemplateDrafts } from '../../features/prompt-studio/template-drafts.mjs';
+import { routeTargetFieldsFromTemplateDrafts } from '../../features/prompt-studio/templates/template-drafts.mjs';
 
 export const ROUTE_MODULE_PACKAGE_KIND = 'ka-prompt-route-module-package';
 export const ROUTE_MODULE_PACKAGE_VERSION = 1;

@@ -14,6 +14,9 @@ import { MAX_PROMPT_PRESET_NAME_LENGTH } from '../src/shared/prompt-preset-state
 import {
   PromptPresetStateAdapter
 } from '../src/ui/services/prompt-preset-state-adapter.mjs';
+import {
+  decodeStoredPresetState
+} from '../src/ui/features/prompt-studio/presets/prompt-preset-codec.mjs';
 import { createApplicationServer } from '../src/server/server.mjs';
 
 const projectRoot = join(fileURLToPath(new URL('..', import.meta.url)));
@@ -30,6 +33,26 @@ const makeState = (revision = 1) => ({
     templates: {},
     modules: []
   }]
+});
+
+test('prompt preset v1/v2/v3 payloads restore with their historical active-preset semantics', () => {
+  const legacyTemplates = { anime: { character: { none: { promptFields: [{ label: '角色', value: '旧草稿' }] } } } };
+  const presets = [
+    { ...makeState(0).presets[0], revision: 0, templates: null },
+    { ...makeState(2).presets[0], id: 'team', name: '团队预设', revision: '2', templates: {}, source: '导入' }
+  ];
+
+  const desktopV1 = decodeStoredPresetState({ version: 1, activePresetId: 'team', presets }, [], legacyTemplates);
+  assert.equal(desktopV1.activePresetId, 'team');
+  assert.equal(desktopV1.presets[0].revision, 1);
+  assert.deepEqual(desktopV1.presets[0].templates, legacyTemplates);
+
+  for (const version of [2, 3]) {
+    const localState = decodeStoredPresetState({ version, activePresetId: 'team', presets }, [], legacyTemplates);
+    assert.equal(localState.activePresetId, 'workspace');
+    assert.equal(localState.presets[1].revision, 2);
+  }
+  assert.throws(() => decodeStoredPresetState({ version: 3, presets: [] }, [], legacyTemplates));
 });
 
 test('desktop preset state survives store recreation independently of the web origin port', async () => {
@@ -141,15 +164,18 @@ test('desktop preset endpoint restores state after a new random-port server laun
 
 test('prompt preset UI exposes failed writes and explicit damaged-state recovery', async () => {
   const [hook, drawer, store, dialogs] = await Promise.all([
-    readFile(join(projectRoot, 'src', 'ui', 'features', 'prompt-studio', 'use-prompt-preset-state.ts'), 'utf8'),
+    readFile(join(projectRoot, 'src', 'ui', 'features', 'prompt-studio', 'presets', 'use-prompt-preset-state.ts'), 'utf8'),
     readFile(join(projectRoot, 'src', 'ui', 'features', 'prompt-studio', 'prompt-studio-drawer.tsx'), 'utf8'),
-    readFile(join(projectRoot, 'src', 'ui', 'features', 'prompt-studio', 'prompt-preset-store.tsx'), 'utf8'),
-    readFile(join(projectRoot, 'src', 'ui', 'features', 'prompt-studio', 'route-studio-dialogs.tsx'), 'utf8')
+    readFile(join(projectRoot, 'src', 'ui', 'features', 'prompt-studio', 'presets', 'prompt-preset-model.ts'), 'utf8'),
+    readFile(join(projectRoot, 'src', 'ui', 'features', 'prompt-studio', 'routes', 'route-studio-dialogs.tsx'), 'utf8')
   ]);
   assert.match(hook, /kind: "recovery-error"/u);
   assert.match(hook, /recoverPersistenceWithCurrentState/u);
   assert.match(hook, /const setActivePresetId[\s\S]{0,180}editGeneration\.current \+= 1[\s\S]{0,120}setActivePresetIdState/u);
   assert.match(hook, /kind: "error"[\s\S]*当前修改尚未写入磁盘/u);
+  assert.match(hook, /createLatestPendingWrite\(async \(current: DesktopPresetSave\)/u);
+  assert.match(hook, /promptPresetStateAdapter\.save\(current\.state\)/u);
+  assert.match(hook, /desktopSaveCoordinator\.current\?\.enqueue\(save\)/u);
   assert.match(drawer, /用当前状态恢复/u);
   assert.match(drawer, /重试/u);
   assert.match(store, /validatePromptPresetPersistence/u);

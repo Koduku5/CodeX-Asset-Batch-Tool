@@ -28,9 +28,9 @@ const readWorkbenchSource = async () => (await Promise.all([
   read('src/ui/features/workbench/workbench-adapters.ts'),
   read('src/ui/features/workbench/workbench-constants.ts'),
   read('src/ui/features/workbench/workbench-utils.ts'),
-  read('src/ui/features/workbench/workbench-primitives.tsx'),
-  read('src/ui/features/prompt-studio/prompt-preset-store.tsx'),
-  read('src/ui/features/prompt-studio/batch-custom-fields.ts'),
+  read('src/ui/components/ui/feature-primitives.tsx'),
+  read('src/ui/lib/app-types.ts'),
+  read('src/ui/lib/asset-catalog.ts'),
   read('src/ui/features/workbench/workbench-app.tsx'),
   read('src/ui/features/workbench/workbench-shell.tsx'),
   read('src/ui/features/workbench/workbench-view-model.ts'),
@@ -53,6 +53,7 @@ const readWorkbenchSource = async () => (await Promise.all([
 
 const readWorkbenchAndStudioSource = async () => (await Promise.all([
   readWorkbenchSource(),
+  read('src/ui/features/prompt-studio/prompt-studio-loader.tsx'),
   read('src/ui/features/prompt-studio/prompt-studio-drawer.tsx')
 ])).join('\n');
 
@@ -227,9 +228,17 @@ test('pending asset review separates model rules, record editing, and dialog orc
 test('workbench separates controllers, shared domains and app orchestration', async () => {
   const app = await read('src/ui/features/workbench/workbench-app.tsx');
   const adapters = await read('src/ui/features/workbench/workbench-adapters.ts');
+  const promptAdapters = await read('src/ui/features/prompt-studio/prompt-studio-adapters.ts');
+  const generationAdapters = await read('src/ui/features/generation/generation-adapters.ts');
   const constants = await read('src/ui/features/workbench/workbench-constants.ts');
-  const primitives = await read('src/ui/features/workbench/workbench-primitives.tsx');
-  const promptPresetStore = await read('src/ui/features/prompt-studio/prompt-preset-store.tsx');
+  const primitives = await read('src/ui/components/ui/feature-primitives.tsx');
+  const promptPresetModel = await read('src/ui/features/prompt-studio/presets/prompt-preset-model.ts');
+  const promptPresetCodec = await read('src/ui/features/prompt-studio/presets/prompt-preset-codec.mjs');
+  const promptPresetContext = await read('src/ui/features/prompt-studio/presets/prompt-preset-context.tsx');
+  const promptPresetState = await read('src/ui/features/prompt-studio/presets/use-prompt-preset-state.ts');
+  const routeConstants = await read('src/ui/features/prompt-studio/routes/route-constants.ts');
+  const batchCustomFields = await read('src/ui/features/generation/configuration/batch-custom-fields.ts');
+  const batchCustomFieldsStore = await read('src/ui/features/generation/configuration/batch-custom-fields-store.mjs');
   const pipelineOverview = await read('src/ui/features/workbench/workbench-pipeline-overview.tsx');
   const stageContextMenu = await read('src/ui/features/workbench/workbench-stage-context-menu.tsx');
   const projectPanel = await read('src/ui/features/workbench/workbench-project-panel.tsx');
@@ -278,10 +287,23 @@ test('workbench separates controllers, shared domains and app orchestration', as
   assert.match(app, /<WorkbenchPipelineOverview[\s\S]{0,760}stageTimingDisplay,/u);
   assert.equal((`${statusBar}\n${pipelineOverview}`.match(/useProjectStageTimingDisplay\(/gu) ?? []).length, 2);
   assert.match(taskController, /export function useWorkbenchTasks[\s\S]*taskRevisionByProject[\s\S]*watchTaskWithRecovery[\s\S]*controlAdapter\.getTask[\s\S]*controlAdapter\.listTasks/u);
-  assert.match(adapters, /export const workspaceAdapter = new ProjectWorkspaceAdapter\(\)[\s\S]*export const routeClassifierAdapter/u);
-  assert.match(constants, /export const STYLES[\s\S]*export const ROUTE_LIST_PAGE_SIZE/u);
+  assert.match(adapters, /export const workspaceAdapter = new ProjectWorkspaceAdapter\(\)[\s\S]*export const galleryAdapter/u);
+  assert.doesNotMatch(adapters, /BatchControlAdapter|CatalogResolverAdapter|ImagegenHandoffAdapter|RouteClassifierAdapter|RouteModuleAdminAdapter/u);
+  assert.match(promptAdapters, /export const promptCatalogAdapter[\s\S]*export const promptRouteAdminAdapter[\s\S]*export const promptRouteClassifierAdapter/u);
+  assert.match(generationAdapters, /export const generationBatchAdapter[\s\S]*export const generationCatalogAdapter[\s\S]*export const generationImagegenAdapter/u);
+  assert.match(constants, /export const STYLES[\s\S]*export const REFERENCE_MODES/u);
+  assert.doesNotMatch(constants, /PRESET_STORAGE_KEY|BATCH_CUSTOM_FIELDS_STORAGE_KEY|ROUTE_LIST_PAGE_SIZE/u);
+  assert.match(promptPresetModel, /PRESET_STORAGE_KEY = "ka-prompt-studio\.route-presets\.v3"/u);
+  assert.match(promptPresetModel, /LEGACY_PRESET_STORAGE_KEY = "ka-prompt-studio\.route-presets\.v2"/u);
+  assert.match(promptPresetModel, /ACTIVE_PRESET_STORAGE_KEY = "ka-prompt-studio\.active-route-preset\.v1"/u);
+  assert.match(batchCustomFields, /export \{ BATCH_CUSTOM_FIELDS_STORAGE_KEY \}/u);
+  assert.match(batchCustomFieldsStore, /BATCH_CUSTOM_FIELDS_STORAGE_KEY = 'ka-prompt-studio\.batch-custom-fields\.v1'/u);
+  assert.match(routeConstants, /ROUTE_LIST_PAGE_SIZE = 100/u);
   assert.match(primitives, /export function StatusDot[\s\S]*export function EmptyState/u);
-  assert.match(promptPresetStore, /export function readStoredPresets[\s\S]*export const PromptPresetContext/u);
+  assert.match(promptPresetModel, /decodeStoredPresetStateValue as[\s\S]*export function validatePromptPresetPersistence/u);
+  assert.match(promptPresetCodec, /value\?\.version === 1[\s\S]*\[2, 3\]\.includes\(value\?\.version\)/u);
+  assert.match(promptPresetContext, /export const PromptPresetContext[\s\S]*export function usePromptPresets/u);
+  assert.match(promptPresetState, /export function readStoredPresets[\s\S]*export function usePromptPresetState/u);
 });
 
 test('pipeline summary follows title, screenplay, total progress, visual detail, then six stage cards', async () => {
@@ -308,12 +330,16 @@ test('pipeline summary follows title, screenplay, total progress, visual detail,
   assert.doesNotMatch(app, /indicatorClassName=\{activePipelineStage/u);
 });
 
-test('Prompt Studio React migration keeps the four left modes and test workbenches', async () => {
+test('Prompt Studio keeps four lazy workspaces and delegates batch execution to Generation', async () => {
   const ui = await readUiSource();
-  const batchSource = await readComponentSource('BatchStudio');
-  const batchBuiltinSource = await read('src/ui/features/prompt-studio/batch-builtin-workspace.tsx');
-  const batchControllerSource = await read('src/ui/features/prompt-studio/use-batch-studio.ts');
-  const batchToolbarSource = await read('src/ui/features/prompt-studio/batch-studio-toolbar.tsx');
+  const drawer = await read('src/ui/features/prompt-studio/prompt-studio-drawer.tsx');
+  const generationWorkspace = await read('src/ui/features/generation/generation-workspace.tsx');
+  const generationController = await read('src/ui/features/generation/use-generation-studio.ts');
+  const builtinWorkspace = await read('src/ui/features/generation/configuration/builtin-generation-workspace.tsx');
+  const toolbar = await read('src/ui/features/generation/controls/generation-toolbar.tsx');
+  const backendSelector = await read('src/ui/features/generation/backends/generation-backend-selector.tsx');
+  const apiController = await read('src/ui/features/generation/backends/use-api-generation.ts');
+  const apiStatus = await read('src/ui/features/generation/backends/use-api-batch-status.ts');
 
   for (const text of [
     '本次批量',
@@ -328,85 +354,58 @@ test('Prompt Studio React migration keeps the four left modes and test workbench
     '校验解析'
   ]) assert.match(ui, new RegExp(text, 'u'));
 
-  assert.match(ui, /orientation="vertical"/u);
-  assert.match(ui, /group\/nav-item/u);
-  assert.match(ui, /group\/nav-item relative h-12 w-12 flex-none/u);
-  assert.match(ui, /absolute inset-y-0 right-0/u);
-  assert.match(ui, /top-4 -left-3[^"\n]*-translate-x-full/u);
-  assert.match(ui, /-translate-x-full/u);
-  assert.match(ui, /sm:group-hover\/nav-item:w-52/u);
-  assert.match(ui, /sm:group-hover\/nav-item:max-w-36/u);
-  assert.doesNotMatch(ui, /group\/nav absolute/u);
-  assert.doesNotMatch(ui, /group-hover\/nav-item:[^"\n]*translate-x/u);
-  assert.match(ui, /aria-controls="route-presets-content"/u);
-  assert.match(ui, /aria-expanded=\{presetsOpen\}/u);
-  assert.match(ui, /setPresetsOpen\(\(open\) => !open\)/u);
-  assert.doesNotMatch(ui, /hidden=\{!presetsOpen\}/u);
-  assert.doesNotMatch(ui, /rounded-b-lg border border-t-0/u);
-  assert.match(ui, /buildClassificationRequest/u);
-  assert.match(ui, /applyModuleOperationsPreview/u);
-  assert.match(ui, /出图限制数量/u);
-  assert.match(ui, /Input images/u);
-  assert.match(ui, /Primary request/u);
-  assert.match(ui, /无参考图基础模板/u);
-  assert.match(ui, /PromptFieldList/u);
-  assert.match(ui, /图片返回窗口/u);
-  assert.match(ui, />出图测试</u);
-  assert.match(ui, /blankReferenceModes/u);
-  assert.match(ui, /changeReferenceMode/u);
-  assert.match(ui, /点击可多选图片，或一次拖入多张参考图/u);
-  assert.match(batchBuiltinSource, /type="file"[^>]*multiple[^>]*onChange=\{\(event\) => void uploadReferences/u);
-  assert.match(batchBuiltinSource, /uploadReferences\(event\.dataTransfer\.files\)/u);
-  assert.doesNotMatch(batchSource, /files\?\.\[0\]/u);
-  assert.match(ui, /gap-x-8 gap-y-2/u);
-  assert.match(ui, /SelectTrigger className="w-28"/u);
-  assert.match(ui, /SelectTrigger className="w-32"/u);
-  assert.match(ui, /SelectTrigger className="w-52"/u);
-  assert.doesNotMatch(ui, /REFERENCE_MODES\.filter\(\(item\) => item\.id !== "none"\)/u);
-  assert.doesNotMatch(ui, />添加参考图</u);
-  assert.doesNotMatch(ui, />参考图用于</u);
-  assert.doesNotMatch(ui, /当前条件下可选分支/u);
-  assert.doesNotMatch(ui, /运行正式 Agent 路由判断/u);
-  assert.match(ui, /Infinite Canvas API/u);
-  assert.match(ui, /onValueChange=\{changeBackend\}/u);
-  assert.match(ui, /apiAccessUsername\.trim\(\) !== "admin" \|\| apiAccessPassword !== "123"/u);
-  assert.match(ui, /验证 Infinite Canvas API 使用权限/u);
-  assert.match(ui, /账号或密码错误，无法使用 Infinite Canvas API/u);
-  assert.match(batchToolbarSource, /<BatchBackendSelector backend=\{backend\} onBackendChange=\{onBackendChange\} \/>/u);
-  assert.doesNotMatch(batchSource, /apiAccess(?:DialogOpen|Username|Password|Error)/u);
-  assert.match(batchSource, /const studio = useBatchStudio/u);
-  assert.match(batchControllerSource, /const apiStudio = useBatchApiStudio/u);
-  assert.match(batchSource, /<BatchApiWorkspace loading=\{loading\} projectId=\{projectId\} studio=\{apiStudio\} \/>/u);
-  assert.match(batchSource, /<BatchBuiltinWorkspace studio=\{\{ \.\.\.builtinStudio, activeTask \}\} \/>/u);
-  assert.match(batchSource, /activeTask: JsonRecord \| null/u);
-  assert.match(batchBuiltinSource, /<TaskProgressCard task=\{activeTask\} compact \/>/u);
-  assert.match(batchToolbarSource, /暂停出图/u);
-  assert.match(batchToolbarSource, /取消本次派发/u);
-  assert.match(batchSource, /<BatchStudioToolbar/u);
-  assert.doesNotMatch(batchSource, /<BatchBackendSelector/u);
-  assert.doesNotMatch(batchSource, /队列状态/u);
-  assert.doesNotMatch(batchSource, /batchAdapter\.|imagegenAdapter\.|React\.useEffect/u);
-  assert.doesNotMatch(batchSource, /const (?:connectApiCatalog|chooseApiDirectory|startApiBatch)/u);
-  assert.match(ui, /openApiBatchSettings/u);
-  assert.match(ui, /https:\/\/canvas\.dopamine\.video/u);
-  assert.match(ui, /id="api-base-url"/u);
-  assert.match(ui, /id="api-username"/u);
-  assert.match(ui, /id="api-password"/u);
-  assert.match(ui, /id="api-workers"/u);
-  assert.match(ui, /具备 image_generation 能力的模型/u);
-  assert.match(ui, /Infinite Canvas API 批量出图已受理，正在跟踪执行结果/u);
-  assert.match(ui, /getApiBatchStatus/u);
-  assert.match(ui, /notifyTerminal: false/u);
-  assert.match(ui, /let outageReported = false[\s\S]*failures > 5 && !outageReported[\s\S]*正在继续重连/u);
-  assert.doesNotMatch(ui, /failures > 5\) \{[\s\S]{0,180}return/u);
+  assert.match(drawer, /orientation="vertical"/u);
+  assert.match(drawer, /group\/nav-item relative h-12 w-12 flex-none/u);
+  assert.match(drawer, /top-4 -left-3[^"\n]*-translate-x-full/u);
+  assert.match(drawer, /sm:group-hover\/nav-item:w-52/u);
+  assert.equal((drawer.match(/React\.lazy\(/gu) ?? []).length, 4);
+  for (const entry of [
+    '@/features/generation/generation-workspace',
+    '@/features/prompt-studio/templates/template-studio',
+    '@/features/prompt-studio/routes/route-studio',
+    '@/features/prompt-studio/validation/validation-studio'
+  ]) assert.match(drawer, new RegExp(`import\\("${entry.replaceAll('/', '\\/')}"\\)`, 'u'));
+  assert.match(drawer, /<React\.Suspense fallback=\{<FeaturePageSkeleton \/>\}>/u);
+  assert.match(drawer, /active=\{open && tab === "batch"\}/u);
+
+  assert.match(generationWorkspace, /const studio = useGenerationStudio/u);
+  assert.match(generationWorkspace, /<GenerationToolbar/u);
+  assert.match(generationWorkspace, /<BuiltinGenerationWorkspace/u);
+  assert.match(generationWorkspace, /<ApiGenerationWorkspace/u);
+  assert.doesNotMatch(generationWorkspace, /React\.useEffect|generationBatchAdapter|generationImagegenAdapter/u);
+  assert.match(generationController, /useGenerationConfiguration/u);
+  assert.match(generationController, /useReferenceLibrary/u);
+  assert.match(generationController, /useGenerationActions/u);
+  assert.match(generationController, /useImagegenStatus/u);
+  assert.match(generationController, /useApiGeneration/u);
+
+  assert.match(builtinWorkspace, /type="file"[^>]*multiple[^>]*onChange=\{\(event\) => void references\.uploadReferences/u);
+  assert.match(builtinWorkspace, /references\.uploadReferences\(event\.dataTransfer\.files\)/u);
+  assert.doesNotMatch(builtinWorkspace, /files\?\.\[0\]/u);
+  assert.match(builtinWorkspace, /点击可多选图片，或一次拖入多张参考图/u);
+  assert.match(toolbar, /<GenerationBackendSelector backend=\{backend\} onBackendChange=\{onBackendChange\} \/>/u);
+  assert.match(toolbar, /暂停出图/u);
+  assert.match(toolbar, /取消本次派发/u);
+  assert.match(toolbar, /回收卡住会话/u);
+  assert.match(backendSelector, /onValueChange=\{changeBackend\}/u);
+  assert.match(backendSelector, /username\.trim\(\) !== "admin" \|\| password !== "123"/u);
+  assert.match(backendSelector, /验证 Infinite Canvas API 使用权限/u);
+
+  assert.match(apiController, /https:\/\/canvas\.dopamine\.video/u);
+  assert.match(apiController, /window\.kaDesktopBridge\?\.loadApiCatalog/u);
+  assert.match(apiController, /window\.kaDesktopBridge\?\.startApiBatch/u);
+  assert.match(apiController, /Infinite Canvas API 批量出图已受理，正在跟踪执行结果/u);
+  assert.match(apiStatus, /getApiBatchStatus/u);
+  assert.match(apiStatus, /notifyTerminal: false/u);
+  assert.match(apiStatus, /let outageReported = false[\s\S]*failures > 5 && !outageReported[\s\S]*正在继续重连/u);
   assert.doesNotMatch(ui, /API 后端界面已保留|正式 API 任务桥尚未接入|id="api-key"|id="api-endpoint"/u);
 });
 
 test('prompt fields remain one continuous document with one aligned value start', async () => {
-  const fields = await read('src/ui/features/prompt-studio/prompt-field-list.tsx');
-  const templateStudio = await read('src/ui/features/prompt-studio/template-studio.tsx');
-  const templateState = await read('src/ui/features/prompt-studio/use-template-studio.ts');
-  const batchConfiguration = await read('src/ui/features/prompt-studio/batch-configuration.mjs');
+  const fields = await read('src/ui/features/prompt-studio/fields/prompt-field-list.tsx');
+  const templateStudio = await read('src/ui/features/prompt-studio/templates/template-studio.tsx');
+  const templateState = await read('src/ui/features/prompt-studio/templates/use-template-studio.ts');
+  const batchConfiguration = await read('src/ui/features/generation/configuration/batch-configuration.mjs');
   const select = await read('src/ui/components/ui/select.tsx');
 
   assert.match(fields, /onReorder\?: \(fromIndex: number, toIndex: number\) => void/u);
@@ -423,7 +422,7 @@ test('prompt fields remain one continuous document with one aligned value start'
   assert.doesNotMatch(fields, /_6\.75rem_2rem/u);
   assert.doesNotMatch(fields, /<Bot|AI 判断\{agentPlaceholders/u);
   assert.doesNotMatch(fields, /border-b/u);
-  assert.match(batchConfiguration, /const orderedFields = normalizeTemplateFieldOrder\(resolved\.promptFields, draft\?\.promptFields\)/u);
+  assert.match(batchConfiguration, /const merged = await promptSource\.mergeTemplateFields\([\s\S]*formalFields: resolved\.promptFields/u);
   assert.match(templateState, /setDraftFields\(normalizeTemplateFieldOrder\(resolved\.promptFields, saved\?\.promptFields\)\)/u);
   assert.match(templateStudio, /onReorder=\{reorderField\}/u);
   assert.match(templateStudio, /按住可排序字段的整行即可拖动/u);
@@ -431,13 +430,13 @@ test('prompt fields remain one continuous document with one aligned value start'
 });
 
 test('prompt field rows use long-press sorting while fixed routing fields stay anchored', async () => {
-  const fields = await read('src/ui/features/prompt-studio/prompt-field-list.tsx');
-  const fieldDrag = await read('src/ui/features/prompt-studio/use-prompt-field-drag.ts');
-  const templateStudio = await read('src/ui/features/prompt-studio/template-studio.tsx');
-  const templateState = await read('src/ui/features/prompt-studio/use-template-studio.ts');
-  const fieldOrder = await read('src/ui/features/prompt-studio/template-field-order.mjs');
+  const fields = await read('src/ui/features/prompt-studio/fields/prompt-field-list.tsx');
+  const fieldDrag = await read('src/ui/features/prompt-studio/fields/use-prompt-field-drag.ts');
+  const templateStudio = await read('src/ui/features/prompt-studio/templates/template-studio.tsx');
+  const templateState = await read('src/ui/features/prompt-studio/templates/use-template-studio.ts');
+  const fieldOrder = await read('src/ui/features/prompt-studio/fields/template-field-order.mjs');
 
-  assert.match(templateState, /from "@\/features\/prompt-studio\/template-field-order\.mjs"/u);
+  assert.match(templateState, /from "@\/features\/prompt-studio\/fields\/template-field-order\.mjs"/u);
   assert.match(fieldOrder, /const TEMPLATE_FIELD_REORDER_LOCKED_LABELS = new Set\(\["use case", "asset type"\]\)/u);
   assert.match(fieldOrder, /const TEMPLATE_FIELD_REORDER_LOCKED_ORDER = \["use case", "asset type"\]/u);
   assert.match(fieldOrder, /export function templateFieldReorderIsLocked\(field\) \{[\s\S]*TEMPLATE_FIELD_REORDER_LOCKED_LABELS\.has\(String\(field\?\.label \|\| ""\)\.trim\(\)\.toLocaleLowerCase\("en-US"\)\)/u);
@@ -465,8 +464,8 @@ test('prompt field rows use long-press sorting while fixed routing fields stay a
 });
 
 test('prompt field drag motion follows the pointer, shifts neighbors, and settles accessibly', async () => {
-  const fields = await read('src/ui/features/prompt-studio/prompt-field-list.tsx');
-  const fieldDrag = await read('src/ui/features/prompt-studio/use-prompt-field-drag.ts');
+  const fields = await read('src/ui/features/prompt-studio/fields/prompt-field-list.tsx');
+  const fieldDrag = await read('src/ui/features/prompt-studio/fields/use-prompt-field-drag.ts');
 
   assert.match(fieldDrag, /style\.setProperty\("--prompt-field-drag-y", `\$\{nextTranslateY\}px`\)/u);
   assert.match(fields, /transform: `translate3d\(0, var\(--prompt-field-drag-y, 0px\), 0\) scale\(\$\{reduceMotion \? 1 : 1\.0\d+\}\)`/u);
@@ -479,8 +478,8 @@ test('prompt field drag motion follows the pointer, shifts neighbors, and settle
 });
 
 test('AI judgment switch initializes requirements without a redundant edit button', async () => {
-  const fields = await read('src/ui/features/prompt-studio/prompt-field-list.tsx');
-  const agentDialog = await read('src/ui/features/prompt-studio/prompt-field-agent-dialog.tsx');
+  const fields = await read('src/ui/features/prompt-studio/fields/prompt-field-list.tsx');
+  const agentDialog = await read('src/ui/features/prompt-studio/fields/prompt-field-agent-dialog.tsx');
 
   assert.match(fields, /const agentEditorTriggerRef = React\.useRef<HTMLButtonElement \| null>\(null\)/u);
   assert.match(fields, /onClick=\{\(event\) => \{[\s\S]*agentEditorTriggerRef\.current = event\.currentTarget[\s\S]*setAgentEditor\(/u);
@@ -502,13 +501,13 @@ test('AI judgment switch initializes requirements without a redundant edit butto
 test('route preset and branch exchange uses desktop save and atomic multi-file conflict review', async () => {
   const app = await readUiSource();
   const routeSource = await readComponentSource('RouteStudio');
-  const routeDialogs = await read('src/ui/features/prompt-studio/route-studio-dialogs.tsx');
-  const routeImportPlanner = await read('src/ui/features/prompt-studio/route-import-planner.ts');
-  const routePresetActions = await read('src/ui/features/prompt-studio/use-route-preset-actions.ts');
-  const routeController = await read('src/ui/features/prompt-studio/use-route-studio.ts');
+  const routeDialogs = await read('src/ui/features/prompt-studio/routes/route-studio-dialogs.tsx');
+  const routeImportPlanner = await read('src/ui/features/prompt-studio/presets/route-import-planner.ts');
+  const routePresetActions = await read('src/ui/features/prompt-studio/presets/use-route-preset-actions.ts');
+  const routeController = await read('src/ui/features/prompt-studio/routes/use-route-studio.ts');
   const promptDrawer = await read('src/ui/features/prompt-studio/prompt-studio-drawer.tsx');
-  const presetStateHook = await read('src/ui/features/prompt-studio/use-prompt-preset-state.ts');
-  const templateController = await read('src/ui/features/prompt-studio/use-template-studio.ts');
+  const presetStateHook = await read('src/ui/features/prompt-studio/presets/use-prompt-preset-state.ts');
+  const templateController = await read('src/ui/features/prompt-studio/templates/use-template-studio.ts');
 
   assert.match(app, /saveJsonFile\?:/u);
   assert.match(app, /await nativeSave\(\{ suggestedName: safeFilename, jsonText \}\)/u);
@@ -537,7 +536,7 @@ test('route preset and branch exchange uses desktop save and atomic multi-file c
   assert.doesNotMatch(routeSource, /<Dialog open=/u);
   assert.doesNotMatch(routeSource, /id="route-presets-panel"/u);
   assert.doesNotMatch(routeSource, /formalModuleIds\.has\(entry\.id\)/u);
-  assert.match(routeSource, /const controller = useRouteStudio\(\{ notify \}\)/u);
+  assert.match(routeSource, /const controller = useRouteStudio\(\{ active, notify \}\)/u);
   assert.match(routeController, /const presetActions = useRoutePresetActions/u);
   assert.match(routeController, /const classificationStudio = useRouteClassification/u);
   assert.doesNotMatch(routeController, /scopeFilteredModules/u);
@@ -570,22 +569,32 @@ test('dark route checkboxes keep a high-contrast checked indicator', async () =>
   assert.doesNotMatch(checkbox, /(?:^|\s)dark:bg-input\/20/u);
 });
 
-test('batch classification stays in the formal batch panel and template drafts feed batch overrides', async () => {
+test('Generation owns queue preparation and receives prompt drafts through a read-only source', async () => {
   const app = await readUiSource();
-  const batchSource = await readComponentSource('BatchStudio');
-  const batchController = await read('src/ui/features/prompt-studio/use-batch-studio.ts');
-  const batchConfiguration = await read('src/ui/features/prompt-studio/batch-configuration.mjs');
+  const generationController = await read('src/ui/features/generation/use-generation-studio.ts');
+  const generationActions = await read('src/ui/features/generation/controls/use-generation-actions.ts');
+  const batchConfiguration = await read('src/ui/features/generation/configuration/batch-configuration.mjs');
+  const draftReducer = await read('src/ui/features/generation/configuration/generation-draft-reducer.mjs');
+  const promptSource = await read('src/ui/features/prompt-studio/generation-prompt-source.ts');
   const routeSource = await readComponentSource('RouteStudio');
 
-  assert.match(batchController, /runTask\(action\)/u);
-  assert.match(batchController, /"build-builtin-queue" \| "classify-prompt-branches"/u);
-  assert.match(batchController, /batchConfigurationDirty\.current[\s\S]*保存并准备所选类别/u);
-  assert.match(batchController, /const waitForImagegenReady[\s\S]*next\.status === "ready"[\s\S]*await waitForImagegenReady\(requestedProjectId\)/u);
-  assert.match(batchController, /resolvePrompt:\s*catalogAdapter\.resolve\.bind\(catalogAdapter\)/u);
-  assert.doesNotMatch(batchController, /resolvePrompt:\s*catalogAdapter\.resolve\s*[,}]/u);
+  assert.match(generationController, /deriveGenerationCommandState/u);
+  assert.match(generationController, /preparedRevision === configuration\.state\.draftRevision/u);
+  assert.match(generationActions, /runTask\("classify-prompt-branches"\)/u);
+  assert.match(generationActions, /if \(!preparedSnapshotIsCurrent\([\s\S]*保存并准备所选类别/u);
+  assert.match(generationActions, /const waitForReady[\s\S]*next\?\.status === "ready"[\s\S]*await waitForReady\(projectId, requestedRevision\)/u);
+  assert.match(generationActions, /resolvePrompt:\s*generationCatalogAdapter\.resolve\.bind\(generationCatalogAdapter\)/u);
+  assert.doesNotMatch(generationActions, /resolvePrompt:\s*generationCatalogAdapter\.resolve\s*[,}]/u);
   assert.doesNotMatch(routeSource, /runTask\("classify-prompt-branches"\)/u);
-  assert.match(batchConfiguration, /readTemplateDraft/u);
+  assert.match(batchConfiguration, /promptSource\.hasTemplateFields/u);
+  assert.match(batchConfiguration, /promptSource\.mergeTemplateFields/u);
   assert.match(batchConfiguration, /promptOverridesBySheet/u);
+  assert.match(draftReducer, /draftRevision: state\.draftRevision \+ 1/u);
+  assert.match(draftReducer, /SAVE_CONFIRMED[\s\S]*state\.draftRevision === action\.revision/u);
+  assert.match(draftReducer, /PREPARE_CONFIRMED[\s\S]*preparedRevision: action\.revision/u);
+  assert.match(promptSource, /presetId: preset\.id/u);
+  assert.match(promptSource, /revisionKey: `\$\{preset\.id\}:\$\{preset\.revision\}`/u);
+  assert.match(promptSource, /normalizeTemplateFieldOrder\(formalFields, draft\.promptFields\)/u);
   assert.match(app, /AI 判断.*【由agent 具体判断说明：…】.*普通文字和空值仍按固定配置处理/u);
   assert.match(app, /agentDecisionTags/u);
   assert.match(app, /保留当前草稿/u);
@@ -608,7 +617,7 @@ test('Infinite Canvas opens both batch modes and automatically loads authenticat
 
   assert.match(app, /连接账号并读取项目 \/ 模型/u);
   assert.match(app, /const loadCatalog = window\.kaDesktopBridge\?\.loadApiCatalog/u);
-  assert.match(app, /<Button[^>]*onClick=\{\(\) => void connectApiCatalog\(\)\}[^>]*>[\s\S]*?连接账号/u);
+  assert.match(app, /<Button[^>]*onClick=\{\(\) => void connectCatalog\(\)\}[^>]*>[\s\S]*?连接账号/u);
   assert.match(app, /window\.kaDesktopBridge\?\.startApiBatch/u);
   assert.match(runnerSource, /使用文件夹中的图片批量重绘/u);
   assert.match(runnerSource, /开始 API 批量出图/u);
@@ -641,20 +650,25 @@ test('Prompt Studio uses one in-window overlay stage with repeatable open and cl
 
 test('background polling does not repaint heavy Prompt Studio editors while scrolling', async () => {
   const app = await readWorkbenchAndStudioSource();
-  const routeClassification = await read('src/ui/features/prompt-studio/use-route-classification.ts');
-  const routeModuleList = await read('src/ui/features/prompt-studio/route-module-list.tsx');
-  const routeController = await read('src/ui/features/prompt-studio/use-route-studio.ts');
+  const drawer = await read('src/ui/features/prompt-studio/prompt-studio-drawer.tsx');
+  const imagegenStatus = await read('src/ui/features/generation/progress/use-imagegen-status.ts');
+  const imagegenStatusState = await read('src/ui/features/generation/progress/imagegen-status-state.mjs');
+  const trailingPoller = await read('src/ui/features/generation/progress/trailing-poller.mjs');
+  const routeClassification = await read('src/ui/features/prompt-studio/routes/use-route-classification.ts');
+  const routeModuleList = await read('src/ui/features/prompt-studio/routes/route-module-list.tsx');
+  const routeController = await read('src/ui/features/prompt-studio/routes/use-route-studio.ts');
 
   assert.match(app, /(?:export )?const MemoPromptStudioDrawer = React\.memo\(PromptStudioDrawer\)/u);
-  assert.match(app, /const MemoBatchStudio = React\.memo\(BatchStudio\)/u);
-  assert.match(app, /const MemoRouteStudio = React\.memo\(/u);
-  assert.match(app, /const MemoTemplateStudio = React\.memo\(TemplateStudio\)/u);
-  assert.match(app, /const MemoValidationStudio = React\.memo\(/u);
-  assert.match(app, /<MemoPromptStudioDrawer\s/u);
-  assert.match(app, /<MemoBatchStudio /u);
-  assert.match(app, /<MemoRouteStudio /u);
-  assert.match(app, /<MemoTemplateStudio /u);
-  assert.match(app, /<MemoValidationStudio /u);
+  assert.match(app, /LazyPromptStudioDrawer/u);
+  assert.equal((drawer.match(/React\.lazy\(/gu) ?? []).length, 4);
+  assert.match(drawer, /active=\{open && tab === "batch"\}/u);
+  assert.match(imagegenStatus, /const shouldPoll = shouldPollImagegen\(\{ active, handoff, projectId \}/u);
+  assert.match(imagegenStatus, /if \(!shouldPoll \|\| !projectId\) return/u);
+  assert.match(imagegenStatusState, /handoff\?\.projectId === projectId[\s\S]*handoff\?\.status === "active"/u);
+  assert.match(imagegenStatus, /createTrailingPoller/u);
+  assert.doesNotMatch(imagegenStatus, /setInterval/u);
+  assert.match(trailingPoller, /await run\(\)[\s\S]*timer = schedule/u);
+  assert.doesNotMatch(trailingPoller, /setInterval/u);
   assert.doesNotMatch(app, /backdrop-blur/u);
   assert.doesNotMatch(app, /brightness-\[0\.88\]/u);
   assert.doesNotMatch(app, /transition-\[transform,filter,border-radius\]/u);
@@ -674,8 +688,8 @@ test('background polling does not repaint heavy Prompt Studio editors while scro
 });
 
 test('editing a route module invalidates an in-flight classification and its receipt', async () => {
-  const routeController = await read('src/ui/features/prompt-studio/use-route-studio.ts');
-  const routeClassification = await read('src/ui/features/prompt-studio/use-route-classification.ts');
+  const routeController = await read('src/ui/features/prompt-studio/routes/use-route-studio.ts');
+  const routeClassification = await read('src/ui/features/prompt-studio/routes/use-route-classification.ts');
   assert.match(routeController, /const commitModule[\s\S]*?invalidateClassificationRef\.current\(\)[\s\S]*?setModule\(normalized\)/u);
   assert.match(routeController, /invalidateClassificationRef\.current = classificationStudio\.invalidateClassification/u);
   assert.match(routeClassification, /const invalidateClassification[\s\S]*?classificationGate\.current\.invalidate\(\)[\s\S]*?setClassificationReceipt\(null\)/u);

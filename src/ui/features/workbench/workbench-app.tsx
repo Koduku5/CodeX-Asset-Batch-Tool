@@ -24,8 +24,7 @@ import { useWorkbenchStageTimings } from "@/features/workbench/use-workbench-sta
 import { useWorkbenchTasks } from "@/features/workbench/use-workbench-tasks"
 
 import { galleryAdapter } from "@/features/workbench/workbench-adapters"
-
-import { MemoPromptStudioDrawer } from "@/features/prompt-studio/prompt-studio-drawer"
+import { LazyPromptStudioDrawer, PromptStudioLoadingStage } from "@/features/prompt-studio/prompt-studio-loader"
 
 export default function App() {
   const {
@@ -223,6 +222,8 @@ export default function App() {
     setPendingAssetDialogOpen(true)
   }, [activeProjectId, drawerOpen, pendingAssetCount, pendingAssetsReady, projectBusy])
 
+  const promptStudioClassName = cn("prompt-studio-stage fixed right-3 bottom-3 z-40 rounded-2xl border shadow-overlay", "top-10 left-12 sm:top-14 sm:left-56 lg:left-60", !drawerOpen && "pointer-events-none")
+
   return (
     <div className={cn("relative isolate flex h-dvh min-w-0 overflow-hidden text-foreground transition-colors duration-150", drawerOpen ? "bg-muted/70" : "bg-background")}>
       <section
@@ -273,9 +274,9 @@ export default function App() {
                 />
               </header>
 
-              <WorkbenchProjectPanel
-                studio={{
-                  activeProject,
+                <WorkbenchProjectPanel
+                  studio={{
+                    activeProject,
                   projectBusy,
                   activeProjectId,
                   activeProjectIsIsolated,
@@ -404,22 +405,20 @@ export default function App() {
         </button>
       )}
       {drawerMounted && (
-        <MemoPromptStudioDrawer
-          className={cn(
-            "prompt-studio-stage fixed right-3 bottom-3 z-40 rounded-2xl border shadow-overlay",
-            "top-10 left-12 sm:top-14 sm:left-56 lg:left-60",
-            !drawerOpen && "pointer-events-none",
-          )}
-          open={drawerOpen}
-          projectId={activeProject?.projectId ?? null}
-          projectName={activeProject?.displayName ?? null}
-          activeTask={activeTask}
-          tab={drawerTab}
-          setTab={setDrawerTab}
-          runTask={runTask}
-          notify={notify}
-          onClose={closeStudio}
-        />
+        <React.Suspense fallback={<PromptStudioLoadingStage className={promptStudioClassName} open={drawerOpen} />}>
+          <LazyPromptStudioDrawer
+            className={promptStudioClassName}
+            open={drawerOpen}
+            projectId={activeProject?.projectId ?? null}
+            projectName={activeProject?.displayName ?? null}
+            activeTask={activeTask}
+            tab={drawerTab}
+            setTab={setDrawerTab}
+            runTask={runTask}
+            notify={notify}
+            onClose={closeStudio}
+          />
+        </React.Suspense>
       )}
 
       <PendingAssetDialog

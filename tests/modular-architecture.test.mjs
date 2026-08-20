@@ -155,6 +155,81 @@ test('removed conversational agent surface remains absent from production code a
   );
 });
 
+test('Prompt Studio and Generation keep one-way feature boundaries', async () => {
+  const generationViolations = [];
+  for (const relativePath of await sourceFiles('src/ui/features/generation')) {
+    const source = await read(relativePath);
+    if (/(?:@\/features\/|\.\.?\/[^"']*)prompt-studio\//u.test(source)
+      || /(?:@\/features\/|\.\.?\/[^"']*)workbench\//u.test(source)) {
+      generationViolations.push(relativePath);
+    }
+  }
+  assert.deepEqual(
+    generationViolations,
+    [],
+    `generation imports Prompt Studio or Workbench implementation details: ${generationViolations.join(', ')}`
+  );
+
+  const promptWorkbenchViolations = [];
+  for (const relativePath of await sourceFiles('src/ui/features/prompt-studio')) {
+    if (/@\/features\/workbench\//u.test(await read(relativePath))) {
+      promptWorkbenchViolations.push(relativePath);
+    }
+  }
+  assert.deepEqual(
+    promptWorkbenchViolations,
+    [],
+    `Prompt Studio imports Workbench implementation details: ${promptWorkbenchViolations.join(', ')}`
+  );
+
+  const promptGenerationImports = [];
+  for (const relativePath of await sourceFiles('src/ui/features/prompt-studio')) {
+    if (/@\/features\/generation\//u.test(await read(relativePath))) promptGenerationImports.push(relativePath);
+  }
+  assert.deepEqual(promptGenerationImports.sort(), [
+    'src/ui/features/prompt-studio/generation-prompt-source.ts',
+    'src/ui/features/prompt-studio/prompt-studio-drawer.tsx'
+  ]);
+
+  const reversedPromptImports = [];
+  for (const domain of ['fields', 'presets', 'routes', 'templates', 'validation']) {
+    for (const relativePath of await sourceFiles(`src/ui/features/prompt-studio/${domain}`)) {
+      if (/prompt-studio-drawer/u.test(await read(relativePath))) reversedPromptImports.push(relativePath);
+    }
+  }
+  assert.deepEqual(
+    reversedPromptImports,
+    [],
+    `Prompt Studio subdomains import their composing drawer: ${reversedPromptImports.join(', ')}`
+  );
+
+  const workbenchTypes = await read('src/ui/features/workbench/workbench-types.ts');
+  assert.doesNotMatch(workbenchTypes, /RoutePreset|RouteModule|PendingRouteImport|PromptPresetContextValue/u);
+
+  const promptRootEntries = await readdir(path.join(root, 'src/ui/features/prompt-studio'), { withFileTypes: true });
+  const legacyGenerationFiles = promptRootEntries
+    .filter((entry) => entry.isFile() && /^(?:batch-|use-batch-)/u.test(entry.name))
+    .map((entry) => entry.name)
+    .sort();
+  assert.deepEqual(
+    legacyGenerationFiles,
+    [],
+    `Prompt Studio root retains Generation implementation files: ${legacyGenerationFiles.join(', ')}`
+  );
+});
+
+test('Prompt Studio and Generation composing controllers remain reviewable', async () => {
+  const ceilings = new Map([
+    ['src/ui/features/prompt-studio/prompt-studio-drawer.tsx', 180],
+    ['src/ui/features/generation/use-generation-studio.ts', 220],
+    ['src/ui/features/prompt-studio/routes/use-route-studio.ts', 280]
+  ]);
+  for (const [relativePath, ceiling] of ceilings) {
+    const lines = countLines(await read(relativePath));
+    assert.ok(lines <= ceiling, `${relativePath} grew to ${lines} lines (ceiling: ${ceiling})`);
+  }
+});
+
 test('composed entrypoints load every required partition in dependency order', async () => {
   const startApiBatch = await read('engine/scripts/commands/start_api_batch.ps1');
   const layoutIndex = startApiBatch.indexOf("api-batch-dialog-layout.ps1");

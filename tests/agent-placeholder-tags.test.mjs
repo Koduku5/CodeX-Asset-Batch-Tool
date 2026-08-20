@@ -7,7 +7,7 @@ import {
   extractAgentPlaceholders,
   makeCanonicalAgentPlaceholder,
   removeAgentPlaceholders
-} from '../src/ui/features/prompt-studio/agent-placeholder-tags.mjs';
+} from '../src/ui/features/prompt-studio/fields/agent-placeholder-tags.mjs';
 
 test('AI decision tags write the canonical placeholder without making users type syntax', () => {
   assert.equal(

@@ -1,15 +1,38 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { buildBuiltinBatchConfiguration } from '../src/ui/features/prompt-studio/batch-configuration.mjs';
-import { withTemplateDraft } from '../src/ui/features/prompt-studio/template-drafts.mjs';
+import { buildBuiltinBatchConfiguration } from '../src/ui/features/generation/configuration/batch-configuration.mjs';
+import {
+  readTemplateDraft,
+  withTemplateDraft,
+} from '../src/ui/features/prompt-studio/templates/template-drafts.mjs';
+import { normalizeTemplateFieldOrder } from '../src/ui/features/prompt-studio/fields/template-field-order.mjs';
+
+const makePromptSource = (templates = {}) => ({
+  presetId: 'workspace',
+  revisionKey: 'workspace:1',
+  hasTemplateFields: ({ assetId, referenceMode, styleId }) =>
+    Boolean(readTemplateDraft(templates, styleId, assetId, referenceMode)),
+  mergeTemplateFields: ({ assetId, formalFields, referenceMode, styleId }) => {
+    const draft = readTemplateDraft(templates, styleId, assetId, referenceMode);
+    if (!draft) return null;
+    const formalLabels = new Set(formalFields.map(({ label }) => String(label)));
+    const promptFields = normalizeTemplateFieldOrder(formalFields, draft.promptFields);
+    return {
+      promptFields,
+      customFieldLabels: promptFields
+        .filter(({ label }) => !formalLabels.has(String(label)))
+        .map(({ label }) => String(label)),
+    };
+  },
+});
 
 const baseOptions = {
   assets: [{ id: 'character', label: '角色' }],
+  builtinConcurrency: '3',
   enabledSheets: ['角色'],
-    generationLimit: '5',
-    promptPresetId: 'workspace',
-  promptTemplates: {},
+  generationLimit: '5',
+  promptSource: makePromptSource(),
   references: [{ referenceId: 'ref-1', sheetName: '角色', styleId: 'anime' }],
   selectedReferenceIdsBySheet: { 角色: ['ref-1'] },
   sheets: ['角色'],
@@ -87,7 +110,7 @@ test('saved custom-field deletion removes the field from later batch configurati
   const build = (promptTemplates) => buildBuiltinBatchConfiguration({
     ...baseOptions,
     customFieldsBySheet: {},
-    promptTemplates,
+    promptSource: makePromptSource(promptTemplates),
     referenceModeBySheet: { 角色: 'none' },
     resolvePrompt: async () => ({ promptFields: formalFields }),
   });

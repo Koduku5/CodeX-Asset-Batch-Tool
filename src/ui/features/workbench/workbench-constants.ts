@@ -1,19 +1,15 @@
-export const STYLES = [
-  { id: "anime", label: "二次元" },
-  { id: "cg", label: "CG" },
-  { id: "live-action", label: "真人" },
-] as const
+import {
+  ASSETS as SHARED_ASSETS,
+  REFERENCE_MODES as SHARED_REFERENCE_MODES,
+  SHEETS as SHARED_SHEETS,
+  STYLES as SHARED_STYLES,
+} from "@/lib/asset-catalog"
 
-export { ASSETS } from "@/lib/asset-catalog"
-
-export const SHEETS = ["角色", "生物", "群演", "场景", "道具"] as const
-
-export const REFERENCE_MODES = [
-  { id: "none", label: "不使用参考图" },
-  { id: "style", label: "风格参考" },
-  { id: "visual-consistency", label: "视觉一致" },
-  { id: "custom", label: "自定义" },
-] as const
+// Compatibility facade while feature callers migrate to the shared catalog.
+export const STYLES = SHARED_STYLES
+export const ASSETS = SHARED_ASSETS
+export const SHEETS = SHARED_SHEETS
+export const REFERENCE_MODES = SHARED_REFERENCE_MODES
 
 export const OPERATION_LABELS: Record<string, string> = {
   append: "追加到字段末尾",
@@ -95,9 +91,3 @@ export const CODEX_REASONING_OPTIONS = [
 ] as const
 
 export const CODEX_CONCURRENCY_OPTIONS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] as const
-
-export const PRESET_STORAGE_KEY = "ka-prompt-studio.route-presets.v3"
-export const LEGACY_PRESET_STORAGE_KEY = "ka-prompt-studio.route-presets.v2"
-export const ACTIVE_PRESET_STORAGE_KEY = "ka-prompt-studio.active-route-preset.v1"
-export const BATCH_CUSTOM_FIELDS_STORAGE_KEY = "ka-prompt-studio.batch-custom-fields.v1"
-export const ROUTE_LIST_PAGE_SIZE = 100

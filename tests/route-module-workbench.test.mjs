@@ -282,6 +282,33 @@ test('explicit branch files and preset packages are distinguishable while legacy
   assert.equal(parseRouteModulePackage(JSON.stringify(legacy)).modules[0].id, module.id);
 });
 
+test('preset and single-branch JSON schemas survive a lossless export/import round-trip', () => {
+  const module = makeModule('round-trip-branch');
+  module.tests.push({
+    id: 'round-trip-case',
+    assetId: 'SCENE-009',
+    style: 'cg',
+    asset: 'scene',
+    productionNotes: '树冠形成清晰的空间层次。',
+    expectedConditionId: module.id
+  });
+  const branchFile = createRouteBranchFile({
+    module,
+    source: { catalogVersion: 2, catalogFingerprint: 'a'.repeat(64) },
+    exportedAt: '2026-08-20T00:00:00.000Z'
+  });
+  assert.deepEqual(parseRouteBranchFile(JSON.stringify(branchFile)), branchFile);
+
+  const presetPackage = createRoutePresetPackage({
+    preset: { id: 'round-trip-preset', name: '往返兼容预设', revision: 7 },
+    modules: [module],
+    templates: makeTemplateDraft('完整保留模板字段'),
+    source: { catalogVersion: 2, catalogFingerprint: 'a'.repeat(64) },
+    exportedAt: '2026-08-20T00:00:00.000Z'
+  });
+  assert.deepEqual(parseRoutePresetPackage(JSON.stringify(presetPackage)), presetPackage);
+});
+
 test('preset identity comparison separates stable ID, normalized name and complete content', () => {
   const module = makeModule('forest-vegetation');
   const makePreset = (id, name, value = '基础模板') => createRoutePresetPackage({

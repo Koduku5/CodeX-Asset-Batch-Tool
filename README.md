@@ -286,7 +286,7 @@ CodeX-Asset-Batch-Tool/
 
 - `src/ui/App.tsx`：稳定应用门面，只导出正式工作台。
 - `src/ui/features/workbench/workbench-app.tsx`：项目、任务、Codex、耗时等领域 hook 与监听页组件的组合层。
-- `src/ui/features/prompt-studio/prompt-field-list.tsx`：以冒号为基准对齐的基础/最终 Prompt 字段列表。
+- `src/ui/features/prompt-studio/fields/prompt-field-list.tsx`：以冒号为基准对齐的基础/最终 Prompt 字段列表。
 - `src/ui/services/project-control-adapter.mjs`：项目、剧本和任务 DTO。
 - `src/ui/services/project-workspace-contracts.mjs`：只组合工作台快照 DTO；流水线 execution/control 语义和共用 DTO 原语分别位于 `project-workspace-pipeline-contracts.mjs`、`project-workspace-contract-primitives.mjs`，避免 UI 反向依赖服务端实现。
 - `src/ui/services/batch-control-adapter.mjs`：参考图、批次、API 后端和队列 DTO。

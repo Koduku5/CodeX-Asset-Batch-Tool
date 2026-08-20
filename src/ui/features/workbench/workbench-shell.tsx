@@ -4,7 +4,7 @@ import { AlertTriangle, CheckCircle2, X } from "lucide-react"
 import { useTheme } from "@/components/theme-provider"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
-import { ToastState } from "@/features/workbench/workbench-types"
+import type { ToastState } from "@/lib/app-types"
 import { safeStorageGet, safeStorageSet } from "@/services/safe-web-storage.mjs"
 
 
@@ -34,13 +34,6 @@ export function useWorkbenchShell() {
   }, [])
 
   React.useEffect(() => {
-    const timer = window.setTimeout(() => {
-      React.startTransition(() => setDrawerMounted(true))
-    }, 350)
-    return () => window.clearTimeout(timer)
-  }, [])
-
-  React.useEffect(() => {
     document.documentElement.dataset.motion = motionMode
     safeStorageSet("ka-prompt-studio.motion", motionMode)
   }, [motionMode])
@@ -58,9 +51,6 @@ export function useWorkbenchShell() {
       drawerReturnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
       setDrawerMounted(true)
       setDrawerOpen(true)
-      window.requestAnimationFrame(() => {
-        window.requestAnimationFrame(() => document.getElementById("prompt-studio-drawer")?.focus())
-      })
     } else {
       setDrawerOpen(false)
       const returnTarget = drawerReturnFocus.current?.isConnected
