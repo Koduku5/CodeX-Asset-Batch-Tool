@@ -6,9 +6,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-import networkx as nx
-
 from .contracts import ConstraintKind, HardConstraint, PairTerminalState
+from .disjoint_set import connected_components
 from .normalization import normalize_surface
 from .scoring import LOCAL_PAIR_MODEL_VERSION
 from .store import EvidenceStore
@@ -145,14 +144,20 @@ def derive_covisible_actor_constraints(store: EvidenceStore) -> list[HardConstra
         """,
         [sorted(_EXPLICIT_IDENTITY_PREDICATES)],
     ).fetchall()
-    explicit_graph = nx.Graph()
+    explicit_edges: list[tuple[str, str]] = []
     explicit_evidence: dict[tuple[str, str], set[str]] = {}
     for left_id, right_id, evidence_ids in explicit_rows:
-        explicit_graph.add_edge(left_id, right_id)
+        explicit_edges.append((str(left_id), str(right_id)))
         pair = tuple(sorted((left_id, right_id)))
         explicit_evidence.setdefault(pair, set()).update(evidence_ids or [])
     explicit_component_by_subject: dict[str, int] = {}
-    for component_index, members in enumerate(nx.connected_components(explicit_graph), 1):
+    for component_index, members in enumerate(
+        connected_components(
+            (value for edge in explicit_edges for value in edge),
+            explicit_edges,
+        ),
+        1,
+    ):
         for member in members:
             explicit_component_by_subject[member] = component_index
     rows = store.connection.execute(
@@ -255,7 +260,9 @@ def derive_covisible_actor_constraints(store: EvidenceStore) -> list[HardConstra
         constrained_pairs.add(pair)
     for constraint in constraints:
         store.connection.execute(
-            "INSERT OR REPLACE INTO hard_constraints VALUES (?, ?, ?, ?, ?, ?)",
+            "INSERT OR REPLACE INTO hard_constraints "
+            "(constraint_id, left_id, right_id, kind, reason, evidence_block_ids) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
             [
                 _constraint_id(
                     constraint.left_id,
@@ -432,12 +439,6 @@ def _member_documents(
     return documents
 
 
-def _member_document(store: EvidenceStore, subject_id: str) -> dict[str, Any]:
-    """Compatibility adapter for focused callers and legacy tests."""
-
-    return _member_documents(store, [subject_id])[subject_id]
-
-
 def _retrieved_component_evidence(
     store: EvidenceStore,
     members: list[dict[str, Any]],
@@ -591,32 +592,9 @@ def build_resolution_components(
         [model_version],
     ).fetchone()
     if int(typed_score_count) != int(score_count):
-        # Read-only compatibility for a pre-V4 run. New runs are sealed against
-        # this condition by ``verify_dense_pair_feature_coverage``.
-        legacy_rows = store.connection.execute(
-            """
-            SELECT s.left_id, s.right_id, s.match_probability, s.match_weight,
-                   s.terminal_state, f.domain, f.features
-            FROM pair_scores s
-            JOIN pair_features f
-              ON f.left_id = s.left_id AND f.right_id = s.right_id
-             AND f.model_input_version = 'aec-pair-v1'
-            WHERE s.model_version = ?
-            ORDER BY s.left_id, s.right_id
-            """,
-            [model_version],
-        ).fetchall()
-        score_rows = [
-            (
-                left_id, right_id, probability, weight, state, domain,
-                json.loads(raw_features)
-                if isinstance(raw_features, str) else raw_features,
-            )
-            for (
-                left_id, right_id, probability, weight, state, domain,
-                raw_features,
-            ) in legacy_rows
-        ]
+        raise ValueError(
+            "Pair scores are not fully backed by the typed V4 feature ledger"
+        )
     constrained_pairs = {
         tuple(sorted((constraint.left_id, constraint.right_id))): constraint.kind
         for constraint in constraints
@@ -638,14 +616,17 @@ def build_resolution_components(
             constraints.append(constraint)
             constrained_pairs[pair] = constraint.kind
             store.connection.execute(
-                "INSERT OR REPLACE INTO hard_constraints VALUES (?, ?, ?, ?, ?, ?)",
+                "INSERT OR REPLACE INTO hard_constraints "
+                "(constraint_id, left_id, right_id, kind, reason, evidence_block_ids) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
                 [
                     _constraint_id(pair[0], pair[1], constraint.kind.value),
                     pair[0], pair[1], constraint.kind.value,
                     constraint.reason, [],
                 ],
             )
-    graph = nx.Graph()
+    graph_nodes: set[str] = set()
+    graph_edges: dict[tuple[str, str], dict[str, Any]] = {}
     included_score_rows = []
     for left_id, right_id, probability, weight, state, domain, features in score_rows:
         related_candidate = _is_related_object_pair(domain, features)
@@ -670,43 +651,44 @@ def build_resolution_components(
         included_score_rows.append(
             (left_id, right_id, probability, weight, effective_state, features)
         )
-        graph.add_edge(
-            left_id,
-            right_id,
-            probability=float(probability),
-            weight=float(weight),
-            state=effective_state,
-            features=features,
-        )
+        pair = tuple(sorted((str(left_id), str(right_id))))
+        graph_nodes.update(pair)
+        graph_edges[pair] = {
+            "probability": float(probability),
+            "weight": float(weight),
+            "state": effective_state,
+            "features": features,
+        }
     for constraint in constraints:
         if constraint.kind != ConstraintKind.MUST_LINK:
             continue
-        graph.add_edge(
-            constraint.left_id,
-            constraint.right_id,
-            probability=1.0,
-            weight=1_000_000.0,
-            state=PairTerminalState.AUTO_SAME.value,
-            features={
+        pair = tuple(sorted((constraint.left_id, constraint.right_id)))
+        graph_nodes.update(pair)
+        graph_edges[pair] = {
+            "probability": 1.0,
+            "weight": 1_000_000.0,
+            "state": PairTerminalState.AUTO_SAME.value,
+            "features": {
                 "hard_constraint": constraint.kind.value,
                 "reason": constraint.reason,
             },
-        )
-    member_documents_by_id = _member_documents(store, sorted(graph.nodes))
+        }
+    member_documents_by_id = _member_documents(store, sorted(graph_nodes))
     components: list[dict[str, Any]] = []
     for ordinal, member_ids in enumerate(
-        sorted(nx.connected_components(graph), key=lambda values: sorted(values)),
+        connected_components(graph_nodes, graph_edges),
         1,
     ):
         member_set = set(member_ids)
         edges = []
-        for left_id, right_id, edge in graph.subgraph(member_set).edges(data=True):
-            normalized_left, normalized_right = sorted((left_id, right_id))
+        for (left_id, right_id), edge in graph_edges.items():
+            if left_id not in member_set or right_id not in member_set:
+                continue
             edges.append(
                 {
-                    "edgeId": f"{normalized_left}::{normalized_right}",
-                    "leftId": normalized_left,
-                    "rightId": normalized_right,
+                    "edgeId": f"{left_id}::{right_id}",
+                    "leftId": left_id,
+                    "rightId": right_id,
                     "terminalState": edge["state"],
                     "matchProbability": edge["probability"],
                     "matchWeight": edge["weight"],

@@ -30,8 +30,7 @@ class EvidenceStore:
     def initialize(self) -> None:
         schema_path = Path(__file__).with_name("schema.sql")
         self.connection.execute(schema_path.read_text(encoding="utf-8"))
-        # Forward-migrate the lightweight telemetry columns when a V3 run is
-        # opened by the compatibility adapter.  Usage values deliberately stay
+        # Usage values deliberately stay
         # nullable: SDK versions which do not expose a counter must never be
         # reported as if they measured zero tokens.
         self.connection.execute(
@@ -50,8 +49,6 @@ class EvidenceStore:
             )
         # Keep the outbox in DuckDB, the source of truth.  SQLite remains a
         # derived index which can always be caught up or rebuilt after a crash.
-        # This DDL also makes pre-v4 databases forward compatible without an
-        # in-place migration step.
         self.connection.execute(
             """
             CREATE TABLE IF NOT EXISTS fts_outbox (
@@ -78,6 +75,19 @@ class EvidenceStore:
             self._discard_fts_projection()
             self._initialize_fts_schema()
             self.rebuild_fts()
+
+    def initialize_semantic_schema(self, version: int) -> None:
+        """Create the Clause graph only for an explicitly new semantic Run.
+
+        Keeping this separate from ``initialize`` prevents a compatibility
+        read from silently turning a legacy database into a Clause-capable
+        writable database merely because the current binary knows the DDL.
+        """
+
+        if version != 1:
+            raise ValueError(f"Unsupported semantic schema version: {version}")
+        schema_path = Path(__file__).with_name("semantic_schema.sql")
+        self.connection.execute(schema_path.read_text(encoding="utf-8"))
 
     def _initialize_fts_schema(self) -> None:
         fts = self._fts()
@@ -296,12 +306,16 @@ class EvidenceStore:
                 )
         if evidence_rows:
             self.connection.executemany(
-                "INSERT OR IGNORE INTO fts_outbox VALUES (?, ?, ?, ?, ?, ?)",
+                "INSERT OR IGNORE INTO fts_outbox "
+                "(commit_seq, operation, record_key, evidence_type, raw_text, "
+                "normalized_surface) VALUES (?, ?, ?, ?, ?, ?)",
                 evidence_rows,
             )
         if surface_rows:
             self.connection.executemany(
-                "INSERT OR IGNORE INTO fts_outbox VALUES (?, ?, ?, ?, ?, ?)",
+                "INSERT OR IGNORE INTO fts_outbox "
+                "(commit_seq, operation, record_key, evidence_type, raw_text, "
+                "normalized_surface) VALUES (?, ?, ?, ?, ?, ?)",
                 surface_rows,
             )
 

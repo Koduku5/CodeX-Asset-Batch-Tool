@@ -138,6 +138,7 @@ export const runCodexAgentWorkerCli = async ({
   if (!workerActionAuthorizedByLease(request.action, lease)) {
     throw workerError('PROJECT_EXECUTION_ACTION_MISMATCH', 'Agent worker 动作未获当前项目执行租约授权');
   }
+  const assetEngineVersion = assetEngineVersionFromEnvironment(environment);
   return runWithProjectExecutionContext({ executionId, owner: 'pipeline' }, () => runAction(
     { action: request.action, projectRoot, runtimeConfig: request.runtimeConfig },
     {
@@ -145,7 +146,7 @@ export const runCodexAgentWorkerCli = async ({
       softwareSkillsRegistryPath: argv[4],
       softwareScriptsRoot: argv[5],
       cacheFirstPrompt: cacheFirstPromptFromEnvironment(environment),
-      assetEngineVersion: assetEngineVersionFromEnvironment(environment)
+      assetEngineVersion
     }
   ));
 };

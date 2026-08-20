@@ -1,13 +1,12 @@
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import tempfile
 from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 from jsonschema import Draft202012Validator
 
@@ -42,9 +41,24 @@ from .local_decisions import (
     build_local_production_receipt,
     build_local_visual_receipt,
 )
-from .observation_delta_v2 import observation_delta_v2_schema, rehydrate_delta_v2_receipt
-from .observation_delta_v2_prompt import build_observation_delta_v2_prompt
-from .observation_input import OBSERVATION_INPUT_VIEW_VERSION
+from .observation_delta_v3_prompt import build_observation_delta_v3_prompt
+from .observation_delta_v3 import (
+    observation_delta_v3_schema,
+    rehydrate_delta_v3_receipt,
+)
+from .observation_input import (
+    build_deterministic_ledger,
+)
+from .clause_evidence import (
+    compile_packet_semantics,
+)
+from .semantic_contract import (
+    CLAUSE_EVIDENCE_VERSION,
+    OBSERVATION_INPUT_VIEW_VERSION,
+    OBSERVATION_WIRE_VERSION,
+    SEMANTIC_RESOLVER_VERSION,
+    SEMANTIC_SCHEMA_VERSION,
+)
 from .production_decision import (
     build_production_batches,
     validate_production_receipt,
@@ -54,6 +68,14 @@ from .project_compiler import ProjectCompilation, compile_project
 from .review_cases import build_review_cases
 from .rule_snapshot import snapshot_rule_sources
 from .scoring import LOCAL_PAIR_MODEL_VERSION, score_all_pairs
+from .stage_repository import (
+    canonical_json as _canonical_json,
+    put_stage_item as _put_stage_item,
+    stage_descriptors as _stage_descriptors,
+    stage_input_descriptors as _stage_input_descriptors,
+    stage_items as _stage_items,
+    value_sha256 as _sha256,
+)
 from .store import EvidenceStore
 from .visual_case_builder import build_visual_cases
 from .visual_form_validation import validate_visual_form_receipt
@@ -62,61 +84,15 @@ from .visual_form_validation import validate_visual_form_receipt
 # The engine version participates in the run fingerprint.  V4 must never open
 # a V3 database as its writable run: typed pairs, the FTS outbox, and run-local
 # publication are created in a fresh state/runs/<runId> directory instead.
-ENGINE_VERSION = "asset-engine-v4-cache-resolver-typed-pairs-v1"
+ENGINE_VERSION = "asset-engine-v4-cache-resolver-typed-pairs-clause-scoped-v1"
 PAIR_MODEL_VERSION = LOCAL_PAIR_MODEL_VERSION
 PAIR_INPUT_VERSION = "aec-pair-v1"
 ENTITY_RUN_SUFFIX = "identity"
 FORM_RUN_SUFFIX = "visual-form"
 PRODUCTION_RUN_SUFFIX = "production"
 _TERMINAL_PAIR_STATES = {"SAME", "DIFFERENT", "RELATED", "HUMAN"}
-_SCHEMAS = {
-    "observation": "observation-delta-v2-receipt.schema.json",
-    "exclusion": "exclusion-audit-receipt.schema.json",
-    "identity": "adjudication-receipt.schema.json",
-    "visual": "visual-form-receipt.schema.json",
-    "production": "production-decision-receipt.schema.json",
-}
-_SDK_UNSUPPORTED_SCHEMA_KEYWORDS = {
-    "minLength", "maxLength", "minItems", "maxItems",
-    "minimum", "maximum", "uniqueItems",
-}
-
-
 def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
-
-
-def _canonical_json(value: object) -> str:
-    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-
-
-def _sha256(value: object) -> str:
-    return hashlib.sha256(_canonical_json(value).encode("utf-8")).hexdigest()
-
-
-def _read_schema(stage: str) -> dict[str, Any]:
-    return json.loads(
-        Path(__file__).with_name(_SCHEMAS[stage]).read_text(encoding="utf-8")
-    )
-
-
-def _sdk_output_schema(value: Any) -> Any:
-    """Make the engine-owned SDK projection explicit and fingerprinted.
-
-    The Node worker receives this already-compatible projection and never
-    applies the legacy shared schema adapter to asset-engine receipts. Local
-    validation still receives the complete contract below.
-    """
-
-    if isinstance(value, list):
-        return [_sdk_output_schema(item) for item in value]
-    if not isinstance(value, dict):
-        return value
-    return {
-        key: _sdk_output_schema(child)
-        for key, child in value.items()
-        if key not in _SDK_UNSUPPORTED_SCHEMA_KEYWORDS
-    }
 
 
 def _atomic_json(path: Path, value: object) -> None:
@@ -153,6 +129,10 @@ def _run_identity(compilation: ProjectCompilation, rules: list[dict[str, Any]]) 
         "rules": rules,
         "packetMaxCharacters": 8_000,
         "observationInputViewVersion": OBSERVATION_INPUT_VIEW_VERSION,
+        "observationWireVersion": OBSERVATION_WIRE_VERSION,
+        "clauseEvidenceVersion": CLAUSE_EVIDENCE_VERSION,
+        "semanticSchemaVersion": SEMANTIC_SCHEMA_VERSION,
+        "semanticResolverVersion": SEMANTIC_RESOLVER_VERSION,
     }
     digest = _sha256(basis)
     episodes = []
@@ -176,6 +156,10 @@ def _run_identity(compilation: ProjectCompilation, rules: list[dict[str, Any]]) 
         "rules": rules,
         "ruleBundleSha256": _sha256([row["bundleSha256"] for row in rules]),
         "observationInputViewVersion": OBSERVATION_INPUT_VIEW_VERSION,
+        "observationWireVersion": OBSERVATION_WIRE_VERSION,
+        "clauseEvidenceVersion": CLAUSE_EVIDENCE_VERSION,
+        "semanticSchemaVersion": SEMANTIC_SCHEMA_VERSION,
+        "semanticResolverVersion": SEMANTIC_RESOLVER_VERSION,
         "episodes": episodes,
         "packetCount": len(compilation.packets),
         "createdAt": _utc_now(),
@@ -191,27 +175,6 @@ def _safe_json_file(path: Path) -> dict[str, Any] | None:
     if not isinstance(value, dict):
         raise ValueError(f"Malformed engine state file: {path}")
     return value
-
-
-def _clear_internal_database(paths: AssetEnginePaths) -> None:
-    targets = [
-        paths.database,
-        Path(str(paths.database) + ".wal"),
-        paths.fts,
-        Path(str(paths.fts) + "-wal"),
-        Path(str(paths.fts) + "-shm"),
-        paths.review_cases,
-        paths.review_decisions,
-        paths.timings,
-        paths.pause,
-    ]
-    for target in targets:
-        if target.is_symlink():
-            raise ValueError(f"Unsafe engine state path: {target}")
-        if target.exists():
-            if not target.is_file():
-                raise ValueError(f"Engine state path is not a file: {target}")
-            target.unlink()
 
 
 def _ensure_public_layout(project_root: Path) -> None:
@@ -322,216 +285,30 @@ def _open_current(
         raise ValueError("Asset engine prepare is missing or source/rule fingerprint changed")
     store = EvidenceStore(paths.run.parent)
     store.initialize()
+    row = store.connection.execute(
+        "SELECT value FROM engine_meta WHERE key = 'semantic_schema_version'"
+    ).fetchone()
+    expected = _canonical_json(SEMANTIC_SCHEMA_VERSION)
+    if row is None or str(row[0]) != expected:
+        store.close()
+        raise ValueError("Run is missing the required semantic schema marker")
     return project, compilation, stored, paths, store
 
 
-def _stage_payload(
-    stage: str,
-    item_id: str,
-    prompt: str,
-    payload: dict[str, Any],
-    *,
-    output_schema: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    local_schema = output_schema if output_schema is not None else _read_schema(stage)
-    return {
-        "stage": stage,
-        "itemId": item_id,
-        "prompt": prompt,
-        "outputSchema": local_schema,
-        "sdkOutputSchema": _sdk_output_schema(local_schema),
-        "businessPayload": payload,
-    }
+CurrentOpener = Callable[..., tuple[
+    Path, ProjectCompilation, dict[str, Any], AssetEnginePaths, EvidenceStore,
+]]
 
 
-def _put_stage_item(
-    store: EvidenceStore,
+def _acquire_current(
+    project_root: str | Path,
     *,
-    run_id: str,
-    stage: str,
-    item_id: str,
-    prompt: str,
-    payload: dict[str, Any],
-    needs_agent: bool = True,
-    output_schema: dict[str, Any] | None = None,
-    refresh_pending_input: bool = False,
-) -> dict[str, Any]:
-    model_input = _stage_payload(
-        stage, item_id, prompt, payload, output_schema=output_schema,
+    skills_root: str | Path | None,
+    current_opener: CurrentOpener | None,
+) -> tuple[Path, ProjectCompilation, dict[str, Any], AssetEnginePaths, EvidenceStore]:
+    return (current_opener or _open_current)(
+        project_root, skills_root=skills_root,
     )
-    input_sha = _sha256(model_input)
-    existing = store.connection.execute(
-        "SELECT input_sha256, status FROM stage_items WHERE run_id = ? AND stage = ? AND item_id = ?",
-        [run_id, stage, item_id],
-    ).fetchone()
-    if existing and existing[0] != input_sha:
-        existing_status = str(existing[1])
-        if refresh_pending_input and existing_status == "COMMITTED":
-            # A committed receipt is immutable. Run identity already seals the
-            # screenplay and Skill bundle; retain its original request SHA
-            # while allowing unfinished siblings to receive a wire-only fix.
-            input_sha = str(existing[0])
-        elif not refresh_pending_input or existing_status != "PENDING":
-            raise ValueError(f"Stage item changed inside one run: {stage}/{item_id}")
-        else:
-            store.connection.execute(
-                "UPDATE stage_items SET input_sha256 = ?, payload = ?, commit_seq = ? "
-                "WHERE run_id = ? AND stage = ? AND item_id = ? AND status = 'PENDING'",
-                [input_sha, _canonical_json(model_input), store.next_commit_seq(),
-                 run_id, stage, item_id],
-            )
-    status = str(existing[1]) if existing else ("PENDING" if needs_agent else "AUTO")
-    if not existing:
-        store.connection.execute(
-            "INSERT INTO stage_items VALUES (?, ?, ?, ?, ?, ?, ?)",
-            [run_id, stage, item_id, input_sha, _canonical_json(model_input), status,
-             store.next_commit_seq()],
-        )
-    return {"itemId": item_id, "inputSha256": input_sha, "status": status}
-
-
-def _stage_items(store: EvidenceStore, run_id: str, stage: str) -> list[dict[str, Any]]:
-    rows = store.connection.execute(
-        "SELECT item_id, input_sha256, payload, status FROM stage_items "
-        "WHERE run_id = ? AND stage = ? ORDER BY item_id",
-        [run_id, stage],
-    ).fetchall()
-    return [
-        {
-            "itemId": row[0], "inputSha256": row[1],
-            "payload": json.loads(row[2]) if isinstance(row[2], str) else row[2],
-            "status": row[3],
-        }
-        for row in rows
-    ]
-
-
-def _cached_receipt_envelope(
-    paths: AssetEnginePaths,
-    *,
-    run_id: str,
-    stage: str,
-    item: dict[str, Any],
-    wrappers: Iterable[dict[str, Any]] | None = None,
-) -> dict[str, Any] | None:
-    """Return one exact input-bound durable receipt, or decline to guess.
-
-    Agent output is written before semantic validation.  A validator or writer
-    crash therefore leaves a replayable receipt on disk while the stage item
-    remains PENDING.  Multiple distinct payloads for one input are deliberately
-    not auto-selected: choosing between model answers is not a recovery action.
-    """
-
-    directory = paths.receipts / stage
-    if item.get("status") != "PENDING" or not directory.is_dir():
-        return None
-    candidates: dict[str, dict[str, Any]] = {}
-    if wrappers is None:
-        loaded_wrappers: list[dict[str, Any]] = []
-        for path in sorted(directory.glob(f"{item['itemId']}.*.json")):
-            try:
-                wrapper = json.loads(path.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
-                continue
-            if isinstance(wrapper, dict):
-                loaded_wrappers.append(wrapper)
-        wrappers = loaded_wrappers
-    for wrapper in wrappers:
-        if not isinstance(wrapper, dict):
-            continue
-        receipt = wrapper.get("receipt")
-        payload_sha = wrapper.get("payloadSha256")
-        if (
-            wrapper.get("runId") != run_id
-            or wrapper.get("stage") != stage
-            or wrapper.get("itemId") != item["itemId"]
-            or wrapper.get("inputSha256") != item["inputSha256"]
-            or not isinstance(receipt, dict)
-            or not isinstance(payload_sha, str)
-            or payload_sha != _sha256(receipt)
-        ):
-            continue
-        candidates[payload_sha] = {
-            "inputSha256": item["inputSha256"],
-            "receipt": receipt,
-            "timing": wrapper.get("timing") if isinstance(wrapper.get("timing"), dict) else {},
-        }
-    if len(candidates) != 1:
-        return None
-    return next(iter(candidates.values()))
-
-
-def _stage_input_descriptors(
-    items: Iterable[dict[str, Any]],
-    *,
-    paths: AssetEnginePaths | None = None,
-    run_id: str | None = None,
-    stage: str | None = None,
-) -> list[dict[str, Any]]:
-    item_rows = list(items)
-    descriptors = []
-    for item in item_rows:
-        descriptor = {
-            "itemId": item["itemId"],
-            "inputSha256": item["inputSha256"],
-            "status": item["status"],
-        }
-        # A committed/automatic item is immutable run metadata.  Sending its
-        # prompt and schemas again bloats every resume response and weakens the
-        # stable prompt-cache prefix for work that is actually pending.
-        if item["status"] == "PENDING":
-            descriptor.update({
-                "prompt": item["payload"]["prompt"],
-                "outputSchema": item["payload"]["outputSchema"],
-                "sdkOutputSchema": item["payload"]["sdkOutputSchema"],
-            })
-        descriptors.append(descriptor)
-    if paths is None or run_id is None or stage is None:
-        return descriptors
-    by_id = {item["itemId"]: item for item in item_rows}
-    wrappers_by_item: dict[str, list[dict[str, Any]]] = {}
-    directory = paths.receipts / stage
-    if directory.is_dir() and not directory.is_symlink():
-        # Scan and parse the receipt directory exactly once per stage response;
-        # recovery used to glob the same directory once for every pending item.
-        for receipt_path in sorted(directory.glob("*.json")):
-            try:
-                if (
-                    receipt_path.is_symlink()
-                    or not receipt_path.is_file()
-                    or receipt_path.stat().st_size > 32 * 1024 * 1024
-                ):
-                    continue
-                wrapper = json.loads(receipt_path.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
-                continue
-            item_id = wrapper.get("itemId") if isinstance(wrapper, dict) else None
-            if isinstance(item_id, str):
-                wrappers_by_item.setdefault(item_id, []).append(wrapper)
-    for descriptor in descriptors:
-        cached = _cached_receipt_envelope(
-            paths,
-            run_id=run_id,
-            stage=stage,
-            item=by_id[descriptor["itemId"]],
-            wrappers=wrappers_by_item.get(descriptor["itemId"], []),
-        )
-        if cached is not None:
-            descriptor["cachedReceipt"] = cached
-    return descriptors
-
-
-def _stage_descriptors(items: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Return the transport-safe stage manifest, never prompts or source text."""
-
-    return [
-        {
-            "itemId": item["itemId"],
-            "inputSha256": item["inputSha256"],
-            "status": item["status"],
-        }
-        for item in items
-    ]
 
 
 def _assert_stage_complete(store: EvidenceStore, run_id: str, stage: str) -> None:
@@ -542,11 +319,109 @@ def _assert_stage_complete(store: EvidenceStore, run_id: str, stage: str) -> Non
     ).fetchall()
     if pending:
         raise ValueError(f"Stage {stage} has uncommitted items: {[row[0] for row in pending[:10]]}")
+    if stage == "observation":
+        conflicts = store.connection.execute(
+            "SELECT event_id, scope_key, predicate FROM semantic_resolutions "
+            "WHERE status = 'CONFLICT' ORDER BY event_id, scope_key, predicate LIMIT 10"
+        ).fetchall()
+        if conflicts:
+            raise ValueError(f"Observation semantic conflicts block the barrier: {conflicts}")
+        invalid_spans = int(store.connection.execute(
+            """
+            SELECT count(*)
+            FROM semantic_spans s
+            JOIN blocks b ON b.block_id = s.block_id
+            WHERE s.source_start < 0 OR s.source_end < s.source_start
+               OR s.source_end > length(b.raw_text)
+               OR s.semantic_start < 0 OR s.semantic_end < s.semantic_start
+               OR (s.parent_span_id IS NOT NULL AND NOT EXISTS (
+                    SELECT 1 FROM semantic_spans p WHERE p.span_id = s.parent_span_id
+               ))
+               OR (s.span_kind = 'CLAUSE' AND s.parent_span_id IS NOT NULL)
+               OR (s.span_kind = 'EVENT' AND NOT EXISTS (
+                    SELECT 1 FROM semantic_spans p
+                    WHERE p.span_id = s.parent_span_id AND p.span_kind = 'CLAUSE'
+                      AND p.block_id = s.block_id
+                      AND p.source_start <= s.source_start AND s.source_end <= p.source_end
+                      AND p.semantic_start <= s.semantic_start
+                      AND s.semantic_end <= p.semantic_end
+               ))
+               OR (s.span_kind = 'ARGUMENT' AND NOT EXISTS (
+                    SELECT 1 FROM semantic_spans p
+                    WHERE p.span_id = s.parent_span_id AND p.span_kind = 'EVENT'
+                      AND p.block_id = s.block_id
+                      AND p.source_start <= s.source_start AND s.source_end <= p.source_end
+                      AND p.semantic_start <= s.semantic_start
+                      AND s.semantic_end <= p.semantic_end
+               ))
+            """
+        ).fetchone()[0])
+        if invalid_spans:
+            raise ValueError(
+                f"Observation semantic span integrity failed: {invalid_spans} invalid rows"
+            )
+        incomplete = int(store.connection.execute(
+            """
+                SELECT
+                    (SELECT count(*) FROM blocks b
+                     WHERE NOT EXISTS (
+                         SELECT 1 FROM semantic_spans c
+                         WHERE c.block_id = b.block_id AND c.span_kind = 'CLAUSE'
+                     ))
+                  + (SELECT count(*) FROM semantic_spans c
+                     WHERE c.span_kind = 'CLAUSE' AND NOT EXISTS (
+                         SELECT 1 FROM semantic_spans e
+                         WHERE e.parent_span_id = c.span_id AND e.span_kind = 'EVENT'
+                     ))
+                  + (SELECT count(*) FROM semantic_assertions a
+                     WHERE NOT EXISTS (
+                         SELECT 1 FROM semantic_spans s WHERE s.span_id = a.span_id
+                     ))
+                  + (SELECT count(*) FROM semantic_resolutions r
+                     WHERE NOT EXISTS (
+                         SELECT 1 FROM semantic_spans e
+                         WHERE e.span_id = r.event_id AND e.span_kind = 'EVENT'
+                     ))
+                  + (SELECT count(*) FROM semantic_spans e
+                     WHERE e.span_kind = 'EVENT' AND (
+                         NOT EXISTS (
+                             SELECT 1 FROM semantic_resolutions r
+                             WHERE r.event_id = e.span_id
+                               AND r.scope_key = '$event'
+                               AND r.predicate = 'EVENT_MODALITY'
+                         ) OR NOT EXISTS (
+                             SELECT 1 FROM semantic_resolutions r
+                             WHERE r.event_id = e.span_id
+                               AND r.scope_key = '$event'
+                               AND r.predicate = 'DELIVERY'
+                         )
+                     ))
+                  + (SELECT count(*) FROM semantic_spans s
+                     JOIN blocks b ON b.block_id = s.block_id
+                     WHERE s.commit_seq <> b.commit_seq)
+                  + (SELECT count(*) FROM semantic_assertions a
+                     JOIN semantic_spans s ON s.span_id = a.span_id
+                     WHERE a.commit_seq <> s.commit_seq)
+                  + (SELECT count(*) FROM semantic_resolutions r
+                     JOIN semantic_spans e ON e.span_id = r.event_id
+                     WHERE r.commit_seq <> e.commit_seq)
+                  + (SELECT count(*) FROM appearances a
+                     JOIN local_subjects s ON s.subject_id = a.subject_id
+                     WHERE a.commit_seq <> s.commit_seq)
+            """
+        ).fetchone()[0])
+        if incomplete:
+            raise ValueError(
+                "Observation semantic graph/commit coverage failed: "
+                f"{incomplete} invalid rows"
+            )
 
 
 def _checkpoint(store: EvidenceStore, run_id: str, key: str, payload: object) -> None:
     store.connection.execute(
-        "INSERT OR REPLACE INTO run_checkpoints VALUES (?, ?, ?, ?, current_timestamp)",
+        "INSERT OR REPLACE INTO run_checkpoints "
+        "(run_id, checkpoint_key, payload, commit_seq, completed_at) "
+        "VALUES (?, ?, ?, ?, current_timestamp)",
         [run_id, key, _canonical_json(payload), store.next_commit_seq()],
     )
 
@@ -587,53 +462,72 @@ def prepare_project(
                 + ", ".join(artifacts[:10])
             )
 
-    # Existing cache-schema-v2 runs remain readable/resumable in place.  Every
-    # new v4 run is isolated under state/runs/<runId>; no prior database is
-    # deleted when source or rule fingerprints change.
-    legacy_same_run = (
-        current is not None
-        and current.get("runId") == run["runId"]
-        and current_paths.run == current_paths.root / "state" / "run.json"
-    )
-    paths = (
-        current_paths
-        if legacy_same_run
-        else initialize_asset_engine_layout(project, run_id=run["runId"])
-    )
+    # Every Run is isolated under state/runs/<runId>; no legacy in-place
+    # database path remains in the current writer.
+    paths = initialize_asset_engine_layout(project, run_id=run["runId"])
     existing = _safe_json_file(paths.run)
     if existing and existing.get("runId") != run["runId"]:
         raise ValueError("Run-isolated asset engine directory contains another run")
     if existing:
         run["createdAt"] = existing.get("createdAt", run["createdAt"])
     _atomic_json(paths.run, run)
-    if not legacy_same_run:
-        paths = set_current_run(project, run["runId"])
-        # Older downstream validators read this manifest directly.  It is a
-        # compatibility projection only; mutable engine state lives in the
-        # isolated run directory selected by current-run.json.
-        _atomic_json(paths.root / "state" / "run.json", run)
+    paths = set_current_run(project, run["runId"])
+    # Public validators read this manifest; mutable engine state remains in
+    # the isolated run directory selected by current-run.json.
+    _atomic_json(paths.root / "state" / "run.json", run)
     store = EvidenceStore(paths.run.parent)
     try:
         store.initialize()
+        semantic_marker = store.connection.execute(
+            "SELECT value FROM engine_meta WHERE key = 'semantic_schema_version'"
+        ).fetchone()
+        if existing and semantic_marker is None:
+            raise ValueError("Existing Run is missing its semantic schema marker")
+        expected_semantic_marker = _canonical_json(SEMANTIC_SCHEMA_VERSION)
+        if semantic_marker is not None and str(semantic_marker[0]) != expected_semantic_marker:
+            raise ValueError("Run semantic schema version mismatch")
+        if semantic_marker is None:
+            store.initialize_semantic_schema(SEMANTIC_SCHEMA_VERSION)
         for key, value in {
             "engine_version": ENGINE_VERSION,
             "run_id": run["runId"],
             "source_sha256": run["sourceSha256"],
             "source_manifest": run["sourceManifest"],
             "rule_snapshot": run["rules"],
+            "observation_input_view_version": run["observationInputViewVersion"],
+            "observation_wire_version": run["observationWireVersion"],
+            "clause_evidence_version": run["clauseEvidenceVersion"],
+            "semantic_schema_version": run["semanticSchemaVersion"],
+            "semantic_resolver_version": run["semanticResolverVersion"],
         }.items():
             store.connection.execute(
-                "INSERT INTO engine_meta VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                "INSERT INTO engine_meta(key, value) VALUES (?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                 [key, _canonical_json(value)],
             )
         for packet in compilation.packets:
             packet_value = _packet_dict(packet)
+            ledger = build_deterministic_ledger(packet_value)
+            semantic = compile_packet_semantics(
+                packet_value["block_metadata"],
+                candidate_mentions=ledger["candidateMentions"],
+            )
+            # Prompt, dynamic Schema, rehydration and ingestion share this
+            # exact immutable semantic object; there is no Block-only branch.
+            packet_value["_deterministicLedger"] = ledger
+            packet_value["_semanticEvidence"] = semantic
+            prompt = build_observation_delta_v3_prompt(
+                packet_value, semantic=semantic, ledger=ledger,
+            )
+            output_schema = observation_delta_v3_schema(
+                packet_value, semantic, ledger=ledger,
+            )
             _put_stage_item(
                 store, run_id=run["runId"], stage="observation",
                 item_id=packet.packet_id,
-                prompt=build_observation_delta_v2_prompt(packet),
+                prompt=prompt,
                 payload=packet_value,
-                output_schema=observation_delta_v2_schema(packet_value),
+                output_schema=output_schema,
                 # A code-only wire clarification may safely refresh unfinished
                 # packets. Committed receipts retain their original input SHA;
                 # source/rule changes still produce a different run ID.
@@ -658,6 +552,11 @@ def prepare_project(
         return {
             "ok": True, "runId": run["runId"],
             "sourceSha256": run["sourceSha256"],
+            "observationInputViewVersion": run["observationInputViewVersion"],
+            "observationWireVersion": run["observationWireVersion"],
+            "clauseEvidenceVersion": run["clauseEvidenceVersion"],
+            "semanticSchemaVersion": run["semanticSchemaVersion"],
+            "semanticResolverVersion": run["semanticResolverVersion"],
             "episodes": [row["episode"] for row in run["episodes"]],
             "packets": len(compilation.packets),
             "completedPackets": len(completed_packets),
@@ -672,8 +571,11 @@ def list_stage_items(
     stage: str,
     *,
     skills_root: str | Path | None = None,
+    current_opener: CurrentOpener | None = None,
 ) -> dict[str, Any]:
-    _, _, run, _, store = _open_current(project_root, skills_root=skills_root)
+    _, _, run, _, store = _acquire_current(
+        project_root, skills_root=skills_root, current_opener=current_opener,
+    )
     try:
         items = _stage_items(store, run["runId"], stage)
         return {
@@ -692,16 +594,19 @@ def read_stage_inputs(
     stage: str,
     *,
     skills_root: str | Path | None = None,
+    current_opener: CurrentOpener | None = None,
 ) -> dict[str, Any]:
     """Read every model input for a stage through one DuckDB connection.
 
     The desktop worker deliberately calls this once before starting its Agent
     pool.  In particular, it must not spawn one Python reader per concurrent
     Agent because DuckDB file handles are exclusive across Windows processes
-    while the serialized commit subprocess is active.
+    while the resident Resolver owns the single writer connection.
     """
 
-    _, _, run, paths, store = _open_current(project_root, skills_root=skills_root)
+    _, _, run, paths, store = _acquire_current(
+        project_root, skills_root=skills_root, current_opener=current_opener,
+    )
     try:
         items = _stage_items(store, run["runId"], stage)
         return {
@@ -720,8 +625,11 @@ def read_stage_item(
     item_id: str,
     *,
     skills_root: str | Path | None = None,
+    current_opener: CurrentOpener | None = None,
 ) -> dict[str, Any]:
-    _, _, run, _, store = _open_current(project_root, skills_root=skills_root)
+    _, _, run, _, store = _acquire_current(
+        project_root, skills_root=skills_root, current_opener=current_opener,
+    )
     try:
         items = {row["itemId"]: row for row in _stage_items(store, run["runId"], stage)}
         if item_id not in items:
@@ -746,7 +654,9 @@ def _record_agent_receipt(
     input_sha256: str,
     receipt: dict[str, Any],
     timing: dict[str, Any] | None,
+    commit_seq: int | None = None,
 ) -> None:
+    commit_seq = int(commit_seq) if commit_seq is not None else store.next_commit_seq()
     payload_sha = _sha256(receipt)
     existing = store.connection.execute(
         "SELECT input_sha256, payload_sha256 FROM agent_receipts "
@@ -758,14 +668,17 @@ def _record_agent_receipt(
             raise ValueError(f"Agent receipt changed after commit: {stage}/{item_id}")
     else:
         store.connection.execute(
-            "INSERT INTO agent_receipts VALUES (?, ?, ?, ?, ?, ?, ?, current_timestamp)",
+            "INSERT INTO agent_receipts "
+            "(run_id, stage, item_id, input_sha256, payload_sha256, payload, "
+            "commit_seq, committed_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, current_timestamp)",
             [run_id, stage, item_id, input_sha256, payload_sha,
-             _canonical_json(receipt), store.next_commit_seq()],
+             _canonical_json(receipt), commit_seq],
         )
     store.connection.execute(
         "UPDATE stage_items SET status = 'COMMITTED', commit_seq = ? "
         "WHERE run_id = ? AND stage = ? AND item_id = ?",
-        [store.next_commit_seq(), run_id, stage, item_id],
+        [commit_seq, run_id, stage, item_id],
     )
     timing = timing if isinstance(timing, dict) else {}
     # A stage receipt arrives after an Agent call, but the worker already knows
@@ -824,8 +737,11 @@ def commit_stage_item(
     envelope: dict[str, Any],
     *,
     skills_root: str | Path | None = None,
+    current_opener: CurrentOpener | None = None,
 ) -> dict[str, Any]:
-    project, compilation, run, paths, store = _open_current(project_root, skills_root=skills_root)
+    project, compilation, run, paths, store = _acquire_current(
+        project_root, skills_root=skills_root, current_opener=current_opener,
+    )
     try:
         items = {row["itemId"]: row for row in _stage_items(store, run["runId"], stage)}
         item = items.get(item_id)
@@ -856,14 +772,67 @@ def commit_stage_item(
         if stage == "identity":
             receipt = preserve_continuity_ambiguities(receipt, business)
         report: object
+        receipt_recorded = False
         if stage == "observation":
-            expanded = rehydrate_delta_v2_receipt(receipt, business)
-            ingestion = ingest_receipt(
-                store, receipt=expanded, packet=business,
-                source_sha256=compilation.document.source_sha256,
+            semantic = business.get("_semanticEvidence")
+            if not isinstance(semantic, dict):
+                raise ValueError("Observation item is missing compiled semantics")
+            if receipt.get("v") != OBSERVATION_WIRE_VERSION:
+                raise ValueError("Only Observation Wire V3 receipts are accepted")
+            semantic_result = rehydrate_delta_v3_receipt(
+                receipt, business, semantic=semantic,
             )
+            expanded = semantic_result.receipt
+
+            # Blocks, subjects, typed semantics, derived appearances, receipt
+            # audit and the stage COMMITTED marker share one semantic sequence
+            # and one DuckDB transaction.  SQLite remains a rebuildable index
+            # and is reconciled only after the authoritative commit succeeds.
+            semantic_commit_seq = store.next_commit_seq()
+            store.connection.execute("BEGIN TRANSACTION")
+            try:
+                ingestion = ingest_receipt(
+                    store, receipt=expanded, packet=business,
+                    source_sha256=compilation.document.source_sha256,
+                    semantic=semantic_result.semantic,
+                    semantic_assertions=semantic_result.assertions,
+                    semantic_resolutions=semantic_result.resolutions,
+                    agent_provenance={
+                        "runId": run["runId"],
+                        "stage": stage,
+                        "itemId": item_id,
+                        "inputSha256": item["inputSha256"],
+                        "payloadSha256": payload_sha256,
+                    },
+                    commit_seq=semantic_commit_seq,
+                    manage_transaction=False,
+                    reconcile_fts=False,
+                )
+                _record_agent_receipt(
+                    store, run_id=run["runId"], stage=stage, item_id=item_id,
+                    input_sha256=item["inputSha256"], receipt=receipt,
+                    timing=envelope.get("timing"), commit_seq=ingestion.commit_seq,
+                )
+                store.connection.execute("COMMIT")
+                receipt_recorded = True
+            except Exception:
+                store.connection.execute("ROLLBACK")
+                raise
+            store.reconcile_fts(up_to_commit_seq=ingestion.commit_seq)
             pair_report = compute_incremental_pair_features(store, packet_id=item_id)
             report = {"ingestion": asdict(ingestion), "pairs": asdict(pair_report)}
+            report["semantics"] = {
+                "spans": sum(
+                    len(semantic_result.semantic.get(key) or [])
+                    for key in ("clauses", "events", "arguments")
+                ),
+                "assertions": len(semantic_result.assertions),
+                "resolutions": len(semantic_result.resolutions),
+                "conflicts": sum(
+                    row["status"] == "CONFLICT"
+                    for row in semantic_result.resolutions
+                ),
+            }
         elif stage == "exclusion":
             report = asdict(validate_exclusion_audit_receipt(receipt, business))
             promotions = apply_exclusion_promotions(store, receipt=receipt, batch=business)
@@ -885,11 +854,12 @@ def commit_stage_item(
             report = asdict(validate_production_receipt(receipt, business))
         else:
             raise ValueError(f"Unsupported stage: {stage}")
-        _record_agent_receipt(
-            store, run_id=run["runId"], stage=stage, item_id=item_id,
-            input_sha256=item["inputSha256"], receipt=receipt,
-            timing=envelope.get("timing"),
-        )
+        if not receipt_recorded:
+            _record_agent_receipt(
+                store, run_id=run["runId"], stage=stage, item_id=item_id,
+                input_sha256=item["inputSha256"], receipt=receipt,
+                timing=envelope.get("timing"),
+            )
         if stage == "observation":
             packet = next(
                 candidate for candidate in compilation.packets
@@ -949,8 +919,11 @@ def advance_stage(
     stage: str,
     *,
     skills_root: str | Path | None = None,
+    current_opener: CurrentOpener | None = None,
 ) -> dict[str, Any]:
-    _, _, run, _, store = _open_current(project_root, skills_root=skills_root)
+    _, _, run, _, store = _acquire_current(
+        project_root, skills_root=skills_root, current_opener=current_opener,
+    )
     run_id = run["runId"]
     try:
         prepared_key = {
@@ -1054,23 +1027,6 @@ def advance_stage(
         store.close()
 
 
-def _write_temp_payloads(
-    directory: Path,
-    items: list[dict[str, Any]],
-    *,
-    receipts: bool,
-) -> None:
-    directory.mkdir(parents=True, exist_ok=True)
-    for item in items:
-        if receipts:
-            value = item["receipt"]
-        else:
-            value = item["payload"]["businessPayload"]
-        (directory / f"{item['itemId']}.json").write_text(
-            json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8"
-        )
-
-
 def _items_with_receipts(
     store: EvidenceStore,
     run_id: str,
@@ -1171,12 +1127,14 @@ def _seal_pair_terminals(store: EvidenceStore, *, entity_run_id: str) -> dict[st
     )
     if human_pairs:
         connection.executemany(
-            "INSERT OR IGNORE INTO _human_terminal_pairs VALUES (?, ?)",
+            "INSERT OR IGNORE INTO _human_terminal_pairs "
+            "(left_id, right_id) VALUES (?, ?)",
             sorted(human_pairs),
         )
     if related_pairs:
         connection.executemany(
-            "INSERT OR IGNORE INTO _related_terminal_pairs VALUES (?, ?)",
+            "INSERT OR IGNORE INTO _related_terminal_pairs "
+            "(left_id, right_id) VALUES (?, ?)",
             sorted(related_pairs),
         )
     membership_errors = int(connection.execute(
@@ -1265,8 +1223,11 @@ def materialize_stage(
     stage: str,
     *,
     skills_root: str | Path | None = None,
+    current_opener: CurrentOpener | None = None,
 ) -> dict[str, Any]:
-    _, _, run, _, store = _open_current(project_root, skills_root=skills_root)
+    _, _, run, _, store = _acquire_current(
+        project_root, skills_root=skills_root, current_opener=current_opener,
+    )
     run_id = run["runId"]
     try:
         _assert_stage_complete(store, run_id, stage)
@@ -1379,11 +1340,12 @@ def publish_project(
     *,
     skills_root: str | Path | None = None,
     shadow: bool = False,
+    current_opener: CurrentOpener | None = None,
 ) -> dict[str, Any]:
     if not isinstance(shadow, bool):
         raise TypeError("shadow must be a boolean")
-    project, compilation, run, paths, store = _open_current(
-        project_root, skills_root=skills_root
+    project, compilation, run, paths, store = _acquire_current(
+        project_root, skills_root=skills_root, current_opener=current_opener,
     )
     run_id = run["runId"]
     try:
@@ -1476,7 +1438,7 @@ def publish_project(
         store.connection.execute("BEGIN TRANSACTION")
         try:
             store.connection.execute(
-                "INSERT INTO engine_meta VALUES ('published_run_id', ?) "
+                "INSERT INTO engine_meta(key, value) VALUES ('published_run_id', ?) "
                 "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                 [_canonical_json(run_id)],
             )
@@ -1556,8 +1518,11 @@ def engine_status(
     project_root: str | Path,
     *,
     skills_root: str | Path | None = None,
+    current_opener: CurrentOpener | None = None,
 ) -> dict[str, Any]:
-    _, _, run, _, store = _open_current(project_root, skills_root=skills_root)
+    _, _, run, _, store = _acquire_current(
+        project_root, skills_root=skills_root, current_opener=current_opener,
+    )
     try:
         stages = {}
         for stage in ("observation", "exclusion", "identity", "visual", "production"):
@@ -1593,6 +1558,11 @@ def engine_status(
         return {
             "ok": True, "runId": run["runId"], "stages": stages,
             "checkpoints": checkpoints, "timings": timings,
+            "observationInputViewVersion": run["observationInputViewVersion"],
+            "observationWireVersion": run["observationWireVersion"],
+            "clauseEvidenceVersion": run["clauseEvidenceVersion"],
+            "semanticSchemaVersion": run["semanticSchemaVersion"],
+            "semanticResolverVersion": run["semanticResolverVersion"],
         }
     finally:
         store.close()

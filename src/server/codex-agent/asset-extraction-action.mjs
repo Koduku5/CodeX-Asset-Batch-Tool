@@ -320,11 +320,16 @@ export async function runAssetExtractionAction({
       processedCount: agentItemCount,
       runId: publication.runId,
       assets: publication.assets,
-      pendingReviewCases: publication.pending ?? 0
+      pendingReviewCases: publication.pending ?? 0,
+      assetEngineVersion: enginePolicy.version,
+      observationInputViewVersion: 6,
+      observationWireVersion: 3,
+      clauseEvidenceVersion: 2,
+      semanticSchemaVersion: 1,
+      semanticResolverVersion: 1
     };
     if (enginePolicy.shadow) {
       result.shadow = true;
-      result.assetEngineVersion = enginePolicy.version;
     }
     return Object.freeze(result);
   } catch (error) {

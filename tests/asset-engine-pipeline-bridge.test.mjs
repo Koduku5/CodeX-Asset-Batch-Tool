@@ -7,7 +7,7 @@ import {
   markResidentAssetEngineReceipt
 } from '../src/server/codex-agent/pipeline-bridge.mjs';
 
-test('asset engine policy defaults to the compatible v3 one-shot coordinator', () => {
+test('asset engine policy defaults to the v3 one-shot coordinator', () => {
   assert.deepEqual(assetEnginePolicy(), {
     version: 'v3',
     resident: false,

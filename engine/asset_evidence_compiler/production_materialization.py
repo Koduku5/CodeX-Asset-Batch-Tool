@@ -404,7 +404,10 @@ def materialize_production_assets(
         connection.execute("DELETE FROM production_decisions WHERE run_id = ?", [run_id])
         connection.execute("DELETE FROM production_assets WHERE run_id = ?", [run_id])
         connection.executemany(
-            "INSERT INTO production_decisions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO production_decisions "
+            "(run_id, entity_id, include, route, production_form_ids, "
+            "suppress_into_entity_id, suppression_mode, reason_code, reason, "
+            "evidence_block_ids) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             [(
                 run_id,
                 entity_id,
@@ -419,7 +422,11 @@ def materialize_production_assets(
             ) for entity_id, decision in sorted(decisions.items())],
         )
         connection.executemany(
-            "INSERT INTO production_assets VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO production_assets "
+            "(run_id, asset_id, canonical_entity_id, source_entity_id, form_id, route, "
+            "asset_name, script_facts, visual_facts, world_constraints, base_design_input, "
+            "form_design_input, design_proposals, evidence_block_ids) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             [(
                 run_id,
                 asset["assetId"],

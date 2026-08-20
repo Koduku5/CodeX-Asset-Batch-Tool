@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from jsonschema import Draft202012Validator
+from .schema_cache import schema_validator
 
 from .store import EvidenceStore
 from .normalization import normalize_surface
@@ -93,12 +93,7 @@ def validate_exclusion_audit_receipt(
     receipt: dict[str, Any],
     batch: dict[str, Any],
 ) -> ExclusionAuditValidationReport:
-    schema = json.loads(
-        Path(__file__).with_name("exclusion-audit-receipt.schema.json").read_text(
-            encoding="utf-8"
-        )
-    )
-    Draft202012Validator(schema).validate(receipt)
+    schema_validator("exclusion-audit-receipt.schema.json").validate(receipt)
     if receipt["batchId"] != batch["batchId"]:
         raise ValueError("Exclusion audit batchId mismatch")
     allowed = {row["exclusionId"] for row in batch["exclusions"]}
@@ -240,7 +235,11 @@ def apply_exclusion_promotions(
         connection.execute("BEGIN TRANSACTION")
         try:
             connection.execute(
-                "INSERT INTO local_subjects VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO local_subjects "
+                "(subject_id, packet_id, episode, scene_id, domain, surface, "
+                "normalized_surface, aliases, identity_anchors, relation_anchors, "
+                "evidence_block_ids, source_category, attributes, commit_seq) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 [
                     subject_id,
                     packet_id,
@@ -259,7 +258,11 @@ def apply_exclusion_promotions(
                 ],
             )
             connection.execute(
-                "INSERT INTO appearances VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO appearances "
+                "(appearance_id, subject_id, episode, scene_id, order_in_episode, "
+                "presence_mode, requires_independent_reference, production_reason, "
+                "visual_facts, evidence_block_ids, commit_seq) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 [
                     appearance_id,
                     subject_id,
@@ -275,7 +278,9 @@ def apply_exclusion_promotions(
                 ],
             )
             connection.execute(
-                "INSERT INTO exclusion_promotions VALUES (?, ?, ?, ?, ?, ?)",
+                "INSERT INTO exclusion_promotions "
+                "(promotion_id, exclusion_id, subject_id, appearance_id, payload, commit_seq) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
                 [
                     promotion_id,
                     promotion["exclusionId"],

@@ -1,12 +1,12 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Asset Evidence Compiler compact observation delta wire v2",
+  "title": "Asset Evidence Compiler observation delta wire v3",
   "type": "object",
   "additionalProperties": false,
-  "required": ["v", "k", "p", "h", "y", "o", "f", "r", "e", "x", "u"],
+  "required": ["v", "k", "p", "h", "y", "o", "f", "r", "e", "x", "u", "s"],
   "properties": {
-    "v": {"type": "integer", "enum": [2]},
-    "k": {"type": "string", "enum": ["observation_delta_v2"]},
+    "v": {"type": "integer", "enum": [3]},
+    "k": {"type": "string", "enum": ["observation_delta_v3"]},
     "p": {"type": "string"},
     "h": {"type": "array", "items": {"$ref": "#/$defs/seedEnhancement"}},
     "y": {"type": "array", "items": {"$ref": "#/$defs/seedClassification"}},
@@ -15,7 +15,8 @@
     "r": {"type": "array", "items": {"$ref": "#/$defs/relation"}},
     "e": {"type": "array", "items": {"$ref": "#/$defs/event"}},
     "x": {"type": "array", "items": {"$ref": "#/$defs/exclusion"}},
-    "u": {"type": "array", "items": {"type": "integer", "minimum": 1}, "uniqueItems": true}
+    "u": {"type": "array", "items": {"type": "integer", "minimum": 1}, "uniqueItems": true},
+    "s": {"type": "array"}
   },
   "$defs": {
     "b": {"type": "array", "minItems": 1, "items": {"type": "integer", "minimum": 1}, "uniqueItems": true},
@@ -24,7 +25,7 @@
     "cue": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["d", "q", "b"],
+      "required": ["d", "q", "e"],
       "properties": {
         "d": {
           "enum": [
@@ -36,10 +37,10 @@
           ]
         },
         "q": {"type": "string", "minLength": 1},
-        "b": {"$ref": "#/$defs/b"}
+        "e": {"$ref": "#/$defs/b"}
       }
     },
-    "appearance": {"type": "object", "additionalProperties": false, "required": ["b", "m", "q"], "properties": {"b": {"$ref": "#/$defs/b"}, "m": {"enum": ["direct", "clear_media"]}, "q": {"type": "array", "items": {"$ref": "#/$defs/cue"}}}},
+    "appearance": {"type": "object", "additionalProperties": false, "required": ["e", "m", "q"], "properties": {"e": {"$ref": "#/$defs/b"}, "m": {"enum": ["direct", "clear_media"]}, "q": {"type": "array", "items": {"$ref": "#/$defs/cue"}}}},
     "seedEnhancement": {"type": "object", "additionalProperties": false, "required": ["k", "a", "i", "m", "p"], "properties": {"k": {"type": "string", "minLength": 1}, "a": {"type": "array", "items": {"$ref": "#/$defs/alias"}}, "i": {"type": "array", "items": {"$ref": "#/$defs/text"}}, "m": {"type": "array", "minItems": 1, "items": {"type": "integer", "minimum": 1}, "uniqueItems": true}, "p": {"type": "array", "items": {"$ref": "#/$defs/appearance"}}}},
     "seedClassification": {"type": "object", "additionalProperties": false, "required": ["k", "c", "b"], "properties": {"k": {"type": "string", "minLength": 1}, "c": {"enum": ["character", "creature", "extra"]}, "b": {"$ref": "#/$defs/b"}}},
     "observation": {"type": "object", "additionalProperties": false, "required": ["k", "d", "n", "c", "a", "i", "m", "p"], "properties": {"k": {"type": "string", "pattern": "^new_[A-Za-z0-9_-]+$"}, "d": {"enum": ["actor", "object", "place"]}, "n": {"type": "string", "minLength": 1}, "c": {"enum": ["character", "creature", "extra", "scene", "prop", "unknown"]}, "a": {"type": "array", "items": {"$ref": "#/$defs/alias"}}, "i": {"type": "array", "items": {"$ref": "#/$defs/text"}}, "m": {"type": "array", "minItems": 1, "items": {"type": "integer", "minimum": 1}, "uniqueItems": true}, "p": {"type": "array", "items": {"$ref": "#/$defs/appearance"}}}},

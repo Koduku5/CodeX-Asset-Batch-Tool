@@ -79,8 +79,8 @@ test('release build is self-contained and installs only production dependencies'
   assert.match(release, /actual=\{name:version\(name\) for name in expected\}; assert actual == expected/u);
   assert.deepEqual(runtimeContract.requirements.pythonPackages, [
     'python-docx==1.2.0', 'Pillow==12.3.0', 'duckdb==1.5.5',
-    'jsonschema==4.26.0', 'networkx==3.6.1', 'ortools==9.15.6755',
-    'rapidfuzz==3.14.5'
+    'jsonschema==4.26.0', 'numpy==2.5.2', 'ortools==9.15.6755',
+    'pandas==3.0.5', 'rapidfuzz==3.14.5'
   ]);
   assert.match(release, /runtime-manifest\.json/u);
   assert.match(release, /Release builds require a clean Git working tree/u);
@@ -118,6 +118,19 @@ test('release build is self-contained and installs only production dependencies'
     'sidecar\\engine\\scripts\\pipeline\\asset_engine.py',
     'sidecar\\engine\\asset_evidence_compiler\\project_pipeline.py',
     'sidecar\\engine\\asset_evidence_compiler\\formal_publisher.py',
+    'sidecar\\engine\\asset_evidence_compiler\\schema.sql',
+    'sidecar\\engine\\asset_evidence_compiler\\semantic_schema.sql',
+    'sidecar\\engine\\asset_evidence_compiler\\clause_evidence.py',
+    'sidecar\\engine\\asset_evidence_compiler\\disjoint_set.py',
+    'sidecar\\engine\\asset_evidence_compiler\\schema_cache.py',
+    'sidecar\\engine\\asset_evidence_compiler\\semantic_contract.py',
+    'sidecar\\engine\\asset_evidence_compiler\\semantic_resolver.py',
+    'sidecar\\engine\\asset_evidence_compiler\\stage_repository.py',
+    'sidecar\\engine\\asset_evidence_compiler\\observation_delta_v3.py',
+    'sidecar\\engine\\asset_evidence_compiler\\observation_delta_v3_prompt.py',
+    'sidecar\\engine\\asset_evidence_compiler\\observation_receipt_builder.py',
+    'sidecar\\engine\\asset_evidence_compiler\\observation-delta-v3-receipt.schema.json',
+    'sidecar\\engine\\asset_evidence_compiler\\observation-expanded-receipt.schema.json',
     'sidecar\\skills\\.agents\\skills\\ka-episode-asset-analysis\\SKILL.md',
     'sidecar\\skills\\.agents\\skills\\ka-episode-asset-analysis\\agents\\openai.yaml',
     'sidecar\\skills\\.agents\\skills\\ka-episode-asset-analysis\\references\\characters-extras.md',
@@ -180,16 +193,11 @@ test('Python probes isolate the Python 3.12 runtime from the working directory',
   assert.match(thumbnailStore, /safePythonProbeArguments[\s\S]*'-I', '-c'[\s\S]*site\.addsitedir\(site\.getusersitepackages\(\)\)/u);
 });
 
-test('desktop packaging excludes development-only Python surfaces', async () => {
+test('desktop packaging excludes Python test surfaces', async () => {
   const project = await read('desktop/PromptStudio.Desktop/PromptStudio.Desktop.csproj');
 
-  for (const excluded of [
-    String.raw`engine\**\tests\**`,
-    String.raw`engine\asset_evidence_compiler\*_cli.py`,
-    String.raw`engine\asset_evidence_compiler\prototype.py`,
-    String.raw`engine\asset_evidence_compiler\splink_resolver.py`,
-    String.raw`engine\asset_evidence_compiler\requirements-prototype.txt`,
-  ]) assert.ok(project.includes(excluded), `missing packaged-engine exclusion: ${excluded}`);
+  const excluded = String.raw`engine\**\tests\**`;
+  assert.ok(project.includes(excluded), `missing packaged-engine exclusion: ${excluded}`);
 });
 
 test('Pillow requirement parsing preserves the exact version on Windows PowerShell', async () => {

@@ -10,9 +10,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 CONTRACT_PATH = ROOT / "packaging" / "runtime-contract.json"
-PROTOTYPE_REQUIREMENTS_PATH = (
-    ROOT / "engine" / "asset_evidence_compiler" / "requirements-prototype.txt"
-)
+EXPERIMENT_REQUIREMENTS_PATH = ROOT / "experiments" / "splink_shadow" / "requirements.txt"
 IMPORT_NAMES = {
     "python-docx": "docx",
     "Pillow": "PIL",
@@ -27,10 +25,10 @@ def _parse_requirement(requirement: str) -> tuple[str, str]:
     return name, expected
 
 
-def _read_prototype_requirements() -> list[str]:
+def _read_experiment_requirements() -> list[str]:
     return [
         line.strip()
-        for line in PROTOTYPE_REQUIREMENTS_PATH.read_text(encoding="utf-8").splitlines()
+        for line in EXPERIMENT_REQUIREMENTS_PATH.read_text(encoding="utf-8").splitlines()
         if line.strip() and not line.lstrip().startswith("#")
     ]
 
@@ -55,7 +53,7 @@ def _check_pillow_webp() -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--include-prototype", action="store_true")
+    parser.add_argument("--include-experiments", action="store_true")
     args = parser.parse_args()
 
     contract = json.loads(CONTRACT_PATH.read_text(encoding="utf-8"))
@@ -67,8 +65,8 @@ def main() -> int:
         )
 
     requirements = list(contract["requirements"]["pythonPackages"])
-    if args.include_prototype:
-        requirements.extend(_read_prototype_requirements())
+    if args.include_experiments:
+        requirements.extend(_read_experiment_requirements())
 
     resolved: list[str] = []
     for requirement in requirements:

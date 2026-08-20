@@ -15,7 +15,6 @@ import json
 import re
 import sys
 import time
-from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TextIO
@@ -102,12 +101,15 @@ def execute_command(
     input_sha256: str | None = None,
     payload: dict[str, Any] | None = None,
     skills_root: str | Path | None = None,
+    current_opener: _pipeline.CurrentOpener | None = None,
 ) -> dict[str, Any]:
     """Call the existing resolver core through one transport-neutral adapter."""
 
-    common = {"skills_root": skills_root}
+    common: dict[str, Any] = {"skills_root": skills_root}
+    if current_opener is not None:
+        common["current_opener"] = current_opener
     if op == "prepare":
-        return prepare_project(project_root, **common)
+        return prepare_project(project_root, skills_root=skills_root)
     if op == "status":
         return engine_status(project_root, **common)
     if op == "list":
@@ -145,6 +147,17 @@ def execute_command(
             raise ValueError(
                 f"Stage {stage} has uncommitted items: {pending[:10]}"
             )
+        _, _, current_run, _, store = _pipeline._acquire_current(
+            project_root,
+            skills_root=skills_root,
+            current_opener=current_opener,
+        )
+        try:
+            _pipeline._assert_stage_complete(
+                store, str(current_run["runId"]), stage
+            )
+        finally:
+            store.close()
         return {
             "ok": True,
             "runId": manifest.get("runId"),
@@ -178,15 +191,26 @@ def execute_command(
     raise ValueError(f"operation is owned by the service lifecycle: {op}")
 
 
+class _BorrowedEvidenceStore:
+    """Delegate a leased store while making per-operation close a no-op."""
+
+    def __init__(self, store: Any) -> None:
+        self._store = store
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._store, name)
+
+    def close(self) -> None:
+        return None
+
+
 class ResidentPipelineContext:
     """Lease one compiled project and one EvidenceStore for a resolver process.
 
-    ``project_pipeline`` intentionally closes stores at the end of every public
-    one-shot call.  The resident transport temporarily routes its private
-    ``_open_current`` through this lease and makes those per-call closes no-ops;
-    the real close is invoked exactly once at shutdown.  The routing patch is
-    active only during a synchronous dispatch, never for the lifetime of the
-    interpreter, so imported one-shot helpers retain their original behavior.
+    Public pipeline functions accept this context's explicit opener. They see a
+    borrowed store proxy whose ``close`` is a no-op; the owned connection is
+    closed exactly once at shutdown. No module globals or instance methods are
+    monkeypatched.
     """
 
     def __init__(
@@ -201,8 +225,6 @@ class ResidentPipelineContext:
         )
         self._cached: tuple[Any, ...] | None = None
         self._cheap_guard: tuple[tuple[str, int, int], ...] | None = None
-        self._real_store_close: Any = None
-        self._original_open_current = _pipeline._open_current
 
     @staticmethod
     def _file_stamp(path: Path, *, root: Path | None = None) -> tuple[str, int, int]:
@@ -279,7 +301,7 @@ class ResidentPipelineContext:
             raise ValueError("resident resolver skills root changed")
         if self._cached is None:
             guard_before = self._capture_guard()
-            cached = self._original_open_current(
+            cached = _pipeline._open_current(
                 self.project_root, skills_root=self.skills_root,
             )
             guard_after = self._capture_guard()
@@ -288,21 +310,9 @@ class ResidentPipelineContext:
                 raise ValueError(
                     "Asset engine source/rule path, size or mtime changed while opening"
                 )
-            store = cached[4]
-            self._real_store_close = store.close
-            store.close = lambda: None
             self._cached = cached
             self._cheap_guard = guard_after
-        return self._cached
-
-    @contextmanager
-    def activated(self) -> Any:
-        previous = _pipeline._open_current
-        _pipeline._open_current = self.open_current
-        try:
-            yield
-        finally:
-            _pipeline._open_current = previous
+        return (*self._cached[:4], _BorrowedEvidenceStore(self._cached[4]))
 
     def verify_fingerprint(self) -> None:
         """Recompile source/rules at a stage barrier and immediately fail stale."""
@@ -365,18 +375,11 @@ class ResidentPipelineContext:
         self.close()
         self._cached = None
         self._cheap_guard = None
-        self._real_store_close = None
 
     def close(self) -> None:
-        if self._cached is None or self._real_store_close is None:
+        if self._cached is None:
             return
-        store = self._cached[4]
-        real_close = self._real_store_close
-        self._real_store_close = None
-        # Restore the ordinary method before closing so accidental reuse fails
-        # naturally instead of retaining a no-op lease.
-        store.close = real_close
-        real_close()
+        self._cached[4].close()
 
     def execute(
         self,
@@ -404,16 +407,16 @@ class ResidentPipelineContext:
             self.verify_fingerprint()
         else:
             self.verify_cheap_guard()
-        with self.activated():
-            result = execute_command(
-                self.project_root,
-                op,
-                stage=stage,
-                item_id=item_id,
-                input_sha256=input_sha256,
-                payload=payload,
-                skills_root=self.skills_root,
-            )
+        result = execute_command(
+            self.project_root,
+            op,
+            stage=stage,
+            item_id=item_id,
+            input_sha256=input_sha256,
+            payload=payload,
+            skills_root=self.skills_root,
+            current_opener=self.open_current,
+        )
         if op == "barrier":
             result = {**result, "ftsCommitSeq": self.ensure_fts_current()}
         return result
@@ -443,10 +446,16 @@ class ResolverService:
         if target is None:
             return
         path, run_id = target
+        run = _pipeline._safe_json_file(path.parent.parent / "run.json") or {}
         _pipeline._atomic_json(path, {
             "schemaVersion": 1,
             "protocolVersion": PROTOCOL_VERSION,
             "runId": run_id,
+            "observationInputViewVersion": run.get("observationInputViewVersion"),
+            "observationWireVersion": run.get("observationWireVersion"),
+            "clauseEvidenceVersion": run.get("clauseEvidenceVersion"),
+            "semanticSchemaVersion": run.get("semanticSchemaVersion"),
+            "semanticResolverVersion": run.get("semanticResolverVersion"),
             "startupSeconds": (
                 max(0.0, float(self.startup_seconds))
                 if self.startup_seconds is not None else None

@@ -31,6 +31,16 @@ test('removed analysis engines and duplicate semantic Skills stay deleted', asyn
     'engine/scripts/pipeline/prepare_asset_coreference.py',
     'engine/scripts/pipeline/prepare_residual_cases.py',
     'engine/scripts/pipeline/asset_v3_shadow.py',
+    'engine/asset_evidence_compiler/compact_contract.py',
+    'engine/asset_evidence_compiler/compact_contract_cli.py',
+    'engine/asset_evidence_compiler/observation_delta.py',
+    'engine/asset_evidence_compiler/observation_delta_prompt.py',
+    'engine/asset_evidence_compiler/observation_prompt.py',
+    'engine/asset_evidence_compiler/observation_delta_v2.py',
+    'engine/asset_evidence_compiler/observation_delta_v2_prompt.py',
+    'engine/asset_evidence_compiler/observation-delta-receipt.schema.json',
+    'engine/asset_evidence_compiler/observation-delta-v2-receipt.schema.json',
+    'engine/asset_evidence_compiler/observation-receipt.schema.json',
     'skills/.agents/skills/ka-cross-episode-identity-recall',
     'skills/.agents/skills/ka-asset-identity-visual-resolution'
   ].map(assertMissing));
@@ -76,21 +86,21 @@ test('current public prompts invoke only current native Skills', async () => {
   for (const prompt of prompts) assert.equal((prompt.match(/\$ka-/gu) ?? []).length, 1);
 });
 
-test('asset-engine prompt is Wire V2 and rule content remains in the native Skill bundle', async () => {
+test('asset-engine prompt is Wire V3 and rule content remains in the native Skill bundle', async () => {
   const [promptSource, ruleSnapshot, skill, observation] = await Promise.all([
-    readFile(path.join(root, 'engine', 'asset_evidence_compiler', 'observation_delta_v2_prompt.py'), 'utf8'),
+    readFile(path.join(root, 'engine', 'asset_evidence_compiler', 'observation_delta_v3_prompt.py'), 'utf8'),
     readFile(path.join(root, 'engine', 'asset_evidence_compiler', 'rule_snapshot.py'), 'utf8'),
     readFile(path.join(nativeSkillRoot, 'ka-episode-asset-analysis', 'SKILL.md'), 'utf8'),
     readFile(path.join(
       nativeSkillRoot, 'ka-episode-asset-analysis', 'references', 'observation-mode.md'
     ), 'utf8')
   ]);
-  assert.match(promptSource, /observation_delta_v2/u);
+  assert.match(promptSource, /observation_delta_v3/u);
   assert.match(promptSource, /使用 \$ka-episode-asset-analysis/u);
-  assert.match(promptSource, /数字证据序号|block 正整数序号/u);
+  assert.match(promptSource, /Event 序号/u);
   assert.match(ruleSnapshot, /compiler-observation-contract\.md[\s\S]*observation-category-ontology\.md[\s\S]*observation-mode\.md/u);
   assert.doesNotMatch(ruleSnapshot, /characters-extras\.md|props\.md|scenes\.md/u);
-  assert.match(skill, /Wire V2/u);
+  assert.match(skill, /Wire V3/u);
   assert.match(observation, /可见实例优先/u);
   assert.doesNotMatch(skill, /旧候选资产模式|旧流水线/u);
 });

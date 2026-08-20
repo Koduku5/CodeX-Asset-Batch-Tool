@@ -116,22 +116,10 @@ CREATE TABLE IF NOT EXISTS facts (
     commit_seq BIGINT NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS pair_features (
-    left_id VARCHAR NOT NULL,
-    right_id VARCHAR NOT NULL,
-    domain VARCHAR NOT NULL,
-    features JSON NOT NULL,
-    model_input_version VARCHAR NOT NULL,
-    PRIMARY KEY (left_id, right_id, model_input_version)
-);
-
 -- V4 hot-path representation of the exhaustive compatible-domain matrix.
 --
--- ``pair_features`` remains the legacy-run storage table. New V4 runs write
--- only the typed table so the same O(n^2) payload is not duplicated as JSON.
--- ``pair_features_compat`` below reconstructs the legacy diagnostic shape on
--- demand. Normalized surfaces deliberately remain on ``local_subjects`` and
--- are joined by id instead of being repeated O(n^2) times here.
+-- Normalized surfaces deliberately remain on ``local_subjects`` and are
+-- joined by id instead of being repeated O(n^2) times here.
 CREATE TABLE IF NOT EXISTS pair_features_v4 (
     left_id VARCHAR NOT NULL,
     right_id VARCHAR NOT NULL,
@@ -157,9 +145,8 @@ CREATE TABLE IF NOT EXISTS pair_features_v4 (
     CHECK (left_id < right_id)
 );
 
--- Cold compatibility surface for diagnostics which still expect the former
--- JSON document. Typed V4 rows take precedence; untouched legacy rows remain
--- visible without migrating or rewriting old runs.
+-- Cold diagnostic surface for tools that need the former JSON shape. It is
+-- derived exclusively from the typed ledger; there is no second write path.
 CREATE OR REPLACE VIEW pair_features_compat AS
 SELECT
     v.left_id,
@@ -186,22 +173,7 @@ SELECT
     v.model_input_version
 FROM pair_features_v4 v
 JOIN local_subjects l ON l.subject_id = v.left_id
-JOIN local_subjects r ON r.subject_id = v.right_id
-UNION ALL
-SELECT
-    f.left_id,
-    f.right_id,
-    f.domain,
-    f.features,
-    f.model_input_version
-FROM pair_features f
-WHERE NOT EXISTS (
-    SELECT 1
-    FROM pair_features_v4 v
-    WHERE v.left_id = f.left_id
-      AND v.right_id = f.right_id
-      AND v.model_input_version = f.model_input_version
-);
+JOIN local_subjects r ON r.subject_id = v.right_id;
 
 CREATE TABLE IF NOT EXISTS pair_scores (
     left_id VARCHAR NOT NULL,

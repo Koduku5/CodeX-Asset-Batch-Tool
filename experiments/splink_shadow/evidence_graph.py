@@ -4,7 +4,12 @@ from collections.abc import Iterable
 
 import networkx as nx
 
-from .contracts import ConstraintKind, HardConstraint, LocalSubjectRecord, PairTerminalState
+from engine.asset_evidence_compiler.contracts import (
+    ConstraintKind,
+    HardConstraint,
+    LocalSubjectRecord,
+    PairTerminalState,
+)
 
 
 def build_resolution_graph(

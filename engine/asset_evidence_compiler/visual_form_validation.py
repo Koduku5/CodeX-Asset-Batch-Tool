@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from jsonschema import Draft202012Validator
+from .schema_cache import schema_validator
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,10 +36,7 @@ def validate_visual_form_receipt(
     receipt: dict[str, Any],
     case: dict[str, Any],
 ) -> VisualFormValidationReport:
-    schema = json.loads(
-        Path(__file__).with_name("visual-form-receipt.schema.json").read_text(encoding="utf-8")
-    )
-    Draft202012Validator(schema).validate(receipt)
+    schema_validator("visual-form-receipt.schema.json").validate(receipt)
     if receipt["caseId"] != case["caseId"] or receipt["entityId"] != case["entityId"]:
         raise ValueError("Visual form case/entity mismatch")
 

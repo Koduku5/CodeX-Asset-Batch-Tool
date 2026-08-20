@@ -48,9 +48,11 @@ class ResolverServiceTests(unittest.TestCase):
             op: str,
             *,
             skills_root: object = None,
+            current_opener: object = None,
             **_values: object,
         ) -> dict[str, object]:
-            leased = resolver_service._pipeline._open_current(
+            self.assertTrue(callable(current_opener))
+            leased = current_opener(
                 project_root, skills_root=skills_root
             )[4]
             leased.close()  # public pipeline finally block: a resident no-op
@@ -168,6 +170,16 @@ class ResolverServiceTests(unittest.TestCase):
                 return_value=(target, "AERUN-test"),
             ):
                 with patch.object(
+                    resolver_service._pipeline,
+                    "_safe_json_file",
+                    return_value={
+                        "observationInputViewVersion": 6,
+                        "observationWireVersion": 3,
+                        "clauseEvidenceVersion": 2,
+                        "semanticSchemaVersion": 1,
+                        "semanticResolverVersion": 1,
+                    },
+                ) as read_run, patch.object(
                     resolver_service._pipeline, "_atomic_json",
                     side_effect=lambda path, value: writes.append((path, value)),
                 ) as atomic:
@@ -175,7 +187,13 @@ class ResolverServiceTests(unittest.TestCase):
                         request("barrier", "barrier", stage="observation")
                     ))
                     first = writes[-1][1]
+                    read_run.assert_called_with(Path("run-local") / "run.json")
                     self.assertEqual(first["startupSeconds"], 1.25)
+                    self.assertEqual(first["observationInputViewVersion"], 6)
+                    self.assertEqual(first["observationWireVersion"], 3)
+                    self.assertEqual(first["clauseEvidenceVersion"], 2)
+                    self.assertEqual(first["semanticSchemaVersion"], 1)
+                    self.assertEqual(first["semanticResolverVersion"], 1)
                     self.assertEqual(first["requests"]["barrier"]["count"], 1)
                     self.assertEqual(first["requests"]["barrier"]["failed"], 0)
 
@@ -211,6 +229,7 @@ class ResolverServiceTests(unittest.TestCase):
             input_sha256=digest,
             payload=payload,
             skills_root=None,
+            current_opener=service.context.open_current,
         )
 
     def test_execute_commit_rejects_transport_payload_sha_mismatch(self) -> None:

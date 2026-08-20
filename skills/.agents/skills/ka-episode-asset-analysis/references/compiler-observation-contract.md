@@ -1,10 +1,10 @@
 # 确定性编译器到 Observation 的输入合同
 
-本 reference 解释 `engineMode: observation_delta_v2` 的输入视图。编译字段是本地从原剧本确定性恢复的结构事实，不需要模型重新猜测，也不得无证据覆盖。它们只用于高召回与证据路由，不是实体合并、形态拆分或制作资格结论。
+本 reference 解释唯一的 `engineMode: observation_delta_v3` 输入视图。集、场、Block、无损 offset 和明确语法 cue 是本地确定性结构，不需要模型重新猜测；普通声画分类与 Seed presence 是 advisory Assertion，Agent 应结合原文作开放语义判断。所有编译字段只用于高召回和证据路由，不是实体合并、形态拆分或制作资格结论。
 
 ## 输入结构
 
-- `inputViewVersion` 当前固定为 `3`。
+- `inputViewVersion` 固定为 `6`，`cv` 固定为 Clause Evidence Version `2`。
 - `p` 是本包 ID，`n` 是 block 总数；本包绝不跨集，可以包含同一集的一个或多个完整场。
 - `script` 每行以 `[正整数]` 开头。该数字是本包唯一证据引用；不得输出完整 block ID。
 - `sc` 每行固定为 `[场序号,场标题块序号,地点,时间,内外景]`。每个 block 的场归属以 `b` 中的场序号为准，不要仅靠相邻文本猜场。
@@ -12,6 +12,15 @@
 - `b` 覆盖每一个 block，行格式固定为：
   `[块序号,场序号,块型,可见性,说话人序号,对白模式,动作标签串,表演提示序号,变化候选]`。
 - `z`、`cm`、`df`、`dr` 共同构成编译器的只读 Fact/Candidate IR。它们先于 Agent 建立，Agent 不能删除、重写或用重复 subject 替代。
+- `cl`、`ev`、`ar`、`sa` 是同一个 Packet 编译得到的 Clause/Event/Argument/Assertion 视图。它们只保存 offset、层级、候选锚点和本地提示，不重复正文。
+
+## Clause-Scoped 语义视图
+
+- `cl=[Clause序号,Block序号,semanticStart,semanticEnd,sourceStart,sourceEnd]`。区间均为 Unicode code-point 半开区间；Clause 按顺序必须逐字恢复 Block semantic text。
+- `ev=[Event序号,Clause序号,tag码]`。首版 Event 可以与 Clause 同范围，但 Appearance、Delivery 和 Modality 判断都必须绑定 Event，不再继承整个 Block 的单一可见性标签。
+- `ar=[候选或主体key,Event序号,sourceStart,sourceEnd,role]`，用于把同一 Event 内不同主体分别定位；候选锚点不是最终实体结论。
+- `sa=[Event序号,subject或null,producer,authority,predicate,value,stance]`，是 Parser/Local 已追加的 Assertion。`HARD` 只表示明确语法 cue；`ADVISORY` 可以由 Agent 的 scoped 判断覆盖。
+- Appearance 和视觉 Cue 使用 Event 序号；Alias、Fact、Relation、Change、Exclusion、Coverage 继续使用 Block 序号。Event 与主体必须在同一 Scene。
 
 ## 本地 Fact/Candidate IR
 
@@ -52,7 +61,7 @@ seed 是本地已经能由结构或高置信显式句式确认的主体：场标
 - `c`：人物表/出场人物声明；
 - `p` / `e`：集结构文本。
 
-可见性：
+Block 级可见性（仅作输入提示与兼容展示，不能直接决定 Appearance）：
 
 - `d`：编译器确认的直接/场景可见；
 - `q`：普通场内视觉候选，仍需结合原文确定具体本体；
@@ -72,14 +81,14 @@ seed 是局部事实，不做跨场或跨集实体合并。同名 seed 可由后
 
 ## 编译器与模型的责任边界
 
-编译器负责：集、场、场边界、场位置与时间、block 类型、说话人、对白模式、动作路由、证据序号、稳定 ID 和原文；以及 `z/cm/df/dr` 中所有显式人物出现、群体数量、场景事实、名词候选、持有/交付/穿戴/进入/离开等高置信关系。
+编译器负责：集、场、场边界、场位置与时间、Block 类型、说话人、明确语法 cue、无损 Clause/Event offset、证据序号、稳定 ID 和原文；以及 `z/cm/df/dr` 中的高置信候选事实和关系。普通本地声画判断只作为 advisory Assertion。
 
-模型负责：候选是否指向同一主体；`cand_` 是否是实际可见本体及其语境类别；别名与身份链；稳定视觉特征与临时状态的区别；本地不能可靠判断的复杂关系和变化；以及本地候选之外确实可见的开放世界补漏。
+模型负责：在 Event 范围内判断主体是否直接出现、仅媒介出现、仅声音或仅提及；判断开放式 delivery/modality；裁决候选是否指向实际可见本体；补充别名、身份链、复杂关系与变化，以及本地候选之外确实可见的开放世界主体。模型通过 Appearance 和 `s` 追加 decisive Assertion，不改写原 Assertion。
 
 以下冲突不得强行修正：
 
-- `a/n/c/s` 证据不能单独支持 direct appearance；
-- `m` 证据支持 clear_media，不自动证明真人或本体直接入画；
+- Block 的 `a/n/c/s` 提示不能单独支持 direct appearance；
+- Block 的 `m` 提示不自动证明真人或本体直接入画；
 - 一个 appearance 的证据不得跨场；
 - 人物表、告示、名单和对白提及不能单独证明本人出现；
-- 编译器为 `u` 时必须阅读原文，仍不确定则把该 block 放入 `u`，不得虚构主体闭合 coverage。
+- 编译器为 `u` 或 Assertion 为 advisory 时必须阅读原文；仍不确定则把该 Block 放入 `u`，不得虚构主体闭合 coverage。

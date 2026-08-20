@@ -41,38 +41,6 @@ def _load_payloads(directory: Path, prefix: str) -> dict[str, dict[str, Any]]:
     return result
 
 
-def _appearance_rows(
-    store: EvidenceStore,
-    *,
-    entity_run_id: str,
-    entity_id: str,
-) -> list[dict[str, Any]]:
-    rows = store.connection.execute(
-        """
-        SELECT a.appearance_id, a.presence_mode,
-               a.requires_independent_reference, a.visual_facts,
-               a.evidence_block_ids, a.episode, a.scene_id
-        FROM entity_memberships em
-        JOIN appearances a ON a.subject_id = em.subject_id
-        WHERE em.run_id = ? AND em.entity_id = ?
-        ORDER BY a.episode, a.order_in_episode, a.appearance_id
-        """,
-        [entity_run_id, entity_id],
-    ).fetchall()
-    return [
-        {
-            "appearanceId": row[0],
-            "presenceMode": row[1],
-            "requiresIndependentReference": bool(row[2]),
-            "visualFacts": row[3] or [],
-            "evidenceBlockIds": row[4] or [],
-            "episode": int(row[5]),
-            "sceneId": row[6],
-        }
-        for row in rows
-    ]
-
-
 def _appearance_rows_by_entity(
     store: EvidenceStore,
     *,
@@ -330,7 +298,10 @@ def materialize_forms(
         ]:
             connection.execute(f"DELETE FROM {table} WHERE run_id = ?", [run_id])
         connection.executemany(
-            "INSERT INTO forms VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO forms "
+            "(run_id, entity_id, form_id, label, form_kind, "
+            "requires_separate_production_asset, visual_facts, evidence_block_ids, "
+            "solver_version) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             [(
                 run_id,
                 form["entityId"],
@@ -344,7 +315,8 @@ def materialize_forms(
             ) for form in forms],
         )
         connection.executemany(
-            "INSERT INTO form_evidence_links VALUES (?, ?, ?)",
+            "INSERT INTO form_evidence_links "
+            "(run_id, form_id, appearance_id) VALUES (?, ?, ?)",
             [
                 (run_id, form["formId"], appearance_id)
                 for form in forms
@@ -352,7 +324,9 @@ def materialize_forms(
             ],
         )
         connection.executemany(
-            "INSERT INTO form_memberships VALUES (?, ?, ?, ?, ?)",
+            "INSERT INTO form_memberships "
+            "(run_id, entity_id, form_id, appearance_id, solver_version) "
+            "VALUES (?, ?, ?, ?, ?)",
             [
                 (run_id, entity_id, form_id, appearance_id, solver_version)
                 for appearance_id, (entity_id, form_id) in sorted(
@@ -362,7 +336,9 @@ def materialize_forms(
         )
         if transitions:
             connection.executemany(
-                "INSERT INTO form_transitions VALUES (?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO form_transitions "
+                "(run_id, entity_id, event_id, from_form_id, to_form_id, "
+                "production_impact, evidence_block_ids) VALUES (?, ?, ?, ?, ?, ?, ?)",
                 [(
                     run_id,
                     row["entityId"],
@@ -375,12 +351,14 @@ def materialize_forms(
             )
         if adjudication_rows:
             connection.executemany(
-                "INSERT INTO visual_adjudications VALUES (?, ?, ?, ?)",
+                "INSERT INTO visual_adjudications "
+                "(run_id, case_id, entity_id, payload) VALUES (?, ?, ?, ?)",
                 adjudication_rows,
             )
         if human_rows:
             connection.executemany(
-                "INSERT INTO visual_human_components VALUES (?, ?, ?)",
+                "INSERT INTO visual_human_components "
+                "(run_id, case_id, unresolved) VALUES (?, ?, ?)",
                 human_rows,
             )
         connection.execute("COMMIT")

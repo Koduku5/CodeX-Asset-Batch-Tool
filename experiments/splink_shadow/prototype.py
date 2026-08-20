@@ -6,18 +6,22 @@ import tempfile
 from dataclasses import asdict
 from pathlib import Path
 
-from .constraint_solver import solve_consistent_partition
-from .contracts import (
+from engine.asset_evidence_compiler.constraint_solver import solve_consistent_partition
+from engine.asset_evidence_compiler.contracts import (
     ConstraintKind,
     HardConstraint,
     LocalSubjectRecord,
     PairTerminalState,
 )
+from engine.asset_evidence_compiler.normalization import normalize_surface
+from engine.asset_evidence_compiler.pairwise import (
+    build_exhaustive_pair_features,
+    pair_count_by_domain,
+)
+from engine.asset_evidence_compiler.store import EvidenceStore
+
 from .evidence_graph import ambiguous_components, build_resolution_graph
-from .normalization import normalize_surface
-from .pairwise import build_exhaustive_pair_features, pair_count_by_domain
 from .splink_resolver import create_full_pair_linker, predict_all_pairs, train_from_gold_column
-from .store import EvidenceStore
 
 
 def _subjects() -> list[LocalSubjectRecord]:
@@ -149,7 +153,9 @@ def run_prototype(run_directory: Path) -> dict[str, object]:
         "B2": "ENTITY_SU_QI",
     }
     connection.executemany(
-        "INSERT INTO prototype_subjects VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO prototype_subjects "
+        "(subject_id, normalized_surface, aliases, identity_anchors, relation_anchors, "
+        "domain, episode, scene_id, gold_entity_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
         [
             (
                 subject.subject_id,
@@ -276,4 +282,3 @@ def main() -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
-
