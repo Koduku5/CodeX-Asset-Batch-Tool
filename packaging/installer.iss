@@ -1,5 +1,5 @@
 #ifndef MyAppVersion
-  #define MyAppVersion "1.0.1"
+  #define MyAppVersion "1.0.6"
 #endif
 #ifndef ReleaseDir
   #define ReleaseDir "..\artifacts\release\KA-Asset-Batch"
