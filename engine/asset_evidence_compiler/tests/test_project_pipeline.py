@@ -10,6 +10,7 @@ from engine.asset_evidence_compiler.cache_layout import asset_engine_paths
 from engine.asset_evidence_compiler.project_pipeline import (
     advance_stage,
     commit_stage_item,
+    engine_status,
     list_stage_items,
     materialize_stage,
     prepare_project,
@@ -84,6 +85,30 @@ class ProjectPipelineTest(unittest.TestCase):
             run = json.loads(paths.run.read_text(encoding="utf-8"))
             self.assertEqual(run["runId"], prepared["runId"])
 
+    def test_new_source_creates_an_isolated_run_without_deleting_the_previous_run(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            project = self._project(Path(temporary))
+            first = prepare_project(project)
+            first_paths = asset_engine_paths(project)
+            first_database = first_paths.database
+            self.assertIn(first["runId"], first_paths.run.parts)
+
+            source = project / "剧本" / "demo.md"
+            source.write_text(
+                source.read_text(encoding="utf-8") + "△远处灯光熄灭。\n",
+                encoding="utf-8",
+            )
+            second = prepare_project(project)
+            second_paths = asset_engine_paths(project)
+
+            self.assertNotEqual(first["runId"], second["runId"])
+            self.assertTrue(first_database.is_file())
+            self.assertTrue(second_paths.database.is_file())
+            self.assertIn(second["runId"], second_paths.run.parts)
+            current = json.loads(second_paths.current_run.read_text(encoding="utf-8"))
+            self.assertEqual(current["runId"], second["runId"])
+            self.assertFalse(second_paths.active_run.exists())
+
     def test_pending_item_exposes_one_exact_durable_receipt_for_local_replay(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             project = self._project(Path(temporary))
@@ -131,8 +156,26 @@ class ProjectPipelineTest(unittest.TestCase):
             }
             commit_stage_item(project, "observation", observation["itemId"], {
                 "inputSha256": observation["inputSha256"], "receipt": wire,
-                "timing": {"agentSeconds": 1.25, "inputTokens": 100, "outputTokens": 20},
+                "timing": {
+                    "agentSeconds": 1.25,
+                    "inputTokens": 100,
+                    "cachedInputTokens": 40,
+                    "cacheWriteInputTokens": 60,
+                    "outputTokens": 20,
+                    "reasoningOutputTokens": 5,
+                },
             })
+            usage = engine_status(project)["timings"]["observation"]
+            self.assertEqual(usage["inputTokens"], 100)
+            self.assertEqual(usage["cachedInputTokens"], 40)
+            self.assertEqual(usage["cacheWriteInputTokens"], 60)
+            self.assertEqual(usage["outputTokens"], 20)
+            self.assertEqual(usage["reasoningOutputTokens"], 5)
+            committed_descriptor = read_stage_inputs(project, "observation")["items"][0]
+            self.assertEqual(committed_descriptor["status"], "COMMITTED")
+            self.assertNotIn("prompt", committed_descriptor)
+            self.assertNotIn("outputSchema", committed_descriptor)
+            self.assertNotIn("sdkOutputSchema", committed_descriptor)
             self.assertEqual(advance_stage(project, "exclusion")["items"], [])
             self.assertEqual(advance_stage(project, "identity")["items"], [])
             self.assertTrue(advance_stage(project, "identity")["resumed"])
@@ -151,9 +194,47 @@ class ProjectPipelineTest(unittest.TestCase):
             )
             materialize_stage(project, "production")
             self.assertTrue(materialize_stage(project, "production")["resumed"])
+            formal_root = project / "cache" / "screenplay"
+            public_before = {
+                str(path.relative_to(formal_root)): path.read_bytes()
+                for path in formal_root.rglob("*") if path.is_file()
+            }
+            shadow = publish_project(project, shadow=True)
+            self.assertTrue(shadow["shadow"])
+            self.assertEqual(shadow["assets"]["characters"], 1)
+            shadow_paths = asset_engine_paths(project)
+            self.assertFalse(shadow_paths.active_run.exists())
+            self.assertTrue((shadow_paths.publication / "bundle.json").is_file())
+            self.assertTrue(
+                (shadow_paths.publication / "累计记录" / "角色记录.json").is_file()
+            )
+            self.assertFalse(
+                (project / "cache" / "screenplay" / "累计记录" / "角色记录.json").exists()
+            )
+            public_after = {
+                str(path.relative_to(formal_root)): path.read_bytes()
+                for path in formal_root.rglob("*") if path.is_file()
+            }
+            self.assertEqual(public_after, public_before)
+            shadow_store = EvidenceStore(shadow_paths.run.parent)
+            try:
+                self.assertNotIn("published_run_id", shadow_store.meta())
+                shadow_checkpoint = shadow_store.connection.execute(
+                    "SELECT COUNT(*) FROM run_checkpoints "
+                    "WHERE run_id = ? AND checkpoint_key = 'shadow-published'",
+                    [shadow["runId"]],
+                ).fetchone()[0]
+                active_checkpoint = shadow_store.connection.execute(
+                    "SELECT COUNT(*) FROM run_checkpoints "
+                    "WHERE run_id = ? AND checkpoint_key = 'published'",
+                    [shadow["runId"]],
+                ).fetchone()[0]
+                self.assertEqual(shadow_checkpoint, 1)
+                self.assertEqual(active_checkpoint, 0)
+            finally:
+                shadow_store.close()
             published = publish_project(project)
             self.assertEqual(published["assets"]["characters"], 1)
-            formal_root = project / "cache" / "screenplay"
             self.assertTrue((formal_root / "累计记录" / "角色记录.json").is_file())
             self.assertTrue((formal_root / "单集正式结果" / "第001集.json").is_file())
             self.assertFalse((project / "cache" / "asset-engine" / "published").exists())
@@ -162,6 +243,10 @@ class ProjectPipelineTest(unittest.TestCase):
             )
             self.assertEqual(progress["status"], "complete")
             self.assertEqual(progress["completedEpisodes"], [1])
+            paths = asset_engine_paths(project)
+            active = json.loads(paths.active_run.read_text(encoding="utf-8"))
+            self.assertEqual(active["runId"], published["runId"])
+            self.assertTrue((paths.publication / "bundle.json").is_file())
             self.assertEqual(prepared["runId"], published["runId"])
             delivery_errors: list[str] = []
             delivery = validate_analysis_delivery(
@@ -170,6 +255,20 @@ class ProjectPipelineTest(unittest.TestCase):
             self.assertEqual(delivery_errors, [])
             self.assertTrue(delivery.analysis_complete)
             self.assertFalse((formal_root / "单集原文").exists())
+
+            # A crash after checkpointing but before the active pointer switch
+            # must remain recoverable even if downstream work now blocks any
+            # publication rewrite.
+            downstream = formal_root / "视觉规格" / "existing.json"
+            downstream.parent.mkdir(parents=True, exist_ok=True)
+            downstream.write_text("{}\n", encoding="utf-8")
+            paths.active_run.unlink()
+            recovered = publish_project(project)
+            self.assertTrue(recovered["reused"])
+            recovered_active = json.loads(
+                paths.active_run.read_text(encoding="utf-8")
+            )
+            self.assertEqual(recovered_active["runId"], published["runId"])
 
 
 if __name__ == "__main__":

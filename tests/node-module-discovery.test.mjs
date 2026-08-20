@@ -52,6 +52,8 @@ test('automatic Node syntax discovery covers every source module', async () => {
   assert.equal(new Set(discovered).size, discovered.length, 'module discovery must not duplicate paths');
   for (const required of [
     'engine/scripts/lib/image-revision/receipt-contracts.mjs',
+    'src/server/codex-agent/asset-engine-resolver-client.mjs',
+    'src/server/codex-agent/asset-engine-version.mjs',
     'src/server/gallery/index-cache.mjs',
     'src/server/storage/atomic-json-file.mjs',
     'src/ui/features/prompt-studio/template-drafts.mjs',

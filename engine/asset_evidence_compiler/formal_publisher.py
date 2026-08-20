@@ -65,11 +65,25 @@ class FormalOutputPaths:
     pending_records: Path
 
 
-def formal_output_paths(project_root: str | Path) -> FormalOutputPaths:
+def formal_output_paths(
+    project_root: str | Path,
+    *,
+    output_root: str | Path | None = None,
+) -> FormalOutputPaths:
     project = Path(project_root).expanduser().resolve()
     if not project.is_dir() or project.is_symlink():
         raise ValueError("Project root must be an ordinary directory")
-    root = project / "cache" / "screenplay"
+    root = (
+        Path(output_root).expanduser().resolve()
+        if output_root is not None
+        else (project / "cache" / "screenplay").resolve()
+    )
+    try:
+        root.relative_to(project)
+    except ValueError as error:
+        raise ValueError("Formal output root must remain inside the project") from error
+    if root.is_symlink():
+        raise ValueError("Formal output root cannot be a symlink")
     return FormalOutputPaths(
         root=root,
         manifest=root / "元数据" / "screenplay-manifest.json",
@@ -776,10 +790,12 @@ def _atomic_write_json(path: Path, payload: object) -> None:
 def write_formal_publication(
     project_root: str | Path,
     bundle: FormalPublicationBundle,
+    *,
+    output_root: str | Path | None = None,
 ) -> FormalOutputPaths:
     """Write only formal published outputs; no source or Agent snapshot is created."""
 
-    paths = formal_output_paths(project_root)
+    paths = formal_output_paths(project_root, output_root=output_root)
     for category, filename in CATEGORY_FILES.items():
         _atomic_write_json(paths.cumulative_records / filename, bundle.cumulative[category])
     _atomic_write_json(paths.cumulative_records / "世界观记录.json", bundle.world_records)

@@ -125,6 +125,84 @@ CREATE TABLE IF NOT EXISTS pair_features (
     PRIMARY KEY (left_id, right_id, model_input_version)
 );
 
+-- V4 hot-path representation of the exhaustive compatible-domain matrix.
+--
+-- ``pair_features`` remains the legacy-run storage table. New V4 runs write
+-- only the typed table so the same O(n^2) payload is not duplicated as JSON.
+-- ``pair_features_compat`` below reconstructs the legacy diagnostic shape on
+-- demand. Normalized surfaces deliberately remain on ``local_subjects`` and
+-- are joined by id instead of being repeated O(n^2) times here.
+CREATE TABLE IF NOT EXISTS pair_features_v4 (
+    left_id VARCHAR NOT NULL,
+    right_id VARCHAR NOT NULL,
+    domain VARCHAR NOT NULL,
+    exact_surface BOOLEAN NOT NULL,
+    alias_overlap INTEGER NOT NULL,
+    identity_anchor_overlap INTEGER NOT NULL,
+    relation_anchor_overlap INTEGER NOT NULL,
+    rapidfuzz_ratio DOUBLE NOT NULL,
+    rapidfuzz_wratio DOUBLE NOT NULL,
+    rapidfuzz_partial_ratio DOUBLE NOT NULL,
+    jaro_winkler DOUBLE NOT NULL,
+    common_suffix_length INTEGER NOT NULL,
+    same_scene BOOLEAN NOT NULL,
+    episode_distance INTEGER NOT NULL,
+    match_probability DOUBLE NOT NULL,
+    match_weight DOUBLE NOT NULL,
+    terminal_state VARCHAR NOT NULL,
+    scoring_model_version VARCHAR NOT NULL,
+    model_input_version VARCHAR NOT NULL,
+    typed_schema_version VARCHAR NOT NULL,
+    PRIMARY KEY (left_id, right_id, model_input_version),
+    CHECK (left_id < right_id)
+);
+
+-- Cold compatibility surface for diagnostics which still expect the former
+-- JSON document. Typed V4 rows take precedence; untouched legacy rows remain
+-- visible without migrating or rewriting old runs.
+CREATE OR REPLACE VIEW pair_features_compat AS
+SELECT
+    v.left_id,
+    v.right_id,
+    v.domain,
+    to_json(struct_pack(
+        left_id := v.left_id,
+        right_id := v.right_id,
+        domain := v.domain,
+        normalized_surface_left := l.normalized_surface,
+        normalized_surface_right := r.normalized_surface,
+        exact_surface := v.exact_surface,
+        alias_overlap := v.alias_overlap,
+        identity_anchor_overlap := v.identity_anchor_overlap,
+        relation_anchor_overlap := v.relation_anchor_overlap,
+        rapidfuzz_ratio := v.rapidfuzz_ratio,
+        rapidfuzz_wratio := v.rapidfuzz_wratio,
+        rapidfuzz_partial_ratio := v.rapidfuzz_partial_ratio,
+        jaro_winkler := v.jaro_winkler,
+        common_suffix_length := v.common_suffix_length,
+        same_scene := v.same_scene,
+        episode_distance := v.episode_distance
+    )) AS features,
+    v.model_input_version
+FROM pair_features_v4 v
+JOIN local_subjects l ON l.subject_id = v.left_id
+JOIN local_subjects r ON r.subject_id = v.right_id
+UNION ALL
+SELECT
+    f.left_id,
+    f.right_id,
+    f.domain,
+    f.features,
+    f.model_input_version
+FROM pair_features f
+WHERE NOT EXISTS (
+    SELECT 1
+    FROM pair_features_v4 v
+    WHERE v.left_id = f.left_id
+      AND v.right_id = f.right_id
+      AND v.model_input_version = f.model_input_version
+);
+
 CREATE TABLE IF NOT EXISTS pair_scores (
     left_id VARCHAR NOT NULL,
     right_id VARCHAR NOT NULL,
@@ -164,6 +242,19 @@ CREATE TABLE IF NOT EXISTS entities (
     produces_asset_candidate BOOLEAN NOT NULL,
     solver_version VARCHAR NOT NULL,
     PRIMARY KEY (run_id, entity_id)
+);
+
+CREATE TABLE IF NOT EXISTS solver_runs (
+    run_id VARCHAR NOT NULL,
+    component_id VARCHAR NOT NULL,
+    status VARCHAR NOT NULL,
+    objective_value DOUBLE NOT NULL,
+    best_objective_bound DOUBLE,
+    wall_time_seconds DOUBLE NOT NULL,
+    deterministic_time_seconds DOUBLE NOT NULL,
+    conflicts BIGINT NOT NULL,
+    branches BIGINT NOT NULL,
+    PRIMARY KEY (run_id, component_id)
 );
 
 CREATE TABLE IF NOT EXISTS agent_judgements (
@@ -290,10 +381,31 @@ CREATE TABLE IF NOT EXISTS stage_events (
     started_at TIMESTAMP NOT NULL,
     finished_at TIMESTAMP,
     agent_seconds DOUBLE NOT NULL DEFAULT 0,
-    input_tokens BIGINT NOT NULL DEFAULT 0,
-    output_tokens BIGINT NOT NULL DEFAULT 0,
+    -- Usage fields are nullable on purpose.  A missing SDK counter is not a
+    -- measured zero and must remain distinguishable in benchmark reports.
+    input_tokens BIGINT,
+    cached_input_tokens BIGINT,
+    cache_write_input_tokens BIGINT,
+    output_tokens BIGINT,
+    reasoning_output_tokens BIGINT,
     retry_count INTEGER NOT NULL DEFAULT 0,
     details JSON NOT NULL DEFAULT '{}'
+);
+
+-- Durable hand-off from the authoritative DuckDB transaction to the
+-- rebuildable SQLite FTS5 projection.  Rows are deleted only after SQLite has
+-- acknowledged their commit sequence.
+CREATE TABLE IF NOT EXISTS fts_outbox (
+    commit_seq BIGINT NOT NULL,
+    operation VARCHAR NOT NULL,
+    record_key VARCHAR NOT NULL,
+    evidence_type VARCHAR NOT NULL DEFAULT '',
+    raw_text VARCHAR NOT NULL DEFAULT '',
+    normalized_surface VARCHAR NOT NULL DEFAULT '',
+    PRIMARY KEY (
+        commit_seq, operation, record_key,
+        evidence_type, normalized_surface
+    )
 );
 
 CREATE TABLE IF NOT EXISTS pair_audit (

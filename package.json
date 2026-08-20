@@ -13,7 +13,7 @@
     "preview": "npm run build && npm start",
     "test": "npm run test:node && npm run test:python",
     "test:node": "node tools/run-node-tests.mjs",
-    "test:python": "python -m unittest discover -s tests -p \"test_*.py\" -v",
+    "test:python": "python -m unittest discover -s tests -p \"test_*.py\" -v && python -m unittest discover -s engine/asset_evidence_compiler/tests -p \"test_*.py\" -v",
     "check:codex-runtime": "node tools/check-codex-runtime.mjs",
     "check:node-syntax": "node tools/check-node-modules.mjs",
     "check:python-dependencies": "python -I -c \"import site; site.addsitedir(site.getusersitepackages()); import docx; import PIL\"",

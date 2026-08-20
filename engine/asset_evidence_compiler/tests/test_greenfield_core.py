@@ -4,8 +4,12 @@ import tempfile
 import unittest
 from collections import Counter
 from pathlib import Path
+from unittest.mock import patch
 
-from engine.asset_evidence_compiler.constraint_solver import solve_consistent_partition
+from engine.asset_evidence_compiler.constraint_solver import (
+    PartitionNotOptimalError,
+    solve_consistent_partition,
+)
 from engine.asset_evidence_compiler.adjudication_validation import preserve_continuity_ambiguities
 from engine.asset_evidence_compiler.component_builder import (
     _is_containment_identity_candidate,
@@ -18,7 +22,11 @@ from engine.asset_evidence_compiler.contracts import (
     LocalSubjectRecord,
     PresenceMode,
 )
-from engine.asset_evidence_compiler.pairwise import build_exhaustive_pair_features
+from engine.asset_evidence_compiler.pairwise import (
+    build_exhaustive_pair_features,
+    build_pair_feature,
+    build_pair_features_batch,
+)
 from engine.asset_evidence_compiler.prototype import run_prototype
 from engine.asset_evidence_compiler.receipt_validation import validate_observation_receipt
 from engine.asset_evidence_compiler.ingestion import ingest_receipt
@@ -117,6 +125,48 @@ class GreenfieldCoreTest(unittest.TestCase):
             for index in range(5)
         ]
         self.assertEqual(len(build_exhaustive_pair_features(records)), 10)
+
+    def test_batch_pair_features_preserve_scalar_float64_semantics(self) -> None:
+        left = LocalSubjectRecord(
+            "A", "P1", 1, "EP001-S001", "actor", "穿斗篷的人",
+            aliases=("灰雀",), evidence_block_ids=("EP001-S001-B0018",),
+        )
+        right = LocalSubjectRecord(
+            "B", "P2", 1, "EP001-S001", "actor", "周小满",
+            aliases=("灰雀",), evidence_block_ids=("EP001-S001-B0019",),
+        )
+        scalar = build_pair_feature(left, right)
+        batched = build_pair_features_batch([(left, right)])[0]
+        self.assertEqual(scalar.left_id, batched.left_id)
+        self.assertEqual(scalar.right_id, batched.right_id)
+        self.assertEqual(scalar.alias_overlap, batched.alias_overlap)
+        self.assertAlmostEqual(scalar.rapidfuzz_ratio, batched.rapidfuzz_ratio, places=15)
+        self.assertAlmostEqual(scalar.rapidfuzz_wratio, batched.rapidfuzz_wratio, places=15)
+        self.assertAlmostEqual(
+            scalar.rapidfuzz_partial_ratio,
+            batched.rapidfuzz_partial_ratio,
+            places=15,
+        )
+        self.assertAlmostEqual(scalar.jaro_winkler, batched.jaro_winkler, places=15)
+
+    def test_batch_pair_features_normalize_each_subject_once(self) -> None:
+        left = LocalSubjectRecord(
+            "A", "P1", 1, "EP001-S001", "actor", "穿斗篷的人",
+            aliases=("灰雀",), evidence_block_ids=("EP001-S001-B0018",),
+        )
+        right = LocalSubjectRecord(
+            "B", "P2", 1, "EP001-S001", "actor", "周小满",
+            aliases=("灰雀",), evidence_block_ids=("EP001-S001-B0019",),
+        )
+        from engine.asset_evidence_compiler import pairwise
+
+        with patch.object(
+            pairwise,
+            "normalize_pair_subject",
+            wraps=pairwise.normalize_pair_subject,
+        ) as normalize:
+            build_pair_features_batch([(left, right), (left, right), (right, left)])
+        self.assertEqual(normalize.call_count, 2)
 
     def test_shared_object_family_suffix_creates_related_not_same_candidate(self) -> None:
         self.assertTrue(_is_related_object_pair("object", {
@@ -226,6 +276,38 @@ class GreenfieldCoreTest(unittest.TestCase):
         }
         self.assertEqual(cluster_by_node["A"], cluster_by_node["C"])
         self.assertNotEqual(cluster_by_node["A"], cluster_by_node["D"])
+        self.assertEqual(solution.status, "OPTIMAL")
+        self.assertEqual(solution.objective_value, solution.best_objective_bound)
+        self.assertGreaterEqual(solution.wall_time_seconds, 0.0)
+        self.assertGreaterEqual(solution.deterministic_time_seconds, 0.0)
+        self.assertGreaterEqual(solution.conflicts, 0)
+        self.assertGreaterEqual(solution.branches, 0)
+
+    def test_cp_sat_fails_closed_on_must_link_cannot_link_conflict(self) -> None:
+        with self.assertRaisesRegex(RuntimeError, "MUST_LINK closure conflicts"):
+            solve_consistent_partition(
+                ["A", "B"],
+                {("A", "B"): 100},
+                [
+                    HardConstraint("A", "B", ConstraintKind.MUST_LINK, "reveal"),
+                    HardConstraint("A", "B", ConstraintKind.CANNOT_LINK, "co-visible"),
+                ],
+            )
+
+    def test_cp_sat_unknown_never_exposes_a_provisional_partition(self) -> None:
+        with self.assertRaises(PartitionNotOptimalError) as raised:
+            solve_consistent_partition(
+                ["A", "B", "C"],
+                {("A", "B"): 100, ("B", "C"): 100},
+                max_time_seconds=0.0,
+            )
+        solution = raised.exception.solution
+        self.assertEqual(solution.status, "UNKNOWN")
+        self.assertEqual(solution.clusters, ())
+        self.assertGreaterEqual(solution.wall_time_seconds, 0.0)
+        self.assertGreaterEqual(solution.deterministic_time_seconds, 0.0)
+        self.assertGreaterEqual(solution.conflicts, 0)
+        self.assertGreaterEqual(solution.branches, 0)
 
     def test_fts_has_exact_fallback_for_short_chinese_surface(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

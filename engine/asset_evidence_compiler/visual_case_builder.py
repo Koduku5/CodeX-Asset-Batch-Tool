@@ -35,14 +35,14 @@ def _evidence_rows(
 ) -> list[dict[str, Any]]:
     if not evidence_ids:
         return []
-    placeholders = ", ".join("?" for _ in evidence_ids)
     rows = store.connection.execute(
-        f"""
+        """
         SELECT block_id, episode, scene_id, ordinal, block_type, speaker, raw_text
-        FROM blocks WHERE block_id IN ({placeholders})
+        FROM blocks
+        WHERE block_id IN (SELECT unnest(?::VARCHAR[]))
         ORDER BY episode, scene_id, ordinal
         """,
-        sorted(evidence_ids),
+        [sorted(evidence_ids)],
     ).fetchall()
     return [
         {
@@ -71,40 +71,110 @@ def build_visual_cases(
         """,
         [entity_run_id],
     ).fetchall()
+    appearances_by_entity: dict[str, list[Any]] = {}
+    for row in store.connection.execute(
+        """
+        SELECT em.entity_id, a.appearance_id, a.subject_id, ls.surface,
+               a.episode, a.scene_id, a.order_in_episode, a.presence_mode,
+               a.requires_independent_reference, a.production_reason,
+               a.visual_facts, a.evidence_block_ids
+        FROM entity_memberships em
+        JOIN appearances a ON a.subject_id = em.subject_id
+        JOIN local_subjects ls ON ls.subject_id = a.subject_id
+        WHERE em.run_id = ?
+        ORDER BY em.entity_id, a.episode, a.order_in_episode, a.appearance_id
+        """,
+        [entity_run_id],
+    ).fetchall():
+        appearances_by_entity.setdefault(str(row[0]), []).append(row[1:])
+
+    events_by_entity: dict[str, list[Any]] = {}
+    for row in store.connection.execute(
+        """
+        SELECT em.entity_id, c.event_id, c.subject_id, c.change_kind,
+               c.statement, c.evidence_block_ids
+        FROM entity_memberships em
+        JOIN change_events c ON c.subject_id = em.subject_id
+        WHERE em.run_id = ?
+        ORDER BY em.entity_id, c.event_id
+        """,
+        [entity_run_id],
+    ).fetchall():
+        events_by_entity.setdefault(str(row[0]), []).append(row[1:])
+
+    cues_by_appearance_all: dict[str, list[dict[str, Any]]] = {}
+    for row in store.connection.execute(
+        """
+        SELECT c.appearance_id, c.cue_ordinal, c.dimension, c.form_relevant,
+               c.statement, c.evidence_block_ids
+        FROM appearance_visual_cues c
+        JOIN appearances a ON a.appearance_id = c.appearance_id
+        JOIN entity_memberships em
+          ON em.run_id = ? AND em.subject_id = a.subject_id
+        ORDER BY c.appearance_id, c.cue_ordinal
+        """,
+        [entity_run_id],
+    ).fetchall():
+        cues_by_appearance_all.setdefault(str(row[0]), []).append({
+            "dimension": str(row[2]),
+            "formRelevant": bool(row[3]),
+            "statement": str(row[4]),
+            "evidenceBlockIds": row[5] or [],
+        })
+
+    membership_rows = store.connection.execute(
+        "SELECT subject_id, entity_id FROM entity_memberships WHERE run_id = ?",
+        [entity_run_id],
+    ).fetchall()
+    entity_by_subject = {str(row[0]): str(row[1]) for row in membership_rows}
+    members_by_entity: dict[str, set[str]] = {}
+    for subject_id, member_entity_id in entity_by_subject.items():
+        members_by_entity.setdefault(member_entity_id, set()).add(subject_id)
+    wardrobe_by_entity: dict[str, list[tuple[Any, ...]]] = {}
+    for row in store.connection.execute(
+        """
+        SELECT r.source_subject_id, r.target_subject_id,
+               r.evidence_block_ids, source.surface, target.surface
+        FROM relations r
+        JOIN local_subjects source ON source.subject_id = r.source_subject_id
+        JOIN local_subjects target ON target.subject_id = r.target_subject_id
+        WHERE r.predicate IN ('wears', 'worn_by')
+        ORDER BY r.relation_id
+        """
+    ).fetchall():
+        source_entity = entity_by_subject.get(str(row[0]))
+        target_entity = entity_by_subject.get(str(row[1]))
+        if source_entity is not None:
+            wardrobe_by_entity.setdefault(source_entity, []).append(tuple(row))
+        if target_entity is not None and target_entity != source_entity:
+            wardrobe_by_entity.setdefault(target_entity, []).append(tuple(row))
+
+    facts_by_entity: dict[str, list[Any]] = {}
+    for row in store.connection.execute(
+        """
+        SELECT em.entity_id, f.fact_id, f.fact_kind, f.predicate,
+               f.statement, f.evidence_block_ids
+        FROM entity_memberships em
+        JOIN facts f ON f.subject_id = em.subject_id
+        WHERE em.run_id = ? AND f.fact_kind IN ('visual', 'identity')
+        ORDER BY em.entity_id, f.fact_id
+        """,
+        [entity_run_id],
+    ).fetchall():
+        facts_by_entity.setdefault(str(row[0]), []).append(row[1:])
+
     cases: list[dict[str, Any]] = []
     total_appearances = 0
     significant_event_count = 0
     visual_fact_variation_case_count = 0
     production_candidate_count = 0
+    evidence_ids_by_case: dict[str, set[str]] = {}
     for entity_id, canonical_surface, domain, aliases, produces_candidate in entities:
         if produces_candidate:
             production_candidate_count += 1
-        appearances = store.connection.execute(
-            """
-            SELECT a.appearance_id, a.subject_id, ls.surface, a.episode,
-                   a.scene_id, a.order_in_episode, a.presence_mode,
-                   a.requires_independent_reference, a.production_reason,
-                   a.visual_facts, a.evidence_block_ids
-            FROM entity_memberships em
-            JOIN appearances a ON a.subject_id = em.subject_id
-            JOIN local_subjects ls ON ls.subject_id = a.subject_id
-            WHERE em.run_id = ? AND em.entity_id = ?
-            ORDER BY a.episode, a.order_in_episode, a.appearance_id
-            """,
-            [entity_run_id, entity_id],
-        ).fetchall()
+        appearances = appearances_by_entity.get(str(entity_id), [])
         total_appearances += len(appearances)
-        events = store.connection.execute(
-            """
-            SELECT c.event_id, c.subject_id, c.change_kind, c.statement,
-                   c.evidence_block_ids
-            FROM entity_memberships em
-            JOIN change_events c ON c.subject_id = em.subject_id
-            WHERE em.run_id = ? AND em.entity_id = ?
-            ORDER BY c.event_id
-            """,
-            [entity_run_id, entity_id],
-        ).fetchall()
+        events = events_by_entity.get(str(entity_id), [])
         significant_events = [
             event for event in events if event[2] in SIGNIFICANT_FORM_CHANGE_KINDS
         ]
@@ -114,53 +184,15 @@ def build_visual_cases(
         ]
         appearance_ids = [appearance[0] for appearance in appearances]
         cues_by_appearance: dict[str, list[dict[str, Any]]] = {
-            appearance_id: [] for appearance_id in appearance_ids
+            str(appearance_id): list(cues_by_appearance_all.get(str(appearance_id), []))
+            for appearance_id in appearance_ids
         }
-        if appearance_ids:
-            placeholders = ", ".join("?" for _ in appearance_ids)
-            cue_rows = store.connection.execute(
-                f"""
-                SELECT appearance_id, cue_ordinal, dimension, form_relevant,
-                       statement, evidence_block_ids
-                FROM appearance_visual_cues
-                WHERE appearance_id IN ({placeholders})
-                ORDER BY appearance_id, cue_ordinal
-                """,
-                appearance_ids,
-            ).fetchall()
-            for appearance_id, _, dimension, form_relevant, statement, evidence_ids in cue_rows:
-                cues_by_appearance[str(appearance_id)].append({
-                    "dimension": str(dimension),
-                    "formRelevant": bool(form_relevant),
-                    "statement": str(statement),
-                    "evidenceBlockIds": evidence_ids or [],
-                })
         # Wardrobe relations are frozen script facts. Feed them into the local
         # form state machine when the compact wire omitted a duplicate cue.
         wardrobe_evidence_ids: set[str] = set()
-        member_ids = [
-            str(row[0]) for row in store.connection.execute(
-                "SELECT subject_id FROM entity_memberships WHERE run_id = ? AND entity_id = ?",
-                [entity_run_id, entity_id],
-            ).fetchall()
-        ]
-        if member_ids:
-            member_placeholders = ", ".join("?" for _ in member_ids)
-            wardrobe_rows = store.connection.execute(
-                f"""
-                SELECT r.source_subject_id, r.target_subject_id,
-                       r.evidence_block_ids, source.surface, target.surface
-                FROM relations r
-                JOIN local_subjects source ON source.subject_id = r.source_subject_id
-                JOIN local_subjects target ON target.subject_id = r.target_subject_id
-                WHERE r.predicate IN ('wears', 'worn_by')
-                  AND (r.source_subject_id IN ({member_placeholders})
-                    OR r.target_subject_id IN ({member_placeholders}))
-                ORDER BY r.relation_id
-                """,
-                [*member_ids, *member_ids],
-            ).fetchall()
-            member_set = set(member_ids)
+        member_set = members_by_entity.get(str(entity_id), set())
+        if member_set:
+            wardrobe_rows = wardrobe_by_entity.get(str(entity_id), [])
             for source_id, _, relation_evidence, source_surface, target_surface in wardrobe_rows:
                 other_surface = target_surface if source_id in member_set else source_surface
                 relation_evidence = relation_evidence or []
@@ -202,18 +234,7 @@ def build_visual_cases(
             continue
         significant_event_count += len(significant_events)
         visual_fact_variation_case_count += int(has_fact_variation)
-        facts = store.connection.execute(
-            """
-            SELECT f.fact_id, f.fact_kind, f.predicate, f.statement,
-                   f.evidence_block_ids
-            FROM entity_memberships em
-            JOIN facts f ON f.subject_id = em.subject_id
-            WHERE em.run_id = ? AND em.entity_id = ?
-              AND f.fact_kind IN ('visual', 'identity')
-            ORDER BY f.fact_id
-            """,
-            [entity_run_id, entity_id],
-        ).fetchall()
+        facts = facts_by_entity.get(str(entity_id), [])
         evidence_ids: set[str] = set()
         evidence_ids.update(wardrobe_evidence_ids)
         for appearance in appearances:
@@ -225,6 +246,7 @@ def build_visual_cases(
         for fact in facts:
             evidence_ids.update(fact[4] or [])
         case_id = f"VF-{entity_id.removeprefix('ENT-')}"
+        evidence_ids_by_case[case_id] = evidence_ids
         cases.append({
             "schemaVersion": 1,
             "caseId": case_id,
@@ -271,8 +293,23 @@ def build_visual_cases(
                 }
                 for row in facts
             ],
-            "evidence": _evidence_rows(store, evidence_ids),
+            "evidence": [],
         })
+
+    # Fetch evidence blocks once for the whole visual stage.  Iterating the
+    # globally ordered rows and copying them into each case preserves the exact
+    # per-case order and value isolation of the former one-query-per-case path.
+    all_evidence_ids = set().union(*evidence_ids_by_case.values()) if cases else set()
+    evidence_rows = _evidence_rows(store, all_evidence_ids)
+    cases_by_evidence_id: dict[str, list[dict[str, Any]]] = {}
+    cases_by_id = {str(case["caseId"]): case for case in cases}
+    for case_id, case_evidence_ids in evidence_ids_by_case.items():
+        case = cases_by_id[case_id]
+        for evidence_id in case_evidence_ids:
+            cases_by_evidence_id.setdefault(str(evidence_id), []).append(case)
+    for evidence in evidence_rows:
+        for case in cases_by_evidence_id.get(str(evidence["blockId"]), []):
+            case["evidence"].append(dict(evidence))
     return cases, VisualCaseBuildReport(
         entity_count=len(entities),
         production_candidate_entity_count=production_candidate_count,

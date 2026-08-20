@@ -272,117 +272,170 @@ def derive_covisible_actor_constraints(store: EvidenceStore) -> list[HardConstra
     return constraints
 
 
-def _member_document(store: EvidenceStore, subject_id: str) -> dict[str, Any]:
-    subject = store.connection.execute(
-        """
-        SELECT packet_id, episode, scene_id, domain, surface, aliases,
-               identity_anchors, relation_anchors, evidence_block_ids,
-               source_category
-        FROM local_subjects WHERE subject_id = ?
+def _member_documents(
+    store: EvidenceStore,
+    subject_ids: list[str],
+) -> dict[str, dict[str, Any]]:
+    """Build all component dossiers with a fixed number of DB scans."""
+
+    ordered_ids = list(dict.fromkeys(str(value) for value in subject_ids))
+    if not ordered_ids:
+        return {}
+    placeholders = ", ".join("?" for _ in ordered_ids)
+    connection = store.connection
+    subject_rows = connection.execute(
+        f"""
+        SELECT subject_id, packet_id, episode, scene_id, domain, surface,
+               aliases, identity_anchors, relation_anchors,
+               evidence_block_ids, source_category
+        FROM local_subjects
+        WHERE subject_id IN ({placeholders})
+        ORDER BY subject_id
         """,
-        [subject_id],
-    ).fetchone()
-    presences = store.connection.execute(
-        """
-        SELECT appearance_id, episode, scene_id, presence_mode,
+        ordered_ids,
+    ).fetchall()
+    subjects = {str(row[0]): row[1:] for row in subject_rows}
+    if set(subjects) != set(ordered_ids):
+        raise ValueError(
+            f"Resolution component contains unknown subjects: "
+            f"{sorted(set(ordered_ids) - set(subjects))}"
+        )
+
+    presences: dict[str, list[Any]] = {value: [] for value in ordered_ids}
+    for row in connection.execute(
+        f"""
+        SELECT subject_id, appearance_id, episode, scene_id, presence_mode,
                requires_independent_reference, production_reason,
                visual_facts, evidence_block_ids
-        FROM appearances WHERE subject_id = ? ORDER BY order_in_episode
+        FROM appearances
+        WHERE subject_id IN ({placeholders})
+        ORDER BY subject_id, order_in_episode
         """,
-        [subject_id],
-    ).fetchall()
-    facts = store.connection.execute(
-        """
-        SELECT fact_kind, predicate, statement, evidence_block_ids
-        FROM facts WHERE subject_id = ? ORDER BY fact_id
+        ordered_ids,
+    ).fetchall():
+        presences[str(row[0])].append(row[1:])
+
+    facts: dict[str, list[Any]] = {value: [] for value in ordered_ids}
+    for row in connection.execute(
+        f"""
+        SELECT subject_id, fact_kind, predicate, statement, evidence_block_ids
+        FROM facts
+        WHERE subject_id IN ({placeholders})
+        ORDER BY subject_id, fact_id
         """,
-        [subject_id],
-    ).fetchall()
-    relations = store.connection.execute(
-        """
-        SELECT r.predicate, r.statement, r.evidence_block_ids,
-               CASE WHEN r.source_subject_id = ? THEN r.target_subject_id
-                    ELSE r.source_subject_id END AS other_subject_id,
-               other.surface
+        ordered_ids,
+    ).fetchall():
+        facts[str(row[0])].append(row[1:])
+
+    requested = set(ordered_ids)
+    relations: dict[str, list[Any]] = {value: [] for value in ordered_ids}
+    relation_rows = connection.execute(
+        f"""
+        SELECT r.source_subject_id, r.target_subject_id, r.predicate,
+               r.statement, r.evidence_block_ids,
+               source.surface, target.surface
         FROM relations r
-        JOIN local_subjects other
-          ON other.subject_id = CASE WHEN r.source_subject_id = ? THEN r.target_subject_id
-                                     ELSE r.source_subject_id END
-        WHERE r.source_subject_id = ? OR r.target_subject_id = ?
+        JOIN local_subjects source ON source.subject_id = r.source_subject_id
+        JOIN local_subjects target ON target.subject_id = r.target_subject_id
+        WHERE r.source_subject_id IN ({placeholders})
+           OR r.target_subject_id IN ({placeholders})
         ORDER BY r.relation_id
         """,
-        [subject_id, subject_id, subject_id, subject_id],
+        [*ordered_ids, *ordered_ids],
     ).fetchall()
-    evidence_ids = set(subject[8] or [])
-    for presence in presences:
-        evidence_ids.update(presence[7] or [])
-    for fact in facts:
-        evidence_ids.update(fact[3] or [])
-    for relation in relations:
-        evidence_ids.update(relation[2] or [])
-    evidence_rows = []
-    if evidence_ids:
-        placeholders = ", ".join("?" for _ in evidence_ids)
-        evidence_rows = store.connection.execute(
-            f"""
-            SELECT block_id, block_type, speaker, raw_text
-            FROM blocks WHERE block_id IN ({placeholders}) ORDER BY block_id
-            """,
-            sorted(evidence_ids),
-        ).fetchall()
-    return {
-        "subjectId": subject_id,
-        "packetId": subject[0],
-        "episode": int(subject[1]),
-        "sceneId": subject[2],
-        "domain": subject[3],
-        "surface": subject[4],
-        "aliases": subject[5] or [],
-        "identityAnchors": subject[6] or [],
-        "relationAnchors": subject[7] or [],
-        "sourceCategory": subject[9],
-        "presences": [
-            {
-                "appearanceId": row[0],
-                "episode": int(row[1]),
-                "sceneId": row[2],
-                "presenceMode": row[3],
-                "requiresIndependentReference": bool(row[4]),
-                "productionReason": row[5],
-                "visualFacts": row[6] or [],
-                "evidenceBlockIds": row[7] or [],
-            }
-            for row in presences
-        ],
-        "facts": [
-            {
-                "kind": row[0],
-                "predicate": row[1],
-                "statement": row[2],
-                "evidenceBlockIds": row[3] or [],
-            }
-            for row in facts
-        ],
-        "relations": [
-            {
-                "predicate": row[0],
-                "statement": row[1],
-                "evidenceBlockIds": row[2] or [],
-                "otherSubjectId": row[3],
-                "otherSurface": row[4],
-            }
-            for row in relations
-        ],
-        "evidence": [
-            {
-                "blockId": row[0],
-                "blockType": row[1],
-                "speaker": row[2],
-                "rawText": row[3],
-            }
-            for row in evidence_rows
-        ],
+    for source_id, target_id, predicate, statement, evidence_ids, source_surface, target_surface in relation_rows:
+        source_key = str(source_id)
+        target_key = str(target_id)
+        if source_key in requested:
+            relations[source_key].append((
+                predicate, statement, evidence_ids, target_id, target_surface,
+            ))
+        if target_key in requested and target_key != source_key:
+            relations[target_key].append((
+                predicate, statement, evidence_ids, source_id, source_surface,
+            ))
+
+    evidence_ids_by_subject: dict[str, set[str]] = {
+        value: set(subjects[value][8] or []) for value in ordered_ids
     }
+    for subject_id in ordered_ids:
+        for presence in presences[subject_id]:
+            evidence_ids_by_subject[subject_id].update(presence[7] or [])
+        for fact in facts[subject_id]:
+            evidence_ids_by_subject[subject_id].update(fact[3] or [])
+        for relation in relations[subject_id]:
+            evidence_ids_by_subject[subject_id].update(relation[2] or [])
+    all_evidence_ids = sorted({
+        evidence_id
+        for values in evidence_ids_by_subject.values()
+        for evidence_id in values
+    })
+    evidence_by_id: dict[str, Any] = {}
+    if all_evidence_ids:
+        evidence_placeholders = ", ".join("?" for _ in all_evidence_ids)
+        evidence_by_id = {
+            str(row[0]): row
+            for row in connection.execute(
+                f"""
+                SELECT block_id, block_type, speaker, raw_text
+                FROM blocks
+                WHERE block_id IN ({evidence_placeholders})
+                ORDER BY block_id
+                """,
+                all_evidence_ids,
+            ).fetchall()
+        }
+
+    documents: dict[str, dict[str, Any]] = {}
+    for subject_id in ordered_ids:
+        subject = subjects[subject_id]
+        subject_presences = presences[subject_id]
+        subject_facts = facts[subject_id]
+        subject_relations = relations[subject_id]
+        evidence_rows = [
+            evidence_by_id[evidence_id]
+            for evidence_id in sorted(evidence_ids_by_subject[subject_id])
+            if evidence_id in evidence_by_id
+        ]
+        documents[subject_id] = {
+            "subjectId": subject_id,
+            "packetId": subject[0],
+            "episode": int(subject[1]),
+            "sceneId": subject[2],
+            "domain": subject[3],
+            "surface": subject[4],
+            "aliases": subject[5] or [],
+            "identityAnchors": subject[6] or [],
+            "relationAnchors": subject[7] or [],
+            "sourceCategory": subject[9],
+            "presences": [{
+                "appearanceId": row[0], "episode": int(row[1]),
+                "sceneId": row[2], "presenceMode": row[3],
+                "requiresIndependentReference": bool(row[4]),
+                "productionReason": row[5], "visualFacts": row[6] or [],
+                "evidenceBlockIds": row[7] or [],
+            } for row in subject_presences],
+            "facts": [{
+                "kind": row[0], "predicate": row[1], "statement": row[2],
+                "evidenceBlockIds": row[3] or [],
+            } for row in subject_facts],
+            "relations": [{
+                "predicate": row[0], "statement": row[1],
+                "evidenceBlockIds": row[2] or [],
+                "otherSubjectId": row[3], "otherSurface": row[4],
+            } for row in subject_relations],
+            "evidence": [{
+                "blockId": row[0], "blockType": row[1],
+                "speaker": row[2], "rawText": row[3],
+            } for row in evidence_rows],
+        }
+    return documents
+
+
+def _member_document(store: EvidenceStore, subject_id: str) -> dict[str, Any]:
+    """Compatibility adapter for focused callers and legacy tests."""
+
+    return _member_documents(store, [subject_id])[subject_id]
 
 
 def _retrieved_component_evidence(
@@ -455,19 +508,115 @@ def build_resolution_components(
     model_version: str = LOCAL_PAIR_MODEL_VERSION,
 ) -> tuple[list[dict[str, Any]], ComponentBuildReport]:
     constraints = derive_covisible_actor_constraints(store)
-    score_rows = store.connection.execute(
+    # Filter the dense matrix inside DuckDB before crossing into Python.  The
+    # predicate is an exact superset of the local RELATED/containment rules:
+    # Python still performs the authoritative semantic check below, but the
+    # overwhelmingly common AUTO_DIFFERENT rows and their JSON documents never
+    # leave the columnar store.
+    typed_rows = store.connection.execute(
         """
-        SELECT s.left_id, s.right_id, s.match_probability, s.match_weight,
-               s.terminal_state, f.domain, f.features
-        FROM pair_scores s
-        JOIN pair_features f
-          ON f.left_id = s.left_id AND f.right_id = s.right_id
-         AND f.model_input_version = 'aec-pair-v1'
-        WHERE s.model_version = ?
-        ORDER BY s.left_id, s.right_id
+        WITH candidate_scores AS (
+            SELECT s.left_id, s.right_id, s.match_probability,
+                   s.match_weight, s.terminal_state, v.domain
+            FROM pair_scores s
+            JOIN pair_features_v4 v
+              ON v.left_id = s.left_id AND v.right_id = s.right_id
+             AND v.model_input_version = 'aec-pair-v1'
+            WHERE s.model_version = ?
+              AND (
+                  s.terminal_state IN ('AUTO_SAME', 'AMBIGUOUS')
+                  OR (
+                      v.domain = 'object'
+                      AND (
+                          v.common_suffix_length >= 2
+                          OR v.rapidfuzz_wratio >= 0.60
+                      )
+                  )
+                  OR (
+                      v.domain = 'actor'
+                      AND v.rapidfuzz_partial_ratio >= 0.999
+                  )
+              )
+        )
+        SELECT c.left_id, c.right_id, c.match_probability, c.match_weight,
+               c.terminal_state, c.domain, left_subject.surface,
+               right_subject.surface, v.exact_surface, v.alias_overlap,
+               v.identity_anchor_overlap, v.relation_anchor_overlap,
+               v.rapidfuzz_ratio, v.rapidfuzz_wratio,
+               v.rapidfuzz_partial_ratio, v.jaro_winkler,
+               v.common_suffix_length, v.same_scene, v.episode_distance
+        FROM candidate_scores c
+        JOIN pair_features_v4 v
+          ON v.left_id = c.left_id AND v.right_id = c.right_id
+         AND v.model_input_version = 'aec-pair-v1'
+        JOIN local_subjects left_subject ON left_subject.subject_id = c.left_id
+        JOIN local_subjects right_subject ON right_subject.subject_id = c.right_id
+        ORDER BY c.left_id, c.right_id
         """,
         [model_version],
     ).fetchall()
+    score_rows = [
+        (
+            row[0], row[1], row[2], row[3], row[4], row[5],
+            {
+                "left_id": str(row[0]),
+                "right_id": str(row[1]),
+                "domain": str(row[5]),
+                "normalized_surface_left": normalize_surface(str(row[6])),
+                "normalized_surface_right": normalize_surface(str(row[7])),
+                "exact_surface": bool(row[8]),
+                "alias_overlap": int(row[9]),
+                "identity_anchor_overlap": int(row[10]),
+                "relation_anchor_overlap": int(row[11]),
+                "rapidfuzz_ratio": float(row[12]),
+                "rapidfuzz_wratio": float(row[13]),
+                "rapidfuzz_partial_ratio": float(row[14]),
+                "jaro_winkler": float(row[15]),
+                "common_suffix_length": int(row[16]),
+                "same_scene": bool(row[17]),
+                "episode_distance": int(row[18]),
+            },
+        )
+        for row in typed_rows
+    ]
+    score_count, typed_score_count = store.connection.execute(
+        """
+        SELECT count(*), count(v.left_id)
+        FROM pair_scores s
+        LEFT JOIN pair_features_v4 v
+          ON v.left_id = s.left_id AND v.right_id = s.right_id
+         AND v.model_input_version = 'aec-pair-v1'
+        WHERE s.model_version = ?
+        """,
+        [model_version],
+    ).fetchone()
+    if int(typed_score_count) != int(score_count):
+        # Read-only compatibility for a pre-V4 run. New runs are sealed against
+        # this condition by ``verify_dense_pair_feature_coverage``.
+        legacy_rows = store.connection.execute(
+            """
+            SELECT s.left_id, s.right_id, s.match_probability, s.match_weight,
+                   s.terminal_state, f.domain, f.features
+            FROM pair_scores s
+            JOIN pair_features f
+              ON f.left_id = s.left_id AND f.right_id = s.right_id
+             AND f.model_input_version = 'aec-pair-v1'
+            WHERE s.model_version = ?
+            ORDER BY s.left_id, s.right_id
+            """,
+            [model_version],
+        ).fetchall()
+        score_rows = [
+            (
+                left_id, right_id, probability, weight, state, domain,
+                json.loads(raw_features)
+                if isinstance(raw_features, str) else raw_features,
+            )
+            for (
+                left_id, right_id, probability, weight, state, domain,
+                raw_features,
+            ) in legacy_rows
+        ]
     constrained_pairs = {
         tuple(sorted((constraint.left_id, constraint.right_id))): constraint.kind
         for constraint in constraints
@@ -498,8 +647,7 @@ def build_resolution_components(
             )
     graph = nx.Graph()
     included_score_rows = []
-    for left_id, right_id, probability, weight, state, domain, raw_features in score_rows:
-        features = json.loads(raw_features) if isinstance(raw_features, str) else raw_features
+    for left_id, right_id, probability, weight, state, domain, features in score_rows:
         related_candidate = _is_related_object_pair(domain, features)
         containment_candidate = _is_containment_identity_candidate(domain, features)
         if (
@@ -544,6 +692,7 @@ def build_resolution_components(
                 "reason": constraint.reason,
             },
         )
+    member_documents_by_id = _member_documents(store, sorted(graph.nodes))
     components: list[dict[str, Any]] = []
     for ordinal, member_ids in enumerate(
         sorted(nx.connected_components(graph), key=lambda values: sorted(values)),
@@ -570,7 +719,7 @@ def build_resolution_components(
             if constraint.left_id in member_set and constraint.right_id in member_set
         ]
         member_documents = [
-            _member_document(store, subject_id)
+            member_documents_by_id[subject_id]
             for subject_id in sorted(member_set)
         ]
         components.append(

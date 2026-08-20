@@ -811,6 +811,72 @@ class ObservationInputTest(unittest.TestCase):
         ))
         self.assertEqual(receipt["exclusions"][0]["item"], "视觉出现：new_steps")
 
+    def test_mixed_action_and_voice_block_keeps_only_the_explicit_visual_actor(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "mixed-action-and-voice.md"
+            source.write_text(
+                "第1集\n"
+                "【晨雾码头·栈道，晨。】\n"
+                "一名码头工人沿着栈道调整信号板。闻骁的声音从信号管里传来。\n",
+                encoding="utf-8",
+            )
+            packet = build_scene_packets(parse_screenplay(source))[0]
+        packet_dict = {
+            "packet_id": packet.packet_id,
+            "episode": packet.episode,
+            "scene_ids": list(packet.scene_ids),
+            "block_ids": list(packet.block_ids),
+            "text": packet.text,
+            "structure_hints": list(packet.structure_hints),
+            "block_metadata": list(packet.block_metadata),
+            "scene_metadata": list(packet.scene_metadata),
+        }
+        action_ordinal = next(
+            index for index, row in enumerate(packet.block_metadata, 1)
+            if row["block_type"] == "action" and "码头工人" in row["source_text"]
+        )
+        self.assertEqual(
+            packet.block_metadata[action_ordinal - 1]["visibility_semantics"],
+            "audio_only",
+        )
+
+        wire = _empty_wire(packet.packet_id)
+        wire["o"] = [
+            {
+                "k": "new_dock_worker", "d": "actor", "n": "码头工人", "c": "extra",
+                "a": [], "i": [{"b": [action_ordinal], "q": "码头工人"}],
+                "m": [action_ordinal],
+                "p": [{
+                    "b": [action_ordinal], "m": "direct",
+                    "q": [{
+                        "b": [action_ordinal], "d": "interaction",
+                        "q": "沿着栈道调整信号板",
+                    }],
+                }],
+            },
+            {
+                "k": "new_wen_xiao", "d": "actor", "n": "闻骁", "c": "character",
+                "a": [], "i": [{"b": [action_ordinal], "q": "闻骁"}],
+                "m": [action_ordinal],
+                "p": [{"b": [action_ordinal], "m": "direct", "q": []}],
+            },
+        ]
+        Draft202012Validator(observation_delta_v2_schema(packet_dict)).validate(wire)
+        receipt = rehydrate_delta_v2_receipt(wire, packet_dict)
+        validate_observation_receipt(receipt, packet_dict)
+
+        visible_subjects = {row["subjectKey"] for row in receipt["presences"]}
+        self.assertIn("new_dock_worker", visible_subjects)
+        self.assertNotIn("new_wen_xiao", visible_subjects)
+        self.assertNotIn(
+            "视觉出现：new_dock_worker",
+            {row["item"] for row in receipt["exclusions"]},
+        )
+        self.assertIn(
+            "视觉出现：new_wen_xiao",
+            {row["item"] for row in receipt["exclusions"]},
+        )
+
     def test_visible_media_and_audio_carriers_remain_direct_objects(self) -> None:
         packet = self._packet()
         packet_dict = {

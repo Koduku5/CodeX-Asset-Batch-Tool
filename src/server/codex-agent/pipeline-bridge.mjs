@@ -5,10 +5,17 @@ import {
   DEFAULT_SOFTWARE_SCRIPTS_ROOT,
   resolveSoftwareScriptFile
 } from '../software-runtime-layout.mjs';
+import {
+  isResidentAssetEngineReceipt,
+  markResidentAssetEngineReceipt,
+  runResidentAssetEngineCommand
+} from './asset-engine-resolver-client.mjs';
+import { assetEnginePolicy } from './asset-engine-version.mjs';
 import { parseAgentJson } from './result-validation.mjs';
 import { sanitizeAgentText, workerError } from './worker-errors.mjs';
 
 const MAX_PIPELINE_COMMAND_OUTPUT_BYTES = 64 * 1024;
+export { isResidentAssetEngineReceipt, markResidentAssetEngineReceipt };
 
 const runControlledProcess = ({
   executable, argumentsList, cwd, input = null, signal, onActivity,
@@ -114,7 +121,7 @@ export const runVisualSpecScriptDefault = async ({ projectRoot, softwareScriptsR
   return result;
 };
 
-export const runAssetEngineScriptDefault = async ({
+const runAssetEngineOneShot = async ({
   projectRoot,
   softwareScriptsRoot,
   command,
@@ -161,6 +168,85 @@ export const runAssetEngineScriptDefault = async ({
   }
   return receipt;
 };
+
+export const createAssetEngineScriptRunner = ({
+  runResident = runResidentAssetEngineCommand,
+  runOneShot = runAssetEngineOneShot
+} = {}) => {
+  if (typeof runResident !== 'function' || typeof runOneShot !== 'function') {
+    throw new TypeError('asset engine bridge dependencies must be functions');
+  }
+  return async (options) => {
+    const {
+      projectRoot,
+      command,
+      stage = null,
+      signal,
+      onActivity
+    } = options;
+    const policy = assetEnginePolicy(options.assetEngineVersion);
+    // Publication mode is a coordinator policy, not caller-controlled data.
+    // This prevents a formal V4 run from accidentally becoming shadow (or a
+    // shadow run from losing its no-publication instruction).
+    const effectiveOptions = {
+      ...options,
+      assetEngineVersion: policy.version,
+      ...(command === 'publish'
+        ? { payload: policy.shadow ? { mode: 'shadow' } : null }
+        : {})
+    };
+
+    if (!policy.resident) {
+      // The compatibility coordinator commits synchronously, so its stage
+      // barrier and lifecycle operations have no resident process to manage.
+      if (command === 'barrier' || command === 'cancel' || command === 'shutdown') {
+        onActivity?.();
+        return {
+          ok: true,
+          stage,
+          barrier: command === 'barrier',
+          cancelled: command === 'cancel',
+          shutdown: command === 'shutdown'
+        };
+      }
+      return runOneShot(effectiveOptions);
+    }
+
+    let resident;
+    try {
+      resident = await runResident(effectiveOptions);
+    } catch (error) {
+      if (signal?.aborted && command !== 'cancel' && command !== 'shutdown') {
+        throw signal.reason ?? error;
+      }
+      const detail = sanitizeAgentText(error?.message, projectRoot)
+        .replace(/\s+/gu, ' ')
+        .slice(0, 240);
+      throw workerError(
+        command === 'commit' ? 'INVALID_AGENT_RESULT' : 'ANALYSIS_PIPELINE_FAILED',
+        `新资产引擎 ${command}${stage ? `/${stage}` : ''}失败${detail ? `：${detail}` : ''}`,
+        error
+      );
+    } finally {
+      onActivity?.();
+    }
+    if (!resident.handled) {
+      throw workerError(
+        'ANALYSIS_PIPELINE_FAILED',
+        `资产引擎 ${policy.version} 要求常驻 Resolver，禁止回退到 one-shot`
+      );
+    }
+    if (resident.receipt?.ok !== true) {
+      throw workerError(
+        command === 'commit' ? 'INVALID_AGENT_RESULT' : 'ANALYSIS_PIPELINE_FAILED',
+        `新资产引擎 ${command} 未返回成功状态`
+      );
+    }
+    return resident.receipt;
+  };
+};
+
+export const runAssetEngineScriptDefault = createAssetEngineScriptRunner();
 
 export const pageWorldRecordsDefault = async ({ projectRoot, softwareScriptsRoot, offset, signal, onActivity, onProgress }) => {
   if (!Number.isInteger(offset) || offset < 0) {

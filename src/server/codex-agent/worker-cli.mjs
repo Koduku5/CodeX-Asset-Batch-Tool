@@ -6,8 +6,49 @@ import {
 } from '../../../engine/scripts/lib/pipeline-runtime/execution-lease.mjs';
 import { runWithProjectExecutionContext } from '../../../engine/scripts/lib/pipeline-runtime/execution-context.mjs';
 import { resolveProjectScreenplayRoot } from '../project-storage/layout.mjs';
+import {
+  assetEnginePolicy,
+  DEFAULT_ASSET_ENGINE_VERSION
+} from './asset-engine-version.mjs';
 import { workerError } from './worker-errors.mjs';
 import { canonicalProject, exactWorkerInput } from './worker-runtime.mjs';
+
+const CACHE_FIRST_PROMPT_ENVIRONMENT = 'KA_ASSET_CACHE_FIRST_PROMPT';
+const ASSET_ENGINE_VERSION_ENVIRONMENT = 'KA_ASSET_ENGINE_VERSION';
+
+const cacheFirstPromptFromEnvironment = (environment) => {
+  const matches = Object.entries(environment ?? {})
+    .filter(([key]) => key.toUpperCase() === CACHE_FIRST_PROMPT_ENVIRONMENT);
+  if (matches.length === 0) return false;
+  if (matches.length !== 1 || !['0', '1'].includes(matches[0][1])) {
+    throw workerError(
+      'INVALID_WORKER_INPUT',
+      `${CACHE_FIRST_PROMPT_ENVIRONMENT} 只允许显式设为 0 或 1`
+    );
+  }
+  return matches[0][1] === '1';
+};
+
+const assetEngineVersionFromEnvironment = (environment) => {
+  const matches = Object.entries(environment ?? {})
+    .filter(([key]) => key.toUpperCase() === ASSET_ENGINE_VERSION_ENVIRONMENT);
+  if (matches.length === 0) return DEFAULT_ASSET_ENGINE_VERSION;
+  if (matches.length !== 1) {
+    throw workerError(
+      'INVALID_WORKER_INPUT',
+      `${ASSET_ENGINE_VERSION_ENVIRONMENT} 只允许出现一次`
+    );
+  }
+  try {
+    return assetEnginePolicy(matches[0][1]).version;
+  } catch (error) {
+    throw workerError(
+      'INVALID_WORKER_INPUT',
+      `${ASSET_ENGINE_VERSION_ENVIRONMENT} 只允许显式设为 v3、v4-shadow 或 v4`,
+      error
+    );
+  }
+};
 
 const executionIdFromEnvironment = (environment) => {
   const matches = Object.entries(environment ?? {})
@@ -99,6 +140,12 @@ export const runCodexAgentWorkerCli = async ({
   }
   return runWithProjectExecutionContext({ executionId, owner: 'pipeline' }, () => runAction(
     { action: request.action, projectRoot, runtimeConfig: request.runtimeConfig },
-    { signal, softwareSkillsRegistryPath: argv[4], softwareScriptsRoot: argv[5] }
+    {
+      signal,
+      softwareSkillsRegistryPath: argv[4],
+      softwareScriptsRoot: argv[5],
+      cacheFirstPrompt: cacheFirstPromptFromEnvironment(environment),
+      assetEngineVersion: assetEngineVersionFromEnvironment(environment)
+    }
   ));
 };

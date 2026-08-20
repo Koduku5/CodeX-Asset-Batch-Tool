@@ -124,6 +124,10 @@ def ingest_receipt(
     if existing:
         if existing[0] != payload_sha256:
             raise ValueError(f"Receipt {packet_id} changed after it was committed")
+        # A previous process may have crashed after the DuckDB transaction and
+        # before the derived SQLite index committed.  Replay repairs that gap
+        # without re-ingesting the authoritative receipt.
+        store.reconcile_fts(up_to_commit_seq=int(existing[1]))
         return IngestionReport(packet_id, int(existing[1]), True, validation)
 
     commit_seq = store.next_commit_seq()
@@ -285,30 +289,31 @@ def ingest_receipt(
             "VALUES (?, ?, ?, ?, ?)",
             [packet_id, packet_id, payload_sha256, source_sha256, commit_seq],
         )
+        store.enqueue_fts(
+            commit_seq=commit_seq,
+            evidence=[
+                *((block["block_id"], "block", block["raw_text"]) for block in blocks),
+                *((_global_id(packet_id, fact["factKey"]), "fact", fact["statement"])
+                  for fact in receipt["facts"]),
+            ],
+            surfaces=[
+                *(
+                    (_global_id(packet_id, subject["subjectKey"]), subject["preferredSurface"])
+                    for subject in receipt["subjects"]
+                ),
+                *(
+                    (_global_id(packet_id, subject["subjectKey"]), alias["text"])
+                    for subject in receipt["subjects"]
+                    for alias in subject["aliases"]
+                ),
+            ],
+        )
         connection.execute("COMMIT")
     except Exception:
         connection.execute("ROLLBACK")
         raise
 
-    for block in blocks:
-        store.index_evidence(
-            evidence_id=block["block_id"],
-            evidence_type="block",
-            raw_text=block["raw_text"],
-            commit_seq=commit_seq,
-        )
-    for subject in receipt["subjects"]:
-        subject_id = _global_id(packet_id, subject["subjectKey"])
-        store.index_surface(subject_id=subject_id, surface=subject["preferredSurface"])
-        for alias in subject["aliases"]:
-            store.index_surface(subject_id=subject_id, surface=alias["text"])
-    for fact in receipt["facts"]:
-        store.index_evidence(
-            evidence_id=_global_id(packet_id, fact["factKey"]),
-            evidence_type="fact",
-            raw_text=fact["statement"],
-            commit_seq=commit_seq,
-        )
+    store.reconcile_fts(up_to_commit_seq=commit_seq)
     return IngestionReport(packet_id, commit_seq, False, validation)
 
 

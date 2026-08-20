@@ -963,6 +963,8 @@ test('split uses the project snapshot wrappers with an argument array and return
     environment: {
       PATH: 'C:\\Windows\\System32',
       USERPROFILE: 'C:\\Users\\tester',
+      KA_ASSET_CACHE_FIRST_PROMPT: '1',
+      KA_ASSET_ENGINE_VERSION: 'v4-shadow',
       API_KEY: 'must-not-reach-child',
       ACCESS_TOKEN: 'must-not-reach-child'
     },
@@ -997,6 +999,8 @@ test('split uses the project snapshot wrappers with an argument array and return
   assert.equal(options.env.API_KEY, undefined);
   assert.equal(options.env.ACCESS_TOKEN, undefined);
   assert.equal(options.env.PATH, 'C:\\Windows\\System32');
+  assert.equal(options.env.KA_ASSET_CACHE_FIRST_PROMPT, '1');
+  assert.equal(options.env.KA_ASSET_ENGINE_VERSION, 'v4-shadow');
 
   child.stdout.write(`processed ${canonicalRoot} PID: 4321\n`);
   child.stderr.write('API_KEY=very-secret sk-abcdefghijk\n');

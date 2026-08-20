@@ -6,11 +6,15 @@ from collections import Counter
 from dataclasses import asdict, dataclass
 from itertools import combinations
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 
 from .adjudication_validation import validate_adjudication_receipt
 from .component_builder import component_requires_agent
-from .constraint_solver import solve_consistent_partition
+from .constraint_solver import (
+    PartitionNotOptimalError,
+    PartitionSolution,
+    solve_consistent_partition,
+)
 from .contracts import ConstraintKind, HardConstraint
 from .normalization import normalize_surface
 from .scoring import LOCAL_PAIR_MODEL_VERSION
@@ -179,6 +183,39 @@ def _normalized_partition(groups: list[list[str]] | tuple[tuple[str, ...], ...])
     return {frozenset(group) for group in groups}
 
 
+def _solver_run_row(
+    run_id: str,
+    component_id: str,
+    solution: PartitionSolution,
+) -> tuple[Any, ...]:
+    return (
+        run_id,
+        component_id,
+        solution.status,
+        solution.objective_value,
+        solution.best_objective_bound,
+        solution.wall_time_seconds,
+        solution.deterministic_time_seconds,
+        solution.conflicts,
+        solution.branches,
+    )
+
+
+def _record_failed_solver_run(
+    store: EvidenceStore,
+    *,
+    run_id: str,
+    component_id: str,
+    solution: PartitionSolution,
+) -> None:
+    """Persist a non-optimal outcome before propagating the fail-closed error."""
+
+    store.connection.execute(
+        "INSERT OR REPLACE INTO solver_runs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        list(_solver_run_row(run_id, component_id, solution)),
+    )
+
+
 def _entity_document(
     store: EvidenceStore,
     member_ids: tuple[str, ...],
@@ -337,14 +374,40 @@ def _deduplicate_related_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]
 def materialize_entities(
     store: EvidenceStore,
     *,
-    components_directory: str | Path,
-    adjudication_directories: list[str | Path],
+    components_directory: str | Path | None = None,
+    adjudication_directories: list[str | Path] | None = None,
+    component_payloads: Mapping[str, dict[str, Any]] | None = None,
+    adjudication_payloads: Mapping[str, dict[str, Any]] | None = None,
     run_id: str,
     model_version: str = LOCAL_PAIR_MODEL_VERSION,
     solver_version: str = "cp-sat-entity-v1",
 ) -> tuple[list[dict[str, Any]], EntityMaterializationReport]:
-    components = _load_json_files(Path(components_directory), "RC-*.json")
-    receipts = load_adjudications(adjudication_directories)
+    if component_payloads is None:
+        if components_directory is None:
+            raise ValueError("Entity materialization requires components")
+        components = _load_json_files(Path(components_directory), "RC-*.json")
+    else:
+        components = {}
+        for key, value in component_payloads.items():
+            payload = dict(value)
+            component_id = payload.get("componentId")
+            if not isinstance(component_id, str) or component_id != str(key):
+                raise ValueError(
+                    f"Entity component mapping key does not match componentId: {key}"
+                )
+            components[component_id] = payload
+    if adjudication_payloads is None:
+        receipts = load_adjudications(adjudication_directories or [])
+    else:
+        receipts = {}
+        for key, value in adjudication_payloads.items():
+            payload = dict(value)
+            component_id = payload.get("componentId")
+            if not isinstance(component_id, str) or component_id != str(key):
+                raise ValueError(
+                    f"Entity adjudication mapping key does not match componentId: {key}"
+                )
+            receipts[component_id] = payload
     unknown_receipts = set(receipts) - set(components)
     if unknown_receipts:
         raise ValueError(f"Adjudications have unknown components: {sorted(unknown_receipts)}")
@@ -358,6 +421,7 @@ def materialize_entities(
     covered_component_members: set[str] = set()
     clusters: list[tuple[str, ...]] = []
     component_solutions: dict[str, Any] = {}
+    solver_rows: list[tuple[Any, ...]] = []
     status_counts: Counter[str] = Counter()
     adjudicated_count = 0
 
@@ -381,11 +445,20 @@ def materialize_entities(
             member_ids,
             model_version=model_version,
         )
-        solution = solve_consistent_partition(
-            member_ids,
-            pair_weights,
-            constraints,
-        )
+        try:
+            solution = solve_consistent_partition(
+                member_ids,
+                pair_weights,
+                constraints,
+            )
+        except PartitionNotOptimalError as error:
+            _record_failed_solver_run(
+                store,
+                run_id=run_id,
+                component_id=component_id,
+                solution=error.solution,
+            )
+            raise
         if receipt is not None:
             expected_partition = _normalized_partition([
                 group["memberIds"] for group in receipt["entityGroups"]
@@ -396,9 +469,15 @@ def materialize_entities(
         component_solutions[component_id] = {
             "clusters": [list(cluster) for cluster in solution.clusters],
             "objectiveValue": solution.objective_value,
+            "bestObjectiveBound": solution.best_objective_bound,
             "status": solution.status,
+            "wallTimeSeconds": solution.wall_time_seconds,
+            "deterministicTimeSeconds": solution.deterministic_time_seconds,
+            "conflicts": solution.conflicts,
+            "branches": solution.branches,
             "adjudicated": receipt is not None,
         }
+        solver_rows.append(_solver_run_row(run_id, component_id, solution))
         clusters.extend(tuple(cluster) for cluster in solution.clusters)
 
     singleton_ids = sorted(set(subject_ids) - covered_component_members)
@@ -518,7 +597,7 @@ def materialize_entities(
     connection.execute("BEGIN TRANSACTION")
     try:
         for table in [
-            "entity_memberships", "entities", "agent_judgements",
+            "entity_memberships", "entities", "solver_runs", "agent_judgements",
             "entity_relations", "human_components",
         ]:
             connection.execute(f"DELETE FROM {table} WHERE run_id = ?", [run_id])
@@ -545,6 +624,11 @@ def materialize_entities(
                 for member_id in entity["memberIds"]
             ],
         )
+        if solver_rows:
+            connection.executemany(
+                "INSERT INTO solver_runs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                solver_rows,
+            )
         if judgement_rows:
             connection.executemany(
                 "INSERT INTO agent_judgements VALUES (?, ?, ?, ?, ?, ?, ?)",

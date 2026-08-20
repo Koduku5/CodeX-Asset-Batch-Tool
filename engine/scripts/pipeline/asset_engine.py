@@ -10,7 +10,11 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import time
 from pathlib import Path
+
+
+PROCESS_STARTED = time.perf_counter()
 
 
 def _configure_utf8_stdio() -> None:
@@ -26,16 +30,9 @@ REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
 if str(REPOSITORY_ROOT) not in sys.path:
     sys.path.insert(0, str(REPOSITORY_ROOT))
 
-from engine.asset_evidence_compiler.project_pipeline import (  # noqa: E402
-    advance_stage,
-    commit_stage_item,
-    engine_status,
-    list_stage_items,
-    materialize_stage,
-    prepare_project,
-    publish_project,
-    read_stage_item,
-    read_stage_inputs,
+from engine.asset_evidence_compiler.resolver_service import (  # noqa: E402
+    execute_command,
+    serve,
 )
 
 
@@ -46,12 +43,22 @@ def _stdin_json() -> dict[str, object]:
     return value
 
 
+def _optional_stdin_json() -> dict[str, object]:
+    raw = sys.stdin.read()
+    if not raw.strip():
+        return {}
+    value = json.loads(raw)
+    if not isinstance(value, dict):
+        raise ValueError("stdin JSON must be an object")
+    return value
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="asset_engine.py")
     parser.add_argument("project_root")
     parser.add_argument("command", choices=(
-        "prepare", "status", "list", "inputs", "input", "commit", "advance",
-        "materialize", "publish",
+        "prepare", "status", "list", "inputs", "input", "commit", "barrier",
+        "advance", "materialize", "publish", "serve",
     ))
     parser.add_argument("stage", nargs="?")
     parser.add_argument("item_id", nargs="?")
@@ -62,43 +69,28 @@ def _parser() -> argparse.ArgumentParser:
 def main() -> None:
     _configure_utf8_stdio()
     args = _parser().parse_args()
-    common = {"skills_root": args.skills_root}
-    if args.command == "prepare":
-        result = prepare_project(args.project_root, **common)
-    elif args.command == "status":
-        result = engine_status(args.project_root, **common)
-    elif args.command == "list":
-        if not args.stage:
-            raise ValueError("list requires stage")
-        result = list_stage_items(args.project_root, args.stage, **common)
-    elif args.command == "input":
-        if not args.stage or not args.item_id:
-            raise ValueError("input requires stage and item_id")
-        result = read_stage_item(
-            args.project_root, args.stage, args.item_id, **common
+    if args.command == "serve":
+        if args.stage or args.item_id:
+            raise ValueError("serve does not accept stage or item_id")
+        serve(
+            args.project_root,
+            skills_root=args.skills_root,
+            startup_seconds=max(0.0, time.perf_counter() - PROCESS_STARTED),
         )
-    elif args.command == "inputs":
-        if not args.stage:
-            raise ValueError("inputs requires stage")
-        result = read_stage_inputs(args.project_root, args.stage, **common)
-    elif args.command == "commit":
-        if not args.stage or not args.item_id:
-            raise ValueError("commit requires stage and item_id")
-        result = commit_stage_item(
-            args.project_root, args.stage, args.item_id, _stdin_json(), **common
-        )
-    elif args.command == "advance":
-        if not args.stage:
-            raise ValueError("advance requires stage")
-        result = advance_stage(args.project_root, args.stage, **common)
-    elif args.command == "materialize":
-        if not args.stage:
-            raise ValueError("materialize requires stage")
-        result = materialize_stage(args.project_root, args.stage, **common)
-    elif args.command == "publish":
-        result = publish_project(args.project_root, **common)
-    else:  # pragma: no cover - argparse owns the set
-        raise AssertionError(args.command)
+        return
+    payload = (
+        _stdin_json() if args.command == "commit"
+        else _optional_stdin_json() if args.command == "publish"
+        else None
+    )
+    result = execute_command(
+        args.project_root,
+        args.command,
+        stage=args.stage,
+        item_id=args.item_id,
+        payload=payload,
+        skills_root=args.skills_root,
+    )
     print(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
 
 

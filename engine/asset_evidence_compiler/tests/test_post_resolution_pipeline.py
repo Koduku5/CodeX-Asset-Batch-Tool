@@ -20,13 +20,18 @@ from engine.asset_evidence_compiler.entity_materialization import (
     _local_related_rows,
 )
 from engine.asset_evidence_compiler.form_materialization import materialize_forms
-from engine.asset_evidence_compiler.incremental_pairs import compute_incremental_pair_features
+from engine.asset_evidence_compiler.incremental_pairs import (
+    MAX_PAIR_CHUNK_SIZE,
+    compute_incremental_pair_features,
+)
 from engine.asset_evidence_compiler.production_decision import (
     build_production_batches,
     build_production_prompt,
     validate_production_receipt,
 )
 from engine.asset_evidence_compiler.production_materialization import (
+    _entity_script_facts,
+    _entity_script_facts_by_entity,
     materialize_production_assets,
 )
 from engine.asset_evidence_compiler.store import EvidenceStore
@@ -304,6 +309,47 @@ class PostResolutionPipelineTest(unittest.TestCase):
                 store.connection.execute("SELECT count(*) FROM pair_audit WHERE state = 'FEATURE_READY'").fetchone()[0],
                 3,
             )
+            self.assertEqual(
+                store.connection.execute("SELECT count(*) FROM pair_features_v4").fetchone()[0],
+                3,
+            )
+            self.assertEqual(
+                store.connection.execute(
+                    "SELECT count(*) FROM pair_scores WHERE model_version = 'local-rules-v3'"
+                ).fetchone()[0],
+                3,
+            )
+            self.assertEqual(
+                store.connection.execute(
+                    """
+                    SELECT count(*)
+                    FROM pair_features_v4 v
+                    JOIN pair_features_compat f
+                      ON f.left_id = v.left_id AND f.right_id = v.right_id
+                     AND f.model_input_version = v.model_input_version
+                    JOIN pair_audit a
+                      ON a.left_id = v.left_id AND a.right_id = v.right_id
+                     AND a.model_input_version = v.model_input_version
+                    """
+                ).fetchone()[0],
+                3,
+            )
+            self.assertEqual(
+                store.connection.execute("SELECT count(*) FROM pair_features").fetchone()[0],
+                0,
+            )
+            store.close()
+
+    def test_incremental_pair_chunk_size_cannot_exceed_v4_memory_guard(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            store = EvidenceStore(Path(temporary))
+            store.initialize()
+            with self.assertRaisesRegex(ValueError, "memory-safety limit"):
+                compute_incremental_pair_features(
+                    store,
+                    packet_id="EP001-P001",
+                    chunk_size=MAX_PAIR_CHUNK_SIZE + 1,
+                )
             store.close()
 
     def test_related_only_component_is_deterministic_not_an_agent_identity_case(self) -> None:
@@ -527,10 +573,7 @@ class PostResolutionPipelineTest(unittest.TestCase):
     def test_production_materialization_keeps_design_proposals_out_of_facts(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            store = self._seed_entity_store(root / "store")
-            cases, adjudications = root / "cases", root / "adjudications"
-            cases.mkdir()
-            adjudications.mkdir()
+            store = self._seed_entity_store(root)
             case = {
                 "caseId": "VF-1", "entityId": "ENT-1",
                 "appearances": [
@@ -552,15 +595,23 @@ class PostResolutionPipelineTest(unittest.TestCase):
                     "productionImpact": "new_form", "evidenceBlockIds": ["EP001-S001-B0001"],
                 }], "unresolved": [],
             }
-            (cases / "VF-1.json").write_text(json.dumps(case), encoding="utf-8")
-            (adjudications / "VF-1.json").write_text(json.dumps(visual_receipt), encoding="utf-8")
             forms, _ = materialize_forms(
-                store, entity_run_id="entity-run", cases_directory=cases,
-                adjudications_directory=adjudications, run_id="form-run",
+                store, entity_run_id="entity-run",
+                case_payloads={"VF-1": case},
+                adjudication_payloads={"VF-1": visual_receipt},
+                run_id="form-run",
             )
             form_id = next(row["formId"] for row in forms if row["formKind"] == "explicit")
             generated_batches = build_production_batches(
                 store, entity_run_id="entity-run", form_run_id="form-run", max_estimated_tokens=500,
+            )
+            self.assertEqual(
+                _entity_script_facts_by_entity(
+                    store, entity_run_id="entity-run",
+                )["ENT-1"],
+                _entity_script_facts(
+                    store, entity_run_id="entity-run", entity_id="ENT-1",
+                ),
             )
             self.assertEqual(
                 [entity["entityId"] for batch in generated_batches for entity in batch["entities"]],
@@ -589,14 +640,11 @@ class PostResolutionPipelineTest(unittest.TestCase):
             invalid_index_receipt["decisions"][0]["evidenceIndexes"] = [99]
             with self.assertRaisesRegex(ValueError, "unknown evidence indexes"):
                 validate_production_receipt(invalid_index_receipt, batch)
-            batches, receipts = root / "batches", root / "receipts"
-            batches.mkdir()
-            receipts.mkdir()
-            (batches / "PRODUCTION-001.json").write_text(json.dumps(batch), encoding="utf-8")
-            (receipts / "PRODUCTION-001.json").write_text(json.dumps(receipt), encoding="utf-8")
             assets, report = materialize_production_assets(
                 store, entity_run_id="entity-run", form_run_id="form-run",
-                batches_directory=batches, receipts_directory=receipts, run_id="production-run",
+                batch_payloads={"PRODUCTION-001": batch},
+                receipt_payloads={"PRODUCTION-001": receipt},
+                run_id="production-run",
             )
             self.assertEqual(report.asset_count, 1)
             self.assertEqual(report.design_proposal_count, 0)

@@ -1,10 +1,13 @@
 {
-  "schemaVersion": 2,
+  "schemaVersion": 3,
   "root": ["cache", "asset-engine"],
   "state": {
     "run": ["state", "run.json"],
     "database": ["state", "evidence.duckdb"],
-    "fts": ["state", "evidence-fts.sqlite3"]
+    "fts": ["state", "evidence-fts.sqlite3"],
+    "runs": ["state", "runs"],
+    "currentRun": ["state", "current-run.json"],
+    "activeRun": ["state", "active-run.json"]
   },
   "review": {
     "cases": ["review", "cases.json"],

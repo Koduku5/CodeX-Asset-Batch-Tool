@@ -23,8 +23,11 @@ test('new extraction action runs all stages and serializes local commits', async
   let maximumActiveCommits = 0;
   const referencesByPrompt = [];
   const listByStage = { observation, exclusion: [], identity: [], visual: [], production };
-  const runAssetEngine = async ({ command, stage, itemId, payload, skillsRoot }) => {
+  const runAssetEngine = async ({
+    command, stage, itemId, payload, skillsRoot, assetEngineVersion
+  }) => {
     assert.equal(skillsRoot, 'C:/skills');
+    assert.equal(assetEngineVersion, 'v3');
     if (command === 'inputs') return { ok: true, stage, items: listByStage[stage] };
     if (command === 'commit') {
       assert.equal(activeInputs, 0, 'DuckDB commits must start after all inputs are compiled');
@@ -38,6 +41,7 @@ test('new extraction action runs all stages and serializes local commits', async
     if (command === 'advance') {
       return { ok: true, stage, items: listByStage[stage] };
     }
+    if (command === 'barrier') return { ok: true, stage };
     if (command === 'materialize') {
       materialized.push(stage);
       return { ok: true };
@@ -51,6 +55,7 @@ test('new extraction action runs all stages and serializes local commits', async
         pending: 0
       };
     }
+    if (command === 'shutdown') return { ok: true, shutdown: true };
     throw new Error(`unexpected command ${command}`);
   };
   const result = await runAssetExtractionAction({
@@ -64,15 +69,31 @@ test('new extraction action runs all stages and serializes local commits', async
     },
     concurrency: 3,
     codex: {},
-    runThread: async ({ prompt, strictSkillReferencePaths, outputSchema, sdkOutputSchema }) => {
-      referencesByPrompt.push({ prompt, strictSkillReferencePaths, outputSchema, sdkOutputSchema });
+    runThread: async ({
+      prompt, strictSkillReferencePaths, outputSchema, sdkOutputSchema,
+      cacheFirstPrompt, onRetry, onUsage
+    }) => {
+      referencesByPrompt.push({
+        prompt, strictSkillReferencePaths, outputSchema, sdkOutputSchema, cacheFirstPrompt
+      });
+      if (prompt.endsWith('EP001-P001')) {
+        onRetry?.({ reason: 'CODEX_STREAM_ERROR' });
+        onUsage?.({
+          input_tokens: 100,
+          cached_input_tokens: 64,
+          cache_write_input_tokens: null,
+          output_tokens: 20,
+          reasoning_output_tokens: 5
+        });
+      }
       return JSON.stringify({ acceptedPrompt: prompt });
     },
     runAssetEngine,
     resetIdleTimer() {},
     emitProgress() {},
     verifySkills: async () => {},
-    signal: null
+    signal: null,
+    cacheFirstPrompt: true
   });
   assert.equal(result.completed, true);
   assert.equal(result.processedCount, 2);
@@ -96,12 +117,31 @@ test('new extraction action runs all stages and serializes local commits', async
       outputSchema: { type: 'object' }, sdkOutputSchema: { type: 'object' }
     }))
   );
+  assert.ok(referencesByPrompt.every(({ cacheFirstPrompt }) => cacheFirstPrompt === true));
+  const firstTiming = committed.find(({ itemId }) => itemId === 'EP001-P001').payload.timing;
+  assert.equal(firstTiming.cacheFirstPrompt, true);
+  assert.equal(firstTiming.inputTokens, 100);
+  assert.equal(firstTiming.cachedInputTokens, 64);
+  assert.equal(firstTiming.cacheWriteInputTokens, null);
+  assert.equal(firstTiming.outputTokens, 20);
+  assert.equal(firstTiming.reasoningOutputTokens, 5);
+  assert.equal(firstTiming.usage.cache_write_input_tokens, null);
+  assert.equal(firstTiming.retryCount, 1);
+  assert.deepEqual(firstTiming.retryReasons, ['CODEX_STREAM_ERROR']);
+  const missingTiming = committed.find(({ itemId }) => itemId === 'EP002-P001').payload.timing;
+  assert.equal(missingTiming.inputTokens, null);
+  assert.equal(missingTiming.cachedInputTokens, null);
+  assert.equal(missingTiming.cacheWriteInputTokens, null);
+  assert.equal(missingTiming.outputTokens, null);
+  assert.equal(missingTiming.reasoningOutputTokens, null);
+  assert.equal(missingTiming.retryCount, 0);
 });
 
 test('new extraction action fails closed on an invalid receipt without a repair retry', async () => {
   const observation = [descriptor('EP001-P001')];
   let calls = 0;
   let commits = 0;
+  let observedCacheFirstPrompt = null;
   const progress = [];
   const runAssetEngine = async ({ command, stage, itemId }) => {
     if (command === 'inputs') return { ok: true, stage, items: observation };
@@ -122,8 +162,9 @@ test('new extraction action fails closed on an invalid receipt without a repair 
     },
     concurrency: 1,
     codex: {},
-    runThread: async () => {
+    runThread: async ({ cacheFirstPrompt }) => {
       calls += 1;
+      observedCacheFirstPrompt = cacheFirstPrompt;
       return '{}';
     },
     runAssetEngine,
@@ -134,6 +175,7 @@ test('new extraction action fails closed on an invalid receipt without a repair 
   }), /semantic validation failed/u);
   assert.equal(calls, 1);
   assert.equal(commits, 1);
+  assert.equal(observedCacheFirstPrompt, false);
   assert.equal(progress.some((message) => message.includes('修复重试')), false);
 });
 
@@ -155,7 +197,9 @@ test('new extraction action replays one exact durable receipt before any Agent c
       commits.push({ stage, itemId, payload });
       return { ok: true };
     }
-    if (command === 'advance' || command === 'materialize') return { ok: true, stage, items: [] };
+    if (command === 'advance' || command === 'barrier' || command === 'materialize') {
+      return { ok: true, stage, items: [] };
+    }
     if (command === 'publish') {
       return {
         ok: true,
@@ -165,6 +209,7 @@ test('new extraction action replays one exact durable receipt before any Agent c
         pending: 0
       };
     }
+    if (command === 'shutdown') return { ok: true, shutdown: true };
     throw new Error(`unexpected ${command}`);
   };
   const result = await runAssetExtractionAction({
@@ -231,4 +276,64 @@ test('new extraction action aborts a hung item at the per-item deadline and keep
   assert.ok(progress.some((message) => (
     message.includes('EP006-P001') && message.includes('已中止；已提交进度保留')
   )));
+});
+
+test('v4-shadow action sends a shadow publish payload, marks its result, and shuts down', async () => {
+  const calls = [];
+  let publishCall = null;
+  const runAssetEngine = async ({ command, stage, payload, assetEngineVersion }) => {
+    calls.push(`${command}:${stage ?? ''}`);
+    assert.equal(assetEngineVersion, 'v4-shadow');
+    let result;
+    if (command === 'inputs') result = { ok: true, stage, items: [] };
+    else if (command === 'advance') result = { ok: true, stage, items: [] };
+    else if (command === 'barrier' || command === 'materialize') result = { ok: true, stage };
+    else if (command === 'publish') {
+      publishCall = { payload, assetEngineVersion };
+      result = {
+        ok: true,
+        runId: 'AERUN-resident',
+        episodes: 0,
+        assets: { characters: 0, creatures: 0, extras: 0, scenes: 0, props: 0 },
+        pending: 0
+      };
+    } else if (command === 'shutdown') result = { ok: true, shutdown: true };
+    else throw new Error(`unexpected ${command}`);
+    return result;
+  };
+
+  const result = await runAssetExtractionAction({
+    projectRoot: 'C:/project',
+    softwareSkills: {
+      skillsRoot: 'C:/skills',
+      episodeAssetSkillPath: 'C:/skills/episode/SKILL.md',
+      episodeAssetReferencePaths: []
+    },
+    concurrency: 1,
+    codex: {},
+    runThread: async () => { throw new Error('no Agent item expected'); },
+    runAssetEngine,
+    resetIdleTimer() {},
+    emitProgress() {},
+    verifySkills: async () => {},
+    signal: null,
+    assetEngineVersion: 'v4-shadow'
+  });
+
+  assert.equal(result.completed, true);
+  assert.equal(result.shadow, true);
+  assert.equal(result.assetEngineVersion, 'v4-shadow');
+  assert.match(result.summary, /未正式发布/u);
+  assert.deepEqual(publishCall, {
+    payload: { mode: 'shadow' },
+    assetEngineVersion: 'v4-shadow'
+  });
+  assert.deepEqual(calls.filter((value) => value.startsWith('barrier:')), [
+    'barrier:observation',
+    'barrier:exclusion',
+    'barrier:identity',
+    'barrier:visual',
+    'barrier:production'
+  ]);
+  assert.equal(calls.at(-1), 'shutdown:');
 });

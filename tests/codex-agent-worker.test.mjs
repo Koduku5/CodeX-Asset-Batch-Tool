@@ -54,7 +54,11 @@ test('worker CLI restores its verified project execution context before running 
   let observed = null;
   const result = await runCodexAgentWorkerCli({
     argv,
-    environment: { KA_PROJECT_EXECUTION_ID: executionId },
+    environment: {
+      KA_PROJECT_EXECUTION_ID: executionId,
+      KA_ASSET_CACHE_FIRST_PROMPT: '1',
+      KA_ASSET_ENGINE_VERSION: 'v4-shadow'
+    },
     canonicalizeProject: async () => 'C:\\canonical-project',
     readExecutionLease: async () => ({
       executionId,
@@ -86,7 +90,57 @@ test('worker CLI restores its verified project execution context before running 
   assert.equal(observed.input.projectRoot, 'C:\\canonical-project');
   assert.equal(observed.options.softwareSkillsRegistryPath, 'C:\\skills\\registry.json');
   assert.equal(observed.options.softwareScriptsRoot, 'C:\\engine\\scripts');
+  assert.equal(observed.options.cacheFirstPrompt, true);
+  assert.equal(observed.options.assetEngineVersion, 'v4-shadow');
   assert.equal(currentProjectExecutionContext(), null);
+});
+
+test('worker CLI defaults to v3 with Cache-First off and rejects ambiguous internal flags', async () => {
+  const executionId = `execution-${'9'.repeat(32)}`;
+  const argv = [
+    'node', 'worker', 'analyze-screenplay', 'C:\\project',
+    'C:\\skills\\registry.json', 'C:\\engine\\scripts', 'model', 'medium'
+  ];
+  const common = {
+    argv,
+    canonicalizeProject: async () => 'C:\\canonical-project',
+    readExecutionLease: async () => ({
+      executionId,
+      owner: 'pipeline',
+      action: 'analyze-screenplay',
+      phase: 'analysis'
+    }),
+    classifyExecutionLease: async () => 'active'
+  };
+  let observed = null;
+  await runCodexAgentWorkerCli({
+    ...common,
+    environment: { KA_PROJECT_EXECUTION_ID: executionId },
+    runAction: async (_input, options) => { observed = options; }
+  });
+  assert.equal(observed.cacheFirstPrompt, false);
+  assert.equal(observed.assetEngineVersion, 'v3');
+
+  let actionCalls = 0;
+  await assert.rejects(() => runCodexAgentWorkerCli({
+    ...common,
+    environment: {
+      KA_PROJECT_EXECUTION_ID: executionId,
+      KA_ASSET_CACHE_FIRST_PROMPT: 'true'
+    },
+    runAction: async () => { actionCalls += 1; }
+  }), (error) => error?.code === 'INVALID_WORKER_INPUT');
+  assert.equal(actionCalls, 0);
+
+  await assert.rejects(() => runCodexAgentWorkerCli({
+    ...common,
+    environment: {
+      KA_PROJECT_EXECUTION_ID: executionId,
+      KA_ASSET_ENGINE_VERSION: 'V4'
+    },
+    runAction: async () => { actionCalls += 1; }
+  }), (error) => error?.code === 'INVALID_WORKER_INPUT');
+  assert.equal(actionCalls, 0);
 });
 
 test('worker CLI binds every fixed action to the authorizing lease action and phase', async () => {

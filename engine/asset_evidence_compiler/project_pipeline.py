@@ -10,14 +10,18 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from jsonschema import Draft202012Validator
-import pandas as pd
 
 from .adjudication_prompt import build_adjudication_prompt
 from .adjudication_validation import (
     preserve_continuity_ambiguities,
     validate_adjudication_receipt,
 )
-from .cache_layout import AssetEnginePaths, initialize_asset_engine_layout
+from .cache_layout import (
+    AssetEnginePaths,
+    initialize_asset_engine_layout,
+    set_active_run,
+    set_current_run,
+)
 from .component_builder import build_resolution_components, component_requires_agent
 from .entity_materialization import materialize_entities
 from .exclusion_audit import (
@@ -55,7 +59,10 @@ from .visual_case_builder import build_visual_cases
 from .visual_form_validation import validate_visual_form_receipt
 
 
-ENGINE_VERSION = "asset-engine-v1-wire-v2-local-post-v11"
+# The engine version participates in the run fingerprint.  V4 must never open
+# a V3 database as its writable run: typed pairs, the FTS outbox, and run-local
+# publication are created in a fresh state/runs/<runId> directory instead.
+ENGINE_VERSION = "asset-engine-v4-cache-resolver-typed-pairs-v1"
 PAIR_MODEL_VERSION = LOCAL_PAIR_MODEL_VERSION
 PAIR_INPUT_VERSION = "aec-pair-v1"
 ENTITY_RUN_SUFFIX = "identity"
@@ -405,6 +412,7 @@ def _cached_receipt_envelope(
     run_id: str,
     stage: str,
     item: dict[str, Any],
+    wrappers: Iterable[dict[str, Any]] | None = None,
 ) -> dict[str, Any] | None:
     """Return one exact input-bound durable receipt, or decline to guess.
 
@@ -418,11 +426,17 @@ def _cached_receipt_envelope(
     if item.get("status") != "PENDING" or not directory.is_dir():
         return None
     candidates: dict[str, dict[str, Any]] = {}
-    for path in sorted(directory.glob(f"{item['itemId']}.*.json")):
-        try:
-            wrapper = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            continue
+    if wrappers is None:
+        loaded_wrappers: list[dict[str, Any]] = []
+        for path in sorted(directory.glob(f"{item['itemId']}.*.json")):
+            try:
+                wrapper = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            if isinstance(wrapper, dict):
+                loaded_wrappers.append(wrapper)
+        wrappers = loaded_wrappers
+    for wrapper in wrappers:
         if not isinstance(wrapper, dict):
             continue
         receipt = wrapper.get("receipt")
@@ -454,26 +468,53 @@ def _stage_input_descriptors(
     run_id: str | None = None,
     stage: str | None = None,
 ) -> list[dict[str, Any]]:
-    descriptors = [
-        {
+    item_rows = list(items)
+    descriptors = []
+    for item in item_rows:
+        descriptor = {
             "itemId": item["itemId"],
             "inputSha256": item["inputSha256"],
             "status": item["status"],
-            "prompt": item["payload"]["prompt"],
-            "outputSchema": item["payload"]["outputSchema"],
-            "sdkOutputSchema": item["payload"]["sdkOutputSchema"],
         }
-        for item in items
-    ]
+        # A committed/automatic item is immutable run metadata.  Sending its
+        # prompt and schemas again bloats every resume response and weakens the
+        # stable prompt-cache prefix for work that is actually pending.
+        if item["status"] == "PENDING":
+            descriptor.update({
+                "prompt": item["payload"]["prompt"],
+                "outputSchema": item["payload"]["outputSchema"],
+                "sdkOutputSchema": item["payload"]["sdkOutputSchema"],
+            })
+        descriptors.append(descriptor)
     if paths is None or run_id is None or stage is None:
         return descriptors
-    by_id = {item["itemId"]: item for item in items}
+    by_id = {item["itemId"]: item for item in item_rows}
+    wrappers_by_item: dict[str, list[dict[str, Any]]] = {}
+    directory = paths.receipts / stage
+    if directory.is_dir() and not directory.is_symlink():
+        # Scan and parse the receipt directory exactly once per stage response;
+        # recovery used to glob the same directory once for every pending item.
+        for receipt_path in sorted(directory.glob("*.json")):
+            try:
+                if (
+                    receipt_path.is_symlink()
+                    or not receipt_path.is_file()
+                    or receipt_path.stat().st_size > 32 * 1024 * 1024
+                ):
+                    continue
+                wrapper = json.loads(receipt_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            item_id = wrapper.get("itemId") if isinstance(wrapper, dict) else None
+            if isinstance(item_id, str):
+                wrappers_by_item.setdefault(item_id, []).append(wrapper)
     for descriptor in descriptors:
         cached = _cached_receipt_envelope(
             paths,
             run_id=run_id,
             stage=stage,
             item=by_id[descriptor["itemId"]],
+            wrappers=wrappers_by_item.get(descriptor["itemId"], []),
         )
         if cached is not None:
             descriptor["cachedReceipt"] = cached
@@ -535,9 +576,9 @@ def prepare_project(
     project = Path(project_root).expanduser().resolve()
     compilation = compile_project(project)
     run = _run_identity(compilation, snapshot_rule_sources(skills_root))
-    paths = initialize_asset_engine_layout(project)
-    existing = _safe_json_file(paths.run)
-    if (not existing or existing.get("runId") != run["runId"]):
+    current_paths = initialize_asset_engine_layout(project)
+    current = _safe_json_file(current_paths.run)
+    if (not current or current.get("runId") != run["runId"]):
         artifacts = _downstream_artifacts(project)
         if artifacts:
             raise ValueError(
@@ -545,12 +586,32 @@ def prepare_project(
                 "blocks preparation of a different asset-engine run: "
                 + ", ".join(artifacts[:10])
             )
+
+    # Existing cache-schema-v2 runs remain readable/resumable in place.  Every
+    # new v4 run is isolated under state/runs/<runId>; no prior database is
+    # deleted when source or rule fingerprints change.
+    legacy_same_run = (
+        current is not None
+        and current.get("runId") == run["runId"]
+        and current_paths.run == current_paths.root / "state" / "run.json"
+    )
+    paths = (
+        current_paths
+        if legacy_same_run
+        else initialize_asset_engine_layout(project, run_id=run["runId"])
+    )
+    existing = _safe_json_file(paths.run)
     if existing and existing.get("runId") != run["runId"]:
-        _clear_internal_database(paths)
-        run["createdAt"] = _utc_now()
-    elif existing:
+        raise ValueError("Run-isolated asset engine directory contains another run")
+    if existing:
         run["createdAt"] = existing.get("createdAt", run["createdAt"])
     _atomic_json(paths.run, run)
+    if not legacy_same_run:
+        paths = set_current_run(project, run["runId"])
+        # Older downstream validators read this manifest directly.  It is a
+        # compatibility projection only; mutable engine state lives in the
+        # isolated run directory selected by current-run.json.
+        _atomic_json(paths.root / "state" / "run.json", run)
     store = EvidenceStore(paths.run.parent)
     try:
         store.initialize()
@@ -727,17 +788,30 @@ def _record_agent_receipt(
     finished_at = timing_timestamp("finishedAt")
     if started_at is not None and finished_at is not None and finished_at < started_at:
         raise ValueError("Agent timing finishedAt precedes startedAt")
+
+    def optional_token_count(field: str) -> int | None:
+        value = timing.get(field)
+        # bool is an int subclass, but it is never a valid token measurement.
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            return None
+        return value
+
     event_id = f"{run_id}:{stage}:{item_id}"
     store.connection.execute(
         "INSERT OR REPLACE INTO stage_events "
         "(event_id, run_id, packet_id, episode, stage, started_at, finished_at, "
-        "agent_seconds, input_tokens, output_tokens, retry_count, details) "
-        "VALUES (?, ?, ?, NULL, ?, coalesce(?, current_timestamp), coalesce(?, current_timestamp), ?, ?, ?, ?, ?)",
+        "agent_seconds, input_tokens, cached_input_tokens, cache_write_input_tokens, "
+        "output_tokens, reasoning_output_tokens, retry_count, details) "
+        "VALUES (?, ?, ?, NULL, ?, coalesce(?, current_timestamp), coalesce(?, current_timestamp), "
+        "?, ?, ?, ?, ?, ?, ?, ?)",
         [event_id, run_id, item_id if stage == "observation" else None, stage,
          started_at, finished_at,
          max(0.0, float(timing.get("agentSeconds", 0))),
-         max(0, int(timing.get("inputTokens", 0))),
-         max(0, int(timing.get("outputTokens", 0))),
+         optional_token_count("inputTokens"),
+         optional_token_count("cachedInputTokens"),
+         optional_token_count("cacheWriteInputTokens"),
+         optional_token_count("outputTokens"),
+         optional_token_count("reasoningOutputTokens"),
          max(0, int(timing.get("retryCount", 0))),
          _canonical_json(timing)],
     )
@@ -817,20 +891,36 @@ def commit_stage_item(
             timing=envelope.get("timing"),
         )
         if stage == "observation":
-            completed_packets = {
-                row[0] for row in store.connection.execute(
-                    "SELECT item_id FROM stage_items WHERE run_id = ? AND stage = 'observation' "
-                    "AND status = 'COMMITTED'", [run["runId"]]
-                ).fetchall()
-            }
-            completed_episodes = [
-                episode.episode for episode in compilation.document.episodes
-                if all(packet.packet_id in completed_packets for packet in compilation.packets
-                       if packet.episode == episode.episode)
-            ]
-            _write_compatibility_prepare(
-                project, compilation, run, completed_episodes=completed_episodes,
+            packet = next(
+                candidate for candidate in compilation.packets
+                if candidate.packet_id == item_id
             )
+            episode_packet_ids = [
+                candidate.packet_id for candidate in compilation.packets
+                if candidate.episode == packet.episode
+            ]
+            placeholders = ", ".join("?" for _ in episode_packet_ids)
+            committed_count = int(store.connection.execute(
+                "SELECT count(*) FROM stage_items "
+                "WHERE run_id = ? AND stage = 'observation' AND status = 'COMMITTED' "
+                f"AND item_id IN ({placeholders})",
+                [run["runId"], *episode_packet_ids],
+            ).fetchone()[0])
+            if committed_count == len(episode_packet_ids):
+                # Persist reading progress only at the semantic episode
+                # boundary.  Raw receipts remain durable per item, while an
+                # incomplete episode never causes repeated manifest fsyncs.
+                output = formal_output_paths(project)
+                existing_progress = _safe_json_file(output.reading_progress) or {}
+                completed_episodes = sorted({
+                    int(value)
+                    for value in existing_progress.get("completedEpisodes", [])
+                    if isinstance(value, int) and value > 0
+                } | {packet.episode})
+                _write_compatibility_prepare(
+                    project, compilation, run,
+                    completed_episodes=completed_episodes,
+                )
         return {"ok": True, "stage": stage, "itemId": item_id, "report": report}
     finally:
         store.close()
@@ -899,7 +989,7 @@ def advance_stage(
         elif stage == "identity":
             _assert_stage_complete(store, run_id, "exclusion")
             pair_count = int(store.connection.execute(
-                "SELECT count(*) FROM pair_features WHERE model_input_version = ?",
+                "SELECT count(*) FROM pair_features_v4 WHERE model_input_version = ?",
                 [PAIR_INPUT_VERSION],
             ).fetchone()[0])
             scoring = asdict(score_all_pairs(store)) if pair_count else {
@@ -998,12 +1088,6 @@ def _items_with_receipts(
 
 
 def _seal_pair_terminals(store: EvidenceStore, *, entity_run_id: str) -> dict[str, int]:
-    entity_by_subject = {
-        row[0]: row[1] for row in store.connection.execute(
-            "SELECT subject_id, entity_id FROM entity_memberships WHERE run_id = ?",
-            [entity_run_id],
-        ).fetchall()
-    }
     human_pairs: set[tuple[str, str]] = set()
     for raw in store.connection.execute(
         "SELECT unresolved_pairs FROM human_components WHERE run_id = ?", [entity_run_id]
@@ -1018,48 +1102,161 @@ def _seal_pair_terminals(store: EvidenceStore, *, entity_run_id: str) -> dict[st
         ).fetchall()
         if len(row[0] or []) == 2
     }
-    counts: dict[str, int] = {}
-    rows = store.connection.execute(
-        "SELECT left_id, right_id FROM pair_features WHERE model_input_version = ? "
-        "ORDER BY left_id, right_id", [PAIR_INPUT_VERSION]
-    ).fetchall()
-    updates: list[tuple[str, str, str, str]] = []
-    seal_commit_seq = store.next_commit_seq()
-    for left_id, right_id in rows:
-        pair = tuple(sorted((left_id, right_id)))
-        if pair in human_pairs:
-            state = "HUMAN"
-        elif entity_by_subject[left_id] == entity_by_subject[right_id]:
-            state = "SAME"
-        elif pair in related_pairs:
-            state = "RELATED"
-        else:
-            state = "DIFFERENT"
-        counts[state] = counts.get(state, 0) + 1
-        updates.append((left_id, right_id, PAIR_INPUT_VERSION, state))
-    if updates:
-        frame = pd.DataFrame.from_records(
-            updates,
-            columns=["left_id", "right_id", "model_input_version", "terminal_state"],
+    connection = store.connection
+    ledger_counts = connection.execute(
+        """
+        SELECT
+          (SELECT count(*) FROM pair_features_v4
+           WHERE model_input_version = ?) AS typed_count,
+          (SELECT count(*) FROM pair_audit
+           WHERE model_input_version = ?) AS audit_count,
+          (SELECT count(*)
+           FROM pair_features_v4 v
+           LEFT JOIN pair_audit a
+             ON a.left_id = v.left_id AND a.right_id = v.right_id
+            AND a.model_input_version = v.model_input_version
+           WHERE v.model_input_version = ? AND a.left_id IS NULL) AS typed_only_count,
+          (SELECT count(*)
+           FROM pair_audit a
+           LEFT JOIN pair_features_v4 v
+             ON v.left_id = a.left_id AND v.right_id = a.right_id
+            AND v.model_input_version = a.model_input_version
+           WHERE a.model_input_version = ? AND v.left_id IS NULL) AS audit_only_count,
+          (SELECT coalesce(sum(n * (n - 1) / 2), 0)::BIGINT
+           FROM (SELECT count(*)::BIGINT AS n FROM local_subjects GROUP BY domain))
+            AS expected_count
+        """,
+        [PAIR_INPUT_VERSION] * 4,
+    ).fetchone()
+    typed_count, audit_count, typed_only, audit_only, expected_count = map(
+        int, ledger_counts,
+    )
+    if (
+        typed_count != expected_count
+        or audit_count != expected_count
+        or typed_only
+        or audit_only
+    ):
+        raise ValueError(
+            "Pair terminal seal ledger mismatch: "
+            f"expected={expected_count}, typed={typed_count}, audit={audit_count}, "
+            f"typedOnly={typed_only}, auditOnly={audit_only}"
         )
-        store.connection.register("_pair_terminal_updates", frame)
-        try:
-            store.connection.execute(
-                "UPDATE pair_audit AS target SET state = source.terminal_state, commit_seq = ? "
-                "FROM _pair_terminal_updates AS source "
-                "WHERE target.left_id = source.left_id AND target.right_id = source.right_id "
-                "AND target.model_input_version = source.model_input_version",
-                [seal_commit_seq],
-            )
-        finally:
-            store.connection.unregister("_pair_terminal_updates")
-    audit = store.connection.execute(
+    invalid_endpoints = int(connection.execute(
+        """
+        SELECT count(*)
+        FROM pair_features_v4 v
+        LEFT JOIN local_subjects l ON l.subject_id = v.left_id
+        LEFT JOIN local_subjects r ON r.subject_id = v.right_id
+        WHERE v.model_input_version = ?
+          AND (v.left_id >= v.right_id OR l.subject_id IS NULL OR r.subject_id IS NULL
+               OR l.domain <> r.domain OR v.domain <> l.domain)
+        """,
+        [PAIR_INPUT_VERSION],
+    ).fetchone()[0])
+    if invalid_endpoints:
+        raise ValueError(
+            f"Pair terminal seal has {invalid_endpoints} invalid typed endpoints"
+        )
+    connection.execute("DROP TABLE IF EXISTS _human_terminal_pairs")
+    connection.execute("DROP TABLE IF EXISTS _related_terminal_pairs")
+    connection.execute("DROP TABLE IF EXISTS _pair_terminal_updates")
+    connection.execute(
+        "CREATE TEMP TABLE _human_terminal_pairs ("
+        "left_id VARCHAR, right_id VARCHAR, PRIMARY KEY (left_id, right_id))"
+    )
+    connection.execute(
+        "CREATE TEMP TABLE _related_terminal_pairs ("
+        "left_id VARCHAR, right_id VARCHAR, PRIMARY KEY (left_id, right_id))"
+    )
+    if human_pairs:
+        connection.executemany(
+            "INSERT OR IGNORE INTO _human_terminal_pairs VALUES (?, ?)",
+            sorted(human_pairs),
+        )
+    if related_pairs:
+        connection.executemany(
+            "INSERT OR IGNORE INTO _related_terminal_pairs VALUES (?, ?)",
+            sorted(related_pairs),
+        )
+    membership_errors = int(connection.execute(
+        """
+        SELECT count(*)
+        FROM pair_features_v4 v
+        LEFT JOIN entity_memberships l
+          ON l.run_id = ? AND l.subject_id = v.left_id
+        LEFT JOIN entity_memberships r
+          ON r.run_id = ? AND r.subject_id = v.right_id
+        WHERE v.model_input_version = ?
+          AND (l.subject_id IS NULL OR r.subject_id IS NULL)
+        """,
+        [entity_run_id, entity_run_id, PAIR_INPUT_VERSION],
+    ).fetchone()[0])
+    if membership_errors:
+        raise ValueError(
+            f"Pair terminal seal has {membership_errors} endpoints without an entity"
+        )
+
+    # Materialize and update the dense terminal relation entirely inside
+    # DuckDB.  Only the bounded HUMAN/RELATED exception sets cross Python.
+    connection.execute(
+        """
+        CREATE TEMP TABLE _pair_terminal_updates AS
+        SELECT v.left_id, v.right_id, v.model_input_version,
+               CASE
+                   WHEN h.left_id IS NOT NULL THEN 'HUMAN'
+                   WHEN l.entity_id = r.entity_id THEN 'SAME'
+                   WHEN related.left_id IS NOT NULL THEN 'RELATED'
+                   ELSE 'DIFFERENT'
+               END AS terminal_state
+        FROM pair_features_v4 v
+        JOIN entity_memberships l
+          ON l.run_id = ? AND l.subject_id = v.left_id
+        JOIN entity_memberships r
+          ON r.run_id = ? AND r.subject_id = v.right_id
+        LEFT JOIN _human_terminal_pairs h
+          ON h.left_id = v.left_id AND h.right_id = v.right_id
+        LEFT JOIN _related_terminal_pairs related
+          ON related.left_id = v.left_id AND related.right_id = v.right_id
+        WHERE v.model_input_version = ?
+        """,
+        [entity_run_id, entity_run_id, PAIR_INPUT_VERSION],
+    )
+    seal_commit_seq = store.next_commit_seq()
+    transaction_started = False
+    try:
+        connection.execute("BEGIN TRANSACTION")
+        transaction_started = True
+        connection.execute(
+            "UPDATE pair_audit AS target "
+            "SET state = source.terminal_state, commit_seq = ? "
+            "FROM _pair_terminal_updates AS source "
+            "WHERE target.left_id = source.left_id AND target.right_id = source.right_id "
+            "AND target.model_input_version = source.model_input_version",
+            [seal_commit_seq],
+        )
+        connection.execute("COMMIT")
+        transaction_started = False
+    except Exception:
+        if transaction_started:
+            connection.execute("ROLLBACK")
+        raise
+    audit = connection.execute(
         "SELECT state, count(*) FROM pair_audit WHERE model_input_version = ? GROUP BY state",
         [PAIR_INPUT_VERSION],
     ).fetchall()
     invalid = {str(state): int(count) for state, count in audit if state not in _TERMINAL_PAIR_STATES}
     if invalid:
         raise ValueError(f"Pair terminal seal failed: {invalid}")
+    sealed_count = sum(int(count) for _, count in audit)
+    if sealed_count != expected_count:
+        raise ValueError(
+            f"Pair terminal seal count mismatch: expected={expected_count}, actual={sealed_count}"
+        )
+    counts = {str(state): int(count) for state, count in audit}
+    connection.execute("DROP TABLE IF EXISTS _pair_terminal_updates")
+    connection.execute("DROP TABLE IF EXISTS _human_terminal_pairs")
+    connection.execute("DROP TABLE IF EXISTS _related_terminal_pairs")
     return dict(sorted(counts.items()))
 
 
@@ -1087,56 +1284,63 @@ def materialize_stage(
                 "resumed": True, **prior,
             }
         items = _items_with_receipts(store, run_id, stage)
-        with tempfile.TemporaryDirectory(prefix=f"asset-engine-{stage}-") as temporary:
-            root = Path(temporary)
-            inputs = root / "inputs"
-            receipts = root / "receipts"
-            if stage == "identity":
-                _write_temp_payloads(inputs, items, receipts=False)
-                committed = [item for item in items if item["receipt"] is not None]
-                _write_temp_payloads(receipts, committed, receipts=True)
-                entities, report = materialize_entities(
-                    store, components_directory=inputs,
-                    adjudication_directories=[receipts],
-                    run_id=f"{run_id}:{ENTITY_RUN_SUFFIX}",
-                    model_version=PAIR_MODEL_VERSION,
-                )
-                terminals = _seal_pair_terminals(
-                    store, entity_run_id=f"{run_id}:{ENTITY_RUN_SUFFIX}",
-                )
-                result = {"report": asdict(report), "pairTerminals": terminals,
-                          "entityCount": len(entities)}
-            elif stage == "visual":
-                _write_temp_payloads(inputs, items, receipts=False)
-                local_items = [
-                    {**item, "receipt": build_local_visual_receipt(
-                        item["payload"]["businessPayload"]
-                    )}
-                    for item in items
-                ]
-                _write_temp_payloads(receipts, local_items, receipts=True)
-                forms, report = materialize_forms(
-                    store, entity_run_id=f"{run_id}:{ENTITY_RUN_SUFFIX}",
-                    cases_directory=inputs, adjudications_directory=receipts,
-                    run_id=f"{run_id}:{FORM_RUN_SUFFIX}",
-                )
-                result = {"report": asdict(report), "formCount": len(forms)}
-            elif stage == "production":
-                _write_temp_payloads(inputs, items, receipts=False)
-                local_items = [
-                    {**item, "receipt": build_local_production_receipt(
-                        item["payload"]["businessPayload"]
-                    )}
-                    for item in items
-                ]
-                _write_temp_payloads(receipts, local_items, receipts=True)
-                assets, report = materialize_production_assets(
-                    store, entity_run_id=f"{run_id}:{ENTITY_RUN_SUFFIX}",
-                    form_run_id=f"{run_id}:{FORM_RUN_SUFFIX}",
-                    batches_directory=inputs, receipts_directory=receipts,
-                    run_id=f"{run_id}:{PRODUCTION_RUN_SUFFIX}",
-                )
-                result = {"report": asdict(report), "assetCount": len(assets)}
+        if stage == "identity":
+            components = {
+                str(item["payload"]["businessPayload"]["componentId"]):
+                    item["payload"]["businessPayload"]
+                for item in items
+            }
+            adjudications = {
+                str(item["receipt"]["componentId"]): item["receipt"]
+                for item in items if item["receipt"] is not None
+            }
+            entities, report = materialize_entities(
+                store,
+                component_payloads=components,
+                adjudication_payloads=adjudications,
+                run_id=f"{run_id}:{ENTITY_RUN_SUFFIX}",
+                model_version=PAIR_MODEL_VERSION,
+            )
+            terminals = _seal_pair_terminals(
+                store, entity_run_id=f"{run_id}:{ENTITY_RUN_SUFFIX}",
+            )
+            result = {"report": asdict(report), "pairTerminals": terminals,
+                      "entityCount": len(entities)}
+        elif stage == "visual":
+            cases = {
+                str(item["payload"]["businessPayload"]["caseId"]):
+                    item["payload"]["businessPayload"]
+                for item in items
+            }
+            adjudications = {
+                case_id: build_local_visual_receipt(case)
+                for case_id, case in cases.items()
+            }
+            forms, report = materialize_forms(
+                store, entity_run_id=f"{run_id}:{ENTITY_RUN_SUFFIX}",
+                case_payloads=cases,
+                adjudication_payloads=adjudications,
+                run_id=f"{run_id}:{FORM_RUN_SUFFIX}",
+            )
+            result = {"report": asdict(report), "formCount": len(forms)}
+        elif stage == "production":
+            batches = {
+                str(item["payload"]["businessPayload"]["batchId"]):
+                    item["payload"]["businessPayload"]
+                for item in items
+            }
+            receipts = {
+                batch_id: build_local_production_receipt(batch)
+                for batch_id, batch in batches.items()
+            }
+            assets, report = materialize_production_assets(
+                store, entity_run_id=f"{run_id}:{ENTITY_RUN_SUFFIX}",
+                form_run_id=f"{run_id}:{FORM_RUN_SUFFIX}",
+                batch_payloads=batches,
+                receipt_payloads=receipts,
+                run_id=f"{run_id}:{PRODUCTION_RUN_SUFFIX}",
+            )
+            result = {"report": asdict(report), "assetCount": len(assets)}
         _checkpoint(store, run_id, checkpoint, result)
         return {
             "ok": True, "runId": run_id, "stage": stage,
@@ -1174,7 +1378,10 @@ def publish_project(
     project_root: str | Path,
     *,
     skills_root: str | Path | None = None,
+    shadow: bool = False,
 ) -> dict[str, Any]:
+    if not isinstance(shadow, bool):
+        raise TypeError("shadow must be a boolean")
     project, compilation, run, paths, store = _open_current(
         project_root, skills_root=skills_root
     )
@@ -1182,24 +1389,31 @@ def publish_project(
     try:
         if not _has_checkpoint(store, run_id, "production-materialized"):
             raise ValueError("Production has not been materialized")
-        existing_publisher = store.meta().get("published_run_id")
-        artifacts = _downstream_artifacts(project)
-        published_checkpoint = store.connection.execute(
-            "SELECT payload FROM run_checkpoints WHERE run_id = ? AND checkpoint_key = 'published'",
-            [run_id],
-        ).fetchone()
-        if artifacts and existing_publisher == run_id and published_checkpoint:
-            prior = (
-                json.loads(published_checkpoint[0])
-                if isinstance(published_checkpoint[0], str)
-                else published_checkpoint[0]
-            )
-            return {"ok": True, "runId": run_id, "reused": True, **prior}
-        if artifacts:
-            raise ValueError(
-                "Existing visual specifications, workbook or image state blocks cumulative overwrite: "
-                + ", ".join(artifacts[:10])
-            )
+        if not shadow:
+            existing_publisher = store.meta().get("published_run_id")
+            artifacts = _downstream_artifacts(project)
+            published_checkpoint = store.connection.execute(
+                "SELECT payload FROM run_checkpoints WHERE run_id = ? AND checkpoint_key = 'published'",
+                [run_id],
+            ).fetchone()
+            if artifacts and existing_publisher == run_id and published_checkpoint:
+                prior = (
+                    json.loads(published_checkpoint[0])
+                    if isinstance(published_checkpoint[0], str)
+                    else published_checkpoint[0]
+                )
+                # Recovery may arrive after the durable publication/checkpoint
+                # but before active-run.json was switched. Downstream work
+                # prevents a safe rewrite, yet restoring the pointer to the
+                # already published run completes that transaction.
+                if paths.run != paths.root / "state" / "run.json":
+                    set_active_run(project, run_id)
+                return {"ok": True, "runId": run_id, "reused": True, **prior}
+            if artifacts:
+                raise ValueError(
+                    "Existing visual specifications, workbook or image state blocks cumulative overwrite: "
+                    + ", ".join(artifacts[:10])
+                )
         cases, review_report = build_review_cases(
             store,
             entity_run_id=f"{run_id}:{ENTITY_RUN_SUFFIX}",
@@ -1221,12 +1435,29 @@ def publish_project(
             review_cases=cases,
             previous_history=previous_history,
         )
-        written = write_formal_publication(project, bundle)
-        store.connection.execute(
-            "INSERT INTO engine_meta VALUES ('published_run_id', ?) "
-            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            [_canonical_json(run_id)],
+        # Preserve a complete run-local candidate before touching the public
+        # compatibility projection.  The active pointer is moved only after
+        # both the public write and the published checkpoint succeed.
+        _atomic_json(paths.publication / "bundle.json", asdict(bundle))
+        run_local = write_formal_publication(
+            project, bundle, output_root=paths.publication,
         )
+        if shadow:
+            summary = {
+                "review": asdict(review_report),
+                "assets": {key: len(value) for key, value in bundle.cumulative.items()},
+                "episodes": len(bundle.episode_results),
+                "pending": len(bundle.pending_records),
+                "formalRoot": str(run_local.root),
+                "shadow": True,
+            }
+            # This checkpoint is deliberately distinct from ``published``.
+            # It never updates published_run_id, the compatibility projection,
+            # or active-run.json, so a shadow candidate cannot become public by
+            # recovery side effect.
+            _checkpoint(store, run_id, "shadow-published", summary)
+            return {"ok": True, "runId": run_id, **summary}
+        written = write_formal_publication(project, bundle)
         summary = {
             "review": asdict(review_report),
             "assets": {key: len(value) for key, value in bundle.cumulative.items()},
@@ -1234,12 +1465,28 @@ def publish_project(
             "pending": len(bundle.pending_records),
             "formalRoot": str(written.root),
         }
-        _checkpoint(store, run_id, "published", summary)
         _write_compatibility_prepare(
             project, compilation, run,
             completed_episodes=[episode.episode for episode in compilation.document.episodes],
             status="complete",
         )
+        # The database seal is one transaction: recovery must never observe a
+        # published_run_id without the matching checkpoint (or vice versa).
+        # All filesystem projections are durable before this commit.
+        store.connection.execute("BEGIN TRANSACTION")
+        try:
+            store.connection.execute(
+                "INSERT INTO engine_meta VALUES ('published_run_id', ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                [_canonical_json(run_id)],
+            )
+            _checkpoint(store, run_id, "published", summary)
+            store.connection.execute("COMMIT")
+        except Exception:
+            store.connection.execute("ROLLBACK")
+            raise
+        if paths.run != paths.root / "state" / "run.json":
+            set_active_run(project, run_id)
         return {"ok": True, "runId": run_id, **summary}
     finally:
         store.close()
@@ -1328,13 +1575,18 @@ def engine_status(
         timings = {
             str(row[0]): {
                 "agentSeconds": float(row[1] or 0),
-                "inputTokens": int(row[2] or 0),
-                "outputTokens": int(row[3] or 0),
-                "retries": int(row[4] or 0),
+                "inputTokens": int(row[2]) if row[2] is not None else None,
+                "cachedInputTokens": int(row[3]) if row[3] is not None else None,
+                "cacheWriteInputTokens": int(row[4]) if row[4] is not None else None,
+                "outputTokens": int(row[5]) if row[5] is not None else None,
+                "reasoningOutputTokens": int(row[6]) if row[6] is not None else None,
+                "retries": int(row[7] or 0),
             }
             for row in store.connection.execute(
-                "SELECT stage, sum(agent_seconds), sum(input_tokens), sum(output_tokens), "
-                "sum(retry_count) FROM stage_events WHERE run_id = ? GROUP BY stage",
+                "SELECT stage, sum(agent_seconds), sum(input_tokens), "
+                "sum(cached_input_tokens), sum(cache_write_input_tokens), "
+                "sum(output_tokens), sum(reasoning_output_tokens), sum(retry_count) "
+                "FROM stage_events WHERE run_id = ? GROUP BY stage",
                 [run["runId"]],
             ).fetchall()
         }

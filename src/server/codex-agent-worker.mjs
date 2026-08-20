@@ -16,6 +16,10 @@ import {
 import { worldOverviewPagePrompt } from './codex-agent/world-overview-prompt.mjs';
 import { visualSpecPrompt } from './codex-agent/complete-asset-visual-specs.mjs';
 import { runAssetExtractionAction } from './codex-agent/asset-extraction-action.mjs';
+import {
+  assetEnginePolicy,
+  DEFAULT_ASSET_ENGINE_VERSION
+} from './codex-agent/asset-engine-version.mjs';
 import { resultSchema, visualSpecResultSchema } from './codex-agent/contracts.mjs';
 import { isOutside } from './codex-agent/path-safety.mjs';
 import {
@@ -76,7 +80,9 @@ export async function runCodexAgentAction(input, {
   signal = null,
   totalTimeoutMs,
   idleTimeoutMs,
-  networkRetryLimit
+  networkRetryLimit,
+  cacheFirstPrompt = false,
+  assetEngineVersion = DEFAULT_ASSET_ENGINE_VERSION
 } = {}) {
   if (typeof createCodex !== 'function' || typeof createBranchClassificationSession !== 'function'
     || typeof resolveModelLabel !== 'function'
@@ -87,6 +93,10 @@ export async function runCodexAgentAction(input, {
     || typeof emit !== 'function') {
     throw new TypeError('worker dependencies must be functions');
   }
+  if (typeof cacheFirstPrompt !== 'boolean') {
+    throw new TypeError('cacheFirstPrompt must be a boolean');
+  }
+  const enginePolicy = assetEnginePolicy(assetEngineVersion);
   const request = exactWorkerInput(input);
   const projectRoot = await canonicalProject(request.projectRoot);
   let softwareScriptsRoot;
@@ -188,7 +198,7 @@ export async function runCodexAgentAction(input, {
     const runtimeLabel = reasoningLabel ? `${modelLabel} / ${reasoningLabel}` : modelLabel;
     const configuredConcurrency = request.runtimeConfig?.analysisConcurrency ?? 3;
     emitProgress(request.action === 'analyze-screenplay'
-      ? `分析模型：${runtimeLabel}；并发上限 ${configuredConcurrency} 路；开始逐集分析`
+      ? `分析模型：${runtimeLabel}；并发上限 ${configuredConcurrency} 路；资产引擎 ${enginePolicy.version}${enginePolicy.shadow ? '（禁止正式发布）' : ''}；Prompt Cache Shadow ${cacheFirstPrompt ? '开启' : '关闭'}；开始逐集分析`
       : request.action === 'classify-prompt-branches'
         ? `Codex 配置：${runtimeLabel}；并发上限 ${configuredConcurrency} 路；开始提示词分支判断`
         : `Codex 配置：${runtimeLabel}；开始执行`);
@@ -201,7 +211,9 @@ export async function runCodexAgentAction(input, {
         ...commonAnalysisInput,
         codex: null,
         concurrency: request.runtimeConfig?.analysisConcurrency ?? 3,
-        runAssetEngine: bindSoftwareRuntime(runAssetEngine)
+        runAssetEngine: bindSoftwareRuntime(runAssetEngine),
+        cacheFirstPrompt,
+        assetEngineVersion: enginePolicy.version
       });
       const publicResult = Object.freeze({
         ...result, softwareSkill: publicSkillsReceipt(softwareSkills)

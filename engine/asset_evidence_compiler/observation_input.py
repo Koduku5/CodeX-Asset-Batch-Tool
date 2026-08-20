@@ -123,6 +123,14 @@ _AUDIO_SPEAKER_CONTEXT_RE = re.compile(
     r"(?:声音|话音|广播|录音|画外音).{0,18}(?:传来|传出|响起|传遍|播出|播放)|"
     r"(?:传来|传出|响起|传遍|播出|播放).{0,18}(?:声音|话音|广播|录音|画外音)"
 )
+_ACTION_CLAUSE_SPLIT_RE = re.compile(r"[，,。；;！!？?\n]+")
+_EXPLICIT_ACTOR_ACTION_RE = re.compile(
+    r"[^，,。；;！!？?\n]{0,12}?"
+    r"(?:调整|操作|整理|搬动|搬|抬|放下|放到|挂上|挂在|折起|推开|拉开|"
+    r"走入|走进|走出|走到|进入|离开|冲入|跑入|跑进|现身|出现|"
+    r"站在|坐在|跪在|躲在|跟着|跟随|提着|拿着|握着|抓着|抱着|"
+    r"背着|扛着|穿着|身穿|戴着|披着|换上|拿出|掏出|取出|拿起|捡起)"
+)
 
 
 def _packet_value(packet: object, name: str, default: Any = None) -> Any:
@@ -665,6 +673,7 @@ def validate_appearance_evidence(
     packet: object,
     *,
     subject_key: str | None = None,
+    subject_surface: str | None = None,
     subject_domain: str,
     presence_mode: str,
     ordinals: list[int],
@@ -684,6 +693,39 @@ def validate_appearance_evidence(
         return scene_id
     evidence = [blocks[value - 1] for value in ordinals]
 
+    def has_explicit_actor_action(block: dict[str, Any]) -> bool:
+        """Recover a visible actor clause hidden by block-level audio routing.
+
+        ``visibility_semantics`` describes the dominant event of a whole source
+        block.  A trailing voice cue can therefore classify a multi-sentence
+        action block as ``audio_only`` even when an earlier sentence contains a
+        concrete actor action.  This fallback stays subject-specific and
+        clause-local so a nearby ``X's voice is heard`` clause cannot become a
+        visual appearance.
+        """
+
+        if subject_domain != "actor" or not subject_surface:
+            return False
+        if block.get("block_type") not in {"action", "stage_direction"}:
+            return False
+        surface = re.sub(r"\s+", "", subject_surface)
+        if not surface:
+            return False
+        source = str(
+            block.get("direction_text")
+            or block.get("source_text")
+            or block.get("raw_text")
+            or ""
+        )
+        for clause in _ACTION_CLAUSE_SPLIT_RE.split(source):
+            compact = re.sub(r"\s+", "", clause)
+            if surface not in compact or _AUDIO_SPEAKER_CONTEXT_RE.search(compact):
+                continue
+            suffix = compact.split(surface, 1)[1]
+            if _EXPLICIT_ACTOR_ACTION_RE.match(suffix):
+                return True
+        return False
+
     def supports_direct(block: dict[str, Any]) -> bool:
         visibility = _visibility(block)
         if visibility in {"direct_visual", "direct_visual_candidate", "mixed", "mixed_or_unknown"}:
@@ -701,6 +743,8 @@ def validate_appearance_evidence(
             and block.get("block_type") in {"action", "stage_direction"}
             and visibility in {"onscreen_media", "audio_only"}
         ):
+            return True
+        if visibility == "audio_only" and has_explicit_actor_action(block):
             return True
         return False
 

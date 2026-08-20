@@ -90,6 +90,8 @@ test('release build is self-contained and installs only production dependencies'
     'sidecar\\src\\server\\gallery\\index-cache.mjs',
     'sidecar\\src\\server\\gallery\\list-contracts.mjs',
     'sidecar\\src\\server\\gallery\\thumbnail-store.mjs',
+    'sidecar\\src\\server\\codex-agent\\asset-engine-resolver-client.mjs',
+    'sidecar\\src\\server\\codex-agent\\asset-engine-version.mjs',
     'sidecar\\engine\\scripts\\lib\\api_batch\\gallery_receipt.py',
     'sidecar\\engine\\scripts\\lib\\image-revision\\blob-store.mjs',
     'sidecar\\engine\\scripts\\pipeline\\get_next_image_revision_job.mjs',

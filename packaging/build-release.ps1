@@ -204,6 +204,8 @@ $requiredFiles = @(
     'sidecar\src\server\gallery\list-contracts.mjs',
     'sidecar\src\server\gallery\thumbnail-store.mjs',
     'sidecar\src\server\routes\api\gallery-api-routes.mjs',
+    'sidecar\src\server\codex-agent\asset-engine-resolver-client.mjs',
+    'sidecar\src\server\codex-agent\asset-engine-version.mjs',
     'sidecar\engine\scripts\lib\api_batch\gallery_receipt.py',
     'sidecar\engine\scripts\lib\image-job\gallery-receipt.mjs',
     'sidecar\engine\scripts\lib\imagegen-prompt-evidence.mjs',

@@ -1,5 +1,7 @@
 # Asset Evidence Compiler：绿地资产提取架构
 
+> V4 当前实现、三态开关、已知妥协和默认启用门槛以 [Asset Evidence Compiler V4 实现文档](asset-evidence-compiler-v4.md) 为准。本文保留绿地设计背景；与实现文档不一致的在线 Splink、视觉 Agent/CP-SAT 或发布描述不代表当前运行行为。V4 在线身份真值使用 Dense Typed Pair、`local-rules-v3`、硬约束和 CP-SAT；Splink 仅保留为离线 Shadow/Prototype，不参与在线 Pair 终态或聚类。
+
 ## 1. 决策
 
 本架构不扩展既有的“单集候选 → 跨集召回案件 → Agent 分区 → 视觉案件”流水线。旧实现只保留为：
@@ -26,7 +28,7 @@
 | 组件 | 原生职责 | 明确不负责 |
 |---|---|---|
 | DuckDB | 证据仓库、微批计算、全量 pair 特征、评测与时间分析 | 多进程直接争抢同一文件写入 |
-| Splink | 全量或高召回 pair 概率评分、词频修正、模型训练 | 硬约束、剧情事实提取、最终聚类真相 |
+| Splink | 离线 Gold 校准、precision/recall/ROC 与 Shadow 实验 | 在线 Pair 评分、硬约束、剧情事实提取、最终聚类真相 |
 | RapidFuzz | 名称、称谓、型号、视觉短语的批量相似度特征 | 单独执行 SAME |
 | NetworkX | 异构证据图、连通分量、冲突路径、图邻域特征 | 作为唯一事实存储 |
 | OR-Tools CP-SAT | 带 MUST/CANNOT 和类型/时序约束的最优一致分区 | 从剧本文字推断身份 |
@@ -55,7 +57,7 @@ Observation Extractor Agent    │
               │
               ▼
 全量兼容域 pair 计算
-  RapidFuzz 特征 + 图邻域特征 + Splink 概率
+  RapidFuzz float64 特征 + local-rules-v3 单 Pass 评分
               │
               ▼
 确定性硬约束 + NetworkX 歧义组件
@@ -75,7 +77,7 @@ CP-SAT 一致分区与多解检测
 实体内 appearance 全量比较
       │  visual facts + change events + temporal constraints
       ▼
-CP-SAT 视觉形态分区
+本地 Visual Form 规则与状态机
       │
       ▼
 制作资产判定与五路线分类
@@ -149,7 +151,7 @@ CP-SAT 视觉形态分区
 pairs(domain) = n × (n - 1) / 2
 ```
 
-对于 5000 条局部主体记录，全量只有约 1250 万对。实际按不可混淆的大域拆开后更少，DuckDB/Splink 可以直接批量处理。身份兼容域只使用不会丢失变身或机械角色的粗边界：
+对于 5000 条局部主体记录，全量只有约 1250 万对。实际按不可混淆的大域拆开后更少，DuckDB 与 RapidFuzz 批处理路径可以直接分块计算。身份兼容域只使用不会丢失变身或机械角色的粗边界：
 
 - `actor`：人形角色、NPC、生物、具有身份连续性的机械主体；
 - `object`：道具、设备、载具和可分离服装；
@@ -168,7 +170,7 @@ RELATED_ONLY
 INCOMPATIBLE_DOMAIN
 ```
 
-FTS5、RapidFuzz 和图算法只增加特征或取证，不再决定某一对有没有资格进入系统。只有当某个项目预计超过配置的 pair 预算时，才启用 Splink blocking；此时必须使用多条规则取并集、先计算规则覆盖量，并对未进入任何 block 的记录执行全量孤儿审计。
+FTS5、RapidFuzz 和图算法只增加特征或取证，不再决定某一对有没有资格进入系统。V4 在线路径不因 Pair 预算启用 blocking、Top-K 或 ANN；规模超出验收预算时应失败关闭或停留在 Shadow，而不是减少 Pair 覆盖。
 
 ## 9. pair 特征
 
@@ -190,19 +192,13 @@ FTS5、RapidFuzz 和图算法只增加特征或取证，不再决定某一对有
 - 明示别名、身份揭示、亲属或上下级关系；
 - 资产大域兼容性。
 
-NetworkX 将上述事实物化为异构 `MultiDiGraph`。Jaccard、Adamic-Adar 等图分数只能作为 Splink 特征，不能单独产生 SAME。
+NetworkX 将上述事实物化为异构 `MultiDiGraph`。Jaccard、Adamic-Adar 等图分数只能作为解释或离线校准特征，不能单独产生 SAME。
 
-## 10. Splink 的使用方式
+## 10. Splink 的离线 Shadow 边界
 
-Splink 在 DuckDB 上直接读取 `local_subjects` 和特征视图：
+Splink 不在 V4 在线路径中执行。在线 Pair 由 typed ledger、RapidFuzz `float64` 特征和 `local-rules-v3` 生成终态；硬约束与 CP-SAT 决定实体分区，在线报告中的 `splink_prediction_count` 必须为零。
 
-1. 用八集金标和后续人工决定估计 `m/u` 概率；
-2. 高频泛称启用 term-frequency adjustment；
-3. 模型版本、训练数据指纹和随机种子随运行保存；
-4. 输出完整 pair 概率，不直接使用 Splink 的 connected-components 阈值聚类作为最终实体；
-5. 高置信边进入自动约束，中间区间进入 Agent，低置信边保留为已审计 DIFFERENT。
-
-阈值必须以“误合并成本高于误拆分成本”为原则从金标校准，不能手填一个相似度百分比。
+后续离线实验可以读取同一 typed features 和人工 Gold，分别对 actor/place/object 输出 precision、recall、ROC、阈值敏感性和训练指纹。离线结果只能用于审计或提出规则调整，不能直接写入正式 Pair、替换硬约束、启用 blocking，或用 Splink clustering 生成在线实体。任何在线变更仍须重新通过 Gold 与性能门槛。
 
 ## 11. Agent 小范围判定
 
@@ -221,7 +217,7 @@ INSUFFICIENT
 
 ## 12. CP-SAT 实体分区
 
-每个歧义组件独立求解，不建立全剧单体模型。求解器输入包括 Splink log-odds、Agent 判断和硬约束。
+每个歧义组件独立求解，不建立全剧单体模型。当前求解器输入包括 `local-rules-v3` 权重、Agent 判断和硬约束。
 
 硬约束至少包括：
 
@@ -234,7 +230,7 @@ INSUFFICIENT
 
 目标函数最大化证据支持，不以“实体越少越好”为主要目标，防止强行过合并。求出最优解后，通过反向固定关键边再次求解检测近似等价解；只有确实存在多解的组件进入人工。
 
-## 13. 视觉形态不是旧式状态机，而是实体内第二次受约束消解
+## 13. 视觉形态是身份后的独立本地分区
 
 实体确定后，对该实体全部 `appearance` 做全量两两比较：
 
@@ -244,7 +240,7 @@ INSUFFICIENT
 - 时间相邻但仅表情、姿势、光照、轻微污损的状态应保持同形态；
 - 服装体系、整体轮廓、解剖、主要结构、空间布局改变应分形态。
 
-Splink 对 appearance pair 评分，Agent 只裁决中间区间，CP-SAT 输出 `form_memberships`。制作资产主键是 `(entity_id, form_id)`，所以“沈砚”可以保持一个实体，同时拥有灰斗篷、工装、舞台杂工服、丧服等多个制作形态。
+当前 V4 使用本地 Visual Form 规则和状态机输出 `form_memberships`，不调用 Splink 或视觉 Agent。制作资产主键是 `(entity_id, form_id)`，所以“沈砚”可以保持一个实体，同时拥有灰斗篷、工装、舞台杂工服、丧服等多个制作形态。
 
 道具自身状态和角色穿戴形态可通过 `RELATED` 连接，但不能错误合并：银狐面具可以既是独立道具，又是沈砚丧服形态的一项视觉事实。
 
@@ -325,4 +321,3 @@ AND
 3. 达到精度、人工数和时间门槛后，生成只读兼容投影；
 4. 将投影与现有注册资产表、Excel 测试对照；
 5. 用户确认后才把新引擎设为默认；旧流程保留一个版本作为可回滚路径，随后再删除。
-

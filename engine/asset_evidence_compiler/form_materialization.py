@@ -4,7 +4,7 @@ import hashlib
 import json
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 
 from .store import EvidenceStore
 from .visual_form_validation import validate_visual_form_receipt, visual_forms
@@ -73,6 +73,37 @@ def _appearance_rows(
     ]
 
 
+def _appearance_rows_by_entity(
+    store: EvidenceStore,
+    *,
+    entity_run_id: str,
+) -> dict[str, list[dict[str, Any]]]:
+    rows = store.connection.execute(
+        """
+        SELECT em.entity_id, a.appearance_id, a.presence_mode,
+               a.requires_independent_reference, a.visual_facts,
+               a.evidence_block_ids, a.episode, a.scene_id
+        FROM entity_memberships em
+        JOIN appearances a ON a.subject_id = em.subject_id
+        WHERE em.run_id = ?
+        ORDER BY em.entity_id, a.episode, a.order_in_episode, a.appearance_id
+        """,
+        [entity_run_id],
+    ).fetchall()
+    result: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        result.setdefault(str(row[0]), []).append({
+            "appearanceId": row[1],
+            "presenceMode": row[2],
+            "requiresIndependentReference": bool(row[3]),
+            "visualFacts": row[4] or [],
+            "evidenceBlockIds": row[5] or [],
+            "episode": int(row[6]),
+            "sceneId": row[7],
+        })
+    return result
+
+
 def _sentinel_form(
     entity_id: str,
     kind: str,
@@ -94,13 +125,41 @@ def materialize_forms(
     store: EvidenceStore,
     *,
     entity_run_id: str,
-    cases_directory: str | Path,
-    adjudications_directory: str | Path,
+    cases_directory: str | Path | None = None,
+    adjudications_directory: str | Path | None = None,
+    case_payloads: Mapping[str, dict[str, Any]] | None = None,
+    adjudication_payloads: Mapping[str, dict[str, Any]] | None = None,
     run_id: str,
     solver_version: str = "visual-form-v1",
 ) -> tuple[list[dict[str, Any]], FormMaterializationReport]:
-    cases = _load_payloads(Path(cases_directory), "VF")
-    receipts = _load_payloads(Path(adjudications_directory), "VF")
+    if case_payloads is None:
+        if cases_directory is None:
+            raise ValueError("Visual form materialization requires cases")
+        cases = _load_payloads(Path(cases_directory), "VF")
+    else:
+        cases = {}
+        for key, value in case_payloads.items():
+            payload = dict(value)
+            case_id = payload.get("caseId")
+            if not isinstance(case_id, str) or case_id != str(key):
+                raise ValueError(
+                    f"Visual case mapping key does not match caseId: {key}"
+                )
+            cases[case_id] = payload
+    if adjudication_payloads is None:
+        if adjudications_directory is None:
+            raise ValueError("Visual form materialization requires adjudications")
+        receipts = _load_payloads(Path(adjudications_directory), "VF")
+    else:
+        receipts = {}
+        for key, value in adjudication_payloads.items():
+            payload = dict(value)
+            case_id = payload.get("caseId")
+            if not isinstance(case_id, str) or case_id != str(key):
+                raise ValueError(
+                    f"Visual adjudication mapping key does not match caseId: {key}"
+                )
+            receipts[case_id] = payload
     if set(cases) != set(receipts):
         raise ValueError(
             f"Visual case/receipt mismatch; missing={sorted(set(cases)-set(receipts))}, "
@@ -116,6 +175,9 @@ def materialize_forms(
         """,
         [entity_run_id],
     ).fetchall()
+    appearances_by_entity = _appearance_rows_by_entity(
+        store, entity_run_id=entity_run_id,
+    )
     forms: list[dict[str, Any]] = []
     transitions: list[dict[str, Any]] = []
     adjudication_rows: list[tuple[str, str, str, str]] = []
@@ -123,11 +185,7 @@ def materialize_forms(
     all_appearances: set[str] = set()
 
     for entity_id, canonical_surface, produces_candidate in entities:
-        appearances = _appearance_rows(
-            store,
-            entity_run_id=entity_run_id,
-            entity_id=entity_id,
-        )
+        appearances = appearances_by_entity.get(str(entity_id), [])
         all_appearances.update(row["appearanceId"] for row in appearances)
         case_id = f"VF-{entity_id.removeprefix('ENT-')}"
         receipt = receipts.get(case_id)

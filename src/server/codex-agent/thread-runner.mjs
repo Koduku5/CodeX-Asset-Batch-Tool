@@ -11,6 +11,39 @@ import { classifyRuntimeError, safeEventMessage } from './worker-runtime.mjs';
 const pathKey = (value) => process.platform === 'win32' ? value.toLowerCase() : value;
 const CONTROLLED_AGENT_WORKING_DIRECTORY = fileURLToPath(new URL('.', import.meta.url));
 
+const tokenCount = (value) => Number.isSafeInteger(value) && value >= 0 ? value : null;
+
+const firstTokenCount = (...values) => {
+  for (const value of values) {
+    const count = tokenCount(value);
+    if (count !== null) return count;
+  }
+  return null;
+};
+
+export const normalizeCodexTurnUsage = (usage) => Object.freeze({
+  input_tokens: firstTokenCount(usage?.input_tokens, usage?.prompt_tokens),
+  cached_input_tokens: firstTokenCount(
+    usage?.cached_input_tokens,
+    usage?.cached_tokens,
+    usage?.input_tokens_details?.cached_tokens,
+    usage?.prompt_tokens_details?.cached_tokens
+  ),
+  cache_write_input_tokens: firstTokenCount(
+    usage?.cache_write_input_tokens,
+    usage?.cache_write_tokens,
+    usage?.input_tokens_details?.cache_write_tokens,
+    usage?.prompt_tokens_details?.cache_write_tokens
+  ),
+  output_tokens: firstTokenCount(usage?.output_tokens, usage?.completion_tokens),
+  reasoning_output_tokens: firstTokenCount(
+    usage?.reasoning_output_tokens,
+    usage?.reasoning_tokens,
+    usage?.output_tokens_details?.reasoning_tokens,
+    usage?.completion_tokens_details?.reasoning_tokens
+  )
+});
+
 const splitPowerShellStatements = (body) => {
   const statements = [];
   let start = 0;
@@ -117,8 +150,16 @@ export function createCodexThreadRunner({
   abort,
   getAbortError,
   resetIdleTimer,
-  emitProgress
+  emitProgress,
+  cacheFirstPrompt = false,
+  onUsage = null,
+  onRetry = null
 }) {
+  if (typeof cacheFirstPrompt !== 'boolean'
+    || (onUsage !== null && typeof onUsage !== 'function')
+    || (onRetry !== null && typeof onRetry !== 'function')) {
+    throw new TypeError('cacheFirstPrompt must be a boolean and telemetry callbacks must be functions');
+  }
   return async function runThread({
     codex, prompt, outputSchema, sandboxMode, strictClassification = false,
     strictVisualSpec = false, strictWorldOverview = false, strictAssetEngine = false,
@@ -129,8 +170,19 @@ export function createCodexThreadRunner({
     strictSkillReadPath = null,
     strictSkillReferencePaths = [],
     strictSkillLabel = null,
-    strictSkillErrorPrefix = null
+    strictSkillErrorPrefix = null,
+    cacheFirstPrompt: operationCacheFirstPrompt = cacheFirstPrompt,
+    onUsage: operationOnUsage = onUsage,
+    onRetry: operationOnRetry = onRetry
   }) {
+    if (typeof operationCacheFirstPrompt !== 'boolean'
+      || (operationOnUsage !== null && typeof operationOnUsage !== 'function')
+      || (operationOnRetry !== null && typeof operationOnRetry !== 'function')) {
+      throw workerError(
+        'INVALID_WORKER_INPUT',
+        'Codex Prompt 缓存开关或 telemetry 回调无效'
+      );
+    }
     const strictTask = strictClassification || strictVisualSpec
       || strictWorldOverview || strictAssetEngine;
     if (strictAssetEngine && (!sdkOutputSchema || typeof sdkOutputSchema !== 'object'
@@ -229,7 +281,9 @@ export function createCodexThreadRunner({
     try {
       const effectivePrompt = strictSkillReadPath
         ? withClosedNativeSkillTaskBoundary(prompt, {
-          skillId: basename(strictSkillRoot), resources: nativeSkillResources
+          skillId: basename(strictSkillRoot),
+          resources: nativeSkillResources,
+          cacheFirstPrompt: operationCacheFirstPrompt
         })
         : prompt;
       const sdkInput = localImagePaths.length ? [
@@ -254,6 +308,7 @@ export function createCodexThreadRunner({
     let lastStreamError = '';
     let lastItemError = '';
     let networkRetryCount = 0;
+    let turnUsage = normalizeCodexTurnUsage(null);
     const nativeSkillReadsCompleted = new Set(strictSkillAllowedPathsByKey.keys());
     const allNativeSkillReadsCompleted = () => strictSkillAllowedPathsByKey.size > 0
       && nativeSkillReadsCompleted.size === strictSkillAllowedPathsByKey.size;
@@ -267,6 +322,11 @@ export function createCodexThreadRunner({
           // Aborting the shared controller here would cancel unrelated episodes.
           if (classified.code === 'CODEX_RATE_LIMITED') throw classified;
           networkRetryCount += 1;
+          await operationOnRetry?.(Object.freeze({
+            scope: 'stream',
+            attempt: networkRetryCount,
+            reason: 'CODEX_STREAM_ERROR'
+          }));
           if (networkRetryCount >= retryLimit) {
             abort(
               'CODEX_NETWORK_RETRY_EXHAUSTED',
@@ -360,7 +420,10 @@ export function createCodexThreadRunner({
         if (event?.type === 'turn.failed') {
           throw new Error(event.error?.message || 'Codex turn failed');
         }
-        if (event?.type === 'turn.completed') turnCompleted = true;
+        if (event?.type === 'turn.completed') {
+          turnCompleted = true;
+          turnUsage = normalizeCodexTurnUsage(event.usage);
+        }
         emitProgress(safeEventMessage(event));
       }
     } catch (error) {
@@ -386,6 +449,7 @@ export function createCodexThreadRunner({
     if (!finalMessage && strictWorldOverview && lastItemError) {
       throw workerError('WORLD_OVERVIEW_AGENT_ERROR', `世界观总览未返回完成回执：${lastItemError}`);
     }
+    if (operationOnUsage) await operationOnUsage(turnUsage);
     return finalMessage;
   };
 }

@@ -24,85 +24,113 @@ class ProductionDecisionValidationReport:
     route_counts: dict[str, int]
 
 
-def _entity_dossier(
+def _load_entity_dossiers(
     store: EvidenceStore,
     *,
     entity_run_id: str,
     form_run_id: str,
-    entity_id: str,
-) -> dict[str, Any]:
-    entity = store.connection.execute(
-        """
-        SELECT canonical_surface, aliases, domain, first_episode, last_episode,
-               produces_asset_candidate
-        FROM entities WHERE run_id = ? AND entity_id = ?
+    entity_ids: list[str],
+) -> dict[str, dict[str, Any]]:
+    """Load all dossier relations with a fixed number of database scans."""
+
+    ordered_ids = list(dict.fromkeys(str(entity_id) for entity_id in entity_ids))
+    if not ordered_ids:
+        return {}
+    placeholders = ", ".join("?" for _ in ordered_ids)
+    connection = store.connection
+    entity_rows = connection.execute(
+        f"""
+        SELECT entity_id, canonical_surface, aliases, domain, first_episode,
+               last_episode, produces_asset_candidate
+        FROM entities
+        WHERE run_id = ? AND entity_id IN ({placeholders})
         """,
-        [entity_run_id, entity_id],
-    ).fetchone()
-    members = store.connection.execute(
-        """
-        SELECT ls.subject_id, ls.surface, ls.source_category, ls.episode,
-               ls.identity_anchors, ls.evidence_block_ids
+        [entity_run_id, *ordered_ids],
+    ).fetchall()
+    entity_by_id = {str(row[0]): row for row in entity_rows}
+
+    members_by_entity: dict[str, list[Any]] = {entity_id: [] for entity_id in ordered_ids}
+    for row in connection.execute(
+        f"""
+        SELECT em.entity_id, ls.subject_id, ls.surface, ls.source_category,
+               ls.episode, ls.identity_anchors, ls.evidence_block_ids
         FROM entity_memberships em
         JOIN local_subjects ls ON ls.subject_id = em.subject_id
-        WHERE em.run_id = ? AND em.entity_id = ?
-        ORDER BY ls.episode, ls.subject_id
+        WHERE em.run_id = ? AND em.entity_id IN ({placeholders})
+        ORDER BY em.entity_id, ls.episode, ls.subject_id
         """,
-        [entity_run_id, entity_id],
-    ).fetchall()
-    appearances = store.connection.execute(
-        """
-        SELECT a.appearance_id, a.episode, a.scene_id, a.presence_mode,
-               a.requires_independent_reference, a.production_reason,
-               a.visual_facts, a.evidence_block_ids
+        [entity_run_id, *ordered_ids],
+    ).fetchall():
+        members_by_entity[str(row[0])].append(row[1:])
+
+    appearances_by_entity: dict[str, list[Any]] = {entity_id: [] for entity_id in ordered_ids}
+    for row in connection.execute(
+        f"""
+        SELECT em.entity_id, a.appearance_id, a.episode, a.scene_id,
+               a.presence_mode, a.requires_independent_reference,
+               a.production_reason, a.visual_facts, a.evidence_block_ids
         FROM entity_memberships em
         JOIN appearances a ON a.subject_id = em.subject_id
-        WHERE em.run_id = ? AND em.entity_id = ?
-        ORDER BY a.episode, a.order_in_episode, a.appearance_id
+        WHERE em.run_id = ? AND em.entity_id IN ({placeholders})
+        ORDER BY em.entity_id, a.episode, a.order_in_episode, a.appearance_id
         """,
-        [entity_run_id, entity_id],
-    ).fetchall()
-    appearance_cues = store.connection.execute(
-        """
+        [entity_run_id, *ordered_ids],
+    ).fetchall():
+        appearances_by_entity[str(row[0])].append(row[1:])
+
+    cues_by_appearance: dict[str, list[dict[str, Any]]] = {}
+    for row in connection.execute(
+        f"""
         SELECT a.appearance_id, c.dimension, c.form_relevant, c.statement,
                c.evidence_block_ids
         FROM entity_memberships em
         JOIN appearances a ON a.subject_id = em.subject_id
         JOIN appearance_visual_cues c ON c.appearance_id = a.appearance_id
-        WHERE em.run_id = ? AND em.entity_id = ?
-        ORDER BY a.episode, a.order_in_episode, a.appearance_id, c.cue_ordinal
+        WHERE em.run_id = ? AND em.entity_id IN ({placeholders})
+        ORDER BY em.entity_id, a.episode, a.order_in_episode,
+                 a.appearance_id, c.cue_ordinal
         """,
-        [entity_run_id, entity_id],
-    ).fetchall()
-    cues_by_appearance: dict[str, list[dict[str, Any]]] = {}
-    for row in appearance_cues:
+        [entity_run_id, *ordered_ids],
+    ).fetchall():
         cues_by_appearance.setdefault(str(row[0]), []).append({
-            "dimension": row[1],
-            "formRelevant": bool(row[2]),
-            "statement": row[3],
-            "evidenceBlockIds": row[4] or [],
+            "dimension": row[1], "formRelevant": bool(row[2]),
+            "statement": row[3], "evidenceBlockIds": row[4] or [],
         })
-    forms = store.connection.execute(
-        """
-        SELECT form_id, label, form_kind, requires_separate_production_asset,
-               visual_facts, evidence_block_ids
-        FROM forms WHERE run_id = ? AND entity_id = ? ORDER BY form_id
+
+    forms_by_entity: dict[str, list[Any]] = {entity_id: [] for entity_id in ordered_ids}
+    for row in connection.execute(
+        f"""
+        SELECT entity_id, form_id, label, form_kind,
+               requires_separate_production_asset, visual_facts,
+               evidence_block_ids
+        FROM forms
+        WHERE run_id = ? AND entity_id IN ({placeholders})
+        ORDER BY entity_id, form_id
         """,
-        [form_run_id, entity_id],
-    ).fetchall()
-    facts = store.connection.execute(
-        """
-        SELECT f.fact_id, f.fact_kind, f.predicate, f.statement,
-               f.evidence_block_ids
+        [form_run_id, *ordered_ids],
+    ).fetchall():
+        forms_by_entity[str(row[0])].append(row[1:])
+
+    facts_by_entity: dict[str, list[Any]] = {entity_id: [] for entity_id in ordered_ids}
+    for row in connection.execute(
+        f"""
+        SELECT em.entity_id, f.fact_id, f.fact_kind, f.predicate,
+               f.statement, f.evidence_block_ids
         FROM entity_memberships em
         JOIN facts f ON f.subject_id = em.subject_id
-        WHERE em.run_id = ? AND em.entity_id = ?
-        ORDER BY f.fact_id
+        WHERE em.run_id = ? AND em.entity_id IN ({placeholders})
+        ORDER BY em.entity_id, f.fact_id
         """,
-        [entity_run_id, entity_id],
-    ).fetchall()
-    relation_rows = store.connection.execute(
-        """
+        [entity_run_id, *ordered_ids],
+    ).fetchall():
+        facts_by_entity[str(row[0])].append(row[1:])
+
+    relation_rows_by_entity: dict[str, list[Any]] = {
+        entity_id: [] for entity_id in ordered_ids
+    }
+    requested_ids = set(ordered_ids)
+    for row in connection.execute(
+        f"""
         SELECT er.relation_id, er.source_entity_id, se.canonical_surface,
                er.target_entity_id, te.canonical_surface, er.relation,
                er.evidence_block_ids
@@ -110,114 +138,125 @@ def _entity_dossier(
         JOIN entities se ON se.run_id = ? AND se.entity_id = er.source_entity_id
         JOIN entities te ON te.run_id = ? AND te.entity_id = er.target_entity_id
         WHERE er.run_id = ?
-          AND (er.source_entity_id = ? OR er.target_entity_id = ?)
+          AND (er.source_entity_id IN ({placeholders})
+            OR er.target_entity_id IN ({placeholders}))
         ORDER BY er.relation_id
         """,
-        [entity_run_id, entity_run_id, entity_run_id, entity_id, entity_id],
-    ).fetchall()
-    evidence_ids = {
-        evidence_id
-        for row in members
-        for evidence_id in (row[5] or [])
+        [entity_run_id, entity_run_id, entity_run_id, *ordered_ids, *ordered_ids],
+    ).fetchall():
+        source_id = str(row[1])
+        target_id = str(row[3])
+        if source_id in requested_ids:
+            relation_rows_by_entity[source_id].append(row)
+        if target_id in requested_ids and target_id != source_id:
+            relation_rows_by_entity[target_id].append(row)
+
+    evidence_ids_by_entity: dict[str, set[str]] = {
+        entity_id: set() for entity_id in ordered_ids
     }
-    for row in appearances:
-        evidence_ids.update(row[7] or [])
-    for row in forms:
-        evidence_ids.update(row[5] or [])
-    for row in facts:
-        evidence_ids.update(row[4] or [])
-    for row in relation_rows:
-        evidence_ids.update(row[6] or [])
-    evidence = []
-    if evidence_ids:
-        placeholders = ", ".join("?" for _ in evidence_ids)
-        evidence = store.connection.execute(
-            f"""
+    for entity_id in ordered_ids:
+        for row in members_by_entity[entity_id]:
+            evidence_ids_by_entity[entity_id].update(row[5] or [])
+        for row in appearances_by_entity[entity_id]:
+            evidence_ids_by_entity[entity_id].update(row[7] or [])
+        for row in forms_by_entity[entity_id]:
+            evidence_ids_by_entity[entity_id].update(row[5] or [])
+        for row in facts_by_entity[entity_id]:
+            evidence_ids_by_entity[entity_id].update(row[4] or [])
+        for row in relation_rows_by_entity[entity_id]:
+            evidence_ids_by_entity[entity_id].update(row[6] or [])
+    all_evidence_ids = sorted(set().union(*evidence_ids_by_entity.values()))
+    evidence_rows: list[Any] = []
+    if all_evidence_ids:
+        evidence_rows = connection.execute(
+            """
             SELECT block_id, episode, scene_id, ordinal, block_type, speaker, raw_text
-            FROM blocks WHERE block_id IN ({placeholders})
+            FROM blocks
+            WHERE block_id IN (SELECT unnest(?::VARCHAR[]))
             ORDER BY episode, scene_id, ordinal
             """,
-            sorted(evidence_ids),
+            [all_evidence_ids],
         ).fetchall()
-    return {
-        "entityId": entity_id,
-        "canonicalSurface": entity[0],
-        "aliases": entity[1] or [],
-        "domain": entity[2],
-        "firstEpisode": int(entity[3]),
-        "lastEpisode": int(entity[4]),
-        "preliminaryCandidate": bool(entity[5]),
-        "members": [
-            {
-                "subjectId": row[0],
-                "surface": row[1],
-                "sourceCategory": row[2],
-                "episode": int(row[3]),
+
+    dossiers: dict[str, dict[str, Any]] = {}
+    for entity_id in ordered_ids:
+        entity = entity_by_id[entity_id]
+        members = members_by_entity[entity_id]
+        appearances = appearances_by_entity[entity_id]
+        forms = forms_by_entity[entity_id]
+        facts = facts_by_entity[entity_id]
+        relation_rows = relation_rows_by_entity[entity_id]
+        entity_evidence_ids = evidence_ids_by_entity[entity_id]
+        dossiers[entity_id] = {
+            "entityId": entity_id,
+            "canonicalSurface": entity[1], "aliases": entity[2] or [],
+            "domain": entity[3], "firstEpisode": int(entity[4]),
+            "lastEpisode": int(entity[5]),
+            "preliminaryCandidate": bool(entity[6]),
+            "members": [{
+                "subjectId": row[0], "surface": row[1],
+                "sourceCategory": row[2], "episode": int(row[3]),
                 "identityAnchors": row[4] or [],
                 "evidenceBlockIds": row[5] or [],
-            }
-            for row in members
-        ],
-        "appearances": [
-            {
-                "appearanceId": row[0],
-                "episode": int(row[1]),
-                "sceneId": row[2],
-                "presenceMode": row[3],
+            } for row in members],
+            "appearances": [{
+                "appearanceId": row[0], "episode": int(row[1]),
+                "sceneId": row[2], "presenceMode": row[3],
                 "preliminaryRequiresIndependentReference": bool(row[4]),
-                "preliminaryReason": row[5],
-                "visualFacts": row[6] or [],
+                "preliminaryReason": row[5], "visualFacts": row[6] or [],
                 "visualCues": cues_by_appearance.get(str(row[0]), []),
                 "evidenceBlockIds": row[7] or [],
-            }
-            for row in appearances
-        ],
-        "forms": [
-            {
-                "formId": row[0],
-                "label": row[1],
-                "formKind": row[2],
+            } for row in appearances],
+            "forms": [{
+                "formId": row[0], "label": row[1], "formKind": row[2],
                 "preliminaryProductionForm": bool(row[3]),
                 "visualFacts": json.loads(row[4]) if isinstance(row[4], str) else row[4],
                 "evidenceBlockIds": row[5] or [],
-            }
-            for row in forms
-        ],
-        "facts": [
-            {
-                "factId": row[0],
-                "kind": row[1],
-                "predicate": row[2],
-                "statement": row[3],
-                "evidenceBlockIds": row[4] or [],
-            }
-            for row in facts
-        ],
-        "entityRelations": [
-            {
-                "relationId": row[0],
-                "sourceEntityId": row[1],
-                "sourceSurface": row[2],
-                "targetEntityId": row[3],
-                "targetSurface": row[4],
-                "relation": row[5],
+            } for row in forms],
+            "facts": [{
+                "factId": row[0], "kind": row[1], "predicate": row[2],
+                "statement": row[3], "evidenceBlockIds": row[4] or [],
+            } for row in facts],
+            "entityRelations": [{
+                "relationId": row[0], "sourceEntityId": row[1],
+                "sourceSurface": row[2], "targetEntityId": row[3],
+                "targetSurface": row[4], "relation": row[5],
                 "evidenceBlockIds": row[6] or [],
-            }
-            for row in relation_rows
-        ],
-        "evidence": [
-            {
-                "blockId": row[0],
-                "episode": int(row[1]),
-                "sceneId": row[2],
-                "ordinal": int(row[3]),
-                "blockType": row[4],
-                "speaker": row[5],
-                "rawText": row[6],
-            }
-            for row in evidence
-        ],
-    }
+            } for row in relation_rows],
+            "evidence": [{
+                "blockId": row[0], "episode": int(row[1]),
+                "sceneId": row[2], "ordinal": int(row[3]),
+                "blockType": row[4], "speaker": row[5], "rawText": row[6],
+            } for row in evidence_rows if str(row[0]) in entity_evidence_ids],
+        }
+    return dossiers
+
+
+def _entity_dossier(
+    store: EvidenceStore,
+    *,
+    entity_run_id: str,
+    form_run_id: str,
+    entity_id: str,
+) -> dict[str, Any]:
+    """Compatibility adapter for callers that still request one dossier."""
+
+    return _load_entity_dossiers(
+        store, entity_run_id=entity_run_id, form_run_id=form_run_id,
+        entity_ids=[entity_id],
+    )[entity_id]
+
+
+def _json_list_character_length(item_character_total: int, item_count: int) -> int:
+    """Exact length of ``json.dumps(items, ensure_ascii=False)`` from item sizes."""
+
+    if item_count <= 0:
+        return 2
+    return 2 + item_character_total + (2 * (item_count - 1))
+
+
+def _estimated_tokens_from_item_lengths(item_character_total: int, item_count: int) -> int:
+    return max(1, _json_list_character_length(item_character_total, item_count) // 4)
 
 
 def build_production_batches(
@@ -233,12 +272,11 @@ def build_production_batches(
         "SELECT entity_id, domain FROM entities WHERE run_id = ? ORDER BY entity_id",
         [entity_run_id],
     ).fetchall()
-    dossiers = {
-        entity_id: _entity_dossier(
-            store, entity_run_id=entity_run_id, form_run_id=form_run_id, entity_id=entity_id,
-        )
-        for entity_id, _ in rows
-    }
+    entity_ids = [str(entity_id) for entity_id, _ in rows]
+    dossiers = _load_entity_dossiers(
+        store, entity_run_id=entity_run_id, form_run_id=form_run_id,
+        entity_ids=entity_ids,
+    )
     graph = nx.Graph()
     graph.add_nodes_from(dossiers)
     relation_rows = store.connection.execute(
@@ -259,26 +297,52 @@ def build_production_batches(
     ]
     components.sort(key=lambda component: component[0])
 
-    def estimated_tokens(entity_ids: list[str]) -> int:
-        payload = [dossiers[entity_id] for entity_id in entity_ids]
-        return max(1, len(json.dumps(payload, ensure_ascii=False)) // 4)
+    # Serializing every growing candidate made an unlimited local batch O(E²)
+    # in JSON work. JSON list punctuation has a fixed exact size, so serialize
+    # every dossier once and add its character length thereafter.
+    dossier_character_lengths = {
+        entity_id: len(json.dumps(dossier, ensure_ascii=False))
+        for entity_id, dossier in dossiers.items()
+    }
+
+    def estimated_tokens(selected_ids: list[str]) -> int:
+        return _estimated_tokens_from_item_lengths(
+            sum(dossier_character_lengths[entity_id] for entity_id in selected_ids),
+            len(selected_ids),
+        )
 
     batches: list[list[str]] = []
     current: list[str] = []
+    current_character_total = 0
     for component in components:
         # An irreducibly over-budget relation component is partitioned only at
         # explicit entity boundaries. Its shared relation evidence remains in
         # every entity dossier, so no relation is silently discarded.
-        pieces = [component]
-        if estimated_tokens(component) > max_estimated_tokens:
-            pieces = [[entity_id] for entity_id in component]
+        component_character_total = sum(
+            dossier_character_lengths[entity_id] for entity_id in component
+        )
+        pieces = (
+            [component]
+            if _estimated_tokens_from_item_lengths(
+                component_character_total, len(component),
+            ) <= max_estimated_tokens
+            else [[entity_id] for entity_id in component]
+        )
         for piece in pieces:
-            candidate = [*current, *piece]
-            if current and estimated_tokens(candidate) > max_estimated_tokens:
+            piece_character_total = sum(
+                dossier_character_lengths[entity_id] for entity_id in piece
+            )
+            candidate_tokens = _estimated_tokens_from_item_lengths(
+                current_character_total + piece_character_total,
+                len(current) + len(piece),
+            )
+            if current and candidate_tokens > max_estimated_tokens:
                 batches.append(current)
                 current = list(piece)
+                current_character_total = piece_character_total
             else:
-                current = candidate
+                current.extend(piece)
+                current_character_total += piece_character_total
     if current:
         batches.append(current)
     result = []

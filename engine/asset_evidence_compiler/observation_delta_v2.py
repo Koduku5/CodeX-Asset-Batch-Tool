@@ -376,6 +376,7 @@ def rehydrate_delta_v2_receipt(wire: dict[str, Any], packet: dict[str, Any]) -> 
         row: dict[str, Any],
         *,
         subject_key: str,
+        subject_surface: str,
         subject_domain: str,
         seed: dict[str, Any] | None = None,
     ) -> None:
@@ -399,6 +400,7 @@ def rehydrate_delta_v2_receipt(wire: dict[str, Any], packet: dict[str, Any]) -> 
                     scene_id = validate_appearance_evidence(
                         packet,
                         subject_key=subject_key,
+                        subject_surface=subject_surface,
                         subject_domain=subject_domain,
                         presence_mode=appearance["m"],
                         ordinals=scene_ordinals,
@@ -487,6 +489,7 @@ def rehydrate_delta_v2_receipt(wire: dict[str, Any], packet: dict[str, Any]) -> 
         append_appearances(
             enhancement,
             subject_key=subject_key,
+            subject_surface=seed_by_key[subject_key]["name"],
             subject_domain=seed_by_key[subject_key]["domain"],
             seed=seed_by_key[subject_key],
         )
@@ -549,6 +552,7 @@ def rehydrate_delta_v2_receipt(wire: dict[str, Any], packet: dict[str, Any]) -> 
         append_appearances(
             observation,
             subject_key=subject_key,
+            subject_surface=observation["n"],
             subject_domain=observation["d"],
         )
     for subject_key, alias, ordinal in _deterministic_honorific_aliases(packet, seeds):
@@ -576,6 +580,7 @@ def rehydrate_delta_v2_receipt(wire: dict[str, Any], packet: dict[str, Any]) -> 
         validate_appearance_evidence(
             packet,
             subject_key=subject_key,
+            subject_surface=seed["name"],
             subject_domain=seed["domain"],
             presence_mode="direct",
             ordinals=seed["evidenceOrdinals"],

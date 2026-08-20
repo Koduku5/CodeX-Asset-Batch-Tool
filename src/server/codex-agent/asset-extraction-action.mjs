@@ -1,12 +1,18 @@
 import { performance } from 'node:perf_hooks';
 
 import { runAdaptivePool } from './adaptive-concurrency.mjs';
+import {
+  assetEnginePolicy,
+  DEFAULT_ASSET_ENGINE_VERSION
+} from './asset-engine-version.mjs';
 import { parseAgentJson } from './result-validation.mjs';
 import { verifyAssetEngineSoftwareSkills } from './software-skill-integrity.mjs';
 import { workerError } from './worker-errors.mjs';
 
 
-const poolOptions = ({ concurrency, adaptiveState, signal, emitProgress, phase }) => ({
+const poolOptions = ({
+  concurrency, adaptiveState, signal, emitProgress, phase, recordRetry = null
+}) => ({
   maxConcurrency: concurrency,
   initialConcurrency: adaptiveState.current,
   retryLimit: 3,
@@ -17,7 +23,10 @@ const poolOptions = ({ concurrency, adaptiveState, signal, emitProgress, phase }
       ? `${phase}遇到速率限制，自动降为 ${current} 路并发`
       : `${phase}连续成功，恢复为 ${current} 路并发`);
   },
-  onRetry: ({ attempt }) => emitProgress(`${phase}网络或限流重试（${attempt}/3）`)
+  onRetry: (event) => {
+    recordRetry?.(event);
+    emitProgress(`${phase}网络或限流重试（${event.attempt}/3）`);
+  }
 });
 
 const DEFAULT_AGENT_ITEM_TIMEOUT_MS = 10 * 60 * 1000;
@@ -60,7 +69,9 @@ export async function runAssetExtractionAction({
   resetIdleTimer,
   emitProgress,
   verifySkills = verifyAssetEngineSoftwareSkills,
-  agentItemTimeoutMs = DEFAULT_AGENT_ITEM_TIMEOUT_MS
+  agentItemTimeoutMs = DEFAULT_AGENT_ITEM_TIMEOUT_MS,
+  cacheFirstPrompt = false,
+  assetEngineVersion = DEFAULT_ASSET_ENGINE_VERSION
 }) {
   if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 12) {
     throw workerError('INVALID_WORKER_INPUT', '并发会话数无效');
@@ -71,6 +82,15 @@ export async function runAssetExtractionAction({
   if (!Number.isInteger(agentItemTimeoutMs) || agentItemTimeoutMs < 10
     || agentItemTimeoutMs > 60 * 60 * 1000) {
     throw workerError('INVALID_WORKER_INPUT', '单个资产 Agent 超时配置无效');
+  }
+  if (typeof cacheFirstPrompt !== 'boolean') {
+    throw workerError('INVALID_WORKER_INPUT', '资产 Prompt 缓存 shadow 开关无效');
+  }
+  let enginePolicy;
+  try {
+    enginePolicy = assetEnginePolicy(assetEngineVersion);
+  } catch (error) {
+    throw workerError('INVALID_WORKER_INPUT', '资产引擎版本开关无效', error);
   }
   let sdk = codex ?? null;
   const ensureSdk = async () => {
@@ -87,18 +107,20 @@ export async function runAssetExtractionAction({
     mutationTail = result.catch(() => {});
     return result;
   };
-  const callEngine = (command, stage = null, itemId = null, payload = null) => (
-    runAssetEngine({
+  const callEngine = async (command, stage = null, itemId = null, payload = null) => {
+    return runAssetEngine({
       projectRoot,
       command,
       stage,
       itemId,
       skillsRoot: softwareSkills.skillsRoot,
       payload,
+      assetEngineVersion: enginePolicy.version,
       signal,
       onActivity: resetIdleTimer
-    })
-  );
+    });
+  };
+  const barrier = (stage) => serializeMutation(() => callEngine('barrier', stage));
   const adaptiveState = { current: concurrency };
   let agentItemCount = 0;
 
@@ -149,6 +171,15 @@ export async function runAssetExtractionAction({
     // again per item: on Windows even a just-closed prepare process can briefly
     // retain the file handle needed by the next Python reader.
     const preparedInputs = new Map();
+    const retriesByItem = new Map();
+    const telemetryByItem = new Map();
+    const recordItemRetry = (itemId, reason) => {
+      const reasons = retriesByItem.get(itemId) ?? [];
+      reasons.push(typeof reason === 'string' && /^[A-Z][A-Z0-9_:-]{0,63}$/u.test(reason)
+        ? reason
+        : 'CODEX_RETRY');
+      retriesByItem.set(itemId, reasons);
+    };
     const stageSkillReferences = stage === 'observation' || stage === 'exclusion'
       ? (softwareSkills.episodeAssetObservationReferencePaths
         ?? softwareSkills.episodeAssetReferencePaths)
@@ -167,66 +198,153 @@ export async function runAssetExtractionAction({
     await runAdaptivePool(agentPending, async (descriptor) => {
       resetIdleTimer();
       const input = preparedInputs.get(descriptor.itemId);
-      const started = performance.now();
-      const startedAt = new Date().toISOString();
-      const message = await runBoundedThread({
-        codex: await ensureSdk(),
-        prompt: input.prompt,
-        outputSchema: input.outputSchema,
-        sdkOutputSchema: input.sdkOutputSchema,
-        sandboxMode: 'read-only',
-        strictAssetEngine: true,
-        workingDirectory: softwareSkills.skillsRoot,
-        strictSkillReadPath: softwareSkills.episodeAssetSkillPath,
-        strictSkillReferencePaths: stageSkillReferences,
-        strictSkillLabel: '单集资产分析 Observation 规则',
-        strictSkillErrorPrefix: 'EPISODE_ASSET_SKILL'
-      }, `${phase} ${descriptor.itemId}`);
-      const agentSeconds = Math.max(0, (performance.now() - started) / 1000);
+      let telemetry = telemetryByItem.get(descriptor.itemId);
+      if (!telemetry) {
+        telemetry = { startedAt: new Date().toISOString(), agentSeconds: 0 };
+        telemetryByItem.set(descriptor.itemId, telemetry);
+      }
+      const attemptStarted = performance.now();
+      let usage = {
+        input_tokens: null,
+        cached_input_tokens: null,
+        cache_write_input_tokens: null,
+        output_tokens: null,
+        reasoning_output_tokens: null
+      };
+      let message;
+      try {
+        message = await runBoundedThread({
+          codex: await ensureSdk(),
+          prompt: input.prompt,
+          outputSchema: input.outputSchema,
+          sdkOutputSchema: input.sdkOutputSchema,
+          sandboxMode: 'read-only',
+          strictAssetEngine: true,
+          workingDirectory: softwareSkills.skillsRoot,
+          strictSkillReadPath: softwareSkills.episodeAssetSkillPath,
+          strictSkillReferencePaths: stageSkillReferences,
+          strictSkillLabel: '单集资产分析 Observation 规则',
+          strictSkillErrorPrefix: 'EPISODE_ASSET_SKILL',
+          cacheFirstPrompt,
+          onRetry(value) {
+            recordItemRetry(descriptor.itemId, value?.reason ?? 'CODEX_STREAM_ERROR');
+          },
+          onUsage(value) {
+            if (!value || typeof value !== 'object') return;
+            usage = Object.fromEntries(Object.keys(usage).map((key) => [
+              key,
+              Number.isSafeInteger(value[key]) && value[key] >= 0 ? value[key] : null
+            ]));
+          }
+        }, `${phase} ${descriptor.itemId}`);
+      } finally {
+        telemetry.agentSeconds += Math.max(0, (performance.now() - attemptStarted) / 1000);
+      }
       const finishedAt = new Date().toISOString();
       const receipt = parseAgentJson(message, `${phase} ${descriptor.itemId}`);
+      const retryReasons = [...(retriesByItem.get(descriptor.itemId) ?? [])];
+      const timing = {
+        startedAt: telemetry.startedAt,
+        finishedAt,
+        agentSeconds: telemetry.agentSeconds,
+        retryCount: retryReasons.length,
+        retryReasons,
+        cacheFirstPrompt,
+        inputTokens: usage.input_tokens,
+        cachedInputTokens: usage.cached_input_tokens,
+        cacheWriteInputTokens: usage.cache_write_input_tokens,
+        outputTokens: usage.output_tokens,
+        reasoningOutputTokens: usage.reasoning_output_tokens,
+        usage
+      };
       await verifySkills(softwareSkills);
       await serializeMutation(() => callEngine('commit', stage, descriptor.itemId, {
         inputSha256: descriptor.inputSha256,
         receipt,
-        timing: { startedAt, finishedAt, agentSeconds, retryCount: 0, retryReasons: [] }
+        timing
       }));
       agentItemCount += 1;
       emitProgress(`${phase} ${descriptor.itemId} 已严格校验并提交`);
       return descriptor.itemId;
-    }, poolOptions({ concurrency, adaptiveState, signal, emitProgress, phase }));
+    }, poolOptions({
+      concurrency,
+      adaptiveState,
+      signal,
+      emitProgress,
+      phase,
+      recordRetry: ({ item, error }) => {
+        const reason = typeof error?.code === 'string' && error.code
+          ? error.code
+          : 'CODEX_RATE_LIMITED';
+        recordItemRetry(item.itemId, reason);
+      }
+    }));
   };
 
-  const observationList = await callEngine('inputs', 'observation');
-  await runPendingItems('observation', observationList, 'Observation');
+  let pipelineError = null;
+  try {
+    const observationList = await callEngine('inputs', 'observation');
+    await runPendingItems('observation', observationList, 'Observation');
+    await barrier('observation');
 
-  emitProgress('Observation 已入库；正在本地执行排除反审计与增量 pair 封账');
-  await serializeMutation(() => callEngine('advance', 'exclusion'));
+    emitProgress('Observation 已入库；正在本地执行排除反审计与增量 pair 封账');
+    await serializeMutation(() => callEngine('advance', 'exclusion'));
+    await barrier('exclusion');
 
-  await serializeMutation(() => callEngine('advance', 'identity'));
-  const identity = await callEngine('inputs', 'identity');
-  await runPendingItems('identity', identity, '跨集身份灰区小组件消歧');
-  emitProgress('身份灰区回执齐备；正在用本地硬约束与 CP-SAT 统一分区');
-  await serializeMutation(() => callEngine('materialize', 'identity'));
+    await serializeMutation(() => callEngine('advance', 'identity'));
+    const identity = await callEngine('inputs', 'identity');
+    await runPendingItems('identity', identity, '跨集身份灰区小组件消歧');
+    await barrier('identity');
+    emitProgress('身份灰区回执齐备；正在用本地硬约束与 CP-SAT 统一分区');
+    await serializeMutation(() => callEngine('materialize', 'identity'));
 
-  emitProgress('正在本地执行实体内视觉形态状态机');
-  await serializeMutation(() => callEngine('advance', 'visual'));
-  await serializeMutation(() => callEngine('materialize', 'visual'));
+    emitProgress('正在本地执行实体内视觉形态状态机');
+    await serializeMutation(() => callEngine('advance', 'visual'));
+    await barrier('visual');
+    await serializeMutation(() => callEngine('materialize', 'visual'));
 
-  emitProgress('正在本地执行制作资格与五路互斥路由');
-  await serializeMutation(() => callEngine('advance', 'production'));
-  await serializeMutation(() => callEngine('materialize', 'production'));
+    emitProgress('正在本地执行制作资格与五路互斥路由');
+    await serializeMutation(() => callEngine('advance', 'production'));
+    await barrier('production');
+    await serializeMutation(() => callEngine('materialize', 'production'));
 
-  emitProgress('实体、形态和制作分区完成；正在生成组件级待确认并发布兼容累计 JSON');
-  await verifySkills(softwareSkills);
-  const publication = await serializeMutation(() => callEngine('publish'));
-  return Object.freeze({
-    completed: true,
-    action: 'analyze-screenplay',
-    summary: `新引擎完成：${publication.episodes} 集，${Object.values(publication.assets ?? {}).reduce((sum, value) => sum + value, 0)} 个制作资产，${publication.pending ?? 0} 个待确认组件`,
-    processedCount: agentItemCount,
-    runId: publication.runId,
-    assets: publication.assets,
-    pendingReviewCases: publication.pending ?? 0
-  });
+    emitProgress('实体、形态和制作分区完成；正在生成组件级待确认并发布兼容累计 JSON');
+    await verifySkills(softwareSkills);
+    const publication = await serializeMutation(() => callEngine(
+      'publish', null, null, enginePolicy.shadow ? { mode: 'shadow' } : null
+    ));
+    const result = {
+      completed: true,
+      action: 'analyze-screenplay',
+      summary: `${enginePolicy.shadow ? 'V4 Shadow 候选完成（未正式发布）' : '新引擎完成'}：${publication.episodes} 集，${Object.values(publication.assets ?? {}).reduce((sum, value) => sum + value, 0)} 个制作资产，${publication.pending ?? 0} 个待确认组件`,
+      processedCount: agentItemCount,
+      runId: publication.runId,
+      assets: publication.assets,
+      pendingReviewCases: publication.pending ?? 0
+    };
+    if (enginePolicy.shadow) {
+      result.shadow = true;
+      result.assetEngineVersion = enginePolicy.version;
+    }
+    return Object.freeze(result);
+  } catch (error) {
+    pipelineError = error;
+    throw error;
+  } finally {
+    try {
+      if (signal?.aborted) {
+        try {
+          await callEngine('cancel');
+        } catch {
+          // An abort may already have closed the process-level pipe. The
+          // shutdown path below still clears the resident session registry.
+        }
+      }
+      await callEngine('shutdown');
+    } catch (error) {
+      // Preserve the stage/validation error that caused teardown. A clean
+      // pipeline still fails closed if its resident writer cannot shut down.
+      if (!pipelineError) throw error;
+    }
+  }
 }

@@ -4,9 +4,9 @@ import hashlib
 import json
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 
-from rapidfuzz import fuzz
+from rapidfuzz import fuzz, process
 
 from .normalization import normalize_surface
 from .production_decision import expand_production_receipt, validate_production_receipt
@@ -101,17 +101,107 @@ def _entity_script_facts(
     return result
 
 
+def _entity_script_facts_by_entity(
+    store: EvidenceStore,
+    *,
+    entity_run_id: str,
+) -> dict[str, list[dict[str, Any]]]:
+    """Load all entity facts/relations in two scans, preserving legacy order."""
+
+    result: dict[str, list[dict[str, Any]]] = {
+        str(row[0]): [] for row in store.connection.execute(
+            "SELECT entity_id FROM entities WHERE run_id = ? ORDER BY entity_id",
+            [entity_run_id],
+        ).fetchall()
+    }
+    fact_rows = store.connection.execute(
+        """
+        SELECT em.entity_id, f.fact_id, f.fact_kind, f.predicate,
+               f.statement, f.evidence_block_ids
+        FROM entity_memberships em
+        JOIN facts f ON f.subject_id = em.subject_id
+        WHERE em.run_id = ?
+        ORDER BY em.entity_id, f.fact_id
+        """,
+        [entity_run_id],
+    ).fetchall()
+    for row in fact_rows:
+        result.setdefault(str(row[0]), []).append({
+            "factId": row[1], "kind": row[2], "predicate": row[3],
+            "statement": row[4], "evidenceBlockIds": row[5] or [],
+        })
+    relation_rows = store.connection.execute(
+        """
+        SELECT r.relation_id, r.predicate, r.statement, r.evidence_block_ids,
+               ems.entity_id, es.canonical_surface,
+               emt.entity_id, et.canonical_surface
+        FROM relations r
+        JOIN entity_memberships ems
+          ON ems.run_id = ? AND ems.subject_id = r.source_subject_id
+        JOIN entity_memberships emt
+          ON emt.run_id = ? AND emt.subject_id = r.target_subject_id
+        JOIN entities es ON es.run_id = ? AND es.entity_id = ems.entity_id
+        JOIN entities et ON et.run_id = ? AND et.entity_id = emt.entity_id
+        ORDER BY r.relation_id
+        """,
+        [entity_run_id, entity_run_id, entity_run_id, entity_run_id],
+    ).fetchall()
+    for row in relation_rows:
+        source_id = str(row[4])
+        target_id = str(row[6])
+        base = {
+            "factId": row[0], "kind": "relation", "predicate": row[1],
+            "statement": row[2], "evidenceBlockIds": row[3] or [],
+        }
+        result.setdefault(source_id, []).append({
+            **base, "otherEntityId": target_id, "otherSurface": row[7],
+        })
+        if target_id != source_id:
+            result.setdefault(target_id, []).append({
+                **base, "otherEntityId": source_id, "otherSurface": row[5],
+            })
+    return result
+
+
 def materialize_production_assets(
     store: EvidenceStore,
     *,
     entity_run_id: str,
     form_run_id: str,
-    batches_directory: str | Path,
-    receipts_directory: str | Path,
+    batches_directory: str | Path | None = None,
+    receipts_directory: str | Path | None = None,
+    batch_payloads: Mapping[str, dict[str, Any]] | None = None,
+    receipt_payloads: Mapping[str, dict[str, Any]] | None = None,
     run_id: str,
 ) -> tuple[list[dict[str, Any]], ProductionMaterializationReport]:
-    batches = _load_batches(Path(batches_directory))
-    receipts = _load_batches(Path(receipts_directory))
+    if batch_payloads is None:
+        if batches_directory is None:
+            raise ValueError("Production materialization requires batches")
+        batches = _load_batches(Path(batches_directory))
+    else:
+        batches = {}
+        for key, value in batch_payloads.items():
+            payload = dict(value)
+            batch_id = payload.get("batchId")
+            if not isinstance(batch_id, str) or batch_id != str(key):
+                raise ValueError(
+                    f"Production batch mapping key does not match batchId: {key}"
+                )
+            batches[batch_id] = payload
+    if receipt_payloads is None:
+        if receipts_directory is None:
+            raise ValueError("Production materialization requires receipts")
+        receipts = _load_batches(Path(receipts_directory))
+    else:
+        receipts = {}
+        for key, value in receipt_payloads.items():
+            payload = dict(value)
+            batch_id = payload.get("batchId")
+            if not isinstance(batch_id, str) or batch_id != str(key):
+                raise ValueError(
+                    f"Production receipt mapping key does not match batchId: {key}"
+                )
+            receipts[batch_id] = payload
     if set(batches) != set(receipts):
         raise ValueError("Production batch/receipt set mismatch")
     reports = [
@@ -144,19 +234,20 @@ def materialize_production_assets(
                 decision["suppressIntoEntityId"] or entity_id
             )
         )
+    included_surface_rows = store.connection.execute(
+        """
+        SELECT entity_id, canonical_surface, aliases, domain
+        FROM entities WHERE run_id = ? ORDER BY entity_id
+        """,
+        [entity_run_id],
+    ).fetchall()
     included_surfaces = {
         row[0]: {
             "canonicalSurface": row[1],
             "aliases": row[2] or [],
             "domain": row[3],
         }
-        for row in store.connection.execute(
-            """
-            SELECT entity_id, canonical_surface, aliases, domain
-            FROM entities WHERE run_id = ?
-            """,
-            [entity_run_id],
-        ).fetchall()
+        for row in included_surface_rows
     }
     route_by_entity = {
         entity_id: decision["route"]
@@ -182,57 +273,80 @@ def materialize_production_assets(
     if len({form_id for _, _, form_id in form_sources}) != len(form_sources):
         raise ValueError("A production form is emitted more than once")
 
+    form_ids = sorted({form_id for _, _, form_id in form_sources})
+    forms_by_id: dict[str, tuple[Any, Any, Any]] = {}
+    if form_ids:
+        placeholders = ", ".join("?" for _ in form_ids)
+        forms_by_id = {
+            str(row[0]): (row[1], row[2], row[3])
+            for row in store.connection.execute(
+                f"SELECT form_id, label, visual_facts, evidence_block_ids "
+                f"FROM forms WHERE run_id = ? AND form_id IN ({placeholders})",
+                [form_run_id, *form_ids],
+            ).fetchall()
+        }
+    script_facts_by_entity = _entity_script_facts_by_entity(
+        store, entity_run_id=entity_run_id,
+    )
+
+    # Normalize every included prop name once. RapidFuzz scans the remaining
+    # candidates in its C implementation; exact substrings retain their legacy
+    # short-name semantics even if the fuzzy score would fall below 85.
+    prop_name_rows: list[tuple[str, str]] = []
+    for other_entity_id, other in included_surfaces.items():
+        if route_by_entity.get(other_entity_id) != "prop":
+            continue
+        seen_names: set[str] = set()
+        for name in [other["canonicalSurface"], *other["aliases"]]:
+            normalized = normalize_surface(name)
+            if normalized and normalized not in seen_names:
+                seen_names.add(normalized)
+                prop_name_rows.append((str(other_entity_id), normalized))
+    prop_choices = [name for _, name in prop_name_rows]
+
     assets: list[dict[str, Any]] = []
     for canonical_entity_id, source_entity_id, form_id in form_sources:
         canonical = included_surfaces[canonical_entity_id]
-        form = store.connection.execute(
-            """
-            SELECT label, visual_facts, evidence_block_ids
-            FROM forms WHERE run_id = ? AND form_id = ?
-            """,
-            [form_run_id, form_id],
-        ).fetchone()
+        form = forms_by_id.get(str(form_id))
         if form is None:
             raise ValueError(f"Unknown production form: {form_id}")
         visual_facts = json.loads(form[1]) if isinstance(form[1], str) else (form[1] or [])
-        script_facts = _entity_script_facts(
-            store,
-            entity_run_id=entity_run_id,
-            entity_id=canonical_entity_id,
-        )
+        script_facts = list(script_facts_by_entity.get(canonical_entity_id, []))
         if source_entity_id != canonical_entity_id:
-            script_facts.extend(_entity_script_facts(
-                store,
-                entity_run_id=entity_run_id,
-                entity_id=source_entity_id,
-            ))
+            script_facts.extend(script_facts_by_entity.get(source_entity_id, []))
         world_constraints = [
             fact for fact in script_facts if fact["kind"] == "world"
         ]
-        related_production_assets = []
         fact_text = " ".join(
             str(fact.get("statement", "")) for fact in visual_facts
         )
         normalized_fact_text = normalize_surface(fact_text)
+        related_entity_ids = {
+            entity_id for entity_id, normalized in prop_name_rows
+            if entity_id != canonical_entity_id
+            and len(normalized) >= 2
+            and normalized in normalized_fact_text
+        }
+        if prop_choices and normalized_fact_text:
+            for _, _score, choice_index in process.extract(
+                normalized_fact_text,
+                prop_choices,
+                scorer=fuzz.WRatio,
+                score_cutoff=85,
+                limit=None,
+            ):
+                entity_id = prop_name_rows[int(choice_index)][0]
+                if entity_id != canonical_entity_id:
+                    related_entity_ids.add(entity_id)
+        related_production_assets = []
         for other_entity_id, other in included_surfaces.items():
-            if other_entity_id == canonical_entity_id or route_by_entity.get(other_entity_id) != "prop":
+            if other_entity_id not in related_entity_ids:
                 continue
-            candidates = [other["canonicalSurface"], *other["aliases"]]
-            best = max(
-                (fuzz.WRatio(normalize_surface(name), normalized_fact_text) for name in candidates),
-                default=0,
-            )
-            exact_mention = any(
-                normalize_surface(name) in normalized_fact_text
-                for name in candidates
-                if len(normalize_surface(name)) >= 2
-            )
-            if exact_mention or best >= 85:
-                related_production_assets.append({
-                    "entityId": other_entity_id,
-                    "canonicalSurface": other["canonicalSurface"],
-                    "relation": "explicit_visual_element",
-                })
+            related_production_assets.append({
+                "entityId": other_entity_id,
+                "canonicalSurface": other["canonicalSurface"],
+                "relation": "explicit_visual_element",
+            })
         identity_facts = [
             fact for fact in script_facts if fact["kind"] in {"identity", "relation"}
         ]
