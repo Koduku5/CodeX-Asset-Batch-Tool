@@ -10,6 +10,8 @@ import {
   makeImagegenPromptEvidence,
   readImagegenPromptEvidence,
   removeImagegenPromptEvidence,
+  outputReferencesSavedPath,
+  submittedPromptFromExecInput,
   writeImagegenPromptEvidence,
 } from "../engine/scripts/lib/imagegen-prompt-evidence.mjs";
 import { sha256 } from "../engine/scripts/lib/pipeline_runtime.mjs";
@@ -81,6 +83,62 @@ test("collects revised_prompt from the exact session call and binds the generate
     }),
     /输出 PNG 不一致/u,
   );
+});
+
+test("collects the submitted prompt from the current exec-wrapped ImageGen tool log", async (t) => {
+  const source = await fixture({ revisedPrompt: "unused legacy prompt" });
+  t.after(() => rm(source.root, { recursive: true, force: true }));
+  const submittedPrompt = "当前 Codex exec 包装调用的精确提示词\n保留换行";
+  const outerCallId = "call_live_imagegen_wrapper";
+  const call = {
+    timestamp: "2026-08-12T01:02:02.000Z",
+    type: "response_item",
+    payload: {
+      type: "custom_tool_call",
+      name: "exec",
+      call_id: outerCallId,
+      input: `const result = await tools.image_gen__imagegen({prompt:\`${submittedPrompt}\`}); generatedImage(result);`,
+    },
+  };
+  const output = {
+    timestamp: "2026-08-12T01:02:03.000Z",
+    type: "response_item",
+    payload: {
+      type: "custom_tool_call_output",
+      call_id: outerCallId,
+      output: [{
+        type: "input_text",
+        text: `Warning: truncated output {"image_url":"data:image/png;base64,...","output_hint":${JSON.stringify(`Generated image saved as ${source.imagePath}`)}}`,
+      }],
+    },
+  };
+  assert.equal(submittedPromptFromExecInput(call.payload.input), submittedPrompt);
+  assert.equal(outputReferencesSavedPath(output.payload.output[0].text, source.imagePath), true);
+  await writeFile(source.logPath, `${JSON.stringify(call)}\n${JSON.stringify(output)}\n`);
+  const evidence = await collectImagegenPromptEvidence({
+    generatedImagePath: source.imagePath,
+    generatedImageRoot: source.generatedImageRoot,
+    sessionRoots: [source.sessionRoot],
+    claimType: "generation",
+    claimId: "角色:CHAR-001-EP1",
+    nonce: NONCE,
+  });
+  assert.equal(evidence.revisedPrompt, submittedPrompt);
+  assert.equal(evidence.callId, CALL_ID);
+  assert.equal(evidence.eventTimestamp, output.timestamp);
+});
+
+test("exec-wrapped evidence rejects dynamic prompts, multiple calls and unrelated outputs", () => {
+  assert.equal(submittedPromptFromExecInput(
+    "const x = 'dynamic'; await tools.image_gen__imagegen({prompt:`prefix ${x}`});",
+  ), null);
+  assert.equal(submittedPromptFromExecInput(
+    "await tools.image_gen__imagegen({prompt:`one`}); await tools.image_gen__imagegen({prompt:`two`});",
+  ), null);
+  assert.equal(outputReferencesSavedPath(
+    '{"image_url":"data:image/png;base64,...","output_hint":"saved elsewhere.png"}',
+    "C:\\expected\\image.png",
+  ), false);
 });
 
 test("rejects a log event whose saved_path does not equal the supplied ImageGen result", async (t) => {

@@ -54,11 +54,12 @@ test('only production Skills are registered and fingerprinted', async () => {
 });
 
 test('ImageGen orchestration protocol is hidden behind one explicit native Skill', async () => {
-  const [skill, ticket, supervisor, worker, metadata] = await Promise.all([
+  const [skill, ticket, supervisor, worker, validator, metadata] = await Promise.all([
     readSkill('ka-imagegen-orchestrator'),
     readSkill('ka-imagegen-orchestrator', path.join('references', 'ticket-contract.md')),
     readSkill('ka-imagegen-orchestrator', path.join('references', 'supervisor.md')),
     readSkill('ka-imagegen-orchestrator', path.join('references', 'worker.md')),
+    readSkill('ka-imagegen-orchestrator', path.join('scripts', 'validate-ticket.ps1')),
     readSkill('ka-imagegen-orchestrator', path.join('agents', 'openai.yaml'))
   ]);
   for (const reference of [
@@ -69,6 +70,9 @@ test('ImageGen orchestration protocol is hidden behind one explicit native Skill
   assert.match(ticket, /项目调度会话/u);
   assert.match(ticket, /文件字节数必须大于 0 且不超过 65,536 字节/u);
   assert.match(ticket, /没有执行文件检查时禁止返回 `INVALID_TICKET`/u);
+  assert.match(ticket, /禁止临场重写、翻译或简化校验逻辑/u);
+  assert.match(validator, /Test-JsonInteger/u);
+  assert.match(validator, /Compare-Object/u);
   assert.match(supervisor, /固定当前任务/u);
   assert.match(supervisor, /KA_IMAGEGEN_WORKER_CONTINUE/u);
   assert.match(supervisor, /不得退化为 projectless 任务/u);

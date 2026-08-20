@@ -2,6 +2,17 @@ import { randomUUID } from 'node:crypto';
 
 import { builtinGenerationPublicStatus } from './builtin-generation/public-status.mjs';
 import {
+  ATTENTION_HANDOFF_REASONS,
+  isActiveTask,
+  isClassificationTask,
+  isTime,
+  PERMANENT_ERROR_CODES,
+  PREPARATION_REQUIRED_REASONS,
+  RECOVERABLE_HANDOFF_REASONS,
+  safeSupervisorMessage,
+  TERMINAL_PHASES
+} from './builtin-generation/supervisor-policy.mjs';
+import {
   createBuiltinGenerationSupervisorStore,
   createProjectSerialExecutor
 } from './builtin-generation/supervisor-store.mjs';
@@ -12,36 +23,6 @@ import {
   nextRetryTime,
   updateBuiltinGenerationRun
 } from './builtin-generation/supervisor-state.mjs';
-
-const ACTIVE_TASK_STATUSES = new Set(['queued', 'running', 'pausing']);
-const TERMINAL_PHASES = new Set(['completed', 'cancelled']);
-const RECOVERABLE_HANDOFF_REASONS = new Set(['HANDOFF_PENDING', 'ACTIVE_STATE_UNOWNED']);
-const PREPARATION_REQUIRED_REASONS = new Set([
-  'QUEUE_NOT_BUILT',
-  'QUEUE_EMPTY',
-  'QUEUE_PREPARATION_REQUIRED',
-  'PRESET_NOT_CONFIGURED',
-  'BATCH_NOT_ATTACHED',
-  'BATCH_OUT_OF_SYNC',
-  'PROGRESS_NOT_READY',
-  'QUEUE_CANCELLED'
-]);
-const PERMANENT_ERROR_CODES = new Set([
-  'INVALID_PROJECT_ID',
-  'PROJECT_ROOT_UNSAFE',
-  'PROJECT_STORAGE_UNSAFE',
-  'STATE_INVALID',
-  'BUILTIN_PRESET_INVALID',
-  'BUILTIN_PRESET_REQUIRED',
-  'INVALID_BATCH_REQUEST',
-  'NO_SELECTED_ITEMS',
-  'QUEUE_MODE_UNSUPPORTED',
-  'PROMPT_CATALOG_INVALID',
-  'CLASSIFICATION_CACHE_UNSAFE',
-  'SUPERVISOR_STATE_UNSAFE',
-  'SUPERVISOR_STATE_INVALID'
-]);
-const ATTENTION_HANDOFF_REASONS = new Set(['NO_SELECTED_ITEMS', 'QUEUE_MODE_UNSUPPORTED']);
 
 export class BuiltinGenerationSupervisorError extends Error {
   constructor(code, message, { status = 409, cause = null } = {}) {
@@ -55,14 +36,6 @@ export class BuiltinGenerationSupervisorError extends Error {
 const fail = (code, message, options) => {
   throw new BuiltinGenerationSupervisorError(code, message, options);
 };
-const isTime = (value) => typeof value === 'string' && Number.isFinite(Date.parse(value));
-const isActiveTask = (task) => ACTIVE_TASK_STATUSES.has(String(task?.status ?? ''));
-const isClassificationTask = (task) => String(task?.action ?? '') === 'classify-prompt-branches';
-const safeMessage = (error, fallback) => String(error?.message || fallback)
-  .replace(/[\u0000-\u001f\u007f]/gu, ' ')
-  .trim()
-  .slice(0, 500);
-
 export function createBuiltinGenerationSupervisor({
   resolveProjectRoot,
   scanProjects,
@@ -76,7 +49,11 @@ export function createBuiltinGenerationSupervisor({
   random = Math.random,
   retryBaseMs = 5_000,
   retryMaxMs = 120_000,
-  handoffPendingMs = 30_000
+  // A newly submitted Codex desktop turn can spend several minutes loading
+  // its project skill and starting the first ImageGen worker.  Reclaiming the
+  // prepared execution after 30 seconds invalidates the ticket while that
+  // legitimate turn is still booting and creates an endless redispatch loop.
+  handoffPendingMs = 10 * 60_000
 } = {}) {
   if (typeof resolveProjectRoot !== 'function' || typeof scanProjects !== 'function') {
     throw new TypeError('project resolution dependencies are required');
@@ -131,7 +108,7 @@ export function createBuiltinGenerationSupervisor({
         maxMs: retryMaxMs,
         random
       }),
-      lastError: safeMessage(error, '任务暂时未能继续'),
+      lastError: safeSupervisorMessage(error, '任务暂时未能继续'),
       dispatchAttemptId: null,
       dispatchStartedAt: null
     }, currentTime.toISOString());
@@ -143,7 +120,7 @@ export function createBuiltinGenerationSupervisor({
     const current = updateBuiltinGenerationRun(run, {
       phase: 'attention-required',
       nextRetryAt: null,
-      lastError: safeMessage(error, '任务需要人工处理')
+      lastError: safeSupervisorMessage(error, '任务需要人工处理')
     }, now().toISOString());
     await writeRun(projectId, current);
     return current;
@@ -250,8 +227,9 @@ export function createBuiltinGenerationSupervisor({
     }
 
     const trackedTask = taskForRun(projectId, run);
-    const preparedByCurrentRun = run.mode !== 'reclassify-selected'
-      || trackedTask?.status === 'succeeded';
+    const preparedByCurrentRun = run.classificationTaskId
+      ? trackedTask?.status === 'succeeded'
+      : run.mode !== 'reclassify-selected';
     if (preparedByCurrentRun && handoff.status === 'completed') {
       await save({ phase: 'completed', nextRetryAt: null, lastError: '' });
       return publicStatus(projectId, run, handoff, preset);
@@ -297,8 +275,16 @@ export function createBuiltinGenerationSupervisor({
       return publicStatus(projectId, run, handoff, preset);
     }
     if (task?.status === 'succeeded') {
-      if (PREPARATION_REQUIRED_REASONS.has(handoff.reasonCode)
-        || ATTENTION_HANDOFF_REASONS.has(handoff.reasonCode)) {
+      if (PREPARATION_REQUIRED_REASONS.has(handoff.reasonCode)) {
+        if (!due(run)) return publicStatus(projectId, run, handoff, preset);
+        run = await scheduleRetry(
+          projectId,
+          run,
+          new Error(handoff.message || '分类结果正在完成最终队列落账')
+        );
+        return publicStatus(projectId, run, handoff, preset);
+      }
+      if (ATTENTION_HANDOFF_REASONS.has(handoff.reasonCode)) {
         return publicStatus(projectId, await markAttention(
           projectId,
           run,

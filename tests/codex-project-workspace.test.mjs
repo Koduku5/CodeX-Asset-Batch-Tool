@@ -26,6 +26,7 @@ test('ImageGen sessions share one project-named Codex workspace with an isolated
   assert.deepEqual((await readdir(path.join(skillRoot, 'references'))).sort(), [
     'gallery-worker.md', 'supervisor.md', 'ticket-contract.md', 'worker.md'
   ]);
+  assert.deepEqual(await readdir(path.join(skillRoot, 'scripts')), ['validate-ticket.ps1']);
   const marker = JSON.parse(await readFile(path.join(workspace, '.ka-imagegen-project.json'), 'utf8'));
   assert.equal(marker.projectId, 'project-a');
   assert.equal(marker.projectName, '雾都档案');
@@ -37,5 +38,5 @@ test('ImageGen sessions share one project-named Codex workspace with an isolated
     projectRoot
   });
   assert.equal(refreshed, workspace);
-  assert.deepEqual((await readdir(skillRoot)).sort(), ['SKILL.md', 'agents', 'references']);
+  assert.deepEqual((await readdir(skillRoot)).sort(), ['SKILL.md', 'agents', 'references', 'scripts']);
 });

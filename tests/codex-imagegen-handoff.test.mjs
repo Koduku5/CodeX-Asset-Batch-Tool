@@ -115,6 +115,7 @@ test('v5 handoff creates a compact Skill ticket without exposing the worker prot
   assert.equal(handoff.workingDirectory, await realpath(path.resolve('skills')));
   const prefix = '$ka-imagegen-orchestrator supervisor --ticket ';
   assert.equal(handoff.handoffText.startsWith(prefix), true);
+  assert.equal(handoff.handoffText.includes('\\\\'), false);
   assert.doesNotMatch(
     handoff.handoffText,
     /KA_IMAGEGEN_WORKER_PAYLOAD|imagegen_worker|complete-and-next|fail-and-next|雾都档案|PRIVATE/u

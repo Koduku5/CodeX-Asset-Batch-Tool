@@ -109,6 +109,7 @@ const fixture = async ({
     imagegenHandoffService,
     taskRunner,
     createUuid: () => `${String(++uuid).padStart(8, '0')}-0000-0000-0000-000000000000`,
+    random: () => 0.5,
     now: () => new Date(clock)
   });
   const supervisor = createSupervisor();
@@ -163,6 +164,51 @@ test('one start intent classifies, dispatches and reaches a non-reusable termina
   }));
   assert.equal((await f.supervisor.getStatus({ projectId: 'project-a' })).phase, 'completed');
   assert.deepEqual(await f.supervisor.listPendingActions(), []);
+});
+
+test('an in-flight reuse-or-build classification cannot inherit an old queue terminal state', async (t) => {
+  const f = await fixture();
+  t.after(() => rm(f.root, { recursive: true, force: true }));
+  let status = await f.supervisor.start({
+    projectId: 'project-a',
+    mode: 'reuse-or-build',
+    expectedPresetConfirmedAt: f.preset.confirmedAt
+  });
+  assert.equal(status.phase, 'classifying');
+
+  f.setHandoff(handoff('completed', 'QUEUE_TERMINAL', {
+    counts: counts({ pending: 0, completed: 2 })
+  }));
+  status = await f.supervisor.getStatus({ projectId: 'project-a' });
+  assert.equal(status.phase, 'classifying');
+
+  f.tasks[0].status = 'succeeded';
+  f.setHandoff(handoff('ready', 'READY'));
+  status = await f.supervisor.getStatus({ projectId: 'project-a' });
+  assert.equal(status.phase, 'queue-ready');
+});
+
+test('a succeeded classification treats delayed queue visibility as recoverable', async (t) => {
+  const f = await fixture();
+  t.after(() => rm(f.root, { recursive: true, force: true }));
+  await f.supervisor.start({
+    projectId: 'project-a',
+    mode: 'reuse-or-build',
+    expectedPresetConfirmedAt: f.preset.confirmedAt
+  });
+
+  f.tasks[0].status = 'succeeded';
+  let status = await f.supervisor.getStatus({ projectId: 'project-a' });
+  assert.equal(status.phase, 'recovering');
+  assert.equal(status.retry.attempt, 1);
+  assert.notEqual(status.phase, 'attention-required');
+
+  status = await f.supervisor.getStatus({ projectId: 'project-a' });
+  assert.equal(status.retry.attempt, 1);
+  f.advance(5_000);
+  f.setHandoff(handoff('ready', 'READY'));
+  status = await f.supervisor.getStatus({ projectId: 'project-a' });
+  assert.equal(status.phase, 'queue-ready');
 });
 
 test('reclassification drains active claims and invalidates selected cache exactly once', async (t) => {
@@ -250,6 +296,10 @@ test('a missing worker claim is reclaimed after the handoff window and then back
   });
   assert.equal(status.phase, 'dispatching');
   f.advance(30_001);
+  status = await f.supervisor.getStatus({ projectId: 'project-a' });
+  assert.equal(status.phase, 'dispatching');
+  assert.equal(f.stats().cancels, 0);
+  f.advance(9 * 60_000 + 30_000);
   status = await f.supervisor.getStatus({ projectId: 'project-a' });
   assert.equal(status.phase, 'recovering');
   assert.equal(status.retry.attempt, 1);

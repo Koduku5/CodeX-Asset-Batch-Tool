@@ -24,22 +24,25 @@ const ORCHESTRATOR_FILES = Object.freeze([
   'references/ticket-contract.md',
   'references/supervisor.md',
   'references/worker.md',
-  'references/gallery-worker.md'
+  'references/gallery-worker.md',
+  'scripts/validate-ticket.ps1'
 ]);
 
 class BundleShapeError extends Error {}
 
 const hashBundle = async (root) => {
-  const [rootEntries, agentEntries, referenceEntries] = await Promise.all([
+  const [rootEntries, agentEntries, referenceEntries, scriptEntries] = await Promise.all([
     readdir(root),
     readdir(join(root, 'agents')),
-    readdir(join(root, 'references'))
+    readdir(join(root, 'references')),
+    readdir(join(root, 'scripts'))
   ]);
-  if (rootEntries.sort().join('\0') !== ['SKILL.md', 'agents', 'references'].sort().join('\0')
+  if (rootEntries.sort().join('\0') !== ['SKILL.md', 'agents', 'references', 'scripts'].sort().join('\0')
     || agentEntries.sort().join('\0') !== 'openai.yaml'
     || referenceEntries.sort().join('\0') !== [
       'gallery-worker.md', 'supervisor.md', 'ticket-contract.md', 'worker.md'
-    ].join('\0')) {
+    ].join('\0')
+    || scriptEntries.sort().join('\0') !== 'validate-ticket.ps1') {
     throw new BundleShapeError('ImageGen orchestrator bundle contains unexpected entries');
   }
   const hash = createHash('sha256');
@@ -58,7 +61,8 @@ const hashBundle = async (root) => {
 const copyBundle = async (sourceRoot, targetRoot) => {
   await Promise.all([
     mkdir(join(targetRoot, 'agents'), { recursive: true }),
-    mkdir(join(targetRoot, 'references'), { recursive: true })
+    mkdir(join(targetRoot, 'references'), { recursive: true }),
+    mkdir(join(targetRoot, 'scripts'), { recursive: true })
   ]);
   for (const relativePath of ORCHESTRATOR_FILES) {
     await copyFile(
