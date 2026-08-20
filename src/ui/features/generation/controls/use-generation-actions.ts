@@ -7,6 +7,7 @@ import {
   generationBatchAdapter,
   generationCatalogAdapter,
   generationImagegenAdapter,
+  generationProjectAdapter,
 } from "@/features/generation/generation-adapters"
 import { buildBuiltinBatchConfiguration } from "@/features/generation/configuration/batch-configuration.mjs"
 import type { GenerationConfigurationController } from "@/features/generation/configuration/use-generation-configuration"
@@ -42,6 +43,7 @@ export function useGenerationActions({ activeTask, configuration, imagegenStatus
   const { dispatch, stateRef } = configuration
   const [configurationBusy, setConfigurationBusy] = React.useState(false)
   const [queueBusy, setQueueBusy] = React.useState(false)
+  const [classificationStopBusy, setClassificationStopBusy] = React.useState(false)
   const [handoffBusy, setHandoffBusy] = React.useState(false)
   const saveInFlightRef = React.useRef(false)
   const queueInFlightRef = React.useRef(false)
@@ -189,6 +191,19 @@ export function useGenerationActions({ activeTask, configuration, imagegenStatus
     return false
   }, [imagegenStatus, notify, stateRef])
 
+  const dispatchReadyHandoff = React.useCallback(async () => {
+    if (!projectId) return false
+    const prepared = await generationImagegenAdapter.prepare({ projectId })
+    notify(prepared.sessionDispatched
+      ? "已创建 Codex 出图任务并自动发送交接指令"
+      : prepared.codexOpened
+        ? "自动发送未成功；交接指令仍在剪贴板中，也可以点击“重新尝试接管”"
+        : "未能打开 Codex；交接指令仍在剪贴板中，也可以点击“重新尝试接管”",
+    prepared.sessionDispatched ? "good" : "warning")
+    await imagegenStatus.refresh()
+    return prepared.sessionDispatched
+  }, [imagegenStatus, notify, projectId])
+
   const prepareImagegen = React.useCallback(async () => {
     const snapshot = stateRef.current
     if (!projectId || snapshot.projectId !== projectId || handoffInFlightRef.current) return
@@ -207,21 +222,59 @@ export function useGenerationActions({ activeTask, configuration, imagegenStatus
         return
       }
       // Start and resume intentionally share the existing prepare protocol.
-      const prepared = await generationImagegenAdapter.prepare({ projectId })
-      notify(prepared.sessionDispatched
-        ? "已按当前类别创建 Codex 出图任务并发送交接指令"
-        : prepared.codexOpened
-          ? "自动派发未完成；交接指令已复制，请在已打开的 Codex 新任务中粘贴"
-          : "自动派发未完成；交接指令已复制，请手动打开 Codex 并粘贴",
-      prepared.sessionDispatched ? "good" : "warning")
-      await imagegenStatus.refresh()
+      await dispatchReadyHandoff()
     } catch (error) {
       notify(safeMessage(error, "当前类别队列未就绪，未派发 ImageGen"), "warning")
     } finally {
       handoffInFlightRef.current = false
       setHandoffBusy(false)
     }
-  }, [imagegenStatus, notify, projectId, stateRef, waitForReady])
+  }, [dispatchReadyHandoff, notify, projectId, stateRef, waitForReady])
+
+  const retryImagegenHandoff = React.useCallback(async () => {
+    if (!projectId || stateRef.current.projectId !== projectId || handoffInFlightRef.current) return false
+    handoffInFlightRef.current = true
+    setHandoffBusy(true)
+    try {
+      const current = await imagegenStatus.refresh()
+      if (current?.reasonCode !== "HANDOFF_PENDING") {
+        notify("当前派发状态已经变化，请按最新队列状态继续", "warning")
+        return false
+      }
+      await generationImagegenAdapter.cancel({ projectId })
+      const ready = await imagegenStatus.refresh()
+      if (ready?.status !== "ready") {
+        notify("旧交接已安全撤销，但队列尚未恢复就绪；请按最新状态重试", "warning")
+        return false
+      }
+      return await dispatchReadyHandoff()
+    } catch (error) {
+      notify(safeMessage(error, "重新尝试 Codex 接管失败；队列与已完成资产均未重建"), "error")
+      return false
+    } finally {
+      handoffInFlightRef.current = false
+      setHandoffBusy(false)
+    }
+  }, [dispatchReadyHandoff, imagegenStatus, notify, projectId, stateRef])
+
+  const stopClassification = React.useCallback(async () => {
+    const task = activeTaskRef.current
+    const taskId = String(task?.taskId ?? "").trim()
+    if (!projectId || stateRef.current.projectId !== projectId || !taskId
+      || !preparationTaskIsActive(task) || classificationStopBusy) return false
+    setClassificationStopBusy(true)
+    try {
+      await generationProjectAdapter.pauseTask({ projectId, taskId })
+      setPendingPreparation(null)
+      notify("停止请求已发送；后台正在回滚原队列，已完成的分类断点会保留", "warning")
+      return true
+    } catch (error) {
+      notify(safeMessage(error, "停止提示词分支判断失败"), "error")
+      return false
+    } finally {
+      setClassificationStopBusy(false)
+    }
+  }, [classificationStopBusy, notify, projectId, stateRef])
 
   const runHandoffCommand = React.useCallback(async (command: "pause" | "cancel") => {
     if (!projectId || stateRef.current.projectId !== projectId || handoffInFlightRef.current) return
@@ -231,7 +284,7 @@ export function useGenerationActions({ activeTask, configuration, imagegenStatus
       await generationImagegenAdapter[command]({ projectId })
       notify(command === "pause"
         ? "已暂停本次内置出图派发；已完成图片和剩余队列均已保留"
-        : "已取消本次内置出图派发；已完成图片保留，现在可以重新保存并按当前类别建队", "warning")
+        : "已取消本次内置出图派发；已完成图片和剩余队列均已保留，现在可以直接继续出图", "warning")
       await imagegenStatus.refresh()
     } catch (error) {
       notify(safeMessage(error, command === "pause" ? "内置出图暂停失败" : "内置出图取消失败"), "error")
@@ -243,14 +296,17 @@ export function useGenerationActions({ activeTask, configuration, imagegenStatus
 
   return {
     cancelImagegen: () => runHandoffCommand("cancel"),
+    classificationStopBusy,
     configurationBusy,
     handoffBusy,
     pauseImagegen: () => runHandoffCommand("pause"),
     prepareImagegen,
+    retryImagegenHandoff,
     queueBusy: queueBusy || classificationBusy,
     reclassifyAndBuildFinalQueue: () => saveAndRunQueueAction(true),
     saveAndUpdateFinalQueue: () => saveAndRunQueueAction(false),
     saveBatch,
+    stopClassification,
   }
 }
 

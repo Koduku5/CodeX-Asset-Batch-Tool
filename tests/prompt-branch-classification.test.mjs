@@ -16,7 +16,8 @@ import test from 'node:test';
 
 import {
   createPromptBranchClassificationSession,
-  PromptBranchClassificationError
+  PromptBranchClassificationError,
+  runFixedBuildQueue
 } from '../src/server/prompt-branch-classification.mjs';
 import { prepareClassificationOperation } from '../src/server/prompt-branch-classification/recovery.mjs';
 import { runWithProjectExecutionContext } from '../engine/scripts/lib/pipeline_runtime.mjs';
@@ -126,7 +127,12 @@ const makeModule = ({
   }
 });
 
-const makeBuildQueue = ({ baseQueue, failFinal = false, mutateProgress = true } = {}) => {
+const makeBuildQueue = ({
+  baseQueue,
+  failFinal = false,
+  inspectFinalBaseline = null,
+  mutateProgress = true
+} = {}) => {
   let invocation = 0;
   return async ({ projectRoot }) => {
     invocation += 1;
@@ -136,6 +142,7 @@ const makeBuildQueue = ({ baseQueue, failFinal = false, mutateProgress = true } 
       return;
     }
     if (failFinal) throw new Error('formal final queue validation failed');
+    if (inspectFinalBaseline) await inspectFinalBaseline(projectRoot);
     const matching = await readJson(matchingPath(projectRoot));
     await writeJson(queuePath(projectRoot), {
       ...baseQueue,
@@ -154,6 +161,33 @@ const assertSessionArtifactsRemoved = async (root) => {
   assert.equal(names.some((name) => name.startsWith('.提示词分支分类')
     && name !== path.basename(checkpointPath(root))), false);
 };
+
+test('fixed queue builder binds the project Prompt Catalog into the child environment', async () => {
+  const projectRoot = path.resolve('D:/project-fixture');
+  const catalogPath = path.join(projectRoot, 'assets', '图片生成', 'prompts', 'catalog.json');
+  let childOptions;
+  await runWithProjectExecutionContext({
+    executionId: `execution-${'1'.repeat(32)}`,
+    owner: 'pipeline'
+  }, () => runFixedBuildQueue({
+    projectRoot,
+    nodeRunner: path.resolve('D:/software/scripts/commands/node.ps1'),
+    buildScript: path.resolve('D:/software/scripts/pipeline/build_image_queue.mjs'),
+    catalogPath,
+    signal: null,
+    spawnImpl(_executable, _arguments, options) {
+      childOptions = options;
+      const child = new EventEmitter();
+      child.stdout = { resume() {} };
+      child.stderr = { resume() {} };
+      queueMicrotask(() => child.emit('close', 0));
+      return child;
+    }
+  }));
+
+  assert.equal(childOptions.env.KA_PROJECT_PROMPT_CATALOG, catalogPath);
+  assert.equal(childOptions.env.KA_PROJECT_EXECUTION_ID, `execution-${'1'.repeat(32)}`);
+});
 
 const validatedSelection = (session, page, selectedConditionModuleIds) => session.validatePageResult(page, {
   completed: true,
@@ -352,6 +386,40 @@ test('classification commits strict matching and rebuilds the formal final queue
   const finalQueue = await readJson(queuePath(root));
   assert.deepEqual(finalQueue.items[0].selectedConditionModuleIds, [module.id]);
   await assertSessionArtifactsRemoved(root);
+});
+
+test('final classification rebuild reuses the transaction-start queue and progress baseline', async (context) => {
+  const root = await makeProjectRoot();
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const originalQueue = { version: 5, marker: 'original-final-queue' };
+  const originalProgress = {
+    version: 3,
+    routingFingerprint: 'previous-routing',
+    items: {
+      '场景:SCENE-001': { status: 'completed', backend: 'builtin', outputPath: '旧输出.png' }
+    }
+  };
+  await Promise.all([
+    writeJson(queuePath(root), originalQueue),
+    writeJson(progressPath(root), originalProgress)
+  ]);
+  let inspected = false;
+  const baseQueue = makeBaseQueue();
+  const session = await createPromptBranchClassificationSession(root, {
+    createToken: () => 'classification-progress-reuse-0001',
+    loadCatalog: async () => makeCatalogApi([]),
+    runBuildQueue: makeBuildQueue({
+      baseQueue,
+      inspectFinalBaseline: async (projectRoot) => {
+        inspected = true;
+        assert.deepEqual(await readJson(queuePath(projectRoot)), originalQueue);
+        assert.deepEqual(await readJson(progressPath(projectRoot)), originalProgress);
+      }
+    })
+  });
+
+  await session.commit([]);
+  assert.equal(inspected, true);
 });
 
 test('each semantic queue item is isolated in its own Agent request', async (context) => {

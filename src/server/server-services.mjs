@@ -244,7 +244,8 @@ export const createServerServices = (options = {}) => {
     resolveProjectRoot,
     beginProjectExecution: projectExecutionCoordinator.beginBuiltinImagegen,
     releaseProjectExecution: projectExecutionCoordinator.release,
-    softwareScriptsRoot: resolve(resolvedEngineRoot, 'scripts')
+    softwareScriptsRoot: resolve(resolvedEngineRoot, 'scripts'),
+    softwareSkillsRoot: resolvedSkillsRoot
   }) : null;
   const galleryService = softwareWorkspace ? createGalleryService({
     resolveProjectRoot,

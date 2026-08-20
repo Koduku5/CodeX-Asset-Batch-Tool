@@ -137,11 +137,19 @@ if ($Offline) { $npmCiArgs += '--offline' }
 if ($LASTEXITCODE -ne 0) { throw "sidecar production dependency install failed with exit code $LASTEXITCODE" }
 
 $nodeRoot = Join-Path $releaseRoot 'runtime\node'
-Copy-Item -LiteralPath $nodeSourceRoot -Destination $nodeRoot -Recurse -Force
+New-Item -ItemType Directory -Path $nodeRoot -Force | Out-Null
+Get-ChildItem -LiteralPath $nodeSourceRoot -Force |
+    Where-Object { $_.Name -ine 'node_modules' } |
+    ForEach-Object {
+        Copy-Item -LiteralPath $_.FullName -Destination $nodeRoot -Recurse -Force
+    }
 $pythonRoot = Join-Path $releaseRoot 'runtime\python'
 Copy-Item -LiteralPath $pythonSourceRoot -Destination $pythonRoot -Recurse -Force
 $runtimeNodeModules = Join-Path $nodeRoot 'node_modules'
 Copy-Item -LiteralPath $nodeModulesSourceRoot -Destination $runtimeNodeModules -Recurse -Force
+if (Test-Path -LiteralPath (Join-Path $runtimeNodeModules 'node_modules')) {
+    throw 'Packaged Node modules root must not contain a duplicate top-level node_modules directory.'
+}
 
 $runtimeContractSource = Join-Path $PSScriptRoot 'runtime-contract.json'
 $runtimeContractTarget = Join-Path $releaseRoot 'runtime\runtime-contract.json'
@@ -159,7 +167,7 @@ if ($LASTEXITCODE -ne 0 -or [version]$pythonVersionText -lt [version]'3.10') {
 }
 & (Join-Path $pythonRoot 'python.exe') -I -c "from importlib.metadata import version; import sys; expected=dict(item.split('==',1) for item in sys.argv[1:]); actual={name:version(name) for name in expected}; assert actual == expected,(actual,expected); print(' '.join(f'{name}={value}' for name,value in actual.items()))" @requiredPythonPackages | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "Bundled Python packages do not match the runtime contract: $($requiredPythonPackages -join ', ')" }
-& (Join-Path $nodeRoot 'node.exe') -e 'require.resolve(process.argv[1], { paths: [process.argv[2]] })' '@oai/artifact-tool' $runtimeNodeModules
+& (Join-Path $nodeRoot 'node.exe') -e 'require.resolve(process.argv[1], { paths: [process.argv[2]] })' '@oai/artifact-tool' $nodeRoot
 if ($LASTEXITCODE -ne 0) { throw 'Bundled node_modules cannot resolve @oai/artifact-tool.' }
 
 $runtimeManifest = [ordered]@{
@@ -235,6 +243,11 @@ $requiredFiles = @(
     'sidecar\skills\.agents\skills\ka-asset-visual-specs\references\extras-npcs.md',
     'sidecar\skills\.agents\skills\ka-asset-visual-specs\references\scenes.md',
     'sidecar\skills\.agents\skills\ka-asset-visual-specs\references\props.md',
+    'sidecar\skills\.agents\skills\ka-imagegen-orchestrator\SKILL.md',
+    'sidecar\skills\.agents\skills\ka-imagegen-orchestrator\agents\openai.yaml',
+    'sidecar\skills\.agents\skills\ka-imagegen-orchestrator\references\ticket-contract.md',
+    'sidecar\skills\.agents\skills\ka-imagegen-orchestrator\references\supervisor.md',
+    'sidecar\skills\.agents\skills\ka-imagegen-orchestrator\references\worker.md',
     'sidecar\skills\registry.json',
     'sidecar\dist\renderer\index.html',
     'sidecar\node_modules\@openai\codex-sdk\package.json',
@@ -272,6 +285,7 @@ $skillRegistry = Join-Path $sidecarRoot 'skills\registry.json'
 $episodeAssetSkill = Join-Path $sidecarRoot 'skills\.agents\skills\ka-episode-asset-analysis\SKILL.md'
 $worldOverviewSkill = Join-Path $sidecarRoot 'skills\.agents\skills\ka-world-overview-synthesis\SKILL.md'
 $assetVisualSpecSkill = Join-Path $sidecarRoot 'skills\.agents\skills\ka-asset-visual-specs\SKILL.md'
+$imagegenOrchestratorSkill = Join-Path $sidecarRoot 'skills\.agents\skills\ka-imagegen-orchestrator\SKILL.md'
 function Assert-PackagedSkillFingerprint {
     param([string]$SkillPath, [string]$SkillName, [string]$Entry, [string]$FailureMessage)
     & $releaseNode -e 'const fs=process.getBuiltinModule(process.argv[1]),c=process.getBuiltinModule(process.argv[2]);const r=JSON.parse(fs.readFileSync(process.argv[3],process.argv[5]));const s=fs.readFileSync(process.argv[4],process.argv[5]).replaceAll(String.fromCharCode(13,10),String.fromCharCode(10));const x=r.skills[process.argv[6]];if(!x||!Number.isSafeInteger(x.revision)||x.revision<1||x.entry!==process.argv[9]||c.createHash(process.argv[7]).update(s).digest(process.argv[8])!==x.sha256)process.exit(1)' 'node:fs' 'node:crypto' $skillRegistry $SkillPath 'utf8' $SkillName 'sha256' 'hex' $Entry
@@ -280,6 +294,7 @@ function Assert-PackagedSkillFingerprint {
 Assert-PackagedSkillFingerprint $episodeAssetSkill 'ka-episode-asset-analysis' '.agents/skills/ka-episode-asset-analysis/SKILL.md' 'Packaged native ka-episode-asset-analysis Skill fingerprint is invalid.'
 Assert-PackagedSkillFingerprint $worldOverviewSkill 'ka-world-overview-synthesis' '.agents/skills/ka-world-overview-synthesis/SKILL.md' 'Packaged native ka-world-overview-synthesis Skill fingerprint is invalid.'
 Assert-PackagedSkillFingerprint $assetVisualSpecSkill 'ka-asset-visual-specs' '.agents/skills/ka-asset-visual-specs/SKILL.md' 'Packaged native ka-asset-visual-specs Skill fingerprint is invalid.'
+Assert-PackagedSkillFingerprint $imagegenOrchestratorSkill 'ka-imagegen-orchestrator' '.agents/skills/ka-imagegen-orchestrator/SKILL.md' 'Packaged native ka-imagegen-orchestrator Skill fingerprint is invalid.'
 if ($files.Count -lt 100) {
     throw "Release file count is unexpectedly low: $($files.Count)"
 }

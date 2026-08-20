@@ -26,7 +26,7 @@ export const loadArtifactTool = async () => {
     let entry;
     try {
       entry = moduleRoot
-        ? require.resolve("@oai/artifact-tool", { paths: [moduleRoot] })
+        ? require.resolve("@oai/artifact-tool", { paths: [path.dirname(moduleRoot)] })
         : require.resolve("@oai/artifact-tool");
     } catch (error) {
       if (error?.code === "MODULE_NOT_FOUND") continue;

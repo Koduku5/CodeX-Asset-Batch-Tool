@@ -15,6 +15,11 @@
       "revision": 3,
       "entry": ".agents/skills/ka-asset-visual-specs/SKILL.md",
       "sha256": "f6cb457079484f2cc005dc7a01691f8274aaaffb77c252291b0659de85254a42"
+    },
+    "ka-imagegen-orchestrator": {
+      "revision": 1,
+      "entry": ".agents/skills/ka-imagegen-orchestrator/SKILL.md",
+      "sha256": "8f9c6a7210478173da83b311de982c9132f6fa2be8983271726b22415b6c7e55"
     }
   }
 }

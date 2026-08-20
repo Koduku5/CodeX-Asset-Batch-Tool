@@ -314,9 +314,9 @@ export function createDesktopRouteHandler(context) {
       if (!services.imagegenHandoffService) {
         throw new HttpError(503, 'IMAGEGEN_HANDOFF_UNAVAILABLE', '内置 ImageGen 交接服务尚未启用');
       }
-      let handoffText;
+      let handoff;
       try {
-        handoffText = await services.imagegenHandoffService.createNativeBridgeHandoffText({
+        handoff = await services.imagegenHandoffService.createNativeBridgeHandoff({
           projectId: handoffMatch[1]
         });
       } catch (error) {
@@ -324,7 +324,11 @@ export function createDesktopRouteHandler(context) {
       }
       sendJson(response, 200, {
         ok: true,
-        data: { projectId: handoffMatch[1], handoffText }
+        data: {
+          projectId: handoffMatch[1],
+          handoffText: handoff.handoffText,
+          workingDirectory: handoff.workingDirectory
+        }
       });
       return;
     }

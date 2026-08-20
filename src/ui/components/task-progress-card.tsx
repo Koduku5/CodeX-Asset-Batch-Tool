@@ -1,3 +1,4 @@
+import type { ReactNode } from "react"
 import { CheckCircle2, LoaderCircle, Pause, XCircle } from "lucide-react"
 
 import { Badge } from "@/components/ui/badge"
@@ -13,7 +14,11 @@ const iconForStatus = (status: string) => {
   return <LoaderCircle className="size-4 animate-spin text-primary" />
 }
 
-export function TaskProgressCard({ task, compact = false }: { task: JsonRecord | null; compact?: boolean }) {
+export function TaskProgressCard({ action, task, compact = false }: {
+  action?: ReactNode
+  task: JsonRecord | null
+  compact?: boolean
+}) {
   if (!task) return null
   const progress = deriveTaskProgress(task)
   const percentage = progress.done !== null && progress.total
@@ -35,6 +40,7 @@ export function TaskProgressCard({ task, compact = false }: { task: JsonRecord |
             </div>
             <p className="mt-1 truncate text-[11px] text-muted-foreground" aria-live="polite">{progress.message}</p>
           </div>
+          {action && <div className="shrink-0">{action}</div>}
         </div>
         {(progress.isActive || percentage !== null) && (
           <Progress value={percentage} aria-label={`${progress.actionLabel}进度`} className="h-1.5" />

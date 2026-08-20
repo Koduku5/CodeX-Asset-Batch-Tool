@@ -23,6 +23,7 @@ export function GenerationWorkspace({ active, activeTask, notify, projectId, pro
         onCancelImagegen={() => void actions.cancelImagegen()}
         onGenerationLimitChange={(value) => configuration.edit({ generationLimit: value })}
         onPauseImagegen={() => void actions.pauseImagegen()}
+        onRetryImagegen={() => void actions.retryImagegenHandoff()}
         onStyleChange={configuration.changeStyle}
         style={state.style}
       />

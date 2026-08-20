@@ -29,6 +29,7 @@ test('only production Skills are registered and fingerprinted', async () => {
   const expectedIds = [
     'ka-asset-visual-specs',
     'ka-episode-asset-analysis',
+    'ka-imagegen-orchestrator',
     'ka-world-overview-synthesis'
   ];
 
@@ -50,6 +51,25 @@ test('only production Skills are registered and fingerprinted', async () => {
     const metadata = await readSkill(skillId, path.join('agents', 'openai.yaml'));
     assert.match(metadata, new RegExp(`\\$${skillId}`, 'u'));
   }
+});
+
+test('ImageGen orchestration protocol is hidden behind one explicit native Skill', async () => {
+  const [skill, ticket, supervisor, worker, metadata] = await Promise.all([
+    readSkill('ka-imagegen-orchestrator'),
+    readSkill('ka-imagegen-orchestrator', path.join('references', 'ticket-contract.md')),
+    readSkill('ka-imagegen-orchestrator', path.join('references', 'supervisor.md')),
+    readSkill('ka-imagegen-orchestrator', path.join('references', 'worker.md')),
+    readSkill('ka-imagegen-orchestrator', path.join('agents', 'openai.yaml'))
+  ]);
+  for (const reference of ['ticket-contract.md', 'supervisor.md', 'worker.md']) {
+    assert.match(skill, new RegExp(`\\]\\(references/${reference}\\)`, 'u'));
+  }
+  assert.match(ticket, /项目调度会话/u);
+  assert.match(supervisor, /固定当前任务/u);
+  assert.match(supervisor, /KA_IMAGEGEN_WORKER_CONTINUE/u);
+  assert.match(worker, /每个 Codex turn 最多调用 6 次/u);
+  assert.match(worker, /失败登记成功前不得领取下一条/u);
+  assert.match(metadata, /allow_implicit_invocation: false/u);
 });
 
 test('Wire V2 observation rules are separated from production qualification', async () => {

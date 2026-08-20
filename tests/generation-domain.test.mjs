@@ -14,6 +14,7 @@ import {
 import {
   deriveGenerationCommandState,
   preparedSnapshotIsCurrent,
+  readyQueueCanRestorePreparedSnapshot,
 } from '../src/ui/features/generation/controls/generation-command-state.mjs';
 import {
   advancePendingPreparation,
@@ -137,15 +138,22 @@ test('custom-field hydration invalidates preparation only when persisted content
   assert.equal(repeated.draftRevision, changed.draftRevision);
 });
 
-test('generation command state distinguishes start, resume, active and orphan recovery', () => {
+test('generation command state distinguishes start, resume, pending handoff, active and orphan recovery', () => {
   const ready = deriveGenerationCommandState({ projectId: 'project-a', enabledSheetCount: 1, prepared: true, handoff: { status: 'ready', counts: { completed: 0 }, quota: { claimed: 0 } } });
   assert.equal(ready.primaryLabel, '开始内置出图');
   assert.equal(ready.primaryDisabled, false);
   const resume = deriveGenerationCommandState({ projectId: 'project-a', enabledSheetCount: 1, prepared: true, handoff: { status: 'ready', counts: { completed: 2 }, quota: { claimed: 2 } } });
   assert.equal(resume.primaryLabel, '继续内置出图');
+  const retry = deriveGenerationCommandState({ projectId: 'project-a', enabledSheetCount: 1, prepared: true, handoff: { status: 'ready', counts: { completed: 0, failed: 1, active: 0 }, quota: { claimed: 0 } } });
+  assert.equal(retry.primaryLabel, '继续内置出图');
   const active = deriveGenerationCommandState({ projectId: 'project-a', handoff: { status: 'active', activeBackend: 'builtin' } });
   assert.equal(active.showQueueControls, true);
   assert.equal(active.pauseDisabled, false);
+  const pending = deriveGenerationCommandState({ projectId: 'project-a', handoff: { status: 'blocked', reasonCode: 'HANDOFF_PENDING', activeBackend: 'builtin' } });
+  assert.equal(pending.handoffPending, true);
+  assert.equal(pending.showQueueControls, true);
+  assert.equal(pending.cancelDisabled, false);
+  assert.equal(pending.pauseDisabled, true);
   const orphaned = deriveGenerationCommandState({ projectId: 'project-a', handoff: { status: 'blocked', reasonCode: 'ACTIVE_STATE_UNOWNED' } });
   assert.equal(orphaned.recoverOrphaned, true);
   assert.equal(orphaned.cancelDisabled, false);
@@ -161,6 +169,32 @@ test('prepared snapshot guard rejects edits that happen while waiting for handof
     projectId: 'project-a', revision: 4, state: { ...preparedState, preparedRevision: null },
   }), false);
   assert.equal(preparedSnapshotIsCurrent({ projectId: 'project-b', revision: 4, state: preparedState }), false);
+});
+
+test('ready formal queue restores preparation only for an untouched matching hydrated draft', () => {
+  const state = {
+    projectId: 'project-a', userEditRevision: 0, generationLimit: '0', builtinConcurrency: '4',
+    enabledSheets: ['角色'],
+  };
+  const handoff = {
+    projectId: 'project-a', status: 'ready', reasonCode: 'READY', queueEstablished: true,
+    presetConfigured: true, enabledSheets: ['角色'], counts: { selected: 121, completed: 73 },
+    quota: { limit: 0 }, concurrency: { configured: 4 },
+  };
+  assert.equal(readyQueueCanRestorePreparedSnapshot({ configurationReady: true, handoff, state }), true);
+  const restored = generationDraftReducer({
+    ...state, draftRevision: 3, savedRevision: null, preparedRevision: null,
+  }, { type: 'PREPARE_CONFIRMED', projectId: 'project-a', revision: 3 });
+  const command = deriveGenerationCommandState({
+    projectId: 'project-a', enabledSheetCount: 1,
+    prepared: generationDraftIsPrepared(restored), handoff,
+  });
+  assert.equal(command.primaryLabel, '继续内置出图');
+  assert.equal(command.primaryDisabled, false);
+  assert.equal(readyQueueCanRestorePreparedSnapshot({ configurationReady: false, handoff, state }), false);
+  assert.equal(readyQueueCanRestorePreparedSnapshot({ configurationReady: true, handoff, state: { ...state, userEditRevision: 1 } }), false);
+  assert.equal(readyQueueCanRestorePreparedSnapshot({ configurationReady: true, handoff: { ...handoff, enabledSheets: ['场景'] }, state }), false);
+  assert.equal(readyQueueCanRestorePreparedSnapshot({ configurationReady: true, handoff: { ...handoff, quota: { limit: 5 } }, state }), false);
 });
 
 test('hidden active handoff retains trusted status after a transient failure and remains pollable', () => {

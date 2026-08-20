@@ -5,6 +5,7 @@ import { basename, isAbsolute, join, resolve } from 'node:path';
 import {
   DEFAULT_ASSET_VISUAL_SPEC_SKILL_PATH,
   DEFAULT_EPISODE_ASSET_SKILL_PATH,
+  DEFAULT_IMAGEGEN_ORCHESTRATOR_SKILL_PATH,
   DEFAULT_SOFTWARE_SKILLS_REGISTRY_PATH,
   DEFAULT_WORLD_OVERVIEW_SKILL_PATH
 } from '../software-skill-layout.mjs';
@@ -34,6 +35,9 @@ export const EPISODE_ASSET_REFERENCE_FILES = Object.freeze([
 export const ASSET_VISUAL_SPEC_REFERENCE_FILES = Object.freeze([
   'characters.md', 'creatures.md', 'extras-npcs.md', 'scenes.md', 'props.md'
 ]);
+export const IMAGEGEN_ORCHESTRATOR_REFERENCE_FILES = Object.freeze([
+  'ticket-contract.md', 'supervisor.md', 'worker.md'
+]);
 const BUNDLE_SPECS = Object.freeze([
   Object.freeze({
     id: 'ka-episode-asset-analysis', references: EPISODE_ASSET_REFERENCE_FILES
@@ -43,6 +47,9 @@ const BUNDLE_SPECS = Object.freeze([
   }),
   Object.freeze({
     id: 'ka-asset-visual-specs', references: ASSET_VISUAL_SPEC_REFERENCE_FILES
+  }),
+  Object.freeze({
+    id: 'ka-imagegen-orchestrator', references: IMAGEGEN_ORCHESTRATOR_REFERENCE_FILES
   })
 ]);
 const ASSET_ENGINE_BUNDLE_SPECS = Object.freeze([
@@ -54,6 +61,7 @@ export const SOFTWARE_SKILLS_REGISTRY_PATH = DEFAULT_SOFTWARE_SKILLS_REGISTRY_PA
 export const SOFTWARE_EPISODE_ASSET_SKILL_PATH = DEFAULT_EPISODE_ASSET_SKILL_PATH;
 export const SOFTWARE_WORLD_OVERVIEW_SKILL_PATH = DEFAULT_WORLD_OVERVIEW_SKILL_PATH;
 export const SOFTWARE_ASSET_VISUAL_SPEC_SKILL_PATH = DEFAULT_ASSET_VISUAL_SPEC_SKILL_PATH;
+export const SOFTWARE_IMAGEGEN_ORCHESTRATOR_SKILL_PATH = DEFAULT_IMAGEGEN_ORCHESTRATOR_SKILL_PATH;
 
 const sameFileSnapshot = (left, right) => left.dev === right.dev
   && left.ino === right.ino
@@ -211,6 +219,7 @@ export const inspectSoftwareSkills = async (registryPathInput) => {
     const episode = bundles.get('ka-episode-asset-analysis');
     const worldOverview = bundles.get('ka-world-overview-synthesis');
     const visualSpec = bundles.get('ka-asset-visual-specs');
+    const imagegenOrchestrator = bundles.get('ka-imagegen-orchestrator');
     const episodeReferences = Object.freeze(Object.fromEntries(
       EPISODE_ASSET_REFERENCE_FILES.map((filename, index) => [
         filename, episode.references[index].path
@@ -239,6 +248,7 @@ export const inspectSoftwareSkills = async (registryPathInput) => {
           visualSpec.references[index].path
         ])
       )),
+      imagegenOrchestratorSkillPath: imagegenOrchestrator.skill.path,
       fileIdentity: identityParts.join('|'),
       sha256: hash.digest('hex')
     });

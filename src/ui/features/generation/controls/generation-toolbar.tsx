@@ -1,4 +1,4 @@
-import { Pause, Square } from "lucide-react"
+import { Pause, RefreshCw, Square } from "lucide-react"
 
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -15,12 +15,13 @@ const formatCount = (value: unknown) => Number.isInteger(value) ? Number(value).
 
 type CommandState = {
   cancelDisabled: boolean
+  handoffPending: boolean
   pauseDisabled: boolean
   recoverOrphaned: boolean
   showQueueControls: boolean
 }
 
-export function GenerationToolbar({ backend, builtinConcurrency, commandState, generationLimit, handoff, onBackendChange, onBuiltinConcurrencyChange, onCancelImagegen, onGenerationLimitChange, onPauseImagegen, onStyleChange, style }: {
+export function GenerationToolbar({ backend, builtinConcurrency, commandState, generationLimit, handoff, onBackendChange, onBuiltinConcurrencyChange, onCancelImagegen, onGenerationLimitChange, onPauseImagegen, onRetryImagegen, onStyleChange, style }: {
   backend: string
   builtinConcurrency: string
   commandState: CommandState
@@ -31,6 +32,7 @@ export function GenerationToolbar({ backend, builtinConcurrency, commandState, g
   onCancelImagegen: () => void
   onGenerationLimitChange: (value: string) => void
   onPauseImagegen: () => void
+  onRetryImagegen: () => void
   onStyleChange: (value: string) => void
   style: string
 }) {
@@ -46,11 +48,12 @@ export function GenerationToolbar({ backend, builtinConcurrency, commandState, g
       <div className="flex min-w-0 flex-wrap items-center gap-2 rounded-md border bg-muted/20 px-3 py-2 text-xs">
         <span className="font-medium">队列状态</span>
         <StatusDot state={handoff?.status === "active" ? "active" : handoff?.status === "ready" ? "complete" : "waiting"} />
-        <span className="min-w-0 flex-1 truncate text-muted-foreground">{handoff?.message ?? "等待批次配置与队列"}</span>
+        <span className="min-w-0 flex-1 whitespace-normal text-muted-foreground">{handoff?.message ?? "等待批次配置与队列"}</span>
         <Badge variant="outline" className="shrink-0">{formatCount(handoff?.counts?.pending)} 待处理</Badge>
       </div>
       {commandState.showQueueControls && <div className="flex flex-wrap items-center justify-end gap-2" aria-label="内置出图队列控制">
-        {!commandState.recoverOrphaned && <Button variant="outline" size="sm" onClick={onPauseImagegen} disabled={commandState.pauseDisabled}><Pause />暂停出图</Button>}
+        {commandState.handoffPending && <Button variant="default" size="sm" onClick={onRetryImagegen} disabled={commandState.cancelDisabled}><RefreshCw />重新尝试接管</Button>}
+        {!commandState.recoverOrphaned && !commandState.handoffPending && <Button variant="outline" size="sm" onClick={onPauseImagegen} disabled={commandState.pauseDisabled}><Pause />暂停出图</Button>}
         <Button variant="destructive" size="sm" onClick={onCancelImagegen} disabled={commandState.cancelDisabled}><Square />{commandState.recoverOrphaned ? "回收卡住会话" : "取消本次派发"}</Button>
       </div>}
     </CardContent>

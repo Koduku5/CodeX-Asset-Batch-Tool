@@ -12,17 +12,27 @@ test('desktop ImageGen dispatch is isolated from the RPC bridge and confirms a r
   const bridge = await read('desktop/PromptStudio.Desktop/DesktopRpcBridge.cs');
   const contracts = await read('desktop/PromptStudio.Desktop/DesktopRpcBridge.Contracts.cs');
 
-  assert.match(bridge, /CodexDesktopTaskDispatcher\.DispatchAsync\(handoffText\)/u);
+  assert.match(bridge, /CodexDesktopTaskDispatcher\.DispatchAsync\(handoffText, workingDirectory\)/u);
+  assert.match(bridge, /Path\.IsPathFullyQualified\(workingDirectory\)/u);
   assert.match(bridge, /sessionDispatched = dispatch\.SessionDispatched/u);
   assert.match(bridge, /dispatchMode = dispatch\.DispatchMode/u);
   assert.doesNotMatch(bridge, /Process\.Start|System\.Windows\.Automation|codex:\/\//u);
   assert.doesNotMatch(contracts, /Process\.Start|System\.Windows\.Automation/u);
 
-  assert.match(dispatcher, /codex:\/\/threads\/new\?prompt=\{Uri\.EscapeDataString\(handoffText\)\}/u);
-  assert.match(dispatcher, /string\.Equals\(value, handoffText, StringComparison\.Ordinal\)/u);
+  assert.match(dispatcher, /deepLink = \$"codex:\/\/threads\/new\?prompt=\{Uri\.EscapeDataString\(handoffText\)\}"/u);
+  assert.match(dispatcher, /deepLink \+= \$"&path=\{Uri\.EscapeDataString\(workingDirectory\)\}"/u);
+  assert.match(dispatcher, /ComposerMatches\(edit, handoffText\)/u);
   assert.match(dispatcher, /ValuePattern\.Pattern/u);
+  assert.match(dispatcher, /TextPattern\.Pattern/u);
+  assert.match(dispatcher, /NormalizeAutomationText/u);
+  assert.match(dispatcher, /Replace\("\\r\\n", "\\n", StringComparison\.Ordinal\)/u);
+  assert.match(dispatcher, /TrimEnd\('\\n'\)/u);
   assert.match(dispatcher, /InvokePattern\.Pattern/u);
   assert.match(dispatcher, /WaitForSubmission/u);
+  assert.match(dispatcher, /"Send message"/u);
+  assert.match(dispatcher, /"发送消息"/u);
+  assert.match(dispatcher, /AutomationElement\.RootElement\.FindAll\([\s\S]*TreeScope\.Children/u);
+  assert.match(dispatcher, /processIds\.Contains\(window\.Current\.ProcessId\)/u);
   assert.match(dispatcher, /"codex-desktop-task"/u);
   assert.match(dispatcher, /"clipboard-fallback"/u);
   assert.doesNotMatch(dispatcher, /SendKeys|keybd_event|SetForegroundWindow/u);
@@ -36,7 +46,7 @@ test('each Codex UI Automation dispatch stays on its dedicated background MTA th
 
   assert.match(dispatcher, /CodexAutomationThread\.RunAsync\(/u);
   assert.match(dispatcher, /\.ConfigureAwait\(false\)/u);
-  assert.match(dispatcher, /ComposerTimeout = TimeSpan\.FromSeconds\(10\)/u);
+  assert.match(dispatcher, /ComposerTimeout = TimeSpan\.FromSeconds\(20\)/u);
   assert.match(dispatcher, /SubmissionTimeout = TimeSpan\.FromSeconds\(5\)/u);
   assert.match(dispatcher, /ComposerRetryDelay = TimeSpan\.FromMilliseconds\(250\)/u);
   assert.match(dispatcher, /SubmissionRetryDelay = TimeSpan\.FromMilliseconds\(100\)/u);

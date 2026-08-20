@@ -1,4 +1,4 @@
-import { Boxes, ImagePlus, Save, Sparkles, Trash2 } from "lucide-react"
+import { Boxes, ImagePlus, Sparkles, Trash2 } from "lucide-react"
 
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -23,7 +23,11 @@ export function BuiltinGenerationWorkspace({ activeTask, projectId, studio }: {
   const { actions, busy, commandState, configuration, references, setCustomFieldsBySheet, toggleSheet } = studio
   const { state } = configuration
   return <>
-    <GenerationProgress task={activeTask} />
+    <GenerationProgress
+      task={activeTask}
+      stopping={actions.classificationStopBusy}
+      onStop={() => void actions.stopClassification()}
+    />
     {configuration.unavailable && <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-destructive/35 bg-destructive/5 px-4 py-3 text-sm">
       <span>已保存的批次配置或自定义字段暂时无法读取。为避免用默认值覆盖现有数据，保存与队列操作已暂停。</span>
       <Button variant="outline" size="sm" onClick={configuration.retryLoad}>重试读取</Button>
@@ -72,9 +76,8 @@ export function BuiltinGenerationWorkspace({ activeTask, projectId, studio }: {
     </Card>
 
     <div className="sticky bottom-0 -mx-5 flex flex-wrap items-center justify-end gap-2 border-t bg-background px-5 py-4">
-      <Button variant="outline" onClick={() => void actions.saveBatch()} disabled={busy || !projectId || !state.enabledSheets.length}><Save />保存批次配置</Button>
       <Button variant="secondary" onClick={() => void actions.saveAndUpdateFinalQueue()} disabled={busy || !projectId}><Boxes />保存并准备所选类别</Button>
-      <Button variant="outline" onClick={() => void actions.reclassifyAndBuildFinalQueue()} disabled={busy || !projectId}><Boxes />重新判断所选类别</Button>
+      <Button variant="outline" onClick={() => void actions.reclassifyAndBuildFinalQueue()} disabled={busy || !projectId}><Boxes />重新判断并重建队列</Button>
       <Button onClick={() => void actions.prepareImagegen()} disabled={commandState.primaryDisabled}><Sparkles />{commandState.primaryLabel}</Button>
     </div>
   </>

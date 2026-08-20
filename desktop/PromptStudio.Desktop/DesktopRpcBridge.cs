@@ -1,3 +1,4 @@
+using System.IO;
 using System.Net.Http;
 using System.Text;
 using System.Text.Json;
@@ -185,13 +186,21 @@ internal sealed partial class DesktopRpcBridge : IDisposable
             || !data.TryGetProperty("projectId", out var responseProjectId)
             || responseProjectId.GetString() != projectId
             || !data.TryGetProperty("handoffText", out var textValue)
-            || textValue.ValueKind != JsonValueKind.String)
+            || textValue.ValueKind != JsonValueKind.String
+            || !data.TryGetProperty("workingDirectory", out var workingDirectoryValue)
+            || workingDirectoryValue.ValueKind != JsonValueKind.String)
             throw new RpcException(-32005, "内置 ImageGen 交接响应格式无效。");
         var handoffText = textValue.GetString() ?? string.Empty;
         if (handoffText.Length is < 1 or > 256 * 1024 || handoffText.IndexOf('\0') >= 0)
             throw new RpcException(-32005, "内置 ImageGen 交接内容无效。");
+        var workingDirectory = workingDirectoryValue.GetString() ?? string.Empty;
+        if (workingDirectory.Length is < 1 or > 32767
+            || workingDirectory.IndexOf('\0') >= 0
+            || !Path.IsPathFullyQualified(workingDirectory)
+            || !Directory.Exists(workingDirectory))
+            throw new RpcException(-32005, "内置 ImageGen 调度 Skill 目录无效。");
         Clipboard.SetText(handoffText, TextDataFormat.UnicodeText);
-        var dispatch = await CodexDesktopTaskDispatcher.DispatchAsync(handoffText);
+        var dispatch = await CodexDesktopTaskDispatcher.DispatchAsync(handoffText, workingDirectory);
         return new
         {
             projectId,

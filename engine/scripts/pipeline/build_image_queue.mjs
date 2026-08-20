@@ -36,6 +36,7 @@ import {
   buildPreservedProgressItems,
   countActiveCompatibleApiTasks,
 } from "../lib/image_queue_progress.mjs";
+import { recoverCompletedBuiltinProgressFromGallery } from "../lib/image_queue_gallery_recovery.mjs";
 import { requireCurrentValidationReceipt } from "../lib/validation_receipt.mjs";
 import { resolveScreenplayCacheRoot } from "../lib/screenplay-storage-layout.mjs";
 import { screenplayStoragePaths } from "../lib/project-storage-layout.mjs";
@@ -400,10 +401,17 @@ try {
       selectedBuiltinBatch,
       builtinDefinition,
     });
+    const galleryRecovery = referenceRedrawMode
+      ? { items: preservedItems, recoveredKeys: [], skippedInvalidReceipts: 0 }
+      : await recoverCompletedBuiltinProgressFromGallery({
+          skillRoot,
+          items,
+          progressItems: preservedItems,
+        });
     const progress = {
       version: 3,
       routingFingerprint,
-      items: preservedItems,
+      items: galleryRecovery.items,
     };
 
     await assertSafeOutputPath(skillRoot, imageOutputRoot);
@@ -446,7 +454,12 @@ try {
           skippedPending,
           operation: referenceRedrawMode ? "reference_redraw" : "generate",
           skippedMissingSources,
-          preservedProgress: Object.keys(preservedItems).length,
+          preservedProgress: Object.values(preservedItems)
+            .filter((state) => ["generating", "completed", "failed"].includes(
+              cleanText(state?.status),
+            )).length,
+          recoveredCompleted: galleryRecovery.recoveredKeys.length,
+          skippedInvalidGalleryReceipts: galleryRecovery.skippedInvalidReceipts,
           builtAt,
           routingFingerprint,
           eligibilityFingerprint,

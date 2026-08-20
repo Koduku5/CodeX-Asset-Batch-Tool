@@ -1,4 +1,4 @@
-import { basename, dirname } from 'node:path';
+import { basename, dirname, resolve } from 'node:path';
 
 import {
   classifyProjectExecutionLease,
@@ -10,6 +10,13 @@ import { isBuiltinTransitionMarker } from '../../engine/scripts/lib/image-job/cl
 import { resolveProjectScreenplayRoot } from './project-storage/layout.mjs';
 import { screenplayStoragePaths } from '../../engine/scripts/lib/project-storage-layout.mjs';
 import { forceCancelPreparedGeneration, preparedGenerationConcurrency, preparedGenerationPoolPath, runLegacyPauseScript, tryPausePreparedGeneration, verifyPreparedGenerationPoolSnapshot } from './codex-imagegen-handoff/pool-control.mjs';
+import {
+  createImagegenDispatchTicket,
+  removeImagegenDispatchTicket
+} from './codex-imagegen-handoff/dispatch-ticket.mjs';
+import { inspectSoftwareSkills } from './codex-agent/software-skill-integrity.mjs';
+import { isOutside } from './codex-agent/path-safety.mjs';
+import { DEFAULT_SOFTWARE_SKILLS_ROOT } from './software-skill-layout.mjs';
 import {
   canonicalSoftwareScriptsRoot,
   DEFAULT_SOFTWARE_SCRIPTS_ROOT,
@@ -52,7 +59,8 @@ export function createCodexImagegenHandoffService({
   resolveProjectRoot,
   beginProjectExecution,
   releaseProjectExecution = async () => false,
-  softwareScriptsRoot = DEFAULT_SOFTWARE_SCRIPTS_ROOT
+  softwareScriptsRoot = DEFAULT_SOFTWARE_SCRIPTS_ROOT,
+  softwareSkillsRoot = DEFAULT_SOFTWARE_SKILLS_ROOT
 } = {}) {
   if (typeof resolveProjectRoot !== 'function') throw new TypeError('resolveProjectRoot must be a function');
   if (typeof beginProjectExecution !== 'function') throw new TypeError('beginProjectExecution must be a function');
@@ -68,6 +76,20 @@ export function createCodexImagegenHandoffService({
       return scriptsRoot;
     } catch (error) {
       fail('SOFTWARE_SCRIPTS_UNAVAILABLE', '内置 ImageGen 软件脚本根不可用', {
+        status: 503,
+        cause: error
+      });
+    }
+  };
+  const resolveOrchestratorWorkingDirectory = async (projectRoot) => {
+    try {
+      const skills = await inspectSoftwareSkills(resolve(softwareSkillsRoot, 'registry.json'));
+      if (!isOutside(projectRoot, skills.skillsRoot) || !isOutside(skills.skillsRoot, projectRoot)) {
+        throw new Error('software Skills overlap the project root');
+      }
+      return skills.skillsRoot;
+    } catch (error) {
+      fail('SOFTWARE_SKILLS_UNAVAILABLE', '内置 ImageGen 调度 Skill 不可用', {
         status: 503,
         cause: error
       });
@@ -186,12 +208,27 @@ export function createCodexImagegenHandoffService({
     if (!progressFile || !progress || !progressInfo) {
       return { project, summary: publicSummary({ ...base, status: 'blocked', reasonCode: 'PROGRESS_NOT_READY' }) };
     }
-    base.quota = quotaSummary(batch, progress, queueInfo, executionLock?.executionId ?? '');
+    base.quota = quotaSummary(batch, progress, queueInfo, executionLock?.executionId ?? null);
     if (counts.selected === 0) {
       return { project, summary: publicSummary({ ...base, status: 'blocked', reasonCode: 'NO_SELECTED_ITEMS' }) };
     }
 
     const activeBackends = progressInfo.activeBackends;
+    const handoffPending = executionLock?.owner === 'builtin-imagegen'
+      && executionLock.state === 'prepared'
+      && locks.length === 1
+      && activeBackends.size === 0;
+    if (handoffPending) {
+      return {
+        project,
+        summary: publicSummary({
+          ...base,
+          status: 'blocked',
+          reasonCode: 'HANDOFF_PENDING',
+          activeBackend: 'builtin'
+        })
+      };
+    }
     // A durable execution lease may expire or a desktop task may disappear
     // without delivering fail-and-next.  Do not pretend that such a claim is
     // still making progress: surface a distinct recoverable state so polling
@@ -243,6 +280,8 @@ export function createCodexImagegenHandoffService({
     await verifyDirectoryIdentity(project, 'PROJECT_ROOT_CHANGED', '项目根在检查期间发生变化，请重试');
     return {
       project,
+      cache,
+      storage,
       summary: publicSummary({ ...base, status: 'ready', reasonCode: 'READY' })
     };
   };
@@ -400,28 +439,44 @@ export function createCodexImagegenHandoffService({
     });
   };
 
-  /**
-   * Native-host-only payload. Do not expose this method through HTTP or to the renderer:
-   * unlike getStatus(), its text deliberately contains the canonical project root.
-   */
-  const createNativeBridgeHandoffText = async (request) => {
-    const { project, summary } = await inspect(request);
+  /** Native-host-only handoff. Its ticket path and working directory must not reach the renderer. */
+  const createNativeBridgeHandoff = async (request) => {
+    const { project, storage, summary } = await inspect(request);
     if (summary.status !== 'ready') {
       fail('HANDOFF_NOT_READY', summary.message || '项目尚不能交给 Codex 执行内置出图');
     }
     const executionId = createProjectExecutionId();
-    const scriptsRoot = await resolveWorkerScriptsRoot(project.path);
-    const handoffText = makeHandoffText({
-      projectId: request.projectId,
-      projectName: project.displayName,
-      projectRoot: project.path,
-      softwareScriptsRoot: scriptsRoot,
-      executionId,
-      concurrency: summary.concurrency.configured
+    const [scriptsRoot, workingDirectory] = await Promise.all([
+      resolveWorkerScriptsRoot(project.path),
+      resolveOrchestratorWorkingDirectory(project.path)
+    ]);
+    let ticketPath = null;
+    try {
+      ({ ticketPath } = await createImagegenDispatchTicket({
+        storage,
+        projectId: request.projectId,
+        projectName: project.displayName,
+        projectRoot: project.path,
+        softwareScriptsRoot: scriptsRoot,
+        executionId,
+        concurrency: summary.concurrency.configured
+      }));
+      await beginProjectExecution({ projectId: request.projectId, executionId });
+    } catch (error) {
+      if (ticketPath) {
+        await removeImagegenDispatchTicket({ storage, executionId }).catch(() => {});
+      }
+      if (error instanceof CodexImagegenHandoffError) throw error;
+      fail('HANDOFF_PREPARATION_FAILED', '内置 ImageGen 调度票据未能安全建立', {
+        status: 503,
+        cause: error
+      });
+    }
+    return Object.freeze({
+      handoffText: makeHandoffText({ ticketPath }),
+      workingDirectory
     });
-    await beginProjectExecution({ projectId: request.projectId, executionId });
-    return handoffText;
   };
 
-  return Object.freeze({ getStatus, pauseCurrent, cancelCurrent, createNativeBridgeHandoffText, resolveNativeWorkerContext });
+  return Object.freeze({ getStatus, pauseCurrent, cancelCurrent, createNativeBridgeHandoff, resolveNativeWorkerContext });
 }

@@ -60,12 +60,15 @@ test('release build is self-contained and installs only production dependencies'
   assert.match(release, /runtime\\node/u);
   assert.match(release, /runtime\\python\\python\.exe/u);
   assert.match(release, /runtime\\node\\node_modules\\@oai\\artifact-tool\\package\.json/u);
+  assert.match(release, /Get-ChildItem -LiteralPath \$nodeSourceRoot -Force[\s\S]*\$_.Name -ine 'node_modules'/u);
+  assert.match(release, /Packaged Node modules root must not contain a duplicate top-level node_modules directory/u);
   assert.match(release, /KA_RELEASE_NODE_RUNTIME_ROOT/u);
   assert.match(release, /KA_RELEASE_PYTHON_RUNTIME_ROOT/u);
   assert.match(release, /KA_RELEASE_NODE_MODULES_ROOT/u);
   assert.match(release, /Join-Path \$nodeRuntimeInputRoot 'bin'/u);
   assert.match(release, /accepted locations: node\.exe or bin\\\\node\.exe/u);
   assert.match(release, /require\.resolve\(process\.argv\[1\],[\s\S]*'@oai\/artifact-tool'/u);
+  assert.match(release, /'@oai\/artifact-tool' \$nodeRoot/u);
   assert.match(release, /\$requiredPythonPackages = @\(\$runtimeContract\.requirements\.pythonPackages/u);
   assert.match(release, /python\.exe'\) -I -c ["']from importlib\.metadata import version; import sys; expected=dict/u);
   assert.match(release, /actual=\{name:version\(name\) for name in expected\}; assert actual == expected/u);
@@ -116,6 +119,11 @@ test('release build is self-contained and installs only production dependencies'
     'sidecar\\skills\\.agents\\skills\\ka-asset-visual-specs\\references\\extras-npcs.md',
     'sidecar\\skills\\.agents\\skills\\ka-asset-visual-specs\\references\\scenes.md',
     'sidecar\\skills\\.agents\\skills\\ka-asset-visual-specs\\references\\props.md',
+    'sidecar\\skills\\.agents\\skills\\ka-imagegen-orchestrator\\SKILL.md',
+    'sidecar\\skills\\.agents\\skills\\ka-imagegen-orchestrator\\agents\\openai.yaml',
+    'sidecar\\skills\\.agents\\skills\\ka-imagegen-orchestrator\\references\\ticket-contract.md',
+    'sidecar\\skills\\.agents\\skills\\ka-imagegen-orchestrator\\references\\supervisor.md',
+    'sidecar\\skills\\.agents\\skills\\ka-imagegen-orchestrator\\references\\worker.md',
   ]) assert.ok(release.includes(`'${requiredGalleryPath}'`), `missing gallery release anchor: ${requiredGalleryPath}`);
   assert.match(release, /await import\(process\.argv\[1\]\)[\s\S]*'\.\/src\/server\/server-services\.mjs'/u);
   assert.match(release, /ast\.parse\(open\(sys\.argv\[1\],encoding=sys\.argv\[2\]\)\.read\(\)\)/u);
@@ -125,6 +133,7 @@ test('release build is self-contained and installs only production dependencies'
   assert.match(release, /Packaged native ka-episode-asset-analysis Skill fingerprint is invalid/u);
   assert.match(release, /Packaged native ka-world-overview-synthesis Skill fingerprint is invalid/u);
   assert.match(release, /Packaged native ka-asset-visual-specs Skill fingerprint is invalid/u);
+  assert.match(release, /Packaged native ka-imagegen-orchestrator Skill fingerprint is invalid/u);
   assert.doesNotMatch(release, /builtin-imagegen/u);
   assert.match(release, /Get-ChildItem -LiteralPath \$releaseRoot -Recurse -File -Force/u);
   assert.doesNotMatch(release, /x\.revision!==\d+/u);

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -8,10 +8,16 @@ import {
   CodexImagegenHandoffError,
   createCodexImagegenHandoffService
 } from '../src/server/codex-imagegen-handoff.mjs';
-import { quotaSummary } from '../src/server/codex-imagegen-handoff/contracts.mjs';
+import {
+  makeHandoffText,
+  quotaSummary
+} from '../src/server/codex-imagegen-handoff/contracts.mjs';
 import { screenplayStoragePaths } from '../engine/scripts/lib/project-storage-layout.mjs';
 import { imagegenPoolStatePath } from '../engine/scripts/lib/imagegen-pool-state.mjs';
-import { canonicalSha256 } from '../engine/scripts/lib/pipeline_runtime.mjs';
+import {
+  acquireProjectExecutionLease,
+  canonicalSha256
+} from '../engine/scripts/lib/pipeline_runtime.mjs';
 
 const SHEETS = ['角色', '生物', '群演', '场景', '道具'];
 const hex = (character) => character.repeat(64);
@@ -61,7 +67,7 @@ const makeQueue = (preset) => {
   };
 };
 
-const makeFixture = async (context, { queueVersion = 5 } = {}) => {
+const makeFixture = async (context, { queueVersion = 5, beginProjectExecution = null } = {}) => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'ka-imagegen-handoff-v5-'));
   context.after(() => rm(root, { recursive: true, force: true }));
   const projectRoot = path.join(root, 'project-a');
@@ -86,14 +92,14 @@ const makeFixture = async (context, { queueVersion = 5 } = {}) => {
       rootPath: projectRoot,
       metadata: { projectId, storageMode: 'isolated-project', displayName: '雾都档案' }
     }),
-    beginProjectExecution: async (input) => { executions.push(input); },
+    beginProjectExecution: beginProjectExecution ?? (async (input) => { executions.push(input); }),
     releaseProjectExecution: async () => true,
     softwareScriptsRoot: path.resolve('engine', 'scripts')
   });
   return { projectRoot, storage, preset, queue, progress, executions, service };
 };
 
-test('v5 handoff counts only the prepared active scope and creates bounded command workers', async (context) => {
+test('v5 handoff creates a compact Skill ticket without exposing the worker protocol', async (context) => {
   const fixture = await makeFixture(context);
   const summary = await fixture.service.getStatus({ projectId: 'project-a' });
   assert.equal(summary.version, 2);
@@ -104,19 +110,51 @@ test('v5 handoff counts only the prepared active scope and creates bounded comma
   });
   assert.deepEqual(summary.concurrency, { configured: 3, effective: 3 });
 
-  const handoff = await fixture.service.createNativeBridgeHandoffText({ projectId: 'project-a' });
+  const handoff = await fixture.service.createNativeBridgeHandoff({ projectId: 'project-a' });
   assert.equal(fixture.executions.length, 1);
-  assert.match(handoff, /出图｜雾都档案｜准备中｜1\/3/u);
-  assert.match(handoff, /出图｜雾都档案｜<assetName>｜1\/3/u);
-  assert.doesNotMatch(handoff, /｜项目名称｜/u);
-  assert.match(handoff, /projectId \+ businessType\(generation\) \+ slot 持久化维护 threadId\/hostId/u);
-  assert.match(handoff, /不能依据用户可见标题复用/u);
-  assert.equal((handoff.match(/模式：imagegen-worker/gu) ?? []).length, 3);
-  assert.match(handoff, /imagegen_worker\.mjs/u);
-  assert.match(handoff, /complete-and-next/u);
-  assert.match(handoff, /fail-and-next/u);
-  assert.match(handoff, /不得读取项目资料、拼装字段或改写 Prompt/u);
-  assert.doesNotMatch(handoff, /builtin-imagegen|PRIVATE ASSET NAME|PRIVATE TEMPLATE|PRIVATE NOTES/u);
+  assert.equal(handoff.workingDirectory, await realpath(path.resolve('skills')));
+  const prefix = '$ka-imagegen-orchestrator supervisor --ticket ';
+  assert.equal(handoff.handoffText.startsWith(prefix), true);
+  assert.doesNotMatch(
+    handoff.handoffText,
+    /KA_IMAGEGEN_WORKER_PAYLOAD|imagegen_worker|complete-and-next|fail-and-next|雾都档案|PRIVATE/u
+  );
+  const ticketPath = JSON.parse(handoff.handoffText.slice(prefix.length));
+  const ticket = JSON.parse(await readFile(ticketPath, 'utf8'));
+  assert.deepEqual(Object.keys(ticket), [
+    'version', 'kind', 'projectId', 'projectName', 'dispatcherTitle', 'projectRoot',
+    'softwareScriptsRoot', 'executionId', 'concurrency', 'createdAt'
+  ]);
+  assert.equal(ticket.version, 1);
+  assert.equal(ticket.kind, 'ka-imagegen-orchestrator');
+  assert.equal(ticket.projectId, 'project-a');
+  assert.equal(ticket.projectName, '雾都档案');
+  assert.equal(ticket.dispatcherTitle, '雾都档案项目调度会话');
+  assert.equal(ticket.projectRoot, await realpath(fixture.projectRoot));
+  assert.equal(ticket.concurrency, 3);
+  assert.match(ticket.executionId, /^execution-[a-f0-9]{32}$/u);
+  assert.equal(Number.isFinite(Date.parse(ticket.createdAt)), true);
+});
+
+test('maximum worker pool handoff remains below the desktop deep-link limit', () => {
+  const handoff = makeHandoffText({
+    ticketPath: `D:/${'ticket-root-segment/'.repeat(10)}execution-${'a'.repeat(32)}.json`
+  });
+  const deepLink = `codex://threads/new?prompt=${encodeURIComponent(handoff)}`;
+  assert.ok(deepLink.length < 28 * 1024, `deep link is ${deepLink.length} characters`);
+});
+
+test('handoff removes its dispatch ticket when the execution lease cannot be established', async (context) => {
+  const fixture = await makeFixture(context, {
+    beginProjectExecution: async () => { throw new Error('injected lease failure'); }
+  });
+  await assert.rejects(
+    fixture.service.createNativeBridgeHandoff({ projectId: 'project-a' }),
+    (error) => error instanceof CodexImagegenHandoffError
+      && error.code === 'HANDOFF_PREPARATION_FAILED'
+  );
+  const ticketRoot = path.join(fixture.storage.builtinGeneration, '调度票据');
+  assert.deepEqual(await readdir(ticketRoot), []);
 });
 
 test('v5 cancellation revokes an orphaned worker claim without waiting for fail-and-next', async (context) => {
@@ -155,13 +193,32 @@ test('v5 cancellation revokes an orphaned worker claim without waiting for fail-
   });
 });
 
+test('prepared desktop handoff remains cancellable without pretending a worker is active', async (context) => {
+  const fixture = await makeFixture(context);
+  await acquireProjectExecutionLease(path.dirname(fixture.storage.imageQueue), {
+    executionId: `execution-${'8'.repeat(32)}`,
+    owner: 'builtin-imagegen',
+    state: 'prepared',
+    phase: 'generation',
+    label: '等待内置 ImageGen 接管',
+    expiresAt: new Date(Date.now() + 5 * 60 * 1000).toISOString()
+  });
+
+  const summary = await fixture.service.getStatus({ projectId: 'project-a' });
+  assert.equal(summary.status, 'blocked');
+  assert.equal(summary.reasonCode, 'HANDOFF_PENDING');
+  assert.equal(summary.activeBackend, 'builtin');
+  assert.equal(summary.counts.active, 0);
+  assert.match(summary.message, /等待 Codex 任务接管/u);
+});
+
 test('v4 queues are rejected until the selected categories are prepared as v5', async (context) => {
   const fixture = await makeFixture(context, { queueVersion: 4 });
   const summary = await fixture.service.getStatus({ projectId: 'project-a' });
   assert.equal(summary.status, 'blocked');
   assert.equal(summary.reasonCode, 'QUEUE_PREPARATION_REQUIRED');
   await assert.rejects(
-    fixture.service.createNativeBridgeHandoffText({ projectId: 'project-a' }),
+    fixture.service.createNativeBridgeHandoff({ projectId: 'project-a' }),
     (error) => error instanceof CodexImagegenHandoffError && error.code === 'HANDOFF_NOT_READY'
   );
 });
@@ -189,6 +246,19 @@ test('scope-aware quotas ignore completed work outside the current category batc
     '场景:SCENE-0001': { backend: 'builtin', status: 'completed', builtinGenerationSession: 'execution-now' }
   } };
   assert.deepEqual(quotaSummary(batch, progress, queueInfo, 'execution-now'), { limit: 5, claimed: 0, remaining: 5 });
+});
+
+test('recovered historical completions do not consume a future execution quota', () => {
+  const batch = { presetFields: { confirmedAt: 'batch', generationLimit: 5 } };
+  const queueInfo = { scopedKeys: new Set(['角色:CHAR-0001']), keys: new Set(['角色:CHAR-0001']) };
+  const progress = { items: {
+    '角色:CHAR-0001': { backend: 'builtin', status: 'completed' }
+  } };
+  assert.deepEqual(quotaSummary(batch, progress, queueInfo, null), {
+    limit: 5,
+    claimed: 0,
+    remaining: 5
+  });
 });
 
 test('status fails closed for an invalid project id without resolving project storage', async (context) => {

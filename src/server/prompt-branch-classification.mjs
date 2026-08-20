@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import { spawn as nodeSpawn } from 'node:child_process';
 import { constants as fsConstants } from 'node:fs';
 import {
   copyFile,
@@ -14,7 +13,6 @@ import {
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-import { projectExecutionChildEnvironment } from '../../engine/scripts/lib/pipeline_runtime.mjs';
 import {
   CLASSIFICATION_VERSION,
   SHA256_PATTERN,
@@ -36,6 +34,7 @@ import { writeJsonFileAtomic } from './storage/atomic-json-file.mjs';
 import { resolveProjectScreenplayRoot } from './project-storage/layout.mjs';
 import { screenplayStoragePaths } from '../../engine/scripts/lib/project-storage-layout.mjs';
 import { createClassificationCheckpointStore } from './prompt-branch-classification/checkpoint.mjs';
+import { runFixedBuildQueue } from './prompt-branch-classification/queue-builder.mjs';
 import { outside, safeTarget } from './prompt-branch-classification/safe-path.mjs';
 import {
   makeClassificationMatching,
@@ -51,6 +50,7 @@ import {
 } from './software-runtime-layout.mjs';
 
 export { PromptBranchClassificationError } from './prompt-branch-classification/contracts.mjs';
+export { runFixedBuildQueue } from './prompt-branch-classification/queue-builder.mjs';
 // Production notes originate from screenplay-derived content. Keep each Agent turn
 // scoped to one queue item so one item's text cannot influence another assignment.
 const ITEMS_PER_AGENT_TURN = 1;
@@ -96,67 +96,6 @@ const writeJsonAtomic = async (root, target, value, token) => {
   const parent = resolve(target, '..');
   await assertPlain(root, parent, 'directory', '提示词分支分类写入目录');
   await writeJsonFileAtomic(target, value, { createToken: () => token });
-};
-
-const safeEnvironment = (source) => {
-  const allowed = new Set([
-    'ALLUSERSPROFILE', 'APPDATA', 'COMSPEC', 'HOMEDRIVE', 'HOMEPATH', 'LOCALAPPDATA',
-    'NUMBER_OF_PROCESSORS', 'OS', 'PATH', 'PATHEXT', 'PROCESSOR_ARCHITECTURE',
-    'PROGRAMDATA', 'PROGRAMFILES', 'PROGRAMFILES(X86)', 'SYSTEMDRIVE', 'SYSTEMROOT',
-    'TEMP', 'TMP', 'USERDOMAIN', 'USERNAME', 'USERPROFILE', 'WINDIR'
-  ]);
-  return Object.fromEntries(Object.entries(source).filter(([key, value]) => allowed.has(key.toUpperCase()) && typeof value === 'string'));
-};
-
-const runFixedBuildQueue = async ({ projectRoot, nodeRunner, buildScript, signal, spawnImpl = nodeSpawn }) => {
-  await new Promise((resolveRun, rejectRun) => {
-    let child;
-    try {
-      child = spawnImpl('powershell.exe', [
-        '-NoProfile',
-        '-NonInteractive',
-        '-ExecutionPolicy',
-        'Bypass',
-        '-File',
-        nodeRunner,
-        '-ProjectRoot',
-        projectRoot,
-        buildScript,
-        projectRoot
-      ], {
-        cwd: projectRoot,
-        env: projectExecutionChildEnvironment(safeEnvironment(process.env)),
-        shell: false,
-        windowsHide: true,
-        stdio: ['ignore', 'pipe', 'pipe'],
-        signal
-      });
-    } catch (error) {
-      rejectRun(new PromptBranchClassificationError('QUEUE_BUILD_START_FAILED', '无法启动正式建队脚本', error));
-      return;
-    }
-    let settled = false;
-    const finish = (error = null) => {
-      if (settled) return;
-      settled = true;
-      if (error) rejectRun(error);
-      else resolveRun();
-    };
-    child?.stdout?.resume?.();
-    child?.stderr?.resume?.();
-    child?.once?.('error', (error) => finish(new PromptBranchClassificationError(
-      signal?.aborted ? 'CLASSIFICATION_INTERRUPTED' : 'QUEUE_BUILD_FAILED',
-      signal?.aborted ? '提示词分支分类已中断' : '正式建队脚本执行失败',
-      error
-    )));
-    child?.once?.('close', (code) => finish(code === 0 ? null : new PromptBranchClassificationError(
-      'QUEUE_BUILD_FAILED',
-      '正式建队脚本未通过校验'
-    )));
-    if (!child || typeof child.once !== 'function') {
-      finish(new PromptBranchClassificationError('QUEUE_BUILD_START_FAILED', '无法启动正式建队脚本'));
-    }
-  });
 };
 
 const loadProjectCatalog = async ({ projectRoot, promptCatalogModule, catalogPath, token }) => {
@@ -216,13 +155,17 @@ const replaceFromBackup = async (root, backup, target, token) => {
 export async function createPromptBranchClassificationSession(projectRootInput, {
   softwareScriptsRoot = DEFAULT_SOFTWARE_SCRIPTS_ROOT,
   signal = null,
-  spawnImpl = nodeSpawn,
+  spawnImpl = null,
   runBuildQueue = null,
   loadCatalog = null,
   createToken = () => randomUUID(),
   onProgress = () => {}
 } = {}) {
-  if (typeof createToken !== 'function' || typeof onProgress !== 'function') throw new TypeError('classification dependencies are invalid');
+  if (typeof createToken !== 'function'
+    || typeof onProgress !== 'function'
+    || (spawnImpl !== null && typeof spawnImpl !== 'function')) {
+    throw new TypeError('classification dependencies are invalid');
+  }
   if (typeof projectRootInput !== 'string' || !isAbsolute(projectRootInput)) {
     fail('INVALID_PROJECT_ROOT', '提示词分支分类项目根必须是绝对路径');
   }
@@ -287,15 +230,19 @@ export async function createPromptBranchClassificationSession(projectRootInput, 
     await copyFile(target, snapshots[name].backup, fsConstants.COPYFILE_EXCL);
   };
 
+  const restoreSnapshot = async (name) => {
+    const state = snapshots[name];
+    if (!state) return;
+    if (state.existed) await replaceFromBackup(projectRoot, state.backup, paths[name], token);
+    else await rm(paths[name], { force: true });
+  };
+
   const restore = async () => {
     if (closed) return;
     const errors = [];
     for (const name of ['queue', 'progress', 'matching']) {
-      const state = snapshots[name];
-      if (!state) continue;
       try {
-        if (state.existed) await replaceFromBackup(projectRoot, state.backup, paths[name], token);
-        else await rm(paths[name], { force: true });
+        await restoreSnapshot(name);
       } catch (error) {
         errors.push(error);
       }
@@ -311,7 +258,10 @@ export async function createPromptBranchClassificationSession(projectRootInput, 
     if (errors.length) throw new AggregateError(errors, '提示词分支分类回滚失败');
   };
 
-  const buildQueue = runBuildQueue ?? ((input) => runFixedBuildQueue({ ...input, spawnImpl }));
+  const buildQueue = runBuildQueue ?? ((input) => runFixedBuildQueue({
+    ...input,
+    ...(spawnImpl ? { spawnImpl } : {})
+  }));
   let catalogApi, base, pages, semanticReferenceItems, automaticAssignments;
   try {
     await snapshot('matching', paths.matching);
@@ -485,6 +435,13 @@ export async function createPromptBranchClassificationSession(projectRootInput, 
         classificationVersion: CLASSIFICATION_VERSION,
         catalogApi
       });
+      // The base candidate build deliberately omits condition assignments, so
+      // its transient progress cannot prove that a previously completed final
+      // Prompt is reusable. Restore the transaction's original queue/progress
+      // before the formal build; the canonical builder will then preserve only
+      // entries whose asset and final Prompt fingerprints still match.
+      await restoreSnapshot('queue');
+      await restoreSnapshot('progress');
       await writeJsonAtomic(projectRoot, paths.matching, matching, token);
       onProgress('正在用正式建队脚本校验并应用提示词分支匹配');
       await buildQueue({ projectRoot, ...runtime, signal });

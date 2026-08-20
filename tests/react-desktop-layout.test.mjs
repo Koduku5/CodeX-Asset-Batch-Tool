@@ -386,6 +386,7 @@ test('Prompt Studio keeps four lazy workspaces and delegates batch execution to 
   assert.match(toolbar, /<GenerationBackendSelector backend=\{backend\} onBackendChange=\{onBackendChange\} \/>/u);
   assert.match(toolbar, /暂停出图/u);
   assert.match(toolbar, /取消本次派发/u);
+  assert.match(toolbar, /重新尝试接管/u);
   assert.match(toolbar, /回收卡住会话/u);
   assert.match(backendSelector, /onValueChange=\{changeBackend\}/u);
   assert.match(backendSelector, /username\.trim\(\) !== "admin" \|\| password !== "123"/u);

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows.Automation;
 
@@ -15,7 +16,7 @@ internal static class CodexDesktopTaskDispatcher
     internal const string ClipboardFallbackMode = "clipboard-fallback";
 
     private const int MaximumDeepLinkCharacters = 28 * 1024;
-    private static readonly TimeSpan ComposerTimeout = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan ComposerTimeout = TimeSpan.FromSeconds(20);
     private static readonly TimeSpan ComposerRetryDelay = TimeSpan.FromMilliseconds(250);
     private static readonly TimeSpan SubmissionTimeout = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan SubmissionRetryDelay = TimeSpan.FromMilliseconds(100);
@@ -23,28 +24,47 @@ internal static class CodexDesktopTaskDispatcher
     private static readonly HashSet<string> SendButtonNames = new(StringComparer.OrdinalIgnoreCase)
     {
         "Send",
-        "发送"
+        "发送",
+        "Send message",
+        "发送消息"
     };
+
+    internal static async Task<CodexTaskDispatchResult> DispatchAsync(
+        string handoffText,
+        string workingDirectory,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(handoffText);
+        ArgumentException.ThrowIfNullOrEmpty(workingDirectory);
+        if (!Path.IsPathFullyQualified(workingDirectory))
+            throw new ArgumentException("Codex task working directory must be absolute.", nameof(workingDirectory));
+
+        return await CodexAutomationThread.RunAsync(
+            token => DispatchOnAutomationThread(handoffText, workingDirectory, token),
+            cancellationToken).ConfigureAwait(false);
+    }
 
     internal static async Task<CodexTaskDispatchResult> DispatchAsync(
         string handoffText,
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrEmpty(handoffText);
-
         return await CodexAutomationThread.RunAsync(
-            token => DispatchOnAutomationThread(handoffText, token),
+            token => DispatchOnAutomationThread(handoffText, null, token),
             cancellationToken).ConfigureAwait(false);
     }
 
     private static CodexTaskDispatchResult DispatchOnAutomationThread(
         string handoffText,
+        string? workingDirectory,
         CancellationToken cancellationToken)
     {
         string deepLink;
         try
         {
             deepLink = $"codex://threads/new?prompt={Uri.EscapeDataString(handoffText)}";
+            if (workingDirectory is not null)
+                deepLink += $"&path={Uri.EscapeDataString(workingDirectory)}";
         }
         catch (UriFormatException)
         {
@@ -102,6 +122,32 @@ internal static class CodexDesktopTaskDispatcher
 
     private static ComposerTarget? FindExactComposer(string handoffText)
     {
+        foreach (var window in FindCodexWindows())
+        {
+            try
+            {
+                var edits = window.FindAll(
+                    TreeScope.Descendants,
+                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Edit));
+                foreach (AutomationElement edit in edits)
+                {
+                    if (ComposerMatches(edit, handoffText))
+                        return new ComposerTarget(window, edit);
+                }
+            }
+            catch (Exception error) when (IsAutomationFailure(error))
+            {
+                // Codex can replace its renderer while the deep link is opening; retry until timeout.
+            }
+        }
+        return null;
+    }
+
+    private static IReadOnlyList<AutomationElement> FindCodexWindows()
+    {
+        var processIds = new HashSet<int>();
+        var nativeHandles = new HashSet<int>();
+        var windows = new List<AutomationElement>();
         foreach (var processName in CodexProcessNames)
         {
             foreach (var process in Process.GetProcessesByName(processName))
@@ -110,26 +156,44 @@ internal static class CodexDesktopTaskDispatcher
                 {
                     try
                     {
+                        processIds.Add(process.Id);
                         if (process.MainWindowHandle == IntPtr.Zero) continue;
-                        var window = AutomationElement.FromHandle(process.MainWindowHandle);
-                        var edits = window.FindAll(
-                            TreeScope.Descendants,
-                            new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Edit));
-                        foreach (AutomationElement edit in edits)
-                        {
-                            if (ReadValue(edit) is { } value
-                                && string.Equals(value, handoffText, StringComparison.Ordinal))
-                                return new ComposerTarget(window, edit);
-                        }
+                        AddWindow(AutomationElement.FromHandle(process.MainWindowHandle), nativeHandles, windows);
                     }
                     catch (Exception error) when (IsAutomationFailure(error))
                     {
-                        // Codex can replace its renderer while the deep link is opening; retry until timeout.
+                        // A renderer process can exit while Codex is opening the new task.
                     }
                 }
             }
         }
-        return null;
+
+        if (processIds.Count == 0) return windows;
+        try
+        {
+            var topLevelWindows = AutomationElement.RootElement.FindAll(
+                TreeScope.Children,
+                Condition.TrueCondition);
+            foreach (AutomationElement window in topLevelWindows)
+            {
+                if (processIds.Contains(window.Current.ProcessId))
+                    AddWindow(window, nativeHandles, windows);
+            }
+        }
+        catch (Exception error) when (IsAutomationFailure(error))
+        {
+            // MainWindowHandle results above remain usable when root enumeration is unavailable.
+        }
+        return windows;
+    }
+
+    private static void AddWindow(
+        AutomationElement window,
+        ISet<int> nativeHandles,
+        ICollection<AutomationElement> windows)
+    {
+        var handle = window.Current.NativeWindowHandle;
+        if (handle != 0 && nativeHandles.Add(handle)) windows.Add(window);
     }
 
     private static bool TryInvokeSend(ComposerTarget target)
@@ -180,8 +244,7 @@ internal static class CodexDesktopTaskDispatcher
             cancellationToken.ThrowIfCancellationRequested();
             try
             {
-                var currentValue = ReadValue(composer);
-                if (!string.Equals(currentValue, handoffText, StringComparison.Ordinal)) return true;
+                if (!ComposerMatches(composer, handoffText)) return true;
             }
             catch (Exception error) when (IsAutomationFailure(error))
             {
@@ -203,6 +266,28 @@ internal static class CodexDesktopTaskDispatcher
             && pattern is ValuePattern valuePattern
             ? valuePattern.Current.Value
             : null;
+
+    private static string? ReadText(AutomationElement element) =>
+        element.TryGetCurrentPattern(TextPattern.Pattern, out var pattern)
+            && pattern is TextPattern textPattern
+            ? textPattern.DocumentRange.GetText(-1)
+            : null;
+
+    private static bool ComposerMatches(AutomationElement element, string handoffText) =>
+        PromptMatches(ReadValue(element), handoffText)
+            || PromptMatches(ReadText(element), handoffText);
+
+    private static bool PromptMatches(string? actual, string expected) =>
+        actual is not null
+            && string.Equals(
+                NormalizeAutomationText(actual),
+                NormalizeAutomationText(expected),
+                StringComparison.Ordinal);
+
+    private static string NormalizeAutomationText(string value) =>
+        value.Replace("\r\n", "\n", StringComparison.Ordinal)
+            .Replace('\r', '\n')
+            .TrimEnd('\n');
 
     private static bool IsAutomationFailure(Exception error) =>
         error is ElementNotAvailableException

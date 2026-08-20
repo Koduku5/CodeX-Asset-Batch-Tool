@@ -427,7 +427,14 @@ test('desktop ImageGen handoff exposes only a safe summary and requires both web
   assert.equal(accepted.body.ok, true);
   assert.equal(accepted.body.data.projectId, fixture.projectId);
   assert.equal(typeof accepted.body.data.handoffText, 'string');
-  assert.equal(accepted.body.data.handoffText.includes(JSON.stringify(await realpath(fixture.projectRoot))), true);
+  assert.equal(accepted.body.data.workingDirectory, await realpath(SKILLS_ROOT));
+  assert.match(accepted.body.data.handoffText, /^\$ka-imagegen-orchestrator supervisor --ticket /u);
+  assert.equal(accepted.body.data.handoffText.includes('KA_IMAGEGEN_WORKER_PAYLOAD'), false);
+  const ticketPath = JSON.parse(accepted.body.data.handoffText.replace(
+    '$ka-imagegen-orchestrator supervisor --ticket ',
+    ''
+  ));
+  assert.equal(path.relative(await realpath(fixture.projectRoot), ticketPath).startsWith('..'), false);
   assert.equal(accepted.body.data.handoffText.includes('builtin-imagegen'), false);
   for (const secret of [
     'PRIVATE PROMPT',

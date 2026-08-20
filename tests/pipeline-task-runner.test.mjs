@@ -965,6 +965,9 @@ test('split uses the project snapshot wrappers with an argument array and return
       USERPROFILE: 'C:\\Users\\tester',
       KA_ASSET_CACHE_FIRST_PROMPT: '1',
       KA_ASSET_ENGINE_VERSION: 'v4-shadow',
+      KA_NODE_MODULES: 'C:\\runtime\\node_modules',
+      KA_NODE_RUNTIME: 'C:\\runtime\\node.exe',
+      KA_PYTHON_RUNTIME: 'C:\\runtime\\python.exe',
       API_KEY: 'must-not-reach-child',
       ACCESS_TOKEN: 'must-not-reach-child'
     },
@@ -1001,6 +1004,9 @@ test('split uses the project snapshot wrappers with an argument array and return
   assert.equal(options.env.PATH, 'C:\\Windows\\System32');
   assert.equal(options.env.KA_ASSET_CACHE_FIRST_PROMPT, '1');
   assert.equal(options.env.KA_ASSET_ENGINE_VERSION, 'v4-shadow');
+  assert.equal(options.env.KA_NODE_MODULES, 'C:\\runtime\\node_modules');
+  assert.equal(options.env.KA_NODE_RUNTIME, 'C:\\runtime\\node.exe');
+  assert.equal(options.env.KA_PYTHON_RUNTIME, 'C:\\runtime\\python.exe');
 
   child.stdout.write(`processed ${canonicalRoot} PID: 4321\n`);
   child.stderr.write('API_KEY=very-secret sk-abcdefghijk\n');

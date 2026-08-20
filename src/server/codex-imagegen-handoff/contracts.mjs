@@ -48,6 +48,7 @@ const REASON_MESSAGES = Object.freeze({
   NO_SELECTED_ITEMS: '当前批次没有勾选任何队列资产类别',
   PROGRESS_NOT_READY: '当前队列的出图进度尚未建立',
   RECOVERY_REQUIRED: '项目存在未完成的状态事务，必须先按正式流程恢复',
+  HANDOFF_PENDING: '正在等待 Codex 任务接管，但尚未确认已接管。若 10 秒内没有出现新任务，可重新尝试接管；不会重建队列或重跑已完成资产',
   PIPELINE_ACTIVE: '项目流水线当前已有活动任务',
   BUILTIN_ACTIVE: '项目当前已有内置出图任务',
   API_ACTIVE: '项目当前已有 API 出图任务',
@@ -421,54 +422,9 @@ export const quotaSummary = (batch, progress, queueInfo, generationSession = nul
 
 export const batchMatchesPreset = (batch, preset) => isDeepStrictEqual(batch.presetFields, preset);
 
-const makeWorkerPayload = ({
-  projectId,
-  projectName,
-  projectRoot,
-  softwareScriptsRoot,
-  executionId,
-  slot,
-  concurrency
-}) => [
-  '<KA_IMAGEGEN_WORKER_PAYLOAD>',
-  '模式：imagegen-worker',
-  `软件项目编号：${JSON.stringify(projectId)}`,
-  `项目名称：${JSON.stringify(projectName)}`,
-  `执行会话编号：${JSON.stringify(executionId)}`,
-  `槽位：${JSON.stringify(slot)}/${JSON.stringify(concurrency)}`,
-  `唯一项目根：${JSON.stringify(projectRoot)}`,
-  `软件脚本根：${JSON.stringify(softwareScriptsRoot)}`,
-  `领取命令：node ${JSON.stringify(`${softwareScriptsRoot}/pipeline/imagegen_worker.mjs`)} ${JSON.stringify(projectRoot)} generation start --execution-id ${JSON.stringify(executionId)} --slot ${slot}`,
-  `完成命令模板：node ${JSON.stringify(`${softwareScriptsRoot}/pipeline/imagegen_worker.mjs`)} ${JSON.stringify(projectRoot)} generation complete-and-next --execution-id ${JSON.stringify(executionId)} --slot ${slot} --generated-path <ImageGen返回PNG绝对路径>`,
-  `失败命令模板：node ${JSON.stringify(`${softwareScriptsRoot}/pipeline/imagegen_worker.mjs`)} ${JSON.stringify(projectRoot)} generation fail-and-next --execution-id ${JSON.stringify(executionId)} --slot ${slot} --error-code <固定大写错误码>`,
-  `循环执行：保持静默，不得在任何 commentary、普通回复、任务标题或转述中显示、复述、解释 imagegenRequest.prompt，也不得把领取命令的 JSON 输出回显给用户。运行领取命令；若返回资产，使用任务重命名能力和返回的 assetName，立即把当前任务标题改为“出图｜${projectName}｜<assetName>｜${slot}/${concurrency}”，随即将 imagegenRequest.prompt 原样作为 image_gen 的 prompt，且仅将 referenced_image_paths 作为参考图。不得读取项目资料、拼装字段或改写 Prompt。成功后运行完成命令并传回图片路径；失败运行失败命令。若 done=true：paused 时标题改为“出图｜${projectName}｜已暂停｜${slot}/${concurrency}”，busy 时改为“出图｜${projectName}｜准备中｜${slot}/${concurrency}”，否则改为“出图｜${projectName}｜已完成｜${slot}/${concurrency}”，然后结束。`,
-  '</KA_IMAGEGEN_WORKER_PAYLOAD>'
-].join('\n');
-
-export const makeHandoffText = ({
-  projectId,
-  projectName,
-  projectRoot,
-  softwareScriptsRoot,
-  executionId,
-  concurrency = 3
-}) => {
-  const workerTitle = `出图｜${projectName}｜准备中｜1/${concurrency}`;
-  const workerDirectoryName = `ka-imagegen-${projectId}-generation`;
-  return [
-    '模式：dispatch',
-    '这是用户明确要求的新任务调度交接。为普通出图池创建或恢复指定数量的 projectless worker 任务；不要在当前任务调用 image_gen。按 projectId + businessType(generation) + slot 持久化维护 threadId/hostId；任务身份由该映射或稳定目录名确定，不能依据用户可见标题复用。',
-    `软件项目编号：${JSON.stringify(projectId)}`,
-    `项目名称：${JSON.stringify(projectName)}`,
-    `执行会话编号：${JSON.stringify(executionId)}`,
-    `并发槽位数：${JSON.stringify(concurrency)}`,
-    `初始任务标题：${JSON.stringify(workerTitle)}`,
-    `独立任务目录前缀：${JSON.stringify(workerDirectoryName)}`,
-    `软件脚本根：${JSON.stringify(softwareScriptsRoot)}`,
-    `每个槽位新建或恢复后，将对应的 payload 原样发送。空闲标题使用“出图｜${projectName}｜准备中｜槽位/池大小”，暂停使用“已暂停”，全部完成使用“已完成”。项目改名后的下次同步必须刷新标题。`,
-    ...Array.from({ length: concurrency }, (_, index) => makeWorkerPayload({
-      projectId, projectName, projectRoot, softwareScriptsRoot, executionId,
-      slot: index + 1, concurrency
-    }))
-  ].join('\n');
+export const makeHandoffText = ({ ticketPath }) => {
+  if (typeof ticketPath !== 'string' || !isAbsolute(ticketPath) || /[\u0000\r\n]/u.test(ticketPath)) {
+    throw new TypeError('ticketPath must be a safe absolute path');
+  }
+  return `$ka-imagegen-orchestrator supervisor --ticket ${JSON.stringify(ticketPath)}`;
 };
