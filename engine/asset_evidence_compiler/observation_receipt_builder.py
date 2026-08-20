@@ -1,4 +1,4 @@
-"""Internal Observation receipt construction shared by Wire V3.
+"""Build canonical Observation receipts directly from Clause-scoped Wire V3.
 
 The model emits only semantic atoms and short visual cues.  Stable screenplay
 text, evidence IDs, explanatory statements and audit wording are rebuilt from
@@ -13,17 +13,14 @@ import json
 import re
 from collections import defaultdict
 from copy import deepcopy
-from pathlib import Path
 from typing import Any
 
-from .observation_input import (
-    build_deterministic_ledger,
-    validate_appearance_evidence,
-)
+from .observation_input import build_deterministic_ledger
+from .schema_cache import schema_document
+from .semantic_contract import OBSERVATION_WIRE_VERSION
 
 
-DELTA_CORE_SCHEMA_VERSION = 1
-DELTA_CORE_CONTRACT = "observation_delta_core"
+DELTA_V3_CONTRACT = "observation_delta_v3"
 FORM_RELEVANT_CUE_DIMENSIONS = frozenset({
     "body", "wardrobe", "marking", "stable_state", "silhouette", "material",
     "color", "structure", "wear_configuration", "functional_form", "layout",
@@ -43,7 +40,11 @@ _HONORIFIC_VOCATIVE_RE = re.compile(
 )
 
 
-def observation_delta_core_schema(packet: object) -> dict[str, Any]:
+def observation_delta_v3_base_schema(
+    packet: object,
+    *,
+    ledger: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """Build the packet-bound, least-privilege Observation output schema.
 
     Deterministic seed keys are exposed only as references.  The only mutable
@@ -51,11 +52,8 @@ def observation_delta_core_schema(packet: object) -> dict[str, Any]:
     category is unknown may receive a semantic category classification.
     """
 
-    schema = deepcopy(json.loads(
-        Path(__file__).with_name("observation-delta-core.schema.json")
-        .read_text(encoding="utf-8")
-    ))
-    ledger = build_deterministic_ledger(packet)
+    schema = deepcopy(schema_document("observation-delta-v3-receipt.schema.json"))
+    ledger = ledger or build_deterministic_ledger(packet)
     seeds = ledger["seeds"]
     seed_keys = [seed["key"] for seed in seeds]
     classifiable_keys = [
@@ -295,23 +293,35 @@ def _deterministic_honorific_aliases(
     return resolved
 
 
-def rehydrate_delta_core_receipt(
+def build_observation_receipt(
     wire: dict[str, Any],
     packet: dict[str, Any],
     *,
-    scoped_semantic_authority: bool = False,
+    semantic: dict[str, Any],
+    ledger: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    if wire.get("v") != DELTA_CORE_SCHEMA_VERSION or wire.get("k") != DELTA_CORE_CONTRACT:
-        raise ValueError("unsupported internal observation delta core")
+    if wire.get("v") != OBSERVATION_WIRE_VERSION or wire.get("k") != DELTA_V3_CONTRACT:
+        raise ValueError("unsupported observation delta v3 receipt")
     if wire.get("p") != packet["packet_id"]:
-        raise ValueError("observation delta core packetId mismatch")
+        raise ValueError("observation delta v3 packetId mismatch")
     by_ordinal, text_by_ordinal = _block_maps(packet)
+    block_by_event = {
+        index: int(row["blockOrdinal"])
+        for index, row in enumerate(semantic.get("events") or [], 1)
+    }
+
+    def event_blocks(event_ordinals: list[int]) -> list[int]:
+        if not event_ordinals or len(event_ordinals) != len(set(event_ordinals)):
+            raise ValueError("appearance needs distinct nonempty event ordinals")
+        if any(value not in block_by_event for value in event_ordinals):
+            raise ValueError("appearance references an invalid event ordinal")
+        return list(dict.fromkeys(block_by_event[value] for value in event_ordinals))
     references: dict[str, set[int]] = defaultdict(set)
     subjects_by_key: dict[str, dict[str, Any]] = {}
     presences: list[dict[str, Any]] = []
     presence_counts: dict[str, int] = defaultdict(int)
     local_exclusions: list[dict[str, Any]] = []
-    ledger = build_deterministic_ledger(packet)
+    ledger = ledger or build_deterministic_ledger(packet)
     seeds = ledger["seeds"]
     seed_by_key = {seed["key"]: seed for seed in seeds}
     non_actor_surfaces = {
@@ -393,7 +403,8 @@ def rehydrate_delta_core_receipt(
             # compiler-owned block map is authoritative for turning it back into
             # scene-local appearances.  Deterministic seeds remain scene-local.
             ordinals_by_scene: dict[str, list[int]] = defaultdict(list)
-            for ordinal in appearance["b"]:
+            appearance_ordinals = event_blocks(appearance["e"])
+            for ordinal in appearance_ordinals:
                 block_id = _ids([ordinal], by_ordinal)[0]
                 ordinals_by_scene[block_id.rsplit("-B", 1)[0]].append(ordinal)
             if seed is not None and set(ordinals_by_scene) != {seed["sceneId"]}:
@@ -403,40 +414,16 @@ def rehydrate_delta_core_receipt(
 
             for expected_scene_id, scene_ordinals in ordinals_by_scene.items():
                 evidence_ids = _ids(scene_ordinals, by_ordinal)
-                if scoped_semantic_authority:
-                    # V3 already validates the Event, Subject and Scene and
-                    # records a DECISIVE assertion.  The broad Block hint is
-                    # advisory in that mode and must not veto Agent semantics.
-                    scene_id = expected_scene_id
-                else:
-                    try:
-                        scene_id = validate_appearance_evidence(
-                            packet,
-                            subject_key=subject_key,
-                            subject_surface=subject_surface,
-                            subject_domain=subject_domain,
-                            presence_mode=appearance["m"],
-                            ordinals=scene_ordinals,
-                        )
-                    except ValueError as error:
-                        # The compiler is authoritative about an audio-only block.
-                        # Keeping this atom would create a false visual asset, whereas
-                        # discarding it preserves the identity/world mention.
-                        if "incompatible with compiler visibility" not in str(error):
-                            raise
-                        local_exclusions.append({
-                            "item": f"视觉出现：{subject_key}",
-                            "reason": "引用仅支持声音或非视觉呈现，不能建立视觉 appearance。",
-                            "evidenceBlockIds": evidence_ids,
-                        })
-                        continue
+                # Event/Subject/Scene validation and semantic arbitration have
+                # already happened before this compatibility materialization.
+                scene_id = expected_scene_id
                 if scene_id != expected_scene_id:
                     raise ValueError("compiler scene partition mismatch")
                 references[subject_key].update(scene_ordinals)
                 visual_facts = []
                 for cue in appearance["q"]:
                     cue_ordinals = [
-                        ordinal for ordinal in cue["b"]
+                        ordinal for ordinal in event_blocks(cue["e"])
                         if by_ordinal.get(ordinal, "").rsplit("-B", 1)[0] == scene_id
                     ]
                     if not cue_ordinals:
@@ -590,15 +577,6 @@ def rehydrate_delta_core_receipt(
             for row in presences
         ):
             continue
-        if not scoped_semantic_authority:
-            validate_appearance_evidence(
-                packet,
-                subject_key=subject_key,
-                subject_surface=seed["name"],
-                subject_domain=seed["domain"],
-                presence_mode="direct",
-                ordinals=seed["evidenceOrdinals"],
-            )
         presence_counts[subject_key] += 1
         presences.append({
             "presenceKey": f"{subject_key}:p{presence_counts[subject_key]}",

@@ -136,8 +136,8 @@ CP-SAT 一致分区与多解检测
 核心表分为五组：
 
 1. 原文：`episodes`, `scenes`, `blocks`, `packets`；
-2. 观察：`mentions`, `local_subjects`, `appearances`, `facts`, `relations`, `change_events`, `exclusions`；
-3. 比较：`pair_features`, `pair_scores`, `hard_constraints`, `agent_judgements`；
+2. 观察：`mentions`, `local_subjects`, `semantic_spans`, `semantic_assertions`, `semantic_resolutions`, `appearances`, `facts`, `relations`, `change_events`, `exclusions`；
+3. 比较：`pair_features_v4`, `pair_scores`, `hard_constraints`, `agent_judgements`；
 4. 结果：`entity_memberships`, `form_memberships`, `production_assets`, `human_components`；
 5. 运行：`jobs`, `receipts`, `stage_events`, `checkpoints`。
 

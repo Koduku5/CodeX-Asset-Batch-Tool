@@ -10,13 +10,13 @@ from __future__ import annotations
 
 from typing import Any, Iterable, Mapping, Sequence
 
+from .semantic_contract import (
+    CLAUSE_EVIDENCE_VERSION,
+    OBSERVATION_WIRE_VERSION,
+    SEMANTIC_RESOLVER_VERSION,
+    SEMANTIC_SCHEMA_VERSION,
+)
 from .short_drama_grammar import compile_action_line
-
-
-CLAUSE_EVIDENCE_VERSION = 2
-SEMANTIC_SCHEMA_VERSION = 1
-SEMANTIC_RESOLVER_VERSION = 1
-OBSERVATION_WIRE_VERSION = 3
 
 _OPEN_TO_CLOSE = {
     "“": "”", "‘": "’", "「": "」", "『": "』", "【": "】",
@@ -75,13 +75,6 @@ def _semantic_region(block: object) -> tuple[str, str, int, list[str]]:
         else "ambiguous_semantic_source_range"
     )
     return source, source, 0, diagnostics
-
-
-def semantic_text_and_source_origin(block: object) -> tuple[str, str, int]:
-    """Return the exact semantic source region and safe inference origin."""
-
-    source, semantic, origin, _ = _semantic_region(block)
-    return source, semantic, origin
 
 
 def _matched_delimiters(text: str) -> tuple[dict[int, int], set[int], list[str]]:
@@ -419,7 +412,13 @@ def compile_packet_semantics(
     assertions: list[dict[str, Any]] = []
     for block_ordinal, block in enumerate(blocks, 1):
         compiled = compile_block_clause_evidence(block, block_ordinal=block_ordinal)
-        block_rows.append(compiled)
+        block_rows.append({
+            key: compiled[key]
+            for key in (
+                "blockId", "blockOrdinal", "sourceText", "semanticText",
+                "sourceOrigin", "diagnostics",
+            )
+        })
         clauses.extend(compiled["clauses"])
         events.extend(compiled["events"])
         assertions.extend(compiled["assertions"])
@@ -464,25 +463,6 @@ def compile_packet_semantics(
         "events": events,
         "arguments": arguments,
         "assertions": assertions,
-        "eventOrdinals": {
-            str(row["eventId"]): index for index, row in enumerate(events, 1)
-        },
-        "clauseOrdinals": {
-            str(row["clauseId"]): index for index, row in enumerate(clauses, 1)
-        },
-    }
-
-
-def compile_packet_clause_evidence(
-    blocks: Iterable[object],
-) -> dict[str, list[dict[str, Any]]]:
-    """Return the Clause/Event/Assertion subset used by narrow callers."""
-
-    compiled = compile_packet_semantics(blocks)
-    return {
-        "clauses": compiled["clauses"],
-        "events": compiled["events"],
-        "assertions": compiled["assertions"],
     }
 
 
@@ -492,9 +472,7 @@ __all__ = [
     "SEMANTIC_RESOLVER_VERSION",
     "SEMANTIC_SCHEMA_VERSION",
     "compile_block_clause_evidence",
-    "compile_packet_clause_evidence",
     "compile_packet_semantics",
-    "semantic_text_and_source_origin",
     "split_clause_spans",
     "split_clause_spans_with_diagnostics",
 ]

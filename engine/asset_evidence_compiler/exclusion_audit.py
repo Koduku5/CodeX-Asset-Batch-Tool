@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from jsonschema import Draft202012Validator
+from .schema_cache import schema_validator
 
 from .store import EvidenceStore
 from .normalization import normalize_surface
@@ -93,12 +93,7 @@ def validate_exclusion_audit_receipt(
     receipt: dict[str, Any],
     batch: dict[str, Any],
 ) -> ExclusionAuditValidationReport:
-    schema = json.loads(
-        Path(__file__).with_name("exclusion-audit-receipt.schema.json").read_text(
-            encoding="utf-8"
-        )
-    )
-    Draft202012Validator(schema).validate(receipt)
+    schema_validator("exclusion-audit-receipt.schema.json").validate(receipt)
     if receipt["batchId"] != batch["batchId"]:
         raise ValueError("Exclusion audit batchId mismatch")
     allowed = {row["exclusionId"] for row in batch["exclusions"]}

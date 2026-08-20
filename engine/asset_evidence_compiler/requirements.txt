@@ -1,5 +1,6 @@
 duckdb==1.5.5
 jsonschema==4.26.0
-networkx==3.6.1
+numpy==2.5.2
 ortools==9.15.6755
+pandas==3.0.5
 rapidfuzz==3.14.5

@@ -6,10 +6,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-import networkx as nx
-
-from jsonschema import Draft202012Validator
-
+from .disjoint_set import connected_components
+from .schema_cache import schema_validator
 from .store import EvidenceStore
 
 
@@ -232,21 +230,6 @@ def _load_entity_dossiers(
     return dossiers
 
 
-def _entity_dossier(
-    store: EvidenceStore,
-    *,
-    entity_run_id: str,
-    form_run_id: str,
-    entity_id: str,
-) -> dict[str, Any]:
-    """Compatibility adapter for callers that still request one dossier."""
-
-    return _load_entity_dossiers(
-        store, entity_run_id=entity_run_id, form_run_id=form_run_id,
-        entity_ids=[entity_id],
-    )[entity_id]
-
-
 def _json_list_character_length(item_character_total: int, item_count: int) -> int:
     """Exact length of ``json.dumps(items, ensure_ascii=False)`` from item sizes."""
 
@@ -277,8 +260,6 @@ def build_production_batches(
         store, entity_run_id=entity_run_id, form_run_id=form_run_id,
         entity_ids=entity_ids,
     )
-    graph = nx.Graph()
-    graph.add_nodes_from(dossiers)
     relation_rows = store.connection.execute(
         """
         SELECT DISTINCT source_membership.entity_id, target_membership.entity_id
@@ -291,9 +272,12 @@ def build_production_batches(
         """,
         [entity_run_id, entity_run_id],
     ).fetchall()
-    graph.add_edges_from((row[0], row[1]) for row in relation_rows)
     components = [
-        sorted(component) for component in nx.connected_components(graph)
+        sorted(component)
+        for component in connected_components(
+            dossiers,
+            ((str(row[0]), str(row[1])) for row in relation_rows),
+        )
     ]
     components.sort(key=lambda component: component[0])
 
@@ -433,12 +417,7 @@ def validate_production_receipt(
     receipt: dict[str, Any],
     batch: dict[str, Any],
 ) -> ProductionDecisionValidationReport:
-    schema = json.loads(
-        Path(__file__).with_name("production-decision-receipt.schema.json").read_text(
-            encoding="utf-8"
-        )
-    )
-    Draft202012Validator(schema).validate(receipt)
+    schema_validator("production-decision-receipt.schema.json").validate(receipt)
     receipt = expand_production_receipt(receipt, batch)
     if receipt["batchId"] != batch["batchId"]:
         raise ValueError("Production batchId mismatch")

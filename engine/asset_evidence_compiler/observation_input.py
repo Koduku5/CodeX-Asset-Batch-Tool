@@ -13,14 +13,9 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from .clause_evidence import (
-    CLAUSE_EVIDENCE_VERSION,
-    compile_block_clause_evidence,
-    compile_packet_semantics,
-)
+from .clause_evidence import compile_block_clause_evidence, compile_packet_semantics
+from .semantic_contract import CLAUSE_EVIDENCE_VERSION, OBSERVATION_INPUT_VIEW_VERSION
 
-
-OBSERVATION_INPUT_VIEW_VERSION = 6
 
 _BLOCK_CODES = {
     "scene_heading": "h",

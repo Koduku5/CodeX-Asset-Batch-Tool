@@ -334,10 +334,6 @@ class PostResolutionPipelineTest(unittest.TestCase):
                 ).fetchone()[0],
                 3,
             )
-            self.assertEqual(
-                store.connection.execute("SELECT count(*) FROM pair_features").fetchone()[0],
-                0,
-            )
             store.close()
 
     def test_incremental_pair_chunk_size_cannot_exceed_v4_memory_guard(self) -> None:

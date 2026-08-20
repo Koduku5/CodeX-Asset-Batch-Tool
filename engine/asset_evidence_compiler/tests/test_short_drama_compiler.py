@@ -12,9 +12,9 @@ from engine.asset_evidence_compiler.observation_delta_v3_prompt import (
     build_observation_delta_v3_prompt,
 )
 from engine.asset_evidence_compiler.observation_input import build_deterministic_ledger
-from engine.asset_evidence_compiler.parse_cli import _episode_numbering
 from engine.asset_evidence_compiler.screenplay_parser import (
     build_scene_packets,
+    episode_numbering,
     parse_screenplay,
 )
 from engine.asset_evidence_compiler.short_drama_grammar import (
@@ -199,7 +199,7 @@ class ShortDramaCompilerTest(unittest.TestCase):
         self.assertIn("duplicate_declared_episode", duplicate_parsed.episodes[1].numbering_reasons)
         self.assertIn("Duplicate declared episode numbers", duplicate_parsed.warnings[0])
         self.assertEqual(
-            _episode_numbering(duplicate_parsed)[1],
+            episode_numbering(duplicate_parsed)[1],
             {
                 "executionEpisode": 2,
                 "declaredEpisode": 1,

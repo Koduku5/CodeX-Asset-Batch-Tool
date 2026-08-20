@@ -685,6 +685,24 @@ def _block_hint(block: ScreenplayBlock, packet_ordinal: int, scene: ScreenplaySc
     return {key: value for key, value in hint.items() if value is not None and value != []}
 
 
+def episode_numbering(document: ScreenplayDocument) -> list[dict[str, object]]:
+    """Project the parser's deterministic episode numbering audit."""
+
+    return [
+        {
+            "executionEpisode": episode.episode,
+            "declaredEpisode": episode.declared_episode,
+            "declaredOccurrence": episode.declared_occurrence,
+            "sourceHeadingParagraphIndex": episode.source_heading_paragraph_index,
+            "sourceName": episode.source_name,
+            "title": episode.title,
+            "renumbered": episode.renumbered,
+            "reasons": list(episode.numbering_reasons),
+        }
+        for episode in document.episodes
+    ]
+
+
 def build_scene_packets(
     document: ScreenplayDocument,
     *,
