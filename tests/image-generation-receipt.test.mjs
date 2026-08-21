@@ -360,6 +360,8 @@ test("pooled generation worker claims and retries through the thin CLI", async (
   assert.equal(claimed.done, false);
   assert.equal(claimed.attempts, 1);
   assert.equal(claimed.imagegenRequest.prompt, finalPrompt);
+  assert.match(claimed.imagegenRequest.execScript, /generatedImage\(result\);/u);
+  assert.doesNotMatch(claimed.imagegenRequest.execScript, /text\(|JSON\.stringify\(result\)/u);
 
   const retried = await runJson(pooledWorkerScript, [
     project.root,

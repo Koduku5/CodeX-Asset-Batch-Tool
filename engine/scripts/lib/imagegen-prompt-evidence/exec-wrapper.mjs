@@ -181,7 +181,7 @@ export const submittedPromptFromExecInput = (input) => {
   const callStart = input.indexOf(EXEC_IMAGEGEN_CALL);
   const source = input.slice(callStart);
   const promptMatch = source.match(
-    /\bprompt\s*:\s*(`(?:\\[\s\S]|[^\\`])*`|"(?:\\.|[^"\\])*")/u,
+    /(?:\bprompt|"prompt")\s*:\s*(`(?:\\[\s\S]|[^\\`])*`|"(?:\\.|[^"\\])*")/u,
   );
   if (!promptMatch) {
     const constants = staticStringConstants(input.slice(0, callStart));

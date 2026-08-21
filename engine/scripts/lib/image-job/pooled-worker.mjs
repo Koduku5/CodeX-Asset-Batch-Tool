@@ -31,6 +31,7 @@ import {
   collectImagegenPromptEvidence,
   writeImagegenPromptEvidence,
 } from "../imagegen-prompt-evidence.mjs";
+import { makeImagegenExecScript } from "../imagegen-exec-script.mjs";
 import { stageImagegenOutput } from "../imagegen-output-staging.mjs";
 import {
   completeImageGenerationExecutionSession,
@@ -58,6 +59,7 @@ import {
 const makeWorkerJob = ({ context, item, state }) => {
   const request = context.finalRequestByKey.get(item.key);
   if (!request?.prompt) throw new Error(`任务 ${item.key} 缺少定稿 ImageGen 请求`);
+  const referencedImagePaths = context.referencePathsByKey.get(item.key) ?? [];
   return {
     done: false,
     claimId: state.workerReceiptNonce,
@@ -65,7 +67,11 @@ const makeWorkerJob = ({ context, item, state }) => {
     attempts: state.attempts,
     imagegenRequest: {
       prompt: request.prompt,
-      referenced_image_paths: context.referencePathsByKey.get(item.key) ?? [],
+      referenced_image_paths: referencedImagePaths,
+      execScript: makeImagegenExecScript({
+        prompt: request.prompt,
+        referencedImagePaths,
+      }),
     },
   };
 };
@@ -205,6 +211,8 @@ const finalize = async ({
 }) => {
   const journal = await persistGeneratedPath({ root, executionId, slot, generatedPath });
   const { item, state } = journal;
+  const expectedPrompt = journal.context.finalRequestByKey.get(item.key)?.prompt;
+  if (!expectedPrompt) throw new Error(`任务 ${item.key} 缺少定稿 ImageGen 请求`);
   await assertContextRootUnchanged(journal);
   const receiptPaths = getImageGenerationReceiptPaths(root, journal.cacheDir, { nonce: state.workerReceiptNonce });
   const staged = await stageImagegenOutput({
@@ -217,6 +225,7 @@ const finalize = async ({
     claimType: "generation",
     claimId: item.key,
     nonce: state.workerReceiptNonce,
+    expectedPrompt,
     generatedImageRoot,
     sessionRoots,
   });

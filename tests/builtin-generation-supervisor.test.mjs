@@ -366,16 +366,24 @@ test('a missing worker claim is reclaimed after the handoff window and then back
   assert.equal(f.stats().cancels, 1);
 });
 
-test('an orphaned active claim is reclaimed without turning into a manual pause', async (t) => {
+test('an orphaned active claim stops automatic redispatch until the user explicitly continues', async (t) => {
   const f = await fixture({
     initialHandoff: handoff('blocked', 'ACTIVE_STATE_UNOWNED', {
       activeBackend: 'builtin', counts: counts({ pending: 1, active: 1 })
     })
   });
   t.after(() => rm(f.root, { recursive: true, force: true }));
-  const status = await f.supervisor.continueRun({ projectId: 'project-a' });
-  assert.equal(status.phase, 'recovering');
-  assert.equal(status.desiredState, 'running');
+  let status = await f.supervisor.start({
+    projectId: 'project-a', mode: 'reuse-or-build',
+    expectedPresetConfirmedAt: f.preset.confirmedAt
+  });
+  assert.equal(status.phase, 'attention-required');
+  assert.match(status.message, /已停止自动重新派发/u);
+  assert.deepEqual(await f.supervisor.listPendingActions(), []);
+  assert.equal(f.stats().cancels, 0);
+
+  status = await f.supervisor.continueRun({ projectId: 'project-a' });
+  assert.equal(status.phase, 'queue-ready');
   assert.equal(f.stats().cancels, 1);
 });
 

@@ -12,6 +12,7 @@ import {
   readImagegenPromptEvidence,
   writeImagegenPromptEvidence,
 } from "../imagegen-prompt-evidence.mjs";
+import { makeImagegenExecScript } from "../imagegen-exec-script.mjs";
 import {
   imagegenPoolAdmission,
   reconcileImagegenPoolState,
@@ -95,6 +96,7 @@ const verifySupplementaryReferences = async (paths, item) => {
 
 const workerResult = ({ paths, item, state }) => {
   const full = makeImageRevisionWorkerJob({ paths, item, state, resumed: true });
+  const referencedImagePaths = full.referenced_image_paths;
   return {
     done: false,
     claimId: state.workerReceiptNonce,
@@ -103,7 +105,11 @@ const workerResult = ({ paths, item, state }) => {
     operation: item.operation,
     imagegenRequest: {
       prompt: item.effectivePrompt,
-      referenced_image_paths: full.referenced_image_paths,
+      referenced_image_paths: referencedImagePaths,
+      execScript: makeImagegenExecScript({
+        prompt: item.effectivePrompt,
+        referencedImagePaths,
+      }),
     },
   };
 };
@@ -285,6 +291,7 @@ export const completePooledImageRevisionWorker = async ({
     claimType: "revision",
     claimId: journal.item.imageId,
     nonce: journal.state.workerReceiptNonce,
+    expectedPrompt: journal.item.effectivePrompt,
     generatedImageRoot,
     sessionRoots,
   });

@@ -74,7 +74,7 @@ const REASON_MESSAGES = Object.freeze({
   BUILTIN_ACTIVE: '项目当前已有内置出图任务',
   API_ACTIVE: '项目当前已有 API 出图任务',
   MULTIPLE_ACTIVE: '项目当前存在多个活动出图状态',
-  ACTIVE_STATE_UNOWNED: '检测到无主的内置出图 claim；系统会作废旧回执、保留尝试账本并自动重新派发'
+  ACTIVE_STATE_UNOWNED: '检测到无主的内置出图 claim；系统已停止自动重新派发，请由用户确认后继续'
 });
 
 export class CodexImagegenHandoffError extends Error {

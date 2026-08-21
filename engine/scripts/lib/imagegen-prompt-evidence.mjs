@@ -302,7 +302,7 @@ const readMatchingEvents = async ({ logs, savedPath, savedPathHints = [savedPath
           MAX_REVISION_PROMPT_CHARS,
         );
         const key = JSON.stringify([event.timestamp, callId, revisedPrompt]);
-        events.set(key, { eventTimestamp: event.timestamp, revisedPrompt });
+        events.set(key, { eventTimestamp: event.timestamp, revisedPrompt, submittedPrompt: null });
       }
       for (const { event, payload } of pendingExecOutputs) {
         const submittedPrompt = pendingExecCalls.get(payload.call_id);
@@ -317,6 +317,7 @@ const readMatchingEvents = async ({ logs, savedPath, savedPathHints = [savedPath
           // exact submitted tool argument occupies the existing evidence field
           // so downstream schemas remain compatible and immutable.
           revisedPrompt: submittedPrompt,
+          submittedPrompt,
         });
       }
     } finally {
@@ -358,6 +359,7 @@ export const collectImagegenPromptEvidence = async ({
   claimType,
   claimId,
   nonce,
+  expectedPrompt,
   generatedImageRoot,
   sessionRoots,
 }) => {
@@ -393,6 +395,16 @@ export const collectImagegenPromptEvidence = async ({
     savedPathHints: [generatedImagePath, realImagePath],
     callId,
   });
+  if (event.submittedPrompt !== null && expectedPrompt !== undefined) {
+    const expected = exactString(
+      expectedPrompt,
+      "当前 claim ImageGen prompt",
+      MAX_REVISION_PROMPT_CHARS,
+    );
+    if (event.submittedPrompt !== expected) {
+      throw new Error("ImageGen 工具调用 prompt 与当前 claim 的定稿 prompt 不一致");
+    }
+  }
   return makeImagegenPromptEvidence({
     claimType,
     claimId,

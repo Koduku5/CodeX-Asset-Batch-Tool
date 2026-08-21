@@ -258,9 +258,9 @@ export function createBuiltinGenerationSupervisor({
       handoff = await imagegenHandoffService.getStatus({ projectId });
     }
     if (preparedByCurrentRun && handoff.reasonCode === 'ACTIVE_STATE_UNOWNED') {
-      await imagegenHandoffService.cancelCurrent({ projectId });
-      run = await scheduleRetry(projectId, run, new Error('检测到无主出图会话，已安全回收'));
-      return publicStatus(projectId, run, await imagegenHandoffService.getStatus({ projectId }), preset);
+      run = await markAttention(projectId, run,
+        new Error('内置出图会话异常结束，已停止自动重新派发；请点击继续任务后重试'));
+      return publicStatus(projectId, run, handoff, preset);
     }
     if (preparedByCurrentRun && handoff.reasonCode === 'HANDOFF_PENDING') {
       const startedAt = run.dispatchStartedAt ? Date.parse(run.dispatchStartedAt) : now().getTime();
@@ -387,8 +387,8 @@ export function createBuiltinGenerationSupervisor({
     let run = await readRun(projectId);
     const preset = await builtinBatchService.readPreset({ projectId });
     if (!preset) fail('BUILTIN_PRESET_REQUIRED', '请先保存批次配置');
+    const handoff = await imagegenHandoffService.getStatus({ projectId });
     if (!run) {
-      const handoff = await imagegenHandoffService.getStatus({ projectId });
       if (Number(handoff.counts?.pending ?? 0) < 1
         || !['ready', 'active', 'blocked'].includes(handoff.status)) {
         fail('RUN_NOT_CONTINUABLE', '当前没有可继续的未完成队列');
@@ -405,6 +405,7 @@ export function createBuiltinGenerationSupervisor({
     } else if (preset.confirmedAt !== run.presetConfirmedAt) {
       fail('PRESET_REVISION_MISMATCH', '界面配置已变化，请保存并开始新任务');
     }
+    if (handoff.reasonCode === 'ACTIVE_STATE_UNOWNED') await imagegenHandoffService.cancelCurrent({ projectId });
     run = updateBuiltinGenerationRun(run, {
       desiredState: 'running',
       phase: 'recovering',

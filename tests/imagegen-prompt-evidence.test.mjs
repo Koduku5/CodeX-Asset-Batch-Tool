@@ -15,6 +15,7 @@ import {
   writeImagegenPromptEvidence,
 } from "../engine/scripts/lib/imagegen-prompt-evidence.mjs";
 import { sha256 } from "../engine/scripts/lib/pipeline_runtime.mjs";
+import { makeImagegenExecScript } from "../engine/scripts/lib/imagegen-exec-script.mjs";
 
 const PNG = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
@@ -138,7 +139,7 @@ test("accepts the current structured ImageGen output with one PNG block and an e
     type: "response_item",
     payload: {
       type: "custom_tool_call", name: "exec", call_id: outerCallId,
-      input: `const result = await tools.image_gen__imagegen({prompt:\`${submittedPrompt}\`}); generatedImage(result);`,
+      input: makeImagegenExecScript({ prompt: submittedPrompt }),
     },
   };
   const output = {
@@ -162,9 +163,51 @@ test("accepts the current structured ImageGen output with one PNG block and an e
     claimType: "revision",
     claimId: `img-${"a".repeat(64)}`,
     nonce: NONCE,
+    expectedPrompt: submittedPrompt,
   });
   assert.equal(evidence.revisedPrompt, submittedPrompt);
   assert.equal(evidence.eventTimestamp, output.timestamp);
+});
+
+test("rejects an exec-wrapped prompt that differs from the current claim", async (t) => {
+  const source = await fixture({ revisedPrompt: "unused legacy prompt" });
+  t.after(() => rm(source.root, { recursive: true, force: true }));
+  const approvedPrompt = "获准的完整定稿提示词";
+  const alteredPrompt = "被抄写时改动的提示词";
+  const outerCallId = "call_altered_imagegen_wrapper";
+  const call = {
+    timestamp: "2026-08-12T01:02:02.000Z",
+    type: "response_item",
+    payload: {
+      type: "custom_tool_call", name: "exec", call_id: outerCallId,
+      input: makeImagegenExecScript({ prompt: alteredPrompt }),
+    },
+  };
+  const output = {
+    timestamp: "2026-08-12T01:02:03.000Z",
+    type: "response_item",
+    payload: {
+      type: "custom_tool_call_output", call_id: outerCallId,
+      output: [
+        { type: "input_image", image_url: "data:image/png;base64,fixture" },
+        { type: "input_text", text: `Generated image saved as ${source.imagePath}` },
+      ],
+    },
+  };
+  assert.equal(submittedPromptFromExecInput(call.payload.input), alteredPrompt);
+  await writeFile(source.logPath, `${JSON.stringify(call)}\n${JSON.stringify(output)}\n`);
+  await assert.rejects(
+    collectImagegenPromptEvidence({
+      generatedImagePath: source.imagePath,
+      generatedImageRoot: source.generatedImageRoot,
+      sessionRoots: [source.sessionRoot],
+      claimType: "generation",
+      claimId: "角色:CHAR-001-EP1",
+      nonce: NONCE,
+      expectedPrompt: approvedPrompt,
+    }),
+    /与当前 claim 的定稿 prompt 不一致/u,
+  );
 });
 
 test("resolves a statically composed const prompt used through object shorthand", async (t) => {
@@ -211,6 +254,11 @@ test("resolves a statically composed const prompt used through object shorthand"
 });
 
 test("exec-wrapped evidence rejects dynamic prompts, multiple calls and unrelated outputs", () => {
+  const quotedPrompt = "JSON 属性名形式的精确提示词\n保留换行";
+  const deterministicScript = makeImagegenExecScript({ prompt: quotedPrompt });
+  assert.equal(submittedPromptFromExecInput(deterministicScript), quotedPrompt);
+  assert.match(deterministicScript, /generatedImage\(result\);/u);
+  assert.doesNotMatch(deterministicScript, /text\(|JSON\.stringify\(result\)/u);
   assert.equal(submittedPromptFromExecInput(
     "const x = 'dynamic'; await tools.image_gen__imagegen({prompt:`prefix ${x}`});",
   ), null);

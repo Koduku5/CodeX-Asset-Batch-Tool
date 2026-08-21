@@ -95,6 +95,12 @@ test('gallery pool claims without duplicates and lowers only its effective concu
   assert.equal(new Set(claims.map((claim) => claim.assetName)).size, 3);
   assert.equal(claims.every((claim) => claim.done === false), true);
   assert.equal(claims.every((claim) => claim.imagegenRequest.prompt.includes('只调整材质')), true);
+  assert.equal(claims.every((claim) => /generatedImage\(result\);/u.test(
+    claim.imagegenRequest.execScript
+  )), true);
+  assert.equal(claims.every((claim) => !/text\(|JSON\.stringify\(result\)/u.test(
+    claim.imagegenRequest.execScript
+  )), true);
 
   const resumed = await runWorker(root, 'start', commonFor(1));
   assert.equal(resumed.claimId, claims[0].claimId);

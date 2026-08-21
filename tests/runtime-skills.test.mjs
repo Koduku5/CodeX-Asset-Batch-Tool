@@ -80,6 +80,9 @@ test('ImageGen orchestration protocol is hidden behind one explicit native Skill
   assert.match(supervisor, /禁止使用 projectless 或为每个槽位创建独立目录/u);
   assert.match(worker, /每个 Codex turn 最多调用 6 次/u);
   assert.match(worker, /失败登记成功前不得领取下一条/u);
+  assert.match(worker, /imagegenRequest\.execScript/u);
+  assert.match(worker, /generatedImage\(result\);/u);
+  assert.match(worker, /禁止改成 `text\(result\)`/u);
   assert.match(metadata, /allow_implicit_invocation: false/u);
 });
 
