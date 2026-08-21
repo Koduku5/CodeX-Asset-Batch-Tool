@@ -234,20 +234,94 @@ const findSessionLogs = async (roots, sessionId) => {
   return matches;
 };
 
-const readMatchingEvents = async ({ logs, savedPath, callId }) => {
+const EXEC_IMAGEGEN_CALL = "tools.image_gen__imagegen";
+
+// Newer Codex builds wrap ImageGen inside a functions.exec source payload and
+// no longer emit the legacy image_generation_end/revised_prompt event.  Only a
+// single static prompt literal is accepted here; evaluating arbitrary source
+// would turn session evidence parsing into code execution.
+const decodeTemplateLiteral = (literal) => {
+  const body = literal.slice(1, -1);
+  if (body.includes("${")) {
+    throw new Error("ImageGen 工具调用使用了动态模板表达式，无法建立提示词证据");
+  }
+  let decoded = "";
+  for (let index = 0; index < body.length; index += 1) {
+    const character = body[index];
+    if (character !== "\\") {
+      decoded += character;
+      continue;
+    }
+    index += 1;
+    if (index >= body.length) throw new Error("ImageGen 工具调用的模板字符串转义无效");
+    const escaped = body[index];
+    const simpleEscapes = {
+      "`": "`", "\\": "\\", "$": "$", n: "\n", r: "\r", t: "\t",
+      b: "\b", f: "\f", v: "\v", "0": "\0",
+    };
+    if (Object.hasOwn(simpleEscapes, escaped)) {
+      decoded += simpleEscapes[escaped];
+    } else if (escaped === "\n") {
+      // JavaScript line continuation contributes no character.
+    } else if (escaped === "\r" && body[index + 1] === "\n") {
+      index += 1;
+    } else {
+      throw new Error("ImageGen 工具调用包含不受支持的模板字符串转义");
+    }
+  }
+  return decoded;
+};
+
+export const submittedPromptFromExecInput = (input) => {
+  if (typeof input !== "string") return null;
+  const callCount = input.split(EXEC_IMAGEGEN_CALL).length - 1;
+  if (callCount !== 1) return null;
+  const callStart = input.indexOf(EXEC_IMAGEGEN_CALL);
+  const source = input.slice(callStart);
+  const promptMatch = source.match(
+    /\bprompt\s*:\s*(`(?:\\[\s\S]|[^\\`])*`|"(?:\\.|[^"\\])*")/u,
+  );
+  if (!promptMatch) return null;
+  let prompt;
+  try {
+    prompt = promptMatch[1][0] === "`"
+      ? decodeTemplateLiteral(promptMatch[1])
+      : JSON.parse(promptMatch[1]);
+  } catch {
+    return null;
+  }
+  return exactString(prompt, "ImageGen 工具调用 prompt", MAX_REVISION_PROMPT_CHARS);
+};
+
+const outputText = (payload) => Array.isArray(payload?.output)
+  ? payload.output
+    .filter((item) => item?.type === "input_text" && typeof item.text === "string")
+    .map((item) => item.text)
+    .join("\n")
+  : "";
+
+export const outputReferencesSavedPath = (text, savedPath) => {
+  if (!text.includes('"output_hint"') || !text.includes('"image_url"')) return false;
+  const variants = new Set([
+    savedPath,
+    savedPath.replaceAll("\\", "/"),
+    savedPath.replaceAll("\\", "\\\\"),
+  ]);
+  return [...variants].some((candidate) => text.includes(candidate));
+};
+
+const readMatchingEvents = async ({ logs, savedPath, savedPathHints = [savedPath], callId }) => {
   const events = new Map();
+  const wrappedEvents = new Map();
+  let wrappedCallCount = 0;
+  let wrappedOutputCount = 0;
   for (const logPath of logs) {
     const input = createReadStream(logPath, { encoding: "utf8" });
     const lines = readline.createInterface({ input, crlfDelay: Infinity });
+    const pendingExecCalls = new Map();
+    const pendingExecOutputs = [];
     try {
       for await (const line of lines) {
-        if (
-          !line.includes('"image_generation_end"') ||
-          !line.includes('"revised_prompt"') ||
-          !line.includes(callId)
-        ) {
-          continue;
-        }
         let event;
         try {
           event = JSON.parse(line);
@@ -255,6 +329,27 @@ const readMatchingEvents = async ({ logs, savedPath, callId }) => {
           continue;
         }
         const payload = event?.payload;
+        if (event?.type === "response_item"
+          && payload?.type === "custom_tool_call"
+          && payload?.name === "exec"
+          && typeof payload.call_id === "string") {
+          const submittedPrompt = submittedPromptFromExecInput(payload.input);
+          if (submittedPrompt) {
+            pendingExecCalls.set(payload.call_id, submittedPrompt);
+            wrappedCallCount += 1;
+          }
+          continue;
+        }
+        if (event?.type === "response_item"
+          && payload?.type === "custom_tool_call_output"
+          && isIsoDateTime(event?.timestamp)) {
+          pendingExecOutputs.push({ event, payload });
+          wrappedOutputCount += 1;
+          continue;
+        }
+        if (!line.includes('"image_generation_end"')
+          || !line.includes('"revised_prompt"')
+          || !line.includes(callId)) continue;
         let eventSavedPath = "";
         try {
           eventSavedPath = await fs.realpath(payload?.saved_path ?? "");
@@ -279,16 +374,33 @@ const readMatchingEvents = async ({ logs, savedPath, callId }) => {
         const key = JSON.stringify([event.timestamp, callId, revisedPrompt]);
         events.set(key, { eventTimestamp: event.timestamp, revisedPrompt });
       }
+      for (const { event, payload } of pendingExecOutputs) {
+        const submittedPrompt = pendingExecCalls.get(payload.call_id);
+        const text = outputText(payload);
+        if (!submittedPrompt
+          || !savedPathHints.some((candidate) => outputReferencesSavedPath(text, candidate))) continue;
+        const key = JSON.stringify([event.timestamp, callId, submittedPrompt]);
+        wrappedEvents.set(key, {
+          eventTimestamp: event.timestamp,
+          // The current protocol has no separate revised_prompt field.  The
+          // exact submitted tool argument occupies the existing evidence field
+          // so downstream schemas remain compatible and immutable.
+          revisedPrompt: submittedPrompt,
+        });
+      }
     } finally {
       lines.close();
       input.destroy();
     }
   }
-  if (events.size !== 1) {
+  if (events.size > 1 || (events.size === 0 && wrappedEvents.size > 1)) {
+    throw new Error("生成图片对应多个冲突的 ImageGen 提示词证据，禁止猜测");
+  }
+  if (events.size === 1) return [...events.values()][0];
+  if (wrappedEvents.size === 1) return [...wrappedEvents.values()][0];
+  if (events.size === 0) {
     throw new Error(
-      events.size === 0
-        ? "未找到与生成图片精确对应的 image_generation_end 事件"
-        : "生成图片对应多个冲突的 image_generation_end 事件，禁止猜测",
+      `未找到与生成图片精确对应的 ImageGen 提示词证据（exec=${wrappedCallCount}, output=${wrappedOutputCount}）`,
     );
   }
   return [...events.values()][0];
@@ -347,6 +459,7 @@ export const collectImagegenPromptEvidence = async ({
   const event = await readMatchingEventWithFlushRetry({
     logs,
     savedPath: realImagePath,
+    savedPathHints: [generatedImagePath, realImagePath],
     callId,
   });
   return makeImagegenPromptEvidence({

@@ -19,6 +19,6 @@ test('desktop RPC responses enforce the one MiB limit while streaming', async ()
   assert.match(helper, /\(MaxResponseBytes \+ 1\) - checked\(\(int\)output\.Length\)/u);
   assert.match(helper, /Math\.Min\(buffer\.Length, remaining\)/u);
   assert.match(helper, /output\.Length \+ read > MaxResponseBytes/u);
-  assert.equal(combined.match(/ReadLimitedResponseBytesAsync\(/gu)?.length, 8);
+  assert.equal(combined.match(/ReadLimitedResponseBytesAsync\(/gu)?.length, 7);
   assert.doesNotMatch(combined, /ReadAsByteArrayAsync/u);
 });

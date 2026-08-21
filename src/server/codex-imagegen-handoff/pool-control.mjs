@@ -111,6 +111,72 @@ export const tryPausePreparedGeneration = async ({
   return Object.freeze({ projectId, paused: true });
 };
 
+export const resumePreparedGeneration = async ({
+  projectId,
+  cache,
+  storage,
+  inspectDirectFile,
+  parseJsonFile,
+  validateQueue,
+  validateProgress,
+  validateLock,
+  maxLockBytes,
+  HandoffError,
+  fail,
+  releaseExecution
+}) => {
+  const [queueFile, progressFile, executionFile] = await Promise.all([
+    inspectDirectFile(cache.path, storage.imageQueue, { required: false }),
+    inspectDirectFile(cache.path, storage.imageProgress, { required: false }),
+    inspectDirectFile(cache.path, storage.executionLock, { required: false, maxBytes: maxLockBytes })
+  ]);
+  if (!queueFile || !progressFile || validateQueue(parseJsonFile(queueFile, '出图队列')).version !== 5) {
+    return null;
+  }
+  const execution = executionFile
+    ? normalizeProjectExecutionLease(validateLock(parseJsonFile(executionFile, '项目执行租约')))
+    : null;
+  if (execution && execution.owner !== 'builtin-imagegen') {
+    fail('IMAGEGEN_RESUME_CONFLICT', '项目已由其他任务接管，不能继续内置出图');
+  }
+
+  let guard;
+  try {
+    guard = await acquirePipelineLock(storage.operationLock, {
+      kind: 'image_generation_resume',
+      key: 'generation',
+      ...(execution ? { executionId: execution.executionId } : {}),
+      leaseMode: 'transient'
+    });
+    const queue = parseJsonFile(await inspectDirectFile(cache.path, storage.imageQueue), '出图队列');
+    const queueInfo = validateQueue(queue);
+    const progress = parseJsonFile(await inspectDirectFile(cache.path, storage.imageProgress), '出图进度');
+    const { counts } = validateProgress(progress, queue, queueInfo);
+    if (progress.paused !== true) return null;
+    if (counts.active > 0) {
+      fail('IMAGEGEN_STILL_ACTIVE', '暂停前已领取的出图项仍在收尾，请稍后继续');
+    }
+    if (execution) {
+      const released = await releaseExecution(execution);
+      if (released !== true) {
+        fail('IMAGEGEN_RESUME_CONFLICT', '旧出图会话仍在变化，暂时不能继续');
+      }
+    }
+    delete progress.paused;
+    delete progress.pausedAt;
+    await writeJsonAtomic(storage.imageProgress, progress);
+    return Object.freeze({ projectId, resumed: true });
+  } catch (error) {
+    if (error instanceof HandoffError) throw error;
+    fail('IMAGEGEN_RESUME_FAILED', '人工暂停状态未能安全解除', { cause: error });
+  } finally {
+    if (guard) await releasePipelineLock(storage.operationLock, {
+      token: guard.token,
+      ...(execution ? { executionId: execution.executionId } : {})
+    });
+  }
+};
+
 // A worker can die while image_gen is running and therefore never reach
 // fail-and-next.  This operation is deliberately server-owned: it first
 // persists the revocation while holding the queue transaction lock, then drops

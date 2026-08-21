@@ -290,7 +290,8 @@ test('workbench separates controllers, shared domains and app orchestration', as
   assert.match(adapters, /export const workspaceAdapter = new ProjectWorkspaceAdapter\(\)[\s\S]*export const galleryAdapter/u);
   assert.doesNotMatch(adapters, /BatchControlAdapter|CatalogResolverAdapter|ImagegenHandoffAdapter|RouteClassifierAdapter|RouteModuleAdminAdapter/u);
   assert.match(promptAdapters, /export const promptCatalogAdapter[\s\S]*export const promptRouteAdminAdapter[\s\S]*export const promptRouteClassifierAdapter/u);
-  assert.match(generationAdapters, /export const generationBatchAdapter[\s\S]*export const generationCatalogAdapter[\s\S]*export const generationImagegenAdapter/u);
+  assert.match(generationAdapters, /export const generationBatchAdapter[\s\S]*export const generationRunAdapter[\s\S]*export const generationCatalogAdapter/u);
+  assert.doesNotMatch(generationAdapters, /ImagegenHandoffAdapter|generationImagegenAdapter/u);
   assert.match(constants, /export const STYLES[\s\S]*export const REFERENCE_MODES/u);
   assert.doesNotMatch(constants, /PRESET_STORAGE_KEY|BATCH_CUSTOM_FIELDS_STORAGE_KEY|ROUTE_LIST_PAGE_SIZE/u);
   assert.match(promptPresetModel, /PRESET_STORAGE_KEY = "ka-prompt-studio\.route-presets\.v3"/u);
@@ -376,7 +377,7 @@ test('Prompt Studio keeps four lazy workspaces and delegates batch execution to 
   assert.match(generationController, /useGenerationConfiguration/u);
   assert.match(generationController, /useReferenceLibrary/u);
   assert.match(generationController, /useGenerationActions/u);
-  assert.match(generationController, /useImagegenStatus/u);
+  assert.match(generationController, /useBuiltinGenerationRun/u);
   assert.match(generationController, /useApiGeneration/u);
 
   assert.match(builtinWorkspace, /type="file"[^>]*multiple[^>]*onChange=\{\(event\) => void references\.uploadReferences/u);
@@ -384,10 +385,8 @@ test('Prompt Studio keeps four lazy workspaces and delegates batch execution to 
   assert.doesNotMatch(builtinWorkspace, /files\?\.\[0\]/u);
   assert.match(builtinWorkspace, /点击可多选图片，或一次拖入多张参考图/u);
   assert.match(toolbar, /<GenerationBackendSelector backend=\{backend\} onBackendChange=\{onBackendChange\} \/>/u);
-  assert.match(toolbar, /暂停出图/u);
-  assert.match(toolbar, /取消本次派发/u);
-  assert.match(toolbar, /重新尝试接管/u);
-  assert.match(toolbar, /回收卡住会话/u);
+  assert.match(toolbar, /暂停任务/u);
+  assert.doesNotMatch(toolbar, /取消本次派发|重新尝试接管|回收卡住会话/u);
   assert.match(backendSelector, /onValueChange=\{changeBackend\}/u);
   assert.match(backendSelector, /username\.trim\(\) !== "admin" \|\| password !== "123"/u);
   assert.match(backendSelector, /验证 Infinite Canvas API 使用权限/u);
@@ -570,7 +569,7 @@ test('dark route checkboxes keep a high-contrast checked indicator', async () =>
   assert.doesNotMatch(checkbox, /(?:^|\s)dark:bg-input\/20/u);
 });
 
-test('Generation owns queue preparation and receives prompt drafts through a read-only source', async () => {
+test('Generation saves one snapshot and delegates the durable run to the supervisor', async () => {
   const app = await readUiSource();
   const generationController = await read('src/ui/features/generation/use-generation-studio.ts');
   const generationActions = await read('src/ui/features/generation/controls/use-generation-actions.ts');
@@ -580,10 +579,12 @@ test('Generation owns queue preparation and receives prompt drafts through a rea
   const routeSource = await readComponentSource('RouteStudio');
 
   assert.match(generationController, /deriveGenerationCommandState/u);
-  assert.match(generationController, /preparedRevision === configuration\.state\.draftRevision/u);
-  assert.match(generationActions, /runTask\("classify-prompt-branches"\)/u);
-  assert.match(generationActions, /if \(!preparedSnapshotIsCurrent\([\s\S]*保存并准备所选类别/u);
-  assert.match(generationActions, /const waitForReady[\s\S]*next\?\.status === "ready"[\s\S]*await waitForReady\(projectId, requestedRevision\)/u);
+  assert.match(generationController, /useBuiltinGenerationRun/u);
+  assert.match(generationActions, /generationRunAdapter\.start\([\s\S]*expectedPresetConfirmedAt/u);
+  assert.match(generationActions, /generationRunAdapter\.continueRun/u);
+  assert.match(generationActions, /generationRunAdapter\.pause/u);
+  assert.match(generationActions, /generationRunAdapter\.cancel/u);
+  assert.doesNotMatch(generationActions, /runTask\("classify-prompt-branches"\)|waitForReady|prepareImagegen|retryImagegenHandoff/u);
   assert.match(generationActions, /resolvePrompt:\s*generationCatalogAdapter\.resolve\.bind\(generationCatalogAdapter\)/u);
   assert.doesNotMatch(generationActions, /resolvePrompt:\s*generationCatalogAdapter\.resolve\s*[,}]/u);
   assert.doesNotMatch(routeSource, /runTask\("classify-prompt-branches"\)/u);
@@ -652,9 +653,7 @@ test('Prompt Studio uses one in-window overlay stage with repeatable open and cl
 test('background polling does not repaint heavy Prompt Studio editors while scrolling', async () => {
   const app = await readWorkbenchAndStudioSource();
   const drawer = await read('src/ui/features/prompt-studio/prompt-studio-drawer.tsx');
-  const imagegenStatus = await read('src/ui/features/generation/progress/use-imagegen-status.ts');
-  const imagegenStatusState = await read('src/ui/features/generation/progress/imagegen-status-state.mjs');
-  const trailingPoller = await read('src/ui/features/generation/progress/trailing-poller.mjs');
+  const generationRun = await read('src/ui/features/generation/progress/use-builtin-generation-run.ts');
   const routeClassification = await read('src/ui/features/prompt-studio/routes/use-route-classification.ts');
   const routeModuleList = await read('src/ui/features/prompt-studio/routes/route-module-list.tsx');
   const routeController = await read('src/ui/features/prompt-studio/routes/use-route-studio.ts');
@@ -663,13 +662,10 @@ test('background polling does not repaint heavy Prompt Studio editors while scro
   assert.match(app, /LazyPromptStudioDrawer/u);
   assert.equal((drawer.match(/React\.lazy\(/gu) ?? []).length, 4);
   assert.match(drawer, /active=\{open && tab === "batch"\}/u);
-  assert.match(imagegenStatus, /const shouldPoll = shouldPollImagegen\(\{ active, handoff, projectId \}/u);
-  assert.match(imagegenStatus, /if \(!shouldPoll \|\| !projectId\) return/u);
-  assert.match(imagegenStatusState, /handoff\?\.projectId === projectId[\s\S]*handoff\?\.status === "active"/u);
-  assert.match(imagegenStatus, /createTrailingPoller/u);
-  assert.doesNotMatch(imagegenStatus, /setInterval/u);
-  assert.match(trailingPoller, /await run\(\)[\s\S]*timer = schedule/u);
-  assert.doesNotMatch(trailingPoller, /setInterval/u);
+  assert.match(generationRun, /const ACTIVE_POLL_MS = 2_500/u);
+  assert.match(generationRun, /activeProjectRef\.current === requestedProjectId/u);
+  assert.match(generationRun, /window\.setTimeout\(poll, active \? ACTIVE_POLL_MS : IDLE_POLL_MS\)/u);
+  assert.doesNotMatch(generationRun, /setInterval|useImagegenStatus|createTrailingPoller/u);
   assert.doesNotMatch(app, /backdrop-blur/u);
   assert.doesNotMatch(app, /brightness-\[0\.88\]/u);
   assert.doesNotMatch(app, /transition-\[transform,filter,border-radius\]/u);

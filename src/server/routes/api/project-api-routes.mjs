@@ -143,9 +143,18 @@ export const createProjectApiRouteHandler = (context) => {
       let preset;
       try {
         const configuration = await readJsonBody(request, MAX_BATCH_BODY_BYTES);
-        preset = await withProjectIdle(projectId, () => (
-          services.builtinBatchService.savePreset({ projectId, configuration })
-        ));
+        if (services.taskRunner?.hasActiveTask(projectId)) {
+          throw new PipelineTaskRunnerError(
+            'PROJECT_TASK_BUSY',
+            '该项目已有后台任务正在运行，暂时不能覆盖批次配置',
+            { status: 409 }
+          );
+        }
+        // The running ImageGen workers consume the immutable queue snapshot,
+        // not this preset file. Allowing a new preset to be saved while those
+        // workers drain is what lets one reclassification intent safely replace
+        // the old queue without renderer-owned waiting.
+        preset = await services.builtinBatchService.savePreset({ projectId, configuration });
       } catch (error) {
         if (typeof PipelineTaskRunnerError === 'function' && error instanceof PipelineTaskRunnerError) throw error;
         throw serviceHttpError(error);
@@ -220,6 +229,61 @@ export const createProjectApiRouteHandler = (context) => {
       return;
     }
     const imagegenHandoffMatch = pathname.match(/^\/api\/projects\/([^/]+)\/imagegen-handoff$/u);
+    const builtinRunStartMatch = pathname.match(/^\/api\/projects\/([^/]+)\/builtin-generation\/run\/start$/u);
+    if (builtinRunStartMatch) {
+      if (!services.builtinGenerationSupervisor) throw new HttpError(404, 'NOT_FOUND', '未知 API 端点');
+      requireMethod(request, 'POST');
+      const input = exactRequestKeys(
+        await readJsonBody(request),
+        ['mode', 'expectedPresetConfirmedAt'],
+        '启动内置出图任务请求'
+      );
+      try {
+        const status = await services.builtinGenerationSupervisor.start({
+          projectId: builtinRunStartMatch[1],
+          mode: input.mode,
+          expectedPresetConfirmedAt: input.expectedPresetConfirmedAt
+        });
+        sendJson(response, 202, { ok: true, data: status });
+      } catch (error) {
+        throw serviceHttpError(error);
+      }
+      return;
+    }
+    const builtinRunCommandMatch = pathname.match(
+      /^\/api\/projects\/([^/]+)\/builtin-generation\/run\/(continue|pause)$/u
+    );
+    if (builtinRunCommandMatch) {
+      if (!services.builtinGenerationSupervisor) throw new HttpError(404, 'NOT_FOUND', '未知 API 端点');
+      requireMethod(request, 'POST');
+      await requireEmptyBody(request);
+      const [, projectId, command] = builtinRunCommandMatch;
+      try {
+        const status = command === 'continue'
+          ? await services.builtinGenerationSupervisor.continueRun({ projectId })
+          : await services.builtinGenerationSupervisor.pause({ projectId });
+        sendJson(response, 200, { ok: true, data: status });
+      } catch (error) {
+        throw serviceHttpError(error);
+      }
+      return;
+    }
+    const builtinRunMatch = pathname.match(/^\/api\/projects\/([^/]+)\/builtin-generation\/run$/u);
+    if (builtinRunMatch) {
+      if (!services.builtinGenerationSupervisor) throw new HttpError(404, 'NOT_FOUND', '未知 API 端点');
+      const projectId = builtinRunMatch[1];
+      requireMethod(request, 'GET', 'DELETE');
+      await requireEmptyBody(request);
+      try {
+        const status = request.method === 'DELETE'
+          ? await services.builtinGenerationSupervisor.cancel({ projectId })
+          : await services.builtinGenerationSupervisor.getStatus({ projectId });
+        sendJson(response, 200, { ok: true, data: status });
+      } catch (error) {
+        throw serviceHttpError(error);
+      }
+      return;
+    }
     if (imagegenHandoffMatch) {
       if (!services.imagegenHandoffService) throw new HttpError(404, 'NOT_FOUND', '未知 API 端点');
       requireMethod(request, 'GET');
@@ -232,50 +296,6 @@ export const createProjectApiRouteHandler = (context) => {
         throw serviceHttpError(error);
       }
       sendJson(response, 200, { ok: true, data: status });
-      return;
-    }
-    const imagegenPauseMatch = pathname.match(/^\/api\/projects\/([^/]+)\/imagegen-handoff\/pause$/u);
-    if (imagegenPauseMatch) {
-      if (!services.imagegenHandoffService) throw new HttpError(404, 'NOT_FOUND', '未知 API 端点');
-      requireMethod(request, 'POST');
-      await requireEmptyBody(request);
-      let result;
-      try {
-        result = await services.imagegenHandoffService.pauseCurrent({ projectId: imagegenPauseMatch[1] });
-      } catch (error) {
-        throw serviceHttpError(error);
-      }
-      sendJson(response, 200, { ok: true, data: result });
-      return;
-    }
-    const imagegenCancelMatch = pathname.match(/^\/api\/projects\/([^/]+)\/imagegen-handoff\/cancel$/u);
-    if (imagegenCancelMatch) {
-      if (!services.imagegenHandoffService) throw new HttpError(404, 'NOT_FOUND', '未知 API 端点');
-      requireMethod(request, 'POST');
-      await requireEmptyBody(request);
-      let result;
-      try {
-        result = await services.imagegenHandoffService.cancelCurrent({ projectId: imagegenCancelMatch[1] });
-      } catch (error) {
-        throw serviceHttpError(error);
-      }
-      sendJson(response, 200, { ok: true, data: result });
-      return;
-    }
-    const imagegenDiscardQueueMatch = pathname.match(/^\/api\/projects\/([^/]+)\/imagegen-handoff\/queue$/u);
-    if (imagegenDiscardQueueMatch) {
-      if (!services.imagegenHandoffService) throw new HttpError(404, 'NOT_FOUND', '未知 API 端点');
-      requireMethod(request, 'DELETE');
-      await requireEmptyBody(request);
-      let result;
-      try {
-        result = await services.imagegenHandoffService.discardQueue({
-          projectId: imagegenDiscardQueueMatch[1]
-        });
-      } catch (error) {
-        throw serviceHttpError(error);
-      }
-      sendJson(response, 200, { ok: true, data: result });
       return;
     }
     const projectControlMatch = pathname.match(/^\/api\/projects\/([^/]+)\/(screenplay|tasks)(?:\/([^/]+))?$/u);

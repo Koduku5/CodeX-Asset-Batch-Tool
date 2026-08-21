@@ -11,6 +11,7 @@ import {
 } from '../../engine/scripts/lib/prompt_catalog.mjs';
 import { recoverPendingTransaction } from '../../engine/scripts/lib/pipeline-runtime/transaction-protocol.mjs';
 import { createBuiltinBatchService } from './builtin-batch-service.mjs';
+import { createBuiltinGenerationSupervisor } from './builtin-generation-supervisor.mjs';
 import { createCodexImagegenHandoffService } from './codex-imagegen-handoff.mjs';
 import { createCodexProjectWorkspaceMaterializer } from './codex-project-workspace.mjs';
 import { createCodexRuntimeConfigStore } from './codex-runtime-config.mjs';
@@ -253,6 +254,15 @@ export const createServerServices = (options = {}) => {
       softwareSkillsRoot: resolvedSkillsRoot
     })
   }) : null;
+  const builtinGenerationSupervisor = softwareWorkspace ? createBuiltinGenerationSupervisor({
+    resolveProjectRoot: resolveProjectRecord,
+    scanProjects: projectIndex.scanResolvedProjects,
+    builtinBatchService,
+    imagegenHandoffService,
+    taskRunner,
+    acquirePipelineTask: projectExecutionCoordinator.acquirePipelineTask,
+    releaseProjectExecution: projectExecutionCoordinator.release
+  }) : null;
   const galleryService = softwareWorkspace ? createGalleryService({
     resolveProjectRoot,
     migrateProjectLayout: migrateProjectStorageLayout
@@ -316,6 +326,7 @@ export const createServerServices = (options = {}) => {
     builtinBatchService,
     promptRegistryService,
     imagegenHandoffService,
+    builtinGenerationSupervisor,
     galleryService,
     galleryRevisionSupervisor,
     galleryRevisionService,

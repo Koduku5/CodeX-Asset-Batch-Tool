@@ -1,0 +1,76 @@
+const TERMINAL_PHASES = new Set(['completed', 'cancelled']);
+
+const EMPTY_COUNTS = Object.freeze({
+  total: 0,
+  selected: 0,
+  unselected: 0,
+  pending: 0,
+  completed: 0,
+  failed: 0,
+  active: 0
+});
+
+const MESSAGE_BY_PHASE = Object.freeze({
+  idle: '等待保存批次配置并开始任务',
+  'waiting-safe-stop': '已停止领取新项，正在等待当前出图项目安全收尾',
+  preparing: '正在准备提示词分支判断',
+  classifying: '正在判断提示词分支并建立最终队列',
+  'queue-ready': '最终队列已就绪，正在等待桌面宿主自动派发',
+  dispatching: '已自动派发，正在等待 Codex 项目调度会话接管',
+  generating: 'Codex 内置 ImageGen 正在处理队列',
+  recovering: '连接或会话暂时中断，系统正在自动恢复',
+  pausing: '暂停请求已保存，正在等待当前项目收尾',
+  paused: '任务已由用户暂停，不会自动恢复',
+  'attention-required': '任务需要人工处理',
+  completed: '本批次已完成，不会再次自动复用',
+  cancelled: '当前队列已取消，已生成图片和历史进度均已保留'
+});
+
+export const builtinGenerationPublicStatus = ({ projectId, run, handoff, preset }) => {
+  const phase = run?.phase ?? 'idle';
+  const paused = run?.desiredState === 'paused' || handoff?.reasonCode === 'USER_PAUSED';
+  const terminal = run ? TERMINAL_PHASES.has(run.phase) : handoff?.status === 'completed';
+  const presetMatchesRun = !run || preset?.confirmedAt === run.presetConfirmedAt;
+  const hasPending = Number(handoff?.counts?.pending ?? 0) > 0;
+  const legacyContinuable = !run && hasPending && (
+    ['ready', 'active'].includes(handoff?.status)
+    || ['USER_PAUSED', 'HANDOFF_PENDING', 'ACTIVE_STATE_UNOWNED'].includes(handoff?.reasonCode)
+  );
+  const defaultMessage = phase === 'idle' && legacyContinuable
+    ? '检测到未完成的历史队列，可以继续任务'
+    : MESSAGE_BY_PHASE[phase];
+  return Object.freeze({
+    version: 1,
+    projectId,
+    runId: run?.runId ?? null,
+    desiredState: run?.desiredState ?? null,
+    mode: run?.mode ?? null,
+    phase,
+    reasonCode: !presetMatchesRun ? 'PRESET_REVISION_MISMATCH'
+      : run?.phase === 'attention-required' ? 'ATTENTION_REQUIRED'
+        : run?.phase === 'recovering' ? 'AUTO_RECOVERING'
+          : handoff?.reasonCode ?? 'NO_RUN',
+    message: !presetMatchesRun
+      ? '批次配置已变化，请保存当前配置并开始新任务'
+      : run?.phase === 'attention-required' && run.lastError
+        ? run.lastError
+        : defaultMessage ?? handoff?.message ?? '等待任务状态',
+    counts: handoff?.counts ?? EMPTY_COUNTS,
+    retry: Object.freeze({
+      attempt: run?.recoveryAttempt ?? 0,
+      nextRetryAt: run?.nextRetryAt ?? null,
+      lastError: run?.lastError ?? ''
+    }),
+    presetConfirmedAt: run?.presetConfirmedAt ?? preset?.confirmedAt ?? null,
+    updatedAt: run?.updatedAt ?? null,
+    canStart: !run || run.phase === 'cancelled'
+      || !presetMatchesRun || run.phase === 'attention-required',
+    canPause: Boolean(run && run.desiredState === 'running' && !terminal),
+    canContinue: Boolean((paused && presetMatchesRun)
+      || legacyContinuable || (run?.phase === 'attention-required' && presetMatchesRun)),
+    canReclassify: Boolean(preset),
+    canCancel: Boolean((run && !terminal)
+      || (!run && handoff?.queueEstablished === true
+        && !['completed', 'cancelled'].includes(handoff?.status)))
+  });
+};

@@ -2,18 +2,17 @@ import { basename, dirname, resolve } from 'node:path';
 
 import {
   classifyProjectExecutionLease,
-  createProjectExecutionId,
   normalizeProjectExecutionLease,
   writeJsonAtomic
 } from '../../engine/scripts/lib/pipeline_runtime.mjs';
 import { isBuiltinTransitionMarker } from '../../engine/scripts/lib/image-job/claim-contracts.mjs';
 import { resolveProjectScreenplayRoot } from './project-storage/layout.mjs';
 import { screenplayStoragePaths } from '../../engine/scripts/lib/project-storage-layout.mjs';
-import { forceCancelPreparedGeneration, preparedGenerationConcurrency, preparedGenerationPoolPath, runLegacyPauseScript, tryPausePreparedGeneration, verifyPreparedGenerationPoolSnapshot } from './codex-imagegen-handoff/pool-control.mjs';
+import { forceCancelPreparedGeneration, preparedGenerationConcurrency, preparedGenerationPoolPath, resumePreparedGeneration, runLegacyPauseScript, tryPausePreparedGeneration, verifyPreparedGenerationPoolSnapshot } from './codex-imagegen-handoff/pool-control.mjs';
 import {
-  createImagegenDispatchTicket,
   removeImagegenDispatchTicket
 } from './codex-imagegen-handoff/dispatch-ticket.mjs';
+import { createNativeImagegenDispatchOperations } from './codex-imagegen-handoff/native-dispatch.mjs';
 import { inspectSoftwareSkills } from './codex-agent/software-skill-integrity.mjs';
 import { isOutside } from './codex-agent/path-safety.mjs';
 import { DEFAULT_SOFTWARE_SKILLS_ROOT } from './software-skill-layout.mjs';
@@ -32,7 +31,6 @@ import {
   emptyCounts,
   fail,
   isObject,
-  makeHandoffText,
   publicSummary,
   quotaSummary,
   validateBatchShape,
@@ -68,6 +66,23 @@ export function createCodexImagegenHandoffService({
   if (typeof beginProjectExecution !== 'function') throw new TypeError('beginProjectExecution must be a function');
   if (typeof releaseProjectExecution !== 'function') throw new TypeError('releaseProjectExecution must be a function');
   if (typeof withProjectExecution !== 'function') throw new TypeError('withProjectExecution must be a function');
+
+  const releaseBuiltinExecution = async ({ projectId, cacheDir, storage, execution }) => {
+    const released = await releaseProjectExecution({
+      projectId,
+      cacheDir,
+      executionId: execution.executionId,
+      owner: execution.owner,
+      token: execution.token
+    });
+    if (released === true) {
+      await removeImagegenDispatchTicket({
+        storage,
+        executionId: execution.executionId
+      }).catch(() => {});
+    }
+    return released;
+  };
   if (prepareOrchestratorWorkspace !== null && typeof prepareOrchestratorWorkspace !== 'function') {
     throw new TypeError('prepareOrchestratorWorkspace must be a function');
   }
@@ -227,6 +242,22 @@ export function createCodexImagegenHandoffService({
     if (counts.selected === 0) {
       return { project, summary: publicSummary({ ...base, status: 'blocked', reasonCode: 'NO_SELECTED_ITEMS' }) };
     }
+    // Validate the immutable queue snapshot against the current preset before
+    // reporting a manual pause. This lets a newly saved configuration replace
+    // a paused old queue instead of accidentally resuming it.
+    if (progress?.paused === true) {
+      return {
+        project,
+        summary: publicSummary({
+          ...base,
+          status: 'blocked',
+          reasonCode: 'USER_PAUSED',
+          ...(progressInfo?.activeBackends?.size
+            ? { activeBackend: activeBackendFrom(progressInfo.activeBackends, locks) }
+            : {})
+        })
+      };
+    }
 
     const activeBackends = progressInfo.activeBackends;
     const handoffPending = executionLock?.owner === 'builtin-imagegen'
@@ -377,13 +408,10 @@ export function createCodexImagegenHandoffService({
     try {
       await runLegacyPauseScript({ scriptPath: pauseScript, projectRoot: project.path, key: lock.key, token: lock.token });
       if (matchingExecution) {
-        await releaseProjectExecution({
-          projectId,
-          cacheDir: cache.path,
-          executionId: matchingExecution.executionId,
-          owner: matchingExecution.owner,
-          token: matchingExecution.token
+        const released = await releaseBuiltinExecution({
+          projectId, cacheDir: cache.path, storage, execution: matchingExecution
         });
+        if (released !== true) fail('IMAGEGEN_PAUSE_CONFLICT', '内置出图会话仍在变化，暂时不能暂停');
       }
     } catch (error) {
       if (error instanceof CodexImagegenHandoffError) throw error;
@@ -413,12 +441,8 @@ export function createCodexImagegenHandoffService({
       maxLockBytes: MAX_LOCK_BYTES,
       HandoffError: CodexImagegenHandoffError,
       fail,
-      releaseExecution: async (execution) => releaseProjectExecution({
-        projectId,
-        cacheDir: cache.path,
-        executionId: execution.executionId,
-        owner: execution.owner,
-        token: execution.token
+      releaseExecution: async (execution) => releaseBuiltinExecution({
+        projectId, cacheDir: cache.path, storage, execution
       })
     });
     if (preparedCancel) return preparedCancel;
@@ -451,9 +475,8 @@ export function createCodexImagegenHandoffService({
       if (execution.owner !== 'builtin-imagegen') {
         fail('IMAGEGEN_CANCEL_CONFLICT', '项目已由其他任务接管，未取消队列');
       }
-      const released = await releaseProjectExecution({
-        projectId, cacheDir: cache.path, executionId: execution.executionId,
-        owner: execution.owner, token: execution.token
+      const released = await releaseBuiltinExecution({
+        projectId, cacheDir: cache.path, storage, execution
       });
       if (released !== true) fail('IMAGEGEN_CANCEL_CONFLICT', '内置出图会话仍在变化，未取消队列');
     }
@@ -471,65 +494,42 @@ export function createCodexImagegenHandoffService({
     return Object.freeze({ projectId, cancelled: true });
   };
 
-  // Internal native-host context for other ImageGen work domains. This method
-  // deliberately returns canonical paths and must never be exposed through a
-  // renderer-facing HTTP route.
-  const resolveNativeWorkerContext = async ({ projectId } = {}) => {
+  const resumeCurrent = async ({ projectId } = {}) => {
     const project = await validateProjectRoot(projectId, resolveProjectRoot);
-    const [scriptsRoot, workingDirectory] = await Promise.all([
-      resolveWorkerScriptsRoot(project.path),
-      resolveOrchestratorWorkingDirectory({ ...project, projectId })
-    ]);
-    return Object.freeze({
+    const cacheTarget = await resolveProjectScreenplayRoot(project.path);
+    const cache = await inspectDirectory(dirname(cacheTarget), basename(cacheTarget));
+    const storage = screenplayStoragePaths(cache.path);
+    const resumed = await resumePreparedGeneration({
       projectId,
-      projectRoot: project.path,
-      projectName: project.displayName,
-      softwareScriptsRoot: scriptsRoot,
-      workingDirectory
+      cache,
+      storage,
+      inspectDirectFile,
+      parseJsonFile,
+      validateQueue,
+      validateProgress,
+      validateLock,
+      maxLockBytes: MAX_LOCK_BYTES,
+      HandoffError: CodexImagegenHandoffError,
+      fail,
+      releaseExecution: async (execution) => releaseBuiltinExecution({
+        projectId, cacheDir: cache.path, storage, execution
+      })
     });
+    if (!resumed) fail('IMAGEGEN_NOT_PAUSED', '当前没有可继续的人工暂停队列');
+    return resumed;
   };
 
-  /** Native-host-only handoff. Its ticket path and working directory must not reach the renderer. */
-  const createNativeBridgeHandoff = async (request) => {
-    const { project, storage, summary } = await inspect(request);
-    if (summary.status !== 'ready') {
-      fail('HANDOFF_NOT_READY', summary.message || '项目尚不能交给 Codex 执行内置出图');
-    }
-    const executionId = createProjectExecutionId();
-    const [scriptsRoot, workingDirectory] = await Promise.all([
-      resolveWorkerScriptsRoot(project.path),
-      resolveOrchestratorWorkingDirectory({ ...project, projectId: request.projectId })
-    ]);
-    let ticketPath = null;
-    try {
-      ({ ticketPath } = await createImagegenDispatchTicket({
-        storage,
-        projectId: request.projectId,
-        projectName: project.displayName,
-        projectRoot: project.path,
-        softwareScriptsRoot: scriptsRoot,
-        executionId,
-        concurrency: summary.concurrency.configured
-      }));
-      await beginProjectExecution({ projectId: request.projectId, executionId });
-    } catch (error) {
-      if (ticketPath) {
-        await removeImagegenDispatchTicket({ storage, executionId }).catch(() => {});
-      }
-      if (error instanceof CodexImagegenHandoffError) throw error;
-      fail('HANDOFF_PREPARATION_FAILED', '内置 ImageGen 调度票据未能安全建立', {
-        status: 503,
-        cause: error
-      });
-    }
-    return Object.freeze({
-      handoffText: makeHandoffText({ ticketPath }),
-      workingDirectory
+  const { createNativeBridgeHandoff, resolveNativeWorkerContext } =
+    createNativeImagegenDispatchOperations({
+      inspect,
+      resolveProjectRoot,
+      resolveWorkerScriptsRoot,
+      resolveOrchestratorWorkingDirectory,
+      beginProjectExecution
     });
-  };
 
   return Object.freeze({
-    getStatus, pauseCurrent, cancelCurrent, discardQueue,
+    getStatus, pauseCurrent, resumeCurrent, cancelCurrent, discardQueue,
     createNativeBridgeHandoff, resolveNativeWorkerContext
   });
 }

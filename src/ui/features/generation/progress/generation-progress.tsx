@@ -1,4 +1,4 @@
-import { Square } from "lucide-react"
+import { Pause } from "lucide-react"
 
 import { TaskProgressCard } from "@/components/task-progress-card"
 import { Button } from "@/components/ui/button"
@@ -12,7 +12,7 @@ export function GenerationProgress({ onStop, stopping, task }: {
 }) {
   const stopAction = preparationTaskIsActive(task)
     ? <Button variant="outline" size="sm" onClick={onStop} disabled={stopping}>
-        <Square />{stopping ? "正在停止" : "停止并回滚"}
+        <Pause />{stopping ? "正在暂停" : "暂停任务"}
       </Button>
     : undefined
   return <TaskProgressCard action={stopAction} task={task} compact />

@@ -154,6 +154,7 @@ test('release build is self-contained and installs only production dependencies'
     'sidecar\\skills\\.agents\\skills\\ka-imagegen-orchestrator\\references\\ticket-contract.md',
     'sidecar\\skills\\.agents\\skills\\ka-imagegen-orchestrator\\references\\supervisor.md',
     'sidecar\\skills\\.agents\\skills\\ka-imagegen-orchestrator\\references\\worker.md',
+    'sidecar\\skills\\.agents\\skills\\ka-imagegen-orchestrator\\scripts\\validate-ticket.ps1',
   ]) assert.ok(release.includes(`'${requiredGalleryPath}'`), `missing gallery release anchor: ${requiredGalleryPath}`);
   assert.match(release, /await import\(process\.argv\[1\]\)[\s\S]*'\.\/src\/server\/server-services\.mjs'/u);
   assert.match(release, /ast\.parse\(open\(sys\.argv\[1\],encoding=sys\.argv\[2\]\)\.read\(\)\)/u);

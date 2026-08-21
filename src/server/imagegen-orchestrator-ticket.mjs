@@ -46,5 +46,9 @@ export const makeImagegenOrchestratorHandoffText = ({ ticketPath }) => {
     || /[\u0000\r\n]/u.test(ticketPath)) {
     throw new TypeError('ticketPath must be a safe absolute path');
   }
-  return `$ka-imagegen-orchestrator supervisor --ticket ${JSON.stringify(ticketPath)}`;
+  // Codex deep links normalize escaped Windows backslashes once while loading
+  // the composer.  A slash-normalized absolute path preserves exact prompt
+  // equality across the deep-link boundary and remains valid on Windows.
+  const portableTicketPath = ticketPath.replaceAll('\\', '/');
+  return `$ka-imagegen-orchestrator supervisor --ticket ${JSON.stringify(portableTicketPath)}`;
 };

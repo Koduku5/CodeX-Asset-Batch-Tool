@@ -2,13 +2,15 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { request as httpRequest } from 'node:http';
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
 import { createPrototypeServer } from '../src/server/server.mjs';
+import { resolveProjectScreenplayRoot } from '../src/server/project-storage/layout.mjs';
+import { screenplayStoragePaths } from '../engine/scripts/lib/project-storage-layout.mjs';
 
 const TOKEN = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
 const NATIVE_TOKEN = 'fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210';
@@ -196,12 +198,37 @@ const startReadyImagegenDesktopServer = async (context, options = {}) => {
   assert.equal(created.status, 201, created.text);
   const projectId = created.body.data.projectId;
   const projectRoot = path.join(softwareRoot, 'workspace', 'projects', projectId);
-  const cacheRoot = path.join(projectRoot, 'cache');
   const state = makeReadyImagegenState();
+
+  const batchBody = JSON.stringify({
+    version: 2,
+    promptPresetId: 'cg-default',
+    styleId: 'cg',
+    generationLimit: 5,
+    builtinConcurrency: 3,
+    enabledSheets: ['场景'],
+    referenceModeBySheet: Object.fromEntries(SHEETS.map((sheet) => [sheet, 'style'])),
+    referenceIdsBySheet: Object.fromEntries(SHEETS.map((sheet) => [sheet, []])),
+    promptOverridesBySheet: Object.fromEntries(SHEETS.map((sheet) => [sheet, null]))
+  });
+  const saved = await request(port, `/api/projects/${projectId}/builtin-batch`, {
+    method: 'POST',
+    headers: {
+      origin,
+      'x-ka-desktop-token': TOKEN,
+      'content-type': 'application/json',
+      'content-length': String(Buffer.byteLength(batchBody))
+    },
+    body: batchBody
+  });
+  assert.equal(saved.status, 200, saved.text);
+  const cacheRoot = await resolveProjectScreenplayRoot(projectRoot, { create: true });
+  const storage = screenplayStoragePaths(cacheRoot);
+  state.preset = JSON.parse(await readFile(storage.builtinPromptPreset, 'utf8'));
+  state.queue.builtinPromptBatch = structuredClone(state.preset);
   await Promise.all([
-    writeJson(path.join(cacheRoot, '内置提示词预设.json'), state.preset),
-    writeJson(path.join(cacheRoot, '出图队列.json'), state.queue),
-    writeJson(path.join(cacheRoot, '出图进度.json'), state.progress)
+    writeJson(storage.imageQueue, state.queue),
+    writeJson(storage.imageProgress, state.progress)
   ]);
   return { softwareRoot, projectRoot, projectId, port, origin };
 };
@@ -350,10 +377,10 @@ test('desktop project opener resolves a project id and fixed directory kind serv
   assert.equal(openedRoots[1], await realpath(path.join(setupRoot, 'projects', 'alpha', '\u8f93\u51fa')));
 });
 
-test('desktop ImageGen handoff exposes only a safe summary and requires both web and native capabilities for handoff text', async (context) => {
+test('desktop ImageGen supervisor exposes safe web status and keeps dispatch tickets native-only', async (context) => {
   const fixture = await startReadyImagegenDesktopServer(context);
   const webHeaders = { origin: fixture.origin, 'x-ka-desktop-token': TOKEN };
-  const endpoint = `/desktop/projects/${fixture.projectId}/prepare-imagegen-handoff`;
+  const endpoint = '/desktop/builtin-generation/pending-actions';
   const forbiddenRoots = [fixture.softwareRoot, fixture.projectRoot, SKILLS_ROOT, ENGINE_ROOT];
 
   const status = await request(
@@ -371,6 +398,15 @@ test('desktop ImageGen handoff exposes only a safe summary and requires both web
   assert.equal(status.body.data.counts.total, 1);
   assert.equal(status.body.data.counts.pending, 1);
   assertNoHandoffDisclosure(status, forbiddenRoots);
+
+  const continued = await request(
+    fixture.port,
+    `/api/projects/${fixture.projectId}/builtin-generation/run/continue`,
+    { method: 'POST', headers: webHeaders }
+  );
+  assert.equal(continued.status, 200, continued.text);
+  assert.equal(continued.body.data.phase, 'queue-ready');
+  assertNoHandoffDisclosure(continued, forbiddenRoots);
 
   const rejectedRequests = [
     {
@@ -410,7 +446,6 @@ test('desktop ImageGen handoff exposes only a safe summary and requires both web
   ];
   for (const rejected of rejectedRequests) {
     const response = await request(fixture.port, endpoint, {
-      method: 'POST',
       headers: rejected.headers
     });
     assert.equal(response.status, rejected.expectedStatus, rejected.label);
@@ -419,10 +454,30 @@ test('desktop ImageGen handoff exposes only a safe summary and requires both web
     assertNoHandoffDisclosure(response, forbiddenRoots);
   }
 
-  const accepted = await request(fixture.port, endpoint, {
-    method: 'POST',
+  const pending = await request(fixture.port, endpoint, {
     headers: { ...webHeaders, 'x-ka-native-token': NATIVE_TOKEN }
   });
+  assert.equal(pending.status, 200, pending.text);
+  assert.equal(pending.body.data.actions.length, 1);
+  assert.equal(pending.body.data.actions[0].projectId, fixture.projectId);
+  assert.equal(pending.body.data.actions[0].action, 'dispatch');
+  assertNoHandoffDisclosure(pending, forbiddenRoots);
+
+  const dispatchBody = JSON.stringify({ runId: pending.body.data.actions[0].runId });
+  const accepted = await request(
+    fixture.port,
+    `/desktop/projects/${fixture.projectId}/builtin-generation/dispatch`,
+    {
+      method: 'POST',
+      headers: {
+        ...webHeaders,
+        'x-ka-native-token': NATIVE_TOKEN,
+        'content-type': 'application/json',
+        'content-length': String(Buffer.byteLength(dispatchBody))
+      },
+      body: dispatchBody
+    }
+  );
   assert.equal(accepted.status, 200, accepted.text);
   assert.equal(accepted.body.ok, true);
   assert.equal(accepted.body.data.projectId, fixture.projectId);
@@ -452,6 +507,33 @@ test('desktop ImageGen handoff exposes only a safe summary and requires both web
     'must-not-leak',
     'OPENAI_API_KEY'
   ]) assert.equal(accepted.body.data.handoffText.includes(secret), false);
+
+  const receiptBody = JSON.stringify({
+    runId: accepted.body.data.runId,
+    attemptId: accepted.body.data.attemptId,
+    sessionDispatched: false,
+    codexOpened: false,
+    dispatchMode: 'codex-desktop-task'
+  });
+  const failedDispatch = await request(
+    fixture.port,
+    `/desktop/projects/${fixture.projectId}/builtin-generation/dispatch-receipt`,
+    {
+      method: 'POST',
+      headers: {
+        ...webHeaders,
+        'x-ka-native-token': NATIVE_TOKEN,
+        'content-type': 'application/json',
+        'content-length': String(Buffer.byteLength(receiptBody))
+      },
+      body: receiptBody
+    }
+  );
+  assert.equal(failedDispatch.status, 200, failedDispatch.text);
+  assert.equal(failedDispatch.body.data.phase, 'recovering');
+  assert.equal(failedDispatch.body.data.retry.attempt, 1);
+  assertNoHandoffDisclosure(failedDispatch, forbiddenRoots);
+  await assert.rejects(realpath(ticketPath), (error) => error?.code === 'ENOENT');
 });
 
 test('desktop shutdown is token-protected and closes the listener after one accepted request', async (context) => {

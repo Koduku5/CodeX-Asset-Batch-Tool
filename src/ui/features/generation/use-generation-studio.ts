@@ -5,13 +5,10 @@ import type { JsonRecord, Notify } from "@/lib/app-types"
 import { useApiGeneration } from "@/features/generation/backends/use-api-generation"
 import { useGenerationConfiguration } from "@/features/generation/configuration/use-generation-configuration"
 import { useReferenceLibrary } from "@/features/generation/configuration/use-reference-library"
-import {
-  deriveGenerationCommandState,
-  readyQueueCanRestorePreparedSnapshot,
-} from "@/features/generation/controls/generation-command-state.mjs"
+import { deriveGenerationCommandState } from "@/features/generation/controls/generation-command-state.mjs"
 import { useGenerationActions } from "@/features/generation/controls/use-generation-actions"
 import type { GenerationPromptSource } from "@/features/generation/generation-contracts"
-import { useImagegenStatus } from "@/features/generation/progress/use-imagegen-status"
+import { useBuiltinGenerationRun } from "@/features/generation/progress/use-builtin-generation-run"
 
 type Options = {
   active: boolean
@@ -22,10 +19,10 @@ type Options = {
   runTask: (action: string) => Promise<boolean>
 }
 
-export function useGenerationStudio({ active, activeTask, notify, projectId, promptSource, runTask }: Options) {
+export function useGenerationStudio({ notify, projectId, promptSource }: Options) {
   const configuration = useGenerationConfiguration({ notify, projectId, promptSource })
   const references = useReferenceLibrary({ configuration, notify, projectId })
-  const imagegenStatus = useImagegenStatus({ active, projectId })
+  const runStatus = useBuiltinGenerationRun({ projectId })
   const api = useApiGeneration({
     backend: configuration.state.backend,
     notify,
@@ -33,32 +30,24 @@ export function useGenerationStudio({ active, activeTask, notify, projectId, pro
     projectId,
   })
   const actions = useGenerationActions({
-    activeTask, configuration, imagegenStatus, notify, projectId, promptSource, references, runTask,
+    configuration,
+    notify,
+    projectId,
+    promptSource,
+    references,
+    runStatus,
   })
   const busy = configuration.state.projectId !== projectId
     || configuration.busy || references.busy || api.busy
-    || actions.configurationBusy || actions.queueBusy || actions.handoffBusy || actions.discardQueueBusy
-  const canRestorePreparedQueue = readyQueueCanRestorePreparedSnapshot({
-    configurationReady: !configuration.busy && !references.busy,
-    handoff: imagegenStatus.handoff,
-    state: configuration.state,
-  } as any)
-  React.useEffect(() => {
-    const snapshot = configuration.stateRef.current
-    if (!canRestorePreparedQueue || snapshot.preparedRevision === snapshot.draftRevision) return
-    configuration.dispatch({
-      type: "PREPARE_CONFIRMED",
-      projectId: snapshot.projectId,
-      revision: snapshot.draftRevision,
-    })
-  }, [canRestorePreparedQueue, configuration.dispatch, configuration.stateRef])
-  const prepared = configuration.state.preparedRevision === configuration.state.draftRevision
+    || actions.configurationBusy || actions.runBusy || runStatus.loading || Boolean(runStatus.error)
+  const dirty = configuration.state.userEditRevision > 0
+    && configuration.state.savedRevision !== configuration.state.draftRevision
   const commandState = deriveGenerationCommandState({
     busy,
+    dirty,
     enabledSheetCount: configuration.state.enabledSheets.length,
-    handoff: imagegenStatus.handoff,
-    prepared,
     projectId,
+    run: runStatus.status,
   } as any)
 
   const toggleSheet = React.useCallback((sheet: string, checked: boolean) => {
@@ -81,8 +70,10 @@ export function useGenerationStudio({ active, activeTask, notify, projectId, pro
     busy,
     commandState,
     configuration,
-    handoff: imagegenStatus.handoff,
     references,
+    refreshRunStatus: runStatus.refresh,
+    runStatus: runStatus.status,
+    runStatusError: runStatus.error,
     setCustomFieldsBySheet,
     toggleSheet,
   }

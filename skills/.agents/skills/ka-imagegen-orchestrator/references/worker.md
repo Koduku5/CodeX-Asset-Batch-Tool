@@ -9,6 +9,34 @@
 
 在 PowerShell 中使用任务专用变量组装参数，不得拼接后再交给第二个 shell 解释。`node.ps1` 的 `-ProjectRoot` 和 `imagegen_worker.mjs` 的第一个位置参数都必须使用票据中的同一个 `projectRoot`。
 
+使用以下唯一调用形态；不要自行调整参数顺序，也不要把命令输出先嵌进 JavaScript 字符串再解析：
+
+```powershell
+$kaNodeRunner = Join-Path $kaScriptsRoot 'commands\node.ps1'
+$kaWorkerScript = Join-Path $kaScriptsRoot 'pipeline\imagegen_worker.mjs'
+$kaResultText = & $kaNodeRunner -ProjectRoot $kaProjectRoot `
+  $kaWorkerScript $kaProjectRoot generation start `
+  --execution-id $kaExecutionId --slot ([string]$kaSlot)
+if ($LASTEXITCODE -ne 0) { throw 'KA_IMAGEGEN_WORKER_COMMAND_FAILED' }
+$kaResult = $kaResultText | ConvertFrom-Json -Depth 100
+```
+
+成功或失败回写时只把 `start` 替换为对应动作并在末尾增加参数：
+
+```powershell
+# 成功
+$kaResultText = & $kaNodeRunner -ProjectRoot $kaProjectRoot `
+  $kaWorkerScript $kaProjectRoot generation complete-and-next `
+  --execution-id $kaExecutionId --slot ([string]$kaSlot) `
+  --generated-path $kaGeneratedPath
+
+# 失败
+$kaResultText = & $kaNodeRunner -ProjectRoot $kaProjectRoot `
+  $kaWorkerScript $kaProjectRoot generation fail-and-next `
+  --execution-id $kaExecutionId --slot ([string]$kaSlot) `
+  --error-code $kaErrorCode
+```
+
 ## 生成循环
 
 1. 运行领取命令。若返回资产，立即用返回的 `assetName` 把标题更新为“出图｜〈项目名〉｜〈assetName〉｜槽位/并发数”。

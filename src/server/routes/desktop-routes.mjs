@@ -315,32 +315,71 @@ export function createDesktopRouteHandler(context) {
       return;
     }
 
-    const handoffMatch = pathname.match(/^\/desktop\/projects\/([^/]+)\/prepare-imagegen-handoff$/u);
-    if (handoffMatch) {
-      requireMethod(request, 'POST');
+    if (pathname === '/desktop/builtin-generation/pending-actions') {
+      requireMethod(request, 'GET');
       requireNativeDesktopCapability(request, security);
-      if (!services.imagegenHandoffService) {
-        throw new HttpError(503, 'IMAGEGEN_HANDOFF_UNAVAILABLE', '内置 ImageGen 交接服务尚未启用');
+      if (!services.builtinGenerationSupervisor) {
+        throw new HttpError(503, 'BUILTIN_GENERATION_SUPERVISOR_UNAVAILABLE', '内置出图后台协调器尚未启用');
       }
-      let handoff;
       try {
-        handoff = await services.imagegenHandoffService.createNativeBridgeHandoff({
-          projectId: handoffMatch[1]
+        sendJson(response, 200, {
+          ok: true,
+          data: { actions: await services.builtinGenerationSupervisor.listPendingActions() }
         });
       } catch (error) {
         throw serviceHttpError(error);
       }
-      sendJson(response, 200, {
-        ok: true,
-        data: {
-          projectId: handoffMatch[1],
-          handoffText: handoff.handoffText,
-          workingDirectory: handoff.workingDirectory
-        }
-      });
       return;
     }
-
+    const builtinDispatchMatch = pathname.match(
+      /^\/desktop\/projects\/([^/]+)\/builtin-generation\/dispatch$/u
+    );
+    if (builtinDispatchMatch) {
+      requireMethod(request, 'POST');
+      requireNativeDesktopCapability(request, security);
+      if (!services.builtinGenerationSupervisor) {
+        throw new HttpError(503, 'BUILTIN_GENERATION_SUPERVISOR_UNAVAILABLE', '内置出图后台协调器尚未启用');
+      }
+      const input = exactRequestKeys(await readJsonBody(request), ['runId'], '内置出图派发请求');
+      try {
+        const dispatch = await services.builtinGenerationSupervisor.prepareDispatch({
+          projectId: builtinDispatchMatch[1],
+          runId: input.runId
+        });
+        sendJson(response, 200, { ok: true, data: dispatch });
+      } catch (error) {
+        throw serviceHttpError(error);
+      }
+      return;
+    }
+    const builtinDispatchReceiptMatch = pathname.match(
+      /^\/desktop\/projects\/([^/]+)\/builtin-generation\/dispatch-receipt$/u
+    );
+    if (builtinDispatchReceiptMatch) {
+      requireMethod(request, 'POST');
+      requireNativeDesktopCapability(request, security);
+      if (!services.builtinGenerationSupervisor) {
+        throw new HttpError(503, 'BUILTIN_GENERATION_SUPERVISOR_UNAVAILABLE', '内置出图后台协调器尚未启用');
+      }
+      const input = exactRequestKeys(await readJsonBody(request), [
+        'runId', 'attemptId', 'sessionDispatched', 'codexOpened', 'dispatchMode'
+      ], '内置出图派发回执');
+      if (typeof input.sessionDispatched !== 'boolean'
+        || typeof input.codexOpened !== 'boolean'
+        || input.dispatchMode !== 'codex-desktop-task') {
+        throw new HttpError(400, 'INVALID_DISPATCH_RECEIPT', '内置出图派发回执无效');
+      }
+      try {
+        const status = await services.builtinGenerationSupervisor.recordDispatch({
+          projectId: builtinDispatchReceiptMatch[1],
+          ...input
+        });
+        sendJson(response, 200, { ok: true, data: status });
+      } catch (error) {
+        throw serviceHttpError(error);
+      }
+      return;
+    }
     const apiSettingsMatch = pathname.match(/^\/desktop\/projects\/([^/]+)\/open-api-settings$/u);
     if (apiSettingsMatch) {
       requireMethod(request, 'POST');

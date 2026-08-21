@@ -38,6 +38,9 @@ export const ASSET_VISUAL_SPEC_REFERENCE_FILES = Object.freeze([
 export const IMAGEGEN_ORCHESTRATOR_REFERENCE_FILES = Object.freeze([
   'ticket-contract.md', 'supervisor.md', 'worker.md', 'gallery-worker.md'
 ]);
+export const IMAGEGEN_ORCHESTRATOR_SCRIPT_FILES = Object.freeze([
+  'validate-ticket.ps1'
+]);
 const BUNDLE_SPECS = Object.freeze([
   Object.freeze({
     id: 'ka-episode-asset-analysis', references: EPISODE_ASSET_REFERENCE_FILES
@@ -49,7 +52,9 @@ const BUNDLE_SPECS = Object.freeze([
     id: 'ka-asset-visual-specs', references: ASSET_VISUAL_SPEC_REFERENCE_FILES
   }),
   Object.freeze({
-    id: 'ka-imagegen-orchestrator', references: IMAGEGEN_ORCHESTRATOR_REFERENCE_FILES
+    id: 'ka-imagegen-orchestrator',
+    references: IMAGEGEN_ORCHESTRATOR_REFERENCE_FILES,
+    scripts: IMAGEGEN_ORCHESTRATOR_SCRIPT_FILES
   })
 ]);
 const ASSET_ENGINE_BUNDLE_SPECS = Object.freeze([
@@ -124,8 +129,22 @@ const inspectBundle = async (nativeSkillsRoot, spec) => {
       `${spec.id} reference ${filename}`
     ));
   }
+  const scriptNames = spec.scripts ?? [];
+  const scriptsRoot = scriptNames.length
+    ? await inspectDirectory(join(configuredRoot, 'scripts'), root.path, `${spec.id} scripts`)
+    : null;
+  const scripts = [];
+  for (const filename of scriptNames) {
+    scripts.push(await inspectFile(
+      join(configuredRoot, 'scripts', filename),
+      scriptsRoot.path,
+      MAX_SKILL_RESOURCE_BYTES,
+      `${spec.id} script ${filename}`
+    ));
+  }
   return Object.freeze({
-    id: spec.id, root, skill, metadataRoot, metadata, referencesRoot, references
+    id: spec.id, root, skill, metadataRoot, metadata,
+    referencesRoot, references, scriptsRoot, scripts
   });
 };
 
@@ -214,6 +233,17 @@ export const inspectSoftwareSkills = async (registryPathInput) => {
           reference.bytes
         );
         identityParts.push(`${reference.info.dev}:${reference.info.ino}`);
+      }
+      if (bundle.scriptsRoot) {
+        identityParts.push(`${bundle.scriptsRoot.info.dev}:${bundle.scriptsRoot.info.ino}`);
+      }
+      for (const [index, script] of bundle.scripts.entries()) {
+        appendFingerprintEntry(
+          hash,
+          relativeBundleEntry(spec.id, `scripts/${spec.scripts[index]}`),
+          script.bytes
+        );
+        identityParts.push(`${script.info.dev}:${script.info.ino}`);
       }
     }
     const episode = bundles.get('ka-episode-asset-analysis');

@@ -95,7 +95,10 @@ const cacheForProject = async (
 export function createProjectExecutionCoordinator({
   resolveProjectRoot,
   now = () => new Date(),
-  builtinLeaseMs = 5 * 60 * 1000,
+  // The lease must outlive the supervisor turn plus the cold start of its
+  // first worker.  The public supervisor still owns earlier cancellation when
+  // dispatch is known to have failed.
+  builtinLeaseMs = 15 * 60 * 1000,
   recoverTransaction = recoverPendingTransaction,
   resolveProjectCache = resolveProjectScreenplayRoot,
   migrateProjectLayout = migrateProjectStorageLayout

@@ -292,7 +292,7 @@ CodeX-Asset-Batch-Tool/
 - `src/ui/services/batch-control-adapter.mjs`：参考图、批次、API 后端和队列 DTO。
 - `src/ui/services/catalog-adapter.mjs`：基础路由、字段解析和 Catalog 调用。
 - `src/ui/services/route-module-workbench.mjs`：分支草稿、预设导入导出与冲突模型。
-- `src/ui/services/imagegen-handoff-adapter.mjs`：内置 ImageGen 交接状态。
+- `src/ui/services/builtin-generation-run-adapter.mjs`：项目级内置出图任务状态与开始、继续、暂停、取消命令 DTO。
 - `src/ui/services/task-watch-loop.mjs`、`json-dto-equality.mjs`：任务观察收敛；完整 DTO 未发生语义变化时不触发 UI 回调。
 - `src/ui/services/workbench-semantic-publication.mjs`、`stage-timing-model.mjs`、`stage-timing-clock.mjs`：工作台业务状态与新鲜度分离、按项目订阅，以及可恢复阶段计时的单时钟叶级发布。
 - `src/ui/services/latest-request-gate.mjs`、`preset-import-state.mjs`：项目/请求代际和基于最新状态的预设导入。
@@ -322,6 +322,7 @@ CodeX-Asset-Batch-Tool/
 - `project-card-snapshot-service.mjs`：在同一索引快照上批量读取项目卡片，最终统一校验项目根身份。
 - `pipeline-task-runner.mjs`、`pipeline-task/continuation.mjs`：任务状态机、服务端续跑决策、阶段后缀规划与执行租约续期。
 - `api-batch-supervisor.mjs`：无限画板 API 批次 job、状态和同项目任务互斥。
+- `builtin-generation-supervisor.mjs`：持久化内置出图意图，串联分类、建队、派发、出图、暂停和故障恢复。
 - `codex-agent-worker.mjs`：Codex SDK Agent 调度，也是跨进程执行编号进入统一上下文的唯一信任边界。
 - `prompt-registry-service.mjs`：Catalog schema、版本、指纹、基础路由和条件修饰器。
 - `prompt-branch-classification.mjs`：候选分支请求、Agent 回执校验和匹配原子写入。
@@ -333,7 +334,7 @@ CodeX-Asset-Batch-Tool/
 - `server-services.mjs`：组合 sidecar 服务；首次就绪时扫描隔离项目并执行启动恢复。
 - `browser-session-security.mjs`：非桌面源码模式的精确 Host、Origin/Referer 与随机 capability 校验；`browser-bootstrap.mjs` 和 `browser-api-fetch.mjs` 负责把当前文档的 capability 只附加到本页 API 请求。
 - `storage/atomic-json-file.mjs`：保持旧目标可读的同目录 JSON 原子替换。
-- `codex-imagegen-handoff.mjs`：Codex App 交接单。
+- `codex-imagegen-handoff.mjs`：native-only Codex ImageGen 派发票据、明确暂停协议和安全 claim 回收。
 - `intinify-canvas-service.mjs`：Infinite Canvas 登录、项目/模型查询和临时会话。
 - `desktop-entry.mjs`：桌面固定动作和 native 能力。
 - `server.mjs`：loopback HTTP 路由、令牌校验、DTO 边界和静态页面服务。
@@ -343,8 +344,9 @@ CodeX-Asset-Batch-Tool/
 - `DesktopPaths.cs`：解析 sidecar、engine、Node、Python、`artifact-tool` 和软件数据根，并验证发行 runtime manifest。
 - `DesktopSidecar.cs`：启动随机端口 sidecar、校验 ready/health、退出回收。
 - `DesktopRpcBridge.cs`：白名单 JSON-RPC；不接受任意命令和任意路径。
+- `BuiltinGenerationCoordinator.cs`：独立于 WebView 生命周期发现未终态任务，自动派发 Codex 调度会话并回传真实接管结果。
 - `CodexAutomationThread.cs`：在独立后台 MTA 上执行 Codex UI Automation，隔离跨进程 COM 扫描、读取与点击，避免阻塞 WPF UI 上下文。
-- `MainWindow.cs`：WebView2 安全配置、窗口舞台、导出保存框、剪贴板和 Codex 拉起。
+- `MainWindow.cs`：WebView2 安全配置、窗口舞台、导出保存框和后台协调器生命周期。
 - `WindowsJobObject.cs`：保证桌面退出时子进程树不残留。
 
 ### 5.5 功能到代码
@@ -371,7 +373,6 @@ CodeX-Asset-Batch-Tool/
 - `openProjectDirectory({ projectId, kind })`
 - `loadApiCatalog(...)`、`selectApiDirectory(...)`、`startApiBatch(...)`、`getApiBatchStatus(...)`
 - `openApiBatchSettings(...)` 仅保留旧客户端配置校验兼容，不启动任务
-- `prepareBuiltinImagegen({ projectId })`
 - `prepareGalleryImageRevision({ projectId, batchId })`
 - `authorizeCodex()` 打开 Codex App；内置 Agent CLI 登录另走受控 HTTP 接口
 - `checkForUpdate()`、`downloadUpdate()`、`installUpdate()`
