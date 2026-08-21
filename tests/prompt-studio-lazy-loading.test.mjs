@@ -15,8 +15,12 @@ test("workbench loads Prompt Studio only on demand and exposes an intent prefetc
   ])
 
   assert.doesNotMatch(app, /from ["']@\/features\/prompt-studio\/prompt-studio-drawer["']/u)
+  assert.match(app, /<PromptStudioErrorBoundary[\s\S]*<React\.Suspense[\s\S]*<LazyPromptStudioDrawer/u)
   assert.match(app, /<React\.Suspense[\s\S]*<LazyPromptStudioDrawer/u)
   assert.match(loader, /PromptStudioLoadingStage[\s\S]*id="prompt-studio-drawer"/u)
+  assert.match(loader, /export class PromptStudioErrorBoundary[\s\S]*getDerivedStateFromError/u)
+  assert.match(loader, /Prompt Studio 暂时无法显示/u)
+  assert.match(loader, /当前监听页和项目数据仍然保留/u)
   assert.match(loader, /id="prompt-studio-drawer"[\s\S]{0,220}data-open=\{open \? "true" : "false"\}/u)
   assert.doesNotMatch(shell, /setTimeout\([\s\S]{0,120}setDrawerMounted\(true\)/u)
   assert.match(shell, /if \(open\)[\s\S]{0,180}setDrawerMounted\(true\)[\s\S]{0,80}setDrawerOpen\(true\)/u)

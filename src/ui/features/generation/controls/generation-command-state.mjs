@@ -37,8 +37,32 @@ export function deriveGenerationCommandState({
     primaryAction,
     primaryDisabled: busy || !projectId || !enabledSheetCount || primaryAction === null,
     primaryLabel,
-    reclassifyDisabled: busy || !projectId || !enabledSheetCount || run?.canReclassify === false,
+    reclassifyDisabled: busy || dirty || !projectId || !enabledSheetCount || run?.canReclassify === false,
     showDiscardQueue: run?.canCancel === true,
     showPause: run?.canPause === true
+  });
+}
+
+/**
+ * @param {{
+ *   dirty?: boolean,
+ *   projectId?: string | null,
+ *   revision?: number,
+ *   run?: { presetConfirmedAt?: string | null } | null
+ * }} [options]
+ */
+export function existingPresetForReclassification({
+  dirty = false,
+  projectId = null,
+  revision = 0,
+  run = null
+} = {}) {
+  const confirmedAt = run?.presetConfirmedAt;
+  if (dirty || typeof projectId !== 'string' || !projectId
+    || typeof confirmedAt !== 'string' || !Number.isFinite(Date.parse(confirmedAt))) return null;
+  return Object.freeze({
+    projectId,
+    revision,
+    preset: Object.freeze({ confirmedAt })
   });
 }

@@ -36,6 +36,7 @@ export class BuiltinGenerationSupervisorError extends Error {
 const fail = (code, message, options) => {
   throw new BuiltinGenerationSupervisorError(code, message, options);
 };
+const projectTaskIsBusy = (error) => String(error?.code ?? '') === 'PROJECT_TASK_BUSY';
 export function createBuiltinGenerationSupervisor({
   resolveProjectRoot,
   scanProjects,
@@ -165,20 +166,30 @@ export function createBuiltinGenerationSupervisor({
 
     if (run.desiredState === 'cancelled') {
       const task = activeClassificationTask(projectId);
-      if (task) await taskRunner.pauseTask(task.taskId);
-      await pauseGenerationIfNeeded(projectId, handoff);
-      handoff = await imagegenHandoffService.getStatus({ projectId });
-      if (Number(handoff.counts?.active ?? 0) > 0) {
+      if (task) {
+        await taskRunner.pauseTask(task.taskId);
         await save({ phase: 'pausing' });
         return publicStatus(projectId, run, handoff, preset);
       }
-      if (RECOVERABLE_HANDOFF_REASONS.has(handoff.reasonCode) || handoff.reasonCode === 'USER_PAUSED') {
-        await imagegenHandoffService.cancelCurrent({ projectId });
+      try {
+        await pauseGenerationIfNeeded(projectId, handoff);
         handoff = await imagegenHandoffService.getStatus({ projectId });
-      }
-      if (handoff.queueEstablished && handoff.reasonCode !== 'QUEUE_CANCELLED') {
-        await imagegenHandoffService.discardQueue({ projectId });
-        handoff = await imagegenHandoffService.getStatus({ projectId });
+        if (Number(handoff.counts?.active ?? 0) > 0) {
+          await save({ phase: 'pausing' });
+          return publicStatus(projectId, run, handoff, preset);
+        }
+        if (RECOVERABLE_HANDOFF_REASONS.has(handoff.reasonCode) || handoff.reasonCode === 'USER_PAUSED') {
+          await imagegenHandoffService.cancelCurrent({ projectId });
+          handoff = await imagegenHandoffService.getStatus({ projectId });
+        }
+        if (handoff.queueEstablished && handoff.reasonCode !== 'QUEUE_CANCELLED') {
+          await imagegenHandoffService.discardQueue({ projectId });
+          handoff = await imagegenHandoffService.getStatus({ projectId });
+        }
+      } catch (error) {
+        if (!projectTaskIsBusy(error)) throw error;
+        await save({ phase: 'pausing', nextRetryAt: null, lastError: '' });
+        return publicStatus(projectId, run, handoff, preset);
       }
       await save({ phase: 'cancelled', nextRetryAt: null });
       return publicStatus(projectId, run, handoff, preset);
@@ -307,7 +318,14 @@ export function createBuiltinGenerationSupervisor({
         new Error('批次配置已变化，请保存当前配置后重新开始任务')
       ), handoff, preset);
     }
-    const started = await startClassification(projectId);
+    let started;
+    try {
+      started = await startClassification(projectId);
+    } catch (error) {
+      if (run.mode !== 'reclassify-selected' || !projectTaskIsBusy(error)) throw error;
+      await save({ phase: 'waiting-safe-stop', nextRetryAt: null, lastError: '' });
+      return publicStatus(projectId, run, handoff, preset);
+    }
     await save({
       phase: 'classifying',
       classificationTaskId: started.taskId,

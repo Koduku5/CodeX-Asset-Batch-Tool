@@ -1,6 +1,7 @@
 import * as React from "react"
-import { LoaderCircle } from "lucide-react"
+import { AlertTriangle, LoaderCircle, RotateCcw, X } from "lucide-react"
 
+import { Button } from "@/components/ui/button"
 import type { JsonRecord, Notify } from "@/lib/app-types"
 import { cn } from "@/lib/utils"
 
@@ -68,6 +69,76 @@ export function PromptStudioLoadingStage({ className, open }: { className: strin
       </div>
     </aside>
   )
+}
+
+type PromptStudioErrorBoundaryProps = {
+  children: React.ReactNode
+  className: string
+  onClose: () => void
+  open: boolean
+  resetKey: string
+}
+
+type PromptStudioErrorBoundaryState = {
+  error: Error | null
+}
+
+export class PromptStudioErrorBoundary extends React.Component<
+  PromptStudioErrorBoundaryProps,
+  PromptStudioErrorBoundaryState
+> {
+  state: PromptStudioErrorBoundaryState = { error: null }
+
+  static getDerivedStateFromError(error: unknown): PromptStudioErrorBoundaryState {
+    return {
+      error: error instanceof Error ? error : new Error("Prompt Studio 渲染失败"),
+    }
+  }
+
+  componentDidUpdate(previous: PromptStudioErrorBoundaryProps) {
+    if (this.state.error && previous.resetKey !== this.props.resetKey) {
+      this.setState({ error: null })
+    }
+  }
+
+  private retry = () => {
+    this.setState({ error: null })
+  }
+
+  render() {
+    if (!this.state.error) return this.props.children
+
+    const { className, onClose, open } = this.props
+    return (
+      <aside
+        id="prompt-studio-drawer"
+        role="dialog"
+        aria-modal={open}
+        aria-hidden={!open}
+        data-open={open ? "true" : "false"}
+        inert={!open}
+        aria-label="Prompt Studio 加载失败"
+        tabIndex={-1}
+        className={cn("grid min-w-0 place-items-center overflow-hidden bg-background p-6 outline-none", className)}
+      >
+        <div role="alert" className="w-full max-w-lg rounded-xl border border-destructive/35 bg-card p-5 shadow-panel">
+          <div className="flex items-start gap-3">
+            <AlertTriangle className="mt-0.5 size-5 shrink-0 text-destructive" aria-hidden="true" />
+            <div className="min-w-0 flex-1">
+              <h2 className="text-sm font-semibold">Prompt Studio 暂时无法显示</h2>
+              <p className="mt-1 text-xs leading-5 text-muted-foreground">
+                当前监听页和项目数据仍然保留。可以重试加载，或先返回监听页查看开发者日志。
+              </p>
+            </div>
+          </div>
+          <div className="mt-4 flex justify-end gap-2">
+            <Button type="button" variant="outline" onClick={onClose}><X />返回监听页</Button>
+            <Button type="button" onClick={this.retry}><RotateCcw />重试加载</Button>
+          </div>
+        </div>
+      </aside>
+    )
+  }
 }
 
 export const LazyPromptStudioDrawer = React.lazy(async () => {

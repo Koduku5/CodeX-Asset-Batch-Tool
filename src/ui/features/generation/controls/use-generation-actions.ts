@@ -9,6 +9,7 @@ import {
   generationRunAdapter,
 } from "@/features/generation/generation-adapters"
 import { buildBuiltinBatchConfiguration } from "@/features/generation/configuration/batch-configuration.mjs"
+import { existingPresetForReclassification } from "@/features/generation/controls/generation-command-state.mjs"
 import type { GenerationConfigurationController } from "@/features/generation/configuration/use-generation-configuration"
 import type { ReferenceLibraryController } from "@/features/generation/configuration/use-reference-library"
 import type { GenerationPromptSource } from "@/features/generation/generation-contracts"
@@ -93,7 +94,17 @@ export function useGenerationActions({
     actionInFlight.current = true
     setRunBusy(true)
     try {
-      const saved = await saveBatch()
+      const snapshot = stateRef.current
+      const dirty = snapshot.userEditRevision > 0
+        && snapshot.savedRevision !== snapshot.draftRevision
+      const saved = mode === "reclassify-selected"
+        ? existingPresetForReclassification({
+            dirty,
+            projectId,
+            revision: snapshot.draftRevision,
+            run: runStatus.status,
+          }) ?? await saveBatch()
+        : await saveBatch()
       if (!saved) return false
       dispatch({ type: "PREPARE_STARTED", projectId: saved.projectId, revision: saved.revision })
       await generationRunAdapter.start({
@@ -115,7 +126,7 @@ export function useGenerationActions({
       actionInFlight.current = false
       setRunBusy(false)
     }
-  }, [dispatch, notify, runStatus, saveBatch])
+  }, [dispatch, notify, projectId, runStatus, saveBatch, stateRef])
 
   const continueTask = React.useCallback(async () => {
     if (!projectId || actionInFlight.current) return false

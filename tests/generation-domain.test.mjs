@@ -13,6 +13,7 @@ import {
 } from '../src/ui/features/generation/configuration/generation-draft-reducer.mjs';
 import {
   deriveGenerationCommandState,
+  existingPresetForReclassification,
 } from '../src/ui/features/generation/controls/generation-command-state.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -149,6 +150,7 @@ test('generation command state exposes one primary intent and keeps manual pause
   });
   assert.equal(dirtyPaused.primaryLabel, '保存并开始任务');
   assert.equal(dirtyPaused.primaryAction, 'start');
+  assert.equal(dirtyPaused.reclassifyDisabled, true);
 
   const active = deriveGenerationCommandState({
     projectId: 'project-a', enabledSheetCount: 1,
@@ -171,6 +173,30 @@ test('generation command state exposes one primary intent and keeps manual pause
   });
   assert.equal(changedCompleted.primaryLabel, '保存并开始任务');
   assert.equal(changedCompleted.primaryAction, 'start');
+});
+
+test('active reclassification reuses the confirmed preset without overwriting a busy project', () => {
+  const confirmedAt = '2026-08-21T12:00:00.000Z';
+  assert.deepEqual(existingPresetForReclassification({
+    projectId: 'project-a',
+    revision: 7,
+    run: { presetConfirmedAt: confirmedAt },
+  }), {
+    projectId: 'project-a',
+    revision: 7,
+    preset: { confirmedAt },
+  });
+  assert.equal(existingPresetForReclassification({
+    dirty: true,
+    projectId: 'project-a',
+    revision: 8,
+    run: { presetConfirmedAt: confirmedAt },
+  }), null);
+  assert.equal(existingPresetForReclassification({
+    projectId: 'project-a',
+    revision: 8,
+    run: { presetConfirmedAt: null },
+  }), null);
 });
 
 test('batch builder skips disabled and template-free Catalog resolution while preserving complete wire keys', async () => {

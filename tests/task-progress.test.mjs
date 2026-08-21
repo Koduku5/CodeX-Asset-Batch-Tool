@@ -56,6 +56,37 @@ test('supervisor progress remains visible without a legacy active task', () => {
   assert.equal(progress.total, null);
 });
 
+test('opening generation before supervisor status loads keeps the fallback task progress', () => {
+  const activeTask = {
+    action: 'classify-prompt-branches',
+    status: 'running',
+    log: { text: '正在判断提示词分支（第 2/5 项）' }
+  };
+  const display = taskProgressForBuiltinGenerationRun(null, activeTask);
+  assert.equal(display.task, activeTask);
+  assert.equal(display.progress.done, 2);
+  assert.equal(display.progress.total, 5);
+});
+
+test('opening generation with no supervisor status and no task does not throw', () => {
+  const display = taskProgressForBuiltinGenerationRun(null, null);
+  assert.equal(display.task, null);
+  assert.equal(display.progress.done, null);
+  assert.equal(display.progress.total, null);
+});
+
+test('idle supervisor status keeps ordinary task progress instead of dereferencing null run progress', () => {
+  const activeTask = {
+    action: 'build-builtin-queue',
+    status: 'queued',
+    log: { text: '' }
+  };
+  const display = taskProgressForBuiltinGenerationRun({ phase: 'idle' }, activeTask);
+  assert.equal(display.task, activeTask);
+  assert.equal(display.progress.status, 'queued');
+  assert.equal(display.progress.done, null);
+});
+
 test('supervisor generation progress uses settled queue items', () => {
   const run = {
     phase: 'generating', message: 'Codex 内置 ImageGen 正在处理队列',

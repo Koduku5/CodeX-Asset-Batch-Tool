@@ -142,7 +142,7 @@ export function taskProgressForBuiltinGenerationRun(run, task) {
   const progress = deriveTaskProgress(visibleTask);
   const runProgress = builtinGenerationRunProgress(run);
   return Object.freeze({
-    progress: runProgress?.total !== null
+    progress: runProgress !== null && runProgress.total !== null
       ? Object.freeze({ ...progress, done: runProgress.done, total: runProgress.total })
       : progress,
     task: visibleTask,

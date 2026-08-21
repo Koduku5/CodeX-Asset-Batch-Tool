@@ -35,7 +35,8 @@ const handoff = (status, reasonCode, overrides = {}) => ({
 
 const fixture = async ({
   initialHandoff = handoff('blocked', 'BATCH_OUT_OF_SYNC'),
-  startTaskError = null
+  startTaskError = null,
+  discardQueueError = null
 } = {}) => {
   const root = await mkdtemp(join(tmpdir(), 'ka-builtin-supervisor-'));
   const preset = { confirmedAt: '2026-08-20T08:00:00.000Z' };
@@ -48,11 +49,13 @@ const fixture = async ({
   let resumes = 0;
   let uuid = 0;
   let clock = new Date('2026-08-20T08:00:00.000Z');
+  let currentStartTaskError = startTaskError;
+  let currentDiscardQueueError = discardQueueError;
   const taskRunner = {
     listTasks: () => tasks.map((task) => ({ ...task })),
     hasActiveTask: () => tasks.some((task) => ['queued', 'running', 'pausing'].includes(task.status)),
     startTask(input) {
-      if (startTaskError) throw startTaskError;
+      if (currentStartTaskError) throw currentStartTaskError;
       const task = { ...input, taskId: `task-${tasks.length + 1}`, status: 'running' };
       tasks.push(task);
       return { ...task };
@@ -87,6 +90,7 @@ const fixture = async ({
       return { projectId: 'project-a', cancelled: true };
     },
     async discardQueue() {
+      if (currentDiscardQueueError) throw currentDiscardQueueError;
       discards += 1;
       currentHandoff = handoff('cancelled', 'QUEUE_CANCELLED');
       return { projectId: 'project-a', discarded: true };
@@ -119,6 +123,8 @@ const fixture = async ({
     supervisor,
     createSupervisor,
     setPresetConfirmedAt(value) { preset.confirmedAt = value; },
+    setStartTaskError(value) { currentStartTaskError = value; },
+    setDiscardQueueError(value) { currentDiscardQueueError = value; },
     tasks,
     advance(milliseconds) { clock = new Date(clock.getTime() + milliseconds); },
     setHandoff(value) { currentHandoff = structuredClone(value); },
@@ -235,6 +241,60 @@ test('reclassification drains active claims and invalidates selected cache exact
   assert.equal(f.stats().cancels, 1);
   await f.supervisor.getStatus({ projectId: 'project-a' });
   assert.equal(f.stats().invalidations, 1);
+});
+
+test('reclassification waits for the previous task lease instead of reporting recovery failure', async (t) => {
+  const f = await fixture();
+  t.after(() => rm(f.root, { recursive: true, force: true }));
+  await f.supervisor.start({
+    projectId: 'project-a',
+    mode: 'reuse-or-build',
+    expectedPresetConfirmedAt: f.preset.confirmedAt
+  });
+
+  const busy = Object.assign(new Error('previous execution lease is still closing'), {
+    code: 'PROJECT_TASK_BUSY'
+  });
+  f.setStartTaskError(busy);
+  let status = await f.supervisor.start({
+    projectId: 'project-a',
+    mode: 'reclassify-selected',
+    expectedPresetConfirmedAt: f.preset.confirmedAt
+  });
+  assert.equal(status.phase, 'waiting-safe-stop');
+  status = await f.supervisor.getStatus({ projectId: 'project-a' });
+  assert.equal(status.phase, 'waiting-safe-stop');
+  assert.equal(status.retry.attempt, 0);
+  assert.equal(status.retry.lastError, '');
+
+  f.setStartTaskError(null);
+  status = await f.supervisor.getStatus({ projectId: 'project-a' });
+  assert.equal(status.phase, 'classifying');
+  assert.equal(f.tasks.length, 2);
+});
+
+test('cancellation waits for a closing project lease and then discards the queue', async (t) => {
+  const busy = Object.assign(new Error('previous execution lease is still closing'), {
+    code: 'PROJECT_TASK_BUSY'
+  });
+  const f = await fixture({ discardQueueError: busy });
+  t.after(() => rm(f.root, { recursive: true, force: true }));
+  await f.supervisor.start({
+    projectId: 'project-a',
+    mode: 'reuse-or-build',
+    expectedPresetConfirmedAt: f.preset.confirmedAt
+  });
+
+  let status = await f.supervisor.cancel({ projectId: 'project-a' });
+  assert.equal(status.phase, 'pausing');
+  status = await f.supervisor.getStatus({ projectId: 'project-a' });
+  assert.equal(status.phase, 'pausing');
+  assert.equal(status.retry.attempt, 0);
+
+  f.setDiscardQueueError(null);
+  status = await f.supervisor.getStatus({ projectId: 'project-a' });
+  assert.equal(status.phase, 'cancelled');
+  assert.equal(f.stats().discards, 1);
 });
 
 test('legacy ready queues wait for explicit continue and manual pause survives reconciliation', async (t) => {

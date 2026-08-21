@@ -31,7 +31,11 @@ import { useBuiltinGenerationRun } from "@/features/generation/progress/use-buil
 import { builtinGenerationRunProgress } from "@/services/task-progress.mjs"
 
 import { galleryAdapter } from "@/features/workbench/workbench-adapters"
-import { LazyPromptStudioDrawer, PromptStudioLoadingStage } from "@/features/prompt-studio/prompt-studio-loader"
+import {
+  LazyPromptStudioDrawer,
+  PromptStudioErrorBoundary,
+  PromptStudioLoadingStage,
+} from "@/features/prompt-studio/prompt-studio-loader"
 
 export default function App() {
   const {
@@ -420,20 +424,27 @@ export default function App() {
         </button>
       )}
       {drawerMounted && (
-        <React.Suspense fallback={<PromptStudioLoadingStage className={promptStudioClassName} open={drawerOpen} />}>
-          <LazyPromptStudioDrawer
-            className={promptStudioClassName}
-            open={drawerOpen}
-            projectId={activeProject?.projectId ?? null}
-            projectName={activeProject?.displayName ?? null}
-            activeTask={visibleTask}
-            tab={drawerTab}
-            setTab={setDrawerTab}
-            runTask={runTask}
-            notify={notify}
-            onClose={closeStudio}
-          />
-        </React.Suspense>
+        <PromptStudioErrorBoundary
+          className={promptStudioClassName}
+          open={drawerOpen}
+          onClose={closeStudio}
+          resetKey={`${activeProjectId ?? "none"}:${drawerOpen ? "open" : "closed"}`}
+        >
+          <React.Suspense fallback={<PromptStudioLoadingStage className={promptStudioClassName} open={drawerOpen} />}>
+            <LazyPromptStudioDrawer
+              className={promptStudioClassName}
+              open={drawerOpen}
+              projectId={activeProject?.projectId ?? null}
+              projectName={activeProject?.displayName ?? null}
+              activeTask={visibleTask}
+              tab={drawerTab}
+              setTab={setDrawerTab}
+              runTask={runTask}
+              notify={notify}
+              onClose={closeStudio}
+            />
+          </React.Suspense>
+        </PromptStudioErrorBoundary>
       )}
 
       <PendingAssetDialog
