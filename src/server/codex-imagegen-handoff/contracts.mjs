@@ -1,6 +1,7 @@
 import { isAbsolute, posix, win32 } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
+import { MAX_IMAGE_ATTEMPTS } from '../../../engine/scripts/lib/pipeline_runtime.mjs';
 import { makeImagegenOrchestratorHandoffText } from '../imagegen-orchestrator-ticket.mjs';
 
 export const CODEX_IMAGEGEN_HANDOFF_SUMMARY_VERSION = 3;
@@ -51,6 +52,7 @@ const validExternalAssetRegistration = (queue) => {
 const REASON_MESSAGES = Object.freeze({
   READY: '项目已具备交给 Codex 执行单项内置出图的基本状态',
   QUEUE_TERMINAL: '当前批次已无待处理资产；已完成项和已终止失败项不会自动重跑',
+  GENERATION_LIMIT_REACHED: '当前批次已达到出图数量上限；重新保存批次配置后才能继续领取',
   QUEUE_CANCELLED: '当前队列已由用户取消；已生成图片和历史进度均已保留，重新建立队列后才能继续',
   CACHE_NOT_READY: '项目 Cache 尚未建立',
   QUEUE_NOT_BUILT: '项目出图队列尚未建立',
@@ -297,6 +299,13 @@ export const emptyCounts = () => ({
   active: 0
 });
 
+const builtinFailureIsTerminal = (state) => {
+  if (state?.terminal === true) return true;
+  const ledgerAttempts = state?.attemptLedger?.builtin?.attempts;
+  const attempts = Number.isSafeInteger(ledgerAttempts) ? ledgerAttempts : state?.attempts;
+  return Number.isSafeInteger(attempts) && attempts >= MAX_IMAGE_ATTEMPTS;
+};
+
 export const validateProgress = (progress, queue, queueInfo) => {
   if (
     progress.version !== PROGRESS_VERSION
@@ -350,7 +359,10 @@ export const validateProgress = (progress, queue, queueInfo) => {
       fail('STATE_INVALID', '出图进度资产状态无效');
     }
     if (state.status === 'completed') counts.completed += 1;
-    else if (state.status === 'failed') counts.failed += 1;
+    else if (state.status === 'failed') {
+      if (state.backend === 'builtin' && !builtinFailureIsTerminal(state)) counts.pending += 1;
+      else counts.failed += 1;
+    }
     else {
       counts.active += 1;
       activeBackends.add(state.backend);
@@ -440,6 +452,55 @@ export const quotaSummary = (batch, progress, queueInfo, generationSession = nul
   )).length;
   const limit = batch.presetFields.generationLimit;
   return { limit, claimed, remaining: limit === 0 ? null : Math.max(0, limit - claimed) };
+};
+
+export const generationBatchCounts = (batch, progress, queue, queueInfo, counts) => {
+  const limit = batch.presetFields.generationLimit;
+  if (limit === 0) return Object.freeze({ ...counts });
+  const session = cleanText(batch.presetFields.confirmedAt);
+  const scopedItems = queue.items.filter((item) => queueInfo.scopedKeys.has(item.key));
+  let claimed = 0;
+  let completed = 0;
+  let failed = 0;
+  let active = 0;
+  let claimedPending = 0;
+  for (const item of scopedItems) {
+    const state = progress.items[item.key];
+    if (!isObject(state)
+      || state.backend !== 'builtin'
+      || cleanText(state.builtinGenerationSession) !== session) continue;
+    claimed += 1;
+    if (state.status === 'completed') completed += 1;
+    else if (state.status === 'failed' && builtinFailureIsTerminal(state)) failed += 1;
+    else if (state.status === 'generating' || state.transition !== undefined) active += 1;
+    else claimedPending += 1;
+  }
+  // Progress written before stable batch sessions used an execution id (or no
+  // session at all). Preserve those active/terminal states during upgrade;
+  // once a current-batch claim exists, the stable-session view takes over.
+  if (claimed === 0 && (counts.active > 0 || counts.pending === 0)) {
+    return Object.freeze({ ...counts });
+  }
+  const unclaimedPending = Math.max(0, counts.pending - claimedPending);
+  const selected = claimed + Math.min(Math.max(0, limit - claimed), unclaimedPending);
+  return Object.freeze({
+    total: counts.total,
+    selected,
+    unselected: Math.max(0, counts.total - selected),
+    pending: Math.max(0, selected - completed - failed - active),
+    completed,
+    failed,
+    active
+  });
+};
+
+export const generationBatchStatus = (batch, progress, queue, queueInfo, queueCounts) => {
+  const quota = quotaSummary(batch, progress, queueInfo);
+  const counts = generationBatchCounts(batch, progress, queue, queueInfo, queueCounts);
+  const reasonCode = quota.limit !== 0 && quota.remaining === 0 && counts.pending === 0
+    ? 'GENERATION_LIMIT_REACHED'
+    : queueCounts.pending === 0 ? 'QUEUE_TERMINAL' : null;
+  return Object.freeze({ quota, counts, reasonCode });
 };
 
 export const batchMatchesPreset = (batch, preset) => isDeepStrictEqual(batch.presetFields, preset);

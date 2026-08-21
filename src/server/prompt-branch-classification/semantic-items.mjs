@@ -25,8 +25,16 @@ export const buildSemanticClassificationItems = (base, modules) => {
         && scope.referenceMode === item.referenceMode
         && scope.schemaFingerprint === item.customFieldSchemaFingerprint);
     });
-    if (!candidates.length && item.placeholderPlan.length === 0) {
-      automaticAssignments.set(item.key, { selectedConditionModuleIds: [], placeholderValues: [] });
+    if (!candidates.length) {
+      automaticAssignments.set(item.key, {
+        selectedConditionModuleIds: [],
+        placeholderValues: item.placeholderPlan.map(({ field, occurrence, marker }) => ({
+          field,
+          occurrence,
+          marker,
+          value: item.productionNotes
+        }))
+      });
       continue;
     }
     const { referenceSnapshots, ...classificationItem } = item;

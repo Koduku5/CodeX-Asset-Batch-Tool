@@ -194,39 +194,53 @@ export const candidateForRequest = (module) => ({
 });
 
 export const pageSchema = (pageItems) => {
-  const candidateIds = [
-    ...new Set(pageItems.flatMap((item) => item.candidates.map(({ id }) => id)))
+  if (!Array.isArray(pageItems) || pageItems.length !== 1) {
+    fail('INVALID_CLASSIFICATION_PAGE', '提示词分支分类输出合同必须且只能绑定一个资产');
+  }
+  const [pageItem] = pageItems;
+  const candidateIds = [...new Set(pageItem.candidates.map(({ id }) => id))];
+  const placeholderPlan = pageItem.placeholderPlan ?? [];
+  const placeholderEnum = (property) => [
+    ...new Set(placeholderPlan.map((entry) => entry[property]))
   ];
   return {
     type: 'object',
     properties: {
-      completed: { type: 'boolean' },
+      completed: { type: 'boolean', enum: [true] },
       action: { type: 'string', enum: ['classify-prompt-branches'] },
       summary: { type: 'string', minLength: 1, maxLength: 240 },
       assignments: {
         type: 'array',
-        minItems: pageItems.length,
-        maxItems: pageItems.length,
+        minItems: 1,
+        maxItems: 1,
         items: {
           type: 'object',
           properties: {
-            key: { type: 'string', enum: pageItems.map(({ key }) => key) },
+            key: { type: 'string', enum: [pageItem.key] },
             selectedConditionModuleIds: {
               type: 'array',
+              minItems: 0,
+              maxItems: candidateIds.length,
               items: candidateIds.length
                 ? { type: 'string', enum: candidateIds }
                 : { type: 'string' }
             },
             placeholderValues: {
               type: 'array',
-              minItems: 0,
-              maxItems: Math.max(...pageItems.map(({ placeholderPlan = [] }) => placeholderPlan.length), 0),
+              minItems: placeholderPlan.length,
+              maxItems: placeholderPlan.length,
               items: {
                 type: 'object',
                 properties: {
-                  field: { type: 'string', minLength: 1, maxLength: 80 },
-                  occurrence: { type: 'integer', minimum: 1, maximum: 64 },
-                  marker: { type: 'string', minLength: 1, maxLength: 4096 },
+                  field: placeholderPlan.length
+                    ? { type: 'string', enum: placeholderEnum('field') }
+                    : { type: 'string', minLength: 1, maxLength: 80 },
+                  occurrence: placeholderPlan.length
+                    ? { type: 'integer', enum: placeholderEnum('occurrence') }
+                    : { type: 'integer', minimum: 1, maximum: 64 },
+                  marker: placeholderPlan.length
+                    ? { type: 'string', enum: placeholderEnum('marker') }
+                    : { type: 'string', minLength: 1, maxLength: 4096 },
                   value: { type: 'string', minLength: 1, maxLength: 32767 }
                 },
                 required: ['field', 'occurrence', 'marker', 'value'],

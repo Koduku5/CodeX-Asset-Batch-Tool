@@ -865,6 +865,80 @@ test('classification uses a read-only fresh SDK thread and commits only worker-v
   }
 });
 
+test('classification retries one contract-invalid page with a constrained correction prompt', async (context) => {
+  const root = await createProject(context);
+  const softwareSkillsRegistryPath = await createSoftwareSkills(context);
+  const prompts = [];
+  let validations = 0;
+  let rollbacks = 0;
+  const page = {
+    page: 1,
+    relativeRequestPath: 'cache/.fixed/request-00001.json',
+    outputSchema: { type: 'object', properties: { action: { enum: ['classify-prompt-branches'] } } }
+  };
+  const session = {
+    pages: [page],
+    pendingPages: [page],
+    completedPageCount: 0,
+    validatePageResult(_page, value) {
+      validations += 1;
+      if (validations === 1) {
+        const error = new Error('unauthorized placeholder marker');
+        error.code = 'INVALID_CLASSIFICATION_RESULT';
+        throw error;
+      }
+      return value.assignments;
+    },
+    async savePageResult(_page, value) { return value; },
+    async commit() { return { processedCount: 1, semanticPageCount: 1 }; },
+    async rollback() { rollbacks += 1; }
+  };
+  const createCodex = async () => ({
+    startThread: () => ({
+      async runStreamed(prompt) {
+        prompts.push(prompt);
+        return { events: (async function* () {
+          yield {
+            type: 'item.completed',
+            item: {
+              type: 'agent_message',
+              text: JSON.stringify({
+                completed: true,
+                action: 'classify-prompt-branches',
+                summary: '本页判断完成',
+                assignments: [{
+                  key: '场景:SCENE-006-EP4',
+                  selectedConditionModuleIds: [],
+                  placeholderValues: []
+                }]
+              })
+            }
+          };
+          yield { type: 'turn.completed', usage: {} };
+        })() };
+      }
+    })
+  });
+
+  const result = await runCodexAgentAction(
+    { action: 'classify-prompt-branches', projectRoot: root },
+    {
+      createCodex,
+      createBranchClassificationSession: async () => session,
+      softwareSkillsRegistryPath,
+      emit: () => {}, totalTimeoutMs: 1000, idleTimeoutMs: 500
+    }
+  );
+
+  assert.equal(result.completed, true);
+  assert.equal(validations, 2);
+  assert.equal(rollbacks, 0);
+  assert.equal(prompts.length, 2);
+  assert.doesNotMatch(prompts[0], /上一次回执未通过服务器/u);
+  assert.match(prompts[1], /field、occurrence、marker 必须逐字复制/u);
+  assert.match(prompts[1], /不得包含 marker 本身/u);
+});
+
 test('classification sends each reference SHA set once as SDK local images before reusing neutral observations', async (context) => {
   const root = await createProject(context);
   const softwareSkillsRegistryPath = await createSoftwareSkills(context);

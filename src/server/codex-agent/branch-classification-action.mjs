@@ -1,4 +1,7 @@
-import { classificationPagePrompt } from './classify-prompt-branches.mjs';
+import {
+  classificationPagePrompt,
+  classificationPageRetryPrompt
+} from './classify-prompt-branches.mjs';
 import {
   referenceAnalysisOutputSchema,
   referenceAnalysisPrompt
@@ -71,21 +74,31 @@ export async function runBranchClassificationAction({
       pageResults = await runAdaptivePool(pendingPages, async (page) => {
         resetIdleTimer();
         emitProgress(`正在判断提示词分支（第 ${page.page}/${session.pages.length} 项）`);
-        const finalMessage = await runThread({
-          codex,
-          prompt: classificationPagePrompt(
-            page,
-            session.referenceObservationsForPage?.(page) ?? []
-          ),
-          outputSchema: page.outputSchema,
-          sandboxMode: 'read-only',
-          strictClassification: true,
-          workingDirectory: projectRoot
-        });
-        const validated = session.validatePageResult(
-          page,
-          parseAgentJson(finalMessage, '提示词分支分类')
-        );
+        const referenceObservations = session.referenceObservationsForPage?.(page) ?? [];
+        let validated;
+        for (let attempt = 1; attempt <= 2; attempt += 1) {
+          const finalMessage = await runThread({
+            codex,
+            prompt: attempt === 1
+              ? classificationPagePrompt(page, referenceObservations)
+              : classificationPageRetryPrompt(page, referenceObservations),
+            outputSchema: page.outputSchema,
+            sandboxMode: 'read-only',
+            strictClassification: true,
+            workingDirectory: projectRoot
+          });
+          try {
+            validated = session.validatePageResult(
+              page,
+              parseAgentJson(finalMessage, '提示词分支分类')
+            );
+            break;
+          } catch (error) {
+            if (error?.code !== 'INVALID_CLASSIFICATION_RESULT' || attempt === 2) throw error;
+            resetIdleTimer();
+            emitProgress(`提示词分支第 ${page.page} 项回执未通过精确合同，正在纠正重试（1/1）`);
+          }
+        }
         const saved = typeof session.savePageResult === 'function'
           ? await session.savePageResult(page, validated)
           : validated;

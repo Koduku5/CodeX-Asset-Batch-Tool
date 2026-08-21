@@ -19,6 +19,7 @@ import {
   PromptBranchClassificationError,
   runFixedBuildQueue
 } from '../src/server/prompt-branch-classification.mjs';
+import { pageSchema } from '../src/server/prompt-branch-classification/contracts.mjs';
 import { prepareClassificationOperation } from '../src/server/prompt-branch-classification/recovery.mjs';
 import { runWithProjectExecutionContext } from '../engine/scripts/lib/pipeline_runtime.mjs';
 
@@ -161,6 +162,43 @@ const assertSessionArtifactsRemoved = async (root) => {
   assert.equal(names.some((name) => name.startsWith('.提示词分支分类')
     && name !== path.basename(checkpointPath(root))), false);
 };
+
+test('single-item classification schema binds exact candidates and Prompt placeholder coordinates', () => {
+  const firstMarker = '【由 Agent 根据制作说明填写主体】';
+  const secondMarker = '【由 Agent 根据制作说明填写色调】';
+  const schema = pageSchema([{
+    key: '场景:SCENE-006-EP4',
+    candidates: [{ id: 'scene.interior' }, { id: 'scene.exterior' }],
+    placeholderPlan: [
+      { field: 'Primary request', occurrence: 1, marker: firstMarker },
+      { field: 'Color/tonality', occurrence: 1, marker: secondMarker }
+    ]
+  }]);
+  const assignment = schema.properties.assignments.items;
+  const placeholders = assignment.properties.placeholderValues;
+  assert.deepEqual(schema.properties.completed.enum, [true]);
+  assert.deepEqual(assignment.properties.key.enum, ['场景:SCENE-006-EP4']);
+  assert.deepEqual(assignment.properties.selectedConditionModuleIds.items.enum, [
+    'scene.interior', 'scene.exterior'
+  ]);
+  assert.equal(placeholders.minItems, 2);
+  assert.equal(placeholders.maxItems, 2);
+  assert.deepEqual(placeholders.items.properties.field.enum, ['Primary request', 'Color/tonality']);
+  assert.deepEqual(placeholders.items.properties.occurrence.enum, [1]);
+  assert.deepEqual(placeholders.items.properties.marker.enum, [firstMarker, secondMarker]);
+
+  const noCandidates = pageSchema([{
+    key: '场景:SCENE-007-EP4', candidates: [], placeholderPlan: []
+  }]);
+  assert.equal(
+    noCandidates.properties.assignments.items.properties.selectedConditionModuleIds.maxItems,
+    0
+  );
+  assert.equal(
+    noCandidates.properties.assignments.items.properties.placeholderValues.maxItems,
+    0
+  );
+});
 
 test('fixed queue builder binds the project Prompt Catalog into the child environment', async () => {
   const projectRoot = path.resolve('D:/project-fixture');
@@ -646,6 +684,48 @@ test('an empty condition registry writes one empty selection for every queue key
     assert.deepEqual(item, { selectedConditionModuleIds: [] });
   }
   await assertSessionArtifactsRemoved(root);
+});
+
+test('an item without condition candidates bypasses Agent and fills Prompt placeholders from production notes', async (context) => {
+  const root = await makeProjectRoot();
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const marker = '【由 Agent 根据 Excel“制作说明”原文填写】';
+  const productionNotes = '雨夜山道，青灰色调，路面有强烈积水反光。';
+  const baseQueue = makeBaseQueue([{
+    key: '场景:SCENE-006-EP4',
+    sheetName: '场景',
+    assetName: '雨夜山道',
+    productionNotes,
+    promptPreparationPlan: {
+      version: 1,
+      items: [{
+        field: 'Primary request',
+        occurrence: 1,
+        mode: 'field',
+        marker,
+        instruction: '根据 Excel 制作说明填写'
+      }]
+    }
+  }]);
+  const session = await createPromptBranchClassificationSession(root, {
+    createToken: () => 'classification-direct-placeholder-0001',
+    loadCatalog: async () => makeCatalogApi([]),
+    runBuildQueue: makeBuildQueue({ baseQueue })
+  });
+
+  assert.equal(session.totalItems, 1);
+  assert.equal(session.automaticCount, 1);
+  assert.equal(session.pages.length, 0);
+  assert.deepEqual(await session.commit([]), { processedCount: 1, semanticPageCount: 0 });
+  assert.deepEqual((await readJson(matchingPath(root))).items['场景:SCENE-006-EP4'], {
+    selectedConditionModuleIds: [],
+    placeholderValues: [{
+      field: 'Primary request',
+      occurrence: 1,
+      marker,
+      value: productionNotes
+    }]
+  });
 });
 
 test('a failed final queue build restores matching, queue and progress byte-for-byte', async (context) => {

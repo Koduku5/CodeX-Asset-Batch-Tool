@@ -10,6 +10,7 @@ import { mkdir } from "node:fs/promises";
 import path from "node:path";
 
 import {
+  MAX_IMAGE_ATTEMPTS,
   assertSafeOutputPath,
   attemptEntryFor,
   getBuiltinGenerationQuotaState,
@@ -104,7 +105,7 @@ const claimNext = async ({ root, executionId, slot }, reusableContext = null) =>
         opened.context.builtinPromptBatch,
         progress.items,
         opened.context.activeScopeKeys,
-        executionId,
+        opened.context.builtinPromptBatch?.confirmedAt ?? null,
       );
       const rotation = sheetRoundRobin({ context: opened.context, progress });
       const selected = await selectNextImageJob({
@@ -297,8 +298,8 @@ const failClaim = async ({ root, executionId, slot, errorCode }) => {
         error: `IMAGEGEN_${errorCode}`,
         updatedAt: new Date().toISOString(),
         completionPhase: "failed",
-        retryable: state.attempts < 3,
-        terminal: state.attempts >= 3,
+        retryable: state.attempts < MAX_IMAGE_ATTEMPTS,
+        terminal: state.attempts >= MAX_IMAGE_ATTEMPTS,
         attemptLedger,
       };
       await writeJsonAtomic(opened.progressPath, progress);
@@ -318,9 +319,19 @@ export const runImageGenerationWorkerCommand = async (options) => {
     const opened = await openContext({ root: options.root });
     const progress = await readProgress(opened.progressPath, opened.context.queue.routingFingerprint);
     if (progress.paused === true) return { done: true, paused: true };
+    const quota = getBuiltinGenerationQuotaState(
+      opened.context.builtinPromptBatch,
+      progress.items,
+      opened.context.activeScopeKeys,
+      opened.context.builtinPromptBatch?.confirmedAt ?? null,
+    );
     const pending = [...opened.context.activeScopeKeys].some((key) => {
       const state = progress.items[key];
-      return !state || !["completed", "failed"].includes(state.status);
+      if (state?.status === "generating") return true;
+      if (state?.status === "failed" && state.terminal !== true) {
+        return quota.claimedKeys.has(key) || !quota.limitReached;
+      }
+      return !state && !quota.limitReached;
     });
     return pending ? { done: false } : { done: true };
   }

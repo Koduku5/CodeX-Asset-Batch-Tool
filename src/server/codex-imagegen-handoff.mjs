@@ -1,5 +1,4 @@
 import { basename, dirname, resolve } from 'node:path';
-
 import {
   classifyProjectExecutionLease,
   normalizeProjectExecutionLease,
@@ -9,9 +8,7 @@ import { isBuiltinTransitionMarker } from '../../engine/scripts/lib/image-job/cl
 import { resolveProjectScreenplayRoot } from './project-storage/layout.mjs';
 import { screenplayStoragePaths } from '../../engine/scripts/lib/project-storage-layout.mjs';
 import { forceCancelPreparedGeneration, preparedGenerationConcurrency, preparedGenerationPoolPath, resumePreparedGeneration, runLegacyPauseScript, tryPausePreparedGeneration, verifyPreparedGenerationPoolSnapshot } from './codex-imagegen-handoff/pool-control.mjs';
-import {
-  removeImagegenDispatchTicket
-} from './codex-imagegen-handoff/dispatch-ticket.mjs';
+import { removeImagegenDispatchTicket } from './codex-imagegen-handoff/dispatch-ticket.mjs';
 import { createNativeImagegenDispatchOperations } from './codex-imagegen-handoff/native-dispatch.mjs';
 import { inspectSoftwareSkills } from './codex-agent/software-skill-integrity.mjs';
 import { isOutside } from './codex-agent/path-safety.mjs';
@@ -30,9 +27,9 @@ import {
   batchMatchesPreset,
   emptyCounts,
   fail,
+  generationBatchStatus,
   isObject,
   publicSummary,
-  quotaSummary,
   validateBatchShape,
   validateLock,
   validatePresetShape,
@@ -202,12 +199,14 @@ export function createCodexImagegenHandoffService({
 
     let counts = emptyCounts();
     counts.total = queueInfo.scopedKeys.size;
+    let queueCounts = counts;
     let progress = null;
     let progressInfo = null;
     if (progressFile) {
       progress = parseJsonFile(progressFile, '出图进度');
       progressInfo = validateProgress(progress, queue, queueInfo);
       counts = progressInfo.counts;
+      queueCounts = counts;
     }
 
     const concurrency = preparedGenerationConcurrency({
@@ -253,8 +252,10 @@ export function createCodexImagegenHandoffService({
     if (!progressFile || !progress || !progressInfo) {
       return { project, summary: publicSummary({ ...base, status: 'blocked', reasonCode: 'PROGRESS_NOT_READY' }) };
     }
-    base.quota = quotaSummary(batch, progress, queueInfo, executionLock?.executionId ?? null);
-    if (counts.selected === 0) {
+    const batchStatus = generationBatchStatus(batch, progress, queue, queueInfo, queueCounts);
+    base.quota = batchStatus.quota;
+    base.counts = batchStatus.counts;
+    if (queueCounts.selected === 0) {
       return { project, summary: publicSummary({ ...base, status: 'blocked', reasonCode: 'NO_SELECTED_ITEMS' }) };
     }
     // Validate the immutable queue snapshot against the current preset before
@@ -339,15 +340,14 @@ export function createCodexImagegenHandoffService({
     });
     await verifyDirectoryIdentity(cache, 'STATE_CHANGED_DURING_READ', '项目 Cache 在检查期间发生变化，请重试');
     await verifyDirectoryIdentity(project, 'PROJECT_ROOT_CHANGED', '项目根在检查期间发生变化，请重试');
-    const terminal = counts.pending === 0;
     return {
       project,
       cache,
       storage,
       summary: publicSummary({
         ...base,
-        status: terminal ? 'completed' : 'ready',
-        reasonCode: terminal ? 'QUEUE_TERMINAL' : 'READY'
+        status: batchStatus.reasonCode ? 'completed' : 'ready',
+        reasonCode: batchStatus.reasonCode ?? 'READY'
       })
     };
   };

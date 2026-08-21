@@ -220,7 +220,7 @@ const main = async () => {
     builtinPromptBatch,
     progress.items,
     queueKeys,
-    executionSession?.executionId ?? null,
+    builtinPromptBatch?.confirmedAt ?? null,
   );
   const quotaDetails = (claimed = generationQuota.claimed) => ({
     generationLimit: generationQuota.generationLimit,

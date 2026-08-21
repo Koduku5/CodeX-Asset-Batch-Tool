@@ -370,6 +370,94 @@ test('a terminal queue cannot be dispatched or reused as ready work', async (con
   );
 });
 
+test('a saved batch stops dispatching after its stable generation quota is exhausted', async (context) => {
+  const fixture = await makeFixture(context);
+  const preset = { ...fixture.preset, generationLimit: 1 };
+  const item = fixture.queue.items[0];
+  const pendingItem = {
+    ...structuredClone(item),
+    key: '角色:CHAR-0002',
+    assetId: 'CHAR-0002',
+    assetName: 'SECOND PRIVATE ASSET',
+    outputPath: '输出/资产图/角色/CHAR-0002_PRIVATE.png',
+    assetFingerprint: hex('4'),
+    inputFingerprint: hex('5')
+  };
+  const queue = {
+    ...fixture.queue,
+    activeScope: {
+      ...fixture.queue.activeScope,
+      itemKeys: [item.key, pendingItem.key]
+    },
+    items: [item, pendingItem, ...fixture.queue.items.slice(1)],
+    builtinPromptBatch: structuredClone(preset)
+  };
+  await Promise.all([
+    writeJson(fixture.storage.builtinPromptPreset, preset),
+    writeJson(fixture.storage.imageQueue, queue),
+    writeJson(fixture.storage.imageProgress, {
+      ...fixture.progress,
+      items: {
+        [item.key]: {
+          backend: 'builtin',
+          status: 'completed',
+          builtinGenerationSession: preset.confirmedAt,
+          inputFingerprint: item.inputFingerprint,
+          assetFingerprint: item.assetFingerprint,
+          builtinPromptFingerprint: item.builtinRequest.promptFingerprint
+        }
+      }
+    })
+  ]);
+
+  const summary = await fixture.service.getStatus({ projectId: 'project-a' });
+  assert.equal(summary.status, 'completed');
+  assert.equal(summary.reasonCode, 'GENERATION_LIMIT_REACHED');
+  assert.deepEqual(summary.quota, { limit: 1, claimed: 1, remaining: 0 });
+  assert.deepEqual(summary.counts, {
+    total: 2, selected: 1, unselected: 1, pending: 0, completed: 1, failed: 0, active: 0
+  });
+  await assert.rejects(
+    fixture.service.createNativeBridgeHandoff({ projectId: 'project-a' }),
+    (error) => error instanceof CodexImagegenHandoffError && error.code === 'HANDOFF_NOT_READY'
+  );
+});
+
+test('a retryable built-in failure remains pending instead of making progress look complete', async (context) => {
+  const fixture = await makeFixture(context);
+  const preset = { ...fixture.preset, generationLimit: 1 };
+  const queue = { ...fixture.queue, builtinPromptBatch: structuredClone(preset) };
+  const item = queue.items[0];
+  await Promise.all([
+    writeJson(fixture.storage.builtinPromptPreset, preset),
+    writeJson(fixture.storage.imageQueue, queue),
+    writeJson(fixture.storage.imageProgress, {
+      ...fixture.progress,
+      items: {
+        [item.key]: {
+          backend: 'builtin',
+          status: 'failed',
+          terminal: false,
+          retryable: true,
+          builtinGenerationSession: preset.confirmedAt,
+          inputFingerprint: item.inputFingerprint,
+          assetFingerprint: item.assetFingerprint,
+          builtinPromptFingerprint: item.builtinRequest.promptFingerprint,
+          attemptLedger: { builtin: { attempts: 1, updatedAt: '2026-08-04T01:05:00.000Z' } }
+        }
+      }
+    })
+  ]);
+
+  const summary = await fixture.service.getStatus({ projectId: 'project-a' });
+  assert.equal(summary.status, 'ready');
+  assert.equal(summary.reasonCode, 'READY');
+  assert.deepEqual(summary.quota, { limit: 1, claimed: 1, remaining: 0 });
+  assert.deepEqual(summary.counts, {
+    total: 1, selected: 1, unselected: 0, pending: 1, completed: 0, failed: 0, active: 0
+  });
+});
+
 test('discarding a queue preserves progress while preventing automatic reuse', async (context) => {
   const fixture = await makeFixture(context);
   const result = await fixture.service.discardQueue({ projectId: 'project-a' });
