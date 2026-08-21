@@ -25,14 +25,25 @@ const PROGRESS_BACKENDS = new Set(['builtin', 'api']);
 const TRANSITIONS = new Set(['claim_pending', 'pause_pending']);
 const SHA256_PATTERN = /^[a-f0-9]{64}$/u;
 
+const validExternalAssetRegistrationRecord = (registration) => isObject(registration)
+  && registration.version === 1
+  && registration.source === 'external-workbook'
+  && cleanText(registration.filename)
+  && SHA256_PATTERN.test(cleanText(registration.sha256))
+  && Number.isFinite(Date.parse(registration.registeredAt));
+
+export const validPendingExternalAssetRegistration = (queue) => {
+  const registration = queue?.assetRegistration;
+  return validExternalAssetRegistrationRecord(registration)
+    && queue?.version === 4
+    && queue?.registrationPendingBuild === true
+    && Array.isArray(queue?.items)
+    && queue.items.length <= MAX_QUEUE_ITEMS;
+};
+
 const validExternalAssetRegistration = (queue) => {
   const registration = queue?.assetRegistration;
-  return isObject(registration)
-    && registration.version === 1
-    && registration.source === 'external-workbook'
-    && cleanText(registration.filename)
-    && SHA256_PATTERN.test(cleanText(registration.sha256))
-    && Number.isFinite(Date.parse(registration.registeredAt))
+  return validExternalAssetRegistrationRecord(registration)
     && queue?.eligibilityFingerprint === `external:${registration.sha256}`
     && queue?.registrationPendingBuild !== true;
 };

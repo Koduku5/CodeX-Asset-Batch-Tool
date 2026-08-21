@@ -23,6 +23,7 @@ _SDK_UNSUPPORTED_SCHEMA_KEYWORDS = {
     "minimum", "maximum", "uniqueItems",
 }
 _SDK_SCHEMA_KEYWORD_ALIASES = {"oneOf": "anyOf"}
+_RECEIPT_ATTEMPT_STATES = frozenset({"pending", "rejected", "accepted"})
 
 
 def canonical_json(value: object) -> str:
@@ -180,6 +181,109 @@ def stage_items(
     ]
 
 
+def record_receipt_attempt(
+    store: EvidenceStore,
+    *,
+    run_id: str,
+    stage: str,
+    item_id: str,
+    input_sha256: str,
+    payload_sha256: str,
+    attempt_group_id: str,
+    repair_ordinal: int,
+    parent_payload_sha256: str | None,
+    state: str,
+    error_code: str | None = None,
+    error_path: str | None = None,
+    error_message: str | None = None,
+) -> None:
+    if state not in _RECEIPT_ATTEMPT_STATES:
+        raise ValueError(f"unsupported receipt attempt state: {state}")
+    if repair_ordinal not in {0, 1, 2}:
+        raise ValueError("receipt repair ordinal must be 0, 1, or 2")
+    existing = store.connection.execute(
+        "SELECT input_sha256, payload_sha256, parent_payload_sha256 "
+        "FROM agent_receipt_attempts WHERE run_id = ? AND stage = ? "
+        "AND item_id = ? AND attempt_group_id = ? AND repair_ordinal = ?",
+        [run_id, stage, item_id, attempt_group_id, repair_ordinal],
+    ).fetchone()
+    if existing is not None and (
+        str(existing[0]) != input_sha256
+        or str(existing[1]) != payload_sha256
+        or (None if existing[2] is None else str(existing[2]))
+        != parent_payload_sha256
+    ):
+        raise ValueError("receipt attempt identity changed after registration")
+    store.connection.execute(
+        "INSERT INTO agent_receipt_attempts "
+        "(run_id, stage, item_id, input_sha256, payload_sha256, attempt_group_id, "
+        "repair_ordinal, parent_payload_sha256, state, error_code, error_path, "
+        "error_message) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+        "ON CONFLICT (run_id, stage, item_id, attempt_group_id, repair_ordinal) "
+        "DO UPDATE SET "
+        "state = excluded.state, error_code = excluded.error_code, "
+        "error_path = excluded.error_path, error_message = excluded.error_message, "
+        "updated_at = now()",
+        [
+            run_id, stage, item_id, input_sha256, payload_sha256,
+            attempt_group_id, repair_ordinal, parent_payload_sha256, state,
+            error_code, error_path, error_message,
+        ],
+    )
+
+
+def receipt_attempts(
+    store: EvidenceStore,
+    *,
+    run_id: str,
+    stage: str,
+) -> dict[tuple[str, str, str, int], dict[str, Any]]:
+    rows = store.connection.execute(
+        "SELECT item_id, input_sha256, payload_sha256, attempt_group_id, "
+        "repair_ordinal, parent_payload_sha256, state, error_code, error_path, "
+        "error_message, created_at, updated_at FROM agent_receipt_attempts "
+        "WHERE run_id = ? AND stage = ?",
+        [run_id, stage],
+    ).fetchall()
+    return {
+        (str(row[0]), str(row[2]), str(row[3]), int(row[4])): {
+            "inputSha256": str(row[1]),
+            "payloadSha256": str(row[2]),
+            "attemptGroupId": str(row[3]),
+            "repairOrdinal": int(row[4]),
+            "parentPayloadSha256": None if row[5] is None else str(row[5]),
+            "state": str(row[6]),
+            "errorCode": None if row[7] is None else str(row[7]),
+            "errorPath": None if row[8] is None else str(row[8]),
+            "errorMessage": None if row[9] is None else str(row[9]),
+            "createdAt": str(row[10]),
+            "updatedAt": str(row[11]),
+        }
+        for row in rows
+    }
+
+
+def _wrapper_attempt(wrapper: dict[str, Any], payload_sha: str) -> dict[str, Any]:
+    group_id = wrapper.get("attemptGroupId")
+    repair_ordinal = wrapper.get("repairOrdinal")
+    parent = wrapper.get("parentPayloadSha256")
+    if (
+        not isinstance(group_id, str) or not group_id
+        or not isinstance(repair_ordinal, int) or repair_ordinal not in {0, 1, 2}
+        or (parent is not None and not isinstance(parent, str))
+    ):
+        return {
+            "attemptGroupId": f"legacy-{payload_sha[:24]}",
+            "repairOrdinal": 0,
+            "parentPayloadSha256": None,
+        }
+    return {
+        "attemptGroupId": group_id,
+        "repairOrdinal": repair_ordinal,
+        "parentPayloadSha256": parent,
+    }
+
+
 def cached_receipt_envelope(
     paths: AssetEnginePaths,
     *,
@@ -187,6 +291,7 @@ def cached_receipt_envelope(
     stage: str,
     item: dict[str, Any],
     wrappers: Iterable[dict[str, Any]] | None = None,
+    attempts: dict[tuple[str, str, str, int], dict[str, Any]] | None = None,
 ) -> dict[str, Any] | None:
     """Return one exact input-bound durable receipt, or decline to guess."""
 
@@ -219,14 +324,85 @@ def cached_receipt_envelope(
             or payload_sha != value_sha256(receipt)
         ):
             continue
+        metadata = _wrapper_attempt(wrapper, payload_sha)
+        attempt = (attempts or {}).get((
+            item["itemId"], payload_sha,
+            metadata["attemptGroupId"], metadata["repairOrdinal"],
+        ))
+        if attempt is not None and attempt.get("state") != "pending":
+            continue
         candidates[payload_sha] = {
             "inputSha256": item["inputSha256"],
             "receipt": receipt,
             "timing": wrapper.get("timing") if isinstance(wrapper.get("timing"), dict) else {},
+            "attempt": {**metadata, "payloadSha256": payload_sha},
         }
-    if len(candidates) != 1:
+    if len(candidates) > 1:
+        raise ValueError(
+            f"Ambiguous durable Agent receipts: {stage}/{item['itemId']}"
+        )
+    if not candidates:
         return None
     return next(iter(candidates.values()))
+
+
+def rejected_receipt_candidate(
+    *,
+    run_id: str,
+    stage: str,
+    item: dict[str, Any],
+    wrappers: Iterable[dict[str, Any]],
+    attempts: dict[tuple[str, str, str, int], dict[str, Any]],
+) -> dict[str, Any] | None:
+    if item.get("status") != "PENDING":
+        return None
+    candidates: list[tuple[dict[str, Any], dict[str, Any], dict[str, Any]]] = []
+    for wrapper in wrappers:
+        if not isinstance(wrapper, dict):
+            continue
+        receipt = wrapper.get("receipt")
+        payload_sha = wrapper.get("payloadSha256")
+        if (
+            wrapper.get("runId") != run_id
+            or wrapper.get("stage") != stage
+            or wrapper.get("itemId") != item["itemId"]
+            or wrapper.get("inputSha256") != item["inputSha256"]
+            or not isinstance(receipt, dict)
+            or not isinstance(payload_sha, str)
+            or payload_sha != value_sha256(receipt)
+        ):
+            continue
+        metadata = _wrapper_attempt(wrapper, payload_sha)
+        attempt = attempts.get((
+            item["itemId"], payload_sha,
+            metadata["attemptGroupId"], metadata["repairOrdinal"],
+        ))
+        if attempt is not None and attempt.get("state") == "rejected":
+            candidates.append((attempt, wrapper, receipt))
+    if not candidates:
+        return None
+    attempt, wrapper, receipt = max(
+        candidates,
+        key=lambda value: (value[0]["updatedAt"], value[0]["repairOrdinal"]),
+    )
+    if attempt["repairOrdinal"] >= 2:
+        return None
+    return {
+        "inputSha256": item["inputSha256"],
+        "receipt": receipt,
+        "timing": wrapper.get("timing") if isinstance(wrapper.get("timing"), dict) else {},
+        "attempt": {
+            "attemptGroupId": attempt["attemptGroupId"],
+            "repairOrdinal": attempt["repairOrdinal"],
+            "parentPayloadSha256": attempt["parentPayloadSha256"],
+            "payloadSha256": attempt["payloadSha256"],
+        },
+        "error": {
+            "reasonCode": attempt["errorCode"],
+            "path": attempt["errorPath"],
+            "message": attempt["errorMessage"],
+        },
+    }
 
 
 def stage_input_descriptors(
@@ -235,6 +411,7 @@ def stage_input_descriptors(
     paths: AssetEnginePaths | None = None,
     run_id: str | None = None,
     stage: str | None = None,
+    attempts: dict[tuple[str, str, str, int], dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     item_rows = list(items)
     descriptors = []
@@ -278,9 +455,20 @@ def stage_input_descriptors(
             stage=stage,
             item=by_id[descriptor["itemId"]],
             wrappers=wrappers_by_item.get(descriptor["itemId"], []),
+            attempts=attempts,
         )
         if cached is not None:
             descriptor["cachedReceipt"] = cached
+            continue
+        rejected = rejected_receipt_candidate(
+            run_id=run_id,
+            stage=stage,
+            item=by_id[descriptor["itemId"]],
+            wrappers=wrappers_by_item.get(descriptor["itemId"], []),
+            attempts=attempts or {},
+        )
+        if rejected is not None:
+            descriptor["repairCandidate"] = rejected
     return descriptors
 
 
@@ -301,6 +489,8 @@ __all__ = [
     "cached_receipt_envelope",
     "canonical_json",
     "put_stage_item",
+    "receipt_attempts",
+    "record_receipt_attempt",
     "read_stage_schema",
     "sdk_output_schema",
     "stage_descriptors",

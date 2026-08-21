@@ -13,7 +13,11 @@ import { WorkbenchProjectDialogs } from "@/features/workbench/workbench-project-
 import { CodexStatusCard, WorkbenchStatusBar } from "@/features/workbench/workbench-status-bar"
 import { WorkbenchTaskActivity } from "@/features/workbench/workbench-task-activity"
 import { useWorkbenchShell, WorkbenchToast } from "@/features/workbench/workbench-shell"
-import { deriveActivePipelineState, derivePipelinePresentation } from "@/features/workbench/workbench-view-model"
+import {
+  deriveActivePipelineState,
+  derivePipelinePresentation,
+  deriveVisibleWorkbenchTask,
+} from "@/features/workbench/workbench-view-model"
 import { useWorkbenchCodex } from "@/features/workbench/use-workbench-codex"
 import { useWorkbenchProjects } from "@/features/workbench/use-workbench-projects"
 import { useWorkbenchPipelineActions } from "@/features/workbench/use-workbench-pipeline-actions"
@@ -210,6 +214,7 @@ export default function App() {
     snapshotAvailable,
     snapshotStale,
   })
+  const visibleTask = deriveVisibleWorkbenchTask({ snapshot, activeTask })
 
   React.useEffect(() => {
     if (!activeProjectId) return
@@ -355,19 +360,19 @@ export default function App() {
 
               <WorkbenchTaskActivity
                 studio={{
-                  activeTask,
+                  activeTask: visibleTask,
                   copyLog: () => void copyTaskLog(),
                   dismissFailure: () => {
-                    if (activeTask) {
-                      setDismissedFailureTaskIds((ids) => [...new Set([...ids, String(activeTask.taskId)])])
+                    if (visibleTask) {
+                      setDismissedFailureTaskIds((ids) => [...new Set([...ids, String(visibleTask.taskId)])])
                     }
                   },
-                  failureDismissed: activeTask
-                    ? dismissedFailureTaskIds.includes(String(activeTask.taskId))
+                  failureDismissed: visibleTask
+                    ? dismissedFailureTaskIds.includes(String(visibleTask.taskId))
                     : false,
                   open: taskLogOpen,
                   retryAllowed: Boolean(
-                    activeTask?.status === "failed"
+                    visibleTask?.status === "failed"
                     && startTaskAction
                     && startTaskAllowed
                     && !projectBusy
@@ -412,7 +417,7 @@ export default function App() {
             open={drawerOpen}
             projectId={activeProject?.projectId ?? null}
             projectName={activeProject?.displayName ?? null}
-            activeTask={activeTask}
+            activeTask={visibleTask}
             tab={drawerTab}
             setTab={setDrawerTab}
             runTask={runTask}

@@ -1,15 +1,15 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from jsonschema import ValidationError
-
 import engine.asset_evidence_compiler.project_pipeline as pipeline_module
+from engine.asset_evidence_compiler.agent_receipt_errors import InvalidAgentReceiptError
 from engine.asset_evidence_compiler.cache_layout import asset_engine_paths
 from engine.asset_evidence_compiler.project_pipeline import (
     advance_stage,
@@ -230,7 +230,7 @@ class ProjectPipelineTest(unittest.TestCase):
                 "k": "retired_observation_contract",
                 "p": observation["itemId"],
             }
-            with self.assertRaises(ValidationError):
+            with self.assertRaises(InvalidAgentReceiptError) as raised:
                 commit_stage_item(
                     project,
                     "observation",
@@ -241,6 +241,9 @@ class ProjectPipelineTest(unittest.TestCase):
                         "timing": {},
                     },
                 )
+            self.assertEqual(raised.exception.details["stage"], "observation")
+            self.assertEqual(raised.exception.details["itemId"], observation["itemId"])
+            self.assertTrue(raised.exception.details["repairable"])
 
             paths = asset_engine_paths(project)
             store = EvidenceStore(paths.run.parent)
@@ -383,7 +386,7 @@ class ProjectPipelineTest(unittest.TestCase):
             self.assertEqual(current["runId"], second["runId"])
             self.assertFalse(second_paths.active_run.exists())
 
-    def test_pending_item_exposes_one_exact_durable_receipt_for_local_replay(self) -> None:
+    def test_invalid_durable_receipt_is_rejected_and_exposed_only_for_repair(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             project = self._project(Path(temporary))
             prepare_project(project)
@@ -393,14 +396,180 @@ class ProjectPipelineTest(unittest.TestCase):
                 "receipt": {},
                 "timing": {"agentSeconds": 12.5, "retryCount": 0},
             }
-            with self.assertRaises(Exception):
+            with self.assertRaises(InvalidAgentReceiptError):
                 commit_stage_item(
                     project, "observation", observation["itemId"], envelope,
                 )
 
             replay = read_stage_inputs(project, "observation")["items"][0]
             self.assertEqual(replay["status"], "PENDING")
-            self.assertEqual(replay["cachedReceipt"], envelope)
+            self.assertNotIn("cachedReceipt", replay)
+            candidate = replay["repairCandidate"]
+            self.assertEqual(candidate["inputSha256"], envelope["inputSha256"])
+            self.assertEqual(candidate["receipt"], envelope["receipt"])
+            self.assertEqual(candidate["timing"], envelope["timing"])
+            self.assertEqual(candidate["attempt"]["repairOrdinal"], 0)
+            self.assertEqual(candidate["error"]["reasonCode"], "SCHEMA_VALIDATION_FAILED")
+
+            with self.assertRaises(InvalidAgentReceiptError):
+                commit_stage_item(
+                    project, "observation", observation["itemId"], envelope,
+                )
+            store = EvidenceStore(asset_engine_paths(project).run.parent)
+            try:
+                attempts = store.connection.execute(
+                    "SELECT state, count(*) FROM agent_receipt_attempts GROUP BY state"
+                ).fetchall()
+                self.assertEqual(attempts, [("rejected", 1)])
+                self.assertEqual(
+                    store.connection.execute(
+                        "SELECT count(*) FROM agent_receipts"
+                    ).fetchone()[0],
+                    0,
+                )
+            finally:
+                store.close()
+
+            same_payload_repair = {
+                **envelope,
+                "attempt": {
+                    "attemptGroupId": candidate["attempt"]["attemptGroupId"],
+                    "repairOrdinal": 1,
+                    "parentPayloadSha256": candidate["attempt"]["payloadSha256"],
+                },
+            }
+            with self.assertRaises(InvalidAgentReceiptError):
+                commit_stage_item(
+                    project,
+                    "observation",
+                    observation["itemId"],
+                    same_payload_repair,
+                )
+            latest = read_stage_inputs(project, "observation")["items"][0]
+            self.assertEqual(latest["repairCandidate"]["attempt"]["repairOrdinal"], 1)
+            store = EvidenceStore(asset_engine_paths(project).run.parent)
+            try:
+                self.assertEqual(
+                    store.connection.execute(
+                        "SELECT count(*) FROM agent_receipt_attempts "
+                        "WHERE state = 'rejected'"
+                    ).fetchone()[0],
+                    2,
+                )
+                store.connection.execute(
+                    "UPDATE stage_items SET status = 'COMMITTED' "
+                    "WHERE stage = 'observation' AND item_id = ?",
+                    [observation["itemId"]],
+                )
+            finally:
+                store.close()
+            committed = read_stage_inputs(project, "observation")["items"][0]
+            self.assertEqual(committed["status"], "COMMITTED")
+            self.assertNotIn("repairCandidate", committed)
+
+    def test_legacy_receipt_replays_once_then_cannot_reenter_cached_path(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            project = self._project(Path(temporary))
+            prepared = prepare_project(project)
+            observation = list_stage_items(project, "observation")["items"][0]
+            receipt: dict[str, object] = {}
+            payload_sha256 = value_sha256(receipt)
+            paths = asset_engine_paths(project)
+            receipt_directory = paths.receipts / "observation"
+            receipt_directory.mkdir(parents=True, exist_ok=True)
+            wrapper = {
+                "schemaVersion": 1,
+                "runId": prepared["runId"],
+                "stage": "observation",
+                "itemId": observation["itemId"],
+                "inputSha256": observation["inputSha256"],
+                "payloadSha256": payload_sha256,
+                "receipt": receipt,
+                "timing": {"agentSeconds": 3.0},
+            }
+            (receipt_directory / f"{observation['itemId']}.{payload_sha256}.json").write_text(
+                json.dumps(wrapper, ensure_ascii=False),
+                encoding="utf-8",
+            )
+
+            first = read_stage_inputs(project, "observation")["items"][0]
+            self.assertIn("cachedReceipt", first)
+            self.assertEqual(first["cachedReceipt"]["attempt"]["repairOrdinal"], 0)
+            replay_envelope = {
+                key: first["cachedReceipt"][key]
+                for key in ("inputSha256", "receipt", "timing")
+            }
+            replay_envelope["attempt"] = {
+                key: first["cachedReceipt"]["attempt"][key]
+                for key in (
+                    "attemptGroupId",
+                    "repairOrdinal",
+                    "parentPayloadSha256",
+                )
+            }
+            with self.assertRaises(InvalidAgentReceiptError):
+                commit_stage_item(
+                    project,
+                    "observation",
+                    observation["itemId"],
+                    replay_envelope,
+                )
+
+            second = read_stage_inputs(project, "observation")["items"][0]
+            self.assertNotIn("cachedReceipt", second)
+            self.assertEqual(second["repairCandidate"]["attempt"]["repairOrdinal"], 0)
+            third = read_stage_inputs(project, "observation")["items"][0]
+            self.assertNotIn("cachedReceipt", third)
+            self.assertEqual(
+                third["repairCandidate"]["attempt"]["payloadSha256"],
+                payload_sha256,
+            )
+
+    def test_one_shot_bridge_serializes_a_bounded_invalid_receipt_error(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            project = self._project(Path(temporary))
+            prepare_project(project)
+            observation = list_stage_items(project, "observation")["items"][0]
+            script = (
+                Path(__file__).resolve().parents[2]
+                / "scripts" / "pipeline" / "asset_engine.py"
+            )
+            completed = subprocess.run(
+                [
+                    sys.executable,
+                    str(script),
+                    str(project),
+                    "commit",
+                    "observation",
+                    observation["itemId"],
+                ],
+                input=json.dumps({
+                    "inputSha256": observation["inputSha256"],
+                    "receipt": {},
+                    "timing": {},
+                }),
+                text=True,
+                encoding="utf-8",
+                capture_output=True,
+                timeout=30,
+                check=False,
+            )
+            self.assertNotEqual(completed.returncode, 0)
+            prefix = "KA_ASSET_ENGINE_ERROR "
+            line = next(
+                value for value in completed.stderr.splitlines()
+                if value.startswith(prefix)
+            )
+            error = json.loads(line[len(prefix):])
+            self.assertEqual(error["code"], "INVALID_AGENT_RECEIPT")
+            self.assertEqual(error["details"]["itemId"], observation["itemId"])
+            self.assertEqual(
+                set(error["details"]),
+                {
+                    "stage", "itemId", "inputSha256", "payloadSha256",
+                    "reasonCode", "path", "subjectKey", "repairable",
+                },
+            )
 
     def test_one_packet_runs_through_formal_publication(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

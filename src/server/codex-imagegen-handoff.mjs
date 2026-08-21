@@ -37,7 +37,8 @@ import {
   validateLock,
   validatePresetShape,
   validateProgress,
-  validateQueue
+  validateQueue,
+  validPendingExternalAssetRegistration
 } from './codex-imagegen-handoff/contracts.mjs';
 import {
   inspectDirectFile,
@@ -182,6 +183,20 @@ export function createCodexImagegenHandoffService({
     }
 
     const queue = parseJsonFile(queueFile, '出图队列');
+    if (validPendingExternalAssetRegistration(queue)) {
+      const backend = locks.length ? activeBackendFrom(new Set(), locks) : null;
+      return {
+        project,
+        summary: publicSummary({
+          projectId,
+          status: transactionFile ? 'blocked' : locks.length ? 'active' : 'blocked',
+          reasonCode: transactionFile
+            ? 'RECOVERY_REQUIRED'
+            : locks.length ? activeReason(backend) : 'PRESET_NOT_CONFIGURED',
+          activeBackend: backend
+        })
+      };
+    }
     const queueInfo = validateQueue(queue);
     for (const lock of locks) validateLock(lock, queueInfo);
 

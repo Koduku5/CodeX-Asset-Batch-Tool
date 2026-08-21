@@ -9,6 +9,10 @@ from pathlib import Path
 from unittest.mock import patch
 
 from engine.asset_evidence_compiler import resolver_service
+from engine.asset_evidence_compiler.agent_receipt_errors import (
+    AgentReceiptViolation,
+    InvalidAgentReceiptError,
+)
 
 
 def request(request_id: str, op: str, **values: object) -> dict[str, object]:
@@ -270,6 +274,49 @@ class ResolverServiceTests(unittest.TestCase):
         self.assertTrue(messages[2]["ok"])
         self.assertEqual(messages[2]["result"]["runId"], "run")
         self.assertTrue(messages[3]["result"]["shutdown"])
+
+    def test_jsonl_service_emits_structured_invalid_receipt_details(self) -> None:
+        violation = AgentReceiptViolation(
+            reason_code="UNKNOWN_SUBJECT_REFERENCE",
+            path="r[6].t",
+            subject_key="new_s3_mentioned_org_1",
+            message="r[6].t 引用了未声明主体 new_s3_mentioned_org_1",
+        )
+        failure = InvalidAgentReceiptError(
+            stage="observation",
+            item_id="EP054-P001",
+            input_sha256="a" * 64,
+            payload_sha256="b" * 64,
+            violation=violation,
+        )
+        source = io.StringIO(
+            json.dumps(request(
+                "bad-receipt",
+                "commit",
+                stage="observation",
+                itemId="EP054-P001",
+                inputSha256="a" * 64,
+                payload={
+                    "inputSha256": "a" * 64,
+                    "receipt": {},
+                    "timing": {},
+                },
+            )) + "\n"
+            + json.dumps(request("stop", "shutdown")) + "\n"
+        )
+        sink = io.StringIO()
+        with patch.object(resolver_service, "execute_command", side_effect=[failure]):
+            resolver_service.serve(".", input_stream=source, output_stream=sink)
+
+        messages = [json.loads(line) for line in sink.getvalue().splitlines()]
+        error = messages[1]["error"]
+        self.assertEqual(error["code"], "INVALID_AGENT_RECEIPT")
+        self.assertEqual(error["details"]["itemId"], "EP054-P001")
+        self.assertEqual(error["details"]["path"], "r[6].t")
+        self.assertEqual(
+            error["details"]["subjectKey"],
+            "new_s3_mentioned_org_1",
+        )
 
     def test_asset_engine_serve_real_process_emits_ready_and_accepts_shutdown(self) -> None:
         repository_root = Path(__file__).resolve().parents[3]

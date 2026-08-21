@@ -12,6 +12,32 @@ from .semantic_contract import (
     WIRE_PREDICATES,
 )
 _MULTI_VALUE_PREDICATES = frozenset({"EVENT_MODALITY"})
+_DELIVERY_REFINEMENTS = {
+    "off_screen": frozenset({
+        "voice_over", "phone", "broadcast", "recorded_media",
+        "system_voice", "text_message", "internal_monologue",
+    }),
+    "voice_over": frozenset({"system_voice", "internal_monologue"}),
+}
+_PRESENCE_SPECIFICITY = {
+    "absent": 0,
+    "mention_only": 1,
+    "voice_only": 2,
+    "direct": 3,
+    "clear_media": 3,
+}
+
+
+def _collapse_presence_support(values: set[str]) -> tuple[set[str], set[str]]:
+    if len(values) <= 1 or "absent" in values:
+        return values, set()
+    highest = max(_PRESENCE_SPECIFICITY[value] for value in values)
+    strongest = {
+        value for value in values if _PRESENCE_SPECIFICITY[value] == highest
+    }
+    if len(strongest) != 1:
+        return values, set()
+    return strongest, values - strongest
 
 
 def _event_maps(semantic: Mapping[str, Any]) -> tuple[dict[int, dict[str, Any]], dict[str, dict[str, Any]]]:
@@ -243,15 +269,31 @@ def _resolution(
     advisory_refute = {
         row["value"] for row in refute if row["authority"] == "ADVISORY"
     }
+    effective_decisive_support = set(decisive_support)
+    dominated_decisive_support: set[str] = set()
+    if predicate == "SUBJECT_PRESENCE":
+        effective_decisive_support, dominated_decisive_support = (
+            _collapse_presence_support(decisive_support)
+        )
+    refined_hard_support: set[str] = set()
+    if predicate == "DELIVERY" and len(effective_decisive_support) == 1:
+        refinement = next(iter(effective_decisive_support))
+        refined_hard_support = {
+            value for value in hard_support
+            if refinement in _DELIVERY_REFINEMENTS.get(value, ())
+        }
+    effective_hard_support = hard_support - refined_hard_support
+    effective_decisive_refute = decisive_refute - refined_hard_support
     overridden: list[str] = []
     conflict = bool(
         (hard_support & hard_refute)
-        or (hard_support & decisive_refute)
-        or (hard_refute & decisive_support)
-        or (decisive_support & decisive_refute)
+        or (effective_hard_support & effective_decisive_refute)
+        or (hard_refute & effective_decisive_support)
+        or (effective_decisive_support & effective_decisive_refute)
         or (
             (advisory_support & advisory_refute)
-            - hard_support - hard_refute - decisive_support - decisive_refute
+            - effective_hard_support - hard_refute
+            - effective_decisive_support - effective_decisive_refute
         )
     )
     values: set[str] = set()
@@ -274,23 +316,41 @@ def _resolution(
             ]
             reason = "multi_value_union"
     else:
-        if len(decisive_support) > 1 or len(hard_support) > 1:
+        if len(effective_decisive_support) > 1 or len(effective_hard_support) > 1:
             conflict = True
-        if hard_support and decisive_support and hard_support != decisive_support:
+        if (
+            effective_hard_support and effective_decisive_support
+            and effective_hard_support != effective_decisive_support
+        ):
             conflict = True
         if not conflict:
-            if decisive_support:
-                values = set(decisive_support)
+            if effective_decisive_support:
+                values = set(effective_decisive_support)
                 overridden = [
                     row["assertionId"] for row in rows
-                    if row["authority"] == "ADVISORY" and (
-                        (row["stance"] == "SUPPORT" and row["value"] not in values)
-                        or (row["stance"] == "REFUTE" and row["value"] in values)
+                    if (
+                        row["authority"] == "ADVISORY" and (
+                            (row["stance"] == "SUPPORT" and row["value"] not in values)
+                            or (row["stance"] == "REFUTE" and row["value"] in values)
+                        )
+                    ) or (
+                        row["authority"] == "HARD"
+                        and row["stance"] == "SUPPORT"
+                        and row["value"] in refined_hard_support
+                    ) or (
+                        row["authority"] == "DECISIVE"
+                        and row["stance"] == "SUPPORT"
+                        and row["value"] in dominated_decisive_support
                     )
                 ]
-                reason = "decisive_override"
-            elif hard_support:
-                values = set(hard_support)
+                if refined_hard_support:
+                    reason = "decisive_refinement"
+                elif dominated_decisive_support:
+                    reason = "decisive_specificity"
+                else:
+                    reason = "decisive_override"
+            elif effective_hard_support:
+                values = set(effective_hard_support)
                 overridden = [
                     row["assertionId"] for row in rows
                     if row["authority"] == "ADVISORY" and (

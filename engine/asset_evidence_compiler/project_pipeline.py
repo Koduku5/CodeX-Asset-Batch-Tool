@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
-from jsonschema import Draft202012Validator
+from jsonschema import Draft202012Validator, ValidationError
 
 from .adjudication_prompt import build_adjudication_prompt
 from .adjudication_validation import (
@@ -40,6 +40,7 @@ from .formal_publisher import (
 )
 from .incremental_pairs import compute_incremental_pair_features
 from .ingestion import ingest_receipt
+from .agent_receipt_errors import AgentReceiptViolation
 from .local_decisions import (
     build_local_exclusion_receipt,
     build_local_production_receipt,
@@ -53,6 +54,10 @@ from .observation_delta_v3 import (
 from .observation_input import (
     build_deterministic_ledger,
 )
+from .observation_wire_validation import (
+    validate_deterministic_ledger,
+    validate_wire_subject_references,
+)
 from .clause_evidence import (
     compile_packet_semantics,
 )
@@ -63,18 +68,26 @@ from .semantic_contract import (
     SEMANTIC_RESOLVER_VERSION,
     SEMANTIC_SCHEMA_VERSION,
 )
+from .semantic_reconciliation import refresh_semantic_resolutions
 from .production_decision import (
     build_production_batches,
     validate_production_receipt,
 )
 from .production_materialization import materialize_production_assets
 from .project_compiler import ProjectCompilation, compile_project
+from .receipt_attempt_lifecycle import (
+    begin_receipt_attempt,
+    schema_violation,
+    semantic_violation,
+)
+from .receipt_validation import validate_observation_receipt
 from .review_cases import build_review_cases
 from .rule_snapshot import snapshot_rule_sources
 from .scoring import LOCAL_PAIR_MODEL_VERSION, score_all_pairs
 from .stage_repository import (
     canonical_json as _canonical_json,
     put_stage_item as _put_stage_item,
+    receipt_attempts as _receipt_attempts,
     refresh_pending_sdk_schemas as _refresh_pending_sdk_schemas,
     stage_descriptors as _stage_descriptors,
     stage_input_descriptors as _stage_input_descriptors,
@@ -96,6 +109,8 @@ ENTITY_RUN_SUFFIX = "identity"
 FORM_RUN_SUFFIX = "visual-form"
 PRODUCTION_RUN_SUFFIX = "production"
 _TERMINAL_PAIR_STATES = {"SAME", "DIFFERENT", "RELATED", "HUMAN"}
+
+
 def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
@@ -325,6 +340,11 @@ def _assert_stage_complete(store: EvidenceStore, run_id: str, stage: str) -> Non
     if pending:
         raise ValueError(f"Stage {stage} has uncommitted items: {[row[0] for row in pending[:10]]}")
     if stage == "observation":
+        has_conflicts = store.connection.execute(
+            "SELECT EXISTS(SELECT 1 FROM semantic_resolutions WHERE status = 'CONFLICT')"
+        ).fetchone()[0]
+        if has_conflicts:
+            refresh_semantic_resolutions(store.connection)
         conflicts = store.connection.execute(
             "SELECT event_id, scope_key, predicate FROM semantic_resolutions "
             "WHERE status = 'CONFLICT' ORDER BY event_id, scope_key, predicate LIMIT 10"
@@ -551,6 +571,7 @@ def prepare_project(
         for packet in compilation.packets:
             packet_value = _packet_dict(packet)
             ledger = build_deterministic_ledger(packet_value)
+            validate_deterministic_ledger(ledger)
             semantic = compile_packet_semantics(
                 packet_value["block_metadata"],
                 candidate_mentions=ledger["candidateMentions"],
@@ -655,10 +676,12 @@ def read_stage_inputs(
     try:
         _refresh_pending_sdk_schemas(store, run["runId"], stage)
         items = _stage_items(store, run["runId"], stage)
+        attempts = _receipt_attempts(store, run_id=run["runId"], stage=stage)
         return {
             "ok": True, "runId": run["runId"], "stage": stage,
             "items": _stage_input_descriptors(
                 items, paths=paths, run_id=run["runId"], stage=stage,
+                attempts=attempts,
             ),
         }
     finally:
@@ -728,9 +751,7 @@ def _record_agent_receipt(
     )
     timing = timing if isinstance(timing, dict) else {}
     # A stage receipt arrives after an Agent call, but the worker already knows
-    # when that call was started and finished.  Persist those timestamps rather
-    # than two copies of the commit time: otherwise a concurrent run has no
-    # auditable wall-clock trace and its throughput cannot be reconstructed.
+    # when that call was started and finished. Persist those timestamps.
     def timing_timestamp(field: str) -> datetime | None:
         value = timing.get(field)
         if not isinstance(value, str) or not value.strip():
@@ -750,7 +771,6 @@ def _record_agent_receipt(
 
     def optional_token_count(field: str) -> int | None:
         value = timing.get(field)
-        # bool is an int subclass, but it is never a valid token measurement.
         if isinstance(value, bool) or not isinstance(value, int) or value < 0:
             return None
         return value
@@ -798,25 +818,30 @@ def commit_stage_item(
         receipt = envelope.get("receipt")
         if not isinstance(receipt, dict):
             raise ValueError("Agent receipt must be an object")
-        payload_sha256 = _sha256(receipt)
         # The Agent response is durable before any validation or DuckDB write.
         # If the writer crashes, the exact same input-bound receipt can be
         # replayed locally without spending another SDK call.
-        receipt_path = paths.receipts / stage / f"{item_id}.{payload_sha256}.json"
-        _atomic_json(receipt_path, {
-            "schemaVersion": 1,
-            "runId": run["runId"],
-            "stage": stage,
-            "itemId": item_id,
-            "inputSha256": item["inputSha256"],
-            "payloadSha256": payload_sha256,
-            "receipt": receipt,
-            "timing": envelope.get("timing") if isinstance(envelope.get("timing"), dict) else {},
-        })
+        lifecycle = begin_receipt_attempt(
+            store,
+            receipt_directory=paths.receipts / stage,
+            run_id=run["runId"],
+            stage=stage,
+            item=item,
+            receipt=receipt,
+            envelope=envelope,
+        )
+        payload_sha256 = lifecycle.payload_sha256
+
         business = item["payload"]["businessPayload"]
-        Draft202012Validator(item["payload"]["outputSchema"]).validate(receipt)
+        try:
+            Draft202012Validator(item["payload"]["outputSchema"]).validate(receipt)
+        except ValidationError as error:
+            lifecycle.reject(schema_violation(error))
         if stage == "identity":
-            receipt = preserve_continuity_ambiguities(receipt, business)
+            try:
+                receipt = preserve_continuity_ambiguities(receipt, business)
+            except ValueError as error:
+                lifecycle.reject(semantic_violation(error))
         report: object
         receipt_recorded = False
         if stage == "observation":
@@ -824,10 +849,21 @@ def commit_stage_item(
             if not isinstance(semantic, dict):
                 raise ValueError("Observation item is missing compiled semantics")
             if receipt.get("v") != OBSERVATION_WIRE_VERSION:
-                raise ValueError("Only Observation Wire V3 receipts are accepted")
-            semantic_result = rehydrate_delta_v3_receipt(
-                receipt, business, semantic=semantic,
-            )
+                lifecycle.reject(AgentReceiptViolation(
+                    reason_code="UNSUPPORTED_WIRE_VERSION",
+                    path="$.v",
+                    message="只接受 Observation Wire V3 回执",
+                ))
+            try:
+                validate_wire_subject_references(
+                    receipt, business["_deterministicLedger"],
+                )
+                semantic_result = rehydrate_delta_v3_receipt(
+                    receipt, business, semantic=semantic,
+                )
+                validate_observation_receipt(semantic_result.receipt, business)
+            except ValueError as error:
+                lifecycle.reject(semantic_violation(error))
             expanded = semantic_result.receipt
 
             # Blocks, subjects, typed semantics, derived appearances, receipt
@@ -880,7 +916,10 @@ def commit_stage_item(
                 ),
             }
         elif stage == "exclusion":
-            report = asdict(validate_exclusion_audit_receipt(receipt, business))
+            try:
+                report = asdict(validate_exclusion_audit_receipt(receipt, business))
+            except ValueError as error:
+                lifecycle.reject(semantic_violation(error))
             promotions = apply_exclusion_promotions(store, receipt=receipt, batch=business)
             recovery_packets = sorted({
                 str(row[0]) for row in store.connection.execute(
@@ -893,11 +932,20 @@ def commit_stage_item(
             ]
             report = {"validation": report, "promotions": promotions, "pairs": pair_reports}
         elif stage == "identity":
-            report = asdict(validate_adjudication_receipt(receipt, business))
+            try:
+                report = asdict(validate_adjudication_receipt(receipt, business))
+            except ValueError as error:
+                lifecycle.reject(semantic_violation(error))
         elif stage == "visual":
-            report = asdict(validate_visual_form_receipt(receipt, business))
+            try:
+                report = asdict(validate_visual_form_receipt(receipt, business))
+            except ValueError as error:
+                lifecycle.reject(semantic_violation(error))
         elif stage == "production":
-            report = asdict(validate_production_receipt(receipt, business))
+            try:
+                report = asdict(validate_production_receipt(receipt, business))
+            except ValueError as error:
+                lifecycle.reject(semantic_violation(error))
         else:
             raise ValueError(f"Unsupported stage: {stage}")
         if not receipt_recorded:
@@ -906,6 +954,7 @@ def commit_stage_item(
                 input_sha256=item["inputSha256"], receipt=receipt,
                 timing=envelope.get("timing"),
             )
+        lifecycle.accept()
         if stage == "observation":
             packet = next(
                 candidate for candidate in compilation.packets

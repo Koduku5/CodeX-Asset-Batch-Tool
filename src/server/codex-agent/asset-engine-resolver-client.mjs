@@ -7,16 +7,16 @@ import {
   resolveSoftwareScriptFile
 } from '../software-runtime-layout.mjs';
 import { terminateProcessTree } from '../pipeline-task/process-tree.mjs';
+import { validateReceiptErrorDetails } from './receipt-error-contract.mjs';
 
 
 const MAX_DIAGNOSTIC_BYTES = 64 * 1024;
 const MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
 const MAX_PENDING_REQUESTS = 6;
-const PROTOCOL_VERSION = 'asset-resolver-v1';
+const PROTOCOL_VERSION = 'asset-resolver-v2';
 const RESIDENT_RECEIPT = Symbol('resident-asset-engine-receipt');
 const sessionsBySignal = new WeakMap();
 const FALLBACK_TO_ONE_SHOT = Symbol('fallback-to-one-shot');
-
 export const isResidentAssetEngineReceipt = (value) => Boolean(
   value && typeof value === 'object' && value[RESIDENT_RECEIPT] === true
 );
@@ -152,6 +152,10 @@ class AssetEngineResolverSession {
     const error = new Error(detail);
     if (typeof message?.error?.code === 'string' && message.error.code) {
       error.code = message.error.code;
+    }
+    if (error.code === 'INVALID_AGENT_RECEIPT') {
+      const details = validateReceiptErrorDetails(message?.error?.details);
+      if (details) error.details = details;
     }
     entry.reject(error);
   }

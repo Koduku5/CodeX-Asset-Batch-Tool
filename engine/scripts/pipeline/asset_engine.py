@@ -98,5 +98,18 @@ if __name__ == "__main__":
     try:
         main()
     except Exception as error:
-        print(str(error), file=sys.stderr)
+        code = getattr(error, "code", None)
+        details = getattr(error, "details", None)
+        if isinstance(code, str) and isinstance(details, dict):
+            print(
+                "KA_ASSET_ENGINE_ERROR "
+                + json.dumps(
+                    {"code": code, "details": details},
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                ),
+                file=sys.stderr,
+            )
+        else:
+            print(str(error), file=sys.stderr)
         raise SystemExit(1) from error

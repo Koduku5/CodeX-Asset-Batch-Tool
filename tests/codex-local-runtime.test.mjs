@@ -16,6 +16,7 @@ test('bundled Codex resolution is platform-specific and never consults PATH', ()
     platform: 'win32',
     arch: 'x64',
     resolveCodexPackageJson: () => 'C:\\sidecar\\node_modules\\@openai\\codex\\package.json',
+    readCodexPackage: () => ({ version: '0.149.0' }),
     resolvePlatformPackageJson: (packageName) => {
       assert.equal(packageName, '@openai/codex-win32-x64');
       return 'C:\\sidecar\\node_modules\\@openai\\codex-win32-x64\\package.json';
@@ -30,6 +31,7 @@ test('bundled Codex resolution is platform-specific and never consults PATH', ()
   });
 
   assert.equal(runtime.source, 'bundled-npm');
+  assert.equal(runtime.version, '0.149.0');
   assert.equal(runtime.targetTriple, 'x86_64-pc-windows-msvc');
   assert.match(runtime.cliEntry, /node_modules[\\/]@openai[\\/]codex[\\/]bin[\\/]codex\.js$/u);
   assert.match(runtime.executablePath, /codex-win32-x64[\\/]vendor[\\/]x86_64-pc-windows-msvc[\\/]bin[\\/]codex\.exe$/u);
@@ -39,6 +41,7 @@ test('bundled Codex resolution is platform-specific and never consults PATH', ()
 test('bundled Codex tools take precedence over an inaccessible WindowsApps PATH entry', () => {
   const runtime = {
     platform: 'win32',
+    version: '0.149.0',
     executablePath: 'C:\\sidecar\\vendor\\bin\\codex.exe',
     pathDirectories: ['C:\\sidecar\\vendor\\bin', 'C:\\sidecar\\vendor\\codex-path']
   };
@@ -65,7 +68,8 @@ test('every SDK client is pinned to the bundled executable and bundled tool PATH
   };
   const options = createCodexSdkOptions({
     runtime,
-    environment: { PATH: 'C:\\Program Files\\WindowsApps\\private' }
+    environment: { PATH: 'C:\\Program Files\\WindowsApps\\private' },
+    assertCacheCompatible: () => {}
   });
 
   assert.equal(options.codexPathOverride, runtime.executablePath);

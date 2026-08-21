@@ -56,14 +56,17 @@ export const resolveBundledCodexRuntime = ({
   arch = process.arch,
   resolveCodexPackageJson = () => moduleRequire.resolve('@openai/codex/package.json'),
   resolvePlatformPackageJson = null,
+  readCodexPackage = (packageJson) => moduleRequire(packageJson),
   isFile = ordinaryFile,
   isDirectory = ordinaryDirectory
 } = {}) => {
   const target = resolveCodexTarget(platform, arch);
   let codexPackageJson;
   let platformPackageJson;
+  let codexPackage;
   try {
     codexPackageJson = resolveCodexPackageJson();
+    codexPackage = readCodexPackage(codexPackageJson);
     const packageResolver = resolvePlatformPackageJson
       ?? ((packageName, packageJson) => createRequire(packageJson).resolve(`${packageName}/package.json`));
     platformPackageJson = packageResolver(target.packageName, codexPackageJson);
@@ -72,6 +75,12 @@ export const resolveBundledCodexRuntime = ({
       'CODEX_BUNDLED_RUNTIME_UNAVAILABLE',
       '找不到项目内置 Codex CLI；请恢复锁定的 @openai/codex-sdk 生产依赖',
       error
+    );
+  }
+  if (typeof codexPackage?.version !== 'string' || !codexPackage.version.trim()) {
+    throw new CodexLocalRuntimeError(
+      'CODEX_BUNDLED_RUNTIME_INCOMPLETE',
+      '项目内置 Codex CLI 缺少版本信息'
     );
   }
 
@@ -105,6 +114,7 @@ export const resolveBundledCodexRuntime = ({
     arch,
     targetTriple: target.targetTriple,
     packageName: target.packageName,
+    version: codexPackage.version.trim(),
     cliEntry,
     executablePath,
     pathDirectories: Object.freeze(pathDirectories)

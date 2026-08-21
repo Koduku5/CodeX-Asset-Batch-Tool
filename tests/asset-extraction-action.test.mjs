@@ -13,6 +13,34 @@ const descriptor = (itemId, stage = 'observation') => ({
   sdkOutputSchema: { type: 'object' }
 });
 
+const attempt = (payloadSha256 = 'b'.repeat(64), repairOrdinal = 0) => ({
+  attemptGroupId: 'attempt-group-1',
+  repairOrdinal,
+  parentPayloadSha256: repairOrdinal === 0 ? null : 'c'.repeat(64),
+  payloadSha256
+});
+
+const receiptFailure = (item, {
+  payloadSha256 = 'b'.repeat(64),
+  path = 'r[6].t',
+  subjectKey = 'new_s3_mentioned_org_1',
+  repairable = true
+} = {}) => {
+  const error = new Error(`${path} 引用了未声明主体 ${subjectKey}`);
+  error.code = 'INVALID_AGENT_RESULT';
+  error.receiptError = {
+    stage: 'observation',
+    itemId: item.itemId,
+    inputSha256: item.inputSha256,
+    payloadSha256,
+    reasonCode: 'UNKNOWN_SUBJECT_REFERENCE',
+    path,
+    subjectKey,
+    repairable
+  };
+  return error;
+};
+
 test('new extraction action runs all stages and serializes local commits', async () => {
   const observation = [descriptor('EP001-P001'), descriptor('EP002-P001')];
   const production = [descriptor('PRODUCTION-001', 'production')];
@@ -137,7 +165,7 @@ test('new extraction action runs all stages and serializes local commits', async
   assert.equal(missingTiming.retryCount, 0);
 });
 
-test('new extraction action fails closed on an invalid receipt without a repair retry', async () => {
+test('new extraction action does not repair an unstructured commit failure', async () => {
   const observation = [descriptor('EP001-P001')];
   let calls = 0;
   let commits = 0;
@@ -179,11 +207,120 @@ test('new extraction action fails closed on an invalid receipt without a repair 
   assert.equal(progress.some((message) => message.includes('修复重试')), false);
 });
 
+test('new extraction action repairs a precisely attributed invalid receipt once', async () => {
+  const item = descriptor('EP054-P001');
+  const observation = [item];
+  const commits = [];
+  const progress = [];
+  let agentCalls = 0;
+  const runAssetEngine = async ({ command, stage, itemId, payload }) => {
+    if (command === 'inputs') {
+      return { ok: true, stage, items: stage === 'observation' ? observation : [] };
+    }
+    if (command === 'commit') {
+      commits.push({ itemId, payload });
+      if (commits.length === 1) throw receiptFailure(item);
+      return { ok: true };
+    }
+    if (command === 'advance' || command === 'barrier' || command === 'materialize') {
+      return { ok: true, stage, items: [] };
+    }
+    if (command === 'publish') {
+      return {
+        ok: true,
+        runId: 'AERUN-test',
+        episodes: 1,
+        assets: { characters: 0, creatures: 0, extras: 0, scenes: 0, props: 0 },
+        pending: 0
+      };
+    }
+    if (command === 'shutdown') return { ok: true, shutdown: true };
+    throw new Error(`unexpected ${command}`);
+  };
+  const result = await runAssetExtractionAction({
+    projectRoot: 'C:/project',
+    softwareSkills: {
+      skillsRoot: 'C:/skills',
+      episodeAssetSkillPath: 'C:/skills/episode/SKILL.md',
+      episodeAssetReferencePaths: []
+    },
+    concurrency: 1,
+    codex: {},
+    runThread: async ({ prompt }) => {
+      agentCalls += 1;
+      if (agentCalls === 2) {
+        assert.match(prompt, /EP054-P001|observation:EP054-P001/u);
+        assert.match(prompt, /r\[6\]\.t/u);
+        assert.match(prompt, /完整替代 Wire/u);
+      }
+      return JSON.stringify({ attempt: agentCalls });
+    },
+    runAssetEngine,
+    resetIdleTimer() {},
+    emitProgress(message) { progress.push(message); },
+    verifySkills: async () => {},
+    signal: null
+  });
+
+  assert.equal(result.processedCount, 1);
+  assert.equal(agentCalls, 2);
+  assert.deepEqual(commits.map(({ payload }) => payload.attempt.repairOrdinal), [0, 1]);
+  assert.equal(commits[1].payload.attempt.parentPayloadSha256, 'b'.repeat(64));
+  assert.deepEqual(commits[1].payload.timing.retryReasons, [
+    'INVALID_AGENT_RECEIPT:UNKNOWN_SUBJECT_REFERENCE'
+  ]);
+  assert.ok(progress.some((message) => (
+    message.includes('正在修复 Observation EP054-P001（1/2）')
+    && message.includes('r[6].t')
+  )));
+});
+
+test('new extraction action stops after two invalid targeted repairs', async () => {
+  const item = descriptor('EP054-P001');
+  let agentCalls = 0;
+  let commits = 0;
+  await assert.rejects(() => runAssetExtractionAction({
+    projectRoot: 'C:/project',
+    softwareSkills: {
+      skillsRoot: 'C:/skills',
+      episodeAssetSkillPath: 'C:/skills/episode/SKILL.md',
+      episodeAssetReferencePaths: []
+    },
+    concurrency: 1,
+    codex: {},
+    runThread: async () => {
+      agentCalls += 1;
+      return JSON.stringify({ attempt: agentCalls });
+    },
+    runAssetEngine: async ({ command, stage }) => {
+      if (command === 'inputs') return { ok: true, stage, items: [item] };
+      if (command === 'commit') {
+        commits += 1;
+        throw receiptFailure(item, { payloadSha256: String(commits).repeat(64) });
+      }
+      if (command === 'shutdown') return { ok: true, shutdown: true };
+      throw new Error(`unexpected ${command}`);
+    },
+    resetIdleTimer() {},
+    emitProgress() {},
+    verifySkills: async () => {},
+    signal: null
+  }), (error) => (
+    error?.code === 'INVALID_AGENT_RESULT'
+    && /Observation EP054-P001/u.test(error.message)
+    && /r\[6\]\.t/u.test(error.message)
+    && /已自动修复 2 次/u.test(error.message)
+  ));
+  assert.equal(agentCalls, 3);
+  assert.equal(commits, 3);
+});
+
 test('new extraction action replays one exact durable receipt before any Agent call', async () => {
   const cachedReceipt = {
     inputSha256: 'a'.repeat(64),
     receipt: { k: 'observation_delta_v3', v: 3 },
-    timing: { agentSeconds: 42, retryCount: 0 }
+    timing: { agentSeconds: 42, retryCount: 0 },
+    attempt: attempt()
   };
   const observation = [{ ...descriptor('EP004-P001'), cachedReceipt }];
   const commits = [];
@@ -234,9 +371,98 @@ test('new extraction action replays one exact durable receipt before any Agent c
   assert.equal(result.processedCount, 0);
   assert.equal(calls, 0);
   assert.deepEqual(commits, [{
-    stage: 'observation', itemId: 'EP004-P001', payload: cachedReceipt
+    stage: 'observation',
+    itemId: 'EP004-P001',
+    payload: {
+      inputSha256: cachedReceipt.inputSha256,
+      receipt: cachedReceipt.receipt,
+      timing: cachedReceipt.timing,
+      attempt: {
+        attemptGroupId: cachedReceipt.attempt.attemptGroupId,
+        repairOrdinal: 0,
+        parentPayloadSha256: null
+      }
+    }
   }]);
   assert.ok(progress.some((message) => message.includes('未调用 Agent')));
+});
+
+test('new extraction action resumes a rejected durable receipt at the next repair ordinal', async () => {
+  const item = descriptor('EP054-P001');
+  const repairCandidate = {
+    inputSha256: item.inputSha256,
+    receipt: { invalid: true },
+    timing: {
+      startedAt: '2026-08-21T00:00:00.000Z',
+      agentSeconds: 7,
+      retryReasons: [],
+      usage: Object.fromEntries([
+        'input_tokens', 'cached_input_tokens', 'cache_write_input_tokens',
+        'output_tokens', 'reasoning_output_tokens'
+      ].map((key) => [key, null]))
+    },
+    attempt: attempt('b'.repeat(64), 0),
+    error: {
+      reasonCode: 'UNKNOWN_SUBJECT_REFERENCE',
+      path: 'r[6].t',
+      message: 'r[6].t 引用了未声明主体 new_s3_mentioned_org_1'
+    }
+  };
+  const observation = [{ ...item, repairCandidate }];
+  const commits = [];
+  let agentCalls = 0;
+  const runAssetEngine = async ({ command, stage, itemId, payload }) => {
+    if (command === 'inputs') {
+      return { ok: true, stage, items: stage === 'observation' ? observation : [] };
+    }
+    if (command === 'commit') {
+      commits.push({ itemId, payload });
+      return { ok: true };
+    }
+    if (command === 'advance' || command === 'barrier' || command === 'materialize') {
+      return { ok: true, stage, items: [] };
+    }
+    if (command === 'publish') {
+      return {
+        ok: true,
+        runId: 'AERUN-test',
+        episodes: 1,
+        assets: { characters: 0, creatures: 0, extras: 0, scenes: 0, props: 0 },
+        pending: 0
+      };
+    }
+    if (command === 'shutdown') return { ok: true, shutdown: true };
+    throw new Error(`unexpected ${command}`);
+  };
+  const result = await runAssetExtractionAction({
+    projectRoot: 'C:/project',
+    softwareSkills: {
+      skillsRoot: 'C:/skills',
+      episodeAssetSkillPath: 'C:/skills/episode/SKILL.md',
+      episodeAssetReferencePaths: []
+    },
+    concurrency: 1,
+    codex: {},
+    runThread: async ({ prompt }) => {
+      agentCalls += 1;
+      assert.match(prompt, /上一份无效 Wire/u);
+      return '{"fixed":true}';
+    },
+    runAssetEngine,
+    resetIdleTimer() {},
+    emitProgress() {},
+    verifySkills: async () => {},
+    signal: null
+  });
+  assert.equal(result.processedCount, 1);
+  assert.equal(agentCalls, 1);
+  assert.equal(commits.length, 1);
+  assert.equal(commits[0].payload.attempt.repairOrdinal, 1);
+  assert.equal(commits[0].payload.attempt.parentPayloadSha256, 'b'.repeat(64));
+  assert.equal(commits[0].payload.timing.agentSeconds >= 7, true);
+  assert.deepEqual(commits[0].payload.timing.retryReasons, [
+    'INVALID_AGENT_RECEIPT:UNKNOWN_SUBJECT_REFERENCE'
+  ]);
 });
 
 test('new extraction action aborts a hung item at the per-item deadline and keeps it pending', async () => {

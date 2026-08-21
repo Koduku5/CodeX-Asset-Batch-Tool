@@ -23,6 +23,7 @@ export const idleBatchForPendingExternalRegistration = () => ({
 
 export const externalRegistrationSummary = (registration, pendingConfiguration) => ({
   filename: registration.filename,
+  registeredAt: registration.registeredAt,
   assetCount: Number.isInteger(registration.assetCount) ? registration.assetCount : null,
   pendingConfiguration
 });

@@ -6,6 +6,17 @@ import {
   DEFAULT_ASSET_ENGINE_VERSION
 } from './asset-engine-version.mjs';
 import { parseAgentJson } from './result-validation.mjs';
+import {
+  MAX_RECEIPT_REPAIRS,
+  USAGE_FIELDS,
+  addAttemptUsage,
+  createAttemptTelemetry,
+  finalTiming,
+  matchesRepairableReceiptError,
+  newAttempt,
+  nextRepairAttempt,
+  receiptRepairPrompt
+} from './receipt-repair.mjs';
 import { verifyAssetEngineSoftwareSkills } from './software-skill-integrity.mjs';
 import { workerError } from './worker-errors.mjs';
 
@@ -30,6 +41,47 @@ const poolOptions = ({
 });
 
 const DEFAULT_AGENT_ITEM_TIMEOUT_MS = 10 * 60 * 1000;
+const SHA256 = /^[a-f0-9]{64}$/u;
+const ATTEMPT_GROUP = /^[A-Za-z0-9:_-]{1,128}$/u;
+
+const validateAttempt = (value, label) => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)
+    || Object.keys(value).sort().join('|') !== [
+      'attemptGroupId', 'parentPayloadSha256', 'payloadSha256', 'repairOrdinal'
+    ].join('|')
+    || typeof value.attemptGroupId !== 'string'
+    || !ATTEMPT_GROUP.test(value.attemptGroupId)
+    || !Number.isInteger(value.repairOrdinal)
+    || value.repairOrdinal < 0 || value.repairOrdinal > MAX_RECEIPT_REPAIRS
+    || typeof value.payloadSha256 !== 'string' || !SHA256.test(value.payloadSha256)
+    || (value.repairOrdinal === 0 && value.parentPayloadSha256 !== null)
+    || (value.repairOrdinal > 0 && (typeof value.parentPayloadSha256 !== 'string'
+      || !SHA256.test(value.parentPayloadSha256)))) {
+    throw workerError('ANALYSIS_PIPELINE_FAILED', `${label}尝试账本无效`);
+  }
+};
+
+const validateReceiptCandidate = (candidate, item, label, { rejected }) => {
+  if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)
+    || Object.keys(candidate).sort().join('|') !== (rejected
+      ? 'attempt|error|inputSha256|receipt|timing'
+      : 'attempt|inputSha256|receipt|timing')
+    || candidate.inputSha256 !== item.inputSha256
+    || !candidate.receipt || typeof candidate.receipt !== 'object'
+    || Array.isArray(candidate.receipt)
+    || !candidate.timing || typeof candidate.timing !== 'object'
+    || Array.isArray(candidate.timing)) {
+    throw workerError('ANALYSIS_PIPELINE_FAILED', `${label}持久回执描述无效`);
+  }
+  validateAttempt(candidate.attempt, label);
+  if (rejected && (!candidate.error || typeof candidate.error !== 'object'
+    || Object.keys(candidate.error).sort().join('|') !== 'message|path|reasonCode'
+    || typeof candidate.error.reasonCode !== 'string' || !candidate.error.reasonCode
+    || typeof candidate.error.path !== 'string' || !candidate.error.path
+    || typeof candidate.error.message !== 'string' || !candidate.error.message)) {
+    throw workerError('ANALYSIS_PIPELINE_FAILED', `${label}拒绝诊断无效`);
+  }
+};
 
 const validateDescriptors = (value, stage) => {
   if (!value || value.stage !== stage || !Array.isArray(value.items)) {
@@ -38,19 +90,23 @@ const validateDescriptors = (value, stage) => {
   const ids = new Set();
   for (const item of value.items) {
     if (!item || typeof item.itemId !== 'string' || !item.itemId
-      || typeof item.inputSha256 !== 'string' || !/^[a-f0-9]{64}$/u.test(item.inputSha256)
+      || typeof item.inputSha256 !== 'string' || !SHA256.test(item.inputSha256)
       || !['PENDING', 'COMMITTED', 'AUTO'].includes(item.status)
       || ids.has(item.itemId)) {
       throw workerError('ANALYSIS_PIPELINE_FAILED', `${stage} 阶段项目描述无效`);
     }
+    if (item.cachedReceipt !== undefined && item.repairCandidate !== undefined) {
+      throw workerError('ANALYSIS_PIPELINE_FAILED', `${stage} 阶段回执状态冲突`);
+    }
+    if ((item.cachedReceipt !== undefined || item.repairCandidate !== undefined)
+      && item.status !== 'PENDING') {
+      throw workerError('ANALYSIS_PIPELINE_FAILED', `${stage} 阶段回执状态无效`);
+    }
     if (item.cachedReceipt !== undefined) {
-      const cached = item.cachedReceipt;
-      if (item.status !== 'PENDING' || !cached || typeof cached !== 'object'
-        || cached.inputSha256 !== item.inputSha256
-        || !cached.receipt || typeof cached.receipt !== 'object' || Array.isArray(cached.receipt)
-        || !cached.timing || typeof cached.timing !== 'object' || Array.isArray(cached.timing)) {
-        throw workerError('ANALYSIS_PIPELINE_FAILED', `${stage} 阶段持久回执描述无效`);
-      }
+      validateReceiptCandidate(item.cachedReceipt, item, `${stage} 阶段`, { rejected: false });
+    }
+    if (item.repairCandidate !== undefined) {
+      validateReceiptCandidate(item.repairCandidate, item, `${stage} 阶段`, { rejected: true });
     }
     ids.add(item.itemId);
   }
@@ -152,33 +208,23 @@ export async function runAssetExtractionAction({
   const runPendingItems = async (stage, descriptorReceipt, phase) => {
     const descriptors = validateDescriptors(descriptorReceipt, stage);
     const pending = descriptors.filter((item) => item.status === 'PENDING');
-    const replayable = pending.filter((item) => item.cachedReceipt);
-    const agentPending = pending.filter((item) => !item.cachedReceipt);
-    emitProgress(`${phase}：${descriptors.length} 个组件，${agentPending.length} 个需要 Agent，${replayable.length} 个持久回执本地重放，最大 ${concurrency} 路并发`);
-    // A raw Agent response is durable before semantic validation. Replay an
-    // exact input-bound response through the current validator and writer
-    // before making any new SDK call. If it is still invalid, fail closed;
-    // never hide a deterministic validation defect behind another model answer.
-    for (const descriptor of replayable) {
-      resetIdleTimer();
-      await verifySkills(softwareSkills);
-      await serializeMutation(() => callEngine(
-        'commit', stage, descriptor.itemId, descriptor.cachedReceipt
-      ));
-      emitProgress(`${phase} ${descriptor.itemId} 已从持久回执严格校验并提交（未调用 Agent）`);
-    }
+    const replayableCount = pending.filter((item) => item.cachedReceipt).length;
+    const repairCount = pending.filter((item) => item.repairCandidate).length;
+    const freshCount = pending.length - replayableCount - repairCount;
+    emitProgress(`${phase}：${descriptors.length} 个组件，${freshCount} 个需要 Agent，${replayableCount} 个持久回执待本地校验，${repairCount} 个拒绝回执待定向修复，最大 ${concurrency} 路并发`);
+
     // Inputs are returned by one stage-level engine call. Do not open DuckDB
     // again per item: on Windows even a just-closed prepare process can briefly
-    // retain the file handle needed by the next Python reader.
-    const preparedInputs = new Map();
-    const retriesByItem = new Map();
+    // retain the file handle needed by the resident Resolver writer.
     const telemetryByItem = new Map();
     const recordItemRetry = (itemId, reason) => {
-      const reasons = retriesByItem.get(itemId) ?? [];
-      reasons.push(typeof reason === 'string' && /^[A-Z][A-Z0-9_:-]{0,63}$/u.test(reason)
+      const telemetry = telemetryByItem.get(itemId);
+      if (!telemetry) return;
+      telemetry.retryReasons.push(
+        typeof reason === 'string' && /^[A-Z][A-Z0-9_:-]{0,63}$/u.test(reason)
         ? reason
-        : 'CODEX_RETRY');
-      retriesByItem.set(itemId, reasons);
+        : 'CODEX_RETRY'
+      );
     };
     const stageSkillReferences = stage === 'observation' || stage === 'exclusion'
       ? (softwareSkills.episodeAssetObservationReferencePaths
@@ -186,38 +232,30 @@ export async function runAssetExtractionAction({
       : stage === 'production'
         ? (softwareSkills.episodeAssetProductionReferencePaths ?? [])
         : [];
-    for (const descriptor of agentPending) {
+    for (const descriptor of pending) {
       resetIdleTimer();
       if (typeof descriptor.prompt !== 'string' || !descriptor.prompt
         || !descriptor.outputSchema || typeof descriptor.outputSchema !== 'object'
         || !descriptor.sdkOutputSchema || typeof descriptor.sdkOutputSchema !== 'object') {
         throw workerError('ANALYSIS_PIPELINE_FAILED', `${phase} ${descriptor.itemId} 输入无效`);
       }
-      preparedInputs.set(descriptor.itemId, descriptor);
+      const persistedTiming = descriptor.cachedReceipt?.timing
+        ?? descriptor.repairCandidate?.timing
+        ?? null;
+      telemetryByItem.set(descriptor.itemId, createAttemptTelemetry(persistedTiming));
     }
-    await runAdaptivePool(agentPending, async (descriptor) => {
-      resetIdleTimer();
-      const input = preparedInputs.get(descriptor.itemId);
-      let telemetry = telemetryByItem.get(descriptor.itemId);
-      if (!telemetry) {
-        telemetry = { startedAt: new Date().toISOString(), agentSeconds: 0 };
-        telemetryByItem.set(descriptor.itemId, telemetry);
-      }
+
+    const runAgentAttempt = async (descriptor, prompt) => {
+      const telemetry = telemetryByItem.get(descriptor.itemId);
       const attemptStarted = performance.now();
-      let usage = {
-        input_tokens: null,
-        cached_input_tokens: null,
-        cache_write_input_tokens: null,
-        output_tokens: null,
-        reasoning_output_tokens: null
-      };
+      let usage = Object.fromEntries(USAGE_FIELDS.map((key) => [key, null]));
       let message;
       try {
         message = await runBoundedThread({
           codex: await ensureSdk(),
-          prompt: input.prompt,
-          outputSchema: input.outputSchema,
-          sdkOutputSchema: input.sdkOutputSchema,
+          prompt,
+          outputSchema: descriptor.outputSchema,
+          sdkOutputSchema: descriptor.sdkOutputSchema,
           sandboxMode: 'read-only',
           strictAssetEngine: true,
           workingDirectory: softwareSkills.skillsRoot,
@@ -231,7 +269,7 @@ export async function runAssetExtractionAction({
           },
           onUsage(value) {
             if (!value || typeof value !== 'object') return;
-            usage = Object.fromEntries(Object.keys(usage).map((key) => [
+            usage = Object.fromEntries(USAGE_FIELDS.map((key) => [
               key,
               Number.isSafeInteger(value[key]) && value[key] >= 0 ? value[key] : null
             ]));
@@ -239,32 +277,106 @@ export async function runAssetExtractionAction({
         }, `${phase} ${descriptor.itemId}`);
       } finally {
         telemetry.agentSeconds += Math.max(0, (performance.now() - attemptStarted) / 1000);
+        addAttemptUsage(telemetry, usage);
       }
-      const finishedAt = new Date().toISOString();
-      const receipt = parseAgentJson(message, `${phase} ${descriptor.itemId}`);
-      const retryReasons = [...(retriesByItem.get(descriptor.itemId) ?? [])];
-      const timing = {
-        startedAt: telemetry.startedAt,
-        finishedAt,
-        agentSeconds: telemetry.agentSeconds,
-        retryCount: retryReasons.length,
-        retryReasons,
-        cacheFirstPrompt,
-        inputTokens: usage.input_tokens,
-        cachedInputTokens: usage.cached_input_tokens,
-        cacheWriteInputTokens: usage.cache_write_input_tokens,
-        outputTokens: usage.output_tokens,
-        reasoningOutputTokens: usage.reasoning_output_tokens,
-        usage
-      };
+      return parseAgentJson(message, `${phase} ${descriptor.itemId}`);
+    };
+
+    const commitAttempt = async (descriptor, receipt, attempt, timing = null) => {
+      const telemetry = telemetryByItem.get(descriptor.itemId);
       await verifySkills(softwareSkills);
-      await serializeMutation(() => callEngine('commit', stage, descriptor.itemId, {
+      return serializeMutation(() => callEngine('commit', stage, descriptor.itemId, {
         inputSha256: descriptor.inputSha256,
         receipt,
-        timing
+        timing: timing ?? finalTiming(telemetry, { cacheFirstPrompt }),
+        attempt: {
+          attemptGroupId: attempt.attemptGroupId,
+          repairOrdinal: attempt.repairOrdinal,
+          parentPayloadSha256: attempt.parentPayloadSha256
+        }
       }));
-      agentItemCount += 1;
-      emitProgress(`${phase} ${descriptor.itemId} 已严格校验并提交`);
+    };
+
+    const repairDetailsFromCandidate = (descriptor) => ({
+      stage,
+      itemId: descriptor.itemId,
+      inputSha256: descriptor.inputSha256,
+      payloadSha256: descriptor.repairCandidate.attempt.payloadSha256,
+      reasonCode: descriptor.repairCandidate.error.reasonCode,
+      path: descriptor.repairCandidate.error.path,
+      subjectKey: null,
+      repairable: true
+    });
+
+    const finalReceiptError = (descriptor, details, cause) => workerError(
+      'INVALID_AGENT_RESULT',
+      `${phase} ${descriptor.itemId} 校验失败：${details.path}${details.subjectKey
+        ? ` 引用了未声明主体 ${details.subjectKey}`
+        : ` ${details.reasonCode}`}；已自动修复 ${MAX_RECEIPT_REPAIRS} 次`,
+      cause
+    );
+
+    await runAdaptivePool(pending, async (descriptor) => {
+      resetIdleTimer();
+      let receipt;
+      let attempt;
+      let pendingRepairDetails = null;
+      let restored = false;
+      if (descriptor.cachedReceipt) {
+        receipt = descriptor.cachedReceipt.receipt;
+        attempt = descriptor.cachedReceipt.attempt;
+        restored = true;
+      } else if (descriptor.repairCandidate) {
+        receipt = descriptor.repairCandidate.receipt;
+        attempt = descriptor.repairCandidate.attempt;
+        pendingRepairDetails = repairDetailsFromCandidate(descriptor);
+      } else {
+        attempt = newAttempt();
+        receipt = await runAgentAttempt(descriptor, descriptor.prompt);
+      }
+
+      while (true) {
+        if (pendingRepairDetails) {
+          if (attempt.repairOrdinal >= MAX_RECEIPT_REPAIRS) {
+            throw finalReceiptError(descriptor, pendingRepairDetails);
+          }
+          const repairOrdinal = attempt.repairOrdinal + 1;
+          recordItemRetry(
+            descriptor.itemId,
+            `INVALID_AGENT_RECEIPT:${pendingRepairDetails.reasonCode}`
+          );
+          emitProgress(`正在修复 ${phase} ${descriptor.itemId}（${repairOrdinal}/${MAX_RECEIPT_REPAIRS}）：${pendingRepairDetails.path}`);
+          const invalidReceipt = receipt;
+          attempt = nextRepairAttempt(attempt, pendingRepairDetails.payloadSha256);
+          receipt = await runAgentAttempt(descriptor, receiptRepairPrompt({
+            originalPrompt: descriptor.prompt,
+            invalidReceipt,
+            details: pendingRepairDetails
+          }));
+          pendingRepairDetails = null;
+        }
+        try {
+          await commitAttempt(
+            descriptor,
+            receipt,
+            attempt,
+            restored && attempt.repairOrdinal === 0
+              ? descriptor.cachedReceipt.timing
+              : null
+          );
+          if (attempt.repairOrdinal > 0 || !restored) agentItemCount += 1;
+          emitProgress(restored && attempt.repairOrdinal === 0
+            ? `${phase} ${descriptor.itemId} 已从持久回执严格校验并提交（未调用 Agent）`
+            : `${phase} ${descriptor.itemId} 已严格校验并提交`);
+          break;
+        } catch (error) {
+          if (!matchesRepairableReceiptError(error, descriptor, stage)) throw error;
+          pendingRepairDetails = error.receiptError;
+          if (attempt.repairOrdinal >= MAX_RECEIPT_REPAIRS) {
+            throw finalReceiptError(descriptor, pendingRepairDetails, error);
+          }
+        }
+      }
       return descriptor.itemId;
     }, poolOptions({
       concurrency,

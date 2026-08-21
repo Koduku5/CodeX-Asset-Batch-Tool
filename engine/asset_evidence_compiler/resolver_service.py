@@ -36,7 +36,7 @@ from .project_pipeline import (
 )
 
 
-PROTOCOL_VERSION = "asset-resolver-v1"
+PROTOCOL_VERSION = "asset-resolver-v2"
 MAX_REQUEST_BYTES = 32 * 1024 * 1024
 _SHA256 = re.compile(r"^[a-f0-9]{64}$")
 _STAGES = {"observation", "exclusion", "identity", "visual", "production"}
@@ -572,14 +572,21 @@ def serve(
                     "error": None,
                 })
             except Exception as error:  # keep alive for fail-closed recovery
+                error_payload: dict[str, Any] = {
+                    "type": type(error).__name__,
+                    "message": str(error) or type(error).__name__,
+                }
+                code = getattr(error, "code", None)
+                details = getattr(error, "details", None)
+                if isinstance(code, str) and code:
+                    error_payload["code"] = code
+                if isinstance(details, dict):
+                    error_payload["details"] = details
                 _write_json_line(sink, {
                     "requestId": request_id,
                     "ok": False,
                     "state": "failed",
-                    "error": {
-                        "type": type(error).__name__,
-                        "message": str(error) or type(error).__name__,
-                    },
+                    "error": error_payload,
                 })
             if op == "shutdown":
                 break

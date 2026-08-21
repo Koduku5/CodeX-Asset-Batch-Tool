@@ -6,6 +6,18 @@ import {
   createAssetEngineScriptRunner,
   markResidentAssetEngineReceipt
 } from '../src/server/codex-agent/pipeline-bridge.mjs';
+import { parseSerializedReceiptError } from '../src/server/codex-agent/receipt-error-contract.mjs';
+
+const receiptDetails = {
+  stage: 'observation',
+  itemId: 'EP054-P001',
+  inputSha256: 'a'.repeat(64),
+  payloadSha256: 'b'.repeat(64),
+  reasonCode: 'UNKNOWN_SUBJECT_REFERENCE',
+  path: 'r[6].t',
+  subjectKey: 'new_s3_mentioned_org_1',
+  repairable: true
+};
 
 test('asset engine policy defaults to the v3 one-shot coordinator', () => {
   assert.deepEqual(assetEnginePolicy(), {
@@ -94,4 +106,36 @@ test('v4-shadow bridge requires resident resolution and forces shadow publicatio
     assetEngineVersion: 'v4'
   }), (error) => error?.code === 'ANALYSIS_PIPELINE_FAILED');
   assert.equal(oneShotCalls, 0);
+});
+
+test('resident bridge preserves only a strictly validated receipt diagnostic', async () => {
+  const runner = createAssetEngineScriptRunner({
+    runResident: async () => {
+      const error = new Error('invalid receipt');
+      error.code = 'INVALID_AGENT_RECEIPT';
+      error.details = receiptDetails;
+      throw error;
+    },
+    runOneShot: async () => ({ ok: true })
+  });
+  await assert.rejects(() => runner({
+    projectRoot: 'C:/project',
+    command: 'commit',
+    stage: 'observation',
+    assetEngineVersion: 'v4'
+  }), (error) => (
+    error?.code === 'INVALID_AGENT_RESULT'
+    && error.receiptError?.itemId === 'EP054-P001'
+    && error.receiptError?.path === 'r[6].t'
+  ));
+});
+
+test('one-shot diagnostic parser rejects unknown fields and accepts the v2 error shape', () => {
+  const valid = `pipeline command exited with code 1: KA_ASSET_ENGINE_ERROR ${JSON.stringify({
+    code: 'INVALID_AGENT_RECEIPT', details: receiptDetails
+  })}`;
+  assert.deepEqual(parseSerializedReceiptError(valid), receiptDetails);
+  assert.equal(parseSerializedReceiptError(`KA_ASSET_ENGINE_ERROR ${JSON.stringify({
+    code: 'INVALID_AGENT_RECEIPT', details: { ...receiptDetails, leakedPayload: {} }
+  })}`), null);
 });

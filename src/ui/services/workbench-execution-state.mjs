@@ -50,3 +50,14 @@ export function deriveWorkbenchExecutionState({
     snapshotPipelineActive: snapshotExecutionLive,
   }
 }
+
+export function deriveVisibleWorkbenchTask({ snapshot, activeTask }) {
+  if (activeTask?.status !== 'failed') return activeTask ?? null
+  const registration = snapshot?.pipeline?.externalAssetRegistration
+  if (registration?.pendingConfiguration !== true) return activeTask
+  const registeredAt = Date.parse(String(registration.registeredAt ?? ''))
+  const taskStartedAt = Date.parse(String(activeTask.startedAt ?? activeTask.queuedAt ?? ''))
+  return Number.isFinite(registeredAt) && Number.isFinite(taskStartedAt) && taskStartedAt <= registeredAt
+    ? null
+    : activeTask
+}

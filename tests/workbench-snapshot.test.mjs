@@ -182,11 +182,13 @@ test('external asset registration marks unrun pipeline stages as skipped and wai
     ['generation', 'waiting']
   ]);
   assert.deepEqual(snapshot.pipeline.externalAssetRegistration, {
-    filename: '导演修订资产表.xlsx', assetCount: 1, pendingConfiguration: true
+    filename: '导演修订资产表.xlsx', registeredAt: '2026-08-12T00:00:00.000Z',
+    assetCount: 1, pendingConfiguration: true
   });
   assert.equal(snapshot.batch.mode, 'idle');
   assert.deepEqual(validateWorkbenchSnapshot(snapshot).pipeline.externalAssetRegistration, {
     filename: snapshot.pipeline.externalAssetRegistration.filename,
+    registeredAt: '2026-08-12T00:00:00.000Z',
     assetCount: 1,
     pendingConfiguration: true
   });

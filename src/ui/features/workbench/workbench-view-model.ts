@@ -5,7 +5,12 @@ import {
 } from "@/features/workbench/workbench-constants"
 import { JsonRecord, ProjectCard } from "@/features/workbench/workbench-types"
 import { percent } from "@/features/workbench/workbench-utils"
-import { deriveWorkbenchExecutionState } from "@/services/workbench-execution-state.mjs"
+import {
+  deriveVisibleWorkbenchTask,
+  deriveWorkbenchExecutionState,
+} from "@/services/workbench-execution-state.mjs"
+
+export { deriveVisibleWorkbenchTask }
 
 const readableParallelAnalysis = (detail: JsonRecord | null | undefined) => {
   if (!detail) return null

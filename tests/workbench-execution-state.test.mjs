@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { deriveWorkbenchExecutionState } from '../src/ui/services/workbench-execution-state.mjs'
+import {
+  deriveVisibleWorkbenchTask,
+  deriveWorkbenchExecutionState,
+} from '../src/ui/services/workbench-execution-state.mjs'
 
 const snapshot = ({
   phase = 'generation',
@@ -153,4 +156,36 @@ test('a retained snapshot fails closed while polling is stale', () => {
   assert.equal(state.pipelineActuallyRunning, false)
   assert.equal(state.activePipelineStageId, null)
   assert.equal(state.projectBusy, true)
+})
+
+test('external registration hides only failed tasks that started before the new source was registered', () => {
+  const registeredSnapshot = {
+    pipeline: {
+      externalAssetRegistration: {
+        filename: '最终制作资产表.xlsx',
+        registeredAt: '2026-08-21T02:00:00.000Z',
+        assetCount: 415,
+        pendingConfiguration: true,
+      },
+    },
+  }
+  const staleFailure = {
+    taskId: 'old-excel-task',
+    status: 'failed',
+    startedAt: '2026-08-21T01:59:00.000Z',
+  }
+  const newFailure = {
+    taskId: 'new-classification-task',
+    status: 'failed',
+    startedAt: '2026-08-21T02:01:00.000Z',
+  }
+  const activeTask = {
+    taskId: 'new-running-task',
+    status: 'running',
+    startedAt: '2026-08-21T01:59:00.000Z',
+  }
+
+  assert.equal(deriveVisibleWorkbenchTask({ snapshot: registeredSnapshot, activeTask: staleFailure }), null)
+  assert.equal(deriveVisibleWorkbenchTask({ snapshot: registeredSnapshot, activeTask: newFailure }), newFailure)
+  assert.equal(deriveVisibleWorkbenchTask({ snapshot: registeredSnapshot, activeTask }), activeTask)
 })

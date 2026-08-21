@@ -254,6 +254,58 @@ test('v4 queues are rejected until the selected categories are prepared as v5', 
   );
 });
 
+test('pending external workbook registration is a valid configuration state, not a corrupt queue', async (context) => {
+  const fixture = await makeFixture(context);
+  await writeJson(fixture.storage.imageQueue, {
+    version: 4,
+    items: [],
+    assetRegistration: {
+      version: 1,
+      source: 'external-workbook',
+      filename: '最终制作资产表.xlsx',
+      sha256: hex('a'),
+      registeredAt: '2026-08-21T01:02:03.000Z',
+      assetCount: 1,
+      assets: { 角色: [], 生物: [], 群演: [], 场景: [], 道具: [] }
+    },
+    registrationPendingBuild: true
+  });
+
+  const summary = await fixture.service.getStatus({ projectId: 'project-a' });
+  assert.equal(summary.status, 'blocked');
+  assert.equal(summary.reasonCode, 'PRESET_NOT_CONFIGURED');
+  assert.equal(summary.queueEstablished, false);
+  assert.equal(summary.presetConfigured, false);
+  assert.deepEqual(summary.counts, {
+    total: 0, selected: 0, unselected: 0, pending: 0, completed: 0, failed: 0, active: 0
+  });
+  await assert.rejects(
+    fixture.service.createNativeBridgeHandoff({ projectId: 'project-a' }),
+    (error) => error instanceof CodexImagegenHandoffError && error.code === 'HANDOFF_NOT_READY'
+  );
+});
+
+test('malformed pending external workbook placeholders still fail closed', async (context) => {
+  const fixture = await makeFixture(context);
+  await writeJson(fixture.storage.imageQueue, {
+    version: 4,
+    items: null,
+    assetRegistration: {
+      version: 1,
+      source: 'external-workbook',
+      filename: '最终制作资产表.xlsx',
+      sha256: hex('a'),
+      registeredAt: '2026-08-21T01:02:03.000Z'
+    },
+    registrationPendingBuild: true
+  });
+
+  await assert.rejects(
+    fixture.service.getStatus({ projectId: 'project-a' }),
+    (error) => error instanceof CodexImagegenHandoffError && error.code === 'STATE_INVALID'
+  );
+});
+
 test('handoff reports the persisted effective concurrency without overwriting the configured maximum', async (context) => {
   const fixture = await makeFixture(context);
   const poolStatePath = imagegenPoolStatePath(fixture.storage.builtinGeneration);

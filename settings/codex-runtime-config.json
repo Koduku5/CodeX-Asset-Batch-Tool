@@ -2,5 +2,5 @@
   "version": 2,
   "model": "gpt-5.6-sol",
   "reasoningEffort": "medium",
-  "analysisConcurrency": 3
+  "analysisConcurrency": 6
 }

@@ -224,7 +224,7 @@ const validateStage = (value, index) => {
 
 const validateExternalAssetRegistration = (value) => {
   const label = 'snapshot.pipeline.externalAssetRegistration';
-  exactKeys(value, ['filename', 'assetCount', 'pendingConfiguration'], [], label);
+  exactKeys(value, ['filename', 'registeredAt', 'assetCount', 'pendingConfiguration'], [], label);
   const filename = shortText(value.filename, `${label}.filename`, { max: 255 });
   if (!/\.xlsx$/iu.test(filename) || /[\\/\u0000-\u001f\u007f]/u.test(filename)) {
     fail('INVALID_RESPONSE', `${label}.filename 不是安全的 Excel 文件名`);
@@ -234,6 +234,7 @@ const validateExternalAssetRegistration = (value) => {
   }
   return {
     filename,
+    registeredAt: timestamp(value.registeredAt, `${label}.registeredAt`),
     assetCount: positiveInteger(value.assetCount, `${label}.assetCount`),
     pendingConfiguration: value.pendingConfiguration
   };

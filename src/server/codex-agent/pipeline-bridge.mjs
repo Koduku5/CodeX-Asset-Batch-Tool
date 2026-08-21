@@ -12,6 +12,7 @@ import {
 } from './asset-engine-resolver-client.mjs';
 import { assetEnginePolicy } from './asset-engine-version.mjs';
 import { parseAgentJson } from './result-validation.mjs';
+import { parseSerializedReceiptError } from './receipt-error-contract.mjs';
 import { sanitizeAgentText, workerError } from './worker-errors.mjs';
 
 const MAX_PIPELINE_COMMAND_OUTPUT_BYTES = 64 * 1024;
@@ -161,6 +162,13 @@ const runAssetEngineOneShot = async ({
       });
       break;
     } catch (error) {
+      const receiptError = parseSerializedReceiptError(
+        error?.cause?.message ?? error?.message
+      );
+      if (receiptError) {
+        error.receiptError = receiptError;
+        throw error;
+      }
       const detail = `${error?.message ?? ''}\n${error?.cause?.message ?? ''}`;
       const isTransientDuckDbLock = /IO Error: Cannot open file[\s\S]*(?:File is already open|另一个程序正在使用)/iu.test(detail);
       if (!isTransientDuckDbLock || attempt === lockRetryDelays.length || signal?.aborted) throw error;
@@ -228,11 +236,15 @@ export const createAssetEngineScriptRunner = ({
       const detail = sanitizeAgentText(error?.message, projectRoot)
         .replace(/\s+/gu, ' ')
         .slice(0, 240);
-      throw workerError(
+      const wrapped = workerError(
         command === 'commit' ? 'INVALID_AGENT_RESULT' : 'ANALYSIS_PIPELINE_FAILED',
         `新资产引擎 ${command}${stage ? `/${stage}` : ''}失败${detail ? `：${detail}` : ''}`,
         error
       );
+      if (error?.code === 'INVALID_AGENT_RECEIPT' && error?.details) {
+        wrapped.receiptError = error.details;
+      }
+      throw wrapped;
     } finally {
       onActivity?.();
     }

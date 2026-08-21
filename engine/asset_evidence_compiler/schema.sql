@@ -421,3 +421,21 @@ CREATE TABLE IF NOT EXISTS agent_receipts (
     committed_at TIMESTAMP NOT NULL DEFAULT current_timestamp,
     PRIMARY KEY (run_id, stage, item_id)
 );
+
+CREATE TABLE IF NOT EXISTS agent_receipt_attempts (
+    run_id VARCHAR NOT NULL,
+    stage VARCHAR NOT NULL,
+    item_id VARCHAR NOT NULL,
+    input_sha256 VARCHAR NOT NULL,
+    payload_sha256 VARCHAR NOT NULL,
+    attempt_group_id VARCHAR NOT NULL,
+    repair_ordinal INTEGER NOT NULL,
+    parent_payload_sha256 VARCHAR,
+    state VARCHAR NOT NULL,
+    error_code VARCHAR,
+    error_path VARCHAR,
+    error_message VARCHAR,
+    created_at TIMESTAMP NOT NULL DEFAULT current_timestamp,
+    updated_at TIMESTAMP NOT NULL DEFAULT current_timestamp,
+    PRIMARY KEY (run_id, stage, item_id, attempt_group_id, repair_ordinal)
+);
