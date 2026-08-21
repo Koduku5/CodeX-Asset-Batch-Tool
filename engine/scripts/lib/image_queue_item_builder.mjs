@@ -2,12 +2,12 @@ import fs from "node:fs/promises";
 import path from "node:path";
 
 import {
-  ASSET_ID_PATTERNS,
   builtinSheetIsEnabled,
   cleanText,
   hasExactKeys,
   makeAssetFingerprint,
   makeBuiltinPromptSpec,
+  matchesAssetId,
   sha256,
   validatePngBytes,
 } from "./pipeline_runtime.mjs";
@@ -20,6 +20,7 @@ export async function buildImageQueueItems({
   builtinDefinition,
   conditionMatching,
   config,
+  externalAssetSource = false,
   promptTemplates,
   recordsBySheet,
   referenceRedrawMode,
@@ -45,7 +46,7 @@ export async function buildImageQueueItems({
       }
   
       let assetOrder = 0;
-      const assetNames = new Set();
+      const assetNames = externalAssetSource ? null : new Set();
       for (let recordIndex = 0; recordIndex < records.length; recordIndex += 1) {
         const record = records[recordIndex];
         const assetId = cleanText(record?.assetId);
@@ -54,15 +55,15 @@ export async function buildImageQueueItems({
         if (!assetId || !assetName || !productionNotes) {
           throw new Error(`${sheetName}累计记录第 ${recordIndex + 1} 项资产ID、资产名称或制作说明为空`);
         }
-        if (!ASSET_ID_PATTERNS[sheetName]?.test(assetId)) {
+        if (!matchesAssetId(sheetName, assetId, { externalAssetSource })) {
           throw new Error(`${sheetName}累计记录第 ${recordIndex + 1} 项资产ID格式错误：${assetId}`);
         }
         if (allAssetIds.has(assetId)) throw new Error(`累计记录存在重复资产ID：${assetId}`);
         allAssetIds.add(assetId);
-        if (assetNames.has(assetName)) {
+        if (assetNames?.has(assetName)) {
           throw new Error(`${sheetName}累计记录存在重复资产名称：${assetName}`);
         }
-        assetNames.add(assetName);
+        assetNames?.add(assetName);
   
         const outputFileName = `${assetId}_${safeFilePart(assetName)}.png`;
         const references = [];

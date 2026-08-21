@@ -1,3 +1,6 @@
+import { matchesAssetId } from '../../../engine/scripts/lib/pipeline-runtime/asset-id-contract.mjs';
+import { MAX_VALIDATED_PNG_BYTES } from '../../../engine/scripts/lib/pipeline-runtime/image-validation.mjs';
+
 export const GALLERY_VERSION = 2;
 export const GALLERY_TYPES = Object.freeze([
   'characters',
@@ -19,13 +22,11 @@ export const SHEET_TO_TYPE = Object.freeze(Object.fromEntries(
   Object.entries(TYPE_DIRECTORIES).map(([type, sheet]) => [sheet, type])
 ));
 
-export const TYPE_ID_PATTERNS = Object.freeze({
-  characters: /^CHAR-\d{3,}-EP[1-9]\d*$/u,
-  creatures: /^CREATURE-\d{3,}-EP[1-9]\d*$/u,
-  extras: /^CROWD-\d{3,}-EP[1-9]\d*$/u,
-  scenes: /^SCENE-\d{3,}-EP[1-9]\d*$/u,
-  props: /^PROP-\d{3,}-EP[1-9]\d*$/u
-});
+export const galleryAssetIdMatchesType = (type, assetId) => matchesAssetId(
+  TYPE_DIRECTORIES[type],
+  assetId,
+  { externalAssetSource: true }
+);
 
 export const GALLERY_BACKENDS = Object.freeze(['builtin', 'api', 'imported', 'other']);
 export const PROMPT_SOURCES = Object.freeze(['exact', 'reconstructed', 'unavailable']);
@@ -42,4 +43,3 @@ export const GALLERY_RELATIVE_ROOT = Object.freeze(['.ka', 'state', 'gallery']);
 export const RECEIPTS_RELATIVE_ROOT = Object.freeze(['.ka', 'state', 'gallery', 'receipts']);
 export const BLOBS_RELATIVE_ROOT = Object.freeze(['.ka', 'state', 'gallery', 'blobs']);
 export const IMAGE_OUTPUT_RELATIVE_ROOT = Object.freeze(['输出', '资产图']);
-import { MAX_VALIDATED_PNG_BYTES } from '../../../engine/scripts/lib/pipeline-runtime/image-validation.mjs';

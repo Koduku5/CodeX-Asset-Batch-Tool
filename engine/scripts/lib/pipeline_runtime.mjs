@@ -69,8 +69,9 @@ export {
   runWithProjectExecutionContext,
 } from "./pipeline-runtime/execution-context.mjs";
 
+export { ASSET_ID_PATTERNS, EXTERNAL_ASSET_ID_PATTERNS, matchesAssetId } from "./pipeline-runtime/asset-id-contract.mjs";
+
 export {
-  ASSET_ID_PATTERNS,
   BUILTIN_GENERATION_LIMITS,
   MAX_BUILTIN_GENERATION_LIMIT,
   isBuiltinGenerationLimit,
@@ -113,8 +114,6 @@ export {
   makeBuiltinPromptSpec,
 } from "./pipeline-runtime/prompt-spec.mjs";
 
-export {
-  makeCustomFieldSchemaFingerprint,
-} from "./pipeline-runtime/prompt-fields.mjs";
+export { makeCustomFieldSchemaFingerprint } from "./pipeline-runtime/prompt-fields.mjs";
 
 export { assertStableProjectRootIdentity, readStableProjectRootIdentity } from "./pipeline-runtime/project-root-identity.mjs";

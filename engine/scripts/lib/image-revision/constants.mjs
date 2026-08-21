@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 
 import { MAX_GALLERY_IMAGE_BATCH_ITEMS } from "../../../../src/shared/gallery-batch-contract.mjs";
-import { ASSET_ID_PATTERNS, sha256 } from "../pipeline_runtime.mjs";
+import { matchesAssetId, sha256 } from "../pipeline_runtime.mjs";
 
 export const IMAGE_REVISION_QUEUE_VERSION = 1;
 export const IMAGE_REVISION_PROGRESS_VERSION = 1;
@@ -53,7 +53,8 @@ export const assertRevisionAssetIdentity = ({ assetKey, assetId, assetType }) =>
     throw new Error(`不支持的返修资产类型：${assetType}`);
   }
   const sheetName = ASSET_SHEETS[assetType];
-  if (!ASSET_ID_PATTERNS[sheetName]?.test(assetId) && !LEGACY_ASSET_ID_PATTERN.test(assetId)) {
+  if (!matchesAssetId(sheetName, assetId, { externalAssetSource: true })
+    && !LEGACY_ASSET_ID_PATTERN.test(assetId)) {
     throw new Error(`返修资产 ID 与类型不匹配：${assetType}/${assetId}`);
   }
   if (assetKey !== `${assetType}:${assetId}`) {

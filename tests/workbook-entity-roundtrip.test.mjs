@@ -70,7 +70,7 @@ const makeFormalAsset = ({ assetId, assetName, productionNotes, episode, order }
   faction: '侦察队｜外勤队员',
   scriptSetting: `${assetName}在第${episode}集投入实际制作。`,
   inferenceBasis: `第${episode}集的任务与环境造成独立且不可复用的视觉形态。`,
-  aliases: ['林舟'],
+  aliases: [],
   firstRequiredEpisode: episode,
   firstRequiredOrder: order
 });
@@ -164,14 +164,14 @@ test('same entity visual forms survive workbook, registration, and queue roundtr
   const assets = [
     makeFormalAsset({
       assetId: 'CHAR-001-EP1',
-      assetName: '林舟（常服）',
+      assetName: '林舟',
       productionNotes: '黑色短发青年，穿深灰常服与轻便外套。',
       episode: 1,
       order: 1
     }),
     makeFormalAsset({
       assetId: 'CHAR-002-EP8',
-      assetName: '林舟（雨夜受伤造型）',
+      assetName: '林舟',
       productionNotes: '同一人物，额角受伤，换穿深色防水侦察外套并携带低亮度照明。',
       episode: 8,
       order: 1
@@ -257,4 +257,6 @@ test('same entity visual forms survive workbook, registration, and queue roundtr
       productionNotes
     }))
   );
+  assert.notEqual(queue.items[0].outputPath, queue.items[1].outputPath);
+  assert.notEqual(queue.items[0].prompt, queue.items[1].prompt);
 });

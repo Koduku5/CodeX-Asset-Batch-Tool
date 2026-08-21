@@ -300,6 +300,7 @@ try {
     builtinDefinition,
     conditionMatching,
     config,
+    externalAssetSource: Boolean(externalRegistration),
     promptTemplates,
     recordsBySheet,
     referenceRedrawMode,

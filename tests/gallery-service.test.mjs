@@ -224,6 +224,25 @@ test('historical PNG files are imported with backend metadata and list DTO never
   assert.equal(storedIndex.receipts.some((receipt) => Object.hasOwn(receipt, 'prompt')), false);
 });
 
+test('historical import recognizes seasonal external asset IDs instead of degrading to legacy IDs', async (t) => {
+  const fixture = await makeProject();
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  await writePng(
+    fixture.root,
+    ['输出', '资产图', '角色', 'CHR-107-S07_刘宏（天子冕服）.png'],
+    PNG_B
+  );
+
+  const gallery = await fixture.service.list({ projectId: 'project-a', refresh: true });
+  const seasonal = gallery.assets.find((asset) => asset.assetId === 'CHR-107-S07');
+  assert.ok(seasonal);
+  assert.equal(seasonal.assetName, '刘宏（天子冕服）');
+  assert.equal(seasonal.assetType, 'characters');
+  const receipts = await loadReceipts(fixture.root, galleryPaths(fixture.root));
+  assert.equal(receipts.get(seasonal.currentImageId)?.assetKey, 'characters:CHR-107-S07');
+  assert.equal(gallery.assets.some((asset) => asset.assetId.startsWith('legacy-')), false);
+});
+
 test('asset summaries expose the latest member for each derivation preset even beyond inline history', async () => {
   const primaryId = imageId('group-primary');
   const primary = {

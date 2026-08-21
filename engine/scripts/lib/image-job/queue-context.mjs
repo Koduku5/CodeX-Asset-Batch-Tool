@@ -4,7 +4,6 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import {
-  ASSET_ID_PATTERNS,
   assertConditionMatchingQueueCurrent,
   assertSafeOutputPath,
   builtinPromptBatchMatchesCatalog,
@@ -16,6 +15,7 @@ import {
   makeAssetFingerprint,
   makeBuiltinPromptFingerprint,
   makeBuiltinPromptSpec,
+  matchesAssetId,
   parseJsonText,
   readJsonFile,
   readValidatedReferenceImageInfo,
@@ -222,7 +222,9 @@ export async function loadImageJobQueueContext({
     }
     queueKeys.add(item.key);
     itemByKey.set(item.key, item);
-    if (!ASSET_ID_PATTERNS[item.sheetName]?.test(cleanText(item.assetId))) {
+    if (!matchesAssetId(item.sheetName, cleanText(item.assetId), {
+      externalAssetSource: Boolean(externalRegistration)
+    })) {
       throw new Error(`任务资产ID无效：${item.key}；请重新建立出图队列`);
     }
     if (item.assetFingerprint !== makeAssetFingerprint(item)) {

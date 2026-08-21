@@ -127,6 +127,20 @@ test('revision queue items derive immutable prompt, output and fingerprints', as
     legacy.items[0].outputPath,
     /^输出\/资产图\/返修\/角色\/legacy-0123456789abcdef\/img-[a-f0-9]{64}\.png$/u
   );
+  const seasonal = await createImageRevisionQueueItems({
+    skillRoot: root,
+    batchId: `rev-batch-${'6'.repeat(32)}`,
+    requests: [requestFor(source, {
+      assetKey: 'characters:CHR-001-S07',
+      assetId: 'CHR-001-S07',
+      assetName: '袁基（太仆朝会礼服）'
+    })]
+  });
+  assert.equal(seasonal.items[0].assetKey, 'characters:CHR-001-S07');
+  assert.match(
+    seasonal.items[0].outputPath,
+    /^输出\/资产图\/返修\/角色\/CHR-001-S07\/img-[a-f0-9]{64}\.png$/u
+  );
   await assert.rejects(
     createImageRevisionQueueItems({
       skillRoot: root,

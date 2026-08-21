@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 
 import { loadArtifactTool } from '../load_artifact_tool.mjs';
-import { ASSET_ID_PATTERNS, cleanText, isObject } from '../pipeline_runtime.mjs';
+import { cleanText, isObject, matchesAssetId } from '../pipeline_runtime.mjs';
 
 export const EXTERNAL_ASSET_SHEET_ORDER = Object.freeze([
   '角色', '生物', '群演', '场景', '道具'
@@ -17,7 +17,54 @@ export const EXTERNAL_ASSET_WORKBOOK_LAYOUT = Object.freeze([
   Object.freeze({ sheetName: '道具', headers: Object.freeze(['资产ID', '资产名称', '制作说明', '剧本设定', '推演依据', '自动化', '负责人', '精修', '状态', '最终确认', '返修建议']), assetSheet: true })
 ]);
 
+export const FINAL_EXTERNAL_ASSET_WORKBOOK_LAYOUT = Object.freeze([
+  Object.freeze({
+    sheetName: '角色资产',
+    targetSheetName: '角色',
+    coreHeaders: Object.freeze(['资产ID', '角色主体', '服装类型', '制作说明']),
+    assetIdHeader: '资产ID',
+    assetNameHeaders: Object.freeze(['角色主体', '服装类型']),
+    productionNotesHeader: '制作说明'
+  }),
+  Object.freeze({
+    sheetName: '场景资产',
+    targetSheetName: '场景',
+    coreHeaders: Object.freeze(['资产ID', '场景名称', '制作说明']),
+    assetIdHeader: '资产ID',
+    assetNameHeaders: Object.freeze(['场景名称']),
+    productionNotesHeader: '制作说明'
+  }),
+  Object.freeze({
+    sheetName: '群演资产',
+    targetSheetName: '群演',
+    coreHeaders: Object.freeze(['资产ID', '群演名称', '制作说明']),
+    assetIdHeader: '资产ID',
+    assetNameHeaders: Object.freeze(['群演名称']),
+    productionNotesHeader: '制作说明'
+  }),
+  Object.freeze({
+    sheetName: '生物_怪兽',
+    targetSheetName: '生物',
+    coreHeaders: Object.freeze(['资产ID', '名称', '制作说明']),
+    assetIdHeader: '资产ID',
+    assetNameHeaders: Object.freeze(['名称']),
+    productionNotesHeader: '制作说明'
+  }),
+  Object.freeze({
+    sheetName: '道具资产',
+    targetSheetName: '道具',
+    coreHeaders: Object.freeze(['资产ID', '道具名称', '视觉描述']),
+    assetIdHeader: '资产ID',
+    assetNameHeaders: Object.freeze(['道具名称']),
+    productionNotesHeader: '视觉描述'
+  })
+]);
+
 const SHEET_BY_NAME = new Map(EXTERNAL_ASSET_WORKBOOK_LAYOUT.map((sheet) => [sheet.sheetName, sheet]));
+const FINAL_SHEET_BY_NAME = new Map(
+  FINAL_EXTERNAL_ASSET_WORKBOOK_LAYOUT.map((sheet) => [sheet.sheetName, sheet])
+);
+const REQUIRED_ASSET_HEADERS = Object.freeze(['资产ID', '资产名称', '制作说明']);
 const MAX_ASSETS = 50_000;
 const MAX_ASSET_NAME_LENGTH = 160;
 const MAX_PRODUCTION_NOTES_LENGTH = 12_000;
@@ -53,11 +100,101 @@ const cellText = ({ value, formula, sheetName, rowNumber, field, errors }) => {
   return normalizedText(value);
 };
 
-const validateSheetHeaders = (sheet, errors) => {
+const validateLegacySheetHeaders = (sheet, errors) => {
   const headers = Array.isArray(sheet.rows?.[0]) ? sheet.rows[0] : [];
-  if (!allHeadersMatch(headers, sheet.definition.headers)) {
+  if (sheet.definition.assetSheet) {
+    const requiredHeaders = headers.slice(0, REQUIRED_ASSET_HEADERS.length);
+    if (!allHeadersMatch(requiredHeaders, REQUIRED_ASSET_HEADERS)) {
+      errors.push(error(
+        sheet.name,
+        1,
+        '表头',
+        `前三列必须依次为：${REQUIRED_ASSET_HEADERS.join('、')}；其余列可省略或忽略`
+      ));
+    }
+  } else if (!allHeadersMatch(headers, sheet.definition.headers)) {
     errors.push(error(sheet.name, 1, '表头', `必须严格匹配模板：${sheet.definition.headers.join('、')}`));
   }
+};
+
+const sameSequence = (actual, expected) => JSON.stringify(actual) === JSON.stringify(expected);
+
+const locateFinalHeader = (sheet, definition, errors) => {
+  const rows = Array.isArray(sheet.rows) ? sheet.rows : [];
+  const candidates = [];
+  for (let rowIndex = 0; rowIndex < rows.length; rowIndex += 1) {
+    const row = Array.isArray(rows[rowIndex]) ? rows[rowIndex] : [];
+    const normalized = row.map(normalizedText);
+    if (definition.coreHeaders.every((header) => normalized.includes(header))) {
+      candidates.push({ rowIndex, normalized });
+    }
+  }
+  if (candidates.length !== 1) {
+    errors.push(error(
+      sheet.name,
+      candidates.length ? candidates[0].rowIndex + 1 : 0,
+      '表头',
+      `必须且只能存在一行同时包含核心表头：${definition.coreHeaders.join('、')}`
+    ));
+    return null;
+  }
+  const candidate = candidates[0];
+  const duplicateHeaders = definition.coreHeaders.filter(
+    (header) => candidate.normalized.filter((value) => value === header).length !== 1
+  );
+  if (duplicateHeaders.length) {
+    errors.push(error(
+      sheet.name,
+      candidate.rowIndex + 1,
+      '表头',
+      `核心表头不能缺失或重复：${duplicateHeaders.join('、')}`
+    ));
+    return null;
+  }
+  return {
+    rowIndex: candidate.rowIndex,
+    columnByHeader: new Map(definition.coreHeaders.map((header) => [
+      header,
+      candidate.normalized.indexOf(header)
+    ]))
+  };
+};
+
+const rowHasContent = (row, formulaRow) => row.some(hasCellValue) || formulaRow.some(hasCellValue);
+
+const validateRecord = ({
+  assetId,
+  assetName,
+  assetNameField,
+  productionNotes,
+  productionNotesField,
+  rowNumber,
+  sheetName,
+  targetSheetName,
+  allIds,
+  errors
+}) => {
+  if (assetId && assetId.length > MAX_ASSET_ID_LENGTH) {
+    errors.push(error(sheetName, rowNumber, '资产ID', `不能超过 ${MAX_ASSET_ID_LENGTH} 个字符`));
+  }
+  if (assetName && assetName.length > MAX_ASSET_NAME_LENGTH) {
+    errors.push(error(sheetName, rowNumber, assetNameField, `不能超过 ${MAX_ASSET_NAME_LENGTH} 个字符`));
+  }
+  if (productionNotes && productionNotes.length > MAX_PRODUCTION_NOTES_LENGTH) {
+    errors.push(error(
+      sheetName,
+      rowNumber,
+      productionNotesField,
+      `不能超过 ${MAX_PRODUCTION_NOTES_LENGTH} 个字符`
+    ));
+  }
+  if (assetId && !matchesAssetId(targetSheetName, assetId, { externalAssetSource: true })) {
+    errors.push(error(sheetName, rowNumber, '资产ID', '格式与当前资产类别不匹配'));
+  }
+  if (assetId && allIds.has(assetId)) {
+    errors.push(error(sheetName, rowNumber, '资产ID', '与其他资产重复'));
+  }
+  if (assetId) allIds.add(assetId);
 };
 
 /**
@@ -70,49 +207,124 @@ export const validateExternalAssetWorkbookMatrices = ({ sheets }) => {
     throw new TypeError('sheets must be an array');
   }
   const names = sheets.map((sheet) => sheet?.name);
-  const expectedNames = EXTERNAL_ASSET_WORKBOOK_LAYOUT.map((sheet) => sheet.sheetName);
-  if (JSON.stringify(names) !== JSON.stringify(expectedNames)) {
-    errors.push(error('工作簿', 0, 'Sheet', `必须且只能按顺序包含：${expectedNames.join('、')}`));
+  const legacyNames = EXTERNAL_ASSET_WORKBOOK_LAYOUT.map((sheet) => sheet.sheetName);
+  const assetOnlyNames = [...EXTERNAL_ASSET_SHEET_ORDER];
+  const finalNames = FINAL_EXTERNAL_ASSET_WORKBOOK_LAYOUT.map((sheet) => sheet.sheetName);
+  const profile = sameSequence(names, legacyNames) || sameSequence(names, assetOnlyNames)
+    ? 'legacy'
+    : sameSequence(names, finalNames) ? 'final' : null;
+  if (!profile) {
+    throw new ExternalAssetWorkbookValidationError([error(
+      '工作簿',
+      0,
+      'Sheet',
+      `必须且只能按顺序包含旧格式：${legacyNames.join('、')}；或：${assetOnlyNames.join('、')}；或最终格式：${finalNames.join('、')}`
+    )]);
   }
 
   const assets = Object.fromEntries(EXTERNAL_ASSET_SHEET_ORDER.map((sheetName) => [sheetName, []]));
   const allIds = new Set();
   let assetCount = 0;
-  for (const rawSheet of sheets) {
-    const definition = SHEET_BY_NAME.get(rawSheet?.name);
-    if (!definition) continue;
-    const sheet = { ...rawSheet, definition };
-    validateSheetHeaders(sheet, errors);
-    if (!definition.assetSheet) continue;
 
-    const namesInSheet = new Set();
-    const rows = Array.isArray(rawSheet.rows) ? rawSheet.rows : [];
-    const formulas = Array.isArray(rawSheet.formulas) ? rawSheet.formulas : [];
-    for (let rowIndex = 1; rowIndex < rows.length; rowIndex += 1) {
-      const row = Array.isArray(rows[rowIndex]) ? rows[rowIndex] : [];
-      const formulaRow = Array.isArray(formulas[rowIndex]) ? formulas[rowIndex] : [];
-      const rowNumber = rowIndex + 1;
-      if (!row.some(hasCellValue)) continue;
-
-      const assetId = cellText({ value: row[0], formula: formulaRow[0], sheetName: rawSheet.name, rowNumber, field: '资产ID', errors });
-      const assetName = cellText({ value: row[1], formula: formulaRow[1], sheetName: rawSheet.name, rowNumber, field: '资产名称', errors });
-      const productionNotes = cellText({ value: row[2], formula: formulaRow[2], sheetName: rawSheet.name, rowNumber, field: '制作说明', errors });
-      if (!assetId) errors.push(error(rawSheet.name, rowNumber, '资产ID', '不能为空'));
-      if (!assetName) errors.push(error(rawSheet.name, rowNumber, '资产名称', '不能为空'));
-      if (!productionNotes) errors.push(error(rawSheet.name, rowNumber, '制作说明', '不能为空'));
-      if (assetId && assetId.length > MAX_ASSET_ID_LENGTH) errors.push(error(rawSheet.name, rowNumber, '资产ID', `不能超过 ${MAX_ASSET_ID_LENGTH} 个字符`));
-      if (assetName && assetName.length > MAX_ASSET_NAME_LENGTH) errors.push(error(rawSheet.name, rowNumber, '资产名称', `不能超过 ${MAX_ASSET_NAME_LENGTH} 个字符`));
-      if (productionNotes && productionNotes.length > MAX_PRODUCTION_NOTES_LENGTH) errors.push(error(rawSheet.name, rowNumber, '制作说明', `不能超过 ${MAX_PRODUCTION_NOTES_LENGTH} 个字符`));
-      if (assetId && !ASSET_ID_PATTERNS[rawSheet.name]?.test(assetId)) {
-        errors.push(error(rawSheet.name, rowNumber, '资产ID', '格式与当前资产类别不匹配'));
+  if (profile === 'final') {
+    for (const rawSheet of sheets) {
+      const definition = FINAL_SHEET_BY_NAME.get(rawSheet.name);
+      const header = locateFinalHeader(rawSheet, definition, errors);
+      if (!header) continue;
+      const rows = Array.isArray(rawSheet.rows) ? rawSheet.rows : [];
+      const formulas = Array.isArray(rawSheet.formulas) ? rawSheet.formulas : [];
+      for (let rowIndex = header.rowIndex + 1; rowIndex < rows.length; rowIndex += 1) {
+        const row = Array.isArray(rows[rowIndex]) ? rows[rowIndex] : [];
+        const formulaRow = Array.isArray(formulas[rowIndex]) ? formulas[rowIndex] : [];
+        if (!rowHasContent(row, formulaRow)) continue;
+        const rowNumber = rowIndex + 1;
+        const readCore = (headerName) => {
+          const columnIndex = header.columnByHeader.get(headerName);
+          return cellText({
+            value: row[columnIndex],
+            formula: formulaRow[columnIndex],
+            sheetName: rawSheet.name,
+            rowNumber,
+            field: headerName,
+            errors
+          });
+        };
+        const assetId = readCore(definition.assetIdHeader);
+        const assetNameParts = definition.assetNameHeaders.map(readCore);
+        const productionNotes = readCore(definition.productionNotesHeader);
+        if (!assetId) errors.push(error(rawSheet.name, rowNumber, definition.assetIdHeader, '不能为空'));
+        definition.assetNameHeaders.forEach((headerName, index) => {
+          if (!assetNameParts[index]) errors.push(error(rawSheet.name, rowNumber, headerName, '不能为空'));
+        });
+        if (!productionNotes) {
+          errors.push(error(rawSheet.name, rowNumber, definition.productionNotesHeader, '不能为空'));
+        }
+        const assetName = assetNameParts.length === 2 && assetNameParts.every(Boolean)
+          ? `${assetNameParts[0]}（${assetNameParts[1]}）`
+          : assetNameParts.length === 1 ? assetNameParts[0] : '';
+        validateRecord({
+          assetId,
+          assetName,
+          assetNameField: definition.assetNameHeaders.length === 2
+            ? '资产名称'
+            : definition.assetNameHeaders[0],
+          productionNotes,
+          productionNotesField: definition.productionNotesHeader,
+          rowNumber,
+          sheetName: rawSheet.name,
+          targetSheetName: definition.targetSheetName,
+          allIds,
+          errors
+        });
+        if (assetId && assetName && productionNotes) {
+          assets[definition.targetSheetName].push(Object.freeze({
+            assetId,
+            assetName,
+            productionNotes,
+            rowNumber
+          }));
+          assetCount += 1;
+        }
       }
-      if (assetId && allIds.has(assetId)) errors.push(error(rawSheet.name, rowNumber, '资产ID', '与其他资产重复'));
-      if (assetName && namesInSheet.has(assetName)) errors.push(error(rawSheet.name, rowNumber, '资产名称', '同类别内不能重复'));
-      if (assetId) allIds.add(assetId);
-      if (assetName) namesInSheet.add(assetName);
-      if (assetId && assetName && productionNotes) {
-        assets[rawSheet.name].push(Object.freeze({ assetId, assetName, productionNotes, rowNumber }));
-        assetCount += 1;
+    }
+  } else {
+    for (const rawSheet of sheets) {
+      const definition = SHEET_BY_NAME.get(rawSheet?.name);
+      if (!definition) continue;
+      const sheet = { ...rawSheet, definition };
+      validateLegacySheetHeaders(sheet, errors);
+      if (!definition.assetSheet) continue;
+
+      const rows = Array.isArray(rawSheet.rows) ? rawSheet.rows : [];
+      const formulas = Array.isArray(rawSheet.formulas) ? rawSheet.formulas : [];
+      for (let rowIndex = 1; rowIndex < rows.length; rowIndex += 1) {
+        const row = Array.isArray(rows[rowIndex]) ? rows[rowIndex] : [];
+        const formulaRow = Array.isArray(formulas[rowIndex]) ? formulas[rowIndex] : [];
+        const rowNumber = rowIndex + 1;
+        if (!rowHasContent(row, formulaRow)) continue;
+
+        const assetId = cellText({ value: row[0], formula: formulaRow[0], sheetName: rawSheet.name, rowNumber, field: '资产ID', errors });
+        const assetName = cellText({ value: row[1], formula: formulaRow[1], sheetName: rawSheet.name, rowNumber, field: '资产名称', errors });
+        const productionNotes = cellText({ value: row[2], formula: formulaRow[2], sheetName: rawSheet.name, rowNumber, field: '制作说明', errors });
+        if (!assetId) errors.push(error(rawSheet.name, rowNumber, '资产ID', '不能为空'));
+        if (!assetName) errors.push(error(rawSheet.name, rowNumber, '资产名称', '不能为空'));
+        if (!productionNotes) errors.push(error(rawSheet.name, rowNumber, '制作说明', '不能为空'));
+        validateRecord({
+          assetId,
+          assetName,
+          assetNameField: '资产名称',
+          productionNotes,
+          productionNotesField: '制作说明',
+          rowNumber,
+          sheetName: rawSheet.name,
+          targetSheetName: rawSheet.name,
+          allIds,
+          errors
+        });
+        if (assetId && assetName && productionNotes) {
+          assets[rawSheet.name].push(Object.freeze({ assetId, assetName, productionNotes, rowNumber }));
+          assetCount += 1;
+        }
       }
     }
   }
@@ -181,18 +393,16 @@ export const validateExternalAssetRegistration = (value, { sheetOrder = EXTERNAL
   for (const sheetName of sheetOrder) {
     const records = value.assets[sheetName];
     if (!Array.isArray(records)) return false;
-    const names = new Set();
     for (const record of records) {
       if (!isObject(record)
         || Object.keys(record).sort().join('|') !== 'assetId|assetName|productionNotes|rowNumber'
-        || !ASSET_ID_PATTERNS[sheetName]?.test(cleanText(record.assetId))
+        || !matchesAssetId(sheetName, cleanText(record.assetId), { externalAssetSource: true })
         || !cleanText(record.assetName) || cleanText(record.assetName).length > MAX_ASSET_NAME_LENGTH
         || !cleanText(record.productionNotes) || cleanText(record.productionNotes).length > MAX_PRODUCTION_NOTES_LENGTH
         || !Number.isInteger(record.rowNumber) || record.rowNumber < 2
-        || ids.has(record.assetId) || names.has(record.assetName)
+        || ids.has(record.assetId)
       ) return false;
       ids.add(record.assetId);
-      names.add(record.assetName);
       count += 1;
     }
   }

@@ -26,6 +26,7 @@ import {
   validateImageGenerationWorkerReceipt,
   writeImageGenerationWorkerReceipt,
 } from "../engine/scripts/lib/image-job/worker-receipt.mjs";
+import { loadImageJobQueueContext } from "../engine/scripts/lib/image-job/queue-context.mjs";
 import {
   makeGenerationGalleryReceipt,
   makeGenerationGalleryImageId,
@@ -267,6 +268,68 @@ const writeGeneratedEvent = async ({ projectRoot, prompt, directory = "late-code
   })}\n`, "utf8");
   return { generatedImageRoot, generatedPath, sessionRoots: [sessionRoot] };
 };
+
+test("built-in queue loading accepts seasonal IDs only with a valid external registration", async (t) => {
+  const project = await makeProject();
+  t.after(() => rm(project.root, { recursive: true, force: true }));
+  const queuePath = path.join(project.root, "cache", "出图队列.json");
+  const pendingPath = path.join(project.root, "cache", "待确认记录.json");
+  const queue = JSON.parse(await readFile(queuePath, "utf8"));
+  const originalValidationReceipt = queue.validationReceipt;
+  const item = queue.items[0];
+  item.key = "角色:CHR-001-S07";
+  item.assetId = "CHR-001-S07";
+  item.assetName = "袁基（太仆朝会礼服）";
+  item.outputPath = "输出/资产图/角色/CHR-001-S07_袁基（太仆朝会礼服）.png";
+  item.assetFingerprint = makeAssetFingerprint(item);
+  const registration = {
+    version: 1,
+    source: "external-workbook",
+    filename: "最终制作资产表.xlsx",
+    sha256: "a".repeat(64),
+    registeredAt: "2026-08-21T00:00:00.000Z",
+    assetCount: 1,
+    assets: {
+      角色: [{
+        assetId: item.assetId,
+        assetName: item.assetName,
+        productionNotes: item.productionNotes,
+        rowNumber: 6,
+      }],
+      生物: [],
+      群演: [],
+      场景: [],
+      道具: [],
+    },
+  };
+  queue.assetRegistration = registration;
+  queue.eligibilityFingerprint = `external:${registration.sha256}`;
+  delete queue.validationReceipt;
+  await writeJson(queuePath, queue);
+
+  const loadContext = () => loadImageJobQueueContext({
+    skillRoot: project.root,
+    onlyKey: "",
+    queuePath,
+    pendingPath,
+    builtinDefinitionPath: path.join(project.root, "assets", "图片生成", "内置imagegen字段.json"),
+    builtinReferenceRoot: path.join(project.root, "cache", "内置参考图"),
+    viewerReferenceRoot: path.join(project.root, ".ka", "state", "viewer-references"),
+    imageOutputRoot: path.join(project.root, "输出", "资产图"),
+    resolveImageOutput: (relativePath) => ({
+      absolute: path.resolve(project.root, ...relativePath.split("/")),
+    }),
+  });
+
+  const context = await loadContext();
+  assert.equal(context.itemByKey.get(item.key)?.assetId, "CHR-001-S07");
+
+  delete queue.assetRegistration;
+  queue.validationReceipt = originalValidationReceipt;
+  queue.eligibilityFingerprint = sha256(await readFile(pendingPath, "utf8"));
+  await writeJson(queuePath, queue);
+  await assert.rejects(loadContext(), /任务资产ID无效：角色:CHR-001-S07/u);
+});
 
 test("pooled generation worker claims and retries through the thin CLI", async (t) => {
   const project = await makeProject();

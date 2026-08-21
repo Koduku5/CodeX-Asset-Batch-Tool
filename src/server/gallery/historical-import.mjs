@@ -5,7 +5,7 @@ import {
   IMAGE_OUTPUT_RELATIVE_ROOT,
   SHEET_TO_TYPE,
   TYPE_DIRECTORIES,
-  TYPE_ID_PATTERNS
+  galleryAssetIdMatchesType
 } from './constants.mjs';
 import { installGalleryBlob } from './blob-store.mjs';
 import { GalleryServiceError } from './errors.mjs';
@@ -82,7 +82,7 @@ const fallbackAsset = ({ type, filename, relativePath }) => {
   const stem = filename.slice(0, -extname(filename).length);
   const separator = stem.indexOf('_');
   const candidateId = separator > 0 ? stem.slice(0, separator) : '';
-  if (TYPE_ID_PATTERNS[type]?.test(candidateId)) {
+  if (galleryAssetIdMatchesType(type, candidateId)) {
     return { assetId: candidateId, assetName: cleanText(stem.slice(separator + 1)) || candidateId };
   }
   const digest = createHash('sha256').update(relativePath).digest('hex').slice(0, 16);

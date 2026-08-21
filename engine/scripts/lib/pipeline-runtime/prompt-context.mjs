@@ -8,6 +8,12 @@ import {
 } from "../prompt_catalog.mjs";
 import { canonicalJson, cleanText, hasExactKeys, isObject } from "./runtime-core.mjs";
 
+export {
+  ASSET_ID_PATTERNS,
+  EXTERNAL_ASSET_ID_PATTERNS,
+  matchesAssetId,
+} from "./asset-id-contract.mjs";
+
 const configuredProjectCatalog = process.env.KA_PROJECT_PROMPT_CATALOG;
 if (configuredProjectCatalog && !path.isAbsolute(configuredProjectCatalog)) {
   throw new Error("KA_PROJECT_PROMPT_CATALOG 必须是绝对路径");
@@ -66,13 +72,6 @@ export const CUSTOM_PRIMARY_REQUEST_MARKER =
   CUSTOM_REFERENCE_TEMPLATE.fields["Primary request"];
 export const CUSTOM_USE_CASE_INSTRUCTION = CUSTOM_REFERENCE_TEMPLATE.fields["Use case"];
 export const STYLE_REFERENCE_ANALYSIS_MARKER = styleReferenceAnalysisMarker;
-export const ASSET_ID_PATTERNS = Object.freeze({
-  角色: /^CHAR-\d{3,}-EP[1-9]\d*$/,
-  生物: /^CREATURE-\d{3,}-EP[1-9]\d*$/,
-  群演: /^CROWD-\d{3,}-EP[1-9]\d*$/,
-  场景: /^SCENE-\d{3,}-EP[1-9]\d*$/,
-  道具: /^PROP-\d{3,}-EP[1-9]\d*$/,
-});
 export const MAX_IMAGE_ATTEMPTS = 2;
 
 export const validateImageRoutes = (config) => {
