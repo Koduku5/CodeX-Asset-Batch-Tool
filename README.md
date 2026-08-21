@@ -426,6 +426,14 @@ npm run debug:packaged
 
 该入口不产生第二份 Debug 发行物，而是逐文件校验 `artifacts/release/KA-Asset-Batch/release-manifest.json`，并要求当前 Git 工作区干净、当前提交与 Payload 记录的源码提交完全一致，然后直接启动安装程序所消费的同一份桌面 EXE、前端、Sidecar、Node、Python、Codex SDK 和运行时模块。它只额外开启 DevTools，并将项目与 WebView 数据隔离到 `artifacts/debug-data/packaged`，不会读取或修改真实安装目录中的 `workspace`。源码有未提交改动、提交号不一致、Payload 缺失、多出文件或指纹不一致时都会拒绝启动；不能再用上面的 `dotnet run` 结果替代安装包验收。
 
+需要严格执行“先验收、后封装”时，先构筑正式 Payload，运行上述等价调试入口完成验收，再执行：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\packaging\build-installer.ps1 -UseExistingRelease
+```
+
+`-UseExistingRelease` 不会再次编译源码；它仍会要求工作区干净、当前提交与 Payload 清单一致，并逐文件复核大小和 SHA-256，然后把刚刚验收的同一份 Payload 交给 Inno Setup。
+
 ### 7.2 完整验证
 
 ```powershell

@@ -3,6 +3,7 @@ param(
     [switch]$SkipChecks,
     [switch]$Offline,
     [switch]$AllowDirty,
+    [switch]$UseExistingRelease,
     [string]$Version,
     [string]$NodeRuntimeRoot,
     [string]$PythonRuntimeRoot,
@@ -16,6 +17,10 @@ $Version = Resolve-ReleaseVersion -SourceRoot $sourceRoot -RequestedVersion $Ver
 if ($AllowDirty) {
     throw 'Installer builds cannot use -AllowDirty. Commit the verified source before building a distributable installer.'
 }
+$artifactsRoot = Join-Path $sourceRoot 'artifacts'
+$releaseRoot = Join-Path $artifactsRoot 'release\KA-Asset-Batch'
+$prerequisiteRoot = Join-Path $artifactsRoot 'prerequisites'
+$installerRoot = Join-Path $artifactsRoot 'installer'
 
 Push-Location $sourceRoot
 try {
@@ -23,17 +28,15 @@ try {
         & npm.cmd run check
         if ($LASTEXITCODE -ne 0) { throw "Full verification failed with exit code $LASTEXITCODE" }
     }
-    & (Join-Path $PSScriptRoot 'build-release.ps1') -Version $Version -NodeRuntimeRoot $NodeRuntimeRoot -PythonRuntimeRoot $PythonRuntimeRoot -NodeModulesRoot $NodeModulesRoot -Offline:$Offline
-    if ($LASTEXITCODE -ne 0) { throw "Release build failed with exit code $LASTEXITCODE" }
+    if (-not $UseExistingRelease) {
+        & (Join-Path $PSScriptRoot 'build-release.ps1') -Version $Version -NodeRuntimeRoot $NodeRuntimeRoot -PythonRuntimeRoot $PythonRuntimeRoot -NodeModulesRoot $NodeModulesRoot -Offline:$Offline
+        if ($LASTEXITCODE -ne 0) { throw "Release build failed with exit code $LASTEXITCODE" }
+    }
 }
 finally {
     Pop-Location
 }
 
-$artifactsRoot = Join-Path $sourceRoot 'artifacts'
-$releaseRoot = Join-Path $artifactsRoot 'release\KA-Asset-Batch'
-$prerequisiteRoot = Join-Path $artifactsRoot 'prerequisites'
-$installerRoot = Join-Path $artifactsRoot 'installer'
 New-Item -ItemType Directory -Path $prerequisiteRoot,$installerRoot -Force | Out-Null
 
 . (Join-Path $PSScriptRoot 'verify-release.ps1')

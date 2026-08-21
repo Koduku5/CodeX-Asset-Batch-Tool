@@ -270,10 +270,15 @@ test('installer build verifies prerequisites and emits a checksum', async () => 
   assert.match(build, /-NodeRuntimeRoot \$NodeRuntimeRoot -PythonRuntimeRoot \$PythonRuntimeRoot -NodeModulesRoot \$NodeModulesRoot/u);
   assert.match(build, /Installer builds cannot use -AllowDirty/u);
   assert.doesNotMatch(build, /-Offline:\$Offline -AllowDirty:\$AllowDirty/u);
+  assert.match(build, /if \(-not \$UseExistingRelease\) \{[\s\S]*build-release\.ps1/u);
   assert.match(build, /Assert-ReleasePayload -ReleaseRoot \$releaseRoot -ExpectedVersion \$Version -SourceRoot \$sourceRoot -RequireCleanSourceMatch/u);
   assert.ok(
     build.indexOf('Assert-ReleasePayload -ReleaseRoot $releaseRoot') < build.indexOf('& $iscc'),
     'installer must verify the exact Release Payload before Inno Setup consumes it'
+  );
+  assert.ok(
+    build.indexOf('Assert-ReleasePayload -ReleaseRoot $releaseRoot') > build.indexOf('if (-not $UseExistingRelease)'),
+    'existing Payload mode must still pass the shared source and file fingerprint gate'
   );
 });
 
