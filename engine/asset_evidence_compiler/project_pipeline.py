@@ -71,6 +71,7 @@ from .scoring import LOCAL_PAIR_MODEL_VERSION, score_all_pairs
 from .stage_repository import (
     canonical_json as _canonical_json,
     put_stage_item as _put_stage_item,
+    refresh_pending_sdk_schemas as _refresh_pending_sdk_schemas,
     stage_descriptors as _stage_descriptors,
     stage_input_descriptors as _stage_input_descriptors,
     stage_items as _stage_items,
@@ -608,6 +609,7 @@ def read_stage_inputs(
         project_root, skills_root=skills_root, current_opener=current_opener,
     )
     try:
+        _refresh_pending_sdk_schemas(store, run["runId"], stage)
         items = _stage_items(store, run["runId"], stage)
         return {
             "ok": True, "runId": run["runId"], "stage": stage,

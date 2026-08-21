@@ -22,6 +22,7 @@ from engine.asset_evidence_compiler.project_pipeline import (
     read_stage_inputs,
 )
 from engine.asset_evidence_compiler.observation_input import build_deterministic_seeds
+from engine.asset_evidence_compiler.stage_repository import canonical_json, value_sha256
 from engine.asset_evidence_compiler.store import EvidenceStore
 
 LIB_DIRECTORY = Path(__file__).resolve().parents[2] / "scripts" / "lib"
@@ -70,7 +71,44 @@ class ProjectPipelineTest(unittest.TestCase):
             inputs = read_stage_inputs(project, "observation")
             self.assertEqual(len(inputs["items"]), 1)
             self.assertTrue(inputs["items"][0]["prompt"])
-            self.assertEqual(inputs["items"][0]["outputSchema"]["type"], "object")
+            item = inputs["items"][0]
+            self.assertEqual(item["outputSchema"]["type"], "object")
+            local_assertions = item["outputSchema"]["properties"]["s"]["items"]
+            sdk_assertions = item["sdkOutputSchema"]["properties"]["s"]["items"]
+            self.assertIn("oneOf", local_assertions)
+            self.assertNotIn("anyOf", local_assertions)
+            self.assertNotIn("oneOf", sdk_assertions)
+            self.assertEqual(sdk_assertions["anyOf"], local_assertions["oneOf"])
+
+    def test_pending_input_refreshes_a_stale_sdk_schema_without_reprepare(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            project = self._project(Path(temporary))
+            prepared = prepare_project(project)
+            paths = asset_engine_paths(project)
+            store = EvidenceStore(paths.run.parent)
+            try:
+                item_id, raw_payload = store.connection.execute(
+                    "SELECT item_id, payload FROM stage_items "
+                    "WHERE run_id = ? AND stage = 'observation' AND status = 'PENDING'",
+                    [prepared["runId"]],
+                ).fetchone()
+                payload = json.loads(raw_payload) if isinstance(raw_payload, str) else raw_payload
+                assertions = payload["sdkOutputSchema"]["properties"]["s"]["items"]
+                assertions["oneOf"] = assertions.pop("anyOf")
+                stale_sha = value_sha256(payload)
+                store.connection.execute(
+                    "UPDATE stage_items SET input_sha256 = ?, payload = ? "
+                    "WHERE run_id = ? AND stage = 'observation' AND item_id = ?",
+                    [stale_sha, canonical_json(payload), prepared["runId"], item_id],
+                )
+            finally:
+                store.close()
+
+            item = read_stage_inputs(project, "observation")["items"][0]
+            assertions = item["sdkOutputSchema"]["properties"]["s"]["items"]
+            self.assertNotEqual(item["inputSha256"], stale_sha)
+            self.assertNotIn("oneOf", assertions)
+            self.assertIn("anyOf", assertions)
 
     def test_wire_v3_commit_is_atomic_idempotent_and_barrier_complete(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

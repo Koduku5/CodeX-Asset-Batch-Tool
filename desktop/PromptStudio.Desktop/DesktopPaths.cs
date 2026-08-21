@@ -58,7 +58,7 @@ internal sealed record DesktopPaths(
                 ?? FindNodeExecutable()
                 ?? throw new FileNotFoundException("找不到 Node.js 运行时。发行包应在 runtime/node/node.exe 内附带运行时。");
             pythonExecutable = ResolveOptionalFile("KA_PROMPT_STUDIO_PYTHON")
-                ?? FindPythonExecutable(requirePackagedRuntime: false)
+                ?? FindPythonExecutable(requirePackagedRuntime: false, softwareRoot)
                 ?? throw new FileNotFoundException("找不到 Python 运行时。请设置 KA_PROMPT_STUDIO_PYTHON，或使用包含 runtime/python/python.exe 的完整发行包。");
             nodeModulesRoot = ResolveOptionalDirectory("KA_PROMPT_STUDIO_NODE_MODULES")
                 ?? FindNodeModulesRoot(requirePackagedRuntime: false)
@@ -188,12 +188,18 @@ internal sealed record DesktopPaths(
         return null;
     }
 
-    private static string? FindPythonExecutable(bool requirePackagedRuntime)
+    private static string? FindPythonExecutable(bool requirePackagedRuntime, string? softwareRoot = null)
     {
         var packaged = Path.Combine(AppContext.BaseDirectory, "runtime", "python", "python.exe");
         if (File.Exists(packaged)) return packaged;
         if (requirePackagedRuntime)
             throw new FileNotFoundException("发行包运行时合同不完整：缺少 runtime/python/python.exe。", packaged);
+
+        if (!string.IsNullOrWhiteSpace(softwareRoot))
+        {
+            var workspaceVenv = Path.Combine(softwareRoot, ".venv", "Scripts", "python.exe");
+            if (File.Exists(workspaceVenv)) return workspaceVenv;
+        }
 
         var profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         var codexRuntime = Path.Combine(profile, ".cache", "codex-runtimes", "codex-primary-runtime", "dependencies", "python", "python.exe");

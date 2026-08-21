@@ -243,7 +243,7 @@ test('child environment never trusts an ambient execution id without an active c
 const createProject = async (context) => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'ka-codex-agent-worker-'));
   context.after(() => rm(root, { recursive: true, force: true }));
-  return root;
+  return realpath(root);
 };
 
 test('worker CLI resolves the default screenplay root before checking its execution lease', async (context) => {

@@ -22,6 +22,7 @@ _SDK_UNSUPPORTED_SCHEMA_KEYWORDS = {
     "minLength", "maxLength", "minItems", "maxItems",
     "minimum", "maximum", "uniqueItems",
 }
+_SDK_SCHEMA_KEYWORD_ALIASES = {"oneOf": "anyOf"}
 
 
 def canonical_json(value: object) -> str:
@@ -43,8 +44,10 @@ def sdk_output_schema(value: Any) -> Any:
         return [sdk_output_schema(item) for item in value]
     if not isinstance(value, dict):
         return value
+    if "oneOf" in value and "anyOf" in value:
+        raise ValueError("SDK schema projection cannot merge oneOf with anyOf")
     return {
-        key: sdk_output_schema(child)
+        _SDK_SCHEMA_KEYWORD_ALIASES.get(key, key): sdk_output_schema(child)
         for key, child in value.items()
         if key not in _SDK_UNSUPPORTED_SCHEMA_KEYWORDS
     }
@@ -115,6 +118,45 @@ def put_stage_item(
              store.next_commit_seq()],
         )
     return {"itemId": item_id, "inputSha256": input_sha, "status": status}
+
+
+def refresh_pending_sdk_schemas(
+    store: EvidenceStore,
+    run_id: str,
+    stage: str,
+) -> int:
+    """Refresh transport-only schemas for unfinished items after SDK changes."""
+
+    rows = store.connection.execute(
+        "SELECT item_id, payload FROM stage_items "
+        "WHERE run_id = ? AND stage = ? AND status = 'PENDING'",
+        [run_id, stage],
+    ).fetchall()
+    updates = []
+    for item_id, raw_payload in rows:
+        payload = json.loads(raw_payload) if isinstance(raw_payload, str) else raw_payload
+        if not isinstance(payload, dict) or not isinstance(payload.get("outputSchema"), dict):
+            raise ValueError(f"Invalid pending stage payload: {stage}/{item_id}")
+        projected = sdk_output_schema(payload["outputSchema"])
+        if payload.get("sdkOutputSchema") == projected:
+            continue
+        payload["sdkOutputSchema"] = projected
+        updates.append((item_id, value_sha256(payload), canonical_json(payload)))
+    if not updates:
+        return 0
+    store.connection.execute("BEGIN TRANSACTION")
+    try:
+        for item_id, input_sha, payload in updates:
+            store.connection.execute(
+                "UPDATE stage_items SET input_sha256 = ?, payload = ?, commit_seq = ? "
+                "WHERE run_id = ? AND stage = ? AND item_id = ? AND status = 'PENDING'",
+                [input_sha, payload, store.next_commit_seq(), run_id, stage, item_id],
+            )
+        store.connection.execute("COMMIT")
+    except Exception:
+        store.connection.execute("ROLLBACK")
+        raise
+    return len(updates)
 
 
 def stage_items(

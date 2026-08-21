@@ -30,6 +30,19 @@ test("installed desktop layout fails closed when any packaged runtime member is 
   assert.doesNotMatch(packagedBranch, /KA_PROMPT_STUDIO_NODE/u);
 });
 
+test("source desktop uses the validated workspace venv before the Codex cache", () => {
+  assert.match(
+    pathsSource,
+    /FindPythonExecutable\(requirePackagedRuntime:\s*false,\s*softwareRoot\)/u,
+  );
+  const workspaceVenv = pathsSource.indexOf(
+    'Path.Combine(softwareRoot, ".venv", "Scripts", "python.exe")',
+  );
+  const codexRuntime = pathsSource.indexOf('"codex-primary-runtime"');
+  assert.notEqual(workspaceVenv, -1);
+  assert.ok(workspaceVenv < codexRuntime);
+});
+
 test("desktop host enforces one process with an exception-safe stable session mutex", () => {
   assert.match(programSource, /Local\\KA\.PromptStudio\.Desktop\.SingleInstance\.v1/u);
   assert.doesNotMatch(programSource, /Global\\KA\.PromptStudio/u);
