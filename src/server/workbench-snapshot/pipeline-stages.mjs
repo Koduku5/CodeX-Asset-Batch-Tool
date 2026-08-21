@@ -8,7 +8,8 @@ export const deriveExternalAssetRoute = (queue, cleanText) => {
     && registration.version === 1
     && registration.source === 'external-workbook'
     && cleanText(registration.filename, 180)
-    && /^[a-f0-9]{64}$/iu.test(cleanText(registration.sha256, 64));
+    && /^[a-f0-9]{64}$/iu.test(cleanText(registration.sha256, 64))
+    && Number.isFinite(Date.parse(registration.registeredAt));
   return Object.freeze({
     registration: valid ? registration : null,
     pendingBuild: valid && queue?.registrationPendingBuild === true
