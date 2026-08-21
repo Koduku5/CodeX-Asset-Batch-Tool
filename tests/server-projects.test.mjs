@@ -223,6 +223,45 @@ test('project APIs isolate two roots, expose summaries, and preserve the legacy 
   assert.equal((await snapshotWrite.json()).error.code, 'METHOD_NOT_ALLOWED');
 });
 
+test('project cards never publish candidate asset counts as the formal asset total', async (context) => {
+  const root = await makeRoot();
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const alpha = path.join(root, 'projects', 'alpha');
+  await Promise.all([
+    mkdir(path.join(alpha, '.ka'), { recursive: true }),
+    populateSnapshot(alpha, { episode: 1, assetTotal: 2, secretMarker: 'candidate' })
+  ]);
+  await Promise.all([
+    writeJson(alpha, '.ka/project.json', { displayName: '候选统计项目' }),
+    writeJson(alpha, 'cache/阅读进度.json', {
+      status: 'ready',
+      assetEngineProtocolVersion: 1,
+      assetEngineRunId: 'AERUN-summary-candidate',
+      sourceSha256: 'a'.repeat(64),
+      discoveredEpisodes: [1],
+      completedEpisodes: []
+    }),
+    writeJson(alpha, 'cache/资产拆分概览.json', {
+      schemaVersion: 1,
+      runId: 'AERUN-summary-candidate',
+      sourceSha256: 'a'.repeat(64),
+      mode: 'candidate',
+      phase: 'identity',
+      byType: { characters: 3, creatures: 2, extras: 1, scenes: 4, props: 5 },
+      total: 15,
+      updatedAt: '2026-08-21T00:00:00.000Z'
+    })
+  ]);
+  const { baseUrl } = await startServer(root, context);
+
+  const listEnvelope = await (await fetch(`${baseUrl}/api/projects`)).json();
+  const alphaCard = listEnvelope.data.projects.find(({ projectId }) => projectId === 'alpha');
+  assert.equal(alphaCard.statusSummary.assetTotal, null);
+  const snapshotEnvelope = await (await fetch(`${baseUrl}/api/projects/alpha/workbench/snapshot`)).json();
+  assert.equal(snapshotEnvelope.data.snapshot.assetCounts.mode, 'candidate');
+  assert.equal(snapshotEnvelope.data.snapshot.assetCounts.total, 15);
+});
+
 test('path-like task identities are redacted without breaking the snapshot shape', async (context) => {
   const root = await makeRoot();
   context.after(() => rm(root, { recursive: true, force: true }));

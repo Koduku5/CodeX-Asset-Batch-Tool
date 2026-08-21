@@ -1,7 +1,8 @@
 import { areJsonDtosEqual } from './json-dto-equality.mjs'
 
-const SNAPSHOT_METADATA = new Set(['observedAt', 'pollAfterMs', 'pipeline'])
+const SNAPSHOT_METADATA = new Set(['observedAt', 'pollAfterMs', 'pipeline', 'assetCounts'])
 const PIPELINE_METADATA = new Set(['elapsedSeconds'])
+const ASSET_COUNT_METADATA = new Set(['updatedAt'])
 const CARD_SUMMARY = new Set(['statusSummary'])
 const SUMMARY_METADATA = new Set(['observedAt'])
 
@@ -18,6 +19,7 @@ function areRecordsEqualExcept(left, right, ignored) {
 export function areWorkbenchSnapshotsSemanticallyEqual(left, right) {
   return areRecordsEqualExcept(left, right, SNAPSHOT_METADATA)
     && areRecordsEqualExcept(left?.pipeline, right?.pipeline, PIPELINE_METADATA)
+    && areRecordsEqualExcept(left?.assetCounts, right?.assetCounts, ASSET_COUNT_METADATA)
 }
 
 export function areProjectCardsSemanticallyEqual(left, right) {

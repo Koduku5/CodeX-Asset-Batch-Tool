@@ -107,7 +107,7 @@ const makeAuthorityHarness = ({
       readWorkbenchSnapshot: async () => {
         const selectedPhase = phase(request);
         return {
-          schemaVersion: 2,
+          schemaVersion: 3,
           pipeline: {
             phase: selectedPhase,
             state: 'active',

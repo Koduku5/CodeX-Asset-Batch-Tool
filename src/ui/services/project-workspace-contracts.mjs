@@ -25,6 +25,7 @@ import {
   validateResidualAnalysisProgress,
   validatePipelineSemantics,
 } from './project-workspace-pipeline-contracts.mjs';
+import { validateAssetCounts } from './project-workspace-asset-count-contract.mjs';
 
 export {
   ProjectWorkspaceError,
@@ -238,30 +239,6 @@ const validateExternalAssetRegistration = (value) => {
   };
 };
 
-const validateAssetCounts = (value) => {
-  exactKeys(value, ['known', 'byType'], ['total', 'worldFacts'], 'snapshot.assetCounts');
-  if (typeof value.known !== 'boolean') fail('INVALID_RESPONSE', 'snapshot.assetCounts.known 必须是布尔值');
-  if (!isRecord(value.byType)) fail('INVALID_RESPONSE', 'snapshot.assetCounts.byType 必须是对象');
-  const allowedTypes = ['characters', 'creatures', 'crowds', 'scenes', 'props'];
-  const unknownTypes = ownKeys(value.byType).filter((key) => !allowedTypes.includes(key));
-  if (unknownTypes.length) fail('INVALID_RESPONSE', 'snapshot.assetCounts.byType 含未知分类');
-  if (value.known && allowedTypes.some((key) => !Object.hasOwn(value.byType, key))) {
-    fail('INVALID_RESPONSE', 'snapshot.assetCounts.byType 缺少资产分类');
-  }
-  const byType = Object.fromEntries(ownKeys(value.byType).map((key) => [
-    key,
-    nonNegativeInteger(value.byType[key], `snapshot.assetCounts.byType.${key}`)
-  ]));
-  if (value.known && !Object.hasOwn(value, 'total')) fail('INVALID_RESPONSE', '已知资产计数缺少 total');
-  if (!value.known && Object.hasOwn(value, 'total') && value.total !== null) fail('INVALID_RESPONSE', '未知资产计数不得带 total');
-  return {
-    known: value.known,
-    ...(Object.hasOwn(value, 'total') ? { total: nonNegativeInteger(value.total, 'snapshot.assetCounts.total', { nullable: true }) } : {}),
-    byType,
-    ...(Object.hasOwn(value, 'worldFacts') ? { worldFacts: nonNegativeInteger(value.worldFacts, 'snapshot.assetCounts.worldFacts', { nullable: true }) } : {})
-  };
-};
-
 const validateScreenplay = (value) => {
   exactKeys(value, ['known', 'state', 'count', 'files', 'filename', 'label', 'truncated'], [], 'snapshot.screenplay');
   if (typeof value.known !== 'boolean' || !SCREENPLAY_STATES.has(value.state)) {
@@ -350,7 +327,7 @@ export function validateWorkbenchSnapshot(value) {
     [],
     'snapshot'
   );
-  if (value.schemaVersion !== 2) fail('UNSUPPORTED_SCHEMA_VERSION', 'snapshot.schemaVersion 必须为 2');
+  if (value.schemaVersion !== 3) fail('UNSUPPORTED_SCHEMA_VERSION', 'snapshot.schemaVersion 必须为 3');
   exactKeys(
     value.pipeline,
     ['phase', 'state', 'startedAt', 'elapsedSeconds', 'stages', 'currentTask', 'execution', 'control'],
@@ -404,7 +381,7 @@ export function validateWorkbenchSnapshot(value) {
   validatePipelineSemantics({ phase, state, execution, control, pending, screenplay, batch });
 
   const snapshot = {
-    schemaVersion: 2,
+    schemaVersion: 3,
     observedAt: timestamp(value.observedAt, 'snapshot.observedAt'),
     pollAfterMs: positiveInteger(value.pollAfterMs, 'snapshot.pollAfterMs'),
     pipeline: {

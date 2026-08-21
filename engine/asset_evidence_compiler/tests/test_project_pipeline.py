@@ -66,6 +66,13 @@ class ProjectPipelineTest(unittest.TestCase):
             self.assertFalse((paths.root / "published").exists())
             screenplay = project / "cache" / "screenplay"
             self.assertTrue((screenplay / "元数据" / "阅读进度.json").is_file())
+            projection = json.loads(
+                (screenplay / "统计" / "资产拆分概览.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual(projection["runId"], result["runId"])
+            self.assertEqual(projection["mode"], "candidate")
+            self.assertEqual(projection["phase"], "observation")
+            self.assertEqual(projection["total"], 0)
             self.assertFalse((screenplay / "单集原文").exists())
             self.assertFalse((screenplay / "身份消解" / "候选").exists())
             inputs = read_stage_inputs(project, "observation")
@@ -438,6 +445,16 @@ class ProjectPipelineTest(unittest.TestCase):
                     "reasoningOutputTokens": 5,
                 },
             })
+            projection_path = project / "cache" / "screenplay" / "统计" / "资产拆分概览.json"
+            observation_projection = json.loads(projection_path.read_text(encoding="utf-8"))
+            self.assertEqual(observation_projection["phase"], "observation")
+            self.assertEqual(observation_projection["byType"]["characters"], 1)
+            projection_path.unlink()
+            resumed_prepare = prepare_project(project)
+            rebuilt_projection = json.loads(projection_path.read_text(encoding="utf-8"))
+            self.assertTrue(resumed_prepare["resumed"])
+            self.assertEqual(rebuilt_projection["runId"], observation_projection["runId"])
+            self.assertEqual(rebuilt_projection["byType"], observation_projection["byType"])
             usage = engine_status(project)["timings"]["observation"]
             self.assertEqual(usage["inputTokens"], 100)
             self.assertEqual(usage["cachedInputTokens"], 40)
@@ -470,7 +487,8 @@ class ProjectPipelineTest(unittest.TestCase):
             formal_root = project / "cache" / "screenplay"
             public_before = {
                 str(path.relative_to(formal_root)): path.read_bytes()
-                for path in formal_root.rglob("*") if path.is_file()
+                for path in formal_root.rglob("*")
+                if path.is_file() and path != projection_path
             }
             shadow = publish_project(project, shadow=True)
             self.assertTrue(shadow["shadow"])
@@ -484,9 +502,13 @@ class ProjectPipelineTest(unittest.TestCase):
             self.assertFalse(
                 (project / "cache" / "screenplay" / "累计记录" / "角色记录.json").exists()
             )
+            shadow_projection = json.loads(projection_path.read_text(encoding="utf-8"))
+            self.assertEqual(shadow_projection["mode"], "candidate")
+            self.assertEqual(shadow_projection["phase"], "production")
             public_after = {
                 str(path.relative_to(formal_root)): path.read_bytes()
-                for path in formal_root.rglob("*") if path.is_file()
+                for path in formal_root.rglob("*")
+                if path.is_file() and path != projection_path
             }
             self.assertEqual(public_after, public_before)
             shadow_store = EvidenceStore(shadow_paths.run.parent)
@@ -508,6 +530,10 @@ class ProjectPipelineTest(unittest.TestCase):
                 shadow_store.close()
             published = publish_project(project)
             self.assertEqual(published["assets"]["characters"], 1)
+            published_projection = json.loads(projection_path.read_text(encoding="utf-8"))
+            self.assertEqual(published_projection["mode"], "formal")
+            self.assertEqual(published_projection["phase"], "published")
+            self.assertEqual(published_projection["byType"], published["assets"])
             self.assertTrue((formal_root / "累计记录" / "角色记录.json").is_file())
             self.assertTrue((formal_root / "单集正式结果" / "第001集.json").is_file())
             self.assertFalse((project / "cache" / "asset-engine" / "published").exists())

@@ -115,6 +115,7 @@ const deriveStatusSummary = (snapshot) => {
       };
   const countsKnown = snapshot.batch?.counts?.known === true;
   const assetTotal = snapshot.assetCounts?.known === true
+    && snapshot.assetCounts?.mode === 'formal'
     ? nonNegativeInteger(snapshot.assetCounts.total)
     : null;
   return {

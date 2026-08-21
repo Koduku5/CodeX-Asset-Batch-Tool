@@ -8,6 +8,7 @@ import {
   X,
 } from "lucide-react"
 
+import { Badge } from "@/components/ui/badge"
 import { Card, CardContent } from "@/components/ui/card"
 import { SectionHeading } from "@/components/ui/feature-primitives"
 import { preloadPromptStudioDrawer } from "@/features/prompt-studio/prompt-studio-loader"
@@ -16,6 +17,30 @@ import {
 } from "@/features/workbench/workbench-utils"
 import type { JsonRecord } from "@/lib/app-types"
 import { ASSETS } from "@/lib/asset-catalog"
+import { cn } from "@/lib/utils"
+
+const ASSET_COUNT_COPY: Record<string, { description: string; badge: string; variant: "info" | "success" | "warning" | "muted" }> = {
+  candidate: {
+    description: "当前分析任务的候选数量；会随跨集去重、形态拆分和改类调整",
+    badge: "候选 · 分析中",
+    variant: "info",
+  },
+  formal: {
+    description: "当前项目正式累计记录中的真实数量",
+    badge: "正式",
+    variant: "success",
+  },
+  partial: {
+    description: "部分累计记录不可用；有效类别仍继续显示",
+    badge: "部分可用",
+    variant: "warning",
+  },
+  unavailable: {
+    description: "完成资产分析后显示角色、生物、群演、场景和道具数量",
+    badge: "待统计",
+    variant: "muted",
+  },
+}
 
 export function PendingAssetBanner({ count, projectAvailable, open }: {
   count: number
@@ -39,12 +64,38 @@ export function PendingAssetBanner({ count, projectAvailable, open }: {
   )
 }
 
-export function AssetOverview({ counts }: { counts: JsonRecord | null | undefined }) {
+export function AssetOverview({ assetCounts }: { assetCounts: JsonRecord | null | undefined }) {
+  const mode = typeof assetCounts?.mode === "string" && ASSET_COUNT_COPY[assetCounts.mode]
+    ? assetCounts.mode
+    : "unavailable"
+  const copy = ASSET_COUNT_COPY[mode]
+  const counts = assetCounts?.byType && typeof assetCounts.byType === "object"
+    ? assetCounts.byType as JsonRecord
+    : null
   return (
     <section>
-      <SectionHeading title="资产拆分概览" description="当前项目 Cache 中的真实数量" />
+      <SectionHeading
+        title="资产拆分概览"
+        description={copy.description}
+        action={<Badge variant={copy.variant}>{copy.badge}</Badge>}
+      />
       <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-5">
-        {ASSETS.map((asset) => <Card key={asset.id} className="min-h-20"><CardContent className="flex h-full items-center gap-3 p-3"><span className="grid size-8 shrink-0 place-items-center rounded-lg bg-primary/10 text-primary"><Boxes className="size-4" /></span><div><p className="text-xl font-semibold tabular-nums">{formatCount(counts?.[asset.countKey])}</p><p className="text-[11px] text-muted-foreground">{asset.label}</p></div></CardContent></Card>)}
+        {ASSETS.map((asset) => {
+          const count = counts?.[asset.countKey]
+          const available = Number.isSafeInteger(count) && Number(count) >= 0
+          const display = available ? formatCount(count) : mode === "partial" ? "不可用" : "待统计"
+          return (
+            <Card key={asset.id} className="min-h-20">
+              <CardContent className="flex h-full items-center gap-3 p-3">
+                <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-primary/10 text-primary"><Boxes className="size-4" /></span>
+                <div className="min-w-0">
+                  <p className={cn("font-semibold tabular-nums", available ? "text-xl" : "text-sm text-muted-foreground")}>{display}</p>
+                  <p className="text-[11px] text-muted-foreground">{asset.label}</p>
+                </div>
+              </CardContent>
+            </Card>
+          )
+        })}
       </div>
     </section>
   )

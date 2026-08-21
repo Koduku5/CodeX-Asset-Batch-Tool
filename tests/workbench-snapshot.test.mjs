@@ -82,6 +82,18 @@ const workbookReceipt = (workbookSha256, scope = null) => createWorkbookScopeRec
   updatedAt: '2026-08-03T00:00:00.000Z'
 });
 
+const candidateProjection = (overrides = {}) => ({
+  schemaVersion: 1,
+  runId: 'AERUN-candidate-test',
+  sourceSha256: 'a'.repeat(64),
+  mode: 'candidate',
+  phase: 'observation',
+  byType: { characters: 3, creatures: 2, extras: 1, scenes: 4, props: 5 },
+  total: 15,
+  updatedAt: '2026-08-03T00:00:00.000Z',
+  ...overrides
+});
+
 async function fixtureDigest(root) {
   const entries = [];
   const visit = async (directory, prefix = '') => {
@@ -101,7 +113,10 @@ test('empty project produces an explicit unknown snapshot without invented count
   const snapshot = await getSnapshot(root, { now: () => new Date('2026-08-03T00:00:00.000Z') });
   assert.equal(snapshot.schemaVersion, WORKBENCH_SNAPSHOT_SCHEMA_VERSION);
   assert.equal(snapshot.observedAt, '2026-08-03T00:00:00.000Z');
-  assert.equal(snapshot.assetCounts.known, false);
+  assert.deepEqual(snapshot.assetCounts, {
+    known: false, mode: 'unavailable', phase: null, byType: {}, total: null,
+    worldFacts: null, runId: null, updatedAt: null
+  });
   assert.equal(snapshot.batch.mode, 'none');
   assert.equal(snapshot.batch.counts.known, false);
   assert.equal(snapshot.pipeline.currentTask, null);
@@ -249,7 +264,14 @@ test('analysis snapshot reports real episode and registry counts without a fabri
   await Promise.all([1, 2, 3].map((episode) => writeJson(root, `cache/单集原文/${String(episode).padStart(3, '0')}.json`, {})));
   await Promise.all([1, 2].map((episode) => writeJson(root, `cache/单集分析/${String(episode).padStart(3, '0')}.json`, {})));
   const snapshot = await getSnapshot(root);
-  assert.deepEqual(snapshot.assetCounts, { known: true, total: 5, byType: { characters: 1, creatures: 2, crowds: 0, scenes: 1, props: 1 }, worldFacts: 1 });
+  assert.equal(snapshot.assetCounts.known, true);
+  assert.equal(snapshot.assetCounts.mode, 'formal');
+  assert.equal(snapshot.assetCounts.phase, 'published');
+  assert.equal(snapshot.assetCounts.total, 5);
+  assert.deepEqual(snapshot.assetCounts.byType, { characters: 1, creatures: 2, crowds: 0, scenes: 1, props: 1 });
+  assert.equal(snapshot.assetCounts.worldFacts, 1);
+  assert.equal(snapshot.assetCounts.runId, null);
+  assert.ok(Number.isFinite(Date.parse(snapshot.assetCounts.updatedAt)));
   assert.equal(snapshot.pending.count, 1);
   assert.deepEqual(snapshot.pipeline.stages.map((stage) => stage.id), ['split', 'analysis', 'world-overview', 'asset-visual-specs', 'excel', 'generation']);
   assert.deepEqual(snapshot.pipeline.stages.find((stage) => stage.id === 'split').progress, { mode: 'determinate', done: 3, total: 3 });
@@ -266,6 +288,110 @@ test('analysis snapshot reports real episode and registry counts without a fabri
   assert.deepEqual(snapshot.pipeline.currentTask.progress, { mode: 'indeterminate' });
   assert.equal(JSON.stringify(snapshot).includes('do-not-expose'), false);
   assert.equal(JSON.stringify(snapshot).includes('percent'), false);
+});
+
+test('active asset-engine run exposes its run-bound candidate counts ahead of formal records', async (context) => {
+  const root = await makeRoot(); context.after(() => rm(root, { recursive: true, force: true }));
+  await populateRecords(root);
+  await Promise.all([
+    writeJson(root, 'cache/阅读进度.json', {
+      status: 'ready',
+      assetEngineProtocolVersion: 1,
+      assetEngineRunId: 'AERUN-candidate-test',
+      sourceSha256: 'a'.repeat(64),
+      discoveredEpisodes: [1],
+      completedEpisodes: []
+    }),
+    writeJson(root, 'cache/资产拆分概览.json', candidateProjection())
+  ]);
+
+  const snapshot = await getSnapshot(root);
+  assert.deepEqual(snapshot.assetCounts, {
+    known: true,
+    mode: 'candidate',
+    phase: 'observation',
+    byType: { characters: 3, creatures: 2, crowds: 1, scenes: 4, props: 5 },
+    total: 15,
+    worldFacts: null,
+    runId: 'AERUN-candidate-test',
+    updatedAt: '2026-08-03T00:00:00.000Z'
+  });
+  assert.deepEqual(validateWorkbenchSnapshot(snapshot).assetCounts, snapshot.assetCounts);
+});
+
+test('stale candidate projection is rejected without exposing a previous formal run', async (context) => {
+  const root = await makeRoot(); context.after(() => rm(root, { recursive: true, force: true }));
+  await populateRecords(root);
+  await Promise.all([
+    writeJson(root, 'cache/阅读进度.json', {
+      status: 'ready',
+      assetEngineProtocolVersion: 1,
+      assetEngineRunId: 'AERUN-current-test',
+      sourceSha256: 'b'.repeat(64),
+      discoveredEpisodes: [1],
+      completedEpisodes: []
+    }),
+    writeJson(root, 'cache/资产拆分概览.json', candidateProjection())
+  ]);
+
+  const snapshot = await getSnapshot(root);
+  assert.equal(snapshot.assetCounts.mode, 'unavailable');
+  assert.equal(snapshot.assetCounts.total, null);
+  assert.deepEqual(snapshot.assetCounts.byType, {});
+  assert.ok(snapshot.warnings.includes('ASSET_COUNT_PROJECTION_STALE'));
+});
+
+test('invalid current-run projections fail closed instead of exposing previous formal counts', async (context) => {
+  const root = await makeRoot(); context.after(() => rm(root, { recursive: true, force: true }));
+  await populateRecords(root);
+  await writeJson(root, 'cache/阅读进度.json', {
+    status: 'ready',
+    assetEngineProtocolVersion: 1,
+    assetEngineRunId: 'AERUN-candidate-test',
+    sourceSha256: 'a'.repeat(64),
+    discoveredEpisodes: [1],
+    completedEpisodes: []
+  });
+  const malformed = candidateProjection({
+    byType: { characters: -1, creatures: 2, extras: 1, scenes: 4, props: 5 },
+    unexpected: true
+  });
+  await writeJson(root, 'cache/资产拆分概览.json', malformed);
+
+  const snapshot = await getSnapshot(root);
+  assert.equal(snapshot.assetCounts.mode, 'unavailable');
+  assert.deepEqual(snapshot.assetCounts.byType, {});
+  assert.ok(snapshot.warnings.includes('ASSET_COUNT_PROJECTION_INVALID'));
+});
+
+test('one missing formal registry preserves the other four category counts as partial', async (context) => {
+  const root = await makeRoot(); context.after(() => rm(root, { recursive: true, force: true }));
+  await populateRecords(root);
+  await rm(path.join(root, 'cache', '累计记录', '道具记录.json'));
+
+  const snapshot = await getSnapshot(root);
+  assert.deepEqual(snapshot.assetCounts.byType, {
+    characters: 1, creatures: 2, crowds: 0, scenes: 1
+  });
+  assert.equal(snapshot.assetCounts.known, false);
+  assert.equal(snapshot.assetCounts.mode, 'partial');
+  assert.equal(snapshot.assetCounts.phase, 'published');
+  assert.equal(snapshot.assetCounts.total, null);
+  assert.equal(snapshot.assetCounts.worldFacts, 1);
+  assert.deepEqual(validateWorkbenchSnapshot(snapshot).assetCounts, snapshot.assetCounts);
+});
+
+test('one damaged formal registry preserves the other four category counts as partial', async (context) => {
+  const root = await makeRoot(); context.after(() => rm(root, { recursive: true, force: true }));
+  await populateRecords(root);
+  await writeFile(path.join(root, 'cache', '累计记录', '生物记录.json'), '{broken', 'utf8');
+
+  const snapshot = await getSnapshot(root);
+  assert.equal(snapshot.assetCounts.mode, 'partial');
+  assert.deepEqual(snapshot.assetCounts.byType, {
+    characters: 1, crowds: 0, scenes: 1, props: 1
+  });
+  assert.ok(snapshot.warnings.some((warning) => warning.startsWith('SOURCE_INVALID_JSON:')));
 });
 
 test('parallel analysis snapshot exposes readable candidate and coreference progress', async (context) => {

@@ -2,6 +2,7 @@ import { lstat, readdir, readFile, realpath } from 'node:fs/promises';
 import { isAbsolute, relative, resolve } from 'node:path';
 import { classifyProjectExecutionLease, normalizeProjectExecutionLease } from '../../engine/scripts/lib/pipeline_runtime.mjs';
 import { derivePipelineContinuation } from './pipeline-task/continuation.mjs';
+import { deriveAssetCounts } from './workbench-snapshot/asset-counts.mjs';
 import { deriveAnalysisProgressSnapshot } from './workbench-snapshot/analysis-progress.mjs';
 import { buildPipelineStages, deriveExternalAssetRoute, deriveSnapshotPipelinePhase, externalRegistrationSummary, idleBatchForPendingExternalRegistration } from './workbench-snapshot/pipeline-stages.mjs';
 import { createWorkbookSummaryReader } from './workbench-snapshot/workbook-summary.mjs';
@@ -13,7 +14,7 @@ import {
 } from './workbench-snapshot/storage-layout.mjs';
 import { resolveProjectScreenplayRoot } from './project-storage/layout.mjs';
 
-export const WORKBENCH_SNAPSHOT_SCHEMA_VERSION = 2;
+export const WORKBENCH_SNAPSHOT_SCHEMA_VERSION = 3;
 const POLL_AFTER_MS = 1000;
 const RETRIES = 3;
 const RETRY_DELAY_MS = 20;
@@ -302,15 +303,16 @@ export function createWorkbenchSnapshotReader(root, {
       sources[key] = result.source;
       return result.value;
     };
-    const [reading, pending, pagination, overview, visualSpecs, mainQueue, mainProgress, redrawQueue, redrawProgress, worldRecords, workbookReceiptValue] = await Promise.all([
+    const [reading, pending, pagination, overview, assetCountProjection, visualSpecs, mainQueue, mainProgress, redrawQueue, redrawProgress, worldRecords, workbookReceiptValue] = await Promise.all([
       capture('reading'), capture('pending'), capture('worldPagination'), capture('worldOverview'),
+      capture('assetCountProjection'),
       capture('visualSpecsProgress'),
       capture('mainQueue'), capture('mainProgress'), capture('redrawQueue'), capture('redrawProgress'), capture('worldRecords'),
       capture('workbookReceipt')
     ]);
     const recordResults = await Promise.all(RECORD_TYPES.map(async ([key]) => {
       const value = await capture(`record_${key}`);
-      return [key, value];
+      return { key, value, source: sources[`record_${key}`] };
     }));
     const [originals, analyses, workbookSource, lockResult, executionLockResult] = await Promise.all([
       countDirectoryFiles('originals', warnings), countDirectoryFiles('analyses', warnings),
@@ -321,20 +323,13 @@ export function createWorkbenchSnapshotReader(root, {
     sources.screenplays = screenplay.source;
     sources.originals = originals.source; sources.analyses = analyses.source; sources.workbook = workbookSource; sources.lock = lockSource;
 
-    const countRecords = (value) => Array.isArray(value) ? value.length
-      : Array.isArray(value?.records) ? value.records.length
-        : Array.isArray(value?.items) ? value.items.length : null;
-    const byType = {};
-    let recordsKnown = true;
-    for (const [key, value] of recordResults) {
-      const count = countRecords(value);
-      if (count === null) recordsKnown = false;
-      else byType[key] = count;
-    }
-    const worldFacts = countRecords(worldRecords);
-    const assetCounts = recordsKnown
-      ? { known: true, total: Object.values(byType).reduce((sum, value) => sum + value, 0), byType, worldFacts }
-      : { known: false, byType: {} };
+    const assetCounts = deriveAssetCounts({
+      projection: assetCountProjection,
+      reading,
+      recordResults,
+      worldRecords,
+      warnings
+    });
     const pendingItems = Array.isArray(pending) ? pending : Array.isArray(pending?.items) ? pending.items : null;
     const pendingSummary = pendingItems
       ? { known: true, count: pendingItems.filter((item) => !cleanText(item?.status, 32) || cleanText(item?.status, 32).toLowerCase() === 'pending').length }

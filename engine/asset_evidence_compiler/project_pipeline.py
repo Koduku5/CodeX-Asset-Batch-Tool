@@ -15,6 +15,10 @@ from .adjudication_validation import (
     preserve_continuity_ambiguities,
     validate_adjudication_receipt,
 )
+from .asset_count_projection import (
+    write_candidate_projection,
+    write_formal_projection,
+)
 from .cache_layout import (
     AssetEnginePaths,
     initialize_asset_engine_layout,
@@ -444,6 +448,44 @@ def _checkpoint_payload(store: EvidenceStore, run_id: str, key: str) -> object |
     return json.loads(row[0]) if isinstance(row[0], str) else row[0]
 
 
+def _write_candidate_asset_counts(
+    project: Path,
+    run: dict[str, Any],
+    store: EvidenceStore,
+    phase: str,
+) -> dict[str, Any]:
+    run_id = run["runId"]
+    return write_candidate_projection(
+        project,
+        run,
+        store,
+        phase=phase,
+        entity_run_id=f"{run_id}:{ENTITY_RUN_SUFFIX}",
+        form_run_id=f"{run_id}:{FORM_RUN_SUFFIX}",
+        production_run_id=f"{run_id}:{PRODUCTION_RUN_SUFFIX}",
+    )
+
+
+def _rebuild_asset_count_projection(
+    project: Path,
+    run: dict[str, Any],
+    store: EvidenceStore,
+) -> dict[str, Any]:
+    run_id = run["runId"]
+    published = _checkpoint_payload(store, run_id, "published")
+    if isinstance(published, dict) and isinstance(published.get("assets"), dict):
+        return write_formal_projection(project, run, published["assets"])
+    if _has_checkpoint(store, run_id, "production-materialized"):
+        phase = "production"
+    elif _has_checkpoint(store, run_id, "visual-materialized"):
+        phase = "visual"
+    elif _has_checkpoint(store, run_id, "identity-materialized"):
+        phase = "identity"
+    else:
+        phase = "observation"
+    return _write_candidate_asset_counts(project, run, store, phase)
+
+
 def prepare_project(
     project_root: str | Path,
     *,
@@ -550,6 +592,7 @@ def prepare_project(
             project, compilation, run, completed_episodes=completed_episodes,
             status="complete" if _has_checkpoint(store, run["runId"], "published") else "ready",
         )
+        projection = _rebuild_asset_count_projection(project, run, store)
         return {
             "ok": True, "runId": run["runId"],
             "sourceSha256": run["sourceSha256"],
@@ -562,6 +605,7 @@ def prepare_project(
             "packets": len(compilation.packets),
             "completedPackets": len(completed_packets),
             "resumed": bool(existing and existing.get("runId") == run["runId"]),
+            "assetCountProjection": projection,
         }
     finally:
         store.close()
@@ -893,6 +937,7 @@ def commit_stage_item(
                     project, compilation, run,
                     completed_episodes=completed_episodes,
                 )
+                _write_candidate_asset_counts(project, run, store, "observation")
         return {"ok": True, "stage": stage, "itemId": item_id, "report": report}
     finally:
         store.close()
@@ -1242,6 +1287,7 @@ def materialize_stage(
             raise ValueError(f"Unsupported materialization stage: {stage}")
         prior = _checkpoint_payload(store, run_id, checkpoint)
         if isinstance(prior, dict):
+            _write_candidate_asset_counts(project_root, run, store, stage)
             return {
                 "ok": True, "runId": run_id, "stage": stage,
                 "resumed": True, **prior,
@@ -1305,6 +1351,7 @@ def materialize_stage(
             )
             result = {"report": asdict(report), "assetCount": len(assets)}
         _checkpoint(store, run_id, checkpoint, result)
+        _write_candidate_asset_counts(project_root, run, store, stage)
         return {
             "ok": True, "runId": run_id, "stage": stage,
             "resumed": False, **result,
@@ -1372,6 +1419,8 @@ def publish_project(
                 # already published run completes that transaction.
                 if paths.run != paths.root / "state" / "run.json":
                     set_active_run(project, run_id)
+                if isinstance(prior.get("assets"), dict):
+                    write_formal_projection(project, run, prior["assets"])
                 return {"ok": True, "runId": run_id, "reused": True, **prior}
             if artifacts:
                 raise ValueError(
@@ -1420,6 +1469,7 @@ def publish_project(
             # or active-run.json, so a shadow candidate cannot become public by
             # recovery side effect.
             _checkpoint(store, run_id, "shadow-published", summary)
+            _write_candidate_asset_counts(project, run, store, "production")
             return {"ok": True, "runId": run_id, **summary}
         written = write_formal_publication(project, bundle)
         summary = {
@@ -1451,6 +1501,7 @@ def publish_project(
             raise
         if paths.run != paths.root / "state" / "run.json":
             set_active_run(project, run_id)
+        write_formal_projection(project, run, summary["assets"])
         return {"ok": True, "runId": run_id, **summary}
     finally:
         store.close()
@@ -1511,6 +1562,7 @@ def republish_review_decisions(
             "formalRoot": str(written.root),
         }
         _checkpoint(store, run_id, "review-finalized", summary)
+        write_formal_projection(project, run, summary["assets"])
         return {"ok": True, "runId": run_id, "finalized": True, **summary}
     finally:
         store.close()

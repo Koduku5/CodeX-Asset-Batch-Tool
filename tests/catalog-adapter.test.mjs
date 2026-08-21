@@ -124,7 +124,7 @@ test('software bridge exposes the real writable Prompt Catalog and resolver', as
   assert.equal(snapshotResponse.status, 200);
   const snapshotEnvelope = await snapshotResponse.json();
   assert.equal(snapshotEnvelope.ok, true);
-  assert.equal(snapshotEnvelope.data.schemaVersion, 2);
+  assert.equal(snapshotEnvelope.data.schemaVersion, 3);
   assert.deepEqual(snapshotEnvelope.data.pipeline.stages.map((stage) => stage.id), ['split', 'analysis', 'world-overview', 'asset-visual-specs', 'excel', 'generation']);
   const snapshotText = JSON.stringify(snapshotEnvelope);
   for (const forbidden of ['currentSessionToken', 'password', 'baseUrl', 'productionNotes', 'promptOverridesBySheet']) {

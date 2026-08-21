@@ -59,7 +59,7 @@ const snapshot = ({ active = false, warning = false, observedAt = '2026-08-04T00
     ? null
     : Object.fromEntries(Object.entries(activeTask).filter(([key]) => key !== 'scope'));
   return {
-    schemaVersion: 2,
+    schemaVersion: 3,
     observedAt,
     pollAfterMs: 1000,
     pipeline: {
@@ -94,9 +94,13 @@ const snapshot = ({ active = false, warning = false, observedAt = '2026-08-04T00
     },
     assetCounts: {
       known: true,
+      mode: 'formal',
+      phase: 'published',
       total: assetTotal,
       byType: { characters: 1, creatures: 1, crowds: 1, scenes: 1, props: 1 },
-      worldFacts: 2
+      worldFacts: 2,
+      runId: null,
+      updatedAt: '2026-08-04T00:00:00.000Z'
     },
     screenplay: {
       known: true,

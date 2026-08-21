@@ -214,7 +214,7 @@ test('workbench snapshot publication ignores freshness metadata but detects nest
     observedAt: '2026-08-10T00:00:00.000Z',
     pollAfterMs: 1500,
     pipeline: { phase: 'analysis', elapsedSeconds: 3, stages: [{ id: 'analysis', state: 'active' }] },
-    assetCounts: { byType: { scene: 1 } },
+    assetCounts: { mode: 'candidate', phase: 'observation', byType: { scenes: 1 }, updatedAt: '2026-08-10T00:00:00.000Z' },
     source: { files: { screenplay: { state: 'ready', observedAt: '2026-08-10T00:00:00.000Z' } } },
   };
   const timingOnly = {
@@ -222,11 +222,16 @@ test('workbench snapshot publication ignores freshness metadata but detects nest
     observedAt: '2026-08-10T00:00:05.000Z',
     pollAfterMs: 3000,
     pipeline: { ...base.pipeline, elapsedSeconds: 8 },
+    assetCounts: { ...base.assetCounts, updatedAt: '2026-08-10T00:00:05.000Z' },
   };
   assert.equal(areWorkbenchSnapshotsSemanticallyEqual(base, timingOnly), true);
   assert.equal(areWorkbenchSnapshotsSemanticallyEqual(base, {
     ...timingOnly,
     source: { files: { screenplay: { ...base.source.files.screenplay, state: 'stale' } } },
+  }), false);
+  assert.equal(areWorkbenchSnapshotsSemanticallyEqual(base, {
+    ...timingOnly,
+    assetCounts: { ...timingOnly.assetCounts, phase: 'identity' },
   }), false);
 });
 

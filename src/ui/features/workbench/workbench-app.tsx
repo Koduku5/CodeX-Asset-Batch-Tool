@@ -2,6 +2,7 @@ import * as React from "react"
 import { Activity, ChevronLeft, Database } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
+import type { JsonRecord } from "@/lib/app-types"
 import { cn } from "@/lib/utils"
 import { PendingAssetDialog } from "@/features/pending-assets/pending-asset-dialog"
 import { WorkbenchPipelineOverview } from "@/features/workbench/workbench-pipeline-overview"
@@ -340,7 +341,7 @@ export default function App() {
                 open={() => setPendingAssetDialogOpen(true)}
               />
 
-              <AssetOverview counts={snapshot?.assetCounts?.byType} />
+              <AssetOverview assetCounts={snapshot?.assetCounts as JsonRecord | null | undefined} />
 
               <PromptStudioLauncher
                 buttonRef={batchStudioButtonRef}

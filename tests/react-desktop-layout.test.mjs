@@ -307,6 +307,17 @@ test('workbench separates controllers, shared domains and app orchestration', as
   assert.match(promptPresetState, /export function readStoredPresets[\s\S]*export function usePromptPresetState/u);
 });
 
+test('asset overview exposes candidate, formal, partial and waiting states without becoming interactive', async () => {
+  const source = await read('src/ui/features/workbench/workbench-project-summary.tsx');
+  const component = (await readComponentSource('AssetOverview'))
+    .split('export function PromptStudioLauncher', 1)[0];
+  for (const text of ['候选 · 分析中', '正式', '部分可用', '待统计', '不可用']) {
+    assert.match(source, new RegExp(text, 'u'));
+  }
+  assert.match(component, /assetCounts\.byType/u);
+  assert.doesNotMatch(component, /<button|onClick|role="button"|cursor-pointer/u);
+});
+
 test('pipeline summary follows title, screenplay, total progress, visual detail, then six stage cards', async () => {
   const app = await readWorkbenchSource();
   const title = app.indexOf('当前阶段：{currentStageLabel}');
