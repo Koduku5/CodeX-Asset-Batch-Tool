@@ -194,6 +194,62 @@ test('external asset registration marks unrun pipeline stages as skipped and wai
   });
 });
 
+test('external v5 queue projects registered asset counts and the configured generation quota', async (context) => {
+  const root = await makeRoot(); context.after(() => rm(root, { recursive: true, force: true }));
+  await mkdirs(root);
+  const confirmedAt = '2026-08-12T00:01:00.000Z';
+  await writeJson(root, 'cache/出图队列.json', {
+    version: 5,
+    items: [
+      { key: '角色:CHAR-001-EP1', sheetName: '角色' },
+      { key: '场景:SCENE-001-EP1', sheetName: '场景' }
+    ],
+    assetRegistration: {
+      version: 1,
+      source: 'external-workbook',
+      filename: '导演资产表.xlsx',
+      sha256: 'b'.repeat(64),
+      registeredAt: '2026-08-12T00:00:00.000Z',
+      assetCount: 2
+    },
+    builtinPromptBatch: {
+      generationLimit: 1,
+      confirmedAt
+    },
+    activeScope: {
+      version: 1,
+      enabledSheets: ['角色', '场景'],
+      itemKeys: ['角色:CHAR-001-EP1', '场景:SCENE-001-EP1']
+    }
+  });
+  await writeJson(root, 'cache/出图进度.json', { version: 3, items: {
+    '角色:CHAR-001-EP1': {
+      status: 'completed',
+      backend: 'builtin',
+      builtinGenerationSession: confirmedAt
+    }
+  } });
+
+  const snapshot = await getSnapshot(root);
+  assert.deepEqual(snapshot.assetCounts, {
+    known: true,
+    mode: 'formal',
+    phase: 'published',
+    byType: { characters: 1, creatures: 0, crowds: 0, scenes: 1, props: 0 },
+    total: 2,
+    worldFacts: null,
+    runId: null,
+    updatedAt: '2026-08-12T00:00:00.000Z'
+  });
+  assert.deepEqual(snapshot.batch.counts, {
+    known: true, total: 1, completed: 1, active: 0,
+    retryable: 0, failed: 0, pending: 0, finished: 1
+  });
+  assert.equal(snapshot.batch.mode, 'complete');
+  assert.equal(snapshot.pipeline.phase, 'complete');
+  assert.equal(snapshot.pipeline.state, 'complete');
+});
+
 test('screenplay source lists only direct TXT, Markdown, and DOCX names and follows safe reading-source order', async (context) => {
   const root = await makeRoot(); context.after(() => rm(root, { recursive: true, force: true }));
   await mkdir(path.join(root, '剧本'), { recursive: true });

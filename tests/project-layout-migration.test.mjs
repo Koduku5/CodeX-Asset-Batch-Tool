@@ -59,6 +59,7 @@ const makeLayoutV2Project = async () => {
     writeJson(join(screenplay, '视觉规格回填进度.json'), { version: 1 }),
     writeJson(join(screenplay, '出图队列.json'), { version: 4, items: [] }),
     writeJson(join(screenplay, '出图进度.json'), { version: 3, items: {} }),
+    writeJson(join(screenplay, '外部资产注册.json'), { version: 1, sentinel: 'registration' }),
     writeJson(join(screenplay, '内置提示词预设.json'), { version: 1 }),
     writeJson(join(screenplay, '提示词分支匹配.json'), { version: 1 }),
     writeJson(join(screenplay, '.validation_receipt.json'), { version: 1 }),
@@ -108,6 +109,10 @@ test('project layout v3 groups screenplay state, removes derived structures, and
   assert.equal(await exists(paths.visualSpecProgress), true);
   assert.equal(await exists(paths.imageQueue), true);
   assert.equal(await exists(paths.imageProgress), true);
+  assert.deepEqual(JSON.parse(await readFile(paths.externalAssetRegistration, 'utf8')), {
+    version: 1,
+    sentinel: 'registration'
+  });
   assert.equal(await exists(paths.builtinPromptPreset), true);
   assert.equal(await exists(paths.promptBranchMatches), true);
   assert.equal(await exists(paths.validationReceipt), true);

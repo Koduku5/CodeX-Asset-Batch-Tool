@@ -22,13 +22,77 @@ export const sortAssetRecords = (records) => [...records].sort(
     cleanText(left?.assetId).localeCompare(cleanText(right?.assetId), "zh-CN", { numeric: true }),
 );
 
-export const externalAssetRegistrationFromQueue = (queue, sheetOrder) => {
-  if (!queue || !Object.hasOwn(queue, 'assetRegistration')) return null;
-  if (JSON.stringify(sheetOrder) !== JSON.stringify(EXTERNAL_ASSET_SHEET_ORDER)
-    || !validateExternalAssetRegistration(queue.assetRegistration, { sheetOrder })) {
+const sameSheetOrder = (sheetOrder) => (
+  JSON.stringify(sheetOrder) === JSON.stringify(EXTERNAL_ASSET_SHEET_ORDER)
+);
+
+const validExternalAssetRegistrationBinding = (value) => isObject(value)
+  && value.version === 1
+  && value.source === 'external-workbook'
+  && typeof value.filename === 'string'
+  && Boolean(value.filename.trim())
+  && /^[a-f0-9]{64}$/u.test(value.sha256 ?? '')
+  && Number.isFinite(Date.parse(value.registeredAt ?? ''))
+  && Number.isInteger(value.assetCount)
+  && value.assetCount >= 1
+  && value.assetCount <= 50_000;
+
+export const externalAssetRegistrationBinding = (registration, sheetOrder = EXTERNAL_ASSET_SHEET_ORDER) => {
+  if (!sameSheetOrder(sheetOrder)
+    || !validExternalAssetRegistrationBinding(registration)) {
     throw new Error('外部资产表注册数据无效，请重新注册 Excel 资产表');
   }
+  return Object.freeze({
+    version: registration.version,
+    source: registration.source,
+    filename: registration.filename,
+    sha256: registration.sha256,
+    registeredAt: registration.registeredAt,
+    assetCount: registration.assetCount
+  });
+};
+
+export const externalAssetRegistrationBindingFromQueue = (
+  queue,
+  sheetOrder = EXTERNAL_ASSET_SHEET_ORDER
+) => {
+  if (!queue || !Object.hasOwn(queue, 'assetRegistration')) return null;
+  if (Object.hasOwn(queue.assetRegistration, 'assets')
+    && !validateExternalAssetRegistration(queue.assetRegistration, { sheetOrder })) {
+    throw new Error('外部资产表注册数据无效，请重新注册 Excel 资产表');
+  }
+  return externalAssetRegistrationBinding(queue.assetRegistration, sheetOrder);
+};
+
+export const externalAssetRegistrationFromQueue = (queue, sheetOrder = EXTERNAL_ASSET_SHEET_ORDER) => {
+  if (!queue || !Object.hasOwn(queue, 'assetRegistration')) return null;
+  externalAssetRegistrationBinding(queue.assetRegistration, sheetOrder);
+  if (!Object.hasOwn(queue.assetRegistration, 'assets')) {
+    throw new Error('外部资产表注册数据未加载');
+  }
   return queue.assetRegistration;
+};
+
+export const readExternalAssetRegistration = async (
+  cacheDir,
+  queue,
+  sheetOrder = EXTERNAL_ASSET_SHEET_ORDER
+) => {
+  const binding = externalAssetRegistrationBindingFromQueue(queue, sheetOrder);
+  if (!binding) return null;
+  if (Object.hasOwn(queue.assetRegistration, 'assets')) return queue.assetRegistration;
+  const registration = await readJsonFile(
+    screenplayStoragePaths(cacheDir).externalAssetRegistration,
+    { fallback: null, label: '外部资产表注册数据' }
+  );
+  if (!validateExternalAssetRegistration(registration, { sheetOrder })) {
+    throw new Error('外部资产表注册数据无效或不存在，请重新注册 Excel 资产表');
+  }
+  const storedBinding = externalAssetRegistrationBinding(registration, sheetOrder);
+  if (Object.keys(binding).some((key) => binding[key] !== storedBinding[key])) {
+    throw new Error('外部资产表注册数据与出图队列绑定不一致，请重新注册 Excel 资产表');
+  }
+  return registration;
 };
 
 export const readOrderedAssetRecords = async (cacheDir, sheetOrder, { externalRegistration = null } = {}) => {

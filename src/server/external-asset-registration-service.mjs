@@ -10,6 +10,7 @@ import {
 import { parseExternalAssetWorkbook } from '../../engine/scripts/lib/workbook/external-asset-registration.mjs';
 import { resolveProjectScreenplayRoot } from './project-storage/layout.mjs';
 import { screenplayStoragePaths } from '../../engine/scripts/lib/project-storage-layout.mjs';
+import { externalAssetRegistrationBinding } from '../../engine/scripts/lib/image_queue_asset_source.mjs';
 
 export const MAX_EXTERNAL_ASSET_WORKBOOK_BYTES = 50 * 1024 * 1024;
 const MAX_QUEUE_BYTES = 64 * 1024 * 1024;
@@ -146,7 +147,8 @@ const transactionFailure = (phase, error) => {
 
 /**
  * Receives an XLSX only long enough to validate it, then persists its normalized
- * asset rows inside 出图队列.json. The original director workbook is never kept.
+ * asset rows in the screenplay-owned registration store. The queue keeps only
+ * an immutable binding, and the original director workbook is never kept.
  */
 export const createExternalAssetRegistrationService = ({
   resolveProjectRoot,
@@ -205,7 +207,7 @@ export const createExternalAssetRegistrationService = ({
       const nextQueue = {
         ...(previousQueue.value ?? { version: 4, items: [] }),
         version: 4,
-        assetRegistration: registration,
+        assetRegistration: externalAssetRegistrationBinding(registration),
         registrationPendingBuild: true
       };
       // Output configuration must be selected again after a director changes the asset source.
@@ -219,6 +221,7 @@ export const createExternalAssetRegistrationService = ({
           operations: [
             { action: 'delete', target: storage.builtinPromptPreset },
             { action: 'delete', target: storage.promptBranchMatches },
+            { action: 'write-json', target: storage.externalAssetRegistration, value: registration },
             {
               action: 'write-json',
               target: queuePath,

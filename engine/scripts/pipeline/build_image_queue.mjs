@@ -24,7 +24,8 @@ import {
   writeJsonAtomic,
 } from "../lib/pipeline_runtime.mjs";
 import {
-  externalAssetRegistrationFromQueue,
+  externalAssetRegistrationBinding,
+  readExternalAssetRegistration,
   readOrderedAssetRecords
 } from "../lib/image_queue_asset_source.mjs";
 import {
@@ -118,7 +119,7 @@ try {
     fallback: null,
     label: "旧出图队列",
   });
-  const externalRegistration = externalAssetRegistrationFromQueue(previousQueue, [
+  const externalRegistration = await readExternalAssetRegistration(cacheDir, previousQueue, [
     "角色", "生物", "群演", "场景", "道具"
   ]);
   const validationReceipt = externalRegistration ? null : await requireCurrentValidationReceipt(skillRoot);
@@ -333,7 +334,7 @@ try {
     eligibilityFingerprint,
     items,
     ...(externalRegistration
-      ? { assetRegistration: externalRegistration }
+      ? { assetRegistration: externalAssetRegistrationBinding(externalRegistration) }
       : { validationReceipt }),
   };
   if (!referenceRedrawMode && items.length === 0) {

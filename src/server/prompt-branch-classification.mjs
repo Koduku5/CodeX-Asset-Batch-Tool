@@ -448,10 +448,11 @@ export async function createPromptBranchClassificationSession(projectRootInput, 
       if (signal?.aborted) fail('CLASSIFICATION_INTERRUPTED', '提示词分支分类已中断');
       onProgress('最终出图队列已建立，正在执行分支匹配一致性校验');
       const finalQueue = await readJsonBounded(projectRoot, paths.queue, '最终出图队列');
+      const baseItemKeys = new Set(base.items.map(({ key }) => key));
       if (finalQueue.conditionMatching?.catalogFingerprint !== catalogApi.catalogFingerprint
         || finalQueue.conditionMatching?.conditionRegistryFingerprint !== catalogApi.conditionRegistryFingerprint
         || !Array.isArray(finalQueue.items)
-        || finalQueue.items.filter((item) => base.items.some(({ key }) => key === item?.key)).length !== base.items.length) {
+        || finalQueue.items.filter((item) => baseItemKeys.has(item?.key)).length !== base.items.length) {
         fail('FINAL_QUEUE_VALIDATION_FAILED', '最终队列没有绑定当前提示词分支匹配');
       }
       const finalByKey = new Map(finalQueue.items.map((item) => [item?.key, item]));

@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { filterAssets, paginateAssets } from '../src/ui/services/list-model.mjs';
 import { buildGalleryVersionPage } from '../src/server/gallery/list-contracts.mjs';
 import { mapWithConcurrency } from '../src/server/gallery/async-pool.mjs';
@@ -13,6 +14,13 @@ const makeAssets = (count) => Array.from({ length: count }, (_, index) => ({
   category: CATEGORIES[index % CATEGORIES.length],
   style: STYLES[index % STYLES.length]
 }));
+
+test('prompt classification indexes base queue keys before final coverage validation', async () => {
+  const source = await readFile('src/server/prompt-branch-classification.mjs', 'utf8');
+  assert.match(source, /const baseItemKeys = new Set\(base\.items\.map/u);
+  assert.match(source, /finalQueue\.items\.filter\(\(item\) => baseItemKeys\.has\(item\?\.key\)\)/u);
+  assert.doesNotMatch(source, /finalQueue\.items\.filter\([\s\S]{0,160}base\.items\.some/u);
+});
 
 test('10k filtering remains bounded and the UI page never exceeds 100 rows', () => {
   const assets = makeAssets(10000);

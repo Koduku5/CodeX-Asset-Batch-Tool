@@ -31,7 +31,10 @@ const validExternalAssetRegistrationRecord = (registration) => isObject(registra
   && registration.source === 'external-workbook'
   && cleanText(registration.filename)
   && SHA256_PATTERN.test(cleanText(registration.sha256))
-  && Number.isFinite(Date.parse(registration.registeredAt));
+  && Number.isFinite(Date.parse(registration.registeredAt))
+  && Number.isInteger(registration.assetCount)
+  && registration.assetCount >= 1
+  && registration.assetCount <= 50_000;
 
 export const validPendingExternalAssetRegistration = (queue) => {
   const registration = queue?.assetRegistration;
@@ -155,7 +158,6 @@ export const validateQueue = (queue) => {
       || scope.enabledSheets.some((sheet) => !SHEET_SET.has(sheet))
       || !isDeepStrictEqual(scope.enabledSheets, SHEET_ORDER.filter((sheet) => scope.enabledSheets.includes(sheet)))
       || !Array.isArray(scope.itemKeys)
-      || !scope.itemKeys.length
       || new Set(scope.itemKeys).size !== scope.itemKeys.length
       || scope.itemKeys.some((key) => !keys.has(key))
       || scope.itemKeys.some((key) => !scope.enabledSheets.includes(itemsByKey.get(key).sheetName))

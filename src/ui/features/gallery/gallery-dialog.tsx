@@ -57,6 +57,7 @@ export function GalleryLauncher({
   notify: GalleryNotify
 }) {
   const [open, setOpen] = React.useState(false)
+  const launcherRef = React.useRef<HTMLButtonElement>(null)
   const revisions = useGalleryRevisionBatches({ adapter, notify, open, projectId })
 
   React.useEffect(() => setOpen(false), [projectId])
@@ -64,6 +65,7 @@ export function GalleryLauncher({
   return (
     <>
       <Button
+        ref={launcherRef}
         variant="outline"
         size="sm"
         onClick={() => {
@@ -82,6 +84,7 @@ export function GalleryLauncher({
         projectName={projectName}
         notify={notify}
         revisions={revisions}
+        returnFocusRef={launcherRef}
       />
     </>
   )
@@ -95,6 +98,7 @@ export function GalleryDialog({
   projectName,
   notify,
   revisions,
+  returnFocusRef,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -103,6 +107,7 @@ export function GalleryDialog({
   projectName: string | null
   notify: GalleryNotify
   revisions: ReturnType<typeof useGalleryRevisionBatches>
+  returnFocusRef?: React.RefObject<HTMLButtonElement | null>
 }) {
   const gallery = useGallery({ adapter, notify, open, projectId })
   const pool = useGalleryPoolConfig({ adapter, notify, open, projectId })
@@ -190,6 +195,11 @@ export function GalleryDialog({
       <Dialog open={open} onOpenChange={onOpenChange}>
         <DialogContent
           showCloseButton={!derivationOpen}
+          onCloseAutoFocus={(event) => {
+            if (!returnFocusRef?.current) return
+            event.preventDefault()
+            returnFocusRef.current.focus()
+          }}
           onEscapeKeyDown={(event) => {
             if (!derivationOpen) return
             event.preventDefault()
@@ -242,7 +252,7 @@ export function GalleryDialog({
                 图库并发
               </Label>
               <Select
-                value={pool.config ? String(pool.config.configured) : undefined}
+                value={pool.config ? String(pool.config.configured) : ""}
                 onValueChange={(value) => void pool.update(Number(value))}
                 disabled={!pool.config || pool.saving}
               >

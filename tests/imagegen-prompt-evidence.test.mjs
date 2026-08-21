@@ -128,6 +128,88 @@ test("collects the submitted prompt from the current exec-wrapped ImageGen tool 
   assert.equal(evidence.eventTimestamp, output.timestamp);
 });
 
+test("accepts the current structured ImageGen output with one PNG block and an exact saved path", async (t) => {
+  const source = await fixture({ revisedPrompt: "unused legacy prompt" });
+  t.after(() => rm(source.root, { recursive: true, force: true }));
+  const submittedPrompt = "新版 Codex 结构化 ImageGen 提示词";
+  const outerCallId = "call_current_imagegen_wrapper";
+  const call = {
+    timestamp: "2026-08-12T01:02:02.000Z",
+    type: "response_item",
+    payload: {
+      type: "custom_tool_call", name: "exec", call_id: outerCallId,
+      input: `const result = await tools.image_gen__imagegen({prompt:\`${submittedPrompt}\`}); generatedImage(result);`,
+    },
+  };
+  const output = {
+    timestamp: "2026-08-12T01:02:03.000Z",
+    type: "response_item",
+    payload: {
+      type: "custom_tool_call_output", call_id: outerCallId,
+      output: [
+        { type: "input_text", text: "Script completed" },
+        { type: "input_image", image_url: "data:image/png;base64,fixture", detail: "original" },
+        { type: "input_text", text: `Generated images are saved to ${source.imagePath} by default.` },
+      ],
+    },
+  };
+  assert.equal(outputReferencesSavedPath(output.payload.output, source.imagePath), true);
+  await writeFile(source.logPath, `${JSON.stringify(call)}\n${JSON.stringify(output)}\n`);
+  const evidence = await collectImagegenPromptEvidence({
+    generatedImagePath: source.imagePath,
+    generatedImageRoot: source.generatedImageRoot,
+    sessionRoots: [source.sessionRoot],
+    claimType: "revision",
+    claimId: `img-${"a".repeat(64)}`,
+    nonce: NONCE,
+  });
+  assert.equal(evidence.revisedPrompt, submittedPrompt);
+  assert.equal(evidence.eventTimestamp, output.timestamp);
+});
+
+test("resolves a statically composed const prompt used through object shorthand", async (t) => {
+  const source = await fixture({ revisedPrompt: "unused legacy prompt" });
+  t.after(() => rm(source.root, { recursive: true, force: true }));
+  const submittedPrompt = "角色锚点：灰蓝外套\n交付：三视图";
+  const outerCallId = "call_static_const_imagegen_wrapper";
+  const call = {
+    timestamp: "2026-08-12T01:02:02.000Z",
+    type: "response_item",
+    payload: {
+      type: "custom_tool_call", name: "exec", call_id: outerCallId,
+      input: [
+        'const detail = "灰蓝外套";',
+        'const prompt = "角色锚点：" + detail + "\\n交付：三视图";',
+        "const result = await tools.image_gen__imagegen({prompt});",
+        "text(JSON.stringify(result));",
+      ].join("\n"),
+    },
+  };
+  const output = {
+    timestamp: "2026-08-12T01:02:03.000Z",
+    type: "response_item",
+    payload: {
+      type: "custom_tool_call_output", call_id: outerCallId,
+      output: [{
+        type: "input_text",
+        text: `{"image_url":"data:image/png;base64,...","output_hint":"${source.imagePath}"}`,
+      }],
+    },
+  };
+  assert.equal(submittedPromptFromExecInput(call.payload.input), submittedPrompt);
+  await writeFile(source.logPath, `${JSON.stringify(call)}\n${JSON.stringify(output)}\n`);
+  const evidence = await collectImagegenPromptEvidence({
+    generatedImagePath: source.imagePath,
+    generatedImageRoot: source.generatedImageRoot,
+    sessionRoots: [source.sessionRoot],
+    claimType: "generation",
+    claimId: "角色:CHAR-001-EP1",
+    nonce: NONCE,
+  });
+  assert.equal(evidence.revisedPrompt, submittedPrompt);
+  assert.equal(evidence.eventTimestamp, output.timestamp);
+});
+
 test("exec-wrapped evidence rejects dynamic prompts, multiple calls and unrelated outputs", () => {
   assert.equal(submittedPromptFromExecInput(
     "const x = 'dynamic'; await tools.image_gen__imagegen({prompt:`prefix ${x}`});",
@@ -135,10 +217,20 @@ test("exec-wrapped evidence rejects dynamic prompts, multiple calls and unrelate
   assert.equal(submittedPromptFromExecInput(
     "await tools.image_gen__imagegen({prompt:`one`}); await tools.image_gen__imagegen({prompt:`two`});",
   ), null);
+  assert.equal(submittedPromptFromExecInput(
+    "const prompt = buildPrompt(); await tools.image_gen__imagegen({prompt});",
+  ), null);
+  assert.equal(submittedPromptFromExecInput(
+    "let prompt = `mutable`; await tools.image_gen__imagegen({prompt});",
+  ), null);
   assert.equal(outputReferencesSavedPath(
     '{"image_url":"data:image/png;base64,...","output_hint":"saved elsewhere.png"}',
     "C:\\expected\\image.png",
   ), false);
+  assert.equal(outputReferencesSavedPath([
+    { type: "input_image", image_url: "data:image/png;base64,fixture" },
+    { type: "input_text", text: "saved elsewhere.png" },
+  ], "C:\\expected\\image.png"), false);
 });
 
 test("rejects a log event whose saved_path does not equal the supplied ImageGen result", async (t) => {

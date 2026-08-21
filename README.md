@@ -2,7 +2,9 @@
 
 KA Asset Batch 是面向剧本资产生产的 Windows 桌面软件。它把项目管理、剧本拆分、资产分析、世界观汇总、Excel 制表、提示词路由、参考图、批量队列和出图交接放在同一个窗口中；Prompt Studio 是其中的开发者工作台，不是另一套独立软件。
 
-当前版本：`1.1.1`。支持 Windows 10/11 x64。
+当前版本：`1.1.2`。支持 Windows 10/11 x64。
+
+`1.1.2` 强化外部资产表注册到生产交付的完整性：完整注册事实与队列绑定分离，修复空生产范围、ImageGen 提示词证据恢复、限额批次统计及外部资产总览，并改善图库受控状态与关闭后的键盘焦点。
 
 ## 1. 用户快速开始
 
@@ -17,7 +19,7 @@ KA Asset Batch 是面向剧本资产生产的 Windows 桌面软件。它把项�
 
 ### 1.2 安装
 
-运行 `KA-Asset-Batch-Setup-1.1.1.exe`。安装程序默认优先选择 `D:\KA Asset Batch`；没有 D 盘时使用当前用户的 LocalAppData，也可以在安装向导中改到其他有足够空间的目录。
+运行 `KA-Asset-Batch-Setup-1.1.2.exe`。安装程序默认优先选择 `D:\KA Asset Batch`；没有 D 盘时使用当前用户的 LocalAppData，也可以在安装向导中改到其他有足够空间的目录。
 
 安装包包含：
 
@@ -533,7 +535,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\packaging\build-installer.
 
 输出：
 
-- `artifacts/installer/KA-Asset-Batch-Setup-1.1.1.exe`
+- `artifacts/installer/KA-Asset-Batch-Setup-1.1.2.exe`
 - `artifacts/installer/SHA256SUMS.txt`
 - `artifacts/installer/update-manifest.json`
 
@@ -598,7 +600,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\packaging\build-installer.
 
 客户端只接受格式严格一致的稳定 Release：
 
-- Release 标签必须是 `vX.Y.Z`，例如 `v1.1.1`；不能使用草稿或 Pre-release，且新版本应作为最新稳定 Release 发布。
+- Release 标签必须是 `vX.Y.Z`，例如 `v1.1.2`；不能使用草稿或 Pre-release，且新版本应作为最新稳定 Release 发布。
 - 安装包必须精确命名为 `KA-Asset-Batch-Setup-X.Y.Z.exe`，版本须与标签一致。
 - 同一个 Release 必须包含精确命名的 `SHA256SUMS.txt` 和 `update-manifest.json`；构建脚本已经生成所需格式。
 - 发布前应同时更新根 `package.json`、`packaging/sidecar/package.json` 和桌面项目中的 `<Version>`；任意一处版本不一致时构建会直接失败。根项目与发布 Sidecar 锁定的 `@openai/codex-sdk` 版本也必须一致。

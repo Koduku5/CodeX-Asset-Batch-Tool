@@ -43,6 +43,7 @@ const makeFixture = async (context) => {
     cacheRoot,
     presetPath: join(cacheRoot, '内置提示词预设.json'),
     routingPath: join(cacheRoot, '提示词分支匹配.json'),
+    registrationPath: join(cacheRoot, '外部资产注册.json'),
     queuePath: join(cacheRoot, '出图队列.json')
   };
 };
@@ -106,6 +107,7 @@ test('external asset registration atomically deletes stale configuration before 
   assert.deepEqual(observed[0].operations.map(({ action, target }) => ({ action, target })), [
     { action: 'delete', target: fixture.presetPath },
     { action: 'delete', target: fixture.routingPath },
+    { action: 'write-json', target: fixture.registrationPath },
     { action: 'write-json', target: fixture.queuePath }
   ]);
   assert.equal(await exists(fixture.presetPath), false);
@@ -113,7 +115,15 @@ test('external asset registration atomically deletes stale configuration before 
   const queue = await readJson(fixture.queuePath);
   assert.deepEqual(queue.items, previousQueue.items);
   assert.deepEqual(queue.customState, previousQueue.customState);
-  assert.deepEqual(queue.assetRegistration, registration);
+  assert.deepEqual(await readJson(fixture.registrationPath), registration);
+  assert.deepEqual(queue.assetRegistration, {
+    version: registration.version,
+    source: registration.source,
+    filename: registration.filename,
+    sha256: registration.sha256,
+    registeredAt: registration.registeredAt,
+    assetCount: registration.assetCount
+  });
   assert.equal(queue.registrationPendingBuild, true);
   for (const staleField of [
     'validationReceipt', 'emptyDelivery', 'conditionMatching', 'apiPromptBatch', 'builtinPromptBatch'
@@ -166,7 +176,7 @@ test('registration recovers a pending transaction before reading the queue', asy
     },
     transactionalCommit: async (_cacheRoot, _kind, _values, options) => {
       assert.equal(recovered, true);
-      assert.equal(options.operations[2].value.recovered, true);
+      assert.equal(options.operations[3].value.recovered, true);
     }
   });
 
@@ -215,7 +225,11 @@ test('registration refuses to overwrite a queue changed after its read snapshot'
   const fixture = await makeFixture(context);
   const beforeQueue = { version: 4, items: [], sentinel: 'registration-read' };
   const concurrentQueue = { version: 4, items: [{ assetId: 'CONCURRENT-001' }], sentinel: 'concurrent' };
-  await writeJson(fixture.queuePath, beforeQueue);
+  const beforeRegistration = { sentinel: 'previous-registration' };
+  await Promise.all([
+    writeJson(fixture.queuePath, beforeQueue),
+    writeJson(fixture.registrationPath, beforeRegistration)
+  ]);
   const service = createService(fixture, {
     transactionalCommit: async (cacheRoot, kind, values, options) => {
       await writeJson(fixture.queuePath, concurrentQueue);
@@ -230,4 +244,5 @@ test('registration refuses to overwrite a queue changed after its read snapshot'
       && error.status === 409
   );
   assert.deepEqual(await readJson(fixture.queuePath), concurrentQueue);
+  assert.deepEqual(await readJson(fixture.registrationPath), beforeRegistration);
 });

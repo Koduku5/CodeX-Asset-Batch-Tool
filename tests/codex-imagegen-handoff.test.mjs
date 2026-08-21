@@ -254,6 +254,30 @@ test('v4 queues are rejected until the selected categories are prepared as v5', 
   );
 });
 
+test('a prepared category without matching assets reports no selected items instead of corrupt state', async (context) => {
+  const fixture = await makeFixture(context);
+  const preset = {
+    ...fixture.preset,
+    routeFingerprintsBySheet: { 道具: hex('b') },
+    enabledSheets: ['道具']
+  };
+  await Promise.all([
+    writeJson(fixture.storage.builtinPromptPreset, preset),
+    writeJson(fixture.storage.imageQueue, {
+      ...fixture.queue,
+      activeScope: { version: 1, enabledSheets: ['道具'], itemKeys: [] },
+      builtinPromptBatch: structuredClone(preset)
+    })
+  ]);
+
+  const summary = await fixture.service.getStatus({ projectId: 'project-a' });
+  assert.equal(summary.status, 'blocked');
+  assert.equal(summary.reasonCode, 'NO_SELECTED_ITEMS');
+  assert.deepEqual(summary.counts, {
+    total: 0, selected: 0, unselected: 0, pending: 0, completed: 0, failed: 0, active: 0
+  });
+});
+
 test('pending external workbook registration is a valid configuration state, not a corrupt queue', async (context) => {
   const fixture = await makeFixture(context);
   await writeJson(fixture.storage.imageQueue, {

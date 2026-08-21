@@ -28,7 +28,7 @@ import {
   queueValidationReceiptMatches,
   requireCurrentValidationReceipt
 } from '../validation_receipt.mjs';
-import { externalAssetRegistrationFromQueue } from '../image_queue_asset_source.mjs';
+import { externalAssetRegistrationBindingFromQueue } from '../image_queue_asset_source.mjs';
 
 const VIEWER_SAFE_REFERENCE_MAX_BYTES = 3 * 1024 * 1024;
 const NORMALIZER_PATH = path.resolve(
@@ -105,7 +105,7 @@ export async function loadImageJobQueueContext({
   if (queue?.registrationPendingBuild === true) {
     throw new Error('外部资产表已注册，请先重新完成出图配置并建立队列');
   }
-  const externalRegistration = externalAssetRegistrationFromQueue(queue, [
+  const externalRegistration = externalAssetRegistrationBindingFromQueue(queue, [
     '角色', '生物', '群演', '场景', '道具'
   ]);
   if (

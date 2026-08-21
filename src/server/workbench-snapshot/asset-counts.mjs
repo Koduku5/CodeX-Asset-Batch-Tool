@@ -9,6 +9,13 @@ const PROJECTION_TYPES = Object.freeze({
 const PROJECTION_PHASES = new Set(['observation', 'identity', 'visual', 'production', 'published']);
 const RUN_ID_PATTERN = /^[A-Za-z0-9._-]{1,160}$/u;
 const SHA256_PATTERN = /^[a-f0-9]{64}$/u;
+const EXTERNAL_SHEET_TYPES = Object.freeze({
+  角色: 'characters',
+  生物: 'creatures',
+  群演: 'crowds',
+  场景: 'scenes',
+  道具: 'props'
+});
 
 const isObject = (value) => value && typeof value === 'object' && !Array.isArray(value);
 const ownKeys = (value) => Object.keys(value);
@@ -135,6 +142,39 @@ export function deriveAssetCounts({
     return candidateCounts({ projection, reading, warnings }) ?? unavailable();
   }
   return formalCounts({ recordResults, worldRecords, reading });
+}
+
+export function deriveExternalAssetCounts({ queue, registration, warnings }) {
+  if (!isObject(registration)
+    || !Number.isSafeInteger(registration.assetCount)
+    || registration.assetCount < 1
+    || !Array.isArray(queue?.items)
+    || queue.items.length !== registration.assetCount) {
+    warnings.push('EXTERNAL_ASSET_COUNTS_INVALID');
+    return null;
+  }
+  const byType = Object.fromEntries(PUBLIC_TYPES.map((type) => [type, 0]));
+  const keys = new Set();
+  for (const item of queue.items) {
+    const key = typeof item?.key === 'string' ? item.key.trim() : '';
+    const type = EXTERNAL_SHEET_TYPES[item?.sheetName];
+    if (!key || keys.has(key) || !type) {
+      warnings.push('EXTERNAL_ASSET_COUNTS_INVALID');
+      return null;
+    }
+    keys.add(key);
+    byType[type] += 1;
+  }
+  return {
+    known: true,
+    mode: 'formal',
+    phase: 'published',
+    byType,
+    total: registration.assetCount,
+    worldFacts: null,
+    runId: null,
+    updatedAt: safeTimestamp(registration.registeredAt)
+  };
 }
 
 export const ASSET_COUNT_MODES = Object.freeze(['unavailable', 'candidate', 'formal', 'partial']);

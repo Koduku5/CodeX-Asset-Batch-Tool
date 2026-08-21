@@ -17,6 +17,12 @@ import {
   SHA256_PATTERN,
   isIsoDateTime,
 } from "./image-revision/constants.mjs";
+import {
+  outputReferencesSavedPath,
+  submittedPromptFromExecInput,
+} from "./imagegen-prompt-evidence/exec-wrapper.mjs";
+
+export { outputReferencesSavedPath, submittedPromptFromExecInput };
 
 export const IMAGEGEN_PROMPT_EVIDENCE_VERSION = 1;
 export const IMAGEGEN_PROMPT_EVIDENCE_KIND = "imagegen-revised-prompt-evidence";
@@ -234,82 +240,6 @@ const findSessionLogs = async (roots, sessionId) => {
   return matches;
 };
 
-const EXEC_IMAGEGEN_CALL = "tools.image_gen__imagegen";
-
-// Newer Codex builds wrap ImageGen inside a functions.exec source payload and
-// no longer emit the legacy image_generation_end/revised_prompt event.  Only a
-// single static prompt literal is accepted here; evaluating arbitrary source
-// would turn session evidence parsing into code execution.
-const decodeTemplateLiteral = (literal) => {
-  const body = literal.slice(1, -1);
-  if (body.includes("${")) {
-    throw new Error("ImageGen 工具调用使用了动态模板表达式，无法建立提示词证据");
-  }
-  let decoded = "";
-  for (let index = 0; index < body.length; index += 1) {
-    const character = body[index];
-    if (character !== "\\") {
-      decoded += character;
-      continue;
-    }
-    index += 1;
-    if (index >= body.length) throw new Error("ImageGen 工具调用的模板字符串转义无效");
-    const escaped = body[index];
-    const simpleEscapes = {
-      "`": "`", "\\": "\\", "$": "$", n: "\n", r: "\r", t: "\t",
-      b: "\b", f: "\f", v: "\v", "0": "\0",
-    };
-    if (Object.hasOwn(simpleEscapes, escaped)) {
-      decoded += simpleEscapes[escaped];
-    } else if (escaped === "\n") {
-      // JavaScript line continuation contributes no character.
-    } else if (escaped === "\r" && body[index + 1] === "\n") {
-      index += 1;
-    } else {
-      throw new Error("ImageGen 工具调用包含不受支持的模板字符串转义");
-    }
-  }
-  return decoded;
-};
-
-export const submittedPromptFromExecInput = (input) => {
-  if (typeof input !== "string") return null;
-  const callCount = input.split(EXEC_IMAGEGEN_CALL).length - 1;
-  if (callCount !== 1) return null;
-  const callStart = input.indexOf(EXEC_IMAGEGEN_CALL);
-  const source = input.slice(callStart);
-  const promptMatch = source.match(
-    /\bprompt\s*:\s*(`(?:\\[\s\S]|[^\\`])*`|"(?:\\.|[^"\\])*")/u,
-  );
-  if (!promptMatch) return null;
-  let prompt;
-  try {
-    prompt = promptMatch[1][0] === "`"
-      ? decodeTemplateLiteral(promptMatch[1])
-      : JSON.parse(promptMatch[1]);
-  } catch {
-    return null;
-  }
-  return exactString(prompt, "ImageGen 工具调用 prompt", MAX_REVISION_PROMPT_CHARS);
-};
-
-const outputText = (payload) => Array.isArray(payload?.output)
-  ? payload.output
-    .filter((item) => item?.type === "input_text" && typeof item.text === "string")
-    .map((item) => item.text)
-    .join("\n")
-  : "";
-
-export const outputReferencesSavedPath = (text, savedPath) => {
-  if (!text.includes('"output_hint"') || !text.includes('"image_url"')) return false;
-  const variants = new Set([
-    savedPath,
-    savedPath.replaceAll("\\", "/"),
-    savedPath.replaceAll("\\", "\\\\"),
-  ]);
-  return [...variants].some((candidate) => text.includes(candidate));
-};
-
 const readMatchingEvents = async ({ logs, savedPath, savedPathHints = [savedPath], callId }) => {
   const events = new Map();
   const wrappedEvents = new Map();
@@ -376,9 +306,10 @@ const readMatchingEvents = async ({ logs, savedPath, savedPathHints = [savedPath
       }
       for (const { event, payload } of pendingExecOutputs) {
         const submittedPrompt = pendingExecCalls.get(payload.call_id);
-        const text = outputText(payload);
         if (!submittedPrompt
-          || !savedPathHints.some((candidate) => outputReferencesSavedPath(text, candidate))) continue;
+          || !savedPathHints.some((candidate) => (
+            outputReferencesSavedPath(payload.output, candidate)
+          ))) continue;
         const key = JSON.stringify([event.timestamp, callId, submittedPrompt]);
         wrappedEvents.set(key, {
           eventTimestamp: event.timestamp,
