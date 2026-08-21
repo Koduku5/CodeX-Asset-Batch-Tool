@@ -32,6 +32,11 @@ export async function runBranchClassificationAction({
         emitProgress(message);
       }
     });
+    // The queue preparation may need to create and dispatch many independent
+    // branch-classification pages. Publish the real page total immediately,
+    // before the first Codex response returns, so both desktop surfaces can
+    // render a determinate 0/N progress bar instead of an indeterminate wait.
+    emitProgress(`提示词分支判断准备完成（${session.completedPageCount ?? 0}/${session.pages.length}）`);
     const pendingPages = session.pendingPages ?? session.pages;
     const pendingReferenceAnalyses = session.pendingReferenceAnalyses ?? [];
     let completedPages = session.completedPageCount ?? 0;
@@ -91,12 +96,12 @@ export async function runBranchClassificationAction({
         maxConcurrency: concurrency,
         signal,
         onConcurrencyChange: ({ concurrency: current, reason }) => emitProgress(
-          reason === 'rate-limit'
-            ? `提示词分支判断触发限流，并发已降至 ${current} 路`
-            : `提示词分支判断并发已恢复至 ${current} 路`
+          reason === 'recovery'
+            ? `提示词分支判断并发已恢复至 ${current} 路`
+            : `提示词分支判断${reason === 'runtime-startup' ? '遇到 Codex 临时启动故障' : '触发限流'}，并发已降至 ${current} 路`
         ),
-        onRetry: ({ item, attempt }) => emitProgress(
-          `提示词分支第 ${item.page} 项触发限流，正在重试（${attempt}/3）`
+        onRetry: ({ item, attempt, reason }) => emitProgress(
+          `提示词分支第 ${item.page} 项${reason === 'runtime-startup' ? '遇到 Codex 临时启动故障' : '触发限流'}，正在重试（${attempt}/3）`
         )
       });
     } else {

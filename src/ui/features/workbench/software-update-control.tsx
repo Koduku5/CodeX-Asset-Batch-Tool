@@ -176,7 +176,7 @@ export function SoftwareUpdateControl({ notify }: { notify: Notify }) {
     ? `当前 v${currentVersion ?? "未知"}，可更新到 v${latestVersion ?? "未知"}`
     : state === "ready"
       ? `v${latestVersion ?? "新版"} 已下载并通过 SHA-256 校验`
-      : "仅在点击后连接 GitHub 检查更新"
+      : "仅在点击后连接公开 Gitea Releases 检查更新"
 
   return (
     <Tooltip>

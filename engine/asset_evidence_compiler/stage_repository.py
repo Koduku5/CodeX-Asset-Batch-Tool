@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 from typing import Any, Iterable
 
+from .adjudication_prompt import build_adjudication_prompt
 from .cache_layout import AssetEnginePaths
 from .schema_cache import schema_document
 from .store import EvidenceStore
@@ -121,12 +122,12 @@ def put_stage_item(
     return {"itemId": item_id, "inputSha256": input_sha, "status": status}
 
 
-def refresh_pending_sdk_schemas(
+def refresh_pending_stage_inputs(
     store: EvidenceStore,
     run_id: str,
     stage: str,
 ) -> int:
-    """Refresh transport-only schemas for unfinished items after SDK changes."""
+    """Migrate transport projections for unfinished items without touching facts."""
 
     rows = store.connection.execute(
         "SELECT item_id, payload FROM stage_items "
@@ -139,9 +140,17 @@ def refresh_pending_sdk_schemas(
         if not isinstance(payload, dict) or not isinstance(payload.get("outputSchema"), dict):
             raise ValueError(f"Invalid pending stage payload: {stage}/{item_id}")
         projected = sdk_output_schema(payload["outputSchema"])
-        if payload.get("sdkOutputSchema") == projected:
-            continue
+        changed = payload.get("sdkOutputSchema") != projected
         payload["sdkOutputSchema"] = projected
+        if stage == "identity":
+            business_payload = payload.get("businessPayload")
+            if not isinstance(business_payload, dict):
+                raise ValueError(f"Invalid pending Identity payload: {item_id}")
+            prompt = build_adjudication_prompt(business_payload)
+            changed = changed or payload.get("prompt") != prompt
+            payload["prompt"] = prompt
+        if not changed:
+            continue
         updates.append((item_id, value_sha256(payload), canonical_json(payload)))
     if not updates:
         return 0
@@ -492,6 +501,7 @@ __all__ = [
     "receipt_attempts",
     "record_receipt_attempt",
     "read_stage_schema",
+    "refresh_pending_stage_inputs",
     "sdk_output_schema",
     "stage_descriptors",
     "stage_input_descriptors",

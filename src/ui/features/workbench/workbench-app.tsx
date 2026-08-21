@@ -27,6 +27,8 @@ import {
 import { useWorkbenchStageCardActions } from "@/features/workbench/use-workbench-stage-card-actions"
 import { useWorkbenchStageTimings } from "@/features/workbench/use-workbench-stage-timings"
 import { useWorkbenchTasks } from "@/features/workbench/use-workbench-tasks"
+import { useBuiltinGenerationRun } from "@/features/generation/progress/use-builtin-generation-run"
+import { builtinGenerationRunProgress } from "@/services/task-progress.mjs"
 
 import { galleryAdapter } from "@/features/workbench/workbench-adapters"
 import { LazyPromptStudioDrawer, PromptStudioLoadingStage } from "@/features/prompt-studio/prompt-studio-loader"
@@ -100,6 +102,9 @@ export default function App() {
     tasks,
     watchTask,
   } = useWorkbenchTasks({ activeProjectId, notify, refreshProjects, setBusyAction })
+  const builtinGenerationRun = useBuiltinGenerationRun({ projectId: activeProjectId })
+  const builtinRunProgress = builtinGenerationRunProgress(builtinGenerationRun.status)
+  const builtinGenerationActive = builtinRunProgress?.active === true
 
   const {
     activePipelineStageId,
@@ -119,6 +124,9 @@ export default function App() {
     snapshotAvailable,
     snapshotStale,
   })
+  const monitoredPipelineStageId = builtinGenerationActive ? "generation" : activePipelineStageId
+  const monitoredPipelineActuallyRunning = pipelineActuallyRunning || builtinGenerationActive
+  const monitoredProjectBusy = projectBusy || builtinGenerationActive
 
   const {
     getProjectStageTimings,
@@ -170,7 +178,7 @@ export default function App() {
     activeTask,
     getProjectStageTimings,
     notify,
-    projectBusy,
+    projectBusy: monitoredProjectBusy,
     recordProjectTask,
     resetProjectStageTimings,
     setBusyAction,
@@ -208,8 +216,9 @@ export default function App() {
     snapshot,
     activeProject,
     activeTask,
-    pipelineActuallyRunning,
-    activePipelineStageId,
+    builtinGenerationRun: builtinGenerationRun.status,
+    pipelineActuallyRunning: monitoredPipelineActuallyRunning,
+    activePipelineStageId: monitoredPipelineStageId,
     rawPipelinePhase,
     snapshotAvailable,
     snapshotStale,
@@ -223,10 +232,10 @@ export default function App() {
       promptedPendingStates.current.delete(activeProjectId)
       return
     }
-    if (!pendingAssetsReady || projectBusy || promptedPendingStates.current.has(activeProjectId)) return
+    if (!pendingAssetsReady || monitoredProjectBusy || promptedPendingStates.current.has(activeProjectId)) return
     promptedPendingStates.current.add(activeProjectId)
     setPendingAssetDialogOpen(true)
-  }, [activeProjectId, drawerOpen, pendingAssetCount, pendingAssetsReady, projectBusy])
+  }, [activeProjectId, drawerOpen, pendingAssetCount, pendingAssetsReady, monitoredProjectBusy])
 
   const promptStudioClassName = cn("prompt-studio-stage fixed right-3 bottom-3 z-40 rounded-2xl border shadow-overlay", "top-10 left-12 sm:top-14 sm:left-56 lg:left-60", !drawerOpen && "pointer-events-none")
 
@@ -247,7 +256,6 @@ export default function App() {
             stageTimingDisplay={stageTimingDisplay}
             motionMode={motionMode}
             resolvedTheme={resolvedTheme}
-            notify={notify}
             toggleMotion={toggleMotion}
             toggleTheme={toggleTheme}
           />
@@ -262,6 +270,7 @@ export default function App() {
                     authorizing={codexAuthorizing}
                     authorize={() => void authorizeCodex()}
                     check={() => void checkCodexStatus()}
+                    notify={notify}
                     runtimeConfig={codexRuntimeConfig}
                     runtimeConfigLocked={codexRuntimeConfigLocked}
                     runtimeConfigSaving={codexRuntimeConfigSaving}
@@ -283,7 +292,7 @@ export default function App() {
                 <WorkbenchProjectPanel
                   studio={{
                     activeProject,
-                  projectBusy,
+                  projectBusy: monitoredProjectBusy,
                   activeProjectId,
                   activeProjectIsIsolated,
                   busyAction,
@@ -307,11 +316,11 @@ export default function App() {
               <WorkbenchPipelineOverview
                 studio={{
                   activeProjectAvailable: Boolean(activeProject),
-                  projectBusy,
+                  projectBusy: monitoredProjectBusy,
                   pauseTaskAllowed,
                   activeProjectId,
-                  pipelineActuallyRunning,
-                  activePipelineStageId,
+                  pipelineActuallyRunning: monitoredPipelineActuallyRunning,
+                  activePipelineStageId: monitoredPipelineStageId,
                   busyAction,
                   currentStageLabel,
                   displayPipelineStages,
@@ -375,7 +384,7 @@ export default function App() {
                     visibleTask?.status === "failed"
                     && startTaskAction
                     && startTaskAllowed
-                    && !projectBusy
+                    && !monitoredProjectBusy
                     && !pendingAssetsReady
                   ),
                   retryBusy: Boolean(startTaskAction && busyAction === startTaskAction),

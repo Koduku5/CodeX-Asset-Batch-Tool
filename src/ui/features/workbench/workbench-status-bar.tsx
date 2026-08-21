@@ -50,7 +50,6 @@ export function WorkbenchStatusBar({
   stageTimingDisplay,
   motionMode,
   resolvedTheme,
-  notify,
   toggleMotion,
   toggleTheme,
 }: {
@@ -63,7 +62,6 @@ export function WorkbenchStatusBar({
   stageTimingDisplay: StageTimingDisplay
   motionMode: "full" | "reduced"
   resolvedTheme: string | undefined
-  notify: (message: string, tone?: ToastState["tone"]) => void
   toggleMotion: () => void
   toggleTheme: () => void
 }) {
@@ -81,7 +79,6 @@ export function WorkbenchStatusBar({
         <span className="hidden shrink-0 xl:inline">刷新 {formatTime(observedAt ?? summary.observedAt)}</span>
         <span className="hidden shrink-0 xl:inline">提示词库 正式注册表</span>
       </div>
-      <SoftwareUpdateControl notify={notify} />
       <Tooltip><TooltipTrigger asChild><Button variant="ghost" size="icon-sm" onClick={toggleMotion} aria-label={motionMode === "full" ? "减少界面动效" : "开启动效"}><Sparkles className={cn(motionMode === "reduced" && "opacity-40")} /></Button></TooltipTrigger><TooltipContent>{motionMode === "full" ? "当前：标准动效" : "当前：减少动效"}</TooltipContent></Tooltip>
       <Tooltip><TooltipTrigger asChild><Button variant="ghost" size="icon-sm" onClick={toggleTheme} aria-label="切换主题">{resolvedTheme === "dark" ? <Sun /> : <Moon />}</Button></TooltipTrigger><TooltipContent>切换明暗主题</TooltipContent></Tooltip>
     </header>
@@ -92,6 +89,7 @@ export function CodexStatusCard({
   checking,
   connected,
   message,
+  notify,
   authorizing,
   authorize,
   check,
@@ -103,6 +101,7 @@ export function CodexStatusCard({
   checking: boolean
   connected: boolean
   message: string | undefined
+  notify: (message: string, tone?: ToastState["tone"]) => void
   authorizing: boolean
   authorize: () => void
   check: () => void
@@ -152,6 +151,7 @@ export function CodexStatusCard({
           </div>
           </div>
           <div className="flex shrink-0 items-center">
+          <SoftwareUpdateControl notify={notify} />
           <Tooltip>
             <TooltipTrigger asChild>
               <Button className="size-7" variant="ghost" size="icon-sm" onClick={check} disabled={checking} aria-label={connected ? "重新检测 Codex SDK" : "检测 Codex SDK 连接"}>

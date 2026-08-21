@@ -7,8 +7,19 @@ import test from 'node:test';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 
-import { canonicalSha256, sha256 } from '../engine/scripts/lib/pipeline_runtime.mjs';
+import {
+  canonicalSha256,
+  getBuiltinCatalogFingerprint,
+  makeBuiltinRouteFingerprintsBySheet,
+  sha256,
+} from '../engine/scripts/lib/pipeline_runtime.mjs';
+import {
+  loadPromptCatalogSync,
+  resolvePromptTemplate,
+} from '../engine/scripts/lib/prompt_catalog.mjs';
+import { screenplayStoragePaths } from '../engine/scripts/lib/project-storage-layout.mjs';
 import { fixedValidationInputPaths } from '../engine/scripts/lib/workbook/validation-inputs.mjs';
+import { validateQueue } from '../src/server/codex-imagegen-handoff/contracts.mjs';
 
 const run = promisify(execFile);
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -18,6 +29,37 @@ const imageAssets = path.join(root, 'engine', 'assets', '图片生成');
 const sheets = ['角色', '生物', '群演', '场景', '道具'];
 
 const writeJson = (target, value) => writeFile(target, `${JSON.stringify(value, null, 2)}\n`, 'utf8');
+
+const makeBuiltinBatch = () => {
+  const catalog = loadPromptCatalogSync();
+  const characterTemplate = resolvePromptTemplate(catalog, {
+    style: 'anime', asset: 'character', referenceMode: 'none', referenceCount: 0
+  });
+  const referencesBySheet = Object.fromEntries(sheets.map((sheet) => [sheet, []]));
+  const referenceModeBySheet = Object.fromEntries(sheets.map((sheet) => [sheet, 'style']));
+  const promptOverridesBySheet = Object.fromEntries(sheets.map((sheet) => [sheet, {
+    routeMode: 'default',
+    promptText: sheet === '角色'
+      ? characterTemplate.promptFields
+        .map(({ label, value }) => `${label}:${value ? ` ${value}` : ''}`)
+        .join('\n')
+      : ''
+  }]));
+  const batch = {
+    version: 6,
+    catalogFingerprint: getBuiltinCatalogFingerprint(),
+    routeFingerprintsBySheet: {},
+    confirmedAt: '2026-08-21T00:00:00.000Z',
+    styleId: 'anime',
+    generationLimit: 5,
+    enabledSheets: ['角色'],
+    referencesBySheet,
+    referenceModeBySheet,
+    promptOverridesBySheet
+  };
+  batch.routeFingerprintsBySheet = makeBuiltinRouteFingerprintsBySheet(batch);
+  return batch;
+};
 
 const writeValidationReceipt = async (project) => {
   const screenplayRoot = path.join(project, 'cache', 'screenplay');
@@ -119,6 +161,24 @@ test('image queue reads cumulative JSON directly and sorts by first requirement 
     assert.equal(queue.apiPromptBatch.version, 2);
     assert.equal(queue.validationReceipt.snapshotFingerprint, validationReceipt.snapshotFingerprint);
     assert.equal(Object.hasOwn(queue.apiPromptBatch, 'sourceWorkbookFingerprint'), false);
+
+    const storage = screenplayStoragePaths(cache);
+    const builtinBatch = makeBuiltinBatch();
+    await writeJson(storage.builtinPromptPreset, builtinBatch);
+    await run(process.execPath, [queueBuilder, project, '--api-prompts-env'], {
+      env: queueEnvironment,
+      windowsHide: true
+    });
+    const candidateQueue = JSON.parse(await readFile(storage.imageQueue, 'utf8'));
+    assert.equal(candidateQueue.version, 4);
+    assert.deepEqual(candidateQueue.builtinPromptBatch, builtinBatch);
+    assert.equal(Object.hasOwn(candidateQueue, 'activeScope'), false);
+    assert.equal(candidateQueue.items.some((item) => Object.hasOwn(item, 'builtinRequest')), false);
+    assert.equal(validateQueue(candidateQueue).version, 4);
+
+    await rm(storage.builtinPromptPreset, { force: true });
+    delete candidateQueue.builtinPromptBatch;
+    await writeJson(storage.imageQueue, candidateQueue);
 
     await writeJson(path.join(records, '角色记录.json'), []);
     await assert.rejects(

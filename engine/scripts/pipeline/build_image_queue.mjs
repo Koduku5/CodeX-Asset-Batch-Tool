@@ -312,7 +312,10 @@ try {
     skillRoot,
   });
   const builtAt = new Date().toISOString();
-  const activeScope = selectedBuiltinBatch
+  // A selected batch is configuration; only condition matching finalizes the
+  // per-item ImageGen requests required by the worker-visible v5 contract.
+  const finalizedBuiltinQueue = Boolean(selectedBuiltinBatch && conditionMatching);
+  const activeScope = finalizedBuiltinQueue
     ? {
         version: 1,
         enabledSheets: [...selectedBuiltinBatch.enabledSheets],
@@ -322,7 +325,7 @@ try {
       }
     : null;
   const queue = {
-    version: selectedBuiltinBatch ? 5 : 4,
+    version: finalizedBuiltinQueue ? 5 : 4,
     builtAt,
     routingConfig: path.relative(skillRoot, routesPath).split(path.sep).join("/"),
     routingFingerprint,
@@ -363,6 +366,8 @@ try {
   if (apiPromptBatch) queue.apiPromptBatch = apiPromptBatch;
   if (selectedBuiltinBatch) {
     queue.builtinPromptBatch = selectedBuiltinBatch;
+  }
+  if (finalizedBuiltinQueue) {
     queue.activeScope = activeScope;
   }
 

@@ -9,6 +9,11 @@ import {
   deriveVisibleWorkbenchTask,
   deriveWorkbenchExecutionState,
 } from "@/services/workbench-execution-state.mjs"
+import {
+  builtinGenerationRunMessage,
+  builtinGenerationRunProgress,
+  deriveTaskProgress,
+} from "@/services/task-progress.mjs"
 
 export { deriveVisibleWorkbenchTask }
 
@@ -115,6 +120,7 @@ export function derivePipelinePresentation({
   snapshot,
   activeProject,
   activeTask,
+  builtinGenerationRun,
   pipelineActuallyRunning,
   activePipelineStageId,
   rawPipelinePhase,
@@ -124,6 +130,7 @@ export function derivePipelinePresentation({
   snapshot: JsonRecord | null
   activeProject: ProjectCard | null
   activeTask: JsonRecord | null
+  builtinGenerationRun: JsonRecord | null
   pipelineActuallyRunning: boolean
   activePipelineStageId: string | null | undefined
   rawPipelinePhase: string
@@ -156,10 +163,33 @@ export function derivePipelinePresentation({
   const startTaskIntent: "start" | "resume" | "none" = ["start", "resume", "none"].includes(String(pipelineControl?.intent))
     ? pipelineControl.intent
     : "none"
+  const builtinProgress = builtinGenerationRunProgress(builtinGenerationRun)
+  const classificationTaskProgress = builtinProgress?.phase === "classifying"
+    && activeTask?.action === "classify-prompt-branches"
+    ? deriveTaskProgress(activeTask)
+    : null
   const displayPipelineStages = pipelineStages.map((stage: JsonRecord) => {
     if (pipelineActuallyRunning && activePipelineStageId === stage.id) return { ...stage, state: "active" }
     if (!pipelineActuallyRunning && activeTask?.status === "paused" && stage.state === "active") return { ...stage, state: "warning" }
     if (!pipelineActuallyRunning && stage.state === "active") return { ...stage, state: "waiting" }
+    return stage
+  }).map((stage: JsonRecord) => {
+    if (stage.id !== "generation") return stage
+    if (builtinProgress?.phase === "completed") return { ...stage, state: "complete", progress: { mode: "determinate", done: 1, total: 1 } }
+    if (classificationTaskProgress !== null && classificationTaskProgress.total !== null) {
+      const { done, total } = classificationTaskProgress
+      return {
+        ...stage,
+        progress: {
+          mode: "determinate",
+          done: done ?? 0,
+          total,
+        },
+      }
+    }
+    if (builtinProgress && builtinProgress.total !== null) {
+      return { ...stage, progress: { mode: "determinate", done: builtinProgress.done, total: builtinProgress.total } }
+    }
     return stage
   })
   const currentPipelinePhase = activePipelineStageId ?? rawPipelinePhase
@@ -172,7 +202,12 @@ export function derivePipelinePresentation({
   const parallelAnalysisLabel = currentPipelinePhase === "analysis"
     ? readableParallelAnalysis(analysisStage?.analysisDetail)
     : null
-  const currentStageLabel = pendingAssetsReady && !pipelineActuallyRunning
+  const builtinStageMessage = classificationTaskProgress?.message
+    ?? (builtinProgress && (builtinProgress.active || builtinProgress.phase === "completed")
+      ? builtinGenerationRunMessage(builtinGenerationRun)
+      : null)
+  const currentStageLabel = builtinStageMessage
+    ?? (pendingAssetsReady && !pipelineActuallyRunning
     ? "等待人工确认"
     : activeTask?.status === "paused" && !pipelineActuallyRunning
       ? parallelAnalysisLabel ? `${parallelAnalysisLabel}（已暂停）` : "流水线已暂停"
@@ -190,7 +225,7 @@ export function derivePipelinePresentation({
             ? parallelAnalysisLabel
             : currentPipelinePhase === "analysis" && currentAnalysisEpisode !== null
             ? `剧本分析 - 第 ${currentAnalysisEpisode} 集分析中`
-            : CURRENT_STAGE_LABELS[currentPipelinePhase] ?? `${PHASE_LABELS[currentPipelinePhase] ?? "流水线"}中`
+            : CURRENT_STAGE_LABELS[currentPipelinePhase] ?? `${PHASE_LABELS[currentPipelinePhase] ?? "流水线"}中`)
   const visualSpecsStage = pipelineStages.find((stage: JsonRecord) => stage.id === "asset-visual-specs")
   const visualSpecsTask = snapshot?.pipeline?.currentTask?.scope === "asset-visual-specs"
     ? snapshot.pipeline.currentTask
@@ -200,7 +235,9 @@ export function derivePipelinePresentation({
   const screenplaySource = snapshot?.screenplay?.label
     ?? snapshot?.screenplay?.filename
     ?? "尚未导入剧本"
-  const completedStageCount = displayPipelineStages.filter((stage: JsonRecord) => stage.state === "complete").length
+  const completedStageCount = displayPipelineStages.filter((stage: JsonRecord) => (
+    ["complete", "registered", "skipped"].includes(String(stage.state))
+  )).length
   const activePipelineStage = displayPipelineStages.find((stage: JsonRecord) => stage.state === "active")
   const activeStageProgress = activePipelineStage?.progress?.mode === "determinate"
     ? percent(activePipelineStage.progress.done, activePipelineStage.progress.total)

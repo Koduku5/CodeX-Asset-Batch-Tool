@@ -4,6 +4,26 @@ export const isRateLimitError = (error) => error?.code === 'CODEX_RATE_LIMITED'
   || /(?:\b429\b|rate[ _-]?limit|too many requests|requests per minute|tokens per minute)/iu
     .test(String(error?.message ?? error?.cause?.message ?? ''));
 
+const errorChainText = (error) => {
+  const messages = [];
+  let current = error;
+  for (let depth = 0; current && depth < 4; depth += 1) {
+    if (typeof current.message === 'string') messages.push(current.message);
+    current = current.cause;
+  }
+  return messages.join('\n');
+};
+
+export const isTransientCodexStartupError = (error) => error?.code === 'CODEX_AGENT_FAILED'
+  && /codex_models_manager::manager[\s\S]*failed to refresh available models:[\s\S]*timeout waiting for child process to exit/iu
+    .test(errorChainText(error));
+
+const adaptiveRetryReason = (error) => {
+  if (isRateLimitError(error)) return 'rate-limit';
+  if (isTransientCodexStartupError(error)) return 'runtime-startup';
+  return null;
+};
+
 const delay = (milliseconds, signal) => new Promise((resolve, reject) => {
   if (signal?.aborted) {
     reject(signal.reason ?? new Error('aborted'));
@@ -90,7 +110,8 @@ export async function runAdaptivePool(items, worker, {
           }
         }).catch(async (error) => {
           if (fatalError || settled) return;
-          if (!isRateLimitError(error) || task.attempt >= retryLimit) {
+          const retryReason = adaptiveRetryReason(error);
+          if (!retryReason || task.attempt >= retryLimit) {
             fail(error);
             return;
           }
@@ -101,9 +122,15 @@ export async function runAdaptivePool(items, worker, {
           successesSinceLimitChange = 0;
           if (reduced < limit) {
             limit = reduced;
-            onConcurrencyChange({ concurrency: limit, reason: 'rate-limit' });
+            onConcurrencyChange({ concurrency: limit, reason: retryReason });
           }
-          onRetry({ item: task.item, attempt: task.attempt, concurrency: limit, error });
+          onRetry({
+            item: task.item,
+            attempt: task.attempt,
+            concurrency: limit,
+            reason: retryReason,
+            error
+          });
           try {
             const exponential = baseBackoffMs * (2 ** (task.attempt - 1));
             const jitter = baseBackoffMs > 0 ? Math.floor(Math.random() * baseBackoffMs) : 0;

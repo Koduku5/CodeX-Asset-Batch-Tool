@@ -98,6 +98,47 @@ test('adaptive pool fails after the bounded retry count', async () => {
   );
 });
 
+test('adaptive pool retries only the identified Codex model-refresh startup timeout', async () => {
+  let attempts = 0;
+  const retries = [];
+  const changes = [];
+  const result = await runAdaptivePool(['RC-0025'], async (value) => {
+    attempts += 1;
+    if (attempts === 1) {
+      const cause = new Error(
+        'codex_models_manager::manager: failed to refresh available models: timeout waiting for child process to exit'
+      );
+      const error = new Error('Codex Agent 执行失败', { cause });
+      error.code = 'CODEX_AGENT_FAILED';
+      throw error;
+    }
+    return value;
+  }, {
+    maxConcurrency: 6,
+    baseBackoffMs: 0,
+    onRetry: (event) => retries.push(event.reason),
+    onConcurrencyChange: (event) => changes.push(event)
+  });
+  assert.deepEqual(result, ['RC-0025']);
+  assert.equal(attempts, 2);
+  assert.deepEqual(retries, ['runtime-startup']);
+  assert.deepEqual(changes, [{ concurrency: 3, reason: 'runtime-startup' }]);
+});
+
+test('adaptive pool does not retry an unrelated Codex Agent failure', async () => {
+  let attempts = 0;
+  await assert.rejects(
+    runAdaptivePool(['RC-0025'], async () => {
+      attempts += 1;
+      const error = new Error('Codex Agent returned an invalid receipt');
+      error.code = 'CODEX_AGENT_FAILED';
+      throw error;
+    }, { maxConcurrency: 6, baseBackoffMs: 0 }),
+    /invalid receipt/u
+  );
+  assert.equal(attempts, 1);
+});
+
 test('adaptive pool waits for already active work before surfacing a fatal error', async () => {
   const completed = [];
   await assert.rejects(

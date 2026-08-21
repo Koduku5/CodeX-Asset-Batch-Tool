@@ -18,6 +18,7 @@ import {
   type JsonRecord,
   type ToastState,
 } from "@/features/workbench/workbench-types"
+import { taskRequiresApplicationUpdate } from "@/services/task-runtime-compatibility.mjs"
 
 type Notify = (message: string, tone?: ToastState["tone"]) => void
 
@@ -91,7 +92,9 @@ export function useWorkbenchTasks({
       const current = result.task
       if (current.status === "succeeded") notify("任务已完成", "good")
       else if (current.status === "paused") notify("任务已暂停，可以重新开始流水线", "warning")
-      else notify(`任务执行失败：${taskFailureSummary(current)}`, "error")
+      else if (taskRequiresApplicationUpdate(current)) {
+        notify("内置 Codex 版本过低，请返回监听页，在 Codex SDK 授权状态卡点击“检查更新”后继续任务。", "error")
+      } else notify(`任务执行失败：${taskFailureSummary(current)}`, "error")
       await refreshProjects(true)
     } catch (error) {
       notify(safeMessage(error, "任务状态跟踪中断，请刷新后重试"), "error")
@@ -146,20 +149,38 @@ export function useWorkbenchTasks({
   React.useEffect(() => {
     if (!activeProjectId) return
     let cancelled = false
-    const requestRevision = taskRevisionByProject.current.get(activeProjectId) ?? 0
-    void controlAdapter.listTasks({ projectId: activeProjectId }).then(({ tasks: projectTasks }) => {
-      if (cancelled || (taskRevisionByProject.current.get(activeProjectId) ?? 0) !== requestRevision) return
-      const latest = projectTasks.at(-1) ?? null
-      if (latest) {
-        const accepted = recordProjectTask(activeProjectId, latest)
-        if (accepted && ACTIVE_TASK_STATUSES.has(String(latest.status))) void watchTask(activeProjectId, latest)
-      } else {
-        removeProjectTask(activeProjectId)
+    let retryTimer: ReturnType<typeof setTimeout> | null = null
+    let warned = false
+    const discoverTasks = async () => {
+      try {
+        const { tasks: projectTasks } = await controlAdapter.listTasks({ projectId: activeProjectId })
+        if (cancelled) return
+        const latest = projectTasks.at(-1) ?? null
+        if (latest) {
+          const accepted = recordProjectTask(activeProjectId, latest)
+          if (accepted && ACTIVE_TASK_STATUSES.has(String(latest.status))) void watchTask(activeProjectId, latest)
+        } else {
+          removeProjectTask(activeProjectId)
+        }
+        warned = false
+      } catch (error) {
+        if (!cancelled && !warned) {
+          warned = true
+          notify(safeMessage(error, "任务历史恢复失败"), "warning")
+        }
+      } finally {
+        // Built-in ImageGen can create its classification/build task in the
+        // sidecar after this screen has already mounted. Keep discovering the
+        // newest task so that server-owned work receives the same live log and
+        // progress subscription as a task started from this page.
+        if (!cancelled) retryTimer = setTimeout(() => { void discoverTasks() }, 1_500)
       }
-    }).catch((error) => {
-      if (!cancelled) notify(safeMessage(error, "任务历史恢复失败"), "warning")
-    })
-    return () => { cancelled = true }
+    }
+    void discoverTasks()
+    return () => {
+      cancelled = true
+      if (retryTimer !== null) clearTimeout(retryTimer)
+    }
   }, [activeProjectId, notify, recordProjectTask, removeProjectTask, watchTask])
 
   React.useEffect(() => {

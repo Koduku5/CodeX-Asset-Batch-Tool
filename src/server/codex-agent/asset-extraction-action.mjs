@@ -30,13 +30,15 @@ const poolOptions = ({
   signal,
   onConcurrencyChange: ({ concurrency: current, reason }) => {
     adaptiveState.current = current;
-    emitProgress(reason === 'rate-limit'
-      ? `${phase}遇到速率限制，自动降为 ${current} 路并发`
-      : `${phase}连续成功，恢复为 ${current} 路并发`);
+    emitProgress(reason === 'recovery'
+      ? `${phase}连续成功，恢复为 ${current} 路并发`
+      : `${phase}${reason === 'runtime-startup' ? '遇到 Codex 临时启动故障' : '遇到速率限制'}，自动降为 ${current} 路并发`);
   },
   onRetry: (event) => {
     recordRetry?.(event);
-    emitProgress(`${phase}网络或限流重试（${event.attempt}/3）`);
+    emitProgress(`${phase}${event.reason === 'runtime-startup'
+      ? 'Codex 临时启动故障自动重试'
+      : '网络或限流重试'}（${event.attempt}/3）`);
   }
 });
 
@@ -275,6 +277,15 @@ export async function runAssetExtractionAction({
             ]));
           }
         }, `${phase} ${descriptor.itemId}`);
+      } catch (error) {
+        const code = typeof error?.code === 'string' && error.code
+          ? error.code
+          : 'CODEX_AGENT_FAILED';
+        throw workerError(
+          code,
+          `${phase} ${descriptor.itemId} 执行失败：${error instanceof Error ? error.message : String(error)}`,
+          error
+        );
       } finally {
         telemetry.agentSeconds += Math.max(0, (performance.now() - attemptStarted) / 1000);
         addAttemptUsage(telemetry, usage);
@@ -384,8 +395,10 @@ export async function runAssetExtractionAction({
       signal,
       emitProgress,
       phase,
-      recordRetry: ({ item, error }) => {
-        const reason = typeof error?.code === 'string' && error.code
+      recordRetry: ({ item, error, reason: retryReason }) => {
+        const reason = retryReason === 'runtime-startup'
+          ? 'CODEX_RUNTIME_STARTUP_TRANSIENT'
+          : typeof error?.code === 'string' && error.code
           ? error.code
           : 'CODEX_RATE_LIMITED';
         recordItemRetry(item.itemId, reason);

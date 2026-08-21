@@ -16,6 +16,8 @@ function Resolve-ReleaseVersion {
     $sidecarPackage = Get-Content -LiteralPath $sidecarPackagePath -Raw -Encoding UTF8 | ConvertFrom-Json
     $packageVersion = [string]$package.version
     $sidecarVersion = [string]$sidecarPackage.version
+    $packageCodexSdkVersion = [string]$package.dependencies.'@openai/codex-sdk'
+    $sidecarCodexSdkVersion = [string]$sidecarPackage.dependencies.'@openai/codex-sdk'
     if ([string]::IsNullOrWhiteSpace($packageVersion)) {
         throw "Root package.json does not declare a version: $packagePath"
     }
@@ -24,6 +26,11 @@ function Resolve-ReleaseVersion {
     }
     if ([string]::IsNullOrWhiteSpace($sidecarVersion)) {
         throw "Sidecar package.json does not declare a version: $sidecarPackagePath"
+    }
+    if ([string]::IsNullOrWhiteSpace($packageCodexSdkVersion) -or
+        [string]::IsNullOrWhiteSpace($sidecarCodexSdkVersion) -or
+        -not [string]::Equals($packageCodexSdkVersion, $sidecarCodexSdkVersion, [System.StringComparison]::Ordinal)) {
+        throw "Codex SDK version mismatch: package.json=$packageCodexSdkVersion, sidecar package.json=$sidecarCodexSdkVersion"
     }
 
     [xml]$desktopProject = Get-Content -LiteralPath $desktopProjectPath -Raw -Encoding UTF8

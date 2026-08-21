@@ -33,8 +33,8 @@ test('release version contract requires root, sidecar and desktop versions to ma
   context.after(() => rm(fixture, { recursive: true, force: true }));
   await mkdir(path.join(fixture, 'packaging', 'sidecar'), { recursive: true });
   await mkdir(path.join(fixture, 'desktop', 'PromptStudio.Desktop'), { recursive: true });
-  await writeFile(path.join(fixture, 'package.json'), '{"version":"2.3.4"}\n', 'utf8');
-  await writeFile(path.join(fixture, 'packaging', 'sidecar', 'package.json'), '{"version":"2.3.4"}\n', 'utf8');
+  await writeFile(path.join(fixture, 'package.json'), '{"version":"2.3.4","dependencies":{"@openai/codex-sdk":"0.149.0"}}\n', 'utf8');
+  await writeFile(path.join(fixture, 'packaging', 'sidecar', 'package.json'), '{"version":"2.3.4","dependencies":{"@openai/codex-sdk":"0.149.0"}}\n', 'utf8');
   await writeFile(path.join(fixture, 'desktop', 'PromptStudio.Desktop', 'PromptStudio.Desktop.csproj'), '<Project><PropertyGroup><Version>2.3.4</Version></PropertyGroup></Project>\n', 'utf8');
   await writeFile(
     path.join(fixture, 'README.md'),
@@ -46,17 +46,28 @@ test('release version contract requires root, sidecar and desktop versions to ma
   assert.equal(matching.code, 0, matching.stderr);
   assert.equal(matching.stdout.trim(), '2.3.4');
 
-  await writeFile(path.join(fixture, 'packaging', 'sidecar', 'package.json'), '{"version":"2.3.5"}\n', 'utf8');
+  await writeFile(path.join(fixture, 'packaging', 'sidecar', 'package.json'), '{"version":"2.3.5","dependencies":{"@openai/codex-sdk":"0.149.0"}}\n', 'utf8');
   const mismatch = await resolveReleaseVersion(fixture);
   assert.notEqual(mismatch.code, 0);
   assert.match(`${mismatch.stdout}\n${mismatch.stderr}`, /sidecar package\.json=2\.3\.5/u);
+
+  await writeFile(path.join(fixture, 'packaging', 'sidecar', 'package.json'), '{"version":"2.3.4","dependencies":{"@openai/codex-sdk":"0.148.0"}}\n', 'utf8');
+  const runtimeMismatch = await resolveReleaseVersion(fixture);
+  assert.notEqual(runtimeMismatch.code, 0);
+  assert.match(`${runtimeMismatch.stdout}\n${runtimeMismatch.stderr}`, /Codex SDK version mismatch/u);
 });
 
 test('release build is self-contained and installs only production dependencies', async () => {
   const release = await read('packaging/build-release.ps1');
+  const rootPackage = JSON.parse(await read('package.json'));
   const sidecar = JSON.parse(await read('packaging/sidecar/package.json'));
   const runtimeContract = JSON.parse(await read('packaging/runtime-contract.json'));
 
+  assert.equal(
+    sidecar.dependencies['@openai/codex-sdk'],
+    rootPackage.dependencies['@openai/codex-sdk'],
+    'release Sidecar must bundle the same Codex SDK version verified by the source tree'
+  );
   assert.match(release, /'publish',[\s\S]*'--self-contained', 'true'/u);
   assert.match(release, /\$npmCiArgs = @\('ci', '--omit=dev'/u);
   assert.match(release, /\$dotnetRestoreArgs = @\([\s\S]*'restore',[\s\S]*'-r', 'win-x64',[\s\S]*'--ignore-failed-sources'/u);
@@ -84,6 +95,7 @@ test('release build is self-contained and installs only production dependencies'
   ]);
   assert.match(release, /runtime-manifest\.json/u);
   assert.match(release, /Release builds require a clean Git working tree/u);
+  assert.match(release, /Release source changed during the build; the staged Payload has been discarded/u);
   assert.match(release, /\.release-staging-/u);
   assert.match(release, /\.release-previous-/u);
   assert.match(
@@ -256,7 +268,38 @@ test('installer build verifies prerequisites and emits a checksum', async () => 
   assert.match(build, /SHA256SUMS\.txt/u);
   assert.match(build, /update-manifest\.json/u);
   assert.match(build, /-NodeRuntimeRoot \$NodeRuntimeRoot -PythonRuntimeRoot \$PythonRuntimeRoot -NodeModulesRoot \$NodeModulesRoot/u);
-  assert.match(build, /-Offline:\$Offline -AllowDirty:\$AllowDirty/u);
+  assert.match(build, /Installer builds cannot use -AllowDirty/u);
+  assert.doesNotMatch(build, /-Offline:\$Offline -AllowDirty:\$AllowDirty/u);
+  assert.match(build, /Assert-ReleasePayload -ReleaseRoot \$releaseRoot -ExpectedVersion \$Version -SourceRoot \$sourceRoot -RequireCleanSourceMatch/u);
+  assert.ok(
+    build.indexOf('Assert-ReleasePayload -ReleaseRoot $releaseRoot') < build.indexOf('& $iscc'),
+    'installer must verify the exact Release Payload before Inno Setup consumes it'
+  );
+});
+
+test('packaged debug launches the exact installer payload with isolated state', async () => {
+  const [launcher, verifier, rootPackage] = await Promise.all([
+    read('packaging/run-packaged-debug.ps1'),
+    read('packaging/verify-release.ps1'),
+    read('package.json').then(JSON.parse)
+  ]);
+
+  assert.equal(
+    rootPackage.scripts['debug:packaged'],
+    'powershell -NoProfile -ExecutionPolicy Bypass -File ./packaging/run-packaged-debug.ps1'
+  );
+  assert.match(launcher, /Assert-ReleasePayload -ReleaseRoot \$ReleaseRoot -SourceRoot \$sourceRoot -RequireCleanSourceMatch/u);
+  assert.match(launcher, /KA_PROMPT_STUDIO_DATA_ROOT/u);
+  assert.match(launcher, /debug-data\\packaged/u);
+  assert.match(launcher, /KA_PROMPT_STUDIO_DEVTOOLS/u);
+  assert.match(launcher, /& \$executable/u);
+  assert.match(launcher, /artifactsRoot 'release\\KA-Asset-Batch'/u);
+  assert.doesNotMatch(launcher, /build-release\.ps1|dotnet|npm\.cmd/u);
+  assert.match(verifier, /Get-FileHash -LiteralPath \$filePath -Algorithm SHA256/u);
+  assert.match(verifier, /Release Payload contains files? outside the manifest/u);
+  assert.match(verifier, /release-manifest\.json/u);
+  assert.match(verifier, /Current source is dirty/u);
+  assert.match(verifier, /does not match Release Payload revision/u);
 });
 
 test('desktop release injects and wrappers prioritize the explicit runtime contract', async () => {

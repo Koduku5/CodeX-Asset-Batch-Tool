@@ -1,12 +1,14 @@
 const ACTION_LABELS = Object.freeze({
   'classify-prompt-branches': '判断提示词分支并建立最终队列',
   'build-builtin-queue': '建立内置出图队列',
+  'builtin-generation': '内置 ImageGen 自动任务',
   'validate-and-build-workbook': '校验并建立资产表',
 });
 
 const ACTION_STAGE_LABELS = Object.freeze({
   'classify-prompt-branches': '提示词分支任务',
   'build-builtin-queue': '内置出图队列',
+  'builtin-generation': '内置出图任务',
   'validate-and-build-workbook': '资产表任务',
 });
 
@@ -44,7 +46,7 @@ const countFromLine = (line) => {
 
 const phaseForLine = (line, action) => {
   if (/无分支的基础队列|基础队列候选/u.test(line)) return '建立基础队列';
-  if (/正在判断提示词分支|提示词分支判断已|触发限流/u.test(line)) return '判断提示词分支';
+  if (/正在判断提示词分支|提示词分支判断(?:准备完成|已)|触发限流/u.test(line)) return '判断提示词分支';
   if (/正式建队脚本|最终出图队列/u.test(line)) return '建立最终队列';
   if (/一致性校验|已完成/u.test(line) && action === 'classify-prompt-branches') return '校验最终队列';
   return ACTION_STAGE_LABELS[action] ?? '后台任务';
@@ -70,7 +72,7 @@ export function deriveTaskProgress(task) {
   }, { done: null, total: null });
   const isActive = ACTIVE_STATUSES.has(status);
   const isTerminal = TERMINAL_STATUSES.has(status);
-  const determinate = count.total !== null && (isActive || status === 'succeeded');
+  const determinate = count.total !== null && (isActive || isTerminal);
   return Object.freeze({
     action,
     actionLabel: ACTION_LABELS[action] ?? '后台任务',
@@ -81,6 +83,69 @@ export function deriveTaskProgress(task) {
     status,
     isActive,
     isTerminal,
+  });
+}
+
+const QUEUE_PROGRESS_PHASES = new Set([
+  'waiting-safe-stop', 'generating', 'recovering', 'pausing', 'paused',
+  'attention-required', 'completed', 'cancelled'
+]);
+
+const ACTIVE_BUILTIN_GENERATION_PHASES = new Set([
+  'waiting-safe-stop', 'preparing', 'classifying', 'queue-ready', 'dispatching',
+  'generating', 'recovering', 'pausing'
+]);
+
+export function builtinGenerationRunProgress(run) {
+  if (!run || typeof run !== 'object' || Array.isArray(run)) return null;
+  const phase = String(run.phase ?? 'idle');
+  if (phase === 'idle') return null;
+  const selected = Number.isSafeInteger(run.counts?.selected) ? run.counts.selected : 0;
+  const completed = Number.isSafeInteger(run.counts?.completed) ? run.counts.completed : 0;
+  const failed = Number.isSafeInteger(run.counts?.failed) ? run.counts.failed : 0;
+  const determinate = QUEUE_PROGRESS_PHASES.has(phase) && selected > 0;
+  return Object.freeze({
+    active: ACTIVE_BUILTIN_GENERATION_PHASES.has(phase),
+    done: determinate ? Math.min(selected, completed + failed) : null,
+    phase,
+    terminal: ['completed', 'cancelled', 'attention-required'].includes(phase),
+    total: determinate ? selected : null,
+  });
+}
+
+export function builtinGenerationRunMessage(run) {
+  const message = String(run?.message ?? '正在执行内置出图任务').trim() || '正在执行内置出图任务';
+  const retryError = String(run?.retry?.lastError ?? '').trim();
+  return run?.phase === 'recovering' && retryError
+    ? `${message}：${retryError}`
+    : message;
+}
+
+export function taskForBuiltinGenerationRun(run, task) {
+  if (!run || run.phase === 'idle') return task;
+  if (run.phase === 'classifying'
+    && task?.action === 'classify-prompt-branches'
+    && ACTIVE_STATUSES.has(String(task?.status ?? ''))) return task;
+  const status = run.phase === 'completed' ? 'succeeded'
+    : run.phase === 'attention-required' ? 'failed'
+      : ['paused', 'cancelled'].includes(run.phase) ? 'paused'
+        : run.phase === 'pausing' ? 'pausing' : 'running';
+  return Object.freeze({
+    action: 'builtin-generation',
+    status,
+    log: Object.freeze({ text: builtinGenerationRunMessage(run) })
+  });
+}
+
+export function taskProgressForBuiltinGenerationRun(run, task) {
+  const visibleTask = taskForBuiltinGenerationRun(run, task);
+  const progress = deriveTaskProgress(visibleTask);
+  const runProgress = builtinGenerationRunProgress(run);
+  return Object.freeze({
+    progress: runProgress?.total !== null
+      ? Object.freeze({ ...progress, done: runProgress.done, total: runProgress.total })
+      : progress,
+    task: visibleTask,
   });
 }
 

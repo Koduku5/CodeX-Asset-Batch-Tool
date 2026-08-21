@@ -504,6 +504,44 @@ test('new extraction action aborts a hung item at the per-item deadline and keep
   )));
 });
 
+test('new extraction action attributes Codex input rejection to the exact stage item', async () => {
+  const identity = [descriptor('RC-0013', 'identity')];
+  const runAssetEngine = async ({ command, stage }) => {
+    if (command === 'inputs') {
+      return { ok: true, stage, items: stage === 'identity' ? identity : [] };
+    }
+    if (command === 'advance') return { ok: true, stage, items: [] };
+    if (command === 'barrier' || command === 'materialize') return { ok: true, stage };
+    if (command === 'shutdown') return { ok: true, shutdown: true };
+    throw new Error(`unexpected ${command}`);
+  };
+
+  await assert.rejects(() => runAssetExtractionAction({
+    projectRoot: 'C:/project',
+    softwareSkills: {
+      skillsRoot: 'C:/skills',
+      episodeAssetSkillPath: 'C:/skills/episode/SKILL.md',
+      episodeAssetReferencePaths: []
+    },
+    concurrency: 1,
+    codex: {},
+    runThread: async () => {
+      const error = new Error('turn/start failed: Input exceeds the maximum length');
+      error.code = 'CODEX_AGENT_FAILED';
+      throw error;
+    },
+    runAssetEngine,
+    resetIdleTimer() {},
+    emitProgress() {},
+    verifySkills: async () => {},
+    signal: null
+  }), (error) => (
+    error?.code === 'CODEX_AGENT_FAILED'
+    && error.message.includes('跨集身份灰区小组件消歧 RC-0013')
+    && error.message.includes('Input exceeds the maximum length')
+  ));
+});
+
 test('v4-shadow action sends a shadow publish payload, records Wire V3, and shuts down', async () => {
   const calls = [];
   let publishCall = null;

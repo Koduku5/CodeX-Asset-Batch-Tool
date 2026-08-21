@@ -1,6 +1,6 @@
 {
   "name": "ka-asset-batch",
-  "version": "1.0.8",
+  "version": "1.1.1",
   "private": true,
   "type": "module",
   "description": "KA Asset Batch 单窗口剧本资产生产与 Prompt Studio 桌面工具",
@@ -38,6 +38,7 @@
     "check:server": "npm run check:node-syntax && npm run check:server:imports",
     "check:remediation-modules": "npm run check:node-syntax && npm run check:engine-python",
     "check": "npm run check:node-syntax && npm run check:server:imports && npm run check:python-dependencies && npm run check:engine-python && npm run check:engine-powershell && npm run check:packaging-powershell && npm run typecheck && npm run build && npm test && npm run check:desktop",
+    "debug:packaged": "powershell -NoProfile -ExecutionPolicy Bypass -File ./packaging/run-packaged-debug.ps1",
     "build:release": "powershell -NoProfile -ExecutionPolicy Bypass -File ./packaging/build-release.ps1",
     "build:installer": "powershell -NoProfile -ExecutionPolicy Bypass -File ./packaging/build-installer.ps1"
   },

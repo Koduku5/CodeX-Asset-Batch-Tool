@@ -2,7 +2,7 @@
 
 KA Asset Batch 是面向剧本资产生产的 Windows 桌面软件。它把项目管理、剧本拆分、资产分析、世界观汇总、Excel 制表、提示词路由、参考图、批量队列和出图交接放在同一个窗口中；Prompt Studio 是其中的开发者工作台，不是另一套独立软件。
 
-当前版本：`1.0.8`。支持 Windows 10/11 x64。
+当前版本：`1.1.1`。支持 Windows 10/11 x64。
 
 ## 1. 用户快速开始
 
@@ -17,7 +17,7 @@ KA Asset Batch 是面向剧本资产生产的 Windows 桌面软件。它把项�
 
 ### 1.2 安装
 
-运行 `KA-Asset-Batch-Setup-1.0.8.exe`。安装程序默认优先选择 `D:\KA Asset Batch`；没有 D 盘时使用当前用户的 LocalAppData，也可以在安装向导中改到其他有足够空间的目录。
+运行 `KA-Asset-Batch-Setup-1.1.1.exe`。安装程序默认优先选择 `D:\KA Asset Batch`；没有 D 盘时使用当前用户的 LocalAppData，也可以在安装向导中改到其他有足够空间的目录。
 
 安装包包含：
 
@@ -48,9 +48,9 @@ KA Asset Batch 是面向剧本资产生产的 Windows 桌面软件。它把项�
 
 ### 1.4 更新与卸载
 
-- 更新：在软件内手动点击“检查更新”后，程序才会访问公开的 Gitea Releases。发现新版本后由用户确认下载和安装；安装包会先通过 SHA-256 校验，固定 `AppId` 会识别旧版本并覆盖程序文件，但不覆盖 `workspace`。
+- 更新：在监听页的 Codex SDK 授权状态卡点击“检查更新”后，程序才会访问公开的 Gitea Releases。发现新版本后由用户确认下载和安装；安装包会先通过 SHA-256 校验，固定 `AppId` 会识别旧版本并覆盖程序文件，但不覆盖 `workspace`。
 - 卸载：从 Windows“已安装的应用”卸载。卸载结束时会询问是否同时删除全部项目、Cache、输出、队列和路由预设；默认选择“否”即可保留数据。
-- 软件启动时不会联网检查，也不会在后台静默下载更新；不点击“检查更新”就不会发起更新请求。仍可直接运行版本号更高的安装包覆盖升级。
+- 软件启动时不会联网检查，也不会在后台静默下载更新；不点击“检查更新”就不会发起更新请求。若任务检测到 `CODEX_RUNTIME_INCOMPATIBLE`，界面会提示用户返回该状态卡更新。仍可直接运行版本号更高的安装包覆盖升级。
 
 > 安装包当前未使用商业 Authenticode 代码签名证书。首次在其他电脑运行时可能出现 Windows SmartScreen 提示；发布者应同时提供 `SHA256SUMS.txt` 供接收者核对文件完整性。
 
@@ -410,13 +410,21 @@ npm run dev
 
 打开 `http://127.0.0.1:4173/`。Vite 把 `/api`、`/desktop`、`/health` 和 `/shutdown` 代理到 4174；不要用 `file://` 打开页面。
 
-桌面调试：
+源码桌面调试（只用于快速开发，不代表安装包环境）：
 
 ```powershell
 dotnet run --project .\desktop\PromptStudio.Desktop\PromptStudio.Desktop.csproj
 ```
 
 只有定位桌面 WebView 问题时才临时设置 `KA_PROMPT_STUDIO_DEVTOOLS=1`。其余诊断覆盖变量见 `desktop/README.md`。
+
+安装包等价调试（发布验收必须使用）：
+
+```powershell
+npm run debug:packaged
+```
+
+该入口不产生第二份 Debug 发行物，而是逐文件校验 `artifacts/release/KA-Asset-Batch/release-manifest.json`，并要求当前 Git 工作区干净、当前提交与 Payload 记录的源码提交完全一致，然后直接启动安装程序所消费的同一份桌面 EXE、前端、Sidecar、Node、Python、Codex SDK 和运行时模块。它只额外开启 DevTools，并将项目与 WebView 数据隔离到 `artifacts/debug-data/packaged`，不会读取或修改真实安装目录中的 `workspace`。源码有未提交改动、提交号不一致、Payload 缺失、多出文件或指纹不一致时都会拒绝启动；不能再用上面的 `dotnet run` 结果替代安装包验收。
 
 ### 7.2 完整验证
 
@@ -517,11 +525,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\packaging\build-installer.
 
 输出：
 
-- `artifacts/installer/KA-Asset-Batch-Setup-1.0.8.exe`
+- `artifacts/installer/KA-Asset-Batch-Setup-1.1.1.exe`
 - `artifacts/installer/SHA256SUMS.txt`
 - `artifacts/installer/update-manifest.json`
 
-脚本先校验 README、根 `package.json`、`packaging/sidecar/package.json` 与桌面项目 `<Version>` 四处版本一致并运行完整检查，再构建发行目录；若 `artifacts/prerequisites/MicrosoftEdgeWebview2Setup.exe` 不存在，会下载并验证微软签名的 WebView2 官方引导程序，最后调用 Inno Setup 6。`SHA256SUMS.txt` 保持标准的 `<64 位十六进制哈希><两个空格><安装包文件名>` 格式，`update-manifest.json` 提供同一安装包的结构化版本、大小和哈希信息。`-SkipChecks` 和 `-AllowDirty` 只适合本地诊断，正式发布不应使用；已有完整 npm、NuGet 和 WebView2 缓存时可向脚本传入 `-Offline`。不要从 `bin/Release` 或源码目录手工打包，那些位置可能包含开发依赖和测试数据。
+脚本先校验 README、根 `package.json`、`packaging/sidecar/package.json` 与桌面项目 `<Version>` 四处版本一致并运行完整检查，再从一个干净 Git 提交构建发行目录；构筑结束时会再次确认源码仍是同一提交且没有任何未提交文件，随后逐文件复核 Payload 清单，安装程序只能消费这份已核验的 Payload。若 `artifacts/prerequisites/MicrosoftEdgeWebview2Setup.exe` 不存在，会下载并验证微软签名的 WebView2 官方引导程序，最后调用 Inno Setup 6。`SHA256SUMS.txt` 保持标准的 `<64 位十六进制哈希><两个空格><安装包文件名>` 格式，`update-manifest.json` 提供同一安装包的结构化版本、大小和哈希信息。`-SkipChecks` 只跳过前置测试，不能绕过源码/Payload 一致性；安装包构筑明确拒绝 `-AllowDirty`。已有完整 npm、NuGet 和 WebView2 缓存时可向脚本传入 `-Offline`。不要从 `bin/Release`、`bin/Debug` 或源码目录手工打包。
 
 自动更新交接可使用 `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /KAUPDATE=1 /RESTARTAPP=1` 启动安装包。只有静默模式同时带有 `KAUPDATE=1` 和 `RESTARTAPP=1` 时，安装完成才会重新启动应用；普通安装与手工覆盖安装的启动行为不变。
 
@@ -582,13 +590,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\packaging\build-installer.
 
 客户端只接受格式严格一致的稳定 Release：
 
-- Release 标签必须是 `vX.Y.Z`，例如 `v1.1.0`；不能使用草稿或 Pre-release，且新版本应作为最新稳定 Release 发布。
+- Release 标签必须是 `vX.Y.Z`，例如 `v1.1.1`；不能使用草稿或 Pre-release，且新版本应作为最新稳定 Release 发布。
 - 安装包必须精确命名为 `KA-Asset-Batch-Setup-X.Y.Z.exe`，版本须与标签一致。
 - 同一个 Release 必须包含精确命名的 `SHA256SUMS.txt` 和 `update-manifest.json`；构建脚本已经生成所需格式。
-- 发布前应同时更新根 `package.json`、`packaging/sidecar/package.json` 和桌面项目中的 `<Version>`；任意一处版本不一致时构建会直接失败。
+- 发布前应同时更新根 `package.json`、`packaging/sidecar/package.json` 和桌面项目中的 `<Version>`；任意一处版本不一致时构建会直接失败。根项目与发布 Sidecar 锁定的 `@openai/codex-sdk` 版本也必须一致。
 - 更新源由 `packaging/update-config.json` 指定，固定使用 Gitea 仓库 `https://git.dopamine.video/vault/koduku5`。该仓库及其 Releases 必须允许匿名读取；客户端不会内置 Gitea 令牌。
 
-发布后，旧版本用户在监听主页面点击“检查更新”即可检测。软件不会在启动时自动请求 Gitea。
+发布后，旧版本用户可在监听页的 Codex SDK 授权状态卡点击“检查更新”。若内置 Codex 版本冲突已经阻断任务，失败提示会明确指向该入口；软件不会仅因启动而请求 Gitea。
 
 ## 9. 故障排查
 
@@ -614,7 +622,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\packaging\build-installer.
 ## 10. 当前边界
 
 - 仅发布 Windows x64 桌面版。
-- 在线更新使用公开 Gitea Releases，且只在用户手动点击“检查更新”时联网；没有启动检查或后台静默下载。
+- 在线更新使用公开 Gitea Releases，且只在用户点击 Codex SDK 授权状态卡中的“检查更新”时联网；没有启动检查或后台静默下载。内置 Codex 版本冲突只弹出定向提示，不会绕过用户确认自动更新。
 - Codex 内置 ImageGen 仍以 Codex App 任务为执行权来源；Node SDK 不冒充图像生成能力。
 - Infinite Canvas 作业状态只保存在当前 sidecar 内存中；队列和单项进度会落在项目里，但关闭桌面程序后不能承诺恢复原 job ID。
 - 本机预设状态有原子文件写入和前端编辑代际保护，但没有跨桌面进程 CAS；桌面单实例限制是默认并发边界。正式共享 Catalog 仍使用 fingerprint CAS。

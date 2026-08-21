@@ -344,6 +344,15 @@ Assert-PackagedSkillFingerprint $episodeAssetSkill 'ka-episode-asset-analysis' '
 Assert-PackagedSkillFingerprint $worldOverviewSkill 'ka-world-overview-synthesis' '.agents/skills/ka-world-overview-synthesis/SKILL.md' 'Packaged native ka-world-overview-synthesis Skill fingerprint is invalid.'
 Assert-PackagedSkillFingerprint $assetVisualSpecSkill 'ka-asset-visual-specs' '.agents/skills/ka-asset-visual-specs/SKILL.md' 'Packaged native ka-asset-visual-specs Skill fingerprint is invalid.'
 Assert-PackagedSkillFingerprint $imagegenOrchestratorSkill 'ka-imagegen-orchestrator' '.agents/skills/ka-imagegen-orchestrator/SKILL.md' 'Packaged native ka-imagegen-orchestrator Skill fingerprint is invalid.'
+if ($sourceRevision -and -not $AllowDirty) {
+    $finalSourceRevision = (& git -C $sourceRoot rev-parse HEAD).Trim()
+    if ($LASTEXITCODE -ne 0) { throw 'Unable to re-check the Git revision after the release build.' }
+    $finalSourceChanges = @(& git -C $sourceRoot status --porcelain=v1 --untracked-files=all)
+    if ($LASTEXITCODE -ne 0) { throw 'Unable to re-check the Git working tree after the release build.' }
+    if ($finalSourceRevision -ne $sourceRevision -or $finalSourceChanges.Count -gt 0) {
+        throw 'Release source changed during the build; the staged Payload has been discarded.'
+    }
+}
 if ($files.Count -lt 100) {
     throw "Release file count is unexpectedly low: $($files.Count)"
 }

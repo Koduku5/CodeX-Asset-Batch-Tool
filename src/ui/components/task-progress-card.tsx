@@ -14,36 +14,37 @@ const iconForStatus = (status: string) => {
   return <LoaderCircle className="size-4 animate-spin text-primary" />
 }
 
-export function TaskProgressCard({ action, task, compact = false }: {
+export function TaskProgressCard({ action, task, compact = false, progress }: {
   action?: ReactNode
   task: JsonRecord | null
   compact?: boolean
+  progress?: ReturnType<typeof deriveTaskProgress>
 }) {
   if (!task) return null
-  const progress = deriveTaskProgress(task)
-  const percentage = progress.done !== null && progress.total
-    ? Math.round((progress.done / progress.total) * 100)
+  const resolvedProgress = progress ?? deriveTaskProgress(task)
+  const percentage = resolvedProgress.done !== null && resolvedProgress.total
+    ? Math.round((resolvedProgress.done / resolvedProgress.total) * 100)
     : null
 
   return (
     <Card className={compact ? "border-primary/25 bg-primary/5 shadow-none" : "border-primary/25 bg-primary/5 shadow-panel"}>
       <CardContent className={compact ? "space-y-2 px-3 py-2.5" : "space-y-3 px-3 py-3"}>
         <div className="flex min-w-0 items-start gap-2">
-          <span className="mt-0.5 shrink-0">{iconForStatus(progress.status)}</span>
+          <span className="mt-0.5 shrink-0">{iconForStatus(resolvedProgress.status)}</span>
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-              <p className="truncate text-xs font-semibold">{progress.actionLabel}</p>
-              <Badge variant={progress.status === "failed" ? "destructive" : progress.status === "succeeded" ? "success" : progress.status === "paused" ? "warning" : "info"}>
-                {progress.phase}
+              <p className="truncate text-xs font-semibold">{resolvedProgress.actionLabel}</p>
+              <Badge variant={resolvedProgress.status === "failed" ? "destructive" : resolvedProgress.status === "succeeded" ? "success" : resolvedProgress.status === "paused" ? "warning" : "info"}>
+                {resolvedProgress.phase}
               </Badge>
-              {percentage !== null && <span className="text-[11px] tabular-nums text-muted-foreground">{progress.done}/{progress.total} · {percentage}%</span>}
+              {percentage !== null && <span className="text-[11px] tabular-nums text-muted-foreground">{resolvedProgress.done}/{resolvedProgress.total} · {percentage}%</span>}
             </div>
-            <p className="mt-1 truncate text-[11px] text-muted-foreground" aria-live="polite">{progress.message}</p>
+            <p className="mt-1 truncate text-[11px] text-muted-foreground" aria-live="polite">{resolvedProgress.message}</p>
           </div>
           {action && <div className="shrink-0">{action}</div>}
         </div>
-        {(progress.isActive || percentage !== null) && (
-          <Progress value={percentage} aria-label={`${progress.actionLabel}进度`} className="h-1.5" />
+        {(resolvedProgress.isActive || percentage !== null) && (
+          <Progress value={percentage} aria-label={`${resolvedProgress.actionLabel}进度`} className="h-1.5" />
         )}
       </CardContent>
     </Card>

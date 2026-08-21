@@ -13,6 +13,9 @@ $ErrorActionPreference = 'Stop'
 $sourceRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 . (Join-Path $PSScriptRoot 'release-version.ps1')
 $Version = Resolve-ReleaseVersion -SourceRoot $sourceRoot -RequestedVersion $Version
+if ($AllowDirty) {
+    throw 'Installer builds cannot use -AllowDirty. Commit the verified source before building a distributable installer.'
+}
 
 Push-Location $sourceRoot
 try {
@@ -20,7 +23,7 @@ try {
         & npm.cmd run check
         if ($LASTEXITCODE -ne 0) { throw "Full verification failed with exit code $LASTEXITCODE" }
     }
-    & (Join-Path $PSScriptRoot 'build-release.ps1') -Version $Version -NodeRuntimeRoot $NodeRuntimeRoot -PythonRuntimeRoot $PythonRuntimeRoot -NodeModulesRoot $NodeModulesRoot -Offline:$Offline -AllowDirty:$AllowDirty
+    & (Join-Path $PSScriptRoot 'build-release.ps1') -Version $Version -NodeRuntimeRoot $NodeRuntimeRoot -PythonRuntimeRoot $PythonRuntimeRoot -NodeModulesRoot $NodeModulesRoot -Offline:$Offline
     if ($LASTEXITCODE -ne 0) { throw "Release build failed with exit code $LASTEXITCODE" }
 }
 finally {
@@ -32,6 +35,11 @@ $releaseRoot = Join-Path $artifactsRoot 'release\KA-Asset-Batch'
 $prerequisiteRoot = Join-Path $artifactsRoot 'prerequisites'
 $installerRoot = Join-Path $artifactsRoot 'installer'
 New-Item -ItemType Directory -Path $prerequisiteRoot,$installerRoot -Force | Out-Null
+
+. (Join-Path $PSScriptRoot 'verify-release.ps1')
+$releaseManifest = Assert-ReleasePayload -ReleaseRoot $releaseRoot -ExpectedVersion $Version -SourceRoot $sourceRoot -RequireCleanSourceMatch
+Write-Host "INSTALLER_PAYLOAD_VERSION=$($releaseManifest.version)"
+Write-Host "INSTALLER_PAYLOAD_FILES=$($releaseManifest.fileCount)"
 
 $webViewBootstrapper = Join-Path $prerequisiteRoot 'MicrosoftEdgeWebview2Setup.exe'
 if (-not (Test-Path -LiteralPath $webViewBootstrapper)) {

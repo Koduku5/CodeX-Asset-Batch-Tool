@@ -33,15 +33,20 @@ test('update source is explicit, Gitea-release shaped, and packaged with the app
   assert.match(desktopProject, /packaging\\update-config\.json[\s\S]*<Link>update-config\.json<\/Link>[\s\S]*CopyToOutputDirectory>Always/u);
 });
 
-test('monitor page checks only from the user-operated status bar control', async () => {
+test('monitor page checks only from the user-operated Codex SDK status card', async () => {
   const [control, statusBar, app] = await Promise.all([
     read('src/ui/features/workbench/software-update-control.tsx'),
     read('src/ui/features/workbench/workbench-status-bar.tsx'),
     read('src/ui/features/workbench/workbench-app.tsx')
   ]);
 
-  assert.match(statusBar, /<SoftwareUpdateControl notify=\{notify\} \/>[\s\S]*toggleMotion/u);
-  assert.match(app, /<WorkbenchStatusBar[\s\S]{0,400}notify=\{notify\}/u);
+  assert.match(statusBar, /export function CodexStatusCard[\s\S]*<SoftwareUpdateControl notify=\{notify\} \/>[\s\S]*重新检测 Codex SDK/u);
+  const workbenchStatusBar = statusBar.slice(
+    statusBar.indexOf('export function WorkbenchStatusBar'),
+    statusBar.indexOf('export function CodexStatusCard')
+  );
+  assert.doesNotMatch(workbenchStatusBar, /<SoftwareUpdateControl/u);
+  assert.match(app, /<CodexStatusCard[\s\S]{0,400}notify=\{notify\}/u);
   assert.match(control, /const check = async \(\) =>[\s\S]*bridge\.checkForUpdate\?\.\(\)/u);
   assert.match(control, /onClick=\{\(\) => void action\(\)\}/u);
   assert.equal((control.match(/React\.useEffect\(/gu) ?? []).length, 1);
@@ -52,6 +57,19 @@ test('monitor page checks only from the user-operated status bar control', async
   assert.match(effect, /ka-desktop-update-progress/u);
   assert.doesNotMatch(effect, /checkForUpdate|downloadUpdate|installUpdate/u);
   assert.doesNotMatch(control, /setTimeout\([^)]*check|setInterval\([^)]*check/u);
+});
+
+test('runtime incompatibility directs the user to the Codex SDK status card updater', async () => {
+  const [activity, taskController, nativeInstall] = await Promise.all([
+    read('src/ui/features/workbench/workbench-task-activity.tsx'),
+    read('src/ui/features/workbench/use-workbench-tasks.ts'),
+    read('desktop/PromptStudio.Desktop/MainWindow.Updates.cs')
+  ]);
+
+  assert.match(activity, /requiresApplicationUpdate[\s\S]*Codex SDK 授权状态卡点击“检查更新”/u);
+  assert.match(activity, /requiresApplicationUpdate[\s\S]*请先更新应用/u);
+  assert.match(taskController, /taskRequiresApplicationUpdate\(current\)[\s\S]*Codex SDK 授权状态卡点击“检查更新”/u);
+  assert.match(nativeInstall, /MessageBox\.Show[\s\S]*是否继续/u);
 });
 
 test('renderer can request fixed updater actions but cannot choose an executable or URL', async () => {

@@ -88,7 +88,7 @@ from .stage_repository import (
     canonical_json as _canonical_json,
     put_stage_item as _put_stage_item,
     receipt_attempts as _receipt_attempts,
-    refresh_pending_sdk_schemas as _refresh_pending_sdk_schemas,
+    refresh_pending_stage_inputs as _refresh_pending_stage_inputs,
     stage_descriptors as _stage_descriptors,
     stage_input_descriptors as _stage_input_descriptors,
     stage_items as _stage_items,
@@ -674,7 +674,7 @@ def read_stage_inputs(
         project_root, skills_root=skills_root, current_opener=current_opener,
     )
     try:
-        _refresh_pending_sdk_schemas(store, run["runId"], stage)
+        _refresh_pending_stage_inputs(store, run["runId"], stage)
         items = _stage_items(store, run["runId"], stage)
         attempts = _receipt_attempts(store, run_id=run["runId"], stage=stage)
         return {

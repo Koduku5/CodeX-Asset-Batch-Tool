@@ -30,6 +30,7 @@ export function BuiltinGenerationWorkspace({ activeTask, projectId, studio }: {
   return <>
     <GenerationProgress
       task={activeTask}
+      runStatus={studio.runStatus}
       stopping={actions.runBusy}
       onStop={() => void actions.pauseTask()}
     />

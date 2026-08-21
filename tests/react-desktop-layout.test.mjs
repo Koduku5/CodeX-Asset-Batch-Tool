@@ -166,7 +166,8 @@ test('React desktop shell preserves the production-first single-column layout', 
   assert.match(app, /aria-label="关闭错误提示"/u);
   assert.match(app, /从失败阶段恢复/u);
   assert.match(app, /保留当前项目、原剧本和有效检查点/u);
-  assert.match(appShell, /deriveVisibleWorkbenchTask\(\{ snapshot, activeTask \}\)[\s\S]*retryAllowed: Boolean\([\s\S]*visibleTask\?\.status === "failed"[\s\S]*startTaskAllowed[\s\S]*!projectBusy/u);
+  assert.match(appShell, /useBuiltinGenerationRun\(\{ projectId: activeProjectId \}\)[\s\S]*builtinGenerationRunProgress[\s\S]*derivePipelinePresentation\([\s\S]*builtinGenerationRun: builtinGenerationRun\.status/u);
+  assert.match(appShell, /deriveVisibleWorkbenchTask\(\{ snapshot, activeTask \}\)[\s\S]*retryAllowed: Boolean\([\s\S]*visibleTask\?\.status === "failed"[\s\S]*startTaskAllowed[\s\S]*!monitoredProjectBusy/u);
   assert.match(appShell, /<LazyPromptStudioDrawer[\s\S]*activeTask=\{visibleTask\}/u);
   assert.match(appShell, /retryFailure: \(\) => \{[\s\S]*if \(startTaskAction\) void runTask\(startTaskAction\)/u);
   assert.match(app, /dismissedFailureTaskIds/u);
