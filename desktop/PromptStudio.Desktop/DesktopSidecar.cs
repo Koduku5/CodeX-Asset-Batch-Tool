@@ -62,6 +62,11 @@ internal sealed class DesktopSidecar : IDisposable
         start.Environment["KA_NODE_RUNTIME"] = paths.NodeExecutable;
         start.Environment["KA_PYTHON_RUNTIME"] = paths.PythonExecutable;
         start.Environment["KA_NODE_MODULES"] = paths.NodeModulesRoot;
+        start.Environment["KA_DESKTOP_LOG_PATH"] = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "KA Asset Batch",
+            "logs",
+            "sidecar-errors.jsonl");
 
         var process = new Process { StartInfo = start, EnableRaisingEvents = true };
         var errors = new StringBuilder();

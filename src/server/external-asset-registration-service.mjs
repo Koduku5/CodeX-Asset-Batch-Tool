@@ -11,9 +11,9 @@ import { parseExternalAssetWorkbook } from '../../engine/scripts/lib/workbook/ex
 import { resolveProjectScreenplayRoot } from './project-storage/layout.mjs';
 import { screenplayStoragePaths } from '../../engine/scripts/lib/project-storage-layout.mjs';
 import { externalAssetRegistrationBinding } from '../../engine/scripts/lib/image_queue_asset_source.mjs';
+import { MAX_IMAGE_QUEUE_BYTES } from '../../engine/scripts/lib/image_queue_limits.mjs';
 
 export const MAX_EXTERNAL_ASSET_WORKBOOK_BYTES = 50 * 1024 * 1024;
-const MAX_QUEUE_BYTES = 64 * 1024 * 1024;
 const PROJECT_ID = /^(?=.{1,64}$)[A-Za-z0-9](?:[A-Za-z0-9_-]*[A-Za-z0-9])?$/u;
 
 export class ExternalAssetRegistrationServiceError extends Error {
@@ -107,7 +107,10 @@ const readExistingQueue = async (projectRoot, queuePath) => {
     }
     fail('QUEUE_STATE_UNAVAILABLE', '现有出图队列暂时无法读取', { status: 503, cause: error });
   }
-  if (!info.isFile() || info.isSymbolicLink() || info.size <= 0 || info.size > MAX_QUEUE_BYTES || !isInside(projectRoot, canonical)) {
+  if (info.isFile() && !info.isSymbolicLink() && info.size > MAX_IMAGE_QUEUE_BYTES && isInside(projectRoot, canonical)) {
+    fail('QUEUE_STATE_TOO_LARGE', '现有出图队列超过 64 MiB 安全上限，请先归档或重建队列', { status: 409 });
+  }
+  if (!info.isFile() || info.isSymbolicLink() || info.size <= 0 || !isInside(projectRoot, canonical)) {
     fail('QUEUE_STATE_UNSAFE', '现有出图队列不是安全的项目文件', { status: 409 });
   }
   let parsed;
@@ -119,11 +122,20 @@ const readExistingQueue = async (projectRoot, queuePath) => {
     fail('QUEUE_STATE_INVALID', '现有出图队列不是有效 JSON，已停止注册以保护原队列', { status: 409, cause });
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)
-    || parsed.version !== 4 || !Array.isArray(parsed.items)) {
+    || ![4, 5].includes(parsed.version) || !Array.isArray(parsed.items)) {
     fail('QUEUE_STATE_INVALID', '现有出图队列结构无效，已停止注册以保护原队列', { status: 409 });
   }
   return Object.freeze({ value: parsed, exists: true, sha256: sha256(raw) });
 };
+
+const pendingQueueItems = (items) => items.map((item) => {
+  if (!item || typeof item !== 'object' || Array.isArray(item) || !Object.hasOwn(item, 'builtinRequest')) {
+    return item;
+  }
+  const pendingItem = { ...item };
+  delete pendingItem.builtinRequest;
+  return pendingItem;
+});
 
 const publicRegistration = (registration) => Object.freeze({
   filename: registration.filename,
@@ -194,6 +206,13 @@ export const createExternalAssetRegistrationService = ({
         if (error?.code === 'EXTERNAL_ASSET_WORKBOOK_INVALID') {
           fail(error.code, error.message, { status: error.status ?? 422, details: error.errors, cause: error });
         }
+        if (error?.code === 'ARTIFACT_TOOL_UNAVAILABLE') {
+          fail(
+            'EXTERNAL_ASSET_RUNTIME_UNAVAILABLE',
+            '外部资产表解析组件不可用，请修复或更新应用后重试',
+            { status: 503, cause: error }
+          );
+        }
         throw error;
       }
       try {
@@ -207,6 +226,7 @@ export const createExternalAssetRegistrationService = ({
       const nextQueue = {
         ...(previousQueue.value ?? { version: 4, items: [] }),
         version: 4,
+        items: pendingQueueItems(previousQueue.value?.items ?? []),
         assetRegistration: externalAssetRegistrationBinding(registration),
         registrationPendingBuild: true
       };
@@ -216,6 +236,9 @@ export const createExternalAssetRegistrationService = ({
       delete nextQueue.conditionMatching;
       delete nextQueue.apiPromptBatch;
       delete nextQueue.builtinPromptBatch;
+      delete nextQueue.activeScope;
+      delete nextQueue.operation;
+      delete nextQueue.referenceRedraw;
       try {
         await transactionalCommit(cacheRoot, 'external_asset_registration', new Map(), {
           operations: [

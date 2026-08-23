@@ -11,6 +11,7 @@ import {
 } from '../../engine/scripts/lib/prompt_catalog.mjs';
 import { CodexRuntimeConfigError } from './codex-runtime-config.mjs';
 import { CodexSdkStatusError } from './codex-sdk-status.mjs';
+import { reportUnexpectedRequestError } from './diagnostic-log.mjs';
 import {
   createBrowserCapabilityToken,
   createBrowserSessionSecurity,
@@ -57,7 +58,7 @@ import {
 import { createServerServices } from './server-services.mjs';
 
 export { validateResolveInput } from './server-http.mjs';
-
+export { reportUnexpectedRequestError } from './diagnostic-log.mjs';
 const SUMMARY_PROGRESS_MODES = new Set(['none', 'indeterminate', 'determinate']);
 const SUMMARY_PHASES = new Set([
   'split', 'analysis', 'world-overview', 'asset-visual-specs', 'excel', 'generation',
@@ -255,11 +256,16 @@ export function createApplicationServer(options = {}) {
   const browserSecurity = createBrowserSessionSecurity(options);
   const { desktopMode } = desktopSecurity;
   const services = createServerServices(options);
+  const diagnosticLogger = options.diagnosticLogger ?? null;
+  if (diagnosticLogger !== null && typeof diagnosticLogger?.writeError !== 'function') {
+    throw new TypeError('diagnosticLogger must expose writeError');
+  }
   let shutdownRequested = false;
   const server = createServer(async (request, response) => {
+    let pathname = null;
     try {
       requireLoopbackRequest(request);
-      const pathname = parseRequestPathname(request.url);
+      pathname = parseRequestPathname(request.url);
       validateDesktopRequest(request, pathname, desktopSecurity);
       validateBrowserSessionRequest(request, pathname, browserSecurity);
       if (desktopMode && pathname === '/health') {
@@ -306,11 +312,15 @@ export function createApplicationServer(options = {}) {
         || error instanceof CodexRuntimeConfigError;
       const status = expected ? error.status : 500;
       const code = expected ? error.code : 'INTERNAL_SERVER_ERROR';
-      const message = expected ? error.message : '服务暂时无法处理请求';
+      const unexpected = expected ? null : await reportUnexpectedRequestError({
+        diagnosticLogger, request, pathname, error
+      });
+      const message = expected ? error.message : unexpected.message;
+      const details = expected ? error.details : unexpected.details;
       sendJson(
         response,
         status,
-        { ok: false, error: { code, message, ...(error.details ? { details: error.details } : {}) } },
+        { ok: false, error: { code, message, ...(details ? { details } : {}) } },
         status === 405 && error.allow ? { allow: error.allow } : {}
       );
     }

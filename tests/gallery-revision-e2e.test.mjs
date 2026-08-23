@@ -63,8 +63,8 @@ const REVISED_PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC',
   'base64'
 );
-const PROJECT_ID = 'gallery-revision-e2e';
-const ASSET_ID = 'CHAR-001-EP1';
+const PROJECT_ID = 'external-gallery-revision-e2e';
+const ASSET_ID = 'CHR-001-S07';
 const ASSET_NAME = '赵婉';
 const ASSET_KEY = `characters:${ASSET_ID}`;
 const ORIGINAL_PROMPT = '电影感角色设定图，赵婉站在中性背景前，神情严肃。';
@@ -94,6 +94,15 @@ const makeProject = async () => {
   await Promise.all([
     writeJson(path.join(root, 'cache', '出图队列.json'), {
       version: 4,
+      eligibilityFingerprint: `external:${'a'.repeat(64)}`,
+      assetRegistration: {
+        version: 1,
+        source: 'external-workbook',
+        filename: '最终制作资产表.xlsx',
+        sha256: 'a'.repeat(64),
+        registeredAt: '2026-08-09T00:00:00.000Z',
+        assetCount: 1
+      },
       items: [{
         key: `角色:${ASSET_ID}`,
         sheetName: '角色',
@@ -120,7 +129,7 @@ const makeProject = async () => {
   return { root, originalAbsolute };
 };
 
-test('gallery revision completes from selected parent through review and current switch', async (t) => {
+test('seasonal external asset completes from registered queue through gallery revision and current switch', async (t) => {
   const project = await makeProject();
   t.after(() => rm(project.root, { recursive: true, force: true }));
   const resolveProjectRoot = async () => ({ rootPath: project.root });

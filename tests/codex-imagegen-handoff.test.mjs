@@ -10,7 +10,8 @@ import {
 } from '../src/server/codex-imagegen-handoff.mjs';
 import {
   makeHandoffText,
-  quotaSummary
+  quotaSummary,
+  validateQueue
 } from '../src/server/codex-imagegen-handoff/contracts.mjs';
 import { screenplayStoragePaths } from '../engine/scripts/lib/project-storage-layout.mjs';
 import { imagegenPoolStatePath } from '../engine/scripts/lib/imagegen-pool-state.mjs';
@@ -43,9 +44,9 @@ const makePreset = () => ({
 
 const makeQueue = (preset) => {
   const selected = {
-    key: '角色:CHAR-0001', sheetName: '角色', rowNumber: 2,
-    assetId: 'CHAR-0001', assetName: 'PRIVATE ASSET NAME', productionNotes: 'PRIVATE NOTES',
-    prompt: 'PRIVATE TEMPLATE', outputPath: '输出/资产图/角色/CHAR-0001_PRIVATE.png',
+    key: '角色:CHAR-0001-EP1', sheetName: '角色', rowNumber: 2,
+    assetId: 'CHAR-0001-EP1', assetName: 'PRIVATE ASSET NAME', productionNotes: 'PRIVATE NOTES',
+    prompt: 'PRIVATE TEMPLATE', outputPath: '输出/资产图/角色/CHAR-0001-EP1_PRIVATE.png',
     assetFingerprint: hex('d'), inputFingerprint: hex('e'),
     builtinRequest: {
       version: 1, prompt: 'final prompt bytes only',
@@ -53,9 +54,9 @@ const makeQueue = (preset) => {
     }
   };
   const unselected = {
-    key: '场景:SCENE-0001', sheetName: '场景', rowNumber: 2,
-    assetId: 'SCENE-0001', assetName: 'PRIVATE SCENE', productionNotes: 'PRIVATE NOTES',
-    prompt: 'PRIVATE TEMPLATE', outputPath: '输出/资产图/场景/SCENE-0001_PRIVATE.png',
+    key: '场景:SCENE-0001-EP1', sheetName: '场景', rowNumber: 2,
+    assetId: 'SCENE-0001-EP1', assetName: 'PRIVATE SCENE', productionNotes: 'PRIVATE NOTES',
+    prompt: 'PRIVATE TEMPLATE', outputPath: '输出/资产图/场景/SCENE-0001-EP1_PRIVATE.png',
     assetFingerprint: hex('f'), inputFingerprint: hex('1')
   };
   return {
@@ -159,7 +160,7 @@ test('handoff removes its dispatch ticket when the execution lease cannot be est
 
 test('v5 cancellation revokes an orphaned worker claim without waiting for fail-and-next', async (context) => {
   const fixture = await makeFixture(context);
-  const key = '角色:CHAR-0001';
+  const key = '角色:CHAR-0001-EP1';
   const progress = {
     ...fixture.progress,
     items: {
@@ -330,6 +331,32 @@ test('malformed pending external workbook placeholders still fail closed', async
   );
 });
 
+test('handoff validates seasonal IDs only when the queue carries a valid external registration', () => {
+  const queue = makeQueue(makePreset());
+  const selected = queue.items[0];
+  selected.key = '角色:CHR-001-S07';
+  selected.assetId = 'CHR-001-S07';
+  selected.outputPath = '输出/资产图/角色/CHR-001-S07_PRIVATE.png';
+  queue.activeScope.itemKeys = [selected.key];
+  queue.assetRegistration = {
+    version: 1,
+    source: 'external-workbook',
+    filename: '最终制作资产表.xlsx',
+    sha256: hex('a'),
+    registeredAt: '2026-08-21T01:02:03.000Z',
+    assetCount: 1
+  };
+  queue.eligibilityFingerprint = `external:${queue.assetRegistration.sha256}`;
+  assert.equal(validateQueue(queue).keys.has(selected.key), true);
+
+  delete queue.assetRegistration;
+  queue.eligibilityFingerprint = hex('3');
+  assert.throws(
+    () => validateQueue(queue),
+    (error) => error instanceof CodexImagegenHandoffError && error.code === 'STATE_INVALID'
+  );
+});
+
 test('handoff reports the persisted effective concurrency without overwriting the configured maximum', async (context) => {
   const fixture = await makeFixture(context);
   const poolStatePath = imagegenPoolStatePath(fixture.storage.builtinGeneration);
@@ -348,18 +375,18 @@ test('handoff reports the persisted effective concurrency without overwriting th
 
 test('scope-aware quotas ignore completed work outside the current category batch', () => {
   const batch = { presetFields: { confirmedAt: 'batch', generationLimit: 5 } };
-  const queueInfo = { scopedKeys: new Set(['角色:CHAR-0001']), keys: new Set(['角色:CHAR-0001', '场景:SCENE-0001']) };
+  const queueInfo = { scopedKeys: new Set(['角色:CHAR-0001-EP1']), keys: new Set(['角色:CHAR-0001-EP1', '场景:SCENE-0001-EP1']) };
   const progress = { items: {
-    '场景:SCENE-0001': { backend: 'builtin', status: 'completed', builtinGenerationSession: 'execution-now' }
+    '场景:SCENE-0001-EP1': { backend: 'builtin', status: 'completed', builtinGenerationSession: 'execution-now' }
   } };
   assert.deepEqual(quotaSummary(batch, progress, queueInfo, 'execution-now'), { limit: 5, claimed: 0, remaining: 5 });
 });
 
 test('recovered historical completions do not consume a future execution quota', () => {
   const batch = { presetFields: { confirmedAt: 'batch', generationLimit: 5 } };
-  const queueInfo = { scopedKeys: new Set(['角色:CHAR-0001']), keys: new Set(['角色:CHAR-0001']) };
+  const queueInfo = { scopedKeys: new Set(['角色:CHAR-0001-EP1']), keys: new Set(['角色:CHAR-0001-EP1']) };
   const progress = { items: {
-    '角色:CHAR-0001': { backend: 'builtin', status: 'completed' }
+    '角色:CHAR-0001-EP1': { backend: 'builtin', status: 'completed' }
   } };
   assert.deepEqual(quotaSummary(batch, progress, queueInfo, null), {
     limit: 5,
@@ -400,10 +427,10 @@ test('a saved batch stops dispatching after its stable generation quota is exhau
   const item = fixture.queue.items[0];
   const pendingItem = {
     ...structuredClone(item),
-    key: '角色:CHAR-0002',
-    assetId: 'CHAR-0002',
+    key: '角色:CHAR-0002-EP1',
+    assetId: 'CHAR-0002-EP1',
     assetName: 'SECOND PRIVATE ASSET',
-    outputPath: '输出/资产图/角色/CHAR-0002_PRIVATE.png',
+    outputPath: '输出/资产图/角色/CHAR-0002-EP1_PRIVATE.png',
     assetFingerprint: hex('4'),
     inputFingerprint: hex('5')
   };

@@ -308,13 +308,14 @@ test('packaged debug launches the exact installer payload with isolated state', 
 });
 
 test('desktop release injects and wrappers prioritize the explicit runtime contract', async () => {
-  const [contractText, paths, sidecar, desktopEntry, nodeWrapper, pythonWrapper] = await Promise.all([
+  const [contractText, paths, sidecar, desktopEntry, nodeWrapper, pythonWrapper, buildRelease] = await Promise.all([
     read('packaging/runtime-contract.json'),
     read('desktop/PromptStudio.Desktop/DesktopPaths.cs'),
     read('desktop/PromptStudio.Desktop/DesktopSidecar.cs'),
     read('src/server/desktop-entry.mjs'),
     read('engine/scripts/commands/node.ps1'),
-    read('engine/scripts/commands/python.ps1')
+    read('engine/scripts/commands/python.ps1'),
+    read('packaging/build-release.ps1')
   ]);
   const contract = JSON.parse(contractText);
 
@@ -336,10 +337,14 @@ test('desktop release injects and wrappers prioritize the explicit runtime contr
   assert.match(sidecar, /start\.Environment\["KA_NODE_RUNTIME"\] = paths\.NodeExecutable/u);
   assert.match(sidecar, /start\.Environment\["KA_PYTHON_RUNTIME"\] = paths\.PythonExecutable/u);
   assert.match(sidecar, /start\.Environment\["KA_NODE_MODULES"\] = paths\.NodeModulesRoot/u);
+  assert.match(sidecar, /start\.Environment\["KA_DESKTOP_LOG_PATH"\]/u);
+  assert.match(desktopEntry, /createDiagnosticLogger\(\{ filePath: diagnosticLogPath \}\)/u);
   for (const variable of ['KA_NODE_RUNTIME', 'KA_PYTHON_RUNTIME', 'KA_NODE_MODULES']) {
     assert.match(desktopEntry, new RegExp(variable, 'u'));
   }
   assert.ok(nodeWrapper.indexOf('$env:KA_NODE_RUNTIME') < nodeWrapper.indexOf('$env:USERPROFILE'));
   assert.ok(pythonWrapper.indexOf('$env:KA_PYTHON_RUNTIME') < pythonWrapper.indexOf('$env:USERPROFILE'));
   assert.match(nodeWrapper, /KA_NODE_MODULES must point to an absolute node_modules directory containing @oai\/artifact-tool/u);
+  assert.match(buildRelease, /Packaged external asset registration runtime smoke failed/u);
+  assert.match(buildRelease, /Remove-Item Env:CODEX_NODE_MODULES/u);
 });

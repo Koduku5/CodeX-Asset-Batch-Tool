@@ -37,6 +37,7 @@ import {
   buildPreservedProgressItems,
   countActiveCompatibleApiTasks,
 } from "../lib/image_queue_progress.mjs";
+import { assertImageQueueByteSize } from "../lib/image_queue_limits.mjs";
 import { recoverCompletedBuiltinProgressFromGallery } from "../lib/image_queue_gallery_recovery.mjs";
 import { requireCurrentValidationReceipt } from "../lib/validation_receipt.mjs";
 import { resolveScreenplayCacheRoot } from "../lib/screenplay-storage-layout.mjs";
@@ -371,6 +372,7 @@ try {
   if (finalizedBuiltinQueue) {
     queue.activeScope = activeScope;
   }
+  assertImageQueueByteSize(queue);
 
   if (
     referenceRedrawMode &&

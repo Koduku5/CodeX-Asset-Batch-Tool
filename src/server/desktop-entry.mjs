@@ -3,6 +3,7 @@ import { isAbsolute, resolve } from 'node:path';
 
 import { projectExecutionChildEnvironment } from '../../engine/scripts/lib/pipeline_runtime.mjs';
 import { createApplicationServer } from './server.mjs';
+import { createDiagnosticLogger } from './diagnostic-log.mjs';
 import { createIntinifyCanvasService } from './intinify-canvas-service.mjs';
 import { createApiBatchSupervisor } from './api-batch-supervisor.mjs';
 
@@ -31,6 +32,9 @@ const staticDirectory = process.env.KA_DESKTOP_STATIC_ROOT
   : undefined;
 const capabilityToken = requiredToken('KA_DESKTOP_TOKEN');
 const nativeCapabilityToken = requiredToken('KA_DESKTOP_NATIVE_TOKEN');
+const diagnosticLogPath = process.env.KA_DESKTOP_LOG_PATH
+  ? requiredPath('KA_DESKTOP_LOG_PATH')
+  : null;
 
 const SAFE_CHILD_ENVIRONMENT_KEYS = Object.freeze([
   'ALLUSERSPROFILE', 'APPDATA', 'COMSPEC', 'HOMEDRIVE', 'HOMEPATH', 'LOCALAPPDATA',
@@ -120,6 +124,9 @@ const server = createApplicationServer({
   desktopMode: true,
   capabilityToken,
   nativeCapabilityToken,
+  ...(diagnosticLogPath
+    ? { diagnosticLogger: createDiagnosticLogger({ filePath: diagnosticLogPath }) }
+    : {}),
   softwareMode: true,
   softwareRoot,
   engineRoot,

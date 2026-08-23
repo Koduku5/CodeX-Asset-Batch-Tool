@@ -317,6 +317,29 @@ try {
 } finally {
     Pop-Location
 }
+$runtimeSmokeProfile = Join-Path $releaseRoot '.runtime-smoke-profile'
+New-Item -ItemType Directory -Path $runtimeSmokeProfile -Force | Out-Null
+$previousRuntimeSmokeEnvironment = @{
+    KA_NODE_MODULES = $env:KA_NODE_MODULES
+    CODEX_NODE_MODULES = $env:CODEX_NODE_MODULES
+    NODE_PATH = $env:NODE_PATH
+    USERPROFILE = $env:USERPROFILE
+}
+try {
+    $env:KA_NODE_MODULES = Join-Path $nodeRoot 'node_modules'
+    Remove-Item Env:CODEX_NODE_MODULES -ErrorAction SilentlyContinue
+    Remove-Item Env:NODE_PATH -ErrorAction SilentlyContinue
+    $env:USERPROFILE = $runtimeSmokeProfile
+    & $releaseNode (Join-Path $sidecarRoot 'engine\scripts\commands\check_node_environment.mjs') (Join-Path $sidecarRoot 'engine')
+    if ($LASTEXITCODE -ne 0) { throw 'Packaged external asset registration runtime smoke failed.' }
+} finally {
+    foreach ($name in $previousRuntimeSmokeEnvironment.Keys) {
+        $value = $previousRuntimeSmokeEnvironment[$name]
+        if ($null -eq $value) { Remove-Item "Env:$name" -ErrorAction SilentlyContinue }
+        else { Set-Item "Env:$name" $value }
+    }
+    Remove-Item -LiteralPath $runtimeSmokeProfile -Recurse -Force -ErrorAction SilentlyContinue
+}
 $galleryPythonModule = Join-Path $sidecarRoot 'engine\scripts\lib\api_batch\gallery_receipt.py'
 & (Join-Path $pythonRoot 'python.exe') -c 'import ast,sys; ast.parse(open(sys.argv[1],encoding=sys.argv[2]).read())' $galleryPythonModule 'utf-8'
 if ($LASTEXITCODE -ne 0) { throw 'Packaged gallery_receipt.py failed syntax validation.' }

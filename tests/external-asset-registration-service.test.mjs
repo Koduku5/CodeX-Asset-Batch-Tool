@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, open, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
@@ -130,6 +130,79 @@ test('external asset registration atomically deletes stale configuration before 
   ]) {
     assert.equal(Object.hasOwn(queue, staleField), false, staleField);
   }
+});
+
+test('external asset registration normalizes a finalized v5 queue into a clean pending v4 queue', async (context) => {
+  const fixture = await makeFixture(context);
+  const previousQueue = {
+    version: 5,
+    items: [{
+      key: '角色:CHAR-001-EP1',
+      assetId: 'CHAR-001-EP1',
+      builtinRequest: { version: 1, prompt: '旧最终 Prompt' }
+    }],
+    activeScope: { version: 1, enabledSheets: ['角色'], itemKeys: ['角色:CHAR-001-EP1'] },
+    operation: 'reference_redraw',
+    referenceRedraw: { version: 1, batchId: 'old-batch' },
+    conditionMatching: { stale: true },
+    builtinPromptBatch: { stale: true },
+    customState: { retained: true }
+  };
+  await writeJson(fixture.queuePath, previousQueue);
+
+  const service = createService(fixture);
+  await service.registerWorkbook({
+    projectId: 'project-1', filename: '导演修改版.xlsx', stream: upload()
+  });
+
+  const queue = await readJson(fixture.queuePath);
+  assert.equal(queue.version, 4);
+  assert.equal(queue.registrationPendingBuild, true);
+  assert.deepEqual(queue.customState, previousQueue.customState);
+  assert.deepEqual(queue.items, [{ key: '角色:CHAR-001-EP1', assetId: 'CHAR-001-EP1' }]);
+  for (const staleField of [
+    'activeScope', 'operation', 'referenceRedraw', 'conditionMatching', 'builtinPromptBatch'
+  ]) {
+    assert.equal(Object.hasOwn(queue, staleField), false, staleField);
+  }
+});
+
+test('artifact-tool runtime failures are exposed as a typed 503 without changing registration state', async (context) => {
+  const fixture = await makeFixture(context);
+  const before = { version: 4, items: [], sentinel: 'unchanged' };
+  await writeJson(fixture.queuePath, before);
+  const unavailable = Object.assign(new Error('missing artifact-tool'), {
+    code: 'ARTIFACT_TOOL_UNAVAILABLE'
+  });
+  const service = createService(fixture, { parseWorkbook: async () => { throw unavailable; } });
+
+  await assert.rejects(
+    service.registerWorkbook({ projectId: 'project-1', filename: '导演修改版.xlsx', stream: upload() }),
+    (error) => error instanceof ExternalAssetRegistrationServiceError
+      && error.code === 'EXTERNAL_ASSET_RUNTIME_UNAVAILABLE'
+      && error.status === 503
+  );
+  assert.deepEqual(await readJson(fixture.queuePath), before);
+  assert.equal(await exists(fixture.registrationPath), false);
+});
+
+test('registration reports an explicit capacity error before reading an oversized existing queue', async (context) => {
+  const fixture = await makeFixture(context);
+  const handle = await open(fixture.queuePath, 'w');
+  try {
+    await handle.truncate((64 * 1024 * 1024) + 1);
+  } finally {
+    await handle.close();
+  }
+  const service = createService(fixture);
+
+  await assert.rejects(
+    service.registerWorkbook({ projectId: 'project-1', filename: '导演修改版.xlsx', stream: upload() }),
+    (error) => error instanceof ExternalAssetRegistrationServiceError
+      && error.code === 'QUEUE_STATE_TOO_LARGE'
+      && error.status === 409
+  );
+  assert.equal(await exists(fixture.registrationPath), false);
 });
 
 test('workbook parser failure leaves all registration targets untouched', async (context) => {

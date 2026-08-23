@@ -69,16 +69,16 @@ const makeReadyImagegenState = () => {
     routingFingerprint: hex('d'),
     routingResourceFingerprints: {},
     eligibilityFingerprint: hex('e'),
-    activeScope: { version: 1, enabledSheets: ['场景'], itemKeys: ['场景:SCENE-0001'] },
+    activeScope: { version: 1, enabledSheets: ['场景'], itemKeys: ['场景:SCENE-0001-EP1'] },
     items: [{
-      key: '场景:SCENE-0001',
+      key: '场景:SCENE-0001-EP1',
       sheetName: '场景',
       rowNumber: 2,
-      assetId: 'SCENE-0001',
+      assetId: 'SCENE-0001-EP1',
       assetName: 'PRIVATE ASSET NAME',
       productionNotes: 'PRIVATE PRODUCTION NOTES must-not-leak',
       prompt: 'PRIVATE API PROMPT must-not-leak',
-      outputPath: '输出/资产图/场景/SCENE-0001_PRIVATE.png',
+      outputPath: '输出/资产图/场景/SCENE-0001-EP1_PRIVATE.png',
       assetFingerprint: hex('f'),
       inputFingerprint: hex('1'),
       builtinRequest: {
@@ -94,7 +94,7 @@ const makeReadyImagegenState = () => {
     version: 3,
     routingFingerprint: hex('d'),
     items: {
-      '场景:SCENE-0001': {
+      '场景:SCENE-0001-EP1': {
         attemptLedger: {
           builtin: {
             inputFingerprint: hex('2'),

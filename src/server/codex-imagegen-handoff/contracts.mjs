@@ -1,7 +1,7 @@
 import { isAbsolute, posix, win32 } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
-import { MAX_IMAGE_ATTEMPTS } from '../../../engine/scripts/lib/pipeline_runtime.mjs';
+import { MAX_IMAGE_ATTEMPTS, matchesAssetId } from '../../../engine/scripts/lib/pipeline_runtime.mjs';
 import { makeImagegenOrchestratorHandoffText } from '../imagegen-orchestrator-ticket.mjs';
 
 export const CODEX_IMAGEGEN_HANDOFF_SUMMARY_VERSION = 3;
@@ -132,6 +132,9 @@ export const validateQueue = (queue) => {
       || cleanText(item.key).length > 512
       || !SHEET_SET.has(item.sheetName)
       || !cleanText(item.assetId)
+      || !matchesAssetId(item.sheetName, cleanText(item.assetId), {
+        externalAssetSource: Boolean(externalRegistration)
+      })
       || typeof item.assetName !== 'string'
       || typeof item.productionNotes !== 'string'
       || item.productionNotes.length > MAX_TEXT_FIELD
