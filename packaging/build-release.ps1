@@ -404,17 +404,17 @@ $finalReleaseParent = Split-Path -Parent $finalReleaseRoot
 New-Item -ItemType Directory -Path $finalReleaseParent -Force | Out-Null
 $previousReleaseRoot = Join-Path $artifactsRoot ('.release-previous-' + [guid]::NewGuid().ToString('N'))
 if (Test-Path -LiteralPath $finalReleaseRoot) {
-    Move-Item -LiteralPath $finalReleaseRoot -Destination $previousReleaseRoot
+    [System.IO.Directory]::Move($finalReleaseRoot, $previousReleaseRoot)
 }
 try {
-    Move-Item -LiteralPath $releaseRoot -Destination $finalReleaseRoot
+    [System.IO.Directory]::Move($releaseRoot, $finalReleaseRoot)
     $releaseCommitted = $true
     if (Test-Path -LiteralPath $previousReleaseRoot) {
         Remove-Item -LiteralPath $previousReleaseRoot -Recurse -Force
     }
 } catch {
     if (-not (Test-Path -LiteralPath $finalReleaseRoot) -and (Test-Path -LiteralPath $previousReleaseRoot)) {
-        Move-Item -LiteralPath $previousReleaseRoot -Destination $finalReleaseRoot
+        [System.IO.Directory]::Move($previousReleaseRoot, $finalReleaseRoot)
     }
     throw
 }

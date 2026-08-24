@@ -256,6 +256,9 @@ export function createApplicationServer(options = {}) {
   const browserSecurity = createBrowserSessionSecurity(options);
   const { desktopMode } = desktopSecurity;
   const services = createServerServices(options);
+  const shutdownServices = () => Promise.allSettled([
+    Promise.resolve(services.taskRunner?.shutdown()), Promise.resolve(services.externalAssetWorkbookParser?.close())
+  ]);
   const diagnosticLogger = options.diagnosticLogger ?? null;
   if (diagnosticLogger !== null && typeof diagnosticLogger?.writeError !== 'function') {
     throw new TypeError('diagnosticLogger must expose writeError');
@@ -278,9 +281,7 @@ export function createApplicationServer(options = {}) {
         }
         shutdownRequested = true;
         response.once('finish', () => {
-          void Promise.allSettled([
-            Promise.resolve(services.taskRunner?.shutdown())
-          ]).finally(() => {
+          void shutdownServices().finally(() => {
             server.close(() => {
               Promise.resolve(options.onShutdown?.()).catch(() => undefined);
             });
@@ -326,15 +327,14 @@ export function createApplicationServer(options = {}) {
     }
   });
   Object.defineProperty(server, 'shutdownTasks', {
-    value: () => Promise.allSettled([
-      Promise.resolve(services.taskRunner?.shutdown())
-    ]),
+    value: shutdownServices,
     enumerable: false
   });
+  Object.defineProperty(server, 'prewarmServices', {
+    value: () => services.externalAssetWorkbookParser?.prewarm() ?? Promise.resolve(), enumerable: false });
   return server;
 }
 
-// Backward-compatible export for existing integrations.
 export const createPrototypeServer = createApplicationServer;
 
 const isMain = typeof process !== 'undefined'

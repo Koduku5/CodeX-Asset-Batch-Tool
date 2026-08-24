@@ -206,7 +206,14 @@ export function derivePipelinePresentation({
     ?? (builtinProgress && (builtinProgress.active || builtinProgress.phase === "completed")
       ? builtinGenerationRunMessage(builtinGenerationRun)
       : null)
+  const maintenanceTask = snapshot?.pipeline?.currentTask?.scope === "operation"
+    ? snapshot.pipeline.currentTask
+    : null
+  const maintenanceStageMessage = maintenanceTask && !pipelineActuallyRunning
+    ? `正在${String(maintenanceTask.label ?? "执行项目维护操作")}`
+    : null
   const currentStageLabel = builtinStageMessage
+    ?? maintenanceStageMessage
     ?? (pendingAssetsReady && !pipelineActuallyRunning
     ? "等待人工确认"
     : activeTask?.status === "paused" && !pipelineActuallyRunning

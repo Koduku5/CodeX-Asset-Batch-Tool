@@ -113,6 +113,7 @@ const startApiBatch = async ({ projectId, projectRoot, scriptPath, configuration
 };
 
 let exiting = false;
+let prewarmTimer = null;
 const exitCleanly = () => {
   if (exiting) return;
   exiting = true;
@@ -156,11 +157,17 @@ server.listen(0, '127.0.0.1', () => {
   });
   if (Buffer.byteLength(ready, 'utf8') > 512) throw new Error('桌面服务 ready 消息超出限制');
   process.stdout.write(`${ready}\n`);
+  prewarmTimer = setTimeout(() => {
+    prewarmTimer = null;
+    void Promise.resolve(server.prewarmServices?.()).catch(() => undefined);
+  }, 2000);
+  prewarmTimer.unref();
 });
 
 const closeForSignal = () => {
   if (exiting) return;
   exiting = true;
+  if (prewarmTimer) clearTimeout(prewarmTimer);
   const forceExit = setTimeout(() => process.exit(0), 1500);
   forceExit.unref();
   void Promise.allSettled([

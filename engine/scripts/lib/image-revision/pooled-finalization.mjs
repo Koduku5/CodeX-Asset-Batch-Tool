@@ -71,6 +71,9 @@ export const commitPooledRevisionArtifacts = async ({
     galleryReceiptPath: gallery.path,
     finalizationToken: state.workerReceiptNonce,
     workerReceiptNonce: state.workerReceiptNonce,
+    workerExecutionId: state.workerExecutionId,
+    workerSlot: state.workerSlot,
+    generatedImagePath: state.generatedImagePath,
     promptEvidenceVersion: IMAGEGEN_PROMPT_EVIDENCE_VERSION,
   };
   await writeJsonAtomic(paths.progressPath, { ...progress, updatedAt: now });

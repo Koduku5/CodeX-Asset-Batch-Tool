@@ -422,7 +422,10 @@ export function createWorkbenchSnapshotReader(root, {
             taskId: liveExecutionLease.taskId || `execution:${liveExecutionLease.owner}:${liveExecutionLease.phase}`,
             startedAt: liveExecutionLease.startedAt
           }
-        : { ...taskFromExecutionLease(liveExecutionLease), scope: executionStageId }
+        : {
+            ...taskFromExecutionLease(liveExecutionLease),
+            scope: executionStageId ?? (liveExecutionLease.owner === 'server-operation' ? 'operation' : null)
+          }
       : observedTask;
     const control = derivePipelineContinuation({
       phase,

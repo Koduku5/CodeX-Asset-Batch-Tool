@@ -1,4 +1,5 @@
 import { MAX_REVISION_PROMPT_CHARS } from "../image-revision/constants.mjs";
+import crypto from "node:crypto";
 
 const EXEC_IMAGEGEN_CALL = "tools.image_gen__imagegen";
 
@@ -200,7 +201,21 @@ export const submittedPromptFromExecInput = (input) => {
   return exactPrompt(prompt);
 };
 
-export const outputReferencesSavedPath = (output, savedPath) => {
+const MAX_STRUCTURED_PNG_BYTES = 64 * 1024 * 1024;
+const PNG_DATA_URL_PREFIX = "data:image/png;base64,";
+
+const structuredPngSha256 = (imageUrl) => {
+  if (typeof imageUrl !== "string" || !imageUrl.startsWith(PNG_DATA_URL_PREFIX)) return null;
+  const encoded = imageUrl.slice(PNG_DATA_URL_PREFIX.length);
+  if (!encoded || encoded.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/u.test(encoded)) return null;
+  const estimatedBytes = Math.floor((encoded.length * 3) / 4);
+  if (estimatedBytes <= 0 || estimatedBytes > MAX_STRUCTURED_PNG_BYTES) return null;
+  const bytes = Buffer.from(encoded, "base64");
+  if (bytes.length <= 0 || bytes.length > MAX_STRUCTURED_PNG_BYTES) return null;
+  return crypto.createHash("sha256").update(bytes).digest("hex");
+};
+
+export const outputReferencesSavedPath = (output, savedPath, expectedSha256 = null) => {
   const blocks = Array.isArray(output) ? output : null;
   const text = blocks
     ? blocks
@@ -214,11 +229,23 @@ export const outputReferencesSavedPath = (output, savedPath) => {
     savedPath.replaceAll("\\", "/"),
     savedPath.replaceAll("\\", "\\\\"),
   ]);
-  if (![...variants].some((candidate) => text.includes(candidate))) return false;
-  if (text.includes('"output_hint"') && text.includes('"image_url"')) return true;
-  if (!blocks) return false;
+  const exactPathReferenced = [...variants].some((candidate) => text.includes(candidate));
+  if (!blocks) {
+    return exactPathReferenced
+      && text.includes('"output_hint"')
+      && text.includes('"image_url"');
+  }
   const images = blocks.filter((item) => item?.type === "input_image");
-  return images.length === 1
-    && typeof images[0].image_url === "string"
-    && images[0].image_url.startsWith("data:image/png;base64,");
+  if (images.length === 0) {
+    return exactPathReferenced
+      && text.includes('"output_hint"')
+      && text.includes('"image_url"');
+  }
+  if (images.length !== 1) return false;
+  const imageSha256 = structuredPngSha256(images[0].image_url);
+  if (!imageSha256) return false;
+  if (expectedSha256 && imageSha256 !== expectedSha256) return false;
+  const declaresSavedPath = /(?:output_hint|saved|\.png)/iu.test(text);
+  return (!declaresSavedPath || exactPathReferenced)
+    && (Boolean(expectedSha256) || exactPathReferenced);
 };

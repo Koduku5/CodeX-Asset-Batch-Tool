@@ -2,7 +2,9 @@
 
 KA Asset Batch 是面向剧本资产生产的 Windows 桌面软件。它把项目管理、剧本拆分、资产分析、世界观汇总、Excel 制表、提示词路由、参考图、批量队列和出图交接放在同一个窗口中；Prompt Studio 是其中的开发者工作台，不是另一套独立软件。
 
-当前版本：`1.1.5`。支持 Windows 10/11 x64。
+当前版本：`1.1.6`。支持 Windows 10/11 x64。
+
+`1.1.6` 修复外部资产表注册时的伪流水线状态、任务 scope 校验报错与主线程解析卡顿；兼容当前 Codex ImageGen 会话证据结构，增强出图及图库返修的落库重试、恢复与诊断；覆盖升级时会先清理旧版程序 Payload，再安装新载荷，同时保留 `workspace` 与 `.local` 用户数据。
 
 `1.1.5` 收紧发布版自包含合同：安装版只能使用自身 Payload 中的 engine、Sidecar、Node 和 Python，不能与开发目录或旧环境混装；同时清理重复构筑环境并修复 npm 10 lockfile，使源码、Release 与安装包可重复校验。
 
@@ -21,7 +23,7 @@ KA Asset Batch 是面向剧本资产生产的 Windows 桌面软件。它把项�
 
 ### 1.2 安装
 
-运行 `KA-Asset-Batch-Setup-1.1.5.exe`。安装程序默认优先选择 `D:\KA Asset Batch`；没有 D 盘时使用当前用户的 LocalAppData，也可以在安装向导中改到其他有足够空间的目录。
+运行 `KA-Asset-Batch-Setup-1.1.6.exe`。安装程序默认优先选择 `D:\KA Asset Batch`；没有 D 盘时使用当前用户的 LocalAppData，也可以在安装向导中改到其他有足够空间的目录。
 
 安装包包含：
 
@@ -52,7 +54,7 @@ KA Asset Batch 是面向剧本资产生产的 Windows 桌面软件。它把项�
 
 ### 1.4 更新与卸载
 
-- 更新：在监听页的 Codex SDK 授权状态卡点击“检查更新”后，程序才会访问公开的 Gitea Releases。发现新版本后由用户确认下载和安装；安装包会先通过 SHA-256 校验，固定 `AppId` 会识别旧版本并覆盖程序文件，但不覆盖 `workspace`。
+- 更新：在监听页的 Codex SDK 授权状态卡点击“检查更新”后，程序才会访问公开的 Gitea Releases。发现新版本后由用户确认下载和安装；安装包会先通过 SHA-256 校验，固定 `AppId` 会识别旧版本，清理旧程序 Payload 后写入新版本，但不删除 `workspace` 或 `.local`。
 - 卸载：从 Windows“已安装的应用”卸载。卸载结束时会询问是否同时删除全部项目、Cache、输出、队列和路由预设；默认选择“否”即可保留数据。
 - 软件启动时不会联网检查，也不会在后台静默下载更新；不点击“检查更新”就不会发起更新请求。若任务检测到 `CODEX_RUNTIME_INCOMPATIBLE`，界面会提示用户返回该状态卡更新。仍可直接运行版本号更高的安装包覆盖升级。
 
@@ -537,7 +539,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\packaging\build-installer.
 
 输出：
 
-- `artifacts/installer/KA-Asset-Batch-Setup-1.1.5.exe`
+- `artifacts/installer/KA-Asset-Batch-Setup-1.1.6.exe`
 - `artifacts/installer/SHA256SUMS.txt`
 - `artifacts/installer/update-manifest.json`
 

@@ -239,9 +239,14 @@ export function createProjectExecutionCoordinator({
     finally { await release(context); }
   };
 
-  const withProjectExecution = (projectId, operation) => runServerOperation(projectId, operation, {
-    phase: 'operation', label: '项目维护操作'
-  });
+  const withProjectExecution = (projectId, operation, operationMetadata = {}) => {
+    const externalRegistration = operationMetadata?.action === 'register-external-asset-workbook';
+    return runServerOperation(projectId, operation, {
+      phase: 'operation',
+      label: externalRegistration ? '注册外部资产表' : '项目维护操作',
+      action: externalRegistration ? 'register-external-asset-workbook' : null
+    });
+  };
 
   const withProjectDeletion = (projectId, operation) => runServerOperation(projectId, operation, {
     phase: 'operation', label: '删除项目', action: 'delete-project'

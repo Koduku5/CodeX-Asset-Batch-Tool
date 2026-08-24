@@ -100,8 +100,10 @@ test('release build is self-contained and installs only production dependencies'
   assert.match(release, /\.release-previous-/u);
   assert.match(
     release,
-    /\$finalReleaseParent = Split-Path -Parent \$finalReleaseRoot[\s\S]*New-Item -ItemType Directory -Path \$finalReleaseParent -Force[\s\S]*Move-Item -LiteralPath \$releaseRoot -Destination \$finalReleaseRoot/u
+    /\$finalReleaseParent = Split-Path -Parent \$finalReleaseRoot[\s\S]*New-Item -ItemType Directory -Path \$finalReleaseParent -Force[\s\S]*\[System\.IO\.Directory\]::Move\(\$releaseRoot, \$finalReleaseRoot\)/u
   );
+  assert.match(release, /\[System\.IO\.Directory\]::Move\(\$finalReleaseRoot, \$previousReleaseRoot\)/u);
+  assert.doesNotMatch(release, /Move-Item -LiteralPath \$(?:finalReleaseRoot|releaseRoot|previousReleaseRoot)/u);
   assert.match(release, /source = \[ordered\]@\{[\s\S]*revision = \$sourceRevision[\s\S]*dirty = \$sourceDirty/u);
   assert.ok(
     release.indexOf("tools\\check-python-environment.py") < release.indexOf("$releaseRoot = Join-Path $artifactsRoot ('.release-staging-"),
@@ -245,19 +247,67 @@ test('installer uses a stable identity, supports upgrade, and preserves workspac
   assert.doesNotMatch(installer, /Source:.*workspace/iu);
 });
 
-test('installer removes only the obsolete 1.0.2 program paths during upgrade', async () => {
+test('installer rebuilds the program payload during upgrade without deleting user data or its uninstaller', async () => {
   const installer = await read('packaging/installer.iss');
   const installDelete = installer.match(/\[InstallDelete\]([\s\S]*?)(?=\r?\n\[[A-Za-z]+\]|$)/u)?.[1] ?? '';
   const targets = [...installDelete.matchAll(/Name:\s*"([^"]+)"/gu)].map((match) => match[1]);
 
   assert.deepEqual(targets, [
-    '{app}\\sidecar\\skills\\ka-episode-asset-analysis',
-    '{app}\\sidecar\\skills\\ka-script-pipeline',
-    '{app}\\sidecar\\src\\server\\codex-agent\\analyze-screenplay.mjs',
-    '{app}\\sidecar\\src\\server\\codex-agent\\common-prompt.mjs'
+    '{app}\\sidecar',
+    '{app}\\runtime',
+    '{app}\\runtimes',
+    '{app}\\zh-Hans',
+    '{app}\\*.dll',
+    '{app}\\KA.PromptStudio.exe',
+    '{app}\\createdump.exe',
+    '{app}\\KA.PromptStudio.deps.json',
+    '{app}\\KA.PromptStudio.runtimeconfig.json',
+    '{app}\\release-manifest.json',
+    '{app}\\update-config.json',
+    '{app}\\README.md'
   ]);
   assert.doesNotMatch(targets.join('\n'), /workspace|\\\.local/iu);
-  assert.doesNotMatch(targets.join('\n'), /[*?]/u);
+  assert.doesNotMatch(targets.join('\n'), /unins/iu);
+  assert.equal(targets.includes('{app}\\*'), false);
+  assert.equal(targets.includes('{app}\\*.exe'), false);
+  for (const ownedDirectory of ['sidecar', 'runtime', 'runtimes', 'zh-Hans']) {
+    assert.ok(targets.includes(`{app}\\${ownedDirectory}`), `missing clean-up target: ${ownedDirectory}`);
+  }
+
+  const normalizedTargets = targets.map((target) => target.slice('{app}\\'.length));
+  const isDeletedByUpgrade = (relativePath) => normalizedTargets.some((target) => {
+    if (target === '*.dll') return /^[^\\]+\.dll$/iu.test(relativePath);
+    if (!target.includes('*')) {
+      return relativePath.toLocaleLowerCase('en-US') === target.toLocaleLowerCase('en-US')
+        || relativePath.toLocaleLowerCase('en-US').startsWith(`${target.toLocaleLowerCase('en-US')}\\`);
+    }
+    return false;
+  });
+  const previousProgramPayload = [
+    'sidecar\\src\\server\\retired-module.mjs',
+    'runtime\\node\\node.exe',
+    'runtimes\\win-x64\\native\\WebView2Loader.dll',
+    'zh-Hans\\KA.PromptStudio.resources.dll',
+    'retired-root-assembly.dll',
+    'KA.PromptStudio.exe',
+    'createdump.exe',
+    'KA.PromptStudio.deps.json',
+    'KA.PromptStudio.runtimeconfig.json',
+    'release-manifest.json',
+    'update-config.json',
+    'README.md'
+  ];
+  for (const relativePath of previousProgramPayload) {
+    assert.equal(isDeletedByUpgrade(relativePath), true, `1.1.5 program residue would survive: ${relativePath}`);
+  }
+  for (const preservedPath of [
+    'workspace\\projects\\001\\.ka\\project.json',
+    '.local\\desktop\\prompt-preset-state.v1.json',
+    'unins000.exe',
+    'unins000.dat'
+  ]) {
+    assert.equal(isDeletedByUpgrade(preservedPath), false, `upgrade must preserve: ${preservedPath}`);
+  }
 });
 
 test('installer build verifies prerequisites and emits a checksum', async () => {

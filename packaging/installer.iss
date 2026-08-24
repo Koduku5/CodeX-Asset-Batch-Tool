@@ -1,5 +1,5 @@
 #ifndef MyAppVersion
-  #define MyAppVersion "1.1.5"
+  #define MyAppVersion "1.1.6"
 #endif
 #ifndef ReleaseDir
   #define ReleaseDir "..\artifacts\release\KA-Asset-Batch"
@@ -50,12 +50,21 @@ Name: "default"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: "快捷方式："; Flags: unchecked
 
 [InstallDelete]
-; Remove only program-owned paths retired by the 1.0.3 native Skill refactor.
-; User data remains isolated under {app}\workspace and {app}\.local.
-Type: filesandordirs; Name: "{app}\sidecar\skills\ka-episode-asset-analysis"
-Type: filesandordirs; Name: "{app}\sidecar\skills\ka-script-pipeline"
-Type: files; Name: "{app}\sidecar\src\server\codex-agent\analyze-screenplay.mjs"
-Type: files; Name: "{app}\sidecar\src\server\codex-agent\common-prompt.mjs"
+; Rebuild the program-owned Payload on every install so an upgrade cannot keep
+; files retired by the new release. workspace and .local are deliberately absent:
+; they are the only supported user-data roots inside {app}.
+Type: filesandordirs; Name: "{app}\sidecar"
+Type: filesandordirs; Name: "{app}\runtime"
+Type: filesandordirs; Name: "{app}\runtimes"
+Type: filesandordirs; Name: "{app}\zh-Hans"
+Type: files; Name: "{app}\*.dll"
+Type: files; Name: "{app}\KA.PromptStudio.exe"
+Type: files; Name: "{app}\createdump.exe"
+Type: files; Name: "{app}\KA.PromptStudio.deps.json"
+Type: files; Name: "{app}\KA.PromptStudio.runtimeconfig.json"
+Type: files; Name: "{app}\release-manifest.json"
+Type: files; Name: "{app}\update-config.json"
+Type: files; Name: "{app}\README.md"
 
 [Files]
 Source: "{#ReleaseDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs

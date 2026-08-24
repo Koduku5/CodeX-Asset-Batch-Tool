@@ -29,10 +29,12 @@ import {
 import {
   IMAGEGEN_PROMPT_EVIDENCE_VERSION,
   collectImagegenPromptEvidence,
+  readImagegenPromptEvidence,
   writeImagegenPromptEvidence,
 } from "../imagegen-prompt-evidence.mjs";
 import { makeImagegenExecScript } from "../imagegen-exec-script.mjs";
 import { stageImagegenOutput } from "../imagegen-output-staging.mjs";
+import { recordImagegenFinalizationError } from "../imagegen-finalization-diagnostic.mjs";
 import {
   completeImageGenerationExecutionSession,
   ensureImageGenerationExecutionSession,
@@ -172,7 +174,7 @@ const claimNext = async ({ root, executionId, slot }, reusableContext = null) =>
   return result;
 };
 
-const persistGeneratedPath = async ({ root, executionId, slot, generatedPath }) => {
+const persistGeneratedPath = async ({ root, executionId, slot, claimId: expectedClaimId = "", generatedPath }) => {
   const opened = await openContext({ root });
   await assertContextRootUnchanged(opened);
   await ensureImageGenerationExecutionSession(opened.cacheDir, executionId);
@@ -186,6 +188,9 @@ const persistGeneratedPath = async ({ root, executionId, slot, generatedPath }) 
       const claim = findSlotClaim({ progress, executionId, slot });
       if (!claim) throw new Error(`槽位 ${slot} 没有可完成的出图 claim`);
       const state = claim.state;
+      if (expectedClaimId && state.workerReceiptNonce !== expectedClaimId) {
+        throw new Error("完成回写 claim 已变化，拒绝采用迟到的 ImageGen 结果");
+      }
       if (state.generatedImagePath && path.resolve(state.generatedImagePath) !== generatedPath) {
         throw new Error("当前 claim 已绑定另一份 ImageGen 输出，禁止替换");
       }
@@ -215,51 +220,69 @@ const finalize = async ({
   if (!expectedPrompt) throw new Error(`任务 ${item.key} 缺少定稿 ImageGen 请求`);
   await assertContextRootUnchanged(journal);
   const receiptPaths = getImageGenerationReceiptPaths(root, journal.cacheDir, { nonce: state.workerReceiptNonce });
-  const staged = await stageImagegenOutput({
-    cacheRoot: receiptPaths.workerCacheDir,
-    claimRoot: path.dirname(receiptPaths.promptEvidencePath),
-    generatedPath,
-  });
-  const evidence = await collectImagegenPromptEvidence({
-    generatedImagePath: generatedPath,
-    claimType: "generation",
-    claimId: item.key,
-    nonce: state.workerReceiptNonce,
-    expectedPrompt,
-    generatedImageRoot,
-    sessionRoots,
-  });
-  await writeImagegenPromptEvidence({
-    evidenceRoot: path.dirname(receiptPaths.promptEvidencePath),
-    evidencePath: receiptPaths.promptEvidencePath,
-    evidence,
-  });
-  await assertContextRootUnchanged(journal);
-  await maybeFault("before_final_commit", { journal, staged, evidence });
-  await withQueueTransaction({
-    context: journal,
-    storage: journal.storage,
-    executionId,
-    slot,
-    operation: async () => {
-      const progress = await readProgress(journal.progressPath, journal.context.queue.routingFingerprint);
-      const claim = findSlotClaim({ progress, executionId, slot });
-      if (!claim || claim.key !== item.key || claim.state.workerReceiptNonce !== state.workerReceiptNonce) {
-        throw new Error("完成提交时当前槽位 claim 已变化");
-      }
-      await commitPooledGenerationArtifacts({
-        root,
-        opened: journal,
-        item,
-        state: claim.state,
-        progress,
-        receiptPaths,
-        staged,
-        evidence,
-        maybeFault,
-      });
-    },
-  });
+  const claimRoot = path.dirname(receiptPaths.promptEvidencePath);
+  let phase = "stage_output";
+  try {
+    const staged = await stageImagegenOutput({
+      cacheRoot: receiptPaths.workerCacheDir,
+      claimRoot,
+      generatedPath,
+    });
+    phase = "collect_prompt_evidence";
+    const evidence = await collectImagegenPromptEvidence({
+      generatedImagePath: generatedPath,
+      claimType: "generation",
+      claimId: item.key,
+      nonce: state.workerReceiptNonce,
+      expectedPrompt,
+      generatedImageRoot,
+      sessionRoots,
+    });
+    phase = "write_prompt_evidence";
+    await writeImagegenPromptEvidence({
+      evidenceRoot: claimRoot,
+      evidencePath: receiptPaths.promptEvidencePath,
+      evidence,
+    });
+    await assertContextRootUnchanged(journal);
+    await maybeFault("before_final_commit", { journal, staged, evidence });
+    phase = "commit";
+    await withQueueTransaction({
+      context: journal,
+      storage: journal.storage,
+      executionId,
+      slot,
+      operation: async () => {
+        const progress = await readProgress(journal.progressPath, journal.context.queue.routingFingerprint);
+        const claim = findSlotClaim({ progress, executionId, slot });
+        if (!claim || claim.key !== item.key || claim.state.workerReceiptNonce !== state.workerReceiptNonce) {
+          throw new Error("完成提交时当前槽位 claim 已变化");
+        }
+        await commitPooledGenerationArtifacts({
+          root,
+          opened: journal,
+          item,
+          state: claim.state,
+          progress,
+          receiptPaths,
+          staged,
+          evidence,
+          maybeFault,
+        });
+      },
+    });
+  } catch (error) {
+    await recordImagegenFinalizationError({
+      claimRoot,
+      phase,
+      error,
+      retryCount: Math.max(0, state.attempts - 1),
+      generatedImagePath: generatedPath,
+      evidencePath: receiptPaths.promptEvidencePath,
+      committing: phase === "commit",
+    }).catch(() => undefined);
+    throw error;
+  }
   return {
     context: journal,
     result: { claimId: state.workerReceiptNonce, assetName: item.assetName },
@@ -323,6 +346,86 @@ const failClaim = async ({ root, executionId, slot, errorCode }) => {
   return { context: opened, result };
 };
 
+const recoverGenerationClaim = async ({ root, executionId, slot, claimId: expectedClaimId = "" }) => {
+  const opened = await openContext({ root });
+  await assertContextRootUnchanged(opened);
+  await ensureImageGenerationExecutionSession(opened.cacheDir, executionId);
+  return withQueueTransaction({
+    context: opened,
+    storage: opened.storage,
+    executionId,
+    slot,
+    operation: async () => {
+      const progress = await readProgress(opened.progressPath, opened.context.queue.routingFingerprint);
+      const claim = findSlotClaim({ progress, executionId, slot });
+      if (claim && expectedClaimId && claim.state.workerReceiptNonce !== expectedClaimId) {
+        const prior = Object.entries(progress.items).find(([, state]) => (
+          state?.status === "completed" && state.workerReceiptNonce === expectedClaimId
+        ));
+        if (!prior) throw new Error("回写 claim 已变化，拒绝采用迟到的 ImageGen 结果");
+        const item = opened.context.itemByKey.get(prior[0]);
+        if (!item) throw new Error("已完成 claim 不属于当前队列");
+        return {
+          context: opened,
+          recovered: { claimId: expectedClaimId, assetName: item.assetName },
+          state: prior[1],
+        };
+      }
+      if (!claim) {
+        const prior = Object.entries(progress.items)
+          .filter(([, state]) => state?.status === "completed"
+            && state.workerExecutionId === executionId
+            && state.workerSlot === slot
+            && (!expectedClaimId || state.workerReceiptNonce === expectedClaimId))
+          .sort((left, right) => String(right[1].updatedAt).localeCompare(String(left[1].updatedAt)))[0];
+        if (!prior) throw new Error(`槽位 ${slot} 没有可恢复的出图 claim`);
+        const item = opened.context.itemByKey.get(prior[0]);
+        if (!item) throw new Error("已完成 claim 不属于当前队列");
+        return {
+          context: opened,
+          recovered: { claimId: prior[1].workerReceiptNonce, assetName: item.assetName },
+          state: prior[1],
+        };
+      }
+      const item = opened.context.itemByKey.get(claim.key);
+      if (!item) throw new Error("恢复提交 claim 不属于当前队列");
+      const state = claim.state;
+      const receiptPaths = getImageGenerationReceiptPaths(root, opened.cacheDir, {
+        nonce: state.workerReceiptNonce,
+      });
+      const stagedPath = path.join(path.dirname(receiptPaths.promptEvidencePath), "generated-output.png");
+      const [stagedSnapshot, evidence] = await Promise.all([
+        readValidatedPngInfo(stagedPath),
+        readImagegenPromptEvidence(receiptPaths.promptEvidencePath, { allowMissing: true }),
+      ]);
+      if (!stagedSnapshot || !evidence) {
+        return { context: opened, recovered: null, state: { ...state } };
+      }
+      await commitPooledGenerationArtifacts({
+        root,
+        opened,
+        item,
+        state,
+        progress,
+        receiptPaths,
+        staged: { path: stagedPath, snapshot: stagedSnapshot },
+        evidence,
+      });
+      return {
+        context: opened,
+        recovered: { claimId: state.workerReceiptNonce, assetName: item.assetName },
+        state,
+      };
+    },
+  });
+};
+
+const deterministicFinalizationFailure = (error) => (
+  /(?:提示词证据|ImageGen 返回图片|输出 PNG|定稿 prompt|claim 已变化|不属于当前)/u.test(
+    String(error?.message ?? ""),
+  )
+);
+
 export const runImageGenerationWorkerCommand = async (options) => {
   if (options.command === "status") {
     const opened = await openContext({ root: options.root });
@@ -346,6 +449,13 @@ export const runImageGenerationWorkerCommand = async (options) => {
   }
   if (options.command === "start") return claimNext(options);
   if (options.command === "complete-and-next") {
+    const recovery = await recoverGenerationClaim(options);
+    if (recovery.recovered) {
+      return {
+        recovered: recovery.recovered,
+        next: await claimNext(options, recovery.context),
+      };
+    }
     const completed = await finalize(options);
     return {
       completed: completed.result,
@@ -353,6 +463,27 @@ export const runImageGenerationWorkerCommand = async (options) => {
     };
   }
   if (options.command === "fail-and-next") {
+    const recovery = await recoverGenerationClaim(options);
+    if (recovery.recovered) {
+      return {
+        recovered: recovery.recovered,
+        next: await claimNext(options, recovery.context),
+      };
+    }
+    if (recovery.state.generatedImagePath) {
+      try {
+        const completed = await finalize({
+          ...options,
+          generatedPath: path.resolve(recovery.state.generatedImagePath),
+        });
+        return {
+          recovered: completed.result,
+          next: await claimNext(options, completed.context),
+        };
+      } catch (error) {
+        if (!deterministicFinalizationFailure(error)) throw error;
+      }
+    }
     const failed = await failClaim(options);
     return {
       failed: failed.result,

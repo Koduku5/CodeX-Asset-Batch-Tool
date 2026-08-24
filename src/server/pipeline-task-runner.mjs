@@ -466,7 +466,7 @@ export function createPipelineTaskRunner({
 
   const hasActiveTask = (projectId) => activeByProject.has(assertProjectId(projectId));
 
-  const withProjectGate = async (projectId, operation, execute) => {
+  const withProjectGate = async (projectId, operation, execute, executionMetadata) => {
     const selectedProjectId = assertProjectId(projectId);
     if (typeof operation !== 'function') throw new TypeError('operation must be a function');
     if (activeByProject.has(selectedProjectId) || projectOperationLocks.has(selectedProjectId)) {
@@ -474,14 +474,14 @@ export function createPipelineTaskRunner({
     }
     projectOperationLocks.add(selectedProjectId);
     try {
-      return await execute(selectedProjectId, operation);
+      return await execute(selectedProjectId, operation, executionMetadata);
     } finally {
       projectOperationLocks.delete(selectedProjectId);
     }
   };
 
-  const withProjectIdle = (projectId, operation) => withProjectGate(
-    projectId, operation, withProjectExecution
+  const withProjectIdle = (projectId, operation, executionMetadata) => withProjectGate(
+    projectId, operation, withProjectExecution, executionMetadata
   );
   const withProjectDeletion = (projectId, operation) => withProjectGate(
     projectId, operation, withProjectDeletionExecution

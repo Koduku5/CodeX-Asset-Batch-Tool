@@ -29,11 +29,12 @@ export function deriveWorkbenchExecutionState({
     : summaryExecutionLive
       ? stageIdForPhase(statusSummary?.phase)
       : null
+  const externalPipelineExecutionLive = externalExecutionLive && Boolean(serverStageId)
   const activePipelineStageId = snapshotExecutionLive
     ? serverStageId
     : localTaskBusy
       ? text(localTaskStageId) ?? serverStageId
-      : externalExecutionLive ? serverStageId : null
+      : externalPipelineExecutionLive ? serverStageId : null
   const generationObservation = snapshotExecutionLive && execution?.stageId === 'generation'
     ? {
         sessionId: 'snapshot:generation',
@@ -45,7 +46,7 @@ export function deriveWorkbenchExecutionState({
   return {
     activePipelineStageId,
     generationObservation,
-    pipelineActuallyRunning: Boolean(localTaskActuallyRunning || externalExecutionLive),
+    pipelineActuallyRunning: Boolean(localTaskActuallyRunning || externalPipelineExecutionLive),
     projectBusy: Boolean(localTaskBusy || externalExecutionLive || externalExecutionUnknown || snapshotStale),
     snapshotPipelineActive: snapshotExecutionLive,
   }

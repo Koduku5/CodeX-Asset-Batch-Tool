@@ -475,6 +475,67 @@ test("pooled generation recovery completes a crash after the durable commit mark
   assert.deepEqual(status, { done: true });
 });
 
+test("fail-and-next recovers a fully staged generation instead of recording persistence failure", async (t) => {
+  const project = await makeProject();
+  t.after(() => rm(project.root, { recursive: true, force: true }));
+  const executionId = `execution-${"7".repeat(32)}`;
+  await preparePooledProject({
+    project,
+    finalPrompt: "recover staged generation prompt",
+    executionId,
+  });
+  const claim = await runImageGenerationWorkerCommand({
+    root: project.root,
+    command: "start",
+    executionId,
+    slot: 1,
+  });
+  const generated = await writeGeneratedEvent({
+    projectRoot: project.root,
+    prompt: "recover staged generation prompt",
+    directory: "recover-staged-codex-home",
+  });
+  await assert.rejects(
+    runImageGenerationWorkerCommand({
+      root: project.root,
+      command: "complete-and-next",
+      executionId,
+      slot: 1,
+      claimId: claim.claimId,
+      ...generated,
+      maybeFault: (phase) => {
+        if (phase === "before_final_commit") throw new Error("simulated persistence boundary");
+      },
+    }),
+    /simulated persistence boundary/u,
+  );
+  const receiptPaths = getImageGenerationReceiptPaths(
+    project.root,
+    path.join(project.root, "cache"),
+    { nonce: claim.claimId },
+  );
+  const diagnostic = JSON.parse(await readFile(
+    path.join(path.dirname(receiptPaths.promptEvidencePath), "finalization-error.json"),
+    "utf8",
+  ));
+  assert.equal(diagnostic.phase, "write_prompt_evidence");
+  assert.equal(diagnostic.state.stagedOutputPresent, true);
+  assert.equal(diagnostic.state.promptEvidencePresent, true);
+  assert.equal(JSON.stringify(diagnostic).includes("recover staged generation prompt"), false);
+
+  const settled = await runImageGenerationWorkerCommand({
+    root: project.root,
+    command: "fail-and-next",
+    executionId,
+    slot: 1,
+    claimId: claim.claimId,
+    errorCode: "PERSISTENCE_FAILURE",
+  });
+  assert.equal(settled.recovered.claimId, claim.claimId);
+  assert.equal(settled.failed, undefined);
+  assert.equal((await stat(project.outputAbsolute)).isFile(), true);
+});
+
 const writeActualPromptEvidence = async ({ paths, claim, prompt, bytes = PNG }) => {
   const evidence = makeImagegenPromptEvidence({
     claimType: "generation",

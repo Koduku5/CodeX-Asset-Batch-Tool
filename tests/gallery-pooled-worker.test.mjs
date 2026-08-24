@@ -140,8 +140,33 @@ test('gallery pool claims without duplicates and lowers only its effective concu
   ));
   assert.equal(galleryReceipt.usedPrompt, 'ImageGen 实际使用的返修提示词');
 
+  await assert.rejects(
+    completePooledImageRevisionWorker({
+      root,
+      executionId,
+      batchId,
+      slot: 3,
+      concurrency: 3,
+      claimId: claims[2].claimId,
+      generatedPath,
+      generatedImageRoot: path.join(codexRoot, 'generated_images'),
+      sessionRoots: [path.join(codexRoot, 'sessions')],
+      maybeFault: (phase) => {
+        if (phase === 'before_final_commit') throw new Error('simulated gallery persistence boundary');
+      }
+    }),
+    /simulated gallery persistence boundary/u
+  );
+  const recoveredThird = await runWorker(root, 'fail-and-next', commonFor(3), [
+    '--claim-id', claims[2].claimId,
+    '--error-code', 'PERSISTENCE_FAILURE'
+  ], { CODEX_HOME: codexRoot });
+  assert.equal(recoveredThird.recovered.claimId, claims[2].claimId);
+  assert.equal(recoveredThird.failed, undefined);
+
   await writeImagegenPoolConfig(paths.poolConfigPath, 2);
   const retried = await runWorker(root, 'fail-and-next', commonFor(2), [
+    '--claim-id', claims[1].claimId,
     '--error-code', 'SERVICE_BUSY'
   ]);
   assert.equal(retried.failed.claimId, claims[1].claimId);
@@ -155,8 +180,8 @@ test('gallery pool claims without duplicates and lowers only its effective concu
 
   const progress = await readImageRevisionProgress(paths);
   const states = Object.values(progress.items);
-  assert.equal(states.filter((state) => state.status === 'generating').length, 2);
-  assert.equal(states.filter((state) => state.status === 'completed').length, 1);
+  assert.equal(states.filter((state) => state.status === 'generating').length, 1);
+  assert.equal(states.filter((state) => state.status === 'completed').length, 2);
   assert.equal(states.filter((state) => state.status === 'failed').length, 1);
   assert.equal(states.some((state) => state.status === 'failed' && state.retryable === true), true);
   const poolState = JSON.parse(await readFile(paths.poolStatePath, 'utf8'));

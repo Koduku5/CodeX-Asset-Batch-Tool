@@ -42,6 +42,8 @@ const makeHandler = ({ workspaceHttpError = (error) => error } = {}) => createPr
     response.body = body;
   },
   validateUploadLength: () => undefined,
+  validateExternalAssetWorkbookUploadLength: () => undefined,
+  validateReferenceUploadLength: () => undefined,
   workspaceHttpError
 });
 
@@ -128,6 +130,34 @@ test('screenplay upload runs inside the task runner project-idle guard', async (
     ok: true,
     data: { projectId: 'project-a', filename: 'episode.txt', size: 7 }
   });
+});
+
+test('external asset registration publishes a dedicated maintenance-operation label', async () => {
+  let observedMetadata;
+  const request = { method: 'PUT' };
+  const response = {};
+  const handler = makeHandler();
+  const services = {
+    ensureReady: async () => undefined,
+    projectIndex: { resolveProject: async () => undefined },
+    taskRunner: {
+      async withProjectIdle(_projectId, operation, executionMetadata) {
+        observedMetadata = executionMetadata;
+        return operation();
+      }
+    },
+    externalAssetRegistrationService: {
+      registerWorkbook: async () => ({ assetCount: 1 })
+    }
+  };
+
+  await handler(request, response, '/api/projects/project-a/asset-queue-registration', services);
+
+  assert.deepEqual(observedMetadata, {
+    action: 'register-external-asset-workbook',
+    label: '注册外部资产表'
+  });
+  assert.equal(response.status, 201);
 });
 
 

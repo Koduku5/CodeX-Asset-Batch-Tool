@@ -240,7 +240,9 @@ const findSessionLogs = async (roots, sessionId) => {
   return matches;
 };
 
-const readMatchingEvents = async ({ logs, savedPath, savedPathHints = [savedPath], callId }) => {
+const readMatchingEvents = async ({
+  logs, savedPath, savedPathHints = [savedPath], callId, savedImageSha256,
+}) => {
   const events = new Map();
   const wrappedEvents = new Map();
   let wrappedCallCount = 0;
@@ -308,7 +310,7 @@ const readMatchingEvents = async ({ logs, savedPath, savedPathHints = [savedPath
         const submittedPrompt = pendingExecCalls.get(payload.call_id);
         if (!submittedPrompt
           || !savedPathHints.some((candidate) => (
-            outputReferencesSavedPath(payload.output, candidate)
+            outputReferencesSavedPath(payload.output, candidate, savedImageSha256)
           ))) continue;
         const key = JSON.stringify([event.timestamp, callId, submittedPrompt]);
         wrappedEvents.set(key, {
@@ -331,9 +333,13 @@ const readMatchingEvents = async ({ logs, savedPath, savedPathHints = [savedPath
   if (events.size === 1) return [...events.values()][0];
   if (wrappedEvents.size === 1) return [...wrappedEvents.values()][0];
   if (events.size === 0) {
-    throw new Error(
+    const failure = new Error(
       `未找到与生成图片精确对应的 ImageGen 提示词证据（exec=${wrappedCallCount}, output=${wrappedOutputCount}）`,
     );
+    if (wrappedCallCount > 0 && wrappedOutputCount === 0) {
+      failure.code = "IMAGEGEN_EVIDENCE_NOT_FLUSHED";
+    }
+    throw failure;
   }
   return [...events.values()][0];
 };
@@ -341,14 +347,15 @@ const readMatchingEvents = async ({ logs, savedPath, savedPathHints = [savedPath
 const wait = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 
 const readMatchingEventWithFlushRetry = async (input) => {
+  const retryDelays = [0, 125, 250, 500, 1000, 2000, 2000, 2000];
   let lastError;
-  for (let attempt = 0; attempt < 8; attempt += 1) {
+  for (let attempt = 0; attempt < retryDelays.length; attempt += 1) {
+    if (retryDelays[attempt] > 0) await wait(retryDelays[attempt]);
     try {
       return await readMatchingEvents(input);
     } catch (error) {
       lastError = error;
-      if (!error?.message?.includes("未找到与生成图片精确对应")) throw error;
-      if (attempt < 7) await wait(125);
+      if (error?.code !== "IMAGEGEN_EVIDENCE_NOT_FLUSHED") throw error;
     }
   }
   throw lastError;
@@ -394,6 +401,7 @@ export const collectImagegenPromptEvidence = async ({
     savedPath: realImagePath,
     savedPathHints: [generatedImagePath, realImagePath],
     callId,
+    savedImageSha256: png.sha256,
   });
   if (event.submittedPrompt !== null && expectedPrompt !== undefined) {
     const expected = exactString(

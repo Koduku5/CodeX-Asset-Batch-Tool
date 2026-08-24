@@ -9,7 +9,6 @@ import {
 import {
   IMAGEGEN_PROMPT_EVIDENCE_VERSION,
   collectImagegenPromptEvidence,
-  readImagegenPromptEvidence,
   writeImagegenPromptEvidence,
 } from "../imagegen-prompt-evidence.mjs";
 import { makeImagegenExecScript } from "../imagegen-exec-script.mjs";
@@ -19,8 +18,8 @@ import {
   recordImagegenPoolFailure,
 } from "../imagegen-pool-state.mjs";
 import { readImagegenPoolConfig } from "../imagegen-pool-config.mjs";
-import { withImagegenPoolTransaction } from "../imagegen-pool-transaction.mjs";
 import { stageImagegenOutput } from "../imagegen-output-staging.mjs";
+import { recordImagegenFinalizationError } from "../imagegen-finalization-diagnostic.mjs";
 import { MAX_IMAGE_REVISION_ATTEMPTS } from "./constants.mjs";
 import {
   assertRevisionOutputAbsent,
@@ -40,48 +39,17 @@ import {
 } from "./paths.mjs";
 import { readImageRevisionQueue } from "./queue-store.mjs";
 import { commitPooledRevisionArtifacts } from "./pooled-finalization.mjs";
+import {
+  claimPaths,
+  findSlotClaim,
+  isActive,
+  withPoolTransaction,
+} from "./pooled-worker-runtime.mjs";
 
-const withPoolTransaction = async ({ paths, executionId, slot, operation }) => {
-  return withImagegenPoolTransaction({
-    lockPath: paths.queueMutationLockPath,
-    lock: {
-      kind: "image_revision_pool_mutation",
-      key: `${executionId}:slot-${slot}`,
-      leaseMode: "transient",
-    },
-    operation,
-    acquireTimeoutMessage: "图库任务池短事务获取超时",
-    releaseTimeoutMessage: "图库任务池短事务释放超时",
-  });
-};
-
-const isActive = (state) => ["claim_pending", "generating"].includes(state?.status);
-const isSlotClaim = (state, executionId, slot) => (
-  state?.status === "generating"
-  && state.workerExecutionId === executionId
-  && state.workerSlot === slot
-  && typeof state.workerReceiptNonce === "string"
-);
-
-const findSlotClaim = (progress, executionId, slot) => {
-  let match = null;
-  for (const [imageId, state] of Object.entries(progress.items)) {
-    if (!isSlotClaim(state, executionId, slot)) continue;
-    if (match) throw new Error(`图库槽位 ${slot} 同时持有多个 claim`);
-    match = { imageId, state };
-  }
-  return match;
-};
-
-const claimPaths = (paths, nonce) => {
-  const claimRoot = path.join(paths.revisionCacheDir, "claims", nonce);
-  return {
-    ...paths,
-    claimRoot,
-    workerReceiptPath: path.join(claimRoot, "worker-receipt.json"),
-    promptEvidencePath: path.join(claimRoot, "prompt-evidence.json"),
-  };
-};
+export {
+  recoverPooledImageRevisionBatch,
+  recoverPooledImageRevisionClaim,
+} from "./pooled-recovery.mjs";
 
 const verifySupplementaryReferences = async (paths, item) => {
   if (item.operation !== "prompt_redraw") return;
@@ -234,7 +202,9 @@ export const getPooledImageRevisionWorkerStatus = async ({ root, batchId }) => {
   return selectedItem({ queue, progress, batchId }) ? { done: false } : { done: true };
 };
 
-const persistGeneratedPath = async ({ root, executionId, slot, generatedPath }) => {
+const persistGeneratedPath = async ({
+  root, executionId, slot, claimId: expectedClaimId = "", generatedPath,
+}) => {
   const paths = getImageRevisionPaths(root);
   return withPoolTransaction({
     paths,
@@ -249,6 +219,9 @@ const persistGeneratedPath = async ({ root, executionId, slot, generatedPath }) 
       if (!claim) throw new Error(`图库槽位 ${slot} 没有可完成的 claim`);
       const item = queue.items.find((candidate) => candidate.imageId === claim.imageId);
       if (!item) throw new Error("图库 claim 不属于当前队列");
+      if (expectedClaimId && claim.state.workerReceiptNonce !== expectedClaimId) {
+        throw new Error("图库完成回写 claim 已变化，拒绝采用迟到的 ImageGen 结果");
+      }
       if (claim.state.generatedImagePath
         && path.resolve(claim.state.generatedImagePath) !== generatedPath) {
         throw new Error("当前图库 claim 已绑定另一份 ImageGen 输出");
@@ -281,49 +254,66 @@ export const completePooledImageRevisionWorker = async ({
     concurrency,
   )).configuredConcurrency;
   const claimSpecificPaths = claimPaths(journal.paths, journal.state.workerReceiptNonce);
-  const staged = await stageImagegenOutput({
-    cacheRoot: journal.paths.revisionCacheDir,
-    claimRoot: claimSpecificPaths.claimRoot,
-    generatedPath,
-  });
-  const evidence = await collectImagegenPromptEvidence({
-    generatedImagePath: generatedPath,
-    claimType: "revision",
-    claimId: journal.item.imageId,
-    nonce: journal.state.workerReceiptNonce,
-    expectedPrompt: journal.item.effectivePrompt,
-    generatedImageRoot,
-    sessionRoots,
-  });
-  await writeImagegenPromptEvidence({
-    evidenceRoot: path.dirname(claimSpecificPaths.promptEvidencePath),
-    evidencePath: claimSpecificPaths.promptEvidencePath,
-    evidence,
-  });
-  await maybeFault("before_final_commit", { journal, staged, evidence });
-  await withPoolTransaction({
-    paths: journal.paths,
-    executionId,
-    slot,
-    operation: async () => {
-      const progress = await readImageRevisionProgress(journal.paths);
-      const current = findSlotClaim(progress, executionId, slot);
-      if (!current
-        || current.imageId !== journal.item.imageId
-        || current.state.workerReceiptNonce !== journal.state.workerReceiptNonce) {
-        throw new Error("图库完成提交时槽位 claim 已变化");
-      }
-      await commitPooledRevisionArtifacts({
-        paths: journal.paths,
-        item: journal.item,
-        state: current.state,
-        progress,
-        staged,
-        evidence,
-        configuredConcurrency,
-      });
-    },
-  });
+  let phase = "stage_output";
+  try {
+    const staged = await stageImagegenOutput({
+      cacheRoot: journal.paths.revisionCacheDir,
+      claimRoot: claimSpecificPaths.claimRoot,
+      generatedPath,
+    });
+    phase = "collect_prompt_evidence";
+    const evidence = await collectImagegenPromptEvidence({
+      generatedImagePath: generatedPath,
+      claimType: "revision",
+      claimId: journal.item.imageId,
+      nonce: journal.state.workerReceiptNonce,
+      expectedPrompt: journal.item.effectivePrompt,
+      generatedImageRoot,
+      sessionRoots,
+    });
+    phase = "write_prompt_evidence";
+    await writeImagegenPromptEvidence({
+      evidenceRoot: claimSpecificPaths.claimRoot,
+      evidencePath: claimSpecificPaths.promptEvidencePath,
+      evidence,
+    });
+    await maybeFault("before_final_commit", { journal, staged, evidence });
+    phase = "commit";
+    await withPoolTransaction({
+      paths: journal.paths,
+      executionId,
+      slot,
+      operation: async () => {
+        const progress = await readImageRevisionProgress(journal.paths);
+        const current = findSlotClaim(progress, executionId, slot);
+        if (!current
+          || current.imageId !== journal.item.imageId
+          || current.state.workerReceiptNonce !== journal.state.workerReceiptNonce) {
+          throw new Error("图库完成提交时槽位 claim 已变化");
+        }
+        await commitPooledRevisionArtifacts({
+          paths: journal.paths,
+          item: journal.item,
+          state: current.state,
+          progress,
+          staged,
+          evidence,
+          configuredConcurrency,
+        });
+      },
+    });
+  } catch (error) {
+    await recordImagegenFinalizationError({
+      claimRoot: claimSpecificPaths.claimRoot,
+      phase,
+      error,
+      retryCount: Math.max(0, journal.state.attempts - 1),
+      generatedImagePath: generatedPath,
+      evidencePath: claimSpecificPaths.promptEvidencePath,
+      committing: phase === "commit",
+    }).catch(() => undefined);
+    throw error;
+  }
   return { claimId: journal.state.workerReceiptNonce, assetName: journal.item.assetName };
 };
 
@@ -374,86 +364,6 @@ export const failPooledImageRevisionWorker = async ({
       await writeJsonAtomic(paths.progressPath, { ...progress, updatedAt: now });
       await recordImagegenPoolFailure(paths.poolStatePath, configuredConcurrency, errorCode);
       return { claimId: claim.state.workerReceiptNonce, assetName: item.assetName };
-    },
-  });
-};
-
-// A Codex worker can vanish before it has a chance to call fail-and-next.
-// Recovery is intentionally performed by the server rather than by another
-// worker. Fully staged results are committed idempotently; earlier claims are
-// changed to failed so all late complete/fail calls close without publishing.
-export const recoverPooledImageRevisionBatch = async ({ root, batchId }) => {
-  const paths = getImageRevisionPaths(root);
-  const configuredConcurrency = (await readImagegenPoolConfig(
-    paths.poolConfigPath,
-    3,
-  )).configuredConcurrency;
-  return withPoolTransaction({
-    paths,
-    executionId: `server-recovery-${batchId}`,
-    slot: 0,
-    operation: async () => {
-      const [queue, progress] = await Promise.all([
-        readImageRevisionQueue(paths),
-        readImageRevisionProgress(paths),
-      ]);
-      const itemsById = new Map(queue.items.map((item) => [item.imageId, item]));
-      const revoked = [];
-      const completed = [];
-      const now = new Date().toISOString();
-      for (const [imageId, state] of Object.entries(progress.items)) {
-        if (state?.status !== "generating" || state.batchId !== batchId) continue;
-        const item = itemsById.get(imageId);
-        if (!item || item.batchId !== batchId) throw new Error("图库孤儿 claim 不属于目标批次");
-        const artifacts = claimPaths(paths, state.workerReceiptNonce);
-        const stagedPath = path.join(artifacts.claimRoot, "generated-output.png");
-        const [stagedSnapshot, evidence] = await Promise.all([
-          readValidatedPngInfo(stagedPath),
-          readImagegenPromptEvidence(artifacts.promptEvidencePath, { allowMissing: true }),
-        ]);
-        if (stagedSnapshot && evidence) {
-          await commitPooledRevisionArtifacts({
-            paths,
-            item,
-            state,
-            progress,
-            staged: { path: stagedPath, snapshot: stagedSnapshot },
-            evidence,
-            configuredConcurrency,
-          });
-          completed.push(imageId);
-          continue;
-        }
-        await assertRevisionOutputAbsent(paths, resolveRevisionOutputPath(paths, item.outputPath));
-        const terminal = state.attempts >= MAX_IMAGE_REVISION_ATTEMPTS;
-        progress.items[imageId] = {
-          status: "failed",
-          backend: "builtin",
-          batchId: item.batchId,
-          imageId: item.imageId,
-          inputFingerprint: item.inputFingerprint,
-          sourceSha256: item.sourceSha256,
-          outputPath: item.outputPath,
-          attempts: state.attempts,
-          error: "IMAGEGEN_WORKER_ORPHANED",
-          updatedAt: now,
-          retryable: !terminal,
-          terminal,
-          // Keep the former nonce solely as an audit token.  It is no longer
-          // a live claim because start/complete/fail only accept generating.
-          finalizationToken: state.workerReceiptNonce,
-          workerReceiptNonce: state.workerReceiptNonce,
-          promptEvidenceVersion: IMAGEGEN_PROMPT_EVIDENCE_VERSION,
-        };
-        revoked.push(imageId);
-      }
-      if (revoked.length) {
-        await writeJsonAtomic(paths.progressPath, { ...progress, updatedAt: now });
-      }
-      return {
-        revoked: Object.freeze(revoked),
-        completed: Object.freeze(completed),
-      };
     },
   });
 };

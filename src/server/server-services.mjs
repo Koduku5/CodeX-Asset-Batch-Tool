@@ -17,6 +17,7 @@ import { createCodexProjectWorkspaceMaterializer } from './codex-project-workspa
 import { createCodexRuntimeConfigStore } from './codex-runtime-config.mjs';
 import { createCodexSdkStatusService } from './codex-sdk-status.mjs';
 import { createExternalAssetRegistrationService } from './external-asset-registration-service.mjs';
+import { createExternalAssetWorkbookParser } from './external-asset-workbook-parser.mjs';
 import { createPendingAssetService } from './pending-asset-service.mjs';
 import { createGalleryRevisionHandoffService } from './gallery-revision-handoff.mjs';
 import { createGalleryImagegenPoolConfigStore } from './gallery-imagegen-pool-config-store.mjs';
@@ -302,9 +303,13 @@ export const createServerServices = (options = {}) => {
     materializeProjectRuntime,
     withProjectIdle: taskRunner.withProjectIdle
   }) : null;
+  const externalAssetWorkbookParser = softwareWorkspace
+    ? options.externalAssetWorkbookParser ?? createExternalAssetWorkbookParser()
+    : null;
   const externalAssetRegistrationService = softwareWorkspace ? createExternalAssetRegistrationService({
     resolveProjectRoot,
-    materializeProjectRuntime
+    materializeProjectRuntime,
+    parseWorkbook: externalAssetWorkbookParser.parseWorkbook
   }) : null;
   const stageTimingService = softwareWorkspace ? createStageTimingService({ resolveProjectRoot }) : null;
   const promptPresetStateStore = softwareWorkspace && options.desktopMode === true
@@ -335,6 +340,7 @@ export const createServerServices = (options = {}) => {
     galleryRevisionHandoffService,
     pendingAssetService,
     externalAssetRegistrationService,
+    externalAssetWorkbookParser,
     stageTimingService,
     promptPresetStateStore,
     legacyWorkbenchReader,

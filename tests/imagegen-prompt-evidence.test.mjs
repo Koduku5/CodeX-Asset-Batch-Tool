@@ -21,6 +21,7 @@ const PNG = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
   "base64",
 );
+const PNG_DATA_URL = `data:image/png;base64,${PNG.toString("base64")}`;
 const SESSION_ID = "019f7d28-1b8c-7de1-a6ed-a317330fe8b9";
 const CALL_ID = "exec-0d65b63d-8925-47b4-b695-fbf755f502d8";
 const NONCE = "12345678-1234-4123-8123-123456789abc";
@@ -129,7 +130,7 @@ test("collects the submitted prompt from the current exec-wrapped ImageGen tool 
   assert.equal(evidence.eventTimestamp, output.timestamp);
 });
 
-test("accepts the current structured ImageGen output with one PNG block and an exact saved path", async (t) => {
+test("accepts one structured PNG block by exact content hash without requiring a textual path", async (t) => {
   const source = await fixture({ revisedPrompt: "unused legacy prompt" });
   t.after(() => rm(source.root, { recursive: true, force: true }));
   const submittedPrompt = "新版 Codex 结构化 ImageGen 提示词";
@@ -149,12 +150,15 @@ test("accepts the current structured ImageGen output with one PNG block and an e
       type: "custom_tool_call_output", call_id: outerCallId,
       output: [
         { type: "input_text", text: "Script completed" },
-        { type: "input_image", image_url: "data:image/png;base64,fixture", detail: "original" },
-        { type: "input_text", text: `Generated images are saved to ${source.imagePath} by default.` },
+        { type: "input_image", image_url: PNG_DATA_URL, detail: "original" },
       ],
     },
   };
-  assert.equal(outputReferencesSavedPath(output.payload.output, source.imagePath), true);
+  assert.equal(outputReferencesSavedPath(
+    output.payload.output,
+    source.imagePath,
+    sha256(PNG),
+  ), true);
   await writeFile(source.logPath, `${JSON.stringify(call)}\n${JSON.stringify(output)}\n`);
   const evidence = await collectImagegenPromptEvidence({
     generatedImagePath: source.imagePath,
@@ -189,7 +193,7 @@ test("rejects an exec-wrapped prompt that differs from the current claim", async
     payload: {
       type: "custom_tool_call_output", call_id: outerCallId,
       output: [
-        { type: "input_image", image_url: "data:image/png;base64,fixture" },
+        { type: "input_image", image_url: PNG_DATA_URL },
         { type: "input_text", text: `Generated image saved as ${source.imagePath}` },
       ],
     },
@@ -279,6 +283,14 @@ test("exec-wrapped evidence rejects dynamic prompts, multiple calls and unrelate
     { type: "input_image", image_url: "data:image/png;base64,fixture" },
     { type: "input_text", text: "saved elsewhere.png" },
   ], "C:\\expected\\image.png"), false);
+  assert.equal(outputReferencesSavedPath([
+    { type: "input_image", image_url: PNG_DATA_URL },
+    { type: "input_text", text: "Script completed" },
+  ], "C:\\expected\\image.png", "f".repeat(64)), false);
+  assert.equal(outputReferencesSavedPath([
+    { type: "input_image", image_url: PNG_DATA_URL },
+    { type: "input_image", image_url: PNG_DATA_URL },
+  ], "C:\\expected\\image.png", sha256(PNG)), false);
 });
 
 test("rejects a log event whose saved_path does not equal the supplied ImageGen result", async (t) => {

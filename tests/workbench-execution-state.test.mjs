@@ -141,6 +141,21 @@ test('unknown server liveness fails closed without pretending work is running', 
   assert.equal(state.projectBusy, true)
 })
 
+test('a live maintenance operation keeps the project busy without activating a pipeline stage', () => {
+  const state = deriveWorkbenchExecutionState({
+    snapshot: snapshot({ phase: 'operation', stageId: null }),
+    localTaskBusy: false,
+    localTaskActuallyRunning: false,
+    localTaskStageId: null,
+  })
+
+  assert.equal(state.snapshotPipelineActive, true)
+  assert.equal(state.activePipelineStageId, null)
+  assert.equal(state.pipelineActuallyRunning, false)
+  assert.equal(state.projectBusy, true)
+  assert.equal(state.generationObservation, null)
+})
+
 test('a retained snapshot fails closed while polling is stale', () => {
   const state = deriveWorkbenchExecutionState({
     snapshot: snapshot({ phase: 'analysis', liveness: 'stopped', stageId: null }),

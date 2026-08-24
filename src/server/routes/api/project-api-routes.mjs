@@ -22,8 +22,8 @@ export const createProjectApiRouteHandler = (context) => {
   } = context;
 
   return async (request, response, pathname, services) => {
-    const withProjectIdle = (projectId, operation) => services.taskRunner?.withProjectIdle
-      ? services.taskRunner.withProjectIdle(projectId, operation)
+    const withProjectIdle = (projectId, operation, executionMetadata) => services.taskRunner?.withProjectIdle
+      ? services.taskRunner.withProjectIdle(projectId, operation, executionMetadata)
       : operation();
     const externalAssetRegistrationMatch = pathname.match(/^\/api\/projects\/([^/]+)\/asset-queue-registration$/u);
     if (externalAssetRegistrationMatch) {
@@ -35,11 +35,15 @@ export const createProjectApiRouteHandler = (context) => {
       await services.projectIndex.resolveProject(projectId);
       let result;
       try {
-        result = await withProjectIdle(projectId, () => services.externalAssetRegistrationService.registerWorkbook({
+        result = await withProjectIdle(
           projectId,
-          filename: decodeUploadFilename(request),
-          stream: request
-        }));
+          () => services.externalAssetRegistrationService.registerWorkbook({
+            projectId,
+            filename: decodeUploadFilename(request),
+            stream: request
+          }),
+          { action: 'register-external-asset-workbook', label: '注册外部资产表' }
+        );
       } catch (error) {
         if (typeof PipelineTaskRunnerError === 'function' && error instanceof PipelineTaskRunnerError) throw error;
         throw serviceHttpError(error);

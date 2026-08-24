@@ -6,6 +6,7 @@ import {
   completePooledImageRevisionWorker,
   failPooledImageRevisionWorker,
   getPooledImageRevisionWorkerStatus,
+  recoverPooledImageRevisionClaim,
   startPooledImageRevisionWorker,
 } from "./pooled-worker.mjs";
 
@@ -14,7 +15,7 @@ const ERROR_CODE_PATTERN = /^[A-Z][A-Z0-9_]{0,63}$/u;
 
 const usage = () => {
   throw new Error(
-    "用法：node imagegen_worker.mjs <项目根> gallery <status|start|complete-and-next|fail-and-next> --execution-id <execution-id> --batch-id <batchId> --slot <1-4> --concurrency <1-4> [--generated-path <PNG路径>|--error-code <代码>]",
+    "用法：node imagegen_worker.mjs <项目根> gallery <status|start|complete-and-next|fail-and-next> --execution-id <execution-id> --batch-id <batchId> --slot <1-4> --concurrency <1-4> [--claim-id <claimId>] [--generated-path <PNG路径>|--error-code <代码>]",
   );
 };
 
@@ -29,6 +30,7 @@ const parse = (args) => {
     batchId: "",
     slot: 0,
     concurrency: 0,
+    claimId: "",
     generatedPath: "",
     errorCode: "",
   };
@@ -40,6 +42,7 @@ const parse = (args) => {
     else if (flag === "--batch-id" && !options.batchId) options.batchId = cleanText(value);
     else if (flag === "--slot" && options.slot === 0) options.slot = Number(value);
     else if (flag === "--concurrency" && options.concurrency === 0) options.concurrency = Number(value);
+    else if (flag === "--claim-id" && !options.claimId) options.claimId = cleanText(value);
     else if (flag === "--generated-path" && !options.generatedPath) options.generatedPath = path.resolve(value);
     else if (flag === "--error-code" && !options.errorCode) options.errorCode = cleanText(value);
     else usage();
@@ -51,6 +54,8 @@ const parse = (args) => {
     || options.slot > options.concurrency) usage();
   if (command === "complete-and-next" && !options.generatedPath) usage();
   if (command === "fail-and-next" && !ERROR_CODE_PATTERN.test(options.errorCode)) usage();
+  if (["complete-and-next", "fail-and-next"].includes(command)
+    && options.claimId && !/^[a-f0-9-]{36}$/u.test(options.claimId)) usage();
   return options;
 };
 
@@ -61,16 +66,37 @@ export const runGalleryImagegenWorker = async (args) => {
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
     return;
   }
-  const current = options.command === "start"
-    ? null
-    : options.command === "complete-and-next"
-      ? await completePooledImageRevisionWorker(options)
-      : await failPooledImageRevisionWorker(options);
+  let current = null;
+  let outcome = null;
+  if (options.command !== "start") {
+    const recovery = await recoverPooledImageRevisionClaim(options);
+    if (recovery.recovered) {
+      current = recovery.recovered;
+      outcome = "recovered";
+    } else if (options.command === "complete-and-next") {
+      current = await completePooledImageRevisionWorker(options);
+      outcome = "completed";
+    } else if (recovery.state.generatedImagePath) {
+      try {
+        current = await completePooledImageRevisionWorker({
+          ...options,
+          generatedPath: path.resolve(recovery.state.generatedImagePath),
+        });
+        outcome = "recovered";
+      } catch (error) {
+        if (!/(?:提示词证据|ImageGen 返回图片|输出 PNG|定稿 prompt|claim 已变化|不属于当前)/u.test(
+          String(error?.message ?? ""),
+        )) throw error;
+      }
+    }
+    if (!outcome && options.command === "fail-and-next") {
+      current = await failPooledImageRevisionWorker(options);
+      outcome = "failed";
+    }
+  }
   const next = await startPooledImageRevisionWorker(options);
   const result = options.command === "start"
     ? next
-    : options.command === "complete-and-next"
-      ? { completed: current, next }
-      : { failed: current, next };
+    : { [outcome]: current, next };
   process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
 };

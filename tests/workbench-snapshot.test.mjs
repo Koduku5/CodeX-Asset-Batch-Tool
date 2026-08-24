@@ -851,7 +851,7 @@ test('server operation execution exposes no pipeline stage or execution id', asy
   assert.equal(snapshot.pipeline.execution.liveness, 'live');
   assert.equal(snapshot.pipeline.execution.stageId, null);
   assert.equal(snapshot.pipeline.currentTask.taskId, 'execution:server-operation:operation');
-  assert.equal(snapshot.pipeline.currentTask.scope, null);
+  assert.equal(snapshot.pipeline.currentTask.scope, 'operation');
   assert.equal(JSON.stringify(snapshot).includes(lease.executionId), false);
 });
 

@@ -1216,6 +1216,7 @@ test('project-idle operations reject active tasks and block new tasks until the 
   const children = [];
   let taskNumber = 0;
   let genericArgumentCount = 0;
+  let genericExecutionMetadata = null;
   const apiCoordination = [];
   const runner = createPipelineTaskRunner({
     resolveProjectRoot: async () => root,
@@ -1228,6 +1229,7 @@ test('project-idle operations reject active tasks and block new tasks until the 
     createTaskId: () => `task-project-idle-${++taskNumber}`,
     withProjectExecution: async (...args) => {
       genericArgumentCount = args.length;
+      genericExecutionMetadata = args[2];
       return args[1]();
     },
     withApiBatchExecution: async (projectId, apiOperation, operation) => {
@@ -1265,7 +1267,8 @@ test('project-idle operations reject active tasks and block new tasks until the 
   );
   releaseOperation();
   assert.equal(await operation, 'removed');
-  assert.equal(genericArgumentCount, 2);
+  assert.equal(genericArgumentCount, 3);
+  assert.deepEqual(genericExecutionMetadata, { action: 'desktop-api-batch:generate' });
   assert.equal(runner.hasActiveTask('alpha'), false);
   await assert.rejects(
     runner.withProjectIdle('alpha', async () => { throw new Error('operation failed'); }),

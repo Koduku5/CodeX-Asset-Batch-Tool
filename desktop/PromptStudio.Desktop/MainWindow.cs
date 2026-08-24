@@ -57,28 +57,43 @@ internal sealed partial class MainWindow : Window
         try
         {
             var paths = DesktopPaths.Resolve();
-            _sidecar = await DesktopSidecar.StartAsync(paths, _lifetime.Token);
+            var sidecarTask = DesktopSidecar.StartAsync(paths, _lifetime.Token);
+            var webViewTask = InitializeWebViewAsync(paths);
+            try
+            {
+                await Task.WhenAll(sidecarTask, webViewTask);
+            }
+            catch
+            {
+                if (sidecarTask.IsCompletedSuccessfully) sidecarTask.Result.Dispose();
+                throw;
+            }
+
+            _sidecar = await sidecarTask;
+            var webViewCore = await webViewTask;
             _builtinGenerationCoordinator = new BuiltinGenerationCoordinator(_sidecar, _lifetime.Token);
             _builtinGenerationCoordinator.Start();
-            var environment = await CoreWebView2Environment.CreateAsync(null, paths.WebViewDataRoot);
-            await _webView.EnsureCoreWebView2Async(environment);
-            ConfigureWebView(_webView.CoreWebView2, _sidecar);
+            ConfigureWebView(webViewCore, _sidecar);
             _bridge = new DesktopRpcBridge(
                 _sidecar,
-                _webView.CoreWebView2,
+                webViewCore,
                 SetStudioDrawerOpen,
                 SaveJsonFileAsync,
                 CheckForUpdateAsync,
                 DownloadUpdateAsync,
                 InstallUpdateAsync);
-            await _webView.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(DesktopBridgeScript);
+            await webViewCore.AddScriptToExecuteOnDocumentCreatedAsync(DesktopBridgeScript);
             _webView.Visibility = Visibility.Visible;
             _loading.Visibility = Visibility.Collapsed;
-            _webView.CoreWebView2.Navigate(_sidecar.Origin.AbsoluteUri);
+            webViewCore.Navigate(_sidecar.Origin.AbsoluteUri);
         }
         catch (OperationCanceledException) when (_closing)
         {
             // Normal application shutdown while startup is in progress.
+        }
+        catch (Exception) when (_closing)
+        {
+            // WebView initialization can finish after its window begins closing.
         }
         catch (Exception error)
         {
@@ -86,6 +101,13 @@ internal sealed partial class MainWindow : Window
             MessageBox.Show(this, error.Message, "KA Asset Batch", MessageBoxButton.OK, MessageBoxImage.Error);
             Close();
         }
+    }
+
+    private async Task<CoreWebView2> InitializeWebViewAsync(DesktopPaths paths)
+    {
+        var environment = await CoreWebView2Environment.CreateAsync(null, paths.WebViewDataRoot);
+        await _webView.EnsureCoreWebView2Async(environment);
+        return _webView.CoreWebView2;
     }
 
     private void ConfigureWebView(CoreWebView2 core, DesktopSidecar sidecar)
