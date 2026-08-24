@@ -86,8 +86,8 @@ test('release build is self-contained and installs only production dependencies'
   assert.match(release, /require\.resolve\(process\.argv\[1\],[\s\S]*'@oai\/artifact-tool'/u);
   assert.match(release, /'@oai\/artifact-tool' \$nodeRoot/u);
   assert.match(release, /\$requiredPythonPackages = @\(\$runtimeContract\.requirements\.pythonPackages/u);
-  assert.match(release, /python\.exe'\) -I -c ["']from importlib\.metadata import version; import sys; expected=dict/u);
-  assert.match(release, /actual=\{name:version\(name\) for name in expected\}; assert actual == expected/u);
+  assert.equal((release.match(/check-python-environment\.py'\) --production-only/gu) ?? []).length, 2);
+  assert.match(release, /Bundled Python packages do not match the production-only runtime contract/u);
   assert.deepEqual(runtimeContract.requirements.pythonPackages, [
     'python-docx==1.2.0', 'Pillow==12.3.0', 'duckdb==1.5.5',
     'jsonschema==4.26.0', 'numpy==2.5.2', 'ortools==9.15.6755',
@@ -199,7 +199,7 @@ test('Python probes isolate the Python 3.12 runtime from the working directory',
   assert.equal(release.includes(' -P '), false);
   assert.equal(environmentCheck.includes("'-P'"), false);
   assert.equal(thumbnailStore.includes("'-P'"), false);
-  assert.match(release, /python\.exe'\) -I -c ["']from importlib\.metadata import version; import sys/u);
+  assert.equal((release.match(/check-python-environment\.py'\) --production-only/gu) ?? []).length, 2);
   assert.match(environmentCheck, /function New-SafePythonProbeArguments[\s\S]*'-I', '-c'[\s\S]*site\.addsitedir\(site\.getusersitepackages\(\)\)/u);
   assert.equal((environmentCheck.match(/New-SafePythonProbeArguments -Program/g) ?? []).length, 6);
   assert.match(environmentCheck, /Python 3\.12 or later is required/u);

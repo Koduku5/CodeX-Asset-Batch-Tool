@@ -4,8 +4,12 @@ import argparse
 import importlib
 import json
 import sys
-from importlib.metadata import PackageNotFoundError, version
+from collections import deque
+from importlib.metadata import PackageNotFoundError, distribution, distributions, version
 from pathlib import Path
+
+from packaging.requirements import Requirement
+from packaging.utils import canonicalize_name
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -16,6 +20,9 @@ IMPORT_NAMES = {
     "Pillow": "PIL",
     "RapidFuzz": "rapidfuzz",
 }
+PRODUCTION_TOOLING_PACKAGES = frozenset(
+    canonicalize_name(name) for name in ("packaging", "pip", "setuptools", "wheel")
+)
 
 
 def _parse_requirement(requirement: str) -> tuple[str, str]:
@@ -51,10 +58,48 @@ def _check_pillow_webp() -> None:
         raise RuntimeError("Pillow WebP lossless round-trip failed")
 
 
+def _production_dependency_closure(requirements: list[str]) -> set[str]:
+    allowed = {
+        canonicalize_name(_parse_requirement(requirement)[0])
+        for requirement in requirements
+    }
+    pending = deque(allowed)
+    while pending:
+        package_name = pending.popleft()
+        package = distribution(package_name)
+        for dependency_text in package.requires or ():
+            dependency = Requirement(dependency_text)
+            if dependency.marker is not None and not dependency.marker.evaluate({"extra": ""}):
+                continue
+            normalized = canonicalize_name(dependency.name)
+            if normalized not in allowed:
+                allowed.add(normalized)
+                pending.append(normalized)
+    return allowed
+
+
+def _check_production_only(requirements: list[str]) -> None:
+    allowed = _production_dependency_closure(requirements) | PRODUCTION_TOOLING_PACKAGES
+    installed = {
+        canonicalize_name(package.metadata["Name"])
+        for package in distributions()
+        if package.metadata["Name"]
+    }
+    unexpected = sorted(installed - allowed)
+    if unexpected:
+        raise RuntimeError(
+            "unexpected Python packages outside production dependency closure: "
+            + ", ".join(unexpected)
+        )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--include-experiments", action="store_true")
+    parser.add_argument("--production-only", action="store_true")
     args = parser.parse_args()
+    if args.include_experiments and args.production_only:
+        parser.error("--include-experiments and --production-only are mutually exclusive")
 
     contract = json.loads(CONTRACT_PATH.read_text(encoding="utf-8"))
     minimum = tuple(map(int, contract["requirements"]["pythonMinimum"].split(".")))
@@ -82,6 +127,8 @@ def main() -> int:
         importlib.import_module(IMPORT_NAMES.get(package_name, package_name))
         resolved.append(f"{package_name}={actual}")
 
+    if args.production_only:
+        _check_production_only(requirements)
     _check_pillow_webp()
     print(f"python={sys.version.split()[0]} {' '.join(resolved)}")
     return 0

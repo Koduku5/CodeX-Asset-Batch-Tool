@@ -121,7 +121,7 @@ $pythonVersionText = (& $pythonSourceExe -c 'import sys; print(sys.version.split
 if ($LASTEXITCODE -ne 0 -or [version]$pythonVersionText -lt $pythonMinimumVersion) {
     throw "Python runtime input failed the runtime contract: $pythonVersionText"
 }
-& $pythonSourceExe -I (Join-Path $sourceRoot 'tools\check-python-environment.py')
+& $pythonSourceExe -I (Join-Path $sourceRoot 'tools\check-python-environment.py') --production-only
 if ($LASTEXITCODE -ne 0) {
     throw "Python runtime input packages do not match the runtime contract: $($requiredPythonPackages -join ', ')"
 }
@@ -199,8 +199,8 @@ $pythonVersionText = (& (Join-Path $pythonRoot 'python.exe') -c 'import sys; pri
 if ($LASTEXITCODE -ne 0 -or [version]$pythonVersionText -lt $pythonMinimumVersion) {
     throw "Bundled Python failed the runtime contract: $pythonVersionText"
 }
-& (Join-Path $pythonRoot 'python.exe') -I -c "from importlib.metadata import version; import sys; expected=dict(item.split('==',1) for item in sys.argv[1:]); actual={name:version(name) for name in expected}; assert actual == expected,(actual,expected); print(' '.join(f'{name}={value}' for name,value in actual.items()))" @requiredPythonPackages | Out-Null
-if ($LASTEXITCODE -ne 0) { throw "Bundled Python packages do not match the runtime contract: $($requiredPythonPackages -join ', ')" }
+& (Join-Path $pythonRoot 'python.exe') -I (Join-Path $sourceRoot 'tools\check-python-environment.py') --production-only | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "Bundled Python packages do not match the production-only runtime contract: $($requiredPythonPackages -join ', ')" }
 & (Join-Path $nodeRoot 'node.exe') -e 'require.resolve(process.argv[1], { paths: [process.argv[2]] })' '@oai/artifact-tool' $nodeRoot
 if ($LASTEXITCODE -ne 0) { throw 'Bundled node_modules cannot resolve @oai/artifact-tool.' }
 
