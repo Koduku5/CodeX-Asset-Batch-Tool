@@ -30,6 +30,24 @@ test("installed desktop layout fails closed when any packaged runtime member is 
   assert.doesNotMatch(packagedBranch, /KA_PROMPT_STUDIO_NODE/u);
 });
 
+test("installed desktop layout cannot mix release UI with developer engine or sidecar", () => {
+  const packagedDetection = pathsSource.indexOf("var usesPackagedRuntime =");
+  const engineResolution = pathsSource.indexOf("var engineRoot =");
+  assert.ok(packagedDetection >= 0 && packagedDetection < engineResolution);
+  assert.match(
+    pathsSource,
+    /var engineRoot = usesPackagedRuntime\s*\? Path\.Combine\(AppContext\.BaseDirectory, "sidecar", EngineDirectoryName\)\s*:\s*ResolveOptionalDirectory\("KA_PROMPT_STUDIO_ENGINE_ROOT"\)/u,
+  );
+  assert.match(
+    pathsSource,
+    /var sidecarEntry = usesPackagedRuntime\s*\? Path\.Combine\(AppContext\.BaseDirectory, "sidecar", "src", "server", "desktop-entry\.mjs"\)\s*:\s*ResolveOptionalFile\("KA_PROMPT_STUDIO_SIDECAR"\)/u,
+  );
+  assert.match(
+    pathsSource,
+    /usesPackagedRuntime\s*\? Path\.TrimEndingDirectorySeparator\(Path\.GetFullPath\(AppContext\.BaseDirectory\)\)\s*:\s*FindApplicationRoot\(engineRoot\)/u,
+  );
+});
+
 test("source desktop uses the validated workspace venv before the Codex cache", () => {
   assert.match(
     pathsSource,

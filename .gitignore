@@ -11,6 +11,9 @@ workspace/
 .python-test-tmp/
 .test-python-packages/
 .pytest_cache/
+.ruff_cache/
+.codex-debug/
+.tmp/
 desktop/**/bin/
 desktop/**/obj/
 desktop/WebView2*/

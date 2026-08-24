@@ -2,7 +2,9 @@
 
 KA Asset Batch 是面向剧本资产生产的 Windows 桌面软件。它把项目管理、剧本拆分、资产分析、世界观汇总、Excel 制表、提示词路由、参考图、批量队列和出图交接放在同一个窗口中；Prompt Studio 是其中的开发者工作台，不是另一套独立软件。
 
-当前版本：`1.1.4`。支持 Windows 10/11 x64。
+当前版本：`1.1.5`。支持 Windows 10/11 x64。
+
+`1.1.5` 收紧发布版自包含合同：安装版只能使用自身 Payload 中的 engine、Sidecar、Node 和 Python，不能与开发目录或旧环境混装；同时清理重复构筑环境并修复 npm 10 lockfile，使源码、Release 与安装包可重复校验。
 
 `1.1.4` 修复安装版外部资产表注册链路：强制使用安装包自带 Excel 解析依赖，兼容已建立的 v5 队列重新注册，贯通季级外部资产 ID 的内置出图、图库和返修身份，并增加发布态注册冒烟验证、队列容量保护及可关联诊断编号的持久日志。
 
@@ -19,7 +21,7 @@ KA Asset Batch 是面向剧本资产生产的 Windows 桌面软件。它把项�
 
 ### 1.2 安装
 
-运行 `KA-Asset-Batch-Setup-1.1.4.exe`。安装程序默认优先选择 `D:\KA Asset Batch`；没有 D 盘时使用当前用户的 LocalAppData，也可以在安装向导中改到其他有足够空间的目录。
+运行 `KA-Asset-Batch-Setup-1.1.5.exe`。安装程序默认优先选择 `D:\KA Asset Batch`；没有 D 盘时使用当前用户的 LocalAppData，也可以在安装向导中改到其他有足够空间的目录。
 
 安装包包含：
 
@@ -535,7 +537,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\packaging\build-installer.
 
 输出：
 
-- `artifacts/installer/KA-Asset-Batch-Setup-1.1.4.exe`
+- `artifacts/installer/KA-Asset-Batch-Setup-1.1.5.exe`
 - `artifacts/installer/SHA256SUMS.txt`
 - `artifacts/installer/update-manifest.json`
 

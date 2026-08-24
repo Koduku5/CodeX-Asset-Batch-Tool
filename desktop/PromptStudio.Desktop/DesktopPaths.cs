@@ -16,26 +16,37 @@ internal sealed record DesktopPaths(
 
     public static DesktopPaths Resolve()
     {
-        var engineRoot = ResolveOptionalDirectory("KA_PROMPT_STUDIO_ENGINE_ROOT")
-            ?? FindEngineRoot()
-            ?? throw new DirectoryNotFoundException("找不到软件执行引擎。请保留程序旁边的 engine 目录，或设置 KA_PROMPT_STUDIO_ENGINE_ROOT。");
-        RequireDirectory(Path.Combine(engineRoot, "assets"), "执行引擎 assets");
-        RequireDirectory(Path.Combine(engineRoot, "scripts"), "执行引擎 scripts");
-
-        var softwareRoot = ResolveOptionalDirectory("KA_PROMPT_STUDIO_DATA_ROOT")
-            ?? FindApplicationRoot(engineRoot);
-        Directory.CreateDirectory(softwareRoot);
-
-        var sidecarEntry = ResolveOptionalFile("KA_PROMPT_STUDIO_SIDECAR")
-            ?? FindSidecarEntry(engineRoot)
-            ?? throw new FileNotFoundException("找不到 desktop-entry.mjs。请保留程序旁边的 sidecar 目录，或设置 KA_PROMPT_STUDIO_SIDECAR。");
-        var packagedNodeExecutable = Path.Combine(AppContext.BaseDirectory, "runtime", "node", "node.exe");
         var packagedRuntimeRoot = Path.Combine(AppContext.BaseDirectory, "runtime");
         var packagedRuntimeManifest = Path.Combine(packagedRuntimeRoot, "runtime-manifest.json");
         var releaseManifest = Path.Combine(AppContext.BaseDirectory, "release-manifest.json");
         var usesPackagedRuntime = File.Exists(packagedRuntimeManifest)
             || Directory.Exists(packagedRuntimeRoot)
             || File.Exists(releaseManifest);
+
+        // A release is a single validated payload. Never combine its UI/runtime with an
+        // engine or sidecar selected from a developer environment or the current directory.
+        var engineRoot = usesPackagedRuntime
+            ? Path.Combine(AppContext.BaseDirectory, "sidecar", EngineDirectoryName)
+            : ResolveOptionalDirectory("KA_PROMPT_STUDIO_ENGINE_ROOT")
+                ?? FindEngineRoot()
+                ?? throw new DirectoryNotFoundException("找不到软件执行引擎。请保留程序旁边的 engine 目录，或设置 KA_PROMPT_STUDIO_ENGINE_ROOT。");
+        RequireDirectory(Path.Combine(engineRoot, "assets"), "执行引擎 assets");
+        RequireDirectory(Path.Combine(engineRoot, "scripts"), "执行引擎 scripts");
+
+        var softwareRoot = ResolveOptionalDirectory("KA_PROMPT_STUDIO_DATA_ROOT")
+            ?? (usesPackagedRuntime
+                ? Path.TrimEndingDirectorySeparator(Path.GetFullPath(AppContext.BaseDirectory))
+                : FindApplicationRoot(engineRoot));
+        Directory.CreateDirectory(softwareRoot);
+
+        var sidecarEntry = usesPackagedRuntime
+            ? Path.Combine(AppContext.BaseDirectory, "sidecar", "src", "server", "desktop-entry.mjs")
+            : ResolveOptionalFile("KA_PROMPT_STUDIO_SIDECAR")
+                ?? FindSidecarEntry(engineRoot)
+                ?? throw new FileNotFoundException("找不到 desktop-entry.mjs。请保留程序旁边的 sidecar 目录，或设置 KA_PROMPT_STUDIO_SIDECAR。");
+        if (!File.Exists(sidecarEntry))
+            throw new FileNotFoundException("找不到 desktop-entry.mjs。发行包必须使用程序目录内的完整 sidecar。", sidecarEntry);
+        var packagedNodeExecutable = Path.Combine(AppContext.BaseDirectory, "runtime", "node", "node.exe");
         string nodeExecutable;
         string pythonExecutable;
         string nodeModulesRoot;
