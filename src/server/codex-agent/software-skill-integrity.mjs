@@ -39,7 +39,7 @@ export const IMAGEGEN_ORCHESTRATOR_REFERENCE_FILES = Object.freeze([
   'ticket-contract.md', 'supervisor.md', 'worker.md', 'gallery-worker.md'
 ]);
 export const IMAGEGEN_ORCHESTRATOR_SCRIPT_FILES = Object.freeze([
-  'validate-ticket.ps1'
+  'invoke-worker.ps1', 'ticket-contract.psm1', 'validate-ticket.ps1'
 ]);
 const BUNDLE_SPECS = Object.freeze([
   Object.freeze({

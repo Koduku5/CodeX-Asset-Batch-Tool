@@ -32,7 +32,7 @@ $ka-imagegen-orchestrator worker --ticket "<绝对票据路径>" --slot <槽位>
 - `KA_IMAGEGEN_WORKER_ATTENTION <CODE>`：停止自动重试并向用户报告对应固定错误码。
 - Worker 已空闲、仍停留在资产标题、或只说“本轮完成／队列仍在继续”但没有合法终态回执：视为回执中断，先执行下述只读终态查询；只有 `done=false` 时才向同一任务续发最小调用。
 
-Worker 回执缺失、返回 `PROJECT_EXECUTION_LOST`，或自然语言声称已经完成时，不得盲目续发。监督任务必须先通过同一 `node.ps1`/`imagegen_worker.mjs` 入口调用对应工作池的只读 `status` 命令，并带齐票据中的执行、批次、槽位和并发参数。该命令不得领取任务：
+Worker 回执缺失、返回 `PROJECT_EXECUTION_LOST`，或自然语言声称已经完成时，不得盲目续发。监督任务必须先通过 Skill 自带的 `scripts/invoke-worker.ps1` 调用只读 `status` 动作，只传票据路径和对应槽位；工作池、项目根、执行编号、批次编号和并发参数只能由网关从票据装配。该命令不得领取任务：
 
 - `done=false`：该槽位仍按上述恢复规则继续，不能伪造终态。
 - `done=true, paused=true`：把所有已记录 Worker 标题统一改为“〈前缀〉｜〈项目名〉｜已暂停｜槽位/并发数”，将各槽位记为 `paused`。

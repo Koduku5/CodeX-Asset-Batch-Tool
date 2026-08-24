@@ -4,40 +4,10 @@
 
 1. 除票据外，`--slot` 必须出现一次且为 1–`concurrency` 的整数。
 2. 调用 `set_thread_title`，把当前任务标题设置为“出图｜〈项目名〉｜准备中｜槽位/并发数”。
-3. 只通过票据的 `softwareScriptsRoot/commands/node.ps1` 调用同一根下的 `pipeline/imagegen_worker.mjs`。每次调用都传入票据的 `projectRoot`、`executionId` 和当前槽位；不得直接编辑队列、进度、锁或票据。
-4. 命令语义固定为：首次领取使用 `generation start`；领取后保存返回的 `claimId`；成功后使用 `generation complete-and-next --claim-id <claimId> --generated-path <ImageGen 返回 PNG 绝对路径>`；失败后使用 `generation fail-and-next --claim-id <claimId> --error-code <固定大写错误码>`。
+3. 只通过当前 Skill 的 `scripts/invoke-worker.ps1` 调用队列。每次只传票据路径、当前槽位、动作和该动作必需的结果参数；不得直接调用 `node.ps1`、`imagegen_worker.mjs`，不得提供工作池、项目根、执行编号、批次编号、并发数或恢复标记，也不得直接编辑队列、进度、锁或票据。
+4. 命令语义固定为：首次领取使用 `start`；领取后保存返回的 `claimId`；成功后使用 `complete-and-next` 并传同一 `claimId` 与 ImageGen 返回 PNG 绝对路径；失败后使用 `fail-and-next` 并传同一 `claimId` 与固定大写错误码。
 
-在 PowerShell 中使用任务专用变量组装参数，不得拼接后再交给第二个 shell 解释。`node.ps1` 的 `-ProjectRoot` 和 `imagegen_worker.mjs` 的第一个位置参数都必须使用票据中的同一个 `projectRoot`。
-
-使用以下唯一调用形态；不要自行调整参数顺序，也不要把命令输出先嵌进 JavaScript 字符串再解析：
-
-```powershell
-$kaNodeRunner = Join-Path $kaScriptsRoot 'commands\node.ps1'
-$kaWorkerScript = Join-Path $kaScriptsRoot 'pipeline\imagegen_worker.mjs'
-$kaResultText = & $kaNodeRunner -ProjectRoot $kaProjectRoot `
-  $kaWorkerScript $kaProjectRoot generation start `
-  --execution-id $kaExecutionId --slot ([string]$kaSlot)
-if ($LASTEXITCODE -ne 0) { throw 'KA_IMAGEGEN_WORKER_COMMAND_FAILED' }
-$kaResult = $kaResultText | ConvertFrom-Json -Depth 100
-```
-
-成功或失败回写时只把 `start` 替换为对应动作并在末尾增加参数：
-
-```powershell
-# 成功
-$kaResultText = & $kaNodeRunner -ProjectRoot $kaProjectRoot `
-  $kaWorkerScript $kaProjectRoot generation complete-and-next `
-  --execution-id $kaExecutionId --slot ([string]$kaSlot) `
-  --claim-id $kaClaimId `
-  --generated-path $kaGeneratedPath
-
-# 失败
-$kaResultText = & $kaNodeRunner -ProjectRoot $kaProjectRoot `
-  $kaWorkerScript $kaProjectRoot generation fail-and-next `
-  --execution-id $kaExecutionId --slot ([string]$kaSlot) `
-  --claim-id $kaClaimId `
-  --error-code $kaErrorCode
-```
+所有 PowerShell 调用严格使用票据合同中的唯一 Worker 网关形态和错误处理，不得另写命令模板。
 
 ## 生成循环
 

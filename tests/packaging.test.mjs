@@ -168,6 +168,8 @@ test('release build is self-contained and installs only production dependencies'
     'sidecar\\skills\\.agents\\skills\\ka-imagegen-orchestrator\\references\\ticket-contract.md',
     'sidecar\\skills\\.agents\\skills\\ka-imagegen-orchestrator\\references\\supervisor.md',
     'sidecar\\skills\\.agents\\skills\\ka-imagegen-orchestrator\\references\\worker.md',
+    'sidecar\\skills\\.agents\\skills\\ka-imagegen-orchestrator\\scripts\\invoke-worker.ps1',
+    'sidecar\\skills\\.agents\\skills\\ka-imagegen-orchestrator\\scripts\\ticket-contract.psm1',
     'sidecar\\skills\\.agents\\skills\\ka-imagegen-orchestrator\\scripts\\validate-ticket.ps1',
   ]) assert.ok(release.includes(`'${requiredGalleryPath}'`), `missing gallery release anchor: ${requiredGalleryPath}`);
   assert.match(release, /await import\(process\.argv\[1\]\)[\s\S]*'\.\/src\/server\/server-services\.mjs'/u);
@@ -319,6 +321,13 @@ test('installer build verifies prerequisites and emits a checksum', async () => 
   assert.match(build, /update-manifest\.json/u);
   assert.match(build, /-NodeRuntimeRoot \$NodeRuntimeRoot -PythonRuntimeRoot \$PythonRuntimeRoot -NodeModulesRoot \$NodeModulesRoot/u);
   assert.match(build, /Installer builds cannot use -AllowDirty/u);
+  assert.match(build, /\$allowedInstallerOutputs = @\([\s\S]*\$installer\.Name,[\s\S]*'SHA256SUMS\.txt',[\s\S]*'update-manifest\.json'/u);
+  assert.match(build, /Where-Object \{ \$_\.Name -notin \$allowedInstallerOutputs \}[\s\S]*Remove-Item -LiteralPath \$_\.FullName -Recurse -Force/u);
+  assert.match(build, /Installer output directory contains stale or unexpected artifacts/u);
+  assert.ok(
+    build.indexOf('$allowedInstallerOutputs = @(') > build.indexOf('[System.IO.File]::WriteAllText('),
+    'stale installer outputs must be removed only after the new installer metadata is committed'
+  );
   assert.doesNotMatch(build, /-Offline:\$Offline -AllowDirty:\$AllowDirty/u);
   assert.match(build, /if \(-not \$UseExistingRelease\) \{[\s\S]*build-release\.ps1/u);
   assert.match(build, /Assert-ReleasePayload -ReleaseRoot \$releaseRoot -ExpectedVersion \$Version -SourceRoot \$sourceRoot -RequireCleanSourceMatch/u);

@@ -4,10 +4,10 @@
 
 1. 仅接受 `workKind` 为 `gallery-revision` 或 `gallery-derivation` 的票据；除票据外，`--slot` 必须出现一次且为 1–`concurrency` 的整数。
 2. 标题前缀由票据唯一决定：`gallery-revision` 使用“返修”，`gallery-derivation` 使用“衍生”。先把当前任务标题设置为“〈前缀〉｜〈项目名〉｜准备中｜槽位/并发数”。
-3. 只通过票据的 `softwareScriptsRoot/commands/node.ps1` 调用同一根下的 `pipeline/imagegen_worker.mjs`。每次调用都传入票据的 `projectRoot`，并使用 `gallery` 工作池、票据的 `executionId`、`batchId` 和当前槽位；不得直接编辑队列、进度、锁、回执或票据。
-4. 命令语义固定为：首次领取使用 `gallery start`；领取后保存返回的 `claimId`；成功后使用 `gallery complete-and-next --claim-id <claimId> --generated-path <ImageGen 返回 PNG 绝对路径>`；失败后使用 `gallery fail-and-next --claim-id <claimId> --error-code <固定大写错误码>`。每次都同时传入 `--execution-id`、`--batch-id`、`--slot`、`--concurrency`。
+3. 只通过当前 Skill 的 `scripts/invoke-worker.ps1` 调用队列。每次只传票据路径、当前槽位、动作和该动作必需的结果参数；不得直接调用 `node.ps1`、`imagegen_worker.mjs`，不得提供工作池、项目根、执行编号、批次编号、并发数或恢复标记，也不得直接编辑队列、进度、锁、回执或票据。
+4. 命令语义固定为：首次领取使用 `start`；领取后保存返回的 `claimId`；成功后使用 `complete-and-next` 并传同一 `claimId` 与 ImageGen 返回 PNG 绝对路径；失败后使用 `fail-and-next` 并传同一 `claimId` 与固定大写错误码。
 
-在 PowerShell 中使用任务专用变量组装参数，不得拼接后再交给第二个 shell 解释。`node.ps1` 的 `-ProjectRoot` 和 `imagegen_worker.mjs` 的第一个位置参数都必须使用票据中的同一个 `projectRoot`。`resume=true` 只表示 `start` 会恢复本槽位的既有 claim，不允许读取恢复文件。
+所有 PowerShell 调用严格使用票据合同中的唯一 Worker 网关形态和错误处理，不得另写命令模板。`resume=true` 只表示网关路由后的 `start` 会恢复本槽位的既有 claim，不允许读取恢复文件。
 
 ## 生成循环
 

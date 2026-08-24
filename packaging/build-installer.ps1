@@ -89,6 +89,24 @@ $updateManifestJson = $updateManifest | ConvertTo-Json -Depth 4
     [Text.UTF8Encoding]::new($false)
 )
 
+$allowedInstallerOutputs = @(
+    $installer.Name,
+    'SHA256SUMS.txt',
+    'update-manifest.json'
+)
+Get-ChildItem -LiteralPath $installerRoot -Force |
+    Where-Object { $_.Name -notin $allowedInstallerOutputs } |
+    ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force }
+$actualInstallerOutputs = @(
+    Get-ChildItem -LiteralPath $installerRoot -Force |
+        ForEach-Object { $_.Name } |
+        Sort-Object
+)
+$expectedInstallerOutputs = @($allowedInstallerOutputs | Sort-Object)
+if (Compare-Object -ReferenceObject $expectedInstallerOutputs -DifferenceObject $actualInstallerOutputs) {
+    throw 'Installer output directory contains stale or unexpected artifacts.'
+}
+
 Write-Host "INSTALLER_READY=$($installer.FullName)"
 Write-Host "INSTALLER_SHA256=$hash"
 Write-Host "UPDATE_MANIFEST_READY=$(Join-Path $installerRoot 'update-manifest.json')"

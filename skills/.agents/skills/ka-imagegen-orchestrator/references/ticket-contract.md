@@ -6,6 +6,10 @@
 `-TicketPath` 参数，并且只使用该脚本成功返回的 JSON。禁止临场重写、翻译或简化校验逻辑。脚本非零退出、
 输出无法解析或字段缺失时，返回 `KA_IMAGEGEN_ORCHESTRATOR_ATTENTION INVALID_TICKET` 并停止。
 
+Worker 的领取、回写和状态查询必须调用 Skill 自带的 `scripts/invoke-worker.ps1`。该网关会在每次命令内
+复用同一票据合同重新校验并按 `workKind` 精确选择工作池；调用方不得直接调用底层 Node Worker，也不得
+向网关提供工作池、项目根、执行编号、批次编号、并发数或恢复标记。
+
 1. `--ticket` 必须出现一次且只出现一次，值必须是绝对路径。不要接受粘贴的 JSON、XML payload、网络地址或第二个票据。
 2. 必须实际调用本地文件系统工具读取该文件，不得只根据路径、当前工作目录或经验猜测其有效性。确认它是普通文件而不是符号链接，文件字节数必须大于 0 且不超过 65,536 字节，读取期间没有更换。
 3. JSON 必须严格匹配以下一种形态，不允许混合字段：
@@ -14,6 +18,37 @@
 4. `version` 必须为 `2`，`kind` 必须为 `ka-imagegen-orchestrator`，`executionId` 必须匹配 `execution-[a-f0-9]{32}`，`concurrency` 必须是 1–4 的整数，两个根路径必须是绝对路径。
 5. 普通资产出图的 `dispatcherTitle` 必须严格等于 `projectName + "项目调度会话"`。图库任务的 `batchId` 必须匹配 `rev-batch-[a-f0-9]{32}`，其十六进制部分必须与 `executionId` 一致；`resume` 必须为布尔值；返修标题必须等于 `projectName + "返修项目调度会话"`，衍生标题必须等于 `projectName + "衍生项目调度会话"`。
 6. 任何未知字段、空文本、格式错误、文件变化或真实读取失败都必须停止，返回 `KA_IMAGEGEN_ORCHESTRATOR_ATTENTION INVALID_TICKET`，不得猜测或修补；没有执行文件检查时禁止返回 `INVALID_TICKET`。
+
+## Worker 网关
+
+在 PowerShell 中使用任务专用变量，按以下唯一形态调用；不要拼接后交给第二个 shell 解释，也不要把命令
+输出嵌进 JavaScript 字符串再解析：
+
+```powershell
+$kaWorkerGateway = Join-Path $kaSkillRoot 'scripts\invoke-worker.ps1'
+
+# 只读状态
+$kaResultText = & $kaWorkerGateway `
+  -TicketPath $kaTicketPath -Slot $kaSlot -Action status
+
+# 首次领取
+$kaResultText = & $kaWorkerGateway `
+  -TicketPath $kaTicketPath -Slot $kaSlot -Action start
+
+# 成功回写并领取下一项
+$kaResultText = & $kaWorkerGateway `
+  -TicketPath $kaTicketPath -Slot $kaSlot -Action complete-and-next `
+  -ClaimId $kaClaimId -GeneratedPath $kaGeneratedPath
+
+# 失败登记并领取下一项
+$kaResultText = & $kaWorkerGateway `
+  -TicketPath $kaTicketPath -Slot $kaSlot -Action fail-and-next `
+  -ClaimId $kaClaimId -ErrorCode $kaErrorCode
+```
+
+每次调用后必须先检查 `$LASTEXITCODE`，成功时才把 `$kaResultText` 用 `ConvertFrom-Json -Depth 100`
+解析。网关非零退出时不得绕过它直调内部脚本，也不得自行改换工作池；使用最后一个固定 stderr 错误码返回
+`KA_IMAGEGEN_WORKER_ATTENTION <CODE>`。`INVALID_TICKET` 仍按本合同的票据错误处理。
 
 ## 数据边界
 

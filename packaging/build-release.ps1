@@ -296,6 +296,8 @@ $requiredFiles = @(
     'sidecar\skills\.agents\skills\ka-imagegen-orchestrator\references\supervisor.md',
     'sidecar\skills\.agents\skills\ka-imagegen-orchestrator\references\worker.md',
     'sidecar\skills\.agents\skills\ka-imagegen-orchestrator\references\gallery-worker.md',
+    'sidecar\skills\.agents\skills\ka-imagegen-orchestrator\scripts\invoke-worker.ps1',
+    'sidecar\skills\.agents\skills\ka-imagegen-orchestrator\scripts\ticket-contract.psm1',
     'sidecar\skills\.agents\skills\ka-imagegen-orchestrator\scripts\validate-ticket.ps1',
     'sidecar\skills\registry.json',
     'sidecar\dist\renderer\index.html',

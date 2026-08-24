@@ -25,6 +25,8 @@ const ORCHESTRATOR_FILES = Object.freeze([
   'references/supervisor.md',
   'references/worker.md',
   'references/gallery-worker.md',
+  'scripts/invoke-worker.ps1',
+  'scripts/ticket-contract.psm1',
   'scripts/validate-ticket.ps1'
 ]);
 
@@ -42,7 +44,9 @@ const hashBundle = async (root) => {
     || referenceEntries.sort().join('\0') !== [
       'gallery-worker.md', 'supervisor.md', 'ticket-contract.md', 'worker.md'
     ].join('\0')
-    || scriptEntries.sort().join('\0') !== 'validate-ticket.ps1') {
+    || scriptEntries.sort().join('\0') !== [
+      'invoke-worker.ps1', 'ticket-contract.psm1', 'validate-ticket.ps1'
+    ].join('\0')) {
     throw new BundleShapeError('ImageGen orchestrator bundle contains unexpected entries');
   }
   const hash = createHash('sha256');

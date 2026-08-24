@@ -42,6 +42,8 @@ test('the product owns its engine, skills, UI, server and desktop boundaries', a
     'skills/.agents/skills/ka-imagegen-orchestrator/references/supervisor.md',
     'skills/.agents/skills/ka-imagegen-orchestrator/references/worker.md',
     'skills/.agents/skills/ka-imagegen-orchestrator/references/gallery-worker.md',
+    'skills/.agents/skills/ka-imagegen-orchestrator/scripts/invoke-worker.ps1',
+    'skills/.agents/skills/ka-imagegen-orchestrator/scripts/ticket-contract.psm1',
     'skills/.agents/skills/ka-imagegen-orchestrator/scripts/validate-ticket.ps1',
     'src/ui/App.tsx',
     'src/ui/features/README.md',
