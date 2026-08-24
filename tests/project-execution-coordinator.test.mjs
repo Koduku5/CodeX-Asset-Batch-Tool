@@ -34,12 +34,14 @@ test('a prepared ImageGen handoff atomically blocks pipeline starts until releas
   const lease = await readProjectExecutionLease(cacheDir);
   assert.equal(lease.executionId, executionId);
   assert.equal(lease.owner, 'builtin-imagegen');
+  assert.equal(await coordinator.isProjectBusy('project-a'), true);
   await assert.rejects(
     coordinator.acquirePipelineTask({ projectId: 'project-a', action: 'run-full-pipeline' }),
     (error) => error.code === 'PROJECT_TASK_BUSY' && error.status === 409
   );
 
   await coordinator.release(imagegen);
+  assert.equal(await coordinator.isProjectBusy('project-a'), false);
   const pipeline = await coordinator.acquirePipelineTask({
     projectId: 'project-a', action: 'run-full-pipeline'
   });

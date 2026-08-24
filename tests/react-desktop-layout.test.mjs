@@ -597,6 +597,8 @@ test('Generation saves one snapshot and delegates the durable run to the supervi
   assert.match(generationActions, /generationRunAdapter\.continueRun/u);
   assert.match(generationActions, /generationRunAdapter\.pause/u);
   assert.match(generationActions, /generationRunAdapter\.cancel/u);
+  assert.match(generationActions, /const cancelled = await generationRunAdapter\.cancel[\s\S]*cancelled\.phase === "cancelled"[\s\S]*QUEUE_DISCARDED/u);
+  assert.match(generationActions, /系统正在回收在途任务，完成后会解除项目占用/u);
   assert.doesNotMatch(generationActions, /runTask\("classify-prompt-branches"\)|waitForReady|prepareImagegen|retryImagegenHandoff/u);
   assert.match(generationActions, /resolvePrompt:\s*generationCatalogAdapter\.resolve\.bind\(generationCatalogAdapter\)/u);
   assert.doesNotMatch(generationActions, /resolvePrompt:\s*generationCatalogAdapter\.resolve\s*[,}]/u);

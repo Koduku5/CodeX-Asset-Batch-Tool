@@ -475,6 +475,43 @@ test("pooled generation recovery completes a crash after the durable commit mark
   assert.deepEqual(status, { done: true });
 });
 
+test("a pause gate does not abandon an already claimed pooled generation item", async (t) => {
+  const project = await makeProject();
+  t.after(() => rm(project.root, { recursive: true, force: true }));
+  const executionId = `execution-${"6".repeat(32)}`;
+  await preparePooledProject({
+    project,
+    finalPrompt: "resume the already claimed item before pausing",
+    executionId,
+  });
+  const claim = await runImageGenerationWorkerCommand({
+    root: project.root,
+    command: "start",
+    executionId,
+    slot: 1,
+  });
+  const progressPath = path.join(project.root, "cache", "出图进度.json");
+  const progress = JSON.parse(await readFile(progressPath, "utf8"));
+  progress.paused = true;
+  progress.pausedAt = new Date().toISOString();
+  await writeJson(progressPath, progress);
+
+  assert.deepEqual(await runImageGenerationWorkerCommand({
+    root: project.root,
+    command: "status",
+    executionId,
+    slot: 1,
+  }), { done: false });
+  const resumed = await runImageGenerationWorkerCommand({
+    root: project.root,
+    command: "start",
+    executionId,
+    slot: 1,
+  });
+  assert.equal(resumed.done, false);
+  assert.equal(resumed.claimId, claim.claimId);
+});
+
 test("fail-and-next recovers a fully staged generation instead of recording persistence failure", async (t) => {
   const project = await makeProject();
   t.after(() => rm(project.root, { recursive: true, force: true }));

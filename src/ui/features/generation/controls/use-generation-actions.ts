@@ -169,9 +169,13 @@ export function useGenerationActions({
     actionInFlight.current = true
     setRunBusy(true)
     try {
-      await generationRunAdapter.cancel({ projectId })
-      dispatch({ type: "QUEUE_DISCARDED", projectId })
-      notify("当前队列已取消；图片和历史进度已保留，不会再被自动复用", "warning")
+      const cancelled = await generationRunAdapter.cancel({ projectId })
+      if (cancelled.phase === "cancelled") {
+        dispatch({ type: "QUEUE_DISCARDED", projectId })
+        notify("当前队列已取消；图片和历史进度已保留，不会再被自动复用", "warning")
+      } else {
+        notify("取消请求已保存；系统正在回收在途任务，完成后会解除项目占用", "warning")
+      }
       await runStatus.refresh()
       return true
     } catch (error) {

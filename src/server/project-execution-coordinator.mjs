@@ -233,6 +233,31 @@ export function createProjectExecutionCoordinator({
     label: '等待内置 ImageGen 接管'
   });
 
+  const isProjectBusy = async (projectId) => {
+    const { projectRoot, cacheDir } = await cacheForProject(
+      projectId,
+      resolveProjectRoot,
+      resolveProjectCache,
+      migrateProjectLayout
+    );
+    const storage = screenplayStoragePaths(cacheDir);
+    const existingValue = await directJson(cacheDir, storage.executionLock, {
+      maxBytes: MAX_LOCK_BYTES
+    });
+    if (existingValue) {
+      let existing;
+      try { existing = normalizeProjectExecutionLease(existingValue); } catch { return true; }
+      if (await classifyProjectExecutionLease(existing, { nowMs: now().getTime() }) === 'active') {
+        return true;
+      }
+    }
+    return inspectBlockers(projectRoot, cacheDir, {
+      owner: 'server-operation',
+      action: 'inspect-project-busy',
+      apiBatchOperation: null
+    });
+  };
+
   const runServerOperation = async (projectId, operation, claimInput) => {
     const context = await claim({ projectId, owner: 'server-operation', state: 'running', ...claimInput });
     try { return await runWithProjectExecutionContext(context, operation); }
@@ -261,7 +286,7 @@ export function createProjectExecutionCoordinator({
   };
 
   return Object.freeze({
-    acquirePipelineTask, beginBuiltinImagegen, release, renew,
+    acquirePipelineTask, beginBuiltinImagegen, isProjectBusy, release, renew,
     withProjectExecution, withProjectDeletion, withApiBatchExecution
   });
 }

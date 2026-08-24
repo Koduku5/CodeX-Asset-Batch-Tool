@@ -174,11 +174,9 @@ export function createBuiltinGenerationSupervisor({
       try {
         await pauseGenerationIfNeeded(projectId, handoff);
         handoff = await imagegenHandoffService.getStatus({ projectId });
-        if (Number(handoff.counts?.active ?? 0) > 0) {
-          await save({ phase: 'pausing' });
-          return publicStatus(projectId, run, handoff, preset);
-        }
-        if (RECOVERABLE_HANDOFF_REASONS.has(handoff.reasonCode) || handoff.reasonCode === 'USER_PAUSED') {
+        if (Number(handoff.counts?.active ?? 0) > 0
+          || RECOVERABLE_HANDOFF_REASONS.has(handoff.reasonCode)
+          || handoff.reasonCode === 'USER_PAUSED') {
           await imagegenHandoffService.cancelCurrent({ projectId });
           handoff = await imagegenHandoffService.getStatus({ projectId });
         }
@@ -405,7 +403,10 @@ export function createBuiltinGenerationSupervisor({
     } else if (preset.confirmedAt !== run.presetConfirmedAt) {
       fail('PRESET_REVISION_MISMATCH', '界面配置已变化，请保存并开始新任务');
     }
-    if (handoff.reasonCode === 'ACTIVE_STATE_UNOWNED') await imagegenHandoffService.cancelCurrent({ projectId });
+    if (handoff.reasonCode === 'ACTIVE_STATE_UNOWNED'
+      || (handoff.reasonCode === 'USER_PAUSED' && Number(handoff.counts?.active ?? 0) > 0)) {
+      await imagegenHandoffService.cancelCurrent({ projectId });
+    }
     run = updateBuiltinGenerationRun(run, {
       desiredState: 'running',
       phase: 'recovering',

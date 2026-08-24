@@ -2,7 +2,9 @@
 
 KA Asset Batch 是面向剧本资产生产的 Windows 桌面软件。它把项目管理、剧本拆分、资产分析、世界观汇总、Excel 制表、提示词路由、参考图、批量队列和出图交接放在同一个窗口中；Prompt Studio 是其中的开发者工作台，不是另一套独立软件。
 
-当前版本：`1.1.7`。支持 Windows 10/11 x64。
+当前版本：`1.1.8`。支持 Windows 10/11 x64。
+
+`1.1.8` 修复普通出图暂停、继续和取消时调度会话终态与本地 claim、执行租约不一致导致的项目永久占用；取消会安全恢复可落库结果并回收孤儿 claim，继续任务会复用原队列重新派发；普通出图占用期间图库衍生保持等待，旧图库暂停字段不再错误终止新任务，界面只在服务端真正完成取消后确认队列已取消。
 
 `1.1.7` 将普通出图、图库返修和图库衍生统一到票据绑定的确定性 Worker 网关，杜绝并发 Worker 因自然语言判断错误而跨入另一工作池；票据校验、项目工作区复制、软件 Skill 完整性和 Release 必备文件使用同一合同，安装器输出在成功构筑后只保留当前版本及其校验清单。
 
@@ -25,7 +27,7 @@ KA Asset Batch 是面向剧本资产生产的 Windows 桌面软件。它把项�
 
 ### 1.2 安装
 
-运行 `KA-Asset-Batch-Setup-1.1.7.exe`。安装程序默认优先选择 `D:\KA Asset Batch`；没有 D 盘时使用当前用户的 LocalAppData，也可以在安装向导中改到其他有足够空间的目录。
+运行 `KA-Asset-Batch-Setup-1.1.8.exe`。安装程序默认优先选择 `D:\KA Asset Batch`；没有 D 盘时使用当前用户的 LocalAppData，也可以在安装向导中改到其他有足够空间的目录。
 
 安装包包含：
 
@@ -541,7 +543,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\packaging\build-installer.
 
 输出：
 
-- `artifacts/installer/KA-Asset-Batch-Setup-1.1.7.exe`
+- `artifacts/installer/KA-Asset-Batch-Setup-1.1.8.exe`
 - `artifacts/installer/SHA256SUMS.txt`
 - `artifacts/installer/update-manifest.json`
 

@@ -297,6 +297,49 @@ test('cancellation waits for a closing project lease and then discards the queue
   assert.equal(f.stats().discards, 1);
 });
 
+test('cancellation force-recovers active image claims before discarding the queue', async (t) => {
+  const f = await fixture({
+    initialHandoff: handoff('active', 'BUILTIN_ACTIVE', {
+      activeBackend: 'builtin',
+      counts: counts({ pending: 1, active: 1 })
+    })
+  });
+  t.after(() => rm(f.root, { recursive: true, force: true }));
+  await f.supervisor.start({
+    projectId: 'project-a',
+    mode: 'reuse-or-build',
+    expectedPresetConfirmedAt: f.preset.confirmedAt
+  });
+
+  const status = await f.supervisor.cancel({ projectId: 'project-a' });
+  assert.equal(status.phase, 'cancelled');
+  assert.deepEqual(f.stats(), {
+    invalidations: 0, pauses: 1, cancels: 1, discards: 1, resumes: 0
+  });
+});
+
+test('continue force-recovers a paused active claim before redispatching the same queue', async (t) => {
+  const f = await fixture({
+    initialHandoff: handoff('active', 'BUILTIN_ACTIVE', {
+      activeBackend: 'builtin',
+      counts: counts({ pending: 1, active: 1 })
+    })
+  });
+  t.after(() => rm(f.root, { recursive: true, force: true }));
+  await f.supervisor.start({
+    projectId: 'project-a',
+    mode: 'reuse-or-build',
+    expectedPresetConfirmedAt: f.preset.confirmedAt
+  });
+  assert.equal((await f.supervisor.pause({ projectId: 'project-a' })).phase, 'pausing');
+
+  const status = await f.supervisor.continueRun({ projectId: 'project-a' });
+  assert.equal(status.phase, 'queue-ready');
+  assert.equal(status.desiredState, 'running');
+  assert.equal(f.stats().cancels, 1);
+  assert.equal(f.stats().resumes, 0);
+});
+
 test('legacy ready queues wait for explicit continue and manual pause survives reconciliation', async (t) => {
   const f = await fixture({ initialHandoff: handoff('ready', 'READY') });
   t.after(() => rm(f.root, { recursive: true, force: true }));

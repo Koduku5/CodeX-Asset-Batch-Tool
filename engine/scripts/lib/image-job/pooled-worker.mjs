@@ -90,14 +90,14 @@ const claimNext = async ({ root, executionId, slot }, reusableContext = null) =>
     slot,
     operation: async () => {
       const progress = await readProgress(opened.progressPath, opened.context.queue.routingFingerprint);
-      if (progress.paused === true) {
-        return { done: true, paused: true, releaseExecution: !hasExecutionClaim({ progress, executionId }) };
-      }
       const resumed = findSlotClaim({ progress, executionId, slot });
       if (resumed) {
         const item = opened.context.itemByKey.get(resumed.key);
         if (!item) throw new Error("槽位 claim 不属于当前队列");
         return makeWorkerJob({ context: opened.context, item, state: resumed.state });
+      }
+      if (progress.paused === true) {
+        return { done: true, paused: true, releaseExecution: !hasExecutionClaim({ progress, executionId }) };
       }
       const poolState = await reconcileImagegenPoolState(
         opened.poolStatePath,
@@ -430,6 +430,7 @@ export const runImageGenerationWorkerCommand = async (options) => {
   if (options.command === "status") {
     const opened = await openContext({ root: options.root });
     const progress = await readProgress(opened.progressPath, opened.context.queue.routingFingerprint);
+    if (activeBuiltinClaimCount(progress) > 0) return { done: false };
     if (progress.paused === true) return { done: true, paused: true };
     const quota = getBuiltinGenerationQuotaState(
       opened.context.builtinPromptBatch,

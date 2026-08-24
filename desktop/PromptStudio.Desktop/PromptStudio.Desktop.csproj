@@ -8,9 +8,9 @@
     <Nullable>enable</Nullable>
     <AssemblyName>KA.PromptStudio</AssemblyName>
     <RootNamespace>KA.PromptStudio.Desktop</RootNamespace>
-    <Version>1.1.7</Version>
-    <AssemblyVersion>1.1.7.0</AssemblyVersion>
-    <FileVersion>1.1.7.0</FileVersion>
+    <Version>1.1.8</Version>
+    <AssemblyVersion>1.1.8.0</AssemblyVersion>
+    <FileVersion>1.1.8.0</FileVersion>
     <Product>KA Asset Batch</Product>
     <Company>KA</Company>
     <Description>剧本资产分析、提示词路由与批量出图桌面工作台</Description>

@@ -142,7 +142,6 @@ export const startPooledImageRevisionWorker = async ({
         readImageRevisionQueue(paths),
         readImageRevisionProgress(paths),
       ]);
-      if (progress.paused === true) return { done: true, paused: true };
       const resumed = findSlotClaim(progress, executionId, slot);
       if (resumed) {
         const item = queue.items.find((candidate) => candidate.imageId === resumed.imageId);
@@ -194,7 +193,6 @@ export const getPooledImageRevisionWorkerStatus = async ({ root, batchId }) => {
     readImageRevisionQueue(paths),
     readImageRevisionProgress(paths),
   ]);
-  if (progress.paused === true) return { done: true, paused: true };
   const active = Object.values(progress.items).some(
     (state) => state?.batchId === batchId && isActive(state),
   );

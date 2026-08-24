@@ -86,6 +86,10 @@ test('gallery pool claims without duplicates and lowers only its effective concu
     '--slot', String(slot),
     '--concurrency', '3'
   ];
+  const legacyProgress = await readImageRevisionProgress(paths);
+  legacyProgress.paused = true;
+  legacyProgress.pausedAt = '2026-08-19T00:00:00.000Z';
+  await writeFile(paths.progressPath, `${JSON.stringify(legacyProgress, null, 2)}\n`, 'utf8');
   const waiting = await runWorker(root, 'status', commonFor(1));
   assert.deepEqual(waiting, { done: false });
   const claims = await Promise.all([1, 2, 3].map((slot) => (

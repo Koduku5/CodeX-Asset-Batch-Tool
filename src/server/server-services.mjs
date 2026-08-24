@@ -279,7 +279,8 @@ export const createServerServices = (options = {}) => {
   const galleryRevisionSupervisor = softwareWorkspace ? createGalleryRevisionSupervisor({
     resolveProjectRoot,
     withProjectIdle: taskRunner.withProjectIdle,
-    hasActiveTask: taskRunner.hasActiveTask,
+    hasActiveTask: async (projectId) => taskRunner.hasActiveTask(projectId)
+      || await projectExecutionCoordinator.isProjectBusy(projectId),
     galleryConcurrency: options.galleryConcurrency ?? 3,
     getGalleryConcurrency: galleryImagegenPoolConfigStore.getConfiguredConcurrency
   }) : null;
