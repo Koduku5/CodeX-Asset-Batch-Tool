@@ -267,6 +267,88 @@ class ProjectPipelineTest(unittest.TestCase):
             finally:
                 store.close()
 
+    def test_observation_rejects_internal_presence_conflict_before_stage_barrier(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            project = self._project(Path(temporary))
+            prepared = prepare_project(project)
+            observation = list_stage_items(project, "observation")["items"][0]
+            packet = self._stage_business_payload(
+                project, "observation", observation["itemId"],
+            )
+            action_ordinal = next(
+                index for index, block in enumerate(packet["block_metadata"], 1)
+                if block["block_type"] == "stage_direction"
+            )
+            event_ordinal = next(
+                index for index, event in enumerate(packet["_semanticEvidence"]["events"], 1)
+                if event["blockOrdinal"] == action_ordinal
+            )
+            shen_yan = next(
+                row for row in build_deterministic_seeds(packet)
+                if row["name"] == "沈砚"
+            )
+            wire = {
+                "v": 3,
+                "k": "observation_delta_v3",
+                "p": observation["itemId"],
+                "h": [{
+                    "k": shen_yan["key"], "a": [], "i": [],
+                    "m": [action_ordinal],
+                    "p": [{"e": [event_ordinal], "m": "direct", "q": []}],
+                }],
+                "y": [{
+                    "k": shen_yan["key"], "c": "character", "b": [action_ordinal],
+                }],
+                "o": [], "f": [], "r": [], "e": [], "x": [], "u": [],
+                # This directly refutes the matching appearance above.  The
+                # wire is structurally valid but semantically self-conflicting.
+                "s": [{
+                    "g": shen_yan["key"], "e": event_ordinal,
+                    "p": "presence", "v": "direct", "a": "refute",
+                }],
+            }
+            with self.assertRaises(InvalidAgentReceiptError) as raised:
+                commit_stage_item(
+                    project, "observation", observation["itemId"], {
+                        "inputSha256": observation["inputSha256"],
+                        "receipt": wire,
+                        "timing": {},
+                    },
+                )
+            self.assertEqual(
+                raised.exception.details["reasonCode"], "SEMANTIC_VALIDATION_FAILED",
+            )
+            self.assertIn("不兼容的语义结论", raised.exception.details["message"])
+            self.assertIn("support=[", raised.exception.details["message"])
+            self.assertIn("refute=[", raised.exception.details["message"])
+
+            paths = asset_engine_paths(project)
+            store = EvidenceStore(paths.run.parent)
+            try:
+                status = store.connection.execute(
+                    "SELECT status FROM stage_items WHERE run_id = ? AND stage = 'observation' "
+                    "AND item_id = ?",
+                    [prepared["runId"], observation["itemId"]],
+                ).fetchone()[0]
+                self.assertEqual(status, "PENDING")
+                counts = store.connection.execute(
+                    "SELECT (SELECT count(*) FROM semantic_assertions), "
+                    "(SELECT count(*) FROM agent_receipts)"
+                ).fetchone()
+                self.assertEqual(counts, (0, 0))
+                attempt = store.connection.execute(
+                    "SELECT state, error_message FROM agent_receipt_attempts "
+                    "WHERE run_id = ? AND stage = 'observation' AND item_id = ?",
+                    [prepared["runId"], observation["itemId"]],
+                ).fetchone()
+                self.assertEqual(attempt[0], "rejected")
+                self.assertIn("不兼容的语义结论", attempt[1])
+            finally:
+                store.close()
+            resumed = read_stage_inputs(project, "observation")["items"][0]
+            self.assertIn("repairCandidate", resumed)
+            self.assertIn("不兼容的语义结论", resumed["repairCandidate"]["error"]["message"])
+
     def test_wire_v3_rolls_back_semantics_but_keeps_the_raw_spool(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             project = self._project(Path(temporary))
@@ -447,14 +529,32 @@ class ProjectPipelineTest(unittest.TestCase):
                 )
             latest = read_stage_inputs(project, "observation")["items"][0]
             self.assertEqual(latest["repairCandidate"]["attempt"]["repairOrdinal"], 1)
+
+            exhausted_repair = {
+                **envelope,
+                "attempt": {
+                    "attemptGroupId": candidate["attempt"]["attemptGroupId"],
+                    "repairOrdinal": 2,
+                    "parentPayloadSha256": candidate["attempt"]["payloadSha256"],
+                },
+            }
+            with self.assertRaises(InvalidAgentReceiptError):
+                commit_stage_item(
+                    project,
+                    "observation",
+                    observation["itemId"],
+                    exhausted_repair,
+                )
+            exhausted = read_stage_inputs(project, "observation")["items"][0]
+            self.assertEqual(exhausted["repairCandidate"]["attempt"]["repairOrdinal"], 2)
             store = EvidenceStore(asset_engine_paths(project).run.parent)
             try:
                 self.assertEqual(
                     store.connection.execute(
-                        "SELECT count(*) FROM agent_receipt_attempts "
-                        "WHERE state = 'rejected'"
-                    ).fetchone()[0],
-                    2,
+                    "SELECT count(*) FROM agent_receipt_attempts "
+                    "WHERE state = 'rejected'"
+                ).fetchone()[0],
+                    3,
                 )
                 store.connection.execute(
                     "UPDATE stage_items SET status = 'COMMITTED' "
@@ -567,7 +667,7 @@ class ProjectPipelineTest(unittest.TestCase):
                 set(error["details"]),
                 {
                     "stage", "itemId", "inputSha256", "payloadSha256",
-                    "reasonCode", "path", "subjectKey", "repairable",
+                    "reasonCode", "path", "message", "subjectKey", "repairable",
                 },
             )
 

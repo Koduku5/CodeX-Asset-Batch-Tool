@@ -19,7 +19,7 @@ ${json}
 
 export const worldOverviewPagePrompt = ({ page, previousDraft }) => worldOverviewPrompt({
   mode: 'merge-page',
-  previousDraft: String(previousDraft ?? ''),
+  previousDraft: previousDraft ?? null,
   page: {
     total: page.total,
     offset: page.offset,
@@ -31,5 +31,5 @@ export const worldOverviewPagePrompt = ({ page, previousDraft }) => worldOvervie
 
 export const worldOverviewQualityRetryPrompt = ({ rejectedDraft }) => worldOverviewPrompt({
   mode: 'quality-retry',
-  rejectedDraft: String(rejectedDraft ?? '')
+  rejectedDraft
 });

@@ -34,7 +34,7 @@ export const receiptRepairPrompt = ({ originalPrompt, invalidReceipt, details })
 本地诊断：
 - reasonCode: ${details.reasonCode}
 - path: ${details.path}
-- message: ${details.path} ${details.subjectKey ? `引用了未声明主体 ${details.subjectKey}` : '未通过校验'}
+- message: ${details.message}
 
 修复约束：
 - f/r/e/s 中引用的每个 new_ key 都必须先在本回执 o 中真实声明。
@@ -56,6 +56,16 @@ export const createAttemptTelemetry = (timing = null) => {
     retryReasons: Array.isArray(prior.retryReasons)
       ? prior.retryReasons.filter((value) => typeof value === 'string')
       : [],
+    promptBytes: {
+      dynamicTotal: Number.isSafeInteger(prior.promptBytes?.dynamicTotal)
+        && prior.promptBytes.dynamicTotal >= 0 ? prior.promptBytes.dynamicTotal : 0,
+      effectiveTotal: Number.isSafeInteger(prior.promptBytes?.effectiveTotal)
+        && prior.promptBytes.effectiveTotal >= 0 ? prior.promptBytes.effectiveTotal : 0,
+      maxEffective: Number.isSafeInteger(prior.promptBytes?.maxEffective)
+        && prior.promptBytes.maxEffective >= 0 ? prior.promptBytes.maxEffective : 0,
+      attemptCount: Number.isSafeInteger(prior.promptBytes?.attemptCount)
+        && prior.promptBytes.attemptCount >= 0 ? prior.promptBytes.attemptCount : 0
+    },
     usageTotals: Object.fromEntries(USAGE_FIELDS.map((key) => [key, 0])),
     usageKnown: Object.fromEntries(USAGE_FIELDS.map((key) => [key, true]))
   };
@@ -71,6 +81,17 @@ export const createAttemptTelemetry = (timing = null) => {
     else telemetry.usageKnown[key] = false;
   }
   return telemetry;
+};
+
+export const addAttemptPromptBytes = (telemetry, value) => {
+  const dynamic = value?.dynamicPromptUtf8Bytes;
+  const effective = value?.effectivePromptUtf8Bytes;
+  if (!Number.isSafeInteger(dynamic) || dynamic < 0
+    || !Number.isSafeInteger(effective) || effective < dynamic) return;
+  telemetry.promptBytes.dynamicTotal += dynamic;
+  telemetry.promptBytes.effectiveTotal += effective;
+  telemetry.promptBytes.maxEffective = Math.max(telemetry.promptBytes.maxEffective, effective);
+  telemetry.promptBytes.attemptCount += 1;
 };
 
 export const addAttemptUsage = (telemetry, usage) => {
@@ -95,6 +116,7 @@ export const finalTiming = (telemetry, { cacheFirstPrompt }) => {
     retryCount: telemetry.retryReasons.length,
     retryReasons: [...telemetry.retryReasons],
     cacheFirstPrompt,
+    promptBytes: { ...telemetry.promptBytes },
     inputTokens: usage.input_tokens,
     cachedInputTokens: usage.cached_input_tokens,
     cacheWriteInputTokens: usage.cache_write_input_tokens,

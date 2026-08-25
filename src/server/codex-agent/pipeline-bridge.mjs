@@ -289,13 +289,13 @@ export const pageWorldRecordsDefault = async ({ projectRoot, softwareScriptsRoot
   return page;
 };
 
-export const commitWorldOverviewDefault = async ({ projectRoot, softwareScriptsRoot, content, signal, onActivity, onProgress }) => {
+export const commitWorldOverviewDefault = async ({ projectRoot, softwareScriptsRoot, overview, signal, onActivity, onProgress }) => {
   const text = await runProjectPipelineScript({
     projectRoot, softwareScriptsRoot,
     runtime: 'python',
     script: 'finalize_world_overview.py',
     argumentsList: [],
-    input: JSON.stringify({ content }),
+    input: JSON.stringify(overview),
     signal,
     onActivity,
     label: '世界观总览正式提交',

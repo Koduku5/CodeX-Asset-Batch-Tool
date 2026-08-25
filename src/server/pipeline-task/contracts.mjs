@@ -137,8 +137,52 @@ const redactLog = (value, projectRoot) => {
     .replace(/(?:^|[\s("'=])\/(?:[^\s"'<>/]+\/)*[^\s"'<>/]*/gmu, (match) => `${match[0].trim() ? '' : match[0]}[path]`);
 };
 
+const AGENT_ERROR_PREFIX = 'KA_AGENT_ERROR ';
+const AGENT_RESULT_PREFIX = 'KA_AGENT_RESULT ';
+const AGENT_ERROR_CODE = /^[A-Z][A-Z0-9_]{1,63}$/u;
+
+export const taskFailureFromLog = (safeLog) => {
+  const lines = String(safeLog ?? '').split(/\r?\n/gu).map((line) => line.trim());
+  for (const line of lines.reverse()) {
+    const index = line.indexOf(AGENT_ERROR_PREFIX);
+    if (index < 0) continue;
+    try {
+      const value = JSON.parse(line.slice(index + AGENT_ERROR_PREFIX.length));
+      if (!value || typeof value !== 'object' || Array.isArray(value)
+        || Object.keys(value).sort().join('|') !== 'code|message|ok'
+        || value.ok !== false
+        || typeof value.code !== 'string' || !AGENT_ERROR_CODE.test(value.code)
+        || typeof value.message !== 'string' || !value.message || value.message.length > 4096) {
+        continue;
+      }
+      return Object.freeze({ code: value.code, message: value.message });
+    } catch {
+      // Keep scanning: a preceding well-formed worker failure is still useful.
+    }
+  }
+  return null;
+};
+
+export const taskResultFromLog = (safeLog) => {
+  const lines = String(safeLog ?? '').split(/\r?\n/gu).map((line) => line.trim());
+  for (const line of lines.reverse()) {
+    const index = line.indexOf(AGENT_RESULT_PREFIX);
+    if (index < 0) continue;
+    try {
+      const value = JSON.parse(line.slice(index + AGENT_RESULT_PREFIX.length));
+      if (!value || typeof value !== 'object' || Array.isArray(value)) continue;
+      if (!['WAITING_FOR_REVIEW', 'COMPLETED'].includes(value.workflowStatus)) continue;
+      return value;
+    } catch {
+      // Keep scanning for an earlier valid result line.
+    }
+  }
+  return null;
+};
+
 export const publicTask = (task, maxLogCharacters) => {
   const safeLog = redactLog(task.rawLog, task.projectRoot);
+  const result = task.status === 'succeeded' ? taskResultFromLog(safeLog) : null;
   const wasTruncated = task.rawLogTruncated || safeLog.length > maxLogCharacters;
   const log = safeLog.length > maxLogCharacters
     ? safeLog.slice(-maxLogCharacters)
@@ -147,11 +191,21 @@ export const publicTask = (task, maxLogCharacters) => {
     taskId: task.taskId,
     projectId: task.projectId,
     action: task.action,
-    status: task.status,
+    status: result?.workflowStatus === 'WAITING_FOR_REVIEW'
+      ? 'waiting_for_review'
+      : task.status,
     queuedAt: task.queuedAt,
     startedAt: task.startedAt,
     finishedAt: task.finishedAt,
     exitCode: task.exitCode,
+    failure: task.status === 'failed' ? taskFailureFromLog(safeLog) : null,
+    ...(result ? {
+      workflowStatus: result.workflowStatus,
+      qualityFlags: Array.isArray(result.qualityFlags) ? result.qualityFlags : [],
+      reviewBudget: result.reviewBudget ?? null,
+      pendingReviewCases: Number.isInteger(result.pendingReviewCases)
+        ? result.pendingReviewCases : 0
+    } : {}),
     log: {
       text: wasTruncated ? `[早期日志已截断]\n${log}` : log,
       truncated: wasTruncated

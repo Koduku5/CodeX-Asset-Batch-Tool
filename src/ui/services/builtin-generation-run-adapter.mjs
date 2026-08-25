@@ -3,12 +3,19 @@ const RUN_ID = /^builtin-run-[a-f0-9]{32}$/u;
 const PHASES = new Set([
   'idle', 'waiting-safe-stop', 'preparing', 'classifying', 'queue-ready',
   'dispatching', 'generating', 'recovering', 'pausing', 'paused',
+  'recovering-output',
   'attention-required', 'completed', 'cancelled'
 ]);
 const MODES = new Set([null, 'reuse-or-build', 'reclassify-selected']);
 const DESIRED_STATES = new Set([null, 'running', 'paused', 'cancelled']);
 const COUNT_KEYS = Object.freeze([
   'total', 'selected', 'unselected', 'pending', 'completed', 'failed', 'active'
+]);
+const RECOVERY_STATES = new Set([
+  'idle', 'pending', 'recovering', 'retry_wait', 'recovered', 'retry_queued', 'blocked'
+]);
+const RECOVERY_KEYS = Object.freeze([
+  'state', 'detected', 'recovered', 'retryQueued', 'blocked', 'nextRetryAt', 'message'
 ]);
 
 export class BuiltinGenerationRunAdapterError extends Error {
@@ -40,32 +47,54 @@ const count = (value) => Number.isSafeInteger(value) && value >= 0
   : fail('INVALID_RESPONSE', '任务数量无效');
 
 export const builtinGenerationRunDto = (value) => {
-  if (!exactKeys(value, [
+  const v1Keys = [
     'version', 'projectId', 'runId', 'desiredState', 'mode', 'phase', 'reasonCode',
     'message', 'counts', 'retry', 'presetConfirmedAt', 'updatedAt', 'canStart',
     'canPause', 'canContinue', 'canReclassify', 'canCancel'
-  ]) || value.version !== 1 || !PHASES.has(value.phase)
-    || !MODES.has(value.mode) || !DESIRED_STATES.has(value.desiredState)
-    || !(value.runId === null || RUN_ID.test(value.runId))
-    || !timeOrNull(value.presetConfirmedAt) || !timeOrNull(value.updatedAt)
-    || !exactKeys(value.counts, COUNT_KEYS)
-    || !exactKeys(value.retry, ['attempt', 'nextRetryAt', 'lastError'])
-    || !Number.isSafeInteger(value.retry.attempt) || value.retry.attempt < 0
-    || !timeOrNull(value.retry.nextRetryAt)
+  ];
+  const normalized = exactKeys(value, v1Keys) && value.version === 1
+    ? {
+        ...value,
+        version: 2,
+        recovery: {
+          state: 'idle', detected: 0, recovered: 0, retryQueued: 0,
+          blocked: 0, nextRetryAt: null, message: ''
+        }
+      }
+    : value;
+  if (!exactKeys(normalized, [...v1Keys, 'recovery']) || normalized.version !== 2
+    || !PHASES.has(normalized.phase)
+    || !MODES.has(normalized.mode) || !DESIRED_STATES.has(normalized.desiredState)
+    || !(normalized.runId === null || RUN_ID.test(normalized.runId))
+    || !timeOrNull(normalized.presetConfirmedAt) || !timeOrNull(normalized.updatedAt)
+    || !exactKeys(normalized.counts, COUNT_KEYS)
+    || !exactKeys(normalized.retry, ['attempt', 'nextRetryAt', 'lastError'])
+    || !Number.isSafeInteger(normalized.retry.attempt) || normalized.retry.attempt < 0
+    || !timeOrNull(normalized.retry.nextRetryAt)
+    || !exactKeys(normalized.recovery, RECOVERY_KEYS)
+    || !RECOVERY_STATES.has(normalized.recovery.state)
+    || !['detected', 'recovered', 'retryQueued', 'blocked'].every((key) => (
+      Number.isSafeInteger(normalized.recovery[key]) && normalized.recovery[key] >= 0
+    ))
+    || !timeOrNull(normalized.recovery.nextRetryAt)
     || !['canStart', 'canPause', 'canContinue', 'canReclassify', 'canCancel']
-      .every((key) => typeof value[key] === 'boolean')) {
+      .every((key) => typeof normalized[key] === 'boolean')) {
     fail('INVALID_RESPONSE', '内置出图任务状态无效');
   }
   return Object.freeze({
-    ...value,
-    projectId: projectId(value.projectId),
-    reasonCode: boundedText(value.reasonCode, 'reasonCode', { max: 80 }),
-    message: boundedText(value.message, '任务消息'),
-    counts: Object.freeze(Object.fromEntries(COUNT_KEYS.map((key) => [key, count(value.counts[key])]))),
+    ...normalized,
+    projectId: projectId(normalized.projectId),
+    reasonCode: boundedText(normalized.reasonCode, 'reasonCode', { max: 80 }),
+    message: boundedText(normalized.message, '任务消息'),
+    counts: Object.freeze(Object.fromEntries(COUNT_KEYS.map((key) => [key, count(normalized.counts[key])]))),
     retry: Object.freeze({
-      attempt: value.retry.attempt,
-      nextRetryAt: value.retry.nextRetryAt,
-      lastError: boundedText(value.retry.lastError, '恢复错误', { empty: true })
+      attempt: normalized.retry.attempt,
+      nextRetryAt: normalized.retry.nextRetryAt,
+      lastError: boundedText(normalized.retry.lastError, '恢复错误', { empty: true })
+    }),
+    recovery: Object.freeze({
+      ...normalized.recovery,
+      message: boundedText(normalized.recovery.message, '落库恢复消息', { empty: true })
     })
   });
 };
@@ -129,6 +158,10 @@ export class BuiltinGenerationRunAdapter {
 
   continueRun({ projectId: id }) {
     return this.request(id, '/continue', { method: 'POST' });
+  }
+
+  abandonRecovery({ projectId: id }) {
+    return this.request(id, '/abandon-recovery', { method: 'POST' });
   }
 
   pause({ projectId: id }) {

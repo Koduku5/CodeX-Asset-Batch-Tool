@@ -6,6 +6,7 @@ const ACTIVE_LABELS = Object.freeze({
   dispatching: '正在自动接管…',
   generating: '任务进行中',
   recovering: '正在自动恢复…',
+  'recovering-output': '正在恢复未落库图片…',
   pausing: '正在暂停…'
 });
 
@@ -21,23 +22,26 @@ export function deriveGenerationCommandState({
   const canContinue = run?.canContinue === true && !dirty;
   const completed = phase === 'completed' && !dirty && run?.canStart !== true;
   const cancelled = phase === 'cancelled';
+  const recoveryBlocked = run?.recovery?.state === 'blocked';
   const primaryAction = active
     ? null
     : canContinue ? 'continue'
       : completed && !dirty ? null : 'start';
   const primaryLabel = active
     ? ACTIVE_LABELS[phase]
-    : canContinue ? (phase === 'attention-required' ? '处理后继续任务' : '继续任务')
+    : canContinue ? (recoveryBlocked ? '重新检查恢复状态' : '继续任务')
       : completed && !dirty ? '本批次已完成'
         : cancelled && !dirty ? '保存并开始新任务'
           : '保存并开始任务';
   return Object.freeze({
+    abandonRecoveryDisabled: busy || !projectId || !recoveryBlocked,
     discardQueueDisabled: busy || !projectId || run?.canCancel !== true,
     pauseDisabled: busy || !projectId || run?.canPause !== true,
     primaryAction,
     primaryDisabled: busy || !projectId || !enabledSheetCount || primaryAction === null,
     primaryLabel,
     reclassifyDisabled: busy || dirty || !projectId || !enabledSheetCount || run?.canReclassify === false,
+    showAbandonRecovery: recoveryBlocked,
     showDiscardQueue: run?.canCancel === true,
     showPause: run?.canPause === true
   });

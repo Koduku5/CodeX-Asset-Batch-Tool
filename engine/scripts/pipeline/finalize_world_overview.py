@@ -28,6 +28,7 @@ from world_records_protocol import (  # noqa: E402
     facts_fingerprint,
     validate_episode_list,
     validate_fact_library,
+    world_genre_quality_issues,
     world_overview_quality_issues,
 )
 
@@ -38,6 +39,7 @@ class UserError(Exception):
 
 FINAL_OVERVIEW_FIELDS = {
     "version",
+    "genre",
     "content",
     "factsFingerprint",
     "coverageFingerprint",
@@ -61,12 +63,12 @@ def read_json(path: Path, label: str) -> object:
         fail(f"无法读取{label}：{path}（{exc}）")
 
 
-def clean_overview_content(value: object) -> str:
+def clean_overview(value: object) -> tuple[str, str]:
     if not isinstance(value, dict):
-        fail("世界观总览.json 必须是 content 草稿或已提交的 version 2 对象")
+        fail("世界观总览.json 必须是包含 genre、content 的草稿或已提交对象")
     fields = set(value)
-    if fields != {"content"} and fields != FINAL_OVERVIEW_FIELDS:
-        fail("世界观总览.json 必须是 content 草稿或已提交的 version 2 对象")
+    if fields not in ({"content"}, {"genre", "content"}, FINAL_OVERVIEW_FIELDS):
+        fail("世界观总览.json 必须是包含 genre、content 的草稿或已提交对象")
     content = value.get("content")
     if not isinstance(content, str) or not content.strip():
         fail("世界观总览.content 必须是非空字符串")
@@ -76,7 +78,14 @@ def clean_overview_content(value: object) -> str:
             "世界观总览.content 超过 Excel 单元格 32767 字符上限，"
             "请在不丢失关键设定的前提下压缩总览后重试"
         )
-    return content
+    genre = value.get("genre", "未能仅据稳定剧本事实判定题材")
+    if not isinstance(genre, str):
+        fail("世界观总览.genre 必须是非空字符串")
+    genre = genre.strip()
+    genre_issues = world_genre_quality_issues(genre)
+    if genre_issues:
+        fail("世界观总览.genre 质量不合格：" + "；".join(genre_issues))
+    return genre, content
 
 
 def read_overview_candidate(path: Path) -> object:
@@ -177,7 +186,7 @@ def main() -> None:
         )
         coverage_fingerprint = canonical_sha256(receipt)
         overview_path = storage.world_overview
-        content = clean_overview_content(read_overview_candidate(overview_path))
+        genre, content = clean_overview(read_overview_candidate(overview_path))
         quality_issues = world_overview_quality_issues(content, len(records))
         if quality_issues:
             fail("世界观总览质量不合格：" + "；".join(quality_issues))
@@ -185,7 +194,8 @@ def main() -> None:
         if build_source_manifest(current_source_files) != source_manifest:
             fail("剧本文件在总览提交过程中发生变化，请重新综合后再提交")
         overview = {
-            "version": 2,
+            "version": 3,
+            "genre": genre,
             "content": content,
             "factsFingerprint": fingerprint,
             "coverageFingerprint": coverage_fingerprint,

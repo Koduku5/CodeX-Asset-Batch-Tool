@@ -35,6 +35,7 @@ const receiptFailure = (item, {
     payloadSha256,
     reasonCode: 'UNKNOWN_SUBJECT_REFERENCE',
     path,
+    message: `${path} 引用了未声明主体 ${subjectKey}`,
     subjectKey,
     repairable
   };
@@ -99,12 +100,13 @@ test('new extraction action runs all stages and serializes local commits', async
     codex: {},
     runThread: async ({
       prompt, strictSkillReferencePaths, outputSchema, sdkOutputSchema,
-      cacheFirstPrompt, onRetry, onUsage
+      cacheFirstPrompt, onRetry, onUsage, onInput
     }) => {
       referencesByPrompt.push({
         prompt, strictSkillReferencePaths, outputSchema, sdkOutputSchema, cacheFirstPrompt
       });
       if (prompt.endsWith('EP001-P001')) {
+        onInput?.({ dynamicPromptUtf8Bytes: 128, effectivePromptUtf8Bytes: 512 });
         onRetry?.({ reason: 'CODEX_STREAM_ERROR' });
         onUsage?.({
           input_tokens: 100,
@@ -148,6 +150,9 @@ test('new extraction action runs all stages and serializes local commits', async
   assert.ok(referencesByPrompt.every(({ cacheFirstPrompt }) => cacheFirstPrompt === true));
   const firstTiming = committed.find(({ itemId }) => itemId === 'EP001-P001').payload.timing;
   assert.equal(firstTiming.cacheFirstPrompt, true);
+  assert.deepEqual(firstTiming.promptBytes, {
+    dynamicTotal: 128, effectiveTotal: 512, maxEffective: 512, attemptCount: 1
+  });
   assert.equal(firstTiming.inputTokens, 100);
   assert.equal(firstTiming.cachedInputTokens, 64);
   assert.equal(firstTiming.cacheWriteInputTokens, null);
@@ -251,6 +256,7 @@ test('new extraction action repairs a precisely attributed invalid receipt once'
       if (agentCalls === 2) {
         assert.match(prompt, /EP054-P001|observation:EP054-P001/u);
         assert.match(prompt, /r\[6\]\.t/u);
+        assert.match(prompt, /r\[6\]\.t 引用了未声明主体 new_s3_mentioned_org_1/u);
         assert.match(prompt, /完整替代 Wire/u);
       }
       return JSON.stringify({ attempt: agentCalls });
@@ -313,6 +319,54 @@ test('new extraction action stops after two invalid targeted repairs', async () 
   ));
   assert.equal(agentCalls, 3);
   assert.equal(commits, 3);
+});
+
+test('new extraction action never restarts an exhausted durable receipt', async () => {
+  const item = descriptor('EP022-P001');
+  const repairCandidate = {
+    inputSha256: item.inputSha256,
+    receipt: { invalid: true },
+    timing: { agentSeconds: 7, retryReasons: [] },
+    attempt: attempt('b'.repeat(64), 2),
+    error: {
+      reasonCode: 'SEMANTIC_VALIDATION_FAILED',
+      path: '$',
+      message: 'entityGroups do not partition members; missing=[\'EP022-P001:seed_s1_object_1\']'
+    }
+  };
+  let agentCalls = 0;
+  await assert.rejects(() => runAssetExtractionAction({
+    projectRoot: 'C:/project',
+    softwareSkills: {
+      skillsRoot: 'C:/skills',
+      episodeAssetSkillPath: 'C:/skills/episode/SKILL.md',
+      episodeAssetReferencePaths: []
+    },
+    concurrency: 1,
+    codex: {},
+    runThread: async () => {
+      agentCalls += 1;
+      throw new Error('exhausted receipt must not start a new Agent session');
+    },
+    runAssetEngine: async ({ command, stage }) => {
+      if (command === 'inputs') {
+        return { ok: true, stage, items: stage === 'observation'
+          ? [{ ...item, repairCandidate }]
+          : [] };
+      }
+      if (command === 'shutdown') return { ok: true, shutdown: true };
+      throw new Error(`unexpected ${command}`);
+    },
+    resetIdleTimer() {},
+    emitProgress() {},
+    verifySkills: async () => {},
+    signal: null
+  }), (error) => (
+    error?.code === 'INVALID_AGENT_RESULT'
+    && /EP022-P001:seed_s1_object_1/u.test(error.message)
+    && /已自动修复 2 次/u.test(error.message)
+  ));
+  assert.equal(agentCalls, 0);
 });
 
 test('new extraction action replays one exact durable receipt before any Agent call', async () => {
@@ -446,6 +500,7 @@ test('new extraction action resumes a rejected durable receipt at the next repai
     runThread: async ({ prompt }) => {
       agentCalls += 1;
       assert.match(prompt, /上一份无效 Wire/u);
+      assert.match(prompt, /r\[6\]\.t 引用了未声明主体 new_s3_mentioned_org_1/u);
       return '{"fixed":true}';
     },
     runAssetEngine,
@@ -536,9 +591,9 @@ test('new extraction action attributes Codex input rejection to the exact stage 
     verifySkills: async () => {},
     signal: null
   }), (error) => (
-    error?.code === 'CODEX_AGENT_FAILED'
-    && error.message.includes('跨集身份灰区小组件消歧 RC-0013')
-    && error.message.includes('Input exceeds the maximum length')
+    error?.code === 'CODEX_INPUT_CAPACITY_EXCEEDED'
+    && error.message.includes('跨集身份 pair 定向裁决 RC-0013')
+    && error.message.includes('技术容量错误不会转成人工审核')
   ));
 });
 

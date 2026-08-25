@@ -41,6 +41,7 @@ class InvalidAgentReceiptError(ValueError):
             "payloadSha256": payload_sha256,
             "reasonCode": violation.reason_code,
             "path": violation.path,
+            "message": violation.message,
             "subjectKey": violation.subject_key,
             "repairable": True,
         }

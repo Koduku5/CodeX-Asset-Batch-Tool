@@ -12,6 +12,7 @@ import {
   PipelineTaskRunnerError
 } from '../src/server/pipeline-task-runner.mjs';
 import { resolvePipelineActionSpec } from '../src/server/pipeline-task/action-specs.mjs';
+import { publicTask } from '../src/server/pipeline-task/contracts.mjs';
 import { resolveRuntimeFile } from '../src/server/pipeline-task/runtime-resolution.mjs';
 import { DEFAULT_SOFTWARE_SCRIPTS_ROOT } from '../src/server/software-runtime-layout.mjs';
 
@@ -79,6 +80,40 @@ const sequenceClock = () => {
   let tick = 0;
   return () => new Date(Date.UTC(2026, 7, 4, 0, 0, tick++));
 };
+
+test('public task exposes the last well-formed Agent failure as structured data', () => {
+  const task = publicTask({
+    taskId: 'task-agent-error', projectId: 'alpha', action: 'analyze-screenplay', status: 'failed',
+    queuedAt: '2026-08-24T00:00:00.000Z', startedAt: '2026-08-24T00:00:01.000Z',
+    finishedAt: '2026-08-24T00:00:02.000Z', exitCode: 1, projectRoot: null,
+    rawLog: 'starting\nKA_AGENT_ERROR {"ok":false,"code":"INVALID_AGENT_RESULT","message":"RC-0010 漏少 EP022-P001:seed_s1_object_1"}\n',
+    rawLogTruncated: false
+  }, 4096);
+  assert.deepEqual(task.failure, {
+    code: 'INVALID_AGENT_RESULT',
+    message: 'RC-0010 漏少 EP022-P001:seed_s1_object_1'
+  });
+});
+
+test('successful automatic analysis with pending decisions is a review state, not a failure', () => {
+  const task = publicTask({
+    taskId: 'task-review', projectId: 'alpha', action: 'analyze-screenplay', status: 'succeeded',
+    queuedAt: '2026-08-24T00:00:00.000Z', startedAt: '2026-08-24T00:00:01.000Z',
+    finishedAt: '2026-08-24T00:00:02.000Z', exitCode: 0, projectRoot: null,
+    rawLog: `KA_AGENT_RESULT ${JSON.stringify({
+      completed: true,
+      workflowStatus: 'WAITING_FOR_REVIEW',
+      pendingReviewCases: 21,
+      qualityFlags: ['REVIEW_BUDGET_EXCEEDED'],
+      reviewBudget: { target: 10, limit: 20, actual: 21, excess: 1, budgetExceeded: true }
+    })}\n`,
+    rawLogTruncated: false
+  }, 4096);
+  assert.equal(task.status, 'waiting_for_review');
+  assert.equal(task.failure, null);
+  assert.equal(task.pendingReviewCases, 21);
+  assert.deepEqual(task.qualityFlags, ['REVIEW_BUDGET_EXCEEDED']);
+});
 
 const authorityPhaseForAction = (action) => ({
   'run-full-pipeline': 'split',

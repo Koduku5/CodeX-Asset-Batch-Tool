@@ -153,10 +153,12 @@ export function createCodexThreadRunner({
   emitProgress,
   cacheFirstPrompt = false,
   onUsage = null,
+  onInput = null,
   onRetry = null
 }) {
   if (typeof cacheFirstPrompt !== 'boolean'
     || (onUsage !== null && typeof onUsage !== 'function')
+    || (onInput !== null && typeof onInput !== 'function')
     || (onRetry !== null && typeof onRetry !== 'function')) {
     throw new TypeError('cacheFirstPrompt must be a boolean and telemetry callbacks must be functions');
   }
@@ -173,10 +175,12 @@ export function createCodexThreadRunner({
     strictSkillErrorPrefix = null,
     cacheFirstPrompt: operationCacheFirstPrompt = cacheFirstPrompt,
     onUsage: operationOnUsage = onUsage,
+    onInput: operationOnInput = onInput,
     onRetry: operationOnRetry = onRetry
   }) {
     if (typeof operationCacheFirstPrompt !== 'boolean'
       || (operationOnUsage !== null && typeof operationOnUsage !== 'function')
+      || (operationOnInput !== null && typeof operationOnInput !== 'function')
       || (operationOnRetry !== null && typeof operationOnRetry !== 'function')) {
       throw workerError(
         'INVALID_WORKER_INPUT',
@@ -286,6 +290,13 @@ export function createCodexThreadRunner({
           cacheFirstPrompt: operationCacheFirstPrompt
         })
         : prompt;
+      if (operationOnInput) {
+        await operationOnInput(Object.freeze({
+          dynamicPromptUtf8Bytes: Buffer.byteLength(prompt, 'utf8'),
+          effectivePromptUtf8Bytes: Buffer.byteLength(effectivePrompt, 'utf8'),
+          cacheFirstPrompt: operationCacheFirstPrompt
+        }));
+      }
       const sdkInput = localImagePaths.length ? [
         { type: 'text', text: effectivePrompt },
         ...localImagePaths.map((imagePath) => ({ type: 'local_image', path: imagePath }))

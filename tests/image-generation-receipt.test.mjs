@@ -475,6 +475,81 @@ test("pooled generation recovery completes a crash after the durable commit mark
   assert.deepEqual(status, { done: true });
 });
 
+test("server recovery stages an image_recorded claim and reads the exec-wrapped Prompt", async (t) => {
+  const project = await makeProject();
+  t.after(() => rm(project.root, { recursive: true, force: true }));
+  const executionId = `execution-${"9".repeat(32)}`;
+  const finalPrompt = "服务端自动抢救实际提交的 Prompt";
+  const prepared = await preparePooledProject({ project, finalPrompt, executionId });
+  const claim = await runImageGenerationWorkerCommand({
+    root: project.root,
+    command: "start",
+    executionId,
+    slot: 1,
+  });
+  const codexRoot = path.join(project.root, "automatic-recovery-codex-home");
+  const sessionId = "019f7d28-1b8c-7de1-a6ed-a317330fe8b9";
+  const callId = "exec-0d65b63d-8925-47b4-b695-fbf755f502d8";
+  const generatedPath = path.join(codexRoot, "generated_images", sessionId, `${callId}.png`);
+  await mkdir(path.dirname(generatedPath), { recursive: true });
+  await writeFile(generatedPath, PNG);
+  const sessionRoot = path.join(codexRoot, "sessions");
+  await mkdir(sessionRoot, { recursive: true });
+  const outerCallId = "call_server_recovery";
+  await writeFile(path.join(sessionRoot, `${sessionId}.jsonl`), [
+    JSON.stringify({
+      timestamp: "2026-08-19T02:03:03.000Z",
+      type: "response_item",
+      payload: {
+        type: "custom_tool_call",
+        name: "exec",
+        call_id: outerCallId,
+        input: `const result = await tools.image_gen__imagegen({prompt:\`${finalPrompt}\`}); generatedImage(result);`,
+      },
+    }),
+    JSON.stringify({
+      timestamp: "2026-08-19T02:03:04.000Z",
+      type: "response_item",
+      payload: {
+        type: "custom_tool_call_output",
+        call_id: outerCallId,
+        output: [{
+          type: "input_text",
+          text: `Warning: truncated output {"image_url":"data:image/png;base64,...","output_hint":${JSON.stringify(`Generated image saved as ${generatedPath}`)}}`,
+        }],
+      },
+    }),
+  ].join("\n") + "\n", "utf8");
+  const progressPath = path.join(project.root, "cache", "出图进度.json");
+  const progress = JSON.parse(await readFile(progressPath, "utf8"));
+  progress.items[project.item.key].generatedImagePath = generatedPath;
+  progress.items[project.item.key].completionPhase = "image_recorded";
+  await writeJson(progressPath, progress);
+  const previousCodexHome = process.env.CODEX_HOME;
+  process.env.CODEX_HOME = codexRoot;
+  try {
+    const recovery = await recoverCommittingPooledGenerationClaims({
+      root: project.root,
+      cacheDir: path.join(project.root, "cache"),
+      queue: prepared.queue,
+      progress,
+      activeEntries: [[project.item.key, progress.items[project.item.key]]],
+    });
+    assert.equal(recovery.blocked.size, 0,
+      [...recovery.blocked.values()].map((error) => error.message).join('; '));
+    assert.equal(recovery.transient.size, 0,
+      [...recovery.transient.values()].map((error) => error.message).join('; '));
+    assert.equal(recovery.retryable.size, 0);
+    assert.deepEqual([...recovery.completed], [project.item.key]);
+  } finally {
+    if (previousCodexHome === undefined) delete process.env.CODEX_HOME;
+    else process.env.CODEX_HOME = previousCodexHome;
+  }
+  assert.equal((await stat(project.outputAbsolute)).isFile(), true);
+  const completed = JSON.parse(await readFile(progressPath, "utf8"));
+  assert.equal(completed.items[project.item.key].status, "completed");
+});
+
 test("a pause gate does not abandon an already claimed pooled generation item", async (t) => {
   const project = await makeProject();
   t.after(() => rm(project.root, { recursive: true, force: true }));

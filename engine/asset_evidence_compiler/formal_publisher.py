@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from .project_compiler import ProjectCompilation
+from .review_partition_projection import apply_identity_partition
 from .store import EvidenceStore
 
 
@@ -529,6 +530,17 @@ def _apply_review_decisions(
         option = decisions.get(case_id)
         if not option or option == "defer":
             continue
+        if case.get("kind") == "identity":
+            alternative = next((
+                value for value in case.get("partitionAlternatives", [])
+                if isinstance(value, dict) and value.get("caseOptionId") == option
+            ), None)
+            if isinstance(alternative, dict) and alternative.get("partition"):
+                result = apply_identity_partition(
+                    store, result, case, alternative,
+                    entity_run_id=entity_run_id, form_run_id=form_run_id,
+                )
+                continue
         impacted = affected_ids(case)
         if case.get("kind") == "identity" and option == "same" and impacted:
             entity_id = "ENT-REVIEW-" + hashlib.sha256(case_id.encode("utf-8")).hexdigest()[:16]

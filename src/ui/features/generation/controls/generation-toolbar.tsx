@@ -39,7 +39,7 @@ export function GenerationToolbar({ backend, builtinConcurrency, commandState, g
   const phase = String(runStatus?.phase ?? "idle")
   const dotState = phase === "completed"
     ? "complete"
-    : ["classifying", "queue-ready", "dispatching", "generating", "recovering"].includes(phase)
+    : ["classifying", "queue-ready", "dispatching", "generating", "recovering", "recovering-output"].includes(phase)
       ? "active" : "waiting"
   const nextRetryTime = formatRetryTime(runStatus?.retry?.nextRetryAt)
   const lastError = typeof runStatus?.retry?.lastError === "string" ? runStatus.retry.lastError : ""

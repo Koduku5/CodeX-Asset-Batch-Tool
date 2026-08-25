@@ -16,6 +16,9 @@ from .constraint_solver import (
     solve_consistent_partition,
 )
 from .contracts import ConstraintKind, HardConstraint
+from .disjoint_set import connected_components
+from .identity_shard_aggregation import IdentityShardAggregation
+from .identity_review_partitions import build_partition_alternatives
 from .normalization import normalize_surface
 from .scoring import LOCAL_PAIR_MODEL_VERSION
 from .store import EvidenceStore
@@ -381,6 +384,7 @@ def materialize_entities(
     adjudication_directories: list[str | Path] | None = None,
     component_payloads: Mapping[str, dict[str, Any]] | None = None,
     adjudication_payloads: Mapping[str, dict[str, Any]] | None = None,
+    identity_shard_aggregations: Mapping[str, IdentityShardAggregation] | None = None,
     run_id: str,
     model_version: str = LOCAL_PAIR_MODEL_VERSION,
     solver_version: str = "cp-sat-entity-v1",
@@ -411,6 +415,25 @@ def materialize_entities(
                     f"Entity adjudication mapping key does not match componentId: {key}"
                 )
             receipts[component_id] = payload
+    shard_aggregations = dict(identity_shard_aggregations or {})
+    unknown_shard_aggregations = set(shard_aggregations) - set(components)
+    if unknown_shard_aggregations:
+        raise ValueError(
+            "Identity shard aggregations have unknown components: "
+            f"{sorted(unknown_shard_aggregations)}"
+        )
+    overlap = set(receipts) & set(shard_aggregations)
+    if overlap:
+        raise ValueError(
+            "Identity component cannot have both a full receipt and shard aggregation: "
+            f"{sorted(overlap)}"
+        )
+    for component_id, aggregation in shard_aggregations.items():
+        if aggregation.parent_component_id != component_id:
+            raise ValueError(
+                "Identity shard aggregation mapping key does not match parent componentId: "
+                f"{component_id}"
+            )
     unknown_receipts = set(receipts) - set(components)
     if unknown_receipts:
         raise ValueError(f"Adjudications have unknown components: {sorted(unknown_receipts)}")
@@ -424,6 +447,7 @@ def materialize_entities(
     covered_component_members: set[str] = set()
     clusters: list[tuple[str, ...]] = []
     component_solutions: dict[str, Any] = {}
+    component_solver_inputs: dict[str, tuple[list[str], dict[tuple[str, str], int], list[HardConstraint], PartitionSolution]] = {}
     solver_rows: list[tuple[Any, ...]] = []
     status_counts: Counter[str] = Counter()
     adjudicated_count = 0
@@ -436,12 +460,16 @@ def materialize_entities(
         covered_component_members.update(member_ids)
         needs_adjudication = component_requires_agent(component)
         receipt = receipts.get(component_id)
-        if needs_adjudication and receipt is None:
+        shard_aggregation = shard_aggregations.get(component_id)
+        if needs_adjudication and receipt is None and shard_aggregation is None:
             raise ValueError(f"Missing adjudication for {component_id}")
         constraints = [_hard_constraint(row) for row in component["hardConstraints"]]
         if receipt is not None:
             validate_adjudication_receipt(receipt, component)
             constraints.extend(_agent_partition_constraints(receipt))
+            adjudicated_count += 1
+        elif shard_aggregation is not None:
+            constraints.extend(shard_aggregation.constraints)
             adjudicated_count += 1
         pair_weights = _component_pair_weights(
             store,
@@ -480,6 +508,7 @@ def materialize_entities(
             "branches": solution.branches,
             "adjudicated": receipt is not None,
         }
+        component_solver_inputs[component_id] = (member_ids, pair_weights, constraints, solution)
         solver_rows.append(_solver_run_row(run_id, component_id, solution))
         clusters.extend(tuple(cluster) for cluster in solution.clusters)
 
@@ -518,6 +547,49 @@ def materialize_entities(
         )
         related_rows.extend(rows)
         judgement_rows.extend(judgements)
+
+    # RELATED_ONLY is a separate relationship graph in v5. It is intentionally
+    # absent from identity components, so materialize its pair ledger directly
+    # after the entity partition is known.
+    for left_id, right_id in store.connection.execute(
+        "SELECT left_id, right_id FROM pair_scores "
+        "WHERE model_version = ? AND terminal_state = 'RELATED_ONLY' "
+        "ORDER BY left_id, right_id",
+        [model_version],
+    ).fetchall():
+        left_id, right_id = str(left_id), str(right_id)
+        source_entity_id = entity_by_member[left_id]
+        target_entity_id = entity_by_member[right_id]
+        if source_entity_id == target_entity_id:
+            continue
+        evidence_ids = sorted({
+            str(block_id)
+            for row in store.connection.execute(
+                "SELECT evidence_block_ids FROM local_subjects WHERE subject_id IN (?, ?)",
+                [left_id, right_id],
+            ).fetchall()
+            for block_id in (row[0] or [])
+        })
+        relation = "local_related_object_candidate"
+        relation_id = _stable_id(
+            "REL", [source_entity_id, target_entity_id, relation, *evidence_ids], ordered=True,
+        )
+        related_rows.append({
+            "relationId": relation_id,
+            "sourceEntityId": source_entity_id,
+            "targetEntityId": target_entity_id,
+            "relation": relation,
+            "evidenceBlockIds": evidence_ids,
+        })
+        judgement_rows.append((
+            run_id,
+            "RELATION-GRAPH",
+            f"local-related:{left_id}::{right_id}",
+            "RELATED",
+            [left_id, right_id],
+            relation,
+            evidence_ids,
+        ))
 
     for component_id, receipt in sorted(receipts.items()):
         for group in receipt["entityGroups"]:
@@ -568,6 +640,75 @@ def materialize_entities(
                     pair["relation"],
                     pair["evidenceBlockIds"],
                 ))
+
+    visual_member_ids = {
+        str(row[0]) for row in store.connection.execute(
+            "SELECT DISTINCT subject_id FROM appearances "
+            "WHERE presence_mode IN ('direct', 'clear_media')"
+        ).fetchall()
+    }
+    for component_id, aggregation in sorted(shard_aggregations.items()):
+        if not aggregation.unresolved_decisions:
+            continue
+        # One human decision is one irreducible transitive ambiguity. Pairs
+        # sharing a supernode are one choice; independent pairs remain separate
+        # rows even when they originated in the same parent component.
+        decision_edges = [
+            (decision.left_id, decision.right_id)
+            for decision in aggregation.unresolved_decisions
+        ]
+        decision_groups = connected_components(
+            (endpoint for edge in decision_edges for endpoint in edge),
+            decision_edges,
+        )
+        human_decision_ids: set[str] = set()
+        for ordinal, member_group in enumerate(decision_groups, 1):
+            grouped_decisions = [
+                decision for decision in aggregation.unresolved_decisions if (
+                    decision.left_id in member_group or decision.right_id in member_group
+                )
+            ]
+            solver_members, pair_weights, constraints, base_solution = component_solver_inputs[component_id]
+            alternatives = build_partition_alternatives(
+                member_ids=solver_members,
+                pair_weights=pair_weights,
+                constraints=constraints,
+                base_solution=base_solution,
+                unresolved_decisions=grouped_decisions,
+                visual_member_ids=visual_member_ids,
+            )
+            if not alternatives:
+                continue
+            unresolved_pairs = [{
+                "decisionId": decision.decision_id,
+                "leftId": decision.left_id,
+                "rightId": decision.right_id,
+                "memberIds": list(decision.member_ids),
+                "relation": decision.relation,
+                "evidenceBlockIds": list(decision.evidence_block_ids),
+                "affectedMemberIds": sorted({
+                    member for value in grouped_decisions for member in value.member_ids
+                }),
+                "visualMemberIds": sorted({
+                    member for value in grouped_decisions for member in value.member_ids
+                    if member in visual_member_ids
+                }),
+                "partitionAlternatives": alternatives,
+            } for decision in grouped_decisions]
+            human_rows.append((f"{component_id}:D{ordinal:03d}", unresolved_pairs))
+            human_decision_ids.update(decision.decision_id for decision in grouped_decisions)
+        for decision in aggregation.unresolved_decisions:
+            if decision.decision_id not in human_decision_ids:
+                continue
+            judgement_rows.append((
+                run_id,
+                component_id,
+                f"shard-unresolved:{decision.shard_id}:{decision.edge_id}",
+                "UNRESOLVED",
+                [decision.left_id, decision.right_id],
+                decision.relation,
+                list(decision.evidence_block_ids),
+            ))
 
     # Preserve every script relation at entity level. Pairwise RELATED_ONLY is
     # an additional audit relation, not a replacement for member_of, wears,

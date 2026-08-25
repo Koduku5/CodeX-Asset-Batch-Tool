@@ -9,10 +9,16 @@ import {
 } from "../pipeline_runtime.mjs";
 import {
   assertImagegenPromptEvidenceMatchesClaim,
+  collectImagegenPromptEvidence,
   readImagegenPromptEvidence,
+  writeImagegenPromptEvidence,
 } from "../imagegen-prompt-evidence.mjs";
 import { recordImagegenPoolSuccess } from "../imagegen-pool-state.mjs";
-import { installStagedImagegenOutput } from "../imagegen-output-staging.mjs";
+import { recordImagegenFinalizationError } from "../imagegen-finalization-diagnostic.mjs";
+import {
+  installStagedImagegenOutput,
+  stageImagegenOutput,
+} from "../imagegen-output-staging.mjs";
 import { writeGenerationGalleryReceipt } from "./gallery-receipt.mjs";
 import {
   getImageGenerationReceiptPaths,
@@ -94,7 +100,7 @@ export const commitPooledGenerationArtifacts = async ({
   await recordImagegenPoolSuccess(opened.poolStatePath, configuredConcurrencyFor(opened.context));
 };
 
-const assertNoPublishedOutput = async ({ root, opened, item }) => {
+export const assertNoPublishedGenerationOutput = async ({ root, opened, item }) => {
   const output = resolveImageOutputPath(root, opened.imageOutputRoot, item.outputPath);
   try {
     await fs.lstat(opened.imageOutputRoot);
@@ -120,11 +126,10 @@ export const recoverCommittingPooledGenerationClaims = async ({
   activeEntries,
 }) => {
   const itemsByKey = new Map(queue.items.map((item) => [item.key, item]));
-  const needsCommitRecovery = activeEntries.some(([, state]) => (
-    state.completionPhase === "committing"
-  ));
-  const opened = needsCommitRecovery ? await openContext({ root }) : null;
-  if (opened) {
+  let opened = null;
+  const ensureOpened = async () => {
+    if (opened) return opened;
+    opened = await openContext({ root });
     const [openedCacheDir, requestedCacheDir] = await Promise.all([
       fs.realpath(opened.cacheDir),
       fs.realpath(cacheDir),
@@ -132,38 +137,113 @@ export const recoverCommittingPooledGenerationClaims = async ({
     if (openedCacheDir !== requestedCacheDir) {
       throw new Error("出图回收缓存根与当前项目不一致");
     }
+    return opened;
+  };
+  if (activeEntries.some(([, state]) => state.generatedImagePath || state.completionPhase)) {
+    await ensureOpened();
   }
-  const outputContext = opened ?? { imageOutputRoot: path.join(root, "输出", "资产图") };
+  const outputContext = () => opened ?? { imageOutputRoot: path.join(root, "输出", "资产图") };
   const completed = new Set();
+  const retryable = new Set();
+  const transient = new Map();
+  const blocked = new Map();
   for (const [key, state] of activeEntries) {
-    const item = opened?.context.itemByKey.get(key) ?? itemsByKey.get(key);
+    let item = opened?.context.itemByKey.get(key) ?? itemsByKey.get(key);
     if (!item) throw new Error(`出图回收 claim 不属于当前队列：${key}`);
-    if (state.completionPhase !== "committing") {
-      await assertNoPublishedOutput({ root, opened: outputContext, item });
-      continue;
-    }
     const receiptPaths = getImageGenerationReceiptPaths(root, cacheDir, {
       nonce: state.workerReceiptNonce,
     });
-    const stagedPath = path.join(path.dirname(receiptPaths.promptEvidencePath), "generated-output.png");
-    const [stagedSnapshot, evidence] = await Promise.all([
-      readValidatedPngInfo(stagedPath),
-      readImagegenPromptEvidence(receiptPaths.promptEvidencePath, { allowMissing: true }),
-    ]);
-    if (!stagedSnapshot || !evidence) {
-      throw new Error(`正在提交的出图 claim 缺少完整暂存工件：${key}`);
-    }
-    await commitPooledGenerationArtifacts({
-      root,
-      opened,
-      item,
-      state,
-      progress,
-      receiptPaths,
-      staged: { path: stagedPath, snapshot: stagedSnapshot },
-      evidence,
+    const claimRoot = path.dirname(receiptPaths.promptEvidencePath);
+    const stagedPath = path.join(claimRoot, "generated-output.png");
+    const recordRecoveryError = (error) => recordImagegenFinalizationError({
+      claimRoot,
+      phase: "server_persistence_recovery",
+      error,
+      generatedImagePath: state.generatedImagePath ?? "",
+      stagedPath,
+      evidencePath: receiptPaths.promptEvidencePath,
+      committing: state.completionPhase === "committing",
     });
-    completed.add(key);
+    try {
+      let [stagedSnapshot, evidence] = await Promise.all([
+        readValidatedPngInfo(stagedPath),
+        readImagegenPromptEvidence(receiptPaths.promptEvidencePath, { allowMissing: true }),
+      ]);
+      if ((stagedSnapshot || evidence) && !opened) {
+        await ensureOpened();
+        item = opened.context.itemByKey.get(key) ?? item;
+      }
+      if ((!stagedSnapshot || !evidence) && state.generatedImagePath) {
+        const expectedPrompt = opened.context.finalRequestByKey.get(item.key)?.prompt;
+        if (!expectedPrompt) throw new Error(`任务 ${item.key} 缺少定稿 ImageGen 请求`);
+        if (!stagedSnapshot) {
+          const staged = await stageImagegenOutput({
+            cacheRoot: receiptPaths.workerCacheDir,
+            claimRoot,
+            generatedPath: path.resolve(state.generatedImagePath),
+          });
+          stagedSnapshot = staged.snapshot;
+        }
+        if (!evidence) {
+          evidence = await collectImagegenPromptEvidence({
+            generatedImagePath: path.resolve(state.generatedImagePath),
+            claimType: "generation",
+            claimId: item.key,
+            nonce: state.workerReceiptNonce,
+            expectedPrompt,
+          });
+          await writeImagegenPromptEvidence({
+            evidenceRoot: claimRoot,
+            evidencePath: receiptPaths.promptEvidencePath,
+            evidence,
+          });
+        }
+      }
+      if (!stagedSnapshot || !evidence) {
+        if (state.completionPhase === "committing") {
+          throw new Error(`正在提交的出图 claim 缺少完整暂存工件：${key}`);
+        }
+        await assertNoPublishedGenerationOutput({ root, opened: outputContext(), item });
+        const missing = Object.assign(
+          new Error(`出图 claim 没有可恢复的生成图片或完整暂存证据：${key}`),
+          { code: "IMAGEGEN_RECOVERY_ARTIFACT_MISSING" },
+        );
+        await recordRecoveryError(missing);
+        retryable.add(key);
+        continue;
+      }
+      await commitPooledGenerationArtifacts({
+        root,
+        opened,
+        item,
+        state,
+        progress,
+        receiptPaths,
+        staged: { path: stagedPath, snapshot: stagedSnapshot },
+        evidence,
+      });
+      completed.add(key);
+    } catch (error) {
+      if (error?.code === "IMAGEGEN_EVIDENCE_NOT_FLUSHED") {
+        await recordRecoveryError(error);
+        transient.set(key, error);
+        continue;
+      }
+      const message = String(error?.message ?? error);
+      if (/(?:最终输出|claim|证据|nonce|SHA-256|不属于|禁止覆盖|已经变化|另一份)/u.test(message)) {
+        await recordRecoveryError(error);
+        blocked.set(key, error);
+        continue;
+      }
+      try {
+        await assertNoPublishedGenerationOutput({ root, opened: outputContext(), item });
+        await recordRecoveryError(error);
+        retryable.add(key);
+      } catch (conflict) {
+        await recordRecoveryError(conflict);
+        blocked.set(key, conflict);
+      }
+    }
   }
-  return Object.freeze({ completed, opened });
+  return Object.freeze({ completed, retryable, transient, blocked, opened });
 };

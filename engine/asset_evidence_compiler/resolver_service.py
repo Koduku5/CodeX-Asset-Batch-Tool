@@ -168,7 +168,12 @@ def execute_command(
     if op == "advance":
         if stage is None:
             raise ValueError("advance requires stage")
-        return advance_stage(project_root, stage, **common)
+        return advance_stage(
+            project_root,
+            stage,
+            runtime_identity=payload if stage == "identity" else None,
+            **common,
+        )
     if op == "materialize":
         if stage is None:
             raise ValueError("materialize requires stage")

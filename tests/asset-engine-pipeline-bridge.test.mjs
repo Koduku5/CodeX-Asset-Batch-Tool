@@ -15,6 +15,7 @@ const receiptDetails = {
   payloadSha256: 'b'.repeat(64),
   reasonCode: 'UNKNOWN_SUBJECT_REFERENCE',
   path: 'r[6].t',
+  message: 'r[6].t 引用了未声明主体 new_s3_mentioned_org_1',
   subjectKey: 'new_s3_mentioned_org_1',
   repairable: true
 };
@@ -25,7 +26,10 @@ test('asset engine policy defaults to the v3 one-shot coordinator', () => {
     resident: false,
     shadow: false
   });
-  assert.throws(() => assetEnginePolicy('V4'), /must be v3, v4-shadow, or v4/u);
+  assert.throws(() => assetEnginePolicy('V4'), /must be v3, v4-shadow, v4, v5-shadow, or v5/u);
+  assert.deepEqual(assetEnginePolicy('v5-shadow'), {
+    version: 'v5-shadow', resident: true, shadow: true
+  });
 });
 
 test('v3 bridge never starts a resident resolver and normalizes publication to formal mode', async () => {
@@ -127,6 +131,7 @@ test('resident bridge preserves only a strictly validated receipt diagnostic', a
     error?.code === 'INVALID_AGENT_RESULT'
     && error.receiptError?.itemId === 'EP054-P001'
     && error.receiptError?.path === 'r[6].t'
+    && error.receiptError?.message === 'r[6].t 引用了未声明主体 new_s3_mentioned_org_1'
   ));
 });
 

@@ -551,6 +551,23 @@ class PostResolutionPipelineTest(unittest.TestCase):
                 ["entity-run", "RC-0001", json.dumps([{
                     "leftId": "EP001:gray-man", "rightId": "EP003:man",
                     "relation": "ambiguous", "evidenceBlockIds": ["B1"],
+                    "memberIds": ["EP001:gray-man", "EP003:man"],
+                    "affectedMemberIds": ["EP001:gray-man", "EP003:man"],
+                    "visualMemberIds": ["EP001:gray-man"],
+                    "partitionAlternatives": [
+                        {"caseOptionId": "keep_partition", "label": "保留全局最优分区",
+                         "partition": [["EP001:gray-man", "EP003:man"]],
+                         "objectiveDelta": 0, "productionImpact": {
+                             "visualEntityCount": 1, "changesVisualEntityCount": False,
+                             "affectedVisualMemberCount": 1,
+                         }},
+                        {"caseOptionId": "different", "label": "拆分这组身份链",
+                         "partition": [["EP001:gray-man"], ["EP003:man"]],
+                         "objectiveDelta": 500, "productionImpact": {
+                             "visualEntityCount": 1, "changesVisualEntityCount": False,
+                             "affectedVisualMemberCount": 1,
+                         }},
+                    ],
                 }])],
             )
             store.connection.execute(
@@ -561,9 +578,22 @@ class PostResolutionPipelineTest(unittest.TestCase):
             )
             cases, report = build_review_cases(store, entity_run_id="entity-run", form_run_id="form-run")
             self.assertEqual(report.case_count, 2)
-            self.assertEqual(cases[0]["question"], "这些跨集出现和称呼，指的是同一个对象吗？")
-            self.assertEqual(cases[0]["options"][0]["caseOptionId"], "same")
-            self.assertEqual(cases[1]["options"][1]["caseOptionId"], "new_form")
+            # Review cards are ordered by production impact, not by component id or
+            # model confidence.  The visual-form split changes the production set
+            # directly, so it must precede the identity card in this fixture.
+            self.assertEqual(cases[0]["question"], "这些外观差异需要拆成独立制作形态吗？")
+            self.assertEqual(cases[0]["options"][1]["caseOptionId"], "new_form")
+            identity_case = next(case for case in cases if case["kind"] == "identity")
+            self.assertEqual(identity_case["question"], "这些跨集出现和称呼，指的是同一个对象吗？")
+            self.assertEqual(identity_case["options"][0]["caseOptionId"], "keep_partition")
+            self.assertEqual(identity_case["options"][1]["partition"], [
+                ["EP001:gray-man"], ["EP003:man"],
+            ])
+            self.assertEqual(identity_case["affectedMemberIds"], [
+                "EP001:gray-man", "EP003:man",
+            ])
+            self.assertEqual(identity_case["actualVisualMemberIds"], ["EP001:gray-man"])
+            self.assertEqual(len(identity_case["partitionAlternatives"]), 2)
             store.close()
 
     def test_production_materialization_keeps_design_proposals_out_of_facts(self) -> None:

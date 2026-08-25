@@ -14,14 +14,29 @@ import { readImageRevisionQueue } from "./queue-store.mjs";
 import { commitPooledRevisionArtifacts } from "./pooled-finalization.mjs";
 import { claimPaths, findSlotClaim, withPoolTransaction } from "./pooled-worker-runtime.mjs";
 
+const DERIVATION_CONCURRENCY = 2;
+const isDerivation = (item) => ["derivation", "derivation_revision"].includes(item?.operation);
+
+const recoveryPool = async ({ paths, item, fallbackConcurrency }) => {
+  if (isDerivation(item)) {
+    return {
+      configuredConcurrency: DERIVATION_CONCURRENCY,
+      poolStatePath: paths.derivationPoolStatePath,
+    };
+  }
+  return {
+    configuredConcurrency: (await readImagegenPoolConfig(
+      paths.poolConfigPath,
+      fallbackConcurrency,
+    )).configuredConcurrency,
+    poolStatePath: paths.poolStatePath,
+  };
+};
+
 export const recoverPooledImageRevisionClaim = async ({
   root, executionId, batchId, slot, concurrency, claimId: expectedClaimId = "",
 }) => {
   const paths = getImageRevisionPaths(root);
-  const configuredConcurrency = (await readImagegenPoolConfig(
-    paths.poolConfigPath,
-    concurrency,
-  )).configuredConcurrency;
   return withPoolTransaction({
     paths,
     executionId,
@@ -61,6 +76,7 @@ export const recoverPooledImageRevisionClaim = async ({
       }
       const item = queue.items.find((candidate) => candidate.imageId === claim.imageId);
       if (!item || item.batchId !== batchId) throw new Error("图库恢复 claim 不属于当前批次");
+      const pool = await recoveryPool({ paths, item, fallbackConcurrency: concurrency });
       const artifacts = claimPaths(paths, claim.state.workerReceiptNonce);
       const stagedPath = path.join(artifacts.claimRoot, "generated-output.png");
       const [stagedSnapshot, evidence] = await Promise.all([
@@ -75,7 +91,8 @@ export const recoverPooledImageRevisionClaim = async ({
         progress,
         staged: { path: stagedPath, snapshot: stagedSnapshot },
         evidence,
-        configuredConcurrency,
+        configuredConcurrency: pool.configuredConcurrency,
+        poolStatePath: pool.poolStatePath,
       });
       return {
         recovered: { claimId: claim.state.workerReceiptNonce, assetName: item.assetName },
@@ -87,10 +104,6 @@ export const recoverPooledImageRevisionClaim = async ({
 
 export const recoverPooledImageRevisionBatch = async ({ root, batchId }) => {
   const paths = getImageRevisionPaths(root);
-  const configuredConcurrency = (await readImagegenPoolConfig(
-    paths.poolConfigPath,
-    3,
-  )).configuredConcurrency;
   return withPoolTransaction({
     paths,
     executionId: `server-recovery-${batchId}`,
@@ -108,6 +121,7 @@ export const recoverPooledImageRevisionBatch = async ({ root, batchId }) => {
         if (state?.status !== "generating" || state.batchId !== batchId) continue;
         const item = itemsById.get(imageId);
         if (!item || item.batchId !== batchId) throw new Error("图库孤儿 claim 不属于目标批次");
+        const pool = await recoveryPool({ paths, item, fallbackConcurrency: 3 });
         const artifacts = claimPaths(paths, state.workerReceiptNonce);
         const stagedPath = path.join(artifacts.claimRoot, "generated-output.png");
         const [stagedSnapshot, evidence] = await Promise.all([
@@ -122,7 +136,8 @@ export const recoverPooledImageRevisionBatch = async ({ root, batchId }) => {
             progress,
             staged: { path: stagedPath, snapshot: stagedSnapshot },
             evidence,
-            configuredConcurrency,
+            configuredConcurrency: pool.configuredConcurrency,
+            poolStatePath: pool.poolStatePath,
           });
           completed.push(imageId);
           continue;

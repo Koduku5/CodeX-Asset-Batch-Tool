@@ -2,7 +2,7 @@ const RUN_ID_PATTERN = /^builtin-run-[a-f0-9]{32}$/u;
 const DISPATCH_ID_PATTERN = /^builtin-dispatch-[a-f0-9]{32}$/u;
 const TASK_ID_PATTERN = /^task-[A-Za-z0-9-]{1,80}$/u;
 
-export const BUILTIN_GENERATION_RUN_VERSION = 1;
+export const BUILTIN_GENERATION_RUN_VERSION = 2;
 export const BUILTIN_GENERATION_PHASES = Object.freeze([
   'waiting-safe-stop',
   'preparing',
@@ -11,6 +11,7 @@ export const BUILTIN_GENERATION_PHASES = Object.freeze([
   'dispatching',
   'generating',
   'recovering',
+  'recovering-output',
   'pausing',
   'paused',
   'attention-required',
@@ -36,8 +37,17 @@ const RECORD_KEYS = Object.freeze([
   'recoveryAttempt',
   'nextRetryAt',
   'lastError',
+  'persistenceRecovery',
   'createdAt',
   'updatedAt'
+]);
+const V1_RECORD_KEYS = RECORD_KEYS.filter((key) => key !== 'persistenceRecovery');
+const RECOVERY_STATES = new Set([
+  'idle', 'pending', 'recovering', 'retry_wait', 'recovered', 'retry_queued', 'blocked'
+]);
+const RECOVERY_KEYS = Object.freeze([
+  'state', 'attempt', 'detected', 'recovered', 'retryQueued', 'blocked',
+  'startedAt', 'nextRetryAt', 'message'
 ]);
 
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -49,6 +59,34 @@ const cleanError = (value) => String(value ?? '')
   .replace(/[\u0000-\u001f\u007f]/gu, ' ')
   .trim()
   .slice(0, 500);
+
+export const emptyPersistenceRecovery = () => ({
+  state: 'idle',
+  attempt: 0,
+  detected: 0,
+  recovered: 0,
+  retryQueued: 0,
+  blocked: 0,
+  startedAt: null,
+  nextRetryAt: null,
+  message: ''
+});
+
+const validatePersistenceRecovery = (value) => {
+  if (!exactKeys(value, RECOVERY_KEYS)
+    || !RECOVERY_STATES.has(value.state)
+    || !['attempt', 'detected', 'recovered', 'retryQueued', 'blocked'].every((key) => (
+      Number.isSafeInteger(value[key]) && value[key] >= 0 && value[key] <= 1_000_000
+    ))
+    || !nullableTime(value.startedAt)
+    || !nullableTime(value.nextRetryAt)
+    || typeof value.message !== 'string'
+    || value.message.length > 500
+    || value.message.includes('\0')) {
+    throw new Error('内置出图落库恢复状态无效');
+  }
+  return { ...value };
+};
 
 export const createBuiltinGenerationRun = ({
   runId,
@@ -70,37 +108,44 @@ export const createBuiltinGenerationRun = ({
   recoveryAttempt: 0,
   nextRetryAt: null,
   lastError: '',
+  persistenceRecovery: emptyPersistenceRecovery(),
   createdAt: now,
   updatedAt: now
 });
 
 export const validateBuiltinGenerationRun = (value) => {
-  if (!exactKeys(value, RECORD_KEYS)
-    || value.version !== BUILTIN_GENERATION_RUN_VERSION
-    || !RUN_ID_PATTERN.test(value.runId)
-    || !DESIRED_STATES.has(value.desiredState)
-    || !MODES.has(value.mode)
-    || !PHASES.has(value.phase)
-    || !isTime(value.presetConfirmedAt)
-    || !nullableTime(value.classificationInvalidatedAt)
-    || !(value.classificationTaskId === null || TASK_ID_PATTERN.test(value.classificationTaskId))
-    || !Number.isSafeInteger(value.dispatchAttempt)
-    || value.dispatchAttempt < 0
-    || value.dispatchAttempt > 1_000_000
-    || !(value.dispatchAttemptId === null || DISPATCH_ID_PATTERN.test(value.dispatchAttemptId))
-    || !nullableTime(value.dispatchStartedAt)
-    || !Number.isSafeInteger(value.recoveryAttempt)
-    || value.recoveryAttempt < 0
-    || value.recoveryAttempt > 1_000_000
-    || !nullableTime(value.nextRetryAt)
-    || typeof value.lastError !== 'string'
-    || value.lastError.length > 500
-    || value.lastError.includes('\0')
-    || !isTime(value.createdAt)
-    || !isTime(value.updatedAt)) {
+  const compatible = value?.version === 1 && exactKeys(value, V1_RECORD_KEYS)
+    ? { ...value, version: BUILTIN_GENERATION_RUN_VERSION, persistenceRecovery: emptyPersistenceRecovery() }
+    : value;
+  if (!exactKeys(compatible, RECORD_KEYS)
+    || compatible.version !== BUILTIN_GENERATION_RUN_VERSION
+    || !RUN_ID_PATTERN.test(compatible.runId)
+    || !DESIRED_STATES.has(compatible.desiredState)
+    || !MODES.has(compatible.mode)
+    || !PHASES.has(compatible.phase)
+    || !isTime(compatible.presetConfirmedAt)
+    || !nullableTime(compatible.classificationInvalidatedAt)
+    || !(compatible.classificationTaskId === null || TASK_ID_PATTERN.test(compatible.classificationTaskId))
+    || !Number.isSafeInteger(compatible.dispatchAttempt)
+    || compatible.dispatchAttempt < 0
+    || compatible.dispatchAttempt > 1_000_000
+    || !(compatible.dispatchAttemptId === null || DISPATCH_ID_PATTERN.test(compatible.dispatchAttemptId))
+    || !nullableTime(compatible.dispatchStartedAt)
+    || !Number.isSafeInteger(compatible.recoveryAttempt)
+    || compatible.recoveryAttempt < 0
+    || compatible.recoveryAttempt > 1_000_000
+    || !nullableTime(compatible.nextRetryAt)
+    || typeof compatible.lastError !== 'string'
+    || compatible.lastError.length > 500
+    || compatible.lastError.includes('\0')
+    || !isTime(compatible.createdAt)
+    || !isTime(compatible.updatedAt)) {
     throw new Error('内置出图 supervisor 状态无效');
   }
-  return { ...value };
+  return {
+    ...compatible,
+    persistenceRecovery: validatePersistenceRecovery(compatible.persistenceRecovery)
+  };
 };
 
 export const updateBuiltinGenerationRun = (run, changes, now) => validateBuiltinGenerationRun({

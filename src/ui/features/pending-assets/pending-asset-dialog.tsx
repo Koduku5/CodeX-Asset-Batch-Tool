@@ -195,7 +195,6 @@ export function PendingAssetDialog({
     if (!current) return "请选择待确认项"
     if (reviewCase) {
       if (!selectedCaseOptionId) return "请选择一个明确结论"
-      if (selectedCaseOptionId === "defer") return "暂不定稿不会保存决定；可以关闭窗口后补充证据"
       return ""
     }
     if (!decision) return "请选择全新实体、复用已有形态、同实体新形态或排除"

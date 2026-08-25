@@ -25,6 +25,11 @@ _GENERIC_ACTOR_SURFACES = {
     "人", "男人", "女人", "老人", "孩子", "男孩", "女孩", "男子", "女子",
 }
 
+_GENERIC_NON_ACTOR_SURFACES = {
+    "门", "窗", "桌", "椅", "手机", "电话", "钥匙", "文件", "记录", "纸",
+    "车", "汽车", "房间", "办公室", "走廊", "大厅", "街道", "仓库", "建筑",
+}
+
 
 @dataclass(frozen=True, slots=True)
 class NormalizedPairSubject:
@@ -312,7 +317,19 @@ def score_local_pair(
     if feature.exact_surface:
         if feature.domain == "actor" and left_surface in _GENERIC_ACTOR_SURFACES:
             return 0.5, 0.0, PairTerminalState.AMBIGUOUS
-        return 0.998, 10.0, PairTerminalState.AUTO_SAME
+        if feature.domain == "actor":
+            # A stable, non-generic character name remains a reliable unique
+            # anchor. Descriptive/generic bodies never hard-merge by spelling.
+            return 0.998, 10.0, PairTerminalState.AUTO_SAME
+        if left_surface in _GENERIC_NON_ACTOR_SURFACES:
+            # Repeated ordinary props and generic places are independent
+            # instances unless the script supplies an identity anchor. Keeping
+            # them in the exhaustive ledger does not make them an Agent job.
+            return 0.001, -10.0, PairTerminalState.AUTO_DIFFERENT
+        # Distinctive objects/places can be recurring assets, but exact surface
+        # alone is not a safe identity assertion. Route only this real gray
+        # area to pair adjudication instead of creating a dense MUST_LINK clique.
+        return 0.62, math.log(0.62 / 0.38), PairTerminalState.AMBIGUOUS
     if nearby_descriptive:
         probability = 0.58
         return (

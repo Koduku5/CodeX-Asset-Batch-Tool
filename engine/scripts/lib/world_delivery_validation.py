@@ -11,6 +11,7 @@ from world_records_protocol import (
     RECEIPT_FIELDS as WORLD_RECEIPT_FIELDS,
     canonical_sha256,
     facts_fingerprint as world_facts_fingerprint,
+    world_genre_quality_issues,
     world_overview_quality_issues,
 )
 
@@ -22,6 +23,7 @@ WORLD_OVERVIEW_FIELDS = {
     "coverageFingerprint",
     "finalizedAt",
 }
+WORLD_OVERVIEW_V3_FIELDS = WORLD_OVERVIEW_FIELDS | {"genre"}
 VISUAL_PROGRESS_FIELDS = {
     "version",
     "status",
@@ -118,11 +120,11 @@ def validate_world_overview(
             errors.append("全剧分析尚未完成，世界观总览.content 必须为空")
         return
 
-    if not isinstance(overview, dict) or set(overview) != WORLD_OVERVIEW_FIELDS:
-        errors.append("全剧分析完成后，世界观总览.json 必须是 finalize 生成的 version 2 对象")
+    if not isinstance(overview, dict) or set(overview) not in (WORLD_OVERVIEW_FIELDS, WORLD_OVERVIEW_V3_FIELDS):
+        errors.append("全剧分析完成后，世界观总览.json 必须是 finalize 生成的 version 2 或 version 3 对象")
         return
-    if overview.get("version") != 2:
-        errors.append("世界观总览.version 必须等于 2")
+    if overview.get("version") not in {2, 3}:
+        errors.append("世界观总览.version 必须等于 2 或 3")
     content = overview.get("content")
     if not isinstance(content, str):
         errors.append("世界观总览.content 必须是字符串")
@@ -134,6 +136,13 @@ def validate_world_overview(
             len(fact_records) if fact_records is not None else 0,
         ):
             errors.append(f"世界观总览.content 质量不合格：{issue}")
+    if overview.get("version") == 3:
+        genre = overview.get("genre")
+        if not isinstance(genre, str):
+            errors.append("世界观总览.genre 必须是字符串")
+        else:
+            for issue in world_genre_quality_issues(genre):
+                errors.append(f"世界观总览.genre 质量不合格：{issue}")
     overview_fingerprint = overview.get("factsFingerprint")
     if (
         not isinstance(overview_fingerprint, str)
@@ -162,7 +171,7 @@ def validate_visual_spec_progress(
     paths = screenplay_storage_paths(cache)
     overview = load_json(paths.world_overview, "世界观总览.json", errors)
     progress = load_json(paths.visual_spec_progress, "视觉规格回填进度.json", errors)
-    if not isinstance(overview, dict) or set(overview) != WORLD_OVERVIEW_FIELDS:
+    if not isinstance(overview, dict) or set(overview) not in (WORLD_OVERVIEW_FIELDS, WORLD_OVERVIEW_V3_FIELDS):
         return
     if not isinstance(progress, dict) or set(progress) != VISUAL_PROGRESS_FIELDS:
         if progress is not None:

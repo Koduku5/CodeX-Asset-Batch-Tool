@@ -54,6 +54,7 @@ test('builtin generation run adapter uses the strict project-scoped command prot
     expectedPresetConfirmedAt: '2026-08-20T08:00:00.000Z'
   });
   await adapter.continueRun({ projectId: 'project-a' });
+  await adapter.abandonRecovery({ projectId: 'project-a' });
   await adapter.pause({ projectId: 'project-a' });
   await adapter.cancel({ projectId: 'project-a' });
 
@@ -61,6 +62,7 @@ test('builtin generation run adapter uses the strict project-scoped command prot
     ['http://127.0.0.1:3100/api/projects/project-a/builtin-generation/run', 'GET'],
     ['http://127.0.0.1:3100/api/projects/project-a/builtin-generation/run/start', 'POST'],
     ['http://127.0.0.1:3100/api/projects/project-a/builtin-generation/run/continue', 'POST'],
+    ['http://127.0.0.1:3100/api/projects/project-a/builtin-generation/run/abandon-recovery', 'POST'],
     ['http://127.0.0.1:3100/api/projects/project-a/builtin-generation/run/pause', 'POST'],
     ['http://127.0.0.1:3100/api/projects/project-a/builtin-generation/run', 'DELETE']
   ]);
@@ -69,9 +71,13 @@ test('builtin generation run adapter uses the strict project-scoped command prot
     expectedPresetConfirmedAt: '2026-08-20T08:00:00.000Z'
   });
   assert.equal(calls[2].options.body, undefined);
+  assert.equal(calls[3].options.body, undefined);
 });
 
 test('builtin generation run DTO rejects protocol drift and unknown fields', () => {
+  const compatible = builtinGenerationRunDto(status());
+  assert.equal(compatible.version, 2);
+  assert.equal(compatible.recovery.state, 'idle');
   assert.throws(
     () => builtinGenerationRunDto({ ...status(), version: 2 }),
     (error) => error instanceof BuiltinGenerationRunAdapterError

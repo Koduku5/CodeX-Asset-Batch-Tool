@@ -23,7 +23,9 @@ const PROJECT_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/u;
 const TASK_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
 const ACTIONS = new Set(PROJECT_CONTROL_ACTIONS);
 const WORKBOOK_ASSET_TYPES = new Set(['characters', 'creatures', 'extras', 'scenes', 'props']);
-const STATUSES = new Set(['queued', 'running', 'pausing', 'succeeded', 'failed', 'paused']);
+const STATUSES = new Set([
+  'queued', 'running', 'pausing', 'succeeded', 'failed', 'paused', 'waiting_for_review'
+]);
 const PIPELINE_STAGE_IDS = Object.freeze(['split', 'analysis', 'world-overview', 'asset-visual-specs', 'excel', 'generation']);
 const PIPELINE_STAGE_ID_SET = new Set(PIPELINE_STAGE_IDS);
 const MAX_STAGE_ELAPSED_SECONDS = 365 * 24 * 60 * 60;
@@ -128,12 +130,31 @@ const externalAssetRegistrationDto = (value) => {
 const taskDto = (value) => {
   exactKeys(value, [
     'taskId', 'projectId', 'action', 'status', 'queuedAt', 'startedAt', 'finishedAt', 'exitCode', 'log'
-  ], [], 'task');
+  ], [
+    'failure', 'workflowStatus', 'qualityFlags', 'reviewBudget', 'pendingReviewCases'
+  ], 'task');
   if (!ACTIONS.has(value.action) || !STATUSES.has(value.status)) fail('INVALID_RESPONSE', '任务动作或状态无效');
   if (value.exitCode !== null && !Number.isSafeInteger(value.exitCode)) fail('INVALID_RESPONSE', '任务退出码无效');
   exactKeys(value.log, ['text', 'truncated'], [], 'task.log');
   if (typeof value.log.text !== 'string' || value.log.text.length > 100_000 || typeof value.log.truncated !== 'boolean') {
     fail('INVALID_RESPONSE', '任务日志无效');
+  }
+  if (value.failure !== undefined && value.failure !== null) {
+    exactKeys(value.failure, ['code', 'message'], [], 'task.failure');
+    if (!/^[A-Z][A-Z0-9_]{1,63}$/u.test(value.failure.code)) fail('INVALID_RESPONSE', '任务失败码无效');
+    shortText(value.failure.message, '任务失败信息', 4096);
+  }
+  if (value.workflowStatus !== undefined
+    && !['WAITING_FOR_REVIEW', 'COMPLETED'].includes(value.workflowStatus)) {
+    fail('INVALID_RESPONSE', '任务工作流状态无效');
+  }
+  if (value.qualityFlags !== undefined && (!Array.isArray(value.qualityFlags)
+    || value.qualityFlags.some((flag) => typeof flag !== 'string' || flag.length > 64))) {
+    fail('INVALID_RESPONSE', '任务质量标记无效');
+  }
+  if (value.pendingReviewCases !== undefined
+    && (!Number.isSafeInteger(value.pendingReviewCases) || value.pendingReviewCases < 0)) {
+    fail('INVALID_RESPONSE', '任务人工审核数量无效');
   }
   return Object.freeze({
     taskId: taskId(value.taskId),
@@ -144,6 +165,15 @@ const taskDto = (value) => {
     startedAt: timestamp(value.startedAt, 'startedAt', { nullable: true }),
     finishedAt: timestamp(value.finishedAt, 'finishedAt', { nullable: true }),
     exitCode: value.exitCode,
+    failure: value.failure === undefined || value.failure === null
+      ? null
+      : Object.freeze({ code: value.failure.code, message: value.failure.message }),
+    ...(value.workflowStatus !== undefined ? {
+      workflowStatus: value.workflowStatus,
+      qualityFlags: Object.freeze([...(value.qualityFlags ?? [])]),
+      reviewBudget: value.reviewBudget ?? null,
+      pendingReviewCases: value.pendingReviewCases ?? 0,
+    } : {}),
     log: Object.freeze({ text: value.log.text, truncated: value.log.truncated })
   });
 };

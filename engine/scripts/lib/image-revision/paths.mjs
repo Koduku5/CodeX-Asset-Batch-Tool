@@ -64,6 +64,7 @@ export const getImageRevisionPaths = (skillRootArg) => {
     promptEvidencePath: path.join(revisionCacheDir, "prompt-evidence.json"),
     poolConfigPath: path.join(revisionCacheDir, "pool-config.v1.json"),
     poolStatePath: path.join(revisionCacheDir, "pool-state.v1.json"),
+    derivationPoolStatePath: path.join(revisionCacheDir, "pool-state.derivation.v1.json"),
     queueMutationLockPath: path.join(revisionCacheDir, ".queue.lock"),
     pipelineLockPath: groupedLayout
       ? screenplayStoragePaths(screenplayRoot).pipelineLock
@@ -91,6 +92,7 @@ export const ensureImageRevisionCache = async (paths) => {
     paths.promptEvidencePath,
     paths.poolConfigPath,
     paths.poolStatePath,
+    paths.derivationPoolStatePath,
     paths.queueMutationLockPath,
     paths.pipelineLockPath,
   ]) {

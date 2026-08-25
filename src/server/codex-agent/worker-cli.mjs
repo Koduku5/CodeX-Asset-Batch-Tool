@@ -44,7 +44,7 @@ const assetEngineVersionFromEnvironment = (environment) => {
   } catch (error) {
     throw workerError(
       'INVALID_WORKER_INPUT',
-      `${ASSET_ENGINE_VERSION_ENVIRONMENT} 只允许显式设为 v3、v4-shadow 或 v4`,
+      `${ASSET_ENGINE_VERSION_ENVIRONMENT} 只允许显式设为 v3、v4-shadow、v4、v5-shadow 或 v5`,
       error
     );
   }

@@ -25,8 +25,17 @@ from .cache_layout import (
     set_active_run,
     set_current_run,
 )
-from .component_builder import build_resolution_components, component_requires_agent
-from .entity_materialization import materialize_entities
+from .identity_decision import (
+    build_identity_decision_items,
+    build_identity_decision_prompt,
+    validate_identity_decision_receipt,
+)
+from .identity_pipeline import (
+    identity_shard_plan_payload as _identity_shard_plan_payload,
+    materialize_identity_stage,
+    prepare_identity_stage,
+    restore_identity_shard_plan as _restore_identity_shard_plan,
+)
 from .exclusion_audit import (
     apply_exclusion_promotions,
     build_exclusion_audit_batch,
@@ -75,6 +84,11 @@ from .production_decision import (
 )
 from .production_materialization import materialize_production_assets
 from .project_compiler import ProjectCompilation, compile_project
+from .pipeline_stage_support import (
+    downstream_artifacts as _downstream_artifacts,
+    items_with_receipts as _items_with_receipts,
+    prepare_stage_items as _prepare_stage_items,
+)
 from .receipt_attempt_lifecycle import (
     begin_receipt_attempt,
     schema_violation,
@@ -83,7 +97,7 @@ from .receipt_attempt_lifecycle import (
 from .receipt_validation import validate_observation_receipt
 from .review_cases import build_review_cases
 from .rule_snapshot import snapshot_rule_sources
-from .scoring import LOCAL_PAIR_MODEL_VERSION, score_all_pairs
+from .scoring import LOCAL_PAIR_MODEL_VERSION
 from .stage_repository import (
     canonical_json as _canonical_json,
     put_stage_item as _put_stage_item,
@@ -99,16 +113,18 @@ from .visual_case_builder import build_visual_cases
 from .visual_form_validation import validate_visual_form_receipt
 
 
-# The engine version participates in the run fingerprint.  V4 must never open
-# a V3 database as its writable run: typed pairs, the FTS outbox, and run-local
-# publication are created in a fresh state/runs/<runId> directory instead.
-ENGINE_VERSION = "asset-engine-v4-cache-resolver-typed-pairs-clause-scoped-v1"
+ENGINE_VERSION = "asset-engine-v5-pair-identity-review-budget-v1"
 PAIR_MODEL_VERSION = LOCAL_PAIR_MODEL_VERSION
 PAIR_INPUT_VERSION = "aec-pair-v1"
 ENTITY_RUN_SUFFIX = "identity"
 FORM_RUN_SUFFIX = "visual-form"
 PRODUCTION_RUN_SUFFIX = "production"
-_TERMINAL_PAIR_STATES = {"SAME", "DIFFERENT", "RELATED", "HUMAN"}
+# This is an input-byte boundary for the compact dynamic adjudication prompt,
+# not a model-context claim.  The SDK wrapper separately records the complete
+# prompt (including native Skill instructions) at the actual SDK boundary.
+IDENTITY_SHARD_PROMPT_MAX_UTF8_BYTES = 160 * 1024
+REVIEW_TARGET = 10
+REVIEW_LIMIT = 20
 
 
 def _utc_now() -> str:
@@ -328,6 +344,38 @@ def _acquire_current(
 ) -> tuple[Path, ProjectCompilation, dict[str, Any], AssetEnginePaths, EvidenceStore]:
     return (current_opener or _open_current)(
         project_root, skills_root=skills_root,
+    )
+
+
+def _observation_conflict_violation(resolutions: Iterable[dict[str, Any]]) -> AgentReceiptViolation | None:
+    """Turn one internally contradictory Observation receipt into a repairable error.
+
+    A semantic resolution is derived entirely from one packet's receipt plus its
+    deterministic evidence.  It must therefore be rejected before ingestion,
+    rather than being allowed to poison the whole-stage barrier after every
+    Observation item has already been committed.
+    """
+
+    conflicts = [row for row in resolutions if row.get("status") == "CONFLICT"]
+    if not conflicts:
+        return None
+    details = []
+    for row in conflicts[:5]:
+        support = ",".join(str(value) for value in row.get("supportAssertionIds") or [])
+        refute = ",".join(str(value) for value in row.get("refuteAssertionIds") or [])
+        details.append(
+            f"event={row.get('eventId')}, subject={row.get('scopeKey')}, "
+            f"predicate={row.get('predicate')}, support=[{support}], refute=[{refute}]"
+        )
+    suffix = "；另有更多冲突" if len(conflicts) > len(details) else ""
+    return AgentReceiptViolation(
+        reason_code="SEMANTIC_VALIDATION_FAILED",
+        path="$.h/$.o/$.s",
+        message=(
+            "Observation 回执对同一事件和主体给出了不兼容的语义结论；"
+            "请只保留由原文证据支持的一种结论，并同步修正 appearance 与 scoped correction："
+            f"{'；'.join(details)}{suffix}"
+        ),
     )
 
 
@@ -639,7 +687,7 @@ def list_stage_items(
     skills_root: str | Path | None = None,
     current_opener: CurrentOpener | None = None,
 ) -> dict[str, Any]:
-    _, _, run, _, store = _acquire_current(
+    _, _, run, paths, store = _acquire_current(
         project_root, skills_root=skills_root, current_opener=current_opener,
     )
     try:
@@ -864,6 +912,9 @@ def commit_stage_item(
                 validate_observation_receipt(semantic_result.receipt, business)
             except ValueError as error:
                 lifecycle.reject(semantic_violation(error))
+            conflict = _observation_conflict_violation(semantic_result.resolutions)
+            if conflict is not None:
+                lifecycle.reject(conflict)
             expanded = semantic_result.receipt
 
             # Blocks, subjects, typed semantics, derived appearances, receipt
@@ -933,7 +984,7 @@ def commit_stage_item(
             report = {"validation": report, "promotions": promotions, "pairs": pair_reports}
         elif stage == "identity":
             try:
-                report = asdict(validate_adjudication_receipt(receipt, business))
+                report = validate_identity_decision_receipt(receipt, business)
             except ValueError as error:
                 lifecycle.reject(semantic_violation(error))
         elif stage == "visual":
@@ -954,7 +1005,101 @@ def commit_stage_item(
                 input_sha256=item["inputSha256"], receipt=receipt,
                 timing=envelope.get("timing"),
             )
+        if (
+            stage == "identity"
+            and receipt.get("decision") == "INSUFFICIENT"
+            and int(business.get("attemptOrdinal", 0)) == 0
+            and bool(business.get("productionImpact"))
+        ):
+            prepared = _checkpoint_payload(store, run["runId"], "identity-prepared")
+            components = (
+                prepared.get("identityComponents", [])
+                if isinstance(prepared, dict) else []
+            )
+            parent_id = str(business.get("parentComponentId") or "")
+            parent = next((
+                row for row in components
+                if isinstance(row, dict) and row.get("componentId") == parent_id
+            ), None)
+            if parent is None:
+                raise ValueError(f"Identity decision parent component is missing: {parent_id}")
+            followups = build_identity_decision_items(
+                parent,
+                store=store,
+                attempt_ordinal=1,
+                root_decision_id=str(business["rootDecisionId"]),
+            )
+            if len(followups) != 1:
+                raise ValueError("Identity targeted evidence expansion is not unique")
+            followup = followups[0]
+            followup.payload["runtimeFingerprint"] = business.get("runtimeFingerprint")
+            followup.payload["cacheKey"] = _sha256({
+                "engineVersion": ENGINE_VERSION,
+                "decisionInputSha256": followup.payload["inputSha256"],
+                "runtime": business.get("runtimeFingerprint"),
+            })
+            followup_descriptor = _put_stage_item(
+                store,
+                run_id=run["runId"],
+                stage="identity",
+                item_id=followup.decision_id,
+                prompt=build_identity_decision_prompt(followup.payload),
+                payload=followup.payload,
+                needs_agent=True,
+            )
+            cache_path = paths.root / "runtime" / "identity-decision-cache.json"
+            cache_entries = (_safe_json_file(cache_path) or {}).get("entries", {})
+            cached_followup = (
+                cache_entries.get(followup.payload["cacheKey"])
+                if isinstance(cache_entries, dict) else None
+            )
+            if (
+                isinstance(cached_followup, dict)
+                and isinstance(cached_followup.get("receipt"), dict)
+                and cached_followup["receipt"].get("decision") in {"SAME", "DIFFERENT"}
+            ):
+                cached_receipt = {
+                    **cached_followup["receipt"],
+                    "decisionId": followup.decision_id,
+                }
+                validate_identity_decision_receipt(cached_receipt, followup.payload)
+                _record_agent_receipt(
+                    store,
+                    run_id=run["runId"], stage="identity",
+                    item_id=followup.decision_id,
+                    input_sha256=followup_descriptor["inputSha256"],
+                    receipt=cached_receipt,
+                    timing={"agentSeconds": 0, "cacheReused": True},
+                )
+                report = {**report, "targetedEvidenceCacheReused": True}
+            report = {**report, "targetedEvidenceDecisionId": followup.decision_id}
         lifecycle.accept()
+        if stage == "identity" and isinstance(business.get("cacheKey"), str):
+            cache_path = paths.root / "runtime" / "identity-decision-cache.json"
+            cache_document = _safe_json_file(cache_path) or {}
+            entries = cache_document.get("entries", {})
+            if not isinstance(entries, dict):
+                entries = {}
+            entries[business["cacheKey"]] = {
+                "receipt": {
+                    key: receipt[key]
+                    for key in ("decisionId", "decision", "evidenceBlockIds", "reasonCode")
+                },
+                "engineVersion": ENGINE_VERSION,
+                "runtimeFingerprint": business.get("runtimeFingerprint"),
+                "updatedAt": _utc_now(),
+            }
+            # Deterministic bounded retention prevents an unbounded project file.
+            if len(entries) > 10_000:
+                entries = dict(sorted(
+                    entries.items(),
+                    key=lambda row: str(row[1].get("updatedAt", "")),
+                    reverse=True,
+                )[:10_000])
+            _atomic_json(cache_path, {
+                "schemaVersion": 1,
+                "entries": entries,
+            })
         if stage == "observation":
             packet = next(
                 candidate for candidate in compilation.packets
@@ -992,32 +1137,15 @@ def commit_stage_item(
         store.close()
 
 
-def _prepare_stage_items(
-    store: EvidenceStore,
-    run_id: str,
-    stage: str,
-    rows: Iterable[tuple[str, str, dict[str, Any], bool]],
-    *,
-    refresh_pending_input: bool = False,
-) -> list[dict[str, Any]]:
-    result = []
-    for item_id, prompt, payload, needs_agent in rows:
-        result.append(_put_stage_item(
-            store, run_id=run_id, stage=stage, item_id=item_id,
-            prompt=prompt, payload=payload, needs_agent=needs_agent,
-            refresh_pending_input=refresh_pending_input,
-        ))
-    return result
-
-
 def advance_stage(
     project_root: str | Path,
     stage: str,
     *,
     skills_root: str | Path | None = None,
     current_opener: CurrentOpener | None = None,
+    runtime_identity: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    _, _, run, _, store = _acquire_current(
+    _, _, run, paths, store = _acquire_current(
         project_root, skills_root=skills_root, current_opener=current_opener,
     )
     run_id = run["runId"]
@@ -1057,29 +1185,18 @@ def advance_stage(
             })
         elif stage == "identity":
             _assert_stage_complete(store, run_id, "exclusion")
-            pair_count = int(store.connection.execute(
-                "SELECT count(*) FROM pair_features_v4 WHERE model_input_version = ?",
-                [PAIR_INPUT_VERSION],
-            ).fetchone()[0])
-            scoring = asdict(score_all_pairs(store)) if pair_count else {
-                "subject_count": int(store.connection.execute(
-                    "SELECT count(*) FROM local_subjects"
-                ).fetchone()[0]),
-                "exhaustive_pair_count": 0,
-                "splink_prediction_count": 0,
-            }
-            components, component_report = build_resolution_components(store)
-            rows = []
-            for component in components:
-                needs_agent = component_requires_agent(component)
-                rows.append((
-                    component["componentId"], build_adjudication_prompt(component),
-                    component, needs_agent,
-                ))
-            descriptors = _prepare_stage_items(store, run_id, stage, rows)
-            _checkpoint(store, run_id, "identity-prepared", {
-                "scoring": scoring, "components": asdict(component_report),
-            })
+            descriptors = prepare_identity_stage(
+                store,
+                run_id=run_id,
+                paths=paths,
+                runtime_identity=runtime_identity,
+                engine_version=ENGINE_VERSION,
+                pair_input_version=PAIR_INPUT_VERSION,
+                checkpoint=_checkpoint,
+                safe_json_file=_safe_json_file,
+                atomic_json=_atomic_json,
+                record_agent_receipt=_record_agent_receipt,
+            )
         elif stage == "visual":
             if not _has_checkpoint(store, run_id, "identity-materialized"):
                 raise ValueError("Identity has not been materialized")
@@ -1123,197 +1240,6 @@ def advance_stage(
         store.close()
 
 
-def _items_with_receipts(
-    store: EvidenceStore,
-    run_id: str,
-    stage: str,
-) -> list[dict[str, Any]]:
-    items = _stage_items(store, run_id, stage)
-    receipts = {
-        row[0]: json.loads(row[1]) if isinstance(row[1], str) else row[1]
-        for row in store.connection.execute(
-            "SELECT item_id, payload FROM agent_receipts WHERE run_id = ? AND stage = ?",
-            [run_id, stage],
-        ).fetchall()
-    }
-    return [{**item, "receipt": receipts.get(item["itemId"])} for item in items]
-
-
-def _seal_pair_terminals(store: EvidenceStore, *, entity_run_id: str) -> dict[str, int]:
-    human_pairs: set[tuple[str, str]] = set()
-    for raw in store.connection.execute(
-        "SELECT unresolved_pairs FROM human_components WHERE run_id = ?", [entity_run_id]
-    ).fetchall():
-        pairs = json.loads(raw[0]) if isinstance(raw[0], str) else raw[0]
-        human_pairs.update(tuple(sorted((row["leftId"], row["rightId"]))) for row in pairs)
-    related_pairs = {
-        tuple(sorted(row[0] or []))
-        for row in store.connection.execute(
-            "SELECT member_ids FROM agent_judgements WHERE run_id = ? AND decision_kind = 'RELATED'",
-            [entity_run_id],
-        ).fetchall()
-        if len(row[0] or []) == 2
-    }
-    connection = store.connection
-    ledger_counts = connection.execute(
-        """
-        SELECT
-          (SELECT count(*) FROM pair_features_v4
-           WHERE model_input_version = ?) AS typed_count,
-          (SELECT count(*) FROM pair_audit
-           WHERE model_input_version = ?) AS audit_count,
-          (SELECT count(*)
-           FROM pair_features_v4 v
-           LEFT JOIN pair_audit a
-             ON a.left_id = v.left_id AND a.right_id = v.right_id
-            AND a.model_input_version = v.model_input_version
-           WHERE v.model_input_version = ? AND a.left_id IS NULL) AS typed_only_count,
-          (SELECT count(*)
-           FROM pair_audit a
-           LEFT JOIN pair_features_v4 v
-             ON v.left_id = a.left_id AND v.right_id = a.right_id
-            AND v.model_input_version = a.model_input_version
-           WHERE a.model_input_version = ? AND v.left_id IS NULL) AS audit_only_count,
-          (SELECT coalesce(sum(n * (n - 1) / 2), 0)::BIGINT
-           FROM (SELECT count(*)::BIGINT AS n FROM local_subjects GROUP BY domain))
-            AS expected_count
-        """,
-        [PAIR_INPUT_VERSION] * 4,
-    ).fetchone()
-    typed_count, audit_count, typed_only, audit_only, expected_count = map(
-        int, ledger_counts,
-    )
-    if (
-        typed_count != expected_count
-        or audit_count != expected_count
-        or typed_only
-        or audit_only
-    ):
-        raise ValueError(
-            "Pair terminal seal ledger mismatch: "
-            f"expected={expected_count}, typed={typed_count}, audit={audit_count}, "
-            f"typedOnly={typed_only}, auditOnly={audit_only}"
-        )
-    invalid_endpoints = int(connection.execute(
-        """
-        SELECT count(*)
-        FROM pair_features_v4 v
-        LEFT JOIN local_subjects l ON l.subject_id = v.left_id
-        LEFT JOIN local_subjects r ON r.subject_id = v.right_id
-        WHERE v.model_input_version = ?
-          AND (v.left_id >= v.right_id OR l.subject_id IS NULL OR r.subject_id IS NULL
-               OR l.domain <> r.domain OR v.domain <> l.domain)
-        """,
-        [PAIR_INPUT_VERSION],
-    ).fetchone()[0])
-    if invalid_endpoints:
-        raise ValueError(
-            f"Pair terminal seal has {invalid_endpoints} invalid typed endpoints"
-        )
-    connection.execute("DROP TABLE IF EXISTS _human_terminal_pairs")
-    connection.execute("DROP TABLE IF EXISTS _related_terminal_pairs")
-    connection.execute("DROP TABLE IF EXISTS _pair_terminal_updates")
-    connection.execute(
-        "CREATE TEMP TABLE _human_terminal_pairs ("
-        "left_id VARCHAR, right_id VARCHAR, PRIMARY KEY (left_id, right_id))"
-    )
-    connection.execute(
-        "CREATE TEMP TABLE _related_terminal_pairs ("
-        "left_id VARCHAR, right_id VARCHAR, PRIMARY KEY (left_id, right_id))"
-    )
-    if human_pairs:
-        connection.executemany(
-            "INSERT OR IGNORE INTO _human_terminal_pairs "
-            "(left_id, right_id) VALUES (?, ?)",
-            sorted(human_pairs),
-        )
-    if related_pairs:
-        connection.executemany(
-            "INSERT OR IGNORE INTO _related_terminal_pairs "
-            "(left_id, right_id) VALUES (?, ?)",
-            sorted(related_pairs),
-        )
-    membership_errors = int(connection.execute(
-        """
-        SELECT count(*)
-        FROM pair_features_v4 v
-        LEFT JOIN entity_memberships l
-          ON l.run_id = ? AND l.subject_id = v.left_id
-        LEFT JOIN entity_memberships r
-          ON r.run_id = ? AND r.subject_id = v.right_id
-        WHERE v.model_input_version = ?
-          AND (l.subject_id IS NULL OR r.subject_id IS NULL)
-        """,
-        [entity_run_id, entity_run_id, PAIR_INPUT_VERSION],
-    ).fetchone()[0])
-    if membership_errors:
-        raise ValueError(
-            f"Pair terminal seal has {membership_errors} endpoints without an entity"
-        )
-
-    # Materialize and update the dense terminal relation entirely inside
-    # DuckDB.  Only the bounded HUMAN/RELATED exception sets cross Python.
-    connection.execute(
-        """
-        CREATE TEMP TABLE _pair_terminal_updates AS
-        SELECT v.left_id, v.right_id, v.model_input_version,
-               CASE
-                   WHEN h.left_id IS NOT NULL THEN 'HUMAN'
-                   WHEN l.entity_id = r.entity_id THEN 'SAME'
-                   WHEN related.left_id IS NOT NULL THEN 'RELATED'
-                   ELSE 'DIFFERENT'
-               END AS terminal_state
-        FROM pair_features_v4 v
-        JOIN entity_memberships l
-          ON l.run_id = ? AND l.subject_id = v.left_id
-        JOIN entity_memberships r
-          ON r.run_id = ? AND r.subject_id = v.right_id
-        LEFT JOIN _human_terminal_pairs h
-          ON h.left_id = v.left_id AND h.right_id = v.right_id
-        LEFT JOIN _related_terminal_pairs related
-          ON related.left_id = v.left_id AND related.right_id = v.right_id
-        WHERE v.model_input_version = ?
-        """,
-        [entity_run_id, entity_run_id, PAIR_INPUT_VERSION],
-    )
-    seal_commit_seq = store.next_commit_seq()
-    transaction_started = False
-    try:
-        connection.execute("BEGIN TRANSACTION")
-        transaction_started = True
-        connection.execute(
-            "UPDATE pair_audit AS target "
-            "SET state = source.terminal_state, commit_seq = ? "
-            "FROM _pair_terminal_updates AS source "
-            "WHERE target.left_id = source.left_id AND target.right_id = source.right_id "
-            "AND target.model_input_version = source.model_input_version",
-            [seal_commit_seq],
-        )
-        connection.execute("COMMIT")
-        transaction_started = False
-    except Exception:
-        if transaction_started:
-            connection.execute("ROLLBACK")
-        raise
-    audit = connection.execute(
-        "SELECT state, count(*) FROM pair_audit WHERE model_input_version = ? GROUP BY state",
-        [PAIR_INPUT_VERSION],
-    ).fetchall()
-    invalid = {str(state): int(count) for state, count in audit if state not in _TERMINAL_PAIR_STATES}
-    if invalid:
-        raise ValueError(f"Pair terminal seal failed: {invalid}")
-    sealed_count = sum(int(count) for _, count in audit)
-    if sealed_count != expected_count:
-        raise ValueError(
-            f"Pair terminal seal count mismatch: expected={expected_count}, actual={sealed_count}"
-        )
-    counts = {str(state): int(count) for state, count in audit}
-    connection.execute("DROP TABLE IF EXISTS _pair_terminal_updates")
-    connection.execute("DROP TABLE IF EXISTS _human_terminal_pairs")
-    connection.execute("DROP TABLE IF EXISTS _related_terminal_pairs")
-    return dict(sorted(counts.items()))
-
-
 def materialize_stage(
     project_root: str | Path,
     stage: str,
@@ -1343,27 +1269,16 @@ def materialize_stage(
             }
         items = _items_with_receipts(store, run_id, stage)
         if stage == "identity":
-            components = {
-                str(item["payload"]["businessPayload"]["componentId"]):
-                    item["payload"]["businessPayload"]
-                for item in items
-            }
-            adjudications = {
-                str(item["receipt"]["componentId"]): item["receipt"]
-                for item in items if item["receipt"] is not None
-            }
-            entities, report = materialize_entities(
+            prepared = _checkpoint_payload(store, run_id, "identity-prepared")
+            result = materialize_identity_stage(
                 store,
-                component_payloads=components,
-                adjudication_payloads=adjudications,
-                run_id=f"{run_id}:{ENTITY_RUN_SUFFIX}",
-                model_version=PAIR_MODEL_VERSION,
+                run_id=run_id,
+                prepared=prepared,
+                items=items,
+                entity_run_id=f"{run_id}:{ENTITY_RUN_SUFFIX}",
+                pair_model_version=PAIR_MODEL_VERSION,
+                pair_input_version=PAIR_INPUT_VERSION,
             )
-            terminals = _seal_pair_terminals(
-                store, entity_run_id=f"{run_id}:{ENTITY_RUN_SUFFIX}",
-            )
-            result = {"report": asdict(report), "pairTerminals": terminals,
-                      "entityCount": len(entities)}
         elif stage == "visual":
             cases = {
                 str(item["payload"]["businessPayload"]["caseId"]):
@@ -1407,30 +1322,6 @@ def materialize_stage(
         }
     finally:
         store.close()
-
-
-def _downstream_artifacts(project_root: Path) -> list[str]:
-    root = formal_output_paths(project_root).root
-    targets = [root / "视觉规格", root / "出图", root / "交付"]
-    found: list[str] = []
-    for target in targets:
-        if target.exists():
-            found.extend(
-                str(path.relative_to(project_root)) for path in target.rglob("*")
-                if path.is_file() and not path.is_symlink()
-            )
-    found.extend(
-        str(path.relative_to(project_root))
-        for path in project_root.glob("*.xlsx") if path.is_file() and not path.is_symlink()
-    )
-    delivery_root = project_root / "输出"
-    if delivery_root.exists():
-        found.extend(
-            str(path.relative_to(project_root))
-            for path in delivery_root.rglob("*.xlsx")
-            if path.is_file() and not path.is_symlink()
-        )
-    return sorted(set(found))
 
 
 def publish_project(
@@ -1481,10 +1372,28 @@ def publish_project(
             entity_run_id=f"{run_id}:{ENTITY_RUN_SUFFIX}",
             form_run_id=f"{run_id}:{FORM_RUN_SUFFIX}",
             engine_run_id=run_id,
+            review_target=REVIEW_TARGET,
+            review_limit=REVIEW_LIMIT,
         )
-        if len(cases) > 10:
-            raise ValueError(f"Human review component limit exceeded: {len(cases)} > 10")
-        _atomic_json(paths.review_cases, {"schemaVersion": 1, "runId": run_id, "cases": cases})
+        quality_flags = [
+            "REVIEW_BUDGET_EXCEEDED"
+        ] if review_report.budget_exceeded else []
+        workflow_status = "WAITING_FOR_REVIEW" if cases else "COMPLETED"
+        _atomic_json(paths.review_cases, {
+            "schemaVersion": 2,
+            "runId": run_id,
+            "generatedAt": _utc_now(),
+            "status": workflow_status,
+            "qualityFlags": quality_flags,
+            "reviewBudget": {
+                "target": REVIEW_TARGET,
+                "limit": REVIEW_LIMIT,
+                "actual": len(cases),
+                "excess": review_report.excess_count,
+                "budgetExceeded": review_report.budget_exceeded,
+            },
+            "cases": cases,
+        })
         if not paths.review_decisions.exists():
             _atomic_json(paths.review_decisions, {"schemaVersion": 1, "runId": run_id, "decisions": []})
         output = formal_output_paths(project)
@@ -1507,6 +1416,8 @@ def publish_project(
         if shadow:
             summary = {
                 "review": asdict(review_report),
+                "status": workflow_status,
+                "qualityFlags": quality_flags,
                 "assets": {key: len(value) for key, value in bundle.cumulative.items()},
                 "episodes": len(bundle.episode_results),
                 "pending": len(bundle.pending_records),
@@ -1523,6 +1434,8 @@ def publish_project(
         written = write_formal_publication(project, bundle)
         summary = {
             "review": asdict(review_report),
+            "status": workflow_status,
+            "qualityFlags": quality_flags,
             "assets": {key: len(value) for key, value in bundle.cumulative.items()},
             "episodes": len(bundle.episode_results),
             "pending": len(bundle.pending_records),
@@ -1589,7 +1502,7 @@ def republish_review_decisions(
                 for option in case.get("options", []) if isinstance(option, dict)
             }
             choice = review_decisions[case_id]
-            if choice == "defer" or choice not in allowed:
+            if choice not in allowed:
                 raise ValueError(f"Review case is not finalizable: {case_id}:{choice}")
         output = formal_output_paths(project)
         bundle = build_formal_publication(
@@ -1601,15 +1514,32 @@ def republish_review_decisions(
             review_decisions=review_decisions,
             previous_history=_safe_json_file(output.asset_id_history),
         )
-        if bundle.pending_records:
-            raise ValueError("Finalized review projection still contains pending cases")
+        deferred_count = sum(choice == "defer" for choice in review_decisions.values())
+        if len(bundle.pending_records) != deferred_count:
+            raise ValueError(
+                "Finalized review projection contains records not explicitly kept unresolved"
+            )
         written = write_formal_publication(project, bundle)
         summary = {
             "appliedCount": len(review_decisions),
             "renumberedCount": sum(len(value) for value in bundle.cumulative.values()),
             "assets": {key: len(value) for key, value in bundle.cumulative.items()},
             "formalRoot": str(written.root),
+            "deferredCount": deferred_count,
+            "status": "COMPLETED",
+            "qualityFlags": (["UNRESOLVED_ASSETS_WITHHELD"] if deferred_count else []),
         }
+        if isinstance(case_document, dict):
+            _atomic_json(paths.review_cases, {
+                **case_document,
+                "status": "COMPLETED",
+                "finalizedAt": _utc_now(),
+                "deferredCount": deferred_count,
+                "qualityFlags": sorted(set([
+                    *case_document.get("qualityFlags", []),
+                    *summary["qualityFlags"],
+                ])),
+            })
         _checkpoint(store, run_id, "review-finalized", summary)
         write_formal_projection(project, run, summary["assets"])
         return {"ok": True, "runId": run_id, "finalized": True, **summary}
@@ -1623,7 +1553,7 @@ def engine_status(
     skills_root: str | Path | None = None,
     current_opener: CurrentOpener | None = None,
 ) -> dict[str, Any]:
-    _, _, run, _, store = _acquire_current(
+    _, _, run, paths, store = _acquire_current(
         project_root, skills_root=skills_root, current_opener=current_opener,
     )
     try:
@@ -1658,9 +1588,100 @@ def engine_status(
                 [run["runId"]],
             ).fetchall()
         }
+        attribution = _safe_json_file(paths.run_root / "identity-input-attribution.json") or {}
+        review_document = _safe_json_file(paths.review_cases) or {}
+        review_decisions_document = _safe_json_file(paths.review_decisions) or {}
+        review_budget = review_document.get("reviewBudget", {})
+        workflow_status = (
+            str(review_document.get("status"))
+            if review_document.get("status") in {"WAITING_FOR_REVIEW", "COMPLETED"}
+            else "RUNNING"
+        )
+        review_started_at = review_document.get("generatedAt")
+        review_finished_at = review_document.get("finalizedAt")
+        human_elapsed_seconds = 0.0
+        if isinstance(review_started_at, str):
+            decision_times = [
+                row.get("resolvedAt")
+                for row in review_decisions_document.get("decisions", [])
+                if isinstance(row, dict) and isinstance(row.get("resolvedAt"), str)
+            ]
+            end_value = review_finished_at or (max(decision_times) if decision_times else None)
+            if isinstance(end_value, str):
+                try:
+                    human_elapsed_seconds = max(0.0, (
+                        datetime.fromisoformat(end_value.replace("Z", "+00:00"))
+                        - datetime.fromisoformat(review_started_at.replace("Z", "+00:00"))
+                    ).total_seconds())
+                except ValueError:
+                    human_elapsed_seconds = 0.0
+        automatic_elapsed_seconds = 0.0
+        automatic_end_at = review_started_at or _utc_now()
+        try:
+            automatic_elapsed_seconds = max(0.0, (
+                datetime.fromisoformat(str(automatic_end_at).replace("Z", "+00:00"))
+                - datetime.fromisoformat(str(run["createdAt"]).replace("Z", "+00:00"))
+            ).total_seconds())
+        except (KeyError, ValueError):
+            automatic_elapsed_seconds = 0.0
+        identity_attempts = store.connection.execute(
+            "SELECT state, count(*) FROM agent_receipt_attempts "
+            "WHERE run_id = ? AND stage = 'identity' GROUP BY state",
+            [run["runId"]],
+        ).fetchall()
+        identity_attempt_counts = {
+            str(state): int(count) for state, count in identity_attempts
+        }
+        identity_failed = int(store.connection.execute(
+            """
+            SELECT count(*) FROM (
+              SELECT state, row_number() OVER (
+                PARTITION BY item_id, attempt_group_id
+                ORDER BY repair_ordinal DESC
+              ) AS ordinal
+              FROM agent_receipt_attempts
+              WHERE run_id = ? AND stage = 'identity'
+            ) WHERE ordinal = 1 AND state = 'rejected'
+            """,
+            [run["runId"]],
+        ).fetchone()[0])
+        identity_cache_reused = sum(
+            bool((json.loads(raw) if isinstance(raw, str) else (raw or {})).get("cacheReused"))
+            for (raw,) in store.connection.execute(
+                "SELECT details FROM stage_events WHERE run_id = ? AND stage = 'identity'",
+                [run["runId"]],
+            ).fetchall()
+        )
         return {
             "ok": True, "runId": run["runId"], "stages": stages,
             "checkpoints": checkpoints, "timings": timings,
+            "status": workflow_status,
+            "automaticElapsedSeconds": automatic_elapsed_seconds,
+            "qualityFlags": list(review_document.get("qualityFlags", [])),
+            "identity": {
+                "pairTotal": int(attribution.get("pairs", {}).get("total", 0)),
+                "supernodeCount": int(attribution.get("components", {}).get("supernodeCount", 0)),
+                "localPairSeconds": float(attribution.get("pairs", {}).get("localSeconds", 0)),
+                "ambiguousDecisionCount": int(attribution.get("decisions", {}).get("supernodePairCount", 0)),
+                "agentNewCalls": int(identity_attempt_counts.get("accepted", 0)),
+                "cacheReused": identity_cache_reused,
+                "targetedEvidence": int(store.connection.execute(
+                    "SELECT count(*) FROM stage_items WHERE run_id = ? AND stage = 'identity' "
+                    "AND item_id LIKE '%:E1'", [run["runId"]],
+                ).fetchone()[0]),
+                "failed": identity_failed,
+                "validationRejected": int(identity_attempt_counts.get("rejected", 0)),
+                "promptBytes": attribution.get("decisions", {}).get("promptBytes", {}),
+                "agentSeconds": float(timings.get("identity", {}).get("agentSeconds", 0)),
+            },
+            "review": {
+                "target": int(review_budget.get("target", REVIEW_TARGET)),
+                "limit": int(review_budget.get("limit", REVIEW_LIMIT)),
+                "actual": int(review_budget.get("actual", 0)),
+                "excess": int(review_budget.get("excess", 0)),
+                "budgetExceeded": bool(review_budget.get("budgetExceeded", False)),
+                "humanElapsedSeconds": human_elapsed_seconds,
+            },
             "observationInputViewVersion": run["observationInputViewVersion"],
             "observationWireVersion": run["observationWireVersion"],
             "clauseEvidenceVersion": run["clauseEvidenceVersion"],

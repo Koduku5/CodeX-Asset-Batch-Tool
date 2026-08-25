@@ -2,9 +2,11 @@ import { lstat, readFile, realpath } from 'node:fs/promises';
 import { relative, resolve } from 'node:path';
 
 import {
+  acquirePipelineLock,
   acquireProjectExecutionLease,
   classifyProjectExecutionLease,
   normalizeProjectExecutionLease,
+  releasePipelineLock,
   releaseProjectExecutionLease,
   renewProjectExecutionLease,
   runWithProjectExecutionContext
@@ -26,6 +28,16 @@ import {
 import { resolveProjectScreenplayRoot } from './project-storage/layout.mjs';
 import { migrateProjectStorageLayout } from './project-storage/project-layout-migration.mjs';
 import { screenplayStoragePaths } from '../../engine/scripts/lib/project-storage-layout.mjs';
+import { getImageRevisionPaths } from '../../engine/scripts/lib/image-revision/paths.mjs';
+import {
+  makeEmptyImageRevisionQueue,
+  validateImageRevisionQueue
+} from '../../engine/scripts/lib/image-revision/queue-contracts.mjs';
+import {
+  makeEmptyImageRevisionProgress,
+  validateImageRevisionProgress
+} from '../../engine/scripts/lib/image-revision/progress-contracts.mjs';
+import { validateSupervisorStore } from './gallery/revision-supervisor-state.mjs';
 const MAX_STATE_BYTES = 16 * 1024 * 1024;
 const MAX_LOCK_BYTES = 64 * 1024;
 const ACTION_PHASE = Object.freeze({
@@ -39,6 +51,7 @@ const ACTION_PHASE = Object.freeze({
   'run-asset-visual-specs-stage': 'asset-visual-specs', 'run-excel-stage': 'excel'
 });
 const API_BATCH_OPERATIONS = new Set(['generate', 'directory_redraw']);
+const DERIVATION_OPERATIONS = new Set(['derivation', 'derivation_revision']);
 
 const busy = (message = '该项目已有任务或出图会话正在运行') => {
   throw new PipelineTaskRunnerError('PROJECT_TASK_BUSY', message, { status: 409 });
@@ -90,6 +103,62 @@ const cacheForProject = async (
   await migrateProjectLayout(projectRoot);
   const cacheDir = await resolveContainedCache();
   return { projectRoot, cacheDir };
+};
+
+const optionalProjectJson = async (projectRoot, target, label, maxBytes = MAX_STATE_BYTES) => {
+  const containment = relative(projectRoot, target);
+  if (!containment || escapesRoot(containment)) {
+    throw new PipelineTaskRunnerError('PROJECT_STATE_UNSAFE', `${label}越出项目根`, { status: 409 });
+  }
+  let info;
+  try { info = await lstat(target); } catch (error) {
+    if (error?.code === 'ENOENT') return null;
+    throw error;
+  }
+  if (!info.isFile() || info.isSymbolicLink() || info.size < 1 || info.size > maxBytes) {
+    throw new PipelineTaskRunnerError('PROJECT_STATE_UNSAFE', `${label}不是安全 JSON 文件`, { status: 409 });
+  }
+  const canonical = await realpath(target);
+  if (escapesRoot(relative(projectRoot, canonical))) {
+    throw new PipelineTaskRunnerError('PROJECT_STATE_UNSAFE', `${label}越出项目根`, { status: 409 });
+  }
+  try { return JSON.parse(await readFile(canonical, 'utf8')); } catch {
+    throw new PipelineTaskRunnerError('PROJECT_STATE_INVALID', `${label}不是有效 JSON`, { status: 409 });
+  }
+};
+
+const galleryActivityKinds = async (projectRoot) => {
+  const paths = getImageRevisionPaths(projectRoot);
+  const supervisorPath = resolve(paths.revisionCacheDir, 'supervisor.json');
+  const [rawQueue, rawProgress, rawSupervisor] = await Promise.all([
+    optionalProjectJson(projectRoot, paths.queuePath, '图库队列'),
+    optionalProjectJson(projectRoot, paths.progressPath, '图库进度'),
+    optionalProjectJson(projectRoot, supervisorPath, '图库调度状态')
+  ]);
+  if (!rawQueue && !rawProgress && !rawSupervisor) return new Set();
+  const queue = validateImageRevisionQueue(rawQueue ?? makeEmptyImageRevisionQueue());
+  const progress = validateImageRevisionProgress(rawProgress ?? makeEmptyImageRevisionProgress());
+  const supervisor = rawSupervisor ? validateSupervisorStore(rawSupervisor) : null;
+  const activeBatchIds = new Set(Object.values(progress.items)
+    .filter((state) => ['claim_pending', 'generating'].includes(state?.status))
+    .map((state) => state.batchId));
+  for (const [batchId, record] of Object.entries(supervisor?.batches ?? {})) {
+    if (['dispatched', 'active'].includes(record.status)) activeBatchIds.add(batchId);
+  }
+  const result = new Set();
+  for (const batchId of activeBatchIds) {
+    const items = queue.items.filter((item) => item.batchId === batchId);
+    if (!items.length) throw new PipelineTaskRunnerError(
+      'PROJECT_STATE_INVALID', '图库活动批次不属于当前队列', { status: 409 }
+    );
+    const derivation = items.every((item) => DERIVATION_OPERATIONS.has(item.operation));
+    const revision = items.every((item) => !DERIVATION_OPERATIONS.has(item.operation));
+    if (!derivation && !revision) throw new PipelineTaskRunnerError(
+      'PROJECT_STATE_INVALID', '图库活动批次混用了返修与衍生任务', { status: 409 }
+    );
+    result.add(derivation ? 'derivation' : 'revision');
+  }
+  return result;
 };
 
 export function createProjectExecutionCoordinator({
@@ -158,6 +227,11 @@ export function createProjectExecutionCoordinator({
     );
     const storage = screenplayStoragePaths(cacheDir);
     const blockerRequest = { owner, action, apiBatchOperation };
+    const galleryKinds = await galleryActivityKinds(projectRoot);
+    const galleryCompatible = galleryKinds.size === 0
+      || (owner === 'builtin-imagegen' && [...galleryKinds].every((kind) => kind === 'derivation'))
+      || (owner === 'server-operation' && action === 'dispatch-gallery-revision');
+    if (!galleryCompatible) busy('项目存在不兼容的图库任务，当前操作已保留等待');
     const existingValue = await directJson(cacheDir, storage.executionLock, {
       maxBytes: MAX_LOCK_BYTES
     });
@@ -258,6 +332,97 @@ export function createProjectExecutionCoordinator({
     });
   };
 
+  const canDispatchGalleryDerivation = async (projectId) => {
+    const { projectRoot, cacheDir } = await cacheForProject(
+      projectId,
+      resolveProjectRoot,
+      resolveProjectCache,
+      migrateProjectLayout
+    );
+    const storage = screenplayStoragePaths(cacheDir);
+    const [existingValue, transaction] = await Promise.all([
+      directJson(cacheDir, storage.executionLock, { maxBytes: MAX_LOCK_BYTES }),
+      directJson(cacheDir, storage.transactionJournal, { maxBytes: MAX_STATE_BYTES })
+    ]);
+    if (transaction) return false;
+    if (existingValue) {
+      let existing;
+      try { existing = normalizeProjectExecutionLease(existingValue); } catch { return false; }
+      const classification = await classifyProjectExecutionLease(existing, { nowMs: now().getTime() });
+      if (classification === 'active' && existing.owner !== 'builtin-imagegen') return false;
+    }
+    return !(await inspectBlockers(projectRoot, cacheDir, {
+      owner: 'server-operation',
+      action: 'dispatch-gallery-derivation',
+      apiBatchOperation: null
+    }));
+  };
+
+  const withGalleryDerivationAdmission = async (projectId, operation) => {
+    if (typeof operation !== 'function') throw new TypeError('operation must be a function');
+    const { cacheDir } = await cacheForProject(
+      projectId,
+      resolveProjectRoot,
+      resolveProjectCache,
+      migrateProjectLayout
+    );
+    const storage = screenplayStoragePaths(cacheDir);
+    let guard;
+    let admissionExecution = null;
+    try {
+      const admissionExecutionValue = await directJson(cacheDir, storage.executionLock, {
+        maxBytes: MAX_LOCK_BYTES
+      });
+      if (admissionExecutionValue) {
+        try { admissionExecution = normalizeProjectExecutionLease(admissionExecutionValue); } catch {
+          busy('项目执行租约无效，衍生任务已保留等待');
+        }
+        if (await classifyProjectExecutionLease(admissionExecution, { nowMs: now().getTime() }) === 'active'
+          && admissionExecution.owner !== 'builtin-imagegen') busy();
+      }
+      guard = await acquirePipelineLock(storage.operationLock, {
+        kind: 'gallery_derivation_dispatch',
+        key: projectId,
+        ...(admissionExecution ? { executionId: admissionExecution.executionId } : {}),
+        leaseMode: 'transient'
+      });
+      const [mainLock, progress, executionValue, transaction] = await Promise.all([
+        directJson(cacheDir, storage.pipelineLock, { maxBytes: MAX_LOCK_BYTES }),
+        directJson(cacheDir, storage.imageProgress),
+        directJson(cacheDir, storage.executionLock, { maxBytes: MAX_LOCK_BYTES }),
+        directJson(cacheDir, storage.transactionJournal, { maxBytes: MAX_STATE_BYTES })
+      ]);
+      if (transaction) busy('项目存在未完成事务，衍生任务已保留等待');
+      if (executionValue) {
+        let execution;
+        try { execution = normalizeProjectExecutionLease(executionValue); } catch {
+          busy('项目执行租约无效，衍生任务已保留等待');
+        }
+        if (await classifyProjectExecutionLease(execution, { nowMs: now().getTime() }) === 'active'
+          && execution.owner !== 'builtin-imagegen') busy();
+        if (admissionExecution && execution.executionId !== admissionExecution.executionId) {
+          busy('项目执行租约在衍生登记期间发生变化，请重试');
+        }
+      }
+      if (await projectExecutionBlocked({
+        mainLock,
+        operationLock: null,
+        progress,
+        request: {
+          owner: 'server-operation',
+          action: 'dispatch-gallery-derivation',
+          apiBatchOperation: null
+        }
+      })) busy();
+      return await operation();
+    } finally {
+      if (guard) await releasePipelineLock(storage.operationLock, {
+        token: guard.token,
+        ...(admissionExecution ? { executionId: admissionExecution.executionId } : {})
+      });
+    }
+  };
+
   const runServerOperation = async (projectId, operation, claimInput) => {
     const context = await claim({ projectId, owner: 'server-operation', state: 'running', ...claimInput });
     try { return await runWithProjectExecutionContext(context, operation); }
@@ -266,10 +431,15 @@ export function createProjectExecutionCoordinator({
 
   const withProjectExecution = (projectId, operation, operationMetadata = {}) => {
     const externalRegistration = operationMetadata?.action === 'register-external-asset-workbook';
+    const galleryRevisionDispatch = operationMetadata?.action === 'dispatch-gallery-revision';
     return runServerOperation(projectId, operation, {
       phase: 'operation',
-      label: externalRegistration ? '注册外部资产表' : '项目维护操作',
-      action: externalRegistration ? 'register-external-asset-workbook' : null
+      label: externalRegistration
+        ? '注册外部资产表'
+        : galleryRevisionDispatch ? '登记图库返修任务' : '项目维护操作',
+      action: externalRegistration
+        ? 'register-external-asset-workbook'
+        : galleryRevisionDispatch ? 'dispatch-gallery-revision' : null
     });
   };
 
@@ -286,7 +456,8 @@ export function createProjectExecutionCoordinator({
   };
 
   return Object.freeze({
-    acquirePipelineTask, beginBuiltinImagegen, isProjectBusy, release, renew,
+    acquirePipelineTask, beginBuiltinImagegen, isProjectBusy,
+    canDispatchGalleryDerivation, withGalleryDerivationAdmission, release, renew,
     withProjectExecution, withProjectDeletion, withApiBatchExecution
   });
 }

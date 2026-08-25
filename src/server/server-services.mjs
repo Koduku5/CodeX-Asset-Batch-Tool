@@ -279,8 +279,18 @@ export const createServerServices = (options = {}) => {
   const galleryRevisionSupervisor = softwareWorkspace ? createGalleryRevisionSupervisor({
     resolveProjectRoot,
     withProjectIdle: taskRunner.withProjectIdle,
+    withDerivationAdmission: async (projectId, operation) => {
+      if (taskRunner.hasActiveTask(projectId)) {
+        const error = new Error('该项目已有流水线任务正在运行');
+        error.code = 'PROJECT_TASK_BUSY';
+        throw error;
+      }
+      return projectExecutionCoordinator.withGalleryDerivationAdmission(projectId, operation);
+    },
     hasActiveTask: async (projectId) => taskRunner.hasActiveTask(projectId)
       || await projectExecutionCoordinator.isProjectBusy(projectId),
+    canDispatchDerivation: async (projectId) => !taskRunner.hasActiveTask(projectId)
+      && await projectExecutionCoordinator.canDispatchGalleryDerivation(projectId),
     galleryConcurrency: options.galleryConcurrency ?? 3,
     getGalleryConcurrency: galleryImagegenPoolConfigStore.getConfiguredConcurrency
   }) : null;

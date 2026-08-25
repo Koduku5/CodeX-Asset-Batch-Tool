@@ -120,5 +120,5 @@ test('gallery revision handoff records persistent recovery in the private ticket
   assert.equal(ticket.workKind, 'gallery-derivation');
   assert.equal(ticket.dispatcherTitle, '雾都档案衍生项目调度会话');
   assert.equal(ticket.resume, true);
-  assert.equal(ticket.concurrency, 4);
+  assert.equal(ticket.concurrency, 2);
 });

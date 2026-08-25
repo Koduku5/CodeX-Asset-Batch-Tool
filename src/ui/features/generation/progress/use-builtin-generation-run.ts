@@ -44,7 +44,10 @@ export function useBuiltinGenerationRun({ projectId }: { projectId: string | nul
   }, [projectId, refresh])
 
   const phase = String(status?.phase ?? "idle")
-  const active = !["idle", "paused", "completed", "cancelled", "attention-required"].includes(phase)
+  const recoveryState = String(status?.recovery?.state ?? "idle")
+  const activeRecovery = ["pending", "recovering", "retry_wait"].includes(recoveryState)
+  const active = activeRecovery
+    || !["idle", "paused", "completed", "cancelled", "attention-required"].includes(phase)
   React.useEffect(() => {
     if (!projectId) return
     let stopped = false

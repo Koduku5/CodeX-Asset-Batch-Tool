@@ -13,12 +13,35 @@ class ReviewCaseReport:
     identity_count: int
     visual_count: int
     production_count: int
+    target: int
+    limit: int
+    budget_exceeded: bool
+    excess_count: int
 
 
 _DOMAIN_CATEGORY = {
     "character": "characters", "creature": "creatures", "extra": "extras",
     "scene": "scenes", "prop": "props",
 }
+
+
+def review_budget_summary(
+    case_count: int,
+    *,
+    target: int = 10,
+    limit: int = 20,
+) -> dict[str, Any]:
+    if case_count < 0 or target < 0 or limit < target:
+        raise ValueError("Human review budget is invalid")
+    return {
+        "target": target,
+        "limit": limit,
+        "actual": case_count,
+        "excess": max(0, case_count - limit),
+        "budgetExceeded": case_count > limit,
+        "status": "WAITING_FOR_REVIEW" if case_count else "COMPLETED",
+        "qualityFlags": ["REVIEW_BUDGET_EXCEEDED"] if case_count > limit else [],
+    }
 
 
 def _json(value: object, fallback: Any) -> Any:
@@ -79,6 +102,11 @@ def _subject_participants(store: EvidenceStore, subject_ids: Iterable[object]) -
             "aliases": _unique(row[3] or []),
             "episodes": sorted({int(value[0]) for value in appearance_rows} or {int(row[4])}),
             "presenceModes": _unique(value[1] for value in appearance_rows),
+            "visibilityClass": (
+                "visual_candidate"
+                if any(value[1] in {"direct", "clear_media"} for value in appearance_rows)
+                else "reference_only"
+            ),
             "visualFacts": _unique(fact for value in appearance_rows for fact in (value[2] or [])),
             "evidenceBlockIds": _unique(
                 block_id for value in appearance_rows for block_id in (value[3] or [])
@@ -159,7 +187,10 @@ def _identity_cases(store: EvidenceStore, *, entity_run_id: str) -> list[dict[st
         pairs = _json(raw_pairs, [])
         subject_ids = sorted({
             str(member_id) for pair in pairs if isinstance(pair, dict)
-            for member_id in (pair.get("leftId"), pair.get("rightId")) if member_id
+            for member_id in (
+                pair.get("leftId"), pair.get("rightId"),
+                *pair.get("memberIds", []), *pair.get("affectedMemberIds", []),
+            ) if member_id
         })
         participants = _subject_participants(store, subject_ids)
         evidence_ids = _unique(
@@ -180,6 +211,35 @@ def _identity_cases(store: EvidenceStore, *, entity_run_id: str) -> list[dict[st
             else "地点或空间" if domains == {"place"}
             else "对象"
         )
+        alternatives_by_id = {
+            str(alternative.get("caseOptionId")): alternative
+            for pair in pairs if isinstance(pair, dict)
+            for alternative in pair.get("partitionAlternatives", [])
+            if isinstance(alternative, dict) and alternative.get("caseOptionId")
+        }
+        partition_alternatives = list(alternatives_by_id.values())[:3]
+        options = [{
+            "caseOptionId": str(alternative["caseOptionId"]),
+            "label": str(alternative.get("label") or "选择该分区"),
+            "resultPreview": (
+                f"采用经 CP-SAT 验证的 {len(alternative.get('partition', []))} 组分区；"
+                f"影响 {int(alternative.get('productionImpact', {}).get('affectedVisualMemberCount', 0))} 个可视成员。"
+            ),
+            "partition": alternative.get("partition", []),
+            "productionImpact": alternative.get("productionImpact", {}),
+            "objectiveDelta": alternative.get("objectiveDelta", 0),
+        } for alternative in partition_alternatives]
+        if not options:
+            options = [
+                {"caseOptionId": "same", "label": f"是同一个{identity_word}",
+                 "resultPreview": "合并为一个实体；称呼、出现和逐集引用统一，不同外观仍可保留为不同形态。"},
+                {"caseOptionId": "different", "label": f"不是同一个{identity_word}",
+                 "resultPreview": "保持为不同实体，各自保留出现、形态和制作资产。"},
+            ]
+        options.append({
+            "caseOptionId": "defer", "label": "证据不足，暂不定稿",
+            "resultPreview": "相关实体及依赖资产继续暂存，不能进入视觉设定、Excel 或出图。",
+        })
         result.append({
             "reviewCaseId": f"review:identity:{component_id}", "kind": "identity", "status": "pending",
             "question": f"这些跨集出现和称呼，指的是同一个{identity_word}吗？",
@@ -193,14 +253,18 @@ def _identity_cases(store: EvidenceStore, *, entity_run_id: str) -> list[dict[st
                 "系统当前把参与对象归为同一实体。" if len(current_entities) == 1
                 else f"系统当前把参与对象分为 {len(current_entities)} 个实体。"
             ),
-            "options": [
-                {"caseOptionId": "same", "label": f"是同一个{identity_word}",
-                 "resultPreview": "合并为一个实体；称呼、出现和逐集引用统一，不同外观仍可保留为不同形态。"},
-                {"caseOptionId": "different", "label": f"不是同一个{identity_word}",
-                 "resultPreview": "保持为不同实体，各自保留出现、形态和制作资产。"},
-                {"caseOptionId": "defer", "label": "证据不足，暂不定稿",
-                 "resultPreview": "相关实体及依赖资产继续暂存，不能进入视觉设定、Excel 或出图。"},
-            ],
+            "affectedMemberIds": subject_ids,
+            "actualVisualMemberIds": sorted({
+                member_id for pair in pairs if isinstance(pair, dict)
+                for member_id in pair.get("visualMemberIds", [])
+            }),
+            "minimumEvidencePath": [{
+                "leftId": str(pair.get("leftId", "")),
+                "rightId": str(pair.get("rightId", "")),
+                "evidenceBlockIds": list(pair.get("evidenceBlockIds", [])),
+            } for pair in pairs if isinstance(pair, dict)],
+            "partitionAlternatives": partition_alternatives,
+            "options": options,
             "unresolved": pairs,
         })
     return result
@@ -290,15 +354,45 @@ def _production_cases(
 def build_review_cases(
     store: EvidenceStore, *, entity_run_id: str, form_run_id: str,
     engine_run_id: str | None = None,
+    review_target: int = 10,
+    review_limit: int = 20,
 ) -> tuple[list[dict[str, Any]], ReviewCaseReport]:
-    """Build one customer-facing decision card per ambiguous component."""
+    """Build every real decision; a quality budget never truncates the queue."""
+    if review_target < 0 or review_limit < review_target:
+        raise ValueError("Human review budget is invalid")
     identity = _identity_cases(store, entity_run_id=entity_run_id)
     visual = _visual_cases(store, entity_run_id=entity_run_id, form_run_id=form_run_id)
     production = _production_cases(
         store, engine_run_id=engine_run_id, entity_run_id=entity_run_id,
     )
     cases = [*identity, *visual, *production]
+    kind_priority = {"identity": 0, "production": 1, "visual": 2}
+    for case in cases:
+        visual_count = sum(
+            participant.get("visibilityClass") == "visual_candidate"
+            for participant in case.get("participants", [])
+        )
+        case["productionImpact"] = {
+            "visualParticipantCount": visual_count,
+            "changesAssetSet": bool(visual_count or case.get("kind") != "identity"),
+            "affectedMemberCount": len(case.get("participants", [])),
+        }
+    cases.sort(key=lambda case: (
+        -int(case["productionImpact"]["changesAssetSet"]),
+        -int(case["productionImpact"]["visualParticipantCount"]),
+        kind_priority.get(str(case.get("kind")), 99),
+        str(case.get("reviewCaseId")),
+    ))
+    budget = review_budget_summary(
+        len(cases), target=review_target, limit=review_limit,
+    )
     return cases, ReviewCaseReport(
         case_count=len(cases), identity_count=len(identity),
         visual_count=len(visual), production_count=len(production),
+        target=review_target, limit=review_limit,
+        budget_exceeded=bool(budget["budgetExceeded"]),
+        excess_count=int(budget["excess"]),
     )
+
+
+__all__ = ["ReviewCaseReport", "build_review_cases", "review_budget_summary"]

@@ -101,11 +101,21 @@ export const loadDefaultCodex = async () => {
 };
 
 export const classifyRuntimeError = (error) => {
-  if (error instanceof CodexAgentWorkerError) return error;
+  const message = String(error?.message || 'Codex Agent 运行失败');
+  const inputCapacityExceeded = /(?:context[ _-]?(?:length|window).{0,48}(?:exceed|limit|large)|(?:input|prompt).{0,48}(?:exceed|too long|maximum|limit)|(?:maximum|max).{0,32}(?:input|context|tokens?)|too many tokens?|token limit|上下文.{0,24}(?:超|过长|上限)|输入.{0,24}(?:超|过长|上限))/iu;
+  if (error instanceof CodexAgentWorkerError && (
+    error.code !== 'CODEX_AGENT_FAILED' || !inputCapacityExceeded.test(message)
+  )) return error;
+  if (inputCapacityExceeded.test(message)) {
+    return workerError(
+      'CODEX_INPUT_CAPACITY_EXCEEDED',
+      'Codex 输入超过模型上下文容量；请检查输入归因与投影上限，技术容量错误不会转成人工审核',
+      error
+    );
+  }
   if (error instanceof PromptBranchClassificationError) {
     return workerError(error.code, error.message, error);
   }
-  const message = String(error?.message || 'Codex Agent 运行失败');
   if (/auth|log[ -]?in|sign[ -]?in|unauthori[sz]ed|forbidden|\b401\b|\b403\b/iu.test(message)) {
     return workerError('CODEX_AUTH_UNAVAILABLE', 'Codex 尚未登录或认证不可用', error);
   }

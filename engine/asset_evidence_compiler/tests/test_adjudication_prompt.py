@@ -115,14 +115,39 @@ class AdjudicationPromptTest(unittest.TestCase):
         )
         self.assertEqual(len(view["ambiguousEdges"]), 1)
         self.assertEqual(
-            view["relatedCandidatePairs"],
-            [[component["memberIds"][0], component["memberIds"][-1]]],
+            [member["evidenceBlockIds"] for member in view["members"]],
+            [[f"B-{member_id}"] for member_id in component["memberIds"]],
         )
-        self.assertEqual(view["members"], component["members"])
-        self.assertEqual(view["retrievedEvidence"], component["retrievedEvidence"])
+        self.assertEqual(
+            view["retrievedEvidence"],
+            [{"blockId": "B-extra", "matchedTerms": []}],
+        )
+        self.assertEqual(
+            {row["blockId"] for row in view["evidenceCatalog"]},
+            {f"B-{member_id}" for member_id in component["memberIds"]} | {"B-extra"},
+        )
         self.assertNotIn('"AUTO_SAME"', prompt)
         self.assertNotIn('"hardConstraints"', prompt)
+        self.assertNotIn("relatedCandidatePairs", prompt)
+        self.assertNotIn("RELATED_ONLY", prompt)
         self.assertLess(len(prompt), 30_000)
+
+    def test_shared_source_block_is_serialized_once_in_the_evidence_catalog(self) -> None:
+        component = _component(3)
+        shared = {"blockId": "B-shared", "rawText": "同一段剧本文字"}
+        component["members"][0]["evidence"] = [shared]
+        component["members"][1]["evidence"] = [shared]
+        view = build_adjudication_prompt_view(component)
+
+        self.assertEqual(
+            [member["evidenceBlockIds"] for member in view["members"][:2]],
+            [["B-shared"], ["B-shared"]],
+        )
+        self.assertEqual(
+            [row for row in view["evidenceCatalog"] if row["blockId"] == "B-shared"],
+            [shared],
+        )
+        self.assertEqual(build_adjudication_prompt(component).count("同一段剧本文字"), 1)
 
     def test_pending_identity_payload_is_migrated_once_and_committed_item_is_untouched(self) -> None:
         with tempfile.TemporaryDirectory(dir=Path.cwd()) as temporary:

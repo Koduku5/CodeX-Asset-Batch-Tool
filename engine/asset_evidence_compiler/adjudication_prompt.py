@@ -73,6 +73,76 @@ def _must_link_groups(
     )
 
 
+def _prompt_evidence_projection(
+    members: list[Any],
+    retrieved_evidence: list[Any],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    """Deduplicate screenplay text without weakening the evidence contract.
+
+    The same source block often supports many members in one identity component.
+    Repeating its raw text in every member dossier is pure context growth.  The
+    Agent receives one catalog entry per block while every member/retrieval row
+    retains its exact block reference.  The authoritative component payload is
+    deliberately left unchanged for local validation and materialization.
+    """
+
+    catalog: dict[str, dict[str, Any]] = {}
+
+    def add_evidence(value: Any) -> str:
+        if not isinstance(value, dict):
+            raise ValueError("Identity component evidence is invalid")
+        block_id = value.get("blockId")
+        raw_text = value.get("rawText")
+        if not isinstance(block_id, str) or not block_id:
+            raise ValueError("Identity component evidence blockId is invalid")
+        if not isinstance(raw_text, str):
+            raise ValueError("Identity component evidence rawText is invalid")
+        row = {
+            key: value[key]
+            for key in ("blockId", "blockType", "speaker", "rawText")
+            if key in value
+        }
+        existing = catalog.get(block_id)
+        if existing is not None and existing.get("rawText") != raw_text:
+            raise ValueError(f"Identity component evidence blockId has conflicting text: {block_id}")
+        if existing is None:
+            catalog[block_id] = row
+        else:
+            for key, item in row.items():
+                existing.setdefault(key, item)
+        return block_id
+
+    projected_members: list[dict[str, Any]] = []
+    for member in members:
+        if not isinstance(member, dict):
+            raise ValueError("Identity component member is invalid")
+        evidence = member.get("evidence")
+        if not isinstance(evidence, list):
+            raise ValueError("Identity component member evidence is invalid")
+        projected_members.append({
+            **{key: value for key, value in member.items() if key != "evidence"},
+            "evidenceBlockIds": sorted({add_evidence(value) for value in evidence}),
+        })
+
+    retrieved_refs: list[dict[str, Any]] = []
+    for value in retrieved_evidence:
+        block_id = add_evidence(value)
+        matched_terms = value.get("matchedTerms", []) if isinstance(value, dict) else []
+        if not isinstance(matched_terms, list) or any(
+            not isinstance(term, str) for term in matched_terms
+        ):
+            raise ValueError("Identity retrieved evidence matchedTerms is invalid")
+        retrieved_refs.append({
+            "blockId": block_id,
+            "matchedTerms": sorted(set(matched_terms)),
+        })
+    return (
+        projected_members,
+        sorted(catalog.values(), key=lambda value: value["blockId"]),
+        sorted(retrieved_refs, key=lambda value: value["blockId"]),
+    )
+
+
 def build_adjudication_prompt_view(component: dict[str, Any]) -> dict[str, Any]:
     """Build the compact Agent view while retaining the full local payload.
 
@@ -89,6 +159,13 @@ def build_adjudication_prompt_view(component: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("Identity component hardConstraints are invalid")
     if not isinstance(edges, list) or not all(isinstance(value, dict) for value in edges):
         raise ValueError("Identity component scoredEdges are invalid")
+    members = component.get("members", [])
+    retrieved_evidence = component.get("retrievedEvidence", [])
+    if not isinstance(members, list) or not isinstance(retrieved_evidence, list):
+        raise ValueError("Identity component evidence projection is invalid")
+    prompt_members, evidence_catalog, retrieved_refs = _prompt_evidence_projection(
+        members, retrieved_evidence,
+    )
 
     member_set = set(member_ids)
     cannot_link_pairs: list[list[str]] = []
@@ -102,7 +179,6 @@ def build_adjudication_prompt_view(component: dict[str, Any]) -> dict[str, Any]:
         cannot_link_pairs.append(sorted((left_id, right_id)))
 
     ambiguous_edges: list[list[Any]] = []
-    related_pairs: list[list[str]] = []
     for edge in edges:
         state = edge.get("terminalState")
         if state == "AUTO_SAME":
@@ -112,7 +188,9 @@ def build_adjudication_prompt_view(component: dict[str, Any]) -> dict[str, Any]:
         if left_id not in member_set or right_id not in member_set:
             raise ValueError("Identity component scored edge references an unknown member")
         if state == "RELATED_ONLY":
-            related_pairs.append(sorted((left_id, right_id)))
+            # RELATED_ONLY is already a settled non-identity decision.  It is
+            # persisted after partitioning and must not consume the identity
+            # adjudicator's context window inside a mixed component.
             continue
         if state != "AMBIGUOUS":
             raise ValueError(f"Unsupported Identity edge terminal state: {state}")
@@ -131,13 +209,13 @@ def build_adjudication_prompt_view(component: dict[str, Any]) -> dict[str, Any]:
         "componentId": component.get("componentId"),
         "modelVersion": component.get("modelVersion"),
         "memberIds": member_ids,
-        "members": component.get("members", []),
-        "retrievedEvidence": component.get("retrievedEvidence", []),
+        "members": prompt_members,
+        "evidenceCatalog": evidence_catalog,
+        "retrievedEvidence": retrieved_refs,
         "mustLinkGroups": _must_link_groups(member_ids, constraints),
         "cannotLinkPairs": sorted(cannot_link_pairs),
         "ambiguousEdgeColumns": list(_AMBIGUOUS_EDGE_COLUMNS),
         "ambiguousEdges": sorted(ambiguous_edges, key=lambda row: (row[0], row[1])),
-        "relatedCandidatePairs": sorted(related_pairs),
     }
 
 
@@ -156,7 +234,6 @@ def build_adjudication_prompt(component: dict[str, Any]) -> str:
 - mustLinkGroups 中每个数组是确定性的传递闭包，同组成员必须保持在同一个 entityGroup。
 - cannotLinkPairs 中每一对成员禁止进入同一个 entityGroup。
 - ambiguousEdges 的每一行按 ambiguousEdgeColumns 对应字段读取，仅表示必须结合证据裁决的灰区边。
-- relatedCandidatePairs 仅表示值得核对的不同实体关联候选，不是关系成立的证据。
 
 规则：
 1. memberIds 必须无遗漏、无重复地覆盖输入 memberIds。不能因为证据弱就删除记录。
@@ -168,8 +245,8 @@ def build_adjudication_prompt(component: dict[str, Any]) -> str:
 7. 同一个物理道具的烧焦、单页、拼合、公开证据等状态，如果证据显示物理连续，可以同组；同型号但不是同一件应分组。
 8. 不同颜色的镜片碎片不是因为同属“镜片”就合并。组合后的整体与独立碎片通常是相关实体而非同一物理对象。
 9. 场景简称、房间全称和同一空间不同标题可以同组；建筑内明确可独立调度的房间仍是不同空间。
-10. relatedLinks 只写不同组但存在明确生产/物理关系的成员对。relatedCandidatePairs 仅用于定位候选，仍须直接证据。unresolvedPairs 只写看完全部证据仍存在两个近似等价解释的成员对；不要把一般低概率边全部抄进去。
-11. 每个分组和关系只引用输入 members[].evidence 或 retrievedEvidence 中真实存在、直接支持判断的 blockId。retrievedEvidence 只是补充剧本证据，命中本身不证明 SAME。没有直接证据时 evidenceBlockIds 可以为空，不得编造。
+10. relatedLinks 只写不同组但存在明确生产/物理关系的成员对；它不参与身份分组，也不能用相似名称推断。unresolvedPairs 只写看完全部证据仍存在两个近似等价解释的成员对；不要把一般低概率边全部抄进去。
+11. 每个分组和关系只引用 evidenceCatalog 中真实存在、直接支持判断的 blockId。members[].evidenceBlockIds 和 retrievedEvidence 只说明该证据与哪个成员/检索词相关；retrievedEvidence 命中本身不证明 SAME。没有直接证据时 evidenceBlockIds 可以为空，不得编造。
 
 组件输入：
 {component_json}

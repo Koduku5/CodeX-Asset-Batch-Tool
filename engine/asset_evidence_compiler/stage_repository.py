@@ -8,6 +8,10 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from .adjudication_prompt import build_adjudication_prompt
+from .identity_decision import (
+    IDENTITY_DECISION_CONTRACT,
+    build_identity_decision_prompt,
+)
 from .cache_layout import AssetEnginePaths
 from .schema_cache import schema_document
 from .store import EvidenceStore
@@ -15,7 +19,7 @@ from .store import EvidenceStore
 
 _SCHEMAS = {
     "exclusion": "exclusion-audit-receipt.schema.json",
-    "identity": "adjudication-receipt.schema.json",
+    "identity": "identity-decision-receipt.schema.json",
     "visual": "visual-form-receipt.schema.json",
     "production": "production-decision-receipt.schema.json",
 }
@@ -146,7 +150,11 @@ def refresh_pending_stage_inputs(
             business_payload = payload.get("businessPayload")
             if not isinstance(business_payload, dict):
                 raise ValueError(f"Invalid pending Identity payload: {item_id}")
-            prompt = build_adjudication_prompt(business_payload)
+            prompt = (
+                build_identity_decision_prompt(business_payload)
+                if business_payload.get("contract") == IDENTITY_DECISION_CONTRACT
+                else build_adjudication_prompt(business_payload)
+            )
             changed = changed or payload.get("prompt") != prompt
             payload["prompt"] = prompt
         if not changed:
@@ -394,8 +402,6 @@ def rejected_receipt_candidate(
         candidates,
         key=lambda value: (value[0]["updatedAt"], value[0]["repairOrdinal"]),
     )
-    if attempt["repairOrdinal"] >= 2:
-        return None
     return {
         "inputSha256": item["inputSha256"],
         "receipt": receipt,

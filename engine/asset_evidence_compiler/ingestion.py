@@ -305,6 +305,11 @@ def ingest_receipt(
                 agent_provenance=agent_provenance or {},
                 commit_seq=commit_seq,
             )
+        visual_subject_keys = {
+            presence["subjectKey"]
+            for presence in receipt["presences"]
+            if presence["presenceMode"] in {"direct", "clear_media"}
+        }
         for subject in receipt["subjects"]:
             subject_id = _global_id(packet_id, subject["subjectKey"])
             aliases = [
@@ -315,6 +320,11 @@ def ingest_receipt(
             attributes = {
                 "aliases": subject["aliases"],
                 "identityAnchors": subject["identityAnchors"],
+                "visibilityClass": (
+                    "visual_candidate"
+                    if subject["subjectKey"] in visual_subject_keys
+                    else "reference_only"
+                ),
             }
             connection.execute(
                 """

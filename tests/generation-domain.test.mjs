@@ -160,6 +160,17 @@ test('generation command state exposes one primary intent and keeps manual pause
   assert.equal(active.primaryDisabled, true);
   assert.equal(active.showPause, true);
 
+  const blockedRecovery = deriveGenerationCommandState({
+    projectId: 'project-a', enabledSheetCount: 1,
+    run: {
+      phase: 'attention-required', canContinue: true, canReclassify: true, canCancel: true,
+      recovery: { state: 'blocked' }
+    },
+  });
+  assert.equal(blockedRecovery.primaryLabel, '重新检查恢复状态');
+  assert.equal(blockedRecovery.showAbandonRecovery, true);
+  assert.equal(blockedRecovery.abandonRecoveryDisabled, false);
+
   const completed = deriveGenerationCommandState({
     projectId: 'project-a', enabledSheetCount: 1,
     run: { phase: 'completed', canReclassify: true },

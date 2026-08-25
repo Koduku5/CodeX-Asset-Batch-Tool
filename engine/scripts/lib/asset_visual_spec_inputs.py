@@ -118,7 +118,7 @@ def _overview(cache: Path, fail) -> tuple[dict[str, object], str, list[dict[str,
     overview = _required_json(paths.world_overview, "世界观总览", fail)
     if (
         not isinstance(overview, dict)
-        or overview.get("version") != 2
+        or overview.get("version") not in {2, 3}
         or not _clean(overview.get("content"))
         or len(overview["content"]) > MAX_TEXT_LENGTH
         or overview.get("factsFingerprint") != fact_fingerprint

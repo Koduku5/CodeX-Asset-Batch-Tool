@@ -111,6 +111,24 @@ def world_overview_quality_issues(content: str, fact_count: int) -> list[str]:
     return issues
 
 
+def world_genre_quality_issues(genre: str) -> list[str]:
+    """Reject labels that are not a concise, evidence-bounded genre summary."""
+
+    clean_genre = genre.strip()
+    issues: list[str] = []
+    if not clean_genre:
+        issues.append("genre 不能为空")
+    if len(clean_genre) > 120:
+        issues.append("genre 超过 120 字符上限")
+    if EPISODE_TRACE_RE.search(clean_genre):
+        issues.append("genre 不得包含集数或逐集剧情痕迹")
+    if INTERNAL_TERM_RE.search(clean_genre):
+        issues.append("genre 不得包含内部工作术语")
+    if HOLLOW_OPENING_RE.search(clean_genre) or ANALYSIS_OPENING_RE.search(clean_genre):
+        issues.append("genre 必须是简洁题材标签，不得写剧情简介或主题评价")
+    return issues
+
+
 def validate_episode_list(
     value: object,
     label: str,

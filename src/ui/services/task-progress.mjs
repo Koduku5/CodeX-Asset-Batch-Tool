@@ -13,7 +13,7 @@ const ACTION_STAGE_LABELS = Object.freeze({
 });
 
 const ACTIVE_STATUSES = new Set(['queued', 'running', 'pausing']);
-const TERMINAL_STATUSES = new Set(['succeeded', 'failed', 'paused']);
+const TERMINAL_STATUSES = new Set(['succeeded', 'failed', 'paused', 'waiting_for_review']);
 const COUNT_PATTERNS = Object.freeze([
   /第\s*(\d+)\s*\/\s*(\d+)\s*项/u,
   /[（(]\s*(\d+)\s*\/\s*(\d+)\s*[）)]/u,
@@ -56,6 +56,7 @@ const fallbackMessage = (status, action) => {
   if (status === 'queued') return '任务已排队，等待后台进程启动';
   if (status === 'pausing') return '正在安全停止后台任务';
   if (status === 'succeeded') return '任务已完成';
+  if (status === 'waiting_for_review') return '自动分析完成，等待人工审核';
   if (status === 'failed') return '任务执行失败，请展开日志查看原因';
   if (status === 'paused') return '任务已暂停';
   return `正在执行${ACTION_LABELS[action] ?? '后台任务'}`;

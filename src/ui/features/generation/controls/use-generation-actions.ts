@@ -164,6 +164,24 @@ export function useGenerationActions({
     }
   }, [notify, projectId, runStatus])
 
+  const abandonRecovery = React.useCallback(async () => {
+    if (!projectId || actionInFlight.current) return false
+    actionInFlight.current = true
+    setRunBusy(true)
+    try {
+      await generationRunAdapter.abandonRecovery({ projectId })
+      notify("悬空结果已安全标记失败；系统会自动重新生成，不会覆盖已有正式图片", "warning")
+      await runStatus.refresh()
+      return true
+    } catch (error) {
+      notify(safeMessage(error, "放弃悬空结果失败"), "error")
+      return false
+    } finally {
+      actionInFlight.current = false
+      setRunBusy(false)
+    }
+  }, [notify, projectId, runStatus])
+
   const cancelTask = React.useCallback(async () => {
     if (!projectId || actionInFlight.current) return false
     actionInFlight.current = true
@@ -188,6 +206,7 @@ export function useGenerationActions({
   }, [dispatch, notify, projectId, runStatus])
 
   return {
+    abandonRecovery,
     cancelTask,
     configurationBusy,
     continueTask,

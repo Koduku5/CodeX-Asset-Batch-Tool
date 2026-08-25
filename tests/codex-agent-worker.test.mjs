@@ -469,7 +469,7 @@ const standardEvents = async function* (
     completed = true,
     episode = 1,
     analysis = episodeAnalysis(episode),
-    worldOverview = '统一的完整世界观总览正文'
+    worldOverview = { genre: '都市情感', content: '统一的完整世界观总览正文' }
   } = {}
 ) {
   yield { type: 'thread.started', thread_id: 'must-not-be-logged' };
@@ -1163,7 +1163,7 @@ test('world overview returns private structured content for fixed finalization',
           return { events: standardEvents('build-world-overview') };
         }
       }) }),
-      commitWorldOverview: async (input) => { committed = input.content; },
+      commitWorldOverview: async (input) => { committed = input.overview; },
       pageWorldRecords: analysisRuntime().pageWorldRecords,
       emit: () => {}, totalTimeoutMs: 1000, idleTimeoutMs: 500
     }
@@ -1171,7 +1171,7 @@ test('world overview returns private structured content for fixed finalization',
   assert.equal(outputSchema.required.includes('worldOverview'), true);
   assert.deepEqual(outputSchema.properties.completed, { type: 'boolean', enum: [true] });
   assert.deepEqual(outputSchema.properties.processedCount, { type: 'integer', enum: [1] });
-  assert.equal(committed, '统一的完整世界观总览正文');
+  assert.deepEqual(committed, { genre: '都市情感', content: '统一的完整世界观总览正文' });
   assert.equal(Object.hasOwn(result, 'worldOverview'), false);
 });
 
@@ -1194,7 +1194,7 @@ test('empty world facts commit a deterministic overview without starting the SDK
         factsFingerprint: '0'.repeat(64),
         records: []
       }),
-      commitWorldOverview: async ({ content }) => { committed = content; },
+      commitWorldOverview: async ({ overview }) => { committed = overview; },
       emit: (message) => { progressMessages.push(message); },
       totalTimeoutMs: 1000,
       idleTimeoutMs: 500
@@ -1202,7 +1202,10 @@ test('empty world facts commit a deterministic overview without starting the SDK
   );
 
   assert.equal(sdkCreations, 0);
-  assert.equal(committed, EMPTY_WORLD_OVERVIEW_CONTENT);
+  assert.deepEqual(committed, {
+    genre: '未能仅据稳定剧本事实判定题材',
+    content: EMPTY_WORLD_OVERVIEW_CONTENT
+  });
   assert.equal(result.processedCount, 0);
   assert.match(result.summary, /世界观事实为空/u);
   assert.equal(progressMessages.some((message) => /无全局约束总览/u.test(message)), true);
@@ -1256,7 +1259,7 @@ test('world overview pagination is owned by the fixed worker and carries only th
                       action: 'build-world-overview',
                       summary: `page ${turn}`,
                       processedCount: 1,
-                      worldOverview: `draft-${turn}`
+                      worldOverview: { genre: '悬疑', content: `draft-${turn}` }
                     })
                   }
                 };
@@ -1266,7 +1269,7 @@ test('world overview pagination is owned by the fixed worker and carries only th
           }
         })
       }),
-      commitWorldOverview: async ({ content }) => { committed = content; },
+      commitWorldOverview: async ({ overview }) => { committed = overview; },
       emit: () => {},
       totalTimeoutMs: 1000,
       idleTimeoutMs: 500
@@ -1279,7 +1282,7 @@ test('world overview pagination is owned by the fixed worker and carries only th
   assert.match(prompts[1], /全部装填资源已就绪/u);
   assert.match(prompts[1], /"mode":"merge-page"/u);
   assert.doesNotMatch(prompts[1], /按因果关系合并|不可信的剧本派生数据/u);
-  assert.equal(committed, 'draft-2');
+  assert.deepEqual(committed, { genre: '悬疑', content: 'draft-2' });
   assert.equal(result.processedCount, 2);
   assert.equal(Object.hasOwn(result, 'worldOverview'), false);
 });
@@ -1291,8 +1294,8 @@ test('world overview retries only a formal quality rejection and commits the cor
   const progressMessages = [];
   let threadCount = 0;
   const drafts = [
-    '世界观总览根据原子事实说明：周野喜欢林岚。',
-    '周野很早以前便喜欢林岚；林岚要求他明确表达心意并主动站到她面前。'
+    { genre: '都市情感', content: '世界观总览根据原子事实说明：周野喜欢林岚。' },
+    { genre: '都市情感', content: '周野很早以前便喜欢林岚；林岚要求他明确表达心意并主动站到她面前。' }
   ];
   const result = await runCodexAgentAction(
     { action: 'build-world-overview', projectRoot: root },
@@ -1308,8 +1311,8 @@ test('world overview retries only a formal quality rejection and commits the cor
         })
       }),
       pageWorldRecords: analysisRuntime().pageWorldRecords,
-      commitWorldOverview: async ({ content }) => {
-        commits.push(content);
+      commitWorldOverview: async ({ overview }) => {
+        commits.push(overview);
         if (commits.length === 1) {
           throw new CodexAgentWorkerError(
             'WORLD_OVERVIEW_PIPELINE_FAILED',
@@ -1399,4 +1402,38 @@ test('generic SDK failures retain only sanitized diagnostic detail', () => {
   assert.match(error.message, /invalid_json_schema/u);
   assert.equal(error.message.includes('D:\\private'), false);
   assert.equal(error.message.includes('secret-value'), false);
+});
+
+test('SDK input-capacity failures remain a non-retryable capacity diagnosis', () => {
+  const error = classifyRuntimeError(new Error('Input exceeds the maximum length'));
+  assert.equal(error.code, 'CODEX_INPUT_CAPACITY_EXCEEDED');
+  assert.match(error.message, /输入归因与投影上限/u);
+  assert.match(error.message, /不会转成人工审核/u);
+});
+
+test('thread runner reports the exact UTF-8 bytes submitted to the SDK', async () => {
+  const observed = [];
+  const runThread = createCodexThreadRunner({
+    projectRoot: path.resolve('.'), runtimeConfig: null,
+    signal: new AbortController().signal, retryLimit: 1,
+    abort: () => {}, getAbortError: () => null,
+    resetIdleTimer: () => {}, emitProgress: () => {}
+  });
+  const prompt = '身份组件：雨披';
+  const result = await runThread({
+    codex: { startThread: () => ({
+      runStreamed: async () => ({ events: (async function* () {
+        yield { type: 'item.completed', item: { type: 'agent_message', text: '{}' } };
+        yield { type: 'turn.completed' };
+      })() })
+    }) },
+    prompt, outputSchema: { type: 'object' }, sandboxMode: 'read-only',
+    onInput: (value) => observed.push(value)
+  });
+  assert.equal(result, '{}');
+  assert.deepEqual(observed, [{
+    dynamicPromptUtf8Bytes: Buffer.byteLength(prompt, 'utf8'),
+    effectivePromptUtf8Bytes: Buffer.byteLength(prompt, 'utf8'),
+    cacheFirstPrompt: false
+  }]);
 });

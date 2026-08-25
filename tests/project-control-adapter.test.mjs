@@ -235,6 +235,22 @@ test('task DTO rejects extra fields that could leak paths or process identity', 
   );
 });
 
+test('task DTO preserves the server-owned structured Agent failure', async () => {
+  const adapter = new ProjectControlAdapter({
+    bridge: {
+      getProjectTask: async () => envelope({
+        ...task,
+        status: 'failed',
+        finishedAt: '2026-08-04T00:00:02.000Z',
+        exitCode: 1,
+        failure: { code: 'INVALID_AGENT_RESULT', message: 'RC-0010 漏少主体' }
+      })
+    }
+  });
+  const result = await adapter.getTask({ projectId: 'alpha', taskId: 'task-1' });
+  assert.deepEqual(result.failure, { code: 'INVALID_AGENT_RESULT', message: 'RC-0010 漏少主体' });
+});
+
 test('project mutation DTOs reject extra fields and non-isolated project receipts', async () => {
   const adapter = new ProjectControlAdapter({
     bridge: {

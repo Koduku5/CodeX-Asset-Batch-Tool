@@ -38,6 +38,7 @@ WORLD_OVERVIEW_FIELDS = {
     "coverageFingerprint",
     "finalizedAt",
 }
+WORLD_OVERVIEW_V3_FIELDS = WORLD_OVERVIEW_FIELDS | {"genre"}
 # Public compatibility fixture for unmarked layout-v1 projects. Runtime path
 # checks below always resolve the active layout through screenplay_storage_paths.
 EMPTY_DOWNSTREAM_PLACEHOLDERS = {
@@ -329,15 +330,15 @@ def load_progress(
     overview = read_json(paths.world_overview, "世界观总览")
     if (
         not isinstance(overview, dict)
-        or set(overview) != WORLD_OVERVIEW_FIELDS
-        or overview.get("version") != 2
+        or set(overview) not in (WORLD_OVERVIEW_FIELDS, WORLD_OVERVIEW_V3_FIELDS)
+        or overview.get("version") not in {2, 3}
         or not clean_text(overview.get("content"))
         or not isinstance(overview.get("factsFingerprint"), str)
         or not FINGERPRINT_RE.fullmatch(overview["factsFingerprint"])
         or not isinstance(overview.get("coverageFingerprint"), str)
         or not FINGERPRINT_RE.fullmatch(overview["coverageFingerprint"])
     ):
-        fail("必须先完成有效的 version 2 世界观总览，才能提交待确认结论")
+        fail("必须先完成有效的 version 2 或 version 3 世界观总览，才能提交待确认结论")
     if canonical_sha256(overview) != expected_overview_fingerprint:
         fail("待确认页面依据的世界观总览已经过期，请刷新后重试")
 

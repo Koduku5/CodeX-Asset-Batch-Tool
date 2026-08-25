@@ -10,7 +10,7 @@ import { readCodexModelLabel } from './codex-runtime-config.mjs';
 import { runBranchClassificationAction } from './codex-agent/branch-classification-action.mjs';
 import {
   commitWorldOverviewWithQualityRetry,
-  EMPTY_WORLD_OVERVIEW_CONTENT,
+  EMPTY_WORLD_OVERVIEW,
   validateWorldOverviewPage
 } from './codex-agent/build-world-overview.mjs';
 import { worldOverviewPagePrompt } from './codex-agent/world-overview-prompt.mjs';
@@ -213,7 +213,11 @@ export async function runCodexAgentAction(input, {
         concurrency: request.runtimeConfig?.analysisConcurrency ?? 3,
         runAssetEngine: bindSoftwareRuntime(runAssetEngine),
         cacheFirstPrompt,
-        assetEngineVersion: enginePolicy.version
+        assetEngineVersion: enginePolicy.version,
+        identityRuntimeFingerprint: {
+          model: modelLabel,
+          reasoningEffort: reasoningLabel ?? 'medium'
+        }
       });
       const publicResult = Object.freeze({
         ...result, softwareSkill: publicSkillsReceipt(softwareSkills)
@@ -301,7 +305,7 @@ export async function runCodexAgentAction(input, {
       let offset = 0;
       let expectedTotal = null;
       let expectedFingerprint = null;
-      let draft = '';
+      let draft = null;
       let processedCount = 0;
       let codex = null;
       while (offset !== null) {
@@ -322,7 +326,7 @@ export async function runCodexAgentAction(input, {
         }
         if (emptyPage) {
           emitProgress('未发现稳定世界观事实；正在提交无全局约束总览');
-          draft = EMPTY_WORLD_OVERVIEW_CONTENT;
+          draft = EMPTY_WORLD_OVERVIEW;
           offset = null;
           continue;
         }

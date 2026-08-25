@@ -143,8 +143,6 @@ def submit_review_decision(
             }
             if option_id not in options:
                 raise ReviewResolutionError("caseOptionId 不属于已保存案件")
-            if option_id == "defer":
-                raise ReviewResolutionError("暂不定稿不会保存决定；请关闭窗口后补充证据再处理")
             option = options[option_id]
             item["caseOptionId"] = option_id
             item["resolution"] = str(option.get("resultPreview") or option.get("label") or option_id)

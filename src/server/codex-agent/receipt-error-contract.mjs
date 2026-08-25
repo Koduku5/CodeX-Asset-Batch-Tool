@@ -1,5 +1,5 @@
 const ERROR_KEYS = Object.freeze([
-  'inputSha256', 'itemId', 'path', 'payloadSha256', 'reasonCode',
+  'inputSha256', 'itemId', 'message', 'path', 'payloadSha256', 'reasonCode',
   'repairable', 'stage', 'subjectKey'
 ]);
 const REASONS = new Set([
@@ -19,6 +19,7 @@ export const validateReceiptErrorDetails = (value) => {
     || typeof value.payloadSha256 !== 'string' || !SHA256.test(value.payloadSha256)
     || !REASONS.has(value.reasonCode)
     || typeof value.path !== 'string' || !value.path || value.path.length > 512
+    || typeof value.message !== 'string' || !value.message || value.message.length > 16 * 1024
     || (value.subjectKey !== null && (typeof value.subjectKey !== 'string'
       || !value.subjectKey || value.subjectKey.length > 512))
     || value.repairable !== true) return null;

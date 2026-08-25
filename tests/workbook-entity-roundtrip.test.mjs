@@ -181,7 +181,8 @@ test('same entity visual forms survive workbook, registration, and queue roundtr
     records: [{ item: '城市｜气候', content: '城市雨夜频繁，户外行动需要防水衣物与低可见度照明。' }]
   };
   const overview = {
-    version: 2,
+    version: 3,
+    genre: '都市悬疑',
     content: '城市多雨，夜间行动受防水需求和低可见度约束。',
     factsFingerprint: canonicalSha256(world),
     coverageFingerprint: canonicalSha256({ coveredEpisodes: [1, 8] }),

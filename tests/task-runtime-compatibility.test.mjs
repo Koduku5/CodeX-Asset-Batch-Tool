@@ -5,9 +5,8 @@ import { taskRequiresApplicationUpdate } from "../src/ui/services/task-runtime-c
 
 test("Codex runtime incompatibility selects the application update guidance path", () => {
   assert.equal(taskRequiresApplicationUpdate({
-    log: {
-      text: 'KA_AGENT_ERROR {"ok":false,"code":"CODEX_RUNTIME_INCOMPATIBLE","message":"upgrade"}',
-    },
+    failure: { code: 'CODEX_RUNTIME_INCOMPATIBLE', message: 'upgrade' },
+    log: { text: '' },
   }), true)
 })
 

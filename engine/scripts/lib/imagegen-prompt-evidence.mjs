@@ -236,7 +236,11 @@ const findSessionLogs = async (roots, sessionId) => {
     }
   };
   for (const root of roots) await visit(root, 0);
-  if (!matches.length) throw new Error(`未找到 ImageGen 会话日志：${sessionId}`);
+  if (!matches.length) {
+    const error = new Error(`未找到 ImageGen 会话日志：${sessionId}`);
+    error.code = "IMAGEGEN_EVIDENCE_NOT_FLUSHED";
+    throw error;
+  }
   return matches;
 };
 
@@ -247,6 +251,7 @@ const readMatchingEvents = async ({
   const wrappedEvents = new Map();
   let wrappedCallCount = 0;
   let wrappedOutputCount = 0;
+  let conflictingLegacyCount = 0;
   for (const logPath of logs) {
     const input = createReadStream(logPath, { encoding: "utf8" });
     const lines = readline.createInterface({ input, crlfDelay: Infinity });
@@ -288,14 +293,15 @@ const readMatchingEvents = async ({
         } catch {
           continue;
         }
-        if (
-          event?.type !== "event_msg" ||
-          payload?.type !== "image_generation_end" ||
-          payload?.status !== "completed" ||
-          payload?.call_id !== callId ||
-          normalizedPath(eventSavedPath) !== normalizedPath(savedPath) ||
-          !isIsoDateTime(event?.timestamp)
-        ) {
+        if (event?.type !== "event_msg"
+          || payload?.type !== "image_generation_end"
+          || payload?.status !== "completed"
+          || payload?.call_id !== callId
+          || !isIsoDateTime(event?.timestamp)) {
+          continue;
+        }
+        if (normalizedPath(eventSavedPath) !== normalizedPath(savedPath)) {
+          conflictingLegacyCount += 1;
           continue;
         }
         const revisedPrompt = exactString(
@@ -330,15 +336,19 @@ const readMatchingEvents = async ({
   if (events.size > 1 || (events.size === 0 && wrappedEvents.size > 1)) {
     throw new Error("生成图片对应多个冲突的 ImageGen 提示词证据，禁止猜测");
   }
+  if (events.size === 0 && wrappedEvents.size === 0 && conflictingLegacyCount > 0) {
+    throw new Error("ImageGen 会话证据中的 saved_path 与当前生成图片不一致");
+  }
   if (events.size === 1) return [...events.values()][0];
   if (wrappedEvents.size === 1) return [...wrappedEvents.values()][0];
   if (events.size === 0) {
     const failure = new Error(
       `未找到与生成图片精确对应的 ImageGen 提示词证据（exec=${wrappedCallCount}, output=${wrappedOutputCount}）`,
     );
-    if (wrappedCallCount > 0 && wrappedOutputCount === 0) {
-      failure.code = "IMAGEGEN_EVIDENCE_NOT_FLUSHED";
-    }
+    // A generated PNG can become visible before the append-only JSONL has
+    // flushed either the tool call or its output. Absence is therefore
+    // transient; conflicts and mismatched prompts are rejected above.
+    failure.code = "IMAGEGEN_EVIDENCE_NOT_FLUSHED";
     throw failure;
   }
   return [...events.values()][0];
@@ -347,7 +357,7 @@ const readMatchingEvents = async ({
 const wait = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 
 const readMatchingEventWithFlushRetry = async (input) => {
-  const retryDelays = [0, 125, 250, 500, 1000, 2000, 2000, 2000];
+  const retryDelays = [0, 100, 250, 500];
   let lastError;
   for (let attempt = 0; attempt < retryDelays.length; attempt += 1) {
     if (retryDelays[attempt] > 0) await wait(retryDelays[attempt]);

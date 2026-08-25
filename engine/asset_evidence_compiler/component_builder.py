@@ -137,8 +137,7 @@ def derive_covisible_actor_constraints(store: EvidenceStore) -> list[HardConstra
         JOIN local_subjects l ON l.subject_id = r.source_subject_id
         JOIN local_subjects t ON t.subject_id = r.target_subject_id
         WHERE r.predicate IN (SELECT unnest(?))
-          AND l.domain = 'actor'
-          AND t.domain = 'actor'
+          AND l.domain = t.domain
           AND r.source_subject_id <> r.target_subject_id
         ORDER BY r.source_subject_id, r.target_subject_id
         """,
@@ -415,6 +414,11 @@ def _member_documents(
             "identityAnchors": subject[6] or [],
             "relationAnchors": subject[7] or [],
             "sourceCategory": subject[9],
+            "visibilityClass": (
+                "visual_candidate"
+                if any(row[3] in {"direct", "clear_media"} for row in subject_presences)
+                else "reference_only"
+            ),
             "presences": [{
                 "appearanceId": row[0], "episode": int(row[1]),
                 "sceneId": row[2], "presenceMode": row[3],
@@ -599,7 +603,7 @@ def build_resolution_components(
         tuple(sorted((constraint.left_id, constraint.right_id))): constraint.kind
         for constraint in constraints
     }
-    # AUTO_SAME is emitted only by deterministic non-generic exact-name/identity
+    # AUTO_SAME is emitted only by reliable named-actor/identity-anchor
     # rules. Promote it to a transitive must-link so a long reveal chain is not
     # broken by unrelated negative pairs. A co-visible CANNOT remains
     # authoritative and is never overwritten here.
@@ -652,6 +656,16 @@ def build_resolution_components(
             (left_id, right_id, probability, weight, effective_state, features)
         )
         pair = tuple(sorted((str(left_id), str(right_id))))
+        # Relationship-only edges stay in the relationship ledger and never
+        # participate in identity connectivity. This boundary prevents
+        # part_of/family relations from joining unrelated identity questions.
+        if effective_state == PairTerminalState.RELATED_ONLY.value:
+            store.connection.execute(
+                "UPDATE pair_scores SET terminal_state = 'RELATED_ONLY' "
+                "WHERE left_id = ? AND right_id = ? AND model_version = ?",
+                [pair[0], pair[1], model_version],
+            )
+            continue
         graph_nodes.update(pair)
         graph_edges[pair] = {
             "probability": float(probability),
@@ -711,10 +725,9 @@ def build_resolution_components(
                 "modelVersion": model_version,
                 "memberIds": sorted(member_set),
                 "members": member_documents,
-                "retrievedEvidence": _retrieved_component_evidence(
-                    store,
-                    member_documents,
-                ),
+                # Pair-scoped decision inputs project relevant evidence later.
+                # Component-wide FTS fan-out is intentionally disabled.
+                "retrievedEvidence": [],
                 "scoredEdges": sorted(edges, key=lambda row: row["edgeId"]),
                 "hardConstraints": sorted([
                     {

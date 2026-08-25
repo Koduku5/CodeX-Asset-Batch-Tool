@@ -7,7 +7,8 @@ import {
 import { isBuiltinTransitionMarker } from '../../engine/scripts/lib/image-job/claim-contracts.mjs';
 import { resolveProjectScreenplayRoot } from './project-storage/layout.mjs';
 import { screenplayStoragePaths } from '../../engine/scripts/lib/project-storage-layout.mjs';
-import { forceCancelPreparedGeneration, preparedGenerationConcurrency, preparedGenerationPoolPath, resumePreparedGeneration, runLegacyPauseScript, tryPausePreparedGeneration, verifyPreparedGenerationPoolSnapshot } from './codex-imagegen-handoff/pool-control.mjs';
+import { forceCancelPreparedGeneration, preparedGenerationConcurrency, preparedGenerationPoolPath, runLegacyPauseScript, tryPausePreparedGeneration, verifyPreparedGenerationPoolSnapshot } from './codex-imagegen-handoff/pool-control.mjs';
+import { createImagegenRecoveryOperations } from './codex-imagegen-handoff/recovery-operations.mjs';
 import { removeImagegenDispatchTicket } from './codex-imagegen-handoff/dispatch-ticket.mjs';
 import { createNativeImagegenDispatchOperations } from './codex-imagegen-handoff/native-dispatch.mjs';
 import { inspectSoftwareSkills } from './codex-agent/software-skill-integrity.mjs';
@@ -509,30 +510,11 @@ export function createCodexImagegenHandoffService({
     return Object.freeze({ projectId, cancelled: true });
   };
 
-  const resumeCurrent = async ({ projectId } = {}) => {
-    const project = await validateProjectRoot(projectId, resolveProjectRoot);
-    const cacheTarget = await resolveProjectScreenplayRoot(project.path);
-    const cache = await inspectDirectory(dirname(cacheTarget), basename(cacheTarget));
-    const storage = screenplayStoragePaths(cache.path);
-    const resumed = await resumePreparedGeneration({
-      projectId,
-      cache,
-      storage,
-      inspectDirectFile,
-      parseJsonFile,
-      validateQueue,
-      validateProgress,
-      validateLock,
-      maxLockBytes: MAX_LOCK_BYTES,
-      HandoffError: CodexImagegenHandoffError,
-      fail,
-      releaseExecution: async (execution) => releaseBuiltinExecution({
-        projectId, cacheDir: cache.path, storage, execution
-      })
-    });
-    if (!resumed) fail('IMAGEGEN_NOT_PAUSED', '当前没有可继续的人工暂停队列');
-    return resumed;
-  };
+  const { recoverCurrent, abandonRecovery, resumeCurrent } = createImagegenRecoveryOperations({
+    resolveProjectRoot, validateProjectRoot, inspectDirectory, inspectDirectFile, parseJsonFile,
+    validateQueue, validateProgress, validateLock, maxLockBytes: MAX_LOCK_BYTES,
+    HandoffError: CodexImagegenHandoffError, fail, releaseBuiltinExecution
+  });
 
   const { createNativeBridgeHandoff, resolveNativeWorkerContext } =
     createNativeImagegenDispatchOperations({
@@ -544,7 +526,7 @@ export function createCodexImagegenHandoffService({
     });
 
   return Object.freeze({
-    getStatus, pauseCurrent, resumeCurrent, cancelCurrent, discardQueue,
+    getStatus, pauseCurrent, resumeCurrent, cancelCurrent, recoverCurrent, abandonRecovery, discardQueue,
     createNativeBridgeHandoff, resolveNativeWorkerContext
   });
 }

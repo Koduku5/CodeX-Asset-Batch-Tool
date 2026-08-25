@@ -130,16 +130,17 @@ try {
     throw new Error("累计记录结构无效，请先运行 validate_asset_records.py");
   }
   if (
-    !hasExactKeys(overview, [
-      "version",
-      "content",
-      "factsFingerprint",
-      "coverageFingerprint",
-      "finalizedAt",
-    ]) ||
-    overview.version !== 2 ||
+    !(
+      hasExactKeys(overview, [
+        "version", "content", "factsFingerprint", "coverageFingerprint", "finalizedAt",
+      ]) || hasExactKeys(overview, [
+        "version", "genre", "content", "factsFingerprint", "coverageFingerprint", "finalizedAt",
+      ])
+    ) ||
+    ![2, 3].includes(overview.version) ||
     typeof overview.content !== "string" ||
     !overview.content.trim() ||
+    (overview.version === 3 && (typeof overview.genre !== "string" || !overview.genre.trim())) ||
     !/^[a-f0-9]{64}$/i.test(overview.factsFingerprint ?? "") ||
     !/^[a-f0-9]{64}$/i.test(overview.coverageFingerprint ?? "") ||
     typeof overview.finalizedAt !== "string" ||
@@ -166,7 +167,10 @@ try {
       headers: ["解析项", "内容"],
       workflowHeaders: [],
       columnWidths: [22, 90],
-      items: [{ item: "世界观总览", content: overview.content.trim() }],
+      items: [
+        ...(overview.version === 3 ? [{ item: "题材", content: overview.genre.trim() }] : []),
+        { item: "世界观总览", content: overview.content.trim() }
+      ],
       toRow: (item) => [item.item, item.content],
     },
     {

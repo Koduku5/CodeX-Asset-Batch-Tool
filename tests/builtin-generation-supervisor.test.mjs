@@ -5,6 +5,10 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
 import { createBuiltinGenerationSupervisor } from '../src/server/builtin-generation-supervisor.mjs';
+import {
+  createBuiltinGenerationRun,
+  validateBuiltinGenerationRun
+} from '../src/server/builtin-generation/supervisor-state.mjs';
 
 const counts = (overrides = {}) => ({
   total: 2,
@@ -36,7 +40,9 @@ const handoff = (status, reasonCode, overrides = {}) => ({
 const fixture = async ({
   initialHandoff = handoff('blocked', 'BATCH_OUT_OF_SYNC'),
   startTaskError = null,
-  discardQueueError = null
+  discardQueueError = null,
+  recoverCurrentResult = null,
+  recoverCurrentHandler = null
 } = {}) => {
   const root = await mkdtemp(join(tmpdir(), 'ka-builtin-supervisor-'));
   const preset = { confirmedAt: '2026-08-20T08:00:00.000Z' };
@@ -47,6 +53,7 @@ const fixture = async ({
   let cancels = 0;
   let discards = 0;
   let resumes = 0;
+  let recoveries = 0;
   let uuid = 0;
   let clock = new Date('2026-08-20T08:00:00.000Z');
   let currentStartTaskError = startTaskError;
@@ -89,6 +96,41 @@ const fixture = async ({
       });
       return { projectId: 'project-a', cancelled: true };
     },
+    async recoverCurrent(input) {
+      recoveries += 1;
+      if (recoverCurrentHandler) {
+        return recoverCurrentHandler({
+          input,
+          handoff: structuredClone(currentHandoff),
+          setHandoff(value) { currentHandoff = structuredClone(value); }
+        });
+      }
+      if (recoverCurrentResult) return structuredClone(recoverCurrentResult);
+      const detected = currentHandoff.counts.active;
+      currentHandoff = handoff('ready', 'READY', {
+        counts: { ...currentHandoff.counts, active: 0, completed: detected },
+        activeBackend: null
+      });
+      return {
+        projectId: 'project-a',
+        cancelled: true,
+        detectedDuringRecovery: detected,
+        completedDuringRecovery: detected,
+        retryQueuedDuringRecovery: 0
+      };
+    },
+    async abandonRecovery() {
+      currentHandoff = handoff('ready', 'READY', {
+        counts: { ...currentHandoff.counts, active: 0 },
+        activeBackend: null
+      });
+      return {
+        projectId: 'project-a',
+        cancelled: true,
+        detectedDuringRecovery: 1,
+        retryQueuedDuringRecovery: 1
+      };
+    },
     async discardQueue() {
       if (currentDiscardQueueError) throw currentDiscardQueueError;
       discards += 1;
@@ -128,9 +170,26 @@ const fixture = async ({
     tasks,
     advance(milliseconds) { clock = new Date(clock.getTime() + milliseconds); },
     setHandoff(value) { currentHandoff = structuredClone(value); },
-    stats: () => ({ invalidations, pauses, cancels, discards, resumes })
+    stats: () => ({ invalidations, pauses, cancels, discards, resumes, recoveries })
   };
 };
+
+test('version 1 persisted runs upgrade to an idle version 2 recovery state', () => {
+  const current = createBuiltinGenerationRun({
+    runId: `builtin-run-${'a'.repeat(32)}`,
+    mode: 'reuse-or-build',
+    presetConfirmedAt: '2026-08-20T08:00:00.000Z',
+    now: '2026-08-20T08:00:00.000Z'
+  });
+  const legacy = { ...current, version: 1 };
+  delete legacy.persistenceRecovery;
+  const upgraded = validateBuiltinGenerationRun(legacy);
+  assert.equal(upgraded.version, 2);
+  assert.deepEqual(upgraded.persistenceRecovery, {
+    state: 'idle', attempt: 0, detected: 0, recovered: 0, retryQueued: 0,
+    blocked: 0, startedAt: null, nextRetryAt: null, message: ''
+  });
+});
 
 test('one start intent classifies, dispatches and reaches a non-reusable terminal state', async (t) => {
   const f = await fixture();
@@ -314,7 +373,7 @@ test('cancellation force-recovers active image claims before discarding the queu
   const status = await f.supervisor.cancel({ projectId: 'project-a' });
   assert.equal(status.phase, 'cancelled');
   assert.deepEqual(f.stats(), {
-    invalidations: 0, pauses: 1, cancels: 1, discards: 1, resumes: 0
+    invalidations: 0, pauses: 1, cancels: 1, discards: 1, resumes: 0, recoveries: 0
   });
 });
 
@@ -409,7 +468,7 @@ test('a missing worker claim is reclaimed after the handoff window and then back
   assert.equal(f.stats().cancels, 1);
 });
 
-test('an orphaned active claim stops automatic redispatch until the user explicitly continues', async (t) => {
+test('an orphaned active claim is recovered automatically before redispatch', async (t) => {
   const f = await fixture({
     initialHandoff: handoff('blocked', 'ACTIVE_STATE_UNOWNED', {
       activeBackend: 'builtin', counts: counts({ pending: 1, active: 1 })
@@ -420,14 +479,138 @@ test('an orphaned active claim stops automatic redispatch until the user explici
     projectId: 'project-a', mode: 'reuse-or-build',
     expectedPresetConfirmedAt: f.preset.confirmedAt
   });
-  assert.equal(status.phase, 'attention-required');
-  assert.match(status.message, /已停止自动重新派发/u);
-  assert.deepEqual(await f.supervisor.listPendingActions(), []);
-  assert.equal(f.stats().cancels, 0);
-
-  status = await f.supervisor.continueRun({ projectId: 'project-a' });
+  assert.equal(status.phase, 'recovering-output');
+  assert.equal(status.recovery.state, 'pending');
+  await new Promise((resolve) => setImmediate(resolve));
+  status = await f.supervisor.getStatus({ projectId: 'project-a' });
   assert.equal(status.phase, 'queue-ready');
-  assert.equal(f.stats().cancels, 1);
+  assert.equal(status.recovery.state, 'recovered');
+  assert.equal(status.recovery.recovered, 1);
+  assert.equal(f.stats().cancels, 0);
+  assert.equal(f.stats().recoveries, 1);
+});
+
+test('pause rescues an orphaned generated image before remaining paused', async (t) => {
+  const f = await fixture({
+    initialHandoff: handoff('active', 'BUILTIN_ACTIVE', {
+      activeBackend: 'builtin', counts: counts({ pending: 1, active: 1 })
+    })
+  });
+  t.after(() => rm(f.root, { recursive: true, force: true }));
+  await f.supervisor.start({
+    projectId: 'project-a', mode: 'reuse-or-build',
+    expectedPresetConfirmedAt: f.preset.confirmedAt
+  });
+  f.setHandoff(handoff('blocked', 'ACTIVE_STATE_UNOWNED', {
+    activeBackend: 'builtin', counts: counts({ pending: 1, active: 1 })
+  }));
+  let status = await f.supervisor.pause({ projectId: 'project-a' });
+  assert.equal(status.phase, 'recovering-output');
+  assert.equal(status.desiredState, 'paused');
+  await new Promise((resolve) => setImmediate(resolve));
+  status = await f.supervisor.getStatus({ projectId: 'project-a' });
+  assert.equal(status.phase, 'paused');
+  assert.equal(status.recovery.recovered, 1);
+  assert.equal(f.stats().recoveries, 1);
+  assert.equal(f.stats().cancels, 0);
+});
+
+test('cancel rescues an orphaned generated image before discarding the remaining queue', async (t) => {
+  const f = await fixture({
+    initialHandoff: handoff('active', 'BUILTIN_ACTIVE', {
+      activeBackend: 'builtin', counts: counts({ pending: 1, active: 1 })
+    })
+  });
+  t.after(() => rm(f.root, { recursive: true, force: true }));
+  await f.supervisor.start({
+    projectId: 'project-a', mode: 'reuse-or-build',
+    expectedPresetConfirmedAt: f.preset.confirmedAt
+  });
+  f.setHandoff(handoff('blocked', 'ACTIVE_STATE_UNOWNED', {
+    activeBackend: 'builtin', counts: counts({ pending: 1, active: 1 })
+  }));
+  let status = await f.supervisor.cancel({ projectId: 'project-a' });
+  assert.equal(status.phase, 'recovering-output');
+  assert.equal(status.desiredState, 'cancelled');
+  await new Promise((resolve) => setImmediate(resolve));
+  status = await f.supervisor.getStatus({ projectId: 'project-a' });
+  assert.equal(status.phase, 'cancelled');
+  assert.equal(f.stats().recoveries, 1);
+  assert.equal(f.stats().discards, 1);
+  assert.equal(f.stats().cancels, 0);
+});
+
+test('a safely blocked recovery can be explicitly abandoned and requeued', async (t) => {
+  const f = await fixture({
+    initialHandoff: handoff('blocked', 'ACTIVE_STATE_UNOWNED', {
+      activeBackend: 'builtin', counts: counts({ pending: 1, active: 1 })
+    }),
+    recoverCurrentResult: {
+      projectId: 'project-a',
+      recoveryBlocked: true,
+      detected: 1,
+      recovered: 0,
+      blocked: 1,
+      message: 'Prompt 证据与当前 claim 不一致'
+    }
+  });
+  t.after(() => rm(f.root, { recursive: true, force: true }));
+  await f.supervisor.start({
+    projectId: 'project-a', mode: 'reuse-or-build',
+    expectedPresetConfirmedAt: f.preset.confirmedAt
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  let status = await f.supervisor.getStatus({ projectId: 'project-a' });
+  assert.equal(status.phase, 'attention-required');
+  assert.equal(status.recovery.state, 'blocked');
+  status = await f.supervisor.abandonRecovery({ projectId: 'project-a' });
+  assert.equal(status.phase, 'queue-ready');
+  assert.equal(status.recovery.state, 'retry_queued');
+  assert.equal(status.recovery.retryQueued, 1);
+});
+
+test('missing session evidence retries on the original claim and is requeued within the bounded window', async (t) => {
+  const expireFlags = [];
+  const f = await fixture({
+    initialHandoff: handoff('blocked', 'ACTIVE_STATE_UNOWNED', {
+      activeBackend: 'builtin', counts: counts({ pending: 1, active: 1 })
+    }),
+    recoverCurrentHandler({ input, handoff: current, setHandoff }) {
+      expireFlags.push(input.expireTransient === true);
+      if (!input.expireTransient) {
+        return { projectId: 'project-a', recoveryPending: true, detected: 1, recovered: 0, pending: 1 };
+      }
+      setHandoff(handoff('ready', 'READY', {
+        counts: { ...current.counts, active: 0 }, activeBackend: null
+      }));
+      return {
+        projectId: 'project-a', cancelled: true,
+        detectedDuringRecovery: 1, retryQueuedDuringRecovery: 1
+      };
+    }
+  });
+  t.after(() => rm(f.root, { recursive: true, force: true }));
+  await f.supervisor.start({
+    projectId: 'project-a', mode: 'reuse-or-build',
+    expectedPresetConfirmedAt: f.preset.confirmedAt
+  });
+  while (f.stats().recoveries < 1) await new Promise((resolve) => setImmediate(resolve));
+  let expectedRecoveries = 1;
+  for (const delay of [2_000, 5_000, 10_000, 20_000, 30_000, 60_000, 90_000]) {
+    f.advance(delay);
+    await f.supervisor.getStatus({ projectId: 'project-a' });
+    expectedRecoveries += 1;
+    while (f.stats().recoveries < expectedRecoveries) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+  }
+  const status = await f.supervisor.getStatus({ projectId: 'project-a' });
+  assert.equal(expireFlags.length, 8);
+  assert.equal(expireFlags.slice(0, 7).every((value) => value === false), true);
+  assert.equal(expireFlags[7], true);
+  assert.equal(status.phase, 'queue-ready');
+  assert.equal(status.recovery.state, 'retry_queued');
+  assert.equal(status.recovery.retryQueued, 1);
 });
 
 test('an immediate transient start failure still returns a durable recovering intent', async (t) => {

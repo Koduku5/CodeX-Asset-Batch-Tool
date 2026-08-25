@@ -471,6 +471,34 @@ class LocalDecisionTest(unittest.TestCase):
             self.assertEqual(states[("S1", "S3")], "AMBIGUOUS")
             store.close()
 
+    def test_exact_non_actor_surface_never_creates_an_automatic_identity_clique(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            store = EvidenceStore(Path(temporary))
+            store.initialize()
+            rows = [
+                ("O1", "钥匙", "EP001-S001-B0001"),
+                ("O2", "钥匙", "EP002-S001-B0001"),
+                ("O3", "银狐面具", "EP003-S001-B0001"),
+                ("O4", "银狐面具", "EP004-S001-B0001"),
+            ]
+            for index, (subject_id, surface, block_id) in enumerate(rows, 1):
+                store.connection.execute(
+                    "INSERT INTO local_subjects VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    [subject_id, f"P{index}", index, f"EP{index:03d}-S001", "object",
+                     surface, surface, [surface], [], [], [block_id], "prop", "{}", index],
+                )
+            score_all_pairs(store)
+            states = {
+                (row[0], row[1]): row[2]
+                for row in store.connection.execute(
+                    "SELECT left_id, right_id, terminal_state FROM pair_scores"
+                ).fetchall()
+            }
+            self.assertEqual(states[("O1", "O2")], "AUTO_DIFFERENT")
+            self.assertEqual(states[("O3", "O4")], "AMBIGUOUS")
+            self.assertNotIn("AUTO_SAME", states.values())
+            store.close()
+
     def test_online_pair_scoring_never_runs_splink(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             store = EvidenceStore(Path(temporary))

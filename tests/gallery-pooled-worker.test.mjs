@@ -18,11 +18,18 @@ import {
 import { readImageRevisionProgress } from '../engine/scripts/lib/image-revision/progress-contracts.mjs';
 import {
   completePooledImageRevisionWorker,
+  failPooledImageRevisionWorker,
   getPooledImageRevisionWorkerStatus,
-  recoverPooledImageRevisionBatch
+  recoverPooledImageRevisionBatch,
+  startPooledImageRevisionWorker
 } from '../engine/scripts/lib/image-revision/pooled-worker.mjs';
 import { enqueueImageRevisionBatch } from '../engine/scripts/lib/image-revision/queue-store.mjs';
 import { writeImagegenPoolConfig } from '../engine/scripts/lib/imagegen-pool-config.mjs';
+import {
+  CHARACTER_TURNAROUND_PRESET_ID,
+  getImageDerivationPreset,
+  makeImageDerivationPresetSnapshot
+} from '../engine/scripts/lib/image-revision/derivation-presets.mjs';
 
 const execFileAsync = promisify(execFile);
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -43,6 +50,112 @@ const runWorker = async (root, command, common, additional = [], env = {}) => {
   ], { cwd: repositoryRoot, encoding: 'utf8', env: { ...process.env, ...env } });
   return JSON.parse(stdout);
 };
+
+test('derivation owns an independent fixed two-slot pool while revision slots are full', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'ka-gallery-lanes-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const paths = getImageRevisionPaths(root);
+  const assetId = 'CHAR-001-EP1';
+  const sourcePath = `输出/资产图/角色/${assetId}_角色.png`;
+  const absolute = path.join(root, ...sourcePath.split('/'));
+  await mkdir(path.dirname(absolute), { recursive: true });
+  await writeFile(absolute, PNG);
+  const source = resolveRevisionSourcePath(paths, sourcePath);
+  const snapshot = await readRevisionSourceSnapshot(paths, source);
+  const projectRootIdentity = await readProjectRootIdentity(paths);
+  const commonRequest = {
+    assetKey: `characters:${assetId}`,
+    assetId,
+    assetName: '并发通道测试角色',
+    assetType: 'characters',
+    parentImageId: `img-${'a'.repeat(64)}`,
+    sourcePath,
+    sourceSha256: snapshot.sha256,
+    sourceSize: snapshot.size,
+    projectRootIdentity,
+    basePrompt: '角色原始提示词'
+  };
+  const revisionBatchId = `rev-batch-${'1'.repeat(32)}`;
+  const derivationBatchId = `rev-batch-${'2'.repeat(32)}`;
+  await enqueueImageRevisionBatch({
+    skillRoot: root,
+    batchId: revisionBatchId,
+    requests: Array.from({ length: 4 }, (_, index) => ({
+      ...commonRequest,
+      revisionInstruction: `普通返修 ${index + 1}`
+    }))
+  });
+  const presetSnapshot = makeImageDerivationPresetSnapshot(
+    getImageDerivationPreset(CHARACTER_TURNAROUND_PRESET_ID)
+  );
+  await enqueueImageRevisionBatch({
+    skillRoot: root,
+    batchId: derivationBatchId,
+    requests: Array.from({ length: 3 }, () => ({
+      ...commonRequest,
+      revisionInstruction: '内置衍生预设：角色三视图 v1',
+      presetSnapshot
+    }))
+  });
+
+  const start = (batchId, executionId, slot) => startPooledImageRevisionWorker({
+    root,
+    executionId,
+    batchId,
+    slot,
+    concurrency: 4
+  });
+  const revisionExecution = `execution-${'3'.repeat(32)}`;
+  const revisionClaims = [];
+  for (let slot = 1; slot <= 4; slot += 1) {
+    revisionClaims.push(await start(revisionBatchId, revisionExecution, slot));
+  }
+  assert.equal(revisionClaims.every((claim) => claim.done === false), true);
+
+  const derivationExecution = `execution-${'4'.repeat(32)}`;
+  const first = await start(derivationBatchId, derivationExecution, 1);
+  const second = await start(derivationBatchId, derivationExecution, 2);
+  const third = await start(derivationBatchId, derivationExecution, 3);
+  assert.equal(first.done, false);
+  assert.equal(second.done, false);
+  assert.deepEqual(third, { done: true, busy: true });
+
+  const revisionPool = JSON.parse(await readFile(paths.poolStatePath, 'utf8'));
+  const derivationPool = JSON.parse(await readFile(paths.derivationPoolStatePath, 'utf8'));
+  assert.equal(revisionPool.configuredConcurrency, 4);
+  assert.equal(revisionPool.effectiveConcurrency, 4);
+  assert.equal(derivationPool.configuredConcurrency, 2);
+  assert.equal(derivationPool.effectiveConcurrency, 2);
+  await failPooledImageRevisionWorker({
+    root,
+    executionId: derivationExecution,
+    slot: 1,
+    concurrency: 4,
+    errorCode: 'SERVICE_BUSY'
+  });
+  const revisionAfterDerivationThrottle = JSON.parse(await readFile(paths.poolStatePath, 'utf8'));
+  const derivationAfterThrottle = JSON.parse(await readFile(paths.derivationPoolStatePath, 'utf8'));
+  assert.equal(revisionAfterDerivationThrottle.effectiveConcurrency, 4);
+  assert.equal(derivationAfterThrottle.effectiveConcurrency, 1);
+
+  const mixedBatchId = `rev-batch-${'5'.repeat(32)}`;
+  await enqueueImageRevisionBatch({
+    skillRoot: root,
+    batchId: mixedBatchId,
+    requests: [{
+      ...commonRequest,
+      revisionInstruction: '普通返修'
+    }, {
+      ...commonRequest,
+      revisionInstruction: '内置衍生预设：角色三视图 v1',
+      presetSnapshot
+    }]
+  });
+  await assert.rejects(
+    start(mixedBatchId, `execution-${'6'.repeat(32)}`, 1),
+    /批次混用了返修与衍生任务/u
+  );
+});
 
 test('gallery pool claims without duplicates and lowers only its effective concurrency on throttling', async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'ka-gallery-pool-'));

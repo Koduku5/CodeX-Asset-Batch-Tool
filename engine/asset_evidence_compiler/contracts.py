@@ -12,6 +12,13 @@ class PresenceMode(StrEnum):
     MENTIONED = "mentioned"
 
 
+class VisibilityClass(StrEnum):
+    """Identity participation versus downstream production eligibility."""
+
+    VISUAL_CANDIDATE = "visual_candidate"
+    REFERENCE_ONLY = "reference_only"
+
+
 class PairTerminalState(StrEnum):
     HARD_SAME = "HARD_SAME"
     HARD_DIFFERENT = "HARD_DIFFERENT"

@@ -21,6 +21,7 @@ const SOURCE_MANIFEST_FIELDS = new Set(['name', 'size', 'sha256']);
 const WORLD_OVERVIEW_FIELDS = new Set([
   'version', 'content', 'factsFingerprint', 'coverageFingerprint', 'finalizedAt'
 ]);
+const WORLD_OVERVIEW_V3_FIELDS = new Set([...WORLD_OVERVIEW_FIELDS, 'genre']);
 const CATEGORY_FILES = Object.freeze({
   characters: '角色记录.json',
   creatures: '生物记录.json',
@@ -158,9 +159,11 @@ const pendingStateSnapshot = (pending, progress, overview) => {
     && JSON.stringify(progress.completedEpisodes) === JSON.stringify(discovered)
     && discovered.length > 0
     && sourceManifest !== null;
-  const overviewComplete = sameKeys(overview, WORLD_OVERVIEW_FIELDS)
-    && overview.version === 2
+  const overviewComplete = (sameKeys(overview, WORLD_OVERVIEW_FIELDS)
+      || sameKeys(overview, WORLD_OVERVIEW_V3_FIELDS))
+    && (overview.version === 2 || overview.version === 3)
     && cleanText(overview.content).length > 0
+    && (overview.version !== 3 || cleanText(overview.genre).length > 0)
     && typeof overview.factsFingerprint === 'string'
     && FINGERPRINT_PATTERN.test(overview.factsFingerprint)
     && typeof overview.coverageFingerprint === 'string'

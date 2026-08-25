@@ -6,6 +6,13 @@ export { assetLabel, referenceLabel, styleLabel } from "@/lib/asset-catalog"
 export { safeMessage } from "@/lib/error-message"
 
 export const taskFailureSummary = (task: JsonRecord | null) => {
+  const failure = task?.failure
+  const failureMessage = failure && typeof failure === "object"
+    ? (failure as JsonRecord).message
+    : null
+  if (typeof failureMessage === "string" && failureMessage) {
+    return failureMessage.length > 220 ? `${failureMessage.slice(0, 217)}…` : failureMessage
+  }
   const lines = String(task?.log?.text ?? "").split(/\r?\n/u).map((line) => line.trim()).filter(Boolean)
   const detail = lines.at(-1)
   if (detail) return detail.length > 220 ? `${detail.slice(0, 217)}…` : detail

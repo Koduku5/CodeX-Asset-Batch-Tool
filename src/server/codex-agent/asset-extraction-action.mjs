@@ -6,9 +6,11 @@ import {
   DEFAULT_ASSET_ENGINE_VERSION
 } from './asset-engine-version.mjs';
 import { parseAgentJson } from './result-validation.mjs';
+import { classifyRuntimeError } from './worker-runtime.mjs';
 import {
   MAX_RECEIPT_REPAIRS,
   USAGE_FIELDS,
+  addAttemptPromptBytes,
   addAttemptUsage,
   createAttemptTelemetry,
   finalTiming,
@@ -129,7 +131,8 @@ export async function runAssetExtractionAction({
   verifySkills = verifyAssetEngineSoftwareSkills,
   agentItemTimeoutMs = DEFAULT_AGENT_ITEM_TIMEOUT_MS,
   cacheFirstPrompt = false,
-  assetEngineVersion = DEFAULT_ASSET_ENGINE_VERSION
+  assetEngineVersion = DEFAULT_ASSET_ENGINE_VERSION,
+  identityRuntimeFingerprint = { model: 'unspecified', reasoningEffort: 'unspecified' }
 }) {
   if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 12) {
     throw workerError('INVALID_WORKER_INPUT', '并发会话数无效');
@@ -143,6 +146,14 @@ export async function runAssetExtractionAction({
   }
   if (typeof cacheFirstPrompt !== 'boolean') {
     throw workerError('INVALID_WORKER_INPUT', '资产 Prompt 缓存 shadow 开关无效');
+  }
+  if (!identityRuntimeFingerprint || typeof identityRuntimeFingerprint !== 'object'
+    || Array.isArray(identityRuntimeFingerprint)
+    || Object.keys(identityRuntimeFingerprint).sort().join('|') !== 'model|reasoningEffort'
+    || typeof identityRuntimeFingerprint.model !== 'string' || !identityRuntimeFingerprint.model
+    || typeof identityRuntimeFingerprint.reasoningEffort !== 'string'
+    || !identityRuntimeFingerprint.reasoningEffort) {
+    throw workerError('INVALID_WORKER_INPUT', 'Identity 模型/推理强度指纹无效');
   }
   let enginePolicy;
   try {
@@ -275,16 +286,23 @@ export async function runAssetExtractionAction({
               key,
               Number.isSafeInteger(value[key]) && value[key] >= 0 ? value[key] : null
             ]));
+          },
+          onInput(value) {
+            addAttemptPromptBytes(telemetry, value);
+            emitProgress(
+              `${phase} ${descriptor.itemId} 输入容量：动态 ${(value.dynamicPromptUtf8Bytes / 1024).toFixed(1)} KiB，完整 ${(value.effectivePromptUtf8Bytes / 1024).toFixed(1)} KiB`
+            );
           }
         }, `${phase} ${descriptor.itemId}`);
       } catch (error) {
-        const code = typeof error?.code === 'string' && error.code
-          ? error.code
+        const classified = classifyRuntimeError(error);
+        const code = typeof classified?.code === 'string' && classified.code
+          ? classified.code
           : 'CODEX_AGENT_FAILED';
         throw workerError(
           code,
-          `${phase} ${descriptor.itemId} 执行失败：${error instanceof Error ? error.message : String(error)}`,
-          error
+          `${phase} ${descriptor.itemId} 执行失败：${classified instanceof Error ? classified.message : String(classified)}`,
+          classified
         );
       } finally {
         telemetry.agentSeconds += Math.max(0, (performance.now() - attemptStarted) / 1000);
@@ -315,15 +333,14 @@ export async function runAssetExtractionAction({
       payloadSha256: descriptor.repairCandidate.attempt.payloadSha256,
       reasonCode: descriptor.repairCandidate.error.reasonCode,
       path: descriptor.repairCandidate.error.path,
+      message: descriptor.repairCandidate.error.message,
       subjectKey: null,
       repairable: true
     });
 
     const finalReceiptError = (descriptor, details, cause) => workerError(
       'INVALID_AGENT_RESULT',
-      `${phase} ${descriptor.itemId} 校验失败：${details.path}${details.subjectKey
-        ? ` 引用了未声明主体 ${details.subjectKey}`
-        : ` ${details.reasonCode}`}；已自动修复 ${MAX_RECEIPT_REPAIRS} 次`,
+      `${phase} ${descriptor.itemId} 校验失败：${details.message}；已自动修复 ${MAX_RECEIPT_REPAIRS} 次`,
       cause
     );
 
@@ -416,9 +433,25 @@ export async function runAssetExtractionAction({
     await serializeMutation(() => callEngine('advance', 'exclusion'));
     await barrier('exclusion');
 
-    await serializeMutation(() => callEngine('advance', 'identity'));
-    const identity = await callEngine('inputs', 'identity');
-    await runPendingItems('identity', identity, '跨集身份灰区小组件消歧');
+    await serializeMutation(() => callEngine(
+      'advance', 'identity', null, identityRuntimeFingerprint
+    ));
+    for (let identityWave = 0; identityWave < 2; identityWave += 1) {
+      const identity = await callEngine('inputs', 'identity');
+      const pendingIdentity = validateDescriptors(identity, 'identity')
+        .some((item) => item.status === 'PENDING');
+      if (!pendingIdentity) break;
+      await runPendingItems(
+        'identity',
+        identity,
+        identityWave === 0 ? '跨集身份 pair 定向裁决' : '跨集身份 pair 定向补证'
+      );
+    }
+    const identityAfterExpansion = await callEngine('inputs', 'identity');
+    if (validateDescriptors(identityAfterExpansion, 'identity')
+      .some((item) => item.status === 'PENDING')) {
+      throw workerError('ANALYSIS_PIPELINE_FAILED', 'Identity 定向补证超过一次，已停止自动重试');
+    }
     await barrier('identity');
     emitProgress('身份灰区回执齐备；正在用本地硬约束与 CP-SAT 统一分区');
     await serializeMutation(() => callEngine('materialize', 'identity'));
@@ -441,11 +474,15 @@ export async function runAssetExtractionAction({
     const result = {
       completed: true,
       action: 'analyze-screenplay',
-      summary: `${enginePolicy.shadow ? 'V4 Shadow 候选完成（未正式发布）' : '新引擎完成'}：${publication.episodes} 集，${Object.values(publication.assets ?? {}).reduce((sum, value) => sum + value, 0)} 个制作资产，${publication.pending ?? 0} 个待确认组件`,
+      summary: `${publication.status === 'WAITING_FOR_REVIEW' ? '自动分析完成，等待人工审核' : enginePolicy.shadow ? 'V5 Shadow 候选完成（未正式发布）' : '新引擎完成'}：${publication.episodes} 集，${Object.values(publication.assets ?? {}).reduce((sum, value) => sum + value, 0)} 个制作资产，${publication.pending ?? 0} 个待确认决策`,
       processedCount: agentItemCount,
       runId: publication.runId,
       assets: publication.assets,
       pendingReviewCases: publication.pending ?? 0,
+      workflowStatus: publication.status ?? ((publication.pending ?? 0) > 0
+        ? 'WAITING_FOR_REVIEW' : 'COMPLETED'),
+      qualityFlags: Array.isArray(publication.qualityFlags) ? publication.qualityFlags : [],
+      reviewBudget: publication.review ?? null,
       assetEngineVersion: enginePolicy.version,
       observationInputViewVersion: 6,
       observationWireVersion: 3,

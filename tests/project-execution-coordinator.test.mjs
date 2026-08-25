@@ -50,6 +50,58 @@ test('a prepared ImageGen handoff atomically blocks pipeline starts until releas
   assert.equal(await readProjectExecutionLease(cacheDir), null);
 });
 
+test('gallery derivation admission coexists only with the ordinary builtin ImageGen lease', async (context) => {
+  const { cacheDir, coordinator } = await makeFixture(context);
+  const imagegen = await coordinator.beginBuiltinImagegen({
+    projectId: 'project-a',
+    executionId: `execution-${'9'.repeat(32)}`
+  });
+  const ordinaryImageLockPath = path.join(cacheDir, '.pipeline.lock');
+  const ordinaryImageLock = await acquirePipelineLock(ordinaryImageLockPath, {
+    kind: 'image_generation',
+    key: '角色:CHAR-001-EP1',
+    leaseMode: 'durable',
+    executionId: imagegen.executionId
+  });
+  await writeFile(path.join(cacheDir, '出图进度.json'), json({
+    version: 3,
+    items: {
+      '角色:CHAR-001-EP1': { status: 'generating', backend: 'builtin' }
+    }
+  }), 'utf8');
+  assert.equal(await coordinator.canDispatchGalleryDerivation('project-a'), true);
+  let admitted = 0;
+  await coordinator.withGalleryDerivationAdmission('project-a', async () => {
+    admitted += 1;
+    assert.equal((await readProjectExecutionLease(cacheDir)).owner, 'builtin-imagegen');
+  });
+  assert.equal(admitted, 1);
+  await releasePipelineLock(ordinaryImageLockPath, {
+    token: ordinaryImageLock.token,
+    executionId: imagegen.executionId
+  });
+  await writeFile(path.join(cacheDir, '出图进度.json'), json({ version: 3, items: {} }), 'utf8');
+  await coordinator.release(imagegen);
+
+  const pipeline = await coordinator.acquirePipelineTask({
+    projectId: 'project-a', action: 'run-full-pipeline'
+  });
+  assert.equal(await coordinator.canDispatchGalleryDerivation('project-a'), false);
+  await assert.rejects(
+    coordinator.withGalleryDerivationAdmission('project-a', async () => {}),
+    (error) => error.code === 'PROJECT_TASK_BUSY' && error.status === 409
+  );
+  await coordinator.release(pipeline);
+
+  await coordinator.withApiBatchExecution('project-a', 'generate', async () => {
+    assert.equal(await coordinator.canDispatchGalleryDerivation('project-a'), false);
+    await assert.rejects(
+      coordinator.withGalleryDerivationAdmission('project-a', async () => {}),
+      (error) => error.code === 'PROJECT_TASK_BUSY' && error.status === 409
+    );
+  });
+});
+
 test('an expired prepared handoff is recoverable only when no inner state is active', async (context) => {
   const { cacheDir, coordinator } = await makeFixture(context);
   await acquireProjectExecutionLease(cacheDir, {

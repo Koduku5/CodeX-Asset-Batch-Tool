@@ -29,6 +29,7 @@ import {
 } from './gallery/revision-supervisor-state.mjs';
 
 const PROJECT_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/u;
+const GALLERY_DERIVATION_CONCURRENCY = 2;
 
 export class GalleryRevisionSupervisorError extends Error {
   constructor(code, message, { status = 409, cause = null } = {}) {
@@ -70,7 +71,9 @@ const rootPathFromResolution = (resolution) => {
 export function createGalleryRevisionSupervisor({
   resolveProjectRoot,
   withProjectIdle = async (_projectId, operation) => operation(),
+  withDerivationAdmission = async (_projectId, operation) => operation(),
   hasActiveTask = () => false,
+  canDispatchDerivation = () => true,
   readQueue = readImageRevisionQueue,
   readProgress = readImageRevisionProgress,
   readLock = readPipelineLock,
@@ -85,7 +88,9 @@ export function createGalleryRevisionSupervisor({
 } = {}) {
   if (typeof resolveProjectRoot !== 'function') throw new TypeError('resolveProjectRoot is required');
   if (typeof withProjectIdle !== 'function'
+    || typeof withDerivationAdmission !== 'function'
     || typeof hasActiveTask !== 'function'
+    || typeof canDispatchDerivation !== 'function'
     || typeof classifyLockOwner !== 'function') {
     throw new TypeError('project idle dependencies must be functions');
   }
@@ -137,7 +142,16 @@ export function createGalleryRevisionSupervisor({
         if (!Number.isInteger(configuredConcurrency) || configuredConcurrency < 1 || configuredConcurrency > 4) {
           fail('REVISION_SUPERVISOR_UNAVAILABLE', '图库任务并发配置无效', { status: 503 });
         }
-        const [queue, progress, rawPipelineLock, rawStore, projectBusy, poolState] = await Promise.all([
+        const [
+          queue,
+          progress,
+          rawPipelineLock,
+          rawStore,
+          projectBusy,
+          derivationAllowed,
+          poolState,
+          derivationPoolState
+        ] = await Promise.all([
           readQueue(paths),
           readProgress(paths),
           readLock(paths.pipelineLockPath),
@@ -147,7 +161,9 @@ export function createGalleryRevisionSupervisor({
             retries: 2
           }),
           Promise.resolve(hasActiveTask(id)),
-          readImagegenPoolState(paths.poolStatePath, configuredConcurrency)
+          Promise.resolve(canDispatchDerivation(id)),
+          readImagegenPoolState(paths.poolStatePath, configuredConcurrency),
+          readImagegenPoolState(paths.derivationPoolStatePath, GALLERY_DERIVATION_CONCURRENCY)
         ]);
         const staleTransientOwner = rawPipelineLock?.leaseMode === 'transient'
           ? await classifyLockOwner(rawPipelineLock)
@@ -158,19 +174,23 @@ export function createGalleryRevisionSupervisor({
         const store = validateSupervisorStore(rawStore);
         const before = canonicalSha256(store.batches);
         const summaries = summarizeRevisionBatches(queue, progress);
-        const withConcurrency = (values) => values.map((status) => ({
-          ...status,
-          concurrency: {
-            configured: poolState.configuredConcurrency,
-            effective: poolState.effectiveConcurrency
-          }
-        }));
+        const withConcurrency = (values) => values.map((status) => {
+          const selectedPool = status.kind === 'derivation' ? derivationPoolState : poolState;
+          return {
+            ...status,
+            concurrency: {
+              configured: selectedPool.configuredConcurrency,
+              effective: selectedPool.effectiveConcurrency
+            }
+          };
+        });
         let statuses = withConcurrency(reconcile({
           projectId: id,
           summaries,
           store,
           lock: pipelineLock,
           projectBusy: Boolean(projectBusy),
+          derivationAllowed: Boolean(derivationAllowed),
           nowDate: now()
         }));
         if (mutate) {
@@ -181,6 +201,7 @@ export function createGalleryRevisionSupervisor({
             store,
             lock: pipelineLock,
             projectBusy: Boolean(projectBusy),
+            derivationAllowed: Boolean(derivationAllowed),
             nowDate: now()
           }));
         }
@@ -233,8 +254,10 @@ export function createGalleryRevisionSupervisor({
   const beginDispatch = async ({ projectId, batchId } = {}) => {
     const id = requireProjectId(projectId);
     const batch = requireBatchId(batchId);
+    const preview = await getBatch({ projectId: id, batchId: batch });
+    const admission = preview.kind === 'derivation' ? withDerivationAdmission : withProjectIdle;
     try {
-      return await withProjectIdle(id, async () => {
+      return await admission(id, async () => {
         let resume = false;
         const snapshot = await withSnapshot(id, ({ store, statuses }) => {
           const current = statuses.find((candidate) => candidate.batchId === batch);
@@ -254,7 +277,7 @@ export function createGalleryRevisionSupervisor({
         });
         const status = snapshot.statuses.find((candidate) => candidate.batchId === batch);
         return Object.freeze({ ...status, resume });
-      });
+      }, preview.kind === 'derivation' ? undefined : { action: 'dispatch-gallery-revision' });
     } catch (error) {
       if (error instanceof GalleryRevisionSupervisorError) throw error;
       if (error?.code === 'PROJECT_TASK_BUSY') {

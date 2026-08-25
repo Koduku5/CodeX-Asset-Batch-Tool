@@ -10,6 +10,7 @@ import {
 
 export const GALLERY_REVISION_HANDOFF_VERSION = 4;
 export const GALLERY_REVISION_BATCH_ID_PATTERN = /^rev-batch-[a-f0-9]{32}$/u;
+export const GALLERY_DERIVATION_CONCURRENCY = 2;
 
 const PROJECT_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/u;
 
@@ -67,7 +68,9 @@ export const createGalleryRevisionDispatchTicket = async ({
   if (name.length > 160 || /[\u0000\r\n]/u.test(name)) {
     failGalleryRevisionHandoff('REVISION_HANDOFF_CONTEXT_INVALID', '项目名称无效', { status: 500 });
   }
-  const configuredConcurrency = Number.isInteger(concurrency)
+  const configuredConcurrency = batchKind === 'derivation'
+    ? GALLERY_DERIVATION_CONCURRENCY
+    : Number.isInteger(concurrency)
     && concurrency >= 1 && concurrency <= 4
     ? concurrency
     : 3;

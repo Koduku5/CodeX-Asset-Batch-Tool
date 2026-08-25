@@ -28,6 +28,17 @@ const progressBlocks = (progress) => progress !== null && (!plainObject(progress
   && (state.status === 'generating' || ACTIVE_TRANSITIONS.has(state.transition))
 )));
 
+const derivationDispatchProgressCompatible = (progress, request) => (
+  request.owner === 'server-operation'
+  && request.action === 'dispatch-gallery-derivation'
+  && progress !== null
+  && plainObject(progress)
+  && plainObject(progress.items)
+  && Object.values(progress.items).every((state) => plainObject(state)
+    && !Object.hasOwn(state, 'transition')
+    && (state.status !== 'generating' || state.backend === 'builtin'))
+);
+
 const apiResumeProgressCompatible = (progress) => progress === null || (
   plainObject(progress)
   && plainObject(progress.items)
@@ -49,7 +60,10 @@ const apiResumeAllowed = (lock, progress, request) => {
     && apiResumeProgressCompatible(progress);
 };
 
-const lockBlocks = async (lock, { allowAnalysisResume = false, allowApiResume = false } = {}) => {
+const lockBlocks = async (
+  lock,
+  { allowAnalysisResume = false, allowApiResume = false, allowDerivationDispatch = false } = {}
+) => {
   if (!lock) return false;
   if (!validPipelineLock(lock)) return true;
   if (lock.leaseMode === 'transient') {
@@ -57,6 +71,8 @@ const lockBlocks = async (lock, { allowAnalysisResume = false, allowApiResume = 
     if (state === 'dead' || state === 'identity_mismatch') return false;
   }
   if (allowAnalysisResume && lock.kind === 'analysis_episode') return false;
+  if (allowDerivationDispatch && lock.leaseMode === 'durable'
+    && lock.kind === 'image_generation') return false;
   return !(allowApiResume && lock.leaseMode === 'durable'
     && lock.kind === 'image_generation_batch');
 };
@@ -71,7 +87,8 @@ export async function projectExecutionBlocked({
   allowAnalysisResume = false
 }) {
   const allowApiResume = apiResumeAllowed(mainLock, progress, request);
-  return (!allowApiResume && progressBlocks(progress))
-    || await lockBlocks(mainLock, { allowAnalysisResume, allowApiResume })
+  const allowDerivationDispatch = derivationDispatchProgressCompatible(progress, request);
+  return (!allowApiResume && !allowDerivationDispatch && progressBlocks(progress))
+    || await lockBlocks(mainLock, { allowAnalysisResume, allowApiResume, allowDerivationDispatch })
     || await lockBlocks(operationLock);
 }

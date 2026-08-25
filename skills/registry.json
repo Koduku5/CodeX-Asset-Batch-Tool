@@ -7,9 +7,9 @@
       "sha256": "9d5da75ec0c85c0301e4f0c21676914f8f885d706862d09622532de4bada94cb"
     },
     "ka-world-overview-synthesis": {
-      "revision": 6,
+      "revision": 7,
       "entry": ".agents/skills/ka-world-overview-synthesis/SKILL.md",
-      "sha256": "6befa9964bd312b7568c6883f5d70843c2b84534675ffdd557a0d38aa967269e"
+      "sha256": "2a6e31cc0499f7b5b5472305aebda360fd9ea4d72ab63bf610b61e01c88230b3"
     },
     "ka-asset-visual-specs": {
       "revision": 3,

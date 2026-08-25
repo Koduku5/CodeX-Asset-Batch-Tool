@@ -46,6 +46,47 @@ import {
   withPoolTransaction,
 } from "./pooled-worker-runtime.mjs";
 
+const DERIVATION_CONCURRENCY = 2;
+const DERIVATION_OPERATIONS = new Set(["derivation", "derivation_revision"]);
+
+const laneForItem = (item) => DERIVATION_OPERATIONS.has(item?.operation)
+  ? "derivation"
+  : "revision";
+
+const laneForBatch = (queue, batchId) => {
+  const items = queue.items.filter((item) => item.batchId === batchId);
+  if (!items.length) throw new Error("图库批次不存在");
+  const lanes = new Set(items.map(laneForItem));
+  if (lanes.size !== 1) throw new Error("图库批次混用了返修与衍生任务");
+  return [...lanes][0];
+};
+
+const laneRuntime = async ({ paths, queue, batchId, fallbackConcurrency }) => {
+  const lane = laneForBatch(queue, batchId);
+  if (lane === "derivation") {
+    return {
+      lane,
+      configuredConcurrency: DERIVATION_CONCURRENCY,
+      poolStatePath: paths.derivationPoolStatePath,
+    };
+  }
+  return {
+    lane,
+    configuredConcurrency: (await readImagegenPoolConfig(
+      paths.poolConfigPath,
+      fallbackConcurrency,
+    )).configuredConcurrency,
+    poolStatePath: paths.poolStatePath,
+  };
+};
+
+const activeCountForLane = (queue, progress, lane) => {
+  const itemByImageId = new Map(queue.items.map((item) => [item.imageId, item]));
+  return Object.entries(progress.items).filter(([imageId, state]) => (
+    isActive(state) && laneForItem(itemByImageId.get(imageId)) === lane
+  )).length;
+};
+
 export {
   recoverPooledImageRevisionBatch,
   recoverPooledImageRevisionClaim,
@@ -134,14 +175,16 @@ export const startPooledImageRevisionWorker = async ({
     executionId,
     slot,
     operation: async () => {
-      const configuredConcurrency = (await readImagegenPoolConfig(
-        paths.poolConfigPath,
-        concurrency,
-      )).configuredConcurrency;
       const [queue, progress] = await Promise.all([
         readImageRevisionQueue(paths),
         readImageRevisionProgress(paths),
       ]);
+      const lane = await laneRuntime({
+        paths,
+        queue,
+        batchId,
+        fallbackConcurrency: concurrency,
+      });
       const resumed = findSlotClaim(progress, executionId, slot);
       if (resumed) {
         const item = queue.items.find((candidate) => candidate.imageId === resumed.imageId);
@@ -149,14 +192,17 @@ export const startPooledImageRevisionWorker = async ({
         await verifySupplementaryReferences(paths, item);
         return workerResult({ paths: claimPaths(paths, resumed.state.workerReceiptNonce), item, state: resumed.state });
       }
-      const poolState = await reconcileImagegenPoolState(paths.poolStatePath, configuredConcurrency);
+      const poolState = await reconcileImagegenPoolState(
+        lane.poolStatePath,
+        lane.configuredConcurrency,
+      );
       const activeStates = Object.values(progress.items).filter(isActive);
       const legacyActive = activeStates.some((state) => !cleanText(state.workerExecutionId));
       const durablePipelineLock = await readPipelineLock(paths.pipelineLockPath);
       if (legacyActive || durablePipelineLock) {
         return { done: true, busy: true, compatibilityClaimActive: true };
       }
-      const activeCount = activeStates.length;
+      const activeCount = activeCountForLane(queue, progress, lane.lane);
       const blocked = imagegenPoolAdmission({ state: poolState, slot, activeCount });
       if (blocked) return blocked;
       const selected = selectedItem({ queue, progress, batchId });
@@ -247,10 +293,13 @@ export const completePooledImageRevisionWorker = async ({
   maybeFault = () => {},
 }) => {
   const journal = await persistGeneratedPath({ root, executionId, slot, generatedPath });
-  const configuredConcurrency = (await readImagegenPoolConfig(
-    journal.paths.poolConfigPath,
-    concurrency,
-  )).configuredConcurrency;
+  const queue = await readImageRevisionQueue(journal.paths);
+  const lane = await laneRuntime({
+    paths: journal.paths,
+    queue,
+    batchId: journal.item.batchId,
+    fallbackConcurrency: concurrency,
+  });
   const claimSpecificPaths = claimPaths(journal.paths, journal.state.workerReceiptNonce);
   let phase = "stage_output";
   try {
@@ -296,7 +345,8 @@ export const completePooledImageRevisionWorker = async ({
           progress,
           staged,
           evidence,
-          configuredConcurrency,
+          configuredConcurrency: lane.configuredConcurrency,
+          poolStatePath: lane.poolStatePath,
         });
       },
     });
@@ -323,10 +373,6 @@ export const failPooledImageRevisionWorker = async ({
   errorCode,
 }) => {
   const paths = getImageRevisionPaths(root);
-  const configuredConcurrency = (await readImagegenPoolConfig(
-    paths.poolConfigPath,
-    concurrency,
-  )).configuredConcurrency;
   return withPoolTransaction({
     paths,
     executionId,
@@ -340,6 +386,12 @@ export const failPooledImageRevisionWorker = async ({
       if (!claim) throw new Error(`图库槽位 ${slot} 没有可失败的 claim`);
       const item = queue.items.find((candidate) => candidate.imageId === claim.imageId);
       if (!item) throw new Error("图库失败 claim 不属于当前队列");
+      const selectedLane = await laneRuntime({
+        paths,
+        queue,
+        batchId: item.batchId,
+        fallbackConcurrency: concurrency,
+      });
       const terminal = claim.state.attempts >= MAX_IMAGE_REVISION_ATTEMPTS;
       const now = new Date().toISOString();
       progress.items[item.imageId] = {
@@ -360,7 +412,11 @@ export const failPooledImageRevisionWorker = async ({
         promptEvidenceVersion: IMAGEGEN_PROMPT_EVIDENCE_VERSION,
       };
       await writeJsonAtomic(paths.progressPath, { ...progress, updatedAt: now });
-      await recordImagegenPoolFailure(paths.poolStatePath, configuredConcurrency, errorCode);
+      await recordImagegenPoolFailure(
+        selectedLane.poolStatePath,
+        selectedLane.configuredConcurrency,
+        errorCode,
+      );
       return { claimId: claim.state.workerReceiptNonce, assetName: item.assetName };
     },
   });

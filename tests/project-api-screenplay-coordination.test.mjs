@@ -55,6 +55,7 @@ test('builtin generation run routes expose one strict project-scoped command sur
     builtinGenerationSupervisor: {
       async start(input) { calls.push(['start', input]); return status; },
       async continueRun(input) { calls.push(['continue', input]); return status; },
+      async abandonRecovery(input) { calls.push(['abandon-recovery', input]); return status; },
       async pause(input) { calls.push(['pause', input]); return status; },
       async getStatus(input) { calls.push(['get', input]); return status; },
       async cancel(input) { calls.push(['cancel', input]); return status; }
@@ -66,6 +67,7 @@ test('builtin generation run routes expose one strict project-scoped command sur
       mode: 'reuse-or-build', expectedPresetConfirmedAt: '2026-08-20T08:00:00.000Z'
     } }, '/api/projects/project-a/builtin-generation/run/start', 202],
     [{ method: 'POST' }, '/api/projects/project-a/builtin-generation/run/continue', 200],
+    [{ method: 'POST' }, '/api/projects/project-a/builtin-generation/run/abandon-recovery', 200],
     [{ method: 'POST' }, '/api/projects/project-a/builtin-generation/run/pause', 200],
     [{ method: 'GET' }, '/api/projects/project-a/builtin-generation/run', 200],
     [{ method: 'DELETE' }, '/api/projects/project-a/builtin-generation/run', 200]
@@ -82,6 +84,7 @@ test('builtin generation run routes expose one strict project-scoped command sur
       expectedPresetConfirmedAt: '2026-08-20T08:00:00.000Z'
     }],
     ['continue', { projectId: 'project-a' }],
+    ['abandon-recovery', { projectId: 'project-a' }],
     ['pause', { projectId: 'project-a' }],
     ['get', { projectId: 'project-a' }],
     ['cancel', { projectId: 'project-a' }]

@@ -82,6 +82,26 @@ export function BuiltinGenerationWorkspace({ activeTask, projectId, studio }: {
     </Card>
 
     <div className="sticky bottom-0 -mx-5 flex flex-wrap items-center justify-end gap-2 border-t bg-background px-5 py-4">
+      {commandState.showAbandonRecovery && <AlertDialog>
+        <AlertDialogTrigger asChild>
+          <Button variant="destructive" disabled={commandState.abandonRecoveryDisabled}><Trash2 />放弃悬空结果并重新生成</Button>
+        </AlertDialogTrigger>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>放弃无法安全恢复的悬空结果？</AlertDialogTitle>
+            <AlertDialogDescription>
+              系统会再次确认正式输出位置没有图片，然后把当前 claim 原子标记为失败并重新入队。任何已有正式图片都不会被删除或覆盖；如果检测到输出冲突，本操作会被安全阻止。
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>返回</AlertDialogCancel>
+            <AlertDialogAction
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+              onClick={() => void actions.abandonRecovery()}
+            >确认放弃并重新生成</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>}
       {commandState.showDiscardQueue && <AlertDialog>
         <AlertDialogTrigger asChild>
           <Button variant="outline" disabled={commandState.discardQueueDisabled}><Trash2 />取消当前队列</Button>

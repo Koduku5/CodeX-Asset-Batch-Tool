@@ -314,6 +314,10 @@ class ResolverServiceTests(unittest.TestCase):
         self.assertEqual(error["details"]["itemId"], "EP054-P001")
         self.assertEqual(error["details"]["path"], "r[6].t")
         self.assertEqual(
+            error["details"]["message"],
+            "r[6].t 引用了未声明主体 new_s3_mentioned_org_1",
+        )
+        self.assertEqual(
             error["details"]["subjectKey"],
             "new_s3_mentioned_org_1",
         )

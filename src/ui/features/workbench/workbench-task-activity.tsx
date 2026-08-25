@@ -52,6 +52,9 @@ export function WorkbenchTaskActivity({ studio }: { studio: WorkbenchTaskActivit
     setOpen,
   } = studio
   const requiresApplicationUpdate = taskRequiresApplicationUpdate(activeTask)
+  const reviewBudget = activeTask?.reviewBudget && typeof activeTask.reviewBudget === "object"
+    ? activeTask.reviewBudget as JsonRecord
+    : null
 
   return (
     <>
@@ -63,6 +66,8 @@ export function WorkbenchTaskActivity({ studio }: { studio: WorkbenchTaskActivit
               ? <LoaderCircle className="size-4 animate-spin text-primary" />
               : activeTask?.status === "succeeded"
                 ? <CheckCircle2 className="size-4 text-success" />
+                : activeTask?.status === "waiting_for_review"
+                  ? <AlertTriangle className="size-4 text-warning" />
                 : activeTask?.status === "paused"
                   ? <Pause className="size-4 text-warning" />
                   : activeTask?.status === "failed"
@@ -71,7 +76,7 @@ export function WorkbenchTaskActivity({ studio }: { studio: WorkbenchTaskActivit
             <span className="truncate text-xs font-semibold">开发者日志</span>
             <ChevronDown className={cn("ml-auto size-4 transition-transform", open && "rotate-180")} />
           </Button>
-          <Badge variant={activeTask?.status === "succeeded" ? "success" : activeTask?.status === "failed" ? "destructive" : ["paused", "pausing"].includes(String(activeTask?.status)) ? "warning" : activeTask ? "info" : "muted"}>
+          <Badge variant={activeTask?.status === "succeeded" ? "success" : activeTask?.status === "failed" ? "destructive" : ["paused", "pausing", "waiting_for_review"].includes(String(activeTask?.status)) ? "warning" : activeTask ? "info" : "muted"}>
             {activeTask ? TASK_STATUS_LABELS[activeTask.status] ?? activeTask.status : "暂无任务"}
           </Badge>
           {open && <Button variant="outline" size="sm" onClick={copyLog} disabled={!activeTask?.log?.text}><ClipboardCopy />复制日志</Button>}
@@ -93,6 +98,26 @@ export function WorkbenchTaskActivity({ studio }: { studio: WorkbenchTaskActivit
           </CardContent>
         )}
       </Card>
+
+      {activeTask?.status === "waiting_for_review" && (
+        <div role="status" className="flex gap-3 rounded-xl border border-warning/55 bg-warning/8 p-4">
+          <AlertTriangle className="mt-0.5 size-5 shrink-0 text-warning" />
+          <div className="min-w-0">
+            <p className="text-sm font-semibold">自动分析完成，等待人工审核</p>
+            <p className="mt-1 text-xs text-muted-foreground">
+              共 {Number(activeTask.pendingReviewCases ?? 0)} 个真实决策；所有案件均已保留，未截断。
+              {Array.isArray(activeTask.qualityFlags) && activeTask.qualityFlags.includes("REVIEW_BUDGET_EXCEEDED")
+                ? ` 已超过 20 个验收上限 ${Number(reviewBudget?.excess_count ?? 0)} 个，本次运行标记为 REVIEW_BUDGET_EXCEEDED，但审核完成后仍可继续发布。`
+                : " 审核等待时间不计入自动分析耗时。"}
+            </p>
+            {reviewBudget && (
+              <p className="mt-1 text-[11px] text-muted-foreground">
+                主要来源：身份 {Number(reviewBudget.identity_count ?? 0)}、视觉形态 {Number(reviewBudget.visual_count ?? 0)}、制作资格 {Number(reviewBudget.production_count ?? 0)}。
+              </p>
+            )}
+          </div>
+        </div>
+      )}
 
       {activeTask?.status === "failed" && !failureDismissed && (
         <div role="alert" className="flex flex-col gap-3 rounded-xl border border-destructive/55 bg-destructive/8 p-4 sm:flex-row sm:items-center sm:justify-between">

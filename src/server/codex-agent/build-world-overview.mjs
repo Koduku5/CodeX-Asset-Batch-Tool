@@ -5,6 +5,10 @@ import { worldOverviewQualityRetryPrompt } from './world-overview-prompt.mjs';
 import { workerError } from './worker-errors.mjs';
 
 export const EMPTY_WORLD_OVERVIEW_CONTENT = '未识别到可跨场景持续成立的全局世界观约束；各资产仅保留其自身明确设定，并在缺失处采用不引入新世界规则的最小视觉补全。';
+export const EMPTY_WORLD_OVERVIEW = Object.freeze({
+  genre: '未能仅据稳定剧本事实判定题材',
+  content: EMPTY_WORLD_OVERVIEW_CONTENT
+});
 
 export const validateWorldOverviewPage = (page, expectedOffset) => {
   const empty = page?.total === 0 && page?.offset === 0
@@ -37,7 +41,7 @@ export const commitWorldOverviewWithQualityRetry = async ({
   for (let attempt = 1; attempt <= 2; attempt += 1) {
     try {
       await verifySoftwareSkills(softwareSkills);
-      await commitWorldOverview({ projectRoot, content: candidate, signal, onActivity, onProgress });
+      await commitWorldOverview({ projectRoot, overview: candidate, signal, onActivity, onProgress });
       return candidate;
     } catch (error) {
       if (!isWorldOverviewQualityRejection(error) || attempt === 2) throw error;

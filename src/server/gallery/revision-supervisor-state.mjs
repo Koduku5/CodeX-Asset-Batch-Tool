@@ -241,7 +241,7 @@ export function createRevisionSupervisorReconciler({
   dispatchLeaseMs,
   retryBaseMs
 }) {
-  return ({ projectId, summaries, store, lock, projectBusy, nowDate }) => {
+  return ({ projectId, summaries, store, lock, projectBusy, derivationAllowed = false, nowDate }) => {
     const nowText = iso(nowDate);
     for (const group of summaries.groups) {
       const existing = store.batches[group.batchId];
@@ -327,7 +327,7 @@ export function createRevisionSupervisorReconciler({
         record.lastError = record.lastError || '连续派发后未观察到 Worker 领取';
         updatePhase(record, 'failed', 'dispatch_retry_exhausted', `${batchLabel}自动派发已达上限，可人工重派`, nowText);
         canRedispatch = true;
-      } else if (projectBusy) {
+      } else if (projectBusy && !(group.kind === 'derivation' && derivationAllowed)) {
         updatePhase(record, 'waiting_idle', 'project_task_active', '正在等待项目后台任务结束', nowText);
       } else if (lock) {
         updatePhase(record, 'waiting_idle', 'pipeline_locked', `正在等待项目流水线空闲：${safeErrorText(lock.kind)}`, nowText);

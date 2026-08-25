@@ -71,6 +71,7 @@ export const TASK_STATUS_LABELS: Record<string, string> = {
   running: "运行中",
   pausing: "正在暂停",
   succeeded: "已完成",
+  waiting_for_review: "等待人工审核",
   failed: "执行失败",
   paused: "已暂停",
 }

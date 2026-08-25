@@ -10,7 +10,10 @@ import {
   imagegenPoolStatePath,
   normalizeImagegenPoolState
 } from '../../../engine/scripts/lib/imagegen-pool-state.mjs';
-import { recoverCommittingPooledGenerationClaims } from '../../../engine/scripts/lib/image-job/pooled-finalization.mjs';
+import {
+  assertNoPublishedGenerationOutput,
+  recoverCommittingPooledGenerationClaims
+} from '../../../engine/scripts/lib/image-job/pooled-finalization.mjs';
 
 export const preparedGenerationPoolPath = (storage) => imagegenPoolStatePath(storage.builtinGeneration);
 
@@ -196,7 +199,10 @@ export const forceCancelPreparedGeneration = async ({
   maxLockBytes,
   HandoffError,
   fail,
-  releaseExecution
+  releaseExecution,
+  recoveryOnly = false,
+  expireTransient = false,
+  abandonBlocked = false
 }) => {
   const [queueFile, progressFile, executionFile] = await Promise.all([
     inspectDirectFile(cache.path, storage.imageQueue, { required: false }),
@@ -240,7 +246,60 @@ export const forceCancelPreparedGeneration = async ({
       progress,
       activeEntries
     });
-    const revocableEntries = activeEntries.filter(([key]) => !recovered.completed.has(key));
+    if (recovered.blocked.size > 0 && !abandonBlocked) {
+      const first = recovered.blocked.values().next().value;
+      if (recoveryOnly) {
+        return Object.freeze({
+          projectId,
+          recoveryBlocked: true,
+          detected: activeEntries.length,
+          recovered: recovered.completed.size,
+          blocked: recovered.blocked.size,
+          message: String(first?.message ?? '未落库图片与当前 claim 冲突')
+        });
+      }
+      fail('IMAGEGEN_RECOVERY_BLOCKED', '未落库图片与当前 claim 或正式输出冲突，未撤销领取项', {
+        cause: first
+      });
+    }
+    if (abandonBlocked) {
+      for (const key of recovered.blocked.keys()) {
+        const item = queue.items.find((candidate) => candidate.key === key);
+        if (!item) fail('STATE_INVALID', '待放弃的未落库 claim 不属于当前队列');
+        try {
+          await assertNoPublishedGenerationOutput({
+            root: projectRoot,
+            opened: recovered.opened,
+            item
+          });
+        } catch (error) {
+          fail(
+            'IMAGEGEN_ABANDON_OUTPUT_CONFLICT',
+            '正式输出位置已经存在图片；为避免覆盖，不能放弃该结果并自动重新生成',
+            { cause: error }
+          );
+        }
+      }
+    }
+    if (recovered.transient.size > 0 && !expireTransient) {
+      if (recoveryOnly) {
+        return Object.freeze({
+          projectId,
+          recoveryPending: true,
+          detected: activeEntries.length,
+          recovered: recovered.completed.size,
+          pending: recovered.transient.size
+        });
+      }
+      fail('IMAGEGEN_RECOVERY_PENDING', '已生成图片的会话证据仍在写入，请稍后再取消', {
+        cause: recovered.transient.values().next().value
+      });
+    }
+    const revocableEntries = activeEntries.filter(([key]) => (
+      recovered.retryable.has(key)
+      || (expireTransient && recovered.transient.has(key))
+      || (abandonBlocked && recovered.blocked.has(key))
+    ));
 
     // Make every current claim fail closed before touching the execution lease.
     // The attempt ledger is retained because the ImageGen request may already
@@ -270,7 +329,11 @@ export const forceCancelPreparedGeneration = async ({
     return Object.freeze({
       projectId,
       cancelled: true,
-      ...(recovered.completed.size > 0
+      ...(recoveryOnly ? {
+        detectedDuringRecovery: activeEntries.length,
+        retryQueuedDuringRecovery: revocableEntries.length
+      } : {}),
+      ...(recoveryOnly && recovered.completed.size > 0
         ? { completedDuringRecovery: recovered.completed.size }
         : {})
     });

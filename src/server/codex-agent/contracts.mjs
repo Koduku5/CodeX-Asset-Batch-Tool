@@ -1,4 +1,14 @@
 const NON_EMPTY_TEXT_SCHEMA = Object.freeze({ type: 'string', minLength: 1, maxLength: 32767 });
+const WORLD_GENRE_SCHEMA = Object.freeze({ type: 'string', minLength: 1, maxLength: 120 });
+const WORLD_OVERVIEW_SCHEMA = Object.freeze({
+  type: 'object',
+  properties: {
+    genre: WORLD_GENRE_SCHEMA,
+    content: NON_EMPTY_TEXT_SCHEMA
+  },
+  required: ['genre', 'content'],
+  additionalProperties: false
+});
 
 export const resultSchema = (action) => ({
   type: 'object',
@@ -11,7 +21,7 @@ export const resultSchema = (action) => ({
     processedCount: action === 'build-world-overview'
       ? { type: 'integer', enum: [1] }
       : { type: 'integer', minimum: 0, maximum: 50000 },
-    ...(action === 'build-world-overview' ? { worldOverview: NON_EMPTY_TEXT_SCHEMA } : {})
+    ...(action === 'build-world-overview' ? { worldOverview: WORLD_OVERVIEW_SCHEMA } : {})
   },
   required: [
     'completed', 'action', 'summary', 'processedCount',

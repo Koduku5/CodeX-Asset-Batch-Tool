@@ -19,6 +19,7 @@ const MESSAGE_BY_PHASE = Object.freeze({
   dispatching: '已自动派发，正在等待 Codex 项目调度会话接管',
   generating: 'Codex 内置 ImageGen 正在处理队列',
   recovering: '连接或会话暂时中断，系统正在自动恢复',
+  'recovering-output': '正在自动恢复已生成但尚未落库的图片',
   pausing: '暂停请求已保存，正在等待当前项目收尾',
   paused: '任务已由用户暂停，不会自动恢复',
   'attention-required': '任务需要人工处理',
@@ -39,8 +40,12 @@ export const builtinGenerationPublicStatus = ({ projectId, run, handoff, preset 
   const defaultMessage = phase === 'idle' && legacyContinuable
     ? '检测到未完成的历史队列，可以继续任务'
     : MESSAGE_BY_PHASE[phase];
+  const persistedRecovery = run?.persistenceRecovery ?? {
+    state: 'idle', detected: 0, recovered: 0, retryQueued: 0,
+    blocked: 0, nextRetryAt: null, message: ''
+  };
   return Object.freeze({
-    version: 1,
+    version: 2,
     projectId,
     runId: run?.runId ?? null,
     desiredState: run?.desiredState ?? null,
@@ -48,10 +53,13 @@ export const builtinGenerationPublicStatus = ({ projectId, run, handoff, preset 
     phase,
     reasonCode: !presetMatchesRun ? 'PRESET_REVISION_MISMATCH'
       : run?.phase === 'attention-required' ? 'ATTENTION_REQUIRED'
+        : run?.phase === 'recovering-output' ? 'OUTPUT_PERSISTENCE_RECOVERING'
         : run?.phase === 'recovering' ? 'AUTO_RECOVERING'
           : handoff?.reasonCode ?? 'NO_RUN',
     message: !presetMatchesRun
       ? '批次配置已变化，请保存当前配置并开始新任务'
+      : phase === 'recovering-output' && persistedRecovery.message
+        ? persistedRecovery.message
       : run?.phase === 'attention-required' && run.lastError
         ? run.lastError
         : defaultMessage ?? handoff?.message ?? '等待任务状态',
@@ -61,13 +69,23 @@ export const builtinGenerationPublicStatus = ({ projectId, run, handoff, preset 
       nextRetryAt: run?.nextRetryAt ?? null,
       lastError: run?.lastError ?? ''
     }),
+    recovery: Object.freeze({
+      state: persistedRecovery.state,
+      detected: persistedRecovery.detected,
+      recovered: persistedRecovery.recovered,
+      retryQueued: persistedRecovery.retryQueued,
+      blocked: persistedRecovery.blocked,
+      nextRetryAt: persistedRecovery.nextRetryAt,
+      message: persistedRecovery.message
+    }),
     presetConfirmedAt: run?.presetConfirmedAt ?? preset?.confirmedAt ?? null,
     updatedAt: run?.updatedAt ?? null,
     canStart: !run || run.phase === 'cancelled'
       || !presetMatchesRun || run.phase === 'attention-required',
-    canPause: Boolean(run && run.desiredState === 'running' && !terminal),
-    canContinue: Boolean((paused && presetMatchesRun)
-      || legacyContinuable || (run?.phase === 'attention-required' && presetMatchesRun)),
+    canPause: Boolean(run && run.desiredState === 'running' && !terminal
+      && phase !== 'recovering-output'),
+    canContinue: Boolean(phase !== 'recovering-output' && ((paused && presetMatchesRun)
+      || legacyContinuable || (run?.phase === 'attention-required' && presetMatchesRun))),
     canReclassify: Boolean(preset),
     canCancel: Boolean((run && !terminal)
       || (!run && handoff?.queueEstablished === true

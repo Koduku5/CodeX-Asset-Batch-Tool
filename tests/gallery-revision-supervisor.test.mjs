@@ -100,7 +100,9 @@ const fixture = async (t, { twoBatches = false } = {}) => {
     lock: null,
     lockOwner: 'alive',
     projectBusy: false,
+    derivationAllowed: true,
     idleCalls: 0,
+    derivationAdmissionCalls: 0,
     queueReads: 0,
     queueReadTotal: 0,
     maxConcurrentQueueReads: 0,
@@ -125,6 +127,14 @@ const fixture = async (t, { twoBatches = false } = {}) => {
     readLock: async () => state.lock,
     classifyLockOwner: async () => state.lockOwner,
     hasActiveTask: () => state.projectBusy,
+    canDispatchDerivation: () => state.derivationAllowed,
+    withDerivationAdmission: async (_projectId, operation) => {
+      state.derivationAdmissionCalls += 1;
+      if (!state.derivationAllowed) {
+        throw Object.assign(new Error('busy'), { code: 'PROJECT_TASK_BUSY' });
+      }
+      return operation();
+    },
     withProjectIdle: async (_projectId, operation) => {
       state.idleCalls += 1;
       if (state.projectBusy) {
@@ -318,6 +328,25 @@ test('revision supervisor reports task-runner occupancy before native handoff', 
     (error) => error instanceof GalleryRevisionSupervisorError
       && error.code === 'REVISION_BATCH_NOT_READY'
   );
+});
+
+test('derivation dispatch bypasses ordinary generation occupancy through its dedicated admission gate', async (t) => {
+  const { state, first, create } = await fixture(t);
+  first.operation = 'derivation';
+  first.presetSnapshot = { id: 'character-turnaround', version: 1, title: '角色三视图' };
+  state.projectBusy = true;
+  const supervisor = create();
+
+  const queued = await supervisor.getBatch({ projectId: PROJECT_ID, batchId: BATCH_A });
+  assert.equal(queued.kind, 'derivation');
+  assert.equal(queued.status, 'queued');
+  assert.equal(queued.canDispatch, true);
+  assert.equal(queued.concurrency.configured, 2);
+
+  const dispatched = await supervisor.beginDispatch({ projectId: PROJECT_ID, batchId: BATCH_A });
+  assert.equal(dispatched.status, 'dispatched');
+  assert.equal(state.derivationAdmissionCalls, 1);
+  assert.equal(state.idleCalls, 0);
 });
 
 test('revision supervisor serializes concurrent status reads and ignores dead transient owners', async (t) => {

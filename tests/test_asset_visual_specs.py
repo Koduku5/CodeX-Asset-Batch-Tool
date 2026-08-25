@@ -239,6 +239,12 @@ class AssetVisualSpecsTest(unittest.TestCase):
             check=False,
         )
         self.assertEqual(finalized.returncode, 0, finalized.stderr)
+        overview = json.loads(
+            (self.root / "cache" / "世界观总览.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(overview["version"], 3)
+        self.assertEqual(overview["genre"], "未能仅据稳定剧本事实判定题材")
+        self.assertEqual(overview["content"], empty_overview)
 
         started = self.run_script("start")
         self.assertEqual((started["completed"], started["total"], started["done"]), (0, 1, False))
@@ -307,6 +313,20 @@ class AssetVisualSpecsTest(unittest.TestCase):
         )
         self.assertEqual(workbook.returncode, 0, workbook.stdout + workbook.stderr)
         self.assertTrue((self.root / "输出" / "剧本资产制表.xlsx").is_file())
+
+    def test_finalizer_rejects_a_genre_written_as_plot_summary(self) -> None:
+        result = subprocess.run(
+            [sys.executable, str(FINALIZE_WORLD_SCRIPT), str(self.root)],
+            input=json.dumps({
+                "genre": "这是一个掌门在寒冷山地求生的故事",
+                "content": "青云宗位于寒冷山地，物资与工艺体系以厚织物、皮革和耐用金属连接件为主。",
+            }, ensure_ascii=False),
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("genre 质量不合格", result.stderr)
 
     def test_empty_world_facts_reject_a_fake_covered_page(self) -> None:
         world = {"records": []}
