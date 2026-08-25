@@ -28,6 +28,7 @@ import {
   persistenceRecoveryDue
 } from './builtin-generation/persistence-recovery.mjs';
 import { createBuiltinGenerationSupervisorCommands } from './builtin-generation/supervisor-commands.mjs';
+import { reconcileBuiltinGenerationCancellation } from './builtin-generation/cancellation-reconciliation.mjs';
 
 export class BuiltinGenerationSupervisorError extends Error {
   constructor(code, message, { status = 409, cause = null } = {}) {
@@ -146,7 +147,7 @@ export function createBuiltinGenerationSupervisor({
       || handoff.reasonCode === 'HANDOFF_PENDING') {
       await imagegenHandoffService.pauseCurrent({ projectId });
     } else if (handoff.reasonCode === 'ACTIVE_STATE_UNOWNED') {
-      await imagegenHandoffService.cancelCurrent({ projectId });
+      await imagegenHandoffService.pauseCurrent({ projectId });
     }
   };
 
@@ -163,6 +164,7 @@ export function createBuiltinGenerationSupervisor({
     const save = async (changes) => {
       run = updateBuiltinGenerationRun(run, changes, now().toISOString());
       await writeRun(projectId, run);
+      return run;
     };
 
     const waitForPersistenceRecovery = async () => {
@@ -205,35 +207,25 @@ export function createBuiltinGenerationSupervisor({
     }
 
     if (run.desiredState === 'cancelled') {
-      if (handoff.reasonCode === 'ACTIVE_STATE_UNOWNED') {
-        return waitForPersistenceRecovery();
-      }
-      const task = activeClassificationTask(projectId);
-      if (task) {
-        await taskRunner.pauseTask(task.taskId);
-        await save({ phase: 'pausing' });
-        return publicStatus(projectId, run, handoff, preset);
-      }
-      try {
-        await pauseGenerationIfNeeded(projectId, handoff);
-        handoff = await imagegenHandoffService.getStatus({ projectId });
-        if (Number(handoff.counts?.active ?? 0) > 0
-          || RECOVERABLE_HANDOFF_REASONS.has(handoff.reasonCode)
-          || handoff.reasonCode === 'USER_PAUSED') {
-          await imagegenHandoffService.cancelCurrent({ projectId });
-          handoff = await imagegenHandoffService.getStatus({ projectId });
-        }
-        if (handoff.queueEstablished && handoff.reasonCode !== 'QUEUE_CANCELLED') {
-          await imagegenHandoffService.discardQueue({ projectId });
-          handoff = await imagegenHandoffService.getStatus({ projectId });
-        }
-      } catch (error) {
-        if (!projectTaskIsBusy(error)) throw error;
-        await save({ phase: 'pausing', nextRetryAt: null, lastError: '' });
-        return publicStatus(projectId, run, handoff, preset);
-      }
-      await save({ phase: 'cancelled', nextRetryAt: null });
-      return publicStatus(projectId, run, handoff, preset);
+      return reconcileBuiltinGenerationCancellation({
+        projectId,
+        initialRun: run,
+        initialHandoff: handoff,
+        preset,
+        activeClassificationTask,
+        taskRunner,
+        now,
+        pauseGenerationIfNeeded,
+        imagegenHandoffService,
+        save,
+        publicStatus,
+        builtinBatchService,
+        markAttention,
+        fail,
+        createUuid,
+        writeRun,
+        reconcileLocked
+      });
     }
 
     if (run.mode === 'reuse-or-build'
@@ -402,6 +394,51 @@ export function createBuiltinGenerationSupervisor({
     }
     if (!isTime(expectedPresetConfirmedAt)) {
       fail('INVALID_PRESET_REVISION', '批次配置确认时间无效', { status: 400 });
+    }
+    const existingRun = await readRun(projectId);
+    const existingIsActive = Boolean(existingRun && !TERMINAL_PHASES.has(existingRun.phase));
+    if (existingIsActive && mode === 'reclassify-selected') {
+      const pending = typeof builtinBatchService.readPendingPreset === 'function'
+        ? await builtinBatchService.readPendingPreset({ projectId })
+        : await builtinBatchService.readPreset({ projectId });
+      if (!pending || pending.confirmedAt !== expectedPresetConfirmedAt) {
+        fail('PRESET_REVISION_MISMATCH', '待重建批次配置已变化，未替换旧队列');
+      }
+      const requestedAt = existingRun.cancellation.startedAt ?? now().toISOString();
+      const deadlineAt = existingRun.cancellation.deadlineAt
+        ?? new Date(Date.parse(requestedAt) + 60_000).toISOString();
+      let drainingRun = updateBuiltinGenerationRun(existingRun, {
+        desiredState: 'cancelled',
+        phase: 'cancelling',
+        postCancelIntent: 'rebuild',
+        pendingPresetConfirmedAt: expectedPresetConfirmedAt,
+        nextRetryAt: null,
+        cancellation: {
+          ...existingRun.cancellation,
+          state: 'requested',
+          startedAt: requestedAt,
+          deadlineAt,
+          completedAt: null,
+          message: '已停止领取新项目；最多用 1 分钟保存已生成图片，完成后自动从头重建。'
+        },
+        sessionTermination: {
+          ...existingRun.sessionTermination,
+          state: 'stop_requested',
+          requestedAt,
+          deadlineAt,
+          acknowledgedAt: null,
+          message: '已请求旧出图会话停止领取并安全退出。'
+        }
+      }, now().toISOString());
+      await writeRun(projectId, drainingRun);
+      try {
+        return await reconcileLocked(projectId, drainingRun);
+      } catch (error) {
+        return recoverFromError(projectId, drainingRun, error);
+      }
+    }
+    if (existingIsActive) {
+      fail('RUN_ALREADY_ACTIVE', '当前批次仍在运行；请先暂停、取消，或选择从头重建');
     }
     const preset = await builtinBatchService.readPreset({ projectId });
     if (!preset || preset.confirmedAt !== expectedPresetConfirmedAt) {

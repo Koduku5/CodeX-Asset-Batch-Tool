@@ -1,6 +1,7 @@
 export async function buildBuiltinBatchConfiguration({
   assets,
   builtinConcurrency,
+  completionPolicy = "incremental",
   customFieldsBySheet,
   enabledSheets,
   generationLimit,
@@ -76,9 +77,13 @@ export async function buildBuiltinBatchConfiguration({
     || !Number.isSafeInteger(normalizedGenerationLimit) || normalizedGenerationLimit > 100_000) {
     throw new Error("出图限制数量必须为全部或 1 至 100000 的整数")
   }
+  if (!["incremental", "rebuild"].includes(completionPolicy)) {
+    throw new Error("批次生成策略无效")
+  }
 
   return {
-    version: 2,
+    version: 3,
+    completionPolicy,
     promptPresetId: promptSource.presetId,
     styleId: style,
     generationLimit: normalizedGenerationLimit,

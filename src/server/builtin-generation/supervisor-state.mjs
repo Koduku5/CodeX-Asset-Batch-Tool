@@ -2,7 +2,7 @@ const RUN_ID_PATTERN = /^builtin-run-[a-f0-9]{32}$/u;
 const DISPATCH_ID_PATTERN = /^builtin-dispatch-[a-f0-9]{32}$/u;
 const TASK_ID_PATTERN = /^task-[A-Za-z0-9-]{1,80}$/u;
 
-export const BUILTIN_GENERATION_RUN_VERSION = 2;
+export const BUILTIN_GENERATION_RUN_VERSION = 3;
 export const BUILTIN_GENERATION_PHASES = Object.freeze([
   'waiting-safe-stop',
   'preparing',
@@ -12,6 +12,7 @@ export const BUILTIN_GENERATION_PHASES = Object.freeze([
   'generating',
   'recovering',
   'recovering-output',
+  'cancelling',
   'pausing',
   'paused',
   'attention-required',
@@ -22,13 +23,18 @@ export const BUILTIN_GENERATION_PHASES = Object.freeze([
 const PHASES = new Set(BUILTIN_GENERATION_PHASES);
 const DESIRED_STATES = new Set(['running', 'paused', 'cancelled']);
 const MODES = new Set(['reuse-or-build', 'reclassify-selected']);
+const INTENTS = new Set(['incremental', 'rebuild']);
+const POST_CANCEL_INTENTS = new Set(['none', 'rebuild']);
 const RECORD_KEYS = Object.freeze([
   'version',
   'runId',
   'desiredState',
   'mode',
+  'intent',
+  'postCancelIntent',
   'phase',
   'presetConfirmedAt',
+  'pendingPresetConfirmedAt',
   'classificationInvalidatedAt',
   'classificationTaskId',
   'dispatchAttempt',
@@ -38,10 +44,15 @@ const RECORD_KEYS = Object.freeze([
   'nextRetryAt',
   'lastError',
   'persistenceRecovery',
+  'cancellation',
+  'sessionTermination',
   'createdAt',
   'updatedAt'
 ]);
-const V1_RECORD_KEYS = RECORD_KEYS.filter((key) => key !== 'persistenceRecovery');
+const V2_RECORD_KEYS = RECORD_KEYS.filter((key) => ![
+  'intent', 'postCancelIntent', 'pendingPresetConfirmedAt', 'cancellation', 'sessionTermination'
+].includes(key));
+const V1_RECORD_KEYS = V2_RECORD_KEYS.filter((key) => key !== 'persistenceRecovery');
 const RECOVERY_STATES = new Set([
   'idle', 'pending', 'recovering', 'retry_wait', 'recovered', 'retry_queued', 'blocked'
 ]);
@@ -49,6 +60,19 @@ const RECOVERY_KEYS = Object.freeze([
   'state', 'attempt', 'detected', 'recovered', 'retryQueued', 'blocked',
   'startedAt', 'nextRetryAt', 'message'
 ]);
+const CANCELLATION_STATES = new Set(['idle', 'requested', 'draining', 'completed', 'blocked']);
+const CANCELLATION_KEYS = Object.freeze([
+  'state', 'startedAt', 'deadlineAt', 'completedAt', 'active', 'recovered',
+  'retryQueued', 'blocked', 'message'
+]);
+const SESSION_TERMINATION_STATES = new Set([
+  'idle', 'stop_requested', 'draining', 'acknowledged', 'isolated', 'blocked'
+]);
+const SESSION_TERMINATION_KEYS = Object.freeze([
+  'state', 'executionId', 'requestedAt', 'deadlineAt', 'acknowledgedAt',
+  'activeClaims', 'message'
+]);
+const EXECUTION_ID_PATTERN = /^execution-[a-f0-9]{32}$/u;
 
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const exactKeys = (value, keys) => isObject(value)
@@ -72,6 +96,28 @@ export const emptyPersistenceRecovery = () => ({
   message: ''
 });
 
+export const emptyCancellation = () => ({
+  state: 'idle',
+  startedAt: null,
+  deadlineAt: null,
+  completedAt: null,
+  active: 0,
+  recovered: 0,
+  retryQueued: 0,
+  blocked: 0,
+  message: ''
+});
+
+export const emptySessionTermination = () => ({
+  state: 'idle',
+  executionId: null,
+  requestedAt: null,
+  deadlineAt: null,
+  acknowledgedAt: null,
+  activeClaims: 0,
+  message: ''
+});
+
 const validatePersistenceRecovery = (value) => {
   if (!exactKeys(value, RECOVERY_KEYS)
     || !RECOVERY_STATES.has(value.state)
@@ -88,6 +134,35 @@ const validatePersistenceRecovery = (value) => {
   return { ...value };
 };
 
+const validateCancellation = (value) => {
+  if (!exactKeys(value, CANCELLATION_KEYS)
+    || !CANCELLATION_STATES.has(value.state)
+    || !nullableTime(value.startedAt)
+    || !nullableTime(value.deadlineAt)
+    || !nullableTime(value.completedAt)
+    || !['active', 'recovered', 'retryQueued', 'blocked'].every((key) => (
+      Number.isSafeInteger(value[key]) && value[key] >= 0 && value[key] <= 1_000_000
+    ))
+    || typeof value.message !== 'string' || value.message.length > 500 || value.message.includes('\0')) {
+    throw new Error('内置出图取消收尾状态无效');
+  }
+  return { ...value };
+};
+
+const validateSessionTermination = (value) => {
+  if (!exactKeys(value, SESSION_TERMINATION_KEYS)
+    || !SESSION_TERMINATION_STATES.has(value.state)
+    || !(value.executionId === null || EXECUTION_ID_PATTERN.test(value.executionId))
+    || !nullableTime(value.requestedAt)
+    || !nullableTime(value.deadlineAt)
+    || !nullableTime(value.acknowledgedAt)
+    || !Number.isSafeInteger(value.activeClaims) || value.activeClaims < 0 || value.activeClaims > 1_000_000
+    || typeof value.message !== 'string' || value.message.length > 500 || value.message.includes('\0')) {
+    throw new Error('内置出图会话终止状态无效');
+  }
+  return { ...value };
+};
+
 export const createBuiltinGenerationRun = ({
   runId,
   mode,
@@ -98,8 +173,11 @@ export const createBuiltinGenerationRun = ({
   runId,
   desiredState: 'running',
   mode,
+  intent: mode === 'reclassify-selected' ? 'rebuild' : 'incremental',
+  postCancelIntent: 'none',
   phase: mode === 'reclassify-selected' ? 'waiting-safe-stop' : 'preparing',
   presetConfirmedAt,
+  pendingPresetConfirmedAt: null,
   classificationInvalidatedAt: null,
   classificationTaskId: null,
   dispatchAttempt: 0,
@@ -109,21 +187,37 @@ export const createBuiltinGenerationRun = ({
   nextRetryAt: null,
   lastError: '',
   persistenceRecovery: emptyPersistenceRecovery(),
+  cancellation: emptyCancellation(),
+  sessionTermination: emptySessionTermination(),
   createdAt: now,
   updatedAt: now
 });
 
 export const validateBuiltinGenerationRun = (value) => {
-  const compatible = value?.version === 1 && exactKeys(value, V1_RECORD_KEYS)
-    ? { ...value, version: BUILTIN_GENERATION_RUN_VERSION, persistenceRecovery: emptyPersistenceRecovery() }
+  const v2 = value?.version === 1 && exactKeys(value, V1_RECORD_KEYS)
+    ? { ...value, version: 2, persistenceRecovery: emptyPersistenceRecovery() }
     : value;
+  const compatible = v2?.version === 2 && exactKeys(v2, V2_RECORD_KEYS)
+    ? {
+        ...v2,
+        version: BUILTIN_GENERATION_RUN_VERSION,
+        intent: v2.mode === 'reclassify-selected' ? 'rebuild' : 'incremental',
+        postCancelIntent: 'none',
+        pendingPresetConfirmedAt: null,
+        cancellation: emptyCancellation(),
+        sessionTermination: emptySessionTermination()
+      }
+    : v2;
   if (!exactKeys(compatible, RECORD_KEYS)
     || compatible.version !== BUILTIN_GENERATION_RUN_VERSION
     || !RUN_ID_PATTERN.test(compatible.runId)
     || !DESIRED_STATES.has(compatible.desiredState)
     || !MODES.has(compatible.mode)
+    || !INTENTS.has(compatible.intent)
+    || !POST_CANCEL_INTENTS.has(compatible.postCancelIntent)
     || !PHASES.has(compatible.phase)
     || !isTime(compatible.presetConfirmedAt)
+    || !nullableTime(compatible.pendingPresetConfirmedAt)
     || !nullableTime(compatible.classificationInvalidatedAt)
     || !(compatible.classificationTaskId === null || TASK_ID_PATTERN.test(compatible.classificationTaskId))
     || !Number.isSafeInteger(compatible.dispatchAttempt)
@@ -144,7 +238,9 @@ export const validateBuiltinGenerationRun = (value) => {
   }
   return {
     ...compatible,
-    persistenceRecovery: validatePersistenceRecovery(compatible.persistenceRecovery)
+    persistenceRecovery: validatePersistenceRecovery(compatible.persistenceRecovery),
+    cancellation: validateCancellation(compatible.cancellation),
+    sessionTermination: validateSessionTermination(compatible.sessionTermination)
   };
 };
 

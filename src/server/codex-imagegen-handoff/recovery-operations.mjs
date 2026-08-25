@@ -45,10 +45,17 @@ export function createImagegenRecoveryOperations({
     ...options
   });
 
-  const recoverCurrent = async ({ projectId, expireTransient = false } = {}) => {
+  const recoverCurrent = async ({
+    projectId,
+    expireTransient = false,
+    preserveRetryable = false
+  } = {}) => {
     const resolved = await context(projectId);
     const recovered = await forceCancelPreparedGeneration(recoveryInput({
-      projectId, ...resolved, expireTransient: expireTransient === true
+      projectId,
+      ...resolved,
+      expireTransient: expireTransient === true,
+      preserveRetryable: preserveRetryable === true
     }));
     if (!recovered) fail('IMAGEGEN_RECOVERY_NOT_REQUIRED', '当前没有需要恢复的内置出图项');
     return recovered;

@@ -129,6 +129,23 @@ export const createProjectApiRouteHandler = (context) => {
       sendJson(response, 200, { ok: true, data: entries });
       return;
     }
+    const pendingBuiltinBatchMatch = pathname.match(/^\/api\/projects\/([^/]+)\/builtin-batch\/pending$/u);
+    if (pendingBuiltinBatchMatch) {
+      if (!services.builtinBatchService) throw new HttpError(404, 'NOT_FOUND', '未知 API 端点');
+      requireMethod(request, 'POST');
+      let preset;
+      try {
+        preset = await services.builtinBatchService.savePreset({
+          projectId: pendingBuiltinBatchMatch[1],
+          configuration: await readJsonBody(request, MAX_BATCH_BODY_BYTES),
+          activation: 'pending'
+        });
+      } catch (error) {
+        throw serviceHttpError(error);
+      }
+      sendJson(response, 200, { ok: true, data: preset });
+      return;
+    }
     const builtinBatchMatch = pathname.match(/^\/api\/projects\/([^/]+)\/builtin-batch$/u);
     if (builtinBatchMatch) {
       if (!services.builtinBatchService) throw new HttpError(404, 'NOT_FOUND', '未知 API 端点');

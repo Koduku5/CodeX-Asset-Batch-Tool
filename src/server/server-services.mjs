@@ -278,6 +278,7 @@ export const createServerServices = (options = {}) => {
   }) : null;
   const galleryRevisionSupervisor = softwareWorkspace ? createGalleryRevisionSupervisor({
     resolveProjectRoot,
+    scanProjects: projectIndex.scanResolvedProjects,
     withProjectIdle: taskRunner.withProjectIdle,
     withDerivationAdmission: async (projectId, operation) => {
       if (taskRunner.hasActiveTask(projectId)) {

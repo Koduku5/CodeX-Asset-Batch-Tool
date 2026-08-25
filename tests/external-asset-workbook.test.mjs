@@ -419,6 +419,23 @@ test('image queue preserves seasonal IDs only for explicitly enabled external so
   assert.notEqual(result.items[0].prompt, result.items[1].prompt);
 });
 
+test('rebuild batches use a new versioned output epoch while incremental batches keep canonical paths', async () => {
+  const confirmedAt = '2026-08-25T10:00:00.000Z';
+  const incremental = await buildImageQueueItems(duplicateNameQueueFixture({
+    externalAssetSource: true,
+    selectedBuiltinBatch: { completionPolicy: 'incremental', confirmedAt }
+  }));
+  const rebuild = await buildImageQueueItems(duplicateNameQueueFixture({
+    externalAssetSource: true,
+    selectedBuiltinBatch: { completionPolicy: 'rebuild', confirmedAt }
+  }));
+  assert.equal(incremental.items[0].outputPath.includes('重建版本'), false);
+  assert.match(rebuild.items[0].outputPath, /\/重建版本\/[a-f0-9]{16}\//u);
+  assert.notEqual(rebuild.items[0].outputPath, incremental.items[0].outputPath);
+  assert.notEqual(rebuild.items[0].assetFingerprint, incremental.items[0].assetFingerprint);
+  assert.notEqual(rebuild.items[0].inputFingerprint, incremental.items[0].inputFingerprint);
+});
+
 test('final production workbook records roundtrip into distinct queue identities and outputs', async () => {
   const parsed = validateExternalAssetWorkbookMatrices({ sheets: finalWorkbook() });
   const config = {

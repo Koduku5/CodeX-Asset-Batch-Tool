@@ -107,12 +107,15 @@ test('gallery UI uses server pages, thumbnails, and generation-bound version his
   assert.doesNotMatch(hook, /next\.size >= 50|最多选择 50 张/u);
 });
 
-test('revision watcher suspends closed idle polling, auto-dispatches queued batches, and bounds rendering', async () => {
-  const [watcher, dialog] = await Promise.all([
+test('revision watcher suspends closed idle polling while desktop background owns automatic dispatch', async () => {
+  const [watcher, dialog, coordinator] = await Promise.all([
     source('src/ui/features/gallery/use-gallery-revision-batches.ts'),
-    source('src/ui/features/gallery/gallery-dialog.tsx')
+    source('src/ui/features/gallery/gallery-dialog.tsx'),
+    source('desktop/PromptStudio.Desktop/BuiltinGenerationCoordinator.cs')
   ]);
-  assert.match(watcher, /batch\.status === "queued" && batch\.canDispatch/u);
+  assert.doesNotMatch(watcher, /const candidate = batches\.find[\s\S]*dispatchBatch\(candidate\)/u);
+  assert.match(coordinator, /\/desktop\/gallery-revisions\/pending-actions/u);
+  assert.match(coordinator, /DispatchGalleryAsync/u);
   assert.doesNotMatch(watcher, /batch\.status === "active" && batch\.canRedispatch/u);
   assert.match(watcher, /activeProjectId\.current === requestProjectId/u);
   assert.match(watcher, /batch\.status === "review" \|\| batch\.status === "failed"/u);

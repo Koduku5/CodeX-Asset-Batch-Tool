@@ -76,8 +76,10 @@ test('builtin generation run adapter uses the strict project-scoped command prot
 
 test('builtin generation run DTO rejects protocol drift and unknown fields', () => {
   const compatible = builtinGenerationRunDto(status());
-  assert.equal(compatible.version, 2);
+  assert.equal(compatible.version, 3);
   assert.equal(compatible.recovery.state, 'idle');
+  assert.equal(compatible.cancellation.state, 'idle');
+  assert.equal(compatible.sessionTermination.state, 'idle');
   assert.throws(
     () => builtinGenerationRunDto({ ...status(), version: 2 }),
     (error) => error instanceof BuiltinGenerationRunAdapterError

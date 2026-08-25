@@ -31,6 +31,9 @@ export async function buildImageQueueItems({
   selectedBuiltinBatch,
   skillRoot,
 }) {
+    const rebuildEpoch = selectedBuiltinBatch?.completionPolicy === "rebuild"
+      ? sha256(String(selectedBuiltinBatch.confirmedAt)).slice(0, 16)
+      : "";
     const items = [];
     const counts = {};
     const skippedPending = [];
@@ -101,6 +104,14 @@ export async function buildImageQueueItems({
           });
           targetOutputFolder = resolveRedrawOutputFolder(route.outputFolder);
         }
+
+        // A rebuild is a new generation epoch, not a resume of the canonical
+        // output.  Give it a versioned target so the old PNG remains available
+        // to the immutable gallery history and can never block or be overwritten
+        // before the replacement has passed the normal receipt checks.
+        if (rebuildEpoch && !referenceRedrawMode) {
+          targetOutputFolder = path.join(targetOutputFolder, "重建版本", rebuildEpoch);
+        }
   
         assetOrder += 1;
         const relativeOutputPath = path
@@ -156,6 +167,7 @@ export async function buildImageQueueItems({
             productionNotes,
             prompt,
             routeFingerprint: routeFingerprints.get(sheetName),
+            ...(rebuildEpoch ? { generationEpoch: rebuildEpoch } : {}),
             ...(conditionAssignment ? { conditionAssignment } : {}),
         };
         if (referenceRedrawMode) {

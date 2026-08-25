@@ -5,10 +5,14 @@ const ACTIVE_LABELS = Object.freeze({
   'queue-ready': '正在自动接管…',
   dispatching: '正在自动接管…',
   generating: '任务进行中',
-  recovering: '正在自动恢复…',
+  recovering: '正在继续…',
   'recovering-output': '正在恢复未落库图片…',
+  cancelling: '正在安全收尾…',
   pausing: '正在暂停…'
 });
+const PAUSABLE_PHASES = new Set([
+  'preparing', 'classifying', 'queue-ready', 'dispatching', 'generating'
+]);
 
 export function deriveGenerationCommandState({
   busy = false,
@@ -19,54 +23,40 @@ export function deriveGenerationCommandState({
 } = {}) {
   const phase = String(run?.phase ?? 'idle');
   const active = Object.hasOwn(ACTIVE_LABELS, phase);
-  const canContinue = run?.canContinue === true && !dirty;
-  const completed = phase === 'completed' && !dirty && run?.canStart !== true;
+  const canContinue = run?.canContinue === true;
+  const completed = phase === 'completed';
   const cancelled = phase === 'cancelled';
+  const hasRun = typeof run?.runId === 'string' && Boolean(run.runId);
   const recoveryBlocked = run?.recovery?.state === 'blocked';
-  const primaryAction = active
-    ? null
+  const rebuildAfterCancel = phase === 'cancelling' && run?.postCancelIntent === 'rebuild';
+  const normalPausable = run?.canPause === true && PAUSABLE_PHASES.has(phase);
+  const primaryAction = normalPausable
+    ? 'pause'
+    : active ? null
     : canContinue ? 'continue'
-      : completed && !dirty ? null : 'start';
-  const primaryLabel = active
-    ? ACTIVE_LABELS[phase]
-    : canContinue ? (recoveryBlocked ? '重新检查恢复状态' : '继续任务')
-      : completed && !dirty ? '本批次已完成'
-        : cancelled && !dirty ? '保存并开始新任务'
-          : '保存并开始任务';
+      : dirty && hasRun ? 'reclassify'
+        : 'start';
+  const primaryLabel = normalPausable
+    ? '暂停任务'
+    : active ? rebuildAfterCancel ? '正在安全收尾，完成后自动重建…' : ACTIVE_LABELS[phase]
+    : canContinue ? (recoveryBlocked ? '重新检查恢复状态' : '继续当前批次')
+      : dirty && hasRun ? '重新判断并从头重建'
+        : completed ? '开始下一批'
+          : cancelled ? '开始新批次'
+            : '保存配置并开始首批';
   return Object.freeze({
     abandonRecoveryDisabled: busy || !projectId || !recoveryBlocked,
     discardQueueDisabled: busy || !projectId || run?.canCancel !== true,
     pauseDisabled: busy || !projectId || run?.canPause !== true,
     primaryAction,
-    primaryDisabled: busy || !projectId || !enabledSheetCount || primaryAction === null,
+    primaryDisabled: busy || !projectId || primaryAction === null
+      || (primaryAction !== 'pause' && !enabledSheetCount),
     primaryLabel,
-    reclassifyDisabled: busy || dirty || !projectId || !enabledSheetCount || run?.canReclassify === false,
+    reclassifyDisabled: busy || rebuildAfterCancel || !projectId || !enabledSheetCount
+      || run?.canReclassify === false,
     showAbandonRecovery: recoveryBlocked,
     showDiscardQueue: run?.canCancel === true,
-    showPause: run?.canPause === true
-  });
-}
-
-/**
- * @param {{
- *   dirty?: boolean,
- *   projectId?: string | null,
- *   revision?: number,
- *   run?: { presetConfirmedAt?: string | null } | null
- * }} [options]
- */
-export function existingPresetForReclassification({
-  dirty = false,
-  projectId = null,
-  revision = 0,
-  run = null
-} = {}) {
-  const confirmedAt = run?.presetConfirmedAt;
-  if (dirty || typeof projectId !== 'string' || !projectId
-    || typeof confirmedAt !== 'string' || !Number.isFinite(Date.parse(confirmedAt))) return null;
-  return Object.freeze({
-    projectId,
-    revision,
-    preset: Object.freeze({ confirmedAt })
+    showReclassify: active || canContinue || !dirty,
+    showPause: run?.canPause === true && primaryAction !== 'pause'
   });
 }

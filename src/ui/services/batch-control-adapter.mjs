@@ -55,13 +55,15 @@ const summaryDto = (value) => {
     'version', 'confirmedAt', 'styleId', 'generationLimit', 'enabledSheets',
     'referenceCountsBySheet', 'selectedReferenceIdsBySheet', 'referenceModeBySheet', 'catalogFingerprint', 'routeFingerprintsBySheet'
   ];
-  if (value?.version === 8) expectedKeys.push('builtinConcurrency');
+  if (value?.version === 9 || value?.completionPolicy !== undefined) expectedKeys.push('completionPolicy');
+  if ([8, 9].includes(value?.version)) expectedKeys.push('builtinConcurrency');
   if (!exactKeys(value, expectedKeys)) fail('INVALID_BATCH_RECEIPT', '批次配置回执字段无效');
   styleId(value.styleId);
-  if (![6, 7, 8].includes(value.version)
+  if (![6, 7, 8, 9].includes(value.version)
     || !Number.isFinite(Date.parse(value.confirmedAt))
     || !validGenerationLimit(value.generationLimit)
-    || (value.version === 8 && (!Number.isInteger(value.builtinConcurrency)
+    || (value.completionPolicy !== undefined && !['incremental', 'rebuild'].includes(value.completionPolicy))
+    || ([8, 9].includes(value.version) && (!Number.isInteger(value.builtinConcurrency)
       || value.builtinConcurrency < 1 || value.builtinConcurrency > 4))) {
     fail('INVALID_BATCH_RECEIPT', '批次配置回执无效');
   }
@@ -71,7 +73,7 @@ const summaryDto = (value) => {
     const ids = value.selectedReferenceIdsBySheet?.[sheet];
     if (!Array.isArray(ids) || ids.some((id) => typeof id !== 'string' || !REFERENCE_ID_PATTERN.test(id))) fail('INVALID_BATCH_RECEIPT', '批次参考图选择回执无效');
   }
-  return structuredClone(value);
+  return structuredClone({ ...value, completionPolicy: value.completionPolicy ?? 'incremental' });
 };
 
 const draftDto = (value) => {
@@ -184,13 +186,13 @@ export class BatchControlAdapter {
     return browserApiResourceUrl(`/api/projects/${encodeURIComponent(id)}/references/${encodeURIComponent(ref)}/content`);
   }
 
-  async saveBuiltinBatch({ projectId: requestedProjectId, configuration }) {
+  async saveBuiltinBatch({ projectId: requestedProjectId, configuration, deferred = false }) {
     const id = projectId(requestedProjectId);
     if (!configuration || typeof configuration !== 'object' || Array.isArray(configuration)) fail('INVALID_BATCH_REQUEST', '批次配置无效');
     const result = typeof this.bridge?.saveBuiltinBatch === 'function'
-      ? await this.bridge.saveBuiltinBatch({ projectId: id, configuration })
+      ? await this.bridge.saveBuiltinBatch({ projectId: id, configuration, deferred })
       : await parseResponse(await this.fetchImpl(
-        `/api/projects/${encodeURIComponent(id)}/builtin-batch`,
+        `/api/projects/${encodeURIComponent(id)}/builtin-batch${deferred ? '/pending' : ''}`,
         { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(configuration) }
       ), '保存批次配置');
     return envelopeData(result, summaryDto, '保存批次配置');

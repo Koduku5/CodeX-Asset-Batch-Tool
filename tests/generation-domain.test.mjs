@@ -13,7 +13,6 @@ import {
 } from '../src/ui/features/generation/configuration/generation-draft-reducer.mjs';
 import {
   deriveGenerationCommandState,
-  existingPresetForReclassification,
 } from '../src/ui/features/generation/controls/generation-command-state.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -133,14 +132,14 @@ test('custom-field hydration invalidates preparation only when persisted content
 
 test('generation command state exposes one primary intent and keeps manual pause distinct', () => {
   const start = deriveGenerationCommandState({ projectId: 'project-a', enabledSheetCount: 1 });
-  assert.equal(start.primaryLabel, '保存并开始任务');
+  assert.equal(start.primaryLabel, '保存配置并开始首批');
   assert.equal(start.primaryAction, 'start');
 
   const paused = deriveGenerationCommandState({
     projectId: 'project-a', enabledSheetCount: 1,
     run: { phase: 'paused', canContinue: true, canReclassify: true, canCancel: true },
   });
-  assert.equal(paused.primaryLabel, '继续任务');
+  assert.equal(paused.primaryLabel, '继续当前批次');
   assert.equal(paused.primaryAction, 'continue');
   assert.equal(paused.showDiscardQueue, true);
 
@@ -148,17 +147,39 @@ test('generation command state exposes one primary intent and keeps manual pause
     projectId: 'project-a', enabledSheetCount: 1, dirty: true,
     run: { phase: 'paused', canContinue: true, canReclassify: true, canCancel: true },
   });
-  assert.equal(dirtyPaused.primaryLabel, '保存并开始任务');
-  assert.equal(dirtyPaused.primaryAction, 'start');
-  assert.equal(dirtyPaused.reclassifyDisabled, true);
+  assert.equal(dirtyPaused.primaryLabel, '继续当前批次');
+  assert.equal(dirtyPaused.primaryAction, 'continue');
+  assert.equal(dirtyPaused.reclassifyDisabled, false);
 
   const active = deriveGenerationCommandState({
     projectId: 'project-a', enabledSheetCount: 1,
     run: { phase: 'generating', canPause: true, canReclassify: true, canCancel: true },
   });
-  assert.equal(active.primaryLabel, '任务进行中');
-  assert.equal(active.primaryDisabled, true);
-  assert.equal(active.showPause, true);
+  assert.equal(active.primaryLabel, '暂停任务');
+  assert.equal(active.primaryAction, 'pause');
+  assert.equal(active.primaryDisabled, false);
+  assert.equal(active.showPause, false);
+
+  const activeWithNewPrompt = deriveGenerationCommandState({
+    projectId: 'project-a', enabledSheetCount: 1, dirty: true,
+    run: { phase: 'generating', canPause: true, canReclassify: true, canCancel: true },
+  });
+  assert.equal(activeWithNewPrompt.showReclassify, true);
+  assert.equal(activeWithNewPrompt.reclassifyDisabled, false);
+
+  const pausing = deriveGenerationCommandState({
+    projectId: 'project-a', enabledSheetCount: 1,
+    run: { phase: 'pausing', canPause: false, canReclassify: true, canCancel: true },
+  });
+  assert.equal(pausing.primaryLabel, '正在暂停…');
+  assert.equal(pausing.primaryDisabled, true);
+
+  const resuming = deriveGenerationCommandState({
+    projectId: 'project-a', enabledSheetCount: 1,
+    run: { phase: 'recovering', canPause: true, canReclassify: true, canCancel: true },
+  });
+  assert.equal(resuming.primaryLabel, '正在继续…');
+  assert.equal(resuming.primaryDisabled, true);
 
   const blockedRecovery = deriveGenerationCommandState({
     projectId: 'project-a', enabledSheetCount: 1,
@@ -175,39 +196,26 @@ test('generation command state exposes one primary intent and keeps manual pause
     projectId: 'project-a', enabledSheetCount: 1,
     run: { phase: 'completed', canReclassify: true },
   });
-  assert.equal(completed.primaryLabel, '本批次已完成');
-  assert.equal(completed.primaryDisabled, true);
+  assert.equal(completed.primaryLabel, '开始下一批');
+  assert.equal(completed.primaryAction, 'start');
 
   const changedCompleted = deriveGenerationCommandState({
     projectId: 'project-a', enabledSheetCount: 1,
-    run: { phase: 'completed', canStart: true, canReclassify: true },
-  });
-  assert.equal(changedCompleted.primaryLabel, '保存并开始任务');
-  assert.equal(changedCompleted.primaryAction, 'start');
-});
-
-test('active reclassification reuses the confirmed preset without overwriting a busy project', () => {
-  const confirmedAt = '2026-08-21T12:00:00.000Z';
-  assert.deepEqual(existingPresetForReclassification({
-    projectId: 'project-a',
-    revision: 7,
-    run: { presetConfirmedAt: confirmedAt },
-  }), {
-    projectId: 'project-a',
-    revision: 7,
-    preset: { confirmedAt },
-  });
-  assert.equal(existingPresetForReclassification({
     dirty: true,
-    projectId: 'project-a',
-    revision: 8,
-    run: { presetConfirmedAt: confirmedAt },
-  }), null);
-  assert.equal(existingPresetForReclassification({
-    projectId: 'project-a',
-    revision: 8,
-    run: { presetConfirmedAt: null },
-  }), null);
+    run: {
+      runId: `builtin-run-${'a'.repeat(32)}`,
+      phase: 'completed', canStart: true, canReclassify: true
+    },
+  });
+  assert.equal(changedCompleted.primaryLabel, '重新判断并从头重建');
+  assert.equal(changedCompleted.primaryAction, 'reclassify');
+
+  const cancellingRebuild = deriveGenerationCommandState({
+    projectId: 'project-a', enabledSheetCount: 1,
+    run: { phase: 'cancelling', postCancelIntent: 'rebuild', canReclassify: true },
+  });
+  assert.equal(cancellingRebuild.primaryLabel, '正在安全收尾，完成后自动重建…');
+  assert.equal(cancellingRebuild.primaryDisabled, true);
 });
 
 test('batch builder skips disabled and template-free Catalog resolution while preserving complete wire keys', async () => {
@@ -227,7 +235,8 @@ test('batch builder skips disabled and template-free Catalog resolution while pr
   assert.deepEqual(calls, []);
   assert.deepEqual(configuration.promptOverridesBySheet, { 角色: null, 场景: null });
   assert.deepEqual(configuration.referenceIdsBySheet, { 角色: [], 场景: [] });
-  assert.equal(configuration.version, 2);
+  assert.equal(configuration.version, 3);
+  assert.equal(configuration.completionPolicy, 'incremental');
 });
 
 test('batch builder injects custom reference fields through the prompt-source port', async () => {

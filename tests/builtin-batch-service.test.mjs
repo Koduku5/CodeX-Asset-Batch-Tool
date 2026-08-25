@@ -11,10 +11,12 @@ import {
 
 const SHEETS = ['角色', '生物', '群演', '场景', '道具'];
 const makeRequest = () => ({
-  version: 1,
+  version: 3,
+  completionPolicy: 'incremental',
   promptPresetId: 'workspace',
   styleId: 'cg',
   generationLimit: 5,
+  builtinConcurrency: 3,
   enabledSheets: [...SHEETS],
   referenceModeBySheet: Object.fromEntries(SHEETS.map((sheet) => [sheet, 'style'])),
   referenceIdsBySheet: Object.fromEntries(SHEETS.map((sheet) => [sheet, []])),
@@ -40,7 +42,7 @@ const makeFixture = async () => {
   }];
   const runtime = {
     makeBuiltinRouteFingerprintsBySheet: (batch) => Object.fromEntries(batch.enabledSheets.map((sheet) => [sheet, 'c'.repeat(64)])),
-    validateBuiltinPromptPreset: (preset) => preset.version === 8,
+    validateBuiltinPromptPreset: (preset) => preset.version === 9,
     builtinPromptPresetMatchesCatalog: () => true,
     makeBuiltinPromptSpec: (_definition, _preset, item) => ({ status: 'configured', message: '', sheetName: item.sheetName }),
     makeCustomFieldSchemaFingerprint: (labels) => `${labels.length}`.padStart(64, '0')
@@ -59,7 +61,7 @@ const makeFixture = async () => {
   return { root, projects, references, service };
 };
 
-test('builtin batch configuration writes a valid v8 preset with normal-worker concurrency only inside the selected project', async (t) => {
+test('builtin batch configuration writes a valid v9 preset with completion policy and normal-worker concurrency', async (t) => {
   const fixture = await makeFixture();
   t.after(() => rm(fixture.root, { recursive: true, force: true }));
   const request = makeRequest();
@@ -71,7 +73,8 @@ test('builtin batch configuration writes a valid v8 preset with normal-worker co
   assert.equal(Object.hasOwn(summary, 'promptOverridesBySheet'), false);
 
   const preset = JSON.parse(await readFile(join(fixture.projects.get('project-a'), 'cache', 'screenplay', '内置提示词预设.json'), 'utf8'));
-  assert.equal(preset.version, 8);
+  assert.equal(preset.version, 9);
+  assert.equal(preset.completionPolicy, 'incremental');
   assert.equal(preset.builtinConcurrency, 3);
   assert.equal(preset.promptPresetId, 'workspace');
   assert.equal(preset.referencesBySheet['场景'][0].path, fixture.references[0].path);
@@ -81,6 +84,26 @@ test('builtin batch configuration writes a valid v8 preset with normal-worker co
   const loaded = await fixture.service.readPreset({ projectId: 'project-a' });
   assert.equal(loaded.styleId, 'cg');
   assert.deepEqual(loaded.selectedReferenceIdsBySheet['场景'], [fixture.references[0].referenceId]);
+});
+
+test('pending rebuild preset stays isolated until the old queue has safely closed', async (t) => {
+  const fixture = await makeFixture();
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  await fixture.service.savePreset({ projectId: 'project-a', configuration: makeRequest() });
+  const rebuild = { ...makeRequest(), completionPolicy: 'rebuild', generationLimit: 37 };
+  const pending = await fixture.service.savePreset({
+    projectId: 'project-a', configuration: rebuild, activation: 'pending'
+  });
+  assert.equal(pending.completionPolicy, 'rebuild');
+  assert.equal((await fixture.service.readPreset({ projectId: 'project-a' })).generationLimit, 5);
+  assert.equal((await fixture.service.readPendingPreset({ projectId: 'project-a' })).generationLimit, 37);
+  await fixture.service.activatePendingPreset({
+    projectId: 'project-a', expectedConfirmedAt: pending.confirmedAt
+  });
+  const activated = await fixture.service.readPreset({ projectId: 'project-a' });
+  assert.equal(activated.completionPolicy, 'rebuild');
+  assert.equal(activated.generationLimit, 37);
+  assert.equal(await fixture.service.readPendingPreset({ projectId: 'project-a' }), null);
 });
 
 test('builtin batch configuration accepts a custom positive generation limit and rejects values above the queue bound', async (t) => {

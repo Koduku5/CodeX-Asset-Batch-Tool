@@ -39,10 +39,16 @@ export function GenerationToolbar({ backend, builtinConcurrency, commandState, g
   const phase = String(runStatus?.phase ?? "idle")
   const dotState = phase === "completed"
     ? "complete"
-    : ["classifying", "queue-ready", "dispatching", "generating", "recovering", "recovering-output"].includes(phase)
+    : ["classifying", "queue-ready", "dispatching", "generating", "recovering", "recovering-output", "pausing", "cancelling"].includes(phase)
       ? "active" : "waiting"
   const nextRetryTime = formatRetryTime(runStatus?.retry?.nextRetryAt)
   const lastError = typeof runStatus?.retry?.lastError === "string" ? runStatus.retry.lastError : ""
+  const cancellationDeadline = typeof runStatus?.cancellation?.deadlineAt === "string"
+    ? Date.parse(runStatus.cancellation.deadlineAt) : Number.NaN
+  const cancellationSeconds = phase === "cancelling" && Number.isFinite(cancellationDeadline)
+    ? Math.max(0, Math.ceil((cancellationDeadline - Date.now()) / 1000)) : null
+  const cancellationCountdown = cancellationSeconds === null ? null
+    : `${String(Math.floor(cancellationSeconds / 60)).padStart(2, "0")}:${String(cancellationSeconds % 60).padStart(2, "0")}`
   return <Card>
     <CardContent className="space-y-3 p-3">
       <div className="flex min-w-0 flex-wrap items-center gap-x-8 gap-y-2">
@@ -57,6 +63,8 @@ export function GenerationToolbar({ backend, builtinConcurrency, commandState, g
         <span className="min-w-0 flex-1 whitespace-normal text-muted-foreground">{runStatus?.message ?? "等待保存配置并开始任务"}</span>
         <Badge variant="outline" className="shrink-0">{formatCount(runStatus?.counts?.pending)} 待处理</Badge>
         {Number(runStatus?.retry?.attempt ?? 0) > 0 && <Badge variant="secondary">自动恢复 {formatCount(runStatus?.retry?.attempt)} 次</Badge>}
+        {cancellationCountdown !== null && <Badge variant="secondary">安全收尾 {cancellationCountdown}</Badge>}
+        {phase === "cancelling" && Number(runStatus?.cancellation?.recovered ?? 0) > 0 && <Badge variant="outline">已保存 {formatCount(runStatus?.cancellation?.recovered)} 张</Badge>}
         {nextRetryTime && <Badge variant="outline">下次重试 {nextRetryTime}</Badge>}
         {lastError && <span className="max-w-80 truncate text-destructive" title={lastError}>{lastError}</span>}
         {commandState.showPause && <Button variant="outline" size="sm" onClick={onPauseTask} disabled={commandState.pauseDisabled}><Pause />暂停任务</Button>}

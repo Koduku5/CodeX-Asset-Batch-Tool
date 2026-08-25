@@ -53,12 +53,14 @@ test('batch adapter binds reference and preset operations to fixed project route
   assert.equal((await adapter.listReferences({ projectId: 'project-a' })).length, 1);
   assert.equal((await adapter.removeReference({ projectId: 'project-a', referenceId: reference.referenceId })).removed, true);
   assert.equal((await adapter.saveBuiltinBatch({ projectId: 'project-a', configuration: { version: 1 } })).styleId, 'cg');
+  await adapter.saveBuiltinBatch({ projectId: 'project-a', configuration: { version: 3 }, deferred: true });
   assert.equal((await adapter.getBuiltinBatch({ projectId: 'project-a' })).generationLimit, 5);
   assert.deepEqual((await adapter.getBuiltinBatch({ projectId: 'project-a' })).selectedReferenceIdsBySheet['场景'], [reference.referenceId]);
   assert.equal((await adapter.invalidateSelectedClassification({ projectId: 'project-a' })).invalidatedCount, 2);
   assert.equal(adapter.referenceContentUrl({ projectId: 'project-a', referenceId: reference.referenceId }), `/api/projects/project-a/references/${reference.referenceId}/content`);
   assert.equal(calls[0].url, '/api/projects/project-a/references/cg/%E5%9C%BA%E6%99%AF');
   assert.equal(calls[0].options.headers['x-ka-filename'], '%E6%A3%AE%E6%9E%97.png');
+  assert.equal(calls.some(({ url }) => url === '/api/projects/project-a/builtin-batch/pending'), true);
   assert.equal(calls.every(({ url }) => !url.includes('..') && !url.includes('D:')), true);
 });
 
@@ -68,6 +70,21 @@ test('batch adapter accepts the current v8 preset summary with concurrency', asy
     fetchImpl: async () => jsonResponse({ ok: true, data: current })
   });
   assert.equal((await adapter.getBuiltinBatch({ projectId: 'project-a' })).builtinConcurrency, 4);
+});
+
+test('batch adapter accepts the v9 rebuild policy summary', async () => {
+  const current = {
+    ...summary,
+    version: 9,
+    completionPolicy: 'rebuild',
+    builtinConcurrency: 2
+  };
+  const adapter = new BatchControlAdapter({
+    fetchImpl: async () => jsonResponse({ ok: true, data: current })
+  });
+  const loaded = await adapter.getBuiltinBatch({ projectId: 'project-a' });
+  assert.equal(loaded.completionPolicy, 'rebuild');
+  assert.equal(loaded.builtinConcurrency, 2);
 });
 
 test('batch adapter keeps legacy v6 preset summaries readable', async () => {

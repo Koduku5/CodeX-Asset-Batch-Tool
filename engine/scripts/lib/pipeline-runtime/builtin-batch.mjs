@@ -191,6 +191,21 @@ export const validateBuiltinPromptPreset = (preset) => (
     "catalogFingerprint",
     "routeFingerprintsBySheet",
     "confirmedAt",
+    "completionPolicy",
+    "promptPresetId",
+    "styleId",
+    "generationLimit",
+    "enabledSheets",
+    "referencesBySheet",
+    "referenceModeBySheet",
+    "promptOverridesBySheet",
+    "customFieldSchemaFingerprintsBySheet",
+    "builtinConcurrency",
+  ]) || hasExactKeys(preset, [
+    "version",
+    "catalogFingerprint",
+    "routeFingerprintsBySheet",
+    "confirmedAt",
     "promptPresetId",
     "styleId",
     "generationLimit",
@@ -225,11 +240,12 @@ export const validateBuiltinPromptPreset = (preset) => (
     "referenceModeBySheet",
     "promptOverridesBySheet",
   ])) &&
-  [6, 7, 8].includes(preset.version) &&
+  [6, 7, 8, 9].includes(preset.version) &&
   SHA256_PATTERN.test(cleanText(preset.catalogFingerprint)) &&
   cleanText(preset.confirmedAt) &&
   (preset.version === 6 || /^[a-z0-9][a-z0-9._-]*$/u.test(cleanText(preset.promptPresetId))) &&
-  (preset.version !== 8 || (Number.isInteger(preset.builtinConcurrency) && preset.builtinConcurrency >= 1 && preset.builtinConcurrency <= 4)) &&
+  (preset.version !== 9 || ["incremental", "rebuild"].includes(preset.completionPolicy)) &&
+  (![8, 9].includes(preset.version) || (Number.isInteger(preset.builtinConcurrency) && preset.builtinConcurrency >= 1 && preset.builtinConcurrency <= 4)) &&
   cleanText(preset.styleId) &&
   isBuiltinGenerationLimit(preset.generationLimit) &&
   validateEnabledSheets(preset.enabledSheets) &&

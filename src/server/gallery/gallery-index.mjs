@@ -131,8 +131,8 @@ const chooseInitialCurrent = (versions) => {
   const explicitlyCurrent = versions.filter((receipt) => receipt.storedStatus === 'current');
   const candidates = explicitlyCurrent.length ? explicitlyCurrent : versions;
   return [...candidates].sort((left, right) => (
-    Date.parse(left.createdAt) - Date.parse(right.createdAt)
-    || left.imageId.localeCompare(right.imageId)
+    Date.parse(right.createdAt) - Date.parse(left.createdAt)
+    || right.imageId.localeCompare(left.imageId)
   ))[0]?.imageId ?? null;
 };
 
@@ -218,9 +218,21 @@ export const buildAndStoreIndex = async (
   const currentByAsset = {};
   for (const [assetKey, versions] of grouped) {
     const requested = saved?.currentByAsset?.[assetKey];
-    currentByAsset[assetKey] = versions.some((item) => item.imageId === requested)
-      ? requested
-      : chooseInitialCurrent(versions);
+    const requestedReceipt = versions.find((item) => item.imageId === requested);
+    const newestDeclaredCurrent = [...versions]
+      .filter((item) => item.storedStatus === 'current')
+      .sort((left, right) => (
+        Date.parse(right.createdAt) - Date.parse(left.createdAt)
+        || right.imageId.localeCompare(left.imageId)
+      ))[0] ?? null;
+    // A generation receipt is written only after PNG, prompt evidence and the
+    // immutable receipt have all committed.  If that receipt is newer than the
+    // last explicit gallery selection, it becomes the current version. A later
+    // user selection keeps authority and is never silently overwritten.
+    currentByAsset[assetKey] = newestDeclaredCurrent
+      && (!saved?.updatedAt || Date.parse(newestDeclaredCurrent.createdAt) > Date.parse(saved.updatedAt))
+      ? newestDeclaredCurrent.imageId
+      : requestedReceipt?.imageId ?? chooseInitialCurrent(versions);
   }
   const currentState = {
     version: 1,

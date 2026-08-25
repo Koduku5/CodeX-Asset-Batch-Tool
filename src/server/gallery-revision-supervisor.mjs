@@ -70,6 +70,7 @@ const rootPathFromResolution = (resolution) => {
 
 export function createGalleryRevisionSupervisor({
   resolveProjectRoot,
+  scanProjects = async () => [],
   withProjectIdle = async (_projectId, operation) => operation(),
   withDerivationAdmission = async (_projectId, operation) => operation(),
   hasActiveTask = () => false,
@@ -87,6 +88,7 @@ export function createGalleryRevisionSupervisor({
   getGalleryConcurrency = async () => galleryConcurrency
 } = {}) {
   if (typeof resolveProjectRoot !== 'function') throw new TypeError('resolveProjectRoot is required');
+  if (typeof scanProjects !== 'function') throw new TypeError('scanProjects is required');
   if (typeof withProjectIdle !== 'function'
     || typeof withDerivationAdmission !== 'function'
     || typeof hasActiveTask !== 'function'
@@ -334,11 +336,34 @@ export function createGalleryRevisionSupervisor({
     });
     return Object.freeze(snapshot.statuses.find((candidate) => candidate.batchId === batch));
   };
+
+  const listPendingActions = async () => {
+    const projects = await scanProjects();
+    const actions = [];
+    for (const project of projects) {
+      const projectId = project?.metadata?.projectId;
+      if (!projectId || !project.rootPath) continue;
+      const snapshot = await listBatches({ projectId }).catch(() => null);
+      if (!snapshot) continue;
+      const candidate = snapshot.batches.find((batch) => (
+        batch.status === 'queued' && batch.canDispatch === true
+      ));
+      if (!candidate) continue;
+      actions.push(Object.freeze({
+        projectId,
+        batchId: candidate.batchId,
+        kind: candidate.kind,
+        action: 'dispatch'
+      }));
+    }
+    return Object.freeze(actions);
+  };
   return Object.freeze({
     listBatches,
     getBatch,
     beginDispatch,
     markManualHandoff,
-    requestRedispatch
+    requestRedispatch,
+    listPendingActions
   });
 }

@@ -110,6 +110,7 @@ const fixture = async (t, { twoBatches = false } = {}) => {
   };
   const create = () => createGalleryRevisionSupervisor({
     resolveProjectRoot: async () => root,
+    scanProjects: async () => [{ metadata: { projectId: PROJECT_ID }, rootPath: root }],
     readQueue: async () => {
       state.queueReads += 1;
       state.queueReadTotal += 1;
@@ -186,6 +187,20 @@ test('revision supervisor persists queued, dispatched, active, and review phases
   assert.equal(review.status, 'review');
   assert.equal(review.completed, 1);
   assert.equal(review.canDispatch, false);
+});
+
+test('desktop pending actions expose queued gallery work without a mounted React page', async (t) => {
+  const { create } = await fixture(t);
+  const supervisor = create();
+  const [action] = await supervisor.listPendingActions();
+  assert.deepEqual(action, {
+    projectId: PROJECT_ID,
+    batchId: BATCH_A,
+    kind: 'revision',
+    action: 'dispatch'
+  });
+  await supervisor.beginDispatch({ projectId: PROJECT_ID, batchId: BATCH_A });
+  assert.deepEqual(await supervisor.listPendingActions(), []);
 });
 
 test('clipboard fallback persists as a manual handoff without automatic redispatch', async (t) => {

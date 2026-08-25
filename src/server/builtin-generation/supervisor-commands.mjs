@@ -18,6 +18,36 @@ export function createBuiltinGenerationSupervisorCommands({
   createUuid,
   fail
 }) {
+  const beginCancellation = (run, { postCancelIntent = run.postCancelIntent } = {}) => {
+    const requestedAt = run.cancellation.startedAt ?? now().toISOString();
+    const deadlineAt = run.cancellation.deadlineAt
+      ?? new Date(Date.parse(requestedAt) + 60_000).toISOString();
+    return updateBuiltinGenerationRun(run, {
+      desiredState: 'cancelled',
+      phase: 'cancelling',
+      postCancelIntent,
+      nextRetryAt: null,
+      cancellation: {
+        ...run.cancellation,
+        state: 'requested',
+        startedAt: requestedAt,
+        deadlineAt,
+        completedAt: null,
+        message: postCancelIntent === 'rebuild'
+          ? '已停止领取新项目；最多用 1 分钟保存已生成图片，完成后自动从头重建。'
+          : '已停止领取新项目；最多用 1 分钟保存已生成但未落库的图片。'
+      },
+      sessionTermination: {
+        ...run.sessionTermination,
+        state: 'stop_requested',
+        requestedAt,
+        deadlineAt,
+        acknowledgedAt: null,
+        message: '已请求旧出图会话停止领取并安全退出。'
+      }
+    }, now().toISOString());
+  };
+
   const continueRun = ({ projectId }) => withProjectSerial(projectId, async () => {
     let run = await readRun(projectId);
     const preset = await builtinBatchService.readPreset({ projectId });
@@ -33,7 +63,7 @@ export function createBuiltinGenerationSupervisorCommands({
         runId: makeRunId(createUuid()), mode: 'reuse-or-build',
         presetConfirmedAt: preset.confirmedAt, now: timestamp
       });
-    } else if (TERMINAL_PHASES.has(run.phase)) {
+    } else if (TERMINAL_PHASES.has(run.phase) || run.phase === 'cancelling') {
       fail('RUN_NOT_CONTINUABLE', '当前任务已经进入终态');
     } else if (preset.confirmedAt !== run.presetConfirmedAt) {
       fail('PRESET_REVISION_MISMATCH', '界面配置已变化，请保存并开始新任务');
@@ -70,11 +100,46 @@ export function createBuiltinGenerationSupervisorCommands({
 
   const abandonRecovery = ({ projectId }) => withProjectSerial(projectId, async () => {
     let run = await readRun(projectId);
-    if (!run || run.persistenceRecovery.state !== 'blocked') {
+    const cancellationBlocked = run?.desiredState === 'cancelled'
+      && run?.cancellation.state === 'blocked';
+    if (!run || (run.persistenceRecovery.state !== 'blocked' && !cancellationBlocked)) {
       fail('RUN_RECOVERY_NOT_BLOCKED', '当前没有需要放弃并重新生成的悬空结果');
     }
     const result = await imagegenHandoffService.abandonRecovery({ projectId });
     const retryQueued = result.retryQueuedDuringRecovery ?? 0;
+    if (cancellationBlocked) {
+      run = updateBuiltinGenerationRun(run, {
+        phase: 'cancelling',
+        nextRetryAt: null,
+        lastError: '',
+        persistenceRecovery: {
+          ...run.persistenceRecovery,
+          state: 'retry_queued',
+          retryQueued: run.persistenceRecovery.retryQueued + retryQueued,
+          blocked: 0,
+          nextRetryAt: null,
+          message: `${retryQueued} 张冲突悬空结果已放弃；正在继续安全结束旧队列。`
+        },
+        cancellation: {
+          ...run.cancellation,
+          state: 'draining',
+          active: 0,
+          retryQueued: run.cancellation.retryQueued + retryQueued,
+          blocked: 0,
+          message: run.postCancelIntent === 'rebuild'
+            ? '冲突悬空结果已放弃；旧队列收尾后将自动重新判断并从头重建。'
+            : '冲突悬空结果已放弃；正在继续安全结束旧队列。'
+        },
+        sessionTermination: {
+          ...run.sessionTermination,
+          state: 'draining',
+          activeClaims: 0,
+          message: '旧 claim 已失去写入资格，正在完成队列关闭。'
+        }
+      }, now().toISOString());
+      await writeRun(projectId, run);
+      return reconcileLocked(projectId, run);
+    }
     run = updateBuiltinGenerationRun(run, {
       desiredState: 'running', phase: 'recovering', nextRetryAt: null, lastError: '',
       persistenceRecovery: {
@@ -122,9 +187,7 @@ export function createBuiltinGenerationSupervisorCommands({
         presetConfirmedAt: preset.confirmedAt, now: timestamp
       });
     }
-    run = updateBuiltinGenerationRun(run, {
-      desiredState: 'cancelled', phase: 'pausing', nextRetryAt: null
-    }, now().toISOString());
+    run = beginCancellation(run, { postCancelIntent: 'none' });
     await writeRun(projectId, run);
     return reconcileLocked(projectId, run);
   });

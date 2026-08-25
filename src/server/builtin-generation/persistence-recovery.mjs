@@ -22,7 +22,7 @@ export function createPersistenceRecoveryController({
     if (active.has(projectId)) return;
     const operation = Promise.resolve().then(() => withProjectSerial(projectId, async () => {
       let run = await readRun(projectId);
-      if (!run || TERMINAL_PHASES.has(run.phase)) return;
+      if (!run || TERMINAL_PHASES.has(run.phase) || run.desiredState === 'cancelled') return;
       const currentHandoff = await imagegenHandoffService.getStatus({ projectId });
       if (currentHandoff.reasonCode !== 'ACTIVE_STATE_UNOWNED') return;
       const startedAt = run.persistenceRecovery.startedAt ?? now().toISOString();

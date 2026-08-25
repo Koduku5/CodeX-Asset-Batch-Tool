@@ -42,6 +42,11 @@ internal sealed partial class BuiltinGenerationCoordinator : IDisposable
                     cancellationToken.ThrowIfCancellationRequested();
                     await DispatchAsync(action, cancellationToken).ConfigureAwait(false);
                 }
+                foreach (var action in await ReadGalleryPendingActionsAsync(cancellationToken).ConfigureAwait(false))
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    await DispatchGalleryAsync(action, cancellationToken).ConfigureAwait(false);
+                }
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -62,6 +67,50 @@ internal sealed partial class BuiltinGenerationCoordinator : IDisposable
                 break;
             }
         }
+    }
+
+    private async Task<IReadOnlyList<GalleryPendingAction>> ReadGalleryPendingActionsAsync(
+        CancellationToken cancellationToken)
+    {
+        using var request = _sidecar.CreateNativeRequest(
+            HttpMethod.Get,
+            "/desktop/gallery-revisions/pending-actions");
+        using var response = await _sidecar.HttpClient.SendAsync(
+            request,
+            HttpCompletionOption.ResponseHeadersRead,
+            cancellationToken).ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode) return [];
+        using var document = await JsonDocument.ParseAsync(
+            await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false),
+            cancellationToken: cancellationToken).ConfigureAwait(false);
+        var root = document.RootElement;
+        if (!root.TryGetProperty("ok", out var ok)
+            || ok.ValueKind != JsonValueKind.True
+            || !root.TryGetProperty("data", out var data)
+            || data.ValueKind != JsonValueKind.Object
+            || !data.TryGetProperty("actions", out var actions)
+            || actions.ValueKind != JsonValueKind.Array)
+            return [];
+        var result = new List<GalleryPendingAction>();
+        foreach (var item in actions.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.Object
+                || !item.TryGetProperty("projectId", out var projectValue)
+                || !item.TryGetProperty("batchId", out var batchValue)
+                || !item.TryGetProperty("kind", out var kindValue)
+                || !item.TryGetProperty("action", out var actionValue))
+                continue;
+            var projectId = projectValue.GetString() ?? string.Empty;
+            var batchId = batchValue.GetString() ?? string.Empty;
+            var kind = kindValue.GetString() ?? string.Empty;
+            if (!ProjectIdPattern().IsMatch(projectId)
+                || !GalleryRevisionBatchIdPattern().IsMatch(batchId)
+                || kind is not ("derivation" or "revision" or "prompt_redraw")
+                || actionValue.GetString() != "dispatch")
+                continue;
+            result.Add(new GalleryPendingAction(projectId, batchId));
+        }
+        return result;
     }
 
     private async Task<IReadOnlyList<PendingAction>> ReadPendingActionsAsync(CancellationToken cancellationToken)
@@ -157,6 +206,54 @@ internal sealed partial class BuiltinGenerationCoordinator : IDisposable
             cancellationToken).ConfigureAwait(false);
     }
 
+    private async Task DispatchGalleryAsync(
+        GalleryPendingAction action,
+        CancellationToken cancellationToken)
+    {
+        using var request = _sidecar.CreateNativeRequest(
+            HttpMethod.Post,
+            $"/desktop/projects/{Uri.EscapeDataString(action.ProjectId)}/gallery-revisions/{Uri.EscapeDataString(action.BatchId)}/prepare-handoff");
+        using var response = await _sidecar.HttpClient.SendAsync(
+            request,
+            HttpCompletionOption.ResponseHeadersRead,
+            cancellationToken).ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode) return;
+        using var document = await JsonDocument.ParseAsync(
+            await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false),
+            cancellationToken: cancellationToken).ConfigureAwait(false);
+        if (!TryReadGalleryDispatch(document.RootElement, action, out var dispatch)) return;
+
+        CodexTaskDispatchResult result;
+        try
+        {
+            result = await CodexDesktopTaskDispatcher.DispatchAsync(
+                dispatch.HandoffText,
+                dispatch.WorkingDirectory,
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch
+        {
+            result = new CodexTaskDispatchResult(
+                false,
+                false,
+                CodexDesktopTaskDispatcher.AutomaticDispatchMode);
+        }
+
+        if (result.SessionDispatched) return;
+        await GalleryManualHandoff.CopyAsync(dispatch.HandoffText).ConfigureAwait(false);
+        using var fallback = _sidecar.CreateNativeRequest(
+            HttpMethod.Post,
+            $"/desktop/projects/{Uri.EscapeDataString(action.ProjectId)}/gallery-revisions/{Uri.EscapeDataString(action.BatchId)}/dispatch-fallback");
+        using var fallbackResponse = await _sidecar.HttpClient.SendAsync(
+            fallback,
+            HttpCompletionOption.ResponseHeadersRead,
+            cancellationToken).ConfigureAwait(false);
+    }
+
     private static bool TryReadDispatch(
         JsonElement root,
         PendingAction action,
@@ -190,6 +287,36 @@ internal sealed partial class BuiltinGenerationCoordinator : IDisposable
         return true;
     }
 
+    private static bool TryReadGalleryDispatch(
+        JsonElement root,
+        GalleryPendingAction action,
+        out GalleryPreparedDispatch dispatch)
+    {
+        dispatch = default!;
+        if (!root.TryGetProperty("ok", out var ok)
+            || ok.ValueKind != JsonValueKind.True
+            || !root.TryGetProperty("data", out var data)
+            || data.ValueKind != JsonValueKind.Object
+            || !data.TryGetProperty("projectId", out var projectValue)
+            || projectValue.GetString() != action.ProjectId
+            || !data.TryGetProperty("batchId", out var batchValue)
+            || batchValue.GetString() != action.BatchId
+            || !data.TryGetProperty("handoffText", out var handoffValue)
+            || !data.TryGetProperty("workingDirectory", out var directoryValue))
+            return false;
+        var handoffText = handoffValue.GetString() ?? string.Empty;
+        var workingDirectory = directoryValue.GetString() ?? string.Empty;
+        if (handoffText.Length is < 1 or > 256 * 1024
+            || handoffText.IndexOf('\0') >= 0
+            || workingDirectory.Length is < 1 or > 32767
+            || workingDirectory.IndexOf('\0') >= 0
+            || !Path.IsPathFullyQualified(workingDirectory)
+            || !Directory.Exists(workingDirectory))
+            return false;
+        dispatch = new GalleryPreparedDispatch(handoffText, workingDirectory);
+        return true;
+    }
+
     private static StringContent JsonContent(object value) => new(
         JsonSerializer.Serialize(value, JsonOptions),
         Encoding.UTF8,
@@ -214,6 +341,8 @@ internal sealed partial class BuiltinGenerationCoordinator : IDisposable
 
     private sealed record PendingAction(string ProjectId, string RunId);
     private sealed record PreparedDispatch(string AttemptId, string HandoffText, string WorkingDirectory);
+    private sealed record GalleryPendingAction(string ProjectId, string BatchId);
+    private sealed record GalleryPreparedDispatch(string HandoffText, string WorkingDirectory);
 
     [GeneratedRegex("^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$", RegexOptions.CultureInvariant)]
     private static partial Regex ProjectIdPattern();
@@ -223,4 +352,7 @@ internal sealed partial class BuiltinGenerationCoordinator : IDisposable
 
     [GeneratedRegex("^builtin-dispatch-[a-f0-9]{32}$", RegexOptions.CultureInvariant)]
     private static partial Regex DispatchIdPattern();
+
+    [GeneratedRegex("^rev-batch-[a-f0-9]{32}$", RegexOptions.CultureInvariant)]
+    private static partial Regex GalleryRevisionBatchIdPattern();
 }

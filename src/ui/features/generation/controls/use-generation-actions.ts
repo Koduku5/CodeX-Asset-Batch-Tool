@@ -9,7 +9,6 @@ import {
   generationRunAdapter,
 } from "@/features/generation/generation-adapters"
 import { buildBuiltinBatchConfiguration } from "@/features/generation/configuration/batch-configuration.mjs"
-import { existingPresetForReclassification } from "@/features/generation/controls/generation-command-state.mjs"
 import type { GenerationConfigurationController } from "@/features/generation/configuration/use-generation-configuration"
 import type { ReferenceLibraryController } from "@/features/generation/configuration/use-reference-library"
 import type { GenerationPromptSource } from "@/features/generation/generation-contracts"
@@ -41,7 +40,10 @@ export function useGenerationActions({
   const [runBusy, setRunBusy] = React.useState(false)
   const actionInFlight = React.useRef(false)
 
-  const saveBatch = React.useCallback(async () => {
+  const saveBatch = React.useCallback(async (
+    completionPolicy: "incremental" | "rebuild" = "incremental",
+    deferred = false,
+  ) => {
     const snapshot = stateRef.current
     if (!projectId || snapshot.projectId !== projectId || !snapshot.enabledSheets.length
       || snapshot.backend !== "builtin") return null
@@ -52,6 +54,7 @@ export function useGenerationActions({
       const configurationValue = await buildBuiltinBatchConfiguration({
         assets: ASSETS,
         builtinConcurrency: snapshot.builtinConcurrency,
+        completionPolicy,
         customFieldsBySheet: snapshot.customFieldsBySheet,
         enabledSheets: snapshot.enabledSheets,
         generationLimit: snapshot.generationLimit,
@@ -71,6 +74,7 @@ export function useGenerationActions({
       const saved = await generationBatchAdapter.saveBuiltinBatch({
         projectId: requestedProjectId,
         configuration: configurationValue,
+        deferred,
       })
       if (stateRef.current.projectId !== requestedProjectId
         || stateRef.current.draftRevision !== requestedRevision) {
@@ -94,17 +98,13 @@ export function useGenerationActions({
     actionInFlight.current = true
     setRunBusy(true)
     try {
-      const snapshot = stateRef.current
-      const dirty = snapshot.userEditRevision > 0
-        && snapshot.savedRevision !== snapshot.draftRevision
-      const saved = mode === "reclassify-selected"
-        ? existingPresetForReclassification({
-            dirty,
-            projectId,
-            revision: snapshot.draftRevision,
-            run: runStatus.status,
-          }) ?? await saveBatch()
-        : await saveBatch()
+      const phase = String(runStatus.status?.phase ?? "idle")
+      const deferRebuild = mode === "reclassify-selected"
+        && !["idle", "completed", "cancelled", "attention-required"].includes(phase)
+      const saved = await saveBatch(
+        mode === "reclassify-selected" ? "rebuild" : "incremental",
+        deferRebuild,
+      )
       if (!saved) return false
       dispatch({ type: "PREPARE_STARTED", projectId: saved.projectId, revision: saved.revision })
       await generationRunAdapter.start({

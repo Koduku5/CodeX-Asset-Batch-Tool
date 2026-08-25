@@ -174,7 +174,7 @@ const fixture = async ({
   };
 };
 
-test('version 1 persisted runs upgrade to an idle version 2 recovery state', () => {
+test('version 1 persisted runs upgrade to version 3 recovery, cancellation and session state', () => {
   const current = createBuiltinGenerationRun({
     runId: `builtin-run-${'a'.repeat(32)}`,
     mode: 'reuse-or-build',
@@ -183,12 +183,20 @@ test('version 1 persisted runs upgrade to an idle version 2 recovery state', () 
   });
   const legacy = { ...current, version: 1 };
   delete legacy.persistenceRecovery;
+  delete legacy.intent;
+  delete legacy.postCancelIntent;
+  delete legacy.pendingPresetConfirmedAt;
+  delete legacy.cancellation;
+  delete legacy.sessionTermination;
   const upgraded = validateBuiltinGenerationRun(legacy);
-  assert.equal(upgraded.version, 2);
+  assert.equal(upgraded.version, 3);
   assert.deepEqual(upgraded.persistenceRecovery, {
     state: 'idle', attempt: 0, detected: 0, recovered: 0, retryQueued: 0,
     blocked: 0, startedAt: null, nextRetryAt: null, message: ''
   });
+  assert.equal(upgraded.intent, 'incremental');
+  assert.equal(upgraded.cancellation.state, 'idle');
+  assert.equal(upgraded.sessionTermination.state, 'idle');
 });
 
 test('one start intent classifies, dispatches and reaches a non-reusable terminal state', async (t) => {
@@ -345,9 +353,9 @@ test('cancellation waits for a closing project lease and then discards the queue
   });
 
   let status = await f.supervisor.cancel({ projectId: 'project-a' });
-  assert.equal(status.phase, 'pausing');
+  assert.equal(status.phase, 'cancelling');
   status = await f.supervisor.getStatus({ projectId: 'project-a' });
-  assert.equal(status.phase, 'pausing');
+  assert.equal(status.phase, 'cancelling');
   assert.equal(status.retry.attempt, 0);
 
   f.setDiscardQueueError(null);
@@ -373,7 +381,7 @@ test('cancellation force-recovers active image claims before discarding the queu
   const status = await f.supervisor.cancel({ projectId: 'project-a' });
   assert.equal(status.phase, 'cancelled');
   assert.deepEqual(f.stats(), {
-    invalidations: 0, pauses: 1, cancels: 1, discards: 1, resumes: 0, recoveries: 0
+    invalidations: 0, pauses: 1, cancels: 0, discards: 1, resumes: 0, recoveries: 1
   });
 });
 
@@ -530,14 +538,83 @@ test('cancel rescues an orphaned generated image before discarding the remaining
     activeBackend: 'builtin', counts: counts({ pending: 1, active: 1 })
   }));
   let status = await f.supervisor.cancel({ projectId: 'project-a' });
-  assert.equal(status.phase, 'recovering-output');
-  assert.equal(status.desiredState, 'cancelled');
-  await new Promise((resolve) => setImmediate(resolve));
-  status = await f.supervisor.getStatus({ projectId: 'project-a' });
   assert.equal(status.phase, 'cancelled');
+  assert.equal(status.desiredState, 'cancelled');
+  assert.equal(status.cancellation.recovered, 1);
   assert.equal(f.stats().recoveries, 1);
   assert.equal(f.stats().discards, 1);
   assert.equal(f.stats().cancels, 0);
+});
+
+test('cancellation preserves the original claim for 60 seconds before isolating a missing result', async (t) => {
+  let expired = false;
+  const f = await fixture({
+    initialHandoff: handoff('active', 'BUILTIN_ACTIVE', {
+      activeBackend: 'builtin', counts: counts({ pending: 1, active: 1 })
+    }),
+    recoverCurrentHandler: ({ input, handoff: current, setHandoff }) => {
+      expired = input.expireTransient === true;
+      if (!expired) return { projectId: 'project-a', recoveryPending: true, detected: 1, recovered: 0, pending: 1 };
+      setHandoff(handoff('ready', 'READY', {
+        counts: { ...current.counts, active: 0 }, activeBackend: null
+      }));
+      return {
+        projectId: 'project-a', cancelled: true, executionIsolated: true,
+        detectedDuringRecovery: 1, completedDuringRecovery: 0, retryQueuedDuringRecovery: 1
+      };
+    }
+  });
+  t.after(() => rm(f.root, { recursive: true, force: true }));
+  await f.supervisor.start({
+    projectId: 'project-a', mode: 'reuse-or-build',
+    expectedPresetConfirmedAt: f.preset.confirmedAt
+  });
+  let status = await f.supervisor.cancel({ projectId: 'project-a' });
+  assert.equal(status.phase, 'cancelling');
+  assert.equal(status.cancellation.state, 'draining');
+  assert.equal(expired, false);
+  f.advance(60_001);
+  status = await f.supervisor.getStatus({ projectId: 'project-a' });
+  assert.equal(status.phase, 'cancelled');
+  assert.equal(status.cancellation.retryQueued, 1);
+  assert.equal(status.sessionTermination.state, 'isolated');
+  assert.equal(expired, true);
+});
+
+test('abandoning a blocked cancellation keeps the user cancel intent instead of resuming the old queue', async (t) => {
+  const f = await fixture({
+    initialHandoff: handoff('active', 'BUILTIN_ACTIVE', {
+      activeBackend: 'builtin', counts: counts({ pending: 1, active: 1 })
+    }),
+    recoverCurrentResult: {
+      projectId: 'project-a',
+      recoveryBlocked: true,
+      detected: 1,
+      recovered: 0,
+      blocked: 1,
+      message: 'Prompt 证据与当前 claim 不一致'
+    }
+  });
+  t.after(() => rm(f.root, { recursive: true, force: true }));
+  await f.supervisor.start({
+    projectId: 'project-a', mode: 'reuse-or-build',
+    expectedPresetConfirmedAt: f.preset.confirmedAt
+  });
+  f.setHandoff(handoff('blocked', 'ACTIVE_STATE_UNOWNED', {
+    activeBackend: 'builtin', counts: counts({ pending: 1, active: 1 })
+  }));
+  let status = await f.supervisor.cancel({ projectId: 'project-a' });
+  assert.equal(status.phase, 'attention-required');
+  assert.equal(status.desiredState, 'cancelled');
+  assert.equal(status.cancellation.state, 'blocked');
+  assert.equal(status.recovery.state, 'blocked');
+
+  status = await f.supervisor.abandonRecovery({ projectId: 'project-a' });
+  assert.equal(status.phase, 'cancelled');
+  assert.equal(status.desiredState, 'cancelled');
+  assert.equal(status.cancellation.state, 'completed');
+  assert.equal(status.recovery.state, 'retry_queued');
+  assert.equal(f.stats().discards, 1);
 });
 
 test('a safely blocked recovery can be explicitly abandoned and requeued', async (t) => {

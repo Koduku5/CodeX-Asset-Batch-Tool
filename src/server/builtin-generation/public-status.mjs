@@ -20,6 +20,7 @@ const MESSAGE_BY_PHASE = Object.freeze({
   generating: 'Codex 内置 ImageGen 正在处理队列',
   recovering: '连接或会话暂时中断，系统正在自动恢复',
   'recovering-output': '正在自动恢复已生成但尚未落库的图片',
+  cancelling: '正在安全结束旧出图会话；已停止领取新项目',
   pausing: '暂停请求已保存，正在等待当前项目收尾',
   paused: '任务已由用户暂停，不会自动恢复',
   'attention-required': '任务需要人工处理',
@@ -44,19 +45,31 @@ export const builtinGenerationPublicStatus = ({ projectId, run, handoff, preset 
     state: 'idle', detected: 0, recovered: 0, retryQueued: 0,
     blocked: 0, nextRetryAt: null, message: ''
   };
+  const cancellation = run?.cancellation ?? {
+    state: 'idle', startedAt: null, deadlineAt: null, completedAt: null,
+    active: 0, recovered: 0, retryQueued: 0, blocked: 0, message: ''
+  };
+  const sessionTermination = run?.sessionTermination ?? {
+    state: 'idle', executionId: null, requestedAt: null, deadlineAt: null,
+    acknowledgedAt: null, activeClaims: 0, message: ''
+  };
   return Object.freeze({
-    version: 2,
+    version: 3,
     projectId,
     runId: run?.runId ?? null,
     desiredState: run?.desiredState ?? null,
     mode: run?.mode ?? null,
+    intent: run?.intent ?? null,
+    postCancelIntent: run?.postCancelIntent ?? 'none',
     phase,
     reasonCode: !presetMatchesRun ? 'PRESET_REVISION_MISMATCH'
       : run?.phase === 'attention-required' ? 'ATTENTION_REQUIRED'
         : run?.phase === 'recovering-output' ? 'OUTPUT_PERSISTENCE_RECOVERING'
         : run?.phase === 'recovering' ? 'AUTO_RECOVERING'
           : handoff?.reasonCode ?? 'NO_RUN',
-    message: !presetMatchesRun
+    message: run?.phase === 'cancelling' && cancellation.message
+      ? cancellation.message
+      : !presetMatchesRun
       ? '批次配置已变化，请保存当前配置并开始新任务'
       : phase === 'recovering-output' && persistedRecovery.message
         ? persistedRecovery.message
@@ -78,13 +91,15 @@ export const builtinGenerationPublicStatus = ({ projectId, run, handoff, preset 
       nextRetryAt: persistedRecovery.nextRetryAt,
       message: persistedRecovery.message
     }),
+    cancellation: Object.freeze({ ...cancellation }),
+    sessionTermination: Object.freeze({ ...sessionTermination }),
     presetConfirmedAt: run?.presetConfirmedAt ?? preset?.confirmedAt ?? null,
     updatedAt: run?.updatedAt ?? null,
-    canStart: !run || run.phase === 'cancelled'
+    canStart: !run || ['completed', 'cancelled'].includes(run.phase)
       || !presetMatchesRun || run.phase === 'attention-required',
     canPause: Boolean(run && run.desiredState === 'running' && !terminal
       && phase !== 'recovering-output'),
-    canContinue: Boolean(phase !== 'recovering-output' && ((paused && presetMatchesRun)
+    canContinue: Boolean(!['recovering-output', 'cancelling'].includes(phase) && ((paused && presetMatchesRun)
       || legacyContinuable || (run?.phase === 'attention-required' && presetMatchesRun))),
     canReclassify: Boolean(preset),
     canCancel: Boolean((run && !terminal)

@@ -18,6 +18,8 @@ test('desktop ImageGen dispatch is owned by the background coordinator and confi
   assert.match(coordinator, /Path\.IsPathFullyQualified\(workingDirectory\)/u);
   assert.match(coordinator, /sessionDispatched = result\.SessionDispatched/u);
   assert.match(coordinator, /\/desktop\/builtin-generation\/pending-actions/u);
+  assert.match(coordinator, /\/desktop\/gallery-revisions\/pending-actions/u);
+  assert.match(coordinator, /DispatchGalleryAsync/u);
   assert.match(coordinator, /builtin-generation\/dispatch-receipt/u);
   assert.doesNotMatch(coordinator, /Clipboard\.|ClipboardFallback/u);
   assert.doesNotMatch(bridge, /Process\.Start|System\.Windows\.Automation|codex:\/\//u);

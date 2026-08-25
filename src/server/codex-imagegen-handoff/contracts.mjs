@@ -209,9 +209,14 @@ export const validateQueue = (queue) => {
 
 export const validatePresetShape = (preset) => {
   const legacyPreset = preset?.version === 6;
-  const concurrentPreset = preset?.version === 8;
+  const concurrentPreset = [8, 9].includes(preset?.version);
+  const rebuildAwarePreset = preset?.version === 9;
   if (
-    !(exactKeys(preset, [
+    !((rebuildAwarePreset && exactKeys(preset, [
+      'version', 'catalogFingerprint', 'routeFingerprintsBySheet', 'confirmedAt', 'completionPolicy',
+      'promptPresetId', 'styleId', 'generationLimit', 'builtinConcurrency', 'enabledSheets', 'referencesBySheet',
+      'referenceModeBySheet', 'promptOverridesBySheet', 'customFieldSchemaFingerprintsBySheet'
+    ])) || exactKeys(preset, [
       'version', 'catalogFingerprint', 'routeFingerprintsBySheet', 'confirmedAt',
       'promptPresetId', 'styleId', 'generationLimit', 'builtinConcurrency', 'enabledSheets', 'referencesBySheet',
       'referenceModeBySheet', 'promptOverridesBySheet', 'customFieldSchemaFingerprintsBySheet'
@@ -224,11 +229,12 @@ export const validatePresetShape = (preset) => {
       'styleId', 'generationLimit', 'enabledSheets', 'referencesBySheet',
       'referenceModeBySheet', 'promptOverridesBySheet'
     ])))
-    || ![6, PRESET_VERSION, 8].includes(preset.version)
+    || ![6, PRESET_VERSION, 8, 9].includes(preset.version)
     || !SHA256_PATTERN.test(cleanText(preset.catalogFingerprint))
     || (!legacyPreset && (typeof preset.promptPresetId !== 'string'
       || !/^[a-z0-9][a-z0-9._-]*$/u.test(preset.promptPresetId)))
     || !Number.isFinite(Date.parse(preset.confirmedAt))
+    || (rebuildAwarePreset && !['incremental', 'rebuild'].includes(preset.completionPolicy))
     || !STYLE_SET.has(preset.styleId)
     || !validGenerationLimit(preset.generationLimit)
     || (concurrentPreset && (!Number.isInteger(preset.builtinConcurrency) || preset.builtinConcurrency < 1 || preset.builtinConcurrency > 4))

@@ -331,6 +331,22 @@ export function createDesktopRouteHandler(context) {
       }
       return;
     }
+    if (pathname === '/desktop/gallery-revisions/pending-actions') {
+      requireMethod(request, 'GET');
+      requireNativeDesktopCapability(request, security);
+      if (!services.galleryRevisionSupervisor) {
+        throw new HttpError(503, 'GALLERY_REVISION_SUPERVISOR_UNAVAILABLE', '图库任务后台协调器尚未启用');
+      }
+      try {
+        sendJson(response, 200, {
+          ok: true,
+          data: { actions: await services.galleryRevisionSupervisor.listPendingActions() }
+        });
+      } catch (error) {
+        throw serviceHttpError(error);
+      }
+      return;
+    }
     const builtinDispatchMatch = pathname.match(
       /^\/desktop\/projects\/([^/]+)\/builtin-generation\/dispatch$/u
     );

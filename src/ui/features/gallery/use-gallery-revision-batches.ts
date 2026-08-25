@@ -218,11 +218,6 @@ export function useGalleryRevisionBatches({
     }
   }, [adapter, notify, projectId, refresh])
 
-  React.useEffect(() => {
-    const candidate = batches.find((batch) => batch.status === "queued" && batch.canDispatch)
-    if (candidate) void dispatchBatch(candidate)
-  }, [batches, dispatchBatch])
-
   const retryBatch = React.useCallback(async (batch: GalleryRevisionBatchStatus) => {
     if (batch.canRetryPreparation) {
       if (!projectId) return false

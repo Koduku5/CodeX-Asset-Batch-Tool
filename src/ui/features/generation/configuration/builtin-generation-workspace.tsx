@@ -1,4 +1,4 @@
-import { Boxes, ImagePlus, Sparkles, Trash2 } from "lucide-react"
+import { Boxes, ImagePlus, Pause, Play, Sparkles, Trash2 } from "lucide-react"
 
 import { Badge } from "@/components/ui/badge"
 import {
@@ -122,15 +122,15 @@ export function BuiltinGenerationWorkspace({ activeTask, projectId, studio }: {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>}
-      <AlertDialog>
+      {commandState.showReclassify && <AlertDialog>
         <AlertDialogTrigger asChild>
-          <Button variant="outline" disabled={commandState.reclassifyDisabled}><Boxes />重新判断并重建队列</Button>
+          <Button variant="outline" disabled={commandState.reclassifyDisabled}><Boxes />重新判断并从头重建</Button>
         </AlertDialogTrigger>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>从零重新判断所选类别？</AlertDialogTitle>
+            <AlertDialogTitle>重新判断并从所选范围第一项开始生成？</AlertDialogTitle>
             <AlertDialogDescription>
-              系统会立即停止领取新图片，等待当前最多 4 个在途项目安全收尾，再清除所选类别的判断缓存并重建队列。最终请求未变化的成功图片仍会保留，队列就绪后自动继续出图。
+              系统会停止旧队列，最多用 1 分钟保存已经生成的图片，然后按当前新配置重新判断 Prompt，并从所选范围第一项重新生成。旧图片会保留在图库历史；只有新图片成功落库后才成为当前版本。
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -138,13 +138,21 @@ export function BuiltinGenerationWorkspace({ activeTask, projectId, studio }: {
             <AlertDialogAction onClick={() => void actions.reclassifyAndBuildFinalQueue()}>确认重新判断</AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
-      </AlertDialog>
+      </AlertDialog>}
       <Button
         onClick={() => void (commandState.primaryAction === "continue"
           ? actions.continueTask()
-          : actions.saveAndStartTask())}
+          : commandState.primaryAction === "pause"
+            ? actions.pauseTask()
+          : commandState.primaryAction === "reclassify"
+            ? actions.reclassifyAndBuildFinalQueue()
+            : actions.saveAndStartTask())}
         disabled={commandState.primaryDisabled}
-      ><Sparkles />{commandState.primaryLabel}</Button>
+      >{commandState.primaryAction === "pause"
+          ? <Pause />
+          : commandState.primaryAction === "continue" ? <Play /> : <Sparkles />}
+        {commandState.primaryLabel}
+      </Button>
     </div>
   </>
 }

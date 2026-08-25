@@ -202,7 +202,8 @@ export const forceCancelPreparedGeneration = async ({
   releaseExecution,
   recoveryOnly = false,
   expireTransient = false,
-  abandonBlocked = false
+  abandonBlocked = false,
+  preserveRetryable = false
 }) => {
   const [queueFile, progressFile, executionFile] = await Promise.all([
     inspectDirectFile(cache.path, storage.imageQueue, { required: false }),
@@ -255,6 +256,7 @@ export const forceCancelPreparedGeneration = async ({
           detected: activeEntries.length,
           recovered: recovered.completed.size,
           blocked: recovered.blocked.size,
+          ...(initialExecution ? { executionId: initialExecution.executionId } : {}),
           message: String(first?.message ?? '未落库图片与当前 claim 冲突')
         });
       }
@@ -288,11 +290,22 @@ export const forceCancelPreparedGeneration = async ({
           recoveryPending: true,
           detected: activeEntries.length,
           recovered: recovered.completed.size,
-          pending: recovered.transient.size
+          pending: recovered.transient.size,
+          ...(initialExecution ? { executionId: initialExecution.executionId } : {})
         });
       }
       fail('IMAGEGEN_RECOVERY_PENDING', '已生成图片的会话证据仍在写入，请稍后再取消', {
         cause: recovered.transient.values().next().value
+      });
+    }
+    if (recoveryOnly && preserveRetryable && recovered.retryable.size > 0) {
+      return Object.freeze({
+        projectId,
+        recoveryPending: true,
+        detected: activeEntries.length,
+        recovered: recovered.completed.size,
+        pending: recovered.transient.size + recovered.retryable.size,
+        ...(initialExecution ? { executionId: initialExecution.executionId } : {})
       });
     }
     const revocableEntries = activeEntries.filter(([key]) => (
@@ -330,6 +343,8 @@ export const forceCancelPreparedGeneration = async ({
       projectId,
       cancelled: true,
       ...(recoveryOnly ? {
+        executionIsolated: Boolean(initialExecution),
+        ...(initialExecution ? { executionId: initialExecution.executionId } : {}),
         detectedDuringRecovery: activeEntries.length,
         retryQueuedDuringRecovery: revocableEntries.length
       } : {}),

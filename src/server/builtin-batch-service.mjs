@@ -9,14 +9,16 @@ import {
 } from './project-storage/layout.mjs';
 import { screenplayStoragePaths } from '../../engine/scripts/lib/project-storage-layout.mjs';
 import { classificationCheckpointPath } from './prompt-branch-classification/recovery.mjs';
+import { builtinPresetSummary } from './builtin-batch/preset-summary.mjs';
 
-export const BUILTIN_BATCH_REQUEST_VERSION = 2;
+export const BUILTIN_BATCH_REQUEST_VERSION = 3;
 export const BUILTIN_BATCH_DRAFT_VERSION = 1;
 const STYLE_IDS = Object.freeze(['anime', 'cg', 'live-action']);
 const SHEET_NAMES = Object.freeze(['角色', '生物', '群演', '场景', '道具']);
 const MAX_GENERATION_LIMIT = 100_000;
 const validGenerationLimit = (value) => Number.isSafeInteger(value)
   && value >= 0 && value <= MAX_GENERATION_LIMIT;
+const COMPLETION_POLICIES = new Set(['incremental', 'rebuild']);
 const REFERENCE_MODE_MAP = Object.freeze({
   style: 'style',
   'visual-consistency': 'visual_consistency',
@@ -37,6 +39,7 @@ const NORMALIZED_CORE_PROMPT_FIELD_LABELS = new Set(
 const MAX_CUSTOM_PROMPT_FIELDS = 24;
 const MAX_BATCH_DRAFT_FIELD_LENGTH = 64 * 1024;
 const BATCH_DRAFT_FILENAME = 'prompt-studio-batch-drafts.v1.json';
+const PENDING_PRESET_FILENAME = 'builtin-prompt-preset.pending.v1.json';
 
 export class BuiltinBatchServiceError extends Error {
   constructor(code, message, { status = 400, cause = null } = {}) {
@@ -124,16 +127,26 @@ const normalizeEnabledSheets = (value) => {
 
 const normalizeRequest = (value) => {
   const legacy = value?.version === 1;
+  const v2 = value?.version === 2;
   if (!(legacy
     ? exactKeys(value, [
       'version', 'promptPresetId', 'styleId', 'generationLimit', 'enabledSheets', 'referenceModeBySheet',
       'referenceIdsBySheet', 'promptOverridesBySheet'
     ])
-    : exactKeys(value, [
+    : v2 ? exactKeys(value, [
     'version', 'promptPresetId', 'styleId', 'generationLimit', 'enabledSheets', 'referenceModeBySheet',
     'referenceIdsBySheet', 'promptOverridesBySheet', 'builtinConcurrency'
+  ]) : exactKeys(value, [
+    'version', 'completionPolicy', 'promptPresetId', 'styleId', 'generationLimit', 'enabledSheets',
+    'referenceModeBySheet', 'referenceIdsBySheet', 'promptOverridesBySheet', 'builtinConcurrency'
   ]))) fail('INVALID_BATCH_REQUEST', '批次配置字段不完整或包含未知字段');
-  if (![1, BUILTIN_BATCH_REQUEST_VERSION].includes(value.version)) fail('INVALID_BATCH_VERSION', '批次请求版本不受支持');
+  if (![1, 2, BUILTIN_BATCH_REQUEST_VERSION].includes(value.version)) fail('INVALID_BATCH_VERSION', '批次请求版本不受支持');
+  const completionPolicy = value.version === BUILTIN_BATCH_REQUEST_VERSION
+    ? value.completionPolicy
+    : 'incremental';
+  if (!COMPLETION_POLICIES.has(completionPolicy)) {
+    fail('INVALID_COMPLETION_POLICY', '批次生成策略无效');
+  }
   if (typeof value.promptPresetId !== 'string' || value.promptPresetId.length > 160 || !PROMPT_PRESET_ID_PATTERN.test(value.promptPresetId)) {
     fail('INVALID_PROMPT_PRESET', '提示词预设 ID 无效');
   }
@@ -178,6 +191,7 @@ const normalizeRequest = (value) => {
     }
   }
   return {
+    completionPolicy,
     promptPresetId: value.promptPresetId,
     styleId: value.styleId,
     generationLimit: value.generationLimit,
@@ -239,30 +253,11 @@ const normalizeDraftFile = (value) => {
 
 const renderFields = (fields) => fields.map(({ label, value }) => `${label}: ${String(value ?? '')}`).join('\n');
 
-const publicPresetSummary = (preset, referenceEntries = []) => {
-  const referenceIdsByFingerprint = new Map(referenceEntries.map((entry) => [
-    `${entry.styleId}\0${entry.sheetName}\0${entry.sha256}`,
-    entry.referenceId
-  ]));
-  return {
-    version: preset.version,
-    confirmedAt: preset.confirmedAt,
-    styleId: preset.styleId,
-    generationLimit: preset.generationLimit,
-    builtinConcurrency: preset.builtinConcurrency ?? 3,
-    enabledSheets: [...preset.enabledSheets],
-    referenceCountsBySheet: Object.fromEntries(SHEET_NAMES.map((sheetName) => [sheetName, preset.referencesBySheet[sheetName].length])),
-    selectedReferenceIdsBySheet: Object.fromEntries(SHEET_NAMES.map((sheetName) => [
-      sheetName,
-      preset.referencesBySheet[sheetName]
-        .map((snapshot) => referenceIdsByFingerprint.get(`${preset.styleId}\0${sheetName}\0${snapshot.sha256}`))
-        .filter(Boolean)
-    ])),
-    referenceModeBySheet: { ...preset.referenceModeBySheet },
-    catalogFingerprint: preset.catalogFingerprint,
-    routeFingerprintsBySheet: { ...preset.routeFingerprintsBySheet }
-  };
-};
+const publicPresetSummary = (preset, referenceEntries = []) => builtinPresetSummary({
+  preset,
+  referenceEntries,
+  sheetNames: SHEET_NAMES
+});
 
 export function createBuiltinBatchService({
   resolveProjectRoot,
@@ -290,7 +285,10 @@ export function createBuiltinBatchService({
     try { return await current; } finally { if (writes.get(projectId) === current) writes.delete(projectId); }
   };
 
-  const savePreset = ({ projectId, configuration }) => withProjectWrite(projectId, async () => {
+  const savePreset = ({ projectId, configuration, activation = 'active' }) => withProjectWrite(projectId, async () => {
+    if (!['active', 'pending'].includes(activation)) {
+      fail('INVALID_PRESET_ACTIVATION', '批次预设激活方式无效');
+    }
     const request = normalizeRequest(configuration);
     await materializeProjectRuntime({ projectId });
     const projectRoot = await canonicalProjectRoot(rootFromResolution(await resolveProjectRoot(projectId)));
@@ -337,6 +335,7 @@ export function createBuiltinBatchService({
       promptOverridesBySheet[sheetName] = { routeMode, promptText: renderFields(resolved.promptFields) };
     }
     const base = {
+      completionPolicy: request.completionPolicy,
       promptPresetId: request.promptPresetId,
       styleId: request.styleId,
       generationLimit: request.generationLimit,
@@ -351,7 +350,7 @@ export function createBuiltinBatchService({
       runtime.makeCustomFieldSchemaFingerprint(promptOverridesBySheet[sheetName].customFieldLabels ?? [])
     ]));
     const preset = {
-      version: 8,
+      version: 9,
       catalogFingerprint: makeCatalogFingerprint(catalog),
       routeFingerprintsBySheet: runtime.makeBuiltinRouteFingerprintsBySheet(base, catalog),
       confirmedAt: clock().toISOString(),
@@ -370,17 +369,18 @@ export function createBuiltinBatchService({
         fail('BUILTIN_PROMPT_NOT_CONFIGURED', `${sheetName} 的正式提示词尚未配置：${promptSpec.message}`, { status: 422 });
       }
     }
-    const target = screenplayStoragePaths(cacheRoot).builtinPromptPreset;
+    const target = activation === 'pending'
+      ? join(cacheRoot, PENDING_PRESET_FILENAME)
+      : screenplayStoragePaths(cacheRoot).builtinPromptPreset;
     if (!isInside(projectRoot, target)) fail('PROJECT_ROOT_UNSAFE', '批次预设路径不安全', { status: 409 });
     await writeJsonFileAtomic(target, preset);
+    if (activation === 'active') {
+      await rm(join(cacheRoot, PENDING_PRESET_FILENAME), { force: true });
+    }
     return publicPresetSummary(preset, referenceEntries);
   });
 
-  const readPreset = async ({ projectId }) => {
-    const projectRoot = await canonicalProjectRoot(rootFromResolution(await resolveProjectRoot(projectId)));
-    const cacheRoot = await resolveProjectScreenplayRoot(projectRoot);
-    const target = screenplayStoragePaths(cacheRoot).builtinPromptPreset;
-    if (!isInside(projectRoot, target)) fail('PROJECT_ROOT_UNSAFE', '批次预设路径不安全', { status: 409 });
+  const readValidatedPresetFile = async ({ projectId, target, missingIsNull = true }) => {
     try {
       const preset = JSON.parse(await readFile(target, 'utf8'));
       const runtime = await getPipelineRuntime();
@@ -389,13 +389,55 @@ export function createBuiltinBatchService({
         fail('BUILTIN_PRESET_INVALID', '当前项目的批次预设已失效', { status: 409 });
       }
       const referenceEntries = await referenceStore.listImages({ projectId, styleId: preset.styleId });
-      return publicPresetSummary(preset, referenceEntries);
+      return { preset, summary: publicPresetSummary(preset, referenceEntries) };
     } catch (error) {
-      if (error?.code === 'ENOENT') return null;
+      if (error?.code === 'ENOENT' && missingIsNull) return null;
       if (error instanceof BuiltinBatchServiceError) throw error;
       fail('BUILTIN_PRESET_INVALID', '当前项目的批次预设无法读取', { status: 409, cause: error });
     }
   };
+
+  const readPreset = async ({ projectId }) => {
+    const projectRoot = await canonicalProjectRoot(rootFromResolution(await resolveProjectRoot(projectId)));
+    const cacheRoot = await resolveProjectScreenplayRoot(projectRoot);
+    const target = screenplayStoragePaths(cacheRoot).builtinPromptPreset;
+    if (!isInside(projectRoot, target)) fail('PROJECT_ROOT_UNSAFE', '批次预设路径不安全', { status: 409 });
+    return (await readValidatedPresetFile({ projectId, target }))?.summary ?? null;
+  };
+
+  const readPendingPreset = async ({ projectId }) => {
+    const projectRoot = await canonicalProjectRoot(rootFromResolution(await resolveProjectRoot(projectId)));
+    const cacheRoot = await resolveProjectScreenplayRoot(projectRoot);
+    const target = join(cacheRoot, PENDING_PRESET_FILENAME);
+    if (!isInside(projectRoot, target)) fail('PROJECT_ROOT_UNSAFE', '待激活批次预设路径不安全', { status: 409 });
+    return (await readValidatedPresetFile({ projectId, target }))?.summary ?? null;
+  };
+
+  const activatePendingPreset = ({ projectId, expectedConfirmedAt }) => withProjectWrite(projectId, async () => {
+    const projectRoot = await canonicalProjectRoot(rootFromResolution(await resolveProjectRoot(projectId)));
+    const cacheRoot = await resolveProjectScreenplayRoot(projectRoot);
+    const pendingTarget = join(cacheRoot, PENDING_PRESET_FILENAME);
+    const activeTarget = screenplayStoragePaths(cacheRoot).builtinPromptPreset;
+    if (!isInside(projectRoot, pendingTarget) || !isInside(projectRoot, activeTarget)) {
+      fail('PROJECT_ROOT_UNSAFE', '批次预设路径不安全', { status: 409 });
+    }
+    const loaded = await readValidatedPresetFile({ projectId, target: pendingTarget, missingIsNull: false });
+    if (!loaded || loaded.preset.confirmedAt !== expectedConfirmedAt) {
+      fail('PRESET_REVISION_MISMATCH', '待重建批次配置已经变化', { status: 409 });
+    }
+    await writeJsonFileAtomic(activeTarget, loaded.preset);
+    await rm(pendingTarget, { force: true });
+    return loaded.summary;
+  });
+
+  const discardPendingPreset = ({ projectId }) => withProjectWrite(projectId, async () => {
+    const projectRoot = await canonicalProjectRoot(rootFromResolution(await resolveProjectRoot(projectId)));
+    const cacheRoot = await resolveProjectScreenplayRoot(projectRoot);
+    const target = join(cacheRoot, PENDING_PRESET_FILENAME);
+    if (!isInside(projectRoot, target)) fail('PROJECT_ROOT_UNSAFE', '待激活批次预设路径不安全', { status: 409 });
+    await rm(target, { force: true });
+    return true;
+  });
 
   const invalidateClassificationCache = ({ projectId }) => withProjectWrite(projectId, async () => {
     const preset = await readPreset({ projectId });
@@ -501,6 +543,7 @@ export function createBuiltinBatchService({
   });
 
   return Object.freeze({
-    savePreset, readPreset, invalidateClassificationCache, saveDraft, readDraft
+    savePreset, readPreset, readPendingPreset, activatePendingPreset, discardPendingPreset,
+    invalidateClassificationCache, saveDraft, readDraft
   });
 }

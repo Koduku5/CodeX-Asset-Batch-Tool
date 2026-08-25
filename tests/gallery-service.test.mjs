@@ -243,6 +243,31 @@ test('historical import recognizes seasonal external asset IDs instead of degrad
   assert.equal(gallery.assets.some((asset) => asset.assetId.startsWith('legacy-')), false);
 });
 
+test('a newly committed rebuild receipt becomes current while the previous image stays in history', async (t) => {
+  const fixture = await makeProject();
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const before = await fixture.service.list({ projectId: 'project-a', refresh: true });
+  const previous = before.assets.find((asset) => asset.assetId === 'CHAR-001-EP1');
+  const rebuiltId = imageId('rebuild-generation-event');
+  await writeGenerationReceipt({
+    root: fixture.root,
+    id: rebuiltId,
+    outputPath: '输出/资产图/角色/重建版本/epoch/CHAR-001-EP1_赵婉.png',
+    bytes: PNG_B,
+    createdAt: new Date(Date.now() + 60_000).toISOString()
+  });
+  await writePng(
+    fixture.root,
+    ['输出', '资产图', '角色', '重建版本', 'epoch', 'CHAR-001-EP1_赵婉.png'],
+    PNG_B
+  );
+  const after = await fixture.service.list({ projectId: 'project-a', refresh: true });
+  const current = after.assets.find((asset) => asset.assetId === 'CHAR-001-EP1');
+  assert.equal(current.currentImageId, rebuiltId);
+  assert.equal(current.versions.some((version) => version.imageId === previous.currentImageId), true);
+  assert.equal(current.versionCount >= 2, true);
+});
+
 test('asset summaries expose the latest member for each derivation preset even beyond inline history', async () => {
   const primaryId = imageId('group-primary');
   const primary = {
