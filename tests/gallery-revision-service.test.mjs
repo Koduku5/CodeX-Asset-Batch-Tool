@@ -33,6 +33,7 @@ const makeSource = ({
   prompt,
   sha256,
   size,
+  assetType = 'characters',
   rootIdentity = ROOT_IDENTITY
 }) => ({
   projectRoot: PROJECT_ROOT,
@@ -44,7 +45,7 @@ const makeSource = ({
   assetKey,
   assetId,
   assetName,
-  assetType: 'characters',
+  assetType,
   prompt
 });
 
@@ -368,9 +369,10 @@ test('createDerivation binds every selected character source to one fixed turnar
     version: 1,
     presets: [{
       id: 'character-turnaround',
-      version: 1,
+      version: 2,
       title: '角色三视图',
       assetType: 'characters',
+      acceptedSourceAssetTypes: ['characters', 'external'],
       sourcePurpose: 'primary',
       outputPurpose: 'turnaround',
       description: '以选中的角色图为参考图 1，生成同一角色的正面、严格侧面和背面全身设定图。'
@@ -397,8 +399,8 @@ test('createDerivation binds every selected character source to one fixed turnar
       sourceSize: SOURCE_SIZE_A,
       projectRootIdentity: ROOT_IDENTITY,
       basePrompt: 'exact parent prompt',
-      revisionInstruction: '内置衍生预设：角色三视图 v1',
-      presetSnapshot: { id: 'character-turnaround', version: 1, title: '角色三视图' }
+      revisionInstruction: '内置衍生预设：角色三视图 v2',
+      presetSnapshot: { id: 'character-turnaround', version: 2, title: '角色三视图' }
     },
     {
       assetKey: 'characters:CHAR-0002',
@@ -411,10 +413,92 @@ test('createDerivation binds every selected character source to one fixed turnar
       sourceSize: SOURCE_SIZE_B,
       projectRootIdentity: ROOT_IDENTITY,
       basePrompt: '',
-      revisionInstruction: '内置衍生预设：角色三视图 v1',
-      presetSnapshot: { id: 'character-turnaround', version: 1, title: '角色三视图' }
+      revisionInstruction: '内置衍生预设：角色三视图 v2',
+      presetSnapshot: { id: 'character-turnaround', version: 2, title: '角色三视图' }
     }
   ]);
+});
+
+test('createDerivation reuses the same request id and rejects crossed parameters', async () => {
+  const requestId = 'c'.repeat(32);
+  const batchId = `rev-batch-${requestId}`;
+  let queueItems = [];
+  let enqueueCalls = 0;
+  const selectedSources = [structuredClone(sources[0])];
+  const service = makeService({
+    gallerySources: selectedSources,
+    readQueueImpl: async () => ({ items: queueItems }),
+    enqueueBatch: async (input) => {
+      enqueueCalls += 1;
+      queueItems = input.requests.map((request, index) => ({
+        ...request,
+        operation: 'derivation',
+        batchId: input.batchId,
+        imageId: `img-${String(index + 5).repeat(64)}`
+      }));
+      return { batchId: input.batchId, items: queueItems };
+    }
+  });
+  const input = {
+    projectId: PROJECT_ID,
+    imageIds: [PARENT_A],
+    presetId: 'character-turnaround',
+    requestId
+  };
+  const first = await service.createDerivation(input);
+  const second = await service.createDerivation(input);
+  assert.equal(first.batchId, batchId);
+  assert.deepEqual(second, first);
+  assert.equal(enqueueCalls, 1);
+  selectedSources[0].sha256 = 'd'.repeat(64);
+  await assert.rejects(
+    service.createDerivation(input),
+    (error) => error instanceof GalleryRevisionServiceError
+      && error.code === 'DERIVATION_REQUEST_CONFLICT'
+      && error.status === 409
+  );
+});
+
+test('character turnaround accepts an unbound external image without inventing a source prompt', async () => {
+  const externalAssetId = `external-${'e'.repeat(32)}`;
+  const external = makeSource({
+    imageId: PARENT_A,
+    assetKey: `external:${externalAssetId}`,
+    assetId: externalAssetId,
+    assetName: '用户导入图',
+    assetType: 'external',
+    sourcePath: `输出/资产图/外部资产/${externalAssetId}.png`,
+    prompt: null,
+    sha256: SHA_A,
+    size: SOURCE_SIZE_A
+  });
+  let enqueueInput = null;
+  const service = makeService({
+    gallerySources: [external],
+    enqueueBatch: async (input) => {
+      enqueueInput = input;
+      return { batchId: BATCH_ID, items: [{ imageId: CHILD_A }] };
+    }
+  });
+  await service.createDerivation({
+    projectId: PROJECT_ID,
+    imageIds: [PARENT_A],
+    presetId: 'character-turnaround'
+  });
+  assert.deepEqual(enqueueInput.requests[0], {
+    assetKey: `external:${externalAssetId}`,
+    assetId: externalAssetId,
+    assetName: '用户导入图',
+    assetType: 'external',
+    parentImageId: PARENT_A,
+    sourcePath: `输出/资产图/外部资产/${externalAssetId}.png`,
+    sourceSha256: SHA_A,
+    sourceSize: SOURCE_SIZE_A,
+    projectRootIdentity: ROOT_IDENTITY,
+    basePrompt: '',
+    revisionInstruction: '内置衍生预设：角色三视图 v2',
+    presetSnapshot: { id: 'character-turnaround', version: 2, title: '角色三视图' }
+  });
 });
 
 test('revising a derivation preserves its preset and output-purpose grouping', async () => {

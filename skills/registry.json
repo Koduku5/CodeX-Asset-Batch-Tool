@@ -17,9 +17,9 @@
       "sha256": "f6cb457079484f2cc005dc7a01691f8274aaaffb77c252291b0659de85254a42"
     },
     "ka-imagegen-orchestrator": {
-      "revision": 9,
+      "revision": 10,
       "entry": ".agents/skills/ka-imagegen-orchestrator/SKILL.md",
-      "sha256": "720b80a0325437f02cad5d9a935eb8b12e59093d762439c2df2fe7a25168f505"
+      "sha256": "62db8c1efd78ad30544d53652e5c6ac5305653fc0f650d7f57342721a9e7c568"
     }
   }
 }

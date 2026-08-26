@@ -111,6 +111,86 @@ test('gallery adapter loads safe summaries and fetches one full prompt only on d
   );
 });
 
+test('gallery adapter uploads binary imports and exposes binding, deletion, and recycle-bin operations', async () => {
+  const calls = [];
+  const deletionId = `gallery-delete-${'e'.repeat(32)}`;
+  const externalAssetId = `external-${'f'.repeat(32)}`;
+  const adapter = new GalleryAdapter({
+    fetchImpl: async (url, init) => {
+      calls.push({ url, init });
+      if (url.includes('/import-targets?')) return response({ ok: true, data: {
+        version: 1,
+        catalogStatus: 'available',
+        catalogSource: 'external-registration',
+        message: null,
+        targets: [{
+          assetKey: 'characters:CHR-001-S07', assetType: 'characters',
+          assetId: 'CHR-001-S07', assetName: '刘备（朝服）', hasGalleryImage: true
+        }],
+        page: { offset: 0, limit: 50, total: 1, nextOffset: null },
+        importPolicy: {
+          galleryEmpty: false, allowExternal: true, allowBound: true, defaultMode: 'external'
+        }
+      } });
+      if (url.endsWith('/trash') && init.method === 'GET') return response({ ok: true, data: {
+        version: 1,
+        projectId: 'project-a',
+        entries: [{
+          deletionId,
+          scope: 'branch',
+          imageIds: [originalImageId],
+          previewImageId: originalImageId,
+          assetId: 'CHAR-001-EP1',
+          assetName: '赵媛',
+          assetType: 'characters',
+          originKinds: ['generation'],
+          versionCount: 1,
+          descendantCount: 0,
+          deletedAt: '2026-08-25T00:00:00.000Z',
+          purgeAt: '2026-09-01T00:00:00.000Z',
+          canRestore: true
+        }]
+      } });
+      return response({ ok: true, data: { version: 1, projectId: 'project-a' } });
+    }
+  });
+  const targets = await adapter.listImportTargets({ projectId: 'project-a' });
+  assert.equal(targets.targets[0].assetId, 'CHR-001-S07');
+  const file = new File([new Uint8Array([1, 2, 3])], '导入.png', { type: 'image/png' });
+  await adapter.importGalleryImage({
+    projectId: 'project-a', file, importId: '1'.repeat(32), mode: 'bound',
+    targetAssetType: 'characters', targetAssetId: 'CHR-001-S07'
+  });
+  await adapter.bindExternalAsset({
+    projectId: 'project-a', externalAssetId,
+    targetAssetType: 'characters', targetAssetId: 'CHR-001-S07'
+  });
+  await adapter.unbindExternalAsset({ projectId: 'project-a', externalAssetId });
+  await adapter.deleteGalleryImages({
+    projectId: 'project-a', imageId: originalImageId, scope: 'branch'
+  });
+  const trash = await adapter.listTrash({ projectId: 'project-a' });
+  assert.equal(trash.entries[0].deletionId, deletionId);
+  await adapter.restoreTrash({ projectId: 'project-a', deletionId });
+  await adapter.permanentlyDeleteTrash({ projectId: 'project-a', deletionId });
+  assert.equal(
+    adapter.trashImageUrl({ projectId: 'project-a', deletionId, imageId: originalImageId }),
+    `/api/projects/project-a/gallery/trash/${deletionId}/${originalImageId}/content`
+  );
+  assert.deepEqual(calls.map(({ url, init }) => [url.split('?')[0], init.method]), [
+    ['/api/projects/project-a/gallery/import-targets', 'GET'],
+    ['/api/projects/project-a/gallery/imports', 'PUT'],
+    [`/api/projects/project-a/gallery/external-assets/${externalAssetId}/binding`, 'PUT'],
+    [`/api/projects/project-a/gallery/external-assets/${externalAssetId}/binding`, 'DELETE'],
+    ['/api/projects/project-a/gallery/deletions', 'POST'],
+    ['/api/projects/project-a/gallery/trash', 'GET'],
+    [`/api/projects/project-a/gallery/trash/${deletionId}/restore`, 'POST'],
+    [`/api/projects/project-a/gallery/trash/${deletionId}`, 'DELETE']
+  ]);
+  assert.equal(calls[1].init.body, file);
+  assert.equal(calls[1].init.headers['x-ka-target-asset-id'], 'CHR-001-S07');
+});
+
 test('gallery adapter derives grouped members from legacy inline derivation summaries', async () => {
   const legacyTurnaround = {
     ...revisionVersion,
@@ -315,10 +395,13 @@ test('gallery adapter binds current-version and revision mutations to project an
      presetId: 'character-turnaround'
    });
    assert.deepEqual(derivation.sourceImageIds, [originalImageId]);
-   assert.deepEqual(JSON.parse(calls[3].init.body), {
+   const derivationBody = JSON.parse(calls[3].init.body);
+   assert.deepEqual({ ...derivationBody, requestId: undefined }, {
      imageIds: [originalImageId],
-     presetId: 'character-turnaround'
+     presetId: 'character-turnaround',
+     requestId: undefined
    });
+   assert.match(derivationBody.requestId, /^[a-f0-9]{32}$/u);
   assert.deepEqual(bridgeCalls, [{ projectId: 'project-a', batchId }]);
   assert.deepEqual(calls.map(({ url, init }) => [url, init.method]), [
     [`/api/projects/project-a/gallery/${revisionImageId}/current`, 'POST'],

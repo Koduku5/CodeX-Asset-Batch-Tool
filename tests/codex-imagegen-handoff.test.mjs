@@ -124,16 +124,22 @@ test('v5 handoff creates a compact Skill ticket without exposing the worker prot
   const ticketPath = JSON.parse(handoff.handoffText.slice(prefix.length));
   const ticket = JSON.parse(await readFile(ticketPath, 'utf8'));
   assert.deepEqual(Object.keys(ticket), [
-    'version', 'kind', 'projectId', 'projectName', 'dispatcherTitle', 'projectRoot',
-    'softwareScriptsRoot', 'executionId', 'concurrency'
+    'version', 'kind', 'lane', 'projectId', 'projectName', 'dispatcherTitle', 'projectRoot',
+    'softwareScriptsRoot', 'executionId', 'concurrency', 'poolGeneration', 'controllerKey',
+    'dispatchAttemptId', 'poolCapacity', 'workerCount'
   ]);
-  assert.equal(ticket.version, 2);
+  assert.equal(ticket.version, 3);
   assert.equal(ticket.kind, 'ka-imagegen-orchestrator');
   assert.equal(ticket.projectId, 'project-a');
   assert.equal(ticket.projectName, '雾都档案');
-  assert.equal(ticket.dispatcherTitle, '雾都档案项目调度会话');
+  assert.equal(ticket.lane, 'generation');
+  assert.equal(ticket.dispatcherTitle, '出图调度｜雾都档案｜运行中');
   assert.equal(ticket.projectRoot, await realpath(fixture.projectRoot));
   assert.equal(ticket.concurrency, 3);
+  assert.equal(ticket.poolCapacity, 4);
+  assert.equal(ticket.workerCount, 1);
+  assert.match(ticket.controllerKey, /^[a-f0-9]{32}$/u);
+  assert.match(ticket.dispatchAttemptId, /^[a-f0-9]{32}$/u);
   assert.match(ticket.executionId, /^execution-[a-f0-9]{32}$/u);
 });
 

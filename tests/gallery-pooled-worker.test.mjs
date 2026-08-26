@@ -15,7 +15,10 @@ import {
   getImageRevisionPaths,
   resolveRevisionSourcePath
 } from '../engine/scripts/lib/image-revision/paths.mjs';
-import { readImageRevisionProgress } from '../engine/scripts/lib/image-revision/progress-contracts.mjs';
+import {
+  readImageRevisionProgress,
+  writeImageRevisionProgress
+} from '../engine/scripts/lib/image-revision/progress-contracts.mjs';
 import {
   completePooledImageRevisionWorker,
   failPooledImageRevisionWorker,
@@ -51,7 +54,7 @@ const runWorker = async (root, command, common, additional = [], env = {}) => {
   return JSON.parse(stdout);
 };
 
-test('derivation owns an independent fixed two-slot pool while revision slots are full', async (t) => {
+test('derivation owns an independent four-slot pool while revision slots are full', async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'ka-gallery-lanes-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const paths = getImageRevisionPaths(root);
@@ -91,7 +94,7 @@ test('derivation owns an independent fixed two-slot pool while revision slots ar
   await enqueueImageRevisionBatch({
     skillRoot: root,
     batchId: derivationBatchId,
-    requests: Array.from({ length: 3 }, () => ({
+    requests: Array.from({ length: 4 }, () => ({
       ...commonRequest,
       revisionInstruction: '内置衍生预设：角色三视图 v1',
       presetSnapshot
@@ -116,16 +119,18 @@ test('derivation owns an independent fixed two-slot pool while revision slots ar
   const first = await start(derivationBatchId, derivationExecution, 1);
   const second = await start(derivationBatchId, derivationExecution, 2);
   const third = await start(derivationBatchId, derivationExecution, 3);
+  const fourth = await start(derivationBatchId, derivationExecution, 4);
   assert.equal(first.done, false);
   assert.equal(second.done, false);
-  assert.deepEqual(third, { done: true, busy: true });
+  assert.equal(third.done, false);
+  assert.equal(fourth.done, false);
 
   const revisionPool = JSON.parse(await readFile(paths.poolStatePath, 'utf8'));
   const derivationPool = JSON.parse(await readFile(paths.derivationPoolStatePath, 'utf8'));
   assert.equal(revisionPool.configuredConcurrency, 4);
   assert.equal(revisionPool.effectiveConcurrency, 4);
-  assert.equal(derivationPool.configuredConcurrency, 2);
-  assert.equal(derivationPool.effectiveConcurrency, 2);
+  assert.equal(derivationPool.configuredConcurrency, 4);
+  assert.equal(derivationPool.effectiveConcurrency, 4);
   await failPooledImageRevisionWorker({
     root,
     executionId: derivationExecution,
@@ -136,7 +141,7 @@ test('derivation owns an independent fixed two-slot pool while revision slots ar
   const revisionAfterDerivationThrottle = JSON.parse(await readFile(paths.poolStatePath, 'utf8'));
   const derivationAfterThrottle = JSON.parse(await readFile(paths.derivationPoolStatePath, 'utf8'));
   assert.equal(revisionAfterDerivationThrottle.effectiveConcurrency, 4);
-  assert.equal(derivationAfterThrottle.effectiveConcurrency, 1);
+  assert.equal(derivationAfterThrottle.effectiveConcurrency, 3);
 
   const mixedBatchId = `rev-batch-${'5'.repeat(32)}`;
   await enqueueImageRevisionBatch({
@@ -345,18 +350,29 @@ test('server recovery revokes unstaged claims and atomically adopts a fully stag
   ];
   const claimed = await runWorker(root, 'start', common);
   assert.equal(claimed.done, false);
-  const recovered = await recoverPooledImageRevisionBatch({ root, batchId });
+  const claimedProgress = await readImageRevisionProgress(paths);
+  const claimedState = Object.values(claimedProgress.items)[0];
+  claimedState.generatedImagePath = path.join(root, 'generated-images', 'not-flushed-yet.png');
+  await writeImageRevisionProgress(paths, claimedProgress);
+  const waiting = await recoverPooledImageRevisionBatch({ root, batchId });
+  assert.deepEqual(waiting.revoked, []);
+  assert.deepEqual(waiting.pending.length, 1);
+  const recovered = await recoverPooledImageRevisionBatch({
+    root,
+    batchId,
+    expireTransient: true
+  });
   assert.deepEqual(recovered.revoked.length, 1);
   const progress = await readImageRevisionProgress(paths);
   const state = Object.values(progress.items)[0];
   assert.ok(state);
   assert.equal(state.status, 'failed');
-  assert.equal(state.error, 'IMAGEGEN_WORKER_ORPHANED');
+  assert.equal(state.error, 'IMAGEGEN_PERSISTENCE_RECOVERY_EXPIRED');
   assert.equal(state.attempts, 1);
   assert.equal(state.retryable, true);
   await assert.rejects(
     runWorker(root, 'fail-and-next', common, ['--error-code', 'SERVICE_BUSY']),
-    /没有可失败的 claim/u
+    /CLAIM_RETIRED/u
   );
   const replacement = await runWorker(root, 'start', [
     '--execution-id', `execution-${'b'.repeat(32)}`,

@@ -102,12 +102,15 @@ export const createGalleryRevisionBatchValidators = ({
     const hasPreparationRetry = Object.hasOwn(value ?? {}, 'canRetryPreparation')
       || Object.hasOwn(value ?? {}, 'preparationFailed');
     const hasConcurrency = Object.hasOwn(value ?? {}, 'concurrency');
+    const isV2 = value?.version === 2;
+    const v2Keys = ['lane', 'dispatchAttemptId', 'dispatchState', 'recovery'];
     const expectedKeys = [
       ...baseKeys,
       ...(hasPreparationRetry ? ['canRetryPreparation', 'preparationFailed'] : []),
-      ...(hasConcurrency ? ['concurrency'] : [])
+      ...(hasConcurrency ? ['concurrency'] : []),
+      ...(isV2 ? v2Keys : [])
     ];
-    if (!exactKeys(value, expectedKeys) || value.version !== 1 || typeof value.canDispatch !== 'boolean'
+    if (!exactKeys(value, expectedKeys) || ![1, 2].includes(value.version) || typeof value.canDispatch !== 'boolean'
       || typeof value.canRedispatch !== 'boolean') {
       fail('INVALID_RESPONSE', '返修批次状态无效');
     }
@@ -119,11 +122,24 @@ export const createGalleryRevisionBatchValidators = ({
       fail('INVALID_RESPONSE', '返修批次有效并发状态无效');
     }
     const status = enumValue(value.status, statuses, 'status');
+    const kind = enumValue(value.kind, new Set(['revision', 'prompt_redraw', 'derivation']), 'kind');
+    const lane = isV2
+      ? enumValue(value.lane, new Set(['gallery-revision', 'gallery-derivation']), 'lane')
+      : kind === 'derivation' ? 'gallery-derivation' : 'gallery-revision';
+    const recovery = isV2 ? value.recovery : {
+      state: 'idle', detected: 0, recovered: 0, retryQueued: 0, blocked: 0,
+      attempt: 0, startedAt: null, nextRetryAt: null, message: ''
+    };
+    if (!exactKeys(recovery, [
+      'state', 'detected', 'recovered', 'retryQueued', 'blocked', 'attempt',
+      'startedAt', 'nextRetryAt', 'message'
+    ])) fail('INVALID_RESPONSE', '图库恢复状态无效');
     const result = Object.freeze({
-      version: 1,
+      version: 2,
       projectId: projectId(value.projectId),
       batchId: responseId(value.batchId, 'batchId', batchIdPattern),
-      kind: enumValue(value.kind, new Set(['revision', 'prompt_redraw', 'derivation']), 'kind'),
+      kind,
+      lane,
       status,
       reason: enumValue(value.reason, reasons, 'reason'),
       message: boundedText(value.message, 'message', { max: 500, empty: true }),
@@ -131,6 +147,28 @@ export const createGalleryRevisionBatchValidators = ({
       updatedAt: revisionDate(value.updatedAt, 'updatedAt'),
       nextRetryAt: revisionDate(value.nextRetryAt, 'nextRetryAt', true),
       dispatchAttempts: count(value.dispatchAttempts, 'dispatchAttempts'),
+      dispatchAttemptId: isV2 && value.dispatchAttemptId !== null
+        ? responseId(value.dispatchAttemptId, 'dispatchAttemptId', /^[a-f0-9]{32}$/u)
+        : null,
+      dispatchState: isV2
+        ? enumValue(value.dispatchState, new Set([
+          'queued', 'dispatch_in_flight', 'controller_accepting', 'controller_active',
+          'worker_active', 'recovering_output', 'dispatch_backoff', 'blocked', 'review', 'failed'
+        ]), 'dispatchState')
+        : 'queued',
+      recovery: Object.freeze({
+        state: enumValue(recovery.state, new Set([
+          'idle', 'pending', 'recovering', 'retry_wait', 'recovered', 'retry_queued', 'blocked'
+        ]), 'recovery.state'),
+        detected: count(recovery.detected, 'recovery.detected'),
+        recovered: count(recovery.recovered, 'recovery.recovered'),
+        retryQueued: count(recovery.retryQueued, 'recovery.retryQueued'),
+        blocked: count(recovery.blocked, 'recovery.blocked'),
+        attempt: count(recovery.attempt, 'recovery.attempt'),
+        startedAt: revisionDate(recovery.startedAt, 'recovery.startedAt', true),
+        nextRetryAt: revisionDate(recovery.nextRetryAt, 'recovery.nextRetryAt', true),
+        message: boundedText(recovery.message, 'recovery.message', { max: 500, empty: true })
+      }),
       canDispatch: value.canDispatch,
       canRedispatch: value.canRedispatch,
       canRetryPreparation: hasPreparationRetry ? value.canRetryPreparation : false,
@@ -153,7 +191,7 @@ export const createGalleryRevisionBatchValidators = ({
   };
   const validateRevisionBatchList = (value) => {
     if (!exactKeys(value, ['version', 'projectId', 'batches'])
-      || value.version !== 1 || !Array.isArray(value.batches)) {
+      || ![1, 2].includes(value.version) || !Array.isArray(value.batches)) {
       fail('INVALID_RESPONSE', '返修批次列表无效');
     }
     const batches = value.batches.map(validateRevisionBatchStatus);
@@ -161,7 +199,7 @@ export const createGalleryRevisionBatchValidators = ({
       fail('INVALID_RESPONSE', '返修批次列表含有重复编号');
     }
     return Object.freeze({
-      version: 1,
+      version: 2,
       projectId: projectId(value.projectId),
       batches: Object.freeze(batches)
     });

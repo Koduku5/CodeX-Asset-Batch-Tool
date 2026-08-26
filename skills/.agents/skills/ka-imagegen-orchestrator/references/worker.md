@@ -2,7 +2,8 @@
 
 ## 启动与命令边界
 
-1. 除票据外，`--slot` 必须出现一次且为 1–`concurrency` 的整数。
+1. 除票据外，`--slot` 必须出现一次且为 1–`workerCount` 的整数。
+2. version 3 开始领取前必须用托管会话网关登记当前 lane/slot 的任务身份；每次领取、回写和等待边界更新心跳及当前 execution/claim。合法终态先登记 `terminal`，再自动归档；暂停只登记 paused 并归档 Worker，不得撤销受保护 claim。
 2. 调用 `set_thread_title`，把当前任务标题设置为“出图｜〈项目名〉｜准备中｜槽位/并发数”。
 3. 只通过当前 Skill 的 `scripts/invoke-worker.ps1` 调用队列。每次只传票据路径、当前槽位、动作和该动作必需的结果参数；不得直接调用 `node.ps1`、`imagegen_worker.mjs`，不得提供工作池、项目根、执行编号、批次编号、并发数或恢复标记，也不得直接编辑队列、进度、锁或票据。
 4. 命令语义固定为：首次领取使用 `start`；领取后保存返回的 `claimId`；成功后使用 `complete-and-next` 并传同一 `claimId` 与 ImageGen 返回 PNG 绝对路径；失败后使用 `fail-and-next` 并传同一 `claimId` 与固定大写错误码。

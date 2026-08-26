@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -7,6 +7,7 @@ import test from "node:test";
 import {
   assertImagegenPromptEvidenceMatchesClaim,
   collectImagegenPromptEvidence,
+  findImagegenOutputByPrompt,
   makeImagegenPromptEvidence,
   readImagegenPromptEvidence,
   removeImagegenPromptEvidence,
@@ -128,6 +129,62 @@ test("collects the submitted prompt from the current exec-wrapped ImageGen tool 
   assert.equal(evidence.revisedPrompt, submittedPrompt);
   assert.equal(evidence.callId, CALL_ID);
   assert.equal(evidence.eventTimestamp, output.timestamp);
+});
+
+test("finds one unreported ImageGen output by the exact custom tool call and blocks ambiguity", async (t) => {
+  const source = await fixture({ revisedPrompt: "unused legacy prompt" });
+  t.after(() => rm(source.root, { recursive: true, force: true }));
+  const prompt = "等待 Worker 上报路径时使用的唯一精确提示词";
+  const call = (callId) => ({
+    timestamp: "2026-08-12T01:02:02.000Z",
+    type: "response_item",
+    payload: {
+      type: "custom_tool_call",
+      name: "exec",
+      call_id: callId,
+      input: makeImagegenExecScript({ prompt })
+    }
+  });
+  const output = (callId, imagePath) => ({
+    timestamp: "2026-08-12T01:02:03.000Z",
+    type: "response_item",
+    payload: {
+      type: "custom_tool_call_output",
+      call_id: callId,
+      output: [{ type: "input_text", text: `Generated image saved as ${imagePath}` }]
+    }
+  });
+  await writeFile(source.logPath, [
+    call("call_unique_recovery"),
+    output("call_unique_recovery", source.imagePath)
+  ].map(JSON.stringify).join("\n") + "\n");
+  assert.equal(await findImagegenOutputByPrompt({
+    expectedPrompt: prompt,
+    claimedAt: "2026-08-12T01:02:00.000Z",
+    generatedImageRoot: source.generatedImageRoot,
+    sessionRoots: [source.sessionRoot]
+  }), await realpath(source.imagePath));
+
+  const secondSession = "019f7d28-1b8c-7de1-a6ed-a317330fe8c0";
+  const secondCall = "exec-0d65b63d-8925-47b4-b695-fbf755f502e0";
+  const secondImage = path.join(source.generatedImageRoot, secondSession, `${secondCall}.png`);
+  await mkdir(path.dirname(secondImage), { recursive: true });
+  await writeFile(secondImage, PNG);
+  await writeFile(source.logPath, [
+    call("call_unique_recovery"),
+    output("call_unique_recovery", source.imagePath),
+    call("call_ambiguous_recovery"),
+    output("call_ambiguous_recovery", secondImage)
+  ].map(JSON.stringify).join("\n") + "\n");
+  await assert.rejects(
+    findImagegenOutputByPrompt({
+      expectedPrompt: prompt,
+      claimedAt: "2026-08-12T01:02:00.000Z",
+      generatedImageRoot: source.generatedImageRoot,
+      sessionRoots: [source.sessionRoot]
+    }),
+    /多个可能/u
+  );
 });
 
 test("accepts one structured PNG block by exact content hash without requiring a textual path", async (t) => {

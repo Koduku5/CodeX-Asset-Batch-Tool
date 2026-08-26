@@ -1,5 +1,5 @@
 import * as React from "react"
-import { FolderOpen, ImageOff } from "lucide-react"
+import { FolderOpen, ImageOff, Trash2 } from "lucide-react"
 
 import { Badge } from "@/components/ui/badge"
 import { Checkbox } from "@/components/ui/checkbox"
@@ -61,12 +61,14 @@ function GalleryCard({
   imageUrl,
   onOpen,
   onCheckedChange,
+  onDelete,
 }: {
   asset: GalleryAsset
   checked: boolean
   imageUrl: (imageId: string) => string
   onOpen: () => void
   onCheckedChange: (checked: boolean, selectRange: boolean) => void
+  onDelete: () => void
 }) {
   const primary = currentVersionOf(asset)
   const turnaround = asset.derivationMembers.find((member) => member.outputPurpose === "turnaround") ?? null
@@ -144,6 +146,9 @@ function GalleryCard({
           <h3 className="truncate text-xs font-semibold" title={asset.assetName}>{asset.assetName}</h3>
           <p className="truncate font-mono text-[9px] text-muted-foreground" title={asset.assetId}>{asset.assetId}</p>
         </div>
+        <button type="button" className="grid size-7 place-items-center rounded-md text-muted-foreground hover:bg-destructive/10 hover:text-destructive" onClick={onDelete} aria-label={`删除 ${asset.assetName} 的全部图库图片`} title="删除该资产全部图片">
+          <Trash2 className="size-3.5" />
+        </button>
       </div>
 
       {diagnosticLabel && (
@@ -161,6 +166,7 @@ export function GalleryGrid({
   selectedImageIds,
   onOpen,
   onToggleSelection,
+  onDeleteAsset,
 }: {
   assets: readonly GalleryAsset[]
   compact?: boolean
@@ -168,6 +174,7 @@ export function GalleryGrid({
   selectedImageIds: ReadonlySet<string>
   onOpen: (assetId: string) => void
   onToggleSelection: (imageId: string, checked: boolean, selectRange?: boolean) => void
+  onDeleteAsset: (asset: GalleryAsset) => void
 }) {
   return (
     <div className="flex flex-wrap items-start gap-2.5" aria-label="项目资产图库">
@@ -181,6 +188,7 @@ export function GalleryGrid({
           onCheckedChange={(checked, selectRange) => (
             onToggleSelection(asset.currentImageId, checked, selectRange)
           )}
+          onDelete={() => onDeleteAsset(asset)}
         />
       ))}
     </div>

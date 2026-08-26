@@ -1,4 +1,4 @@
-export type GalleryAssetType = "characters" | "creatures" | "extras" | "scenes" | "props"
+export type GalleryAssetType = "characters" | "creatures" | "extras" | "scenes" | "props" | "external"
 export type GalleryBackend = "builtin" | "api" | "imported" | "other"
 export type GalleryPromptSource = "exact" | "reconstructed" | "unavailable"
 export type GalleryReviewStatus = "current" | "pending" | "history"
@@ -11,12 +11,30 @@ export type GalleryLineageStatus =
   | "cycle"
   | "ancestor_invalid"
 export type GalleryTone = "good" | "warning" | "error"
+export type GalleryOriginKind =
+  | "generation"
+  | "revision"
+  | "prompt_redraw"
+  | "derivation"
+  | "historical_import"
+  | "external_import"
+  | "other"
 
 export type GalleryVersion = {
   readonly imageId: string
   readonly parentImageId: string | null
   readonly createdAt: string
   readonly backend: GalleryBackend
+  readonly originKind: GalleryOriginKind
+  readonly sourceName: string | null
+  readonly importId: string | null
+  readonly storageAssetId: string | null
+  readonly storageAssetType: GalleryAssetType | null
+  readonly binding: {
+    readonly externalAssetKey: string
+    readonly boundAt: string
+    readonly status: "bound"
+  } | null
   readonly promptSource: GalleryPromptSource
   readonly promptAvailable: boolean
   readonly promptPreview: string | null
@@ -36,6 +54,9 @@ export type GalleryAsset = {
   readonly assetId: string
   readonly assetName: string
   readonly assetType: GalleryAssetType
+  readonly storageAssetId: string
+  readonly storageAssetType: GalleryAssetType
+  readonly binding: GalleryVersion["binding"]
   readonly currentImageId: string
   readonly pendingReviewCount: number
   readonly versionCount: number
@@ -107,9 +128,55 @@ export type GalleryDerivationPreset = {
   readonly version: number
   readonly title: string
   readonly assetType: GalleryAssetType
+  readonly acceptedSourceAssetTypes: readonly GalleryAssetType[]
   readonly sourcePurpose: string
   readonly outputPurpose: string
   readonly description: string
+}
+
+export type GalleryImportTarget = {
+  readonly assetKey: string
+  readonly assetType: Exclude<GalleryAssetType, "external">
+  readonly assetId: string
+  readonly assetName: string
+  readonly hasGalleryImage: boolean
+}
+
+export type GalleryImportTargets = {
+  readonly version: 1
+  readonly catalogStatus: "none" | "available" | "invalid"
+  readonly catalogSource: "external-registration" | "cumulative-records" | null
+  readonly message: string | null
+  readonly targets: readonly GalleryImportTarget[]
+  readonly page: GalleryPage["page"]
+  readonly importPolicy: {
+    readonly galleryEmpty: boolean
+    readonly allowExternal: boolean
+    readonly allowBound: boolean
+    readonly defaultMode: "external" | "bound"
+  }
+}
+
+export type GalleryTrashEntry = {
+  readonly deletionId: string
+  readonly scope: "branch" | "asset"
+  readonly imageIds: readonly string[]
+  readonly previewImageId: string | null
+  readonly assetId: string
+  readonly assetName: string
+  readonly assetType: GalleryAssetType
+  readonly originKinds: readonly GalleryOriginKind[]
+  readonly versionCount: number
+  readonly descendantCount: number
+  readonly deletedAt: string
+  readonly purgeAt: string
+  readonly canRestore: boolean
+}
+
+export type GalleryTrashState = {
+  readonly version: 1
+  readonly projectId: string
+  readonly entries: readonly GalleryTrashEntry[]
 }
 
 export type GalleryDerivationReceipt = {
@@ -136,10 +203,11 @@ export type GalleryPage = {
 }
 
 export type GalleryRevisionBatchStatus = {
-  readonly version: 1
+  readonly version: 2
   readonly projectId: string
   readonly batchId: string
   readonly kind: "revision" | "prompt_redraw" | "derivation"
+  readonly lane: "gallery-revision" | "gallery-derivation"
   readonly status: "queued" | "preparing" | "waiting_idle" | "dispatched" | "active" | "review" | "failed"
   readonly reason:
     | "queued"
@@ -149,6 +217,8 @@ export type GalleryRevisionBatchStatus = {
     | "earlier_batch_pending"
     | "dispatch_backoff"
     | "dispatch_in_flight"
+    | "controller_accepting"
+    | "controller_active"
     | "manual_handoff"
     | "worker_active"
     | "worker_recovery_required"
@@ -160,6 +230,19 @@ export type GalleryRevisionBatchStatus = {
   readonly updatedAt: string
   readonly nextRetryAt: string | null
   readonly dispatchAttempts: number
+  readonly dispatchAttemptId: string | null
+  readonly dispatchState: "queued" | "dispatch_in_flight" | "controller_accepting" | "controller_active" | "worker_active" | "recovering_output" | "dispatch_backoff" | "blocked" | "review" | "failed"
+  readonly recovery: {
+    readonly state: "idle" | "pending" | "recovering" | "retry_wait" | "recovered" | "retry_queued" | "blocked"
+    readonly detected: number
+    readonly recovered: number
+    readonly retryQueued: number
+    readonly blocked: number
+    readonly attempt: number
+    readonly startedAt: string | null
+    readonly nextRetryAt: string | null
+    readonly message: string
+  }
   readonly canDispatch: boolean
   readonly canRedispatch: boolean
   readonly canRetryPreparation: boolean
@@ -176,7 +259,7 @@ export type GalleryRevisionBatchStatus = {
 }
 
 export type GalleryRevisionBatchList = {
-  readonly version: 1
+  readonly version: 2
   readonly projectId: string
   readonly batches: readonly GalleryRevisionBatchStatus[]
 }
@@ -184,6 +267,7 @@ export type GalleryRevisionBatchList = {
 export type GalleryAdapterLike = {
   imageUrl(input: { projectId: string; imageId: string }): string
   thumbnailUrl(input: { projectId: string; imageId: string }): string
+  trashImageUrl(input: { projectId: string; deletionId: string; imageId: string }): string
   getState(input: { projectId: string }): Promise<GalleryState>
   listPage(input: {
     projectId: string
@@ -202,6 +286,36 @@ export type GalleryAdapterLike = {
     expectedGeneration?: string | null
   }): Promise<GalleryVersionPage>
   getImageDetail(input: { projectId: string; imageId: string }): Promise<GalleryImageDetail>
+  listImportTargets(input: {
+    projectId: string
+    query?: string
+    assetType?: Exclude<GalleryAssetType, "external"> | null
+    limit?: number
+    offset?: number
+  }): Promise<GalleryImportTargets>
+  importGalleryImage(input: {
+    projectId: string
+    file: File
+    importId: string
+    mode: "external" | "bound"
+    targetAssetType?: Exclude<GalleryAssetType, "external">
+    targetAssetId?: string
+  }): Promise<unknown>
+  bindExternalAsset(input: {
+    projectId: string
+    externalAssetId: string
+    targetAssetType: Exclude<GalleryAssetType, "external">
+    targetAssetId: string
+  }): Promise<unknown>
+  unbindExternalAsset(input: { projectId: string; externalAssetId: string }): Promise<unknown>
+  deleteGalleryImages(input: {
+    projectId: string
+    imageId: string
+    scope: "branch" | "asset"
+  }): Promise<unknown>
+  listTrash(input: { projectId: string }): Promise<GalleryTrashState>
+  restoreTrash(input: { projectId: string; deletionId: string }): Promise<unknown>
+  permanentlyDeleteTrash(input: { projectId: string; deletionId: string }): Promise<unknown>
   listDerivationPresets(input: {
     projectId: string
   }): Promise<{ version: 1; presets: readonly GalleryDerivationPreset[] }>
@@ -209,6 +323,7 @@ export type GalleryAdapterLike = {
     projectId: string
     imageIds: string[]
     presetId: string
+    requestId: string
   }): Promise<GalleryDerivationReceipt>
   setCurrent(input: { projectId: string; imageId: string }): Promise<unknown>
   createRevision(input: {

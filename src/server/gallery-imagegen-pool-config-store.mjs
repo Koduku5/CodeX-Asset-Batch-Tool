@@ -73,14 +73,27 @@ const releaseConfigLock = async (lockPath, token) => {
 
 export function createGalleryImagegenPoolConfigStore({
   resolveProjectRoot,
-  defaultConcurrency = 3
+  defaultConcurrency = 3,
+  migrateProjectLayout = null
 } = {}) {
   if (typeof resolveProjectRoot !== 'function') throw new TypeError('resolveProjectRoot is required');
   requireConcurrency(defaultConcurrency);
+  if (migrateProjectLayout !== null && typeof migrateProjectLayout !== 'function') {
+    throw new TypeError('migrateProjectLayout must be a function');
+  }
 
-  const pathsFor = async (projectId) => ensureImageRevisionCache(getImageRevisionPaths(
-    resolveRootPath(await resolveProjectRoot(requireProjectId(projectId)))
-  ));
+  const pathsFor = async (projectId) => {
+    const projectRoot = resolveRootPath(await resolveProjectRoot(requireProjectId(projectId)));
+    if (migrateProjectLayout !== null) {
+      const migration = await migrateProjectLayout(projectRoot);
+      if (migration?.deferred) {
+        fail('GALLERY_POOL_CONFIG_BUSY', '项目存储正在被活动任务占用，暂时无法读取图库任务并发配置', {
+          status: 409
+        });
+      }
+    }
+    return ensureImageRevisionCache(getImageRevisionPaths(projectRoot));
+  };
 
   const publicConfig = async (paths, configuredConcurrency) => {
     const pool = await readImagegenPoolState(paths.poolStatePath, configuredConcurrency);

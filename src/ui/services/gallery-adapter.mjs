@@ -2,11 +2,8 @@ import { MAX_GALLERY_IMAGE_BATCH_ITEMS } from '../../shared/gallery-batch-contra
 import { browserApiResourceUrl } from './browser-api-fetch.mjs';
 import {
   ASSET_TYPES,
-  BATCH_ID,
-  DISPATCH_MODES,
   DERIVATION_PRESET_ID,
   IMAGE_ID,
-  count,
   envelope,
   exactKeys,
   fail,
@@ -18,23 +15,24 @@ import {
   validateDerivationReceipt,
   validateImageDetail,
   validatePage,
-  validatePoolConfig,
-  validateRevisionBatchList,
-  validateRevisionBatchStatus,
   validateRevisionReceipt,
   validateRevisionReference,
   validateState,
   validateVersionPage
 } from './gallery-adapter-contracts.mjs';
-
+import {
+  DELETION_ID, EXTERNAL_ASSET_ID, FORMAL_ASSET_TYPES, IMPORT_ID,
+  validateImportTargets, validateMutation, validateTrashState
+} from './gallery-import-adapter-contracts.mjs';
+import { GalleryRevisionAdapterBase } from './gallery-revision-adapter.mjs';
 export { GalleryAdapterError } from './gallery-adapter-contracts.mjs';
-
-export class GalleryAdapter {
+export class GalleryAdapter extends GalleryRevisionAdapterBase {
   constructor({
     bridge = globalThis.kaDesktopBridge ?? null,
     fetchImpl = globalThis.fetch?.bind(globalThis),
     baseUrl = ''
   } = {}) {
+    super();
     this.bridge = bridge;
     this.fetchImpl = fetchImpl;
     this.baseUrl = String(baseUrl || '').replace(/\/+$/u, '');
@@ -71,6 +69,15 @@ export class GalleryAdapter {
     const id = projectId(requestedProjectId);
     const imageId = requestedId(requestedImageId, '图片编号', 'INVALID_IMAGE_ID', IMAGE_ID);
     return browserApiResourceUrl(`${this.baseUrl}/api/projects/${encodeURIComponent(id)}/gallery/${encodeURIComponent(imageId)}/thumbnail`);
+  }
+
+  trashImageUrl({ projectId: requestedProjectId, deletionId, imageId: requestedImageId }) {
+    const id = projectId(requestedProjectId);
+    const imageId = requestedId(requestedImageId, '图片编号', 'INVALID_IMAGE_ID', IMAGE_ID);
+    const deletion = requestedId(deletionId, '删除操作编号', 'INVALID_GALLERY_DELETION', DELETION_ID);
+    return browserApiResourceUrl(
+      `${this.baseUrl}/api/projects/${encodeURIComponent(id)}/gallery/trash/${encodeURIComponent(deletion)}/${encodeURIComponent(imageId)}/content`
+    );
   }
 
   async getState({ projectId: requestedProjectId }) {
@@ -199,6 +206,157 @@ export class GalleryAdapter {
     return detail;
   }
 
+  async listImportTargets({
+    projectId: requestedProjectId,
+    query = '',
+    assetType = null,
+    limit = 50,
+    offset = 0
+  }) {
+    const id = projectId(requestedProjectId);
+    if (typeof query !== 'string' || query.length > 256
+      || (assetType !== null && !FORMAL_ASSET_TYPES.has(assetType))
+      || !Number.isSafeInteger(limit) || limit < 1 || limit > 100
+      || !Number.isSafeInteger(offset) || offset < 0) {
+      fail('INVALID_GALLERY_IMPORT_TARGET_QUERY', '图库绑定目标查询无效');
+    }
+    const search = new URLSearchParams({
+      query,
+      limit: String(limit),
+      offset: String(offset),
+      ...(assetType ? { assetType } : {})
+    });
+    return this.request(
+      `/api/projects/${encodeURIComponent(id)}/gallery/import-targets?${search}`,
+      { method: 'GET' },
+      validateImportTargets,
+      '读取图库导入目标'
+    );
+  }
+
+  async importGalleryImage({
+    projectId: requestedProjectId,
+    file,
+    importId,
+    mode,
+    targetAssetType,
+    targetAssetId
+  }) {
+    const id = projectId(requestedProjectId);
+    if (!(file instanceof Blob) || typeof file.name !== 'string' || !file.name
+      || typeof importId !== 'string' || !IMPORT_ID.test(importId)
+      || !['external', 'bound'].includes(mode)
+      || (mode === 'bound' && (!FORMAL_ASSET_TYPES.has(targetAssetType)
+        || typeof targetAssetId !== 'string' || !targetAssetId.trim()))) {
+      fail('INVALID_GALLERY_IMPORT', '图库导入参数无效');
+    }
+    return this.request(
+      `/api/projects/${encodeURIComponent(id)}/gallery/imports`,
+      {
+        method: 'PUT',
+        headers: {
+          'content-type': 'application/octet-stream',
+          'x-ka-filename': encodeURIComponent(file.name),
+          'x-ka-import-id': importId,
+          'x-ka-import-mode': mode,
+          ...(mode === 'bound' ? {
+            'x-ka-target-asset-type': String(targetAssetType),
+            'x-ka-target-asset-id': encodeURIComponent(targetAssetId)
+          } : {})
+        },
+        body: file
+      },
+      validateMutation,
+      '导入图库图片'
+    );
+  }
+
+  async bindExternalAsset({
+    projectId: requestedProjectId,
+    externalAssetId,
+    targetAssetType,
+    targetAssetId
+  }) {
+    const id = projectId(requestedProjectId);
+    if (!EXTERNAL_ASSET_ID.test(externalAssetId)
+      || !FORMAL_ASSET_TYPES.has(targetAssetType)
+      || typeof targetAssetId !== 'string' || !targetAssetId.trim()) {
+      fail('INVALID_GALLERY_BINDING', '图库外部资产绑定参数无效');
+    }
+    return this.request(
+      `/api/projects/${encodeURIComponent(id)}/gallery/external-assets/${encodeURIComponent(externalAssetId)}/binding`,
+      {
+        method: 'PUT',
+        body: JSON.stringify({ targetAssetType, targetAssetId })
+      },
+      validateMutation,
+      '绑定图库外部资产'
+    );
+  }
+
+  async unbindExternalAsset({ projectId: requestedProjectId, externalAssetId }) {
+    const id = projectId(requestedProjectId);
+    if (!EXTERNAL_ASSET_ID.test(externalAssetId)) {
+      fail('INVALID_GALLERY_BINDING', '图库外部资产编号无效');
+    }
+    return this.request(
+      `/api/projects/${encodeURIComponent(id)}/gallery/external-assets/${encodeURIComponent(externalAssetId)}/binding`,
+      { method: 'DELETE' },
+      validateMutation,
+      '解除图库外部资产绑定'
+    );
+  }
+
+  async deleteGalleryImages({
+    projectId: requestedProjectId,
+    imageId: requestedImageId,
+    scope
+  }) {
+    const id = projectId(requestedProjectId);
+    const imageId = requestedId(requestedImageId, '图片编号', 'INVALID_IMAGE_ID', IMAGE_ID);
+    if (!['branch', 'asset'].includes(scope)) fail('INVALID_GALLERY_DELETION', '图库删除范围无效');
+    return this.request(
+      `/api/projects/${encodeURIComponent(id)}/gallery/deletions`,
+      { method: 'POST', body: JSON.stringify({ imageId, scope }) },
+      validateMutation,
+      '删除图库图片'
+    );
+  }
+
+  async listTrash({ projectId: requestedProjectId }) {
+    const id = projectId(requestedProjectId);
+    const result = await this.request(
+      `/api/projects/${encodeURIComponent(id)}/gallery/trash`,
+      { method: 'GET' },
+      validateTrashState,
+      '读取图库回收站'
+    );
+    if (result.projectId !== id) fail('PROJECT_MISMATCH', '回收站不属于当前项目');
+    return result;
+  }
+
+  async restoreTrash({ projectId: requestedProjectId, deletionId }) {
+    const id = projectId(requestedProjectId);
+    const deletion = requestedId(deletionId, '删除操作编号', 'INVALID_GALLERY_DELETION', DELETION_ID);
+    return this.request(
+      `/api/projects/${encodeURIComponent(id)}/gallery/trash/${encodeURIComponent(deletion)}/restore`,
+      { method: 'POST' },
+      validateMutation,
+      '恢复图库图片'
+    );
+  }
+
+  async permanentlyDeleteTrash({ projectId: requestedProjectId, deletionId }) {
+    const id = projectId(requestedProjectId);
+    const deletion = requestedId(deletionId, '删除操作编号', 'INVALID_GALLERY_DELETION', DELETION_ID);
+    return this.request(
+      `/api/projects/${encodeURIComponent(id)}/gallery/trash/${encodeURIComponent(deletion)}`,
+      { method: 'DELETE' },
+      validateMutation,
+      '永久删除图库图片'
+    );
+  }
+
   async listDerivationPresets({ projectId: requestedProjectId }) {
     const id = projectId(requestedProjectId);
     return this.request(
@@ -212,7 +370,8 @@ export class GalleryAdapter {
   async createDerivation({
     projectId: requestedProjectId,
     imageIds: requestedImageIds,
-    presetId: requestedPresetId
+    presetId: requestedPresetId,
+    requestId: requestedRequestId
   }) {
     const id = projectId(requestedProjectId);
     if (!Array.isArray(requestedImageIds) || requestedImageIds.length < 1
@@ -229,9 +388,18 @@ export class GalleryAdapter {
       'INVALID_DERIVATION',
       DERIVATION_PRESET_ID
     );
+    const generatedRequestId = [...crypto.getRandomValues(new Uint8Array(16))]
+      .map((value) => value.toString(16).padStart(2, '0'))
+      .join('');
+    const requestId = requestedId(
+      requestedRequestId ?? generatedRequestId,
+      '衍生请求编号',
+      'INVALID_DERIVATION',
+      /^[a-f0-9]{32}$/u
+    );
     const receipt = await this.request(
       `/api/projects/${encodeURIComponent(id)}/gallery/derivations`,
-      { method: 'POST', body: JSON.stringify({ imageIds, presetId }) },
+      { method: 'POST', body: JSON.stringify({ imageIds, presetId, requestId }) },
       validateDerivationReceipt,
       '创建三视图任务'
     );
@@ -307,131 +475,5 @@ export class GalleryAdapter {
     const id = projectId(requestedProjectId);
     const ref = requestedId(referenceId, '图库返修参考图编号', 'INVALID_REVISION_REFERENCE', IMAGE_ID);
     return browserApiResourceUrl(`/api/projects/${encodeURIComponent(id)}/gallery/revision-references/${encodeURIComponent(ref)}/content`);
-  }
-
-  async getGalleryPoolConfig({ projectId: requestedProjectId }) {
-    const id = projectId(requestedProjectId);
-    return this.request(`/api/projects/${encodeURIComponent(id)}/gallery/pool-config`, { method: 'GET' }, validatePoolConfig, '读取图库任务并发配置');
-  }
-  async updateGalleryPoolConfig({ projectId: requestedProjectId, concurrency }) {
-    const id = projectId(requestedProjectId);
-    if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 4)
-      fail('INVALID_GALLERY_CONCURRENCY', '图库任务并发必须为 1 至 4');
-    return this.request(`/api/projects/${encodeURIComponent(id)}/gallery/pool-config`,
-      { method: 'PUT', body: JSON.stringify({ concurrency }) }, validatePoolConfig, '保存图库任务并发配置');
-  }
-  async listRevisionBatches({ projectId: requestedProjectId }) {
-    const id = projectId(requestedProjectId);
-    const result = await this.request(
-      `/api/projects/${encodeURIComponent(id)}/gallery/revisions`,
-      { method: 'GET' },
-      validateRevisionBatchList,
-      '读取返修批次'
-    );
-    if (result.projectId !== id
-      || result.batches.some((batch) => batch.projectId !== id)) {
-      fail('PROJECT_MISMATCH', '返修批次列表不属于当前项目');
-    }
-    return result;
-  }
-
-  async getRevisionBatch({ projectId: requestedProjectId, batchId: requestedBatchId }) {
-    const id = projectId(requestedProjectId);
-    const batchId = requestedId(requestedBatchId, '返修批次编号', 'INVALID_REVISION', BATCH_ID);
-    const result = await this.request(
-      `/api/projects/${encodeURIComponent(id)}/gallery/revisions/${encodeURIComponent(batchId)}`,
-      { method: 'GET' },
-      validateRevisionBatchStatus,
-      '读取返修批次状态'
-    );
-    if (result.projectId !== id || result.batchId !== batchId) {
-      fail('PROJECT_MISMATCH', '返修批次状态与请求不一致');
-    }
-    return result;
-  }
-
-  async redispatchRevision({ projectId: requestedProjectId, batchId: requestedBatchId }) {
-    const id = projectId(requestedProjectId);
-    const batchId = requestedId(requestedBatchId, '返修批次编号', 'INVALID_REVISION', BATCH_ID);
-    const result = await this.request(
-      `/api/projects/${encodeURIComponent(id)}/gallery/revisions/${encodeURIComponent(batchId)}/redispatch`,
-      { method: 'POST' },
-      validateRevisionBatchStatus,
-      '重新派发返修批次'
-    );
-    if (result.projectId !== id || result.batchId !== batchId) {
-      fail('PROJECT_MISMATCH', '返修批次重派回执与请求不一致');
-    }
-    return result;
-  }
-
-  async recoverRevision({ projectId: requestedProjectId, batchId: requestedBatchId }) {
-    const id = projectId(requestedProjectId);
-    const batchId = requestedId(requestedBatchId, '返修批次编号', 'INVALID_REVISION', BATCH_ID);
-    const result = await this.request(
-      `/api/projects/${encodeURIComponent(id)}/gallery/revisions/${encodeURIComponent(batchId)}/recover`,
-      { method: 'POST' },
-      validateRevisionBatchStatus,
-      '回收卡住的图库会话'
-    );
-    if (result.projectId !== id || result.batchId !== batchId) {
-      fail('PROJECT_MISMATCH', '图库会话回收回执与请求不一致');
-    }
-    return result;
-  }
-
-  async retryRevisionPreparation({ projectId: requestedProjectId, batchId: requestedBatchId }) {
-    const id = projectId(requestedProjectId);
-    const batchId = requestedId(requestedBatchId, '返修批次编号', 'INVALID_REVISION', BATCH_ID);
-    const result = await this.request(
-      `/api/projects/${encodeURIComponent(id)}/gallery/revisions/${encodeURIComponent(batchId)}/preparation-retry`,
-      { method: 'POST' },
-      (value) => {
-        if (!exactKeys(value, ['version', 'projectId', 'batchId', 'restarted'])
-          || value.version !== 1 || projectId(value.projectId) !== id
-          || responseId(value.batchId, 'batchId', BATCH_ID) !== batchId) {
-          fail('INVALID_RESPONSE', 'Prompt 重绘重新准备回执无效');
-        }
-        return Object.freeze({ ...value, restarted: count(value.restarted, 'restarted') });
-      },
-      '重新准备 Prompt 重绘'
-    );
-    if (result.restarted < 1) fail('INVALID_RESPONSE', 'Prompt 重绘没有重新准备任何项目');
-    return result;
-  }
-
-  async prepareRevision({ projectId: requestedProjectId, batchId: requestedBatchId }) {
-    const id = projectId(requestedProjectId);
-    const batchId = requestedId(requestedBatchId, '返修批次编号', 'INVALID_REVISION', BATCH_ID);
-    if (typeof this.bridge?.prepareGalleryImageRevision !== 'function') {
-      return Object.freeze({ available: false, prepared: false });
-    }
-    let payload;
-    try {
-      payload = await this.bridge.prepareGalleryImageRevision({ projectId: id, batchId });
-    } catch (error) {
-      fail('HANDOFF_FAILED', '返修批次交接失败', error);
-    }
-    if (payload?.ok === false) fail(payload.error?.code || 'HANDOFF_FAILED', payload.error?.message || '返修批次交接失败');
-    const data = payload?.ok === true ? payload.data : payload;
-    if (!exactKeys(data, [
-      'projectId', 'batchId', 'copied', 'codexOpened', 'sessionDispatched', 'dispatchMode'
-    ]) || projectId(data.projectId) !== id || responseId(data.batchId, 'batchId', BATCH_ID) !== batchId
-      || data.copied !== true || typeof data.codexOpened !== 'boolean'
-      || typeof data.sessionDispatched !== 'boolean' || !DISPATCH_MODES.has(data.dispatchMode)
-      || (data.sessionDispatched && (!data.codexOpened || data.dispatchMode !== 'codex-desktop-task'))
-      || (!data.sessionDispatched && data.dispatchMode !== 'clipboard-fallback')) {
-      fail('INVALID_RESPONSE', '返修批次交接回执无效');
-    }
-    return Object.freeze({
-      available: true,
-      prepared: true,
-      projectId: id,
-      batchId,
-      copied: true,
-      codexOpened: data.codexOpened,
-      sessionDispatched: data.sessionDispatched,
-      dispatchMode: data.dispatchMode
-    });
   }
 }

@@ -37,6 +37,15 @@ test('ensureReady eagerly recovers each available isolated project exactly once'
   assert.equal(recovered.length, 1);
 });
 
+test('software service bundle exposes gallery import operations to API routes', async (context) => {
+  const { services } = await makeServices(context, async () => undefined);
+
+  assert.equal(typeof services.galleryImportService?.listImportTargets, 'function');
+  assert.equal(typeof services.galleryImportService?.importImage, 'function');
+  assert.equal(typeof services.galleryImportService?.bindExternalAsset, 'function');
+  assert.equal(typeof services.galleryImportService?.unbindExternalAsset, 'function');
+});
+
 test('ensureReady treats a missing screenplay cache as having no transaction to recover', async (context) => {
   let recoverCalls = 0;
   const { services, project } = await makeServices(context, async () => {

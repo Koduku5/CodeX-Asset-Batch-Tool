@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import {
   BLOBS_RELATIVE_ROOT,
   GALLERY_BACKENDS,
+  GALLERY_ORIGIN_KINDS,
   GALLERY_VERSION,
   GALLERY_TYPES,
   IMAGE_ID_PATTERN,
@@ -18,6 +19,7 @@ import { validateImageDerivationMetadata } from '../../../engine/scripts/lib/ima
 
 const TYPE_SET = new Set(GALLERY_TYPES);
 const BACKEND_SET = new Set(GALLERY_BACKENDS);
+const ORIGIN_KIND_SET = new Set(GALLERY_ORIGIN_KINDS);
 const PROMPT_SOURCE_SET = new Set(PROMPT_SOURCES);
 const OUTPUT_PREFIX = `${IMAGE_OUTPUT_RELATIVE_ROOT.join('/')}/`;
 const BLOB_PREFIX = `${BLOBS_RELATIVE_ROOT.join('/')}/`;
@@ -53,6 +55,16 @@ const normalizeCreatedAt = (value, fallback) => {
 const normalizeBackend = (value) => {
   const backend = cleanText(value);
   return BACKEND_SET.has(backend) ? backend : 'other';
+};
+
+const normalizeOriginKind = (receipt, backend) => {
+  const supplied = cleanText(receipt?.originKind ?? receipt?.origin?.kind);
+  if (ORIGIN_KIND_SET.has(supplied)) return supplied;
+  if (backend === 'imported') return 'historical_import';
+  if (receipt?.derivation) return 'derivation';
+  if (receipt?.parentImageId) return 'revision';
+  if (['builtin', 'api'].includes(backend)) return 'generation';
+  return 'other';
 };
 
 const normalizePromptSource = (value) => {
@@ -139,8 +151,8 @@ export const makeGalleryBlobPath = (sha256) => {
 };
 
 export const normalizeReceipt = (receipt, { snapshot, fallbackCreatedAt = null } = {}) => {
-  if (!isObject(receipt) || (receipt.version !== undefined && ![1, 2].includes(receipt.version))) {
-    fail('INVALID_GALLERY_RECEIPT', '图库回执必须使用 v1 或 v2 对象', { status: 422 });
+  if (!isObject(receipt) || (receipt.version !== undefined && ![1, 2, 3].includes(receipt.version))) {
+    fail('INVALID_GALLERY_RECEIPT', '图库回执必须使用 v1、v2 或 v3 对象', { status: 422 });
   }
   const asset = assetFrom(receipt);
   if (!TYPE_SET.has(asset.assetType)) {
@@ -220,6 +232,18 @@ export const normalizeReceipt = (receipt, { snapshot, fallbackCreatedAt = null }
   if (Object.hasOwn(receipt, 'derivation') && receipt.derivation !== null && !derivation) {
     fail('INVALID_GALLERY_RECEIPT', '图库衍生元数据无效', { status: 422 });
   }
+  const backend = normalizeBackend(receipt.backend ?? receipt.origin?.backend);
+  const originKind = normalizeOriginKind(receipt, backend);
+  const sourceName = boundedText(receipt.sourceName ?? receipt.origin?.sourceName, {
+    field: 'sourceName', maxBytes: 1024
+  });
+  const importId = cleanText(receipt.importId ?? receipt.origin?.importId).toLowerCase();
+  if (importId && !/^[a-f0-9]{32}$/u.test(importId)) {
+    fail('INVALID_GALLERY_RECEIPT', 'importId 无效', { status: 422 });
+  }
+  if (originKind === 'external_import' && (!sourceName || !importId)) {
+    fail('INVALID_GALLERY_RECEIPT', '外部导入回执缺少来源文件名或 importId', { status: 422 });
+  }
   return Object.freeze({
     version: GALLERY_VERSION,
     kind: 'gallery-image-receipt',
@@ -231,7 +255,10 @@ export const normalizeReceipt = (receipt, { snapshot, fallbackCreatedAt = null }
     parentImageId,
     outputPurpose: derivation?.outputPurpose ?? 'primary',
     derivation,
-    backend: normalizeBackend(receipt.backend ?? receipt.origin?.backend),
+    backend,
+    originKind,
+    sourceName: sourceName || null,
+    importId: importId || null,
     prompt,
     promptSource,
     promptLineage,

@@ -11,6 +11,11 @@ import {
 import { scanHistoricalImages } from './gallery/historical-import.mjs';
 import { loadFreshStoredIndex } from './gallery/index-cache.mjs';
 import {
+  loadGalleryLifecycleState,
+  projectGalleryReceipts,
+  restoreStorageIdentity
+} from './gallery/lifecycle-state.mjs';
+import {
   normalizeReceipt,
   receiptSourcePath
 } from './gallery/receipt-contracts.mjs';
@@ -29,6 +34,10 @@ import {
   sourceCoverageKey
 } from './gallery/service-contracts.mjs';
 import { createGalleryReadOperations } from './gallery/service-read-operations.mjs';
+import { createGalleryMutationGuard } from './gallery/mutation-guards.mjs';
+import { createGalleryOutputMutations } from './gallery/output-mutations.mjs';
+import { createGalleryExternalAssetOperations } from './gallery/external-asset-operations.mjs';
+import { createGalleryTrashOperations } from './gallery/trash-operations.mjs';
 
 export { GalleryServiceError } from './gallery/errors.mjs';
 export {
@@ -107,10 +116,12 @@ export function createGalleryService({
     await checkpoint();
     const paths = await prepareGalleryStorage(projectRoot, { beforeWrite: checkpoint });
     await checkpoint();
+    const lifecycle = await loadGalleryLifecycleState(projectRoot, paths);
+    await checkpoint();
     if (allowStored) {
       const stored = await loadFreshStoredIndex(projectRoot, paths);
       await checkpoint();
-      if (stored) return { id, projectRoot, rootIdentity, paths, index: stored };
+      if (stored) return { id, projectRoot, rootIdentity, paths, lifecycle, index: stored };
     }
     const receipts = await loadReceiptsImpl(projectRoot, paths, { beforeWrite: checkpoint });
     await checkpoint();
@@ -128,12 +139,12 @@ export function createGalleryService({
     const index = await buildAndStoreIndexImpl(
       projectRoot,
       paths,
-      receipts,
+      projectGalleryReceipts(receipts, lifecycle),
       normalizeClock(clock),
       { beforeWrite: checkpoint }
     );
     await checkpoint();
-    return { id, projectRoot, rootIdentity, paths, index };
+    return { id, projectRoot, rootIdentity, paths, lifecycle, index };
   };
 
   const cacheContext = (context) => {
@@ -207,7 +218,7 @@ export function createGalleryService({
       const index = await buildAndStoreIndexImpl(
         context.projectRoot,
         context.paths,
-        receipts,
+        projectGalleryReceipts(receipts, context.lifecycle),
         nowIso,
         { beforeWrite: checkpoint, ...buildOptions }
       );
@@ -220,6 +231,41 @@ export function createGalleryService({
       throw error;
     }
   };
+
+  const loadAllRawReceipts = async (context) => {
+    const checkpoint = () => assertRootIdentityUnchanged(context);
+    await checkpoint();
+    const receipts = await loadReceiptsImpl(context.projectRoot, context.paths, {
+      beforeWrite: checkpoint
+    });
+    await checkpoint();
+    return receipts;
+  };
+
+  const contextWithLifecycle = (context, lifecycle) => Object.freeze({
+    ...context,
+    lifecycle
+  });
+
+  const publicMutationResult = (context, receipt, extra = {}) => Object.freeze({
+    version: 1,
+    projectId: context.id,
+    imageId: receipt?.imageId ?? null,
+    assetId: receipt?.assetId ?? null,
+    assetType: receipt?.assetType ?? null,
+    currentImageId: receipt
+      ? context.index.currentByAsset[receipt.assetKey] ?? null
+      : null,
+    ...extra
+  });
+
+  const assertImagesNotReferencedByActiveWork = createGalleryMutationGuard({
+    assertRootIdentityUnchanged
+  });
+  const { publishImportedOutput, replaceOutputMirrorFromBlob } = createGalleryOutputMutations({
+    assertRootIdentityUnchanged,
+    readVerifiedPng: readVerifiedPngImpl
+  });
 
   const prepareCached = async (id) => {
     const prepared = await prepare(id);
@@ -287,7 +333,7 @@ export function createGalleryService({
         await assertRootIdentityUnchanged(context);
         if (normalized.parentImageId) {
           const parent = findReceipt(context.index, normalized.parentImageId);
-          if (parent.assetKey !== normalized.assetKey) {
+          if ((parent.storageAssetKey ?? parent.assetKey) !== normalized.assetKey) {
             fail('GALLERY_PARENT_MISMATCH', '返修版本与父版本不属于同一资产', { status: 409 });
           }
         }
@@ -300,7 +346,9 @@ export function createGalleryService({
           { beforeWrite: checkpoint }
         );
         await checkpoint();
-        const receipts = new Map(context.index.receipts.map((item) => [item.imageId, item]));
+        const receipts = new Map(context.index.receipts.map((item) => [
+          item.imageId, restoreStorageIdentity(item)
+        ]));
         receipts.set(stored.imageId, stored);
         const next = await rebuildAndCache(context, receipts, normalizeClock(clock));
         return {
@@ -330,6 +378,9 @@ export function createGalleryService({
           fail('GALLERY_PURPOSE_NOT_CURRENT', '三视图衍生版本不能设为角色主图', { status: 409 });
         }
         const nowIso = normalizeClock(clock);
+        const previousCurrent = context.index.receipts.find((item) => (
+          item.imageId === context.index.currentByAsset[receipt.assetKey]
+        ));
         const currentState = await updateCurrentState(
           projectRoot,
           context.paths,
@@ -339,7 +390,9 @@ export function createGalleryService({
           { beforeWrite: checkpoint }
         );
         await checkpoint();
-        const receipts = new Map(context.index.receipts.map((item) => [item.imageId, item]));
+        const receipts = new Map(context.index.receipts.map((item) => [
+          item.imageId, restoreStorageIdentity(item)
+        ]));
         let next;
         try {
           next = await rebuildAndCache(context, receipts, nowIso, {
@@ -353,6 +406,13 @@ export function createGalleryService({
             'PROJECT_ROOT_UNSAFE'
           ].includes(error?.code)) throw error;
         }
+        if (next) {
+          await replaceOutputMirrorFromBlob(
+            next,
+            findReceipt(next.index, receipt.imageId),
+            new Set(previousCurrent ? [previousCurrent.source.sha256] : [])
+          );
+        }
         return {
           version: 1,
           projectId: id,
@@ -364,6 +424,33 @@ export function createGalleryService({
     }, { invalidateOnError: true });
   };
 
+  const lifecycleRuntime = {
+    serializeWithCacheSafety,
+    prepare,
+    runWithRootCheckpoint,
+    invalidateChangedRoot,
+    reconcileAndCache,
+    assertRootIdentityUnchanged,
+    readVerifiedPng: readVerifiedPngImpl,
+    loadAllRawReceipts,
+    clock,
+    contextWithLifecycle,
+    rebuildAndCache,
+    publicMutationResult,
+    assertImagesNotReferencedByActiveWork
+  };
+  const { importExternalImage, bindExternalAsset, unbindExternalAsset } =
+    createGalleryExternalAssetOperations({
+      ...lifecycleRuntime,
+      publishImportedOutput
+    });
+  const { deleteImages, listTrash, restoreTrash, readTrashImage, permanentlyDeleteTrash } =
+    createGalleryTrashOperations({
+      ...lifecycleRuntime,
+      replaceOutputMirrorFromBlob,
+      withCachedIndex,
+      readStoredReceipt: readStoredReceiptImpl
+    });
   return Object.freeze({
     list,
     listVersions,
@@ -374,6 +461,14 @@ export function createGalleryService({
     getRevisionSources,
     setCurrent,
     registerReceipt,
+    importExternalImage,
+    bindExternalAsset,
+    unbindExternalAsset,
+    deleteImages,
+    listTrash,
+    restoreTrash,
+    readTrashImage,
+    permanentlyDeleteTrash,
     reconcile
   });
 }

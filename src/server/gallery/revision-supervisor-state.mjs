@@ -11,7 +11,7 @@ import {
 const ACTIVE_REVISION_STATUS_SET = new Set(ACTIVE_REVISION_STATUSES);
 
 const SHA256_PATTERN = /^[a-f0-9]{64}$/u;
-const SUPERVISOR_VERSION = 1;
+const SUPERVISOR_VERSION = 2;
 const SUPERVISOR_KIND = 'gallery-revision-supervisor';
 const SUPERVISOR_STATUSES = new Set([
   'queued',
@@ -29,6 +29,8 @@ const SUPERVISOR_REASONS = new Set([
   'earlier_batch_pending',
   'dispatch_backoff',
   'dispatch_in_flight',
+  'controller_accepting',
+  'controller_active',
   'manual_handoff',
   'worker_active',
   'worker_recovery_required',
@@ -50,8 +52,29 @@ const RECORD_KEYS = Object.freeze([
   'dispatchExpiresAt',
   'nextRetryAt',
   'lastError',
-  'resumeRequested'
+  'resumeRequested',
+  'dispatchAttemptId',
+  'dispatchReceipt',
+  'controllerAcceptedAt',
+  'controllerHeartbeatAt',
+  'recovery'
 ]);
+const LEGACY_RECORD_KEYS = Object.freeze(RECORD_KEYS.slice(0, 13));
+const DISPATCH_ID_PATTERN = /^[a-f0-9]{32}$/u;
+const RECOVERY_STATES = new Set([
+  'idle', 'pending', 'recovering', 'retry_wait', 'recovered', 'retry_queued', 'blocked'
+]);
+const emptyRecovery = () => ({
+  state: 'idle',
+  detected: 0,
+  recovered: 0,
+  retryQueued: 0,
+  blocked: 0,
+  attempt: 0,
+  startedAt: null,
+  nextRetryAt: null,
+  message: ''
+});
 
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const exactKeys = (value, keys) => isObject(value)
@@ -67,8 +90,39 @@ export const makeEmptySupervisorStore = () => ({
   batches: {}
 });
 
-const validateRecord = (value, batchId) => {
-  if (!exactKeys(value, RECORD_KEYS)
+const validRecovery = (value) => isObject(value)
+  && exactKeys(value, Object.keys(emptyRecovery()))
+  && RECOVERY_STATES.has(value.state)
+  && ['detected', 'recovered', 'retryQueued', 'blocked', 'attempt'].every((key) => (
+    Number.isSafeInteger(value[key]) && value[key] >= 0
+  ))
+  && nullableIsoDateTime(value.startedAt)
+  && nullableIsoDateTime(value.nextRetryAt)
+  && typeof value.message === 'string'
+  && value.message.length <= 500
+  && !value.message.includes('\0');
+const validDispatchReceipt = (value) => value === null || (
+  isObject(value)
+  && exactKeys(value, [
+    'attemptId', 'lane', 'sessionDispatched', 'controllerAccepted', 'dispatchMode', 'recordedAt'
+  ])
+  && DISPATCH_ID_PATTERN.test(value.attemptId)
+  && ['gallery-revision', 'gallery-derivation'].includes(value.lane)
+  && typeof value.sessionDispatched === 'boolean'
+  && typeof value.controllerAccepted === 'boolean'
+  && ['codex-desktop-task', 'clipboard-fallback'].includes(value.dispatchMode)
+  && isIsoDateTime(value.recordedAt)
+);
+const validateRecord = (rawValue, batchId, { legacy = false } = {}) => {
+  const value = legacy ? {
+    ...rawValue,
+    dispatchAttemptId: null,
+    dispatchReceipt: null,
+    controllerAcceptedAt: null,
+    controllerHeartbeatAt: null,
+    recovery: emptyRecovery()
+  } : rawValue;
+  if (!exactKeys(rawValue, legacy ? LEGACY_RECORD_KEYS : RECORD_KEYS)
     || value.batchId !== batchId
     || !REVISION_BATCH_ID_PATTERN.test(batchId)
     || !SHA256_PATTERN.test(value.queueFingerprint)
@@ -88,7 +142,12 @@ const validateRecord = (value, batchId) => {
     || typeof value.lastError !== 'string'
     || value.lastError.length > 500
     || value.lastError.includes('\0')
-    || typeof value.resumeRequested !== 'boolean') {
+    || typeof value.resumeRequested !== 'boolean'
+    || (value.dispatchAttemptId !== null && !DISPATCH_ID_PATTERN.test(value.dispatchAttemptId))
+    || !validDispatchReceipt(value.dispatchReceipt)
+    || !nullableIsoDateTime(value.controllerAcceptedAt)
+    || !nullableIsoDateTime(value.controllerHeartbeatAt)
+    || !validRecovery(value.recovery)) {
     throw new Error(`返修 supervisor 批次记录无效：${batchId}`);
   }
   return { ...value };
@@ -96,7 +155,7 @@ const validateRecord = (value, batchId) => {
 
 export const validateSupervisorStore = (value) => {
   if (!exactKeys(value, ['version', 'kind', 'updatedAt', 'batches'])
-    || value.version !== SUPERVISOR_VERSION
+    || ![1, SUPERVISOR_VERSION].includes(value.version)
     || value.kind !== SUPERVISOR_KIND
     || !isIsoDateTime(value.updatedAt)
     || !isObject(value.batches)) {
@@ -104,8 +163,12 @@ export const validateSupervisorStore = (value) => {
   }
   return {
     ...value,
+    version: SUPERVISOR_VERSION,
     batches: Object.fromEntries(
-      Object.entries(value.batches).map(([batchId, record]) => [batchId, validateRecord(record, batchId)])
+      Object.entries(value.batches).map(([batchId, record]) => [
+        batchId,
+        validateRecord(record, batchId, { legacy: value.version === 1 })
+      ])
     )
   };
 };
@@ -195,7 +258,12 @@ const initialRecord = (group, nowText) => ({
   dispatchExpiresAt: null,
   nextRetryAt: null,
   lastError: '',
-  resumeRequested: false
+  resumeRequested: false,
+  dispatchAttemptId: null,
+  dispatchReceipt: null,
+  controllerAcceptedAt: null,
+  controllerHeartbeatAt: null,
+  recovery: emptyRecovery()
 });
 
 const updatePhase = (record, status, reason, message, nowText) => {
@@ -207,11 +275,27 @@ const updatePhase = (record, status, reason, message, nowText) => {
   }
 };
 
+const dispatchState = (group, record) => {
+  if (['pending', 'recovering', 'retry_wait'].includes(record.recovery.state)) {
+    return 'recovering_output';
+  }
+  if (record.recovery.state === 'blocked') return 'blocked';
+  if (group.counts.active > 0) return 'worker_active';
+  if (record.reason === 'controller_active') return 'controller_active';
+  if (record.reason === 'dispatch_backoff') return 'dispatch_backoff';
+  if (record.status === 'failed') return 'failed';
+  if (record.status === 'review') return 'review';
+  if (record.status === 'waiting_idle' && record.reason !== 'dispatch_backoff') return 'blocked';
+  if (record.reason === 'dispatch_in_flight') return 'dispatch_in_flight';
+  if (record.dispatchReceipt?.sessionDispatched) return 'controller_accepting';
+  return 'queued';
+};
 const publicStatus = (projectId, group, record, { canDispatch = false, canRedispatch = false } = {}) => ({
-  version: 1,
+  version: 2,
   projectId,
   batchId: group.batchId,
   kind: group.kind,
+  lane: group.kind === 'derivation' ? 'gallery-derivation' : 'gallery-revision',
   status: record.status,
   reason: record.reason,
   message: record.message,
@@ -219,6 +303,9 @@ const publicStatus = (projectId, group, record, { canDispatch = false, canRedisp
   updatedAt: record.updatedAt,
   nextRetryAt: record.nextRetryAt,
   dispatchAttempts: record.dispatchAttempts,
+  dispatchAttemptId: record.dispatchAttemptId,
+  dispatchState: dispatchState(group, record),
+  recovery: { ...record.recovery },
   canDispatch,
   canRedispatch,
   canRetryPreparation: group.preparationFailed > 0,
@@ -241,7 +328,17 @@ export function createRevisionSupervisorReconciler({
   dispatchLeaseMs,
   retryBaseMs
 }) {
-  return ({ projectId, summaries, store, lock, projectBusy, derivationAllowed = false, nowDate }) => {
+  return ({
+    projectId,
+    summaries,
+    store,
+    lock,
+    projectBusy,
+    laneAllowed = { revision: false, derivation: false },
+    ownedExecutionIds = new Set(),
+    controllerHeartbeats = new Map(),
+    nowDate
+  }) => {
     const nowText = iso(nowDate);
     for (const group of summaries.groups) {
       const existing = store.batches[group.batchId];
@@ -263,6 +360,26 @@ export function createRevisionSupervisorReconciler({
       const batchLabel = group.kind === 'derivation'
         ? '衍生批次'
         : group.kind === 'prompt_redraw' ? 'Prompt 重绘批次' : '返修批次';
+      const lane = group.kind === 'derivation' ? 'derivation' : 'revision';
+      const allowed = laneAllowed[lane] === true;
+      const executionId = `execution-${group.batchId.slice('rev-batch-'.length)}`;
+      const managedControllerHeartbeat = controllerHeartbeats.get(executionId) ?? null;
+      if (managedControllerHeartbeat) {
+        record.controllerAcceptedAt ??= managedControllerHeartbeat;
+        record.controllerHeartbeatAt = managedControllerHeartbeat;
+        const heartbeatExpiry = Date.parse(managedControllerHeartbeat) + dispatchLeaseMs;
+        if (!record.dispatchExpiresAt || heartbeatExpiry > Date.parse(record.dispatchExpiresAt)) {
+          record.dispatchExpiresAt = new Date(heartbeatExpiry).toISOString();
+        }
+      }
+      const controllerLeaseActive = Boolean(
+        (managedControllerHeartbeat || record.controllerAcceptedAt)
+        && record.dispatchExpiresAt
+        && Date.parse(record.dispatchExpiresAt) > nowDate.getTime()
+      );
+      const compatibleBuiltinGenerationLock = allowed
+        && lock?.leaseMode === 'durable'
+        && lock.kind === 'image_generation';
       let canDispatch = false;
       let canRedispatch = false;
 
@@ -292,7 +409,12 @@ export function createRevisionSupervisorReconciler({
           && lock.batchId === group.batchId
           && group.activeStates.some(({ item }) => item.imageId === lock.key);
         const activityAge = nowDate.getTime() - Date.parse(group.activeState.state.updatedAt);
-        const pooledActive = pooledClaims.length === group.activeStates.length;
+        const recentlyUpdated = activityAge < activeRedispatchMs;
+        const pooledActive = pooledClaims.length === group.activeStates.length
+          && pooledClaims.every(({ state }) => (
+            ownedExecutionIds.has(state.workerExecutionId)
+            || recentlyUpdated
+          ));
         const foreignLock = Boolean(lock && !exactLock && !pooledActive);
         const recoverableWithoutLock = !lock && group.activeState.state.status === 'claim_pending';
         canRedispatch = !foreignLock
@@ -322,14 +444,25 @@ export function createRevisionSupervisorReconciler({
           nowText
         );
         canRedispatch = true;
+      } else if (record.dispatchReceipt?.sessionDispatched
+        && record.dispatchedAt
+        && controllerLeaseActive) {
+        record.nextRetryAt = null;
+        updatePhase(
+          record,
+          'dispatched',
+          'controller_active',
+          `${batchLabel}控制会话已接管`,
+          nowText
+        );
       } else if (dispatchExhausted(group)) {
         record.nextRetryAt = null;
         record.lastError = record.lastError || '连续派发后未观察到 Worker 领取';
         updatePhase(record, 'failed', 'dispatch_retry_exhausted', `${batchLabel}自动派发已达上限，可人工重派`, nowText);
         canRedispatch = true;
-      } else if (projectBusy && !(group.kind === 'derivation' && derivationAllowed)) {
+      } else if (!allowed) {
         updatePhase(record, 'waiting_idle', 'project_task_active', '正在等待项目后台任务结束', nowText);
-      } else if (lock) {
+      } else if (lock && !compatibleBuiltinGenerationLock) {
         updatePhase(record, 'waiting_idle', 'pipeline_locked', `正在等待项目流水线空闲：${safeErrorText(lock.kind)}`, nowText);
       } else {
         if (record.dispatchedAt && group.lastActivityAt) {
@@ -340,7 +473,16 @@ export function createRevisionSupervisorReconciler({
         }
         const expiresAt = record.dispatchExpiresAt ? Date.parse(record.dispatchExpiresAt) : 0;
         if (expiresAt > nowDate.getTime()) {
-          updatePhase(record, 'dispatched', 'dispatch_in_flight', `${batchLabel}已派发，正在等待 Worker 领取`, nowText);
+          const waitingForController = record.dispatchReceipt?.sessionDispatched === true;
+          updatePhase(
+            record,
+            'dispatched',
+            waitingForController ? 'controller_accepting' : 'dispatch_in_flight',
+            waitingForController
+              ? `${batchLabel}已交给 Codex，正在等待控制会话接管`
+              : `${batchLabel}已派发，正在等待 Worker 领取`,
+            nowText
+          );
           canRedispatch = true;
         } else {
           if (record.dispatchedAt && !record.nextRetryAt) {
@@ -354,6 +496,10 @@ export function createRevisionSupervisorReconciler({
             record.dispatchedAt = null;
             record.dispatchExpiresAt = null;
             record.nextRetryAt = null;
+            record.dispatchAttemptId = null;
+            record.dispatchReceipt = null;
+            record.controllerAcceptedAt = null;
+            record.controllerHeartbeatAt = null;
             updatePhase(record, 'queued', 'queued', `${batchLabel}已入队，可以派发`, nowText);
             canDispatch = true;
           }

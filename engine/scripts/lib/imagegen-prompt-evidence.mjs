@@ -211,6 +211,113 @@ const defaultCodexRoots = () => {
   };
 };
 
+const recentSessionLogs = async (roots, sinceMs) => {
+  const matches = [];
+  let visited = 0;
+  const visit = async (directory, depth) => {
+    if (depth > 5) return;
+    let entries;
+    try {
+      entries = await fs.readdir(directory, { withFileTypes: true });
+    } catch (error) {
+      if (error?.code === "ENOENT") return;
+      throw error;
+    }
+    for (const entry of entries) {
+      visited += 1;
+      if (visited > 50_000) throw new Error("Codex 会话目录规模异常，已停止检索");
+      if (entry.isSymbolicLink()) continue;
+      const candidate = path.join(directory, entry.name);
+      if (entry.isDirectory()) await visit(candidate, depth + 1);
+      else if (entry.isFile() && entry.name.endsWith(".jsonl")) {
+        const info = await fs.stat(candidate);
+        if (info.mtimeMs >= sinceMs) matches.push({ path: candidate, mtimeMs: info.mtimeMs });
+      }
+    }
+  };
+  for (const root of roots) await visit(root, 0);
+  return matches.sort((left, right) => right.mtimeMs - left.mtimeMs).slice(0, 200);
+};
+
+const generatedPathsFromOutput = (output, generatedImageRoot) => {
+  const text = typeof output === "string" ? output : JSON.stringify(output ?? "");
+  const normalized = text.replaceAll("\\\\", "\\").replaceAll("\\/", "/");
+  const pattern = /(?:[A-Za-z]:)?[^"'\r\n]*?generated_images[\\/][a-f0-9-]{36}[\\/]exec-[a-f0-9-]{36}\.png/giu;
+  return [...normalized.matchAll(pattern)].map((match) => {
+    const value = match[0].trim();
+    const marker = value.toLowerCase().lastIndexOf("generated_images");
+    if (marker < 0) return null;
+    const suffix = value.slice(marker + "generated_images".length)
+      .replace(/^[\\/]+/u, "")
+      .replaceAll("/", path.sep)
+      .replaceAll("\\", path.sep);
+    return path.join(generatedImageRoot, suffix);
+  }).filter(Boolean);
+};
+
+export const findImagegenOutputByPrompt = async ({
+  expectedPrompt,
+  claimedAt,
+  generatedImageRoot,
+  sessionRoots,
+}) => {
+  const prompt = exactString(expectedPrompt, "当前 claim ImageGen prompt", MAX_REVISION_PROMPT_CHARS);
+  const claimedTime = Date.parse(claimedAt);
+  if (!Number.isFinite(claimedTime)) throw new Error("ImageGen claim 时间无效");
+  const defaults = defaultCodexRoots();
+  const imageRoot = path.resolve(generatedImageRoot ?? defaults.generatedImageRoot);
+  const roots = sessionRoots ?? defaults.sessionRoots;
+  const logs = await recentSessionLogs(roots, claimedTime - 120_000);
+  const candidates = new Map();
+  for (const entry of logs) {
+    const input = createReadStream(entry.path, { encoding: "utf8" });
+    const lines = readline.createInterface({ input, crlfDelay: Infinity });
+    const matchingCalls = new Set();
+    try {
+      for await (const line of lines) {
+        let event;
+        try { event = JSON.parse(line); } catch { continue; }
+        const payload = event?.payload;
+        if (event?.type === "response_item"
+          && payload?.type === "custom_tool_call"
+          && payload?.name === "exec"
+          && typeof payload.call_id === "string"
+          && submittedPromptFromExecInput(payload.input) === prompt) {
+          matchingCalls.add(payload.call_id);
+          continue;
+        }
+        if (event?.type !== "response_item"
+          || payload?.type !== "custom_tool_call_output"
+          || !matchingCalls.has(payload.call_id)
+          || !isIsoDateTime(event.timestamp)
+          || Date.parse(event.timestamp) < claimedTime - 120_000) continue;
+        for (const generatedPath of generatedPathsFromOutput(payload.output, imageRoot)) {
+          let canonical;
+          try { canonical = await fs.realpath(generatedPath); } catch { continue; }
+          const relative = path.relative(await fs.realpath(imageRoot), canonical);
+          if (!relative || relative.startsWith("..") || path.isAbsolute(relative)) continue;
+          const png = await readValidatedPngInfo(canonical);
+          // Deduplicate by canonical identity, but preserve the path spelling
+          // reconstructed from the immutable tool output. Prompt-evidence
+          // matching is deliberately exact and Windows realpath may otherwise
+          // rewrite casing or an 8.3 segment that was present in the JSONL.
+          if (png) candidates.set(normalizedPath(canonical), generatedPath);
+        }
+      }
+    } finally {
+      lines.close();
+      input.destroy();
+    }
+  }
+  if (candidates.size > 1) {
+    throw new Error("同一 claim 找到多个可能的 ImageGen 输出，禁止猜测");
+  }
+  if (candidates.size === 1) return [...candidates.values()][0];
+  const error = new Error("ImageGen 输出或会话证据尚未刷盘");
+  error.code = "IMAGEGEN_EVIDENCE_NOT_FLUSHED";
+  throw error;
+};
+
 const findSessionLogs = async (roots, sessionId) => {
   const matches = [];
   let visited = 0;

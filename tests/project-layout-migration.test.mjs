@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -161,6 +161,22 @@ test('project layout v3 defers without moving files while legacy execution state
   assert.equal(await exists(join(project.screenplay, '阅读进度.json')), true);
   assert.equal(await exists(join(project.screenplay, '元数据', '阅读进度.json')), false);
   assert.equal(await exists(join(project.cache, '.layout.json')), false);
+});
+
+test('parallel first reads share one project layout migration', async (context) => {
+  const project = await makeLayoutV2Project();
+  context.after(() => rm(project.root, { recursive: true, force: true }));
+
+  const results = await Promise.all(Array.from(
+    { length: 8 },
+    () => migrateProjectStorageLayout(project.root)
+  ));
+
+  assert.equal(results.length, 8);
+  assert.ok(results.every((result) => result.layoutVersion === 3 && result.deferred === false));
+  assert.equal(await exists(join(project.cache, '.layout.json')), true);
+  assert.equal(await exists(join(project.cache, '.project-layout-v3-migration.json')), false);
+  assert.equal((await readdir(project.cache)).some((name) => name.startsWith('.project-layout-v3-stage-')), false);
 });
 
 test('project layout v3 rejects mixed old and new targets without publishing a marker', async (context) => {

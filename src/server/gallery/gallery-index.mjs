@@ -24,7 +24,9 @@ export const galleryPaths = (projectRoot) => Object.freeze({
   blobs: join(projectRoot, ...BLOBS_RELATIVE_ROOT),
   receipts: join(projectRoot, ...RECEIPTS_RELATIVE_ROOT),
   index: join(projectRoot, ...GALLERY_RELATIVE_ROOT, 'index.json'),
-  current: join(projectRoot, ...GALLERY_RELATIVE_ROOT, 'current.json')
+  current: join(projectRoot, ...GALLERY_RELATIVE_ROOT, 'current.json'),
+  bindings: join(projectRoot, ...GALLERY_RELATIVE_ROOT, 'binding-state.v1.json'),
+  trash: join(projectRoot, ...GALLERY_RELATIVE_ROOT, 'trash-state.v1.json')
 });
 
 const readReceiptFile = async (

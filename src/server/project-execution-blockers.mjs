@@ -28,9 +28,9 @@ const progressBlocks = (progress) => progress !== null && (!plainObject(progress
   && (state.status === 'generating' || ACTIVE_TRANSITIONS.has(state.transition))
 )));
 
-const derivationDispatchProgressCompatible = (progress, request) => (
+const galleryConcurrentProgressCompatible = (progress, request) => (
   request.owner === 'server-operation'
-  && request.action === 'dispatch-gallery-derivation'
+  && ['dispatch-gallery-imagegen', 'mutate-gallery'].includes(request.action)
   && progress !== null
   && plainObject(progress)
   && plainObject(progress.items)
@@ -62,7 +62,7 @@ const apiResumeAllowed = (lock, progress, request) => {
 
 const lockBlocks = async (
   lock,
-  { allowAnalysisResume = false, allowApiResume = false, allowDerivationDispatch = false } = {}
+  { allowAnalysisResume = false, allowApiResume = false, allowGalleryImagegen = false } = {}
 ) => {
   if (!lock) return false;
   if (!validPipelineLock(lock)) return true;
@@ -71,7 +71,7 @@ const lockBlocks = async (
     if (state === 'dead' || state === 'identity_mismatch') return false;
   }
   if (allowAnalysisResume && lock.kind === 'analysis_episode') return false;
-  if (allowDerivationDispatch && lock.leaseMode === 'durable'
+  if (allowGalleryImagegen && lock.leaseMode === 'durable'
     && lock.kind === 'image_generation') return false;
   return !(allowApiResume && lock.leaseMode === 'durable'
     && lock.kind === 'image_generation_batch');
@@ -87,8 +87,8 @@ export async function projectExecutionBlocked({
   allowAnalysisResume = false
 }) {
   const allowApiResume = apiResumeAllowed(mainLock, progress, request);
-  const allowDerivationDispatch = derivationDispatchProgressCompatible(progress, request);
-  return (!allowApiResume && !allowDerivationDispatch && progressBlocks(progress))
-    || await lockBlocks(mainLock, { allowAnalysisResume, allowApiResume, allowDerivationDispatch })
+  const allowGalleryImagegen = galleryConcurrentProgressCompatible(progress, request);
+  return (!allowApiResume && !allowGalleryImagegen && progressBlocks(progress))
+    || await lockBlocks(mainLock, { allowAnalysisResume, allowApiResume, allowGalleryImagegen })
     || await lockBlocks(operationLock);
 }

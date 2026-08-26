@@ -26,6 +26,7 @@ import { createGalleryRevisionReferenceStore } from './gallery-revision-referenc
 import { createGalleryRevisionService } from './gallery-revision-service.mjs';
 import { createGalleryRevisionSupervisor } from './gallery-revision-supervisor.mjs';
 import { createGalleryService } from './gallery-service.mjs';
+import { createGalleryImportService } from './gallery-import-service.mjs';
 import { createPipelineTaskRunner } from './pipeline-task-runner.mjs';
 import { createProjectExecutionCoordinator } from './project-execution-coordinator.mjs';
 import { createProjectRootIndex, ProjectRootIndexError } from './project-root-index.mjs';
@@ -270,33 +271,41 @@ export const createServerServices = (options = {}) => {
   }) : null;
   const galleryRevisionReferenceStore = softwareWorkspace ? createGalleryRevisionReferenceStore({
     resolveProjectRoot,
-    materializeProjectRuntime
+    materializeProjectRuntime,
+    migrateProjectLayout: migrateProjectStorageLayout
+  }) : null;
+  const galleryImportService = softwareWorkspace ? createGalleryImportService({
+    resolveProjectRoot,
+    materializeProjectRuntime,
+    galleryService,
+    withGalleryMutationAdmission: projectExecutionCoordinator.withGalleryMutationAdmission
   }) : null;
   const galleryImagegenPoolConfigStore = softwareWorkspace ? createGalleryImagegenPoolConfigStore({
     resolveProjectRoot,
-    defaultConcurrency: options.galleryConcurrency ?? 3
+    defaultConcurrency: options.galleryConcurrency ?? 3,
+    migrateProjectLayout: migrateProjectStorageLayout
   }) : null;
   const galleryRevisionSupervisor = softwareWorkspace ? createGalleryRevisionSupervisor({
     resolveProjectRoot,
     scanProjects: projectIndex.scanResolvedProjects,
-    withProjectIdle: taskRunner.withProjectIdle,
-    withDerivationAdmission: async (projectId, operation) => {
+    withGalleryAdmission: async (projectId, lane, operation) => {
       if (taskRunner.hasActiveTask(projectId)) {
         const error = new Error('该项目已有流水线任务正在运行');
         error.code = 'PROJECT_TASK_BUSY';
         throw error;
       }
-      return projectExecutionCoordinator.withGalleryDerivationAdmission(projectId, operation);
+      return projectExecutionCoordinator.withGalleryImagegenAdmission(projectId, lane, operation);
     },
-    hasActiveTask: async (projectId) => taskRunner.hasActiveTask(projectId)
-      || await projectExecutionCoordinator.isProjectBusy(projectId),
-    canDispatchDerivation: async (projectId) => !taskRunner.hasActiveTask(projectId)
-      && await projectExecutionCoordinator.canDispatchGalleryDerivation(projectId),
+    hasActiveTask: async (projectId) => taskRunner.hasActiveTask(projectId),
+    canDispatchGallery: async (projectId, lane) => !taskRunner.hasActiveTask(projectId)
+      && await projectExecutionCoordinator.canDispatchGalleryImagegen(projectId, lane),
     galleryConcurrency: options.galleryConcurrency ?? 3,
-    getGalleryConcurrency: galleryImagegenPoolConfigStore.getConfiguredConcurrency
+    getGalleryConcurrency: galleryImagegenPoolConfigStore.getConfiguredConcurrency,
+    migrateProjectLayout: migrateProjectStorageLayout
   }) : null;
   const galleryRevisionService = softwareWorkspace ? createGalleryRevisionService({
     galleryService,
+    galleryImportService,
     revisionReferenceStore: galleryRevisionReferenceStore,
     resolveProjectRoot,
     materializeProjectRuntime,
@@ -345,6 +354,7 @@ export const createServerServices = (options = {}) => {
     imagegenHandoffService,
     builtinGenerationSupervisor,
     galleryService,
+    galleryImportService,
     galleryRevisionSupervisor,
     galleryRevisionService,
     galleryRevisionReferenceStore,

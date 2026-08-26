@@ -95,6 +95,9 @@ export const scanHistoricalImages = async (projectRoot, { beforeWrite = null } =
   const directories = await Promise.all(Object.entries(TYPE_DIRECTORIES).map(async (
     [assetType, directoryName]
   ) => {
+    // 外部资产只允许通过带 importId 的显式导入事务进入图库。扫描目录时
+    // 忽略它，既避免崩溃后的暂存镜像被误认成历史图，也避免回收站图片复活。
+    if (assetType === 'external') return [];
     const directory = join(projectRoot, ...IMAGE_OUTPUT_RELATIVE_ROOT, directoryName);
     const files = await listSafeFiles(projectRoot, directory, { optional: true });
     return files

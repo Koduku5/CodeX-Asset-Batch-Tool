@@ -11,6 +11,7 @@ test('desktop ImageGen dispatch is owned by the background coordinator and confi
   const dispatcher = await read('desktop/PromptStudio.Desktop/CodexDesktopTaskDispatcher.cs');
   const bridge = await read('desktop/PromptStudio.Desktop/DesktopRpcBridge.cs');
   const coordinator = await read('desktop/PromptStudio.Desktop/BuiltinGenerationCoordinator.cs');
+  const receiptOutbox = await read('desktop/PromptStudio.Desktop/GalleryDispatchReceiptOutbox.cs');
   const contracts = await read('desktop/PromptStudio.Desktop/DesktopRpcBridge.Contracts.cs');
 
   assert.doesNotMatch(bridge, /prepareBuiltinImagegen|CodexDesktopTaskDispatcher|Clipboard\.SetText/u);
@@ -21,6 +22,13 @@ test('desktop ImageGen dispatch is owned by the background coordinator and confi
   assert.match(coordinator, /\/desktop\/gallery-revisions\/pending-actions/u);
   assert.match(coordinator, /DispatchGalleryAsync/u);
   assert.match(coordinator, /builtin-generation\/dispatch-receipt/u);
+  assert.match(coordinator, /FlushGalleryDispatchReceiptsAsync/u);
+  assert.match(coordinator, /_galleryReceiptOutbox\.AddAsync/u);
+  assert.match(coordinator, /response\.IsSuccessStatusCode/u);
+  assert.match(coordinator, /ReceiptDeliveryResult\.Retry/u);
+  assert.match(receiptOutbox, /Environment\.SpecialFolder\.LocalApplicationData/u);
+  assert.match(receiptOutbox, /gallery-dispatch-receipts\.v1\.json/u);
+  assert.match(receiptOutbox, /DesktopAtomicFile\.WriteTextAsync/u);
   assert.doesNotMatch(coordinator, /Clipboard\.|ClipboardFallback/u);
   assert.doesNotMatch(bridge, /Process\.Start|System\.Windows\.Automation|codex:\/\//u);
   assert.doesNotMatch(contracts, /Process\.Start|System\.Windows\.Automation/u);

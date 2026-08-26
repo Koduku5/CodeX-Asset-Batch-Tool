@@ -1,10 +1,12 @@
 import { cleanText, hasExactKeys, isObject } from "../../pipeline_runtime.mjs";
 import {
   CHARACTER_TURNAROUND_PRESET,
+  CHARACTER_TURNAROUND_PRESET_V1,
   CHARACTER_TURNAROUND_PRESET_ID,
 } from "./character-turnaround.mjs";
 
 const REGISTERED_PRESET_VERSIONS = Object.freeze([
+  CHARACTER_TURNAROUND_PRESET_V1,
   CHARACTER_TURNAROUND_PRESET,
 ]);
 
@@ -34,6 +36,9 @@ export const publicImageDerivationPreset = (preset) => Object.freeze({
   version: preset.version,
   title: preset.title,
   assetType: preset.assetType,
+  acceptedSourceAssetTypes: Object.freeze([
+    ...(preset.acceptedSourceAssetTypes ?? [preset.assetType])
+  ]),
   sourcePurpose: preset.sourcePurpose,
   outputPurpose: preset.outputPurpose,
   description: preset.description,

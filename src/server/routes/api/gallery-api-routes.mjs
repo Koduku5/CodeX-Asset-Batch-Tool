@@ -1,85 +1,8 @@
-const GALLERY_PATH = /^\/api\/projects\/([^/]+)\/gallery(?:\/(.*))?$/u;
-const IMAGE_ID = 'img-[a-f0-9]{64}';
-const REVISION_BATCH_ID = 'rev-batch-[a-f0-9]{32}';
-
-export const isGalleryApiPath = (pathname) => GALLERY_PATH.test(pathname);
-
-const parseListQuery = (request, pathname, HttpError) => {
-  const url = new URL(String(request.url || pathname), 'http://127.0.0.1');
-  const allowed = new Set(['limit', 'offset', 'query', 'types', 'refresh', 'generation']);
-  for (const key of url.searchParams.keys()) {
-    if (!allowed.has(key)) {
-      throw new HttpError(400, 'INVALID_GALLERY_QUERY', `未知图库查询参数：${key}`);
-    }
-  }
-  const single = (key) => {
-    const values = url.searchParams.getAll(key);
-    if (values.length > 1) {
-      throw new HttpError(400, 'INVALID_GALLERY_QUERY', `图库查询参数 ${key} 不得重复`);
-    }
-    return values[0];
-  };
-  const limit = single('limit');
-  const offset = single('offset');
-  const query = single('query');
-  const typesValue = single('types');
-  const refreshValue = single('refresh');
-  const generation = single('generation');
-  if (refreshValue !== undefined && !['0', '1'].includes(refreshValue)) {
-    throw new HttpError(400, 'INVALID_GALLERY_QUERY', '图库 refresh 参数无效');
-  }
-  if (generation !== undefined && !/^[a-f0-9]{64}$/u.test(generation)) {
-    throw new HttpError(400, 'INVALID_GALLERY_QUERY', '图库资产 generation 无效');
-  }
-  return {
-    ...(limit !== undefined ? { limit } : {}),
-    ...(offset !== undefined ? { offset } : {}),
-    ...(query !== undefined ? { query } : {}),
-    ...(typesValue !== undefined ? { types: typesValue ? typesValue.split(',') : [] } : {}),
-    ...(refreshValue !== undefined ? { refresh: refreshValue === '1' } : {}),
-    ...(generation !== undefined ? { expectedGeneration: generation } : {})
-  };
-};
-
-const sendImmutablePng = (request, response, image) => {
-  if (request.headers['if-none-match'] === image.etag) {
-    response.writeHead(304, {
-      etag: image.etag,
-      'cache-control': 'private, max-age=31536000, immutable'
-    });
-    response.end();
-    return;
-  }
-  response.writeHead(200, {
-    'content-type': 'image/png',
-    'content-length': image.bytes.length,
-    'cache-control': 'private, max-age=31536000, immutable',
-    etag: image.etag,
-    ...(image.lastModified ? { 'last-modified': image.lastModified } : {}),
-    'x-content-type-options': 'nosniff',
-    'content-disposition': 'inline'
-  });
-  response.end(image.bytes);
-};
-
-const parseVersionPageQuery = (request, pathname, HttpError) => {
-  const url = new URL(String(request.url || pathname), 'http://127.0.0.1');
-  for (const key of url.searchParams.keys()) {
-    if (!['limit', 'offset', 'generation'].includes(key) || url.searchParams.getAll(key).length > 1) {
-      throw new HttpError(400, 'INVALID_GALLERY_QUERY', '图库版本分页参数无效');
-    }
-  }
-  const generation = url.searchParams.get('generation');
-  if (generation !== null && !/^[a-f0-9]{64}$/u.test(generation)) {
-    throw new HttpError(400, 'INVALID_GALLERY_QUERY', '图库版本 generation 无效');
-  }
-  return {
-    ...(url.searchParams.has('limit') ? { limit: url.searchParams.get('limit') } : {}),
-    ...(url.searchParams.has('offset') ? { offset: url.searchParams.get('offset') } : {}),
-    ...(generation !== null ? { expectedGeneration: generation } : {})
-  };
-};
-
+import {
+  DELETION_ID, EXTERNAL_ASSET_ID, GALLERY_PATH, IMAGE_ID, REVISION_BATCH_ID,
+  decodeImportHeader, parseImportTargetsQuery, parseListQuery, parseVersionPageQuery, sendImmutablePng
+} from './gallery-api-contracts.mjs';
+export { isGalleryApiPath } from './gallery-api-contracts.mjs';
 export const createGalleryApiRouteHandler = (context) => {
   const {
     HttpError,
@@ -93,7 +16,6 @@ export const createGalleryApiRouteHandler = (context) => {
     serviceHttpError,
     validateReferenceUploadLength
   } = context;
-
   return async (request, response, pathname, services) => {
     const match = pathname.match(GALLERY_PATH);
     if (!match) throw new HttpError(404, 'NOT_FOUND', '未知 API 端点');
@@ -101,6 +23,11 @@ export const createGalleryApiRouteHandler = (context) => {
       throw new HttpError(503, 'GALLERY_UNAVAILABLE', '项目图库服务尚未启用');
     }
     const [, projectId, resource = ''] = match;
+    const withGalleryMutation = (operation) => (
+      typeof services.projectExecutionCoordinator?.withGalleryMutationAdmission === 'function'
+        ? services.projectExecutionCoordinator.withGalleryMutationAdmission(projectId, operation)
+        : operation()
+    );
 
     if (!resource) {
       requireMethod(request, 'GET');
@@ -136,6 +63,178 @@ export const createGalleryApiRouteHandler = (context) => {
           data: await services.galleryImagegenPoolConfigStore.update({
             projectId,
             concurrency: input.concurrency
+          })
+        });
+      } catch (error) {
+        throw serviceHttpError(error);
+      }
+      return;
+    }
+
+    if (resource === 'import-targets') {
+      requireMethod(request, 'GET');
+      await requireEmptyBody(request);
+      if (!services.galleryImportService) {
+        throw new HttpError(503, 'GALLERY_IMPORT_UNAVAILABLE', '图库导入服务尚未启用');
+      }
+      try {
+        sendJson(response, 200, {
+          ok: true,
+          data: await services.galleryImportService.listImportTargets({
+            projectId,
+            ...parseImportTargetsQuery(request, pathname, HttpError)
+          })
+        });
+      } catch (error) {
+        throw serviceHttpError(error);
+      }
+      return;
+    }
+
+    if (resource === 'imports') {
+      requireMethod(request, 'PUT');
+      if (!services.galleryImportService) {
+        throw new HttpError(503, 'GALLERY_IMPORT_UNAVAILABLE', '图库导入服务尚未启用');
+      }
+      validateReferenceUploadLength(request);
+      const mode = decodeImportHeader(request, 'x-ka-import-mode', HttpError, { required: true });
+      try {
+        sendJson(response, 201, {
+          ok: true,
+          data: await services.galleryImportService.importImage({
+            projectId,
+            filename: decodeUploadFilename(request),
+            importId: decodeImportHeader(request, 'x-ka-import-id', HttpError, { required: true }),
+            mode,
+            targetAssetType: decodeImportHeader(request, 'x-ka-target-asset-type', HttpError),
+            targetAssetId: decodeImportHeader(request, 'x-ka-target-asset-id', HttpError),
+            stream: request
+          })
+        });
+      } catch (error) {
+        throw serviceHttpError(error);
+      }
+      return;
+    }
+
+    if (resource === 'deletions') {
+      requireMethod(request, 'POST');
+      const input = exactRequestKeys(
+        await readJsonBody(request),
+        ['imageId', 'scope'],
+        '图库删除请求'
+      );
+      try {
+        sendJson(response, 200, {
+          ok: true,
+          data: await withGalleryMutation(() => services.galleryService.deleteImages({
+            projectId, imageId: input.imageId, scope: input.scope
+          }))
+        });
+      } catch (error) {
+        throw serviceHttpError(error);
+      }
+      return;
+    }
+
+    if (resource === 'trash') {
+      requireMethod(request, 'GET');
+      await requireEmptyBody(request);
+      try {
+        sendJson(response, 200, {
+          ok: true,
+          data: await withGalleryMutation(() => services.galleryService.listTrash({ projectId }))
+        });
+      } catch (error) {
+        throw serviceHttpError(error);
+      }
+      return;
+    }
+
+    const trashRestoreMatch = resource.match(new RegExp(`^trash\/(${DELETION_ID})\/restore$`, 'u'));
+    if (trashRestoreMatch) {
+      requireMethod(request, 'POST');
+      await requireEmptyBody(request);
+      try {
+        sendJson(response, 200, {
+          ok: true,
+          data: await withGalleryMutation(() => services.galleryService.restoreTrash({
+            projectId,
+            deletionId: trashRestoreMatch[1]
+          }))
+        });
+      } catch (error) {
+        throw serviceHttpError(error);
+      }
+      return;
+    }
+
+    const trashContentMatch = resource.match(
+      new RegExp(`^trash\/(${DELETION_ID})\/(${IMAGE_ID})\/content$`, 'u')
+    );
+    if (trashContentMatch) {
+      requireMethod(request, 'GET');
+      await requireEmptyBody(request);
+      try {
+        sendImmutablePng(request, response, await services.galleryService.readTrashImage({
+          projectId,
+          deletionId: trashContentMatch[1],
+          imageId: trashContentMatch[2]
+        }));
+      } catch (error) {
+        throw serviceHttpError(error);
+      }
+      return;
+    }
+
+    const trashDeleteMatch = resource.match(new RegExp(`^trash\/(${DELETION_ID})$`, 'u'));
+    if (trashDeleteMatch) {
+      requireMethod(request, 'DELETE');
+      await requireEmptyBody(request);
+      try {
+        sendJson(response, 200, {
+          ok: true,
+          data: await withGalleryMutation(() => services.galleryService.permanentlyDeleteTrash({
+            projectId,
+            deletionId: trashDeleteMatch[1]
+          }))
+        });
+      } catch (error) {
+        throw serviceHttpError(error);
+      }
+      return;
+    }
+
+    const bindingMatch = resource.match(new RegExp(`^external-assets\/(${EXTERNAL_ASSET_ID})\/binding$`, 'u'));
+    if (bindingMatch) {
+      if (!services.galleryImportService) {
+        throw new HttpError(503, 'GALLERY_IMPORT_UNAVAILABLE', '图库导入服务尚未启用');
+      }
+      try {
+        if (request.method === 'DELETE') {
+          await requireEmptyBody(request);
+          sendJson(response, 200, {
+            ok: true,
+            data: await services.galleryImportService.unbindExternalAsset({
+              projectId,
+              externalAssetId: bindingMatch[1]
+            })
+          });
+          return;
+        }
+        requireMethod(request, 'PUT');
+        const input = exactRequestKeys(
+          await readJsonBody(request),
+          ['targetAssetType', 'targetAssetId'],
+          '图库外部资产绑定请求'
+        );
+        sendJson(response, 200, {
+          ok: true,
+          data: await services.galleryImportService.bindExternalAsset({
+            projectId,
+            externalAssetId: bindingMatch[1],
+            targetAssetType: input.targetAssetType,
+            targetAssetId: input.targetAssetId
           })
         });
       } catch (error) {
@@ -248,7 +347,7 @@ export const createGalleryApiRouteHandler = (context) => {
       }
       const input = exactRequestKeys(
         await readJsonBody(request, MAX_BATCH_BODY_BYTES),
-        ['imageIds', 'presetId'],
+        ['imageIds', 'presetId', 'requestId'],
         '图库衍生请求'
       );
       try {
@@ -257,7 +356,8 @@ export const createGalleryApiRouteHandler = (context) => {
           data: await services.galleryRevisionService.createDerivation({
             projectId,
             imageIds: input.imageIds,
-            presetId: input.presetId
+            presetId: input.presetId,
+            requestId: input.requestId ?? null
           })
         });
       } catch (error) {

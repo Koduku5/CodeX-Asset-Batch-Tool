@@ -35,7 +35,7 @@ const buildPrompt = ({ basePrompt }) => {
   return prompt;
 };
 
-export const CHARACTER_TURNAROUND_PRESET = Object.freeze({
+export const CHARACTER_TURNAROUND_PRESET_V1 = Object.freeze({
   id: CHARACTER_TURNAROUND_PRESET_ID,
   version: 1,
   title: "角色三视图",
@@ -43,5 +43,12 @@ export const CHARACTER_TURNAROUND_PRESET = Object.freeze({
   sourcePurpose: "primary",
   outputPurpose: "turnaround",
   description: "以选中的角色图为参考图 1，生成同一角色的正面、严格侧面和背面全身设定图。",
+  acceptedSourceAssetTypes: Object.freeze(["characters"]),
   buildPrompt,
+});
+
+export const CHARACTER_TURNAROUND_PRESET = Object.freeze({
+  ...CHARACTER_TURNAROUND_PRESET_V1,
+  version: 2,
+  acceptedSourceAssetTypes: Object.freeze(["characters", "external"]),
 });

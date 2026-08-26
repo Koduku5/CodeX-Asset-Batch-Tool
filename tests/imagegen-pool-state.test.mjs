@@ -20,9 +20,10 @@ test('pool throttling preserves configured maximum and recovers one slot after s
   const statePath = imagegenPoolStatePath(root);
 
   assert.equal((await reconcileImagegenPoolState(statePath, 4)).effectiveConcurrency, 4);
-  assert.equal((await recordImagegenPoolFailure(statePath, 4, 'SERVICE_BUSY')).effectiveConcurrency, 2);
-  assert.equal((await recordImagegenPoolFailure(statePath, 4, 'INVALID_IMAGE')).effectiveConcurrency, 2);
-  assert.equal((await recordImagegenPoolFailure(statePath, 4, 'RATE_LIMIT')).effectiveConcurrency, 1);
+  assert.equal((await recordImagegenPoolFailure(statePath, 4, 'SERVICE_BUSY')).effectiveConcurrency, 3);
+  assert.equal((await recordImagegenPoolFailure(statePath, 4, 'INVALID_IMAGE')).effectiveConcurrency, 3);
+  assert.equal((await recordImagegenPoolFailure(statePath, 4, 'RATE_LIMIT')).effectiveConcurrency, 2);
+  assert.equal((await recordImagegenPoolFailure(statePath, 4, 'TOO_MANY_REQUESTS')).effectiveConcurrency, 1);
 
   const blocked = imagegenPoolAdmission({
     state: await readImagegenPoolState(statePath, 4),
@@ -57,11 +58,23 @@ test('pool configuration changes do not erase an active throttle reduction', asy
 
   await reconcileImagegenPoolState(statePath, 4);
   await recordImagegenPoolFailure(statePath, 4, 'TOO_MANY_REQUESTS');
-  assert.equal((await reconcileImagegenPoolState(statePath, 3)).effectiveConcurrency, 2);
-  assert.equal((await reconcileImagegenPoolState(statePath, 4)).effectiveConcurrency, 2);
+  assert.equal((await reconcileImagegenPoolState(statePath, 3)).effectiveConcurrency, 3);
+  assert.equal((await reconcileImagegenPoolState(statePath, 4)).effectiveConcurrency, 4);
 
   const independentPath = imagegenPoolStatePath(path.join(root, 'other-pool'));
   await mkdir(path.dirname(independentPath), { recursive: true });
   const independent = await reconcileImagegenPoolState(independentPath, 3);
   assert.equal(independent.effectiveConcurrency, 3);
+});
+
+test('a fixed derivation pool keeps its old two-slot throttle when upgraded to four', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'ka-imagegen-derivation-upgrade-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const statePath = imagegenPoolStatePath(root);
+  await reconcileImagegenPoolState(statePath, 2);
+  const upgraded = await reconcileImagegenPoolState(statePath, 4, {
+    preserveEffectiveOnIncrease: true
+  });
+  assert.equal(upgraded.configuredConcurrency, 4);
+  assert.equal(upgraded.effectiveConcurrency, 2);
 });

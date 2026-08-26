@@ -51,7 +51,11 @@ export const createNativeImagegenDispatchOperations = ({
         projectRoot: project.path,
         softwareScriptsRoot: scriptsRoot,
         executionId,
-        concurrency: summary.concurrency.configured
+        concurrency: summary.concurrency.configured,
+        workerCount: Math.max(1, Math.min(
+          summary.concurrency.effective,
+          summary.counts.pending + summary.counts.active
+        ))
       }));
       await beginProjectExecution({ projectId: request.projectId, executionId });
     } catch (error) {

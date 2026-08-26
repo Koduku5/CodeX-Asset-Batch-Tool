@@ -69,7 +69,7 @@ test('ImageGen orchestration protocol is hidden behind one explicit native Skill
   ]) {
     assert.match(skill, new RegExp(`\\]\\(references/${reference}\\)`, 'u'));
   }
-  assert.match(ticket, /项目调度会话/u);
+  assert.match(ticket, /出图调度｜项目名｜运行中/u);
   assert.match(ticket, /文件字节数必须大于 0 且不超过 65,536 字节/u);
   assert.match(ticket, /没有执行文件检查时禁止返回 `INVALID_TICKET`/u);
   assert.match(ticket, /禁止临场重写、翻译或简化校验逻辑/u);
@@ -80,6 +80,14 @@ test('ImageGen orchestration protocol is hidden behind one explicit native Skill
   assert.match(gateway, /'generation'/u);
   assert.match(gateway, /'gallery-revision'/u);
   assert.match(gateway, /'gallery-derivation'/u);
+  assert.deepEqual(
+    [...(await import('../src/server/codex-agent/software-skill-integrity.mjs'))
+      .IMAGEGEN_ORCHESTRATOR_SCRIPT_FILES],
+    [
+      'invoke-managed-session.ps1', 'invoke-worker.ps1', 'managed-session-gateway.mjs',
+      'ticket-contract.psm1', 'validate-ticket.ps1'
+    ]
+  );
   assert.match(worker, /不得直接调用 `node\.ps1`、`imagegen_worker\.mjs`/u);
   assert.doesNotMatch(worker, /\$kaWorkerScript|generation start/u);
   assert.match(supervisor, /固定当前任务/u);
@@ -87,6 +95,9 @@ test('ImageGen orchestration protocol is hidden behind one explicit native Skill
   assert.match(supervisor, /不得退化为 projectless 任务/u);
   assert.match(supervisor, /Codex `projectId` 与当前项目一致/u);
   assert.match(supervisor, /禁止使用 projectless 或为每个槽位创建独立目录/u);
+  assert.match(supervisor, /固定 `turnLimit: 10`/u);
+  assert.match(supervisor, /禁止传入高于 10 的 `turnLimit`/u);
+  assert.match(supervisor, /保持该候选未归档并继续审计其他候选/u);
   assert.match(worker, /每个 Codex turn 最多调用 6 次/u);
   assert.match(worker, /失败登记成功前不得领取下一条/u);
   assert.match(worker, /imagegenRequest\.execScript/u);

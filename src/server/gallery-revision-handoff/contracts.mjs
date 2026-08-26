@@ -4,13 +4,15 @@ import { getImageRevisionPaths } from '../../../engine/scripts/lib/image-revisio
 import {
   IMAGEGEN_DISPATCH_TICKET_VERSION,
   IMAGEGEN_ORCHESTRATOR_SKILL_ID,
+  createImagegenDispatchAttemptId,
+  imagegenControllerKey,
   makeImagegenOrchestratorHandoffText,
   writeImagegenOrchestratorTicket
 } from '../imagegen-orchestrator-ticket.mjs';
 
 export const GALLERY_REVISION_HANDOFF_VERSION = 4;
 export const GALLERY_REVISION_BATCH_ID_PATTERN = /^rev-batch-[a-f0-9]{32}$/u;
-export const GALLERY_DERIVATION_CONCURRENCY = 2;
+export const GALLERY_DERIVATION_CONCURRENCY = 4;
 
 const PROJECT_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/u;
 
@@ -56,7 +58,10 @@ export const createGalleryRevisionDispatchTicket = async ({
   softwareScriptsRoot,
   resume,
   batchKind,
-  concurrency
+  concurrency,
+  workerCount = concurrency,
+  poolGeneration = 1,
+  dispatchAttemptId = createImagegenDispatchAttemptId()
 }) => {
   const id = requireSafeProjectId(projectId);
   const batch = requireBatchId(batchId);
@@ -78,19 +83,33 @@ export const createGalleryRevisionDispatchTicket = async ({
     ? 'gallery-derivation'
     : 'gallery-revision';
   const businessType = workKind === 'gallery-derivation' ? '衍生' : '返修';
+  const normalizedWorkerCount = Number.isInteger(workerCount)
+    ? Math.max(1, Math.min(configuredConcurrency, workerCount))
+    : configuredConcurrency;
   const executionId = `execution-${batch.slice('rev-batch-'.length)}`;
   const ticket = Object.freeze({
     version: IMAGEGEN_DISPATCH_TICKET_VERSION,
     kind: IMAGEGEN_ORCHESTRATOR_SKILL_ID,
     workKind,
+    lane: workKind,
     projectId: id,
     projectName: name,
-    dispatcherTitle: `${name}${businessType}项目调度会话`,
+    dispatcherTitle: `${businessType}调度｜${name}｜运行中`,
     projectRoot: root,
     softwareScriptsRoot: scriptsRoot,
     executionId,
     batchId: batch,
     concurrency: configuredConcurrency,
+    poolGeneration,
+    controllerKey: imagegenControllerKey({
+      projectId: id,
+      projectRoot: root,
+      lane: workKind,
+      poolGeneration
+    }),
+    dispatchAttemptId,
+    poolCapacity: 4,
+    workerCount: normalizedWorkerCount,
     resume: resume === true
   });
   const ticketRoot = getImageRevisionPaths(root).revisionCacheDir;

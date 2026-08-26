@@ -50,7 +50,7 @@ test('a prepared ImageGen handoff atomically blocks pipeline starts until releas
   assert.equal(await readProjectExecutionLease(cacheDir), null);
 });
 
-test('gallery derivation admission coexists only with the ordinary builtin ImageGen lease', async (context) => {
+test('both Gallery ImageGen lanes coexist only with the ordinary builtin ImageGen lease', async (context) => {
   const { cacheDir, coordinator } = await makeFixture(context);
   const imagegen = await coordinator.beginBuiltinImagegen({
     projectId: 'project-a',
@@ -70,12 +70,22 @@ test('gallery derivation admission coexists only with the ordinary builtin Image
     }
   }), 'utf8');
   assert.equal(await coordinator.canDispatchGalleryDerivation('project-a'), true);
+  assert.equal(await coordinator.canDispatchGalleryImagegen('project-a', 'gallery-revision'), true);
+  assert.equal(await coordinator.canDispatchGalleryImagegen('project-a', 'gallery-derivation'), true);
   let admitted = 0;
+  await coordinator.withGalleryImagegenAdmission('project-a', 'gallery-revision', async () => {
+    admitted += 1;
+    assert.equal((await readProjectExecutionLease(cacheDir)).owner, 'builtin-imagegen');
+  });
   await coordinator.withGalleryDerivationAdmission('project-a', async () => {
     admitted += 1;
     assert.equal((await readProjectExecutionLease(cacheDir)).owner, 'builtin-imagegen');
   });
-  assert.equal(admitted, 1);
+  await coordinator.withGalleryMutationAdmission('project-a', async () => {
+    admitted += 1;
+    assert.equal((await readProjectExecutionLease(cacheDir)).owner, 'builtin-imagegen');
+  });
+  assert.equal(admitted, 3);
   await releasePipelineLock(ordinaryImageLockPath, {
     token: ordinaryImageLock.token,
     executionId: imagegen.executionId
@@ -87,8 +97,17 @@ test('gallery derivation admission coexists only with the ordinary builtin Image
     projectId: 'project-a', action: 'run-full-pipeline'
   });
   assert.equal(await coordinator.canDispatchGalleryDerivation('project-a'), false);
+  assert.equal(await coordinator.canDispatchGalleryImagegen('project-a', 'gallery-revision'), false);
+  await assert.rejects(
+    coordinator.withGalleryImagegenAdmission('project-a', 'gallery-revision', async () => {}),
+    (error) => error.code === 'PROJECT_TASK_BUSY' && error.status === 409
+  );
   await assert.rejects(
     coordinator.withGalleryDerivationAdmission('project-a', async () => {}),
+    (error) => error.code === 'PROJECT_TASK_BUSY' && error.status === 409
+  );
+  await assert.rejects(
+    coordinator.withGalleryMutationAdmission('project-a', async () => {}),
     (error) => error.code === 'PROJECT_TASK_BUSY' && error.status === 409
   );
   await coordinator.release(pipeline);
@@ -97,6 +116,10 @@ test('gallery derivation admission coexists only with the ordinary builtin Image
     assert.equal(await coordinator.canDispatchGalleryDerivation('project-a'), false);
     await assert.rejects(
       coordinator.withGalleryDerivationAdmission('project-a', async () => {}),
+      (error) => error.code === 'PROJECT_TASK_BUSY' && error.status === 409
+    );
+    await assert.rejects(
+      coordinator.withGalleryMutationAdmission('project-a', async () => {}),
       (error) => error.code === 'PROJECT_TASK_BUSY' && error.status === 409
     );
   });

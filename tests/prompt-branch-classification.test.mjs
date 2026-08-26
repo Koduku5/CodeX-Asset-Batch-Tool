@@ -686,7 +686,7 @@ test('an empty condition registry writes one empty selection for every queue key
   await assertSessionArtifactsRemoved(root);
 });
 
-test('an item without condition candidates bypasses Agent and fills Prompt placeholders from production notes', async (context) => {
+test('an item without condition candidates still uses Agent for declared Prompt placeholders', async (context) => {
   const root = await makeProjectRoot();
   context.after(() => rm(root, { recursive: true, force: true }));
   const marker = '【由 Agent 根据 Excel“制作说明”原文填写】';
@@ -714,18 +714,55 @@ test('an item without condition candidates bypasses Agent and fills Prompt place
   });
 
   assert.equal(session.totalItems, 1);
-  assert.equal(session.automaticCount, 1);
-  assert.equal(session.pages.length, 0);
-  assert.deepEqual(await session.commit([]), { processedCount: 1, semanticPageCount: 0 });
+  assert.equal(session.automaticCount, 0);
+  assert.equal(session.pages.length, 1);
+  const assignmentSchema = session.pages[0].outputSchema.properties.assignments.items;
+  assert.equal(assignmentSchema.properties.selectedConditionModuleIds.minItems, 0);
+  assert.equal(assignmentSchema.properties.selectedConditionModuleIds.maxItems, 0);
+  assert.equal(assignmentSchema.properties.placeholderValues.minItems, 1);
+  assert.equal(assignmentSchema.properties.placeholderValues.maxItems, 1);
+
+  assert.throws(
+    () => session.validatePageResult(session.pages[0], {
+      completed: true,
+      action: 'classify-prompt-branches',
+      summary: 'invalid invented branch',
+      assignments: [{
+        key: '场景:SCENE-006-EP4',
+        selectedConditionModuleIds: ['invented.branch'],
+        placeholderValues: [{
+          field: 'Primary request', occurrence: 1, marker, value: '强调湿冷山路与积水倒影。'
+        }]
+      }]
+    }),
+    (error) => error instanceof PromptBranchClassificationError
+      && error.code === 'INVALID_CLASSIFICATION_RESULT'
+  );
+
+  const analyzedValue = '聚焦湿冷雨夜山道，并以青灰色环境光和积水镜面反射建立纵深。';
+  const validated = session.validatePageResult(session.pages[0], {
+    completed: true,
+    action: 'classify-prompt-branches',
+    summary: 'fill the declared Prompt field without selecting a branch',
+    assignments: [{
+      key: '场景:SCENE-006-EP4',
+      selectedConditionModuleIds: [],
+      placeholderValues: [{
+        field: 'Primary request', occurrence: 1, marker, value: analyzedValue
+      }]
+    }]
+  });
+  assert.deepEqual(await session.commit([validated]), { processedCount: 1, semanticPageCount: 1 });
   assert.deepEqual((await readJson(matchingPath(root))).items['场景:SCENE-006-EP4'], {
     selectedConditionModuleIds: [],
     placeholderValues: [{
       field: 'Primary request',
       occurrence: 1,
       marker,
-      value: productionNotes
+      value: analyzedValue
     }]
   });
+  assert.notEqual(analyzedValue, productionNotes);
 });
 
 test('a failed final queue build restores matching, queue and progress byte-for-byte', async (context) => {

@@ -36,6 +36,7 @@ const BLOCKING_KEYS = Object.freeze([
 ]);
 const DROP_KEYS = new Set(['episodeStructures']);
 const ALLOW_PREEXISTING_TARGET_KEYS = /^(?:coreference(?:Candidates|Scout|Resolver|Alias)|owner:|project:)/u;
+const activeMigrations = new Map();
 
 export class ProjectLayoutMigrationError extends Error {
   constructor(code, message, cause = null) {
@@ -218,7 +219,7 @@ const finishPublishedMigration = async ({ markerPath, journalPath, stageRoot, sc
   await rm(journalPath, { force: true });
 };
 
-export const migrateProjectStorageLayout = async (
+const migrateProjectStorageLayoutOnce = async (
   projectRootInput,
   { now = () => new Date(), createToken = () => randomUUID() } = {}
 ) => {
@@ -367,4 +368,21 @@ export const migrateProjectStorageLayout = async (
     migrated: true, recovered: recovering, deferred: false,
     layoutVersion: PROJECT_STORAGE_LAYOUT_VERSION
   });
+};
+
+export const migrateProjectStorageLayout = (
+  projectRootInput,
+  options = {}
+) => {
+  const declaredRoot = resolve(projectRootInput);
+  const key = process.platform === 'win32' ? declaredRoot.toLowerCase() : declaredRoot;
+  const active = activeMigrations.get(key);
+  if (active) return active;
+
+  let tracked;
+  tracked = migrateProjectStorageLayoutOnce(declaredRoot, options).finally(() => {
+    if (activeMigrations.get(key) === tracked) activeMigrations.delete(key);
+  });
+  activeMigrations.set(key, tracked);
+  return tracked;
 };

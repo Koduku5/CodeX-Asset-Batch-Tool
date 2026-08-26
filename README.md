@@ -2,7 +2,9 @@
 
 KA Asset Batch 是面向剧本资产生产的 Windows 桌面软件。它把项目管理、剧本拆分、资产分析、世界观汇总、Excel 制表、提示词路由、参考图、批量队列和出图交接放在同一个窗口中；Prompt Studio 是其中的开发者工作台，不是另一套独立软件。
 
-当前版本：`1.2.0`。支持 Windows 10/11 x64。
+当前版本：`1.2.1`。支持 Windows 10/11 x64。
+
+`1.2.1` 新增当前项目图库外部图片导入、资产绑定/改绑/解绑、外部图片衍生，以及所有图片来源的版本删除与 7 天项目回收站。普通出图、图库返修和图库衍生现在使用三个可并行的四路会话池，并复用调度与 Worker 会话；统一的落库恢复会优先抢救已经生成的图片。删除最后一张有效主图后，下一个增量批次会优先补齐该缺图资产；只删历史版本或仍有有效备用主图时不会重复生成。
 
 `1.2.0` 明确拆分“开始下一批”和“重新判断并从头重建”：增量批次跳过已有有效成品并获得独立额度，重建批次从所选范围第一项重新生成，旧图保留在图库历史，新图成功后成为当前版本。取消与重建采用持久化的 60 秒安全收尾和旧会话写入隔离；图库返修、衍生任务改由桌面后台协调器自动派发，页面关闭后仍可与普通出图并发运行。
 
@@ -27,7 +29,7 @@ KA Asset Batch 是面向剧本资产生产的 Windows 桌面软件。它把项�
 
 ### 1.2 安装
 
-运行 `KA-Asset-Batch-Setup-1.2.0.exe`。安装程序默认优先选择 `D:\KA Asset Batch`；没有 D 盘时使用当前用户的 LocalAppData，也可以在安装向导中改到其他有足够空间的目录。
+运行 `KA-Asset-Batch-Setup-1.2.1.exe`。安装程序默认优先选择 `D:\KA Asset Batch`；没有 D 盘时使用当前用户的 LocalAppData，也可以在安装向导中改到其他有足够空间的目录。
 
 安装包包含：
 
@@ -543,7 +545,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\packaging\build-installer.
 
 输出：
 
-- `artifacts/installer/KA-Asset-Batch-Setup-1.2.0.exe`
+- `artifacts/installer/KA-Asset-Batch-Setup-1.2.1.exe`
 - `artifacts/installer/SHA256SUMS.txt`
 - `artifacts/installer/update-manifest.json`
 

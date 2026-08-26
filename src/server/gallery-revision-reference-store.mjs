@@ -162,12 +162,16 @@ const validateEntry = (entry, { referenceId, sourcePath, snapshot }) => {
 export function createGalleryRevisionReferenceStore({
   resolveProjectRoot,
   materializeProjectRuntime,
+  migrateProjectLayout = null,
   normalizeImage = null,
   spawnImpl = nodeSpawn,
   now = () => new Date()
 } = {}) {
   if (typeof resolveProjectRoot !== 'function' || typeof materializeProjectRuntime !== 'function') {
     throw new TypeError('图库返修参考图项目依赖无效');
+  }
+  if (migrateProjectLayout !== null && typeof migrateProjectLayout !== 'function') {
+    throw new TypeError('migrateProjectLayout must be a function');
   }
   const serial = new Map();
   const withProjectSerial = async (projectId, operation) => {
@@ -184,6 +188,14 @@ export function createGalleryRevisionReferenceStore({
       fail('INVALID_PROJECT_ID', '项目编号格式无效');
     }
     const projectRoot = await rootFromResolution(await resolveProjectRoot(projectId));
+    if (migrateProjectLayout !== null) {
+      const migration = await migrateProjectLayout(projectRoot);
+      if (migration?.deferred) {
+        fail('REVISION_REFERENCE_PROJECT_BUSY', '项目存储正在被活动任务占用，暂时无法访问图库参考图', {
+          status: 409
+        });
+      }
+    }
     const paths = await ensureImageRevisionCache(getImageRevisionPaths(projectRoot));
     const storage = storagePaths(paths);
     for (const directory of Object.values(storage)) {

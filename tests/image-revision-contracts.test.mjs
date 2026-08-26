@@ -163,7 +163,7 @@ test('character turnaround preset creates a fixed derivation job from exactly on
     skillRoot: source.root,
     batchId: BATCH_ID,
     requests: [requestFor(source, {
-      revisionInstruction: '内置衍生预设：角色三视图 v1',
+      revisionInstruction: '内置衍生预设：角色三视图 v2',
       presetSnapshot
     })],
     now: '2026-08-09T00:00:00.000Z'
@@ -172,7 +172,7 @@ test('character turnaround preset creates a fixed derivation job from exactly on
   assert.deepEqual(Object.keys(item).sort(), [...IMAGE_DERIVATION_ITEM_KEYS].sort());
   assert.equal(item.operation, 'derivation');
   assert.equal(item.outputPurpose, 'turnaround');
-  assert.deepEqual(item.presetSnapshot, { id: 'character-turnaround', version: 1, title: '角色三视图' });
+  assert.deepEqual(item.presetSnapshot, { id: 'character-turnaround', version: 2, title: '角色三视图' });
   assert.equal(item.effectivePrompt, buildImageDerivationPrompt(item));
   assert.match(item.effectivePrompt, /严格 90 度侧面全身/u);
   assert.match(item.effectivePrompt, /正面全身.*背面全身/u);
@@ -203,7 +203,7 @@ test('character turnaround preset creates a fixed derivation job from exactly on
   assert.equal(receipt.origin.kind, 'derivation');
   assert.deepEqual(receipt.derivation, {
     presetId: 'character-turnaround',
-    presetVersion: 1,
+    presetVersion: 2,
     presetTitle: '角色三视图',
     outputPurpose: 'turnaround'
   });
@@ -248,7 +248,7 @@ test('derivation registry owns public capabilities and rejects crossed preset me
     listImageDerivationPresets().map(({ id, version, outputPurpose }) => ({
       id, version, outputPurpose
     })),
-    [{ id: 'character-turnaround', version: 1, outputPurpose: 'turnaround' }]
+    [{ id: 'character-turnaround', version: 2, outputPurpose: 'turnaround' }]
   );
   assert.throws(
     () => validateGalleryReceipt({

@@ -475,7 +475,7 @@ test("pooled generation recovery completes a crash after the durable commit mark
   assert.deepEqual(status, { done: true });
 });
 
-test("server recovery stages an image_recorded claim and reads the exec-wrapped Prompt", async (t) => {
+test("server recovery finds an unreported ImageGen output and reads the exec-wrapped Prompt", async (t) => {
   const project = await makeProject();
   t.after(() => rm(project.root, { recursive: true, force: true }));
   const executionId = `execution-${"9".repeat(32)}`;
@@ -496,9 +496,10 @@ test("server recovery stages an image_recorded claim and reads the exec-wrapped 
   const sessionRoot = path.join(codexRoot, "sessions");
   await mkdir(sessionRoot, { recursive: true });
   const outerCallId = "call_server_recovery";
+  const eventTimestamp = new Date().toISOString();
   await writeFile(path.join(sessionRoot, `${sessionId}.jsonl`), [
     JSON.stringify({
-      timestamp: "2026-08-19T02:03:03.000Z",
+      timestamp: eventTimestamp,
       type: "response_item",
       payload: {
         type: "custom_tool_call",
@@ -508,21 +509,20 @@ test("server recovery stages an image_recorded claim and reads the exec-wrapped 
       },
     }),
     JSON.stringify({
-      timestamp: "2026-08-19T02:03:04.000Z",
+      timestamp: eventTimestamp,
       type: "response_item",
       payload: {
         type: "custom_tool_call_output",
         call_id: outerCallId,
-        output: [{
-          type: "input_text",
-          text: `Warning: truncated output {"image_url":"data:image/png;base64,...","output_hint":${JSON.stringify(`Generated image saved as ${generatedPath}`)}}`,
-        }],
+        output: [
+          { type: "input_image", image_url: `data:image/png;base64,${PNG.toString("base64")}` },
+          { type: "input_text", text: `Generated image saved as ${generatedPath}` },
+        ],
       },
     }),
   ].join("\n") + "\n", "utf8");
   const progressPath = path.join(project.root, "cache", "出图进度.json");
   const progress = JSON.parse(await readFile(progressPath, "utf8"));
-  progress.items[project.item.key].generatedImagePath = generatedPath;
   progress.items[project.item.key].completionPhase = "image_recorded";
   await writeJson(progressPath, progress);
   const previousCodexHome = process.env.CODEX_HOME;

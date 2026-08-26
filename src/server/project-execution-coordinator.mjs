@@ -52,6 +52,7 @@ const ACTION_PHASE = Object.freeze({
 });
 const API_BATCH_OPERATIONS = new Set(['generate', 'directory_redraw']);
 const DERIVATION_OPERATIONS = new Set(['derivation', 'derivation_revision']);
+const GALLERY_IMAGEGEN_LANES = new Set(['gallery-revision', 'gallery-derivation']);
 
 const busy = (message = '该项目已有任务或出图会话正在运行') => {
   throw new PipelineTaskRunnerError('PROJECT_TASK_BUSY', message, { status: 409 });
@@ -143,7 +144,10 @@ const galleryActivityKinds = async (projectRoot) => {
     .filter((state) => ['claim_pending', 'generating'].includes(state?.status))
     .map((state) => state.batchId));
   for (const [batchId, record] of Object.entries(supervisor?.batches ?? {})) {
-    if (['dispatched', 'active'].includes(record.status)) activeBatchIds.add(batchId);
+    if (['dispatched', 'active'].includes(record.status)
+      || ['pending', 'recovering', 'retry_wait', 'blocked'].includes(record.recovery?.state)) {
+      activeBatchIds.add(batchId);
+    }
   }
   const result = new Set();
   for (const batchId of activeBatchIds) {
@@ -229,8 +233,8 @@ export function createProjectExecutionCoordinator({
     const blockerRequest = { owner, action, apiBatchOperation };
     const galleryKinds = await galleryActivityKinds(projectRoot);
     const galleryCompatible = galleryKinds.size === 0
-      || (owner === 'builtin-imagegen' && [...galleryKinds].every((kind) => kind === 'derivation'))
-      || (owner === 'server-operation' && action === 'dispatch-gallery-revision');
+      || owner === 'builtin-imagegen'
+      || (owner === 'server-operation' && action === 'dispatch-gallery-imagegen');
     if (!galleryCompatible) busy('项目存在不兼容的图库任务，当前操作已保留等待');
     const existingValue = await directJson(cacheDir, storage.executionLock, {
       maxBytes: MAX_LOCK_BYTES
@@ -332,7 +336,8 @@ export function createProjectExecutionCoordinator({
     });
   };
 
-  const canDispatchGalleryDerivation = async (projectId) => {
+  const canDispatchGalleryImagegen = async (projectId, lane) => {
+    if (!GALLERY_IMAGEGEN_LANES.has(lane)) throw new TypeError('unsupported Gallery ImageGen lane');
     const { projectRoot, cacheDir } = await cacheForProject(
       projectId,
       resolveProjectRoot,
@@ -353,12 +358,13 @@ export function createProjectExecutionCoordinator({
     }
     return !(await inspectBlockers(projectRoot, cacheDir, {
       owner: 'server-operation',
-      action: 'dispatch-gallery-derivation',
+      action: 'dispatch-gallery-imagegen',
       apiBatchOperation: null
     }));
   };
 
-  const withGalleryDerivationAdmission = async (projectId, operation) => {
+  const withGalleryImagegenAdmission = async (projectId, lane, operation) => {
+    if (!GALLERY_IMAGEGEN_LANES.has(lane)) throw new TypeError('unsupported Gallery ImageGen lane');
     if (typeof operation !== 'function') throw new TypeError('operation must be a function');
     const { cacheDir } = await cacheForProject(
       projectId,
@@ -375,13 +381,87 @@ export function createProjectExecutionCoordinator({
       });
       if (admissionExecutionValue) {
         try { admissionExecution = normalizeProjectExecutionLease(admissionExecutionValue); } catch {
-          busy('项目执行租约无效，衍生任务已保留等待');
+          busy('项目执行租约无效，图库任务已保留等待');
         }
         if (await classifyProjectExecutionLease(admissionExecution, { nowMs: now().getTime() }) === 'active'
           && admissionExecution.owner !== 'builtin-imagegen') busy();
       }
       guard = await acquirePipelineLock(storage.operationLock, {
-        kind: 'gallery_derivation_dispatch',
+        kind: 'gallery_imagegen_dispatch',
+        key: `${projectId}:${lane}`,
+        ...(admissionExecution ? { executionId: admissionExecution.executionId } : {}),
+        leaseMode: 'transient'
+      });
+      const [mainLock, progress, executionValue, transaction] = await Promise.all([
+        directJson(cacheDir, storage.pipelineLock, { maxBytes: MAX_LOCK_BYTES }),
+        directJson(cacheDir, storage.imageProgress),
+        directJson(cacheDir, storage.executionLock, { maxBytes: MAX_LOCK_BYTES }),
+        directJson(cacheDir, storage.transactionJournal, { maxBytes: MAX_STATE_BYTES })
+      ]);
+      if (transaction) busy('项目存在未完成事务，图库任务已保留等待');
+      if (executionValue) {
+        let execution;
+        try { execution = normalizeProjectExecutionLease(executionValue); } catch {
+          busy('项目执行租约无效，图库任务已保留等待');
+        }
+        if (await classifyProjectExecutionLease(execution, { nowMs: now().getTime() }) === 'active'
+          && execution.owner !== 'builtin-imagegen') busy();
+        if (admissionExecution && execution.executionId !== admissionExecution.executionId) {
+          busy('项目执行租约在图库登记期间发生变化，请重试');
+        }
+      }
+      if (await projectExecutionBlocked({
+        mainLock,
+        operationLock: null,
+        progress,
+        request: {
+          owner: 'server-operation',
+          action: 'dispatch-gallery-imagegen',
+          apiBatchOperation: null
+        }
+      })) busy();
+      return await operation();
+    } finally {
+      if (guard) await releasePipelineLock(storage.operationLock, {
+        token: guard.token,
+        ...(admissionExecution ? { executionId: admissionExecution.executionId } : {})
+      });
+    }
+  };
+  const canDispatchGalleryDerivation = (projectId) => canDispatchGalleryImagegen(
+    projectId,
+    'gallery-derivation'
+  );
+  const withGalleryDerivationAdmission = (projectId, operation) => withGalleryImagegenAdmission(
+    projectId,
+    'gallery-derivation',
+    operation
+  );
+
+  const withGalleryMutationAdmission = async (projectId, operation) => {
+    if (typeof operation !== 'function') throw new TypeError('operation must be a function');
+    const { cacheDir } = await cacheForProject(
+      projectId,
+      resolveProjectRoot,
+      resolveProjectCache,
+      migrateProjectLayout
+    );
+    const storage = screenplayStoragePaths(cacheDir);
+    let guard;
+    let admissionExecution = null;
+    try {
+      const admissionExecutionValue = await directJson(cacheDir, storage.executionLock, {
+        maxBytes: MAX_LOCK_BYTES
+      });
+      if (admissionExecutionValue) {
+        try { admissionExecution = normalizeProjectExecutionLease(admissionExecutionValue); } catch {
+          busy('项目执行租约无效，图库变更已停止');
+        }
+        if (await classifyProjectExecutionLease(admissionExecution, { nowMs: now().getTime() }) === 'active'
+          && admissionExecution.owner !== 'builtin-imagegen') busy();
+      }
+      guard = await acquirePipelineLock(storage.operationLock, {
+        kind: 'gallery_mutation',
         key: projectId,
         ...(admissionExecution ? { executionId: admissionExecution.executionId } : {}),
         leaseMode: 'transient'
@@ -392,27 +472,23 @@ export function createProjectExecutionCoordinator({
         directJson(cacheDir, storage.executionLock, { maxBytes: MAX_LOCK_BYTES }),
         directJson(cacheDir, storage.transactionJournal, { maxBytes: MAX_STATE_BYTES })
       ]);
-      if (transaction) busy('项目存在未完成事务，衍生任务已保留等待');
+      if (transaction) busy('项目存在未完成事务，图库变更已停止');
       if (executionValue) {
         let execution;
         try { execution = normalizeProjectExecutionLease(executionValue); } catch {
-          busy('项目执行租约无效，衍生任务已保留等待');
+          busy('项目执行租约无效，图库变更已停止');
         }
         if (await classifyProjectExecutionLease(execution, { nowMs: now().getTime() }) === 'active'
           && execution.owner !== 'builtin-imagegen') busy();
         if (admissionExecution && execution.executionId !== admissionExecution.executionId) {
-          busy('项目执行租约在衍生登记期间发生变化，请重试');
+          busy('项目执行租约在图库变更期间发生变化，请重试');
         }
       }
       if (await projectExecutionBlocked({
         mainLock,
         operationLock: null,
         progress,
-        request: {
-          owner: 'server-operation',
-          action: 'dispatch-gallery-derivation',
-          apiBatchOperation: null
-        }
+        request: { owner: 'server-operation', action: 'mutate-gallery', apiBatchOperation: null }
       })) busy();
       return await operation();
     } finally {
@@ -457,7 +533,9 @@ export function createProjectExecutionCoordinator({
 
   return Object.freeze({
     acquirePipelineTask, beginBuiltinImagegen, isProjectBusy,
-    canDispatchGalleryDerivation, withGalleryDerivationAdmission, release, renew,
+    canDispatchGalleryImagegen, withGalleryImagegenAdmission, withGalleryMutationAdmission,
+    canDispatchGalleryDerivation, withGalleryDerivationAdmission,
+    release, renew,
     withProjectExecution, withProjectDeletion, withApiBatchExecution
   });
 }

@@ -21,6 +21,7 @@ export const IMAGE_REVISION_ASSET_TYPES = Object.freeze([
   "extras",
   "scenes",
   "props",
+  "external",
 ]);
 
 export const IMAGE_REVISION_ASSET_FOLDERS = Object.freeze({
@@ -29,6 +30,7 @@ export const IMAGE_REVISION_ASSET_FOLDERS = Object.freeze({
   extras: "群演",
   scenes: "场景",
   props: "道具",
+  external: "外部资产",
 });
 
 const ASSET_SHEETS = Object.freeze({
@@ -53,8 +55,11 @@ export const assertRevisionAssetIdentity = ({ assetKey, assetId, assetType }) =>
     throw new Error(`不支持的返修资产类型：${assetType}`);
   }
   const sheetName = ASSET_SHEETS[assetType];
-  if (!matchesAssetId(sheetName, assetId, { externalAssetSource: true })
-    && !LEGACY_ASSET_ID_PATTERN.test(assetId)) {
+  const validIdentity = assetType === "external"
+    ? /^external-[a-f0-9]{32}$/u.test(assetId)
+    : matchesAssetId(sheetName, assetId, { externalAssetSource: true })
+      || LEGACY_ASSET_ID_PATTERN.test(assetId);
+  if (!validIdentity) {
     throw new Error(`返修资产 ID 与类型不匹配：${assetType}/${assetId}`);
   }
   if (assetKey !== `${assetType}:${assetId}`) {

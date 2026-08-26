@@ -1,0 +1,160 @@
+import assert from 'node:assert/strict';
+import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Readable } from 'node:stream';
+import test from 'node:test';
+
+import { createGalleryImportService } from '../src/server/gallery-import-service.mjs';
+
+const PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+  'base64'
+);
+const IMPORT_ID = 'a'.repeat(32);
+
+const writeJson = async (target, value) => {
+  await mkdir(join(target, '..'), { recursive: true });
+  await writeFile(target, `${JSON.stringify(value, null, 2)}\n`, 'utf8');
+};
+
+const registration = () => ({
+  version: 1,
+  source: 'external-workbook',
+  filename: '资产表.xlsx',
+  sha256: 'f'.repeat(64),
+  registeredAt: '2026-08-25T00:00:00.000Z',
+  assetCount: 5,
+  assets: {
+    '角色': [{
+      assetId: 'CHR-001-S07', assetName: '刘备（朝服）', productionNotes: '制作说明', rowNumber: 3
+    }],
+    '生物': [{
+      assetId: 'CRE-001-S07', assetName: '赤兔马', productionNotes: '制作说明', rowNumber: 3
+    }],
+    '群演': [{
+      assetId: 'EXT-001-S07', assetName: '宫廷侍卫', productionNotes: '制作说明', rowNumber: 3
+    }],
+    '场景': [{
+      assetId: 'ENV-001-S07', assetName: '大殿', productionNotes: '制作说明', rowNumber: 3
+    }],
+    '道具': [{
+      assetId: 'PRP-001-S07', assetName: '玉玺', productionNotes: '制作说明', rowNumber: 3
+    }]
+  }
+});
+
+const fixture = async (context, { withRegistration = false, galleryAssets = [] } = {}) => {
+  const root = await mkdtemp(join(tmpdir(), 'ka-gallery-import-'));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(join(root, 'cache', 'screenplay'), { recursive: true });
+  if (withRegistration) {
+    await writeJson(join(root, 'cache', 'screenplay', '外部资产注册.json'), registration());
+  }
+  const calls = [];
+  const admissions = [];
+  const galleryService = {
+    list: async () => ({ version: 1, projectId: 'project-a', assets: galleryAssets }),
+    importExternalImage: async (input) => {
+      calls.push(['import', input]);
+      return {
+        version: 1,
+        projectId: 'project-a',
+        imageId: `img-${'1'.repeat(64)}`,
+        assetId: `external-${input.importId}`,
+        assetType: input.target?.assetType ?? 'external',
+        currentImageId: `img-${'1'.repeat(64)}`,
+        importId: input.importId,
+        sourceName: input.sourceName,
+        binding: input.target ? { status: 'bound' } : null
+      };
+    },
+    bindExternalAsset: async (input) => { calls.push(['bind', input]); return { version: 1 }; },
+    unbindExternalAsset: async (input) => { calls.push(['unbind', input]); return { version: 1 }; }
+  };
+  const service = createGalleryImportService({
+    resolveProjectRoot: async () => root,
+    materializeProjectRuntime: async () => ({}),
+    galleryService,
+    normalizeImage: async ({ source, destination }) => copyFile(source, destination),
+    withGalleryMutationAdmission: async (projectId, operation) => {
+      admissions.push(projectId);
+      return operation();
+    }
+  });
+  return { root, service, calls, admissions };
+};
+
+test('a project without an asset table imports an isolated external asset through one short mutation admission', async (context) => {
+  const { service, calls, admissions } = await fixture(context);
+  const targets = await service.listImportTargets({ projectId: 'project-a' });
+  assert.equal(targets.catalogStatus, 'none');
+  assert.deepEqual(targets.importPolicy, {
+    galleryEmpty: true, allowExternal: true, allowBound: false, defaultMode: 'external'
+  });
+
+  const imported = await service.importImage({
+    projectId: 'project-a',
+    filename: '外部角色.png',
+    importId: IMPORT_ID,
+    mode: 'external',
+    stream: Readable.from([PNG])
+  });
+  assert.equal(imported.importId, IMPORT_ID);
+  assert.deepEqual(admissions, ['project-a']);
+  assert.equal(calls[0][0], 'import');
+  assert.equal(calls[0][1].target, null);
+  assert.match(calls[0][1].normalizedSourcePath, /import-staging\/normalized-/u);
+});
+
+test('an empty gallery with an asset table supports external import and exact catalog binding', async (context) => {
+  const { service, calls } = await fixture(context, { withRegistration: true });
+  const targets = await service.listImportTargets({ projectId: 'project-a', query: '刘备' });
+  assert.equal(targets.catalogStatus, 'available');
+  assert.equal(targets.targets.length, 1);
+  assert.deepEqual(targets.importPolicy, {
+    galleryEmpty: true, allowExternal: true, allowBound: true, defaultMode: 'external'
+  });
+  await service.importImage({
+    projectId: 'project-a', filename: 'external.png', importId: IMPORT_ID,
+    mode: 'external', stream: Readable.from([PNG])
+  });
+  assert.equal(calls[0][1].target, null);
+  await service.importImage({
+    projectId: 'project-a', filename: 'bound.png', importId: 'b'.repeat(32),
+    mode: 'bound', targetAssetType: 'characters', targetAssetId: 'CHR-001-S07',
+    stream: Readable.from([PNG])
+  });
+  assert.deepEqual(calls[1][1].target, {
+    assetKey: 'characters:CHR-001-S07',
+    assetType: 'characters',
+    assetId: 'CHR-001-S07',
+    assetName: '刘备（朝服）'
+  });
+
+  const expectedTypes = ['characters', 'creatures', 'extras', 'scenes', 'props'];
+  for (const assetType of expectedTypes) {
+    const page = await service.listImportTargets({ projectId: 'project-a', assetType });
+    assert.deepEqual(page.targets.map((target) => target.assetType), [assetType]);
+  }
+});
+
+test('a partially populated gallery allows both import modes and forwards binding changes', async (context) => {
+  const { service, calls, admissions } = await fixture(context, {
+    withRegistration: true,
+    galleryAssets: [{ assetType: 'characters', assetId: 'CHR-099-S07' }]
+  });
+  const targets = await service.listImportTargets({ projectId: 'project-a' });
+  assert.deepEqual(targets.importPolicy, {
+    galleryEmpty: false, allowExternal: true, allowBound: true, defaultMode: 'external'
+  });
+  await service.bindExternalAsset({
+    projectId: 'project-a', externalAssetId: `external-${IMPORT_ID}`,
+    targetAssetType: 'characters', targetAssetId: 'CHR-001-S07'
+  });
+  await service.unbindExternalAsset({
+    projectId: 'project-a', externalAssetId: `external-${IMPORT_ID}`
+  });
+  assert.deepEqual(calls.map(([kind]) => kind), ['bind', 'unbind']);
+  assert.deepEqual(admissions, ['project-a', 'project-a']);
+});

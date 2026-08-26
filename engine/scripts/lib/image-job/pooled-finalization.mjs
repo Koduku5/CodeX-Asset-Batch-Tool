@@ -3,21 +3,17 @@ import path from "node:path";
 
 import {
   assertSafeOutputPath,
-  readValidatedPngInfo,
   resolveImageOutputPath,
   writeJsonAtomic,
 } from "../pipeline_runtime.mjs";
 import {
   assertImagegenPromptEvidenceMatchesClaim,
-  collectImagegenPromptEvidence,
-  readImagegenPromptEvidence,
-  writeImagegenPromptEvidence,
 } from "../imagegen-prompt-evidence.mjs";
 import { recordImagegenPoolSuccess } from "../imagegen-pool-state.mjs";
 import { recordImagegenFinalizationError } from "../imagegen-finalization-diagnostic.mjs";
+import { recoverImagegenPersistenceArtifacts } from "../imagegen-persistence-recovery.mjs";
 import {
   installStagedImagegenOutput,
-  stageImagegenOutput,
 } from "../imagegen-output-staging.mjs";
 import { writeGenerationGalleryReceipt } from "./gallery-receipt.mjs";
 import {
@@ -165,53 +161,21 @@ export const recoverCommittingPooledGenerationClaims = async ({
       committing: state.completionPhase === "committing",
     });
     try {
-      let [stagedSnapshot, evidence] = await Promise.all([
-        readValidatedPngInfo(stagedPath),
-        readImagegenPromptEvidence(receiptPaths.promptEvidencePath, { allowMissing: true }),
-      ]);
-      if ((stagedSnapshot || evidence) && !opened) {
-        await ensureOpened();
-        item = opened.context.itemByKey.get(key) ?? item;
-      }
-      if ((!stagedSnapshot || !evidence) && state.generatedImagePath) {
-        const expectedPrompt = opened.context.finalRequestByKey.get(item.key)?.prompt;
-        if (!expectedPrompt) throw new Error(`任务 ${item.key} 缺少定稿 ImageGen 请求`);
-        if (!stagedSnapshot) {
-          const staged = await stageImagegenOutput({
-            cacheRoot: receiptPaths.workerCacheDir,
-            claimRoot,
-            generatedPath: path.resolve(state.generatedImagePath),
-          });
-          stagedSnapshot = staged.snapshot;
-        }
-        if (!evidence) {
-          evidence = await collectImagegenPromptEvidence({
-            generatedImagePath: path.resolve(state.generatedImagePath),
-            claimType: "generation",
-            claimId: item.key,
-            nonce: state.workerReceiptNonce,
-            expectedPrompt,
-          });
-          await writeImagegenPromptEvidence({
-            evidenceRoot: claimRoot,
-            evidencePath: receiptPaths.promptEvidencePath,
-            evidence,
-          });
-        }
-      }
-      if (!stagedSnapshot || !evidence) {
-        if (state.completionPhase === "committing") {
-          throw new Error(`正在提交的出图 claim 缺少完整暂存工件：${key}`);
-        }
-        await assertNoPublishedGenerationOutput({ root, opened: outputContext(), item });
-        const missing = Object.assign(
-          new Error(`出图 claim 没有可恢复的生成图片或完整暂存证据：${key}`),
-          { code: "IMAGEGEN_RECOVERY_ARTIFACT_MISSING" },
-        );
-        await recordRecoveryError(missing);
-        retryable.add(key);
-        continue;
-      }
+      await ensureOpened();
+      item = opened.context.itemByKey.get(key) ?? item;
+      const expectedPrompt = opened.context.finalRequestByKey.get(item.key)?.prompt;
+      if (!expectedPrompt) throw new Error(`任务 ${item.key} 缺少定稿 ImageGen 请求`);
+      const recovered = await recoverImagegenPersistenceArtifacts({
+        cacheRoot: receiptPaths.workerCacheDir,
+        claimRoot,
+        evidencePath: receiptPaths.promptEvidencePath,
+        generatedImagePath: state.generatedImagePath,
+        expectedPrompt,
+        claimedAt: state.claimedAt ?? state.updatedAt,
+        claimType: "generation",
+        claimId: item.key,
+        nonce: state.workerReceiptNonce,
+      });
       await commitPooledGenerationArtifacts({
         root,
         opened,
@@ -219,8 +183,8 @@ export const recoverCommittingPooledGenerationClaims = async ({
         state,
         progress,
         receiptPaths,
-        staged: { path: stagedPath, snapshot: stagedSnapshot },
-        evidence,
+        staged: { path: recovered.stagedPath, snapshot: recovered.stagedSnapshot },
+        evidence: recovered.evidence,
       });
       completed.add(key);
     } catch (error) {

@@ -27,7 +27,8 @@ test('ImageGen sessions share one project-named Codex workspace with an isolated
     'gallery-worker.md', 'supervisor.md', 'ticket-contract.md', 'worker.md'
   ]);
   assert.deepEqual((await readdir(path.join(skillRoot, 'scripts'))).sort(), [
-    'invoke-worker.ps1', 'ticket-contract.psm1', 'validate-ticket.ps1'
+    'invoke-managed-session.ps1', 'invoke-worker.ps1', 'managed-session-gateway.mjs',
+    'ticket-contract.psm1', 'validate-ticket.ps1'
   ]);
   const marker = JSON.parse(await readFile(path.join(workspace, '.ka-imagegen-project.json'), 'utf8'));
   assert.equal(marker.projectId, 'project-a');

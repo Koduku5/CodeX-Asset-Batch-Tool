@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -101,6 +101,25 @@ test('ticket-bound worker gateway routes ordinary and gallery tickets without ca
     '--slot', '1'
   ]);
 
+  const pooledV3Path = path.join(root, 'ordinary-v3.json');
+  await writeFile(pooledV3Path, JSON.stringify({
+    ...ordinaryTicket(fixture),
+    version: 3,
+    lane: 'generation',
+    dispatcherTitle: '出图调度｜网关项目｜运行中',
+    poolGeneration: 1,
+    controllerKey: 'b'.repeat(32),
+    dispatchAttemptId: 'c'.repeat(32),
+    poolCapacity: 4,
+    workerCount: 1
+  }), 'utf8');
+  const nonPrefixSlot = JSON.parse((await invoke([
+    '-TicketPath', pooledV3Path,
+    '-Slot', '4',
+    '-Action', 'start'
+  ])).stdout);
+  assert.deepEqual(nonPrefixSlot.runtimeArguments.slice(-2), ['--slot', '4']);
+
   const galleryPath = path.join(root, 'gallery.json');
   await writeFile(galleryPath, JSON.stringify({
     ...ordinaryTicket(fixture),
@@ -194,5 +213,62 @@ test('ticket-bound worker gateway rejects invalid slots, action parameters and m
     assert.equal(error.code, 2);
     assert.match(error.stderr, /INVALID_TICKET/u);
     return true;
+  });
+});
+
+test('materialized orchestrator Skill resolves managed sessions from the ticket-bound software runtime', {
+  skip: process.platform !== 'win32'
+}, async (context) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'ka-managed-session-materialized-'));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const projectRoot = path.join(root, 'project');
+  const copiedSkillRoot = path.join(
+    projectRoot,
+    '.ka', 'codex-projects', 'gateway-project', '网关项目',
+    '.agents', 'skills', 'ka-imagegen-orchestrator'
+  );
+  await mkdir(projectRoot, { recursive: true });
+  await cp(
+    path.resolve('skills', '.agents', 'skills', 'ka-imagegen-orchestrator'),
+    copiedSkillRoot,
+    { recursive: true }
+  );
+  const ticketPath = path.join(root, 'execution-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.json');
+  await writeFile(ticketPath, JSON.stringify({
+    version: 3,
+    kind: 'ka-imagegen-orchestrator',
+    lane: 'generation',
+    projectId: 'gateway-project',
+    projectName: '网关项目',
+    dispatcherTitle: '出图调度｜网关项目｜运行中',
+    projectRoot,
+    softwareScriptsRoot: path.resolve('engine', 'scripts'),
+    executionId: `execution-${'b'.repeat(32)}`,
+    concurrency: 4,
+    poolGeneration: 1,
+    controllerKey: 'c'.repeat(32),
+    dispatchAttemptId: 'd'.repeat(32),
+    poolCapacity: 4,
+    workerCount: 1
+  }), 'utf8');
+
+  const result = await execFileAsync(
+    powershell,
+    [
+      '-NoProfile', '-NonInteractive',
+      '-File', path.join(copiedSkillRoot, 'scripts', 'invoke-managed-session.ps1'),
+      '-TicketPath', ticketPath,
+      '-Role', 'controller',
+      '-Action', 'inspect'
+    ],
+    { encoding: 'utf8', windowsHide: true }
+  );
+  assert.deepEqual(JSON.parse(result.stdout), {
+    threadId: null,
+    hostId: null,
+    state: 'idle',
+    activeExecutionIds: [],
+    heartbeatAt: null,
+    updatedAt: null
   });
 });

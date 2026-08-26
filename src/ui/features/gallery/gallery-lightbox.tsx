@@ -5,9 +5,13 @@ import {
   ChevronRight,
   ClipboardCopy,
   ImageOff,
+  ImagePlus,
   LoaderCircle,
+  Link2,
   RefreshCw,
   Sparkles,
+  Trash2,
+  Unlink,
 } from "lucide-react"
 
 import { Badge } from "@/components/ui/badge"
@@ -25,6 +29,7 @@ import {
   GALLERY_BACKEND_LABELS,
   GALLERY_INTEGRITY_LABELS,
   GALLERY_LINEAGE_LABELS,
+  GALLERY_ORIGIN_LABELS,
   GALLERY_PROMPT_SOURCE_LABELS,
   GALLERY_REVIEW_LABELS,
 } from "@/features/gallery/gallery-constants"
@@ -165,6 +170,11 @@ export function GalleryLightbox({
   loadImageDetail,
   onSetCurrent,
   onRevise,
+  onDelete,
+  onImportVersion,
+  onBindExternal,
+  onChooseExternal,
+  onUnbindExternal,
   updatingImageId,
   notify,
 }: {
@@ -183,6 +193,11 @@ export function GalleryLightbox({
   loadImageDetail: (imageId: string) => Promise<GalleryImageDetail | null>
   onSetCurrent: (asset: GalleryAsset, imageId: string) => Promise<boolean>
   onRevise: (asset: GalleryAsset, imageId: string) => void
+  onDelete: (asset: GalleryAsset, imageId: string, scope: "branch" | "asset") => void
+  onImportVersion: (asset: GalleryAsset) => void
+  onBindExternal: (asset: GalleryAsset) => void
+  onChooseExternal: (asset: GalleryAsset) => void
+  onUnbindExternal: (externalAssetId: string) => void
   updatingImageId: string | null
   notify: GalleryNotify
 }) {
@@ -358,7 +373,9 @@ export function GalleryLightbox({
               <section className="space-y-2 text-xs" aria-labelledby="gallery-version-info-heading">
                 <h3 id="gallery-version-info-heading" className="font-semibold">版本信息</h3>
                 <dl className="grid grid-cols-[5rem_minmax(0,1fr)] gap-x-2 gap-y-2 rounded-lg border bg-muted/15 p-3">
-                  <dt className="text-muted-foreground">生成后端</dt><dd>{GALLERY_BACKEND_LABELS[selectedVersion.backend]}</dd>
+                  <dt className="text-muted-foreground">图片来源</dt><dd>{GALLERY_ORIGIN_LABELS[selectedVersion.originKind]}</dd>
+                  <dt className="text-muted-foreground">处理后端</dt><dd>{GALLERY_BACKEND_LABELS[selectedVersion.backend]}</dd>
+                  {selectedVersion.sourceName && <><dt className="text-muted-foreground">原始文件名</dt><dd className="break-all">{selectedVersion.sourceName}</dd></>}
                   <dt className="text-muted-foreground">生成时间</dt><dd>{formatDateTime(selectedVersion.createdAt)}</dd>
                   <dt className="text-muted-foreground">版本状态</dt><dd><VersionBadge version={selectedVersion} /></dd>
                   <dt className="text-muted-foreground">图片完整性</dt><dd>{GALLERY_INTEGRITY_LABELS[selectedVersion.integrityStatus]}</dd>
@@ -372,6 +389,26 @@ export function GalleryLightbox({
               <PromptPanel version={selectedVersion} detail={detail} loading={detailLoading} error={detailError} load={() => void loadImageDetail(selectedVersion.imageId)} notify={notify} />
 
               <div className="grid gap-2">
+                {asset.assetType !== "external" && (
+                  <Button variant="outline" className="w-full" onClick={() => onImportVersion(asset)}>
+                    <ImagePlus />从本地导入版本
+                  </Button>
+                )}
+                {asset.assetType === "external" && (
+                  <Button variant="outline" className="w-full" onClick={() => onBindExternal(asset)}>
+                    <Link2 />绑定项目资产
+                  </Button>
+                )}
+                {asset.assetType !== "external" && (
+                  <Button variant="outline" className="w-full" onClick={() => onChooseExternal(asset)}>
+                    <Link2 />从外部资产中选择
+                  </Button>
+                )}
+                {selectedVersion.binding && selectedVersion.storageAssetId?.startsWith("external-") && (
+                  <Button variant="outline" className="w-full" onClick={() => onUnbindExternal(selectedVersion.storageAssetId!)}>
+                    <Unlink />解除这条外部版本链的绑定
+                  </Button>
+                )}
                 <Button variant="outline" className="w-full" onClick={() => onRevise(asset, selectedVersion.imageId)}>
                   <Sparkles />返修这张
                 </Button>
@@ -381,9 +418,15 @@ export function GalleryLightbox({
                     {selectedVersion.imageId === asset.currentImageId ? "这是图库当前主图" : "设为当前主图"}
                   </Button>
                 )}
+                <Button variant="outline" className="w-full text-destructive hover:text-destructive" onClick={() => onDelete(asset, selectedVersion.imageId, "branch")}>
+                  <Trash2 />删除此版本及其衍生
+                </Button>
+                <Button variant="destructive" className="w-full" onClick={() => onDelete(asset, selectedVersion.imageId, "asset")}>
+                  <Trash2 />删除该资产全部图片
+                </Button>
               </div>
               <p className="text-[10px] leading-relaxed text-muted-foreground">
-                {selectedVersion.outputPurpose === "primary" ? "设置当前主图只改变图库选择，不会替换正式输出文件。" : "衍生结果独立归入对应功能分组，不会替换资产主图。"}
+                {selectedVersion.outputPurpose === "primary" ? "设置当前主图会同步安全的正式输出镜像；历史版本仍保留。" : "衍生结果独立归入对应功能分组，不会替换资产主图。"}
               </p>
             </div>
           </ScrollArea>

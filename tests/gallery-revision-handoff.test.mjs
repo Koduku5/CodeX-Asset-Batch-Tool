@@ -59,19 +59,25 @@ test('gallery revision handoff creates a compact Skill ticket without exposing w
   );
   const ticket = JSON.parse(await readFile(ticketPathFrom(handoff.handoffText), 'utf8'));
   assert.deepEqual(Object.keys(ticket), [
-    'version', 'kind', 'workKind', 'projectId', 'projectName', 'dispatcherTitle',
+    'version', 'kind', 'workKind', 'lane', 'projectId', 'projectName', 'dispatcherTitle',
     'projectRoot', 'softwareScriptsRoot', 'executionId', 'batchId', 'concurrency',
-    'resume'
+    'poolGeneration', 'controllerKey', 'dispatchAttemptId', 'poolCapacity',
+    'workerCount', 'resume'
   ]);
-  assert.equal(ticket.version, 2);
+  assert.equal(ticket.version, 3);
   assert.equal(ticket.kind, 'ka-imagegen-orchestrator');
   assert.equal(ticket.workKind, 'gallery-revision');
   assert.equal(ticket.projectId, PROJECT_ID);
   assert.equal(ticket.projectName, '雾都档案');
-  assert.equal(ticket.dispatcherTitle, '雾都档案返修项目调度会话');
+  assert.equal(ticket.lane, 'gallery-revision');
+  assert.equal(ticket.dispatcherTitle, '返修调度｜雾都档案｜运行中');
   assert.equal(ticket.executionId, `execution-${'a'.repeat(32)}`);
   assert.equal(ticket.batchId, BATCH_ID);
   assert.equal(ticket.concurrency, 3);
+  assert.equal(ticket.poolCapacity, 4);
+  assert.equal(ticket.workerCount, 2);
+  assert.match(ticket.controllerKey, /^[a-f0-9]{32}$/u);
+  assert.match(ticket.dispatchAttemptId, /^[a-f0-9]{32}$/u);
   assert.equal(ticket.resume, false);
 });
 
@@ -118,7 +124,10 @@ test('gallery revision handoff records persistent recovery in the private ticket
 
   assert.deepEqual(calls, [{ projectId: PROJECT_ID, batchId: BATCH_ID }]);
   assert.equal(ticket.workKind, 'gallery-derivation');
-  assert.equal(ticket.dispatcherTitle, '雾都档案衍生项目调度会话');
+  assert.equal(ticket.lane, 'gallery-derivation');
+  assert.equal(ticket.dispatcherTitle, '衍生调度｜雾都档案｜运行中');
   assert.equal(ticket.resume, true);
-  assert.equal(ticket.concurrency, 2);
+  assert.equal(ticket.concurrency, 4);
+  assert.equal(ticket.poolCapacity, 4);
+  assert.equal(ticket.workerCount, 1);
 });

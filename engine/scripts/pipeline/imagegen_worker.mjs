@@ -44,10 +44,31 @@ const parse = (args) => {
   return options;
 };
 
-if (process.argv[3] === "gallery") {
-  const { runGalleryImagegenWorker } = await import("../lib/image-revision/pooled-worker-cli.mjs");
-  await runGalleryImagegenWorker(process.argv.slice(2));
-} else {
-  const result = await runImageGenerationWorkerCommand(parse(process.argv.slice(2)));
-  process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+const publicWorkerErrorCode = (error) => {
+  const explicit = cleanText(error?.code).toUpperCase();
+  if (/^[A-Z][A-Z0-9_]{0,63}$/u.test(explicit)) return explicit;
+  const message = String(error?.message ?? "");
+  if (/(?:claim 已变化|没有可失败的 claim|没有可恢复结果)/u.test(message)) {
+    return "CLAIM_RETIRED";
+  }
+  if (/(?:不属于当前批次|不属于当前队列|槽位 claim 不属于)/u.test(message)) {
+    return "EXECUTION_RETIRED";
+  }
+  if (/(?:提示词证据|ImageGen 返回图片|输出 PNG|定稿 prompt|持久化|提交)/u.test(message)) {
+    return "WORKER_PERSISTENCE_FAILED";
+  }
+  return "WORKER_RUNTIME_FAILED";
+};
+
+try {
+  if (process.argv[3] === "gallery") {
+    const { runGalleryImagegenWorker } = await import("../lib/image-revision/pooled-worker-cli.mjs");
+    await runGalleryImagegenWorker(process.argv.slice(2));
+  } else {
+    const result = await runImageGenerationWorkerCommand(parse(process.argv.slice(2)));
+    process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+  }
+} catch (error) {
+  process.stderr.write(`${publicWorkerErrorCode(error)}\n`);
+  process.exitCode = 2;
 }

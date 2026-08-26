@@ -1,7 +1,7 @@
 import { FileOutput, FolderOpen, RefreshCw } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
-import { GalleryLauncher } from "@/features/gallery/gallery-dialog"
+import { GalleryLauncher } from "@/features/gallery/gallery-launcher"
 import type { GalleryAdapterLike, GalleryNotify } from "@/features/gallery/gallery-types"
 import { cn } from "@/lib/utils"
 

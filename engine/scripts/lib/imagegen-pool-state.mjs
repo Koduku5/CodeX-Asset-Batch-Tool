@@ -27,7 +27,11 @@ export const isImagegenThrottleError = (errorCode) => (
   THROTTLE_ERROR_CODES.has(typeof errorCode === "string" ? errorCode.trim().toUpperCase() : "")
 );
 
-export const normalizeImagegenPoolState = (value, configuredConcurrency) => {
+export const normalizeImagegenPoolState = (
+  value,
+  configuredConcurrency,
+  { preserveEffectiveOnIncrease = false } = {},
+) => {
   if (!validConcurrency(configuredConcurrency)) {
     throw new TypeError("ImageGen 池配置并发必须是 1–4 的整数");
   }
@@ -57,7 +61,9 @@ export const normalizeImagegenPoolState = (value, configuredConcurrency) => {
     throw new Error("ImageGen 池有效并发状态无效");
   }
   const followedConfiguredMaximum = value.effectiveConcurrency === value.configuredConcurrency;
+  const configurationIncreased = configuredConcurrency > value.configuredConcurrency;
   const effectiveConcurrency = followedConfiguredMaximum
+    && !(preserveEffectiveOnIncrease && configurationIncreased)
     ? configuredConcurrency
     : Math.min(value.effectiveConcurrency, configuredConcurrency);
   return {
@@ -68,21 +74,21 @@ export const normalizeImagegenPoolState = (value, configuredConcurrency) => {
   };
 };
 
-export const readImagegenPoolState = async (statePath, configuredConcurrency) => {
+export const readImagegenPoolState = async (statePath, configuredConcurrency, options = undefined) => {
   const stored = await readJsonFile(statePath, {
     fallback: null,
     label: "ImageGen 池有效并发状态",
     retries: 2,
   });
-  return normalizeImagegenPoolState(stored, configuredConcurrency);
+  return normalizeImagegenPoolState(stored, configuredConcurrency, options);
 };
 
-export const reconcileImagegenPoolState = async (statePath, configuredConcurrency) => {
+export const reconcileImagegenPoolState = async (statePath, configuredConcurrency, options = undefined) => {
   const stored = await readJsonFile(statePath, {
     fallback: null,
     label: "ImageGen 池有效并发状态",
   });
-  const state = normalizeImagegenPoolState(stored, configuredConcurrency);
+  const state = normalizeImagegenPoolState(stored, configuredConcurrency, options);
   if (
     stored === null
     || stored.configuredConcurrency !== state.configuredConcurrency
@@ -95,8 +101,8 @@ export const reconcileImagegenPoolState = async (statePath, configuredConcurrenc
   return state;
 };
 
-export const recordImagegenPoolSuccess = async (statePath, configuredConcurrency) => {
-  const state = await readImagegenPoolState(statePath, configuredConcurrency);
+export const recordImagegenPoolSuccess = async (statePath, configuredConcurrency, options = undefined) => {
+  const state = await readImagegenPoolState(statePath, configuredConcurrency, options);
   if (state.effectiveConcurrency >= state.configuredConcurrency) return state;
   const successStreak = state.successStreak + 1;
   const shouldRecover = successStreak >= IMAGEGEN_POOL_RECOVERY_SUCCESSES;
@@ -112,13 +118,21 @@ export const recordImagegenPoolSuccess = async (statePath, configuredConcurrency
   return next;
 };
 
-export const recordImagegenPoolFailure = async (statePath, configuredConcurrency, errorCode) => {
-  const state = await readImagegenPoolState(statePath, configuredConcurrency);
+export const recordImagegenPoolFailure = async (
+  statePath,
+  configuredConcurrency,
+  errorCode,
+  options = undefined,
+) => {
+  const state = await readImagegenPoolState(statePath, configuredConcurrency, options);
   if (!isImagegenThrottleError(errorCode)) return state;
   const now = new Date().toISOString();
   const next = {
     ...state,
-    effectiveConcurrency: Math.max(1, Math.floor(state.effectiveConcurrency / 2)),
+    // Each lane sheds one slot at a time.  This avoids turning a transient
+    // throttle on a four-slot lane into an abrupt 50% capacity loss while
+    // preserving the existing stable-success ramp back to the configured max.
+    effectiveConcurrency: Math.max(1, state.effectiveConcurrency - 1),
     successStreak: 0,
     throttledAt: now,
     updatedAt: now,

@@ -5,10 +5,14 @@ import {
 
 export const IMAGE_ID = /^img-[a-f0-9]{64}$/u;
 export const BATCH_ID = /^rev-batch-[a-f0-9]{32}$/u;
-export const ASSET_TYPES = new Set(['characters', 'creatures', 'extras', 'scenes', 'props']);
+export const ASSET_TYPES = new Set(['characters', 'creatures', 'extras', 'scenes', 'props', 'external']);
 export const DERIVATION_PRESET_ID = /^[a-z][a-z0-9-]{0,63}$/u;
 
 const BACKENDS = new Set(['builtin', 'api', 'imported', 'other']);
+const ORIGIN_KINDS = new Set([
+  'generation', 'revision', 'prompt_redraw', 'derivation',
+  'historical_import', 'external_import', 'other'
+]);
 const PROMPT_SOURCES = new Set(['exact', 'reconstructed', 'unavailable']);
 const REVIEW_STATUSES = new Set(['current', 'pending', 'history']);
 const INTEGRITY_STATUSES = new Set(['available', 'missing', 'corrupt']);
@@ -28,6 +32,8 @@ const REVISION_BATCH_REASONS = new Set([
   'earlier_batch_pending',
   'dispatch_backoff',
   'dispatch_in_flight',
+  'controller_accepting',
+  'controller_active',
   'manual_handoff',
   'worker_active',
   'worker_recovery_required',
@@ -54,7 +60,8 @@ export const createGalleryDtoValidators = ({
       'revisionInstruction', 'reviewStatus', 'width', 'height'
     ], [
       'promptPreview', 'integrityStatus', 'lineageStatus', 'outputPurpose',
-      'derivationPresetId', 'derivationPresetVersion', 'derivationTitle'
+      'derivationPresetId', 'derivationPresetVersion', 'derivationTitle',
+      'originKind', 'sourceName', 'importId', 'storageAssetId', 'storageAssetType', 'binding'
     ])) {
       fail('INVALID_RESPONSE', `${label}字段无效`);
     }
@@ -87,13 +94,43 @@ export const createGalleryDtoValidators = ({
       || (derivationPresetId !== null && derivationTitle === null)) {
       fail('INVALID_RESPONSE', `${label}衍生预设字段不完整`);
     }
+    const backend = enumValue(value.backend, BACKENDS, `${label}.backend`);
+    const originKind = value.originKind === undefined
+      ? backend === 'imported' ? 'historical_import' : 'other'
+      : enumValue(value.originKind, ORIGIN_KINDS, `${label}.originKind`);
+    const sourceName = value.sourceName === undefined || value.sourceName === null
+      ? null
+      : boundedText(value.sourceName, `${label}.sourceName`, { max: 255 });
+    const importId = value.importId === undefined || value.importId === null
+      ? null
+      : responseId(value.importId, `${label}.importId`, /^[a-f0-9]{32}$/u);
+    const storageAssetType = value.storageAssetType === undefined
+      ? null
+      : enumValue(value.storageAssetType, ASSET_TYPES, `${label}.storageAssetType`);
+    const storageAssetId = value.storageAssetId === undefined
+      ? null
+      : boundedText(value.storageAssetId, `${label}.storageAssetId`, { max: 128 });
+    const binding = value.binding === undefined ? null : value.binding;
+    if (binding !== null && (!hasOnlyKeys(binding, ['externalAssetKey', 'boundAt', 'status'])
+      || binding.status !== 'bound'
+      || typeof binding.externalAssetKey !== 'string'
+      || !/^external:external-[a-f0-9]{32}$/u.test(binding.externalAssetKey)
+      || typeof binding.boundAt !== 'string' || !Number.isFinite(Date.parse(binding.boundAt)))) {
+      fail('INVALID_RESPONSE', `${label}.binding无效`);
+    }
     return Object.freeze({
       imageId: responseId(value.imageId, `${label}.imageId`, IMAGE_ID),
       parentImageId: value.parentImageId === null
         ? null
         : responseId(value.parentImageId, `${label}.parentImageId`, IMAGE_ID),
       createdAt,
-      backend: enumValue(value.backend, BACKENDS, `${label}.backend`),
+      backend,
+      originKind,
+      sourceName,
+      importId,
+      storageAssetId,
+      storageAssetType,
+      binding: binding ? Object.freeze({ ...binding }) : null,
       promptSource,
       promptAvailable: value.promptAvailable,
       promptPreview,
@@ -170,7 +207,10 @@ export const createGalleryDtoValidators = ({
     const label = `图库资产 ${index + 1}`;
     if (!hasOnlyKeys(value, [
       'assetId', 'assetName', 'assetType', 'currentImageId', 'pendingReviewCount', 'versions'
-    ], ['versionCount', 'versionGeneration', 'derivationMembers']) || !Array.isArray(value.versions)
+    ], [
+      'versionCount', 'versionGeneration', 'derivationMembers',
+      'storageAssetId', 'storageAssetType', 'binding'
+    ]) || !Array.isArray(value.versions)
       || value.versions.length === 0) {
       fail('INVALID_RESPONSE', `${label}字段无效`);
     }
@@ -215,10 +255,19 @@ export const createGalleryDtoValidators = ({
       || pendingReviewCount < versions.filter((version) => version.reviewStatus === 'pending').length) {
       fail('INVALID_RESPONSE', `${label}版本或待审核数量不一致`);
     }
+    const assetId = boundedText(value.assetId, `${label}.assetId`, { max: 128 });
+    const assetType = enumValue(value.assetType, ASSET_TYPES, `${label}.assetType`);
     return Object.freeze({
-      assetId: boundedText(value.assetId, `${label}.assetId`, { max: 128 }),
+      assetId,
       assetName: boundedText(value.assetName, `${label}.assetName`, { max: 512 }),
-      assetType: enumValue(value.assetType, ASSET_TYPES, `${label}.assetType`),
+      assetType,
+      storageAssetId: value.storageAssetId === undefined
+        ? assetId
+        : boundedText(value.storageAssetId, `${label}.storageAssetId`, { max: 128 }),
+      storageAssetType: value.storageAssetType === undefined
+        ? assetType
+        : enumValue(value.storageAssetType, ASSET_TYPES, `${label}.storageAssetType`),
+      binding: versions.find((version) => version.binding)?.binding ?? null,
       currentImageId,
       pendingReviewCount,
       versionCount,
@@ -316,16 +365,26 @@ export const createGalleryDtoValidators = ({
   };
 
   const validateDerivationPreset = (value, label = '图片衍生预设') => {
-    if (!exactKeys(value, [
+    if (!hasOnlyKeys(value, [
       'id', 'version', 'title', 'assetType', 'sourcePurpose', 'outputPurpose', 'description'
-    ]) || !Number.isSafeInteger(value.version) || value.version < 1) {
+    ], ['acceptedSourceAssetTypes']) || !Number.isSafeInteger(value.version) || value.version < 1) {
       fail('INVALID_RESPONSE', `${label}无效`);
+    }
+    const assetType = enumValue(value.assetType, ASSET_TYPES, `${label}.assetType`);
+    const acceptedSourceAssetTypes = value.acceptedSourceAssetTypes === undefined
+      ? [assetType]
+      : value.acceptedSourceAssetTypes;
+    if (!Array.isArray(acceptedSourceAssetTypes) || !acceptedSourceAssetTypes.length
+      || new Set(acceptedSourceAssetTypes).size !== acceptedSourceAssetTypes.length
+      || acceptedSourceAssetTypes.some((type) => !ASSET_TYPES.has(type))) {
+      fail('INVALID_RESPONSE', `${label}.acceptedSourceAssetTypes无效`);
     }
     return Object.freeze({
       id: responseId(value.id, `${label}.id`, DERIVATION_PRESET_ID),
       version: value.version,
       title: boundedText(value.title, `${label}.title`, { max: 128 }),
-      assetType: enumValue(value.assetType, ASSET_TYPES, `${label}.assetType`),
+      assetType,
+      acceptedSourceAssetTypes: Object.freeze([...acceptedSourceAssetTypes]),
       sourcePurpose: responseId(value.sourcePurpose, `${label}.sourcePurpose`, OUTPUT_PURPOSE_PATTERN),
       outputPurpose: responseId(value.outputPurpose, `${label}.outputPurpose`, OUTPUT_PURPOSE_PATTERN),
       description: boundedText(value.description, `${label}.description`, { max: 1000 })

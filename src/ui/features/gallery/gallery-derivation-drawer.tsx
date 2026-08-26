@@ -44,12 +44,15 @@ export function GalleryDerivationDrawer({
   const [submitting, setSubmitting] = React.useState(false)
   const [error, setError] = React.useState("")
   const requestVersion = React.useRef(0)
+  const submitRequestId = React.useRef("")
   const preset = React.useMemo(
     () => presets.find((item) => item.id === presetId) ?? null,
     [presetId, presets],
   )
   const compatibleAssets = React.useMemo(
-    () => preset ? assets.filter((asset) => asset.assetType === preset.assetType) : [],
+    () => preset ? assets.filter((asset) => (
+      preset.acceptedSourceAssetTypes.includes(asset.assetType)
+    )) : [],
     [assets, preset],
   )
   const ignoredCount = assets.length - compatibleAssets.length
@@ -61,6 +64,7 @@ export function GalleryDerivationDrawer({
     setError("")
     setLoading(false)
     setSubmitting(false)
+    submitRequestId.current = ""
     if (!open || !projectId) return
     const request = requestVersion.current
     setLoading(true)
@@ -83,14 +87,22 @@ export function GalleryDerivationDrawer({
     const request = requestVersion.current
     setSubmitting(true)
     setError("")
+    if (!submitRequestId.current) {
+      const bytes = crypto.getRandomValues(new Uint8Array(16))
+      submitRequestId.current = [...bytes]
+        .map((value) => value.toString(16).padStart(2, "0"))
+        .join("")
+    }
     try {
       const receipt = await adapter.createDerivation({
         projectId,
         imageIds: compatibleAssets.map((asset) => asset.currentImageId),
         presetId: preset.id,
+        requestId: submitRequestId.current,
       })
       if (request !== requestVersion.current) return
       notify(`已为 ${receipt.sourceImageIds.length} 项资产创建“${receipt.preset.title}”批次`)
+      submitRequestId.current = ""
       await onCreated()
       onOpenChange(false)
     } catch (submitError) {

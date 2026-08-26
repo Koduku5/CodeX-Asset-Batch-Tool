@@ -76,7 +76,7 @@ test('gallery UI uses server pages, thumbnails, and generation-bound version his
   assert.match(derivationDrawer, /adapter\.createDerivation/u);
   assert.match(derivationDrawer, /<Select value=\{presetId\}/u);
   assert.match(derivationDrawer, /imageIds: compatibleAssets\.map/u);
-  assert.match(derivationDrawer, /asset\.assetType === preset\.assetType/u);
+  assert.match(derivationDrawer, /preset\.acceptedSourceAssetTypes\.includes\(asset\.assetType\)/u);
   assert.match(derivationDrawer, /top-1\/2 left-0[\s\S]*-translate-y-1\/2/u);
   assert.match(derivationDrawer, /aria-label="[^"]*衍生生成抽屉"/u);
   assert.doesNotMatch(derivationDrawer, /兼容资产缩略图列表|图库已选|<article key=\{asset\.assetId\}/u);
@@ -108,9 +108,10 @@ test('gallery UI uses server pages, thumbnails, and generation-bound version his
 });
 
 test('revision watcher suspends closed idle polling while desktop background owns automatic dispatch', async () => {
-  const [watcher, dialog, coordinator] = await Promise.all([
+  const [watcher, dialog, launcher, coordinator] = await Promise.all([
     source('src/ui/features/gallery/use-gallery-revision-batches.ts'),
     source('src/ui/features/gallery/gallery-dialog.tsx'),
+    source('src/ui/features/gallery/gallery-launcher.tsx'),
     source('desktop/PromptStudio.Desktop/BuiltinGenerationCoordinator.cs')
   ]);
   assert.doesNotMatch(watcher, /const candidate = batches\.find[\s\S]*dispatchBatch\(candidate\)/u);
@@ -128,7 +129,7 @@ test('revision watcher suspends closed idle polling while desktop background own
   assert.match(watcher, /batch\.reason !== "manual_handoff"/u);
   assert.match(watcher, /!handoff\.sessionDispatched/u);
   assert.match(watcher, /返修交接指令已复制/u);
-  assert.match(dialog, /void revisions\.refresh\(\)[\s\S]{0,80}setOpen\(true\)/u);
+  assert.match(launcher, /void revisions\.refresh\(\)[\s\S]{0,80}setOpen\(true\)/u);
   assert.match(dialog, /batch\.reason === "manual_handoff"/u);
   assert.match(dialog, /<RefreshCw \/>重新派发/u);
   assert.doesNotMatch(dialog, /<GalleryRevisionBatches/u);
@@ -146,4 +147,37 @@ test('gallery adapter keeps transport separate from response DTO validation', as
   assert.match(dto, /const validateVersion =/u);
   assert.match(dto, /const validateAsset =/u);
   assert.match(dto, /createGalleryPageValidators/u);
+});
+
+test('gallery import UI always exposes external imports and pages all formal asset categories', async () => {
+  const dialog = await source('src/ui/features/gallery/gallery-import-dialog.tsx');
+  const galleryDialog = await source('src/ui/features/gallery/gallery-dialog.tsx');
+  assert.match(dialog, /导入为外部资产/u);
+  assert.match(dialog, /绑定项目资产/u);
+  assert.match(dialog, /GALLERY_ASSET_TYPES\.filter/u);
+  assert.match(dialog, /assetType: targetType === "all" \? null : targetType/u);
+  assert.match(dialog, /setNextTargetOffset\(result\.page\.nextOffset\)/u);
+  assert.match(dialog, /加载更多绑定资产/u);
+  assert.match(dialog, /GALLERY_ASSET_LABELS\[target\.assetType\]/u);
+  assert.match(dialog, /继续衍生生成/u);
+  assert.match(galleryDialog, /pendingDerivationImageIds/u);
+  assert.match(galleryDialog, /onContinueDerivation/u);
+  assert.match(galleryDialog, /setDerivationVisibility\(true\)/u);
+});
+
+test('gallery header and recycle bin use non-overlapping Radix dialog layout', async () => {
+  const [dialog, trash] = await Promise.all([
+    source('src/ui/features/gallery/gallery-dialog.tsx'),
+    source('src/ui/features/gallery/gallery-trash-drawer.tsx')
+  ]);
+  assert.match(dialog, /showCloseButton=\{false\}/u);
+  assert.match(dialog, /w-full max-w-full shrink-0 flex-wrap/u);
+  assert.match(dialog, /<DialogClose asChild>[\s\S]*aria-label="关闭项目图库"/u);
+  assert.doesNotMatch(dialog, /absolute[^\n]*关闭项目图库/u);
+  assert.match(trash, /<Dialog open=\{open\} onOpenChange=\{onOpenChange\}>/u);
+  assert.match(trash, /onCloseAutoFocus/u);
+  assert.match(trash, /returnFocusRef\.current\.focus\(\)/u);
+  assert.match(trash, /flex flex-col items-stretch[\s\S]*sm:flex-row/u);
+  assert.match(trash, /flex flex-wrap gap-2 sm:justify-end/u);
+  assert.doesNotMatch(trash, /role="dialog"/u);
 });

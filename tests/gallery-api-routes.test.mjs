@@ -20,6 +20,8 @@ import { GalleryServiceError } from '../src/server/gallery/errors.mjs';
 const PROJECT_ID = 'project-a';
 const IMAGE_ID = `img-${'a'.repeat(64)}`;
 const BATCH_ID = `rev-batch-${'b'.repeat(32)}`;
+const EXTERNAL_ASSET_ID = `external-${'c'.repeat(32)}`;
+const DELETION_ID = `gallery-delete-${'d'.repeat(32)}`;
 
 const createRequest = ({ method = 'GET', body = null, headers = {}, url = undefined } = {}) => {
   const encoded = body === null
@@ -162,6 +164,87 @@ test('gallery revision reference upload is isolated from ordinary gallery and Pr
   assert.equal(jsonBody(response).data.referenceId, referenceId);
   assert.equal(calls[0].projectId, PROJECT_ID);
   assert.equal(calls[0].filename, 'supplement.png');
+});
+
+test('gallery import, binding, deletion and project trash routes preserve their binary and mutation contracts', async () => {
+  const calls = [];
+  const admissions = [];
+  const services = {
+    projectExecutionCoordinator: {
+      withGalleryMutationAdmission: async (projectId, operation) => {
+        admissions.push(projectId);
+        return operation();
+      }
+    },
+    galleryImportService: {
+      listImportTargets: async (input) => {
+        calls.push(['targets', input]);
+        return { version: 1, catalogStatus: 'none', targets: [], page: { offset: 0, limit: 50, total: 0, nextOffset: null } };
+      },
+      importImage: async (input) => {
+        calls.push(['import', { ...input, stream: 'request-stream' }]);
+        for await (const _chunk of input.stream) { /* consume upload */ }
+        return { version: 1, projectId: PROJECT_ID, imageId: IMAGE_ID, importId: 'e'.repeat(32) };
+      },
+      bindExternalAsset: async (input) => { calls.push(['bind', input]); return { version: 1 }; },
+      unbindExternalAsset: async (input) => { calls.push(['unbind', input]); return { version: 1 }; }
+    },
+    galleryService: {
+      deleteImages: async (input) => { calls.push(['delete', input]); return { version: 1, deletionId: DELETION_ID }; },
+      listTrash: async (input) => { calls.push(['trash', input]); return { version: 1, projectId: PROJECT_ID, entries: [] }; },
+      restoreTrash: async (input) => { calls.push(['restore', input]); return { version: 1, deletionId: DELETION_ID }; },
+      permanentlyDeleteTrash: async (input) => { calls.push(['purge', input]); return { version: 1, deletionId: DELETION_ID }; }
+    }
+  };
+  const handler = createHandler();
+
+  const targets = createResponse();
+  await handler(createRequest({ url: `/api/projects/${PROJECT_ID}/gallery/import-targets?query=abc&limit=20` }),
+    targets, `/api/projects/${PROJECT_ID}/gallery/import-targets`, services);
+  assert.equal(targets.result.status, 200);
+
+  const imported = createResponse();
+  await handler(createRequest({
+    method: 'PUT', body: 'png-bytes',
+    headers: {
+      'content-type': 'application/octet-stream',
+      'content-length': '9',
+      'x-ka-filename': encodeURIComponent('外部图.png'),
+      'x-ka-import-id': 'e'.repeat(32),
+      'x-ka-import-mode': 'bound',
+      'x-ka-target-asset-type': 'characters',
+      'x-ka-target-asset-id': 'CHR-001-S07'
+    }
+  }), imported, `/api/projects/${PROJECT_ID}/gallery/imports`, services);
+  assert.equal(imported.result.status, 201);
+
+  const binding = createResponse();
+  await handler(createRequest({ method: 'PUT', body: {
+    targetAssetType: 'characters', targetAssetId: 'CHR-001-S07'
+  } }), binding, `/api/projects/${PROJECT_ID}/gallery/external-assets/${EXTERNAL_ASSET_ID}/binding`, services);
+  const unbinding = createResponse();
+  await handler(createRequest({ method: 'DELETE' }), unbinding,
+    `/api/projects/${PROJECT_ID}/gallery/external-assets/${EXTERNAL_ASSET_ID}/binding`, services);
+
+  const deleted = createResponse();
+  await handler(createRequest({ method: 'POST', body: { imageId: IMAGE_ID, scope: 'branch' } }),
+    deleted, `/api/projects/${PROJECT_ID}/gallery/deletions`, services);
+  const trash = createResponse();
+  await handler(createRequest(), trash, `/api/projects/${PROJECT_ID}/gallery/trash`, services);
+  const restored = createResponse();
+  await handler(createRequest({ method: 'POST' }), restored,
+    `/api/projects/${PROJECT_ID}/gallery/trash/${DELETION_ID}/restore`, services);
+  const purged = createResponse();
+  await handler(createRequest({ method: 'DELETE' }), purged,
+    `/api/projects/${PROJECT_ID}/gallery/trash/${DELETION_ID}`, services);
+
+  assert.deepEqual(calls.map(([kind]) => kind), [
+    'targets', 'import', 'bind', 'unbind', 'delete', 'trash', 'restore', 'purge'
+  ]);
+  assert.deepEqual(calls[0][1], { projectId: PROJECT_ID, limit: '20', query: 'abc' });
+  assert.equal(calls[1][1].filename, '外部图.png');
+  assert.equal(calls[1][1].targetAssetId, 'CHR-001-S07');
+  assert.deepEqual(admissions, [PROJECT_ID, PROJECT_ID, PROJECT_ID, PROJECT_ID]);
 });
 
 test('gallery API dispatches list, on-demand prompt detail, current selection, and revision creation', async () => {
@@ -313,7 +396,8 @@ test('gallery API dispatches list, on-demand prompt detail, current selection, a
       ['derivation', {
         projectId: PROJECT_ID,
         imageIds: [IMAGE_ID],
-        presetId: 'character-turnaround'
+        presetId: 'character-turnaround',
+        requestId: null
       }]
   ]);
 });

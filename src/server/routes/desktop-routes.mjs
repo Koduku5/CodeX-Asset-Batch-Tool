@@ -284,10 +284,38 @@ export function createDesktopRouteHandler(context) {
         data: {
           projectId,
           batchId,
+          lane: handoff.lane,
+          dispatchAttemptId: handoff.dispatchAttemptId,
           handoffText: handoff.handoffText,
           workingDirectory: handoff.workingDirectory
         }
       });
+      return;
+    }
+
+    const galleryDispatchReceiptMatch = pathname.match(
+      /^\/desktop\/projects\/([^/]+)\/gallery-revisions\/(rev-batch-[a-f0-9]{32})\/dispatch-receipt$/u
+    );
+    if (galleryDispatchReceiptMatch) {
+      requireMethod(request, 'POST');
+      requireNativeDesktopCapability(request, security);
+      if (!services.galleryRevisionSupervisor) {
+        throw new HttpError(503, 'GALLERY_REVISION_SUPERVISOR_UNAVAILABLE', '图库任务后台协调器尚未启用');
+      }
+      const input = exactRequestKeys(await readJsonBody(request), [
+        'lane', 'dispatchAttemptId', 'sessionDispatched', 'controllerAccepted', 'dispatchMode'
+      ], '图库派发回执');
+      const [, projectId, batchId] = galleryDispatchReceiptMatch;
+      try {
+        const status = await services.galleryRevisionSupervisor.recordDispatchReceipt({
+          projectId,
+          batchId,
+          ...input
+        });
+        sendJson(response, 200, { ok: true, data: status });
+      } catch (error) {
+        throw serviceHttpError(error);
+      }
       return;
     }
 

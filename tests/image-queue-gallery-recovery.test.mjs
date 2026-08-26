@@ -128,3 +128,44 @@ test("ignores an invalid immutable receipt without failing queue reconstruction"
   assert.equal(recovered.skippedInvalidReceipts, 1);
   assert.deepEqual(recovered.recoveredKeys, [fixture.item.key]);
 });
+
+test("a receipt in the project gallery trash never restores incremental completion", async (t) => {
+  const fixture = await makeFixture(t);
+  const paths = getImageRevisionPaths(fixture.skillRoot);
+  await fs.writeFile(path.join(paths.galleryRoot, "trash-state.v1.json"), `${JSON.stringify({
+    version: 1,
+    updatedAt: "2026-08-25T00:00:00.000Z",
+    entries: [{
+      deletionId: `gallery-delete-${"a".repeat(32)}`,
+      scope: "branch",
+      imageIds: [fixture.receipt.imageId],
+      assetKey: fixture.receipt.asset.key,
+      assetId: fixture.receipt.asset.id,
+      assetName: fixture.receipt.asset.name,
+      assetType: fixture.receipt.asset.type,
+      previousCurrentImageId: fixture.receipt.imageId,
+      deletedAt: "2026-08-25T00:00:00.000Z",
+      purgeAt: "2026-09-01T00:00:00.000Z",
+    }],
+  }, null, 2)}\n`, "utf8");
+
+  const recovered = await recoverCompletedBuiltinProgressFromGallery({
+    skillRoot: fixture.skillRoot,
+    items: [fixture.item],
+    progressItems: {
+      [fixture.item.key]: {
+        status: "completed",
+        backend: "builtin",
+        outputPath: fixture.item.outputPath,
+        inputFingerprint: fixture.item.inputFingerprint,
+        assetFingerprint: fixture.item.assetFingerprint,
+        builtinPromptFingerprint: fixture.item.builtinRequest.promptFingerprint,
+        attemptLedger: {},
+      },
+    },
+  });
+
+  assert.deepEqual(recovered.recoveredKeys, []);
+  assert.deepEqual(recovered.invalidatedKeys, [fixture.item.key]);
+  assert.equal(recovered.items[fixture.item.key].status, undefined);
+});

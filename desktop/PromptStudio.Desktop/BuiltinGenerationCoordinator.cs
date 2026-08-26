@@ -1,4 +1,5 @@
 using System.IO;
+using System.Net;
 using System.Net.Http;
 using System.Text;
 using System.Text.Json;
@@ -16,6 +17,7 @@ internal sealed partial class BuiltinGenerationCoordinator : IDisposable
 
     private readonly DesktopSidecar _sidecar;
     private readonly CancellationTokenSource _lifetime;
+    private readonly GalleryDispatchReceiptOutbox _galleryReceiptOutbox = new();
     private Task? _loop;
     private int _disposed;
 
@@ -37,15 +39,20 @@ internal sealed partial class BuiltinGenerationCoordinator : IDisposable
         {
             try
             {
+                var galleryReceiptsFlushed = await FlushGalleryDispatchReceiptsAsync(cancellationToken)
+                    .ConfigureAwait(false);
                 foreach (var action in await ReadPendingActionsAsync(cancellationToken).ConfigureAwait(false))
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     await DispatchAsync(action, cancellationToken).ConfigureAwait(false);
                 }
-                foreach (var action in await ReadGalleryPendingActionsAsync(cancellationToken).ConfigureAwait(false))
+                if (galleryReceiptsFlushed)
                 {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    await DispatchGalleryAsync(action, cancellationToken).ConfigureAwait(false);
+                    foreach (var action in await ReadGalleryPendingActionsAsync(cancellationToken).ConfigureAwait(false))
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        await DispatchGalleryAsync(action, cancellationToken).ConfigureAwait(false);
+                    }
                 }
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -98,17 +105,20 @@ internal sealed partial class BuiltinGenerationCoordinator : IDisposable
                 || !item.TryGetProperty("projectId", out var projectValue)
                 || !item.TryGetProperty("batchId", out var batchValue)
                 || !item.TryGetProperty("kind", out var kindValue)
+                || !item.TryGetProperty("lane", out var laneValue)
                 || !item.TryGetProperty("action", out var actionValue))
                 continue;
             var projectId = projectValue.GetString() ?? string.Empty;
             var batchId = batchValue.GetString() ?? string.Empty;
             var kind = kindValue.GetString() ?? string.Empty;
+            var lane = laneValue.GetString() ?? string.Empty;
             if (!ProjectIdPattern().IsMatch(projectId)
                 || !GalleryRevisionBatchIdPattern().IsMatch(batchId)
                 || kind is not ("derivation" or "revision" or "prompt_redraw")
+                || lane != (kind == "derivation" ? "gallery-derivation" : "gallery-revision")
                 || actionValue.GetString() != "dispatch")
                 continue;
-            result.Add(new GalleryPendingAction(projectId, batchId));
+            result.Add(new GalleryPendingAction(projectId, batchId, lane));
         }
         return result;
     }
@@ -243,15 +253,72 @@ internal sealed partial class BuiltinGenerationCoordinator : IDisposable
                 CodexDesktopTaskDispatcher.AutomaticDispatchMode);
         }
 
-        if (result.SessionDispatched) return;
-        await GalleryManualHandoff.CopyAsync(dispatch.HandoffText).ConfigureAwait(false);
-        using var fallback = _sidecar.CreateNativeRequest(
+        var dispatchMode = result.SessionDispatched
+            ? CodexDesktopTaskDispatcher.AutomaticDispatchMode
+            : "clipboard-fallback";
+        if (!result.SessionDispatched)
+            await GalleryManualHandoff.CopyAsync(dispatch.HandoffText).ConfigureAwait(false);
+        await _galleryReceiptOutbox.AddAsync(new PendingGalleryDispatchReceipt(
+            action.ProjectId,
+            action.BatchId,
+            action.Lane,
+            dispatch.AttemptId,
+            result.SessionDispatched,
+            dispatchMode), cancellationToken).ConfigureAwait(false);
+        if (!await FlushGalleryDispatchReceiptsAsync(cancellationToken).ConfigureAwait(false))
+            throw new HttpRequestException("图库派发回执暂时无法登记，已保留等待重试。");
+    }
+
+    private async Task<bool> FlushGalleryDispatchReceiptsAsync(CancellationToken cancellationToken)
+    {
+        var pending = await _galleryReceiptOutbox.ReadAsync(cancellationToken).ConfigureAwait(false);
+        foreach (var receipt in pending)
+        {
+            var result = await TrySendGalleryDispatchReceiptAsync(receipt, cancellationToken)
+                .ConfigureAwait(false);
+            if (result == ReceiptDeliveryResult.Retry) return false;
+            await _galleryReceiptOutbox.RemoveAsync(receipt.DispatchAttemptId, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        return true;
+    }
+
+    private async Task<ReceiptDeliveryResult> TrySendGalleryDispatchReceiptAsync(
+        PendingGalleryDispatchReceipt pending,
+        CancellationToken cancellationToken)
+    {
+        using var receipt = _sidecar.CreateNativeRequest(
             HttpMethod.Post,
-            $"/desktop/projects/{Uri.EscapeDataString(action.ProjectId)}/gallery-revisions/{Uri.EscapeDataString(action.BatchId)}/dispatch-fallback");
-        using var fallbackResponse = await _sidecar.HttpClient.SendAsync(
-            fallback,
-            HttpCompletionOption.ResponseHeadersRead,
-            cancellationToken).ConfigureAwait(false);
+            $"/desktop/projects/{Uri.EscapeDataString(pending.ProjectId)}/gallery-revisions/{Uri.EscapeDataString(pending.BatchId)}/dispatch-receipt");
+        receipt.Content = JsonContent(new
+        {
+            lane = pending.Lane,
+            dispatchAttemptId = pending.DispatchAttemptId,
+            sessionDispatched = pending.SessionDispatched,
+            controllerAccepted = false,
+            dispatchMode = pending.DispatchMode
+        });
+        try
+        {
+            using var response = await _sidecar.HttpClient.SendAsync(
+                receipt,
+                HttpCompletionOption.ResponseHeadersRead,
+                cancellationToken).ConfigureAwait(false);
+            if (response.IsSuccessStatusCode) return ReceiptDeliveryResult.Accepted;
+            if (response.StatusCode is HttpStatusCode.BadRequest
+                or HttpStatusCode.NotFound
+                or HttpStatusCode.Conflict)
+                return ReceiptDeliveryResult.Terminal;
+            return ReceiptDeliveryResult.Retry;
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return ReceiptDeliveryResult.Retry;
+        }
+        catch (HttpRequestException)
+        {
+            return ReceiptDeliveryResult.Retry;
+        }
     }
 
     private static bool TryReadDispatch(
@@ -301,19 +368,24 @@ internal sealed partial class BuiltinGenerationCoordinator : IDisposable
             || projectValue.GetString() != action.ProjectId
             || !data.TryGetProperty("batchId", out var batchValue)
             || batchValue.GetString() != action.BatchId
+            || !data.TryGetProperty("lane", out var laneValue)
+            || laneValue.GetString() != action.Lane
+            || !data.TryGetProperty("dispatchAttemptId", out var attemptValue)
             || !data.TryGetProperty("handoffText", out var handoffValue)
             || !data.TryGetProperty("workingDirectory", out var directoryValue))
             return false;
+        var attemptId = attemptValue.GetString() ?? string.Empty;
         var handoffText = handoffValue.GetString() ?? string.Empty;
         var workingDirectory = directoryValue.GetString() ?? string.Empty;
-        if (handoffText.Length is < 1 or > 256 * 1024
+        if (!GalleryDispatchIdPattern().IsMatch(attemptId)
+            || handoffText.Length is < 1 or > 256 * 1024
             || handoffText.IndexOf('\0') >= 0
             || workingDirectory.Length is < 1 or > 32767
             || workingDirectory.IndexOf('\0') >= 0
             || !Path.IsPathFullyQualified(workingDirectory)
             || !Directory.Exists(workingDirectory))
             return false;
-        dispatch = new GalleryPreparedDispatch(handoffText, workingDirectory);
+        dispatch = new GalleryPreparedDispatch(attemptId, handoffText, workingDirectory);
         return true;
     }
 
@@ -341,8 +413,9 @@ internal sealed partial class BuiltinGenerationCoordinator : IDisposable
 
     private sealed record PendingAction(string ProjectId, string RunId);
     private sealed record PreparedDispatch(string AttemptId, string HandoffText, string WorkingDirectory);
-    private sealed record GalleryPendingAction(string ProjectId, string BatchId);
-    private sealed record GalleryPreparedDispatch(string HandoffText, string WorkingDirectory);
+    private sealed record GalleryPendingAction(string ProjectId, string BatchId, string Lane);
+    private sealed record GalleryPreparedDispatch(string AttemptId, string HandoffText, string WorkingDirectory);
+    private enum ReceiptDeliveryResult { Accepted, Retry, Terminal }
 
     [GeneratedRegex("^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$", RegexOptions.CultureInvariant)]
     private static partial Regex ProjectIdPattern();
@@ -355,4 +428,7 @@ internal sealed partial class BuiltinGenerationCoordinator : IDisposable
 
     [GeneratedRegex("^rev-batch-[a-f0-9]{32}$", RegexOptions.CultureInvariant)]
     private static partial Regex GalleryRevisionBatchIdPattern();
+
+    [GeneratedRegex("^[a-f0-9]{32}$", RegexOptions.CultureInvariant)]
+    private static partial Regex GalleryDispatchIdPattern();
 }

@@ -673,7 +673,7 @@ test('missing session evidence retries on the original claim and is requeued wit
   });
   while (f.stats().recoveries < 1) await new Promise((resolve) => setImmediate(resolve));
   let expectedRecoveries = 1;
-  for (const delay of [2_000, 5_000, 10_000, 20_000, 30_000, 60_000, 90_000]) {
+  for (const delay of [2_000, 5_000, 10_000, 20_000, 30_000, 60_000, 90_000, 90_000]) {
     f.advance(delay);
     await f.supervisor.getStatus({ projectId: 'project-a' });
     expectedRecoveries += 1;
@@ -682,9 +682,9 @@ test('missing session evidence retries on the original claim and is requeued wit
     }
   }
   const status = await f.supervisor.getStatus({ projectId: 'project-a' });
-  assert.equal(expireFlags.length, 8);
-  assert.equal(expireFlags.slice(0, 7).every((value) => value === false), true);
-  assert.equal(expireFlags[7], true);
+  assert.equal(expireFlags.length, 9);
+  assert.equal(expireFlags.slice(0, 8).every((value) => value === false), true);
+  assert.equal(expireFlags[8], true);
   assert.equal(status.phase, 'queue-ready');
   assert.equal(status.recovery.state, 'retry_queued');
   assert.equal(status.recovery.retryQueued, 1);

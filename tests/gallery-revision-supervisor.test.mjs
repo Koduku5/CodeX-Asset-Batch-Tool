@@ -10,6 +10,7 @@ import {
 } from '../src/server/gallery-revision-supervisor.mjs';
 import { HttpError, serviceHttpError } from '../src/server/server-http.mjs';
 import { getImageRevisionPaths } from '../engine/scripts/lib/image-revision/paths.mjs';
+import { updateManagedImagegenSession } from '../engine/scripts/lib/managed-imagegen-sessions.mjs';
 
 const PROJECT_ID = 'project-a';
 const BATCH_A = `rev-batch-${'a'.repeat(32)}`;
@@ -108,7 +109,7 @@ const fixture = async (t, { twoBatches = false } = {}) => {
     maxConcurrentQueueReads: 0,
     queueReadDelayMs: 0
   };
-  const create = () => createGalleryRevisionSupervisor({
+  const create = (overrides = {}) => createGalleryRevisionSupervisor({
     resolveProjectRoot: async () => root,
     scanProjects: async () => [{ metadata: { projectId: PROJECT_ID }, rootPath: root }],
     readQueue: async () => {
@@ -147,10 +148,49 @@ const fixture = async (t, { twoBatches = false } = {}) => {
     dispatchLeaseMs: 1_000,
     activeRedispatchMs: 1_000,
     retryBaseMs: 200,
-    maxDispatchAttempts: 2
+    maxDispatchAttempts: 2,
+    ...overrides
   });
   return { root, state, first, second, create };
 };
+
+test('revision supervisor completes project layout preparation before opening revision storage', async (t) => {
+  const { create } = await fixture(t);
+  const events = [];
+  const supervisor = create({
+    migrateProjectLayout: async () => {
+      events.push('migrate');
+      return { deferred: false };
+    },
+    readQueue: async () => {
+      events.push('queue');
+      return { items: [queueItem()] };
+    }
+  });
+
+  await supervisor.listBatches({ projectId: PROJECT_ID });
+  assert.deepEqual(events.slice(0, 2), ['migrate', 'queue']);
+});
+
+test('revision supervisor does not create or lock revision paths while layout migration is deferred', async (t) => {
+  const { create } = await fixture(t);
+  let queueRead = false;
+  const supervisor = create({
+    migrateProjectLayout: async () => ({ deferred: true }),
+    readQueue: async () => {
+      queueRead = true;
+      return { items: [] };
+    }
+  });
+
+  await assert.rejects(
+    supervisor.listBatches({ projectId: PROJECT_ID }),
+    (error) => error instanceof GalleryRevisionSupervisorError
+      && error.code === 'REVISION_PROJECT_BUSY'
+      && error.status === 409
+  );
+  assert.equal(queueRead, false);
+});
 
 test('revision supervisor persists queued, dispatched, active, and review phases across restart', async (t) => {
   const { state, first, create } = await fixture(t);
@@ -197,10 +237,109 @@ test('desktop pending actions expose queued gallery work without a mounted React
     projectId: PROJECT_ID,
     batchId: BATCH_A,
     kind: 'revision',
+    lane: 'gallery-revision',
     action: 'dispatch'
   });
   await supervisor.beginDispatch({ projectId: PROJECT_ID, batchId: BATCH_A });
   assert.deepEqual(await supervisor.listPendingActions(), []);
+});
+
+test('desktop pending actions elect one oldest batch from each Gallery lane', async (t) => {
+  const { second, create } = await fixture(t, { twoBatches: true });
+  second.operation = 'derivation';
+  second.presetSnapshot = { id: 'character-turnaround', version: 2, title: '角色三视图' };
+  assert.deepEqual(await create().listPendingActions(), [{
+    projectId: PROJECT_ID,
+    batchId: BATCH_A,
+    kind: 'revision',
+    lane: 'gallery-revision',
+    action: 'dispatch'
+  }, {
+    projectId: PROJECT_ID,
+    batchId: BATCH_B,
+    kind: 'derivation',
+    lane: 'gallery-derivation',
+    action: 'dispatch'
+  }]);
+});
+
+test('desktop dispatch receipt is attempt-bound, idempotent, and records controller acceptance', async (t) => {
+  const { create } = await fixture(t);
+  const supervisor = create();
+  const dispatched = await supervisor.beginDispatch({ projectId: PROJECT_ID, batchId: BATCH_A });
+  assert.match(dispatched.dispatchAttemptId, /^[a-f0-9]{32}$/u);
+  const receipt = {
+    projectId: PROJECT_ID,
+    batchId: BATCH_A,
+    lane: 'gallery-revision',
+    dispatchAttemptId: dispatched.dispatchAttemptId,
+    sessionDispatched: true,
+    controllerAccepted: true,
+    dispatchMode: 'codex-desktop-task'
+  };
+  const accepted = await supervisor.recordDispatchReceipt(receipt);
+  assert.equal(accepted.dispatchState, 'controller_active');
+  assert.equal((await supervisor.recordDispatchReceipt(receipt)).dispatchState, 'controller_active');
+  await assert.rejects(
+    supervisor.recordDispatchReceipt({ ...receipt, sessionDispatched: false }),
+    (error) => error instanceof GalleryRevisionSupervisorError
+      && error.code === 'GALLERY_DISPATCH_RECEIPT_CONFLICT'
+  );
+});
+
+test('desktop dispatch receipt retains a bounded controller acceptance lease', async (t) => {
+  const { state, create } = await fixture(t);
+  const supervisor = create();
+  const dispatched = await supervisor.beginDispatch({ projectId: PROJECT_ID, batchId: BATCH_A });
+  const accepting = await supervisor.recordDispatchReceipt({
+    projectId: PROJECT_ID,
+    batchId: BATCH_A,
+    lane: 'gallery-revision',
+    dispatchAttemptId: dispatched.dispatchAttemptId,
+    sessionDispatched: true,
+    controllerAccepted: false,
+    dispatchMode: 'codex-desktop-task'
+  });
+  assert.equal(accepting.reason, 'controller_accepting');
+
+  state.now = new Date('2026-08-09T00:00:11.100Z');
+  const backoff = await supervisor.getBatch({ projectId: PROJECT_ID, batchId: BATCH_A });
+  assert.equal(backoff.reason, 'dispatch_backoff');
+  assert.equal(backoff.dispatchState, 'dispatch_backoff');
+
+  state.now = new Date('2026-08-09T00:00:11.400Z');
+  const queued = await supervisor.getBatch({ projectId: PROJECT_ID, batchId: BATCH_A });
+  assert.equal(queued.status, 'queued');
+  assert.equal(queued.dispatchState, 'queued');
+  assert.equal(queued.canDispatch, true);
+});
+
+test('fresh legacy workers remain active when another lane has v3 managed sessions', async (t) => {
+  const { root, state, first, create } = await fixture(t);
+  const legacyExecution = `execution-${'c'.repeat(32)}`;
+  state.progress.items[first.imageId] = progressState(first, 'generating', {
+    backend: 'builtin',
+    workerExecutionId: legacyExecution,
+    workerSlot: 1,
+    updatedAt: '2026-08-09T00:00:09.500Z'
+  });
+  await updateManagedImagegenSession({
+    projectRoot: root,
+    projectId: PROJECT_ID,
+    lane: 'generation',
+    poolGeneration: 1,
+    role: 'controller',
+    action: 'register',
+    threadId: 'thread-v3-generation',
+    hostId: 'host-v3-generation',
+    executionId: `execution-${'d'.repeat(32)}`,
+    state: 'running'
+  });
+
+  const status = await create().getBatch({ projectId: PROJECT_ID, batchId: BATCH_A });
+  assert.equal(status.status, 'active');
+  assert.equal(status.reason, 'worker_active');
+  assert.equal(status.canRedispatch, false);
 });
 
 test('clipboard fallback persists as a manual handoff without automatic redispatch', async (t) => {
@@ -352,16 +491,70 @@ test('derivation dispatch bypasses ordinary generation occupancy through its ded
   state.projectBusy = true;
   const supervisor = create();
 
+  state.lock = {
+    protocolVersion: 2,
+    leaseMode: 'durable',
+    kind: 'image_generation_batch',
+    key: 'api-batch'
+  };
+  const blocked = await supervisor.getBatch({ projectId: PROJECT_ID, batchId: BATCH_A });
+  assert.equal(blocked.status, 'waiting_idle');
+  assert.equal(blocked.reason, 'pipeline_locked');
+  assert.equal(blocked.canDispatch, false);
+
+  state.lock = {
+    protocolVersion: 2,
+    leaseMode: 'durable',
+    kind: 'image_generation',
+    key: '角色:CHAR-001-EP1'
+  };
   const queued = await supervisor.getBatch({ projectId: PROJECT_ID, batchId: BATCH_A });
   assert.equal(queued.kind, 'derivation');
   assert.equal(queued.status, 'queued');
   assert.equal(queued.canDispatch, true);
-  assert.equal(queued.concurrency.configured, 2);
+  assert.equal(queued.concurrency.configured, 4);
+  assert.deepEqual(await supervisor.listPendingActions(), [{
+    projectId: PROJECT_ID,
+    batchId: BATCH_A,
+    kind: 'derivation',
+    lane: 'gallery-derivation',
+    action: 'dispatch'
+  }]);
 
   const dispatched = await supervisor.beginDispatch({ projectId: PROJECT_ID, batchId: BATCH_A });
   assert.equal(dispatched.status, 'dispatched');
   assert.equal(state.derivationAdmissionCalls, 1);
   assert.equal(state.idleCalls, 0);
+});
+
+test('derivation dispatch does not treat its own admission guard as project occupancy', async (t) => {
+  const { state, first, create } = await fixture(t);
+  first.operation = 'derivation';
+  first.presetSnapshot = { id: 'character-turnaround', version: 2, title: '角色三视图' };
+  const supervisor = create({
+    withDerivationAdmission: async (_projectId, operation) => {
+      state.derivationAdmissionCalls += 1;
+      const previousBusy = state.projectBusy;
+      const previousAllowed = state.derivationAllowed;
+      state.projectBusy = true;
+      state.derivationAllowed = false;
+      try {
+        return await operation();
+      } finally {
+        state.projectBusy = previousBusy;
+        state.derivationAllowed = previousAllowed;
+      }
+    }
+  });
+
+  const queued = await supervisor.getBatch({ projectId: PROJECT_ID, batchId: BATCH_A });
+  assert.equal(queued.status, 'queued');
+  assert.equal(queued.canDispatch, true);
+
+  const dispatched = await supervisor.beginDispatch({ projectId: PROJECT_ID, batchId: BATCH_A });
+  assert.equal(dispatched.status, 'dispatched');
+  assert.equal(dispatched.reason, 'dispatch_in_flight');
+  assert.equal(state.derivationAdmissionCalls, 1);
 });
 
 test('revision supervisor serializes concurrent status reads and ignores dead transient owners', async (t) => {

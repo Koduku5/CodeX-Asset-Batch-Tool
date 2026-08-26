@@ -174,6 +174,16 @@ export function useGallery({
     setSelectedImageIds(new Set())
   }, [])
 
+  const showOnlyType = React.useCallback((assetType: GalleryAssetType) => {
+    setQuery("")
+    setEnabledTypes(new Set([assetType]))
+  }, [])
+
+  const selectImages = React.useCallback((imageIds: readonly string[]) => {
+    selectionAnchorImageId.current = imageIds[0] ?? null
+    setSelectedImageIds(new Set(imageIds))
+  }, [])
+
   const setCurrentVersion = React.useCallback(async (asset: GalleryAsset, imageId: string) => {
     if (!projectId || activeProjectId.current !== projectId || imageId === asset.currentImageId) {
       return false
@@ -281,6 +291,7 @@ export function useGallery({
     refreshing,
     selectedAssets,
     selectedImageIds,
+    selectImages,
     selectVisibleAssets,
     setCurrentVersion,
     setLightboxOpen: (next: boolean) => {
@@ -289,6 +300,7 @@ export function useGallery({
       }
     },
     setQuery,
+    showOnlyType,
     state,
     toggleSelection,
     toggleType,

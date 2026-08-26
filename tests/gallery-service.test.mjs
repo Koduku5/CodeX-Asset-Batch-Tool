@@ -8,6 +8,7 @@ import {
   rename,
   rm,
   symlink,
+  unlink,
   writeFile
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -218,10 +219,116 @@ test('historical PNG files are imported with backend metadata and list DTO never
 
   const storedIndexText = await readFile(join(fixture.root, '.ka', 'state', 'gallery', 'index.json'), 'utf8');
   const storedIndex = JSON.parse(storedIndexText);
-  assert.equal(storedIndex.version, 2);
+  assert.equal(storedIndex.version, 3);
   assert.equal(storedIndex.receipts.length, 3);
   assert.equal(storedIndexText.includes(fixture.longPrompt), false);
   assert.equal(storedIndex.receipts.some((receipt) => Object.hasOwn(receipt, 'prompt')), false);
+});
+
+test('external imports bind as history, move as one effective asset, and round-trip through trash', async (t) => {
+  const fixture = await makeProject();
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  await fixture.service.list({ projectId: 'project-a' });
+  const importId = '0123456789abcdef0123456789abcdef';
+  const stagedPath = '.ka/state/gallery/import-staging/external.png';
+  await writePng(fixture.root, stagedPath.split('/'), PNG_B);
+
+  const imported = await fixture.service.importExternalImage({
+    projectId: 'project-a',
+    importId,
+    sourceName: '导演参考.jpg',
+    normalizedSourcePath: stagedPath
+  });
+  assert.equal(imported.assetType, 'external');
+  assert.equal(imported.idempotent, false);
+  let state = await fixture.service.list({ projectId: 'project-a' });
+  assert.equal(state.assets.some((asset) => asset.assetId === `external-${importId}`), true);
+
+  await fixture.service.bindExternalAsset({
+    projectId: 'project-a',
+    externalAssetId: `external-${importId}`,
+    target: {
+      assetKey: 'characters:CHAR-001-EP1',
+      assetType: 'characters',
+      assetId: 'CHAR-001-EP1',
+      assetName: '赵婉'
+    }
+  });
+  state = await fixture.service.list({ projectId: 'project-a' });
+  assert.equal(state.assets.some((asset) => asset.assetId === `external-${importId}`), false);
+  const character = state.assets.find((asset) => asset.assetId === 'CHAR-001-EP1');
+  assert.ok(character);
+  assert.equal(character.currentImageId === imported.imageId, false);
+  assert.equal(character.versions.some((version) => (
+    version.imageId === imported.imageId
+      && version.originKind === 'external_import'
+      && version.sourceName === '导演参考.jpg'
+      && version.binding?.status === 'bound'
+  )), true);
+
+  const deleted = await fixture.service.deleteImages({
+    projectId: 'project-a',
+    imageId: imported.imageId,
+    scope: 'branch'
+  });
+  assert.equal(deleted.deletedCount, 1);
+  assert.equal((await fixture.service.listTrash({ projectId: 'project-a' })).entries.length, 1);
+  state = await fixture.service.list({ projectId: 'project-a' });
+  assert.equal(state.assets.find((asset) => asset.assetId === 'CHAR-001-EP1')
+    ?.versions.some((version) => version.imageId === imported.imageId), false);
+
+  await fixture.service.restoreTrash({
+    projectId: 'project-a',
+    deletionId: deleted.deletionId
+  });
+  state = await fixture.service.list({ projectId: 'project-a' });
+  assert.equal(state.assets.find((asset) => asset.assetId === 'CHAR-001-EP1')
+    ?.versions.some((version) => version.imageId === imported.imageId), true);
+
+  await fixture.service.unbindExternalAsset({
+    projectId: 'project-a',
+    externalAssetId: `external-${importId}`
+  });
+  state = await fixture.service.list({ projectId: 'project-a' });
+  assert.equal(state.assets.some((asset) => asset.assetId === `external-${importId}`), true);
+});
+
+test('gallery deletion accepts a registered external queue that is still waiting for batch configuration', async (t) => {
+  const fixture = await makeProject();
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  await fixture.service.list({ projectId: 'project-a' });
+  const importId = 'abcdef0123456789abcdef0123456789';
+  const stagedPath = '.ka/state/gallery/import-staging/pending-registration.png';
+  await writePng(fixture.root, stagedPath.split('/'), PNG_B);
+  const imported = await fixture.service.importExternalImage({
+    projectId: 'project-a',
+    importId,
+    sourceName: '待配置队列验收.png',
+    normalizedSourcePath: stagedPath
+  });
+  await writeJson(join(fixture.root, 'cache', '出图队列.json'), {
+    version: 4,
+    registrationPendingBuild: true,
+    assetRegistration: {
+      version: 1,
+      source: 'external-workbook',
+      filename: '资产表.xlsx',
+      sha256: 'a'.repeat(64),
+      registeredAt: '2026-08-08T00:00:00.000Z',
+      assetCount: 1
+    },
+    items: []
+  });
+  await unlink(join(fixture.root, 'cache', '出图进度.json'));
+
+  const deleted = await fixture.service.deleteImages({
+    projectId: 'project-a',
+    imageId: imported.imageId,
+    scope: 'branch'
+  });
+
+  assert.equal(deleted.deletedCount, 1);
+  assert.equal((await fixture.service.listTrash({ projectId: 'project-a' })).entries.length, 1);
 });
 
 test('historical import recognizes seasonal external asset IDs instead of degrading to legacy IDs', async (t) => {
@@ -969,7 +1076,7 @@ test('a corrupt index is rebuilt without losing the durable current-version poin
     selected
   );
   const stored = JSON.parse(await readFile(indexPath, 'utf8'));
-  assert.equal(stored.version, 2);
+  assert.equal(stored.version, 3);
   assert.equal(stored.receipts.length, 3);
 });
 

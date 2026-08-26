@@ -1,0 +1,419 @@
+import * as React from "react"
+import { CheckCircle2, ImagePlus, LoaderCircle, Upload, XCircle } from "lucide-react"
+
+import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog"
+import { Input } from "@/components/ui/input"
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select"
+import {
+  GALLERY_ASSET_LABELS,
+  GALLERY_ASSET_TYPES,
+} from "@/features/gallery/gallery-constants"
+import type {
+  GalleryAdapterLike,
+  GalleryAsset,
+  GalleryAssetType,
+  GalleryImportTarget,
+  GalleryNotify,
+} from "@/features/gallery/gallery-types"
+import { safeMessage } from "@/lib/error-message"
+
+type ImportMode = "external" | "bound"
+type FormalAssetType = Exclude<GalleryAssetType, "external">
+type TargetTypeFilter = FormalAssetType | "all"
+type ImportStatus = "waiting" | "uploading" | "success" | "failed"
+type ImportRow = {
+  file: File
+  importId: string
+  targetKey: string
+  status: ImportStatus
+  error: string
+}
+
+const targetKey = (target: Pick<GalleryImportTarget, "assetType" | "assetId">) =>
+  `${target.assetType}\u0000${target.assetId}`
+
+const targetTypeOptions = GALLERY_ASSET_TYPES.filter(
+  (option): option is { value: FormalAssetType; label: string } => option.value !== "external",
+)
+
+const newImportId = () => {
+  const bytes = crypto.getRandomValues(new Uint8Array(16))
+  return [...bytes].map((value) => value.toString(16).padStart(2, "0")).join("")
+}
+
+const statusLabel: Record<ImportStatus, string> = {
+  waiting: "等待上传",
+  uploading: "正在规范化并导入",
+  success: "导入成功",
+  failed: "导入失败",
+}
+
+export function GalleryImportDialog({
+  open,
+  onOpenChange,
+  projectId,
+  adapter,
+  notify,
+  boundAsset = null,
+  onChanged,
+  onContinueDerivation,
+}: {
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  projectId: string | null
+  adapter: GalleryAdapterLike
+  notify: GalleryNotify
+  boundAsset?: GalleryAsset | null
+  onChanged: (result: {
+    mode: ImportMode
+    imageIds: readonly string[]
+  }) => void | Promise<unknown>
+  onContinueDerivation: (imageIds: readonly string[]) => void
+}) {
+  const [rows, setRows] = React.useState<ImportRow[]>([])
+  const [targets, setTargets] = React.useState<readonly GalleryImportTarget[]>([])
+  const [selectedTargets, setSelectedTargets] = React.useState<Readonly<Record<string, GalleryImportTarget>>>({})
+  const [mode, setMode] = React.useState<ImportMode>(boundAsset ? "bound" : "external")
+  const [policy, setPolicy] = React.useState({ allowExternal: true, allowBound: false })
+  const [catalogMessage, setCatalogMessage] = React.useState("")
+  const [query, setQuery] = React.useState("")
+  const [targetType, setTargetType] = React.useState<TargetTypeFilter>("all")
+  const [nextTargetOffset, setNextTargetOffset] = React.useState<number | null>(null)
+  const [loadingTargets, setLoadingTargets] = React.useState(false)
+  const [running, setRunning] = React.useState(false)
+  const [externalDerivationImageIds, setExternalDerivationImageIds] = React.useState<readonly string[]>([])
+  const inputRef = React.useRef<HTMLInputElement>(null)
+
+  const fixedTarget = React.useMemo<GalleryImportTarget | null>(() => {
+    if (!boundAsset || boundAsset.assetType === "external") return null
+    return {
+      assetKey: `${boundAsset.assetType}:${boundAsset.assetId}`,
+      assetType: boundAsset.assetType,
+      assetId: boundAsset.assetId,
+      assetName: boundAsset.assetName,
+      hasGalleryImage: true,
+    }
+  }, [boundAsset])
+
+  React.useEffect(() => {
+    if (!open) return
+    setRows([])
+    setSelectedTargets({})
+    setQuery("")
+    setTargetType("all")
+    setNextTargetOffset(null)
+    setExternalDerivationImageIds([])
+    if (fixedTarget) {
+      setTargets([fixedTarget])
+      setPolicy({ allowExternal: false, allowBound: true })
+      setMode("bound")
+      setCatalogMessage("")
+      setNextTargetOffset(null)
+      return
+    }
+    if (!projectId) return
+    let cancelled = false
+    setLoadingTargets(true)
+    void adapter.listImportTargets({ projectId, limit: 100, offset: 0 }).then((result) => {
+      if (cancelled) return
+      setTargets(result.targets)
+      setNextTargetOffset(result.page.nextOffset)
+      setPolicy({
+        allowExternal: result.importPolicy.allowExternal,
+        allowBound: result.importPolicy.allowBound,
+      })
+      setMode(result.importPolicy.defaultMode)
+      setCatalogMessage(result.message ?? "")
+    }).catch((error) => {
+      if (!cancelled) notify(safeMessage(error, "读取可绑定资产失败"), "error")
+    }).finally(() => {
+      if (!cancelled) setLoadingTargets(false)
+    })
+    return () => { cancelled = true }
+  }, [adapter, fixedTarget, notify, open, projectId])
+
+  React.useEffect(() => {
+    if (!open || fixedTarget || !projectId || !policy.allowBound) return
+    let cancelled = false
+    const timeout = window.setTimeout(() => {
+      setLoadingTargets(true)
+      void adapter.listImportTargets({
+        projectId,
+        query,
+        assetType: targetType === "all" ? null : targetType,
+        limit: 100,
+        offset: 0,
+      }).then((result) => {
+        if (cancelled) return
+        setTargets(result.targets)
+        setNextTargetOffset(result.page.nextOffset)
+      }).catch((error) => {
+        if (!cancelled) notify(safeMessage(error, "搜索绑定资产失败"), "error")
+      }).finally(() => {
+        if (!cancelled) setLoadingTargets(false)
+      })
+    }, 250)
+    return () => {
+      cancelled = true
+      window.clearTimeout(timeout)
+    }
+  }, [adapter, fixedTarget, notify, open, policy.allowBound, projectId, query, targetType])
+
+  const loadMoreTargets = async () => {
+    if (!projectId || nextTargetOffset === null || loadingTargets) return
+    setLoadingTargets(true)
+    try {
+      const result = await adapter.listImportTargets({
+        projectId,
+        query,
+        assetType: targetType === "all" ? null : targetType,
+        limit: 100,
+        offset: nextTargetOffset,
+      })
+      setTargets((current) => {
+        const existing = new Set(current.map(targetKey))
+        return [...current, ...result.targets.filter((target) => !existing.has(targetKey(target)))]
+      })
+      setNextTargetOffset(result.page.nextOffset)
+    } catch (error) {
+      notify(safeMessage(error, "继续读取绑定资产失败"), "error")
+    } finally {
+      setLoadingTargets(false)
+    }
+  }
+
+  const addFiles = (files: FileList | null) => {
+    const selected = [...(files ?? [])].slice(0, Math.max(0, 50 - rows.length))
+    const defaultTarget = fixedTarget ? targetKey(fixedTarget) : ""
+    setRows((current) => [...current, ...selected.map((file) => ({
+      file,
+      importId: newImportId(),
+      targetKey: defaultTarget,
+      status: "waiting" as const,
+      error: "",
+    }))])
+    if (inputRef.current) inputRef.current.value = ""
+  }
+
+  const updateRow = (importId: string, patch: Partial<ImportRow>) => {
+    setRows((current) => current.map((row) => row.importId === importId
+      ? { ...row, ...patch }
+      : row))
+  }
+
+  const upload = async () => {
+    if (!projectId || running) return
+    const pending = rows.filter((row) => row.status !== "success")
+    if (!pending.length) return
+    if (mode === "bound" && pending.some((row) => !row.targetKey)) {
+      notify("请为每张待导入图片选择绑定资产", "warning")
+      return
+    }
+    setRunning(true)
+    let cursor = 0
+    let success = 0
+    const importedImageIds: string[] = []
+    const worker = async () => {
+      while (cursor < pending.length) {
+        const row = pending[cursor++]!
+        updateRow(row.importId, { status: "uploading", error: "" })
+        const target = fixedTarget
+          ?? selectedTargets[row.importId]
+          ?? targets.find((item) => targetKey(item) === row.targetKey)
+        try {
+          const result = await adapter.importGalleryImage({
+            projectId,
+            file: row.file,
+            importId: row.importId,
+            mode,
+            ...(mode === "bound" && target ? {
+              targetAssetType: target.assetType,
+              targetAssetId: target.assetId,
+            } : {}),
+          }) as { imageId?: unknown }
+          success += 1
+          if (typeof result.imageId === "string") importedImageIds.push(result.imageId)
+          updateRow(row.importId, { status: "success", error: "" })
+        } catch (error) {
+          updateRow(row.importId, {
+            status: "failed",
+            error: safeMessage(error, "导入失败"),
+          })
+        }
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(3, pending.length) }, worker))
+    setRunning(false)
+    if (success) {
+      notify(`已成功导入 ${success} 张图片`)
+      if (mode === "external" && importedImageIds.length) {
+        setExternalDerivationImageIds((current) => (
+          [...new Set([...current, ...importedImageIds])]
+        ))
+      }
+      await onChanged({ mode, imageIds: importedImageIds })
+    }
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={(next) => !running && onOpenChange(next)}>
+      <DialogContent className="max-w-3xl">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2"><ImagePlus />导入图片到当前项目</DialogTitle>
+          <DialogDescription>
+            支持 PNG、JPG/JPEG、BMP、WebP；单张不超过 20 MiB，最多一次选择 50 张。
+          </DialogDescription>
+        </DialogHeader>
+
+        {!fixedTarget && (
+          <div className="grid gap-2 sm:grid-cols-2">
+            <Button
+              type="button"
+              variant={mode === "external" ? "default" : "outline"}
+              disabled={!policy.allowExternal || running}
+              onClick={() => setMode("external")}
+            >
+              导入为外部资产
+            </Button>
+            <Button
+              type="button"
+              variant={mode === "bound" ? "default" : "outline"}
+              disabled={!policy.allowBound || running}
+              onClick={() => setMode("bound")}
+            >
+              绑定项目资产
+            </Button>
+          </div>
+        )}
+
+        {catalogMessage && <p className="rounded-md border bg-muted/20 px-3 py-2 text-xs text-muted-foreground">{catalogMessage}</p>}
+        {mode === "bound" && !fixedTarget && (
+          <div className="grid gap-2 sm:grid-cols-[12rem_minmax(0,1fr)]">
+            <Select
+              value={targetType}
+              onValueChange={(value) => setTargetType(value as TargetTypeFilter)}
+              disabled={running}
+            >
+              <SelectTrigger><SelectValue placeholder="筛选资产类别" /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">全部类别</SelectItem>
+                {targetTypeOptions.map((option) => (
+                  <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <Input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索资产 ID 或名称" />
+          </div>
+        )}
+
+        <input
+          ref={inputRef}
+          type="file"
+          accept=".png,.jpg,.jpeg,.bmp,.webp,image/png,image/jpeg,image/bmp,image/webp"
+          multiple
+          className="hidden"
+          onChange={(event) => addFiles(event.target.files)}
+        />
+        <Button type="button" variant="outline" onClick={() => inputRef.current?.click()} disabled={running || rows.length >= 50}>
+          <Upload />选择图片（{rows.length}/50）
+        </Button>
+
+        <div className="max-h-[45dvh] space-y-2 overflow-y-auto pr-1">
+          {rows.map((row) => (
+            <div key={row.importId} className="grid gap-2 rounded-lg border p-3 sm:grid-cols-[minmax(0,1fr)_minmax(14rem,1fr)_auto] sm:items-center">
+              <div className="min-w-0">
+                <p className="truncate text-sm font-medium" title={row.file.name}>{row.file.name}</p>
+                <p className="text-[10px] text-muted-foreground">{(row.file.size / 1024 / 1024).toFixed(2)} MiB</p>
+              </div>
+              {mode === "bound" ? (
+                fixedTarget ? (
+                  <p className="text-xs">{GALLERY_ASSET_LABELS[fixedTarget.assetType]} · {fixedTarget.assetId} · {fixedTarget.assetName}</p>
+                ) : (
+                  <Select
+                    value={row.targetKey}
+                    onValueChange={(value) => {
+                      updateRow(row.importId, { targetKey: value })
+                      const selected = targets.find((target) => targetKey(target) === value)
+                      if (selected) setSelectedTargets((current) => ({
+                        ...current,
+                        [row.importId]: selected,
+                      }))
+                    }}
+                    disabled={running || loadingTargets}
+                  >
+                    <SelectTrigger><SelectValue placeholder="选择绑定资产" /></SelectTrigger>
+                    <SelectContent>
+                      {selectedTargets[row.importId]
+                        && !targets.some((target) => targetKey(target) === row.targetKey) && (
+                        <SelectItem value={row.targetKey}>
+                          {GALLERY_ASSET_LABELS[selectedTargets[row.importId]!.assetType]} · {selectedTargets[row.importId]!.assetId} · {selectedTargets[row.importId]!.assetName}
+                        </SelectItem>
+                      )}
+                      {targets.map((target) => (
+                        <SelectItem key={targetKey(target)} value={targetKey(target)}>
+                          {GALLERY_ASSET_LABELS[target.assetType]} · {target.assetId} · {target.assetName}{target.hasGalleryImage ? "（已有主图）" : ""}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                )
+              ) : <span className="text-xs text-muted-foreground">将建立独立外部资产卡片</span>}
+              <div className="flex items-center justify-end gap-2">
+                {row.status === "uploading" && <LoaderCircle className="size-4 animate-spin" />}
+                {row.status === "success" && <CheckCircle2 className="size-4 text-success" />}
+                {row.status === "failed" && <XCircle className="size-4 text-destructive" />}
+                <Badge variant={row.status === "failed" ? "destructive" : "outline"}>{statusLabel[row.status]}</Badge>
+              </div>
+              {row.error && <p role="alert" className="text-xs text-destructive sm:col-span-3">{row.error}</p>}
+            </div>
+          ))}
+          {mode === "bound" && !fixedTarget && nextTargetOffset !== null && (
+            <Button
+              type="button"
+              variant="outline"
+              className="w-full"
+              disabled={running || loadingTargets}
+              onClick={() => void loadMoreTargets()}
+            >
+              {loadingTargets && <LoaderCircle className="animate-spin" />}
+              加载更多绑定资产
+            </Button>
+          )}
+          {!rows.length && <p className="rounded-lg border border-dashed p-8 text-center text-sm text-muted-foreground">选择本地图片后，可逐张指定归属并以 3 路并发导入。</p>}
+        </div>
+
+        <DialogFooter>
+          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={running}>关闭</Button>
+          {externalDerivationImageIds.length > 0 && (
+            <Button
+              variant="outline"
+              onClick={() => onContinueDerivation(externalDerivationImageIds)}
+              disabled={running}
+            >
+              继续衍生生成（{externalDerivationImageIds.length}）
+            </Button>
+          )}
+          <Button onClick={() => void upload()} disabled={running || !rows.some((row) => row.status !== "success")}>
+            {running && <LoaderCircle className="animate-spin" />}
+            开始导入
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}

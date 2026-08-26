@@ -24,6 +24,7 @@ export const commitPooledRevisionArtifacts = async ({
   evidence,
   configuredConcurrency,
   poolStatePath = paths.poolStatePath,
+  poolStateOptions = undefined,
 }) => {
   assertImagegenPromptEvidenceMatchesClaim({
     evidence,
@@ -78,5 +79,5 @@ export const commitPooledRevisionArtifacts = async ({
     promptEvidenceVersion: IMAGEGEN_PROMPT_EVIDENCE_VERSION,
   };
   await writeJsonAtomic(paths.progressPath, { ...progress, updatedAt: now });
-  await recordImagegenPoolSuccess(poolStatePath, configuredConcurrency);
+  await recordImagegenPoolSuccess(poolStatePath, configuredConcurrency, poolStateOptions);
 };

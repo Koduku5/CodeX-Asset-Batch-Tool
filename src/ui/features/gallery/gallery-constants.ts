@@ -5,6 +5,7 @@ import type {
   GalleryBackend,
   GalleryIntegrityStatus,
   GalleryLineageStatus,
+  GalleryOriginKind,
   GalleryPromptSource,
   GalleryReviewStatus,
 } from "@/features/gallery/gallery-types"
@@ -18,6 +19,7 @@ export const GALLERY_ASSET_TYPES: readonly { value: GalleryAssetType; label: str
   { value: "extras", label: assetLabel("crowd") },
   { value: "scenes", label: assetLabel("scene") },
   { value: "props", label: assetLabel("prop") },
+  { value: "external", label: "外部资产" },
 ]
 
 export const ALL_GALLERY_ASSET_TYPES = GALLERY_ASSET_TYPES.map(({ value }) => value)
@@ -30,6 +32,16 @@ export const GALLERY_BACKEND_LABELS: Record<GalleryBackend, string> = {
   builtin: "Codex ImageGen",
   api: "Infinite Canvas API",
   imported: "历史导入",
+  other: "其他来源",
+}
+
+export const GALLERY_ORIGIN_LABELS: Record<GalleryOriginKind, string> = {
+  generation: "普通出图",
+  revision: "图片返修",
+  prompt_redraw: "Prompt 重绘",
+  derivation: "衍生生成",
+  historical_import: "历史扫描导入",
+  external_import: "外部导入",
   other: "其他来源",
 }
 

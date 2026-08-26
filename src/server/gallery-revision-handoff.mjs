@@ -65,11 +65,18 @@ export function createGalleryRevisionHandoffService({
       softwareScriptsRoot: context.softwareScriptsRoot,
       resume: status.resume === true,
       batchKind: status.kind,
-      concurrency: status.concurrency?.configured ?? galleryConcurrency
+      concurrency: status.concurrency?.configured ?? galleryConcurrency,
+      workerCount: Math.max(1, Math.min(
+        status.concurrency?.effective ?? galleryConcurrency,
+        availableItems
+      )),
+      dispatchAttemptId: status.dispatchAttemptId
     });
     return Object.freeze({
       handoffText: handoff.handoffText,
-      workingDirectory: context.workingDirectory
+      workingDirectory: context.workingDirectory,
+      lane: handoff.ticket.lane,
+      dispatchAttemptId: handoff.ticket.dispatchAttemptId
     });
   };
 

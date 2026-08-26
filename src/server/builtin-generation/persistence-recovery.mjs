@@ -1,9 +1,9 @@
 import { safeSupervisorMessage, TERMINAL_PHASES } from './supervisor-policy.mjs';
 import { updateBuiltinGenerationRun } from './supervisor-state.mjs';
-
-const RETRY_DELAYS = Object.freeze([2_000, 5_000, 10_000, 20_000, 30_000, 60_000, 90_000, 90_000]);
-const MAX_RECOVERY_MS = 5 * 60_000;
-const MAX_ATTEMPTS = 8;
+import {
+  imagegenRecoveryExpired,
+  nextImagegenRecoveryDelay
+} from '../../../engine/scripts/lib/imagegen-persistence-recovery.mjs';
 
 export const persistenceRecoveryDue = (run, now) => !run.persistenceRecovery.nextRetryAt
   || Date.parse(run.persistenceRecovery.nextRetryAt) <= now.getTime();
@@ -16,7 +16,7 @@ export function createPersistenceRecoveryController({
   now
 }) {
   const active = new Map();
-  const delayFor = (attempt) => RETRY_DELAYS[Math.min(7, Math.max(0, attempt - 1))];
+  const delayFor = nextImagegenRecoveryDelay;
 
   const schedule = (projectId) => {
     if (active.has(projectId)) return;
@@ -41,14 +41,12 @@ export function createPersistenceRecoveryController({
       await writeRun(projectId, run);
       let result;
       try {
-        const elapsed = now().getTime() - Date.parse(startedAt);
         result = await imagegenHandoffService.recoverCurrent({
           projectId,
-          expireTransient: elapsed >= MAX_RECOVERY_MS || attempt >= MAX_ATTEMPTS
+          expireTransient: imagegenRecoveryExpired({ startedAt, attempt, now: now() })
         });
       } catch (error) {
-        const elapsed = now().getTime() - Date.parse(startedAt);
-        if (elapsed < MAX_RECOVERY_MS && attempt < MAX_ATTEMPTS) {
+        if (!imagegenRecoveryExpired({ startedAt, attempt, now: now() })) {
           const nextRetryAt = new Date(now().getTime() + delayFor(attempt)).toISOString();
           run = updateBuiltinGenerationRun(run, {
             phase: 'recovering-output',

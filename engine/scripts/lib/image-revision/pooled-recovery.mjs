@@ -5,6 +5,8 @@ import {
   IMAGEGEN_PROMPT_EVIDENCE_VERSION,
   readImagegenPromptEvidence,
 } from "../imagegen-prompt-evidence.mjs";
+import { recordImagegenFinalizationError } from "../imagegen-finalization-diagnostic.mjs";
+import { recoverImagegenPersistenceArtifacts } from "../imagegen-persistence-recovery.mjs";
 import { readImagegenPoolConfig } from "../imagegen-pool-config.mjs";
 import { MAX_IMAGE_REVISION_ATTEMPTS } from "./constants.mjs";
 import { assertRevisionOutputAbsent } from "./file-contracts.mjs";
@@ -14,7 +16,17 @@ import { readImageRevisionQueue } from "./queue-store.mjs";
 import { commitPooledRevisionArtifacts } from "./pooled-finalization.mjs";
 import { claimPaths, findSlotClaim, withPoolTransaction } from "./pooled-worker-runtime.mjs";
 
-const DERIVATION_CONCURRENCY = 2;
+const DERIVATION_CONCURRENCY = 4;
+const TRANSIENT_RECOVERY_ERROR_CODES = new Set([
+  "IMAGEGEN_EVIDENCE_NOT_FLUSHED",
+  "IMAGEGEN_OUTPUT_NOT_FLUSHED",
+  "ENOENT",
+  "EBUSY",
+  "EACCES",
+  "EPERM",
+  "EMFILE",
+  "ENFILE",
+]);
 const isDerivation = (item) => ["derivation", "derivation_revision"].includes(item?.operation);
 
 const recoveryPool = async ({ paths, item, fallbackConcurrency }) => {
@@ -22,6 +34,7 @@ const recoveryPool = async ({ paths, item, fallbackConcurrency }) => {
     return {
       configuredConcurrency: DERIVATION_CONCURRENCY,
       poolStatePath: paths.derivationPoolStatePath,
+      poolStateOptions: { preserveEffectiveOnIncrease: true },
     };
   }
   return {
@@ -30,6 +43,7 @@ const recoveryPool = async ({ paths, item, fallbackConcurrency }) => {
       fallbackConcurrency,
     )).configuredConcurrency,
     poolStatePath: paths.poolStatePath,
+    poolStateOptions: undefined,
   };
 };
 
@@ -93,6 +107,7 @@ export const recoverPooledImageRevisionClaim = async ({
         evidence,
         configuredConcurrency: pool.configuredConcurrency,
         poolStatePath: pool.poolStatePath,
+        poolStateOptions: pool.poolStateOptions,
       });
       return {
         recovered: { claimId: claim.state.workerReceiptNonce, assetName: item.assetName },
@@ -102,48 +117,103 @@ export const recoverPooledImageRevisionClaim = async ({
   });
 };
 
-export const recoverPooledImageRevisionBatch = async ({ root, batchId }) => {
+const prepareRecoveryArtifacts = async ({ paths, item, state }) => {
+  const artifacts = claimPaths(paths, state.workerReceiptNonce);
+  let generatedPath = state.generatedImagePath ?? null;
+  try {
+    const recovered = await recoverImagegenPersistenceArtifacts({
+      cacheRoot: paths.revisionCacheDir,
+      claimRoot: artifacts.claimRoot,
+      evidencePath: artifacts.promptEvidencePath,
+      generatedImagePath: generatedPath,
+      expectedPrompt: item.effectivePrompt,
+      claimedAt: state.claimedAt,
+      claimType: "revision",
+      claimId: item.imageId,
+      nonce: state.workerReceiptNonce,
+    });
+    generatedPath = recovered.generatedPath;
+    return recovered;
+  } catch (error) {
+    await recordImagegenFinalizationError({
+      claimRoot: artifacts.claimRoot,
+      phase: "server_recovery",
+      error,
+      retryCount: Math.max(0, state.attempts - 1),
+      generatedImagePath: generatedPath,
+      evidencePath: artifacts.promptEvidencePath,
+      committing: false,
+    }).catch(() => undefined);
+    throw error;
+  }
+};
+
+export const recoverPooledImageRevisionBatch = async ({
+  root,
+  batchId,
+  expireTransient = false,
+}) => {
   const paths = getImageRevisionPaths(root);
-  return withPoolTransaction({
-    paths,
-    executionId: `server-recovery-${batchId}`,
-    slot: 0,
-    operation: async () => {
-      const [queue, progress] = await Promise.all([
-        readImageRevisionQueue(paths),
-        readImageRevisionProgress(paths),
-      ]);
-      const itemsById = new Map(queue.items.map((item) => [item.imageId, item]));
-      const revoked = [];
-      const completed = [];
-      const now = new Date().toISOString();
-      for (const [imageId, state] of Object.entries(progress.items)) {
-        if (state?.status !== "generating" || state.batchId !== batchId) continue;
-        const item = itemsById.get(imageId);
-        if (!item || item.batchId !== batchId) throw new Error("图库孤儿 claim 不属于目标批次");
-        const pool = await recoveryPool({ paths, item, fallbackConcurrency: 3 });
-        const artifacts = claimPaths(paths, state.workerReceiptNonce);
-        const stagedPath = path.join(artifacts.claimRoot, "generated-output.png");
-        const [stagedSnapshot, evidence] = await Promise.all([
-          readValidatedPngInfo(stagedPath),
-          readImagegenPromptEvidence(artifacts.promptEvidencePath, { allowMissing: true }),
-        ]);
-        if (stagedSnapshot && evidence) {
+  const [queue, initialProgress] = await Promise.all([
+    readImageRevisionQueue(paths),
+    readImageRevisionProgress(paths),
+  ]);
+  const itemsById = new Map(queue.items.map((item) => [item.imageId, item]));
+  const targets = Object.entries(initialProgress.items).filter(([, state]) => (
+    state?.status === "generating" && state.batchId === batchId
+  ));
+  const revoked = [];
+  const completed = [];
+  const pending = [];
+  for (const [imageId, snapshotState] of targets) {
+    const item = itemsById.get(imageId);
+    if (!item || item.batchId !== batchId) throw new Error("图库孤儿 claim 不属于目标批次");
+    let prepared;
+    try {
+      prepared = await prepareRecoveryArtifacts({ paths, item, state: snapshotState });
+    } catch (error) {
+      if (!TRANSIENT_RECOVERY_ERROR_CODES.has(error?.code)) throw error;
+      if (!expireTransient) {
+        pending.push(imageId);
+        continue;
+      }
+    }
+    await withPoolTransaction({
+      paths,
+      executionId: `server-recovery-${batchId}`,
+      slot: 0,
+      operation: async () => {
+        const progress = await readImageRevisionProgress(paths);
+        const state = progress.items[imageId];
+        if (state?.status === "completed"
+          && state.finalizationToken === snapshotState.workerReceiptNonce) {
+          if (!completed.includes(imageId)) completed.push(imageId);
+          return;
+        }
+        if (state?.status !== "generating"
+          || state.batchId !== batchId
+          || state.workerReceiptNonce !== snapshotState.workerReceiptNonce) {
+          throw new Error("图库恢复时 claim 身份已经变化，拒绝迟到结果");
+        }
+        if (prepared) {
+          const pool = await recoveryPool({ paths, item, fallbackConcurrency: 3 });
           await commitPooledRevisionArtifacts({
             paths,
             item,
             state,
             progress,
-            staged: { path: stagedPath, snapshot: stagedSnapshot },
-            evidence,
+            staged: { path: prepared.stagedPath, snapshot: prepared.stagedSnapshot },
+            evidence: prepared.evidence,
             configuredConcurrency: pool.configuredConcurrency,
             poolStatePath: pool.poolStatePath,
+            poolStateOptions: pool.poolStateOptions,
           });
           completed.push(imageId);
-          continue;
+          return;
         }
         await assertRevisionOutputAbsent(paths, resolveRevisionOutputPath(paths, item.outputPath));
         const terminal = state.attempts >= MAX_IMAGE_REVISION_ATTEMPTS;
+        const now = new Date().toISOString();
         progress.items[imageId] = {
           status: "failed",
           backend: "builtin",
@@ -153,7 +223,7 @@ export const recoverPooledImageRevisionBatch = async ({ root, batchId }) => {
           sourceSha256: item.sourceSha256,
           outputPath: item.outputPath,
           attempts: state.attempts,
-          error: "IMAGEGEN_WORKER_ORPHANED",
+          error: "IMAGEGEN_PERSISTENCE_RECOVERY_EXPIRED",
           updatedAt: now,
           retryable: !terminal,
           terminal,
@@ -161,13 +231,15 @@ export const recoverPooledImageRevisionBatch = async ({ root, batchId }) => {
           workerReceiptNonce: state.workerReceiptNonce,
           promptEvidenceVersion: IMAGEGEN_PROMPT_EVIDENCE_VERSION,
         };
+        await writeJsonAtomic(paths.progressPath, { ...progress, updatedAt: now });
         revoked.push(imageId);
-      }
-      if (revoked.length) await writeJsonAtomic(paths.progressPath, { ...progress, updatedAt: now });
-      return {
-        revoked: Object.freeze(revoked),
-        completed: Object.freeze(completed),
-      };
-    },
-  });
+      },
+    });
+  }
+  return {
+    revoked: Object.freeze(revoked),
+    completed: Object.freeze(completed),
+    pending: Object.freeze(pending),
+    detected: targets.length,
+  };
 };

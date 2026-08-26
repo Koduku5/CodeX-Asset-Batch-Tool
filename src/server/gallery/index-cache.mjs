@@ -4,6 +4,7 @@ import { isAbsolute, join, relative, sep } from 'node:path';
 import {
   IMAGE_ID_PATTERN,
   IMAGE_OUTPUT_RELATIVE_ROOT,
+  GALLERY_ORIGIN_KINDS,
   PROMPT_SOURCES,
   TYPE_DIRECTORIES
 } from './constants.mjs';
@@ -19,12 +20,13 @@ import { resolveProjectScreenplayRoot } from '../project-storage/layout.mjs';
 import { screenplayStoragePaths } from '../../../engine/scripts/lib/project-storage-layout.mjs';
 import { mapWithConcurrency } from './async-pool.mjs';
 
-const INDEX_VERSION = 2;
+const INDEX_VERSION = 3;
 const INTEGRITY_STATUSES = new Set(['available', 'missing', 'corrupt']);
 const LINEAGE_STATUSES = new Set([
   'root', 'ok', 'missing_parent', 'parent_asset_mismatch', 'cycle', 'ancestor_invalid'
 ]);
 const PROMPT_SOURCE_SET = new Set(PROMPT_SOURCES);
+const ORIGIN_KIND_SET = new Set(GALLERY_ORIGIN_KINDS);
 
 const relativePath = (projectRoot, target) => (
   relative(projectRoot, target).split(sep).join('/')
@@ -35,7 +37,7 @@ const promptAvailable = (receipt) => typeof receipt.promptAvailable === 'boolean
   : Boolean(receipt.prompt);
 
 export const toIndexReceipt = (receipt) => Object.freeze({
-  version: 2,
+  version: 3,
   kind: 'gallery-image-metadata',
   imageId: receipt.imageId,
   assetKey: receipt.assetKey,
@@ -46,6 +48,14 @@ export const toIndexReceipt = (receipt) => Object.freeze({
   outputPurpose: receipt.outputPurpose ?? 'primary',
   derivation: receipt.derivation ?? null,
   backend: receipt.backend,
+  originKind: receipt.originKind,
+  sourceName: receipt.sourceName ?? null,
+  importId: receipt.importId ?? null,
+  storageAssetKey: receipt.storageAssetKey ?? receipt.assetKey,
+  storageAssetId: receipt.storageAssetId ?? receipt.assetId,
+  storageAssetName: receipt.storageAssetName ?? receipt.assetName,
+  storageAssetType: receipt.storageAssetType ?? receipt.assetType,
+  binding: receipt.binding ?? null,
   promptSource: receipt.promptSource,
   promptAvailable: promptAvailable(receipt),
   revisionInstructionAvailable: typeof receipt.revisionInstructionAvailable === 'boolean'
@@ -66,12 +76,23 @@ export const toIndexReceipt = (receipt) => Object.freeze({
 
 const normalizeIndexReceipt = (value) => {
   if (!isObject(value)
-    || value.version !== 2
+    || value.version !== 3
     || value.kind !== 'gallery-image-metadata'
     || Object.hasOwn(value, 'prompt')
     || Object.hasOwn(value, 'revisionInstruction')
     || typeof value.promptAvailable !== 'boolean'
     || typeof value.revisionInstructionAvailable !== 'boolean'
+    || !ORIGIN_KIND_SET.has(value.originKind)
+    || (value.sourceName !== null && typeof value.sourceName !== 'string')
+    || (value.importId !== null && !/^[a-f0-9]{32}$/u.test(value.importId))
+    || typeof value.storageAssetKey !== 'string'
+    || typeof value.storageAssetId !== 'string'
+    || typeof value.storageAssetName !== 'string'
+    || typeof value.storageAssetType !== 'string'
+    || (value.binding !== null && (!isObject(value.binding)
+      || value.binding.status !== 'bound'
+      || typeof value.binding.externalAssetKey !== 'string'
+      || typeof value.binding.boundAt !== 'string'))
     || !PROMPT_SOURCE_SET.has(value.promptSource)
     || value.promptAvailable !== (value.promptSource !== 'unavailable')
     || !INTEGRITY_STATUSES.has(value.integrityStatus)
@@ -80,8 +101,12 @@ const normalizeIndexReceipt = (value) => {
   }
   const normalized = normalizeReceipt({
     ...value,
-    version: 2,
+    version: 3,
     kind: 'gallery-image-receipt',
+    assetKey: value.storageAssetKey,
+    assetId: value.storageAssetId,
+    assetName: value.storageAssetName,
+    assetType: value.storageAssetType,
     prompt: value.promptAvailable ? 'index-validation-placeholder' : '',
     revisionInstruction: value.revisionInstructionAvailable ? 'index-validation-placeholder' : '',
     blobPath: value.blobPath
@@ -91,6 +116,15 @@ const normalizeIndexReceipt = (value) => {
   }
   return toIndexReceipt({
     ...normalized,
+    assetKey: value.assetKey,
+    assetId: value.assetId,
+    assetName: value.assetName,
+    assetType: value.assetType,
+    storageAssetKey: value.storageAssetKey,
+    storageAssetId: value.storageAssetId,
+    storageAssetName: value.storageAssetName,
+    storageAssetType: value.storageAssetType,
+    binding: value.binding,
     promptAvailable: value.promptAvailable,
     integrityStatus: value.integrityStatus,
     lineageStatus: value.lineageStatus
@@ -100,6 +134,15 @@ const normalizeIndexReceipt = (value) => {
 export const indexReceiptMatches = (fullReceipt, indexedReceipt) => {
   const candidate = toIndexReceipt({
     ...fullReceipt,
+    assetKey: indexedReceipt.assetKey,
+    assetId: indexedReceipt.assetId,
+    assetName: indexedReceipt.assetName,
+    assetType: indexedReceipt.assetType,
+    storageAssetKey: indexedReceipt.storageAssetKey,
+    storageAssetId: indexedReceipt.storageAssetId,
+    storageAssetName: indexedReceipt.storageAssetName,
+    storageAssetType: indexedReceipt.storageAssetType,
+    binding: indexedReceipt.binding,
     integrityStatus: indexedReceipt.integrityStatus,
     lineageStatus: indexedReceipt.lineageStatus
   });
@@ -154,6 +197,8 @@ export const captureGalleryFileSnapshot = async (projectRoot, paths, receipts) =
     targets.set(relativePath(projectRoot, target), target);
   }
   targets.set(relativePath(projectRoot, paths.current), paths.current);
+  targets.set(relativePath(projectRoot, paths.bindings), paths.bindings);
+  targets.set(relativePath(projectRoot, paths.trash), paths.trash);
   for (const receipt of receipts) {
     for (const candidate of [receipt.blobPath, receipt.source?.path]) {
       if (typeof candidate !== 'string') continue;

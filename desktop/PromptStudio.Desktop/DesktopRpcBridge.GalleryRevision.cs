@@ -50,6 +50,10 @@ internal sealed partial class DesktopRpcBridge
             || responseProjectId.GetString() != projectId
             || !data.TryGetProperty("batchId", out var responseBatchId)
             || responseBatchId.GetString() != batchId
+            || !data.TryGetProperty("lane", out var laneValue)
+            || laneValue.ValueKind != JsonValueKind.String
+            || !data.TryGetProperty("dispatchAttemptId", out var attemptValue)
+            || attemptValue.ValueKind != JsonValueKind.String
             || !data.TryGetProperty("handoffText", out var textValue)
             || textValue.ValueKind != JsonValueKind.String
             || !data.TryGetProperty("workingDirectory", out var workingDirectoryValue)
@@ -57,6 +61,11 @@ internal sealed partial class DesktopRpcBridge
             throw new RpcException(-32007, "图库返修交接响应格式无效。");
 
         var handoffText = textValue.GetString() ?? string.Empty;
+        var lane = laneValue.GetString() ?? string.Empty;
+        var dispatchAttemptId = attemptValue.GetString() ?? string.Empty;
+        if (lane is not ("gallery-revision" or "gallery-derivation")
+            || !GalleryDispatchAttemptIdPattern().IsMatch(dispatchAttemptId))
+            throw new RpcException(-32007, "图库返修派发身份无效。");
         if (handoffText.Length is < 1 or > 256 * 1024 || handoffText.IndexOf('\0') >= 0)
             throw new RpcException(-32007, "图库返修交接内容无效。");
         var workingDirectory = workingDirectoryValue.GetString() ?? string.Empty;
@@ -69,8 +78,13 @@ internal sealed partial class DesktopRpcBridge
         var dispatch = await CodexDesktopTaskDispatcher.DispatchAsync(
             handoffText,
             workingDirectory).ConfigureAwait(true);
-        if (!dispatch.SessionDispatched)
-            await ReportGalleryRevisionDispatchFallbackAsync(projectId, batchId);
+        await ReportGalleryRevisionDispatchReceiptAsync(
+            projectId,
+            batchId,
+            lane,
+            dispatchAttemptId,
+            dispatch.SessionDispatched,
+            dispatch.SessionDispatched ? dispatch.DispatchMode : "clipboard-fallback");
         return new
         {
             projectId,
@@ -82,18 +96,38 @@ internal sealed partial class DesktopRpcBridge
         };
     }
 
-    private async Task ReportGalleryRevisionDispatchFallbackAsync(string projectId, string batchId)
+    private async Task ReportGalleryRevisionDispatchReceiptAsync(
+        string projectId,
+        string batchId,
+        string lane,
+        string dispatchAttemptId,
+        bool sessionDispatched,
+        string dispatchMode)
     {
         using var request = _sidecar.CreateNativeRequest(
             HttpMethod.Post,
-            $"/desktop/projects/{Uri.EscapeDataString(projectId)}/gallery-revisions/{Uri.EscapeDataString(batchId)}/dispatch-fallback");
+            $"/desktop/projects/{Uri.EscapeDataString(projectId)}/gallery-revisions/{Uri.EscapeDataString(batchId)}/dispatch-receipt");
+        request.Content = new StringContent(
+            JsonSerializer.Serialize(new
+            {
+                lane,
+                dispatchAttemptId,
+                sessionDispatched,
+                controllerAccepted = false,
+                dispatchMode
+            }),
+            System.Text.Encoding.UTF8,
+            "application/json");
         using var response = await _sidecar.HttpClient.SendAsync(
             request,
             HttpCompletionOption.ResponseHeadersRead);
         if (!response.IsSuccessStatusCode)
-            throw new RpcException(-32007, "返修交接指令已复制，但未能登记手动交接状态，请重试。");
+            throw new RpcException(-32007, "图库返修派发结果未能登记，请重试。");
     }
 
     [GeneratedRegex("^rev-batch-[a-f0-9]{32}$", RegexOptions.CultureInvariant)]
     private static partial Regex GalleryRevisionBatchIdPattern();
+
+    [GeneratedRegex("^[a-f0-9]{32}$", RegexOptions.CultureInvariant)]
+    private static partial Regex GalleryDispatchAttemptIdPattern();
 }

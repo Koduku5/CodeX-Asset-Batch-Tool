@@ -34,7 +34,11 @@ export const stageImagegenOutput = async ({
     readValidatedPngInfo(stagedPath),
   ]);
   if (!generated || !staged || !snapshotsMatch(generated, staged)) {
-    throw new Error("ImageGen 暂存输出与返回的完整 PNG 不一致");
+    const error = new Error("ImageGen 暂存输出与返回的完整 PNG 不一致");
+    error.code = !generated || !staged
+      ? "IMAGEGEN_OUTPUT_NOT_FLUSHED"
+      : "IMAGEGEN_OUTPUT_CONFLICT";
+    throw error;
   }
   return Object.freeze({ path: stagedPath, snapshot: Object.freeze(staged) });
 };

@@ -1,6 +1,7 @@
 import path from "node:path";
 
 import {
+  classifyTransientPipelineLockOwner,
   cleanText,
   readValidatedPngInfo,
   readPipelineLock,
@@ -46,7 +47,7 @@ import {
   withPoolTransaction,
 } from "./pooled-worker-runtime.mjs";
 
-const DERIVATION_CONCURRENCY = 2;
+const DERIVATION_CONCURRENCY = 4;
 const DERIVATION_OPERATIONS = new Set(["derivation", "derivation_revision"]);
 
 const laneForItem = (item) => DERIVATION_OPERATIONS.has(item?.operation)
@@ -68,6 +69,7 @@ const laneRuntime = async ({ paths, queue, batchId, fallbackConcurrency }) => {
       lane,
       configuredConcurrency: DERIVATION_CONCURRENCY,
       poolStatePath: paths.derivationPoolStatePath,
+      poolStateOptions: { preserveEffectiveOnIncrease: true },
     };
   }
   return {
@@ -77,6 +79,7 @@ const laneRuntime = async ({ paths, queue, batchId, fallbackConcurrency }) => {
       fallbackConcurrency,
     )).configuredConcurrency,
     poolStatePath: paths.poolStatePath,
+    poolStateOptions: undefined,
   };
 };
 
@@ -195,11 +198,21 @@ export const startPooledImageRevisionWorker = async ({
       const poolState = await reconcileImagegenPoolState(
         lane.poolStatePath,
         lane.configuredConcurrency,
+        lane.poolStateOptions,
       );
       const activeStates = Object.values(progress.items).filter(isActive);
       const legacyActive = activeStates.some((state) => !cleanText(state.workerExecutionId));
-      const durablePipelineLock = await readPipelineLock(paths.pipelineLockPath);
-      if (legacyActive || durablePipelineLock) {
+      const observedPipelineLock = await readPipelineLock(paths.pipelineLockPath);
+      const transientOwner = observedPipelineLock?.leaseMode === "transient"
+        ? await classifyTransientPipelineLockOwner(observedPipelineLock)
+        : null;
+      const pipelineLock = ["dead", "identity_mismatch"].includes(transientOwner)
+        ? null
+        : observedPipelineLock;
+      const incompatiblePipelineLock = pipelineLock
+        && !(pipelineLock.leaseMode === "durable"
+          && pipelineLock.kind === "image_generation");
+      if (legacyActive || incompatiblePipelineLock) {
         return { done: true, busy: true, compatibilityClaimActive: true };
       }
       const activeCount = activeCountForLane(queue, progress, lane.lane);
@@ -347,6 +360,7 @@ export const completePooledImageRevisionWorker = async ({
           evidence,
           configuredConcurrency: lane.configuredConcurrency,
           poolStatePath: lane.poolStatePath,
+          poolStateOptions: lane.poolStateOptions,
         });
       },
     });
@@ -416,6 +430,7 @@ export const failPooledImageRevisionWorker = async ({
         selectedLane.poolStatePath,
         selectedLane.configuredConcurrency,
         errorCode,
+        selectedLane.poolStateOptions,
       );
       return { claimId: claim.state.workerReceiptNonce, assetName: item.assetName };
     },

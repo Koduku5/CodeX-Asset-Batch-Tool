@@ -61,7 +61,7 @@ function Read-KaImagegenTicket {
     $ticket = [IO.File]::ReadAllText($resolvedPath, $utf8) | ConvertFrom-Json
     if ($null -eq $ticket -or $ticket -isnot [pscustomobject]) { throw 'JSON' }
 
-    $baseProperties = @(
+    $legacyBaseProperties = @(
         'version', 'kind', 'projectId', 'projectName', 'dispatcherTitle',
         'projectRoot', 'softwareScriptsRoot', 'executionId', 'concurrency'
     )
@@ -69,10 +69,16 @@ function Read-KaImagegenTicket {
     $isGallery = $actualProperties -contains 'workKind' `
         -or $actualProperties -contains 'batchId' `
         -or $actualProperties -contains 'resume'
+    if (-not (Test-KaJsonInteger $ticket.version) -or $ticket.version -notin @(2, 3)) { throw 'VERSION' }
+    $isV3 = $ticket.version -eq 3
+    $v3Properties = @(
+        'lane', 'poolGeneration', 'controllerKey', 'dispatchAttemptId',
+        'poolCapacity', 'workerCount'
+    )
     $expectedProperties = if ($isGallery) {
-        $baseProperties + @('workKind', 'batchId', 'resume')
+        $legacyBaseProperties + @('workKind', 'batchId', 'resume') + $(if ($isV3) { $v3Properties } else { @() })
     } else {
-        $baseProperties
+        $legacyBaseProperties + $(if ($isV3) { $v3Properties } else { @() })
     }
     Assert-KaExactProperties $ticket $expectedProperties
 
@@ -85,7 +91,6 @@ function Read-KaImagegenTicket {
             throw 'TEXT'
         }
     }
-    if (-not (Test-KaJsonInteger $ticket.version) -or $ticket.version -ne 2) { throw 'VERSION' }
     if ($ticket.kind -cne 'ka-imagegen-orchestrator') { throw 'KIND' }
     if ($ticket.executionId -cnotmatch '^execution-[a-f0-9]{32}$') { throw 'EXECUTION' }
     if (-not (Test-KaJsonInteger $ticket.concurrency) `
@@ -96,6 +101,26 @@ function Read-KaImagegenTicket {
     if (-not [IO.Path]::IsPathRooted($ticket.projectRoot) `
         -or -not [IO.Path]::IsPathRooted($ticket.softwareScriptsRoot)) {
         throw 'ROOTS'
+    }
+    $workKind = if ($isGallery) { $ticket.workKind } else { 'generation' }
+    if ($isV3) {
+        if ($ticket.lane -isnot [string] -or $ticket.lane -cne $workKind) { throw 'LANE' }
+        if (-not (Test-KaJsonInteger $ticket.poolGeneration) -or $ticket.poolGeneration -lt 1) {
+            throw 'POOL_GENERATION'
+        }
+        foreach ($property in @('controllerKey', 'dispatchAttemptId')) {
+            if ($ticket.$property -isnot [string] -or $ticket.$property -cnotmatch '^[a-f0-9]{32}$') {
+                throw 'DISPATCH_IDENTITY'
+            }
+        }
+        if (-not (Test-KaJsonInteger $ticket.poolCapacity) -or $ticket.poolCapacity -ne 4) {
+            throw 'POOL_CAPACITY'
+        }
+        if (-not (Test-KaJsonInteger $ticket.workerCount) `
+            -or $ticket.workerCount -lt 1 `
+            -or $ticket.workerCount -gt $ticket.concurrency) {
+            throw 'WORKER_COUNT'
+        }
     }
 
     if ($isGallery) {
@@ -109,15 +134,29 @@ function Read-KaImagegenTicket {
             throw 'BATCH'
         }
         if ($ticket.resume -isnot [bool]) { throw 'RESUME' }
-        $titleSuffix = if ($ticket.workKind -ceq 'gallery-revision') {
-            ConvertFrom-KaCodePoints @(0x8FD4, 0x4FEE, 0x9879, 0x76EE, 0x8C03, 0x5EA6, 0x4F1A, 0x8BDD)
+    }
+    if ($isV3) {
+        $prefix = if ($workKind -ceq 'generation') {
+            ConvertFrom-KaCodePoints @(0x51FA, 0x56FE, 0x8C03, 0x5EA6)
+        } elseif ($workKind -ceq 'gallery-revision') {
+            ConvertFrom-KaCodePoints @(0x8FD4, 0x4FEE, 0x8C03, 0x5EA6)
         } else {
-            ConvertFrom-KaCodePoints @(0x884D, 0x751F, 0x9879, 0x76EE, 0x8C03, 0x5EA6, 0x4F1A, 0x8BDD)
+            ConvertFrom-KaCodePoints @(0x884D, 0x751F, 0x8C03, 0x5EA6)
+        }
+        $separator = [char]0xFF5C
+        if ($ticket.dispatcherTitle -cne ($prefix + $separator + $ticket.projectName + $separator + (ConvertFrom-KaCodePoints @(0x8FD0, 0x884C, 0x4E2D)))) {
+            throw 'TITLE'
         }
     } else {
-        $titleSuffix = ConvertFrom-KaCodePoints @(0x9879, 0x76EE, 0x8C03, 0x5EA6, 0x4F1A, 0x8BDD)
+        $titleSuffix = if ($isGallery -and $ticket.workKind -ceq 'gallery-revision') {
+            ConvertFrom-KaCodePoints @(0x8FD4, 0x4FEE, 0x9879, 0x76EE, 0x8C03, 0x5EA6, 0x4F1A, 0x8BDD)
+        } elseif ($isGallery) {
+            ConvertFrom-KaCodePoints @(0x884D, 0x751F, 0x9879, 0x76EE, 0x8C03, 0x5EA6, 0x4F1A, 0x8BDD)
+        } else {
+            ConvertFrom-KaCodePoints @(0x9879, 0x76EE, 0x8C03, 0x5EA6, 0x4F1A, 0x8BDD)
+        }
+        if ($ticket.dispatcherTitle -cne ($ticket.projectName + $titleSuffix)) { throw 'TITLE' }
     }
-    if ($ticket.dispatcherTitle -cne ($ticket.projectName + $titleSuffix)) { throw 'TITLE' }
 
     $after = Get-Item -LiteralPath $resolvedPath -Force
     $afterHash = Get-KaSha256 $resolvedPath
@@ -136,7 +175,12 @@ function Read-KaImagegenTicket {
         softwareScriptsRoot = [IO.Path]::GetFullPath($ticket.softwareScriptsRoot)
         executionId = $ticket.executionId
         concurrency = [int]$ticket.concurrency
-        workKind = if ($isGallery) { $ticket.workKind } else { 'generation' }
+        poolCapacity = if ($isV3) { [int]$ticket.poolCapacity } else { [int]$ticket.concurrency }
+        workerCount = if ($isV3) { [int]$ticket.workerCount } else { [int]$ticket.concurrency }
+        poolGeneration = if ($isV3) { [int]$ticket.poolGeneration } else { 0 }
+        controllerKey = if ($isV3) { $ticket.controllerKey } else { '' }
+        dispatchAttemptId = if ($isV3) { $ticket.dispatchAttemptId } else { '' }
+        workKind = $workKind
         batchId = if ($isGallery) { $ticket.batchId } else { $null }
         resume = if ($isGallery) { $ticket.resume } else { $null }
     }

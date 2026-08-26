@@ -328,6 +328,7 @@ export function createGalleryRevisionService({
     assertProjectId: requireProjectId,
     resolveSelection,
     enqueueBatch,
+    readQueue: (projectRoot) => readQueue(getImageRevisionPaths(projectRoot)),
     makeBatchId,
     fail
   });
@@ -414,6 +415,13 @@ export function createGalleryRevisionService({
       recovery = await recoverPooledImageRevisionBatch({ root: project.projectRoot, batchId: batch });
     } catch (error) {
       fail('REVISION_WORKER_RECOVERY_FAILED', '未能安全回收卡住的图库会话', { status: 503, cause: error });
+    }
+    if (recovery.pending?.length) {
+      // Keep the original claim and ticket alive while the service-level
+      // recovery scheduler waits for the Codex JSONL/image cache to flush.
+      // A manual recheck must never revoke a recoverable claim merely because
+      // its Prompt evidence is not visible yet.
+      return supervisor.getBatch({ projectId: id, batchId: batch });
     }
     if (recovery.revoked.length + (recovery.completed?.length ?? 0) < 1) {
       fail('REVISION_WORKER_RECOVERY_NOT_REQUIRED', '当前批次没有可回收的活动图库 claim', { status: 409 });
