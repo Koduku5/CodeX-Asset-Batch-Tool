@@ -35,6 +35,7 @@ test('release version contract requires root, sidecar and desktop versions to ma
   await mkdir(path.join(fixture, 'desktop', 'PromptStudio.Desktop'), { recursive: true });
   await writeFile(path.join(fixture, 'package.json'), '{"version":"2.3.4","dependencies":{"@openai/codex-sdk":"0.149.0"}}\n', 'utf8');
   await writeFile(path.join(fixture, 'packaging', 'sidecar', 'package.json'), '{"version":"2.3.4","dependencies":{"@openai/codex-sdk":"0.149.0"}}\n', 'utf8');
+  await writeFile(path.join(fixture, 'packaging', 'sidecar', 'package-lock.json'), '{"version":"2.3.4","packages":{"":{"version":"2.3.4","dependencies":{"@openai/codex-sdk":"0.149.0"}}}}\n', 'utf8');
   await writeFile(path.join(fixture, 'desktop', 'PromptStudio.Desktop', 'PromptStudio.Desktop.csproj'), '<Project><PropertyGroup><Version>2.3.4</Version></PropertyGroup></Project>\n', 'utf8');
   await writeFile(
     path.join(fixture, 'README.md'),
@@ -55,6 +56,12 @@ test('release version contract requires root, sidecar and desktop versions to ma
   const runtimeMismatch = await resolveReleaseVersion(fixture);
   assert.notEqual(runtimeMismatch.code, 0);
   assert.match(`${runtimeMismatch.stdout}\n${runtimeMismatch.stderr}`, /Codex SDK version mismatch/u);
+
+  await writeFile(path.join(fixture, 'packaging', 'sidecar', 'package.json'), '{"version":"2.3.4","dependencies":{"@openai/codex-sdk":"0.149.0"}}\n', 'utf8');
+  await writeFile(path.join(fixture, 'packaging', 'sidecar', 'package-lock.json'), '{"version":"2.3.3","packages":{"":{"version":"2.3.3","dependencies":{"@openai/codex-sdk":"0.149.0"}}}}\n', 'utf8');
+  const lockMismatch = await resolveReleaseVersion(fixture);
+  assert.notEqual(lockMismatch.code, 0);
+  assert.match(`${lockMismatch.stdout}\n${lockMismatch.stderr}`, /Sidecar lockfile version mismatch/u);
 });
 
 test('release build is self-contained and installs only production dependencies', async () => {

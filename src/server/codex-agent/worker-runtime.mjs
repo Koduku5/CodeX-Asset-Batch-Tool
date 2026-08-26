@@ -93,9 +93,6 @@ export const loadDefaultCodex = async () => {
   try {
     return new module.Codex(createCodexSdkOptions());
   } catch (error) {
-    if (error?.code === 'CODEX_MODELS_CACHE_INCOMPATIBLE') {
-      throw workerError('CODEX_RUNTIME_INCOMPATIBLE', error.message, error);
-    }
     throw workerError('CODEX_RUNTIME_UNAVAILABLE', 'Codex 本地运行时不可用', error);
   }
 };

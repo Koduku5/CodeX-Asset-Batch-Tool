@@ -245,6 +245,7 @@ test('the product owns its engine, skills, UI, server and desktop boundaries', a
   const server = await read('src/server/server.mjs');
   assert.match(server, /\.\.\/\.\.\/engine\/scripts\/lib\/prompt_catalog\.mjs/u);
   assert.doesNotMatch(server, /ka-script-asset-batch安装包/u);
+  assert.match(server, /builtinGenerationSupervisor\?\.shutdown\(\)/u);
 
   const workspace = await read('src/server/software-workspace.mjs');
   assert.match(workspace, /\.local/u);

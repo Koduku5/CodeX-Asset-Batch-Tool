@@ -8,8 +8,9 @@ import {
   resolveProjectStorageOwnerRoot
 } from './project-storage/layout.mjs';
 import { screenplayStoragePaths } from '../../engine/scripts/lib/project-storage-layout.mjs';
-import { classificationCheckpointPath } from './prompt-branch-classification/recovery.mjs';
+import { createPromptBranchClassificationSession } from './prompt-branch-classification.mjs';
 import { builtinPresetSummary } from './builtin-batch/preset-summary.mjs';
+import { createClassificationCacheActions } from './builtin-batch/classification-cache.mjs';
 
 export const BUILTIN_BATCH_REQUEST_VERSION = 3;
 export const BUILTIN_BATCH_DRAFT_VERSION = 1;
@@ -268,11 +269,13 @@ export function createBuiltinBatchService({
   makeCatalogFingerprint,
   resolvePromptTemplate,
   compileLegacyDefinition,
+  createClassificationSession = createPromptBranchClassificationSession,
   clock = () => new Date()
 } = {}) {
   for (const [name, fn] of Object.entries({
     resolveProjectRoot, materializeProjectRuntime, getCatalog, getPipelineRuntime,
-    makeCatalogFingerprint, resolvePromptTemplate, compileLegacyDefinition
+    makeCatalogFingerprint, resolvePromptTemplate, compileLegacyDefinition,
+    createClassificationSession
   })) {
     if (typeof fn !== 'function') throw new TypeError(`${name} must be a function`);
   }
@@ -439,35 +442,19 @@ export function createBuiltinBatchService({
     return true;
   });
 
-  const invalidateClassificationCache = ({ projectId }) => withProjectWrite(projectId, async () => {
-    const preset = await readPreset({ projectId });
-    if (!preset) fail('BUILTIN_PRESET_REQUIRED', '请先保存当前内置出图批次', { status: 409 });
-    const projectRoot = await canonicalProjectRoot(rootFromResolution(await resolveProjectRoot(projectId)));
-    const cacheRoot = await resolveProjectScreenplayRoot(projectRoot, { create: true });
-    const target = classificationCheckpointPath(cacheRoot);
-    if (!isInside(projectRoot, target)) fail('PROJECT_ROOT_UNSAFE', '提示词分支缓存路径不安全', { status: 409 });
-    let info;
-    try { info = await lstat(target); } catch (error) {
-      if (error?.code === 'ENOENT') return { invalidatedCount: 0, enabledSheets: [...preset.enabledSheets] };
-      throw error;
-    }
-    if (!info.isFile() || info.isSymbolicLink() || info.size > 64 * 1024 * 1024) {
-      fail('CLASSIFICATION_CACHE_UNSAFE', '提示词分支缓存文件不安全', { status: 409 });
-    }
-    let document;
-    try { document = JSON.parse(await readFile(target, 'utf8')); } catch {
-      await rm(target, { force: true });
-      return { invalidatedCount: 0, enabledSheets: [...preset.enabledSheets] };
-    }
-    if (document?.version !== 2 || !Array.isArray(document.items)) {
-      await rm(target, { force: true });
-      return { invalidatedCount: 0, enabledSheets: [...preset.enabledSheets] };
-    }
-    const selected = new Set(preset.enabledSheets);
-    const retained = document.items.filter((item) => !selected.has(String(item?.key ?? '').split(':', 1)[0]));
-    const invalidatedCount = document.items.length - retained.length;
-    await writeJsonFileAtomic(target, { ...document, items: retained });
-    return { invalidatedCount, enabledSheets: [...preset.enabledSheets] };
+  const {
+    invalidateClassificationCache,
+    hasClassificationCache,
+    tryReuseClassification
+  } = createClassificationCacheActions({
+    withProjectWrite,
+    readPreset,
+    resolveProjectRoot: async (projectId) => canonicalProjectRoot(
+      rootFromResolution(await resolveProjectRoot(projectId))
+    ),
+    materializeProjectRuntime,
+    createClassificationSession,
+    fail
   });
 
   const readDraftFileAt = async (projectRoot, ownerRoot) => {
@@ -544,6 +531,6 @@ export function createBuiltinBatchService({
 
   return Object.freeze({
     savePreset, readPreset, readPendingPreset, activatePendingPreset, discardPendingPreset,
-    invalidateClassificationCache, saveDraft, readDraft
+    invalidateClassificationCache, hasClassificationCache, tryReuseClassification, saveDraft, readDraft
   });
 }

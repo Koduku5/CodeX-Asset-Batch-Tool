@@ -10,14 +10,29 @@ function Resolve-ReleaseVersion {
 
     $packagePath = Join-Path $SourceRoot 'package.json'
     $sidecarPackagePath = Join-Path $SourceRoot 'packaging\sidecar\package.json'
+    $sidecarLockPath = Join-Path $SourceRoot 'packaging\sidecar\package-lock.json'
     $desktopProjectPath = Join-Path $SourceRoot 'desktop\PromptStudio.Desktop\PromptStudio.Desktop.csproj'
     $readmePath = Join-Path $SourceRoot 'README.md'
     $package = Get-Content -LiteralPath $packagePath -Raw -Encoding UTF8 | ConvertFrom-Json
     $sidecarPackage = Get-Content -LiteralPath $sidecarPackagePath -Raw -Encoding UTF8 | ConvertFrom-Json
+    $sidecarLockText = Get-Content -LiteralPath $sidecarLockPath -Raw -Encoding UTF8
+    # Windows PowerShell 5.1 rejects JSON objects with an empty property name,
+    # while npm lockfiles intentionally use packages[""] for the root package.
+    $sidecarLockJson = [regex]::Replace(
+        $sidecarLockText,
+        '"packages"\s*:\s*\{\s*""\s*:',
+        '"packages":{"__ka_root__":',
+        [System.Text.RegularExpressions.RegexOptions]::CultureInvariant
+    )
+    $sidecarLock = $sidecarLockJson | ConvertFrom-Json
+    $sidecarLockRoot = $sidecarLock.packages.__ka_root__
     $packageVersion = [string]$package.version
     $sidecarVersion = [string]$sidecarPackage.version
+    $sidecarLockVersion = [string]$sidecarLock.version
+    $sidecarLockRootVersion = [string]$sidecarLockRoot.version
     $packageCodexSdkVersion = [string]$package.dependencies.'@openai/codex-sdk'
     $sidecarCodexSdkVersion = [string]$sidecarPackage.dependencies.'@openai/codex-sdk'
+    $sidecarLockCodexSdkVersion = [string]$sidecarLockRoot.dependencies.'@openai/codex-sdk'
     if ([string]::IsNullOrWhiteSpace($packageVersion)) {
         throw "Root package.json does not declare a version: $packagePath"
     }
@@ -31,6 +46,10 @@ function Resolve-ReleaseVersion {
         [string]::IsNullOrWhiteSpace($sidecarCodexSdkVersion) -or
         -not [string]::Equals($packageCodexSdkVersion, $sidecarCodexSdkVersion, [System.StringComparison]::Ordinal)) {
         throw "Codex SDK version mismatch: package.json=$packageCodexSdkVersion, sidecar package.json=$sidecarCodexSdkVersion"
+    }
+    if ([string]::IsNullOrWhiteSpace($sidecarLockCodexSdkVersion) -or
+        -not [string]::Equals($sidecarCodexSdkVersion, $sidecarLockCodexSdkVersion, [System.StringComparison]::Ordinal)) {
+        throw "Codex SDK lockfile mismatch: sidecar package.json=$sidecarCodexSdkVersion, package-lock root=$sidecarLockCodexSdkVersion"
     }
 
     [xml]$desktopProject = Get-Content -LiteralPath $desktopProjectPath -Raw -Encoding UTF8
@@ -59,6 +78,10 @@ function Resolve-ReleaseVersion {
         -not [string]::Equals($packageVersion, $sidecarVersion, [System.StringComparison]::Ordinal) -or
         -not [string]::Equals($packageVersion, $readmeVersion, [System.StringComparison]::Ordinal)) {
         throw "Release version mismatch: package.json=$packageVersion, sidecar package.json=$sidecarVersion, desktop project=$desktopVersion, README.md=$readmeVersion"
+    }
+    if (-not [string]::Equals($sidecarVersion, $sidecarLockVersion, [System.StringComparison]::Ordinal) -or
+        -not [string]::Equals($sidecarVersion, $sidecarLockRootVersion, [System.StringComparison]::Ordinal)) {
+        throw "Sidecar lockfile version mismatch: package.json=$sidecarVersion, package-lock.json=$sidecarLockVersion, package-lock root=$sidecarLockRootVersion"
     }
 
     if ([string]::IsNullOrWhiteSpace($RequestedVersion)) {

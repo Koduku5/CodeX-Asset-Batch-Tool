@@ -4,7 +4,6 @@ import { builtinGenerationPublicStatus } from './builtin-generation/public-statu
 import {
   ATTENTION_HANDOFF_REASONS,
   isActiveTask,
-  isClassificationTask,
   isTime,
   PERMANENT_ERROR_CODES,
   PREPARATION_REQUIRED_REASONS,
@@ -29,6 +28,7 @@ import {
 } from './builtin-generation/persistence-recovery.mjs';
 import { createBuiltinGenerationSupervisorCommands } from './builtin-generation/supervisor-commands.mjs';
 import { reconcileBuiltinGenerationCancellation } from './builtin-generation/cancellation-reconciliation.mjs';
+import { createClassificationTaskCoordinator } from './builtin-generation/classification-task-coordinator.mjs';
 
 export class BuiltinGenerationSupervisorError extends Error {
   constructor(code, message, { status = 409, cause = null } = {}) {
@@ -77,35 +77,12 @@ export function createBuiltinGenerationSupervisor({
     readRun, writeRun, withProjectSerial, imagegenHandoffService, now
   });
 
-  const tasksFor = (projectId) => taskRunner.listTasks({ projectId })
-    .filter(isClassificationTask);
-  const taskForRun = (projectId, run) => {
-    if (!run.classificationTaskId) return null;
-    return tasksFor(projectId).find((task) => task.taskId === run.classificationTaskId) ?? null;
-  };
-  const activeClassificationTask = (projectId) => tasksFor(projectId).find(isActiveTask) ?? null;
-
-  const startClassification = async (projectId) => {
-    const existing = activeClassificationTask(projectId);
-    if (existing) return existing;
-    if (taskRunner.hasActiveTask(projectId)) {
-      fail('PROJECT_TASK_BUSY', '项目正在执行其他后台任务，请等待任务结束');
-    }
-    let lease = null;
-    try {
-      lease = await acquirePipelineTask({ projectId, action: 'classify-prompt-branches' });
-      return taskRunner.startTask({
-        projectId,
-        action: 'classify-prompt-branches',
-        workbookEpisodeStart: null,
-        workbookEpisodeEnd: null,
-        workbookAssetTypes: []
-      }, { executionLease: lease });
-    } catch (error) {
-      if (lease) await releaseProjectExecution(lease).catch(() => {});
-      throw error;
-    }
-  };
+  const {
+    tasksFor, taskForRun, activeClassificationTask, startClassification,
+    tryReuseClassification, abortClassificationReuse, shutdown: shutdownClassificationTasks
+  } = createClassificationTaskCoordinator({
+    taskRunner, builtinBatchService, acquirePipelineTask, releaseProjectExecution, fail
+  });
 
   const scheduleRetry = async (projectId, run, error) => {
     const attempt = run.recoveryAttempt + 1;
@@ -195,6 +172,7 @@ export function createBuiltinGenerationSupervisor({
     };
 
     if (run.desiredState === 'paused') {
+      await abortClassificationReuse(projectId);
       if (handoff.reasonCode === 'ACTIVE_STATE_UNOWNED') {
         return waitForPersistenceRecovery();
       }
@@ -207,6 +185,7 @@ export function createBuiltinGenerationSupervisor({
     }
 
     if (run.desiredState === 'cancelled') {
+      await abortClassificationReuse(projectId);
       return reconcileBuiltinGenerationCancellation({
         projectId,
         initialRun: run,
@@ -268,6 +247,20 @@ export function createBuiltinGenerationSupervisor({
         lastError: ''
       });
       handoff = await imagegenHandoffService.getStatus({ projectId });
+    }
+
+    if (run.mode === 'reuse-or-build'
+      && !run.classificationTaskId
+      && due(run)) {
+      const reused = await tryReuseClassification(projectId, {
+        jobKey: run.runId,
+        startIfMissing: PREPARATION_REQUIRED_REASONS.has(handoff.reasonCode)
+      });
+      if (reused.pending) {
+        await save({ phase: 'preparing', nextRetryAt: null, lastError: '' });
+        return publicStatus(projectId, run, handoff, preset);
+      }
+      if (reused.reused) handoff = await imagegenHandoffService.getStatus({ projectId });
     }
 
     const trackedTask = taskForRun(projectId, run);
@@ -542,6 +535,7 @@ export function createBuiltinGenerationSupervisor({
     cancel,
     listPendingActions,
     prepareDispatch,
-    recordDispatch
+    recordDispatch,
+    shutdown: shutdownClassificationTasks
   });
 }

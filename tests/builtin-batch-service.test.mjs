@@ -23,7 +23,7 @@ const makeRequest = () => ({
   promptOverridesBySheet: Object.fromEntries(SHEETS.map((sheet) => [sheet, null]))
 });
 
-const makeFixture = async () => {
+const makeFixture = async ({ createClassificationSession } = {}) => {
   const root = await mkdtemp(join(tmpdir(), 'ka-batch-service-'));
   const projects = new Map();
   for (const projectId of ['project-a', 'project-b']) {
@@ -49,13 +49,14 @@ const makeFixture = async () => {
   };
   const service = createBuiltinBatchService({
     resolveProjectRoot: async (projectId) => ({ rootPath: projects.get(projectId) }),
-    materializeProjectRuntime: async () => {},
+    materializeProjectRuntime: async () => ({ scriptsRoot: join(root, 'scripts') }),
     referenceStore: { listImages: async ({ projectId }) => projectId === 'project-a' ? references : [] },
     getCatalog: async () => ({ catalog: true }),
     getPipelineRuntime: async () => runtime,
     makeCatalogFingerprint: () => 'd'.repeat(64),
     resolvePromptTemplate: (_catalog, { asset }) => ({ promptFields: [{ label: 'Asset type', value: asset }] }),
     compileLegacyDefinition: () => ({ definition: true }),
+    ...(createClassificationSession ? { createClassificationSession } : {}),
     clock: () => new Date('2026-08-04T01:02:03.000Z')
   });
   return { root, projects, references, service };
@@ -145,6 +146,73 @@ test('reclassification invalidates only cache entries from the selected categori
   assert.deepEqual(result, { invalidatedCount: 1, enabledSheets: ['角色'] });
   const cached = JSON.parse(await readFile(checkpoint, 'utf8'));
   assert.deepEqual(cached.items.map(({ key }) => key), ['场景:SCENE-001']);
+});
+
+test('unchanged incremental batches commit a complete classification cache without an Agent task', async (t) => {
+  let commits = 0;
+  let rollbacks = 0;
+  const fixture = await makeFixture({
+    createClassificationSession: async () => ({
+      pendingPages: [],
+      pendingReferenceAnalyses: [],
+      async commit() { commits += 1; return { processedCount: 7 }; },
+      async rollback() { rollbacks += 1; }
+    })
+  });
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  await fixture.service.savePreset({ projectId: 'project-a', configuration: makeRequest() });
+  const checkpoint = join(
+    fixture.projects.get('project-a'), 'cache', 'screenplay', '.提示词分支分类.checkpoint.json'
+  );
+  await writeFile(checkpoint, '{}', 'utf8');
+  assert.equal(await fixture.service.hasClassificationCache({ projectId: 'project-a' }), true);
+
+  assert.deepEqual(
+    await fixture.service.tryReuseClassification({ projectId: 'project-a' }),
+    { reused: true, pendingCount: 0, processedCount: 7 }
+  );
+  assert.equal(commits, 1);
+  assert.equal(rollbacks, 0);
+});
+
+test('a first batch without classification cache skips the synchronous reuse probe', async (t) => {
+  let sessions = 0;
+  const fixture = await makeFixture({
+    createClassificationSession: async () => { sessions += 1; throw new Error('must not start'); }
+  });
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  await fixture.service.savePreset({ projectId: 'project-a', configuration: makeRequest() });
+  assert.equal(await fixture.service.hasClassificationCache({ projectId: 'project-a' }), false);
+
+  assert.deepEqual(
+    await fixture.service.tryReuseClassification({ projectId: 'project-a' }),
+    { reused: false, pendingCount: null }
+  );
+  assert.equal(sessions, 0);
+});
+
+test('classification reuse rolls back and defers to the Agent when any item changed', async (t) => {
+  let rollbacks = 0;
+  const fixture = await makeFixture({
+    createClassificationSession: async () => ({
+      pendingPages: [{ page: 1 }],
+      pendingReferenceAnalyses: [],
+      async commit() { throw new Error('must not commit'); },
+      async rollback() { rollbacks += 1; }
+    })
+  });
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  await fixture.service.savePreset({ projectId: 'project-a', configuration: makeRequest() });
+  const checkpoint = join(
+    fixture.projects.get('project-a'), 'cache', 'screenplay', '.提示词分支分类.checkpoint.json'
+  );
+  await writeFile(checkpoint, '{}', 'utf8');
+
+  assert.deepEqual(
+    await fixture.service.tryReuseClassification({ projectId: 'project-a' }),
+    { reused: false, pendingCount: 1 }
+  );
+  assert.equal(rollbacks, 1);
 });
 
 test('builtin batch configuration rejects cross-style references, weak visual unification and unknown fields', async (t) => {

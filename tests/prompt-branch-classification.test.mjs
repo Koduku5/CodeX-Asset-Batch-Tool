@@ -227,6 +227,47 @@ test('fixed queue builder binds the project Prompt Catalog into the child enviro
   assert.equal(childOptions.env.KA_PROJECT_EXECUTION_ID, `execution-${'1'.repeat(32)}`);
 });
 
+test('fixed queue builder waits for Windows process-tree termination before reporting cancellation', async () => {
+  const controller = new AbortController();
+  const child = new EventEmitter();
+  child.pid = 4321;
+  child.stdout = { resume() {} };
+  child.stderr = { resume() {} };
+  const killer = new EventEmitter();
+  const terminations = [];
+  let settled = false;
+  const result = runFixedBuildQueue({
+    projectRoot: path.resolve('D:/project-fixture'),
+    nodeRunner: path.resolve('D:/software/scripts/commands/node.ps1'),
+    buildScript: path.resolve('D:/software/scripts/pipeline/build_image_queue.mjs'),
+    catalogPath: path.resolve('D:/project-fixture/catalog.json'),
+    signal: controller.signal,
+    spawnImpl: () => child,
+    terminateProcessTree(selected, options) {
+      terminations.push({ selected, options });
+      return killer;
+    }
+  }).then(
+    () => ({ error: null }),
+    (error) => ({ error })
+  ).finally(() => { settled = true; });
+
+  controller.abort(new Error('cancel test'));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(terminations.length, 1);
+  assert.equal(terminations[0].selected, child);
+  assert.deepEqual(terminations[0].options, { force: true });
+  assert.equal(settled, false);
+
+  killer.emit('close', 0);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(settled, false);
+  child.emit('close', null, 'SIGKILL');
+  const outcome = await result;
+  assert.equal(outcome.error?.code, 'CLASSIFICATION_INTERRUPTED');
+  assert.equal(settled, true);
+});
+
 const validatedSelection = (session, page, selectedConditionModuleIds) => session.validatePageResult(page, {
   completed: true,
   action: 'classify-prompt-branches',
@@ -605,6 +646,34 @@ test('classification cache survives successful selected-category switches', asyn
   assert.equal(charactersAgain.completedPageCount, 1);
   assert.deepEqual(charactersAgain.pendingPages, []);
   await charactersAgain.rollback();
+});
+
+test('a new incremental batch revision reuses unchanged semantic classification results', async (context) => {
+  const root = await makeProjectRoot();
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const module = makeModule();
+  const firstQueue = makeBaseQueue();
+  firstQueue.builtinPromptBatch.confirmedAt = '2026-08-20T08:00:00.000Z';
+  firstQueue.builtinPromptBatch.generationLimit = 5;
+  const first = await createPromptBranchClassificationSession(root, {
+    createToken: () => 'classification-incremental-0001',
+    loadCatalog: async () => makeCatalogApi([module]),
+    runBuildQueue: makeBuildQueue({ baseQueue: firstQueue })
+  });
+  await first.savePageResult(first.pages[0], validatedSelection(first, first.pages[0], [module.id]));
+  await first.commit();
+
+  const nextQueue = structuredClone(firstQueue);
+  nextQueue.builtinPromptBatch.confirmedAt = '2026-08-20T09:00:00.000Z';
+  nextQueue.builtinPromptBatch.generationLimit = 10;
+  const next = await createPromptBranchClassificationSession(root, {
+    createToken: () => 'classification-incremental-0002',
+    loadCatalog: async () => makeCatalogApi([module]),
+    runBuildQueue: makeBuildQueue({ baseQueue: nextQueue })
+  });
+  assert.equal(next.completedPageCount, 1);
+  assert.deepEqual(next.pendingPages, []);
+  await next.rollback();
 });
 
 test('one SHA reference set is visually analyzed once and its neutral observations are reused by multiple assets', async (context) => {

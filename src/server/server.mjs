@@ -257,7 +257,7 @@ export function createApplicationServer(options = {}) {
   const { desktopMode } = desktopSecurity;
   const services = createServerServices(options);
   const shutdownServices = () => Promise.allSettled([
-    Promise.resolve(services.taskRunner?.shutdown()), Promise.resolve(services.externalAssetWorkbookParser?.close())
+    services.builtinGenerationSupervisor?.shutdown(), services.taskRunner?.shutdown(), services.externalAssetWorkbookParser?.close()
   ]);
   const diagnosticLogger = options.diagnosticLogger ?? null;
   if (diagnosticLogger !== null && typeof diagnosticLogger?.writeError !== 'function') {

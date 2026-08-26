@@ -2,6 +2,10 @@ import { spawn as nodeSpawn } from 'node:child_process';
 
 import { projectExecutionChildEnvironment } from '../../../engine/scripts/lib/pipeline_runtime.mjs';
 import {
+  terminateProcessTree as defaultTerminateProcessTree,
+  waitForProcessTreeTermination
+} from '../pipeline-task/process-tree.mjs';
+import {
   PromptBranchClassificationError
 } from './contracts.mjs';
 
@@ -23,7 +27,8 @@ export const runFixedBuildQueue = async ({
   buildScript,
   catalogPath,
   signal,
-  spawnImpl = nodeSpawn
+  spawnImpl = nodeSpawn,
+  terminateProcessTree = defaultTerminateProcessTree
 }) => {
   await new Promise((resolveRun, rejectRun) => {
     let child;
@@ -49,8 +54,7 @@ export const runFixedBuildQueue = async ({
         }),
         shell: false,
         windowsHide: true,
-        stdio: ['ignore', 'pipe', 'pipe'],
-        signal
+        stdio: ['ignore', 'pipe', 'pipe']
       });
     } catch (error) {
       rejectRun(new PromptBranchClassificationError(
@@ -61,28 +65,60 @@ export const runFixedBuildQueue = async ({
       return;
     }
     let settled = false;
+    let terminating = false;
+    let abortListener = null;
     const finish = (error = null) => {
       if (settled) return;
       settled = true;
+      if (abortListener) signal?.removeEventListener?.('abort', abortListener);
       if (error) rejectRun(error);
       else resolveRun();
     };
+    const interrupted = (cause = null) => new PromptBranchClassificationError(
+      'CLASSIFICATION_INTERRUPTED',
+      '提示词分支分类已中断',
+      cause
+    );
+    const terminateForAbort = async () => {
+      if (terminating || settled) return;
+      terminating = true;
+      const childTermination = new Promise((resolveTermination) => {
+        child.once('close', resolveTermination);
+      });
+      try {
+        await Promise.all([
+          waitForProcessTreeTermination(terminateProcessTree(child, { force: true })),
+          childTermination
+        ]);
+        finish(interrupted(signal?.reason));
+      } catch (error) {
+        await childTermination;
+        finish(interrupted(error));
+      }
+    };
     child?.stdout?.resume?.();
     child?.stderr?.resume?.();
-    child?.once?.('error', (error) => finish(new PromptBranchClassificationError(
-      signal?.aborted ? 'CLASSIFICATION_INTERRUPTED' : 'QUEUE_BUILD_FAILED',
-      signal?.aborted ? '提示词分支分类已中断' : '正式建队脚本执行失败',
-      error
-    )));
-    child?.once?.('close', (code) => finish(code === 0 ? null : new PromptBranchClassificationError(
-      'QUEUE_BUILD_FAILED',
-      '正式建队脚本未通过校验'
-    )));
+    child?.once?.('error', (error) => {
+      if (signal?.aborted) void terminateForAbort();
+      else finish(new PromptBranchClassificationError(
+        'QUEUE_BUILD_FAILED', '正式建队脚本执行失败', error
+      ));
+    });
+    child?.once?.('close', (code) => {
+      if (signal?.aborted) void terminateForAbort();
+      else finish(code === 0 ? null : new PromptBranchClassificationError(
+        'QUEUE_BUILD_FAILED', '正式建队脚本未通过校验'
+      ));
+    });
     if (!child || typeof child.once !== 'function') {
       finish(new PromptBranchClassificationError(
         'QUEUE_BUILD_START_FAILED',
         '无法启动正式建队脚本'
       ));
+      return;
     }
+    abortListener = () => { void terminateForAbort(); };
+    signal?.addEventListener?.('abort', abortListener, { once: true });
+    if (signal?.aborted) void terminateForAbort();
   });
 };
