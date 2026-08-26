@@ -5,6 +5,7 @@ param(
     [switch]$AllowDirty,
     [switch]$UseExistingRelease,
     [string]$Version,
+    [string]$ReleaseRoot,
     [string]$NodeRuntimeRoot,
     [string]$PythonRuntimeRoot,
     [string]$NodeModulesRoot
@@ -18,7 +19,14 @@ if ($AllowDirty) {
     throw 'Installer builds cannot use -AllowDirty. Commit the verified source before building a distributable installer.'
 }
 $artifactsRoot = Join-Path $sourceRoot 'artifacts'
-$releaseRoot = Join-Path $artifactsRoot 'release\KA-Asset-Batch'
+if ([string]::IsNullOrWhiteSpace($ReleaseRoot)) {
+    $ReleaseRoot = Join-Path $artifactsRoot 'release\KA-Asset-Batch'
+}
+$releaseRoot = [System.IO.Path]::GetFullPath($ReleaseRoot)
+$requiredReleasePrefix = [System.IO.Path]::GetFullPath($artifactsRoot).TrimEnd('\') + '\'
+if (-not $releaseRoot.StartsWith($requiredReleasePrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+    throw "Installer Release directory must stay under $artifactsRoot; received $releaseRoot"
+}
 $prerequisiteRoot = Join-Path $artifactsRoot 'prerequisites'
 $installerRoot = Join-Path $artifactsRoot 'installer'
 
@@ -29,7 +37,7 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "Full verification failed with exit code $LASTEXITCODE" }
     }
     if (-not $UseExistingRelease) {
-        & (Join-Path $PSScriptRoot 'build-release.ps1') -Version $Version -NodeRuntimeRoot $NodeRuntimeRoot -PythonRuntimeRoot $PythonRuntimeRoot -NodeModulesRoot $NodeModulesRoot -Offline:$Offline
+        & (Join-Path $PSScriptRoot 'build-release.ps1') -Version $Version -OutputRoot $releaseRoot -NodeRuntimeRoot $NodeRuntimeRoot -PythonRuntimeRoot $PythonRuntimeRoot -NodeModulesRoot $NodeModulesRoot -Offline:$Offline
         if ($LASTEXITCODE -ne 0) { throw "Release build failed with exit code $LASTEXITCODE" }
     }
 }

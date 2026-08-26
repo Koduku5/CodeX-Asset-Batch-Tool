@@ -319,7 +319,9 @@ test('installer build verifies prerequisites and emits a checksum', async () => 
   assert.match(build, /SignerCertificate\.Subject -notmatch 'Microsoft'/u);
   assert.match(build, /SHA256SUMS\.txt/u);
   assert.match(build, /update-manifest\.json/u);
-  assert.match(build, /-NodeRuntimeRoot \$NodeRuntimeRoot -PythonRuntimeRoot \$PythonRuntimeRoot -NodeModulesRoot \$NodeModulesRoot/u);
+  assert.match(build, /-OutputRoot \$releaseRoot -NodeRuntimeRoot \$NodeRuntimeRoot -PythonRuntimeRoot \$PythonRuntimeRoot -NodeModulesRoot \$NodeModulesRoot/u);
+  assert.match(build, /\[string\]\$ReleaseRoot/u);
+  assert.match(build, /Installer Release directory must stay under \$artifactsRoot/u);
   assert.match(build, /Installer builds cannot use -AllowDirty/u);
   assert.match(build, /\$allowedInstallerOutputs = @\([\s\S]*\$installer\.Name,[\s\S]*'SHA256SUMS\.txt',[\s\S]*'update-manifest\.json'/u);
   assert.match(build, /Where-Object \{ \$_\.Name -notin \$allowedInstallerOutputs \}[\s\S]*Remove-Item -LiteralPath \$_\.FullName -Recurse -Force/u);
