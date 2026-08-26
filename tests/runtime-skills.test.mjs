@@ -54,7 +54,7 @@ test('only production Skills are registered and fingerprinted', async () => {
 });
 
 test('ImageGen orchestration protocol is hidden behind one explicit native Skill', async () => {
-  const [skill, ticket, supervisor, worker, validator, ticketModule, gateway, metadata] = await Promise.all([
+  const [skill, ticket, supervisor, worker, validator, ticketModule, gateway, managedGateway, metadata] = await Promise.all([
     readSkill('ka-imagegen-orchestrator'),
     readSkill('ka-imagegen-orchestrator', path.join('references', 'ticket-contract.md')),
     readSkill('ka-imagegen-orchestrator', path.join('references', 'supervisor.md')),
@@ -62,6 +62,7 @@ test('ImageGen orchestration protocol is hidden behind one explicit native Skill
     readSkill('ka-imagegen-orchestrator', path.join('scripts', 'validate-ticket.ps1')),
     readSkill('ka-imagegen-orchestrator', path.join('scripts', 'ticket-contract.psm1')),
     readSkill('ka-imagegen-orchestrator', path.join('scripts', 'invoke-worker.ps1')),
+    readSkill('ka-imagegen-orchestrator', path.join('scripts', 'invoke-managed-session.ps1')),
     readSkill('ka-imagegen-orchestrator', path.join('agents', 'openai.yaml'))
   ]);
   for (const reference of [
@@ -96,6 +97,10 @@ test('ImageGen orchestration protocol is hidden behind one explicit native Skill
   assert.match(supervisor, /Codex `projectId` 与当前项目一致/u);
   assert.match(supervisor, /禁止使用 projectless 或为每个槽位创建独立目录/u);
   assert.match(supervisor, /固定 `turnLimit: 10`/u);
+  assert.match(supervisor, /Action dequeue/u);
+  assert.match(supervisor, /controller `ack`/u);
+  assert.match(managedGateway, /'dequeue'/u);
+  assert.match(managedGateway, /'ack'/u);
   assert.match(supervisor, /禁止传入高于 10 的 `turnLimit`/u);
   assert.match(supervisor, /保持该候选未归档并继续审计其他候选/u);
   assert.match(worker, /每个 Codex turn 最多调用 6 次/u);

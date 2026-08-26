@@ -110,7 +110,8 @@ const validDispatchReceipt = (value) => value === null || (
   && ['gallery-revision', 'gallery-derivation'].includes(value.lane)
   && typeof value.sessionDispatched === 'boolean'
   && typeof value.controllerAccepted === 'boolean'
-  && ['codex-desktop-task', 'clipboard-fallback'].includes(value.dispatchMode)
+  && ['codex-desktop-task', 'managed-controller-mailbox', 'clipboard-fallback']
+    .includes(value.dispatchMode)
   && isIsoDateTime(value.recordedAt)
 );
 const validateRecord = (rawValue, batchId, { legacy = false } = {}) => {
@@ -483,7 +484,7 @@ export function createRevisionSupervisorReconciler({
               : `${batchLabel}已派发，正在等待 Worker 领取`,
             nowText
           );
-          canRedispatch = true;
+          canRedispatch = false;
         } else {
           if (record.dispatchedAt && !record.nextRetryAt) {
             const backoff = Math.min(60_000, retryBaseMs * (2 ** Math.max(0, record.dispatchAttempts - 1)));

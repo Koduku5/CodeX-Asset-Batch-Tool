@@ -13,6 +13,7 @@ internal sealed record CodexTaskDispatchResult(
 internal static class CodexDesktopTaskDispatcher
 {
     internal const string AutomaticDispatchMode = "codex-desktop-task";
+    internal const string ManagedControllerMailboxDispatchMode = "managed-controller-mailbox";
     internal const string ClipboardFallbackMode = "clipboard-fallback";
 
     private const int MaximumDeepLinkCharacters = 28 * 1024;

@@ -8,6 +8,11 @@ import {
   GalleryRevisionHandoffError,
   createGalleryRevisionHandoffService
 } from '../src/server/gallery-revision-handoff.mjs';
+import {
+  readManagedImagegenSessions,
+  updateManagedImagegenSession
+} from '../engine/scripts/lib/managed-imagegen-sessions.mjs';
+import { IMAGEGEN_MANAGED_POOL_GENERATION } from '../src/server/imagegen-orchestrator-ticket.mjs';
 
 const PROJECT_ID = 'project-a';
 const BATCH_ID = `rev-batch-${'a'.repeat(32)}`;
@@ -17,6 +22,8 @@ const makeService = async (context, status = 'ready', overrides = {}) => {
   context.after(() => rm(root, { recursive: true, force: true }));
   const projectRoot = path.join(root, PROJECT_ID);
   await mkdir(projectRoot, { recursive: true });
+  const { prepareProject = null, ...serviceOverrides } = overrides;
+  if (prepareProject) await prepareProject(projectRoot);
   const workingDirectory = path.resolve('skills');
   return createGalleryRevisionHandoffService({
     resolveNativeWorkerContext: async ({ projectId }) => ({
@@ -35,7 +42,7 @@ const makeService = async (context, status = 'ready', overrides = {}) => {
       message: '',
       concurrency: { configured: 3, effective: 3 }
     }),
-    ...overrides
+    ...serviceOverrides
   });
 };
 
@@ -74,11 +81,45 @@ test('gallery revision handoff creates a compact Skill ticket without exposing w
   assert.equal(ticket.executionId, `execution-${'a'.repeat(32)}`);
   assert.equal(ticket.batchId, BATCH_ID);
   assert.equal(ticket.concurrency, 3);
+  assert.equal(ticket.poolGeneration, IMAGEGEN_MANAGED_POOL_GENERATION);
   assert.equal(ticket.poolCapacity, 4);
   assert.equal(ticket.workerCount, 2);
   assert.match(ticket.controllerKey, /^[a-f0-9]{32}$/u);
   assert.match(ticket.dispatchAttemptId, /^[a-f0-9]{32}$/u);
   assert.equal(ticket.resume, false);
+});
+
+test('gallery handoff enqueues into a healthy managed controller without requesting a new task', async (context) => {
+  let projectRoot;
+  const service = await makeService(context, 'ready', {
+    prepareProject: async (root) => {
+      projectRoot = root;
+      await updateManagedImagegenSession({
+        projectRoot: root,
+        projectId: PROJECT_ID,
+        lane: 'gallery-revision',
+        poolGeneration: IMAGEGEN_MANAGED_POOL_GENERATION,
+        role: 'controller',
+        action: 'register',
+        threadId: 'thread-controller-a',
+        hostId: 'host-a',
+        executionId: `execution-${'c'.repeat(32)}`,
+        state: 'running'
+      });
+    }
+  });
+  const handoff = await service.createNativeBridgeHandoff({
+    projectId: PROJECT_ID,
+    batchId: BATCH_ID
+  });
+  assert.equal(handoff.dispatchMode, 'managed-controller-mailbox');
+  const state = await readManagedImagegenSessions({
+    projectRoot,
+    projectId: PROJECT_ID,
+    poolGeneration: IMAGEGEN_MANAGED_POOL_GENERATION
+  });
+  assert.equal(state.lanes['gallery-revision'].pendingDispatches.length, 1);
+  assert.equal(state.lanes['gallery-revision'].pendingDispatches[0].batchId, BATCH_ID);
 });
 
 test('gallery revision handoff rejects completed and malformed batches', async (context) => {

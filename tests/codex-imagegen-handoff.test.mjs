@@ -19,6 +19,7 @@ import {
   acquireProjectExecutionLease,
   canonicalSha256
 } from '../engine/scripts/lib/pipeline_runtime.mjs';
+import { IMAGEGEN_MANAGED_POOL_GENERATION } from '../src/server/imagegen-orchestrator-ticket.mjs';
 
 const SHEETS = ['角色', '生物', '群演', '场景', '道具'];
 const hex = (character) => character.repeat(64);
@@ -136,6 +137,7 @@ test('v5 handoff creates a compact Skill ticket without exposing the worker prot
   assert.equal(ticket.dispatcherTitle, '出图调度｜雾都档案｜运行中');
   assert.equal(ticket.projectRoot, await realpath(fixture.projectRoot));
   assert.equal(ticket.concurrency, 3);
+  assert.equal(ticket.poolGeneration, IMAGEGEN_MANAGED_POOL_GENERATION);
   assert.equal(ticket.poolCapacity, 4);
   assert.equal(ticket.workerCount, 1);
   assert.match(ticket.controllerKey, /^[a-f0-9]{32}$/u);

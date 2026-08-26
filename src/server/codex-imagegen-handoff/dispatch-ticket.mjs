@@ -3,6 +3,7 @@ import { isAbsolute } from 'node:path';
 import {
   IMAGEGEN_DISPATCH_TICKET_VERSION,
   IMAGEGEN_EXECUTION_ID_PATTERN,
+  IMAGEGEN_MANAGED_POOL_GENERATION,
   IMAGEGEN_ORCHESTRATOR_SKILL_ID,
   createImagegenDispatchAttemptId,
   imagegenControllerKey,
@@ -35,7 +36,7 @@ export const createImagegenDispatchTicket = async ({
   executionId,
   concurrency,
   workerCount = concurrency,
-  poolGeneration = 1,
+  poolGeneration = IMAGEGEN_MANAGED_POOL_GENERATION,
   dispatchAttemptId = createImagegenDispatchAttemptId()
 }) => {
   const id = cleanText(projectId);

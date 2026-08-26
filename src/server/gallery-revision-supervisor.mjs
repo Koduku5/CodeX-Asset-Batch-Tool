@@ -382,13 +382,16 @@ export function createGalleryRevisionSupervisor({
     for (const project of projects) {
       const projectId = project?.metadata?.projectId;
       if (!projectId || !project.rootPath) continue;
-      const snapshot = await listBatches({ projectId }).catch(() => null);
+      const snapshot = await withSnapshot(projectId).catch(() => null);
       if (!snapshot) continue;
-      // A project may run both Gallery lanes at the same time.  Elect one
-      // oldest dispatchable batch per lane instead of allowing the first lane
-      // in the list to starve the other until the next desktop poll.
+      // Elect one oldest dispatchable batch per lane while keeping cold-start relay single-flight.
       for (const lane of ['gallery-revision', 'gallery-derivation']) {
-        const candidate = [...snapshot.batches].reverse().find((batch) => (
+        const controllerActive = snapshot.activeControllerLanes.has(lane);
+        const coldStartInFlight = snapshot.statuses.some((batch) => (
+          batch.lane === lane && ['dispatched', 'active'].includes(batch.status)
+        ));
+        if (!controllerActive && coldStartInFlight) continue;
+        const candidate = snapshot.statuses.find((batch) => (
           batch.lane === lane && batch.status === 'queued' && batch.canDispatch === true
         ));
         if (!candidate) continue;
@@ -417,7 +420,7 @@ export function createGalleryRevisionSupervisor({
       || !/^[a-f0-9]{32}$/u.test(dispatchAttemptId)
       || typeof sessionDispatched !== 'boolean'
       || typeof controllerAccepted !== 'boolean'
-      || !['codex-desktop-task', 'clipboard-fallback'].includes(dispatchMode)) {
+      || !['codex-desktop-task', 'managed-controller-mailbox', 'clipboard-fallback'].includes(dispatchMode)) {
       fail('INVALID_GALLERY_DISPATCH_RECEIPT', '图库派发回执无效', { status: 400 });
     }
     const snapshot = await withSnapshot(projectId, ({ store, statuses }) => {
@@ -446,6 +449,14 @@ export function createGalleryRevisionSupervisor({
         dispatchMode,
         recordedAt
       };
+      if (sessionDispatched) {
+        const acceptanceExpiry = new Date(now().getTime() + Math.max(
+          dispatchLeaseMs, Math.min(activeRedispatchMs, 5 * 60_000)
+        )).toISOString();
+        if (!record.dispatchExpiresAt || record.dispatchExpiresAt < acceptanceExpiry) {
+          record.dispatchExpiresAt = acceptanceExpiry;
+        }
+      }
       if (controllerAccepted) {
         record.controllerAcceptedAt = recordedAt;
         record.controllerHeartbeatAt = recordedAt;

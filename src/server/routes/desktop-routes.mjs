@@ -286,6 +286,7 @@ export function createDesktopRouteHandler(context) {
           batchId,
           lane: handoff.lane,
           dispatchAttemptId: handoff.dispatchAttemptId,
+          dispatchMode: handoff.dispatchMode,
           handoffText: handoff.handoffText,
           workingDirectory: handoff.workingDirectory
         }

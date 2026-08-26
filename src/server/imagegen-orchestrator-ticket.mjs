@@ -5,6 +5,7 @@ import { isAbsolute, join } from 'node:path';
 import { writeJsonAtomic } from '../../engine/scripts/lib/pipeline_runtime.mjs';
 
 export const IMAGEGEN_DISPATCH_TICKET_VERSION = 3;
+export const IMAGEGEN_MANAGED_POOL_GENERATION = 2;
 export const IMAGEGEN_ORCHESTRATOR_SKILL_ID = 'ka-imagegen-orchestrator';
 export const IMAGEGEN_EXECUTION_ID_PATTERN = /^execution-[a-f0-9]{32}$/u;
 export const IMAGEGEN_LANES = Object.freeze([
@@ -15,7 +16,12 @@ export const IMAGEGEN_LANES = Object.freeze([
 
 export const createImagegenDispatchAttemptId = () => randomBytes(16).toString('hex');
 
-export const imagegenControllerKey = ({ projectId, projectRoot, lane, poolGeneration = 1 }) => (
+export const imagegenControllerKey = ({
+  projectId,
+  projectRoot,
+  lane,
+  poolGeneration = IMAGEGEN_MANAGED_POOL_GENERATION
+}) => (
   createHash('sha256')
     .update(`${projectId}\0${projectRoot}\0${lane}\0${poolGeneration}`, 'utf8')
     .digest('hex')

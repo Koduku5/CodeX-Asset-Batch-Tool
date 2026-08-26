@@ -91,7 +91,9 @@ internal sealed partial class GalleryDispatchReceiptOutbox
         && BatchIdPattern().IsMatch(receipt.BatchId)
         && DispatchAttemptIdPattern().IsMatch(receipt.DispatchAttemptId)
         && receipt.Lane is "gallery-revision" or "gallery-derivation"
-        && receipt.DispatchMode is "codex-desktop-task" or "clipboard-fallback";
+        && receipt.DispatchMode is "codex-desktop-task"
+            or "managed-controller-mailbox"
+            or "clipboard-fallback";
 
     private sealed record ReceiptStore(int Version, List<PendingGalleryDispatchReceipt> Receipts);
 

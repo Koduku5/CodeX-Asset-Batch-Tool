@@ -1,7 +1,7 @@
 param(
     [Parameter(Mandatory = $true)][string]$TicketPath,
     [Parameter(Mandatory = $true)][ValidateSet('controller', 'worker')][string]$Role,
-    [Parameter(Mandatory = $true)][ValidateSet('inspect', 'register', 'heartbeat', 'terminal')][string]$Action,
+    [Parameter(Mandatory = $true)][ValidateSet('inspect', 'register', 'heartbeat', 'terminal', 'dequeue', 'ack')][string]$Action,
     [int]$Slot = 0,
     [string]$ThreadId = '',
     [string]$HostId = '',
@@ -34,6 +34,7 @@ try {
         executionId = $ticket.executionId
         batchId = $ticket.batchId
         claimId = if ([string]::IsNullOrWhiteSpace($ClaimId)) { $null } else { $ClaimId }
+        dispatchAttemptId = if ([string]::IsNullOrWhiteSpace($ticket.dispatchAttemptId)) { $null } else { $ticket.dispatchAttemptId }
         state = $State
     }
     $gateway = Join-Path $PSScriptRoot 'managed-session-gateway.mjs'

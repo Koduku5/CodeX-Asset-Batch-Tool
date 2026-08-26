@@ -234,7 +234,14 @@ internal sealed partial class BuiltinGenerationCoordinator : IDisposable
         if (!TryReadGalleryDispatch(document.RootElement, action, out var dispatch)) return;
 
         CodexTaskDispatchResult result;
-        try
+        if (dispatch.DispatchMode == CodexDesktopTaskDispatcher.ManagedControllerMailboxDispatchMode)
+        {
+            result = new CodexTaskDispatchResult(
+                false,
+                true,
+                CodexDesktopTaskDispatcher.ManagedControllerMailboxDispatchMode);
+        }
+        else try
         {
             result = await CodexDesktopTaskDispatcher.DispatchAsync(
                 dispatch.HandoffText,
@@ -254,7 +261,7 @@ internal sealed partial class BuiltinGenerationCoordinator : IDisposable
         }
 
         var dispatchMode = result.SessionDispatched
-            ? CodexDesktopTaskDispatcher.AutomaticDispatchMode
+            ? result.DispatchMode
             : "clipboard-fallback";
         if (!result.SessionDispatched)
             await GalleryManualHandoff.CopyAsync(dispatch.HandoffText).ConfigureAwait(false);
@@ -371,13 +378,18 @@ internal sealed partial class BuiltinGenerationCoordinator : IDisposable
             || !data.TryGetProperty("lane", out var laneValue)
             || laneValue.GetString() != action.Lane
             || !data.TryGetProperty("dispatchAttemptId", out var attemptValue)
+            || !data.TryGetProperty("dispatchMode", out var dispatchModeValue)
             || !data.TryGetProperty("handoffText", out var handoffValue)
             || !data.TryGetProperty("workingDirectory", out var directoryValue))
             return false;
         var attemptId = attemptValue.GetString() ?? string.Empty;
+        var dispatchMode = dispatchModeValue.GetString() ?? string.Empty;
         var handoffText = handoffValue.GetString() ?? string.Empty;
         var workingDirectory = directoryValue.GetString() ?? string.Empty;
         if (!GalleryDispatchIdPattern().IsMatch(attemptId)
+            || dispatchMode is not (
+                CodexDesktopTaskDispatcher.AutomaticDispatchMode
+                or CodexDesktopTaskDispatcher.ManagedControllerMailboxDispatchMode)
             || handoffText.Length is < 1 or > 256 * 1024
             || handoffText.IndexOf('\0') >= 0
             || workingDirectory.Length is < 1 or > 32767
@@ -385,7 +397,7 @@ internal sealed partial class BuiltinGenerationCoordinator : IDisposable
             || !Path.IsPathFullyQualified(workingDirectory)
             || !Directory.Exists(workingDirectory))
             return false;
-        dispatch = new GalleryPreparedDispatch(attemptId, handoffText, workingDirectory);
+        dispatch = new GalleryPreparedDispatch(attemptId, dispatchMode, handoffText, workingDirectory);
         return true;
     }
 
@@ -414,7 +426,11 @@ internal sealed partial class BuiltinGenerationCoordinator : IDisposable
     private sealed record PendingAction(string ProjectId, string RunId);
     private sealed record PreparedDispatch(string AttemptId, string HandoffText, string WorkingDirectory);
     private sealed record GalleryPendingAction(string ProjectId, string BatchId, string Lane);
-    private sealed record GalleryPreparedDispatch(string AttemptId, string HandoffText, string WorkingDirectory);
+    private sealed record GalleryPreparedDispatch(
+        string AttemptId,
+        string DispatchMode,
+        string HandoffText,
+        string WorkingDirectory);
     private enum ReceiptDeliveryResult { Accepted, Retry, Terminal }
 
     [GeneratedRegex("^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$", RegexOptions.CultureInvariant)]

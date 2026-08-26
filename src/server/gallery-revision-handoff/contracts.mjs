@@ -3,6 +3,7 @@ import path from 'node:path';
 import { getImageRevisionPaths } from '../../../engine/scripts/lib/image-revision/paths.mjs';
 import {
   IMAGEGEN_DISPATCH_TICKET_VERSION,
+  IMAGEGEN_MANAGED_POOL_GENERATION,
   IMAGEGEN_ORCHESTRATOR_SKILL_ID,
   createImagegenDispatchAttemptId,
   imagegenControllerKey,
@@ -60,7 +61,7 @@ export const createGalleryRevisionDispatchTicket = async ({
   batchKind,
   concurrency,
   workerCount = concurrency,
-  poolGeneration = 1,
+  poolGeneration = IMAGEGEN_MANAGED_POOL_GENERATION,
   dispatchAttemptId = createImagegenDispatchAttemptId()
 }) => {
   const id = requireSafeProjectId(projectId);

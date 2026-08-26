@@ -54,6 +54,9 @@ test('native gallery revision handoff route forwards only the canonical project 
   const response = createResponse();
   const handoffText = `$ka-imagegen-orchestrator supervisor --ticket "C:\\trusted\\ticket.json"`;
   const workingDirectory = 'C:\\trusted\\skills';
+  const lane = 'gallery-revision';
+  const dispatchAttemptId = 'a'.repeat(32);
+  const dispatchMode = 'managed-controller-mailbox';
   await createHandler()(
     createRequest(),
     response,
@@ -62,7 +65,7 @@ test('native gallery revision handoff route forwards only the canonical project 
       galleryRevisionHandoffService: {
         createNativeBridgeHandoff: async (input) => {
           calls.push(input);
-          return { handoffText, workingDirectory };
+          return { handoffText, workingDirectory, lane, dispatchAttemptId, dispatchMode };
         }
       }
     },
@@ -74,7 +77,15 @@ test('native gallery revision handoff route forwards only the canonical project 
   assert.deepEqual(calls, [{ projectId: PROJECT_ID, batchId: BATCH_ID }]);
   assert.deepEqual(JSON.parse(response.result.body), {
     ok: true,
-    data: { projectId: PROJECT_ID, batchId: BATCH_ID, handoffText, workingDirectory }
+    data: {
+      projectId: PROJECT_ID,
+      batchId: BATCH_ID,
+      lane,
+      dispatchAttemptId,
+      dispatchMode,
+      handoffText,
+      workingDirectory
+    }
   });
 });
 

@@ -12,7 +12,11 @@ import {
   getImageRevisionPaths
 } from '../../../engine/scripts/lib/image-revision/paths.mjs';
 import { readImagegenPoolState } from '../../../engine/scripts/lib/imagegen-pool-state.mjs';
-import { readManagedImagegenSessions } from '../../../engine/scripts/lib/managed-imagegen-sessions.mjs';
+import {
+  MANAGED_IMAGEGEN_CONTROLLER_LEASE_MS,
+  readManagedImagegenSessions
+} from '../../../engine/scripts/lib/managed-imagegen-sessions.mjs';
+import { IMAGEGEN_MANAGED_POOL_GENERATION } from '../imagegen-orchestrator-ticket.mjs';
 import {
   makeEmptySupervisorStore,
   summarizeRevisionBatches,
@@ -20,6 +24,7 @@ import {
 } from './revision-supervisor-state.mjs';
 
 const DERIVATION_CONCURRENCY = 4;
+const WORKER_HEARTBEAT_LEASE_MS = 30_000;
 const ACTIVE_MANAGED_STATES = new Set(['accepting', 'running', 'draining']);
 
 const resolvedProjectRoot = (resolution, fail) => {
@@ -33,12 +38,15 @@ const resolvedProjectRoot = (resolution, fail) => {
 const managedOwnership = (managedSessions, nowDate) => {
   const ownedExecutionIds = new Set();
   const controllerHeartbeats = new Map();
-  const heartbeatCutoff = nowDate.getTime() - 30_000;
-  for (const lane of Object.values(managedSessions?.lanes ?? {})) {
+  const activeControllerLanes = new Set();
+  const controllerHeartbeatCutoff = nowDate.getTime() - MANAGED_IMAGEGEN_CONTROLLER_LEASE_MS;
+  const workerHeartbeatCutoff = nowDate.getTime() - WORKER_HEARTBEAT_LEASE_MS;
+  for (const [laneId, lane] of Object.entries(managedSessions?.lanes ?? {})) {
     const controller = lane.controller;
     if (controller?.heartbeatAt
-      && Date.parse(controller.heartbeatAt) >= heartbeatCutoff
+      && Date.parse(controller.heartbeatAt) >= controllerHeartbeatCutoff
       && ACTIVE_MANAGED_STATES.has(controller.state)) {
+      activeControllerLanes.add(laneId);
       for (const executionId of controller.activeExecutionIds ?? []) {
         ownedExecutionIds.add(executionId);
         controllerHeartbeats.set(executionId, controller.heartbeatAt);
@@ -46,7 +54,7 @@ const managedOwnership = (managedSessions, nowDate) => {
     }
     for (const worker of lane.workers ?? []) {
       if (worker.currentExecutionId && worker.heartbeatAt
-        && Date.parse(worker.heartbeatAt) >= heartbeatCutoff
+        && Date.parse(worker.heartbeatAt) >= workerHeartbeatCutoff
         && ACTIVE_MANAGED_STATES.has(worker.state)) {
         ownedExecutionIds.add(worker.currentExecutionId);
       }
@@ -54,7 +62,8 @@ const managedOwnership = (managedSessions, nowDate) => {
   }
   return {
     ownedExecutionIds,
-    controllerHeartbeats
+    controllerHeartbeats,
+    activeControllerLanes
   };
 };
 
@@ -116,7 +125,11 @@ export const createRevisionSupervisorSnapshotRunner = ({
           readImagegenPoolState(paths.derivationPoolStatePath, DERIVATION_CONCURRENCY, {
             preserveEffectiveOnIncrease: true
           }),
-          readManagedImagegenSessions({ projectRoot, projectId: id }).catch(() => null)
+          readManagedImagegenSessions({
+            projectRoot,
+            projectId: id,
+            poolGeneration: IMAGEGEN_MANAGED_POOL_GENERATION
+          }).catch(() => null)
         ]);
         const transientOwner = rawLock?.leaseMode === 'transient'
           ? await classifyLockOwner(rawLock) : null;
@@ -158,7 +171,11 @@ export const createRevisionSupervisorSnapshotRunner = ({
           store.updatedAt = now().toISOString();
           await writeJsonAtomic(supervisorPath, validateSupervisorStore(store));
         }
-        return { projectId: id, statuses };
+        return {
+          projectId: id,
+          statuses,
+          activeControllerLanes: ownership.activeControllerLanes
+        };
       } catch (error) {
         if (error instanceof SupervisorError) throw error;
         fail('REVISION_SUPERVISOR_UNAVAILABLE', '返修批次状态暂时不可用', {

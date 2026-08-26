@@ -10,6 +10,7 @@ import {
 } from "./pipeline_runtime.mjs";
 
 export const MANAGED_IMAGEGEN_SESSIONS_VERSION = 1;
+export const MANAGED_IMAGEGEN_CONTROLLER_LEASE_MS = 120_000;
 export const MANAGED_IMAGEGEN_LANES = Object.freeze([
   "generation",
   "gallery-revision",
@@ -18,6 +19,10 @@ export const MANAGED_IMAGEGEN_LANES = Object.freeze([
 
 const LANE_SET = new Set(MANAGED_IMAGEGEN_LANES);
 const ACTIVE_STATES = new Set(["running", "accepting", "draining"]);
+const EXECUTION_ID_PATTERN = /^execution-[a-f0-9]{32}$/u;
+const BATCH_ID_PATTERN = /^rev-batch-[a-f0-9]{32}$/u;
+const DISPATCH_ATTEMPT_ID_PATTERN = /^[a-f0-9]{32}$/u;
+const MAX_PENDING_DISPATCHES = 256;
 const SESSION_STATES = new Set([
   "idle", "accepting", "running", "paused", "draining",
   "completed", "isolated", "blocked", "archived",
@@ -40,6 +45,7 @@ const emptyController = () => ({
 const emptyLane = () => ({
   controller: emptyController(),
   workers: [],
+  pendingDispatches: [],
 });
 const rootIdentity = (canonicalRoot) => createHash("sha256")
   .update(canonicalRoot.toLowerCase(), "utf8")
@@ -50,6 +56,26 @@ const managedPaths = (projectRoot) => {
     statePath: path.join(stateRoot, "managed-sessions.v1.json"),
     lockPath: path.join(stateRoot, ".managed-sessions.lock"),
   };
+};
+const containedPath = (root, candidate) => {
+  const relative = path.relative(root, candidate);
+  return relative !== ""
+    && relative !== ".."
+    && !relative.startsWith(`..${path.sep}`)
+    && !path.isAbsolute(relative);
+};
+const normalizePendingDispatch = (value, canonicalRoot) => {
+  if (!value || typeof value !== "object" || Array.isArray(value)
+    || !EXECUTION_ID_PATTERN.test(value.executionId)
+    || !BATCH_ID_PATTERN.test(value.batchId)
+    || value.executionId.slice("execution-".length) !== value.batchId.slice("rev-batch-".length)
+    || !DISPATCH_ATTEMPT_ID_PATTERN.test(value.dispatchAttemptId)
+    || typeof value.ticketPath !== "string" || !path.isAbsolute(value.ticketPath)
+    || value.ticketPath.includes("\0") || !containedPath(canonicalRoot, path.resolve(value.ticketPath))
+    || typeof value.queuedAt !== "string" || !Number.isFinite(Date.parse(value.queuedAt))) {
+    throw new Error("INVALID_MANAGED_SESSION_STORE");
+  }
+  return { ...value, ticketPath: path.resolve(value.ticketPath) };
 };
 const emptyStore = ({ projectId, identity, poolGeneration }) => ({
   version: MANAGED_IMAGEGEN_SESSIONS_VERSION,
@@ -104,12 +130,20 @@ const normalizeStore = (value, expected) => {
       throw new Error("INVALID_MANAGED_SESSION_STORE");
     }
     const workers = current.workers.map((entry) => normalizeSession(entry, { worker: true }));
+    const pendingDispatches = (current.pendingDispatches ?? [])
+      .map((entry) => normalizePendingDispatch(entry, expected.canonicalRoot));
     if (new Set(workers.map((entry) => entry.slot)).size !== workers.length) {
+      throw new Error("INVALID_MANAGED_SESSION_STORE");
+    }
+    if (pendingDispatches.length > MAX_PENDING_DISPATCHES
+      || new Set(pendingDispatches.map((entry) => entry.executionId)).size !== pendingDispatches.length
+      || new Set(pendingDispatches.map((entry) => entry.dispatchAttemptId)).size !== pendingDispatches.length) {
       throw new Error("INVALID_MANAGED_SESSION_STORE");
     }
     lanes[lane] = {
       controller: normalizeSession(current.controller),
       workers: workers.sort((left, right) => left.slot - right.slot),
+      pendingDispatches,
     };
   }
   return { ...value, lanes };
@@ -130,7 +164,7 @@ const withStore = async ({ projectRoot, projectId, poolGeneration, mutate }) => 
       label: "ImageGen 托管会话",
       retries: 2,
     });
-    let store = normalizeStore(raw, { projectId, identity });
+    let store = normalizeStore(raw, { projectId, identity, canonicalRoot });
     if (store.poolGeneration > poolGeneration) throw new Error("STALE_POOL_GENERATION");
     if (store.poolGeneration < poolGeneration) {
       store = emptyStore({ projectId, identity, poolGeneration });
@@ -169,12 +203,15 @@ export const updateManagedImagegenSession = async ({
   executionId,
   batchId = null,
   claimId = null,
+  dispatchAttemptId = null,
   state = "running",
 }) => {
   if (!LANE_SET.has(lane) || !["controller", "worker"].includes(role)
-    || !["inspect", "register", "heartbeat", "terminal"].includes(action)
+    || !["inspect", "register", "heartbeat", "terminal", "dequeue", "ack"].includes(action)
     || !Number.isSafeInteger(poolGeneration) || poolGeneration < 1
-    || !/^execution-[a-f0-9]{32}$/u.test(executionId)
+    || !EXECUTION_ID_PATTERN.test(executionId)
+    || (["dequeue", "ack"].includes(action) && role !== "controller")
+    || (action === "ack" && !DISPATCH_ATTEMPT_ID_PATTERN.test(dispatchAttemptId))
     || (role === "worker" && (!Number.isInteger(slot) || slot < 1 || slot > 4))) {
     throw new Error("INVALID_MANAGED_SESSION_REQUEST");
   }
@@ -198,19 +235,52 @@ export const updateManagedImagegenSession = async ({
       && (record.threadId !== nextThreadId || record.hostId !== nextHostId)
       && ACTIVE_STATES.has(record.state)
       && record.heartbeatAt
-      && Date.parse(record.heartbeatAt) > Date.now() - 120_000;
+      && Date.parse(record.heartbeatAt) > Date.now() - MANAGED_IMAGEGEN_CONTROLLER_LEASE_MS;
     if (liveDifferentSession) throw new Error("DUPLICATE_MANAGED_SESSION");
     if (!SESSION_STATES.has(state)) throw new Error("INVALID_MANAGED_SESSION_STATE");
     record.threadId = nextThreadId;
     record.hostId = nextHostId;
     record.heartbeatAt = now;
     record.updatedAt = now;
+    if (action === "dequeue") {
+      const dispatch = selectedLane.pendingDispatches[0] ?? null;
+      if (dispatch) {
+        record.state = record.activeExecutionIds.length > 0 ? "running" : "accepting";
+      } else {
+        record.state = state;
+      }
+      return { controller: structuredClone(record), dispatch: structuredClone(dispatch) };
+    }
+    const pendingIndex = role === "controller"
+      ? selectedLane.pendingDispatches.findIndex((entry) => entry.executionId === executionId)
+      : -1;
+    const pending = pendingIndex >= 0 ? selectedLane.pendingDispatches[pendingIndex] : null;
+    if (role === "controller" && action === "register" && pending
+      && pending.dispatchAttemptId !== dispatchAttemptId) {
+      throw new Error("STALE_MANAGED_DISPATCH");
+    }
+    if (action === "ack") {
+      if (!record.activeExecutionIds.includes(executionId)) {
+        throw new Error("MANAGED_DISPATCH_NOT_REGISTERED");
+      }
+      if (!pending) {
+        return { controller: structuredClone(record), acknowledged: false, duplicate: true };
+      }
+      if (pending.dispatchAttemptId !== dispatchAttemptId) {
+        throw new Error("STALE_MANAGED_DISPATCH");
+      }
+      selectedLane.pendingDispatches.splice(pendingIndex, 1);
+      record.state = record.activeExecutionIds.length > 0 ? "running" : state;
+      return { controller: structuredClone(record), acknowledged: true, dispatch: structuredClone(pending) };
+    }
     if (role === "controller") {
       const active = new Set(record.activeExecutionIds);
       if (action === "terminal") active.delete(executionId);
       else active.add(executionId);
       record.activeExecutionIds = [...active];
-      record.state = action === "terminal" && active.size > 0 ? "running" : state;
+      record.state = action === "terminal" && (active.size > 0 || selectedLane.pendingDispatches.length > 0)
+        ? (active.size > 0 ? "running" : "accepting")
+        : state;
     } else if (action === "terminal") {
       record.state = state;
       record.currentExecutionId = null;
@@ -226,6 +296,77 @@ export const updateManagedImagegenSession = async ({
   } });
 };
 
+export const enqueueManagedImagegenDispatch = async ({
+  projectRoot,
+  projectId,
+  lane,
+  poolGeneration = 1,
+  executionId,
+  batchId,
+  dispatchAttemptId,
+  ticketPath,
+}) => {
+  if (!LANE_SET.has(lane)
+    || !Number.isSafeInteger(poolGeneration) || poolGeneration < 1
+    || !EXECUTION_ID_PATTERN.test(executionId)
+    || !BATCH_ID_PATTERN.test(batchId)
+    || executionId.slice("execution-".length) !== batchId.slice("rev-batch-".length)
+    || !DISPATCH_ATTEMPT_ID_PATTERN.test(dispatchAttemptId)
+    || typeof ticketPath !== "string" || !path.isAbsolute(ticketPath) || ticketPath.includes("\0")) {
+    throw new Error("INVALID_MANAGED_DISPATCH");
+  }
+  const canonicalRoot = await realpath(path.resolve(projectRoot));
+  const canonicalTicket = await realpath(path.resolve(ticketPath));
+  if (!containedPath(canonicalRoot, canonicalTicket)) throw new Error("INVALID_MANAGED_DISPATCH_PATH");
+  return withStore({ projectRoot: canonicalRoot, projectId, poolGeneration, mutate: async (store) => {
+    const selectedLane = store.lanes[lane];
+    const controller = selectedLane.controller;
+    const controllerHealthy = controller.threadId && controller.hostId
+      && ACTIVE_STATES.has(controller.state)
+      && controller.heartbeatAt
+      && Date.parse(controller.heartbeatAt) > Date.now() - MANAGED_IMAGEGEN_CONTROLLER_LEASE_MS;
+    const existingIndex = selectedLane.pendingDispatches
+      .findIndex((entry) => entry.executionId === executionId);
+    if (!controllerHealthy) {
+      if (existingIndex >= 0) selectedLane.pendingDispatches.splice(existingIndex, 1);
+      return { enqueued: false, reason: "controller_unavailable" };
+    }
+    const existing = existingIndex >= 0 ? selectedLane.pendingDispatches[existingIndex] : null;
+    if (existing) {
+      if (existing.batchId === batchId
+        && existing.dispatchAttemptId === dispatchAttemptId
+        && existing.ticketPath === canonicalTicket) {
+        return {
+          enqueued: true,
+          duplicate: true,
+          alreadyActive: controller.activeExecutionIds.includes(executionId),
+          controller: structuredClone(controller),
+        };
+      }
+      selectedLane.pendingDispatches.splice(existingIndex, 1);
+    }
+    if (selectedLane.pendingDispatches.length >= MAX_PENDING_DISPATCHES) {
+      throw new Error("MANAGED_DISPATCH_MAILBOX_FULL");
+    }
+    const entry = {
+      executionId,
+      batchId,
+      dispatchAttemptId,
+      ticketPath: canonicalTicket,
+      queuedAt: new Date().toISOString(),
+    };
+    selectedLane.pendingDispatches.push(entry);
+    return {
+      enqueued: true,
+      duplicate: false,
+      replaced: existing !== null,
+      alreadyActive: controller.activeExecutionIds.includes(executionId),
+      controller: structuredClone(controller),
+      dispatch: structuredClone(entry),
+    };
+  } });
+};
+
 export const readManagedImagegenSessions = async ({
   projectRoot,
   projectId,
@@ -238,7 +379,7 @@ export const readManagedImagegenSessions = async ({
     label: "ImageGen 托管会话",
     retries: 2,
   });
-  const store = normalizeStore(raw, { projectId, identity });
+  const store = normalizeStore(raw, { projectId, identity, canonicalRoot });
   if (store.poolGeneration > poolGeneration) throw new Error("STALE_POOL_GENERATION");
   return store.poolGeneration < poolGeneration
     ? emptyStore({ projectId, identity, poolGeneration })

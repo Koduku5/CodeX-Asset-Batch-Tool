@@ -16,6 +16,8 @@ test('desktop ImageGen dispatch is owned by the background coordinator and confi
 
   assert.doesNotMatch(bridge, /prepareBuiltinImagegen|CodexDesktopTaskDispatcher|Clipboard\.SetText/u);
   assert.match(coordinator, /CodexDesktopTaskDispatcher\.DispatchAsync\(/u);
+  assert.match(coordinator, /DispatchMode == CodexDesktopTaskDispatcher\.ManagedControllerMailboxDispatchMode/u);
+  assert.match(coordinator, /ManagedControllerMailboxDispatchMode[\s\S]*SessionDispatched/u);
   assert.match(coordinator, /Path\.IsPathFullyQualified\(workingDirectory\)/u);
   assert.match(coordinator, /sessionDispatched = result\.SessionDispatched/u);
   assert.match(coordinator, /\/desktop\/builtin-generation\/pending-actions/u);
@@ -28,6 +30,7 @@ test('desktop ImageGen dispatch is owned by the background coordinator and confi
   assert.match(coordinator, /ReceiptDeliveryResult\.Retry/u);
   assert.match(receiptOutbox, /Environment\.SpecialFolder\.LocalApplicationData/u);
   assert.match(receiptOutbox, /gallery-dispatch-receipts\.v1\.json/u);
+  assert.match(receiptOutbox, /managed-controller-mailbox/u);
   assert.match(receiptOutbox, /DesktopAtomicFile\.WriteTextAsync/u);
   assert.doesNotMatch(coordinator, /Clipboard\.|ClipboardFallback/u);
   assert.doesNotMatch(bridge, /Process\.Start|System\.Windows\.Automation|codex:\/\//u);

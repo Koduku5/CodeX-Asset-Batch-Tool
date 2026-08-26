@@ -11,6 +11,7 @@ import {
 import { HttpError, serviceHttpError } from '../src/server/server-http.mjs';
 import { getImageRevisionPaths } from '../engine/scripts/lib/image-revision/paths.mjs';
 import { updateManagedImagegenSession } from '../engine/scripts/lib/managed-imagegen-sessions.mjs';
+import { IMAGEGEN_MANAGED_POOL_GENERATION } from '../src/server/imagegen-orchestrator-ticket.mjs';
 
 const PROJECT_ID = 'project-a';
 const BATCH_A = `rev-batch-${'a'.repeat(32)}`;
@@ -263,6 +264,33 @@ test('desktop pending actions elect one oldest batch from each Gallery lane', as
   }]);
 });
 
+test('desktop pending actions keep one cold-start relay per lane and reuse a live controller', async (t) => {
+  const { root, create } = await fixture(t, { twoBatches: true });
+  const supervisor = create();
+  await supervisor.beginDispatch({ projectId: PROJECT_ID, batchId: BATCH_A });
+  assert.deepEqual(await supervisor.listPendingActions(), []);
+
+  await updateManagedImagegenSession({
+    projectRoot: root,
+    projectId: PROJECT_ID,
+    lane: 'gallery-revision',
+    poolGeneration: IMAGEGEN_MANAGED_POOL_GENERATION,
+    role: 'controller',
+    action: 'register',
+    threadId: 'thread-gallery-revision',
+    hostId: 'host-gallery-revision',
+    executionId: `execution-${BATCH_A.slice('rev-batch-'.length)}`,
+    state: 'running'
+  });
+  assert.deepEqual(await supervisor.listPendingActions(), [{
+    projectId: PROJECT_ID,
+    batchId: BATCH_B,
+    kind: 'revision',
+    lane: 'gallery-revision',
+    action: 'dispatch'
+  }]);
+});
+
 test('desktop dispatch receipt is attempt-bound, idempotent, and records controller acceptance', async (t) => {
   const { create } = await fixture(t);
   const supervisor = create();
@@ -301,6 +329,12 @@ test('desktop dispatch receipt retains a bounded controller acceptance lease', a
     dispatchMode: 'codex-desktop-task'
   });
   assert.equal(accepting.reason, 'controller_accepting');
+  assert.equal(accepting.canRedispatch, false);
+  await assert.rejects(
+    supervisor.requestRedispatch({ projectId: PROJECT_ID, batchId: BATCH_A }),
+    (error) => error instanceof GalleryRevisionSupervisorError
+      && error.code === 'REVISION_BATCH_NOT_READY'
+  );
 
   state.now = new Date('2026-08-09T00:00:11.100Z');
   const backoff = await supervisor.getBatch({ projectId: PROJECT_ID, batchId: BATCH_A });
@@ -312,6 +346,28 @@ test('desktop dispatch receipt retains a bounded controller acceptance lease', a
   assert.equal(queued.status, 'queued');
   assert.equal(queued.dispatchState, 'queued');
   assert.equal(queued.canDispatch, true);
+});
+
+test('a delivered controller mailbox attempt cannot open another task on the short dispatch lease', async (t) => {
+  const { state, create } = await fixture(t);
+  const supervisor = create({ activeRedispatchMs: 5_000 });
+  const dispatched = await supervisor.beginDispatch({ projectId: PROJECT_ID, batchId: BATCH_A });
+  const accepting = await supervisor.recordDispatchReceipt({
+    projectId: PROJECT_ID,
+    batchId: BATCH_A,
+    lane: 'gallery-revision',
+    dispatchAttemptId: dispatched.dispatchAttemptId,
+    sessionDispatched: true,
+    controllerAccepted: false,
+    dispatchMode: 'managed-controller-mailbox'
+  });
+  assert.equal(accepting.reason, 'controller_accepting');
+
+  state.now = new Date('2026-08-09T00:00:11.100Z');
+  const stillAccepting = await supervisor.getBatch({ projectId: PROJECT_ID, batchId: BATCH_A });
+  assert.equal(stillAccepting.reason, 'controller_accepting');
+  assert.equal(stillAccepting.canDispatch, false);
+  assert.deepEqual(await supervisor.listPendingActions(), []);
 });
 
 test('fresh legacy workers remain active when another lane has v3 managed sessions', async (t) => {
@@ -327,7 +383,7 @@ test('fresh legacy workers remain active when another lane has v3 managed sessio
     projectRoot: root,
     projectId: PROJECT_ID,
     lane: 'generation',
-    poolGeneration: 1,
+    poolGeneration: IMAGEGEN_MANAGED_POOL_GENERATION,
     role: 'controller',
     action: 'register',
     threadId: 'thread-v3-generation',

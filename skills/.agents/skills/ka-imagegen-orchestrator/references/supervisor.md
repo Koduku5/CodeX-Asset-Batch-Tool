@@ -24,6 +24,7 @@ $ka-imagegen-orchestrator worker --ticket "<绝对票据路径>" --slot <槽位>
 3. 没有合法候选时才调用 `create_thread`，在当前已确认的 Codex 项目中使用本地环境创建一个新 Worker；禁止使用 projectless 或为每个槽位创建独立目录。普通出图标题为“出图｜〈项目名〉｜准备中｜槽位/4”，图库任务按 `workKind` 使用“返修”或“衍生”作为标题前缀；首条消息只发送上面的最小调用。
 4. 同一槽位禁止同时存在两个活动 Worker；若发现冲突，停止该槽位并返回 `KA_IMAGEGEN_ORCHESTRATOR_ATTENTION DUPLICATE_WORKER`。
 5. 控制任务监督期间收到同项目、同 lane、同 `poolGeneration/controllerKey` 的新 supervisor 票据时，把它加入当前 lane 的 execution 集合并在剩余槽位中调度，禁止启动第二个控制循环。不同 batch 可以同时占用不同槽位；每个 Worker 仍只绑定一个 execution。项目、lane、代次或 controllerKey 不匹配的消息必须拒绝。
+6. 每次有界等待结束后以及准备登记任一 execution 终态前，调用 `scripts/invoke-managed-session.ps1 -Role controller -Action dequeue` 检查 lane 邮箱。`dequeue` 只读取并保留待办：返回新票据时，必须先按票据合同重新校验其项目、lane、`poolGeneration/controllerKey`、`dispatchAttemptId` 和绝对路径，再使用新票据执行 controller `register`；注册成功后必须立即用同一新票据执行 controller `ack`，只有 `acknowledged=true` 或幂等确认后才能把 execution 加入当前控制循环。验证、注册或确认失败时不得继续派发，也不得为邮箱票据创建新的调度任务；邮箱为空时才继续等待或结束。
 
 ## 首次启用时的旧任务整理
 
@@ -49,4 +50,4 @@ Worker 回执缺失、返回 `PROJECT_EXECUTION_LOST`，或自然语言声称已
 
 只读终态查询是 Worker 固定回执缺失时的正式兜底证据；不得读取或推断普通自然语言来代替它。
 
-当前 lane 注册表中全部活动 execution 的实际 Worker 数都收到合法 `TERMINAL`，且没有已接收的新 supervisor 票据时，调度任务才允许结束。单个 batch 完成只移除自己的 execution，不得终止其他 batch 的 Worker。全部 `completed` 时返回 `KA_IMAGEGEN_ORCHESTRATOR_TERMINAL completed`；任一槽位为 `paused` 时返回 `KA_IMAGEGEN_ORCHESTRATOR_TERMINAL paused`。结束前先为所有 Worker 和控制任务登记托管终态，调用 `set_thread_pinned` 解除固定，再用 `set_thread_archived` 自动归档完成、取消或隔离的任务。暂停或安全阻断的控制任务保持未归档但不置顶。标题仍保持 `dispatcherTitle`，不得改成资产标题或模糊的“已完成当前轮”。
+当前 lane 注册表中全部活动 execution 的实际 Worker 数都收到合法 `TERMINAL`，且 lane 邮箱经 `dequeue` 确认为空时，调度任务才允许结束。单个 batch 完成只移除自己的 execution，不得终止其他 batch 的 Worker；`terminal` 返回 `accepting` 时表示邮箱仍有待接管票据，必须立即 `dequeue` 而不是归档。全部 `completed` 时返回 `KA_IMAGEGEN_ORCHESTRATOR_TERMINAL completed`；任一槽位为 `paused` 时返回 `KA_IMAGEGEN_ORCHESTRATOR_TERMINAL paused`。结束前先为所有 Worker 和控制任务登记托管终态，调用 `set_thread_pinned` 解除固定，再用 `set_thread_archived` 自动归档完成、取消或隔离的任务。暂停或安全阻断的控制任务保持未归档但不置顶。标题仍保持 `dispatcherTitle`，不得改成资产标题或模糊的“已完成当前轮”。

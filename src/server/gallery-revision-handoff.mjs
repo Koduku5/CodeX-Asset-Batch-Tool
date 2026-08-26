@@ -4,6 +4,7 @@ import {
   createGalleryRevisionDispatchTicket,
   failGalleryRevisionHandoff
 } from './gallery-revision-handoff/contracts.mjs';
+import { enqueueManagedImagegenDispatch } from '../../engine/scripts/lib/managed-imagegen-sessions.mjs';
 
 export { GALLERY_REVISION_HANDOFF_VERSION, GalleryRevisionHandoffError };
 
@@ -72,11 +73,24 @@ export function createGalleryRevisionHandoffService({
       )),
       dispatchAttemptId: status.dispatchAttemptId
     });
+    const managedDelivery = await enqueueManagedImagegenDispatch({
+      projectRoot: context.projectRoot,
+      projectId,
+      lane: handoff.ticket.lane,
+      poolGeneration: handoff.ticket.poolGeneration,
+      executionId: handoff.ticket.executionId,
+      batchId,
+      dispatchAttemptId: handoff.ticket.dispatchAttemptId,
+      ticketPath: handoff.ticketPath
+    });
     return Object.freeze({
       handoffText: handoff.handoffText,
       workingDirectory: context.workingDirectory,
       lane: handoff.ticket.lane,
-      dispatchAttemptId: handoff.ticket.dispatchAttemptId
+      dispatchAttemptId: handoff.ticket.dispatchAttemptId,
+      dispatchMode: managedDelivery.enqueued
+        ? 'managed-controller-mailbox'
+        : 'codex-desktop-task'
     });
   };
 
