@@ -1,0 +1,565 @@
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { promisify } from 'node:util';
+
+import {
+  createImagegenInvocationReceiptStore,
+  inspectGeneratedPng
+} from '../src/server/imagegen-invocation-receipt-store.mjs';
+import {
+  VERIFIED_CODEX_APP_SERVER_V0150_IMAGE_GENERATION_PROTOCOL,
+  collectCodexAppServerV0150ImageGenerationEvidence
+} from '../src/server/codex-app-server/image-generation-evidence.mjs';
+
+const PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+  'base64'
+);
+const execFileAsync = promisify(execFile);
+
+const identity = Object.freeze({
+  projectId: 'project-a',
+  projectRootIdentity: '7:42:123456789',
+  lane: 'generation',
+  executionId: 'execution-a',
+  slot: 2,
+  claimId: 'claim-a',
+  nonce: 'nonce-a-12345678',
+  fenceEpoch: 3,
+  runtimeGeneration: 'a'.repeat(32)
+});
+
+const appServerIdentity = Object.freeze({
+  threadId: 'thread-a',
+  turnId: 'turn-a',
+  itemId: 'item-a'
+});
+
+const collectedEvidenceFor = ({
+  savedPath,
+  status = 'completed',
+  failure = null,
+  revisedPrompt = 'Codex revised prompt\nwith a second line',
+  turnStatus = status === 'completed' ? 'completed' : 'failed',
+  includeTerminalSnapshot = true
+} = {}) => {
+  const result = savedPath === null ? '' : `data:image/png;base64,${PNG.toString('base64')}`;
+  const completedItem = {
+    type: 'imageGeneration',
+    id: appServerIdentity.itemId,
+    status,
+    result,
+    revisedPrompt,
+    savedPath,
+    failure,
+    transparentBackground: false
+  };
+  const terminalTurn = {
+    id: appServerIdentity.turnId,
+    status: turnStatus,
+    itemsView: 'full',
+    items: [completedItem]
+  };
+  const snapshotInputs = includeTerminalSnapshot ? {
+    turnCompletedNotification: {
+      method: 'turn/completed',
+      params: {
+        threadId: appServerIdentity.threadId,
+        turn: terminalTurn
+      }
+    },
+    threadReadResponse: {
+      thread: {
+        id: appServerIdentity.threadId,
+        turns: [terminalTurn]
+      }
+    }
+  } : {};
+  return collectCodexAppServerV0150ImageGenerationEvidence({
+    expectedIdentity: appServerIdentity,
+    protocolToken: VERIFIED_CODEX_APP_SERVER_V0150_IMAGE_GENERATION_PROTOCOL,
+    startedNotification: {
+      method: 'item/started',
+      params: {
+        threadId: appServerIdentity.threadId,
+        turnId: appServerIdentity.turnId,
+        startedAtMs: 1000,
+        item: {
+          ...completedItem,
+          status: 'inProgress',
+          result: '',
+          revisedPrompt: null,
+          savedPath: null,
+          failure: null
+        }
+      }
+    },
+    completedNotification: {
+      method: 'item/completed',
+      params: {
+        threadId: appServerIdentity.threadId,
+        turnId: appServerIdentity.turnId,
+        completedAtMs: 2000,
+        item: completedItem
+      }
+    },
+    ...snapshotInputs
+  });
+};
+
+const initialization = (overrides = {}) => ({
+  identity,
+  promptSha256: 'b'.repeat(64),
+  sourceImageFingerprint: null,
+  referenceFingerprints: [{ sha256: 'c'.repeat(64), byteLength: 123 }],
+  ...overrides
+});
+
+const makeClock = () => {
+  let tick = Date.parse('2026-08-28T01:00:00.000Z');
+  return () => new Date(tick++);
+};
+
+const makeFixture = async (context, options = {}) => {
+  const createdRoot = await mkdtemp(path.join(os.tmpdir(), 'ka-invocation-receipt-'));
+  const root = await realpath(createdRoot);
+  const receiptRoot = path.join(root, 'project-cache', 'invocations');
+  const generatedImagesRoot = path.join(root, 'codex-home', 'generated_images');
+  await Promise.all([
+    mkdir(receiptRoot, { recursive: true }),
+    mkdir(generatedImagesRoot, { recursive: true })
+  ]);
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const receiptFile = path.join(receiptRoot, 'claim-a.invocation-receipt.v1.json');
+  const store = createImagegenInvocationReceiptStore({
+    receiptFile,
+    generatedImagesRoot,
+    now: options.now ?? makeClock(),
+    ...options.dependencies
+  });
+  return { root, receiptRoot, generatedImagesRoot, receiptFile, store };
+};
+
+const advanceToImageStarted = async (store) => {
+  await store.initializeClaim(initialization());
+  await store.registerInvocation({ identity, threadId: 'thread-a' });
+  await store.authorizeTurnStart({
+    identity,
+    threadId: 'thread-a',
+    dispatchId: 'dispatch-a'
+  });
+  await store.bindTurn({
+    identity,
+    threadId: 'thread-a',
+    turnId: 'turn-a',
+    dispatchId: 'dispatch-a'
+  });
+  await store.bindImageStarted({
+    identity,
+    threadId: 'thread-a',
+    turnId: 'turn-a',
+    itemId: 'item-a'
+  });
+};
+
+test('initializes one immutable version-1 receipt with the complete claim fence', async (context) => {
+  const { store, receiptFile } = await makeFixture(context);
+
+  const first = await store.initializeClaim(initialization());
+  const replay = await store.initializeClaim(initialization());
+
+  assert.equal(first.version, 1);
+  assert.deepEqual(
+    Object.fromEntries(Object.keys(identity).map((key) => [key, first[key]])),
+    identity
+  );
+  assert.equal(first.state, 'claimed');
+  assert.equal(first.stableState, 'claimed');
+  assert.equal(first.threadId, null);
+  assert.deepEqual(first.referenceFingerprints, [{ byteLength: 123, sha256: 'c'.repeat(64) }]);
+  assert.deepEqual(replay, first);
+  assert.deepEqual(JSON.parse(await readFile(receiptFile, 'utf8')), first);
+  assert(Object.isFrozen(first));
+  assert(Object.isFrozen(first.referenceFingerprints));
+  assert.equal(Object.hasOwn(store, 'markCompleted'), false);
+  assert.equal(Object.hasOwn(store, 'markEvidenceVerified'), false);
+});
+
+test('rejects a reused receipt path with different immutable prompt or reference evidence', async (context) => {
+  const { store } = await makeFixture(context);
+  await store.initializeClaim(initialization());
+
+  await assert.rejects(
+    store.initializeClaim(initialization({ promptSha256: 'd'.repeat(64) })),
+    (error) => error?.code === 'IMAGEGEN_INVOCATION_RECEIPT_CONFLICT'
+  );
+  await assert.rejects(
+    store.initializeClaim(initialization({
+      referenceFingerprints: [{ sha256: 'e'.repeat(64), byteLength: 123 }]
+    })),
+    (error) => error?.code === 'IMAGEGEN_INVOCATION_RECEIPT_CONFLICT'
+  );
+});
+
+test('cross-process initialization has one winner and never last-writer-wins', async (context) => {
+  const { receiptFile, generatedImagesRoot } = await makeFixture(context);
+  const moduleUrl = new URL(
+    '../src/server/imagegen-invocation-receipt-store.mjs',
+    import.meta.url
+  ).href;
+  const script = `
+    import { createImagegenInvocationReceiptStore } from ${JSON.stringify(moduleUrl)};
+    const [receiptFile, generatedImagesRoot, suffix] = process.argv.slice(1);
+    const store = createImagegenInvocationReceiptStore({ receiptFile, generatedImagesRoot });
+    const identity = {
+      projectId: 'project-' + suffix,
+      projectRootIdentity: '7:42:' + suffix,
+      lane: 'generation',
+      executionId: 'execution-' + suffix,
+      slot: 1,
+      claimId: 'claim-' + suffix,
+      nonce: 'nonce-' + suffix + '-12345678',
+      fenceEpoch: 1,
+      runtimeGeneration: '${'a'.repeat(32)}'
+    };
+    try {
+      const value = await store.initializeClaim({
+        identity,
+        promptSha256: '${'b'.repeat(64)}',
+        sourceImageFingerprint: null,
+        referenceFingerprints: []
+      });
+      process.stdout.write(JSON.stringify({ ok: true, projectId: value.projectId }));
+    } catch (error) {
+      process.stdout.write(JSON.stringify({ ok: false, code: error?.code ?? null }));
+    }
+  `;
+  const run = (suffix) => execFileAsync(process.execPath, [
+    '--input-type=module',
+    '--eval',
+    script,
+    receiptFile,
+    generatedImagesRoot,
+    suffix
+  ], { encoding: 'utf8' }).then(({ stdout }) => JSON.parse(stdout));
+
+  const outcomes = await Promise.all([run('a'), run('b')]);
+  assert.equal(outcomes.filter(({ ok }) => ok).length, 1);
+  assert.deepEqual(
+    outcomes.filter(({ ok }) => !ok).map(({ code }) => code),
+    ['IMAGEGEN_INVOCATION_RECEIPT_CONFLICT']
+  );
+  const persisted = JSON.parse(await readFile(receiptFile, 'utf8'));
+  assert.equal(persisted.projectId, outcomes.find(({ ok }) => ok).projectId);
+});
+
+test('binds thread, turn, and item monotonically before recording an inspected PNG', async (context) => {
+  const { store, generatedImagesRoot } = await makeFixture(context);
+  await advanceToImageStarted(store);
+  const savedPath = path.join(generatedImagesRoot, 'generated-a.png');
+  await writeFile(savedPath, PNG);
+
+  const recorded = await store.recordImageCompleted({
+    identity,
+    evidence: collectedEvidenceFor({ savedPath })
+  });
+
+  assert.equal(recorded.state, 'image_recorded');
+  assert.equal(recorded.stableState, 'image_recorded');
+  assert.equal(recorded.threadId, 'thread-a');
+  assert.equal(recorded.turnId, 'turn-a');
+  assert.equal(recorded.itemId, 'item-a');
+  assert.equal(recorded.savedPath, savedPath);
+  assert.equal(recorded.pngSha256, createHash('sha256').update(PNG).digest('hex'));
+  assert.equal(recorded.revisedPrompt, 'Codex revised prompt\nwith a second line');
+  assert.ok(recorded.registeredAt < recorded.turnStartedAt);
+  assert.ok(recorded.turnStartedAt < recorded.imageStartedAt);
+  assert.ok(recorded.imageStartedAt < recorded.imageCompletedAt);
+});
+
+test('never permits a thread, turn, or item identity to be rebound', async (context) => {
+  const { store } = await makeFixture(context);
+  await store.initializeClaim(initialization());
+  await store.registerInvocation({ identity, threadId: 'thread-a' });
+  await store.authorizeTurnStart({
+    identity,
+    threadId: 'thread-a',
+    dispatchId: 'dispatch-a'
+  });
+
+  await assert.rejects(
+    store.bindTurn({
+      identity,
+      threadId: 'thread-b',
+      turnId: 'turn-a',
+      dispatchId: 'dispatch-a'
+    }),
+    (error) => error?.code === 'IMAGEGEN_INVOCATION_IDENTITY_CONFLICT'
+  );
+  await store.bindTurn({
+    identity,
+    threadId: 'thread-a',
+    turnId: 'turn-a',
+    dispatchId: 'dispatch-a'
+  });
+  await assert.rejects(
+    store.bindImageStarted({
+      identity,
+      threadId: 'thread-a',
+      turnId: 'turn-b',
+      itemId: 'item-a'
+    }),
+    (error) => error?.code === 'IMAGEGEN_INVOCATION_IDENTITY_CONFLICT'
+  );
+});
+
+test('requires a one-shot persisted dispatch gate before any turn can bind', async (context) => {
+  const { store } = await makeFixture(context);
+  await store.initializeClaim(initialization());
+  await store.registerInvocation({ identity, threadId: 'thread-a' });
+
+  await assert.rejects(
+    store.bindTurn({
+      identity,
+      threadId: 'thread-a',
+      turnId: 'turn-a',
+      dispatchId: 'dispatch-a'
+    }),
+    (error) => error?.code === 'IMAGEGEN_INVOCATION_TURN_UNCERTAIN'
+  );
+  await store.authorizeTurnStart({
+    identity,
+    threadId: 'thread-a',
+    dispatchId: 'dispatch-a'
+  });
+  await assert.rejects(
+    store.authorizeTurnStart({
+      identity,
+      threadId: 'thread-a',
+      dispatchId: 'dispatch-b'
+    }),
+    (error) => error?.code === 'IMAGEGEN_INVOCATION_TURN_RECONCILIATION_REQUIRED'
+  );
+});
+
+test('restart after a possible send cannot pass the dispatch gate a second time', async (context) => {
+  const fixture = await makeFixture(context);
+  await fixture.store.initializeClaim(initialization());
+  await fixture.store.registerInvocation({ identity, threadId: 'thread-a' });
+  let sendCalls = 0;
+  const dispatch = async (store) => {
+    await store.authorizeTurnStart({
+      identity,
+      threadId: 'thread-a',
+      dispatchId: 'dispatch-a'
+    });
+    sendCalls += 1;
+  };
+
+  await dispatch(fixture.store);
+  const restarted = createImagegenInvocationReceiptStore({
+    receiptFile: fixture.receiptFile,
+    generatedImagesRoot: fixture.generatedImagesRoot,
+    now: makeClock()
+  });
+  await assert.rejects(
+    dispatch(restarted),
+    (error) => error?.code === 'IMAGEGEN_INVOCATION_TURN_RECONCILIATION_REQUIRED'
+  );
+  assert.equal(sendCalls, 1);
+  assert.equal((await restarted.readSnapshot()).turnId, null);
+});
+
+test('fails closed when any complete claim-fence field changes', async (context) => {
+  const { store } = await makeFixture(context);
+  await store.initializeClaim(initialization());
+
+  for (const [key, value] of [
+    ['projectId', 'project-b'],
+    ['projectRootIdentity', '8:42:123456789'],
+    ['lane', 'gallery-revision'],
+    ['executionId', 'execution-b'],
+    ['slot', 3],
+    ['claimId', 'claim-b'],
+    ['nonce', 'nonce-b-12345678'],
+    ['fenceEpoch', 4],
+    ['runtimeGeneration', 'f'.repeat(32)]
+  ]) {
+    await assert.rejects(
+      store.registerInvocation({ identity: { ...identity, [key]: value }, threadId: 'thread-a' }),
+      (error) => error?.code === 'CLAIM_RETIRED',
+      `changed ${key} must be fenced`
+    );
+  }
+  assert.equal((await store.readSnapshot()).state, 'claimed');
+});
+
+test('persists turn/start uncertainty without inventing a turn or resending', async (context) => {
+  const { store } = await makeFixture(context);
+  await store.initializeClaim(initialization());
+  await store.registerInvocation({ identity, threadId: 'thread-a' });
+  const proof = {
+    identity,
+    threadId: 'thread-a',
+    dispatchId: 'dispatch-a',
+    lifecycleState: 'turn_start_uncertain',
+    failureCode: 'RPC_CONNECTION_CLOSED',
+    requestId: 19,
+    runtimeGeneration: identity.runtimeGeneration,
+    connectionEpoch: 7
+  };
+
+  await store.authorizeTurnStart({
+    identity,
+    threadId: 'thread-a',
+    dispatchId: 'dispatch-a'
+  });
+  await assert.rejects(
+    store.authorizeTurnStart({
+      identity,
+      threadId: 'thread-a',
+      dispatchId: 'dispatch-a'
+    }),
+    (error) => error?.code === 'IMAGEGEN_INVOCATION_TURN_RECONCILIATION_REQUIRED'
+  );
+  await store.protectUncertainTurnStart(proof);
+  await store.protectUncertainTurnStart(proof);
+  const protectedReceipt = await store.readSnapshot();
+  assert.equal(protectedReceipt.state, 'invocation_registered');
+  assert.equal(protectedReceipt.turnId, null);
+  assert.equal(protectedReceipt.turnStartProtection.lifecycleState, 'turn_start_uncertain');
+
+  await store.bindTurn({
+    identity,
+    threadId: 'thread-a',
+    turnId: 'turn-reconciled',
+    dispatchId: 'dispatch-a'
+  });
+  const reconciled = await store.readSnapshot();
+  assert.equal(reconciled.state, 'turn_started');
+  assert.equal(reconciled.turnId, 'turn-reconciled');
+  assert.equal(reconciled.turnStartProtection.requestId, 19);
+});
+
+test('accepts only audited exact-identity completion evidence and rejects failed items', async (context) => {
+  const { store, generatedImagesRoot } = await makeFixture(context);
+  await advanceToImageStarted(store);
+  const savedPath = path.join(generatedImagesRoot, 'generated-a.png');
+  await writeFile(savedPath, PNG);
+  const evidence = collectedEvidenceFor({ savedPath });
+
+  await assert.rejects(
+    store.recordImageCompleted({
+      identity,
+      evidence: { ...evidence, threadId: 'thread-other' }
+    }),
+    (error) => error?.code === 'CODEX_IMAGEGEN_EVIDENCE_PROVENANCE_REQUIRED'
+  );
+  await assert.rejects(
+    store.recordImageCompleted({
+      identity,
+      evidence: { ...evidence, result: 'caller-injected-result' }
+    }),
+    (error) => error?.code === 'CODEX_IMAGEGEN_EVIDENCE_PROVENANCE_REQUIRED'
+  );
+  await assert.rejects(
+    store.recordImageCompleted({
+      identity,
+      evidence: structuredClone(evidence)
+    }),
+    (error) => error?.code === 'CODEX_IMAGEGEN_EVIDENCE_PROVENANCE_REQUIRED'
+  );
+  await assert.rejects(
+    store.recordImageCompleted({
+      identity,
+      evidence: collectedEvidenceFor({ savedPath, includeTerminalSnapshot: false })
+    }),
+    (error) => error?.code === 'IMAGEGEN_INVOCATION_COMPLETION_UNUSABLE'
+  );
+  await assert.rejects(
+    store.recordImageCompleted({
+      identity,
+      evidence: collectedEvidenceFor({
+        savedPath: null,
+        status: 'failed',
+        failure: {
+          type: 'usageLimitExceeded',
+          limitId: 'image_generation'
+        }
+      })
+    }),
+    (error) => error?.code === 'IMAGEGEN_INVOCATION_COMPLETION_UNUSABLE'
+  );
+  assert.equal((await store.readSnapshot()).state, 'image_started');
+});
+
+test('generated PNG inspection rejects files outside generated_images and non-PNG bytes', async (context) => {
+  const { root, generatedImagesRoot } = await makeFixture(context);
+  const outside = path.join(root, 'outside.png');
+  const fake = path.join(generatedImagesRoot, 'fake.png');
+  await Promise.all([writeFile(outside, PNG), writeFile(fake, Buffer.from('not a png'))]);
+
+  await assert.rejects(
+    inspectGeneratedPng({ generatedImagesRoot, savedPath: outside }),
+    (error) => error?.code === 'IMAGEGEN_SAVED_PATH_UNSAFE'
+  );
+  await assert.rejects(
+    inspectGeneratedPng({ generatedImagesRoot, savedPath: fake }),
+    (error) => error?.code === 'IMAGEGEN_SAVED_PATH_UNSAFE'
+  );
+});
+
+test('exception states preserve the last stable phase and require explicit retirement', async (context) => {
+  const { store } = await makeFixture(context);
+  await store.initializeClaim(initialization());
+  await store.registerInvocation({ identity, threadId: 'thread-a' });
+
+  const blocked = await store.markException({
+    identity,
+    state: 'integrity_blocked',
+    reasonCode: 'PROMPT_EVIDENCE_MISMATCH',
+    message: 'actual prompt evidence does not match the registered prompt hash'
+  });
+  assert.equal(blocked.state, 'integrity_blocked');
+  assert.equal(blocked.stableState, 'invocation_registered');
+  await assert.rejects(
+    store.bindTurn({
+      identity,
+      threadId: 'thread-a',
+      turnId: 'turn-a',
+      dispatchId: 'dispatch-a'
+    }),
+    (error) => error?.code === 'IMAGEGEN_INVOCATION_STATE_CONFLICT'
+  );
+
+  const retired = await store.retire({
+    identity,
+    reasonCode: 'USER_DISCARDED',
+    message: 'user discarded the quarantined result'
+  });
+  assert.equal(retired.state, 'retired');
+  assert.equal(retired.stableState, 'invocation_registered');
+  assert.equal(retired.retiredAt, retired.retirement.observedAt);
+  assert.equal(retired.exception.reasonCode, 'PROMPT_EVIDENCE_MISMATCH');
+  assert.equal(retired.retirement.reasonCode, 'USER_DISCARDED');
+  await assert.rejects(
+    store.registerInvocation({ identity, threadId: 'thread-a' }),
+    (error) => error?.code === 'CLAIM_RETIRED'
+  );
+});
+
+test('a corrupt or unknown-field receipt is rejected instead of normalized permissively', async (context) => {
+  const { store, receiptFile } = await makeFixture(context);
+  const receipt = await store.initializeClaim(initialization());
+  await writeFile(receiptFile, `${JSON.stringify({ ...receipt, adoptedWithoutProof: true })}\n`, 'utf8');
+
+  await assert.rejects(
+    store.readSnapshot(),
+    (error) => error?.code === 'IMAGEGEN_INVOCATION_RECEIPT_INVALID'
+  );
+});
