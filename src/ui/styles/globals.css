@@ -655,24 +655,6 @@ html[data-motion="reduced"] *::after {
 .command-project-child[aria-selected="true"] svg { width: 12px; height: 12px; opacity: .75; }
 .command-project-directory { margin-top: 4px; border-top: 1px solid var(--command-line) !important; border-radius: 0 !important; }
 
-.command-project-flyout {
-  top: 0;
-  left: calc(100% + 10px);
-  z-index: 45;
-  width: 154px;
-  gap: 3px;
-  padding: 8px;
-  border: 1px solid var(--command-line);
-  border-radius: 11px;
-  background: var(--command-panel-strong);
-  box-shadow: 0 20px 48px rgba(0,0,0,.42);
-}
-
-.command-project-flyout-item { min-height: 32px; padding: 5px 8px; border-radius: 8px; color: var(--command-muted); }
-.command-project-flyout-item:hover,
-.command-project-flyout-item.is-active { background: var(--command-panel-muted); color: var(--command-text); }
-.command-project-flyout-divider { height: 1px; margin: 3px 7px; background: var(--command-line); }
-
 .command-import-project {
   display: flex;
   min-height: 92px;
@@ -698,6 +680,7 @@ html[data-motion="reduced"] *::after {
 
 .command-sidebar[data-expanded="false"] .command-project-button { justify-content: center; }
 .command-sidebar[data-expanded="false"] .command-project-button { padding: 7px; }
+.command-sidebar[data-expanded="false"] .command-project-button.is-selected { border-color: transparent; background: transparent; }
 .command-sidebar[data-expanded="false"] .command-project-button:hover .command-project-icon { width: 26px; margin-right: 0; opacity: 1; transform: none; }
 .command-sidebar[data-expanded="false"] .command-import-project { min-height: 50px; padding: 7px; }
 .command-sidebar[data-expanded="false"] .command-import-icon { width: 32px; height: 32px; }
@@ -819,6 +802,12 @@ html[data-motion="reduced"] *::after {
     linear-gradient(145deg, rgba(255,255,255,.026), transparent 48%),
     rgba(3,4,8,.58);
   box-shadow: inset 0 1px 16px rgba(0,0,0,.2);
+  animation: command-pill-layout-in 180ms cubic-bezier(.22,1,.36,1);
+}
+
+@keyframes command-pill-layout-in {
+  from { opacity: .72; transform: translateY(2px); }
+  to { opacity: 1; transform: translateY(0); }
 }
 
 .command-pill-gridlines { position: absolute; top: 10px; right: 12px; bottom: 26px; left: 12px; display: flex; flex-direction: column; justify-content: space-between; pointer-events: none; }
@@ -830,7 +819,7 @@ html[data-motion="reduced"] *::after {
 .command-pill-bar.is-complete { height: var(--asset-done-height); background: rgba(242,243,242,.24); }
 .command-pill-group:hover .command-pill-bar { opacity: 1; transform: translateY(-2px); }
 .command-pill-group:hover .command-pill-bar.is-complete { opacity: .72; }
-.command-pill-label { display: flex; width: 84px; align-items: center; justify-content: center; gap: 4px; margin-left: -24px; overflow: visible; color: var(--command-muted); font-size: .75em; text-align: center; white-space: nowrap; }
+.command-pill-label { display: flex; width: max-content; min-width: 84px; align-items: center; justify-self: center; justify-content: center; gap: 4px; margin-left: 0; overflow: visible; color: var(--command-muted); font-size: .75em; text-align: center; white-space: nowrap; }
 .command-pill-label strong { margin-left: 0; color: var(--command-text); font-family: inherit; font-size: 1em; font-variant-numeric: tabular-nums; }
 
 .command-pill-tooltip { position: absolute; z-index: 5; top: 2px; left: 50%; display: grid; width: 132px; gap: 5px; padding: 9px 10px; border: 1px solid #333634; border-radius: 11px; background: #181918; box-shadow: 0 10px 28px rgba(0,0,0,.46); color: #f3f4f3; font-size: .76em; line-height: 1.25; opacity: 0; pointer-events: none; text-align: left; transform: translate(-50%,6px); transition: opacity 120ms ease, transform 160ms ease; }
@@ -844,7 +833,7 @@ html[data-motion="reduced"] *::after {
 .command-pill-group:hover .command-pill-tooltip,
 .command-pill-group:focus-visible .command-pill-tooltip { opacity: 1; transform: translate(-50%,0); }
 
-.command-pill-chart[data-layout="horizontal"] { grid-template-columns: minmax(0,1fr); grid-template-rows: repeat(5,minmax(0,1fr)); align-content: center; gap: 2px; height: 154px; padding: 8px 12px; }
+.command-pill-chart[data-layout="horizontal"] { grid-template-columns: minmax(0,1fr); grid-template-rows: repeat(5,minmax(0,1fr)); align-content: center; gap: 2px; height: 160px; padding: 8px 12px; }
 .command-pill-chart[data-layout="horizontal"] .command-pill-gridlines { top: 8px; right: 14px; bottom: 8px; left: 82px; flex-direction: row; }
 .command-pill-chart[data-layout="horizontal"] .command-pill-gridlines span { width: 1px; height: 100%; }
 .command-pill-chart[data-layout="horizontal"] .command-pill-group { grid-template: 1fr / 68px minmax(0,1fr); align-items: center; gap: 8px; padding: 1px 2px; }

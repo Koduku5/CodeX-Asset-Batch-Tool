@@ -15,7 +15,6 @@ import {
   Waves,
   WandSparkles,
 } from "lucide-react"
-import { AnimatePresence } from "motion/react"
 import * as m from "motion/react-m"
 
 import { AnimatedActionButton } from "@/components/ui/animated-action-button"
@@ -253,7 +252,15 @@ export function WorkbenchCommandSidebar({
                     aria-selected={selected}
                     aria-expanded={menuOpen}
                     onKeyDown={(event) => focusProjectFromKey(event, index)}
-                    onClick={() => {
+                    onClick={(event) => {
+                      if (!expanded) {
+                        if (event.detail > 1) return
+                        if (!selected) {
+                          onDestination("monitor")
+                          selectProject(project.projectId)
+                        }
+                        return
+                      }
                       if (selected) {
                         setExpandedProjectId((value) => value === project.projectId ? null : project.projectId)
                         return
@@ -261,6 +268,14 @@ export function WorkbenchCommandSidebar({
                       setExpandedProjectId(project.projectId)
                       onDestination("monitor")
                       selectProject(project.projectId)
+                    }}
+                    onDoubleClick={() => {
+                      if (expanded) return
+                      manualLayout.current = true
+                      setExpandedProjectId(project.projectId)
+                      setExpanded(true)
+                      onDestination("monitor")
+                      if (!selected) selectProject(project.projectId)
                     }}
                     className={cn("command-project-button", selected && "is-selected")}
                   >
@@ -309,38 +324,6 @@ export function WorkbenchCommandSidebar({
                     </button>
               </div>
 
-              <AnimatePresence>
-                {!expanded && projectOpen && (
-                  <m.div initial={{ opacity: 0, x: -8, scale: 0.98 }} animate={{ opacity: 1, x: 0, scale: 1 }} exit={{ opacity: 0, x: -8, scale: 0.98 }} className="command-project-flyout">
-                    <strong className="truncate px-2 py-1 text-xs">{project.displayName}</strong>
-                    {DESTINATIONS.map((item) => {
-                      const Icon = item.icon
-                      return (
-                        <button
-                          key={item.id}
-                          ref={(node) => {
-                            if (!selected) return
-                            if (node) destinationButtonRefs.current.set(item.id, node)
-                            else destinationButtonRefs.current.delete(item.id)
-                          }}
-                          type="button"
-                          className={cn("command-project-flyout-item", destination === item.id && "is-active")}
-                          onClick={() => onDestination(item.id)}
-                        >
-                          <Icon className="size-3.5" />{item.label}
-                        </button>
-                      )
-                    })}
-                    <span className="command-project-flyout-divider" aria-hidden="true" />
-                    <button type="button" className="command-project-flyout-item" onClick={onOpenProjectDirectory}>
-                      <FolderOpen className="size-3.5" />项目文件夹
-                    </button>
-                    <button type="button" className="command-project-flyout-item" onClick={onOpenOutputDirectory}>
-                      <FileOutput className="size-3.5" />输出文件夹
-                    </button>
-                  </m.div>
-                )}
-              </AnimatePresence>
             </div>
           )
         })}

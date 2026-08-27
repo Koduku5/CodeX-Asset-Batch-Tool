@@ -108,11 +108,18 @@ test('React desktop shell exposes the 1.2.4 production command center contract',
   assert.match(sidebar, /height: expanded \? "auto" : 0,[\s\S]*marginBottom: expanded \? 10 : 0,[\s\S]*command-sidebar-expanded-controls overflow-hidden/u);
   assert.doesNotMatch(sidebar, /expanded && \([\s\S]{0,300}command-project-actions/u);
   assert.match(sidebar, /const projectOpen = selected && expandedProjectId === project\.projectId[\s\S]*const menuOpen = expanded && projectOpen/u);
+  assert.match(sidebar, /if \(!expanded\)[\s\S]*if \(event\.detail > 1\) return[\s\S]*if \(!selected\)[\s\S]*selectProject\(project\.projectId\)/u);
+  assert.match(sidebar, /onDoubleClick=\{\(\) => \{[\s\S]*manualLayout\.current = true[\s\S]*setExpandedProjectId\(project\.projectId\)[\s\S]*setExpanded\(true\)/u);
+  assert.doesNotMatch(sidebar, /command-project-flyout|AnimatePresence/u);
+  assert.match(css, /command-sidebar\[data-expanded="false"\] \.command-project-button\.is-selected \{[^}]*background: transparent/u);
+  assert.match(css, /\.command-pill-label \{[^}]*justify-self: center[^}]*margin-left: 0/u);
   assert.match(app, /onOpenOutputDirectory=\{\(\) => void openDirectory\("output"\)\}[\s\S]*onOpenProjectDirectory=\{\(\) => void openDirectory\("project"\)\}/u);
   assert.match(sidebar, /accept="\.txt,\.md,\.docx"/u);
   assert.match(sidebar, /if \(selected\)[\s\S]*setExpandedProjectId[\s\S]*selectProject\(project\.projectId\)/u);
   assert.match(dashboard, /五类资产总量与已完成数量[\s\S]*对比/u);
   assert.match(dashboard, /useState<ChartLayout>\("horizontal"\)/u);
+  assert.match(dashboard, /<div key=\{layout\} className="command-pill-chart" data-layout=\{layout\}/u);
+  assert.match(css, /@keyframes command-pill-layout-in[\s\S]*command-pill-chart\[data-layout="horizontal"\][^}]*height: 160px/u);
   assert.match(dashboard, /总资产完成度/u);
   assert.match(app, /assetCompletion\.resolvedProjectId !== activeProjectId[\s\S]*\? "loading"/u);
   assert.match(dashboard, /previousProjectIdRef[\s\S]*projectChanged \? 0 : animatedPercentRef\.current/u);

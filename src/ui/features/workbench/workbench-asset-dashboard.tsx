@@ -43,7 +43,7 @@ function AssetPillChart({ completion, status }: {
         </span>
       </div>
 
-      <div className="command-pill-chart" data-layout={layout} role="img" aria-label={`五类资产总量与已完成数量${layout === "vertical" ? "竖向" : "横向"}对比`}>
+      <div key={layout} className="command-pill-chart" data-layout={layout} role="img" aria-label={`五类资产总量与已完成数量${layout === "vertical" ? "竖向" : "横向"}对比`}>
         <div className="command-pill-gridlines" aria-hidden="true"><span /><span /><span /><span /></div>
         {completion.categories.map((item) => {
           const totalScale = item.total / maximum
