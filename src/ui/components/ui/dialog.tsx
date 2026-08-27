@@ -29,15 +29,16 @@ DialogOverlay.displayName = DialogPrimitive.Overlay.displayName
 type DialogContentProps = React.ComponentPropsWithoutRef<
   typeof DialogPrimitive.Content
 > & {
+  portalled?: boolean
+  showOverlay?: boolean
   showCloseButton?: boolean
 }
 
 const DialogContent = React.forwardRef<
   React.ElementRef<typeof DialogPrimitive.Content>,
   DialogContentProps
->(({ className, children, showCloseButton = true, ...props }, ref) => (
-  <DialogPortal>
-    <DialogOverlay />
+>(({ className, children, portalled = true, showCloseButton = true, showOverlay = true, ...props }, ref) => {
+  const content = (
     <DialogPrimitive.Content
       ref={ref}
       data-slot="dialog-content"
@@ -57,8 +58,10 @@ const DialogContent = React.forwardRef<
         </DialogPrimitive.Close>
       ) : null}
     </DialogPrimitive.Content>
-  </DialogPortal>
-))
+  )
+  if (!portalled) return content
+  return <DialogPortal>{showOverlay ? <DialogOverlay /> : null}{content}</DialogPortal>
+})
 DialogContent.displayName = DialogPrimitive.Content.displayName
 
 function DialogHeader({ className, ...props }: React.ComponentProps<"div">) {
