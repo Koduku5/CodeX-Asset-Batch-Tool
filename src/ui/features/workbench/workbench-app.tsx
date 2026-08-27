@@ -10,6 +10,7 @@ import { useWorkbenchAssetCompletion } from "@/features/workbench/use-workbench-
 import { useWorkbenchCodex } from "@/features/workbench/use-workbench-codex"
 import { useWorkbenchPipelineActions } from "@/features/workbench/use-workbench-pipeline-actions"
 import { useWorkbenchProjects } from "@/features/workbench/use-workbench-projects"
+import { upstreamPipelineActionIsDisabled } from "@/features/workbench/upstream-pipeline-gate.mjs"
 import { useWorkbenchShell, WorkbenchToast } from "@/features/workbench/workbench-shell"
 import { useWorkbenchStageCardActions } from "@/features/workbench/use-workbench-stage-card-actions"
 import { useWorkbenchStageTimings } from "@/features/workbench/use-workbench-stage-timings"
@@ -59,7 +60,6 @@ export default function App() {
     activeProject,
     activeProjectId,
     createProject,
-    createProjectFromScreenplay,
     deleteCurrentProject,
     deleteProjectOpen,
     fileInputRef,
@@ -299,8 +299,6 @@ export default function App() {
         <section className="command-shell">
           <WorkbenchCommandSidebar
             activeProjectId={activeProjectId}
-            busyAction={busyAction}
-            createFromScreenplay={(file) => void createProjectFromScreenplay(file)}
             deleteDisabled={!activeProject || monitoredProjectBusy || Boolean(busyAction)}
             destination={destination}
             destinationButtonRefs={destinationButtonRefs}
@@ -415,6 +413,7 @@ export default function App() {
             retryAllowed={Boolean(
               visibleTask?.status === "failed"
               && startTaskAction
+              && !upstreamPipelineActionIsDisabled(startTaskAction)
               && startTaskAllowed
               && !monitoredProjectBusy
               && !pendingAssetsReady

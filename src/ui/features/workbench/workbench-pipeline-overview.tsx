@@ -51,7 +51,7 @@ export function WorkbenchPipelineOverview({ studio }: { studio: WorkbenchPipelin
     : startTaskIntent === "start" ? "开始任务" : startTaskIntent === "resume" ? "继续任务" : "暂无可执行任务"
   const taskDisabled = taskRunning
     ? !pauseTaskAllowed || busyAction === "pause-task"
-    : !activeProjectAvailable || !startTaskAllowed || projectBusy || pendingAssetsReady || startBusy
+    : true
 
   return (
     <section className="command-panel command-pipeline" aria-labelledby="pipeline-control-title">
@@ -77,6 +77,11 @@ export function WorkbenchPipelineOverview({ studio }: { studio: WorkbenchPipelin
           <span className="command-task-toggle-copy" aria-hidden="true"><span className={cn("command-task-toggle-stack", taskRunning && "is-running")}><span>{startTaskIntent === "start" ? "开始任务" : "继续任务"}</span><span>暂停任务</span></span></span>
         </button>
       </div>
+
+      <p role="note" className="mt-3 rounded-lg border border-warning/25 bg-warning/5 px-3 py-2 text-xs text-muted-foreground">
+        <strong className="font-semibold text-warning">实验功能 / 1.3.0 暂未开放。</strong>
+        当前正式流程请使用外部资产表注册。
+      </p>
 
       <div className="command-stages">
         <div className="grid grid-cols-6 gap-[10px]">

@@ -687,6 +687,8 @@ html[data-motion-level="vivid"] { --command-stage-ring-duration: 460ms; --comman
 }
 
 .command-import-project:hover { background: color-mix(in srgb, var(--command-panel-soft) 84%, var(--command-primary-soft)); }
+.command-import-project[aria-disabled="true"] { cursor: not-allowed; opacity: .68; }
+.command-import-project[aria-disabled="true"]:hover { background: var(--command-panel-soft); }
 .command-import-icon { width: 34px; height: 34px; border-radius: 50%; background: var(--command-primary); color: var(--command-shell-bg); }
 
 .command-sidebar[data-expanded="false"] .command-project-button { justify-content: center; }

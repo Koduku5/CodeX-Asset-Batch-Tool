@@ -5,6 +5,61 @@ import test from 'node:test';
 
 import { deriveCurrentBatchPresentation } from '../src/ui/services/current-batch-presentation.mjs';
 import { deriveWorkbenchAssetCompletion } from '../src/ui/services/workbench-asset-completion.mjs';
+import {
+  UPSTREAM_PIPELINE_ACTIONS,
+  UPSTREAM_PIPELINE_STAGE_IDS,
+  upstreamPipelineActionIsDisabled,
+  upstreamPipelineStageIsDisabled,
+} from '../src/ui/features/workbench/upstream-pipeline-gate.mjs';
+import { UPSTREAM_PIPELINE_ACTIONS as SERVER_UPSTREAM_PIPELINE_ACTIONS } from '../src/server/pipeline-task/upstream-pipeline-gate.mjs';
+import { FORMAL_DOWNSTREAM_PIPELINE_ACTIONS } from '../src/server/pipeline-task/upstream-pipeline-gate.mjs';
+import { PIPELINE_TASK_ACTIONS } from '../src/server/pipeline-task/action-specs.mjs';
+
+test('1.3.0 exposes the five upstream stages as disabled experiments and keeps formal downstream actions enabled', () => {
+  assert.deepEqual([...UPSTREAM_PIPELINE_STAGE_IDS], [
+    'split',
+    'analysis',
+    'world-overview',
+    'asset-visual-specs',
+    'excel',
+  ]);
+  assert.deepEqual([...UPSTREAM_PIPELINE_ACTIONS], [
+    'environment-check',
+    'split',
+    'run-split-stage',
+    'analyze-screenplay',
+    'run-analysis-stage',
+    'build-world-overview',
+    'run-world-overview-stage',
+    'complete-asset-visual-specs',
+    'finalize-after-confirmation',
+    'run-asset-visual-specs-stage',
+    'validate-and-build-workbook',
+    'build-scoped-workbook',
+    'run-excel-stage',
+    'run-full-pipeline',
+  ]);
+  assert.deepEqual(
+    [...UPSTREAM_PIPELINE_ACTIONS].sort(),
+    [...SERVER_UPSTREAM_PIPELINE_ACTIONS].sort(),
+    'renderer and sidecar must reject exactly the same upstream action set'
+  );
+  assert.deepEqual(
+    PIPELINE_TASK_ACTIONS.filter((action) => !SERVER_UPSTREAM_PIPELINE_ACTIONS.includes(action)).sort(),
+    [...FORMAL_DOWNSTREAM_PIPELINE_ACTIONS].sort(),
+    'every task action outside the disabled upstream set must be an explicitly allowed formal action'
+  );
+
+  for (const stageId of UPSTREAM_PIPELINE_STAGE_IDS) {
+    assert.equal(upstreamPipelineStageIsDisabled({ id: stageId }), true, stageId);
+  }
+  assert.equal(upstreamPipelineStageIsDisabled({ id: 'generation' }), false);
+  for (const action of UPSTREAM_PIPELINE_ACTIONS) {
+    assert.equal(upstreamPipelineActionIsDisabled(action), true, action);
+  }
+  assert.equal(upstreamPipelineActionIsDisabled('build-builtin-queue'), false);
+  assert.equal(upstreamPipelineActionIsDisabled('classify-prompt-branches'), false);
+});
 
 test('current batch remains idle without inventing a percentage', () => {
   const display = deriveCurrentBatchPresentation({ activeTask: null, run: { phase: 'idle' } });
@@ -156,4 +211,45 @@ test('generation and workbook recovery entries point to the current command-cent
   assert.match(stageActions, /configure-generation[\s\S]*openGenerationDock\(\)/u);
   assert.match(workbookRegistration, /主监听页点击“导入”中的“外部资产表”/u);
   assert.doesNotMatch(workbookRegistration, /Excel 制表卡片的外部资产表入口/u);
+});
+
+test('disabled upstream UI has no adapter path and workbook registration uses the verified handoff operation', async () => {
+  const root = process.cwd();
+  const [
+    app,
+    pipelineActions,
+    stageActions,
+    stageCard,
+    pipelineOverview,
+    sidebar,
+    projects,
+    workbookRegistration,
+  ] = await Promise.all([
+    readFile(join(root, 'src/ui/features/workbench/workbench-app.tsx'), 'utf8'),
+    readFile(join(root, 'src/ui/features/workbench/use-workbench-pipeline-actions.ts'), 'utf8'),
+    readFile(join(root, 'src/ui/features/workbench/use-workbench-stage-card-actions.ts'), 'utf8'),
+    readFile(join(root, 'src/ui/features/workbench/workbench-stage-card.tsx'), 'utf8'),
+    readFile(join(root, 'src/ui/features/workbench/workbench-pipeline-overview.tsx'), 'utf8'),
+    readFile(join(root, 'src/ui/features/workbench/workbench-command-sidebar.tsx'), 'utf8'),
+    readFile(join(root, 'src/ui/features/workbench/use-workbench-projects.ts'), 'utf8'),
+    readFile(join(root, 'src/ui/features/workbench/external-asset-workbook-registration.tsx'), 'utf8'),
+  ]);
+
+  assert.match(stageCard, /disabled=\{!activeProjectAvailable \|\| experimentalDisabled\}/u);
+  assert.match(stageCard, /实验功能 · 1\.3\.0 暂未开放/u);
+  assert.match(pipelineOverview, /const taskDisabled = taskRunning[\s\S]*: true/u);
+  assert.match(pipelineOverview, /实验功能 \/ 1\.3\.0 暂未开放/u);
+  assert.match(pipelineActions, /if \(upstreamPipelineActionIsDisabled\(action\)\)[\s\S]*return false[\s\S]*controlAdapter\.startTask/u);
+  assert.match(stageActions, /if \(upstreamPipelineStageIsDisabled\(stage\)\)[\s\S]*return[\s\S]*runTask\(stage\.action\)/u);
+  assert.match(sidebar, /type="file"[\s\S]*实验功能，1\.3\.0 暂未开放" disabled/u);
+  assert.match(sidebar, /aria-label="导入剧本及新建，实验功能，1\.3\.0 暂未开放"[\s\S]*aria-disabled="true"/u);
+  assert.match(sidebar, /const suppressDisabledImportEvent[\s\S]*preventDefault\(\)[\s\S]*stopPropagation\(\)/u);
+  assert.match(sidebar, /onClick=\{suppressDisabledImportEvent\}[\s\S]*onDragOver=\{suppressDisabledImportEvent\}[\s\S]*onDrop=\{suppressDisabledImportEvent\}/u);
+  assert.doesNotMatch(sidebar, /createFromScreenplay|fileInputRef\.current\?\.click/u);
+  assert.doesNotMatch(app, /createFromScreenplay|createProjectFromScreenplay/u);
+  assert.match(app, /!upstreamPipelineActionIsDisabled\(startTaskAction\)/u);
+  assert.doesNotMatch(projects, /uploadScreenplay|deleteProject\(\{ projectId: created/u);
+
+  assert.match(workbookRegistration, /executeExternalAssetWorkbookRegistration\(\{[\s\S]*registerWorkbook:[\s\S]*refreshProject,[\s\S]*onRegistered,[\s\S]*isProjectCurrent:/u);
+  assert.match(stageActions, /onRegistered: openGenerationDock/u);
 });

@@ -7,6 +7,7 @@ import {
 import { controlAdapter } from "@/features/workbench/workbench-adapters"
 import type { JsonRecord, ProjectCard, ToastState } from "@/features/workbench/workbench-types"
 import { safeMessage } from "@/features/workbench/workbench-utils"
+import { upstreamPipelineActionIsDisabled } from "@/features/workbench/upstream-pipeline-gate.mjs"
 
 type WorkbookScope = {
   workbookEpisodeStart?: number | null
@@ -48,6 +49,10 @@ export function useWorkbenchPipelineActions({
   const taskStartGate = React.useRef(createTaskStartGate())
 
   const runTask = React.useCallback(async (action: string, workbookScope: WorkbookScope = {}) => {
+    if (upstreamPipelineActionIsDisabled(action)) {
+      notify("实验功能 / 1.3.0 暂未开放。当前正式流程请使用外部资产表注册。", "warning")
+      return false
+    }
     if (!activeProjectId || projectBusy || !taskStartGate.current.tryEnter()) return false
     const projectId = activeProjectId
     setBusyAction(action)

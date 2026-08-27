@@ -5,7 +5,6 @@ import {
   workspaceAdapter,
 } from "@/features/workbench/workbench-adapters"
 import {
-  projectNameFromScreenplay,
   safeMessage,
 } from "@/features/workbench/workbench-utils"
 import {
@@ -16,6 +15,7 @@ import {
 import {
   createProjectSelectionCoordinator,
   projectIsSelectable,
+  projectSelectionBlock,
   resolveSelectableProjectId,
 } from "@/features/workbench/project-selection-coordinator.mjs"
 import { createLatestRequestGate } from "@/services/latest-request-gate.mjs"
@@ -100,8 +100,9 @@ export function useWorkbenchProjects({ drawerOpen, notify, setBusyAction }: Work
 
   const selectProject = React.useCallback(async (projectId: string) => {
     const targetProject = projectsRef.current.find((project) => project.projectId === projectId)
-    if (!projectIsSelectable(targetProject)) {
-      notify("旧版项目不受 1.3.0 支持，请新建项目并重新注册外部资产表", "warning")
+    const selectionBlock = projectSelectionBlock(targetProject)
+    if (selectionBlock) {
+      notify(selectionBlock.message, "warning")
       return
     }
     if (projectId === activeProjectIdRef.current && !selectionCoordinator.current?.isRunning()) return
@@ -202,38 +203,10 @@ export function useWorkbenchProjects({ drawerOpen, notify, setBusyAction }: Work
   }, [activeProject, freshnessStore, notify, projects, refreshProjects, setBusyAction])
 
   const createProjectFromScreenplay = React.useCallback(async (file: File) => {
-    setBusyAction("screenplay-project")
-    let created: JsonRecord | null = null
-    let uploaded = false
-    try {
-      const baseName = projectNameFromScreenplay(file.name)
-      for (let attempt = 1; attempt <= 99; attempt += 1) {
-        const displayName = attempt === 1 ? baseName : `${baseName.slice(0, 75)} (${attempt})`
-        try {
-          created = await controlAdapter.createProject({ displayName })
-          break
-        } catch (error) {
-          if ((error as JsonRecord)?.code !== "PROJECT_EXISTS" || attempt === 99) throw error
-        }
-      }
-      if (!created) throw new Error("无法创建剧本项目")
-      const result = await controlAdapter.uploadScreenplay({ projectId: created.projectId, file, overwrite: false })
-      uploaded = true
-      await refreshProjects()
-      await selectProject(created.projectId)
-      notify(`已为“${result.filename}”新建独立项目`)
-    } catch (error) {
-      if (created && !uploaded) {
-        try { await controlAdapter.deleteProject({ projectId: created.projectId }) }
-        catch { /* Keep the original import error as the user-facing failure. */ }
-        void refreshProjects(true)
-      }
-      notify(safeMessage(error, "剧本导入或项目创建失败"), "error")
-    } finally {
-      setBusyAction(null)
-      if (fileInputRef.current) fileInputRef.current.value = ""
-    }
-  }, [notify, refreshProjects, selectProject, setBusyAction])
+    void file
+    notify("剧本导入是实验功能，1.3.0 暂未开放。请新建空白项目并注册外部资产表。", "warning")
+    if (fileInputRef.current) fileInputRef.current.value = ""
+  }, [notify])
 
   const openDirectory = React.useCallback(async (kind: "project" | "output") => {
     if (!activeProjectId) return

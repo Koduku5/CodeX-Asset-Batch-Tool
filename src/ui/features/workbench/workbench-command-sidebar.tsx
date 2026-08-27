@@ -10,7 +10,6 @@ import {
   Images,
   Pencil,
   Plus,
-  RefreshCw,
   Trash2,
   Waves,
   WandSparkles,
@@ -21,6 +20,7 @@ import { AnimatedActionButton } from "@/components/ui/animated-action-button"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { preloadPromptStudioDrawer } from "@/features/prompt-studio/prompt-studio-loader"
 import type { WorkbenchDestination } from "@/features/workbench/workbench-command-center-types"
+import { projectSelectionBlock } from "@/features/workbench/project-selection-coordinator.mjs"
 import type { ProjectCard } from "@/features/workbench/workbench-types"
 import { cn } from "@/lib/utils"
 
@@ -38,6 +38,11 @@ const DESTINATIONS: readonly {
 const SIDEBAR_SECTION_TRANSITION = {
   duration: 0.3,
   ease: [0.22, 1, 0.36, 1] as const,
+}
+
+const suppressDisabledImportEvent = (event: React.SyntheticEvent) => {
+  event.preventDefault()
+  event.stopPropagation()
 }
 
 function SidebarAction({
@@ -87,8 +92,6 @@ function SidebarAction({
 
 export function WorkbenchCommandSidebar({
   activeProjectId,
-  busyAction,
-  createFromScreenplay,
   deleteDisabled,
   destination,
   destinationButtonRefs,
@@ -107,8 +110,6 @@ export function WorkbenchCommandSidebar({
   selectProject,
 }: {
   activeProjectId: string | null
-  busyAction: string | null
-  createFromScreenplay: (file: File) => void
   deleteDisabled: boolean
   destination: WorkbenchDestination
   destinationButtonRefs: React.RefObject<Map<WorkbenchDestination, HTMLButtonElement>>
@@ -235,7 +236,8 @@ export function WorkbenchCommandSidebar({
         {projectsLoading && !projects.length && Array.from({ length: 3 }).map((_, index) => <div key={index} className="h-11 animate-pulse-soft rounded-xl bg-muted" />)}
         {projects.map((project, index) => {
           const selected = project.projectId === activeProjectId
-          const legacyUnsupported = project.availability === "legacy-unsupported"
+          const selectionBlock = projectSelectionBlock(project)
+          const selectionBlocked = selectionBlock !== null
           const projectOpen = selected && expandedProjectId === project.projectId
           const menuOpen = expanded && projectOpen
           return (
@@ -250,16 +252,16 @@ export function WorkbenchCommandSidebar({
                     type="button"
                     role="option"
                     aria-label={!expanded
-                      ? legacyUnsupported
-                        ? `${project.displayName}，旧版项目，不受 1.3.0 支持`
+                      ? selectionBlocked
+                        ? `${project.displayName}，${selectionBlock.label}`
                         : project.displayName
                       : undefined}
-                    aria-disabled={legacyUnsupported || undefined}
+                    aria-disabled={selectionBlocked || undefined}
                     aria-selected={selected}
                     aria-expanded={menuOpen}
                     onKeyDown={(event) => focusProjectFromKey(event, index)}
                     onClick={(event) => {
-                      if (legacyUnsupported) return
+                      if (selectionBlocked) return
                       if (!expanded) {
                         if (event.detail > 1) return
                         if (!selected) {
@@ -277,7 +279,7 @@ export function WorkbenchCommandSidebar({
                       selectProject(project.projectId)
                     }}
                     onDoubleClick={() => {
-                      if (legacyUnsupported) return
+                      if (selectionBlocked) return
                       if (expanded) return
                       manualLayout.current = true
                       setExpandedProjectId(project.projectId)
@@ -288,27 +290,27 @@ export function WorkbenchCommandSidebar({
                     className={cn(
                       "command-project-button",
                       selected && "is-selected",
-                      legacyUnsupported && "is-unsupported",
+                      selectionBlocked && "is-unsupported",
                     )}
                   >
                     <span className="command-project-icon"><FolderKanban className="size-4" /></span>
                     {expanded && (
                       <span className="min-w-0 flex-1">
                         <span className="block truncate">{project.displayName}</span>
-                        {legacyUnsupported && (
+                        {selectionBlocked && (
                           <span className="block truncate text-[10px] text-warning">
-                            旧版项目，不受 1.3.0 支持
+                            {selectionBlock.label}
                           </span>
                         )}
                       </span>
                     )}
-                    {expanded && !legacyUnsupported && <span className="command-project-arrow"><ArrowRight className="size-4" /></span>}
+                    {expanded && !selectionBlocked && <span className="command-project-arrow"><ArrowRight className="size-4" /></span>}
                   </button>
                 </TooltipTrigger>
                 {!expanded && (
                   <TooltipContent side="right">
-                    {legacyUnsupported
-                      ? `${project.displayName}：旧版项目，不受 1.3.0 支持；请新建项目并重新注册外部资产表。`
+                    {selectionBlocked
+                      ? `${project.displayName}：${selectionBlock.message}`
                       : project.displayName}
                   </TooltipContent>
                 )}
@@ -357,27 +359,23 @@ export function WorkbenchCommandSidebar({
         {!projectsLoading && !projects.length && expanded && <p className="px-2 py-4 text-center text-xs text-muted-foreground">还没有项目</p>}
       </nav>
 
-      <input ref={fileInputRef} className="sr-only" type="file" accept=".txt,.md,.docx" aria-label="导入剧本文件" onChange={(event) => event.target.files?.[0] && createFromScreenplay(event.target.files[0])} />
+      <input ref={fileInputRef} className="sr-only" type="file" accept=".txt,.md,.docx" aria-label="导入剧本文件，实验功能，1.3.0 暂未开放" disabled />
       <Tooltip>
         <TooltipTrigger asChild>
           <button
             type="button"
-            aria-label="导入剧本及新建"
-            disabled={busyAction === "screenplay-project"}
-            onClick={() => fileInputRef.current?.click()}
-            onDragOver={(event) => event.preventDefault()}
-            onDrop={(event) => {
-              event.preventDefault()
-              const file = event.dataTransfer.files?.[0]
-              if (file) createFromScreenplay(file)
-            }}
+            aria-label="导入剧本及新建，实验功能，1.3.0 暂未开放"
+            aria-disabled="true"
+            onClick={suppressDisabledImportEvent}
+            onDragOver={suppressDisabledImportEvent}
+            onDrop={suppressDisabledImportEvent}
             className="command-import-project"
           >
-            <span className="command-import-icon">{busyAction === "screenplay-project" ? <RefreshCw className="size-4 animate-spin" /> : <Plus className="size-4" />}</span>
-            {expanded && <span className="min-w-0 text-left"><strong className="block truncate text-sm">导入剧本及新建</strong><small className="text-[10px] text-muted-foreground">TXT / Markdown / DOCX</small></span>}
+            <span className="command-import-icon"><Plus className="size-4" /></span>
+            {expanded && <span className="min-w-0 text-left"><strong className="block truncate text-sm">导入剧本及新建</strong><small className="text-[10px] text-warning">实验功能 · 1.3.0 暂未开放</small></span>}
           </button>
         </TooltipTrigger>
-        {!expanded && <TooltipContent side="right">导入剧本及新建</TooltipContent>}
+        {!expanded && <TooltipContent side="right">导入剧本及新建：实验功能，1.3.0 暂未开放</TooltipContent>}
       </Tooltip>
 
     </m.aside>

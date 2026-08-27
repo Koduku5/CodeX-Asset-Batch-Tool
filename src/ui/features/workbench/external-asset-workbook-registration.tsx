@@ -10,6 +10,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog"
 import { ScrollArea } from "@/components/ui/scroll-area"
+import { executeExternalAssetWorkbookRegistration } from "@/features/workbench/external-asset-workbook-registration-operation.mjs"
 import { controlAdapter } from "@/features/workbench/workbench-adapters"
 import { type ToastState } from "@/features/workbench/workbench-types"
 import { safeMessage } from "@/features/workbench/workbench-utils"
@@ -44,17 +45,22 @@ export function useExternalAssetWorkbookRegistration({
   projectBusy,
   refreshProject,
   setBusyAction,
+  onRegistered,
 }: {
   activeProjectId: string | null
   notify: (message: string, tone?: ToastState["tone"]) => void
   projectBusy: boolean
   refreshProject: () => Promise<void>
   setBusyAction: (action: string | null) => void
+  onRegistered: () => void
 }) {
   const [validationErrors, setValidationErrors] = React.useState<WorkbookValidationError[]>([])
+  const activeProjectIdRef = React.useRef(activeProjectId)
+  activeProjectIdRef.current = activeProjectId
 
   const registerWorkbook = React.useCallback(async (file: File) => {
     if (!activeProjectId) return false
+    const registrationProjectId = activeProjectId
     if (projectBusy) {
       notify("当前项目已有任务运行，请先暂停或等待完成后再注册资产表", "warning")
       return false
@@ -62,9 +68,15 @@ export function useExternalAssetWorkbookRegistration({
     setValidationErrors([])
     setBusyAction("register-external-asset-workbook")
     try {
-      const result = await controlAdapter.registerExternalAssetWorkbook({ projectId: activeProjectId, file })
-      await refreshProject()
-      notify(`已注册 ${result.registration.assetCount} 条外部资产；请在资产出图中重新完成配置`)
+      const { result, configurationOpened } = await executeExternalAssetWorkbookRegistration({
+        registerWorkbook: () => controlAdapter.registerExternalAssetWorkbook({ projectId: registrationProjectId, file }),
+        refreshProject,
+        onRegistered,
+        isProjectCurrent: () => activeProjectIdRef.current === registrationProjectId,
+      })
+      notify(configurationOpened
+        ? `已注册 ${result.registration.assetCount} 条外部资产；已进入 Prompt 配置`
+        : `已为原项目注册 ${result.registration.assetCount} 条外部资产；当前项目已切换，未打开 Prompt 配置`, configurationOpened ? undefined : "warning")
       return true
     } catch (error) {
       const details = validationErrorsFrom((error as { details?: unknown })?.details)
@@ -78,7 +90,7 @@ export function useExternalAssetWorkbookRegistration({
     } finally {
       setBusyAction(null)
     }
-  }, [activeProjectId, notify, projectBusy, refreshProject, setBusyAction])
+  }, [activeProjectId, notify, onRegistered, projectBusy, refreshProject, setBusyAction])
 
   return {
     registerWorkbook,
