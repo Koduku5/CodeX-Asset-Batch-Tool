@@ -1,4 +1,5 @@
-import { Pause } from "lucide-react"
+import type { ReactNode } from "react"
+import { AlertTriangle, Pause } from "lucide-react"
 
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -7,6 +8,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { StatusDot } from "@/components/ui/feature-primitives"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { STYLES } from "@/lib/asset-catalog"
 import type { JsonRecord } from "@/lib/app-types"
 import { GenerationBackendSelector } from "@/features/generation/backends/generation-backend-selector"
@@ -22,7 +24,7 @@ type CommandState = {
   showPause: boolean
 }
 
-export function GenerationToolbar({ backend, builtinConcurrency, commandState, generationLimit, onBackendChange, onBuiltinConcurrencyChange, onGenerationLimitChange, onPauseTask, onStyleChange, runStatus, style }: {
+export function GenerationToolbar({ backend, builtinConcurrency, commandState, generationLimit, onBackendChange, onBuiltinConcurrencyChange, onGenerationLimitChange, onPauseTask, onStyleChange, runStatus, runtimeControls, style }: {
   backend: string
   builtinConcurrency: string
   commandState: CommandState
@@ -33,12 +35,15 @@ export function GenerationToolbar({ backend, builtinConcurrency, commandState, g
   onPauseTask: () => void
   onStyleChange: (value: string) => void
   runStatus: JsonRecord | null
+  runtimeControls?: ReactNode
   style: string
 }) {
   const customLimit = !["0", "5", "10"].includes(generationLimit)
   const phase = String(runStatus?.phase ?? "idle")
   const dotState = phase === "completed"
     ? "complete"
+    : phase === "attention-required" || runStatus?.state === "failed"
+      ? "error"
     : ["classifying", "queue-ready", "dispatching", "generating", "recovering", "recovering-output", "pausing", "cancelling"].includes(phase)
       ? "active" : "waiting"
   const nextRetryTime = formatRetryTime(runStatus?.retry?.nextRetryAt)
@@ -49,25 +54,47 @@ export function GenerationToolbar({ backend, builtinConcurrency, commandState, g
     ? Math.max(0, Math.ceil((cancellationDeadline - Date.now()) / 1000)) : null
   const cancellationCountdown = cancellationSeconds === null ? null
     : `${String(Math.floor(cancellationSeconds / 60)).padStart(2, "0")}:${String(cancellationSeconds % 60).padStart(2, "0")}`
-  return <Card>
-    <CardContent className="space-y-3 p-3">
-      <div className="flex min-w-0 flex-wrap items-center gap-x-8 gap-y-2">
-        <div className="flex items-center gap-2"><Label className="shrink-0 whitespace-nowrap">制作风格</Label><Select value={style} onValueChange={onStyleChange}><SelectTrigger className="w-28" aria-label="制作风格"><SelectValue /></SelectTrigger><SelectContent>{STYLES.map((item) => <SelectItem key={item.id} value={item.id}>{item.label}</SelectItem>)}</SelectContent></Select></div>
-        {backend === "builtin" && <div className="flex items-center gap-2"><Label className="shrink-0 whitespace-nowrap">出图限制数量</Label><Select value={customLimit ? "custom" : generationLimit} onValueChange={(value) => onGenerationLimitChange(value === "custom" ? "1" : value)}><SelectTrigger className="w-32" aria-label="出图限制数量"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="5">最多 5 张</SelectItem><SelectItem value="10">最多 10 张</SelectItem><SelectItem value="0">全部资产</SelectItem><SelectItem value="custom">自定义数量</SelectItem></SelectContent></Select>{customLimit && <Input type="number" inputMode="numeric" min="1" max="100000" step="1" value={generationLimit} onChange={(event) => onGenerationLimitChange(event.target.value)} className="w-24" aria-label="自定义出图数量" placeholder="1–100000" />}</div>}
-        {backend === "builtin" && <div className="flex items-center gap-2"><Label className="shrink-0 whitespace-nowrap">并发会话</Label><Select value={builtinConcurrency} onValueChange={onBuiltinConcurrencyChange}><SelectTrigger className="w-24" aria-label="内置 ImageGen 并发会话"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="1">1 路</SelectItem><SelectItem value="2">2 路</SelectItem><SelectItem value="3">3 路</SelectItem><SelectItem value="4">4 路</SelectItem></SelectContent></Select></div>}
-        <GenerationBackendSelector backend={backend} onBackendChange={onBackendChange} />
+  const statusDetails = [
+    String(runStatus?.message ?? "等待保存配置并开始任务"),
+    Number(runStatus?.retry?.attempt ?? 0) > 0 ? `自动恢复 ${formatCount(runStatus?.retry?.attempt)} 次` : "",
+    cancellationCountdown !== null ? `安全收尾 ${cancellationCountdown}` : "",
+    phase === "cancelling" && Number(runStatus?.cancellation?.recovered ?? 0) > 0 ? `已保存 ${formatCount(runStatus?.cancellation?.recovered)} 张` : "",
+    nextRetryTime ? `下次重试 ${nextRetryTime}` : "",
+    lastError,
+  ].filter(Boolean)
+  const statusTitle = statusDetails.join(" · ")
+  return <Card className="generation-dock-config-card">
+    <CardContent className="generation-dock-config-content">
+      <div className="flex min-w-0 items-center justify-between gap-3">
+        <div>
+          <p className="text-[10px] font-semibold tracking-[0.16em] text-muted-foreground">GENERATION</p>
+          <h3 className="mt-1 text-sm font-semibold">生成配置</h3>
+        </div>
+        <div className="flex shrink-0 items-center gap-2">
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button variant="ghost" size="sm" className="h-8 gap-2 px-2" aria-label={`任务状态：${statusTitle}`}>
+                <StatusDot state={dotState} />
+                <Badge variant="outline">{formatCount(runStatus?.counts?.pending)} 待处理</Badge>
+                {lastError && <AlertTriangle className="size-3.5 text-destructive" aria-hidden="true" />}
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent side="top" className="grid max-w-80 gap-1.5 px-3 py-2">
+              <strong className="text-[11px]">任务状态</strong>
+              {statusDetails.map((detail, index) => <span key={`${index}-${detail}`} className={index === statusDetails.length - 1 && lastError === detail ? "text-destructive-foreground" : undefined}>{detail}</span>)}
+            </TooltipContent>
+          </Tooltip>
+          {commandState.showPause && <Button variant="outline" size="icon-sm" onClick={onPauseTask} disabled={commandState.pauseDisabled} aria-label="暂停任务"><Pause /></Button>}
+          <span className="sr-only" role="status" aria-live="polite">{statusTitle}</span>
+        </div>
       </div>
-      <div className="flex min-w-0 flex-wrap items-center gap-2 rounded-md border bg-muted/20 px-3 py-2 text-xs">
-        <span className="font-medium">任务状态</span>
-        <StatusDot state={dotState} />
-        <span className="min-w-0 flex-1 whitespace-normal text-muted-foreground">{runStatus?.message ?? "等待保存配置并开始任务"}</span>
-        <Badge variant="outline" className="shrink-0">{formatCount(runStatus?.counts?.pending)} 待处理</Badge>
-        {Number(runStatus?.retry?.attempt ?? 0) > 0 && <Badge variant="secondary">自动恢复 {formatCount(runStatus?.retry?.attempt)} 次</Badge>}
-        {cancellationCountdown !== null && <Badge variant="secondary">安全收尾 {cancellationCountdown}</Badge>}
-        {phase === "cancelling" && Number(runStatus?.cancellation?.recovered ?? 0) > 0 && <Badge variant="outline">已保存 {formatCount(runStatus?.cancellation?.recovered)} 张</Badge>}
-        {nextRetryTime && <Badge variant="outline">下次重试 {nextRetryTime}</Badge>}
-        {lastError && <span className="max-w-80 truncate text-destructive" title={lastError}>{lastError}</span>}
-        {commandState.showPause && <Button variant="outline" size="sm" onClick={onPauseTask} disabled={commandState.pauseDisabled}><Pause />暂停任务</Button>}
+      <div className="generation-config-list">
+        <div className="generation-config-field"><Label>制作风格</Label><Select value={style} onValueChange={onStyleChange}><SelectTrigger className="w-full" aria-label="制作风格"><SelectValue /></SelectTrigger><SelectContent>{STYLES.map((item) => <SelectItem key={item.id} value={item.id}>{item.label}</SelectItem>)}</SelectContent></Select></div>
+        <GenerationBackendSelector backend={backend} onBackendChange={onBackendChange} stacked />
+        {backend === "builtin" && <div className="generation-config-field"><Label>出图限制</Label><div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] gap-2"><Select value={customLimit ? "custom" : generationLimit} onValueChange={(value) => onGenerationLimitChange(value === "custom" ? "1" : value)}><SelectTrigger className="w-full" aria-label="出图限制数量"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="5">最多 5 张</SelectItem><SelectItem value="10">最多 10 张</SelectItem><SelectItem value="0">全部资产</SelectItem><SelectItem value="custom">自定义数量</SelectItem></SelectContent></Select>{customLimit && <Input type="number" inputMode="numeric" min="1" max="100000" step="1" value={generationLimit} onChange={(event) => onGenerationLimitChange(event.target.value)} className="w-20" aria-label="自定义出图数量" placeholder="数量" />}</div></div>}
+        {runtimeControls && <div className="generation-config-divider" aria-hidden="true" />}
+        {runtimeControls}
+        {backend === "builtin" && <div className="generation-config-field"><Label>出图窗口</Label><Select value={builtinConcurrency} onValueChange={onBuiltinConcurrencyChange}><SelectTrigger className="w-full" aria-label="内置 ImageGen 出图窗口"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="1">1 个窗口</SelectItem><SelectItem value="2">2 个窗口</SelectItem><SelectItem value="3">3 个窗口</SelectItem><SelectItem value="4">4 个窗口</SelectItem></SelectContent></Select></div>}
       </div>
     </CardContent>
   </Card>

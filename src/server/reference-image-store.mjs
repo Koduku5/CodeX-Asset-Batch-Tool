@@ -122,6 +122,19 @@ const safeEnvironment = (source) => Object.fromEntries(
   })
 );
 
+const environmentValue = (source, name) => {
+  const key = Object.keys(source).find((candidate) => candidate.toUpperCase() === name);
+  return key && typeof source[key] === 'string' ? source[key] : null;
+};
+
+const resolvePowerShellExecutable = (environment) => {
+  if (process.platform !== 'win32') return 'powershell.exe';
+  const systemRoot = environmentValue(environment, 'SYSTEMROOT') ?? environmentValue(environment, 'WINDIR');
+  return typeof systemRoot === 'string' && isAbsolute(systemRoot)
+    ? join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+    : 'powershell.exe';
+};
+
 const runFixedCommand = ({ executable, arguments: args, cwd, spawnImpl, environment }) => new Promise((resolvePromise, rejectPromise) => {
   let child;
   try {
@@ -389,10 +402,11 @@ export function createReferenceImageStore({
       if (typeof normalizeImageImpl === 'function') {
         await normalizeImageImpl({ source: uploadPath, destination: normalizedPath, projectRoot: context.projectRoot });
       } else {
+        const powerShellExecutable = resolvePowerShellExecutable(environment);
         const pythonRunner = await resolveSoftwareScriptFile(context.scriptsRoot, ['commands', 'python.ps1']);
         const normalizer = await resolveSoftwareScriptFile(context.scriptsRoot, ['pipeline', 'normalize_reference_image.py']);
         await runFixedCommand({
-          executable: 'powershell.exe',
+          executable: powerShellExecutable,
           arguments: [
             '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', pythonRunner,
             normalizer, uploadPath, normalizedPath, String(MAX_REFERENCE_IMAGE_BYTES), String(MAX_REFERENCE_IMAGE_PIXELS)
@@ -404,7 +418,7 @@ export function createReferenceImageStore({
         const nodeRunner = await resolveSoftwareScriptFile(context.scriptsRoot, ['commands', 'node.ps1']);
         const validator = await resolveSoftwareScriptFile(context.scriptsRoot, ['pipeline', 'validate_reference_image.mjs']);
         await runFixedCommand({
-          executable: 'powershell.exe',
+          executable: powerShellExecutable,
           arguments: [
             '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File',
             nodeRunner, '-ProjectRoot', context.projectRoot, validator, normalizedPath

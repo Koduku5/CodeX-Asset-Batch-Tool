@@ -7,7 +7,7 @@ const copySheetMap = (value) => Object.fromEntries(
 export const initialGenerationDraftState = ({ projectId = null, promptRevisionKey = "", sheets = [] } = {}) => ({
   activeSheet: sheets[0] ?? "",
   backend: "builtin",
-  builtinConcurrency: "3",
+  builtinConcurrency: "4",
   customFieldsBySheet: Object.fromEntries(sheets.map((sheet) => [sheet, { inputImages: "", primaryRequest: "" }])),
   draftRevision: 0,
   enabledSheets: [...sheets],

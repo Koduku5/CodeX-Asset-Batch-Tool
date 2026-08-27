@@ -6,9 +6,10 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 
-export function GenerationBackendSelector({ backend, onBackendChange }: {
+export function GenerationBackendSelector({ backend, onBackendChange, stacked = false }: {
   backend: string
   onBackendChange: (backend: string) => void
+  stacked?: boolean
 }) {
   const [dialogOpen, setDialogOpen] = React.useState(false)
   const [username, setUsername] = React.useState("")
@@ -35,7 +36,7 @@ export function GenerationBackendSelector({ backend, onBackendChange }: {
   }
 
   return <>
-    <div className="flex items-center gap-2"><Label className="shrink-0 whitespace-nowrap">出图后端</Label><Select value={backend} onValueChange={changeBackend}><SelectTrigger className="w-52" aria-label="出图后端"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="builtin">Codex 内置 ImageGen</SelectItem><SelectItem value="api">Infinite Canvas API</SelectItem></SelectContent></Select></div>
+    <div className={stacked ? "generation-config-field" : "flex items-center gap-2"}><Label className="shrink-0 whitespace-nowrap">出图后端</Label><Select value={backend} onValueChange={changeBackend}><SelectTrigger className={stacked ? "w-full" : "w-52"} aria-label="出图后端"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="builtin">Codex 内置 ImageGen</SelectItem><SelectItem value="api">Infinite Canvas API</SelectItem></SelectContent></Select></div>
     <Dialog open={dialogOpen} onOpenChange={(open) => { setDialogOpen(open); if (!open) { setPassword(""); setError("") } }}>
       <DialogContent className="sm:max-w-sm">
         <form className="space-y-4" onSubmit={confirmAccess}>

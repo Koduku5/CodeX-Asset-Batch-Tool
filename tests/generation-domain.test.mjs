@@ -18,6 +18,10 @@ import {
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const sheets = ['角色', '场景'];
 
+test('new generation drafts default to four ImageGen windows', () => {
+  assert.equal(initialGenerationDraftState({ projectId: 'project-a', sheets }).builtinConcurrency, '4');
+});
+
 test('generation draft revisions reject stale save and preparation receipts', () => {
   let state = initialGenerationDraftState({ projectId: 'project-a', promptRevisionKey: 'preset-a:1', sheets });
   state = generationDraftReducer(state, { type: 'EDIT', patch: { generationLimit: '10' } });
