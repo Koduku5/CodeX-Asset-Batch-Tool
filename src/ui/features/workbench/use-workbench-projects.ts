@@ -13,7 +13,11 @@ import {
   type ProjectCard,
   type ToastState,
 } from "@/features/workbench/workbench-types"
-import { createProjectSelectionCoordinator } from "@/features/workbench/project-selection-coordinator.mjs"
+import {
+  createProjectSelectionCoordinator,
+  projectIsSelectable,
+  resolveSelectableProjectId,
+} from "@/features/workbench/project-selection-coordinator.mjs"
 import { createLatestRequestGate } from "@/services/latest-request-gate.mjs"
 import {
   areProjectCardsSemanticallyEqual,
@@ -49,6 +53,7 @@ export function useWorkbenchProjects({ drawerOpen, notify, setBusyAction }: Work
   const [deleteProjectOpen, setDeleteProjectOpen] = React.useState(false)
   const fileInputRef = React.useRef<HTMLInputElement>(null)
   const projectButtonRefs = React.useRef(new Map<string, HTMLButtonElement>())
+  const projectsRef = React.useRef<ProjectCard[]>([])
   const activeProjectIdRef = React.useRef<string | null>(null)
   const selectionIntent = React.useRef(0)
   const selectionCoordinator = React.useRef<ReturnType<typeof createProjectSelectionCoordinator> | null>(null)
@@ -56,10 +61,13 @@ export function useWorkbenchProjects({ drawerOpen, notify, setBusyAction }: Work
   const snapshotGate = React.useRef(createLatestRequestGate())
   const [freshnessStore] = React.useState(createWorkbenchFreshnessStore)
 
-  const activeProject = projects.find((project) => project.projectId === activeProjectId) ?? null
+  const activeProject = projects.find((project) => (
+    project.projectId === activeProjectId && projectIsSelectable(project)
+  )) ?? null
   const snapshotAvailable = Boolean(activeProjectId && snapshot && snapshotProjectId === activeProjectId)
   const snapshotStale = Boolean(activeProjectId) && (!snapshotAvailable || snapshotRequestStale)
   activeProjectIdRef.current = activeProjectId
+  projectsRef.current = projects
   if (!selectionCoordinator.current) {
     selectionCoordinator.current = createProjectSelectionCoordinator({
       selectProject: (input: { projectId: string; expectedRevision: number }) => workspaceAdapter.selectProject(input),
@@ -74,14 +82,13 @@ export function useWorkbenchProjects({ drawerOpen, notify, setBusyAction }: Work
       const result = await workspaceAdapter.listProjects()
       if (!projectListGate.current.isCurrent(requestToken)) return
       const next = result.projects as ProjectCard[]
+      projectsRef.current = next
       freshnessStore.reconcileProjects(next)
       setProjects((current) => {
         const unchanged = areProjectCardsSemanticallyEqual(current, next)
         return unchanged ? current : next
       })
-      setActiveProjectId((current) => current && next.some((project) => project.projectId === current)
-        ? current
-        : next[0]?.projectId ?? null)
+      setActiveProjectId((current) => resolveSelectableProjectId(next, current))
     } catch (error) {
       if (projectListGate.current.isCurrent(requestToken) && !quiet) {
         notify(safeMessage(error, "项目列表读取失败"), "error")
@@ -92,6 +99,11 @@ export function useWorkbenchProjects({ drawerOpen, notify, setBusyAction }: Work
   }, [freshnessStore, notify])
 
   const selectProject = React.useCallback(async (projectId: string) => {
+    const targetProject = projectsRef.current.find((project) => project.projectId === projectId)
+    if (!projectIsSelectable(targetProject)) {
+      notify("旧版项目不受 1.3.0 支持，请新建项目并重新注册外部资产表", "warning")
+      return
+    }
     if (projectId === activeProjectIdRef.current && !selectionCoordinator.current?.isRunning()) return
     const intent = ++selectionIntent.current
     setSnapshotRequestStale(true)
@@ -169,10 +181,13 @@ export function useWorkbenchProjects({ drawerOpen, notify, setBusyAction }: Work
     try {
       await controlAdapter.deleteProject({ projectId })
       const remaining = projects.filter((project) => project.projectId !== projectId)
+      projectsRef.current = remaining
       freshnessStore.reconcileProjects(remaining)
       setProjects(remaining)
       onDeleted(projectId)
-      setActiveProjectId((current) => current === projectId ? remaining[0]?.projectId ?? null : current)
+      setActiveProjectId((current) => current === projectId
+        ? resolveSelectableProjectId(remaining, null)
+        : resolveSelectableProjectId(remaining, current))
       setSnapshot(null)
       setSnapshotProjectId(null)
       setSnapshotRequestStale(true)

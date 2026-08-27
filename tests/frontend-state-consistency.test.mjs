@@ -7,7 +7,12 @@ import {
   reconcileFormalModuleDraft,
 } from '../src/ui/services/formal-module-draft.mjs';
 import { createLatestRequestGate } from '../src/ui/services/latest-request-gate.mjs';
-import { createProjectSelectionCoordinator } from '../src/ui/features/workbench/project-selection-coordinator.mjs';
+import {
+  createProjectSelectionCoordinator,
+  firstSelectableProjectId,
+  projectIsSelectable,
+  resolveSelectableProjectId,
+} from '../src/ui/features/workbench/project-selection-coordinator.mjs';
 import {
   classifyApiBatchStatus,
   interruptedApiBatchStatus,
@@ -196,6 +201,20 @@ test('project selection serializes host changes and settles on the latest user i
   assert.deepEqual(firstResult, latestResult);
   assert.deepEqual(latestResult, { projectId: 'project-a', selectionRevision: 6, changed: true, error: null });
   assert.equal(coordinator.isRunning(), false);
+});
+
+test('project selection never chooses legacy or unavailable projects', () => {
+  const projects = [
+    { projectId: 'legacy', availability: 'legacy-unsupported' },
+    { projectId: 'unavailable', availability: 'unavailable' },
+    { projectId: 'current', availability: 'available' },
+  ];
+  assert.equal(projectIsSelectable(projects[0]), false);
+  assert.equal(projectIsSelectable(projects[2]), true);
+  assert.equal(firstSelectableProjectId(projects), 'current');
+  assert.equal(resolveSelectableProjectId(projects, 'legacy'), 'current');
+  assert.equal(resolveSelectableProjectId(projects, 'current'), 'current');
+  assert.equal(resolveSelectableProjectId(projects.slice(0, 2), 'legacy'), null);
 });
 
 test('project selection exposes the actual host project when a compensating switch fails', async () => {

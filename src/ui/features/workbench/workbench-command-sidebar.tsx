@@ -235,6 +235,7 @@ export function WorkbenchCommandSidebar({
         {projectsLoading && !projects.length && Array.from({ length: 3 }).map((_, index) => <div key={index} className="h-11 animate-pulse-soft rounded-xl bg-muted" />)}
         {projects.map((project, index) => {
           const selected = project.projectId === activeProjectId
+          const legacyUnsupported = project.availability === "legacy-unsupported"
           const projectOpen = selected && expandedProjectId === project.projectId
           const menuOpen = expanded && projectOpen
           return (
@@ -248,11 +249,17 @@ export function WorkbenchCommandSidebar({
                     }}
                     type="button"
                     role="option"
-                    aria-label={!expanded ? project.displayName : undefined}
+                    aria-label={!expanded
+                      ? legacyUnsupported
+                        ? `${project.displayName}，旧版项目，不受 1.3.0 支持`
+                        : project.displayName
+                      : undefined}
+                    aria-disabled={legacyUnsupported || undefined}
                     aria-selected={selected}
                     aria-expanded={menuOpen}
                     onKeyDown={(event) => focusProjectFromKey(event, index)}
                     onClick={(event) => {
+                      if (legacyUnsupported) return
                       if (!expanded) {
                         if (event.detail > 1) return
                         if (!selected) {
@@ -270,6 +277,7 @@ export function WorkbenchCommandSidebar({
                       selectProject(project.projectId)
                     }}
                     onDoubleClick={() => {
+                      if (legacyUnsupported) return
                       if (expanded) return
                       manualLayout.current = true
                       setExpandedProjectId(project.projectId)
@@ -277,14 +285,33 @@ export function WorkbenchCommandSidebar({
                       onDestination("monitor")
                       if (!selected) selectProject(project.projectId)
                     }}
-                    className={cn("command-project-button", selected && "is-selected")}
+                    className={cn(
+                      "command-project-button",
+                      selected && "is-selected",
+                      legacyUnsupported && "is-unsupported",
+                    )}
                   >
                     <span className="command-project-icon"><FolderKanban className="size-4" /></span>
-                    {expanded && <span className="min-w-0 flex-1 truncate">{project.displayName}</span>}
-                    {expanded && <span className="command-project-arrow"><ArrowRight className="size-4" /></span>}
+                    {expanded && (
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate">{project.displayName}</span>
+                        {legacyUnsupported && (
+                          <span className="block truncate text-[10px] text-warning">
+                            旧版项目，不受 1.3.0 支持
+                          </span>
+                        )}
+                      </span>
+                    )}
+                    {expanded && !legacyUnsupported && <span className="command-project-arrow"><ArrowRight className="size-4" /></span>}
                   </button>
                 </TooltipTrigger>
-                {!expanded && <TooltipContent side="right">{project.displayName}</TooltipContent>}
+                {!expanded && (
+                  <TooltipContent side="right">
+                    {legacyUnsupported
+                      ? `${project.displayName}：旧版项目，不受 1.3.0 支持；请新建项目并重新注册外部资产表。`
+                      : project.displayName}
+                  </TooltipContent>
+                )}
               </Tooltip>
 
               <div className="command-project-children" aria-label={`${project.displayName}工作区与文件夹`}>

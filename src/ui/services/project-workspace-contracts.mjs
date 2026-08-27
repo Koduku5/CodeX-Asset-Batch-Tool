@@ -42,7 +42,7 @@ export const PROJECT_DIRECTORY_KINDS = Object.freeze(['project', 'output']);
 export const PROJECT_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 
 const STORAGE_MODES = new Set(['isolated-project', 'legacy-root']);
-const AVAILABILITY_STATES = new Set(['available', 'unavailable']);
+const AVAILABILITY_STATES = new Set(['available', 'unavailable', 'legacy-unsupported']);
 const PROGRESS_MODES = new Set(['none', 'indeterminate', 'determinate']);
 const SUMMARY_PHASES = new Set(['split', 'analysis', 'world-overview', 'asset-visual-specs', 'excel', 'generation', 'complete', 'waiting-generation']);
 const SUMMARY_STATES = new Set(['active', 'complete', 'waiting', 'warning', 'idle']);

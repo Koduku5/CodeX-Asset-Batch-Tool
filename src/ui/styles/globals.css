@@ -542,6 +542,13 @@ html[data-motion-level="vivid"] { --command-stage-ring-duration: 460ms; --comman
 
 .command-project-button:hover { transform: scale(1.02); }
 .command-project-button:active { transform: scale(.96); }
+.command-project-button.is-unsupported {
+  border-color: color-mix(in srgb, var(--warning) 45%, var(--command-line));
+  color: var(--muted-foreground);
+  cursor: not-allowed;
+}
+.command-project-button.is-unsupported:hover,
+.command-project-button.is-unsupported:active { transform: none; }
 .command-project-button.is-selected {
   border-color: transparent;
   background: linear-gradient(90deg, var(--command-primary-soft), color-mix(in srgb, var(--command-panel-muted) 68%, transparent));

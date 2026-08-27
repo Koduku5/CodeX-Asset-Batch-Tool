@@ -82,14 +82,15 @@ export function WorkbenchProjectPanel({ studio }: { studio: WorkbenchProjectPane
               {projectsLoading && !projects.length && Array.from({ length: 3 }).map((_, index) => <div key={index} className="h-24 min-w-56 animate-pulse-soft rounded-xl bg-muted" />)}
               {projects.map((project, index) => {
                 const selected = project.projectId === activeProjectId
+                const legacyUnsupported = project.availability === "legacy-unsupported"
                 const projectTask = tasks[project.projectId]
                 const state = project.statusSummary?.state === "active" || ACTIVE_TASK_STATUSES.has(String(projectTask?.status))
                   ? "active"
                   : projectTask?.status === "paused" ? "warning" : project.statusSummary?.state
                 return (
-                  <button key={project.projectId} ref={(node) => { if (node) projectButtonRefs.current.set(project.projectId, node); else projectButtonRefs.current.delete(project.projectId) }} type="button" role="option" aria-selected={selected} onClick={() => selectProject(project.projectId)} onKeyDown={(event) => focusFromKey(event, index)} className={cn("min-h-24 min-w-56 flex-1 rounded-xl border bg-muted/20 p-3 text-left transition-all hover:border-primary/35 hover:bg-primary/5", selected && "border-primary/45 bg-primary/8 shadow-sm")}>
+                  <button key={project.projectId} ref={(node) => { if (node) projectButtonRefs.current.set(project.projectId, node); else projectButtonRefs.current.delete(project.projectId) }} type="button" role="option" aria-disabled={legacyUnsupported || undefined} aria-selected={selected} onClick={() => { if (!legacyUnsupported) selectProject(project.projectId) }} onKeyDown={(event) => focusFromKey(event, index)} className={cn("min-h-24 min-w-56 flex-1 rounded-xl border bg-muted/20 p-3 text-left transition-all hover:border-primary/35 hover:bg-primary/5", selected && "border-primary/45 bg-primary/8 shadow-sm", legacyUnsupported && "cursor-not-allowed border-warning/35 bg-warning/5")}>
                     <div className="flex items-center gap-2"><StatusDot state={state} /><span className="min-w-0 flex-1 truncate text-sm font-semibold">{project.displayName}</span>{selected && <Badge variant="info">当前</Badge>}</div>
-                    <p className="mt-3 truncate text-xs text-muted-foreground">{PHASE_LABELS[project.statusSummary?.phase] ?? "等待剧本"}</p>
+                    <p className={cn("mt-3 truncate text-xs text-muted-foreground", legacyUnsupported && "text-warning")}>{legacyUnsupported ? "旧版项目，不受 1.3.0 支持" : PHASE_LABELS[project.statusSummary?.phase] ?? "等待剧本"}</p>
                     <div className="mt-2 flex items-center justify-between text-[11px] text-muted-foreground"><span>{project.storageMode === "isolated-project" ? "独立项目" : "兼容项目"}</span><span>{formatCount(project.statusSummary?.assetTotal)} 项资产</span></div>
                   </button>
                 )

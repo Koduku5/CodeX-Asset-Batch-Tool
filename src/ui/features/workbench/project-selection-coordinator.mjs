@@ -1,3 +1,18 @@
+export const projectIsSelectable = (project) => project?.availability === 'available';
+
+export const firstSelectableProjectId = (projects) => (
+  projects.find(projectIsSelectable)?.projectId ?? null
+);
+
+export const resolveSelectableProjectId = (projects, requestedProjectId) => {
+  if (requestedProjectId && projects.some((project) => (
+    project.projectId === requestedProjectId && projectIsSelectable(project)
+  ))) {
+    return requestedProjectId;
+  }
+  return firstSelectableProjectId(projects);
+};
+
 export function createProjectSelectionCoordinator({ selectProject }) {
   let selectedProjectId = null;
   let selectionRevision = 0;
