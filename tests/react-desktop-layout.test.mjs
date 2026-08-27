@@ -344,6 +344,7 @@ test('Prompt Studio keeps three authoring workspaces while the monitor dock owns
   const segmentedFilter = await read('src/ui/components/ui/segmented-filter.tsx');
   const generationWorkspace = await read('src/ui/features/generation/generation-workspace.tsx');
   const generationController = await read('src/ui/features/generation/use-generation-studio.ts');
+  const generationActions = await read('src/ui/features/generation/controls/use-generation-actions.ts');
   const builtinWorkspace = await read('src/ui/features/generation/configuration/builtin-generation-workspace.tsx');
   const referenceCardArc = await read('src/ui/components/ui/reference-card-arc.tsx');
   const toolbar = await read('src/ui/features/generation/controls/generation-toolbar.tsx');
@@ -411,6 +412,10 @@ test('Prompt Studio keeps three authoring workspaces while the monitor dock owns
   assert.match(builtinWorkspace, /id: "__upload-reference__"[\s\S]*upload: true/u);
   assert.match(builtinWorkspace, /<ReferenceCardArc[\s\S]*onDropFiles=\{\(files\) => void references\.uploadReferences\(files\)\}[\s\S]*onUpload/u);
   assert.match(builtinWorkspace, /generation-sheet-strip[\s\S]*SHEETS\.map/u);
+  assert.match(builtinWorkspace, /showCancelPendingRebuild[\s\S]*cancelPendingRebuildDisabled[\s\S]*actions\.cancelPendingRebuild\(\)[\s\S]*取消自动重建/u);
+  assert.match(generationActions, /const cancelPendingRebuild = React\.useCallback[\s\S]*phase !== "cancelling_rebuild"[\s\S]*canCancelPendingRebuild !== true[\s\S]*generationRunAdapter\.cancelPendingRebuild\(\{ projectId \}\)[\s\S]*旧任务仍会继续安全收尾[\s\S]*runStatus\.refresh\(\)/u);
+  const cancelPendingRebuildAction = generationActions.match(/const cancelPendingRebuild = React\.useCallback([\s\S]*?)\n  \}, \[notify, projectId, runStatus\]\)/u)?.[1] ?? '';
+  assert.doesNotMatch(cancelPendingRebuildAction, /dispatch\(|start\(|reclassifyAndBuildFinalQueue|saveBatch/u);
   assert.doesNotMatch(builtinWorkspace, /暂无已上传参考图|generation-reference-showcase|点击选择或拖入多张参考图/u);
   assert.match(referenceCardArc, /onDropFiles\?\.\(event\.dataTransfer\.files\)/u);
   assert.match(referenceCardArc, /aria-label="继续添加参考图"/u);

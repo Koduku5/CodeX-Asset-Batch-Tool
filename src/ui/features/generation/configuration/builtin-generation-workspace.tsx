@@ -84,6 +84,11 @@ export function BuiltinGenerationWorkspace({ configurationControls, projectId, s
       </Card>
 
       <div className="generation-dock-actions">
+      {commandState.showCancelPendingRebuild && <Button
+        variant="outline"
+        disabled={commandState.cancelPendingRebuildDisabled}
+        onClick={() => void actions.cancelPendingRebuild()}
+      ><Trash2 />取消自动重建</Button>}
       {commandState.showAbandonRecovery && <AlertDialog>
         <AlertDialogTrigger asChild>
           <Button variant="destructive" disabled={commandState.abandonRecoveryDisabled}><Trash2 />放弃悬空结果并重新生成</Button>

@@ -216,10 +216,28 @@ test('generation command state exposes one primary intent and keeps manual pause
 
   const cancellingRebuild = deriveGenerationCommandState({
     projectId: 'project-a', enabledSheetCount: 1,
-    run: { phase: 'cancelling', postCancelIntent: 'rebuild', canReclassify: true },
+    run: {
+      phase: 'cancelling_rebuild', postCancelIntent: 'rebuild', canReclassify: true,
+      canCancelPendingRebuild: true
+    },
   });
   assert.equal(cancellingRebuild.primaryLabel, '正在安全收尾，完成后自动重建…');
   assert.equal(cancellingRebuild.primaryDisabled, true);
+  assert.equal(cancellingRebuild.showCancelPendingRebuild, true);
+  assert.equal(cancellingRebuild.cancelPendingRebuildDisabled, false);
+
+  const ordinaryCancellation = deriveGenerationCommandState({
+    projectId: 'project-a', enabledSheetCount: 1,
+    run: { phase: 'cancelling', canCancelPendingRebuild: true },
+  });
+  assert.equal(ordinaryCancellation.showCancelPendingRebuild, false);
+  assert.equal(ordinaryCancellation.cancelPendingRebuildDisabled, true);
+
+  const staleRebuildCapability = deriveGenerationCommandState({
+    projectId: 'project-a', enabledSheetCount: 1,
+    run: { phase: 'cancelled', canCancelPendingRebuild: true },
+  });
+  assert.equal(staleRebuildCapability.showCancelPendingRebuild, false);
 });
 
 test('batch builder skips disabled and template-free Catalog resolution while preserving complete wire keys', async () => {

@@ -32,6 +32,8 @@ export function deriveGenerationCommandState({
   const recoveryBlocked = run?.recovery?.state === 'blocked';
   const rebuildAfterCancel = phase === 'cancelling_rebuild'
     || (phase === 'cancelling' && run?.postCancelIntent === 'rebuild');
+  const canCancelPendingRebuild = phase === 'cancelling_rebuild'
+    && run?.canCancelPendingRebuild === true;
   const normalPausable = run?.canPause === true && PAUSABLE_PHASES.has(phase);
   const primaryAction = normalPausable
     ? 'pause'
@@ -57,9 +59,9 @@ export function deriveGenerationCommandState({
     primaryLabel,
     reclassifyDisabled: busy || rebuildAfterCancel || !projectId || !enabledSheetCount
       || run?.canReclassify === false,
-    cancelPendingRebuildDisabled: busy || !projectId || run?.canCancelPendingRebuild !== true,
+    cancelPendingRebuildDisabled: busy || !projectId || !canCancelPendingRebuild,
     showAbandonRecovery: recoveryBlocked,
-    showCancelPendingRebuild: run?.canCancelPendingRebuild === true,
+    showCancelPendingRebuild: canCancelPendingRebuild,
     showDiscardQueue: run?.canCancel === true,
     showReclassify: active || canContinue || !dirty,
     showPause: run?.canPause === true && primaryAction !== 'pause'

@@ -205,8 +205,29 @@ export function useGenerationActions({
     }
   }, [dispatch, notify, projectId, runStatus])
 
+  const cancelPendingRebuild = React.useCallback(async () => {
+    if (!projectId || actionInFlight.current
+      || runStatus.status?.phase !== "cancelling_rebuild"
+      || runStatus.status?.canCancelPendingRebuild !== true) return false
+    actionInFlight.current = true
+    setRunBusy(true)
+    try {
+      await generationRunAdapter.cancelPendingRebuild({ projectId })
+      notify("自动重建已取消；旧任务仍会继续安全收尾，完成后停在已取消状态", "warning")
+      await runStatus.refresh()
+      return true
+    } catch (error) {
+      notify(safeMessage(error, "取消自动重建失败"), "error")
+      return false
+    } finally {
+      actionInFlight.current = false
+      setRunBusy(false)
+    }
+  }, [notify, projectId, runStatus])
+
   return {
     abandonRecovery,
+    cancelPendingRebuild,
     cancelTask,
     configurationBusy,
     continueTask,
