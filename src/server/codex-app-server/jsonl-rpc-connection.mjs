@@ -22,6 +22,51 @@ const DEFAULT_MAX_CONCURRENT_REQUESTS = 32;
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 const DEFAULT_MAX_STDERR_BYTES = 64 * 1024;
 const DEFAULT_MAX_QUEUED_WRITES = 128;
+const MAX_NOTIFICATION_METHOD_LENGTH = 256;
+const MAX_NOTIFICATION_IDENTIFIER_LENGTH = 512;
+const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f-\u009f]/u;
+const NOTIFICATION_FILTER_FIELDS = new Set(['method', 'threadId', 'turnId', 'itemId']);
+
+const isPlainRecord = (value) => {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+};
+
+const boundedNotificationFilterString = (value, label, maxLength) => {
+  if (typeof value !== 'string' || value.length === 0 || value.length > maxLength
+    || CONTROL_CHARACTERS.test(value)) {
+    throw new TypeError(`${label} must be a non-empty control-safe string`);
+  }
+  return value;
+};
+
+const normalizeNotificationFilter = (filter) => {
+  if (typeof filter === 'string') {
+    return Object.freeze({
+      method: boundedNotificationFilterString(
+        filter,
+        'notification method',
+        MAX_NOTIFICATION_METHOD_LENGTH
+      )
+    });
+  }
+  if (!isPlainRecord(filter)) {
+    throw new TypeError('notification filter must be a method or plain filter object');
+  }
+  const normalized = {};
+  for (const key of Object.keys(filter)) {
+    if (!NOTIFICATION_FILTER_FIELDS.has(key)) {
+      throw new TypeError(`notification filter contains unknown field: ${key}`);
+    }
+    normalized[key] = boundedNotificationFilterString(
+      filter[key],
+      `notification ${key}`,
+      key === 'method' ? MAX_NOTIFICATION_METHOD_LENGTH : MAX_NOTIFICATION_IDENTIFIER_LENGTH
+    );
+  }
+  return Object.freeze(normalized);
+};
 
 export class CodexAppServerJsonlRpcConnection extends EventEmitter {
   constructor(options = {}) {
@@ -82,6 +127,7 @@ export class CodexAppServerJsonlRpcConnection extends EventEmitter {
     this.notificationRouter = options.notificationRouter
       ?? createAppServerNotificationRouter(options.notificationRouterOptions);
     this.ownsNotificationRouter = options.notificationRouter === undefined;
+    this.notificationSubscriptions = new Set();
     this.pending = new Map();
     this._closed = false;
     this.processExit = null;
@@ -98,7 +144,13 @@ export class CodexAppServerJsonlRpcConnection extends EventEmitter {
       maxLineBytes: this.maxLineBytes,
       onObject: (message) => this.handleMessage(message)
     });
+    this.notificationForwarderActive = true;
+    const forwarderEpoch = this.connectionEpoch;
     this.removeNotificationForwarder = this.notificationRouter.subscribe({}, (notification, route) => {
+      if (!this.notificationForwarderActive || this._closed
+        || this.connectionEpoch !== forwarderEpoch || !this.epochIsCurrent()) {
+        return;
+      }
       if (this.onNotification) {
         try {
           this.onNotification(notification, route);
@@ -126,6 +178,49 @@ export class CodexAppServerJsonlRpcConnection extends EventEmitter {
 
   get queuedWriteCount() {
     return this.writer.queuedWrites;
+  }
+
+  subscribeNotifications(filter, listener) {
+    if (this._closed) {
+      throw createTransportError(
+        'APP_SERVER_CONNECTION_CLOSED',
+        'Cannot subscribe through a closed Codex App Server connection',
+        this.context(),
+        { outcomeUnknown: false }
+      );
+    }
+    if (!this.epochIsCurrent()) {
+      throw createTransportError(
+        'APP_SERVER_STALE_CONNECTION_EPOCH',
+        'Cannot subscribe through a stale Codex App Server connection epoch',
+        this.context(),
+        { outcomeUnknown: false }
+      );
+    }
+    if (typeof listener !== 'function') {
+      throw new TypeError('notification listener must be a function');
+    }
+    const fixedFilter = normalizeNotificationFilter(filter);
+    const subscriptionEpoch = this.connectionEpoch;
+    let active = true;
+    const removeFromRouter = this.notificationRouter.subscribe(
+      fixedFilter,
+      async (notification, route) => {
+        if (!active || this._closed || this.connectionEpoch !== subscriptionEpoch
+          || !this.epochIsCurrent()) {
+          return;
+        }
+        return listener(notification, route);
+      }
+    );
+    const unsubscribe = () => {
+      if (!active) return false;
+      active = false;
+      this.notificationSubscriptions.delete(unsubscribe);
+      return removeFromRouter();
+    };
+    this.notificationSubscriptions.add(unsubscribe);
+    return unsubscribe;
   }
 
   bindRuntimeGeneration(nextGeneration) {
@@ -469,6 +564,7 @@ export class CodexAppServerJsonlRpcConnection extends EventEmitter {
   finalize({ eventError, pendingBaseError, terminate }) {
     if (this._closed) return;
     this._closed = true;
+    this.notificationForwarderActive = false;
     this.detachStreamListeners();
     this.rejectPending(pendingBaseError);
     const writeError = createTransportError(
@@ -479,6 +575,10 @@ export class CodexAppServerJsonlRpcConnection extends EventEmitter {
     );
     this.writer.close(writeError, { end: !terminate });
     try { this.removeNotificationForwarder?.(); } catch { /* already detached */ }
+    for (const unsubscribe of [...this.notificationSubscriptions]) {
+      try { unsubscribe(); } catch { /* router may already be closed */ }
+    }
+    this.notificationSubscriptions.clear();
     if (this.ownsNotificationRouter) this.notificationRouter.close();
     if (terminate && this.killOnClose && this.child && typeof this.child.kill === 'function') {
       try { this.child.kill(); } catch { /* process is already gone */ }

@@ -10,6 +10,7 @@ import {
 
 const createConnection = (responses) => {
   const calls = [];
+  const subscriptions = [];
   let generation = null;
   const connection = {
     closed: false,
@@ -20,10 +21,19 @@ const createConnection = (responses) => {
       return typeof response === 'function' ? response(params) : response;
     },
     notify: async (method, params) => { calls.push(['notify', method, params]); },
+    subscribeNotifications: (filter, listener) => {
+      const subscription = { filter, listener, active: true };
+      subscriptions.push(subscription);
+      return () => {
+        if (!subscription.active) return false;
+        subscription.active = false;
+        return true;
+      };
+    },
     close: () => { connection.closed = true; },
     bindRuntimeGeneration: (next) => { generation = next; }
   };
-  return { connection, calls, get generation() { return generation; } };
+  return { connection, calls, subscriptions, get generation() { return generation; } };
 };
 
 const readyResponses = ({
@@ -55,6 +65,10 @@ const readyResponses = ({
   'thread/start': { thread: { id: 'thread-1' } },
   'thread/read': { thread: { id: 'thread-1' } },
   'thread/archive': {},
+  'thread/unarchive': { thread: { id: 'thread-1' } },
+  'thread/name/set': {},
+  'thread/metadata/update': { thread: { id: 'thread-1' } },
+  'thread/list': { data: [], nextCursor: null },
   'turn/start': { turn: { id: 'turn-1' } },
   'turn/interrupt': {}
 });
@@ -90,15 +104,122 @@ test('fixed App Server client wrappers negotiate stable capabilities and expose 
   await client.startThread({ cwd: 'D:\\project' });
   await client.readThread('thread-1', { includeTurns: true });
   await client.archiveThread('thread-1');
+  await client.unarchiveThread('thread-1');
+  await client.setThreadName('thread-1', '【请勿操作】项目 [f99d]｜普通出图｜PRP-006｜运行中');
+  await client.updateThreadMetadata('thread-1', {
+    gitInfo: { sha: 'abc123', branch: null, originUrl: 'https://example.test/repo' }
+  });
+  await client.listThreads({
+    cursor: 'opaque-cursor',
+    limit: 100,
+    sourceKinds: ['appServer'],
+    archived: false,
+    cwd: ['D:\\managed', 'E:\\managed-secondary'],
+    useStateDbOnly: true
+  });
   await client.startTurn({ threadId: 'thread-1', input: [{ type: 'text', text: 'draw' }] });
   await client.interruptTurn('thread-1', 'turn-1');
-  assert.deepEqual(fixture.calls.slice(-5), [
+  assert.deepEqual(fixture.calls.slice(-9), [
     ['request', 'thread/start', { cwd: 'D:\\project' }],
     ['request', 'thread/read', { threadId: 'thread-1', includeTurns: true }],
     ['request', 'thread/archive', { threadId: 'thread-1' }],
+    ['request', 'thread/unarchive', { threadId: 'thread-1' }],
+    ['request', 'thread/name/set', {
+      threadId: 'thread-1',
+      name: '【请勿操作】项目 [f99d]｜普通出图｜PRP-006｜运行中'
+    }],
+    ['request', 'thread/metadata/update', {
+      threadId: 'thread-1',
+      gitInfo: { sha: 'abc123', branch: null, originUrl: 'https://example.test/repo' }
+    }],
+    ['request', 'thread/list', {
+      cursor: 'opaque-cursor', limit: 100, sourceKinds: ['appServer'], archived: false,
+      cwd: ['D:\\managed', 'E:\\managed-secondary'], useStateDbOnly: true
+    }],
     ['request', 'turn/start', { threadId: 'thread-1', input: [{ type: 'text', text: 'draw' }] }],
     ['request', 'turn/interrupt', { threadId: 'thread-1', turnId: 'turn-1' }]
   ]);
+});
+
+test('thread lifecycle wrappers reject unknown, unsafe, oversized, and noncloneable parameters', async () => {
+  const fixture = createConnection(readyResponses());
+  const client = createCodexAppServerClient({ connection: fixture.connection });
+
+  assert.throws(() => client.setThreadName('thread-1', 'bad\nname'), TypeError);
+  assert.throws(() => client.setThreadName('thread-1', 'x'.repeat(121)), TypeError);
+  assert.throws(() => client.unarchiveThread('bad\u0000id'), TypeError);
+  assert.throws(() => client.startThread({ model: 'gpt-5.6-sol' }), TypeError);
+  assert.throws(() => client.startThread({ cwd: ['D:\\one'] }), TypeError);
+  assert.throws(() => client.startThread(new Date()), TypeError);
+  assert.throws(() => client.listThreads(new Map()), TypeError);
+  assert.throws(() => client.readThread('thread-1', {
+    includeTurns: false,
+    unexpected: 'silently-ignored'
+  }), TypeError);
+  assert.throws(() => client.startTurn({
+    threadId: 'thread-1',
+    input: [{ type: 'text', text: 'draw' }],
+    summary: 'auto'
+  }), TypeError);
+  assert.throws(() => client.startTurn({
+    threadId: 'thread-1',
+    input: [{ type: 'text', text: 'draw' }],
+    outputSchema: { minimum: 1n }
+  }), TypeError);
+  assert.throws(() => client.listThreads({ limit: 101 }), TypeError);
+  assert.throws(() => client.listThreads({ sourceKinds: ['appServer', 'appServer'] }), TypeError);
+  assert.throws(() => client.listThreads({ unknown: true }), TypeError);
+  assert.throws(() => client.listThreads({ cwd: ['D:\\one', () => {}] }), TypeError);
+  assert.throws(() => client.updateThreadMetadata('thread-1', { isPinned: true }), TypeError);
+  assert.throws(() => client.updateThreadMetadata('thread-1', {
+    gitInfo: { sha: 'abc', unexpected: 'field' }
+  }), TypeError);
+  assert.throws(() => client.updateThreadMetadata('thread-1', {
+    gitInfo: { sha: () => {} }
+  }), TypeError);
+  assert.throws(() => client.updateThreadMetadata('thread-1', {
+    projectId: 'invented-protocol-field'
+  }), TypeError);
+  assert.throws(() => client.updateThreadMetadata('thread-1', {
+    gitInfo: { sha: undefined }
+  }), TypeError);
+  assert.throws(() => client.updateThreadMetadata('thread-1', {
+    gitInfo: undefined
+  }), TypeError);
+  assert.equal(fixture.calls.length, 0);
+
+  await assert.rejects(
+    client.setThreadPinned('thread-1', true),
+    ({ code }) => code === 'CODEX_THREAD_PINNING_UNSUPPORTED'
+  );
+  assert.deepEqual(client.threadPinning, {
+    supported: false,
+    code: 'CODEX_THREAD_PINNING_UNSUPPORTED'
+  });
+  assert.equal(fixture.calls.length, 0);
+});
+
+test('client notification subscription validates exact filters and supports idempotent cleanup', () => {
+  const fixture = createConnection(readyResponses());
+  const client = createCodexAppServerClient({ connection: fixture.connection });
+  const listener = () => {};
+  const unsubscribe = client.subscribeNotifications({
+    method: 'thread/archived', threadId: 'thread-1'
+  }, listener);
+  assert.deepEqual(fixture.subscriptions[0].filter, {
+    method: 'thread/archived', threadId: 'thread-1'
+  });
+  assert.equal(fixture.subscriptions[0].listener, listener);
+  assert.equal(unsubscribe(), true);
+  assert.equal(unsubscribe(), false);
+  assert.throws(() => client.subscribeNotifications({ wildcard: true }, listener), TypeError);
+  assert.throws(() => client.subscribeNotifications({ method: 'bad\nmethod' }, listener), TypeError);
+  assert.throws(() => client.subscribeNotifications({ method: undefined }, listener), TypeError);
+  assert.throws(() => client.subscribeNotifications({ threadId: undefined }, listener), TypeError);
+  assert.throws(() => client.subscribeNotifications(new Date(), listener), TypeError);
+  assert.throws(() => client.subscribeNotifications(new Map(), listener), TypeError);
+  assert.throws(() => client.subscribeNotifications({}, null), TypeError);
+  assert.equal(fixture.subscriptions.length, 1);
 });
 
 test('fixed client calls preserve proven RPC failures and uncertain transport fence metadata', async () => {

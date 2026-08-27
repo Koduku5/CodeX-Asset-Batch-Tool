@@ -4,6 +4,7 @@ import { PassThrough } from 'node:stream';
 import test from 'node:test';
 
 import { createJsonlRpcConnection } from '../src/server/codex-app-server/jsonl-rpc-connection.mjs';
+import { createAppServerNotificationRouter } from '../src/server/codex-app-server/notification-router.mjs';
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
@@ -336,6 +337,163 @@ test('stale-epoch notifications are rejected before any subscriber can observe t
   assert.equal(error.outcomeUnknown, true);
   assert.deepEqual(error.details, { inboundMessageRejected: true });
   assert.deepEqual(observed, []);
+});
+
+test('fixed notification subscriptions filter delivery and are removed on unsubscribe or close', async () => {
+  const harness = createHarness();
+  const archived = [];
+  const deleted = [];
+  const all = [];
+  const initialSubscriptionCount = harness.connection.notificationRouter.subscriptionCount;
+  assert.throws(
+    () => harness.connection.subscribeNotifications({ threadID: 'thread-1' }, () => {}),
+    TypeError
+  );
+  assert.throws(
+    () => harness.connection.subscribeNotifications({ threadId: undefined }, () => {}),
+    TypeError
+  );
+  assert.throws(
+    () => harness.connection.subscribeNotifications(new Date(), () => {}),
+    TypeError
+  );
+  assert.equal(harness.connection.notificationRouter.subscriptionCount, initialSubscriptionCount);
+  harness.connection.subscribeNotifications({}, (notification) => all.push(notification.method));
+  const unsubscribeArchived = harness.connection.subscribeNotifications({
+    method: 'thread/archived', threadId: 'thread-1'
+  }, (notification) => archived.push(notification.params.threadId));
+  harness.connection.subscribeNotifications('thread/deleted', (notification) => {
+    deleted.push(notification.params.threadId);
+  });
+
+  writeMessage(harness.input, { method: 'thread/archived', params: { threadId: 'thread-2' } });
+  writeMessage(harness.input, { method: 'thread/archived', params: { threadId: 'thread-1' } });
+  writeMessage(harness.input, { method: 'thread/deleted', params: { threadId: 'thread-1' } });
+  await harness.connection.notificationRouter.whenIdle();
+  assert.deepEqual(archived, ['thread-1']);
+  assert.deepEqual(deleted, ['thread-1']);
+  assert.deepEqual(all, ['thread/archived', 'thread/archived', 'thread/deleted']);
+  assert.equal(unsubscribeArchived(), true);
+  assert.equal(unsubscribeArchived(), false);
+
+  writeMessage(harness.input, { method: 'thread/archived', params: { threadId: 'thread-1' } });
+  await harness.connection.notificationRouter.whenIdle();
+  assert.deepEqual(archived, ['thread-1']);
+  harness.connection.close();
+  assert.equal(harness.connection.notificationRouter.subscriptionCount, 0);
+  assert.throws(
+    () => harness.connection.subscribeNotifications({}, () => {}),
+    ({ code, outcomeUnknown }) => code === 'APP_SERVER_CONNECTION_CLOSED'
+      && outcomeUnknown === false
+  );
+});
+
+test('shared notification routers retain only live connection and external subscriptions across epochs', async () => {
+  const router = createAppServerNotificationRouter();
+  const first = createHarness({ notificationRouter: router, connectionEpoch: 11 });
+  const second = createHarness({ notificationRouter: router, connectionEpoch: 12 });
+  const firstObserved = [];
+  const secondObserved = [];
+  const externalObserved = [];
+  const unsubscribeFirst = first.connection.subscribeNotifications('thread/archived', ({ params }) => {
+    firstObserved.push(params.threadId);
+  });
+  second.connection.subscribeNotifications('thread/archived', ({ params }) => {
+    secondObserved.push(params.threadId);
+  });
+  const unsubscribeExternal = router.subscribe('thread/archived', ({ params }) => {
+    externalObserved.push(params.threadId);
+  });
+  assert.equal(router.subscriptionCount, 5);
+
+  first.connection.close();
+  assert.equal(unsubscribeFirst(), false);
+  assert.equal(router.closed, false);
+  assert.equal(router.subscriptionCount, 3);
+  await router.route({ method: 'thread/archived', params: { threadId: 'thread-after-first' } });
+  await router.whenIdle();
+  assert.deepEqual(firstObserved, []);
+  assert.deepEqual(secondObserved, ['thread-after-first']);
+  assert.deepEqual(externalObserved, ['thread-after-first']);
+
+  const secondEpochExtra = [];
+  second.connection.subscribeNotifications('thread/deleted', ({ params }) => {
+    secondEpochExtra.push(params.threadId);
+  });
+  await router.route({ method: 'thread/deleted', params: { threadId: 'thread-second-epoch' } });
+  await router.whenIdle();
+  assert.deepEqual(secondEpochExtra, ['thread-second-epoch']);
+  second.connection.close();
+  assert.equal(router.closed, false);
+  assert.equal(router.subscriptionCount, 1);
+  await router.route({ method: 'thread/archived', params: { threadId: 'thread-external-only' } });
+  await router.whenIdle();
+  assert.deepEqual(secondObserved, ['thread-after-first']);
+  assert.deepEqual(externalObserved, ['thread-after-first', 'thread-external-only']);
+  assert.equal(unsubscribeExternal(), true);
+  assert.equal(router.subscriptionCount, 0);
+  router.close();
+});
+
+test('shared-router delivery snapshots cannot first invoke a connection after close', async () => {
+  const router = createAppServerNotificationRouter();
+  let releaseBlocker;
+  let markBlockerStarted;
+  const blockerStarted = new Promise((resolve) => { markBlockerStarted = resolve; });
+  const blockerRelease = new Promise((resolve) => { releaseBlocker = resolve; });
+  const unsubscribeBlocker = router.subscribe({}, async () => {
+    markBlockerStarted();
+    await blockerRelease;
+  });
+  const forwarded = [];
+  const subscribed = [];
+  const harness = createHarness({
+    notificationRouter: router,
+    onNotification: ({ method }) => forwarded.push(method)
+  });
+  harness.connection.subscribeNotifications({}, ({ method }) => subscribed.push(method));
+
+  const routed = router.route({
+    method: 'thread/archived',
+    params: { threadId: 'thread-snapshot' }
+  });
+  await blockerStarted;
+  harness.connection.close();
+  assert.equal(router.subscriptionCount, 1);
+  releaseBlocker();
+  await routed;
+
+  assert.deepEqual(forwarded, []);
+  assert.deepEqual(subscribed, []);
+  assert.equal(unsubscribeBlocker(), true);
+  router.close();
+});
+
+test('an in-flight shared-router snapshot honors direct unsubscribe before listener entry', async () => {
+  const router = createAppServerNotificationRouter();
+  let releaseBlocker;
+  let markBlockerStarted;
+  const blockerStarted = new Promise((resolve) => { markBlockerStarted = resolve; });
+  const blockerRelease = new Promise((resolve) => { releaseBlocker = resolve; });
+  router.subscribe({}, async () => {
+    markBlockerStarted();
+    await blockerRelease;
+  });
+  const harness = createHarness({ notificationRouter: router });
+  const subscribed = [];
+  const unsubscribe = harness.connection.subscribeNotifications({}, ({ method }) => {
+    subscribed.push(method);
+  });
+
+  const routed = router.route({ method: 'thread/deleted', params: { threadId: 'thread-old' } });
+  await blockerStarted;
+  assert.equal(unsubscribe(), true);
+  releaseBlocker();
+  await routed;
+  assert.deepEqual(subscribed, []);
+
+  harness.connection.close();
+  router.close();
 });
 
 test('a provisional runtime generation cannot bind while handshake requests remain pending', async () => {
