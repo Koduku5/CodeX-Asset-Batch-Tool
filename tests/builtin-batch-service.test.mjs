@@ -23,7 +23,10 @@ const makeRequest = () => ({
   promptOverridesBySheet: Object.fromEntries(SHEETS.map((sheet) => [sheet, null]))
 });
 
-const makeFixture = async ({ createClassificationSession } = {}) => {
+const makeFixture = async ({
+  createClassificationSession,
+  clock = () => new Date('2026-08-04T01:02:03.000Z')
+} = {}) => {
   const root = await mkdtemp(join(tmpdir(), 'ka-batch-service-'));
   const projects = new Map();
   for (const projectId of ['project-a', 'project-b']) {
@@ -57,7 +60,7 @@ const makeFixture = async ({ createClassificationSession } = {}) => {
     resolvePromptTemplate: (_catalog, { asset }) => ({ promptFields: [{ label: 'Asset type', value: asset }] }),
     compileLegacyDefinition: () => ({ definition: true }),
     ...(createClassificationSession ? { createClassificationSession } : {}),
-    clock: () => new Date('2026-08-04T01:02:03.000Z')
+    clock
   });
   return { root, projects, references, service };
 };
@@ -105,6 +108,110 @@ test('pending rebuild preset stays isolated until the old queue has safely close
   assert.equal(activated.completionPolicy, 'rebuild');
   assert.equal(activated.generationLimit, 37);
   assert.equal(await fixture.service.readPendingPreset({ projectId: 'project-a' }), null);
+});
+
+test('pending rebuild seals one immutable run snapshot and preserves later pending edits', async (t) => {
+  const timestamps = [
+    '2026-08-04T01:02:03.000Z',
+    '2026-08-04T01:02:04.000Z',
+    '2026-08-04T01:02:05.000Z',
+    '2026-08-04T01:02:06.000Z'
+  ];
+  let tick = 0;
+  const fixture = await makeFixture({
+    clock: () => new Date(timestamps[Math.min(tick++, timestamps.length - 1)])
+  });
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  await fixture.service.savePreset({ projectId: 'project-a', configuration: makeRequest() });
+  const firstRebuild = {
+    ...makeRequest(), completionPolicy: 'rebuild', promptPresetId: 'sealed-rebuild', generationLimit: 37
+  };
+  const pending = await fixture.service.savePreset({
+    projectId: 'project-a', configuration: firstRebuild, activation: 'pending'
+  });
+  const pendingRunId = `builtin-run-${'a'.repeat(32)}`;
+  const sealed = await fixture.service.sealPendingRebuildPreset({
+    projectId: 'project-a',
+    pendingRunId,
+    expectedConfirmedAt: pending.confirmedAt
+  });
+  assert.equal(sealed.pendingRunId, pendingRunId);
+  assert.equal(sealed.preset.generationLimit, 37);
+  assert.equal(sealed.configBasis.promptPresetId, 'sealed-rebuild');
+  assert.equal(sealed.configBasis.confirmedAt, pending.confirmedAt);
+  assert.equal(Object.isFrozen(sealed.preset), true);
+  assert.equal(Object.isFrozen(sealed.preset.referencesBySheet), true);
+  for (const key of [
+    'basePromptFingerprint', 'styleFingerprint', 'referenceFingerprint', 'batchFingerprint'
+  ]) assert.match(sealed.configBasis[key], /^[a-f0-9]{64}$/u);
+  const repeatedSeal = await fixture.service.sealPendingRebuildPreset({
+    projectId: 'project-a',
+    pendingRunId,
+    expectedConfirmedAt: pending.confirmedAt
+  });
+  assert.equal(repeatedSeal.configBasis.batchFingerprint, sealed.configBasis.batchFingerprint);
+
+  const nextDraft = {
+    ...makeRequest(), completionPolicy: 'rebuild', promptPresetId: 'next-draft', generationLimit: 99
+  };
+  const savedNextDraft = await fixture.service.savePreset({
+    projectId: 'project-a', configuration: nextDraft, activation: 'pending'
+  });
+  const reread = await fixture.service.readSealedRebuildPreset({
+    projectId: 'project-a',
+    pendingRunId,
+    expectedBatchFingerprint: sealed.configBasis.batchFingerprint
+  });
+  assert.equal(reread.preset.generationLimit, 37);
+  await fixture.service.activateSealedRebuildPreset({
+    projectId: 'project-a',
+    pendingRunId,
+    expectedBatchFingerprint: sealed.configBasis.batchFingerprint
+  });
+  assert.equal((await fixture.service.readPreset({ projectId: 'project-a' })).generationLimit, 37);
+  assert.equal(
+    (await fixture.service.readPendingPreset({ projectId: 'project-a' })).confirmedAt,
+    savedNextDraft.confirmedAt
+  );
+  assert.equal((await fixture.service.readPendingPreset({ projectId: 'project-a' })).generationLimit, 99);
+});
+
+test('one pendingRunId cannot be rebound to a different rebuild preset', async (t) => {
+  const timestamps = [
+    '2026-08-04T01:02:03.000Z',
+    '2026-08-04T01:02:04.000Z',
+    '2026-08-04T01:02:05.000Z',
+    '2026-08-04T01:02:06.000Z'
+  ];
+  let tick = 0;
+  const fixture = await makeFixture({
+    clock: () => new Date(timestamps[Math.min(tick++, timestamps.length - 1)])
+  });
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const pendingRunId = `builtin-run-${'b'.repeat(32)}`;
+  const first = await fixture.service.savePreset({
+    projectId: 'project-a',
+    configuration: { ...makeRequest(), completionPolicy: 'rebuild', generationLimit: 3 },
+    activation: 'pending'
+  });
+  await fixture.service.sealPendingRebuildPreset({
+    projectId: 'project-a', pendingRunId, expectedConfirmedAt: first.confirmedAt
+  });
+  const second = await fixture.service.savePreset({
+    projectId: 'project-a',
+    configuration: { ...makeRequest(), completionPolicy: 'rebuild', generationLimit: 4 },
+    activation: 'pending'
+  });
+  await assert.rejects(
+    fixture.service.sealPendingRebuildPreset({
+      projectId: 'project-a', pendingRunId, expectedConfirmedAt: second.confirmedAt
+    }),
+    (error) => error instanceof BuiltinBatchServiceError
+      && error.code === 'SEALED_REBUILD_PRESET_CONFLICT'
+  );
+  assert.equal((await fixture.service.readSealedRebuildPreset({
+    projectId: 'project-a', pendingRunId
+  })).preset.generationLimit, 3);
 });
 
 test('builtin batch configuration accepts a custom positive generation limit and rejects values above the queue bound', async (t) => {

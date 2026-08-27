@@ -8,6 +8,7 @@ import {
   resolveProjectStorageOwnerRoot
 } from './project-storage/layout.mjs';
 import { screenplayStoragePaths } from '../../engine/scripts/lib/project-storage-layout.mjs';
+import { canonicalSha256 } from '../../engine/scripts/lib/pipeline_runtime.mjs';
 import { createPromptBranchClassificationSession } from './prompt-branch-classification.mjs';
 import { builtinPresetSummary } from './builtin-batch/preset-summary.mjs';
 import { createClassificationCacheActions } from './builtin-batch/classification-cache.mjs';
@@ -41,6 +42,14 @@ const MAX_CUSTOM_PROMPT_FIELDS = 24;
 const MAX_BATCH_DRAFT_FIELD_LENGTH = 64 * 1024;
 const BATCH_DRAFT_FILENAME = 'prompt-studio-batch-drafts.v1.json';
 const PENDING_PRESET_FILENAME = 'builtin-prompt-preset.pending.v1.json';
+const SEALED_REBUILD_PRESET_DIRECTORY = 'pending-rebuild-presets';
+const SEALED_REBUILD_PRESET_VERSION = 1;
+const MAX_SEALED_REBUILD_PRESET_BYTES = 2 * 1024 * 1024;
+const BUILTIN_RUN_ID_PATTERN = /^builtin-run-[a-f0-9]{32}$/u;
+const SHA256_PATTERN = /^[a-f0-9]{64}$/u;
+const SEALED_REBUILD_PRESET_KEYS = Object.freeze([
+  'version', 'pendingRunId', 'createdAt', 'batchFingerprint', 'preset'
+]);
 
 export class BuiltinBatchServiceError extends Error {
   constructor(code, message, { status = 400, cause = null } = {}) {
@@ -57,6 +66,18 @@ const fail = (code, message, options) => {
 
 const exactKeys = (value, expected) => value && typeof value === 'object' && !Array.isArray(value)
   && Object.keys(value).sort().join('\0') === [...expected].sort().join('\0');
+
+const canonicalTime = (value) => typeof value === 'string'
+  && Number.isFinite(Date.parse(value))
+  && new Date(value).toISOString() === value;
+
+const deepFreeze = (value) => {
+  if (value === null || typeof value !== 'object' || Object.isFrozen(value)) return value;
+  for (const entry of Object.values(value)) deepFreeze(entry);
+  return Object.freeze(value);
+};
+
+const cloneFrozen = (value) => deepFreeze(structuredClone(value));
 
 const hasPromptOverrideKeys = (value) => exactKeys(value, ['routeMode', 'promptText'])
   || exactKeys(value, ['routeMode', 'promptText', 'customFieldLabels']);
@@ -111,6 +132,67 @@ const safeProjectDirectory = async (projectRoot, owner, { create, label }) => {
     fail('PROJECT_ROOT_UNAVAILABLE', `${label}目录不可用`, { status: 503, cause: error });
   }
 };
+
+const safeChildDirectory = async (projectRoot, parent, name, { create, label }) => {
+  const target = join(parent, name);
+  if (!isInside(projectRoot, target)) {
+    fail('PROJECT_ROOT_UNSAFE', `${label}路径不安全`, { status: 409 });
+  }
+  let info;
+  try {
+    info = await lstat(target);
+  } catch (error) {
+    if (error?.code !== 'ENOENT') {
+      fail('PROJECT_ROOT_UNAVAILABLE', `${label}目录不可用`, { status: 503, cause: error });
+    }
+    if (!create) return null;
+    try {
+      await mkdir(target);
+      info = await lstat(target);
+    } catch (createError) {
+      fail('PROJECT_ROOT_UNAVAILABLE', `${label}目录无法创建`, {
+        status: 503,
+        cause: createError
+      });
+    }
+  }
+  if (!info?.isDirectory() || info.isSymbolicLink()) {
+    fail('PROJECT_ROOT_UNSAFE', `${label}目录不安全`, { status: 409 });
+  }
+  try {
+    const canonical = await realpath(target);
+    if (!isInside(projectRoot, canonical) || canonical !== target) {
+      fail('PROJECT_ROOT_UNSAFE', `${label}目录身份不一致`, { status: 409 });
+    }
+    return canonical;
+  } catch (error) {
+    if (error instanceof BuiltinBatchServiceError) throw error;
+    fail('PROJECT_ROOT_UNAVAILABLE', `${label}目录无法解析`, { status: 503, cause: error });
+  }
+};
+
+const sealedRebuildPresetTarget = (root, pendingRunId) => {
+  if (typeof pendingRunId !== 'string' || !BUILTIN_RUN_ID_PATTERN.test(pendingRunId)) {
+    fail('INVALID_PENDING_RUN_ID', '待自动重建 runId 无效');
+  }
+  return join(root, `${pendingRunId}.v1.json`);
+};
+
+const rebuildPresetFingerprints = (preset) => Object.freeze({
+  batchFingerprint: canonicalSha256(preset),
+  basePromptFingerprint: canonicalSha256({
+    promptPresetId: preset.promptPresetId,
+    catalogFingerprint: preset.catalogFingerprint,
+    routeFingerprintsBySheet: preset.routeFingerprintsBySheet,
+    promptOverridesBySheet: preset.promptOverridesBySheet,
+    customFieldSchemaFingerprintsBySheet: preset.customFieldSchemaFingerprintsBySheet
+  }),
+  styleFingerprint: canonicalSha256({ styleId: preset.styleId }),
+  referenceFingerprint: canonicalSha256({
+    referencesBySheet: preset.referencesBySheet,
+    referenceModeBySheet: preset.referenceModeBySheet
+  })
+});
 
 const validateFullSheetObject = (value, label) => {
   if (!exactKeys(value, SHEET_NAMES)) fail('INVALID_BATCH_REQUEST', `${label} 必须完整包含角色、生物、群演、场景、道具`);
@@ -400,6 +482,121 @@ export function createBuiltinBatchService({
     }
   };
 
+  const resolveSealedRebuildPresetLocation = async ({ projectId, pendingRunId, create }) => {
+    const projectRoot = await canonicalProjectRoot(
+      rootFromResolution(await resolveProjectRoot(projectId))
+    );
+    const promptStudioRoot = await safeProjectDirectory(
+      projectRoot,
+      'promptStudio',
+      { create, label: '项目提示词状态' }
+    );
+    if (promptStudioRoot === null) return { projectRoot, target: null };
+    const sealedRoot = await safeChildDirectory(
+      projectRoot,
+      promptStudioRoot,
+      SEALED_REBUILD_PRESET_DIRECTORY,
+      { create, label: '待自动重建预设' }
+    );
+    if (sealedRoot === null) return { projectRoot, target: null };
+    const target = sealedRebuildPresetTarget(sealedRoot, pendingRunId);
+    if (!isInside(projectRoot, target)) {
+      fail('PROJECT_ROOT_UNSAFE', '待自动重建预设路径不安全', { status: 409 });
+    }
+    return { projectRoot, target };
+  };
+
+  const readSealedRebuildPresetFile = async ({
+    projectId,
+    pendingRunId,
+    missingIsNull = false
+  }) => {
+    const { target } = await resolveSealedRebuildPresetLocation({
+      projectId,
+      pendingRunId,
+      create: false
+    });
+    if (target === null) {
+      if (missingIsNull) return null;
+      fail('SEALED_REBUILD_PRESET_MISSING', '待自动重建配置快照不存在', { status: 409 });
+    }
+    try {
+      const info = await lstat(target);
+      if (!info.isFile() || info.isSymbolicLink()
+        || info.size < 1 || info.size > MAX_SEALED_REBUILD_PRESET_BYTES) {
+        fail('SEALED_REBUILD_PRESET_INVALID', '待自动重建配置快照文件不安全', {
+          status: 409
+        });
+      }
+      const envelope = JSON.parse(await readFile(target, 'utf8'));
+      if (!exactKeys(envelope, SEALED_REBUILD_PRESET_KEYS)
+        || envelope.version !== SEALED_REBUILD_PRESET_VERSION
+        || envelope.pendingRunId !== pendingRunId
+        || !canonicalTime(envelope.createdAt)
+        || !SHA256_PATTERN.test(envelope.batchFingerprint)
+        || canonicalSha256(envelope.preset) !== envelope.batchFingerprint) {
+        fail('SEALED_REBUILD_PRESET_INVALID', '待自动重建配置快照身份或哈希无效', {
+          status: 409
+        });
+      }
+      const runtime = await getPipelineRuntime();
+      const catalog = await getCatalog();
+      if (!runtime.validateBuiltinPromptPreset(envelope.preset)
+        || !runtime.builtinPromptPresetMatchesCatalog(envelope.preset, catalog)
+        || envelope.preset.completionPolicy !== 'rebuild') {
+        fail('SEALED_REBUILD_PRESET_INVALID', '待自动重建配置快照已失效', { status: 409 });
+      }
+      const referenceEntries = await referenceStore.listImages({
+        projectId,
+        styleId: envelope.preset.styleId
+      });
+      return {
+        envelope,
+        summary: publicPresetSummary(envelope.preset, referenceEntries)
+      };
+    } catch (error) {
+      if (error?.code === 'ENOENT' && missingIsNull) return null;
+      if (error?.code === 'ENOENT') {
+        fail('SEALED_REBUILD_PRESET_MISSING', '待自动重建配置快照不存在', {
+          status: 409,
+          cause: error
+        });
+      }
+      if (error instanceof BuiltinBatchServiceError) throw error;
+      fail('SEALED_REBUILD_PRESET_INVALID', '待自动重建配置快照无法读取', {
+        status: 409,
+        cause: error
+      });
+    }
+  };
+
+  const sealedRebuildResult = ({ envelope, summary }) => {
+    const fingerprints = rebuildPresetFingerprints(envelope.preset);
+    if (fingerprints.batchFingerprint !== envelope.batchFingerprint) {
+      fail('SEALED_REBUILD_PRESET_INVALID', '待自动重建配置快照哈希发生冲突', {
+        status: 409
+      });
+    }
+    return Object.freeze({
+      pendingRunId: envelope.pendingRunId,
+      preset: cloneFrozen(envelope.preset),
+      summary: cloneFrozen(summary),
+      configBasis: Object.freeze({
+        pendingRunId: envelope.pendingRunId,
+        confirmedAt: envelope.preset.confirmedAt,
+        completionPolicy: 'rebuild',
+        promptPresetId: envelope.preset.promptPresetId,
+        basePromptFingerprint: fingerprints.basePromptFingerprint,
+        styleFingerprint: fingerprints.styleFingerprint,
+        referenceFingerprint: fingerprints.referenceFingerprint,
+        enabledSheets: Object.freeze([...envelope.preset.enabledSheets]),
+        generationLimit: envelope.preset.generationLimit,
+        batchFingerprint: fingerprints.batchFingerprint,
+        createdAt: envelope.createdAt
+      })
+    });
+  };
+
   const readPreset = async ({ projectId }) => {
     const projectRoot = await canonicalProjectRoot(rootFromResolution(await resolveProjectRoot(projectId)));
     const cacheRoot = await resolveProjectScreenplayRoot(projectRoot);
@@ -415,6 +612,123 @@ export function createBuiltinBatchService({
     if (!isInside(projectRoot, target)) fail('PROJECT_ROOT_UNSAFE', '待激活批次预设路径不安全', { status: 409 });
     return (await readValidatedPresetFile({ projectId, target }))?.summary ?? null;
   };
+
+  const sealPendingRebuildPreset = ({
+    projectId,
+    pendingRunId,
+    expectedConfirmedAt
+  }) => withProjectWrite(projectId, async () => {
+    if (!canonicalTime(expectedConfirmedAt)) {
+      fail('PRESET_REVISION_MISMATCH', '待重建批次配置确认时间无效', { status: 409 });
+    }
+    const projectRoot = await canonicalProjectRoot(
+      rootFromResolution(await resolveProjectRoot(projectId))
+    );
+    const cacheRoot = await resolveProjectScreenplayRoot(projectRoot);
+    const pendingTarget = join(cacheRoot, PENDING_PRESET_FILENAME);
+    if (!isInside(projectRoot, pendingTarget)) {
+      fail('PROJECT_ROOT_UNSAFE', '待激活批次预设路径不安全', { status: 409 });
+    }
+    const loaded = await readValidatedPresetFile({
+      projectId,
+      target: pendingTarget,
+      missingIsNull: false
+    });
+    if (!loaded || loaded.preset.confirmedAt !== expectedConfirmedAt
+      || loaded.preset.completionPolicy !== 'rebuild') {
+      fail('PRESET_REVISION_MISMATCH', '待重建批次配置已经变化或不是 rebuild', {
+        status: 409
+      });
+    }
+    const fingerprints = rebuildPresetFingerprints(loaded.preset);
+    const existing = await readSealedRebuildPresetFile({
+      projectId,
+      pendingRunId,
+      missingIsNull: true
+    });
+    if (existing) {
+      if (existing.envelope.batchFingerprint !== fingerprints.batchFingerprint
+        || existing.envelope.preset.confirmedAt !== expectedConfirmedAt) {
+        fail('SEALED_REBUILD_PRESET_CONFLICT', '同一 pendingRunId 已绑定不同配置', {
+          status: 409
+        });
+      }
+      return sealedRebuildResult(existing);
+    }
+    const { target } = await resolveSealedRebuildPresetLocation({
+      projectId,
+      pendingRunId,
+      create: true
+    });
+    const envelope = {
+      version: SEALED_REBUILD_PRESET_VERSION,
+      pendingRunId,
+      createdAt: clock().toISOString(),
+      batchFingerprint: fingerprints.batchFingerprint,
+      preset: loaded.preset
+    };
+    await writeJsonFileAtomic(target, envelope);
+    return sealedRebuildResult({ envelope, summary: loaded.summary });
+  });
+
+  const readSealedRebuildPreset = async ({
+    projectId,
+    pendingRunId,
+    expectedBatchFingerprint = null
+  }) => {
+    if (expectedBatchFingerprint !== null && !SHA256_PATTERN.test(expectedBatchFingerprint)) {
+      fail('SEALED_REBUILD_PRESET_INVALID', '待自动重建配置快照预期哈希无效', {
+        status: 409
+      });
+    }
+    const loaded = await readSealedRebuildPresetFile({ projectId, pendingRunId });
+    if (expectedBatchFingerprint !== null
+      && loaded.envelope.batchFingerprint !== expectedBatchFingerprint) {
+      fail('SEALED_REBUILD_PRESET_CONFLICT', '待自动重建配置快照哈希冲突', {
+        status: 409
+      });
+    }
+    return sealedRebuildResult(loaded);
+  };
+
+  const activateSealedRebuildPreset = ({
+    projectId,
+    pendingRunId,
+    expectedBatchFingerprint
+  }) => withProjectWrite(projectId, async () => {
+    if (!SHA256_PATTERN.test(expectedBatchFingerprint)) {
+      fail('SEALED_REBUILD_PRESET_INVALID', '待自动重建配置快照预期哈希无效', {
+        status: 409
+      });
+    }
+    const loaded = await readSealedRebuildPresetFile({ projectId, pendingRunId });
+    if (loaded.envelope.batchFingerprint !== expectedBatchFingerprint) {
+      fail('SEALED_REBUILD_PRESET_CONFLICT', '待自动重建配置快照哈希冲突', {
+        status: 409
+      });
+    }
+    const projectRoot = await canonicalProjectRoot(
+      rootFromResolution(await resolveProjectRoot(projectId))
+    );
+    const cacheRoot = await resolveProjectScreenplayRoot(projectRoot);
+    const activeTarget = screenplayStoragePaths(cacheRoot).builtinPromptPreset;
+    const pendingTarget = join(cacheRoot, PENDING_PRESET_FILENAME);
+    if (!isInside(projectRoot, activeTarget) || !isInside(projectRoot, pendingTarget)) {
+      fail('PROJECT_ROOT_UNSAFE', '批次预设路径不安全', { status: 409 });
+    }
+    const currentPending = await readValidatedPresetFile({
+      projectId,
+      target: pendingTarget,
+      missingIsNull: true
+    });
+    const removeCurrentPending = Boolean(currentPending
+      && canonicalSha256(currentPending.preset) === loaded.envelope.batchFingerprint);
+    await writeJsonFileAtomic(activeTarget, loaded.envelope.preset);
+    if (removeCurrentPending) {
+      await rm(pendingTarget, { force: true });
+    }
+    return loaded.summary;
+  });
 
   const activatePendingPreset = ({ projectId, expectedConfirmedAt }) => withProjectWrite(projectId, async () => {
     const projectRoot = await canonicalProjectRoot(rootFromResolution(await resolveProjectRoot(projectId)));
@@ -530,7 +844,9 @@ export function createBuiltinBatchService({
   });
 
   return Object.freeze({
-    savePreset, readPreset, readPendingPreset, activatePendingPreset, discardPendingPreset,
+    savePreset, readPreset, readPendingPreset,
+    sealPendingRebuildPreset, readSealedRebuildPreset, activateSealedRebuildPreset,
+    activatePendingPreset, discardPendingPreset,
     invalidateClassificationCache, hasClassificationCache, tryReuseClassification, saveDraft, readDraft
   });
 }
