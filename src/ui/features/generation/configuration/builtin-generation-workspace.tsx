@@ -17,6 +17,7 @@ import { Textarea } from "@/components/ui/textarea"
 import { REFERENCE_MODES, SHEETS } from "@/lib/asset-catalog"
 import { cn } from "@/lib/utils"
 import { generationBatchAdapter } from "@/features/generation/generation-adapters"
+import { QuarantinedResultsPanel } from "@/features/generation/quarantine/quarantined-results-panel"
 import type { GenerationStudioController } from "@/features/generation/use-generation-studio"
 
 export function BuiltinGenerationWorkspace({ configurationControls, projectId, studio }: {
@@ -82,6 +83,8 @@ export function BuiltinGenerationWorkspace({ configurationControls, projectId, s
           </div>)}</div>
         </CardContent>
       </Card>
+
+      <QuarantinedResultsPanel actions={actions} run={studio.runStatus} />
 
       <div className="generation-dock-actions">
       {commandState.showCancelPendingRebuild && <Button

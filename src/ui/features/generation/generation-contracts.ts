@@ -42,3 +42,35 @@ export type GenerationBusyState = {
   queue: boolean
   references: boolean
 }
+
+export type GenerationQuarantineAction =
+  | "recheck_quarantined_result"
+  | "discard_quarantined_result"
+
+export type GenerationQuarantinedResult = {
+  version: 1
+  claimId: string
+  executionId: string
+  lane: "generation" | "gallery-revision" | "gallery-derivation"
+  assetKey: string
+  reasonCode: string
+  message: string
+  generatedImagePath: string | null
+  pngSha256: string | null
+  threadId: string | null
+  turnId: string | null
+  itemId: string | null
+  createdAt: string
+  availableActions: GenerationQuarantineAction[]
+}
+
+export type GenerationQuarantineActionKind =
+  | "recheck"
+  | "discard-requeue"
+  | "discard-close"
+
+export type GenerationQuarantineActionState = {
+  action: GenerationQuarantineActionKind | null
+  busy: boolean
+  error: string
+}

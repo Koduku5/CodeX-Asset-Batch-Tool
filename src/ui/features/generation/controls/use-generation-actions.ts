@@ -11,7 +11,11 @@ import {
 import { buildBuiltinBatchConfiguration } from "@/features/generation/configuration/batch-configuration.mjs"
 import type { GenerationConfigurationController } from "@/features/generation/configuration/use-generation-configuration"
 import type { ReferenceLibraryController } from "@/features/generation/configuration/use-reference-library"
-import type { GenerationPromptSource } from "@/features/generation/generation-contracts"
+import type {
+  GenerationPromptSource,
+  GenerationQuarantineActionKind,
+  GenerationQuarantineActionState,
+} from "@/features/generation/generation-contracts"
 
 type RunStatusController = {
   refresh: () => Promise<Record<string, unknown> | null>
@@ -38,7 +42,18 @@ export function useGenerationActions({
   const { dispatch, stateRef } = configuration
   const [configurationBusy, setConfigurationBusy] = React.useState(false)
   const [runBusy, setRunBusy] = React.useState(false)
+  const [quarantineActionState, setQuarantineActionState] = React.useState<
+    Record<string, GenerationQuarantineActionState>
+  >({})
   const actionInFlight = React.useRef(false)
+  const activeProjectRef = React.useRef(projectId)
+  const quarantineRequestTokens = React.useRef(new Map<string, symbol>())
+  activeProjectRef.current = projectId
+
+  React.useEffect(() => {
+    quarantineRequestTokens.current.clear()
+    setQuarantineActionState({})
+  }, [projectId])
 
   const saveBatch = React.useCallback(async (
     completionPolicy: "incremental" | "rebuild" = "incremental",
@@ -225,13 +240,101 @@ export function useGenerationActions({
     }
   }, [notify, projectId, runStatus])
 
+  const performQuarantineAction = React.useCallback(async ({
+    action,
+    claimId,
+    requeue = null,
+  }: {
+    action: GenerationQuarantineActionKind
+    claimId: string
+    requeue?: boolean | null
+  }) => {
+    const requestedProjectId = projectId
+    if (!requestedProjectId || runStatus.status?.projectIntegrityBlocked === true
+      || quarantineRequestTokens.current.has(claimId)) return false
+    const token = Symbol(claimId)
+    quarantineRequestTokens.current.set(claimId, token)
+    setQuarantineActionState((current) => ({
+      ...current,
+      [claimId]: { action, busy: true, error: "" },
+    }))
+    try {
+      if (action === "recheck") {
+        await generationRunAdapter.recheckQuarantinedResult({
+          projectId: requestedProjectId,
+          claimId,
+        })
+      } else {
+        await generationRunAdapter.discardQuarantinedResult({
+          projectId: requestedProjectId,
+          claimId,
+          requeue: requeue === true,
+          confirmed: true,
+        })
+      }
+      await runStatus.refresh()
+      if (activeProjectRef.current === requestedProjectId) {
+        notify(action === "recheck"
+          ? "证据重新检查完成；若仍无法唯一证明归属，图片会继续保留在隔离区"
+          : requeue
+            ? "隔离结果已放弃；该资产已登记一次定向重试"
+            : "隔离结果已放弃且不重试；已有旧主图将继续保留",
+        action === "recheck" ? undefined : "warning")
+      }
+      return true
+    } catch (error) {
+      const message = safeMessage(error, action === "recheck"
+        ? "重新检查隔离证据失败"
+        : requeue ? "放弃隔离结果并重新生成失败" : "放弃隔离结果失败")
+      if (quarantineRequestTokens.current.get(claimId) === token
+        && activeProjectRef.current === requestedProjectId) {
+        setQuarantineActionState((current) => ({
+          ...current,
+          [claimId]: { action, busy: false, error: message },
+        }))
+        notify(message, "error")
+      }
+      return false
+    } finally {
+      if (quarantineRequestTokens.current.get(claimId) === token) {
+        quarantineRequestTokens.current.delete(claimId)
+        if (activeProjectRef.current === requestedProjectId) {
+          setQuarantineActionState((current) => ({
+            ...current,
+            [claimId]: { ...current[claimId], action: null, busy: false },
+          }))
+        }
+      }
+    }
+  }, [notify, projectId, runStatus])
+
+  const recheckQuarantinedResult = React.useCallback((claimId: string) => (
+    performQuarantineAction({ action: "recheck", claimId })
+  ), [performQuarantineAction])
+
+  const discardQuarantinedResult = React.useCallback((
+    claimId: string,
+    requeue: boolean,
+    confirmed: boolean,
+  ) => {
+    if (typeof requeue !== "boolean" || confirmed !== true) return Promise.resolve(false)
+    return performQuarantineAction({
+      action: requeue ? "discard-requeue" : "discard-close",
+      claimId,
+      requeue,
+    })
+  }, [performQuarantineAction])
+
   return {
     abandonRecovery,
     cancelPendingRebuild,
     cancelTask,
     configurationBusy,
     continueTask,
+    discardQuarantinedResult,
     pauseTask,
+    quarantineActionState,
+    recheckQuarantinedResult,
     reclassifyAndBuildFinalQueue: () => startTask("reclassify-selected"),
     runBusy,
     saveAndStartTask: () => startTask("reuse-or-build"),
