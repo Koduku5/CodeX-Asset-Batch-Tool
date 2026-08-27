@@ -122,6 +122,27 @@ const readCandidateSnapshotContext = () => (
     : null
 );
 
+const EXPLICIT_BUILTIN_PRESET_ENV = "KA_IMAGE_QUEUE_EXPLICIT_BUILTIN_PRESET_B64";
+const hasExplicitBuiltinPresetEnvironment = Object.hasOwn(
+  process.env,
+  EXPLICIT_BUILTIN_PRESET_ENV,
+);
+if (hasExplicitBuiltinPresetEnvironment && !freezeCandidateMode) {
+  throw new Error("显式内置提示词预设只能用于 --freeze-candidates-env");
+}
+
+const readExplicitBuiltinPreset = () => {
+  if (!hasExplicitBuiltinPresetEnvironment) return null;
+  const preset = readCanonicalEnvironmentJson(
+    EXPLICIT_BUILTIN_PRESET_ENV,
+    "显式内置提示词预设",
+  );
+  if (!validateBuiltinPromptPreset(preset) || !builtinPromptPresetMatchesCatalog(preset)) {
+    throw new Error("显式内置提示词预设结构无效或与当前 Prompt Catalog 不一致");
+  }
+  return preset;
+};
+
 const hasOnlyKeys = (value, keys) => isObject(value)
   && Object.keys(value).sort().join("\0") === [...keys].sort().join("\0");
 
@@ -283,6 +304,7 @@ const skillRoot = path.resolve(args[0]);
 const cacheDir = await resolveScreenplayCacheRoot(skillRoot);
 const storage = screenplayStoragePaths(cacheDir);
 const candidateSnapshotContext = readCandidateSnapshotContext();
+const explicitBuiltinPreset = readExplicitBuiltinPreset();
 const queuePath = storage.imageQueue;
 const progressPath = storage.imageProgress;
 const lockPath = storage.pipelineLock;
@@ -355,18 +377,20 @@ try {
   if (!validateBuiltinPromptDefinition(builtinDefinition)) {
     throw new Error(`内置 image_gen 固定字段结构无效：${builtinDefinitionPath}`);
   }
-  let builtinPreset = null;
-  try {
-    const builtinPresetRaw = await fs.readFile(builtinPresetPath, "utf8");
-    const parsedPreset = parseJsonText(builtinPresetRaw, "内置提示词预设");
-    if (
-      validateBuiltinPromptPreset(parsedPreset) &&
-      builtinPromptPresetMatchesCatalog(parsedPreset)
-    ) {
-      builtinPreset = parsedPreset;
+  let builtinPreset = explicitBuiltinPreset;
+  if (!explicitBuiltinPreset) {
+    try {
+      const builtinPresetRaw = await fs.readFile(builtinPresetPath, "utf8");
+      const parsedPreset = parseJsonText(builtinPresetRaw, "内置提示词预设");
+      if (
+        validateBuiltinPromptPreset(parsedPreset) &&
+        builtinPromptPresetMatchesCatalog(parsedPreset)
+      ) {
+        builtinPreset = parsedPreset;
+      }
+    } catch (error) {
+      if (error?.code !== "ENOENT") throw error;
     }
-  } catch (error) {
-    if (error?.code !== "ENOENT") throw error;
   }
 
   const routesRaw = await fs.readFile(routesPath, "utf8");
@@ -421,13 +445,14 @@ try {
       ? previousBuiltinBatch
       : null;
   const presetBuiltinBatch = builtinPreset;
-  const selectedBuiltinBatch =
+  const selectedBuiltinBatch = explicitBuiltinPreset ?? (
     presetBuiltinBatch &&
     (!reusablePreviousBuiltinBatch ||
       Date.parse(presetBuiltinBatch.confirmedAt) >=
         Date.parse(reusablePreviousBuiltinBatch.confirmedAt))
       ? presetBuiltinBatch
-      : reusablePreviousBuiltinBatch;
+      : reusablePreviousBuiltinBatch
+  );
 
   let conditionMatching = null;
   if (!freezeCandidateMode) {

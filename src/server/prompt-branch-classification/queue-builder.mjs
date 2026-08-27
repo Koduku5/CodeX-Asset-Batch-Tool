@@ -37,6 +37,7 @@ export const runFixedBuildQueue = async ({
   catalogPath,
   signal,
   freezeCandidateRequest = null,
+  explicitBuiltinPreset = null,
   scope = null,
   candidateSnapshotReference = null,
   spawnImpl = nodeSpawn,
@@ -45,6 +46,11 @@ export const runFixedBuildQueue = async ({
   if (freezeCandidateRequest !== null && (scope !== null || candidateSnapshotReference !== null)) {
     throw new PromptBranchClassificationError(
       'QUEUE_BUILD_INPUT_INVALID', '冻结候选与范围建队输入冲突'
+    );
+  }
+  if (explicitBuiltinPreset !== null && freezeCandidateRequest === null) {
+    throw new PromptBranchClassificationError(
+      'QUEUE_BUILD_INPUT_INVALID', '显式内置提示词预设只能用于冻结候选发现'
     );
   }
   if ((scope === null) !== (candidateSnapshotReference === null)) {
@@ -64,7 +70,13 @@ export const runFixedBuildQueue = async ({
       KA_IMAGE_QUEUE_CANDIDATE_SNAPSHOT_B64: canonicalBase64Json(
         freezeCandidateRequest,
         '冻结候选请求'
-      )
+      ),
+      ...(explicitBuiltinPreset !== null ? {
+        KA_IMAGE_QUEUE_EXPLICIT_BUILTIN_PRESET_B64: canonicalBase64Json(
+          explicitBuiltinPreset,
+          '显式内置提示词预设'
+        )
+      } : {})
     } : {}),
     ...(scope !== null ? {
       KA_IMAGE_QUEUE_SCOPE_B64: canonicalBase64Json(scope, '内置出图冻结范围'),
