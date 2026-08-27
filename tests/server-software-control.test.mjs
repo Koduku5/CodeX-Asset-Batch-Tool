@@ -70,7 +70,7 @@ const createProject = async (baseUrl, displayName) => {
   return result.body.data;
 };
 
-const uploadText = async (baseUrl, projectId, filename, text) => {
+const rejectScreenplayUpload = async (baseUrl, projectId, filename, text) => {
   const bytes = Buffer.from(text, 'utf8');
   const result = await jsonRequest(`${baseUrl}/api/projects/${projectId}/screenplay`, {
     method: 'PUT',
@@ -81,27 +81,18 @@ const uploadText = async (baseUrl, projectId, filename, text) => {
     },
     body: bytes
   });
-  assert.equal(result.response.status, 201);
-  assert.deepEqual(result.body.data, { projectId, filename, size: bytes.length });
+  assert.equal(result.response.status, 409);
+  assert.equal(result.body.error.code, 'UPSTREAM_PIPELINE_DISABLED');
 };
 
-const runSplit = async (baseUrl, projectId) => {
-  const started = await jsonRequest(`${baseUrl}/api/projects/${projectId}/tasks`, {
+const rejectUpstreamTask = async (baseUrl, projectId, action = 'split') => {
+  const rejected = await jsonRequest(`${baseUrl}/api/projects/${projectId}/tasks`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ action: 'split' })
+    body: JSON.stringify({ action })
   });
-  assert.equal(started.response.status, 202);
-  assert.equal(started.body.data.projectId, projectId);
-  assert.equal(started.body.data.action, 'split');
-  const taskId = started.body.data.taskId;
-  const deadline = Date.now() + 30_000;
-  while (Date.now() < deadline) {
-    const current = await jsonRequest(`${baseUrl}/api/projects/${projectId}/tasks/${taskId}`);
-    if (current.body.data.status === 'succeeded' || current.body.data.status === 'failed') return current.body.data;
-    await new Promise((resolve) => setTimeout(resolve, 40));
-  }
-  assert.fail('split task did not finish in 30 seconds');
+  assert.equal(rejected.response.status, 409);
+  assert.equal(rejected.body.error.code, 'UPSTREAM_PIPELINE_DISABLED');
 };
 
 test('stage timing API persists readable elapsed seconds inside the selected project state', async (context) => {
@@ -130,7 +121,7 @@ test('stage timing API persists readable elapsed seconds inside the selected pro
   assert.deepEqual(restored.body.data.stages, { analysis: 5673, 'world-overview': 473 });
 });
 
-test('a persisted ImageGen execution lease rejects task POST before task history is created', async (context) => {
+test('upstream task gate wins before active ImageGen admission and creates no task history', async (context) => {
   const softwareRoot = await makeRoot();
   context.after(() => rm(softwareRoot, { recursive: true, force: true }));
   const baseUrl = await startSoftwareServer(softwareRoot, context);
@@ -155,14 +146,14 @@ test('a persisted ImageGen execution lease rejects task POST before task history
     body: JSON.stringify({ action: 'run-full-pipeline' })
   });
   assert.equal(rejected.response.status, 409);
-  assert.equal(rejected.body.error.code, 'PROJECT_TASK_BUSY');
+  assert.equal(rejected.body.error.code, 'UPSTREAM_PIPELINE_DISABLED');
   const history = await jsonRequest(`${baseUrl}/api/projects/${project.projectId}/tasks`);
   assert.deepEqual(history.body.data.tasks, []);
 
   await releaseProjectExecutionLease(cacheDir, { executionId, owner: 'builtin-imagegen' });
 });
 
-test('software mode runs isolated projects from global scripts and leaves package sources unchanged', async (context) => {
+test('software mode keeps isolated projects and rejects upstream work without mutating project or package sources', async (context) => {
   const softwareRoot = await makeRoot();
   context.after(() => rm(softwareRoot, { recursive: true, force: true }));
   const sourceRoots = [path.join(engineRoot, 'assets'), path.join(engineRoot, 'scripts')];
@@ -178,57 +169,22 @@ test('software mode runs isolated projects from global scripts and leaves packag
   ]);
   assert.notEqual(alpha.projectId, beta.projectId);
   assert.equal(alpha.storageMode, 'isolated-project');
-  await Promise.all([
-    uploadText(baseUrl, alpha.projectId, '甲剧本.txt', '第一集 起点\n甲项目内容\n第二集 继续\n甲项目第二集\n'),
-    uploadText(baseUrl, beta.projectId, '乙剧本.txt', '第一集 起点\n乙项目独有内容\n')
-  ]);
-  const alphaTiming = await jsonRequest(`${baseUrl}/api/projects/${alpha.projectId}/stage-timings`, {
-    method: 'PUT',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ stages: { split: 1 } })
-  });
-  assert.equal(alphaTiming.response.status, 200);
-  const alphaCacheRoot = path.join(softwareRoot, 'workspace', 'projects', alpha.projectId, 'cache');
-  await Promise.all([
-    writeFile(path.join(alphaCacheRoot, '阶段用时.json.tmp-regression'), '{"temporary":true}\n', 'utf8'),
-    writeFile(path.join(alphaCacheRoot, '阶段用时.json.backup-regression'), '{"backup":true}\n', 'utf8')
-  ]);
-
-  const [alphaTask, betaTask] = await Promise.all([
-    runSplit(baseUrl, alpha.projectId),
-    runSplit(baseUrl, beta.projectId)
-  ]);
-  assert.equal(alphaTask.status, 'succeeded', alphaTask.log.text);
-  assert.equal(betaTask.status, 'succeeded', betaTask.log.text);
-  assert.equal(JSON.stringify(alphaTask).includes(engineRoot), false);
-  assert.equal(JSON.stringify(betaTask).includes(engineRoot), false);
-
   const projectsRoot = path.join(softwareRoot, 'workspace', 'projects');
   const alphaRoot = path.join(projectsRoot, alpha.projectId);
   const betaRoot = path.join(projectsRoot, beta.projectId);
-  const [alphaProgress, betaProgress, alphaManifest, betaManifest, alphaRun, betaRun] = await Promise.all([
-    readFile(path.join(alphaRoot, 'cache', 'screenplay', '元数据', '阅读进度.json'), 'utf8').then(JSON.parse),
-    readFile(path.join(betaRoot, 'cache', 'screenplay', '元数据', '阅读进度.json'), 'utf8').then(JSON.parse),
-    readFile(path.join(alphaRoot, 'cache', 'screenplay', '元数据', 'screenplay-manifest.json'), 'utf8').then(JSON.parse),
-    readFile(path.join(betaRoot, 'cache', 'screenplay', '元数据', 'screenplay-manifest.json'), 'utf8').then(JSON.parse),
-    readFile(path.join(alphaRoot, 'cache', 'asset-engine', 'state', 'run.json'), 'utf8').then(JSON.parse),
-    readFile(path.join(betaRoot, 'cache', 'asset-engine', 'state', 'run.json'), 'utf8').then(JSON.parse)
+  const projectsBefore = await Promise.all([alphaRoot, betaRoot].map(snapshotSourceTree));
+  await Promise.all([
+    rejectScreenplayUpload(baseUrl, alpha.projectId, '甲剧本.txt', '第一集 起点\n甲项目内容\n'),
+    rejectScreenplayUpload(baseUrl, beta.projectId, '乙剧本.txt', '第一集 起点\n乙项目内容\n'),
+    rejectUpstreamTask(baseUrl, alpha.projectId),
+    rejectUpstreamTask(baseUrl, beta.projectId, 'run-full-pipeline')
   ]);
-  assert.deepEqual(alphaProgress.discoveredEpisodes, [1, 2]);
-  assert.deepEqual(betaProgress.discoveredEpisodes, [1]);
-  assert.deepEqual(alphaManifest.sourceManifest, alphaProgress.sourceManifest);
-  assert.deepEqual(betaManifest.sourceManifest, betaProgress.sourceManifest);
-  assert.deepEqual(alphaRun.episodes.map(({ episode }) => episode), [1, 2]);
-  assert.deepEqual(betaRun.episodes.map(({ episode }) => episode), [1]);
-  assert.equal(alphaRun.sourceManifest[0].name, '甲剧本.txt');
-  assert.equal(betaRun.sourceManifest[0].name, '乙剧本.txt');
-  assert.notEqual(alphaRun.sourceSha256, betaRun.sourceSha256);
-  await Promise.all([alphaRoot, betaRoot].map((projectRoot) => (
-    lstat(path.join(projectRoot, 'cache', 'screenplay', '单集原文')).then(
-      () => assert.fail('新确定性编译器不得生成单集原文缓存'),
-      (error) => assert.equal(error?.code, 'ENOENT')
-    )
-  )));
+  const histories = await Promise.all([
+    jsonRequest(`${baseUrl}/api/projects/${alpha.projectId}/tasks`),
+    jsonRequest(`${baseUrl}/api/projects/${beta.projectId}/tasks`)
+  ]);
+  assert.deepEqual(histories.map((item) => item.body.data.tasks), [[], []]);
+  assert.deepEqual(await Promise.all([alphaRoot, betaRoot].map(snapshotSourceTree)), projectsBefore);
   for (const projectRoot of [alphaRoot, betaRoot]) {
     await Promise.all([
       stat(path.join(projectRoot, '剧本')).then((info) => assert.equal(info.isDirectory(), true)),
@@ -238,7 +194,10 @@ test('software mode runs isolated projects from global scripts and leaves packag
         assert.equal(error?.code, 'ENOENT');
         return null;
       }),
-      stat(path.join(projectRoot, 'assets')).then((info) => assert.equal(info.isDirectory(), true))
+      lstat(path.join(projectRoot, 'assets')).then(
+        () => assert.fail('1.3.0 当前项目不得物化实验流水线 assets'),
+        (error) => assert.equal(error?.code, 'ENOENT')
+      )
     ]);
   }
 
@@ -325,41 +284,16 @@ test('fixed project PATCH and DELETE routes rename and remove only the bound iso
   assert.deepEqual(listed.body.data.projects.map(({ projectId }) => projectId), [beta.projectId]);
 });
 
-test('project task history can be restored and deletion is accepted only after pause or completion', async (context) => {
+test('disabled screenplay and pipeline routes create no task history and leave the project deletable', async (context) => {
   const softwareRoot = await makeRoot();
   context.after(() => rm(softwareRoot, { recursive: true, force: true }));
   const baseUrl = await startSoftwareServer(softwareRoot, context);
   const project = await createProject(baseUrl, '运行中项目');
-  await uploadText(baseUrl, project.projectId, '运行中.txt', '第一集 开始\n任务内容\n');
-  const started = await jsonRequest(`${baseUrl}/api/projects/${project.projectId}/tasks`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ action: 'split' })
-  });
-  assert.equal(started.response.status, 202);
-
-  const uploadRejected = await jsonRequest(`${baseUrl}/api/projects/${project.projectId}/screenplay`, {
-    method: 'PUT',
-    headers: {
-      'content-type': 'text/plain; charset=utf-8',
-      'content-length': '7',
-      'x-ka-filename': encodeURIComponent('并发上传.txt')
-    },
-    body: Buffer.from('blocked')
-  });
-  assert.equal(uploadRejected.response.status, 409);
-  assert.equal(uploadRejected.body.error.code, 'PROJECT_TASK_BUSY');
-
-  const rejected = await jsonRequest(`${baseUrl}/api/projects/${project.projectId}`, { method: 'DELETE' });
-  assert.equal(rejected.response.status, 409);
-  assert.equal(rejected.body.error.code, 'PROJECT_TASK_BUSY');
-  const taskId = started.body.data.taskId;
+  await rejectScreenplayUpload(baseUrl, project.projectId, '运行中.txt', '第一集 开始\n任务内容\n');
+  await rejectUpstreamTask(baseUrl, project.projectId);
   const history = await jsonRequest(`${baseUrl}/api/projects/${project.projectId}/tasks`);
   assert.equal(history.response.status, 200);
-  assert.equal(history.body.data.tasks.some((task) => task.taskId === taskId), true);
-  const paused = await jsonRequest(`${baseUrl}/api/projects/${project.projectId}/tasks/${taskId}`, { method: 'DELETE' });
-  assert.equal(paused.response.status, 200);
-  assert.equal(['paused', 'succeeded'].includes(paused.body.data.status), true);
+  assert.deepEqual(history.body.data.tasks, []);
   const deleted = await jsonRequest(`${baseUrl}/api/projects/${project.projectId}`, { method: 'DELETE' });
   assert.equal(deleted.response.status, 200);
 });
@@ -395,7 +329,8 @@ test('software control API rejects arbitrary actions, path-like ids, unsupported
     headers: { 'content-type': 'application/octet-stream', 'content-length': '1', 'x-ka-filename': encodeURIComponent('../escape.exe') },
     body: Buffer.from('x')
   });
-  assert.equal(unsafeFile.response.status, 400);
+  assert.equal(unsafeFile.response.status, 409);
+  assert.equal(unsafeFile.body.error.code, 'UPSTREAM_PIPELINE_DISABLED');
   assert.equal(unsafeFile.body.ok, false);
   const traversal = await jsonRequest(`${baseUrl}/api/projects/%2e%2e/tasks/task-nope`);
   assert.notEqual(traversal.response.status, 200);

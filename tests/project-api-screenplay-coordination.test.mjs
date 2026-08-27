@@ -1,6 +1,20 @@
 import assert from 'node:assert/strict';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Readable } from 'node:stream';
 import test from 'node:test';
 
+import {
+  readPipelineLock,
+  readProjectExecutionLease
+} from '../engine/scripts/lib/pipeline_runtime.mjs';
+import { screenplayStoragePaths } from '../engine/scripts/lib/project-storage-layout.mjs';
+import { createExternalAssetRegistrationService } from '../src/server/external-asset-registration-service.mjs';
+import { createPipelineTaskRunner } from '../src/server/pipeline-task-runner.mjs';
+import { UPSTREAM_PIPELINE_ACTIONS } from '../src/server/pipeline-task/upstream-pipeline-gate.mjs';
+import { createProjectExecutionCoordinator } from '../src/server/project-execution-coordinator.mjs';
+import { ensureCurrentProjectLayoutV4 } from '../src/server/project-storage/current-project-layout.mjs';
 import { createProjectApiRouteHandler } from '../src/server/routes/api/project-api-routes.mjs';
 
 
@@ -22,11 +36,14 @@ class TestPipelineTaskRunnerError extends Error {
 }
 
 
-const makeHandler = ({ workspaceHttpError = (error) => error } = {}) => createProjectApiRouteHandler({
+const makeHandler = ({
+  workspaceHttpError = (error) => error,
+  decodeUploadFilename = () => 'episode.txt'
+} = {}) => createProjectApiRouteHandler({
   HttpError: TestHttpError,
   PipelineTaskRunnerError: TestPipelineTaskRunnerError,
   decodeOverwrite: () => false,
-  decodeUploadFilename: () => 'episode.txt',
+  decodeUploadFilename,
   exactRequestKeys(value, keys) {
     assert.deepEqual(Object.keys(value).sort(), [...keys].sort());
     return value;
@@ -92,10 +109,9 @@ test('builtin generation run routes expose one strict project-scoped command sur
 });
 
 
-test('screenplay upload runs inside the task runner project-idle guard', async () => {
+test('screenplay upload fails closed before readiness, coordination, or workspace mutation', async () => {
   const events = [];
   const request = { method: 'PUT' };
-  const response = {};
   const handler = makeHandler();
   const services = {
     ensureReady: async () => events.push('ready'),
@@ -119,24 +135,15 @@ test('screenplay upload runs inside the task runner project-idle guard', async (
     }
   };
 
-  await handler(request, response, '/api/projects/project-a/screenplay', services);
-
-  assert.deepEqual(events, [
-    'ready',
-    'resolved:project-a',
-    'guard-start:project-a',
-    'import:project-a',
-    'guard-end:project-a'
-  ]);
-  assert.equal(response.status, 201);
-  assert.deepEqual(response.body, {
-    ok: true,
-    data: { projectId: 'project-a', filename: 'episode.txt', size: 7 }
-  });
+  await assert.rejects(
+    handler(request, {}, '/api/projects/project-a/screenplay', services),
+    (error) => error.code === 'UPSTREAM_PIPELINE_DISABLED' && error.status === 409
+  );
+  assert.deepEqual(events, []);
 });
 
-test('external asset registration publishes a dedicated maintenance-operation label', async () => {
-  let observedMetadata;
+test('external asset registration uses its dedicated mutation admission', async () => {
+  const events = [];
   const request = { method: 'PUT' };
   const response = {};
   const handler = makeHandler();
@@ -144,49 +151,290 @@ test('external asset registration publishes a dedicated maintenance-operation la
     ensureReady: async () => undefined,
     projectIndex: { resolveProject: async () => undefined },
     taskRunner: {
-      async withProjectIdle(_projectId, operation, executionMetadata) {
-        observedMetadata = executionMetadata;
-        return operation();
+      async withExternalAssetRegistration(projectId, operation) {
+        events.push(`admit:${projectId}`);
+        const result = await operation();
+        events.push(`release:${projectId}`);
+        return result;
       }
     },
     externalAssetRegistrationService: {
-      registerWorkbook: async () => ({ assetCount: 1 })
+      registerWorkbook: async () => {
+        events.push('register');
+        return { assetCount: 1 };
+      }
     }
   };
 
   await handler(request, response, '/api/projects/project-a/asset-queue-registration', services);
 
-  assert.deepEqual(observedMetadata, {
-    action: 'register-external-asset-workbook',
-    label: '注册外部资产表'
-  });
+  assert.deepEqual(events, ['admit:project-a', 'register', 'release:project-a']);
   assert.equal(response.status, 201);
 });
 
-
-test('an active project task rejects screenplay upload before workspace mutation', async () => {
-  const busy = new TestPipelineTaskRunnerError('PROJECT_TASK_BUSY', 'project task is active');
-  let importCalls = 0;
-  const handler = makeHandler({
-    workspaceHttpError() {
-      assert.fail('task-runner errors must not be mapped as workspace errors');
+test('registration route commits through the runner and coordinator then releases every guard', async (context) => {
+  const root = await mkdtemp(join(tmpdir(), 'ka-registration-route-'));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  await ensureCurrentProjectLayoutV4(root);
+  const cacheDir = join(root, 'cache', 'screenplay');
+  const storage = screenplayStoragePaths(cacheDir);
+  const resolveProjectRoot = async () => root;
+  const coordinator = createProjectExecutionCoordinator({ resolveProjectRoot });
+  const runner = createPipelineTaskRunner({
+    resolveProjectRoot,
+    materializeProjectRuntime: async () => undefined,
+    withExternalAssetRegistrationExecution: coordinator.withExternalAssetRegistrationAdmission
+  });
+  const registeredAt = '2026-08-13T01:02:03.000Z';
+  const registration = {
+    version: 1,
+    source: 'external-workbook',
+    filename: 'production.xlsx',
+    sha256: 'a'.repeat(64),
+    registeredAt,
+    assetCount: 1,
+    assets: {
+      角色: [{
+        assetId: 'CHR-001-S07',
+        assetName: '林舟（常服）',
+        productionNotes: '银灰色常服',
+        rowNumber: 2
+      }]
+    }
+  };
+  const registrationService = createExternalAssetRegistrationService({
+    resolveProjectRoot,
+    materializeProjectRuntime: async () => undefined,
+    now: () => new Date(registeredAt),
+    parseWorkbook: async ({ filename }) => {
+      assert.equal(filename, 'production.xlsx');
+      return registration;
     }
   });
+  const request = Readable.from([Buffer.from('xlsx-fixture')]);
+  request.method = 'PUT';
+  const response = {};
+
+  await makeHandler({ decodeUploadFilename: () => 'production.xlsx' })(
+    request,
+    response,
+    '/api/projects/project-a/asset-queue-registration',
+    {
+      ensureReady: async () => undefined,
+      projectIndex: { resolveProject: async () => ({ rootPath: root }) },
+      taskRunner: runner,
+      externalAssetRegistrationService: registrationService
+    }
+  );
+
+  assert.equal(response.status, 201);
+  assert.equal(response.body.data.registration.assetCount, 1);
+  assert.deepEqual(JSON.parse(await readFile(storage.externalAssetRegistration, 'utf8')), registration);
+  const queue = JSON.parse(await readFile(storage.imageQueue, 'utf8'));
+  assert.equal(queue.registrationPendingBuild, true);
+  assert.equal(queue.assetRegistration.sha256, registration.sha256);
+  assert.deepEqual(runner.listTasks({ projectId: 'project-a' }), []);
+  assert.equal(await readPipelineLock(storage.operationLock), null);
+  assert.equal(await readProjectExecutionLease(cacheDir), null);
+});
+
+test('task route rejects upstream actions before acquiring a lease or starting a task', async () => {
+  let leaseCalls = 0;
+  let startCalls = 0;
+  const handler = makeHandler();
   const services = {
     ensureReady: async () => undefined,
     projectIndex: { resolveProject: async () => undefined },
-    taskRunner: { withProjectIdle: async () => { throw busy; } },
-    softwareWorkspace: {
-      async importScreenplay() {
-        importCalls += 1;
-        return { projectId: 'project-a', filename: 'episode.txt', size: 7 };
-      }
+    softwareWorkspace: {},
+    taskRunner: {
+      startTask() { startCalls += 1; }
+    },
+    projectExecutionCoordinator: {
+      async acquirePipelineTask() { leaseCalls += 1; }
     }
   };
 
   await assert.rejects(
-    handler({ method: 'PUT' }, {}, '/api/projects/project-a/screenplay', services),
-    (error) => error === busy
+    handler({
+      method: 'POST',
+      body: {
+        action: 'run-full-pipeline', workbookEpisodeStart: null,
+        workbookEpisodeEnd: null, workbookAssetTypes: []
+      }
+    }, {}, '/api/projects/project-a/tasks', services),
+    (error) => error.code === 'UPSTREAM_PIPELINE_DISABLED' && error.status === 409
   );
-  assert.equal(importCalls, 0);
+  assert.equal(leaseCalls, 0);
+  assert.equal(startCalls, 0);
+});
+
+test('task route keeps formal downstream queue and classification actions enabled', async () => {
+  const calls = [];
+  const handler = makeHandler();
+  for (const action of ['build-builtin-queue', 'classify-prompt-branches']) {
+    const response = {};
+    const services = {
+      ensureReady: async () => undefined,
+      projectIndex: { resolveProject: async () => undefined },
+      softwareWorkspace: {},
+      projectExecutionCoordinator: {
+        async acquirePipelineTask(input) {
+          calls.push(['lease', input]);
+          return { owner: 'pipeline', executionId: `execution-${'6'.repeat(32)}` };
+        }
+      },
+      taskRunner: {
+        startTask(input, options) {
+          calls.push(['start', input, options]);
+          return { taskId: `task-${action}`, projectId: input.projectId, action };
+        }
+      }
+    };
+    await handler({
+      method: 'POST',
+      body: {
+        action, workbookEpisodeStart: null, workbookEpisodeEnd: null, workbookAssetTypes: []
+      }
+    }, response, '/api/projects/project-a/tasks', services);
+    assert.equal(response.status, 202);
+    assert.equal(response.body.data.action, action);
+  }
+  assert.deepEqual(calls.map(([kind, input]) => [kind, input.action]), [
+    ['lease', 'build-builtin-queue'],
+    ['start', 'build-builtin-queue'],
+    ['lease', 'classify-prompt-branches'],
+    ['start', 'classify-prompt-branches']
+  ]);
+});
+
+test('runner defense rejects upstream actions before state allocation or runtime work', () => {
+  let rootCalls = 0;
+  let materializeCalls = 0;
+  let spawnCalls = 0;
+  const runner = createPipelineTaskRunner({
+    resolveProjectRoot: async () => { rootCalls += 1; return 'unused'; },
+    materializeProjectRuntime: async () => { materializeCalls += 1; },
+    spawnImpl: () => { spawnCalls += 1; }
+  });
+
+  for (const action of UPSTREAM_PIPELINE_ACTIONS) {
+    const input = action === 'build-scoped-workbook'
+      ? {
+          projectId: 'project-a', action,
+          workbookEpisodeStart: 1, workbookEpisodeEnd: 1, workbookAssetTypes: ['characters']
+        }
+      : { projectId: 'project-a', action };
+    assert.throws(
+      () => runner.startTask(input),
+      (error) => error.code === 'UPSTREAM_PIPELINE_DISABLED' && error.status === 409,
+      action
+    );
+  }
+  assert.deepEqual(runner.listTasks({ projectId: 'project-a' }), []);
+  assert.deepEqual({ rootCalls, materializeCalls, spawnCalls }, {
+    rootCalls: 0, materializeCalls: 0, spawnCalls: 0
+  });
+});
+
+test('runner registration admission shares the project-local exclusive gate', async () => {
+  let releaseRegistration;
+  const registrationBlocked = new Promise((resolvePromise) => {
+    releaseRegistration = resolvePromise;
+  });
+  const runner = createPipelineTaskRunner({
+    resolveProjectRoot: async () => 'unused',
+    materializeProjectRuntime: async () => {},
+    spawnImpl: () => assert.fail('the local admission must reject before spawn')
+  });
+  const registration = runner.withExternalAssetRegistration('project-a', async () => {
+    await registrationBlocked;
+    return 'registered';
+  });
+
+  assert.throws(
+    () => runner.startTask({ projectId: 'project-a', action: 'build-builtin-queue' }),
+    (error) => error.code === 'PROJECT_TASK_BUSY' && error.status === 409
+  );
+  await assert.rejects(
+    runner.withProjectIdle('project-a', async () => {}),
+    (error) => error.code === 'PROJECT_TASK_BUSY' && error.status === 409
+  );
+  releaseRegistration();
+  assert.equal(await registration, 'registered');
+});
+
+test('registration admission blocks both active and pending batch preset writes', async () => {
+  let enterRegistration;
+  let releaseRegistration;
+  const entered = new Promise((resolvePromise) => { enterRegistration = resolvePromise; });
+  const blocked = new Promise((resolvePromise) => { releaseRegistration = resolvePromise; });
+  const runner = createPipelineTaskRunner({
+    resolveProjectRoot: async () => 'unused',
+    materializeProjectRuntime: async () => {},
+    withProjectExecution: async () => assert.fail(
+      'batch preset mutation must not acquire a coordinator execution lease'
+    )
+  });
+  const registration = runner.withExternalAssetRegistration('project-a', async () => {
+    enterRegistration();
+    await blocked;
+  });
+  await entered;
+  assert.equal(runner.hasActiveTask('project-a'), true);
+
+  let saveCalls = 0;
+  const services = {
+    taskRunner: runner,
+    builtinBatchService: {
+      async savePreset() {
+        saveCalls += 1;
+        return { saved: true };
+      }
+    }
+  };
+  const handler = makeHandler();
+  for (const pathname of [
+    '/api/projects/project-a/builtin-batch',
+    '/api/projects/project-a/builtin-batch/pending'
+  ]) {
+    await assert.rejects(
+      handler({ method: 'POST', body: {} }, {}, pathname, services),
+      (error) => error.code === 'PROJECT_TASK_BUSY' && error.status === 409,
+      pathname
+    );
+  }
+  assert.equal(saveCalls, 0);
+
+  releaseRegistration();
+  await registration;
+  assert.equal(runner.hasActiveTask('project-a'), false);
+
+  let enterSave;
+  let releaseSave;
+  const saveEntered = new Promise((resolvePromise) => { enterSave = resolvePromise; });
+  const saveBlocked = new Promise((resolvePromise) => { releaseSave = resolvePromise; });
+  services.builtinBatchService.savePreset = async () => {
+    saveCalls += 1;
+    enterSave();
+    await saveBlocked;
+    return { saved: true };
+  };
+  const response = {};
+  const saving = handler(
+    { method: 'POST', body: {} },
+    response,
+    '/api/projects/project-a/builtin-batch',
+    services
+  );
+  await saveEntered;
+  assert.equal(runner.hasActiveTask('project-a'), true);
+  await assert.rejects(
+    runner.withExternalAssetRegistration('project-a', async () => {}),
+    (error) => error.code === 'PROJECT_TASK_BUSY' && error.status === 409
+  );
+  releaseSave();
+  await saving;
+  assert.equal(response.status, 200);
+  assert.equal(saveCalls, 1);
+  assert.equal(runner.hasActiveTask('project-a'), false);
 });

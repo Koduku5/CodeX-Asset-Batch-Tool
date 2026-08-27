@@ -7,13 +7,16 @@ import test from 'node:test';
 import {
   acquirePipelineLock,
   acquireProjectExecutionLease,
+  readPipelineLock,
   readProjectExecutionLease,
-  releasePipelineLock
+  releasePipelineLock,
+  releaseProjectExecutionLease
 } from '../engine/scripts/lib/pipeline_runtime.mjs';
 import { PipelineTransactionProtocolError } from '../engine/scripts/lib/pipeline-runtime/transaction-protocol.mjs';
 import { screenplayStoragePaths } from '../engine/scripts/lib/project-storage-layout.mjs';
 import { createProjectExecutionCoordinator } from '../src/server/project-execution-coordinator.mjs';
 import { ensureCurrentProjectLayoutV4 } from '../src/server/project-storage/current-project-layout.mjs';
+import { getSnapshot } from '../src/server/workbench-snapshot.mjs';
 
 const json = (value) => `${JSON.stringify(value, null, 2)}\n`;
 const makeFixture = async (context, options = {}) => {
@@ -125,6 +128,175 @@ test('both Gallery ImageGen lanes coexist only with the ordinary builtin ImageGe
       (error) => error.code === 'PROJECT_TASK_BUSY' && error.status === 409
     );
   });
+});
+
+test('external asset registration uses an exclusive mutation guard without publishing an execution lease', async (context) => {
+  const { root, cacheDir, coordinator } = await makeFixture(context);
+  const operationLockPath = screenplayStoragePaths(cacheDir).operationLock;
+  let invoked = 0;
+
+  await coordinator.withExternalAssetRegistrationAdmission('project-a', async () => {
+    invoked += 1;
+    assert.equal(await readProjectExecutionLease(cacheDir), null);
+    const guard = await readPipelineLock(operationLockPath);
+    assert.equal(guard.kind, 'external_asset_registration');
+    assert.equal(guard.key, 'project-a');
+
+    const snapshot = await getSnapshot(root);
+    assert.equal(snapshot.pipeline.currentTask, null);
+    assert.equal(snapshot.pipeline.execution.liveness, 'stopped');
+    assert.equal(snapshot.pipeline.execution.owner, null);
+
+    await assert.rejects(
+      coordinator.acquirePipelineTask({ projectId: 'project-a', action: 'build-builtin-queue' }),
+      (error) => error.code === 'PROJECT_TASK_BUSY' && error.status === 409
+    );
+    assert.equal(await readProjectExecutionLease(cacheDir), null);
+    await assert.rejects(
+      coordinator.beginBuiltinImagegen({
+        projectId: 'project-a', executionId: `execution-${'8'.repeat(32)}`
+      }),
+      (error) => error.code === 'PROJECT_TASK_BUSY' && error.status === 409
+    );
+    assert.equal(await readProjectExecutionLease(cacheDir), null);
+    await assert.rejects(
+      coordinator.withProjectDeletion('project-a', async () => {}),
+      (error) => error.code === 'PROJECT_TASK_BUSY' && error.status === 409
+    );
+  });
+
+  assert.equal(invoked, 1);
+  assert.equal(await readPipelineLock(operationLockPath), null);
+  assert.equal(await readProjectExecutionLease(cacheDir), null);
+});
+
+test('external asset registration rejects every live ImageGen execution before mutation', async (context) => {
+  const { cacheDir, coordinator } = await makeFixture(context);
+  const imagegen = await coordinator.beginBuiltinImagegen({
+    projectId: 'project-a', executionId: `execution-${'7'.repeat(32)}`
+  });
+  let mutationCalls = 0;
+  await assert.rejects(
+    coordinator.withExternalAssetRegistrationAdmission('project-a', async () => {
+      mutationCalls += 1;
+    }),
+    (error) => error.code === 'PROJECT_TASK_BUSY' && error.status === 409
+  );
+  assert.equal(mutationCalls, 0);
+  assert.equal((await readProjectExecutionLease(cacheDir)).owner, 'builtin-imagegen');
+  await coordinator.release(imagegen);
+});
+
+test('registration completion hands off immediately to a losing execution-claim race', async (context) => {
+  const { cacheDir, coordinator } = await makeFixture(context);
+  const operationLockPath = screenplayStoragePaths(cacheDir).operationLock;
+  let raceLease;
+
+  await coordinator.withExternalAssetRegistrationAdmission('project-a', async () => {
+    const executionId = `execution-${'5'.repeat(32)}`;
+    raceLease = await acquireProjectExecutionLease(cacheDir, {
+      executionId,
+      owner: 'pipeline',
+      state: 'queued',
+      phase: 'excel',
+      label: 'racing claim',
+      action: 'build-builtin-queue'
+    });
+  });
+
+  assert.equal(await readPipelineLock(operationLockPath), null);
+  assert.equal((await readProjectExecutionLease(cacheDir)).executionId, raceLease.executionId);
+  await releaseProjectExecutionLease(cacheDir, {
+    executionId: raceLease.executionId,
+    owner: raceLease.owner,
+    token: raceLease.token
+  });
+  assert.equal(await readProjectExecutionLease(cacheDir), null);
+});
+
+test('external registration recovers an expired execution lease before acquiring its guard', async (context) => {
+  const { cacheDir, coordinator } = await makeFixture(context);
+  await acquireProjectExecutionLease(cacheDir, {
+    executionId: `execution-${'6'.repeat(32)}`,
+    owner: 'builtin-imagegen',
+    state: 'prepared',
+    phase: 'generation',
+    label: 'expired registration blocker',
+    startedAt: '2026-08-10T00:00:00.000Z',
+    expiresAt: '2026-08-10T00:05:00.000Z'
+  });
+  let mutationCalls = 0;
+
+  await coordinator.withExternalAssetRegistrationAdmission('project-a', async () => {
+    mutationCalls += 1;
+    assert.equal(await readProjectExecutionLease(cacheDir), null);
+  });
+
+  assert.equal(mutationCalls, 1);
+  assert.equal(await readProjectExecutionLease(cacheDir), null);
+  assert.equal(await readPipelineLock(screenplayStoragePaths(cacheDir).operationLock), null);
+});
+
+test('external registration preserves an expired lease while bound inner work remains active', async (context) => {
+  const { cacheDir, coordinator } = await makeFixture(context);
+  const executionId = `execution-${'4'.repeat(32)}`;
+  const lease = await acquireProjectExecutionLease(cacheDir, {
+    executionId,
+    owner: 'builtin-imagegen',
+    state: 'prepared',
+    phase: 'generation',
+    label: 'expired lease with durable work',
+    startedAt: '2026-08-10T00:00:00.000Z',
+    expiresAt: '2026-08-10T00:05:00.000Z'
+  });
+  const pipelineLockPath = screenplayStoragePaths(cacheDir).pipelineLock;
+  const inner = await acquirePipelineLock(pipelineLockPath, {
+    kind: 'image_generation',
+    key: '角色:CHR-001-S07',
+    leaseMode: 'durable',
+    executionId
+  });
+  let mutationCalls = 0;
+
+  await assert.rejects(
+    coordinator.withExternalAssetRegistrationAdmission('project-a', async () => {
+      mutationCalls += 1;
+    }),
+    (error) => error.code === 'PROJECT_TASK_BUSY' && error.status === 409
+  );
+
+  assert.equal(mutationCalls, 0);
+  assert.equal((await readProjectExecutionLease(cacheDir)).executionId, executionId);
+  assert.equal((await readPipelineLock(pipelineLockPath)).token, inner.token);
+  await releasePipelineLock(pipelineLockPath, { token: inner.token, executionId });
+  await releaseProjectExecutionLease(cacheDir, {
+    executionId,
+    owner: lease.owner,
+    token: lease.token
+  });
+});
+
+test('external registration recovers a pending transaction before acquiring its guard', async (context) => {
+  let recovered = false;
+  const fixture = await makeFixture(context, {
+    recoverTransaction: async (cacheDir) => {
+      recovered = true;
+      await rm(screenplayStoragePaths(cacheDir).transactionJournal, { force: true });
+    }
+  });
+  const storage = screenplayStoragePaths(fixture.cacheDir);
+  await writeFile(storage.transactionJournal, json({ sentinel: 'recoverable' }), 'utf8');
+  let mutationCalls = 0;
+
+  await fixture.coordinator.withExternalAssetRegistrationAdmission('project-a', async () => {
+    mutationCalls += 1;
+    assert.equal(recovered, true);
+    assert.equal((await readPipelineLock(storage.operationLock)).kind,
+      'external_asset_registration');
+  });
+
+  assert.equal(mutationCalls, 1);
+  assert.equal(await readPipelineLock(storage.operationLock), null);
 });
 
 test('an expired prepared handoff is recoverable only when no inner state is active', async (context) => {

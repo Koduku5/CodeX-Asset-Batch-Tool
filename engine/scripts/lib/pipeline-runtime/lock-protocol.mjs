@@ -283,9 +283,34 @@ const acquirePipelineLockUncoordinated = async (
   throw makeLockError(await readPipelineLock(lockPath));
 };
 
-const releasePipelineLockUncoordinated = async (lockPath, expected) => {
+const completedAdmissionHandoffAllowed = (lockPath, lock, expected, error, options) => {
+  const { storage } = lockLayout(lockPath);
+  const execution = error?.lock;
+  return options?.allowCompletedAdmissionHandoff === true
+    && samePath(lockPath, storage.operationLock)
+    && lock?.kind === "external_asset_registration"
+    && !lock?.executionId
+    && expected?.kind === lock.kind
+    && expected?.key === lock.key
+    && error?.code === "PIPELINE_LOCKED"
+    && execution?.protocolVersion === PIPELINE_LOCK_PROTOCOL_VERSION
+    && execution?.kind === "project_execution"
+    && execution?.executionVersion === 1
+    && EXECUTION_ID.test(execution?.executionId ?? "")
+    && execution?.key === execution.executionId;
+};
+
+const releasePipelineLockUncoordinated = async (lockPath, expected, options = {}) => {
   const lock = await requirePipelineLock(lockPath, expected);
-  await bindProjectExecution(lockPath, expected, lock);
+  try {
+    await bindProjectExecution(lockPath, expected, lock);
+  } catch (error) {
+    // An execution claim that lost the registration race may briefly publish
+    // its lease. Once registration has fully settled, deleting its unbound
+    // admission guard atomically hands the now-consistent project to that
+    // claim; no provider or project mutation overlaps this handoff.
+    if (!completedAdmissionHandoffAllowed(lockPath, lock, expected, error, options)) throw error;
+  }
   if (!cleanText(lock.token)) throw new Error("流水线锁缺少释放令牌，禁止自动删除");
   await fs.unlink(lockPath);
 };
@@ -377,6 +402,8 @@ export const requirePipelineLock = async (lockPath, expected) => {
   return lock;
 };
 
-export const releasePipelineLock = async (lockPath, expected) => {
-  return withLockMutation(lockPath, () => releasePipelineLockUncoordinated(lockPath, expected));
+export const releasePipelineLock = async (lockPath, expected, options) => {
+  return withLockMutation(lockPath, () => releasePipelineLockUncoordinated(
+    lockPath, expected, options
+  ));
 };

@@ -194,6 +194,7 @@ export const createServerServices = (options = {}) => {
     withProjectExecution: projectExecutionCoordinator.withProjectExecution,
     withProjectDeletionExecution: projectExecutionCoordinator.withProjectDeletion,
     withApiBatchExecution: projectExecutionCoordinator.withApiBatchExecution,
+    withExternalAssetRegistrationExecution: projectExecutionCoordinator.withExternalAssetRegistrationAdmission,
     ...(codexRuntimeConfigStore ? { readRuntimeConfig: codexRuntimeConfigStore.get } : {})
   }) : null;
   const codexStatusService = requireStatusContract(

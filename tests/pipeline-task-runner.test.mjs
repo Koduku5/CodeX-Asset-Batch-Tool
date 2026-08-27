@@ -26,6 +26,10 @@ const createPipelineTaskRunner = (options) => {
   const materialize = options?.materializeProjectRuntime;
   return createBasePipelineTaskRunner({
     readRuntimeConfig: async () => TEST_RUNTIME_CONFIG,
+    // Keep exercising the dormant upstream implementation in this focused
+    // module suite. Production callers do not inject this capability and are
+    // fail-closed by the 1.3.0 upstream gate.
+    assertTaskActionEnabled: () => {},
     ...options,
     ...(typeof materialize === 'function' ? {
       materializeProjectRuntime: async (input) => {

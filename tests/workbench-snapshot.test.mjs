@@ -6,9 +6,12 @@ import path from 'node:path';
 import test from 'node:test';
 
 import {
+  acquirePipelineLock,
   acquireProjectExecutionLease,
+  releasePipelineLock,
   releaseProjectExecutionLease
 } from '../engine/scripts/lib/pipeline_runtime.mjs';
+import { screenplayStoragePaths } from '../engine/scripts/lib/project-storage-layout.mjs';
 import { createWorkbookScopeReceipt } from '../engine/scripts/lib/workbook/scope-receipt.mjs';
 import { createWorkbenchSnapshotReader, getSnapshot, WORKBENCH_SNAPSHOT_SCHEMA_VERSION } from '../src/server/workbench-snapshot.mjs';
 import { validateWorkbenchSnapshot } from '../src/ui/services/project-workspace.mjs';
@@ -853,6 +856,26 @@ test('server operation execution exposes no pipeline stage or execution id', asy
   assert.equal(snapshot.pipeline.currentTask.taskId, 'execution:server-operation:operation');
   assert.equal(snapshot.pipeline.currentTask.scope, 'operation');
   assert.equal(JSON.stringify(snapshot).includes(lease.executionId), false);
+});
+
+test('external registration mutation admission never appears as a pipeline current task', async (context) => {
+  const root = await makeRoot(); context.after(() => rm(root, { recursive: true, force: true }));
+  await mkdirs(root);
+  const cacheDir = path.join(root, 'cache');
+  const operationLockPath = screenplayStoragePaths(cacheDir).operationLock;
+  const guard = await acquirePipelineLock(operationLockPath, {
+    kind: 'external_asset_registration',
+    key: 'project-a',
+    leaseMode: 'transient'
+  });
+  context.after(() => releasePipelineLock(operationLockPath, { token: guard.token }).catch(() => {}));
+
+  const snapshot = await getSnapshot(root);
+  assert.equal(snapshot.pipeline.currentTask, null);
+  assert.deepEqual(snapshot.pipeline.execution, {
+    liveness: 'stopped', resumable: false, owner: null, stageId: null, taskId: null, startedAt: null
+  });
+  assert.equal(JSON.stringify(snapshot).includes('external_asset_registration'), false);
 });
 
 test('only a full receipt matching the workbook SHA completes the Excel stage', async (context) => {

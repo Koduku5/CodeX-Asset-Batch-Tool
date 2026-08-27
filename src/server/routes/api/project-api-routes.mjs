@@ -1,3 +1,8 @@
+import {
+  assertUpstreamPipelineActionEnabled,
+  upstreamPipelineDisabledError
+} from '../../pipeline-task/upstream-pipeline-gate.mjs';
+
 export const isProjectApiPath = (pathname) => pathname.startsWith('/api/projects/');
 
 export const createProjectApiRouteHandler = (context) => {
@@ -6,7 +11,6 @@ export const createProjectApiRouteHandler = (context) => {
     MAX_BATCH_BODY_BYTES,
     PendingAssetServiceError,
     PipelineTaskRunnerError,
-    decodeOverwrite,
     decodeUploadFilename,
     exactRequestKeys,
     readJsonBody,
@@ -16,18 +20,29 @@ export const createProjectApiRouteHandler = (context) => {
     sendJson,
     serviceHttpError,
     validateExternalAssetWorkbookUploadLength,
-    validateReferenceUploadLength,
-    validateUploadLength,
-    workspaceHttpError
+    validateReferenceUploadLength
   } = context;
 
   return async (request, response, pathname, services) => {
     const withProjectIdle = (projectId, operation, executionMetadata) => services.taskRunner?.withProjectIdle
       ? services.taskRunner.withProjectIdle(projectId, operation, executionMetadata)
       : operation();
+    const withBatchConfigurationMutation = (projectId, operation) => {
+      if (!services.taskRunner?.withBatchConfigurationMutation) {
+        throw new HttpError(
+          503,
+          'PROJECT_EXECUTION_UNAVAILABLE',
+          '项目批次配置协调器尚未启用'
+        );
+      }
+      return services.taskRunner.withBatchConfigurationMutation(projectId, operation);
+    };
     const externalAssetRegistrationMatch = pathname.match(/^\/api\/projects\/([^/]+)\/asset-queue-registration$/u);
     if (externalAssetRegistrationMatch) {
       if (!services.externalAssetRegistrationService) throw new HttpError(404, 'NOT_FOUND', '未知 API 端点');
+      if (!services.taskRunner?.withExternalAssetRegistration) {
+        throw new HttpError(503, 'PROJECT_EXECUTION_UNAVAILABLE', '项目执行协调器尚未启用');
+      }
       requireMethod(request, 'PUT');
       validateExternalAssetWorkbookUploadLength(request);
       const projectId = externalAssetRegistrationMatch[1];
@@ -35,14 +50,13 @@ export const createProjectApiRouteHandler = (context) => {
       await services.projectIndex.resolveProject(projectId);
       let result;
       try {
-        result = await withProjectIdle(
+        result = await services.taskRunner.withExternalAssetRegistration(
           projectId,
           () => services.externalAssetRegistrationService.registerWorkbook({
             projectId,
             filename: decodeUploadFilename(request),
             stream: request
-          }),
-          { action: 'register-external-asset-workbook', label: '注册外部资产表' }
+          })
         );
       } catch (error) {
         if (typeof PipelineTaskRunnerError === 'function' && error instanceof PipelineTaskRunnerError) throw error;
@@ -62,6 +76,7 @@ export const createProjectApiRouteHandler = (context) => {
           referenceId: referenceContentMatch[2]
         });
       } catch (error) {
+        if (typeof PipelineTaskRunnerError === 'function' && error instanceof PipelineTaskRunnerError) throw error;
         throw serviceHttpError(error);
       }
       response.writeHead(200, {
@@ -133,14 +148,19 @@ export const createProjectApiRouteHandler = (context) => {
     if (pendingBuiltinBatchMatch) {
       if (!services.builtinBatchService) throw new HttpError(404, 'NOT_FOUND', '未知 API 端点');
       requireMethod(request, 'POST');
+      const projectId = pendingBuiltinBatchMatch[1];
       let preset;
       try {
-        preset = await services.builtinBatchService.savePreset({
-          projectId: pendingBuiltinBatchMatch[1],
-          configuration: await readJsonBody(request, MAX_BATCH_BODY_BYTES),
-          activation: 'pending'
-        });
+        const configuration = await readJsonBody(request, MAX_BATCH_BODY_BYTES);
+        preset = await withBatchConfigurationMutation(projectId, () => (
+          services.builtinBatchService.savePreset({
+            projectId,
+            configuration,
+            activation: 'pending'
+          })
+        ));
       } catch (error) {
+        if (typeof PipelineTaskRunnerError === 'function' && error instanceof PipelineTaskRunnerError) throw error;
         throw serviceHttpError(error);
       }
       sendJson(response, 200, { ok: true, data: preset });
@@ -164,18 +184,14 @@ export const createProjectApiRouteHandler = (context) => {
       let preset;
       try {
         const configuration = await readJsonBody(request, MAX_BATCH_BODY_BYTES);
-        if (services.taskRunner?.hasActiveTask(projectId)) {
-          throw new PipelineTaskRunnerError(
-            'PROJECT_TASK_BUSY',
-            '该项目已有后台任务正在运行，暂时不能覆盖批次配置',
-            { status: 409 }
-          );
-        }
         // The running ImageGen workers consume the immutable queue snapshot,
         // not this preset file. Allowing a new preset to be saved while those
         // workers drain is what lets one reclassification intent safely replace
         // the old queue without renderer-owned waiting.
-        preset = await services.builtinBatchService.savePreset({ projectId, configuration });
+        preset = await withBatchConfigurationMutation(
+          projectId,
+          () => services.builtinBatchService.savePreset({ projectId, configuration })
+        );
       } catch (error) {
         if (typeof PipelineTaskRunnerError === 'function' && error instanceof PipelineTaskRunnerError) throw error;
         throw serviceHttpError(error);
@@ -323,45 +339,17 @@ export const createProjectApiRouteHandler = (context) => {
     }
     const projectControlMatch = pathname.match(/^\/api\/projects\/([^/]+)\/(screenplay|tasks)(?:\/([^/]+))?$/u);
     if (projectControlMatch) {
-      if (!services.softwareWorkspace || !services.taskRunner) {
-        throw new HttpError(404, 'NOT_FOUND', '未知 API 端点');
-      }
       const [, projectId, resource, resourceId] = projectControlMatch;
-      await services.ensureReady();
-      await services.projectIndex.resolveProject(projectId);
       if (resource === 'screenplay') {
         if (resourceId !== undefined) throw new HttpError(404, 'NOT_FOUND', '未知 API 端点');
         requireMethod(request, 'PUT');
-        validateUploadLength(request);
-        const filename = decodeUploadFilename(request);
-        const overwrite = decodeOverwrite(request);
-        let imported;
-        try {
-          imported = await services.taskRunner.withProjectIdle(
-            projectId,
-            () => services.softwareWorkspace.importScreenplay(projectId, {
-              filename,
-              stream: request,
-              overwrite
-            })
-          );
-        } catch (error) {
-          if (error instanceof PipelineTaskRunnerError) throw error;
-          throw workspaceHttpError(error);
-        }
-        if (imported.size <= 0) {
-          throw new HttpError(400, 'EMPTY_SCREENPLAY', '剧本文件不能为空');
-        }
-        sendJson(response, 201, {
-          ok: true,
-          data: {
-            projectId: imported.projectId,
-            filename: imported.filename,
-            size: imported.size
-          }
-        });
-        return;
+        throw upstreamPipelineDisabledError(PipelineTaskRunnerError);
       }
+      if (!services.softwareWorkspace || !services.taskRunner) {
+        throw new HttpError(404, 'NOT_FOUND', '未知 API 端点');
+      }
+      await services.ensureReady();
+      await services.projectIndex.resolveProject(projectId);
       if (resourceId === undefined) {
         requireMethod(request, 'GET', 'POST');
         if (request.method === 'GET') {
@@ -375,6 +363,7 @@ export const createProjectApiRouteHandler = (context) => {
         const input = exactRequestKeys(await readJsonBody(request), [
           'action', 'workbookEpisodeStart', 'workbookEpisodeEnd', 'workbookAssetTypes'
         ], '启动任务请求');
+        assertUpstreamPipelineActionEnabled(input.action, PipelineTaskRunnerError);
         let task;
         let executionLease = null;
         try {

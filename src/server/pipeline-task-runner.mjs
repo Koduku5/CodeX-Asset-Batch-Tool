@@ -45,6 +45,7 @@ import {
   terminateProcessTree as defaultTerminateProcessTree,
   waitForProcessTreeTermination
 } from './pipeline-task/process-tree.mjs';
+import { assertUpstreamPipelineActionEnabled } from './pipeline-task/upstream-pipeline-gate.mjs';
 
 export { DEFAULT_SOFTWARE_SKILLS_REGISTRY_PATH, PIPELINE_TASK_ACTIONS };
 export { PipelineTaskRunnerError } from './pipeline-task/contracts.mjs';
@@ -68,7 +69,9 @@ export function createPipelineTaskRunner({
   renewProjectExecution = async (context) => context,
   withProjectExecution = async (_projectId, operation) => operation(),
   withProjectDeletionExecution = async (_projectId, operation) => operation(),
-  withApiBatchExecution = async (_projectId, _apiBatchOperation, operation) => operation()
+  withApiBatchExecution = async (_projectId, _apiBatchOperation, operation) => operation(),
+  withExternalAssetRegistrationExecution = async (_projectId, operation) => operation(),
+  assertTaskActionEnabled = assertUpstreamPipelineActionEnabled
 } = {}) {
   if (typeof resolveProjectRoot !== 'function') throw new TypeError('resolveProjectRoot must be a function');
   if (typeof materializeProjectRuntime !== 'function') throw new TypeError('materializeProjectRuntime must be a function');
@@ -79,8 +82,12 @@ export function createPipelineTaskRunner({
   if (typeof releaseProjectExecution !== 'function' || typeof renewProjectExecution !== 'function'
     || typeof withProjectExecution !== 'function'
     || typeof withProjectDeletionExecution !== 'function'
-    || typeof withApiBatchExecution !== 'function') {
+    || typeof withApiBatchExecution !== 'function'
+    || typeof withExternalAssetRegistrationExecution !== 'function') {
     throw new TypeError('project execution coordination functions must be functions');
+  }
+  if (typeof assertTaskActionEnabled !== 'function') {
+    throw new TypeError('assertTaskActionEnabled must be a function');
   }
   if (typeof now !== 'function' || typeof createTaskId !== 'function') throw new TypeError('clock and task id factory must be functions');
   const configuredSoftwareSkillsRegistryPath = normalizeSoftwareSkillsRegistryPath(
@@ -363,6 +370,7 @@ export function createPipelineTaskRunner({
     const {
       projectId, action, workbookEpisodeStart, workbookEpisodeEnd, workbookAssetTypes
     } = assertStartInput(input);
+    assertTaskActionEnabled(action);
     if (shuttingDown) {
       throw new PipelineTaskRunnerError('TASK_RUNNER_STOPPING', '软件正在退出，不能启动新任务', { status: 503 });
     }
@@ -464,7 +472,10 @@ export function createPipelineTaskRunner({
     }
   };
 
-  const hasActiveTask = (projectId) => activeByProject.has(assertProjectId(projectId));
+  const hasActiveTask = (projectId) => {
+    const selectedProjectId = assertProjectId(projectId);
+    return activeByProject.has(selectedProjectId) || projectOperationLocks.has(selectedProjectId);
+  };
 
   const withProjectGate = async (projectId, operation, execute, executionMetadata) => {
     const selectedProjectId = assertProjectId(projectId);
@@ -492,9 +503,18 @@ export function createPipelineTaskRunner({
       selectedProjectId, apiBatchOperation, selectedOperation
     )
   );
+  const withExternalAssetRegistration = (projectId, operation) => withProjectGate(
+    projectId, operation, withExternalAssetRegistrationExecution
+  );
+  const withBatchConfigurationMutation = (projectId, operation) => withProjectGate(
+    projectId,
+    operation,
+    async (_selectedProjectId, selectedOperation) => selectedOperation()
+  );
 
   return Object.freeze({
     startTask, getTask, listTasks, pauseTask, shutdown, hasActiveTask,
-    withProjectIdle, withProjectDeletion, withApiBatchIdle
+    withProjectIdle, withProjectDeletion, withApiBatchIdle, withExternalAssetRegistration,
+    withBatchConfigurationMutation
   });
 }

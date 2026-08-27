@@ -11,10 +11,7 @@ import {
   renewProjectExecutionLease,
   runWithProjectExecutionContext
 } from '../../engine/scripts/lib/pipeline_runtime.mjs';
-import {
-  PipelineTransactionProtocolError,
-  recoverPendingTransaction
-} from '../../engine/scripts/lib/pipeline-runtime/transaction-protocol.mjs';
+import { PipelineTransactionProtocolError, recoverPendingTransaction } from '../../engine/scripts/lib/pipeline-runtime/transaction-protocol.mjs';
 import { PipelineTaskRunnerError, escapesRoot } from './pipeline-task/contracts.mjs';
 import {
   isResumablePipelineAction,
@@ -38,6 +35,7 @@ import {
   validateImageRevisionProgress
 } from '../../engine/scripts/lib/image-revision/progress-contracts.mjs';
 import { validateSupervisorStore } from './gallery/revision-supervisor-state.mjs';
+import { createExternalAssetRegistrationAdmission } from './external-asset-registration-admission.mjs';
 const MAX_STATE_BYTES = 16 * 1024 * 1024;
 const MAX_LOCK_BYTES = 64 * 1024;
 const ACTION_PHASE = Object.freeze({
@@ -263,6 +261,7 @@ export function createProjectExecutionCoordinator({
         { status: 503 }
       );
     }
+    if (await inspectBlockers(projectRoot, cacheDir, blockerRequest)) busy();
 
     const claimedAt = now();
     const startedAt = claimedAt.toISOString();
@@ -499,6 +498,20 @@ export function createProjectExecutionCoordinator({
     }
   };
 
+  const withExternalAssetRegistrationAdmission = createExternalAssetRegistrationAdmission({
+    resolveProjectContext: (projectId) => cacheForProject(
+      projectId,
+      resolveProjectRoot,
+      resolveProjectCache,
+      migrateProjectLayout
+    ),
+    readProjectJson: directJson, readGalleryActivityKinds: galleryActivityKinds,
+    recoverTransaction,
+    now,
+    maxLockBytes: MAX_LOCK_BYTES,
+    maxStateBytes: MAX_STATE_BYTES
+  });
+
   const runServerOperation = async (projectId, operation, claimInput) => {
     const context = await claim({ projectId, owner: 'server-operation', state: 'running', ...claimInput });
     try { return await runWithProjectExecutionContext(context, operation); }
@@ -506,16 +519,11 @@ export function createProjectExecutionCoordinator({
   };
 
   const withProjectExecution = (projectId, operation, operationMetadata = {}) => {
-    const externalRegistration = operationMetadata?.action === 'register-external-asset-workbook';
     const galleryRevisionDispatch = operationMetadata?.action === 'dispatch-gallery-revision';
     return runServerOperation(projectId, operation, {
       phase: 'operation',
-      label: externalRegistration
-        ? '注册外部资产表'
-        : galleryRevisionDispatch ? '登记图库返修任务' : '项目维护操作',
-      action: externalRegistration
-        ? 'register-external-asset-workbook'
-        : galleryRevisionDispatch ? 'dispatch-gallery-revision' : null
+      label: galleryRevisionDispatch ? '登记图库返修任务' : '项目维护操作',
+      action: galleryRevisionDispatch ? 'dispatch-gallery-revision' : null
     });
   };
 
@@ -536,6 +544,7 @@ export function createProjectExecutionCoordinator({
     canDispatchGalleryImagegen, withGalleryImagegenAdmission, withGalleryMutationAdmission,
     canDispatchGalleryDerivation, withGalleryDerivationAdmission,
     release, renew,
-    withProjectExecution, withProjectDeletion, withApiBatchExecution
+    withProjectExecution, withProjectDeletion, withApiBatchExecution,
+    withExternalAssetRegistrationAdmission
   });
 }
