@@ -10,6 +10,7 @@ import {
   sep
 } from 'node:path';
 
+import { normalizeClaimFenceV1 } from '../../engine/scripts/lib/imagegen-claim-contract.mjs';
 import { writeJsonFileAtomic } from './storage/atomic-json-file.mjs';
 
 const STATE_VERSION = 1;
@@ -68,6 +69,7 @@ const IDENTITY_KEYS = Object.freeze([
   'projectId',
   'projectRootIdentity',
   'runtimeGeneration',
+  'slot',
   'threadId',
   'turnId'
 ]);
@@ -327,10 +329,22 @@ const normalizeOpaqueIdOrNull = (value, label) => value === null
 
 const normalizeIdentity = (value, { invocation = 'either' } = {}) => {
   assertExactRecord(value, IDENTITY_KEYS, 'claim identity');
-  const lane = assertIdentifier(value.lane, 'lane');
-  if (!LANE_SET.has(lane)) throw new TypeError(`unsupported ImageGen lane: ${lane}`);
-  if (!Number.isSafeInteger(value.fenceEpoch) || value.fenceEpoch < 0) {
-    throw new TypeError('fenceEpoch must be a non-negative safe integer');
+  let fence;
+  try {
+    fence = normalizeClaimFenceV1({
+      projectId: value.projectId,
+      lane: value.lane,
+      executionId: value.executionId,
+      slot: value.slot,
+      claimId: value.claimId,
+      nonce: value.nonce,
+      fenceEpoch: value.fenceEpoch,
+      runtimeGeneration: value.runtimeGeneration
+    });
+  } catch (error) {
+    throw new TypeError('claim identity contains an invalid canonical claim fence', {
+      cause: error
+    });
   }
   const threadId = normalizeOpaqueIdOrNull(value.threadId, 'threadId');
   const turnId = normalizeOpaqueIdOrNull(value.turnId, 'turnId');
@@ -356,14 +370,15 @@ const normalizeIdentity = (value, { invocation = 'either' } = {}) => {
     throw new TypeError('invocation phase constraint is unsupported');
   }
   return Object.freeze({
-    projectId: assertIdentifier(value.projectId, 'projectId'),
+    projectId: assertIdentifier(fence.projectId, 'projectId'),
     projectRootIdentity: assertIdentifier(value.projectRootIdentity, 'projectRootIdentity'),
-    lane,
-    executionId: assertIdentifier(value.executionId, 'executionId'),
-    claimId: assertIdentifier(value.claimId, 'claimId'),
-    nonce: assertIdentifier(value.nonce, 'nonce'),
-    fenceEpoch: value.fenceEpoch,
-    runtimeGeneration: assertRuntimeGeneration(value.runtimeGeneration),
+    lane: fence.lane,
+    executionId: assertIdentifier(fence.executionId, 'executionId'),
+    slot: fence.slot,
+    claimId: assertIdentifier(fence.claimId, 'claimId'),
+    nonce: assertIdentifier(fence.nonce, 'nonce'),
+    fenceEpoch: fence.fenceEpoch,
+    runtimeGeneration: fence.runtimeGeneration,
     threadId,
     turnId,
     itemId
@@ -396,6 +411,7 @@ const claimFenceKey = (identity) => JSON.stringify([
   identity.projectRootIdentity,
   identity.lane,
   identity.executionId,
+  identity.slot,
   identity.claimId,
   identity.nonce,
   identity.fenceEpoch
@@ -972,6 +988,9 @@ const dispatchState = (state, { now, createReservationToken }) => {
       || state.releasedReservations.some((entry) => entry.reservationToken === reservationToken)) {
       fail('IMAGEGEN_RESERVATION_TOKEN_INVALID', 'reservation token factory returned an invalid or reused token');
     }
+    // `identity.slot` is a project-owned claim fence (1..4). The scheduler
+    // preserves it verbatim: reservationToken and grantedSequence are
+    // scheduler-owned admission evidence, never a source for the claim slot.
     const reservation = {
       reservationToken,
       identity: request.identity,

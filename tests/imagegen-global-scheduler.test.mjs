@@ -32,12 +32,14 @@ const identity = ({
   index,
   runtimeGeneration = RUNTIME_A,
   projectRootIdentity = `${projectId}-root`,
-  executionId = `${projectId}-execution`
+  executionId = `${projectId}-execution`,
+  slot = ((index - 1) % 4) + 1
 }) => ({
   projectId,
   projectRootIdentity,
   lane,
   executionId,
+  slot,
   claimId: `${projectId}-${lane}-claim-${index}`,
   nonce: `${projectId}-${lane}-nonce-${index}`,
   fenceEpoch: index,
@@ -133,7 +135,131 @@ test('capacity 4 gives four pending (projectId,lane) keys one grant each in a fa
   assert.equal(state.queues.reduce((total, entry) => total + entry.pending.length, 0), 4);
 });
 
-test('one project can borrow all four slots in its lane when no other key is pending', async (context) => {
+test('claim slot is mandatory, bounded to 1..4, and may be reused by different projects', async (context) => {
+  const { scheduler } = await createFixture(context);
+  const missingSlot = identity({ projectId: 'missing-slot', index: 1 });
+  delete missingSlot.slot;
+  await assert.rejects(scheduler.enqueue(missingSlot), TypeError);
+  await assert.rejects(
+    scheduler.enqueue(identity({ projectId: 'slot-zero', index: 1, slot: 0 })),
+    TypeError
+  );
+  await assert.rejects(
+    scheduler.enqueue(identity({ projectId: 'slot-five', index: 1, slot: 5 })),
+    TypeError
+  );
+
+  const sharedSlotClaims = [
+    identity({ projectId: 'shared-slot-a', index: 1, slot: 1 }),
+    identity({ projectId: 'shared-slot-b', index: 1, slot: 1 })
+  ];
+  await enqueueAll(scheduler, sharedSlotClaims);
+  const grants = (await scheduler.dispatch({ runtimeGeneration: RUNTIME_A })).grants;
+  assert.equal(grants.length, 2);
+  assert.deepEqual(grants.map((entry) => entry.identity.slot), [1, 1]);
+  assert.deepEqual(
+    grants.map((entry) => entry.identity.projectId),
+    ['shared-slot-a', 'shared-slot-b']
+  );
+});
+
+test('slot is an exact fence for abort, binding, turn closure, and release', async (context) => {
+  const { scheduler } = await createFixture(context);
+  const claim = identity({ projectId: 'slot-fence', index: 1, slot: 1 });
+  await scheduler.enqueue(claim);
+  const grant = (await scheduler.dispatch({ runtimeGeneration: RUNTIME_A })).grants[0];
+  const wrongAdmission = { ...grant.identity, slot: 2 };
+
+  await assert.rejects(
+    scheduler.abortUnboundReservation({
+      reservationToken: grant.reservationToken,
+      admissionIdentity: wrongAdmission,
+      reasonCode: 'wrong_slot_must_not_abort'
+    }),
+    { code: 'IMAGEGEN_RESERVATION_IDENTITY_MISMATCH' }
+  );
+  await assert.rejects(
+    scheduler.bindInvocationIdentity({
+      reservationToken: grant.reservationToken,
+      admissionIdentity: wrongAdmission,
+      invocationIdentity: {
+        threadId: 'wrong-slot-thread',
+        turnId: 'wrong-slot-turn',
+        itemId: 'wrong-slot-item'
+      }
+    }),
+    { code: 'IMAGEGEN_RESERVATION_IDENTITY_MISMATCH' }
+  );
+
+  const turnBound = (await bindTurnGrant(scheduler, grant, 'slot-fence')).reservation;
+  const wrongTurnBound = { ...turnBound.identity, slot: 2 };
+  await assert.rejects(
+    scheduler.closeTurnWithoutImage({
+      reservationToken: grant.reservationToken,
+      turnBoundIdentity: wrongTurnBound,
+      evidence: noImageEvidence(wrongTurnBound, 'wrong-slot-close')
+    }),
+    { code: 'IMAGEGEN_RESERVATION_IDENTITY_MISMATCH' }
+  );
+
+  const imageBound = await scheduler.bindImageIdentity({
+    reservationToken: grant.reservationToken,
+    turnBoundIdentity: turnBound.identity,
+    itemIdentity: { itemId: 'slot-fence-image-item' }
+  });
+  await assert.rejects(
+    scheduler.release({
+      reservationToken: grant.reservationToken,
+      identity: { ...imageBound.reservation.identity, slot: 2 }
+    }),
+    { code: 'IMAGEGEN_RESERVATION_IDENTITY_MISMATCH' }
+  );
+  assert.equal((await scheduler.release({
+    reservationToken: grant.reservationToken,
+    identity: imageBound.reservation.identity
+  })).status, 'released');
+});
+
+test('restart preserves claim slot and rejects persisted identities that omit it', async (context) => {
+  const { applicationStateRoot, scheduler } = await createFixture(context);
+  const claim = identity({ projectId: 'slot-restart', index: 1, slot: 4 });
+  await scheduler.enqueue(claim);
+  const grant = (await scheduler.dispatch({ runtimeGeneration: RUNTIME_A })).grants[0];
+
+  assert.equal(grant.identity.slot, 4);
+  assert.equal(grant.grantedSequence, 2);
+  assert.notEqual(grant.identity.slot, grant.grantedSequence);
+  assert.notEqual(grant.identity.slot, grant.reservationToken);
+
+  const reopened = await openImagegenGlobalScheduler({
+    applicationStateRoot,
+    accountIdentityHash: ACCOUNT_A,
+    initialRuntimeGeneration: RUNTIME_A,
+    now: createClock(),
+    createReservationToken: createTokenFactory('slot-reopened')
+  });
+  assert.equal((await reopened.inspect()).reservations[0].identity.slot, 4);
+
+  const missingSlotState = JSON.parse(await readFile(scheduler.statePath, 'utf8'));
+  delete missingSlotState.reservations[0].identity.slot;
+  await writeFile(
+    scheduler.statePath,
+    `${JSON.stringify(missingSlotState, null, 2)}\n`,
+    'utf8'
+  );
+  await assert.rejects(
+    openImagegenGlobalScheduler({
+      applicationStateRoot,
+      accountIdentityHash: ACCOUNT_A,
+      initialRuntimeGeneration: RUNTIME_A,
+      now: createClock(),
+      createReservationToken: createTokenFactory('slot-missing')
+    }),
+    { code: 'IMAGEGEN_CAPACITY_STATE_INVALID' }
+  );
+});
+
+test('one project can borrow four capacity reservations in its lane when no other key is pending', async (context) => {
   const { scheduler } = await createFixture(context);
   const requests = Array.from({ length: 5 }, (_, offset) => identity({
     projectId: 'solo-project',
@@ -156,7 +282,7 @@ test('one project can borrow all four slots in its lane when no other key is pen
   assert.equal(replacement.grants[0].identity.claimId, requests[4].claimId);
 });
 
-test('a newly pending key receives the next suitable released slot instead of starving behind a borrower', async (context) => {
+test('a newly pending key receives the next released capacity instead of starving behind a borrower', async (context) => {
   const { scheduler } = await createFixture(context);
   const borrowed = Array.from({ length: 5 }, (_, offset) => identity({
     projectId: 'borrower',
@@ -387,6 +513,7 @@ test('duplicate claims do not duplicate capacity and release requires the full e
     'projectId',
     'projectRootIdentity',
     'runtimeGeneration',
+    'slot',
     'threadId',
     'turnId'
   ]);
