@@ -9,10 +9,15 @@ import {
 } from './project-storage/layout.mjs';
 import { screenplayStoragePaths } from '../../engine/scripts/lib/project-storage-layout.mjs';
 import { canonicalSha256 } from '../../engine/scripts/lib/pipeline_runtime.mjs';
+import {
+  readFrozenCandidateSnapshot,
+  validateFrozenCandidateSnapshot
+} from '../../engine/scripts/lib/image_queue_candidate_snapshot.mjs';
 import { createPromptBranchClassificationSession } from './prompt-branch-classification.mjs';
 import { builtinPresetSummary } from './builtin-batch/preset-summary.mjs';
 import { createClassificationCacheActions } from './builtin-batch/classification-cache.mjs';
 import { freezeBuiltinGenerationCandidates } from './builtin-batch/candidate-freeze.mjs';
+import { selectLazyClassificationScope } from './prompt-branch-classification/lazy-scope.mjs';
 
 export const BUILTIN_BATCH_REQUEST_VERSION = 3;
 export const BUILTIN_BATCH_DRAFT_VERSION = 1;
@@ -354,12 +359,15 @@ export function createBuiltinBatchService({
   compileLegacyDefinition,
   createClassificationSession = createPromptBranchClassificationSession,
   freezeCandidateSnapshot = freezeBuiltinGenerationCandidates,
+  readCandidateSnapshot = readFrozenCandidateSnapshot,
+  selectClassificationScope = selectLazyClassificationScope,
   clock = () => new Date()
 } = {}) {
   for (const [name, fn] of Object.entries({
     resolveProjectRoot, materializeProjectRuntime, getCatalog, getPipelineRuntime,
     makeCatalogFingerprint, resolvePromptTemplate, compileLegacyDefinition,
-    createClassificationSession, freezeCandidateSnapshot
+    createClassificationSession, freezeCandidateSnapshot, readCandidateSnapshot,
+    selectClassificationScope
   })) {
     if (typeof fn !== 'function') throw new TypeError(`${name} must be a function`);
   }
@@ -739,6 +747,111 @@ export function createBuiltinBatchService({
     });
   };
 
+  const prepareClassificationScope = ({
+    projectId,
+    runId,
+    expectedPresetConfirmedAt,
+    runCreatedAt,
+    signal = null
+  }) => withProjectWrite(projectId, async () => {
+    if (!BUILTIN_RUN_ID_PATTERN.test(runId)
+      || !canonicalTime(expectedPresetConfirmedAt)
+      || !canonicalTime(runCreatedAt)) {
+      fail('INVALID_CLASSIFICATION_RUN_SNAPSHOT', '分类 run 的冻结身份无效', {
+        status: 409
+      });
+    }
+    const projectRoot = await canonicalProjectRoot(
+      rootFromResolution(await resolveProjectRoot(projectId))
+    );
+    const cacheRoot = await resolveProjectScreenplayRoot(projectRoot);
+    const activePresetTarget = screenplayStoragePaths(cacheRoot).builtinPromptPreset;
+    if (!isInside(projectRoot, activePresetTarget)) {
+      fail('PROJECT_ROOT_UNSAFE', '批次预设路径不安全', { status: 409 });
+    }
+    const loaded = await readValidatedPresetFile({
+      projectId,
+      target: activePresetTarget,
+      missingIsNull: false
+    });
+    if (!loaded || loaded.preset.confirmedAt !== expectedPresetConfirmedAt) {
+      fail('PRESET_REVISION_MISMATCH', '分类 run 绑定的批次配置已经变化', {
+        status: 409
+      });
+    }
+    const batchFingerprint = canonicalSha256(loaded.preset);
+    const builtinGenerationRoot = screenplayStoragePaths(cacheRoot).builtinGeneration;
+    let snapshot;
+    try {
+      snapshot = await readCandidateSnapshot({ builtinGenerationRoot, runId });
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error;
+      const materialized = await materializeProjectRuntime({ projectId, projectRoot });
+      if (!materialized?.scriptsRoot || !isAbsolute(materialized.scriptsRoot)) {
+        fail('PROJECT_ROOT_UNAVAILABLE', '无法准备冻结候选所需的软件运行时', {
+          status: 503
+        });
+      }
+      snapshot = await freezeCandidateSnapshot({
+        projectRoot,
+        softwareScriptsRoot: materialized.scriptsRoot,
+        pendingRunId: runId,
+        preset: loaded.preset,
+        batchFingerprint,
+        createdAt: runCreatedAt,
+        signal
+      });
+    }
+    let frozen;
+    try {
+      frozen = validateFrozenCandidateSnapshot(snapshot);
+    } catch (error) {
+      fail('FROZEN_CANDIDATE_SNAPSHOT_MISMATCH', '分类冻结候选快照无效', {
+        status: 409,
+        cause: error
+      });
+    }
+    if (frozen.runId !== runId
+      || frozen.batchConfirmedAt !== expectedPresetConfirmedAt
+      || frozen.batchFingerprint !== batchFingerprint
+      || frozen.completionPolicy !== loaded.preset.completionPolicy
+      || frozen.generationLimit !== loaded.preset.generationLimit
+      || frozen.analysisConcurrency !== (loaded.preset.builtinConcurrency ?? 4)
+      || JSON.stringify(frozen.enabledSheets) !== JSON.stringify(loaded.preset.enabledSheets)) {
+      fail(
+        'FROZEN_CANDIDATE_SNAPSHOT_MISMATCH',
+        '分类冻结候选快照与当前 run 或批次配置不一致',
+        { status: 409 }
+      );
+    }
+    const classificationScope = selectClassificationScope({
+      scopeVersion: 1,
+      batchConfirmedAt: frozen.batchConfirmedAt,
+      completionPolicy: frozen.completionPolicy,
+      generationLimit: frozen.generationLimit,
+      analysisConcurrency: frozen.analysisConcurrency,
+      cursor: 0,
+      candidates: frozen.candidates,
+      previousWindow: null
+    });
+    if (classificationScope.candidateFingerprint !== frozen.candidateFingerprint) {
+      fail(
+        'FROZEN_CANDIDATE_SNAPSHOT_MISMATCH',
+        '分类窗口与冻结候选指纹不一致',
+        { status: 409 }
+      );
+    }
+    return Object.freeze({
+      classificationScope,
+      candidateSnapshotReference: Object.freeze({
+        version: 1,
+        runId: frozen.runId,
+        batchFingerprint: frozen.batchFingerprint,
+        candidateFingerprint: frozen.candidateFingerprint
+      })
+    });
+  });
+
   const activateSealedRebuildPreset = ({
     projectId,
     pendingRunId,
@@ -894,6 +1007,7 @@ export function createBuiltinBatchService({
   return Object.freeze({
     savePreset, readPreset, readPendingPreset,
     sealPendingRebuildPreset, readSealedRebuildPreset, freezeSealedRebuildCandidates,
+    prepareClassificationScope,
     activateSealedRebuildPreset,
     activatePendingPreset, discardPendingPreset,
     invalidateClassificationCache, hasClassificationCache, tryReuseClassification, saveDraft, readDraft

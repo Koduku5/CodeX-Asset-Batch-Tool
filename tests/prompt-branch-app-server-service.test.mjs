@@ -9,8 +9,38 @@ import {
 
 const PROJECT_ID = 'project-0001';
 const EXECUTION_ID = 'execution-0001';
+const RUN_ID = `builtin-run-${'a'.repeat(32)}`;
+const PRESET_CONFIRMED_AT = '2026-08-28T01:02:03.000Z';
+const RUN_CREATED_AT = '2026-08-28T01:02:04.000Z';
 const PROJECT_ROOT = 'D:\\KA\\projects\\project-0001';
 const SCRIPTS_ROOT = 'D:\\KA\\engine\\scripts';
+const CANDIDATE_FINGERPRINT = 'b'.repeat(64);
+
+const serviceRunInput = (overrides = {}) => ({
+  projectId: PROJECT_ID,
+  executionId: EXECUTION_ID,
+  runId: RUN_ID,
+  expectedPresetConfirmedAt: PRESET_CONFIRMED_AT,
+  runCreatedAt: RUN_CREATED_AT,
+  ...overrides
+});
+
+const frozenScope = () => ({
+  classificationScope: {
+    version: 1,
+    batchConfirmedAt: PRESET_CONFIRMED_AT,
+    itemKeys: ['角色:CHAR-001'],
+    hasMore: false,
+    cursor: 1,
+    candidateFingerprint: CANDIDATE_FINGERPRINT
+  },
+  candidateSnapshotReference: {
+    version: 1,
+    runId: RUN_ID,
+    batchFingerprint: 'c'.repeat(64),
+    candidateFingerprint: CANDIDATE_FINGERPRINT
+  }
+});
 
 const projectRecord = ({
   identity = '12:34:5678',
@@ -47,6 +77,7 @@ const makeHarness = ({
     projectRoot: PROJECT_ROOT,
     scriptsRoot: SCRIPTS_ROOT
   },
+  resolveScope = async () => frozenScope(),
   runRunner = async () => runnerResult(),
   commitResult = {
     processedCount: 4,
@@ -84,6 +115,10 @@ const makeHarness = ({
       calls.push(['materialize', input]);
       return materialized;
     },
+    resolveClassificationScope: async (input) => {
+      calls.push(['scope', input]);
+      return resolveScope(input);
+    },
     createClassificationSession: async (projectRoot, options) => {
       calls.push(['session', projectRoot, options]);
       return session;
@@ -103,12 +138,10 @@ test('successful service run binds one exact project identity and returns a mess
   const controller = new AbortController();
   const progress = () => {};
 
-  const result = await service.run({
-    projectId: PROJECT_ID,
-    executionId: EXECUTION_ID,
+  const result = await service.run(serviceRunInput({
     signal: controller.signal,
     onProgress: progress
-  });
+  }));
 
   assert.deepEqual(result, {
     version: 1,
@@ -123,25 +156,38 @@ test('successful service run binds one exact project identity and returns a mess
   assert.equal(Object.isFrozen(result), true);
   assert.equal(Object.hasOwn(result, 'message'), false);
   assert.deepEqual(calls.map(([name]) => name), [
-    'available', 'resolve', 'materialize', 'resolve', 'session', 'runner', 'commit'
+    'available', 'resolve', 'materialize', 'resolve', 'scope', 'resolve',
+    'session', 'runner', 'commit'
   ]);
   assert.deepEqual(calls[2][1], {
     projectId: PROJECT_ID,
     projectRoot: PROJECT_ROOT,
     expectedProjectRootIdentity: '12:34:5678'
   });
-  assert.equal(calls[4][1], PROJECT_ROOT);
-  assert.equal(calls[4][2].softwareScriptsRoot, SCRIPTS_ROOT);
-  assert.equal(calls[4][2].signal, controller.signal);
-  assert.equal(calls[4][2].onProgress, progress);
-  assert.deepEqual(calls[5][1].project, {
+  assert.deepEqual(calls[4][1], {
+    projectId: PROJECT_ID,
+    runId: RUN_ID,
+    expectedPresetConfirmedAt: PRESET_CONFIRMED_AT,
+    runCreatedAt: RUN_CREATED_AT,
+    signal: controller.signal
+  });
+  assert.equal(calls[6][1], PROJECT_ROOT);
+  assert.equal(calls[6][2].softwareScriptsRoot, SCRIPTS_ROOT);
+  assert.equal(calls[6][2].signal, controller.signal);
+  assert.equal(calls[6][2].onProgress, progress);
+  assert.deepEqual(calls[6][2].classificationScope, frozenScope().classificationScope);
+  assert.deepEqual(
+    calls[6][2].candidateSnapshotReference,
+    frozenScope().candidateSnapshotReference
+  );
+  assert.deepEqual(calls[7][1].project, {
     projectId: PROJECT_ID,
     projectName: '测试项目',
     lane: 'generation',
     executionId: EXECUTION_ID
   });
-  assert.equal(calls[5][1].signal, controller.signal);
-  assert.equal(calls[5][1].onProgress, progress);
+  assert.equal(calls[7][1].signal, controller.signal);
+  assert.equal(calls[7][1].onProgress, progress);
   assert.equal(session.rollbackCalls, 0);
 });
 
@@ -165,10 +211,7 @@ test('runner classification failures are passed unchanged to the authoritative c
     }
   });
 
-  const result = await service.run({
-    projectId: PROJECT_ID,
-    executionId: EXECUTION_ID
-  });
+  const result = await service.run(serviceRunInput());
 
   assert.equal(session.commitCalls.length, 1);
   assert.equal(session.commitCalls[0][0], rawResult.pageResults);
@@ -186,7 +229,7 @@ test('availability rejection happens before project lookup or state mutation', a
   });
 
   await assert.rejects(
-    service.run({ projectId: PROJECT_ID, executionId: EXECUTION_ID }),
+    service.run(serviceRunInput()),
     (error) => error === unavailable
   );
   assert.deepEqual(calls.map(([name]) => name), ['available']);
@@ -202,7 +245,7 @@ test('deterministic runner failure rolls back the classification transaction', a
   });
 
   await assert.rejects(
-    service.run({ projectId: PROJECT_ID, executionId: EXECUTION_ID }),
+    service.run(serviceRunInput()),
     (error) => error === deterministic
   );
   assert.equal(session.rollbackCalls, 1);
@@ -225,7 +268,7 @@ test('protected recovery evidence is preserved without blind rollback', async (t
       });
 
       await assert.rejects(
-        service.run({ projectId: PROJECT_ID, executionId: EXECUTION_ID }),
+        service.run(serviceRunInput()),
         (error) => error === protectedError
       );
       assert.equal(session.rollbackCalls, 0);
@@ -243,7 +286,7 @@ test('a resolved business commit with an invalid summary is never rolled back', 
   });
 
   await assert.rejects(
-    service.run({ projectId: PROJECT_ID, executionId: EXECUTION_ID }),
+    service.run(serviceRunInput()),
     (error) => error.code === 'CODEX_CLASSIFICATION_COMMIT_RESULT_INVALID'
       && error.classificationBusinessCommitted === true
   );
@@ -256,12 +299,46 @@ test('project identity change during materialization fails closed before session
   });
 
   await assert.rejects(
-    service.run({ projectId: PROJECT_ID, executionId: EXECUTION_ID }),
+    service.run(serviceRunInput()),
     (error) => error instanceof PromptBranchAppServerClassificationServiceError
       && error.code === 'CODEX_CLASSIFICATION_PROJECT_IDENTITY_CHANGED'
   );
   assert.deepEqual(calls.map(([name]) => name), [
     'available', 'resolve', 'materialize', 'resolve'
+  ]);
+});
+
+test('project identity change while freezing classification scope fails before session creation', async () => {
+  const { service, calls } = makeHarness({
+    records: [
+      projectRecord(),
+      projectRecord(),
+      projectRecord({ identity: '12:99:5678' })
+    ]
+  });
+
+  await assert.rejects(
+    service.run(serviceRunInput()),
+    (error) => error instanceof PromptBranchAppServerClassificationServiceError
+      && error.code === 'CODEX_CLASSIFICATION_PROJECT_IDENTITY_CHANGED'
+  );
+  assert.deepEqual(calls.map(([name]) => name), [
+    'available', 'resolve', 'materialize', 'resolve', 'scope', 'resolve'
+  ]);
+});
+
+test('scope and candidate reference mismatch is blocked before opening a transaction', async () => {
+  const mismatched = frozenScope();
+  mismatched.candidateSnapshotReference.candidateFingerprint = 'd'.repeat(64);
+  const { service, calls } = makeHarness({ resolveScope: async () => mismatched });
+
+  await assert.rejects(
+    service.run(serviceRunInput()),
+    (error) => error instanceof PromptBranchAppServerClassificationServiceError
+      && error.code === 'CODEX_CLASSIFICATION_SCOPE_INVALID'
+  );
+  assert.deepEqual(calls.map(([name]) => name), [
+    'available', 'resolve', 'materialize', 'resolve', 'scope'
   ]);
 });
 
@@ -271,7 +348,7 @@ test('invalid project records and runtime root mismatches fail closed', async (t
       records: [projectRecord({ availability: 'unavailable' })]
     });
     await assert.rejects(
-      service.run({ projectId: PROJECT_ID, executionId: EXECUTION_ID }),
+      service.run(serviceRunInput()),
       (error) => error instanceof PromptBranchAppServerClassificationServiceError
         && error.code === 'CODEX_CLASSIFICATION_PROJECT_INVALID'
     );
@@ -287,7 +364,7 @@ test('invalid project records and runtime root mismatches fail closed', async (t
       }
     });
     await assert.rejects(
-      service.run({ projectId: PROJECT_ID, executionId: EXECUTION_ID }),
+      service.run(serviceRunInput()),
       (error) => error instanceof PromptBranchAppServerClassificationServiceError
         && error.code === 'CODEX_CLASSIFICATION_RUNTIME_INVALID'
     );
@@ -307,7 +384,7 @@ test('default production seam fails closed until thread pinning is supported', a
   assert.equal(Object.isFrozen(service), true);
   for (const operation of [
     () => service.assertAvailable(),
-    () => service.run({ projectId: PROJECT_ID, executionId: EXECUTION_ID })
+    () => service.run(serviceRunInput())
   ]) {
     await assert.rejects(
       operation(),

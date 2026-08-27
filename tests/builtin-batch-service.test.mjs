@@ -8,6 +8,9 @@ import {
   BuiltinBatchServiceError,
   createBuiltinBatchService
 } from '../src/server/builtin-batch-service.mjs';
+import {
+  makeFrozenCandidateFingerprint
+} from '../engine/scripts/lib/image_queue_candidate_snapshot.mjs';
 
 const SHEETS = ['角色', '生物', '群演', '场景', '道具'];
 const makeRequest = () => ({
@@ -26,6 +29,8 @@ const makeRequest = () => ({
 const makeFixture = async ({
   createClassificationSession,
   freezeCandidateSnapshot,
+  readCandidateSnapshot,
+  selectClassificationScope,
   clock = () => new Date('2026-08-04T01:02:03.000Z')
 } = {}) => {
   const root = await mkdtemp(join(tmpdir(), 'ka-batch-service-'));
@@ -62,6 +67,8 @@ const makeFixture = async ({
     compileLegacyDefinition: () => ({ definition: true }),
     ...(createClassificationSession ? { createClassificationSession } : {}),
     ...(freezeCandidateSnapshot ? { freezeCandidateSnapshot } : {}),
+    ...(readCandidateSnapshot ? { readCandidateSnapshot } : {}),
+    ...(selectClassificationScope ? { selectClassificationScope } : {}),
     clock
   });
   return { root, projects, references, service };
@@ -253,6 +260,65 @@ test('candidate discovery uses only the sealed rebuild preset and returns its ex
   assert.equal(captured.batchFingerprint, sealed.configBasis.batchFingerprint);
   assert.equal(captured.createdAt, sealed.configBasis.createdAt);
   assert.equal(captured.softwareScriptsRoot, join(fixture.root, 'scripts'));
+});
+
+test('classification preparation freezes one run snapshot and derives an exact first lazy scope', async (t) => {
+  let frozenInput = null;
+  const candidates = Array.from({ length: 6 }, (_, index) => ({
+    key: `角色:CHAR-${String(index + 1).padStart(3, '0')}`,
+    assetFingerprint: String(index + 1).repeat(64),
+    assetInputFingerprint: String(index + 2).repeat(64),
+    hasValidCurrentImage: false,
+    integrityState: 'clear'
+  }));
+  const candidateFingerprint = makeFrozenCandidateFingerprint(candidates);
+  const fixture = await makeFixture({
+    readCandidateSnapshot: async () => {
+      throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+    },
+    freezeCandidateSnapshot: async (input) => {
+      frozenInput = input;
+      return {
+        version: 1,
+        runId: input.pendingRunId,
+        batchConfirmedAt: input.preset.confirmedAt,
+        batchFingerprint: input.batchFingerprint,
+        completionPolicy: input.preset.completionPolicy,
+        generationLimit: input.preset.generationLimit,
+        enabledSheets: input.preset.enabledSheets,
+        analysisConcurrency: input.preset.builtinConcurrency,
+        createdAt: input.createdAt,
+        candidateFingerprint,
+        candidates
+      };
+    }
+  });
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const preset = await fixture.service.savePreset({
+    projectId: 'project-a',
+    configuration: makeRequest()
+  });
+  const runId = `builtin-run-${'d'.repeat(32)}`;
+  const prepared = await fixture.service.prepareClassificationScope({
+    projectId: 'project-a',
+    runId,
+    expectedPresetConfirmedAt: preset.confirmedAt,
+    runCreatedAt: '2026-08-04T01:03:00.000Z'
+  });
+
+  assert.equal(frozenInput.pendingRunId, runId);
+  assert.equal(frozenInput.preset.confirmedAt, preset.confirmedAt);
+  assert.equal(frozenInput.createdAt, '2026-08-04T01:03:00.000Z');
+  assert.deepEqual(prepared.classificationScope.itemKeys, candidates.slice(0, 5).map(({ key }) => key));
+  assert.equal(prepared.classificationScope.hasMore, true);
+  assert.deepEqual(prepared.candidateSnapshotReference, {
+    version: 1,
+    runId,
+    batchFingerprint: frozenInput.batchFingerprint,
+    candidateFingerprint
+  });
+  assert.equal(Object.isFrozen(prepared.classificationScope), true);
+  assert.equal(Object.isFrozen(prepared.candidateSnapshotReference), true);
 });
 
 test('builtin batch configuration accepts a custom positive generation limit and rejects values above the queue bound', async (t) => {

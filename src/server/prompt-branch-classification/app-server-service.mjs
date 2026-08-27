@@ -7,6 +7,8 @@ import {
 import { createPromptBranchClassificationSession } from '../prompt-branch-classification.mjs';
 
 const NOOP = () => {};
+const RUN_ID_PATTERN = /^builtin-run-[a-f0-9]{32}$/u;
+const SHA256_PATTERN = /^[a-f0-9]{64}$/u;
 
 const isRecord = (value) => value !== null && typeof value === 'object'
   && !Array.isArray(value);
@@ -72,6 +74,60 @@ const sameProjectRecord = (left, right) => left.projectId === right.projectId
   && left.displayName === right.displayName
   && left.storageMode === right.storageMode
   && left.availability === right.availability;
+
+const canonicalTime = (value, label) => {
+  if (typeof value !== 'string' || !Number.isFinite(Date.parse(value))
+    || new Date(value).toISOString() !== value) {
+    throw new PromptBranchAppServerClassificationServiceError(
+      'CODEX_CLASSIFICATION_RUN_INVALID',
+      `分类 run 的 ${label} 无效`
+    );
+  }
+  return value;
+};
+
+const normalizeClassificationScope = (raw, {
+  runId,
+  expectedPresetConfirmedAt
+}) => {
+  const scope = raw?.classificationScope;
+  const reference = raw?.candidateSnapshotReference;
+  if (!isRecord(raw) || Object.keys(raw).sort().join('\0')
+      !== ['candidateSnapshotReference', 'classificationScope'].sort().join('\0')
+    || !isRecord(scope)
+    || Object.keys(scope).sort().join('\0')
+      !== ['version', 'batchConfirmedAt', 'itemKeys', 'hasMore', 'cursor', 'candidateFingerprint']
+        .sort().join('\0')
+    || scope.version !== 1
+    || scope.batchConfirmedAt !== expectedPresetConfirmedAt
+    || !Array.isArray(scope.itemKeys)
+    || scope.itemKeys.length > 50_000
+    || new Set(scope.itemKeys).size !== scope.itemKeys.length
+    || scope.itemKeys.some((key) => typeof key !== 'string' || !key
+      || key.length > 200 || /[\\/\u0000-\u001f\u007f]/u.test(key))
+    || typeof scope.hasMore !== 'boolean'
+    || !Number.isSafeInteger(scope.cursor) || scope.cursor < 0
+    || !SHA256_PATTERN.test(scope.candidateFingerprint)
+    || !isRecord(reference)
+    || Object.keys(reference).sort().join('\0')
+      !== ['version', 'runId', 'batchFingerprint', 'candidateFingerprint'].sort().join('\0')
+    || reference.version !== 1
+    || reference.runId !== runId
+    || !SHA256_PATTERN.test(reference.batchFingerprint)
+    || reference.candidateFingerprint !== scope.candidateFingerprint) {
+    throw new PromptBranchAppServerClassificationServiceError(
+      'CODEX_CLASSIFICATION_SCOPE_INVALID',
+      '分类冻结范围与候选快照引用不一致'
+    );
+  }
+  return Object.freeze({
+    classificationScope: Object.freeze({
+      ...scope,
+      itemKeys: Object.freeze([...scope.itemKeys])
+    }),
+    candidateSnapshotReference: Object.freeze({ ...reference })
+  });
+};
 
 const normalizeRuntime = (raw, project) => {
   if (!isRecord(raw)
@@ -152,6 +208,7 @@ export function createPromptBranchAppServerClassificationService({
   resolveProjectRecord,
   materializeProjectRuntime,
   appServerRunner,
+  resolveClassificationScope,
   createClassificationSession = createPromptBranchClassificationSession
 } = {}) {
   if (typeof assertAppServerAvailable !== 'function'
@@ -159,6 +216,7 @@ export function createPromptBranchAppServerClassificationService({
     || typeof materializeProjectRuntime !== 'function'
     || !isRecord(appServerRunner)
     || typeof appServerRunner.run !== 'function'
+    || typeof resolveClassificationScope !== 'function'
     || typeof createClassificationSession !== 'function') {
     throw new TypeError('dedicated App Server classification service dependencies are invalid');
   }
@@ -171,11 +229,22 @@ export function createPromptBranchAppServerClassificationService({
   const run = async ({
     projectId: rawProjectId,
     executionId: rawExecutionId,
+    runId,
+    expectedPresetConfirmedAt,
+    runCreatedAt,
     signal = null,
     onProgress = NOOP
   } = {}) => {
     const projectId = validateManagedProjectId(rawProjectId);
     const executionId = validateManagedExecutionId(rawExecutionId);
+    if (!RUN_ID_PATTERN.test(runId)) {
+      throw new PromptBranchAppServerClassificationServiceError(
+        'CODEX_CLASSIFICATION_RUN_INVALID',
+        '分类 runId 无效'
+      );
+    }
+    canonicalTime(expectedPresetConfirmedAt, 'presetConfirmedAt');
+    canonicalTime(runCreatedAt, 'createdAt');
     if (!isAbortSignalLike(signal) || typeof onProgress !== 'function') {
       throw new TypeError('classification service run options are invalid');
     }
@@ -209,10 +278,30 @@ export function createPromptBranchAppServerClassificationService({
       );
     }
 
+    const frozenScope = normalizeClassificationScope(await resolveClassificationScope({
+      projectId,
+      runId,
+      expectedPresetConfirmedAt,
+      runCreatedAt,
+      signal
+    }), { runId, expectedPresetConfirmedAt });
+    const finalProject = normalizeProjectRecord(
+      await resolveProjectRecord(projectId),
+      projectId
+    );
+    if (!sameProjectRecord(project, finalProject)) {
+      throw new PromptBranchAppServerClassificationServiceError(
+        'CODEX_CLASSIFICATION_PROJECT_IDENTITY_CHANGED',
+        '分类项目身份在冻结候选范围期间发生变化'
+      );
+    }
+
     const session = await createClassificationSession(project.rootPath, {
       softwareScriptsRoot: runtime.scriptsRoot,
       signal,
-      onProgress
+      onProgress,
+      classificationScope: frozenScope.classificationScope,
+      candidateSnapshotReference: frozenScope.candidateSnapshotReference
     });
     if (!isRecord(session)
       || typeof session.commit !== 'function'

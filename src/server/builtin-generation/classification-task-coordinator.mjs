@@ -102,10 +102,34 @@ export function createClassificationTaskCoordinator({
     : null;
   const activeClassificationTask = (projectId) => tasksFor(projectId).find(isActiveTask) ?? null;
 
-  const performStartClassification = async (projectId) => {
+  const normalizeRunContext = (value) => {
+    if (value === null || value === undefined) return null;
+    if (!value || typeof value !== 'object' || Array.isArray(value)
+      || Object.keys(value).sort().join('\0')
+        !== ['runId', 'expectedPresetConfirmedAt', 'runCreatedAt'].sort().join('\0')
+      || !/^builtin-run-[a-f0-9]{32}$/u.test(value.runId)
+      || ![value.expectedPresetConfirmedAt, value.runCreatedAt].every((timestamp) => (
+        typeof timestamp === 'string'
+        && Number.isFinite(Date.parse(timestamp))
+        && new Date(timestamp).toISOString() === timestamp
+      ))) {
+      fail('CLASSIFICATION_RUN_CONTEXT_INVALID', '提示词分支任务缺少冻结 run 身份');
+    }
+    return Object.freeze({ ...value });
+  };
+
+  const performStartClassification = async (projectId, rawRunContext = null) => {
     ensureAccepting();
-    const existing = activeClassificationTask(projectId);
-    if (existing) return existing;
+    const runContext = normalizeRunContext(rawRunContext);
+    const existingTask = [...classificationTasks.values()].find((candidate) => (
+      candidate.projectId === projectId && isActiveTask(candidate)
+    ));
+    if (existingTask) {
+      if (runContext && existingTask.runContext?.runId !== runContext.runId) {
+        fail('CLASSIFICATION_RUN_MISMATCH', '活动分类任务属于另一个冻结 run');
+      }
+      return publicTask(existingTask);
+    }
     await drainPendingRelease(projectId);
     await classificationService.assertAvailable();
     ensureAccepting();
@@ -129,6 +153,7 @@ export function createClassificationTaskCoordinator({
         logText: '正在通过 Codex App Server 判断提示词分支',
         errorCode: null,
         errorMessage: '',
+        runContext,
         controller,
         operation: null
       };
@@ -137,6 +162,7 @@ export function createClassificationTaskCoordinator({
         taskId,
         projectId,
         executionId,
+        ...(runContext ?? {}),
         signal: controller.signal,
         onProgress(progress) {
           if (task.status !== 'running') return;
@@ -203,9 +229,9 @@ export function createClassificationTaskCoordinator({
     }
   };
 
-  const startClassification = (projectId) => {
+  const startClassification = (projectId, runContext = null) => {
     ensureAccepting();
-    const operation = performStartClassification(projectId);
+    const operation = performStartClassification(projectId, runContext);
     pendingStarts.add(operation);
     void operation.then(
       () => pendingStarts.delete(operation),
