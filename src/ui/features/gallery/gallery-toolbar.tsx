@@ -1,27 +1,31 @@
+import type { ReactNode } from "react"
 import { RefreshCw, Search, X } from "lucide-react"
 
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { Checkbox } from "@/components/ui/checkbox"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
+import { SegmentedFilter } from "@/components/ui/segmented-filter"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { GALLERY_ASSET_TYPES } from "@/features/gallery/gallery-constants"
 import type { GalleryAssetType, GalleryPoolConfig } from "@/features/gallery/gallery-types"
 import { cn } from "@/lib/utils"
 
+const GALLERY_TYPE_OPTIONS: readonly { value: "all" | GalleryAssetType; label: string }[] = [
+  { value: "all", label: "全部" },
+  ...GALLERY_ASSET_TYPES,
+]
+
 export function GalleryToolbar({
-  derivationOpen, enabledTypes, toggleType, visibleAssetCount, allVisibleSelected,
-  visibleSelectedCount, selectVisibleAssets, poolConfig, poolSaving, updatePool,
-  observedConcurrency, query, setQuery, refresh, refreshing, loading, projectId,
+  actions, derivationOpen, enabledTypes, showAllTypes, showOnlyType,
+  poolConfig, poolSaving, updatePool, observedConcurrency, query, setQuery,
+  refresh, refreshing, loading, projectId,
 }: {
+  actions?: ReactNode
   derivationOpen: boolean
   enabledTypes: ReadonlySet<GalleryAssetType>
-  toggleType: (type: GalleryAssetType, enabled: boolean) => void
-  visibleAssetCount: number
-  allVisibleSelected: boolean
-  visibleSelectedCount: number
-  selectVisibleAssets: (selected: boolean) => void
+  showAllTypes: () => void
+  showOnlyType: (type: GalleryAssetType) => void
   poolConfig: GalleryPoolConfig | null
   poolSaving: boolean
   updatePool: (concurrency: number) => void
@@ -33,29 +37,25 @@ export function GalleryToolbar({
   loading: boolean
   projectId: string | null
 }) {
+  const activeType: "all" | GalleryAssetType = enabledTypes.size === 1
+    ? [...enabledTypes][0] ?? "all"
+    : "all"
+
   return (
-    <div className={cn("flex flex-col gap-3 border-b bg-muted/10 px-5 py-3 transition-[margin] lg:flex-row lg:items-center lg:justify-between sm:px-6", derivationOpen && "md:mr-[28rem]")}>
-      <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2">
-        <fieldset className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2">
-          <legend className="sr-only">按资产类型筛选</legend>
-          {GALLERY_ASSET_TYPES.map(({ value, label }) => (
-            <div key={value} className="flex items-center gap-1.5">
-              <Checkbox id={`gallery-filter-${value}`} checked={enabledTypes.has(value)} onCheckedChange={(checked) => toggleType(value, checked === true)} />
-              <Label htmlFor={`gallery-filter-${value}`} className="text-xs font-normal">{label}</Label>
-            </div>
-          ))}
-        </fieldset>
-        <div className="flex items-center gap-1.5 border-l pl-4">
-          <Checkbox
-            id="gallery-select-visible"
-            checked={allVisibleSelected ? true : visibleSelectedCount > 0 ? "indeterminate" : false}
-            disabled={!visibleAssetCount}
-            onCheckedChange={(checked) => selectVisibleAssets(checked === true)}
+    <div className={cn("flex shrink-0 flex-col gap-3 px-5 pt-3 pb-2 transition-[margin] sm:px-6", derivationOpen && "md:mr-[28rem]")}>
+      <div className="grid min-w-0 grid-cols-1 items-start gap-2 lg:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]">
+        <div className="hidden lg:block" aria-hidden="true" />
+        <div className="flex min-w-0 justify-center lg:col-start-2">
+          <SegmentedFilter
+            ariaLabel="按资产类型筛选"
+            options={GALLERY_TYPE_OPTIONS}
+            value={activeType}
+            onValueChange={(next) => next === "all" ? showAllTypes() : showOnlyType(next)}
           />
-          <Label htmlFor="gallery-select-visible" className="text-xs font-medium">全选已显示（{visibleAssetCount}）</Label>
         </div>
+        {actions && <div className="flex justify-end lg:col-start-3 lg:row-start-1">{actions}</div>}
       </div>
-      <div className="flex shrink-0 items-center gap-2">
+      <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
         <Label htmlFor="gallery-pool-concurrency" className="whitespace-nowrap text-xs text-muted-foreground">图库并发</Label>
         <Select value={poolConfig ? String(poolConfig.configured) : ""} onValueChange={(value) => updatePool(Number(value))} disabled={!poolConfig || poolSaving}>
           <SelectTrigger id="gallery-pool-concurrency" size="sm" className="w-20" aria-label="图库任务并发"><SelectValue placeholder="3" /></SelectTrigger>

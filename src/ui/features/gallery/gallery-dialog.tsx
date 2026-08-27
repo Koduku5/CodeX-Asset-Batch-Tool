@@ -2,16 +2,13 @@ import * as React from "react"
 import {
   ImageIcon,
   ImagePlus,
-  Images,
   LoaderCircle,
   RefreshCw,
   Search,
   Sparkles,
-  Trash2,
   X,
 } from "lucide-react"
 
-import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -37,6 +34,7 @@ import type {
   GalleryAdapterLike,
   GalleryAsset,
   GalleryNotify,
+  GalleryState,
 } from "@/features/gallery/gallery-types"
 import { useGallery } from "@/features/gallery/use-gallery"
 import { useGalleryRevisionBatches } from "@/features/gallery/use-gallery-revision-batches"
@@ -52,6 +50,9 @@ export function GalleryDialog({
   notify,
   revisions,
   returnFocusRef,
+  initialSurface = "gallery",
+  onStateChange,
+  presentation = "dialog",
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -61,7 +62,11 @@ export function GalleryDialog({
   notify: GalleryNotify
   revisions: ReturnType<typeof useGalleryRevisionBatches>
   returnFocusRef?: React.RefObject<HTMLButtonElement | null>
+  initialSurface?: "gallery" | "trash"
+  onStateChange?: (state: GalleryState | null) => void
+  presentation?: "dialog" | "workspace"
 }) {
+  const workspace = presentation === "workspace"
   const gallery = useGallery({ adapter, notify, open, projectId })
   const pool = useGalleryPoolConfig({ adapter, notify, open, projectId })
   const [revisionOpen, setRevisionOpen] = React.useState(false)
@@ -73,7 +78,6 @@ export function GalleryDialog({
   const [importOpen, setImportOpen] = React.useState(false)
   const [importBoundAsset, setImportBoundAsset] = React.useState<GalleryAsset | null>(null)
   const [trashOpen, setTrashOpen] = React.useState(false)
-  const [trashCount, setTrashCount] = React.useState(0)
   const [deleting, setDeleting] = React.useState(false)
   const [bindingOpen, setBindingOpen] = React.useState(false)
   const [pendingDerivationImageIds, setPendingDerivationImageIds] = React.useState<readonly string[]>([])
@@ -83,7 +87,6 @@ export function GalleryDialog({
     | null
   >(null)
   const derivationTriggerRef = React.useRef<HTMLButtonElement>(null)
-  const trashTriggerRef = React.useRef<HTMLButtonElement>(null)
   const selectedAssets = React.useMemo(
     () => gallery.selectedAssets,
     [gallery.selectedAssets],
@@ -98,15 +101,6 @@ export function GalleryDialog({
     )).length,
     [selectedAssets],
   )
-  const visibleSelectedCount = React.useMemo(
-    () => gallery.visibleAssets.reduce(
-      (count, asset) => count + Number(gallery.selectedImageIds.has(asset.currentImageId)),
-      0,
-    ),
-    [gallery.selectedImageIds, gallery.visibleAssets],
-  )
-  const allVisibleSelected = gallery.visibleAssets.length > 0
-    && visibleSelectedCount === gallery.visibleAssets.length
   const imageUrl = React.useCallback(
     (imageId: string) => projectId ? adapter.imageUrl({ projectId, imageId }) : "",
     [adapter, projectId],
@@ -118,23 +112,15 @@ export function GalleryDialog({
     setDerivationOpen(false)
     setImportOpen(false)
     setImportBoundAsset(null)
-    setTrashOpen(false)
+    setTrashOpen(open && initialSurface === "trash")
     setBindingOpen(false)
     setBindingRequest(null)
     setPendingDerivationImageIds([])
-  }, [open, projectId])
+  }, [initialSurface, open, projectId])
 
-  const refreshTrashCount = React.useCallback(async () => {
-    if (!open || !projectId) return
-    try {
-      const result = await adapter.listTrash({ projectId })
-      setTrashCount(result.entries.length)
-    } catch {
-      // The main gallery remains usable if the optional trash summary is temporarily unavailable.
-    }
-  }, [adapter, open, projectId])
-
-  React.useEffect(() => { void refreshTrashCount() }, [refreshTrashCount])
+  React.useEffect(() => {
+    onStateChange?.(gallery.state)
+  }, [gallery.state, onStateChange])
 
   const deleteImages = React.useCallback(async (
     asset: GalleryAsset,
@@ -164,14 +150,14 @@ export function GalleryDialog({
       const result = await adapter.deleteGalleryImages({ projectId, imageId, scope }) as { deletedCount?: number }
       gallery.setLightboxOpen(false)
       notify(`已将 ${result.deletedCount ?? (scope === "asset" ? asset.versionCount : descendants.size)} 张图片移入回收站，将在 7 天后永久清理`)
-      await Promise.all([gallery.refresh(), refreshTrashCount()])
+      await gallery.refresh()
       if (selected?.reviewStatus === "current") setTrashOpen(true)
     } catch (error) {
       notify(error instanceof Error ? error.message : "删除图库图片失败", "error")
     } finally {
       setDeleting(false)
     }
-  }, [adapter, deleting, gallery, notify, projectId, refreshTrashCount])
+  }, [adapter, deleting, gallery, notify, projectId])
 
   const setDerivationVisibility = React.useCallback((next: boolean) => {
     setDerivationOpen(next)
@@ -226,9 +212,13 @@ export function GalleryDialog({
 
   return (
     <>
-      <Dialog open={open} onOpenChange={onOpenChange}>
+      <Dialog open={open} onOpenChange={onOpenChange} modal={!workspace}>
         <DialogContent
+          portalled={!workspace}
+          showOverlay={!workspace}
           showCloseButton={false}
+          role={workspace ? "region" : undefined}
+          aria-label={workspace ? "项目图库工作区" : undefined}
           onCloseAutoFocus={(event) => {
             if (!returnFocusRef?.current) return
             event.preventDefault()
@@ -239,45 +229,35 @@ export function GalleryDialog({
             event.preventDefault()
             setDerivationVisibility(false)
           }}
-          className="grid h-[calc(100dvh-1.5rem)] w-[calc(100vw-1.5rem)] max-w-none grid-rows-[auto_auto_minmax(0,1fr)_auto] gap-0 overflow-hidden p-0 sm:p-0"
+          className={cn(
+            "studio-control-theme grid h-[calc(100dvh-1.5rem)] w-[calc(100vw-1.5rem)] max-w-none grid-rows-[auto_minmax(0,1fr)_auto] gap-0 overflow-hidden p-0 sm:p-0",
+            workspace && "command-destination-surface !static !top-auto !left-auto !h-full !max-h-none !w-full !translate-x-0 !translate-y-0 !rounded-none !border-0 data-[state=closed]:animate-none data-[state=open]:animate-none",
+            workspace && initialSurface === "trash" && "hidden",
+          )}
         >
-          <DialogHeader className={cn("border-b px-5 py-3 pr-5 transition-[margin] sm:px-6 sm:pr-6", derivationOpen && "md:mr-[28rem]")}>
-            <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-              <div className="flex min-w-0 flex-wrap items-center gap-2">
-                <DialogTitle className="flex min-w-0 items-center gap-2"><Images className="size-5 shrink-0" /><span className="truncate">项目图库</span></DialogTitle>
-                {projectName && <Badge variant="outline" className="max-w-full truncate">{projectName}</Badge>}
-                {gallery.state && <Badge variant="muted">{gallery.matchingAssetCount} 项资产</Badge>}
-              </div>
-              <div className="flex w-full max-w-full shrink-0 flex-wrap items-center justify-end gap-2 sm:w-auto">
+          <DialogHeader className="sr-only">
+            <DialogTitle>项目图库{projectName ? ` · ${projectName}` : ""}</DialogTitle>
+            <DialogDescription className="sr-only">查看项目资产图片及其衍生版本。</DialogDescription>
+          </DialogHeader>
+
+          <GalleryToolbar
+            actions={(
+              <div className="flex items-center gap-2">
                 <Button variant="outline" size="sm" onClick={() => {
                   setImportBoundAsset(null)
                   setImportOpen(true)
                 }} disabled={!projectId}><ImagePlus />导入图片</Button>
-                <Button ref={trashTriggerRef} variant="outline" size="sm" onClick={() => setTrashOpen(true)} disabled={!projectId}>
-                  <Trash2 />回收站{trashCount ? ` ${trashCount}` : ""}
-                </Button>
-                {!derivationOpen && (
+                {!workspace && !derivationOpen && (
                   <DialogClose asChild>
-                    <Button variant="outline" size="sm" aria-label="关闭项目图库">
-                      <X />关闭
-                    </Button>
+                    <Button variant="ghost" size="icon-sm" aria-label="关闭项目图库"><X /></Button>
                   </DialogClose>
                 )}
               </div>
-            </div>
-            <DialogDescription className="sr-only">
-              查看项目资产图片及其衍生版本。
-            </DialogDescription>
-          </DialogHeader>
-
-          <GalleryToolbar
+            )}
             derivationOpen={derivationOpen}
             enabledTypes={gallery.enabledTypes}
-            toggleType={gallery.toggleType}
-            visibleAssetCount={gallery.visibleAssets.length}
-            allVisibleSelected={allVisibleSelected}
-            visibleSelectedCount={visibleSelectedCount}
-            selectVisibleAssets={gallery.selectVisibleAssets}
+            showAllTypes={gallery.showAllTypes}
+            showOnlyType={gallery.showOnlyType}
             poolConfig={pool.config}
             poolSaving={pool.saving}
             updatePool={(value) => void pool.update(value)}
@@ -507,7 +487,6 @@ export function GalleryDialog({
           } else {
             await gallery.refresh()
           }
-          await refreshTrashCount()
         }}
         onContinueDerivation={(imageIds) => {
           gallery.showOnlyType("external")
@@ -524,11 +503,10 @@ export function GalleryDialog({
         projectId={projectId}
         adapter={adapter}
         notify={notify}
-        returnFocusRef={trashTriggerRef}
         onChanged={async () => {
           await gallery.refresh()
-          await refreshTrashCount()
         }}
+        presentation={workspace && initialSurface === "trash" ? "workspace" : "dialog"}
       />
 
       <GalleryBindingDialog

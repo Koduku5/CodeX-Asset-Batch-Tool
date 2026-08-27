@@ -129,15 +129,6 @@ export function useGallery({
     })
   }, [selectedImageIds, state?.assets])
 
-  const toggleType = React.useCallback((assetType: GalleryAssetType, checked: boolean) => {
-    setEnabledTypes((current) => {
-      const next = new Set(current)
-      if (checked) next.add(assetType)
-      else next.delete(assetType)
-      return next
-    })
-  }, [])
-
   const toggleSelection = React.useCallback((
     imageId: string,
     checked: boolean,
@@ -177,6 +168,11 @@ export function useGallery({
   const showOnlyType = React.useCallback((assetType: GalleryAssetType) => {
     setQuery("")
     setEnabledTypes(new Set([assetType]))
+  }, [])
+
+  const showAllTypes = React.useCallback(() => {
+    setQuery("")
+    setEnabledTypes(new Set(ALL_GALLERY_ASSET_TYPES))
   }, [])
 
   const selectImages = React.useCallback((imageIds: readonly string[]) => {
@@ -300,10 +296,10 @@ export function useGallery({
       }
     },
     setQuery,
+    showAllTypes,
     showOnlyType,
     state,
     toggleSelection,
-    toggleType,
     updatingImageId,
     visibleAssets,
   }

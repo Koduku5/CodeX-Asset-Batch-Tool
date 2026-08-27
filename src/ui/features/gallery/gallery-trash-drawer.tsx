@@ -33,6 +33,7 @@ export function GalleryTrashDrawer({
   notify,
   onChanged,
   returnFocusRef,
+  presentation = "dialog",
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -41,7 +42,9 @@ export function GalleryTrashDrawer({
   notify: GalleryNotify
   onChanged: () => void | Promise<unknown>
   returnFocusRef?: React.RefObject<HTMLButtonElement | null>
+  presentation?: "dialog" | "workspace"
 }) {
+  const workspace = presentation === "workspace"
   const [entries, setEntries] = React.useState<readonly GalleryTrashEntry[]>([])
   const [selected, setSelected] = React.useState<ReadonlySet<string>>(new Set())
   const [loading, setLoading] = React.useState(false)
@@ -95,25 +98,13 @@ export function GalleryTrashDrawer({
 
   const selectedEntries = entries.filter((entry) => selected.has(entry.deletionId))
 
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent
-        showCloseButton={false}
-        onCloseAutoFocus={(event) => {
-          if (!returnFocusRef?.current) return
-          event.preventDefault()
-          returnFocusRef.current.focus()
-        }}
-        className="!top-0 !right-0 !bottom-auto !left-auto z-[80] grid h-dvh max-h-dvh w-[min(94vw,30rem)] max-w-none !translate-x-0 !translate-y-0 grid-rows-[auto_auto_minmax(0,1fr)] gap-0 overflow-hidden rounded-none border-y-0 border-r-0 p-0 sm:p-0"
-      >
+  const contents = <>
         <header className="flex items-center justify-between border-b px-5 py-4">
           <div className="min-w-0">
-            <DialogTitle className="truncate text-base">项目图库回收站</DialogTitle>
-            <DialogDescription className="mt-0.5 text-xs">删除内容保留 7 天，只显示当前项目。</DialogDescription>
+            {workspace ? <h2 className="truncate text-base font-semibold">项目图库回收站</h2> : <DialogTitle className="truncate text-base">项目图库回收站</DialogTitle>}
+            {workspace ? <p className="mt-0.5 text-xs text-muted-foreground">删除内容保留 7 天，只显示当前项目。</p> : <DialogDescription className="mt-0.5 text-xs">删除内容保留 7 天，只显示当前项目。</DialogDescription>}
           </div>
-          <DialogClose asChild>
-            <Button variant="ghost" size="icon-sm" aria-label="关闭回收站"><X /></Button>
-          </DialogClose>
+          {!workspace && <DialogClose asChild><Button variant="ghost" size="icon-sm" aria-label="关闭回收站"><X /></Button></DialogClose>}
         </header>
         <div className="flex flex-col items-stretch justify-between gap-2 border-b px-4 py-2 sm:flex-row sm:items-center">
           <label className="flex items-center gap-2 text-xs">
@@ -175,7 +166,22 @@ export function GalleryTrashDrawer({
             </div>
           )}
         </div>
-      </DialogContent>
-    </Dialog>
-  )
+  </>
+
+  if (workspace) {
+    if (!open) return null
+    return <section className="command-destination-surface grid h-full w-full grid-rows-[auto_auto_minmax(0,1fr)] gap-0 overflow-hidden" aria-label="项目图库回收站">{contents}</section>
+  }
+
+  return <Dialog open={open} onOpenChange={onOpenChange}>
+    <DialogContent
+      showCloseButton={false}
+      onCloseAutoFocus={(event) => {
+        if (!returnFocusRef?.current) return
+        event.preventDefault()
+        returnFocusRef.current.focus()
+      }}
+      className="!top-0 !right-0 !bottom-auto !left-auto z-[80] grid h-dvh max-h-dvh w-[min(94vw,30rem)] max-w-none !translate-x-0 !translate-y-0 grid-rows-[auto_auto_minmax(0,1fr)] gap-0 overflow-hidden rounded-none border-y-0 border-r-0 p-0 sm:p-0"
+    >{contents}</DialogContent>
+  </Dialog>
 }

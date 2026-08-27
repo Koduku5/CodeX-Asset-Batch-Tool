@@ -5,7 +5,7 @@ import test from 'node:test';
 const source = (path) => readFile(new URL(`../${path}`, import.meta.url), 'utf8');
 
 test('gallery UI uses server pages, thumbnails, and generation-bound version history', async () => {
-  const [hook, assetPages, versionPages, imageDetails, dialog, lightbox, grid, derivationDrawer, toolRail] = await Promise.all([
+  const [hook, assetPages, versionPages, imageDetails, dialog, lightbox, grid, derivationDrawer, toolRail, toolbar, segmentedFilter] = await Promise.all([
     source('src/ui/features/gallery/use-gallery.ts'),
     source('src/ui/features/gallery/use-gallery-asset-pages.ts'),
     source('src/ui/features/gallery/use-gallery-version-pages.ts'),
@@ -14,7 +14,9 @@ test('gallery UI uses server pages, thumbnails, and generation-bound version his
     source('src/ui/features/gallery/gallery-lightbox.tsx'),
     source('src/ui/features/gallery/gallery-grid.tsx'),
     source('src/ui/features/gallery/gallery-derivation-drawer.tsx'),
-    source('src/ui/features/gallery/gallery-tool-rail.tsx')
+    source('src/ui/features/gallery/gallery-tool-rail.tsx'),
+    source('src/ui/features/gallery/gallery-toolbar.tsx'),
+    source('src/ui/components/ui/segmented-filter.tsx')
   ]);
   assert.match(hook, /useGalleryAssetPages/u);
   assert.match(hook, /useGalleryVersionPages/u);
@@ -70,6 +72,17 @@ test('gallery UI uses server pages, thumbnails, and generation-bound version his
   assert.doesNotMatch(lightbox, /生成角色三视图/u);
   assert.match(dialog, /GalleryDerivationDrawer/u);
   assert.match(dialog, /GalleryToolRail/u);
+  assert.match(toolbar, /SegmentedFilter[\s\S]*ariaLabel="按资产类型筛选"/u);
+  assert.match(toolbar, /全部[\s\S]*GALLERY_ASSET_TYPES/u);
+  assert.match(toolbar, /next === "all" \? showAllTypes\(\) : showOnlyType\(next\)/u);
+  assert.doesNotMatch(toolbar, /全选已显示|gallery-select-visible|Checkbox/u);
+  assert.doesNotMatch(toolbar, /border-b bg-muted\/10/u);
+  assert.match(dialog, /actions=\{\([\s\S]*导入图片/u);
+  assert.match(dialog, /studio-control-theme/u);
+  assert.doesNotMatch(dialog, /<Trash2[\s\S]*回收站/u);
+  assert.match(dialog, /<DialogHeader className="sr-only">[\s\S]*<DialogTitle>项目图库/u);
+  assert.match(segmentedFilter, /role="tablist"[\s\S]*role="tab"/u);
+  assert.match(segmentedFilter, /ArrowLeft[\s\S]*ArrowRight[\s\S]*Home[\s\S]*End/u);
   assert.doesNotMatch(dialog, /<GalleryRevisionBatches/u);
   assert.match(toolRail, /展开图库衍生功能/u);
   assert.match(derivationDrawer, /adapter\.listDerivationPresets/u);
@@ -165,13 +178,15 @@ test('gallery import UI always exposes external imports and pages all formal ass
   assert.match(galleryDialog, /setDerivationVisibility\(true\)/u);
 });
 
-test('gallery header and recycle bin use non-overlapping Radix dialog layout', async () => {
+test('gallery floating navigation keeps dialog semantics without redundant header actions', async () => {
   const [dialog, trash] = await Promise.all([
     source('src/ui/features/gallery/gallery-dialog.tsx'),
     source('src/ui/features/gallery/gallery-trash-drawer.tsx')
   ]);
   assert.match(dialog, /showCloseButton=\{false\}/u);
-  assert.match(dialog, /w-full max-w-full shrink-0 flex-wrap/u);
+  assert.match(dialog, /<DialogHeader className="sr-only">[\s\S]*<GalleryToolbar/u);
+  assert.match(dialog, /actions=\{\([\s\S]*导入图片/u);
+  assert.doesNotMatch(dialog, /trashTriggerRef|trashCount|<Trash2/u);
   assert.match(dialog, /<DialogClose asChild>[\s\S]*aria-label="关闭项目图库"/u);
   assert.doesNotMatch(dialog, /absolute[^\n]*关闭项目图库/u);
   assert.match(trash, /<Dialog open=\{open\} onOpenChange=\{onOpenChange\}>/u);

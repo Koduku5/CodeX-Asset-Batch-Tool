@@ -3,7 +3,8 @@ import { Images } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import { GalleryDialog } from "@/features/gallery/gallery-dialog"
-import type { GalleryAdapterLike, GalleryNotify } from "@/features/gallery/gallery-types"
+import { GalleryTrashDrawer } from "@/features/gallery/gallery-trash-drawer"
+import type { GalleryAdapterLike, GalleryNotify, GalleryState } from "@/features/gallery/gallery-types"
 import { useGalleryRevisionBatches } from "@/features/gallery/use-gallery-revision-batches"
 
 export function GalleryLauncher({
@@ -11,41 +12,85 @@ export function GalleryLauncher({
   projectId,
   projectName,
   notify,
+  open: controlledOpen,
+  onOpenChange,
+  initialSurface = "gallery",
+  returnFocusRef,
+  showTrigger = true,
+  onStateChange,
+  onStateInvalidated,
+  presentation = "dialog",
 }: {
   adapter: GalleryAdapterLike
   projectId: string | null
   projectName: string | null
   notify: GalleryNotify
+  open?: boolean
+  onOpenChange?: (open: boolean) => void
+  initialSurface?: "gallery" | "trash"
+  returnFocusRef?: React.RefObject<HTMLButtonElement | null>
+  showTrigger?: boolean
+  onStateChange?: (state: GalleryState | null) => void
+  onStateInvalidated?: () => void | Promise<unknown>
+  presentation?: "dialog" | "workspace"
 }) {
-  const [open, setOpen] = React.useState(false)
+  const [internalOpen, setInternalOpen] = React.useState(false)
   const launcherRef = React.useRef<HTMLButtonElement>(null)
+  const previousProjectIdRef = React.useRef(projectId)
+  const open = controlledOpen ?? internalOpen
+  const setOpen = React.useCallback((next: boolean) => {
+    if (controlledOpen === undefined) setInternalOpen(next)
+    onOpenChange?.(next)
+  }, [controlledOpen, onOpenChange])
   const revisions = useGalleryRevisionBatches({ adapter, notify, open, projectId })
 
-  React.useEffect(() => setOpen(false), [projectId])
+  React.useEffect(() => {
+    if (previousProjectIdRef.current === projectId) return
+    previousProjectIdRef.current = projectId
+    setOpen(false)
+  }, [projectId, setOpen])
+
+  if (presentation === "workspace" && initialSurface === "trash") {
+    return <GalleryTrashDrawer
+      open={open}
+      onOpenChange={setOpen}
+      projectId={projectId}
+      adapter={adapter}
+      notify={notify}
+      onChanged={() => onStateInvalidated?.()}
+      returnFocusRef={returnFocusRef ?? launcherRef}
+      presentation="workspace"
+    />
+  }
 
   return (
     <>
-      <Button
-        ref={launcherRef}
-        variant="outline"
-        size="sm"
-        onClick={() => {
-          void revisions.refresh()
-          setOpen(true)
-        }}
-        disabled={!projectId}
-      >
-        <Images />图库
-      </Button>
+      {showTrigger && (
+        <Button
+          ref={launcherRef}
+          variant="outline"
+          size="sm"
+          onClick={() => {
+            void revisions.refresh()
+            setOpen(true)
+          }}
+          disabled={!projectId}
+        >
+          <Images />图库
+        </Button>
+      )}
       <GalleryDialog
         open={open}
-        onOpenChange={setOpen}
+        onOpenChange={presentation === "workspace" ? () => {} : setOpen}
         adapter={adapter}
         projectId={projectId}
         projectName={projectName}
         notify={notify}
         revisions={revisions}
-        returnFocusRef={launcherRef}
+        initialSurface={initialSurface}
+        onStateChange={onStateChange}
+        returnFocusRef={returnFocusRef ?? launcherRef}
+        presentation={presentation}
       />
     </>
   )
