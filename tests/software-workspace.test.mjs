@@ -6,6 +6,7 @@ import {
   mkdtemp,
   open as openFile,
   readFile,
+  realpath,
   readdir,
   rename as renamePath,
   rm,
@@ -29,6 +30,7 @@ import {
   storeScreenplay,
   writeScreenplayImportJournalAtomic
 } from '../src/server/software-workspace/screenplay-import.mjs';
+import { materializeProjectRuntime as materializeProjectRuntimeDirect } from '../src/server/software-workspace/runtime-materialization.mjs';
 
 const createFixture = async (t, options = {}) => {
   const root = await mkdtemp(join(tmpdir(), 'prompt-studio-workspace-'));
@@ -138,7 +140,7 @@ test('initialization and project creation write only below softwareRoot while pa
   assert.deepEqual((await fixture.workspace.listProjects()).map(({ projectId }) => projectId), [created.projectId]);
 });
 
-test('initialization safely adopts legacy root metadata and state into .ka', async (t) => {
+test('initialization lists legacy projects as unsupported without migrating or deleting data', async (t) => {
   const fixture = await createFixture(t);
   const projectRoot = join(fixture.softwareRoot, 'workspace', 'projects', 'legacy-project');
   await Promise.all([
@@ -157,10 +159,19 @@ test('initialization safely adopts legacy root metadata and state into .ka', asy
 
   await fixture.workspace.initialize();
 
-  assert.equal((await fixture.workspace.getProject('legacy-project')).displayName, '旧项目');
-  assert.equal(await readFile(join(projectRoot, '.ka', 'state', 'gallery', 'keep.json'), 'utf8'), '{"keep":true}\n');
-  assert.equal(await lstat(join(projectRoot, 'project.json')).catch(() => null), null);
-  assert.equal(await lstat(join(projectRoot, 'state')).catch(() => null), null);
+  assert.deepEqual(await fixture.workspace.listProjects(), [{
+    projectId: 'legacy-project',
+    displayName: 'legacy-project',
+    availability: 'legacy-unsupported'
+  }]);
+  await assert.rejects(
+    fixture.workspace.getProject('legacy-project'),
+    (error) => error?.code === 'LEGACY_PROJECT_UNSUPPORTED'
+  );
+  assert.equal(await readFile(join(projectRoot, 'state', 'gallery', 'keep.json'), 'utf8'), '{"keep":true}\n');
+  assert.equal((await lstat(join(projectRoot, 'project.json'))).isFile(), true);
+  assert.equal((await lstat(join(projectRoot, 'state'))).isDirectory(), true);
+  assert.equal(await lstat(join(projectRoot, '.ka')).catch(() => null), null);
 });
 
 test('project rename atomically changes only displayName while preserving project identity and contents', async (t) => {
@@ -425,7 +436,7 @@ test('runtime materialization keeps one software script root and removes project
   const betaRuntime = await fixture.workspace.materializeProjectRuntime(beta.projectId);
 
   assert.equal(alphaRuntime.scriptsRoot, betaRuntime.scriptsRoot);
-  assert.equal(alphaRuntime.scriptsRoot, join(fixture.packageRoot, 'scripts'));
+  assert.equal(alphaRuntime.scriptsRoot, await realpath(join(fixture.packageRoot, 'scripts')));
   assert.equal(alphaRuntime.removedLegacyScripts, true);
   assert.equal(await lstat(join(alpha.projectRoot, 'scripts')).catch(() => null), null);
   assert.equal(await lstat(join(beta.projectRoot, 'scripts')).catch(() => null), null);
@@ -458,6 +469,26 @@ test('runtime materialization keeps one software script root and removes project
   assert.equal(await readFile(join(alpha.outputRoot, 'result.txt'), 'utf8'), 'keep output\n');
   assert.equal(await readFile(join(alpha.screenplayRoot, 'episode.txt'), 'utf8'), 'keep screenplay\n');
   assert.deepEqual(await treeDigest(fixture.packageRoot), packageBefore);
+});
+
+test('runtime materialization rejects a legacy marker before mutating project assets or scripts', async (t) => {
+  const fixture = await createFixture(t);
+  const project = await fixture.workspace.createProject('Legacy runtime gate');
+  await mkdir(join(project.projectRoot, 'assets'), { recursive: true });
+  await writeFile(join(project.projectRoot, 'assets', 'keep.txt'), 'keep assets\n', 'utf8');
+  await mkdir(join(project.projectRoot, 'scripts'), { recursive: true });
+  await writeFile(join(project.projectRoot, 'scripts', 'keep.py'), '# keep scripts\n', 'utf8');
+  await writeFile(join(project.cacheRoot, '.layout.json'), `${JSON.stringify({
+    version: 3,
+    owner: 'ka-project-storage'
+  })}\n`, 'utf8');
+  const before = await treeDigest(project.projectRoot);
+
+  await assert.rejects(
+    materializeProjectRuntimeDirect(fixture.workspace, project),
+    (error) => error?.code === 'LEGACY_PROJECT_UNSUPPORTED'
+  );
+  assert.deepEqual(await treeDigest(project.projectRoot), before);
 });
 
 test('startup restores a managed shared-assets backup before inspecting or upgrading it', async (t) => {

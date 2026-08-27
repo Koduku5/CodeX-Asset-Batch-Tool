@@ -14,7 +14,7 @@ import {
   copySafeTree,
   sameTreeManifest
 } from './shared-assets.mjs';
-import { migrateProjectStorageLayout } from '../project-storage/project-layout-migration.mjs';
+import { assertCurrentProjectLayoutV4 } from '../project-storage/current-project-layout.mjs';
 import { canonicalSoftwareScriptsRoot } from '../software-runtime-layout.mjs';
 import { renameWithRetry } from './rename-retry.mjs';
 
@@ -172,6 +172,7 @@ async function removeLegacyProjectScripts(context, projectId, projectRoot) {
 
 export async function materializeProjectRuntime(context, project) {
   const { projectId, projectRoot } = project;
+  await assertCurrentProjectLayoutV4(projectRoot);
   const scriptsRoot = await canonicalSoftwareScriptsRoot(join(context.engineRoot, 'scripts'), {
     projectRoot
   });
@@ -187,23 +188,23 @@ export async function materializeProjectRuntime(context, project) {
   );
   const assetsRoot = join(projectRoot, 'assets');
 
+  await assertCurrentProjectLayoutV4(projectRoot);
   const assetsTargetManifest = await targetManifest(context, assetsRoot, `项目 ${projectId}/assets`);
   if (!sameTreeManifest(assetsSourceManifest, assetsTargetManifest)) {
+    await assertCurrentProjectLayoutV4(projectRoot);
     await replaceDirectory(context, context.sharedAssetsRoot, assetsRoot, `项目 ${projectId}/assets`, {
       expectedTargetManifest: assetsTargetManifest,
       sourceManifest: assetsSourceManifest
     });
   }
-  const migration = await migrateProjectStorageLayout(projectRoot);
-  const removedLegacyScripts = migration.deferred
-    ? false
-    : await removeLegacyProjectScripts(context, projectId, projectRoot);
+  await assertCurrentProjectLayoutV4(projectRoot);
+  const removedLegacyScripts = await removeLegacyProjectScripts(context, projectId, projectRoot);
   return Object.freeze({
     projectId,
     projectRoot,
     scriptsRoot,
     assetsRoot,
     removedLegacyScripts,
-    scriptsCleanupDeferred: migration.deferred === true
+    scriptsCleanupDeferred: false
   });
 }
