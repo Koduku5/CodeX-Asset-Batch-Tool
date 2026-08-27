@@ -504,8 +504,16 @@ test('prompt fields remain one continuous document with one aligned value start'
 
 test('monitor exposes four peer import targets with zero-JS sibling blur', async () => {
   const app = await read('src/ui/features/workbench/workbench-app.tsx');
+  const quickImports = await read('src/ui/features/workbench/use-workbench-quick-imports.tsx');
+  const destinationSurfaces = await read('src/ui/features/workbench/workbench-destination-surfaces.tsx');
+  const galleryDialog = await read('src/ui/features/gallery/gallery-dialog.tsx');
+  const galleryImportDialog = await read('src/ui/features/gallery/gallery-import-dialog.tsx');
   const importFocus = await read('src/ui/features/workbench/workbench-import-focus.tsx');
   const primitives = await read('src/ui/features/workbench/workbench-primitives.tsx');
+  const promptDrawer = await read('src/ui/features/prompt-studio/prompt-studio-drawer.tsx');
+  const routeStudio = await read('src/ui/features/prompt-studio/routes/use-route-studio.ts');
+  const presetImportRequest = await read('src/ui/features/prompt-studio/presets/use-preset-import-request.ts');
+  const shell = await read('src/ui/features/workbench/workbench-shell.tsx');
   const styles = await read('src/ui/styles/globals.css');
 
   assert.match(importFocus, /aria-label="快速导入"/u);
@@ -515,8 +523,22 @@ test('monitor exposes four peer import targets with zero-JS sibling blur', async
   assert.doesNotMatch(importFocus, />外部资产表，|>预设，|onImport/u);
   assert.match(styles, /\.command-import-focus-group:has\(\.command-import-focus-target:hover\) \.command-import-focus-target:not\(:hover\)[\s\S]*filter: blur\(3px\)/u);
   assert.match(app, /onExternalWorkbook=\{openExternalAssetWorkbookPicker\}/u);
-  assert.match(app, /setStudioOpen\(true, "routes"\)/u);
-  assert.match(app, /onImage=\{\(\) => openDestination\("gallery"\)\}/u);
+  assert.match(quickImports, /openPresetImportPicker:[\s\S]{0,100}presetInputRef\.current\?\.click\(\)/u);
+  assert.match(quickImports, /handlePresetSelection[\s\S]{0,520}setStudioOpen\(true, "routes", destinationButtonRefs\.current\.get\("prompt"\) \?\? null\)[\s\S]{0,160}setPresetImportRequest/u);
+  assert.match(quickImports, /openImageImportPicker:[\s\S]{0,100}imageInputRef\.current\?\.click\(\)/u);
+  assert.match(quickImports, /handleImageSelection[\s\S]{0,320}openDestination\("gallery"\)[\s\S]{0,160}setImageImportRequest\(\{[^}]*projectId: activeProjectId/u);
+  assert.match(quickImports, /accept="\.json,application\/json"[\s\S]*onChange=\{handlePresetSelection\}/u);
+  assert.match(quickImports, /accept="\.png,\.jpg,\.jpeg,\.bmp,\.webp,[^"]+"[\s\S]*onChange=\{handleImageSelection\}/u);
+  assert.match(destinationSurfaces, /imageImportRequest=\{imageImportRequest\}/u);
+  assert.match(destinationSurfaces, /presetImportRequest=\{presetImportRequest\}/u);
+  assert.match(shell, /setStudioOpen = React\.useCallback\(\([\s\S]{0,180}returnFocusTarget\?: HTMLElement \| null/u);
+  assert.match(shell, /isVisibleFocusTarget[\s\S]*button:not\(:disabled\)[\s\S]*resolveDrawerReturnFocus[\s\S]*\.command-logo/u);
+  assert.match(promptDrawer, /if \(!open \|\| !presetImportRequest\) return[\s\S]{0,280}current\.routes[\s\S]{0,220}setTab\("routes"\)/u);
+  assert.match(promptDrawer, /canConsumePresetImportRequest\(persistenceStatus\.kind\)[\s\S]*presetImportRequest=\{consumablePresetImportRequest\}[\s\S]*onPresetImportRequestHandled=\{onPresetImportRequestHandled\}/u);
+  assert.match(routeStudio, /usePresetImportRequest\(\{/u);
+  assert.match(presetImportRequest, /importArtifacts\(request\.files, "preset"\)\.then\([\s\S]*mountedRef\.current[\s\S]*onHandled\?\.\(request\.id\)/u);
+  assert.match(galleryDialog, /imageImportRequest\?\.projectId !== projectId[\s\S]*setImportOpen\(true\)/u);
+  assert.match(galleryImportDialog, /addFiles\(fileSelectionRequest\.files\)[\s\S]*onFileSelectionRequestHandled/u);
   assert.match(app, /<WorkbenchPipelineOverview[\s\S]*<WorkbenchImportFocus[\s\S]*<\/main>/u);
   assert.match(styles, /\.command-import-focus-group \{[\s\S]*display: grid;[\s\S]*justify-self: center;/u);
   assert.doesNotMatch(styles, /\.command-import-focus-group \{[^}]*position: absolute;/u);
@@ -712,7 +734,7 @@ test('route preset and branch exchange uses desktop save and atomic multi-file c
   assert.doesNotMatch(routeSource, /<Dialog open=/u);
   assert.doesNotMatch(routeSource, /id="route-presets-panel"/u);
   assert.doesNotMatch(routeSource, /formalModuleIds\.has\(entry\.id\)/u);
-  assert.match(routeSource, /const controller = useRouteStudio\(\{ active, notify \}\)/u);
+  assert.match(routeSource, /const controller = useRouteStudio\(\{[\s\S]*active,[\s\S]*notify,[\s\S]*presetImportRequest,[\s\S]*onPresetImportRequestHandled,[\s\S]*\}\)/u);
   assert.match(routeController, /const presetActions = useRoutePresetActions/u);
   assert.match(routeController, /const classificationStudio = useRouteClassification/u);
   assert.doesNotMatch(routeController, /scopeFilteredModules/u);

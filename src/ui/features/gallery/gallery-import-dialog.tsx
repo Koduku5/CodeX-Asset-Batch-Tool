@@ -30,6 +30,7 @@ import type {
   GalleryImportTarget,
   GalleryNotify,
 } from "@/features/gallery/gallery-types"
+import type { FileSelectionRequest } from "@/lib/app-types"
 import { safeMessage } from "@/lib/error-message"
 
 type ImportMode = "external" | "bound"
@@ -70,6 +71,8 @@ export function GalleryImportDialog({
   adapter,
   notify,
   boundAsset = null,
+  fileSelectionRequest = null,
+  onFileSelectionRequestHandled,
   onChanged,
   onContinueDerivation,
 }: {
@@ -79,6 +82,8 @@ export function GalleryImportDialog({
   adapter: GalleryAdapterLike
   notify: GalleryNotify
   boundAsset?: GalleryAsset | null
+  fileSelectionRequest?: FileSelectionRequest | null
+  onFileSelectionRequestHandled?: (requestId: number) => void
   onChanged: (result: {
     mode: ImportMode
     imageIds: readonly string[]
@@ -98,6 +103,7 @@ export function GalleryImportDialog({
   const [running, setRunning] = React.useState(false)
   const [externalDerivationImageIds, setExternalDerivationImageIds] = React.useState<readonly string[]>([])
   const inputRef = React.useRef<HTMLInputElement>(null)
+  const handledFileSelectionRequestRef = React.useRef(0)
 
   const fixedTarget = React.useMemo<GalleryImportTarget | null>(() => {
     if (!boundAsset || boundAsset.assetType === "external") return null
@@ -197,7 +203,7 @@ export function GalleryImportDialog({
     }
   }
 
-  const addFiles = (files: FileList | null) => {
+  const addFiles = (files: FileList | readonly File[] | null) => {
     const selected = [...(files ?? [])].slice(0, Math.max(0, 50 - rows.length))
     const defaultTarget = fixedTarget ? targetKey(fixedTarget) : ""
     setRows((current) => [...current, ...selected.map((file) => ({
@@ -209,6 +215,14 @@ export function GalleryImportDialog({
     }))])
     if (inputRef.current) inputRef.current.value = ""
   }
+
+  React.useEffect(() => {
+    if (!open || !fileSelectionRequest) return
+    if (handledFileSelectionRequestRef.current === fileSelectionRequest.id) return
+    handledFileSelectionRequestRef.current = fileSelectionRequest.id
+    addFiles(fileSelectionRequest.files)
+    onFileSelectionRequestHandled?.(fileSelectionRequest.id)
+  }, [fileSelectionRequest, onFileSelectionRequestHandled, open])
 
   const updateRow = (importId: string, patch: Partial<ImportRow>) => {
     setRows((current) => current.map((row) => row.importId === importId

@@ -14,7 +14,7 @@ export type RouteModuleListStudio = {
   branchImportRef: React.RefObject<HTMLInputElement | null>
   filteredModules: RouteModule[]
   formalModuleIds: Set<string>
-  importArtifacts: (files: FileList, mode: "preset" | "branch") => Promise<void>
+  importArtifacts: (files: FileList | readonly File[], mode: "preset" | "branch") => Promise<void>
   modules: RouteModule[]
   newBranch: () => void
   routeFilter: string

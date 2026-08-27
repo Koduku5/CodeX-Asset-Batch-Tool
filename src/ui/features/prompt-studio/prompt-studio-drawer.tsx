@@ -10,8 +10,9 @@ import {
   type PromptPresetContextValue,
 } from "@/features/prompt-studio/presets/prompt-preset-context"
 import { usePromptPresetState } from "@/features/prompt-studio/presets/use-prompt-preset-state"
-import type { Notify } from "@/lib/app-types"
+import type { FileSelectionRequest, Notify } from "@/lib/app-types"
 import { cn } from "@/lib/utils"
+import { canConsumePresetImportRequest } from "@/services/preset-import-state.mjs"
 
 type DrawerProps = {
   className?: string
@@ -22,6 +23,8 @@ type DrawerProps = {
   setTab: (tab: string) => void
   tab: string
   embedded?: boolean
+  presetImportRequest?: FileSelectionRequest | null
+  onPresetImportRequestHandled?: (requestId: number) => void
 }
 
 const MODES = [
@@ -51,6 +54,8 @@ export function PromptStudioDrawer({
   setTab,
   tab,
   embedded = false,
+  presetImportRequest = null,
+  onPresetImportRequestHandled,
 }: DrawerProps) {
   const {
     presets,
@@ -67,11 +72,19 @@ export function PromptStudioDrawer({
     if (normalizedTab !== tab) setTab(normalizedTab)
     setVisitedTabs((current) => current[normalizedTab] ? current : { ...current, [normalizedTab]: true })
   }, [normalizedTab, setTab, tab])
+  React.useEffect(() => {
+    if (!open || !presetImportRequest) return
+    setVisitedTabs((current) => current.routes ? current : { ...current, routes: true })
+    if (normalizedTab !== "routes") setTab("routes")
+  }, [normalizedTab, open, presetImportRequest, setTab])
   const selectTab = React.useCallback((value: string) => {
     setVisitedTabs((current) => current[value] ? current : { ...current, [value]: true })
     setTab(value)
   }, [setTab])
   const activePreset = presets.find((preset) => preset.id === activePresetId) ?? presets[0] ?? null
+  const consumablePresetImportRequest = canConsumePresetImportRequest(persistenceStatus.kind)
+    ? presetImportRequest
+    : null
   const presetContext = React.useMemo<PromptPresetContextValue>(() => ({
     presets,
     setPresets,
@@ -139,7 +152,12 @@ export function PromptStudioDrawer({
             {visitedTabs.templates && <React.Suspense fallback={<FeaturePageSkeleton />}><LazyTemplateStudio notify={notify} /></React.Suspense>}
           </TabsContent>
           <TabsContent value="routes" forceMount className="h-full min-h-0 overflow-hidden data-[state=inactive]:hidden">
-            {visitedTabs.routes && <React.Suspense fallback={<FeaturePageSkeleton />}><LazyRouteStudio active={open && normalizedTab === "routes"} notify={notify} /></React.Suspense>}
+            {visitedTabs.routes && <React.Suspense fallback={<FeaturePageSkeleton />}><LazyRouteStudio
+              active={open && normalizedTab === "routes"}
+              notify={notify}
+              presetImportRequest={consumablePresetImportRequest}
+              onPresetImportRequestHandled={onPresetImportRequestHandled}
+            /></React.Suspense>}
           </TabsContent>
           <TabsContent value="validation" forceMount className="h-full min-h-0 overflow-hidden data-[state=inactive]:hidden">
             {visitedTabs.validation && <React.Suspense fallback={<FeaturePageSkeleton />}><LazyValidationStudio projectName={projectName} notify={notify} /></React.Suspense>}

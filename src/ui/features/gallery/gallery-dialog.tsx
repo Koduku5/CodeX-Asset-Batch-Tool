@@ -39,6 +39,7 @@ import type {
 import { useGallery } from "@/features/gallery/use-gallery"
 import { useGalleryRevisionBatches } from "@/features/gallery/use-gallery-revision-batches"
 import { useGalleryPoolConfig } from "@/features/gallery/use-gallery-pool-config"
+import type { ProjectFileSelectionRequest } from "@/lib/app-types"
 import { cn } from "@/lib/utils"
 
 export function GalleryDialog({
@@ -53,6 +54,8 @@ export function GalleryDialog({
   initialSurface = "gallery",
   onStateChange,
   presentation = "dialog",
+  imageImportRequest = null,
+  onImageImportRequestHandled,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -65,6 +68,8 @@ export function GalleryDialog({
   initialSurface?: "gallery" | "trash"
   onStateChange?: (state: GalleryState | null) => void
   presentation?: "dialog" | "workspace"
+  imageImportRequest?: ProjectFileSelectionRequest | null
+  onImageImportRequestHandled?: (requestId: number) => void
 }) {
   const workspace = presentation === "workspace"
   const gallery = useGallery({ adapter, notify, open, projectId })
@@ -117,6 +122,12 @@ export function GalleryDialog({
     setBindingRequest(null)
     setPendingDerivationImageIds([])
   }, [initialSurface, open, projectId])
+
+  React.useEffect(() => {
+    if (!open || !projectId || imageImportRequest?.projectId !== projectId) return
+    setImportBoundAsset(null)
+    setImportOpen(true)
+  }, [imageImportRequest, open, projectId])
 
   React.useEffect(() => {
     onStateChange?.(gallery.state)
@@ -480,6 +491,8 @@ export function GalleryDialog({
         adapter={adapter}
         notify={notify}
         boundAsset={importBoundAsset}
+        fileSelectionRequest={imageImportRequest?.projectId === projectId ? imageImportRequest : null}
+        onFileSelectionRequestHandled={onImageImportRequestHandled}
         onChanged={async ({ mode, imageIds }) => {
           if (mode === "external") {
             gallery.showOnlyType("external")

@@ -12,6 +12,19 @@ export type WorkbenchMotionLevel = "soft" | "standard" | "vivid"
 const nextMotionLevel = (level: WorkbenchMotionLevel): WorkbenchMotionLevel =>
   level === "soft" ? "standard" : level === "standard" ? "vivid" : "soft"
 
+function isVisibleFocusTarget(target: HTMLElement | null): target is HTMLElement {
+  if (!target?.isConnected || target.closest('[inert], [aria-hidden="true"]')) return false
+  if (!target.matches('button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"]), [contenteditable="true"]')) return false
+  const style = window.getComputedStyle(target)
+  return style.display !== "none" && style.visibility !== "hidden"
+}
+
+function resolveDrawerReturnFocus(target: HTMLElement | null) {
+  if (isVisibleFocusTarget(target)) return target
+  const logo = document.querySelector<HTMLElement>(".command-logo")
+  return isVisibleFocusTarget(logo) ? logo : null
+}
+
 export function useWorkbenchShell() {
   const { resolvedTheme, setTheme } = useTheme()
   const [motionMode, setMotionMode] = React.useState<WorkbenchMotionLevel>(() => {
@@ -57,7 +70,11 @@ export function useWorkbenchShell() {
     return () => media.removeEventListener("change", sync)
   }, [])
 
-  const setStudioOpen = React.useCallback((open: boolean, tab?: string) => {
+  const setStudioOpen = React.useCallback((
+    open: boolean,
+    tab?: string,
+    returnFocusTarget?: HTMLElement | null,
+  ) => {
     if (open && drawerPhase.current === "open") {
       if (tab) setDrawerTab(tab)
       return
@@ -67,12 +84,16 @@ export function useWorkbenchShell() {
     drawerPhase.current = open ? "open" : "closed"
     if (open) {
       if (tab) setDrawerTab(tab)
-      drawerReturnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+      drawerReturnFocus.current = returnFocusTarget?.isConnected
+        ? returnFocusTarget
+        : document.activeElement instanceof HTMLElement
+          ? document.activeElement
+          : null
       setDrawerMounted(true)
       setDrawerOpen(true)
     } else {
       setDrawerOpen(false)
-      const returnTarget = drawerReturnFocus.current?.isConnected ? drawerReturnFocus.current : null
+      const returnTarget = resolveDrawerReturnFocus(drawerReturnFocus.current)
       window.requestAnimationFrame(() => returnTarget?.focus())
       drawerReturnFocus.current = null
     }

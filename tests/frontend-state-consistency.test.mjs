@@ -13,7 +13,10 @@ import {
   interruptedApiBatchStatus,
 } from '../src/ui/services/api-batch-watch-state.mjs';
 import { clampPage } from '../src/ui/services/list-model.mjs';
-import { createPresetImportState } from '../src/ui/services/preset-import-state.mjs';
+import {
+  canConsumePresetImportRequest,
+  createPresetImportState,
+} from '../src/ui/services/preset-import-state.mjs';
 import { createStageTimingClock } from '../src/ui/services/stage-timing-clock.mjs';
 import {
   safeStorageGet,
@@ -68,6 +71,15 @@ test('preset import state rejects an async plan after presets or selection chang
   const second = state.snapshot();
   state.commitActivePresetId('new-preset');
   assert.equal(state.isCurrent(second.generation), false);
+});
+
+test('preset shortcut import waits for recoverable desktop state before being consumed', () => {
+  assert.equal(canConsumePresetImportRequest('loading'), false);
+  assert.equal(canConsumePresetImportRequest('recovery-error'), false);
+  assert.equal(canConsumePresetImportRequest('dirty'), true);
+  assert.equal(canConsumePresetImportRequest('saving'), true);
+  assert.equal(canConsumePresetImportRequest('saved'), true);
+  assert.equal(canConsumePresetImportRequest('error'), true);
 });
 
 test('API batch watcher treats idle and a newer valid job as recovery states', () => {

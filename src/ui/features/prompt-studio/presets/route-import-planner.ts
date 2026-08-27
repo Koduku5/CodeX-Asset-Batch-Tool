@@ -18,7 +18,7 @@ type ParsedRouteArtifact = {
   fileName: string
 }
 
-async function readRouteArtifacts(files: FileList, mode: RouteImportMode): Promise<ParsedRouteArtifact[]> {
+async function readRouteArtifacts(files: FileList | readonly File[], mode: RouteImportMode): Promise<ParsedRouteArtifact[]> {
   const selectedFiles = Array.from(files)
   const parsed: ParsedRouteArtifact[] = []
   for (const file of selectedFiles) {
@@ -112,7 +112,7 @@ function planBranchImports(parsed: ParsedRouteArtifact[], activePreset: RoutePre
 
 export async function planRouteImport({ activePreset, files, mode, presets }: {
   activePreset: RoutePreset | null
-  files: FileList
+  files: FileList | readonly File[]
   mode: RouteImportMode
   presets: RoutePreset[]
 }): Promise<PendingRouteImport | null> {

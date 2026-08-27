@@ -9,7 +9,7 @@ import {
 } from "@/features/prompt-studio/prompt-studio-loader"
 import { galleryAdapter } from "@/features/workbench/workbench-adapters"
 import type { WorkbenchDestination } from "@/features/workbench/workbench-command-center-types"
-import type { Notify } from "@/lib/app-types"
+import type { FileSelectionRequest, Notify, ProjectFileSelectionRequest } from "@/lib/app-types"
 
 export function WorkbenchDestinationSurfaces({
   activeProjectId,
@@ -27,6 +27,10 @@ export function WorkbenchDestinationSurfaces({
   promptStudioClassName,
   setDestination,
   setDrawerTab,
+  presetImportRequest,
+  onPresetImportRequestHandled,
+  imageImportRequest,
+  onImageImportRequestHandled,
 }: {
   activeProjectId: string | null
   activeProjectName: string | null
@@ -43,6 +47,10 @@ export function WorkbenchDestinationSurfaces({
   promptStudioClassName: string
   setDestination: (destination: WorkbenchDestination) => void
   setDrawerTab: (tab: string) => void
+  presetImportRequest: FileSelectionRequest | null
+  onPresetImportRequestHandled: (requestId: number) => void
+  imageImportRequest: ProjectFileSelectionRequest | null
+  onImageImportRequestHandled: (requestId: number) => void
 }) {
   return <>
     <GalleryLauncher
@@ -60,6 +68,8 @@ export function WorkbenchDestinationSurfaces({
       onStateChange={onGalleryStateChange}
       onStateInvalidated={onGalleryStateInvalidated}
       presentation="workspace"
+      imageImportRequest={imageImportRequest}
+      onImageImportRequestHandled={onImageImportRequestHandled}
     />
 
     {destination === "prompt" && drawerMounted && (
@@ -80,6 +90,8 @@ export function WorkbenchDestinationSurfaces({
             notify={notify}
             onClose={onPromptClose}
             embedded
+            presetImportRequest={presetImportRequest}
+            onPresetImportRequestHandled={onPresetImportRequestHandled}
           />
         </React.Suspense>
       </PromptStudioErrorBoundary>

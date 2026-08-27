@@ -3,7 +3,6 @@ import { AlertTriangle, Copy, Download, Route, Trash2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { EmptyState } from "@/components/ui/feature-primitives"
 import { ScrollArea } from "@/components/ui/scroll-area"
-import type { Notify } from "@/lib/app-types"
 import { RoutePresetsPanel } from "@/features/prompt-studio/presets/route-presets-panel"
 import { RouteClassificationWorkspace } from "@/features/prompt-studio/routes/route-classification-workspace"
 import { RouteModuleList } from "@/features/prompt-studio/routes/route-module-list"
@@ -11,9 +10,25 @@ import { RouteModuleSettings } from "@/features/prompt-studio/routes/route-modul
 import { RouteOperationsWorkspace } from "@/features/prompt-studio/routes/route-operations-workspace"
 import { RouteStudioDialogs } from "@/features/prompt-studio/routes/route-studio-dialogs"
 import { useRouteStudio } from "@/features/prompt-studio/routes/use-route-studio"
+import type { FileSelectionRequest, Notify } from "@/lib/app-types"
 
-export function RouteStudio({ active, notify }: { active: boolean; notify: Notify }) {
-  const controller = useRouteStudio({ active, notify })
+export function RouteStudio({
+  active,
+  notify,
+  presetImportRequest,
+  onPresetImportRequestHandled,
+}: {
+  active: boolean
+  notify: Notify
+  presetImportRequest?: FileSelectionRequest | null
+  onPresetImportRequestHandled?: (requestId: number) => void
+}) {
+  const controller = useRouteStudio({
+    active,
+    notify,
+    presetImportRequest,
+    onPresetImportRequestHandled,
+  })
   const {
     activeFormalConflict, busy, catalogStatus, classificationStudio, commitModule, dialogStudio, duplicateBranch,
     exportCurrentBranch, module, moduleListStudio, presetsPanelStudio, preview, resolvePreview,

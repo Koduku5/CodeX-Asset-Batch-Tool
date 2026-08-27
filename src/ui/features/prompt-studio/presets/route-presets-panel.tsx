@@ -12,7 +12,7 @@ import {
 export type RoutePresetsPanelStudio = {
   activePreset: RoutePreset | null
   activePresetId: string
-  importArtifacts: (files: FileList, mode: "preset" | "branch") => Promise<void>
+  importArtifacts: (files: FileList | readonly File[], mode: "preset" | "branch") => Promise<void>
   presetImportRef: React.RefObject<HTMLInputElement | null>
   presets: RoutePreset[]
   presetsOpen: boolean

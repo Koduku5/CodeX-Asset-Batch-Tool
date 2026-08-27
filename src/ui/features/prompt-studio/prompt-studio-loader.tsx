@@ -2,7 +2,7 @@ import * as React from "react"
 import { AlertTriangle, LoaderCircle, RotateCcw, X } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
-import type { Notify } from "@/lib/app-types"
+import type { FileSelectionRequest, Notify } from "@/lib/app-types"
 import { cn } from "@/lib/utils"
 
 export type PromptStudioDrawerProps = {
@@ -14,6 +14,8 @@ export type PromptStudioDrawerProps = {
   notify: Notify
   onClose: () => void
   embedded?: boolean
+  presetImportRequest?: FileSelectionRequest | null
+  onPresetImportRequestHandled?: (requestId: number) => void
 }
 
 type PromptStudioDrawerModule = {

@@ -1,3 +1,9 @@
+const CONSUMABLE_PRESET_IMPORT_STATES = new Set(['dirty', 'saving', 'saved', 'error']);
+
+export function canConsumePresetImportRequest(persistenceKind) {
+  return CONSUMABLE_PRESET_IMPORT_STATES.has(String(persistenceKind ?? ''));
+}
+
 export function createPresetImportState(initialPresets, initialActivePresetId) {
   if (!Array.isArray(initialPresets)) throw new TypeError('initialPresets must be an array');
 

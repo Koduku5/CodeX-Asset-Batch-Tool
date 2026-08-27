@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button"
 import { GalleryDialog } from "@/features/gallery/gallery-dialog"
 import { GalleryTrashDrawer } from "@/features/gallery/gallery-trash-drawer"
 import type { GalleryAdapterLike, GalleryNotify, GalleryState } from "@/features/gallery/gallery-types"
+import type { ProjectFileSelectionRequest } from "@/lib/app-types"
 import { useGalleryRevisionBatches } from "@/features/gallery/use-gallery-revision-batches"
 
 export function GalleryLauncher({
@@ -20,6 +21,8 @@ export function GalleryLauncher({
   onStateChange,
   onStateInvalidated,
   presentation = "dialog",
+  imageImportRequest = null,
+  onImageImportRequestHandled,
 }: {
   adapter: GalleryAdapterLike
   projectId: string | null
@@ -33,6 +36,8 @@ export function GalleryLauncher({
   onStateChange?: (state: GalleryState | null) => void
   onStateInvalidated?: () => void | Promise<unknown>
   presentation?: "dialog" | "workspace"
+  imageImportRequest?: ProjectFileSelectionRequest | null
+  onImageImportRequestHandled?: (requestId: number) => void
 }) {
   const [internalOpen, setInternalOpen] = React.useState(false)
   const launcherRef = React.useRef<HTMLButtonElement>(null)
@@ -91,6 +96,8 @@ export function GalleryLauncher({
         onStateChange={onStateChange}
         returnFocusRef={returnFocusRef ?? launcherRef}
         presentation={presentation}
+        imageImportRequest={imageImportRequest}
+        onImageImportRequestHandled={onImageImportRequestHandled}
       />
     </>
   )

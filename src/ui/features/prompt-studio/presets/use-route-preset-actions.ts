@@ -180,7 +180,7 @@ export function useRoutePresetActions({
     setPendingImport(null)
   }
 
-  const importArtifacts = async (files: FileList, mode: "preset" | "branch") => {
+  const importArtifacts = async (files: FileList | readonly File[], mode: "preset" | "branch") => {
     try {
       const snapshot = importStateRef.current!.snapshot()
       const snapshotPresets = snapshot.presets as RoutePreset[]

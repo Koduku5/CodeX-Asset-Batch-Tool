@@ -28,6 +28,7 @@ import { WorkbenchProjectHeading } from "@/features/workbench/workbench-primitiv
 import { WorkbenchProjectDialogs } from "@/features/workbench/workbench-project-dialogs"
 import { PendingAssetBanner } from "@/features/workbench/pending-asset-banner"
 import { WorkbenchRuntimeControls } from "@/features/workbench/workbench-runtime-controls"
+import { useWorkbenchQuickImports } from "@/features/workbench/use-workbench-quick-imports"
 import { deriveActivePipelineState, derivePipelinePresentation, deriveVisibleWorkbenchTask } from "@/features/workbench/workbench-view-model"
 import { builtinGenerationRunProgress } from "@/services/task-progress.mjs"
 import { deriveCurrentBatchPresentation } from "@/services/current-batch-presentation.mjs"
@@ -274,7 +275,10 @@ export default function App() {
   }, [closeStudio, setStudioOpen])
 
   const galleryOpen = destination === "gallery" || destination === "trash"
-
+  const quickImports = useWorkbenchQuickImports({
+    activeProjectId, destinationButtonRefs, openDestination, setDestination, setGenerationDockOpen,
+    setStudioOpen,
+  })
   React.useEffect(() => {
     if (drawerOpen && destination !== "prompt") {
       setDestination("prompt")
@@ -291,6 +295,7 @@ export default function App() {
   return (
     <WorkbenchMotion reduced={reducedMotion}>
       <div className="command-root">
+        {quickImports.inputElements}
         <section className="command-shell">
           <WorkbenchCommandSidebar
             activeProjectId={activeProjectId}
@@ -369,14 +374,9 @@ export default function App() {
               <WorkbenchImportFocus
                 projectAvailable={Boolean(activeProject)}
                 onExternalWorkbook={openExternalAssetWorkbookPicker}
-                onPreset={() => {
-                  setGenerationDockOpen(false)
-                  setDestination("prompt")
-                  void setStudioOpen(true, "routes")
-                }}
-                onImage={() => openDestination("gallery")}
+                onPreset={quickImports.openPresetImportPicker}
+                onImage={quickImports.openImageImportPicker}
               />
-
             </div>
           </main>
 
@@ -442,6 +442,10 @@ export default function App() {
           promptStudioClassName={promptStudioClassName}
           setDestination={setDestination}
           setDrawerTab={setDrawerTab}
+          presetImportRequest={quickImports.presetImportRequest}
+          onPresetImportRequestHandled={quickImports.onPresetImportRequestHandled}
+          imageImportRequest={quickImports.imageImportRequest}
+          onImageImportRequestHandled={quickImports.onImageImportRequestHandled}
         />
         </section>
 

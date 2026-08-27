@@ -9,3 +9,12 @@ export type ToastState = {
 }
 
 export type Notify = (message: string, tone?: ToastTone) => void
+
+export type FileSelectionRequest = {
+  id: number
+  files: readonly File[]
+}
+
+export type ProjectFileSelectionRequest = FileSelectionRequest & {
+  projectId: string
+}
