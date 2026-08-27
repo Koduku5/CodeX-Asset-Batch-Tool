@@ -10,7 +10,7 @@ export function useWorkbenchStageCardActions({
   refreshProject,
   setBusyAction,
   runTask,
-  setStudioOpen,
+  openGenerationDock,
 }: {
   activeProjectId: string | null
   notify: (message: string, tone?: ToastState["tone"]) => void
@@ -18,7 +18,7 @@ export function useWorkbenchStageCardActions({
   refreshProject: () => Promise<void>
   setBusyAction: (action: string | null) => void
   runTask: (action: string) => unknown
-  setStudioOpen: (open: boolean, tab: "batch") => unknown
+  openGenerationDock: () => void
 }) {
   const externalAssetWorkbookInputRef = React.useRef<HTMLInputElement>(null)
   const {
@@ -48,11 +48,11 @@ export function useWorkbenchStageCardActions({
       return
     }
     if (stage.interaction === "configure-generation" || stage.id === "generation") {
-      void setStudioOpen(true, "batch")
+      openGenerationDock()
       return
     }
     if (typeof stage.action === "string") void runTask(stage.action)
-  }, [activeProjectId, notify, projectBusy, runTask, setStudioOpen])
+  }, [activeProjectId, notify, openGenerationDock, projectBusy, runTask])
 
   const openExternalWorkbookPicker = React.useCallback(() => {
     if (!activeProjectId) return

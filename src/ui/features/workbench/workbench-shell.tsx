@@ -13,14 +13,18 @@ export function useWorkbenchShell() {
   const [motionMode, setMotionMode] = React.useState<"full" | "reduced">(() =>
     safeStorageGet("ka-prompt-studio.motion") === "reduced" ? "reduced" : "full",
   )
+  const [systemReducedMotion, setSystemReducedMotion] = React.useState(() =>
+    typeof window !== "undefined"
+      && typeof window.matchMedia === "function"
+      && window.matchMedia("(prefers-reduced-motion: reduce)").matches,
+  )
   const [drawerOpen, setDrawerOpen] = React.useState(false)
   const [drawerMounted, setDrawerMounted] = React.useState(false)
-  const [drawerTab, setDrawerTab] = React.useState("batch")
+  const [drawerTab, setDrawerTab] = React.useState("templates")
   const [toast, setToast] = React.useState<ToastState | null>(null)
   const toastSequence = React.useRef(0)
   const drawerPhase = React.useRef<"closed" | "opening" | "open" | "closing">("closed")
   const drawerReturnFocus = React.useRef<HTMLElement | null>(null)
-  const batchStudioButtonRef = React.useRef<HTMLButtonElement>(null)
 
   const notify = React.useCallback((message: string, tone: ToastState["tone"] = "good") => {
     const id = ++toastSequence.current
@@ -38,28 +42,34 @@ export function useWorkbenchShell() {
     safeStorageSet("ka-prompt-studio.motion", motionMode)
   }, [motionMode])
 
-  const setStudioOpen = React.useCallback((open: boolean, tab = drawerTab) => {
+  React.useEffect(() => {
+    const media = window.matchMedia("(prefers-reduced-motion: reduce)")
+    const sync = () => setSystemReducedMotion(media.matches)
+    sync()
+    media.addEventListener("change", sync)
+    return () => media.removeEventListener("change", sync)
+  }, [])
+
+  const setStudioOpen = React.useCallback((open: boolean, tab?: string) => {
     if (open && drawerPhase.current === "open") {
-      setDrawerTab(tab)
+      if (tab) setDrawerTab(tab)
       return
     }
     if (!open && drawerPhase.current === "closed") return
 
     drawerPhase.current = open ? "open" : "closed"
     if (open) {
-      setDrawerTab(tab)
+      if (tab) setDrawerTab(tab)
       drawerReturnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
       setDrawerMounted(true)
       setDrawerOpen(true)
     } else {
       setDrawerOpen(false)
-      const returnTarget = drawerReturnFocus.current?.isConnected
-        ? drawerReturnFocus.current
-        : batchStudioButtonRef.current
+      const returnTarget = drawerReturnFocus.current?.isConnected ? drawerReturnFocus.current : null
       window.requestAnimationFrame(() => returnTarget?.focus())
       drawerReturnFocus.current = null
     }
-  }, [drawerTab])
+  }, [])
 
   const closeStudio = React.useCallback(() => {
     setStudioOpen(false)
@@ -71,32 +81,9 @@ export function useWorkbenchShell() {
       const eventTarget = event.target instanceof HTMLElement ? event.target : null
       const editingText = Boolean(eventTarget?.closest('input, textarea, select, [contenteditable="true"]'))
       const nestedDialog = document.querySelector('[role="dialog"]:not(#prompt-studio-drawer), [role="alertdialog"]')
-      if (!editingText && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "b") {
-        event.preventDefault()
-        setStudioOpen(!drawerOpen, "batch")
-      }
       if (!editingText && (event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === "p") {
         event.preventDefault()
         setStudioOpen(true, "routes")
-      }
-      if (event.key === "Tab" && drawerOpen && !nestedDialog) {
-        const drawer = document.getElementById("prompt-studio-drawer")
-        const focusable = drawer
-          ? [...drawer.querySelectorAll<HTMLElement>('button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')]
-              .filter((element) => element.getClientRects().length > 0)
-          : []
-        if (!drawer || !focusable.length) {
-          event.preventDefault()
-          drawer?.focus()
-        } else {
-          const first = focusable[0]
-          const last = focusable[focusable.length - 1]
-          const active = document.activeElement
-          if (!drawer.contains(active) || (event.shiftKey && active === first) || (!event.shiftKey && active === last)) {
-            event.preventDefault()
-            ;(event.shiftKey ? last : first).focus()
-          }
-        }
       }
       if (event.key === "Escape" && drawerOpen && !nestedDialog) {
         setStudioOpen(false)
@@ -107,12 +94,12 @@ export function useWorkbenchShell() {
   }, [drawerOpen, setStudioOpen])
 
   return {
-    batchStudioButtonRef,
     closeStudio,
     drawerMounted,
     drawerOpen,
     drawerTab,
     motionMode,
+    reducedMotion: motionMode === "reduced" || systemReducedMotion,
     notify,
     resolvedTheme,
     setDrawerTab,

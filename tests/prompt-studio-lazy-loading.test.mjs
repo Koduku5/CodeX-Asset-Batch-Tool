@@ -7,22 +7,26 @@ const projectRoot = process.cwd()
 const read = (relativePath) => readFile(join(projectRoot, relativePath), "utf8")
 
 test("workbench loads Prompt Studio only on demand and exposes an intent prefetch", async () => {
-  const [app, shell, summary, loader] = await Promise.all([
+  const [app, destinations, shell, summary, loader] = await Promise.all([
     read("src/ui/features/workbench/workbench-app.tsx"),
+    read("src/ui/features/workbench/workbench-destination-surfaces.tsx"),
     read("src/ui/features/workbench/workbench-shell.tsx"),
     read("src/ui/features/workbench/workbench-project-summary.tsx"),
     read("src/ui/features/prompt-studio/prompt-studio-loader.tsx"),
   ])
 
   assert.doesNotMatch(app, /from ["']@\/features\/prompt-studio\/prompt-studio-drawer["']/u)
-  assert.match(app, /<PromptStudioErrorBoundary[\s\S]*<React\.Suspense[\s\S]*<LazyPromptStudioDrawer/u)
-  assert.match(app, /<React\.Suspense[\s\S]*<LazyPromptStudioDrawer/u)
+  assert.match(destinations, /<PromptStudioErrorBoundary[\s\S]*<React\.Suspense[\s\S]*<LazyPromptStudioDrawer/u)
+  assert.match(destinations, /<React\.Suspense[\s\S]*<LazyPromptStudioDrawer/u)
+  assert.match(destinations, /PromptStudioLoadingStage[\s\S]*embedded/u)
+  assert.match(destinations, /PromptStudioErrorBoundary[\s\S]*embedded/u)
   assert.match(loader, /PromptStudioLoadingStage[\s\S]*id="prompt-studio-drawer"/u)
   assert.match(loader, /export class PromptStudioErrorBoundary[\s\S]*getDerivedStateFromError/u)
   assert.match(loader, /Prompt Studio 暂时无法显示/u)
   assert.match(loader, /当前监听页和项目数据仍然保留/u)
   assert.match(loader, /id="prompt-studio-drawer"[\s\S]{0,220}data-open=\{open \? "true" : "false"\}/u)
   assert.doesNotMatch(shell, /setTimeout\([\s\S]{0,120}setDrawerMounted\(true\)/u)
+  assert.match(shell, /const setStudioOpen = React\.useCallback\(\(open: boolean, tab\?: string\)[\s\S]*\}, \[\]\)/u)
   assert.match(shell, /if \(open\)[\s\S]{0,180}setDrawerMounted\(true\)[\s\S]{0,80}setDrawerOpen\(true\)/u)
   assert.match(summary, /onPointerEnter=\{preloadPromptStudioDrawer\}/u)
   assert.match(summary, /onFocus=\{preloadPromptStudioDrawer\}/u)
@@ -39,7 +43,6 @@ test("Prompt Studio loads each visited page once and suspends it behind a shared
   ])
 
   const lazyEntries = [
-    "@/features/generation/generation-workspace",
     "@/features/prompt-studio/templates/template-studio",
     "@/features/prompt-studio/routes/route-studio",
     "@/features/prompt-studio/validation/validation-studio",
@@ -49,12 +52,39 @@ test("Prompt Studio loads each visited page once and suspends it behind a shared
     assert.match(drawer, new RegExp(`import\\(["']${entry.replaceAll("/", "\\/")}["']\\)`, "u"))
   }
   assert.match(drawer, /const \[visitedTabs, setVisitedTabs\][\s\S]*setVisitedTabs\(\(current\) => current\[value\]/u)
-  assert.match(drawer, /useEffect\(\(\) => \{[\s\S]{0,140}current\[tab\][\s\S]{0,80}\}, \[tab\]\)/u)
-  assert.equal((drawer.match(/<TabsContent[^>]*forceMount/gu) ?? []).length, 4)
-  assert.equal((drawer.match(/data-\[state=inactive\]:hidden/gu) ?? []).length, 4)
-  assert.equal((drawer.match(/fallback=\{<FeaturePageSkeleton \/>\}/gu) ?? []).length, 4)
+  assert.match(drawer, /normalizedTab[\s\S]*setVisitedTabs\(\(current\) => current\[normalizedTab\]/u)
+  assert.equal((drawer.match(/<TabsContent[^>]*forceMount/gu) ?? []).length, 3)
+  assert.equal((drawer.match(/data-\[state=inactive\]:hidden/gu) ?? []).length, 3)
+  assert.equal((drawer.match(/fallback=\{<FeaturePageSkeleton \/>\}/gu) ?? []).length, 3)
   assert.match(primitives, /export function FeaturePageSkeleton/u)
-  assert.match(drawer, /active=\{open && tab === "batch"\}/u)
-  assert.match(drawer, /<LazyRouteStudio active=\{open && tab === "routes"\}/u)
+  assert.doesNotMatch(drawer, /本次批量|GenerationWorkspace|value="batch"/u)
+  assert.match(drawer, /<LazyRouteStudio active=\{open && normalizedTab === "routes"\}/u)
   assert.match(formalRegistry, /if \(active\) void refreshCatalog\(\)[\s\S]{0,100}\[active, refreshCatalog\]/u)
+})
+
+test("monitor batch settings stay behind their own lazy floating dock boundary", async () => {
+  const [app, dock, genie, batchWorkspace, dashboard, stageActions] = await Promise.all([
+    read("src/ui/features/workbench/workbench-app.tsx"),
+    read("src/ui/features/workbench/workbench-generation-dock.tsx"),
+    read("src/ui/features/workbench/workbench-genie-transition.ts"),
+    read("src/ui/features/workbench/workbench-generation-batch-workspace.tsx"),
+    read("src/ui/features/workbench/workbench-asset-dashboard.tsx"),
+    read("src/ui/features/workbench/use-workbench-stage-card-actions.ts"),
+  ])
+
+  assert.match(app, /<WorkbenchGenerationDock[\s\S]*open=\{generationDockOpen\}/u)
+  assert.match(dock, /import\("@\/features\/workbench\/workbench-generation-batch-workspace"\)/u)
+  assert.match(
+    dock,
+    /runWorkbenchGenieTransition\(\{[\s\S]*keepSourceHidden: true,[\s\S]*phase: "collapse",[\s\S]*source,[\s\S]*targetRect,[\s\S]*\}\)/u,
+  )
+  assert.match(dock, /controls\.restoreSource\(\)/u)
+  assert.match(dock, /capsuleLeft \+ 148[\s\S]*14, 14/u)
+  assert.match(genie, /CURVE_ROWS[\s\S]*roundedFunnelPath[\s\S]*clipPath: `path/u)
+  assert.match(dock, /配置出图设置/u)
+  assert.match(dock, /document\.addEventListener\("pointerdown", collapseFromOutside, true\)/u)
+  assert.match(dock, /<LazyGenerationBatchWorkspace[\s\S]*active=\{open\}/u)
+  assert.match(batchWorkspace, /<GenerationWorkspace \{\.\.\.props\} promptSource=\{promptSource\} \/>/u)
+  assert.doesNotMatch(dashboard, /开始出图|openGenerationSettings/u)
+  assert.doesNotMatch(stageActions, /openGenerationSettings|setStudioOpen\(true, "batch"\)/u)
 })

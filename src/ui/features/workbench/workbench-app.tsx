@@ -1,62 +1,56 @@
 import * as React from "react"
-import { Activity, ChevronLeft, Database } from "lucide-react"
 
-import { Button } from "@/components/ui/button"
 import type { JsonRecord } from "@/lib/app-types"
 import { cn } from "@/lib/utils"
+import { useBuiltinGenerationRun } from "@/features/generation/progress/use-builtin-generation-run"
 import { PendingAssetDialog } from "@/features/pending-assets/pending-asset-dialog"
-import { WorkbenchPipelineOverview } from "@/features/workbench/workbench-pipeline-overview"
-import { WorkbenchProjectPanel } from "@/features/workbench/workbench-project-panel"
-import { WorkbenchProjectActions } from "@/features/workbench/workbench-project-actions"
-import { AssetOverview, PendingAssetBanner, PromptStudioLauncher } from "@/features/workbench/workbench-project-summary"
-import { WorkbenchProjectDialogs } from "@/features/workbench/workbench-project-dialogs"
-import { CodexStatusCard, WorkbenchStatusBar } from "@/features/workbench/workbench-status-bar"
-import { WorkbenchTaskActivity } from "@/features/workbench/workbench-task-activity"
-import { useWorkbenchShell, WorkbenchToast } from "@/features/workbench/workbench-shell"
-import {
-  deriveActivePipelineState,
-  derivePipelinePresentation,
-  deriveVisibleWorkbenchTask,
-} from "@/features/workbench/workbench-view-model"
+import { ExternalAssetWorkbookRegistrationControls } from "@/features/workbench/external-asset-workbook-registration"
+import { galleryAdapter } from "@/features/workbench/workbench-adapters"
+import { useWorkbenchAssetCompletion } from "@/features/workbench/use-workbench-asset-completion"
 import { useWorkbenchCodex } from "@/features/workbench/use-workbench-codex"
-import { useWorkbenchProjects } from "@/features/workbench/use-workbench-projects"
 import { useWorkbenchPipelineActions } from "@/features/workbench/use-workbench-pipeline-actions"
-import {
-  ExternalAssetWorkbookRegistrationControls,
-} from "@/features/workbench/external-asset-workbook-registration"
+import { useWorkbenchProjects } from "@/features/workbench/use-workbench-projects"
+import { useWorkbenchShell, WorkbenchToast } from "@/features/workbench/workbench-shell"
 import { useWorkbenchStageCardActions } from "@/features/workbench/use-workbench-stage-card-actions"
 import { useWorkbenchStageTimings } from "@/features/workbench/use-workbench-stage-timings"
 import { useWorkbenchTasks } from "@/features/workbench/use-workbench-tasks"
-import { useBuiltinGenerationRun } from "@/features/generation/progress/use-builtin-generation-run"
+import { WorkbenchAssetDashboard } from "@/features/workbench/workbench-asset-dashboard"
+import { WorkbenchCommandInspector } from "@/features/workbench/workbench-command-inspector"
+import { WorkbenchCommandSidebar } from "@/features/workbench/workbench-command-sidebar"
+import { WorkbenchDestinationSurfaces } from "@/features/workbench/workbench-destination-surfaces"
+import { WorkbenchGenerationDock } from "@/features/workbench/workbench-generation-dock"
+import { WorkbenchImportFocus } from "@/features/workbench/workbench-import-focus"
+import { WorkbenchMonitorBackground } from "@/features/workbench/workbench-monitor-background"
+import type { CurrentBatchPresentation, WorkbenchDestination } from "@/features/workbench/workbench-command-center-types"
+import { WorkbenchMotion } from "@/features/workbench/workbench-motion"
+import { WorkbenchPipelineOverview } from "@/features/workbench/workbench-pipeline-overview"
+import { WorkbenchProjectDialogs } from "@/features/workbench/workbench-project-dialogs"
+import { PendingAssetBanner } from "@/features/workbench/pending-asset-banner"
+import { WorkbenchRuntimeControls } from "@/features/workbench/workbench-runtime-controls"
+import { deriveActivePipelineState, derivePipelinePresentation, deriveVisibleWorkbenchTask } from "@/features/workbench/workbench-view-model"
 import { builtinGenerationRunProgress } from "@/services/task-progress.mjs"
-
-import { galleryAdapter } from "@/features/workbench/workbench-adapters"
-import {
-  LazyPromptStudioDrawer,
-  PromptStudioErrorBoundary,
-  PromptStudioLoadingStage,
-} from "@/features/prompt-studio/prompt-studio-loader"
+import { deriveCurrentBatchPresentation } from "@/services/current-batch-presentation.mjs"
 
 export default function App() {
   const {
-    batchStudioButtonRef,
     closeStudio,
     drawerMounted,
     drawerOpen,
     drawerTab,
-    motionMode,
-    notify,
-    resolvedTheme,
+    motionMode, notify, reducedMotion,
     setDrawerTab,
     setStudioOpen,
     setToast,
     toast,
-    toggleMotion,
-    toggleTheme,
   } = useWorkbenchShell()
   const [pendingAssetDialogOpen, setPendingAssetDialogOpen] = React.useState(false)
   const [busyAction, setBusyAction] = React.useState<string | null>(null)
+  const [destination, setDestination] = React.useState<WorkbenchDestination>("monitor")
+  const [generationDockOpen, setGenerationDockOpen] = React.useState(false)
+  const [inspectorOpen, setInspectorOpen] = React.useState(true)
   const promptedPendingStates = React.useRef(new Set<string>())
+  const destinationButtonRefs = React.useRef(new Map<WorkbenchDestination, HTMLButtonElement>())
+  const galleryReturnFocusRef = React.useRef<HTMLButtonElement>(null)
 
   const {
     activeProject,
@@ -65,7 +59,6 @@ export default function App() {
     createProjectFromScreenplay,
     deleteCurrentProject,
     deleteProjectOpen,
-    desktopHost,
     fileInputRef,
     focusProjectFromKey,
     newProjectName,
@@ -88,7 +81,6 @@ export default function App() {
     snapshot,
     snapshotAvailable,
     snapshotStale,
-    freshnessStore,
   } = useWorkbenchProjects({ drawerOpen, notify, setBusyAction })
 
   const {
@@ -101,8 +93,6 @@ export default function App() {
     recordProjectTask,
     removeProjectTask,
     setDismissedFailureTaskIds,
-    setTaskLogOpen,
-    taskLogOpen,
     tasks,
     watchTask,
   } = useWorkbenchTasks({ activeProjectId, notify, refreshProjects, setBusyAction })
@@ -162,11 +152,6 @@ export default function App() {
     updateRuntimeConfig: updateCodexRuntimeConfig,
   } = useWorkbenchCodex({ activeProjectHasRunningTask: projectBusy, notify })
 
-  const removeDeletedProjectState = React.useCallback((projectId: string) => {
-    removeProjectTask(projectId)
-    removeProjectStageTimings(projectId)
-  }, [removeProjectStageTimings, removeProjectTask])
-
   React.useEffect(() => {
     void checkCodexStatus({ quiet: true })
     void refreshCodexRuntimeConfig()
@@ -175,6 +160,17 @@ export default function App() {
   React.useEffect(() => {
     setPendingAssetDialogOpen(false)
   }, [activeTask?.taskId])
+
+  React.useEffect(() => {
+    setDestination("monitor")
+    setGenerationDockOpen(false)
+    closeStudio()
+  }, [activeProjectId, closeStudio])
+
+  const removeDeletedProjectState = React.useCallback((projectId: string) => {
+    removeProjectTask(projectId)
+    removeProjectStageTimings(projectId)
+  }, [removeProjectStageTimings, removeProjectTask])
 
   const { runTask } = useWorkbenchPipelineActions({
     activeProject,
@@ -197,12 +193,16 @@ export default function App() {
     openExternalWorkbookPicker: openExternalAssetWorkbookPicker,
     validationErrors: externalAssetWorkbookValidationErrors,
   } = useWorkbenchStageCardActions({
-    activeProjectId, notify, projectBusy, refreshProject: refreshActiveProjectState,
-    setBusyAction, runTask, setStudioOpen,
+    activeProjectId,
+    notify,
+    projectBusy,
+    refreshProject: refreshActiveProjectState,
+    setBusyAction,
+    runTask,
+    openGenerationDock: () => setGenerationDockOpen(true),
   })
   const {
     activeProjectIsIsolated,
-    batchCounts,
     currentStageLabel,
     displayPipelineStages,
     pendingAssetCount,
@@ -213,7 +213,6 @@ export default function App() {
     startTaskAction,
     startTaskAllowed,
     startTaskIntent,
-    summary,
     summaryProgress,
     visualSpecsTask,
   } = derivePipelinePresentation({
@@ -228,10 +227,23 @@ export default function App() {
     snapshotStale,
   })
   const visibleTask = deriveVisibleWorkbenchTask({ snapshot, activeTask })
+  const assetCompletion = useWorkbenchAssetCompletion({
+    adapter: galleryAdapter,
+    projectId: activeProjectId,
+    snapshot: snapshot as JsonRecord | null,
+  })
+  const currentBatch = deriveCurrentBatchPresentation({
+    activeTask,
+    run: builtinGenerationRun.status,
+  }) as CurrentBatchPresentation
+  const assetCompletionStatus = assetCompletion.status === "error"
+    ? "error"
+    : activeProjectId && assetCompletion.resolvedProjectId !== activeProjectId
+      ? "loading"
+      : assetCompletion.status
 
   React.useEffect(() => {
-    if (!activeProjectId) return
-    if (drawerOpen) return
+    if (!activeProjectId || drawerOpen) return
     if (pendingAssetCount === 0) {
       promptedPendingStates.current.delete(activeProjectId)
       return
@@ -239,82 +251,96 @@ export default function App() {
     if (!pendingAssetsReady || monitoredProjectBusy || promptedPendingStates.current.has(activeProjectId)) return
     promptedPendingStates.current.add(activeProjectId)
     setPendingAssetDialogOpen(true)
-  }, [activeProjectId, drawerOpen, pendingAssetCount, pendingAssetsReady, monitoredProjectBusy])
+  }, [activeProjectId, drawerOpen, monitoredProjectBusy, pendingAssetCount, pendingAssetsReady])
 
-  const promptStudioClassName = cn("prompt-studio-stage fixed right-3 bottom-3 z-40 rounded-2xl border shadow-overlay", "top-10 left-12 sm:top-14 sm:left-56 lg:left-60", !drawerOpen && "pointer-events-none")
+  const closePromptStudio = React.useCallback(() => {
+    closeStudio()
+    setDestination("monitor")
+  }, [closeStudio])
+
+  const openDestination = React.useCallback((next: WorkbenchDestination) => {
+    setGenerationDockOpen(false)
+    setDestination(next)
+    if (next === "prompt") {
+      void setStudioOpen(true, "templates")
+      return
+    }
+    closeStudio()
+    if (next === "gallery" || next === "trash") {
+      galleryReturnFocusRef.current = destinationButtonRefs.current.get(next) ?? null
+    }
+  }, [closeStudio, setStudioOpen])
+
+  const galleryOpen = destination === "gallery" || destination === "trash"
+
+  React.useEffect(() => {
+    if (drawerOpen && destination !== "prompt") {
+      setDestination("prompt")
+      return
+    }
+    if (!drawerOpen && destination === "prompt") setDestination("monitor")
+  }, [destination, drawerOpen])
+
+  const promptStudioClassName = cn(
+    "prompt-studio-stage command-destination-surface relative z-10 h-full min-h-0 flex-1 rounded-none border-0 bg-background shadow-none",
+    !drawerOpen && "pointer-events-none",
+  )
 
   return (
-    <div className={cn("relative isolate flex h-dvh min-w-0 overflow-hidden text-foreground transition-colors duration-150", drawerOpen ? "bg-muted/70" : "bg-background")}>
-      <section
-        inert={drawerOpen}
-        className={cn(
-          "relative h-dvh min-w-0 flex-1 overflow-hidden bg-background",
-          drawerOpen && "rounded-2xl shadow-panel",
-        )}
-      >
-        <div className="flex h-full min-h-0 flex-col bg-muted/25">
-          <WorkbenchStatusBar
-            summary={summary}
+    <WorkbenchMotion reduced={motionMode === "reduced"}>
+      <div className="command-root">
+        <section className="command-shell">
+          <WorkbenchCommandSidebar
             activeProjectId={activeProjectId}
-            freshnessStore={freshnessStore}
-            stageTimingDisplay={stageTimingDisplay}
-            motionMode={motionMode}
-            resolvedTheme={resolvedTheme}
-            toggleMotion={toggleMotion}
-            toggleTheme={toggleTheme}
+            busyAction={busyAction}
+            createFromScreenplay={(file) => void createProjectFromScreenplay(file)}
+            deleteDisabled={!activeProject || monitoredProjectBusy || Boolean(busyAction)}
+            destination={destination}
+            destinationButtonRefs={destinationButtonRefs}
+            fileInputRef={fileInputRef}
+            focusProjectFromKey={focusProjectFromKey}
+            onCreate={() => setNewProjectOpen(true)}
+            onDelete={() => setDeleteProjectOpen(true)}
+            onDestination={openDestination}
+            onOpenOutputDirectory={() => void openDirectory("output")} onOpenProjectDirectory={() => void openDirectory("project")}
+            onRename={() => {
+              if (!activeProject) return
+              setRenameProjectName(activeProject.displayName)
+              setRenameProjectOpen(true)
+            }}
+            projectButtonRefs={projectButtonRefs}
+            projects={projects}
+            projectsLoading={projectsLoading}
+            renameDisabled={!activeProject || monitoredProjectBusy || Boolean(busyAction)}
+            selectProject={(projectId) => void selectProject(projectId)}
           />
 
-          <main className="min-h-0 min-w-0 flex-1 overflow-y-auto">
-            <div className="mx-auto w-full max-w-6xl space-y-4 p-4 sm:p-5">
-              <header className="relative flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                  <CodexStatusCard
-                    checking={codexChecking}
-                    connected={codexConnected}
-                    message={codexStatus?.message}
-                    authorizing={codexAuthorizing}
-                    authorize={() => void authorizeCodex()}
-                    check={() => void checkCodexStatus()}
-                    notify={notify}
-                    runtimeConfig={codexRuntimeConfig}
-                    runtimeConfigLocked={codexRuntimeConfigLocked}
-                    runtimeConfigSaving={codexRuntimeConfigSaving}
-                    updateRuntimeConfig={(next) => void updateCodexRuntimeConfig(next)}
-                  />
-                  <div className="min-w-0">
-                    <div className="mb-1 flex items-center gap-2 text-xs text-muted-foreground"><Activity className="size-3.5" />生产监听</div>
-                    <h1 className="truncate text-2xl font-semibold tracking-tight">{activeProject?.displayName ?? "选择一个项目"}</h1>
-                    <p className="mt-1 text-xs text-muted-foreground">当前项目独立使用目录、Cache、输出、队列与锁。</p>
-                  </div>
-                <WorkbenchProjectActions
-                  adapter={galleryAdapter} notify={notify}
-                  openDirectory={openDirectory}
-                  projectId={activeProjectId} projectName={activeProject?.displayName ?? null}
-                  projectsLoading={projectsLoading} refreshProjects={refreshProjects}
-                />
+          {destination === "monitor" && <div className="command-monitor-workspace">
+          <WorkbenchMonitorBackground reduced={reducedMotion} />
+          <main className="command-main">
+            <div className="command-main-inner">
+              <header className="command-workspace-project-heading">
+                <h2
+                  className="command-workspace-project-title"
+                  title={activeProject?.displayName ?? "未选择项目"}
+                  aria-live="polite"
+                >
+                  {activeProject?.displayName ?? "未选择项目"}
+                </h2>
               </header>
 
-                <WorkbenchProjectPanel
-                  studio={{
-                    activeProject,
-                  projectBusy: monitoredProjectBusy,
-                  activeProjectId,
-                  activeProjectIsIsolated,
-                  busyAction,
-                  createFromScreenplay: (file) => void createProjectFromScreenplay(file),
-                  fileInputRef,
-                  focusFromKey: focusProjectFromKey,
-                  openCreate: () => setNewProjectOpen(true),
-                  openDelete: () => setDeleteProjectOpen(true),
-                  openRename: (name) => {
-                    setRenameProjectName(name)
-                    setRenameProjectOpen(true)
-                  },
-                  projectButtonRefs,
-                  projects,
-                  projectsLoading,
-                  selectProject: (projectId) => void selectProject(projectId),
-                  tasks,
-                }}
+              <WorkbenchAssetDashboard
+                assetCompletion={assetCompletion.value}
+                assetStatus={assetCompletionStatus}
+                batch={currentBatch}
+                projectId={activeProjectId}
+                reducedMotion={reducedMotion}
+              />
+
+              <PendingAssetBanner
+                count={pendingAssetCount}
+                projectAvailable={Boolean(activeProject)}
+                open={() => setPendingAssetDialogOpen(true)}
               />
 
               <WorkbenchPipelineOverview
@@ -343,149 +369,132 @@ export default function App() {
                   summaryProgress,
                   visualSpecsTask,
                   activateStage: activatePipelineStage,
-                  registerExternalWorkbook: openExternalAssetWorkbookPicker,
                 }}
               />
-              <ExternalAssetWorkbookRegistrationControls
-                inputRef={externalAssetWorkbookInputRef}
-                onChange={onExternalWorkbookInputChange}
-                validationErrors={externalAssetWorkbookValidationErrors}
-                onValidationDialogOpenChange={(open) => { if (!open) clearValidationErrors() }}
-              />
 
-              <PendingAssetBanner
-                count={pendingAssetCount}
+              <WorkbenchImportFocus
                 projectAvailable={Boolean(activeProject)}
-                open={() => setPendingAssetDialogOpen(true)}
-              />
-
-              <AssetOverview assetCounts={snapshot?.assetCounts as JsonRecord | null | undefined} />
-
-              <PromptStudioLauncher
-                buttonRef={batchStudioButtonRef}
-                drawerOpen={drawerOpen}
-                activeProject={Boolean(activeProject)}
-                pendingAssetCount={pendingAssetCount}
-                snapshot={snapshot}
-                batchCounts={batchCounts}
-                toggle={() => void setStudioOpen(!drawerOpen, activeProject ? "batch" : "templates")}
-              />
-
-              <WorkbenchTaskActivity
-                studio={{
-                  activeTask: visibleTask,
-                  copyLog: () => void copyTaskLog(),
-                  dismissFailure: () => {
-                    if (visibleTask) {
-                      setDismissedFailureTaskIds((ids) => [...new Set([...ids, String(visibleTask.taskId)])])
-                    }
-                  },
-                  failureDismissed: visibleTask
-                    ? dismissedFailureTaskIds.includes(String(visibleTask.taskId))
-                    : false,
-                  open: taskLogOpen,
-                  retryAllowed: Boolean(
-                    visibleTask?.status === "failed"
-                    && startTaskAction
-                    && startTaskAllowed
-                    && !monitoredProjectBusy
-                    && !pendingAssetsReady
-                  ),
-                  retryBusy: Boolean(startTaskAction && busyAction === startTaskAction),
-                  retryFailure: () => {
-                    if (startTaskAction) void runTask(startTaskAction)
-                  },
-                  setOpen: setTaskLogOpen,
+                onExternalWorkbook={openExternalAssetWorkbookPicker}
+                onPreset={() => {
+                  setGenerationDockOpen(false)
+                  setDestination("prompt")
+                  void setStudioOpen(true, "routes")
                 }}
+                onImage={() => openDestination("gallery")}
               />
 
-              <div className="flex items-center gap-2 rounded-lg border border-info/25 bg-info/8 px-3 py-2 text-[11px] text-muted-foreground"><Database className="size-3.5 text-info" /><span>项目隔离已启用；切换项目不会混用 Cache、输出、队列或锁。</span></div>
             </div>
           </main>
-        </div>
-      </section>
 
-      {drawerMounted && (
-        <button
-          type="button"
-          className={cn(
-            "group fixed inset-0 z-30 bg-black/10 text-foreground transition-opacity duration-150 ease-standard motion-reduce:transition-none focus-visible:outline-none",
-            drawerOpen ? "opacity-100" : "pointer-events-none opacity-0",
-          )}
-          aria-label="返回主监听窗口"
-          aria-hidden={!drawerOpen}
-          tabIndex={-1}
-          onClick={closeStudio}
-        >
-          <span className="absolute left-2 top-1/2 flex w-12 -translate-y-1/2 flex-col items-center gap-0.5 rounded-xl border bg-card/95 px-1 py-2 shadow-panel transition-transform group-hover:-translate-x-0.5 group-focus-visible:ring-2 group-focus-visible:ring-ring sm:left-3">
-            <ChevronLeft className="size-4" />
-            <span className="text-[9px] font-medium leading-tight">返回<br />监听</span>
-          </span>
-        </button>
-      )}
-      {drawerMounted && (
-        <PromptStudioErrorBoundary
-          className={promptStudioClassName}
-          open={drawerOpen}
-          onClose={closeStudio}
-          resetKey={`${activeProjectId ?? "none"}:${drawerOpen ? "open" : "closed"}`}
-        >
-          <React.Suspense fallback={<PromptStudioLoadingStage className={promptStudioClassName} open={drawerOpen} />}>
-            <LazyPromptStudioDrawer
-              className={promptStudioClassName}
-              open={drawerOpen}
-              projectId={activeProject?.projectId ?? null}
-              projectName={activeProject?.displayName ?? null}
-              activeTask={visibleTask}
-              tab={drawerTab}
-              setTab={setDrawerTab}
-              runTask={runTask}
-              notify={notify}
-              onClose={closeStudio}
-            />
-          </React.Suspense>
-        </PromptStudioErrorBoundary>
-      )}
+          <WorkbenchGenerationDock
+            activeTask={visibleTask} disabled={!activeProject} inspectorOpen={inspectorOpen} notify={notify}
+            onOpenChange={setGenerationDockOpen} open={generationDockOpen} projectId={activeProjectId} runTask={runTask}
+            reduced={reducedMotion}
+            runtimeControls={(
+              <WorkbenchRuntimeControls
+                className="generation-dock-runtime"
+                connected={codexConnected}
+                locked={codexRuntimeConfigLocked}
+                runtimeConfig={codexRuntimeConfig}
+                saving={codexRuntimeConfigSaving}
+                updateRuntimeConfig={(next) => void updateCodexRuntimeConfig(next)}
+              />
+            )}
+          />
 
-      <PendingAssetDialog
-        open={pendingAssetDialogOpen}
-        onOpenChange={setPendingAssetDialogOpen}
-        projectId={activeProjectId}
-        projectBusy={projectBusy}
-        onCommitted={refreshActiveProjectState}
-        notify={notify}
-      />
-      <WorkbenchProjectDialogs
-        studio={{
-          busyAction,
-          create: {
-            open: newProjectOpen,
-            name: newProjectName,
-            setOpen: setNewProjectOpen,
-            setName: setNewProjectName,
-            submit: () => void createProject(),
-          },
-          rename: {
-            open: renameProjectOpen,
-            name: renameProjectName,
-            setOpen: setRenameProjectOpen,
-            setName: setRenameProjectName,
-            submit: () => void renameCurrentProject(),
-          },
-          remove: {
-            open: deleteProjectOpen,
-            projectName: activeProject?.displayName ?? "",
-            projectIsIsolated: activeProjectIsIsolated,
-            projectHasRunningTask: projectBusy,
-            setOpen: setDeleteProjectOpen,
-            submit: () => void deleteCurrentProject({
-              onDeleted: removeDeletedProjectState,
-            }),
-          },
-        }}
-      />
+          <WorkbenchCommandInspector
+            activeTask={visibleTask}
+            authorize={() => void authorizeCodex()}
+            authorizing={codexAuthorizing}
+            check={() => void checkCodexStatus()}
+            checking={codexChecking}
+            connected={codexConnected}
+            copyLog={() => void copyTaskLog()}
+            dismissFailure={() => {
+              if (visibleTask) setDismissedFailureTaskIds((ids) => [...new Set([...ids, String(visibleTask.taskId)])])
+            }}
+            failureDismissed={visibleTask ? dismissedFailureTaskIds.includes(String(visibleTask.taskId)) : false}
+            message={codexStatus?.message} notify={notify}
+            onOpenChange={setInspectorOpen}
+            open={inspectorOpen}
+            retryAllowed={Boolean(
+              visibleTask?.status === "failed"
+              && startTaskAction
+              && startTaskAllowed
+              && !monitoredProjectBusy
+              && !pendingAssetsReady
+            )}
+            retryBusy={Boolean(startTaskAction && busyAction === startTaskAction)}
+            retryFailure={() => {
+              if (startTaskAction) void runTask(startTaskAction)
+            }}
+          />
+          </div>}
 
-      <WorkbenchToast toast={toast} close={() => setToast(null)} />
-    </div>
+        <WorkbenchDestinationSurfaces
+          activeProjectId={activeProjectId}
+          activeProjectName={activeProject?.displayName ?? null}
+          destination={destination}
+          drawerMounted={drawerMounted}
+          drawerOpen={drawerOpen}
+          drawerTab={drawerTab}
+          galleryOpen={galleryOpen}
+          galleryReturnFocusRef={galleryReturnFocusRef}
+          notify={notify}
+          onGalleryStateChange={assetCompletion.adoptGalleryState} onGalleryStateInvalidated={assetCompletion.refresh}
+          onPromptClose={closePromptStudio}
+          promptStudioClassName={promptStudioClassName}
+          setDestination={setDestination}
+          setDrawerTab={setDrawerTab}
+        />
+        </section>
+
+        <ExternalAssetWorkbookRegistrationControls
+          inputRef={externalAssetWorkbookInputRef}
+          onChange={onExternalWorkbookInputChange}
+          validationErrors={externalAssetWorkbookValidationErrors}
+          onValidationDialogOpenChange={(open) => { if (!open) clearValidationErrors() }}
+        />
+        <PendingAssetDialog
+          open={pendingAssetDialogOpen}
+          onOpenChange={setPendingAssetDialogOpen}
+          projectId={activeProjectId}
+          projectBusy={projectBusy}
+          onCommitted={() => {
+            void refreshActiveProjectState()
+            void assetCompletion.refresh()
+          }}
+          notify={notify}
+        />
+        <WorkbenchProjectDialogs
+          studio={{
+            busyAction,
+            create: {
+              open: newProjectOpen,
+              name: newProjectName,
+              setOpen: setNewProjectOpen,
+              setName: setNewProjectName,
+              submit: () => void createProject(),
+            },
+            rename: {
+              open: renameProjectOpen,
+              name: renameProjectName,
+              setOpen: setRenameProjectOpen,
+              setName: setRenameProjectName,
+              submit: () => void renameCurrentProject(),
+            },
+            remove: {
+              open: deleteProjectOpen,
+              projectName: activeProject?.displayName ?? "",
+              projectIsIsolated: activeProjectIsIsolated,
+              projectHasRunningTask: projectBusy,
+              setOpen: setDeleteProjectOpen,
+              submit: () => void deleteCurrentProject({ onDeleted: removeDeletedProjectState }),
+            },
+          }}
+        />
+        <WorkbenchToast toast={toast} close={() => setToast(null)} />
+      </div>
+    </WorkbenchMotion>
   )
 }

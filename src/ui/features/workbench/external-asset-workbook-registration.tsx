@@ -100,7 +100,7 @@ export function ExternalAssetWorkbookValidationDialog({
       <DialogContent>
         <DialogHeader>
           <DialogTitle>资产表未通过校验</DialogTitle>
-          <DialogDescription>请修正以下所有问题后，再次右键 Excel 卡片并选择“注册为出图队列”。</DialogDescription>
+          <DialogDescription>请修正以下所有问题后，在主监听页点击“导入”中的“外部资产表”并重新注册。</DialogDescription>
         </DialogHeader>
         <ScrollArea className="max-h-[52dvh] rounded-lg border" viewportClassName="p-1">
           <div className="divide-y">

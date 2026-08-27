@@ -1,15 +1,10 @@
+import * as React from "react"
 import { LoaderCircle, Pause, Play } from "lucide-react"
 
-import { Badge } from "@/components/ui/badge"
-import { Button } from "@/components/ui/button"
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
-import { Progress } from "@/components/ui/progress"
-import { formatDuration } from "@/features/workbench/workbench-utils"
-import {
-  type JsonRecord,
-} from "@/features/workbench/workbench-types"
-import { type StageTimingDisplay, useProjectStageTimingDisplay } from "@/features/workbench/use-workbench-stage-timings"
 import { WorkbenchStageCard } from "@/features/workbench/workbench-stage-card"
+import { type StageTimingDisplay, useProjectStageTimingDisplay } from "@/features/workbench/use-workbench-stage-timings"
+import type { JsonRecord } from "@/features/workbench/workbench-types"
+import { cn } from "@/lib/utils"
 
 export type WorkbenchPipelineOverviewStudio = {
   activeProjectAvailable: boolean
@@ -32,80 +27,61 @@ export type WorkbenchPipelineOverviewStudio = {
   summaryProgress: number
   visualSpecsTask: JsonRecord | null
   activateStage: (stage: JsonRecord) => void
-  registerExternalWorkbook: () => void
   pause: () => void
   start: () => void
+  runtimeControls?: React.ReactNode
 }
 
 export function WorkbenchPipelineOverview({ studio }: { studio: WorkbenchPipelineOverviewStudio }) {
   const {
-    activeProjectAvailable,
-    projectBusy,
-    pauseTaskAllowed,
-    activeProjectId,
-    pipelineActuallyRunning,
-    activePipelineStageId,
-    busyAction,
-    currentStageLabel,
-    displayPipelineStages,
-    pause,
-    pendingAssetsReady,
-    screenplaySource,
-    showSummaryProgressPercent,
-    showVisualSpecsCard,
-    stageTimingDisplay,
-    start,
-    startTaskAction,
-    startTaskAllowed,
-    startTaskIntent,
-    summaryProgress,
-    visualSpecsTask,
-    activateStage,
-    registerExternalWorkbook,
+    activeProjectAvailable, projectBusy, pauseTaskAllowed, activeProjectId,
+    pipelineActuallyRunning, activePipelineStageId, busyAction, currentStageLabel,
+    displayPipelineStages, pause, pendingAssetsReady, screenplaySource,
+    showSummaryProgressPercent, showVisualSpecsCard, stageTimingDisplay, start,
+    startTaskAction, startTaskAllowed, startTaskIntent, summaryProgress,
+    visualSpecsTask, activateStage, runtimeControls,
   } = studio
-  const { activeStageElapsedSeconds, projectElapsedSeconds, stageElapsedSeconds } = (
+  const { activeStageElapsedSeconds, stageElapsedSeconds } = (
     useProjectStageTimingDisplay(stageTimingDisplay, activeProjectId, activePipelineStageId)
   )
   const startBusy = Boolean(startTaskAction && busyAction === startTaskAction)
-  const startTaskLabel = startTaskIntent === "start"
-    ? "开始任务"
-    : startTaskIntent === "resume" ? "继续任务" : "暂无可执行任务"
+  const taskRunning = pipelineActuallyRunning || pauseTaskAllowed
+  const taskLabel = taskRunning
+    ? "暂停任务"
+    : startTaskIntent === "start" ? "开始任务" : startTaskIntent === "resume" ? "继续任务" : "暂无可执行任务"
+  const taskDisabled = taskRunning
+    ? !pauseTaskAllowed || busyAction === "pause-task"
+    : !activeProjectAvailable || !startTaskAllowed || projectBusy || pendingAssetsReady || startBusy
 
   return (
-    <>
-      <div className="flex flex-wrap justify-end gap-2 px-1" aria-label="流水线任务操作">
-        <Button onClick={start} disabled={!activeProjectAvailable || !startTaskAllowed || projectBusy || pendingAssetsReady || startBusy}>
-          {startBusy ? <LoaderCircle className="animate-spin" /> : <Play />}{startTaskLabel}
-        </Button>
-        <Button variant="destructive" onClick={pause} disabled={!pauseTaskAllowed || busyAction === "pause-task"}>
-          {busyAction === "pause-task" ? <LoaderCircle className="animate-spin" /> : <Pause />}暂停任务
-        </Button>
+    <section className="command-panel command-pipeline" aria-labelledby="pipeline-control-title">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <p className="command-kicker">Pipeline control</p>
+          <h2 id="pipeline-control-title" className="mt-1 text-xl font-medium">制作流程</h2>
+        </div>
+        <button
+          type="button"
+          data-state={taskRunning ? "running" : "paused"}
+          className={cn("command-task-toggle", taskRunning && "is-running")}
+          onClick={taskRunning ? pause : start}
+          disabled={taskDisabled}
+          aria-label={taskLabel}
+        >
+          <span className="command-task-toggle-icon" aria-hidden="true">
+            {startBusy || busyAction === "pause-task" ? <span className="is-visible"><LoaderCircle className="animate-spin" /></span> : <>
+              <span className={cn(!taskRunning && "is-visible")}><Play /></span>
+              <span className={cn(taskRunning && "is-visible")}><Pause /></span>
+            </>}
+          </span>
+          <span className="command-task-toggle-copy" aria-hidden="true"><span className={cn("command-task-toggle-stack", taskRunning && "is-running")}><span>{startTaskIntent === "start" ? "开始任务" : "继续任务"}</span><span>暂停任务</span></span></span>
+        </button>
       </div>
 
-      <Card className="gap-2.5 overflow-hidden border-border/80 py-4 shadow-panel">
-        <CardHeader className="px-4">
-          <div className="flex items-start justify-between gap-4">
-            <div className="min-w-0">
-              <CardTitle className="truncate text-xl" aria-live="polite">当前阶段：{currentStageLabel}</CardTitle>
-              <p className="mt-0.5 truncate text-xs text-muted-foreground">当前剧本来源：“{screenplaySource}”</p>
-            </div>
-            <Badge variant="muted" className="shrink-0">项目用时 {formatDuration(projectElapsedSeconds)}</Badge>
-          </div>
-        </CardHeader>
-        <CardContent className="space-y-3 px-4">
-          <div className="flex items-center gap-3">
-            <Progress
-              value={summaryProgress}
-              aria-label="当前流水线真实总进度"
-              aria-valuetext={showSummaryProgressPercent ? `${Math.round(summaryProgress)}%` : "当前阶段正在运行，总进度暂不可精确计算"}
-              className="h-2.5 flex-1"
-            />
-            {showSummaryProgressPercent && (
-              <span className="w-10 shrink-0 text-right text-[11px] font-medium tabular-nums text-muted-foreground">{Math.round(summaryProgress)}%</span>
-            )}
-          </div>
+      <div className="command-stages">
+        <div className="grid grid-cols-6 gap-[10px]">
           {showVisualSpecsCard && (
-            <div className="rounded-lg border border-primary/25 bg-primary/5 px-3 py-2 text-xs" aria-live="polite">
+            <div className="col-span-6 rounded-lg border border-border bg-muted/30 px-3 py-2 text-xs" aria-live="polite">
               <p className="font-semibold text-foreground">当前阶段：资产设定生成中</p>
               <p className="mt-1 text-muted-foreground">
                 正在处理：{visualSpecsTask?.assetId
@@ -114,29 +90,32 @@ export function WorkbenchPipelineOverview({ studio }: { studio: WorkbenchPipelin
               </p>
             </div>
           )}
-          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 xl:grid-cols-6">
-            {displayPipelineStages.map((stage: JsonRecord) => {
-              const completedElapsedSeconds = activeProjectId
-                ? stageElapsedSeconds[String(stage.id)] ?? null
-                : null
-              return (
-                <WorkbenchStageCard
-                  key={stage.id}
-                  activeProjectAvailable={activeProjectAvailable}
-                  activePipelineStageId={activePipelineStageId}
-                  activeStageElapsedSeconds={activeStageElapsedSeconds}
-                  completedElapsedSeconds={completedElapsedSeconds}
-                  interactionDisabled={projectBusy || Boolean(busyAction)}
-                  onActivate={activateStage}
-                  onRegisterExternalWorkbook={registerExternalWorkbook}
-                  pipelineActuallyRunning={pipelineActuallyRunning}
-                  stage={stage}
-                />
-              )
-            })}
-          </div>
-        </CardContent>
-      </Card>
-    </>
+          {displayPipelineStages.map((stage: JsonRecord, index: number) => {
+            const completedElapsedSeconds = activeProjectId
+              ? stageElapsedSeconds[String(stage.id)] ?? null
+              : null
+            return (
+              <WorkbenchStageCard
+                key={stage.id}
+                index={index}
+                activeProjectAvailable={activeProjectAvailable}
+                activePipelineStageId={activePipelineStageId}
+                activeStageElapsedSeconds={activeStageElapsedSeconds}
+                completedElapsedSeconds={completedElapsedSeconds}
+                interactionDisabled={projectBusy || Boolean(busyAction)}
+                onActivate={activateStage}
+                pipelineActuallyRunning={pipelineActuallyRunning}
+                stage={stage}
+              />
+            )
+          })}
+        </div>
+      </div>
+
+      {runtimeControls}
+      <span className="sr-only" aria-live="polite">
+        {currentStageLabel}；剧本来源 {screenplaySource}；流水线进度 {showSummaryProgressPercent ? `${Math.round(summaryProgress)}%` : "计算中"}
+      </span>
+    </section>
   )
 }

@@ -1,0 +1,201 @@
+/* Loaded with the generation workspace so these styles do not inflate the monitor shell's initial CSS. */
+.generation-workspace-shell {
+  display: flex;
+  height: 100%;
+  min-height: 0;
+  flex-direction: column;
+  gap: 12px;
+  overflow: hidden;
+  padding: 16px;
+}
+
+.generation-builtin-workspace {
+  display: flex;
+  height: 100%;
+  min-height: 0;
+  flex-direction: column;
+  gap: 12px;
+  overflow: hidden;
+}
+
+.generation-dock-layout {
+  display: grid;
+  min-height: 0;
+  min-width: 0;
+  flex: 1 1 auto;
+  grid-template-columns: minmax(280px, 320px) minmax(0, 1fr);
+  align-items: stretch;
+  gap: 16px;
+}
+
+.generation-dock-layout > aside { min-height: 0; align-self: stretch; }
+
+.generation-dock-config-card,
+.generation-sheet-card,
+.generation-reference-card {
+  border-color: rgba(255,255,255,.09);
+  background: rgba(255,255,255,.018);
+  box-shadow: none;
+}
+
+.generation-dock-config-card {
+  height: 100%;
+  align-self: stretch;
+  gap: 0;
+  overflow: hidden;
+  padding: 0;
+}
+
+.generation-dock-config-content {
+  display: grid;
+  height: 100%;
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: 12px;
+  padding: 14px;
+}
+
+.generation-reference-card {
+  height: 100%;
+  min-height: 0;
+  gap: 0;
+  overflow: visible;
+  padding: 16px 0 0;
+}
+
+.generation-config-list {
+  display: grid;
+  min-height: 0;
+  align-content: space-between;
+  gap: 0;
+}
+.generation-config-field {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: 72px minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+}
+.generation-config-field > label { color: rgba(242,243,242,.62); font-size: 11px; }
+.generation-sheet-card { flex: 0 0 auto; gap: 0; padding: 0; }
+.generation-sheet-grid {
+  display: grid;
+  min-width: 0;
+  flex: 1 1 auto;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 8px;
+}
+.generation-sheet-strip { border-radius: 14px; }
+
+.generation-dock-runtime {
+  display: contents;
+}
+.generation-thinking-controls {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr) 94px;
+  align-items: center;
+  gap: 6px;
+}
+.generation-config-divider {
+  width: 100%;
+  height: 1px;
+  background: rgba(255,255,255,.08);
+  pointer-events: none;
+}
+.generation-thinking-controls [data-slot="select-trigger"] {
+  gap: 4px;
+  padding-right: 8px;
+  padding-left: 10px;
+}
+.generation-thinking-controls [data-slot="select-trigger"] > svg { width: 14px; height: 14px; }
+.generation-dock-runtime .command-wheel-combo {
+  display: flex;
+  width: 100%;
+  height: 36px;
+  justify-content: flex-start;
+  padding: 0;
+  border: 1px solid var(--input);
+  border-radius: 6px;
+  background: rgba(255,255,255,.04);
+}
+.generation-dock-runtime .command-wheel-label { font-size: 12px; }
+.generation-dock-runtime .command-concurrency {
+  width: 100%;
+  height: 34px;
+  justify-content: flex-start;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+}
+.generation-dock-runtime .command-concurrency:hover,
+.generation-dock-runtime .command-concurrency:focus-visible,
+.generation-dock-runtime .command-concurrency.is-dragging { background: rgba(255,255,255,.055); }
+
+.generation-reference-content {
+  display: flex;
+  min-height: 0;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 12px;
+  padding-bottom: 16px;
+}
+
+.generation-reference-stack-stage {
+  display: grid;
+  min-height: 0;
+  flex: 1 1 auto;
+  place-items: center;
+  overflow: visible;
+  border: 1px solid rgba(255,255,255,.055);
+  border-radius: 16px;
+  background: rgba(0,0,0,.12);
+  padding: 18px 92px 12px;
+}
+
+.generation-custom-reference-fields {
+  display: grid;
+  flex: 0 0 auto;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  border: 1px solid rgba(255,255,255,.1);
+  border-radius: 12px;
+  background: rgba(255,255,255,.025);
+  padding: 10px;
+}
+
+.generation-dock-actions {
+  display: flex;
+  min-height: 38px;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+@media (max-width: 1050px) {
+  .generation-workspace-shell { padding: 12px; }
+  .generation-dock-layout { grid-template-columns: minmax(250px, 280px) minmax(0, 1fr); gap: 12px; }
+  .generation-reference-stack-stage { padding-right: 72px; padding-left: 72px; }
+  .generation-sheet-strip [data-slot="card-content"] { gap: 10px; }
+  .generation-sheet-strip [data-slot="card-content"] > div:first-child { width: 104px; }
+  .command-generation-dock-root { right: 16px; }
+  .command-generation-dock-root:has(.command-generation-dock.is-open) { z-index: 43; }
+}
+
+@media (max-width: 720px), (max-height: 620px) {
+  .command-generation-dock-content { overflow-x: hidden; overflow-y: auto; }
+  .generation-workspace-shell,
+  .generation-builtin-workspace { height: auto; overflow: visible; }
+  .generation-dock-layout { flex: none; grid-template-columns: minmax(0, 1fr); }
+  .generation-dock-layout > aside,
+  .generation-dock-config-card,
+  .generation-reference-card { height: auto; }
+  .generation-dock-config-content { height: auto; grid-template-rows: auto auto; }
+  .generation-config-list { gap: 10px; }
+  .generation-reference-card { min-height: 360px; }
+  .generation-sheet-card [data-slot="card-content"] { align-items: flex-start; flex-direction: column; }
+  .generation-sheet-card [data-slot="card-content"] > div:first-child { width: auto; }
+  .generation-sheet-grid { width: 100%; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

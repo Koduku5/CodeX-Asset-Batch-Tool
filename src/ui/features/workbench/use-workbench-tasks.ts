@@ -96,7 +96,7 @@ export function useWorkbenchTasks({
       if (current.status === "succeeded") notify("任务已完成", "good")
       else if (current.status === "paused") notify("任务已暂停，可以重新开始流水线", "warning")
       else if (taskRequiresApplicationUpdate(current)) {
-        notify("内置 Codex 版本过低，请返回监听页，在 Codex SDK 授权状态卡点击“检查更新”后继续任务。", "error")
+        notify("内置 Codex 版本过低，请返回监听页，在右侧授权与任务抽屉点击“检查更新”后继续任务。", "error")
       } else if (taskRequiresSdkAuthorization(current)) {
         notify("内置 Codex SDK 需要授权，请返回监听页点击“授权 Codex SDK”后继续任务。", "error")
       } else notify(`任务执行失败：${taskFailureSummary(current)}`, "error")

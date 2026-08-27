@@ -69,123 +69,76 @@ const readComponentSource = async (name) => {
   throw new Error(`UI component source not found: ${name}`);
 };
 
-test('React desktop shell preserves the production-first single-column layout', async () => {
-  const app = await readWorkbenchSource();
-  const appShell = await read('src/ui/features/workbench/workbench-app.tsx');
-  const executionState = await read('src/ui/services/workbench-execution-state.mjs');
-  const timingPersistence = await read('src/ui/services/stage-timing-persistence.mjs');
+test('React desktop shell exposes the 1.2.4 production command center contract', async () => {
+  const [app, destinations, sidebar, dashboard, pipeline, inspector, runtime, monitorBackground, lightPillar, css] = await Promise.all([
+    read('src/ui/features/workbench/workbench-app.tsx'),
+    read('src/ui/features/workbench/workbench-destination-surfaces.tsx'),
+    read('src/ui/features/workbench/workbench-command-sidebar.tsx'),
+    read('src/ui/features/workbench/workbench-asset-dashboard.tsx'),
+    read('src/ui/features/workbench/workbench-pipeline-overview.tsx'),
+    read('src/ui/features/workbench/workbench-command-inspector.tsx'),
+    read('src/ui/features/workbench/workbench-runtime-controls.tsx'),
+    read('src/ui/features/workbench/workbench-monitor-background.tsx'),
+    read('src/ui/components/ui/light-pillar.tsx'),
+    read('src/ui/styles/globals.css'),
+  ]);
 
-  for (const text of [
-    '项目任务',
-    '项目用时',
-    '资产拆分概览',
-    '拖入 TXT / Markdown / DOCX 剧本',
-    '自动以剧本名新建独立项目',
-    '开始任务',
-    'BATCH GENERATION',
-    '批量出图 · 打开 Prompt Studio'
-  ]) assert.match(app, new RegExp(text, 'u'));
-
-  assert.doesNotMatch(app, /lg:grid-cols-\[220px_minmax\(0,1fr\)_270px\]/u);
-  assert.doesNotMatch(app, />流水线操作</u);
-  assert.match(app, /if \(startTaskAction\) void runTask\(startTaskAction\)/u);
-  assert.ok(app.indexOf('项目任务') < app.indexOf('拖入 TXT / Markdown / DOCX 剧本'));
-  assert.ok(appShell.indexOf('<WorkbenchProjectPanel') < appShell.indexOf('<WorkbenchPipelineOverview'));
-  assert.ok(appShell.indexOf('<WorkbenchPipelineOverview') < appShell.indexOf('<AssetOverview'));
-  assert.match(app, /createProjectFromScreenplay/u);
-  assert.match(app, /accept="\.txt,\.md,\.docx"/u);
-  assert.match(app, /controlAdapter\.createProject/u);
-  assert.match(app, /controlAdapter\.uploadScreenplay\(\{ projectId: created\.projectId/u);
-  assert.match(app, /重命名当前项目/u);
-  assert.match(app, /删除当前项目/u);
-  assert.match(app, /永久删除该项目的独立目录/u);
-  assert.match(app, /Codex SDK 授权状态检测/u);
-  assert.ok(appShell.indexOf('<CodexStatusCard') < appShell.indexOf('{activeProject?.displayName ?? "选择一个项目"}'));
-  assert.match(app, /sm:right-\[calc\(100%\+1rem\)\]/u);
-  assert.match(app, /sm:absolute sm:top-1\/2/u);
-  assert.match(app, /w-\[320px\]/u);
-  assert.match(app, /CardContent className="space-y-2 px-2\.5 py-3/u);
-  assert.doesNotMatch(app, /CardContent className="flex flex-wrap items-center gap-2 px-3 py-2"/u);
-  assert.match(app, /授权 Codex SDK/u);
-  assert.match(app, /codexStatusAdapter\.startLogin\(\)/u);
-  assert.doesNotMatch(app, /window\.kaDesktopBridge\.authorizeCodex\(\)/u);
-  assert.match(app, /后续启动将复用本机登录状态/u);
-  assert.match(app, /pauseCurrentTask/u);
-  assert.match(app, /className="flex shrink-0 flex-wrap gap-2 sm:self-end" aria-label="当前项目目录操作"/u);
-  assert.match(app, /<header className="relative flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">/u);
-  assert.match(app, /<Card className="gap-3 py-4 shadow-panel">/u);
-  assert.match(app, /titleClassName="text-lg"/u);
-  assert.match(app, /activeTaskActuallyRunning/u);
-  assert.match(app, /materializeProjectStageTimings\([\s\S]*const projectElapsedSeconds = activeProjectId && loadedProjectIds\.current\.has\(activeProjectId\)[\s\S]*Object\.values\(projectStageElapsedSeconds \?\? \{\}\)\.reduce\(\(total, seconds\) => total \+ seconds, 0\)[\s\S]*: undefined/u);
-  assert.doesNotMatch(app, /activeTaskStartedAtMs|activeTaskFinishedAtMs/u);
-  assert.match(app, /stage\.id === activePipelineStageId[\s\S]*activeStageElapsedSeconds/u);
-  assert.match(app, /stageElapsedSeconds[\s\S]*completedElapsedSeconds/u);
-  assert.match(app, /controlAdapter\.getStageTimings/u);
-  assert.match(app, /loadPromises[\s\S]*getProjectStageTimings[\s\S]*loadStageTimings\(projectId\)/u);
-  assert.match(app, /from "@\/services\/stage-timing-persistence\.mjs"/u);
-  assert.match(app, /createStageTimingSaveCoordinator\([\s\S]*CHECKPOINT_INTERVAL_MS/u);
-  assert.match(timingPersistence, /const SAVE_RETRY_DELAYS_MS = \[0, 250, 1000\][\s\S]*export async function saveStageTimingsWithRetry[\s\S]*export function createStageTimingSaveCoordinator/u);
-  assert.match(app, /reconcileStageTimingModel\([\s\S]*activeStageTimingsRef\.current = reconciled\.segmentsByProject/u);
-  assert.match(app, /loadedProjectIds\.current\.has\(projectId\)[\s\S]*observations\.push/u);
-  assert.match(app, /resumesAfterDesktopRestart/u);
-  assert.match(app, /stage\.state === "complete" \? completedElapsedSeconds/u);
-  assert.match(app, /\{isRunning \? "已运行" : "用时"\}/u);
-  assert.doesNotMatch(app, /const progressLabel = stage\.progress/u);
-  assert.doesNotMatch(app, /border-t border-border\/60/u);
-  assert.match(app, /stage-running-spinner/u);
-  assert.match(app, /aria-disabled=\{interactionDisabled \|\| undefined\}[\s\S]*if \(interactionDisabled\) return/u);
-  assert.doesNotMatch(app, /disabled=\{!activeProjectAvailable \|\| interactionDisabled\}/u);
-  assert.match(app, /pipelineActuallyRunning && activePipelineStageId === stage\.id[\s\S]*state: "active"/u);
-  assert.match(app, /!pipelineActuallyRunning && stage\.state === "active"[\s\S]*state: "waiting"/u);
-  assert.match(app, /pipelineActuallyRunning && \(currentPipelinePhase === "asset-visual-specs"/u);
-  const taskActions = app.indexOf('aria-label="流水线任务操作"');
-  assert.ok(app.indexOf('title="项目任务"') < taskActions && taskActions < app.indexOf('当前阶段：{currentStageLabel}'));
-  assert.doesNotMatch(app, /formatDuration\(snapshot\?\.pipeline\?\.elapsedSeconds\)/u);
-  assert.match(app, /pipelineControl = snapshot\?\.pipeline\?\.control[\s\S]*startTaskAction = typeof pipelineControl\?\.nextAction === "string"[\s\S]*startTaskAllowed = snapshotAvailable && !snapshotStale[\s\S]*pipelineControl\?\.canStart === true/u);
-  assert.match(app, /activeProjectAvailable: Boolean\(activeProject\)/u);
-  assert.match(app, /disabled=\{!activeProjectAvailable \|\| !startTaskAllowed \|\| projectBusy \|\| pendingAssetsReady \|\| startBusy\}/u);
-  assert.match(app, /disabled=\{!pauseTaskAllowed \|\| busyAction === "pause-task"\}/u);
-  assert.match(app, /pauseTaskId = activeTask\?\.status === "pausing"[\s\S]*serverPauseTaskId \?\? localPauseTaskId/u);
-  assert.match(appShell, /useWorkbenchCodex\(\{ activeProjectHasRunningTask: projectBusy/u);
-  assert.match(appShell, /projectBusy=\{projectBusy\}/u);
-  assert.match(executionState, /execution\?\.liveness[\s\S]*activePipelineStageId[\s\S]*projectBusy/u);
-  assert.match(executionState, /sessionId: 'snapshot:generation'/u);
-  assert.match(app, /project\.statusSummary\?\.state === "active" \|\| ACTIVE_TASK_STATUSES/u);
-  assert.match(app, /generationObservationKey[\s\S]*activeExecutionKey/u);
-  assert.match(app, /taskId: observation\.sessionId[\s\S]*stageId: observation\.stageId/u);
-  assert.match(app, /if \(!activeExecutionKey\) return/u);
-  assert.match(app, /generationObservationEntries[\s\S]*dynamicProjectIds\.add\(projectId\)/u);
-  assert.match(app, /暂停任务/u);
-  assert.match(app, /pausing: "正在暂停"/u);
-  assert.match(app, /暂停请求已发送，后台执行进程正在停止/u);
-  assert.match(app, /开发者日志/u);
-  assert.ok(app.indexOf('BATCH GENERATION') < app.indexOf('<span className="truncate text-xs font-semibold">开发者日志<\/span>'));
-  assert.match(app, /aria-controls="active-task-log"/u);
-  assert.match(app, /暂无任务日志，开始任务后将在这里显示。/u);
-  assert.match(app, /taskLogOpen/u);
-  assert.match(app, /aria-label="关闭错误提示"/u);
-  assert.match(app, /从失败阶段恢复/u);
-  assert.match(app, /保留当前项目、原剧本和有效检查点/u);
-  assert.match(appShell, /useBuiltinGenerationRun\(\{ projectId: activeProjectId \}\)[\s\S]*builtinGenerationRunProgress[\s\S]*derivePipelinePresentation\([\s\S]*builtinGenerationRun: builtinGenerationRun\.status/u);
-  assert.match(appShell, /deriveVisibleWorkbenchTask\(\{ snapshot, activeTask \}\)[\s\S]*retryAllowed: Boolean\([\s\S]*visibleTask\?\.status === "failed"[\s\S]*startTaskAllowed[\s\S]*!monitoredProjectBusy/u);
-  assert.match(appShell, /<LazyPromptStudioDrawer[\s\S]*activeTask=\{visibleTask\}/u);
-  assert.match(appShell, /retryFailure: \(\) => \{[\s\S]*if \(startTaskAction\) void runTask\(startTaskAction\)/u);
-  assert.match(app, /dismissedFailureTaskIds/u);
-  assert.match(appShell, /count=\{pendingAssetCount\}/u);
-  assert.match(app, /<PendingAssetDialog/u);
-  assert.match(app, /if \(startTaskAction\) void runTask\(startTaskAction\)/u);
-  assert.doesNotMatch(app, /onFinalized=.*runTask/u);
-  assert.match(app, /role=\{toast\.tone === "error" \? "alert" : "status"\}/u);
-  assert.doesNotMatch(app, /summary\.currentTaskLabel/u);
-  const authorizationCard = appShell.indexOf('<CodexStatusCard');
-  const projectTitle = appShell.indexOf('{activeProject?.displayName ?? "选择一个项目"}', authorizationCard);
-  assert.ok(authorizationCard >= 0 && authorizationCard < projectTitle);
-  assert.match(app, /Codex 任务运行配置/u);
-  assert.match(app, /选择 Codex 模型/u);
-  assert.match(app, /选择 Codex 思考等级/u);
-  assert.match(app, /选择分析并发数/u);
-  assert.match(app, /codexRuntimeConfigAdapter\.update/u);
-  assert.doesNotMatch(app, /AgentChat|agentChat|agent-chat|Agent 对话|Agent 操作建议/u);
+  assert.match(app, /<WorkbenchCommandSidebar[\s\S]*<WorkbenchAssetDashboard[\s\S]*<WorkbenchPipelineOverview[\s\S]*<WorkbenchCommandInspector/u);
+  assert.match(app, /destination === "monitor"[\s\S]*<WorkbenchMonitorBackground reduced=\{reducedMotion\}/u);
+  assert.match(monitorBackground, /React\.lazy\(\(\) => import\("@\/components\/ui\/light-pillar"\)\)/u);
+  assert.match(monitorBackground, /if \(reduced\)[\s\S]*setReady\(false\)[\s\S]*requestIdleCallback/u);
+  assert.match(monitorBackground, /animationDurationMs=\{3600\}[\s\S]*quality="medium"[\s\S]*reducedMotion=\{reduced\}/u);
+  assert.match(lightPillar, /from "three"/u);
+  assert.match(lightPillar, /new IntersectionObserver/u);
+  assert.match(lightPillar, /new ResizeObserver/u);
+  assert.match(lightPillar, /document\.hidden/u);
+  assert.match(lightPillar, /animatedForMs >= finiteAnimationDuration[\s\S]*dataset\.animationComplete = "true"[\s\S]*dataset\.running = "false"[\s\S]*return/u);
+  assert.match(lightPillar, /forceContextLoss/u);
+  assert.match(css, /\.command-monitor-visual \{[\s\S]*position: absolute;[\s\S]*pointer-events: none;[\s\S]*\.command-monitor-workspace > \.command-main \{ position: relative; z-index: 1; \}/u);
+  assert.match(app, /deriveCurrentBatchPresentation/u);
+  assert.match(app, /useWorkbenchAssetCompletion/u);
+  assert.match(destinations, /initialSurface=\{destination === "trash" \? "trash" : "gallery"\}/u);
+  assert.match(app, /destination === "monitor"[\s\S]*command-monitor-workspace/u);
+  assert.match(destinations, /presentation="workspace"/u);
+  assert.match(destinations, /destination === "prompt"[\s\S]*embedded/u);
+  assert.match(sidebar, /监听[\s\S]*Prompt Studio[\s\S]*图库[\s\S]*回收站/u);
+  assert.match(sidebar, /项目文件夹[\s\S]*输出文件夹/u);
+  assert.match(sidebar, /command-sidebar-brand min-w-0 overflow-hidden whitespace-nowrap[\s\S]*Asset production/u);
+  assert.match(sidebar, /const SIDEBAR_SECTION_TRANSITION[\s\S]*duration: 0\.3[\s\S]*<m\.aside[\s\S]*width: expanded \? 240 : 64[\s\S]*transition=\{SIDEBAR_SECTION_TRANSITION\}/u);
+  assert.match(sidebar, /height: expanded \? "auto" : 0,[\s\S]*marginBottom: expanded \? 10 : 0,[\s\S]*command-sidebar-expanded-controls overflow-hidden/u);
+  assert.doesNotMatch(sidebar, /expanded && \([\s\S]{0,300}command-project-actions/u);
+  assert.match(sidebar, /const projectOpen = selected && expandedProjectId === project\.projectId[\s\S]*const menuOpen = expanded && projectOpen/u);
+  assert.match(app, /onOpenOutputDirectory=\{\(\) => void openDirectory\("output"\)\}[\s\S]*onOpenProjectDirectory=\{\(\) => void openDirectory\("project"\)\}/u);
+  assert.match(sidebar, /accept="\.txt,\.md,\.docx"/u);
+  assert.match(sidebar, /if \(selected\)[\s\S]*setExpandedProjectId[\s\S]*selectProject\(project\.projectId\)/u);
+  assert.match(dashboard, /五类资产总量与已完成数量[\s\S]*对比/u);
+  assert.match(dashboard, /useState<ChartLayout>\("horizontal"\)/u);
+  assert.match(dashboard, /总资产完成度/u);
+  assert.match(app, /assetCompletion\.resolvedProjectId !== activeProjectId[\s\S]*\? "loading"/u);
+  assert.match(dashboard, /previousProjectIdRef[\s\S]*projectChanged \? 0 : animatedPercentRef\.current/u);
+  assert.match(dashboard, /if \(projectChanged\)[\s\S]*setHasDisplayedValue\(false\)[\s\S]*if \(!ready\) return/u);
+  assert.doesNotMatch(dashboard, /if \(!ready\) \{[\s\S]{0,160}setAnimatedPercent\(0\)/u);
+  assert.match(dashboard, /const duration = 720[\s\S]*requestAnimationFrame\(tick\)/u);
+  assert.match(dashboard, /Math\.max\(0, Math\.min\(1, \(now - startedAt\) \/ duration\)\)/u);
+  assert.match(dashboard, /document\.addEventListener\("visibilitychange"[\s\S]*document\.removeEventListener\("visibilitychange"/u);
+  assert.match(dashboard, /reducedMotion \|\| from === to \|\| document\.hidden/u);
+  assert.match(dashboard, /当前批次进度/u);
+  assert.match(pipeline, /grid-cols-6/u);
+  assert.match(pipeline, /taskRunning \? pause : start/u);
+  assert.match(runtime, /onWheel[\s\S]*onKeyDown[\s\S]*onPointerDown[\s\S]*onPointerMove/u);
+  assert.match(runtime, /思考等级/u);
+  assert.match(runtime, /处理速度[\s\S]*路/u);
+  assert.match(inspector, /SDK 授权与任务日志/u);
+  assert.match(inspector, /command-inspector-log[\s\S]*command-log/u);
+  assert.match(css, /\.command-inspector \{ position: absolute; inset: 0 0 0 auto;[\s\S]*display: flex;[\s\S]*flex-direction: column;/u);
+  assert.match(css, /\.command-inspector-toggle \{ position: absolute;/u);
+  assert.match(css, /@media \(max-width: 967px\) \{[\s\S]*\.command-asset-grid/u);
+  assert.match(css, /\.command-import-project \{[\s\S]*min-height 300ms cubic-bezier\(\.22, 1, \.36, 1\)[\s\S]*padding 300ms cubic-bezier\(\.22, 1, \.36, 1\)/u);
+  assert.match(css, /\.command-generation-dock-target[\s\S]*grid-template-columns: 42px minmax\(0, 1fr\) 42px/u);
+  assert.match(css, /\.command-generation-dock-target[\s\S]*box-shadow: 0 16px 42px rgba\(0,0,0,\.4\)[\s\S]*font-size: 12px;[\s\S]*font-weight: 600;[\s\S]*letter-spacing: -\.01em;/u);
+  assert.match(css, /\.command-root \.command-generation-dock-trigger \{[\s\S]*font-size: 12px;[\s\S]*font-weight: 600;/u);
+  assert.match(css, /\.command-generation-dock\[data-handoff="true"\][\s\S]*transition: none !important/u);
+  assert.doesNotMatch(app, /<WorkbenchStatusBar|<CodexStatusCard|<AssetOverview/u);
 });
 
 test('pending asset review separates model rules, record editing, and dialog orchestration', async () => {
@@ -254,12 +207,11 @@ test('workbench separates controllers, shared domains and app orchestration', as
   const stageTimings = await read('src/ui/features/workbench/use-workbench-stage-timings.ts');
   const taskController = await read('src/ui/features/workbench/use-workbench-tasks.ts');
 
-  assert.match(app, /<WorkbenchProjectPanel/u);
-  assert.match(app, /<PromptStudioLauncher/u);
+  assert.match(app, /<WorkbenchCommandSidebar/u);
+  assert.match(app, /<WorkbenchAssetDashboard/u);
   assert.match(app, /<WorkbenchPipelineOverview/u);
   assert.match(app, /<WorkbenchProjectDialogs/u);
-  assert.match(app, /<WorkbenchStatusBar/u);
-  assert.match(app, /<WorkbenchTaskActivity/u);
+  assert.match(app, /<WorkbenchCommandInspector/u);
   assert.match(app, /useWorkbenchCodex\(\{/u);
   assert.match(app, /useWorkbenchProjects\(\{/u);
   assert.match(app, /useWorkbenchPipelineActions\(\{/u);
@@ -267,7 +219,7 @@ test('workbench separates controllers, shared domains and app orchestration', as
   assert.match(app, /useWorkbenchTasks\(\{/u);
   assert.doesNotMatch(app, /<Dialog open=|<AlertDialog open=|<Progress|id="active-task-log"|Codex SDK 授权状态检测|title="项目任务"|saveStageTimingsWithRetry|stageTimingSaveQueues|workspaceAdapter\.listProjects|controlAdapter\.createProject|controlAdapter\.getTask|controlAdapter\.listTasks/u);
   assert.match(pipelineOverview, /export function WorkbenchPipelineOverview/u);
-  assert.match(stageContextMenu, /createPortal[\s\S]*className="fixed z-\[100\][\s\S]*document\.body/u);
+  assert.match(stageContextMenu, /createPortal[\s\S]*className="[^"]*fixed z-\[100\][\s\S]*document\.body/u);
   assert.match(projectPanel, /export function WorkbenchProjectPanel/u);
   assert.match(projectSummary, /export function PromptStudioLauncher/u);
   assert.match(projectDialogs, /export function WorkbenchProjectDialogs/u);
@@ -279,13 +231,12 @@ test('workbench separates controllers, shared domains and app orchestration', as
   assert.match(projectController, /selectionIntent[\s\S]*intent !== selectionIntent\.current/u);
   assert.match(pipelineActions, /export function useWorkbenchPipelineActions[\s\S]*controlAdapter\.startTask[\s\S]*resumesAfterDesktopRestart/u);
   assert.doesNotMatch(projectController, /if \(!activeProjectId\) \{[\s\S]{0,180}if \(drawerOpen\) return/u);
-  assert.match(app, /if \(drawerOpen\) return[\s\S]{0,220}pendingAssetCount/u);
+  assert.match(app, /if \(!activeProjectId \|\| drawerOpen\) return[\s\S]{0,260}pendingAssetCount/u);
   assert.match(stageTimings, /export function useWorkbenchStageTimings[\s\S]*createStageTimingSaveCoordinator[\s\S]*checkpointStageTimingModel/u);
   assert.doesNotMatch(stageTimings, /\b(?:clockNow|setClockNow)\b|window\.setInterval/u);
   assert.equal((stageTimings.match(/createStageTimingClock\(\)/gu) ?? []).length, 1);
   assert.match(stageTimings, /dynamic \? stageTimingDisplay\.getSnapshot\(\) : 0/u);
   assert.match(stageTimings, /nowMs - lastCheckpointAt >= CHECKPOINT_INTERVAL_MS[\s\S]{0,160}checkpointAll\(nowMs\)/u);
-  assert.match(app, /<WorkbenchStatusBar[\s\S]{0,240}stageTimingDisplay=\{stageTimingDisplay\}/u);
   assert.match(app, /<WorkbenchPipelineOverview[\s\S]{0,760}stageTimingDisplay,/u);
   assert.equal((`${statusBar}\n${pipelineOverview}`.match(/useProjectStageTimingDisplay\(/gu) ?? []).length, 2);
   assert.match(taskController, /export function useWorkbenchTasks[\s\S]*taskRevisionByProject[\s\S]*watchTaskWithRecovery[\s\S]*controlAdapter\.getTask[\s\S]*controlAdapter\.listTasks/u);
@@ -320,45 +271,45 @@ test('asset overview exposes candidate, formal, partial and waiting states witho
   assert.doesNotMatch(component, /<button|onClick|role="button"|cursor-pointer/u);
 });
 
-test('pipeline summary follows title, screenplay, total progress, visual detail, then six stage cards', async () => {
+test('pipeline keeps six stages in one row and preserves timing and stage actions', async () => {
   const app = await readWorkbenchSource();
-  const title = app.indexOf('当前阶段：{currentStageLabel}');
-  const source = app.indexOf('当前剧本来源：“{screenplaySource}”');
-  const progress = app.indexOf('aria-label="当前流水线真实总进度"');
-  const cards = app.indexOf('displayPipelineStages.map');
-
-  assert.ok(title >= 0 && title < source && source < progress && progress < cards);
+  const stageCard = await read('src/ui/features/workbench/workbench-stage-card.tsx');
   assert.match(app, /剧本切分中/u);
   assert.match(app, /剧本分析与累计/u);
   assert.match(app, /剧本分析 - 第 \$\{currentAnalysisEpisode\} 集分析中/u);
   assert.match(app, /analysisStage\.currentEpisode/u);
   assert.match(app, /当前阶段：资产设定生成中/u);
   assert.match(app, /正在处理：/u);
-  assert.match(app, /sm:grid-cols-3 xl:grid-cols-6/u);
+  assert.match(app, /grid grid-cols-6 gap-\[10px\]/u);
   assert.match(app, /Excel 制表中/u);
   assert.match(app, /资产生成中/u);
-  assert.match(app, /isRunning[\s\S]*LoaderCircle/u);
+  assert.match(app, /isRunning[\s\S]*IntersectingRings/u);
   assert.match(app, /stage\.state === "complete"[\s\S]*此阶段已完成/u);
-  assert.doesNotMatch(app.slice(title, cards), /等待任务/u);
+  assert.doesNotMatch(stageCard, /WorkbenchStageContextMenu|onContextMenu|打开外部资产表注册|Excel 制表注册|注册 \/ 更新/u);
+  assert.match(app, /onExternalWorkbook=\{openExternalAssetWorkbookPicker\}/u);
   assert.doesNotMatch(app, /animate-ping/u);
   assert.doesNotMatch(app, /indicatorClassName=\{activePipelineStage/u);
 });
 
-test('Prompt Studio keeps four lazy workspaces and delegates batch execution to Generation', async () => {
+test('Prompt Studio keeps three authoring workspaces while the monitor dock owns batch execution', async () => {
   const ui = await readUiSource();
   const drawer = await read('src/ui/features/prompt-studio/prompt-studio-drawer.tsx');
+  const generationDock = await read('src/ui/features/workbench/workbench-generation-dock.tsx');
+  const generationTransition = await read('src/ui/features/workbench/workbench-genie-transition.ts');
+  const generationBatchWorkspace = await read('src/ui/features/workbench/workbench-generation-batch-workspace.tsx');
+  const segmentedFilter = await read('src/ui/components/ui/segmented-filter.tsx');
   const generationWorkspace = await read('src/ui/features/generation/generation-workspace.tsx');
   const generationController = await read('src/ui/features/generation/use-generation-studio.ts');
   const builtinWorkspace = await read('src/ui/features/generation/configuration/builtin-generation-workspace.tsx');
+  const referenceCardArc = await read('src/ui/components/ui/reference-card-arc.tsx');
   const toolbar = await read('src/ui/features/generation/controls/generation-toolbar.tsx');
   const backendSelector = await read('src/ui/features/generation/backends/generation-backend-selector.tsx');
   const apiController = await read('src/ui/features/generation/backends/use-api-generation.ts');
   const apiStatus = await read('src/ui/features/generation/backends/use-api-batch-status.ts');
 
   for (const text of [
-    '本次批量',
     '基础提示词',
-    '路由 / 分支',
+    '路由分支',
     '单项检查',
     '用制作说明测试分支',
     '开始智能判断',
@@ -368,24 +319,42 @@ test('Prompt Studio keeps four lazy workspaces and delegates batch execution to 
     '校验解析'
   ]) assert.match(ui, new RegExp(text, 'u'));
 
-  assert.match(drawer, /orientation="vertical"/u);
-  assert.match(drawer, /group\/nav-item relative h-12 w-12 flex-none/u);
-  assert.match(drawer, /top-4 -left-3[^"\n]*-translate-x-full/u);
-  assert.match(drawer, /sm:group-hover\/nav-item:w-52/u);
-  assert.equal((drawer.match(/React\.lazy\(/gu) ?? []).length, 4);
+  assert.match(drawer, /SegmentedFilter[\s\S]*ariaLabel="Prompt Studio 工作区"/u);
+  assert.match(drawer, /studio-control-theme/u);
+  assert.match(drawer, /基础提示词[\s\S]*路由分支[\s\S]*单项检查/u);
+  assert.doesNotMatch(drawer, /本次批量|LazyGenerationWorkspace|GenerationWorkspace/u);
+  assert.match(drawer, /pointer-events-none absolute inset-x-0 top-3[\s\S]*SegmentedFilter/u);
+  assert.doesNotMatch(drawer, /grid-rows-\[4rem_minmax\(0,1fr\)\]/u);
+  assert.doesNotMatch(drawer, /开发者调试版|WandSparkles|border-b border-white\/6 bg-\[#0d0e0e\]/u);
+  assert.match(segmentedFilter, /animate=\{\{ x: indicator\.left, width: indicator\.width \}\}/u);
+  assert.match(segmentedFilter, /type: "spring", bounce: 0\.2, duration: 0\.35/u);
+  assert.equal((drawer.match(/React\.lazy\(/gu) ?? []).length, 3);
   for (const entry of [
-    '@/features/generation/generation-workspace',
     '@/features/prompt-studio/templates/template-studio',
     '@/features/prompt-studio/routes/route-studio',
     '@/features/prompt-studio/validation/validation-studio'
   ]) assert.match(drawer, new RegExp(`import\\("${entry.replaceAll('/', '\\/')}"\\)`, 'u'));
   assert.match(drawer, /<React\.Suspense fallback=\{<FeaturePageSkeleton \/>\}>/u);
-  assert.match(drawer, /active=\{open && tab === "batch"\}/u);
+  assert.match(generationDock, /配置出图设置/u);
+  assert.match(generationDock, /import\("@\/features\/workbench\/workbench-generation-batch-workspace"\)/u);
+  assert.match(generationDock, /runWorkbenchGenieTransition\(\{[\s\S]*keepSourceHidden: true,[\s\S]*phase: "restore",[\s\S]*source,[\s\S]*targetRect/u);
+  assert.match(generationDock, /setAttribute\("data-handoff", "true"\)[\s\S]*dataset\.open !== "false"[\s\S]*removeAttribute\("data-handoff"\)/u);
+  assert.match(generationDock, /<button[\s\S]*command-generation-dock-target[\s\S]*data-visible=\{!open \|\| transitionPhase !== "idle"[\s\S]*data-interactive=\{!open && transitionPhase === "idle"[\s\S]*onClick=\{requestOpen\}/u);
+  assert.match(generationDock, /aria-hidden=\{!open\}[\s\S]*inert=\{!open\}/u);
+  assert.doesNotMatch(generationDock, /targetRef\.current\?\.setAttribute\("data-visible"/u);
+  assert.match(generationDock, /availableHeight = Math\.max\(280, window\.innerHeight - 32\)[\s\S]*Math\.min\(640, availableHeight\)/u);
+  assert.match(generationDock, /pointerdown[\s\S]*requestClose\(\)/u);
+  assert.match(generationDock, /aria-expanded=\{open\}/u);
+  assert.match(generationTransition, /initialRect\.bottom[\s\S]*\(finalRect\.bottom - initialRect\.bottom\) \* verticalProgress/u);
+  assert.match(generationTransition, /paint\(progress\)[\s\S]*requestAnimationFrame\(\(\) => settle\(\)\)/u);
+  assert.match(generationBatchWorkspace, /createGenerationPromptSource/u);
+  assert.match(generationBatchWorkspace, /<GenerationWorkspace \{\.\.\.props\} promptSource=\{promptSource\} \/>/u);
 
   assert.match(generationWorkspace, /const studio = useGenerationStudio/u);
   assert.match(generationWorkspace, /<GenerationToolbar/u);
   assert.match(generationWorkspace, /<BuiltinGenerationWorkspace/u);
   assert.match(generationWorkspace, /<ApiGenerationWorkspace/u);
+  assert.doesNotMatch(generationWorkspace, /ScrollArea/u);
   assert.doesNotMatch(generationWorkspace, /React\.useEffect|generationBatchAdapter|generationImagegenAdapter/u);
   assert.match(generationController, /useGenerationConfiguration/u);
   assert.match(generationController, /useReferenceLibrary/u);
@@ -394,11 +363,25 @@ test('Prompt Studio keeps four lazy workspaces and delegates batch execution to 
   assert.match(generationController, /useApiGeneration/u);
 
   assert.match(builtinWorkspace, /type="file"[^>]*multiple[^>]*onChange=\{\(event\) => void references\.uploadReferences/u);
-  assert.match(builtinWorkspace, /references\.uploadReferences\(event\.dataTransfer\.files\)/u);
+  assert.match(builtinWorkspace, /id: "__upload-reference__"[\s\S]*upload: true/u);
+  assert.match(builtinWorkspace, /<ReferenceCardArc[\s\S]*onDropFiles=\{\(files\) => void references\.uploadReferences\(files\)\}[\s\S]*onUpload/u);
+  assert.match(builtinWorkspace, /generation-sheet-strip[\s\S]*SHEETS\.map/u);
+  assert.doesNotMatch(builtinWorkspace, /暂无已上传参考图|generation-reference-showcase|点击选择或拖入多张参考图/u);
+  assert.match(referenceCardArc, /onDropFiles\?\.\(event\.dataTransfer\.files\)/u);
+  assert.match(referenceCardArc, /aria-label="继续添加参考图"/u);
+  assert.match(referenceCardArc, /pageCount[\s\S]*查看上一组参考图[\s\S]*查看下一组参考图/u);
+  assert.doesNotMatch(referenceCardArc, /items\.slice\(-5\)/u);
+  assert.doesNotMatch(referenceCardArc, /Trash2|预览/u);
+  assert.match(referenceCardArc, /onRemoveItem[\s\S]*删除参考图/u);
   assert.doesNotMatch(builtinWorkspace, /files\?\.\[0\]/u);
-  assert.match(builtinWorkspace, /点击可多选图片，或一次拖入多张参考图/u);
-  assert.match(toolbar, /<GenerationBackendSelector backend=\{backend\} onBackendChange=\{onBackendChange\} \/>/u);
+  assert.doesNotMatch(builtinWorkspace, /GenerationProgress|TaskProgressCard/u);
+  assert.match(toolbar, /<GenerationBackendSelector backend=\{backend\} onBackendChange=\{onBackendChange\} stacked \/>/u);
+  assert.match(toolbar, /generation-config-list/u);
+  assert.match(toolbar, /generation-config-list[\s\S]*\{runtimeControls\}[\s\S]*出图窗口/u);
   assert.match(toolbar, /暂停任务/u);
+  assert.match(toolbar, /<Tooltip>[\s\S]*aria-label=\{`任务状态：\$\{statusTitle\}`\}[\s\S]*<TooltipContent side="top"/u);
+  assert.match(toolbar, /role="status" aria-live="polite"/u);
+  assert.doesNotMatch(toolbar, /title=\{statusTitle\}/u);
   assert.doesNotMatch(toolbar, /取消本次派发|重新尝试接管|回收卡住会话/u);
   assert.match(backendSelector, /onValueChange=\{changeBackend\}/u);
   assert.match(backendSelector, /username\.trim\(\) !== "admin" \|\| password !== "123"/u);
@@ -416,30 +399,88 @@ test('Prompt Studio keeps four lazy workspaces and delegates batch execution to 
 
 test('prompt fields remain one continuous document with one aligned value start', async () => {
   const fields = await read('src/ui/features/prompt-studio/fields/prompt-field-list.tsx');
+  const physicsDock = await read('src/ui/components/ui/physics-dock.tsx');
+  const aiDecisionPill = await read('src/ui/features/prompt-studio/fields/ai-decision-pill.tsx');
+  const cascade = await read('src/ui/features/prompt-studio/templates/template-cascade-selector.tsx');
   const templateStudio = await read('src/ui/features/prompt-studio/templates/template-studio.tsx');
   const templateState = await read('src/ui/features/prompt-studio/templates/use-template-studio.ts');
   const batchConfiguration = await read('src/ui/features/generation/configuration/batch-configuration.mjs');
   const select = await read('src/ui/components/ui/select.tsx');
+  const styles = await read('src/ui/styles/globals.css');
 
   assert.match(fields, /onReorder\?: \(fromIndex: number, toIndex: number\) => void/u);
   assert.doesNotMatch(fields, /\bGripVertical\b/u);
   assert.match(fields, /grid min-w-0 grid-cols-\[minmax\(6\.5rem,8rem\)_minmax\(0,1fr\)\].*sm:grid-cols-\[10\.5rem_minmax\(0,1fr\)\]/u);
-  assert.match(fields, /items-start justify-end gap-0\.5/u);
-  assert.match(fields, /text-right/u);
+  assert.match(fields, /self-stretch items-center/u);
+  assert.match(fields, /grid-cols-\[minmax\(0,1fr\)_auto\].*items-center gap-2/u);
+  assert.match(fields, /pr-4 font-semibold text-primary/u);
+  assert.match(fields, /text-center/u);
   assert.match(fields, /aria-hidden="true" className="shrink-0">:<\/span>/u);
-  assert.match(fields, /是否启用 AI 判断/u);
-  assert.match(fields, /<Switch[\s\S]*checked=\{agentDecisionActive\}[\s\S]*onCheckedChange/u);
-  assert.match(fields, /mb-1 flex justify-end pr-3/u);
-  assert.match(fields, /flex min-h-8 items-center justify-end/u);
-  assert.match(fields, /_2rem_6\.75rem/u);
-  assert.doesNotMatch(fields, /_6\.75rem_2rem/u);
+  assert.match(fields, /col-start-3 whitespace-nowrap text-center">AI 判断/u);
+  assert.match(fields, /<AiDecisionPill[\s\S]*checked=\{agentDecisionActive\}[\s\S]*onCheckedChange/u);
+  assert.match(fields, /mb-1 grid min-w-0[\s\S]*col-start-3 whitespace-nowrap text-center/u);
+  assert.match(fields, /flex self-stretch items-center justify-center/u);
+  assert.match(fields, /_7\.5rem_2rem/u);
+  assert.doesNotMatch(fields, /6\.75rem/u);
+  assert.match(aiDecisionPill, /role="radiogroup"[\s\S]*role="radio"[\s\S]*aria-checked=\{selected\}/u);
+  assert.match(aiDecisionPill, /animate=\{\{ x: checked \? "100%" : "0%" \}\}/u);
   assert.doesNotMatch(fields, /<Bot|AI 判断\{agentPlaceholders/u);
   assert.doesNotMatch(fields, /border-b/u);
   assert.match(batchConfiguration, /const merged = await promptSource\.mergeTemplateFields\([\s\S]*formalFields: resolved\.promptFields/u);
   assert.match(templateState, /setDraftFields\(normalizeTemplateFieldOrder\(resolved\.promptFields, saved\?\.promptFields\)\)/u);
-  assert.match(templateStudio, /onReorder=\{reorderField\}/u);
-  assert.match(templateStudio, /按住可排序字段的整行即可拖动/u);
+  assert.match(templateStudio, /description=\{`当前配置：\$\{styleLabel\(style\)\} - \$\{assetLabel\(asset\)\} - \$\{referenceLabel\(referenceMode\)\}`\}/u);
+  assert.match(templateStudio, /<TemplateCascadeSelector[\s\S]*value=\{\{ asset, referenceMode, style \}\}[\s\S]*onChange=\{setSelection\}/u);
+  assert.doesNotMatch(templateStudio, /<Label[^>]*>制作风格|<Label[^>]*>资产类型|<Label[^>]*>参考图方式/u);
+  assert.match(templateStudio, /<PromptFieldList[\s\S]*physicsDockMotion[\s\S]*onReorder=\{reorderField\}/u);
+  assert.match(templateStudio, /className="flex min-h-0 flex-1 flex-col"[\s\S]*containerClassName="prompt-template-inner min-h-0 flex-1 overflow-x-hidden overflow-y-auto/u);
+  assert.match(templateStudio, /className="flex h-full items-start justify-center px-4 pt-\[4\.1875rem\] pb-\[4\.1875rem\]"/u);
+  assert.doesNotMatch(templateStudio, /paddingTop:|100dvh/u);
+  assert.match(templateStudio, /className="command-panel prompt-template-panel mx-auto h-full w-full max-w-6xl gap-2 !p-3/u);
+  assert.match(templateStudio, /<CardHeader className="gap-2 px-0 pb-0">/u);
+  assert.match(templateStudio, /items-center justify-between gap-2/u);
+  assert.match(templateStudio, /<CardContent className="flex min-h-0 flex-1 flex-col gap-2 px-0">/u);
+  assert.match(templateStudio, /className="flex flex-wrap justify-end gap-2"/u);
+  assert.doesNotMatch(templateStudio, /<CardHeader className="space-y-4|command-panel[^"]*gap-3|justify-end gap-2 pt-1/u);
+  assert.match(templateStudio, /<details className="prompt-template-inner/u);
+  assert.match(templateStudio, /containerClassName="prompt-template-inner/u);
+  assert.match(styles, /\.prompt-template-panel \{ border-radius: 20px; \}[\s\S]*\.prompt-template-panel \.prompt-template-inner \{ border-radius: 16px; \}/u);
+  assert.doesNotMatch(templateStudio, /max-h-\[47\.3125rem\]/u);
+  assert.match(fields, /<PhysicsDockMotionRow[\s\S]*pointerY=\{pointerY\}/u);
+  assert.match(physicsDock, /useMotionValue[\s\S]*useSpring[\s\S]*useTransform/u);
+  assert.match(physicsDock, /event\.clientY/u);
+  assert.match(physicsDock, /\[1, 1\.006, 1\.022, 1\.006, 1\]/u);
+  assert.match(physicsDock, /\[0, 2, 7, 2, 0\]/u);
+  assert.match(physicsDock, /useReducedMotion/u);
+  assert.match(cascade, /风格[\s\S]*类型[\s\S]*参考方式/u);
+  assert.match(cascade, /role="menuitemradio"[\s\S]*aria-checked=\{selected\}/u);
   assert.match(select, /select-value\]\]:truncate/u);
+});
+
+test('monitor exposes four peer import targets with zero-JS sibling blur', async () => {
+  const app = await read('src/ui/features/workbench/workbench-app.tsx');
+  const importFocus = await read('src/ui/features/workbench/workbench-import-focus.tsx');
+  const styles = await read('src/ui/styles/globals.css');
+
+  assert.match(importFocus, /aria-label="快速导入"/u);
+  assert.match(importFocus, /command-import-focus-lead">导入<\/span>[\s\S]*>外部资产表<\/Button>[\s\S]*>预设<\/Button>[\s\S]*>图片<\/Button>/u);
+  assert.match(importFocus, /command-import-focus-line[\s\S]*command-import-focus-line/u);
+  assert.doesNotMatch(importFocus, /<section|<h2|command-panel|useState|onMouseEnter|onMouseLeave/u);
+  assert.doesNotMatch(importFocus, />外部资产表，|>预设，|onImport/u);
+  assert.match(styles, /\.command-import-focus-group:has\(\.command-import-focus-target:hover\) \.command-import-focus-target:not\(:hover\)[\s\S]*filter: blur\(3px\)/u);
+  assert.match(app, /onExternalWorkbook=\{openExternalAssetWorkbookPicker\}/u);
+  assert.match(app, /setStudioOpen\(true, "routes"\)/u);
+  assert.match(app, /onImage=\{\(\) => openDestination\("gallery"\)\}/u);
+  assert.match(app, /<WorkbenchPipelineOverview[\s\S]*<WorkbenchImportFocus[\s\S]*<\/main>/u);
+  assert.match(styles, /\.command-import-focus-group \{[\s\S]*display: grid;[\s\S]*justify-self: center;/u);
+  assert.doesNotMatch(styles, /\.command-import-focus-group \{[^}]*position: absolute;/u);
+  assert.match(styles, /\.command-import-focus-lead \{ color: var\(--command-muted\); \}/u);
+  assert.match(styles, /\.command-import-focus-group \.command-import-focus-target \{[\s\S]*color: #fff;[\s\S]*opacity: 1;/u);
+  assert.match(styles, /\.command-import-focus-target:hover,[\s\S]*color: #fff;[\s\S]*opacity: 1;/u);
+  assert.match(styles, /\.command-import-focus-line:last-child \{ justify-content: center; \}/u);
+  assert.match(styles, /font-family: "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;[\s\S]*font-size: clamp\(2\.15rem, 2\.6vw, 2\.65rem\);/u);
+  assert.match(app, /className="command-workspace-project-title"[\s\S]*\{activeProject\?\.displayName \?\? "未选择项目"\}/u);
+  assert.match(styles, /\.command-workspace-project-title \{[\s\S]*font-size: clamp\(2\.5rem, 3vw, 3\.15rem\);[\s\S]*font-weight: 800;[\s\S]*letter-spacing: -\.04em;/u);
+  assert.match(styles, /\.command-workspace-project-title \{[\s\S]*font-family: "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;/u);
 });
 
 test('prompt field rows use long-press sorting while fixed routing fields stay anchored', async () => {
@@ -448,17 +489,21 @@ test('prompt field rows use long-press sorting while fixed routing fields stay a
   const templateStudio = await read('src/ui/features/prompt-studio/templates/template-studio.tsx');
   const templateState = await read('src/ui/features/prompt-studio/templates/use-template-studio.ts');
   const fieldOrder = await read('src/ui/features/prompt-studio/fields/template-field-order.mjs');
+  const physicsDock = await read('src/ui/components/ui/physics-dock.tsx');
 
   assert.match(templateState, /from "@\/features\/prompt-studio\/fields\/template-field-order\.mjs"/u);
   assert.match(fieldOrder, /const TEMPLATE_FIELD_REORDER_LOCKED_LABELS = new Set\(\["use case", "asset type"\]\)/u);
   assert.match(fieldOrder, /const TEMPLATE_FIELD_REORDER_LOCKED_ORDER = \["use case", "asset type"\]/u);
   assert.match(fieldOrder, /export function templateFieldReorderIsLocked\(field\) \{[\s\S]*TEMPLATE_FIELD_REORDER_LOCKED_LABELS\.has\(String\(field\?\.label \|\| ""\)\.trim\(\)\.toLocaleLowerCase\("en-US"\)\)/u);
-  assert.match(templateStudio, /onReorder=\{reorderField\} isReorderLocked=\{isReorderLocked\}/u);
+  assert.match(templateStudio, /onReorder=\{reorderField\}[\s\S]*isReorderLocked=\{isReorderLocked\}/u);
   assert.match(fieldOrder, /export function reorderTemplateFields\(fields, fromIndex, toIndex\) \{[\s\S]*crossesLockedField[\s\S]*templateFieldReorderIsLocked\(fields\[fromIndex\]\) \|\| crossesLockedField/u);
   assert.match(templateState, /isReorderLocked: templateFieldReorderIsLocked/u);
   assert.match(fieldOrder, /const movableFields = orderedFields\.filter\(\(field\) => !templateFieldReorderIsLocked\(field\)\)[\s\S]*const lockedFields = TEMPLATE_FIELD_REORDER_LOCKED_ORDER[\s\S]*\.map\(\(lockedLabel\) => orderedFields\.find\(\(field\) => \([\s\S]*\.toLocaleLowerCase\("en-US"\) === lockedLabel[\s\S]*\.filter\(Boolean\)[\s\S]*return \[\.\.\.lockedFields, \.\.\.movableFields\]/u);
   assert.doesNotMatch(fieldOrder, /formalIndex|anchoredFields\.splice/u);
-  assert.match(templateStudio, /Use case 与 Asset type 始终固定在顶部/u);
+  assert.match(templateStudio, /title="基础字段编辑"/u);
+  assert.doesNotMatch(templateStudio, /sticky bottom-0|grid-rows-\[4rem/u);
+  assert.match(templateStudio, /physicsDockMotion/u);
+  assert.match(physicsDock, /changes only transform values/u);
 
   assert.match(fields, /isReorderLocked\?: \(field: PromptField, index: number\) => boolean/u);
   assert.match(fields, /const dragController = usePromptFieldDrag/u);
@@ -490,25 +535,57 @@ test('prompt field drag motion follows the pointer, shifts neighbors, and settle
   assert.match(fieldDrag, /settleWithMotion = currentTransform !== "none" && !window\.matchMedia\("\(prefers-reduced-motion: reduce\)"\)\.matches/u);
 });
 
-test('AI judgment switch initializes requirements without a redundant edit button', async () => {
+test('AI judgment pill writes the internal contract directly without a dialog', async () => {
   const fields = await read('src/ui/features/prompt-studio/fields/prompt-field-list.tsx');
-  const agentDialog = await read('src/ui/features/prompt-studio/fields/prompt-field-agent-dialog.tsx');
+  const decisionPill = await read('src/ui/features/prompt-studio/fields/ai-decision-pill.tsx');
 
-  assert.match(fields, /const agentEditorTriggerRef = React\.useRef<HTMLButtonElement \| null>\(null\)/u);
-  assert.match(fields, /onClick=\{\(event\) => \{[\s\S]*agentEditorTriggerRef\.current = event\.currentTarget[\s\S]*setAgentEditor\(/u);
-  assert.match(fields, /aria-haspopup=\{agentDecisionActive \? undefined : "dialog"\}/u);
-  assert.match(fields, /aria-controls=\{agentDecisionActive \? undefined : `\$\{idPrefix\}-agent-dialog`\}/u);
-  assert.match(fields, /aria-expanded=\{agentEditor\?\.index === index\}/u);
-  assert.doesNotMatch(fields, /Pencil|编辑“\$\{field\.label\}”的 AI 判断需求|requirements: agentPlaceholders\.map/u);
-  assert.match(fields, /<PromptFieldAgentDialog/u);
-  assert.match(agentDialog, /这里只修改已有占位符的判断需求；字段中的其他固定文字会原样保留/u);
-  assert.match(agentDialog, /onCloseAutoFocus=\{\(event\) => \{[\s\S]*event\.preventDefault\(\)[\s\S]*triggerRef\.current\?\.focus\(\)/u);
-  assert.match(agentDialog, /const missing = !requirement\.trim\(\)[\s\S]*const invalid = !agentRequirementIsValid\(requirement\)/u);
-  assert.match(agentDialog, /具体判断需求\{editor\.requirements\.length[\s\S]*（必填）/u);
-  assert.match(agentDialog, /value=\{requirement\}[\s\S]*required[\s\S]*aria-invalid=\{invalid\}[\s\S]*aria-describedby=\{`\$\{requirementId\}-help`\}/u);
-  assert.match(agentDialog, /\{missing[\s\S]*请填写具体判断需求；此项为必填。[\s\S]*需求必须是单行文字，且不能包含【】。/u);
-  assert.match(agentDialog, /disabled=\{!editor\?\.requirements\.every\(agentRequirementIsValid\)\}/u);
-  assert.doesNotMatch(fields, /<Dialog|onCloseAutoFocus/u);
+  assert.match(fields, /DEFAULT_AGENT_PLACEHOLDER/u);
+  assert.match(fields, /if \(checked\) \{[\s\S]*onChange\(index, DEFAULT_AGENT_PLACEHOLDER\)/u);
+  assert.match(fields, /onChange\(index, removeAgentPlaceholders\(field\.value, agentPlaceholders\)\)/u);
+  assert.match(decisionPill, /\["ArrowLeft", "ArrowRight", "Home", "End"\]/u);
+  assert.doesNotMatch(fields, /PromptFieldAgentDialog|agentEditor|setAgentEditor|<Dialog|onCloseAutoFocus/u);
+  assert.doesNotMatch(decisionPill, /aria-haspopup|aria-controls|dialogId|expanded/u);
+});
+
+test('Prompt Studio configuration actions preserve the requested Amicro interactions', async () => {
+  const templateStudio = await read('src/ui/features/prompt-studio/templates/template-studio.tsx');
+  const customFieldDialog = await read('src/ui/features/prompt-studio/templates/template-custom-field-dialog.tsx');
+  const actionButton = await read('src/ui/components/ui/animated-action-button.tsx');
+
+  assert.match(templateStudio, /<Badge[\s\S]*<TemplateCustomFieldDialog[\s\S]*<TemplateCascadeSelector/u);
+  assert.doesNotMatch(templateStudio, /justify-end[\s\S]*<TemplateCustomFieldDialog[\s\S]*label="恢复默认配置"/u);
+  assert.match(customFieldDialog, /<DialogTrigger asChild>[\s\S]*icon=\{Pen\}[\s\S]*hoverIcon=\{Check\}[\s\S]*label="添加字段"/u);
+  assert.match(templateStudio, /label="恢复默认配置"[\s\S]*onClick=\{restoreFormal\}/u);
+  assert.match(templateStudio, /icon=\{Copy\}[\s\S]*hoverIcon=\{Check\}[\s\S]*label="复制当前字段"/u);
+  assert.match(templateStudio, /icon=\{Download\}[\s\S]*hoverIcon=\{Check\}[\s\S]*label="保存当前配置"/u);
+  assert.match(actionButton, /interaction === "rotate"[\s\S]*rotate: active \? 180 : 0/u);
+  assert.match(actionButton, /stiffness: 400, damping: 25/u);
+  assert.match(actionButton, /<AnimatePresence mode="popLayout" initial=\{false\}>/u);
+  assert.match(actionButton, /stiffness: 600, damping: 25/u);
+  assert.match(actionButton, /import \* as m from "motion\/react-m"/u);
+  assert.doesNotMatch(actionButton, /from "framer-motion"|import \{ motion \}/u);
+});
+
+test('project management buttons animate on hover before their dialogs open', async () => {
+  const sidebar = await read('src/ui/features/workbench/workbench-command-sidebar.tsx');
+  const actionButton = await read('src/ui/components/ui/animated-action-button.tsx');
+  const fieldList = await read('src/ui/features/prompt-studio/fields/prompt-field-list.tsx');
+
+  assert.match(sidebar, /const \[isHovered, setIsHovered\] = React\.useState\(false\)/u);
+  assert.match(sidebar, /onMouseEnter=\{\(\) => setIsHovered\(true\)\}/u);
+  assert.match(sidebar, /onMouseLeave=\{\(\) => setIsHovered\(false\)\}/u);
+  assert.match(sidebar, /whileHover=\{disabled \? undefined : \{ scale: 1\.02 \}\}/u);
+  assert.match(sidebar, /animate=\{\{ rotate: active \? 45 : 0 \}\}/u);
+  assert.match(sidebar, /animate=\{\{ y: active \? -18 : 0 \}\}/u);
+  assert.match(sidebar, /icon=\{Cloud\}[\s\S]*hoverIcon=\{CloudUpload\}[\s\S]*hoverIconClassName="!text-blue-400"[\s\S]*label="新建空白项目"/u);
+  assert.match(sidebar, /interaction="shake"[\s\S]*label="删除当前项目"/u);
+  assert.match(actionButton, /interaction === "shake"[\s\S]*y: \[0, -2, 0, -2, 0\][\s\S]*rotate: \[0, -10, 10, -10, 0\]/u);
+  assert.match(actionButton, /iconOnly && "size-8 h-8 w-8 px-0"/u);
+  assert.match(actionButton, /iconOnly \? "sr-only"/u);
+  assert.match(fieldList, /iconOnly[\s\S]*interaction="shake"[\s\S]*icon=\{Trash2\}[\s\S]*iconClassName="!text-red-400"/u);
+  assert.doesNotMatch(fieldList, /<AnimatedActionButton\s+destructive[\s\S]*删除自定义字段/u);
+  assert.doesNotMatch(fieldList, /label="删除字段"/u);
+  assert.doesNotMatch(sidebar, /onPointerDown=|releaseTimer|setPressed/u);
 });
 
 test('route preset and branch exchange uses desktop save and atomic multi-file conflict review', async () => {
@@ -520,6 +597,12 @@ test('route preset and branch exchange uses desktop save and atomic multi-file c
   const routeController = await read('src/ui/features/prompt-studio/routes/use-route-studio.ts');
   const promptDrawer = await read('src/ui/features/prompt-studio/prompt-studio-drawer.tsx');
   const presetStateHook = await read('src/ui/features/prompt-studio/presets/use-prompt-preset-state.ts');
+  const generationBatchWorkspace = await read('src/ui/features/workbench/workbench-generation-batch-workspace.tsx');
+  const routePresetsPanel = await read('src/ui/features/prompt-studio/presets/route-presets-panel.tsx');
+  const routeModuleList = await read('src/ui/features/prompt-studio/routes/route-module-list.tsx');
+  const routeModuleSettings = await read('src/ui/features/prompt-studio/routes/route-module-settings.tsx');
+  const routeOperations = await read('src/ui/features/prompt-studio/routes/route-operations-workspace.tsx');
+  const routeScopeCascade = await read('src/ui/features/prompt-studio/routes/route-scope-cascade-selector.tsx');
   const templateController = await read('src/ui/features/prompt-studio/templates/use-template-studio.ts');
 
   assert.match(app, /saveJsonFile\?:/u);
@@ -540,10 +623,42 @@ test('route preset and branch exchange uses desktop save and atomic multi-file c
   assert.match(app, /new Map\(\[\.\.\.preset\.modules, \.\.\.incoming\.modules\]/u);
   assert.match(routeSource, /<RouteStudioDialogs studio=\{dialogStudio\} \/>/u);
   assert.match(routeSource, /<RoutePresetsPanel studio=\{presetsPanelStudio\} \/>/u);
-  assert.match(routeSource, /<RouteModuleList studio=\{moduleListStudio\} \/>/u);
+  assert.match(routeSource, /<RouteModuleList[\s\S]*studio=\{moduleListStudio\}[\s\S]*\/>/u);
   assert.match(routeSource, /<RouteModuleSettings module=\{module\} commitModule=\{commitModule\} \/>/u);
   assert.match(routeSource, /<RouteOperationsWorkspace/u);
   assert.match(routeSource, /<RouteClassificationWorkspace/u);
+  assert.ok(routeSource.indexOf('<RouteModuleSettings') < routeSource.indexOf('<RouteOperationsWorkspace'));
+  assert.match(routeSource, /relative h-full min-h-0 overflow-hidden/u);
+  assert.match(routeSource, /grid-cols-\[232px_minmax\(0,1fr\)\][^"]*pt-\[4\.1875rem\] pb-\[4\.1875rem\]/u);
+  assert.match(routeSource, /aria-label="当前路由分支工作区"/u);
+  assert.match(routeSource, /aria-label="当前路由分支工作区" className="min-w-0 overflow-hidden"/u);
+  assert.doesNotMatch(routeSource, /aria-label="当前路由分支工作区"[^>]*rounded-\[20px\][^>]*border[^>]*bg-/u);
+  assert.match(routeSource, /<RouteModuleList[\s\S]*onEnableCurrentBranch=\{\(\) => void saveFormal\(\)\}/u);
+  assert.match(routeModuleList, /<Button size="sm" className="w-full"[\s\S]*启用当前分支<\/Button>/u);
+  assert.match(routeSource, /aria-label="当前分支管理操作" className="absolute top-3 right-3[\s\S]*aria-label="复制当前分支来改"[\s\S]*aria-label="导出当前分支"[\s\S]*aria-label="删除当前分支"/u);
+  assert.match(routeSource, /hidden 2xl:inline/u);
+  assert.doesNotMatch(routeSource, /唯一编号：\{module\.id\}|<h3 className="text-base font-semibold">\{module\.displayName\}/u);
+  assert.doesNotMatch(routeSource, /校验分支|写入正式提示词库|sticky bottom-0/u);
+  assert.match(routeSource, /<\/div>[\s\S]*<RoutePresetsPanel studio=\{presetsPanelStudio\} \/>/u);
+  assert.match(routePresetsPanel, /absolute inset-x-0 bottom-3[\s\S]*当前预设/u);
+  assert.match(routePresetsPanel, /bottom-\[calc\(100%\+8px\)\]/u);
+  assert.doesNotMatch(routePresetsPanel, />路由预设</u);
+  assert.match(routeModuleList, /aria-label="路由分支边栏"[\s\S]*rounded-\[20px\]/u);
+  assert.match(routeModuleSettings, /command-panel gap-2 rounded-\[13px\] py-3 shadow-none/u);
+  assert.match(routeModuleSettings, /grid gap-2 px-3 lg:grid-cols-12/u);
+  assert.match(routeModuleSettings, /SectionHeading[\s\S]*action=\{<RouteScopeCascadeSelector className="shrink-0"[\s\S]*lg:col-span-4[\s\S]*lg:col-span-8[\s\S]*lg:col-span-12/u);
+  assert.match(routeModuleSettings, /<Label className="text-xs">命中条件<\/Label><Input aria-label="分支使用条件"/u);
+  assert.doesNotMatch(routeModuleSettings, /<Checkbox|<Label>资产类型<\/Label>|<Label>适用风格<\/Label>|<Label>参考图方式<\/Label>/u);
+  assert.match(routeScopeCascade, /styles[\s\S]*assets[\s\S]*referenceModes/u);
+  assert.match(routeScopeCascade, /role="dialog"[\s\S]*role="checkbox"[\s\S]*aria-checked=\{selected\}/u);
+  assert.match(routeScopeCascade, /if \(active && selected\.length === 1\) return/u);
+  assert.match(routeScopeCascade, /\[groupId\]: active \? selected\.filter[\s\S]*:\s*\[\.\.\.selected, itemId\]/u);
+  assert.match(routeScopeCascade, /onChange\(\{[\s\S]*\.\.\.value[\s\S]*\[groupId\]/u);
+  assert.match(routeScopeCascade, /inline-flex h-10 w-fit max-w-full/u);
+  assert.doesNotMatch(routeScopeCascade, /min-h-14 w-full|min-w-\[42rem\]/u);
+  assert.match(routeOperations, /grid min-h-\[30rem\] gap-3 xl:grid-cols-\[minmax\(0,1\.15fr\)_minmax\(22rem,0\.85fr\)\]/u);
+  assert.match(routeOperations, /rows=\{7\}[\s\S]*min-h-40/u);
+  assert.match(routeOperations, /min-h-\[22rem\] flex-1/u);
   assert.match(routeDialogs, /export function RouteStudioDialogs/u);
   assert.doesNotMatch(routeSource, /<AlertDialog/u);
   assert.doesNotMatch(routeSource, /<Dialog open=/u);
@@ -564,9 +679,15 @@ test('route preset and branch exchange uses desktop save and atomic multi-file c
   assert.match(routeImportPlanner, /function planPresetImports/u);
   assert.match(routeImportPlanner, /function planBranchImports/u);
   assert.match(promptDrawer, /usePromptPresetState\(\)/u);
+  assert.match(generationBatchWorkspace, /usePromptPresetSnapshot\(props\.active\)/u);
+  assert.match(generationBatchWorkspace, /const presetReady = persistenceStatus\.kind === "saved"/u);
+  assert.match(generationBatchWorkspace, /inert=\{!presetReady\}/u);
+  assert.doesNotMatch(generationBatchWorkspace, /usePromptPresetState\(\)|setPresets|setActivePresetId/u);
   assert.doesNotMatch(promptDrawer, /localStorage|promptPresetStateAdapter/u);
   assert.match(presetStateHook, /promptPresetStateAdapter\.load\(\)/u);
   assert.match(presetStateHook, /promptPresetStateAdapter\.save\(/u);
+  assert.match(presetStateHook, /export function usePromptPresetSnapshot[\s\S]*配置出图设置不会写回预设/u);
+  assert.match(presetStateHook, /usePromptPresetSnapshot\(active = true\)[\s\S]*useLayoutEffect[\s\S]*\[active, loadAttempt\]/u);
   assert.match(presetStateHook, /const requestedEditGeneration = editGeneration\.current[\s\S]*editedWhileLoading[\s\S]*!editedWhileLoading/u);
   assert.match(presetStateHook, /const setActivePresetId[\s\S]{0,180}editGeneration\.current \+= 1[\s\S]{0,120}setActivePresetIdState/u);
   assert.match(templateController, /activePreset\?\.templates, asset, notify, referenceMode, style/u);
@@ -612,9 +733,9 @@ test('Generation saves one snapshot and delegates the durable run to the supervi
   assert.match(promptSource, /presetId: preset\.id/u);
   assert.match(promptSource, /revisionKey: `\$\{preset\.id\}:\$\{preset\.revision\}`/u);
   assert.match(promptSource, /normalizeTemplateFieldOrder\(formalFields, draft\.promptFields\)/u);
-  assert.match(app, /AI 判断.*【由agent 具体判断说明：…】.*普通文字和空值仍按固定配置处理/u);
+  assert.doesNotMatch(app, /内部占位符|普通文字和空值仍按固定配置处理/u);
   assert.match(app, /agentDecisionTags/u);
-  assert.match(app, /保留当前草稿/u);
+  assert.match(app, /保存当前配置/u);
   assert.match(app, /function RouteFieldPreview/u);
   assert.match(app, /点击字段查看详情/u);
   assert.match(app, /group-open:rotate-90/u);
@@ -644,24 +765,25 @@ test('Infinite Canvas opens both batch modes and automatically loads authenticat
   assert.match(runner, /无限画板 API 启动失败/u);
 });
 
-test('Prompt Studio uses one in-window overlay stage with repeatable open and close', async () => {
+test('Prompt Studio swaps the workspace while keeping the project sidebar mounted', async () => {
   const app = await readWorkbenchAndStudioSource();
   const openStart = app.indexOf('const setStudioOpen');
   const openSource = app.slice(openStart, app.indexOf('React.useEffect', openStart));
 
   assert.match(app, /"closed" \| "opening" \| "open" \| "closing"/u);
   assert.match(app, /drawerMounted/u);
-  assert.match(app, /prompt-studio-stage fixed right-3 bottom-3/u);
-  assert.match(app, /setStudioOpen\(!drawerOpen, "batch"\)/u);
+  assert.match(app, /prompt-studio-stage command-destination-surface/u);
+  assert.match(app, /setStudioOpen\(true, "templates"\)/u);
   assert.match(openSource, /setDrawerOpen\(true\)/u);
   assert.match(openSource, /setDrawerOpen\(false\)/u);
   assert.doesNotMatch(openSource, /setStudioDrawerOpen|queueNativeStudioStage/u);
-  assert.match(app, /aria-expanded=\{drawerOpen\}/u);
   assert.match(app, /id="prompt-studio-drawer"/u);
-  assert.match(app, /aria-label="返回主监听窗口"/u);
-  assert.match(app, /role="dialog"/u);
-  assert.match(app, /event\.key === "Tab" && drawerOpen/u);
-  assert.match(app, /"top-10 left-12 sm:top-14 sm:left-56 lg:left-60"/u);
+  assert.match(app, /role=\{embedded \? "region" : "dialog"\}/u);
+  assert.match(app, /aria-modal=\{embedded \? false : open\}/u);
+  assert.doesNotMatch(app, /event\.key === "Tab" && drawerOpen/u);
+  assert.match(app, /setDestination\("monitor"\)/u);
+  assert.match(app, /drawerOpen && destination !== "prompt"/u);
+  assert.match(app, /!drawerOpen && destination === "prompt"/u);
   assert.doesNotMatch(openSource, /width:/u);
 });
 
@@ -675,8 +797,8 @@ test('background polling does not repaint heavy Prompt Studio editors while scro
 
   assert.match(app, /(?:export )?const MemoPromptStudioDrawer = React\.memo\(PromptStudioDrawer\)/u);
   assert.match(app, /LazyPromptStudioDrawer/u);
-  assert.equal((drawer.match(/React\.lazy\(/gu) ?? []).length, 4);
-  assert.match(drawer, /active=\{open && tab === "batch"\}/u);
+  assert.equal((drawer.match(/React\.lazy\(/gu) ?? []).length, 3);
+  assert.doesNotMatch(drawer, /GenerationWorkspace|value="batch"/u);
   assert.match(generationRun, /const ACTIVE_POLL_MS = 2_500/u);
   assert.match(generationRun, /activeProjectRef\.current === requestedProjectId/u);
   assert.match(generationRun, /window\.setTimeout\(poll, active \? ACTIVE_POLL_MS : IDLE_POLL_MS\)/u);
