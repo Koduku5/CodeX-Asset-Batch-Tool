@@ -3,6 +3,8 @@ import { once } from 'node:events';
 import test from 'node:test';
 
 import { createApplicationServer } from '../src/server/server.mjs';
+import { createServerServices } from '../src/server/server-services.mjs';
+import { createManagedCodexThreadStartCoordinator } from '../src/server/managed-codex-thread-lifecycle.mjs';
 
 const STATUS = Object.freeze({
   version: 2,
@@ -77,6 +79,35 @@ test('desktop composition rejects relative managed state roots and incomplete wo
     installationRoot: process.cwd(),
     managedCodexWorkspace: { workspaceRoot: process.cwd() }
   }), /managedCodexWorkspace/u);
+  assert.throws(() => createServerServices({
+    softwareMode: false,
+    installationRoot: process.cwd(),
+    managedCodexThreadStartCoordinator: {}
+  }), /requires managedCodexWorkspace/u);
+  assert.throws(() => createServerServices({
+    softwareMode: false,
+    installationRoot: process.cwd(),
+    managedCodexWorkspace: {
+      workspaceRoot: 'C:\\Users\\tester\\AppData\\Local\\KA Asset Batch\\KA后台任务-请勿操作',
+      prepare: async () => {}
+    },
+    managedCodexThreadStartCoordinator: {}
+  }), /invalid contract/u);
+});
+
+test('one service composition owns one thread-start coordinator across client epochs', () => {
+  const managedCodexWorkspace = {
+    workspaceRoot: 'C:\\Users\\tester\\AppData\\Local\\KA Asset Batch\\KA后台任务-请勿操作',
+    prepare: async () => {}
+  };
+  const coordinator = createManagedCodexThreadStartCoordinator();
+  const services = createServerServices({
+    softwareMode: false,
+    installationRoot: process.cwd(),
+    managedCodexWorkspace,
+    managedCodexThreadStartCoordinator: coordinator
+  });
+  assert.strictEqual(services.managedCodexThreadStartCoordinator, coordinator);
 });
 
 test('native desktop refresh is token-gated and never returns candidate identities', async () => {

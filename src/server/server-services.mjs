@@ -30,6 +30,10 @@ import { createGalleryRevisionSupervisor } from './gallery-revision-supervisor.m
 import { createGalleryService } from './gallery-service.mjs';
 import { createGalleryImportService } from './gallery-import-service.mjs';
 import { createManagedCodexWorkspace } from './managed-codex-workspace.mjs';
+import {
+  createManagedCodexThreadStartCoordinator,
+  isManagedCodexThreadStartCoordinator
+} from './managed-codex-thread-lifecycle.mjs';
 import { createPipelineTaskRunner } from './pipeline-task-runner.mjs';
 import { createProjectExecutionCoordinator } from './project-execution-coordinator.mjs';
 import { createProjectRootIndex, ProjectRootIndexError } from './project-root-index.mjs';
@@ -162,6 +166,17 @@ export const createServerServices = (options = {}) => {
       })
       : null
   ));
+  const managedCodexThreadStartCoordinator = managedCodexWorkspace
+    ? (options.managedCodexThreadStartCoordinator
+      ?? createManagedCodexThreadStartCoordinator())
+    : null;
+  if (!managedCodexWorkspace && options.managedCodexThreadStartCoordinator !== undefined) {
+    throw new TypeError('managedCodexThreadStartCoordinator requires managedCodexWorkspace');
+  }
+  if (managedCodexThreadStartCoordinator
+    && !isManagedCodexThreadStartCoordinator(managedCodexThreadStartCoordinator)) {
+    throw new TypeError('managedCodexThreadStartCoordinator has an invalid contract');
+  }
   const softwareWorkspace = softwareMode
     ? createSoftwareWorkspace({ softwareRoot: resolvedSoftwareRoot, engineRoot: resolvedEngineRoot })
     : null;
@@ -388,6 +403,7 @@ export const createServerServices = (options = {}) => {
     codexRuntimeConfigStore,
     codexAppServerManager,
     managedCodexWorkspace,
+    managedCodexThreadStartCoordinator,
     codexStatusService,
     referenceStore,
     builtinBatchService,

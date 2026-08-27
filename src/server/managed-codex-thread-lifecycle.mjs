@@ -306,11 +306,15 @@ export const createManagedCodexThreadStartCoordinator = () => {
   });
 };
 
+export const isManagedCodexThreadStartCoordinator = (value) => (
+  isRecord(value) && value[THREAD_START_COORDINATOR] === true
+    && typeof value.withFlight === 'function'
+    && typeof value.readPoison === 'function'
+    && typeof value.markPoison === 'function'
+);
+
 const requireThreadStartCoordinator = (value) => {
-  if (!isRecord(value) || value[THREAD_START_COORDINATOR] !== true
-    || typeof value.withFlight !== 'function'
-    || typeof value.readPoison !== 'function'
-    || typeof value.markPoison !== 'function') {
+  if (!isManagedCodexThreadStartCoordinator(value)) {
     throw new TypeError('threadStartCoordinator must be created by createManagedCodexThreadStartCoordinator');
   }
   return value;
