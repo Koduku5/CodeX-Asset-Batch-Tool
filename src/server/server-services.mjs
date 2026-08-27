@@ -356,6 +356,7 @@ export const createServerServices = (options = {}) => {
     builtinBatchService,
     imagegenHandoffService,
     classificationService: promptBranchAppServerClassificationService,
+    quarantineActionResolver: options.quarantineActionResolver,
     taskRunner,
     acquirePipelineTask: projectExecutionCoordinator.acquirePipelineTask,
     releaseProjectExecution: projectExecutionCoordinator.release

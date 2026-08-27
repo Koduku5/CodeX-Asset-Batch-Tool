@@ -57,7 +57,8 @@ const fixture = async ({
   reuseClassificationResult = { reused: false },
   reuseClassificationHandler = null,
   classificationCacheAvailable = reuseClassificationResult.reused === true,
-  useExecutionLease = false
+  useExecutionLease = false,
+  quarantineActionResolver = undefined
 } = {}) => {
   const root = await mkdtemp(join(tmpdir(), 'ka-builtin-supervisor-'));
   const preset = { confirmedAt: '2026-08-20T08:00:00.000Z' };
@@ -255,6 +256,7 @@ const fixture = async ({
     },
     imagegenHandoffService,
     classificationService,
+    quarantineActionResolver,
     taskRunner,
     acquirePipelineTask: async () => ({
       owner: 'pipeline', projectId: 'project-a', executionId: `execution-${'a'.repeat(32)}`
@@ -1208,6 +1210,150 @@ test('unresolved quarantine blocks destructive operations until the terminal run
     'project-a',
     async () => 'deleted'
   ), 'deleted');
+});
+
+test('quarantine recheck is serialized through the authoritative resolver without regeneration', async (t) => {
+  const calls = [];
+  const f = await fixture({
+    quarantineActionResolver: {
+      async recheckQuarantinedResult(input) {
+        calls.push(input);
+        return {
+          version: 1,
+          action: 'recheck_quarantined_result',
+          claimId: input.claimId,
+          outcome: 'committed',
+          quarantinedResults: [],
+          projectIntegrityBlocked: false,
+          terminalPhase: 'completed',
+          targetedRetryQueued: false
+        };
+      },
+      async discardQuarantinedResult() { throw new Error('not used'); }
+    }
+  });
+  t.after(() => rm(f.root, { recursive: true, force: true }));
+  await f.supervisor.start({
+    projectId: 'project-a',
+    mode: 'reuse-or-build',
+    expectedPresetConfirmedAt: f.preset.confirmedAt
+  });
+  const blocked = createQuarantinedResult({
+    claimId: 'claim-a',
+    executionId: 'execution-a',
+    lane: 'generation',
+    assetKey: '角色:CHR-001',
+    reasonCode: 'FORMAL_OUTPUT_HASH_CONFLICT',
+    message: 'formal hash conflict',
+    createdAt: '2026-08-20T08:00:00.000Z'
+  });
+  await f.setPersistedRun({
+    phase: 'completed_with_blocked',
+    quarantinedResults: [blocked],
+    blockedCount: 1,
+    projectIntegrityBlocked: true
+  });
+
+  const status = await f.supervisor.recheckQuarantinedResult({
+    projectId: 'project-a',
+    claimId: 'claim-a'
+  });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].quarantinedResult.claimId, 'claim-a');
+  assert.equal(calls[0].expectedRunId, status.runId);
+  assert.equal(Object.hasOwn(calls[0], 'requeue'), false);
+  assert.equal(status.phase, 'completed');
+  assert.equal(status.blockedCount, 0);
+  assert.equal(status.projectIntegrityBlocked, false);
+});
+
+test('discard requires confirmation and only the resolver may queue a targeted retry', async (t) => {
+  const calls = [];
+  const f = await fixture({
+    quarantineActionResolver: {
+      async recheckQuarantinedResult() { throw new Error('not used'); },
+      async discardQuarantinedResult(input) {
+        calls.push(input);
+        return {
+          version: 1,
+          action: 'discard_quarantined_result',
+          claimId: input.claimId,
+          outcome: 'discarded_requeued',
+          quarantinedResults: [],
+          projectIntegrityBlocked: false,
+          terminalPhase: 'completed_with_failures',
+          targetedRetryQueued: true
+        };
+      }
+    }
+  });
+  t.after(() => rm(f.root, { recursive: true, force: true }));
+  await f.supervisor.start({
+    projectId: 'project-a',
+    mode: 'reuse-or-build',
+    expectedPresetConfirmedAt: f.preset.confirmedAt
+  });
+  const blocked = createQuarantinedResult({
+    claimId: 'claim-a',
+    executionId: 'execution-a',
+    lane: 'generation',
+    assetKey: '角色:CHR-001',
+    reasonCode: 'CLAIM_ID_MISMATCH',
+    message: 'claim mismatch',
+    createdAt: '2026-08-20T08:00:00.000Z'
+  });
+  await f.setPersistedRun({
+    phase: 'completed_with_blocked',
+    quarantinedResults: [blocked],
+    blockedCount: 1
+  });
+
+  await assert.rejects(
+    f.supervisor.discardQuarantinedResult({
+      projectId: 'project-a', claimId: 'claim-a', requeue: true, confirmed: false
+    }),
+    (error) => error.code === 'QUARANTINE_DISCARD_CONFIRMATION_REQUIRED'
+  );
+  assert.equal(calls.length, 0);
+
+  const status = await f.supervisor.discardQuarantinedResult({
+    projectId: 'project-a', claimId: 'claim-a', requeue: true, confirmed: true
+  });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].requeue, true);
+  assert.equal(status.phase, 'completed_with_failures');
+  assert.equal(status.blockedCount, 0);
+});
+
+test('default quarantine resolver fails closed and leaves the persisted block untouched', async (t) => {
+  const f = await fixture();
+  t.after(() => rm(f.root, { recursive: true, force: true }));
+  await f.supervisor.start({
+    projectId: 'project-a',
+    mode: 'reuse-or-build',
+    expectedPresetConfirmedAt: f.preset.confirmedAt
+  });
+  const blocked = createQuarantinedResult({
+    claimId: 'claim-a',
+    executionId: 'execution-a',
+    lane: 'generation',
+    assetKey: '角色:CHR-001',
+    reasonCode: 'CLAIM_ID_MISMATCH',
+    message: 'claim mismatch',
+    createdAt: '2026-08-20T08:00:00.000Z'
+  });
+  await f.setPersistedRun({
+    phase: 'completed_with_blocked', quarantinedResults: [blocked], blockedCount: 1
+  });
+  await assert.rejects(
+    f.supervisor.recheckQuarantinedResult({ projectId: 'project-a', claimId: 'claim-a' }),
+    (error) => error.code === 'QUARANTINE_ACTION_UNAVAILABLE' && error.status === 503
+  );
+  const persisted = await f.supervisor.withExternalAssetRegistrationAdmission(
+    'project-a',
+    async () => 'unexpected'
+  ).catch((error) => error);
+  assert.equal(persisted.code, 'QUARANTINED_RESULTS_UNRESOLVED');
 });
 
 test('project integrity conflict blocks registration and deletion before either mutation runs', async (t) => {

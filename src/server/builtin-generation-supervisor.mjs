@@ -31,6 +31,11 @@ import { createBuiltinGenerationSupervisorCommands } from './builtin-generation/
 import { reconcileBuiltinGenerationCancellation } from './builtin-generation/cancellation-reconciliation.mjs';
 import { createClassificationTaskCoordinator } from './builtin-generation/classification-task-coordinator.mjs';
 import { createPendingRebuildConfig } from './builtin-generation/pending-rebuild-config-contract.mjs';
+import {
+  createUnavailableQuarantineActionResolver,
+  validateQuarantineActionResolution
+} from './builtin-generation/quarantine-action-resolver.mjs';
+import { validateManagedClaimId } from './managed-codex-workspace/contracts.mjs';
 
 export class BuiltinGenerationSupervisorError extends Error {
   constructor(code, message, { status = 409, cause = null } = {}) {
@@ -51,6 +56,7 @@ export function createBuiltinGenerationSupervisor({
   builtinBatchService,
   imagegenHandoffService,
   classificationService,
+  quarantineActionResolver = createUnavailableQuarantineActionResolver(),
   taskRunner,
   acquirePipelineTask,
   releaseProjectExecution,
@@ -72,6 +78,11 @@ export function createBuiltinGenerationSupervisor({
     || typeof acquirePipelineTask !== 'function'
     || typeof releaseProjectExecution !== 'function') {
     throw new TypeError('builtin generation supervisor services are required');
+  }
+  if (!quarantineActionResolver
+    || typeof quarantineActionResolver.recheckQuarantinedResult !== 'function'
+    || typeof quarantineActionResolver.discardQuarantinedResult !== 'function') {
+    throw new TypeError('quarantine action resolver has an invalid contract');
   }
   const withProjectSerial = createProjectSerialExecutor();
   const { readRun, writeRun } = createBuiltinGenerationSupervisorStore({
@@ -585,6 +596,82 @@ export function createBuiltinGenerationSupervisor({
     });
   };
 
+  const quarantineActionLocked = async ({ projectId, claimId, action, requeue = null }) => {
+    let exactClaimId;
+    try {
+      exactClaimId = validateManagedClaimId(claimId);
+    } catch {
+      fail('INVALID_QUARANTINE_ACTION', '隔离结果 claimId 无效', { status: 400 });
+    }
+    const run = await readRun(projectId);
+    if (!run) fail('QUARANTINED_RESULT_NOT_FOUND', '项目没有可处理的隔离结果', { status: 404 });
+    const quarantinedResult = run.quarantinedResults.find(
+      (entry) => entry.claimId === exactClaimId
+    );
+    if (!quarantinedResult) {
+      fail('QUARANTINED_RESULT_NOT_FOUND', '指定的隔离结果不存在或已经处理', { status: 404 });
+    }
+    if (!quarantinedResult.availableActions.includes(action)) {
+      fail('QUARANTINE_ACTION_NOT_ALLOWED', '该隔离结果不允许执行此操作');
+    }
+    const input = Object.freeze({
+      projectId,
+      claimId: exactClaimId,
+      expectedRunId: run.runId,
+      expectedRunUpdatedAt: run.updatedAt,
+      quarantinedResult,
+      ...(action === 'discard_quarantined_result' ? { requeue } : {})
+    });
+    const rawResolution = action === 'recheck_quarantined_result'
+      ? await quarantineActionResolver.recheckQuarantinedResult(input)
+      : await quarantineActionResolver.discardQuarantinedResult(input);
+    const resolution = validateQuarantineActionResolution(rawResolution, {
+      action,
+      claimId: exactClaimId,
+      requeue,
+      expectedQuarantinedResults: run.quarantinedResults
+    });
+    const next = updateBuiltinGenerationRun(run, {
+      quarantinedResults: resolution.quarantinedResults,
+      blockedCount: resolution.quarantinedResults.length,
+      projectIntegrityBlocked: resolution.projectIntegrityBlocked,
+      phase: resolution.terminalPhase,
+      lastError: ''
+    }, now().toISOString());
+    await writeRun(projectId, next);
+    const [handoff, preset] = await Promise.all([
+      imagegenHandoffService.getStatus({ projectId }),
+      builtinBatchService.readPreset({ projectId })
+    ]);
+    return publicStatus(projectId, next, handoff, preset);
+  };
+
+  const recheckQuarantinedResult = ({ projectId, claimId }) => withProjectSerial(
+    projectId,
+    () => quarantineActionLocked({
+      projectId,
+      claimId,
+      action: 'recheck_quarantined_result'
+    })
+  );
+
+  const discardQuarantinedResult = async ({ projectId, claimId, requeue, confirmed }) => {
+    if (typeof requeue !== 'boolean') {
+      fail('INVALID_QUARANTINE_ACTION', '放弃隔离结果必须明确是否重新生成', { status: 400 });
+    }
+    if (confirmed !== true) {
+      fail('QUARANTINE_DISCARD_CONFIRMATION_REQUIRED', '放弃隔离结果需要二次确认', {
+        status: 400
+      });
+    }
+    return withProjectSerial(projectId, () => quarantineActionLocked({
+      projectId,
+      claimId,
+      action: 'discard_quarantined_result',
+      requeue
+    }));
+  };
+
   const withDestructiveProjectAdmission = (projectId, operation, {
     activeCode,
     activeMessage,
@@ -637,6 +724,8 @@ export function createBuiltinGenerationSupervisor({
     listPendingActions,
     prepareDispatch,
     recordDispatch,
+    recheckQuarantinedResult,
+    discardQuarantinedResult,
     withGalleryCreationAdmission,
     withExternalAssetRegistrationAdmission,
     withProjectDeletionAdmission,

@@ -96,6 +96,8 @@ test('builtin generation run routes expose one strict project-scoped command sur
       async continueRun(input) { calls.push(['continue', input]); return status; },
       async abandonRecovery(input) { calls.push(['abandon-recovery', input]); return status; },
       async cancelPendingRebuild(input) { calls.push(['cancel-pending-rebuild', input]); return status; },
+      async recheckQuarantinedResult(input) { calls.push(['quarantine-recheck', input]); return status; },
+      async discardQuarantinedResult(input) { calls.push(['quarantine-discard', input]); return status; },
       async pause(input) { calls.push(['pause', input]); return status; },
       async getStatus(input) { calls.push(['get', input]); return status; },
       async cancel(input) { calls.push(['cancel', input]); return status; }
@@ -109,6 +111,10 @@ test('builtin generation run routes expose one strict project-scoped command sur
     [{ method: 'POST' }, '/api/projects/project-a/builtin-generation/run/continue', 200],
     [{ method: 'POST' }, '/api/projects/project-a/builtin-generation/run/abandon-recovery', 200],
     [{ method: 'POST' }, '/api/projects/project-a/builtin-generation/run/cancel-pending-rebuild', 200],
+    [{ method: 'POST', body: { claimId: 'claim-a' } },
+      '/api/projects/project-a/builtin-generation/run/quarantined-results/recheck', 200],
+    [{ method: 'POST', body: { claimId: 'claim-a', requeue: true, confirmed: true } },
+      '/api/projects/project-a/builtin-generation/run/quarantined-results/discard', 200],
     [{ method: 'POST' }, '/api/projects/project-a/builtin-generation/run/pause', 200],
     [{ method: 'GET' }, '/api/projects/project-a/builtin-generation/run', 200],
     [{ method: 'DELETE' }, '/api/projects/project-a/builtin-generation/run', 200]
@@ -127,6 +133,10 @@ test('builtin generation run routes expose one strict project-scoped command sur
     ['continue', { projectId: 'project-a' }],
     ['abandon-recovery', { projectId: 'project-a' }],
     ['cancel-pending-rebuild', { projectId: 'project-a' }],
+    ['quarantine-recheck', { projectId: 'project-a', claimId: 'claim-a' }],
+    ['quarantine-discard', {
+      projectId: 'project-a', claimId: 'claim-a', requeue: true, confirmed: true
+    }],
     ['pause', { projectId: 'project-a' }],
     ['get', { projectId: 'project-a' }],
     ['cancel', { projectId: 'project-a' }]

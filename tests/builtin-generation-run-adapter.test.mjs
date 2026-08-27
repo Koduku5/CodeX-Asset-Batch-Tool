@@ -58,6 +58,10 @@ test('builtin generation run adapter uses the strict project-scoped command prot
   await adapter.pause({ projectId: 'project-a' });
   await adapter.cancel({ projectId: 'project-a' });
   await adapter.cancelPendingRebuild({ projectId: 'project-a' });
+  await adapter.recheckQuarantinedResult({ projectId: 'project-a', claimId: 'claim-a' });
+  await adapter.discardQuarantinedResult({
+    projectId: 'project-a', claimId: 'claim-a', requeue: true, confirmed: true
+  });
 
   assert.deepEqual(calls.map(({ url, options }) => [url, options.method]), [
     ['http://127.0.0.1:3100/api/projects/project-a/builtin-generation/run', 'GET'],
@@ -66,7 +70,9 @@ test('builtin generation run adapter uses the strict project-scoped command prot
     ['http://127.0.0.1:3100/api/projects/project-a/builtin-generation/run/abandon-recovery', 'POST'],
     ['http://127.0.0.1:3100/api/projects/project-a/builtin-generation/run/pause', 'POST'],
     ['http://127.0.0.1:3100/api/projects/project-a/builtin-generation/run', 'DELETE'],
-    ['http://127.0.0.1:3100/api/projects/project-a/builtin-generation/run/cancel-pending-rebuild', 'POST']
+    ['http://127.0.0.1:3100/api/projects/project-a/builtin-generation/run/cancel-pending-rebuild', 'POST'],
+    ['http://127.0.0.1:3100/api/projects/project-a/builtin-generation/run/quarantined-results/recheck', 'POST'],
+    ['http://127.0.0.1:3100/api/projects/project-a/builtin-generation/run/quarantined-results/discard', 'POST']
   ]);
   assert.deepEqual(JSON.parse(calls[1].options.body), {
     mode: 'reclassify-selected',
@@ -74,6 +80,30 @@ test('builtin generation run adapter uses the strict project-scoped command prot
   });
   assert.equal(calls[2].options.body, undefined);
   assert.equal(calls[3].options.body, undefined);
+  assert.deepEqual(JSON.parse(calls[7].options.body), { claimId: 'claim-a' });
+  assert.deepEqual(JSON.parse(calls[8].options.body), {
+    claimId: 'claim-a', requeue: true, confirmed: true
+  });
+});
+
+test('discard adapter refuses unconfirmed or ambiguous destructive requests locally', async () => {
+  let requests = 0;
+  const adapter = new BuiltinGenerationRunAdapter({
+    async fetchImpl() { requests += 1; return response(status()); }
+  });
+  assert.throws(
+    () => adapter.discardQuarantinedResult({
+      projectId: 'project-a', claimId: 'claim-a', requeue: true, confirmed: false
+    }),
+    (error) => error.code === 'QUARANTINE_DISCARD_CONFIRMATION_REQUIRED'
+  );
+  assert.throws(
+    () => adapter.discardQuarantinedResult({
+      projectId: 'project-a', claimId: 'claim-a', requeue: 'yes', confirmed: true
+    }),
+    (error) => error.code === 'INVALID_QUARANTINE_ACTION'
+  );
+  assert.equal(requests, 0);
 });
 
 test('builtin generation run DTO rejects protocol drift and unknown fields', () => {

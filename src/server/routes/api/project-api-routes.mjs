@@ -290,6 +290,36 @@ export const createProjectApiRouteHandler = (context) => {
       }
       return;
     }
+    const builtinQuarantineActionMatch = pathname.match(
+      /^\/api\/projects\/([^/]+)\/builtin-generation\/run\/quarantined-results\/(recheck|discard)$/u
+    );
+    if (builtinQuarantineActionMatch) {
+      if (!services.builtinGenerationSupervisor) throw new HttpError(404, 'NOT_FOUND', '未知 API 端点');
+      requireMethod(request, 'POST');
+      const [, projectId, action] = builtinQuarantineActionMatch;
+      const input = exactRequestKeys(
+        await readJsonBody(request),
+        action === 'recheck' ? ['claimId'] : ['claimId', 'requeue', 'confirmed'],
+        action === 'recheck' ? '重新检查隔离结果请求' : '放弃隔离结果请求'
+      );
+      try {
+        const status = action === 'recheck'
+          ? await services.builtinGenerationSupervisor.recheckQuarantinedResult({
+              projectId,
+              claimId: input.claimId
+            })
+          : await services.builtinGenerationSupervisor.discardQuarantinedResult({
+              projectId,
+              claimId: input.claimId,
+              requeue: input.requeue,
+              confirmed: input.confirmed
+            });
+        sendJson(response, 200, { ok: true, data: status });
+      } catch (error) {
+        throw serviceHttpError(error);
+      }
+      return;
+    }
     const builtinRunCommandMatch = pathname.match(
       /^\/api\/projects\/([^/]+)\/builtin-generation\/run\/(continue|pause|abandon-recovery|cancel-pending-rebuild)$/u
     );

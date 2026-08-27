@@ -69,6 +69,12 @@ const projectId = (value) => {
   if (typeof value !== 'string' || !PROJECT_ID.test(value)) fail('INVALID_PROJECT_ID', '项目编号无效');
   return value;
 };
+const quarantineClaimId = (value) => {
+  if (typeof value !== 'string' || !/^[a-z0-9][a-z0-9-]{0,127}$/u.test(value)) {
+    fail('INVALID_QUARANTINE_ACTION', '隔离结果 claimId 无效');
+  }
+  return value;
+};
 const timeOrNull = (value) => value === null
   || (typeof value === 'string' && Number.isFinite(Date.parse(value)));
 const boundedText = (value, label, { empty = false, max = 500 } = {}) => {
@@ -369,5 +375,27 @@ export class BuiltinGenerationRunAdapter {
 
   cancelPendingRebuild({ projectId: id }) {
     return this.request(id, '/cancel-pending-rebuild', { method: 'POST' });
+  }
+
+  recheckQuarantinedResult({ projectId: id, claimId }) {
+    return this.request(id, '/quarantined-results/recheck', {
+      method: 'POST',
+      body: { claimId: quarantineClaimId(claimId) }
+    });
+  }
+
+  discardQuarantinedResult({ projectId: id, claimId, requeue, confirmed }) {
+    if (typeof requeue !== 'boolean' || confirmed !== true) {
+      fail(
+        confirmed === true
+          ? 'INVALID_QUARANTINE_ACTION'
+          : 'QUARANTINE_DISCARD_CONFIRMATION_REQUIRED',
+        confirmed === true ? '必须明确是否重新生成' : '放弃隔离结果需要二次确认'
+      );
+    }
+    return this.request(id, '/quarantined-results/discard', {
+      method: 'POST',
+      body: { claimId: quarantineClaimId(claimId), requeue, confirmed: true }
+    });
   }
 }
