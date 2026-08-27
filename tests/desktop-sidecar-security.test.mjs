@@ -10,7 +10,11 @@ import test from 'node:test';
 
 import { createPrototypeServer } from '../src/server/server.mjs';
 import { resolveProjectScreenplayRoot } from '../src/server/project-storage/layout.mjs';
-import { screenplayStoragePaths } from '../engine/scripts/lib/project-storage-layout.mjs';
+import {
+  PROJECT_STORAGE_LAYOUT_MARKER_OWNER,
+  PROJECT_STORAGE_LAYOUT_VERSION,
+  screenplayStoragePaths
+} from '../engine/scripts/lib/project-storage-layout.mjs';
 
 const TOKEN = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
 const NATIVE_TOKEN = 'fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210';
@@ -330,13 +334,16 @@ test('desktop project opener resolves a project id and fixed directory kind serv
   const setupRoot = await mkdtemp(path.join(os.tmpdir(), 'ka-desktop-project-'));
   await Promise.all([
     mkdir(path.join(setupRoot, 'projects', 'alpha', '\u8f93\u51fa'), { recursive: true }),
-    mkdir(path.join(setupRoot, 'projects', 'alpha', '.ka'), { recursive: true })
+    mkdir(path.join(setupRoot, 'projects', 'alpha', '.ka'), { recursive: true }),
+    mkdir(path.join(setupRoot, 'projects', 'alpha', 'cache', 'screenplay'), { recursive: true })
   ]);
-  await writeFile(
-    path.join(setupRoot, 'projects', 'alpha', '.ka', 'project.json'),
-    `${JSON.stringify({ displayName: 'Alpha' })}\n`,
-    'utf8'
-  );
+  await Promise.all([
+    writeJson(path.join(setupRoot, 'projects', 'alpha', '.ka', 'project.json'), { displayName: 'Alpha' }),
+    writeJson(path.join(setupRoot, 'projects', 'alpha', 'cache', '.layout.json'), {
+      version: PROJECT_STORAGE_LAYOUT_VERSION,
+      owner: PROJECT_STORAGE_LAYOUT_MARKER_OWNER
+    })
+  ]);
   const staticRoot = path.join(setupRoot, 'static');
   await mkdir(staticRoot);
   await writeFile(path.join(staticRoot, 'index.html'), '<!doctype html>', 'utf8');

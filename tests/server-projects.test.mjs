@@ -6,6 +6,11 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
+import {
+  PROJECT_STORAGE_LAYOUT_MARKER_OWNER,
+  PROJECT_STORAGE_LAYOUT_VERSION
+} from '../engine/scripts/lib/project-storage-layout.mjs';
+
 import { readProjectCardSnapshots } from '../src/server/project-card-snapshot-service.mjs';
 import { createPrototypeServer } from '../src/server/server.mjs';
 
@@ -84,28 +89,43 @@ test('an initial project index failure propagates unchanged', async () => {
   }), (error) => error === failure);
 });
 
-async function populateSnapshot(root, { episode, assetTotal, secretMarker = '' }) {
+async function populateSnapshot(root, {
+  episode,
+  assetTotal,
+  secretMarker = '',
+  currentLayout = false
+}) {
+  const cacheOffset = currentLayout ? 'cache/screenplay/' : 'cache/';
+  const cachePath = (relativePath) => `${cacheOffset}${relativePath}`;
   await Promise.all([
-    mkdir(path.join(root, 'cache', '累计记录'), { recursive: true }),
-    mkdir(path.join(root, 'cache', '单集原文'), { recursive: true }),
-    mkdir(path.join(root, 'cache', '单集分析'), { recursive: true }),
-    mkdir(path.join(root, 'cache', '批量重绘'), { recursive: true }),
+    mkdir(path.join(root, ...cachePath('累计记录').split('/')), { recursive: true }),
+    mkdir(path.join(root, ...cachePath('单集原文').split('/')), { recursive: true }),
+    mkdir(path.join(root, ...cachePath(currentLayout ? '单集正式结果' : '单集分析').split('/')), { recursive: true }),
+    mkdir(path.join(root, ...cachePath(currentLayout ? '出图/批量重绘' : '批量重绘').split('/')), { recursive: true }),
+    currentLayout ? mkdir(path.join(root, 'cache', 'screenplay', '元数据'), { recursive: true }) : Promise.resolve(),
+    currentLayout ? mkdir(path.join(root, 'cache', 'screenplay', '统计'), { recursive: true }) : Promise.resolve(),
     mkdir(path.join(root, '输出'), { recursive: true })
   ]);
+  if (currentLayout) {
+    await writeJson(root, 'cache/.layout.json', {
+      version: PROJECT_STORAGE_LAYOUT_VERSION,
+      owner: PROJECT_STORAGE_LAYOUT_MARKER_OWNER
+    });
+  }
   const characters = Array.from({ length: assetTotal }, (_, index) => ({ assetId: `CHAR-${index + 1}` }));
   await Promise.all([
-    writeJson(root, 'cache/阅读进度.json', {
+    writeJson(root, cachePath(currentLayout ? '元数据/阅读进度.json' : '阅读进度.json'), {
       status: 'in_progress', discoveredEpisodes: [episode], completedEpisodes: [],
       currentEpisode: episode, currentSessionToken: `token-${secretMarker}`
     }),
-    writeJson(root, `cache/单集原文/${String(episode).padStart(3, '0')}.json`, {}),
-    writeJson(root, 'cache/累计记录/角色记录.json', characters),
-    writeJson(root, 'cache/累计记录/生物记录.json', []),
-    writeJson(root, 'cache/累计记录/群演记录.json', []),
-    writeJson(root, 'cache/累计记录/场景记录.json', []),
-    writeJson(root, 'cache/累计记录/道具记录.json', []),
-    writeJson(root, 'cache/累计记录/世界观记录.json', { records: [] }),
-    writeJson(root, 'cache/出图队列.json', {
+    writeJson(root, cachePath(`单集原文/${String(episode).padStart(3, '0')}.json`), {}),
+    writeJson(root, cachePath('累计记录/角色记录.json'), characters),
+    writeJson(root, cachePath('累计记录/生物记录.json'), []),
+    writeJson(root, cachePath('累计记录/群演记录.json'), []),
+    writeJson(root, cachePath('累计记录/场景记录.json'), []),
+    writeJson(root, cachePath('累计记录/道具记录.json'), []),
+    writeJson(root, cachePath('累计记录/世界观记录.json'), { records: [] }),
+    writeJson(root, cachePath(currentLayout ? '出图/队列.json' : '出图队列.json'), {
       operation: 'generate',
       items: [{
         key: `queue-${episode}`,
@@ -115,7 +135,7 @@ async function populateSnapshot(root, { episode, assetTotal, secretMarker = '' }
         absolutePath: root
       }]
     }),
-    writeJson(root, 'cache/出图进度.json', {
+    writeJson(root, cachePath(currentLayout ? '出图/进度.json' : '出图进度.json'), {
       items: {
         [`queue-${episode}`]: {
           status: 'pending', prompt: `private-progress-prompt-${secretMarker}`, password: `password-${secretMarker}`
@@ -158,8 +178,8 @@ test('project APIs isolate two roots, expose summaries, and preserve the legacy 
     mkdir(path.join(alpha, '.ka'), { recursive: true }),
     mkdir(path.join(beta, '.ka'), { recursive: true }),
     populateSnapshot(root, { episode: 9, assetTotal: 3, secretMarker: 'legacy' }),
-    populateSnapshot(alpha, { episode: 1, assetTotal: 1, secretMarker: 'alpha' }),
-    populateSnapshot(beta, { episode: 2, assetTotal: 2, secretMarker: 'beta' })
+    populateSnapshot(alpha, { episode: 1, assetTotal: 1, secretMarker: 'alpha', currentLayout: true }),
+    populateSnapshot(beta, { episode: 2, assetTotal: 2, secretMarker: 'beta', currentLayout: true })
   ]);
   await Promise.all([
     writeJson(alpha, '.ka/project.json', { displayName: '甲项目', prompt: 'metadata-prompt-alpha', absolutePath: alpha }),
@@ -229,11 +249,11 @@ test('project cards never publish candidate asset counts as the formal asset tot
   const alpha = path.join(root, 'projects', 'alpha');
   await Promise.all([
     mkdir(path.join(alpha, '.ka'), { recursive: true }),
-    populateSnapshot(alpha, { episode: 1, assetTotal: 2, secretMarker: 'candidate' })
+    populateSnapshot(alpha, { episode: 1, assetTotal: 2, secretMarker: 'candidate', currentLayout: true })
   ]);
   await Promise.all([
     writeJson(alpha, '.ka/project.json', { displayName: '候选统计项目' }),
-    writeJson(alpha, 'cache/阅读进度.json', {
+    writeJson(alpha, 'cache/screenplay/元数据/阅读进度.json', {
       status: 'ready',
       assetEngineProtocolVersion: 1,
       assetEngineRunId: 'AERUN-summary-candidate',
@@ -241,7 +261,7 @@ test('project cards never publish candidate asset counts as the formal asset tot
       discoveredEpisodes: [1],
       completedEpisodes: []
     }),
-    writeJson(alpha, 'cache/资产拆分概览.json', {
+    writeJson(alpha, 'cache/screenplay/统计/资产拆分概览.json', {
       schemaVersion: 1,
       runId: 'AERUN-summary-candidate',
       sourceSha256: 'a'.repeat(64),
@@ -270,13 +290,18 @@ test('path-like task identities are redacted without breaking the snapshot shape
     ? '任务：[D:\\outside\\secret.png]'
     : '任务：[/outside/secret.png]';
   await mkdir(alpha, { recursive: true });
-  await populateSnapshot(alpha, { episode: 1, assetTotal: 1, secretMarker: 'absolute-task' });
+  await populateSnapshot(alpha, {
+    episode: 1,
+    assetTotal: 1,
+    secretMarker: 'absolute-task',
+    currentLayout: true
+  });
   await Promise.all([
-    writeJson(alpha, 'cache/出图队列.json', {
+    writeJson(alpha, 'cache/screenplay/出图/队列.json', {
       operation: 'redraw',
       items: [{ key: embeddedPath, sourceRelativePath: embeddedPath }]
     }),
-    writeJson(alpha, 'cache/出图进度.json', {
+    writeJson(alpha, 'cache/screenplay/出图/进度.json', {
       items: { [embeddedPath]: { status: 'generating', backend: 'credential-secret-backend' } }
     })
   ]);
@@ -304,7 +329,7 @@ test('raw traversal, absolute paths, dot segments, and non-ASCII ids never selec
   await mkdir(alpha, { recursive: true });
   await Promise.all([
     populateSnapshot(root, { episode: 9, assetTotal: 9, secretMarker: 'legacy' }),
-    populateSnapshot(alpha, { episode: 1, assetTotal: 1, secretMarker: 'alpha' })
+    populateSnapshot(alpha, { episode: 1, assetTotal: 1, secretMarker: 'alpha', currentLayout: true })
   ]);
   const { port } = await startServer(root, context);
 

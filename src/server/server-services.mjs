@@ -31,7 +31,7 @@ import { createPipelineTaskRunner } from './pipeline-task-runner.mjs';
 import { createProjectExecutionCoordinator } from './project-execution-coordinator.mjs';
 import { createProjectRootIndex, ProjectRootIndexError } from './project-root-index.mjs';
 import { resolveProjectScreenplayRoot } from './project-storage/layout.mjs';
-import { migrateProjectStorageLayout } from './project-storage/project-layout-migration.mjs';
+import { assertCurrentProjectLayoutV4 } from './project-storage/current-project-layout.mjs';
 import { createPromptRegistryService } from './prompt-registry-service.mjs';
 import { createPromptPresetStateStore } from './prompt-preset-state-store.mjs';
 import { createReferenceImageStore } from './reference-image-store.mjs';
@@ -267,12 +267,12 @@ export const createServerServices = (options = {}) => {
   }) : null;
   const galleryService = softwareWorkspace ? createGalleryService({
     resolveProjectRoot,
-    migrateProjectLayout: migrateProjectStorageLayout
+    migrateProjectLayout: assertCurrentProjectLayoutV4
   }) : null;
   const galleryRevisionReferenceStore = softwareWorkspace ? createGalleryRevisionReferenceStore({
     resolveProjectRoot,
     materializeProjectRuntime,
-    migrateProjectLayout: migrateProjectStorageLayout
+    migrateProjectLayout: assertCurrentProjectLayoutV4
   }) : null;
   const galleryImportService = softwareWorkspace ? createGalleryImportService({
     resolveProjectRoot,
@@ -283,7 +283,7 @@ export const createServerServices = (options = {}) => {
   const galleryImagegenPoolConfigStore = softwareWorkspace ? createGalleryImagegenPoolConfigStore({
     resolveProjectRoot,
     defaultConcurrency: options.galleryConcurrency ?? 3,
-    migrateProjectLayout: migrateProjectStorageLayout
+    migrateProjectLayout: assertCurrentProjectLayoutV4
   }) : null;
   const galleryRevisionSupervisor = softwareWorkspace ? createGalleryRevisionSupervisor({
     resolveProjectRoot,
@@ -301,7 +301,7 @@ export const createServerServices = (options = {}) => {
       && await projectExecutionCoordinator.canDispatchGalleryImagegen(projectId, lane),
     galleryConcurrency: options.galleryConcurrency ?? 3,
     getGalleryConcurrency: galleryImagegenPoolConfigStore.getConfiguredConcurrency,
-    migrateProjectLayout: migrateProjectStorageLayout
+    migrateProjectLayout: assertCurrentProjectLayoutV4
   }) : null;
   const galleryRevisionService = softwareWorkspace ? createGalleryRevisionService({
     galleryService,

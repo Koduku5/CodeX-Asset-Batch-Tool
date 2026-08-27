@@ -1,8 +1,13 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+
+import {
+  PROJECT_STORAGE_LAYOUT_MARKER_OWNER,
+  PROJECT_STORAGE_LAYOUT_VERSION
+} from '../engine/scripts/lib/project-storage-layout.mjs';
 
 import {
   createProjectRootIndex,
@@ -15,8 +20,17 @@ import {
 const makeRoot = () => mkdtemp(path.join(os.tmpdir(), 'ka-project-index-'));
 const writeJson = (filename, value) => writeFile(filename, JSON.stringify(value, null, 2), 'utf8');
 const writeIsolatedMetadata = async (projectRoot, value) => {
-  await mkdir(path.join(projectRoot, '.ka'), { recursive: true });
-  await writeJson(path.join(projectRoot, '.ka', 'project.json'), value);
+  await Promise.all([
+    mkdir(path.join(projectRoot, '.ka'), { recursive: true }),
+    mkdir(path.join(projectRoot, 'cache'), { recursive: true })
+  ]);
+  await Promise.all([
+    writeJson(path.join(projectRoot, '.ka', 'project.json'), value),
+    writeJson(path.join(projectRoot, 'cache', '.layout.json'), {
+      version: PROJECT_STORAGE_LAYOUT_VERSION,
+      owner: PROJECT_STORAGE_LAYOUT_MARKER_OWNER
+    })
+  ]);
 };
 const scanMetadata = async (index) => (await index.scanResolvedProjects()).map(({ metadata }) => metadata);
 
@@ -67,6 +81,41 @@ test('software workspace mode omits the legacy installation root', async (contex
       && error.status === 404
       && error.code === 'PROJECT_NOT_FOUND'
   );
+});
+
+test('isolated v1-v3 projects remain listed but fail closed without touching legacy data', async (context) => {
+  const root = await makeRoot();
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const projectRoot = path.join(root, 'projects', 'legacy-v3');
+  const sentinel = path.join(projectRoot, 'cache', '图库', 'keep.json');
+  await Promise.all([
+    mkdir(path.join(projectRoot, '.ka'), { recursive: true }),
+    mkdir(path.dirname(sentinel), { recursive: true })
+  ]);
+  await Promise.all([
+    writeJson(path.join(projectRoot, '.ka', 'project.json'), { displayName: '旧版项目' }),
+    writeJson(path.join(projectRoot, 'cache', '.layout.json'), {
+      version: 3,
+      owner: PROJECT_STORAGE_LAYOUT_MARKER_OWNER
+    }),
+    writeJson(sentinel, { keep: true })
+  ]);
+
+  const index = createProjectRootIndex(root, { includeLegacy: false });
+  assert.deepEqual(await scanMetadata(index), [{
+    projectId: 'legacy-v3',
+    displayName: '旧版项目',
+    storageMode: 'isolated-project',
+    availability: 'legacy-unsupported'
+  }]);
+  await assert.rejects(
+    index.resolveProject('legacy-v3'),
+    (error) => error instanceof ProjectRootIndexError
+      && error.status === 409
+      && error.code === 'LEGACY_PROJECT_UNSUPPORTED'
+  );
+  assert.deepEqual(JSON.parse(await readFile(sentinel, 'utf8')), { keep: true });
+  assert.equal(JSON.parse(await readFile(path.join(projectRoot, 'cache', '.layout.json'), 'utf8')).version, 3);
 });
 
 test('enumeration accepts only direct safe project roots and whitelists displayName', async (context) => {
@@ -187,6 +236,31 @@ test('resolution verification ignores displayName changes but rejects root repla
   await mkdir(projectRoot);
   assert.equal(await index.verifyProjectResolution(expected), false);
   assert.deepEqual(await index.verifyProjectResolutions([expected]), [false]);
+});
+
+test('resolution verification rechecks the current layout marker', async (context) => {
+  const root = await makeRoot();
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const projectRoot = path.join(root, 'projects', 'alpha');
+  await mkdir(projectRoot, { recursive: true });
+  await writeIsolatedMetadata(projectRoot, { displayName: 'Alpha' });
+  const index = createProjectRootIndex(root, { includeLegacy: false });
+  const [expected] = await index.scanResolvedProjects();
+  const marker = path.join(projectRoot, 'cache', '.layout.json');
+
+  await writeJson(marker, {
+    version: 3,
+    owner: PROJECT_STORAGE_LAYOUT_MARKER_OWNER
+  });
+  assert.equal(await index.verifyProjectResolution(expected), false);
+  assert.deepEqual(await index.verifyProjectResolutions([expected]), [false]);
+  await assert.rejects(
+    () => index.resolveProject('alpha'),
+    (error) => error instanceof ProjectRootIndexError && error.code === 'LEGACY_PROJECT_UNSUPPORTED'
+  );
+
+  await rm(marker);
+  assert.equal(await index.verifyProjectResolution(expected), false);
 });
 
 test('the legacy card counts toward the bounded project limit', async (context) => {

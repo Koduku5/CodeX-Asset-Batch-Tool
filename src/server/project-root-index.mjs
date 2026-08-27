@@ -5,6 +5,7 @@ import {
   PROJECT_INTERNAL_DIRECTORY,
   PROJECT_METADATA_FILENAME
 } from './software-workspace/project-envelope.mjs';
+import { inspectCurrentProjectLayoutV4 } from './project-storage/current-project-layout.mjs';
 
 export const PROJECT_INDEX_SCHEMA_VERSION = 1;
 export const PROJECT_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
@@ -225,12 +226,20 @@ export function createProjectRootIndex(installationRoot, { includeLegacy = true 
         });
         continue;
       }
+      let layoutState = 'unsafe';
+      try {
+        layoutState = (await inspectCurrentProjectLayoutV4(inspected.canonical)).state;
+      } catch {
+        layoutState = 'unsafe';
+      }
       projects.push({
         metadata: publicMetadata({
           projectId: entry.name,
           displayName: await readIsolatedDisplayName(candidate, inspected.canonical, entry.name),
           storageMode: 'isolated-project',
-          availability: 'available'
+          availability: layoutState === 'current'
+            ? 'available'
+            : layoutState === 'legacy' ? 'legacy-unsupported' : 'unavailable'
         }),
         rootPath: inspected.canonical,
         identity: inspected.identity
@@ -246,12 +255,18 @@ export function createProjectRootIndex(installationRoot, { includeLegacy = true 
       const installation = await inspectInstallationRoot();
       return matchesResolution(expected, installation.canonical, installation.identity);
     }
-    if (expected.metadata.storageMode !== 'isolated-project') return false;
+    if (expected.metadata.storageMode !== 'isolated-project'
+      || expected.metadata.availability !== 'available') return false;
     const installation = await inspectInstallationRoot();
     const container = await inspectDirectory(projectsPath, installation.canonical, PROJECTS_DIRECTORY);
     if (!container.safe) return false;
     const verified = await inspectDirectory(resolve(projectsPath, projectId), container.canonical, projectId);
-    return verified.safe && matchesResolution(expected, verified.canonical, verified.identity);
+    if (!verified.safe || !matchesResolution(expected, verified.canonical, verified.identity)) return false;
+    try {
+      return (await inspectCurrentProjectLayoutV4(verified.canonical)).state === 'current';
+    } catch {
+      return false;
+    }
   };
 
   const verifyProjectResolutions = async (expected) => {
@@ -270,6 +285,13 @@ export function createProjectRootIndex(installationRoot, { includeLegacy = true 
     validateProjectId(projectId);
     const project = (await scanResolvedProjects()).find(({ metadata }) => metadata.projectId === projectId);
     if (!project) throw new ProjectRootIndexError(404, 'PROJECT_NOT_FOUND', '项目不存在');
+    if (project.metadata.availability === 'legacy-unsupported') {
+      throw new ProjectRootIndexError(
+        409,
+        'LEGACY_PROJECT_UNSUPPORTED',
+        '旧版项目不受 1.3.0 支持，请新建项目并重新注册外部资产表'
+      );
+    }
     if (!project.rootPath || project.metadata.availability !== 'available') {
       throw new ProjectRootIndexError(403, 'PROJECT_ROOT_UNSAFE', '项目根包含不安全的符号链接、junction 或重解析路径');
     }
@@ -280,6 +302,17 @@ export function createProjectRootIndex(installationRoot, { includeLegacy = true 
         : { safe: false };
       if (!verified.safe || verified.identity !== project.identity) {
         throw new ProjectRootIndexError(403, 'PROJECT_ROOT_UNSAFE', '项目根在读取前发生变化');
+      }
+      const currentLayout = await inspectCurrentProjectLayoutV4(verified.canonical);
+      if (currentLayout.state === 'legacy') {
+        throw new ProjectRootIndexError(
+          409,
+          'LEGACY_PROJECT_UNSUPPORTED',
+          '旧版项目不受 1.3.0 支持，请新建项目并重新注册外部资产表'
+        );
+      }
+      if (currentLayout.state !== 'current') {
+        throw new ProjectRootIndexError(403, 'PROJECT_ROOT_UNSAFE', '项目布局在读取前变为不安全状态');
       }
       project.rootPath = verified.canonical;
       project.identity = verified.identity;

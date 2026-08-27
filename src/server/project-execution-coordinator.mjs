@@ -26,7 +26,7 @@ import {
   rootPathFromResolution
 } from './pipeline-task/runtime-resolution.mjs';
 import { resolveProjectScreenplayRoot } from './project-storage/layout.mjs';
-import { migrateProjectStorageLayout } from './project-storage/project-layout-migration.mjs';
+import { assertCurrentProjectLayoutV4 } from './project-storage/current-project-layout.mjs';
 import { screenplayStoragePaths } from '../../engine/scripts/lib/project-storage-layout.mjs';
 import { getImageRevisionPaths } from '../../engine/scripts/lib/image-revision/paths.mjs';
 import {
@@ -174,7 +174,7 @@ export function createProjectExecutionCoordinator({
   builtinLeaseMs = 15 * 60 * 1000,
   recoverTransaction = recoverPendingTransaction,
   resolveProjectCache = resolveProjectScreenplayRoot,
-  migrateProjectLayout = migrateProjectStorageLayout
+  migrateProjectLayout = assertCurrentProjectLayoutV4
 } = {}) {
   if (typeof resolveProjectRoot !== 'function') throw new TypeError('resolveProjectRoot must be a function');
   if (typeof recoverTransaction !== 'function') throw new TypeError('recoverTransaction must be a function');

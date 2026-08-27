@@ -200,7 +200,7 @@ const listProjectCards = async (services) => {
   });
   const projects = cards.map(({ project, available, snapshot }) => ({
     ...project.metadata,
-    availability: available ? 'available' : 'unavailable',
+    availability: project.metadata.availability === 'legacy-unsupported' ? 'legacy-unsupported' : available ? 'available' : 'unavailable',
     statusSummary: available ? deriveStatusSummary(snapshot) : emptyStatusSummary()
   }));
   return { schemaVersion: PROJECT_INDEX_SCHEMA_VERSION, projects };

@@ -11,14 +11,16 @@ import {
   releasePipelineLock
 } from '../engine/scripts/lib/pipeline_runtime.mjs';
 import { PipelineTransactionProtocolError } from '../engine/scripts/lib/pipeline-runtime/transaction-protocol.mjs';
+import { screenplayStoragePaths } from '../engine/scripts/lib/project-storage-layout.mjs';
 import { createProjectExecutionCoordinator } from '../src/server/project-execution-coordinator.mjs';
+import { ensureCurrentProjectLayoutV4 } from '../src/server/project-storage/current-project-layout.mjs';
 
 const json = (value) => `${JSON.stringify(value, null, 2)}\n`;
 const makeFixture = async (context, options = {}) => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'ka-execution-coordinator-'));
   context.after(() => rm(root, { recursive: true, force: true }));
   const cacheDir = path.join(root, 'cache', 'screenplay');
-  await mkdir(cacheDir, { recursive: true });
+  await ensureCurrentProjectLayoutV4(root);
   const coordinator = createProjectExecutionCoordinator({
     resolveProjectRoot: async () => root,
     now: () => new Date('2026-08-10T01:00:00.000Z'),
@@ -56,14 +58,14 @@ test('both Gallery ImageGen lanes coexist only with the ordinary builtin ImageGe
     projectId: 'project-a',
     executionId: `execution-${'9'.repeat(32)}`
   });
-  const ordinaryImageLockPath = path.join(cacheDir, '.pipeline.lock');
+  const ordinaryImageLockPath = screenplayStoragePaths(cacheDir).pipelineLock;
   const ordinaryImageLock = await acquirePipelineLock(ordinaryImageLockPath, {
     kind: 'image_generation',
     key: '角色:CHAR-001-EP1',
     leaseMode: 'durable',
     executionId: imagegen.executionId
   });
-  await writeFile(path.join(cacheDir, '出图进度.json'), json({
+  await writeFile(screenplayStoragePaths(cacheDir).imageProgress, json({
     version: 3,
     items: {
       '角色:CHAR-001-EP1': { status: 'generating', backend: 'builtin' }
@@ -90,7 +92,7 @@ test('both Gallery ImageGen lanes coexist only with the ordinary builtin ImageGe
     token: ordinaryImageLock.token,
     executionId: imagegen.executionId
   });
-  await writeFile(path.join(cacheDir, '出图进度.json'), json({ version: 3, items: {} }), 'utf8');
+  await writeFile(screenplayStoragePaths(cacheDir).imageProgress, json({ version: 3, items: {} }), 'utf8');
   await coordinator.release(imagegen);
 
   const pipeline = await coordinator.acquirePipelineTask({
@@ -218,7 +220,7 @@ test('transaction recovery rejects a cache root resolved outside the project', a
 
 test('active progress and image locks fail closed without leaving an outer lease', async (context) => {
   const { cacheDir, coordinator } = await makeFixture(context);
-  await writeFile(path.join(cacheDir, '出图进度.json'), json({
+  await writeFile(screenplayStoragePaths(cacheDir).imageProgress, json({
     version: 3,
     items: { '角色:A': { backend: 'builtin', transition: 'claim_pending' } }
   }), 'utf8');
@@ -228,8 +230,8 @@ test('active progress and image locks fail closed without leaving an outer lease
   );
   assert.equal(await readProjectExecutionLease(cacheDir), null);
 
-  await writeFile(path.join(cacheDir, '出图进度.json'), json({ version: 3, items: {} }), 'utf8');
-  const lockPath = path.join(cacheDir, '.pipeline.lock');
+  await writeFile(screenplayStoragePaths(cacheDir).imageProgress, json({ version: 3, items: {} }), 'utf8');
+  const lockPath = screenplayStoragePaths(cacheDir).pipelineLock;
   const lock = await acquirePipelineLock(lockPath, {
     kind: 'image_generation', key: '角色:A', leaseMode: 'durable'
   });
@@ -243,7 +245,7 @@ test('active progress and image locks fail closed without leaving an outer lease
 
 test('analysis resume remains allowed and server operations share the same project gate', async (context) => {
   const { cacheDir, coordinator } = await makeFixture(context);
-  const lockPath = path.join(cacheDir, '.pipeline.lock');
+  const lockPath = screenplayStoragePaths(cacheDir).pipelineLock;
   const analysis = await acquirePipelineLock(lockPath, {
     kind: 'analysis_episode', key: 'episode:1', leaseMode: 'durable'
   });
@@ -251,7 +253,8 @@ test('analysis resume remains allowed and server operations share the same proje
     coordinator.acquirePipelineTask({ projectId: 'project-a', action: 'run-full-pipeline' }),
     (error) => error.code === 'PROJECT_TASK_BUSY'
   );
-  await writeFile(path.join(cacheDir, '阅读进度.json'), json({
+  await mkdir(path.dirname(screenplayStoragePaths(cacheDir).readingProgress), { recursive: true });
+  await writeFile(screenplayStoragePaths(cacheDir).readingProgress, json({
     status: 'in_progress',
     currentEpisode: 1,
     currentSessionToken: analysis.token,
@@ -275,7 +278,7 @@ test('analysis resume remains allowed and server operations share the same proje
   await coordinator.release(pipeline);
   await releasePipelineLock(lockPath, { token: analysis.token });
 
-  const operationLockPath = path.join(cacheDir, '.pipeline.operation.lock');
+  const operationLockPath = screenplayStoragePaths(cacheDir).operationLock;
   const forgedResume = await acquirePipelineLock(operationLockPath, {
     kind: 'analysis_episode', key: 'EP1', leaseMode: 'durable'
   });
@@ -315,14 +318,14 @@ test('the dedicated API batch entry records a fixed generation lease for a new s
 
 test('only the dedicated API entry can resume an exactly matched durable batch', async (context) => {
   const { cacheDir, coordinator } = await makeFixture(context);
-  const lockPath = path.join(cacheDir, '.pipeline.lock');
+  const lockPath = screenplayStoragePaths(cacheDir).pipelineLock;
   const apiBatch = await acquirePipelineLock(lockPath, {
     kind: 'image_generation_batch',
     key: 'api_batch',
     leaseMode: 'durable',
     operation: 'generate'
   });
-  await writeFile(path.join(cacheDir, '出图进度.json'), json({
+  await writeFile(screenplayStoragePaths(cacheDir).imageProgress, json({
     version: 3,
     items: { '角色:A': { backend: 'api', status: 'generating' } }
   }), 'utf8');
@@ -369,16 +372,16 @@ test('API batch recovery fails closed for mismatched or unsafe inner state', asy
   for (const scenario of cases) {
     await context.test(scenario.name, async (subtest) => {
       const { cacheDir, coordinator } = await makeFixture(subtest);
-      const lockPath = path.join(cacheDir, '.pipeline.lock');
+      const lockPath = screenplayStoragePaths(cacheDir).pipelineLock;
       const mainLock = await acquirePipelineLock(lockPath, {
         kind: 'image_generation_batch', key: 'api_batch', leaseMode: 'durable',
         operation: 'generate', ...scenario.lock
       });
-      await writeFile(path.join(cacheDir, '出图进度.json'), json(
+      await writeFile(screenplayStoragePaths(cacheDir).imageProgress, json(
         scenario.progress ?? { items: { asset: { backend: 'api', status: 'generating' } } }
       ), 'utf8');
       let operationLock = null;
-      const operationLockPath = path.join(cacheDir, '.pipeline.operation.lock');
+      const operationLockPath = screenplayStoragePaths(cacheDir).operationLock;
       if (scenario.operationLock) {
         operationLock = await acquirePipelineLock(operationLockPath, {
           kind: 'server_operation', key: 'maintenance', leaseMode: 'durable'
