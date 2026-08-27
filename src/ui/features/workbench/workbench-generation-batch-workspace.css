@@ -110,23 +110,32 @@
 .generation-thinking-controls [data-slot="select-trigger"] > svg { width: 14px; height: 14px; }
 .generation-dock-runtime .command-wheel-combo {
   display: flex;
-  width: 100%;
+  width: 88px;
   height: 36px;
-  justify-content: flex-start;
+  align-items: center;
+  justify-content: center;
+  justify-self: start;
   padding: 0;
   border: 1px solid var(--input);
-  border-radius: 6px;
+  border-radius: 999px;
   background: rgba(255,255,255,.04);
 }
 .generation-dock-runtime .command-wheel-label { font-size: 12px; }
 .generation-dock-runtime .command-concurrency {
-  width: 100%;
+  display: flex;
+  width: 86px;
   height: 34px;
-  justify-content: flex-start;
-  padding: 0 12px;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  padding: 0 10px;
   border: 0;
-  border-radius: 5px;
+  border-radius: 999px;
   background: transparent;
+}
+.generation-dock-runtime .command-wheel-digit {
+  width: 18px;
+  height: 20px;
 }
 .generation-dock-runtime .command-concurrency:hover,
 .generation-dock-runtime .command-concurrency:focus-visible,

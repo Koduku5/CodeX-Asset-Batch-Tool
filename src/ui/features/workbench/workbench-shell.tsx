@@ -7,12 +7,18 @@ import { cn } from "@/lib/utils"
 import type { ToastState } from "@/lib/app-types"
 import { safeStorageGet, safeStorageSet } from "@/services/safe-web-storage.mjs"
 
+export type WorkbenchMotionLevel = "soft" | "standard" | "vivid"
+
+const nextMotionLevel = (level: WorkbenchMotionLevel): WorkbenchMotionLevel =>
+  level === "soft" ? "standard" : level === "standard" ? "vivid" : "soft"
 
 export function useWorkbenchShell() {
   const { resolvedTheme, setTheme } = useTheme()
-  const [motionMode, setMotionMode] = React.useState<"full" | "reduced">(() =>
-    safeStorageGet("ka-prompt-studio.motion") === "reduced" ? "reduced" : "full",
-  )
+  const [motionMode, setMotionMode] = React.useState<WorkbenchMotionLevel>(() => {
+    const stored = safeStorageGet("ka-prompt-studio.motion")
+    if (stored === "soft" || stored === "standard" || stored === "vivid") return stored
+    return stored === "reduced" ? "soft" : "standard"
+  })
   const [systemReducedMotion, setSystemReducedMotion] = React.useState(() =>
     typeof window !== "undefined"
       && typeof window.matchMedia === "function"
@@ -38,7 +44,8 @@ export function useWorkbenchShell() {
   }, [])
 
   React.useEffect(() => {
-    document.documentElement.dataset.motion = motionMode
+    document.documentElement.dataset.motion = "full"
+    document.documentElement.dataset.motionLevel = motionMode
     safeStorageSet("ka-prompt-studio.motion", motionMode)
   }, [motionMode])
 
@@ -99,14 +106,14 @@ export function useWorkbenchShell() {
     drawerOpen,
     drawerTab,
     motionMode,
-    reducedMotion: motionMode === "reduced" || systemReducedMotion,
+    reducedMotion: systemReducedMotion,
     notify,
     resolvedTheme,
     setDrawerTab,
     setStudioOpen,
     setToast,
     toast,
-    toggleMotion: () => setMotionMode((value) => value === "full" ? "reduced" : "full"),
+    toggleMotion: () => setMotionMode(nextMotionLevel),
     toggleTheme: () => setTheme(resolvedTheme === "dark" ? "light" : "dark"),
   }
 }

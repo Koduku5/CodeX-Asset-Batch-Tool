@@ -5,7 +5,7 @@ import { Badge } from "@/components/ui/badge"
 import { ASSETS, REFERENCE_MODES, STYLES, assetLabel, referenceLabel, styleLabel } from "@/lib/asset-catalog"
 import { cn } from "@/lib/utils"
 
-type TemplateCascadeValue = {
+export type TemplateCascadeValue = {
   asset: string
   referenceMode: string
   style: string
@@ -25,7 +25,7 @@ export function TemplateCascadeSelector({
 }: {
   customFieldCount: number
   fieldCount: number
-  onChange: (value: TemplateCascadeValue) => void
+  onChange: (value: TemplateCascadeValue) => boolean | void
   value: TemplateCascadeValue
 }) {
   const [open, setOpen] = React.useState(false)
@@ -120,9 +120,18 @@ export function TemplateCascadeSelector({
                       )}
                       onClick={() => {
                         const next = { ...draft, [group.id]: item.id }
+                        // Every level is an independently useful template key. Commit the
+                        // partial selection immediately so style-only or asset-only changes
+                        // refresh the editor without waiting for the reference-mode column.
+                        const accepted = onChange(next)
+                        if (accepted === false) {
+                          setDraft(value)
+                          setOpen(false)
+                          triggerRef.current?.focus()
+                          return
+                        }
                         setDraft(next)
                         if (group.id === "referenceMode") {
-                          onChange(next)
                           setOpen(false)
                           triggerRef.current?.focus()
                           return

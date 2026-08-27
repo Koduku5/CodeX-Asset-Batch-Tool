@@ -6,6 +6,9 @@ import { cn } from "@/lib/utils"
 
 type ChartLayout = "horizontal" | "vertical"
 
+const VERTICAL_PILL_HEIGHT_SCALE = 125
+const HORIZONTAL_PILL_WIDTH_SCALE = 110
+
 function AssetPillChart({ completion, status }: {
   completion: AssetCompletion
   status: "idle" | "loading" | "ready" | "error"
@@ -43,16 +46,16 @@ function AssetPillChart({ completion, status }: {
         </span>
       </div>
 
-      <div key={layout} className="command-pill-chart" data-layout={layout} role="img" aria-label={`五类资产总量与已完成数量${layout === "vertical" ? "竖向" : "横向"}对比`}>
+      <div className="command-pill-chart" data-layout={layout} role="img" aria-label={`五类资产总量与已完成数量${layout === "vertical" ? "竖向" : "横向"}对比`}>
         <div className="command-pill-gridlines" aria-hidden="true"><span /><span /><span /><span /></div>
         {completion.categories.map((item) => {
           const totalScale = item.total / maximum
           const completedScale = item.completed / maximum
           const style = {
-            "--asset-total-height": `${totalScale * 100}%`,
-            "--asset-done-height": `${completedScale * 100}%`,
-            "--asset-total-width": `${totalScale * 100}%`,
-            "--asset-done-width": `${completedScale * 100}%`,
+            "--asset-total-height": `${totalScale * VERTICAL_PILL_HEIGHT_SCALE}%`,
+            "--asset-done-height": `${completedScale * VERTICAL_PILL_HEIGHT_SCALE}%`,
+            "--asset-total-width": `${totalScale * HORIZONTAL_PILL_WIDTH_SCALE}%`,
+            "--asset-done-width": `${completedScale * HORIZONTAL_PILL_WIDTH_SCALE}%`,
           } as React.CSSProperties
           return (
             <button key={item.key} type="button" className="command-pill-group" style={style} aria-label={`${item.label}，总量 ${item.total}，已完成 ${item.completed}`}>

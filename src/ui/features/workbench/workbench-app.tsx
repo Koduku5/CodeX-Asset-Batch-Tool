@@ -24,6 +24,7 @@ import { WorkbenchMonitorBackground } from "@/features/workbench/workbench-monit
 import type { CurrentBatchPresentation, WorkbenchDestination } from "@/features/workbench/workbench-command-center-types"
 import { WorkbenchMotion } from "@/features/workbench/workbench-motion"
 import { WorkbenchPipelineOverview } from "@/features/workbench/workbench-pipeline-overview"
+import { WorkbenchProjectHeading } from "@/features/workbench/workbench-primitives"
 import { WorkbenchProjectDialogs } from "@/features/workbench/workbench-project-dialogs"
 import { PendingAssetBanner } from "@/features/workbench/pending-asset-banner"
 import { WorkbenchRuntimeControls } from "@/features/workbench/workbench-runtime-controls"
@@ -42,6 +43,7 @@ export default function App() {
     setStudioOpen,
     setToast,
     toast,
+    toggleMotion,
   } = useWorkbenchShell()
   const [pendingAssetDialogOpen, setPendingAssetDialogOpen] = React.useState(false)
   const [busyAction, setBusyAction] = React.useState<string | null>(null)
@@ -287,7 +289,7 @@ export default function App() {
   )
 
   return (
-    <WorkbenchMotion reduced={motionMode === "reduced"}>
+    <WorkbenchMotion reduced={reducedMotion}>
       <div className="command-root">
         <section className="command-shell">
           <WorkbenchCommandSidebar
@@ -316,18 +318,10 @@ export default function App() {
           />
 
           {destination === "monitor" && <div className="command-monitor-workspace">
-          <WorkbenchMonitorBackground reduced={reducedMotion} />
+          <WorkbenchMonitorBackground motionLevel={motionMode} reduced={reducedMotion} />
           <main className="command-main">
             <div className="command-main-inner">
-              <header className="command-workspace-project-heading">
-                <h2
-                  className="command-workspace-project-title"
-                  title={activeProject?.displayName ?? "未选择项目"}
-                  aria-live="polite"
-                >
-                  {activeProject?.displayName ?? "未选择项目"}
-                </h2>
-              </header>
+              <WorkbenchProjectHeading projectName={activeProject?.displayName} />
 
               <WorkbenchAssetDashboard
                 assetCompletion={assetCompletion.value}
@@ -415,6 +409,7 @@ export default function App() {
             }}
             failureDismissed={visibleTask ? dismissedFailureTaskIds.includes(String(visibleTask.taskId)) : false}
             message={codexStatus?.message} notify={notify}
+            motionMode={motionMode}
             onOpenChange={setInspectorOpen}
             open={inspectorOpen}
             retryAllowed={Boolean(
@@ -428,6 +423,7 @@ export default function App() {
             retryFailure={() => {
               if (startTaskAction) void runTask(startTaskAction)
             }}
+            toggleMotion={toggleMotion}
           />
           </div>}
 

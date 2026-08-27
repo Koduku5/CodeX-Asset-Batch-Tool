@@ -17,7 +17,10 @@ import { Card, CardContent, CardHeader } from "@/components/ui/card"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { PromptFieldList } from "@/features/prompt-studio/fields/prompt-field-list"
 import { TemplateCustomFieldDialog } from "@/features/prompt-studio/templates/template-custom-field-dialog"
-import { TemplateCascadeSelector } from "@/features/prompt-studio/templates/template-cascade-selector"
+import {
+  TemplateCascadeSelector,
+  type TemplateCascadeValue,
+} from "@/features/prompt-studio/templates/template-cascade-selector"
 import { useTemplateStudio } from "@/features/prompt-studio/templates/use-template-studio"
 import { makeRouteTrace } from "@/services/catalog-adapter.mjs"
 import { SectionHeading } from "@/components/ui/feature-primitives"
@@ -40,6 +43,17 @@ export function TemplateStudio({ notify }: TemplateStudioProps) {
     label: string
     routeNames: string[]
   } | null>(null)
+  const [pendingSelection, setPendingSelection] = React.useState<TemplateCascadeValue | null>(null)
+
+  const requestSelectionChange = (next: TemplateCascadeValue) => {
+    if (next.asset === asset && next.referenceMode === referenceMode && next.style === style) return true
+    if (hasUnsavedChanges) {
+      setPendingSelection(next)
+      return false
+    }
+    setSelection(next)
+    return true
+  }
 
   const requestFieldRemoval = (index: number) => {
     const label = String(draftFields[index]?.label || "")
@@ -78,7 +92,7 @@ export function TemplateStudio({ notify }: TemplateStudioProps) {
             value={{ asset, referenceMode, style }}
             fieldCount={draftFields.length || (referenceMode === "none" ? 11 : 12)}
             customFieldCount={customFieldCount}
-            onChange={setSelection}
+            onChange={requestSelectionChange}
           />
         </CardHeader>
         <CardContent className="flex min-h-0 flex-1 flex-col gap-2 px-0">
@@ -125,6 +139,25 @@ export function TemplateStudio({ notify }: TemplateStudioProps) {
           </div>
         </CardContent>
       </Card>
+      <AlertDialog open={pendingSelection !== null} onOpenChange={(open) => { if (!open) setPendingSelection(null) }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>切换基础提示词配置？</AlertDialogTitle>
+            <AlertDialogDescription>
+              当前字段有未保存修改。继续切换将放弃这些修改，并立即加载所选配置。
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>返回保存</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => {
+                if (pendingSelection) setSelection(pendingSelection)
+                setPendingSelection(null)
+              }}
+            >放弃修改并切换</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
       <AlertDialog open={pendingRemoval !== null} onOpenChange={(open) => { if (!open) setPendingRemoval(null) }}>
         <AlertDialogContent>
           <AlertDialogHeader>

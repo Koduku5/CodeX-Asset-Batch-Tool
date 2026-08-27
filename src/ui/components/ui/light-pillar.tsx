@@ -27,6 +27,7 @@ export type LightPillarProps = {
   pillarWidth?: number
   quality?: "low" | "medium" | "high"
   reducedMotion?: boolean
+  restartSignal?: number
   rotationSpeed?: number
   topColor?: string
 }
@@ -58,11 +59,29 @@ export default function LightPillar({
   pillarWidth = 3,
   quality = "high",
   reducedMotion = false,
+  restartSignal = 0,
   rotationSpeed = 0.3,
   topColor = "#5227FF",
 }: LightPillarProps) {
   const containerRef = React.useRef<HTMLDivElement | null>(null)
+  const intensityRef = React.useRef(intensity)
+  const intensityUpdateRef = React.useRef<((value: number) => void) | null>(null)
+  const restartRef = React.useRef<(() => void) | null>(null)
+  const rotationSpeedRef = React.useRef(rotationSpeed)
   const [webGLSupported, setWebGLSupported] = React.useState(true)
+
+  React.useEffect(() => {
+    intensityRef.current = intensity
+    intensityUpdateRef.current?.(intensity)
+  }, [intensity])
+
+  React.useEffect(() => {
+    rotationSpeedRef.current = rotationSpeed
+  }, [rotationSpeed])
+
+  React.useEffect(() => {
+    restartRef.current?.()
+  }, [restartSignal])
 
   React.useEffect(() => {
     const container = containerRef.current
@@ -190,7 +209,7 @@ export default function LightPillar({
       uniforms: {
         uBottomColor: { value: colorVector(bottomColor) },
         uGlowAmount: { value: glowAmount },
-        uIntensity: { value: intensity },
+        uIntensity: { value: intensityRef.current },
         uInteractive: { value: interactive },
         uMouse: { value: mouse },
         uNoiseIntensity: { value: noiseIntensity },
@@ -238,13 +257,18 @@ export default function LightPillar({
     }
 
     const render = () => renderer.render(scene, camera)
+    intensityUpdateRef.current = (nextIntensity) => {
+      material.uniforms.uIntensity.value = nextIntensity
+      if (!running) render()
+    }
 
     const animate = (currentTime: number) => {
       if (!running) return
       const delta = currentTime - lastFrame
       if (delta >= frameTime) {
         animatedForMs += delta
-        time += Math.min(delta / 1000, 0.05) * rotationSpeed
+        time += Math.min(delta / 1000, 0.05) * rotationSpeedRef.current
+        material.uniforms.uIntensity.value = intensityRef.current
         material.uniforms.uTime.value = time
         material.uniforms.uRotCos.value = Math.cos(time * 0.3)
         material.uniforms.uRotSin.value = Math.sin(time * 0.3)
@@ -273,6 +297,13 @@ export default function LightPillar({
       } else {
         render()
       }
+    }
+    restartRef.current = () => {
+      if (reducedMotion) return
+      animatedForMs = 0
+      animationComplete = false
+      container.dataset.animationComplete = "false"
+      syncAnimation()
     }
 
     const onMouseMove = (event: MouseEvent) => {
@@ -310,6 +341,8 @@ export default function LightPillar({
 
     return () => {
       running = false
+      intensityUpdateRef.current = null
+      restartRef.current = null
       window.cancelAnimationFrame(frame)
       window.cancelAnimationFrame(resizeFrame)
       document.removeEventListener("visibilitychange", onVisibilityChange)
@@ -322,7 +355,7 @@ export default function LightPillar({
       renderer.forceContextLoss()
       renderer.domElement.remove()
     }
-  }, [animationDurationMs, bottomColor, glowAmount, intensity, interactive, noiseIntensity, pillarHeight, pillarRotation, pillarWidth, quality, reducedMotion, rotationSpeed, topColor, webGLSupported])
+  }, [animationDurationMs, bottomColor, glowAmount, interactive, noiseIntensity, pillarHeight, pillarRotation, pillarWidth, quality, reducedMotion, topColor, webGLSupported])
 
   if (!webGLSupported) {
     return <div aria-hidden="true" className={cn("light-pillar-fallback", className)} style={{ mixBlendMode }} />

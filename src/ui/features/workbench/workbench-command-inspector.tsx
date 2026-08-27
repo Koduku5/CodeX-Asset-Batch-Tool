@@ -1,10 +1,11 @@
 import * as React from "react"
-import { AlertTriangle, ChevronRight, ClipboardCopy, LoaderCircle, Network, RefreshCw, X } from "lucide-react"
+import { AlertTriangle, ChevronRight, ClipboardCopy, LoaderCircle, Network, RefreshCw, Sparkles, X } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import type { JsonRecord } from "@/features/workbench/workbench-types"
 import { SoftwareUpdateControl } from "@/features/workbench/software-update-control"
 import { taskFailureSummary } from "@/features/workbench/workbench-utils"
+import type { WorkbenchMotionLevel } from "@/features/workbench/workbench-shell"
 import type { Notify } from "@/lib/app-types"
 import { cn } from "@/lib/utils"
 import { taskRequiresApplicationUpdate, taskRequiresSdkAuthorization } from "@/services/task-runtime-compatibility.mjs"
@@ -32,12 +33,14 @@ export function WorkbenchCommandInspector({
   dismissFailure,
   failureDismissed,
   message,
+  motionMode,
   notify,
   onOpenChange,
   open,
   retryAllowed,
   retryBusy,
   retryFailure,
+  toggleMotion,
 }: {
   activeTask: JsonRecord | null
   authorize: () => void
@@ -49,12 +52,14 @@ export function WorkbenchCommandInspector({
   dismissFailure: () => void
   failureDismissed: boolean
   message: string | undefined
+  motionMode: WorkbenchMotionLevel
   notify: Notify
   onOpenChange: (open: boolean) => void
   open: boolean
   retryAllowed: boolean
   retryBusy: boolean
   retryFailure: () => void
+  toggleMotion: () => void
 }) {
   const toggleRef = React.useRef<HTMLButtonElement>(null)
   const requiresApplicationUpdate = taskRequiresApplicationUpdate(activeTask)
@@ -90,6 +95,11 @@ export function WorkbenchCommandInspector({
           <Button size="sm" onClick={authorize} disabled={authorizing}>{authorizing ? <LoaderCircle className="animate-spin" /> : <Network />}授权 Codex SDK</Button>
           <Button variant="ghost" size="icon-sm" onClick={check} aria-label="重新检测 Codex SDK"><RefreshCw /></Button>
         </div>}
+        <Button type="button" variant="outline" size="sm" className="command-motion-control" onClick={toggleMotion} aria-label={`调整界面动效，当前${motionMode === "soft" ? "柔和" : motionMode === "vivid" ? "增强" : "标准"}`}>
+          <Sparkles aria-hidden="true" />
+          <span>动效强度</span>
+          <strong>{motionMode === "soft" ? "柔和" : motionMode === "vivid" ? "增强" : "标准"}</strong>
+        </Button>
       </section>
 
       <section className="command-inspector-log" aria-labelledby="command-log-title">

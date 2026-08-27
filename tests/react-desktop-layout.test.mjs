@@ -70,8 +70,9 @@ const readComponentSource = async (name) => {
 };
 
 test('React desktop shell exposes the 1.2.4 production command center contract', async () => {
-  const [app, destinations, sidebar, dashboard, pipeline, inspector, runtime, monitorBackground, lightPillar, css] = await Promise.all([
+  const [app, shell, destinations, sidebar, dashboard, pipeline, inspector, runtime, monitorBackground, lightPillar, css] = await Promise.all([
     read('src/ui/features/workbench/workbench-app.tsx'),
+    read('src/ui/features/workbench/workbench-shell.tsx'),
     read('src/ui/features/workbench/workbench-destination-surfaces.tsx'),
     read('src/ui/features/workbench/workbench-command-sidebar.tsx'),
     read('src/ui/features/workbench/workbench-asset-dashboard.tsx'),
@@ -84,15 +85,27 @@ test('React desktop shell exposes the 1.2.4 production command center contract',
   ]);
 
   assert.match(app, /<WorkbenchCommandSidebar[\s\S]*<WorkbenchAssetDashboard[\s\S]*<WorkbenchPipelineOverview[\s\S]*<WorkbenchCommandInspector/u);
-  assert.match(app, /destination === "monitor"[\s\S]*<WorkbenchMonitorBackground reduced=\{reducedMotion\}/u);
+  assert.match(app, /destination === "monitor"[\s\S]*<WorkbenchMonitorBackground motionLevel=\{motionMode\} reduced=\{reducedMotion\}/u);
+  assert.match(shell, /stored === "reduced" \? "soft" : "standard"/u);
+  assert.match(shell, /document\.documentElement\.dataset\.motion = "full"[\s\S]*dataset\.motionLevel = motionMode[\s\S]*safeStorageSet\("ka-prompt-studio\.motion", motionMode\)/u);
+  assert.match(inspector, /动效强度[\s\S]*motionMode === "soft" \? "柔和"[\s\S]*motionMode === "vivid" \? "增强" : "标准"/u);
   assert.match(monitorBackground, /React\.lazy\(\(\) => import\("@\/components\/ui\/light-pillar"\)\)/u);
   assert.match(monitorBackground, /if \(reduced\)[\s\S]*setReady\(false\)[\s\S]*requestIdleCallback/u);
-  assert.match(monitorBackground, /animationDurationMs=\{3600\}[\s\S]*quality="medium"[\s\S]*reducedMotion=\{reduced\}/u);
+  assert.match(monitorBackground, /visualRef\.current\?\.closest<HTMLElement>\("\.command-root"\)[\s\S]*activityRoot\.addEventListener\("pointerdown"[\s\S]*activityRoot\.addEventListener\("keydown"[\s\S]*activityRoot\.addEventListener\("wheel"/u);
+  assert.match(monitorBackground, /now - lastRestartAt < 500[\s\S]*setRestartSignal\(\(value\) => value \+ 1\)/u);
+  assert.match(monitorBackground, /animationDurationMs=\{15_000\}[\s\S]*restartSignal=\{restartSignal\}/u);
+  assert.match(monitorBackground, /reducedMotion=\{reduced\}/u);
+  assert.match(monitorBackground, /rotationSpeed=\{motionLevel === "soft" \? 0\.2 : motionLevel === "vivid" \? 0\.42 : 0\.3\}/u);
   assert.match(lightPillar, /from "three"/u);
   assert.match(lightPillar, /new IntersectionObserver/u);
   assert.match(lightPillar, /new ResizeObserver/u);
   assert.match(lightPillar, /document\.hidden/u);
   assert.match(lightPillar, /animatedForMs >= finiteAnimationDuration[\s\S]*dataset\.animationComplete = "true"[\s\S]*dataset\.running = "false"[\s\S]*return/u);
+  assert.match(lightPillar, /const intensityRef = React\.useRef\(intensity\)[\s\S]*const intensityUpdateRef = React\.useRef[\s\S]*const rotationSpeedRef = React\.useRef\(rotationSpeed\)/u);
+  assert.match(lightPillar, /restartRef\.current = \(\) => \{[\s\S]*animatedForMs = 0[\s\S]*animationComplete = false[\s\S]*syncAnimation\(\)/u);
+  assert.match(lightPillar, /intensityUpdateRef\.current\?\.\(intensity\)[\s\S]*intensityUpdateRef\.current = \(nextIntensity\)[\s\S]*if \(!running\) render\(\)/u);
+  assert.match(lightPillar, /uIntensity: \{ value: intensityRef\.current \}[\s\S]*rotationSpeedRef\.current[\s\S]*uIntensity\.value = intensityRef\.current/u);
+  assert.match(lightPillar, /\}, \[animationDurationMs, bottomColor, glowAmount, interactive, noiseIntensity, pillarHeight, pillarRotation, pillarWidth, quality, reducedMotion, topColor, webGLSupported\]\)/u);
   assert.match(lightPillar, /forceContextLoss/u);
   assert.match(css, /\.command-monitor-visual \{[\s\S]*position: absolute;[\s\S]*pointer-events: none;[\s\S]*\.command-monitor-workspace > \.command-main \{ position: relative; z-index: 1; \}/u);
   assert.match(app, /deriveCurrentBatchPresentation/u);
@@ -118,8 +131,25 @@ test('React desktop shell exposes the 1.2.4 production command center contract',
   assert.match(sidebar, /if \(selected\)[\s\S]*setExpandedProjectId[\s\S]*selectProject\(project\.projectId\)/u);
   assert.match(dashboard, /五类资产总量与已完成数量[\s\S]*对比/u);
   assert.match(dashboard, /useState<ChartLayout>\("horizontal"\)/u);
-  assert.match(dashboard, /<div key=\{layout\} className="command-pill-chart" data-layout=\{layout\}/u);
-  assert.match(css, /@keyframes command-pill-layout-in[\s\S]*command-pill-chart\[data-layout="horizontal"\][^}]*height: 160px/u);
+  assert.match(dashboard, /const VERTICAL_PILL_HEIGHT_SCALE = 125/u);
+  assert.match(dashboard, /const HORIZONTAL_PILL_WIDTH_SCALE = 110/u);
+  assert.match(dashboard, /totalScale \* VERTICAL_PILL_HEIGHT_SCALE/u);
+  assert.match(dashboard, /totalScale \* HORIZONTAL_PILL_WIDTH_SCALE/u);
+  assert.match(dashboard, /<div className="command-pill-chart" data-layout=\{layout\}/u);
+  assert.match(css, /\.command-pill-bar \{[^}]*transition: height 820ms/u);
+  assert.doesNotMatch(css, /\.command-pill-bar \{[^}]*transition: width 820ms[^}]*height 820ms/u);
+  assert.match(css, /command-pill-chart\[data-layout="horizontal"\] \.command-pill-bar \{[^}]*height: 12px[^}]*transition: width 820ms/u);
+  assert.match(css, /command-pill-chart\[data-layout="horizontal"\][^}]*height: 160px/u);
+  assert.match(css, /command-pill-chart\[data-layout="horizontal"\] \.command-pill-group \{ transform: translateX\(-38px\)/u);
+  assert.match(css, /command-pill-chart\[data-layout="horizontal"\] \.command-pill-gridlines span:first-child \{ visibility: hidden/u);
+  assert.match(css, /\.command-pill-chart \{[^}]*padding: 34px 12px 0/u);
+  assert.match(css, /\.command-pill-gridlines \{[^}]*top: 36px[^}]*bottom: 2px/u);
+  assert.match(css, /command-pill-chart\[data-layout="vertical"\] \.command-pill-gridlines span:last-child \{ visibility: hidden/u);
+  assert.match(css, /\.command-pill-group \{[^}]*grid-template-columns: minmax\(0,36px\)/u);
+  assert.match(css, /\.command-pill-group:hover,[\s\S]*\.command-pill-group:focus-visible \{ z-index: 10/u);
+  assert.match(css, /command-pill-chart\[data-layout="vertical"\] \.command-pill-group \{ transform: translateY\(2px\)/u);
+  assert.match(css, /command-pill-chart\[data-layout="horizontal"\] \.command-pill-group \{[^}]*grid-template: 1fr \/ 68px minmax\(0,1fr\)/u);
+  assert.match(css, /command-pill-chart\[data-layout="horizontal"\] \.command-pill-label \{[^}]*grid-column: 1[^}]*justify-content: flex-end/u);
   assert.match(dashboard, /总资产完成度/u);
   assert.match(app, /assetCompletion\.resolvedProjectId !== activeProjectId[\s\S]*\? "loading"/u);
   assert.match(dashboard, /previousProjectIdRef[\s\S]*projectChanged \? 0 : animatedPercentRef\.current/u);
@@ -131,6 +161,8 @@ test('React desktop shell exposes the 1.2.4 production command center contract',
   assert.match(dashboard, /reducedMotion \|\| from === to \|\| document\.hidden/u);
   assert.match(dashboard, /当前批次进度/u);
   assert.match(pipeline, /grid-cols-6/u);
+  assert.match(css, /\.command-stage-card::after \{[^}]*position: absolute[^}]*z-index: 1[^}]*border: 1px solid[^}]*content: ""[^}]*opacity: 0/u);
+  assert.match(css, /\.command-stage-card > \* \{ position: relative; z-index: 2/u);
   assert.match(pipeline, /taskRunning \? pause : start/u);
   assert.match(runtime, /onWheel[\s\S]*onKeyDown[\s\S]*onPointerDown[\s\S]*onPointerMove/u);
   assert.match(runtime, /思考等级/u);
@@ -313,6 +345,7 @@ test('Prompt Studio keeps three authoring workspaces while the monitor dock owns
   const backendSelector = await read('src/ui/features/generation/backends/generation-backend-selector.tsx');
   const apiController = await read('src/ui/features/generation/backends/use-api-generation.ts');
   const apiStatus = await read('src/ui/features/generation/backends/use-api-batch-status.ts');
+  const generationDockStyles = await read('src/ui/features/workbench/workbench-generation-batch-workspace.css');
 
   for (const text of [
     '基础提示词',
@@ -385,6 +418,8 @@ test('Prompt Studio keeps three authoring workspaces while the monitor dock owns
   assert.match(toolbar, /<GenerationBackendSelector backend=\{backend\} onBackendChange=\{onBackendChange\} stacked \/>/u);
   assert.match(toolbar, /generation-config-list/u);
   assert.match(toolbar, /generation-config-list[\s\S]*\{runtimeControls\}[\s\S]*出图窗口/u);
+  assert.match(generationDockStyles, /\.generation-dock-runtime \.command-wheel-combo \{[\s\S]*width: 88px;[\s\S]*align-items: center;[\s\S]*justify-content: center;[\s\S]*border-radius: 999px;/u);
+  assert.match(generationDockStyles, /\.generation-dock-runtime \.command-concurrency \{[\s\S]*display: flex;[\s\S]*width: 86px;[\s\S]*align-items: center;[\s\S]*justify-content: center;/u);
   assert.match(toolbar, /暂停任务/u);
   assert.match(toolbar, /<Tooltip>[\s\S]*aria-label=\{`任务状态：\$\{statusTitle\}`\}[\s\S]*<TooltipContent side="top"/u);
   assert.match(toolbar, /role="status" aria-live="polite"/u);
@@ -436,7 +471,11 @@ test('prompt fields remain one continuous document with one aligned value start'
   assert.match(batchConfiguration, /const merged = await promptSource\.mergeTemplateFields\([\s\S]*formalFields: resolved\.promptFields/u);
   assert.match(templateState, /setDraftFields\(normalizeTemplateFieldOrder\(resolved\.promptFields, saved\?\.promptFields\)\)/u);
   assert.match(templateStudio, /description=\{`当前配置：\$\{styleLabel\(style\)\} - \$\{assetLabel\(asset\)\} - \$\{referenceLabel\(referenceMode\)\}`\}/u);
-  assert.match(templateStudio, /<TemplateCascadeSelector[\s\S]*value=\{\{ asset, referenceMode, style \}\}[\s\S]*onChange=\{setSelection\}/u);
+  assert.match(templateStudio, /const requestSelectionChange = \(next: TemplateCascadeValue\)[\s\S]*if \(hasUnsavedChanges\)[\s\S]*setPendingSelection\(next\)[\s\S]*return false[\s\S]*setSelection\(next\)/u);
+  assert.match(templateStudio, /<TemplateCascadeSelector[\s\S]*value=\{\{ asset, referenceMode, style \}\}[\s\S]*onChange=\{requestSelectionChange\}/u);
+  assert.match(templateStudio, /open=\{pendingSelection !== null\}[\s\S]*当前字段有未保存修改[\s\S]*放弃修改并切换/u);
+  assert.match(cascade, /const accepted = onChange\(next\)[\s\S]*accepted === false[\s\S]*setDraft\(value\)[\s\S]*setOpen\(false\)[\s\S]*setDraft\(next\)[\s\S]*if \(group\.id === "referenceMode"\)/u);
+  assert.equal((cascade.match(/onChange\(next\)/gu) ?? []).length, 1);
   assert.doesNotMatch(templateStudio, /<Label[^>]*>制作风格|<Label[^>]*>资产类型|<Label[^>]*>参考图方式/u);
   assert.match(templateStudio, /<PromptFieldList[\s\S]*physicsDockMotion[\s\S]*onReorder=\{reorderField\}/u);
   assert.match(templateStudio, /className="flex min-h-0 flex-1 flex-col"[\s\S]*containerClassName="prompt-template-inner min-h-0 flex-1 overflow-x-hidden overflow-y-auto/u);
@@ -466,6 +505,7 @@ test('prompt fields remain one continuous document with one aligned value start'
 test('monitor exposes four peer import targets with zero-JS sibling blur', async () => {
   const app = await read('src/ui/features/workbench/workbench-app.tsx');
   const importFocus = await read('src/ui/features/workbench/workbench-import-focus.tsx');
+  const primitives = await read('src/ui/features/workbench/workbench-primitives.tsx');
   const styles = await read('src/ui/styles/globals.css');
 
   assert.match(importFocus, /aria-label="快速导入"/u);
@@ -485,7 +525,8 @@ test('monitor exposes four peer import targets with zero-JS sibling blur', async
   assert.match(styles, /\.command-import-focus-target:hover,[\s\S]*color: #fff;[\s\S]*opacity: 1;/u);
   assert.match(styles, /\.command-import-focus-line:last-child \{ justify-content: center; \}/u);
   assert.match(styles, /font-family: "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;[\s\S]*font-size: clamp\(2\.15rem, 2\.6vw, 2\.65rem\);/u);
-  assert.match(app, /className="command-workspace-project-title"[\s\S]*\{activeProject\?\.displayName \?\? "未选择项目"\}/u);
+  assert.match(app, /<WorkbenchProjectHeading projectName=\{activeProject\?\.displayName\} \/>/u);
+  assert.match(primitives, /className="command-workspace-project-title"[\s\S]*aria-live="polite"[\s\S]*\{displayName\}/u);
   assert.match(styles, /\.command-workspace-project-title \{[\s\S]*font-size: clamp\(2\.5rem, 3vw, 3\.15rem\);[\s\S]*font-weight: 800;[\s\S]*letter-spacing: -\.04em;/u);
   assert.match(styles, /\.command-workspace-project-title \{[\s\S]*font-family: "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;/u);
 });
