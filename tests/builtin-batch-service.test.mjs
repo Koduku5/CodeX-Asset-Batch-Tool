@@ -25,6 +25,7 @@ const makeRequest = () => ({
 
 const makeFixture = async ({
   createClassificationSession,
+  freezeCandidateSnapshot,
   clock = () => new Date('2026-08-04T01:02:03.000Z')
 } = {}) => {
   const root = await mkdtemp(join(tmpdir(), 'ka-batch-service-'));
@@ -60,6 +61,7 @@ const makeFixture = async ({
     resolvePromptTemplate: (_catalog, { asset }) => ({ promptFields: [{ label: 'Asset type', value: asset }] }),
     compileLegacyDefinition: () => ({ definition: true }),
     ...(createClassificationSession ? { createClassificationSession } : {}),
+    ...(freezeCandidateSnapshot ? { freezeCandidateSnapshot } : {}),
     clock
   });
   return { root, projects, references, service };
@@ -212,6 +214,45 @@ test('one pendingRunId cannot be rebound to a different rebuild preset', async (
   assert.equal((await fixture.service.readSealedRebuildPreset({
     projectId: 'project-a', pendingRunId
   })).preset.generationLimit, 3);
+});
+
+test('candidate discovery uses only the sealed rebuild preset and returns its exact fingerprint', async (t) => {
+  let captured;
+  const candidateFingerprint = 'e'.repeat(64);
+  const fixture = await makeFixture({
+    freezeCandidateSnapshot: async (input) => {
+      captured = input;
+      return {
+        runId: input.pendingRunId,
+        batchFingerprint: input.batchFingerprint,
+        candidateFingerprint,
+        candidates: [{ key: '角色:CHAR-001' }]
+      };
+    }
+  });
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const pending = await fixture.service.savePreset({
+    projectId: 'project-a',
+    configuration: {
+      ...makeRequest(), completionPolicy: 'rebuild', promptPresetId: 'frozen-candidates'
+    },
+    activation: 'pending'
+  });
+  const pendingRunId = `builtin-run-${'c'.repeat(32)}`;
+  const sealed = await fixture.service.sealPendingRebuildPreset({
+    projectId: 'project-a', pendingRunId, expectedConfirmedAt: pending.confirmedAt
+  });
+  const frozen = await fixture.service.freezeSealedRebuildCandidates({
+    projectId: 'project-a',
+    pendingRunId,
+    expectedBatchFingerprint: sealed.configBasis.batchFingerprint
+  });
+  assert.deepEqual(frozen, { pendingRunId, candidateFingerprint, candidateCount: 1 });
+  assert.equal(captured.preset.promptPresetId, 'frozen-candidates');
+  assert.equal(captured.preset.confirmedAt, pending.confirmedAt);
+  assert.equal(captured.batchFingerprint, sealed.configBasis.batchFingerprint);
+  assert.equal(captured.createdAt, sealed.configBasis.createdAt);
+  assert.equal(captured.softwareScriptsRoot, join(fixture.root, 'scripts'));
 });
 
 test('builtin batch configuration accepts a custom positive generation limit and rejects values above the queue bound', async (t) => {

@@ -12,6 +12,7 @@ import { canonicalSha256 } from '../../engine/scripts/lib/pipeline_runtime.mjs';
 import { createPromptBranchClassificationSession } from './prompt-branch-classification.mjs';
 import { builtinPresetSummary } from './builtin-batch/preset-summary.mjs';
 import { createClassificationCacheActions } from './builtin-batch/classification-cache.mjs';
+import { freezeBuiltinGenerationCandidates } from './builtin-batch/candidate-freeze.mjs';
 
 export const BUILTIN_BATCH_REQUEST_VERSION = 3;
 export const BUILTIN_BATCH_DRAFT_VERSION = 1;
@@ -352,12 +353,13 @@ export function createBuiltinBatchService({
   resolvePromptTemplate,
   compileLegacyDefinition,
   createClassificationSession = createPromptBranchClassificationSession,
+  freezeCandidateSnapshot = freezeBuiltinGenerationCandidates,
   clock = () => new Date()
 } = {}) {
   for (const [name, fn] of Object.entries({
     resolveProjectRoot, materializeProjectRuntime, getCatalog, getPipelineRuntime,
     makeCatalogFingerprint, resolvePromptTemplate, compileLegacyDefinition,
-    createClassificationSession
+    createClassificationSession, freezeCandidateSnapshot
   })) {
     if (typeof fn !== 'function') throw new TypeError(`${name} must be a function`);
   }
@@ -691,6 +693,52 @@ export function createBuiltinBatchService({
     return sealedRebuildResult(loaded);
   };
 
+  const freezeSealedRebuildCandidates = async ({
+    projectId,
+    pendingRunId,
+    expectedBatchFingerprint,
+    signal = null
+  }) => {
+    if (!SHA256_PATTERN.test(expectedBatchFingerprint)) {
+      fail('SEALED_REBUILD_PRESET_INVALID', '待自动重建配置快照预期哈希无效', {
+        status: 409
+      });
+    }
+    const sealed = await readSealedRebuildPreset({
+      projectId,
+      pendingRunId,
+      expectedBatchFingerprint
+    });
+    const projectRoot = await canonicalProjectRoot(
+      rootFromResolution(await resolveProjectRoot(projectId))
+    );
+    const materialized = await materializeProjectRuntime({ projectId, projectRoot });
+    if (!materialized?.scriptsRoot) {
+      fail('PROJECT_ROOT_UNAVAILABLE', '无法准备冻结候选所需的软件运行时', { status: 503 });
+    }
+    const snapshot = await freezeCandidateSnapshot({
+      projectRoot,
+      softwareScriptsRoot: materialized.scriptsRoot,
+      pendingRunId,
+      preset: sealed.preset,
+      batchFingerprint: sealed.configBasis.batchFingerprint,
+      createdAt: sealed.configBasis.createdAt,
+      signal
+    });
+    if (snapshot?.runId !== pendingRunId
+      || snapshot?.batchFingerprint !== sealed.configBasis.batchFingerprint
+      || !SHA256_PATTERN.test(snapshot?.candidateFingerprint)) {
+      fail('FROZEN_CANDIDATE_SNAPSHOT_MISMATCH', '冻结候选快照身份或哈希不一致', {
+        status: 409
+      });
+    }
+    return Object.freeze({
+      pendingRunId,
+      candidateFingerprint: snapshot.candidateFingerprint,
+      candidateCount: Array.isArray(snapshot.candidates) ? snapshot.candidates.length : 0
+    });
+  };
+
   const activateSealedRebuildPreset = ({
     projectId,
     pendingRunId,
@@ -845,7 +893,8 @@ export function createBuiltinBatchService({
 
   return Object.freeze({
     savePreset, readPreset, readPendingPreset,
-    sealPendingRebuildPreset, readSealedRebuildPreset, activateSealedRebuildPreset,
+    sealPendingRebuildPreset, readSealedRebuildPreset, freezeSealedRebuildCandidates,
+    activateSealedRebuildPreset,
     activatePendingPreset, discardPendingPreset,
     invalidateClassificationCache, hasClassificationCache, tryReuseClassification, saveDraft, readDraft
   });
