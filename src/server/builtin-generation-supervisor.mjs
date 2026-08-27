@@ -356,7 +356,11 @@ export function createBuiltinGenerationSupervisor({
     }
     let started;
     try {
-      started = await startClassification(projectId);
+      started = await startClassification(projectId, {
+        runId: run.runId,
+        expectedPresetConfirmedAt: run.presetConfirmedAt,
+        runCreatedAt: run.createdAt
+      });
     } catch (error) {
       if (run.mode !== 'reclassify-selected' || !projectTaskIsBusy(error)) throw error;
       await save({ phase: 'waiting-safe-stop', nextRetryAt: null, lastError: '' });
@@ -581,6 +585,47 @@ export function createBuiltinGenerationSupervisor({
     });
   };
 
+  const withDestructiveProjectAdmission = (projectId, operation, {
+    activeCode,
+    activeMessage,
+    integrityMessage,
+    quarantineMessage
+  }) => {
+    if (typeof operation !== 'function') throw new TypeError('Project mutation operation is required');
+    return withProjectSerial(projectId, async () => {
+      const run = await readRun(projectId);
+      if (run?.projectIntegrityBlocked) {
+        fail('PROJECT_INTEGRITY_BLOCKED', integrityMessage);
+      }
+      if (Number(run?.blockedCount ?? 0) > 0
+        || (Array.isArray(run?.quarantinedResults) && run.quarantinedResults.length > 0)) {
+        fail('QUARANTINED_RESULTS_UNRESOLVED', quarantineMessage);
+      }
+      if (run && !TERMINAL_PHASES.has(run.phase)) {
+        fail(activeCode, activeMessage);
+      }
+      return operation();
+    });
+  };
+
+  const withExternalAssetRegistrationAdmission = (projectId, operation) => (
+    withDestructiveProjectAdmission(projectId, operation, {
+      activeCode: 'EXTERNAL_ASSET_REGISTRATION_BLOCKED_BY_GENERATION',
+      activeMessage: '当前普通出图尚未完全结束，不能注册或替换外部资产表',
+      integrityMessage: '项目正式状态冲突尚未解决，不能注册或替换外部资产表',
+      quarantineMessage: '仍有未处理的隔离结果，不能注册或替换外部资产表'
+    })
+  );
+
+  const withProjectDeletionAdmission = (projectId, operation) => (
+    withDestructiveProjectAdmission(projectId, operation, {
+      activeCode: 'PROJECT_DELETE_BLOCKED_BY_GENERATION',
+      activeMessage: '当前普通出图尚未完全结束，不能删除项目',
+      integrityMessage: '项目正式状态冲突尚未解决，不能删除项目',
+      quarantineMessage: '仍有未处理的隔离结果，不能删除项目'
+    })
+  );
+
   return Object.freeze({
     getStatus: ({ projectId }) => reconcile(projectId),
     start,
@@ -593,6 +638,8 @@ export function createBuiltinGenerationSupervisor({
     prepareDispatch,
     recordDispatch,
     withGalleryCreationAdmission,
+    withExternalAssetRegistrationAdmission,
+    withProjectDeletionAdmission,
     shutdown: shutdownClassificationTasks
   });
 }

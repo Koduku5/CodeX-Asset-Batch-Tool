@@ -16,6 +16,8 @@ import { UPSTREAM_PIPELINE_ACTIONS } from '../src/server/pipeline-task/upstream-
 import { createProjectExecutionCoordinator } from '../src/server/project-execution-coordinator.mjs';
 import { ensureCurrentProjectLayoutV4 } from '../src/server/project-storage/current-project-layout.mjs';
 import { createProjectApiRouteHandler } from '../src/server/routes/api/project-api-routes.mjs';
+import { createSystemApiRouteHandler } from '../src/server/routes/api/system-api-routes.mjs';
+import { createBuiltinGenerationMutationAdmissions } from '../src/server/server-services.mjs';
 
 
 class TestHttpError extends Error {
@@ -62,6 +64,26 @@ const makeHandler = ({
   validateExternalAssetWorkbookUploadLength: () => undefined,
   validateReferenceUploadLength: () => undefined,
   workspaceHttpError
+});
+
+const makeSystemHandler = () => createSystemApiRouteHandler({
+  CodexAppServerStatusError: class extends Error {},
+  HttpError: TestHttpError,
+  PipelineTaskRunnerError: TestPipelineTaskRunnerError,
+  exactRequestKeys(value) { return value; },
+  listProjectCards: async () => [],
+  readJsonBody: async (request) => request.body,
+  redactForResponse: (value) => value,
+  requireEmptyBody: async () => undefined,
+  requireMethod(request, ...allowed) {
+    assert.equal(allowed.includes(request.method), true);
+  },
+  sendJson(response, status, body) {
+    response.status = status;
+    response.body = body;
+  },
+  serviceHttpError: (error) => error,
+  workspaceHttpError: (error) => error
 });
 
 
@@ -150,17 +172,32 @@ test('external asset registration uses its dedicated mutation admission', async 
   const request = { method: 'PUT' };
   const response = {};
   const handler = makeHandler();
-  const services = {
-    ensureReady: async () => undefined,
-    projectIndex: { resolveProject: async () => undefined },
-    taskRunner: {
+  const taskRunner = {
       async withExternalAssetRegistration(projectId, operation) {
         events.push(`admit:${projectId}`);
         const result = await operation();
         events.push(`release:${projectId}`);
         return result;
-      }
-    },
+      },
+      async withProjectDeletion(_projectId, operation) { return operation(); }
+  };
+  const builtinGenerationSupervisor = {
+      async withExternalAssetRegistrationAdmission(projectId, operation) {
+        events.push(`generation-admit:${projectId}`);
+        const result = await operation();
+        events.push(`generation-release:${projectId}`);
+        return result;
+      },
+      async withProjectDeletionAdmission(_projectId, operation) { return operation(); }
+  };
+  const services = {
+    ensureReady: async () => undefined,
+    projectIndex: { resolveProject: async () => undefined },
+    taskRunner,
+    builtinGenerationMutationAdmissions: createBuiltinGenerationMutationAdmissions({
+      builtinGenerationSupervisor,
+      taskRunner
+    }),
     externalAssetRegistrationService: {
       registerWorkbook: async () => {
         events.push('register');
@@ -171,7 +208,13 @@ test('external asset registration uses its dedicated mutation admission', async 
 
   await handler(request, response, '/api/projects/project-a/asset-queue-registration', services);
 
-  assert.deepEqual(events, ['admit:project-a', 'register', 'release:project-a']);
+  assert.deepEqual(events, [
+    'generation-admit:project-a',
+    'admit:project-a',
+    'register',
+    'release:project-a',
+    'generation-release:project-a'
+  ]);
   assert.equal(response.status, 201);
 });
 
@@ -226,6 +269,13 @@ test('registration route commits through the runner and coordinator then release
       ensureReady: async () => undefined,
       projectIndex: { resolveProject: async () => ({ rootPath: root }) },
       taskRunner: runner,
+      builtinGenerationMutationAdmissions: createBuiltinGenerationMutationAdmissions({
+        builtinGenerationSupervisor: {
+          withExternalAssetRegistrationAdmission: async (_projectId, operation) => operation(),
+          withProjectDeletionAdmission: async (_projectId, operation) => operation()
+        },
+        taskRunner: runner
+      }),
       externalAssetRegistrationService: registrationService
     }
   );
@@ -239,6 +289,129 @@ test('registration route commits through the runner and coordinator then release
   assert.deepEqual(runner.listTasks({ projectId: 'project-a' }), []);
   assert.equal(await readPipelineLock(storage.operationLock), null);
   assert.equal(await readProjectExecutionLease(cacheDir), null);
+});
+
+test('registration route rejects through the generation guard before acquiring the mutation guard', async () => {
+  const events = [];
+  const request = { method: 'PUT' };
+  const blocked = Object.assign(new Error('当前普通出图尚未完全结束，不能注册或替换外部资产表'), {
+    code: 'EXTERNAL_ASSET_REGISTRATION_BLOCKED_BY_GENERATION'
+  });
+  await assert.rejects(
+    makeHandler()(request, {}, '/api/projects/project-a/asset-queue-registration', {
+      ensureReady: async () => undefined,
+      projectIndex: { resolveProject: async () => undefined },
+      builtinGenerationMutationAdmissions: {
+        async withExternalAssetRegistration() {
+          events.push('generation-rejected');
+          throw blocked;
+        }
+      },
+      taskRunner: {
+        async withExternalAssetRegistration() { events.push('mutation-admitted'); }
+      },
+      externalAssetRegistrationService: {
+        async registerWorkbook() { events.push('registered'); }
+      }
+    }),
+    (error) => error === blocked
+  );
+  assert.deepEqual(events, ['generation-rejected']);
+});
+
+test('project deletion nests the execution guard inside the generation serial admission', async () => {
+  const events = [];
+  const response = {};
+  const taskRunner = {
+    async withExternalAssetRegistration(_projectId, operation) { return operation(); },
+    async withProjectDeletion(projectId, operation) {
+      events.push(`deletion-admit:${projectId}`);
+      const result = await operation();
+      events.push(`deletion-release:${projectId}`);
+      return result;
+    }
+  };
+  const builtinGenerationSupervisor = {
+    async withExternalAssetRegistrationAdmission(_projectId, operation) { return operation(); },
+    async withProjectDeletionAdmission(projectId, operation) {
+      events.push(`generation-admit:${projectId}`);
+      const result = await operation();
+      events.push(`generation-release:${projectId}`);
+      return result;
+    }
+  };
+  await makeSystemHandler()(
+    { method: 'DELETE' },
+    response,
+    '/api/projects/project-a',
+    {
+      ensureReady: async () => undefined,
+      projectIndex: {
+        resolveProject: async () => ({
+          metadata: { storageMode: 'isolated-project', availability: 'available' }
+        })
+      },
+      builtinGenerationMutationAdmissions: createBuiltinGenerationMutationAdmissions({
+        builtinGenerationSupervisor,
+        taskRunner
+      }),
+      taskRunner,
+      softwareWorkspace: {
+        async deleteProject(projectId) {
+          events.push(`delete:${projectId}`);
+          return { projectId };
+        }
+      }
+    }
+  );
+  assert.equal(response.status, 200);
+  assert.deepEqual(response.body, {
+    ok: true,
+    data: { projectId: 'project-a', deleted: true }
+  });
+  assert.deepEqual(events, [
+    'generation-admit:project-a',
+    'deletion-admit:project-a',
+    'delete:project-a',
+    'deletion-release:project-a',
+    'generation-release:project-a'
+  ]);
+});
+
+test('project deletion rejection never acquires its deletion guard or touches the workspace', async () => {
+  const events = [];
+  const blocked = Object.assign(new Error('当前普通出图尚未完全结束，不能删除项目'), {
+    code: 'PROJECT_DELETE_BLOCKED_BY_GENERATION'
+  });
+  await assert.rejects(
+    makeSystemHandler()(
+      { method: 'DELETE' },
+      {},
+      '/api/projects/project-a',
+      {
+        ensureReady: async () => undefined,
+        projectIndex: {
+          resolveProject: async () => ({
+            metadata: { storageMode: 'isolated-project', availability: 'available' }
+          })
+        },
+        builtinGenerationMutationAdmissions: {
+          async withProjectDeletion() {
+            events.push('generation-rejected');
+            throw blocked;
+          }
+        },
+        taskRunner: {
+          async withProjectDeletion() { events.push('deletion-admitted'); }
+        },
+        softwareWorkspace: {
+          async deleteProject() { events.push('deleted'); }
+        }
+      }
+    ),
+    (error) => error === blocked
+  );
+  assert.deepEqual(events, ['generation-rejected']);
 });
 
 test('task route rejects upstream actions before acquiring a lease or starting a task', async () => {

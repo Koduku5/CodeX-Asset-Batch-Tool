@@ -1,14 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
 import { createBuiltinGenerationSupervisor } from '../src/server/builtin-generation-supervisor.mjs';
 import {
   createBuiltinGenerationRun,
+  updateBuiltinGenerationRun,
   validateBuiltinGenerationRun
 } from '../src/server/builtin-generation/supervisor-state.mjs';
+import { createQuarantinedResult } from '../src/server/builtin-generation/quarantined-result-contract.mjs';
 import {
   createClassificationTaskCoordinator
 } from '../src/server/builtin-generation/classification-task-coordinator.mjs';
@@ -276,6 +278,19 @@ const fixture = async ({
     tasks,
     advance(milliseconds) { clock = new Date(clock.getTime() + milliseconds); },
     setHandoff(value) { currentHandoff = structuredClone(value); },
+    async setPersistedRun(changes) {
+      const statePath = join(
+        root,
+        '.ka',
+        'state',
+        'prompt-studio',
+        'builtin-generation-run.v1.json'
+      );
+      const current = JSON.parse(await readFile(statePath, 'utf8'));
+      const updated = updateBuiltinGenerationRun(current, changes, new Date(clock).toISOString());
+      await writeFile(statePath, `${JSON.stringify(updated, null, 2)}\n`, 'utf8');
+      return updated;
+    },
     stats: () => ({
       invalidations, pauses, cancels, discards, resumes, recoveries, classificationReuses,
       executionReleases, sealedRebuilds, frozenRebuilds, activatedRebuilds, lastSealedRunId
@@ -1070,6 +1085,150 @@ test('project integrity blocking rejects new Gallery creation without running th
     f.supervisor.withGalleryCreationAdmission('project-a', async () => { ran = true; }),
     (error) => error?.code === 'PROJECT_INTEGRITY_BLOCKED'
   );
+  assert.equal(ran, false);
+});
+
+test('destructive project operations share the generation serial and cannot race a new run', async (t) => {
+  const f = await fixture();
+  t.after(() => rm(f.root, { recursive: true, force: true }));
+  const events = [];
+  let enterRegistration;
+  let releaseRegistration;
+  const entered = new Promise((resolve) => { enterRegistration = resolve; });
+  const release = new Promise((resolve) => { releaseRegistration = resolve; });
+  const registration = f.supervisor.withExternalAssetRegistrationAdmission(
+    'project-a',
+    async () => {
+      events.push('registration-start');
+      enterRegistration();
+      await release;
+      events.push('registration-end');
+      return 'registered';
+    }
+  );
+  await entered;
+  const starting = f.supervisor.start({
+    projectId: 'project-a',
+    mode: 'reuse-or-build',
+    expectedPresetConfirmedAt: f.preset.confirmedAt
+  }).then((status) => {
+    events.push(`run:${status.phase}`);
+    return status;
+  });
+  await Promise.resolve();
+  assert.deepEqual(events, ['registration-start']);
+  releaseRegistration();
+  assert.equal(await registration, 'registered');
+  assert.equal((await starting).phase, 'classifying');
+  assert.deepEqual(events, ['registration-start', 'registration-end', 'run:classifying']);
+
+  await assert.rejects(
+    f.supervisor.withProjectDeletionAdmission('project-a', async () => 'deleted'),
+    (error) => error?.code === 'PROJECT_DELETE_BLOCKED_BY_GENERATION'
+      && /尚未完全结束/u.test(error.message)
+  );
+});
+
+test('destructive project operations reject every unsettled generation phase with stable codes', async (t) => {
+  const f = await fixture();
+  t.after(() => rm(f.root, { recursive: true, force: true }));
+  await f.supervisor.start({
+    projectId: 'project-a',
+    mode: 'reuse-or-build',
+    expectedPresetConfirmedAt: f.preset.confirmedAt
+  });
+
+  const unsettledPhases = [
+    'generating',
+    'pausing',
+    'paused',
+    'cancelling',
+    'cancelling_rebuild'
+  ];
+  for (const phase of unsettledPhases) {
+    await f.setPersistedRun({ phase });
+    let ran = false;
+    await assert.rejects(
+      f.supervisor.withExternalAssetRegistrationAdmission('project-a', async () => { ran = true; }),
+      (error) => error?.code === 'EXTERNAL_ASSET_REGISTRATION_BLOCKED_BY_GENERATION'
+        && /不能注册或替换外部资产表/u.test(error.message),
+      phase
+    );
+    await assert.rejects(
+      f.supervisor.withProjectDeletionAdmission('project-a', async () => { ran = true; }),
+      (error) => error?.code === 'PROJECT_DELETE_BLOCKED_BY_GENERATION'
+        && /不能删除项目/u.test(error.message),
+      phase
+    );
+    assert.equal(ran, false, phase);
+  }
+});
+
+test('unresolved quarantine blocks destructive operations until the terminal run is fully clear', async (t) => {
+  const f = await fixture();
+  t.after(() => rm(f.root, { recursive: true, force: true }));
+  await f.supervisor.start({
+    projectId: 'project-a',
+    mode: 'reuse-or-build',
+    expectedPresetConfirmedAt: f.preset.confirmedAt
+  });
+  const blocked = createQuarantinedResult({
+    claimId: 'claim-a',
+    executionId: 'execution-a',
+    lane: 'generation',
+    assetKey: '角色:CHR-001',
+    reasonCode: 'CLAIM_ID_MISMATCH',
+    message: 'claim identity mismatch',
+    createdAt: '2026-08-20T08:00:00.000Z'
+  });
+  await f.setPersistedRun({
+    phase: 'completed_with_blocked',
+    quarantinedResults: [blocked],
+    blockedCount: 1
+  });
+  let ran = false;
+  for (const admit of [
+    f.supervisor.withExternalAssetRegistrationAdmission,
+    f.supervisor.withProjectDeletionAdmission
+  ]) {
+    await assert.rejects(
+      admit('project-a', async () => { ran = true; }),
+      (error) => error?.code === 'QUARANTINED_RESULTS_UNRESOLVED'
+        && /未处理的隔离结果/u.test(error.message)
+    );
+  }
+  assert.equal(ran, false);
+
+  await f.setPersistedRun({ quarantinedResults: [], blockedCount: 0 });
+  assert.equal(await f.supervisor.withExternalAssetRegistrationAdmission(
+    'project-a',
+    async () => 'registered'
+  ), 'registered');
+  assert.equal(await f.supervisor.withProjectDeletionAdmission(
+    'project-a',
+    async () => 'deleted'
+  ), 'deleted');
+});
+
+test('project integrity conflict blocks registration and deletion before either mutation runs', async (t) => {
+  const f = await fixture();
+  t.after(() => rm(f.root, { recursive: true, force: true }));
+  await f.supervisor.start({
+    projectId: 'project-a',
+    mode: 'reuse-or-build',
+    expectedPresetConfirmedAt: f.preset.confirmedAt
+  });
+  await f.setPersistedRun({ phase: 'completed', projectIntegrityBlocked: true });
+  let ran = false;
+  for (const admit of [
+    f.supervisor.withExternalAssetRegistrationAdmission,
+    f.supervisor.withProjectDeletionAdmission
+  ]) {
+    await assert.rejects(
+      admit('project-a', async () => { ran = true; }),
+      (error) => error?.code === 'PROJECT_INTEGRITY_BLOCKED'
+    );
+  }
   assert.equal(ran, false);
 });
 

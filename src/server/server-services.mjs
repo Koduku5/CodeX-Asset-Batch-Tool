@@ -76,6 +76,34 @@ const requireManagedCodexWorkspaceContract = (service) => {
   return service;
 };
 
+export const createBuiltinGenerationMutationAdmissions = ({
+  builtinGenerationSupervisor,
+  taskRunner
+}) => {
+  if (!builtinGenerationSupervisor
+    || typeof builtinGenerationSupervisor.withExternalAssetRegistrationAdmission !== 'function'
+    || typeof builtinGenerationSupervisor.withProjectDeletionAdmission !== 'function'
+    || !taskRunner
+    || typeof taskRunner.withExternalAssetRegistration !== 'function'
+    || typeof taskRunner.withProjectDeletion !== 'function') {
+    throw new TypeError('builtin generation mutation admission dependencies are required');
+  }
+  return Object.freeze({
+    withExternalAssetRegistration: (projectId, operation) => (
+      builtinGenerationSupervisor.withExternalAssetRegistrationAdmission(
+        projectId,
+        () => taskRunner.withExternalAssetRegistration(projectId, operation)
+      )
+    ),
+    withProjectDeletion: (projectId, operation) => (
+      builtinGenerationSupervisor.withProjectDeletionAdmission(
+        projectId,
+        () => taskRunner.withProjectDeletion(projectId, operation)
+      )
+    )
+  });
+};
+
 const resolveExistingCacheDirectory = async (projectRoot, declaredCacheDir, offset) => {
   let cursor = projectRoot;
   for (const segment of offset.split(sep)) {
@@ -332,6 +360,9 @@ export const createServerServices = (options = {}) => {
     acquirePipelineTask: projectExecutionCoordinator.acquirePipelineTask,
     releaseProjectExecution: projectExecutionCoordinator.release
   }) : null;
+  const builtinGenerationMutationAdmissions = softwareWorkspace
+    ? createBuiltinGenerationMutationAdmissions({ builtinGenerationSupervisor, taskRunner })
+    : null;
   const galleryService = softwareWorkspace ? createGalleryService({
     resolveProjectRoot,
     migrateProjectLayout: assertCurrentProjectLayoutV4
@@ -425,6 +456,7 @@ export const createServerServices = (options = {}) => {
     promptRegistryService,
     imagegenHandoffService,
     builtinGenerationSupervisor,
+    builtinGenerationMutationAdmissions,
     galleryService,
     galleryImportService,
     galleryRevisionSupervisor,

@@ -21,6 +21,7 @@ export const createSystemApiRouteHandler = (context) => {
     requireEmptyBody,
     requireMethod,
     sendJson,
+    serviceHttpError,
     workspaceHttpError
   } = context;
 
@@ -152,14 +153,23 @@ export const createSystemApiRouteHandler = (context) => {
       return;
     }
     await requireEmptyBody(request);
+    if (!services.builtinGenerationMutationAdmissions?.withProjectDeletion) {
+      throw new HttpError(
+        503,
+        'BUILTIN_GENERATION_SUPERVISOR_UNAVAILABLE',
+        '普通出图安全协调器尚未启用'
+      );
+    }
     let deleted;
     try {
-      deleted = await services.taskRunner.withProjectDeletion(
+      deleted = await services.builtinGenerationMutationAdmissions.withProjectDeletion(
         projectId,
         () => services.softwareWorkspace.deleteProject(projectId)
       );
     } catch (error) {
       if (error instanceof PipelineTaskRunnerError) throw error;
+      const converted = serviceHttpError(error);
+      if (converted !== error) throw converted;
       throw workspaceHttpError(error);
     }
     sendJson(response, 200, {

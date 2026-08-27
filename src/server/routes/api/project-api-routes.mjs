@@ -43,6 +43,9 @@ export const createProjectApiRouteHandler = (context) => {
       if (!services.taskRunner?.withExternalAssetRegistration) {
         throw new HttpError(503, 'PROJECT_EXECUTION_UNAVAILABLE', '项目执行协调器尚未启用');
       }
+      if (!services.builtinGenerationMutationAdmissions?.withExternalAssetRegistration) {
+        throw new HttpError(503, 'BUILTIN_GENERATION_SUPERVISOR_UNAVAILABLE', '普通出图安全协调器尚未启用');
+      }
       requireMethod(request, 'PUT');
       validateExternalAssetWorkbookUploadLength(request);
       const projectId = externalAssetRegistrationMatch[1];
@@ -50,7 +53,7 @@ export const createProjectApiRouteHandler = (context) => {
       await services.projectIndex.resolveProject(projectId);
       let result;
       try {
-        result = await services.taskRunner.withExternalAssetRegistration(
+        result = await services.builtinGenerationMutationAdmissions.withExternalAssetRegistration(
           projectId,
           () => services.externalAssetRegistrationService.registerWorkbook({
             projectId,
