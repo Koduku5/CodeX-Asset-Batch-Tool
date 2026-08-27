@@ -70,6 +70,7 @@ export default function App() {
     projectButtonRefs,
     projects,
     projectsLoading,
+    readProjectSelectionIntent,
     refreshActiveProjectState,
     refreshProjects,
     renameCurrentProject,
@@ -197,6 +198,7 @@ export default function App() {
     validationErrors: externalAssetWorkbookValidationErrors,
   } = useWorkbenchStageCardActions({
     activeProjectId,
+    readProjectSelectionIntent,
     notify,
     projectBusy,
     refreshProject: refreshActiveProjectState,

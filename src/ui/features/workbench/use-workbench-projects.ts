@@ -124,6 +124,8 @@ export function useWorkbenchProjects({ drawerOpen, notify, setBusyAction }: Work
     setSnapshotProjectId(null)
   }, [desktopHost, notify])
 
+  const readProjectSelectionIntent = React.useCallback(() => selectionIntent.current, [])
+
   const focusProjectFromKey = React.useCallback((event: React.KeyboardEvent<HTMLButtonElement>, index: number) => {
     const lastIndex = projects.length - 1
     const nextIndex = event.key === "ArrowRight" || event.key === "ArrowDown"
@@ -327,6 +329,7 @@ export function useWorkbenchProjects({ drawerOpen, notify, setBusyAction }: Work
     projectButtonRefs,
     projects,
     projectsLoading,
+    readProjectSelectionIntent,
     refreshActiveProjectState,
     refreshProjects,
     renameCurrentProject,

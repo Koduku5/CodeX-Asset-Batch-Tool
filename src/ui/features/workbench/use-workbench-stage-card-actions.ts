@@ -6,6 +6,7 @@ import type { JsonRecord, ToastState } from "@/features/workbench/workbench-type
 
 export function useWorkbenchStageCardActions({
   activeProjectId,
+  readProjectSelectionIntent,
   notify,
   projectBusy,
   refreshProject,
@@ -14,6 +15,7 @@ export function useWorkbenchStageCardActions({
   openGenerationDock,
 }: {
   activeProjectId: string | null
+  readProjectSelectionIntent: () => number
   notify: (message: string, tone?: ToastState["tone"]) => void
   projectBusy: boolean
   refreshProject: () => Promise<void>
@@ -28,6 +30,7 @@ export function useWorkbenchStageCardActions({
     validationErrors,
   } = useExternalAssetWorkbookRegistration({
     activeProjectId,
+    readProjectSelectionIntent,
     notify,
     projectBusy,
     refreshProject,

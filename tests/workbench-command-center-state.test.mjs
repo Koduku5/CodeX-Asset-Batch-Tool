@@ -250,6 +250,8 @@ test('disabled upstream UI has no adapter path and workbook registration uses th
   assert.match(app, /!upstreamPipelineActionIsDisabled\(startTaskAction\)/u);
   assert.doesNotMatch(projects, /uploadScreenplay|deleteProject\(\{ projectId: created/u);
 
-  assert.match(workbookRegistration, /executeExternalAssetWorkbookRegistration\(\{[\s\S]*registerWorkbook:[\s\S]*refreshProject,[\s\S]*onRegistered,[\s\S]*isProjectCurrent:/u);
+  assert.match(workbookRegistration, /createExternalAssetRegistrationTargetGuard\(\{[\s\S]*readSelectionIntent: readProjectSelectionIntent/u);
+  assert.match(workbookRegistration, /executeExternalAssetWorkbookRegistration\(\{[\s\S]*registerWorkbook:[\s\S]*refreshProject,[\s\S]*onRegistered,[\s\S]*isProjectCurrent: registrationTargetIsCurrent/u);
+  assert.match(projects, /const intent = \+\+selectionIntent\.current[\s\S]*readProjectSelectionIntent[\s\S]*selectionIntent\.current/u);
   assert.match(stageActions, /onRegistered: openGenerationDock/u);
 });

@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { executeExternalAssetWorkbookRegistration } from '../src/ui/features/workbench/external-asset-workbook-registration-operation.mjs';
+import {
+  createExternalAssetRegistrationTargetGuard,
+  executeExternalAssetWorkbookRegistration,
+} from '../src/ui/features/workbench/external-asset-workbook-registration-operation.mjs';
 
 const deferred = () => {
   let resolve;
@@ -106,6 +109,38 @@ test('external workbook registration does not refresh or open configuration afte
   });
 
   projectIsCurrent = false;
+  registration.resolve(expected);
+
+  assert.deepEqual(await operation, { result: expected, configurationOpened: false });
+  assert.deepEqual(calls, ['register']);
+});
+
+test('external workbook registration is fenced as soon as a new selection intent starts', async () => {
+  const calls = [];
+  const registration = deferred();
+  let activeProjectId = 'project-a';
+  let selectionIntent = 7;
+  const expected = { registration: { assetCount: 415 } };
+  const registrationTargetIsCurrent = createExternalAssetRegistrationTargetGuard({
+    projectId: activeProjectId,
+    selectionIntent,
+    readActiveProjectId: () => activeProjectId,
+    readSelectionIntent: () => selectionIntent,
+  });
+
+  const operation = executeExternalAssetWorkbookRegistration({
+    registerWorkbook: () => {
+      calls.push('register');
+      return registration.promise;
+    },
+    refreshProject: async () => calls.push('refresh'),
+    onRegistered: () => calls.push('open-configuration'),
+    isProjectCurrent: registrationTargetIsCurrent,
+  });
+
+  // The desktop selection RPC has started, but React still renders project A.
+  selectionIntent += 1;
+  assert.equal(activeProjectId, 'project-a');
   registration.resolve(expected);
 
   assert.deepEqual(await operation, { result: expected, configurationOpened: false });
