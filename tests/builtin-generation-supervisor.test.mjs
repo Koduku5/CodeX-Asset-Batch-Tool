@@ -935,9 +935,18 @@ test('cancellation waits for a closing project lease and then discards the queue
     mode: 'reuse-or-build',
     expectedPresetConfirmedAt: f.preset.confirmedAt
   });
+  assert.equal(await f.supervisor.withGalleryCreationAdmission(
+    'project-a',
+    async () => 'admitted-before-drain'
+  ), 'admitted-before-drain');
 
   let status = await f.supervisor.cancel({ projectId: 'project-a' });
   assert.equal(status.phase, 'cancelling');
+  await assert.rejects(
+    f.supervisor.withGalleryCreationAdmission('project-a', async () => 'must-not-run'),
+    (error) => error?.code === 'GALLERY_CREATION_DURING_SAFE_DRAIN'
+      && /正在安全收尾/u.test(error.message)
+  );
   status = await f.supervisor.getStatus({ projectId: 'project-a' });
   assert.equal(status.phase, 'cancelling');
   assert.equal(status.retry.attempt, 0);
@@ -1013,6 +1022,10 @@ test('continue is forbidden while pausing and becomes available only after activ
     expectedPresetConfirmedAt: f.preset.confirmedAt
   });
   assert.equal((await f.supervisor.pause({ projectId: 'project-a' })).phase, 'pausing');
+  assert.equal(await f.supervisor.withGalleryCreationAdmission(
+    'project-a',
+    async () => 'admitted-while-pausing'
+  ), 'admitted-while-pausing');
 
   await assert.rejects(
     f.supervisor.continueRun({ projectId: 'project-a' }),
@@ -1028,6 +1041,36 @@ test('continue is forbidden while pausing and becomes available only after activ
   assert.equal(status.desiredState, 'running');
   assert.equal(f.stats().cancels, 0);
   assert.equal(f.stats().resumes, 1);
+});
+
+test('project integrity blocking rejects new Gallery creation without running the operation', async (t) => {
+  const f = await fixture({
+    initialHandoff: handoff('active', 'BUILTIN_ACTIVE', {
+      activeBackend: 'builtin', counts: counts({ pending: 1, active: 1 })
+    }),
+    recoverCurrentResult: {
+      projectId: 'project-a',
+      recoveryBlocked: true,
+      projectIntegrityBlocked: true,
+      detected: 1,
+      recovered: 0,
+      blocked: 1,
+      message: '正式输出存在不同哈希'
+    }
+  });
+  t.after(() => rm(f.root, { recursive: true, force: true }));
+  await f.supervisor.start({
+    projectId: 'project-a', mode: 'reuse-or-build',
+    expectedPresetConfirmedAt: f.preset.confirmedAt
+  });
+  const status = await f.supervisor.cancel({ projectId: 'project-a' });
+  assert.equal(status.projectIntegrityBlocked, true);
+  let ran = false;
+  await assert.rejects(
+    f.supervisor.withGalleryCreationAdmission('project-a', async () => { ran = true; }),
+    (error) => error?.code === 'PROJECT_INTEGRITY_BLOCKED'
+  );
+  assert.equal(ran, false);
 });
 
 test('legacy ready queues wait for explicit continue and manual pause survives reconciliation', async (t) => {

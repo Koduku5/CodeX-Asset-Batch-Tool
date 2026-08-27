@@ -109,6 +109,7 @@ const makeService = ({
   }),
   settlePreparation = async () => {},
   retryPreparations = async () => ({ items: [] }),
+  withCreationAdmission = async (_projectId, operation) => operation(),
   events = []
 } = {}) => createGalleryRevisionService({
   galleryService: {
@@ -138,7 +139,8 @@ const makeService = ({
   makeBatchId: () => BATCH_ID,
   preparePromptRedraw,
   settlePreparation,
-  retryPreparations
+  retryPreparations,
+  withCreationAdmission
 });
 
 test('failed Prompt redraw preparation can be reset and scheduled without recreating the batch', async () => {
@@ -176,6 +178,40 @@ test('failed Prompt redraw preparation can be reset and scheduled without recrea
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(events.filter(([kind]) => ['retry', 'prepare', 'settle'].includes(kind)), [
     ['retry', BATCH_ID], ['prepare', CHILD_A], ['settle', CHILD_A, true]
+  ]);
+});
+
+test('safe-drain admission rejects new revision and derivation batches before project reads or writes', async () => {
+  const events = [];
+  const blocked = Object.assign(
+    new Error('当前普通出图正在安全收尾，请在收尾完成后重试。'),
+    { code: 'GALLERY_CREATION_DURING_SAFE_DRAIN' }
+  );
+  const service = makeService({
+    events,
+    withCreationAdmission: async (projectId) => {
+      events.push(['admission', projectId]);
+      throw blocked;
+    },
+    enqueueBatch: async () => {
+      events.push(['enqueue']);
+      throw new Error('must not enqueue');
+    }
+  });
+
+  await assert.rejects(service.createBatch({
+    projectId: PROJECT_ID,
+    imageIds: [PARENT_A],
+    instruction: 'keep the pose'
+  }), (error) => error === blocked);
+  await assert.rejects(service.createDerivation({
+    projectId: PROJECT_ID,
+    imageIds: [PARENT_A],
+    presetId: 'character-turnaround'
+  }), (error) => error === blocked);
+  assert.deepEqual(events, [
+    ['admission', PROJECT_ID],
+    ['admission', PROJECT_ID]
   ]);
 });
 

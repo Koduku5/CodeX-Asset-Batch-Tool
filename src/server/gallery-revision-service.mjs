@@ -49,6 +49,7 @@ export function createGalleryRevisionService({
   },
   settlePreparation = settlePromptRedrawPreparation,
   retryPreparations = retryFailedPromptRedrawPreparations,
+  withCreationAdmission = async (_projectId, operation) => operation(),
   galleryConcurrency = 3,
   getGalleryConcurrency = async () => galleryConcurrency
 } = {}) {
@@ -73,7 +74,10 @@ export function createGalleryRevisionService({
     || !Number.isInteger(galleryConcurrency) || galleryConcurrency < 1 || galleryConcurrency > 4) {
     throw new TypeError('Prompt 重绘准备依赖或图库并发设置无效');
   }
-  if (typeof getGalleryConcurrency !== 'function') throw new TypeError('getGalleryConcurrency must be a function');
+  if (typeof getGalleryConcurrency !== 'function'
+    || typeof withCreationAdmission !== 'function') {
+    throw new TypeError('Gallery concurrency and creation admission must be functions');
+  }
   if (supervisor && (
     typeof supervisor.listBatches !== 'function'
     || typeof supervisor.getBatch !== 'function'
@@ -209,7 +213,7 @@ export function createGalleryRevisionService({
     return { id, selectedImageIds, project, sources };
   };
 
-  const createBatch = async ({ projectId, imageIds, instruction, mode, referenceIds } = {}) => {
+  const createBatchUnadmitted = async ({ projectId, imageIds, instruction, mode, referenceIds } = {}) => {
     const revisionInstruction = requireInstruction(instruction);
     const revisionMode = requireRevisionMode(mode);
     const selectedReferenceIds = requireReferenceIds(referenceIds, revisionMode);
@@ -324,6 +328,11 @@ export function createGalleryRevisionService({
     };
   };
 
+  const createBatch = (request = {}) => {
+    const projectId = requireProjectId(request.projectId);
+    return withCreationAdmission(projectId, () => createBatchUnadmitted(request));
+  };
+
   const derivations = createGalleryDerivationOperations({
     assertProjectId: requireProjectId,
     resolveSelection,
@@ -332,6 +341,10 @@ export function createGalleryRevisionService({
     makeBatchId,
     fail
   });
+  const createDerivation = (request = {}) => {
+    const projectId = requireProjectId(request.projectId);
+    return withCreationAdmission(projectId, () => derivations.createDerivation(request));
+  };
 
   const getBatchStatus = async ({ projectId, batchId } = {}) => {
     const id = requireProjectId(projectId);
@@ -439,7 +452,7 @@ export function createGalleryRevisionService({
 
   return Object.freeze({
     createBatch,
-    createDerivation: derivations.createDerivation,
+    createDerivation,
     listDerivationPresets: derivations.listDerivationPresets,
     getBatchStatus,
     listBatchStatuses,

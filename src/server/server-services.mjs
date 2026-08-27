@@ -378,6 +378,7 @@ export const createServerServices = (options = {}) => {
     materializeProjectRuntime,
     supervisor: galleryRevisionSupervisor,
     preparePromptRedraw: createGalleryPromptRedrawPreparer(),
+    withCreationAdmission: builtinGenerationSupervisor.withGalleryCreationAdmission,
     galleryConcurrency: options.galleryConcurrency ?? 3,
     getGalleryConcurrency: galleryImagegenPoolConfigStore.getConfiguredConcurrency
   }) : null;
