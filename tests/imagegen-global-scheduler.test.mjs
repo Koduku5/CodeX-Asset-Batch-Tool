@@ -5,6 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 
 import {
+  createTurnWithoutImageEvidence,
   ImagegenGlobalSchedulerError,
   openImagegenGlobalScheduler
 } from '../src/server/imagegen-global-scheduler.mjs';
@@ -55,6 +56,29 @@ const bindGrant = async (scheduler, grant, suffix = grant.identity.claimId) => (
       turnId: `turn-${suffix}`,
       itemId: `item-${suffix}`
     }
+  })
+);
+
+const bindTurnGrant = async (scheduler, grant, suffix = grant.identity.claimId) => (
+  scheduler.bindTurnIdentity({
+    reservationToken: grant.reservationToken,
+    admissionIdentity: grant.identity,
+    turnIdentity: {
+      threadId: `thread-${suffix}`,
+      turnId: `turn-${suffix}`
+    }
+  })
+);
+
+const noImageEvidence = (turnBoundIdentity, suffix = turnBoundIdentity.claimId) => (
+  createTurnWithoutImageEvidence({
+    evidenceId: `evidence-${suffix}`,
+    source: 'app_server_turn_read',
+    runtimeGeneration: turnBoundIdentity.runtimeGeneration,
+    threadId: turnBoundIdentity.threadId,
+    turnId: turnBoundIdentity.turnId,
+    terminalStatus: 'completed',
+    verifiedAt: '2026-08-28T00:01:00.000Z'
   })
 );
 
@@ -618,6 +642,389 @@ test('a definitively unstarted reservation aborts idempotently and cannot strand
     { code: 'IMAGEGEN_RESERVATION_TOKEN_INVALID' }
   );
   assert.equal((await reopened.inspect()).reservations.length, 0);
+});
+
+test('invocation identity advances admission to turn to image without fabricating an item', async (context) => {
+  const { applicationStateRoot, scheduler } = await createFixture(context);
+  const claim = identity({ projectId: 'phase-project', index: 1 });
+  await assert.rejects(
+    scheduler.enqueue({ ...claim, threadId: 'partial-thread' }),
+    /advance monotonically/u
+  );
+  await scheduler.enqueue(claim);
+  const grant = (await scheduler.dispatch({ runtimeGeneration: RUNTIME_A })).grants[0];
+  const turnBound = await bindTurnGrant(scheduler, grant, 'phase-1');
+
+  assert.equal(turnBound.status, 'turn_bound');
+  assert.equal(turnBound.reservation.identity.threadId, 'thread-phase-1');
+  assert.equal(turnBound.reservation.identity.turnId, 'turn-phase-1');
+  assert.equal(turnBound.reservation.identity.itemId, null);
+  assert.equal((await scheduler.inspect()).reservations[0].identity.itemId, null);
+
+  const reopened = await openImagegenGlobalScheduler({
+    applicationStateRoot,
+    accountIdentityHash: ACCOUNT_A,
+    initialRuntimeGeneration: RUNTIME_A,
+    now: createClock(),
+    createReservationToken: createTokenFactory('phase-reopened')
+  });
+  assert.equal((await bindTurnGrant(reopened, grant, 'phase-1')).status, 'already_turn_bound');
+  await assert.rejects(
+    reopened.abortUnboundReservation({
+      reservationToken: grant.reservationToken,
+      admissionIdentity: grant.identity,
+      reasonCode: 'must_not_abort_started_turn'
+    }),
+    { code: 'IMAGEGEN_INVOCATION_IDENTITY_ALREADY_BOUND' }
+  );
+  assert.throws(
+    () => reopened.release({
+      reservationToken: grant.reservationToken,
+      identity: turnBound.reservation.identity
+    }),
+    /must bind threadId, turnId and itemId/u
+  );
+  await assert.rejects(
+    reopened.release({
+      reservationToken: grant.reservationToken,
+      identity: { ...turnBound.reservation.identity, itemId: 'fabricated-release-item' }
+    }),
+    { code: 'IMAGEGEN_RESERVATION_IDENTITY_MISMATCH' }
+  );
+
+  const imageBound = await reopened.bindImageIdentity({
+    reservationToken: grant.reservationToken,
+    turnBoundIdentity: turnBound.reservation.identity,
+    itemIdentity: { itemId: 'actual-image-item-phase-1' }
+  });
+  assert.equal(imageBound.status, 'image_bound');
+  assert.equal(imageBound.reservation.identity.itemId, 'actual-image-item-phase-1');
+  assert.notEqual(imageBound.reservation.identity.itemId, imageBound.reservation.identity.turnId);
+  assert.equal((await reopened.bindImageIdentity({
+    reservationToken: grant.reservationToken,
+    turnBoundIdentity: turnBound.reservation.identity,
+    itemIdentity: { itemId: 'actual-image-item-phase-1' }
+  })).status, 'already_image_bound');
+  await assert.rejects(
+    reopened.bindImageIdentity({
+      reservationToken: grant.reservationToken,
+      turnBoundIdentity: turnBound.reservation.identity,
+      itemIdentity: { itemId: 'different-image-item' }
+    }),
+    { code: 'IMAGEGEN_INVOCATION_IDENTITY_ALREADY_BOUND' }
+  );
+  assert.equal((await reopened.release({
+    reservationToken: grant.reservationToken,
+    identity: imageBound.reservation.identity
+  })).status, 'released');
+});
+
+test('turn identity is exclusive and each closure path enforces its exact identity phase', async (context) => {
+  const { scheduler } = await createFixture(context);
+  const claims = [1, 2, 3].map((index) => identity({ projectId: 'phase-fences', index }));
+  await enqueueAll(scheduler, claims);
+  const grants = (await scheduler.dispatch({ runtimeGeneration: RUNTIME_A })).grants;
+  const sharedTurn = { threadId: 'shared-thread', turnId: 'shared-turn' };
+  const firstTurn = await scheduler.bindTurnIdentity({
+    reservationToken: grants[0].reservationToken,
+    admissionIdentity: grants[0].identity,
+    turnIdentity: sharedTurn
+  });
+  await assert.rejects(
+    scheduler.bindTurnIdentity({
+      reservationToken: grants[1].reservationToken,
+      admissionIdentity: grants[1].identity,
+      turnIdentity: sharedTurn
+    }),
+    { code: 'IMAGEGEN_TURN_IDENTITY_CONFLICT' }
+  );
+  await assert.rejects(
+    scheduler.abortUnboundReservation({
+      reservationToken: grants[0].reservationToken,
+      admissionIdentity: grants[0].identity,
+      reasonCode: 'turn_is_not_unstarted'
+    }),
+    { code: 'IMAGEGEN_INVOCATION_IDENTITY_ALREADY_BOUND' }
+  );
+
+  const fabricatedTurnBound = {
+    ...grants[2].identity,
+    threadId: 'not-yet-bound-thread',
+    turnId: 'not-yet-bound-turn',
+    itemId: null
+  };
+  await assert.rejects(
+    scheduler.closeTurnWithoutImage({
+      reservationToken: grants[2].reservationToken,
+      turnBoundIdentity: fabricatedTurnBound,
+      evidence: noImageEvidence(fabricatedTurnBound, 'unstarted')
+    }),
+    { code: 'IMAGEGEN_TURN_IDENTITY_NOT_BOUND' }
+  );
+
+  const imageBound = await scheduler.bindImageIdentity({
+    reservationToken: grants[0].reservationToken,
+    turnBoundIdentity: firstTurn.reservation.identity,
+    itemIdentity: { itemId: 'observed-image-item' }
+  });
+  await assert.rejects(
+    scheduler.closeTurnWithoutImage({
+      reservationToken: grants[0].reservationToken,
+      turnBoundIdentity: firstTurn.reservation.identity,
+      evidence: noImageEvidence(firstTurn.reservation.identity, 'image-observed')
+    }),
+    { code: 'IMAGEGEN_IMAGE_IDENTITY_ALREADY_BOUND' }
+  );
+  assert.equal((await scheduler.release({
+    reservationToken: grants[0].reservationToken,
+    identity: imageBound.reservation.identity
+  })).status, 'released');
+});
+
+test('strict no-image evidence closes a turn durably and replays only with the same evidence', async (context) => {
+  const { applicationStateRoot, scheduler } = await createFixture(context);
+  const claim = identity({ projectId: 'no-image-project', index: 1 });
+  await scheduler.enqueue(claim);
+  const grant = (await scheduler.dispatch({ runtimeGeneration: RUNTIME_A })).grants[0];
+  const turnBound = (await bindTurnGrant(scheduler, grant, 'no-image-1')).reservation;
+  const evidence = noImageEvidence(turnBound.identity, 'no-image-1');
+
+  assert.throws(
+    () => scheduler.closeTurnWithoutImage({
+      reservationToken: grant.reservationToken,
+      turnBoundIdentity: turnBound.identity,
+      evidence: { ...evidence, imageItemObserved: true }
+    }),
+    /imageItemObserved=false/u
+  );
+  assert.throws(
+    () => createTurnWithoutImageEvidence({
+      evidenceId: 'evidence-non-terminal',
+      source: 'app_server_turn_read',
+      runtimeGeneration: RUNTIME_A,
+      threadId: turnBound.identity.threadId,
+      turnId: turnBound.identity.turnId,
+      terminalStatus: 'running',
+      verifiedAt: '2026-08-28T00:01:00.000Z'
+    }),
+    /terminal turn status/u
+  );
+  const wrongTurnEvidence = createTurnWithoutImageEvidence({
+    evidenceId: 'evidence-wrong-turn',
+    source: 'app_server_reconciliation',
+    runtimeGeneration: RUNTIME_A,
+    threadId: turnBound.identity.threadId,
+    turnId: 'different-turn',
+    terminalStatus: 'failed',
+    verifiedAt: '2026-08-28T00:01:01.000Z'
+  });
+  assert.throws(
+    () => scheduler.closeTurnWithoutImage({
+      reservationToken: grant.reservationToken,
+      turnBoundIdentity: turnBound.identity,
+      evidence: wrongTurnEvidence
+    }),
+    /does not match the turn-bound identity/u
+  );
+
+  const closed = await scheduler.closeTurnWithoutImage({
+    reservationToken: grant.reservationToken,
+    turnBoundIdentity: turnBound.identity,
+    evidence
+  });
+  assert.equal(closed.status, 'closed_without_image');
+  assert.equal(closed.closure.closureType, 'turn_terminated_without_image');
+  assert.deepEqual(closed.closure.evidence, evidence);
+  const state = await scheduler.inspect();
+  assert.equal(state.reservations.length, 0);
+  assert.equal(state.turnClosedReservations.length, 1);
+  assert.equal(state.turnClosedReservations[0].identity.itemId, null);
+
+  const reopened = await openImagegenGlobalScheduler({
+    applicationStateRoot,
+    accountIdentityHash: ACCOUNT_A,
+    initialRuntimeGeneration: RUNTIME_A,
+    now: createClock(),
+    createReservationToken: () => grant.reservationToken
+  });
+  assert.equal((await reopened.closeTurnWithoutImage({
+    reservationToken: grant.reservationToken,
+    turnBoundIdentity: turnBound.identity,
+    evidence
+  })).status, 'already_closed_without_image');
+  const differentEvidence = createTurnWithoutImageEvidence({
+    evidenceId: 'evidence-no-image-replay-conflict',
+    source: 'app_server_turn_read',
+    runtimeGeneration: RUNTIME_A,
+    threadId: turnBound.identity.threadId,
+    turnId: turnBound.identity.turnId,
+    terminalStatus: 'completed',
+    verifiedAt: '2026-08-28T00:01:02.000Z'
+  });
+  await assert.rejects(
+    reopened.closeTurnWithoutImage({
+      reservationToken: grant.reservationToken,
+      turnBoundIdentity: turnBound.identity,
+      evidence: differentEvidence
+    }),
+    { code: 'IMAGEGEN_TURN_CLOSURE_CONFLICT' }
+  );
+  await assert.rejects(
+    reopened.abortUnboundReservation({
+      reservationToken: grant.reservationToken,
+      admissionIdentity: grant.identity,
+      reasonCode: 'late_unstarted_abort'
+    }),
+    { code: 'IMAGEGEN_TURN_ALREADY_CLOSED_WITHOUT_IMAGE' }
+  );
+  await assert.rejects(
+    reopened.release({
+      reservationToken: grant.reservationToken,
+      identity: { ...turnBound.identity, itemId: 'fabricated-late-item' }
+    }),
+    { code: 'IMAGEGEN_TURN_ALREADY_CLOSED_WITHOUT_IMAGE' }
+  );
+  await assert.rejects(reopened.enqueue(claim), { code: 'CLAIM_RESERVATION_RETIRED' });
+  await reopened.enqueue(identity({ projectId: 'fresh-after-close', index: 1 }));
+  await assert.rejects(
+    reopened.dispatch({ runtimeGeneration: RUNTIME_A }),
+    { code: 'IMAGEGEN_RESERVATION_TOKEN_INVALID' }
+  );
+});
+
+test('replacement dispatch failure cannot roll back a durable turn-without-image closure', async (context) => {
+  let tokenCall = 0;
+  const { scheduler } = await createFixture(context, {
+    createReservationToken: () => {
+      tokenCall += 1;
+      if (tokenCall === 1) return 'turn-close-safe-reservation-0001';
+      throw new Error('injected replacement token failure');
+    }
+  });
+  const activeClaim = identity({ projectId: 'turn-close-active', index: 1 });
+  const waitingClaim = identity({ projectId: 'turn-close-waiting', index: 1 });
+  await scheduler.enqueue(activeClaim);
+  const grant = (await scheduler.dispatch({ runtimeGeneration: RUNTIME_A })).grants[0];
+  const turnBound = (await bindTurnGrant(scheduler, grant, 'close-safe')).reservation;
+  await scheduler.enqueue(waitingClaim);
+
+  const closed = await scheduler.closeTurnWithoutImage({
+    reservationToken: grant.reservationToken,
+    turnBoundIdentity: turnBound.identity,
+    evidence: noImageEvidence(turnBound.identity, 'close-safe')
+  });
+
+  assert.equal(closed.status, 'closed_without_image');
+  assert.equal(closed.dispatchStatus, 'dispatch_failed');
+  assert.equal(closed.dispatchErrorCode, 'IMAGEGEN_REPLACEMENT_DISPATCH_FAILED');
+  const state = await scheduler.inspect();
+  assert.equal(state.reservations.length, 0);
+  assert.equal(state.turnClosedReservations.length, 1);
+  assert.equal(state.queues.reduce((total, entry) => total + entry.pending.length, 0), 1);
+});
+
+test('turn-without-image closure survives restart and completes a draining runtime switch', async (context) => {
+  const { applicationStateRoot, scheduler } = await createFixture(context);
+  const claim = identity({ projectId: 'turn-drain-project', index: 1 });
+  await scheduler.enqueue(claim);
+  const grant = (await scheduler.dispatch({ runtimeGeneration: RUNTIME_A })).grants[0];
+  const turnBound = (await bindTurnGrant(scheduler, grant, 'turn-drain-1')).reservation;
+  const evidence = noImageEvidence(turnBound.identity, 'turn-drain-1');
+  assert.equal((await scheduler.switchRuntimeGeneration({
+    operationId: 'runtime-switch-turn-close-a-to-b',
+    expectedRuntimeGeneration: RUNTIME_A,
+    nextRuntimeGeneration: RUNTIME_B
+  })).status, 'waiting');
+
+  const reopened = await openImagegenGlobalScheduler({
+    applicationStateRoot,
+    accountIdentityHash: ACCOUNT_A,
+    initialRuntimeGeneration: RUNTIME_A,
+    now: createClock(),
+    createReservationToken: createTokenFactory('after-turn-drain')
+  });
+  const closed = await reopened.closeTurnWithoutImage({
+    reservationToken: grant.reservationToken,
+    turnBoundIdentity: turnBound.identity,
+    evidence
+  });
+  assert.deepEqual(closed.runtimeSwitch, {
+    status: 'completed',
+    previousRuntimeGeneration: RUNTIME_A,
+    runtimeGeneration: RUNTIME_B
+  });
+  assert.equal((await reopened.inspect()).runtimeGeneration, RUNTIME_B);
+  assert.equal((await reopened.inspect()).pendingRuntimeGeneration, null);
+  assert.equal((await reopened.closeTurnWithoutImage({
+    reservationToken: grant.reservationToken,
+    turnBoundIdentity: turnBound.identity,
+    evidence
+  })).status, 'already_closed_without_image');
+});
+
+test('legacy exact v1 state gains an empty turn-closure journal and tampered evidence fails closed', async (context) => {
+  const legacyFixture = await createFixture(context, { tokenPrefix: 'legacy' });
+  const legacyState = JSON.parse(await readFile(legacyFixture.scheduler.statePath, 'utf8'));
+  delete legacyState.turnClosedReservations;
+  await writeFile(
+    legacyFixture.scheduler.statePath,
+    `${JSON.stringify(legacyState, null, 2)}\n`,
+    'utf8'
+  );
+  const legacyReopened = await openImagegenGlobalScheduler({
+    applicationStateRoot: legacyFixture.applicationStateRoot,
+    accountIdentityHash: ACCOUNT_A,
+    initialRuntimeGeneration: RUNTIME_A,
+    now: createClock(),
+    createReservationToken: createTokenFactory('legacy-reopened')
+  });
+  assert.deepEqual((await legacyReopened.inspect()).turnClosedReservations, []);
+  await legacyReopened.setEffectiveTotalCapacity({
+    runtimeGeneration: RUNTIME_A,
+    effectiveTotalCapacity: 5
+  });
+  assert.deepEqual(
+    JSON.parse(await readFile(legacyReopened.statePath, 'utf8')).turnClosedReservations,
+    []
+  );
+
+  const tamperFixture = await createFixture(context, { tokenPrefix: 'tamper' });
+  const tamperClaim = identity({ projectId: 'tamper-project', index: 1 });
+  await tamperFixture.scheduler.enqueue(tamperClaim);
+  const tamperGrant = (await tamperFixture.scheduler.dispatch({
+    runtimeGeneration: RUNTIME_A
+  })).grants[0];
+  const tamperTurn = (await bindTurnGrant(
+    tamperFixture.scheduler,
+    tamperGrant,
+    'tamper-1'
+  )).reservation;
+  await tamperFixture.scheduler.closeTurnWithoutImage({
+    reservationToken: tamperGrant.reservationToken,
+    turnBoundIdentity: tamperTurn.identity,
+    evidence: noImageEvidence(tamperTurn.identity, 'tamper-1')
+  });
+  const tamperedState = JSON.parse(await readFile(tamperFixture.scheduler.statePath, 'utf8'));
+  tamperedState.turnClosedReservations[0].evidence.terminalStatus = 'failed';
+  await writeFile(
+    tamperFixture.scheduler.statePath,
+    `${JSON.stringify(tamperedState, null, 2)}\n`,
+    'utf8'
+  );
+  await assert.rejects(
+    openImagegenGlobalScheduler({
+      applicationStateRoot: tamperFixture.applicationStateRoot,
+      accountIdentityHash: ACCOUNT_A,
+      initialRuntimeGeneration: RUNTIME_A,
+      now: createClock(),
+      createReservationToken: createTokenFactory('tampered-reopen')
+    }),
+    { code: 'IMAGEGEN_CAPACITY_STATE_INVALID' }
+  );
+  assert.deepEqual(
+    JSON.parse(await readFile(tamperFixture.scheduler.statePath, 'utf8')),
+    tamperedState
+  );
 });
 
 test('idle runtime switch is atomic and idempotent', async (context) => {

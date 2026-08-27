@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { lstat, mkdir, readFile, realpath } from 'node:fs/promises';
 import {
   basename,
@@ -51,9 +51,13 @@ const STATE_KEYS = Object.freeze([
   'reservations',
   'runtimeGeneration',
   'sequence',
+  'turnClosedReservations',
   'version',
   'withdrawalJournal'
 ]);
+const LEGACY_STATE_KEYS = Object.freeze(
+  STATE_KEYS.filter((key) => key !== 'turnClosedReservations')
+);
 const IDENTITY_KEYS = Object.freeze([
   'claimId',
   'executionId',
@@ -67,7 +71,9 @@ const IDENTITY_KEYS = Object.freeze([
   'threadId',
   'turnId'
 ]);
-const INVOCATION_IDENTITY_KEYS = Object.freeze(['itemId', 'threadId', 'turnId']);
+const INVOCATION_IDENTITY_KEYS = Object.freeze(['threadId', 'turnId', 'itemId']);
+const TURN_IDENTITY_KEYS = Object.freeze(['threadId', 'turnId']);
+const ITEM_IDENTITY_KEYS = Object.freeze(['itemId']);
 const PROJECT_ADMISSION_KEYS = Object.freeze(['projectId', 'state', 'updatedAt']);
 const PENDING_KEYS = Object.freeze(['identity', 'requestedAt', 'requestedSequence']);
 const QUEUE_KEYS = Object.freeze([
@@ -93,6 +99,45 @@ const ABORTED_RESERVATION_KEYS = Object.freeze([
   'reasonCode',
   'reservationToken'
 ]);
+const TURN_CLOSED_RESERVATION_KEYS = Object.freeze([
+  'closedAt',
+  'closureType',
+  'evidence',
+  'identity',
+  'reservationToken'
+]);
+const TURN_WITHOUT_IMAGE_EVIDENCE_KEYS = Object.freeze([
+  'evidenceFingerprint',
+  'evidenceId',
+  'imageItemObserved',
+  'runtimeGeneration',
+  'source',
+  'terminalStatus',
+  'threadId',
+  'turnId',
+  'verifiedAt',
+  'version'
+]);
+const TURN_TERMINAL_STATUSES = new Set([
+  'completed',
+  'failed',
+  'cancelled',
+  'interrupted'
+]);
+const TURN_EVIDENCE_SOURCES = new Set([
+  'app_server_turn_read',
+  'app_server_reconciliation'
+]);
+const TURN_WITHOUT_IMAGE_EVIDENCE_INPUT_KEYS = Object.freeze([
+  'evidenceId',
+  'runtimeGeneration',
+  'source',
+  'terminalStatus',
+  'threadId',
+  'turnId',
+  'verifiedAt'
+]);
+const TURN_WITHOUT_IMAGE_CLOSURE_TYPE = 'turn_terminated_without_image';
 const PENDING_WITHDRAWAL_KEYS = Object.freeze([
   'acknowledgedAt',
   'createdAt',
@@ -290,17 +335,25 @@ const normalizeIdentity = (value, { invocation = 'either' } = {}) => {
   const threadId = normalizeOpaqueIdOrNull(value.threadId, 'threadId');
   const turnId = normalizeOpaqueIdOrNull(value.turnId, 'turnId');
   const itemId = normalizeOpaqueIdOrNull(value.itemId, 'itemId');
-  const invocationParts = [threadId, turnId, itemId];
-  const isUnbound = invocationParts.every((entry) => entry === null);
-  const isBound = invocationParts.every((entry) => entry !== null);
-  if (!isUnbound && !isBound) {
-    throw new TypeError('threadId, turnId and itemId must be all null or all bound');
+  const isUnbound = threadId === null && turnId === null && itemId === null;
+  const isTurnBound = threadId !== null && turnId !== null && itemId === null;
+  const isBound = threadId !== null && turnId !== null && itemId !== null;
+  if (!isUnbound && !isTurnBound && !isBound) {
+    throw new TypeError(
+      'invocation identity must advance monotonically from all null, to threadId+turnId, to all bound'
+    );
   }
   if (invocation === 'unbound' && !isUnbound) {
     throw new TypeError('admission claim identity must have null threadId, turnId and itemId');
   }
+  if (invocation === 'turn-bound' && !isTurnBound) {
+    throw new TypeError('turn-bound claim identity must bind threadId and turnId with null itemId');
+  }
   if (invocation === 'bound' && !isBound) {
     throw new TypeError('release claim identity must bind threadId, turnId and itemId');
+  }
+  if (!['either', 'unbound', 'turn-bound', 'bound'].includes(invocation)) {
+    throw new TypeError('invocation phase constraint is unsupported');
   }
   return Object.freeze({
     projectId: assertIdentifier(value.projectId, 'projectId'),
@@ -315,6 +368,11 @@ const normalizeIdentity = (value, { invocation = 'either' } = {}) => {
     turnId,
     itemId
   });
+};
+
+const invocationPhaseOf = (identity) => {
+  if (identity.threadId === null) return 'admission';
+  return identity.itemId === null ? 'turn-bound' : 'image-bound';
 };
 
 const identityKey = (identity) => JSON.stringify(IDENTITY_KEYS.map((key) => identity[key]));
@@ -347,6 +405,10 @@ const invocationIdentityKey = (identity) => identity.threadId === null
   ? null
   : JSON.stringify([identity.threadId, identity.turnId, identity.itemId]);
 
+const turnIdentityKey = (identity) => identity.threadId === null
+  ? null
+  : JSON.stringify(TURN_IDENTITY_KEYS.map((key) => identity[key]));
+
 const queueKey = ({ projectId, lane }) => `${JSON.stringify(projectId)}\0${lane}`;
 
 const isTimestamp = (value) => {
@@ -360,6 +422,86 @@ const currentTimestamp = (now) => {
   const date = value instanceof Date ? value : new Date(value);
   if (!Number.isFinite(date.valueOf())) throw new TypeError('now returned an invalid time');
   return date.toISOString();
+};
+
+const turnWithoutImageEvidenceFingerprint = (evidence) => createHash('sha256')
+  .update(JSON.stringify([
+    evidence.version,
+    evidence.evidenceId,
+    evidence.source,
+    evidence.runtimeGeneration,
+    evidence.threadId,
+    evidence.turnId,
+    evidence.terminalStatus,
+    evidence.imageItemObserved,
+    evidence.verifiedAt
+  ]), 'utf8')
+  .digest('hex');
+
+const normalizeTurnWithoutImageEvidence = (value) => {
+  assertExactRecord(value, TURN_WITHOUT_IMAGE_EVIDENCE_KEYS, 'turn-without-image evidence');
+  if (value.version !== 1) throw new TypeError('turn-without-image evidence version must be 1');
+  const evidence = {
+    version: 1,
+    evidenceId: assertIdentifier(value.evidenceId, 'evidenceId'),
+    source: assertIdentifier(value.source, 'evidence source'),
+    runtimeGeneration: assertRuntimeGeneration(value.runtimeGeneration, 'evidence runtimeGeneration'),
+    threadId: assertIdentifier(value.threadId, 'evidence threadId'),
+    turnId: assertIdentifier(value.turnId, 'evidence turnId'),
+    terminalStatus: assertIdentifier(value.terminalStatus, 'evidence terminalStatus'),
+    imageItemObserved: value.imageItemObserved,
+    verifiedAt: value.verifiedAt,
+    evidenceFingerprint: value.evidenceFingerprint
+  };
+  if (!TURN_EVIDENCE_SOURCES.has(evidence.source)) {
+    throw new TypeError('turn-without-image evidence source is unsupported');
+  }
+  if (!TURN_TERMINAL_STATUSES.has(evidence.terminalStatus)) {
+    throw new TypeError('turn-without-image evidence must name a terminal turn status');
+  }
+  if (evidence.imageItemObserved !== false) {
+    throw new TypeError('turn-without-image evidence must state imageItemObserved=false');
+  }
+  if (!isTimestamp(evidence.verifiedAt)) {
+    throw new TypeError('turn-without-image evidence verifiedAt must be an exact ISO timestamp');
+  }
+  if (typeof evidence.evidenceFingerprint !== 'string'
+    || !ACCOUNT_IDENTITY_HASH.test(evidence.evidenceFingerprint)
+    || evidence.evidenceFingerprint !== turnWithoutImageEvidenceFingerprint(evidence)) {
+    throw new TypeError('turn-without-image evidence fingerprint is invalid');
+  }
+  return Object.freeze(evidence);
+};
+
+export const createTurnWithoutImageEvidence = (input) => {
+  assertExactRecord(
+    input,
+    TURN_WITHOUT_IMAGE_EVIDENCE_INPUT_KEYS,
+    'turn-without-image evidence input'
+  );
+  const evidence = {
+    version: 1,
+    evidenceId: assertIdentifier(input.evidenceId, 'evidenceId'),
+    source: assertIdentifier(input.source, 'evidence source'),
+    runtimeGeneration: assertRuntimeGeneration(input.runtimeGeneration, 'evidence runtimeGeneration'),
+    threadId: assertIdentifier(input.threadId, 'evidence threadId'),
+    turnId: assertIdentifier(input.turnId, 'evidence turnId'),
+    terminalStatus: assertIdentifier(input.terminalStatus, 'evidence terminalStatus'),
+    imageItemObserved: false,
+    verifiedAt: input.verifiedAt,
+    evidenceFingerprint: ''
+  };
+  if (!TURN_EVIDENCE_SOURCES.has(evidence.source)) {
+    throw new TypeError('turn-without-image evidence source is unsupported');
+  }
+  if (!TURN_TERMINAL_STATUSES.has(evidence.terminalStatus)) {
+    throw new TypeError('turn-without-image evidence must name a terminal turn status');
+  }
+  if (!isTimestamp(evidence.verifiedAt)) {
+    throw new TypeError('turn-without-image evidence verifiedAt must be an exact ISO timestamp');
+  }
+  evidence.evidenceFingerprint = turnWithoutImageEvidenceFingerprint(evidence);
+  return cloneFrozen(evidence);
 };
 
 const assertSequence = (value, label, maximum) => {
@@ -377,6 +519,9 @@ const validatePersistedIdentity = (value, options = undefined) => {
 };
 
 const validateState = (value, expectedAccountIdentityHash) => {
+  if (hasExactKeys(value, LEGACY_STATE_KEYS)) {
+    value = { ...value, turnClosedReservations: [] };
+  }
   if (!hasExactKeys(value, STATE_KEYS)
     || value.version !== STATE_VERSION
     || value.accountIdentityHash !== expectedAccountIdentityHash
@@ -395,6 +540,7 @@ const validateState = (value, expectedAccountIdentityHash) => {
     || !Array.isArray(value.reservations)
     || !Array.isArray(value.abortedReservations)
     || !Array.isArray(value.releasedReservations)
+    || !Array.isArray(value.turnClosedReservations)
     || !Array.isArray(value.withdrawalJournal)) {
     fail('IMAGEGEN_CAPACITY_STATE_INVALID', 'ImageGen global capacity state has an invalid v1 envelope');
   }
@@ -535,6 +681,7 @@ const validateState = (value, expectedAccountIdentityHash) => {
   }
 
   const reservationTokens = new Set();
+  const turnIdentities = new Set();
   const invocationIdentities = new Set();
   const activeByQueue = new Map();
   const activeByLane = new Map(IMAGEGEN_GLOBAL_LANES.map((lane) => [lane, 0]));
@@ -565,7 +712,12 @@ const validateState = (value, expectedAccountIdentityHash) => {
       fail('IMAGEGEN_CAPACITY_STATE_INVALID', 'persisted active reservation is duplicated');
     }
     reservationTokens.add(reservation.reservationToken);
-    const invocationKey = invocationIdentityKey(identity);
+    const turnKey = turnIdentityKey(identity);
+    if (turnKey !== null && turnIdentities.has(turnKey)) {
+      fail('IMAGEGEN_CAPACITY_STATE_INVALID', 'persisted turn identity is duplicated');
+    }
+    if (turnKey !== null) turnIdentities.add(turnKey);
+    const invocationKey = identity.itemId === null ? null : invocationIdentityKey(identity);
     if (invocationKey !== null && invocationIdentities.has(invocationKey)) {
       fail('IMAGEGEN_CAPACITY_STATE_INVALID', 'persisted invocation identity is duplicated');
     }
@@ -634,6 +786,47 @@ const validateState = (value, expectedAccountIdentityHash) => {
     }
   }
 
+  const turnClosedAdmissionIdentities = new Set();
+  const turnClosureEvidenceIds = new Set();
+  const normalizedTurnClosedReservations = [];
+  for (const closed of value.turnClosedReservations) {
+    if (!hasExactKeys(closed, TURN_CLOSED_RESERVATION_KEYS)
+      || typeof closed.reservationToken !== 'string'
+      || !RESERVATION_TOKEN.test(closed.reservationToken)
+      || closed.closureType !== TURN_WITHOUT_IMAGE_CLOSURE_TYPE
+      || !isTimestamp(closed.closedAt)
+      || reservationTokens.has(closed.reservationToken)) {
+      fail('IMAGEGEN_CAPACITY_STATE_INVALID', 'persisted turn closure is invalid');
+    }
+    const identity = validatePersistedIdentity(closed.identity, { invocation: 'turn-bound' });
+    let evidence;
+    try {
+      evidence = normalizeTurnWithoutImageEvidence(closed.evidence);
+    } catch (error) {
+      fail('IMAGEGEN_CAPACITY_STATE_INVALID', 'persisted turn closure evidence is invalid', null, error);
+    }
+    if (evidence.runtimeGeneration !== identity.runtimeGeneration
+      || evidence.threadId !== identity.threadId
+      || evidence.turnId !== identity.turnId) {
+      fail('IMAGEGEN_CAPACITY_STATE_INVALID', 'persisted turn closure evidence crossed its identity fence');
+    }
+    const fenceKey = claimFenceKey(identity);
+    const turnKey = turnIdentityKey(identity);
+    if (withdrawnAdmissionIdentities.has(fenceKey)
+      || abortedAdmissionIdentities.has(fenceKey)
+      || turnClosedAdmissionIdentities.has(fenceKey)
+      || liveQueueItems.has(queueItemKey(identity))
+      || turnIdentities.has(turnKey)
+      || turnClosureEvidenceIds.has(evidence.evidenceId)) {
+      fail('IMAGEGEN_CAPACITY_STATE_INVALID', 'persisted turn closure is duplicated');
+    }
+    reservationTokens.add(closed.reservationToken);
+    turnIdentities.add(turnKey);
+    turnClosedAdmissionIdentities.add(fenceKey);
+    turnClosureEvidenceIds.add(evidence.evidenceId);
+    normalizedTurnClosedReservations.push({ ...closed, identity, evidence });
+  }
+
   const normalizedReleased = [];
   const releasedAdmissionIdentities = new Set();
   for (const released of value.releasedReservations) {
@@ -649,6 +842,11 @@ const validateState = (value, expectedAccountIdentityHash) => {
       fail('IMAGEGEN_CAPACITY_STATE_INVALID', 'reservation token is both active and released');
     }
     reservationTokens.add(released.reservationToken);
+    const turnKey = turnIdentityKey(identity);
+    if (turnIdentities.has(turnKey)) {
+      fail('IMAGEGEN_CAPACITY_STATE_INVALID', 'persisted turn identity is duplicated');
+    }
+    turnIdentities.add(turnKey);
     const invocationKey = invocationIdentityKey(identity);
     if (invocationIdentities.has(invocationKey)) {
       fail('IMAGEGEN_CAPACITY_STATE_INVALID', 'persisted invocation identity is duplicated');
@@ -657,6 +855,7 @@ const validateState = (value, expectedAccountIdentityHash) => {
     const releasedAdmissionKey = claimFenceKey(identity);
     if (releasedAdmissionIdentities.has(releasedAdmissionKey)
       || abortedAdmissionIdentities.has(releasedAdmissionKey)
+      || turnClosedAdmissionIdentities.has(releasedAdmissionKey)
       || withdrawnAdmissionIdentities.has(releasedAdmissionKey)
       || liveQueueItems.has(queueItemKey(identity))) {
       fail('IMAGEGEN_CAPACITY_STATE_INVALID', 'released claim identity is duplicated');
@@ -672,6 +871,7 @@ const validateState = (value, expectedAccountIdentityHash) => {
     queues: normalizedQueues,
     reservations: normalizedReservations,
     abortedReservations: normalizedAbortedReservations,
+    turnClosedReservations: normalizedTurnClosedReservations,
     releasedReservations: normalizedReleased
   };
 };
@@ -701,6 +901,7 @@ const newState = ({ accountIdentityHash, runtimeGeneration, effectiveTotalCapaci
   queues: [],
   reservations: [],
   abortedReservations: [],
+  turnClosedReservations: [],
   releasedReservations: []
 });
 
@@ -767,6 +968,7 @@ const dispatchState = (state, { now, createReservationToken }) => {
     if (typeof reservationToken !== 'string' || !RESERVATION_TOKEN.test(reservationToken)
       || state.reservations.some((entry) => entry.reservationToken === reservationToken)
       || state.abortedReservations.some((entry) => entry.reservationToken === reservationToken)
+      || state.turnClosedReservations.some((entry) => entry.reservationToken === reservationToken)
       || state.releasedReservations.some((entry) => entry.reservationToken === reservationToken)) {
       fail('IMAGEGEN_RESERVATION_TOKEN_INVALID', 'reservation token factory returned an invalid or reused token');
     }
@@ -849,6 +1051,39 @@ const normalizeReservationToken = (value) => {
     throw new TypeError('reservationToken is invalid');
   }
   return value;
+};
+
+const normalizeTurnIdentity = (value) => {
+  assertExactRecord(value, TURN_IDENTITY_KEYS, 'turn identity');
+  return Object.freeze({
+    threadId: assertIdentifier(value.threadId, 'threadId'),
+    turnId: assertIdentifier(value.turnId, 'turnId')
+  });
+};
+
+const normalizeItemIdentity = (value) => {
+  assertExactRecord(value, ITEM_IDENTITY_KEYS, 'ImageGen item identity');
+  return Object.freeze({ itemId: assertIdentifier(value.itemId, 'itemId') });
+};
+
+const hasTurnIdentityConflict = (state, reservation, turnIdentity) => {
+  const requestedKey = JSON.stringify(TURN_IDENTITY_KEYS.map((key) => turnIdentity[key]));
+  return [
+    ...state.reservations.filter((entry) => entry !== reservation),
+    ...state.turnClosedReservations,
+    ...state.releasedReservations
+  ].some((entry) => turnIdentityKey(entry.identity) === requestedKey);
+};
+
+const hasInvocationIdentityConflict = (state, reservation, invocationIdentity) => {
+  const requestedKey = JSON.stringify(
+    INVOCATION_IDENTITY_KEYS.map((key) => invocationIdentity[key])
+  );
+  return [
+    ...state.reservations.filter((entry) => entry !== reservation),
+    ...state.releasedReservations
+  ].some((entry) => entry.identity.itemId !== null
+    && invocationIdentityKey(entry.identity) === requestedKey);
 };
 
 /**
@@ -975,6 +1210,11 @@ export const openImagegenGlobalScheduler = async ({
     )) {
       fail('CLAIM_RESERVATION_RETIRED', 'aborted claim identity cannot reserve capacity again');
     }
+    if (state.turnClosedReservations.some(
+      (entry) => claimFenceKey(entry.identity) === fenceKey
+    )) {
+      fail('CLAIM_RESERVATION_RETIRED', 'closed turn claim identity cannot reserve capacity again');
+    }
     if (state.releasedReservations.some(
       (entry) => claimFenceKey(entry.identity) === fenceKey
     )) {
@@ -1035,6 +1275,130 @@ export const openImagegenGlobalScheduler = async ({
     });
   };
 
+  const bindTurnIdentity = (input) => {
+    assertExactRecord(
+      input,
+      ['admissionIdentity', 'reservationToken', 'turnIdentity'],
+      'turn identity binding input'
+    );
+    const reservationToken = normalizeReservationToken(input.reservationToken);
+    const admissionIdentity = normalizeIdentity(input.admissionIdentity, { invocation: 'unbound' });
+    const turnIdentity = normalizeTurnIdentity(input.turnIdentity);
+    return mutate(async (state) => {
+      const reservation = state.reservations.find(
+        (entry) => entry.reservationToken === reservationToken
+      );
+      if (!reservation) {
+        const closed = state.turnClosedReservations.find(
+          (entry) => entry.reservationToken === reservationToken
+        );
+        if (closed
+          && admissionIdentityKey(closed.identity) === identityKey(admissionIdentity)
+          && TURN_IDENTITY_KEYS.every((key) => closed.identity[key] === turnIdentity[key])) {
+          fail('IMAGEGEN_TURN_ALREADY_CLOSED_WITHOUT_IMAGE', 'turn was already closed without an ImageGen item');
+        }
+        fail('IMAGEGEN_RESERVATION_NOT_FOUND', 'reservation token is not active');
+      }
+      if (admissionIdentityKey(reservation.identity) !== identityKey(admissionIdentity)) {
+        fail('IMAGEGEN_RESERVATION_IDENTITY_MISMATCH', 'reservation admission identity does not match');
+      }
+      const phase = invocationPhaseOf(reservation.identity);
+      if (phase !== 'admission') {
+        if (!TURN_IDENTITY_KEYS.every((key) => reservation.identity[key] === turnIdentity[key])) {
+          fail(
+            'IMAGEGEN_INVOCATION_IDENTITY_ALREADY_BOUND',
+            'reservation turn identity cannot be rebound'
+          );
+        }
+        return {
+          changed: false,
+          result: { status: 'already_turn_bound', reservation: publicReservation(reservation) }
+        };
+      }
+      if (hasTurnIdentityConflict(state, reservation, turnIdentity)) {
+        fail('IMAGEGEN_TURN_IDENTITY_CONFLICT', 'turn identity is already bound to another claim');
+      }
+      reservation.identity = Object.freeze({
+        ...reservation.identity,
+        ...turnIdentity
+      });
+      return {
+        changed: true,
+        result: { status: 'turn_bound', reservation: publicReservation(reservation) }
+      };
+    });
+  };
+
+  const bindImageIdentity = (input) => {
+    assertExactRecord(
+      input,
+      ['itemIdentity', 'reservationToken', 'turnBoundIdentity'],
+      'ImageGen item identity binding input'
+    );
+    const reservationToken = normalizeReservationToken(input.reservationToken);
+    const turnBoundIdentity = normalizeIdentity(
+      input.turnBoundIdentity,
+      { invocation: 'turn-bound' }
+    );
+    const itemIdentity = normalizeItemIdentity(input.itemIdentity);
+    return mutate(async (state) => {
+      const reservation = state.reservations.find(
+        (entry) => entry.reservationToken === reservationToken
+      );
+      if (!reservation) {
+        const closed = state.turnClosedReservations.find(
+          (entry) => entry.reservationToken === reservationToken
+        );
+        if (closed && sameIdentity(closed.identity, turnBoundIdentity)) {
+          fail('IMAGEGEN_TURN_ALREADY_CLOSED_WITHOUT_IMAGE', 'turn was already closed without an ImageGen item');
+        }
+        if (state.abortedReservations.some((entry) => entry.reservationToken === reservationToken)) {
+          fail('IMAGEGEN_RESERVATION_ABORTED', 'unstarted reservation was already aborted');
+        }
+        if (state.releasedReservations.some((entry) => entry.reservationToken === reservationToken)) {
+          fail('IMAGEGEN_RESERVATION_ALREADY_RELEASED', 'reservation was already released');
+        }
+        fail('IMAGEGEN_RESERVATION_NOT_FOUND', 'reservation token is not active');
+      }
+      const phase = invocationPhaseOf(reservation.identity);
+      if (phase === 'admission') {
+        fail('IMAGEGEN_TURN_IDENTITY_NOT_BOUND', 'turn identity must be bound before an ImageGen item');
+      }
+      if (admissionIdentityKey(reservation.identity) !== admissionIdentityKey(turnBoundIdentity)
+        || !TURN_IDENTITY_KEYS.every(
+          (key) => reservation.identity[key] === turnBoundIdentity[key]
+        )) {
+        fail('IMAGEGEN_RESERVATION_IDENTITY_MISMATCH', 'turn-bound reservation identity does not match');
+      }
+      if (phase === 'image-bound') {
+        if (reservation.identity.itemId !== itemIdentity.itemId) {
+          fail(
+            'IMAGEGEN_INVOCATION_IDENTITY_ALREADY_BOUND',
+            'reservation ImageGen item identity cannot be rebound'
+          );
+        }
+        return {
+          changed: false,
+          result: { status: 'already_image_bound', reservation: publicReservation(reservation) }
+        };
+      }
+      const invocationIdentity = { ...turnBoundIdentity, ...itemIdentity };
+      if (hasInvocationIdentityConflict(state, reservation, invocationIdentity)) {
+        fail(
+          'IMAGEGEN_INVOCATION_IDENTITY_CONFLICT',
+          'invocation identity is already bound to another claim'
+        );
+      }
+      reservation.identity = Object.freeze(invocationIdentity);
+      return {
+        changed: true,
+        result: { status: 'image_bound', reservation: publicReservation(reservation) }
+      };
+    });
+  };
+
+  // Compatibility API: real thread/turn/item IDs atomically traverse both
+  // monotonic binding steps; no intermediate or derived item identity is synthesized.
   const bindInvocationIdentity = (input) => {
     assertExactRecord(
       input,
@@ -1058,6 +1422,14 @@ export const openImagegenGlobalScheduler = async ({
         (entry) => entry.reservationToken === reservationToken
       );
       if (!reservation) {
+        const closed = state.turnClosedReservations.find(
+          (entry) => entry.reservationToken === reservationToken
+        );
+        if (closed
+          && admissionIdentityKey(closed.identity) === identityKey(admissionIdentity)
+          && TURN_IDENTITY_KEYS.every((key) => closed.identity[key] === invocationIdentity[key])) {
+          fail('IMAGEGEN_TURN_ALREADY_CLOSED_WITHOUT_IMAGE', 'turn was already closed without an ImageGen item');
+        }
         fail('IMAGEGEN_RESERVATION_NOT_FOUND', 'reservation token is not active');
       }
       if (admissionIdentityKey(reservation.identity) !== identityKey(admissionIdentity)) {
@@ -1066,7 +1438,8 @@ export const openImagegenGlobalScheduler = async ({
           'reservation admission identity does not match'
         );
       }
-      if (reservation.identity.threadId !== null) {
+      const phase = invocationPhaseOf(reservation.identity);
+      if (phase === 'image-bound') {
         const alreadyBound = INVOCATION_IDENTITY_KEYS.every(
           (key) => reservation.identity[key] === invocationIdentity[key]
         );
@@ -1081,16 +1454,20 @@ export const openImagegenGlobalScheduler = async ({
           result: { status: 'already_bound', reservation: publicReservation(reservation) }
         };
       }
-      const requestedInvocationKey = JSON.stringify([
-        invocationIdentity.threadId,
-        invocationIdentity.turnId,
-        invocationIdentity.itemId
-      ]);
-      const invocationConflict = [
-        ...state.reservations.filter((entry) => entry !== reservation),
-        ...state.releasedReservations
-      ].some((entry) => invocationIdentityKey(entry.identity) === requestedInvocationKey);
-      if (invocationConflict) {
+      if (phase === 'turn-bound'
+        && !TURN_IDENTITY_KEYS.every(
+          (key) => reservation.identity[key] === invocationIdentity[key]
+        )) {
+        fail(
+          'IMAGEGEN_INVOCATION_IDENTITY_ALREADY_BOUND',
+          'reservation turn identity cannot be rebound'
+        );
+      }
+      if (phase === 'admission'
+        && hasTurnIdentityConflict(state, reservation, invocationIdentity)) {
+        fail('IMAGEGEN_TURN_IDENTITY_CONFLICT', 'turn identity is already bound to another claim');
+      }
+      if (hasInvocationIdentityConflict(state, reservation, invocationIdentity)) {
         fail(
           'IMAGEGEN_INVOCATION_IDENTITY_CONFLICT',
           'invocation identity is already bound to another claim'
@@ -1140,6 +1517,18 @@ export const openImagegenGlobalScheduler = async ({
             }
           };
         }
+        const closed = state.turnClosedReservations.find(
+          (entry) => entry.reservationToken === reservationToken
+        );
+        if (closed) {
+          if (admissionIdentityKey(closed.identity) !== identityKey(admissionIdentity)) {
+            fail('IMAGEGEN_RESERVATION_IDENTITY_MISMATCH', 'closed token identity does not match');
+          }
+          fail(
+            'IMAGEGEN_TURN_ALREADY_CLOSED_WITHOUT_IMAGE',
+            'started turn cannot be replayed as an unstarted abort'
+          );
+        }
         if (state.releasedReservations.some(
           (entry) => entry.reservationToken === reservationToken
         )) {
@@ -1154,7 +1543,7 @@ export const openImagegenGlobalScheduler = async ({
       if (reservation.identity.threadId !== null) {
         fail(
           'IMAGEGEN_INVOCATION_IDENTITY_ALREADY_BOUND',
-          'bound invocation must close through exact release, never pre-invocation abort'
+          'started turn must close through no-image evidence or exact image release, never unstarted abort'
         );
       }
       state.reservations.splice(activeIndex, 1);
@@ -1198,6 +1587,128 @@ export const openImagegenGlobalScheduler = async ({
     });
   };
 
+  const closeTurnWithoutImage = (input) => {
+    assertExactRecord(
+      input,
+      ['evidence', 'reservationToken', 'turnBoundIdentity'],
+      'turn-without-image closure input'
+    );
+    const reservationToken = normalizeReservationToken(input.reservationToken);
+    const turnBoundIdentity = normalizeIdentity(
+      input.turnBoundIdentity,
+      { invocation: 'turn-bound' }
+    );
+    const evidence = normalizeTurnWithoutImageEvidence(input.evidence);
+    if (evidence.runtimeGeneration !== turnBoundIdentity.runtimeGeneration
+      || evidence.threadId !== turnBoundIdentity.threadId
+      || evidence.turnId !== turnBoundIdentity.turnId) {
+      throw new TypeError('turn-without-image evidence does not match the turn-bound identity');
+    }
+    return mutate(async (state) => {
+      const activeIndex = state.reservations.findIndex(
+        (entry) => entry.reservationToken === reservationToken
+      );
+      if (activeIndex < 0) {
+        const closed = state.turnClosedReservations.find(
+          (entry) => entry.reservationToken === reservationToken
+        );
+        if (closed) {
+          if (!sameIdentity(closed.identity, turnBoundIdentity)
+            || closed.evidence.evidenceFingerprint !== evidence.evidenceFingerprint) {
+            fail(
+              'IMAGEGEN_TURN_CLOSURE_CONFLICT',
+              'closed turn token cannot be replayed with different identity or evidence'
+            );
+          }
+          return {
+            changed: false,
+            result: {
+              status: 'already_closed_without_image',
+              closure: cloneFrozen(closed),
+              grants: [],
+              runtimeSwitch: state.pendingRuntimeGeneration === null
+                ? null
+                : { status: 'waiting', nextRuntimeGeneration: state.pendingRuntimeGeneration }
+            }
+          };
+        }
+        if (state.abortedReservations.some((entry) => entry.reservationToken === reservationToken)) {
+          fail('IMAGEGEN_RESERVATION_ABORTED', 'unstarted reservation was already aborted');
+        }
+        if (state.releasedReservations.some((entry) => entry.reservationToken === reservationToken)) {
+          fail('IMAGEGEN_RESERVATION_ALREADY_RELEASED', 'image-bound reservation was already released');
+        }
+        fail('IMAGEGEN_RESERVATION_NOT_FOUND', 'reservation token is unknown');
+      }
+      const reservation = state.reservations[activeIndex];
+      const phase = invocationPhaseOf(reservation.identity);
+      if (phase === 'admission') {
+        fail('IMAGEGEN_TURN_IDENTITY_NOT_BOUND', 'unstarted reservation requires abortUnboundReservation');
+      }
+      if (admissionIdentityKey(reservation.identity) !== admissionIdentityKey(turnBoundIdentity)
+        || !TURN_IDENTITY_KEYS.every(
+          (key) => reservation.identity[key] === turnBoundIdentity[key]
+        )) {
+        fail('IMAGEGEN_RESERVATION_IDENTITY_MISMATCH', 'active turn-bound identity does not match');
+      }
+      if (phase === 'image-bound') {
+        fail(
+          'IMAGEGEN_IMAGE_IDENTITY_ALREADY_BOUND',
+          'an observed ImageGen item must close through exact release'
+        );
+      }
+      if (state.turnClosedReservations.some(
+        (entry) => entry.evidence.evidenceId === evidence.evidenceId
+      )) {
+        fail(
+          'IMAGEGEN_TURN_CLOSURE_EVIDENCE_CONFLICT',
+          'turn closure evidenceId is already bound to another reservation'
+        );
+      }
+      const closure = {
+        reservationToken,
+        identity: turnBoundIdentity,
+        closureType: TURN_WITHOUT_IMAGE_CLOSURE_TYPE,
+        evidence,
+        closedAt: currentTimestamp(now)
+      };
+      state.reservations.splice(activeIndex, 1);
+      state.turnClosedReservations.push(closure);
+      cleanupQueues(state);
+      let runtimeSwitch = null;
+      if (state.pendingRuntimeGeneration !== null && state.reservations.length === 0) {
+        const previousRuntimeGeneration = state.runtimeGeneration;
+        state.runtimeGeneration = state.pendingRuntimeGeneration;
+        state.pendingRuntimeGeneration = null;
+        runtimeSwitch = {
+          status: 'completed',
+          previousRuntimeGeneration,
+          runtimeGeneration: state.runtimeGeneration
+        };
+      } else if (state.pendingRuntimeGeneration !== null) {
+        runtimeSwitch = {
+          status: 'waiting',
+          nextRuntimeGeneration: state.pendingRuntimeGeneration,
+          activeReservations: state.reservations.length
+        };
+      }
+      const dispatched = state.pendingRuntimeGeneration === null
+        ? dispatchWithoutConsumingCloseHeadroom(state, { now, createReservationToken })
+        : { result: { grants: [] } };
+      return {
+        changed: true,
+        result: {
+          status: 'closed_without_image',
+          closure,
+          grants: dispatched.result.grants,
+          dispatchStatus: dispatched.result.status ?? 'runtime_switch_pending',
+          dispatchErrorCode: dispatched.result.errorCode ?? null,
+          runtimeSwitch
+        }
+      };
+    });
+  };
+
   const release = (input) => {
     assertExactRecord(input, ['identity', 'reservationToken'], 'release input');
     const reservationToken = normalizeReservationToken(input.reservationToken);
@@ -1215,6 +1726,19 @@ export const openImagegenGlobalScheduler = async ({
             fail('IMAGEGEN_RESERVATION_IDENTITY_MISMATCH', 'aborted token identity does not match');
           }
           fail('IMAGEGEN_RESERVATION_ABORTED', 'unbound reservation was already aborted');
+        }
+        const closed = state.turnClosedReservations.find(
+          (entry) => entry.reservationToken === reservationToken
+        );
+        if (closed) {
+          if (admissionIdentityKey(identity) !== admissionIdentityKey(closed.identity)
+            || !TURN_IDENTITY_KEYS.every((key) => identity[key] === closed.identity[key])) {
+            fail('IMAGEGEN_RESERVATION_IDENTITY_MISMATCH', 'closed token identity does not match');
+          }
+          fail(
+            'IMAGEGEN_TURN_ALREADY_CLOSED_WITHOUT_IMAGE',
+            'turn closed without an ImageGen item and cannot be released as image-bound'
+          );
         }
         const released = state.releasedReservations.find(
           (entry) => entry.reservationToken === reservationToken
@@ -1589,8 +2113,11 @@ export const openImagegenGlobalScheduler = async ({
   return Object.freeze({
     enqueue,
     dispatch,
+    bindTurnIdentity,
+    bindImageIdentity,
     bindInvocationIdentity,
     abortUnboundReservation,
+    closeTurnWithoutImage,
     release,
     setProjectAdmission,
     setEffectiveTotalCapacity,
