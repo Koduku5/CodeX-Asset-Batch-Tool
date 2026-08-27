@@ -57,6 +57,9 @@ export function deriveGenerationCommandState({
     primaryDisabled: busy || !projectId || primaryAction === null
       || (primaryAction !== 'pause' && !enabledSheetCount),
     primaryLabel,
+    reclassifyLabel: phase === 'pausing'
+      ? '取消并从头重建'
+      : '重新判断并从头重建',
     reclassifyDisabled: busy || rebuildAfterCancel || !projectId || !enabledSheetCount
       || run?.canReclassify === false,
     cancelPendingRebuildDisabled: busy || !projectId || !canCancelPendingRebuild,

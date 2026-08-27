@@ -111,7 +111,7 @@ export function BuiltinGenerationWorkspace({ configurationControls, projectId, s
       </AlertDialog>}
       {commandState.showDiscardQueue && <AlertDialog>
         <AlertDialogTrigger asChild>
-          <Button variant="outline" disabled={commandState.discardQueueDisabled}><Trash2 />取消当前队列</Button>
+          <Button variant="outline" disabled={commandState.discardQueueDisabled}><Trash2 />取消队列</Button>
         </AlertDialogTrigger>
         <AlertDialogContent>
           <AlertDialogHeader>
@@ -131,7 +131,7 @@ export function BuiltinGenerationWorkspace({ configurationControls, projectId, s
       </AlertDialog>}
       {commandState.showReclassify && <AlertDialog>
         <AlertDialogTrigger asChild>
-          <Button variant="outline" disabled={commandState.reclassifyDisabled}><Boxes />重新判断并从头重建</Button>
+          <Button variant="outline" disabled={commandState.reclassifyDisabled}><Boxes />{commandState.reclassifyLabel}</Button>
         </AlertDialogTrigger>
         <AlertDialogContent>
           <AlertDialogHeader>

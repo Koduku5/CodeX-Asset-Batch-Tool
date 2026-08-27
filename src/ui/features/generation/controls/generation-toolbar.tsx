@@ -1,4 +1,4 @@
-import type { ReactNode } from "react"
+import * as React from "react"
 import { AlertTriangle, Pause } from "lucide-react"
 
 import { Badge } from "@/components/ui/badge"
@@ -12,6 +12,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { STYLES } from "@/lib/asset-catalog"
 import type { JsonRecord } from "@/lib/app-types"
 import { GenerationBackendSelector } from "@/features/generation/backends/generation-backend-selector"
+import { deriveGenerationSafeDrainPresentation } from "@/services/generation-safe-drain-presentation.mjs"
 
 const formatCount = (value: unknown) => Number.isInteger(value) ? Number(value).toLocaleString("zh-CN") : "—"
 const formatRetryTime = (value: unknown) => {
@@ -35,33 +36,36 @@ export function GenerationToolbar({ backend, builtinConcurrency, commandState, g
   onPauseTask: () => void
   onStyleChange: (value: string) => void
   runStatus: JsonRecord | null
-  runtimeControls?: ReactNode
+  runtimeControls?: React.ReactNode
   style: string
 }) {
   const customLimit = !["0", "5", "10"].includes(generationLimit)
   const phase = String(runStatus?.phase ?? "idle")
+  const draining = phase === "cancelling" || phase === "cancelling_rebuild"
+  const [now, setNow] = React.useState(() => Date.now())
+  React.useEffect(() => {
+    if (!draining) return
+    setNow(Date.now())
+    const timer = window.setInterval(() => setNow(Date.now()), 1_000)
+    return () => window.clearInterval(timer)
+  }, [draining])
+  const safeDrain = deriveGenerationSafeDrainPresentation(runStatus, { now })
   const dotState = phase === "completed"
     ? "complete"
     : phase === "attention-required" || runStatus?.state === "failed"
       ? "error"
-    : ["classifying", "queue-ready", "dispatching", "generating", "recovering", "recovering-output", "pausing", "cancelling"].includes(phase)
+    : ["classifying", "queue-ready", "dispatching", "generating", "recovering", "recovering-output", "pausing", "cancelling", "cancelling_rebuild"].includes(phase)
       ? "active" : "waiting"
   const nextRetryTime = formatRetryTime(runStatus?.retry?.nextRetryAt)
   const lastError = typeof runStatus?.retry?.lastError === "string" ? runStatus.retry.lastError : ""
-  const cancellationDeadline = typeof runStatus?.cancellation?.deadlineAt === "string"
-    ? Date.parse(runStatus.cancellation.deadlineAt) : Number.NaN
-  const cancellationSeconds = phase === "cancelling" && Number.isFinite(cancellationDeadline)
-    ? Math.max(0, Math.ceil((cancellationDeadline - Date.now()) / 1000)) : null
-  const cancellationCountdown = cancellationSeconds === null ? null
-    : `${String(Math.floor(cancellationSeconds / 60)).padStart(2, "0")}:${String(cancellationSeconds % 60).padStart(2, "0")}`
-  const statusDetails = [
-    String(runStatus?.message ?? "等待保存配置并开始任务"),
-    Number(runStatus?.retry?.attempt ?? 0) > 0 ? `自动恢复 ${formatCount(runStatus?.retry?.attempt)} 次` : "",
-    cancellationCountdown !== null ? `安全收尾 ${cancellationCountdown}` : "",
-    phase === "cancelling" && Number(runStatus?.cancellation?.recovered ?? 0) > 0 ? `已保存 ${formatCount(runStatus?.cancellation?.recovered)} 张` : "",
-    nextRetryTime ? `下次重试 ${nextRetryTime}` : "",
-    lastError,
-  ].filter(Boolean)
+  const statusDetails = safeDrain
+    ? [safeDrain.headline, ...safeDrain.details, lastError].filter(Boolean)
+    : [
+        String(runStatus?.message ?? "等待保存配置并开始任务"),
+        Number(runStatus?.retry?.attempt ?? 0) > 0 ? `自动恢复 ${formatCount(runStatus?.retry?.attempt)} 次` : "",
+        nextRetryTime ? `下次重试 ${nextRetryTime}` : "",
+        lastError,
+      ].filter(Boolean)
   const statusTitle = statusDetails.join(" · ")
   return <Card className="generation-dock-config-card">
     <CardContent className="generation-dock-config-content">
@@ -88,6 +92,12 @@ export function GenerationToolbar({ backend, builtinConcurrency, commandState, g
           <span className="sr-only" role="status" aria-live="polite">{statusTitle}</span>
         </div>
       </div>
+      {safeDrain && <div role="status" aria-live="polite" className="mt-3 rounded-lg border border-border/70 bg-muted/30 px-3 py-2 text-xs">
+        <strong className="font-semibold">{safeDrain.headline}</strong>
+        <div className="mt-1 grid gap-0.5 text-muted-foreground">
+          {safeDrain.details.map((detail) => <span key={detail}>{detail}</span>)}
+        </div>
+      </div>}
       <div className="generation-config-list">
         <div className="generation-config-field"><Label>制作风格</Label><Select value={style} onValueChange={onStyleChange}><SelectTrigger className="w-full" aria-label="制作风格"><SelectValue /></SelectTrigger><SelectContent>{STYLES.map((item) => <SelectItem key={item.id} value={item.id}>{item.label}</SelectItem>)}</SelectContent></Select></div>
         <GenerationBackendSelector backend={backend} onBackendChange={onBackendChange} stacked />

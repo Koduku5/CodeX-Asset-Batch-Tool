@@ -177,6 +177,10 @@ test('generation command state exposes one primary intent and keeps manual pause
   });
   assert.equal(pausing.primaryLabel, '正在暂停…');
   assert.equal(pausing.primaryDisabled, true);
+  assert.equal(pausing.reclassifyLabel, '取消并从头重建');
+  assert.equal(pausing.showDiscardQueue, true);
+  assert.equal(pausing.discardQueueDisabled, false);
+  assert.equal(pausing.reclassifyDisabled, false);
 
   const resuming = deriveGenerationCommandState({
     projectId: 'project-a', enabledSheetCount: 1,
@@ -213,6 +217,7 @@ test('generation command state exposes one primary intent and keeps manual pause
   });
   assert.equal(changedCompleted.primaryLabel, '重新判断并从头重建');
   assert.equal(changedCompleted.primaryAction, 'reclassify');
+  assert.equal(changedCompleted.reclassifyLabel, '重新判断并从头重建');
 
   const cancellingRebuild = deriveGenerationCommandState({
     projectId: 'project-a', enabledSheetCount: 1,

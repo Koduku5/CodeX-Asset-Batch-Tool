@@ -200,9 +200,8 @@ export const builtinGenerationRunDto = (value) => {
         canCancelPendingRebuild: v3.canCancelPendingRebuild ?? false
       }
     : v3;
-  const unknownBlockedPhase = !PHASES.has(upgraded?.phase)
-    && (upgraded?.projectIntegrityBlocked === true || Number(upgraded?.blockedCount) > 0);
-  const normalized = unknownBlockedPhase
+  const unknownPhase = !PHASES.has(upgraded?.phase);
+  const normalized = unknownPhase
     ? {
         ...upgraded,
         phase: 'attention-required',
@@ -258,7 +257,9 @@ export const builtinGenerationRunDto = (value) => {
     fail('INVALID_RESPONSE', '内置出图任务状态无效');
   }
   const normalizedQuarantinedResults = quarantinedResults(normalized.quarantinedResults);
-  if (normalized.blockedCount !== normalizedQuarantinedResults.length) {
+  if (Object.hasOwn(v3, 'blockedCount')
+    && Object.hasOwn(v3, 'quarantinedResults')
+    && normalized.blockedCount !== normalizedQuarantinedResults.length) {
     fail('INVALID_RESPONSE', '隔离结果数量与阻断数量不一致');
   }
   const normalizedPendingRebuildConfig = pendingRebuildConfig(normalized.pendingRebuildConfig);

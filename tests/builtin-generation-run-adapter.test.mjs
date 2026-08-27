@@ -109,13 +109,30 @@ test('v4 DTO fails closed to a generic presentation for unknown blocked phases',
     ...compatible,
     phase: 'future_integrity_hold',
     reasonCode: 'FUTURE_BLOCK_STATE',
-    message: 'untrusted future message',
-    projectIntegrityBlocked: true
+    message: 'untrusted future message'
   });
   assert.equal(blocked.phase, 'attention-required');
   assert.equal(blocked.reasonCode, 'UNKNOWN_INTEGRITY_BLOCK');
   assert.match(blocked.message, /无法识别的安全阻断状态/u);
   assert.equal(blocked.canStart, false);
+});
+
+test('v4 DTO independently normalizes omitted safety fields before presenting a blocked state', () => {
+  const current = structuredClone(builtinGenerationRunDto(status()));
+  delete current.quarantinedResults;
+  current.blockedCount = 2;
+  delete current.pendingRebuildConfig;
+  delete current.canCancelPendingRebuild;
+  current.phase = 'future_integrity_hold';
+  current.projectIntegrityBlocked = true;
+
+  const blocked = builtinGenerationRunDto(current);
+  assert.deepEqual(blocked.quarantinedResults, []);
+  assert.equal(blocked.blockedCount, 2);
+  assert.equal(blocked.pendingRebuildConfig, null);
+  assert.equal(blocked.canCancelPendingRebuild, false);
+  assert.equal(blocked.phase, 'attention-required');
+  assert.match(blocked.message, /无法识别的安全阻断状态/u);
 });
 
 test('builtin generation run adapter rejects stale project and invalid start snapshots', async () => {
