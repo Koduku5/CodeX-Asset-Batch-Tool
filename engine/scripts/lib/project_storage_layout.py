@@ -1,4 +1,4 @@
-"""Centralized project layout v3 paths shared by fixed pipeline scripts."""
+"""Centralized project layout v4 paths shared by fixed pipeline scripts."""
 
 from __future__ import annotations
 
@@ -152,11 +152,11 @@ def project_storage_layout_version_for_screenplay_root(screenplay_root: Path) ->
 
 
 def initialize_empty_project_storage_layout(screenplay_root: Path) -> bool:
-    """Publish layout v3 for a new, still-empty screenplay store.
+    """Publish layout v4 for a new, still-empty screenplay store.
 
     Existing unmarked data is never guessed or moved here; that requires the
     journaled application migration. The extractor uses this only before its
-    first lock is created so direct fixed-script runs also start on v3.
+    first lock is created so direct fixed-script runs also start on v4.
     """
     root = screenplay_root.expanduser().absolute()
     if root.name != "screenplay":

@@ -113,6 +113,10 @@ from .visual_case_builder import build_visual_cases
 from .visual_form_validation import validate_visual_form_receipt
 
 
+_PROJECT_STORAGE_LAYOUT_SPEC = json.loads(
+    (Path(__file__).parents[1] / "scripts" / "lib" / "project_storage_layout.json")
+    .read_text(encoding="utf-8")
+)
 ENGINE_VERSION = "asset-engine-v5-pair-identity-review-budget-v1"
 PAIR_MODEL_VERSION = LOCAL_PAIR_MODEL_VERSION
 PAIR_INPUT_VERSION = "aec-pair-v1"
@@ -220,7 +224,10 @@ def _ensure_public_layout(project_root: Path) -> None:
     if cache_root.is_symlink() or screenplay_root.is_symlink() or marker.is_symlink():
         raise ValueError("Project Cache layout cannot contain symlinks")
     cache_root.mkdir(parents=True, exist_ok=True)
-    expected_marker = {"version": 3, "owner": "ka-project-storage"}
+    expected_marker = {
+        "version": int(_PROJECT_STORAGE_LAYOUT_SPEC["version"]),
+        "owner": str(_PROJECT_STORAGE_LAYOUT_SPEC["markerOwner"]),
+    }
     if marker.exists():
         if json.loads(marker.read_text(encoding="utf-8-sig")) != expected_marker:
             raise ValueError("Project Cache layout version is unsupported")
@@ -228,15 +235,7 @@ def _ensure_public_layout(project_root: Path) -> None:
         if screenplay_root.exists() and any(screenplay_root.iterdir()):
             raise ValueError("Unmarked screenplay Cache contains existing data")
         _atomic_json(marker, expected_marker)
-    for relative in (
-        ("元数据",), ("单集正式结果",), ("累计记录",), ("待确认",),
-        ("身份消解", "账本"), ("统计",), ("世界观",), ("视觉规格",),
-        ("出图",), ("出图", "配置"), ("出图", "批量重绘"),
-        ("出图", "内置出图"), ("交付",), (".runtime", "locks"),
-        (".runtime", "transactions"), (".runtime", "staging"),
-        (".runtime", "staging", "visual-specs"),
-        (".runtime", "staging", "prompt-branch-classification"),
-    ):
+    for relative in _PROJECT_STORAGE_LAYOUT_SPEC["requiredScreenplayDirectories"]:
         screenplay_root.joinpath(*relative).mkdir(parents=True, exist_ok=True)
 
 

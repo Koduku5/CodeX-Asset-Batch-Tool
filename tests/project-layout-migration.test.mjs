@@ -73,7 +73,7 @@ const makeLayoutV2Project = async () => {
   return { root, cache, screenplay };
 };
 
-test('project layout v3 groups screenplay state, removes derived structures, and moves owners', async (context) => {
+test('detached legacy migrator targets the current layout while production loads remain gated', async (context) => {
   const project = await makeLayoutV2Project();
   context.after(() => rm(project.root, { recursive: true, force: true }));
 
@@ -86,10 +86,10 @@ test('project layout v3 groups screenplay state, removes derived structures, and
     migrated: true,
     recovered: false,
     deferred: false,
-    layoutVersion: 3
+    layoutVersion: 4
   });
   assert.deepEqual(JSON.parse(await readFile(join(project.cache, '.layout.json'), 'utf8')), {
-    version: 3,
+    version: 4,
     owner: 'ka-project-storage'
   });
 
@@ -140,7 +140,7 @@ test('project layout v3 groups screenplay state, removes derived structures, and
     migrated: false,
     recovered: false,
     deferred: false,
-    layoutVersion: 3
+    layoutVersion: 4
   });
 });
 
@@ -173,7 +173,7 @@ test('parallel first reads share one project layout migration', async (context) 
   ));
 
   assert.equal(results.length, 8);
-  assert.ok(results.every((result) => result.layoutVersion === 3 && result.deferred === false));
+  assert.ok(results.every((result) => result.layoutVersion === 4 && result.deferred === false));
   assert.equal(await exists(join(project.cache, '.layout.json')), true);
   assert.equal(await exists(join(project.cache, '.project-layout-v3-migration.json')), false);
   assert.equal((await readdir(project.cache)).some((name) => name.startsWith('.project-layout-v3-stage-')), false);

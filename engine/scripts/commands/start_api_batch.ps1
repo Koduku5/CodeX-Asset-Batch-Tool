@@ -89,7 +89,7 @@ if ($usesGroupedLayout) {
   catch { throw "项目存储布局标记无效：$($_.Exception.Message)" }
   $markerFields = @($layoutMarker.PSObject.Properties.Name | Sort-Object)
   if (($markerFields -join '|') -cne 'owner|version' -or
-      [int]$layoutMarker.version -ne 3 -or
+      [int]$layoutMarker.version -ne 4 -or
       [string]$layoutMarker.owner -cne 'ka-project-storage') {
     throw '项目存储布局标记版本或所有者无效。'
   }
