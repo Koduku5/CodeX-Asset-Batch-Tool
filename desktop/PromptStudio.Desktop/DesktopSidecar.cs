@@ -197,7 +197,7 @@ internal sealed partial class DesktopSidecar : IDisposable
                     using var request = CreateRequest(HttpMethod.Post, "/shutdown");
                     using var cancellation = new CancellationTokenSource(TimeSpan.FromMilliseconds(750));
                     _http.SendAsync(request, cancellation.Token).GetAwaiter().GetResult().Dispose();
-                    _process.WaitForExit(750);
+                    _process.WaitForExit(5000);
                 }
                 catch
                 {

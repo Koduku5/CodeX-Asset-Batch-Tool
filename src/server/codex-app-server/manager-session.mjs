@@ -37,6 +37,7 @@ export const openAppServerCandidateSession = async ({
   clientInfo,
   probeServer,
   verifyManifest,
+  signal,
   onSessionCreated
 }) => {
   let child;
@@ -47,7 +48,8 @@ export const openAppServerCandidateSession = async ({
       allowedRoot: manifest.allowedRoot,
       codexHome: manifest.codexHome,
       candidates: [candidate]
-    }, { environment, platform });
+    }, { environment, platform, signal });
+    signal?.throwIfAborted();
     if (!Array.isArray(refreshed.candidates) || refreshed.candidates.length !== 1) {
       throw new Error('candidate changed before App Server spawn');
     }
@@ -100,13 +102,15 @@ export const loadVerifiedRuntimeManifest = async ({
   environment,
   platform,
   decodeManifest,
-  verifyManifest
+  verifyManifest,
+  signal
 }) => {
   if (typeof encoded !== 'string' || encoded.length === 0) {
     throw new AppServerManagerError('CODEX_DESKTOP_NOT_FOUND', '未找到 Codex Desktop 运行时候选');
   }
   const decoded = decodeManifest(encoded, { environment, platform });
-  const verified = await verifyManifest(decoded, { environment, platform });
+  const verified = await verifyManifest(decoded, { environment, platform, signal });
+  signal?.throwIfAborted();
   if (!Array.isArray(verified.candidates)) throw new TypeError('verified candidates must be an array');
   return verified;
 };

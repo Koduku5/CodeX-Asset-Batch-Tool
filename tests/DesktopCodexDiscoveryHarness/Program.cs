@@ -487,10 +487,17 @@ internal static class Program
             var markerDeadline = DateTime.UtcNow.AddSeconds(5);
             while (!File.Exists(markerPath) && DateTime.UtcNow < markerDeadline) Thread.Sleep(10);
             True(File.Exists(markerPath), "already-attached host creates its descendant only after activation");
-            var descendantPid = int.Parse(File.ReadAllText(markerPath));
+            int? descendantPid = null;
+            var readableDeadline = DateTime.UtcNow.AddSeconds(5);
+            while (descendantPid is null && DateTime.UtcNow < readableDeadline)
+            {
+                try { descendantPid = int.Parse(File.ReadAllText(markerPath)); }
+                catch (IOException) { Thread.Sleep(10); }
+            }
+            True(descendantPid is not null, "activated descendant publishes a readable process identity");
             attachment.Job!.Dispose();
             True(child.WaitForExit(5000), "closing Job terminates sidecar child");
-            True(WaitForProcessExitAsync(descendantPid, TimeSpan.FromSeconds(5)).GetAwaiter().GetResult(),
+            True(WaitForProcessExitAsync(descendantPid!.Value, TimeSpan.FromSeconds(5)).GetAwaiter().GetResult(),
                 "closing Job also terminates descendants created after attachment");
         }
         else

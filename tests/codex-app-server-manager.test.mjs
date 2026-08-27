@@ -162,9 +162,9 @@ const createHarness = ({
       return connection;
     },
     decodeManifest: (key) => manifests[key],
-    verifyManifest: async (value) => {
+    verifyManifest: async (value, options) => {
       verifies.push(value.candidates.map(({ path }) => path));
-      return verifyManifestImpl(value);
+      return verifyManifestImpl(value, options);
     },
     generationStore: {
       resolve: async (identity) => generationResolver(identity)
@@ -190,6 +190,32 @@ const createHarness = ({
 const flush = async () => {
   for (let index = 0; index < 10; index += 1) await new Promise((resolve) => setImmediate(resolve));
 };
+
+test('manager close aborts manifest verification and waits for its cleanup path', async () => {
+  const runtime = candidate('abababababababab', 'running-desktop', '0.150.0', 'a');
+  const entered = Promise.withResolvers();
+  const releaseCleanup = Promise.withResolvers();
+  let verificationSignal = null;
+  const harness = createHarness({
+    manifests: { first: manifest(runtime) },
+    verifyManifestImpl: async (value, { signal }) => {
+      verificationSignal = signal;
+      entered.resolve();
+      await releaseCleanup.promise;
+      return value;
+    }
+  });
+
+  const starting = harness.manager.start();
+  await entered.promise;
+  const closing = harness.manager.close();
+  assert.equal(verificationSignal.aborted, true);
+  releaseCleanup.resolve();
+  await closing;
+  const status = await starting;
+  assert.equal(status.state, 'unavailable');
+  assert.equal(harness.spawns.length, 0);
+});
 
 test('manager shares concurrent start, spawns direct stdio App Server and publishes exact v2 status', async (context) => {
   const runtime = candidate('aaaaaaaaaaaaaaaa', 'running-desktop', '0.150.0', 'a');

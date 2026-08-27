@@ -78,6 +78,7 @@ export const createCodexAppServerManager = ({
   let startPromise = null;
   let startedOnce = false;
   let closed = false;
+  const lifecycleAbort = new AbortController();
   let publicStatus = createPublicAppServerStatus({
     state: 'unavailable',
     authorization: 'unknown',
@@ -142,7 +143,12 @@ export const createCodexAppServerManager = ({
   };
 
   const loadVerifiedManifest = (encoded = manifestSource) => loadVerifiedRuntimeManifest({
-    encoded, environment, platform, decodeManifest, verifyManifest
+    encoded,
+    environment,
+    platform,
+    decodeManifest,
+    verifyManifest,
+    signal: lifecycleAbort.signal
   });
 
   const bindIdentity = async (session, probe) => {
@@ -305,6 +311,7 @@ export const createCodexAppServerManager = ({
       clientInfo,
       probeServer,
       verifyManifest,
+      signal: lifecycleAbort.signal,
       onSessionCreated: (session) => { inFlightSession = session; }
     });
     const session = outcome.session;
@@ -500,6 +507,7 @@ export const createCodexAppServerManager = ({
   const close = async () => {
     if (closed) return;
     closed = true;
+    lifecycleAbort.abort(new Error('Codex App Server manager closed'));
     clientAdmission.shutdown();
     if (restartTimer !== null) {
       clearTimer(restartTimer);

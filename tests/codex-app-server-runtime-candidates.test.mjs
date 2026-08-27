@@ -217,6 +217,79 @@ test('version probes use unique temporary homes and clean them after success and
   assert.deepEqual(new Set(removedHomes), new Set(observedHomes));
 });
 
+test('aborting a running version probe kills the call and removes its isolated home', async (context) => {
+  const fixtureRoot = await realpath(await mkdtemp(path.join(os.tmpdir(), 'ka-version-probe-abort-')));
+  context.after(() => rm(fixtureRoot, { recursive: true, force: true }));
+  const controller = new AbortController();
+  const entered = Promise.withResolvers();
+  let observedHome = null;
+  const probing = probeCodexExecutableVersion(
+    { path: path.join(fixtureRoot, 'codex.exe') },
+    {
+      realCodexHome: path.join(fixtureRoot, 'real-home'),
+      signal: controller.signal,
+      createProbeHomeImpl: () => mkdtemp(path.join(fixtureRoot, 'probe-')),
+      removeProbeHomeImpl: (target) => rm(target, { recursive: true, force: true }),
+      execFileImpl: async (_executable, _argumentsList, options) => {
+        observedHome = options.env.CODEX_HOME;
+        entered.resolve();
+        await new Promise((resolve, reject) => {
+          if (options.signal.aborted) reject(options.signal.reason);
+          else options.signal.addEventListener('abort', () => reject(options.signal.reason), { once: true });
+        });
+        return { stdout: '', stderr: '' };
+      }
+    }
+  );
+  await entered.promise;
+  controller.abort(new Error('manager closed'));
+  await assert.rejects(probing, /manager closed/u);
+  assert.ok(observedHome);
+  await assert.rejects(lstat(observedHome), { code: 'ENOENT' });
+});
+
+test('aborting during async probe-home cleanup cannot return an accepted version', async () => {
+  const controller = new AbortController();
+  const cleanupEntered = Promise.withResolvers();
+  const releaseCleanup = Promise.withResolvers();
+  const probeHome = path.resolve('cleanup-race-probe-home');
+  const probing = probeCodexExecutableVersion(
+    { path: path.resolve('codex.exe') },
+    {
+      realCodexHome: path.resolve('cleanup-race-real-home'),
+      signal: controller.signal,
+      createProbeHomeImpl: async () => probeHome,
+      removeProbeHomeImpl: async () => {
+        cleanupEntered.resolve();
+        await releaseCleanup.promise;
+      },
+      execFileImpl: async () => ({ stdout: 'codex-cli 0.150.0\n', stderr: '' })
+    }
+  );
+  await cleanupEntered.promise;
+  controller.abort(new Error('closed during cleanup'));
+  releaseCleanup.resolve();
+  await assert.rejects(probing, /closed during cleanup/u);
+});
+
+test('a probe-home collision fails closed without deleting the real Codex home', async () => {
+  const realCodexHome = path.resolve('real-home-must-not-be-removed');
+  let removalCalled = false;
+  await assert.rejects(
+    probeCodexExecutableVersion(
+      { path: path.resolve('codex.exe') },
+      {
+        realCodexHome,
+        createProbeHomeImpl: async () => realCodexHome,
+        removeProbeHomeImpl: async () => { removalCalled = true; },
+        execFileImpl: async () => ({ stdout: 'codex-cli 0.150.0\n', stderr: '' })
+      }
+    ),
+    { code: 'RUNTIME_VERSION_PROBE_HOME_COLLISION' }
+  );
+  assert.equal(removalCalled, false);
+});
+
 test('candidate SHA mismatch is isolated and the child environment omits desktop and Node secrets', async (context) => {
   const localAppData = await realpath(await mkdtemp(path.join(os.tmpdir(), 'ka-appserver-candidates-')));
   context.after(() => rm(localAppData, { recursive: true, force: true }));

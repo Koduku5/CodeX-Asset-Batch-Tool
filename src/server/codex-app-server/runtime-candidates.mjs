@@ -228,6 +228,7 @@ export const probeCodexExecutableVersion = async (candidate, {
   environment = process.env,
   realCodexHome = null,
   platform = process.platform,
+  signal = undefined,
   createProbeHomeImpl = () => mkdtemp(join(tmpdir(), VERSION_PROBE_HOME_PREFIX)),
   removeProbeHomeImpl = (probeHome) => rm(probeHome, {
     recursive: true,
@@ -238,7 +239,9 @@ export const probeCodexExecutableVersion = async (candidate, {
   timeoutMs = 5000
 } = {}) => {
   let probeHome = null;
+  let detectedVersion = null;
   try {
+    signal?.throwIfAborted();
     if (realCodexHome !== null
       && (typeof realCodexHome !== 'string'
         || !isAbsoluteForPlatform(realCodexHome, platform))) {
@@ -256,14 +259,15 @@ export const probeCodexExecutableVersion = async (candidate, {
       }
     }
     probeHome = resolvedProbeHome;
-
+    signal?.throwIfAborted();
     const { stdout = '', stderr = '' } = await execFileImpl(candidate.path, ['--version'], {
       env: createCodexChildEnvironment(environment, probeHome),
       shell: false,
       windowsHide: true,
       timeout: timeoutMs,
       maxBuffer: MAX_VERSION_OUTPUT_BYTES,
-      encoding: 'utf8'
+      encoding: 'utf8',
+      signal
     });
     const matches = `${String(stdout)}\n${String(stderr)}`
       .split(/\r?\n/u)
@@ -275,7 +279,7 @@ export const probeCodexExecutableVersion = async (candidate, {
     if (matches.length !== 1) {
       fail('RUNTIME_CANDIDATE_VERSION_UNREADABLE', 'codex.exe 未返回可验证的语义版本');
     }
-    return matches[0];
+    detectedVersion = matches[0];
   } finally {
     if (probeHome !== null) {
       try {
@@ -285,6 +289,8 @@ export const probeCodexExecutableVersion = async (candidate, {
       }
     }
   }
+  signal?.throwIfAborted();
+  return detectedVersion;
 };
 
 const parseSemver = (value) => {
@@ -361,9 +367,11 @@ export const verifyRuntimeCandidateManifest = async (manifest, {
   realpathImpl = realpath,
   sha256FileImpl = sha256File,
   probeVersionImpl = probeCodexExecutableVersion,
+  signal = undefined,
   minExecutableBytes = 1,
   maxExecutableBytes = 512 * 1024 * 1024
 } = {}) => {
+  signal?.throwIfAborted();
   if (!manifest || manifest.version !== 1 || !Array.isArray(manifest.candidates)) {
     throw new TypeError('A decoded runtime candidate manifest is required');
   }
@@ -415,6 +423,7 @@ export const verifyRuntimeCandidateManifest = async (manifest, {
   const rejected = [];
   for (const candidate of manifest.candidates) {
     try {
+      signal?.throwIfAborted();
       const pathApi = pathApiFor(platform);
       const relative = pathApi.relative(manifest.allowedRoot, candidate.path);
       const parent = pathApi.dirname(candidate.path);
@@ -446,8 +455,10 @@ export const verifyRuntimeCandidateManifest = async (manifest, {
       const actualVersion = await probeVersionImpl(candidate, {
         environment,
         realCodexHome: canonicalHome,
-        platform
+        platform,
+        signal
       });
+      signal?.throwIfAborted();
       if (actualVersion !== candidate.version) {
         fail('RUNTIME_CANDIDATE_VERSION_MISMATCH', '候选 codex.exe 的版本与清单不一致');
       }
