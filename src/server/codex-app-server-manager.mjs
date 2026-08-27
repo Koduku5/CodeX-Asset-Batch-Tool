@@ -5,6 +5,7 @@ import {
   probeCodexAppServer,
   probeInitializedCodexAppServer
 } from './codex-app-server/capability-probe.mjs';
+import { createAccountIdentityHash } from './codex-app-server/account-identity.mjs';
 import { createCodexAppServerClient } from './codex-app-server/client.mjs';
 import { createJsonlRpcConnection } from './codex-app-server/jsonl-rpc-connection.mjs';
 import { createManagerClientAdmission } from './codex-app-server/manager-admission.mjs';
@@ -161,6 +162,9 @@ export const createCodexAppServerManager = ({
     });
     session.client.bindRuntimeGeneration(runtimeGeneration);
     session.runtimeGeneration = runtimeGeneration;
+    session.accountIdentityHash = probe.account === null
+      ? null
+      : createAccountIdentityHash(probe.account);
     return runtimeGeneration;
   };
 
@@ -210,6 +214,9 @@ export const createCodexAppServerManager = ({
         session.runtimeGeneration = resolved;
         runtimeGeneration = resolved;
       }
+      session.accountIdentityHash = probe.account === null
+        ? null
+        : createAccountIdentityHash(probe.account);
     }
     session.probe = probe;
     if (probe.state !== 'login_required') loginController.clear();
@@ -504,6 +511,26 @@ export const createCodexAppServerManager = ({
     return publicStatus;
   };
 
+  const withAccountScopedClientAdmission = (operation) => {
+    if (typeof operation !== 'function') {
+      return Promise.reject(new TypeError('account-scoped client admission operation must be a function'));
+    }
+    return clientAdmission.withClient((client, status) => {
+      const accountIdentityHash = currentSession?.accountIdentityHash ?? null;
+      if (accountIdentityHash === null) {
+        throw new AppServerManagerError(
+          'CODEX_ACCOUNT_IDENTITY_UNAVAILABLE',
+          '无法证明当前 Codex 账户身份，不能领取账号级 ImageGen 容量',
+          { appServerStatus: status }
+        );
+      }
+      return operation(client, Object.freeze({
+        runtimeGeneration: status.runtimeGeneration,
+        accountIdentityHash
+      }));
+    });
+  };
+
   const close = async () => {
     if (closed) return;
     closed = true;
@@ -533,6 +560,7 @@ export const createCodexAppServerManager = ({
     startLogin: loginController.startLogin,
     refreshCandidates,
     close,
-    withClientAdmission: clientAdmission.withClient
+    withClientAdmission: clientAdmission.withClient,
+    withAccountScopedClientAdmission
   });
 };

@@ -52,6 +52,7 @@ class FakeConnection extends EventEmitter {
     codexHome = HOME,
     loginId = 'login-1',
     authUrl = 'https://auth.example.test',
+    providerRequiresOpenaiAuth = true,
     accountProvider = () => ({ type: 'chatgpt', email: 'private@example.com', planType: 'pro' })
   } = {}) {
     super();
@@ -62,6 +63,7 @@ class FakeConnection extends EventEmitter {
     this.codexHome = codexHome;
     this.loginId = loginId;
     this.authUrl = authUrl;
+    this.providerRequiresOpenaiAuth = providerRequiresOpenaiAuth;
     this.accountProvider = accountProvider;
     this.closed = false;
     this.calls = [];
@@ -79,7 +81,10 @@ class FakeConnection extends EventEmitter {
     if (method === 'account/read') {
       return this.requiresLogin
         ? { requiresOpenaiAuth: true }
-        : { account: this.accountProvider(), requiresOpenaiAuth: true };
+        : {
+            account: this.accountProvider(),
+            requiresOpenaiAuth: this.providerRequiresOpenaiAuth
+          };
     }
     if (method === 'model/list') return { data: [{ id: 'gpt-5.6-sol' }], nextCursor: null };
     if (method === 'modelProvider/capabilities/read') {
@@ -249,6 +254,16 @@ test('manager shares concurrent start, spawns direct stdio App Server and publis
     imageGeneration: true, threadLifecycle: true, account: true, model: true
   });
   assert.equal(await harness.manager.withClientAdmission((client) => client.initialized), true);
+  const accountAdmission = await harness.manager.withAccountScopedClientAdmission(
+    (client, identity) => ({ initialized: client.initialized, identity })
+  );
+  assert.equal(accountAdmission.initialized, true);
+  assert.deepEqual(Object.keys(accountAdmission.identity), [
+    'runtimeGeneration', 'accountIdentityHash'
+  ]);
+  assert.equal(accountAdmission.identity.runtimeGeneration, 'a'.repeat(32));
+  assert.match(accountAdmission.identity.accountIdentityHash, /^[0-9a-f]{64}$/u);
+  assert.equal(JSON.stringify(accountAdmission.identity).includes('private@example.com'), false);
   assert.equal(harness.spawns.length, 1);
   assert.deepEqual(harness.spawns[0].args, ['app-server', '--listen', 'stdio://']);
   assert.equal(harness.spawns[0].options.shell, false);
@@ -260,6 +275,24 @@ test('manager shares concurrent start, spawns direct stdio App Server and publis
     assert.equal(Object.hasOwn(harness.spawns[0].options.env, key), false);
   }
   assert.deepEqual(harness.verifies, [[runtime.path], [runtime.path]]);
+});
+
+test('account-scoped admission fails closed when account/read cannot identify an account', async () => {
+  const runtime = candidate('acacacacacacacac', 'running-desktop', '0.150.0', 'a');
+  const harness = createHarness({
+    manifests: { first: manifest(runtime) },
+    connectionOptions: () => ({
+      providerRequiresOpenaiAuth: false,
+      accountProvider: () => null
+    })
+  });
+  await harness.manager.start();
+  assert.equal(await harness.manager.withClientAdmission((client) => client.initialized), true);
+  await assert.rejects(
+    harness.manager.withAccountScopedClientAdmission(() => 'must-not-run'),
+    ({ code }) => code === 'CODEX_ACCOUNT_IDENTITY_UNAVAILABLE'
+  );
+  await harness.manager.close();
 });
 
 test('status and candidate refresh lazily start the manager before delayed prewarm', async () => {
