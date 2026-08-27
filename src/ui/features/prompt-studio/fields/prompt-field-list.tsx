@@ -1,26 +1,30 @@
 import * as React from "react"
 import { Trash2 } from "lucide-react"
 
-import { Button } from "@/components/ui/button"
-import { Switch } from "@/components/ui/switch"
+import { AnimatedActionButton } from "@/components/ui/animated-action-button"
+import { PhysicsDockMotionRow, usePhysicsDockPointer } from "@/components/ui/physics-dock"
 import { Textarea } from "@/components/ui/textarea"
 import { cn } from "@/lib/utils"
 import {
-  agentRequirementIsValid,
-  applyAgentRequirements,
+  DEFAULT_AGENT_PLACEHOLDER,
   extractAgentPlaceholders,
   removeAgentPlaceholders,
 } from "@/features/prompt-studio/fields/agent-placeholder-tags.mjs"
-import {
-  PromptFieldAgentDialog,
-  type AgentEditorState,
-  type AgentPlaceholder,
-} from "@/features/prompt-studio/fields/prompt-field-agent-dialog"
+import { AiDecisionPill } from "@/features/prompt-studio/fields/ai-decision-pill"
 import { usePromptFieldDrag, type PromptField } from "@/features/prompt-studio/fields/use-prompt-field-drag"
+
+type AgentPlaceholder = {
+  marker: string
+  start: number
+  end: number
+  requirement: string
+}
 
 type PromptFieldListProps = {
   fields: PromptField[]
   idPrefix: string
+  className?: string
+  containerClassName?: string
   editable?: boolean
   onChange?: (index: number, value: string) => void
   onRemove?: (index: number) => void
@@ -28,12 +32,15 @@ type PromptFieldListProps = {
   onReorder?: (fromIndex: number, toIndex: number) => void
   isReorderLocked?: (field: PromptField, index: number) => boolean
   agentDecisionTags?: boolean
+  physicsDockMotion?: boolean
   emptyMessage?: string
 }
 
 export function PromptFieldList({
   fields,
   idPrefix,
+  className,
+  containerClassName,
   editable = false,
   onChange,
   onRemove,
@@ -41,11 +48,11 @@ export function PromptFieldList({
   onReorder,
   isReorderLocked,
   agentDecisionTags = false,
+  physicsDockMotion = false,
   emptyMessage = "当前没有可展示的提示词字段",
 }: PromptFieldListProps) {
-  const [agentEditor, setAgentEditor] = React.useState<AgentEditorState | null>(null)
-  const agentEditorTriggerRef = React.useRef<HTMLButtonElement | null>(null)
   const dragController = usePromptFieldDrag({ editable, fields, isReorderLocked, onReorder })
+  const { pointerHandlers, pointerY } = usePhysicsDockPointer(physicsDockMotion)
   const {
     blockDragContextMenu, captureRowClick, dragOverIndex, draggedLabel, reduceMotion,
     registerRow, reorderWithKeyboard, startRowDrag,
@@ -59,27 +66,17 @@ export function PromptFieldList({
     )
   }
 
-  const saveAgentRequirements = () => {
-    if (!agentEditor || !agentEditor.requirements.every(agentRequirementIsValid)) return
-    onChange?.(
-      agentEditor.index,
-      applyAgentRequirements(
-        agentEditor.field.value,
-        agentEditor.placeholders,
-        agentEditor.requirements,
-      ),
-    )
-    setAgentEditor(null)
-  }
-
   return (
-    <>
+    <div className={cn("min-w-0", className)}>
       {editable && agentDecisionTags && onChange ? (
-        <div className="mb-1 flex justify-end pr-3 text-[10px] font-medium text-muted-foreground">
-          <span className="whitespace-nowrap text-right">是否启用 AI 判断</span>
+        <div className={cn(
+          "mb-1 grid min-w-0 grid-cols-[minmax(6.5rem,8rem)_minmax(0,1fr)_7.5rem] items-center gap-2 pl-3 pr-10 text-[10px] font-medium text-muted-foreground sm:grid-cols-[10.5rem_minmax(0,1fr)_7.5rem]",
+          onRemove && "grid-cols-[minmax(6.5rem,8rem)_minmax(0,1fr)_7.5rem_2rem] sm:grid-cols-[10.5rem_minmax(0,1fr)_7.5rem_2rem]",
+        )}>
+          <span className="col-start-3 whitespace-nowrap text-center">AI 判断</span>
         </div>
       ) : null}
-      <div className="rounded-xl border bg-background px-3 py-2">
+      <div className={cn("rounded-xl border bg-background px-3 py-2", containerClassName)} {...pointerHandlers}>
         {fields.map((field, index) => {
           const inputId = `${idPrefix}-${index}`
           const removable = Boolean(editable && onRemove && isRemovable?.(field, index))
@@ -107,21 +104,28 @@ export function PromptFieldList({
             onClickCapture={reorderable ? captureRowClick : undefined}
             onContextMenu={reorderable ? blockDragContextMenu : undefined}
             onKeyDownCapture={reorderable ? (event) => reorderWithKeyboard(event, index) : undefined}
-            className={cn(
-              "grid min-w-0 grid-cols-[minmax(6.5rem,8rem)_minmax(0,1fr)] items-start gap-2 py-1 text-xs leading-relaxed sm:grid-cols-[10.5rem_minmax(0,1fr)]",
-              editable && agentDecisionTags && "grid-cols-[minmax(6.5rem,8rem)_minmax(0,1fr)_6.75rem] sm:grid-cols-[10.5rem_minmax(0,1fr)_6.75rem]",
-              editable && onRemove && !agentDecisionTags && "grid-cols-[minmax(6.5rem,8rem)_minmax(0,1fr)_2rem] sm:grid-cols-[10.5rem_minmax(0,1fr)_2rem]",
-              editable && agentDecisionTags && onRemove && "grid-cols-[minmax(6.5rem,8rem)_minmax(0,1fr)_2rem_6.75rem] sm:grid-cols-[10.5rem_minmax(0,1fr)_2rem_6.75rem]",
-              editable && "py-0.5",
+            className={cn("relative",
               rowIsDragging && dragOverIndex === index && "relative z-20 touch-none select-none cursor-grabbing rounded-lg bg-background/95 shadow-overlay ring-1 ring-primary/30 will-change-transform transition-[box-shadow,background-color,border-radius] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
             )}
           >
-            <div className="flex min-w-0 items-start justify-end gap-1">
+          <PhysicsDockMotionRow
+            pointerY={pointerY}
+            enabled={physicsDockMotion && !rowIsDragging}
+            className={cn(
+              "grid min-w-0 grid-cols-[minmax(6.5rem,8rem)_minmax(0,1fr)] items-center gap-2 py-1 text-xs leading-relaxed sm:grid-cols-[10.5rem_minmax(0,1fr)]",
+              editable && agentDecisionTags && "grid-cols-[minmax(6.5rem,8rem)_minmax(0,1fr)_7.5rem] sm:grid-cols-[10.5rem_minmax(0,1fr)_7.5rem]",
+              editable && onRemove && !agentDecisionTags && "grid-cols-[minmax(6.5rem,8rem)_minmax(0,1fr)_2rem] sm:grid-cols-[10.5rem_minmax(0,1fr)_2rem]",
+              editable && agentDecisionTags && onRemove && "grid-cols-[minmax(6.5rem,8rem)_minmax(0,1fr)_7.5rem_2rem] sm:grid-cols-[10.5rem_minmax(0,1fr)_7.5rem_2rem]",
+              editable && "py-0.5",
+              physicsDockMotion && "pr-7 hover:z-10 focus-within:z-20",
+            )}
+          >
+            <div className="flex min-w-0 self-stretch items-center">
               <label
                 htmlFor={editable ? inputId : undefined}
-                className="flex min-w-0 items-start justify-end gap-0.5 py-1 font-semibold text-primary"
+                className="grid w-full min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-2 py-1 pr-4 font-semibold text-primary"
               >
-                <span className="min-w-0 text-right">{field.label}</span>
+                <span className="min-w-0 text-center">{field.label}</span>
                 <span aria-hidden="true" className="shrink-0">:</span>
               </label>
             </div>
@@ -138,38 +142,14 @@ export function PromptFieldList({
                 {field.value || "（空）"}
               </p>
             )}
-            {editable && onRemove ? (
-              removable ? (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-sm"
-                  className="text-muted-foreground hover:text-destructive"
-                  aria-label={`删除自定义字段“${field.label}”`}
-                  title={`删除自定义字段“${field.label}”`}
-                  onClick={() => onRemove(index)}
-                >
-                  <Trash2 />
-                </Button>
-              ) : <span aria-hidden="true" className="size-8" />
-            ) : null}
             {editable && agentDecisionTags && onChange ? (
-              <div className="flex min-h-8 items-center justify-end gap-1">
-                <Switch
+              <div className="flex self-stretch items-center justify-center">
+                <AiDecisionPill
                   checked={agentDecisionActive}
-                  aria-label={`是否启用“${field.label}”的 AI 判断`}
-                  aria-haspopup={agentDecisionActive ? undefined : "dialog"}
-                  aria-controls={agentDecisionActive ? undefined : `${idPrefix}-agent-dialog`}
-                  aria-expanded={agentEditor?.index === index}
-                  onClick={(event) => { agentEditorTriggerRef.current = event.currentTarget }}
+                  fieldLabel={field.label}
                   onCheckedChange={(checked) => {
                     if (checked) {
-                      setAgentEditor({
-                        index,
-                        field: { ...field },
-                        placeholders: agentPlaceholders,
-                        requirements: [""],
-                      })
+                      onChange(index, DEFAULT_AGENT_PLACEHOLDER)
                       return
                     }
                     onChange(index, removeAgentPlaceholders(field.value, agentPlaceholders))
@@ -177,17 +157,25 @@ export function PromptFieldList({
                 />
               </div>
             ) : null}
+            {editable && onRemove ? (
+              removable ? (
+                <AnimatedActionButton
+                  iconOnly
+                  interaction="shake"
+                  icon={Trash2}
+                  iconClassName="!text-red-400"
+                  label={`删除自定义字段“${field.label}”`}
+                  aria-label={`删除自定义字段“${field.label}”`}
+                  title={`删除自定义字段“${field.label}”`}
+                  onClick={() => onRemove(index)}
+                />
+              ) : <span aria-hidden="true" className="size-8" />
+            ) : null}
+          </PhysicsDockMotionRow>
           </div>
           )
         })}
       </div>
-      <PromptFieldAgentDialog
-        editor={agentEditor}
-        idPrefix={idPrefix}
-        onSave={saveAgentRequirements}
-        setEditor={setAgentEditor}
-        triggerRef={agentEditorTriggerRef}
-      />
-    </>
+    </div>
   )
 }

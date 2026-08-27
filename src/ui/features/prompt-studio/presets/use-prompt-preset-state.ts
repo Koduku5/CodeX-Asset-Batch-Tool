@@ -73,6 +73,55 @@ const errorMessage = (error: unknown, fallback: string) => error instanceof Erro
   ? error.message
   : fallback
 
+export function usePromptPresetSnapshot(active = true) {
+  const [presets, setPresets] = React.useState<RoutePreset[]>(() => readStoredPresets([]))
+  const [activePresetId, setActivePresetId] = React.useState(readActivePresetId)
+  const desktopAvailable = React.useRef(promptPresetStateAdapter.isAvailable())
+  const [loadAttempt, setLoadAttempt] = React.useState(0)
+  const [persistenceStatus, setPersistenceStatus] = React.useState<PromptPresetPersistenceStatus>(() => desktopAvailable.current
+    ? { kind: "loading", message: "正在读取当前预设" }
+    : { kind: "saved", message: "已读取浏览器本地预设" })
+
+  React.useLayoutEffect(() => {
+    if (!active) return
+    if (!desktopAvailable.current) {
+      setPresets(readStoredPresets([]))
+      setActivePresetId(readActivePresetId())
+      setPersistenceStatus({ kind: "saved", message: "已读取浏览器本地预设" })
+      return
+    }
+    let mounted = true
+    setPersistenceStatus({ kind: "loading", message: "正在读取当前预设" })
+    void promptPresetStateAdapter.load().then((stored) => {
+      if (!mounted) return
+      if (stored) {
+        const decoded = decodeStoredPresetState(stored, [], readLegacyTemplateDrafts())
+        setPresets(decoded.presets)
+        setActivePresetId(decoded.activePresetId)
+      }
+      setPersistenceStatus({ kind: "saved", message: "已读取当前预设" })
+    }).catch((error) => {
+      if (!mounted) return
+      setPersistenceStatus({
+        kind: "error",
+        message: `${errorMessage(error, "当前预设读取失败")}。配置出图设置不会写回预设。`,
+      })
+    })
+    return () => { mounted = false }
+  }, [active, loadAttempt])
+
+  const effectiveActivePresetId = presets.some((preset) => preset.id === activePresetId)
+    ? activePresetId
+    : presets[0]?.id ?? "workspace"
+  const activePreset = presets.find((preset) => preset.id === effectiveActivePresetId) ?? presets[0] ?? null
+
+  return {
+    activePreset,
+    persistenceStatus,
+    retryPersistence: () => setLoadAttempt((value) => value + 1),
+  }
+}
+
 export function usePromptPresetState() {
   const [presets, setPresetsState] = React.useState<RoutePreset[]>(() => readStoredPresets([]))
   const [activePresetId, setActivePresetIdState] = React.useState(readActivePresetId)

@@ -296,10 +296,10 @@ export function useRouteFormalRegistry({
       presetsRef.current = nextPresets
       setPresets(nextPresets)
       await refreshCatalog()
-      notify("分支已写入正式提示词注册表")
+      notify("当前分支已启用")
     } catch (error) {
       if ((error as { code?: string })?.code === "CATALOG_CONFLICT") await refreshCatalog()
-      notify(safeMessage(error, "正式分支保存失败"), "error")
+      notify(safeMessage(error, "当前分支启用失败"), "error")
     } finally {
       mutationInFlight.current = false
       setBusy(false)

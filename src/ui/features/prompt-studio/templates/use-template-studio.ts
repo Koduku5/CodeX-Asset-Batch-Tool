@@ -21,9 +21,12 @@ import { createLatestRequestGate } from "@/services/latest-request-gate.mjs"
 
 export function useTemplateStudio(notify: Notify) {
   const { activePreset, setPresets } = usePromptPresets()
-  const [style, setStyle] = React.useState("anime")
-  const [asset, setAsset] = React.useState("prop")
-  const [referenceMode, setReferenceMode] = React.useState("none")
+  const [selection, setSelection] = React.useState({
+    style: "anime",
+    asset: "prop",
+    referenceMode: "none",
+  })
+  const { style, asset, referenceMode } = selection
   const [result, setResult] = React.useState<JsonRecord | null>(null)
   const [draftFields, setDraftFields] = React.useState<JsonRecord[]>([])
   const [hasSavedDraft, setHasSavedDraft] = React.useState(false)
@@ -84,20 +87,20 @@ export function useTemplateStudio(notify: Notify) {
     } : preset))
     setHasSavedDraft(true)
     setHasUnsavedChanges(false)
-    notify(`基础提示词草稿已保存到预设“${activePreset.name}”；保存批次时会写入对应资产类别`)
+    notify(`基础提示词配置已保存到预设“${activePreset.name}”；保存批次时会写入对应资产类别`)
   }
 
   const restoreFormal = () => {
     if (!result) return
     setDraftFields(normalizeTemplateFieldOrder(result.promptFields, result.promptFields))
     setHasUnsavedChanges(true)
-    notify("已恢复为正式注册表解析值；点击“保留当前草稿”后才会覆盖已保存草稿")
+    notify("已恢复默认配置；点击“保存当前配置”后才会覆盖已保存配置")
   }
 
   const addCustomField = (label: string, value: string) => {
     setDraftFields((items) => [...items, { label, value }])
     setHasUnsavedChanges(true)
-    notify(`已添加自定义字段“${label}”；保留当前草稿后才会写入预设`)
+    notify(`已添加自定义字段“${label}”；保存当前配置后才会写入预设`)
   }
 
   const removeCustomField = (index: number) => {
@@ -105,7 +108,7 @@ export function useTemplateStudio(notify: Notify) {
     if (!label || formalFieldLabels.has(label)) return
     setDraftFields((items) => items.filter((_, itemIndex) => itemIndex !== index))
     setHasUnsavedChanges(true)
-    notify(`已移除自定义字段“${label}”；保留当前草稿后才会更新预设`)
+    notify(`已移除自定义字段“${label}”；保存当前配置后才会更新预设`)
   }
 
   const routeReferencesForField = (label: string) =>
@@ -127,6 +130,6 @@ export function useTemplateStudio(notify: Notify) {
     hasSavedDraft, hasUnsavedChanges, isReorderLocked: templateFieldReorderIsLocked,
     loading, referenceMode, removeCustomField, reorderField, restoreFormal, result,
     routeReferencesForField,
-    saveDraft, setAsset, setReferenceMode, setStyle, style, updateField,
+    saveDraft, setSelection, style, updateField,
   }
 }

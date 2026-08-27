@@ -113,6 +113,30 @@ test('prompt preset adapter loads and saves only validated desktop envelopes', a
   assert.deepEqual(JSON.parse(calls[1].options.body), { state: makeState(4) });
 });
 
+test('prompt preset adapter waits for pending writes before loading another workspace instance', async () => {
+  const calls = [];
+  let releaseSave;
+  const saveResponse = new Promise((resolve) => { releaseSave = resolve; });
+  const adapter = new PromptPresetStateAdapter({
+    desktopBridge: {},
+    fetchImpl: async (_url, options) => {
+      calls.push(options.method);
+      if (options.method === 'PUT') return saveResponse;
+      return { ok: true, json: async () => ({ ok: true, data: { state: makeState(9) } }) };
+    }
+  });
+
+  const save = adapter.save(makeState(9));
+  const load = adapter.load();
+  await Promise.resolve();
+  assert.deepEqual(calls, ['PUT']);
+
+  releaseSave({ ok: true, json: async () => ({ ok: true, data: { saved: true, activePresetId: 'workspace' } }) });
+  await save;
+  assert.deepEqual(await load, makeState(9));
+  assert.deepEqual(calls, ['PUT', 'GET']);
+});
+
 test('desktop preset endpoint restores state after a new random-port server launch', async () => {
   const root = await mkdtemp(join(tmpdir(), 'ka-preset-endpoint-'));
   const token = 'preset-state-test-capability-token-'.padEnd(64, 'x');

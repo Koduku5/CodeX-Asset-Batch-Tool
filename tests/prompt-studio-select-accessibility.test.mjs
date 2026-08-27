@@ -17,10 +17,10 @@ test('Prompt Studio and Generation select triggers expose stable accessible name
     ['generation/backends/api-generation-workspace.tsx', ['目标项目', '生图模型', '画面比例', '图片尺寸']],
     ['generation/backends/generation-backend-selector.tsx', ['出图后端']],
     ['generation/configuration/builtin-generation-workspace.tsx', ['参考图方式']],
-    ['generation/controls/generation-toolbar.tsx', ['制作风格', '内置 ImageGen 并发会话', '出图限制数量']],
+    ['generation/controls/generation-toolbar.tsx', ['制作风格', '内置 ImageGen 出图窗口', '出图限制数量']],
     ['prompt-studio/routes/route-classification-workspace.tsx', ['制作风格', '资产类型', '参考图方式', '模拟判断结果']],
-    ['prompt-studio/routes/route-module-settings.tsx', ['资产类型', '多个分支都合适时']],
-    ['prompt-studio/templates/template-studio.tsx', ['制作风格', '资产类型', '参考图方式']],
+    ['prompt-studio/routes/route-module-settings.tsx', ['多个分支都合适时']],
+    ['prompt-studio/templates/template-studio.tsx', []],
     ['prompt-studio/validation/validation-studio.tsx', ['制作风格', '资产类型', '参考图方式']],
   ])
 
@@ -47,4 +47,25 @@ test('route operation selects include their row number in the accessible name', 
   for (const attributes of triggers) {
     assert.match(attributes, /\baria-label=/u, 'route-operations-workspace.tsx has an unnamed SelectTrigger')
   }
+})
+
+test('template cascade trigger and its three levels expose stable accessible semantics', async () => {
+  const source = await readSource('prompt-studio/templates/template-cascade-selector.tsx')
+
+  assert.match(source, /aria-label=\{`选择基础提示词组合，当前/u)
+  assert.match(source, /role="menu"/u)
+  assert.match(source, /role="menuitemradio"/u)
+  assert.match(source, /aria-checked=\{selected\}/u)
+  assert.match(source, /风格[\s\S]*类型[\s\S]*参考方式/u)
+})
+
+test('route scope cascade exposes its trigger, three groups and checked state', async () => {
+  const source = await readSource('prompt-studio/routes/route-scope-cascade-selector.tsx')
+
+  assert.match(source, /aria-label=\{`选择路由适用范围，当前共选择/u)
+  assert.match(source, /role="dialog"/u)
+  assert.match(source, /role="group"/u)
+  assert.match(source, /role="checkbox"/u)
+  assert.match(source, /aria-checked=\{selected\}/u)
+  assert.match(source, /风格[\s\S]*资产类型[\s\S]*参考图方式/u)
 })

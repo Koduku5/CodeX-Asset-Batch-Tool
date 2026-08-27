@@ -1,41 +1,35 @@
 import * as React from "react"
-import { FileText, Route, TestTube2, WandSparkles, X } from "lucide-react"
+import { X } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import { FeaturePageSkeleton } from "@/components/ui/feature-primitives"
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
-import { createGenerationPromptSource } from "@/features/prompt-studio/generation-prompt-source"
+import { SegmentedFilter } from "@/components/ui/segmented-filter"
+import { Tabs, TabsContent } from "@/components/ui/tabs"
 import {
   PromptPresetContext,
   type PromptPresetContextValue,
 } from "@/features/prompt-studio/presets/prompt-preset-context"
 import { usePromptPresetState } from "@/features/prompt-studio/presets/use-prompt-preset-state"
-import type { JsonRecord, Notify } from "@/lib/app-types"
+import type { Notify } from "@/lib/app-types"
 import { cn } from "@/lib/utils"
 
 type DrawerProps = {
-  activeTask: JsonRecord | null
   className?: string
   notify: Notify
   onClose: () => void
   open: boolean
-  projectId: string | null
   projectName: string | null
-  runTask: (action: string) => Promise<boolean>
   setTab: (tab: string) => void
   tab: string
+  embedded?: boolean
 }
 
 const MODES = [
-  { id: "batch", label: "本次批量", description: "出图范围与参考图", icon: WandSparkles },
-  { id: "templates", label: "基础提示词", description: "查看通用字段", icon: FileText },
-  { id: "routes", label: "路由 / 分支", description: "维护判断与追加词", icon: Route },
-  { id: "validation", label: "单项检查", description: "解析并预览 Prompt", icon: TestTube2 },
+  { value: "templates", label: "基础提示词" },
+  { value: "routes", label: "路由分支" },
+  { value: "validation", label: "单项检查" },
 ] as const
 
-const LazyGenerationWorkspace = React.lazy(() =>
-  import("@/features/generation/generation-workspace")
-    .then(({ GenerationWorkspace }) => ({ default: GenerationWorkspace })))
 const LazyTemplateStudio = React.lazy(() =>
   import("@/features/prompt-studio/templates/template-studio")
     .then(({ TemplateStudio }) => ({ default: TemplateStudio })))
@@ -49,16 +43,14 @@ const LazyValidationStudio = React.lazy(() =>
 export const MemoPromptStudioDrawer = React.memo(PromptStudioDrawer)
 
 export function PromptStudioDrawer({
-  activeTask,
   className,
   notify,
   onClose,
   open,
-  projectId,
   projectName,
-  runTask,
   setTab,
   tab,
+  embedded = false,
 }: DrawerProps) {
   const {
     presets,
@@ -69,10 +61,12 @@ export function PromptStudioDrawer({
     recoverPersistenceWithCurrentState,
     retryPersistence,
   } = usePromptPresetState()
-  const [visitedTabs, setVisitedTabs] = React.useState<Record<string, true>>(() => ({ [tab]: true }))
+  const normalizedTab = MODES.some((mode) => mode.value === tab) ? tab : "templates"
+  const [visitedTabs, setVisitedTabs] = React.useState<Record<string, true>>(() => ({ [normalizedTab]: true }))
   React.useEffect(() => {
-    setVisitedTabs((current) => current[tab] ? current : { ...current, [tab]: true })
-  }, [tab])
+    if (normalizedTab !== tab) setTab(normalizedTab)
+    setVisitedTabs((current) => current[normalizedTab] ? current : { ...current, [normalizedTab]: true })
+  }, [normalizedTab, setTab, tab])
   const selectTab = React.useCallback((value: string) => {
     setVisitedTabs((current) => current[value] ? current : { ...current, [value]: true })
     setTab(value)
@@ -85,28 +79,19 @@ export function PromptStudioDrawer({
     setActivePresetId,
     activePreset,
   }), [activePreset, activePresetId, presets, setActivePresetId, setPresets])
-  const promptSource = React.useMemo(() => createGenerationPromptSource(activePreset), [activePreset])
-
   return (
     <PromptPresetContext.Provider value={presetContext}>
       <aside
         id="prompt-studio-drawer"
-        role="dialog"
-        aria-modal={open}
+        role={embedded ? "region" : "dialog"}
+        aria-modal={embedded ? false : open}
         aria-hidden={!open}
         data-open={open ? "true" : "false"}
         inert={!open}
         aria-label="Prompt Studio 工作区"
         tabIndex={-1}
-        className={cn("flex min-w-0 flex-col overflow-visible bg-background outline-none", className)}
+        className={cn("studio-control-theme flex min-w-0 flex-col overflow-visible bg-background outline-none", className)}
       >
-        <div className="flex h-16 shrink-0 items-center justify-between gap-4 border-b px-5">
-          <div className="min-w-0">
-            <div className="flex items-center gap-2"><WandSparkles className="size-4 text-primary" /><h2 className="truncate text-sm font-semibold">Prompt Studio</h2></div>
-            <p className="mt-0.5 truncate text-[11px] text-muted-foreground">{projectName ?? "未选择项目"} · 开发者调试版</p>
-          </div>
-          <Button variant="ghost" size="icon-sm" onClick={onClose} aria-label="关闭 Prompt Studio"><X /></Button>
-        </div>
         {persistenceStatus.kind !== "saved" && (
           <div
             role={persistenceStatus.kind === "error" || persistenceStatus.kind === "recovery-error" ? "alert" : "status"}
@@ -129,41 +114,32 @@ export function PromptStudioDrawer({
             )}
           </div>
         )}
-        <Tabs value={tab} onValueChange={selectTab} orientation="vertical" className="relative min-h-0 flex-1 gap-0 overflow-visible">
-          <TabsList className="absolute top-4 -left-3 z-50 h-auto w-12 -translate-x-full justify-start gap-2 overflow-visible rounded-none bg-transparent p-0 shadow-none">
-            {MODES.map(({ id, label, description, icon: Icon }, index) => (
-              <div key={id} className="group/nav-item relative h-12 w-12 flex-none">
-                <TabsTrigger
-                  value={id}
-                  aria-label={`${label}：${description}`}
-                  className="absolute inset-y-0 right-0 h-12 min-h-12 w-12 justify-end gap-2 overflow-hidden rounded-xl border bg-popover px-2 py-2 text-right whitespace-normal shadow-panel transition-[width,color,box-shadow,background-color,border-color] duration-200 ease-standard sm:group-hover/nav-item:z-20 sm:group-hover/nav-item:w-52 sm:group-focus-within/nav-item:z-20 sm:group-focus-within/nav-item:w-52"
-                >
-                  <span className="min-w-0 max-w-0 overflow-hidden opacity-0 transition-[max-width,opacity] duration-200 sm:group-hover/nav-item:max-w-36 sm:group-hover/nav-item:opacity-100 sm:group-focus-within/nav-item:max-w-36 sm:group-focus-within/nav-item:opacity-100">
-                    <span className="block truncate text-xs font-semibold">{label}</span>
-                    <span className="mt-0.5 block truncate text-[10px] font-normal text-muted-foreground">0{index + 1} · {description}</span>
-                  </span>
-                  <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-muted text-muted-foreground"><Icon className="size-4" /></span>
-                </TabsTrigger>
-              </div>
-            ))}
-          </TabsList>
-          <TabsContent value="batch" forceMount className="h-full min-h-0 overflow-hidden data-[state=inactive]:hidden">
-            {visitedTabs.batch && <React.Suspense fallback={<FeaturePageSkeleton />}>
-              <LazyGenerationWorkspace
-                active={open && tab === "batch"}
-                activeTask={activeTask}
-                projectId={projectId}
-                runTask={runTask}
-                notify={notify}
-                promptSource={promptSource}
-              />
-            </React.Suspense>}
-          </TabsContent>
+        <Tabs value={normalizedTab} onValueChange={selectTab} className="relative min-h-0 flex-1 gap-0 overflow-visible">
+          <div className="pointer-events-none absolute inset-x-0 top-3 z-30 flex min-w-0 items-start justify-center px-4">
+            <SegmentedFilter
+              ariaLabel="Prompt Studio 工作区"
+              className="pointer-events-auto"
+              options={MODES}
+              value={normalizedTab as (typeof MODES)[number]["value"]}
+              onValueChange={selectTab}
+            />
+            {!embedded && (
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                className="pointer-events-auto absolute top-3 right-4"
+                onClick={onClose}
+                aria-label="关闭 Prompt Studio"
+              >
+                <X />
+              </Button>
+            )}
+          </div>
           <TabsContent value="templates" forceMount className="h-full min-h-0 overflow-hidden data-[state=inactive]:hidden">
             {visitedTabs.templates && <React.Suspense fallback={<FeaturePageSkeleton />}><LazyTemplateStudio notify={notify} /></React.Suspense>}
           </TabsContent>
           <TabsContent value="routes" forceMount className="h-full min-h-0 overflow-hidden data-[state=inactive]:hidden">
-            {visitedTabs.routes && <React.Suspense fallback={<FeaturePageSkeleton />}><LazyRouteStudio active={open && tab === "routes"} notify={notify} /></React.Suspense>}
+            {visitedTabs.routes && <React.Suspense fallback={<FeaturePageSkeleton />}><LazyRouteStudio active={open && normalizedTab === "routes"} notify={notify} /></React.Suspense>}
           </TabsContent>
           <TabsContent value="validation" forceMount className="h-full min-h-0 overflow-hidden data-[state=inactive]:hidden">
             {visitedTabs.validation && <React.Suspense fallback={<FeaturePageSkeleton />}><LazyValidationStudio projectName={projectName} notify={notify} /></React.Suspense>}

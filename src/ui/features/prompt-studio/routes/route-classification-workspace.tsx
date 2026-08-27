@@ -34,7 +34,7 @@ export function RouteClassificationWorkspace({ busy, module, notify, studio }: {
   } = studio
 
   return (
-    <Card>
+    <Card className="command-panel gap-3 rounded-[13px] py-4 shadow-none">
       <CardHeader className="pb-3"><SectionHeading title="用制作说明测试分支" description="这是单项、只读的开发调试工作台；不会启动项目级批量判断，也不会改写正式队列。" action={<Badge variant="info">{availableForScope.length} 个候选分支</Badge>} /></CardHeader>
       <CardContent className="space-y-4">
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">

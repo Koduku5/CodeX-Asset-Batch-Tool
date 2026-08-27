@@ -206,8 +206,7 @@ test('Prompt Studio and Generation keep one-way feature boundaries', async () =>
     if (/@\/features\/generation\//u.test(await read(relativePath))) promptGenerationImports.push(relativePath);
   }
   assert.deepEqual(promptGenerationImports.sort(), [
-    'src/ui/features/prompt-studio/generation-prompt-source.ts',
-    'src/ui/features/prompt-studio/prompt-studio-drawer.tsx'
+    'src/ui/features/prompt-studio/generation-prompt-source.ts'
   ]);
 
   const reversedPromptImports = [];

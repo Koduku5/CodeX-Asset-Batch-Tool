@@ -237,12 +237,6 @@ export function useRouteStudio({ active, notify }: UseRouteStudioOptions) {
     }
   }
 
-  const validateBranch = () => {
-    if (!module) return
-    const result = validateRouteModule(module, { allowedTargetFields: targetFields })
-    notify(result.valid ? "分支结构校验通过" : result.errors[0]?.message || "校验失败", result.valid ? "good" : "error")
-  }
-
   const dialogStudio = {
     applyImportedArtifacts, catalogStatus, createPreset, deleteBranch, deleteBranchOpen, deletePreset,
     deletePresetId, exportOpen, exportPreset, exportValue, module, newPresetOpen, newPresetValue,
@@ -264,7 +258,7 @@ export function useRouteStudio({ active, notify }: UseRouteStudioOptions) {
   return {
     activeFormalConflict, busy, catalogStatus, classificationStudio, commitModule, dialogStudio, duplicateBranch,
     exportCurrentBranch, module, moduleListStudio, presetsPanelStudio, preview, resolvePreview,
-    resolveFormalConflict, saveFormal, setDeleteBranchOpen, targetFields, validateBranch,
+    resolveFormalConflict, saveFormal, setDeleteBranchOpen, targetFields,
   }
 }
 

@@ -1,8 +1,9 @@
 import * as React from "react"
-import { Plus } from "lucide-react"
+import { Check, Pen, Plus } from "lucide-react"
 
+import { AnimatedActionButton } from "@/components/ui/animated-action-button"
 import { Button } from "@/components/ui/button"
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
@@ -26,10 +27,12 @@ export function TemplateCustomFieldDialog({ customFieldCount, disabled, fields, 
   const normalizedLabel = label.trim()
   const error = customTemplateFieldLabelError(label, fields, customFieldCount)
 
-  const openDialog = () => {
-    setLabel("")
-    setValue("")
-    setOpen(true)
+  const updateOpen = (nextOpen: boolean) => {
+    if (nextOpen) {
+      setLabel("")
+      setValue("")
+    }
+    setOpen(nextOpen)
   }
 
   const addField = () => {
@@ -39,9 +42,15 @@ export function TemplateCustomFieldDialog({ customFieldCount, disabled, fields, 
   }
 
   return (
-    <>
-      <Button variant="outline" size="sm" onClick={openDialog} disabled={disabled || customFieldCount >= MAX_CUSTOM_TEMPLATE_FIELDS}><Plus />添加字段</Button>
-      <Dialog open={open} onOpenChange={setOpen}>
+      <Dialog open={open} onOpenChange={updateOpen}>
+        <DialogTrigger asChild>
+          <AnimatedActionButton
+            icon={Pen}
+            hoverIcon={Check}
+            label="添加字段"
+            disabled={disabled || customFieldCount >= MAX_CUSTOM_TEMPLATE_FIELDS}
+          />
+        </DialogTrigger>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>添加自定义字段</DialogTitle>
@@ -61,6 +70,5 @@ export function TemplateCustomFieldDialog({ customFieldCount, disabled, fields, 
           <DialogFooter><Button variant="outline" onClick={() => setOpen(false)}>取消</Button><Button onClick={addField} disabled={Boolean(error)}><Plus />添加字段</Button></DialogFooter>
         </DialogContent>
       </Dialog>
-    </>
   )
 }

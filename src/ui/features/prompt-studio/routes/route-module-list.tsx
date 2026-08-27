@@ -1,5 +1,5 @@
 import * as React from "react"
-import { ChevronLeft, ChevronRight, Plus, Route, Upload } from "lucide-react"
+import { CheckCircle2, ChevronLeft, ChevronRight, LoaderCircle, Plus, Route, Upload } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -27,7 +27,12 @@ export type RouteModuleListStudio = {
   visibleModules: RouteModule[]
 }
 
-export function RouteModuleList({ studio }: { studio: RouteModuleListStudio }) {
+export function RouteModuleList({ enableBusy, enableDisabled, onEnableCurrentBranch, studio }: {
+  enableBusy: boolean
+  enableDisabled: boolean
+  onEnableCurrentBranch: () => void
+  studio: RouteModuleListStudio
+}) {
   const {
     branchImportRef, filteredModules, formalModuleIds, importArtifacts, modules, newBranch,
     routeFilter, routePage, routePageCount, selectModule, selectedModuleId, setRouteFilter,
@@ -35,7 +40,7 @@ export function RouteModuleList({ studio }: { studio: RouteModuleListStudio }) {
   } = studio
 
   return (
-    <aside className="flex min-h-0 flex-col border-r bg-muted/15">
+    <aside aria-label="路由分支边栏" className="flex min-h-0 flex-col overflow-hidden rounded-[20px] border border-[var(--command-line)] bg-[var(--command-panel-bg)]">
       <div className="flex items-center justify-between border-b px-3 py-3"><span className="text-xs font-medium">路由分支</span><Button variant="ghost" size="icon-sm" onClick={newBranch} aria-label="新建分支"><Plus /></Button></div>
       <div className="space-y-1.5 border-b p-2">
         <Input value={routeFilter} onChange={(event) => setRouteFilter(event.target.value)} placeholder="搜索名称或唯一编号" aria-label="搜索路由分支" className="h-8 text-xs" />
@@ -45,12 +50,15 @@ export function RouteModuleList({ studio }: { studio: RouteModuleListStudio }) {
         <div className="space-y-1 p-2">
           {visibleModules.map((entry) => {
             const effective = formalModuleIds.has(entry.id)
-            return <button key={entry.id} type="button" onClick={() => selectModule(entry)} className={cn("w-full rounded-lg border border-transparent px-3 py-2.5 text-left transition-colors hover:bg-accent", selectedModuleId === entry.id && "border-border bg-background shadow-sm")}><div className="flex items-center gap-2"><StatusDot state={effective ? "complete" : "waiting"} /><span className="min-w-0 flex-1 truncate text-xs font-medium">{entry.displayName}</span></div><div className="mt-1 flex items-end justify-between gap-2 pl-4.5"><span className="min-w-0 truncate text-[10px] text-muted-foreground">{styleLabel(entry.scope.styles[0])} · {assetLabel(entry.scope.assets[0])}</span><span className={cn("shrink-0 text-[9px] font-medium", effective ? "text-success" : "text-muted-foreground")}>{effective ? "已生效" : "草稿"}</span></div></button>
+            const styleSummary = `${styleLabel(entry.scope.styles[0])}${entry.scope.styles.length > 1 ? ` +${entry.scope.styles.length - 1}` : ""}`
+            const assetSummary = `${assetLabel(entry.scope.assets[0])}${entry.scope.assets.length > 1 ? ` +${entry.scope.assets.length - 1}` : ""}`
+            return <button key={entry.id} type="button" onClick={() => selectModule(entry)} className={cn("w-full rounded-lg border border-transparent px-3 py-2.5 text-left transition-colors hover:bg-accent", selectedModuleId === entry.id && "border-border bg-background shadow-sm")}><div className="flex items-center gap-2"><StatusDot state={effective ? "complete" : "waiting"} /><span className="min-w-0 flex-1 truncate text-xs font-medium">{entry.displayName}</span></div><div className="mt-1 flex items-end justify-between gap-2 pl-4.5"><span className="min-w-0 truncate text-[10px] text-muted-foreground">{styleSummary} · {assetSummary}</span><span className={cn("shrink-0 text-[9px] font-medium", effective ? "text-success" : "text-muted-foreground")}>{effective ? "已生效" : "草稿"}</span></div></button>
           })}
           {!filteredModules.length && <EmptyState icon={Route}>{modules.length ? "没有匹配的分支" : "当前预设还没有分支"}</EmptyState>}
         </div>
       </ScrollArea>
       <div className="space-y-2 border-t p-3">
+        <Button size="sm" className="w-full" onClick={onEnableCurrentBranch} disabled={enableDisabled}>{enableBusy ? <LoaderCircle className="animate-spin" /> : <CheckCircle2 />}启用当前分支</Button>
         {routePageCount > 1 && <div className="flex items-center justify-between"><Button variant="ghost" size="icon-sm" aria-label="上一页分支" disabled={routePage === 0} onClick={() => setRoutePage((page) => Math.max(0, page - 1))}><ChevronLeft /></Button><span className="text-[10px] text-muted-foreground">{routePage + 1} / {routePageCount}</span><Button variant="ghost" size="icon-sm" aria-label="下一页分支" disabled={routePage >= routePageCount - 1} onClick={() => setRoutePage((page) => Math.min(routePageCount - 1, page + 1))}><ChevronRight /></Button></div>}
         <input ref={branchImportRef} type="file" accept=".json" multiple className="sr-only" aria-label="导入分支文件" onChange={(event) => { const files = event.currentTarget.files; if (files) void importArtifacts(files, "branch").finally(() => { event.currentTarget.value = "" }) }} />
         <Button variant="outline" size="sm" className="w-full" onClick={() => branchImportRef.current?.click()}><Upload />导入分支（可多选）</Button>

@@ -2,20 +2,18 @@ import * as React from "react"
 import { AlertTriangle, LoaderCircle, RotateCcw, X } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
-import type { JsonRecord, Notify } from "@/lib/app-types"
+import type { Notify } from "@/lib/app-types"
 import { cn } from "@/lib/utils"
 
 export type PromptStudioDrawerProps = {
   className?: string
   open: boolean
-  projectId: string | null
   projectName: string | null
-  activeTask: JsonRecord | null
   tab: string
   setTab: (tab: string) => void
-  runTask: (action: string) => Promise<boolean>
   notify: Notify
   onClose: () => void
+  embedded?: boolean
 }
 
 type PromptStudioDrawerModule = {
@@ -42,19 +40,19 @@ export function preloadPromptStudioDrawer() {
   void loadPromptStudioDrawer().catch(() => undefined)
 }
 
-export function PromptStudioLoadingStage({ className, open }: { className: string; open: boolean }) {
+export function PromptStudioLoadingStage({ className, embedded = false, open }: { className: string; embedded?: boolean; open: boolean }) {
   const loadingStageRef = React.useRef<HTMLElement>(null)
 
   React.useLayoutEffect(() => {
-    if (open) loadingStageRef.current?.focus()
-  }, [open])
+    if (open && !embedded) loadingStageRef.current?.focus()
+  }, [embedded, open])
 
   return (
     <aside
       ref={loadingStageRef}
       id="prompt-studio-drawer"
-      role="dialog"
-      aria-modal={open}
+      role={embedded ? "region" : "dialog"}
+      aria-modal={embedded ? false : open}
       aria-hidden={!open}
       aria-busy="true"
       data-open={open ? "true" : "false"}
@@ -74,6 +72,7 @@ export function PromptStudioLoadingStage({ className, open }: { className: strin
 type PromptStudioErrorBoundaryProps = {
   children: React.ReactNode
   className: string
+  embedded?: boolean
   onClose: () => void
   open: boolean
   resetKey: string
@@ -108,12 +107,12 @@ export class PromptStudioErrorBoundary extends React.Component<
   render() {
     if (!this.state.error) return this.props.children
 
-    const { className, onClose, open } = this.props
+    const { className, embedded = false, onClose, open } = this.props
     return (
       <aside
         id="prompt-studio-drawer"
-        role="dialog"
-        aria-modal={open}
+        role={embedded ? "region" : "dialog"}
+        aria-modal={embedded ? false : open}
         aria-hidden={!open}
         data-open={open ? "true" : "false"}
         inert={!open}

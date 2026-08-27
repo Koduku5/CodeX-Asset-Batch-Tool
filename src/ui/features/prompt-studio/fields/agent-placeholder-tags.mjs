@@ -1,4 +1,5 @@
 export const CANONICAL_AGENT_PLACEHOLDER_EXAMPLE = "【由agent 具体判断说明：<用户填写的需求>】";
+export const DEFAULT_AGENT_REQUIREMENT = "根据 Excel“制作说明”原文填写";
 
 const normalizeRequirement = (value) => String(value ?? "").trim();
 
@@ -14,6 +15,8 @@ export const makeCanonicalAgentPlaceholder = (requirement) => {
   }
   return `【由agent 具体判断说明：${normalized}】`;
 };
+
+export const DEFAULT_AGENT_PLACEHOLDER = makeCanonicalAgentPlaceholder(DEFAULT_AGENT_REQUIREMENT);
 
 export const extractAgentPlaceholders = (value) => {
   const text = String(value ?? "");

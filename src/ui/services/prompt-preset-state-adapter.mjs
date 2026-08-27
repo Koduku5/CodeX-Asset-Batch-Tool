@@ -35,15 +35,19 @@ export class PromptPresetStateAdapter {
 
   async load() {
     if (!this.isAvailable()) return null;
-    const response = await this.fetchImpl(this.endpoint, {
-      method: 'GET',
-      headers: { accept: 'application/json' }
+    const operation = this.saveQueue.then(async () => {
+      const response = await this.fetchImpl(this.endpoint, {
+        method: 'GET',
+        headers: { accept: 'application/json' }
+      });
+      const data = await envelopeData(response);
+      if (data.state !== null && (!data.state || typeof data.state !== 'object' || Array.isArray(data.state))) {
+        throw new PromptPresetStateAdapterError('INVALID_PRESET_STATE_RESPONSE', '桌面预设状态响应无效');
+      }
+      return data.state;
     });
-    const data = await envelopeData(response);
-    if (data.state !== null && (!data.state || typeof data.state !== 'object' || Array.isArray(data.state))) {
-      throw new PromptPresetStateAdapterError('INVALID_PRESET_STATE_RESPONSE', '桌面预设状态响应无效');
-    }
-    return data.state;
+    this.saveQueue = operation.catch(() => undefined);
+    return operation;
   }
 
   async save(state) {

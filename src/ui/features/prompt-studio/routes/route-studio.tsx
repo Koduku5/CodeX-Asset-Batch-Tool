@@ -1,4 +1,4 @@
-import { AlertTriangle, Copy, Download, LoaderCircle, Route, Trash2 } from "lucide-react"
+import { AlertTriangle, Copy, Download, Route, Trash2 } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import { EmptyState } from "@/components/ui/feature-primitives"
@@ -17,22 +17,22 @@ export function RouteStudio({ active, notify }: { active: boolean; notify: Notif
   const {
     activeFormalConflict, busy, catalogStatus, classificationStudio, commitModule, dialogStudio, duplicateBranch,
     exportCurrentBranch, module, moduleListStudio, presetsPanelStudio, preview, resolvePreview,
-    resolveFormalConflict, saveFormal, setDeleteBranchOpen, targetFields, validateBranch,
+    resolveFormalConflict, saveFormal, setDeleteBranchOpen, targetFields,
   } = controller
 
   return (
-    <div className="grid h-full min-h-0 grid-rows-[auto_minmax(0,1fr)]">
-      <RoutePresetsPanel studio={presetsPanelStudio} />
-      <div className="grid min-h-0 grid-cols-[210px_minmax(0,1fr)]">
-        <RouteModuleList studio={moduleListStudio} />
-        <ScrollArea className="h-full">
+    <div className="relative h-full min-h-0 overflow-hidden">
+      <div className="grid h-full min-h-0 grid-cols-[232px_minmax(0,1fr)] gap-3 px-3 pt-[4.1875rem] pb-[4.1875rem]">
+        <RouteModuleList
+          enableBusy={busy}
+          enableDisabled={busy || !module || !catalogStatus || catalogStatus.readOnly || Boolean(activeFormalConflict)}
+          onEnableCurrentBranch={() => void saveFormal()}
+          studio={moduleListStudio}
+        />
+        <section aria-label="当前路由分支工作区" className="min-w-0 overflow-hidden">
+        <ScrollArea className="h-full" viewportClassName="[&>div]:!block">
           {module ? (
-            <div className="space-y-5 p-5">
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div><h3 className="text-base font-semibold">{module.displayName}</h3><p className="mt-1 font-mono text-[10px] text-muted-foreground">唯一编号：{module.id}</p></div>
-                <div className="flex gap-2"><Button variant="outline" size="sm" onClick={duplicateBranch}><Copy />复制当前分支来改</Button><Button variant="outline" size="sm" onClick={() => void exportCurrentBranch()}><Download />导出当前分支</Button><Button variant="destructive" size="sm" onClick={() => setDeleteBranchOpen(true)}><Trash2 />删除</Button></div>
-              </div>
-
+            <div className="space-y-3 p-3">
               {activeFormalConflict && (
                 <div role="alert" className="flex flex-wrap items-center gap-3 rounded-lg border border-warning/40 bg-warning/5 px-3 py-2 text-xs text-warning-foreground">
                   <AlertTriangle className="size-4 shrink-0" />
@@ -65,11 +65,19 @@ export function RouteStudio({ active, notify }: { active: boolean; notify: Notif
                 notify={notify}
                 studio={classificationStudio}
               />
-              <div className="sticky bottom-0 -mx-5 flex justify-end gap-2 border-t bg-background px-5 py-4"><Button variant="outline" onClick={validateBranch}>校验分支</Button><Button onClick={() => void saveFormal()} disabled={busy || !catalogStatus || catalogStatus.readOnly || Boolean(activeFormalConflict)}>{busy && <LoaderCircle className="animate-spin" />}写入正式提示词库</Button></div>
             </div>
           ) : <div className="grid h-full place-items-center p-8"><EmptyState icon={Route}>新建或导入一个路由分支后开始编辑</EmptyState></div>}
         </ScrollArea>
+        </section>
       </div>
+      {module && (
+        <div aria-label="当前分支管理操作" className="absolute top-3 right-3 z-30 flex items-center justify-end gap-2">
+          <Button variant="outline" size="sm" aria-label="复制当前分支来改" onClick={duplicateBranch}><Copy /><span className="hidden 2xl:inline">复制当前分支来改</span></Button>
+          <Button variant="outline" size="sm" aria-label="导出当前分支" onClick={() => void exportCurrentBranch()}><Download /><span className="hidden 2xl:inline">导出当前分支</span></Button>
+          <Button variant="destructive" size="sm" aria-label="删除当前分支" onClick={() => setDeleteBranchOpen(true)}><Trash2 /><span className="hidden 2xl:inline">删除</span></Button>
+        </div>
+      )}
+      <RoutePresetsPanel studio={presetsPanelStudio} />
       <RouteStudioDialogs studio={dialogStudio} />
     </div>
   )
