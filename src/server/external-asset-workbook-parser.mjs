@@ -47,7 +47,10 @@ export const createExternalAssetWorkbookParser = ({ WorkerClass = Worker } = {})
     workerPromise = Promise.resolve().then(() => {
       const created = new WorkerClass(workerUrl, {
         type: 'module',
-        execArgv: process.execArgv.filter((argument) => !argument.startsWith('--input-type'))
+        // The fixed parser module needs no parent runtime flags. Test runners,
+        // packaged launchers, and embedders may carry process-only flags that
+        // Worker rejects, so use an explicit empty execution-flag policy.
+        execArgv: []
       });
       worker = created;
       created.on('message', (message) => {
