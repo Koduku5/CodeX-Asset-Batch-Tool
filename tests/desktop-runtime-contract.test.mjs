@@ -11,6 +11,10 @@ const programSource = await readFile(
   new URL("../desktop/PromptStudio.Desktop/Program.cs", import.meta.url),
   "utf8",
 );
+const sidecarSource = await readFile(
+  new URL("../desktop/PromptStudio.Desktop/DesktopSidecar.cs", import.meta.url),
+  "utf8",
+);
 
 
 test("installed desktop layout fails closed when any packaged runtime member is missing", () => {
@@ -59,6 +63,22 @@ test("source desktop uses the validated workspace venv before the Codex cache", 
   const codexRuntime = pathsSource.indexOf('"codex-primary-runtime"');
   assert.notEqual(workspaceVenv, -1);
   assert.ok(workspaceVenv < codexRuntime);
+});
+
+test("desktop host derives and injects one trusted LocalAppData root for managed Codex state", () => {
+  assert.match(
+    sidecarSource,
+    /Environment\.GetFolderPath\([\s\S]*Environment\.SpecialFolder\.LocalApplicationData/u,
+  );
+  assert.match(
+    sidecarSource,
+    /Path\.Combine\(localApplicationData, "KA Asset Batch"\)/u,
+  );
+  assert.match(
+    sidecarSource,
+    /start\.Environment\["KA_DESKTOP_APP_STATE_ROOT"\] = applicationStateRoot/u,
+  );
+  assert.doesNotMatch(sidecarSource, /start\.Environment\["LOCALAPPDATA"\]\s*=/u);
 });
 
 test("desktop host enforces one process with an exception-safe stable session mutex", () => {

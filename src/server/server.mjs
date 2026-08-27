@@ -331,7 +331,13 @@ export function createApplicationServer(options = {}) {
     enumerable: false
   });
   Object.defineProperty(server, 'prewarmServices', {
-    value: () => Promise.allSettled([services.externalAssetWorkbookParser?.prewarm(), services.codexAppServerManager?.start()]), enumerable: false });
+    value: () => Promise.allSettled([
+      services.externalAssetWorkbookParser?.prewarm(),
+      services.managedCodexWorkspace?.prepare(),
+      services.codexAppServerManager?.start()
+    ]),
+    enumerable: false
+  });
   return server;
 }
 

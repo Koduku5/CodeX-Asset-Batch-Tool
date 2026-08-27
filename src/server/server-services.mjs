@@ -29,6 +29,7 @@ import { createGalleryRevisionService } from './gallery-revision-service.mjs';
 import { createGalleryRevisionSupervisor } from './gallery-revision-supervisor.mjs';
 import { createGalleryService } from './gallery-service.mjs';
 import { createGalleryImportService } from './gallery-import-service.mjs';
+import { createManagedCodexWorkspace } from './managed-codex-workspace.mjs';
 import { createPipelineTaskRunner } from './pipeline-task-runner.mjs';
 import { createProjectExecutionCoordinator } from './project-execution-coordinator.mjs';
 import { createProjectRootIndex, ProjectRootIndexError } from './project-root-index.mjs';
@@ -53,6 +54,17 @@ const requireStatusContract = (service) => {
     || typeof service.getStatus !== 'function'
     || typeof service.startLogin !== 'function') {
     throw new TypeError('codexStatusService must expose getStatus and startLogin');
+  }
+  return service;
+};
+
+const requireManagedCodexWorkspaceContract = (service) => {
+  if (service === null) return null;
+  if (!service
+    || typeof service.prepare !== 'function'
+    || typeof service.workspaceRoot !== 'string'
+    || !isAbsolute(service.workspaceRoot)) {
+    throw new TypeError('managedCodexWorkspace must expose an absolute workspaceRoot and prepare');
   }
   return service;
 };
@@ -143,6 +155,13 @@ export const createServerServices = (options = {}) => {
       ?? (options.runtimeRoot ? resolve(options.runtimeRoot, 'skills') : defaultSkillsRoot)
   );
   const resolvedSoftwareRoot = resolve(options.softwareRoot ?? defaultSoftwareRoot);
+  const managedCodexWorkspace = requireManagedCodexWorkspaceContract(options.managedCodexWorkspace ?? (
+    options.desktopMode === true && options.managedCodexApplicationStateRoot
+      ? createManagedCodexWorkspace({
+        applicationStateRoot: options.managedCodexApplicationStateRoot
+      })
+      : null
+  ));
   const softwareWorkspace = softwareMode
     ? createSoftwareWorkspace({ softwareRoot: resolvedSoftwareRoot, engineRoot: resolvedEngineRoot })
     : null;
@@ -368,6 +387,7 @@ export const createServerServices = (options = {}) => {
     taskRunner,
     codexRuntimeConfigStore,
     codexAppServerManager,
+    managedCodexWorkspace,
     codexStatusService,
     referenceStore,
     builtinBatchService,

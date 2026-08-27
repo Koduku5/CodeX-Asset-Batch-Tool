@@ -47,6 +47,7 @@ const waitForJobActivation = async () => {
 await waitForJobActivation();
 
 const softwareRoot = requiredPath('KA_DESKTOP_SOFTWARE_ROOT');
+const managedCodexApplicationStateRoot = requiredPath('KA_DESKTOP_APP_STATE_ROOT');
 const engineRoot = requiredPath('KA_DESKTOP_ENGINE_ROOT');
 const skillsRoot = requiredPath('KA_DESKTOP_SKILLS_ROOT');
 const staticDirectory = process.env.KA_DESKTOP_STATIC_ROOT
@@ -152,6 +153,7 @@ const server = createApplicationServer({
     : {}),
   softwareMode: true,
   softwareRoot,
+  managedCodexApplicationStateRoot,
   engineRoot,
   skillsRoot,
   ...(staticDirectory ? { staticDirectory } : {}),

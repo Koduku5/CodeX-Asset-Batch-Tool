@@ -62,7 +62,19 @@ internal sealed partial class DesktopSidecar : IDisposable
         var skillsRoot = Path.GetFullPath(Path.Combine(sidecarServerRoot, "..", "..", "skills"));
         if (!Directory.Exists(skillsRoot))
             throw new DirectoryNotFoundException("找不到软件级公共 Skills 目录。");
+        var localApplicationData = Environment.GetFolderPath(
+            Environment.SpecialFolder.LocalApplicationData,
+            Environment.SpecialFolderOption.DoNotVerify);
+        if (string.IsNullOrWhiteSpace(localApplicationData)
+            || !Path.IsPathFullyQualified(localApplicationData))
+        {
+            throw new DirectoryNotFoundException("Windows 未返回可信的 LocalAppData，无法建立 Codex 托管工作区。");
+        }
+        var applicationStateRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(
+            Path.Combine(localApplicationData, "KA Asset Batch")));
+        Directory.CreateDirectory(applicationStateRoot);
         start.Environment["KA_DESKTOP_SOFTWARE_ROOT"] = paths.SoftwareRoot;
+        start.Environment["KA_DESKTOP_APP_STATE_ROOT"] = applicationStateRoot;
         start.Environment["KA_DESKTOP_ENGINE_ROOT"] = paths.EngineRoot;
         start.Environment["KA_DESKTOP_SKILLS_ROOT"] = skillsRoot;
         start.Environment["KA_DESKTOP_TOKEN"] = token;
@@ -75,8 +87,7 @@ internal sealed partial class DesktopSidecar : IDisposable
         start.Environment[CodexDesktopCliDiscoveryContract.EnvironmentVariableName] =
             codexDiscovery.ToEnvironmentPayload();
         start.Environment["KA_DESKTOP_LOG_PATH"] = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "KA Asset Batch",
+            applicationStateRoot,
             "logs",
             "sidecar-errors.jsonl");
 

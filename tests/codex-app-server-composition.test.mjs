@@ -31,6 +31,10 @@ const closeServer = async (server) => {
 
 test('application composition prewarms and closes one injected App Server manager', async () => {
   const calls = [];
+  const managedCodexWorkspace = {
+    workspaceRoot: 'C:\\Users\\tester\\AppData\\Local\\KA Asset Batch\\KA后台任务-请勿操作',
+    prepare: async () => { calls.push('prepare-workspace'); }
+  };
   const manager = {
     start: async () => { calls.push('start'); return STATUS; },
     close: async () => { calls.push('close'); },
@@ -47,16 +51,32 @@ test('application composition prewarms and closes one injected App Server manage
   const server = createApplicationServer({
     softwareMode: false,
     installationRoot: process.cwd(),
+    managedCodexWorkspace,
     codexAppServerManager: manager
   });
   try {
     const prewarm = await server.prewarmServices();
-    assert.equal(prewarm.length, 2);
-    assert.deepEqual(calls, ['start']);
+    assert.equal(prewarm.length, 3);
+    assert.deepEqual(calls, ['prepare-workspace', 'start']);
   } finally {
     await closeServer(server);
   }
-  assert.deepEqual(calls, ['start', 'close']);
+  assert.deepEqual(calls, ['prepare-workspace', 'start', 'close']);
+});
+
+test('desktop composition rejects relative managed state roots and incomplete workspace injections', () => {
+  assert.throws(() => createApplicationServer({
+    softwareMode: false,
+    installationRoot: process.cwd(),
+    desktopMode: true,
+    capabilityToken: 'desktop-capability-'.padEnd(64, 'd'),
+    managedCodexApplicationStateRoot: 'relative-app-state'
+  }), /applicationStateRoot/u);
+  assert.throws(() => createApplicationServer({
+    softwareMode: false,
+    installationRoot: process.cwd(),
+    managedCodexWorkspace: { workspaceRoot: process.cwd() }
+  }), /managedCodexWorkspace/u);
 });
 
 test('native desktop refresh is token-gated and never returns candidate identities', async () => {

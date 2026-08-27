@@ -574,6 +574,7 @@ test('desktop entry binds a random loopback port, emits one bounded ready record
     env: {
       ...process.env,
       KA_DESKTOP_SOFTWARE_ROOT: softwareRoot,
+      KA_DESKTOP_APP_STATE_ROOT: path.join(softwareRoot, 'app-state'),
       KA_DESKTOP_ENGINE_ROOT: ENGINE_ROOT,
       KA_DESKTOP_SKILLS_ROOT: SKILLS_ROOT,
       KA_DESKTOP_TOKEN: TOKEN,
