@@ -1,5 +1,26 @@
 export const projectIsSelectable = (project) => project?.availability === 'available';
 
+const LEGACY_SELECTION_BLOCK = Object.freeze({
+  label: '旧版项目，不受 1.3.0 支持',
+  message: '旧版项目不受 1.3.0 支持，请新建项目并重新注册外部资产表'
+});
+const UNAVAILABLE_SELECTION_BLOCK = Object.freeze({
+  label: '项目当前不可用',
+  message: '项目当前不可用，请检查项目目录后刷新项目列表'
+});
+const MISSING_SELECTION_BLOCK = Object.freeze({
+  label: '项目已不在当前列表',
+  message: '项目已不在当前列表，请刷新项目列表'
+});
+
+export const projectSelectionBlock = (project) => {
+  if (projectIsSelectable(project)) return null;
+  if (!project) return MISSING_SELECTION_BLOCK;
+  return project.availability === 'legacy-unsupported'
+    ? LEGACY_SELECTION_BLOCK
+    : UNAVAILABLE_SELECTION_BLOCK;
+};
+
 export const firstSelectableProjectId = (projects) => (
   projects.find(projectIsSelectable)?.projectId ?? null
 );

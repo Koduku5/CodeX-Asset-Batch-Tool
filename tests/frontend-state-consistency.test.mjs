@@ -11,6 +11,7 @@ import {
   createProjectSelectionCoordinator,
   firstSelectableProjectId,
   projectIsSelectable,
+  projectSelectionBlock,
   resolveSelectableProjectId,
 } from '../src/ui/features/workbench/project-selection-coordinator.mjs';
 import {
@@ -211,6 +212,11 @@ test('project selection never chooses legacy or unavailable projects', () => {
   ];
   assert.equal(projectIsSelectable(projects[0]), false);
   assert.equal(projectIsSelectable(projects[2]), true);
+  assert.equal(projectSelectionBlock(projects[2]), null);
+  assert.match(projectSelectionBlock(projects[0]).message, /旧版项目/);
+  assert.match(projectSelectionBlock(projects[1]).message, /当前不可用/);
+  assert.match(projectSelectionBlock(undefined).message, /当前列表/);
+  assert.notEqual(projectSelectionBlock(projects[0]).message, projectSelectionBlock(projects[1]).message);
   assert.equal(firstSelectableProjectId(projects), 'current');
   assert.equal(resolveSelectableProjectId(projects, 'legacy'), 'current');
   assert.equal(resolveSelectableProjectId(projects, 'current'), 'current');
