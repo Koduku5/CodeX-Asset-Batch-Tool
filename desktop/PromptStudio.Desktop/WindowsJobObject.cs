@@ -10,11 +10,14 @@ internal sealed class WindowsJobObject : IDisposable
 
     private WindowsJobObject(SafeJobHandle handle) => _handle = handle;
 
-    public static WindowsJobObject? TryAttach(Process process)
+    public static WindowsJobAttachmentResult TryAttach(Process process)
     {
-        if (!OperatingSystem.IsWindows()) return null;
+        ArgumentNullException.ThrowIfNull(process);
+        if (!OperatingSystem.IsWindows())
+            return WindowsJobAttachmentResult.Failed("platform-unsupported", null);
         var handle = NativeMethods.CreateJobObject(IntPtr.Zero, null);
-        if (handle.IsInvalid) return null;
+        if (handle.IsInvalid)
+            return WindowsJobAttachmentResult.Failed("create-job", Marshal.GetLastWin32Error());
         var attached = false;
         try
         {
@@ -34,15 +37,25 @@ internal sealed class WindowsJobObject : IDisposable
                     handle,
                     NativeMethods.JobObjectExtendedLimitInformation,
                     pointer,
-                    (uint)length)) return null;
+                    (uint)length))
+                {
+                    return WindowsJobAttachmentResult.Failed(
+                        "set-kill-on-close",
+                        Marshal.GetLastWin32Error());
+                }
             }
             finally
             {
                 Marshal.FreeHGlobal(pointer);
             }
-            if (!NativeMethods.AssignProcessToJobObject(handle, process.Handle)) return null;
+            if (!NativeMethods.AssignProcessToJobObject(handle, process.Handle))
+            {
+                return WindowsJobAttachmentResult.Failed(
+                    "assign-process",
+                    Marshal.GetLastWin32Error());
+            }
             attached = true;
-            return new WindowsJobObject(handle);
+            return WindowsJobAttachmentResult.Succeeded(new WindowsJobObject(handle));
         }
         finally
         {
@@ -118,4 +131,17 @@ internal sealed class WindowsJobObject : IDisposable
         [return: MarshalAs(UnmanagedType.Bool)]
         internal static extern bool CloseHandle(IntPtr handle);
     }
+}
+
+internal sealed record WindowsJobAttachmentResult(
+    WindowsJobObject? Job,
+    bool Attached,
+    string Stage,
+    int? NativeErrorCode)
+{
+    public static WindowsJobAttachmentResult Succeeded(WindowsJobObject job) =>
+        new(job, true, "attached", null);
+
+    public static WindowsJobAttachmentResult Failed(string stage, int? nativeErrorCode) =>
+        new(null, false, stage, nativeErrorCode);
 }

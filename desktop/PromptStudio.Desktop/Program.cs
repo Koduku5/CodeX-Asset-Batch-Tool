@@ -7,8 +7,14 @@ internal static class Program
     private const string SingleInstanceMutexName = @"Local\KA.PromptStudio.Desktop.SingleInstance.v1";
 
     [STAThread]
-    private static void Main()
+    private static void Main(string[] args)
     {
+        if (CodexVersionProbeHost.IsInvocation(args))
+        {
+            Environment.ExitCode = CodexVersionProbeHost.RunAsync().GetAwaiter().GetResult();
+            return;
+        }
+
         using var singleInstance = new Mutex(
             initiallyOwned: true,
             name: SingleInstanceMutexName,

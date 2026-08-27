@@ -69,9 +69,17 @@ internal sealed partial class MainWindow
                 data => ({ ok: true, data }),
                 error => ({ ok: false, error: { code: 'DESKTOP_BRIDGE_ERROR', message: error.message || '图库返修交接失败' } })
               ),
-              authorizeCodex: () => call('authorizeCodex', {}).then(
+              openCodexLogin: input => call('openCodexLogin', input).then(
                 data => ({ ok: true, data }),
-                error => ({ ok: false, error: { code: 'DESKTOP_BRIDGE_ERROR', message: error.message || 'Codex 授权界面打开失败' } })
+                error => ({ ok: false, error: { code: 'DESKTOP_BRIDGE_ERROR', message: error.message || 'Codex 登录页面打开失败' } })
+              ),
+              openCodexDesktop: () => call('openCodexDesktop', {}).then(
+                data => ({ ok: true, data }),
+                error => ({ ok: false, error: { code: 'DESKTOP_BRIDGE_ERROR', message: error.message || 'Codex Desktop 打开失败' } })
+              ),
+              refreshCodexRuntime: () => call('refreshCodexRuntime', {}, 70000).then(
+                data => ({ ok: true, data }),
+                error => ({ ok: false, error: { code: 'DESKTOP_BRIDGE_ERROR', message: error.message || 'Codex Desktop 重新检测失败' } })
               ),
               checkForUpdate: () => call('checkForUpdate', {}, 30000).then(
                 data => ({ ok: true, data }),

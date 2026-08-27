@@ -20,6 +20,7 @@ internal sealed partial class DesktopRpcBridge : IDisposable
     private readonly Func<Task<object>> _checkForUpdate;
     private readonly Func<IProgress<UpdateDownloadProgress>, Task<object>> _downloadUpdate;
     private readonly Func<Task<object>> _installUpdate;
+    private readonly CancellationTokenSource _lifetime = new();
     private readonly Dictionary<string, (string Purpose, string Path)> _apiDirectorySelections = new(StringComparer.Ordinal);
     private int _disposed;
     private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
@@ -91,7 +92,9 @@ internal sealed partial class DesktopRpcBridge : IDisposable
                 "startApiBatch" => await StartApiBatchAsync(root).ConfigureAwait(true),
                 "getApiBatchStatus" => await GetApiBatchStatusAsync(root).ConfigureAwait(true),
                 "prepareGalleryImageRevision" => await PrepareGalleryImageRevisionAsync(root).ConfigureAwait(true),
-                "authorizeCodex" => AuthorizeCodex(root),
+                "openCodexLogin" => OpenCodexLogin(root),
+                "openCodexDesktop" => OpenCodexDesktop(root),
+                "refreshCodexRuntime" => await RefreshCodexRuntimeAsync(root).ConfigureAwait(true),
                 "checkForUpdate" => await CheckForUpdateAsync(root).ConfigureAwait(true),
                 "downloadUpdate" => await DownloadUpdateAsync(root).ConfigureAwait(true),
                 "installUpdate" => await InstallUpdateAsync(root).ConfigureAwait(true),

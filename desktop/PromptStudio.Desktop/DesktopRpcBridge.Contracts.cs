@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Diagnostics;
 using System.IO;
 using System.Net.Http;
 using System.Runtime.InteropServices;
@@ -27,13 +28,39 @@ internal sealed partial class DesktopRpcBridge
         return text;
     }
 
-    private static object AuthorizeCodex(JsonElement root)
+    private static object OpenCodexLogin(JsonElement root)
+    {
+        var parameters = ReadParameters(root);
+        foreach (var property in parameters.EnumerateObject())
+        {
+            if (property.Name != "authUrl")
+                throw new RpcException(-32602, "openCodexLogin params 包含未知字段。");
+        }
+        var authUrl = ReadApiText(parameters, "authUrl", 4096, allowWhitespace: false);
+        if (!CodexLoginUriPolicy.TryNormalize(authUrl, out var normalizedAuthUrl))
+            throw new RpcException(-32602, "Codex 登录地址不在允许范围内。");
+        try
+        {
+            using var process = Process.Start(new ProcessStartInfo
+            {
+                FileName = normalizedAuthUrl,
+                UseShellExecute = true
+            }) ?? throw new InvalidOperationException("Browser process did not start.");
+        }
+        catch
+        {
+            throw new RpcException(-32006, "无法打开 Codex 登录页面。");
+        }
+        return new { opened = true };
+    }
+
+    private static object OpenCodexDesktop(JsonElement root)
     {
         var parameters = ReadParameters(root);
         if (parameters.EnumerateObject().Any())
-            throw new RpcException(-32602, "authorizeCodex params 必须为空。");
+            throw new RpcException(-32602, "openCodexDesktop params 必须为空。");
         if (!CodexDesktopTaskDispatcher.TryOpenApp())
-            throw new RpcException(-32006, "无法打开 Codex 登录界面，请确认已安装 Codex。");
+            throw new RpcException(-32006, "无法打开 Codex Desktop，请确认已安装 Codex。");
         return new { opened = true };
     }
 
@@ -186,7 +213,9 @@ internal sealed partial class DesktopRpcBridge
     public void Dispose()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        _lifetime.Cancel();
         _apiDirectorySelections.Clear();
+        _lifetime.Dispose();
     }
 
     [GeneratedRegex("^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$", RegexOptions.CultureInvariant)]

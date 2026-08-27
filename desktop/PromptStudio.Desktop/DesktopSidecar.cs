@@ -8,11 +8,12 @@ using System.Text.Json;
 
 namespace KA.PromptStudio.Desktop;
 
-internal sealed class DesktopSidecar : IDisposable
+internal sealed partial class DesktopSidecar : IDisposable
 {
     private readonly Process _process;
     private readonly WindowsJobObject? _job;
     private readonly HttpClient _http;
+    private readonly HttpClient _longRunningHttp;
     private int _disposed;
 
     private DesktopSidecar(
@@ -28,6 +29,7 @@ internal sealed class DesktopSidecar : IDisposable
         Token = token;
         NativeToken = nativeToken;
         _http = new HttpClient { BaseAddress = origin, Timeout = TimeSpan.FromSeconds(5) };
+        _longRunningHttp = new HttpClient { BaseAddress = origin, Timeout = TimeSpan.FromSeconds(65) };
     }
 
     public Uri Origin { get; }
@@ -35,14 +37,20 @@ internal sealed class DesktopSidecar : IDisposable
     private string NativeToken { get; }
     public HttpClient HttpClient => _http;
 
-    public static async Task<DesktopSidecar> StartAsync(DesktopPaths paths, CancellationToken cancellationToken)
+    public static async Task<DesktopSidecar> StartAsync(
+        DesktopPaths paths,
+        CodexDesktopCliDiscoveryManifest codexDiscovery,
+        CancellationToken cancellationToken)
     {
+        ArgumentNullException.ThrowIfNull(codexDiscovery);
         var token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
         var nativeToken = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
+        var jobActivationToken = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
         var start = new ProcessStartInfo
         {
             FileName = paths.NodeExecutable,
             UseShellExecute = false,
+            RedirectStandardInput = true,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             CreateNoWindow = true,
@@ -59,9 +67,13 @@ internal sealed class DesktopSidecar : IDisposable
         start.Environment["KA_DESKTOP_SKILLS_ROOT"] = skillsRoot;
         start.Environment["KA_DESKTOP_TOKEN"] = token;
         start.Environment["KA_DESKTOP_NATIVE_TOKEN"] = nativeToken;
+        start.Environment["KA_DESKTOP_JOB_ACTIVATION"] = jobActivationToken;
         start.Environment["KA_NODE_RUNTIME"] = paths.NodeExecutable;
         start.Environment["KA_PYTHON_RUNTIME"] = paths.PythonExecutable;
         start.Environment["KA_NODE_MODULES"] = paths.NodeModulesRoot;
+        start.Environment["CODEX_HOME"] = codexDiscovery.CodexHome;
+        start.Environment[CodexDesktopCliDiscoveryContract.EnvironmentVariableName] =
+            codexDiscovery.ToEnvironmentPayload();
         start.Environment["KA_DESKTOP_LOG_PATH"] = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "KA Asset Batch",
@@ -77,11 +89,24 @@ internal sealed class DesktopSidecar : IDisposable
         };
 
         WindowsJobObject? job = null;
+        DesktopSidecar? sidecar = null;
         try
         {
             if (!process.Start()) throw new InvalidOperationException("Node sidecar 没有启动。");
+            var attachment = WindowsJobObject.TryAttach(process);
+            if (!attachment.Attached || attachment.Job is null)
+            {
+                throw new InvalidOperationException(
+                    $"Node sidecar 无法加入 Windows Job（{attachment.Stage}"
+                    + (attachment.NativeErrorCode is { } nativeError ? $"/{nativeError}" : string.Empty)
+                    + "）。无法保证 App Server 子进程随桌面程序退出。");
+            }
+            job = attachment.Job;
             process.BeginErrorReadLine();
-            job = WindowsJobObject.TryAttach(process);
+            await process.StandardInput.WriteLineAsync(jobActivationToken.AsMemory(), cancellationToken)
+                .ConfigureAwait(false);
+            await process.StandardInput.FlushAsync(cancellationToken).ConfigureAwait(false);
+            process.StandardInput.Close();
 
             var readyLine = await process.StandardOutput.ReadLineAsync()
                 .WaitAsync(TimeSpan.FromSeconds(20), cancellationToken)
@@ -112,16 +137,25 @@ internal sealed class DesktopSidecar : IDisposable
                 throw new InvalidOperationException("Node sidecar 返回了无效的本地来源。");
             }
 
-            var sidecar = new DesktopSidecar(process, job, origin, token, nativeToken);
+            sidecar = new DesktopSidecar(process, job, origin, token, nativeToken);
             job = null;
             await sidecar.VerifyHealthAsync(cancellationToken).ConfigureAwait(false);
-            return sidecar;
+            var healthySidecar = sidecar;
+            sidecar = null;
+            return healthySidecar;
         }
         catch
         {
-            job?.Dispose();
-            TryKill(process);
-            process.Dispose();
+            if (sidecar is not null)
+            {
+                sidecar.Dispose();
+            }
+            else
+            {
+                job?.Dispose();
+                TryKill(process);
+                process.Dispose();
+            }
             var diagnostic = errors.ToString().Trim();
             if (diagnostic.Length > 0) Debug.WriteLine(diagnostic);
             throw;
@@ -175,6 +209,7 @@ internal sealed class DesktopSidecar : IDisposable
         finally
         {
             _http.Dispose();
+            _longRunningHttp.Dispose();
             _job?.Dispose();
             _process.Dispose();
         }

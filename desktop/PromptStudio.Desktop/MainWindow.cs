@@ -57,7 +57,7 @@ internal sealed partial class MainWindow : Window
         try
         {
             var paths = DesktopPaths.Resolve();
-            var sidecarTask = DesktopSidecar.StartAsync(paths, _lifetime.Token);
+            var sidecarTask = StartSidecarAsync(paths, _lifetime.Token);
             var webViewTask = InitializeWebViewAsync(paths);
             try
             {

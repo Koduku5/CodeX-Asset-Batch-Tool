@@ -568,6 +568,7 @@ test('desktop shutdown is token-protected and closes the listener after one acce
 test('desktop entry binds a random loopback port, emits one bounded ready record, and shuts down cleanly', async (context) => {
   const softwareRoot = await mkdtemp(path.join(os.tmpdir(), 'ka-desktop-entry-'));
   const entry = fileURLToPath(new URL('../src/server/desktop-entry.mjs', import.meta.url));
+  const jobActivation = 'job-activation-token-00000000000000000000000000000000';
   const child = spawn(process.execPath, [entry], {
     cwd: path.dirname(entry),
     env: {
@@ -576,11 +577,13 @@ test('desktop entry binds a random loopback port, emits one bounded ready record
       KA_DESKTOP_ENGINE_ROOT: ENGINE_ROOT,
       KA_DESKTOP_SKILLS_ROOT: SKILLS_ROOT,
       KA_DESKTOP_TOKEN: TOKEN,
-      KA_DESKTOP_NATIVE_TOKEN: NATIVE_TOKEN
+      KA_DESKTOP_NATIVE_TOKEN: NATIVE_TOKEN,
+      KA_DESKTOP_JOB_ACTIVATION: jobActivation
     },
-    stdio: ['ignore', 'pipe', 'pipe'],
+    stdio: ['pipe', 'pipe', 'pipe'],
     windowsHide: true
   });
+  child.stdin.end(`${jobActivation}\n`);
   context.after(async () => {
     if (child.exitCode === null) child.kill('SIGTERM');
     await rm(softwareRoot, { recursive: true, force: true });

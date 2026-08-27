@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { timingSafeEqual } from 'node:crypto';
 import { isAbsolute, resolve } from 'node:path';
 
 import { projectExecutionChildEnvironment } from '../../engine/scripts/lib/pipeline_runtime.mjs';
@@ -23,6 +24,27 @@ const requiredToken = (name) => {
   }
   return value;
 };
+
+const waitForJobActivation = async () => {
+  const expected = Buffer.from(requiredToken('KA_DESKTOP_JOB_ACTIVATION'), 'utf8');
+  const chunks = [];
+  let totalBytes = 0;
+  for await (const chunk of process.stdin) {
+    const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    totalBytes += bytes.byteLength;
+    if (totalBytes > 512) throw new Error('Node sidecar Job 激活消息超过安全上限');
+    chunks.push(bytes);
+  }
+  const received = Buffer.concat(chunks).toString('utf8').replace(/\r?\n$/u, '');
+  const receivedBytes = Buffer.from(received, 'utf8');
+  if (receivedBytes.byteLength !== expected.byteLength
+    || !timingSafeEqual(receivedBytes, expected)) {
+    throw new Error('Node sidecar 未收到有效的 Windows Job 激活消息');
+  }
+  delete process.env.KA_DESKTOP_JOB_ACTIVATION;
+};
+
+await waitForJobActivation();
 
 const softwareRoot = requiredPath('KA_DESKTOP_SOFTWARE_ROOT');
 const engineRoot = requiredPath('KA_DESKTOP_ENGINE_ROOT');
