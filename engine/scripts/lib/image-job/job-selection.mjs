@@ -78,11 +78,19 @@ export async function selectNextImageJob({
   let unconfigured = 0;
   let limited = 0;
   let selected = null;
+  const classificationFailedKeys = new Set(
+    (queue.classificationFailures ?? []).map(({ key }) => key)
+  );
   const orderedItems = stopAfterSelection
     ? lazyRoundRobinItems(queue.items, onlyKey ? [] : sheetOrder, startSheetIndex)
     : roundRobinItems(queue.items, onlyKey ? [] : sheetOrder, startSheetIndex);
   for (const item of orderedItems) {
     if (onlyKey && item.key !== onlyKey) continue;
+    if (classificationFailedKeys.has(item.key)) {
+      if (onlyKey) throw new Error(`指定任务的提示词分支分类失败，不能领取 ImageGen：${item.key}`);
+      blocked += 1;
+      continue;
+    }
     if (!builtinSheetIsEnabled(builtinPromptBatch, item)) {
       if (onlyKey) {
         throw new Error(`指定任务所属类型未勾选：${item.sheetName}；请在风格路由窗口勾选后再试`);
@@ -102,6 +110,7 @@ export async function selectNextImageJob({
           'generating',
           'completed',
           'failed',
+          'classification_failed',
           'blocked',
           'integrity_blocked',
           'quarantined',
@@ -119,7 +128,7 @@ export async function selectNextImageJob({
         throw new Error(`任务 ${item.key} 的过渡状态无法证明，禁止普通领取`);
       }
       if (rawPrior.integrityState === 'integrity_blocked'
-        || ['blocked', 'integrity_blocked', 'quarantined', 'isolated', 'cancelled'].includes(rawPrior.status)) {
+        || ['classification_failed', 'blocked', 'integrity_blocked', 'quarantined', 'isolated', 'cancelled'].includes(rawPrior.status)) {
         blocked += 1;
         continue;
       }

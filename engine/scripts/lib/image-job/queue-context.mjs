@@ -4,14 +4,12 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import {
+  assertConditionMatchingQueueCurrent,
   assertSafeOutputPath,
   builtinPromptBatchMatchesCatalog,
   builtinSheetIsEnabled,
   canonicalSha256,
   cleanText,
-  getBuiltinCatalogFingerprint,
-  getConditionModuleRegistryFingerprint,
-  hasExactKeys,
   isObject,
   isPathWithinOrSame,
   makeAssetFingerprint,
@@ -90,27 +88,17 @@ const materializeViewerSafeReference = async ({
 };
 
 export const assertScopedConditionMatchingCurrent = (queue, scopeKeys) => {
-  const matching = queue.conditionMatching;
-  if (!hasExactKeys(matching, [
-    'version', 'owner', 'catalogFingerprint', 'conditionRegistryFingerprint'
-  ])
-    || matching.version !== 2
-    || matching.owner !== 'screenplay-pipeline'
-    || matching.catalogFingerprint !== getBuiltinCatalogFingerprint()
-    || matching.conditionRegistryFingerprint !== getConditionModuleRegistryFingerprint()) {
-    throw new Error('提示词分支匹配与当前 Prompt Catalog 或分支注册表不一致，请重新执行智能匹配并建立队列');
+  const activeKeys = queue?.activeScope?.itemKeys;
+  const providedKeys = scopeKeys instanceof Set
+    ? scopeKeys
+    : Array.isArray(scopeKeys) ? new Set(scopeKeys) : null;
+  if (!Array.isArray(activeKeys)
+    || providedKeys === null
+    || providedKeys.size !== activeKeys.length
+    || activeKeys.some((key) => !providedKeys.has(key))) {
+    throw new Error('提示词分支匹配校验范围与当前 activeScope 不一致');
   }
-  const byKey = new Map(queue.items.map((item) => [item?.key, item]));
-  for (const key of scopeKeys) {
-    const item = byKey.get(key);
-    if (!isObject(item)
-      || !Object.hasOwn(item, 'selectedConditionModuleIds')
-      || !Array.isArray(item.selectedConditionModuleIds)
-      || new Set(item.selectedConditionModuleIds).size !== item.selectedConditionModuleIds.length
-      || item.selectedConditionModuleIds.some((id) => !cleanText(id))) {
-      throw new Error(`当前作用域的提示词分支选择不完整或已损坏：${key}`);
-    }
-  }
+  assertConditionMatchingQueueCurrent(queue);
 };
 
 export async function loadImageJobQueueContext({
@@ -188,7 +176,9 @@ export async function loadImageJobQueueContext({
         queue,
         queueKeys: new Set(),
         batchCandidateKeys: new Set(),
+        windowScopeKeys: new Set(),
         activeScopeKeys: new Set(),
+        classificationFailedKeys: new Set(),
         itemByKey: new Map(),
         builtinPromptBatch: null,
         builtinConfigFingerprint: '',
@@ -215,7 +205,9 @@ export async function loadImageJobQueueContext({
       queue,
       queueKeys: new Set(),
       batchCandidateKeys: new Set(),
+      windowScopeKeys: new Set(),
       activeScopeKeys: new Set(),
+      classificationFailedKeys: new Set(),
       itemByKey: new Map(),
       builtinPromptBatch: null,
       builtinConfigFingerprint: '',
@@ -248,8 +240,17 @@ export async function loadImageJobQueueContext({
   })) {
     throw new Error('出图队列当前批次作用域无效，请重新准备所选类别');
   }
-  const activeScopeKeys = new Set(queue.activeScope.itemKeys);
-  assertScopedConditionMatchingCurrent(queue, activeScopeKeys);
+  const windowScopeKeys = new Set(queue.activeScope.itemKeys);
+  assertScopedConditionMatchingCurrent(queue, windowScopeKeys);
+  const classificationFailedKeys = new Set(
+    (queue.classificationFailures ?? []).map(({ key }) => key)
+  );
+  const activeScopeKeys = new Set(
+    queue.activeScope.itemKeys.filter((key) => !classificationFailedKeys.has(key))
+  );
+  if (onlyKey && classificationFailedKeys.has(onlyKey)) {
+    throw new Error(`指定任务的提示词分支分类失败，不能领取 ImageGen：${onlyKey}`);
+  }
   if (onlyKey && !activeScopeKeys.has(onlyKey)) {
     if (queue.items.some((item) => cleanText(item?.key) === onlyKey)) {
       throw new Error(`指定任务不在当前内置出图活动窗口：${onlyKey}`);
@@ -296,11 +297,12 @@ export async function loadImageJobQueueContext({
     if (item.assetFingerprint !== makeAssetFingerprint(item)) {
       throw new Error(`内置任务输入已变化或队列损坏：${item.key}；请重新建立出图队列`);
     }
+    const isInWindowScope = windowScopeKeys.has(item.key);
     const isInActiveScope = activeScopeKeys.has(item.key);
-    if (isInActiveScope && !builtinSheetIsEnabled(builtinPromptBatch, item)) {
+    if (isInWindowScope && !builtinSheetIsEnabled(builtinPromptBatch, item)) {
       throw new Error(`内置任务作用域与已选类别不一致：${item.key}`);
     }
-    if (!isInActiveScope) {
+    if (!isInWindowScope || classificationFailedKeys.has(item.key)) {
       // Inactive candidates cannot be claimed from this prepared scope. Their
       // references and output paths are validated when that category is next
       // prepared, avoiding unrelated image I/O on every worker command.
@@ -364,7 +366,9 @@ export async function loadImageJobQueueContext({
     queue,
     queueKeys,
     batchCandidateKeys,
+    windowScopeKeys,
     activeScopeKeys,
+    classificationFailedKeys,
     itemByKey,
     builtinPromptBatch,
     builtinConfigFingerprint,

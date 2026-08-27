@@ -27,7 +27,10 @@ import {
 } from '../engine/scripts/lib/prompt_catalog.mjs';
 import { screenplayStoragePaths } from '../engine/scripts/lib/project-storage-layout.mjs';
 import { fixedValidationInputPaths } from '../engine/scripts/lib/workbook/validation-inputs.mjs';
-import { validateQueue } from '../src/server/codex-imagegen-handoff/contracts.mjs';
+import {
+  validateProgress,
+  validateQueue
+} from '../src/server/codex-imagegen-handoff/contracts.mjs';
 import {
   makeImageQueueScopeCandidates
 } from '../engine/scripts/lib/image_queue_item_builder.mjs';
@@ -324,31 +327,84 @@ test('image queue reads cumulative JSON directly and sorts by first requirement 
       path.join(assets, '内置imagegen字段.json'),
       'utf8'
     ));
+    const matchingItems = Object.fromEntries(scopedItems.map((scopedItem) => {
+      const placeholderContract = makeBuiltinPromptSpec(
+        builtinDefinition,
+        builtinBatch,
+        scopedItem
+      ).agentPlaceholderContract.items;
+      return [scopedItem.key, {
+        selectedConditionModuleIds: [],
+        placeholderValues: placeholderContract.map(({ field, occurrence, marker }, index) => ({
+            field,
+            occurrence,
+            marker,
+            value: `测试占位值 ${index + 1}`
+          }))
+      }];
+    }));
+    const activeScope = { ...scope, version: 2 };
+    const classificationFailedKey = scope.itemKeys[1];
+    const classificationBinding = {
+      version: 1,
+      candidateSnapshot: candidateQueue.candidateSnapshot,
+      activeScope
+    };
     await writeJson(storage.promptBranchMatches, {
-      version: 2,
+      version: 3,
       catalogFingerprint: getBuiltinCatalogFingerprint(),
       conditionRegistryFingerprint: getConditionModuleRegistryFingerprint(),
-      items: Object.fromEntries(scopedItems.map((scopedItem) => {
-        const placeholderContract = makeBuiltinPromptSpec(
-          builtinDefinition,
-          builtinBatch,
-          scopedItem
-        ).agentPlaceholderContract.items;
-        return [scopedItem.key, {
-          selectedConditionModuleIds: [],
-          placeholderValues: placeholderContract.map(({ field, occurrence, marker }, index) => ({
-              field,
-              occurrence,
-              marker,
-              value: `测试占位值 ${index + 1}`
-            }))
-        }];
-      }))
+      binding: classificationBinding,
+      items: Object.fromEntries(Object.entries(matchingItems).filter(([key]) => (
+        key !== classificationFailedKey
+      ))),
+      classificationFailures: [{
+        key: classificationFailedKey,
+        reasonCode: 'CODEX_CLASSIFICATION_TOOL_VIOLATION'
+      }]
     });
     await run(process.execPath, [queueBuilder, project, '--api-prompts-env', '--scope-env'], {
       env: {
         ...queueEnvironment,
-        KA_IMAGE_QUEUE_SCOPE_B64: encodeEnvironmentJson({ ...scope, version: 2 }),
+        KA_IMAGE_QUEUE_SCOPE_B64: encodeEnvironmentJson(activeScope),
+        KA_IMAGE_QUEUE_CANDIDATE_SNAPSHOT_B64: encodeEnvironmentJson(snapshotReference(0))
+      },
+      windowsHide: true
+    });
+    const failureQueue = JSON.parse(await readFile(storage.imageQueue, 'utf8'));
+    const failureProgress = JSON.parse(await readFile(storage.imageProgress, 'utf8'));
+    const classificationFailedItem = failureQueue.items.find(({ key }) => (
+      key === classificationFailedKey
+    ));
+    assert.deepEqual(failureQueue.classificationFailures, [{
+      key: classificationFailedKey,
+      reasonCode: 'CODEX_CLASSIFICATION_TOOL_VIOLATION'
+    }]);
+    assert.equal(failureQueue.conditionMatching.version, 3);
+    assert.equal(
+      failureQueue.conditionMatching.bindingFingerprint,
+      canonicalSha256(classificationBinding)
+    );
+    assert.equal(Object.hasOwn(classificationFailedItem, 'selectedConditionModuleIds'), false);
+    assert.equal(Object.hasOwn(classificationFailedItem, 'builtinRequest'), false);
+    assert.equal(failureProgress.items[classificationFailedKey].status, 'classification_failed');
+    const failureQueueInfo = validateQueue(failureQueue);
+    assert.equal(
+      validateProgress(failureProgress, failureQueue, failureQueueInfo).counts.failed,
+      1
+    );
+
+    await writeJson(storage.imageQueue, candidateQueue);
+    await writeJson(storage.promptBranchMatches, {
+      version: 2,
+      catalogFingerprint: getBuiltinCatalogFingerprint(),
+      conditionRegistryFingerprint: getConditionModuleRegistryFingerprint(),
+      items: matchingItems
+    });
+    await run(process.execPath, [queueBuilder, project, '--api-prompts-env', '--scope-env'], {
+      env: {
+        ...queueEnvironment,
+        KA_IMAGE_QUEUE_SCOPE_B64: encodeEnvironmentJson(activeScope),
         KA_IMAGE_QUEUE_CANDIDATE_SNAPSHOT_B64: encodeEnvironmentJson(snapshotReference(0))
       },
       windowsHide: true
@@ -356,7 +412,7 @@ test('image queue reads cumulative JSON directly and sorts by first requirement 
     const finalQueue = JSON.parse(await readFile(storage.imageQueue, 'utf8'));
     assert.equal(finalQueue.version, 5);
     assert.equal(Object.hasOwn(finalQueue, 'preparationScope'), false);
-    assert.deepEqual(finalQueue.activeScope, { ...scope, version: 2 });
+    assert.deepEqual(finalQueue.activeScope, activeScope);
 
     const completedItem = finalQueue.items.find((item) => item.key === scope.itemKeys[0]);
     const failedItem = finalQueue.items.find((item) => item.key === scope.itemKeys[1]);

@@ -1,7 +1,11 @@
 import { isAbsolute, posix, win32 } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
-import { imageQueueScopeIsValid } from '../../../engine/scripts/lib/image_queue_item_builder.mjs';
+import {
+  classificationFailuresAreValid,
+  imageQueueScopeIsValid,
+  makeImageQueueClassificationBindingFingerprint
+} from '../../../engine/scripts/lib/image_queue_item_builder.mjs';
 import { MAX_IMAGE_ATTEMPTS, matchesAssetId } from '../../../engine/scripts/lib/pipeline_runtime.mjs';
 import { makeImagegenOrchestratorHandoffText } from '../imagegen-orchestrator-ticket.mjs';
 
@@ -22,7 +26,7 @@ const MAX_GENERATION_LIMIT = 100_000;
 const validGenerationLimit = (value) => Number.isSafeInteger(value)
   && value >= 0 && value <= MAX_GENERATION_LIMIT;
 const REFERENCE_MODES = new Set(['style', 'visual_consistency', 'custom']);
-const PROGRESS_STATUSES = new Set(['generating', 'completed', 'failed']);
+const PROGRESS_STATUSES = new Set(['generating', 'completed', 'failed', 'classification_failed']);
 const PROGRESS_BACKENDS = new Set(['builtin', 'api']);
 const TRANSITIONS = new Set(['claim_pending', 'pause_pending']);
 const SHA256_PATTERN = /^[a-f0-9]{64}$/u;
@@ -176,23 +180,60 @@ export const validateQueue = (queue) => {
       fail('STATE_INVALID', '出图队列当前批次作用域无效');
     }
     const scopeKeys = new Set(scope.itemKeys);
+    const classificationFailures = queue.classificationFailures ?? [];
+    if (!classificationFailuresAreValid(classificationFailures, {
+      scopeItemKeys: scope.itemKeys
+    })) {
+      fail('STATE_INVALID', '出图队列的分类失败结果未严格绑定当前作用域');
+    }
+    const classificationFailedKeys = new Set(
+      classificationFailures.map(({ key }) => key)
+    );
     const batchCandidateKeys = new Set(queue.items
       .filter((item) => queue.builtinPromptBatch.enabledSheets.includes(item.sheetName))
       .map((item) => item.key));
     if (queue.version === QUEUE_VERSION) {
+      const matching = queue.conditionMatching;
+      const legacyMatching = exactKeys(matching, [
+        'version', 'owner', 'catalogFingerprint', 'conditionRegistryFingerprint'
+      ]) && matching.version === 2;
+      const scopedFailureMatching = exactKeys(matching, [
+        'version', 'owner', 'catalogFingerprint', 'conditionRegistryFingerprint',
+        'bindingFingerprint'
+      ])
+        && matching.version === 3
+        && matching.bindingFingerprint === makeImageQueueClassificationBindingFingerprint({
+          candidateSnapshot,
+          activeScope: scope
+        });
+      if ((!legacyMatching && !scopedFailureMatching)
+        || matching.owner !== 'screenplay-pipeline'
+        || (legacyMatching && classificationFailures.length > 0)) {
+        fail('STATE_INVALID', '出图队列的提示词分支匹配阶段或窗口绑定无效');
+      }
       for (const item of queue.items) {
         if (!scopeKeys.has(item.key)) continue;
+        const classificationFailed = classificationFailedKeys.has(item.key);
+        const assigned = Object.hasOwn(item, 'selectedConditionModuleIds')
+          && Array.isArray(item.selectedConditionModuleIds)
+          && new Set(item.selectedConditionModuleIds).size === item.selectedConditionModuleIds.length
+          && item.selectedConditionModuleIds.every((id) => cleanText(id));
         const request = item.builtinRequest;
-        if (
+        const validRequest = (
           !exactKeys(request, ['version', 'prompt', 'promptFingerprint', 'referenceSnapshots'])
-          || request.version !== 1
-          || typeof request.prompt !== 'string'
-          || !request.prompt
-          || request.prompt.length > MAX_TEXT_FIELD
-          || !SHA256_PATTERN.test(cleanText(request.promptFingerprint))
-          || !Array.isArray(request.referenceSnapshots)
-          || request.referenceSnapshots.length > 16
-        ) {
+          ? false
+          : request.version === 1
+            && typeof request.prompt === 'string'
+            && request.prompt.length > 0
+            && request.prompt.length <= MAX_TEXT_FIELD
+            && SHA256_PATTERN.test(cleanText(request.promptFingerprint))
+            && Array.isArray(request.referenceSnapshots)
+            && request.referenceSnapshots.length <= 16
+        );
+        if (assigned === classificationFailed
+          || (!classificationFailed && !validRequest)
+          || (classificationFailed && Object.hasOwn(item, 'selectedConditionModuleIds'))
+          || (classificationFailed && Object.hasOwn(item, 'builtinRequest'))) {
           fail('STATE_INVALID', '出图队列缺少已定稿的 ImageGen 请求');
         }
       }
@@ -206,6 +247,8 @@ export const validateQueue = (queue) => {
       keys,
       batchCandidateKeys,
       scopedKeys: scopeKeys,
+      claimableKeys: new Set(scope.itemKeys.filter((key) => !classificationFailedKeys.has(key))),
+      classificationFailedKeys,
       enabledSheets,
       itemsByKey
     });
@@ -219,6 +262,8 @@ export const validateQueue = (queue) => {
     keys,
     batchCandidateKeys: new Set(),
     scopedKeys: new Set(),
+    claimableKeys: new Set(),
+    classificationFailedKeys: new Set(),
     enabledSheets: new Set(),
     itemsByKey
   });
@@ -358,6 +403,23 @@ export const validateProgress = (progress, queue, queueInfo) => {
   const activeBackends = new Set();
   for (const item of scopedItems) {
     const state = progress.items[item.key];
+    if (queueInfo.classificationFailedKeys.has(item.key)) {
+      const expectedFailure = queue.classificationFailures.find(({ key }) => key === item.key);
+      if (!isObject(state)
+        || state.status !== 'classification_failed'
+        || state.backend !== 'builtin'
+        || state.terminal !== true
+        || state.inputFingerprint !== item.inputFingerprint
+        || state.assetFingerprint !== item.assetFingerprint
+        || state.assetInputFingerprint !== item.assetInputFingerprint
+        || !exactKeys(state.classificationFailure, ['version', 'reasonCode'])
+        || state.classificationFailure.version !== 1
+        || state.classificationFailure.reasonCode !== expectedFailure.reasonCode) {
+        fail('STATE_INVALID', '分类失败资产缺少不可领取的 classification_failed 进度终态');
+      }
+      counts.failed += 1;
+      continue;
+    }
     if (state === undefined) {
       counts.pending += 1;
       continue;
@@ -381,7 +443,9 @@ export const validateProgress = (progress, queue, queueInfo) => {
       counts.pending += 1;
       continue;
     }
-    if (!PROGRESS_STATUSES.has(state.status) || !PROGRESS_BACKENDS.has(state.backend)) {
+    if (!PROGRESS_STATUSES.has(state.status)
+      || state.status === 'classification_failed'
+      || !PROGRESS_BACKENDS.has(state.backend)) {
       fail('STATE_INVALID', '出图进度资产状态无效');
     }
     if (state.status === 'completed') {
@@ -514,7 +578,7 @@ export const quotaSummary = (batch, progress, queueInfo, generationSession = nul
       continue;
     }
     if (state.status === 'generating'
-      || ['failed', 'blocked', 'integrity_blocked', 'quarantined', 'isolated', 'cancelled'].includes(state.status)
+      || ['failed', 'classification_failed', 'blocked', 'integrity_blocked', 'quarantined', 'isolated', 'cancelled'].includes(state.status)
       || transition !== undefined) continue;
     fail('STATE_INVALID', `当前内置出图批次包含无法证明结果的旧状态：${key}`);
   }
@@ -539,7 +603,8 @@ export const generationBatchCounts = (batch, progress, queue, queueInfo, counts)
       || cleanText(state.builtinGenerationSession) !== session) continue;
     claimed += 1;
     if (state.status === 'completed') completed += 1;
-    else if (state.status === 'failed' && builtinFailureIsTerminal(state)) failed += 1;
+    else if (state.status === 'classification_failed'
+      || (state.status === 'failed' && builtinFailureIsTerminal(state))) failed += 1;
     else if (state.status === 'generating' || state.transition !== undefined) active += 1;
     else claimedPending += 1;
   }

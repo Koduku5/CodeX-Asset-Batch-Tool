@@ -6,6 +6,7 @@ import {
   makeBuiltinPromptSpec,
   normalizeAttemptLedger,
 } from "./pipeline_runtime.mjs";
+import { classificationFailuresAreValid } from "./image_queue_item_builder.mjs";
 
 export const countActiveCompatibleApiTasks = ({
   previousProgress,
@@ -56,6 +57,7 @@ export const buildPreservedProgressItems = ({
   selectedBuiltinBatch,
   builtinDefinition,
   scopeItemKeys = null,
+  classificationFailures = [],
 }) => {
   const previousItems =
     previousProgress.version === 3 && isObject(previousProgress.items)
@@ -63,6 +65,12 @@ export const buildPreservedProgressItems = ({
       : {};
   const validStatuses = new Set(["generating", "completed", "failed"]);
   const scopedKeys = scopeItemKeys === null ? null : new Set(scopeItemKeys);
+  if (!classificationFailuresAreValid(classificationFailures, { scopeItemKeys })) {
+    throw new TypeError("提示词分支分类失败进度缺少严格的活动范围绑定");
+  }
+  const classificationFailureByKey = new Map(
+    classificationFailures.map((failure) => [failure.key, failure]),
+  );
   const preservedItems = {};
   for (const item of items) {
     if (referenceRedrawMode && !reuseReferenceRedrawProgress) {
@@ -74,6 +82,25 @@ export const buildPreservedProgressItems = ({
     const previous = previousItems[item.key];
     const attemptLedger = normalizeAttemptLedger(previous);
     attemptLedger.api = attemptEntryFor(attemptLedger, "api", item.inputFingerprint);
+    const classificationFailure = classificationFailureByKey.get(item.key);
+    if (classificationFailure) {
+      preservedItems[item.key] = {
+        status: "classification_failed",
+        backend: "builtin",
+        attempts: 0,
+        outputPath: cleanText(item.outputPath),
+        error: "当前资产的提示词分支分类未完成",
+        updatedAt: new Date().toISOString(),
+        inputFingerprint: item.inputFingerprint,
+        assetFingerprint: item.assetFingerprint,
+        assetInputFingerprint: item.assetInputFingerprint,
+        builtinGenerationSession: cleanText(selectedBuiltinBatch?.confirmedAt),
+        terminal: true,
+        classificationFailure: { version: 1, reasonCode: classificationFailure.reasonCode },
+        attemptLedger,
+      };
+      continue;
+    }
     const inEnabledBuiltinSheet = Boolean(
       selectedBuiltinBatch?.enabledSheets?.includes(item.sheetName),
     );

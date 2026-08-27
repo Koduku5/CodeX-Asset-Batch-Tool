@@ -54,6 +54,7 @@ const makeQueue = (preset) => {
     assetId: 'CHAR-0001-EP1', assetName: 'PRIVATE ASSET NAME', productionNotes: 'PRIVATE NOTES',
     prompt: 'PRIVATE TEMPLATE', outputPath: '输出/资产图/角色/CHAR-0001-EP1_PRIVATE.png',
     assetFingerprint: hex('d'), assetInputFingerprint: hex('4'), inputFingerprint: hex('e'),
+    selectedConditionModuleIds: [],
     builtinRequest: {
       version: 1, prompt: 'final prompt bytes only',
       promptFingerprint: canonicalSha256('final prompt bytes only'), referenceSnapshots: []
@@ -83,6 +84,13 @@ const makeQueue = (preset) => {
       batchFingerprint: BATCH_FINGERPRINT,
       candidateFingerprint: CANDIDATE_FINGERPRINT
     },
+    conditionMatching: {
+      version: 2,
+      owner: 'screenplay-pipeline',
+      catalogFingerprint: preset.catalogFingerprint,
+      conditionRegistryFingerprint: hex('8')
+    },
+    classificationFailures: [],
     items: [selected, unselected], builtinPromptBatch: structuredClone(preset)
   };
 };

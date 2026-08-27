@@ -36,7 +36,10 @@ import {
 } from "../lib/image_queue_prompt_builder.mjs";
 import {
   buildImageQueueItems,
+  classificationFailuresAreValid,
   imageQueueScopeIsValid,
+  makeImageQueueClassificationBinding,
+  makeImageQueueClassificationBindingFingerprint,
   makeImageQueueScopeCandidates,
 } from "../lib/image_queue_item_builder.mjs";
 import {
@@ -459,17 +462,27 @@ try {
     try {
       const conditionMatchingRaw = await fs.readFile(conditionMatchingPath, "utf8");
       const parsed = parseJsonText(conditionMatchingRaw, "提示词分支匹配");
-      if (
-        !hasExactKeys(parsed, [
-          "version",
-          "catalogFingerprint",
-          "conditionRegistryFingerprint",
-          "items",
-        ]) ||
-        ![1, 2].includes(parsed.version) ||
-        !isObject(parsed.items)
-      ) {
-        throw new Error("提示词分支匹配必须使用严格 v1/v2 协议");
+      const legacyMatching = hasExactKeys(parsed, [
+        "version",
+        "catalogFingerprint",
+        "conditionRegistryFingerprint",
+        "items",
+      ]) && [1, 2].includes(parsed.version) && isObject(parsed.items);
+      const scopedFailureMatching = hasExactKeys(parsed, [
+        "version",
+        "catalogFingerprint",
+        "conditionRegistryFingerprint",
+        "binding",
+        "items",
+        "classificationFailures",
+      ])
+        && parsed.version === 3
+        && isObject(parsed.items)
+        && hasOnlyKeys(parsed.binding, ["version", "candidateSnapshot", "activeScope"])
+        && parsed.binding.version === 1
+        && classificationFailuresAreValid(parsed.classificationFailures);
+      if (!legacyMatching && !scopedFailureMatching) {
+        throw new Error("提示词分支匹配必须使用严格 v1/v2 或窗口绑定 v3 协议");
       }
       if (
         parsed.catalogFingerprint !== getBuiltinCatalogFingerprint() ||
@@ -483,7 +496,9 @@ try {
       if (referenceRedrawMode) {
         throw new Error("API 参考图批量重绘不允许携带内置 Prompt Catalog 分支匹配");
       }
-      conditionMatching = parsed;
+      conditionMatching = legacyMatching
+        ? { ...parsed, classificationFailures: [] }
+        : parsed;
     } catch (error) {
       if (error?.code !== "ENOENT") throw error;
     }
@@ -701,6 +716,25 @@ try {
     })) {
       throw new Error("内置出图冻结范围无法转换为当前队列阶段合同");
     }
+    if (conditionMatching?.version === 3) {
+      const expectedBinding = makeImageQueueClassificationBinding({
+        candidateSnapshot: {
+          version: 1,
+          runId: frozenCandidateSnapshot.runId,
+          batchFingerprint: frozenCandidateSnapshot.batchFingerprint,
+          candidateFingerprint: frozenCandidateSnapshot.candidateFingerprint,
+        },
+        activeScope: persistedScope,
+      });
+      if (canonicalSha256(conditionMatching.binding) !== canonicalSha256(expectedBinding)) {
+        throw new Error("提示词分支匹配不属于当前冻结候选快照与 activeScope");
+      }
+      if (!classificationFailuresAreValid(conditionMatching.classificationFailures, {
+        scopeItemKeys: persistedScope.itemKeys,
+      })) {
+        throw new Error("提示词分支分类失败结果未严格绑定当前 activeScope");
+      }
+    }
   }
   const builtAt = new Date().toISOString();
   // A selected batch is configuration; only condition matching finalizes the
@@ -727,11 +761,25 @@ try {
   }
   if (conditionMatching) {
     queue.conditionMatching = {
-      version: 2,
+      version: conditionMatching.version === 3 ? 3 : 2,
       owner: "screenplay-pipeline",
       catalogFingerprint: conditionMatching.catalogFingerprint,
       conditionRegistryFingerprint: conditionMatching.conditionRegistryFingerprint,
+      ...(conditionMatching.version === 3 ? {
+        bindingFingerprint: makeImageQueueClassificationBindingFingerprint({
+          candidateSnapshot: {
+            version: 1,
+            runId: frozenCandidateSnapshot.runId,
+            batchFingerprint: frozenCandidateSnapshot.batchFingerprint,
+            candidateFingerprint: frozenCandidateSnapshot.candidateFingerprint,
+          },
+          activeScope: persistedScope,
+        }),
+      } : {}),
     };
+    queue.classificationFailures = conditionMatching.classificationFailures.map((failure) => ({
+      ...failure,
+    }));
   }
   if (referenceRedrawMode) {
     queue.operation = "reference_redraw";
@@ -800,6 +848,7 @@ try {
       selectedBuiltinBatch,
       builtinDefinition,
       scopeItemKeys: frozenScope?.itemKeys ?? null,
+      classificationFailures: queue.classificationFailures ?? [],
     });
     const galleryRecovery = referenceRedrawMode
       ? { items: preservedItems, recoveredKeys: [], skippedInvalidReceipts: 0 }

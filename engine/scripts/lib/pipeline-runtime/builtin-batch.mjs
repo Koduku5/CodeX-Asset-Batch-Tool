@@ -93,33 +93,81 @@ export const assertConditionMatchingQueueCurrent = (queue) => {
   const carriesAssignments = items.some(
     (item) => isObject(item) && Object.hasOwn(item, "selectedConditionModuleIds"),
   );
+  const carriesFailures = Array.isArray(queue?.classificationFailures)
+    && queue.classificationFailures.length > 0;
   const matching = queue?.conditionMatching;
-  if (!matching && !carriesAssignments) return false;
-  if (
-    !hasExactKeys(matching, [
+  if (!matching && !carriesAssignments && !carriesFailures) return false;
+  const legacyMatching = hasExactKeys(matching, [
       "version",
       "owner",
       "catalogFingerprint",
       "conditionRegistryFingerprint",
-    ]) ||
-    matching.version !== 2 ||
+    ]) && matching.version === 2;
+  const scopedFailureMatching = hasExactKeys(matching, [
+      "version",
+      "owner",
+      "catalogFingerprint",
+      "conditionRegistryFingerprint",
+      "bindingFingerprint",
+    ])
+    && matching.version === 3
+    && SHA256_PATTERN.test(cleanText(matching.bindingFingerprint));
+  if (
+    (!legacyMatching && !scopedFailureMatching) ||
     matching.owner !== "screenplay-pipeline" ||
     matching.catalogFingerprint !== getBuiltinCatalogFingerprint() ||
     matching.conditionRegistryFingerprint !== getConditionModuleRegistryFingerprint()
   ) {
     throw new Error("提示词分支匹配与当前 Prompt Catalog 或分支注册表不一致，请重新执行智能匹配并建立队列");
   }
-  const enabledSheets = new Set(queue?.builtinPromptBatch?.enabledSheets ?? []);
-  for (const item of items) {
-    if (!enabledSheets.has(cleanText(item?.sheetName))) continue;
-    if (
-      !isObject(item) ||
-      !Object.hasOwn(item, "selectedConditionModuleIds") ||
-      !Array.isArray(item.selectedConditionModuleIds) ||
-      new Set(item.selectedConditionModuleIds).size !== item.selectedConditionModuleIds.length ||
-      item.selectedConditionModuleIds.some((id) => !cleanText(id))
-    ) {
-      throw new Error("出图队列的提示词分支选择不完整或已损坏，请重新建立队列");
+  const scopeKeys = Array.isArray(queue?.activeScope?.itemKeys)
+    ? queue.activeScope.itemKeys
+    : [];
+  const scopeKeySet = new Set(scopeKeys);
+  const failures = queue?.classificationFailures ?? [];
+  const failureKeys = new Set();
+  if (!Array.isArray(failures)) {
+    throw new Error("出图队列的分类失败结果无效，请重新建立队列");
+  }
+  for (const failure of failures) {
+    if (!hasExactKeys(failure, ["key", "reasonCode"])
+      || !scopeKeySet.has(failure.key)
+      || failureKeys.has(failure.key)
+      || !/^[A-Z][A-Z0-9_]{0,79}$/u.test(failure.reasonCode)) {
+      throw new Error("出图队列的分类失败结果无效，请重新建立队列");
+    }
+    failureKeys.add(failure.key);
+  }
+  const expectedFailureOrder = scopeKeys.filter((key) => failureKeys.has(key));
+  if (expectedFailureOrder.some((key, index) => failures[index]?.key !== key)) {
+    throw new Error("出图队列的分类失败结果顺序与 activeScope 不一致，请重新建立队列");
+  }
+  if (legacyMatching && failureKeys.size > 0) {
+    throw new Error("旧版提示词分支匹配不能携带分类失败结果，请重新建立队列");
+  }
+  if (scopedFailureMatching && matching.bindingFingerprint !== canonicalSha256({
+    version: 1,
+    candidateSnapshot: queue.candidateSnapshot,
+    activeScope: queue.activeScope,
+  })) {
+    throw new Error("提示词分支匹配不属于当前冻结候选快照与 activeScope，请重新建立队列");
+  }
+  const itemByKey = new Map(items.map((item) => [item?.key, item]));
+  for (const key of scopeKeys) {
+    const item = itemByKey.get(key);
+    if (!isObject(item)) {
+      throw new Error("出图队列的 activeScope 包含不存在的资产，请重新建立队列");
+    }
+    const failed = failureKeys.has(key);
+    const assigned = isObject(item)
+      && Object.hasOwn(item, "selectedConditionModuleIds")
+      && Array.isArray(item.selectedConditionModuleIds)
+      && new Set(item.selectedConditionModuleIds).size === item.selectedConditionModuleIds.length
+      && item.selectedConditionModuleIds.every((id) => cleanText(id));
+    if (assigned === failed
+      || (failed && Object.hasOwn(item, "selectedConditionModuleIds"))
+      || (failed && Object.hasOwn(item ?? {}, "builtinRequest"))) {
+      throw new Error("出图队列的 activeScope 未满足 assignment XOR classificationFailure，请重新建立队列");
     }
   }
   return true;
@@ -345,7 +393,7 @@ export const getBuiltinGenerationQuotaState = (
           successfulKeys.add(key);
         } else if (state.status === "generating" || transition !== undefined) {
           activeKeys.add(key);
-        } else if (!["failed", "blocked", "integrity_blocked", "quarantined", "isolated", "cancelled"].includes(state.status)
+        } else if (!["failed", "classification_failed", "blocked", "integrity_blocked", "quarantined", "isolated", "cancelled"].includes(state.status)
         ) {
           throw new Error(`当前内置出图批次包含无法证明结果的旧状态：${key}`);
         }

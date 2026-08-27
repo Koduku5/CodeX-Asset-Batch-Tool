@@ -3,6 +3,7 @@ import path from "node:path";
 
 import {
   builtinSheetIsEnabled,
+  canonicalSha256,
   cleanText,
   hasExactKeys,
   makeAssetFingerprint,
@@ -25,6 +26,9 @@ const IMAGE_QUEUE_SCOPE_KEYS = Object.freeze([
 const IMAGE_QUEUE_SCOPE_KEY_PATTERN = /^[^\\/\u0000-\u001f\u007f]{1,200}$/u;
 const SHA256_PATTERN = /^[a-f0-9]{64}$/u;
 const MAX_SCOPE_CANDIDATES = 50_000;
+const CLASSIFICATION_FAILURE_KEYS = Object.freeze(["key", "reasonCode"]);
+const CLASSIFICATION_FAILURE_REASON_CODE_PATTERN = /^[A-Z][A-Z0-9_]{0,79}$/u;
+export const GENERIC_CLASSIFICATION_FAILURE_REASON_CODE = "CLASSIFICATION_FAILED";
 
 const canonicalTimestamp = (value) => typeof value === "string"
   && value.length <= 64
@@ -84,6 +88,48 @@ export const imageQueueScopeIsValid = (scope, {
     candidates.filter((item) => scopeKeys.has(item.key)).map((item) => item.key),
   );
 };
+
+export const classificationFailureReasonCodeIsValid = (value) => (
+  typeof value === "string" && CLASSIFICATION_FAILURE_REASON_CODE_PATTERN.test(value)
+);
+
+export const normalizeClassificationFailureReasonCode = (value) => (
+  classificationFailureReasonCodeIsValid(value)
+    ? value
+    : GENERIC_CLASSIFICATION_FAILURE_REASON_CODE
+);
+
+export const classificationFailuresAreValid = (failures, { scopeItemKeys = null } = {}) => {
+  if (!Array.isArray(failures) || failures.length > MAX_SCOPE_CANDIDATES) return false;
+  if (scopeItemKeys !== null && !Array.isArray(scopeItemKeys)) return false;
+  const allowedKeys = scopeItemKeys === null ? null : new Set(scopeItemKeys);
+  if (allowedKeys !== null && allowedKeys.size !== scopeItemKeys.length) return false;
+  const seen = new Set();
+  for (const failure of failures) {
+    if (!hasExactKeys(failure, CLASSIFICATION_FAILURE_KEYS)
+      || typeof failure.key !== "string"
+      || !IMAGE_QUEUE_SCOPE_KEY_PATTERN.test(failure.key)
+      || seen.has(failure.key)
+      || (allowedKeys !== null && !allowedKeys.has(failure.key))
+      || !classificationFailureReasonCodeIsValid(failure.reasonCode)) return false;
+    seen.add(failure.key);
+  }
+  if (allowedKeys !== null) {
+    const expectedOrder = scopeItemKeys.filter((key) => seen.has(key));
+    if (!sameOrderedValues(expectedOrder, failures.map(({ key }) => key))) return false;
+  }
+  return true;
+};
+
+export const makeImageQueueClassificationBinding = ({ candidateSnapshot, activeScope }) => ({
+  version: 1,
+  candidateSnapshot: structuredClone(candidateSnapshot),
+  activeScope: structuredClone(activeScope),
+});
+
+export const makeImageQueueClassificationBindingFingerprint = (value) => (
+  canonicalSha256(makeImageQueueClassificationBinding(value))
+);
 
 export const makeImageQueueScopeCandidates = ({ items, progressItems, enabledSheets }) => {
   if (!Array.isArray(items) || !progressItems || typeof progressItems !== "object"
@@ -159,6 +205,10 @@ export async function buildImageQueueItems({
   skillRoot,
 }) {
     const scopedKeys = scopeItemKeys === null ? null : new Set(scopeItemKeys);
+    const classificationFailures = conditionMatching?.classificationFailures ?? [];
+    const classificationFailureByKey = new Map(
+      classificationFailures.map((failure) => [failure.key, failure]),
+    );
     const rebuildEpoch = selectedBuiltinBatch?.completionPolicy === "rebuild"
       ? sha256(String(selectedBuiltinBatch.confirmedAt)).slice(0, 16)
       : "";
@@ -256,9 +306,14 @@ export async function buildImageQueueItems({
         );
         const inPreparedScope = scopedKeys?.has(queueKey) ?? false;
         let conditionAssignment = null;
+        let classificationFailure = null;
         if (conditionMatching && builtinSelected && inPreparedScope) {
           conditionAssignment = conditionMatching.items[queueKey];
-          if (
+          classificationFailure = classificationFailureByKey.get(queueKey) ?? null;
+          if (Boolean(conditionAssignment) === Boolean(classificationFailure)) {
+            throw new Error(`提示词分支匹配必须为队列项提供 assignment XOR classificationFailure：${queueKey}`);
+          }
+          if (conditionAssignment && (
             !(
               hasExactKeys(conditionAssignment, ["selectedConditionModuleIds"])
               || hasExactKeys(conditionAssignment, ["selectedConditionModuleIds", "placeholderValues"])
@@ -269,10 +324,10 @@ export async function buildImageQueueItems({
             ) ||
             new Set(conditionAssignment.selectedConditionModuleIds).size !==
               conditionAssignment.selectedConditionModuleIds.length
-          ) {
+          )) {
             throw new Error(`提示词分支匹配缺少或破坏了队列项：${queueKey}`);
           }
-          if (conditionAssignment.placeholderValues !== undefined && (
+          if (conditionAssignment?.placeholderValues !== undefined && (
             !Array.isArray(conditionAssignment.placeholderValues)
             || conditionAssignment.placeholderValues.some((entry) => !hasExactKeys(
               entry,
@@ -308,6 +363,7 @@ export async function buildImageQueueItems({
           ...assetInputPayload,
           prompt,
           ...(conditionAssignment ? { conditionAssignment } : {}),
+          ...(classificationFailure ? { classificationFailure } : {}),
         };
         const item = {
           key: queueKey,
@@ -334,6 +390,7 @@ export async function buildImageQueueItems({
         const shouldValidateBuiltinPrompt =
           builtinSelected &&
           inPreparedScope &&
+          !classificationFailure &&
           (!apiPromptMode || conditionAssignment);
         if (shouldValidateBuiltinPrompt) {
           const promptSpec = makeBuiltinPromptSpec(builtinDefinition, selectedBuiltinBatch, item);
@@ -378,8 +435,12 @@ export async function buildImageQueueItems({
         .filter((item) => scopedKeys?.has(item.key))
         .map((item) => item.key));
       const matchingKeys = Object.keys(conditionMatching.items);
-      const extraKeys = matchingKeys.filter((key) => !queueKeys.has(key));
-      if (matchingKeys.length !== queueKeys.size || extraKeys.length > 0) {
+      const failureKeys = classificationFailures.map(({ key }) => key);
+      const coveredKeys = [...matchingKeys, ...failureKeys];
+      const extraKeys = coveredKeys.filter((key) => !queueKeys.has(key));
+      if (coveredKeys.length !== queueKeys.size
+        || new Set(coveredKeys).size !== coveredKeys.length
+        || extraKeys.length > 0) {
         throw new Error(
           `提示词分支匹配项必须与当前出图队列逐项一致；多余或过期 key：${extraKeys.join(", ") || "存在未定位的遗漏项"}`,
         );

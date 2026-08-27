@@ -138,6 +138,7 @@ export const statusCounts = (queue, progress, kind, warnings) => {
       counts.pending += 1;
       warnings.push(`BATCH_COMPLETED_IDENTITY_UNPROVEN:${kind}:${key}`);
     }
+    else if (status === 'classification_failed') counts.failed += 1;
     else if (status === 'failed' && state?.terminal === true) counts.failed += 1;
     else if (status === 'failed') counts.retryable += 1;
     else if (status === 'generating') {

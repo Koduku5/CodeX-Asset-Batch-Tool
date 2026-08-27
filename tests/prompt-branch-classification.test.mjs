@@ -24,7 +24,10 @@ import {
   validateBaseQueue
 } from '../src/server/prompt-branch-classification/contracts.mjs';
 import { prepareClassificationOperation } from '../src/server/prompt-branch-classification/recovery.mjs';
-import { runWithProjectExecutionContext } from '../engine/scripts/lib/pipeline_runtime.mjs';
+import {
+  canonicalSha256,
+  runWithProjectExecutionContext
+} from '../engine/scripts/lib/pipeline_runtime.mjs';
 
 const CATALOG_FINGERPRINT = 'a'.repeat(64);
 const REGISTRY_FINGERPRINT = 'b'.repeat(64);
@@ -194,10 +197,28 @@ const makeBuildQueue = ({
     await writeJson(queuePath(projectRoot), {
       ...baseQueue,
       conditionMatching: {
+        version: 3,
+        owner: 'screenplay-pipeline',
         catalogFingerprint: matching.catalogFingerprint,
-        conditionRegistryFingerprint: matching.conditionRegistryFingerprint
+        conditionRegistryFingerprint: matching.conditionRegistryFingerprint,
+        bindingFingerprint: canonicalSha256(matching.binding)
       },
-      items: baseQueue.items.map((item) => ({ ...item, ...matching.items[item.key] }))
+      classificationFailures: matching.classificationFailures,
+      items: baseQueue.items.map((item) => {
+        const assignment = matching.items[item.key];
+        if (!assignment) return { ...item };
+        const prompt = `final prompt for ${item.key}`;
+        return {
+          ...item,
+          ...assignment,
+          builtinRequest: {
+            version: 1,
+            prompt,
+            promptFingerprint: fingerprintFor(JSON.stringify({ version: 1, prompt })),
+            referenceSnapshots: []
+          }
+        };
+      })
     });
     if (mutateProgress) await writeJson(progressPath(projectRoot), { stage: 'final-build' });
   };
@@ -549,21 +570,87 @@ test('classification commits strict matching and rebuilds the formal final queue
   });
   const receipt = await session.commit([validated]);
 
-  assert.deepEqual(receipt, { processedCount: 1, semanticPageCount: 1 });
+  assert.deepEqual(receipt, {
+    processedCount: 1,
+    semanticPageCount: 1,
+    classificationFailureCount: 0
+  });
   assert.equal(session.committed, true);
   assert.deepEqual(await readJson(matchingPath(root)), {
-    version: 1,
+    version: 3,
     catalogFingerprint: CATALOG_FINGERPRINT,
     conditionRegistryFingerprint: REGISTRY_FINGERPRINT,
+    binding: {
+      version: 1,
+      candidateSnapshot: baseQueue.candidateSnapshot,
+      activeScope: { ...baseQueue.preparationScope, version: 2 }
+    },
     items: {
       '场景:SCENE-001': {
-        selectedConditionModuleIds: [module.id]
+        selectedConditionModuleIds: [module.id],
+        placeholderValues: []
       }
-    }
+    },
+    classificationFailures: []
   });
   const finalQueue = await readJson(queuePath(root));
   assert.deepEqual(finalQueue.items[0].selectedConditionModuleIds, [module.id]);
   await assertSessionArtifactsRemoved(root);
+});
+
+test('a page classification failure commits as an explicit non-cacheable XOR result', async (context) => {
+  const root = await makeProjectRoot();
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const baseQueue = makeBaseQueue([
+    {
+      key: '场景:SCENE-001', sheetName: '场景', assetName: '高速公路',
+      productionNotes: '夜间的现代高速公路。'
+    },
+    {
+      key: '场景:SCENE-002', sheetName: '场景', assetName: '高架桥',
+      productionNotes: '城市中心的高架桥。'
+    }
+  ]);
+  const module = makeModule();
+  const session = await createPromptBranchClassificationSession(root, {
+    createToken: () => 'classification-failure-0001',
+    loadCatalog: async () => makeCatalogApi([module]),
+    runBuildQueue: makeBuildQueue({ baseQueue })
+  });
+  const first = session.pages.find((page) => page.items[0].key === '场景:SCENE-001');
+  const saved = await session.savePageResult(
+    first,
+    validatedSelection(session, first, [module.id])
+  );
+
+  const receipt = await session.commit([saved], [{
+    version: 1,
+    kind: 'page',
+    key: '场景:SCENE-002',
+    outcome: 'classification_failed',
+    code: 'future-lowercase-code',
+    message: 'must not be persisted',
+    retryCount: 1
+  }]);
+
+  assert.deepEqual(receipt, {
+    processedCount: 2,
+    semanticPageCount: 2,
+    classificationFailureCount: 1
+  });
+  const matching = await readJson(matchingPath(root));
+  assert.deepEqual(Object.keys(matching.items), ['场景:SCENE-001']);
+  assert.deepEqual(matching.classificationFailures, [{
+    key: '场景:SCENE-002',
+    reasonCode: 'CLASSIFICATION_FAILED'
+  }]);
+  assert.equal(JSON.stringify(matching).includes('must not be persisted'), false);
+  const finalQueue = await readJson(queuePath(root));
+  const failedItem = finalQueue.items.find(({ key }) => key === '场景:SCENE-002');
+  assert.equal(Object.hasOwn(failedItem, 'selectedConditionModuleIds'), false);
+  assert.equal(Object.hasOwn(failedItem, 'builtinRequest'), false);
+  const checkpoint = await readJson(checkpointPath(root));
+  assert.deepEqual(checkpoint.items.map(({ key }) => key), ['场景:SCENE-001']);
 });
 
 test('final classification rebuild reuses the transaction-start queue and progress baseline', async (context) => {
@@ -851,11 +938,15 @@ test('an empty condition registry writes one empty selection for every queue key
   assert.equal(session.automaticCount, 2);
   assert.equal(session.pages.length, 0);
   const receipt = await session.commit([]);
-  assert.deepEqual(receipt, { processedCount: 2, semanticPageCount: 0 });
+  assert.deepEqual(receipt, {
+    processedCount: 2,
+    semanticPageCount: 0,
+    classificationFailureCount: 0
+  });
   const matching = await readJson(matchingPath(root));
   assert.deepEqual(Object.keys(matching.items), ['场景:SCENE-001', '道具:PROP-001']);
   for (const item of Object.values(matching.items)) {
-    assert.deepEqual(item, { selectedConditionModuleIds: [] });
+    assert.deepEqual(item, { selectedConditionModuleIds: [], placeholderValues: [] });
   }
   await assertSessionArtifactsRemoved(root);
 });
@@ -926,7 +1017,11 @@ test('an item without condition candidates still uses Agent for declared Prompt 
       }]
     }]
   });
-  assert.deepEqual(await session.commit([validated]), { processedCount: 1, semanticPageCount: 1 });
+  assert.deepEqual(await session.commit([validated]), {
+    processedCount: 1,
+    semanticPageCount: 1,
+    classificationFailureCount: 0
+  });
   assert.deepEqual((await readJson(matchingPath(root))).items['场景:SCENE-006-EP4'], {
     selectedConditionModuleIds: [],
     placeholderValues: [{

@@ -33,6 +33,12 @@ import {
 import { writeJsonFileAtomic } from './storage/atomic-json-file.mjs';
 import { resolveProjectScreenplayRoot } from './project-storage/layout.mjs';
 import { screenplayStoragePaths } from '../../engine/scripts/lib/project-storage-layout.mjs';
+import {
+  classificationFailuresAreValid,
+  makeImageQueueClassificationBindingFingerprint,
+  normalizeClassificationFailureReasonCode
+} from '../../engine/scripts/lib/image_queue_item_builder.mjs';
+import { validateFinalBuiltinRequest } from '../../engine/scripts/lib/image-job/final-request.mjs';
 import { createClassificationCheckpointStore } from './prompt-branch-classification/checkpoint.mjs';
 import { runFixedBuildQueue } from './prompt-branch-classification/queue-builder.mjs';
 import { outside, safeTarget } from './prompt-branch-classification/safe-path.mjs';
@@ -430,31 +436,95 @@ export async function createPromptBranchClassificationSession(projectRootInput, 
     return checkpointStore.save(page, validated);
   };
 
-  const commit = async (pageResults = null) => {
+  const normalizeCommitFailures = (rawFailures) => {
+    if (!Array.isArray(rawFailures)) {
+      fail('INVALID_CLASSIFICATION_RESULT', '提示词分支分类失败结果必须是数组');
+    }
+    const semanticKeys = new Set(pages.flatMap(({ items }) => items.map(({ key }) => key)));
+    const byKey = new Map();
+    for (const raw of rawFailures) {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        fail('INVALID_CLASSIFICATION_RESULT', '提示词分支分类失败结果结构无效');
+      }
+      if (raw.kind === 'reference') {
+        if (raw.outcome !== 'classification_failed' || typeof raw.key !== 'string' || !raw.key) {
+          fail('INVALID_CLASSIFICATION_RESULT', '提示词参考图分析失败结果结构无效');
+        }
+        continue;
+      }
+      if (raw.kind !== undefined && raw.kind !== 'page') {
+        fail('INVALID_CLASSIFICATION_RESULT', '提示词分支分类失败结果类型无效');
+      }
+      if (raw.outcome !== undefined && raw.outcome !== 'classification_failed') {
+        fail('INVALID_CLASSIFICATION_RESULT', '提示词分支分类失败结果终态无效');
+      }
+      const key = typeof raw.key === 'string' ? raw.key : '';
+      if (!semanticKeys.has(key) || byKey.has(key)) {
+        fail('INVALID_CLASSIFICATION_RESULT', `提示词分支分类失败 key 无效或重复：${key || '未知资产'}`);
+      }
+      byKey.set(key, Object.freeze({
+        key,
+        reasonCode: normalizeClassificationFailureReasonCode(raw.reasonCode ?? raw.code)
+      }));
+    }
+    const normalized = base.items
+      .filter(({ key }) => byKey.has(key))
+      .map(({ key }) => byKey.get(key));
+    if (!classificationFailuresAreValid(normalized, { scopeItemKeys: base.scope.itemKeys })) {
+      fail('INVALID_CLASSIFICATION_RESULT', '提示词分支分类失败结果未通过有界窗口合同');
+    }
+    return Object.freeze(normalized);
+  };
+
+  const commit = async (pageResults = null, rawClassificationFailures = []) => {
     if (closed) fail('CLASSIFICATION_SESSION_CLOSED', '提示词分支分类会话已结束');
     try {
+      if (pageResults !== null && !Array.isArray(pageResults)) {
+        fail('INVALID_CLASSIFICATION_RESULT', '提示词分支分类分页结果必须是数组或 null');
+      }
+      const classificationFailures = normalizeCommitFailures(rawClassificationFailures);
+      const failedKeys = new Set(classificationFailures.map(({ key }) => key));
       await Promise.all([checkpointStore.wait(), referenceStore.wait()]);
-      referenceStore.assertReadyForPages(pendingPages);
-      const completedResults = pageResults ?? pages.map((page) => checkpointResults.get(page.page));
+      referenceStore.assertReadyForPages(pendingPages.filter((page) => (
+        page.items.every(({ key }) => !failedKeys.has(key))
+      )));
+      const checkpointPageResults = pages.map((page) => checkpointResults.get(page.page));
+      const completedResults = pageResults === null
+        ? checkpointPageResults
+        : [
+            ...checkpointPageResults.filter((group) => group !== undefined),
+            ...pageResults
+          ];
       const assignments = new Map(automaticAssignments);
       for (const group of completedResults) {
+        if (group === undefined && classificationFailures.length > 0) continue;
         if (!Array.isArray(group)) fail('INVALID_CLASSIFICATION_RESULT', '提示词分支分类分页结果无效');
         for (const item of group) {
-          if (assignments.has(item.key)) fail('INVALID_CLASSIFICATION_RESULT', `提示词分支分类 key 重复：${item.key}`);
-          assignments.set(item.key, {
+          const normalizedAssignment = {
             selectedConditionModuleIds: [...item.selectedConditionModuleIds],
             placeholderValues: [...item.placeholderValues]
-          });
+          };
+          if (assignments.has(item.key)) {
+            if (JSON.stringify(assignments.get(item.key)) === JSON.stringify(normalizedAssignment)) continue;
+            fail('INVALID_CLASSIFICATION_RESULT', `提示词分支分类 key 重复且结果冲突：${item.key}`);
+          }
+          assignments.set(item.key, normalizedAssignment);
         }
       }
-      if (assignments.size !== base.items.length || base.items.some(({ key }) => !assignments.has(key))) {
+      if ([...failedKeys].some((key) => assignments.has(key))) {
+        fail('INVALID_CLASSIFICATION_RESULT', '提示词分支分类成功与失败结果不能指向同一资产');
+      }
+      if (assignments.size + classificationFailures.length !== base.items.length
+        || base.items.some(({ key }) => !assignments.has(key) && !failedKeys.has(key))) {
         fail('INVALID_CLASSIFICATION_RESULT', '提示词分支分类没有与基础队列逐项对应');
       }
-      const items = Object.fromEntries(base.items.map(({ key }) => [key, assignments.get(key)]));
+      const items = Object.fromEntries(base.items
+        .filter(({ key }) => assignments.has(key))
+        .map(({ key }) => [key, assignments.get(key)]));
       const matching = makeClassificationMatching({
         base,
         items,
-        classificationVersion: CLASSIFICATION_VERSION,
+        classificationFailures,
         catalogApi
       });
       // The base candidate build deliberately omits condition assignments, so
@@ -479,8 +549,15 @@ export async function createPromptBranchClassificationSession(projectRootInput, 
       onProgress('最终出图队列已建立，正在执行分支匹配一致性校验');
       const finalQueue = await readJsonBounded(projectRoot, paths.queue, '最终出图队列');
       const baseItemKeys = new Set(base.items.map(({ key }) => key));
-      if (finalQueue.conditionMatching?.catalogFingerprint !== catalogApi.catalogFingerprint
+      const expectedBindingFingerprint = makeImageQueueClassificationBindingFingerprint({
+        candidateSnapshot: base.candidateSnapshot,
+        activeScope: { ...base.scope, version: 2 }
+      });
+      if (finalQueue.conditionMatching?.version !== 3
+        || finalQueue.conditionMatching?.catalogFingerprint !== catalogApi.catalogFingerprint
         || finalQueue.conditionMatching?.conditionRegistryFingerprint !== catalogApi.conditionRegistryFingerprint
+        || finalQueue.conditionMatching?.bindingFingerprint !== expectedBindingFingerprint
+        || JSON.stringify(finalQueue.classificationFailures) !== JSON.stringify(classificationFailures)
         || !Array.isArray(finalQueue.items)
         || finalQueue.items.filter((item) => baseItemKeys.has(item?.key)).length !== base.items.length) {
         fail('FINAL_QUEUE_VALIDATION_FAILED', '最终队列没有绑定当前提示词分支匹配');
@@ -489,8 +566,17 @@ export async function createPromptBranchClassificationSession(projectRootInput, 
       for (const [key, expected] of Object.entries(items)) {
         const actual = finalByKey.get(key);
         if (!actual
-          || JSON.stringify(actual.selectedConditionModuleIds) !== JSON.stringify(expected.selectedConditionModuleIds)) {
+          || JSON.stringify(actual.selectedConditionModuleIds) !== JSON.stringify(expected.selectedConditionModuleIds)
+          || !validateFinalBuiltinRequest(actual.builtinRequest)) {
           fail('FINAL_QUEUE_VALIDATION_FAILED', `最终队列的提示词分支匹配不一致：${key}`);
+        }
+      }
+      for (const { key } of classificationFailures) {
+        const actual = finalByKey.get(key);
+        if (!actual
+          || Object.hasOwn(actual, 'selectedConditionModuleIds')
+          || Object.hasOwn(actual, 'builtinRequest')) {
+          fail('FINAL_QUEUE_VALIDATION_FAILED', `最终队列错误地定稿了分类失败资产：${key}`);
         }
       }
       await releaseLock();
@@ -498,7 +584,11 @@ export async function createPromptBranchClassificationSession(projectRootInput, 
       committed = true;
       await rm(stageRoot, { recursive: true, force: true }).catch(() => {});
       onProgress('提示词分支判断与最终队列建立已完成');
-      return Object.freeze({ processedCount: base.items.length, semanticPageCount: pages.length });
+      return Object.freeze({
+        processedCount: base.items.length,
+        semanticPageCount: pages.length,
+        classificationFailureCount: classificationFailures.length
+      });
     } catch (error) {
       await restore().catch((rollbackError) => {
         throw new AggregateError([error, rollbackError], '提示词分支分类提交失败且回滚失败');

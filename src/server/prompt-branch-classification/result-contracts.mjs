@@ -1,3 +1,5 @@
+import { makeImageQueueClassificationBinding } from '../../../engine/scripts/lib/image_queue_item_builder.mjs';
+
 import { exactKeys } from './contracts.mjs';
 
 export const validatePlaceholderValues = ({ assignment, item, fail }) => {
@@ -35,19 +37,19 @@ export const validatePlaceholderValues = ({ assignment, item, fail }) => {
   });
 };
 
-export const makeClassificationMatching = ({ base, items, classificationVersion, catalogApi }) => ({
-  version: base.queueVersion === 4
-    && Object.values(items).every((item) => item.placeholderValues.length === 0)
-    ? 1
-    : classificationVersion,
+export const makeClassificationMatching = ({ base, items, classificationFailures, catalogApi }) => ({
+  version: 3,
   catalogFingerprint: catalogApi.catalogFingerprint,
   conditionRegistryFingerprint: catalogApi.conditionRegistryFingerprint,
+  binding: makeImageQueueClassificationBinding({
+    candidateSnapshot: base.candidateSnapshot,
+    activeScope: { ...base.scope, version: 2 }
+  }),
   items: Object.fromEntries(Object.entries(items).map(([key, item]) => [key, {
     selectedConditionModuleIds: item.selectedConditionModuleIds,
-    ...(base.queueVersion === 4 && item.placeholderValues.length === 0
-      ? {}
-      : { placeholderValues: item.placeholderValues })
-  }]))
+    placeholderValues: item.placeholderValues
+  }])),
+  classificationFailures: classificationFailures.map((failure) => ({ ...failure }))
 });
 
 export const validateClassificationPageResult = ({ value, validateAssignments, page, fail }) => {
