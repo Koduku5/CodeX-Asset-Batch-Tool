@@ -2,7 +2,9 @@
 
 KA Asset Batch 是面向剧本资产生产的 Windows 桌面软件。它把项目管理、剧本拆分、资产分析、世界观汇总、Excel 制表、提示词路由、参考图、批量队列和出图交接放在同一个窗口中；Prompt Studio 是其中的开发者工作台，不是另一套独立软件。
 
-当前版本：`1.2.3`。支持 Windows 10/11 x64。
+当前版本：`1.2.4`。支持 Windows 10/11 x64。
+
+`1.2.4` 将主监听页升级为黑白暗色优先的生产指挥中心：项目与四个工作区入口集中到可收纳左栏，五类资产总量/图库有效主图完成度、本次批次提示词分支与出图队列进度、六阶段流水线分别使用独立数据源；Codex SDK 授权和任务日志迁入默认打开的右侧覆盖抽屉。主监听动效使用按需加载的 Motion `domAnimation`，图库与 Prompt Studio 继续保持异步边界，后端 API、桌面桥接和持久化结构不变。
 
 `1.2.3` 修复“开始下一批”在配置未变化时仍重新启动提示词分支任务的问题：分类缓存完全匹配时直接复用已校验结果建立新的增量队列，不再唤起 Codex SDK；任一资产、Prompt、参考图或分支合同变化时仍只对失效项目重新判断。同时将内置 Codex SDK/CLI 更新至正式版 `0.149.1`，并移除应用对共享模型缓存写入版本的错误提前拒绝；缓存版本不一致时由内置 Codex 按官方缓存失效规则刷新，不再阻断提示词分支任务。
 
@@ -33,7 +35,7 @@ KA Asset Batch 是面向剧本资产生产的 Windows 桌面软件。它把项�
 
 ### 1.2 安装
 
-运行 `KA-Asset-Batch-Setup-1.2.3.exe`。安装程序默认优先选择 `D:\KA Asset Batch`；没有 D 盘时使用当前用户的 LocalAppData，也可以在安装向导中改到其他有足够空间的目录。
+运行 `KA-Asset-Batch-Setup-1.2.4.exe`。安装程序默认优先选择 `D:\KA Asset Batch`；没有 D 盘时使用当前用户的 LocalAppData，也可以在安装向导中改到其他有足够空间的目录。
 
 安装包包含：
 
@@ -549,7 +551,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\packaging\build-installer.
 
 输出：
 
-- `artifacts/installer/KA-Asset-Batch-Setup-1.2.3.exe`
+- `artifacts/installer/KA-Asset-Batch-Setup-1.2.4.exe`
 - `artifacts/installer/SHA256SUMS.txt`
 - `artifacts/installer/update-manifest.json`
 

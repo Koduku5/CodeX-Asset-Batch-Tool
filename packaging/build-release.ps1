@@ -217,6 +217,7 @@ Get-ChildItem -LiteralPath $releaseRoot -Recurse -File |
     Where-Object { $_.Extension -in @('.pdb', '.xml') } |
     Remove-Item -Force
 Copy-Item -LiteralPath (Join-Path $sourceRoot 'README.md') -Destination (Join-Path $releaseRoot 'README.md') -Force
+Copy-Item -LiteralPath (Join-Path $sourceRoot 'THIRD_PARTY_NOTICES.md') -Destination (Join-Path $releaseRoot 'THIRD_PARTY_NOTICES.md') -Force
 Copy-Item -LiteralPath $updateConfigSource -Destination (Join-Path $releaseRoot 'update-config.json') -Force
 
 $forbidden = @('workspace', '.local', 'tests')

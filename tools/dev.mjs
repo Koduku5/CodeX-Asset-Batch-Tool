@@ -16,7 +16,7 @@ const processes = [
     stdio: 'inherit',
     windowsHide: true
   }),
-  spawn(process.execPath, ['node_modules/vite/bin/vite.js', '--host', '127.0.0.1', '--port', '4173', '--strictPort'], {
+  spawn(process.execPath, ['node_modules/vite/bin/vite.js', '--configLoader', 'native', '--host', '127.0.0.1', '--port', '4173', '--strictPort'], {
     cwd: root,
     env: developmentEnvironment,
     stdio: 'inherit',

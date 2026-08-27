@@ -56,6 +56,7 @@ export default defineConfig({
       output: {
         manualChunks(id) {
           if (!id.includes("node_modules")) return undefined
+          if (id.includes("node_modules/three")) return "three-vendor"
           if (id.includes("lucide-react")) return "icons"
           if (id.includes("@radix-ui")) return "radix-vendor"
           if (id.includes("react") || id.includes("scheduler")) return "react-vendor"

@@ -1,6 +1,6 @@
 {
   "name": "ka-asset-batch",
-  "version": "1.2.3",
+  "version": "1.2.4",
   "private": true,
   "type": "module",
   "description": "KA Asset Batch 单窗口剧本资产生产与 Prompt Studio 桌面工具",
@@ -15,6 +15,7 @@
     "build": "vite build --configLoader native",
     "typecheck": "tsc -b",
     "check:desktop": "dotnet build ./desktop/PromptStudio.Desktop/PromptStudio.Desktop.csproj -c Release --nologo",
+    "check:version": "node tools/check-version-consistency.mjs",
     "preview": "npm run build && npm start",
     "setup:python": "powershell -NoProfile -ExecutionPolicy Bypass -File tools/setup-python.ps1",
     "test": "npm run test:node && npm run test:python",
@@ -37,7 +38,7 @@
     "check:packaging-powershell": "powershell -NoProfile -ExecutionPolicy Bypass -File packaging/check-powershell-syntax.ps1",
     "check:server": "npm run check:node-syntax && npm run check:server:imports",
     "check:remediation-modules": "npm run check:node-syntax && npm run check:engine-python",
-    "check": "npm run check:node-syntax && npm run check:server:imports && npm run check:python-dependencies && npm run check:engine-python && npm run check:engine-powershell && npm run check:packaging-powershell && npm run typecheck && npm run build && npm test && npm run check:desktop",
+    "check": "npm run check:version && npm run check:node-syntax && npm run check:server:imports && npm run check:python-dependencies && npm run check:engine-python && npm run check:engine-powershell && npm run check:packaging-powershell && npm run typecheck && npm run build && npm test && npm run check:desktop",
     "debug:packaged": "powershell -NoProfile -ExecutionPolicy Bypass -File ./packaging/run-packaged-debug.ps1",
     "build:release": "powershell -NoProfile -ExecutionPolicy Bypass -File ./packaging/build-release.ps1",
     "build:installer": "powershell -NoProfile -ExecutionPolicy Bypass -File ./packaging/build-installer.ps1"
@@ -59,15 +60,18 @@
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "lucide-react": "^1.28.0",
+    "motion": "13.1.1",
     "react": "^19.2.8",
     "react-dom": "^19.2.8",
-    "tailwind-merge": "^3.6.0"
+    "tailwind-merge": "^3.6.0",
+    "three": "0.185.1"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.3.3",
     "@types/node": "^26.1.2",
     "@types/react": "^19.2.18",
     "@types/react-dom": "^19.2.4",
+    "@types/three": "0.185.4",
     "@vitejs/plugin-react": "^6.0.5",
     "tailwindcss": "^4.3.3",
     "typescript": "^7.0.2",
