@@ -13,6 +13,12 @@ import {
   createClassificationTaskCoordinator
 } from '../src/server/builtin-generation/classification-task-coordinator.mjs';
 
+const availableClassificationService = (overrides = {}) => ({
+  async assertAvailable() {},
+  async run() { return { committed: true }; },
+  ...overrides
+});
+
 const counts = (overrides = {}) => ({
   total: 2,
   selected: 2,
@@ -84,6 +90,43 @@ const fixture = async ({
       const task = tasks.find((candidate) => candidate.taskId === taskId);
       task.status = 'paused';
       return { ...task };
+    }
+  };
+  const classificationService = {
+    async assertAvailable() {
+      if (currentStartTaskError) throw currentStartTaskError;
+    },
+    run({ taskId, projectId, signal }) {
+      let status = 'running';
+      let settle;
+      const operation = new Promise((resolve, reject) => {
+        settle = { resolve, reject };
+      });
+      const task = { taskId, projectId, action: 'classify-prompt-branches' };
+      Object.defineProperty(task, 'status', {
+        enumerable: true,
+        get: () => status,
+        set(value) {
+          status = value;
+          if (value === 'succeeded') settle.resolve({ committed: true });
+          if (value === 'failed') {
+            settle.reject(Object.assign(new Error('classification failed'), {
+              code: 'CLASSIFICATION_FAILED'
+            }));
+          }
+        }
+      });
+      const interrupted = () => {
+        if (status !== 'running') return;
+        status = 'paused';
+        settle.reject(signal.reason ?? Object.assign(new Error('interrupted'), {
+          code: 'CLASSIFICATION_INTERRUPTED'
+        }));
+      };
+      if (signal.aborted) interrupted();
+      else signal.addEventListener('abort', interrupted, { once: true });
+      tasks.push(task);
+      return operation;
     }
   };
   const imagegenHandoffService = {
@@ -209,13 +252,14 @@ const fixture = async ({
       }
     },
     imagegenHandoffService,
+    classificationService,
     taskRunner,
-    ...(useExecutionLease ? {
-      acquirePipelineTask: async () => ({
-        owner: 'pipeline', projectId: 'project-a', executionId: `execution-${'a'.repeat(32)}`
-      }),
-      releaseProjectExecution: async () => { executionReleases += 1; }
-    } : {}),
+    acquirePipelineTask: async () => ({
+      owner: 'pipeline', projectId: 'project-a', executionId: `execution-${'a'.repeat(32)}`
+    }),
+    releaseProjectExecution: async () => {
+      if (useExecutionLease) executionReleases += 1;
+    },
     createUuid: () => `${String(++uuid).padStart(8, '0')}-0000-0000-0000-000000000000`,
     random: () => 0.5,
     now: () => new Date(clock)
@@ -307,7 +351,7 @@ test('one start intent classifies, dispatches and reaches a non-reusable termina
     mode: 'reuse-or-build',
     expectedPresetConfirmedAt: f.preset.confirmedAt
   });
-  assert.equal(status.phase, 'classifying');
+  assert.equal(status.phase, 'classifying', JSON.stringify(status));
   assert.equal(f.tasks.length, 1);
 
   f.tasks[0].status = 'succeeded';
@@ -410,6 +454,7 @@ test('consecutive unchanged batches consume each completed reuse job exactly onc
 test('classification cache reuse retries a transient execution lease release failure', async () => {
   let releases = 0;
   const coordinator = createClassificationTaskCoordinator({
+    classificationService: availableClassificationService(),
     taskRunner: { listTasks: () => [], hasActiveTask: () => false },
     builtinBatchService: {
       hasClassificationCache: async () => true,
@@ -441,6 +486,7 @@ test('classification cache reuse retains cleanup ownership beyond the immediate 
   let releases = 0;
   let releaseAllowed = false;
   const coordinator = createClassificationTaskCoordinator({
+    classificationService: availableClassificationService(),
     taskRunner: { listTasks: () => [], hasActiveTask: () => false },
     builtinBatchService: {
       hasClassificationCache: async () => true,
@@ -475,21 +521,44 @@ test('classification cache reuse retains cleanup ownership beyond the immediate 
   assert.equal(releases, 3);
 });
 
-test('failed Agent task startup retains and drains its lease before a later retry', async () => {
+test('unavailable App Server classification is rejected before taking a project lease', async () => {
+  let acquisitions = 0;
+  const unavailable = Object.assign(new Error('thread pinning unsupported'), {
+    code: 'CODEX_THREAD_PINNING_UNSUPPORTED'
+  });
+  const coordinator = createClassificationTaskCoordinator({
+    classificationService: availableClassificationService({
+      async assertAvailable() { throw unavailable; }
+    }),
+    builtinBatchService: {},
+    acquirePipelineTask: async () => {
+      acquisitions += 1;
+      return { owner: 'pipeline', executionId: `execution-${'f'.repeat(32)}` };
+    },
+    releaseProjectExecution: async () => {},
+    fail: (code, message) => { throw Object.assign(new Error(message), { code }); }
+  });
+
+  await assert.rejects(
+    coordinator.startClassification('project-a'),
+    (error) => error === unavailable
+  );
+  assert.equal(acquisitions, 0);
+});
+
+test('failed App Server classification retains and drains its lease before a later retry', async () => {
   let acquisitions = 0;
   let releases = 0;
   let releaseAllowed = false;
-  let startAllowed = false;
+  let runs = 0;
   const coordinator = createClassificationTaskCoordinator({
-    taskRunner: {
-      listTasks: () => [],
-      hasActiveTask: () => false,
-      startTask(_input, { executionLease }) {
-        assert.equal(executionLease.executionId.startsWith('execution-'), true);
-        if (!startAllowed) throw new Error('task runner startup failed');
-        return { taskId: 'task-recovered', status: 'running' };
+    classificationService: availableClassificationService({
+      async run() {
+        runs += 1;
+        if (runs === 1) throw new Error('App Server classification failed');
+        return { committed: true };
       }
-    },
+    }),
     builtinBatchService: {},
     acquirePipelineTask: async () => ({
       owner: 'pipeline', executionId: `execution-${String(++acquisitions).padStart(32, 'f')}`
@@ -502,19 +571,23 @@ test('failed Agent task startup retains and drains its lease before a later retr
     fail: (code, message) => { throw Object.assign(new Error(message), { code }); }
   });
 
-  await assert.rejects(coordinator.startClassification('project-a'), AggregateError);
+  const failed = await coordinator.startClassification('project-a');
+  assert.match(failed.taskId, /^task-classification-/u);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(coordinator.tasksFor('project-a')[0].status, 'failed');
   releaseAllowed = true;
-  startAllowed = true;
-  assert.deepEqual(await coordinator.startClassification('project-a'), {
-    taskId: 'task-recovered', status: 'running'
-  });
+  const retried = await coordinator.startClassification('project-a');
+  assert.equal(retried.status, 'running');
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(coordinator.tasksFor('project-a').at(-1).status, 'succeeded');
   assert.equal(acquisitions, 2);
-  assert.equal(releases, 2);
+  assert.equal(releases, 3);
 });
 
 test('classification cache reuse is cancellable while its deterministic builder is still running', async () => {
   let released = 0;
   const coordinator = createClassificationTaskCoordinator({
+    classificationService: availableClassificationService(),
     taskRunner: { listTasks: () => [], hasActiveTask: () => false },
     builtinBatchService: {
       hasClassificationCache: async () => true,
@@ -544,6 +617,7 @@ test('classification cache reuse is cancellable while its deterministic builder 
 test('classification coordinator shutdown aborts background reuse and rejects new work', async () => {
   let released = 0;
   const coordinator = createClassificationTaskCoordinator({
+    classificationService: availableClassificationService(),
     taskRunner: { listTasks: () => [], hasActiveTask: () => false },
     builtinBatchService: {
       hasClassificationCache: async () => true,
@@ -577,6 +651,7 @@ test('classification coordinator shutdown prevents a cache probe from starting l
   let acquisitions = 0;
   const cacheReady = new Promise((resolve) => { resolveCache = resolve; });
   const coordinator = createClassificationTaskCoordinator({
+    classificationService: availableClassificationService(),
     taskRunner: { listTasks: () => [], hasActiveTask: () => false },
     builtinBatchService: {
       hasClassificationCache: async () => cacheReady,
@@ -607,6 +682,7 @@ test('classification coordinator shutdown drains a pending task start before ret
   let releases = 0;
   const leaseReady = new Promise((resolve) => { resolveLease = resolve; });
   const coordinator = createClassificationTaskCoordinator({
+    classificationService: availableClassificationService(),
     taskRunner: {
       listTasks: () => [],
       hasActiveTask: () => false,
@@ -638,6 +714,7 @@ test('classification coordinator shutdown succeeds after a pending lease cleanup
   let releaseAllowed = false;
   let releases = 0;
   const coordinator = createClassificationTaskCoordinator({
+    classificationService: availableClassificationService(),
     taskRunner: { listTasks: () => [], hasActiveTask: () => false },
     builtinBatchService: {
       hasClassificationCache: async () => true,
@@ -666,6 +743,7 @@ test('classification coordinator shutdown succeeds after a pending lease cleanup
 test('classification cache reuse aborts a hung deterministic builder after its bounded timeout', async () => {
   let released = 0;
   const coordinator = createClassificationTaskCoordinator({
+    classificationService: availableClassificationService(),
     taskRunner: { listTasks: () => [], hasActiveTask: () => false },
     builtinBatchService: {
       hasClassificationCache: async () => true,
@@ -1246,6 +1324,22 @@ test('an immediate transient start failure still returns a durable recovering in
   assert.equal(status.phase, 'recovering');
   assert.equal(status.retry.attempt, 1);
   assert.match(status.retry.lastError, /temporary task runner outage/u);
+});
+
+test('unsupported App Server thread pinning enters attention without an automatic retry loop', async (t) => {
+  const error = Object.assign(new Error('thread pinning unsupported'), {
+    code: 'CODEX_THREAD_PINNING_UNSUPPORTED'
+  });
+  const f = await fixture({ startTaskError: error });
+  t.after(() => rm(f.root, { recursive: true, force: true }));
+  const status = await f.supervisor.start({
+    projectId: 'project-a', mode: 'reuse-or-build',
+    expectedPresetConfirmedAt: f.preset.confirmedAt
+  });
+  assert.equal(status.phase, 'attention-required');
+  assert.equal(status.retry.attempt, 0);
+  assert.equal(status.retry.nextRetryAt, null);
+  assert.match(status.retry.lastError, /thread pinning unsupported/u);
 });
 
 test('manual pause remains authoritative after a supervisor restart', async (t) => {

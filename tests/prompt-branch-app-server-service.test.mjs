@@ -3,7 +3,8 @@ import test from 'node:test';
 
 import {
   PromptBranchAppServerClassificationServiceError,
-  createPromptBranchAppServerClassificationService
+  createPromptBranchAppServerClassificationService,
+  createUnavailablePromptBranchAppServerClassificationService
 } from '../src/server/prompt-branch-classification/app-server-service.mjs';
 
 const PROJECT_ID = 'project-0001';
@@ -299,4 +300,19 @@ test('factory rejects missing dedicated App Server dependencies', () => {
     () => createPromptBranchAppServerClassificationService({}),
     /dependencies are invalid/u
   );
+});
+
+test('default production seam fails closed until thread pinning is supported', async () => {
+  const service = createUnavailablePromptBranchAppServerClassificationService();
+  assert.equal(Object.isFrozen(service), true);
+  for (const operation of [
+    () => service.assertAvailable(),
+    () => service.run({ projectId: PROJECT_ID, executionId: EXECUTION_ID })
+  ]) {
+    await assert.rejects(
+      operation(),
+      (error) => error instanceof PromptBranchAppServerClassificationServiceError
+        && error.code === 'CODEX_THREAD_PINNING_UNSUPPORTED'
+    );
+  }
 });

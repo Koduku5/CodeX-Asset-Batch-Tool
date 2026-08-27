@@ -1,17 +1,37 @@
+import { randomUUID } from 'node:crypto';
+
 import { runWithProjectExecutionContext } from '../../../engine/scripts/lib/pipeline_runtime.mjs';
+import { validateManagedExecutionId } from '../managed-codex-workspace/contracts.mjs';
 
 import { isActiveTask, isClassificationTask } from './supervisor-policy.mjs';
 
 export function createClassificationTaskCoordinator({
-  taskRunner,
+  classificationService,
+  hasActiveProjectTask = () => false,
   builtinBatchService,
   acquirePipelineTask,
   releaseProjectExecution,
   fail,
+  createTaskId = randomUUID,
+  now = () => new Date(),
   reuseTimeoutMs = 5 * 60_000,
   releaseRetryDelays = [0, 50, 200, 1_000]
 }) {
+  if (!classificationService
+    || typeof classificationService.assertAvailable !== 'function'
+    || typeof classificationService.run !== 'function') {
+    throw new TypeError('dedicated App Server classification service is required');
+  }
+  if (typeof hasActiveProjectTask !== 'function'
+    || typeof acquirePipelineTask !== 'function'
+    || typeof releaseProjectExecution !== 'function'
+    || typeof fail !== 'function'
+    || typeof createTaskId !== 'function'
+    || typeof now !== 'function') {
+    throw new TypeError('classification coordinator dependencies are invalid');
+  }
   const reuseJobs = new Map();
+  const classificationTasks = new Map();
   const pendingReleases = new Map();
   const pendingStarts = new Set();
   let shuttingDown = false;
@@ -19,6 +39,13 @@ export function createClassificationTaskCoordinator({
   const wait = (delayMs) => new Promise((resolve) => setTimeout(resolve, delayMs));
   const ensureAccepting = () => {
     if (shuttingDown) fail('CLASSIFICATION_COORDINATOR_STOPPING', '提示词分支协调器正在关闭');
+  };
+  const nextTaskId = () => {
+    const token = String(createTaskId() ?? '').trim();
+    if (!/^[A-Za-z0-9][A-Za-z0-9-]{0,63}$/u.test(token)) {
+      fail('CLASSIFICATION_TASK_ID_INVALID', '提示词分支任务编号生成失败');
+    }
+    return `task-classification-${token}`;
   };
 
   const releaseWithRetry = async (lease) => {
@@ -55,7 +82,21 @@ export function createClassificationTaskCoordinator({
     return true;
   };
 
-  const tasksFor = (projectId) => taskRunner.listTasks({ projectId }).filter(isClassificationTask);
+  const publicTask = (task) => Object.freeze({
+    taskId: task.taskId,
+    projectId: task.projectId,
+    action: 'classify-prompt-branches',
+    status: task.status,
+    startedAt: task.startedAt,
+    endedAt: task.endedAt,
+    log: Object.freeze({ text: task.logText }),
+    errorCode: task.errorCode,
+    errorMessage: task.errorMessage
+  });
+
+  const tasksFor = (projectId) => [...classificationTasks.values()]
+    .filter((task) => task.projectId === projectId)
+    .map(publicTask);
   const taskForRun = (projectId, run) => run.classificationTaskId
     ? tasksFor(projectId).find((task) => task.taskId === run.classificationTaskId) ?? null
     : null;
@@ -66,21 +107,90 @@ export function createClassificationTaskCoordinator({
     const existing = activeClassificationTask(projectId);
     if (existing) return existing;
     await drainPendingRelease(projectId);
+    await classificationService.assertAvailable();
     ensureAccepting();
-    if (taskRunner.hasActiveTask(projectId)) {
+    if (await hasActiveProjectTask(projectId)) {
       fail('PROJECT_TASK_BUSY', '项目正在执行其他后台任务，请等待任务结束');
     }
     let lease = null;
     try {
       lease = await acquirePipelineTask({ projectId, action: 'classify-prompt-branches' });
       ensureAccepting();
-      return taskRunner.startTask({
+      const executionId = validateManagedExecutionId(lease?.executionId);
+      const taskId = nextTaskId();
+      const controller = new AbortController();
+      const task = {
+        taskId,
         projectId,
         action: 'classify-prompt-branches',
-        workbookEpisodeStart: null,
-        workbookEpisodeEnd: null,
-        workbookAssetTypes: []
-      }, { executionLease: lease });
+        status: 'running',
+        startedAt: now().toISOString(),
+        endedAt: null,
+        logText: '正在通过 Codex App Server 判断提示词分支',
+        errorCode: null,
+        errorMessage: '',
+        controller,
+        operation: null
+      };
+      classificationTasks.set(taskId, task);
+      const runClassification = () => classificationService.run({
+        taskId,
+        projectId,
+        executionId,
+        signal: controller.signal,
+        onProgress(progress) {
+          if (task.status !== 'running') return;
+          const phase = typeof progress?.phase === 'string' ? progress.phase : 'running';
+          const unitKey = typeof progress?.unitKey === 'string' ? progress.unitKey : '';
+          task.logText = unitKey ? `${phase}：${unitKey}` : phase;
+        }
+      });
+      task.operation = (async () => {
+        let result = null;
+        let operationError = null;
+        try {
+          result = lease
+            ? await runWithProjectExecutionContext(lease, runClassification)
+            : await runClassification();
+        } catch (error) {
+          operationError = error;
+        }
+        try {
+          if (lease) await releaseOwnedLease(projectId, lease);
+        } catch (releaseError) {
+          operationError = operationError
+            ? new AggregateError(
+                [operationError, releaseError],
+                '提示词分支 App Server 任务失败且项目执行租约待释放'
+              )
+            : Object.assign(
+                new Error('提示词分支 App Server 任务已结束，但项目执行租约待释放', {
+                  cause: releaseError
+                }),
+                { code: 'CLASSIFICATION_LEASE_RELEASE_FAILED' }
+              );
+        }
+        const interrupted = controller.signal.aborted
+          && ['CLASSIFICATION_INTERRUPTED', 'CODEX_CLASSIFICATION_ABORTED']
+            .includes(String(operationError?.code ?? ''));
+        if (operationError) {
+          task.status = interrupted ? 'paused' : 'failed';
+          task.errorCode = String(operationError?.code ?? '') || null;
+          task.errorMessage = String(operationError?.message ?? '提示词分支分类失败')
+            .replace(/[\u0000-\u001f\u007f]/gu, ' ')
+            .trim()
+            .slice(0, 500);
+          task.logText = interrupted ? '提示词分支任务已安全停止' : task.errorMessage;
+        } else {
+          task.status = 'succeeded';
+          task.logText = '提示词分支判断与最终队列落账已完成';
+          task.result = result;
+        }
+        task.endedAt = now().toISOString();
+        return publicTask(task);
+      })();
+      void task.operation.catch(() => {});
+      return publicTask(task);
     } catch (error) {
       if (lease) {
         try {
@@ -102,6 +212,26 @@ export function createClassificationTaskCoordinator({
       () => pendingStarts.delete(operation)
     );
     return operation;
+  };
+
+  const pauseClassificationTask = async (taskId, reason = '提示词分支任务已暂停') => {
+    const task = classificationTasks.get(taskId);
+    if (!task || !isClassificationTask(task)) return null;
+    if (isActiveTask(task)) {
+      const interrupted = Object.assign(new Error(reason), { code: 'CLASSIFICATION_INTERRUPTED' });
+      task.controller.abort(interrupted);
+      await task.operation;
+    }
+    return publicTask(task);
+  };
+
+  const abortProjectClassification = async (projectId, reason = '提示词分支任务已取消') => {
+    const task = [...classificationTasks.values()].find((candidate) => (
+      candidate.projectId === projectId && isActiveTask(candidate)
+    ));
+    if (!task) return false;
+    await pauseClassificationTask(task.taskId, reason);
+    return true;
   };
 
   const settleReuseJob = (job) => {
@@ -156,6 +286,9 @@ export function createClassificationTaskCoordinator({
     startIfMissing = true
   } = {}) => {
     ensureAccepting();
+    if (activeClassificationTask(projectId)) {
+      fail('PROJECT_TASK_BUSY', '项目正在执行提示词分支任务，请等待任务结束');
+    }
     if (typeof builtinBatchService.tryReuseClassification !== 'function') return { reused: false };
     let job = reuseJobs.get(projectId);
     if (job && job.jobKey !== jobKey) {
@@ -169,7 +302,7 @@ export function createClassificationTaskCoordinator({
     await drainPendingRelease(projectId);
     ensureAccepting();
     if (!startIfMissing) return { pending: false, reused: false };
-    if (taskRunner.hasActiveTask(projectId)) {
+    if (await hasActiveProjectTask(projectId)) {
       fail('PROJECT_TASK_BUSY', '项目正在执行其他后台任务，请等待任务结束');
     }
     if (typeof builtinBatchService.hasClassificationCache === 'function') {
@@ -211,11 +344,18 @@ export function createClassificationTaskCoordinator({
   const performShutdown = async () => {
     shuttingDown = true;
     const jobs = [...reuseJobs.entries()];
+    const activeTasks = [...classificationTasks.values()].filter(isActiveTask);
     for (const [, job] of jobs) {
       if (job.state === 'running') job.controller.abort(new Error('提示词分支协调器已关闭'));
     }
+    for (const task of activeTasks) {
+      task.controller.abort(Object.assign(new Error('提示词分支协调器已关闭'), {
+        code: 'CLASSIFICATION_INTERRUPTED'
+      }));
+    }
     await Promise.allSettled([
       ...jobs.map(([, job]) => job.promise),
+      ...activeTasks.map((task) => task.operation),
       ...pendingStarts
     ]);
     const errors = [];
@@ -254,6 +394,7 @@ export function createClassificationTaskCoordinator({
 
   return Object.freeze({
     tasksFor, taskForRun, activeClassificationTask, startClassification,
+    pauseClassificationTask, abortProjectClassification,
     tryReuseClassification, abortClassificationReuse, shutdown
   });
 }

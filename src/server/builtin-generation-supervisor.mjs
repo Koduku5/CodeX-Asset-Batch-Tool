@@ -50,9 +50,10 @@ export function createBuiltinGenerationSupervisor({
   scanProjects,
   builtinBatchService,
   imagegenHandoffService,
+  classificationService,
   taskRunner,
-  acquirePipelineTask = async () => null,
-  releaseProjectExecution = async () => false,
+  acquirePipelineTask,
+  releaseProjectExecution,
   now = () => new Date(),
   createUuid = randomUUID,
   random = Math.random,
@@ -67,7 +68,9 @@ export function createBuiltinGenerationSupervisor({
   if (typeof resolveProjectRoot !== 'function' || typeof scanProjects !== 'function') {
     throw new TypeError('project resolution dependencies are required');
   }
-  if (!builtinBatchService || !imagegenHandoffService || !taskRunner) {
+  if (!builtinBatchService || !imagegenHandoffService || !classificationService || !taskRunner
+    || typeof acquirePipelineTask !== 'function'
+    || typeof releaseProjectExecution !== 'function') {
     throw new TypeError('builtin generation supervisor services are required');
   }
   const withProjectSerial = createProjectSerialExecutor();
@@ -81,9 +84,17 @@ export function createBuiltinGenerationSupervisor({
 
   const {
     tasksFor, taskForRun, activeClassificationTask, startClassification,
+    pauseClassificationTask,
     tryReuseClassification, abortClassificationReuse, shutdown: shutdownClassificationTasks
   } = createClassificationTaskCoordinator({
-    taskRunner, builtinBatchService, acquirePipelineTask, releaseProjectExecution, fail
+    classificationService,
+    hasActiveProjectTask: (projectId) => taskRunner.hasActiveTask(projectId),
+    builtinBatchService,
+    acquirePipelineTask,
+    releaseProjectExecution,
+    fail,
+    createTaskId: createUuid,
+    now
   });
 
   const scheduleRetry = async (projectId, run, error) => {
@@ -179,7 +190,7 @@ export function createBuiltinGenerationSupervisor({
         return waitForPersistenceRecovery();
       }
       const task = activeClassificationTask(projectId);
-      if (task) await taskRunner.pauseTask(task.taskId);
+      if (task) await pauseClassificationTask(task.taskId);
       await pauseGenerationIfNeeded(projectId, handoff);
       handoff = await imagegenHandoffService.getStatus({ projectId });
       await save({ phase: Number(handoff.counts?.active ?? 0) > 0 ? 'pausing' : 'paused' });
@@ -194,7 +205,7 @@ export function createBuiltinGenerationSupervisor({
         initialHandoff: handoff,
         preset,
         activeClassificationTask,
-        taskRunner,
+        pauseClassificationTask,
         now,
         pauseGenerationIfNeeded,
         imagegenHandoffService,
@@ -227,7 +238,7 @@ export function createBuiltinGenerationSupervisor({
     if (run.mode === 'reclassify-selected' && run.classificationInvalidatedAt === null) {
       const activeTask = activeClassificationTask(projectId);
       if (activeTask) {
-        await taskRunner.pauseTask(activeTask.taskId);
+        await pauseClassificationTask(activeTask.taskId);
         await save({ phase: 'waiting-safe-stop' });
         return publicStatus(projectId, run, handoff, preset);
       }

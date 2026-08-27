@@ -9,7 +9,7 @@ export async function reconcileBuiltinGenerationCancellation({
   initialHandoff,
   preset,
   activeClassificationTask,
-  taskRunner,
+  pauseClassificationTask,
   now,
   pauseGenerationIfNeeded,
   imagegenHandoffService,
@@ -27,7 +27,7 @@ export async function reconcileBuiltinGenerationCancellation({
     run = await save(changes);
   };
   const task = activeClassificationTask(projectId);
-  if (task) await taskRunner.pauseTask(task.taskId);
+  if (task) await pauseClassificationTask(task.taskId);
 
   const startedAt = run.cancellation.startedAt ?? now().toISOString();
   const deadlineAt = run.cancellation.deadlineAt

@@ -41,6 +41,9 @@ import { resolveProjectScreenplayRoot } from './project-storage/layout.mjs';
 import { assertCurrentProjectLayoutV4 } from './project-storage/current-project-layout.mjs';
 import { createPromptRegistryService } from './prompt-registry-service.mjs';
 import { createPromptPresetStateStore } from './prompt-preset-state-store.mjs';
+import {
+  createUnavailablePromptBranchAppServerClassificationService
+} from './prompt-branch-classification/app-server-service.mjs';
 import { createReferenceImageStore } from './reference-image-store.mjs';
 import { createSoftwareWorkspace } from './software-workspace.mjs';
 import { createStageTimingService } from './stage-timing-service.mjs';
@@ -292,6 +295,15 @@ export const createServerServices = (options = {}) => {
     resolvePromptTemplate,
     compileLegacyDefinition
   }) : null;
+  const promptBranchAppServerClassificationService = softwareWorkspace
+    ? (options.promptBranchAppServerClassificationService
+      ?? createUnavailablePromptBranchAppServerClassificationService())
+    : null;
+  if (promptBranchAppServerClassificationService
+    && (typeof promptBranchAppServerClassificationService.assertAvailable !== 'function'
+      || typeof promptBranchAppServerClassificationService.run !== 'function')) {
+    throw new TypeError('promptBranchAppServerClassificationService has an invalid contract');
+  }
   const promptRegistryService = softwareWorkspace ? createPromptRegistryService({
     sharedAssetsRoot: softwareWorkspace.paths.sharedAssetsRoot,
     getCatalog,
@@ -315,6 +327,7 @@ export const createServerServices = (options = {}) => {
     scanProjects: projectIndex.scanResolvedProjects,
     builtinBatchService,
     imagegenHandoffService,
+    classificationService: promptBranchAppServerClassificationService,
     taskRunner,
     acquirePipelineTask: projectExecutionCoordinator.acquirePipelineTask,
     releaseProjectExecution: projectExecutionCoordinator.release
@@ -407,6 +420,7 @@ export const createServerServices = (options = {}) => {
     codexStatusService,
     referenceStore,
     builtinBatchService,
+    promptBranchAppServerClassificationService,
     promptRegistryService,
     imagegenHandoffService,
     builtinGenerationSupervisor,

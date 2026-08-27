@@ -137,6 +137,16 @@ export class PromptBranchAppServerClassificationServiceError extends Error {
   }
 }
 
+export function createUnavailablePromptBranchAppServerClassificationService() {
+  const unavailable = () => new PromptBranchAppServerClassificationServiceError(
+    'CODEX_THREAD_PINNING_UNSUPPORTED',
+    '当前 Codex App Server 没有可证明的线程置顶能力，提示词分支分类已安全阻断'
+  );
+  const assertAvailable = async () => { throw unavailable(); };
+  const run = async () => { throw unavailable(); };
+  return Object.freeze({ assertAvailable, run });
+}
+
 export function createPromptBranchAppServerClassificationService({
   assertAppServerAvailable,
   resolveProjectRecord,
