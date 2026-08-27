@@ -1484,8 +1484,9 @@ test('pause rescues an orphaned generated image before remaining paused', async 
     activeBackend: 'builtin', counts: counts({ pending: 1, active: 1 })
   }));
   let status = await f.supervisor.pause({ projectId: 'project-a' });
-  assert.equal(status.phase, 'recovering-output');
+  assert.equal(status.phase, 'pausing');
   assert.equal(status.desiredState, 'paused');
+  assert.match(status.message, /暂停/u);
   await new Promise((resolve) => setImmediate(resolve));
   status = await f.supervisor.getStatus({ projectId: 'project-a' });
   assert.equal(status.phase, 'paused');

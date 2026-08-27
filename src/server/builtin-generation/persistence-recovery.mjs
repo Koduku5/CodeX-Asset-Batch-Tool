@@ -17,6 +17,9 @@ export function createPersistenceRecoveryController({
 }) {
   const active = new Map();
   const delayFor = nextImagegenRecoveryDelay;
+  const publicRecoveryPhase = (run) => run.desiredState === 'paused'
+    ? 'pausing'
+    : 'recovering-output';
 
   const schedule = (projectId) => {
     if (active.has(projectId)) return;
@@ -28,7 +31,7 @@ export function createPersistenceRecoveryController({
       const startedAt = run.persistenceRecovery.startedAt ?? now().toISOString();
       const attempt = run.persistenceRecovery.attempt + 1;
       run = updateBuiltinGenerationRun(run, {
-        phase: 'recovering-output',
+        phase: publicRecoveryPhase(run),
         persistenceRecovery: {
           ...run.persistenceRecovery,
           state: 'recovering',
@@ -49,7 +52,7 @@ export function createPersistenceRecoveryController({
         if (!imagegenRecoveryExpired({ startedAt, attempt, now: now() })) {
           const nextRetryAt = new Date(now().getTime() + delayFor(attempt)).toISOString();
           run = updateBuiltinGenerationRun(run, {
-            phase: 'recovering-output',
+            phase: publicRecoveryPhase(run),
             persistenceRecovery: {
               ...run.persistenceRecovery,
               state: 'retry_wait',

@@ -168,7 +168,7 @@ export function createBuiltinGenerationSupervisor({
       return run;
     };
 
-    const waitForPersistenceRecovery = async () => {
+    const waitForPersistenceRecovery = async ({ publicPhase = 'recovering-output' } = {}) => {
       const active = Math.max(1, Number(handoff.counts?.active ?? 0));
       if (run.persistenceRecovery.state === 'blocked') {
         await save({
@@ -179,7 +179,7 @@ export function createBuiltinGenerationSupervisor({
       }
       if (recoveryDue(run)) {
         await save({
-          phase: 'recovering-output',
+          phase: publicPhase,
           persistenceRecovery: {
             ...run.persistenceRecovery,
             state: 'pending',
@@ -189,8 +189,8 @@ export function createBuiltinGenerationSupervisor({
           }
         });
         schedulePersistenceRecovery(projectId);
-      } else if (run.phase !== 'recovering-output') {
-        await save({ phase: 'recovering-output' });
+      } else if (run.phase !== publicPhase) {
+        await save({ phase: publicPhase });
       }
       return publicStatus(projectId, run, handoff, preset);
     };
@@ -198,7 +198,7 @@ export function createBuiltinGenerationSupervisor({
     if (run.desiredState === 'paused') {
       await abortClassificationReuse(projectId);
       if (handoff.reasonCode === 'ACTIVE_STATE_UNOWNED') {
-        return waitForPersistenceRecovery();
+        return waitForPersistenceRecovery({ publicPhase: 'pausing' });
       }
       const task = activeClassificationTask(projectId);
       if (task) await pauseClassificationTask(task.taskId);
