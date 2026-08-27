@@ -1,0 +1,23 @@
+{
+  "version": 3,
+  "presets": [
+    {
+      "id": "good-before-bad",
+      "name": "同文件中的合法预设",
+      "revision": 2,
+      "source": "fixture",
+      "updatedAt": "2026-07-06T00:00:00.000Z",
+      "templates": {},
+      "modules": []
+    },
+    {
+      "id": "bad-after-good",
+      "name": "同文件中的损坏预设",
+      "revision": 0,
+      "source": "fixture",
+      "updatedAt": "2026-07-06T00:00:00.000Z",
+      "templates": {},
+      "modules": []
+    }
+  ]
+}

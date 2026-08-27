@@ -3,7 +3,11 @@ import * as React from "react"
 import { MAX_PROMPT_PRESET_NAME_LENGTH } from "../../../../shared/prompt-preset-state-contract.mjs"
 
 import { planRouteImport } from "@/features/prompt-studio/presets/route-import-planner"
-import { createRoutePresetPackage, routePresetMergeTargetIndex } from "@/services/route-module-workbench.mjs"
+import { createRoutePresetPackage } from "@/services/route-module-workbench.mjs"
+import {
+  applyRoutePresetImport,
+  prepareRoutePresetImport,
+} from "@/services/route-preset-import-operation.mjs"
 import {
   PendingRouteImport,
   RouteModule,
@@ -138,72 +142,80 @@ export function useRoutePresetActions({
   }
 
   const applyImportedArtifacts = (incoming: PendingRouteImport) => {
-    if (incoming.mode === "preset" && incoming.presets.length) {
-      try {
-        const next = [...(importStateRef.current!.current().presets as RoutePreset[])]
-        for (const preset of incoming.presets) {
-          const conflict = routePresetMergeTargetIndex(preset, next)
-          if (conflict >= 0) next[conflict] = preset
-          else next.push(preset)
-        }
-        updatePresets(next)
-      } catch (error) {
-        setPendingImport(null)
-        notify(safeMessage(error, "预设身份冲突，未写入任何内容"), "error")
-        return
-      }
-      const selectedPreset = incoming.presets.at(-1)!
-      const selectedModule = selectedPreset.modules[0] ?? null
-      updateActivePresetId(selectedPreset.id)
-      setSelectedModuleId(selectedModule?.id ?? null)
-      setModule(selectedModule)
-      notify(`已导入 ${incoming.presets.length} 个预设${incoming.sameNames.length ? `，跳过 ${incoming.sameNames.length} 个相同项` : ""}${incoming.conflictNames.length ? "，冲突项已按确认覆盖" : ""}`)
+    const result = applyRoutePresetImport({
+      incoming,
+      importState: importStateRef.current!,
+      commitPresets: (nextPresets: RoutePreset[]) => updatePresets(nextPresets),
+      commitActivePresetId: (presetId: string) => updateActivePresetId(presetId),
+      selectModule: (selectedModule: RouteModule | null) => {
+        setSelectedModuleId(selectedModule?.id ?? null)
+        setModule(selectedModule)
+      },
+      nowIso,
+    })
+    setPendingImport(null)
+    if (result.kind === "stale") {
+      notify("预设或当前选择在导入确认期间发生了变化；本次未写入，请重新选择文件后重试", "warning")
+      return
     }
-    if (incoming.mode === "branch" && incoming.modules.length && incoming.targetPresetId) {
-      if (!(importStateRef.current!.current().presets as RoutePreset[])
-        .some((preset) => preset.id === incoming.targetPresetId)) {
-        setPendingImport(null)
-        notify("目标预设在导入确认期间已被删除；本次未写入，请重新选择文件后重试", "warning")
-        return
-      }
-      updatePresets((current) => current.map((preset) => preset.id === incoming.targetPresetId ? {
-        ...preset,
-        revision: preset.revision + 1,
-        updatedAt: nowIso(),
-        modules: [...new Map([...preset.modules, ...incoming.modules].map((entry) => [entry.id, entry])).values()],
-      } : preset))
-      updateActivePresetId(incoming.targetPresetId)
-      setSelectedModuleId(incoming.modules[0].id)
-      setModule(incoming.modules[0])
+    if (result.kind === "error") {
+      notify(safeMessage(
+        result.error,
+        incoming.mode === "preset"
+          ? "预设身份冲突，未写入任何内容"
+          : "导入后的预设超过可保存范围；本次未写入任何内容",
+      ), "error")
+      return
+    }
+    if (result.kind === "selection-missing") {
+      notify(incoming.mode === "preset"
+        ? "状态文件声明的当前预设无法恢复；本次未切换预设"
+        : "目标预设在导入确认期间已被删除；本次未写入，请重新选择文件后重试", "warning")
+      return
+    }
+    if (result.kind === "preset-applied") {
+      notify(incoming.presets.length
+        ? `已导入 ${incoming.presets.length} 个预设${incoming.sameNames.length ? `，跳过 ${incoming.sameNames.length} 个相同项` : ""}${incoming.conflictNames.length ? "，冲突项已按确认覆盖" : ""}`
+        : "")
+      return
+    }
+    if (result.kind === "preset-selection-restored") {
+      notify(`预设内容与本机相同；已恢复状态文件中的当前预设“${result.selectedPreset.name}”`)
+      return
+    }
+    if (result.kind === "branch-applied") {
       notify(`已导入 ${incoming.modules.length} 个分支${incoming.sameNames.length ? `，跳过 ${incoming.sameNames.length} 个相同项` : ""}${incoming.conflictNames.length ? "，相同唯一编号已按确认覆盖" : ""}`)
     }
-    setPendingImport(null)
   }
 
   const importArtifacts = async (files: FileList | readonly File[], mode: "preset" | "branch") => {
-    try {
-      const snapshot = importStateRef.current!.snapshot()
-      const snapshotPresets = snapshot.presets as RoutePreset[]
-      const snapshotActivePreset = snapshotPresets.find((preset) => preset.id === snapshot.activePresetId)
-        ?? activePreset
-      const batch = await planRouteImport({
-        activePreset: snapshotActivePreset,
-        files,
-        mode,
-        presets: snapshotPresets,
-      })
-      if (!batch) return
-      if (!importStateRef.current!.isCurrent(snapshot.generation)) {
-        notify("导入解析期间预设或当前选择发生了变化；本次未写入，请重新选择文件后重试", "warning")
-        return
-      }
-      if (!batch.presets.length && !batch.modules.length) {
-        notify(`未写入：所选${mode === "preset" ? "预设" : "分支"}与本机内容相同`, "warning")
-        return
-      }
-      if (batch.conflictNames.length) setPendingImport(batch)
-      else applyImportedArtifacts(batch)
-    } catch (error) { notify(safeMessage(error, "文件不是有效的路由预设或分支文件"), "error") }
+    const snapshot = importStateRef.current!.snapshot()
+    const prepared = await prepareRoutePresetImport({
+      activePresetFallback: activePreset,
+      importState: importStateRef.current!,
+      planRouteImport,
+      snapshot,
+      files,
+      mode,
+    })
+    if (prepared.kind === "none") return
+    if (prepared.kind === "stale") {
+      notify("导入解析期间预设或当前选择发生了变化；本次未写入，请重新选择文件后重试", "warning")
+      return
+    }
+    if (prepared.kind === "error") {
+      notify(safeMessage(prepared.error, "文件不是有效的路由预设或分支文件"), "error")
+      return
+    }
+    if (prepared.kind === "unchanged") {
+      notify(`未写入：所选${mode === "preset" ? "预设" : "分支"}与本机内容相同`, "warning")
+      return
+    }
+    if (prepared.kind === "pending") {
+      setPendingImport(prepared.batch)
+      return
+    }
+    applyImportedArtifacts(prepared.batch)
   }
 
   return {

@@ -1,0 +1,59 @@
+{
+  "version": 1,
+  "activePresetId": "portable-v1",
+  "presets": [
+    {
+      "id": "portable-v1",
+      "name": "冻结 V1 便携预设",
+      "revision": 7,
+      "source": "1.2.x desktop export",
+      "updatedAt": "2026-07-01T00:00:00.000Z",
+      "templates": {
+        "cg|scene|none": {
+          "promptFields": [
+            { "label": "Scene/backdrop", "value": "冻结的 V1 基础森林模板" },
+            { "label": "Lighting/mood", "value": "柔和的体积光" }
+          ],
+          "updatedAt": "2026-07-01T00:00:00.000Z"
+        }
+      },
+      "modules": [
+        {
+          "id": "portable-v1-forest",
+          "displayName": "V1 森林条件",
+          "family": "environment",
+          "revision": 4,
+          "scope": { "styles": ["cg"], "assets": ["scene"], "referenceModes": ["none"] },
+          "classifier": {
+            "definition": "当森林植被控制画面主要空间时使用。",
+            "selectionPolicy": "single-dominant",
+            "controlDimensions": ["main-spatial-structure", "subject-recognition"],
+            "tieBreak": "树冠与板根轮廓优先。",
+            "noDefault": true
+          },
+          "operations": [
+            {
+              "op": "append",
+              "field": "Scene/backdrop",
+              "phrases": [
+                { "phraseId": "v1.canopy", "value": "多层树冠形成纵深。" },
+                { "phraseId": "v1.roots", "value": "巨型板根稳定前景结构。" }
+              ]
+            }
+          ],
+          "tests": [
+            {
+              "id": "v1-case-1",
+              "assetId": "ENV-001-S01",
+              "style": "cg",
+              "asset": "scene",
+              "productionNotes": "古老森林由树冠与板根控制构图。",
+              "expectedConditionId": "portable-v1-forest"
+            }
+          ],
+          "origin": { "kind": "portable-export", "presetId": "portable-v1" }
+        }
+      ]
+    }
+  ]
+}

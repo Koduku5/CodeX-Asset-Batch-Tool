@@ -1,0 +1,33 @@
+{
+  "version": 2,
+  "presets": [
+    {
+      "id": "portable-v2",
+      "name": "冻结 V2 便携预设",
+      "revision": 3,
+      "source": "1.2.x browser export v2",
+      "updatedAt": "2026-07-02T00:00:00.000Z",
+      "modules": [
+        {
+          "id": "portable-v2-ruins",
+          "displayName": "V2 遗迹条件",
+          "family": "environment",
+          "revision": 2,
+          "scope": { "styles": ["anime"], "assets": ["scene"], "referenceModes": ["none"] },
+          "classifier": {
+            "definition": "当废墟建筑控制空间结构时使用。",
+            "selectionPolicy": "single-dominant",
+            "controlDimensions": ["main-spatial-structure"],
+            "tieBreak": "建筑断面优先。",
+            "noDefault": true
+          },
+          "operations": [
+            { "op": "append", "field": "Scene/backdrop", "value": "破损拱券和坍塌墙体形成清晰层次。" }
+          ],
+          "tests": [],
+          "origin": { "kind": "portable-export", "presetId": "portable-v2" }
+        }
+      ]
+    }
+  ]
+}

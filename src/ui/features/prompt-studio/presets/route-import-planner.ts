@@ -1,12 +1,13 @@
 import {
   normalizeRouteModule,
   parseRouteExchangeArtifact,
-  routePresetMergeTargetIndex,
   routeModulesEqual,
 } from "@/services/route-module-workbench.mjs"
-import { clone, nowIso } from "@/lib/value-utils"
 import {
-  routePresetModulesEqual,
+  decodePortablePresetFiles,
+  planPortablePresetImport,
+} from "@/services/portable-preset-import.mjs"
+import {
   type PendingRouteImport,
   type RouteModule,
   type RoutePreset,
@@ -18,63 +19,17 @@ type ParsedRouteArtifact = {
   fileName: string
 }
 
-async function readRouteArtifacts(files: FileList | readonly File[], mode: RouteImportMode): Promise<ParsedRouteArtifact[]> {
+async function readBranchArtifacts(files: FileList | readonly File[]): Promise<ParsedRouteArtifact[]> {
   const selectedFiles = Array.from(files)
   const parsed: ParsedRouteArtifact[] = []
   for (const file of selectedFiles) {
     if (file.size > 5 * 1024 * 1024) throw new Error(`${file.name} 超过 5 MB，未执行本次导入`)
     parsed.push({ fileName: file.name, artifact: parseRouteExchangeArtifact(await file.text()) })
   }
-  if (mode === "preset" && parsed.some(({ artifact }) => artifact.type !== "preset-package")) {
-    throw new Error("导入预设只能选择预设文件；本次没有写入任何内容")
-  }
-  if (mode === "branch" && parsed.some(({ artifact }) => artifact.type === "preset-package")) {
+  if (parsed.some(({ artifact }) => artifact.type === "preset-package")) {
     throw new Error("导入分支只能选择分支文件；预设文件请从上方“导入预设”进入")
   }
   return parsed
-}
-
-function planPresetImports(parsed: ParsedRouteArtifact[], presets: RoutePreset[]) {
-  const conflictNames = new Set<string>()
-  const newNames = new Set<string>()
-  const sameNames = new Set<string>()
-  const incomingPresets: RoutePreset[] = []
-  const consolidated: RoutePreset[] = []
-
-  for (const { fileName, artifact } of parsed) {
-    if (artifact.type !== "preset-package") continue
-    const candidate = {
-      id: artifact.value.preset.id,
-      name: artifact.value.preset.name,
-      revision: artifact.value.preset.revision,
-      source: fileName,
-      updatedAt: nowIso(),
-      templates: clone(artifact.value.templates),
-      modules: artifact.value.modules.map(normalizeRouteModule),
-    }
-    const duplicateIndex = routePresetMergeTargetIndex(candidate, consolidated)
-    if (duplicateIndex >= 0) {
-      const earlier = consolidated[duplicateIndex]
-      if (routePresetModulesEqual(earlier, candidate)) sameNames.add(candidate.name)
-      else conflictNames.add(`${candidate.name}（所选文件中有不同版本）`)
-      consolidated[duplicateIndex] = candidate
-    } else consolidated.push(candidate)
-  }
-
-  for (const candidate of consolidated) {
-    const currentIndex = routePresetMergeTargetIndex(candidate, presets)
-    const current = currentIndex >= 0 ? presets[currentIndex] : null
-    if (!current) {
-      newNames.add(candidate.name)
-      incomingPresets.push(candidate)
-    } else if (routePresetModulesEqual(current, candidate)) {
-      sameNames.add(candidate.name)
-    } else {
-      conflictNames.add(candidate.name)
-      incomingPresets.push(candidate)
-    }
-  }
-  return { conflictNames, incomingPresets, newNames, sameNames }
 }
 
 function planBranchImports(parsed: ParsedRouteArtifact[], activePreset: RoutePreset | null) {
@@ -110,25 +65,43 @@ function planBranchImports(parsed: ParsedRouteArtifact[], activePreset: RoutePre
   return { conflictNames, incomingModules, newNames, sameNames }
 }
 
-export async function planRouteImport({ activePreset, files, mode, presets }: {
+export async function planRouteImport({ activePreset, files, mode, presets, stateGeneration }: {
   activePreset: RoutePreset | null
   files: FileList | readonly File[]
   mode: RouteImportMode
   presets: RoutePreset[]
+  stateGeneration: number
 }): Promise<PendingRouteImport | null> {
   if (!files.length) return null
-  const parsed = await readRouteArtifacts(files, mode)
-  if (mode === "branch" && !activePreset) throw new Error("请先选择一个预设，再导入分支")
+  const decodedPresets = mode === "preset"
+    ? await decodePortablePresetFiles(files)
+    : null
+  const presetPlan = decodedPresets
+    ? planPortablePresetImport(decodedPresets, presets)
+    : null
+  if (mode === "preset") return {
+    mode,
+    presets: presetPlan?.incoming ?? [],
+    modules: [],
+    conflictNames: [...(presetPlan?.conflictNames ?? [])],
+    newNames: [...(presetPlan?.newNames ?? [])],
+    sameNames: [...(presetPlan?.sameNames ?? [])],
+    targetPresetId: presetPlan?.preferredPresetId ?? null,
+    protectedPresetIds: presetPlan?.protectedPresetIds ?? [],
+    stateGeneration,
+  }
 
-  const presetPlan = mode === "preset" ? planPresetImports(parsed, presets) : null
-  const branchPlan = mode === "branch" ? planBranchImports(parsed, activePreset) : null
+  if (!activePreset) throw new Error("请先选择一个预设，再导入分支")
+  const branchPlan = planBranchImports(await readBranchArtifacts(files), activePreset)
   return {
     mode,
-    presets: presetPlan?.incomingPresets ?? [],
-    modules: branchPlan?.incomingModules ?? [],
-    conflictNames: [...(presetPlan?.conflictNames ?? branchPlan?.conflictNames ?? [])],
-    newNames: [...(presetPlan?.newNames ?? branchPlan?.newNames ?? [])],
-    sameNames: [...(presetPlan?.sameNames ?? branchPlan?.sameNames ?? [])],
+    presets: [],
+    modules: branchPlan.incomingModules,
+    conflictNames: [...branchPlan.conflictNames],
+    newNames: [...branchPlan.newNames],
+    sameNames: [...branchPlan.sameNames],
     targetPresetId: activePreset?.id ?? null,
+    protectedPresetIds: [],
+    stateGeneration,
   }
 }

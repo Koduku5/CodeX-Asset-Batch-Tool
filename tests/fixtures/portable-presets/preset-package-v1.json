@@ -1,0 +1,49 @@
+{
+  "kind": "ka-prompt-route-preset-package",
+  "formatVersion": 1,
+  "preset": { "id": "portable-package-v1", "name": "冻结整套预设包", "revision": 5 },
+  "exportedAt": "2026-07-04T00:00:00.000Z",
+  "author": "KA fixture",
+  "source": {
+    "catalogVersion": 1,
+    "catalogFingerprint": "fixture-catalog",
+    "enhancerId": "",
+    "enhancerVersion": null
+  },
+  "templates": {
+    "anime|character|visual-consistency": {
+      "promptFields": [
+        { "label": "Primary request", "value": "角色视觉一致性设定" },
+        { "label": "Constraints", "value": "保持身份和服装细节" }
+      ],
+      "updatedAt": "2026-07-04T00:00:00.000Z"
+    }
+  },
+  "modules": [
+    {
+      "id": "portable-package-character",
+      "displayName": "整套包角色条件",
+      "family": "character-focus",
+      "revision": 5,
+      "scope": { "styles": ["anime"], "assets": ["character"], "referenceModes": ["visual-consistency"] },
+      "classifier": {
+        "definition": "当角色身份一致性是首要目标时使用。",
+        "selectionPolicy": "single-dominant",
+        "controlDimensions": ["subject-recognition"],
+        "tieBreak": "脸部和服装识别优先。",
+        "noDefault": true
+      },
+      "operations": [
+        {
+          "op": "append",
+          "field": "Constraints",
+          "phrases": [
+            { "phraseId": "package.identity", "value": "严格保持角色身份特征。" }
+          ]
+        }
+      ],
+      "tests": [],
+      "origin": { "kind": "portable-export", "presetId": "portable-package-v1" }
+    }
+  ]
+}

@@ -1,0 +1,42 @@
+{
+  "version": 3,
+  "presets": [
+    {
+      "id": "portable-v3",
+      "name": "冻结 V3 便携预设",
+      "revision": 11,
+      "source": "1.2.x browser export v3",
+      "updatedAt": "2026-07-03T00:00:00.000Z",
+      "templates": {
+        "live-action|prop|style": {
+          "promptFields": [
+            { "label": "Primary request", "value": "写实英雄道具设计" },
+            { "label": "Materials/textures", "value": "磨砂金属与旧皮革" }
+          ],
+          "updatedAt": "2026-07-03T00:00:00.000Z"
+        }
+      },
+      "modules": [
+        {
+          "id": "portable-v3-relic",
+          "displayName": "V3 英雄道具条件",
+          "family": "hero-prop",
+          "revision": 9,
+          "scope": { "styles": ["live-action"], "assets": ["prop"], "referenceModes": ["style"] },
+          "classifier": {
+            "definition": "当单件英雄道具承担叙事焦点时使用。",
+            "selectionPolicy": "single-dominant",
+            "controlDimensions": ["subject-recognition", "camera-position"],
+            "tieBreak": "可辨识轮廓优先。",
+            "noDefault": true
+          },
+          "operations": [
+            { "op": "prepend", "field": "Materials/textures", "value": "保留长期使用形成的磨损痕迹。" }
+          ],
+          "tests": [],
+          "origin": { "kind": "portable-export", "presetId": "portable-v3", "reviewRequired": false }
+        }
+      ]
+    }
+  ]
+}

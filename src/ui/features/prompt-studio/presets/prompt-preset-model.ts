@@ -36,14 +36,25 @@ export type RoutePreset = {
   modules: RouteModule[]
 }
 
+export type PendingPortablePresetImport = {
+  fileName: string
+  presetIndex: number | null
+  presetId: string | null
+  preset: RoutePreset
+  identityMode: "stable-id" | "id-or-name"
+  preferredActivePresetId?: string
+}
+
 export type PendingRouteImport = {
   mode: "preset" | "branch"
-  presets: RoutePreset[]
+  presets: PendingPortablePresetImport[]
   modules: RouteModule[]
   conflictNames: string[]
   newNames: string[]
   sameNames: string[]
   targetPresetId: string | null
+  protectedPresetIds: string[]
+  stateGeneration: number
 }
 
 export function makeInitialPresets(

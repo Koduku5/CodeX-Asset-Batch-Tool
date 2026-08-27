@@ -1,0 +1,15 @@
+{
+  "version": 3,
+  "presets": [
+    {
+      "id": "unknown-field-preset",
+      "name": "含未知字段的预设",
+      "revision": 1,
+      "source": "fixture",
+      "updatedAt": "2026-07-05T00:00:00.000Z",
+      "templates": {},
+      "modules": [],
+      "legacyProjectPath": "D:/old-project/presets"
+    }
+  ]
+}
