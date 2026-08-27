@@ -12,10 +12,12 @@ import {
 import { recoverPendingTransaction } from '../../engine/scripts/lib/pipeline-runtime/transaction-protocol.mjs';
 import { createBuiltinBatchService } from './builtin-batch-service.mjs';
 import { createBuiltinGenerationSupervisor } from './builtin-generation-supervisor.mjs';
+import { createCodexAppServerManager } from './codex-app-server-manager.mjs';
 import { createCodexImagegenHandoffService } from './codex-imagegen-handoff.mjs';
 import { createCodexProjectWorkspaceMaterializer } from './codex-project-workspace.mjs';
 import { createCodexRuntimeConfigStore } from './codex-runtime-config.mjs';
-import { createCodexSdkStatusService } from './codex-sdk-status.mjs';
+import { createCodexRuntimeActivityOracle } from './codex-runtime-activity-oracle.mjs';
+import { createUnavailableCodexAppServerStatusService } from './codex-app-server-status.mjs';
 import { createExternalAssetRegistrationService } from './external-asset-registration-service.mjs';
 import { createExternalAssetWorkbookParser } from './external-asset-workbook-parser.mjs';
 import { createPendingAssetService } from './pending-asset-service.mjs';
@@ -197,8 +199,25 @@ export const createServerServices = (options = {}) => {
     withExternalAssetRegistrationExecution: projectExecutionCoordinator.withExternalAssetRegistrationAdmission,
     ...(codexRuntimeConfigStore ? { readRuntimeConfig: codexRuntimeConfigStore.get } : {})
   }) : null;
+  const appServerEnvironment = options.environment ?? process.env;
+  const codexAppServerManager = options.codexAppServerManager ?? (
+    options.desktopMode === true && !options.codexStatusService
+      ? createCodexAppServerManager({
+        softwareRoot: resolvedSoftwareRoot,
+        environment: appServerEnvironment,
+        candidateManifestBase64: appServerEnvironment.KA_CODEX_DESKTOP_DISCOVERY_B64 ?? null,
+        activityOracle: options.codexRuntimeActivityOracle ?? (
+          projectExecutionCoordinator
+            ? createCodexRuntimeActivityOracle({ projectIndex, projectExecutionCoordinator })
+            : async () => false
+        )
+      })
+      : null
+  );
   const codexStatusService = requireStatusContract(
-    options.codexStatusService ?? createCodexSdkStatusService()
+    options.codexStatusService
+      ?? codexAppServerManager
+      ?? createUnavailableCodexAppServerStatusService()
   );
   let catalogPromise = null;
   const getCatalog = async () => {
@@ -348,6 +367,7 @@ export const createServerServices = (options = {}) => {
     projectExecutionCoordinator,
     taskRunner,
     codexRuntimeConfigStore,
+    codexAppServerManager,
     codexStatusService,
     referenceStore,
     builtinBatchService,

@@ -6,12 +6,13 @@ import {
   resolveSoftwareScriptFile
 } from '../software-runtime-layout.mjs';
 import { createPromptPresetStateRouteHandler } from './desktop/prompt-preset-state-routes.mjs';
+import { createCodexRuntimeRouteHandler } from './desktop/codex-runtime-routes.mjs';
 
 export function createDesktopRouteHandler(context) {
   const {
     API_ASPECT_RATIOS,
     API_IMAGE_SIZES,
-    CodexSdkStatusError,
+    CodexAppServerStatusError,
     HttpError,
     MAX_BATCH_BODY_BYTES,
     PendingAssetServiceError,
@@ -57,6 +58,14 @@ export function createDesktopRouteHandler(context) {
     requireMethod,
     sendJson
   });
+  const handleCodexRuntime = createCodexRuntimeRouteHandler({
+    CodexAppServerStatusError,
+    HttpError,
+    exactRequestKeys,
+    readJsonBody,
+    requireMethod,
+    sendJson
+  });
 
   const requireNativeDesktopCapability = (request, security) => {
     if (!security.nativeCapabilityToken) {
@@ -69,6 +78,14 @@ export function createDesktopRouteHandler(context) {
 
   return async (request, response, pathname, services, security) => {
     if (await handlePromptPresetState(request, response, pathname, services)) return;
+    if (await handleCodexRuntime(
+      request,
+      response,
+      pathname,
+      services,
+      requireNativeDesktopCapability,
+      security
+    )) return;
     const apiBatchStatusMatch = pathname.match(/^\/desktop\/projects\/([^/]+)\/api-batch-status$/u);
     if (apiBatchStatusMatch) {
       requireMethod(request, 'GET');

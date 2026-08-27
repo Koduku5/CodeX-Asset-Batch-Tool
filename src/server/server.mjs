@@ -10,7 +10,7 @@ import {
   resolvePromptTemplate
 } from '../../engine/scripts/lib/prompt_catalog.mjs';
 import { CodexRuntimeConfigError } from './codex-runtime-config.mjs';
-import { CodexSdkStatusError } from './codex-sdk-status.mjs';
+import { CodexAppServerStatusError } from './codex-app-server-status.mjs';
 import { reportUnexpectedRequestError } from './diagnostic-log.mjs';
 import {
   createBrowserCapabilityToken,
@@ -209,7 +209,7 @@ const listProjectCards = async (services) => {
 const routeContext = Object.freeze({
   API_ASPECT_RATIOS,
   API_IMAGE_SIZES,
-  CodexSdkStatusError,
+  CodexAppServerStatusError,
   HttpError,
   MAX_BATCH_BODY_BYTES,
   PendingAssetServiceError,
@@ -257,7 +257,7 @@ export function createApplicationServer(options = {}) {
   const { desktopMode } = desktopSecurity;
   const services = createServerServices(options);
   const shutdownServices = () => Promise.allSettled([
-    services.builtinGenerationSupervisor?.shutdown(), services.taskRunner?.shutdown(), services.externalAssetWorkbookParser?.close()
+    services.codexAppServerManager?.close(), services.builtinGenerationSupervisor?.shutdown(), services.taskRunner?.shutdown(), services.externalAssetWorkbookParser?.close()
   ]);
   const diagnosticLogger = options.diagnosticLogger ?? null;
   if (diagnosticLogger !== null && typeof diagnosticLogger?.writeError !== 'function') {
@@ -331,7 +331,7 @@ export function createApplicationServer(options = {}) {
     enumerable: false
   });
   Object.defineProperty(server, 'prewarmServices', {
-    value: () => services.externalAssetWorkbookParser?.prewarm() ?? Promise.resolve(), enumerable: false });
+    value: () => Promise.allSettled([services.externalAssetWorkbookParser?.prewarm(), services.codexAppServerManager?.start()]), enumerable: false });
   return server;
 }
 

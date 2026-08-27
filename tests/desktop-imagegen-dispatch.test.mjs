@@ -34,7 +34,8 @@ test('desktop ImageGen dispatch is owned by the background coordinator and confi
   assert.match(receiptOutbox, /DesktopAtomicFile\.WriteTextAsync/u);
   assert.doesNotMatch(coordinator, /Clipboard\.|ClipboardFallback/u);
   assert.doesNotMatch(bridge, /Process\.Start|System\.Windows\.Automation|codex:\/\//u);
-  assert.doesNotMatch(contracts, /Process\.Start|System\.Windows\.Automation/u);
+  assert.doesNotMatch(contracts, /System\.Windows\.Automation|codex:\/\/threads|Clipboard\./u);
+  assert.match(contracts, /OpenCodexLogin[\s\S]*CodexLoginUriPolicy\.TryNormalize[\s\S]*Process\.Start/u);
 
   assert.match(dispatcher, /deepLink = \$"codex:\/\/threads\/new\?prompt=\{Uri\.EscapeDataString\(handoffText\)\}"/u);
   assert.match(dispatcher, /deepLink \+= \$"&path=\{Uri\.EscapeDataString\(workingDirectory\)\}"/u);

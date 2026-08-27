@@ -146,7 +146,7 @@ export default function App() {
     codexAuthorizing,
     codexChecking,
     codexStatus,
-    connected: codexConnected,
+    connected: codexConnected, openCodexDesktop,
     refreshRuntimeConfig: refreshCodexRuntimeConfig,
     runtimeConfig: codexRuntimeConfig,
     runtimeConfigLocked: codexRuntimeConfigLocked,
@@ -406,7 +406,8 @@ export default function App() {
               if (visibleTask) setDismissedFailureTaskIds((ids) => [...new Set([...ids, String(visibleTask.taskId)])])
             }}
             failureDismissed={visibleTask ? dismissedFailureTaskIds.includes(String(visibleTask.taskId)) : false}
-            message={codexStatus?.message} notify={notify}
+            message={codexStatus?.message} notify={notify} openCodexDesktop={() => void openCodexDesktop()}
+            state={typeof codexStatus?.state === "string" ? codexStatus.state : undefined}
             motionMode={motionMode}
             onOpenChange={setInspectorOpen}
             open={inspectorOpen}

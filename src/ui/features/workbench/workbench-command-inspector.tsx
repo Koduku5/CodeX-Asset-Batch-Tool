@@ -35,11 +35,13 @@ export function WorkbenchCommandInspector({
   message,
   motionMode,
   notify,
+  openCodexDesktop,
   onOpenChange,
   open,
   retryAllowed,
   retryBusy,
   retryFailure,
+  state,
   toggleMotion,
 }: {
   activeTask: JsonRecord | null
@@ -54,16 +56,29 @@ export function WorkbenchCommandInspector({
   message: string | undefined
   motionMode: WorkbenchMotionLevel
   notify: Notify
+  openCodexDesktop: () => void
   onOpenChange: (open: boolean) => void
   open: boolean
   retryAllowed: boolean
   retryBusy: boolean
   retryFailure: () => void
   toggleMotion: () => void
+  state: string | undefined
 }) {
   const toggleRef = React.useRef<HTMLButtonElement>(null)
   const requiresApplicationUpdate = taskRequiresApplicationUpdate(activeTask)
   const requiresSdkAuthorization = taskRequiresSdkAuthorization(activeTask)
+  const loginRequired = state === "login_required"
+  const runtimeStarting = state === "starting" || state === "restarting"
+  const statusLabel = ({
+    unavailable: "未找到 Codex Desktop",
+    starting: "正在启动 Codex App Server",
+    login_required: "需要登录 Codex",
+    ready: "Codex 已连接",
+    restarting: "Codex App Server 正在重启",
+    runtime_switch_pending: "当前任务完成后切换 Codex",
+    blocked: "Codex 运行时已安全阻断",
+  } as Record<string, string>)[String(state)]
 
   React.useEffect(() => {
     if (!open) return
@@ -81,19 +96,20 @@ export function WorkbenchCommandInspector({
     <button ref={toggleRef} type="button" className={cn("command-inspector-toggle", !open && "is-closed")} onClick={() => onOpenChange(!open)} aria-expanded={open} aria-controls="workbench-command-inspector" aria-label={open ? "收起授权与任务日志" : "展开授权与任务日志"}>
       <ChevronRight aria-hidden="true" />
     </button>
-    <aside id="workbench-command-inspector" aria-label="SDK 授权与任务日志" aria-hidden={!open} inert={!open} className={cn("command-inspector", !open && "is-closed")}>
-      <section className="command-inspector-auth" aria-labelledby="command-sdk-title">
+    <aside id="workbench-command-inspector" aria-label="Codex 运行时与任务日志" aria-hidden={!open} inert={!open} className={cn("command-inspector", !open && "is-closed")}>
+      <section className="command-inspector-auth" aria-labelledby="command-codex-title">
         <div className="command-section-head">
-          <div><p className="command-kicker">Codex SDK</p><h3 id="command-sdk-title">授权检测</h3></div>
+          <div><p className="command-kicker">Codex App Server</p><h3 id="command-codex-title">运行时状态</h3></div>
           <div className="flex items-center gap-1.5">
             <SoftwareUpdateControl notify={notify} />
-            {checking ? <LoaderCircle className="size-4 animate-spin" aria-label="正在检测" /> : <span className={cn("command-dot", !connected && "is-danger")} aria-label={connected ? "SDK 已连接" : "SDK 未连接"} />}
+            {checking ? <LoaderCircle className="size-4 animate-spin" aria-label="正在检测" /> : <span className={cn("command-dot", !connected && "is-danger")} aria-label={connected ? "Codex 已连接" : "Codex 未连接"} />}
           </div>
         </div>
-        <p className="command-inspector-subtitle" aria-live="polite">{checking ? "正在检查 SDK 与登录状态…" : message ?? "Codex SDK 状态暂不可用"}</p>
-        {!checking && !connected && <div className="command-auth-actions">
-          <Button size="sm" onClick={authorize} disabled={authorizing}>{authorizing ? <LoaderCircle className="animate-spin" /> : <Network />}授权 Codex SDK</Button>
-          <Button variant="ghost" size="icon-sm" onClick={check} aria-label="重新检测 Codex SDK"><RefreshCw /></Button>
+        <p className="command-inspector-subtitle" aria-live="polite">{checking ? "正在检查 Codex Desktop 与 App Server…" : message ?? statusLabel ?? "Codex 状态暂不可用"}</p>
+        {!checking && <div className="command-auth-actions">
+          {loginRequired && <Button size="sm" onClick={authorize} disabled={authorizing}>{authorizing ? <LoaderCircle className="animate-spin" /> : <Network />}登录 Codex</Button>}
+          {(state === "unavailable" || state === "blocked") && <Button size="sm" variant="outline" onClick={openCodexDesktop}>打开 Codex Desktop</Button>}
+          <Button variant="ghost" size="icon-sm" onClick={check} disabled={runtimeStarting} aria-label="重新检测 Codex Desktop"><RefreshCw className={cn(runtimeStarting && "animate-spin")} /></Button>
         </div>}
         <Button type="button" variant="outline" size="sm" className="command-motion-control" onClick={toggleMotion} aria-label={`调整界面动效，当前${motionMode === "soft" ? "柔和" : motionMode === "vivid" ? "增强" : "标准"}`}>
           <Sparkles aria-hidden="true" />

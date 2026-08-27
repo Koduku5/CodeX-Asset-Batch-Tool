@@ -137,15 +137,15 @@ export function CodexStatusCard({
             {checking ? <LoaderCircle className="size-4 animate-spin" aria-label="正在检测" /> : connected ? <Check className="size-4" aria-label="已连接" /> : <X className="size-4" aria-label="未连接" />}
           </span>
           <div className="min-w-0">
-            <p className="truncate text-[11px] font-semibold">Codex SDK 授权状态检测</p>
+            <p className="truncate text-[11px] font-semibold">Codex App Server 状态</p>
             {!checking && !connected ? (
               <Button className="mt-0.5 h-5 gap-1 px-1.5 text-[10px]" size="sm" onClick={authorize} disabled={authorizing}>
                 {authorizing ? <LoaderCircle className="size-3 animate-spin" /> : <Network className="size-3" />}
-                授权 Codex SDK
+                登录 Codex
               </Button>
             ) : (
               <p className={cn("mt-0.5 truncate text-[10px]", connected ? "text-success" : "text-muted-foreground")}>
-                {checking ? "正在检查 Codex SDK 与登录状态…" : message ?? "Codex SDK 状态暂不可用"}
+                {checking ? "正在检查 Codex Desktop 与 App Server…" : message ?? "Codex 状态暂不可用"}
               </p>
             )}
           </div>
@@ -154,7 +154,7 @@ export function CodexStatusCard({
           <SoftwareUpdateControl notify={notify} />
           <Tooltip>
             <TooltipTrigger asChild>
-              <Button className="size-7" variant="ghost" size="icon-sm" onClick={check} disabled={checking} aria-label={connected ? "重新检测 Codex SDK" : "检测 Codex SDK 连接"}>
+              <Button className="size-7" variant="ghost" size="icon-sm" onClick={check} disabled={checking} aria-label={connected ? "重新检测 Codex Desktop" : "检测 Codex App Server"}>
                 <RefreshCw className={cn(checking && "animate-spin")} />
               </Button>
             </TooltipTrigger>

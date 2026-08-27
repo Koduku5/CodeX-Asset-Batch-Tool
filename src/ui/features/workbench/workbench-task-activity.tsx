@@ -134,7 +134,7 @@ export function WorkbenchTaskActivity({ studio }: { studio: WorkbenchTaskActivit
                 {requiresApplicationUpdate
                   ? "当前应用内置 Codex 版本过低。请返回监听页，在右侧授权与任务抽屉点击“检查更新”；更新完成后可从现有检查点继续，不需要重新注册资产表。"
                   : requiresSdkAuthorization
-                    ? "该用户的内置 Codex SDK 需要授权。请返回监听页，在右侧授权与任务抽屉点击“授权 Codex SDK”；授权完成后可从现有检查点继续，不需要重新注册资产表。"
+                    ? "Codex 需要登录。请返回监听页，在右侧运行时与任务抽屉点击“登录 Codex”；登录完成后可从现有检查点继续，不需要重新注册资产表。"
                     : "从失败阶段恢复会保留当前项目、原剧本和有效检查点；实际恢复阶段由服务器项目快照决定。"}
               </p>
             </div>
@@ -143,7 +143,7 @@ export function WorkbenchTaskActivity({ studio }: { studio: WorkbenchTaskActivit
             {requiresApplicationUpdate
               ? <span className="px-2 text-xs font-medium text-warning">请先更新应用</span>
               : requiresSdkAuthorization
-                ? <span className="px-2 text-xs font-medium text-warning">请先授权 SDK</span>
+                ? <span className="px-2 text-xs font-medium text-warning">请先登录 Codex</span>
               : (
                   <Button
                     size="sm"

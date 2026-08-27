@@ -2,7 +2,6 @@ export function createStaticRouteHandler(context) {
   const {
     API_ASPECT_RATIOS,
     API_IMAGE_SIZES,
-    CodexSdkStatusError,
     HttpError,
     MAX_BATCH_BODY_BYTES,
     PendingAssetServiceError,

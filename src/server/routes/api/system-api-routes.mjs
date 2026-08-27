@@ -11,7 +11,7 @@ export const isSystemApiPath = (pathname) => (
 
 export const createSystemApiRouteHandler = (context) => {
   const {
-    CodexSdkStatusError,
+    CodexAppServerStatusError,
     HttpError,
     PipelineTaskRunnerError,
     exactRequestKeys,
@@ -37,8 +37,8 @@ export const createSystemApiRouteHandler = (context) => {
         const result = await services.codexStatusService.startLogin();
         sendJson(response, result.alreadyConnected ? 200 : 202, { ok: true, data: result });
       } catch (error) {
-        if (error instanceof CodexSdkStatusError) {
-          throw new HttpError(503, error.code, error.message);
+        if (error instanceof CodexAppServerStatusError) {
+          throw new HttpError(error.status, error.code, error.message);
         }
         throw error;
       }

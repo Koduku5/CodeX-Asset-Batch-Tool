@@ -33,14 +33,14 @@ test('update source is explicit, Gitea-release shaped, and packaged with the app
   assert.match(desktopProject, /packaging\\update-config\.json[\s\S]*<Link>update-config\.json<\/Link>[\s\S]*CopyToOutputDirectory>Always/u);
 });
 
-test('monitor page checks only from the user-operated Codex SDK inspector', async () => {
+test('monitor page checks only from the user-operated Codex App Server inspector', async () => {
   const [control, inspector, app] = await Promise.all([
     read('src/ui/features/workbench/software-update-control.tsx'),
     read('src/ui/features/workbench/workbench-command-inspector.tsx'),
     read('src/ui/features/workbench/workbench-app.tsx')
   ]);
 
-  assert.match(inspector, /export function WorkbenchCommandInspector[\s\S]*<SoftwareUpdateControl notify=\{notify\} \/>[\s\S]*重新检测 Codex SDK/u);
+  assert.match(inspector, /export function WorkbenchCommandInspector[\s\S]*<SoftwareUpdateControl notify=\{notify\} \/>[\s\S]*重新检测 Codex Desktop/u);
   assert.match(app, /<WorkbenchCommandInspector[\s\S]{0,700}message=\{codexStatus\?\.message\} notify=\{notify\}/u);
   assert.match(control, /const check = async \(\) =>[\s\S]*bridge\.checkForUpdate\?\.\(\)/u);
   assert.match(control, /onClick=\{\(\) => void action\(\)\}/u);
@@ -54,7 +54,7 @@ test('monitor page checks only from the user-operated Codex SDK inspector', asyn
   assert.doesNotMatch(control, /setTimeout\([^)]*check|setInterval\([^)]*check/u);
 });
 
-test('runtime incompatibility directs the user to the Codex SDK status card updater', async () => {
+test('runtime incompatibility directs the user to the Codex runtime inspector updater', async () => {
   const [activity, taskController, nativeInstall] = await Promise.all([
     read('src/ui/features/workbench/workbench-task-activity.tsx'),
     read('src/ui/features/workbench/use-workbench-tasks.ts'),

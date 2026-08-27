@@ -146,6 +146,49 @@ test('Codex authorization route starts the controlled login service', async (con
   assert.equal(starts, 1);
 });
 
+test('formal status path fails closed with App Server v2 and never falls back to the bundled SDK', async (context) => {
+  const server = createPrototypeServer({
+    softwareMode: false,
+    installationRoot: process.cwd()
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  context.after(() => new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve())));
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+
+  const statusResponse = await fetch(`${baseUrl}/api/codex-agent/status`);
+  assert.equal(statusResponse.status, 200);
+  const payload = await statusResponse.json();
+  assert.equal(payload.ok, true);
+  assert.deepEqual(payload.data, {
+    version: 2,
+    state: 'unavailable',
+    authorization: 'unknown',
+    checkedAt: payload.data.checkedAt,
+    message: '未找到可用的 Codex Desktop',
+    runtimeGeneration: null,
+    cli: null,
+    codexHome: null,
+    capabilities: {
+      imageGeneration: false,
+      threadLifecycle: false,
+      account: false,
+      model: false
+    },
+    blockingCode: 'CODEX_DESKTOP_NOT_FOUND'
+  });
+
+  const loginResponse = await fetch(`${baseUrl}/api/codex-agent/authorize`, { method: 'POST' });
+  assert.equal(loginResponse.status, 503);
+  assert.deepEqual(await loginResponse.json(), {
+    ok: false,
+    error: {
+      code: 'CODEX_DESKTOP_NOT_FOUND',
+      message: '未找到可用的 Codex Desktop'
+    }
+  });
+});
+
 test('Codex runtime configuration routes use the independent configuration store', async (context) => {
   const runtimeConfig = {
     model: 'gpt-5.6-sol', reasoningEffort: 'xhigh', modelLabel: 'gpt-5.6-sol',
@@ -205,11 +248,25 @@ test('removed project conversation endpoints are no longer exposed', async (cont
 
 test('Codex status adapter validates the exact public response contract', async () => {
   const status = {
-    connected: true,
-    sdkAvailable: true,
+    version: 2,
+    state: 'ready',
     authorization: 'connected',
-    message: '已连接 Codex SDK',
-    checkedAt: '2026-08-05T00:00:00.000Z'
+    checkedAt: '2026-08-05T00:00:00.000Z',
+    message: 'Codex 已连接',
+    runtimeGeneration: '0123456789abcdef0123456789abcdef',
+    cli: {
+      path: 'C:\\OpenAI\\Codex\\bin\\hash\\codex.exe',
+      version: '0.150.0-alpha.8',
+      sha256: 'a'.repeat(64)
+    },
+    codexHome: 'C:\\Users\\tester\\.codex',
+    capabilities: {
+      imageGeneration: true,
+      threadLifecycle: true,
+      account: true,
+      model: true
+    },
+    blockingCode: null
   };
   const requests = [];
   const adapter = new CodexStatusAdapter({
@@ -218,16 +275,24 @@ test('Codex status adapter validates the exact public response contract', async 
       return url.endsWith('/authorize')
         ? { ok: true, json: async () => ({
           ok: true,
-          data: { started: true, alreadyConnected: false, loginInProgress: true }
+          data: {
+            started: true,
+            alreadyConnected: false,
+            loginInProgress: true,
+            loginId: 'login-123',
+            authUrl: 'https://auth.openai.com/codex'
+          }
         }) }
         : { ok: true, json: async () => ({ ok: true, data: status }) };
     }
   });
-  assert.deepEqual(await adapter.getStatus(), status);
+  assert.deepEqual(await adapter.getStatus(), { ...status, connected: true });
   assert.deepEqual(await adapter.startLogin(), {
     started: true,
     alreadyConnected: false,
-    loginInProgress: true
+    loginInProgress: true,
+    loginId: 'login-123',
+    authUrl: 'https://auth.openai.com/codex'
   });
   assert.deepEqual(requests, [
     ['/api/codex-agent/status', 'GET'],
@@ -239,4 +304,46 @@ test('Codex status adapter validates the exact public response contract', async 
   });
   await assert.rejects(() => invalid.getStatus(), CodexStatusError);
   await assert.rejects(() => invalid.startLogin(), CodexStatusError);
+
+  const untrustedLoginUrl = new CodexStatusAdapter({
+    fetchImpl: async () => ({ ok: true, json: async () => ({
+      ok: true,
+      data: {
+        started: true,
+        alreadyConnected: false,
+        loginInProgress: true,
+        loginId: 'login-evil',
+        authUrl: 'https://openai.com.attacker.invalid/codex'
+      }
+    }) })
+  });
+  await assert.rejects(() => untrustedLoginUrl.startLogin(), CodexStatusError);
+
+  const incompleteLogin = new CodexStatusAdapter({
+    fetchImpl: async () => ({ ok: true, json: async () => ({
+      ok: true,
+      data: {
+        started: false,
+        alreadyConnected: false,
+        loginInProgress: true,
+        loginId: null,
+        authUrl: null
+      }
+    }) })
+  });
+  await assert.rejects(() => incompleteLogin.startLogin(), CodexStatusError);
+
+  const oldSdkContract = new CodexStatusAdapter({
+    fetchImpl: async () => ({ ok: true, json: async () => ({
+      ok: true,
+      data: {
+        connected: true,
+        sdkAvailable: true,
+        authorization: 'connected',
+        message: '已连接 Codex SDK',
+        checkedAt: status.checkedAt
+      }
+    }) })
+  });
+  await assert.rejects(() => oldSdkContract.getStatus(), CodexStatusError);
 });

@@ -167,7 +167,7 @@ test('React desktop shell exposes the 1.2.4 production command center contract',
   assert.match(runtime, /onWheel[\s\S]*onKeyDown[\s\S]*onPointerDown[\s\S]*onPointerMove/u);
   assert.match(runtime, /思考等级/u);
   assert.match(runtime, /处理速度[\s\S]*路/u);
-  assert.match(inspector, /SDK 授权与任务日志/u);
+  assert.match(inspector, /Codex 运行时与任务日志/u);
   assert.match(inspector, /command-inspector-log[\s\S]*command-log/u);
   assert.match(css, /\.command-inspector \{ position: absolute; inset: 0 0 0 auto;[\s\S]*display: flex;[\s\S]*flex-direction: column;/u);
   assert.match(css, /\.command-inspector-toggle \{ position: absolute;/u);
@@ -240,6 +240,7 @@ test('workbench separates controllers, shared domains and app orchestration', as
   const projectDialogs = await read('src/ui/features/workbench/workbench-project-dialogs.tsx');
   const statusBar = await read('src/ui/features/workbench/workbench-status-bar.tsx');
   const taskActivity = await read('src/ui/features/workbench/workbench-task-activity.tsx');
+  const commandInspector = await read('src/ui/features/workbench/workbench-command-inspector.tsx');
   const codexController = await read('src/ui/features/workbench/use-workbench-codex.ts');
   const projectController = await read('src/ui/features/workbench/use-workbench-projects.ts');
   const pipelineActions = await read('src/ui/features/workbench/use-workbench-pipeline-actions.ts');
@@ -265,6 +266,10 @@ test('workbench separates controllers, shared domains and app orchestration', as
   assert.match(statusBar, /export function WorkbenchStatusBar[\s\S]*export function CodexStatusCard/u);
   assert.match(taskActivity, /export function WorkbenchTaskActivity/u);
   assert.match(codexController, /export function useWorkbenchCodex[\s\S]*codexStatusAdapter\.startLogin\(\)[\s\S]*codexRuntimeConfigAdapter\.update/u);
+  assert.match(codexController, /document\.visibilityState === "hidden" \? 15_000 : 5_000/u);
+  assert.match(codexController, /checkStatus\(\{ quiet: true, rediscover: false \}\)[\s\S]*addEventListener\("visibilitychange"[\s\S]*removeEventListener\("visibilitychange"/u);
+  assert.match(commandInspector, /\{!checking && <div className="command-auth-actions">[\s\S]*重新检测 Codex Desktop/u);
+  assert.doesNotMatch(commandInspector, /!checking && !connected/u);
   assert.doesNotMatch(codexController, /AgentChat|agentChat|agent-chat|Agent 对话|Agent 操作建议/u);
   assert.match(projectController, /export function useWorkbenchProjects[\s\S]*workspaceAdapter\.listProjects\(\)[\s\S]*controlAdapter\.createProject/u);
   assert.match(projectController, /selectionIntent[\s\S]*intent !== selectionIntent\.current/u);

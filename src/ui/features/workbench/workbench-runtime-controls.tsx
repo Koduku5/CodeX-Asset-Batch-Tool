@@ -161,7 +161,7 @@ export function WorkbenchRuntimeControls({
 
   return (
     <section className={cn("command-runtime", className)} aria-label="思考等级与处理速度">
-      <span className="sr-only">{connected ? "SDK 已连接" : "SDK 未连接"}</span>
+      <span className="sr-only">{connected ? "Codex App Server 已连接" : "Codex App Server 未连接"}</span>
       <div className="generation-config-field generation-thinking-field">
         <Label>思考等级</Label>
         <div className="generation-thinking-controls">
