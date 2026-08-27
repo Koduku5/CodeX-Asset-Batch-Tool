@@ -1,5 +1,5 @@
 import { RECOVERABLE_HANDOFF_REASONS } from './supervisor-policy.mjs';
-import { createBuiltinGenerationRun, makeRunId } from './supervisor-state.mjs';
+import { createBuiltinGenerationRun } from './supervisor-state.mjs';
 
 const projectTaskIsBusy = (error) => String(error?.code ?? '') === 'PROJECT_TASK_BUSY';
 
@@ -18,7 +18,6 @@ export async function reconcileBuiltinGenerationCancellation({
   builtinBatchService,
   markAttention,
   fail,
-  createUuid,
   writeRun,
   reconcileLocked
 }) {
@@ -34,9 +33,12 @@ export async function reconcileBuiltinGenerationCancellation({
   const deadlineAt = run.cancellation.deadlineAt
     ?? new Date(Date.parse(startedAt) + 60_000).toISOString();
   const expired = now().getTime() >= Date.parse(deadlineAt);
-  if (run.phase !== 'cancelling' || run.cancellation.state === 'requested') {
+  const cancellingPhase = run.postCancelIntent === 'rebuild'
+    ? 'cancelling_rebuild'
+    : 'cancelling';
+  if (run.phase !== cancellingPhase || run.cancellation.state === 'requested') {
     await persist({
-      phase: 'cancelling',
+      phase: cancellingPhase,
       cancellation: {
         ...run.cancellation,
         state: 'draining',
@@ -73,6 +75,8 @@ export async function reconcileBuiltinGenerationCancellation({
         const blocked = recovery.blocked ?? 1;
         await persist({
           phase: 'attention-required',
+          projectIntegrityBlocked: recovery.projectIntegrityBlocked === true
+            || run.projectIntegrityBlocked,
           lastError: recovery.message,
           persistenceRecovery: {
             ...run.persistenceRecovery,
@@ -108,7 +112,7 @@ export async function reconcileBuiltinGenerationCancellation({
       }
       if (recovery.recoveryPending && !expired) {
         await persist({
-          phase: 'cancelling',
+          phase: cancellingPhase,
           cancellation: {
             ...run.cancellation,
             state: 'draining',
@@ -147,8 +151,16 @@ export async function reconcileBuiltinGenerationCancellation({
       handoff = await imagegenHandoffService.getStatus({ projectId });
     }
     if (Number(handoff.counts?.active ?? 0) > 0 && !expired) {
-      await persist({ phase: 'cancelling' });
+      await persist({ phase: cancellingPhase });
       return publicStatus(projectId, run, handoff, preset);
+    }
+    if (run.projectIntegrityBlocked) {
+      const attention = await markAttention(
+        projectId,
+        run,
+        new Error('检测到项目正式状态冲突；必须处理冲突后才能取消队列或自动重建')
+      );
+      return publicStatus(projectId, attention, handoff, preset);
     }
     if (handoff.queueEstablished && handoff.reasonCode !== 'QUEUE_CANCELLED') {
       await imagegenHandoffService.discardQueue({ projectId });
@@ -156,7 +168,7 @@ export async function reconcileBuiltinGenerationCancellation({
     }
   } catch (error) {
     if (!projectTaskIsBusy(error)) throw error;
-    await persist({ phase: 'cancelling', nextRetryAt: null, lastError: '' });
+    await persist({ phase: cancellingPhase, nextRetryAt: null, lastError: '' });
     return publicStatus(projectId, run, handoff, preset);
   }
 
@@ -191,8 +203,8 @@ export async function reconcileBuiltinGenerationCancellation({
     return publicStatus(projectId, run, handoff, preset);
   }
 
-  const pendingConfirmedAt = run.pendingPresetConfirmedAt;
-  if (!pendingConfirmedAt) {
+  const pendingConfig = run.pendingRebuildConfig;
+  if (!pendingConfig) {
     const attention = await markAttention(
       projectId,
       run,
@@ -200,17 +212,27 @@ export async function reconcileBuiltinGenerationCancellation({
     );
     return publicStatus(projectId, attention, handoff, preset);
   }
-  const activated = typeof builtinBatchService.activatePendingPreset === 'function'
-    ? await builtinBatchService.activatePendingPreset({
-        projectId,
-        expectedConfirmedAt: pendingConfirmedAt
-      })
-    : await builtinBatchService.readPreset({ projectId });
-  if (!activated || activated.confirmedAt !== pendingConfirmedAt) {
+  if (run.projectIntegrityBlocked) {
+    const attention = await markAttention(
+      projectId,
+      run,
+      new Error('项目正式状态冲突阻止自动重建')
+    );
+    return publicStatus(projectId, attention, handoff, preset);
+  }
+  if (typeof builtinBatchService.activateSealedRebuildPreset !== 'function') {
+    fail('REBUILD_SNAPSHOT_UNAVAILABLE', '自动重建封存配置激活服务不可用');
+  }
+  const activated = await builtinBatchService.activateSealedRebuildPreset({
+    projectId,
+    pendingRunId: pendingConfig.pendingRunId,
+    expectedBatchFingerprint: pendingConfig.batchFingerprint
+  });
+  if (!activated || activated.confirmedAt !== pendingConfig.confirmedAt) {
     fail('PRESET_REVISION_MISMATCH', '待重建批次配置已经变化');
   }
   const nextRun = createBuiltinGenerationRun({
-    runId: makeRunId(createUuid()),
+    runId: pendingConfig.pendingRunId,
     mode: 'reclassify-selected',
     presetConfirmedAt: activated.confirmedAt,
     now: now().toISOString()

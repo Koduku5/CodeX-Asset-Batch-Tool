@@ -1,8 +1,11 @@
+import { validatePendingRebuildConfig } from './pending-rebuild-config-contract.mjs';
+import { validateQuarantinedResults } from './quarantined-result-contract.mjs';
+
 const RUN_ID_PATTERN = /^builtin-run-[a-f0-9]{32}$/u;
 const DISPATCH_ID_PATTERN = /^builtin-dispatch-[a-f0-9]{32}$/u;
 const TASK_ID_PATTERN = /^task-[A-Za-z0-9-]{1,80}$/u;
 
-export const BUILTIN_GENERATION_RUN_VERSION = 3;
+export const BUILTIN_GENERATION_RUN_VERSION = 4;
 export const BUILTIN_GENERATION_PHASES = Object.freeze([
   'waiting-safe-stop',
   'preparing',
@@ -13,10 +16,13 @@ export const BUILTIN_GENERATION_PHASES = Object.freeze([
   'recovering',
   'recovering-output',
   'cancelling',
+  'cancelling_rebuild',
   'pausing',
   'paused',
   'attention-required',
   'completed',
+  'completed_with_failures',
+  'completed_with_blocked',
   'cancelled'
 ]);
 
@@ -34,7 +40,10 @@ const RECORD_KEYS = Object.freeze([
   'postCancelIntent',
   'phase',
   'presetConfirmedAt',
-  'pendingPresetConfirmedAt',
+  'quarantinedResults',
+  'blockedCount',
+  'projectIntegrityBlocked',
+  'pendingRebuildConfig',
   'classificationInvalidatedAt',
   'classificationTaskId',
   'dispatchAttempt',
@@ -49,7 +58,14 @@ const RECORD_KEYS = Object.freeze([
   'createdAt',
   'updatedAt'
 ]);
-const V2_RECORD_KEYS = RECORD_KEYS.filter((key) => ![
+const V3_RECORD_KEYS = Object.freeze([
+  'version', 'runId', 'desiredState', 'mode', 'intent', 'postCancelIntent', 'phase',
+  'presetConfirmedAt', 'pendingPresetConfirmedAt', 'classificationInvalidatedAt',
+  'classificationTaskId', 'dispatchAttempt', 'dispatchAttemptId', 'dispatchStartedAt',
+  'recoveryAttempt', 'nextRetryAt', 'lastError', 'persistenceRecovery', 'cancellation',
+  'sessionTermination', 'createdAt', 'updatedAt'
+]);
+const V2_RECORD_KEYS = V3_RECORD_KEYS.filter((key) => ![
   'intent', 'postCancelIntent', 'pendingPresetConfirmedAt', 'cancellation', 'sessionTermination'
 ].includes(key));
 const V1_RECORD_KEYS = V2_RECORD_KEYS.filter((key) => key !== 'persistenceRecovery');
@@ -177,7 +193,10 @@ export const createBuiltinGenerationRun = ({
   postCancelIntent: 'none',
   phase: mode === 'reclassify-selected' ? 'waiting-safe-stop' : 'preparing',
   presetConfirmedAt,
-  pendingPresetConfirmedAt: null,
+  quarantinedResults: [],
+  blockedCount: 0,
+  projectIntegrityBlocked: false,
+  pendingRebuildConfig: null,
   classificationInvalidatedAt: null,
   classificationTaskId: null,
   dispatchAttempt: 0,
@@ -197,10 +216,10 @@ export const validateBuiltinGenerationRun = (value) => {
   const v2 = value?.version === 1 && exactKeys(value, V1_RECORD_KEYS)
     ? { ...value, version: 2, persistenceRecovery: emptyPersistenceRecovery() }
     : value;
-  const compatible = v2?.version === 2 && exactKeys(v2, V2_RECORD_KEYS)
+  const v3 = v2?.version === 2 && exactKeys(v2, V2_RECORD_KEYS)
     ? {
         ...v2,
-        version: BUILTIN_GENERATION_RUN_VERSION,
+        version: 3,
         intent: v2.mode === 'reclassify-selected' ? 'rebuild' : 'incremental',
         postCancelIntent: 'none',
         pendingPresetConfirmedAt: null,
@@ -208,6 +227,31 @@ export const validateBuiltinGenerationRun = (value) => {
         sessionTermination: emptySessionTermination()
       }
     : v2;
+  const compatible = v3?.version === 3 && exactKeys(v3, V3_RECORD_KEYS)
+    ? (() => {
+        const unsafeLegacyRebuild = v3.postCancelIntent === 'rebuild'
+          || v3.pendingPresetConfirmedAt !== null;
+        const {
+          pendingPresetConfirmedAt: _pendingPresetConfirmedAt,
+          ...legacy
+        } = v3;
+        return {
+          ...legacy,
+          version: BUILTIN_GENERATION_RUN_VERSION,
+          postCancelIntent: unsafeLegacyRebuild ? 'none' : v3.postCancelIntent,
+          quarantinedResults: [],
+          blockedCount: 0,
+          projectIntegrityBlocked: false,
+          pendingRebuildConfig: null,
+          cancellation: unsafeLegacyRebuild
+            ? {
+                ...v3.cancellation,
+                message: '旧版自动重建缺少不可变配置与候选快照，已安全取消自动重建；旧队列仍按取消请求收尾。'
+              }
+            : v3.cancellation
+        };
+      })()
+    : v3;
   if (!exactKeys(compatible, RECORD_KEYS)
     || compatible.version !== BUILTIN_GENERATION_RUN_VERSION
     || !RUN_ID_PATTERN.test(compatible.runId)
@@ -217,7 +261,10 @@ export const validateBuiltinGenerationRun = (value) => {
     || !POST_CANCEL_INTENTS.has(compatible.postCancelIntent)
     || !PHASES.has(compatible.phase)
     || !isTime(compatible.presetConfirmedAt)
-    || !nullableTime(compatible.pendingPresetConfirmedAt)
+    || !Number.isSafeInteger(compatible.blockedCount)
+    || compatible.blockedCount < 0
+    || compatible.blockedCount > 50_000
+    || typeof compatible.projectIntegrityBlocked !== 'boolean'
     || !nullableTime(compatible.classificationInvalidatedAt)
     || !(compatible.classificationTaskId === null || TASK_ID_PATTERN.test(compatible.classificationTaskId))
     || !Number.isSafeInteger(compatible.dispatchAttempt)
@@ -236,8 +283,23 @@ export const validateBuiltinGenerationRun = (value) => {
     || !isTime(compatible.updatedAt)) {
     throw new Error('内置出图 supervisor 状态无效');
   }
+  const quarantinedResults = validateQuarantinedResults(compatible.quarantinedResults);
+  if (compatible.blockedCount !== quarantinedResults.length) {
+    throw new Error('内置出图 supervisor 阻断数量与隔离结果不一致');
+  }
+  const pendingRebuildConfig = compatible.pendingRebuildConfig === null
+    ? null
+    : validatePendingRebuildConfig(compatible.pendingRebuildConfig);
+  if ((compatible.postCancelIntent === 'rebuild') !== (pendingRebuildConfig !== null)
+    || (pendingRebuildConfig !== null
+      && (compatible.desiredState !== 'cancelled'
+        || pendingRebuildConfig.pendingRunId === compatible.runId))) {
+    throw new Error('内置出图 supervisor 自动重建意图与冻结配置不一致');
+  }
   return {
     ...compatible,
+    quarantinedResults,
+    pendingRebuildConfig,
     persistenceRecovery: validatePersistenceRecovery(compatible.persistenceRecovery),
     cancellation: validateCancellation(compatible.cancellation),
     sessionTermination: validateSessionTermination(compatible.sessionTermination)

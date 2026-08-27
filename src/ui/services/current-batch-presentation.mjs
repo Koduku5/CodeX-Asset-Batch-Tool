@@ -16,12 +16,14 @@ const PHASE_LABELS = Object.freeze({
   paused: '本批次已暂停',
   'attention-required': '本批次需要处理',
   completed: '本批次已完成',
+  completed_with_failures: '本批次完成但有失败项',
+  completed_with_blocked: '本批次存在安全阻断结果',
   cancelled: '当前队列已取消',
 });
 
 const normalizePhase = (phase) => {
   if (phase === 'waiting-safe-stop' || phase === 'recovering-output') return 'recovering';
-  if (phase === 'cancelling') return 'pausing';
+  if (phase === 'cancelling' || phase === 'cancelling_rebuild') return 'pausing';
   return Object.hasOwn(PHASE_LABELS, phase) ? phase : 'idle';
 };
 
@@ -29,7 +31,8 @@ const stateFor = (phase) => {
   if (phase === 'idle') return 'idle';
   if (phase === 'paused' || phase === 'pausing') return 'paused';
   if (phase === 'attention-required') return 'failed';
-  if (phase === 'completed') return 'complete';
+  if (phase === 'completed' || phase === 'completed_with_failures') return 'complete';
+  if (phase === 'completed_with_blocked') return 'failed';
   if (phase === 'cancelled') return 'cancelled';
   return 'running';
 };
@@ -56,11 +59,13 @@ export function deriveCurrentBatchPresentation({ activeTask, run }) {
   const classificationProgress = liveClassification ? deriveTaskProgress(activeTask) : null;
   const queueProgressPhase = [
     'generating', 'recovering', 'pausing', 'paused',
-    'attention-required', 'completed', 'cancelled',
+    'attention-required', 'completed', 'completed_with_failures',
+    'completed_with_blocked', 'cancelled',
   ].includes(phase);
   const structuredProgress = queueProgressPhase
     ? determinateProgress(
-      phase === 'completed' && Number.isSafeInteger(runProgress?.total)
+      ['completed', 'completed_with_failures', 'completed_with_blocked'].includes(rawPhase)
+        && Number.isSafeInteger(runProgress?.total)
         ? runProgress.total
         : runProgress?.done,
       runProgress?.total,

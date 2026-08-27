@@ -8,6 +8,7 @@ const ACTIVE_LABELS = Object.freeze({
   recovering: '正在继续…',
   'recovering-output': '正在恢复未落库图片…',
   cancelling: '正在安全收尾…',
+  cancelling_rebuild: '正在安全收尾，完成后自动重建…',
   pausing: '正在暂停…'
 });
 const PAUSABLE_PHASES = new Set([
@@ -24,11 +25,13 @@ export function deriveGenerationCommandState({
   const phase = String(run?.phase ?? 'idle');
   const active = Object.hasOwn(ACTIVE_LABELS, phase);
   const canContinue = run?.canContinue === true;
-  const completed = phase === 'completed';
+  const completed = ['completed', 'completed_with_failures', 'completed_with_blocked']
+    .includes(phase);
   const cancelled = phase === 'cancelled';
   const hasRun = typeof run?.runId === 'string' && Boolean(run.runId);
   const recoveryBlocked = run?.recovery?.state === 'blocked';
-  const rebuildAfterCancel = phase === 'cancelling' && run?.postCancelIntent === 'rebuild';
+  const rebuildAfterCancel = phase === 'cancelling_rebuild'
+    || (phase === 'cancelling' && run?.postCancelIntent === 'rebuild');
   const normalPausable = run?.canPause === true && PAUSABLE_PHASES.has(phase);
   const primaryAction = normalPausable
     ? 'pause'
@@ -54,7 +57,9 @@ export function deriveGenerationCommandState({
     primaryLabel,
     reclassifyDisabled: busy || rebuildAfterCancel || !projectId || !enabledSheetCount
       || run?.canReclassify === false,
+    cancelPendingRebuildDisabled: busy || !projectId || run?.canCancelPendingRebuild !== true,
     showAbandonRecovery: recoveryBlocked,
+    showCancelPendingRebuild: run?.canCancelPendingRebuild === true,
     showDiscardQueue: run?.canCancel === true,
     showReclassify: active || canContinue || !dirty,
     showPause: run?.canPause === true && primaryAction !== 'pause'

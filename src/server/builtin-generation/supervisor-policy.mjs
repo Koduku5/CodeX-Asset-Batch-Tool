@@ -1,4 +1,7 @@
-export const TERMINAL_PHASES = new Set(['completed', 'cancelled']);
+export const TERMINAL_PHASES = new Set([
+  'completed', 'completed_with_failures', 'completed_with_blocked', 'cancelled'
+]);
+export const CANCELLING_PHASES = new Set(['cancelling', 'cancelling_rebuild']);
 export const RECOVERABLE_HANDOFF_REASONS = new Set(['HANDOFF_PENDING', 'ACTIVE_STATE_UNOWNED']);
 export const PREPARATION_REQUIRED_REASONS = new Set([
   'QUEUE_NOT_BUILT',

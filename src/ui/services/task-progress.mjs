@@ -89,12 +89,13 @@ export function deriveTaskProgress(task) {
 
 const QUEUE_PROGRESS_PHASES = new Set([
   'waiting-safe-stop', 'generating', 'recovering', 'pausing', 'paused',
-  'attention-required', 'completed', 'cancelled'
+  'cancelling', 'cancelling_rebuild', 'attention-required', 'completed',
+  'completed_with_failures', 'completed_with_blocked', 'cancelled'
 ]);
 
 const ACTIVE_BUILTIN_GENERATION_PHASES = new Set([
   'waiting-safe-stop', 'preparing', 'classifying', 'queue-ready', 'dispatching',
-  'generating', 'recovering', 'pausing'
+  'generating', 'recovering', 'pausing', 'cancelling', 'cancelling_rebuild'
 ]);
 
 export function builtinGenerationRunProgress(run) {
@@ -109,7 +110,10 @@ export function builtinGenerationRunProgress(run) {
     active: ACTIVE_BUILTIN_GENERATION_PHASES.has(phase),
     done: determinate ? Math.min(selected, completed + failed) : null,
     phase,
-    terminal: ['completed', 'cancelled', 'attention-required'].includes(phase),
+    terminal: [
+      'completed', 'completed_with_failures', 'completed_with_blocked',
+      'cancelled', 'attention-required'
+    ].includes(phase),
     total: determinate ? selected : null,
   });
 }
@@ -127,10 +131,11 @@ export function taskForBuiltinGenerationRun(run, task) {
   if (run.phase === 'classifying'
     && task?.action === 'classify-prompt-branches'
     && ACTIVE_STATUSES.has(String(task?.status ?? ''))) return task;
-  const status = run.phase === 'completed' ? 'succeeded'
-    : run.phase === 'attention-required' ? 'failed'
+  const status = ['completed', 'completed_with_failures'].includes(run.phase) ? 'succeeded'
+    : ['attention-required', 'completed_with_blocked'].includes(run.phase) ? 'failed'
       : ['paused', 'cancelled'].includes(run.phase) ? 'paused'
-        : run.phase === 'pausing' ? 'pausing' : 'running';
+        : ['pausing', 'cancelling', 'cancelling_rebuild'].includes(run.phase)
+          ? 'pausing' : 'running';
   return Object.freeze({
     action: 'builtin-generation',
     status,

@@ -57,6 +57,7 @@ test('builtin generation run adapter uses the strict project-scoped command prot
   await adapter.abandonRecovery({ projectId: 'project-a' });
   await adapter.pause({ projectId: 'project-a' });
   await adapter.cancel({ projectId: 'project-a' });
+  await adapter.cancelPendingRebuild({ projectId: 'project-a' });
 
   assert.deepEqual(calls.map(({ url, options }) => [url, options.method]), [
     ['http://127.0.0.1:3100/api/projects/project-a/builtin-generation/run', 'GET'],
@@ -64,7 +65,8 @@ test('builtin generation run adapter uses the strict project-scoped command prot
     ['http://127.0.0.1:3100/api/projects/project-a/builtin-generation/run/continue', 'POST'],
     ['http://127.0.0.1:3100/api/projects/project-a/builtin-generation/run/abandon-recovery', 'POST'],
     ['http://127.0.0.1:3100/api/projects/project-a/builtin-generation/run/pause', 'POST'],
-    ['http://127.0.0.1:3100/api/projects/project-a/builtin-generation/run', 'DELETE']
+    ['http://127.0.0.1:3100/api/projects/project-a/builtin-generation/run', 'DELETE'],
+    ['http://127.0.0.1:3100/api/projects/project-a/builtin-generation/run/cancel-pending-rebuild', 'POST']
   ]);
   assert.deepEqual(JSON.parse(calls[1].options.body), {
     mode: 'reclassify-selected',
@@ -76,10 +78,14 @@ test('builtin generation run adapter uses the strict project-scoped command prot
 
 test('builtin generation run DTO rejects protocol drift and unknown fields', () => {
   const compatible = builtinGenerationRunDto(status());
-  assert.equal(compatible.version, 3);
+  assert.equal(compatible.version, 4);
   assert.equal(compatible.recovery.state, 'idle');
   assert.equal(compatible.cancellation.state, 'idle');
   assert.equal(compatible.sessionTermination.state, 'idle');
+  assert.deepEqual(compatible.quarantinedResults, []);
+  assert.equal(compatible.blockedCount, 0);
+  assert.equal(compatible.projectIntegrityBlocked, false);
+  assert.equal(compatible.pendingRebuildConfig, null);
   assert.throws(
     () => builtinGenerationRunDto({ ...status(), version: 2 }),
     (error) => error instanceof BuiltinGenerationRunAdapterError
@@ -95,6 +101,21 @@ test('builtin generation run DTO rejects protocol drift and unknown fields', () 
     (error) => error instanceof BuiltinGenerationRunAdapterError
       && error.code === 'INVALID_RESPONSE'
   );
+});
+
+test('v4 DTO fails closed to a generic presentation for unknown blocked phases', () => {
+  const compatible = structuredClone(builtinGenerationRunDto(status()));
+  const blocked = builtinGenerationRunDto({
+    ...compatible,
+    phase: 'future_integrity_hold',
+    reasonCode: 'FUTURE_BLOCK_STATE',
+    message: 'untrusted future message',
+    projectIntegrityBlocked: true
+  });
+  assert.equal(blocked.phase, 'attention-required');
+  assert.equal(blocked.reasonCode, 'UNKNOWN_INTEGRITY_BLOCK');
+  assert.match(blocked.message, /无法识别的安全阻断状态/u);
+  assert.equal(blocked.canStart, false);
 });
 
 test('builtin generation run adapter rejects stale project and invalid start snapshots', async () => {

@@ -63,6 +63,10 @@ const fixture = async ({
   let recoveries = 0;
   let classificationReuses = 0;
   let executionReleases = 0;
+  let sealedRebuilds = 0;
+  let frozenRebuilds = 0;
+  let activatedRebuilds = 0;
+  let lastSealedRunId = null;
   let uuid = 0;
   let clock = new Date('2026-08-20T08:00:00.000Z');
   let currentStartTaskError = startTaskError;
@@ -156,6 +160,40 @@ const fixture = async ({
     scanProjects: async () => [{ metadata: { projectId: 'project-a' }, rootPath: root }],
     builtinBatchService: {
       async readPreset() { return { ...preset }; },
+      async readPendingPreset() { return { ...preset }; },
+      async sealPendingRebuildPreset({ pendingRunId, expectedConfirmedAt }) {
+        sealedRebuilds += 1;
+        lastSealedRunId = pendingRunId;
+        assert.equal(expectedConfirmedAt, preset.confirmedAt);
+        return {
+          pendingRunId,
+          configBasis: {
+            pendingRunId,
+            confirmedAt: expectedConfirmedAt,
+            completionPolicy: 'rebuild',
+            promptPresetId: 'supervisor-fixture',
+            basePromptFingerprint: '1'.repeat(64),
+            styleFingerprint: '2'.repeat(64),
+            referenceFingerprint: '3'.repeat(64),
+            enabledSheets: ['角色'],
+            generationLimit: 2,
+            batchFingerprint: '4'.repeat(64),
+            createdAt: new Date(clock).toISOString()
+          }
+        };
+      },
+      async freezeSealedRebuildCandidates({ pendingRunId, expectedBatchFingerprint }) {
+        frozenRebuilds += 1;
+        assert.equal(pendingRunId, lastSealedRunId);
+        assert.equal(expectedBatchFingerprint, '4'.repeat(64));
+        return { candidateFingerprint: '5'.repeat(64), candidateCount: 2 };
+      },
+      async activateSealedRebuildPreset({ pendingRunId, expectedBatchFingerprint }) {
+        activatedRebuilds += 1;
+        assert.equal(pendingRunId, lastSealedRunId);
+        assert.equal(expectedBatchFingerprint, '4'.repeat(64));
+        return { ...preset };
+      },
       async invalidateClassificationCache() {
         invalidations += 1;
         return { invalidatedCount: 2, enabledSheets: ['角色'] };
@@ -196,12 +234,12 @@ const fixture = async ({
     setHandoff(value) { currentHandoff = structuredClone(value); },
     stats: () => ({
       invalidations, pauses, cancels, discards, resumes, recoveries, classificationReuses,
-      executionReleases
+      executionReleases, sealedRebuilds, frozenRebuilds, activatedRebuilds, lastSealedRunId
     })
   };
 };
 
-test('version 1 persisted runs upgrade to version 3 recovery, cancellation and session state', () => {
+test('version 1 persisted runs upgrade to version 4 recovery, cancellation and safety state', () => {
   const current = createBuiltinGenerationRun({
     runId: `builtin-run-${'a'.repeat(32)}`,
     mode: 'reuse-or-build',
@@ -215,8 +253,12 @@ test('version 1 persisted runs upgrade to version 3 recovery, cancellation and s
   delete legacy.pendingPresetConfirmedAt;
   delete legacy.cancellation;
   delete legacy.sessionTermination;
+  delete legacy.quarantinedResults;
+  delete legacy.blockedCount;
+  delete legacy.projectIntegrityBlocked;
+  delete legacy.pendingRebuildConfig;
   const upgraded = validateBuiltinGenerationRun(legacy);
-  assert.equal(upgraded.version, 3);
+  assert.equal(upgraded.version, 4);
   assert.deepEqual(upgraded.persistenceRecovery, {
     state: 'idle', attempt: 0, detected: 0, recovered: 0, retryQueued: 0,
     blocked: 0, startedAt: null, nextRetryAt: null, message: ''
@@ -224,6 +266,37 @@ test('version 1 persisted runs upgrade to version 3 recovery, cancellation and s
   assert.equal(upgraded.intent, 'incremental');
   assert.equal(upgraded.cancellation.state, 'idle');
   assert.equal(upgraded.sessionTermination.state, 'idle');
+  assert.deepEqual(upgraded.quarantinedResults, []);
+  assert.equal(upgraded.blockedCount, 0);
+  assert.equal(upgraded.projectIntegrityBlocked, false);
+  assert.equal(upgraded.pendingRebuildConfig, null);
+});
+
+test('version 3 auto rebuild without immutable snapshots migrates fail closed', () => {
+  const current = createBuiltinGenerationRun({
+    runId: `builtin-run-${'b'.repeat(32)}`,
+    mode: 'reuse-or-build',
+    presetConfirmedAt: '2026-08-20T08:00:00.000Z',
+    now: '2026-08-20T08:00:00.000Z'
+  });
+  const legacy = {
+    ...current,
+    version: 3,
+    desiredState: 'cancelled',
+    phase: 'cancelling',
+    postCancelIntent: 'rebuild',
+    pendingPresetConfirmedAt: '2026-08-20T08:01:00.000Z'
+  };
+  delete legacy.quarantinedResults;
+  delete legacy.blockedCount;
+  delete legacy.projectIntegrityBlocked;
+  delete legacy.pendingRebuildConfig;
+  const upgraded = validateBuiltinGenerationRun(legacy);
+  assert.equal(upgraded.version, 4);
+  assert.equal(upgraded.desiredState, 'cancelled');
+  assert.equal(upgraded.postCancelIntent, 'none');
+  assert.equal(upgraded.pendingRebuildConfig, null);
+  assert.match(upgraded.cancellation.message, /已安全取消自动重建/u);
 });
 
 test('one start intent classifies, dispatches and reaches a non-reusable terminal state', async (t) => {
@@ -698,7 +771,7 @@ test('reclassification drains active claims and invalidates selected cache exact
 test('reclassification waits for the previous task lease instead of reporting recovery failure', async (t) => {
   const f = await fixture();
   t.after(() => rm(f.root, { recursive: true, force: true }));
-  await f.supervisor.start({
+  const original = await f.supervisor.start({
     projectId: 'project-a',
     mode: 'reuse-or-build',
     expectedPresetConfirmedAt: f.preset.confirmedAt
@@ -714,6 +787,12 @@ test('reclassification waits for the previous task lease instead of reporting re
     expectedPresetConfirmedAt: f.preset.confirmedAt
   });
   assert.equal(status.phase, 'waiting-safe-stop');
+  assert.notEqual(status.runId, original.runId);
+  assert.equal(status.runId, f.stats().lastSealedRunId);
+  assert.equal(status.pendingRebuildConfig, null);
+  assert.equal(f.stats().sealedRebuilds, 1);
+  assert.equal(f.stats().frozenRebuilds, 1);
+  assert.equal(f.stats().activatedRebuilds, 1);
   status = await f.supervisor.getStatus({ projectId: 'project-a' });
   assert.equal(status.phase, 'waiting-safe-stop');
   assert.equal(status.retry.attempt, 0);
@@ -723,6 +802,48 @@ test('reclassification waits for the previous task lease instead of reporting re
   status = await f.supervisor.getStatus({ projectId: 'project-a' });
   assert.equal(status.phase, 'classifying');
   assert.equal(f.tasks.length, 2);
+});
+
+test('rebuild freezes config before cancellation and cancelling the pending rebuild never resumes old work', async (t) => {
+  const f = await fixture({
+    recoverCurrentHandler: async () => ({
+      projectId: 'project-a',
+      cancelled: false,
+      recoveryPending: true,
+      pending: 1,
+      recovered: 0,
+      executionId: `execution-${'a'.repeat(32)}`
+    })
+  });
+  t.after(() => rm(f.root, { recursive: true, force: true }));
+  const original = await f.supervisor.start({
+    projectId: 'project-a',
+    mode: 'reuse-or-build',
+    expectedPresetConfirmedAt: f.preset.confirmedAt
+  });
+  f.setHandoff(handoff('active', 'BUILTIN_ACTIVE', {
+    activeBackend: 'builtin',
+    counts: counts({ pending: 1, active: 1 })
+  }));
+  const draining = await f.supervisor.start({
+    projectId: 'project-a',
+    mode: 'reclassify-selected',
+    expectedPresetConfirmedAt: f.preset.confirmedAt
+  });
+  assert.equal(draining.runId, original.runId);
+  assert.equal(draining.phase, 'cancelling_rebuild');
+  assert.equal(draining.postCancelIntent, 'rebuild');
+  assert.equal(draining.pendingRebuildConfig.pendingRunId, f.stats().lastSealedRunId);
+  assert.equal(draining.pendingRebuildConfig.candidateFingerprint, '5'.repeat(64));
+  assert.equal(f.stats().activatedRebuilds, 0);
+
+  const cancelledIntent = await f.supervisor.cancelPendingRebuild({ projectId: 'project-a' });
+  assert.equal(cancelledIntent.phase, 'cancelling');
+  assert.equal(cancelledIntent.postCancelIntent, 'none');
+  assert.equal(cancelledIntent.pendingRebuildConfig, null);
+  assert.equal(cancelledIntent.desiredState, 'cancelled');
+  assert.equal(f.stats().resumes, 0);
+  assert.equal(f.stats().activatedRebuilds, 0);
 });
 
 test('cancellation waits for a closing project lease and then discards the queue', async (t) => {
@@ -749,6 +870,34 @@ test('cancellation waits for a closing project lease and then discards the queue
   assert.equal(f.stats().discards, 1);
 });
 
+test('cancelling rejects duplicate cancel and late rebuild registration', async (t) => {
+  const busy = Object.assign(new Error('project lease is closing'), {
+    code: 'PROJECT_TASK_BUSY'
+  });
+  const f = await fixture({ discardQueueError: busy });
+  t.after(() => rm(f.root, { recursive: true, force: true }));
+  await f.supervisor.start({
+    projectId: 'project-a',
+    mode: 'reuse-or-build',
+    expectedPresetConfirmedAt: f.preset.confirmedAt
+  });
+  assert.equal((await f.supervisor.cancel({ projectId: 'project-a' })).phase, 'cancelling');
+  await assert.rejects(
+    f.supervisor.cancel({ projectId: 'project-a' }),
+    (error) => error?.code === 'RUN_ALREADY_CANCELLING'
+  );
+  await assert.rejects(
+    f.supervisor.start({
+      projectId: 'project-a',
+      mode: 'reclassify-selected',
+      expectedPresetConfirmedAt: f.preset.confirmedAt
+    }),
+    (error) => error?.code === 'RUN_ALREADY_CANCELLING'
+  );
+  assert.equal(f.stats().sealedRebuilds, 0);
+  assert.equal(f.stats().frozenRebuilds, 0);
+});
+
 test('cancellation force-recovers active image claims before discarding the queue', async (t) => {
   const f = await fixture({
     initialHandoff: handoff('active', 'BUILTIN_ACTIVE', {
@@ -767,11 +916,12 @@ test('cancellation force-recovers active image claims before discarding the queu
   assert.equal(status.phase, 'cancelled');
   assert.deepEqual(f.stats(), {
     invalidations: 0, pauses: 1, cancels: 0, discards: 1, resumes: 0, recoveries: 1,
-    classificationReuses: 0, executionReleases: 0
+    classificationReuses: 0, executionReleases: 0,
+    sealedRebuilds: 0, frozenRebuilds: 0, activatedRebuilds: 0, lastSealedRunId: null
   });
 });
 
-test('continue force-recovers a paused active claim before redispatching the same queue', async (t) => {
+test('continue is forbidden while pausing and becomes available only after active claims settle', async (t) => {
   const f = await fixture({
     initialHandoff: handoff('active', 'BUILTIN_ACTIVE', {
       activeBackend: 'builtin',
@@ -786,11 +936,20 @@ test('continue force-recovers a paused active claim before redispatching the sam
   });
   assert.equal((await f.supervisor.pause({ projectId: 'project-a' })).phase, 'pausing');
 
+  await assert.rejects(
+    f.supervisor.continueRun({ projectId: 'project-a' }),
+    (error) => error?.code === 'RUN_STILL_PAUSING'
+  );
+  f.setHandoff(handoff('blocked', 'USER_PAUSED', {
+    counts: counts({ pending: 1, active: 0 })
+  }));
+  assert.equal((await f.supervisor.getStatus({ projectId: 'project-a' })).phase, 'paused');
+
   const status = await f.supervisor.continueRun({ projectId: 'project-a' });
   assert.equal(status.phase, 'queue-ready');
   assert.equal(status.desiredState, 'running');
-  assert.equal(f.stats().cancels, 1);
-  assert.equal(f.stats().resumes, 0);
+  assert.equal(f.stats().cancels, 0);
+  assert.equal(f.stats().resumes, 1);
 });
 
 test('legacy ready queues wait for explicit continue and manual pause survives reconciliation', async (t) => {

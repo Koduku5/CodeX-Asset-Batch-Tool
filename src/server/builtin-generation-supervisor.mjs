@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { builtinGenerationPublicStatus } from './builtin-generation/public-status.mjs';
 import {
   ATTENTION_HANDOFF_REASONS,
+  CANCELLING_PHASES,
   isActiveTask,
   isTime,
   PERMANENT_ERROR_CODES,
@@ -29,6 +30,7 @@ import {
 import { createBuiltinGenerationSupervisorCommands } from './builtin-generation/supervisor-commands.mjs';
 import { reconcileBuiltinGenerationCancellation } from './builtin-generation/cancellation-reconciliation.mjs';
 import { createClassificationTaskCoordinator } from './builtin-generation/classification-task-coordinator.mjs';
+import { createPendingRebuildConfig } from './builtin-generation/pending-rebuild-config-contract.mjs';
 
 export class BuiltinGenerationSupervisorError extends Error {
   constructor(code, message, { status = 409, cause = null } = {}) {
@@ -201,7 +203,6 @@ export function createBuiltinGenerationSupervisor({
         builtinBatchService,
         markAttention,
         fail,
-        createUuid,
         writeRun,
         reconcileLocked
       });
@@ -390,6 +391,13 @@ export function createBuiltinGenerationSupervisor({
     }
     const existingRun = await readRun(projectId);
     const existingIsActive = Boolean(existingRun && !TERMINAL_PHASES.has(existingRun.phase));
+    if (existingRun?.projectIntegrityBlocked) {
+      fail('PROJECT_INTEGRITY_BLOCKED', '项目正式状态冲突尚未解决，禁止开始或重建批次');
+    }
+    if (existingIsActive && (existingRun?.desiredState === 'cancelled'
+      || CANCELLING_PHASES.has(existingRun?.phase))) {
+      fail('RUN_ALREADY_CANCELLING', '旧任务正在安全收尾，不能重复登记取消或 rebuild');
+    }
     if (existingIsActive && mode === 'reclassify-selected') {
       const pending = typeof builtinBatchService.readPendingPreset === 'function'
         ? await builtinBatchService.readPendingPreset({ projectId })
@@ -397,14 +405,33 @@ export function createBuiltinGenerationSupervisor({
       if (!pending || pending.confirmedAt !== expectedPresetConfirmedAt) {
         fail('PRESET_REVISION_MISMATCH', '待重建批次配置已变化，未替换旧队列');
       }
+      const pendingRunId = makeRunId(createUuid());
+      if (typeof builtinBatchService.sealPendingRebuildPreset !== 'function'
+        || typeof builtinBatchService.freezeSealedRebuildCandidates !== 'function') {
+        fail('REBUILD_SNAPSHOT_UNAVAILABLE', '自动重建冻结服务不可用');
+      }
+      const sealed = await builtinBatchService.sealPendingRebuildPreset({
+        projectId,
+        pendingRunId,
+        expectedConfirmedAt: expectedPresetConfirmedAt
+      });
+      const frozenCandidates = await builtinBatchService.freezeSealedRebuildCandidates({
+        projectId,
+        pendingRunId,
+        expectedBatchFingerprint: sealed.configBasis.batchFingerprint
+      });
+      const pendingRebuildConfig = createPendingRebuildConfig({
+        ...sealed.configBasis,
+        candidateFingerprint: frozenCandidates.candidateFingerprint
+      });
       const requestedAt = existingRun.cancellation.startedAt ?? now().toISOString();
       const deadlineAt = existingRun.cancellation.deadlineAt
         ?? new Date(Date.parse(requestedAt) + 60_000).toISOString();
       let drainingRun = updateBuiltinGenerationRun(existingRun, {
         desiredState: 'cancelled',
-        phase: 'cancelling',
+        phase: 'cancelling_rebuild',
         postCancelIntent: 'rebuild',
-        pendingPresetConfirmedAt: expectedPresetConfirmedAt,
+        pendingRebuildConfig,
         nextRetryAt: null,
         cancellation: {
           ...existingRun.cancellation,
@@ -452,7 +479,7 @@ export function createBuiltinGenerationSupervisor({
     }
   });
 
-  const { continueRun, abandonRecovery, pause, cancel } =
+  const { continueRun, abandonRecovery, pause, cancel, cancelPendingRebuild } =
     createBuiltinGenerationSupervisorCommands({
       withProjectSerial, readRun, writeRun, builtinBatchService, imagegenHandoffService,
       reconcileLocked, publicStatus, schedulePersistenceRecovery, now, createUuid, fail
@@ -533,6 +560,7 @@ export function createBuiltinGenerationSupervisor({
     abandonRecovery,
     pause,
     cancel,
+    cancelPendingRebuild,
     listPendingActions,
     prepareDispatch,
     recordDispatch,

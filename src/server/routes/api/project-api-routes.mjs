@@ -288,7 +288,7 @@ export const createProjectApiRouteHandler = (context) => {
       return;
     }
     const builtinRunCommandMatch = pathname.match(
-      /^\/api\/projects\/([^/]+)\/builtin-generation\/run\/(continue|pause|abandon-recovery)$/u
+      /^\/api\/projects\/([^/]+)\/builtin-generation\/run\/(continue|pause|abandon-recovery|cancel-pending-rebuild)$/u
     );
     if (builtinRunCommandMatch) {
       if (!services.builtinGenerationSupervisor) throw new HttpError(404, 'NOT_FOUND', '未知 API 端点');
@@ -300,7 +300,9 @@ export const createProjectApiRouteHandler = (context) => {
           ? await services.builtinGenerationSupervisor.continueRun({ projectId })
           : command === 'abandon-recovery'
             ? await services.builtinGenerationSupervisor.abandonRecovery({ projectId })
-            : await services.builtinGenerationSupervisor.pause({ projectId });
+            : command === 'cancel-pending-rebuild'
+              ? await services.builtinGenerationSupervisor.cancelPendingRebuild({ projectId })
+              : await services.builtinGenerationSupervisor.pause({ projectId });
         sendJson(response, 200, { ok: true, data: status });
       } catch (error) {
         throw serviceHttpError(error);

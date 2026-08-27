@@ -1,4 +1,7 @@
-const TERMINAL_PHASES = new Set(['completed', 'cancelled']);
+const TERMINAL_PHASES = new Set([
+  'completed', 'completed_with_failures', 'completed_with_blocked', 'cancelled'
+]);
+const CANCELLING_PHASES = new Set(['cancelling', 'cancelling_rebuild']);
 
 const EMPTY_COUNTS = Object.freeze({
   total: 0,
@@ -21,10 +24,13 @@ const MESSAGE_BY_PHASE = Object.freeze({
   recovering: '连接或会话暂时中断，系统正在自动恢复',
   'recovering-output': '正在自动恢复已生成但尚未落库的图片',
   cancelling: '正在安全结束旧出图会话；已停止领取新项目',
+  cancelling_rebuild: '正在安全结束旧出图会话；收尾完成后将自动从冻结配置重建',
   pausing: '暂停请求已保存，正在等待当前项目收尾',
   paused: '任务已由用户暂停，不会自动恢复',
   'attention-required': '任务需要人工处理',
   completed: '本批次已完成，不会再次自动复用',
+  completed_with_failures: '本批次已结束，部分项目生成失败',
+  completed_with_blocked: '本批次已结束，存在需要处理的安全阻断结果',
   cancelled: '当前队列已取消，已生成图片和历史进度均已保留'
 });
 
@@ -54,20 +60,27 @@ export const builtinGenerationPublicStatus = ({ projectId, run, handoff, preset 
     acknowledgedAt: null, activeClaims: 0, message: ''
   };
   return Object.freeze({
-    version: 3,
+    version: 4,
     projectId,
     runId: run?.runId ?? null,
     desiredState: run?.desiredState ?? null,
     mode: run?.mode ?? null,
     intent: run?.intent ?? null,
     postCancelIntent: run?.postCancelIntent ?? 'none',
+    quarantinedResults: run?.quarantinedResults ?? [],
+    blockedCount: run?.blockedCount ?? 0,
+    projectIntegrityBlocked: run?.projectIntegrityBlocked ?? false,
+    pendingRebuildConfig: run?.pendingRebuildConfig ?? null,
     phase,
-    reasonCode: !presetMatchesRun ? 'PRESET_REVISION_MISMATCH'
+    reasonCode: run?.projectIntegrityBlocked ? 'PROJECT_INTEGRITY_BLOCKED'
+      : !presetMatchesRun ? 'PRESET_REVISION_MISMATCH'
       : run?.phase === 'attention-required' ? 'ATTENTION_REQUIRED'
         : run?.phase === 'recovering-output' ? 'OUTPUT_PERSISTENCE_RECOVERING'
         : run?.phase === 'recovering' ? 'AUTO_RECOVERING'
           : handoff?.reasonCode ?? 'NO_RUN',
-    message: run?.phase === 'cancelling' && cancellation.message
+    message: run?.projectIntegrityBlocked
+      ? '检测到项目正式状态冲突；新 claim、自动重建、注册表替换和项目删除均已安全阻止。'
+      : CANCELLING_PHASES.has(run?.phase) && cancellation.message
       ? cancellation.message
       : !presetMatchesRun
       ? '批次配置已变化，请保存当前配置并开始新任务'
@@ -95,15 +108,28 @@ export const builtinGenerationPublicStatus = ({ projectId, run, handoff, preset 
     sessionTermination: Object.freeze({ ...sessionTermination }),
     presetConfirmedAt: run?.presetConfirmedAt ?? preset?.confirmedAt ?? null,
     updatedAt: run?.updatedAt ?? null,
-    canStart: !run || ['completed', 'cancelled'].includes(run.phase)
-      || !presetMatchesRun || run.phase === 'attention-required',
-    canPause: Boolean(run && run.desiredState === 'running' && !terminal
+    canStart: !run?.projectIntegrityBlocked && (!run || TERMINAL_PHASES.has(run.phase)
+      || (run.desiredState !== 'cancelled'
+        && (!presetMatchesRun || run.phase === 'attention-required'))),
+    canPause: Boolean(!run?.projectIntegrityBlocked && run
+      && run.desiredState === 'running' && !terminal
       && phase !== 'recovering-output'),
-    canContinue: Boolean(!['recovering-output', 'cancelling'].includes(phase) && ((paused && presetMatchesRun)
-      || legacyContinuable || (run?.phase === 'attention-required' && presetMatchesRun))),
-    canReclassify: Boolean(preset),
-    canCancel: Boolean((run && !terminal)
+    canContinue: Boolean(!run?.projectIntegrityBlocked && (
+      (phase === 'paused' && paused && presetMatchesRun)
+      || legacyContinuable
+      || (run?.phase === 'attention-required' && run.desiredState !== 'cancelled'
+        && presetMatchesRun)
+    )),
+    canReclassify: Boolean(preset && !run?.projectIntegrityBlocked
+      && run?.desiredState !== 'cancelled'
+      && !CANCELLING_PHASES.has(phase)),
+    canCancel: Boolean(!run?.projectIntegrityBlocked && !CANCELLING_PHASES.has(phase)
+      && ((run && !terminal)
       || (!run && handoff?.queueEstablished === true
-        && !['completed', 'cancelled'].includes(handoff?.status)))
+        && !['completed', 'cancelled'].includes(handoff?.status)))),
+    canCancelPendingRebuild: Boolean(
+      !run?.projectIntegrityBlocked
+      && run?.postCancelIntent === 'rebuild' && run?.pendingRebuildConfig
+    )
   });
 };

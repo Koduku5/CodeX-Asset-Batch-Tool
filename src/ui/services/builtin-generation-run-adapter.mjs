@@ -3,8 +3,9 @@ const RUN_ID = /^builtin-run-[a-f0-9]{32}$/u;
 const PHASES = new Set([
   'idle', 'waiting-safe-stop', 'preparing', 'classifying', 'queue-ready',
   'dispatching', 'generating', 'recovering', 'pausing', 'paused',
-  'recovering-output', 'cancelling',
-  'attention-required', 'completed', 'cancelled'
+  'recovering-output', 'cancelling', 'cancelling_rebuild',
+  'attention-required', 'completed', 'completed_with_failures',
+  'completed_with_blocked', 'cancelled'
 ]);
 const MODES = new Set([null, 'reuse-or-build', 'reclassify-selected']);
 const DESIRED_STATES = new Set([null, 'running', 'paused', 'cancelled']);
@@ -32,6 +33,20 @@ const SESSION_TERMINATION_KEYS = Object.freeze([
   'activeClaims', 'message'
 ]);
 const EXECUTION_ID = /^execution-[a-f0-9]{32}$/u;
+const SHA256 = /^[a-f0-9]{64}$/u;
+const QUARANTINE_ACTIONS = new Set([
+  'recheck_quarantined_result', 'discard_quarantined_result'
+]);
+const PENDING_REBUILD_KEYS = Object.freeze([
+  'version', 'pendingRunId', 'confirmedAt', 'completionPolicy', 'promptPresetId',
+  'basePromptFingerprint', 'styleFingerprint', 'referenceFingerprint', 'enabledSheets',
+  'generationLimit', 'batchFingerprint', 'candidateFingerprint', 'createdAt'
+]);
+const QUARANTINED_RESULT_KEYS = Object.freeze([
+  'version', 'claimId', 'executionId', 'lane', 'assetKey', 'reasonCode', 'message',
+  'generatedImagePath', 'pngSha256', 'threadId', 'turnId', 'itemId', 'createdAt',
+  'availableActions'
+]);
 
 export class BuiltinGenerationRunAdapterError extends Error {
   constructor(code, message, cause = null) {
@@ -45,6 +60,11 @@ export class BuiltinGenerationRunAdapterError extends Error {
 const fail = (code, message, cause) => { throw new BuiltinGenerationRunAdapterError(code, message, cause); };
 const exactKeys = (value, keys) => value && typeof value === 'object' && !Array.isArray(value)
   && Object.keys(value).sort().join('\0') === [...keys].sort().join('\0');
+const requiredWithOptionalKeys = (value, required, optional) => value
+  && typeof value === 'object'
+  && !Array.isArray(value)
+  && required.every((key) => Object.hasOwn(value, key))
+  && Object.keys(value).every((key) => required.includes(key) || optional.includes(key));
 const projectId = (value) => {
   if (typeof value !== 'string' || !PROJECT_ID.test(value)) fail('INVALID_PROJECT_ID', '项目编号无效');
   return value;
@@ -60,6 +80,68 @@ const boundedText = (value, label, { empty = false, max = 500 } = {}) => {
 const count = (value) => Number.isSafeInteger(value) && value >= 0
   ? value
   : fail('INVALID_RESPONSE', '任务数量无效');
+
+const optionalOpaqueId = (value, label) => value === null
+  ? null
+  : boundedText(value, label, { max: 512 });
+
+const quarantinedResults = (value) => {
+  if (!Array.isArray(value) || value.length > 50_000) {
+    fail('INVALID_RESPONSE', '隔离结果列表无效');
+  }
+  const claims = new Set();
+  return Object.freeze(value.map((entry) => {
+    if (!exactKeys(entry, QUARANTINED_RESULT_KEYS)
+      || entry.version !== 1
+      || !Array.isArray(entry.availableActions)
+      || entry.availableActions.length > QUARANTINE_ACTIONS.size
+      || !timeOrNull(entry.createdAt) || entry.createdAt === null
+      || !(entry.generatedImagePath === null || typeof entry.generatedImagePath === 'string')
+      || !(entry.pngSha256 === null || SHA256.test(entry.pngSha256))
+      || (entry.generatedImagePath === null) !== (entry.pngSha256 === null)) {
+      fail('INVALID_RESPONSE', '隔离结果结构无效');
+    }
+    const claimId = boundedText(entry.claimId, '隔离 claimId', { max: 512 });
+    if (claims.has(claimId)) fail('INVALID_RESPONSE', '隔离 claimId 重复');
+    claims.add(claimId);
+    const availableActions = entry.availableActions.filter((action) => (
+      QUARANTINE_ACTIONS.has(action)
+    ));
+    return Object.freeze({
+      ...entry,
+      claimId,
+      executionId: boundedText(entry.executionId, '隔离 executionId', { max: 512 }),
+      lane: boundedText(entry.lane, '隔离 lane', { max: 80 }),
+      assetKey: boundedText(entry.assetKey, '隔离 assetKey', { max: 1024 }),
+      reasonCode: boundedText(entry.reasonCode, '隔离 reasonCode', { max: 120 }),
+      message: boundedText(entry.message, '隔离消息'),
+      threadId: optionalOpaqueId(entry.threadId, '隔离 threadId'),
+      turnId: optionalOpaqueId(entry.turnId, '隔离 turnId'),
+      itemId: optionalOpaqueId(entry.itemId, '隔离 itemId'),
+      availableActions: Object.freeze(availableActions)
+    });
+  }));
+};
+
+const pendingRebuildConfig = (value) => {
+  if (value === null) return null;
+  if (!exactKeys(value, PENDING_REBUILD_KEYS)
+    || value.version !== 1
+    || !RUN_ID.test(value.pendingRunId)
+    || value.completionPolicy !== 'rebuild'
+    || !timeOrNull(value.confirmedAt) || value.confirmedAt === null
+    || !timeOrNull(value.createdAt) || value.createdAt === null
+    || !['basePromptFingerprint', 'styleFingerprint', 'referenceFingerprint',
+      'batchFingerprint', 'candidateFingerprint'].every((key) => SHA256.test(value[key]))
+    || typeof value.promptPresetId !== 'string' || !value.promptPresetId
+    || !Array.isArray(value.enabledSheets) || value.enabledSheets.length < 1
+    || new Set(value.enabledSheets).size !== value.enabledSheets.length
+    || value.enabledSheets.some((sheet) => typeof sheet !== 'string' || !sheet)
+    || !Number.isSafeInteger(value.generationLimit) || value.generationLimit < 0) {
+    fail('INVALID_RESPONSE', '自动重建冻结配置无效');
+  }
+  return Object.freeze({ ...value, enabledSheets: Object.freeze([...value.enabledSheets]) });
+};
 
 export const builtinGenerationRunDto = (value) => {
   const v1Keys = [
@@ -78,7 +160,7 @@ export const builtinGenerationRunDto = (value) => {
       }
     : value;
   const v2Keys = [...v1Keys, 'recovery'];
-  const normalized = exactKeys(v2, v2Keys) && v2.version === 2
+  const v3 = exactKeys(v2, v2Keys) && v2.version === 2
     ? {
         ...v2,
         version: 3,
@@ -95,9 +177,46 @@ export const builtinGenerationRunDto = (value) => {
         }
       }
     : v2;
-  if (!exactKeys(normalized, [
+  const v3Keys = [
     ...v2Keys, 'intent', 'postCancelIntent', 'cancellation', 'sessionTermination'
-  ]) || normalized.version !== 3
+  ];
+  const v4OptionalKeys = [
+    'quarantinedResults', 'blockedCount', 'projectIntegrityBlocked',
+    'pendingRebuildConfig', 'canCancelPendingRebuild'
+  ];
+  const upgraded = requiredWithOptionalKeys(v3, v3Keys, v4OptionalKeys)
+    && [3, 4].includes(v3.version)
+    ? {
+        ...v3,
+        version: 4,
+        postCancelIntent: !Object.hasOwn(v3, 'pendingRebuildConfig')
+          && v3.postCancelIntent === 'rebuild'
+          ? 'none'
+          : v3.postCancelIntent,
+        quarantinedResults: v3.quarantinedResults ?? [],
+        blockedCount: v3.blockedCount ?? 0,
+        projectIntegrityBlocked: v3.projectIntegrityBlocked ?? false,
+        pendingRebuildConfig: v3.pendingRebuildConfig ?? null,
+        canCancelPendingRebuild: v3.canCancelPendingRebuild ?? false
+      }
+    : v3;
+  const unknownBlockedPhase = !PHASES.has(upgraded?.phase)
+    && (upgraded?.projectIntegrityBlocked === true || Number(upgraded?.blockedCount) > 0);
+  const normalized = unknownBlockedPhase
+    ? {
+        ...upgraded,
+        phase: 'attention-required',
+        reasonCode: 'UNKNOWN_INTEGRITY_BLOCK',
+        message: '检测到无法识别的安全阻断状态；已停止新的写入操作，请检查诊断记录。',
+        canStart: false,
+        canPause: false,
+        canContinue: false,
+        canReclassify: false,
+        canCancel: false,
+        canCancelPendingRebuild: false
+      }
+    : upgraded;
+  if (!exactKeys(normalized, [...v3Keys, ...v4OptionalKeys]) || normalized.version !== 4
     || !PHASES.has(normalized.phase)
     || !MODES.has(normalized.mode) || !DESIRED_STATES.has(normalized.desiredState)
     || !INTENTS.has(normalized.intent) || !POST_CANCEL_INTENTS.has(normalized.postCancelIntent)
@@ -130,9 +249,21 @@ export const builtinGenerationRunDto = (value) => {
     || !timeOrNull(normalized.sessionTermination.acknowledgedAt)
     || !Number.isSafeInteger(normalized.sessionTermination.activeClaims)
     || normalized.sessionTermination.activeClaims < 0
+    || !Array.isArray(normalized.quarantinedResults)
+    || !Number.isSafeInteger(normalized.blockedCount) || normalized.blockedCount < 0
+    || typeof normalized.projectIntegrityBlocked !== 'boolean'
+    || typeof normalized.canCancelPendingRebuild !== 'boolean'
     || !['canStart', 'canPause', 'canContinue', 'canReclassify', 'canCancel']
       .every((key) => typeof normalized[key] === 'boolean')) {
     fail('INVALID_RESPONSE', '内置出图任务状态无效');
+  }
+  const normalizedQuarantinedResults = quarantinedResults(normalized.quarantinedResults);
+  if (normalized.blockedCount !== normalizedQuarantinedResults.length) {
+    fail('INVALID_RESPONSE', '隔离结果数量与阻断数量不一致');
+  }
+  const normalizedPendingRebuildConfig = pendingRebuildConfig(normalized.pendingRebuildConfig);
+  if ((normalized.postCancelIntent === 'rebuild') !== (normalizedPendingRebuildConfig !== null)) {
+    fail('INVALID_RESPONSE', '自动重建意图与冻结配置不一致');
   }
   return Object.freeze({
     ...normalized,
@@ -156,7 +287,9 @@ export const builtinGenerationRunDto = (value) => {
     sessionTermination: Object.freeze({
       ...normalized.sessionTermination,
       message: boundedText(normalized.sessionTermination.message, '会话终止消息', { empty: true })
-    })
+    }),
+    quarantinedResults: normalizedQuarantinedResults,
+    pendingRebuildConfig: normalizedPendingRebuildConfig
   });
 };
 
@@ -231,5 +364,9 @@ export class BuiltinGenerationRunAdapter {
 
   cancel({ projectId: id }) {
     return this.request(id, '', { method: 'DELETE' });
+  }
+
+  cancelPendingRebuild({ projectId: id }) {
+    return this.request(id, '/cancel-pending-rebuild', { method: 'POST' });
   }
 }

@@ -1,4 +1,4 @@
-import { TERMINAL_PHASES } from './supervisor-policy.mjs';
+import { CANCELLING_PHASES, TERMINAL_PHASES } from './supervisor-policy.mjs';
 import {
   createBuiltinGenerationRun,
   makeRunId,
@@ -24,8 +24,11 @@ export function createBuiltinGenerationSupervisorCommands({
       ?? new Date(Date.parse(requestedAt) + 60_000).toISOString();
     return updateBuiltinGenerationRun(run, {
       desiredState: 'cancelled',
-      phase: 'cancelling',
+      phase: postCancelIntent === 'rebuild' ? 'cancelling_rebuild' : 'cancelling',
       postCancelIntent,
+      pendingRebuildConfig: postCancelIntent === 'rebuild'
+        ? run.pendingRebuildConfig
+        : null,
       nextRetryAt: null,
       cancellation: {
         ...run.cancellation,
@@ -50,6 +53,9 @@ export function createBuiltinGenerationSupervisorCommands({
 
   const continueRun = ({ projectId }) => withProjectSerial(projectId, async () => {
     let run = await readRun(projectId);
+    if (run?.projectIntegrityBlocked) {
+      fail('PROJECT_INTEGRITY_BLOCKED', '项目正式状态冲突尚未解决，禁止继续批次');
+    }
     const preset = await builtinBatchService.readPreset({ projectId });
     if (!preset) fail('BUILTIN_PRESET_REQUIRED', '请先保存批次配置');
     const handoff = await imagegenHandoffService.getStatus({ projectId });
@@ -63,8 +69,10 @@ export function createBuiltinGenerationSupervisorCommands({
         runId: makeRunId(createUuid()), mode: 'reuse-or-build',
         presetConfirmedAt: preset.confirmedAt, now: timestamp
       });
-    } else if (TERMINAL_PHASES.has(run.phase) || run.phase === 'cancelling') {
+    } else if (TERMINAL_PHASES.has(run.phase) || CANCELLING_PHASES.has(run.phase)) {
       fail('RUN_NOT_CONTINUABLE', '当前任务已经进入终态');
+    } else if (run.desiredState === 'paused' && run.phase !== 'paused') {
+      fail('RUN_STILL_PAUSING', '当前任务仍在暂停收尾；请等待活动 claim 落库或升级为取消');
     } else if (preset.confirmedAt !== run.presetConfirmedAt) {
       fail('PRESET_REVISION_MISMATCH', '界面配置已变化，请保存并开始新任务');
     }
@@ -100,6 +108,9 @@ export function createBuiltinGenerationSupervisorCommands({
 
   const abandonRecovery = ({ projectId }) => withProjectSerial(projectId, async () => {
     let run = await readRun(projectId);
+    if (run?.projectIntegrityBlocked) {
+      fail('PROJECT_INTEGRITY_BLOCKED', '项目正式状态冲突尚未解决，禁止放弃冲突结果');
+    }
     const cancellationBlocked = run?.desiredState === 'cancelled'
       && run?.cancellation.state === 'blocked';
     if (!run || (run.persistenceRecovery.state !== 'blocked' && !cancellationBlocked)) {
@@ -109,7 +120,7 @@ export function createBuiltinGenerationSupervisorCommands({
     const retryQueued = result.retryQueuedDuringRecovery ?? 0;
     if (cancellationBlocked) {
       run = updateBuiltinGenerationRun(run, {
-        phase: 'cancelling',
+        phase: run.postCancelIntent === 'rebuild' ? 'cancelling_rebuild' : 'cancelling',
         nextRetryAt: null,
         lastError: '',
         persistenceRecovery: {
@@ -154,6 +165,9 @@ export function createBuiltinGenerationSupervisorCommands({
 
   const pause = ({ projectId }) => withProjectSerial(projectId, async () => {
     let run = await readRun(projectId);
+    if (run?.projectIntegrityBlocked) {
+      fail('PROJECT_INTEGRITY_BLOCKED', '项目正式状态冲突尚未解决，禁止暂停或改变旧会话');
+    }
     const preset = await builtinBatchService.readPreset({ projectId });
     if (!run) {
       if (!preset) fail('RUN_NOT_PAUSABLE', '当前没有可暂停的任务');
@@ -163,7 +177,9 @@ export function createBuiltinGenerationSupervisorCommands({
         presetConfirmedAt: preset.confirmedAt, now: timestamp
       });
     }
-    if (TERMINAL_PHASES.has(run.phase)) fail('RUN_NOT_PAUSABLE', '当前任务已经进入终态');
+    if (TERMINAL_PHASES.has(run.phase) || run.desiredState === 'cancelled') {
+      fail('RUN_NOT_PAUSABLE', '当前任务已经进入终态');
+    }
     run = updateBuiltinGenerationRun(run, {
       desiredState: 'paused', phase: 'pausing', nextRetryAt: null
     }, now().toISOString());
@@ -173,6 +189,9 @@ export function createBuiltinGenerationSupervisorCommands({
 
   const cancel = ({ projectId }) => withProjectSerial(projectId, async () => {
     let run = await readRun(projectId);
+    if (run?.projectIntegrityBlocked) {
+      fail('PROJECT_INTEGRITY_BLOCKED', '项目正式状态冲突尚未解决，禁止绕过冲突取消队列');
+    }
     if (!run) {
       const [preset, handoff] = await Promise.all([
         builtinBatchService.readPreset({ projectId }),
@@ -187,10 +206,34 @@ export function createBuiltinGenerationSupervisorCommands({
         presetConfirmedAt: preset.confirmedAt, now: timestamp
       });
     }
+    if (run.desiredState === 'cancelled' || CANCELLING_PHASES.has(run.phase)) {
+      fail('RUN_ALREADY_CANCELLING', '当前任务已经在安全收尾');
+    }
     run = beginCancellation(run, { postCancelIntent: 'none' });
     await writeRun(projectId, run);
     return reconcileLocked(projectId, run);
   });
 
-  return Object.freeze({ continueRun, abandonRecovery, pause, cancel });
+  const cancelPendingRebuild = ({ projectId }) => withProjectSerial(projectId, async () => {
+    let run = await readRun(projectId);
+    if (!run || run.postCancelIntent !== 'rebuild' || run.pendingRebuildConfig === null
+      || run.desiredState !== 'cancelled') {
+      fail('PENDING_REBUILD_NOT_FOUND', '当前没有已登记的自动重建');
+    }
+    run = updateBuiltinGenerationRun(run, {
+      phase: 'cancelling',
+      postCancelIntent: 'none',
+      pendingRebuildConfig: null,
+      cancellation: {
+        ...run.cancellation,
+        message: '已取消自动重建；旧队列仍会继续安全收尾，完成后停在已取消状态。'
+      }
+    }, now().toISOString());
+    await writeRun(projectId, run);
+    return reconcileLocked(projectId, run);
+  });
+
+  return Object.freeze({
+    continueRun, abandonRecovery, pause, cancel, cancelPendingRebuild
+  });
 }
