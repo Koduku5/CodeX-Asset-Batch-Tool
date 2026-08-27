@@ -1,5 +1,4 @@
 import * as React from "react"
-
 import type { JsonRecord } from "@/lib/app-types"
 import { cn } from "@/lib/utils"
 import { useBuiltinGenerationRun } from "@/features/generation/progress/use-builtin-generation-run"
@@ -33,7 +32,6 @@ import { useWorkbenchQuickImports } from "@/features/workbench/use-workbench-qui
 import { deriveActivePipelineState, derivePipelinePresentation, deriveVisibleWorkbenchTask } from "@/features/workbench/workbench-view-model"
 import { builtinGenerationRunProgress } from "@/services/task-progress.mjs"
 import { deriveCurrentBatchPresentation } from "@/services/current-batch-presentation.mjs"
-
 export default function App() {
   const {
     closeStudio,
