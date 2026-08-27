@@ -21,15 +21,59 @@ const safeEnvironment = (source) => {
   )));
 };
 
+const canonicalBase64Json = (value, label) => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new PromptBranchClassificationError(
+      'QUEUE_BUILD_INPUT_INVALID', `${label}缺失或结构无效`
+    );
+  }
+  return Buffer.from(JSON.stringify(value), 'utf8').toString('base64');
+};
+
 export const runFixedBuildQueue = async ({
   projectRoot,
   nodeRunner,
   buildScript,
   catalogPath,
   signal,
+  freezeCandidateRequest = null,
+  scope = null,
+  candidateSnapshotReference = null,
   spawnImpl = nodeSpawn,
   terminateProcessTree = defaultTerminateProcessTree
 }) => {
+  if (freezeCandidateRequest !== null && (scope !== null || candidateSnapshotReference !== null)) {
+    throw new PromptBranchClassificationError(
+      'QUEUE_BUILD_INPUT_INVALID', '冻结候选与范围建队输入冲突'
+    );
+  }
+  if ((scope === null) !== (candidateSnapshotReference === null)) {
+    throw new PromptBranchClassificationError(
+      'QUEUE_BUILD_INPUT_INVALID', '范围建队必须同时提供 scope 和冻结候选引用'
+    );
+  }
+  const buildOption = freezeCandidateRequest !== null
+    ? '--freeze-candidates-env'
+    : scope !== null ? '--scope-env' : null;
+  const childEnvironment = {
+    ...safeEnvironment(process.env),
+    // Classification is project-catalog scoped. The fixed builder must
+    // resolve that same Catalog instead of the package fallback.
+    KA_PROJECT_PROMPT_CATALOG: catalogPath,
+    ...(freezeCandidateRequest !== null ? {
+      KA_IMAGE_QUEUE_CANDIDATE_SNAPSHOT_B64: canonicalBase64Json(
+        freezeCandidateRequest,
+        '冻结候选请求'
+      )
+    } : {}),
+    ...(scope !== null ? {
+      KA_IMAGE_QUEUE_SCOPE_B64: canonicalBase64Json(scope, '内置出图冻结范围'),
+      KA_IMAGE_QUEUE_CANDIDATE_SNAPSHOT_B64: canonicalBase64Json(
+        candidateSnapshotReference,
+        '冻结候选引用'
+      )
+    } : {})
+  };
   await new Promise((resolveRun, rejectRun) => {
     let child;
     try {
@@ -43,15 +87,11 @@ export const runFixedBuildQueue = async ({
         '-ProjectRoot',
         projectRoot,
         buildScript,
-        projectRoot
+        projectRoot,
+        ...(buildOption ? [buildOption] : [])
       ], {
         cwd: projectRoot,
-        env: projectExecutionChildEnvironment({
-          ...safeEnvironment(process.env),
-          // Classification is project-catalog scoped. The fixed builder must
-          // resolve that same Catalog instead of the package fallback.
-          KA_PROJECT_PROMPT_CATALOG: catalogPath
-        }),
+        env: projectExecutionChildEnvironment(childEnvironment),
         shell: false,
         windowsHide: true,
         stdio: ['ignore', 'pipe', 'pipe']

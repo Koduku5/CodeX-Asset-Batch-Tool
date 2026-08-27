@@ -31,6 +31,7 @@ const makeItem = (prompt = "exact final builtin prompt") => ({
   outputPath: "输出/资产图/角色/CHAR-001-EP1_阿青.png",
   inputFingerprint: "1".repeat(64),
   assetFingerprint: "2".repeat(64),
+  assetInputFingerprint: "3".repeat(64),
   builtinRequest: makeFinalRequest(prompt),
 });
 
@@ -82,6 +83,10 @@ test("restores completed built-in progress only from exact gallery and PNG evide
   assert.deepEqual(recovered.recoveredKeys, [fixture.item.key]);
   assert.equal(recovered.items[fixture.item.key].status, "completed");
   assert.equal(recovered.items[fixture.item.key].backend, "builtin");
+  assert.equal(
+    recovered.items[fixture.item.key].assetInputFingerprint,
+    fixture.item.assetInputFingerprint,
+  );
   assert.equal(
     recovered.items[fixture.item.key].builtinPromptFingerprint,
     fixture.item.builtinRequest.promptFingerprint,

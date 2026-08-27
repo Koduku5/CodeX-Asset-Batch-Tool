@@ -8,12 +8,14 @@ const makeItem = ({
   key = '角色:CHAR-0001',
   sheetName = '角色',
   assetFingerprint = fingerprint('a'),
+  assetInputFingerprint = fingerprint('d'),
   inputFingerprint = fingerprint('b'),
   promptFingerprint = fingerprint('c')
 } = {}) => ({
   key,
   sheetName,
   assetFingerprint,
+  assetInputFingerprint,
   inputFingerprint,
   builtinRequest: { promptFingerprint }
 });
@@ -27,6 +29,7 @@ const previousBuiltin = (item, overrides = {}) => ({
   updatedAt: '2026-08-20T08:00:00.000Z',
   inputFingerprint: item.inputFingerprint,
   assetFingerprint: item.assetFingerprint,
+  assetInputFingerprint: item.assetInputFingerprint,
   builtinPromptFingerprint: item.builtinRequest.promptFingerprint,
   attemptLedger: {
     builtin: {
@@ -39,13 +42,14 @@ const previousBuiltin = (item, overrides = {}) => ({
   ...overrides
 });
 
-const preserve = ({ item, previous, enabledSheets = ['角色'] }) => buildPreservedProgressItems({
+const preserve = ({ item, previous, enabledSheets = ['角色'], scopeItemKeys = null }) => buildPreservedProgressItems({
   items: [item],
   previousProgress: { version: 3, items: { [item.key]: previous } },
   referenceRedrawMode: false,
   reuseReferenceRedrawProgress: false,
   selectedBuiltinBatch: { enabledSheets },
-  builtinDefinition: {}
+  builtinDefinition: {},
+  scopeItemKeys
 })[item.key];
 
 test('queue rebuild preserves a successful builtin result only when asset and final prompt match', () => {
@@ -54,6 +58,7 @@ test('queue rebuild preserves a successful builtin result only when asset and fi
   assert.equal(preserved.status, 'completed');
   assert.equal(preserved.outputPath, '输出/资产图/角色/CHAR-0001.png');
   assert.equal(preserved.assetFingerprint, item.assetFingerprint);
+  assert.equal(preserved.assetInputFingerprint, item.assetInputFingerprint);
   assert.equal(preserved.builtinPromptFingerprint, item.builtinRequest.promptFingerprint);
 
   const changedPrompt = makeItem({ promptFingerprint: fingerprint('d') });
@@ -64,6 +69,15 @@ test('queue rebuild preserves a successful builtin result only when asset and fi
   const changedAsset = makeItem({ assetFingerprint: fingerprint('e') });
   const assetReset = preserve({ item: changedAsset, previous: previousBuiltin(item) });
   assert.equal(assetReset.status, undefined);
+
+  const changedAssetInput = makeItem({ assetInputFingerprint: fingerprint('f') });
+  const assetInputReset = preserve({ item: changedAssetInput, previous: previousBuiltin(item) });
+  assert.equal(assetInputReset.status, undefined);
+
+  const missingAssetInput = previousBuiltin(item);
+  delete missingAssetInput.assetInputFingerprint;
+  const unprovenReset = preserve({ item, previous: missingAssetInput });
+  assert.equal(unprovenReset.status, undefined);
 });
 
 test('reclassifying selected sheets does not erase completed results in unselected sheets', () => {
@@ -79,6 +93,22 @@ test('reclassifying selected sheets does not erase completed results in unselect
   });
   assert.equal(preserved.status, 'completed');
   assert.equal(preserved.assetFingerprint, scene.assetFingerprint);
+  assert.equal(preserved.assetInputFingerprint, scene.assetInputFingerprint);
+});
+
+test('advancing one enabled sheet preserves a completed item outside the new active window', () => {
+  const priorWindow = makeItem();
+  const preserved = preserve({
+    item: priorWindow,
+    previous: previousBuiltin(priorWindow),
+    enabledSheets: ['角色'],
+    scopeItemKeys: ['角色:CHAR-0002']
+  });
+  assert.equal(preserved.status, 'completed');
+  assert.equal(preserved.inputFingerprint, priorWindow.inputFingerprint);
+  assert.equal(preserved.assetFingerprint, priorWindow.assetFingerprint);
+  assert.equal(preserved.assetInputFingerprint, priorWindow.assetInputFingerprint);
+  assert.equal(preserved.builtinPromptFingerprint, priorWindow.builtinRequest.promptFingerprint);
 });
 
 test('matching failed results retain their attempt ledger across automatic recovery', () => {

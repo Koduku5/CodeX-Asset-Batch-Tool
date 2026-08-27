@@ -19,13 +19,19 @@ import {
   PromptBranchClassificationError,
   runFixedBuildQueue
 } from '../src/server/prompt-branch-classification.mjs';
-import { pageSchema } from '../src/server/prompt-branch-classification/contracts.mjs';
+import {
+  pageSchema,
+  validateBaseQueue
+} from '../src/server/prompt-branch-classification/contracts.mjs';
 import { prepareClassificationOperation } from '../src/server/prompt-branch-classification/recovery.mjs';
 import { runWithProjectExecutionContext } from '../engine/scripts/lib/pipeline_runtime.mjs';
 
 const CATALOG_FINGERPRINT = 'a'.repeat(64);
 const REGISTRY_FINGERPRINT = 'b'.repeat(64);
+const SNAPSHOT_BATCH_FINGERPRINT = 'c'.repeat(64);
+const SNAPSHOT_RUN_ID = `builtin-run-${'d'.repeat(32)}`;
 const SHEETS = ['角色', '生物', '群演', '场景', '道具'];
+const fingerprintFor = (value) => createHash('sha256').update(value, 'utf8').digest('hex');
 
 const screenplayRoot = (root) => path.join(root, 'cache', 'screenplay');
 const queuePath = (root) => path.join(screenplayRoot(root), '出图队列.json');
@@ -60,14 +66,54 @@ const makeBaseQueue = (items = [{
   sheetName: '场景',
   assetName: '高速公路',
   productionNotes: '夜间的现代高速公路，远处有冷色科技城市灯光。'
-}]) => ({
-  version: 4,
-  builtinPromptBatch: {
-    styleId: 'cg',
-    referencesBySheet: Object.fromEntries(SHEETS.map((sheet) => [sheet, []])),
-    referenceModeBySheet: Object.fromEntries(SHEETS.map((sheet) => [sheet, 'style']))
-  },
-  items
+}]) => {
+  const confirmedAt = '2026-08-20T00:00:00.000Z';
+  const normalizedItems = items.map((item) => ({
+    ...item,
+    assetFingerprint: item.assetFingerprint ?? fingerprintFor(`asset:${item.key}`),
+    assetInputFingerprint: item.assetInputFingerprint ?? fingerprintFor(`asset-input:${item.key}`),
+    inputFingerprint: item.inputFingerprint ?? fingerprintFor(`input:${item.key}`)
+  }));
+  return {
+    version: 4,
+    candidateSnapshot: {
+      version: 1,
+      runId: SNAPSHOT_RUN_ID,
+      batchFingerprint: SNAPSHOT_BATCH_FINGERPRINT,
+      candidateFingerprint: 'f'.repeat(64)
+    },
+    preparationScope: {
+      version: 1,
+      batchConfirmedAt: confirmedAt,
+      itemKeys: normalizedItems.map(({ key }) => key),
+      hasMore: false,
+      cursor: normalizedItems.length,
+      candidateFingerprint: 'f'.repeat(64)
+    },
+    builtinPromptBatch: {
+      styleId: 'cg',
+      confirmedAt,
+      enabledSheets: [...SHEETS],
+      routeFingerprintsBySheet: Object.fromEntries(
+        SHEETS.map((sheet) => [sheet, fingerprintFor(`route:${sheet}`)])
+      ),
+      referencesBySheet: Object.fromEntries(SHEETS.map((sheet) => [sheet, []])),
+      referenceModeBySheet: Object.fromEntries(SHEETS.map((sheet) => [sheet, 'style']))
+    },
+    items: normalizedItems
+  };
+};
+
+const classificationInputsFor = (queue = makeBaseQueue()) => ({
+  classificationScope: queue.preparationScope,
+  candidateSnapshotReference: {
+    version: 1,
+    runId: queue.candidateSnapshot.runId,
+    batchConfirmedAt: queue.preparationScope.batchConfirmedAt,
+    batchFingerprint: queue.candidateSnapshot.batchFingerprint,
+    candidateFingerprint: queue.candidateSnapshot.candidateFingerprint,
+    scopeStartCursor: 0
+  }
 });
 
 const makeCatalogApi = (modules = []) => {
@@ -162,6 +208,56 @@ const assertSessionArtifactsRemoved = async (root) => {
   assert.equal(names.some((name) => name.startsWith('.提示词分支分类')
     && name !== path.basename(checkpointPath(root))), false);
 };
+
+test('base queue contract requires strict scope stages and all identity fingerprints', () => {
+  const catalog = makeCatalogApi().loaded.catalog;
+  const queue = makeBaseQueue();
+  const validated = validateBaseQueue(queue, catalog);
+  assert.equal(validated.items[0].assetFingerprint, queue.items[0].assetFingerprint);
+  assert.equal(validated.items[0].assetInputFingerprint, queue.items[0].assetInputFingerprint);
+  assert.equal(validated.items[0].sourceInputFingerprint, queue.items[0].inputFingerprint);
+
+  for (const field of ['assetFingerprint', 'assetInputFingerprint', 'inputFingerprint']) {
+    const missing = structuredClone(queue);
+    delete missing.items[0][field];
+    assert.throws(
+      () => validateBaseQueue(missing, catalog),
+      (error) => error instanceof PromptBranchClassificationError
+        && error.code === 'BASE_QUEUE_INVALID'
+        && /资产、资产输入或任务输入指纹/u.test(error.message),
+      field
+    );
+  }
+
+  const missingRoute = structuredClone(queue);
+  delete missingRoute.builtinPromptBatch.routeFingerprintsBySheet['场景'];
+  assert.throws(
+    () => validateBaseQueue(missingRoute, catalog),
+    (error) => error instanceof PromptBranchClassificationError
+      && error.code === 'BUILTIN_PROMPT_BATCH_INVALID'
+      && /路由指纹/u.test(error.message)
+  );
+
+  const dualScope = structuredClone(queue);
+  dualScope.activeScope = { ...dualScope.preparationScope, version: 2 };
+  assert.throws(
+    () => validateBaseQueue(dualScope, catalog),
+    (error) => error instanceof PromptBranchClassificationError
+      && error.code === 'BASE_QUEUE_INVALID'
+      && /只能包含 preparationScope v1/u.test(error.message)
+  );
+
+  const finalQueue = structuredClone(queue);
+  finalQueue.version = 5;
+  finalQueue.activeScope = { ...finalQueue.preparationScope, version: 2 };
+  delete finalQueue.preparationScope;
+  assert.equal(validateBaseQueue(finalQueue, catalog).scope.version, 2);
+  finalQueue.preparationScope = { ...finalQueue.activeScope, version: 1 };
+  assert.throws(
+    () => validateBaseQueue(finalQueue, catalog),
+    /只能包含 activeScope v2/u
+  );
+});
 
 test('single-item classification schema binds exact candidates and Prompt placeholder coordinates', () => {
   const firstMarker = '【由 Agent 根据制作说明填写主体】';
@@ -288,6 +384,7 @@ test('fixed queue builder inherits only the active project execution id', async 
     const session = await runWithProjectExecutionContext(
       { executionId, owner: 'pipeline' },
       () => createPromptBranchClassificationSession(root, {
+        ...classificationInputsFor(),
         createToken: () => 'classification-env-0001',
         loadCatalog: async () => makeCatalogApi([]),
         spawnImpl: (_executable, _arguments, options) => {
@@ -327,6 +424,7 @@ test('fixed queue builder does not restore execution context from ambient proces
   let spawnOptions;
   try {
     const session = await createPromptBranchClassificationSession(root, {
+      ...classificationInputsFor(),
       createToken: () => 'classification-inherited-env-0001',
       loadCatalog: async () => makeCatalogApi([]),
       spawnImpl: (_executable, _arguments, options) => {
@@ -362,6 +460,7 @@ test('fixed queue builder rejects an invalid inherited execution id', async (con
   let spawnOptions;
   try {
     const session = await createPromptBranchClassificationSession(root, {
+      ...classificationInputsFor(),
       createToken: () => 'classification-invalid-env-0001',
       loadCatalog: async () => makeCatalogApi([]),
       spawnImpl: (_executable, _arguments, options) => {
@@ -615,10 +714,14 @@ test('classification cache survives successful selected-category switches', asyn
     queue.version = 5;
     queue.builtinPromptBatch.enabledSheets = enabledSheets;
     queue.activeScope = {
-      version: 1,
-      enabledSheets,
-      itemKeys: items.filter((item) => enabledSheets.includes(item.sheetName)).map(({ key }) => key)
+      version: 2,
+      batchConfirmedAt: queue.builtinPromptBatch.confirmedAt,
+      itemKeys: items.filter((item) => enabledSheets.includes(item.sheetName)).map(({ key }) => key),
+      hasMore: false,
+      cursor: items.filter((item) => enabledSheets.includes(item.sheetName)).length,
+      candidateFingerprint: 'f'.repeat(64)
     };
+    delete queue.preparationScope;
     return queue;
   };
   const createSession = (token, enabledSheets) => createPromptBranchClassificationSession(root, {
@@ -654,6 +757,7 @@ test('a new incremental batch revision reuses unchanged semantic classification 
   const module = makeModule();
   const firstQueue = makeBaseQueue();
   firstQueue.builtinPromptBatch.confirmedAt = '2026-08-20T08:00:00.000Z';
+  firstQueue.preparationScope.batchConfirmedAt = firstQueue.builtinPromptBatch.confirmedAt;
   firstQueue.builtinPromptBatch.generationLimit = 5;
   const first = await createPromptBranchClassificationSession(root, {
     createToken: () => 'classification-incremental-0001',
@@ -665,6 +769,7 @@ test('a new incremental batch revision reuses unchanged semantic classification 
 
   const nextQueue = structuredClone(firstQueue);
   nextQueue.builtinPromptBatch.confirmedAt = '2026-08-20T09:00:00.000Z';
+  nextQueue.preparationScope.batchConfirmedAt = nextQueue.builtinPromptBatch.confirmedAt;
   nextQueue.builtinPromptBatch.generationLimit = 10;
   const next = await createPromptBranchClassificationSession(root, {
     createToken: () => 'classification-incremental-0002',

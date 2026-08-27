@@ -15,6 +15,7 @@ const TRANSITION_MARKER_KEYS = [
   'backend',
   'inputFingerprint',
   'assetFingerprint',
+  'assetInputFingerprint',
   'builtinPromptFingerprint',
   'configFingerprint',
   'queueFingerprint',
@@ -54,6 +55,7 @@ export const isBuiltinTransitionMarker = (value) =>
   && value.backend === 'builtin'
   && cleanText(value.inputFingerprint)
   && cleanText(value.assetFingerprint)
+  && cleanText(value.assetInputFingerprint)
   && cleanText(value.builtinPromptFingerprint)
   && cleanText(value.configFingerprint)
   && cleanText(value.queueFingerprint)
@@ -88,6 +90,7 @@ export const makeClaimSelectionBinding = (savedProgress, item, builtinPromptFing
     stateDigest: canonicalSha256(state),
     inputFingerprint: item.inputFingerprint,
     assetFingerprint: item.assetFingerprint,
+    assetInputFingerprint: item.assetInputFingerprint,
     builtinPromptFingerprint,
     attemptInputFingerprint: builtinAttempt.inputFingerprint,
     attempts: builtinAttempt.attempts

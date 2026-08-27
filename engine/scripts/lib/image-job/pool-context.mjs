@@ -100,10 +100,16 @@ const stateIsClaimedBySlot = (state, executionId, slot) => (
   && typeof state.workerReceiptNonce === "string"
 );
 
-export const findSlotClaim = ({ progress, executionId, slot }) => {
+export const findSlotClaim = ({ progress, executionId, slot, allowedKeys }) => {
+  if (!(allowedKeys instanceof Set) || [...allowedKeys].some((key) => typeof key !== "string" || !key)) {
+    throw new TypeError("槽位 claim 恢复缺少严格的活动范围");
+  }
   let match = null;
   for (const [key, state] of Object.entries(progress.items)) {
     if (!stateIsClaimedBySlot(state, executionId, slot)) continue;
+    if (!allowedKeys.has(key)) {
+      throw new Error(`槽位 ${slot} 持有当前活动范围外的出图 claim：${key}；禁止普通恢复`);
+    }
     if (match) throw new Error(`槽位 ${slot} 同时持有多个出图 claim`);
     match = { key, state };
   }
@@ -132,21 +138,31 @@ export const configuredConcurrencyFor = (context) => (
 );
 
 export const sheetRoundRobin = ({ context, progress }) => {
-  const sheets = Array.isArray(context.queue.activeScope?.enabledSheets)
-    ? context.queue.activeScope.enabledSheets
-    : context.builtinPromptBatch?.enabledSheets ?? [];
-  if (sheets.length < 2) return { sheets, startSheetIndex: 0 };
+  const itemKeys = Array.isArray(context.queue.activeScope?.itemKeys)
+    ? context.queue.activeScope.itemKeys
+    : [];
+  const sheets = [];
+  for (const key of itemKeys) {
+    const sheetName = context.itemByKey?.get(key)?.sheetName;
+    if (typeof sheetName === "string" && sheetName && !sheets.includes(sheetName)) {
+      sheets.push(sheetName);
+    }
+  }
+  if (sheets.length < 2) return { itemKeys, sheets, startSheetIndex: 0 };
   const saved = progress.builtinSheetRoundRobin;
   const matchesScope = isObject(saved)
-    && saved.version === 1
-    && Array.isArray(saved.enabledSheets)
-    && saved.enabledSheets.length === sheets.length
-    && saved.enabledSheets.every((sheet, index) => sheet === sheets[index])
+    && Object.keys(saved).sort().join("\u0000") === [
+      "version", "itemKeys", "nextSheetIndex"
+    ].sort().join("\u0000")
+    && saved.version === 2
+    && Array.isArray(saved.itemKeys)
+    && saved.itemKeys.length === itemKeys.length
+    && saved.itemKeys.every((key, index) => key === itemKeys[index])
     && Number.isInteger(saved.nextSheetIndex);
   const startSheetIndex = matchesScope
     ? ((saved.nextSheetIndex % sheets.length) + sheets.length) % sheets.length
     : 0;
-  return { sheets, startSheetIndex };
+  return { itemKeys, sheets, startSheetIndex };
 };
 
 export const advanceSheetRoundRobin = ({ progress, rotation, item }) => {
@@ -157,8 +173,8 @@ export const advanceSheetRoundRobin = ({ progress, rotation, item }) => {
   const claimedSheetIndex = rotation.sheets.indexOf(item.sheetName);
   if (claimedSheetIndex < 0) return;
   progress.builtinSheetRoundRobin = {
-    version: 1,
-    enabledSheets: [...rotation.sheets],
+    version: 2,
+    itemKeys: [...rotation.itemKeys],
     nextSheetIndex: (claimedSheetIndex + 1) % rotation.sheets.length,
   };
 };

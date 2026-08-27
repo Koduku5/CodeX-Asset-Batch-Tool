@@ -177,6 +177,7 @@ const main = async () => {
   const {
     queue,
     queueKeys,
+    batchCandidateKeys,
     itemByKey,
     builtinPromptBatch,
     builtinConfigFingerprint,
@@ -219,8 +220,9 @@ const main = async () => {
   const generationQuota = getBuiltinGenerationQuotaState(
     builtinPromptBatch,
     progress.items,
-    queueKeys,
+    batchCandidateKeys,
     builtinPromptBatch?.confirmedAt ?? null,
+    itemByKey,
   );
   const quotaDetails = (claimed = generationQuota.claimed) => ({
     generationLimit: generationQuota.generationLimit,
@@ -342,6 +344,7 @@ const main = async () => {
       key: item.key,
       inputFingerprint: item.inputFingerprint,
       assetFingerprint: item.assetFingerprint,
+      assetInputFingerprint: item.assetInputFingerprint,
       builtinPromptFingerprint,
       outputPath: item.outputPath,
       workerReceiptNonce,
@@ -422,11 +425,10 @@ const main = async () => {
 
     const previousAttempts = builtinAttempt.attempts;
     const claimedAt = new Date().toISOString();
-    const alreadyClaimedThisSession = generationQuota.claimedKeys.has(item.key);
-    const generationClaimed = generationQuota.claimed + (alreadyClaimedThisSession ? 0 : 1);
     // The lock already carries claim_pending for the pre-marker crash window. This
     // progress marker preserves the uncharged ledger; generating is the sole commit
-    // point that increments attempts and consumes this session's quota.
+    // point that increments attempts. A claim only reserves concurrent admission;
+    // the public quota remains a proven-success count until terminal commit.
     progress.version = 3;
     progress.routingFingerprint = queue.routingFingerprint;
     progress.items[item.key] = {
@@ -436,6 +438,7 @@ const main = async () => {
       backend: "builtin",
       inputFingerprint: item.inputFingerprint,
       assetFingerprint: item.assetFingerprint,
+      assetInputFingerprint: item.assetInputFingerprint,
       builtinPromptFingerprint,
       configFingerprint: builtinConfigFingerprint,
       queueFingerprint: queue.routingFingerprint,
@@ -461,6 +464,7 @@ const main = async () => {
       updatedAt: claimedAt,
       inputFingerprint: item.inputFingerprint,
       assetFingerprint: item.assetFingerprint,
+      assetInputFingerprint: item.assetInputFingerprint,
       builtinPromptFingerprint,
       builtinGenerationSession: generationQuota.generationSession,
       outputBaseline,
@@ -482,7 +486,7 @@ const main = async () => {
           failedAfterRetry: blocked,
           notSelected,
           unconfigured,
-          ...quotaDetails(generationClaimed),
+          ...quotaDetails(),
           requestedKey: onlyKey || undefined,
           job: makeJob(item, progress.items[item.key], {
             claimed: true,

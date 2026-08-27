@@ -1,6 +1,8 @@
 import { getBuiltinGenerationQuotaState } from '../../../engine/scripts/lib/pipeline_runtime.mjs';
+import { imageQueueScopeIsValid } from '../../../engine/scripts/lib/image_queue_item_builder.mjs';
 
 const isObject = (value) => value && typeof value === 'object' && !Array.isArray(value);
+const SHA256_PATTERN = /^[a-f0-9]{64}$/u;
 const cleanText = (value, maxLength = 160) => typeof value === 'string'
   ? value.replace(/[\r\n\t]+/g, ' ').trim().slice(0, maxLength) : '';
 const safeTime = (value) => Number.isFinite(value) && value > 0 ? new Date(value).toISOString() : null;
@@ -29,13 +31,36 @@ const itemTask = (item, key, backend, startedAt) => {
   };
 };
 
-export const taskFromImageLock = (lock, queue) => {
+export const taskFromImageLock = (lock, queue, warnings = []) => {
   if (!validLockBase(lock) || !['image_generation', 'image_generation_batch'].includes(lock.kind)) return null;
-  const key = cleanText(lock.key, 128);
-  const item = Array.isArray(queue?.items) ? queue.items.find((candidate) => cleanText(candidate?.key, 128) === key) : null;
+  const key = cleanText(lock.key, 200);
   const backend = lock.kind === 'image_generation' ? 'builtin' : 'api';
+  if (backend === 'builtin' && queue?.version === 5) {
+    const batch = queue.builtinPromptBatch;
+    if (!imageQueueScopeIsValid(queue.activeScope, {
+      expectedVersion: 2,
+      batchConfirmedAt: batch?.confirmedAt,
+      items: queue.items,
+      enabledSheets: batch?.enabledSheets
+    })) {
+      if (Array.isArray(warnings)) warnings.push('BATCH_BLOCKED_IMAGE_LOCK_SCOPE_INVALID:main');
+      return null;
+    }
+    if (!queue.activeScope.itemKeys.includes(key)) {
+      if (Array.isArray(warnings)) warnings.push('BATCH_BLOCKED_IMAGE_LOCK_OUTSIDE_ACTIVE_SCOPE:main');
+      return null;
+    }
+  }
+  const item = Array.isArray(queue?.items) ? queue.items.find((candidate) => cleanText(candidate?.key, 200) === key) : null;
   return itemTask(item, key, backend, lock.createdAt || lock.updatedAt);
 };
+
+const completedStateMatchesItem = (state, item) => Boolean(
+  SHA256_PATTERN.test(item?.assetFingerprint ?? '')
+  && SHA256_PATTERN.test(item?.assetInputFingerprint ?? '')
+  && state?.assetFingerprint === item.assetFingerprint
+  && state?.assetInputFingerprint === item.assetInputFingerprint
+);
 
 export const statusCounts = (queue, progress, kind, warnings) => {
   if (!isObject(queue) || !Array.isArray(queue.items) || !isObject(progress) || !isObject(progress.items)) {
@@ -44,34 +69,60 @@ export const statusCounts = (queue, progress, kind, warnings) => {
   }
   let reportItems = queue.items;
   let quotaPending = null;
+  let scopeInvalid = false;
   if (kind === 'main'
-    && queue.version === 5
-    && Array.isArray(queue.activeScope?.itemKeys)
+    && [4, 5].includes(queue.version)
     && isObject(queue.builtinPromptBatch)) {
-    const itemByKey = new Map(queue.items.map((item) => [cleanText(item?.key, 128), item]));
-    const activeScopeKeys = new Set(queue.activeScope.itemKeys.map((key) => cleanText(key, 128)));
-    if (activeScopeKeys.size !== queue.activeScope.itemKeys.length
-      || [...activeScopeKeys].some((key) => !key || !itemByKey.has(key))) {
+    const itemByKey = new Map(queue.items.map((item) => [cleanText(item?.key, 200), item]));
+    const scope = queue.version === 5 ? queue.activeScope : queue.preparationScope;
+    if (!imageQueueScopeIsValid(scope, {
+      expectedVersion: queue.version === 5 ? 2 : 1,
+      batchConfirmedAt: queue.builtinPromptBatch.confirmedAt,
+      items: queue.items,
+      enabledSheets: queue.builtinPromptBatch.enabledSheets,
+    })) {
       warnings.push(`BATCH_SCOPE_INVALID:${kind}`);
+      reportItems = [];
+      scopeInvalid = true;
     } else {
-      const quota = getBuiltinGenerationQuotaState(
-        queue.builtinPromptBatch,
-        progress.items,
-        activeScopeKeys
-      );
-      if (quota.generationLimit === 0) {
+      const activeScopeKeys = new Set(scope.itemKeys);
+      const batchKeys = new Set(queue.items
+        .filter((item) => queue.builtinPromptBatch.enabledSheets.includes(item?.sheetName))
+        .map((item) => item?.key));
+      if (queue.version === 4) {
         reportItems = [...activeScopeKeys].map((key) => itemByKey.get(key));
       } else {
-        reportItems = [...quota.claimedKeys].map((key) => itemByKey.get(key)).filter(Boolean);
-        quotaPending = Math.max(
-          0,
-          Math.min(quota.generationLimit, activeScopeKeys.size) - reportItems.length
+        const quota = getBuiltinGenerationQuotaState(
+          queue.builtinPromptBatch,
+          progress.items,
+          batchKeys,
+          null,
+          itemByKey
         );
+        if (quota.generationLimit === 0) {
+          reportItems = [...activeScopeKeys].map((key) => itemByKey.get(key));
+        } else {
+          const settledOrRetryingInWindow = [...activeScopeKeys].filter((key) => {
+            const state = progress.items[key];
+            return isObject(state)
+              && state.backend === 'builtin'
+              && cleanText(state.builtinGenerationSession, 80) === queue.builtinPromptBatch.confirmedAt
+              && (state.transition !== undefined || state.status !== undefined);
+          });
+          const reportKeys = new Set([...quota.claimedKeys, ...settledOrRetryingInWindow]);
+          reportItems = [...reportKeys].map((key) => itemByKey.get(key)).filter(Boolean);
+          const availableInWindow = [...activeScopeKeys]
+            .filter((key) => !reportKeys.has(key)).length;
+          quotaPending = Math.max(
+            0,
+            Math.min(quota.generationLimit - reportItems.length, availableInWindow)
+          );
+        }
       }
     }
   }
   const total = quotaPending === null ? reportItems.length : reportItems.length + quotaPending;
-  const counts = { known: true, total, completed: 0, active: 0, retryable: 0, failed: 0, pending: quotaPending ?? 0, finished: 0 };
+  const counts = { known: !scopeInvalid, total, completed: 0, active: 0, retryable: 0, failed: 0, pending: quotaPending ?? 0, finished: 0 };
   const active = [];
   const backendCounts = {};
   for (const item of reportItems) {
@@ -82,7 +133,11 @@ export const statusCounts = (queue, progress, kind, warnings) => {
       ? 'generating' : cleanText(state?.status, 32).toLowerCase();
     const backend = cleanText(state?.backend, 32) || (kind === 'directory-redraw' ? 'api' : 'unknown');
     backendCounts[backend] = (backendCounts[backend] || 0) + 1;
-    if (status === 'completed') counts.completed += 1;
+    if (status === 'completed' && completedStateMatchesItem(state, item)) counts.completed += 1;
+    else if (status === 'completed') {
+      counts.pending += 1;
+      warnings.push(`BATCH_COMPLETED_IDENTITY_UNPROVEN:${kind}:${key}`);
+    }
     else if (status === 'failed' && state?.terminal === true) counts.failed += 1;
     else if (status === 'failed') counts.retryable += 1;
     else if (status === 'generating') {

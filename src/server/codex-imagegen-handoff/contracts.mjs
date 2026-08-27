@@ -1,6 +1,7 @@
 import { isAbsolute, posix, win32 } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
+import { imageQueueScopeIsValid } from '../../../engine/scripts/lib/image_queue_item_builder.mjs';
 import { MAX_IMAGE_ATTEMPTS, matchesAssetId } from '../../../engine/scripts/lib/pipeline_runtime.mjs';
 import { makeImagegenOrchestratorHandoffText } from '../imagegen-orchestrator-ticket.mjs';
 
@@ -25,6 +26,7 @@ const PROGRESS_STATUSES = new Set(['generating', 'completed', 'failed']);
 const PROGRESS_BACKENDS = new Set(['builtin', 'api']);
 const TRANSITIONS = new Set(['claim_pending', 'pause_pending']);
 const SHA256_PATTERN = /^[a-f0-9]{64}$/u;
+const RUN_ID_PATTERN = /^builtin-run-[a-f0-9]{32}$/u;
 
 const validExternalAssetRegistrationRecord = (registration) => isObject(registration)
   && registration.version === 1
@@ -142,6 +144,7 @@ export const validateQueue = (queue) => {
       || item.prompt.length > MAX_TEXT_FIELD
       || !isSafeRelativePath(item.outputPath, { prefix: '输出/资产图' })
       || !SHA256_PATTERN.test(cleanText(item.assetFingerprint))
+      || !SHA256_PATTERN.test(cleanText(item.assetInputFingerprint))
       || !SHA256_PATTERN.test(cleanText(item.inputFingerprint))
       || keys.has(item.key)
     ) {
@@ -150,57 +153,71 @@ export const validateQueue = (queue) => {
     keys.add(item.key);
     itemsByKey.set(item.key, item);
   }
-  if (queue.version === QUEUE_VERSION) {
-    const scope = queue.activeScope;
-    if (
-      !exactKeys(scope, ['version', 'enabledSheets', 'itemKeys'])
-      || scope.version !== 1
-      || !Array.isArray(scope.enabledSheets)
-      || !scope.enabledSheets.length
-      || new Set(scope.enabledSheets).size !== scope.enabledSheets.length
-      || scope.enabledSheets.some((sheet) => !SHEET_SET.has(sheet))
-      || !isDeepStrictEqual(scope.enabledSheets, SHEET_ORDER.filter((sheet) => scope.enabledSheets.includes(sheet)))
-      || !Array.isArray(scope.itemKeys)
-      || new Set(scope.itemKeys).size !== scope.itemKeys.length
-      || scope.itemKeys.some((key) => !keys.has(key))
-      || scope.itemKeys.some((key) => !scope.enabledSheets.includes(itemsByKey.get(key).sheetName))
-      || !isDeepStrictEqual(
-        scope.itemKeys,
-        queue.items.filter((item) => scope.enabledSheets.includes(item.sheetName)).map((item) => item.key)
-      )
-    ) {
+  const scopedQueue = operation === 'generate' && isObject(queue.builtinPromptBatch);
+  if (scopedQueue) {
+    const scope = queue.version === QUEUE_VERSION ? queue.activeScope : queue.preparationScope;
+    const expectedVersion = queue.version === QUEUE_VERSION ? 2 : 1;
+    const candidateSnapshot = queue.candidateSnapshot;
+    if ((queue.version === QUEUE_VERSION && Object.hasOwn(queue, 'preparationScope'))
+      || (queue.version === 4 && Object.hasOwn(queue, 'activeScope'))
+      || !exactKeys(candidateSnapshot, [
+        'version', 'runId', 'batchFingerprint', 'candidateFingerprint'
+      ])
+      || candidateSnapshot.version !== 1
+      || !RUN_ID_PATTERN.test(candidateSnapshot.runId)
+      || !SHA256_PATTERN.test(cleanText(candidateSnapshot.batchFingerprint))
+      || candidateSnapshot.candidateFingerprint !== scope?.candidateFingerprint
+      || !imageQueueScopeIsValid(scope, {
+        expectedVersion,
+        batchConfirmedAt: queue.builtinPromptBatch.confirmedAt,
+        items: queue.items,
+        enabledSheets: queue.builtinPromptBatch.enabledSheets,
+      })) {
       fail('STATE_INVALID', '出图队列当前批次作用域无效');
     }
     const scopeKeys = new Set(scope.itemKeys);
-    for (const item of queue.items) {
-      if (!scopeKeys.has(item.key)) continue;
-      const request = item.builtinRequest;
-      if (
-        !exactKeys(request, ['version', 'prompt', 'promptFingerprint', 'referenceSnapshots'])
-        || request.version !== 1
-        || typeof request.prompt !== 'string'
-        || !request.prompt
-        || request.prompt.length > MAX_TEXT_FIELD
-        || !SHA256_PATTERN.test(cleanText(request.promptFingerprint))
-        || !Array.isArray(request.referenceSnapshots)
-        || request.referenceSnapshots.length > 16
-      ) {
-        fail('STATE_INVALID', '出图队列缺少已定稿的 ImageGen 请求');
+    const batchCandidateKeys = new Set(queue.items
+      .filter((item) => queue.builtinPromptBatch.enabledSheets.includes(item.sheetName))
+      .map((item) => item.key));
+    if (queue.version === QUEUE_VERSION) {
+      for (const item of queue.items) {
+        if (!scopeKeys.has(item.key)) continue;
+        const request = item.builtinRequest;
+        if (
+          !exactKeys(request, ['version', 'prompt', 'promptFingerprint', 'referenceSnapshots'])
+          || request.version !== 1
+          || typeof request.prompt !== 'string'
+          || !request.prompt
+          || request.prompt.length > MAX_TEXT_FIELD
+          || !SHA256_PATTERN.test(cleanText(request.promptFingerprint))
+          || !Array.isArray(request.referenceSnapshots)
+          || request.referenceSnapshots.length > 16
+        ) {
+          fail('STATE_INVALID', '出图队列缺少已定稿的 ImageGen 请求');
+        }
       }
     }
+    const enabledSheets = new Set(SHEET_ORDER.filter((sheet) => (
+      scope.itemKeys.some((key) => itemsByKey.get(key).sheetName === sheet)
+    )));
     return Object.freeze({
       version: queue.version,
       operation,
       keys,
+      batchCandidateKeys,
       scopedKeys: scopeKeys,
-      enabledSheets: new Set(scope.enabledSheets),
+      enabledSheets,
       itemsByKey
     });
+  }
+  if (Object.hasOwn(queue, 'preparationScope') || Object.hasOwn(queue, 'activeScope')) {
+    fail('STATE_INVALID', '未绑定内置提示词批次的队列不能携带出图作用域');
   }
   return Object.freeze({
     version: queue.version,
     operation,
     keys,
+    batchCandidateKeys: new Set(),
     scopedKeys: new Set(),
     enabledSheets: new Set(),
     itemsByKey
@@ -335,9 +352,7 @@ export const validateProgress = (progress, queue, queueInfo) => {
     if (!queueInfo.keys.has(key)) fail('STATE_INVALID', '出图进度包含当前队列之外的资产项');
   }
   const counts = emptyCounts();
-  const scopedItems = queueInfo.version === QUEUE_VERSION
-    ? queue.items.filter((item) => queueInfo.scopedKeys.has(item.key))
-    : queue.items.filter((item) => queue.builtinPromptBatch?.enabledSheets?.includes(item.sheetName));
+  const scopedItems = queue.items.filter((item) => queueInfo.scopedKeys.has(item.key));
   counts.total = scopedItems.length;
   counts.selected = scopedItems.length;
   const activeBackends = new Set();
@@ -369,7 +384,13 @@ export const validateProgress = (progress, queue, queueInfo) => {
     if (!PROGRESS_STATUSES.has(state.status) || !PROGRESS_BACKENDS.has(state.backend)) {
       fail('STATE_INVALID', '出图进度资产状态无效');
     }
-    if (state.status === 'completed') counts.completed += 1;
+    if (state.status === 'completed') {
+      if (state.assetFingerprint !== item.assetFingerprint
+        || state.assetInputFingerprint !== item.assetInputFingerprint) {
+        fail('STATE_INVALID', '已完成出图状态缺少当前资产输入身份');
+      }
+      counts.completed += 1;
+    }
     else if (state.status === 'failed') {
       if (state.backend === 'builtin' && !builtinFailureIsTerminal(state)) counts.pending += 1;
       else counts.failed += 1;
@@ -398,8 +419,8 @@ export const validateLock = (lock, queueInfo = null) => {
   ) {
     fail('STATE_INVALID', '流水线锁结构无效');
   }
-  if (lock.kind === 'image_generation' && queueInfo && !queueInfo.keys.has(lock.key)) {
-    fail('STATE_INVALID', '内置出图锁无法绑定到当前队列');
+  if (lock.kind === 'image_generation' && queueInfo && !queueInfo.scopedKeys.has(lock.key)) {
+    fail('STATE_INVALID', '内置出图锁无法绑定到当前活动窗口');
   }
   return lock;
 };
@@ -455,12 +476,48 @@ export const quotaSummary = (batch, progress, queueInfo, generationSession = nul
   const session = generationSession === null
     ? batch.presetFields.confirmedAt
     : cleanText(generationSession);
-  const claimed = Object.entries(progress.items).filter(([key, state]) => (
-    ((queueInfo.scopedKeys?.size ? queueInfo.scopedKeys : queueInfo.keys).has(key))
-    && isObject(state)
-    && state.backend === 'builtin'
-    && cleanText(state.builtinGenerationSession) === session
-  )).length;
+  // A finite batch is a success quota.  A claim, retry, failure or protected
+  // recovery does not consume it; only a completed state bound to this stable
+  // batch session is authoritative enough to count.
+  let claimed = 0;
+  for (const [key, state] of Object.entries(progress.items)) {
+    if (!queueInfo.batchCandidateKeys.has(key)
+      || !isObject(state)
+      || state.backend !== 'builtin'
+      || cleanText(state.builtinGenerationSession) !== session) continue;
+    const item = queueInfo.itemsByKey?.get(key);
+    const transition = state.transition;
+    if (state.integrityState !== undefined
+      && !['clear', 'integrity_blocked'].includes(state.integrityState)) {
+      fail('STATE_INVALID', `当前内置出图批次包含无法证明结果的完整性状态：${key}`);
+    }
+    if (transition !== undefined && !TRANSITIONS.has(transition)) {
+      fail('STATE_INVALID', `当前内置出图批次包含无法证明结果的过渡状态：${key}`);
+    }
+    if (transition !== undefined && state.status !== undefined) {
+      fail('STATE_INVALID', `当前内置出图批次包含冲突的状态与过渡标记：${key}`);
+    }
+    if (state.integrityState === 'integrity_blocked') {
+      if (transition !== undefined) {
+        fail('STATE_INVALID', `当前内置出图批次包含冲突的完整性与过渡状态：${key}`);
+      }
+      continue;
+    }
+    if (state.status === 'completed') {
+      if (!item
+        || state.inputFingerprint !== item.inputFingerprint
+        || state.assetFingerprint !== item.assetFingerprint
+        || state.assetInputFingerprint !== item.assetInputFingerprint) {
+        fail('STATE_INVALID', `当前内置出图批次的完成身份无法证明：${key}`);
+      }
+      claimed += 1;
+      continue;
+    }
+    if (state.status === 'generating'
+      || ['failed', 'blocked', 'integrity_blocked', 'quarantined', 'isolated', 'cancelled'].includes(state.status)
+      || transition !== undefined) continue;
+    fail('STATE_INVALID', `当前内置出图批次包含无法证明结果的旧状态：${key}`);
+  }
   const limit = batch.presetFields.generationLimit;
   return { limit, claimed, remaining: limit === 0 ? null : Math.max(0, limit - claimed) };
 };
@@ -508,9 +565,11 @@ export const generationBatchCounts = (batch, progress, queue, queueInfo, counts)
 export const generationBatchStatus = (batch, progress, queue, queueInfo, queueCounts) => {
   const quota = quotaSummary(batch, progress, queueInfo);
   const counts = generationBatchCounts(batch, progress, queue, queueInfo, queueCounts);
-  const reasonCode = quota.limit !== 0 && quota.remaining === 0 && counts.pending === 0
+  const windowSettled = counts.pending === 0 && counts.active === 0;
+  const canExpand = queue.activeScope?.hasMore === true;
+  const reasonCode = quota.limit !== 0 && quota.remaining === 0 && windowSettled
     ? 'GENERATION_LIMIT_REACHED'
-    : queueCounts.pending === 0 ? 'QUEUE_TERMINAL' : null;
+    : windowSettled && !canExpand ? 'QUEUE_TERMINAL' : null;
   return Object.freeze({ quota, counts, reasonCode });
 };
 

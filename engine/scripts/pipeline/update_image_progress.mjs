@@ -2,7 +2,6 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import {
   MAX_IMAGE_ATTEMPTS,
-  assertConditionMatchingQueueCurrent,
   assertSafeOutputPath,
   attemptEntryFor,
   builtinPromptBatchMatchesCatalog,
@@ -24,6 +23,8 @@ import {
   validateBuiltinPromptDefinition,
   writeJsonAtomic,
 } from "../lib/pipeline_runtime.mjs";
+import { imageQueueScopeIsValid } from "../lib/image_queue_item_builder.mjs";
+import { assertScopedConditionMatchingCurrent } from "../lib/image-job/queue-context.mjs";
 import {
   removeFailedGenerationOutput,
   writeGenerationGalleryReceipt,
@@ -103,9 +104,29 @@ if (matches.length !== 1) {
   throw new Error(matches.length ? `出图队列存在重复 key：${key}` : `任务不在当前出图队列：${key}`);
 }
 const item = matches[0];
+const builtinPromptBatch = queue.builtinPromptBatch;
+if (
+  queue.version !== 5
+  || !validateBuiltinPromptBatch(builtinPromptBatch)
+  || !imageQueueScopeIsValid(queue.activeScope, {
+    expectedVersion: 2,
+    batchConfirmedAt: builtinPromptBatch.confirmedAt,
+    items: queue.items,
+    enabledSheets: builtinPromptBatch.enabledSheets,
+  })
+) {
+  throw new Error("当前出图队列活动窗口无效，请重新准备所选类别");
+}
+const activeScopeKeys = new Set(queue.activeScope.itemKeys);
+if (!activeScopeKeys.has(key)) {
+  throw new Error(`任务不在当前内置出图活动窗口：${key}`);
+}
 if (!cleanText(item.inputFingerprint)) throw new Error(`任务缺少输入指纹：${key}`);
 if (!cleanText(item.assetFingerprint) || item.assetFingerprint !== makeAssetFingerprint(item)) {
   throw new Error(`任务缺少有效的内置资产指纹：${key}`);
+}
+if (!/^[a-f0-9]{64}$/u.test(cleanText(item.assetInputFingerprint))) {
+  throw new Error(`任务缺少有效的内置资产输入指纹：${key}`);
 }
 const progress = await readJsonFile(progressPath, {
   fallback: { version: 3, items: {} },
@@ -130,7 +151,8 @@ if (
 const previous =
   isObject(savedPrevious) &&
   savedPrevious.inputFingerprint === item.inputFingerprint &&
-  savedPrevious.assetFingerprint === item.assetFingerprint
+  savedPrevious.assetFingerprint === item.assetFingerprint &&
+  savedPrevious.assetInputFingerprint === item.assetInputFingerprint
     ? savedPrevious
     : {};
 if (previous.status !== "generating" || previous.backend !== "builtin"
@@ -139,14 +161,13 @@ if (previous.status !== "generating" || previous.backend !== "builtin"
 }
 let builtinPromptFingerprint = previous.builtinPromptFingerprint;
 if (status === "completed") {
-  assertConditionMatchingQueueCurrent(queue);
+  assertScopedConditionMatchingCurrent(queue, activeScopeKeys);
   const builtinDefinitionRaw = await fs.readFile(builtinDefinitionPath, "utf8");
   const builtinDefinition = parseJsonText(builtinDefinitionRaw, "内置 image_gen 固定字段");
   if (!validateBuiltinPromptDefinition(builtinDefinition)) throw new Error("内置 image_gen 固定字段结构无效");
-  if (!validateBuiltinPromptBatch(queue.builtinPromptBatch)) throw new Error("当前队列缺少已确认的内置 image_gen 提示词配置");
-  if (!builtinPromptBatchMatchesCatalog(queue.builtinPromptBatch)) throw new Error("内置 image_gen 当前活动风格路由已变化，请重新确认本批次配置");
-  if (!builtinSheetIsEnabled(queue.builtinPromptBatch, item)) throw new Error(`任务所属类型未在本批次勾选：${item.sheetName}`);
-  const promptSpec = makeBuiltinPromptSpec(builtinDefinition, queue.builtinPromptBatch, item);
+  if (!builtinPromptBatchMatchesCatalog(builtinPromptBatch)) throw new Error("内置 image_gen 当前活动风格路由已变化，请重新确认本批次配置");
+  if (!builtinSheetIsEnabled(builtinPromptBatch, item)) throw new Error(`任务所属类型未在本批次勾选：${item.sheetName}`);
+  const promptSpec = makeBuiltinPromptSpec(builtinDefinition, builtinPromptBatch, item);
   if (promptSpec.status !== "configured") {
     throw new Error(`任务提示词路由尚未配置：${promptSpec.styleId}/${item.sheetName}：${promptSpec.message || promptSpec.status}`);
   }
@@ -180,6 +201,7 @@ const lock = await requirePipelineLock(lockPath, {
   key: item.key,
   inputFingerprint: item.inputFingerprint,
   assetFingerprint: item.assetFingerprint,
+  assetInputFingerprint: item.assetInputFingerprint,
   builtinPromptFingerprint,
 });
 if (!cleanText(lock.token)) {
@@ -259,6 +281,7 @@ if (status === "completed") {
     updatedAt,
     inputFingerprint: item.inputFingerprint,
     assetFingerprint: item.assetFingerprint,
+    assetInputFingerprint: item.assetInputFingerprint,
     builtinPromptFingerprint,
     ...(cleanText(previous.builtinGenerationSession)
       ? { builtinGenerationSession: cleanText(previous.builtinGenerationSession) }
@@ -307,6 +330,7 @@ if (status === "completed") {
     updatedAt,
     inputFingerprint: item.inputFingerprint,
     assetFingerprint: item.assetFingerprint,
+    assetInputFingerprint: item.assetInputFingerprint,
     builtinPromptFingerprint,
     ...(cleanText(previous.builtinGenerationSession)
       ? { builtinGenerationSession: cleanText(previous.builtinGenerationSession) }

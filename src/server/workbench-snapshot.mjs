@@ -299,7 +299,7 @@ export function createWorkbenchSnapshotReader(root, {
       mainBatch = idleBatchForPendingExternalRegistration();
     }
     const redrawBatch = statusCounts(redrawQueue, redrawProgress, 'directory-redraw', warnings);
-    const imageLockTask = taskFromImageLock(lockResult.value, mainQueue);
+    const imageLockTask = taskFromImageLock(lockResult.value, mainQueue, warnings);
     if (!externalRegistrationPendingBuild && imageLockTask && mainBatch.mode !== 'active' && redrawBatch.mode !== 'active') {
       mainBatch = { ...mainBatch, mode: 'active', backend: imageLockTask.backend, activeTask: imageLockTask };
     }

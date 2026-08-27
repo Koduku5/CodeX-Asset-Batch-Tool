@@ -78,6 +78,70 @@ const makeWorkerJob = ({ context, item, state }) => {
   };
 };
 
+const assertClaimItemIdentity = (item, state, message) => {
+  if (
+    state?.assetFingerprint !== item?.assetFingerprint
+    || state?.assetInputFingerprint !== item?.assetInputFingerprint
+  ) {
+    throw new Error(message);
+  }
+};
+
+const findCompletedSlotClaim = ({
+  progress,
+  executionId,
+  slot,
+  allowedKeys,
+  expectedClaimId = "",
+}) => {
+  if (!(allowedKeys instanceof Set)) {
+    throw new TypeError("已完成 claim 恢复缺少严格的活动范围");
+  }
+  const matches = [];
+  for (const [key, state] of Object.entries(progress.items)) {
+    if (
+      state?.status !== "completed"
+      || state.workerExecutionId !== executionId
+      || state.workerSlot !== slot
+      || (expectedClaimId && state.workerReceiptNonce !== expectedClaimId)
+    ) {
+      continue;
+    }
+    if (!allowedKeys.has(key)) {
+      throw new Error(`槽位 ${slot} 的已完成 claim 位于当前活动范围外：${key}；禁止普通恢复`);
+    }
+    matches.push([key, state]);
+  }
+  if (expectedClaimId && matches.length > 1) {
+    throw new Error(`槽位 ${slot} 存在多个相同回执的已完成 claim`);
+  }
+  return matches
+    .sort((left, right) => String(right[1].updatedAt).localeCompare(String(left[1].updatedAt)))[0]
+    ?? null;
+};
+
+const progressWithOnlyProvenCompletedImages = (context, progress) => {
+  let nextItems = null;
+  for (const key of context.activeScopeKeys) {
+    const state = progress.items[key];
+    if (state?.status !== "completed") continue;
+    const item = context.itemByKey.get(key);
+    if (
+      item
+      && state.assetFingerprint === item.assetFingerprint
+      && state.assetInputFingerprint === item.assetInputFingerprint
+    ) {
+      continue;
+    }
+    nextItems ??= { ...progress.items };
+    nextItems[key] = {
+      ...(state?.attemptLedger ? { attemptLedger: state.attemptLedger } : {}),
+      currentImageIdentityUnproven: true,
+    };
+  }
+  return nextItems ? { ...progress, items: nextItems } : progress;
+};
+
 const claimNext = async ({ root, executionId, slot }, reusableContext = null) => {
   const opened = reusableContext ?? await openContext({ root });
   await assertContextRootUnchanged(opened);
@@ -90,15 +154,22 @@ const claimNext = async ({ root, executionId, slot }, reusableContext = null) =>
     slot,
     operation: async () => {
       const progress = await readProgress(opened.progressPath, opened.context.queue.routingFingerprint);
-      const resumed = findSlotClaim({ progress, executionId, slot });
+      const resumed = findSlotClaim({
+        progress,
+        executionId,
+        slot,
+        allowedKeys: opened.context.activeScopeKeys,
+      });
       if (resumed) {
         const item = opened.context.itemByKey.get(resumed.key);
         if (!item) throw new Error("槽位 claim 不属于当前队列");
+        assertClaimItemIdentity(item, resumed.state, "槽位 claim 的资产输入身份已变化，禁止普通恢复");
         return makeWorkerJob({ context: opened.context, item, state: resumed.state });
       }
       if (progress.paused === true) {
         return { done: true, paused: true, releaseExecution: !hasExecutionClaim({ progress, executionId }) };
       }
+      const eligibleProgress = progressWithOnlyProvenCompletedImages(opened.context, progress);
       const poolState = await reconcileImagegenPoolState(
         opened.poolStatePath,
         configuredConcurrencyFor(opened.context),
@@ -111,9 +182,10 @@ const claimNext = async ({ root, executionId, slot }, reusableContext = null) =>
       if (blocked) return { ...blocked, releaseExecution: !hasExecutionClaim({ progress, executionId }) };
       const quota = getBuiltinGenerationQuotaState(
         opened.context.builtinPromptBatch,
-        progress.items,
-        opened.context.activeScopeKeys,
+        eligibleProgress.items,
+        opened.context.batchCandidateKeys,
         opened.context.builtinPromptBatch?.confirmedAt ?? null,
+        opened.context.itemByKey,
       );
       const rotation = sheetRoundRobin({ context: opened.context, progress });
       const selected = await selectNextImageJob({
@@ -122,7 +194,7 @@ const claimNext = async ({ root, executionId, slot }, reusableContext = null) =>
         builtinPromptBatch: opened.context.builtinPromptBatch,
         builtinPromptSpecByKey: opened.context.builtinPromptSpecByKey,
         builtinPromptFingerprintByKey: opened.context.builtinPromptFingerprintByKey,
-        progress,
+        progress: eligibleProgress,
         generationQuota: quota,
         resolveImageOutput: (relativePath) => resolveImageOutputPath(root, opened.imageOutputRoot, relativePath),
         validPngFile: async (file) => Boolean(await readValidatedPngInfo(file)),
@@ -151,6 +223,7 @@ const claimNext = async ({ root, executionId, slot }, reusableContext = null) =>
         updatedAt: claimedAt,
         inputFingerprint: item.inputFingerprint,
         assetFingerprint: item.assetFingerprint,
+        assetInputFingerprint: item.assetInputFingerprint,
         builtinPromptFingerprint: opened.context.builtinPromptFingerprintByKey.get(item.key),
         builtinGenerationSession: quota.generationSession,
         outputBaseline: baseline,
@@ -185,7 +258,12 @@ const persistGeneratedPath = async ({ root, executionId, slot, claimId: expected
     slot,
     operation: async () => {
       const progress = await readProgress(opened.progressPath, opened.context.queue.routingFingerprint);
-      const claim = findSlotClaim({ progress, executionId, slot });
+      const claim = findSlotClaim({
+        progress,
+        executionId,
+        slot,
+        allowedKeys: opened.context.activeScopeKeys,
+      });
       if (!claim) throw new Error(`槽位 ${slot} 没有可完成的出图 claim`);
       const state = claim.state;
       if (expectedClaimId && state.workerReceiptNonce !== expectedClaimId) {
@@ -200,6 +278,7 @@ const persistGeneratedPath = async ({ root, executionId, slot, claimId: expected
       await writeJsonAtomic(opened.progressPath, progress);
       const item = opened.context.itemByKey.get(claim.key);
       if (!item) throw new Error("当前 claim 不属于出图队列");
+      assertClaimItemIdentity(item, state, "当前 claim 的资产输入身份已变化，禁止完成回写");
       return { ...opened, key: claim.key, item, state: { ...state } };
     },
   });
@@ -254,10 +333,16 @@ const finalize = async ({
       slot,
       operation: async () => {
         const progress = await readProgress(journal.progressPath, journal.context.queue.routingFingerprint);
-        const claim = findSlotClaim({ progress, executionId, slot });
+        const claim = findSlotClaim({
+          progress,
+          executionId,
+          slot,
+          allowedKeys: journal.context.activeScopeKeys,
+        });
         if (!claim || claim.key !== item.key || claim.state.workerReceiptNonce !== state.workerReceiptNonce) {
           throw new Error("完成提交时当前槽位 claim 已变化");
         }
+        assertClaimItemIdentity(item, claim.state, "完成提交时 claim 的资产输入身份已变化");
         await commitPooledGenerationArtifacts({
           root,
           opened: journal,
@@ -300,11 +385,17 @@ const failClaim = async ({ root, executionId, slot, errorCode }) => {
     slot,
     operation: async () => {
       const progress = await readProgress(opened.progressPath, opened.context.queue.routingFingerprint);
-      const claim = findSlotClaim({ progress, executionId, slot });
+      const claim = findSlotClaim({
+        progress,
+        executionId,
+        slot,
+        allowedKeys: opened.context.activeScopeKeys,
+      });
       if (!claim) throw new Error(`槽位 ${slot} 没有可失败的出图 claim`);
       const item = opened.context.itemByKey.get(claim.key);
       if (!item) throw new Error("失败提交 claim 不属于当前队列");
       const state = claim.state;
+      assertClaimItemIdentity(item, state, "失败提交 claim 的资产输入身份已变化");
       const receiptPaths = getImageGenerationReceiptPaths(root, opened.cacheDir, { nonce: state.workerReceiptNonce });
       await writeImageGenerationWorkerReceipt(receiptPaths, {
         version: 1,
@@ -357,14 +448,24 @@ const recoverGenerationClaim = async ({ root, executionId, slot, claimId: expect
     slot,
     operation: async () => {
       const progress = await readProgress(opened.progressPath, opened.context.queue.routingFingerprint);
-      const claim = findSlotClaim({ progress, executionId, slot });
+      const claim = findSlotClaim({
+        progress,
+        executionId,
+        slot,
+        allowedKeys: opened.context.activeScopeKeys,
+      });
       if (claim && expectedClaimId && claim.state.workerReceiptNonce !== expectedClaimId) {
-        const prior = Object.entries(progress.items).find(([, state]) => (
-          state?.status === "completed" && state.workerReceiptNonce === expectedClaimId
-        ));
+        const prior = findCompletedSlotClaim({
+          progress,
+          executionId,
+          slot,
+          allowedKeys: opened.context.activeScopeKeys,
+          expectedClaimId,
+        });
         if (!prior) throw new Error("回写 claim 已变化，拒绝采用迟到的 ImageGen 结果");
         const item = opened.context.itemByKey.get(prior[0]);
         if (!item) throw new Error("已完成 claim 不属于当前队列");
+        assertClaimItemIdentity(item, prior[1], "已完成 claim 的资产输入身份已变化，禁止普通恢复");
         return {
           context: opened,
           recovered: { claimId: expectedClaimId, assetName: item.assetName },
@@ -372,15 +473,17 @@ const recoverGenerationClaim = async ({ root, executionId, slot, claimId: expect
         };
       }
       if (!claim) {
-        const prior = Object.entries(progress.items)
-          .filter(([, state]) => state?.status === "completed"
-            && state.workerExecutionId === executionId
-            && state.workerSlot === slot
-            && (!expectedClaimId || state.workerReceiptNonce === expectedClaimId))
-          .sort((left, right) => String(right[1].updatedAt).localeCompare(String(left[1].updatedAt)))[0];
+        const prior = findCompletedSlotClaim({
+          progress,
+          executionId,
+          slot,
+          allowedKeys: opened.context.activeScopeKeys,
+          expectedClaimId,
+        });
         if (!prior) throw new Error(`槽位 ${slot} 没有可恢复的出图 claim`);
         const item = opened.context.itemByKey.get(prior[0]);
         if (!item) throw new Error("已完成 claim 不属于当前队列");
+        assertClaimItemIdentity(item, prior[1], "已完成 claim 的资产输入身份已变化，禁止普通恢复");
         return {
           context: opened,
           recovered: { claimId: prior[1].workerReceiptNonce, assetName: item.assetName },
@@ -390,6 +493,7 @@ const recoverGenerationClaim = async ({ root, executionId, slot, claimId: expect
       const item = opened.context.itemByKey.get(claim.key);
       if (!item) throw new Error("恢复提交 claim 不属于当前队列");
       const state = claim.state;
+      assertClaimItemIdentity(item, state, "恢复提交 claim 的资产输入身份已变化");
       const receiptPaths = getImageGenerationReceiptPaths(root, opened.cacheDir, {
         nonce: state.workerReceiptNonce,
       });
@@ -432,15 +536,18 @@ export const runImageGenerationWorkerCommand = async (options) => {
     const progress = await readProgress(opened.progressPath, opened.context.queue.routingFingerprint);
     if (activeBuiltinClaimCount(progress) > 0) return { done: false };
     if (progress.paused === true) return { done: true, paused: true };
+    const eligibleProgress = progressWithOnlyProvenCompletedImages(opened.context, progress);
     const quota = getBuiltinGenerationQuotaState(
       opened.context.builtinPromptBatch,
-      progress.items,
-      opened.context.activeScopeKeys,
+      eligibleProgress.items,
+      opened.context.batchCandidateKeys,
       opened.context.builtinPromptBatch?.confirmedAt ?? null,
+      opened.context.itemByKey,
     );
     const pending = [...opened.context.activeScopeKeys].some((key) => {
-      const state = progress.items[key];
+      const state = eligibleProgress.items[key];
       if (state?.status === "generating") return true;
+      if (state?.currentImageIdentityUnproven === true) return !quota.limitReached;
       if (state?.status === "failed" && state.terminal !== true) {
         return quota.claimedKeys.has(key) || !quota.limitReached;
       }

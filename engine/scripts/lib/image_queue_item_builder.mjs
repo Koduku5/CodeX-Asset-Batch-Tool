@@ -14,6 +14,132 @@ import {
 import { composeApiPrompt } from "./image_queue_prompt_builder.mjs";
 import { compileFinalBuiltinPrompt } from "./image-job/final-request.mjs";
 
+const IMAGE_QUEUE_SCOPE_KEYS = Object.freeze([
+  "version",
+  "batchConfirmedAt",
+  "itemKeys",
+  "hasMore",
+  "cursor",
+  "candidateFingerprint",
+]);
+const IMAGE_QUEUE_SCOPE_KEY_PATTERN = /^[^\\/\u0000-\u001f\u007f]{1,200}$/u;
+const SHA256_PATTERN = /^[a-f0-9]{64}$/u;
+const MAX_SCOPE_CANDIDATES = 50_000;
+
+const canonicalTimestamp = (value) => typeof value === "string"
+  && value.length <= 64
+  && Number.isFinite(Date.parse(value))
+  && new Date(value).toISOString() === value;
+
+const sameOrderedValues = (left, right) => left.length === right.length
+  && left.every((value, index) => value === right[index]);
+
+export const imageQueueScopeIsValid = (scope, {
+  expectedVersion,
+  batchConfirmedAt = null,
+  candidateFingerprint = null,
+  items = null,
+  enabledSheets = null,
+} = {}) => {
+  if (
+    !hasExactKeys(scope, IMAGE_QUEUE_SCOPE_KEYS)
+    || ![1, 2].includes(expectedVersion)
+    || scope.version !== expectedVersion
+    || !canonicalTimestamp(scope.batchConfirmedAt)
+    || (batchConfirmedAt !== null && scope.batchConfirmedAt !== batchConfirmedAt)
+    || !Array.isArray(scope.itemKeys)
+    || scope.itemKeys.length > MAX_SCOPE_CANDIDATES
+    || typeof scope.hasMore !== "boolean"
+    || !Number.isSafeInteger(scope.cursor)
+    || scope.cursor < 0
+    || !SHA256_PATTERN.test(scope.candidateFingerprint)
+    || (candidateFingerprint !== null && scope.candidateFingerprint !== candidateFingerprint)
+  ) {
+    return false;
+  }
+  const scopeKeys = new Set();
+  for (const key of scope.itemKeys) {
+    if (typeof key !== "string" || !IMAGE_QUEUE_SCOPE_KEY_PATTERN.test(key) || scopeKeys.has(key)) {
+      return false;
+    }
+    scopeKeys.add(key);
+  }
+  if (items === null && enabledSheets === null) return true;
+  if (!Array.isArray(items) || !Array.isArray(enabledSheets)) return false;
+  const enabled = new Set(enabledSheets);
+  if (!enabled.size || enabled.size !== enabledSheets.length) return false;
+  const candidates = items.filter((item) => enabled.has(item?.sheetName));
+  if (candidates.length > MAX_SCOPE_CANDIDATES || scope.cursor > candidates.length) return false;
+  const candidateKeys = new Set();
+  for (const item of candidates) {
+    if (typeof item?.key !== "string" || candidateKeys.has(item.key)) return false;
+    candidateKeys.add(item.key);
+  }
+  const consumedCandidateKeys = new Set(
+    candidates.slice(0, scope.cursor).map((item) => item.key),
+  );
+  if ([...scopeKeys].some((key) => !consumedCandidateKeys.has(key))) return false;
+  return sameOrderedValues(
+    scope.itemKeys,
+    candidates.filter((item) => scopeKeys.has(item.key)).map((item) => item.key),
+  );
+};
+
+export const makeImageQueueScopeCandidates = ({ items, progressItems, enabledSheets }) => {
+  if (!Array.isArray(items) || !progressItems || typeof progressItems !== "object"
+    || Array.isArray(progressItems) || !Array.isArray(enabledSheets)) {
+    throw new TypeError("出图候选快照输入无效");
+  }
+  const enabled = new Set(enabledSheets);
+  if (!enabled.size || enabled.size !== enabledSheets.length) {
+    throw new TypeError("出图候选快照的已启用类别无效");
+  }
+  const candidates = items.filter((item) => enabled.has(item?.sheetName));
+  if (candidates.length > MAX_SCOPE_CANDIDATES) {
+    throw new TypeError("出图候选快照超过 50000 项限制");
+  }
+  const keys = new Set();
+  return candidates.map((item) => {
+    if (typeof item?.key !== "string"
+      || !IMAGE_QUEUE_SCOPE_KEY_PATTERN.test(item.key)
+      || keys.has(item.key)
+      || !SHA256_PATTERN.test(item?.assetFingerprint ?? "")
+      || !SHA256_PATTERN.test(item?.assetInputFingerprint ?? "")) {
+      throw new Error(`出图候选身份无效：${item?.key ?? "未知资产"}`);
+    }
+    keys.add(item.key);
+    const state = progressItems[item.key];
+    if (state?.integrityState !== undefined
+      && !["clear", "integrity_blocked"].includes(state.integrityState)) {
+      throw new Error(`出图候选完整性状态无效：${item.key}`);
+    }
+    return Object.freeze({
+      key: item.key,
+      assetFingerprint: item.assetFingerprint,
+      assetInputFingerprint: item.assetInputFingerprint,
+      hasValidCurrentImage: Boolean(
+        state?.status === "completed"
+        && state?.assetFingerprint === item.assetFingerprint
+        && state?.assetInputFingerprint === item.assetInputFingerprint
+      ),
+      integrityState: state?.integrityState === "integrity_blocked"
+        ? "integrity_blocked"
+        : "clear",
+    });
+  });
+};
+
+export const makeImageQueueCandidateFingerprint = (input) => sha256(JSON.stringify({
+  version: 1,
+  candidates: makeImageQueueScopeCandidates(input).map((candidate) => [
+    candidate.key,
+    candidate.assetFingerprint,
+    candidate.assetInputFingerprint,
+    candidate.hasValidCurrentImage,
+    candidate.integrityState,
+  ]),
+}));
+
 
 export async function buildImageQueueItems({
   apiPromptMode,
@@ -28,9 +154,11 @@ export async function buildImageQueueItems({
   resolveRedrawOutputFolder,
   routeFingerprints,
   safeFilePart,
+  scopeItemKeys = null,
   selectedBuiltinBatch,
   skillRoot,
 }) {
+    const scopedKeys = scopeItemKeys === null ? null : new Set(scopeItemKeys);
     const rebuildEpoch = selectedBuiltinBatch?.completionPolicy === "rebuild"
       ? sha256(String(selectedBuiltinBatch.confirmedAt)).slice(0, 16)
       : "";
@@ -126,8 +254,9 @@ export async function buildImageQueueItems({
         const builtinSelected = Boolean(
           selectedBuiltinBatch && builtinSheetIsEnabled(selectedBuiltinBatch, { sheetName }),
         );
+        const inPreparedScope = scopedKeys?.has(queueKey) ?? false;
         let conditionAssignment = null;
-        if (conditionMatching && builtinSelected) {
+        if (conditionMatching && builtinSelected && inPreparedScope) {
           conditionAssignment = conditionMatching.items[queueKey];
           if (
             !(
@@ -160,23 +289,26 @@ export async function buildImageQueueItems({
           productionNotes,
           outputPath: relativeOutputPath,
         });
-        const inputPayload = {
+        const assetInputPayload = {
             sheetName,
             assetId,
             assetName,
             productionNotes,
-            prompt,
             routeFingerprint: routeFingerprints.get(sheetName),
             ...(rebuildEpoch ? { generationEpoch: rebuildEpoch } : {}),
-            ...(conditionAssignment ? { conditionAssignment } : {}),
         };
         if (referenceRedrawMode) {
-          Object.assign(inputPayload, {
+          Object.assign(assetInputPayload, {
             operation: "reference_redraw",
             references,
             referenceSnapshots,
           });
         }
+        const inputPayload = {
+          ...assetInputPayload,
+          prompt,
+          ...(conditionAssignment ? { conditionAssignment } : {}),
+        };
         const item = {
           key: queueKey,
           sheetName,
@@ -187,6 +319,7 @@ export async function buildImageQueueItems({
           prompt,
           outputPath: relativeOutputPath,
           assetFingerprint,
+          assetInputFingerprint: sha256(JSON.stringify(assetInputPayload)),
           ...(conditionAssignment
             ? {
                 selectedConditionModuleIds: [...conditionAssignment.selectedConditionModuleIds],
@@ -200,6 +333,7 @@ export async function buildImageQueueItems({
         }
         const shouldValidateBuiltinPrompt =
           builtinSelected &&
+          inPreparedScope &&
           (!apiPromptMode || conditionAssignment);
         if (shouldValidateBuiltinPrompt) {
           const promptSpec = makeBuiltinPromptSpec(builtinDefinition, selectedBuiltinBatch, item);
@@ -241,7 +375,7 @@ export async function buildImageQueueItems({
     }
     if (conditionMatching) {
       const queueKeys = new Set(items
-        .filter((item) => builtinSheetIsEnabled(selectedBuiltinBatch, item))
+        .filter((item) => scopedKeys?.has(item.key))
         .map((item) => item.key));
       const matchingKeys = Object.keys(conditionMatching.items);
       const extraKeys = matchingKeys.filter((key) => !queueKeys.has(key));
@@ -249,6 +383,16 @@ export async function buildImageQueueItems({
         throw new Error(
           `提示词分支匹配项必须与当前出图队列逐项一致；多余或过期 key：${extraKeys.join(", ") || "存在未定位的遗漏项"}`,
         );
+      }
+    }
+    if (scopedKeys) {
+      const itemByKey = new Map(items.map((item) => [item.key, item]));
+      const invalidScopeKeys = [...scopedKeys].filter((key) => {
+        const item = itemByKey.get(key);
+        return !item || !builtinSheetIsEnabled(selectedBuiltinBatch, item);
+      });
+      if (invalidScopeKeys.length) {
+        throw new Error(`出图范围包含不存在或未启用的资产：${invalidScopeKeys.join(", ")}`);
       }
     }
   

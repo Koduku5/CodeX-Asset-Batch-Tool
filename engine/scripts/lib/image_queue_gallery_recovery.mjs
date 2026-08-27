@@ -167,6 +167,7 @@ const makeRecoveredCompletedState = ({ item, prior, receipt, receiptPath, snapsh
     updatedAt,
     inputFingerprint: item.inputFingerprint,
     assetFingerprint: item.assetFingerprint,
+    assetInputFingerprint: item.assetInputFingerprint,
     builtinPromptFingerprint: item.builtinRequest.promptFingerprint,
     file: {
       sha256: snapshot.sha256,

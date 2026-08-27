@@ -67,11 +67,13 @@ export async function recoverImageJobState({
       cleanText(finalizedState.finalizationToken) === cleanText(activeLock.token) &&
       finalizedState.inputFingerprint === finalizedItem.inputFingerprint &&
       finalizedState.assetFingerprint === finalizedItem.assetFingerprint &&
+      finalizedState.assetInputFingerprint === finalizedItem.assetInputFingerprint &&
       finalizedState.builtinPromptFingerprint === finalizedPromptFingerprint &&
       activeLock.protocolVersion === PIPELINE_LOCK_PROTOCOL_VERSION &&
       activeLock.leaseMode === "durable" &&
       activeLock.inputFingerprint === finalizedItem.inputFingerprint &&
       activeLock.assetFingerprint === finalizedItem.assetFingerprint &&
+      activeLock.assetInputFingerprint === finalizedItem.assetInputFingerprint &&
       activeLock.builtinPromptFingerprint === finalizedPromptFingerprint &&
       lockTransitionFingerprintsMatch(activeLock);
     if (safelyFinalized) {
@@ -105,6 +107,7 @@ export async function recoverImageJobState({
         marker.key === key &&
         marker.inputFingerprint === item.inputFingerprint &&
         marker.assetFingerprint === item.assetFingerprint &&
+        marker.assetInputFingerprint === item.assetInputFingerprint &&
         marker.builtinPromptFingerprint === builtinPromptFingerprintByKey.get(key) &&
         marker.configFingerprint === builtinConfigFingerprint &&
         marker.queueFingerprint === queue.routingFingerprint &&
@@ -123,6 +126,7 @@ export async function recoverImageJobState({
       lock.key === item?.key &&
       lock.inputFingerprint === item?.inputFingerprint &&
       lock.assetFingerprint === item?.assetFingerprint &&
+      lock.assetInputFingerprint === item?.assetInputFingerprint &&
       lock.builtinPromptFingerprint === builtinPromptFingerprint;
     if (!coreMatches) return false;
     return lockTransitionFingerprintsMatch(lock);
@@ -181,6 +185,7 @@ export async function recoverImageJobState({
         key: item.key,
         inputFingerprint: item.inputFingerprint,
         assetFingerprint: item.assetFingerprint,
+        assetInputFingerprint: item.assetInputFingerprint,
         builtinPromptFingerprint: builtinPromptFingerprintByKey.get(item.key),
         transition: "claim_pending",
         recoveryTransitionToken: marker.transitionToken,
@@ -261,6 +266,7 @@ export async function recoverImageJobState({
       state.backend === "builtin" &&
       state.inputFingerprint === item.inputFingerprint &&
       state.assetFingerprint === item.assetFingerprint &&
+      state.assetInputFingerprint === item.assetInputFingerprint &&
       state.builtinPromptFingerprint === builtinPromptFingerprintByKey.get(item.key);
     const recoverableClaimLock = activeLock.transition === "claim_pending";
     const recoverableLegacyBareLock =
@@ -320,6 +326,7 @@ export async function recoverImageJobState({
         prior.status !== "generating" ||
         prior.inputFingerprint !== item.inputFingerprint ||
         prior.assetFingerprint !== item.assetFingerprint ||
+        prior.assetInputFingerprint !== item.assetInputFingerprint ||
         prior.builtinPromptFingerprint !== builtinPromptFingerprint
       ) {
         throw new Error("当前锁与有效队列或 generating 进度不一致，禁止自动恢复或删除锁");

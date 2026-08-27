@@ -30,6 +30,7 @@ export const makeImageGenerationJobResponse = ({
   builtinPromptFingerprint: promptFingerprint,
   outputPath: item.outputPath,
   assetFingerprint: item.assetFingerprint,
+  assetInputFingerprint: item.assetInputFingerprint,
   inputFingerprint: item.inputFingerprint,
   previousStatus: prior.status ?? "pending",
   attempts: Number.isInteger(prior.attempts) ? prior.attempts : 0,

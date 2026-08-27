@@ -69,8 +69,10 @@ export const inspectImageGenerationResume = async ({
     lock?.kind !== "image_generation" ||
     lock?.key !== item.key ||
     !cleanText(lock?.token) ||
+    lock.assetInputFingerprint !== item.assetInputFingerprint ||
     lock.outputPath !== item.outputPath ||
     state?.backend !== "builtin" ||
+    state.assetInputFingerprint !== item.assetInputFingerprint ||
     state?.outputPath !== item.outputPath ||
     !WORKER_RECEIPT_NONCE_PATTERN.test(state?.workerReceiptNonce ?? "") ||
     lock.workerReceiptNonce !== state.workerReceiptNonce

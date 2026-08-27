@@ -73,7 +73,20 @@ const makeReadyImagegenState = () => {
     routingFingerprint: hex('d'),
     routingResourceFingerprints: {},
     eligibilityFingerprint: hex('e'),
-    activeScope: { version: 1, enabledSheets: ['场景'], itemKeys: ['场景:SCENE-0001-EP1'] },
+    candidateSnapshot: {
+      version: 1,
+      runId: `builtin-run-${'5'.repeat(32)}`,
+      batchFingerprint: hex('4'),
+      candidateFingerprint: hex('6')
+    },
+    activeScope: {
+      version: 2,
+      batchConfirmedAt: preset.confirmedAt,
+      itemKeys: ['场景:SCENE-0001-EP1'],
+      hasMore: false,
+      cursor: 1,
+      candidateFingerprint: hex('6')
+    },
     items: [{
       key: '场景:SCENE-0001-EP1',
       sheetName: '场景',
@@ -84,6 +97,7 @@ const makeReadyImagegenState = () => {
       prompt: 'PRIVATE API PROMPT must-not-leak',
       outputPath: '输出/资产图/场景/SCENE-0001-EP1_PRIVATE.png',
       assetFingerprint: hex('f'),
+      assetInputFingerprint: hex('8'),
       inputFingerprint: hex('1'),
       builtinRequest: {
         version: 1,
@@ -230,6 +244,7 @@ const startReadyImagegenDesktopServer = async (context, options = {}) => {
   const storage = screenplayStoragePaths(cacheRoot);
   state.preset = JSON.parse(await readFile(storage.builtinPromptPreset, 'utf8'));
   state.queue.builtinPromptBatch = structuredClone(state.preset);
+  state.queue.activeScope.batchConfirmedAt = state.preset.confirmedAt;
   await Promise.all([
     writeJson(storage.imageQueue, state.queue),
     writeJson(storage.imageProgress, state.progress)

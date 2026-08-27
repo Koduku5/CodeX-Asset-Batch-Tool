@@ -10,9 +10,17 @@ import { fileURLToPath } from 'node:url';
 import {
   canonicalSha256,
   getBuiltinCatalogFingerprint,
+  getConditionModuleRegistryFingerprint,
+  makeBuiltinPromptSpec,
   makeBuiltinRouteFingerprintsBySheet,
+  readValidatedPngInfo,
   sha256,
 } from '../engine/scripts/lib/pipeline_runtime.mjs';
+import { makeGenerationGalleryReceipt } from '../engine/scripts/lib/image-job/gallery-receipt.mjs';
+import { getImageRevisionPaths } from '../engine/scripts/lib/image-revision/paths.mjs';
+import {
+  readFrozenCandidateSnapshot
+} from '../engine/scripts/lib/image_queue_candidate_snapshot.mjs';
 import {
   loadPromptCatalogSync,
   resolvePromptTemplate,
@@ -20,6 +28,10 @@ import {
 import { screenplayStoragePaths } from '../engine/scripts/lib/project-storage-layout.mjs';
 import { fixedValidationInputPaths } from '../engine/scripts/lib/workbook/validation-inputs.mjs';
 import { validateQueue } from '../src/server/codex-imagegen-handoff/contracts.mjs';
+import {
+  makeImageQueueScopeCandidates
+} from '../engine/scripts/lib/image_queue_item_builder.mjs';
+import { selectLazyClassificationScope } from '../src/server/prompt-branch-classification/lazy-scope.mjs';
 
 const run = promisify(execFile);
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -29,6 +41,35 @@ const imageAssets = path.join(root, 'engine', 'assets', '图片生成');
 const sheets = ['角色', '生物', '群演', '场景', '道具'];
 
 const writeJson = (target, value) => writeFile(target, `${JSON.stringify(value, null, 2)}\n`, 'utf8');
+
+test('current-image scope evidence requires both asset identity fingerprints', () => {
+  const item = {
+    key: '角色:CHAR-001-EP1',
+    sheetName: '角色',
+    assetFingerprint: 'a'.repeat(64),
+    assetInputFingerprint: 'b'.repeat(64)
+  };
+  const candidate = (state) => makeImageQueueScopeCandidates({
+    items: [item],
+    progressItems: { [item.key]: state },
+    enabledSheets: ['角色']
+  })[0];
+
+  assert.equal(candidate({
+    status: 'completed',
+    assetFingerprint: item.assetFingerprint,
+    assetInputFingerprint: item.assetInputFingerprint
+  }).hasValidCurrentImage, true);
+  assert.equal(candidate({
+    status: 'completed',
+    assetFingerprint: item.assetFingerprint
+  }).hasValidCurrentImage, false);
+  assert.equal(candidate({
+    status: 'completed',
+    assetFingerprint: item.assetFingerprint,
+    assetInputFingerprint: 'c'.repeat(64)
+  }).hasValidCurrentImage, false);
+});
 
 const makeBuiltinBatch = () => {
   const catalog = loadPromptCatalogSync();
@@ -51,7 +92,7 @@ const makeBuiltinBatch = () => {
     routeFingerprintsBySheet: {},
     confirmedAt: '2026-08-21T00:00:00.000Z',
     styleId: 'anime',
-    generationLimit: 5,
+    generationLimit: 2,
     enabledSheets: ['角色'],
     referencesBySheet,
     referenceModeBySheet,
@@ -123,6 +164,10 @@ test('image queue reads cumulative JSON directly and sorts by first requirement 
         {
           assetId: 'CHAR-001-EP1', assetName: '先出现角色', productionNotes: '第一集角色制作说明',
           firstRequiredEpisode: 1, firstRequiredOrder: 1
+        },
+        {
+          assetId: 'CHAR-003-EP3', assetName: '候补角色', productionNotes: '第三集角色制作说明',
+          firstRequiredEpisode: 3, firstRequiredOrder: 1
         }
       ]),
       writeJson(path.join(records, '生物记录.json'), [
@@ -140,7 +185,8 @@ test('image queue reads cumulative JSON directly and sorts by first requirement 
     const templates = Object.fromEntries(sheets.map((sheet) => [sheet, `${sheet}固定模板`]));
     const queueEnvironment = {
       ...process.env,
-      KA_API_PROMPT_TEMPLATES_B64: Buffer.from(JSON.stringify(templates), 'utf8').toString('base64')
+      KA_API_PROMPT_TEMPLATES_B64: Buffer.from(JSON.stringify(templates), 'utf8').toString('base64'),
+      KA_IMAGE_QUEUE_SCOPE_B64: 'ambient-scope-must-be-ignored-without-the-explicit-flag'
     };
     await run(process.execPath, [queueBuilder, project, '--api-prompts-env'], {
       env: queueEnvironment,
@@ -151,6 +197,7 @@ test('image queue reads cumulative JSON directly and sorts by first requirement 
     assert.deepEqual(queue.items.map((item) => item.key), [
       '角色:CHAR-001-EP1',
       '角色:CHAR-002-EP2',
+      '角色:CHAR-003-EP3',
       '生物:CREATURE-001-EP1'
     ]);
     assert.equal(queue.items[0].productionNotes, '第一集角色制作说明');
@@ -165,19 +212,253 @@ test('image queue reads cumulative JSON directly and sorts by first requirement 
     const storage = screenplayStoragePaths(cache);
     const builtinBatch = makeBuiltinBatch();
     await writeJson(storage.builtinPromptPreset, builtinBatch);
-    await run(process.execPath, [queueBuilder, project, '--api-prompts-env'], {
-      env: queueEnvironment,
+    await assert.rejects(
+      run(process.execPath, [queueBuilder, project, '--api-prompts-env'], {
+        env: queueEnvironment,
+        windowsHide: true
+      }),
+      /必须由批次协调器使用 --scope-env 注入/u
+    );
+    const encodeEnvironmentJson = (value) => Buffer.from(
+      JSON.stringify(value), 'utf8'
+    ).toString('base64');
+    const runId = `builtin-run-${'1'.repeat(32)}`;
+    const freezeRequest = {
+      version: 1,
+      runId,
+      batchConfirmedAt: builtinBatch.confirmedAt,
+      batchFingerprint: canonicalSha256(builtinBatch),
+      completionPolicy: 'incremental',
+      generationLimit: builtinBatch.generationLimit,
+      enabledSheets: builtinBatch.enabledSheets,
+      analysisConcurrency: 3,
+      createdAt: '2026-08-21T00:00:01.000Z'
+    };
+    const queueBeforeDiscovery = await readFile(storage.imageQueue, 'utf8');
+    const progressBeforeDiscovery = await readFile(storage.imageProgress, 'utf8');
+    await run(process.execPath, [queueBuilder, project, '--api-prompts-env', '--freeze-candidates-env'], {
+      env: {
+        ...queueEnvironment,
+        KA_IMAGE_QUEUE_CANDIDATE_SNAPSHOT_B64: encodeEnvironmentJson(freezeRequest)
+      },
+      windowsHide: true
+    });
+    assert.equal(await readFile(storage.imageQueue, 'utf8'), queueBeforeDiscovery);
+    assert.equal(await readFile(storage.imageProgress, 'utf8'), progressBeforeDiscovery);
+    const snapshot = await readFrozenCandidateSnapshot({
+      builtinGenerationRoot: storage.builtinGeneration,
+      runId
+    });
+    assert.equal(snapshot.candidates.length, 3);
+    const scope = selectLazyClassificationScope({
+      scopeVersion: 1,
+      batchConfirmedAt: builtinBatch.confirmedAt,
+      completionPolicy: snapshot.completionPolicy,
+      generationLimit: snapshot.generationLimit,
+      analysisConcurrency: snapshot.analysisConcurrency,
+      cursor: 0,
+      candidates: snapshot.candidates,
+      previousWindow: null
+    });
+    const snapshotReference = (scopeStartCursor) => ({
+      version: 1,
+      runId,
+      batchConfirmedAt: builtinBatch.confirmedAt,
+      batchFingerprint: snapshot.batchFingerprint,
+      candidateFingerprint: snapshot.candidateFingerprint,
+      scopeStartCursor
+    });
+    await run(process.execPath, [queueBuilder, project, '--api-prompts-env', '--scope-env'], {
+      env: {
+        ...queueEnvironment,
+        KA_IMAGE_QUEUE_SCOPE_B64: encodeEnvironmentJson(scope),
+        KA_IMAGE_QUEUE_CANDIDATE_SNAPSHOT_B64: encodeEnvironmentJson(snapshotReference(0))
+      },
       windowsHide: true
     });
     const candidateQueue = JSON.parse(await readFile(storage.imageQueue, 'utf8'));
     assert.equal(candidateQueue.version, 4);
     assert.deepEqual(candidateQueue.builtinPromptBatch, builtinBatch);
     assert.equal(Object.hasOwn(candidateQueue, 'activeScope'), false);
+    assert.deepEqual(candidateQueue.preparationScope, scope);
+    assert.deepEqual(candidateQueue.candidateSnapshot, {
+      version: 1,
+      runId,
+      batchFingerprint: snapshot.batchFingerprint,
+      candidateFingerprint: snapshot.candidateFingerprint
+    });
+    assert.equal(candidateQueue.items.length, 4);
+    assert.equal(candidateQueue.items.filter((item) => item.sheetName === '角色').length, 3);
     assert.equal(candidateQueue.items.some((item) => Object.hasOwn(item, 'builtinRequest')), false);
     assert.equal(validateQueue(candidateQueue).version, 4);
 
+    const dualScopeQueue = structuredClone(candidateQueue);
+    dualScopeQueue.activeScope = { ...scope, version: 2 };
+    await writeJson(storage.imageQueue, dualScopeQueue);
+    await assert.rejects(
+      run(process.execPath, [queueBuilder, project, '--api-prompts-env'], {
+        env: queueEnvironment,
+        windowsHide: true
+      }),
+      /同时包含 preparationScope 与 activeScope/u
+    );
+
+    const wrongStageQueue = structuredClone(candidateQueue);
+    delete wrongStageQueue.preparationScope;
+    wrongStageQueue.activeScope = { ...scope, version: 2 };
+    await writeJson(storage.imageQueue, wrongStageQueue);
+    await assert.rejects(
+      run(process.execPath, [queueBuilder, project, '--api-prompts-env'], {
+        env: queueEnvironment,
+        windowsHide: true
+      }),
+      /旧 v4 出图队列只能包含 preparationScope v1/u
+    );
+
+    await writeJson(storage.imageQueue, candidateQueue);
+
+    const scopedItems = scope.itemKeys.map((key) => (
+      candidateQueue.items.find((item) => item.key === key)
+    ));
+    const builtinDefinition = JSON.parse(await readFile(
+      path.join(assets, '内置imagegen字段.json'),
+      'utf8'
+    ));
+    await writeJson(storage.promptBranchMatches, {
+      version: 2,
+      catalogFingerprint: getBuiltinCatalogFingerprint(),
+      conditionRegistryFingerprint: getConditionModuleRegistryFingerprint(),
+      items: Object.fromEntries(scopedItems.map((scopedItem) => {
+        const placeholderContract = makeBuiltinPromptSpec(
+          builtinDefinition,
+          builtinBatch,
+          scopedItem
+        ).agentPlaceholderContract.items;
+        return [scopedItem.key, {
+          selectedConditionModuleIds: [],
+          placeholderValues: placeholderContract.map(({ field, occurrence, marker }, index) => ({
+              field,
+              occurrence,
+              marker,
+              value: `测试占位值 ${index + 1}`
+            }))
+        }];
+      }))
+    });
+    await run(process.execPath, [queueBuilder, project, '--api-prompts-env', '--scope-env'], {
+      env: {
+        ...queueEnvironment,
+        KA_IMAGE_QUEUE_SCOPE_B64: encodeEnvironmentJson({ ...scope, version: 2 }),
+        KA_IMAGE_QUEUE_CANDIDATE_SNAPSHOT_B64: encodeEnvironmentJson(snapshotReference(0))
+      },
+      windowsHide: true
+    });
+    const finalQueue = JSON.parse(await readFile(storage.imageQueue, 'utf8'));
+    assert.equal(finalQueue.version, 5);
+    assert.equal(Object.hasOwn(finalQueue, 'preparationScope'), false);
+    assert.deepEqual(finalQueue.activeScope, { ...scope, version: 2 });
+
+    const completedItem = finalQueue.items.find((item) => item.key === scope.itemKeys[0]);
+    const failedItem = finalQueue.items.find((item) => item.key === scope.itemKeys[1]);
+    const outputPath = path.join(project, ...completedItem.outputPath.split('/'));
+    const png = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+      'base64'
+    );
+    await mkdir(path.dirname(outputPath), { recursive: true });
+    await writeFile(outputPath, png);
+    const outputSnapshot = await readValidatedPngInfo(outputPath);
+    const galleryReceipt = makeGenerationGalleryReceipt({
+      item: completedItem,
+      outputSnapshot,
+      usedPrompt: completedItem.builtinRequest.prompt,
+      backend: 'builtin',
+      generationIdentity: '11111111-1111-4111-8111-111111111111'
+    });
+    const galleryPaths = getImageRevisionPaths(project);
+    await mkdir(galleryPaths.galleryReceiptRoot, { recursive: true });
+    await writeJson(
+      path.join(galleryPaths.galleryReceiptRoot, `${galleryReceipt.imageId}.json`),
+      galleryReceipt
+    );
+    await writeJson(storage.imageProgress, {
+      version: 3,
+      routingFingerprint: finalQueue.routingFingerprint,
+      items: {
+        [completedItem.key]: { attemptLedger: {} },
+        [failedItem.key]: {
+          status: 'failed',
+          backend: 'builtin',
+          attempts: 2,
+          outputPath: failedItem.outputPath,
+          error: 'terminal test failure',
+          updatedAt: '2026-08-21T00:10:00.000Z',
+          inputFingerprint: failedItem.inputFingerprint,
+          assetFingerprint: failedItem.assetFingerprint,
+          assetInputFingerprint: failedItem.assetInputFingerprint,
+          builtinPromptFingerprint: failedItem.builtinRequest.promptFingerprint,
+          terminal: true,
+          attemptLedger: {
+            builtin: {
+              inputFingerprint: failedItem.builtinRequest.promptFingerprint,
+              attempts: 2,
+              lastError: 'terminal test failure',
+              updatedAt: '2026-08-21T00:10:00.000Z'
+            }
+          }
+        }
+      }
+    });
+    await rm(storage.promptBranchMatches, { force: true });
+
+    const expandedScope = selectLazyClassificationScope({
+      scopeVersion: 1,
+      batchConfirmedAt: builtinBatch.confirmedAt,
+      completionPolicy: snapshot.completionPolicy,
+      generationLimit: snapshot.generationLimit,
+      analysisConcurrency: snapshot.analysisConcurrency,
+      cursor: scope.cursor,
+      candidates: snapshot.candidates,
+      previousWindow: {
+        scope,
+        startCursor: 0,
+        desiredState: 'running',
+        targetSuccessCount: 2,
+        successfulCount: 1,
+        items: [
+          { key: completedItem.key, result: 'generation_succeeded' },
+          { key: failedItem.key, result: 'generation_failed' }
+        ]
+      }
+    });
+    await run(process.execPath, [queueBuilder, project, '--api-prompts-env', '--scope-env'], {
+      env: {
+        ...queueEnvironment,
+        KA_IMAGE_QUEUE_SCOPE_B64: encodeEnvironmentJson(expandedScope),
+        KA_IMAGE_QUEUE_CANDIDATE_SNAPSHOT_B64: encodeEnvironmentJson(
+          snapshotReference(scope.cursor)
+        )
+      },
+      windowsHide: true
+    });
+    const expandedQueue = JSON.parse(await readFile(storage.imageQueue, 'utf8'));
+    const expandedProgress = JSON.parse(await readFile(storage.imageProgress, 'utf8'));
+    assert.equal(expandedQueue.version, 4);
+    assert.deepEqual(expandedQueue.preparationScope, expandedScope);
+    assert.equal(Object.hasOwn(expandedQueue, 'activeScope'), false);
+    assert.equal(expandedProgress.items[completedItem.key].status, 'completed');
+    assert.equal(expandedProgress.items[failedItem.key].status, 'failed');
+    assert.equal(
+      expandedQueue.items.find((item) => item.key === completedItem.key)
+        .builtinRequest.promptFingerprint,
+      completedItem.builtinRequest.promptFingerprint
+    );
+
+    await writeJson(storage.imageQueue, candidateQueue);
+
     await rm(storage.builtinPromptPreset, { force: true });
     delete candidateQueue.builtinPromptBatch;
+    delete candidateQueue.preparationScope;
     await writeJson(storage.imageQueue, candidateQueue);
 
     await writeJson(path.join(records, '角色记录.json'), []);

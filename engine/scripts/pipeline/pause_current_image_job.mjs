@@ -82,6 +82,7 @@ const configFingerprint = canonicalSha256(queue.builtinPromptBatch);
 if (
   lock.inputFingerprint !== item.inputFingerprint ||
   lock.assetFingerprint !== item.assetFingerprint ||
+  lock.assetInputFingerprint !== item.assetInputFingerprint ||
   lock.configFingerprint !== configFingerprint ||
   lock.queueFingerprint !== queue.routingFingerprint
 ) {
@@ -107,6 +108,7 @@ if (
   state.backend !== "builtin" ||
   state.inputFingerprint !== lock.inputFingerprint ||
   state.assetFingerprint !== lock.assetFingerprint ||
+  state.assetInputFingerprint !== lock.assetInputFingerprint ||
   state.builtinPromptFingerprint !== lock.builtinPromptFingerprint
 ) {
   throw new Error("当前进度与内置出图锁不一致，禁止退回任务");
@@ -158,6 +160,7 @@ progress.items[expectedKey] = {
   backend: "builtin",
   inputFingerprint: item.inputFingerprint,
   assetFingerprint: item.assetFingerprint,
+  assetInputFingerprint: item.assetInputFingerprint,
   builtinPromptFingerprint: lock.builtinPromptFingerprint,
   configFingerprint,
   queueFingerprint: queue.routingFingerprint,

@@ -11,6 +11,7 @@ import {
   acquireProjectExecutionLease,
   canonicalSha256,
   getBuiltinCatalogFingerprint,
+  getConditionModuleRegistryFingerprint,
   makeAssetFingerprint,
   makeBuiltinRouteFingerprintsBySheet,
   readProjectExecutionLease,
@@ -148,21 +149,44 @@ const makeProject = async () => {
     prompt: "API prompt is unrelated to built-in final prompt",
     outputPath,
     assetFingerprint: "",
+    assetInputFingerprint: "3".repeat(64),
     inputFingerprint: "1".repeat(64),
+    selectedConditionModuleIds: [],
   };
   item.assetFingerprint = makeAssetFingerprint(item);
+  const initialFinalPrompt = "正式固定 ImageGen Prompt";
+  item.builtinRequest = {
+    version: 1,
+    prompt: initialFinalPrompt,
+    promptFingerprint: sha256(JSON.stringify({ version: 1, prompt: initialFinalPrompt })),
+    referenceSnapshots: [],
+  };
   const pendingText = "[]\n";
   await Promise.all([
     writeJson(path.join(cacheDir, "阅读进度.json"), { discoveredEpisodes: [] }),
     writeFile(path.join(cacheDir, "待确认记录.json"), pendingText, "utf8"),
   ]);
   const queue = {
-    version: 4,
+    version: 5,
     builtAt: "2026-08-09T01:03:00.000Z",
     routingConfig: "assets/图片生成/出图路由.json",
     routingFingerprint: "2".repeat(64),
     routingResourceFingerprints: {},
     eligibilityFingerprint: sha256(pendingText),
+    conditionMatching: {
+      version: 2,
+      owner: "screenplay-pipeline",
+      catalogFingerprint: getBuiltinCatalogFingerprint(),
+      conditionRegistryFingerprint: getConditionModuleRegistryFingerprint(),
+    },
+    activeScope: {
+      version: 2,
+      batchConfirmedAt: batch.confirmedAt,
+      itemKeys: [item.key],
+      hasMore: false,
+      cursor: 1,
+      candidateFingerprint: "4".repeat(64),
+    },
     items: [item],
     builtinPromptBatch: batch,
   };
@@ -220,12 +244,6 @@ const runJson = async (script, args) => {
 const preparePooledProject = async ({ project, finalPrompt, executionId }) => {
   const queuePath = path.join(project.root, "cache", "出图队列.json");
   const queue = JSON.parse(await readFile(queuePath, "utf8"));
-  queue.version = 5;
-  queue.activeScope = {
-    version: 1,
-    enabledSheets: ["角色"],
-    itemKeys: [project.item.key],
-  };
   queue.items[0].builtinRequest = {
     version: 1,
     prompt: finalPrompt,
@@ -282,6 +300,7 @@ test("built-in queue loading accepts seasonal IDs only with a valid external reg
   item.assetName = "袁基（太仆朝会礼服）";
   item.outputPath = "输出/资产图/角色/CHR-001-S07_袁基（太仆朝会礼服）.png";
   item.assetFingerprint = makeAssetFingerprint(item);
+  queue.activeScope.itemKeys = [item.key];
   const registration = {
     version: 1,
     source: "external-workbook",
@@ -329,6 +348,73 @@ test("built-in queue loading accepts seasonal IDs only with a valid external reg
   queue.eligibilityFingerprint = sha256(await readFile(pendingPath, "utf8"));
   await writeJson(queuePath, queue);
   await assert.rejects(loadContext(), /任务资产ID无效：角色:CHR-001-S07/u);
+});
+
+test("an inactive candidate needs no final request and cannot advance the active window", async (t) => {
+  const project = await makeProject();
+  t.after(() => rm(project.root, { recursive: true, force: true }));
+  const queuePath = path.join(project.root, "cache", "出图队列.json");
+  const progressPath = path.join(project.root, "cache", "出图进度.json");
+  const queue = JSON.parse(await readFile(queuePath, "utf8"));
+  const inactive = {
+    ...queue.items[0],
+    key: "角色:CHAR-002-EP1",
+    assetId: "CHAR-002-EP1",
+    assetName: "阿岚",
+    productionNotes: "尚未进入本次活动窗口的完整候选",
+    outputPath: "输出/资产图/角色/CHAR-002-EP1_阿岚.png",
+    assetInputFingerprint: "5".repeat(64),
+    inputFingerprint: "6".repeat(64),
+  };
+  delete inactive.builtinRequest;
+  delete inactive.selectedConditionModuleIds;
+  inactive.assetFingerprint = makeAssetFingerprint(inactive);
+  queue.items.push(inactive);
+  await writeJson(queuePath, queue);
+
+  const claimed = await runJson(getScript, [project.root]);
+  assert.equal(claimed.job.key, project.item.key);
+  assert.equal(Object.hasOwn(inactive, "builtinRequest"), false);
+
+  const progressBefore = await readFile(progressPath, "utf8");
+  await assert.rejects(
+    execFileAsync(process.execPath, [updateScript, project.root, inactive.key, "failed"], {
+      cwd: repositoryRoot,
+      encoding: "utf8",
+    }),
+    (error) => /任务不在当前内置出图活动窗口/u.test(error.stderr),
+  );
+  assert.equal(await readFile(progressPath, "utf8"), progressBefore);
+});
+
+test("pooled status does not count a completed image with missing asset-input evidence", async (t) => {
+  const project = await makeProject();
+  t.after(() => rm(project.root, { recursive: true, force: true }));
+  const queue = JSON.parse(await readFile(
+    path.join(project.root, "cache", "出图队列.json"),
+    "utf8",
+  ));
+  await writeJson(path.join(project.root, "cache", "出图进度.json"), {
+    version: 3,
+    routingFingerprint: queue.routingFingerprint,
+    items: {
+      [project.item.key]: {
+        status: "completed",
+        backend: "builtin",
+        inputFingerprint: project.item.inputFingerprint,
+        assetFingerprint: project.item.assetFingerprint,
+        builtinPromptFingerprint: project.item.builtinRequest.promptFingerprint,
+        builtinGenerationSession: queue.builtinPromptBatch.confirmedAt,
+      },
+    },
+  });
+
+  assert.deepEqual(await runImageGenerationWorkerCommand({
+    root: project.root,
+    command: "status",
+    executionId: `execution-${"7".repeat(32)}`,
+    slot: 1,
+  }), { done: false });
 });
 
 test("pooled generation worker claims and retries through the thin CLI", async (t) => {
@@ -466,6 +552,10 @@ test("pooled generation recovery completes a crash after the durable commit mark
   const completed = JSON.parse(await readFile(progressPath, "utf8"));
   assert.equal(completed.items[project.item.key].status, "completed");
   assert.equal(completed.items[project.item.key].completionPhase, "completed");
+  assert.equal(
+    completed.items[project.item.key].assetInputFingerprint,
+    project.item.assetInputFingerprint,
+  );
   const status = await runImageGenerationWorkerCommand({
     root: project.root,
     command: "status",
@@ -701,7 +791,7 @@ test("normal built-in generation binds exact Prompt through a nonce receipt", as
   assert.equal(resumed.job.resumePhase, "write_receipt");
   assert.equal(resumed.job.workerReceipt.nonce, claimed.job.workerReceipt.nonce);
 
-  const exactPrompt = `${claimed.job.promptSpec.promptText}\nAgent 最终替换结果，尾随空格  `;
+  const exactPrompt = `${claimed.job.imagegenRequest.prompt}\nAgent 最终替换结果，尾随空格  `;
   await writeImageGenerationWorkerReceipt(paths, makeImageGenerationWorkerReceipt({
     nonce: "00000000-0000-4000-8000-000000000000",
     key: project.item.key,
@@ -734,6 +824,7 @@ test("normal built-in generation binds exact Prompt through a nonce receipt", as
     executionId,
   ]);
   assert.equal(completed.status, "completed");
+  assert.equal(completed.assetInputFingerprint, project.item.assetInputFingerprint);
   assert.equal(completed.usedPrompt, undefined);
   assert.deepEqual(
     { width: completed.file.width, height: completed.file.height },

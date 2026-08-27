@@ -96,6 +96,34 @@ export async function selectNextImageJob({
       continue;
     }
     const rawPrior = progress.items[item.key];
+    if (isObject(rawPrior)) {
+      if (rawPrior.status !== undefined
+        && ![
+          'generating',
+          'completed',
+          'failed',
+          'blocked',
+          'integrity_blocked',
+          'quarantined',
+          'isolated',
+          'cancelled'
+        ].includes(rawPrior.status)) {
+        throw new Error(`任务 ${item.key} 的结果状态无法证明，禁止普通领取`);
+      }
+      if (rawPrior.integrityState !== undefined
+        && !['clear', 'integrity_blocked'].includes(rawPrior.integrityState)) {
+        throw new Error(`任务 ${item.key} 的完整性状态无法证明，禁止普通领取`);
+      }
+      if (rawPrior.transition !== undefined
+        && !['claim_pending', 'pause_pending'].includes(rawPrior.transition)) {
+        throw new Error(`任务 ${item.key} 的过渡状态无法证明，禁止普通领取`);
+      }
+      if (rawPrior.integrityState === 'integrity_blocked'
+        || ['blocked', 'integrity_blocked', 'quarantined', 'isolated', 'cancelled'].includes(rawPrior.status)) {
+        blocked += 1;
+        continue;
+      }
+    }
     const builtinPromptFingerprint = builtinPromptFingerprintByKey.get(item.key);
     const attemptLedger = normalizeAttemptLedger(rawPrior);
     const builtinAttempt = attemptEntryFor(attemptLedger, 'builtin', builtinPromptFingerprint);
@@ -105,8 +133,10 @@ export async function selectNextImageJob({
       && (rawPrior.backend === 'builtin'
         ? cleanText(rawPrior.assetFingerprint)
           ? rawPrior.assetFingerprint === item.assetFingerprint
+            && rawPrior.assetInputFingerprint === item.assetInputFingerprint
             && rawPrior.builtinPromptFingerprint === builtinPromptFingerprint
           : rawPrior.status === 'completed'
+            && rawPrior.assetInputFingerprint === item.assetInputFingerprint
             && rawPrior.inputFingerprint === item.inputFingerprint
         : rawPrior.inputFingerprint === item.inputFingerprint);
     const prior =

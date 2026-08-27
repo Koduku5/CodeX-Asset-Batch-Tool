@@ -1,11 +1,13 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { TextDecoder } from "node:util";
 import {
   acquirePipelineLock,
   assertSafeOutputPath,
   attemptEntryFor,
   builtinPromptBatchMatchesCatalog,
   builtinPromptPresetMatchesCatalog,
+  canonicalSha256,
   cleanText,
   getBuiltinCatalogFingerprint,
   getConditionModuleRegistryFingerprint,
@@ -32,38 +34,255 @@ import {
   makeApiRouteFingerprints,
   readRequestedApiPromptTemplates,
 } from "../lib/image_queue_prompt_builder.mjs";
-import { buildImageQueueItems } from "../lib/image_queue_item_builder.mjs";
+import {
+  buildImageQueueItems,
+  imageQueueScopeIsValid,
+  makeImageQueueScopeCandidates,
+} from "../lib/image_queue_item_builder.mjs";
+import {
+  assertFrozenCandidateItemsCurrent,
+  createOrReadFrozenCandidateSnapshot,
+  readFrozenCandidateSnapshot,
+} from "../lib/image_queue_candidate_snapshot.mjs";
 import {
   buildPreservedProgressItems,
   countActiveCompatibleApiTasks,
 } from "../lib/image_queue_progress.mjs";
 import { assertImageQueueByteSize } from "../lib/image_queue_limits.mjs";
 import { recoverCompletedBuiltinProgressFromGallery } from "../lib/image_queue_gallery_recovery.mjs";
+import { validateFinalBuiltinRequest } from "../lib/image-job/final-request.mjs";
 import { requireCurrentValidationReceipt } from "../lib/validation_receipt.mjs";
 import { resolveScreenplayCacheRoot } from "../lib/screenplay-storage-layout.mjs";
 import { screenplayStoragePaths } from "../lib/project-storage-layout.mjs";
 
 const args = process.argv.slice(2);
 const optionArgs = args.slice(1);
-const allowedOptions = new Set(["--api-prompts-env", "--reference-redraw"]);
+const allowedOptions = new Set([
+  "--api-prompts-env",
+  "--freeze-candidates-env",
+  "--reference-redraw",
+  "--scope-env",
+]);
 if (
   args.length < 1 ||
   optionArgs.some((value) => !allowedOptions.has(value)) ||
   new Set(optionArgs).size !== optionArgs.length
 ) {
   throw new Error(
-    "用法：node build_image_queue.mjs <skill-root> [--api-prompts-env] [--reference-redraw]",
+    "用法：node build_image_queue.mjs <skill-root> [--api-prompts-env] [--freeze-candidates-env|--scope-env] [--reference-redraw]",
   );
 }
 const apiPromptMode = optionArgs.includes("--api-prompts-env");
+const freezeCandidateMode = optionArgs.includes("--freeze-candidates-env");
 const referenceRedrawMode = optionArgs.includes("--reference-redraw");
+const scopeEnvironmentMode = optionArgs.includes("--scope-env");
 if (referenceRedrawMode && !apiPromptMode) {
   throw new Error("参考图批量重绘必须同时使用 --api-prompts-env");
 }
+if (referenceRedrawMode && scopeEnvironmentMode) {
+  throw new Error("API 参考图批量重绘不接受内置出图冻结范围");
+}
+if (freezeCandidateMode && (referenceRedrawMode || scopeEnvironmentMode)) {
+  throw new Error("冻结候选发现不能与参考图重绘或范围建队同时执行");
+}
+
+const MAX_SCOPE_ENV_BYTES = 1024 * 1024;
+const readCanonicalEnvironmentJson = (name, label) => {
+  const encoded = process.env[name];
+  if (typeof encoded !== "string" || !encoded || encoded !== encoded.trim()) {
+    throw new Error(`${label}缺少严格的 ${name}`);
+  }
+  if (encoded.length > Math.ceil(MAX_SCOPE_ENV_BYTES * 4 / 3) + 4
+    || !/^[A-Za-z0-9+/]+={0,2}$/u.test(encoded)) {
+    throw new Error(`${name} 不是有界的标准 Base64`);
+  }
+  const bytes = Buffer.from(encoded, "base64");
+  if (!bytes.length || bytes.length > MAX_SCOPE_ENV_BYTES || bytes.toString("base64") !== encoded) {
+    throw new Error(`${name} 不是规范的标准 Base64`);
+  }
+  let decoded;
+  try {
+    decoded = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch (error) {
+    throw new Error(`${name} 不是有效 UTF-8`, { cause: error });
+  }
+  return parseJsonText(decoded, label);
+};
+
+const readExplicitScope = () => scopeEnvironmentMode
+  ? readCanonicalEnvironmentJson("KA_IMAGE_QUEUE_SCOPE_B64", "内置出图冻结范围")
+  : null;
+
+const readCandidateSnapshotContext = () => (
+  freezeCandidateMode || scopeEnvironmentMode
+    ? readCanonicalEnvironmentJson(
+        "KA_IMAGE_QUEUE_CANDIDATE_SNAPSHOT_B64",
+        freezeCandidateMode ? "冻结候选请求" : "冻结候选引用",
+      )
+    : null
+);
+
+const hasOnlyKeys = (value, keys) => isObject(value)
+  && Object.keys(value).sort().join("\0") === [...keys].sort().join("\0");
+
+const validCanonicalTimestamp = (value) => typeof value === "string"
+  && value.length <= 64
+  && Number.isFinite(Date.parse(value))
+  && new Date(value).toISOString() === value;
+
+const validateFreezeCandidateRequest = (value) => {
+  if (!hasOnlyKeys(value, [
+    "version", "runId", "batchConfirmedAt", "batchFingerprint", "completionPolicy",
+    "generationLimit", "enabledSheets", "analysisConcurrency", "createdAt",
+  ])
+    || value.version !== 1
+    || !validCanonicalTimestamp(value.batchConfirmedAt)
+    || !validCanonicalTimestamp(value.createdAt)) {
+    throw new Error("冻结候选请求结构无效");
+  }
+  return value;
+};
+
+const validateCandidateSnapshotReference = (value) => {
+  if (!hasOnlyKeys(value, [
+    "version", "runId", "batchConfirmedAt", "batchFingerprint",
+    "candidateFingerprint", "scopeStartCursor",
+  ])
+    || value.version !== 1
+    || !validCanonicalTimestamp(value.batchConfirmedAt)
+    || !Number.isSafeInteger(value.scopeStartCursor)
+    || value.scopeStartCursor < 0) {
+    throw new Error("冻结候选引用结构无效");
+  }
+  return value;
+};
+
+const sameScopeTuple = (left, right) => Boolean(
+  left
+  && right
+  && left.batchConfirmedAt === right.batchConfirmedAt
+  && left.hasMore === right.hasMore
+  && left.cursor === right.cursor
+  && left.candidateFingerprint === right.candidateFingerprint
+  && Array.isArray(left.itemKeys)
+  && Array.isArray(right.itemKeys)
+  && left.itemKeys.length === right.itemKeys.length
+  && left.itemKeys.every((key, index) => key === right.itemKeys[index])
+);
+
+const snapshotCandidateIsEligible = (snapshot, candidate) => (
+  snapshot.completionPolicy === "rebuild"
+  || (!candidate.hasValidCurrentImage && candidate.integrityState !== "integrity_blocked")
+);
+
+const assertScopeMatchesFrozenSnapshot = ({ scope, scopeStartCursor, snapshot }) => {
+  if (!Number.isSafeInteger(scopeStartCursor)
+    || scopeStartCursor < 0
+    || scopeStartCursor > scope.cursor
+    || scope.cursor > snapshot.candidates.length) {
+    throw new Error("内置出图冻结范围游标越出候选快照");
+  }
+  if (snapshot.completionPolicy === "rebuild"
+    && snapshot.generationLimit > 0
+    && (scopeStartCursor !== 0
+      || scope.cursor !== Math.min(snapshot.generationLimit, snapshot.candidates.length))) {
+    throw new Error("有限 rebuild 范围必须固定为冻结候选的前 N 项");
+  }
+  const expectedKeys = snapshot.candidates
+    .slice(scopeStartCursor, scope.cursor)
+    .filter((candidate) => snapshotCandidateIsEligible(snapshot, candidate))
+    .map((candidate) => candidate.key);
+  if (expectedKeys.length !== scope.itemKeys.length
+    || expectedKeys.some((key, index) => key !== scope.itemKeys[index])) {
+    throw new Error("内置出图冻结范围不是候选快照对应游标区间");
+  }
+  const fixedFiniteRebuild = snapshot.completionPolicy === "rebuild"
+    && snapshot.generationLimit > 0;
+  const expectedHasMore = !fixedFiniteRebuild && snapshot.candidates
+    .slice(scope.cursor)
+    .some((candidate) => snapshotCandidateIsEligible(snapshot, candidate));
+  if (scope.hasMore !== expectedHasMore) {
+    throw new Error("内置出图冻结范围 hasMore 与候选快照不一致");
+  }
+};
+
+const preservePriorFinalizedInactiveItems = ({
+  items,
+  previousQueue,
+  selectedBuiltinBatch,
+  scopeItemKeys,
+}) => {
+  if (previousQueue?.version !== 5
+    || previousQueue?.builtinPromptBatch?.confirmedAt !== selectedBuiltinBatch?.confirmedAt
+    || !Array.isArray(previousQueue.items)
+    || !Array.isArray(scopeItemKeys)) return items;
+  const activeKeys = new Set(scopeItemKeys);
+  const priorByKey = new Map(previousQueue.items.map((item) => [item?.key, item]));
+  for (const item of items) {
+    if (activeKeys.has(item.key)) continue;
+    const prior = priorByKey.get(item.key);
+    if (!isObject(prior)
+      || prior.assetFingerprint !== item.assetFingerprint
+      || prior.assetInputFingerprint !== item.assetInputFingerprint
+      || !/^[a-f0-9]{64}$/u.test(cleanText(prior.inputFingerprint))
+      || !Array.isArray(prior.selectedConditionModuleIds)
+      || prior.selectedConditionModuleIds.some((id) => !cleanText(id))
+      || new Set(prior.selectedConditionModuleIds).size !== prior.selectedConditionModuleIds.length
+      || !validateFinalBuiltinRequest(prior.builtinRequest)) continue;
+    item.selectedConditionModuleIds = [...prior.selectedConditionModuleIds];
+    item.builtinRequest = structuredClone(prior.builtinRequest);
+    item.inputFingerprint = prior.inputFingerprint;
+  }
+  return items;
+};
+
+const readPriorStageScope = (queue) => {
+  if (!isObject(queue)) return null;
+  const hasPreparationScope = Object.hasOwn(queue, "preparationScope");
+  const hasActiveScope = Object.hasOwn(queue, "activeScope");
+  if (hasPreparationScope && hasActiveScope) {
+    throw new Error("旧出图队列同时包含 preparationScope 与 activeScope，阶段身份冲突");
+  }
+  if (!hasPreparationScope && !hasActiveScope) return null;
+  const batch = queue.builtinPromptBatch;
+  if (!isObject(batch)) {
+    throw new Error("旧出图队列包含冻结范围但缺少绑定的内置提示词批次");
+  }
+  if (queue.version === 4) {
+    if (!hasPreparationScope || hasActiveScope) {
+      throw new Error("旧 v4 出图队列只能包含 preparationScope v1");
+    }
+    if (!imageQueueScopeIsValid(queue.preparationScope, {
+      expectedVersion: 1,
+      batchConfirmedAt: batch.confirmedAt,
+      items: queue.items,
+      enabledSheets: batch.enabledSheets,
+    })) {
+      throw new Error("旧 v4 出图队列的 preparationScope v1 无效");
+    }
+    return queue.preparationScope;
+  }
+  if (queue.version === 5) {
+    if (!hasActiveScope || hasPreparationScope) {
+      throw new Error("旧 v5 出图队列只能包含 activeScope v2");
+    }
+    if (!imageQueueScopeIsValid(queue.activeScope, {
+      expectedVersion: 2,
+      batchConfirmedAt: batch.confirmedAt,
+      items: queue.items,
+      enabledSheets: batch.enabledSheets,
+    })) {
+      throw new Error("旧 v5 出图队列的 activeScope v2 无效");
+    }
+    return queue.activeScope;
+  }
+  throw new Error("只有 v4/v5 出图队列可以持有内置出图冻结范围");
+};
 
 const skillRoot = path.resolve(args[0]);
 const cacheDir = await resolveScreenplayCacheRoot(skillRoot);
 const storage = screenplayStoragePaths(cacheDir);
+const candidateSnapshotContext = readCandidateSnapshotContext();
 const queuePath = storage.imageQueue;
 const progressPath = storage.imageProgress;
 const lockPath = storage.pipelineLock;
@@ -211,36 +430,98 @@ try {
       : reusablePreviousBuiltinBatch;
 
   let conditionMatching = null;
-  try {
-    const conditionMatchingRaw = await fs.readFile(conditionMatchingPath, "utf8");
-    const parsed = parseJsonText(conditionMatchingRaw, "提示词分支匹配");
-    if (
-      !hasExactKeys(parsed, [
-        "version",
-        "catalogFingerprint",
-        "conditionRegistryFingerprint",
-        "items",
-      ]) ||
-      ![1, 2].includes(parsed.version) ||
-      !isObject(parsed.items)
-    ) {
-      throw new Error("提示词分支匹配必须使用严格 v1 协议");
+  if (!freezeCandidateMode) {
+    try {
+      const conditionMatchingRaw = await fs.readFile(conditionMatchingPath, "utf8");
+      const parsed = parseJsonText(conditionMatchingRaw, "提示词分支匹配");
+      if (
+        !hasExactKeys(parsed, [
+          "version",
+          "catalogFingerprint",
+          "conditionRegistryFingerprint",
+          "items",
+        ]) ||
+        ![1, 2].includes(parsed.version) ||
+        !isObject(parsed.items)
+      ) {
+        throw new Error("提示词分支匹配必须使用严格 v1/v2 协议");
+      }
+      if (
+        parsed.catalogFingerprint !== getBuiltinCatalogFingerprint() ||
+        parsed.conditionRegistryFingerprint !== getConditionModuleRegistryFingerprint()
+      ) {
+        throw new Error("提示词分支匹配使用了过期 Prompt Catalog 或分支注册表");
+      }
+      if (!selectedBuiltinBatch) {
+        throw new Error("存在提示词分支匹配时，必须先确认内置 image_gen 风格、生成类型与参考图方式");
+      }
+      if (referenceRedrawMode) {
+        throw new Error("API 参考图批量重绘不允许携带内置 Prompt Catalog 分支匹配");
+      }
+      conditionMatching = parsed;
+    } catch (error) {
+      if (error?.code !== "ENOENT") throw error;
     }
-    if (
-      parsed.catalogFingerprint !== getBuiltinCatalogFingerprint() ||
-      parsed.conditionRegistryFingerprint !== getConditionModuleRegistryFingerprint()
-    ) {
-      throw new Error("提示词分支匹配使用了过期 Prompt Catalog 或分支注册表");
+  }
+  const explicitScope = readExplicitScope();
+  const scopedBuiltinBatch = referenceRedrawMode ? null : selectedBuiltinBatch;
+  readPriorStageScope(previousQueue);
+  if (freezeCandidateMode && !scopedBuiltinBatch) {
+    throw new Error("冻结候选必须绑定已确认的内置提示词批次");
+  }
+  if (explicitScope && !scopedBuiltinBatch) {
+    throw new Error("内置出图冻结范围不能绑定到未确认提示词批次的队列");
+  }
+  const targetScopeVersion = conditionMatching ? 2 : 1;
+  let frozenScope = null;
+  if (scopedBuiltinBatch && !freezeCandidateMode) {
+    if (explicitScope) {
+      if (!imageQueueScopeIsValid(explicitScope, {
+        expectedVersion: targetScopeVersion,
+        batchConfirmedAt: scopedBuiltinBatch.confirmedAt,
+      })) {
+        throw new Error("显式内置出图冻结范围结构、版本或批次时间无效");
+      }
+      frozenScope = explicitScope;
+    } else {
+      throw new Error(
+        "当前内置出图批次缺少显式冻结范围；必须由批次协调器使用 --scope-env 注入，禁止默认复用磁盘上的旧范围",
+      );
     }
-    if (!selectedBuiltinBatch) {
-      throw new Error("存在提示词分支匹配时，必须先确认内置 image_gen 风格、生成类型与参考图方式");
+  }
+  const selectedBatchFingerprint = scopedBuiltinBatch
+    ? canonicalSha256(scopedBuiltinBatch)
+    : null;
+  let frozenCandidateSnapshot = null;
+  let candidateSnapshotReference = null;
+  if (freezeCandidateMode) {
+    const request = validateFreezeCandidateRequest(candidateSnapshotContext);
+    const completionPolicy = scopedBuiltinBatch.completionPolicy === "rebuild"
+      ? "rebuild"
+      : "incremental";
+    if (request.batchConfirmedAt !== scopedBuiltinBatch.confirmedAt
+      || request.batchFingerprint !== selectedBatchFingerprint
+      || request.completionPolicy !== completionPolicy
+      || request.generationLimit !== scopedBuiltinBatch.generationLimit
+      || JSON.stringify(request.enabledSheets) !== JSON.stringify(scopedBuiltinBatch.enabledSheets)) {
+      throw new Error("冻结候选请求与当前已确认批次不一致");
     }
-    if (referenceRedrawMode) {
-      throw new Error("API 参考图批量重绘不允许携带内置 Prompt Catalog 分支匹配");
+  } else if (scopedBuiltinBatch) {
+    candidateSnapshotReference = validateCandidateSnapshotReference(candidateSnapshotContext);
+    frozenCandidateSnapshot = await readFrozenCandidateSnapshot({
+      builtinGenerationRoot: storage.builtinGeneration,
+      runId: candidateSnapshotReference.runId,
+    });
+    if (candidateSnapshotReference.batchConfirmedAt !== scopedBuiltinBatch.confirmedAt
+      || candidateSnapshotReference.batchFingerprint !== selectedBatchFingerprint
+      || candidateSnapshotReference.candidateFingerprint
+        !== frozenCandidateSnapshot.candidateFingerprint
+      || frozenCandidateSnapshot.batchConfirmedAt !== scopedBuiltinBatch.confirmedAt
+      || frozenCandidateSnapshot.batchFingerprint !== selectedBatchFingerprint
+      || JSON.stringify(frozenCandidateSnapshot.enabledSheets)
+        !== JSON.stringify(scopedBuiltinBatch.enabledSheets)) {
+      throw new Error("冻结候选引用与当前已确认批次不一致");
     }
-    conditionMatching = parsed;
-  } catch (error) {
-    if (error?.code !== "ENOENT") throw error;
   }
   const previousQueueItems = Array.isArray(previousQueue?.items) ? previousQueue.items : null;
   const reuseReferenceRedrawProgress =
@@ -292,7 +573,7 @@ try {
     externalRegistration
   });
 
-  const {
+  let {
     counts,
     items,
     skippedMissingSources,
@@ -310,22 +591,96 @@ try {
     resolveRedrawOutputFolder,
     routeFingerprints,
     safeFilePart,
+    scopeItemKeys: frozenScope?.itemKeys ?? null,
     selectedBuiltinBatch,
     skillRoot,
   });
+  if (freezeCandidateMode) {
+    const request = validateFreezeCandidateRequest(candidateSnapshotContext);
+    let candidateProgressItems = previousProgress.items;
+    let recoveredCompleted = 0;
+    let skippedInvalidGalleryReceipts = 0;
+    if (previousQueue?.version === 5 && Array.isArray(previousQueue.items)) {
+      const recovery = await recoverCompletedBuiltinProgressFromGallery({
+        skillRoot,
+        items: previousQueue.items,
+        progressItems: candidateProgressItems,
+      });
+      candidateProgressItems = recovery.items;
+      recoveredCompleted = recovery.recoveredKeys.length;
+      skippedInvalidGalleryReceipts = recovery.skippedInvalidReceipts;
+    }
+    const candidates = makeImageQueueScopeCandidates({
+      items,
+      progressItems: candidateProgressItems,
+      enabledSheets: scopedBuiltinBatch.enabledSheets,
+    });
+    frozenCandidateSnapshot = await createOrReadFrozenCandidateSnapshot({
+      builtinGenerationRoot: storage.builtinGeneration,
+      ...request,
+      candidates,
+    });
+    console.log(JSON.stringify({
+      mode: "freeze-candidates",
+      runId: frozenCandidateSnapshot.runId,
+      batchConfirmedAt: frozenCandidateSnapshot.batchConfirmedAt,
+      batchFingerprint: frozenCandidateSnapshot.batchFingerprint,
+      candidateFingerprint: frozenCandidateSnapshot.candidateFingerprint,
+      candidateCount: frozenCandidateSnapshot.candidates.length,
+      recoveredCompleted,
+      skippedInvalidGalleryReceipts,
+    }, null, 2));
+  } else {
+  if (scopedBuiltinBatch && frozenScope) {
+    items = preservePriorFinalizedInactiveItems({
+      items,
+      previousQueue,
+      selectedBuiltinBatch: scopedBuiltinBatch,
+      scopeItemKeys: frozenScope.itemKeys,
+    });
+  }
+  let persistedScope = null;
+  if (scopedBuiltinBatch) {
+    const currentCandidates = items.filter((item) => (
+      scopedBuiltinBatch.enabledSheets.includes(item.sheetName)
+    ));
+    assertFrozenCandidateItemsCurrent(frozenCandidateSnapshot, currentCandidates);
+    const candidateFingerprint = frozenCandidateSnapshot.candidateFingerprint;
+    assertScopeMatchesFrozenSnapshot({
+      scope: frozenScope,
+      scopeStartCursor: candidateSnapshotReference.scopeStartCursor,
+      snapshot: frozenCandidateSnapshot,
+    });
+    if (!imageQueueScopeIsValid(frozenScope, {
+      expectedVersion: frozenScope.version,
+      batchConfirmedAt: scopedBuiltinBatch.confirmedAt,
+      candidateFingerprint,
+      items,
+      enabledSheets: scopedBuiltinBatch.enabledSheets,
+    })) {
+      throw new Error("内置出图冻结范围与当前候选快照不一致");
+    }
+    persistedScope = {
+      ...frozenScope,
+      version: targetScopeVersion,
+    };
+    if (!sameScopeTuple(frozenScope, persistedScope)) {
+      throw new Error("内置出图冻结范围迁移改变了版本之外的冻结元组");
+    }
+    if (!imageQueueScopeIsValid(persistedScope, {
+      expectedVersion: targetScopeVersion,
+      batchConfirmedAt: scopedBuiltinBatch.confirmedAt,
+      candidateFingerprint,
+      items,
+      enabledSheets: scopedBuiltinBatch.enabledSheets,
+    })) {
+      throw new Error("内置出图冻结范围无法转换为当前队列阶段合同");
+    }
+  }
   const builtAt = new Date().toISOString();
   // A selected batch is configuration; only condition matching finalizes the
   // per-item ImageGen requests required by the worker-visible v5 contract.
   const finalizedBuiltinQueue = Boolean(selectedBuiltinBatch && conditionMatching);
-  const activeScope = finalizedBuiltinQueue
-    ? {
-        version: 1,
-        enabledSheets: [...selectedBuiltinBatch.enabledSheets],
-        itemKeys: items
-          .filter((item) => selectedBuiltinBatch.enabledSheets.includes(item.sheetName))
-          .map((item) => item.key),
-      }
-    : null;
   const queue = {
     version: finalizedBuiltinQueue ? 5 : 4,
     builtAt,
@@ -369,8 +724,18 @@ try {
   if (selectedBuiltinBatch) {
     queue.builtinPromptBatch = selectedBuiltinBatch;
   }
+  if (frozenCandidateSnapshot) {
+    queue.candidateSnapshot = {
+      version: 1,
+      runId: frozenCandidateSnapshot.runId,
+      batchFingerprint: frozenCandidateSnapshot.batchFingerprint,
+      candidateFingerprint: frozenCandidateSnapshot.candidateFingerprint,
+    };
+  }
   if (finalizedBuiltinQueue) {
-    queue.activeScope = activeScope;
+    queue.activeScope = persistedScope;
+  } else if (scopedBuiltinBatch) {
+    queue.preparationScope = persistedScope;
   }
   assertImageQueueByteSize(queue);
 
@@ -409,6 +774,7 @@ try {
       reuseReferenceRedrawProgress,
       selectedBuiltinBatch,
       builtinDefinition,
+      scopeItemKeys: frozenScope?.itemKeys ?? null,
     });
     const galleryRecovery = referenceRedrawMode
       ? { items: preservedItems, recoveredKeys: [], skippedInvalidReceipts: 0 }
@@ -478,6 +844,7 @@ try {
         2,
       ),
     );
+  }
   }
 } finally {
   await releasePipelineLock(lockPath, { token: lock.token });

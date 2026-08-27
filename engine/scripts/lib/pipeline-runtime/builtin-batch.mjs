@@ -297,6 +297,7 @@ export const getBuiltinGenerationQuotaState = (
   progressItems,
   queueKeys = null,
   generationSession = null,
+  itemByKey = null,
 ) => {
   const generationLimit = isBuiltinGenerationLimit(batch?.generationLimit)
     ? batch.generationLimit
@@ -305,28 +306,73 @@ export const getBuiltinGenerationQuotaState = (
     ? cleanText(batch?.confirmedAt)
     : cleanText(generationSession);
   const allowedKeys = queueKeys instanceof Set ? queueKeys : null;
-  const claimedKeys = new Set();
+  const successfulKeys = new Set();
+  const activeKeys = new Set();
   if (resolvedGenerationSession && isObject(progressItems)) {
     for (const [key, state] of Object.entries(progressItems)) {
-      if (
-        (!allowedKeys || allowedKeys.has(key)) &&
-        isObject(state) &&
-        state.backend === "builtin" &&
-        cleanText(state.builtinGenerationSession) === resolvedGenerationSession
-      ) {
-        claimedKeys.add(key);
+      if ((!allowedKeys || allowedKeys.has(key))
+        && isObject(state)
+        && state.backend === "builtin"
+        && cleanText(state.builtinGenerationSession) === resolvedGenerationSession) {
+        const transition = state.transition;
+        if (state.integrityState !== undefined
+          && !["clear", "integrity_blocked"].includes(state.integrityState)) {
+          throw new Error(`当前内置出图批次包含无法证明结果的完整性状态：${key}`);
+        }
+        if (transition !== undefined
+          && !["claim_pending", "pause_pending"].includes(transition)) {
+          throw new Error(`当前内置出图批次包含无法证明结果的过渡状态：${key}`);
+        }
+        if (transition !== undefined && state.status !== undefined) {
+          throw new Error(`当前内置出图批次包含冲突的状态与过渡标记：${key}`);
+        }
+        if (state.integrityState === "integrity_blocked") {
+          if (transition !== undefined) {
+            throw new Error(`当前内置出图批次包含冲突的完整性与过渡状态：${key}`);
+          }
+          continue;
+        } else if (state.status === "completed") {
+          if (!(itemByKey instanceof Map)) {
+            throw new TypeError("内置出图成功额度缺少当前资产身份映射");
+          }
+          const item = itemByKey.get(key);
+          if (!item
+            || state.inputFingerprint !== item.inputFingerprint
+            || state.assetFingerprint !== item.assetFingerprint
+            || state.assetInputFingerprint !== item.assetInputFingerprint) {
+            continue;
+          }
+          successfulKeys.add(key);
+        } else if (state.status === "generating" || transition !== undefined) {
+          activeKeys.add(key);
+        } else if (!["failed", "blocked", "integrity_blocked", "quarantined", "isolated", "cancelled"].includes(state.status)
+        ) {
+          throw new Error(`当前内置出图批次包含无法证明结果的旧状态：${key}`);
+        }
       }
     }
   }
   const unlimited = generationLimit === 0;
-  const claimed = claimedKeys.size;
+  // `claimed` is retained for the existing public/worker DTO, but from v1.3 it
+  // means proven successful output only.  Active work reserves admission slots
+  // separately so concurrent workers cannot overshoot a finite success target.
+  const claimed = successfulKeys.size;
+  const claimedKeys = new Set([...successfulKeys, ...activeKeys]);
+  const reserved = claimedKeys.size;
   return {
     generationLimit,
+    targetSuccessCount: unlimited ? null : generationLimit,
     generationSession: resolvedGenerationSession,
     claimedKeys,
     claimed,
+    successfulKeys,
+    successful: claimed,
+    successfulCount: claimed,
+    activeKeys,
+    active: activeKeys.size,
+    reserved,
     remaining: unlimited ? null : Math.max(0, generationLimit - claimed),
-    limitReached: !unlimited && claimed >= generationLimit,
+    limitReached: !unlimited && reserved >= generationLimit,
   };
 };
 

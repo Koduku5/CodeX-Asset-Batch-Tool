@@ -14,6 +14,10 @@ import {
 import { screenplayStoragePaths } from '../engine/scripts/lib/project-storage-layout.mjs';
 import { createWorkbookScopeReceipt } from '../engine/scripts/lib/workbook/scope-receipt.mjs';
 import { createWorkbenchSnapshotReader, getSnapshot, WORKBENCH_SNAPSHOT_SCHEMA_VERSION } from '../src/server/workbench-snapshot.mjs';
+import {
+  statusCounts,
+  taskFromImageLock
+} from '../src/server/workbench-snapshot/batch-status.mjs';
 import { validateWorkbenchSnapshot } from '../src/ui/services/project-workspace.mjs';
 
 const json = (value) => JSON.stringify(value, null, 2);
@@ -26,6 +30,114 @@ const mkdirs = async (root) => Promise.all([
   mkdir(path.join(root, 'cache', '批量重绘'), { recursive: true }),
   mkdir(path.join(root, '输出'), { recursive: true })
 ]);
+
+test('batch status counts only the frozen preparation or active window', () => {
+  const confirmedAt = '2026-08-21T00:00:00.000Z';
+  const queue = {
+    version: 4,
+    builtinPromptBatch: { confirmedAt, enabledSheets: ['角色'], generationLimit: 0 },
+    preparationScope: {
+      version: 1,
+      batchConfirmedAt: confirmedAt,
+      itemKeys: ['角色:CHAR-001-EP1'],
+      hasMore: true,
+      cursor: 1,
+      candidateFingerprint: 'a'.repeat(64)
+    },
+    items: [
+      {
+        key: '角色:CHAR-001-EP1', sheetName: '角色', assetId: 'CHAR-001-EP1', assetName: '窗口内',
+        assetFingerprint: 'a'.repeat(64), assetInputFingerprint: 'b'.repeat(64)
+      },
+      {
+        key: '角色:CHAR-002-EP1', sheetName: '角色', assetId: 'CHAR-002-EP1', assetName: '窗口外',
+        assetFingerprint: 'c'.repeat(64), assetInputFingerprint: 'd'.repeat(64)
+      }
+    ]
+  };
+  const progress = {
+    items: {
+      '角色:CHAR-002-EP1': { status: 'completed', backend: 'builtin' }
+    }
+  };
+  const warnings = [];
+  const prepared = statusCounts(queue, progress, 'main', warnings);
+  assert.deepEqual(prepared.counts, {
+    known: true,
+    total: 1,
+    completed: 0,
+    active: 0,
+    retryable: 0,
+    failed: 0,
+    pending: 1,
+    finished: 0
+  });
+  assert.deepEqual(warnings, []);
+
+  const activeQueue = {
+    ...queue,
+    version: 5,
+    activeScope: { ...queue.preparationScope, version: 2 }
+  };
+  delete activeQueue.preparationScope;
+  const active = statusCounts(activeQueue, progress, 'main', []);
+  assert.equal(active.counts.total, 1);
+  assert.equal(active.counts.completed, 0);
+});
+
+test('finite Workbench status treats a terminal failure as finished instead of phantom pending work', () => {
+  const confirmedAt = '2026-08-21T00:00:00.000Z';
+  const success = {
+    key: '角色:CHAR-001-EP1', sheetName: '角色', assetId: 'CHAR-001-EP1', assetName: '成功',
+    inputFingerprint: '1'.repeat(64), assetFingerprint: '2'.repeat(64),
+    assetInputFingerprint: '3'.repeat(64)
+  };
+  const failed = {
+    key: '角色:CHAR-002-EP1', sheetName: '角色', assetId: 'CHAR-002-EP1', assetName: '终止失败',
+    inputFingerprint: '4'.repeat(64), assetFingerprint: '5'.repeat(64),
+    assetInputFingerprint: '6'.repeat(64)
+  };
+  const queue = {
+    version: 5,
+    builtinPromptBatch: { confirmedAt, enabledSheets: ['角色'], generationLimit: 2 },
+    activeScope: {
+      version: 2,
+      batchConfirmedAt: confirmedAt,
+      itemKeys: [success.key, failed.key],
+      hasMore: false,
+      cursor: 2,
+      candidateFingerprint: '7'.repeat(64)
+    },
+    items: [success, failed]
+  };
+  const progress = { items: {
+    [success.key]: {
+      status: 'completed', backend: 'builtin', builtinGenerationSession: confirmedAt,
+      inputFingerprint: success.inputFingerprint,
+      assetFingerprint: success.assetFingerprint,
+      assetInputFingerprint: success.assetInputFingerprint
+    },
+    [failed.key]: {
+      status: 'failed', backend: 'builtin', terminal: true,
+      builtinGenerationSession: confirmedAt,
+      inputFingerprint: failed.inputFingerprint,
+      assetFingerprint: failed.assetFingerprint,
+      assetInputFingerprint: failed.assetInputFingerprint
+    }
+  } };
+  const result = statusCounts(queue, progress, 'main', []);
+  assert.deepEqual(result.counts, {
+    known: true,
+    total: 2,
+    completed: 1,
+    active: 0,
+    retryable: 0,
+    failed: 1,
+    pending: 0,
+    finished: 2
+  });
+  assert.equal(result.mode, 'warning');
+});
 
 const durableLock = (overrides = {}) => ({
   protocolVersion: 2,
@@ -40,6 +152,68 @@ const durableLock = (overrides = {}) => ({
   updatedAt: '2026-08-03T00:02:00.000Z',
   outputPath: 'D:\\private\\asset.png',
   ...overrides
+});
+
+test('v5 builtin locks outside the active scope are blocked instead of published', () => {
+  const confirmedAt = '2026-08-21T00:00:00.000Z';
+  const inside = {
+    key: '角色:CHAR-001-EP1', sheetName: '角色', assetId: 'CHAR-001-EP1', assetName: '窗口内',
+    assetFingerprint: 'a'.repeat(64), assetInputFingerprint: 'b'.repeat(64)
+  };
+  const outside = {
+    key: '角色:CHAR-002-EP1', sheetName: '角色', assetId: 'CHAR-002-EP1', assetName: '窗口外',
+    assetFingerprint: 'c'.repeat(64), assetInputFingerprint: 'd'.repeat(64)
+  };
+  const queue = {
+    version: 5,
+    builtinPromptBatch: { confirmedAt, enabledSheets: ['角色'], generationLimit: 0 },
+    activeScope: {
+      version: 2,
+      batchConfirmedAt: confirmedAt,
+      itemKeys: [inside.key],
+      hasMore: true,
+      cursor: 1,
+      candidateFingerprint: 'e'.repeat(64)
+    },
+    items: [inside, outside]
+  };
+  const warnings = [];
+  assert.equal(taskFromImageLock(durableLock({
+    kind: 'image_generation',
+    key: outside.key
+  }), queue, warnings), null);
+  assert.deepEqual(warnings, ['BATCH_BLOCKED_IMAGE_LOCK_OUTSIDE_ACTIVE_SCOPE:main']);
+
+  const active = taskFromImageLock(durableLock({
+    kind: 'image_generation',
+    key: inside.key
+  }), queue, []);
+  assert.equal(active.taskId, inside.key);
+
+  const unprovenWarnings = [];
+  const unproven = statusCounts(queue, { items: {
+    [inside.key]: {
+      status: 'completed',
+      backend: 'builtin',
+      assetFingerprint: inside.assetFingerprint
+    }
+  } }, 'main', unprovenWarnings);
+  assert.equal(unproven.counts.completed, 0);
+  assert.equal(unproven.counts.pending, 1);
+  assert.ok(unprovenWarnings.some((warning) => warning.startsWith(
+    'BATCH_COMPLETED_IDENTITY_UNPROVEN:main:'
+  )));
+
+  const proven = statusCounts(queue, { items: {
+    [inside.key]: {
+      status: 'completed',
+      backend: 'builtin',
+      assetFingerprint: inside.assetFingerprint,
+      assetInputFingerprint: inside.assetInputFingerprint
+    }
+  } }, 'main', []);
+  assert.equal(proven.counts.completed, 1);
+  assert.equal(proven.counts.pending, 0);
 });
 
 async function populateRecords(root) {
@@ -204,8 +378,14 @@ test('external v5 queue projects registered asset counts and the configured gene
   await writeJson(root, 'cache/出图队列.json', {
     version: 5,
     items: [
-      { key: '角色:CHAR-001-EP1', sheetName: '角色' },
-      { key: '场景:SCENE-001-EP1', sheetName: '场景' }
+      {
+        key: '角色:CHAR-001-EP1', sheetName: '角色',
+        assetFingerprint: 'd'.repeat(64), assetInputFingerprint: 'e'.repeat(64)
+      },
+      {
+        key: '场景:SCENE-001-EP1', sheetName: '场景',
+        assetFingerprint: 'f'.repeat(64), assetInputFingerprint: '1'.repeat(64)
+      }
     ],
     assetRegistration: {
       version: 1,
@@ -217,19 +397,25 @@ test('external v5 queue projects registered asset counts and the configured gene
     },
     builtinPromptBatch: {
       generationLimit: 1,
-      confirmedAt
+      confirmedAt,
+      enabledSheets: ['角色', '场景']
     },
     activeScope: {
-      version: 1,
-      enabledSheets: ['角色', '场景'],
-      itemKeys: ['角色:CHAR-001-EP1', '场景:SCENE-001-EP1']
+      version: 2,
+      batchConfirmedAt: confirmedAt,
+      itemKeys: ['角色:CHAR-001-EP1', '场景:SCENE-001-EP1'],
+      hasMore: false,
+      cursor: 2,
+      candidateFingerprint: 'c'.repeat(64)
     }
   });
   await writeJson(root, 'cache/出图进度.json', { version: 3, items: {
     '角色:CHAR-001-EP1': {
       status: 'completed',
       backend: 'builtin',
-      builtinGenerationSession: confirmedAt
+      builtinGenerationSession: confirmedAt,
+      assetFingerprint: 'd'.repeat(64),
+      assetInputFingerprint: 'e'.repeat(64)
     }
   } });
 
@@ -643,9 +829,16 @@ test('visual specification progress exposes only the current asset identity belo
 test('generation progress remains visible without inventing a live project execution', async (context) => {
   const root = await makeRoot(); context.after(() => rm(root, { recursive: true, force: true }));
   await populateRecords(root);
-  await writeJson(root, 'cache/出图队列.json', { version: 4, operation: 'generate', items: [{ key: 'asset-001' }, { key: 'asset-002', assetId: 'PROP-002', assetName: '折叠终端', sheetName: '道具' }, { key: 'asset-003' }] });
+  await writeJson(root, 'cache/出图队列.json', { version: 4, operation: 'generate', items: [
+    { key: 'asset-001', assetFingerprint: 'a'.repeat(64), assetInputFingerprint: 'b'.repeat(64) },
+    { key: 'asset-002', assetId: 'PROP-002', assetName: '折叠终端', sheetName: '道具' },
+    { key: 'asset-003' }
+  ] });
   await writeJson(root, 'cache/出图进度.json', { version: 3, items: {
-    'asset-001': { status: 'completed', backend: 'builtin' },
+    'asset-001': {
+      status: 'completed', backend: 'builtin',
+      assetFingerprint: 'a'.repeat(64), assetInputFingerprint: 'b'.repeat(64)
+    },
     'asset-002': { status: 'generating', backend: 'api', token: 'secret-token', prompt: 'private prompt' },
     'asset-003': { status: 'failed', backend: 'api', terminal: true, error: 'secret failure details' }
   } });

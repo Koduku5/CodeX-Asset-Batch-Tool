@@ -11,18 +11,23 @@ import {
 import {
   makeHandoffText,
   quotaSummary,
+  validateLock,
   validateQueue
 } from '../src/server/codex-imagegen-handoff/contracts.mjs';
 import { screenplayStoragePaths } from '../engine/scripts/lib/project-storage-layout.mjs';
 import { imagegenPoolStatePath } from '../engine/scripts/lib/imagegen-pool-state.mjs';
 import {
   acquireProjectExecutionLease,
-  canonicalSha256
+  canonicalSha256,
+  getBuiltinGenerationQuotaState
 } from '../engine/scripts/lib/pipeline_runtime.mjs';
 import { IMAGEGEN_MANAGED_POOL_GENERATION } from '../src/server/imagegen-orchestrator-ticket.mjs';
 
 const SHEETS = ['角色', '生物', '群演', '场景', '道具'];
 const hex = (character) => character.repeat(64);
+const BUILTIN_RUN_ID = `builtin-run-${'1'.repeat(32)}`;
+const BATCH_FINGERPRINT = hex('7');
+const CANDIDATE_FINGERPRINT = hex('6');
 const writeJson = (filename, value) => writeFile(filename, `${JSON.stringify(value, null, 2)}\n`, 'utf8');
 
 const makePreset = () => ({
@@ -48,7 +53,7 @@ const makeQueue = (preset) => {
     key: '角色:CHAR-0001-EP1', sheetName: '角色', rowNumber: 2,
     assetId: 'CHAR-0001-EP1', assetName: 'PRIVATE ASSET NAME', productionNotes: 'PRIVATE NOTES',
     prompt: 'PRIVATE TEMPLATE', outputPath: '输出/资产图/角色/CHAR-0001-EP1_PRIVATE.png',
-    assetFingerprint: hex('d'), inputFingerprint: hex('e'),
+    assetFingerprint: hex('d'), assetInputFingerprint: hex('4'), inputFingerprint: hex('e'),
     builtinRequest: {
       version: 1, prompt: 'final prompt bytes only',
       promptFingerprint: canonicalSha256('final prompt bytes only'), referenceSnapshots: []
@@ -58,13 +63,26 @@ const makeQueue = (preset) => {
     key: '场景:SCENE-0001-EP1', sheetName: '场景', rowNumber: 2,
     assetId: 'SCENE-0001-EP1', assetName: 'PRIVATE SCENE', productionNotes: 'PRIVATE NOTES',
     prompt: 'PRIVATE TEMPLATE', outputPath: '输出/资产图/场景/SCENE-0001-EP1_PRIVATE.png',
-    assetFingerprint: hex('f'), inputFingerprint: hex('1')
+    assetFingerprint: hex('f'), assetInputFingerprint: hex('5'), inputFingerprint: hex('1')
   };
   return {
     version: 5, builtAt: '2026-08-04T01:03:00.000Z',
     routingConfig: 'assets/图片生成/出图路由.json', routingFingerprint: hex('2'),
     routingResourceFingerprints: {}, eligibilityFingerprint: hex('3'),
-    activeScope: { version: 1, enabledSheets: ['角色'], itemKeys: [selected.key] },
+    activeScope: {
+      version: 2,
+      batchConfirmedAt: preset.confirmedAt,
+      itemKeys: [selected.key],
+      hasMore: true,
+      cursor: 1,
+      candidateFingerprint: CANDIDATE_FINGERPRINT
+    },
+    candidateSnapshot: {
+      version: 1,
+      runId: BUILTIN_RUN_ID,
+      batchFingerprint: BATCH_FINGERPRINT,
+      candidateFingerprint: CANDIDATE_FINGERPRINT
+    },
     items: [selected, unselected], builtinPromptBatch: structuredClone(preset)
   };
 };
@@ -79,6 +97,7 @@ const makeFixture = async (context, { queueVersion = 5, beginProjectExecution = 
   const preset = makePreset();
   const queue = makeQueue(preset);
   if (queueVersion === 4) {
+    queue.preparationScope = { ...queue.activeScope, version: 1 };
     delete queue.activeScope;
     queue.version = 4;
   }
@@ -100,6 +119,83 @@ const makeFixture = async (context, { queueVersion = 5, beginProjectExecution = 
   });
   return { projectRoot, storage, preset, queue, progress, executions, service };
 };
+
+test('v2 active scope is strict, subset-safe, and fences claims outside its item keys', () => {
+  const preset = makePreset();
+  const queue = makeQueue(preset);
+  const outside = {
+    ...structuredClone(queue.items[0]),
+    key: '角色:CHAR-0002-EP1',
+    assetId: 'CHAR-0002-EP1',
+    assetName: 'OUTSIDE WINDOW',
+    outputPath: '输出/资产图/角色/CHAR-0002-EP1_OUTSIDE.png',
+    assetFingerprint: hex('7'),
+    assetInputFingerprint: hex('8'),
+    inputFingerprint: hex('9')
+  };
+  delete outside.builtinRequest;
+  queue.items.splice(1, 0, outside);
+
+  const info = validateQueue(queue);
+  assert.deepEqual([...info.scopedKeys], [queue.items[0].key]);
+  assert.equal(info.keys.has(outside.key), true);
+  assert.throws(
+    () => validateLock({
+      protocolVersion: 2,
+      leaseMode: 'durable',
+      kind: 'image_generation',
+      key: outside.key,
+      token: 'lock-token',
+      processId: 1,
+      host: 'test-host',
+      createdAt: '2026-08-04T01:04:00.000Z',
+      updatedAt: '2026-08-04T01:04:00.000Z'
+    }, info),
+    (error) => error instanceof CodexImagegenHandoffError && error.code === 'STATE_INVALID'
+  );
+
+  const invalidScopes = [
+    { ...queue.activeScope, version: 1 },
+    { ...queue.activeScope, batchConfirmedAt: '2026-08-04T01:02:04.000Z' },
+    { ...queue.activeScope, batchConfirmedAt: 42 },
+    { ...queue.activeScope, batchConfirmedAt: '2026-08-04T01:02:03Z' },
+    { ...queue.activeScope, cursor: -1 },
+    { ...queue.activeScope, cursor: '1' },
+    { ...queue.activeScope, candidateFingerprint: 42 },
+    { ...queue.activeScope, extra: true },
+    { ...queue.activeScope, itemKeys: [outside.key], cursor: 1 },
+    { ...queue.activeScope, itemKeys: ['场景:SCENE-0001-EP1'] },
+    { ...queue.activeScope, itemKeys: ['角色:UNKNOWN'] }
+  ];
+  for (const activeScope of invalidScopes) {
+    assert.throws(
+      () => validateQueue({ ...queue, activeScope }),
+      (error) => error instanceof CodexImagegenHandoffError && error.code === 'STATE_INVALID'
+    );
+  }
+});
+
+test('scoped queues fail closed when the frozen candidate snapshot reference is missing or tampered', () => {
+  const queue = makeQueue(makePreset());
+  const withoutSnapshot = structuredClone(queue);
+  delete withoutSnapshot.candidateSnapshot;
+
+  for (const candidateSnapshot of [
+    undefined,
+    { ...queue.candidateSnapshot, runId: 'builtin-run-not-strict' },
+    { ...queue.candidateSnapshot, batchFingerprint: 'not-a-sha256' },
+    { ...queue.candidateSnapshot, candidateFingerprint: hex('8') },
+    { ...queue.candidateSnapshot, extra: true }
+  ]) {
+    const candidate = candidateSnapshot === undefined
+      ? withoutSnapshot
+      : { ...queue, candidateSnapshot };
+    assert.throws(
+      () => validateQueue(candidate),
+      (error) => error instanceof CodexImagegenHandoffError && error.code === 'STATE_INVALID'
+    );
+  }
+});
 
 test('v5 handoff creates a compact Skill ticket without exposing the worker protocol', async (context) => {
   const fixture = await makeFixture(context);
@@ -274,7 +370,14 @@ test('a prepared category without matching assets reports no selected items inst
     writeJson(fixture.storage.builtinPromptPreset, preset),
     writeJson(fixture.storage.imageQueue, {
       ...fixture.queue,
-      activeScope: { version: 1, enabledSheets: ['道具'], itemKeys: [] },
+      activeScope: {
+        version: 2,
+        batchConfirmedAt: preset.confirmedAt,
+        itemKeys: [],
+        hasMore: false,
+        cursor: 0,
+        candidateFingerprint: hex('6')
+      },
       builtinPromptBatch: structuredClone(preset)
     })
   ]);
@@ -381,18 +484,49 @@ test('handoff reports the persisted effective concurrency without overwriting th
   assert.deepEqual(summary.concurrency, { configured: 3, effective: 1 });
 });
 
-test('scope-aware quotas ignore completed work outside the current category batch', () => {
-  const batch = { presetFields: { confirmedAt: 'batch', generationLimit: 5 } };
-  const queueInfo = { scopedKeys: new Set(['角色:CHAR-0001-EP1']), keys: new Set(['角色:CHAR-0001-EP1', '场景:SCENE-0001-EP1']) };
+test('success quota accumulates proven completions from prior lazy windows in the same batch', () => {
+  const preset = makePreset();
+  const queue = makeQueue(preset);
+  const priorWindowItem = {
+    ...structuredClone(queue.items[0]),
+    key: '角色:CHAR-0002-EP1',
+    assetId: 'CHAR-0002-EP1',
+    assetName: 'PRIOR WINDOW ASSET',
+    outputPath: '输出/资产图/角色/CHAR-0002-EP1_PRIOR.png',
+    assetFingerprint: hex('7'),
+    assetInputFingerprint: hex('8'),
+    inputFingerprint: hex('9')
+  };
+  delete priorWindowItem.builtinRequest;
+  queue.items.push(priorWindowItem);
+  const queueInfo = validateQueue(queue);
   const progress = { items: {
-    '场景:SCENE-0001-EP1': { backend: 'builtin', status: 'completed', builtinGenerationSession: 'execution-now' }
+    [priorWindowItem.key]: {
+      backend: 'builtin',
+      status: 'completed',
+      builtinGenerationSession: preset.confirmedAt,
+      inputFingerprint: priorWindowItem.inputFingerprint,
+      assetFingerprint: priorWindowItem.assetFingerprint,
+      assetInputFingerprint: priorWindowItem.assetInputFingerprint
+    }
   } };
-  assert.deepEqual(quotaSummary(batch, progress, queueInfo, 'execution-now'), { limit: 5, claimed: 0, remaining: 5 });
+  assert.equal(queueInfo.scopedKeys.has(priorWindowItem.key), false);
+  assert.deepEqual(quotaSummary(
+    { presetFields: preset },
+    progress,
+    queueInfo,
+    preset.confirmedAt
+  ), { limit: 5, claimed: 1, remaining: 4 });
 });
 
 test('recovered historical completions do not consume a future execution quota', () => {
   const batch = { presetFields: { confirmedAt: 'batch', generationLimit: 5 } };
-  const queueInfo = { scopedKeys: new Set(['角色:CHAR-0001-EP1']), keys: new Set(['角色:CHAR-0001-EP1']) };
+  const queueInfo = {
+    keys: new Set(['角色:CHAR-0001-EP1']),
+    batchCandidateKeys: new Set(['角色:CHAR-0001-EP1']),
+    scopedKeys: new Set(['角色:CHAR-0001-EP1']),
+    itemsByKey: new Map()
+  };
   const progress = { items: {
     '角色:CHAR-0001-EP1': { backend: 'builtin', status: 'completed' }
   } };
@@ -403,21 +537,130 @@ test('recovered historical completions do not consume a future execution quota',
   });
 });
 
+test('success quota ignores failures while active work only reserves concurrent admission', () => {
+  const session = '2026-08-04T01:02:03.000Z';
+  const batch = { generationLimit: 2, confirmedAt: session };
+  const keys = new Set(['success', 'active', 'failed', 'blocked', 'quarantined']);
+  const successItem = {
+    key: 'success',
+    inputFingerprint: hex('1'),
+    assetFingerprint: hex('2'),
+    assetInputFingerprint: hex('3')
+  };
+  const itemByKey = new Map([['success', successItem]]);
+  const progress = {
+    success: {
+      backend: 'builtin',
+      status: 'completed',
+      builtinGenerationSession: session,
+      inputFingerprint: successItem.inputFingerprint,
+      assetFingerprint: successItem.assetFingerprint,
+      assetInputFingerprint: successItem.assetInputFingerprint
+    },
+    active: { backend: 'builtin', status: 'generating', builtinGenerationSession: session },
+    failed: { backend: 'builtin', status: 'failed', terminal: true, builtinGenerationSession: session },
+    blocked: { backend: 'builtin', status: 'completed', integrityState: 'integrity_blocked', builtinGenerationSession: session },
+    quarantined: { backend: 'builtin', status: 'quarantined', builtinGenerationSession: session }
+  };
+  const quota = getBuiltinGenerationQuotaState(batch, progress, keys, session, itemByKey);
+
+  assert.equal(quota.claimed, 1);
+  assert.equal(quota.targetSuccessCount, 2);
+  assert.equal(quota.successful, 1);
+  assert.equal(quota.successfulCount, 1);
+  assert.equal(quota.remaining, 1);
+  assert.equal(quota.active, 1);
+  assert.equal(quota.reserved, 2);
+  assert.equal(quota.limitReached, true);
+  assert.deepEqual([...quota.successfulKeys], ['success']);
+  assert.deepEqual([...quota.claimedKeys], ['success', 'active']);
+
+  const afterFailure = getBuiltinGenerationQuotaState(batch, {
+    ...progress,
+    active: { backend: 'builtin', status: 'failed', terminal: true, builtinGenerationSession: session }
+  }, keys, session, itemByKey);
+  assert.equal(afterFailure.claimed, 1);
+  assert.equal(afterFailure.remaining, 1);
+  assert.equal(afterFailure.reserved, 1);
+  assert.equal(afterFailure.limitReached, false);
+});
+
+test('success quota fails closed for a current-session state with no proven result', () => {
+  const session = '2026-08-04T01:02:03.000Z';
+  const batch = { generationLimit: 2, confirmedAt: session };
+  const progress = {
+    unknown: { backend: 'builtin', builtinGenerationSession: session }
+  };
+  assert.throws(
+    () => getBuiltinGenerationQuotaState(batch, progress, new Set(['unknown']), session),
+    /无法证明结果/u
+  );
+  assert.throws(
+    () => quotaSummary(
+      { presetFields: { generationLimit: 2, confirmedAt: session } },
+      { items: progress },
+      {
+        keys: new Set(['unknown']),
+        batchCandidateKeys: new Set(['unknown']),
+        scopedKeys: new Set(['unknown']),
+        itemsByKey: new Map([['unknown', {
+          key: 'unknown',
+          inputFingerprint: hex('1'),
+          assetFingerprint: hex('2'),
+          assetInputFingerprint: hex('3')
+        }]])
+      },
+      session
+    ),
+    (error) => error instanceof CodexImagegenHandoffError && error.code === 'STATE_INVALID'
+  );
+});
+
+test('handoff refuses to count a completed state without exact asset-input evidence', () => {
+  const preset = makePreset();
+  const queue = makeQueue(preset);
+  const queueInfo = validateQueue(queue);
+  const item = queue.items[0];
+  assert.throws(
+    () => quotaSummary(
+      { presetFields: preset },
+      { items: {
+        [item.key]: {
+          backend: 'builtin',
+          status: 'completed',
+          builtinGenerationSession: preset.confirmedAt,
+          inputFingerprint: item.inputFingerprint,
+          assetFingerprint: item.assetFingerprint
+        }
+      } },
+      queueInfo
+    ),
+    (error) => error instanceof CodexImagegenHandoffError && error.code === 'STATE_INVALID'
+  );
+});
+
 test('a terminal queue cannot be dispatched or reused as ready work', async (context) => {
   const fixture = await makeFixture(context);
   const item = fixture.queue.items[0];
-  await writeJson(fixture.storage.imageProgress, {
-    ...fixture.progress,
-    items: {
-      [item.key]: {
-        backend: 'builtin', status: 'failed', terminal: true,
-        inputFingerprint: item.inputFingerprint,
-        assetFingerprint: item.assetFingerprint,
-        builtinPromptFingerprint: item.builtinRequest.promptFingerprint,
-        attemptLedger: { builtin: { attempts: 2, updatedAt: '2026-08-04T01:05:00.000Z' } }
+  await Promise.all([
+    writeJson(fixture.storage.imageQueue, {
+      ...fixture.queue,
+      activeScope: { ...fixture.queue.activeScope, hasMore: false }
+    }),
+    writeJson(fixture.storage.imageProgress, {
+      ...fixture.progress,
+      items: {
+        [item.key]: {
+          backend: 'builtin', status: 'failed', terminal: true,
+          inputFingerprint: item.inputFingerprint,
+          assetFingerprint: item.assetFingerprint,
+          assetInputFingerprint: item.assetInputFingerprint,
+          builtinPromptFingerprint: item.builtinRequest.promptFingerprint,
+          attemptLedger: { builtin: { attempts: 2, updatedAt: '2026-08-04T01:05:00.000Z' } }
+        }
       }
-    }
-  });
+    })
+  ]);
 
   const summary = await fixture.service.getStatus({ projectId: 'project-a' });
   assert.equal(summary.status, 'completed');
@@ -440,13 +683,15 @@ test('a saved batch stops dispatching after its stable generation quota is exhau
     assetName: 'SECOND PRIVATE ASSET',
     outputPath: '输出/资产图/角色/CHAR-0002-EP1_PRIVATE.png',
     assetFingerprint: hex('4'),
+    assetInputFingerprint: hex('7'),
     inputFingerprint: hex('5')
   };
   const queue = {
     ...fixture.queue,
     activeScope: {
       ...fixture.queue.activeScope,
-      itemKeys: [item.key, pendingItem.key]
+      itemKeys: [item.key, pendingItem.key],
+      cursor: 2
     },
     items: [item, pendingItem, ...fixture.queue.items.slice(1)],
     builtinPromptBatch: structuredClone(preset)
@@ -463,6 +708,7 @@ test('a saved batch stops dispatching after its stable generation quota is exhau
           builtinGenerationSession: preset.confirmedAt,
           inputFingerprint: item.inputFingerprint,
           assetFingerprint: item.assetFingerprint,
+          assetInputFingerprint: item.assetInputFingerprint,
           builtinPromptFingerprint: item.builtinRequest.promptFingerprint
         }
       }
@@ -501,6 +747,7 @@ test('a retryable built-in failure remains pending instead of making progress lo
           builtinGenerationSession: preset.confirmedAt,
           inputFingerprint: item.inputFingerprint,
           assetFingerprint: item.assetFingerprint,
+          assetInputFingerprint: item.assetInputFingerprint,
           builtinPromptFingerprint: item.builtinRequest.promptFingerprint,
           attemptLedger: { builtin: { attempts: 1, updatedAt: '2026-08-04T01:05:00.000Z' } }
         }
@@ -511,7 +758,7 @@ test('a retryable built-in failure remains pending instead of making progress lo
   const summary = await fixture.service.getStatus({ projectId: 'project-a' });
   assert.equal(summary.status, 'ready');
   assert.equal(summary.reasonCode, 'READY');
-  assert.deepEqual(summary.quota, { limit: 1, claimed: 1, remaining: 0 });
+  assert.deepEqual(summary.quota, { limit: 1, claimed: 0, remaining: 1 });
   assert.deepEqual(summary.counts, {
     total: 1, selected: 1, unselected: 0, pending: 1, completed: 0, failed: 0, active: 0
   });

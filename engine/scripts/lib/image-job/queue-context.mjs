@@ -4,12 +4,14 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import {
-  assertConditionMatchingQueueCurrent,
   assertSafeOutputPath,
   builtinPromptBatchMatchesCatalog,
   builtinSheetIsEnabled,
   canonicalSha256,
   cleanText,
+  getBuiltinCatalogFingerprint,
+  getConditionModuleRegistryFingerprint,
+  hasExactKeys,
   isObject,
   isPathWithinOrSame,
   makeAssetFingerprint,
@@ -23,6 +25,7 @@ import {
   validateBuiltinPromptBatch,
   validateBuiltinPromptDefinition
 } from '../pipeline_runtime.mjs';
+import { imageQueueScopeIsValid } from '../image_queue_item_builder.mjs';
 import { validateFinalBuiltinRequest } from './final-request.mjs';
 import {
   queueValidationReceiptMatches,
@@ -31,6 +34,7 @@ import {
 import { externalAssetRegistrationBindingFromQueue } from '../image_queue_asset_source.mjs';
 
 const VIEWER_SAFE_REFERENCE_MAX_BYTES = 3 * 1024 * 1024;
+const SHA256_PATTERN = /^[a-f0-9]{64}$/u;
 const NORMALIZER_PATH = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   '..', '..', 'pipeline', 'normalize_reference_image.py'
@@ -85,6 +89,30 @@ const materializeViewerSafeReference = async ({
   return target;
 };
 
+export const assertScopedConditionMatchingCurrent = (queue, scopeKeys) => {
+  const matching = queue.conditionMatching;
+  if (!hasExactKeys(matching, [
+    'version', 'owner', 'catalogFingerprint', 'conditionRegistryFingerprint'
+  ])
+    || matching.version !== 2
+    || matching.owner !== 'screenplay-pipeline'
+    || matching.catalogFingerprint !== getBuiltinCatalogFingerprint()
+    || matching.conditionRegistryFingerprint !== getConditionModuleRegistryFingerprint()) {
+    throw new Error('提示词分支匹配与当前 Prompt Catalog 或分支注册表不一致，请重新执行智能匹配并建立队列');
+  }
+  const byKey = new Map(queue.items.map((item) => [item?.key, item]));
+  for (const key of scopeKeys) {
+    const item = byKey.get(key);
+    if (!isObject(item)
+      || !Object.hasOwn(item, 'selectedConditionModuleIds')
+      || !Array.isArray(item.selectedConditionModuleIds)
+      || new Set(item.selectedConditionModuleIds).size !== item.selectedConditionModuleIds.length
+      || item.selectedConditionModuleIds.some((id) => !cleanText(id))) {
+      throw new Error(`当前作用域的提示词分支选择不完整或已损坏：${key}`);
+    }
+  }
+};
+
 export async function loadImageJobQueueContext({
   skillRoot,
   onlyKey,
@@ -121,9 +149,6 @@ export async function loadImageJobQueueContext({
   if (cleanText(queue.operation) && queue.operation !== 'generate') {
     throw new Error('当前队列属于 API 参考图批量重绘，不能交给内置 image_gen 执行');
   }
-  if (onlyKey && !queue.items.some((item) => cleanText(item?.key) === onlyKey)) {
-    throw new Error(`指定的内置出图任务不存在：${onlyKey}`);
-  }
   let validationReceipt = null;
   if (externalRegistration) {
     if (queue.eligibilityFingerprint !== `external:${externalRegistration.sha256}`) {
@@ -142,7 +167,6 @@ export async function loadImageJobQueueContext({
       throw new Error('资产正式校验回执与出图队列不一致，请重新建立出图队列');
     }
   }
-  assertConditionMatchingQueueCurrent(queue);
   if (queue.items.length === 0) {
     if (
       !isObject(queue.emptyDelivery)
@@ -154,9 +178,43 @@ export async function loadImageJobQueueContext({
       throw new Error('空出图队列缺少明确的 emptyDelivery 回执，请重新建立出图队列');
     }
     if (onlyKey) throw new Error(`指定的内置出图任务不存在：${onlyKey}`);
+    if (queue.version !== 5) {
+      if (isObject(queue.builtinPromptBatch)
+        || Object.hasOwn(queue, 'preparationScope')
+        || Object.hasOwn(queue, 'activeScope')) {
+        throw new Error('当前队列只是 v4 分类准备队列，不能领取内置 ImageGen 任务');
+      }
+      return Object.freeze({
+        queue,
+        queueKeys: new Set(),
+        batchCandidateKeys: new Set(),
+        activeScopeKeys: new Set(),
+        itemByKey: new Map(),
+        builtinPromptBatch: null,
+        builtinConfigFingerprint: '',
+        builtinPromptSpecByKey: new Map(),
+        builtinPromptFingerprintByKey: new Map(),
+        finalRequestByKey: new Map(),
+        referencePathsByKey: new Map(),
+        validationReceipt
+      });
+    }
+    const emptyBatch = queue.builtinPromptBatch;
+    if (!validateBuiltinPromptBatch(emptyBatch)
+      || !builtinPromptBatchMatchesCatalog(emptyBatch)
+      || !imageQueueScopeIsValid(queue.activeScope, {
+        expectedVersion: 2,
+        batchConfirmedAt: emptyBatch.confirmedAt,
+        items: queue.items,
+        enabledSheets: emptyBatch.enabledSheets,
+      })) {
+      throw new Error('空出图队列当前批次作用域无效，请重新准备所选类别');
+    }
+    assertScopedConditionMatchingCurrent(queue, queue.activeScope.itemKeys);
     return Object.freeze({
       queue,
       queueKeys: new Set(),
+      batchCandidateKeys: new Set(),
       activeScopeKeys: new Set(),
       itemByKey: new Map(),
       builtinPromptBatch: null,
@@ -171,6 +229,9 @@ export async function loadImageJobQueueContext({
   if (Object.hasOwn(queue, 'emptyDelivery')) {
     throw new Error('非空出图队列不能携带 emptyDelivery 回执');
   }
+  if (queue.version !== 5) {
+    throw new Error('当前队列只是 v4 分类准备队列，不能领取内置 ImageGen 任务');
+  }
   const builtinPromptBatch = queue.builtinPromptBatch;
   if (!validateBuiltinPromptBatch(builtinPromptBatch)) {
     throw new Error('本批次尚未确认内置 image_gen 风格与生成类型，请先完成选择式配置');
@@ -179,27 +240,28 @@ export async function loadImageJobQueueContext({
     throw new Error('内置 image_gen 当前活动风格路由已变化，请重新打开风格路由窗口确认');
   }
   const builtinConfigFingerprint = canonicalSha256(builtinPromptBatch);
-  const activeScopeKeys = queue.version === 5
-    ? new Set(queue.activeScope?.itemKeys ?? [])
-    : new Set(queue.items
-      .filter((item) => builtinSheetIsEnabled(builtinPromptBatch, item))
-      .map((item) => item.key));
-  if (
-    queue.version === 5
-    && (!queue.activeScope || typeof queue.activeScope !== 'object'
-      || queue.activeScope.version !== 1
-      || !Array.isArray(queue.activeScope.enabledSheets)
-      || !Array.isArray(queue.activeScope.itemKeys)
-      || queue.activeScope.enabledSheets.join('\u0000') !== builtinPromptBatch.enabledSheets.join('\u0000')
-      || activeScopeKeys.size !== queue.activeScope.itemKeys.length)
-  ) {
+  if (!imageQueueScopeIsValid(queue.activeScope, {
+    expectedVersion: 2,
+    batchConfirmedAt: builtinPromptBatch.confirmedAt,
+    items: queue.items,
+    enabledSheets: builtinPromptBatch.enabledSheets,
+  })) {
     throw new Error('出图队列当前批次作用域无效，请重新准备所选类别');
+  }
+  const activeScopeKeys = new Set(queue.activeScope.itemKeys);
+  assertScopedConditionMatchingCurrent(queue, activeScopeKeys);
+  if (onlyKey && !activeScopeKeys.has(onlyKey)) {
+    if (queue.items.some((item) => cleanText(item?.key) === onlyKey)) {
+      throw new Error(`指定任务不在当前内置出图活动窗口：${onlyKey}`);
+    }
+    throw new Error(`指定的内置出图任务不存在：${onlyKey}`);
   }
   if (!Number.isFinite(Date.parse(queue.builtAt))) {
     throw new Error('出图队列 builtAt 无效，请重新建立出图队列');
   }
 
   const queueKeys = new Set();
+  const batchCandidateKeys = new Set();
   const itemByKey = new Map();
   const builtinPromptSpecByKey = new Map();
   const builtinPromptFingerprintByKey = new Map();
@@ -214,14 +276,18 @@ export async function loadImageJobQueueContext({
       || !cleanText(item.assetName)
       || !cleanText(item.productionNotes)
       || !cleanText(item.outputPath)
-      || !cleanText(item.inputFingerprint)
-      || !cleanText(item.assetFingerprint)
+      || !SHA256_PATTERN.test(cleanText(item.inputFingerprint))
+      || !SHA256_PATTERN.test(cleanText(item.assetFingerprint))
+      || !SHA256_PATTERN.test(cleanText(item.assetInputFingerprint))
       || queueKeys.has(item.key)
     ) {
       throw new Error('出图队列含无效或重复 key，请重新建立出图队列');
     }
     queueKeys.add(item.key);
     itemByKey.set(item.key, item);
+    if (builtinPromptBatch.enabledSheets.includes(item.sheetName)) {
+      batchCandidateKeys.add(item.key);
+    }
     if (!matchesAssetId(item.sheetName, cleanText(item.assetId), {
       externalAssetSource: Boolean(externalRegistration)
     })) {
@@ -230,28 +296,25 @@ export async function loadImageJobQueueContext({
     if (item.assetFingerprint !== makeAssetFingerprint(item)) {
       throw new Error(`内置任务输入已变化或队列损坏：${item.key}；请重新建立出图队列`);
     }
-    const promptSpec = makeBuiltinPromptSpec(builtinDefinition, builtinPromptBatch, item);
     const isInActiveScope = activeScopeKeys.has(item.key);
-    if (builtinSheetIsEnabled(builtinPromptBatch, item) !== isInActiveScope) {
+    if (isInActiveScope && !builtinSheetIsEnabled(builtinPromptBatch, item)) {
       throw new Error(`内置任务作用域与已选类别不一致：${item.key}`);
     }
-    const finalRequest = queue.version === 5 && isInActiveScope
-      ? item.builtinRequest
-      : null;
-    if (queue.version === 5 && isInActiveScope && !validateFinalBuiltinRequest(finalRequest)) {
-      throw new Error(`内置任务缺少已定稿的最终 Prompt：${item.key}`);
-    }
-    builtinPromptSpecByKey.set(item.key, promptSpec);
-    const promptFingerprint = finalRequest?.promptFingerprint
-      ?? makeBuiltinPromptFingerprint(item.assetFingerprint, promptSpec);
-    builtinPromptFingerprintByKey.set(item.key, promptFingerprint);
     if (!isInActiveScope) {
-      // Inactive categories cannot be claimed from this prepared scope. Their
+      // Inactive candidates cannot be claimed from this prepared scope. Their
       // references and output paths are validated when that category is next
       // prepared, avoiding unrelated image I/O on every worker command.
       referencePathsByKey.set(item.key, []);
       continue;
     }
+    const promptSpec = makeBuiltinPromptSpec(builtinDefinition, builtinPromptBatch, item);
+    const finalRequest = item.builtinRequest;
+    if (!validateFinalBuiltinRequest(finalRequest)) {
+      throw new Error(`内置任务缺少已定稿的最终 Prompt：${item.key}`);
+    }
+    builtinPromptSpecByKey.set(item.key, promptSpec);
+    builtinPromptFingerprintByKey.set(item.key, finalRequest.promptFingerprint
+      ?? makeBuiltinPromptFingerprint(item.assetFingerprint, promptSpec));
     const referencePaths = [];
     const referenceSnapshots = finalRequest?.referenceSnapshots ?? promptSpec.referenceImages;
     if (!Array.isArray(referenceSnapshots)) {
@@ -300,6 +363,7 @@ export async function loadImageJobQueueContext({
   return Object.freeze({
     queue,
     queueKeys,
+    batchCandidateKeys,
     activeScopeKeys,
     itemByKey,
     builtinPromptBatch,

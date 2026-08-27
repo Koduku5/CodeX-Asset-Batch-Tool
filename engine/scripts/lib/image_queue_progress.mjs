@@ -55,12 +55,14 @@ export const buildPreservedProgressItems = ({
   reuseReferenceRedrawProgress,
   selectedBuiltinBatch,
   builtinDefinition,
+  scopeItemKeys = null,
 }) => {
   const previousItems =
     previousProgress.version === 3 && isObject(previousProgress.items)
       ? previousProgress.items
       : {};
   const validStatuses = new Set(["generating", "completed", "failed"]);
+  const scopedKeys = scopeItemKeys === null ? null : new Set(scopeItemKeys);
   const preservedItems = {};
   for (const item of items) {
     if (referenceRedrawMode && !reuseReferenceRedrawProgress) {
@@ -72,9 +74,11 @@ export const buildPreservedProgressItems = ({
     const previous = previousItems[item.key];
     const attemptLedger = normalizeAttemptLedger(previous);
     attemptLedger.api = attemptEntryFor(attemptLedger, "api", item.inputFingerprint);
-    const inCurrentBuiltinScope = Boolean(
+    const inEnabledBuiltinSheet = Boolean(
       selectedBuiltinBatch?.enabledSheets?.includes(item.sheetName),
     );
+    const inCurrentBuiltinScope = inEnabledBuiltinSheet
+      && (scopedKeys === null || scopedKeys.has(item.key));
     let currentBuiltinPromptFingerprint = "";
     if (!referenceRedrawMode && selectedBuiltinBatch && inCurrentBuiltinScope) {
       currentBuiltinPromptFingerprint = cleanText(item?.builtinRequest?.promptFingerprint)
@@ -91,11 +95,13 @@ export const buildPreservedProgressItems = ({
     const builtinMatches =
       previous?.backend === "builtin" &&
       previous.assetFingerprint === item.assetFingerprint &&
+      previous.assetInputFingerprint === item.assetInputFingerprint &&
       (!currentBuiltinPromptFingerprint ||
         previous.builtinPromptFingerprint === currentBuiltinPromptFingerprint);
     const legacyBuiltinMatches =
       previous?.backend === "builtin" &&
       !cleanText(previous.assetFingerprint) &&
+      previous.assetInputFingerprint === item.assetInputFingerprint &&
       previous.status === "completed" &&
       previous.inputFingerprint === item.inputFingerprint &&
       (!currentBuiltinPromptFingerprint ||
@@ -107,14 +113,15 @@ export const buildPreservedProgressItems = ({
     // work in every other category. Its asset/output identity remains durable;
     // when it is selected again the new prompt fingerprint decides whether it
     // can still be reused.
-    const excludedBuiltinMatches =
+    const inactiveBuiltinMatches =
       !referenceRedrawMode
       && !inCurrentBuiltinScope
       && previous?.backend === "builtin"
-      && previous.assetFingerprint === item.assetFingerprint;
+      && previous.assetFingerprint === item.assetFingerprint
+      && previous.assetInputFingerprint === item.assetInputFingerprint;
     if (
       !isObject(previous) ||
-      (!builtinMatches && !legacyBuiltinMatches && !apiOrLegacyMatches && !excludedBuiltinMatches) ||
+      (!builtinMatches && !legacyBuiltinMatches && !apiOrLegacyMatches && !inactiveBuiltinMatches) ||
       !validStatuses.has(previous.status)
     ) {
       preservedItems[item.key] = { attemptLedger };
@@ -140,7 +147,10 @@ export const buildPreservedProgressItems = ({
       inputFingerprint: item.inputFingerprint,
       attemptLedger,
       ...(previous.backend === "builtin" && cleanText(previous.assetFingerprint)
-        ? { assetFingerprint: item.assetFingerprint }
+        ? {
+            assetFingerprint: item.assetFingerprint,
+            assetInputFingerprint: item.assetInputFingerprint,
+          }
         : {}),
       ...(isObject(previous.outputBaseline) ? { outputBaseline: previous.outputBaseline } : {}),
     };

@@ -158,6 +158,8 @@ export async function createPromptBranchClassificationSession(projectRootInput, 
   spawnImpl = null,
   runBuildQueue = null,
   loadCatalog = null,
+  classificationScope = null,
+  candidateSnapshotReference = null,
   createToken = () => randomUUID(),
   onProgress = () => {}
 } = {}) {
@@ -165,6 +167,18 @@ export async function createPromptBranchClassificationSession(projectRootInput, 
     || typeof onProgress !== 'function'
     || (spawnImpl !== null && typeof spawnImpl !== 'function')) {
     throw new TypeError('classification dependencies are invalid');
+  }
+  if ((classificationScope === null) !== (candidateSnapshotReference === null)) {
+    fail(
+      'CLASSIFICATION_SCOPE_REQUIRED',
+      '提示词分支分类必须同时绑定冻结范围和候选快照'
+    );
+  }
+  if (runBuildQueue === null && classificationScope === null) {
+    fail(
+      'CLASSIFICATION_SCOPE_REQUIRED',
+      '正式提示词分支分类禁止在没有冻结候选范围时建队'
+    );
   }
   if (typeof projectRootInput !== 'string' || !isAbsolute(projectRootInput)) {
     fail('INVALID_PROJECT_ROOT', '提示词分支分类项目根必须是绝对路径');
@@ -277,7 +291,15 @@ export async function createPromptBranchClassificationSession(projectRootInput, 
     }, token);
     await rm(paths.matching, { force: true });
     onProgress('正在建立无分支的基础队列候选');
-    await buildQueue({ projectRoot, ...runtime, signal });
+    await buildQueue({
+      projectRoot,
+      ...runtime,
+      signal,
+      ...(classificationScope ? {
+        scope: { ...classificationScope, version: 1 },
+        candidateSnapshotReference
+      } : {})
+    });
     if (signal?.aborted) fail('CLASSIFICATION_INTERRUPTED', '提示词分支分类已中断');
     onProgress('基础队列候选已建立，正在读取并校验待判断项目');
     const baseQueue = await readJsonBounded(projectRoot, paths.queue, '基础出图队列');
@@ -444,7 +466,15 @@ export async function createPromptBranchClassificationSession(projectRootInput, 
       await restoreSnapshot('progress');
       await writeJsonAtomic(projectRoot, paths.matching, matching, token);
       onProgress('正在用正式建队脚本校验并应用提示词分支匹配');
-      await buildQueue({ projectRoot, ...runtime, signal });
+      await buildQueue({
+        projectRoot,
+        ...runtime,
+        signal,
+        ...(classificationScope ? {
+          scope: { ...classificationScope, version: 2 },
+          candidateSnapshotReference
+        } : {})
+      });
       if (signal?.aborted) fail('CLASSIFICATION_INTERRUPTED', '提示词分支分类已中断');
       onProgress('最终出图队列已建立，正在执行分支匹配一致性校验');
       const finalQueue = await readJsonBounded(projectRoot, paths.queue, '最终出图队列');
