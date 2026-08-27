@@ -82,8 +82,7 @@ const WORKER_LEASE_AUTHORIZATION = Object.freeze({
     'build-scoped-workbook:asset-visual-specs',
     'finalize-after-confirmation:asset-visual-specs',
     'run-asset-visual-specs-stage:asset-visual-specs'
-  ]),
-  'classify-prompt-branches': new Set(['classify-prompt-branches:excel'])
+  ])
 });
 
 const workerActionAuthorizedByLease = (workerAction, lease) => (

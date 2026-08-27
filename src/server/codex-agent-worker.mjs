@@ -1,13 +1,11 @@
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-import { createPromptBranchClassificationSession } from './prompt-branch-classification.mjs';
 import {
   canonicalSoftwareScriptsRoot,
   DEFAULT_SOFTWARE_SCRIPTS_ROOT
 } from './software-runtime-layout.mjs';
 import { readCodexModelLabel } from './codex-runtime-config.mjs';
-import { runBranchClassificationAction } from './codex-agent/branch-classification-action.mjs';
 import {
   commitWorldOverviewWithQualityRetry,
   EMPTY_WORLD_OVERVIEW,
@@ -68,7 +66,6 @@ export {
 
 export async function runCodexAgentAction(input, {
   createCodex = loadDefaultCodex,
-  createBranchClassificationSession = createPromptBranchClassificationSession,
   commitWorldOverview = commitWorldOverviewDefault,
   pageWorldRecords = pageWorldRecordsDefault,
   runVisualSpecScript = runVisualSpecScriptDefault,
@@ -84,8 +81,7 @@ export async function runCodexAgentAction(input, {
   cacheFirstPrompt = false,
   assetEngineVersion = DEFAULT_ASSET_ENGINE_VERSION
 } = {}) {
-  if (typeof createCodex !== 'function' || typeof createBranchClassificationSession !== 'function'
-    || typeof resolveModelLabel !== 'function'
+  if (typeof createCodex !== 'function' || typeof resolveModelLabel !== 'function'
     || typeof commitWorldOverview !== 'function'
     || typeof pageWorldRecords !== 'function'
     || typeof runVisualSpecScript !== 'function'
@@ -199,9 +195,7 @@ export async function runCodexAgentAction(input, {
     const configuredConcurrency = request.runtimeConfig?.analysisConcurrency ?? 3;
     emitProgress(request.action === 'analyze-screenplay'
       ? `分析模型：${runtimeLabel}；并发上限 ${configuredConcurrency} 路；资产引擎 ${enginePolicy.version}${enginePolicy.shadow ? '（禁止正式发布）' : ''}；Clause-Scoped Evidence；Prompt Cache Shadow ${cacheFirstPrompt ? '开启' : '关闭'}；开始逐集分析`
-      : request.action === 'classify-prompt-branches'
-        ? `Codex 配置：${runtimeLabel}；并发上限 ${configuredConcurrency} 路；开始提示词分支判断`
-        : `Codex 配置：${runtimeLabel}；开始执行`);
+      : `Codex 配置：${runtimeLabel}；开始执行`);
     if (request.action === 'analyze-screenplay') {
       const commonAnalysisInput = {
         projectRoot, softwareSkills, createSdk, runThread,
@@ -371,24 +365,6 @@ export async function runCodexAgentAction(input, {
       emit(`KA_AGENT_RESULT ${JSON.stringify(result)}`);
       return result;
     }
-    if (request.action === 'classify-prompt-branches') {
-      return runBranchClassificationAction({
-        projectRoot,
-        softwareSkills,
-        signal: controller.signal,
-        createSession: (root, options) => createBranchClassificationSession(root, {
-          ...options,
-          softwareScriptsRoot
-        }),
-        createSdk,
-        runThread,
-        resetIdleTimer,
-        emitProgress,
-        emit,
-        concurrency: configuredConcurrency
-      });
-    }
-
     throw workerError('ACTION_NOT_ALLOWED', '固定 worker 没有为当前动作配置执行路径');
   };
 

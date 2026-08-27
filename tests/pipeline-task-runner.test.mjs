@@ -211,7 +211,6 @@ test('only fixed script and Agent actions with fixed request fields are accepted
     'analyze-screenplay',
     'build-world-overview',
     'complete-asset-visual-specs',
-    'classify-prompt-branches',
     'run-split-stage',
     'run-analysis-stage',
     'run-world-overview-stage',
@@ -226,6 +225,7 @@ test('only fixed script and Agent actions with fixed request fields are accepted
     'image-generation',
     'shell',
     '',
+    'classify-prompt-branches',
     'claim-next-builtin-image',
     'generate-next-builtin-image'
   ]) {
@@ -442,10 +442,7 @@ test('Agent actions spawn only the fixed local worker in the selected project', 
   const canonicalRoot = await realpath(root);
   const canonicalRegistry = await realpath(software.registryPath);
 
-  for (const action of ['build-world-overview', 'classify-prompt-branches']) {
-    if (action === 'classify-prompt-branches') {
-      await rm(path.join(root, '输出', '剧本资产制表.xlsx'));
-    }
+  for (const action of ['build-world-overview']) {
     const task = runner.startTask({ projectId: 'alpha', action });
     await waitFor(() => calls.length, (length) => length === taskNumber);
     const [executable, argumentsList, options] = calls.at(-1);

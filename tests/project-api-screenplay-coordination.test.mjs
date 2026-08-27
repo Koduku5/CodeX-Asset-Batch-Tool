@@ -271,10 +271,10 @@ test('task route rejects upstream actions before acquiring a lease or starting a
   assert.equal(startCalls, 0);
 });
 
-test('task route keeps formal downstream queue and classification actions enabled', async () => {
+test('task route keeps the formal downstream queue enabled', async () => {
   const calls = [];
   const handler = makeHandler();
-  for (const action of ['build-builtin-queue', 'classify-prompt-branches']) {
+  for (const action of ['build-builtin-queue']) {
     const response = {};
     const services = {
       ensureReady: async () => undefined,
@@ -304,10 +304,38 @@ test('task route keeps formal downstream queue and classification actions enable
   }
   assert.deepEqual(calls.map(([kind, input]) => [kind, input.action]), [
     ['lease', 'build-builtin-queue'],
-    ['start', 'build-builtin-queue'],
-    ['lease', 'classify-prompt-branches'],
-    ['start', 'classify-prompt-branches']
+    ['start', 'build-builtin-queue']
   ]);
+});
+
+test('task route explicitly rejects the retired generic classification action', async () => {
+  let leaseCalls = 0;
+  let startCalls = 0;
+  const handler = makeHandler();
+  const services = {
+    ensureReady: async () => undefined,
+    projectIndex: { resolveProject: async () => undefined },
+    softwareWorkspace: {},
+    projectExecutionCoordinator: {
+      async acquirePipelineTask() { leaseCalls += 1; }
+    },
+    taskRunner: {
+      startTask() { startCalls += 1; }
+    }
+  };
+
+  await assert.rejects(
+    handler({
+      method: 'POST',
+      body: {
+        action: 'classify-prompt-branches', workbookEpisodeStart: null,
+        workbookEpisodeEnd: null, workbookAssetTypes: []
+      }
+    }, {}, '/api/projects/project-a/tasks', services),
+    (error) => error.code === 'LEGACY_CLASSIFICATION_DISABLED' && error.status === 409
+  );
+  assert.equal(leaseCalls, 0);
+  assert.equal(startCalls, 0);
 });
 
 test('runner defense rejects upstream actions before state allocation or runtime work', () => {

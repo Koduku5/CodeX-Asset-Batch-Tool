@@ -163,7 +163,7 @@ export function createCodexThreadRunner({
     throw new TypeError('cacheFirstPrompt must be a boolean and telemetry callbacks must be functions');
   }
   return async function runThread({
-    codex, prompt, outputSchema, sandboxMode, strictClassification = false,
+    codex, prompt, outputSchema, sandboxMode,
     strictVisualSpec = false, strictWorldOverview = false, strictAssetEngine = false,
     signal: operationSignal = signal,
     sdkOutputSchema = null,
@@ -187,8 +187,7 @@ export function createCodexThreadRunner({
         'Codex Prompt 缓存开关或 telemetry 回调无效'
       );
     }
-    const strictTask = strictClassification || strictVisualSpec
-      || strictWorldOverview || strictAssetEngine;
+    const strictTask = strictVisualSpec || strictWorldOverview || strictAssetEngine;
     if (strictAssetEngine && (!sdkOutputSchema || typeof sdkOutputSchema !== 'object'
       || Array.isArray(sdkOutputSchema))) {
       throw workerError('INVALID_WORKER_INPUT', '新资产引擎缺少已固定的 SDK 输出合同');
@@ -355,28 +354,24 @@ export function createCodexThreadRunner({
           finalMessage = event.item.text;
           continue;
         }
-        if ((strictClassification || strictVisualSpec || strictWorldOverview || strictAssetEngine)
+        if ((strictVisualSpec || strictWorldOverview || strictAssetEngine)
           && event?.item?.type === 'file_change') {
           throw workerError(
-            strictClassification ? 'CLASSIFICATION_WRITE_ATTEMPT'
-              : strictVisualSpec ? 'VISUAL_SPECS_WRITE_ATTEMPT'
+            strictVisualSpec ? 'VISUAL_SPECS_WRITE_ATTEMPT'
                 : strictWorldOverview ? 'WORLD_OVERVIEW_WRITE_ATTEMPT'
                   : 'COREFERENCE_WRITE_ATTEMPT',
-            strictClassification ? '提示词分支分类 Agent 不允许直接修改项目文件'
-              : strictVisualSpec ? '资产视觉规格 Agent 不允许直接修改项目文件'
+            strictVisualSpec ? '资产视觉规格 Agent 不允许直接修改项目文件'
                 : strictWorldOverview ? '世界观总览 Agent 不允许直接修改项目文件'
                   : `${nativeSkillLabel} Agent 不允许直接修改项目文件`
           );
         }
-        if ((strictClassification || strictVisualSpec || strictWorldOverview || strictAssetEngine)
+        if ((strictVisualSpec || strictWorldOverview || strictAssetEngine)
           && (event?.item?.type === 'mcp_tool_call' || event?.item?.type === 'web_search')) {
           throw workerError(
-            strictClassification ? 'CLASSIFICATION_TOOL_ATTEMPT'
-              : strictVisualSpec ? 'VISUAL_SPECS_TOOL_ATTEMPT'
+            strictVisualSpec ? 'VISUAL_SPECS_TOOL_ATTEMPT'
                 : strictWorldOverview ? 'WORLD_OVERVIEW_TOOL_ATTEMPT'
                   : 'COREFERENCE_TOOL_ATTEMPT',
-            strictClassification ? '提示词分支分类 Agent 不允许调用外部工具'
-              : strictVisualSpec ? '资产视觉规格 Agent 不允许调用外部工具'
+            strictVisualSpec ? '资产视觉规格 Agent 不允许调用外部工具'
                 : strictWorldOverview ? '世界观总览 Agent 不允许调用外部工具'
                   : `${nativeSkillLabel} Agent 不允许调用外部工具`
           );
@@ -420,13 +415,6 @@ export function createCodexThreadRunner({
             || 'SDK 报告了未提供详情的非致命提示';
           emitProgress(`Codex Agent 非致命提示：${lastItemError}`);
           continue;
-        }
-        if (
-          strictClassification
-          && event?.item?.type === 'command_execution'
-          && /(?:get_next_image_job|update_image_progress|build_image_queue|image[_ -]?gen)/iu.test(event.item.command || '')
-        ) {
-          throw workerError('CLASSIFICATION_COMMAND_REJECTED', '提示词分支分类 Agent 尝试执行受保护的生产命令');
         }
         if (event?.type === 'turn.failed') {
           throw new Error(event.error?.message || 'Codex turn failed');

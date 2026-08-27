@@ -115,7 +115,6 @@ test('the product owns its engine, skills, UI, server and desktop boundaries', a
     'src/server/routes/static-route.mjs',
     'src/server/codex-agent/asset-extraction-action.mjs',
     'src/server/codex-agent/world-overview-prompt.mjs',
-    'src/server/codex-agent/branch-classification-action.mjs',
     'src/server/codex-agent/thread-runner.mjs',
     'src/server/codex-agent/worker-runtime.mjs',
     'src/server/codex-imagegen-handoff/contracts.mjs',

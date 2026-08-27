@@ -17,7 +17,6 @@ const PIPELINE_STAGE_BY_ACTION = Object.freeze({
   'finalize-after-confirmation': 'asset-visual-specs',
   'validate-and-build-workbook': 'excel',
   'build-builtin-queue': 'excel',
-  'classify-prompt-branches': 'excel',
   'run-split-stage': 'split',
   'run-analysis-stage': 'analysis',
   'run-world-overview-stage': 'world-overview',
@@ -191,22 +190,6 @@ const BASE_ACTION_SPECS = Object.freeze({
     makeCommands(projectRoot, _runtimeFiles, softwareSkillsRegistryPath, taskOptions) {
       return [makeCodexAgentCommand(
         'complete-asset-visual-specs', projectRoot, softwareSkillsRegistryPath,
-        taskOptions.softwareScriptsRoot, taskOptions.runtimeConfig
-      )];
-    }
-  }),
-  'classify-prompt-branches': Object.freeze({
-    requiresSoftwareSkills: true,
-    requiredFiles: Object.freeze([
-      Object.freeze(['scripts', 'commands', 'node.ps1']),
-      Object.freeze(['scripts', 'pipeline', 'build_image_queue.mjs']),
-      Object.freeze(['scripts', 'lib', 'prompt_catalog.mjs']),
-      Object.freeze(['assets', '图片生成', 'prompts', 'catalog.json']),
-      Object.freeze(['assets', '图片生成', 'prompts', 'modifiers', 'condition-modules-v1.json'])
-    ]),
-    makeCommands(projectRoot, _runtimeFiles, softwareSkillsRegistryPath, taskOptions) {
-      return [makeCodexAgentCommand(
-        'classify-prompt-branches', projectRoot, softwareSkillsRegistryPath,
         taskOptions.softwareScriptsRoot, taskOptions.runtimeConfig
       )];
     }

@@ -12,8 +12,7 @@ import {
   readCodexModelLabel,
   runCodexAgentAction,
   runCodexAgentWorkerCli,
-  sanitizeAgentText,
-  SOFTWARE_SKILLS_REGISTRY_PATH
+  sanitizeAgentText
 } from '../src/server/codex-agent-worker.mjs';
 import { EMPTY_WORLD_OVERVIEW_CONTENT } from '../src/server/codex-agent/build-world-overview.mjs';
 import { inspectSoftwareSkills } from '../src/server/codex-agent/software-skill-integrity.mjs';
@@ -156,8 +155,7 @@ test('worker CLI binds every fixed action to the authorizing lease action and ph
     ['complete-asset-visual-specs', 'complete-asset-visual-specs', 'asset-visual-specs'],
     ['complete-asset-visual-specs', 'run-full-pipeline', 'asset-visual-specs'],
     ['complete-asset-visual-specs', 'build-scoped-workbook', 'asset-visual-specs'],
-    ['complete-asset-visual-specs', 'finalize-after-confirmation', 'asset-visual-specs'],
-    ['classify-prompt-branches', 'classify-prompt-branches', 'excel']
+    ['complete-asset-visual-specs', 'finalize-after-confirmation', 'asset-visual-specs']
   ];
   let actionCalls = 0;
   const invoke = ([workerAction, leaseAction, leasePhase]) => runCodexAgentWorkerCli({
@@ -182,7 +180,6 @@ test('worker CLI binds every fixed action to the authorizing lease action and ph
 
   for (const authorization of [
     ['analyze-screenplay', 'run-full-pipeline', 'world-overview'],
-    ['classify-prompt-branches', 'run-full-pipeline', 'excel'],
     ['complete-asset-visual-specs', 'finalize-after-confirmation', 'excel']
   ]) {
     await assert.rejects(
@@ -547,48 +544,12 @@ test('Codex model label reports only an explicit top-level CLI model', async () 
   });
 });
 
-const classificationEvents = async function* () {
-  yield { type: 'thread.started', thread_id: 'classification-thread-private' };
-  yield { type: 'turn.started' };
-  yield {
-    type: 'item.completed',
-    item: {
-      type: 'agent_message',
-      text: JSON.stringify({
-        completed: true,
-        action: 'classify-prompt-branches',
-        summary: '本页判断完成',
-        assignments: [{ key: '场景:SCENE-001-EP1', selectedConditionModuleIds: ['forest-highway'] }]
-      })
-    }
-  };
-  yield { type: 'turn.completed', usage: {} };
-};
-
-const makeClassificationSession = (calls, { pages = true } = {}) => ({
-  pages: pages ? [{
-    page: 1,
-    relativeRequestPath: 'cache/.fixed/request-00001.json',
-    outputSchema: { type: 'object', properties: { action: { enum: ['classify-prompt-branches'] } } }
-  }] : [],
-  validatePageResult(page, value) {
-    calls.push(['validate', page.page, value.assignments]);
-    return value.assignments;
-  },
-  async commit(results) {
-    calls.push(['commit', results]);
-    return { processedCount: pages ? 1 : 2, semanticPageCount: pages ? 1 : 0 };
-  },
-  async rollback() { calls.push(['rollback']); }
-});
-
 test('worker exposes only fixed semantic pipeline actions', async (context) => {
   const root = await createProject(context);
   assert.deepEqual(CODEX_AGENT_ACTIONS, [
     'analyze-screenplay',
     'build-world-overview',
-    'complete-asset-visual-specs',
-    'classify-prompt-branches'
+    'complete-asset-visual-specs'
   ]);
   let created = false;
   const createCodex = async () => {
@@ -611,10 +572,14 @@ test('worker exposes only fixed semantic pipeline actions', async (context) => {
     'prompt', 'model', 'path', 'args', 'pipelineSkillPath', 'softwareSkillsRegistryPath'
   ]) {
     await assert.rejects(
-      runCodexAgentAction({ action: 'classify-prompt-branches', projectRoot: root, [key]: 'forbidden' }, { createCodex }),
+      runCodexAgentAction({ action: 'analyze-screenplay', projectRoot: root, [key]: 'forbidden' }, { createCodex }),
       (error) => error instanceof CodexAgentWorkerError && error.code === 'INVALID_WORKER_INPUT'
     );
   }
+  await assert.rejects(
+    runCodexAgentAction({ action: 'classify-prompt-branches', projectRoot: root }, { createCodex }),
+    (error) => error instanceof CodexAgentWorkerError && error.code === 'ACTION_NOT_ALLOWED'
+  );
   assert.equal(created, false);
 });
 
@@ -801,310 +766,6 @@ test('worker CLI requires exactly the fixed action, roots and validated model co
     assert.equal(child.stderr.includes(root), false);
     assert.equal(child.stderr.includes(softwareSkillsRegistryPath), false);
   }
-});
-
-test('classification uses a read-only fresh SDK thread and commits only worker-validated assignments', async (context) => {
-  const root = await createProject(context);
-  const softwareSkillsRegistryPath = await createSoftwareSkills(context);
-  const emitted = [];
-  const sdkCalls = [];
-  const sessionCalls = [];
-  const createCodex = async () => ({
-    startThread(options) {
-      const call = { options, prompt: null, turnOptions: null };
-      sdkCalls.push(call);
-      return {
-        async runStreamed(prompt, turnOptions) {
-          call.prompt = prompt;
-          call.turnOptions = turnOptions;
-          return { events: classificationEvents() };
-        }
-      };
-    }
-  });
-
-  const result = await runCodexAgentAction(
-    { action: 'classify-prompt-branches', projectRoot: root },
-    {
-      createCodex,
-      createBranchClassificationSession: async () => makeClassificationSession(sessionCalls),
-      softwareSkillsRegistryPath,
-      emit: (line) => emitted.push(line),
-      totalTimeoutMs: 1000,
-      idleTimeoutMs: 500
-    }
-  );
-
-  assert.equal(result.completed, true);
-  assert.equal(result.processedCount, 1);
-  assert.deepEqual(result.softwareSkill.id, 'ka-software-skills');
-  assert.match(result.softwareSkill.sha256, /^[a-f0-9]{64}$/u);
-  assert.equal(sdkCalls.length, 1);
-  assert.deepEqual(sdkCalls[0].options, {
-    workingDirectory: await realpath(root),
-    skipGitRepoCheck: true,
-    sandboxMode: 'read-only',
-    networkAccessEnabled: false,
-    webSearchMode: 'disabled',
-    approvalPolicy: 'never'
-  });
-  assert.equal(sdkCalls[0].prompt.includes(await realpath(softwareSkillsRegistryPath)), false);
-  assert.equal(sdkCalls[0].prompt.includes(SOFTWARE_SKILLS_REGISTRY_PATH), false);
-  assert.equal(sdkCalls[0].prompt.includes('读取当前工作目录中的 ./SKILL.md'), false);
-  assert.match(sdkCalls[0].prompt, /\.\/cache\/\.fixed\/request-00001\.json/u);
-  assert.equal(sdkCalls[0].prompt.includes(root), false);
-  assert.deepEqual(sessionCalls.map(([kind]) => kind), ['validate', 'commit']);
-  assert.deepEqual(sessionCalls[0][2], [{
-    key: '场景:SCENE-001-EP1',
-    selectedConditionModuleIds: ['forest-highway']
-  }]);
-  assert.equal(emitted.filter((line) => line.startsWith('KA_AGENT_RESULT ')).length, 1);
-  const serialized = emitted.join('\n');
-  for (const forbidden of ['SCENE-001-EP1', 'forest-highway', 'classification-thread-private']) {
-    assert.equal(serialized.includes(forbidden), false);
-  }
-});
-
-test('classification retries one contract-invalid page with a constrained correction prompt', async (context) => {
-  const root = await createProject(context);
-  const softwareSkillsRegistryPath = await createSoftwareSkills(context);
-  const prompts = [];
-  let validations = 0;
-  let rollbacks = 0;
-  const page = {
-    page: 1,
-    relativeRequestPath: 'cache/.fixed/request-00001.json',
-    outputSchema: { type: 'object', properties: { action: { enum: ['classify-prompt-branches'] } } }
-  };
-  const session = {
-    pages: [page],
-    pendingPages: [page],
-    completedPageCount: 0,
-    validatePageResult(_page, value) {
-      validations += 1;
-      if (validations === 1) {
-        const error = new Error('unauthorized placeholder marker');
-        error.code = 'INVALID_CLASSIFICATION_RESULT';
-        throw error;
-      }
-      return value.assignments;
-    },
-    async savePageResult(_page, value) { return value; },
-    async commit() { return { processedCount: 1, semanticPageCount: 1 }; },
-    async rollback() { rollbacks += 1; }
-  };
-  const createCodex = async () => ({
-    startThread: () => ({
-      async runStreamed(prompt) {
-        prompts.push(prompt);
-        return { events: (async function* () {
-          yield {
-            type: 'item.completed',
-            item: {
-              type: 'agent_message',
-              text: JSON.stringify({
-                completed: true,
-                action: 'classify-prompt-branches',
-                summary: '本页判断完成',
-                assignments: [{
-                  key: '场景:SCENE-006-EP4',
-                  selectedConditionModuleIds: [],
-                  placeholderValues: []
-                }]
-              })
-            }
-          };
-          yield { type: 'turn.completed', usage: {} };
-        })() };
-      }
-    })
-  });
-
-  const result = await runCodexAgentAction(
-    { action: 'classify-prompt-branches', projectRoot: root },
-    {
-      createCodex,
-      createBranchClassificationSession: async () => session,
-      softwareSkillsRegistryPath,
-      emit: () => {}, totalTimeoutMs: 1000, idleTimeoutMs: 500
-    }
-  );
-
-  assert.equal(result.completed, true);
-  assert.equal(validations, 2);
-  assert.equal(rollbacks, 0);
-  assert.equal(prompts.length, 2);
-  assert.doesNotMatch(prompts[0], /上一次回执未通过服务器/u);
-  assert.match(prompts[1], /field、occurrence、marker 必须逐字复制/u);
-  assert.match(prompts[1], /不得包含 marker 本身/u);
-});
-
-test('classification sends each reference SHA set once as SDK local images before reusing neutral observations', async (context) => {
-  const root = await createProject(context);
-  const softwareSkillsRegistryPath = await createSoftwareSkills(context);
-  const imagePath = path.join(root, 'reference.png');
-  await writeFile(imagePath, 'reference fixture');
-  const calls = [];
-  const group = {
-    fingerprint: 'a'.repeat(64),
-    referenceSha256: ['b'.repeat(64)],
-    localImagePaths: [imagePath]
-  };
-  const page = {
-    page: 1,
-    relativeRequestPath: 'cache/.fixed/request-00001.json',
-    outputSchema: { type: 'object', properties: { action: { enum: ['classify-prompt-branches'] } } }
-  };
-  const session = {
-    pages: [page], pendingPages: [page], completedPageCount: 0,
-    pendingReferenceAnalyses: [group],
-    async saveReferenceAnalysis(received, result) {
-      assert.equal(received, group);
-      assert.deepEqual(result.observations, ['低饱和冷色照明。']);
-      return result;
-    },
-    referenceObservationsForPage: () => ['低饱和冷色照明。'],
-    validatePageResult: (_page, value) => value.assignments,
-    savePageResult: async (_page, value) => value,
-    commit: async () => ({ processedCount: 1, semanticPageCount: 1 }),
-    rollback: async () => {}
-  };
-  const createCodex = async () => ({
-    startThread: () => ({
-      async runStreamed(input) {
-        calls.push(input);
-        const analysis = Array.isArray(input);
-        return { events: (async function* () {
-          yield {
-            type: 'item.completed',
-            item: {
-              type: 'agent_message',
-              text: JSON.stringify(analysis ? {
-                completed: true,
-                action: 'analyze-prompt-references',
-                summary: 'visual facts captured',
-                observations: ['低饱和冷色照明。']
-              } : {
-                completed: true,
-                action: 'classify-prompt-branches',
-                summary: 'classified with cached observations',
-                assignments: [{
-                  key: '场景:SCENE-001-EP1', selectedConditionModuleIds: ['forest-highway']
-                }]
-              })
-            }
-          };
-          yield { type: 'turn.completed', usage: {} };
-        })() };
-      }
-    })
-  });
-
-  await runCodexAgentAction(
-    { action: 'classify-prompt-branches', projectRoot: root },
-    {
-      createCodex,
-      createBranchClassificationSession: async () => session,
-      softwareSkillsRegistryPath,
-      emit: () => {}, totalTimeoutMs: 1000, idleTimeoutMs: 500
-    }
-  );
-
-  assert.equal(calls.length, 2);
-  assert.deepEqual(calls[0].slice(1), [{ type: 'local_image', path: imagePath }]);
-  assert.match(calls[0][0].text, /可跨资产复用的中性视觉观察/u);
-  assert.equal(typeof calls[1], 'string');
-  assert.match(calls[1], /低饱和冷色照明/u);
-});
-
-test('classification runs isolated pages at configured concurrency and checkpoints before commit', async (context) => {
-  const root = await createProject(context);
-  const softwareSkillsRegistryPath = await createSoftwareSkills(context);
-  const pages = Array.from({ length: 4 }, (_, index) => ({
-    page: index + 1,
-    relativeRequestPath: `cache/.fixed/request-${String(index + 1).padStart(5, '0')}.json`,
-    outputSchema: { type: 'object', properties: { action: { enum: ['classify-prompt-branches'] } } }
-  }));
-  let active = 0;
-  let maximumActive = 0;
-  let nextThread = 0;
-  let sdkCreations = 0;
-  const savedPages = [];
-  let commitArgumentCount = null;
-  const createCodex = async () => {
-    sdkCreations += 1;
-    return {
-      startThread() {
-        const page = pages[nextThread++];
-        return {
-          async runStreamed() {
-            return { events: (async function* () {
-              active += 1;
-              maximumActive = Math.max(maximumActive, active);
-              await new Promise((resolve) => setTimeout(resolve, 20));
-              yield {
-                type: 'item.completed',
-                item: {
-                  type: 'agent_message',
-                  text: JSON.stringify({
-                    completed: true,
-                    action: 'classify-prompt-branches',
-                    summary: '本页判断完成',
-                    assignments: [{
-                      key: `场景:SCENE-${page.page}`,
-                      selectedConditionModuleIds: [`branch-${page.page}`]
-                    }]
-                  })
-                }
-              };
-              active -= 1;
-              yield { type: 'turn.completed', usage: {} };
-            })() };
-          }
-        };
-      }
-    };
-  };
-  const session = {
-    pages,
-    pendingPages: pages,
-    completedPageCount: 0,
-    validatePageResult(page, value) {
-      assert.equal(value.assignments[0].key, `场景:SCENE-${page.page}`);
-      return value.assignments;
-    },
-    async savePageResult(page, result) {
-      savedPages.push(page.page);
-      return result;
-    },
-    async commit(...args) {
-      commitArgumentCount = args.length;
-      return { processedCount: pages.length, semanticPageCount: pages.length };
-    },
-    async rollback() {}
-  };
-
-  const result = await runCodexAgentAction(
-    {
-      action: 'classify-prompt-branches',
-      projectRoot: root,
-      runtimeConfig: { model: 'gpt-5.6-terra', reasoningEffort: 'medium', analysisConcurrency: 3 }
-    },
-    {
-      createCodex,
-      createBranchClassificationSession: async () => session,
-      softwareSkillsRegistryPath,
-      emit: () => {},
-      totalTimeoutMs: 3000,
-      idleTimeoutMs: 1000
-    }
-  );
-
-  assert.equal(result.processedCount, 4);
-  assert.equal(sdkCreations, 1);
-  assert.equal(maximumActive, 3);
-  assert.deepEqual(savedPages.sort((left, right) => left - right), [1, 2, 3, 4]);
-  assert.equal(commitArgumentCount, 0);
 });
 
 test('world overview preserves its Skill sandbox while applying the selected model configuration', async (context) => {
@@ -1336,51 +997,6 @@ test('world overview retries only a formal quality rejection and commits the cor
   assert.match(prompts[1], /世界观总览根据原子事实说明/u);
   assert.doesNotMatch(prompts.join('\n'), /worldOverview 字段只能直接陈述|被正式质量校验拒绝/u);
   assert.equal(progressMessages.some((message) => /自动修订（2\/2）/u.test(message)), true);
-});
-
-test('an empty condition registry commits one empty selection per queue item without starting SDK', async (context) => {
-  const root = await createProject(context);
-  const sessionCalls = [];
-  const result = await runCodexAgentAction(
-    { action: 'classify-prompt-branches', projectRoot: root },
-    {
-      createCodex: async () => { throw new Error('SDK must not start when no semantic pages exist'); },
-      createBranchClassificationSession: async () => makeClassificationSession(sessionCalls, { pages: false }),
-      emit: () => {},
-      totalTimeoutMs: 1000,
-      idleTimeoutMs: 500
-    }
-  );
-  assert.equal(result.processedCount, 2);
-  assert.deepEqual(sessionCalls, [['commit', []]]);
-});
-
-test('classification rejects file/tool mutations and rolls back the prepared base queue', async (context) => {
-  const root = await createProject(context);
-  const sessionCalls = [];
-  const createCodex = async () => ({
-    startThread: () => ({
-      runStreamed: async () => ({
-        events: (async function* () {
-          yield { type: 'item.completed', item: { type: 'file_change', changes: [{ path: 'cache/evil.json', kind: 'add' }] } };
-        })()
-      })
-    })
-  });
-  await assert.rejects(
-    runCodexAgentAction(
-      { action: 'classify-prompt-branches', projectRoot: root },
-      {
-        createCodex,
-        createBranchClassificationSession: async () => makeClassificationSession(sessionCalls),
-        emit: () => {},
-        totalTimeoutMs: 1000,
-        idleTimeoutMs: 500
-      }
-    ),
-    (error) => error instanceof CodexAgentWorkerError && error.code === 'CLASSIFICATION_WRITE_ATTEMPT'
-  );
-  assert.deepEqual(sessionCalls, [['rollback']]);
 });
 
 test('sanitizer removes project paths, credentials, usage and control characters', () => {

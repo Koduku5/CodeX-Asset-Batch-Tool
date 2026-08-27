@@ -1,7 +1,6 @@
 import { lstat, realpath } from 'node:fs/promises';
 import { isAbsolute, resolve } from 'node:path';
 
-import { PromptBranchClassificationError } from '../prompt-branch-classification.mjs';
 import { normalizeCodexRuntimeSelection } from '../codex-runtime-config.mjs';
 import { createCodexSdkOptions } from '../codex-sdk-options.mjs';
 import { CodexAgentWorkerError, sanitizeAgentText, workerError } from './worker-errors.mjs';
@@ -9,8 +8,7 @@ import { CodexAgentWorkerError, sanitizeAgentText, workerError } from './worker-
 export const CODEX_AGENT_ACTIONS = Object.freeze([
   'analyze-screenplay',
   'build-world-overview',
-  'complete-asset-visual-specs',
-  'classify-prompt-branches'
+  'complete-asset-visual-specs'
 ]);
 const ACTIONS = new Set(CODEX_AGENT_ACTIONS);
 export const MAX_PROGRESS_EVENTS = 512;
@@ -18,8 +16,7 @@ const DEFAULT_NETWORK_RETRY_LIMIT = 3;
 export const DEFAULT_TIMEOUTS = Object.freeze({
   'analyze-screenplay': Object.freeze({ total: 12 * 60 * 60 * 1000, idle: 15 * 60 * 1000 }),
   'build-world-overview': Object.freeze({ total: 60 * 60 * 1000, idle: 8 * 60 * 1000 }),
-  'complete-asset-visual-specs': Object.freeze({ total: 2 * 60 * 60 * 1000, idle: 8 * 60 * 1000 }),
-  'classify-prompt-branches': Object.freeze({ total: 2 * 60 * 60 * 1000, idle: 8 * 60 * 1000 })
+  'complete-asset-visual-specs': Object.freeze({ total: 2 * 60 * 60 * 1000, idle: 8 * 60 * 1000 })
 });
 
 export const exactWorkerInput = (input) => {
@@ -109,9 +106,6 @@ export const classifyRuntimeError = (error) => {
       'Codex 输入超过模型上下文容量；请检查输入归因与投影上限，技术容量错误不会转成人工审核',
       error
     );
-  }
-  if (error instanceof PromptBranchClassificationError) {
-    return workerError(error.code, error.message, error);
   }
   if (/auth|log[ -]?in|sign[ -]?in|unauthori[sz]ed|forbidden|\b401\b|\b403\b/iu.test(message)) {
     return workerError('CODEX_AUTH_UNAVAILABLE', 'Codex 尚未登录或认证不可用', error);

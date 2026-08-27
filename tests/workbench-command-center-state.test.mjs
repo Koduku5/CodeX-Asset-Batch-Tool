@@ -15,7 +15,7 @@ import { UPSTREAM_PIPELINE_ACTIONS as SERVER_UPSTREAM_PIPELINE_ACTIONS } from '.
 import { FORMAL_DOWNSTREAM_PIPELINE_ACTIONS } from '../src/server/pipeline-task/upstream-pipeline-gate.mjs';
 import { PIPELINE_TASK_ACTIONS } from '../src/server/pipeline-task/action-specs.mjs';
 
-test('1.3.0 exposes the five upstream stages as disabled experiments and keeps formal downstream actions enabled', () => {
+test('1.3.0 exposes disabled experiments and only the queue builder as a generic downstream action', () => {
   assert.deepEqual([...UPSTREAM_PIPELINE_STAGE_IDS], [
     'split',
     'analysis',
@@ -59,6 +59,7 @@ test('1.3.0 exposes the five upstream stages as disabled experiments and keeps f
   }
   assert.equal(upstreamPipelineActionIsDisabled('build-builtin-queue'), false);
   assert.equal(upstreamPipelineActionIsDisabled('classify-prompt-branches'), false);
+  assert.equal(PIPELINE_TASK_ACTIONS.includes('classify-prompt-branches'), false);
 });
 
 test('current batch remains idle without inventing a percentage', () => {
