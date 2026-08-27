@@ -77,6 +77,11 @@ const RECEIPT_KEYS = Object.freeze([
   'turnDispatchId',
   'turnDispatchRegisteredAt',
   'turnStartProtection',
+  'turnInterruptDispatchId',
+  'turnInterruptRequestedAt',
+  'turnInterruptOutcome',
+  'turnInterruptReasonCode',
+  'turnInterruptObservedAt',
   'exception',
   'retirement',
   'retiredAt',
@@ -100,6 +105,23 @@ const INITIALIZE_KEYS = Object.freeze([
   'referenceFingerprints'
 ]);
 const RECORD_IMAGE_COMPLETED_KEYS = Object.freeze(['evidence', 'identity']);
+const AUTHORIZE_TURN_INTERRUPT_KEYS = Object.freeze([
+  'dispatchId',
+  'identity',
+  'threadId',
+  'turnId'
+]);
+const RECORD_TURN_INTERRUPT_OUTCOME_KEYS = Object.freeze([
+  'dispatchId',
+  'identity',
+  'outcome',
+  'threadId',
+  'turnId'
+]);
+const RECORD_TURN_INTERRUPT_OUTCOME_WITH_REASON_KEYS = Object.freeze([
+  ...RECORD_TURN_INTERRUPT_OUTCOME_KEYS,
+  'reasonCode'
+]);
 const TURN_START_PROTECTION_KEYS = Object.freeze([
   'connectionEpoch',
   'dispatchId',
@@ -115,6 +137,7 @@ const TURN_START_PROTECTION_STATES = new Set([
   'turn_start_uncertain',
   'turn_id_persist_failed'
 ]);
+const TURN_INTERRUPT_OUTCOMES = new Set(['acknowledged', 'uncertain']);
 
 const targetOperations = new Map();
 
@@ -395,6 +418,31 @@ const validateStoredReceipt = (value) => {
     'turnDispatchRegisteredAt',
     { nullable: true }
   );
+  const turnInterruptDispatchId = nullableSafeText(
+    value.turnInterruptDispatchId,
+    'turnInterruptDispatchId'
+  );
+  const turnInterruptRequestedAt = normalizeTimestamp(
+    value.turnInterruptRequestedAt,
+    'turnInterruptRequestedAt',
+    { nullable: true }
+  );
+  const turnInterruptOutcome = value.turnInterruptOutcome === null
+    ? null
+    : safeText(value.turnInterruptOutcome, 'turnInterruptOutcome', 64);
+  if (turnInterruptOutcome !== null && !TURN_INTERRUPT_OUTCOMES.has(turnInterruptOutcome)) {
+    fail('IMAGEGEN_INVOCATION_RECEIPT_INVALID', 'turn interrupt outcome is unsupported');
+  }
+  const turnInterruptReasonCode = nullableSafeText(
+    value.turnInterruptReasonCode,
+    'turnInterruptReasonCode',
+    256
+  );
+  const turnInterruptObservedAt = normalizeTimestamp(
+    value.turnInterruptObservedAt,
+    'turnInterruptObservedAt',
+    { nullable: true }
+  );
   const retiredAt = normalizeTimestamp(value.retiredAt, 'retiredAt', { nullable: true });
   const chronology = [
     registeredAt,
@@ -418,6 +466,34 @@ const validateStoredReceipt = (value) => {
   }
   if (turnDispatchRegisteredAt !== null && phase < 1) {
     fail('IMAGEGEN_INVOCATION_RECEIPT_INVALID', 'turn dispatch predates invocation registration');
+  }
+  if ((turnInterruptDispatchId === null) !== (turnInterruptRequestedAt === null)) {
+    fail('IMAGEGEN_INVOCATION_RECEIPT_INVALID', 'turn interrupt dispatch identity is incomplete');
+  }
+  if ((turnInterruptOutcome === null) !== (turnInterruptObservedAt === null)
+    || (turnInterruptOutcome === null && turnInterruptReasonCode !== null)) {
+    fail('IMAGEGEN_INVOCATION_RECEIPT_INVALID', 'turn interrupt outcome evidence is incomplete');
+  }
+  if (turnInterruptOutcome !== null && turnInterruptDispatchId === null) {
+    fail('IMAGEGEN_INVOCATION_RECEIPT_INVALID', 'turn interrupt outcome lacks its dispatch gate');
+  }
+  if (turnInterruptRequestedAt !== null
+    && (phase < 2 || threadId === null || turnId === null)) {
+    fail('IMAGEGEN_INVOCATION_RECEIPT_INVALID', 'turn interrupt predates an exact started turn');
+  }
+  if (turnInterruptRequestedAt !== null
+    && (Date.parse(turnInterruptRequestedAt) < Date.parse(turnStartedAt)
+      || Date.parse(turnInterruptRequestedAt) > Date.parse(updatedAt)
+      || (retiredAt !== null
+        && Date.parse(turnInterruptRequestedAt) > Date.parse(retiredAt)))) {
+    fail('IMAGEGEN_INVOCATION_RECEIPT_INVALID', 'turn interrupt request timestamp is out of order');
+  }
+  if (turnInterruptObservedAt !== null
+    && (Date.parse(turnInterruptObservedAt) < Date.parse(turnInterruptRequestedAt)
+      || Date.parse(turnInterruptObservedAt) > Date.parse(updatedAt)
+      || (retiredAt !== null
+        && Date.parse(turnInterruptObservedAt) > Date.parse(retiredAt)))) {
+    fail('IMAGEGEN_INVOCATION_RECEIPT_INVALID', 'turn interrupt outcome timestamp is out of order');
   }
   const requirements = [
     [1, threadId !== null && registeredAt !== null],
@@ -497,6 +573,11 @@ const validateStoredReceipt = (value) => {
     turnDispatchId,
     turnDispatchRegisteredAt,
     turnStartProtection,
+    turnInterruptDispatchId,
+    turnInterruptRequestedAt,
+    turnInterruptOutcome,
+    turnInterruptReasonCode,
+    turnInterruptObservedAt,
     exception,
     retirement,
     retiredAt,
@@ -762,6 +843,22 @@ export const createImagegenInvocationReceiptStore = ({
     }
   };
 
+  const requireExactStartedTurn = (receipt, { threadId, turnId }) => {
+    const fixedThreadId = safeText(threadId, 'threadId');
+    const fixedTurnId = safeText(turnId, 'turnId');
+    if (stableStateIndex(receipt.stableState) < stableStateIndex('turn_started')
+      || receipt.threadId === null || receipt.turnId === null) {
+      fail(
+        'IMAGEGEN_INVOCATION_TURN_NOT_BOUND',
+        'turn/interrupt requires an already persisted exact turn identity'
+      );
+    }
+    if (receipt.threadId !== fixedThreadId || receipt.turnId !== fixedTurnId) {
+      fail('IMAGEGEN_INVOCATION_IDENTITY_CONFLICT', 'turn/interrupt belongs to another turn');
+    }
+    return { threadId: fixedThreadId, turnId: fixedTurnId };
+  };
+
   const initializeClaim = (input) => withTargetOperation(target, async () => {
     assertExactRecord(input, INITIALIZE_KEYS, 'ImageGen invocation initialization');
     await assertReceiptParent(target);
@@ -808,6 +905,11 @@ export const createImagegenInvocationReceiptStore = ({
         turnDispatchId: null,
         turnDispatchRegisteredAt: null,
         turnStartProtection: null,
+        turnInterruptDispatchId: null,
+        turnInterruptRequestedAt: null,
+        turnInterruptOutcome: null,
+        turnInterruptReasonCode: null,
+        turnInterruptObservedAt: null,
         exception: null,
         retirement: null,
         retiredAt: null,
@@ -917,6 +1019,81 @@ export const createImagegenInvocationReceiptStore = ({
     receipt.state = 'turn_started';
     receipt.stableState = 'turn_started';
   });
+
+  /**
+   * Persist the one turn/interrupt dispatch attempt before the RPC is sent.
+   * This gate is intentionally independent from the turn/start gate. A marker
+   * proves only that interrupt may already have been sent; it never retires a
+   * claim, closes a no-image turn, releases capacity, or completes business
+   * persistence.
+   */
+  const authorizeTurnInterrupt = async (input = {}) => {
+    assertExactRecord(input, AUTHORIZE_TURN_INTERRUPT_KEYS, 'turn/interrupt authorization');
+    const fixedDispatchId = safeText(input.dispatchId, 'dispatchId');
+    return mutate((receipt) => {
+      assertFence(receipt, input.identity);
+      requireExactStartedTurn(receipt, input);
+      if (receipt.turnInterruptDispatchId !== null) {
+        fail(
+          'IMAGEGEN_INVOCATION_INTERRUPT_RECONCILIATION_REQUIRED',
+          'turn/interrupt may already have been sent; even the same dispatchId must reconcile',
+          { details: { dispatchId: receipt.turnInterruptDispatchId } }
+        );
+      }
+      receipt.turnInterruptDispatchId = fixedDispatchId;
+      receipt.turnInterruptRequestedAt = currentTimestamp(now, receipt.updatedAt);
+    });
+  };
+
+  const recordTurnInterruptOutcome = async (input = {}) => {
+    if (!hasExactKeys(input, RECORD_TURN_INTERRUPT_OUTCOME_KEYS)
+      && !hasExactKeys(input, RECORD_TURN_INTERRUPT_OUTCOME_WITH_REASON_KEYS)) {
+      throw new TypeError(
+        'turn/interrupt outcome must contain exact identity, threadId, turnId, dispatchId, '
+          + 'outcome and optional reasonCode fields'
+      );
+    }
+    const fixedDispatchId = safeText(input.dispatchId, 'dispatchId');
+    const outcome = safeText(input.outcome, 'outcome', 64);
+    if (!TURN_INTERRUPT_OUTCOMES.has(outcome)) {
+      throw new TypeError('turn/interrupt outcome must be acknowledged or uncertain');
+    }
+    const reasonCode = Object.hasOwn(input, 'reasonCode')
+      ? nullableSafeText(input.reasonCode, 'reasonCode', 256)
+      : null;
+    return mutate((receipt) => {
+      assertFence(receipt, input.identity);
+      requireExactStartedTurn(receipt, input);
+      if (receipt.turnInterruptDispatchId === null) {
+        fail(
+          'IMAGEGEN_INVOCATION_INTERRUPT_NOT_AUTHORIZED',
+          'turn/interrupt outcome lacks a persisted one-shot dispatch gate'
+        );
+      }
+      if (receipt.turnInterruptDispatchId !== fixedDispatchId) {
+        fail(
+          'IMAGEGEN_INVOCATION_INTERRUPT_DISPATCH_MISMATCH',
+          'turn/interrupt outcome belongs to another dispatch attempt'
+        );
+      }
+      if (receipt.turnInterruptOutcome !== null) {
+        if (receipt.turnInterruptOutcome === outcome) return;
+        fail(
+          'IMAGEGEN_INVOCATION_INTERRUPT_OUTCOME_CONFLICT',
+          'turn/interrupt outcome is immutable once observed',
+          {
+            details: {
+              observed: receipt.turnInterruptOutcome,
+              requested: outcome
+            }
+          }
+        );
+      }
+      receipt.turnInterruptOutcome = outcome;
+      receipt.turnInterruptReasonCode = reasonCode;
+      receipt.turnInterruptObservedAt = currentTimestamp(now, receipt.updatedAt);
+    });
+  };
 
   const bindImageStarted = ({ identity, threadId, turnId, itemId } = {}) => mutate((receipt) => {
     assertFence(receipt, identity);
@@ -1062,6 +1239,8 @@ export const createImagegenInvocationReceiptStore = ({
     authorizeTurnStart,
     protectUncertainTurnStart,
     bindTurn,
+    authorizeTurnInterrupt,
+    recordTurnInterruptOutcome,
     bindImageStarted,
     recordImageCompleted,
     markException,

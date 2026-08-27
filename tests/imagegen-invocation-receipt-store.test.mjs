@@ -145,7 +145,7 @@ const makeFixture = async (context, options = {}) => {
   return { root, receiptRoot, generatedImagesRoot, receiptFile, store };
 };
 
-const advanceToImageStarted = async (store) => {
+const advanceToTurnStarted = async (store) => {
   await store.initializeClaim(initialization());
   await store.registerInvocation({ identity, threadId: 'thread-a' });
   await store.authorizeTurnStart({
@@ -159,6 +159,10 @@ const advanceToImageStarted = async (store) => {
     turnId: 'turn-a',
     dispatchId: 'dispatch-a'
   });
+};
+
+const advanceToImageStarted = async (store) => {
+  await advanceToTurnStarted(store);
   await store.bindImageStarted({
     identity,
     threadId: 'thread-a',
@@ -375,6 +379,280 @@ test('restart after a possible send cannot pass the dispatch gate a second time'
   assert.equal((await restarted.readSnapshot()).turnId, null);
 });
 
+test('turn interrupt requires an exact persisted turn and its dispatch gate is one-shot', async (context) => {
+  const { store } = await makeFixture(context);
+  await store.initializeClaim(initialization());
+  await store.registerInvocation({ identity, threadId: 'thread-a' });
+
+  await assert.rejects(
+    store.authorizeTurnInterrupt({
+      identity,
+      threadId: 'thread-a',
+      turnId: 'turn-a',
+      dispatchId: 'interrupt-dispatch-a'
+    }),
+    (error) => error?.code === 'IMAGEGEN_INVOCATION_TURN_NOT_BOUND'
+  );
+  await store.authorizeTurnStart({
+    identity,
+    threadId: 'thread-a',
+    dispatchId: 'dispatch-a'
+  });
+  await store.bindTurn({
+    identity,
+    threadId: 'thread-a',
+    turnId: 'turn-a',
+    dispatchId: 'dispatch-a'
+  });
+  await assert.rejects(
+    store.recordTurnInterruptOutcome({
+      identity,
+      threadId: 'thread-a',
+      turnId: 'turn-a',
+      dispatchId: 'interrupt-dispatch-a',
+      outcome: 'acknowledged'
+    }),
+    (error) => error?.code === 'IMAGEGEN_INVOCATION_INTERRUPT_NOT_AUTHORIZED'
+  );
+
+  const authorized = await store.authorizeTurnInterrupt({
+    identity,
+    threadId: 'thread-a',
+    turnId: 'turn-a',
+    dispatchId: 'interrupt-dispatch-a'
+  });
+  assert.equal(authorized.state, 'turn_started');
+  assert.equal(authorized.stableState, 'turn_started');
+  assert.equal(authorized.turnInterruptDispatchId, 'interrupt-dispatch-a');
+  assert.ok(authorized.turnInterruptRequestedAt >= authorized.turnStartedAt);
+  assert.equal(authorized.turnInterruptOutcome, null);
+  assert.equal(authorized.retiredAt, null);
+
+  for (const dispatchId of ['interrupt-dispatch-a', 'interrupt-dispatch-b']) {
+    await assert.rejects(
+      store.authorizeTurnInterrupt({
+        identity,
+        threadId: 'thread-a',
+        turnId: 'turn-a',
+        dispatchId
+      }),
+      (error) => error?.code
+        === 'IMAGEGEN_INVOCATION_INTERRUPT_RECONCILIATION_REQUIRED'
+    );
+  }
+});
+
+test('restart cannot authorize or send turn interrupt a second time', async (context) => {
+  const fixture = await makeFixture(context);
+  await advanceToTurnStarted(fixture.store);
+  let sendCalls = 0;
+  const sendInterrupt = async (store) => {
+    await store.authorizeTurnInterrupt({
+      identity,
+      threadId: 'thread-a',
+      turnId: 'turn-a',
+      dispatchId: 'interrupt-restart-a'
+    });
+    sendCalls += 1;
+  };
+
+  await sendInterrupt(fixture.store);
+  const restarted = createImagegenInvocationReceiptStore({
+    receiptFile: fixture.receiptFile,
+    generatedImagesRoot: fixture.generatedImagesRoot,
+    now: makeClock()
+  });
+  await assert.rejects(
+    sendInterrupt(restarted),
+    (error) => error?.code === 'IMAGEGEN_INVOCATION_INTERRUPT_RECONCILIATION_REQUIRED'
+  );
+  assert.equal(sendCalls, 1);
+  assert.equal(
+    (await restarted.readSnapshot()).turnInterruptDispatchId,
+    'interrupt-restart-a'
+  );
+});
+
+test('turn interrupt outcome is exact, uncertain is durable, and stale evidence cannot overwrite it', async (context) => {
+  const fixture = await makeFixture(context);
+  await advanceToTurnStarted(fixture.store);
+  await fixture.store.authorizeTurnInterrupt({
+    identity,
+    threadId: 'thread-a',
+    turnId: 'turn-a',
+    dispatchId: 'interrupt-uncertain-a'
+  });
+
+  await assert.rejects(
+    fixture.store.recordTurnInterruptOutcome({
+      identity: { ...identity, fenceEpoch: identity.fenceEpoch + 1 },
+      threadId: 'thread-a',
+      turnId: 'turn-a',
+      dispatchId: 'interrupt-uncertain-a',
+      outcome: 'uncertain'
+    }),
+    (error) => error?.code === 'CLAIM_RETIRED'
+  );
+  for (const [threadId, turnId] of [
+    ['thread-other', 'turn-a'],
+    ['thread-a', 'turn-other']
+  ]) {
+    await assert.rejects(
+      fixture.store.recordTurnInterruptOutcome({
+        identity,
+        threadId,
+        turnId,
+        dispatchId: 'interrupt-uncertain-a',
+        outcome: 'uncertain'
+      }),
+      (error) => error?.code === 'IMAGEGEN_INVOCATION_IDENTITY_CONFLICT'
+    );
+  }
+  await assert.rejects(
+    fixture.store.recordTurnInterruptOutcome({
+      identity,
+      threadId: 'thread-a',
+      turnId: 'turn-a',
+      dispatchId: 'interrupt-other',
+      outcome: 'uncertain'
+    }),
+    (error) => error?.code === 'IMAGEGEN_INVOCATION_INTERRUPT_DISPATCH_MISMATCH'
+  );
+  await assert.rejects(
+    fixture.store.recordTurnInterruptOutcome({
+      identity,
+      threadId: 'thread-a',
+      turnId: 'turn-a',
+      dispatchId: 'interrupt-uncertain-a',
+      outcome: 'rejected'
+    }),
+    TypeError
+  );
+
+  const uncertain = await fixture.store.recordTurnInterruptOutcome({
+    identity,
+    threadId: 'thread-a',
+    turnId: 'turn-a',
+    dispatchId: 'interrupt-uncertain-a',
+    outcome: 'uncertain',
+    reasonCode: 'RPC_CONNECTION_CLOSED'
+  });
+  const observedAt = uncertain.turnInterruptObservedAt;
+  assert.equal(uncertain.turnInterruptOutcome, 'uncertain');
+  assert.equal(uncertain.turnInterruptReasonCode, 'RPC_CONNECTION_CLOSED');
+  assert.equal(uncertain.state, 'turn_started');
+  assert.equal(uncertain.retiredAt, null);
+
+  const replay = await fixture.store.recordTurnInterruptOutcome({
+    identity,
+    threadId: 'thread-a',
+    turnId: 'turn-a',
+    dispatchId: 'interrupt-uncertain-a',
+    outcome: 'uncertain',
+    reasonCode: 'LATE_DIAGNOSTIC_MUST_NOT_OVERWRITE'
+  });
+  assert.equal(replay.turnInterruptObservedAt, observedAt);
+  assert.equal(replay.turnInterruptReasonCode, 'RPC_CONNECTION_CLOSED');
+  await assert.rejects(
+    fixture.store.recordTurnInterruptOutcome({
+      identity,
+      threadId: 'thread-a',
+      turnId: 'turn-a',
+      dispatchId: 'interrupt-uncertain-a',
+      outcome: 'acknowledged'
+    }),
+    (error) => error?.code === 'IMAGEGEN_INVOCATION_INTERRUPT_OUTCOME_CONFLICT'
+  );
+
+  const restarted = createImagegenInvocationReceiptStore({
+    receiptFile: fixture.receiptFile,
+    generatedImagesRoot: fixture.generatedImagesRoot,
+    now: makeClock()
+  });
+  const restartedSnapshot = await restarted.readSnapshot();
+  assert.equal(restartedSnapshot.turnInterruptOutcome, 'uncertain');
+  assert.equal(restartedSnapshot.state, 'turn_started');
+});
+
+test('interrupt settlement does not replace image, exception, or retirement semantics', async (context) => {
+  const imageFixture = await makeFixture(context);
+  await advanceToImageStarted(imageFixture.store);
+  await imageFixture.store.authorizeTurnInterrupt({
+    identity,
+    threadId: 'thread-a',
+    turnId: 'turn-a',
+    dispatchId: 'interrupt-image-a'
+  });
+  const savedPath = path.join(imageFixture.generatedImagesRoot, 'generated-interrupted.png');
+  await writeFile(savedPath, PNG);
+  const recorded = await imageFixture.store.recordImageCompleted({
+    identity,
+    evidence: collectedEvidenceFor({ savedPath })
+  });
+  assert.equal(recorded.state, 'image_recorded');
+  assert.equal(recorded.turnInterruptOutcome, null);
+
+  const acknowledged = await imageFixture.store.recordTurnInterruptOutcome({
+    identity,
+    threadId: 'thread-a',
+    turnId: 'turn-a',
+    dispatchId: 'interrupt-image-a',
+    outcome: 'acknowledged'
+  });
+  assert.equal(acknowledged.state, 'image_recorded');
+  assert.equal(acknowledged.stableState, 'image_recorded');
+  assert.equal(acknowledged.turnInterruptOutcome, 'acknowledged');
+  assert.equal(acknowledged.savedPath, savedPath);
+  assert.equal(acknowledged.pngSha256, createHash('sha256').update(PNG).digest('hex'));
+  assert.equal(acknowledged.retiredAt, null);
+
+  const retired = await imageFixture.store.retire({
+    identity,
+    reasonCode: 'CANCEL_SETTLED',
+    message: 'business claim retirement remains an explicit separate transition'
+  });
+  assert.equal(retired.state, 'retired');
+  assert.equal(retired.stableState, 'image_recorded');
+  assert.equal(retired.turnInterruptOutcome, 'acknowledged');
+  assert.equal(retired.pngSha256, acknowledged.pngSha256);
+  await assert.rejects(
+    imageFixture.store.recordTurnInterruptOutcome({
+      identity,
+      threadId: 'thread-a',
+      turnId: 'turn-a',
+      dispatchId: 'interrupt-image-a',
+      outcome: 'acknowledged'
+    }),
+    (error) => error?.code === 'CLAIM_RETIRED'
+  );
+
+  const exceptionFixture = await makeFixture(context);
+  await advanceToTurnStarted(exceptionFixture.store);
+  await exceptionFixture.store.authorizeTurnInterrupt({
+    identity,
+    threadId: 'thread-a',
+    turnId: 'turn-a',
+    dispatchId: 'interrupt-exception-a'
+  });
+  await exceptionFixture.store.markException({
+    identity,
+    state: 'integrity_blocked',
+    reasonCode: 'IMAGE_IDENTITY_CONFLICT',
+    message: 'interrupt acknowledgement cannot resolve an integrity conflict'
+  });
+  const uncertainException = await exceptionFixture.store.recordTurnInterruptOutcome({
+    identity,
+    threadId: 'thread-a',
+    turnId: 'turn-a',
+    dispatchId: 'interrupt-exception-a',
+    outcome: 'uncertain'
+  });
+  assert.equal(uncertainException.state, 'integrity_blocked');
+  assert.equal(uncertainException.stableState, 'turn_started');
+  assert.equal(uncertainException.exception.reasonCode, 'IMAGE_IDENTITY_CONFLICT');
+  assert.equal(uncertainException.turnInterruptOutcome, 'uncertain');
+});
+
 test('fails closed when any complete claim-fence field changes', async (context) => {
   const { store } = await makeFixture(context);
   await store.initializeClaim(initialization());
@@ -556,6 +834,15 @@ test('exception states preserve the last stable phase and require explicit retir
 test('a corrupt or unknown-field receipt is rejected instead of normalized permissively', async (context) => {
   const { store, receiptFile } = await makeFixture(context);
   const receipt = await store.initializeClaim(initialization());
+  const missingInterruptGateField = structuredClone(receipt);
+  delete missingInterruptGateField.turnInterruptDispatchId;
+  await writeFile(receiptFile, `${JSON.stringify(missingInterruptGateField)}\n`, 'utf8');
+
+  await assert.rejects(
+    store.readSnapshot(),
+    (error) => error?.code === 'IMAGEGEN_INVOCATION_RECEIPT_INVALID'
+  );
+
   await writeFile(receiptFile, `${JSON.stringify({ ...receipt, adoptedWithoutProof: true })}\n`, 'utf8');
 
   await assert.rejects(
