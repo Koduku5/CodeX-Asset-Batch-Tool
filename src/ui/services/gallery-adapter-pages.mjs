@@ -1,3 +1,5 @@
+import { GALLERY_RUNTIME_STATUSES } from '../../shared/gallery-batch-contract.mjs';
+
 export const createGalleryPageValidators = ({
   exactKeys,
   validateAsset,
@@ -94,86 +96,171 @@ export const createGalleryRevisionBatchValidators = ({
     return result;
   };
   const validateRevisionBatchStatus = (value) => {
-    const baseKeys = [
-      'version', 'projectId', 'batchId', 'kind', 'status', 'reason', 'message', 'createdAt', 'updatedAt',
-      'nextRetryAt', 'dispatchAttempts', 'canDispatch', 'canRedispatch', 'pending', 'active',
-      'completed', 'failed', 'total'
+    const requiredKeys = [
+      'version', 'projectId', 'batchId', 'kind', 'status', 'createdAt', 'updatedAt',
+      'pending', 'active', 'completed', 'failed', 'total'
     ];
-    const hasPreparationRetry = Object.hasOwn(value ?? {}, 'canRetryPreparation')
-      || Object.hasOwn(value ?? {}, 'preparationFailed');
-    const hasConcurrency = Object.hasOwn(value ?? {}, 'concurrency');
-    const isV2 = value?.version === 2;
-    const v2Keys = ['lane', 'dispatchAttemptId', 'dispatchState', 'recovery'];
-    const expectedKeys = [
-      ...baseKeys,
-      ...(hasPreparationRetry ? ['canRetryPreparation', 'preparationFailed'] : []),
-      ...(hasConcurrency ? ['concurrency'] : []),
-      ...(isV2 ? v2Keys : [])
+    const optionalKeys = [
+      'reason', 'message', 'nextRetryAt', 'dispatchAttempts', 'canDispatch',
+      'canRedispatch', 'canRetryPreparation', 'preparationFailed', 'concurrency',
+      'lane', 'dispatchAttemptId', 'dispatchState', 'recovery', 'runtimeStatus',
+      'projectIntegrityBlocked', 'capacity', 'queuePosition', 'availableActions'
     ];
-    if (!exactKeys(value, expectedKeys) || ![1, 2].includes(value.version) || typeof value.canDispatch !== 'boolean'
-      || typeof value.canRedispatch !== 'boolean') {
+    const suppliedOptionalKeys = optionalKeys.filter((key) => Object.hasOwn(value ?? {}, key));
+    if (!exactKeys(value, [...requiredKeys, ...suppliedOptionalKeys])
+      || ![1, 2, 3].includes(value.version)) {
       fail('INVALID_RESPONSE', '返修批次状态无效');
     }
-    const concurrency = hasConcurrency ? value.concurrency : { configured: 3, effective: 3 };
-    if (!exactKeys(concurrency, ['configured', 'effective'])
-      || !Number.isInteger(concurrency.configured) || concurrency.configured < 1 || concurrency.configured > 4
-      || !Number.isInteger(concurrency.effective) || concurrency.effective < 1
-      || concurrency.effective > concurrency.configured) {
-      fail('INVALID_RESPONSE', '返修批次有效并发状态无效');
-    }
-    const status = enumValue(value.status, statuses, 'status');
+    const rawStatus = boundedText(value.status, 'status', { max: 64 });
+    const status = statuses.has(rawStatus) || GALLERY_RUNTIME_STATUS_SET.has(rawStatus)
+      ? rawStatus
+      : 'unknown';
     const kind = enumValue(value.kind, new Set(['revision', 'prompt_redraw', 'derivation']), 'kind');
-    const lane = isV2
+    const lane = Object.hasOwn(value, 'lane')
       ? enumValue(value.lane, new Set(['gallery-revision', 'gallery-derivation']), 'lane')
       : kind === 'derivation' ? 'gallery-derivation' : 'gallery-revision';
-    const recovery = isV2 ? value.recovery : {
+    const rawRecovery = value.recovery ?? {
       state: 'idle', detected: 0, recovered: 0, retryQueued: 0, blocked: 0,
       attempt: 0, startedAt: null, nextRetryAt: null, message: ''
     };
-    if (!exactKeys(recovery, [
+    if (!exactKeys(rawRecovery, [
       'state', 'detected', 'recovered', 'retryQueued', 'blocked', 'attempt',
       'startedAt', 'nextRetryAt', 'message'
     ])) fail('INVALID_RESPONSE', '图库恢复状态无效');
+    const recoveryState = GALLERY_RECOVERY_STATES.has(rawRecovery.state)
+      ? rawRecovery.state
+      : 'environment_blocked';
+    const recovery = Object.freeze({
+      state: recoveryState,
+      reportedState: recoveryState === rawRecovery.state ? null : String(rawRecovery.state ?? ''),
+      detected: count(rawRecovery.detected, 'recovery.detected'),
+      recovered: count(rawRecovery.recovered, 'recovery.recovered'),
+      retryQueued: count(rawRecovery.retryQueued, 'recovery.retryQueued'),
+      blocked: count(rawRecovery.blocked, 'recovery.blocked'),
+      attempt: count(rawRecovery.attempt, 'recovery.attempt'),
+      startedAt: revisionDate(rawRecovery.startedAt, 'recovery.startedAt', true),
+      nextRetryAt: revisionDate(rawRecovery.nextRetryAt, 'recovery.nextRetryAt', true),
+      message: boundedText(rawRecovery.message, 'recovery.message', { max: 500, empty: true })
+    });
+    const rawConcurrency = value.concurrency;
+    const configured = Number.isInteger(rawConcurrency?.configured)
+      && rawConcurrency.configured >= 1 && rawConcurrency.configured <= 4
+      ? rawConcurrency.configured : 3;
+    const effective = Number.isInteger(rawConcurrency?.effective)
+      && rawConcurrency.effective >= 1 && rawConcurrency.effective <= configured
+      ? rawConcurrency.effective : configured;
+    const concurrency = Object.freeze({ configured, effective });
+    const rawCapacity = value.capacity;
+    const capacityValid = rawCapacity !== null && typeof rawCapacity === 'object'
+      && !Array.isArray(rawCapacity)
+      && Number.isInteger(rawCapacity.laneLimit)
+      && rawCapacity.laneLimit >= 1 && rawCapacity.laneLimit <= 4
+      && Number.isInteger(rawCapacity.effective)
+      && rawCapacity.effective >= 1 && rawCapacity.effective <= rawCapacity.laneLimit
+      && Number.isSafeInteger(rawCapacity.active)
+      && rawCapacity.active >= 0 && rawCapacity.active <= 4
+      && Number.isSafeInteger(rawCapacity.available)
+      && rawCapacity.available >= 0 && rawCapacity.available <= rawCapacity.effective
+      && rawCapacity.available === Math.max(0, rawCapacity.effective - rawCapacity.active)
+      && (rawCapacity.accountEffective === null
+        || (Number.isInteger(rawCapacity.accountEffective)
+          && rawCapacity.accountEffective >= 1 && rawCapacity.accountEffective <= 12));
+    const capacity = capacityValid ? Object.freeze({
+      laneLimit: rawCapacity.laneLimit,
+      effective: rawCapacity.effective,
+      active: rawCapacity.active,
+      available: rawCapacity.available,
+      accountEffective: rawCapacity.accountEffective,
+      cooldownUntil: typeof rawCapacity.cooldownUntil === 'string'
+        && Number.isFinite(Date.parse(rawCapacity.cooldownUntil))
+        ? rawCapacity.cooldownUntil : null
+    }) : null;
+    const derivedRuntimeStatus = (() => {
+      if (value.projectIntegrityBlocked === true
+        || recoveryState === 'project_integrity_blocked'
+        || ['integrity_blocked', 'no_trusted_image'].includes(recoveryState)) {
+        return 'integrity_blocked';
+      }
+      if (recoveryState === 'retry_wait') return 'retry_wait';
+      if (['pending', 'recovering'].includes(recoveryState)) return 'recovering_output';
+      if (['blocked', 'environment_blocked'].includes(recoveryState)) return 'environment_blocked';
+      if (GALLERY_RUNTIME_STATUS_SET.has(rawStatus)) return rawStatus;
+      if (status === 'review') return value.failed > 0 ? 'completed_with_failures' : 'completed';
+      if (status === 'failed') return value.completed + value.failed === value.total
+        ? 'completed_with_failures' : 'environment_blocked';
+      if (status === 'active') return 'worker_active';
+      if (status === 'dispatched') return 'turn_starting';
+      if (status === 'waiting_idle') return 'awaiting_capacity';
+      if (status === 'queued' || status === 'preparing') return 'queued';
+      return 'unknown';
+    })();
+    const reportedRuntimeStatus = Object.hasOwn(value, 'runtimeStatus')
+      ? GALLERY_RUNTIME_STATUS_SET.has(value.runtimeStatus) ? value.runtimeStatus : 'unknown'
+      : derivedRuntimeStatus;
+    const recoveryForcesRuntimeStatus = value.projectIntegrityBlocked === true
+      || [
+        'pending', 'recovering', 'retry_wait', 'blocked', 'environment_blocked',
+        'integrity_blocked', 'project_integrity_blocked', 'no_trusted_image'
+      ].includes(recoveryState);
+    const runtimeStatus = recoveryForcesRuntimeStatus
+      ? derivedRuntimeStatus
+      : reportedRuntimeStatus;
+    const rawAvailableActions = value.availableActions ?? [];
+    const availableActions = Array.isArray(rawAvailableActions)
+      ? Object.freeze([...new Set(rawAvailableActions.filter((action) => (
+        GALLERY_AVAILABLE_ACTIONS.has(action)
+      )))])
+      : Object.freeze([]);
+    const nextRetryAt = Object.hasOwn(value, 'nextRetryAt')
+      ? revisionDate(value.nextRetryAt, 'nextRetryAt', true)
+      : recovery.nextRetryAt;
+    const reason = typeof value.reason === 'string' && reasons.has(value.reason)
+      ? value.reason : 'unknown';
     const result = Object.freeze({
-      version: 2,
+      version: 3,
       projectId: projectId(value.projectId),
       batchId: responseId(value.batchId, 'batchId', batchIdPattern),
       kind,
       lane,
       status,
-      reason: enumValue(value.reason, reasons, 'reason'),
-      message: boundedText(value.message, 'message', { max: 500, empty: true }),
+      reportedStatus: status === rawStatus ? null : rawStatus,
+      runtimeStatus,
+      reason,
+      message: runtimeStatus === 'unknown'
+        ? '图库后台返回了未知状态，已暂停自动操作，请刷新后重试。'
+        : value.message === undefined
+          ? ''
+          : boundedText(value.message, 'message', { max: 500, empty: true }),
       createdAt: revisionDate(value.createdAt, 'createdAt'),
       updatedAt: revisionDate(value.updatedAt, 'updatedAt'),
-      nextRetryAt: revisionDate(value.nextRetryAt, 'nextRetryAt', true),
-      dispatchAttempts: count(value.dispatchAttempts, 'dispatchAttempts'),
-      dispatchAttemptId: isV2 && value.dispatchAttemptId !== null
+      nextRetryAt,
+      dispatchAttempts: value.dispatchAttempts === undefined
+        ? 0 : count(value.dispatchAttempts, 'dispatchAttempts'),
+      dispatchAttemptId: value.dispatchAttemptId !== undefined && value.dispatchAttemptId !== null
         ? responseId(value.dispatchAttemptId, 'dispatchAttemptId', /^[a-f0-9]{32}$/u)
         : null,
-      dispatchState: isV2
+      dispatchState: value.dispatchState !== undefined
         ? enumValue(value.dispatchState, new Set([
           'queued', 'dispatch_in_flight', 'controller_accepting', 'controller_active',
           'worker_active', 'recovering_output', 'dispatch_backoff', 'blocked', 'review', 'failed'
         ]), 'dispatchState')
         : 'queued',
-      recovery: Object.freeze({
-        state: enumValue(recovery.state, new Set([
-          'idle', 'pending', 'recovering', 'retry_wait', 'recovered', 'retry_queued', 'blocked'
-        ]), 'recovery.state'),
-        detected: count(recovery.detected, 'recovery.detected'),
-        recovered: count(recovery.recovered, 'recovery.recovered'),
-        retryQueued: count(recovery.retryQueued, 'recovery.retryQueued'),
-        blocked: count(recovery.blocked, 'recovery.blocked'),
-        attempt: count(recovery.attempt, 'recovery.attempt'),
-        startedAt: revisionDate(recovery.startedAt, 'recovery.startedAt', true),
-        nextRetryAt: revisionDate(recovery.nextRetryAt, 'recovery.nextRetryAt', true),
-        message: boundedText(recovery.message, 'recovery.message', { max: 500, empty: true })
-      }),
-      canDispatch: value.canDispatch,
-      canRedispatch: value.canRedispatch,
-      canRetryPreparation: hasPreparationRetry ? value.canRetryPreparation : false,
-      preparationFailed: hasPreparationRetry ? count(value.preparationFailed, 'preparationFailed') : 0,
-      concurrency: Object.freeze({ ...concurrency }),
+      recovery,
+      projectIntegrityBlocked: value.projectIntegrityBlocked === true
+        || recoveryState === 'project_integrity_blocked',
+      canDispatch: value.canDispatch === true,
+      canRedispatch: value.canRedispatch === true,
+      canRetryPreparation: value.canRetryPreparation === true,
+      preparationFailed: value.preparationFailed === undefined
+        ? 0 : count(value.preparationFailed, 'preparationFailed'),
+      concurrency,
+      capacity,
+      queuePosition: value.queuePosition === undefined || value.queuePosition === null
+        ? null
+        : Number.isSafeInteger(value.queuePosition) && value.queuePosition >= 1
+          ? value.queuePosition
+          : null,
+      availableActions,
       pending: count(value.pending, 'pending'),
       active: count(value.active, 'active'),
       completed: count(value.completed, 'completed'),
@@ -191,7 +278,7 @@ export const createGalleryRevisionBatchValidators = ({
   };
   const validateRevisionBatchList = (value) => {
     if (!exactKeys(value, ['version', 'projectId', 'batches'])
-      || ![1, 2].includes(value.version) || !Array.isArray(value.batches)) {
+      || ![1, 2, 3].includes(value.version) || !Array.isArray(value.batches)) {
       fail('INVALID_RESPONSE', '返修批次列表无效');
     }
     const batches = value.batches.map(validateRevisionBatchStatus);
@@ -199,10 +286,19 @@ export const createGalleryRevisionBatchValidators = ({
       fail('INVALID_RESPONSE', '返修批次列表含有重复编号');
     }
     return Object.freeze({
-      version: 2,
+      version: 3,
       projectId: projectId(value.projectId),
       batches: Object.freeze(batches)
     });
   };
   return Object.freeze({ validateRevisionBatchStatus, validateRevisionBatchList });
 };
+const GALLERY_RUNTIME_STATUS_SET = new Set(GALLERY_RUNTIME_STATUSES);
+const GALLERY_RECOVERY_STATES = new Set([
+  'idle', 'pending', 'recovering', 'retry_wait', 'recovered', 'retry_queued',
+  'blocked', 'environment_blocked', 'integrity_blocked',
+  'project_integrity_blocked', 'no_trusted_image'
+]);
+const GALLERY_AVAILABLE_ACTIONS = new Set([
+  'cancel', 'recheck', 'discard_requeue', 'discard'
+]);

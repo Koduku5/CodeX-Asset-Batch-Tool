@@ -143,25 +143,27 @@ export const createRevisionSupervisorSnapshotRunner = ({
           revision: admittedLane === 'gallery-revision' || Boolean(revisionAllowed),
           derivation: admittedLane === 'gallery-derivation' || Boolean(derivationAllowed)
         };
-        const reconcileStatuses = () => reconcile({
-          projectId: id,
-          summaries,
-          store,
-          lock: pipelineLock,
-          projectBusy: Boolean(projectBusy),
-          laneAllowed,
-          ...ownership,
-          nowDate: now()
-        }).map((status) => {
-          const pool = status.kind === 'derivation' ? derivationPool : revisionPool;
-          return {
-            ...status,
-            concurrency: {
-              configured: pool.configuredConcurrency,
-              effective: pool.effectiveConcurrency
-            }
-          };
-        });
+        const reconcileStatuses = () => {
+          return reconcile({
+            projectId: id,
+            summaries,
+            store,
+            lock: pipelineLock,
+            projectBusy: Boolean(projectBusy),
+            laneAllowed,
+            ...ownership,
+            nowDate: now()
+          }).map((status) => {
+            const pool = status.kind === 'derivation' ? derivationPool : revisionPool;
+            return {
+              ...status,
+              concurrency: {
+                configured: pool.configuredConcurrency,
+                effective: pool.effectiveConcurrency
+              }
+            };
+          });
+        };
         let statuses = reconcileStatuses();
         if (mutate) {
           await mutate({ id, paths, store, summaries, statuses });

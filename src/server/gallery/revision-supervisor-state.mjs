@@ -7,6 +7,9 @@ import {
   ACTIVE_REVISION_STATUSES,
   assertProgressMatchesQueueItem
 } from '../../../engine/scripts/lib/image-revision/progress-contracts.mjs';
+import {
+  galleryLaneForOperation
+} from '../../shared/gallery-batch-contract.mjs';
 
 const ACTIVE_REVISION_STATUS_SET = new Set(ACTIVE_REVISION_STATUSES);
 
@@ -62,7 +65,9 @@ const RECORD_KEYS = Object.freeze([
 const LEGACY_RECORD_KEYS = Object.freeze(RECORD_KEYS.slice(0, 13));
 const DISPATCH_ID_PATTERN = /^[a-f0-9]{32}$/u;
 const RECOVERY_STATES = new Set([
-  'idle', 'pending', 'recovering', 'retry_wait', 'recovered', 'retry_queued', 'blocked'
+  'idle', 'pending', 'recovering', 'retry_wait', 'recovered', 'retry_queued', 'blocked',
+  'environment_blocked', 'integrity_blocked', 'project_integrity_blocked',
+  'no_trusted_image'
 ]);
 const emptyRecovery = () => ({
   state: 'idle',
@@ -291,13 +296,38 @@ const dispatchState = (group, record) => {
   if (record.dispatchReceipt?.sessionDispatched) return 'controller_accepting';
   return 'queued';
 };
+
+export const deriveGalleryRuntimeStatus = ({ group, record }) => {
+  const recoveryState = record?.recovery?.state ?? 'idle';
+  if (recoveryState === 'retry_wait') return 'retry_wait';
+  if (['pending', 'recovering'].includes(recoveryState)) return 'recovering_output';
+  if (['integrity_blocked', 'project_integrity_blocked', 'no_trusted_image']
+    .includes(recoveryState)) return 'integrity_blocked';
+  if (['blocked', 'environment_blocked'].includes(recoveryState)) {
+    return 'environment_blocked';
+  }
+  if (group.terminal || ['review', 'failed'].includes(record.status)) {
+    if (group.terminal && group.counts.failed === 0) return 'completed';
+    if (group.terminal || record.status === 'review') return 'completed_with_failures';
+    return 'environment_blocked';
+  }
+  if (group.counts.active > 0 || record.status === 'active') return 'worker_active';
+  if (record.status === 'dispatched'
+    || ['dispatch_in_flight', 'controller_accepting', 'controller_active']
+      .includes(record.reason)) return 'turn_starting';
+  if (record.reason === 'dispatch_backoff') return 'retry_wait';
+  if (record.status === 'waiting_idle') return 'awaiting_capacity';
+  return 'queued';
+};
+
 const publicStatus = (projectId, group, record, { canDispatch = false, canRedispatch = false } = {}) => ({
   version: 2,
   projectId,
   batchId: group.batchId,
   kind: group.kind,
-  lane: group.kind === 'derivation' ? 'gallery-derivation' : 'gallery-revision',
+  lane: galleryLaneForOperation(group.kind),
   status: record.status,
+  runtimeStatus: deriveGalleryRuntimeStatus({ group, record }),
   reason: record.reason,
   message: record.message,
   createdAt: record.createdAt,
@@ -307,6 +337,7 @@ const publicStatus = (projectId, group, record, { canDispatch = false, canRedisp
   dispatchAttemptId: record.dispatchAttemptId,
   dispatchState: dispatchState(group, record),
   recovery: { ...record.recovery },
+  projectIntegrityBlocked: record.recovery.state === 'project_integrity_blocked',
   canDispatch,
   canRedispatch,
   canRetryPreparation: group.preparationFailed > 0,

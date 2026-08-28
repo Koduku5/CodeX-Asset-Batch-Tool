@@ -88,7 +88,7 @@ test('gallery UI uses server pages, thumbnails, and generation-bound version his
   assert.match(derivationDrawer, /adapter\.listDerivationPresets/u);
   assert.match(derivationDrawer, /adapter\.createDerivation/u);
   assert.match(derivationDrawer, /<Select value=\{presetId\}/u);
-  assert.match(derivationDrawer, /imageIds: compatibleAssets\.map/u);
+  assert.match(derivationDrawer, /imageIds: compatibleImageIds/u);
   assert.match(derivationDrawer, /preset\.acceptedSourceAssetTypes\.includes\(asset\.assetType\)/u);
   assert.match(derivationDrawer, /top-1\/2 left-0[\s\S]*-translate-y-1\/2/u);
   assert.match(derivationDrawer, /aria-label="[^"]*衍生生成抽屉"/u);
@@ -120,31 +120,36 @@ test('gallery UI uses server pages, thumbnails, and generation-bound version his
   assert.doesNotMatch(hook, /next\.size >= 50|最多选择 50 张/u);
 });
 
-test('revision watcher suspends closed idle polling while desktop background owns automatic dispatch', async () => {
-  const [watcher, dialog, launcher, coordinator] = await Promise.all([
+test('revision watcher observes server-owned background work without UI dispatch fallbacks', async () => {
+  const [watcher, dialog, launcher, adapter, revisionDialog, derivationDrawer] = await Promise.all([
     source('src/ui/features/gallery/use-gallery-revision-batches.ts'),
     source('src/ui/features/gallery/gallery-dialog.tsx'),
     source('src/ui/features/gallery/gallery-launcher.tsx'),
-    source('desktop/PromptStudio.Desktop/BuiltinGenerationCoordinator.cs')
+    source('src/ui/services/gallery-revision-adapter.mjs'),
+    source('src/ui/features/gallery/gallery-revision-dialog.tsx'),
+    source('src/ui/features/gallery/gallery-derivation-drawer.tsx')
   ]);
-  assert.doesNotMatch(watcher, /const candidate = batches\.find[\s\S]*dispatchBatch\(candidate\)/u);
-  assert.match(coordinator, /\/desktop\/gallery-revisions\/pending-actions/u);
-  assert.match(coordinator, /DispatchGalleryAsync/u);
-  assert.doesNotMatch(watcher, /batch\.status === "active" && batch\.canRedispatch/u);
+  assert.doesNotMatch(watcher, /dispatchBatch|prepareRevision|redispatchRevision|recoverRevision/u);
+  assert.doesNotMatch(adapter, /prepareGalleryImageRevision|clipboard-fallback|redispatchRevision|recoverRevision/u);
   assert.match(watcher, /activeProjectId\.current === requestProjectId/u);
-  assert.match(watcher, /batch\.status === "review" \|\| batch\.status === "failed"/u);
+  assert.match(watcher, /completed_with_failures[\s\S]*batch\.runtimeStatus/u);
   assert.match(watcher, /if \(!open && !hasActiveBatches && !error\) return/u);
   assert.match(watcher, /\[error, hasActiveBatches, open, projectId, refresh\]/u);
   assert.match(watcher, /if \(projectId\) void refresh\(\)/u);
   assert.match(watcher, /refreshInFlight\.current/u);
   assert.match(watcher, /if \(stopped \|\| polling \|\| timer !== null\) return/u);
   assert.match(watcher, /document\.visibilityState === "visible"\) void poll\(\)/u);
-  assert.match(watcher, /batch\.reason !== "manual_handoff"/u);
-  assert.match(watcher, /!handoff\.sessionDispatched/u);
-  assert.match(watcher, /返修交接指令已复制/u);
   assert.match(launcher, /void revisions\.refresh\(\)[\s\S]{0,80}setOpen\(true\)/u);
-  assert.match(dialog, /batch\.reason === "manual_handoff"/u);
-  assert.match(dialog, /<RefreshCw \/>重新派发/u);
+  assert.doesNotMatch(dialog, /manual_handoff|重新派发|recoverBatch/u);
+  assert.match(dialog, /batch\.lane === "gallery-revision" \? "返修 lane" : "衍生 lane"/u);
+  assert.match(dialog, /batch\.queuePosition/u);
+  assert.match(dialog, /batch\.capacity\.available/u);
+  assert.doesNotMatch(dialog, /\.slice\(0, 8\)/u);
+  assert.match(revisionDialog, /submitInFlight\.current/u);
+  assert.match(revisionDialog, /sourceImageFingerprint/u);
+  assert.match(revisionDialog, /requestId: submitRequestId\.current/u);
+  assert.match(derivationDrawer, /compatibleImageFingerprint/u);
+  assert.match(derivationDrawer, /requestId: submitRequestId\.current/u);
   assert.doesNotMatch(dialog, /<GalleryRevisionBatches/u);
 });
 

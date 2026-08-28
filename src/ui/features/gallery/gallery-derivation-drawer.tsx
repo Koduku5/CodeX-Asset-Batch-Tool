@@ -45,6 +45,7 @@ export function GalleryDerivationDrawer({
   const [error, setError] = React.useState("")
   const requestVersion = React.useRef(0)
   const submitRequestId = React.useRef("")
+  const submitInFlight = React.useRef(false)
   const preset = React.useMemo(
     () => presets.find((item) => item.id === presetId) ?? null,
     [presetId, presets],
@@ -55,6 +56,11 @@ export function GalleryDerivationDrawer({
     )) : [],
     [assets, preset],
   )
+  const compatibleImageIds = React.useMemo(
+    () => compatibleAssets.map((asset) => asset.currentImageId),
+    [compatibleAssets],
+  )
+  const compatibleImageFingerprint = compatibleImageIds.join("\0")
   const ignoredCount = assets.length - compatibleAssets.length
 
   React.useEffect(() => {
@@ -65,6 +71,7 @@ export function GalleryDerivationDrawer({
     setLoading(false)
     setSubmitting(false)
     submitRequestId.current = ""
+    submitInFlight.current = false
     if (!open || !projectId) return
     const request = requestVersion.current
     setLoading(true)
@@ -82,9 +89,14 @@ export function GalleryDerivationDrawer({
     })
   }, [adapter, open, projectId])
 
+  React.useEffect(() => {
+    if (!submitInFlight.current) submitRequestId.current = ""
+  }, [compatibleImageFingerprint, presetId])
+
   const submit = async () => {
-    if (!projectId || !preset || !compatibleAssets.length || submitting) return
+    if (!projectId || !preset || !compatibleImageIds.length || submitInFlight.current) return
     const request = requestVersion.current
+    submitInFlight.current = true
     setSubmitting(true)
     setError("")
     if (!submitRequestId.current) {
@@ -96,20 +108,25 @@ export function GalleryDerivationDrawer({
     try {
       const receipt = await adapter.createDerivation({
         projectId,
-        imageIds: compatibleAssets.map((asset) => asset.currentImageId),
+        imageIds: compatibleImageIds,
         presetId: preset.id,
         requestId: submitRequestId.current,
       })
       if (request !== requestVersion.current) return
       notify(`已为 ${receipt.sourceImageIds.length} 项资产创建“${receipt.preset.title}”批次`)
       submitRequestId.current = ""
-      await onCreated()
+      try {
+        await onCreated()
+      } catch (refreshError) {
+        notify(safeMessage(refreshError, "图片衍生批次已创建，但图库状态刷新失败"), "warning")
+      }
       onOpenChange(false)
     } catch (submitError) {
       if (request === requestVersion.current) {
         setError(safeMessage(submitError, "图片衍生批次创建失败"))
       }
     } finally {
+      submitInFlight.current = false
       if (request === requestVersion.current) setSubmitting(false)
     }
   }
@@ -149,7 +166,10 @@ export function GalleryDerivationDrawer({
                 <p className="flex items-center gap-2 text-xs text-muted-foreground"><LoaderCircle className="size-4 animate-spin" />正在读取功能…</p>
               ) : presets.length ? (
                 <div className="space-y-3">
-                  <Select value={presetId} onValueChange={setPresetId} disabled={submitting}>
+                  <Select value={presetId} onValueChange={(value) => {
+                    submitRequestId.current = ""
+                    setPresetId(value)
+                  }} disabled={submitting}>
                     <SelectTrigger className="w-full" aria-label="选择图片衍生预设">
                       <SelectValue placeholder="选择衍生功能" />
                     </SelectTrigger>

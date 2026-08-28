@@ -54,6 +54,9 @@ export function GalleryRevisionDialog({
   const [error, setError] = React.useState("")
   const activeProjectId = React.useRef(projectId)
   const referenceUploadRef = React.useRef<HTMLInputElement>(null)
+  const submitRequestId = React.useRef("")
+  const submitInFlight = React.useRef(false)
+  const sourceImageFingerprint = imageIds.join("\0")
   activeProjectId.current = projectId
 
   React.useEffect(() => {
@@ -64,7 +67,17 @@ export function GalleryRevisionDialog({
     setUploadingReferences(false)
     setError("")
     setSubmitting(false)
+    submitRequestId.current = ""
+    submitInFlight.current = false
   }, [open, projectId])
+
+  React.useEffect(() => {
+    if (!submitInFlight.current) submitRequestId.current = ""
+  }, [sourceImageFingerprint])
+
+  const invalidateSubmitRequest = () => {
+    if (!submitInFlight.current) submitRequestId.current = ""
+  }
 
   const referenceCandidates = React.useMemo(() => referenceAssets.filter((asset) => (
     !imageIds.includes(asset.currentImageId)
@@ -74,6 +87,7 @@ export function GalleryRevisionDialog({
   )), [imageIds, referenceAssets])
 
   const toggleReference = (imageId: string, checked: boolean) => {
+    invalidateSubmitRequest()
     setReferenceIds((current) => {
       const next = new Set(current)
       if (checked) {
@@ -107,6 +121,7 @@ export function GalleryRevisionDialog({
         setReferenceIds((current) => current.size >= 4 || current.has(uploaded.referenceId)
           ? current
           : new Set(current).add(uploaded.referenceId))
+        invalidateSubmitRequest()
       }
     } catch (uploadError) {
       setError(safeMessage(uploadError, "补充参考图上传失败"))
@@ -117,11 +132,18 @@ export function GalleryRevisionDialog({
   }
 
   const submit = async () => {
-    if (!projectId || !imageIds.length || !instruction.trim()) return
+    if (!projectId || !imageIds.length || !instruction.trim() || submitInFlight.current) return
     const selectedReferenceIds = [...referenceIds]
     const requestProjectId = projectId
+    submitInFlight.current = true
     setSubmitting(true)
     setError("")
+    if (!submitRequestId.current) {
+      const bytes = crypto.getRandomValues(new Uint8Array(16))
+      submitRequestId.current = [...bytes]
+        .map((value) => value.toString(16).padStart(2, "0"))
+        .join("")
+    }
     try {
       const receipt = await adapter.createRevision({
         projectId,
@@ -129,18 +151,25 @@ export function GalleryRevisionDialog({
         instruction,
         mode,
         referenceIds: selectedReferenceIds,
+        requestId: submitRequestId.current,
       })
       if (activeProjectId.current !== requestProjectId) return
       notify(mode === "prompt_redraw"
         ? `Prompt 重绘批次已创建，${receipt.imageIds.length} 张图片会异步准备并自动出图`
         : `返修批次已创建，${receipt.imageIds.length} 张图片会在项目空闲后自动派发`)
-      await onCreated()
+      submitRequestId.current = ""
+      try {
+        await onCreated()
+      } catch (refreshError) {
+        notify(safeMessage(refreshError, "返修批次已创建，但图库状态刷新失败"), "warning")
+      }
       onOpenChange(false)
     } catch (submitError) {
       if (activeProjectId.current === requestProjectId) {
         setError(safeMessage(submitError, "返修批次创建失败"))
       }
     } finally {
+      submitInFlight.current = false
       if (activeProjectId.current === requestProjectId) setSubmitting(false)
     }
   }
@@ -172,10 +201,10 @@ export function GalleryRevisionDialog({
           <div className="space-y-2">
             <Label>返修方式</Label>
             <div className="grid grid-cols-2 gap-2">
-              <Button type="button" variant={mode === "image_edit" ? "default" : "outline"} onClick={() => setMode("image_edit")} disabled={submitting} className="h-auto min-h-16 justify-start whitespace-normal text-left">
+              <Button type="button" variant={mode === "image_edit" ? "default" : "outline"} onClick={() => { invalidateSubmitRequest(); setMode("image_edit") }} disabled={submitting} className="h-auto min-h-16 justify-start whitespace-normal text-left">
                 <span><span className="block font-medium">参考原图修改</span><span className="block pt-1 text-[10px] opacity-80">原图将直接交给 ImageGen，尽量保留人物、构图与结构。</span></span>
               </Button>
-              <Button type="button" variant={mode === "prompt_redraw" ? "default" : "outline"} onClick={() => setMode("prompt_redraw")} disabled={submitting} className="h-auto min-h-16 justify-start whitespace-normal text-left">
+              <Button type="button" variant={mode === "prompt_redraw" ? "default" : "outline"} onClick={() => { invalidateSubmitRequest(); setMode("prompt_redraw") }} disabled={submitting} className="h-auto min-h-16 justify-start whitespace-normal text-left">
                 <span><span className="block font-medium">按 Prompt 重绘</span><span className="block pt-1 text-[10px] opacity-80">先分析原图并重建最终 Prompt；原图不会作为 ImageGen 输入。</span></span>
               </Button>
             </div>
@@ -188,7 +217,7 @@ export function GalleryRevisionDialog({
             <Textarea
               id="gallery-revision-instruction"
               value={instruction}
-              onChange={(event) => setInstruction(event.target.value)}
+              onChange={(event) => { invalidateSubmitRequest(); setInstruction(event.target.value) }}
               maxLength={4000}
               rows={6}
               autoFocus

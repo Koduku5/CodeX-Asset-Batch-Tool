@@ -1,6 +1,7 @@
 import {
   DELETION_ID, EXTERNAL_ASSET_ID, GALLERY_PATH, IMAGE_ID, REVISION_BATCH_ID,
-  decodeImportHeader, parseImportTargetsQuery, parseListQuery, parseVersionPageQuery, sendImmutablePng
+  decodeImportHeader, parseImportTargetsQuery, parseListQuery, parseVersionPageQuery,
+  requireGalleryRequestId, sendImmutablePng
 } from './gallery-api-contracts.mjs';
 export { isGalleryApiPath } from './gallery-api-contracts.mjs';
 export const createGalleryApiRouteHandler = (context) => {
@@ -262,7 +263,7 @@ export const createGalleryApiRouteHandler = (context) => {
       requireMethod(request, 'POST');
       const input = exactRequestKeys(
         await readJsonBody(request, MAX_BATCH_BODY_BYTES),
-        ['imageIds', 'instruction', 'mode', 'referenceIds'],
+        ['imageIds', 'instruction', 'mode', 'referenceIds', 'requestId'],
         '图库返修请求'
       );
       try {
@@ -272,6 +273,7 @@ export const createGalleryApiRouteHandler = (context) => {
             projectId,
             imageIds: input.imageIds,
             instruction: input.instruction,
+            requestId: requireGalleryRequestId(input.requestId, HttpError),
             ...(input.mode === undefined ? {} : {
               mode: input.mode,
               referenceIds: input.referenceIds
@@ -357,7 +359,7 @@ export const createGalleryApiRouteHandler = (context) => {
             projectId,
             imageIds: input.imageIds,
             presetId: input.presetId,
-            requestId: input.requestId ?? null
+            requestId: requireGalleryRequestId(input.requestId, HttpError)
           })
         });
       } catch (error) {

@@ -1,14 +1,11 @@
 import type { ReactNode } from "react"
 import { RefreshCw, Search, X } from "lucide-react"
 
-import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import { Label } from "@/components/ui/label"
 import { SegmentedFilter } from "@/components/ui/segmented-filter"
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { GALLERY_ASSET_TYPES } from "@/features/gallery/gallery-constants"
-import type { GalleryAssetType, GalleryPoolConfig } from "@/features/gallery/gallery-types"
+import type { GalleryAssetType } from "@/features/gallery/gallery-types"
 import { cn } from "@/lib/utils"
 
 const GALLERY_TYPE_OPTIONS: readonly { value: "all" | GalleryAssetType; label: string }[] = [
@@ -18,18 +15,13 @@ const GALLERY_TYPE_OPTIONS: readonly { value: "all" | GalleryAssetType; label: s
 
 export function GalleryToolbar({
   actions, derivationOpen, enabledTypes, showAllTypes, showOnlyType,
-  poolConfig, poolSaving, updatePool, observedConcurrency, query, setQuery,
-  refresh, refreshing, loading, projectId,
+  query, setQuery, refresh, refreshing, loading, projectId,
 }: {
   actions?: ReactNode
   derivationOpen: boolean
   enabledTypes: ReadonlySet<GalleryAssetType>
   showAllTypes: () => void
   showOnlyType: (type: GalleryAssetType) => void
-  poolConfig: GalleryPoolConfig | null
-  poolSaving: boolean
-  updatePool: (concurrency: number) => void
-  observedConcurrency: Pick<GalleryPoolConfig, "configured" | "effective"> | null
   query: string
   setQuery: (query: string) => void
   refresh: () => void
@@ -56,14 +48,6 @@ export function GalleryToolbar({
         {actions && <div className="flex justify-end lg:col-start-3 lg:row-start-1">{actions}</div>}
       </div>
       <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
-        <Label htmlFor="gallery-pool-concurrency" className="whitespace-nowrap text-xs text-muted-foreground">图库并发</Label>
-        <Select value={poolConfig ? String(poolConfig.configured) : ""} onValueChange={(value) => updatePool(Number(value))} disabled={!poolConfig || poolSaving}>
-          <SelectTrigger id="gallery-pool-concurrency" size="sm" className="w-20" aria-label="图库任务并发"><SelectValue placeholder="3" /></SelectTrigger>
-          <SelectContent>{[1, 2, 3, 4].map((value) => <SelectItem key={value} value={String(value)}>{value} 路</SelectItem>)}</SelectContent>
-        </Select>
-        {observedConcurrency && observedConcurrency.effective < observedConcurrency.configured && (
-          <Badge variant="outline">限流中 {observedConcurrency.effective}/{observedConcurrency.configured}</Badge>
-        )}
         <div className="relative w-full min-w-0 sm:w-72">
           <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
           <Input value={query} onChange={(event) => setQuery(event.target.value)} className="pr-8 pl-8" placeholder="搜索资产 ID 或名称" aria-label="搜索资产 ID 或名称" />

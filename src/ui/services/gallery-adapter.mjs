@@ -41,18 +41,24 @@ export class GalleryAdapter extends GalleryRevisionAdapterBase {
   async request(pathname, init, validator, label) {
     if (typeof this.fetchImpl !== 'function') fail('CAPABILITY_UNAVAILABLE', '图库接口不可用');
     let response;
-    try {
-      response = await this.fetchImpl(`${this.baseUrl}${pathname}`, {
-        ...init,
-        headers: {
-          accept: 'application/json',
-          ...(typeof init.body === 'string' ? { 'content-type': 'application/json' } : {}),
-          ...init.headers
-        }
-      });
-    } catch (error) {
-      fail('NETWORK_ERROR', `${label}请求失败`, error);
+    const { retryNetwork = false, ...requestInit } = init;
+    for (let attempt = 0; attempt < (retryNetwork ? 2 : 1); attempt += 1) {
+      try {
+        response = await this.fetchImpl(`${this.baseUrl}${pathname}`, {
+          ...requestInit,
+          headers: {
+            accept: 'application/json',
+            ...(typeof requestInit.body === 'string' ? { 'content-type': 'application/json' } : {}),
+            ...requestInit.headers
+          }
+        });
+        break;
+      } catch (error) {
+        if (attempt === 0 && retryNetwork) continue;
+        fail('NETWORK_ERROR', `${label}请求失败`, error);
+      }
     }
+    if (!response) fail('NETWORK_ERROR', `${label}请求失败`);
     let payload;
     try { payload = await response.json(); } catch (error) { fail('INVALID_RESPONSE', `${label}未返回有效 JSON`, error); }
     if (!response.ok) fail(payload?.error?.code || 'HTTP_ERROR', payload?.error?.message || `${label}失败`);
@@ -388,18 +394,19 @@ export class GalleryAdapter extends GalleryRevisionAdapterBase {
       'INVALID_DERIVATION',
       DERIVATION_PRESET_ID
     );
-    const generatedRequestId = [...crypto.getRandomValues(new Uint8Array(16))]
-      .map((value) => value.toString(16).padStart(2, '0'))
-      .join('');
     const requestId = requestedId(
-      requestedRequestId ?? generatedRequestId,
+      requestedRequestId,
       '衍生请求编号',
       'INVALID_DERIVATION',
       /^[a-f0-9]{32}$/u
     );
     const receipt = await this.request(
       `/api/projects/${encodeURIComponent(id)}/gallery/derivations`,
-      { method: 'POST', body: JSON.stringify({ imageIds, presetId, requestId }) },
+      {
+        method: 'POST',
+        body: JSON.stringify({ imageIds, presetId, requestId }),
+        retryNetwork: true
+      },
       validateDerivationReceipt,
       '创建三视图任务'
     );
@@ -414,7 +421,8 @@ export class GalleryAdapter extends GalleryRevisionAdapterBase {
 
   async createRevision({
     projectId: requestedProjectId, imageIds: requestedImageIds, instruction,
-    mode = 'image_edit', referenceIds = /** @type {string[]} */ ([])
+    mode = 'image_edit', referenceIds = /** @type {string[]} */ ([]),
+    requestId: requestedRequestId
   }) {
     const id = projectId(requestedProjectId);
     if (!Array.isArray(requestedImageIds) || requestedImageIds.length === 0
@@ -435,6 +443,12 @@ export class GalleryAdapter extends GalleryRevisionAdapterBase {
     if (mode !== 'prompt_redraw' && referenceIds.length) {
       fail('INVALID_REVISION', '只有按 Prompt 重绘可以使用补充参考图');
     }
+    const requestId = requestedId(
+      requestedRequestId,
+      '返修请求编号',
+      'INVALID_REVISION',
+      /^[a-f0-9]{32}$/u
+    );
     const receipt = await this.request(
       `/api/projects/${encodeURIComponent(id)}/gallery/revisions`,
       {
@@ -442,8 +456,10 @@ export class GalleryAdapter extends GalleryRevisionAdapterBase {
         body: JSON.stringify({
           imageIds,
           instruction: instruction.trim(),
+          requestId,
           ...(mode === 'prompt_redraw' ? { mode, referenceIds } : {})
-        })
+        }),
+        retryNetwork: true
       },
       validateRevisionReceipt,
       '创建返修批次'

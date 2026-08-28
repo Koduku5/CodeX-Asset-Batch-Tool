@@ -38,9 +38,23 @@ import type {
 } from "@/features/gallery/gallery-types"
 import { useGallery } from "@/features/gallery/use-gallery"
 import { useGalleryRevisionBatches } from "@/features/gallery/use-gallery-revision-batches"
-import { useGalleryPoolConfig } from "@/features/gallery/use-gallery-pool-config"
 import type { ProjectFileSelectionRequest } from "@/lib/app-types"
 import { cn } from "@/lib/utils"
+
+const GALLERY_RUNTIME_LABELS = {
+  queued: "已排队",
+  awaiting_capacity: "等待容量",
+  turn_starting: "正在启动任务",
+  worker_active: "正在生成",
+  recovering_output: "正在恢复落库",
+  retry_wait: "等待重试",
+  environment_blocked: "环境阻断",
+  integrity_blocked: "完整性阻断",
+  completed: "已完成",
+  completed_with_failures: "完成但有失败",
+  cancelled: "已取消",
+  unknown: "状态待确认",
+} as const
 
 export function GalleryDialog({
   open,
@@ -73,7 +87,6 @@ export function GalleryDialog({
 }) {
   const workspace = presentation === "workspace"
   const gallery = useGallery({ adapter, notify, open, projectId })
-  const pool = useGalleryPoolConfig({ adapter, notify, open, projectId })
   const [revisionOpen, setRevisionOpen] = React.useState(false)
   const [revisionTarget, setRevisionTarget] = React.useState<{
     asset: (typeof gallery.selectedAssets)[number]
@@ -187,19 +200,18 @@ export function GalleryDialog({
 
   const terminalRevisionFingerprint = React.useMemo(
     () => revisions.batches
-      .filter((batch) => batch.status === "review" || batch.status === "failed")
+      .filter((batch) => ["completed", "completed_with_failures", "cancelled"]
+        .includes(batch.runtimeStatus))
       .map((batch) => `${batch.batchId}:${batch.updatedAt}`)
       .join("|"),
     [revisions.batches],
   )
   const retryablePreparationBatch = revisions.batches.find((batch) => batch.canRetryPreparation) ?? null
-  const manualHandoffBatch = revisions.batches.find((batch) => batch.reason === "manual_handoff") ?? null
-  const activeGalleryWorkerBatch = revisions.batches.find((batch) => (
-    batch.status === "active" && ["worker_active", "worker_recovery_required"].includes(batch.reason)
-  )) ?? null
-  const galleryRecoveryBatch = revisions.batches.find((batch) => (
-    ["pending", "recovering", "retry_wait", "blocked"].includes(batch.recovery.state)
-  )) ?? null
+  const visibleRuntimeBatches = React.useMemo(() => (
+    revisions.batches
+      .filter((batch) => !["completed", "completed_with_failures", "cancelled"]
+        .includes(batch.runtimeStatus))
+  ), [revisions.batches])
   const thumbnailUrl = React.useCallback(
     (imageId: string) => projectId ? adapter.thumbnailUrl({ projectId, imageId }) : "",
     [adapter, projectId],
@@ -207,10 +219,6 @@ export function GalleryDialog({
   const hasActiveFilters = Boolean(gallery.query)
     || gallery.enabledTypes.size !== GALLERY_ASSET_TYPES.length
   const previousTerminalFingerprint = React.useRef<string | null>(null)
-  const observedConcurrency = revisions.batches.find((batch) => (
-    batch.concurrency.configured === pool.config?.configured
-  ))?.concurrency ?? pool.config
-
   React.useEffect(() => {
     if (!open) {
       previousTerminalFingerprint.current = null
@@ -269,10 +277,6 @@ export function GalleryDialog({
             enabledTypes={gallery.enabledTypes}
             showAllTypes={gallery.showAllTypes}
             showOnlyType={gallery.showOnlyType}
-            poolConfig={pool.config}
-            poolSaving={pool.saving}
-            updatePool={(value) => void pool.update(value)}
-            observedConcurrency={observedConcurrency}
             query={gallery.query}
             setQuery={gallery.setQuery}
             refresh={() => void gallery.refresh()}
@@ -296,43 +300,29 @@ export function GalleryDialog({
                 </Button>
               </div>
             )}
-            {manualHandoffBatch && (
-              <div role="alert" className="mb-4 flex items-center justify-between gap-3 rounded-lg border border-warning/35 bg-warning/8 px-4 py-3 text-xs">
-                <span>
-                  自动派发未完成，返修交接指令已复制。请在 Codex 新任务中粘贴；也可以重新尝试自动派发。
+            {revisions.error && (
+              <div role="alert" className="mb-4 rounded-lg border border-destructive/35 bg-destructive/8 px-4 py-3 text-xs">
+                {revisions.error}
+              </div>
+            )}
+            {visibleRuntimeBatches.map((batch) => (
+              <div key={batch.batchId} role="status" className="mb-4 rounded-lg border border-border bg-muted/40 px-4 py-3 text-xs">
+                <span className="font-medium">
+                  {batch.lane === "gallery-revision" ? "返修 lane" : "衍生 lane"}
+                  {` · ${GALLERY_RUNTIME_LABELS[batch.runtimeStatus]}`}
+                  {batch.queuePosition ? ` · 队列第 ${batch.queuePosition} 位` : ""}
+                  {batch.capacity
+                    ? ` · 可用容量 ${batch.capacity.available}/${batch.capacity.effective}`
+                    : " · 容量待确认"}
+                  {batch.capacity?.accountEffective
+                    ? ` · 账号容量 ${batch.capacity.accountEffective}` : ""}
+                  {batch.capacity?.cooldownUntil ? " · 账号容量冷却中" : ""}
                 </span>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={revisions.dispatchingIds.has(manualHandoffBatch.batchId)}
-                  onClick={() => void revisions.retryBatch(manualHandoffBatch)}
-                >
-                  <RefreshCw />重新派发
-                </Button>
-              </div>
-            )}
-            {galleryRecoveryBatch && (
-              <div role="alert" className="mb-4 flex items-center justify-between gap-3 rounded-lg border border-warning/35 bg-warning/8 px-4 py-3 text-xs">
-                <span>
-                  {galleryRecoveryBatch.recovery.message || "正在自动恢复已生成但未落库的图库图片，无需手动回收会话。"}
+                <span className="ml-2 text-muted-foreground">
+                  {batch.recovery.message || batch.message}
                 </span>
-                {galleryRecoveryBatch.recovery.state === "blocked" && (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    disabled={revisions.dispatchingIds.has(galleryRecoveryBatch.batchId)}
-                    onClick={() => void revisions.recoverBatch(galleryRecoveryBatch)}
-                  >
-                    <RefreshCw />重新检查恢复状态
-                  </Button>
-                )}
               </div>
-            )}
-            {!galleryRecoveryBatch && activeGalleryWorkerBatch && (
-              <div role="status" className="mb-4 rounded-lg border border-border bg-muted/40 px-4 py-3 text-xs">
-                图库任务正在执行，系统会在落库中断时自动保留 claim 并恢复。
-              </div>
-            )}
+            ))}
             {gallery.error && gallery.state && (
               <div role="alert" className="mb-4 flex items-center justify-between gap-3 rounded-lg border border-destructive/35 bg-destructive/8 px-4 py-3 text-xs">
                 <span>{gallery.error}</span>

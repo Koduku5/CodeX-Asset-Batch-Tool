@@ -5,11 +5,16 @@ import {
   GalleryAdapter,
   GalleryAdapterError
 } from '../src/ui/services/gallery-adapter.mjs';
+import {
+  galleryActionAvailability,
+  normalizeGalleryOperationPolicy
+} from '../src/ui/services/gallery-adapter-operation-policy.mjs';
 
 const originalImageId = `img-${'a'.repeat(64)}`;
 const revisionImageId = `img-${'b'.repeat(64)}`;
 const childImageId = `img-${'d'.repeat(64)}`;
 const batchId = `rev-batch-${'c'.repeat(32)}`;
+const requestId = 'e'.repeat(32);
 const originalVersion = {
   imageId: originalImageId,
   parentImageId: null,
@@ -296,7 +301,6 @@ test('gallery adapter binds later version pages to a stable generation', async (
 
 test('gallery adapter binds current-version and revision mutations to project and selected images', async () => {
   const calls = [];
-  const bridgeCalls = [];
   const adapter = new GalleryAdapter({
     fetchImpl: async (url, init) => {
       calls.push({ url, init });
@@ -349,19 +353,6 @@ test('gallery adapter binds current-version and revision mutations to project an
         status: 'queued',
         imageIds: [childImageId]
       } });
-    },
-    bridge: {
-      async prepareGalleryImageRevision(input) {
-        bridgeCalls.push(input);
-        return { ok: true, data: {
-          projectId: 'project-a',
-          batchId,
-          copied: true,
-          codexOpened: true,
-          sessionDispatched: true,
-          dispatchMode: 'codex-desktop-task'
-        } };
-      }
     }
   });
 
@@ -369,30 +360,23 @@ test('gallery adapter binds current-version and revision mutations to project an
   const receipt = await adapter.createRevision({
     projectId: 'project-a',
     imageIds: [originalImageId],
-    instruction: '  修复左手，其他部分保持不变  '
+    instruction: '  修复左手，其他部分保持不变  ',
+    requestId
   });
   assert.equal(receipt.batchId, batchId);
   assert.deepEqual(receipt.imageIds, [childImageId]);
   assert.deepEqual(JSON.parse(calls[1].init.body), {
     imageIds: [originalImageId],
-    instruction: '修复左手，其他部分保持不变'
-  });
-  assert.deepEqual(await adapter.prepareRevision({ projectId: 'project-a', batchId }), {
-    available: true,
-    prepared: true,
-    projectId: 'project-a',
-    batchId,
-    copied: true,
-    codexOpened: true,
-    sessionDispatched: true,
-    dispatchMode: 'codex-desktop-task'
+    instruction: '修复左手，其他部分保持不变',
+    requestId
   });
   const presets = await adapter.listDerivationPresets({ projectId: 'project-a' });
   assert.equal(presets.presets[0].id, 'character-turnaround');
    const derivation = await adapter.createDerivation({
      projectId: 'project-a',
      imageIds: [originalImageId],
-     presetId: 'character-turnaround'
+     presetId: 'character-turnaround',
+     requestId
    });
    assert.deepEqual(derivation.sourceImageIds, [originalImageId]);
    const derivationBody = JSON.parse(calls[3].init.body);
@@ -402,7 +386,6 @@ test('gallery adapter binds current-version and revision mutations to project an
      requestId: undefined
    });
    assert.match(derivationBody.requestId, /^[a-f0-9]{32}$/u);
-  assert.deepEqual(bridgeCalls, [{ projectId: 'project-a', batchId }]);
   assert.deepEqual(calls.map(({ url, init }) => [url, init.method]), [
     [`/api/projects/project-a/gallery/${revisionImageId}/current`, 'POST'],
     ['/api/projects/project-a/gallery/revisions', 'POST'],
@@ -410,25 +393,32 @@ test('gallery adapter binds current-version and revision mutations to project an
     ['/api/projects/project-a/gallery/derivations', 'POST']
   ]);
 
-  const browserOnly = new GalleryAdapter();
-  assert.deepEqual(await browserOnly.prepareRevision({ projectId: 'project-a', batchId }), {
-    available: false,
-    prepared: false
-  });
-  const crossedBridge = new GalleryAdapter({
-    bridge: {
-      async prepareGalleryImageRevision() {
-        return { ok: true, data: {
-          projectId: 'project-b', batchId, copied: true, codexOpened: true,
-          sessionDispatched: true, dispatchMode: 'codex-desktop-task'
-        } };
-      }
+});
+
+test('gallery adapter retries a lost revision response with the same request id and body', async () => {
+  const bodies = [];
+  const adapter = new GalleryAdapter({
+    fetchImpl: async (_url, init) => {
+      bodies.push(init.body);
+      if (bodies.length === 1) throw new Error('connection reset after send');
+      return response({ ok: true, data: {
+        version: 1,
+        projectId: 'project-a',
+        batchId,
+        status: 'queued',
+        imageIds: [childImageId]
+      } });
     }
   });
-  await assert.rejects(
-    () => crossedBridge.prepareRevision({ projectId: 'project-a', batchId }),
-    { code: 'INVALID_RESPONSE' }
-  );
+  await adapter.createRevision({
+    projectId: 'project-a',
+    imageIds: [originalImageId],
+    instruction: 'fix',
+    requestId
+  });
+  assert.equal(bodies.length, 2);
+  assert.equal(bodies[0], bodies[1]);
+  assert.equal(JSON.parse(bodies[0]).requestId, requestId);
 });
 
 test('gallery adapter rejects prompt leaks, unsafe ids, crossed data and incoherent version state', async () => {
@@ -469,7 +459,7 @@ test('gallery adapter rejects prompt leaks, unsafe ids, crossed data and incoher
   await expectCode(incoherent.getState({ projectId: 'project-a' }), 'INVALID_RESPONSE');
 });
 
-test('gallery adapter validates persistent revision status, redispatch, and forced recovery contracts', async () => {
+test('gallery adapter validates persistent revision status and preparation retry contracts', async () => {
   const calls = [];
   const adapter = new GalleryAdapter({
     fetchImpl: async (url, init) => {
@@ -489,14 +479,10 @@ test('gallery adapter validates persistent revision status, redispatch, and forc
   const list = await adapter.listRevisionBatches({ projectId: 'project-a' });
   assert.equal(list.batches[0].reason, 'pipeline_locked');
   assert.equal((await adapter.getRevisionBatch({ projectId: 'project-a', batchId })).batchId, batchId);
-  assert.equal((await adapter.redispatchRevision({ projectId: 'project-a', batchId })).canDispatch, true);
-  assert.equal((await adapter.recoverRevision({ projectId: 'project-a', batchId })).canDispatch, true);
   assert.equal((await adapter.retryRevisionPreparation({ projectId: 'project-a', batchId })).restarted, 1);
   assert.deepEqual(calls, [
     ['/api/projects/project-a/gallery/revisions', 'GET'],
     [`/api/projects/project-a/gallery/revisions/${batchId}`, 'GET'],
-    [`/api/projects/project-a/gallery/revisions/${batchId}/redispatch`, 'POST'],
-    [`/api/projects/project-a/gallery/revisions/${batchId}/recover`, 'POST'],
     [`/api/projects/project-a/gallery/revisions/${batchId}/preparation-retry`, 'POST']
   ]);
 
@@ -518,6 +504,43 @@ test('gallery adapter validates persistent revision status, redispatch, and forc
     'manual_handoff'
   );
 
+  const blocked = new GalleryAdapter({
+    fetchImpl: async () => response({ ok: true, data: {
+      version: 2,
+      projectId: 'project-a',
+      batches: [{
+        ...batchStatus,
+        runtimeStatus: 'completed',
+        projectIntegrityBlocked: true,
+        recovery: {
+          state: 'project_integrity_blocked', detected: 1, recovered: 0,
+          retryQueued: 0, blocked: 1, attempt: 1, startedAt: null,
+          nextRetryAt: null, message: 'formal output conflict'
+        }
+      }]
+    } })
+  });
+  const blockedStatus = (await blocked.listRevisionBatches({ projectId: 'project-a' })).batches[0];
+  assert.equal(blockedStatus.runtimeStatus, 'integrity_blocked');
+  assert.equal(blockedStatus.projectIntegrityBlocked, true);
+
+  const incoherentCapacity = new GalleryAdapter({
+    fetchImpl: async () => response({ ok: true, data: {
+      version: 2,
+      projectId: 'project-a',
+      batches: [{
+        ...batchStatus,
+        capacity: {
+          laneLimit: 4, effective: 1, active: 4, available: 1, accountEffective: 4
+        }
+      }]
+    } })
+  });
+  assert.equal(
+    (await incoherentCapacity.listRevisionBatches({ projectId: 'project-a' })).batches[0].capacity,
+    null
+  );
+
   const invalid = new GalleryAdapter({
     fetchImpl: async () => response({ ok: true, data: {
       ...batchStatus,
@@ -528,6 +551,33 @@ test('gallery adapter validates persistent revision status, redispatch, and forc
     invalid.getRevisionBatch({ projectId: 'project-a', batchId }),
     { code: 'INVALID_RESPONSE' }
   );
+});
+
+test('gallery operation policy fails closed for malformed indexes and batch controls', () => {
+  const raw = {
+    version: 1,
+    projectId: 'project-a',
+    available: true,
+    generation: {
+      phase: 'running', projectIntegrityBlocked: false,
+      secondsRemaining: null, pendingRebuild: false
+    },
+    projectIntegrityBlocked: false,
+    referenceIndexComplete: true,
+    protectedImageIds: [],
+    protectedAssetKeys: [],
+    blockedImageIds: [],
+    blockedAssetKeys: [],
+    message: ''
+  };
+  const policy = normalizeGalleryOperationPolicy(raw, 'project-a');
+  assert.equal(galleryActionAvailability(policy, 'cancel').allowed, false);
+  assert.equal(galleryActionAvailability(policy, 'cancel', {
+    availableActions: ['cancel']
+  }).allowed, true);
+  assert.equal(normalizeGalleryOperationPolicy({
+    ...raw, protectedImageIds: [originalImageId, originalImageId]
+  }, 'project-a').available, false);
 });
 
 test('gallery adapter uploads Prompt-redraw references through the isolated binary route', async () => {

@@ -82,12 +82,14 @@ test('gallery adapter submits every selected image beyond the old fifty-item cap
   const derivation = await adapter.createDerivation({
     projectId: 'project-a',
     imageIds: sourceImageIds,
-    presetId: 'character-turnaround'
+    presetId: 'character-turnaround',
+    requestId: 'c'.repeat(32)
   });
   const revision = await adapter.createRevision({
     projectId: 'project-a',
     imageIds: sourceImageIds,
-    instruction: '保持身份，只修正指定细节'
+    instruction: '保持身份，只修正指定细节',
+    requestId: 'd'.repeat(32)
   });
 
   assert.equal(derivation.sourceImageIds.length, 120);

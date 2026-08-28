@@ -20,6 +20,8 @@ import { GalleryServiceError } from '../src/server/gallery/errors.mjs';
 const PROJECT_ID = 'project-a';
 const IMAGE_ID = `img-${'a'.repeat(64)}`;
 const BATCH_ID = `rev-batch-${'b'.repeat(32)}`;
+const REQUEST_ID = 'e'.repeat(32);
+const DERIVATION_REQUEST_ID = 'f'.repeat(32);
 const EXTERNAL_ASSET_ID = `external-${'c'.repeat(32)}`;
 const DELETION_ID = `gallery-delete-${'d'.repeat(32)}`;
 
@@ -90,7 +92,7 @@ test('gallery batch routes accept selections larger than the ordinary JSON body 
   await createHandler()(
     createRequest({
       method: 'POST',
-      body: { imageIds, presetId: 'character-turnaround' }
+      body: { imageIds, presetId: 'character-turnaround', requestId: REQUEST_ID }
     }),
     response,
     `/api/projects/${PROJECT_ID}/gallery/derivations`,
@@ -99,6 +101,32 @@ test('gallery batch routes accept selections larger than the ordinary JSON body 
 
   assert.equal(response.result.status, 202);
   assert.equal(jsonBody(response).data.sourceImageIds.length, imageIds.length);
+});
+
+test('gallery creation routes require canonical request ids before calling services', async () => {
+  const services = {
+    galleryService: {},
+    galleryRevisionService: {
+      createBatch: async () => assert.fail('invalid revision request must not reach the service'),
+      createDerivation: async () => assert.fail('invalid derivation request must not reach the service')
+    }
+  };
+  for (const [resource, body] of [
+    ['revisions', { imageIds: [IMAGE_ID], instruction: 'fix' }],
+    ['derivations', {
+      imageIds: [IMAGE_ID], presetId: 'character-turnaround', requestId: REQUEST_ID.toUpperCase()
+    }]
+  ]) {
+    await assert.rejects(
+      createHandler()(
+        createRequest({ method: 'POST', body }),
+        createResponse(),
+        `/api/projects/${PROJECT_ID}/gallery/${resource}`,
+        services
+      ),
+      (error) => error instanceof HttpError && error.code === 'INVALID_GALLERY_REQUEST_ID'
+    );
+  }
 });
 
 test('gallery pool configuration route reads and updates the project concurrency', async () => {
@@ -367,7 +395,11 @@ test('gallery API dispatches list, on-demand prompt detail, current selection, a
   await handler(
     createRequest({
       method: 'POST',
-      body: { imageIds: [IMAGE_ID], instruction: 'Keep everything except the eye color.' }
+      body: {
+        imageIds: [IMAGE_ID],
+        instruction: 'Keep everything except the eye color.',
+        requestId: REQUEST_ID
+      }
     }),
     revisions,
     `/api/projects/${PROJECT_ID}/gallery/revisions`,
@@ -390,7 +422,11 @@ test('gallery API dispatches list, on-demand prompt detail, current selection, a
   await handler(
       createRequest({
         method: 'POST',
-        body: { imageIds: [IMAGE_ID], presetId: 'character-turnaround' }
+        body: {
+          imageIds: [IMAGE_ID],
+          presetId: 'character-turnaround',
+          requestId: DERIVATION_REQUEST_ID
+        }
       }),
     derivation,
     `/api/projects/${PROJECT_ID}/gallery/derivations`,
@@ -405,14 +441,15 @@ test('gallery API dispatches list, on-demand prompt detail, current selection, a
     ['revision', {
       projectId: PROJECT_ID,
       imageIds: [IMAGE_ID],
-      instruction: 'Keep everything except the eye color.'
+      instruction: 'Keep everything except the eye color.',
+      requestId: REQUEST_ID
     }],
     ['derivation-presets', { projectId: PROJECT_ID }],
       ['derivation', {
         projectId: PROJECT_ID,
         imageIds: [IMAGE_ID],
         presetId: 'character-turnaround',
-        requestId: null
+        requestId: DERIVATION_REQUEST_ID
       }]
   ]);
 });

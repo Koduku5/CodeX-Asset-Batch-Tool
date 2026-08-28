@@ -1,9 +1,18 @@
+import { isGalleryRequestId } from '../../../shared/gallery-batch-contract.mjs';
+
 export const GALLERY_PATH = /^\/api\/projects\/([^/]+)\/gallery(?:\/(.*))?$/u;
 export const isGalleryApiPath = (pathname) => GALLERY_PATH.test(pathname);
 export const IMAGE_ID = 'img-[a-f0-9]{64}';
 export const REVISION_BATCH_ID = 'rev-batch-[a-f0-9]{32}';
 export const EXTERNAL_ASSET_ID = 'external-[a-f0-9]{32}';
 export const DELETION_ID = 'gallery-delete-[a-f0-9]{32}';
+
+export const requireGalleryRequestId = (value, HttpError) => {
+  if (!isGalleryRequestId(value)) {
+    throw new HttpError(400, 'INVALID_GALLERY_REQUEST_ID', '图库请求编号必须为 32 位小写十六进制');
+  }
+  return value;
+};
 
 export const parseListQuery = (request, pathname, HttpError) => {
   const url = new URL(String(request.url || pathname), 'http://127.0.0.1');
