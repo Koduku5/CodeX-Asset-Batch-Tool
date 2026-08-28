@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import crypto from 'node:crypto';
 import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -21,6 +22,7 @@ import {
 } from '../engine/scripts/lib/image-revision/progress-contracts.mjs';
 import {
   completePooledImageRevisionWorker,
+  createPooledImageRevisionCoordinatorCapability,
   failPooledImageRevisionWorker,
   getPooledImageRevisionWorkerStatus,
   recoverPooledImageRevisionBatch,
@@ -29,6 +31,7 @@ import {
 } from '../engine/scripts/lib/image-revision/pooled-worker.mjs';
 import { enqueueImageRevisionBatch } from '../engine/scripts/lib/image-revision/queue-store.mjs';
 import { writeImagegenPoolConfig } from '../engine/scripts/lib/imagegen-pool-config.mjs';
+import { CLAIM_FENCE_FIELDS } from '../engine/scripts/lib/imagegen-claim-contract.mjs';
 import {
   CHARACTER_TURNAROUND_PRESET_ID,
   getImageDerivationPreset,
@@ -42,6 +45,36 @@ const PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
   'base64'
 );
+const TEST_RUNTIME_GENERATION = 'b'.repeat(32);
+const galleryCoordinatorCapability = createPooledImageRevisionCoordinatorCapability();
+
+const makeClaimFence = ({
+  executionId,
+  slot,
+  lane,
+  projectId = 'project-gallery-test',
+  fenceEpoch = 0,
+  claimId = crypto.randomUUID(),
+  nonce = crypto.randomUUID()
+}) => ({
+  projectId,
+  lane,
+  executionId,
+  slot,
+  claimId,
+  nonce,
+  fenceEpoch,
+  runtimeGeneration: TEST_RUNTIME_GENERATION
+});
+
+const claimFenceCliArgs = (fence) => [
+  '--project-id', fence.projectId,
+  '--lane', fence.lane,
+  '--claim-id', fence.claimId,
+  '--nonce', fence.nonce,
+  '--fence-epoch', String(fence.fenceEpoch),
+  '--runtime-generation', fence.runtimeGeneration
+];
 
 const runWorker = async (root, command, common, additional = [], env = {}) => {
   const { stdout } = await execFileAsync(process.execPath, [
@@ -102,14 +135,30 @@ test('derivation owns an independent four-slot pool while revision slots are ful
     }))
   });
 
-  const start = (batchId, executionId, slot) => startPooledImageRevisionWorker({
-    root,
-    executionId,
-    batchId,
-    slot,
-    concurrency: 4
-  });
+  const start = (batchId, executionId, slot) => {
+    const lane = batchId === derivationBatchId
+      ? 'gallery-derivation'
+      : 'gallery-revision';
+    return galleryCoordinatorCapability.claimNext({
+      root,
+      executionId,
+      batchId,
+      slot,
+      concurrency: 4,
+      claimFence: makeClaimFence({ executionId, slot, lane })
+    });
+  };
   const revisionExecution = `execution-${'3'.repeat(32)}`;
+  await assert.rejects(
+    startPooledImageRevisionWorker({
+      root,
+      executionId: revisionExecution,
+      batchId: revisionBatchId,
+      slot: 1,
+      concurrency: 4
+    }),
+    (error) => error?.code === 'GLOBAL_SCHEDULER_REQUIRED'
+  );
   const revisionClaims = [];
   for (let slot = 1; slot <= 4; slot += 1) {
     revisionClaims.push(await start(revisionBatchId, revisionExecution, slot));
@@ -126,24 +175,18 @@ test('derivation owns an independent four-slot pool while revision slots are ful
   assert.equal(third.done, false);
   assert.equal(fourth.done, false);
 
-  const revisionPool = JSON.parse(await readFile(paths.poolStatePath, 'utf8'));
-  const derivationPool = JSON.parse(await readFile(paths.derivationPoolStatePath, 'utf8'));
-  assert.equal(revisionPool.configuredConcurrency, 4);
-  assert.equal(revisionPool.effectiveConcurrency, 4);
-  assert.equal(derivationPool.configuredConcurrency, 4);
-  assert.equal(derivationPool.effectiveConcurrency, 4);
-  await failPooledImageRevisionWorker({
+  await assert.rejects(stat(paths.poolStatePath), /ENOENT/u);
+  await assert.rejects(stat(paths.derivationPoolStatePath), /ENOENT/u);
+  await galleryCoordinatorCapability.settleFailed({
     root,
     executionId: derivationExecution,
     slot: 1,
     concurrency: 4,
-    claimId: first.claimId,
+    claimFence: first.claimFence,
     errorCode: 'SERVICE_BUSY'
   });
-  const revisionAfterDerivationThrottle = JSON.parse(await readFile(paths.poolStatePath, 'utf8'));
-  const derivationAfterThrottle = JSON.parse(await readFile(paths.derivationPoolStatePath, 'utf8'));
-  assert.equal(revisionAfterDerivationThrottle.effectiveConcurrency, 4);
-  assert.equal(derivationAfterThrottle.effectiveConcurrency, 3);
+  await assert.rejects(stat(paths.poolStatePath), /ENOENT/u);
+  await assert.rejects(stat(paths.derivationPoolStatePath), /ENOENT/u);
 
   const mixedBatchId = `rev-batch-${'5'.repeat(32)}`;
   await enqueueImageRevisionBatch({
@@ -200,23 +243,69 @@ test('gallery pool claims without duplicates and lowers only its effective concu
   });
 
   const executionId = `execution-${'c'.repeat(32)}`;
-  const commonFor = (slot, id = executionId) => [
-    '--execution-id', id,
-    '--batch-id', batchId,
-    '--slot', String(slot),
-    '--concurrency', '3'
-  ];
+  const fences = new Map();
+  const fenceFor = (slot, id = executionId, explicitFence = null) => {
+    const key = `${id}:${slot}`;
+    const fence = explicitFence ?? fences.get(key) ?? makeClaimFence({
+      executionId: id,
+      slot,
+      lane: 'gallery-revision'
+    });
+    fences.set(key, fence);
+    return fence;
+  };
+  const commonFor = (slot, id = executionId, explicitFence = null) => {
+    const fence = fenceFor(slot, id, explicitFence);
+    return [
+      '--execution-id', id,
+      '--batch-id', batchId,
+      '--slot', String(slot),
+      '--concurrency', '3',
+      ...claimFenceCliArgs(fence)
+    ];
+  };
+  const claimFor = (slot, id = executionId, explicitFence = null) => (
+    galleryCoordinatorCapability.claimNext({
+      root,
+      executionId: id,
+      batchId,
+      slot,
+      concurrency: 3,
+      claimFence: fenceFor(slot, id, explicitFence)
+    })
+  );
   const legacyProgress = await readImageRevisionProgress(paths);
   legacyProgress.paused = true;
   legacyProgress.pausedAt = '2026-08-19T00:00:00.000Z';
   await writeFile(paths.progressPath, `${JSON.stringify(legacyProgress, null, 2)}\n`, 'utf8');
   const waiting = await runWorker(root, 'status', commonFor(1));
   assert.deepEqual(waiting, { done: false });
+  await assert.rejects(
+    runWorker(root, 'start', [
+      '--execution-id', executionId,
+      '--batch-id', batchId,
+      '--slot', '1',
+      '--concurrency', '3'
+    ]),
+    /WORKER_RUNTIME_FAILED/u
+  );
+  const progressBeforeDeniedStart = await readFile(paths.progressPath, 'utf8');
+  await assert.rejects(
+    runWorker(root, 'start', commonFor(1)),
+    /GLOBAL_SCHEDULER_REQUIRED/u
+  );
+  assert.equal(await readFile(paths.progressPath, 'utf8'), progressBeforeDeniedStart);
   const claims = await Promise.all([1, 2, 3].map((slot) => (
-    runWorker(root, 'start', commonFor(slot))
+    claimFor(slot)
   )));
   assert.equal(new Set(claims.map((claim) => claim.claimId)).size, 3);
+  assert.equal(claims.every((claim) => claim.claimId !== claim.claimFence.nonce), true);
+  assert.equal(claims.every((claim) => (
+    JSON.stringify(Object.keys(claim.claimFence)) === JSON.stringify(CLAIM_FENCE_FIELDS)
+  )), true);
   assert.equal(new Set(claims.map((claim) => claim.assetName)).size, 3);
+  assert.equal(new Set(claims.map((claim) => claim.queueItemKey)).size, 3);
+  assert.equal(claims.every((claim) => claim.inputs.referencedImagePaths.length >= 1), true);
   assert.equal(claims.every((claim) => claim.done === false), true);
   assert.equal(claims.every((claim) => claim.imagegenRequest.prompt.includes('只调整材质')), true);
   assert.equal(claims.every((claim) => /generatedImage\(result\);/u.test(
@@ -225,10 +314,19 @@ test('gallery pool claims without duplicates and lowers only its effective concu
   assert.equal(claims.every((claim) => !/text\(|JSON\.stringify\(result\)/u.test(
     claim.imagegenRequest.execScript
   )), true);
+  await assert.rejects(
+    runWorker(root, 'fail-and-next', [
+      '--execution-id', executionId,
+      '--batch-id', batchId,
+      '--slot', '2',
+      '--concurrency', '3'
+    ], ['--error-code', 'SERVICE_BUSY']),
+    /WORKER_RUNTIME_FAILED/u
+  );
 
-  const resumed = await runWorker(root, 'start', commonFor(1));
+  const resumed = await claimFor(1);
   assert.equal(resumed.claimId, claims[0].claimId);
-  const blocked = await runWorker(root, 'start', commonFor(1, `execution-${'d'.repeat(32)}`));
+  const blocked = await claimFor(1, `execution-${'d'.repeat(32)}`);
   assert.deepEqual(blocked, { done: true, busy: true });
 
   const codexRoot = path.join(root, 'codex-home');
@@ -250,11 +348,48 @@ test('gallery pool claims without duplicates and lowers only its effective concu
       revised_prompt: 'ImageGen 实际使用的返修提示词'
     }
   })}\n`, 'utf8');
+  await mkdir(path.dirname(paths.poolStatePath), { recursive: true });
+  await writeFile(paths.poolStatePath, `${JSON.stringify({
+    version: 1,
+    configuredConcurrency: 3,
+    effectiveConcurrency: 1,
+    successStreak: 0,
+    throttledAt: '2026-08-19T00:00:00.000Z',
+    updatedAt: '2026-08-19T00:00:00.000Z'
+  }, null, 2)}\n`, 'utf8');
+  const poolFeedbackBeforeManagedCompletion = await readFile(paths.poolStatePath, 'utf8');
+  const managedCompletion = await galleryCoordinatorCapability.settleCompleted({
+    root,
+    executionId,
+    batchId,
+    slot: 1,
+    concurrency: 3,
+    claimFence: claims[0].claimFence,
+    generatedPath,
+    generatedImageRoot: path.join(codexRoot, 'generated_images'),
+    sessionRoots: [path.join(codexRoot, 'sessions')]
+  });
+  assert.equal(managedCompletion.claimId, claims[0].claimId);
+  assert.equal(
+    await readFile(paths.poolStatePath, 'utf8'),
+    poolFeedbackBeforeManagedCompletion
+  );
   const completed = await runWorker(root, 'complete-and-next', commonFor(1), [
     '--generated-path', generatedPath
   ], { CODEX_HOME: codexRoot });
-  assert.equal(completed.completed.claimId, claims[0].claimId);
-  assert.equal(completed.next.done, false);
+  assert.equal(completed.recovered.claimId, claims[0].claimId);
+  assert.equal(completed.code, 'GLOBAL_SCHEDULER_REQUIRED');
+  assert.equal(completed.next, null);
+  assert.equal(Object.hasOwn(completed, 'imagegenRequest'), false);
+  assert.equal(JSON.stringify(completed).includes('execScript'), false);
+  const fourthFence = makeClaimFence({
+    executionId,
+    slot: 1,
+    lane: 'gallery-revision',
+    fenceEpoch: 1
+  });
+  const fourth = await claimFor(1, executionId, fourthFence);
+  assert.equal(fourth.done, false);
   const completedState = Object.values((await readImageRevisionProgress(paths)).items)
     .find((state) => state.status === 'completed');
   assert.ok(completedState);
@@ -271,7 +406,7 @@ test('gallery pool claims without duplicates and lowers only its effective concu
       batchId,
       slot: 3,
       concurrency: 3,
-      claimId: claims[2].claimId,
+      claimFence: claims[2].claimFence,
       generatedPath,
       generatedImageRoot: path.join(codexRoot, 'generated_images'),
       sessionRoots: [path.join(codexRoot, 'sessions')],
@@ -282,24 +417,21 @@ test('gallery pool claims without duplicates and lowers only its effective concu
     /simulated gallery persistence boundary/u
   );
   const recoveredThird = await runWorker(root, 'fail-and-next', commonFor(3), [
-    '--claim-id', claims[2].claimId,
     '--error-code', 'PERSISTENCE_FAILURE'
   ], { CODEX_HOME: codexRoot });
   assert.equal(recoveredThird.recovered.claimId, claims[2].claimId);
   assert.equal(recoveredThird.failed, undefined);
+  assert.equal(recoveredThird.code, 'GLOBAL_SCHEDULER_REQUIRED');
+  assert.equal(recoveredThird.next, null);
+  assert.equal(Object.hasOwn(recoveredThird, 'imagegenRequest'), false);
 
   await writeImagegenPoolConfig(paths.poolConfigPath, 2);
   const retried = await runWorker(root, 'fail-and-next', commonFor(2), [
     '--error-code', 'SERVICE_BUSY'
   ]);
   assert.equal(retried.failed.claimId, claims[1].claimId);
-  assert.deepEqual(retried.next, {
-    done: true,
-    busy: true,
-    throttled: true,
-    effectiveConcurrency: 1,
-    configuredConcurrency: 2
-  });
+  assert.equal(retried.code, 'GLOBAL_SCHEDULER_REQUIRED');
+  assert.equal(retried.next, null);
 
   const progress = await readImageRevisionProgress(paths);
   const states = Object.values(progress.items);
@@ -315,14 +447,15 @@ test('gallery pool claims without duplicates and lowers only its effective concu
     .find(([, state]) => state.status === 'generating');
   assert.ok(activeEntry);
   const [activeImageId, activeState] = activeEntry;
-  assert.equal(activeState.workerReceiptNonce, completed.next.claimId);
+  assert.equal(activeState.workerReceiptNonce, fourth.claimFence.nonce);
+  assert.deepEqual(activeState.workerClaimFence, fourth.claimFence);
   await assert.rejects(
     completePooledImageRevisionWorker({}),
-    /必须携带精确且非空的 claimId/u
+    /ClaimFenceV1/u
   );
   await assert.rejects(
     failPooledImageRevisionWorker({}),
-    /必须携带精确且非空的 claimId/u
+    /ClaimFenceV1/u
   );
 
   const raceSessionId = '019f7d28-1b8c-7de1-a6ed-a317330fe8ba';
@@ -347,7 +480,12 @@ test('gallery pool claims without duplicates and lowers only its effective concu
       revised_prompt: '迟到完成结果不得污染 replacement claim'
     }
   })}\n`, 'utf8');
-  const replacementClaimId = '11111111-1111-4111-8111-111111111111';
+  const replacementFence = makeClaimFence({
+    executionId,
+    slot: 1,
+    lane: 'gallery-revision',
+    fenceEpoch: 2
+  });
   const poolBeforeLateComplete = await readFile(paths.poolStatePath, 'utf8');
   let replacementSnapshot = null;
   await assert.rejects(
@@ -356,7 +494,7 @@ test('gallery pool claims without duplicates and lowers only its effective concu
       executionId,
       slot: 1,
       concurrency: 2,
-      claimId: activeState.workerReceiptNonce,
+      claimFence: fourth.claimFence,
       generatedPath: raceGeneratedPath,
       generatedImageRoot: path.join(codexRoot, 'generated_images'),
       sessionRoots: [path.join(codexRoot, 'sessions')],
@@ -370,7 +508,9 @@ test('gallery pool claims without duplicates and lowers only its effective concu
           attempts: current.attempts + 1,
           claimedAt: '2026-08-19T03:04:06.000Z',
           updatedAt: '2026-08-19T03:04:06.000Z',
-          workerReceiptNonce: replacementClaimId,
+          workerReceiptNonce: replacementFence.nonce,
+          workerClaimId: replacementFence.claimId,
+          workerClaimFence: replacementFence,
           completionPhase: 'claimed'
         };
         delete replacementState.generatedImagePath;
@@ -379,7 +519,7 @@ test('gallery pool claims without duplicates and lowers only its effective concu
         replacementSnapshot = JSON.parse(JSON.stringify(replacementState));
       }
     }),
-    /完成提交时槽位 claim 已变化/u
+    /claim fence.*不一致|完成提交时槽位 claim 已变化/u
   );
   const afterLateComplete = await readImageRevisionProgress(paths);
   assert.deepEqual(afterLateComplete.items[activeImageId], replacementSnapshot);
@@ -398,16 +538,23 @@ test('gallery pool claims without duplicates and lowers only its effective concu
     batchId,
     slot: 1,
     concurrency: 2,
-    claimId: replacementClaimId
+    claimFence: replacementFence
   });
   assert.equal(preFailRecovery.recovered, null);
-  const secondReplacementClaimId = '22222222-2222-4222-8222-222222222222';
+  const secondReplacementFence = makeClaimFence({
+    executionId,
+    slot: 1,
+    lane: 'gallery-revision',
+    fenceEpoch: 3
+  });
   const beforeLateFail = await readImageRevisionProgress(paths);
   const secondReplacementState = {
     ...beforeLateFail.items[activeImageId],
     claimedAt: '2026-08-19T03:04:07.000Z',
     updatedAt: '2026-08-19T03:04:07.000Z',
-    workerReceiptNonce: secondReplacementClaimId
+    workerReceiptNonce: secondReplacementFence.nonce,
+    workerClaimId: secondReplacementFence.claimId,
+    workerClaimFence: secondReplacementFence
   };
   beforeLateFail.items[activeImageId] = secondReplacementState;
   await writeImageRevisionProgress(paths, beforeLateFail);
@@ -420,10 +567,10 @@ test('gallery pool claims without duplicates and lowers only its effective concu
       executionId,
       slot: 1,
       concurrency: 2,
-      claimId: replacementClaimId,
+      claimFence: replacementFence,
       errorCode: 'SERVICE_BUSY'
     }),
-    /失败提交 claim 已变化/u
+    /claim fence.*不一致|失败提交 claim 已变化/u
   );
   const afterLateFail = await readImageRevisionProgress(paths);
   assert.deepEqual(afterLateFail.items[activeImageId], secondReplacementSnapshot);
@@ -462,13 +609,26 @@ test('server recovery revokes unstaged claims and atomically adopts a fully stag
     }]
   });
   const executionId = `execution-${'a'.repeat(32)}`;
+  const firstFence = makeClaimFence({
+    executionId,
+    slot: 1,
+    lane: 'gallery-revision'
+  });
   const common = [
     '--execution-id', executionId,
     '--batch-id', batchId,
     '--slot', '1',
-    '--concurrency', '1'
+    '--concurrency', '1',
+    ...claimFenceCliArgs(firstFence)
   ];
-  const claimed = await runWorker(root, 'start', common);
+  const claimed = await galleryCoordinatorCapability.claimNext({
+    root,
+    executionId,
+    batchId,
+    slot: 1,
+    concurrency: 1,
+    claimFence: firstFence
+  });
   assert.equal(claimed.done, false);
   const claimedProgress = await readImageRevisionProgress(paths);
   const claimedState = Object.values(claimedProgress.items)[0];
@@ -494,18 +654,27 @@ test('server recovery revokes unstaged claims and atomically adopts a fully stag
     runWorker(root, 'fail-and-next', common, ['--error-code', 'SERVICE_BUSY']),
     /CLAIM_RETIRED/u
   );
-  const replacement = await runWorker(root, 'start', [
-    '--execution-id', `execution-${'b'.repeat(32)}`,
-    '--batch-id', batchId,
-    '--slot', '1',
-    '--concurrency', '1'
-  ]);
+  const replacementExecutionId = `execution-${'b'.repeat(32)}`;
+  const replacementFence = makeClaimFence({
+    executionId: replacementExecutionId,
+    slot: 1,
+    lane: 'gallery-revision',
+    fenceEpoch: 1
+  });
+  const replacement = await galleryCoordinatorCapability.claimNext({
+    root,
+    executionId: replacementExecutionId,
+    batchId,
+    slot: 1,
+    concurrency: 1,
+    claimFence: replacementFence
+  });
   assert.equal(replacement.done, false);
   assert.equal(replacement.attempts, 2);
 
   const replacementProgress = await readImageRevisionProgress(paths);
   const replacementEntry = Object.entries(replacementProgress.items)
-    .find(([, current]) => current.workerReceiptNonce === replacement.claimId);
+    .find(([, current]) => current.workerReceiptNonce === replacement.claimFence.nonce);
   assert.ok(replacementEntry);
   const [replacementImageId, replacementState] = replacementEntry;
   const codexRoot = path.join(root, 'late-codex-home');
@@ -531,11 +700,11 @@ test('server recovery revokes unstaged claims and atomically adopts a fully stag
   await assert.rejects(
     completePooledImageRevisionWorker({
       root,
-      executionId: `execution-${'b'.repeat(32)}`,
+      executionId: replacementExecutionId,
       batchId,
       slot: 1,
       concurrency: 1,
-      claimId: replacement.claimId,
+      claimFence: replacement.claimFence,
       generatedPath,
       generatedImageRoot: path.join(codexRoot, 'generated_images'),
       sessionRoots: [sessionRoot],

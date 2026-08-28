@@ -10,12 +10,16 @@ import {
 import {
   IMAGEGEN_PROMPT_EVIDENCE_VERSION,
   collectImagegenPromptEvidence,
+  readImagegenPromptEvidence,
   writeImagegenPromptEvidence,
 } from "../imagegen-prompt-evidence.mjs";
+import {
+  ClaimFenceContractError,
+  assertClaimFenceV1,
+  normalizeClaimFenceV1,
+} from "../imagegen-claim-contract.mjs";
 import { makeImagegenExecScript } from "../imagegen-exec-script.mjs";
 import {
-  imagegenPoolAdmission,
-  reconcileImagegenPoolState,
   recordImagegenPoolFailure,
 } from "../imagegen-pool-state.mjs";
 import { readImagegenPoolConfig } from "../imagegen-pool-config.mjs";
@@ -32,7 +36,7 @@ import {
   assertProgressMatchesQueueItem,
   readImageRevisionProgress,
 } from "./progress-contracts.mjs";
-import { createWorkerReceiptNonce } from "./receipt-contracts.mjs";
+import { WORKER_RECEIPT_NONCE_PATTERN } from "./receipt-contracts.mjs";
 import {
   getImageRevisionPaths,
   resolveRevisionOutputPath,
@@ -90,10 +94,77 @@ const activeCountForLane = (queue, progress, lane) => {
   )).length;
 };
 
-export {
-  recoverPooledImageRevisionBatch,
-  recoverPooledImageRevisionClaim,
-} from "./pooled-recovery.mjs";
+export { recoverPooledImageRevisionBatch } from "./pooled-recovery.mjs";
+
+const failFenceScope = (message, details = {}) => {
+  throw new ClaimFenceContractError("CLAIM_FENCE_SCOPE_MISMATCH", message, { details });
+};
+
+const globalSchedulerRequired = () => {
+  const error = new Error("Gallery ImageGen claim 必须由账号级全局 scheduler 授权");
+  error.code = "GLOBAL_SCHEDULER_REQUIRED";
+  error.deterministicPreAdmission = true;
+  error.outcomeUnknown = false;
+  throw error;
+};
+
+// Claim authority is an object identity issued by this module, never a
+// caller-controlled boolean.  The closure-bound methods below also fix
+// account-owned settlement semantics so project-local AIMD cannot be toggled
+// back on through a forged options object.
+const coordinatorCapabilities = new WeakSet();
+
+const requireCoordinatorCapability = (capability) => {
+  if (!capability || !coordinatorCapabilities.has(capability)) {
+    globalSchedulerRequired();
+  }
+};
+
+const canonicalLane = (lane) => lane === "derivation"
+  ? "gallery-derivation"
+  : "gallery-revision";
+
+const normalizeRequiredClaimFence = (options, expectedLane = null) => {
+  const fence = normalizeClaimFenceV1(options?.claimFence);
+  if (expectedLane !== null && fence.lane !== expectedLane) {
+    failFenceScope("Claim fence lane 与图库 pooled-worker lane 不一致", {
+      expectedLane,
+      observedLane: fence.lane,
+    });
+  }
+  if (fence.executionId !== options.executionId || fence.slot !== options.slot) {
+    failFenceScope("Claim fence 与图库 pooled-worker execution/slot 不一致", {
+      expectedExecutionId: options.executionId,
+      expectedSlot: options.slot,
+      observedExecutionId: fence.executionId,
+      observedSlot: fence.slot,
+    });
+  }
+  if (!WORKER_RECEIPT_NONCE_PATTERN.test(fence.nonce)) {
+    throw new ClaimFenceContractError(
+      "CLAIM_FENCE_INVALID",
+      "ClaimFenceV1.nonce 必须是可用于本地 worker receipt 的 UUID v4",
+      { details: { field: "nonce" } },
+    );
+  }
+  if (Object.hasOwn(options, "claimId") && options.claimId !== fence.claimId) {
+    failFenceScope("claimId 兼容参数与 ClaimFenceV1.claimId 不一致", {
+      expectedClaimId: fence.claimId,
+      observedClaimId: options.claimId,
+    });
+  }
+  return fence;
+};
+
+const assertStoredClaimFence = (expectedFence, state) => assertClaimFenceV1({
+  expected: expectedFence,
+  observed: state?.workerClaimFence,
+});
+
+const claimResultIdentity = (state) => {
+  const claimFence = normalizeClaimFenceV1(state?.workerClaimFence);
+  return Object.freeze({ claimId: claimFence.claimId, claimFence });
+};
 
 const verifySupplementaryReferences = async (paths, item) => {
   if (item.operation !== "prompt_redraw") return;
@@ -111,7 +182,8 @@ const workerResult = ({ paths, item, state }) => {
   const referencedImagePaths = full.referenced_image_paths;
   return {
     done: false,
-    claimId: state.workerReceiptNonce,
+    ...claimResultIdentity(state),
+    queueItemKey: item.imageId,
     assetName: item.assetName,
     attempts: state.attempts,
     operation: item.operation,
@@ -122,6 +194,10 @@ const workerResult = ({ paths, item, state }) => {
         prompt: item.effectivePrompt,
         referencedImagePaths,
       }),
+    },
+    inputs: {
+      sourceImage: full.sourceImage ?? null,
+      referencedImagePaths: [...referencedImagePaths],
     },
   };
 };
@@ -141,7 +217,7 @@ const selectedItem = ({ queue, progress, batchId }) => {
   return null;
 };
 
-const makeGeneratingState = ({ item, prior, sourceSnapshot, nonce, executionId, slot }) => {
+const makeGeneratingState = ({ item, prior, sourceSnapshot, claimFence }) => {
   const now = new Date().toISOString();
   return {
     status: "generating",
@@ -155,9 +231,11 @@ const makeGeneratingState = ({ item, prior, sourceSnapshot, nonce, executionId, 
     error: "",
     claimedAt: now,
     updatedAt: now,
-    workerReceiptNonce: nonce,
-    workerExecutionId: executionId,
-    workerSlot: slot,
+    workerReceiptNonce: claimFence.nonce,
+    workerClaimId: claimFence.claimId,
+    workerClaimFence: claimFence,
+    workerExecutionId: claimFence.executionId,
+    workerSlot: claimFence.slot,
     promptEvidenceVersion: IMAGEGEN_PROMPT_EVIDENCE_VERSION,
     completionPhase: "claimed",
     outputBaseline: { exists: false },
@@ -165,13 +243,9 @@ const makeGeneratingState = ({ item, prior, sourceSnapshot, nonce, executionId, 
   };
 };
 
-export const startPooledImageRevisionWorker = async ({
-  root,
-  executionId,
-  batchId,
-  slot,
-  concurrency,
-}) => {
+const claimGloballyScheduledImageRevisionWorker = async (options) => {
+  const { root, executionId, batchId, slot, concurrency } = options;
+  const expectedFence = normalizeRequiredClaimFence(options);
   const paths = getImageRevisionPaths(root);
   return withPoolTransaction({
     paths,
@@ -188,18 +262,20 @@ export const startPooledImageRevisionWorker = async ({
         batchId,
         fallbackConcurrency: concurrency,
       });
+      if (expectedFence.lane !== canonicalLane(lane.lane)) {
+        failFenceScope("Claim fence lane 与图库批次类型不一致", {
+          expectedLane: canonicalLane(lane.lane),
+          observedLane: expectedFence.lane,
+        });
+      }
       const resumed = findSlotClaim(progress, executionId, slot);
       if (resumed) {
         const item = queue.items.find((candidate) => candidate.imageId === resumed.imageId);
         if (!item || item.batchId !== batchId) throw new Error("图库槽位 claim 不属于当前批次");
+        assertStoredClaimFence(expectedFence, resumed.state);
         await verifySupplementaryReferences(paths, item);
         return workerResult({ paths: claimPaths(paths, resumed.state.workerReceiptNonce), item, state: resumed.state });
       }
-      const poolState = await reconcileImagegenPoolState(
-        lane.poolStatePath,
-        lane.configuredConcurrency,
-        lane.poolStateOptions,
-      );
       const activeStates = Object.values(progress.items).filter(isActive);
       const legacyActive = activeStates.some((state) => !cleanText(state.workerExecutionId));
       const observedPipelineLock = await readPipelineLock(paths.pipelineLockPath);
@@ -216,7 +292,9 @@ export const startPooledImageRevisionWorker = async ({
         return { done: true, busy: true, compatibilityClaimActive: true };
       }
       const activeCount = activeCountForLane(queue, progress, lane.lane);
-      const blocked = imagegenPoolAdmission({ state: poolState, slot, activeCount });
+      const blocked = slot > lane.configuredConcurrency || activeCount >= lane.configuredConcurrency
+        ? { done: true, busy: true }
+        : null;
       if (blocked) return blocked;
       const selected = selectedItem({ queue, progress, batchId });
       if (!selected) return { done: true };
@@ -227,24 +305,24 @@ export const startPooledImageRevisionWorker = async ({
       await verifySupplementaryReferences(paths, item);
       await ensureRevisionOutputParent(paths, output);
       await assertRevisionOutputAbsent(paths, output);
-      const nonce = createWorkerReceiptNonce();
       const state = makeGeneratingState({
         item,
         prior,
         sourceSnapshot,
-        nonce,
-        executionId,
-        slot,
+        claimFence: expectedFence,
       });
       progress.items[item.imageId] = state;
       await writeJsonAtomic(paths.progressPath, {
         ...progress,
         updatedAt: new Date().toISOString(),
       });
-      return workerResult({ paths: claimPaths(paths, nonce), item, state });
+      return workerResult({ paths: claimPaths(paths, expectedFence.nonce), item, state });
     },
   });
 };
+
+/** Public/legacy start is a permanent fail-closed compatibility entry. */
+export const startPooledImageRevisionWorker = async () => globalSchedulerRequired();
 
 export const getPooledImageRevisionWorkerStatus = async ({ root, batchId }) => {
   const paths = getImageRevisionPaths(root);
@@ -259,19 +337,128 @@ export const getPooledImageRevisionWorkerStatus = async ({ root, batchId }) => {
   return selectedItem({ queue, progress, batchId }) ? { done: false } : { done: true };
 };
 
-const requireExactSettlementClaim = (options) => {
-  if (!options || typeof options !== "object" || Array.isArray(options)
-    || typeof options.claimId !== "string" || !options.claimId
-    || options.claimId.trim() !== options.claimId
-    || /[\u0000-\u001f\u007f]/u.test(options.claimId)) {
-    throw new TypeError("图库 pooled-worker 结算必须携带精确且非空的 claimId");
+const findCompletedRevisionClaim = ({ progress, expectedFence }) => {
+  const matches = Object.entries(progress.items)
+    .filter(([, state]) => (
+      state?.status === "completed"
+      && state.workerClaimFence?.claimId === expectedFence.claimId
+    ));
+  for (const [, state] of matches) assertStoredClaimFence(expectedFence, state);
+  if (matches.length > 1) {
+    throw new Error("图库存在多个相同 ClaimFenceV1 的已完成结果");
   }
-  return options;
+  return matches[0] ?? null;
 };
 
-const persistGeneratedPath = async ({
-  root, executionId, slot, claimId: expectedClaimId, generatedPath,
-}) => {
+/**
+ * Recover exactly one caller-authorized gallery claim.
+ *
+ * The expected fence is normalized before entering the transaction and is
+ * compared with the independently persisted fence before any result is
+ * adopted. No identity is inferred from the active progress record.
+ */
+const recoverPooledImageRevisionClaimInternal = async (
+  options,
+  { recordPoolFeedback = true } = {},
+) => {
+  const normalized = requireExactSettlementClaim(options);
+  const {
+    root, executionId, batchId, slot, concurrency, claimFence: expectedFence,
+  } = normalized;
+  const paths = getImageRevisionPaths(root);
+  return withPoolTransaction({
+    paths,
+    executionId,
+    slot,
+    operation: async () => {
+      const [queue, progress] = await Promise.all([
+        readImageRevisionQueue(paths),
+        readImageRevisionProgress(paths),
+      ]);
+      const claim = findSlotClaim(progress, executionId, slot);
+      if (!claim || claim.state?.workerClaimFence?.claimId !== expectedFence.claimId) {
+        const prior = findCompletedRevisionClaim({ progress, expectedFence });
+        if (!prior) {
+          if (claim) assertStoredClaimFence(expectedFence, claim.state);
+          throw new Error(`图库槽位 ${slot} 没有可恢复的精确 claim`);
+        }
+        const item = queue.items.find((candidate) => candidate.imageId === prior[0]);
+        if (!item || item.batchId !== batchId) throw new Error("已完成图库 claim 不属于当前批次");
+        const selectedLane = await laneRuntime({
+          paths,
+          queue,
+          batchId: item.batchId,
+          fallbackConcurrency: concurrency,
+        });
+        normalizeRequiredClaimFence(normalized, canonicalLane(selectedLane.lane));
+        return {
+          recovered: { ...claimResultIdentity(prior[1]), assetName: item.assetName },
+          state: { ...prior[1] },
+        };
+      }
+
+      assertStoredClaimFence(expectedFence, claim.state);
+      const item = queue.items.find((candidate) => candidate.imageId === claim.imageId);
+      if (!item || item.batchId !== batchId) throw new Error("图库恢复 claim 不属于当前批次");
+      const selectedLane = await laneRuntime({
+        paths,
+        queue,
+        batchId: item.batchId,
+        fallbackConcurrency: concurrency,
+      });
+      normalizeRequiredClaimFence(normalized, canonicalLane(selectedLane.lane));
+      const artifacts = claimPaths(paths, claim.state.workerReceiptNonce);
+      const stagedPath = path.join(artifacts.claimRoot, "generated-output.png");
+      const [stagedSnapshot, evidence] = await Promise.all([
+        readValidatedPngInfo(stagedPath),
+        readImagegenPromptEvidence(artifacts.promptEvidencePath, { allowMissing: true }),
+      ]);
+      if (!stagedSnapshot || !evidence) {
+        return { recovered: null, state: { ...claim.state } };
+      }
+      await commitPooledRevisionArtifacts({
+        paths,
+        item,
+        state: claim.state,
+        progress,
+        staged: { path: stagedPath, snapshot: stagedSnapshot },
+        evidence,
+        configuredConcurrency: selectedLane.configuredConcurrency,
+        poolStatePath: selectedLane.poolStatePath,
+        poolStateOptions: selectedLane.poolStateOptions,
+        recordPoolFeedback,
+      });
+      progress.items[item.imageId] = {
+        ...progress.items[item.imageId],
+        workerClaimId: expectedFence.claimId,
+        workerClaimFence: expectedFence,
+      };
+      await writeJsonAtomic(paths.progressPath, {
+        ...progress,
+        updatedAt: progress.items[item.imageId].updatedAt,
+      });
+      return {
+        recovered: { ...claimResultIdentity(claim.state), assetName: item.assetName },
+        state: { ...claim.state },
+      };
+    },
+  });
+};
+
+export const recoverPooledImageRevisionClaim = async (options) => (
+  recoverPooledImageRevisionClaimInternal(options)
+);
+
+const requireExactSettlementClaim = (options) => {
+  if (!options || typeof options !== "object" || Array.isArray(options)) {
+    throw new TypeError("图库 pooled-worker 结算必须携带完整 ClaimFenceV1");
+  }
+  return { ...options, claimFence: normalizeRequiredClaimFence(options) };
+};
+
+const persistGeneratedPath = async (options) => {
+  const { root, executionId, slot, generatedPath } = options;
+  const expectedFence = normalizeRequiredClaimFence(options);
   const paths = getImageRevisionPaths(root);
   return withPoolTransaction({
     paths,
@@ -286,9 +473,14 @@ const persistGeneratedPath = async ({
       if (!claim) throw new Error(`图库槽位 ${slot} 没有可完成的 claim`);
       const item = queue.items.find((candidate) => candidate.imageId === claim.imageId);
       if (!item) throw new Error("图库 claim 不属于当前队列");
-      if (claim.state.workerReceiptNonce !== expectedClaimId) {
-        throw new Error("图库完成回写 claim 已变化，拒绝采用迟到的 ImageGen 结果");
-      }
+      const selectedLane = await laneRuntime({
+        paths,
+        queue,
+        batchId: item.batchId,
+        fallbackConcurrency: options.concurrency,
+      });
+      normalizeRequiredClaimFence(options, canonicalLane(selectedLane.lane));
+      assertStoredClaimFence(expectedFence, claim.state);
       if (claim.state.generatedImagePath
         && path.resolve(claim.state.generatedImagePath) !== generatedPath) {
         throw new Error("当前图库 claim 已绑定另一份 ImageGen 输出");
@@ -305,13 +497,16 @@ const persistGeneratedPath = async ({
   });
 };
 
-export const completePooledImageRevisionWorker = async (options) => {
+const completePooledImageRevisionWorkerInternal = async (
+  options,
+  { recordPoolFeedback = true } = {},
+) => {
   const {
     root,
     executionId,
     slot,
     concurrency,
-    claimId: expectedClaimId,
+    claimFence: expectedFence,
     generatedPath,
     generatedImageRoot,
     sessionRoots,
@@ -321,7 +516,8 @@ export const completePooledImageRevisionWorker = async (options) => {
     root,
     executionId,
     slot,
-    claimId: expectedClaimId,
+    concurrency,
+    claimFence: expectedFence,
     generatedPath,
   });
   const queue = await readImageRevisionQueue(journal.paths);
@@ -364,12 +560,11 @@ export const completePooledImageRevisionWorker = async (options) => {
       operation: async () => {
         const progress = await readImageRevisionProgress(journal.paths);
         const current = findSlotClaim(progress, executionId, slot);
-        if (!current
-          || current.imageId !== journal.item.imageId
-          || journal.state.workerReceiptNonce !== expectedClaimId
-          || current.state.workerReceiptNonce !== expectedClaimId) {
+        if (!current || current.imageId !== journal.item.imageId) {
           throw new Error("图库完成提交时槽位 claim 已变化");
         }
+        assertStoredClaimFence(expectedFence, journal.state);
+        assertStoredClaimFence(expectedFence, current.state);
         await commitPooledRevisionArtifacts({
           paths: journal.paths,
           item: journal.item,
@@ -380,6 +575,16 @@ export const completePooledImageRevisionWorker = async (options) => {
           configuredConcurrency: lane.configuredConcurrency,
           poolStatePath: lane.poolStatePath,
           poolStateOptions: lane.poolStateOptions,
+          recordPoolFeedback,
+        });
+        progress.items[journal.item.imageId] = {
+          ...progress.items[journal.item.imageId],
+          workerClaimId: expectedFence.claimId,
+          workerClaimFence: expectedFence,
+        };
+        await writeJsonAtomic(journal.paths.progressPath, {
+          ...progress,
+          updatedAt: progress.items[journal.item.imageId].updatedAt,
         });
       },
     });
@@ -395,16 +600,23 @@ export const completePooledImageRevisionWorker = async (options) => {
     }).catch(() => undefined);
     throw error;
   }
-  return { claimId: journal.state.workerReceiptNonce, assetName: journal.item.assetName };
+  return { ...claimResultIdentity(journal.state), assetName: journal.item.assetName };
 };
 
-export const failPooledImageRevisionWorker = async (options) => {
+export const completePooledImageRevisionWorker = async (options) => (
+  completePooledImageRevisionWorkerInternal(options)
+);
+
+const failPooledImageRevisionWorkerInternal = async (
+  options,
+  { recordPoolFeedback = true } = {},
+) => {
   const {
     root,
     executionId,
     slot,
     concurrency,
-    claimId: expectedClaimId,
+    claimFence: expectedFence,
     errorCode,
   } = requireExactSettlementClaim(options);
   const paths = getImageRevisionPaths(root);
@@ -419,9 +631,7 @@ export const failPooledImageRevisionWorker = async (options) => {
       ]);
       const claim = findSlotClaim(progress, executionId, slot);
       if (!claim) throw new Error(`图库槽位 ${slot} 没有可失败的 claim`);
-      if (claim.state.workerReceiptNonce !== expectedClaimId) {
-        throw new Error("图库失败提交 claim 已变化，拒绝修改新的 claim");
-      }
+      assertStoredClaimFence(expectedFence, claim.state);
       const item = queue.items.find((candidate) => candidate.imageId === claim.imageId);
       if (!item) throw new Error("图库失败 claim 不属于当前队列");
       const selectedLane = await laneRuntime({
@@ -430,6 +640,7 @@ export const failPooledImageRevisionWorker = async (options) => {
         batchId: item.batchId,
         fallbackConcurrency: concurrency,
       });
+      normalizeRequiredClaimFence(options, canonicalLane(selectedLane.lane));
       const terminal = claim.state.attempts >= MAX_IMAGE_REVISION_ATTEMPTS;
       const now = new Date().toISOString();
       progress.items[item.imageId] = {
@@ -447,16 +658,59 @@ export const failPooledImageRevisionWorker = async (options) => {
         terminal,
         finalizationToken: claim.state.workerReceiptNonce,
         workerReceiptNonce: claim.state.workerReceiptNonce,
+        workerClaimId: expectedFence.claimId,
+        workerClaimFence: expectedFence,
+        workerExecutionId: expectedFence.executionId,
+        workerSlot: expectedFence.slot,
         promptEvidenceVersion: IMAGEGEN_PROMPT_EVIDENCE_VERSION,
       };
       await writeJsonAtomic(paths.progressPath, { ...progress, updatedAt: now });
-      await recordImagegenPoolFailure(
-        selectedLane.poolStatePath,
-        selectedLane.configuredConcurrency,
-        errorCode,
-        selectedLane.poolStateOptions,
-      );
-      return { claimId: claim.state.workerReceiptNonce, assetName: item.assetName };
+      if (recordPoolFeedback) {
+        await recordImagegenPoolFailure(
+          selectedLane.poolStatePath,
+          selectedLane.configuredConcurrency,
+          errorCode,
+          selectedLane.poolStateOptions,
+        );
+      }
+      return { ...claimResultIdentity(claim.state), assetName: item.assetName };
     },
   });
+};
+
+export const failPooledImageRevisionWorker = async (options) => (
+  failPooledImageRevisionWorkerInternal(options)
+);
+
+/**
+ * Issue the frozen production coordinator capability for Gallery ImageGen.
+ * A structurally identical object cannot pass the module-private brand check.
+ */
+export const createPooledImageRevisionCoordinatorCapability = () => {
+  const capability = Object.freeze({
+    async claimNext(options) {
+      requireCoordinatorCapability(this);
+      return claimGloballyScheduledImageRevisionWorker(options);
+    },
+    async recover(options) {
+      requireCoordinatorCapability(this);
+      return recoverPooledImageRevisionClaimInternal(options, {
+        recordPoolFeedback: false,
+      });
+    },
+    async settleCompleted(options) {
+      requireCoordinatorCapability(this);
+      return completePooledImageRevisionWorkerInternal(options, {
+        recordPoolFeedback: false,
+      });
+    },
+    async settleFailed(options) {
+      requireCoordinatorCapability(this);
+      return failPooledImageRevisionWorkerInternal(options, {
+        recordPoolFeedback: false,
+      });
+    },
+  });
+  coordinatorCapabilities.add(capability);
+  return capability;
 };
