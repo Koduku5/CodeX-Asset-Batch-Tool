@@ -259,10 +259,13 @@ test('manager shares concurrent start, spawns direct stdio App Server and publis
   );
   assert.equal(accountAdmission.initialized, true);
   assert.deepEqual(Object.keys(accountAdmission.identity), [
-    'runtimeGeneration', 'accountIdentityHash'
+    'runtimeGeneration', 'accountIdentityHash', 'cliVersion', 'cliSha256', 'codexHome'
   ]);
   assert.equal(accountAdmission.identity.runtimeGeneration, 'a'.repeat(32));
   assert.match(accountAdmission.identity.accountIdentityHash, /^[0-9a-f]{64}$/u);
+  assert.equal(accountAdmission.identity.codexHome, HOME);
+  assert.equal(accountAdmission.identity.cliVersion, runtime.version);
+  assert.equal(accountAdmission.identity.cliSha256, runtime.sha256);
   assert.equal(JSON.stringify(accountAdmission.identity).includes('private@example.com'), false);
   assert.equal(harness.spawns.length, 1);
   assert.deepEqual(harness.spawns[0].args, ['app-server', '--listen', 'stdio://']);

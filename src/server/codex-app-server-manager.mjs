@@ -526,7 +526,13 @@ export const createCodexAppServerManager = ({
       }
       return operation(client, Object.freeze({
         runtimeGeneration: status.runtimeGeneration,
-        accountIdentityHash
+        accountIdentityHash,
+        cliVersion: status.cli.version,
+        cliSha256: status.cli.sha256,
+        // Capacity admission and generated-image verification must use the
+        // exact CODEX_HOME bound to this same live App Server session. Reading
+        // it through a second status call would leave a runtime-switch race.
+        codexHome: status.codexHome
       }));
     });
   };
