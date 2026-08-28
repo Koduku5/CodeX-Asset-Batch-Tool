@@ -108,6 +108,7 @@ export const createGenerationImagegenLanePort = (options = {}) => {
     builtinGenerationSupervisor,
     resolveProjectRecord,
     releaseProjectExecution,
+    renewProjectExecution,
     testOnlyWorkerAdapter,
     resolveProjectStateRoot = generationStateRoot
   } = options;
@@ -118,9 +119,10 @@ export const createGenerationImagegenLanePort = (options = {}) => {
   );
   const resolveProject = requireProjectResolver(resolveProjectRecord);
   if (typeof resolveProjectStateRoot !== 'function'
-    || typeof releaseProjectExecution !== 'function') {
+    || typeof releaseProjectExecution !== 'function'
+    || typeof renewProjectExecution !== 'function') {
     throw new TypeError(
-      'generation state-root resolver and project-execution release must be functions'
+      'generation state-root resolver and project-execution lease operations must be functions'
     );
   }
   const worker = requireWorkerAdapter(
@@ -138,22 +140,40 @@ export const createGenerationImagegenLanePort = (options = {}) => {
       ))
     ),
     beginExecution: async (action) => {
-      const [execution, project] = await Promise.all([
-        supervisor.prepareManagedDispatch(action),
-        projectRecord(resolveProject, action.projectId)
-      ]);
-      if (execution.projectRoot !== project.rootPath
-        || execution.projectRootIdentity !== project.identity) {
-        throw new Error('generation execution crossed the resolved project-root fence');
+      // Resolve every fallible read-only dependency before acquiring the
+      // project execution lease. Once acquired, any remaining identity error
+      // must release that exact lease instead of leaking account admission.
+      const project = await projectRecord(resolveProject, action.projectId);
+      const projectStateRoot = await resolveProjectStateRoot(project.rootPath);
+      const execution = await supervisor.prepareManagedDispatch(action);
+      try {
+        if (execution.projectRoot !== project.rootPath
+          || execution.projectRootIdentity !== project.identity) {
+          throw new Error('generation execution crossed the resolved project-root fence');
+        }
+        return Object.freeze({
+          ...execution,
+          lane: 'generation',
+          projectStateRoot,
+          // Account capacity is authoritative; project configuration remains a
+          // per-execution preference but may never create more than four slots.
+          workerCount: Math.max(1, Math.min(4, execution.workerCount))
+        });
+      } catch (error) {
+        const lease = execution?.executionLease;
+        if (lease) {
+          try {
+            const released = await releaseProjectExecution(lease);
+            if (released !== true && released !== false) throw new Error(
+              'generation execution lease changed before preparation rollback'
+            );
+          } catch (releaseError) {
+            error.protectedRecovery = true;
+            error.executionReleaseError = releaseError;
+          }
+        }
+        throw error;
       }
-      return Object.freeze({
-        ...execution,
-        lane: 'generation',
-        projectStateRoot: await resolveProjectStateRoot(project.rootPath),
-        // Account capacity is authoritative; project configuration remains a
-        // per-execution preference but may never create more than four slots.
-        workerCount: Math.max(1, Math.min(4, execution.workerCount))
-      });
     },
     claimNext: async ({ execution, slot, claimFence }) => requireQueueItemKey(
       await worker.claimNext({
@@ -187,6 +207,21 @@ export const createGenerationImagegenLanePort = (options = {}) => {
       claimFence: exactLaneFence({ execution, slot, claimFence, lane: 'generation' }),
       errorCode: safeErrorCode(errorCode)
     }),
+    renewExecution: async ({ execution }) => {
+      const lease = execution?.executionLease;
+      if (!lease || lease.projectId !== execution.projectId
+        || lease.executionId !== execution.executionId
+        || lease.owner !== 'builtin-imagegen') {
+        throw new Error('generation execution lease is missing or crossed its identity fence');
+      }
+      const renewed = await renewProjectExecution(lease);
+      if (!renewed || renewed.projectId !== execution.projectId
+        || renewed.executionId !== execution.executionId
+        || renewed.owner !== 'builtin-imagegen') {
+        throw new Error('generation execution lease renewal crossed its identity fence');
+      }
+      return Object.freeze({ ...execution, executionLease: renewed });
+    },
     finishExecution: async ({ execution }) => {
       const lease = execution?.executionLease;
       if (!lease || lease.projectId !== execution.projectId
@@ -194,11 +229,43 @@ export const createGenerationImagegenLanePort = (options = {}) => {
         || lease.owner !== 'builtin-imagegen') {
         throw new Error('generation execution lease is missing or crossed its identity fence');
       }
-      const released = await releaseProjectExecution(lease);
-      if (released !== true) {
-        throw new Error('generation execution lease changed before exact release');
+      let exactLease;
+      try {
+        exactLease = await renewProjectExecution(lease);
+      } catch (renewalError) {
+        // A lock rotation may have committed its new token before cleanup of
+        // the mutation guard reports failure. If it did not rotate (or the
+        // prior release already removed the lock), exact release of the last
+        // known token is either successful or idempotently absent. A replaced
+        // identity still throws and remains protected for recovery.
+        try {
+          const fallbackReleased = await releaseProjectExecution(lease);
+          if (fallbackReleased === true || fallbackReleased === false) {
+            return Object.freeze({
+              released: true,
+              alreadyReleased: fallbackReleased === false,
+              executionId: execution.executionId
+            });
+          }
+        } catch (releaseError) {
+          renewalError.releaseError = releaseError;
+        }
+        throw renewalError;
       }
-      return Object.freeze({ released: true, executionId: execution.executionId });
+      if (!exactLease || exactLease.projectId !== execution.projectId
+        || exactLease.executionId !== execution.executionId
+        || exactLease.owner !== 'builtin-imagegen') {
+        throw new Error('generation final lease reconciliation crossed its identity fence');
+      }
+      const released = await releaseProjectExecution(exactLease);
+      if (released !== true && released !== false) {
+        throw new Error('generation execution lease release returned an invalid result');
+      }
+      return Object.freeze({
+        released: true,
+        alreadyReleased: released === false,
+        executionId: execution.executionId
+      });
     }
   });
 };

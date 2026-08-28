@@ -310,6 +310,22 @@ export function createProjectExecutionCoordinator({
     label: '等待内置 ImageGen 接管'
   });
 
+  const renewBuiltinImagegen = async (context) => {
+    if (!context || context.owner !== 'builtin-imagegen') {
+      throw new TypeError('builtin ImageGen execution context is required');
+    }
+    const renewedAt = now();
+    if (!(renewedAt instanceof Date) || !Number.isFinite(renewedAt.getTime())) {
+      throw new TypeError('now must return a valid Date');
+    }
+    return renew(context, {
+      state: 'running',
+      phase: 'generation',
+      label: '内置 ImageGen 批量出图',
+      expiresAt: new Date(renewedAt.getTime() + builtinLeaseMs).toISOString()
+    });
+  };
+
   const isProjectBusy = async (projectId) => {
     const { projectRoot, cacheDir } = await cacheForProject(
       projectId,
@@ -540,7 +556,7 @@ export function createProjectExecutionCoordinator({
   };
 
   return Object.freeze({
-    acquirePipelineTask, beginBuiltinImagegen, isProjectBusy,
+    acquirePipelineTask, beginBuiltinImagegen, renewBuiltinImagegen, isProjectBusy,
     canDispatchGalleryImagegen, withGalleryImagegenAdmission, withGalleryMutationAdmission,
     canDispatchGalleryDerivation, withGalleryDerivationAdmission,
     release, renew,

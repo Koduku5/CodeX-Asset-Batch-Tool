@@ -125,6 +125,11 @@ test('generation lane port consumes only the sidecar action channel and forwards
       calls.push(['release', lease]);
       return true;
     },
+    renewProjectExecution: async (lease) => {
+      const renewed = { ...lease, token: 'lease-token-renewed' };
+      calls.push(['renew', lease, renewed]);
+      return renewed;
+    },
     resolveProjectStateRoot: async () => path.join(root, 'state-generation'),
     testOnlyWorkerAdapter: {
       claimNext: async (input) => {
@@ -180,10 +185,166 @@ test('generation lane port consumes only the sidecar action channel and forwards
     sessionRoots: [path.join(root, 'sessions')]
   });
   await port.settleFailed({ execution, slot: 1, claimFence, errorCode: 'provider-rate-limit' });
-  await port.finishExecution({ execution });
+  const renewedExecution = await port.renewExecution({ execution });
+  await port.finishExecution({ execution: renewedExecution });
   assert.deepEqual(calls.find(([kind]) => kind === 'complete')[1].claimFence, claimFence);
   assert.equal(calls.find(([kind]) => kind === 'fail')[1].errorCode, 'PROVIDER_RATE_LIMIT');
-  assert.equal(calls.find(([kind]) => kind === 'release')[1], execution.executionLease);
+  assert.equal(calls.find(([kind]) => kind === 'renew')[1], execution.executionLease);
+  assert.deepEqual(calls.find(([kind]) => kind === 'release')[1], renewedExecution.executionLease);
+});
+
+test('generation lane preparation resolves idempotent and uncertain rollback outcomes', async (context) => {
+  const executionId = 'execution-0123456789abcdef0123456789abcdef';
+  const lease = {
+    projectId: 'project-a',
+    executionId,
+    owner: 'builtin-imagegen',
+    token: 'lease-token-conflict'
+  };
+  for (const rollback of [
+    { name: 'released', result: true },
+    { name: 'already absent', result: false },
+    { name: 'outcome unknown', error: new Error('release cleanup failed') }
+  ]) {
+    await context.test(rollback.name, async () => {
+      const released = [];
+      const port = createGenerationImagegenLanePort({
+        builtinGenerationSupervisor: {
+          listPendingActions: async () => [],
+          prepareManagedDispatch: async () => ({
+            lane: 'generation',
+            projectId: 'project-a',
+            projectRoot: 'D:\\projects\\project-a',
+            projectRootIdentity: 'stale-root-identity',
+            executionId,
+            executionLease: lease,
+            workerCount: 1
+          })
+        },
+        resolveProjectRecord: async () => ({
+          rootPath: 'D:\\projects\\project-a',
+          identity: 'current-root-identity',
+          metadata: { projectId: 'project-a' }
+        }),
+        resolveProjectStateRoot: async () => 'D:\\projects\\project-a\\state',
+        releaseProjectExecution: async (observed) => {
+          released.push(observed);
+          if (rollback.error) throw rollback.error;
+          return rollback.result;
+        },
+        renewProjectExecution: async () => { throw new Error('must not renew'); },
+        testOnlyWorkerAdapter: {
+          claimNext: async () => { throw new Error('must not claim'); },
+          settleCompleted: async () => { throw new Error('must not complete'); },
+          settleFailed: async () => { throw new Error('must not fail'); }
+        }
+      });
+
+      let observed;
+      await assert.rejects(
+        port.beginExecution({ projectId: 'project-a', runId: 'run-a' }),
+        (error) => {
+          observed = error;
+          return /crossed the resolved project-root fence/u.test(error.message);
+        }
+      );
+      assert.deepEqual(released, [lease]);
+      assert.equal(Boolean(observed.protectedRecovery), Boolean(rollback.error));
+      assert.equal(observed.executionReleaseError, rollback.error);
+    });
+  }
+});
+
+test('generation finalization reconciles committed renewals and releases with unknown outcomes', async (context) => {
+  const executionId = 'execution-abcdefabcdefabcdefabcdefabcdefab';
+  const initialLease = {
+    projectId: 'project-a',
+    executionId,
+    owner: 'builtin-imagegen',
+    token: 'lease-token-initial'
+  };
+  const execution = {
+    lane: 'generation',
+    projectId: 'project-a',
+    projectRoot: 'D:\\projects\\project-a',
+    projectRootIdentity: 'root-identity-a',
+    projectStateRoot: 'D:\\projects\\project-a\\state',
+    executionId,
+    executionLease: initialLease,
+    workerCount: 1
+  };
+  const createPort = ({ renewProjectExecution, releaseProjectExecution }) => (
+    createGenerationImagegenLanePort({
+      builtinGenerationSupervisor: {
+        listPendingActions: async () => [],
+        prepareManagedDispatch: async () => { throw new Error('must not begin'); }
+      },
+      resolveProjectRecord: async () => { throw new Error('must not resolve'); },
+      resolveProjectStateRoot: async () => { throw new Error('must not resolve state root'); },
+      renewProjectExecution,
+      releaseProjectExecution,
+      testOnlyWorkerAdapter: {
+        claimNext: async () => { throw new Error('must not claim'); },
+        settleCompleted: async () => { throw new Error('must not complete'); },
+        settleFailed: async () => { throw new Error('must not fail'); }
+      }
+    })
+  );
+
+  await context.test('renewal committed before cleanup failure', async () => {
+    let persisted = initialLease;
+    let renewals = 0;
+    const port = createPort({
+      renewProjectExecution: async () => {
+        renewals += 1;
+        persisted = { ...persisted, token: `lease-token-renewed-${renewals}` };
+        if (renewals === 1) throw new Error('renewal cleanup failed');
+        return persisted;
+      },
+      releaseProjectExecution: async (observed) => {
+        if (observed.token !== persisted?.token) throw new Error('lease belongs to a newer token');
+        persisted = null;
+        return true;
+      }
+    });
+
+    await assert.rejects(
+      port.finishExecution({ execution }),
+      (error) => /renewal cleanup failed/u.test(error.message)
+        && /newer token/u.test(error.releaseError?.message ?? '')
+    );
+    const result = await port.finishExecution({ execution });
+    assert.equal(result.released, true);
+    assert.equal(result.alreadyReleased, false);
+    assert.equal(persisted, null);
+    assert.equal(renewals, 2);
+  });
+
+  await context.test('release committed before cleanup failure', async () => {
+    let persisted = initialLease;
+    let releaseAttempts = 0;
+    const port = createPort({
+      renewProjectExecution: async () => {
+        if (!persisted) throw new Error('execution lease is absent');
+        persisted = { ...persisted, token: 'lease-token-final' };
+        return persisted;
+      },
+      releaseProjectExecution: async (observed) => {
+        releaseAttempts += 1;
+        if (!persisted) return false;
+        if (observed.token !== persisted.token) throw new Error('lease token mismatch');
+        persisted = null;
+        throw new Error('release cleanup failed');
+      }
+    });
+
+    await assert.rejects(port.finishExecution({ execution }), /release cleanup failed/u);
+    const result = await port.finishExecution({ execution });
+    assert.equal(result.released, true);
+    assert.equal(result.alreadyReleased, true);
+    assert.equal(persisted, null);
+    assert.equal(releaseAttempts, 2);
+  });
 });
 
 test('Gallery revision and derivation ports retain distinct canonical lanes over one supervisor', async (context) => {

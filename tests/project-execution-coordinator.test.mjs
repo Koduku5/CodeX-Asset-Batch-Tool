@@ -55,6 +55,34 @@ test('a prepared ImageGen handoff atomically blocks pipeline starts until releas
   assert.equal(await readProjectExecutionLease(cacheDir), null);
 });
 
+test('a long-running builtin ImageGen execution renews and rotates its exact durable lease', async (context) => {
+  let clock = new Date('2026-08-10T01:00:00.000Z');
+  const { cacheDir, coordinator } = await makeFixture(context, {
+    now: () => new Date(clock),
+    builtinLeaseMs: 15 * 60 * 1000
+  });
+  const executionId = `execution-${'d'.repeat(32)}`;
+  const initial = await coordinator.beginBuiltinImagegen({
+    projectId: 'project-a',
+    executionId
+  });
+  assert.equal(initial.startedAt, '2026-08-10T01:00:00.000Z');
+  assert.equal((await readProjectExecutionLease(cacheDir)).expiresAt, '2026-08-10T01:15:00.000Z');
+
+  clock = new Date('2026-08-10T01:10:00.000Z');
+  const renewed = await coordinator.renewBuiltinImagegen(initial);
+  assert.equal(renewed.executionId, executionId);
+  assert.equal(renewed.owner, 'builtin-imagegen');
+  assert.equal(renewed.startedAt, initial.startedAt);
+  assert.notEqual(renewed.token, initial.token);
+  const persisted = await readProjectExecutionLease(cacheDir);
+  assert.equal(persisted.expiresAt, '2026-08-10T01:25:00.000Z');
+  assert.equal(persisted.token, renewed.token);
+  await assert.rejects(coordinator.release(initial), /不属于当前执行会话/u);
+  assert.equal(await coordinator.release(renewed), true);
+  assert.equal(await readProjectExecutionLease(cacheDir), null);
+});
+
 test('both Gallery ImageGen lanes coexist only with the ordinary builtin ImageGen lease', async (context) => {
   const { cacheDir, coordinator } = await makeFixture(context);
   const imagegen = await coordinator.beginBuiltinImagegen({

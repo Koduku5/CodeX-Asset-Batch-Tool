@@ -124,6 +124,9 @@ const makeLanePort = ({
       events.push(`failed:${execution.projectId}:${lane}:${claimFence.claimId}`);
       return { failed: true };
     },
+    ...(lane === 'generation' ? {
+      renewExecution: async ({ execution }) => execution
+    } : {}),
     finishExecution: async ({ execution }) => {
       events.push(`finish:${execution.projectId}:${lane}`);
     }
@@ -444,7 +447,10 @@ test('unsupported thread pinning blocks before execution begin, local claim, or 
     beginExecution: async () => { began += 1; throw new Error('must not begin'); },
     claimNext: async () => { claimed += 1; throw new Error('must not claim'); },
     settleCompleted: async () => {},
-    settleFailed: async () => {}
+    settleFailed: async () => {},
+    ...(lane === 'generation' ? {
+      renewExecution: async ({ execution }) => execution
+    } : {})
   }));
   const coordinator = createImagegenProductionCoordinator({
     applicationStateRoot: root,
@@ -492,7 +498,10 @@ test('a newly discovered CLI version remains bound to the admitted runtime inste
     beginExecution: async () => { began += 1; throw new Error('must not begin'); },
     claimNext: async () => { claimed += 1; throw new Error('must not claim'); },
     settleCompleted: async () => {},
-    settleFailed: async () => {}
+    settleFailed: async () => {},
+    ...(lane === 'generation' ? {
+      renewExecution: async ({ execution }) => execution
+    } : {})
   }));
   const coordinator = createImagegenProductionCoordinator({
     applicationStateRoot: root,
@@ -530,6 +539,154 @@ test('a newly discovered CLI version remains bound to the admitted runtime inste
   await coordinator.shutdown();
 });
 
+test('a long-running generation attempt renews and later releases the latest execution lease', async (context) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'ka-imagegen-production-lease-renew-'));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const events = [];
+  const workspace = await createWorkspace(root, events);
+  const projectRoot = path.join(root, 'projects', 'project-lease-renew');
+  await mkdir(projectRoot, { recursive: true });
+  const generatedRoot = path.join(root, 'generated-images');
+  await mkdir(generatedRoot, { recursive: true });
+  const attemptStarted = Promise.withResolvers();
+  const allowAttemptCompletion = Promise.withResolvers();
+  const renewalStarted = Promise.withResolvers();
+  const allowRenewalCompletion = Promise.withResolvers();
+  const attemptSettled = Promise.withResolvers();
+  let listed = false;
+  let claimCount = 0;
+  let renewalCount = 0;
+  let finishCount = 0;
+  let releasedToken = null;
+  let clock = new Date('2026-08-28T01:00:00.000Z');
+  const generationPort = {
+    lane: 'generation',
+    listPendingExecutions: async () => {
+      if (listed) return [];
+      listed = true;
+      return [{ actionKey: 'lease-renew', projectId: 'project-lease-renew' }];
+    },
+    beginExecution: async () => ({
+      lane: 'generation',
+      projectId: 'project-lease-renew',
+      projectRoot,
+      projectRootIdentity: 'identity:project-lease-renew',
+      projectStateRoot: path.join(projectRoot, 'state', 'generation'),
+      executionId: 'execution-lease-renew',
+      executionLease: {
+        projectId: 'project-lease-renew',
+        executionId: 'execution-lease-renew',
+        owner: 'builtin-imagegen',
+        token: 'lease-token-initial'
+      },
+      workerCount: 1
+    }),
+    claimNext: async ({ claimFence }) => {
+      claimCount += 1;
+      if (claimCount > 1) return { done: true };
+      return {
+        done: false,
+        claimFence,
+        queueItemKey: 'asset:lease-renew',
+        imagegenRequest: {
+          prompt: 'draw a deliberately long-running image',
+          referenced_image_paths: []
+        }
+      };
+    },
+    settleCompleted: async () => {
+      attemptSettled.resolve();
+      return { committed: true };
+    },
+    settleFailed: async () => { throw new Error('must not settle failed'); },
+    renewExecution: async ({ execution }) => {
+      renewalCount += 1;
+      renewalStarted.resolve();
+      await allowRenewalCompletion.promise;
+      return {
+        ...execution,
+        executionLease: {
+          ...execution.executionLease,
+          token: `lease-token-renewed-${renewalCount}`
+        }
+      };
+    },
+    finishExecution: async ({ execution }) => {
+      finishCount += 1;
+      releasedToken = execution.executionLease.token;
+    }
+  };
+  const idlePort = (lane) => ({
+    lane,
+    listPendingExecutions: async () => [],
+    beginExecution: async () => { throw new Error('must not begin'); },
+    claimNext: async () => { throw new Error('must not claim'); },
+    settleCompleted: async () => { throw new Error('must not settle completed'); },
+    settleFailed: async () => { throw new Error('must not settle failed'); }
+  });
+  let identityCounter = 0;
+  const coordinator = createImagegenProductionCoordinator({
+    applicationStateRoot: root,
+    codexAppServerManager: createManager(events),
+    managedCodexWorkspace: workspace,
+    managedCodexThreadStartCoordinator: { kind: 'test-thread-start-coordinator' },
+    lanePorts: [generationPort, idlePort('gallery-revision'), idlePort('gallery-derivation')],
+    runAppServerAttempt: async ({ claimIdentity, onTurnBound, onImageStarted }) => {
+      const threadId = `thread-${claimIdentity.claimId}`;
+      const turnId = `turn-${claimIdentity.claimId}`;
+      const itemId = `item-${claimIdentity.claimId}`;
+      await onTurnBound({ threadId, turnId });
+      await onImageStarted({ threadId, turnId, itemId });
+      attemptStarted.resolve();
+      await allowAttemptCompletion.promise;
+      const savedPath = path.join(generatedRoot, `generated-${claimIdentity.claimId}.png`);
+      return {
+        threadId,
+        turnId,
+        itemId,
+        evidence: { savedPath },
+        receipt: { state: 'image_recorded', savedPath, pngSha256: PNG_SHA },
+        finalize: async () => ({ cleanupComplete: true, cleanupErrors: [] })
+      };
+    },
+    createPinAdapter: () => ({ supported: true, setPinned: async () => {} }),
+    resolveGeneratedImagesRoot: async () => generatedRoot,
+    ...createAuthorities(events),
+    createClaimId: () => `claim-lease-${++identityCounter}`,
+    createNonce: () => `nonce-lease-${identityCounter}`,
+    executionRenewIntervalMs: 100,
+    now: () => new Date(clock),
+    setTimer: () => ({ unref() {} }),
+    clearTimer: () => {}
+  });
+
+  const first = await coordinator.pollOnce();
+  assert.notEqual(first.status, 'blocked', JSON.stringify(first));
+  await attemptStarted.promise;
+  assert.equal(coordinator.inspect().activeGrants, 1);
+  clock = new Date(clock.getTime() + 101);
+  const renewingPoll = coordinator.pollOnce();
+  await renewalStarted.promise;
+  assert.equal(renewalCount, 1);
+  assert.equal(releasedToken, null);
+
+  allowAttemptCompletion.resolve();
+  await attemptSettled.promise;
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(finishCount, 0, 'final release waits behind the in-flight renewal');
+  assert.equal(releasedToken, null);
+
+  allowRenewalCompletion.resolve();
+  const renewed = await renewingPoll;
+  assert.notEqual(renewed.status, 'blocked', JSON.stringify(renewed));
+  await waitFor(() => releasedToken !== null
+    && coordinator.inspect().claims === 0
+    && coordinator.inspect().executions === 0);
+  assert.equal(finishCount, 1);
+  assert.equal(releasedToken, 'lease-token-renewed-1');
+  await coordinator.shutdown();
+});
+
 test('a transient final execution lease release remains visible and retries on the next poll', async (context) => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'ka-imagegen-production-finish-retry-'));
   context.after(() => rm(root, { recursive: true, force: true }));
@@ -558,9 +715,10 @@ test('a transient final execution lease release remains visible and retries on t
     claimNext: async () => ({ done: true }),
     settleCompleted: async () => { throw new Error('must not settle completed'); },
     settleFailed: async () => { throw new Error('must not settle failed'); },
+    renewExecution: async ({ execution }) => execution,
     finishExecution: async () => {
       finishAttempts += 1;
-      if (finishAttempts <= 2) throw new Error('transient project lease release failure');
+      if (finishAttempts <= 3) throw new Error('transient project lease release failure');
     }
   };
   const idlePort = (lane) => ({
@@ -594,8 +752,18 @@ test('a transient final execution lease release remains visible and retries on t
   assert.equal(coordinator.inspect().pendingExecutionFinishes, 1);
 
   const second = await coordinator.pollOnce();
-  assert.notEqual(second.status, 'blocked', JSON.stringify(second));
+  assert.equal(second.status, 'blocked');
   assert.equal(finishAttempts, 3);
+  assert.equal(second.error.protectedRecovery, true);
+  assert.equal(second.error.executionId, 'execution-finish-retry');
+  assert.equal(second.error.releasePhase, 'finalizing');
+  assert.equal(coordinator.inspect().lastError.protectedRecovery, true);
+  assert.equal(coordinator.inspect().executions, 1);
+  assert.equal(coordinator.inspect().pendingExecutionFinishes, 1);
+
+  const third = await coordinator.pollOnce();
+  assert.notEqual(third.status, 'blocked', JSON.stringify(third));
+  assert.equal(finishAttempts, 4);
   assert.equal(coordinator.inspect().executions, 0);
   assert.equal(coordinator.inspect().pendingExecutionFinishes, 0);
   await coordinator.shutdown();
@@ -635,6 +803,7 @@ test('an uncertain local claim mutation retains its provisional fence and projec
     },
     settleCompleted: async () => { throw new Error('must not settle completed'); },
     settleFailed: async () => { throw new Error('must not settle failed'); },
+    renewExecution: async ({ execution }) => execution,
     finishExecution: async () => { finishAttempts += 1; }
   };
   const idlePort = (lane) => ({
