@@ -35,9 +35,10 @@ import {
   isManagedCodexThreadStartCoordinator
 } from './managed-codex-thread-lifecycle.mjs';
 import { createPipelineTaskRunner } from './pipeline-task-runner.mjs';
-import { runImagegenAppServerAttempt } from './imagegen-app-server-attempt.mjs';
-import { createImagegenProductionCoordinator } from './imagegen-production-coordinator.mjs';
-import { createImagegenProductionLanePorts } from './imagegen-production-lane-ports.mjs';
+import {
+  createImagegenProductionServiceComposition,
+  resolveImagegenProductionEnabled
+} from './imagegen-production-service-composition.mjs';
 import { createProjectExecutionCoordinator } from './project-execution-coordinator.mjs';
 import { createProjectRootIndex, ProjectRootIndexError } from './project-root-index.mjs';
 import { resolveProjectScreenplayRoot } from './project-storage/layout.mjs';
@@ -75,17 +76,6 @@ const requireManagedCodexWorkspaceContract = (service) => {
     || typeof service.workspaceRoot !== 'string'
     || !isAbsolute(service.workspaceRoot)) {
     throw new TypeError('managedCodexWorkspace must expose an absolute workspaceRoot and prepare');
-  }
-  return service;
-};
-
-const requireProductionManagedCodexWorkspaceContract = (service) => {
-  requireManagedCodexWorkspaceContract(service);
-  if (typeof service.prepareClaimStaging !== 'function'
-    || typeof service.copyInput !== 'function') {
-    throw new TypeError(
-      'production managedCodexWorkspace must expose prepareClaimStaging and copyInput'
-    );
   }
   return service;
 };
@@ -225,26 +215,14 @@ export const createServerServices = (options = {}) => {
   const softwareWorkspace = softwareMode
     ? createSoftwareWorkspace({ softwareRoot: resolvedSoftwareRoot, engineRoot: resolvedEngineRoot })
     : null;
-  const imagegenProductionEnabled = options.imagegenProductionEnabled ?? Boolean(
-    softwareWorkspace
-      && options.desktopMode === true
-      && options.managedCodexApplicationStateRoot
-      && managedCodexWorkspace
-  );
-  if (typeof imagegenProductionEnabled !== 'boolean') {
-    throw new TypeError('imagegenProductionEnabled must be boolean');
-  }
-  if (imagegenProductionEnabled) {
-    if (!softwareWorkspace || options.desktopMode !== true
-      || typeof options.managedCodexApplicationStateRoot !== 'string'
-      || !isAbsolute(options.managedCodexApplicationStateRoot)
-      || !managedCodexThreadStartCoordinator) {
-      throw new TypeError(
-        'production ImageGen requires desktop software mode and an absolute managed app state root'
-      );
-    }
-    requireProductionManagedCodexWorkspaceContract(managedCodexWorkspace);
-  }
+  const imagegenProductionEnabled = resolveImagegenProductionEnabled({
+    configured: options.imagegenProductionEnabled,
+    softwareWorkspace,
+    desktopMode: options.desktopMode,
+    managedCodexApplicationStateRoot: options.managedCodexApplicationStateRoot,
+    managedCodexWorkspace,
+    managedCodexThreadStartCoordinator
+  });
   const resolvedInstallationRoot = softwareWorkspace
     ? softwareWorkspace.paths.workspaceRoot
     : resolve(options.installationRoot ?? resolvedEngineRoot);
@@ -501,46 +479,21 @@ export const createServerServices = (options = {}) => {
     ? createPromptPresetStateStore({ softwareRoot: resolvedSoftwareRoot })
     : null;
 
-  let imagegenProductionLanePorts = null;
-  if (imagegenProductionEnabled) {
-    if (!codexAppServerManager
-      || typeof codexAppServerManager.withAccountScopedClientAdmission !== 'function') {
-      throw new TypeError(
-        'production ImageGen requires one account-scoped Codex App Server manager'
-      );
-    }
-    imagegenProductionLanePorts = options.imagegenProductionLanePorts
-      ?? createImagegenProductionLanePorts({
-        builtinGenerationSupervisor,
-        galleryRevisionSupervisor,
-        resolveProjectRecord,
-        releaseProjectExecution: projectExecutionCoordinator.release,
-        renewProjectExecution: projectExecutionCoordinator.renewBuiltinImagegen
-      });
-    imagegenProductionCoordinator = options.imagegenProductionCoordinator
-      ?? createImagegenProductionCoordinator({
-        applicationStateRoot: options.managedCodexApplicationStateRoot,
-        codexAppServerManager,
-        managedCodexWorkspace,
-        managedCodexThreadStartCoordinator,
-        lanePorts: imagegenProductionLanePorts,
-        runAppServerAttempt: options.runImagegenAppServerAttempt
-          ?? runImagegenAppServerAttempt,
-        ...(options.createImagegenThreadPinAdapter
-          ? { createPinAdapter: options.createImagegenThreadPinAdapter }
-          : {}),
-        ...(options.openImagegenGlobalScheduler
-          ? { openScheduler: options.openImagegenGlobalScheduler }
-          : {})
-      });
-    if (!imagegenProductionCoordinator
-      || typeof imagegenProductionCoordinator.start !== 'function'
-      || typeof imagegenProductionCoordinator.shutdown !== 'function'
-      || typeof imagegenProductionCoordinator.hasActivity !== 'function'
-      || typeof imagegenProductionCoordinator.inspect !== 'function') {
-      throw new TypeError('imagegenProductionCoordinator has an invalid contract');
-    }
-  }
+  const productionComposition = createImagegenProductionServiceComposition({
+    enabled: imagegenProductionEnabled,
+    codexAppServerManager,
+    managedCodexApplicationStateRoot: options.managedCodexApplicationStateRoot,
+    managedCodexWorkspace,
+    managedCodexThreadStartCoordinator,
+    builtinGenerationSupervisor,
+    galleryRevisionSupervisor,
+    resolveProjectRecord,
+    releaseProjectExecution: projectExecutionCoordinator?.release,
+    renewProjectExecution: projectExecutionCoordinator?.renewBuiltinImagegen,
+    productionOptions: options
+  });
+  const imagegenProductionLanePorts = productionComposition.lanePorts;
+  imagegenProductionCoordinator = productionComposition.coordinator;
 
   return Object.freeze({
     installationRoot: resolvedInstallationRoot,
