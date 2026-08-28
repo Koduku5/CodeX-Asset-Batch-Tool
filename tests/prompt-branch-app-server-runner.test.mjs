@@ -330,6 +330,10 @@ test('successful page classification subscribes before turn/start, saves, releas
   assert.equal(result.toolRetryCount, 0);
   assert.equal(result.failures.length, 0);
   assert.equal(result.completedUnits[0].outputItemId, 'item-turn-1');
+  assert.equal(
+    harness.events.find(([kind]) => kind === 'attempt/identity')[1].runtimeGeneration,
+    'a'.repeat(32)
+  );
   const kinds = harness.events.map(([kind]) => kind);
   assert.ok(kinds.indexOf('subscribe') < kinds.indexOf('turn/start'));
   assert.ok(kinds.indexOf('save/page') < kinds.indexOf('attempt/settle'));

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -8,6 +8,9 @@ import test from 'node:test';
 import { createApplicationServer } from '../src/server/server.mjs';
 import { createServerServices } from '../src/server/server-services.mjs';
 import { createManagedCodexThreadStartCoordinator } from '../src/server/managed-codex-thread-lifecycle.mjs';
+import {
+  createPromptBranchClassificationAttemptStore
+} from '../src/server/prompt-branch-classification/attempt-store.mjs';
 
 const STATUS = Object.freeze({
   version: 2,
@@ -96,6 +99,11 @@ test('desktop composition rejects relative managed state roots and incomplete wo
     },
     managedCodexThreadStartCoordinator: {}
   }), /invalid contract/u);
+  assert.throws(() => createServerServices({
+    softwareMode: true,
+    softwareRoot: join(process.cwd(), '.invalid-classification-service-test'),
+    promptBranchAppServerClassificationService: false
+  }), /promptBranchAppServerClassificationService has an invalid contract/u);
 });
 
 test('one service composition owns one thread-start coordinator across client epochs', () => {
@@ -114,12 +122,16 @@ test('one service composition owns one thread-start coordinator across client ep
 });
 
 test('desktop software composition enables one production coordinator and fails legacy lanes closed', async (t) => {
-  const root = await mkdtemp(join(tmpdir(), 'ka-imagegen-production-composition-'));
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'ka-imagegen-production-composition-')));
   t.after(() => rm(root, { recursive: true, force: true }));
   const calls = [];
   const managedCodexWorkspace = {
     workspaceRoot: join(root, 'KA后台任务-请勿操作'),
-    prepare: async () => { calls.push('prepare-workspace'); },
+    prepare: async () => {
+      calls.push('prepare-workspace');
+      await mkdir(join(root, 'app-state'), { recursive: true });
+    },
+    captureSourceFingerprint: async () => { throw new Error('not called'); },
     prepareClaimStaging: async () => { throw new Error('not called'); },
     copyInput: async () => { throw new Error('not called'); }
   };
@@ -128,6 +140,12 @@ test('desktop software composition enables one production coordinator and fails 
     close: async () => { calls.push('close-manager'); },
     getStatus: async () => STATUS,
     startLogin: async () => ({ started: false, alreadyConnected: true }),
+    withClientAdmission: async (operation) => {
+      calls.push('classification-admission');
+      return operation({}, {
+        runtimeGeneration: STATUS.runtimeGeneration
+      });
+    },
     withAccountScopedClientAdmission: async () => { throw new Error('not called'); }
   };
   const coordinator = {
@@ -171,6 +189,14 @@ test('desktop software composition enables one production coordinator and fails 
     assert.equal(services.imagegenProductionEnabled, true);
     assert.strictEqual(services.imagegenProductionCoordinator, coordinator);
     assert.deepEqual(await services.codexStatusService.getStatus(), STATUS);
+    assert.equal(await services.promptBranchAppServerClassificationService.assertAvailable(), true);
+    assert.equal(
+      JSON.parse(await readFile(
+        join(root, 'app-state', 'prompt-branch-classification-attempts.v1.json'),
+        'utf8'
+      )).version,
+      1
+    );
     assert.deepEqual(services.imagegenProductionLanePorts.map((port) => port.lane), [
       'generation', 'gallery-revision', 'gallery-derivation'
     ]);
@@ -235,7 +261,7 @@ test('desktop software composition enables one production coordinator and fails 
 });
 
 test('production coordinator starts its retry loop after failed foundation prewarm', async (t) => {
-  const root = await mkdtemp(join(tmpdir(), 'ka-imagegen-production-prewarm-retry-'));
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'ka-imagegen-production-prewarm-retry-')));
   t.after(() => rm(root, { recursive: true, force: true }));
   const calls = [];
   const managedCodexWorkspace = {
@@ -244,6 +270,7 @@ test('production coordinator starts its retry loop after failed foundation prewa
       calls.push('prepare-workspace');
       throw new Error('workspace unavailable');
     },
+    captureSourceFingerprint: async () => { throw new Error('not called'); },
     prepareClaimStaging: async () => { throw new Error('not called'); },
     copyInput: async () => { throw new Error('not called'); }
   };
@@ -255,6 +282,7 @@ test('production coordinator starts its retry loop after failed foundation prewa
     close: async () => { calls.push('close-manager'); },
     getStatus: async () => STATUS,
     startLogin: async () => ({ started: false, alreadyConnected: true }),
+    withClientAdmission: async () => { throw new Error('not called'); },
     withAccountScopedClientAdmission: async () => { throw new Error('not called'); }
   };
   const coordinator = {
@@ -296,6 +324,51 @@ test('production coordinator starts its retry loop after failed foundation prewa
   } finally {
     await closeServer(server);
   }
+});
+
+test('desktop classification blocks new claims when startup finds an active persisted attempt', async (t) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'ka-classification-recovery-gate-')));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const applicationStateRoot = join(root, 'app-state');
+  await mkdir(applicationStateRoot, { recursive: true });
+  const store = createPromptBranchClassificationAttemptStore({
+    stateFile: join(applicationStateRoot, 'prompt-branch-classification-attempts.v1.json'),
+    createClaimId: () => 'classification-startup-active'
+  });
+  await store.initialize();
+  await store.attemptIdentityFactory({
+    version: 1,
+    projectId: 'project-0001',
+    lane: 'generation',
+    executionId: 'execution-0001',
+    unitKind: 'page',
+    unitKey: '角色:CHAR-001',
+    retryIndex: 0,
+    runtimeGeneration: STATUS.runtimeGeneration
+  });
+  let admissions = 0;
+  const manager = {
+    getStatus: async () => STATUS,
+    startLogin: async () => ({ started: false, alreadyConnected: true }),
+    withClientAdmission: async (operation) => {
+      admissions += 1;
+      return operation({}, { runtimeGeneration: STATUS.runtimeGeneration });
+    }
+  };
+  const services = createServerServices({
+    desktopMode: true,
+    softwareMode: true,
+    softwareRoot: join(root, 'software'),
+    managedCodexApplicationStateRoot: applicationStateRoot,
+    codexAppServerManager: manager,
+    imagegenProductionEnabled: false
+  });
+  await assert.rejects(
+    services.promptBranchAppServerClassificationService.assertAvailable(),
+    (error) => error?.code === 'CODEX_CLASSIFICATION_RECOVERY_REQUIRED'
+      && error.protectedRecovery === true
+  );
+  assert.equal(admissions, 0);
 });
 
 test('native desktop refresh is token-gated and never returns candidate identities', async () => {

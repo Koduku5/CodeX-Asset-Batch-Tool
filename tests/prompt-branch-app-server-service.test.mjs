@@ -379,7 +379,7 @@ test('factory rejects missing dedicated App Server dependencies', () => {
   );
 });
 
-test('default production seam fails closed until thread pinning is supported', async () => {
+test('non-App-Server environments expose a generic unavailable classification seam', async () => {
   const service = createUnavailablePromptBranchAppServerClassificationService();
   assert.equal(Object.isFrozen(service), true);
   for (const operation of [
@@ -389,7 +389,7 @@ test('default production seam fails closed until thread pinning is supported', a
     await assert.rejects(
       operation(),
       (error) => error instanceof PromptBranchAppServerClassificationServiceError
-        && error.code === 'CODEX_THREAD_PINNING_UNSUPPORTED'
+        && error.code === 'CODEX_APP_SERVER_CLASSIFICATION_UNAVAILABLE'
     );
   }
 });

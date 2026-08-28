@@ -195,8 +195,8 @@ export class PromptBranchAppServerClassificationServiceError extends Error {
 
 export function createUnavailablePromptBranchAppServerClassificationService() {
   const unavailable = () => new PromptBranchAppServerClassificationServiceError(
-    'CODEX_THREAD_PINNING_UNSUPPORTED',
-    '当前 Codex App Server 没有可证明的线程置顶能力，提示词分支分类已安全阻断'
+    'CODEX_APP_SERVER_CLASSIFICATION_UNAVAILABLE',
+    '当前环境没有可用的 Codex App Server 分类运行时'
   );
   const assertAvailable = async () => { throw unavailable(); };
   const run = async () => { throw unavailable(); };
@@ -250,8 +250,8 @@ export function createPromptBranchAppServerClassificationService({
     }
 
     // Availability is intentionally checked before project lookup or any
-    // materialization/transaction write. Unsupported App Server capabilities
-    // must fail closed without touching project state.
+    // materialization/transaction write. An unavailable App Server must fail
+    // closed without touching project state.
     await assertAvailable();
 
     const project = normalizeProjectRecord(
