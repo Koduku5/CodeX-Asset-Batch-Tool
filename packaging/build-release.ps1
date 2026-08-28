@@ -252,6 +252,7 @@ $requiredFiles = @(
     'sidecar\engine\scripts\lib\api_batch\gallery_receipt.py',
     'sidecar\engine\scripts\lib\image-job\gallery-receipt.mjs',
     'sidecar\engine\scripts\lib\image-job\pooled-worker.mjs',
+    'sidecar\engine\scripts\lib\image-job\pooled-worker-settlement.mjs',
     'sidecar\engine\scripts\lib\imagegen-prompt-evidence.mjs',
     'sidecar\engine\scripts\lib\image-revision\blob-store.mjs',
     'sidecar\engine\scripts\lib\image-revision\pooled-worker.mjs',

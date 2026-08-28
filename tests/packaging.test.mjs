@@ -180,6 +180,7 @@ test('release build is self-contained and installs only production dependencies'
   ]) assert.ok(release.includes(`'${requiredGalleryPath}'`), `missing gallery release anchor: ${requiredGalleryPath}`);
   for (const requiredSchedulerEntry of [
     'sidecar\\engine\\scripts\\lib\\image-job\\pooled-worker.mjs',
+    'sidecar\\engine\\scripts\\lib\\image-job\\pooled-worker-settlement.mjs',
     'sidecar\\engine\\scripts\\lib\\image-revision\\pooled-worker.mjs',
     'sidecar\\engine\\scripts\\pipeline\\imagegen_worker.mjs',
     'sidecar\\engine\\scripts\\pipeline\\record_imagegen_prompt_evidence.mjs',
