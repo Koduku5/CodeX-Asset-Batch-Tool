@@ -8,6 +8,9 @@ import { readTrustedImagegenTerminalOutcome } from './imagegen-app-server-attemp
 import { openImagegenGlobalScheduler } from './imagegen-global-scheduler.mjs';
 import { createImagegenInvocationReceiptStore } from './imagegen-invocation-receipt-store.mjs';
 import {
+  createImagegenProductionExecutionController
+} from './imagegen-production-execution-controller.mjs';
+import {
   DEFAULT_EXECUTION_RENEW_INTERVAL_MS,
   DEFAULT_POLL_INTERVAL_MS,
   ImagegenProductionCoordinatorError,
@@ -104,7 +107,6 @@ export const createImagegenProductionCoordinator = ({
 
   const schedulers = new Map();
   const claims = new Map();
-  const executions = new Map();
   const actionFlights = new Map();
   const grantFlights = new Map();
   let timer = null;
@@ -122,19 +124,15 @@ export const createImagegenProductionCoordinator = ({
     return value;
   };
 
-  const withExecutionLeaseOperation = async (executionKey, executionState, operation) => {
-    const predecessor = executionState.leaseOperation;
-    const flight = (async () => {
-      await predecessor?.catch(() => {});
-      return operation();
-    })();
-    executionState.leaseOperation = flight;
-    try {
-      return await flight;
-    } finally {
-      if (executionState.leaseOperation === flight) executionState.leaseOperation = null;
+  const executionController = createImagegenProductionExecutionController({
+    executionRenewIntervalMs,
+    onExecutionRenewed(executionKey, renewed) {
+      for (const record of claims.values()) {
+        if (record.executionKey === executionKey) record.execution = renewed;
+      }
     }
-  };
+  });
+  const { finishExecutionSlot } = executionController;
 
   const schedulerFor = async (accountContext) => {
     const account = normalizeAccountContext(accountContext);
@@ -177,96 +175,6 @@ export const createImagegenProductionCoordinator = ({
         ...summary,
         state
       });
-    }
-  };
-
-  const attemptPendingExecutionFinish = async (executionKey) => {
-    const executionState = executions.get(executionKey);
-    if (!executionState?.pendingFinish) return null;
-    if (executionState.finishFlight) return executionState.finishFlight;
-    const pending = executionState.pendingFinish;
-    const flight = withExecutionLeaseOperation(executionKey, executionState, async () => {
-      if (typeof pending.port.finishExecution === 'function') {
-        await pending.port.finishExecution({
-          execution: executionState.execution,
-          slot: pending.slot,
-          result: pending.result
-        });
-      }
-      executionState.activeSlots.delete(pending.slot);
-      executionState.pendingFinish = null;
-      if (executions.get(executionKey) === executionState) executions.delete(executionKey);
-      return Object.freeze({ finished: true });
-    });
-    executionState.finishFlight = flight;
-    try {
-      return await flight;
-    } catch (error) {
-      error.protectedRecovery = true;
-      error.executionId = executionState.execution.executionId;
-      error.releasePhase = 'finalizing';
-      throw error;
-    } finally {
-      if (executions.get(executionKey) === executionState
-        && executionState.finishFlight === flight) {
-        executionState.finishFlight = null;
-      }
-    }
-  };
-
-  const finishExecutionSlot = async ({ port, execution, executionKey, slot, result }) => {
-    const executionState = executions.get(executionKey);
-    if (!executionState || !executionState.activeSlots.has(slot)) return null;
-    if (executionState.activeSlots.size > 1) {
-      executionState.activeSlots.delete(slot);
-      return Object.freeze({ finished: false });
-    }
-    executionState.pendingFinish ??= Object.freeze({ port, slot, result });
-    // The final active slot is deliberately retained until the exact project
-    // execution lease release succeeds. A transient release failure therefore
-    // remains visible and retryable on the next coordinator poll instead of
-    // becoming an execution with zero slots that can never make progress.
-    return attemptPendingExecutionFinish(executionKey);
-  };
-
-  const renewExecutionLeaseIfDue = async (executionKey, executionState, nowMs) => {
-    if (typeof executionState.port.renewExecution !== 'function'
-      || executionState.nextLeaseRenewalAt === null
-      || nowMs < executionState.nextLeaseRenewalAt
-      || executionState.pendingFinish !== null) {
-      return null;
-    }
-    try {
-      return await withExecutionLeaseOperation(executionKey, executionState, async () => {
-        if (executions.get(executionKey) !== executionState
-          || executionState.pendingFinish !== null) return null;
-        const previous = executionState.execution;
-        const renewed = normalizeExecution(
-          await executionState.port.renewExecution({ execution: previous }),
-          previous.lane
-        );
-        for (const field of [
-          'lane', 'projectId', 'projectRoot', 'projectRootIdentity',
-          'projectStateRoot', 'executionId', 'workerCount'
-        ]) {
-          if (renewed[field] !== previous[field]) {
-            throw new ImagegenProductionCoordinatorError(
-              'IMAGEGEN_EXECUTION_RENEWAL_IDENTITY_CONFLICT',
-              `项目执行租约续租改变了不可变 execution 字段：${field}`
-            );
-          }
-        }
-        executionState.execution = renewed;
-        executionState.nextLeaseRenewalAt = nowMs + executionRenewIntervalMs;
-        for (const record of claims.values()) {
-          if (record.executionKey === executionKey) record.execution = renewed;
-        }
-        return Object.freeze({ renewed: true, executionId: renewed.executionId });
-      });
-    } catch (error) {
-      error.protectedRecovery = true;
-      error.executionId = executionState.execution.executionId;
-      throw error;
     }
   };
 
@@ -830,20 +738,14 @@ export const createImagegenProductionCoordinator = ({
   const beginAction = async ({ port, action, client, pinAdapter, accountContext, scheduler }) => {
     if (closed) return;
     const key = actionKey(port.lane, action);
-    if (executions.has(key)) return;
+    if (executionController.has(key)) return;
     const execution = normalizeExecution(await port.beginExecution(action), port.lane);
-    const executionState = {
+    executionController.register({
+      executionKey: key,
       port,
       execution,
-      activeSlots: new Set(Array.from({ length: execution.workerCount }, (_, index) => index + 1)),
-      pendingFinish: null,
-      finishFlight: null,
-      leaseOperation: null,
-      nextLeaseRenewalAt: typeof port.renewExecution === 'function'
-        ? readNow().getTime() + executionRenewIntervalMs
-        : null
-    };
-    executions.set(key, executionState);
+      nowMs: readNow().getTime()
+    });
     try {
       for (let slot = 1; slot <= execution.workerCount; slot += 1) {
         await claimSlot({
@@ -860,13 +762,12 @@ export const createImagegenProductionCoordinator = ({
     } catch (error) {
       const ownedClaims = [...claims.values()].filter((record) => record.execution === execution);
       const ownedSlots = new Set(ownedClaims.map((record) => record.fence.slot));
-      for (const activeSlot of [...executionState.activeSlots]) {
-        if (!ownedSlots.has(activeSlot)) executionState.activeSlots.delete(activeSlot);
-      }
-      if (ownedClaims.length === 0) {
-        const releaseSlot = executionState.activeSlots.values().next().value ?? 1;
-        executionState.activeSlots.clear();
-        executionState.activeSlots.add(releaseSlot);
+      const releaseSlot = executionController.reconcileFailedClaiming({
+        executionKey: key,
+        ownedSlots,
+        hasOwnedClaims: ownedClaims.length > 0
+      });
+      if (releaseSlot !== null) {
         try {
           await finishExecutionSlot({
             port,
@@ -907,19 +808,7 @@ export const createImagegenProductionCoordinator = ({
         throw error;
       }
       const leaseRenewalNowMs = readNow().getTime();
-      for (const [executionKey, executionState] of executions) {
-        if (executionState.pendingFinish !== null) {
-          await attemptPendingExecutionFinish(executionKey);
-        }
-        const currentExecutionState = executions.get(executionKey);
-        if (currentExecutionState) {
-          await renewExecutionLeaseIfDue(
-            executionKey,
-            currentExecutionState,
-            leaseRenewalNowMs
-          );
-        }
-      }
+      await executionController.maintain(leaseRenewalNowMs);
       let actionCount = 0;
       for (const lane of LANES) {
         const port = ports.get(lane);
@@ -930,7 +819,7 @@ export const createImagegenProductionCoordinator = ({
         for (const action of actions) {
           actionCount += 1;
           const key = actionKey(lane, action);
-          if (actionFlights.has(key) || executions.has(key)) continue;
+          if (actionFlights.has(key) || executionController.has(key)) continue;
           const operation = beginAction({
             port,
             action,
@@ -1010,16 +899,14 @@ export const createImagegenProductionCoordinator = ({
     lastError,
     orphanedGrant,
     claims: claims.size,
-    executions: executions.size,
-    pendingExecutionFinishes: [...executions.values()]
-      .filter((executionState) => executionState.pendingFinish !== null).length,
+    ...executionController.snapshot(),
     activeGrants: grantFlights.size,
     accounts: Object.freeze([...schedulers.keys()].sort()),
     lanes: LANES
   });
 
   const hasActivity = () => claims.size > 0
-    || executions.size > 0
+    || executionController.hasActivity()
     || grantFlights.size > 0
     || actionFlights.size > 0;
 
