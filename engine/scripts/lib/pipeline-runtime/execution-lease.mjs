@@ -183,6 +183,9 @@ export async function renewProjectExecutionLease(cacheDir, expected, patch = {})
 }
 
 export async function releaseProjectExecutionLease(cacheDir, expected) {
+  if (!isObject(expected) || !EXECUTION_ID.test(cleanText(expected.executionId))) {
+    throw new TypeError("项目执行租约释放必须提供有效 executionId");
+  }
   try {
     return await releasePipelineLockIfPresent(projectExecutionLockPath(cacheDir), {
       kind: PROJECT_EXECUTION_KIND,

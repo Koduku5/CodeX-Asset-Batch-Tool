@@ -70,6 +70,13 @@ test('durable ImageGen execution leases have stable identity and token-checked r
   assert.equal(renewed.startedAt, startedAt);
   assert.equal(renewed.state, 'running');
   assert.notEqual(renewed.token, lease.token);
+  for (const invalidExpected of [{}, { executionId: 'unsafe' }]) {
+    await assert.rejects(
+      releaseProjectExecutionLease(cacheDir, invalidExpected),
+      /必须提供有效 executionId/u
+    );
+    assert.equal((await readProjectExecutionLease(cacheDir)).token, renewed.token);
+  }
   await assert.rejects(releaseProjectExecutionLease(cacheDir, {
     executionId,
     owner: 'builtin-imagegen',
