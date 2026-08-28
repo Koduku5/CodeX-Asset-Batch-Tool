@@ -562,7 +562,7 @@ test('top-level and embedded turn/item identities must agree exactly', async (t)
   });
 });
 
-test('full turn snapshots, completed started-items, and known item methods are mandatory', async (t) => {
+test('turn snapshot loading states, completed started-items, and known item methods are enforced', async (t) => {
   await t.test('omitted itemsView uses the 0.150 schema default of full', async () => {
     const page = pageFor(1);
     const withoutItemsView = (turn) => {
@@ -603,6 +603,117 @@ test('full turn snapshots, completed started-items, and known item methods are m
     assert.equal(harness.events.filter(([kind]) => kind === 'turn/interrupt').length, 0);
   });
 
+  await t.test('live notLoaded start defers exact input binding to the full terminal snapshot', async () => {
+    const page = pageFor(1);
+    const harness = createHarness({
+      pages: [page],
+      scripts: [async ({ params, emit, turnId }) => {
+        const inputItem = {
+          type: 'userMessage',
+          id: 'input-live-shape',
+          clientId: null,
+          content: params.input
+        };
+        const outputItem = finalAgentItem('output-live-shape', pageResult(page));
+        await emit({
+          method: 'turn/started',
+          params: {
+            threadId: params.threadId,
+            turn: turnShape(turnId, [], 'inProgress', { itemsView: 'notLoaded' })
+          }
+        });
+        await emit({
+          method: 'item/started',
+          params: { threadId: params.threadId, turnId, item: outputItem, startedAtMs: 1 }
+        });
+        await emit({
+          method: 'item/completed',
+          params: { threadId: params.threadId, turnId, item: outputItem, completedAtMs: 2 }
+        });
+        await emit({
+          method: 'turn/completed',
+          params: {
+            threadId: params.threadId,
+            turn: turnShape(turnId, [inputItem, outputItem])
+          }
+        });
+      }]
+    });
+
+    const result = await harness.runner.run({ session: harness.session, project: PROJECT });
+    assert.equal(result.pageResults.length, 1);
+    assert.equal(harness.events.filter(([kind]) => kind === 'turn/interrupt').length, 0);
+  });
+
+  await t.test('deferred terminal input must still match the exact managed request', async () => {
+    const page = pageFor(1);
+    const harness = createHarness({
+      pages: [page],
+      scripts: [async ({ params, emit, turnId }) => {
+        const mismatchedInput = {
+          type: 'userMessage',
+          id: 'input-live-mismatch',
+          clientId: null,
+          content: [{ type: 'text', text: 'different input', text_elements: [] }]
+        };
+        const outputItem = finalAgentItem('output-live-mismatch', pageResult(page));
+        await emit({
+          method: 'turn/started',
+          params: {
+            threadId: params.threadId,
+            turn: turnShape(turnId, [], 'inProgress', { itemsView: 'notLoaded' })
+          }
+        });
+        await emit({
+          method: 'item/started',
+          params: { threadId: params.threadId, turnId, item: outputItem, startedAtMs: 1 }
+        });
+        await emit({
+          method: 'item/completed',
+          params: { threadId: params.threadId, turnId, item: outputItem, completedAtMs: 2 }
+        });
+        await emit({
+          method: 'turn/completed',
+          params: {
+            threadId: params.threadId,
+            turn: turnShape(turnId, [mismatchedInput, outputItem])
+          }
+        });
+      }]
+    });
+
+    await assert.rejects(
+      harness.runner.run({ session: harness.session, project: PROJECT }),
+      ({ code }) => code === 'CODEX_CLASSIFICATION_INPUT_EVIDENCE_MISMATCH'
+    );
+    assert.equal(harness.events.filter(([kind]) => kind === 'turn/interrupt').length, 1);
+  });
+
+  await t.test('notLoaded start must have an empty item list', async () => {
+    const harness = createHarness({
+      scripts: [async ({ params, emit, turnId }) => {
+        const inputItem = {
+          type: 'userMessage',
+          id: 'input-invalid-not-loaded',
+          clientId: null,
+          content: params.input
+        };
+        await emit({
+          method: 'turn/started',
+          params: {
+            threadId: params.threadId,
+            turn: turnShape(turnId, [inputItem], 'inProgress', { itemsView: 'notLoaded' })
+          }
+        });
+      }]
+    });
+
+    await assert.rejects(
+      harness.runner.run({ session: harness.session, project: PROJECT }),
+      ({ code }) => code === 'CODEX_CLASSIFICATION_TURN_ITEMS_NOT_FULL'
+    );
+  });
+
   await t.test('itemsView must be full', async () => {
     const harness = createHarness({
       scripts: [async ({ params, emit, turnId }) => {
@@ -615,6 +726,43 @@ test('full turn snapshots, completed started-items, and known item methods are m
         });
       }]
     });
+    await assert.rejects(
+      harness.runner.run({ session: harness.session, project: PROJECT }),
+      ({ code }) => code === 'CODEX_CLASSIFICATION_TURN_ITEMS_NOT_FULL'
+    );
+  });
+
+  await t.test('terminal itemsView must still be full', async () => {
+    const page = pageFor(1);
+    const harness = createHarness({
+      pages: [page],
+      scripts: [async ({ params, emit, turnId }) => {
+        const outputItem = finalAgentItem('output-terminal-not-loaded', pageResult(page));
+        await emit({
+          method: 'turn/started',
+          params: {
+            threadId: params.threadId,
+            turn: turnShape(turnId, [], 'inProgress', { itemsView: 'notLoaded' })
+          }
+        });
+        await emit({
+          method: 'item/started',
+          params: { threadId: params.threadId, turnId, item: outputItem, startedAtMs: 1 }
+        });
+        await emit({
+          method: 'item/completed',
+          params: { threadId: params.threadId, turnId, item: outputItem, completedAtMs: 2 }
+        });
+        await emit({
+          method: 'turn/completed',
+          params: {
+            threadId: params.threadId,
+            turn: turnShape(turnId, [], 'completed', { itemsView: 'notLoaded' })
+          }
+        });
+      }]
+    });
+
     await assert.rejects(
       harness.runner.run({ session: harness.session, project: PROJECT }),
       ({ code }) => code === 'CODEX_CLASSIFICATION_TURN_ITEMS_NOT_FULL'

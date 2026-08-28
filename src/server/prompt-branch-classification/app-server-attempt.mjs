@@ -312,6 +312,7 @@ const createObserver = ({ client, expectedInput }) => {
   const completedItems = new Map();
   const turnStartInputItems = new Map();
   let turnStartedSeen = false;
+  let turnStartedItemsLoaded = null;
   let userInputSnapshotCount = 0;
   let resolveTerminal;
   const terminalPromise = new Promise((resolve) => { resolveTerminal = resolve; });
@@ -424,6 +425,15 @@ const createObserver = ({ client, expectedInput }) => {
     }
   };
 
+  const requireTurnStartedSnapshot = (turn) => {
+    // The live 0.150 turn/started notification deliberately starts with an
+    // empty, not-yet-loaded item list.  Only that exact shape may defer item
+    // evidence to the terminal full snapshot.
+    if (turn.itemsView === 'notLoaded' && turn.items.length === 0) return false;
+    requireFullTurn(turn, 'turn/started');
+    return true;
+  };
+
   const identityConflict = (message, details) => interruptAndFail(attemptFailure(
     'CODEX_CLASSIFICATION_EVENT_IDENTITY_CONFLICT',
     message,
@@ -465,7 +475,7 @@ const createObserver = ({ client, expectedInput }) => {
         return;
       }
       try {
-        requireFullTurn(event.turn, 'turn/started');
+        turnStartedItemsLoaded = requireTurnStartedSnapshot(event.turn);
       } catch (error) {
         await interruptAndFail(error);
         return;
@@ -666,6 +676,15 @@ const createObserver = ({ client, expectedInput }) => {
         allTurnItemIds.add(turnItemId);
         if (INPUT_SNAPSHOT_ITEM_TYPES.has(item.type)) {
           inputTurnItemIds.add(turnItemId);
+          if (turnStartedItemsLoaded === false) {
+            try {
+              rememberTurnStartInput(item);
+            } catch (error) {
+              await interruptAndFail(error);
+              return;
+            }
+            continue;
+          }
           const startedInput = turnStartInputItems.get(turnItemId);
           if (!startedInput || startedInput.type !== item.type
             || !isDeepStrictEqual(startedInput.item, item)) {
