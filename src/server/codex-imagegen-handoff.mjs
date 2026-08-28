@@ -516,7 +516,11 @@ export function createCodexImagegenHandoffService({
     HandoffError: CodexImagegenHandoffError, fail, releaseBuiltinExecution
   });
 
-  const { createNativeBridgeHandoff, resolveNativeWorkerContext } =
+  const {
+    createNativeBridgeHandoff,
+    createManagedImagegenExecution,
+    resolveNativeWorkerContext
+  } =
     createNativeImagegenDispatchOperations({
       inspect,
       resolveProjectRoot,
@@ -527,6 +531,6 @@ export function createCodexImagegenHandoffService({
 
   return Object.freeze({
     getStatus, pauseCurrent, resumeCurrent, cancelCurrent, recoverCurrent, abandonRecovery, discardQueue,
-    createNativeBridgeHandoff, resolveNativeWorkerContext
+    createNativeBridgeHandoff, createManagedImagegenExecution, resolveNativeWorkerContext
   });
 }

@@ -65,6 +65,7 @@ export function createBuiltinGenerationSupervisor({
   random = Math.random,
   retryBaseMs = 5_000,
   retryMaxMs = 120_000,
+  productionCoordinatorEnabled = false,
   // A newly submitted Codex desktop turn can spend several minutes loading
   // its project skill and starting the first ImageGen worker.  Reclaiming the
   // prepared execution after 30 seconds invalidates the ticket while that
@@ -84,13 +85,37 @@ export function createBuiltinGenerationSupervisor({
     || typeof quarantineActionResolver.discardQuarantinedResult !== 'function') {
     throw new TypeError('quarantine action resolver has an invalid contract');
   }
+  if (typeof productionCoordinatorEnabled !== 'boolean') {
+    throw new TypeError('productionCoordinatorEnabled must be boolean');
+  }
+  if (productionCoordinatorEnabled
+    && typeof imagegenHandoffService.createManagedImagegenExecution !== 'function') {
+    throw new TypeError('production ImageGen coordinator requires managed execution handoff');
+  }
+  const blockLegacyControl = async () => fail(
+    'LEGACY_IMAGEGEN_CONTROL_DISABLED',
+    '普通出图控制已由生产 coordinator ports 接管；旧 nonce-only 控制与恢复入口已安全阻断'
+  );
+  const controlledImagegenHandoffService = productionCoordinatorEnabled
+    ? Object.freeze({
+        ...imagegenHandoffService,
+        pauseCurrent: blockLegacyControl,
+        resumeCurrent: blockLegacyControl,
+        cancelCurrent: blockLegacyControl,
+        recoverCurrent: blockLegacyControl,
+        abandonRecovery: blockLegacyControl,
+        discardQueue: blockLegacyControl
+      })
+    : imagegenHandoffService;
   const withProjectSerial = createProjectSerialExecutor();
   const { readRun, writeRun } = createBuiltinGenerationSupervisorStore({
     resolveProjectRoot,
     fail
   });
   const persistenceRecovery = createPersistenceRecoveryController({
-    readRun, writeRun, withProjectSerial, imagegenHandoffService, now
+    readRun, writeRun, withProjectSerial,
+    imagegenHandoffService: controlledImagegenHandoffService,
+    now
   });
 
   const {
@@ -146,9 +171,9 @@ export function createBuiltinGenerationSupervisor({
     if (handoff.status === 'active'
       || Number(handoff.counts?.active ?? 0) > 0
       || handoff.reasonCode === 'HANDOFF_PENDING') {
-      await imagegenHandoffService.pauseCurrent({ projectId });
+      await controlledImagegenHandoffService.pauseCurrent({ projectId });
     } else if (handoff.reasonCode === 'ACTIVE_STATE_UNOWNED') {
-      await imagegenHandoffService.pauseCurrent({ projectId });
+      await controlledImagegenHandoffService.pauseCurrent({ projectId });
     }
   };
 
@@ -159,7 +184,7 @@ export function createBuiltinGenerationSupervisor({
   const reconcileLocked = async (projectId, initialRun = null) => {
     let run = initialRun ?? await readRun(projectId);
     const preset = await builtinBatchService.readPreset({ projectId });
-    let handoff = await imagegenHandoffService.getStatus({ projectId });
+    let handoff = await controlledImagegenHandoffService.getStatus({ projectId });
     if (!run) return publicStatus(projectId, null, handoff, preset);
 
     const save = async (changes) => {
@@ -203,7 +228,7 @@ export function createBuiltinGenerationSupervisor({
       const task = activeClassificationTask(projectId);
       if (task) await pauseClassificationTask(task.taskId);
       await pauseGenerationIfNeeded(projectId, handoff);
-      handoff = await imagegenHandoffService.getStatus({ projectId });
+      handoff = await controlledImagegenHandoffService.getStatus({ projectId });
       await save({ phase: Number(handoff.counts?.active ?? 0) > 0 ? 'pausing' : 'paused' });
       return publicStatus(projectId, run, handoff, preset);
     }
@@ -219,7 +244,7 @@ export function createBuiltinGenerationSupervisor({
         pauseClassificationTask,
         now,
         pauseGenerationIfNeeded,
-        imagegenHandoffService,
+        imagegenHandoffService: controlledImagegenHandoffService,
         save,
         publicStatus,
         builtinBatchService,
@@ -237,11 +262,11 @@ export function createBuiltinGenerationSupervisor({
       if (Number(handoff.counts?.active ?? 0) > 0) {
         await pauseGenerationIfNeeded(projectId, handoff);
         await save({ phase: 'waiting-safe-stop' });
-        return publicStatus(projectId, run, await imagegenHandoffService.getStatus({ projectId }), preset);
+        return publicStatus(projectId, run, await controlledImagegenHandoffService.getStatus({ projectId }), preset);
       }
       if (RECOVERABLE_HANDOFF_REASONS.has(handoff.reasonCode) || handoff.reasonCode === 'USER_PAUSED') {
-        await imagegenHandoffService.cancelCurrent({ projectId });
-        handoff = await imagegenHandoffService.getStatus({ projectId });
+        await controlledImagegenHandoffService.cancelCurrent({ projectId });
+        handoff = await controlledImagegenHandoffService.getStatus({ projectId });
       }
       await save({ phase: 'preparing' });
     }
@@ -256,10 +281,10 @@ export function createBuiltinGenerationSupervisor({
       if (handoff.status === 'active' || Number(handoff.counts?.active ?? 0) > 0) {
         await pauseGenerationIfNeeded(projectId, handoff);
         await save({ phase: 'waiting-safe-stop' });
-        return publicStatus(projectId, run, await imagegenHandoffService.getStatus({ projectId }), preset);
+        return publicStatus(projectId, run, await controlledImagegenHandoffService.getStatus({ projectId }), preset);
       }
       if (RECOVERABLE_HANDOFF_REASONS.has(handoff.reasonCode) || handoff.reasonCode === 'USER_PAUSED') {
-        await imagegenHandoffService.cancelCurrent({ projectId });
+        await controlledImagegenHandoffService.cancelCurrent({ projectId });
       }
       await builtinBatchService.invalidateClassificationCache({ projectId });
       await save({
@@ -269,7 +294,7 @@ export function createBuiltinGenerationSupervisor({
         nextRetryAt: null,
         lastError: ''
       });
-      handoff = await imagegenHandoffService.getStatus({ projectId });
+      handoff = await controlledImagegenHandoffService.getStatus({ projectId });
     }
 
     if (run.mode === 'reuse-or-build'
@@ -283,7 +308,7 @@ export function createBuiltinGenerationSupervisor({
         await save({ phase: 'preparing', nextRetryAt: null, lastError: '' });
         return publicStatus(projectId, run, handoff, preset);
       }
-      if (reused.reused) handoff = await imagegenHandoffService.getStatus({ projectId });
+      if (reused.reused) handoff = await controlledImagegenHandoffService.getStatus({ projectId });
     }
 
     const trackedTask = taskForRun(projectId, run);
@@ -303,8 +328,8 @@ export function createBuiltinGenerationSupervisor({
         await save({ phase: 'recovering' });
         return publicStatus(projectId, run, handoff, preset);
       }
-      await imagegenHandoffService.resumeCurrent({ projectId });
-      handoff = await imagegenHandoffService.getStatus({ projectId });
+      await controlledImagegenHandoffService.resumeCurrent({ projectId });
+      handoff = await controlledImagegenHandoffService.getStatus({ projectId });
     }
     if (preparedByCurrentRun && handoff.reasonCode === 'ACTIVE_STATE_UNOWNED') {
       return waitForPersistenceRecovery();
@@ -312,12 +337,12 @@ export function createBuiltinGenerationSupervisor({
     if (preparedByCurrentRun && handoff.reasonCode === 'HANDOFF_PENDING') {
       const startedAt = run.dispatchStartedAt ? Date.parse(run.dispatchStartedAt) : now().getTime();
       if (now().getTime() - startedAt >= handoffPendingMs) {
-        await imagegenHandoffService.cancelCurrent({ projectId });
+        await controlledImagegenHandoffService.cancelCurrent({ projectId });
         run = await scheduleRetry(projectId, run, new Error('Codex 会话未在接管窗口内领取任务'));
       } else {
         await save({ phase: 'dispatching' });
       }
-      return publicStatus(projectId, run, await imagegenHandoffService.getStatus({ projectId }), preset);
+      return publicStatus(projectId, run, await controlledImagegenHandoffService.getStatus({ projectId }), preset);
     }
     if (preparedByCurrentRun && handoff.status === 'ready') {
       if (run.phase === 'recovering' && !due(run)) {
@@ -402,7 +427,7 @@ export function createBuiltinGenerationSupervisor({
       ? await markAttention(projectId, run, error)
       : await scheduleRetry(projectId, run, error);
     const [handoff, preset] = await Promise.all([
-      imagegenHandoffService.getStatus({ projectId }).catch(() => null),
+      controlledImagegenHandoffService.getStatus({ projectId }).catch(() => null),
       builtinBatchService.readPreset({ projectId }).catch(() => null)
     ]);
     return publicStatus(projectId, next, handoff, preset);
@@ -507,11 +532,18 @@ export function createBuiltinGenerationSupervisor({
 
   const { continueRun, abandonRecovery, pause, cancel, cancelPendingRebuild } =
     createBuiltinGenerationSupervisorCommands({
-      withProjectSerial, readRun, writeRun, builtinBatchService, imagegenHandoffService,
+      withProjectSerial, readRun, writeRun, builtinBatchService,
+      imagegenHandoffService: controlledImagegenHandoffService,
       reconcileLocked, publicStatus, schedulePersistenceRecovery, now, createUuid, fail
     });
 
-  const listPendingActions = async () => {
+  const listPendingActions = async ({ consumer = 'legacy' } = {}) => {
+    if (!['legacy', 'app-server-sidecar'].includes(consumer)) {
+      throw new TypeError('pending action consumer is invalid');
+    }
+    if (productionCoordinatorEnabled && consumer !== 'app-server-sidecar') {
+      return Object.freeze([]);
+    }
     const projects = await scanProjects();
     const actions = [];
     for (const project of projects) {
@@ -528,6 +560,12 @@ export function createBuiltinGenerationSupervisor({
   };
 
   const prepareDispatch = ({ projectId, runId }) => withProjectSerial(projectId, async () => {
+    if (productionCoordinatorEnabled) {
+      fail(
+        'LEGACY_IMAGEGEN_DISPATCH_DISABLED',
+        '普通出图已由 App Server sidecar 接管，旧桌面派发入口不可回退'
+      );
+    }
     let run = await readRun(projectId);
     if (!run || run.runId !== runId || run.desiredState !== 'running') {
       fail('DISPATCH_RUN_STALE', '内置出图派发任务已经变化');
@@ -535,7 +573,7 @@ export function createBuiltinGenerationSupervisor({
     const status = await reconcileLocked(projectId, run);
     run = await readRun(projectId);
     if (status.phase !== 'queue-ready') fail('DISPATCH_NOT_READY', status.message);
-    const handoff = await imagegenHandoffService.createNativeBridgeHandoff({ projectId });
+    const handoff = await controlledImagegenHandoffService.createNativeBridgeHandoff({ projectId });
     const attemptId = makeDispatchAttemptId(createUuid());
     run = updateBuiltinGenerationRun(run, {
       phase: 'dispatching',
@@ -555,6 +593,61 @@ export function createBuiltinGenerationSupervisor({
     });
   });
 
+  const prepareManagedDispatch = ({ projectId, runId }) => withProjectSerial(
+    projectId,
+    async () => {
+      if (!productionCoordinatorEnabled) {
+        fail('MANAGED_IMAGEGEN_DISPATCH_DISABLED', 'App Server sidecar 尚未启用');
+      }
+      let run = await readRun(projectId);
+      if (!run || run.runId !== runId || run.desiredState !== 'running') {
+        fail('DISPATCH_RUN_STALE', '内置出图派发任务已经变化');
+      }
+      const status = await reconcileLocked(projectId, run);
+      run = await readRun(projectId);
+      if (status.phase !== 'queue-ready') fail('DISPATCH_NOT_READY', status.message);
+      let execution = null;
+      try {
+        execution = await controlledImagegenHandoffService
+          .createManagedImagegenExecution({ projectId });
+        const attemptId = makeDispatchAttemptId(createUuid());
+        run = updateBuiltinGenerationRun(run, {
+          phase: 'dispatching',
+          dispatchAttempt: run.dispatchAttempt + 1,
+          dispatchAttemptId: attemptId,
+          dispatchStartedAt: now().toISOString(),
+          nextRetryAt: null,
+          lastError: ''
+        }, now().toISOString());
+        await writeRun(projectId, run);
+        return Object.freeze({
+          ...execution,
+          runId,
+          attemptId
+        });
+      } catch (error) {
+        if (!execution?.executionLease) throw error;
+        try {
+          const released = await releaseProjectExecution(execution.executionLease);
+          if (released !== true && released !== false) {
+            throw new Error('managed generation execution lease changed before rollback');
+          }
+        } catch (releaseError) {
+          const blocked = new BuiltinGenerationSupervisorError(
+            'MANAGED_EXECUTION_RELEASE_FAILED',
+            '托管出图登记失败，且项目执行租约尚未安全释放；已保留等待恢复',
+            { status: 503, cause: error }
+          );
+          blocked.protectedRecovery = true;
+          blocked.executionId = execution.executionId;
+          blocked.releaseError = safeSupervisorMessage(releaseError);
+          throw blocked;
+        }
+        throw error;
+      }
+    }
+  );
+
   const recordDispatch = ({
     projectId,
     runId,
@@ -570,10 +663,10 @@ export function createBuiltinGenerationSupervisor({
     if (sessionDispatched === true && codexOpened === true && dispatchMode === 'codex-desktop-task') {
       return reconcileLocked(projectId, run);
     }
-    await imagegenHandoffService.cancelCurrent({ projectId }).catch(() => {});
+    await controlledImagegenHandoffService.cancelCurrent({ projectId }).catch(() => {});
     run = await scheduleRetry(projectId, run, new Error('Codex 桌面会话未能自动接管'));
     const [handoff, preset] = await Promise.all([
-      imagegenHandoffService.getStatus({ projectId }).catch(() => null),
+      controlledImagegenHandoffService.getStatus({ projectId }).catch(() => null),
       builtinBatchService.readPreset({ projectId }).catch(() => null)
     ]);
     return publicStatus(projectId, run, handoff, preset);
@@ -641,7 +734,7 @@ export function createBuiltinGenerationSupervisor({
     }, now().toISOString());
     await writeRun(projectId, next);
     const [handoff, preset] = await Promise.all([
-      imagegenHandoffService.getStatus({ projectId }),
+      controlledImagegenHandoffService.getStatus({ projectId }),
       builtinBatchService.readPreset({ projectId })
     ]);
     return publicStatus(projectId, next, handoff, preset);
@@ -724,6 +817,7 @@ export function createBuiltinGenerationSupervisor({
     cancelPendingRebuild,
     listPendingActions,
     prepareDispatch,
+    prepareManagedDispatch,
     recordDispatch,
     recheckQuarantinedResult,
     discardQuarantinedResult,

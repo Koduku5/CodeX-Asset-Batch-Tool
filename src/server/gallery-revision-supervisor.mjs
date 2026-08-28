@@ -71,7 +71,8 @@ export function createGalleryRevisionSupervisor({
   maxDispatchAttempts = 8,
   galleryConcurrency = 3,
   getGalleryConcurrency = async () => galleryConcurrency,
-  migrateProjectLayout = null
+  migrateProjectLayout = null,
+  productionCoordinatorEnabled = false
 } = {}) {
   if (typeof resolveProjectRoot !== 'function') throw new TypeError('resolveProjectRoot is required');
   if (typeof scanProjects !== 'function') throw new TypeError('scanProjects is required');
@@ -96,6 +97,9 @@ export function createGalleryRevisionSupervisor({
   if (typeof getGalleryConcurrency !== 'function') throw new TypeError('getGalleryConcurrency must be a function');
   if (migrateProjectLayout !== null && typeof migrateProjectLayout !== 'function') {
     throw new TypeError('migrateProjectLayout must be a function');
+  }
+  if (typeof productionCoordinatorEnabled !== 'boolean') {
+    throw new TypeError('productionCoordinatorEnabled must be boolean');
   }
   const admitGallery = withGalleryAdmission ?? (async (projectId, lane, operation) => (
     lane === 'gallery-derivation'
@@ -229,6 +233,10 @@ export function createGalleryRevisionSupervisor({
     recoveryActive.set(key, operation);
   };
   const triggerRecoveries = (snapshot) => {
+    // In production sidecar mode every recovery decision must be fenced by the
+    // shared RecoveryPort.  The legacy batch recovery below proves only the
+    // historical nonce and therefore must never race or bypass ClaimFenceV1.
+    if (productionCoordinatorEnabled) return;
     const nowMs = now().getTime();
     for (const status of snapshot.statuses) {
       if (status.reason !== 'worker_recovery_required'
@@ -275,7 +283,7 @@ export function createGalleryRevisionSupervisor({
     return Object.freeze(status);
   };
 
-  const beginDispatch = async ({ projectId, batchId } = {}) => {
+  const beginDispatchInternal = async ({ projectId, batchId } = {}) => {
     const id = requireProjectId(projectId);
     const batch = requireBatchId(batchId);
     const preview = await getBatch({ projectId: id, batchId: batch });
@@ -314,6 +322,23 @@ export function createGalleryRevisionSupervisor({
       }
       throw error;
     }
+  };
+
+  const beginDispatch = (input) => {
+    if (productionCoordinatorEnabled) {
+      fail(
+        'LEGACY_GALLERY_DISPATCH_DISABLED',
+        '图库 ImageGen 已由 App Server sidecar 接管，旧桌面派发入口不可回退'
+      );
+    }
+    return beginDispatchInternal(input);
+  };
+
+  const beginManagedDispatch = (input) => {
+    if (!productionCoordinatorEnabled) {
+      fail('MANAGED_GALLERY_DISPATCH_DISABLED', 'App Server sidecar 尚未启用');
+    }
+    return beginDispatchInternal(input);
   };
 
   const markManualHandoff = async ({ projectId, batchId } = {}) => {
@@ -376,7 +401,13 @@ export function createGalleryRevisionSupervisor({
     return Object.freeze(snapshot.statuses.find((candidate) => candidate.batchId === batch));
   };
 
-  const listPendingActions = async () => {
+  const listPendingActions = async ({ consumer = 'legacy' } = {}) => {
+    if (!['legacy', 'app-server-sidecar'].includes(consumer)) {
+      throw new TypeError('pending action consumer is invalid');
+    }
+    if (productionCoordinatorEnabled && consumer !== 'app-server-sidecar') {
+      return Object.freeze([]);
+    }
     const projects = await scanProjects();
     const actions = [];
     for (const project of projects) {
@@ -472,6 +503,7 @@ export function createGalleryRevisionSupervisor({
     listBatches,
     getBatch,
     beginDispatch,
+    beginManagedDispatch,
     markManualHandoff,
     requestRedispatch,
     listPendingActions,

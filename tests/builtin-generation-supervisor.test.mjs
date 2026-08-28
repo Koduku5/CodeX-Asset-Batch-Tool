@@ -58,7 +58,10 @@ const fixture = async ({
   reuseClassificationHandler = null,
   classificationCacheAvailable = reuseClassificationResult.reused === true,
   useExecutionLease = false,
-  quarantineActionResolver = undefined
+  quarantineActionResolver = undefined,
+  productionCoordinatorEnabled = false,
+  createManagedImagegenExecutionHandler = null,
+  releaseProjectExecutionHandler = null
 } = {}) => {
   const root = await mkdtemp(join(tmpdir(), 'ka-builtin-supervisor-'));
   const preset = { confirmedAt: '2026-08-20T08:00:00.000Z' };
@@ -199,6 +202,12 @@ const fixture = async ({
     async createNativeBridgeHandoff() {
       currentHandoff = handoff('blocked', 'HANDOFF_PENDING');
       return { handoffText: 'ticket', workingDirectory: root };
+    },
+    async createManagedImagegenExecution(input) {
+      if (!createManagedImagegenExecutionHandler) {
+        throw new Error('managed ImageGen execution was not configured for this fixture');
+      }
+      return createManagedImagegenExecutionHandler({ ...input, root });
     }
   };
   const createSupervisor = () => createBuiltinGenerationSupervisor({
@@ -261,9 +270,12 @@ const fixture = async ({
     acquirePipelineTask: async () => ({
       owner: 'pipeline', projectId: 'project-a', executionId: `execution-${'a'.repeat(32)}`
     }),
-    releaseProjectExecution: async () => {
+    releaseProjectExecution: async (lease) => {
       if (useExecutionLease) executionReleases += 1;
+      if (releaseProjectExecutionHandler) return releaseProjectExecutionHandler(lease);
+      return true;
     },
+    productionCoordinatorEnabled,
     createUuid: () => `${String(++uuid).padStart(8, '0')}-0000-0000-0000-000000000000`,
     random: () => 0.5,
     now: () => new Date(clock)
@@ -398,6 +410,78 @@ test('one start intent classifies, dispatches and reaches a non-reusable termina
   }));
   assert.equal((await f.supervisor.getStatus({ projectId: 'project-a' })).phase, 'completed');
   assert.deepEqual(await f.supervisor.listPendingActions(), []);
+});
+
+test('managed dispatch resolves project lease rollback outcomes after registration failure', async (t) => {
+  const executionId = 'execution-0123456789abcdef0123456789abcdef';
+  const lease = {
+    projectId: 'project-a',
+    executionId,
+    owner: 'builtin-imagegen',
+    token: 'managed-lease-token'
+  };
+  for (const rollback of [
+    { name: 'released', result: true },
+    { name: 'already absent', result: false },
+    { name: 'outcome unknown', error: new Error('release cleanup failed') }
+  ]) {
+    await t.test(rollback.name, async (subtest) => {
+      const released = [];
+      const f = await fixture({
+        productionCoordinatorEnabled: true,
+        createManagedImagegenExecutionHandler: async ({ root }) => {
+          const stateDirectory = join(root, '.ka', 'state', 'prompt-studio');
+          await rm(stateDirectory, { recursive: true, force: true });
+          await writeFile(stateDirectory, 'force the following durable write to fail', 'utf8');
+          return {
+            lane: 'generation',
+            projectId: 'project-a',
+            projectRoot: root,
+            projectRootIdentity: 'project-root-identity-a',
+            executionId,
+            executionLease: lease,
+            workerCount: 1
+          };
+        },
+        releaseProjectExecutionHandler: async (observed) => {
+          released.push(observed);
+          if (observed.owner !== 'builtin-imagegen') return true;
+          if (rollback.error) throw rollback.error;
+          return rollback.result;
+        }
+      });
+      subtest.after(() => rm(f.root, { recursive: true, force: true }));
+      let status = await f.supervisor.start({
+        projectId: 'project-a',
+        mode: 'reuse-or-build',
+        expectedPresetConfirmedAt: f.preset.confirmedAt
+      });
+      assert.equal(status.phase, 'classifying');
+      f.tasks[0].status = 'succeeded';
+      f.setHandoff(handoff('ready', 'READY'));
+      await new Promise((resolve) => setImmediate(resolve));
+      status = await f.supervisor.getStatus({ projectId: 'project-a' });
+      assert.equal(status.phase, 'queue-ready');
+      const [action] = await f.supervisor.listPendingActions({ consumer: 'app-server-sidecar' });
+
+      let observed;
+      await assert.rejects(
+        f.supervisor.prepareManagedDispatch(action),
+        (error) => {
+          observed = error;
+          return rollback.error
+            ? error.code === 'MANAGED_EXECUTION_RELEASE_FAILED'
+            : /项目存储路径含非普通目录/u.test(error.message);
+        }
+      );
+      assert.deepEqual(released.filter((entry) => entry.owner === 'builtin-imagegen'), [lease]);
+      if (rollback.error) {
+        assert.equal(observed.protectedRecovery, true);
+        assert.equal(observed.executionId, executionId);
+        assert.match(observed.releaseError, /release cleanup failed/u);
+      }
+    });
+  }
 });
 
 test('an in-flight reuse-or-build classification cannot inherit an old queue terminal state', async (t) => {

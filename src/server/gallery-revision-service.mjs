@@ -51,7 +51,8 @@ export function createGalleryRevisionService({
   retryPreparations = retryFailedPromptRedrawPreparations,
   withCreationAdmission = async (_projectId, operation) => operation(),
   galleryConcurrency = 3,
-  getGalleryConcurrency = async () => galleryConcurrency
+  getGalleryConcurrency = async () => galleryConcurrency,
+  productionCoordinatorEnabled = false
 } = {}) {
   if (!galleryService || typeof galleryService.getRevisionSources !== 'function') {
     throw new TypeError('galleryService.getRevisionSources is required');
@@ -77,6 +78,9 @@ export function createGalleryRevisionService({
   if (typeof getGalleryConcurrency !== 'function'
     || typeof withCreationAdmission !== 'function') {
     throw new TypeError('Gallery concurrency and creation admission must be functions');
+  }
+  if (typeof productionCoordinatorEnabled !== 'boolean') {
+    throw new TypeError('productionCoordinatorEnabled must be boolean');
   }
   if (supervisor && (
     typeof supervisor.listBatches !== 'function'
@@ -419,6 +423,13 @@ export function createGalleryRevisionService({
   // worker.  It revokes the live claim before re-dispatch so a late receipt
   // cannot create an unexpected gallery version.
   const recoverBatch = async ({ projectId, batchId } = {}) => {
+    if (productionCoordinatorEnabled) {
+      fail(
+        'LEGACY_GALLERY_RECOVERY_DISABLED',
+        '图库恢复已由统一 RecoveryPort 接管；旧 nonce-only 恢复入口已安全阻断',
+        { status: 409 }
+      );
+    }
     if (!supervisor) fail('REVISION_SUPERVISOR_UNAVAILABLE', '返修批次恢复服务暂时不可用', { status: 503 });
     const id = requireProjectId(projectId);
     const batch = requireBatchId(batchId);
