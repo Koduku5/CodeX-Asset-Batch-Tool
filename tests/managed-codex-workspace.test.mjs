@@ -285,6 +285,45 @@ test('unwritable and reparse-point workspace chains are typed global environment
   );
 });
 
+test('Windows EPERM is idempotent only when immutable files are already read-only', async (context) => {
+  const root = await makeRoot(context);
+  const applicationStateRoot = path.join(root, 'readonly-eperm-state');
+  const initial = createManagedCodexWorkspace({ applicationStateRoot });
+  const prepared = await initial.prepare();
+  const epermWhenAlreadyReadOnly = async (target, mode) => {
+    const info = await lstat(target);
+    if ((info.mode & 0o222) === 0) {
+      const error = new Error('already read-only');
+      error.code = 'EPERM';
+      throw error;
+    }
+    return chmod(target, mode);
+  };
+  const idempotent = createManagedCodexWorkspace({
+    applicationStateRoot,
+    fileSystem: { chmod: epermWhenAlreadyReadOnly }
+  });
+  const staging = await idempotent.prepareClaimStaging(identity());
+  assert.equal(staging.projectId, 'project-a');
+
+  const readmePath = path.join(
+    prepared.workspaceRoot,
+    MANAGED_CODEX_WORKSPACE_README_FILENAME
+  );
+  await chmod(readmePath, 0o600);
+  const unsafe = createManagedCodexWorkspace({
+    applicationStateRoot,
+    fileSystem: {
+      chmod: async () => {
+        const error = new Error('cannot enforce read-only');
+        error.code = 'EPERM';
+        throw error;
+      }
+    }
+  });
+  await assertBlocked(() => unsafe.prepare(), 'MANAGED_WORKSPACE_UNWRITABLE');
+});
+
 test('a different canonical string cannot be accepted when Windows file identity is unavailable', async (context) => {
   const root = await makeRoot(context);
   const applicationStateRoot = path.join(root, 'zero-file-id-state');

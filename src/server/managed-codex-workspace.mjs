@@ -366,6 +366,27 @@ export const createManagedCodexWorkspace = ({
   let prepareFlight = null;
 
   const writeImmutableBytes = async (target, bytes, expectedSha256, label) => {
+    const enforceReadOnly = async () => {
+      try {
+        await fileSystem.chmod(target, 0o444);
+      } catch (error) {
+        if (['ENOSYS', 'EINVAL'].includes(error?.code)) return;
+        if (error?.code === 'EPERM') {
+          try {
+            const current = await fileSystem.lstat(target);
+            if (!current.isSymbolicLink()
+              && current.isFile()
+              && Number.isInteger(current.mode)
+              && (current.mode & 0o222) === 0) {
+              return;
+            }
+          } catch {
+            // Preserve the original chmod failure below.
+          }
+        }
+        mapIoError(error, `设置${label}只读属性`);
+      }
+    };
     const verifyInstalled = async () => {
       await pathSafety.assertExistingSafeChain(target, label, { finalKind: 'file' });
       let actual;
@@ -380,11 +401,7 @@ export const createManagedCodexWorkspace = ({
           `${label} 内容或 SHA-256 与不可变合同不一致`
         );
       }
-      await fileSystem.chmod(target, 0o444).catch((error) => {
-        if (!['ENOSYS', 'EINVAL'].includes(error?.code)) {
-          mapIoError(error, `设置${label}只读属性`);
-        }
-      });
+      await enforceReadOnly();
     };
     let info;
     try {
@@ -417,9 +434,7 @@ export const createManagedCodexWorkspace = ({
         await verifyInstalled();
         return;
       }
-      await fileSystem.chmod(target, 0o444).catch((error) => {
-        if (!['ENOSYS', 'EINVAL'].includes(error?.code)) throw error;
-      });
+      await enforceReadOnly();
       await verifyInstalled();
     } catch (error) {
       mapIoError(error, `创建${label}`);
