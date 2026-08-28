@@ -13,6 +13,11 @@ import {
 } from './supervisor-state.mjs';
 import { persistenceRecoveryDue } from './persistence-recovery.mjs';
 import { reconcileBuiltinGenerationCancellation } from './cancellation-reconciliation.mjs';
+import {
+  applyGenerationPauseSummary,
+  bindGenerationControl,
+  runBoundGenerationControl
+} from './generation-control-port.mjs';
 
 const projectTaskIsBusy = (error) => String(error?.code ?? '') === 'PROJECT_TASK_BUSY';
 
@@ -68,6 +73,7 @@ export const createBuiltinGenerationReconciliationController = ({
   const due = (run) => !run.nextRetryAt || Date.parse(run.nextRetryAt) <= now().getTime();
   const recoveryDue = (run) => persistenceRecoveryDue(run, now());
   const schedulePersistenceRecovery = persistenceRecovery.schedule;
+  const resolveGenerationControl = controlledImagegenHandoffService.resolveGenerationControl;
 
   const pauseGenerationIfNeeded = async (projectId, handoff) => {
     if (handoff.reasonCode === 'USER_PAUSED') return;
@@ -125,14 +131,29 @@ export const createBuiltinGenerationReconciliationController = ({
 
     if (run.desiredState === 'paused') {
       await abortClassificationReuse(projectId);
-      if (handoff.reasonCode === 'ACTIVE_STATE_UNOWNED') {
-        return waitForPersistenceRecovery({ publicPhase: 'pausing' });
-      }
       const task = activeClassificationTask(projectId);
       if (task) await pauseClassificationTask(task.taskId);
-      await pauseGenerationIfNeeded(projectId, handoff);
+      const observedAt = now().toISOString();
+      const control = await bindGenerationControl({
+        resolveGenerationControl,
+        projectId,
+        run
+      });
+      const summary = await runBoundGenerationControl({
+        control,
+        mode: 'pause',
+        startedAt: null,
+        deadlineAt: null,
+        observedAt
+      });
+      run = applyGenerationPauseSummary({
+        run,
+        summary,
+        executionId: control.scope.executionId,
+        observedAt
+      });
+      await writeRun(projectId, run);
       handoff = await controlledImagegenHandoffService.getStatus({ projectId });
-      await save({ phase: Number(handoff.counts?.active ?? 0) > 0 ? 'pausing' : 'paused' });
       return publicStatus(projectId, run, handoff, preset);
     }
 
@@ -146,9 +167,8 @@ export const createBuiltinGenerationReconciliationController = ({
         activeClassificationTask,
         pauseClassificationTask,
         now,
-        pauseGenerationIfNeeded,
         imagegenHandoffService: controlledImagegenHandoffService,
-        save,
+        resolveGenerationControl,
         publicStatus,
         builtinBatchService,
         markAttention,
@@ -331,9 +351,28 @@ export const createBuiltinGenerationReconciliationController = ({
 
   const recoverFromError = async (projectId, run, error) => {
     const code = String(error?.code ?? '');
-    const next = PERMANENT_ERROR_CODES.has(code)
-      ? await markAttention(projectId, run, error)
-      : await scheduleRetry(projectId, run, error);
+    let next;
+    if (run.desiredState === 'paused') {
+      next = updateBuiltinGenerationRun(run, {
+        phase: run.phase === 'paused' ? 'paused' : 'pausing',
+        nextRetryAt: null,
+        lastError: safeSupervisorMessage(error, '暂停控制需要安全检查'),
+        persistenceRecovery: {
+          ...run.persistenceRecovery,
+          state: 'blocked',
+          blocked: Math.max(1, run.persistenceRecovery.blocked),
+          nextRetryAt: null,
+          message: safeSupervisorMessage(error, '暂停控制未取得完整 execution 证明')
+        }
+      }, now().toISOString());
+      await writeRun(projectId, next);
+    } else if (run.desiredState === 'cancelled') {
+      next = await markAttention(projectId, run, error);
+    } else {
+      next = PERMANENT_ERROR_CODES.has(code)
+        ? await markAttention(projectId, run, error)
+        : await scheduleRetry(projectId, run, error);
+    }
     const [handoff, preset] = await Promise.all([
       controlledImagegenHandoffService.getStatus({ projectId }).catch(() => null),
       builtinBatchService.readPreset({ projectId }).catch(() => null)

@@ -48,12 +48,45 @@ const handoff = (status, reasonCode, overrides = {}) => ({
   ...overrides
 });
 
+const recoverySummary = (state, overrides = {}) => ({
+  state,
+  detected: 0,
+  recovered: 0,
+  retryQueued: 0,
+  blocked: state.includes('integrity_blocked') ? 1 : 0,
+  nextRetryAt: state === 'retry_wait' ? '2026-08-20T08:00:30.000Z' : null,
+  message: state,
+  ...overrides
+});
+
+const legacyRecoverySummary = (result, input) => {
+  const detected = result.detected ?? result.detectedDuringRecovery ?? 0;
+  const recovered = result.recovered ?? result.completedDuringRecovery ?? 0;
+  const blocked = result.blocked ?? 0;
+  const state = result.projectIntegrityBlocked ? 'project_integrity_blocked'
+    : result.recoveryBlocked ? 'integrity_blocked'
+      : result.recoveryPending ? 'retry_wait'
+        : result.executionIsolated ? 'no_trusted_image'
+          : 'recovered';
+  return recoverySummary(state, {
+    detected,
+    recovered,
+    blocked,
+    nextRetryAt: state === 'retry_wait'
+      ? new Date(Date.parse(input.observedAt) + 30_000).toISOString()
+      : null,
+    message: result.message ?? state
+  });
+};
+
 const fixture = async ({
   initialHandoff = handoff('blocked', 'BATCH_OUT_OF_SYNC'),
   startTaskError = null,
   discardQueueError = null,
   recoverCurrentResult = null,
   recoverCurrentHandler = null,
+  controlStepHandler = null,
+  controlStepResult = null,
   reuseClassificationResult = { reused: false },
   reuseClassificationHandler = null,
   classificationCacheAvailable = reuseClassificationResult.reused === true,
@@ -83,6 +116,7 @@ const fixture = async ({
   let clock = new Date('2026-08-20T08:00:00.000Z');
   let currentStartTaskError = startTaskError;
   let currentDiscardQueueError = discardQueueError;
+  const controlInputs = [];
   const taskRunner = {
     listTasks: () => tasks.map((task) => ({ ...task })),
     hasActiveTask: () => tasks.some((task) => ['queued', 'running', 'pausing'].includes(task.status)),
@@ -208,6 +242,77 @@ const fixture = async ({
         throw new Error('managed ImageGen execution was not configured for this fixture');
       }
       return createManagedImagegenExecutionHandler({ ...input, root });
+    },
+    async resolveGenerationControl({ projectId, runId, expectedExecutionId }) {
+      const executionId = `execution-${runId.slice('builtin-run-'.length)}`;
+      assert.equal(projectId, 'project-a');
+      if (expectedExecutionId !== null) assert.equal(expectedExecutionId, executionId);
+      return {
+        scope: {
+          projectRootIdentity: `fixture:${root}`,
+          projectId,
+          lane: 'generation',
+          executionId
+        },
+        async reconcile(input) {
+          controlInputs.push(structuredClone(input));
+          if (controlStepHandler) {
+            return controlStepHandler({
+              input,
+              handoff: structuredClone(currentHandoff),
+              setHandoff(value) { currentHandoff = structuredClone(value); }
+            });
+          }
+          if (controlStepResult) return structuredClone(controlStepResult);
+          if (recoverCurrentHandler) {
+            const result = await recoverCurrentHandler({
+              input: {
+                ...input,
+                expireTransient: input.mode === 'cancel'
+                  && Date.parse(input.observedAt) >= Date.parse(input.deadlineAt)
+              },
+              handoff: structuredClone(currentHandoff),
+              setHandoff(value) { currentHandoff = structuredClone(value); }
+            });
+            return legacyRecoverySummary(result, input);
+          }
+          if (recoverCurrentResult) {
+            return legacyRecoverySummary(structuredClone(recoverCurrentResult), input);
+          }
+          if (currentDiscardQueueError) {
+            return recoverySummary('retry_wait', {
+              nextRetryAt: new Date(Date.parse(input.observedAt) + 30_000).toISOString()
+            });
+          }
+          const active = Number(currentHandoff.counts?.active ?? 0);
+          if (input.mode === 'pause') {
+            if (currentHandoff.reasonCode === 'ACTIVE_STATE_UNOWNED') {
+              recoveries += 1;
+              currentHandoff = handoff('blocked', 'USER_PAUSED', {
+                counts: { ...currentHandoff.counts, active: 0, completed: active },
+                activeBackend: null
+              });
+              return recoverySummary('recovered', { detected: active, recovered: active });
+            }
+            currentHandoff = handoff('blocked', 'USER_PAUSED', {
+              counts: currentHandoff.counts,
+              activeBackend: active ? 'builtin' : null
+            });
+            return active > 0
+              ? recoverySummary('retry_wait', { detected: active })
+              : recoverySummary('recovered');
+          }
+          currentHandoff = handoff('cancelled', 'QUEUE_CANCELLED', {
+            counts: { ...currentHandoff.counts, active: 0, pending: 0 },
+            activeBackend: null
+          });
+          return recoverySummary('recovered', { detected: active, recovered: active });
+        },
+        async resumeGeneration() {
+          resumes += 1;
+          currentHandoff = handoff('ready', 'READY', { counts: currentHandoff.counts });
+        }
+      };
     }
   };
   const createSupervisor = () => createBuiltinGenerationSupervisor({
@@ -290,6 +395,7 @@ const fixture = async ({
     setStartTaskError(value) { currentStartTaskError = value; },
     setDiscardQueueError(value) { currentDiscardQueueError = value; },
     tasks,
+    controlInputs,
     advance(milliseconds) { clock = new Date(clock.getTime() + milliseconds); },
     setHandoff(value) { currentHandoff = structuredClone(value); },
     async setPersistedRun(changes) {
@@ -484,7 +590,7 @@ test('managed dispatch resolves project lease rollback outcomes after registrati
   }
 });
 
-test('production reconciliation never reaches raw legacy handoff mutations', async (t) => {
+test('production reconciliation uses the bound generation control port, never legacy mutations', async (t) => {
   const f = await fixture({ productionCoordinatorEnabled: true });
   t.after(() => rm(f.root, { recursive: true, force: true }));
   let status = await f.supervisor.start({
@@ -501,10 +607,14 @@ test('production reconciliation never reaches raw legacy handoff mutations', asy
   status = await f.supervisor.getStatus({ projectId: 'project-a' });
   assert.equal(status.phase, 'generating');
 
-  await assert.rejects(
-    f.supervisor.pause({ projectId: 'project-a' }),
-    (error) => error?.code === 'LEGACY_IMAGEGEN_CONTROL_DISABLED'
-  );
+  status = await f.supervisor.pause({ projectId: 'project-a' });
+  assert.equal(status.phase, 'pausing');
+  assert.deepEqual(f.controlInputs, [{
+    mode: 'pause',
+    startedAt: null,
+    deadlineAt: null,
+    observedAt: '2026-08-20T08:00:00.000Z'
+  }]);
   assert.deepEqual(
     f.stats(),
     {
@@ -1053,6 +1163,7 @@ test('rebuild freezes config before cancellation and cancelling the pending rebu
     activeBackend: 'builtin',
     counts: counts({ pending: 1, active: 1 })
   }));
+  assert.equal((await f.supervisor.pause({ projectId: 'project-a' })).phase, 'pausing');
   const draining = await f.supervisor.start({
     projectId: 'project-a',
     mode: 'reclassify-selected',
@@ -1074,7 +1185,7 @@ test('rebuild freezes config before cancellation and cancelling the pending rebu
   assert.equal(f.stats().activatedRebuilds, 0);
 });
 
-test('cancellation waits for a closing project lease and then discards the queue', async (t) => {
+test('cancellation waits for bound control closure before completing the safe drain', async (t) => {
   const busy = Object.assign(new Error('previous execution lease is still closing'), {
     code: 'PROJECT_TASK_BUSY'
   });
@@ -1092,26 +1203,29 @@ test('cancellation waits for a closing project lease and then discards the queue
 
   let status = await f.supervisor.cancel({ projectId: 'project-a' });
   assert.equal(status.phase, 'cancelling');
+  const deadlineAt = status.cancellation.deadlineAt;
   await assert.rejects(
     f.supervisor.withGalleryCreationAdmission('project-a', async () => 'must-not-run'),
     (error) => error?.code === 'GALLERY_CREATION_DURING_SAFE_DRAIN'
       && /正在安全收尾/u.test(error.message)
   );
-  status = await f.supervisor.getStatus({ projectId: 'project-a' });
+  const restarted = f.createSupervisor();
+  status = await restarted.getStatus({ projectId: 'project-a' });
   assert.equal(status.phase, 'cancelling');
+  assert.equal(status.cancellation.deadlineAt, deadlineAt);
   assert.equal(status.retry.attempt, 0);
 
   f.setDiscardQueueError(null);
-  status = await f.supervisor.getStatus({ projectId: 'project-a' });
+  status = await restarted.getStatus({ projectId: 'project-a' });
   assert.equal(status.phase, 'cancelled');
-  assert.equal(f.stats().discards, 1);
+  assert.equal(f.stats().discards, 0);
   assert.equal(await f.supervisor.withGalleryCreationAdmission(
     'project-a',
     async () => 'admitted-after-safe-drain'
   ), 'admitted-after-safe-drain');
 });
 
-test('cancelling rejects duplicate cancel and late rebuild registration', async (t) => {
+test('duplicate cancel is idempotent while late rebuild registration is rejected', async (t) => {
   const busy = Object.assign(new Error('project lease is closing'), {
     code: 'PROJECT_TASK_BUSY'
   });
@@ -1122,11 +1236,14 @@ test('cancelling rejects duplicate cancel and late rebuild registration', async 
     mode: 'reuse-or-build',
     expectedPresetConfirmedAt: f.preset.confirmedAt
   });
-  assert.equal((await f.supervisor.cancel({ projectId: 'project-a' })).phase, 'cancelling');
-  await assert.rejects(
-    f.supervisor.cancel({ projectId: 'project-a' }),
-    (error) => error?.code === 'RUN_ALREADY_CANCELLING'
-  );
+  assert.equal((await f.supervisor.pause({ projectId: 'project-a' })).phase, 'pausing');
+  const first = await f.supervisor.cancel({ projectId: 'project-a' });
+  assert.equal(first.phase, 'cancelling');
+  const duplicate = await f.supervisor.cancel({ projectId: 'project-a' });
+  assert.equal(duplicate.phase, 'cancelling');
+  assert.equal(duplicate.cancellation.startedAt, first.cancellation.startedAt);
+  assert.equal(duplicate.cancellation.deadlineAt, first.cancellation.deadlineAt);
+  assert.equal(f.controlInputs.length, 2);
   await assert.rejects(
     f.supervisor.start({
       projectId: 'project-a',
@@ -1139,7 +1256,7 @@ test('cancelling rejects duplicate cancel and late rebuild registration', async 
   assert.equal(f.stats().frozenRebuilds, 0);
 });
 
-test('cancellation force-recovers active image claims before discarding the queue', async (t) => {
+test('cancellation delegates active image closure to the bound generation control port', async (t) => {
   const f = await fixture({
     initialHandoff: handoff('active', 'BUILTIN_ACTIVE', {
       activeBackend: 'builtin',
@@ -1156,10 +1273,11 @@ test('cancellation force-recovers active image claims before discarding the queu
   const status = await f.supervisor.cancel({ projectId: 'project-a' });
   assert.equal(status.phase, 'cancelled');
   assert.deepEqual(f.stats(), {
-    invalidations: 0, pauses: 1, cancels: 0, discards: 1, resumes: 0, recoveries: 1,
+    invalidations: 0, pauses: 0, cancels: 0, discards: 0, resumes: 0, recoveries: 0,
     classificationReuses: 0, executionReleases: 0,
     sealedRebuilds: 0, frozenRebuilds: 0, activatedRebuilds: 0, lastSealedRunId: null
   });
+  assert.equal(f.controlInputs.length, 1);
 });
 
 test('continue is forbidden while pausing and becomes available only after active claims settle', async (t) => {
@@ -1180,7 +1298,8 @@ test('continue is forbidden while pausing and becomes available only after activ
     'project-a',
     async () => 'admitted-while-pausing'
   ), 'admitted-while-pausing');
-
+  f.advance(60_001);
+  assert.equal((await f.supervisor.getStatus({ projectId: 'project-a' })).phase, 'pausing');
   await assert.rejects(
     f.supervisor.continueRun({ projectId: 'project-a' }),
     (error) => error?.code === 'RUN_STILL_PAUSING'
@@ -1515,27 +1634,26 @@ test('project integrity conflict blocks registration and deletion before either 
   assert.equal(ran, false);
 });
 
-test('legacy ready queues wait for explicit continue and manual pause survives reconciliation', async (t) => {
+test('legacy ready queues without a paused run remain fail closed for continue', async (t) => {
   const f = await fixture({ initialHandoff: handoff('ready', 'READY') });
   t.after(() => rm(f.root, { recursive: true, force: true }));
   let status = await f.supervisor.getStatus({ projectId: 'project-a' });
   assert.equal(status.phase, 'idle');
-  assert.equal(status.canContinue, true);
+  assert.equal(status.canContinue, false);
   assert.deepEqual(await f.supervisor.listPendingActions(), []);
-
-  status = await f.supervisor.continueRun({ projectId: 'project-a' });
-  assert.equal(status.phase, 'queue-ready');
-  status = await f.supervisor.pause({ projectId: 'project-a' });
-  assert.equal(status.phase, 'paused');
-  assert.deepEqual(await f.supervisor.listPendingActions(), []);
-  status = await f.supervisor.continueRun({ projectId: 'project-a' });
-  assert.equal(status.phase, 'queue-ready');
+  await assert.rejects(
+    f.supervisor.continueRun({ projectId: 'project-a' }),
+    (error) => error?.code === 'RUN_NOT_CONTINUABLE'
+  );
 });
 
 test('a failed automatic dispatch revokes the prepared handoff and enters bounded recovery', async (t) => {
   const f = await fixture({ initialHandoff: handoff('ready', 'READY') });
   t.after(() => rm(f.root, { recursive: true, force: true }));
-  const ready = await f.supervisor.continueRun({ projectId: 'project-a' });
+  const ready = await f.supervisor.start({
+    projectId: 'project-a', mode: 'reuse-or-build',
+    expectedPresetConfirmedAt: f.preset.confirmedAt
+  });
   const dispatch = await f.supervisor.prepareDispatch({
     projectId: 'project-a', runId: ready.runId
   });
@@ -1564,7 +1682,10 @@ test('a failed automatic dispatch revokes the prepared handoff and enters bounde
 test('a missing worker claim is reclaimed after the handoff window and then backs off', async (t) => {
   const f = await fixture({ initialHandoff: handoff('ready', 'READY') });
   t.after(() => rm(f.root, { recursive: true, force: true }));
-  const ready = await f.supervisor.continueRun({ projectId: 'project-a' });
+  const ready = await f.supervisor.start({
+    projectId: 'project-a', mode: 'reuse-or-build',
+    expectedPresetConfirmedAt: f.preset.confirmedAt
+  });
   const dispatch = await f.supervisor.prepareDispatch({
     projectId: 'project-a', runId: ready.runId
   });
@@ -1621,12 +1742,9 @@ test('pause rescues an orphaned generated image before remaining paused', async 
     activeBackend: 'builtin', counts: counts({ pending: 1, active: 1 })
   }));
   let status = await f.supervisor.pause({ projectId: 'project-a' });
-  assert.equal(status.phase, 'pausing');
+  assert.equal(status.phase, 'paused');
   assert.equal(status.desiredState, 'paused');
   assert.match(status.message, /暂停/u);
-  await new Promise((resolve) => setImmediate(resolve));
-  status = await f.supervisor.getStatus({ projectId: 'project-a' });
-  assert.equal(status.phase, 'paused');
   assert.equal(status.recovery.recovered, 1);
   assert.equal(f.stats().recoveries, 1);
   assert.equal(f.stats().cancels, 0);
@@ -1650,8 +1768,8 @@ test('cancel rescues an orphaned generated image before discarding the remaining
   assert.equal(status.phase, 'cancelled');
   assert.equal(status.desiredState, 'cancelled');
   assert.equal(status.cancellation.recovered, 1);
-  assert.equal(f.stats().recoveries, 1);
-  assert.equal(f.stats().discards, 1);
+  assert.equal(f.stats().recoveries, 0);
+  assert.equal(f.stats().discards, 0);
   assert.equal(f.stats().cancels, 0);
 });
 
@@ -1685,12 +1803,12 @@ test('cancellation preserves the original claim for 60 seconds before isolating 
   f.advance(60_001);
   status = await f.supervisor.getStatus({ projectId: 'project-a' });
   assert.equal(status.phase, 'cancelled');
-  assert.equal(status.cancellation.retryQueued, 1);
+  assert.equal(status.cancellation.retryQueued, 0);
   assert.equal(status.sessionTermination.state, 'isolated');
   assert.equal(expired, true);
 });
 
-test('abandoning a blocked cancellation keeps the user cancel intent instead of resuming the old queue', async (t) => {
+test('claim-local cancellation isolation cannot be abandoned or requeued', async (t) => {
   const f = await fixture({
     initialHandoff: handoff('active', 'BUILTIN_ACTIVE', {
       activeBackend: 'builtin', counts: counts({ pending: 1, active: 1 })
@@ -1713,17 +1831,15 @@ test('abandoning a blocked cancellation keeps the user cancel intent instead of 
     activeBackend: 'builtin', counts: counts({ pending: 1, active: 1 })
   }));
   let status = await f.supervisor.cancel({ projectId: 'project-a' });
-  assert.equal(status.phase, 'attention-required');
-  assert.equal(status.desiredState, 'cancelled');
-  assert.equal(status.cancellation.state, 'blocked');
-  assert.equal(status.recovery.state, 'blocked');
-
-  status = await f.supervisor.abandonRecovery({ projectId: 'project-a' });
   assert.equal(status.phase, 'cancelled');
   assert.equal(status.desiredState, 'cancelled');
   assert.equal(status.cancellation.state, 'completed');
-  assert.equal(status.recovery.state, 'retry_queued');
-  assert.equal(f.stats().discards, 1);
+  assert.equal(status.sessionTermination.state, 'isolated');
+  await assert.rejects(
+    f.supervisor.abandonRecovery({ projectId: 'project-a' }),
+    (error) => error?.code === 'RUN_RECOVERY_NOT_BLOCKED'
+  );
+  assert.equal(f.stats().discards, 0);
 });
 
 test('a safely blocked recovery can be explicitly abandoned and requeued', async (t) => {
@@ -1831,7 +1947,10 @@ test('a stale unsupported-pinning diagnostic is transient instead of a permanent
 test('manual pause remains authoritative after a supervisor restart', async (t) => {
   const f = await fixture({ initialHandoff: handoff('ready', 'READY') });
   t.after(() => rm(f.root, { recursive: true, force: true }));
-  await f.supervisor.continueRun({ projectId: 'project-a' });
+  await f.supervisor.start({
+    projectId: 'project-a', mode: 'reuse-or-build',
+    expectedPresetConfirmedAt: f.preset.confirmedAt
+  });
   const paused = await f.supervisor.pause({ projectId: 'project-a' });
   assert.equal(paused.phase, 'paused');
 
@@ -1843,16 +1962,19 @@ test('manual pause remains authoritative after a supervisor restart', async (t) 
   assert.deepEqual(await restarted.listPendingActions(), []);
 });
 
-test('a paused run with a changed preset is offered as a new start, never as continue', async (t) => {
+test('a paused run continues its frozen snapshot after the next draft changes', async (t) => {
   const f = await fixture({ initialHandoff: handoff('ready', 'READY') });
   t.after(() => rm(f.root, { recursive: true, force: true }));
-  await f.supervisor.continueRun({ projectId: 'project-a' });
+  await f.supervisor.start({
+    projectId: 'project-a', mode: 'reuse-or-build',
+    expectedPresetConfirmedAt: f.preset.confirmedAt
+  });
   await f.supervisor.pause({ projectId: 'project-a' });
   f.setPresetConfirmedAt('2026-08-20T09:00:00.000Z');
 
   const status = await f.supervisor.getStatus({ projectId: 'project-a' });
   assert.equal(status.phase, 'paused');
-  assert.equal(status.reasonCode, 'PRESET_REVISION_MISMATCH');
-  assert.equal(status.canContinue, false);
-  assert.equal(status.canStart, true);
+  assert.equal(status.canContinue, true);
+  assert.equal(status.canStart, false);
+  assert.equal((await f.supervisor.continueRun({ projectId: 'project-a' })).phase, 'queue-ready');
 });

@@ -99,6 +99,11 @@ const cleanError = (value) => String(value ?? '')
   .replace(/[\u0000-\u001f\u007f]/gu, ' ')
   .trim()
   .slice(0, 500);
+const hasFixedCancellationDeadline = (startedAt, deadlineAt) => (
+  isTime(startedAt)
+  && isTime(deadlineAt)
+  && Date.parse(deadlineAt) - Date.parse(startedAt) === 60_000
+);
 
 export const emptyPersistenceRecovery = () => ({
   state: 'idle',
@@ -161,6 +166,12 @@ const validateCancellation = (value) => {
     ))
     || typeof value.message !== 'string' || value.message.length > 500 || value.message.includes('\0')) {
     throw new Error('内置出图取消收尾状态无效');
+  }
+  const clockPresent = value.startedAt !== null || value.deadlineAt !== null;
+  if ((clockPresent && !hasFixedCancellationDeadline(value.startedAt, value.deadlineAt))
+    || (value.state !== 'idle' && !clockPresent)
+    || (value.state === 'completed') !== (value.completedAt !== null)) {
+    throw new Error('内置出图取消收尾固定 deadline 无效');
   }
   return { ...value };
 };
@@ -227,7 +238,7 @@ export const validateBuiltinGenerationRun = (value) => {
         sessionTermination: emptySessionTermination()
       }
     : v2;
-  const compatible = v3?.version === 3 && exactKeys(v3, V3_RECORD_KEYS)
+  let compatible = v3?.version === 3 && exactKeys(v3, V3_RECORD_KEYS)
     ? (() => {
         const unsafeLegacyRebuild = v3.postCancelIntent === 'rebuild'
           || v3.pendingPresetConfirmedAt !== null;
@@ -252,6 +263,10 @@ export const validateBuiltinGenerationRun = (value) => {
         };
       })()
     : v3;
+  if (compatible?.phase === 'cancelled' && compatible.postCancelIntent === 'rebuild'
+    && compatible.pendingRebuildConfig !== null) {
+    compatible = { ...compatible, phase: 'cancelling_rebuild' };
+  }
   if (!exactKeys(compatible, RECORD_KEYS)
     || compatible.version !== BUILTIN_GENERATION_RUN_VERSION
     || !RUN_ID_PATTERN.test(compatible.runId)
@@ -296,13 +311,20 @@ export const validateBuiltinGenerationRun = (value) => {
         || pendingRebuildConfig.pendingRunId === compatible.runId))) {
     throw new Error('内置出图 supervisor 自动重建意图与冻结配置不一致');
   }
+  const cancellation = validateCancellation(compatible.cancellation);
+  const sessionTermination = validateSessionTermination(compatible.sessionTermination);
+  if (cancellation.startedAt !== null
+    && (sessionTermination.requestedAt !== cancellation.startedAt
+      || sessionTermination.deadlineAt !== cancellation.deadlineAt)) {
+    throw new Error('内置出图取消与旧 execution 收尾 deadline 不一致');
+  }
   return {
     ...compatible,
     quarantinedResults,
     pendingRebuildConfig,
     persistenceRecovery: validatePersistenceRecovery(compatible.persistenceRecovery),
-    cancellation: validateCancellation(compatible.cancellation),
-    sessionTermination: validateSessionTermination(compatible.sessionTermination)
+    cancellation,
+    sessionTermination
   };
 };
 

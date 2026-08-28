@@ -1,7 +1,4 @@
-const TERMINAL_PHASES = new Set([
-  'completed', 'completed_with_failures', 'completed_with_blocked', 'cancelled'
-]);
-const CANCELLING_PHASES = new Set(['cancelling', 'cancelling_rebuild']);
+import { CANCELLING_PHASES, TERMINAL_PHASES } from './supervisor-policy.mjs';
 
 const EMPTY_COUNTS = Object.freeze({
   total: 0,
@@ -33,20 +30,16 @@ const MESSAGE_BY_PHASE = Object.freeze({
   completed_with_blocked: '本批次已结束，存在需要处理的安全阻断结果',
   cancelled: '当前队列已取消，已生成图片和历史进度均已保留'
 });
+const UNKNOWN_PHASE_MESSAGE =
+  '任务状态暂时无法识别；为保护当前项目，相关操作已安全阻止，请刷新后重试。';
 
 export const builtinGenerationPublicStatus = ({ projectId, run, handoff, preset }) => {
   const phase = run?.phase ?? 'idle';
-  const paused = run?.desiredState === 'paused' || handoff?.reasonCode === 'USER_PAUSED';
+  const knownRunPhase = !run || (phase !== 'idle' && Object.hasOwn(MESSAGE_BY_PHASE, phase));
   const terminal = run ? TERMINAL_PHASES.has(run.phase) : handoff?.status === 'completed';
   const presetMatchesRun = !run || preset?.confirmedAt === run.presetConfirmedAt;
-  const hasPending = Number(handoff?.counts?.pending ?? 0) > 0;
-  const legacyContinuable = !run && hasPending && (
-    ['ready', 'active'].includes(handoff?.status)
-    || ['USER_PAUSED', 'HANDOFF_PENDING', 'ACTIVE_STATE_UNOWNED'].includes(handoff?.reasonCode)
-  );
-  const defaultMessage = phase === 'idle' && legacyContinuable
-    ? '检测到未完成的历史队列，可以继续任务'
-    : MESSAGE_BY_PHASE[phase];
+  const reportPresetMismatch = !presetMatchesRun && terminal;
+  const defaultMessage = MESSAGE_BY_PHASE[phase];
   const persistedRecovery = run?.persistenceRecovery ?? {
     state: 'idle', detected: 0, recovered: 0, retryQueued: 0,
     blocked: 0, nextRetryAt: null, message: ''
@@ -73,16 +66,19 @@ export const builtinGenerationPublicStatus = ({ projectId, run, handoff, preset 
     pendingRebuildConfig: run?.pendingRebuildConfig ?? null,
     phase,
     reasonCode: run?.projectIntegrityBlocked ? 'PROJECT_INTEGRITY_BLOCKED'
-      : !presetMatchesRun ? 'PRESET_REVISION_MISMATCH'
+      : !knownRunPhase ? 'UNKNOWN_RUN_PHASE'
+      : reportPresetMismatch ? 'PRESET_REVISION_MISMATCH'
       : run?.phase === 'attention-required' ? 'ATTENTION_REQUIRED'
         : run?.phase === 'recovering-output' ? 'OUTPUT_PERSISTENCE_RECOVERING'
         : run?.phase === 'recovering' ? 'AUTO_RECOVERING'
           : handoff?.reasonCode ?? 'NO_RUN',
     message: run?.projectIntegrityBlocked
       ? '检测到项目正式状态冲突；新 claim、自动重建、注册表替换和项目删除均已安全阻止。'
+      : !knownRunPhase
+      ? UNKNOWN_PHASE_MESSAGE
       : CANCELLING_PHASES.has(run?.phase) && cancellation.message
       ? cancellation.message
-      : !presetMatchesRun
+      : reportPresetMismatch
       ? '批次配置已变化，请保存当前配置并开始新任务'
       : phase === 'recovering-output' && persistedRecovery.message
         ? persistedRecovery.message
@@ -108,28 +104,23 @@ export const builtinGenerationPublicStatus = ({ projectId, run, handoff, preset 
     sessionTermination: Object.freeze({ ...sessionTermination }),
     presetConfirmedAt: run?.presetConfirmedAt ?? preset?.confirmedAt ?? null,
     updatedAt: run?.updatedAt ?? null,
-    canStart: !run?.projectIntegrityBlocked && (!run || TERMINAL_PHASES.has(run.phase)
-      || (run.desiredState !== 'cancelled'
-        && (!presetMatchesRun || run.phase === 'attention-required'))),
-    canPause: Boolean(!run?.projectIntegrityBlocked && run
-      && run.desiredState === 'running' && !terminal
-      && phase !== 'recovering-output'),
-    canContinue: Boolean(!run?.projectIntegrityBlocked && (
-      (phase === 'paused' && paused && presetMatchesRun)
-      || legacyContinuable
-      || (run?.phase === 'attention-required' && run.desiredState !== 'cancelled'
-        && presetMatchesRun)
-    )),
-    canReclassify: Boolean(preset && !run?.projectIntegrityBlocked
+    canStart: !run?.projectIntegrityBlocked && (!run || TERMINAL_PHASES.has(run.phase)),
+    canPause: Boolean(knownRunPhase && !run?.projectIntegrityBlocked && run
+      && run.desiredState === 'running' && !terminal),
+    canContinue: Boolean(knownRunPhase && !run?.projectIntegrityBlocked
+      && phase === 'paused' && run?.desiredState === 'paused'),
+    canReclassify: Boolean(knownRunPhase && preset && !run?.projectIntegrityBlocked
       && run?.desiredState !== 'cancelled'
       && !CANCELLING_PHASES.has(phase)),
-    canCancel: Boolean(!run?.projectIntegrityBlocked && !CANCELLING_PHASES.has(phase)
+    canCancel: Boolean(knownRunPhase && !run?.projectIntegrityBlocked
+      && run?.desiredState !== 'cancelled'
+      && !CANCELLING_PHASES.has(phase)
       && ((run && !terminal)
       || (!run && handoff?.queueEstablished === true
         && !['completed', 'cancelled'].includes(handoff?.status)))),
     canCancelPendingRebuild: Boolean(
-      !run?.projectIntegrityBlocked
-      && run?.postCancelIntent === 'rebuild' && run?.pendingRebuildConfig
+      knownRunPhase && !run?.projectIntegrityBlocked
+      && phase === 'cancelling_rebuild' && run?.pendingRebuildConfig
     )
   });
 };
