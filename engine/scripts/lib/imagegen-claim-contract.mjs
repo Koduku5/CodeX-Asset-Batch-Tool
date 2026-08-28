@@ -94,12 +94,24 @@ const fail = (code, message, details = {}) => {
 
 const assertExactKeys = (value, expectedFields, expectedSet, label, code) => {
   if (!isRecord(value)) fail(code, `${label} 必须是 plain object`);
-  const keys = Object.keys(value);
-  const unknownFields = keys.filter((key) => !expectedSet.has(key));
-  const missingFields = expectedFields.filter((key) => !Object.hasOwn(value, key));
+  const ownKeys = Reflect.ownKeys(value);
+  const descriptors = Object.getOwnPropertyDescriptors(value);
+  const unknownFields = ownKeys
+    .filter((key) => typeof key !== 'string' || !expectedSet.has(key))
+    .map((key) => String(key));
+  const missingFields = expectedFields.filter((key) => !Object.hasOwn(descriptors, key));
+  const invalidProperties = expectedFields.filter((key) => {
+    const descriptor = descriptors[key];
+    return descriptor !== undefined
+      && (!descriptor.enumerable || !Object.hasOwn(descriptor, 'value'));
+  });
   if (unknownFields.length > 0 || missingFields.length > 0
-    || keys.length !== expectedFields.length) {
-    fail(code, `${label} 必须只包含固定字段`, { unknownFields, missingFields });
+    || invalidProperties.length > 0 || ownKeys.length !== expectedFields.length) {
+    fail(code, `${label} 必须只包含固定 data fields`, {
+      unknownFields,
+      missingFields,
+      invalidProperties
+    });
   }
 };
 

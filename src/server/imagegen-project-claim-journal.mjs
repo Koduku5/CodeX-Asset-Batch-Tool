@@ -1,6 +1,8 @@
+import { createHash } from 'node:crypto';
 import { open } from 'node:fs/promises';
 import {
   isAbsolute,
+  dirname,
   parse,
   resolve
 } from 'node:path';
@@ -31,6 +33,7 @@ export const IMAGEGEN_PROJECT_CLAIM_JOURNAL_MAX_PHASE_EVIDENCE_BYTES = 32 * 1024
 const MAX_JOURNAL_BYTES = 16 * 1024 * 1024;
 const MAX_CLAIMS = 4096;
 const MAX_REFERENCE_FINGERPRINTS = 16;
+const MAX_INTEGRITY_DISPOSITIONS = 16;
 const MAX_FINGERPRINT_BYTES = 64 * 1024;
 const MAX_JSON_DEPTH = 16;
 const MAX_JSON_NODES = 4096;
@@ -44,6 +47,9 @@ const LONG_BASE64 = /^(?:[A-Za-z0-9+/]{4}){64,}(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+
 const LONG_BASE64_URL = /^[A-Za-z0-9_-]{256,}={0,2}$/u;
 const LANE_SET = new Set(CLAIM_FENCE_LANES);
 const RECOVERABLE_OVERLAYS = new Set(['retry_wait', 'environment_blocked']);
+const DIRECTORY_SYNC_UNSUPPORTED_CODES = new Set([
+  'EACCES', 'EBADF', 'EINVAL', 'EISDIR', 'ENOSYS', 'ENOTSUP', 'EPERM'
+]);
 
 const JOURNAL_KEYS = Object.freeze([
   'version',
@@ -64,7 +70,10 @@ const CLAIM_KEYS = Object.freeze([
   'createdAt',
   'updatedAt',
   'overlayDiagnostic',
-  'phaseEvidence'
+  'integrityBlockId',
+  'phaseEvidence',
+  'integrityDispositions',
+  'replacementOf'
 ]);
 const INITIALIZE_KEYS = Object.freeze([
   'queueItemKey',
@@ -79,6 +88,31 @@ const PHASE_EVIDENCE_KEYS = Object.freeze([
   'evidenceSummary',
   'observedAt'
 ]);
+const INTEGRITY_DISPOSITION_KEYS = Object.freeze([
+  'action',
+  'blockId',
+  'blockedDiagnostic',
+  'evidenceFingerprint',
+  'evidenceSummary',
+  'requeue',
+  'replacementFence',
+  'resolvedAt'
+]);
+const RECHECK_INTEGRITY_KEYS = Object.freeze([
+  'action',
+  'expectedBlockId',
+  'evidenceFingerprint',
+  'evidenceSummary'
+]);
+const DISCARD_INTEGRITY_KEYS = Object.freeze([
+  'action',
+  'expectedBlockId',
+  'requeue',
+  'retirementDiagnostic',
+  'evidenceSummary',
+  'replacement'
+]);
+const REPLACEMENT_OF_KEYS = Object.freeze(['blockId', 'fence']);
 
 const targetOperations = new Map();
 
@@ -270,16 +304,26 @@ const normalizeBoundedJson = (value, label, maximumBytes) => {
     if (Array.isArray(entry)) {
       const keys = Reflect.ownKeys(entry);
       const expectedKeys = Array.from({ length: entry.length }, (_, index) => String(index));
+      const descriptors = Object.getOwnPropertyDescriptors(entry);
       if (keys.length !== expectedKeys.length + 1
         || keys.at(-1) !== 'length'
-        || expectedKeys.some((key, index) => keys[index] !== key)) {
+        || expectedKeys.some((key, index) => {
+          const descriptor = descriptors[key];
+          return keys[index] !== key
+            || !descriptor?.enumerable
+            || !Object.hasOwn(descriptor, 'value');
+        })) {
         fail(
           'IMAGEGEN_PROJECT_CLAIM_EVIDENCE_INVALID',
           `${label} 的 array 必须连续且无额外属性`,
           { details: { path } }
         );
       }
-      const result = entry.map((item, index) => visit(item, depth + 1, `${path}[${index}]`));
+      const result = expectedKeys.map((key, index) => visit(
+        descriptors[key].value,
+        depth + 1,
+        `${path}[${index}]`
+      ));
       seen.delete(entry);
       return result;
     }
@@ -379,6 +423,15 @@ const normalizeDiagnostic = (value, label = 'diagnostic') => {
   };
 };
 
+const deriveIntegrityBlockId = ({ fence, diagnostic, ordinal }) => (
+  createHash('sha256').update(JSON.stringify({
+    version: 1,
+    fence,
+    diagnostic,
+    ordinal
+  })).digest('hex')
+);
+
 const normalizePhaseEvidenceEntry = (value, index) => {
   assertExactRecord(
     value,
@@ -398,6 +451,128 @@ const normalizePhaseEvidenceEntry = (value, index) => {
       `phaseEvidence[${index}].observedAt`
     )
   };
+};
+
+const normalizeIntegrityDispositionEntry = (value, index) => {
+  assertExactRecord(
+    value,
+    INTEGRITY_DISPOSITION_KEYS,
+    `integrityDispositions[${index}]`,
+    'IMAGEGEN_PROJECT_CLAIM_JOURNAL_INVALID'
+  );
+  if (!['recheck_quarantined_result', 'discard_quarantined_result'].includes(value.action)
+    || typeof value.blockId !== 'string'
+    || !SHA256.test(value.blockId)
+    || typeof value.requeue !== 'boolean'
+    || (value.action === 'recheck_quarantined_result' && value.requeue !== false)
+    || (value.action === 'discard_quarantined_result'
+      && value.evidenceFingerprint !== null)
+    || (value.action === 'recheck_quarantined_result'
+      && (typeof value.evidenceFingerprint !== 'string'
+        || !SHA256.test(value.evidenceFingerprint)))
+    || (value.requeue && value.replacementFence === null)
+    || (!value.requeue && value.replacementFence !== null)) {
+    fail(
+      'IMAGEGEN_PROJECT_CLAIM_JOURNAL_INVALID',
+      `integrityDispositions[${index}] 的 action/requeue/evidenceFingerprint 不合法`
+    );
+  }
+  return {
+    action: value.action,
+    blockId: value.blockId,
+    blockedDiagnostic: normalizeDiagnostic(
+      value.blockedDiagnostic,
+      `integrityDispositions[${index}].blockedDiagnostic`
+    ),
+    evidenceFingerprint: value.evidenceFingerprint,
+    evidenceSummary: normalizeBoundedJson(
+      value.evidenceSummary,
+      `integrityDispositions[${index}].evidenceSummary`,
+      IMAGEGEN_PROJECT_CLAIM_JOURNAL_MAX_PHASE_EVIDENCE_BYTES
+    ),
+    requeue: value.requeue,
+    replacementFence: value.replacementFence === null
+      ? null
+      : normalizeFence(value.replacementFence),
+    resolvedAt: normalizeTimestamp(
+      value.resolvedAt,
+      `integrityDispositions[${index}].resolvedAt`
+    )
+  };
+};
+
+const normalizeIntegrityDispositions = (value, claimIndex, createdAt, updatedAt, scope) => {
+  if (!Array.isArray(value) || value.length > MAX_INTEGRITY_DISPOSITIONS) {
+    fail(
+      'IMAGEGEN_PROJECT_CLAIM_JOURNAL_INVALID',
+      `claims[${claimIndex}].integrityDispositions 必须是最多 ${MAX_INTEGRITY_DISPOSITIONS} 项的数组`
+    );
+  }
+  const entries = value.map(normalizeIntegrityDispositionEntry);
+  let previousResolvedAt = createdAt;
+  const blockIds = new Set();
+  let discardSeen = false;
+  for (let index = 0; index < entries.length; index += 1) {
+    const entry = entries[index];
+    if (blockIds.has(entry.blockId)
+      || discardSeen
+      || (entry.action === 'discard_quarantined_result'
+        && index !== entries.length - 1)) {
+      fail(
+        'IMAGEGEN_PROJECT_CLAIM_JOURNAL_INVALID',
+        '每次 block 只能处置一次，discard 必须是 claim 最后一条 disposition',
+        { details: { claimIndex, dispositionIndex: index } }
+      );
+    }
+    blockIds.add(entry.blockId);
+    if (entry.action === 'discard_quarantined_result') discardSeen = true;
+    if (Date.parse(entry.blockedDiagnostic.observedAt) < Date.parse(createdAt)
+      || Date.parse(entry.blockedDiagnostic.observedAt) > Date.parse(entry.resolvedAt)
+      || Date.parse(entry.resolvedAt) < Date.parse(previousResolvedAt)
+      || Date.parse(entry.resolvedAt) > Date.parse(updatedAt)) {
+      fail(
+        'IMAGEGEN_PROJECT_CLAIM_JOURNAL_INVALID',
+        'integrity disposition 时间不在 claim 生命周期内或不是单调记录',
+        { details: { claimIndex, dispositionIndex: index } }
+      );
+    }
+    if (entry.replacementFence !== null
+      && (entry.replacementFence.projectId !== scope.projectId
+        || entry.replacementFence.lane !== scope.lane)) {
+      fail(
+        'IMAGEGEN_PROJECT_CLAIM_JOURNAL_INVALID',
+        'integrity disposition replacement fence 不属于 journal scope',
+        { details: { claimIndex, dispositionIndex: index } }
+      );
+    }
+    previousResolvedAt = entry.resolvedAt;
+  }
+  return entries;
+};
+
+const normalizeReplacementOf = (value, claimIndex, scope) => {
+  if (value === null) return null;
+  assertExactRecord(
+    value,
+    REPLACEMENT_OF_KEYS,
+    `claims[${claimIndex}].replacementOf`,
+    'IMAGEGEN_PROJECT_CLAIM_JOURNAL_INVALID'
+  );
+  if (typeof value.blockId !== 'string' || !SHA256.test(value.blockId)) {
+    fail(
+      'IMAGEGEN_PROJECT_CLAIM_JOURNAL_INVALID',
+      `claims[${claimIndex}].replacementOf.blockId 不合法`
+    );
+  }
+  const fence = normalizeFence(value.fence);
+  if (fence.projectId !== scope.projectId || fence.lane !== scope.lane) {
+    fail(
+      'IMAGEGEN_PROJECT_CLAIM_JOURNAL_INVALID',
+      'replacementOf fence 不属于 journal scope',
+      { details: { claimIndex } }
+    );
+  }
+  return { blockId: value.blockId, fence };
 };
 
 const normalizeState = (value) => {
@@ -462,6 +637,17 @@ const normalizeStoredClaim = (value, scope, claimIndex) => {
       { details: { claimIndex } }
     );
   }
+  const integrityBlockId = value.integrityBlockId;
+  if (!((integrityBlockId === null && state.overlay !== 'integrity_blocked')
+    || (typeof integrityBlockId === 'string'
+      && SHA256.test(integrityBlockId)
+      && state.overlay === 'integrity_blocked'))) {
+    fail(
+      'IMAGEGEN_PROJECT_CLAIM_JOURNAL_INVALID',
+      'integrityBlockId 必须且只能与当前 integrity_blocked overlay 同时存在',
+      { details: { claimIndex } }
+    );
+  }
   if (overlayDiagnostic !== null
     && (Date.parse(overlayDiagnostic.observedAt) < Date.parse(createdAt)
       || Date.parse(overlayDiagnostic.observedAt) > Date.parse(updatedAt))) {
@@ -502,6 +688,53 @@ const normalizeStoredClaim = (value, scope, claimIndex) => {
     }
     previousEvidenceAt = entry.observedAt;
   }
+  const integrityDispositions = normalizeIntegrityDispositions(
+    value.integrityDispositions,
+    claimIndex,
+    createdAt,
+    updatedAt,
+    scope
+  );
+  for (let dispositionIndex = 0;
+    dispositionIndex < integrityDispositions.length;
+    dispositionIndex += 1) {
+    const disposition = integrityDispositions[dispositionIndex];
+    const expectedBlockId = deriveIntegrityBlockId({
+      fence,
+      diagnostic: disposition.blockedDiagnostic,
+      ordinal: dispositionIndex
+    });
+    if (disposition.blockId !== expectedBlockId) {
+      fail(
+        'IMAGEGEN_PROJECT_CLAIM_JOURNAL_INVALID',
+        'integrity disposition blockId 与 claim/diagnostic/ordinal 不一致',
+        { details: { claimIndex, dispositionIndex } }
+      );
+    }
+  }
+  if (state.overlay === 'integrity_blocked'
+    && integrityDispositions.length > 0
+    && Date.parse(overlayDiagnostic.observedAt)
+      < Date.parse(integrityDispositions.at(-1).resolvedAt)) {
+    fail(
+      'IMAGEGEN_PROJECT_CLAIM_JOURNAL_INVALID',
+      '当前 integrity block 必须晚于最后一次已解决的 disposition',
+      { details: { claimIndex } }
+    );
+  }
+  if (state.overlay === 'integrity_blocked'
+    && integrityBlockId !== deriveIntegrityBlockId({
+      fence,
+      diagnostic: overlayDiagnostic,
+      ordinal: integrityDispositions.length
+    })) {
+    fail(
+      'IMAGEGEN_PROJECT_CLAIM_JOURNAL_INVALID',
+      '当前 integrityBlockId 与 claim/diagnostic/ordinal 不一致',
+      { details: { claimIndex } }
+    );
+  }
+  const replacementOf = normalizeReplacementOf(value.replacementOf, claimIndex, scope);
   return {
     queueItemKey: safeText(value.queueItemKey, `claims[${claimIndex}].queueItemKey`, 2048),
     fence,
@@ -516,7 +749,10 @@ const normalizeStoredClaim = (value, scope, claimIndex) => {
     createdAt,
     updatedAt,
     overlayDiagnostic,
-    phaseEvidence
+    integrityBlockId,
+    phaseEvidence,
+    integrityDispositions,
+    replacementOf
   };
 };
 
@@ -607,6 +843,67 @@ const normalizeStoredJournal = (value, expectedScope = null) => {
       activeExecutionSlots.add(executionSlot);
     }
   }
+  const replacementInbound = new Map();
+  for (let claimIndex = 0; claimIndex < claims.length; claimIndex += 1) {
+    const claim = claims[claimIndex];
+    for (let dispositionIndex = 0;
+      dispositionIndex < claim.integrityDispositions.length;
+      dispositionIndex += 1) {
+      const disposition = claim.integrityDispositions[dispositionIndex];
+      if (disposition.action === 'discard_quarantined_result'
+        && claim.state.overlay !== 'retired') {
+        fail(
+          'IMAGEGEN_PROJECT_CLAIM_JOURNAL_INVALID',
+          'discard disposition 的旧 claim 必须已退休',
+          { details: { claimIndex, dispositionIndex } }
+        );
+      }
+      if (disposition.replacementFence === null) continue;
+      const replacementIndex = claims.findIndex(({ fence }) => (
+        fence.claimId === disposition.replacementFence.claimId
+      ));
+      const replacement = replacementIndex < 0 ? null : claims[replacementIndex];
+      if (replacement === null
+        || replacementIndex <= claimIndex
+        || !CLAIM_FENCE_FIELDS.every((field) => (
+          replacement.fence[field] === disposition.replacementFence[field]
+        ))
+        || replacement.queueItemKey !== claim.queueItemKey
+        || replacement.createdAt !== disposition.resolvedAt
+        || replacement.fence.fenceEpoch <= claim.fence.fenceEpoch
+        || replacement.replacementOf === null
+        || replacement.replacementOf.blockId !== disposition.blockId
+        || !CLAIM_FENCE_FIELDS.every((field) => (
+          replacement.replacementOf.fence[field] === claim.fence[field]
+        ))) {
+        fail(
+          'IMAGEGEN_PROJECT_CLAIM_JOURNAL_INVALID',
+          'discard/requeue disposition 未绑定同一原子事务建立的后继 claim',
+          { details: { claimIndex, dispositionIndex } }
+        );
+      }
+      const replacementKey = disposition.replacementFence.claimId;
+      if (replacementInbound.has(replacementKey)) {
+        fail(
+          'IMAGEGEN_PROJECT_CLAIM_JOURNAL_INVALID',
+          '一个 replacement claim 不能同时属于多个 integrity disposition',
+          { details: { claimIndex, dispositionIndex, replacementKey } }
+        );
+      }
+      replacementInbound.set(replacementKey, { claimIndex, dispositionIndex });
+    }
+  }
+  for (let claimIndex = 0; claimIndex < claims.length; claimIndex += 1) {
+    const claim = claims[claimIndex];
+    if (claim.replacementOf !== null
+      && !replacementInbound.has(claim.fence.claimId)) {
+      fail(
+        'IMAGEGEN_PROJECT_CLAIM_JOURNAL_INVALID',
+        'replacementOf 必须具有唯一且双向匹配的 inbound disposition',
+        { details: { claimIndex } }
+      );
+    }
+  }
   const normalized = {
     version: IMAGEGEN_PROJECT_CLAIM_JOURNAL_VERSION,
     ...scope,
@@ -639,6 +936,22 @@ const immutableInputMatches = (claim, input) => claim.queueItemKey === input.que
   && canonicalJson(claim.sourceImageFingerprint) === canonicalJson(input.sourceImageFingerprint)
   && canonicalJson(claim.referenceFingerprints) === canonicalJson(input.referenceFingerprints);
 
+const initialClaimRecord = (input, timestamp, replacementOf = null) => ({
+  queueItemKey: input.queueItemKey,
+  fence: input.fence,
+  state: initialClaimFenceStateV1(),
+  promptSha256: input.promptSha256,
+  sourceImageFingerprint: input.sourceImageFingerprint,
+  referenceFingerprints: input.referenceFingerprints,
+  createdAt: timestamp,
+  updatedAt: timestamp,
+  overlayDiagnostic: null,
+  integrityBlockId: null,
+  phaseEvidence: [],
+  integrityDispositions: [],
+  replacementOf
+});
+
 const normalizeInitialization = (input) => {
   assertExactRecord(
     input,
@@ -656,6 +969,80 @@ const normalizeInitialization = (input) => {
       { nullable: true }
     ),
     referenceFingerprints: normalizeReferenceFingerprints(input.referenceFingerprints)
+  });
+};
+
+const normalizeRecheckIntegrity = (input) => {
+  assertExactRecord(
+    input,
+    RECHECK_INTEGRITY_KEYS,
+    'resolveIntegrityBlock input',
+    'IMAGEGEN_PROJECT_CLAIM_INTEGRITY_RESOLUTION_INVALID'
+  );
+  if (input.action !== 'recheck_quarantined_result'
+    || typeof input.expectedBlockId !== 'string'
+    || !SHA256.test(input.expectedBlockId)
+    || typeof input.evidenceFingerprint !== 'string'
+    || !SHA256.test(input.evidenceFingerprint)) {
+    fail(
+      'IMAGEGEN_PROJECT_CLAIM_INTEGRITY_RESOLUTION_INVALID',
+      '完整性解阻必须是 recheck_quarantined_result 并携带证据 SHA-256'
+    );
+  }
+  return deepFreeze({
+    action: input.action,
+    expectedBlockId: input.expectedBlockId,
+    evidenceFingerprint: input.evidenceFingerprint,
+    evidenceSummary: normalizeBoundedJson(
+      input.evidenceSummary,
+      'resolveIntegrityBlock.evidenceSummary',
+      IMAGEGEN_PROJECT_CLAIM_JOURNAL_MAX_PHASE_EVIDENCE_BYTES
+    )
+  });
+};
+
+const normalizeDiscardIntegrity = (input) => {
+  assertExactRecord(
+    input,
+    DISCARD_INTEGRITY_KEYS,
+    'discardIntegrityBlock input',
+    'IMAGEGEN_PROJECT_CLAIM_INTEGRITY_DISPOSITION_INVALID'
+  );
+  if (input.action !== 'discard_quarantined_result' || typeof input.requeue !== 'boolean') {
+    fail(
+      'IMAGEGEN_PROJECT_CLAIM_INTEGRITY_DISPOSITION_INVALID',
+      '完整性放弃动作必须是 discard_quarantined_result 并显式指定 requeue'
+    );
+  }
+  if (typeof input.expectedBlockId !== 'string' || !SHA256.test(input.expectedBlockId)) {
+    fail(
+      'IMAGEGEN_PROJECT_CLAIM_INTEGRITY_DISPOSITION_INVALID',
+      '完整性放弃动作必须绑定当前 integrity blockId'
+    );
+  }
+  const replacement = input.replacement === null
+    ? null
+    : normalizeInitialization(input.replacement);
+  if ((input.requeue && replacement === null) || (!input.requeue && replacement !== null)) {
+    fail(
+      'IMAGEGEN_PROJECT_CLAIM_INTEGRITY_DISPOSITION_INVALID',
+      'requeue=true 必须携带 replacement；requeue=false 时 replacement 必须为 null'
+    );
+  }
+  return deepFreeze({
+    action: input.action,
+    expectedBlockId: input.expectedBlockId,
+    requeue: input.requeue,
+    retirementDiagnostic: normalizeDiagnostic(
+      input.retirementDiagnostic,
+      'retirementDiagnostic'
+    ),
+    evidenceSummary: normalizeBoundedJson(
+      input.evidenceSummary,
+      'discardIntegrityBlock.evidenceSummary',
+      IMAGEGEN_PROJECT_CLAIM_JOURNAL_MAX_PHASE_EVIDENCE_BYTES
+    ),
+    replacement
   });
 };
 
@@ -714,7 +1101,20 @@ const readJournalFile = async (journalFile, scope) => {
         { cause }
       );
     }
-    return normalizeStoredJournal(parsed, scope);
+    try {
+      return normalizeStoredJournal(parsed, scope);
+    } catch (cause) {
+      if (cause instanceof ImagegenProjectClaimJournalError
+        && [
+          'IMAGEGEN_PROJECT_CLAIM_JOURNAL_INVALID',
+          'IMAGEGEN_PROJECT_CLAIM_JOURNAL_SCOPE_CONFLICT'
+        ].includes(cause.code)) throw cause;
+      fail(
+        'IMAGEGEN_PROJECT_CLAIM_JOURNAL_INVALID',
+        'project claim journal 的持久化字段不符合 strict version 1 schema',
+        { cause }
+      );
+    }
   } finally {
     await handle.close().catch(() => {});
   }
@@ -723,6 +1123,26 @@ const readJournalFile = async (journalFile, scope) => {
 const wait = (milliseconds) => new Promise((resolveWait) => {
   setTimeout(resolveWait, milliseconds);
 });
+
+const syncJournalDirectoryBestEffort = async (
+  directory,
+  { platform = process.platform, openImpl = open } = {}
+) => {
+  // Opening a directory handle can block child renames on Windows, where
+  // directory fsync is not a supported durability primitive.
+  if (platform === 'win32') return false;
+  let handle = null;
+  try {
+    handle = await openImpl(directory, 'r');
+    await handle.sync();
+    return true;
+  } catch (error) {
+    if (DIRECTORY_SYNC_UNSUPPORTED_CODES.has(error?.code)) return false;
+    throw error;
+  } finally {
+    await handle?.close().catch(() => {});
+  }
+};
 
 const withJournalFileLock = async (journalFile, operation) => {
   const lockPath = `${journalFile}.lock`;
@@ -819,13 +1239,32 @@ export const createImagegenProjectClaimJournal = ({
   projectRootIdentity,
   lane,
   now = () => new Date(),
+  verifyIntegrityResolutionVerdict = null,
+  syncDirectoryImpl = syncJournalDirectoryBestEffort,
   writeJsonFileAtomicImpl = writeJsonFileAtomic
 } = {}) => {
   const target = canonicalNonRootFile(journalFile, 'journalFile');
   const scope = normalizeScope({ projectId, projectRootIdentity, lane });
-  if (typeof now !== 'function' || typeof writeJsonFileAtomicImpl !== 'function') {
+  if (typeof now !== 'function'
+    || !(verifyIntegrityResolutionVerdict === null
+      || typeof verifyIntegrityResolutionVerdict === 'function')
+    || typeof syncDirectoryImpl !== 'function'
+    || typeof writeJsonFileAtomicImpl !== 'function') {
     throw new TypeError('Claim Journal dependencies are invalid');
   }
+
+  const persistJournal = async (journal) => {
+    await writeJsonFileAtomicImpl(target, journal);
+    try {
+      await syncDirectoryImpl(dirname(target));
+    } catch (cause) {
+      fail(
+        'IMAGEGEN_PROJECT_CLAIM_JOURNAL_DURABILITY_UNCERTAIN',
+        'journal rename 已完成但目录持久化屏障失败；必须重新读取权威文件再决定后续动作',
+        { cause }
+      );
+    }
+  };
 
   const list = () => withTargetOperation(target, async () => {
     const journal = await readJournalFile(target, scope);
@@ -838,10 +1277,7 @@ export const createImagegenProjectClaimJournal = ({
     return withTargetOperation(target, async () => {
       const journal = await readJournalFile(target, scope);
       if (journal === null) return null;
-      const index = journal.claims.findIndex(({ fence }) => fence.claimId === expected.claimId);
-      if (index < 0) return null;
-      assertClaimFenceV1({ expected, observed: journal.claims[index].fence });
-      return cloneFrozen(journal.claims[index]);
+      return cloneFrozen(locateClaim(journal, expected).claim);
     });
   };
 
@@ -902,18 +1338,7 @@ export const createImagegenProjectClaimJournal = ({
       }
 
       const timestamp = currentTimestamp(now, existingJournal?.updatedAt ?? null);
-      const claim = {
-        queueItemKey: normalized.queueItemKey,
-        fence: normalized.fence,
-        state: initialClaimFenceStateV1(),
-        promptSha256: normalized.promptSha256,
-        sourceImageFingerprint: normalized.sourceImageFingerprint,
-        referenceFingerprints: normalized.referenceFingerprints,
-        createdAt: timestamp,
-        updatedAt: timestamp,
-        overlayDiagnostic: null,
-        phaseEvidence: []
-      };
+      const claim = initialClaimRecord(normalized, timestamp);
       const candidate = existingJournal === null
         ? {
             version: IMAGEGEN_PROJECT_CLAIM_JOURNAL_VERSION,
@@ -928,7 +1353,7 @@ export const createImagegenProjectClaimJournal = ({
             claims: [...existingJournal.claims, claim]
           };
       const journal = normalizeStoredJournal(candidate, scope);
-      await writeJsonFileAtomicImpl(target, journal);
+      await persistJournal(journal);
       return cloneFrozen(journal.claims.at(-1));
     }));
   };
@@ -948,7 +1373,7 @@ export const createImagegenProjectClaimJournal = ({
       const outcome = await operation({ ...located, journal });
       if (!outcome.changed) return cloneFrozen(outcome.claim);
       const normalizedJournal = normalizeStoredJournal(outcome.journal, scope);
-      await writeJsonFileAtomicImpl(target, normalizedJournal);
+      await persistJournal(normalizedJournal);
       return cloneFrozen(normalizedJournal.claims[located.index]);
     }));
   };
@@ -1021,7 +1446,14 @@ export const createImagegenProjectClaimJournal = ({
         ...claim,
         state,
         updatedAt: timestamp,
-        overlayDiagnostic: normalizedDiagnostic
+        overlayDiagnostic: normalizedDiagnostic,
+        integrityBlockId: overlay === 'integrity_blocked'
+          ? deriveIntegrityBlockId({
+              fence: claim.fence,
+              diagnostic: normalizedDiagnostic,
+              ordinal: claim.integrityDispositions.length
+            })
+          : null
       };
       return {
         changed: true,
@@ -1047,7 +1479,8 @@ export const createImagegenProjectClaimJournal = ({
         ...claim,
         state,
         updatedAt: timestamp,
-        overlayDiagnostic: null
+        overlayDiagnostic: null,
+        integrityBlockId: null
       };
       return {
         changed: true,
@@ -1057,9 +1490,256 @@ export const createImagegenProjectClaimJournal = ({
     }
   );
 
+  const resolveIntegrityBlock = (expectedFence, resolution) => {
+    if (verifyIntegrityResolutionVerdict === null) {
+      fail(
+        'IMAGEGEN_PROJECT_CLAIM_INTEGRITY_VERDICT_REQUIRED',
+        '完整性解阻只能接受服务端 evidence resolver 产生的内部 verdict'
+      );
+    }
+    let verifiedResolution;
+    try {
+      verifiedResolution = verifyIntegrityResolutionVerdict(resolution);
+    } catch (cause) {
+      fail(
+        'IMAGEGEN_PROJECT_CLAIM_INTEGRITY_VERDICT_INVALID',
+        '完整性解阻 verdict 不具有受信 provenance',
+        { cause }
+      );
+    }
+    const normalizedResolution = normalizeRecheckIntegrity(verifiedResolution);
+    return mutateExisting(expectedFence, ({ journal, index, claim }) => {
+      const lastDisposition = claim.integrityDispositions.at(-1) ?? null;
+      if (claim.state.overlay !== 'integrity_blocked') {
+        if (lastDisposition?.action === normalizedResolution.action
+          && lastDisposition.blockId === normalizedResolution.expectedBlockId
+          && lastDisposition.requeue === false
+          && lastDisposition.replacementFence === null
+          && lastDisposition.evidenceFingerprint === normalizedResolution.evidenceFingerprint
+          && canonicalJson(lastDisposition.evidenceSummary)
+            === canonicalJson(normalizedResolution.evidenceSummary)) {
+          return { changed: false, claim };
+        }
+        fail(
+          'IMAGEGEN_PROJECT_CLAIM_INTEGRITY_RESOLUTION_INVALID',
+          '只有当前 integrity_blocked claim 可以通过证据复检解除阻断'
+        );
+      }
+      if (claim.integrityBlockId !== normalizedResolution.expectedBlockId) {
+        fail(
+          'CLAIM_INTEGRITY_BLOCK_RETIRED',
+          'expected integrity block 已被解决或替换，旧证据不得处理新的阻断',
+          {
+            details: {
+              expectedBlockId: normalizedResolution.expectedBlockId,
+              observedBlockId: claim.integrityBlockId
+            }
+          }
+        );
+      }
+      if (claim.integrityDispositions.length >= MAX_INTEGRITY_DISPOSITIONS) {
+        fail(
+          'IMAGEGEN_PROJECT_CLAIM_INTEGRITY_HISTORY_FULL',
+          'claim 完整性处置历史已满，必须人工迁移后再处理'
+        );
+      }
+      const state = clearClaimFenceOverlayV1(claim.state);
+      const timestamp = currentTimestamp(now, journal.updatedAt);
+      const disposition = {
+        action: normalizedResolution.action,
+        blockId: claim.integrityBlockId,
+        blockedDiagnostic: claim.overlayDiagnostic,
+        evidenceFingerprint: normalizedResolution.evidenceFingerprint,
+        evidenceSummary: normalizedResolution.evidenceSummary,
+        requeue: false,
+        replacementFence: null,
+        resolvedAt: timestamp
+      };
+      const updatedClaim = {
+        ...claim,
+        state,
+        updatedAt: timestamp,
+        overlayDiagnostic: null,
+        integrityBlockId: null,
+        integrityDispositions: [...claim.integrityDispositions, disposition]
+      };
+      return {
+        changed: true,
+        claim: updatedClaim,
+        journal: withUpdatedClaim(journal, index, updatedClaim, timestamp)
+      };
+    });
+  };
+
+  const discardIntegrityBlock = (expectedFence, input) => {
+    const expected = normalizeFence(expectedFence);
+    const discard = normalizeDiscardIntegrity(input);
+    if (discard.replacement !== null) {
+      assertScopeFence(scope, discard.replacement.fence);
+    }
+    return withTargetOperation(target, () => withJournalFileLock(target, async () => {
+      const journal = await readJournalFile(target, scope);
+      if (journal === null) {
+        fail(
+          'CLAIM_RETIRED',
+          'project claim journal 尚未建立，expected claim 没有写入资格',
+          { details: { claimId: expected.claimId, mismatchedFields: CLAIM_FENCE_FIELDS } }
+        );
+      }
+      const { index, claim } = locateClaim(journal, expected);
+      const lastDisposition = claim.integrityDispositions.at(-1) ?? null;
+      const replayMatches = claim.state.overlay === 'retired'
+        && lastDisposition?.action === discard.action
+        && lastDisposition.blockId === discard.expectedBlockId
+        && lastDisposition.requeue === discard.requeue
+        && canonicalJson(lastDisposition.evidenceSummary)
+          === canonicalJson(discard.evidenceSummary)
+        && canonicalJson(claim.overlayDiagnostic)
+          === canonicalJson(discard.retirementDiagnostic)
+        && ((discard.replacement === null && lastDisposition.replacementFence === null)
+          || (discard.replacement !== null
+            && lastDisposition.replacementFence !== null
+            && CLAIM_FENCE_FIELDS.every((field) => (
+              discard.replacement.fence[field] === lastDisposition.replacementFence[field]
+            ))));
+      if (replayMatches) {
+        const replacementClaim = lastDisposition.replacementFence === null
+          ? null
+          : journal.claims.find(({ fence }) => (
+            fence.claimId === lastDisposition.replacementFence.claimId
+          )) ?? null;
+        if (replacementClaim !== null
+          && !immutableInputMatches(replacementClaim, discard.replacement)) {
+          fail(
+            'IMAGEGEN_PROJECT_CLAIM_INTEGRITY_DISPOSITION_CONFLICT',
+            '已登记 replacement 的不可变输入与重放请求冲突'
+          );
+        }
+        return cloneFrozen({ retiredClaim: claim, replacementClaim });
+      }
+      if (claim.state.overlay !== 'integrity_blocked') {
+        fail(
+          claim.state.overlay === 'retired'
+            ? 'CLAIM_RETIRED'
+            : 'IMAGEGEN_PROJECT_CLAIM_INTEGRITY_DISPOSITION_INVALID',
+          '只有当前 integrity_blocked claim 可以被明确放弃'
+        );
+      }
+      if (claim.integrityBlockId !== discard.expectedBlockId) {
+        fail(
+          'CLAIM_INTEGRITY_BLOCK_RETIRED',
+          'expected integrity block 已被解决或替换，旧确认不得处理新的阻断',
+          {
+            details: {
+              expectedBlockId: discard.expectedBlockId,
+              observedBlockId: claim.integrityBlockId
+            }
+          }
+        );
+      }
+      if (claim.integrityDispositions.length >= MAX_INTEGRITY_DISPOSITIONS) {
+        fail(
+          'IMAGEGEN_PROJECT_CLAIM_INTEGRITY_HISTORY_FULL',
+          'claim 完整性处置历史已满，必须人工迁移后再处理'
+        );
+      }
+
+      const replacement = discard.replacement;
+      if (replacement !== null) {
+        if (replacement.queueItemKey !== claim.queueItemKey
+          || replacement.fence.fenceEpoch <= claim.fence.fenceEpoch
+          || replacement.fence.claimId === claim.fence.claimId
+          || replacement.fence.nonce === claim.fence.nonce) {
+          fail(
+            'IMAGEGEN_PROJECT_CLAIM_REPLACEMENT_INVALID',
+            '定向重试必须绑定同一 queueItemKey、更新 fenceEpoch，并使用新的 claimId/nonce'
+          );
+        }
+        if (journal.claims.some(({ fence }) => (
+          fence.claimId === replacement.fence.claimId
+          || fence.nonce === replacement.fence.nonce
+        ))) {
+          fail(
+            'IMAGEGEN_PROJECT_CLAIM_INITIALIZATION_CONFLICT',
+            'replacement claimId 或 nonce 已被 journal 历史使用'
+          );
+        }
+        const activeConflict = journal.claims.find((candidate, candidateIndex) => (
+          candidateIndex !== index
+          && !isTerminal(candidate)
+          && (candidate.queueItemKey === replacement.queueItemKey
+            || (candidate.fence.executionId === replacement.fence.executionId
+              && candidate.fence.slot === replacement.fence.slot))
+        ));
+        if (activeConflict) {
+          fail(
+            'IMAGEGEN_PROJECT_CLAIM_REPLACEMENT_BUSY',
+            'replacement queueItemKey 或 executionId/slot 已被其他非终态 claim 占用',
+            { details: { activeClaimId: activeConflict.fence.claimId } }
+          );
+        }
+      }
+
+      // Publishing already carries a formal publish intent and cannot be
+      // discarded or requeued. The shared contract rejects it before clock or
+      // draft creation, so project-level conflict recovery remains fail closed.
+      const retiredState = retireClaimFenceStateV1(claim.state);
+      const timestamp = currentTimestamp(now, journal.updatedAt);
+      assertDiagnosticChronology(discard.retirementDiagnostic, claim, timestamp);
+      const disposition = {
+        action: discard.action,
+        blockId: claim.integrityBlockId,
+        blockedDiagnostic: claim.overlayDiagnostic,
+        evidenceFingerprint: null,
+        evidenceSummary: discard.evidenceSummary,
+        requeue: discard.requeue,
+        replacementFence: replacement?.fence ?? null,
+        resolvedAt: timestamp
+      };
+      const retiredClaim = {
+        ...claim,
+        state: retiredState,
+        updatedAt: timestamp,
+        overlayDiagnostic: discard.retirementDiagnostic,
+        integrityBlockId: null,
+        integrityDispositions: [...claim.integrityDispositions, disposition]
+      };
+      const replacementClaim = replacement === null
+        ? null
+        : initialClaimRecord(replacement, timestamp, {
+            fence: claim.fence,
+            blockId: claim.integrityBlockId
+          });
+      const candidate = {
+        ...journal,
+        updatedAt: timestamp,
+        claims: [
+          ...journal.claims.map((entry, claimIndex) => (
+            claimIndex === index ? retiredClaim : entry
+          )),
+          ...(replacementClaim === null ? [] : [replacementClaim])
+        ]
+      };
+      const normalizedJournal = normalizeStoredJournal(candidate, scope);
+      await persistJournal(normalizedJournal);
+      return cloneFrozen({
+        retiredClaim: normalizedJournal.claims[index],
+        replacementClaim: replacementClaim === null
+          ? null
+          : normalizedJournal.claims.at(-1)
+      });
+    }));
+  };
+
   const retire = (expectedFence, diagnostic) => (
     mutateExisting(expectedFence, ({ journal, index, claim }) => {
       const normalizedDiagnostic = normalizeDiagnostic(diagnostic, 'retirementDiagnostic');
+      if (claim.state.overlay === 'integrity_blocked') {
+        fail(
+          'IMAGEGEN_PROJECT_CLAIM_INTEGRITY_DISPOSITION_REQUIRED',
+          'integrity_blocked claim 必须通过显式 discard 操作退休并保留冲突诊断'
+        );
+      }
       if (claim.state.overlay === 'retired') {
         if (canonicalJson(claim.overlayDiagnostic) !== canonicalJson(normalizedDiagnostic)) {
           fail(
@@ -1079,7 +1759,8 @@ export const createImagegenProjectClaimJournal = ({
         ...claim,
         state,
         updatedAt: timestamp,
-        overlayDiagnostic: normalizedDiagnostic
+        overlayDiagnostic: normalizedDiagnostic,
+        integrityBlockId: null
       };
       return {
         changed: true,
@@ -1096,6 +1777,8 @@ export const createImagegenProjectClaimJournal = ({
     advanceStable,
     applyOverlay,
     clearRecoverableOverlay,
+    resolveIntegrityBlock,
+    discardIntegrityBlock,
     retire,
     journalFile: target,
     projectId: scope.projectId,

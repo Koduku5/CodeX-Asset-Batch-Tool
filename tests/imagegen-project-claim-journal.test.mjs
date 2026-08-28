@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
   mkdtemp,
   readFile,
@@ -69,6 +70,9 @@ const diagnostic = (clock, overrides = {}) => ({
 const makeFixture = async (context, {
   clock = makeClock(),
   countWrites = true,
+  writeJsonFileAtomicOverride = null,
+  verifyIntegrityResolutionVerdict = (value) => value,
+  syncDirectoryImpl = async () => true,
   projectId = 'project-a',
   projectRootIdentity = '7:42:123456789',
   lane = 'generation'
@@ -78,18 +82,21 @@ const makeFixture = async (context, {
   context.after(() => rm(root, { recursive: true, force: true }));
   const journalFile = path.join(root, 'cache', `${lane}.claim-journal.v1.json`);
   const writes = { count: 0 };
+  const durableWriter = writeJsonFileAtomicOverride ?? writeJsonFileAtomic;
   const writeJsonFileAtomicImpl = countWrites
     ? async (...args) => {
         writes.count += 1;
-        return writeJsonFileAtomic(...args);
+        return durableWriter(...args);
       }
-    : writeJsonFileAtomic;
+    : durableWriter;
   const store = createImagegenProjectClaimJournal({
     journalFile,
     projectId,
     projectRootIdentity,
     lane,
     now: clock.now,
+    verifyIntegrityResolutionVerdict,
+    syncDirectoryImpl,
     writeJsonFileAtomicImpl
   });
   return {
@@ -115,6 +122,15 @@ const expectCode = (code) => (error) => {
   assert.equal(error?.code, code);
   return true;
 };
+
+const deriveIntegrityBlockIdForTest = ({ fence, diagnostic, ordinal }) => (
+  createHash('sha256').update(JSON.stringify({
+    version: 1,
+    fence,
+    diagnostic,
+    ordinal
+  })).digest('hex')
+);
 
 test('initializes one strict version-1 journal and returns deeply frozen snapshots', async (context) => {
   const fixture = await makeFixture(context);
@@ -153,7 +169,10 @@ test('initializes one strict version-1 journal and returns deeply frozen snapsho
     'createdAt',
     'updatedAt',
     'overlayDiagnostic',
-    'phaseEvidence'
+    'integrityBlockId',
+    'phaseEvidence',
+    'integrityDispositions',
+    'replacementOf'
   ]);
   assert.deepEqual(Object.keys(persisted.claims[0].fence), CLAIM_FENCE_FIELDS);
   assert.deepEqual(persisted.claims[0].sourceImageFingerprint, { a: 1, z: 2 });
@@ -311,6 +330,28 @@ test('every one of the eight stale fence fields fails CAS before any write', asy
   assert.equal((await store.inspect(fence)).state.stableState, 'claimed');
 });
 
+test('inspect distinguishes a missing journal from a stale expected fence', async (context) => {
+  const fixture = await makeFixture(context);
+  assert.equal(await fixture.store.inspect(baseFence()), null);
+  await fixture.store.initializeClaim(initialization());
+  await assert.rejects(
+    fixture.store.inspect(baseFence({ claimId: 'stale-claim-id' })),
+    (error) => {
+      assert.ok(error instanceof ClaimFenceRetiredError);
+      assert.deepEqual(error.mismatchedFields, ['claimId']);
+      return true;
+    }
+  );
+  await assert.rejects(
+    fixture.store.inspect(baseFence({
+      executionId: 'unknown-execution',
+      claimId: 'unknown-claim',
+      nonce: 'unknown-nonce'
+    })),
+    expectCode('CLAIM_RETIRED')
+  );
+});
+
 test('stable phases advance one step, preserve immutable evidence, and replay without writes', async (context) => {
   const { store, writes } = await makeFixture(context);
   const fence = baseFence();
@@ -401,16 +442,536 @@ test('retry/environment overlays clear explicitly while protected overlays canno
     reasonCode: 'QUARANTINE_DISCARDED',
     message: 'blocked claim explicitly retired after evidence disposition'
   });
-  const retired = await store.retire(fence, retirementDiagnostic);
-  assert.equal(retired.state.overlay, 'retired');
+  await assert.rejects(
+    store.retire(fence, retirementDiagnostic),
+    expectCode('IMAGEGEN_PROJECT_CLAIM_INTEGRITY_DISPOSITION_REQUIRED')
+  );
+  const discarded = await store.discardIntegrityBlock(fence, {
+    action: 'discard_quarantined_result',
+    expectedBlockId: protectedClaim.integrityBlockId,
+    requeue: false,
+    retirementDiagnostic,
+    evidenceSummary: { disposition: 'user-confirmed-no-retry' },
+    replacement: null
+  });
+  assert.equal(discarded.retiredClaim.state.overlay, 'retired');
+  assert.equal(discarded.replacementClaim, null);
+  assert.equal(discarded.retiredClaim.integrityDispositions.length, 1);
+  assert.deepEqual(discarded.retiredClaim.integrityDispositions[0], {
+    action: 'discard_quarantined_result',
+    blockId: protectedClaim.integrityBlockId,
+    blockedDiagnostic: protectedClaim.overlayDiagnostic,
+    evidenceFingerprint: null,
+    evidenceSummary: { disposition: 'user-confirmed-no-retry' },
+    requeue: false,
+    replacementFence: null,
+    resolvedAt: discarded.retiredClaim.updatedAt
+  });
   const writesAfterRetire = writes.count;
-  await store.retire(fence, retirementDiagnostic);
+  await store.discardIntegrityBlock(fence, {
+    action: 'discard_quarantined_result',
+    expectedBlockId: protectedClaim.integrityBlockId,
+    requeue: false,
+    retirementDiagnostic,
+    evidenceSummary: { disposition: 'user-confirmed-no-retry' },
+    replacement: null
+  });
   assert.equal(writes.count, writesAfterRetire, 'stale retire must be zero-write');
   await assert.rejects(
-    store.retire(fence, { ...retirementDiagnostic, message: 'different retirement' }),
+    store.discardIntegrityBlock(fence, {
+      action: 'discard_quarantined_result',
+      expectedBlockId: protectedClaim.integrityBlockId,
+      requeue: false,
+      retirementDiagnostic: { ...retirementDiagnostic, message: 'different retirement' },
+      evidenceSummary: { disposition: 'user-confirmed-no-retry' },
+      replacement: null
+    }),
     expectCode('CLAIM_RETIRED')
   );
   assert.equal(writes.count, writesAfterRetire);
+});
+
+test('audited evidence recheck resolves integrity blocks without weakening generic clear', async (context) => {
+  const { store, clock, writes } = await makeFixture(context);
+  const fence = baseFence();
+  await store.initializeClaim(initialization({ fence }));
+  await advanceTo(store, fence, 'image_recorded');
+  const blocked = await store.applyOverlay(fence, 'integrity_blocked', diagnostic(clock, {
+    reasonCode: 'ITEM_IDENTITY_UNCERTAIN',
+    message: 'the exact App Server item must be re-read'
+  }));
+  await assert.rejects(
+    store.clearRecoverableOverlay(fence),
+    expectCode('IMAGEGEN_PROJECT_CLAIM_OVERLAY_CLEAR_FORBIDDEN')
+  );
+
+  const resolution = {
+    action: 'recheck_quarantined_result',
+    expectedBlockId: blocked.integrityBlockId,
+    evidenceFingerprint: '9'.repeat(64),
+    evidenceSummary: {
+      threadId: 'thread-a',
+      turnId: 'turn-a',
+      itemId: 'item-a',
+      pngSha256: '8'.repeat(64)
+    }
+  };
+  const resolved = await store.resolveIntegrityBlock(fence, resolution);
+  assert.equal(resolved.state.stableState, 'image_recorded');
+  assert.equal(resolved.state.overlay, null);
+  assert.equal(resolved.overlayDiagnostic, null);
+  assert.deepEqual(resolved.integrityDispositions, [{
+    action: 'recheck_quarantined_result',
+    blockId: blocked.integrityBlockId,
+    blockedDiagnostic: blocked.overlayDiagnostic,
+    evidenceFingerprint: resolution.evidenceFingerprint,
+    evidenceSummary: resolution.evidenceSummary,
+    requeue: false,
+    replacementFence: null,
+    resolvedAt: resolved.updatedAt
+  }]);
+  const writesAfterResolution = writes.count;
+  await store.resolveIntegrityBlock(fence, resolution);
+  assert.equal(writes.count, writesAfterResolution, 'exact recheck replay must be zero-write');
+  await assert.rejects(
+    store.resolveIntegrityBlock(fence, {
+      ...resolution,
+      evidenceFingerprint: '7'.repeat(64)
+    }),
+    expectCode('IMAGEGEN_PROJECT_CLAIM_INTEGRITY_RESOLUTION_INVALID')
+  );
+  await store.advanceStable(fence, 'staged', { phase: 'staged-after-recheck' });
+});
+
+test('integrity recheck requires a trusted server-side verdict provenance', async (context) => {
+  const trustedVerdicts = new WeakSet();
+  const fixture = await makeFixture(context, {
+    verifyIntegrityResolutionVerdict: (value) => {
+      if (!trustedVerdicts.has(value)) throw new Error('untrusted verdict');
+      return value;
+    }
+  });
+  await fixture.store.initializeClaim(initialization());
+  const blocked = await fixture.store.applyOverlay(
+    baseFence(),
+    'integrity_blocked',
+    diagnostic(fixture.clock)
+  );
+  const verdict = {
+    action: 'recheck_quarantined_result',
+    expectedBlockId: blocked.integrityBlockId,
+    evidenceFingerprint: '2'.repeat(64),
+    evidenceSummary: { exactEvidenceReread: true }
+  };
+  const writesBefore = fixture.writes.count;
+  assert.throws(
+    () => fixture.store.resolveIntegrityBlock(baseFence(), { ...verdict }),
+    expectCode('IMAGEGEN_PROJECT_CLAIM_INTEGRITY_VERDICT_INVALID')
+  );
+  assert.equal(fixture.writes.count, writesBefore);
+  trustedVerdicts.add(verdict);
+  const resolved = await fixture.store.resolveIntegrityBlock(baseFence(), verdict);
+  assert.equal(resolved.state.overlay, null);
+
+  const unavailable = await makeFixture(context, {
+    verifyIntegrityResolutionVerdict: null
+  });
+  await unavailable.store.initializeClaim(initialization());
+  const unavailableBlocked = await unavailable.store.applyOverlay(
+    baseFence(),
+    'integrity_blocked',
+    diagnostic(unavailable.clock)
+  );
+  assert.throws(
+    () => unavailable.store.resolveIntegrityBlock(baseFence(), {
+      ...verdict,
+      expectedBlockId: unavailableBlocked.integrityBlockId
+    }),
+    expectCode('IMAGEGEN_PROJECT_CLAIM_INTEGRITY_VERDICT_REQUIRED')
+  );
+});
+
+test('stale block recheck or discard cannot act on a later integrity block of the same claim', async (context) => {
+  const { store, clock, writes, journalFile } = await makeFixture(context);
+  const fence = baseFence();
+  await store.initializeClaim(initialization({ fence }));
+  const firstBlock = await store.applyOverlay(fence, 'integrity_blocked', diagnostic(clock, {
+    reasonCode: 'FIRST_BLOCK',
+    message: 'first evidence ambiguity'
+  }));
+  const firstResolution = {
+    action: 'recheck_quarantined_result',
+    expectedBlockId: firstBlock.integrityBlockId,
+    evidenceFingerprint: '1'.repeat(64),
+    evidenceSummary: { resolvedBlock: 'first' }
+  };
+  await store.resolveIntegrityBlock(fence, firstResolution);
+  const secondBlock = await store.applyOverlay(fence, 'integrity_blocked', diagnostic(clock, {
+    reasonCode: 'SECOND_BLOCK',
+    message: 'a different later evidence ambiguity'
+  }));
+  assert.notEqual(secondBlock.integrityBlockId, firstBlock.integrityBlockId);
+  const before = await readFile(journalFile, 'utf8');
+  const writesBefore = writes.count;
+
+  await assert.rejects(
+    store.resolveIntegrityBlock(fence, firstResolution),
+    expectCode('CLAIM_INTEGRITY_BLOCK_RETIRED')
+  );
+  for (const requeue of [false, true]) {
+    await assert.rejects(
+      store.discardIntegrityBlock(fence, {
+        action: 'discard_quarantined_result',
+        expectedBlockId: firstBlock.integrityBlockId,
+        requeue,
+        retirementDiagnostic: diagnostic(clock, {
+          reasonCode: 'STALE_USER_CONFIRMATION',
+          message: 'must not apply to the second block'
+        }),
+        evidenceSummary: { staleBlock: 'first' },
+        replacement: requeue
+          ? initialization({
+              fence: baseFence({
+                executionId: 'stale-replacement',
+                slot: 2,
+                claimId: 'stale-replacement-claim',
+                nonce: 'stale-replacement-nonce',
+                fenceEpoch: 1,
+                runtimeGeneration: '9'.repeat(32)
+              })
+            })
+          : null
+      }),
+      expectCode('CLAIM_INTEGRITY_BLOCK_RETIRED')
+    );
+  }
+  assert.equal(writes.count, writesBefore);
+  assert.equal(await readFile(journalFile, 'utf8'), before);
+  const observed = await store.inspect(fence);
+  assert.equal(observed.integrityBlockId, secondBlock.integrityBlockId);
+  assert.equal(observed.state.overlay, 'integrity_blocked');
+  assert.equal((await store.list()).length, 1);
+});
+
+test('resolve and discard racing one block permit exactly one disposition', async (context) => {
+  const { store, clock, writes } = await makeFixture(context);
+  await store.initializeClaim(initialization());
+  const blocked = await store.applyOverlay(
+    baseFence(),
+    'integrity_blocked',
+    diagnostic(clock)
+  );
+  const writesBefore = writes.count;
+  const outcomes = await Promise.allSettled([
+    store.resolveIntegrityBlock(baseFence(), {
+      action: 'recheck_quarantined_result',
+      expectedBlockId: blocked.integrityBlockId,
+      evidenceFingerprint: '0'.repeat(64),
+      evidenceSummary: { race: 'resolve' }
+    }),
+    store.discardIntegrityBlock(baseFence(), {
+      action: 'discard_quarantined_result',
+      expectedBlockId: blocked.integrityBlockId,
+      requeue: false,
+      retirementDiagnostic: diagnostic(clock, {
+        reasonCode: 'RACE_DISCARD',
+        message: 'only one disposition may win'
+      }),
+      evidenceSummary: { race: 'discard' },
+      replacement: null
+    })
+  ]);
+  assert.equal(outcomes.filter(({ status }) => status === 'fulfilled').length, 1);
+  assert.equal(outcomes.filter(({ status }) => status === 'rejected').length, 1);
+  assert.equal(writes.count, writesBefore + 1);
+  const claim = await store.inspect(baseFence());
+  assert.equal(claim.integrityDispositions.length, 1);
+});
+
+test('publishing integrity block can resume only through audited recheck and then complete', async (context) => {
+  const { store, clock, writes, journalFile } = await makeFixture(context);
+  const fence = baseFence();
+  await store.initializeClaim(initialization({ fence }));
+  await advanceTo(store, fence, 'publishing');
+  const blocked = await store.applyOverlay(fence, 'integrity_blocked', diagnostic(clock, {
+    reasonCode: 'FORMAL_RECEIPT_RECHECK_REQUIRED',
+    message: 'formal receipt must be proven before completing publication'
+  }));
+  const beforeDiscard = await readFile(journalFile, 'utf8');
+  const writesBeforeDiscard = writes.count;
+  await assert.rejects(
+    store.discardIntegrityBlock(fence, {
+      action: 'discard_quarantined_result',
+      expectedBlockId: blocked.integrityBlockId,
+      requeue: false,
+      retirementDiagnostic: diagnostic(clock, {
+        reasonCode: 'USER_DISCARD_REQUESTED',
+        message: 'must not bypass a publishing conflict'
+      }),
+      evidenceSummary: { disposition: 'forbidden' },
+      replacement: null
+    }),
+    expectCode('CLAIM_PUBLISHING_RECOVERY_REQUIRED')
+  );
+  assert.equal(writes.count, writesBeforeDiscard);
+  assert.equal(await readFile(journalFile, 'utf8'), beforeDiscard);
+
+  await store.resolveIntegrityBlock(fence, {
+    action: 'recheck_quarantined_result',
+    expectedBlockId: blocked.integrityBlockId,
+    evidenceFingerprint: '6'.repeat(64),
+    evidenceSummary: { formalReceiptSha256: '5'.repeat(64), unique: true }
+  });
+  const completed = await store.advanceStable(fence, 'completed', {
+    phase: 'completed-after-formal-recheck'
+  });
+  assert.equal(completed.state.stableState, 'completed');
+  assert.equal(completed.integrityDispositions.length, 1);
+});
+
+test('discard with requeue atomically retires old fence and establishes one directed replacement', async (context) => {
+  const { store, clock, writes, journalFile } = await makeFixture(context);
+  const oldFence = baseFence();
+  await store.initializeClaim(initialization({ fence: oldFence }));
+  await advanceTo(store, oldFence, 'image_recorded');
+  const blocked = await store.applyOverlay(oldFence, 'integrity_blocked', diagnostic(clock, {
+    reasonCode: 'PNG_SHA256_MISMATCH',
+    message: 'quarantined PNG cannot be committed'
+  }));
+  const replacementFence = baseFence({
+    executionId: 'targeted-repair-a',
+    slot: 2,
+    claimId: 'claim-replacement-a',
+    nonce: 'nonce-replacement-a',
+    fenceEpoch: 1,
+    runtimeGeneration: 'd'.repeat(32)
+  });
+  const retirementDiagnostic = diagnostic(clock, {
+    reasonCode: 'USER_DISCARDED_AND_REQUEUED',
+    message: 'confirmed discard before one directed retry'
+  });
+  const request = {
+    action: 'discard_quarantined_result',
+    expectedBlockId: blocked.integrityBlockId,
+    requeue: true,
+    retirementDiagnostic,
+    evidenceSummary: { quarantinedPngSha256: '4'.repeat(64) },
+    replacement: initialization({
+      fence: replacementFence,
+      promptSha256: '3'.repeat(64)
+    })
+  };
+  const writesBefore = writes.count;
+  const result = await store.discardIntegrityBlock(oldFence, request);
+  assert.equal(writes.count, writesBefore + 1, 'retire and initialize must install one document');
+  assert.equal(result.retiredClaim.state.overlay, 'retired');
+  assert.deepEqual(result.replacementClaim.fence, replacementFence);
+  assert.deepEqual(result.replacementClaim.replacementOf, {
+    fence: oldFence,
+    blockId: blocked.integrityBlockId
+  });
+  assert.equal(result.replacementClaim.state.stableState, 'claimed');
+  assert.equal(result.retiredClaim.integrityDispositions[0].replacementFence.claimId,
+    replacementFence.claimId);
+  const persisted = JSON.parse(await readFile(journalFile, 'utf8'));
+  assert.equal(persisted.claims.length, 2);
+  assert.equal(persisted.claims[0].updatedAt, persisted.claims[1].createdAt);
+
+  const writesAfter = writes.count;
+  assert.deepEqual(await store.discardIntegrityBlock(oldFence, request), result);
+  assert.equal(writes.count, writesAfter, 'exact atomic replacement replay must be zero-write');
+  await assert.rejects(
+    store.initializeClaim(initialization({
+      fence: baseFence({
+        executionId: 'other',
+        slot: 3,
+        claimId: 'claim-other',
+        nonce: 'nonce-other',
+        fenceEpoch: 2,
+        runtimeGeneration: 'e'.repeat(32)
+      })
+    })),
+    expectCode('IMAGEGEN_PROJECT_CLAIM_QUEUE_ITEM_BUSY')
+  );
+});
+
+test('strict normalizer rejects ambiguous or one-sided replacement histories', async (context) => {
+  const fixture = await makeFixture(context);
+  const oldFence = baseFence();
+  await fixture.store.initializeClaim(initialization({ fence: oldFence }));
+  const blocked = await fixture.store.applyOverlay(
+    oldFence,
+    'integrity_blocked',
+    diagnostic(fixture.clock)
+  );
+  await fixture.store.discardIntegrityBlock(oldFence, {
+    action: 'discard_quarantined_result',
+    expectedBlockId: blocked.integrityBlockId,
+    requeue: true,
+    retirementDiagnostic: diagnostic(fixture.clock, {
+      reasonCode: 'USER_DISCARDED_AND_REQUEUED',
+      message: 'build one valid bidirectional replacement history'
+    }),
+    evidenceSummary: { disposition: 'valid-baseline' },
+    replacement: initialization({
+      fence: baseFence({
+        executionId: 'replacement-execution',
+        slot: 2,
+        claimId: 'replacement-claim',
+        nonce: 'replacement-nonce',
+        fenceEpoch: 1,
+        runtimeGeneration: '8'.repeat(32)
+      })
+    })
+  });
+  const original = JSON.parse(await readFile(fixture.journalFile, 'utf8'));
+  const [parent, child] = original.claims;
+  assert.doesNotThrow(() => normalizeImagegenProjectClaimJournalV1(original, {
+    projectId: fixture.projectId,
+    projectRootIdentity: fixture.projectRootIdentity,
+    lane: fixture.lane
+  }));
+
+  const reverseMismatch = structuredClone(original);
+  reverseMismatch.claims[1].replacementOf.blockId = '7'.repeat(64);
+
+  const duplicateDiscard = structuredClone(original);
+  duplicateDiscard.claims[0].integrityDispositions.push(structuredClone(
+    duplicateDiscard.claims[0].integrityDispositions[0]
+  ));
+
+  const orphanChild = structuredClone(child);
+  orphanChild.fence = {
+    ...orphanChild.fence,
+    executionId: 'orphan-replacement-execution',
+    slot: 3,
+    claimId: 'orphan-replacement-claim',
+    nonce: 'orphan-replacement-nonce',
+    fenceEpoch: 2,
+    runtimeGeneration: '7'.repeat(32)
+  };
+  orphanChild.state = { version: 1, stableState: 'claimed', overlay: 'retired' };
+  orphanChild.overlayDiagnostic = parent.overlayDiagnostic;
+  orphanChild.updatedAt = orphanChild.createdAt;
+  const oneParentTwoChildren = structuredClone(original);
+  oneParentTwoChildren.claims.push(orphanChild);
+
+  const secondParent = structuredClone(parent);
+  secondParent.fence = {
+    ...secondParent.fence,
+    executionId: 'second-parent-execution',
+    slot: 4,
+    claimId: 'second-parent-claim',
+    nonce: 'second-parent-nonce',
+    runtimeGeneration: '6'.repeat(32)
+  };
+  secondParent.integrityDispositions[0].blockId = deriveIntegrityBlockIdForTest({
+    fence: secondParent.fence,
+    diagnostic: secondParent.integrityDispositions[0].blockedDiagnostic,
+    ordinal: 0
+  });
+  const twoParentsOneChild = structuredClone(original);
+  twoParentsOneChild.claims = [twoParentsOneChild.claims[0], secondParent,
+    twoParentsOneChild.claims[1]];
+
+  for (const candidate of [
+    reverseMismatch,
+    duplicateDiscard,
+    oneParentTwoChildren,
+    twoParentsOneChild
+  ]) {
+    await writeFile(fixture.journalFile, `${JSON.stringify(candidate)}\n`, 'utf8');
+    await assert.rejects(
+      fixture.store.list(),
+      expectCode('IMAGEGEN_PROJECT_CLAIM_JOURNAL_INVALID')
+    );
+  }
+});
+
+test('atomic discard/requeue write failure leaves the old integrity block authoritative', async (context) => {
+  let failWrites = false;
+  const fixture = await makeFixture(context, {
+    writeJsonFileAtomicOverride: async (...args) => {
+      if (failWrites) throw Object.assign(new Error('injected write failure'), { code: 'EIO' });
+      return writeJsonFileAtomic(...args);
+    }
+  });
+  await fixture.store.initializeClaim(initialization());
+  const blocked = await fixture.store.applyOverlay(
+    baseFence(),
+    'integrity_blocked',
+    diagnostic(fixture.clock)
+  );
+  const before = await readFile(fixture.journalFile, 'utf8');
+  failWrites = true;
+  await assert.rejects(
+    fixture.store.discardIntegrityBlock(baseFence(), {
+      action: 'discard_quarantined_result',
+      expectedBlockId: blocked.integrityBlockId,
+      requeue: true,
+      retirementDiagnostic: diagnostic(fixture.clock, {
+        reasonCode: 'USER_DISCARD_REQUEUE',
+        message: 'writer failure must not expose a half transaction'
+      }),
+      evidenceSummary: { disposition: 'directed-retry' },
+      replacement: initialization({
+        fence: baseFence({
+          executionId: 'replacement-execution',
+          slot: 2,
+          claimId: 'replacement-claim',
+          nonce: 'replacement-nonce',
+          fenceEpoch: 1,
+          runtimeGeneration: 'f'.repeat(32)
+        })
+      })
+    }),
+    /injected write failure/u
+  );
+  assert.equal(await readFile(fixture.journalFile, 'utf8'), before);
+  const old = await fixture.store.inspect(baseFence());
+  assert.equal(old.state.overlay, 'integrity_blocked');
+  assert.equal((await fixture.store.list()).length, 1);
+});
+
+test('directory durability failure is explicit and recovery re-reads the installed journal', async (context) => {
+  const events = [];
+  let failDirectorySync = false;
+  const fixture = await makeFixture(context, {
+    writeJsonFileAtomicOverride: async (...args) => {
+      events.push('atomic-rename');
+      return writeJsonFileAtomic(...args);
+    },
+    syncDirectoryImpl: async () => {
+      events.push('directory-sync');
+      if (failDirectorySync) {
+        throw Object.assign(new Error('directory sync failed'), { code: 'EIO' });
+      }
+      return true;
+    }
+  });
+  await fixture.store.initializeClaim(initialization());
+  assert.deepEqual(events, ['atomic-rename', 'directory-sync']);
+  events.length = 0;
+  failDirectorySync = true;
+  const blockDiagnostic = diagnostic(fixture.clock);
+  await assert.rejects(
+    fixture.store.applyOverlay(baseFence(), 'integrity_blocked', blockDiagnostic),
+    expectCode('IMAGEGEN_PROJECT_CLAIM_JOURNAL_DURABILITY_UNCERTAIN')
+  );
+  assert.deepEqual(events, ['atomic-rename', 'directory-sync']);
+
+  // The rename may already be durable. Recovery must inspect and replay the
+  // exact operation, never create a replacement or send ImageGen again.
+  const installed = await fixture.store.inspect(baseFence());
+  assert.equal(installed.state.overlay, 'integrity_blocked');
+  events.length = 0;
+  const replay = await fixture.store.applyOverlay(
+    baseFence(),
+    'integrity_blocked',
+    blockDiagnostic
+  );
+  assert.equal(replay.integrityBlockId, installed.integrityBlockId);
+  assert.deepEqual(events, [], 'exact replay after re-read must be zero-write');
 });
 
 test('failed_retryable is permitted only before image_started and is never generally clearable', async (context) => {
@@ -519,6 +1080,14 @@ test('strict stored schema rejects corruption, old versions, unknown keys, and s
     {
       ...original,
       claims: [{ ...original.claims[0], futureClaimField: true }]
+    },
+    {
+      ...original,
+      claims: [{ ...original.claims[0], promptSha256: 'NOT-A-SHA256' }]
+    },
+    {
+      ...original,
+      claims: [{ ...original.claims[0], referenceFingerprints: 'not-an-array' }]
     }
   ]) {
     await writeFile(fixture.journalFile, `${JSON.stringify(candidate)}\n`, 'utf8');
@@ -554,6 +1123,22 @@ test('phase and fingerprint evidence reject base64, oversized values, non-plain 
       ].includes(error?.code)
     );
   }
+  let getterCalls = 0;
+  const accessorArray = [];
+  Object.defineProperty(accessorArray, '0', {
+    get() {
+      getterCalls += 1;
+      return 'must-not-run';
+    },
+    enumerable: true,
+    configurable: true
+  });
+  accessorArray.length = 1;
+  await assert.rejects(
+    fixture.store.advanceStable(baseFence(), 'invocation_registered', accessorArray),
+    expectCode('IMAGEGEN_PROJECT_CLAIM_EVIDENCE_INVALID')
+  );
+  assert.equal(getterCalls, 0, 'strict plain JSON normalization must not execute array getters');
   await assert.rejects(
     fixture.store.applyOverlay(
       baseFence(),
@@ -616,7 +1201,8 @@ const runChildInitialization = async ({
       journalFile,
       projectId: 'project-a',
       projectRootIdentity: '7:42:child-process-root',
-      lane: 'generation'
+      lane: 'generation',
+      now: () => new Date('${new Date(BASE_TIME + 60_000).toISOString()}')
     });
     try {
       const claim = await store.initializeClaim({
@@ -658,6 +1244,144 @@ const runChildInitialization = async ({
   });
   return JSON.parse(stdout);
 };
+
+const runChildDiscardReplacement = async ({
+  journalFile,
+  expectedBlockId,
+  replacementExecutionId,
+  replacementSlot,
+  replacementClaimId,
+  replacementNonce,
+  replacementRuntimeGeneration
+}) => {
+  const moduleUrl = new URL(
+    '../src/server/imagegen-project-claim-journal.mjs',
+    import.meta.url
+  ).href;
+  const script = `
+    import { createImagegenProjectClaimJournal } from ${JSON.stringify(moduleUrl)};
+    const [journalFile, executionId, slotText, claimId, nonce, runtimeGeneration] = process.argv.slice(1);
+    const oldFence = {
+      projectId: 'project-a',
+      lane: 'generation',
+      executionId: 'execution-a',
+      slot: 1,
+      claimId: 'claim-a',
+      nonce: 'nonce-a',
+      fenceEpoch: 0,
+      runtimeGeneration: '${'a'.repeat(32)}'
+    };
+    const replacementFence = {
+      projectId: 'project-a',
+      lane: 'generation',
+      executionId,
+      slot: Number(slotText),
+      claimId,
+      nonce,
+      fenceEpoch: 1,
+      runtimeGeneration
+    };
+    const store = createImagegenProjectClaimJournal({
+      journalFile,
+      projectId: 'project-a',
+      projectRootIdentity: '7:42:child-process-root',
+      lane: 'generation',
+      now: () => new Date('${new Date(BASE_TIME + 60_000).toISOString()}')
+    });
+    try {
+      const result = await store.discardIntegrityBlock(oldFence, {
+        action: 'discard_quarantined_result',
+        expectedBlockId: ${JSON.stringify(expectedBlockId)},
+        requeue: true,
+        retirementDiagnostic: {
+          reasonCode: 'USER_DISCARDED_AND_REQUEUED',
+          message: 'cross-process directed replacement',
+          observedAt: '${new Date(BASE_TIME).toISOString()}'
+        },
+        evidenceSummary: { disposition: 'cross-process-replacement-race' },
+        replacement: {
+          queueItemKey: 'asset:character:alice',
+          fence: replacementFence,
+          promptSha256: '${'b'.repeat(64)}',
+          sourceImageFingerprint: null,
+          referenceFingerprints: [{ sha256: '${'c'.repeat(64)}', byteLength: 123 }]
+        }
+      });
+      process.stdout.write(JSON.stringify({
+        ok: true,
+        claimId: result.replacementClaim.fence.claimId
+      }));
+    } catch (error) {
+      process.stdout.write(JSON.stringify({ ok: false, code: error?.code ?? null }));
+    }
+  `;
+  const { stdout } = await execFileAsync(process.execPath, [
+    '--input-type=module',
+    '--eval',
+    script,
+    journalFile,
+    replacementExecutionId,
+    String(replacementSlot),
+    replacementClaimId,
+    replacementNonce,
+    replacementRuntimeGeneration
+  ], {
+    encoding: 'utf8',
+    timeout: 30_000,
+    windowsHide: true
+  });
+  return JSON.parse(stdout);
+};
+
+test('two real child processes racing directed replacement produce one atomic successor', async (context) => {
+  const fixture = await makeFixture(context, {
+    countWrites: false,
+    projectRootIdentity: '7:42:child-process-root'
+  });
+  await fixture.store.initializeClaim(initialization());
+  const blocked = await fixture.store.applyOverlay(
+    baseFence(),
+    'integrity_blocked',
+    diagnostic(fixture.clock, {
+      reasonCode: 'PNG_SHA256_MISMATCH',
+      message: 'one directed retry may replace this quarantined claim'
+    })
+  );
+  const outcomes = await Promise.all([
+    runChildDiscardReplacement({
+      journalFile: fixture.journalFile,
+      expectedBlockId: blocked.integrityBlockId,
+      replacementExecutionId: 'replacement-execution-a',
+      replacementSlot: 2,
+      replacementClaimId: 'replacement-claim-a',
+      replacementNonce: 'replacement-nonce-a',
+      replacementRuntimeGeneration: 'd'.repeat(32)
+    }),
+    runChildDiscardReplacement({
+      journalFile: fixture.journalFile,
+      expectedBlockId: blocked.integrityBlockId,
+      replacementExecutionId: 'replacement-execution-b',
+      replacementSlot: 3,
+      replacementClaimId: 'replacement-claim-b',
+      replacementNonce: 'replacement-nonce-b',
+      replacementRuntimeGeneration: 'e'.repeat(32)
+    })
+  ]);
+  assert.equal(
+    outcomes.filter(({ ok }) => ok).length,
+    1,
+    JSON.stringify(outcomes)
+  );
+  assert.deepEqual(
+    outcomes.filter(({ ok }) => !ok).map(({ code }) => code),
+    ['CLAIM_RETIRED']
+  );
+  const claims = await fixture.store.list();
+  assert.equal(claims.length, 2);
+  assert.equal(claims[0].state.overlay, 'retired');
+  assert.equal(claims[1].fence.claimId, outcomes.find(({ ok }) => ok).claimId);
+  assert.deepEqual(claims[0].integrityDispositions[0].replacementFence, claims[1].fence);
+});
 
 test('two real child processes competing for one queue item have exactly one durable winner', async (context) => {
   const fixture = await makeFixture(context, {

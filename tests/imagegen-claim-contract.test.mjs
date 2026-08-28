@@ -65,6 +65,45 @@ test('ClaimFenceV1 normalizes exactly eight fields and deep-freezes its output',
   );
 });
 
+test('ClaimFenceV1 rejects symbol, hidden, and accessor properties without executing getters', () => {
+  const symbolic = baseFence();
+  symbolic[Symbol('extra')] = true;
+  assert.throws(
+    () => normalizeClaimFenceV1(symbolic),
+    expectCode('CLAIM_FENCE_INVALID')
+  );
+
+  const hidden = baseFence();
+  Object.defineProperty(hidden, 'extra', { value: true });
+  assert.throws(
+    () => normalizeClaimFenceV1(hidden),
+    expectCode('CLAIM_FENCE_INVALID')
+  );
+
+  let getterCalls = 0;
+  const accessor = baseFence();
+  Object.defineProperty(accessor, 'claimId', {
+    get() {
+      getterCalls += 1;
+      return 'must-not-be-read';
+    },
+    enumerable: true,
+    configurable: true
+  });
+  assert.throws(
+    () => normalizeClaimFenceV1(accessor),
+    expectCode('CLAIM_FENCE_INVALID')
+  );
+  assert.equal(getterCalls, 0);
+
+  const stateWithSymbol = state('claimed');
+  stateWithSymbol[Symbol('extra')] = true;
+  assert.throws(
+    () => normalizeClaimFenceStateV1(stateWithSymbol),
+    expectCode('CLAIM_STATE_INVALID')
+  );
+});
+
 test('ClaimFenceV1 fails closed when any one of its eight fields is missing', () => {
   for (const field of CLAIM_FENCE_FIELDS) {
     const candidate = baseFence();
