@@ -187,11 +187,40 @@ test('desktop software composition enables one production coordinator and fails 
       }),
       (error) => error?.code === 'LEGACY_IMAGEGEN_DISPATCH_DISABLED'
     );
+    await assert.rejects(
+      services.builtinGenerationSupervisor.recordDispatch({
+        projectId: 'project-a',
+        runId: 'run-stale',
+        attemptId: '00000000-0000-4000-8000-000000000000',
+        sessionDispatched: true,
+        codexOpened: true,
+        dispatchMode: 'codex-desktop-task'
+      }),
+      (error) => error?.code === 'LEGACY_IMAGEGEN_DISPATCH_RECEIPT_DISABLED'
+    );
     assert.throws(
       () => services.galleryRevisionSupervisor.beginDispatch({
         projectId: 'project-a', batchId: `rev-batch-${'a'.repeat(32)}`
       }),
       (error) => error?.code === 'LEGACY_GALLERY_DISPATCH_DISABLED'
+    );
+    await assert.rejects(
+      services.galleryRevisionSupervisor.markManualHandoff({
+        projectId: 'project-a', batchId: `rev-batch-${'a'.repeat(32)}`
+      }),
+      (error) => error?.code === 'LEGACY_GALLERY_FALLBACK_DISABLED'
+    );
+    await assert.rejects(
+      services.galleryRevisionSupervisor.recordDispatchReceipt({
+        projectId: 'project-a',
+        batchId: `rev-batch-${'a'.repeat(32)}`,
+        lane: 'gallery-revision',
+        dispatchAttemptId: 'b'.repeat(32),
+        sessionDispatched: true,
+        controllerAccepted: false,
+        dispatchMode: 'codex-desktop-task'
+      }),
+      (error) => error?.code === 'LEGACY_GALLERY_DISPATCH_RECEIPT_DISABLED'
     );
     await assert.rejects(
       services.galleryRevisionService.recoverBatch({

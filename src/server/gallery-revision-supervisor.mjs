@@ -342,6 +342,12 @@ export function createGalleryRevisionSupervisor({
   };
 
   const markManualHandoff = async ({ projectId, batchId } = {}) => {
+    if (productionCoordinatorEnabled) {
+      fail(
+        'LEGACY_GALLERY_FALLBACK_DISABLED',
+        '图库 ImageGen 已由 App Server sidecar 接管，不得降级为手动交接'
+      );
+    }
     const batch = requireBatchId(batchId);
     const snapshot = await withSnapshot(projectId, ({ store, statuses }) => {
       const current = statuses.find((candidate) => candidate.batchId === batch);
@@ -446,6 +452,12 @@ export function createGalleryRevisionSupervisor({
     controllerAccepted = false,
     dispatchMode
   } = {}) => {
+    if (productionCoordinatorEnabled) {
+      fail(
+        'LEGACY_GALLERY_DISPATCH_RECEIPT_DISABLED',
+        '图库 ImageGen 已由 App Server sidecar 接管，旧桌面派发回执不得修改生产执行'
+      );
+    }
     const batch = requireBatchId(batchId);
     if (!['gallery-revision', 'gallery-derivation'].includes(lane)
       || !/^[a-f0-9]{32}$/u.test(dispatchAttemptId)

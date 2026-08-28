@@ -656,6 +656,12 @@ export function createBuiltinGenerationSupervisor({
     codexOpened,
     dispatchMode
   }) => withProjectSerial(projectId, async () => {
+    if (productionCoordinatorEnabled) {
+      fail(
+        'LEGACY_IMAGEGEN_DISPATCH_RECEIPT_DISABLED',
+        '普通出图已由 App Server sidecar 接管，旧桌面派发回执不得修改生产执行'
+      );
+    }
     let run = await readRun(projectId);
     if (!run || run.runId !== runId || run.dispatchAttemptId !== attemptId) {
       fail('DISPATCH_RECEIPT_STALE', '内置出图派发回执已经失效');
