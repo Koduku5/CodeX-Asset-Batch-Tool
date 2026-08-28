@@ -281,6 +281,203 @@ test('all three production lanes share one scheduler and every next claim re-ent
   await coordinator.shutdown();
 });
 
+test('shutdown quiesces active grants and leaves replacement capacity recovery-owned', async (context) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'ka-imagegen-production-shutdown-'));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const events = [];
+  const fenceLog = [];
+  const settled = [];
+  const workspace = await createWorkspace(root, events);
+  const projects = ['project-a', 'project-b'];
+  for (const projectId of projects) {
+    await mkdir(path.join(root, 'projects', projectId), { recursive: true });
+  }
+  const generatedRoot = path.join(root, 'generated-images');
+  await mkdir(generatedRoot, { recursive: true });
+
+  let schedulerUnderTest = null;
+  const openScheduler = async (options) => {
+    schedulerUnderTest = await openImagegenGlobalScheduler({
+      ...options,
+      initialEffectiveTotalCapacity: 1
+    });
+    return schedulerUnderTest;
+  };
+  const attemptStarted = Promise.withResolvers();
+  const completeAttempt = Promise.withResolvers();
+  let attemptCount = 0;
+  let startedProjectId = null;
+  const runAppServerAttempt = async ({ claimIdentity, onTurnBound, onImageStarted }) => {
+    attemptCount += 1;
+    startedProjectId = claimIdentity.projectId;
+    const threadId = `thread-${claimIdentity.claimId}`;
+    const turnId = `turn-${claimIdentity.claimId}`;
+    const itemId = `item-${claimIdentity.claimId}`;
+    const savedPath = path.join(generatedRoot, `generated-${claimIdentity.claimId}.png`);
+    await onTurnBound({ threadId, turnId });
+    await onImageStarted({ threadId, turnId, itemId });
+    attemptStarted.resolve();
+    await completeAttempt.promise;
+    return {
+      threadId,
+      turnId,
+      itemId,
+      evidence: { savedPath },
+      receipt: { state: 'image_recorded', savedPath, pngSha256: PNG_SHA },
+      finalize: async () => ({ cleanupComplete: true, cleanupErrors: [] })
+    };
+  };
+  let identityCounter = 0;
+  const authorities = createAuthorities(events);
+  const coordinator = createImagegenProductionCoordinator({
+    applicationStateRoot: root,
+    codexAppServerManager: createManager(events),
+    managedCodexWorkspace: workspace,
+    managedCodexThreadStartCoordinator: { kind: 'test-thread-start-coordinator' },
+    lanePorts: [
+      makeLanePort({
+        lane: 'generation', root, events, fenceLog, settled, projects, claimsPerSlot: 1
+      }),
+      makeLanePort({
+        lane: 'gallery-revision', root, events, fenceLog, settled, projects: [], claimsPerSlot: 1
+      }),
+      makeLanePort({
+        lane: 'gallery-derivation', root, events, fenceLog, settled, projects: [], claimsPerSlot: 1
+      })
+    ],
+    runAppServerAttempt,
+    createPinAdapter: () => ({ supported: true, setPinned: async () => {} }),
+    resolveGeneratedImagesRoot: async () => generatedRoot,
+    openScheduler,
+    ...authorities,
+    createClaimId: () => `claim-${++identityCounter}`,
+    createNonce: () => `nonce-${identityCounter}`,
+    setTimer: () => ({ unref() {} }),
+    clearTimer: () => {}
+  });
+
+  const first = await coordinator.pollOnce();
+  assert.notEqual(first.status, 'blocked', JSON.stringify(first));
+  await attemptStarted.promise;
+  assert.equal(attemptCount, 1);
+  assert.equal(coordinator.inspect().activeGrants, 1);
+  const beforeShutdown = await schedulerUnderTest.inspect();
+  assert.equal(beforeShutdown.effectiveTotalCapacity, 1);
+  assert.equal(beforeShutdown.reservations.length, 1);
+  assert.equal(beforeShutdown.queues.flatMap(({ pending }) => pending).length, 1);
+
+  await coordinator.shutdown();
+  assert.equal(coordinator.inspect().closed, true);
+  assert.equal(coordinator.inspect().activeGrants, 1);
+  completeAttempt.resolve();
+  await waitFor(() => coordinator.inspect().activeGrants === 0);
+
+  const afterShutdown = await schedulerUnderTest.inspect();
+  assert.equal(attemptCount, 1, 'a replacement grant must not start after shutdown');
+  assert.equal(settled.length, 1, 'the already trusted exact result may finish its commit');
+  assert.equal(fenceLog.length, 2, 'shutdown must not claim another queue item');
+  assert.equal(afterShutdown.reservations.length, 1);
+  assert.equal(afterShutdown.queues.flatMap(({ pending }) => pending).length, 0);
+  assert.notEqual(afterShutdown.reservations[0].identity.projectId, startedProjectId);
+  assert.equal(afterShutdown.reservations[0].identity.threadId, null);
+  assert.equal(afterShutdown.reservations[0].identity.turnId, null);
+  assert.equal(afterShutdown.reservations[0].identity.itemId, null);
+  assert.equal(afterShutdown.reservations[0].identity.runtimeGeneration, RUNTIME);
+  assert.equal(events.filter((entry) => entry.startsWith('journal/init:')).length, 2);
+  assert.equal(events.filter((entry) => entry.startsWith('receipt/init:')).length, 2);
+  assert.equal(events.filter((entry) => entry.startsWith('failed:')).length, 0);
+  assert.equal(events.filter((entry) => entry.startsWith('finish:')).length, 0);
+});
+
+test('a grant waiting for account admission cannot start after shutdown', async (context) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'ka-imagegen-production-admission-shutdown-'));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const events = [];
+  const fenceLog = [];
+  const settled = [];
+  const workspace = await createWorkspace(root, events);
+  await mkdir(path.join(root, 'projects', 'project-a'), { recursive: true });
+  const generatedRoot = path.join(root, 'generated-images');
+  await mkdir(generatedRoot, { recursive: true });
+
+  const launchAdmissionWaiting = Promise.withResolvers();
+  const releaseLaunchAdmission = Promise.withResolvers();
+  let admissionCount = 0;
+  const manager = {
+    withAccountScopedClientAdmission: async (operation) => {
+      admissionCount += 1;
+      if (admissionCount === 2) {
+        launchAdmissionWaiting.resolve();
+        await releaseLaunchAdmission.promise;
+      }
+      return operation({ threadPinning: { supported: true } }, {
+        accountIdentityHash: ACCOUNT,
+        runtimeGeneration: RUNTIME,
+        cliVersion: '0.150.0-alpha.8',
+        cliSha256: 'd'.repeat(64),
+        codexHome: 'C:\\CodexHome'
+      });
+    }
+  };
+  let schedulerUnderTest = null;
+  const openScheduler = async (options) => {
+    schedulerUnderTest = await openImagegenGlobalScheduler(options);
+    return schedulerUnderTest;
+  };
+  let attemptCount = 0;
+  let identityCounter = 0;
+  const authorities = createAuthorities(events);
+  const coordinator = createImagegenProductionCoordinator({
+    applicationStateRoot: root,
+    codexAppServerManager: manager,
+    managedCodexWorkspace: workspace,
+    managedCodexThreadStartCoordinator: { kind: 'test-thread-start-coordinator' },
+    lanePorts: [
+      makeLanePort({
+        lane: 'generation',
+        root,
+        events,
+        fenceLog,
+        settled,
+        projects: ['project-a'],
+        claimsPerSlot: 1
+      }),
+      makeLanePort({
+        lane: 'gallery-revision', root, events, fenceLog, settled, projects: [], claimsPerSlot: 1
+      }),
+      makeLanePort({
+        lane: 'gallery-derivation', root, events, fenceLog, settled, projects: [], claimsPerSlot: 1
+      })
+    ],
+    runAppServerAttempt: async () => { attemptCount += 1; },
+    createPinAdapter: () => ({ supported: true, setPinned: async () => {} }),
+    resolveGeneratedImagesRoot: async () => generatedRoot,
+    openScheduler,
+    ...authorities,
+    createClaimId: () => `claim-${++identityCounter}`,
+    createNonce: () => `nonce-${identityCounter}`,
+    setTimer: () => ({ unref() {} }),
+    clearTimer: () => {}
+  });
+
+  const first = await coordinator.pollOnce();
+  assert.notEqual(first.status, 'blocked', JSON.stringify(first));
+  await launchAdmissionWaiting.promise;
+  assert.equal(coordinator.inspect().activeGrants, 1);
+  await coordinator.shutdown();
+  releaseLaunchAdmission.resolve();
+  await waitFor(() => coordinator.inspect().activeGrants === 0);
+
+  const scheduler = await schedulerUnderTest.inspect();
+  assert.equal(attemptCount, 0);
+  assert.equal(settled.length, 0);
+  assert.equal(fenceLog.length, 1);
+  assert.equal(scheduler.reservations.length, 1);
+  assert.equal(scheduler.reservations[0].identity.projectId, 'project-a');
+  assert.equal(events.filter((entry) => entry.startsWith('journal/init:')).length, 1);
+  assert.equal(events.filter((entry) => entry.startsWith('receipt/init:')).length, 1);
+});
+
 test('trusted official provider limit atomically halves production capacity and fences old successes', async (context) => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'ka-imagegen-production-throttle-'));
   context.after(() => rm(root, { recursive: true, force: true }));

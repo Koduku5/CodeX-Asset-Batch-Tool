@@ -599,6 +599,10 @@ export const createImagegenProductionCoordinator = ({
     if (!Array.isArray(grants)) {
       throw new TypeError('scheduler mutation did not return a grants array');
     }
+    // Scheduler mutations persist grants before returning them. Once shutdown
+    // begins, those exact reservations remain recovery-owned and must not
+    // start another App Server attempt in this process.
+    if (closed) return;
     for (const grant of grants) {
       const key = claimKey(grant.identity);
       const record = claims.get(key);
@@ -737,25 +741,29 @@ export const createImagegenProductionCoordinator = ({
       return Object.freeze({ cleanupComplete: false, cleanupErrors: [] });
     });
     claims.delete(claimKey(grant.identity));
-    try {
-      await claimSlot({
-        port: record.port,
-        execution: record.execution,
-        executionKey: record.executionKey,
-        slot: record.fence.slot,
-        client,
-        pinAdapter,
-        accountContext,
-        scheduler
-      });
-    } catch (claimError) {
-      claimError.protectedRecovery = true;
-      lastError = safeError(claimError);
+    if (!closed) {
+      try {
+        await claimSlot({
+          port: record.port,
+          execution: record.execution,
+          executionKey: record.executionKey,
+          slot: record.fence.slot,
+          client,
+          pinAdapter,
+          accountContext,
+          scheduler
+        });
+      } catch (claimError) {
+        claimError.protectedRecovery = true;
+        lastError = safeError(claimError);
+      }
     }
-    const next = await scheduler.dispatch({
-      runtimeGeneration: accountContext.runtimeGeneration
-    });
-    routeGrants(next.grants, scheduler, accountContext);
+    if (!closed) {
+      const next = await scheduler.dispatch({
+        runtimeGeneration: accountContext.runtimeGeneration
+      });
+      routeGrants(next.grants, scheduler, accountContext);
+    }
     if (cleanupErrors.length > 0 || finalized?.cleanupComplete !== true) {
       lastError = Object.freeze({
         code: 'IMAGEGEN_MANAGED_THREAD_CLEANUP_FAILED',
@@ -772,6 +780,7 @@ export const createImagegenProductionCoordinator = ({
 
   async function launchGrant({ record, grant, scheduler, accountContext }) {
     return manager.withAccountScopedClientAdmission(async (client, rawCurrentAccount) => {
+      if (closed) return;
       const currentAccount = normalizeAccountContext(rawCurrentAccount);
       if (currentAccount.accountIdentityHash !== accountContext.accountIdentityHash
         || currentAccount.runtimeGeneration !== accountContext.runtimeGeneration) {
@@ -873,25 +882,29 @@ export const createImagegenProductionCoordinator = ({
           cleanupErrors: Object.freeze([safeError(error)])
         }));
         claims.delete(claimKey(grant.identity));
-        try {
-          await claimSlot({
-            port: record.port,
-            execution: record.execution,
-            executionKey: record.executionKey,
-            slot: record.fence.slot,
-            client,
-            pinAdapter,
-            accountContext: currentAccount,
-            scheduler
-          });
-        } catch (error) {
-          error.protectedRecovery = true;
-          lastError = safeError(error);
+        if (!closed) {
+          try {
+            await claimSlot({
+              port: record.port,
+              execution: record.execution,
+              executionKey: record.executionKey,
+              slot: record.fence.slot,
+              client,
+              pinAdapter,
+              accountContext: currentAccount,
+              scheduler
+            });
+          } catch (error) {
+            error.protectedRecovery = true;
+            lastError = safeError(error);
+          }
         }
-        const next = await scheduler.dispatch({
-          runtimeGeneration: currentAccount.runtimeGeneration
-        });
-        routeGrants(next.grants, scheduler, currentAccount);
+        if (!closed) {
+          const next = await scheduler.dispatch({
+            runtimeGeneration: currentAccount.runtimeGeneration
+          });
+          routeGrants(next.grants, scheduler, currentAccount);
+        }
         if (finalized?.cleanupComplete !== true) {
           lastError = Object.freeze({
             code: 'IMAGEGEN_MANAGED_THREAD_CLEANUP_FAILED',
@@ -943,6 +956,12 @@ export const createImagegenProductionCoordinator = ({
     accountContext,
     scheduler
   }) => {
+    if (closed) {
+      throw new ImagegenProductionCoordinatorError(
+        'IMAGEGEN_COORDINATOR_CLOSED',
+        'ImageGen production coordinator is closed to new claims'
+      );
+    }
     // Capability proof is deliberately repeated immediately before every
     // local claim. No project state may be mutated when the real runtime lacks
     // mandatory pin support.
@@ -1059,6 +1078,7 @@ export const createImagegenProductionCoordinator = ({
   };
 
   const beginAction = async ({ port, action, client, pinAdapter, accountContext, scheduler }) => {
+    if (closed) return;
     const key = actionKey(port.lane, action);
     if (executions.has(key)) return;
     const execution = normalizeExecution(await port.beginExecution(action), port.lane);
@@ -1175,6 +1195,7 @@ export const createImagegenProductionCoordinator = ({
           await operation;
         }
       }
+      if (closed) return Object.freeze({ status: 'closed' });
       const dispatched = await scheduler.dispatch({
         runtimeGeneration: accountContext.runtimeGeneration
       });
@@ -1223,10 +1244,11 @@ export const createImagegenProductionCoordinator = ({
       timer = null;
     }
     await pollFlight?.catch(() => {});
-    // Do not synthesize cancellation during shutdown. Exact reservations and
-    // observers remain recovery-owned when their App Server outcome is not yet
-    // terminal. Settled flights are allowed to finish their deterministic
-    // business commit before the manager itself closes.
+    // Do not await long-running App Server attempts or synthesize a terminal
+    // outcome. Exact reservations, ClaimFence journals, and receipts remain
+    // recovery-owned. A flight that already has a trusted terminal outcome may
+    // finish only that claim's deterministic commit; the closed gates prevent
+    // replacement grants, next claims, or another dispatch from starting.
     await Promise.allSettled([...actionFlights.values()]);
   };
 
