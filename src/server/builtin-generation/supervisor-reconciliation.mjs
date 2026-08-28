@@ -279,7 +279,12 @@ export const createBuiltinGenerationReconciliationController = ({
       }
     } else if (task && ['failed', 'paused'].includes(task.status)) {
       await save({ classificationTaskId: null });
-      run = await scheduleRetry(projectId, run, new Error('提示词分支任务中断，将从检查点自动恢复'));
+      const taskFailure = task.status === 'failed' && task.errorMessage
+        ? Object.assign(new Error(task.errorMessage), {
+            ...(task.errorCode ? { code: task.errorCode } : {})
+          })
+        : new Error('提示词分支任务中断，将从检查点自动恢复');
+      run = await scheduleRetry(projectId, run, taskFailure);
       return publicStatus(projectId, run, handoff, preset);
     } else if (run.classificationTaskId && !task) {
       await save({ classificationTaskId: null });

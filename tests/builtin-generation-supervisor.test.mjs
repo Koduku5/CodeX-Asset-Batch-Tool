@@ -953,6 +953,23 @@ test('a succeeded classification treats delayed queue visibility as recoverable'
   assert.equal(status.phase, 'queue-ready');
 });
 
+test('a failed classification preserves its bounded diagnostic during automatic recovery', async (t) => {
+  const f = await fixture();
+  t.after(() => rm(f.root, { recursive: true, force: true }));
+  await f.supervisor.start({
+    projectId: 'project-a',
+    mode: 'reuse-or-build',
+    expectedPresetConfirmedAt: f.preset.confirmedAt
+  });
+
+  f.tasks[0].status = 'failed';
+  await new Promise((resolve) => setImmediate(resolve));
+  const status = await f.supervisor.getStatus({ projectId: 'project-a' });
+  assert.equal(status.phase, 'recovering');
+  assert.equal(status.retry.attempt, 1);
+  assert.equal(status.retry.lastError, 'classification failed');
+});
+
 test('reclassification drains active claims and invalidates selected cache exactly once', async (t) => {
   const f = await fixture({
     initialHandoff: handoff('blocked', 'BATCH_OUT_OF_SYNC', {
