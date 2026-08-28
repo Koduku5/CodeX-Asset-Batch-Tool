@@ -412,7 +412,10 @@ const createObserver = ({ client, expectedInput }) => {
   };
 
   const requireFullTurn = (turn, method) => {
-    if (turn.itemsView !== 'full') {
+    // Codex App Server 0.150 declares itemsView as optional with a schema
+    // default of "full".  A missing field therefore still carries a full
+    // items snapshot; explicit non-full values must continue to fail closed.
+    if (hasOwn(turn, 'itemsView') && turn.itemsView !== 'full') {
       throw attemptFailure(
         'CODEX_CLASSIFICATION_TURN_ITEMS_NOT_FULL',
         `分类 ${method} 必须返回 itemsView=full 的完整 item 快照`,

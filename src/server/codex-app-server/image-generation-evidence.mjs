@@ -782,9 +782,9 @@ const completedEvidenceContent = (evidence, label) => {
 };
 
 const uniqueSnapshotImageItem = (turn, source, expectedItem) => {
-  assertExactKeys(turn, TURN_KEYS, ['id', 'items', 'itemsView', 'status'], `${source}.turn`);
+  assertExactKeys(turn, TURN_KEYS, ['id', 'items', 'status'], `${source}.turn`);
   if (!isRecord(turn) || !Array.isArray(turn.items)
-    || turn.itemsView !== 'full') {
+    || (hasOwn(turn, 'itemsView') && turn.itemsView !== 'full')) {
     fail(
       'CODEX_IMAGEGEN_EVIDENCE_SNAPSHOT_INCOMPLETE',
       `${source} 必须提供 itemsView=full 的完整 turn.items`

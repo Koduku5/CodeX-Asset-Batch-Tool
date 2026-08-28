@@ -456,6 +456,27 @@ test('snapshot content and exact turn identity must agree with completed notific
   );
 });
 
+test('snapshot itemsView may use the 0.150 schema default of full', () => {
+  const completed = parseCodexAppServerV0150ImageGenerationItemNotification(
+    completedNotification(),
+    IDENTITY
+  );
+  const completedSnapshot = turnCompletedNotification();
+  const readSnapshot = threadReadResponse();
+  delete completedSnapshot.params.turn.itemsView;
+  delete readSnapshot.thread.turns[0].itemsView;
+
+  const snapshots = crossCheckCodexAppServerV0150ImageGenerationSnapshots({
+    completedEvidence: completed,
+    turnCompletedNotification: completedSnapshot,
+    threadReadResponse: readSnapshot
+  });
+
+  assert.equal(snapshots.turnCompletedVerified, true);
+  assert.equal(snapshots.threadReadVerified, true);
+  assert.equal(snapshots.turnStatus, 'completed');
+});
+
 test('0.150 protocol evidence never infers actual prompt from revisedPrompt', () => {
   const evidence = collectCodexAppServerV0150ImageGenerationEvidence({
     expectedIdentity: IDENTITY,

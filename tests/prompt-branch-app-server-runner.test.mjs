@@ -563,6 +563,46 @@ test('top-level and embedded turn/item identities must agree exactly', async (t)
 });
 
 test('full turn snapshots, completed started-items, and known item methods are mandatory', async (t) => {
+  await t.test('omitted itemsView uses the 0.150 schema default of full', async () => {
+    const page = pageFor(1);
+    const withoutItemsView = (turn) => {
+      const { itemsView, ...snapshot } = turn;
+      return snapshot;
+    };
+    const harness = createHarness({
+      pages: [page],
+      scripts: [async ({ params, emit, turnId }) => {
+        const item = finalAgentItem('item-default-full', pageResult(page));
+        await emit({
+          method: 'turn/started',
+          params: {
+            threadId: params.threadId,
+            turn: withoutItemsView(turnShape(turnId, [], 'inProgress'))
+          }
+        });
+        await emit({
+          method: 'item/started',
+          params: { threadId: params.threadId, turnId, item, startedAtMs: 1 }
+        });
+        await emit({
+          method: 'item/completed',
+          params: { threadId: params.threadId, turnId, item, completedAtMs: 2 }
+        });
+        await emit({
+          method: 'turn/completed',
+          params: {
+            threadId: params.threadId,
+            turn: withoutItemsView(turnShape(turnId, [item]))
+          }
+        });
+      }]
+    });
+
+    const result = await harness.runner.run({ session: harness.session, project: PROJECT });
+    assert.equal(result.pageResults.length, 1);
+    assert.equal(harness.events.filter(([kind]) => kind === 'turn/interrupt').length, 0);
+  });
+
   await t.test('itemsView must be full', async () => {
     const harness = createHarness({
       scripts: [async ({ params, emit, turnId }) => {
