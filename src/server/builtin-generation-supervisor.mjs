@@ -586,7 +586,8 @@ export function createBuiltinGenerationSupervisor({
       if (run?.projectIntegrityBlocked) {
         fail('PROJECT_INTEGRITY_BLOCKED', '项目正式状态冲突尚未解决，不能创建新的图库任务');
       }
-      if (run?.desiredState === 'cancelled' || CANCELLING_PHASES.has(run?.phase)) {
+      if (CANCELLING_PHASES.has(run?.phase)
+        || (run?.desiredState === 'cancelled' && !TERMINAL_PHASES.has(run?.phase))) {
         fail(
           'GALLERY_CREATION_DURING_SAFE_DRAIN',
           '当前普通出图正在安全收尾，请在收尾完成后重试。'

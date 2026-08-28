@@ -972,6 +972,10 @@ test('cancellation waits for a closing project lease and then discards the queue
   status = await f.supervisor.getStatus({ projectId: 'project-a' });
   assert.equal(status.phase, 'cancelled');
   assert.equal(f.stats().discards, 1);
+  assert.equal(await f.supervisor.withGalleryCreationAdmission(
+    'project-a',
+    async () => 'admitted-after-safe-drain'
+  ), 'admitted-after-safe-drain');
 });
 
 test('cancelling rejects duplicate cancel and late rebuild registration', async (t) => {
