@@ -1,9 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { normalizeClaimFenceV1 } from '../../engine/scripts/lib/imagegen-claim-contract.mjs';
-import { makeImagegenExecScript } from '../../engine/scripts/lib/imagegen-exec-script.mjs';
 import { readTrustedImagegenTerminalOutcome } from './imagegen-app-server-attempt.mjs';
 import { openImagegenGlobalScheduler } from './imagegen-global-scheduler.mjs';
 import { createImagegenInvocationReceiptStore } from './imagegen-invocation-receipt-store.mjs';
@@ -14,10 +12,12 @@ import {
   createImagegenProductionGrantController
 } from './imagegen-production-grant-controller.mjs';
 import {
+  createImagegenProductionPreparationPort
+} from './imagegen-production-preparation-port.mjs';
+import {
   DEFAULT_EXECUTION_RENEW_INTERVAL_MS,
   DEFAULT_POLL_INTERVAL_MS,
   ImagegenProductionCoordinatorError,
-  JOURNAL_FILENAME,
   LANES,
   MAX_ACTIONS_PER_POLL,
   actionKey,
@@ -25,13 +25,9 @@ import {
   claimKey,
   defaultGeneratedImagesRoot,
   defaultPinAdapterFactory,
-  extensionFor,
-  hashText,
-  managedTurnInput,
   normalizeAccountContext,
   normalizeClaimResult,
   normalizeExecution,
-  referenceInputsFor,
   requireLanePort,
   requireManagedWorkspace,
   requireManager,
@@ -132,6 +128,11 @@ export const createImagegenProductionCoordinator = ({
     }
   });
   const { finishExecutionSlot } = executionController;
+  const { initializeAuthorities, stageInputs } = createImagegenProductionPreparationPort({
+    workspace,
+    createJournal,
+    createReceipt
+  });
 
   const schedulerFor = async (accountContext) => {
     const account = normalizeAccountContext(accountContext);
@@ -166,81 +167,6 @@ export const createImagegenProductionCoordinator = ({
     }));
     schedulers.set(account.accountIdentityHash, scheduler);
     return scheduler;
-  };
-
-  const stageInputs = async ({ execution, claim, fence }) => {
-    const staging = await workspace.prepareClaimStaging({
-      projectId: fence.projectId,
-      lane: fence.lane,
-      executionId: fence.executionId,
-      claimId: fence.claimId
-    });
-    const copied = [];
-    for (const input of referenceInputsFor(claim)) {
-      copied.push(await workspace.copyInput({
-        projectId: fence.projectId,
-        lane: fence.lane,
-        executionId: fence.executionId,
-        claimId: fence.claimId,
-        inputId: input.inputId,
-        inputRole: input.role,
-        fileExtension: extensionFor(input.path),
-        sourcePath: input.path,
-        expectedSourceFingerprint: input.expectedSourceFingerprint
-      }));
-    }
-    const source = copied.find((entry, index) => referenceInputsFor(claim)[index].role === 'source');
-    const referenceFingerprints = copied
-      .filter((entry, index) => referenceInputsFor(claim)[index].role === 'reference')
-      .map((entry) => entry.receipt.sourceFingerprint);
-    const stagedReferencePaths = copied.map((entry) => entry.inputPath);
-    const execScript = makeImagegenExecScript({
-      prompt: claim.imagegenRequest.prompt,
-      referencedImagePaths: stagedReferencePaths
-    });
-    return Object.freeze({
-      staging,
-      execScript,
-      input: managedTurnInput({ execScript, fence, queueItemKey: claim.queueItemKey }),
-      promptSha256: hashText(claim.imagegenRequest.prompt),
-      sourceImageFingerprint: source?.receipt.sourceFingerprint ?? null,
-      referenceFingerprints: Object.freeze(referenceFingerprints),
-      stagedReferencePaths: Object.freeze(stagedReferencePaths),
-      execution
-    });
-  };
-
-  const initializeAuthorities = async ({ execution, claim, fence, staged, generatedImagesRoot }) => {
-    await mkdir(execution.projectStateRoot, { recursive: true });
-    const journal = createJournal({
-      journalFile: join(execution.projectStateRoot, JOURNAL_FILENAME[fence.lane]),
-      projectId: fence.projectId,
-      projectRootIdentity: execution.projectRootIdentity,
-      lane: fence.lane
-    });
-    const identity = Object.freeze({
-      ...fence,
-      projectRootIdentity: execution.projectRootIdentity
-    });
-    const receipt = createReceipt({
-      receiptFile: join(staged.staging.stagingPath, 'invocation-receipt.v1.json'),
-      generatedImagesRoot
-    });
-    const initialization = Object.freeze({
-      queueItemKey: claim.queueItemKey,
-      fence,
-      promptSha256: staged.promptSha256,
-      sourceImageFingerprint: staged.sourceImageFingerprint,
-      referenceFingerprints: staged.referenceFingerprints
-    });
-    await journal.initializeClaim(initialization);
-    await receipt.initializeClaim({
-      identity,
-      promptSha256: staged.promptSha256,
-      sourceImageFingerprint: staged.sourceImageFingerprint,
-      referenceFingerprints: staged.referenceFingerprints
-    });
-    return Object.freeze({ journal, receipt, identity });
   };
 
   const claimSlot = async ({
