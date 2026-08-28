@@ -135,7 +135,6 @@ test('release build is self-contained and installs only production dependencies'
     'sidecar\\src\\server\\codex-agent\\asset-engine-version.mjs',
     'sidecar\\engine\\scripts\\lib\\api_batch\\gallery_receipt.py',
     'sidecar\\engine\\scripts\\lib\\image-revision\\blob-store.mjs',
-    'sidecar\\engine\\scripts\\pipeline\\get_next_image_revision_job.mjs',
     'sidecar\\engine\\scripts\\pipeline\\asset_engine.py',
     'sidecar\\engine\\asset_evidence_compiler\\project_pipeline.py',
     'sidecar\\engine\\asset_evidence_compiler\\formal_publisher.py',
@@ -179,6 +178,23 @@ test('release build is self-contained and installs only production dependencies'
     'sidecar\\skills\\.agents\\skills\\ka-imagegen-orchestrator\\scripts\\ticket-contract.psm1',
     'sidecar\\skills\\.agents\\skills\\ka-imagegen-orchestrator\\scripts\\validate-ticket.ps1',
   ]) assert.ok(release.includes(`'${requiredGalleryPath}'`), `missing gallery release anchor: ${requiredGalleryPath}`);
+  for (const requiredSchedulerEntry of [
+    'sidecar\\engine\\scripts\\lib\\image-job\\pooled-worker.mjs',
+    'sidecar\\engine\\scripts\\lib\\image-revision\\pooled-worker.mjs',
+    'sidecar\\engine\\scripts\\pipeline\\imagegen_worker.mjs',
+    'sidecar\\engine\\scripts\\pipeline\\record_imagegen_prompt_evidence.mjs',
+    'sidecar\\skills\\.agents\\skills\\ka-imagegen-orchestrator\\scripts\\invoke-worker.ps1'
+  ]) assert.ok(release.includes(`'${requiredSchedulerEntry}'`), `missing scheduler release anchor: ${requiredSchedulerEntry}`);
+  for (const forbiddenLegacyEntry of [
+    'sidecar\\engine\\scripts\\pipeline\\get_next_image_job.mjs',
+    'sidecar\\engine\\scripts\\pipeline\\update_image_progress.mjs',
+    'sidecar\\engine\\scripts\\pipeline\\get_next_image_revision_job.mjs',
+    'sidecar\\engine\\scripts\\pipeline\\update_image_revision_progress.mjs'
+  ]) assert.ok(release.includes(`'${forbiddenLegacyEntry}'`), `missing forbidden legacy entry: ${forbiddenLegacyEntry}`);
+  assert.match(
+    release,
+    /Release directory contains a legacy claim entrypoint that bypasses the global scheduler/u
+  );
   assert.match(release, /await import\(process\.argv\[1\]\)[\s\S]*'\.\/src\/server\/server-services\.mjs'/u);
   assert.match(release, /ast\.parse\(open\(sys\.argv\[1\],encoding=sys\.argv\[2\]\)\.read\(\)\)/u);
   assert.match(release, /generateThumbnailWithPillow/u);
@@ -217,11 +233,16 @@ test('Python probes isolate the Python 3.12 runtime from the working directory',
   assert.match(thumbnailStore, /safePythonProbeArguments[\s\S]*'-I', '-c'[\s\S]*site\.addsitedir\(site\.getusersitepackages\(\)\)/u);
 });
 
-test('desktop packaging excludes Python test surfaces', async () => {
+test('desktop packaging excludes test surfaces and nonce-era claim entrypoints', async () => {
   const project = await read('desktop/PromptStudio.Desktop/PromptStudio.Desktop.csproj');
 
-  const excluded = String.raw`engine\**\tests\**`;
-  assert.ok(project.includes(excluded), `missing packaged-engine exclusion: ${excluded}`);
+  for (const excluded of [
+    String.raw`engine\**\tests\**`,
+    String.raw`engine\scripts\pipeline\get_next_image_job.mjs`,
+    String.raw`engine\scripts\pipeline\update_image_progress.mjs`,
+    String.raw`engine\scripts\pipeline\get_next_image_revision_job.mjs`,
+    String.raw`engine\scripts\pipeline\update_image_revision_progress.mjs`
+  ]) assert.ok(project.includes(excluded), `missing packaged-engine exclusion: ${excluded}`);
 });
 
 test('Pillow requirement parsing preserves the exact version on Windows PowerShell', async () => {

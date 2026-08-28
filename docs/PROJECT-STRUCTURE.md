@@ -81,7 +81,7 @@
 - 新本地 API：`src/server/`，并在对应 adapter 与测试中声明固定 DTO。
 - 图库界面：`src/ui/features/gallery/`；图库 DTO 与按图加载统一经过 `src/ui/services/gallery-adapter.mjs`。
 - 图库索引/回执：`src/server/gallery/`；返修编排与 native 交接分别位于 `gallery-revision-service.mjs` 和 `gallery-revision-handoff*`，HTTP 只负责固定路由与错误映射。
-- 图片返修执行：`engine/scripts/lib/image-revision/`；`engine/scripts/pipeline/get_next_image_revision_job.mjs` 与 `update_image_revision_progress.mjs` 保持薄入口。
+- 图片返修执行：`engine/scripts/lib/image-revision/`；生产领取与结算仅由 App Server 三 lane 全局 scheduler 调用 pooled worker。旧 `get_next_image*_job.mjs` 和 `update_image*_progress.mjs` 仅保留为源码级历史测试夹具，并从桌面 Release 精确排除。
 - 新流水线动作：`engine/scripts/`，由 `src/server/pipeline-task-runner.mjs` 固定注册；禁止接受网页传入任意命令或路径。
 - 新提示词资源：`engine/assets/图片生成/prompts/`，继续遵守 Catalog schema、版本、指纹和迁移契约。
 - 新的跨崩溃写入：通用单文件 JSON 复用 `src/server/storage/atomic-json-file.mjs`；多文件业务必须在所属领域增加 journal、恢复入口和故障注入测试，不把通用 storage helper 扩成业务层。

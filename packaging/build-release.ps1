@@ -251,12 +251,13 @@ $requiredFiles = @(
     'sidecar\src\server\codex-agent\asset-engine-version.mjs',
     'sidecar\engine\scripts\lib\api_batch\gallery_receipt.py',
     'sidecar\engine\scripts\lib\image-job\gallery-receipt.mjs',
+    'sidecar\engine\scripts\lib\image-job\pooled-worker.mjs',
     'sidecar\engine\scripts\lib\imagegen-prompt-evidence.mjs',
     'sidecar\engine\scripts\lib\image-revision\blob-store.mjs',
+    'sidecar\engine\scripts\lib\image-revision\pooled-worker.mjs',
     'sidecar\engine\scripts\lib\image-revision\queue-contracts.mjs',
-    'sidecar\engine\scripts\pipeline\get_next_image_revision_job.mjs',
+    'sidecar\engine\scripts\pipeline\imagegen_worker.mjs',
     'sidecar\engine\scripts\pipeline\record_imagegen_prompt_evidence.mjs',
-    'sidecar\engine\scripts\pipeline\update_image_revision_progress.mjs',
     'sidecar\engine\scripts\pipeline\asset_engine.py',
     'sidecar\engine\asset_evidence_compiler\project_pipeline.py',
     'sidecar\engine\asset_evidence_compiler\formal_publisher.py',
@@ -310,6 +311,17 @@ $requiredFiles = @(
 foreach ($relativePath in $requiredFiles) {
     if (-not (Test-Path -LiteralPath (Join-Path $releaseRoot $relativePath) -PathType Leaf)) {
         throw "Release directory is missing required file: $relativePath"
+    }
+}
+$forbiddenLegacyClaimEntrypoints = @(
+    'sidecar\engine\scripts\pipeline\get_next_image_job.mjs',
+    'sidecar\engine\scripts\pipeline\update_image_progress.mjs',
+    'sidecar\engine\scripts\pipeline\get_next_image_revision_job.mjs',
+    'sidecar\engine\scripts\pipeline\update_image_revision_progress.mjs'
+)
+foreach ($relativePath in $forbiddenLegacyClaimEntrypoints) {
+    if (Test-Path -LiteralPath (Join-Path $releaseRoot $relativePath)) {
+        throw "Release directory contains a legacy claim entrypoint that bypasses the global scheduler: $relativePath"
     }
 }
 $releaseNode = Join-Path $nodeRoot 'node.exe'

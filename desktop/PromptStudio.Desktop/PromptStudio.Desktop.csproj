@@ -47,7 +47,7 @@
       <CopyToPublishDirectory>Always</CopyToPublishDirectory>
     </Content>
     <Content Include="..\..\engine\**\*"
-              Exclude="..\..\engine\**\__pycache__\**;..\..\engine\**\*.pyc;..\..\engine\**\tests\**">
+              Exclude="..\..\engine\**\__pycache__\**;..\..\engine\**\*.pyc;..\..\engine\**\tests\**;..\..\engine\scripts\pipeline\get_next_image_job.mjs;..\..\engine\scripts\pipeline\update_image_progress.mjs;..\..\engine\scripts\pipeline\get_next_image_revision_job.mjs;..\..\engine\scripts\pipeline\update_image_revision_progress.mjs">
       <Link>sidecar\engine\%(RecursiveDir)%(Filename)%(Extension)</Link>
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
