@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 
 import { createApplicationServer } from '../src/server/server.mjs';
@@ -108,6 +111,103 @@ test('one service composition owns one thread-start coordinator across client ep
     managedCodexThreadStartCoordinator: coordinator
   });
   assert.strictEqual(services.managedCodexThreadStartCoordinator, coordinator);
+});
+
+test('desktop software composition enables one production coordinator and fails legacy lanes closed', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'ka-imagegen-production-composition-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const calls = [];
+  const managedCodexWorkspace = {
+    workspaceRoot: join(root, 'KA后台任务-请勿操作'),
+    prepare: async () => { calls.push('prepare-workspace'); },
+    prepareClaimStaging: async () => { throw new Error('not called'); },
+    copyInput: async () => { throw new Error('not called'); }
+  };
+  const manager = {
+    start: async () => { calls.push('start-manager'); return STATUS; },
+    close: async () => { calls.push('close-manager'); },
+    getStatus: async () => STATUS,
+    startLogin: async () => ({ started: false, alreadyConnected: true }),
+    withAccountScopedClientAdmission: async () => { throw new Error('not called'); }
+  };
+  const coordinator = {
+    start: async () => { calls.push('start-coordinator'); return { status: 'blocked' }; },
+    shutdown: async () => { calls.push('shutdown-coordinator'); },
+    hasActivity: () => false,
+    inspect: () => ({
+      lastError: {
+        code: 'CODEX_THREAD_PINNING_UNSUPPORTED',
+        message: '当前已审计 App Server 协议不支持活动线程置顶'
+      }
+    })
+  };
+  const workbookParser = {
+    prewarm: async () => { calls.push('prewarm-parser'); },
+    close: async () => { calls.push('close-parser'); },
+    parseWorkbook: async () => { throw new Error('not called'); }
+  };
+  const server = createApplicationServer({
+    desktopMode: true,
+    capabilityToken: 'desktop-capability-'.padEnd(64, 'd'),
+    softwareMode: true,
+    softwareRoot: root,
+    managedCodexApplicationStateRoot: join(root, 'app-state'),
+    managedCodexWorkspace,
+    codexAppServerManager: manager,
+    imagegenProductionCoordinator: coordinator,
+    externalAssetWorkbookParser: workbookParser
+  });
+  try {
+    const services = createServerServices({
+      desktopMode: true,
+      softwareMode: true,
+      softwareRoot: root,
+      managedCodexApplicationStateRoot: join(root, 'app-state'),
+      managedCodexWorkspace,
+      codexAppServerManager: manager,
+      imagegenProductionCoordinator: coordinator,
+      externalAssetWorkbookParser: workbookParser
+    });
+    assert.equal(services.imagegenProductionEnabled, true);
+    assert.strictEqual(services.imagegenProductionCoordinator, coordinator);
+    assert.deepEqual(await services.codexStatusService.getStatus(), {
+      ...STATUS,
+      state: 'blocked',
+      message: '当前已审计 App Server 协议不支持活动线程置顶',
+      blockingCode: 'CODEX_THREAD_PINNING_UNSUPPORTED'
+    });
+    assert.deepEqual(services.imagegenProductionLanePorts.map((port) => port.lane), [
+      'generation', 'gallery-revision', 'gallery-derivation'
+    ]);
+    assert.deepEqual(await services.builtinGenerationSupervisor.listPendingActions(), []);
+    assert.deepEqual(await services.galleryRevisionSupervisor.listPendingActions(), []);
+    await assert.rejects(
+      services.builtinGenerationSupervisor.prepareDispatch({
+        projectId: 'project-a', runId: 'run-stale'
+      }),
+      (error) => error?.code === 'LEGACY_IMAGEGEN_DISPATCH_DISABLED'
+    );
+    assert.throws(
+      () => services.galleryRevisionSupervisor.beginDispatch({
+        projectId: 'project-a', batchId: `rev-batch-${'a'.repeat(32)}`
+      }),
+      (error) => error?.code === 'LEGACY_GALLERY_DISPATCH_DISABLED'
+    );
+    await assert.rejects(
+      services.galleryRevisionService.recoverBatch({
+        projectId: 'project-a', batchId: `rev-batch-${'a'.repeat(32)}`
+      }),
+      (error) => error?.code === 'LEGACY_GALLERY_RECOVERY_DISABLED'
+    );
+
+    const prewarm = await server.prewarmServices();
+    assert.equal(prewarm.length, 4);
+    assert.equal(calls.indexOf('start-coordinator') > calls.indexOf('start-manager'), true);
+    assert.equal(calls.indexOf('start-coordinator') > calls.indexOf('prepare-workspace'), true);
+  } finally {
+    await closeServer(server);
+  }
+  assert.equal(calls.indexOf('shutdown-coordinator') < calls.indexOf('close-manager'), true);
 });
 
 test('native desktop refresh is token-gated and never returns candidate identities', async () => {

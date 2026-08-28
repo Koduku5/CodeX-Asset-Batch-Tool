@@ -256,9 +256,20 @@ export function createApplicationServer(options = {}) {
   const browserSecurity = createBrowserSessionSecurity(options);
   const { desktopMode } = desktopSecurity;
   const services = createServerServices(options);
-  const shutdownServices = () => Promise.allSettled([
-    services.codexAppServerManager?.close(), services.builtinGenerationSupervisor?.shutdown(), services.taskRunner?.shutdown(), services.externalAssetWorkbookParser?.close()
-  ]);
+  const shutdownServices = async () => {
+    // Stop discovery and new scheduler admission before closing the one App
+    // Server session. In-flight uncertain attempts remain recovery-owned.
+    const production = services.imagegenProductionCoordinator
+      ? await Promise.allSettled([services.imagegenProductionCoordinator.shutdown()])
+      : [];
+    const foundation = await Promise.allSettled([
+      services.codexAppServerManager?.close(),
+      services.builtinGenerationSupervisor?.shutdown(),
+      services.taskRunner?.shutdown(),
+      services.externalAssetWorkbookParser?.close()
+    ]);
+    return [...production, ...foundation];
+  };
   const diagnosticLogger = options.diagnosticLogger ?? null;
   if (diagnosticLogger !== null && typeof diagnosticLogger?.writeError !== 'function') {
     throw new TypeError('diagnosticLogger must expose writeError');
@@ -331,11 +342,21 @@ export function createApplicationServer(options = {}) {
     enumerable: false
   });
   Object.defineProperty(server, 'prewarmServices', {
-    value: () => Promise.allSettled([
-      services.externalAssetWorkbookParser?.prewarm(),
-      services.managedCodexWorkspace?.prepare(),
-      services.codexAppServerManager?.start()
-    ]),
+    value: async () => {
+      const foundation = await Promise.allSettled([
+        services.externalAssetWorkbookParser?.prewarm(),
+        services.managedCodexWorkspace?.prepare(),
+        services.codexAppServerManager?.start()
+      ]);
+      if (!services.imagegenProductionCoordinator) return foundation;
+      if (foundation[1].status !== 'fulfilled' || foundation[2].status !== 'fulfilled') {
+        return foundation;
+      }
+      const coordinator = await Promise.allSettled([
+        services.imagegenProductionCoordinator.start()
+      ]);
+      return [...foundation, ...coordinator];
+    },
     enumerable: false
   });
   return server;
