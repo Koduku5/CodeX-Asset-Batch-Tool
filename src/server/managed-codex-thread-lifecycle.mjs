@@ -70,6 +70,7 @@ export class ManagedCodexTurnStartError extends ManagedCodexThreadLifecycleError
     disposeTurnObservers,
     outcomeUnknown = cause?.outcomeUnknown === true,
     protectionPersisted = null,
+    pinMayBeSet = false,
     cleanupOwnership = undefined,
     cleanupErrors = []
   }) {
@@ -115,7 +116,7 @@ export class ManagedCodexTurnStartError extends ManagedCodexThreadLifecycleError
       turnId,
       turnKnownStarted: turnId !== null,
       named: true,
-      pinned: true,
+      pinned: pinMayBeSet,
       invocationRegistered: true,
       observerDisposerOwnedByCaller: true
     });
@@ -135,11 +136,10 @@ export const createUnsupportedThreadPinAdapter = () => Object.freeze({
 });
 
 const requirePinAdapter = (pinAdapter) => {
-  if (!isRecord(pinAdapter) || pinAdapter.supported !== true
-    || typeof pinAdapter.setPinned !== 'function') {
-    throw new ManagedCodexThreadLifecycleError(
-      'CODEX_THREAD_PINNING_UNSUPPORTED',
-      '托管线程必须具备可证明的置顶能力，当前运行时不支持该能力'
+  if (!isRecord(pinAdapter) || typeof pinAdapter.supported !== 'boolean'
+    || (pinAdapter.supported === true && typeof pinAdapter.setPinned !== 'function')) {
+    throw new TypeError(
+      'pinAdapter must declare supported and implement setPinned when supported'
     );
   }
   return pinAdapter;
@@ -327,7 +327,6 @@ const cleanupEmptyThread = async ({ client, pinAdapter, threadId, pinMayBeSet })
       await pinAdapter.setPinned(threadId, false);
     } catch (error) {
       errors.push(safeErrorSummary('unpin_empty_thread', error));
-      return errors;
     }
   }
   try {
@@ -644,20 +643,15 @@ export const createManagedCodexThreadLifecycle = ({
       });
     }
 
-    try {
-      await fixedPinAdapter.setPinned(threadId, true);
-    } catch (cause) {
-      throw await preparationFailure({
-        code: 'CODEX_MANAGED_THREAD_PIN_FAILED',
-        message: '托管线程未能完成置顶，已阻止派发',
-        cause,
-        client: fixedClient,
-        attemptLedger: fixedLedger,
-        pinAdapter: fixedPinAdapter,
-        threadId,
-        pinMayBeSet: true,
-        failureStage: 'pin_thread'
-      });
+    let pinMayBeSet = false;
+    let pinWarning = null;
+    if (fixedPinAdapter.supported === true) {
+      pinMayBeSet = true;
+      try {
+        await fixedPinAdapter.setPinned(threadId, true);
+      } catch (error) {
+        pinWarning = safeErrorSummary('pin_thread', error);
+      }
     }
 
     try {
@@ -675,7 +669,7 @@ export const createManagedCodexThreadLifecycle = ({
         attemptLedger: fixedLedger,
         pinAdapter: fixedPinAdapter,
         threadId,
-        pinMayBeSet: true,
+        pinMayBeSet,
         failureStage: 'record_invocation_registered'
       });
     }
@@ -695,7 +689,7 @@ export const createManagedCodexThreadLifecycle = ({
         attemptLedger: fixedLedger,
         pinAdapter: fixedPinAdapter,
         threadId,
-        pinMayBeSet: true,
+        pinMayBeSet,
         failureStage: 'before_turn_start'
       });
     }
@@ -730,7 +724,7 @@ export const createManagedCodexThreadLifecycle = ({
           client: fixedClient,
           pinAdapter: fixedPinAdapter,
           threadId,
-          pinMayBeSet: true
+          pinMayBeSet
         }));
         try {
           await disposeTurnObservers();
@@ -745,6 +739,7 @@ export const createManagedCodexThreadLifecycle = ({
           disposeTurnObservers,
           outcomeUnknown: false,
           protectionPersisted: failurePersisted,
+          pinMayBeSet,
           cleanupErrors,
           cleanupOwnership: {
             threadId,
@@ -752,9 +747,7 @@ export const createManagedCodexThreadLifecycle = ({
             turnKnownStarted: false,
             named: true,
             pinned: cleanupErrors.some(({ stage }) => stage === 'unpin_empty_thread'),
-            archived: !cleanupErrors.some(({ stage }) => (
-              stage === 'unpin_empty_thread' || stage === 'archive_empty_thread'
-            )),
+            archived: !cleanupErrors.some(({ stage }) => stage === 'archive_empty_thread'),
             invocationRegistered: true,
             observerDisposerOwnedByCaller: cleanupErrors.some(
               ({ stage }) => stage === 'dispose_turn_observers'
@@ -791,6 +784,7 @@ export const createManagedCodexThreadLifecycle = ({
         disposeTurnObservers,
         outcomeUnknown: true,
         protectionPersisted,
+        pinMayBeSet,
         cleanupErrors: protectionError
           ? [safeErrorSummary('record_turn_start_uncertain', protectionError)]
           : []
@@ -824,6 +818,7 @@ export const createManagedCodexThreadLifecycle = ({
         disposeTurnObservers,
         outcomeUnknown: true,
         protectionPersisted,
+        pinMayBeSet,
         cleanupErrors: protectionError
           ? [safeErrorSummary('record_turn_start_uncertain', protectionError)]
           : []
@@ -864,12 +859,20 @@ export const createManagedCodexThreadLifecycle = ({
         disposeTurnObservers,
         outcomeUnknown: false,
         protectionPersisted,
+        pinMayBeSet,
         cleanupErrors: protectionError
           ? [safeErrorSummary('record_turn_start_uncertain', protectionError)]
           : []
       });
     }
-    return Object.freeze({ threadId, turnId, turn, reconciled, disposeTurnObservers });
+    return Object.freeze({
+      threadId,
+      turnId,
+      turn,
+      reconciled,
+      disposeTurnObservers,
+      pinWarning
+    });
   };
 
   const finalizeInvocation = async ({
@@ -890,20 +893,30 @@ export const createManagedCodexThreadLifecycle = ({
     }
 
     const cleanupErrors = [];
+    const pinWarnings = [];
+    let archived = false;
     for (const [stage, operation] of [
-      ['unpin', () => fixedPinAdapter.setPinned(fixedThreadId, false)],
+      ...(fixedPinAdapter.supported === true
+        ? [['unpin', () => fixedPinAdapter.setPinned(fixedThreadId, false)]]
+        : []),
       ['terminal_rename', () => fixedClient.setThreadName(fixedThreadId, fixedTerminalName)],
       ['archive', () => fixedClient.archiveThread(fixedThreadId)]
     ]) {
       try {
         await operation();
+        if (stage === 'archive') archived = true;
       } catch (error) {
-        cleanupErrors.push(safeErrorSummary(stage, error));
-        break;
+        const summary = safeErrorSummary(stage, error);
+        if (stage === 'unpin') {
+          pinWarnings.push(summary);
+        } else {
+          cleanupErrors.push(summary);
+          break;
+        }
       }
     }
 
-    if (cleanupErrors.length === 0 && typeof fixedLedger.recordThreadArchived === 'function') {
+    if (archived && typeof fixedLedger.recordThreadArchived === 'function') {
       try {
         await fixedLedger.recordThreadArchived({ threadId: fixedThreadId });
       } catch (error) {
@@ -925,7 +938,8 @@ export const createManagedCodexThreadLifecycle = ({
       businessCommitted: true,
       capacityReleased: true,
       cleanupComplete: cleanupErrors.length === 0,
-      cleanupErrors: Object.freeze(cleanupErrors)
+      cleanupErrors: Object.freeze(cleanupErrors),
+      pinWarnings: Object.freeze(pinWarnings)
     });
   };
 

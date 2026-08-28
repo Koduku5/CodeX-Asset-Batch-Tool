@@ -302,27 +302,7 @@ export const createServerServices = (options = {}) => {
       ?? codexAppServerManager
       ?? createUnavailableCodexAppServerStatusService()
   );
-  const productionEnvironmentBlockers = new Set([
-    'CODEX_THREAD_PINNING_UNSUPPORTED'
-  ]);
-  const codexStatusService = requireStatusContract(Object.freeze({
-    getStatus: async (...args) => {
-      const status = await baseCodexStatusService.getStatus(...args);
-      const blocker = typeof imagegenProductionCoordinator?.inspect === 'function'
-        ? imagegenProductionCoordinator.inspect().lastError ?? null
-        : null;
-      if (imagegenProductionEnabled && productionEnvironmentBlockers.has(blocker?.code)) {
-        return Object.freeze({
-          ...status,
-          state: 'blocked',
-          message: blocker.message,
-          blockingCode: blocker.code
-        });
-      }
-      return status;
-    },
-    startLogin: (...args) => baseCodexStatusService.startLogin(...args)
-  }));
+  const codexStatusService = baseCodexStatusService;
   let catalogPromise = null;
   const getCatalog = async () => {
     await ensureReady();

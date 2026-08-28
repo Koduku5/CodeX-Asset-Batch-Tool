@@ -70,12 +70,12 @@ const notifyProgressSafely = (onProgress, progress) => {
   }
 };
 
-const requireSupportedPin = (pinAdapter) => {
-  if (!isRecord(pinAdapter) || pinAdapter.supported !== true
-    || typeof pinAdapter.setPinned !== 'function') {
+const requirePinAdapter = (pinAdapter) => {
+  if (!isRecord(pinAdapter) || typeof pinAdapter.supported !== 'boolean'
+    || (pinAdapter.supported === true && typeof pinAdapter.setPinned !== 'function')) {
     throw new ManagedCodexThreadLifecycleError(
-      'CODEX_THREAD_PINNING_UNSUPPORTED',
-      '分类 App Server runner 要求受支持且可证明的线程置顶能力'
+      'CODEX_THREAD_PIN_ADAPTER_INVALID',
+      '分类 App Server runner 的线程置顶适配器合同无效'
     );
   }
   return pinAdapter;
@@ -454,7 +454,7 @@ export const createPromptBranchAppServerRunner = (options = {}) => {
     }
 
     throwIfAborted(signal);
-    const fixedPinAdapter = requireSupportedPin(pinAdapter);
+    const fixedPinAdapter = requirePinAdapter(pinAdapter);
     const referenceUnits = session.pendingReferenceAnalyses
       .map(referenceUnit)
       .map((unit) => prepareUnitForRun({ unit, session }));
@@ -580,6 +580,19 @@ export const createPromptBranchAppServerRunner = (options = {}) => {
               effort,
               signal
             });
+            const pinWarnings = [
+              result.pinWarning,
+              ...(Array.isArray(result.pinWarnings) ? result.pinWarnings : [])
+            ].filter(Boolean);
+            if (pinWarnings.length > 0) {
+              notifyProgressSafely(onProgress, {
+                phase: 'thread_pin_warning',
+                unitKey: unit.key,
+                retryIndex,
+                attemptCount,
+                warnings: cloneValue(pinWarnings, 'thread pin warnings')
+              });
+            }
             return Object.freeze({ ok: true, result });
           } catch (error) {
             if (attemptIdentity && !needsProtectedRecovery(error)

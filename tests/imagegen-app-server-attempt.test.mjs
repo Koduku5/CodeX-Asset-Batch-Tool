@@ -394,10 +394,10 @@ test('buffers ultra-fast official events, binds exact identities in order, and r
   });
   const combinedEvents = [];
   const pinAdapter = {
-    supported: true,
+    supported: false,
     async setPinned(threadId, pinned) {
       combinedEvents.push(['pin', threadId, pinned]);
-      harness.events.push(['pin', threadId, pinned]);
+      throw new Error(`unsupported pin RPC must not run: ${threadId}:${pinned}`);
     }
   };
   const result = await runImagegenAppServerAttempt(baseOptions({
@@ -459,10 +459,7 @@ test('buffers ultra-fast official events, binds exact identities in order, and r
     capacityReleased: true
   });
   assert.equal(finalized.cleanupComplete, true);
-  assert.deepEqual(
-    harness.events.filter(([kind]) => kind === 'pin').map((entry) => entry.slice(1)),
-    [['thread-a', true], ['thread-a', false]]
-  );
+  assert.deepEqual(combinedEvents, []);
   assert.equal(harness.events.filter(([kind]) => kind === 'thread/archive').length, 1);
   assert.equal(await result.finalize({
     terminalName: TERMINAL_NAME,
@@ -632,10 +629,11 @@ test('pre-bind notification buffer overflow is permanent and never triggers anot
   await error.disposeTurnObservers?.();
 });
 
-test('unsupported pin capability fails before every client, receipt, observer, or callback side effect', async () => {
+test('malformed complete claim fence fails before every client, receipt, observer, or callback side effect', async () => {
   const effects = [];
   const error = await captureRejection(runImagegenAppServerAttempt({
     pinAdapter: { supported: false },
+    claimIdentity: { ...CLAIM_IDENTITY, nonce: undefined },
     client: new Proxy({}, {
       get() { effects.push('client'); return async () => {}; }
     }),
@@ -645,7 +643,7 @@ test('unsupported pin capability fails before every client, receipt, observer, o
     onTurnBound: async () => { effects.push('turn callback'); },
     onImageStarted: async () => { effects.push('image callback'); }
   }));
-  assert.equal(error.code, 'CODEX_THREAD_PINNING_UNSUPPORTED');
+  assert.equal(error.code, 'CLAIM_FENCE_INVALID');
   assert.deepEqual(effects, []);
 });
 

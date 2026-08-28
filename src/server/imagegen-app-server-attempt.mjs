@@ -18,7 +18,7 @@ import {
   requireNonNegativeInteger,
   requirePositiveInteger,
   requireReceiptStore,
-  requireSupportedPinAdapter,
+  requireThreadPinAdapter,
   requiredId
 } from './imagegen-app-server-attempt-contract.mjs';
 import { createImagegenNotificationObserver } from './imagegen-app-server-notification-observer.mjs';
@@ -30,7 +30,6 @@ export const MAX_IMAGEGEN_APP_SERVER_NOTIFICATION_BUFFER = 256;
 
 const DETERMINISTIC_PRE_DISPATCH_CODES = new Set([
   'CODEX_MANAGED_THREAD_NAME_FAILED',
-  'CODEX_MANAGED_THREAD_PIN_FAILED',
   'CODEX_INVOCATION_REGISTRATION_FAILED',
   'CODEX_THREAD_LIST_FAILED',
   'CODEX_MANAGED_THREAD_LIFECYCLE_POISONED'
@@ -180,14 +179,12 @@ const createFinalize = ({ lifecycle, threadId }) => {
  * the gated managed-thread finalizer.
  */
 export const runImagegenAppServerAttempt = async (options = {}) => {
-  // Capability proof is deliberately first. Unsupported production runtimes
-  // must fail before receipt, thread, scheduler callback, or observer effects.
-  const pinAdapter = requireSupportedPinAdapter(options.pinAdapter);
-  const client = requireClient(options.client);
-  const receiptStore = requireReceiptStore(options.receiptStore);
   const claimIdentity = normalizeClaimIdentity(
     options.claimIdentity ?? options.attemptIdentity
   );
+  const pinAdapter = requireThreadPinAdapter(options.pinAdapter);
+  const client = requireClient(options.client);
+  const receiptStore = requireReceiptStore(options.receiptStore);
   const managedCwd = options.managedCwd;
   if (typeof managedCwd !== 'string' || !isAbsolute(managedCwd)
     || managedCwd.includes('\0')) {
@@ -267,6 +264,7 @@ export const runImagegenAppServerAttempt = async (options = {}) => {
       itemId: outcome.evidence.itemId,
       evidence: outcome.evidence,
       receipt: outcome.receipt,
+      pinWarning: invocation.pinWarning,
       finalize
     });
   } catch (rawError) {
@@ -287,6 +285,7 @@ export const runImagegenAppServerAttempt = async (options = {}) => {
       threadId,
       turnId,
       itemId: rawError?.itemId ?? null,
+      pinWarning: invocation?.pinWarning ?? null,
       ...(invocation?.disposeTurnObservers
         ? { disposeTurnObservers: invocation.disposeTurnObservers }
         : {}),

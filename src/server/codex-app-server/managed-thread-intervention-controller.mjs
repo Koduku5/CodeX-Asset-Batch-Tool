@@ -326,16 +326,6 @@ export const createManagedThreadInterventionController = ({
     if (!locator || !MONITORED_STATES.has(locator.lifecycleState)) {
       return Object.freeze({ ok: false, threadId, skipped: true, lifecycleState: null });
     }
-    if (pinAdapter.supported !== true) {
-      const error = new ManagedThreadInterventionControllerError(
-        typeof pinAdapter.code === 'string'
-          ? pinAdapter.code
-          : 'CODEX_THREAD_PINNING_UNSUPPORTED',
-        '当前 Codex App Server 运行时不能证明线程已恢复置顶'
-      );
-      return restorationFailure(locator, source, 'pin_unsupported', error);
-    }
-
     locator = await withLocatorSerial(async () => {
       const current = await fixedLocatorIndex.readLocator(threadId);
       if (!current || !MONITORED_STATES.has(current.lifecycleState)) return current;
@@ -371,10 +361,14 @@ export const createManagedThreadInterventionController = ({
     } catch (error) {
       return restorationFailure(locator, source, 'restore_thread_name', error);
     }
-    try {
-      await pinAdapter.setPinned(threadId, true);
-    } catch (error) {
-      return restorationFailure(locator, source, 'restore_thread_pin', error);
+    let pinWarning = null;
+    if (pinAdapter.supported === true) {
+      try {
+        await pinAdapter.setPinned(threadId, true);
+      } catch (error) {
+        pinWarning = safeErrorSummary('restore_thread_pin', error);
+        recordError('restore_thread_pin', error);
+      }
     }
 
     const settled = await withLocatorSerial(async () => {
@@ -403,6 +397,7 @@ export const createManagedThreadInterventionController = ({
       threadId,
       lifecycleState: settled.lifecycleState,
       drainWorker: settled.lifecycleState === 'draining',
+      pinWarning,
       event
     });
   };

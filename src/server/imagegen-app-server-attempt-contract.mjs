@@ -84,12 +84,12 @@ export const assertAttemptIdentity = (expected, observed) => {
   return normalized;
 };
 
-export const requireSupportedPinAdapter = (pinAdapter) => {
-  if (!isRecord(pinAdapter) || pinAdapter.supported !== true
-    || typeof pinAdapter.setPinned !== 'function') {
+export const requireThreadPinAdapter = (pinAdapter) => {
+  if (!isRecord(pinAdapter) || typeof pinAdapter.supported !== 'boolean'
+    || (pinAdapter.supported === true && typeof pinAdapter.setPinned !== 'function')) {
     throw new ManagedCodexThreadLifecycleError(
-      'CODEX_THREAD_PINNING_UNSUPPORTED',
-      '生产 ImageGen App Server attempt 要求受支持且可证明的线程置顶能力'
+      'CODEX_THREAD_PIN_ADAPTER_INVALID',
+      '生产 ImageGen App Server attempt 的线程置顶适配器合同无效'
     );
   }
   return pinAdapter;

@@ -905,19 +905,57 @@ test('a signal aborted before run creates no identity, admission, workspace, or 
   assert.equal(harness.events.length, 0);
 });
 
-test('unsupported pinning fails before workspace preparation, admission, thread/list, or thread/start', async () => {
+test('unsupported pinning skips the absent RPC and still completes classification', async () => {
+  let pinCalls = 0;
   const harness = createHarness({
     pinAdapter: {
       supported: false,
-      async setPinned() { throw new Error('must not run'); }
+      async setPinned() { pinCalls += 1; throw new Error('must not run'); }
     }
   });
-  await assert.rejects(
-    harness.runner.run({ session: harness.session, project: PROJECT }),
-    ({ code }) => code === 'CODEX_THREAD_PINNING_UNSUPPORTED'
+  const result = await harness.runner.run({ session: harness.session, project: PROJECT });
+  assert.equal(result.failures.length, 0);
+  assert.equal(result.completedUnits.length, 1);
+  assert.equal(harness.admissionCount, 1);
+  assert.equal(pinCalls, 0);
+  assert.equal(harness.events.some(([kind]) => kind === 'thread/start'), true);
+  assert.equal(harness.events.some(([kind]) => kind === 'save/page'), true);
+  assert.equal(harness.events.some(([kind]) => kind === 'thread/archive'), true);
+});
+
+test('a failing supported pin RPC is diagnostic-only and classification still completes', async () => {
+  let pinCalls = 0;
+  const progress = [];
+  const harness = createHarness({
+    pinAdapter: {
+      supported: true,
+      async setPinned() {
+        pinCalls += 1;
+        throw Object.assign(new Error('desktop pin RPC unavailable'), {
+          code: 'APP_SERVER_METHOD_NOT_FOUND'
+        });
+      }
+    }
+  });
+  const result = await harness.runner.run({
+    session: harness.session,
+    project: PROJECT,
+    onProgress: (entry) => { progress.push(entry); }
+  });
+  assert.equal(result.failures.length, 0);
+  assert.equal(result.completedUnits.length, 1);
+  assert.equal(pinCalls, 2);
+  assert.equal(harness.events.some(([kind]) => kind === 'save/page'), true);
+  assert.equal(harness.events.some(([kind]) => kind === 'thread/archive'), true);
+  assert.deepEqual(
+    progress.filter(({ phase }) => phase === 'thread_pin_warning').map(({ warnings }) => (
+      warnings.map(({ stage, code }) => [stage, code])
+    )),
+    [[
+      ['pin_thread', 'APP_SERVER_METHOD_NOT_FOUND'],
+      ['unpin', 'APP_SERVER_METHOD_NOT_FOUND']
+    ]]
   );
-  assert.equal(harness.admissionCount, 0);
-  assert.equal(harness.events.length, 0);
 });
 
 test('an uncertain turn/start outcome is never retried on a new thread', async () => {

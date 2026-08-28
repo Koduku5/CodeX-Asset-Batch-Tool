@@ -495,8 +495,8 @@ test('archive incident history is memory-only and is not claimed after controlle
   );
 });
 
-test('unsupported or failed pin restoration remains fail closed', async (context) => {
-  await context.test('current unsupported App Server pin adapter leaves archive state untouched', async (subtest) => {
+test('pin restoration is best-effort after unarchive and name recovery', async (context) => {
+  await context.test('current unsupported App Server restores without calling a pin RPC', async (subtest) => {
     const fixture = await makeFixture(subtest, {
       pinAdapter: createUnsupportedThreadPinAdapter()
     });
@@ -508,15 +508,17 @@ test('unsupported or failed pin restoration remains fail closed', async (context
     await fixture.controller.whenIdle();
     assert.equal(
       (await fixture.locatorIndex.readLocator(binding().threadId)).lifecycleState,
-      'externally_archived'
+      'active'
     );
-    assert.equal(fixture.calls.some(([method]) => ['unarchive', 'name'].includes(method)), false);
-    const failed = fixture.events.find(({ kind }) => kind === 'restoration_failed');
-    assert.equal(failed.reasonCode, 'CODEX_THREAD_PINNING_UNSUPPORTED');
-    assert.equal(failed.stage, 'pin_unsupported');
+    assert.deepEqual(fixture.calls.filter(([method]) => ['unarchive', 'name', 'pin'].includes(method)), [
+      ['unarchive', binding().threadId],
+      ['name', binding().threadId, ACTIVE_NAME]
+    ]);
+    assert.equal(fixture.events.some(({ kind }) => kind === 'thread_restored'), true);
+    assert.equal(fixture.events.some(({ kind }) => kind === 'restoration_failed'), false);
   });
 
-  await context.test('pin RPC failure leaves restoring state and never marks active', async (subtest) => {
+  await context.test('pin RPC failure records a warning but still marks the restored thread active', async (subtest) => {
     const fixture = await makeFixture(subtest, {
       pinAdapter: {
         supported: true,
@@ -532,7 +534,7 @@ test('unsupported or failed pin restoration remains fail closed', async (context
     await fixture.controller.whenIdle();
     assert.equal(
       (await fixture.locatorIndex.readLocator(binding().threadId)).lifecycleState,
-      'restoring'
+      'active'
     );
     assert.deepEqual(fixture.calls.filter(([method]) => [
       'unarchive', 'name'
@@ -540,11 +542,13 @@ test('unsupported or failed pin restoration remains fail closed', async (context
       ['unarchive', binding().threadId],
       ['name', binding().threadId, ACTIVE_NAME]
     ]);
-    assert.equal(fixture.events.some(({ kind }) => kind === 'thread_restored'), false);
+    assert.equal(fixture.events.some(({ kind }) => kind === 'thread_restored'), true);
+    assert.equal(fixture.controller.getStatus().lastError.stage, 'restore_thread_pin');
+    assert.equal(fixture.controller.getStatus().lastError.code, 'PIN_FAILED');
   });
 });
 
-test('reconcile status retains a restoration failure recorded in the same pass', async (context) => {
+test('reconcile restores archived managed threads when pinning is unsupported', async (context) => {
   const fixture = await makeFixture(context, {
     pinAdapter: createUnsupportedThreadPinAdapter()
   });
@@ -554,9 +558,9 @@ test('reconcile status retains a restoration failure recorded in the same pass',
   const result = await fixture.controller.reconcileOnce();
   const status = fixture.controller.getStatus();
 
-  assert.deepEqual(result.restorationFailed, [binding().threadId]);
-  assert.equal(status.lastError.stage, 'pin_unsupported');
-  assert.equal(status.lastError.code, 'CODEX_THREAD_PINNING_UNSUPPORTED');
+  assert.deepEqual(result.restored, [binding().threadId]);
+  assert.deepEqual(result.restorationFailed, []);
+  assert.equal(status.lastError, null);
   assert.equal(
     status.terminalCommitCoordination,
     MANAGED_THREAD_TERMINAL_COMMIT_COORDINATION

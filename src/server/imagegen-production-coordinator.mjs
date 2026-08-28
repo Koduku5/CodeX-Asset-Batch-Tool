@@ -109,6 +109,7 @@ export const createImagegenProductionCoordinator = ({
   let closed = false;
   let pollFlight = null;
   let lastError = null;
+  let lastWarning = null;
   let lastPollAt = null;
 
   const readNow = () => {
@@ -185,9 +186,9 @@ export const createImagegenProductionCoordinator = ({
         'ImageGen production coordinator is closed to new claims'
       );
     }
-    // Capability proof is deliberately repeated immediately before every
-    // local claim. No project state may be mutated when the real runtime lacks
-    // mandatory pin support.
+    // Validate the optional UI-protection adapter immediately before every
+    // local claim. Business ownership remains fenced by the complete claim
+    // identity below; runtimes without a pin RPC must still be admitted.
     requirePinAdapter(pinAdapter ?? createPinAdapter(client, accountContext));
     const claimId = safeText(createClaimId(), 'claimId');
     const nonce = safeText(createNonce(), 'nonce');
@@ -360,6 +361,7 @@ export const createImagegenProductionCoordinator = ({
     readNow,
     isClosed: () => closed,
     setLastError: (value) => { lastError = value; },
+    setLastWarning: (value) => { lastWarning = value; },
     findClaim: (key) => claims.get(key),
     removeClaim: (key) => claims.delete(key),
     finishExecutionSlot,
@@ -423,6 +425,7 @@ export const createImagegenProductionCoordinator = ({
       routeGrants(dispatched.grants, scheduler, accountContext);
       lastPollAt = readNow().toISOString();
       lastError = null;
+      lastWarning = null;
       return Object.freeze({
         status: dispatched.status,
         actions: actionCount,
@@ -479,6 +482,7 @@ export const createImagegenProductionCoordinator = ({
     closed,
     lastPollAt,
     lastError,
+    lastWarning,
     orphanedGrant: grantController.snapshot().orphanedGrant,
     claims: claims.size,
     ...executionController.snapshot(),

@@ -170,12 +170,7 @@ test('desktop software composition enables one production coordinator and fails 
     });
     assert.equal(services.imagegenProductionEnabled, true);
     assert.strictEqual(services.imagegenProductionCoordinator, coordinator);
-    assert.deepEqual(await services.codexStatusService.getStatus(), {
-      ...STATUS,
-      state: 'blocked',
-      message: '当前已审计 App Server 协议不支持活动线程置顶',
-      blockingCode: 'CODEX_THREAD_PINNING_UNSUPPORTED'
-    });
+    assert.deepEqual(await services.codexStatusService.getStatus(), STATUS);
     assert.deepEqual(services.imagegenProductionLanePorts.map((port) => port.lane), [
       'generation', 'gallery-revision', 'gallery-derivation'
     ]);

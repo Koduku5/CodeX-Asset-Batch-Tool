@@ -18,6 +18,7 @@ export const createImagegenProductionGrantController = ({
   readNow,
   isClosed,
   setLastError,
+  setLastWarning,
   findClaim,
   removeClaim,
   finishExecutionSlot,
@@ -33,6 +34,17 @@ export const createImagegenProductionGrantController = ({
         state
       });
     }
+  };
+
+  const reportPinWarnings = (warnings) => {
+    const observed = warnings.filter(Boolean);
+    if (observed.length === 0) return;
+    setLastWarning(Object.freeze({
+      code: 'CODEX_MANAGED_THREAD_PIN_WARNING',
+      message: '托管线程置顶操作失败；业务执行、ClaimFence 和落库不受影响',
+      nonBlocking: true,
+      pinWarnings: frozenClone(observed)
+    }));
   };
 
   const routeGrants = (grants, scheduler, accountContext) => {
@@ -180,6 +192,10 @@ export const createImagegenProductionGrantController = ({
       cleanupErrors.push(safeError(cleanupError));
       return Object.freeze({ cleanupComplete: false, cleanupErrors: [] });
     });
+    reportPinWarnings([
+      error.pinWarning,
+      ...(Array.isArray(finalized?.pinWarnings) ? finalized.pinWarnings : [])
+    ]);
     removeClaim(claimKey(grant.identity));
     if (!isClosed()) {
       try {
@@ -321,6 +337,10 @@ export const createImagegenProductionGrantController = ({
           cleanupComplete: false,
           cleanupErrors: Object.freeze([safeError(error)])
         }));
+        reportPinWarnings([
+          attempt.pinWarning,
+          ...(Array.isArray(finalized?.pinWarnings) ? finalized.pinWarnings : [])
+        ]);
         removeClaim(claimKey(grant.identity));
         if (!isClosed()) {
           try {

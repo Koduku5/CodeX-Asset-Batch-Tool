@@ -125,10 +125,11 @@ export const requireManagedWorkspace = (workspace) => {
 };
 
 export const requirePinAdapter = (adapter) => {
-  if (!adapter || adapter.supported !== true || typeof adapter.setPinned !== 'function') {
+  if (!adapter || typeof adapter.supported !== 'boolean'
+    || (adapter.supported === true && typeof adapter.setPinned !== 'function')) {
     const error = new ImagegenProductionCoordinatorError(
-      typeof adapter?.code === 'string' ? adapter.code : 'CODEX_THREAD_PINNING_UNSUPPORTED',
-      '生产 ImageGen 协调者要求受支持且可证明的线程置顶能力',
+      'CODEX_THREAD_PIN_ADAPTER_INVALID',
+      '生产 ImageGen 协调者的线程置顶适配器合同无效',
       { state: 'environment_blocked', scope: 'global' }
     );
     error.deterministicPreAdmission = true;

@@ -132,7 +132,7 @@ test('managed invocation records thread identity, names, pins, registers, then s
   assert.equal(harness.calls.at(-1)[0], 'disposeTurnObservers');
 });
 
-test('name or pin failure archives the empty thread and never starts a turn', async (t) => {
+test('name remains mandatory while pinning is best-effort', async (t) => {
   await t.test('name failure', async () => {
     const harness = createLifecycleHarness({
       client: {
@@ -171,33 +171,29 @@ test('name or pin failure archives the empty thread and never starts a turn', as
         }
       }
     });
-    await assert.rejects(
-      harness.lifecycle.startInvocation({
-        attemptIdentity: { claimId: 'claim-pin' },
-        activeName: ACTIVE_NAME,
-        input: [{ type: 'text', text: 'draw' }]
-      }),
-      ({ code }) => code === 'CODEX_MANAGED_THREAD_PIN_FAILED'
-    );
+    const result = await harness.lifecycle.startInvocation({
+      attemptIdentity: { claimId: 'claim-pin' },
+      activeName: ACTIVE_NAME,
+      input: [{ type: 'text', text: 'draw' }]
+    });
     assert.deepEqual(harness.calls.map((call) => call[0]), [
       'thread/start', 'ledger/thread', 'thread/name/set', 'pin',
-      'ledger/preparation_failed', 'pin', 'thread/archive'
+      'ledger/invocation_registered', 'beforeTurnStart', 'turn/start', 'ledger/turn_started'
     ]);
-    assert.deepEqual(harness.calls[4][1], {
-      threadId: 'thread-1',
-      failureStage: 'pin_thread',
-      failureCode: 'CODEX_MANAGED_THREAD_PIN_FAILED'
-    });
-    assert.equal(harness.calls.some(([method]) => method === 'turn/start'), false);
-    assert.equal(harness.calls.at(-1)[0], 'thread/archive');
+    assert.equal(result.turnId, 'turn-1');
+    assert.equal(result.pinWarning.stage, 'pin_thread');
+    assert.match(result.pinWarning.message, /pin rejected/u);
   });
 
-  await t.test('failed empty-thread unpin prevents archive', async () => {
+  await t.test('failed empty-thread unpin is diagnosed but archive still runs', async () => {
     let pinAttempts = 0;
     let archiveCalls = 0;
     const harness = createLifecycleHarness({
       client: {
         archiveThread: async () => { archiveCalls += 1; }
+      },
+      attemptLedger: {
+        recordInvocationRegistered: async () => { throw new Error('ledger unavailable'); }
       },
       pinAdapter: {
         supported: true,
@@ -213,11 +209,11 @@ test('name or pin failure archives the empty thread and never starts a turn', as
         activeName: ACTIVE_NAME,
         input: [{ type: 'text', text: 'draw' }]
       }),
-      (error) => error.code === 'CODEX_MANAGED_THREAD_PIN_FAILED'
+      (error) => error.code === 'CODEX_INVOCATION_REGISTRATION_FAILED'
         && error.details.cleanupErrors.some(({ stage }) => stage === 'unpin_empty_thread')
     );
     assert.equal(pinAttempts, 2);
-    assert.equal(archiveCalls, 0);
+    assert.equal(archiveCalls, 1);
   });
 });
 
@@ -444,39 +440,38 @@ test('turnId ledger failure preserves the known active turn and observer for rec
   assert.equal(await caught.disposeTurnObservers(), true);
 });
 
-test('current runtime without a supported pin adapter fails closed before thread/start', async () => {
-  const calls = [];
-  const client = {
-    startThread: async () => { calls.push('thread/start'); },
-    setThreadName: async () => {},
-    startTurn: async () => {},
-    archiveThread: async () => {},
-    listThreads: async () => ({ data: [], nextCursor: null })
-  };
-  const lifecycle = createManagedCodexThreadLifecycle({
-    client,
-    managedCwd: MANAGED_CWD,
-    threadStartCoordinator: createManagedCodexThreadStartCoordinator(),
-    attemptLedger: {
-      recordThreadId: async () => {},
-      recordInvocationRegistered: async () => {},
-      recordThreadReconciliation: async () => {},
-      isThreadBound: async () => false,
-      recordTurnStarted: async () => {},
-      recordTurnStartFailure: async () => {},
-      recordTurnStartUncertain: async () => {}
-    },
-    beforeTurnStart: async () => () => {}
+test('current runtime without pin support still names, registers, and starts the managed turn', async () => {
+  let pinCalls = 0;
+  const harness = createLifecycleHarness({
+    pinAdapter: {
+      supported: false,
+      async setPinned() { pinCalls += 1; throw new Error('must not call unsupported pin RPC'); }
+    }
   });
-  await assert.rejects(
-    lifecycle.startInvocation({
-      attemptIdentity: { claimId: 'claim-1' },
-      activeName: ACTIVE_NAME,
-      input: [{ type: 'text', text: 'draw' }]
-    }),
-    ({ code }) => code === 'CODEX_THREAD_PINNING_UNSUPPORTED'
-  );
-  assert.deepEqual(calls, []);
+  const result = await harness.lifecycle.startInvocation({
+    attemptIdentity: { claimId: 'claim-1' },
+    activeName: ACTIVE_NAME,
+    input: [{ type: 'text', text: 'draw' }]
+  });
+  assert.equal(result.turnId, 'turn-1');
+  assert.equal(result.pinWarning, null);
+  assert.equal(pinCalls, 0);
+  assert.deepEqual(harness.calls.map(([kind]) => kind), [
+    'thread/start', 'ledger/thread', 'thread/name/set',
+    'ledger/invocation_registered', 'beforeTurnStart', 'turn/start', 'ledger/turn_started'
+  ]);
+
+  const finalized = await harness.lifecycle.finalizeInvocation({
+    threadId: result.threadId,
+    terminalName: '【已完成】项目A [f99d]｜普通出图｜PRP-006',
+    businessCommitted: true,
+    capacityReleased: true
+  });
+  assert.equal(finalized.cleanupComplete, true);
+  assert.equal(pinCalls, 0);
+  assert.deepEqual(harness.calls.slice(-3).map(([kind]) => kind), [
+    'thread/name/set', 'thread/archive', 'ledger/archived'
+  ]);
 });
 
 test('terminal cleanup requires business and capacity proof, then unpins, renames, and archives', async () => {
@@ -505,8 +500,8 @@ test('terminal cleanup requires business and capacity proof, then unpins, rename
   assert.deepEqual(harness.calls[0], ['pin', 'thread-1', false]);
 });
 
-test('terminal cleanup stops on the first mutation failure and never archives an unsafe thread', async (t) => {
-  await t.test('unpin failure stops rename and archive', async () => {
+test('terminal cleanup records mutations failures without letting unpin block safe archival', async (t) => {
+  await t.test('unpin failure continues through rename and archive', async () => {
     let imageGenCalls = 0;
     let renameCalls = 0;
     let archiveCalls = 0;
@@ -528,12 +523,13 @@ test('terminal cleanup stops on the first mutation failure and never archives an
       capacityReleased: true
     });
     assert.equal(result.businessCommitted, true);
-    assert.equal(result.cleanupComplete, false);
-    assert.deepEqual(result.cleanupErrors.map(({ stage }) => stage), ['unpin']);
-    assert.equal(renameCalls, 0);
-    assert.equal(archiveCalls, 0);
+    assert.equal(result.cleanupComplete, true);
+    assert.deepEqual(result.cleanupErrors, []);
+    assert.deepEqual(result.pinWarnings.map(({ stage }) => stage), ['unpin']);
+    assert.equal(renameCalls, 1);
+    assert.equal(archiveCalls, 1);
     assert.equal(imageGenCalls, 0);
-    assert.equal(harness.calls.at(-1)[0], 'ledger/cleanup_failed');
+    assert.deepEqual(harness.calls.map(([kind]) => kind), ['ledger/archived']);
   });
 
   await t.test('rename failure stops archive', async () => {

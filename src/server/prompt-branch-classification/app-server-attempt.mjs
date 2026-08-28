@@ -861,16 +861,17 @@ const validateAttemptInputs = ({
   if (typeof managedCwd !== 'string' || !isAbsolute(managedCwd)
     || !isRecord(attemptLedger) || !isRecord(attemptIdentity)
     || !isRecord(threadStartCoordinator) || !isRecord(pinAdapter)
-    || pinAdapter.supported !== true || typeof pinAdapter.setPinned !== 'function'
+    || typeof pinAdapter.supported !== 'boolean'
+    || (pinAdapter.supported === true && typeof pinAdapter.setPinned !== 'function')
     || ![activeName, completedName, failedName].every((value) => typeof value === 'string' && value)
     || !Array.isArray(input) || input.length === 0 || !isRecord(outputSchema)
     || typeof validateAndSave !== 'function' || typeof settleAttempt !== 'function'
     || !isAbortSignalLike(signal)) {
-    if (!isRecord(pinAdapter) || pinAdapter.supported !== true
-      || typeof pinAdapter.setPinned !== 'function') {
+    if (!isRecord(pinAdapter) || typeof pinAdapter.supported !== 'boolean'
+      || (pinAdapter.supported === true && typeof pinAdapter.setPinned !== 'function')) {
       throw new ManagedCodexThreadLifecycleError(
-        'CODEX_THREAD_PINNING_UNSUPPORTED',
-        '分类 App Server runner 要求受支持且可证明的线程置顶能力'
+        'CODEX_THREAD_PIN_ADAPTER_INVALID',
+        '分类 App Server runner 的线程置顶适配器合同无效'
       );
     }
     throw new TypeError('classification App Server attempt dependencies are invalid');
@@ -915,7 +916,6 @@ const annotateAttemptError = (error, values) => {
 
 const DETERMINISTIC_PRE_DISPATCH_CODES = new Set([
   'CODEX_MANAGED_THREAD_NAME_FAILED',
-  'CODEX_MANAGED_THREAD_PIN_FAILED',
   'CODEX_INVOCATION_REGISTRATION_FAILED',
   'CODEX_BEFORE_TURN_START_FAILED',
   'CODEX_MANAGED_TURN_START_REJECTED',
@@ -1010,7 +1010,9 @@ export const runPromptBranchAppServerAttempt = async (options) => {
       evidence: observed.evidence,
       outputItemId: observed.outputItemId,
       threadId: invocation.threadId,
-      turnId: invocation.turnId
+      turnId: invocation.turnId,
+      pinWarning: invocation.pinWarning,
+      pinWarnings: finalized.pinWarnings
     });
   } catch (error) {
     if (!invocation) {

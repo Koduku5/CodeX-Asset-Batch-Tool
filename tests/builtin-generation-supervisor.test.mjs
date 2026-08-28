@@ -1795,7 +1795,7 @@ test('an immediate transient start failure still returns a durable recovering in
   assert.match(status.retry.lastError, /temporary task runner outage/u);
 });
 
-test('unsupported App Server thread pinning enters attention without an automatic retry loop', async (t) => {
+test('a stale unsupported-pinning diagnostic is transient instead of a permanent attention gate', async (t) => {
   const error = Object.assign(new Error('thread pinning unsupported'), {
     code: 'CODEX_THREAD_PINNING_UNSUPPORTED'
   });
@@ -1805,9 +1805,9 @@ test('unsupported App Server thread pinning enters attention without an automati
     projectId: 'project-a', mode: 'reuse-or-build',
     expectedPresetConfirmedAt: f.preset.confirmedAt
   });
-  assert.equal(status.phase, 'attention-required');
-  assert.equal(status.retry.attempt, 0);
-  assert.equal(status.retry.nextRetryAt, null);
+  assert.equal(status.phase, 'recovering');
+  assert.equal(status.retry.attempt, 1);
+  assert.notEqual(status.retry.nextRetryAt, null);
   assert.match(status.retry.lastError, /thread pinning unsupported/u);
 });
 

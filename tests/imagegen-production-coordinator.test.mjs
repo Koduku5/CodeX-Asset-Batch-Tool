@@ -210,6 +210,11 @@ test('all three production lanes share one scheduler and every next claim re-ent
       turnId,
       itemId,
       evidence: { savedPath },
+      pinWarning: {
+        stage: 'pin_thread',
+        code: 'APP_SERVER_METHOD_NOT_FOUND',
+        message: 'pin is unavailable'
+      },
       receipt: {
         state: 'image_recorded',
         savedPath,
@@ -219,7 +224,15 @@ test('all three production lanes share one scheduler and every next claim re-ent
         assert.equal(businessCommitted, true);
         assert.equal(capacityReleased, true);
         events.push(`thread/finalize:${claimIdentity.claimId}`);
-        return { cleanupComplete: true, cleanupErrors: [] };
+        return {
+          cleanupComplete: true,
+          cleanupErrors: [],
+          pinWarnings: [{
+            stage: 'unpin',
+            code: 'APP_SERVER_METHOD_NOT_FOUND',
+            message: 'unpin is unavailable'
+          }]
+        };
       }
     };
   };
@@ -261,6 +274,12 @@ test('all three production lanes share one scheduler and every next claim re-ent
 
   assert.equal(enqueueCount, projects.length * 3 * 2);
   assert.equal(settled.length, projects.length * 3 * 2);
+  assert.equal(coordinator.inspect().lastError, null);
+  assert.equal(coordinator.inspect().lastWarning.code, 'CODEX_MANAGED_THREAD_PIN_WARNING');
+  assert.deepEqual(
+    coordinator.inspect().lastWarning.pinWarnings.map(({ stage }) => stage),
+    ['pin_thread', 'unpin']
+  );
   assert.equal(
     dispatchCount,
     1 + settled.length,
@@ -630,7 +649,7 @@ test('trusted official provider limit atomically halves production capacity and 
   await coordinator.shutdown();
 });
 
-test('unsupported thread pinning blocks before execution begin, local claim, or scheduler creation', async (context) => {
+test('unsupported thread pinning does not block scheduler creation or a fully fenced local claim', async (context) => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'ka-imagegen-production-pin-'));
   context.after(() => rm(root, { recursive: true, force: true }));
   const events = [];
@@ -638,31 +657,69 @@ test('unsupported thread pinning blocks before execution begin, local claim, or 
   let schedulerOpened = 0;
   let began = 0;
   let claimed = 0;
-  const lanePorts = ['generation', 'gallery-revision', 'gallery-derivation'].map((lane) => ({
-    lane,
-    listPendingExecutions: async () => [{ actionKey: `${lane}-action` }],
-    beginExecution: async () => { began += 1; throw new Error('must not begin'); },
-    claimNext: async () => { claimed += 1; throw new Error('must not claim'); },
+  let observedFence = null;
+  let listed = false;
+  const projectRoot = path.join(root, 'projects', 'project-pinless');
+  await mkdir(projectRoot, { recursive: true });
+  const generationPort = {
+    lane: 'generation',
+    listPendingExecutions: async () => {
+      if (listed) return [];
+      listed = true;
+      return [{ actionKey: 'pinless-action', projectId: 'project-pinless' }];
+    },
+    beginExecution: async () => {
+      began += 1;
+      return {
+        lane: 'generation',
+        projectId: 'project-pinless',
+        projectRoot,
+        projectRootIdentity: 'identity:project-pinless',
+        projectStateRoot: path.join(projectRoot, 'state', 'generation'),
+        executionId: 'execution-pinless',
+        workerCount: 1
+      };
+    },
+    claimNext: async ({ claimFence }) => {
+      claimed += 1;
+      observedFence = claimFence;
+      return { done: true };
+    },
     settleCompleted: async () => {},
     settleFailed: async () => {},
-    ...(lane === 'generation' ? {
-      renewExecution: async ({ execution }) => execution
-    } : {})
-  }));
+    renewExecution: async ({ execution }) => execution,
+    finishExecution: async () => {}
+  };
+  const idlePort = (lane) => ({
+    lane,
+    listPendingExecutions: async () => [],
+    beginExecution: async () => { throw new Error('must not begin idle lane'); },
+    claimNext: async () => { throw new Error('must not claim idle lane'); },
+    settleCompleted: async () => {},
+    settleFailed: async () => {}
+  });
+  const lanePorts = [
+    generationPort,
+    idlePort('gallery-revision'),
+    idlePort('gallery-derivation')
+  ];
   const coordinator = createImagegenProductionCoordinator({
     applicationStateRoot: root,
     codexAppServerManager: createManager(events),
     managedCodexWorkspace: workspace,
     managedCodexThreadStartCoordinator: { kind: 'test-thread-start-coordinator' },
     lanePorts,
-    runAppServerAttempt: async () => { throw new Error('must not run'); },
+    runAppServerAttempt: async () => { throw new Error('done claim must not run'); },
     createPinAdapter: () => ({
       supported: false,
       code: 'CODEX_THREAD_PINNING_UNSUPPORTED',
       setPinned: async () => { throw new Error('must not pin'); }
     }),
     resolveGeneratedImagesRoot: async () => path.join(root, 'generated-images'),
-    openScheduler: async () => { schedulerOpened += 1; throw new Error('must not open'); },
+    openScheduler: async (options) => {
+      schedulerOpened += 1;
+      return openImagegenGlobalScheduler(options);
+    },
     createJournal: () => { throw new Error('must not create journal'); },
     createReceipt: () => { throw new Error('must not create receipt'); },
     setTimer: () => ({ unref() {} }),
@@ -670,13 +727,21 @@ test('unsupported thread pinning blocks before execution begin, local claim, or 
   });
 
   const result = await coordinator.pollOnce();
-  assert.equal(result.status, 'blocked');
-  assert.equal(result.error.code, 'CODEX_THREAD_PINNING_UNSUPPORTED');
-  assert.equal(schedulerOpened, 0);
-  assert.equal(began, 0);
-  assert.equal(claimed, 0);
+  assert.notEqual(result.status, 'blocked', JSON.stringify(result));
+  assert.equal(schedulerOpened, 1);
+  assert.equal(began, 1);
+  assert.equal(claimed, 1);
+  assert.deepEqual(Object.keys(observedFence).sort(), [
+    'claimId', 'executionId', 'fenceEpoch', 'lane', 'nonce',
+    'projectId', 'runtimeGeneration', 'slot'
+  ].sort());
+  assert.equal(observedFence.projectId, 'project-pinless');
+  assert.equal(observedFence.lane, 'generation');
+  assert.equal(observedFence.executionId, 'execution-pinless');
+  assert.equal(observedFence.runtimeGeneration, RUNTIME);
+  assert.notEqual(observedFence.claimId, observedFence.nonce);
   assert.equal(coordinator.inspect().claims, 0);
-  assert.equal(coordinator.inspect().accounts.length, 0);
+  assert.deepEqual(coordinator.inspect().accounts, [ACCOUNT]);
   await coordinator.shutdown();
 });
 
