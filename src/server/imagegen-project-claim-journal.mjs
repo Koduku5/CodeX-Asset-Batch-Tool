@@ -40,6 +40,9 @@ const MAX_JSON_NODES = 4096;
 const MAX_JSON_STRING_BYTES = 32 * 1024;
 const LOCK_RETRY_LIMIT = 200;
 const LOCK_RETRY_DELAY_MS = 20;
+const LOCK_RELEASE_RETRY_LIMIT = 3;
+const LOCK_RELEASE_RETRY_WINDOW_MS = 500;
+const LOCK_RELEASE_RETRY_BASE_DELAY_MS = 20;
 const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f-\u009f]/u;
 const SHA256 = /^[a-f0-9]{64}$/u;
 const DATA_URI_BASE64 = /data:[^,]{0,256};base64,/iu;
@@ -1144,7 +1147,15 @@ const syncJournalDirectoryBestEffort = async (
   }
 };
 
-const withJournalFileLock = async (journalFile, operation) => {
+const withJournalFileLock = async (
+  journalFile,
+  operation,
+  {
+    releasePipelineLockImpl = releasePipelineLock,
+    lockReleaseNow = Date.now,
+    lockReleaseWaitImpl = wait
+  } = {}
+) => {
   const lockPath = `${journalFile}.lock`;
   let acquired = null;
   let lastBusy = null;
@@ -1169,10 +1180,49 @@ const withJournalFileLock = async (journalFile, operation) => {
       { cause: lastBusy }
     );
   }
+  const releaseExpected = Object.freeze({ token: acquired.token });
+  let lastReleaseBusy = null;
+  let releaseAttempts = 0;
   try {
     return await operation();
   } finally {
-    await releasePipelineLock(lockPath, { token: acquired.token });
+    let releaseDeadline = null;
+    for (let attempt = 0; attempt < LOCK_RELEASE_RETRY_LIMIT; attempt += 1) {
+      if (releaseDeadline !== null && lockReleaseNow() >= releaseDeadline) break;
+      releaseAttempts = attempt + 1;
+      try {
+        await releasePipelineLockImpl(lockPath, releaseExpected);
+        lastReleaseBusy = null;
+        break;
+      } catch (error) {
+        // A missing or mismatched target on retry is not typed proof that this
+        // token released it, so only pre-unlink mutation-guard busy is retryable.
+        if (error?.code !== 'PIPELINE_LOCKED') throw error;
+        lastReleaseBusy = error;
+        releaseDeadline ??= lockReleaseNow() + LOCK_RELEASE_RETRY_WINDOW_MS;
+        const remainingMilliseconds = releaseDeadline - lockReleaseNow();
+        if (releaseAttempts >= LOCK_RELEASE_RETRY_LIMIT || remainingMilliseconds <= 0) break;
+        await lockReleaseWaitImpl(Math.min(
+          LOCK_RELEASE_RETRY_BASE_DELAY_MS * releaseAttempts,
+          remainingMilliseconds
+        ));
+      }
+    }
+    if (lastReleaseBusy !== null) {
+      fail(
+        'IMAGEGEN_PROJECT_CLAIM_JOURNAL_RELEASE_UNCERTAIN',
+        'project claim journal 已提交，但 transaction lock 释放仍繁忙；必须按权威文件对账',
+        {
+          cause: lastReleaseBusy,
+          details: {
+            attempts: releaseAttempts,
+            retryWindowMs: LOCK_RELEASE_RETRY_WINDOW_MS,
+            targetPathSha256: createHash('sha256').update(lockPath).digest('hex'),
+            tokenSha256: createHash('sha256').update(acquired.token).digest('hex')
+          }
+        }
+      );
+    }
   }
 };
 
@@ -1241,7 +1291,10 @@ export const createImagegenProjectClaimJournal = ({
   now = () => new Date(),
   verifyIntegrityResolutionVerdict = null,
   syncDirectoryImpl = syncJournalDirectoryBestEffort,
-  writeJsonFileAtomicImpl = writeJsonFileAtomic
+  writeJsonFileAtomicImpl = writeJsonFileAtomic,
+  releasePipelineLockImpl = releasePipelineLock,
+  lockReleaseNow = Date.now,
+  lockReleaseWaitImpl = wait
 } = {}) => {
   const target = canonicalNonRootFile(journalFile, 'journalFile');
   const scope = normalizeScope({ projectId, projectRootIdentity, lane });
@@ -1249,9 +1302,18 @@ export const createImagegenProjectClaimJournal = ({
     || !(verifyIntegrityResolutionVerdict === null
       || typeof verifyIntegrityResolutionVerdict === 'function')
     || typeof syncDirectoryImpl !== 'function'
-    || typeof writeJsonFileAtomicImpl !== 'function') {
+    || typeof writeJsonFileAtomicImpl !== 'function'
+    || typeof releasePipelineLockImpl !== 'function'
+    || typeof lockReleaseNow !== 'function'
+    || typeof lockReleaseWaitImpl !== 'function') {
     throw new TypeError('Claim Journal dependencies are invalid');
   }
+
+  const withFileLock = (operation) => withJournalFileLock(target, operation, {
+    releasePipelineLockImpl,
+    lockReleaseNow,
+    lockReleaseWaitImpl
+  });
 
   const persistJournal = async (journal) => {
     await writeJsonFileAtomicImpl(target, journal);
@@ -1284,7 +1346,7 @@ export const createImagegenProjectClaimJournal = ({
   const initializeClaim = (input) => {
     const normalized = normalizeInitialization(input);
     assertScopeFence(scope, normalized.fence);
-    return withTargetOperation(target, () => withJournalFileLock(target, async () => {
+    return withTargetOperation(target, () => withFileLock(async () => {
       const existingJournal = await readJournalFile(target, scope);
       if (existingJournal !== null) {
         const sameClaimIndex = existingJournal.claims.findIndex(({ fence }) => (
@@ -1360,7 +1422,7 @@ export const createImagegenProjectClaimJournal = ({
 
   const mutateExisting = (expectedFence, operation) => {
     const expected = normalizeFence(expectedFence);
-    return withTargetOperation(target, () => withJournalFileLock(target, async () => {
+    return withTargetOperation(target, () => withFileLock(async () => {
       const journal = await readJournalFile(target, scope);
       if (journal === null) {
         fail(
@@ -1577,7 +1639,7 @@ export const createImagegenProjectClaimJournal = ({
     if (discard.replacement !== null) {
       assertScopeFence(scope, discard.replacement.fence);
     }
-    return withTargetOperation(target, () => withJournalFileLock(target, async () => {
+    return withTargetOperation(target, () => withFileLock(async () => {
       const journal = await readJournalFile(target, scope);
       if (journal === null) {
         fail(

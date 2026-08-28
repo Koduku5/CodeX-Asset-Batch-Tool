@@ -19,6 +19,10 @@ import {
   ClaimFenceRetiredError
 } from '../engine/scripts/lib/imagegen-claim-contract.mjs';
 import {
+  PIPELINE_LOCK_PROTOCOL_VERSION,
+  releasePipelineLock
+} from '../engine/scripts/lib/pipeline-runtime/lock-protocol.mjs';
+import {
   IMAGEGEN_PROJECT_CLAIM_JOURNAL_MAX_PHASE_EVIDENCE_BYTES,
   ImagegenProjectClaimJournalError,
   createImagegenProjectClaimJournal,
@@ -67,12 +71,34 @@ const diagnostic = (clock, overrides = {}) => ({
   ...overrides
 });
 
+const mutationGuardFor = (targetLockPath, token) => {
+  const timestamp = new Date().toISOString();
+  return {
+    kind: 'lock_mutation',
+    key: path.basename(targetLockPath),
+    protocolVersion: PIPELINE_LOCK_PROTOCOL_VERSION,
+    leaseMode: 'transient',
+    processId: process.pid,
+    processStartTime: new Date(Date.now() - process.uptime() * 1000).toISOString(),
+    host: os.hostname(),
+    token,
+    createdAt: timestamp,
+    updatedAt: timestamp
+  };
+};
+
+const assertPathMissing = async (target) => assert.rejects(
+  readFile(target),
+  (error) => error?.code === 'ENOENT'
+);
+
 const makeFixture = async (context, {
   clock = makeClock(),
   countWrites = true,
   writeJsonFileAtomicOverride = null,
   verifyIntegrityResolutionVerdict = (value) => value,
   syncDirectoryImpl = async () => true,
+  lockDependencies = {},
   projectId = 'project-a',
   projectRootIdentity = '7:42:123456789',
   lane = 'generation'
@@ -97,7 +123,8 @@ const makeFixture = async (context, {
     now: clock.now,
     verifyIntegrityResolutionVerdict,
     syncDirectoryImpl,
-    writeJsonFileAtomicImpl
+    writeJsonFileAtomicImpl,
+    ...lockDependencies
   });
   return {
     root,
@@ -1455,5 +1482,162 @@ test('two real child processes competing for one execution slot have exactly one
   assert.equal(
     persisted.claims[0].fence.claimId,
     outcomes.find(({ ok }) => ok).claimId
+  );
+});
+
+test('committed journal retries one short mutation-guard release conflict with the same token', async (context) => {
+  let mutationGuardPath = null;
+  let acquiredToken = null;
+  let releaseClock = 10_000;
+  const releaseExpectedValues = [];
+  const releaseDelays = [];
+  const busy = Object.assign(new Error('injected journal mutation guard contention'), {
+    code: 'PIPELINE_LOCKED'
+  });
+  const fixture = await makeFixture(context, {
+    writeJsonFileAtomicOverride: async (...args) => {
+      await writeJsonFileAtomic(...args);
+      const targetLockPath = `${args[0]}.lock`;
+      acquiredToken = JSON.parse(await readFile(targetLockPath, 'utf8')).token;
+      mutationGuardPath = path.join(path.dirname(targetLockPath), '.pipeline.mutation.lock');
+      await writeFile(
+        mutationGuardPath,
+        `${JSON.stringify(mutationGuardFor(targetLockPath, 'journal-contender-token'))}\n`,
+        'utf8'
+      );
+    },
+    lockDependencies: {
+      lockReleaseNow: () => releaseClock,
+      lockReleaseWaitImpl: async (milliseconds) => {
+        releaseDelays.push(milliseconds);
+        releaseClock += milliseconds;
+        await rm(mutationGuardPath);
+      },
+      releasePipelineLockImpl: async (lockPath, expected) => {
+        releaseExpectedValues.push(expected);
+        if (releaseExpectedValues.length === 1) {
+          const guard = JSON.parse(await readFile(mutationGuardPath, 'utf8'));
+          assert.equal(guard.kind, 'lock_mutation');
+          assert.equal(guard.key, path.basename(lockPath));
+          throw busy;
+        }
+        return releasePipelineLock(lockPath, expected);
+      }
+    }
+  });
+
+  const result = await fixture.store.initializeClaim(initialization());
+  const persisted = JSON.parse(await readFile(fixture.journalFile, 'utf8'));
+  const targetLockPath = `${fixture.journalFile}.lock`;
+
+  assert.equal(result.fence.claimId, baseFence().claimId);
+  assert.equal(persisted.claims[0].fence.claimId, baseFence().claimId);
+  assert.equal(releaseExpectedValues.length, 2);
+  assert.strictEqual(releaseExpectedValues[1], releaseExpectedValues[0]);
+  assert.deepEqual(releaseExpectedValues.map(({ token }) => token), [acquiredToken, acquiredToken]);
+  assert.deepEqual(releaseDelays, [20]);
+  await Promise.all([
+    assertPathMissing(targetLockPath),
+    assertPathMissing(mutationGuardPath)
+  ]);
+});
+
+test('journal busy release exhaustion is explicit, bounded, and preserves the last cause', async (context) => {
+  let acquiredToken = null;
+  let releaseClock = 20_000;
+  let releaseCalls = 0;
+  const releaseDelays = [];
+  const busyErrors = Array.from({ length: 3 }, (_, index) => Object.assign(
+    new Error(`injected journal release busy ${index + 1}`),
+    { code: 'PIPELINE_LOCKED' }
+  ));
+  const fixture = await makeFixture(context, {
+    writeJsonFileAtomicOverride: async (...args) => {
+      await writeJsonFileAtomic(...args);
+      acquiredToken = JSON.parse(await readFile(`${args[0]}.lock`, 'utf8')).token;
+    },
+    lockDependencies: {
+      lockReleaseNow: () => releaseClock,
+      lockReleaseWaitImpl: async (milliseconds) => {
+        releaseDelays.push(milliseconds);
+        releaseClock += milliseconds;
+      },
+      releasePipelineLockImpl: async (_lockPath, expected) => {
+        assert.equal(expected.token, acquiredToken);
+        throw busyErrors[releaseCalls++];
+      }
+    }
+  });
+  const targetLockPath = `${fixture.journalFile}.lock`;
+
+  try {
+    await assert.rejects(
+      fixture.store.initializeClaim(initialization()),
+      (error) => {
+        assert.ok(error instanceof ImagegenProjectClaimJournalError);
+        assert.equal(error.code, 'IMAGEGEN_PROJECT_CLAIM_JOURNAL_RELEASE_UNCERTAIN');
+        assert.strictEqual(error.cause, busyErrors[2]);
+        assert.deepEqual(error.details, {
+          attempts: 3,
+          retryWindowMs: 500,
+          targetPathSha256: createHash('sha256').update(targetLockPath).digest('hex'),
+          tokenSha256: createHash('sha256').update(acquiredToken).digest('hex')
+        });
+        return true;
+      }
+    );
+  } finally {
+    if (acquiredToken !== null) {
+      await releasePipelineLock(targetLockPath, { token: acquiredToken });
+    }
+  }
+
+  assert.equal(releaseCalls, 3);
+  assert.deepEqual(releaseDelays, [20, 40]);
+  assert.equal(
+    JSON.parse(await readFile(fixture.journalFile, 'utf8')).claims[0].fence.claimId,
+    baseFence().claimId
+  );
+});
+
+test('journal release does not retry or wrap a non-busy error', async (context) => {
+  let acquiredToken = null;
+  let releaseCalls = 0;
+  let releaseWaits = 0;
+  const nonBusy = Object.assign(new Error('injected journal release I/O failure'), { code: 'EIO' });
+  const fixture = await makeFixture(context, {
+    writeJsonFileAtomicOverride: async (...args) => {
+      await writeJsonFileAtomic(...args);
+      acquiredToken = JSON.parse(await readFile(`${args[0]}.lock`, 'utf8')).token;
+    },
+    lockDependencies: {
+      lockReleaseWaitImpl: async () => { releaseWaits += 1; },
+      releasePipelineLockImpl: async () => {
+        releaseCalls += 1;
+        throw nonBusy;
+      }
+    }
+  });
+  const targetLockPath = `${fixture.journalFile}.lock`;
+
+  try {
+    await assert.rejects(
+      fixture.store.initializeClaim(initialization()),
+      (error) => {
+        assert.strictEqual(error, nonBusy);
+        return true;
+      }
+    );
+  } finally {
+    if (acquiredToken !== null) {
+      await releasePipelineLock(targetLockPath, { token: acquiredToken });
+    }
+  }
+
+  assert.equal(releaseCalls, 1);
+  assert.equal(releaseWaits, 0);
+  assert.equal(
+    JSON.parse(await readFile(fixture.journalFile, 'utf8')).claims[0].fence.claimId,
+    baseFence().claimId
   );
 });

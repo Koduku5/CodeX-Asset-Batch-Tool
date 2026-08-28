@@ -46,6 +46,9 @@ const MAX_RECEIPT_BYTES = 2 * 1024 * 1024;
 const MAX_PNG_BYTES = 128 * 1024 * 1024;
 const LOCK_RETRY_LIMIT = 80;
 const LOCK_RETRY_DELAY_MS = 25;
+const LOCK_RELEASE_RETRY_LIMIT = 3;
+const LOCK_RELEASE_RETRY_WINDOW_MS = 500;
+const LOCK_RELEASE_RETRY_BASE_DELAY_MS = 25;
 
 const RECEIPT_KEYS = Object.freeze([
   'version',
@@ -719,7 +722,15 @@ const wait = (milliseconds) => new Promise((resolveWait) => {
   setTimeout(resolveWait, milliseconds);
 });
 
-const withReceiptFileLock = async (receiptFile, operation) => {
+const withReceiptFileLock = async (
+  receiptFile,
+  operation,
+  {
+    releasePipelineLockImpl = releasePipelineLock,
+    lockReleaseNow = Date.now,
+    lockReleaseWaitImpl = wait
+  } = {}
+) => {
   const lockPath = `${receiptFile}.lock`;
   let acquired = null;
   let lastBusy = null;
@@ -742,10 +753,49 @@ const withReceiptFileLock = async (receiptFile, operation) => {
       cause: lastBusy
     });
   }
+  const releaseExpected = Object.freeze({ token: acquired.token });
+  let lastReleaseBusy = null;
+  let releaseAttempts = 0;
   try {
     return await operation();
   } finally {
-    await releasePipelineLock(lockPath, { token: acquired.token });
+    let releaseDeadline = null;
+    for (let attempt = 0; attempt < LOCK_RELEASE_RETRY_LIMIT; attempt += 1) {
+      if (releaseDeadline !== null && lockReleaseNow() >= releaseDeadline) break;
+      releaseAttempts = attempt + 1;
+      try {
+        await releasePipelineLockImpl(lockPath, releaseExpected);
+        lastReleaseBusy = null;
+        break;
+      } catch (error) {
+        // A missing or mismatched target on retry is not typed proof that this
+        // token released it, so only pre-unlink mutation-guard busy is retryable.
+        if (error?.code !== 'PIPELINE_LOCKED') throw error;
+        lastReleaseBusy = error;
+        releaseDeadline ??= lockReleaseNow() + LOCK_RELEASE_RETRY_WINDOW_MS;
+        const remainingMilliseconds = releaseDeadline - lockReleaseNow();
+        if (releaseAttempts >= LOCK_RELEASE_RETRY_LIMIT || remainingMilliseconds <= 0) break;
+        await lockReleaseWaitImpl(Math.min(
+          LOCK_RELEASE_RETRY_BASE_DELAY_MS * releaseAttempts,
+          remainingMilliseconds
+        ));
+      }
+    }
+    if (lastReleaseBusy !== null) {
+      fail(
+        'IMAGEGEN_INVOCATION_RECEIPT_RELEASE_UNCERTAIN',
+        'invocation receipt 已提交，但 transaction lock release remains busy',
+        {
+          cause: lastReleaseBusy,
+          details: {
+            attempts: releaseAttempts,
+            retryWindowMs: LOCK_RELEASE_RETRY_WINDOW_MS,
+            targetPathSha256: createHash('sha256').update(lockPath).digest('hex'),
+            tokenSha256: createHash('sha256').update(acquired.token).digest('hex')
+          }
+        }
+      );
+    }
   }
 };
 
@@ -787,14 +837,26 @@ export const createImagegenInvocationReceiptStore = ({
   generatedImagesRoot,
   now = () => new Date(),
   writeJsonFileAtomicImpl = writeJsonFileAtomic,
-  inspectGeneratedPngImpl = inspectGeneratedPng
+  inspectGeneratedPngImpl = inspectGeneratedPng,
+  releasePipelineLockImpl = releasePipelineLock,
+  lockReleaseNow = Date.now,
+  lockReleaseWaitImpl = wait
 } = {}) => {
   const target = canonicalNonRootPath(receiptFile, 'receiptFile');
   const generatedRoot = canonicalNonRootPath(generatedImagesRoot, 'generatedImagesRoot');
   if (typeof now !== 'function' || typeof writeJsonFileAtomicImpl !== 'function'
-    || typeof inspectGeneratedPngImpl !== 'function') {
+    || typeof inspectGeneratedPngImpl !== 'function'
+    || typeof releasePipelineLockImpl !== 'function'
+    || typeof lockReleaseNow !== 'function'
+    || typeof lockReleaseWaitImpl !== 'function') {
     throw new TypeError('ImageGen invocation receipt store dependencies are invalid');
   }
+
+  const withFileLock = (operation) => withReceiptFileLock(target, operation, {
+    releasePipelineLockImpl,
+    lockReleaseNow,
+    lockReleaseWaitImpl
+  });
 
   const inspect = () => withTargetOperation(target, async () => {
     await assertReceiptParent(target);
@@ -807,7 +869,7 @@ export const createImagegenInvocationReceiptStore = ({
 
   const mutate = (operation) => withTargetOperation(target, async () => {
     await assertReceiptParent(target);
-    return withReceiptFileLock(target, async () => {
+    return withFileLock(async () => {
       const previous = await readReceipt(target);
       if (previous === null) {
         fail('IMAGEGEN_INVOCATION_RECEIPT_NOT_FOUND', 'invocation receipt does not exist');
@@ -873,7 +935,7 @@ export const createImagegenInvocationReceiptStore = ({
       ),
       referenceFingerprints: normalizeReferenceFingerprints(input.referenceFingerprints)
     };
-    return withReceiptFileLock(target, async () => {
+    return withFileLock(async () => {
       const existing = await readReceipt(target);
       if (existing !== null) {
         if (!sameClaimIdentity(identityOf(existing), identity)
