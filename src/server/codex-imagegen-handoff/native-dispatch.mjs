@@ -10,6 +10,14 @@ import {
 } from './contracts.mjs';
 import { validateProjectRoot } from './state-inspection.mjs';
 
+const serializeProjectRootIdentity = (identity) => {
+  if (!identity || ['dev', 'ino', 'birthtimeMs']
+    .some((field) => typeof identity[field] !== 'number' || !Number.isFinite(identity[field]))) {
+    fail('PROJECT_ROOT_UNSAFE', '项目根身份快照无效', { status: 403 });
+  }
+  return `${identity.dev}:${identity.ino}:${identity.birthtimeMs}`;
+};
+
 export const createNativeImagegenDispatchOperations = ({
   inspect,
   resolveProjectRoot,
@@ -100,7 +108,7 @@ export const createNativeImagegenDispatchOperations = ({
       lane: 'generation',
       projectId: request.projectId,
       projectRoot: project.path,
-      projectRootIdentity: project.identity,
+      projectRootIdentity: serializeProjectRootIdentity(project.identity),
       projectName: project.displayName,
       executionId,
       executionLease,

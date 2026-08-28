@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdtemp, mkdir, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -247,6 +247,30 @@ test('v5 handoff creates a compact Skill ticket without exposing the worker prot
   assert.match(ticket.controllerKey, /^[a-f0-9]{32}$/u);
   assert.match(ticket.dispatchAttemptId, /^[a-f0-9]{32}$/u);
   assert.match(ticket.executionId, /^execution-[a-f0-9]{32}$/u);
+});
+
+test('managed execution serializes the inspected project-root identity for the production fence', async (context) => {
+  let lease = null;
+  const fixture = await makeFixture(context, {
+    beginProjectExecution: async ({ projectId, executionId }) => {
+      lease = {
+        projectId,
+        executionId,
+        owner: 'builtin-imagegen',
+        token: 'lease-token-a'
+      };
+      return lease;
+    }
+  });
+
+  const execution = await fixture.service.createManagedImagegenExecution({ projectId: 'project-a' });
+  const info = await lstat(fixture.projectRoot);
+  assert.equal(execution.projectRoot, await realpath(fixture.projectRoot));
+  assert.equal(
+    execution.projectRootIdentity,
+    `${info.dev}:${info.ino}:${info.birthtimeMs}`
+  );
+  assert.equal(execution.executionLease, lease);
 });
 
 test('maximum worker pool handoff remains below the desktop deep-link limit', () => {
