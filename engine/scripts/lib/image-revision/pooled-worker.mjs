@@ -259,8 +259,18 @@ export const getPooledImageRevisionWorkerStatus = async ({ root, batchId }) => {
   return selectedItem({ queue, progress, batchId }) ? { done: false } : { done: true };
 };
 
+const requireExactSettlementClaim = (options) => {
+  if (!options || typeof options !== "object" || Array.isArray(options)
+    || typeof options.claimId !== "string" || !options.claimId
+    || options.claimId.trim() !== options.claimId
+    || /[\u0000-\u001f\u007f]/u.test(options.claimId)) {
+    throw new TypeError("图库 pooled-worker 结算必须携带精确且非空的 claimId");
+  }
+  return options;
+};
+
 const persistGeneratedPath = async ({
-  root, executionId, slot, claimId: expectedClaimId = "", generatedPath,
+  root, executionId, slot, claimId: expectedClaimId, generatedPath,
 }) => {
   const paths = getImageRevisionPaths(root);
   return withPoolTransaction({
@@ -276,7 +286,7 @@ const persistGeneratedPath = async ({
       if (!claim) throw new Error(`图库槽位 ${slot} 没有可完成的 claim`);
       const item = queue.items.find((candidate) => candidate.imageId === claim.imageId);
       if (!item) throw new Error("图库 claim 不属于当前队列");
-      if (expectedClaimId && claim.state.workerReceiptNonce !== expectedClaimId) {
+      if (claim.state.workerReceiptNonce !== expectedClaimId) {
         throw new Error("图库完成回写 claim 已变化，拒绝采用迟到的 ImageGen 结果");
       }
       if (claim.state.generatedImagePath
@@ -295,17 +305,25 @@ const persistGeneratedPath = async ({
   });
 };
 
-export const completePooledImageRevisionWorker = async ({
-  root,
-  executionId,
-  slot,
-  concurrency,
-  generatedPath,
-  generatedImageRoot,
-  sessionRoots,
-  maybeFault = () => {},
-}) => {
-  const journal = await persistGeneratedPath({ root, executionId, slot, generatedPath });
+export const completePooledImageRevisionWorker = async (options) => {
+  const {
+    root,
+    executionId,
+    slot,
+    concurrency,
+    claimId: expectedClaimId,
+    generatedPath,
+    generatedImageRoot,
+    sessionRoots,
+    maybeFault = () => {},
+  } = requireExactSettlementClaim(options);
+  const journal = await persistGeneratedPath({
+    root,
+    executionId,
+    slot,
+    claimId: expectedClaimId,
+    generatedPath,
+  });
   const queue = await readImageRevisionQueue(journal.paths);
   const lane = await laneRuntime({
     paths: journal.paths,
@@ -348,7 +366,8 @@ export const completePooledImageRevisionWorker = async ({
         const current = findSlotClaim(progress, executionId, slot);
         if (!current
           || current.imageId !== journal.item.imageId
-          || current.state.workerReceiptNonce !== journal.state.workerReceiptNonce) {
+          || journal.state.workerReceiptNonce !== expectedClaimId
+          || current.state.workerReceiptNonce !== expectedClaimId) {
           throw new Error("图库完成提交时槽位 claim 已变化");
         }
         await commitPooledRevisionArtifacts({
@@ -379,13 +398,15 @@ export const completePooledImageRevisionWorker = async ({
   return { claimId: journal.state.workerReceiptNonce, assetName: journal.item.assetName };
 };
 
-export const failPooledImageRevisionWorker = async ({
-  root,
-  executionId,
-  slot,
-  concurrency,
-  errorCode,
-}) => {
+export const failPooledImageRevisionWorker = async (options) => {
+  const {
+    root,
+    executionId,
+    slot,
+    concurrency,
+    claimId: expectedClaimId,
+    errorCode,
+  } = requireExactSettlementClaim(options);
   const paths = getImageRevisionPaths(root);
   return withPoolTransaction({
     paths,
@@ -398,6 +419,9 @@ export const failPooledImageRevisionWorker = async ({
       ]);
       const claim = findSlotClaim(progress, executionId, slot);
       if (!claim) throw new Error(`图库槽位 ${slot} 没有可失败的 claim`);
+      if (claim.state.workerReceiptNonce !== expectedClaimId) {
+        throw new Error("图库失败提交 claim 已变化，拒绝修改新的 claim");
+      }
       const item = queue.items.find((candidate) => candidate.imageId === claim.imageId);
       if (!item) throw new Error("图库失败 claim 不属于当前队列");
       const selectedLane = await laneRuntime({

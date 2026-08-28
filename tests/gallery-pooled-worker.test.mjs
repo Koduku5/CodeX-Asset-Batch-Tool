@@ -24,6 +24,7 @@ import {
   failPooledImageRevisionWorker,
   getPooledImageRevisionWorkerStatus,
   recoverPooledImageRevisionBatch,
+  recoverPooledImageRevisionClaim,
   startPooledImageRevisionWorker
 } from '../engine/scripts/lib/image-revision/pooled-worker.mjs';
 import { enqueueImageRevisionBatch } from '../engine/scripts/lib/image-revision/queue-store.mjs';
@@ -136,6 +137,7 @@ test('derivation owns an independent four-slot pool while revision slots are ful
     executionId: derivationExecution,
     slot: 1,
     concurrency: 4,
+    claimId: first.claimId,
     errorCode: 'SERVICE_BUSY'
   });
   const revisionAfterDerivationThrottle = JSON.parse(await readFile(paths.poolStatePath, 'utf8'));
@@ -288,7 +290,6 @@ test('gallery pool claims without duplicates and lowers only its effective concu
 
   await writeImagegenPoolConfig(paths.poolConfigPath, 2);
   const retried = await runWorker(root, 'fail-and-next', commonFor(2), [
-    '--claim-id', claims[1].claimId,
     '--error-code', 'SERVICE_BUSY'
   ]);
   assert.equal(retried.failed.claimId, claims[1].claimId);
@@ -309,6 +310,125 @@ test('gallery pool claims without duplicates and lowers only its effective concu
   const poolState = JSON.parse(await readFile(paths.poolStatePath, 'utf8'));
   assert.equal(poolState.configuredConcurrency, 2);
   assert.equal(poolState.effectiveConcurrency, 1);
+
+  const activeEntry = Object.entries(progress.items)
+    .find(([, state]) => state.status === 'generating');
+  assert.ok(activeEntry);
+  const [activeImageId, activeState] = activeEntry;
+  assert.equal(activeState.workerReceiptNonce, completed.next.claimId);
+  await assert.rejects(
+    completePooledImageRevisionWorker({}),
+    /必须携带精确且非空的 claimId/u
+  );
+  await assert.rejects(
+    failPooledImageRevisionWorker({}),
+    /必须携带精确且非空的 claimId/u
+  );
+
+  const raceSessionId = '019f7d28-1b8c-7de1-a6ed-a317330fe8ba';
+  const raceCallId = 'exec-1d65b63d-8925-47b4-b695-fbf755f502d8';
+  const raceGeneratedPath = path.join(
+    codexRoot,
+    'generated_images',
+    raceSessionId,
+    `${raceCallId}.png`
+  );
+  await mkdir(path.dirname(raceGeneratedPath), { recursive: true });
+  await writeFile(raceGeneratedPath, PNG);
+  const raceSessionPath = path.join(codexRoot, 'sessions', '2026', `${raceSessionId}.jsonl`);
+  await writeFile(raceSessionPath, `${JSON.stringify({
+    timestamp: '2026-08-19T03:04:05.000Z',
+    type: 'event_msg',
+    payload: {
+      type: 'image_generation_end',
+      status: 'completed',
+      call_id: raceCallId,
+      saved_path: raceGeneratedPath,
+      revised_prompt: '迟到完成结果不得污染 replacement claim'
+    }
+  })}\n`, 'utf8');
+  const replacementClaimId = '11111111-1111-4111-8111-111111111111';
+  const poolBeforeLateComplete = await readFile(paths.poolStatePath, 'utf8');
+  let replacementSnapshot = null;
+  await assert.rejects(
+    completePooledImageRevisionWorker({
+      root,
+      executionId,
+      slot: 1,
+      concurrency: 2,
+      claimId: activeState.workerReceiptNonce,
+      generatedPath: raceGeneratedPath,
+      generatedImageRoot: path.join(codexRoot, 'generated_images'),
+      sessionRoots: [path.join(codexRoot, 'sessions')],
+      maybeFault: async (phase) => {
+        if (phase !== 'before_final_commit') return;
+        const racedProgress = await readImageRevisionProgress(paths);
+        const current = racedProgress.items[activeImageId];
+        assert.equal(current.workerReceiptNonce, activeState.workerReceiptNonce);
+        const replacementState = {
+          ...current,
+          attempts: current.attempts + 1,
+          claimedAt: '2026-08-19T03:04:06.000Z',
+          updatedAt: '2026-08-19T03:04:06.000Z',
+          workerReceiptNonce: replacementClaimId,
+          completionPhase: 'claimed'
+        };
+        delete replacementState.generatedImagePath;
+        racedProgress.items[activeImageId] = replacementState;
+        await writeImageRevisionProgress(paths, racedProgress);
+        replacementSnapshot = JSON.parse(JSON.stringify(replacementState));
+      }
+    }),
+    /完成提交时槽位 claim 已变化/u
+  );
+  const afterLateComplete = await readImageRevisionProgress(paths);
+  assert.deepEqual(afterLateComplete.items[activeImageId], replacementSnapshot);
+  assert.equal(Object.hasOwn(afterLateComplete.items[activeImageId], 'generatedImagePath'), false);
+  assert.equal(await readFile(paths.poolStatePath, 'utf8'), poolBeforeLateComplete);
+  const activeOutput = path.resolve(root, ...activeState.outputPath.split('/'));
+  await assert.rejects(stat(activeOutput), (error) => error?.code === 'ENOENT');
+  await assert.rejects(
+    stat(path.join(paths.galleryReceiptRoot, `${activeImageId}.json`)),
+    (error) => error?.code === 'ENOENT'
+  );
+
+  const preFailRecovery = await recoverPooledImageRevisionClaim({
+    root,
+    executionId,
+    batchId,
+    slot: 1,
+    concurrency: 2,
+    claimId: replacementClaimId
+  });
+  assert.equal(preFailRecovery.recovered, null);
+  const secondReplacementClaimId = '22222222-2222-4222-8222-222222222222';
+  const beforeLateFail = await readImageRevisionProgress(paths);
+  const secondReplacementState = {
+    ...beforeLateFail.items[activeImageId],
+    claimedAt: '2026-08-19T03:04:07.000Z',
+    updatedAt: '2026-08-19T03:04:07.000Z',
+    workerReceiptNonce: secondReplacementClaimId
+  };
+  beforeLateFail.items[activeImageId] = secondReplacementState;
+  await writeImageRevisionProgress(paths, beforeLateFail);
+  const secondReplacementSnapshot = JSON.parse(JSON.stringify(secondReplacementState));
+  const itemCountBeforeLateFail = Object.keys(beforeLateFail.items).length;
+  const poolBeforeLateFail = await readFile(paths.poolStatePath, 'utf8');
+  await assert.rejects(
+    failPooledImageRevisionWorker({
+      root,
+      executionId,
+      slot: 1,
+      concurrency: 2,
+      claimId: replacementClaimId,
+      errorCode: 'SERVICE_BUSY'
+    }),
+    /失败提交 claim 已变化/u
+  );
+  const afterLateFail = await readImageRevisionProgress(paths);
+  assert.deepEqual(afterLateFail.items[activeImageId], secondReplacementSnapshot);
+  assert.equal(Object.keys(afterLateFail.items).length, itemCountBeforeLateFail);
+  assert.equal(await readFile(paths.poolStatePath, 'utf8'), poolBeforeLateFail);
 });
 
 test('server recovery revokes unstaged claims and atomically adopts a fully staged completion', async (t) => {
@@ -415,6 +535,7 @@ test('server recovery revokes unstaged claims and atomically adopts a fully stag
       batchId,
       slot: 1,
       concurrency: 1,
+      claimId: replacement.claimId,
       generatedPath,
       generatedImageRoot: path.join(codexRoot, 'generated_images'),
       sessionRoots: [sessionRoot],

@@ -70,16 +70,20 @@ export const runGalleryImagegenWorker = async (args) => {
   let outcome = null;
   if (options.command !== "start") {
     const recovery = await recoverPooledImageRevisionClaim(options);
+    const settlementOptions = recovery.recovered ? null : {
+      ...options,
+      claimId: options.claimId || cleanText(recovery.state?.workerReceiptNonce),
+    };
     if (recovery.recovered) {
       current = recovery.recovered;
       outcome = "recovered";
     } else if (options.command === "complete-and-next") {
-      current = await completePooledImageRevisionWorker(options);
+      current = await completePooledImageRevisionWorker(settlementOptions);
       outcome = "completed";
     } else if (recovery.state.generatedImagePath) {
       try {
         current = await completePooledImageRevisionWorker({
-          ...options,
+          ...settlementOptions,
           generatedPath: path.resolve(recovery.state.generatedImagePath),
         });
         outcome = "recovered";
@@ -90,7 +94,7 @@ export const runGalleryImagegenWorker = async (args) => {
       }
     }
     if (!outcome && options.command === "fail-and-next") {
-      current = await failPooledImageRevisionWorker(options);
+      current = await failPooledImageRevisionWorker(settlementOptions);
       outcome = "failed";
     }
   }
