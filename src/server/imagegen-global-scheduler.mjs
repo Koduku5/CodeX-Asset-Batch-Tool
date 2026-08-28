@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { lstat, mkdir, readFile, realpath } from 'node:fs/promises';
 import {
   basename,
@@ -10,222 +10,105 @@ import {
   sep
 } from 'node:path';
 
-import { normalizeClaimFenceV1 } from '../../engine/scripts/lib/imagegen-claim-contract.mjs';
 import { writeJsonFileAtomic } from './storage/atomic-json-file.mjs';
 
-const STATE_VERSION = 2;
-const LEGACY_STATE_VERSION = 1;
-const LEGACY_MIN_TOTAL_CAPACITY = 4;
-const MAX_STATE_BYTES = 8 * 1024 * 1024;
-const CLOSE_HEADROOM_BYTES = 512 * 1024;
-const ACCOUNT_IDENTITY_HASH = /^[0-9a-f]{64}$/u;
-const RUNTIME_GENERATION = /^[0-9a-f]{32}$/u;
-const RESERVATION_TOKEN = /^[A-Za-z0-9._:-]{8,160}$/u;
-const CONTROL_CHARACTER = /[\u0000-\u001f\u007f]/u;
+import {
+  STATE_VERSION,
+  LEGACY_STATE_VERSION,
+  LEGACY_MIN_TOTAL_CAPACITY,
+  MAX_STATE_BYTES,
+  CLOSE_HEADROOM_BYTES,
+  ACCOUNT_IDENTITY_HASH,
+  RUNTIME_GENERATION,
+  RESERVATION_TOKEN,
+  CONTROL_CHARACTER,
+  IMAGEGEN_GLOBAL_LANES,
+  IMAGEGEN_LANE_CAPACITY,
+  IMAGEGEN_INITIAL_TOTAL_CAPACITY,
+  IMAGEGEN_MIN_TOTAL_CAPACITY,
+  IMAGEGEN_MAX_TOTAL_CAPACITY,
+  IMAGEGEN_AIMD_SUCCESS_THRESHOLD,
+  IMAGEGEN_AIMD_COOLDOWN_MS,
+  IMAGEGEN_HISTORY_COMPACTION_LIMIT,
+  IMAGEGEN_TERMINAL_OUTCOMES,
+  IMAGEGEN_PROJECT_ADMISSION_STATES,
+  LANE_SET,
+  PROJECT_ADMISSION_SET,
+  TERMINAL_OUTCOME_SET,
+  STATE_KEYS,
+  V1_STATE_KEYS,
+  LEGACY_V1_STATE_KEYS,
+  ADAPTIVE_CAPACITY_KEYS,
+  IDENTITY_KEYS,
+  INVOCATION_IDENTITY_KEYS,
+  TURN_IDENTITY_KEYS,
+  ITEM_IDENTITY_KEYS,
+  TERMINAL_HISTORY_REFERENCE_KEYS,
+  PROJECT_ADMISSION_KEYS,
+  PENDING_KEYS,
+  QUEUE_KEYS,
+  RESERVATION_KEYS,
+  V1_RESERVATION_KEYS,
+  RELEASED_RESERVATION_KEYS,
+  V1_RELEASED_RESERVATION_KEYS,
+  ABORTED_RESERVATION_KEYS,
+  TURN_CLOSED_RESERVATION_KEYS,
+  TURN_WITHOUT_IMAGE_EVIDENCE_KEYS,
+  TURN_TERMINAL_STATUSES,
+  TURN_EVIDENCE_SOURCES,
+  TURN_WITHOUT_IMAGE_EVIDENCE_INPUT_KEYS,
+  TURN_WITHOUT_IMAGE_CLOSURE_TYPE,
+  PENDING_WITHDRAWAL_KEYS,
+  ImagegenGlobalSchedulerError,
+  fail,
+  isRecord,
+  hasExactKeys,
+  assertExactRecord,
+  clone,
+  deepFreeze,
+  cloneFrozen,
+  assertIdentifier,
+  assertRuntimeGeneration,
+  assertCapacity,
+  nextFeedbackEpoch,
+  resetFeedbackWindow,
+  normalizeTerminalOutcome,
+  normalizeOpaqueIdOrNull,
+  normalizeIdentity,
+  invocationPhaseOf,
+  identityKey,
+  queueItemKey,
+  admissionIdentityKey,
+  claimFenceKey,
+  invocationIdentityKey,
+  turnIdentityKey,
+  queueKey,
+  isTimestamp,
+  currentTimestamp,
+  turnWithoutImageEvidenceFingerprint,
+  normalizeTurnWithoutImageEvidence,
+  createTurnWithoutImageEvidence,
+  assertSequence,
+  validatePersistedIdentity
+} from './imagegen-global-scheduler-contract.mjs';
 
-export const IMAGEGEN_GLOBAL_LANES = Object.freeze([
-  'generation',
-  'gallery-revision',
-  'gallery-derivation'
-]);
+export {
+  IMAGEGEN_GLOBAL_LANES,
+  IMAGEGEN_LANE_CAPACITY,
+  IMAGEGEN_INITIAL_TOTAL_CAPACITY,
+  IMAGEGEN_MIN_TOTAL_CAPACITY,
+  IMAGEGEN_MAX_TOTAL_CAPACITY,
+  IMAGEGEN_AIMD_SUCCESS_THRESHOLD,
+  IMAGEGEN_AIMD_COOLDOWN_MS,
+  IMAGEGEN_HISTORY_COMPACTION_LIMIT,
+  IMAGEGEN_TERMINAL_OUTCOMES,
+  IMAGEGEN_PROJECT_ADMISSION_STATES,
+  ImagegenGlobalSchedulerError,
+  createTurnWithoutImageEvidence
+};
 
-export const IMAGEGEN_LANE_CAPACITY = 4;
-export const IMAGEGEN_INITIAL_TOTAL_CAPACITY = 4;
-export const IMAGEGEN_MIN_TOTAL_CAPACITY = 1;
-export const IMAGEGEN_MAX_TOTAL_CAPACITY = 12;
-export const IMAGEGEN_AIMD_SUCCESS_THRESHOLD = 4;
-export const IMAGEGEN_AIMD_COOLDOWN_MS = 60_000;
-export const IMAGEGEN_HISTORY_COMPACTION_LIMIT = 512;
-
-export const IMAGEGEN_TERMINAL_OUTCOMES = Object.freeze([
-  'provider_success',
-  'provider_rate_limit',
-  'local_failure',
-  'project_failure',
-  'unknown_failure',
-  'uncertain_failure'
-]);
-
-export const IMAGEGEN_PROJECT_ADMISSION_STATES = Object.freeze([
-  'open',
-  'paused',
-  'cancelling',
-  'cancelled',
-  'project_integrity_blocked'
-]);
-
-const LANE_SET = new Set(IMAGEGEN_GLOBAL_LANES);
-const PROJECT_ADMISSION_SET = new Set(IMAGEGEN_PROJECT_ADMISSION_STATES);
-const TERMINAL_OUTCOME_SET = new Set(IMAGEGEN_TERMINAL_OUTCOMES);
-const STATE_KEYS = Object.freeze([
-  'adaptiveCapacity',
-  'abortedReservations',
-  'accountIdentityHash',
-  'effectiveTotalCapacity',
-  'pendingRuntimeGeneration',
-  'projectAdmissions',
-  'queues',
-  'releasedReservations',
-  'reservations',
-  'runtimeGeneration',
-  'sequence',
-  'turnClosedReservations',
-  'version',
-  'withdrawalJournal'
-]);
-const V1_STATE_KEYS = Object.freeze(
-  STATE_KEYS.filter((key) => key !== 'adaptiveCapacity')
-);
-const LEGACY_V1_STATE_KEYS = Object.freeze(
-  V1_STATE_KEYS.filter((key) => key !== 'turnClosedReservations')
-);
-const ADAPTIVE_CAPACITY_KEYS = Object.freeze([
-  'cooldownUntil',
-  'feedbackEpoch',
-  'successStreak'
-]);
-const IDENTITY_KEYS = Object.freeze([
-  'claimId',
-  'executionId',
-  'fenceEpoch',
-  'itemId',
-  'lane',
-  'nonce',
-  'projectId',
-  'projectRootIdentity',
-  'runtimeGeneration',
-  'slot',
-  'threadId',
-  'turnId'
-]);
-const INVOCATION_IDENTITY_KEYS = Object.freeze(['threadId', 'turnId', 'itemId']);
-const TURN_IDENTITY_KEYS = Object.freeze(['threadId', 'turnId']);
-const ITEM_IDENTITY_KEYS = Object.freeze(['itemId']);
-const TERMINAL_HISTORY_REFERENCE_KEYS = Object.freeze(['identity', 'reservationToken']);
-const PROJECT_ADMISSION_KEYS = Object.freeze(['projectId', 'state', 'updatedAt']);
-const PENDING_KEYS = Object.freeze(['identity', 'requestedAt', 'requestedSequence']);
-const QUEUE_KEYS = Object.freeze([
-  'lane',
-  'lastGrantedSequence',
-  'pending',
-  'projectId'
-]);
-const RESERVATION_KEYS = Object.freeze([
-  'feedbackEpoch',
-  'grantedAt',
-  'grantedSequence',
-  'identity',
-  'reservationToken'
-]);
-const V1_RESERVATION_KEYS = Object.freeze(
-  RESERVATION_KEYS.filter((key) => key !== 'feedbackEpoch')
-);
-const RELEASED_RESERVATION_KEYS = Object.freeze([
-  'feedbackEpoch',
-  'identity',
-  'outcome',
-  'releasedAt',
-  'reservationToken'
-]);
-const V1_RELEASED_RESERVATION_KEYS = Object.freeze(
-  RELEASED_RESERVATION_KEYS.filter(
-    (key) => !['feedbackEpoch', 'outcome'].includes(key)
-  )
-);
-const ABORTED_RESERVATION_KEYS = Object.freeze([
-  'abortedAt',
-  'identity',
-  'reasonCode',
-  'reservationToken'
-]);
-const TURN_CLOSED_RESERVATION_KEYS = Object.freeze([
-  'closedAt',
-  'closureType',
-  'evidence',
-  'identity',
-  'reservationToken'
-]);
-const TURN_WITHOUT_IMAGE_EVIDENCE_KEYS = Object.freeze([
-  'evidenceFingerprint',
-  'evidenceId',
-  'imageItemObserved',
-  'runtimeGeneration',
-  'source',
-  'terminalStatus',
-  'threadId',
-  'turnId',
-  'verifiedAt',
-  'version'
-]);
-const TURN_TERMINAL_STATUSES = new Set([
-  'completed',
-  'failed',
-  'cancelled',
-  'interrupted'
-]);
-const TURN_EVIDENCE_SOURCES = new Set([
-  'app_server_turn_read',
-  'app_server_reconciliation'
-]);
-const TURN_WITHOUT_IMAGE_EVIDENCE_INPUT_KEYS = Object.freeze([
-  'evidenceId',
-  'runtimeGeneration',
-  'source',
-  'terminalStatus',
-  'threadId',
-  'turnId',
-  'verifiedAt'
-]);
-const TURN_WITHOUT_IMAGE_CLOSURE_TYPE = 'turn_terminated_without_image';
-const PENDING_WITHDRAWAL_KEYS = Object.freeze([
-  'acknowledgedAt',
-  'createdAt',
-  'identities',
-  'kind',
-  'nextState',
-  'operationId',
-  'previousState',
-  'projectId',
-  'runtimeGeneration'
-]);
 
 const targetOperations = new Map();
-
-export class ImagegenGlobalSchedulerError extends Error {
-  constructor(code, message, details = null, cause = null) {
-    super(message, cause ? { cause } : undefined);
-    this.name = 'ImagegenGlobalSchedulerError';
-    this.code = code;
-    this.details = details;
-  }
-}
-
-const fail = (code, message, details = null, cause = null) => {
-  throw new ImagegenGlobalSchedulerError(code, message, details, cause);
-};
-
-const isRecord = (value) => value !== null
-  && typeof value === 'object'
-  && !Array.isArray(value);
-
-const hasExactKeys = (value, keys) => isRecord(value)
-  && Object.keys(value).sort().join('\0') === [...keys].sort().join('\0');
-
-const assertExactRecord = (value, keys, label) => {
-  if (!hasExactKeys(value, keys)) {
-    throw new TypeError(`${label} must contain exactly: ${keys.join(', ')}`);
-  }
-};
-
-const clone = (value) => structuredClone(value);
-
-const deepFreeze = (value) => {
-  if (value === null || typeof value !== 'object' || Object.isFrozen(value)) return value;
-  for (const entry of Object.values(value)) deepFreeze(entry);
-  return Object.freeze(value);
-};
-
-const cloneFrozen = (value) => deepFreeze(clone(value));
 
 const comparablePath = (value) => {
   const normalized = resolve(value).replace(/^\\\\\?\\/u, '').replaceAll('/', sep);
@@ -334,261 +217,6 @@ const withTargetLock = (target, operation) => {
   return result.finally(() => {
     if (targetOperations.get(target) === tail) targetOperations.delete(target);
   });
-};
-
-const assertIdentifier = (value, label) => {
-  if (typeof value !== 'string' || value.length < 1 || value.length > 256
-    || value.trim() !== value || CONTROL_CHARACTER.test(value)) {
-    throw new TypeError(`${label} must be a trimmed non-control string of at most 256 characters`);
-  }
-  return value;
-};
-
-const assertRuntimeGeneration = (value, label = 'runtimeGeneration') => {
-  if (typeof value !== 'string' || !RUNTIME_GENERATION.test(value)) {
-    throw new TypeError(`${label} must be a lowercase 128-bit hex token`);
-  }
-  return value;
-};
-
-const assertCapacity = (value) => {
-  if (!Number.isSafeInteger(value)
-    || value < IMAGEGEN_MIN_TOTAL_CAPACITY
-    || value > IMAGEGEN_MAX_TOTAL_CAPACITY) {
-    throw new TypeError('effectiveTotalCapacity must be an integer from 1 through 12');
-  }
-  return value;
-};
-
-const nextFeedbackEpoch = (state) => {
-  if (state.adaptiveCapacity.feedbackEpoch >= Number.MAX_SAFE_INTEGER) {
-    fail('IMAGEGEN_FEEDBACK_EPOCH_EXHAUSTED', 'ImageGen feedback epoch is exhausted');
-  }
-  state.adaptiveCapacity.feedbackEpoch += 1;
-  return state.adaptiveCapacity.feedbackEpoch;
-};
-
-const resetFeedbackWindow = (state) => {
-  nextFeedbackEpoch(state);
-  state.adaptiveCapacity.successStreak = 0;
-};
-
-const normalizeTerminalOutcome = (value) => {
-  if (!TERMINAL_OUTCOME_SET.has(value)) {
-    throw new TypeError(`outcome must be one of: ${IMAGEGEN_TERMINAL_OUTCOMES.join(', ')}`);
-  }
-  return value;
-};
-
-const normalizeOpaqueIdOrNull = (value, label) => value === null
-  ? null
-  : assertIdentifier(value, label);
-
-const normalizeIdentity = (value, { invocation = 'either' } = {}) => {
-  assertExactRecord(value, IDENTITY_KEYS, 'claim identity');
-  let fence;
-  try {
-    fence = normalizeClaimFenceV1({
-      projectId: value.projectId,
-      lane: value.lane,
-      executionId: value.executionId,
-      slot: value.slot,
-      claimId: value.claimId,
-      nonce: value.nonce,
-      fenceEpoch: value.fenceEpoch,
-      runtimeGeneration: value.runtimeGeneration
-    });
-  } catch (error) {
-    throw new TypeError('claim identity contains an invalid canonical claim fence', {
-      cause: error
-    });
-  }
-  const threadId = normalizeOpaqueIdOrNull(value.threadId, 'threadId');
-  const turnId = normalizeOpaqueIdOrNull(value.turnId, 'turnId');
-  const itemId = normalizeOpaqueIdOrNull(value.itemId, 'itemId');
-  const isUnbound = threadId === null && turnId === null && itemId === null;
-  const isTurnBound = threadId !== null && turnId !== null && itemId === null;
-  const isBound = threadId !== null && turnId !== null && itemId !== null;
-  if (!isUnbound && !isTurnBound && !isBound) {
-    throw new TypeError(
-      'invocation identity must advance monotonically from all null, to threadId+turnId, to all bound'
-    );
-  }
-  if (invocation === 'unbound' && !isUnbound) {
-    throw new TypeError('admission claim identity must have null threadId, turnId and itemId');
-  }
-  if (invocation === 'turn-bound' && !isTurnBound) {
-    throw new TypeError('turn-bound claim identity must bind threadId and turnId with null itemId');
-  }
-  if (invocation === 'bound' && !isBound) {
-    throw new TypeError('release claim identity must bind threadId, turnId and itemId');
-  }
-  if (!['either', 'unbound', 'turn-bound', 'bound'].includes(invocation)) {
-    throw new TypeError('invocation phase constraint is unsupported');
-  }
-  return Object.freeze({
-    projectId: assertIdentifier(fence.projectId, 'projectId'),
-    projectRootIdentity: assertIdentifier(value.projectRootIdentity, 'projectRootIdentity'),
-    lane: fence.lane,
-    executionId: assertIdentifier(fence.executionId, 'executionId'),
-    slot: fence.slot,
-    claimId: assertIdentifier(fence.claimId, 'claimId'),
-    nonce: assertIdentifier(fence.nonce, 'nonce'),
-    fenceEpoch: fence.fenceEpoch,
-    runtimeGeneration: fence.runtimeGeneration,
-    threadId,
-    turnId,
-    itemId
-  });
-};
-
-const invocationPhaseOf = (identity) => {
-  if (identity.threadId === null) return 'admission';
-  return identity.itemId === null ? 'turn-bound' : 'image-bound';
-};
-
-const identityKey = (identity) => JSON.stringify(IDENTITY_KEYS.map((key) => identity[key]));
-
-const queueItemKey = (identity) => JSON.stringify([
-  identity.projectId,
-  identity.projectRootIdentity,
-  identity.lane,
-  identity.claimId
-]);
-
-const admissionIdentityKey = (identity) => identityKey({
-  ...identity,
-  threadId: null,
-  turnId: null,
-  itemId: null
-});
-
-const claimFenceKey = (identity) => JSON.stringify([
-  identity.projectId,
-  identity.projectRootIdentity,
-  identity.lane,
-  identity.executionId,
-  identity.slot,
-  identity.claimId,
-  identity.nonce,
-  identity.fenceEpoch
-]);
-
-const invocationIdentityKey = (identity) => identity.threadId === null
-  ? null
-  : JSON.stringify([identity.threadId, identity.turnId, identity.itemId]);
-
-const turnIdentityKey = (identity) => identity.threadId === null
-  ? null
-  : JSON.stringify(TURN_IDENTITY_KEYS.map((key) => identity[key]));
-
-const queueKey = ({ projectId, lane }) => `${JSON.stringify(projectId)}\0${lane}`;
-
-const isTimestamp = (value) => {
-  if (typeof value !== 'string') return false;
-  const date = new Date(value);
-  return Number.isFinite(date.valueOf()) && date.toISOString() === value;
-};
-
-const currentTimestamp = (now) => {
-  const value = now();
-  const date = value instanceof Date ? value : new Date(value);
-  if (!Number.isFinite(date.valueOf())) throw new TypeError('now returned an invalid time');
-  return date.toISOString();
-};
-
-const turnWithoutImageEvidenceFingerprint = (evidence) => createHash('sha256')
-  .update(JSON.stringify([
-    evidence.version,
-    evidence.evidenceId,
-    evidence.source,
-    evidence.runtimeGeneration,
-    evidence.threadId,
-    evidence.turnId,
-    evidence.terminalStatus,
-    evidence.imageItemObserved,
-    evidence.verifiedAt
-  ]), 'utf8')
-  .digest('hex');
-
-const normalizeTurnWithoutImageEvidence = (value) => {
-  assertExactRecord(value, TURN_WITHOUT_IMAGE_EVIDENCE_KEYS, 'turn-without-image evidence');
-  if (value.version !== 1) throw new TypeError('turn-without-image evidence version must be 1');
-  const evidence = {
-    version: 1,
-    evidenceId: assertIdentifier(value.evidenceId, 'evidenceId'),
-    source: assertIdentifier(value.source, 'evidence source'),
-    runtimeGeneration: assertRuntimeGeneration(value.runtimeGeneration, 'evidence runtimeGeneration'),
-    threadId: assertIdentifier(value.threadId, 'evidence threadId'),
-    turnId: assertIdentifier(value.turnId, 'evidence turnId'),
-    terminalStatus: assertIdentifier(value.terminalStatus, 'evidence terminalStatus'),
-    imageItemObserved: value.imageItemObserved,
-    verifiedAt: value.verifiedAt,
-    evidenceFingerprint: value.evidenceFingerprint
-  };
-  if (!TURN_EVIDENCE_SOURCES.has(evidence.source)) {
-    throw new TypeError('turn-without-image evidence source is unsupported');
-  }
-  if (!TURN_TERMINAL_STATUSES.has(evidence.terminalStatus)) {
-    throw new TypeError('turn-without-image evidence must name a terminal turn status');
-  }
-  if (evidence.imageItemObserved !== false) {
-    throw new TypeError('turn-without-image evidence must state imageItemObserved=false');
-  }
-  if (!isTimestamp(evidence.verifiedAt)) {
-    throw new TypeError('turn-without-image evidence verifiedAt must be an exact ISO timestamp');
-  }
-  if (typeof evidence.evidenceFingerprint !== 'string'
-    || !ACCOUNT_IDENTITY_HASH.test(evidence.evidenceFingerprint)
-    || evidence.evidenceFingerprint !== turnWithoutImageEvidenceFingerprint(evidence)) {
-    throw new TypeError('turn-without-image evidence fingerprint is invalid');
-  }
-  return Object.freeze(evidence);
-};
-
-export const createTurnWithoutImageEvidence = (input) => {
-  assertExactRecord(
-    input,
-    TURN_WITHOUT_IMAGE_EVIDENCE_INPUT_KEYS,
-    'turn-without-image evidence input'
-  );
-  const evidence = {
-    version: 1,
-    evidenceId: assertIdentifier(input.evidenceId, 'evidenceId'),
-    source: assertIdentifier(input.source, 'evidence source'),
-    runtimeGeneration: assertRuntimeGeneration(input.runtimeGeneration, 'evidence runtimeGeneration'),
-    threadId: assertIdentifier(input.threadId, 'evidence threadId'),
-    turnId: assertIdentifier(input.turnId, 'evidence turnId'),
-    terminalStatus: assertIdentifier(input.terminalStatus, 'evidence terminalStatus'),
-    imageItemObserved: false,
-    verifiedAt: input.verifiedAt,
-    evidenceFingerprint: ''
-  };
-  if (!TURN_EVIDENCE_SOURCES.has(evidence.source)) {
-    throw new TypeError('turn-without-image evidence source is unsupported');
-  }
-  if (!TURN_TERMINAL_STATUSES.has(evidence.terminalStatus)) {
-    throw new TypeError('turn-without-image evidence must name a terminal turn status');
-  }
-  if (!isTimestamp(evidence.verifiedAt)) {
-    throw new TypeError('turn-without-image evidence verifiedAt must be an exact ISO timestamp');
-  }
-  evidence.evidenceFingerprint = turnWithoutImageEvidenceFingerprint(evidence);
-  return cloneFrozen(evidence);
-};
-
-const assertSequence = (value, label, maximum) => {
-  if (!Number.isSafeInteger(value) || value < 1 || value > maximum) {
-    fail('IMAGEGEN_CAPACITY_STATE_INVALID', `${label} is outside the persisted sequence`);
-  }
-};
-
-const validatePersistedIdentity = (value, options = undefined) => {
-  try {
-    return normalizeIdentity(value, options);
-  } catch (error) {
-    fail('IMAGEGEN_CAPACITY_STATE_INVALID', 'persisted claim identity is invalid', null, error);
-  }
 };
 
 const migrateV1State = (value) => {
