@@ -1,11 +1,28 @@
-import { createHash } from 'node:crypto';
 import { isAbsolute } from 'node:path';
 
-import { normalizeClaimFenceV1 } from '../../engine/scripts/lib/imagegen-claim-contract.mjs';
 import {
-  ManagedCodexThreadLifecycleError,
   createManagedCodexThreadLifecycle
 } from './managed-codex-thread-lifecycle.mjs';
+import {
+  ImagegenAppServerAttemptError,
+  annotateError,
+  assertAttemptIdentity,
+  dispatchIdFor,
+  freezeDeep,
+  frozenClone,
+  hasExactKeys,
+  isRecord,
+  normalizeClaimIdentity,
+  officialTerminalFailureError,
+  readTrustedImagegenTerminalOutcome,
+  requireClient,
+  requireManagedTextInput,
+  requireNonNegativeInteger,
+  requirePositiveInteger,
+  requireReceiptStore,
+  requireSupportedPinAdapter,
+  requiredId
+} from './imagegen-app-server-attempt-contract.mjs';
 import {
   CodexImageGenerationEvidenceError,
   VERIFIED_CODEX_APP_SERVER_V0150_IMAGE_GENERATION_PROTOCOL,
@@ -17,24 +34,6 @@ import {
 
 export const MAX_IMAGEGEN_APP_SERVER_NOTIFICATION_BUFFER = 256;
 
-const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f-\u009f]/u;
-const MAX_IDENTIFIER_LENGTH = 512;
-const MAX_INPUT_TEXT_BYTES = 1024 * 1024;
-const CLAIM_IDENTITY_FIELDS = Object.freeze([
-  'projectId',
-  'projectRootIdentity',
-  'lane',
-  'executionId',
-  'slot',
-  'claimId',
-  'nonce',
-  'fenceEpoch',
-  'runtimeGeneration'
-]);
-const CLAIM_IDENTITY_FIELD_SET = new Set(CLAIM_IDENTITY_FIELDS);
-const OFFICIAL_USAGE_LIMIT_FAILURE_FIELDS = new Set(['type', 'limitId', 'resetsAt']);
-const VERIFIED_TERMINAL_TURN_STATUSES = new Set(['completed', 'interrupted', 'failed']);
-const TRUSTED_TERMINAL_OUTCOMES = new WeakMap();
 const TRANSIENT_THREAD_READ_CODES = new Set([
   'CODEX_IMAGEGEN_EVIDENCE_SNAPSHOT_NOT_TERMINAL'
 ]);
@@ -46,266 +45,9 @@ const DETERMINISTIC_PRE_DISPATCH_CODES = new Set([
   'CODEX_MANAGED_THREAD_LIFECYCLE_POISONED'
 ]);
 
-const isRecord = (value) => value !== null
-  && typeof value === 'object'
-  && !Array.isArray(value);
-
-const hasExactKeys = (value, keys) => isRecord(value)
-  && Reflect.ownKeys(value).length === keys.size
-  && Reflect.ownKeys(value).every((key) => typeof key === 'string' && keys.has(key));
-
-const freezeDeep = (value) => {
-  if (value === null || typeof value !== 'object' || Object.isFrozen(value)) return value;
-  for (const entry of Array.isArray(value) ? value : Object.values(value)) freezeDeep(entry);
-  return Object.freeze(value);
-};
-
-const frozenClone = (value, label) => {
-  try {
-    return freezeDeep(structuredClone(value));
-  } catch (cause) {
-    throw new TypeError(`${label} must be structured-cloneable`, { cause });
-  }
-};
-
-const requiredId = (value, label) => {
-  if (typeof value !== 'string' || value.length < 1 || value.length > MAX_IDENTIFIER_LENGTH
-    || value.trim() !== value || CONTROL_CHARACTERS.test(value)) {
-    throw new TypeError(`${label} must be a bounded, trimmed, control-safe string`);
-  }
-  return value;
-};
-
-const normalizeClaimIdentity = (value) => {
-  if (!hasExactKeys(value, CLAIM_IDENTITY_FIELD_SET)) {
-    throw new TypeError(`claimIdentity must contain exactly: ${CLAIM_IDENTITY_FIELDS.join(', ')}`);
-  }
-  const fence = normalizeClaimFenceV1(Object.fromEntries(
-    CLAIM_IDENTITY_FIELDS
-      .filter((field) => field !== 'projectRootIdentity')
-      .map((field) => [field, value[field]])
-  ));
-  return freezeDeep({
-    ...fence,
-    projectRootIdentity: requiredId(value.projectRootIdentity, 'projectRootIdentity')
-  });
-};
-
-const sameClaimIdentity = (left, right) => CLAIM_IDENTITY_FIELDS.every(
-  (field) => left[field] === right[field]
-);
-
-const assertAttemptIdentity = (expected, observed) => {
-  const normalized = normalizeClaimIdentity(observed);
-  if (!sameClaimIdentity(expected, normalized)) {
-    const error = new ImagegenAppServerAttemptError(
-      'CLAIM_RETIRED',
-      'App Server attempt callback carried a retired claim fence'
-    );
-    error.protectedRecovery = true;
-    throw error;
-  }
-  return normalized;
-};
-
-const requireSupportedPinAdapter = (pinAdapter) => {
-  if (!isRecord(pinAdapter) || pinAdapter.supported !== true
-    || typeof pinAdapter.setPinned !== 'function') {
-    throw new ManagedCodexThreadLifecycleError(
-      'CODEX_THREAD_PINNING_UNSUPPORTED',
-      '生产 ImageGen App Server attempt 要求受支持且可证明的线程置顶能力'
-    );
-  }
-  return pinAdapter;
-};
-
-const requireClient = (client) => {
-  const methods = [
-    'startThread',
-    'setThreadName',
-    'startTurn',
-    'archiveThread',
-    'listThreads',
-    'subscribeNotifications',
-    'readThread'
-  ];
-  if (!isRecord(client) || methods.some((method) => typeof client[method] !== 'function')) {
-    throw new TypeError(`client must implement ${methods.join(', ')}`);
-  }
-  return client;
-};
-
-const requireReceiptStore = (receiptStore) => {
-  const methods = [
-    'registerInvocation',
-    'authorizeTurnStart',
-    'protectUncertainTurnStart',
-    'bindTurn',
-    'bindImageStarted',
-    'recordImageCompleted',
-    'readSnapshot'
-  ];
-  if (!isRecord(receiptStore)
-    || methods.some((method) => typeof receiptStore[method] !== 'function')) {
-    throw new TypeError(`receiptStore must implement ${methods.join(', ')}`);
-  }
-  return receiptStore;
-};
-
-const requireManagedTextInput = (input) => {
-  if (!Array.isArray(input) || input.length !== 1 || !isRecord(input[0])
-    || !hasExactKeys(input[0], new Set(['type', 'text']))
-    || input[0].type !== 'text' || typeof input[0].text !== 'string'
-    || input[0].text.length === 0
-    || Buffer.byteLength(input[0].text, 'utf8') > MAX_INPUT_TEXT_BYTES) {
-    throw new TypeError('input must be one explicit bounded text input');
-  }
-  const text = input[0].text;
-  if (!/(?:image_gen__imagegen|image_gen\.imagegen)/u.test(text)
-    || !/(?:只[^\n]{0,80}一次|不要调用第二次|only[^\n]{0,80}once)/iu.test(text)) {
-    throw new TypeError(
-      'ImageGen turn text must contain the frozen exact ImageGen script/prompt and one-call instruction'
-    );
-  }
-  return frozenClone(input, 'input');
-};
-
-const requirePositiveInteger = (value, label, maximum) => {
-  if (!Number.isSafeInteger(value) || value < 1 || value > maximum) {
-    throw new TypeError(`${label} must be an integer from 1 through ${maximum}`);
-  }
-  return value;
-};
-
-const requireNonNegativeInteger = (value, label, maximum) => {
-  if (!Number.isSafeInteger(value) || value < 0 || value > maximum) {
-    throw new TypeError(`${label} must be an integer from 0 through ${maximum}`);
-  }
-  return value;
-};
-
-const annotateError = (error, values) => {
-  let target = error;
-  if (target === null || (typeof target !== 'object' && typeof target !== 'function')) {
-    target = new ImagegenAppServerAttemptError(
-      'IMAGEGEN_APP_SERVER_ATTEMPT_FAILED',
-      String(error)
-    );
-  }
-  for (const [key, value] of Object.entries(values)) {
-    try {
-      target[key] = value;
-    } catch {
-      const replacement = new ImagegenAppServerAttemptError(
-        typeof target?.code === 'string' ? target.code : 'IMAGEGEN_APP_SERVER_ATTEMPT_FAILED',
-        typeof target?.message === 'string' ? target.message : String(target),
-        { cause: target }
-      );
-      Object.assign(replacement, values);
-      target = replacement;
-      break;
-    }
-  }
-  return target;
-};
-
-const dispatchIdFor = (identity) => `turn-start-${createHash('sha256')
-  .update(JSON.stringify(CLAIM_IDENTITY_FIELDS.map((field) => identity[field])), 'utf8')
-  .digest('hex')}`;
-
-export class ImagegenAppServerAttemptError extends Error {
-  constructor(code, message, { cause = null, details = {} } = {}) {
-    super(message, cause ? { cause } : undefined);
-    this.name = 'ImagegenAppServerAttemptError';
-    this.code = code;
-    this.details = freezeDeep({ ...(isRecord(details) ? details : {}) });
-  }
-}
-
-/**
- * Returns an unforgeable terminal provider outcome created from the audited
- * App Server evidence path, or null for every other value. Display fields on
- * an Error are deliberately not authoritative; only this module-private
- * WeakMap carries the trust brand.
- */
-export const readTrustedImagegenTerminalOutcome = (error) => {
-  if ((typeof error !== 'object' || error === null) && typeof error !== 'function') {
-    return null;
-  }
-  return TRUSTED_TERMINAL_OUTCOMES.get(error) ?? null;
-};
-
-const officialTerminalFailureError = ({ evidence, claimIdentity, expectedIdentity }) => {
-  const snapshots = evidence?.snapshots;
-  const exactIdentity = isRecord(evidence)
-    && isRecord(expectedIdentity)
-    && evidence.threadId === expectedIdentity.threadId
-    && evidence.turnId === expectedIdentity.turnId
-    && evidence.itemId === expectedIdentity.itemId
-    && evidence.threadId === snapshots?.threadId
-    && evidence.turnId === snapshots?.turnId
-    && evidence.itemId === snapshots?.itemId
-    && typeof evidence.threadId === 'string'
-    && typeof evidence.turnId === 'string'
-    && typeof evidence.itemId === 'string';
-  const terminalSnapshotVerified = isRecord(snapshots)
-    && (snapshots.turnCompletedVerified === true || snapshots.threadReadVerified === true)
-    && VERIFIED_TERMINAL_TURN_STATUSES.has(snapshots.turnStatus);
-  if (!exactIdentity || !terminalSnapshotVerified) {
-    return new ImagegenAppServerAttemptError(
-      'CODEX_IMAGEGEN_OFFICIAL_TERMINAL_UNPROVEN',
-      'ImageGen terminal failure lacks one cross-verified exact official snapshot'
-    );
-  }
-
-  const failure = evidence.failure;
-  const exactUsageLimitFailure = evidence.status === 'failed'
-    && evidence.savedPath === null
-    && hasExactKeys(failure, OFFICIAL_USAGE_LIMIT_FAILURE_FIELDS)
-    && failure.type === 'usageLimitExceeded'
-    && typeof failure.limitId === 'string'
-    && failure.limitId.length > 0
-    && (failure.resetsAt === null
-      || (Number.isSafeInteger(failure.resetsAt) && failure.resetsAt >= 0));
-  if (!exactUsageLimitFailure) {
-    return new ImagegenAppServerAttemptError(
-      'CODEX_IMAGEGEN_OFFICIAL_TERMINAL_UNCLASSIFIED',
-      'ImageGen reached a cross-verified terminal state without the audited usage-limit failure contract'
-    );
-  }
-
-  const officialFailure = freezeDeep({
-    type: 'usageLimitExceeded',
-    limitId: failure.limitId,
-    ...(failure.resetsAt === null ? {} : { resetsAt: failure.resetsAt })
-  });
-  const trusted = freezeDeep({
-    outcome: 'provider_rate_limit',
-    officialFailure,
-    threadId: evidence.threadId,
-    turnId: evidence.turnId,
-    itemId: evidence.itemId
-  });
-  const error = new ImagegenAppServerAttemptError(
-    'CODEX_IMAGEGEN_PROVIDER_USAGE_LIMIT',
-    'Codex App Server reported a cross-verified ImageGen usage limit',
-    {
-      details: {
-        claimIdentity: frozenClone(claimIdentity, 'claimIdentity'),
-        ...trusted
-      }
-    }
-  );
-  Object.assign(error, {
-    trustedTerminalOutcome: trusted.outcome,
-    officialFailure,
-    threadId: trusted.threadId,
-    turnId: trusted.turnId,
-    itemId: trusted.itemId,
-    outcomeUnknown: false
-  });
-  TRUSTED_TERMINAL_OUTCOMES.set(error, trusted);
-  return error;
+export {
+  ImagegenAppServerAttemptError,
+  readTrustedImagegenTerminalOutcome
 };
 
 const createReceiptAttemptLedger = ({
