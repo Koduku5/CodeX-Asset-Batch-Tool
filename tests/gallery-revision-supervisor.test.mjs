@@ -8,6 +8,9 @@ import {
   GalleryRevisionSupervisorError,
   createGalleryRevisionSupervisor
 } from '../src/server/gallery-revision-supervisor.mjs';
+import {
+  createRevisionSupervisorRecovery
+} from '../src/server/gallery/revision-supervisor-recovery.mjs';
 import { HttpError, serviceHttpError } from '../src/server/server-http.mjs';
 import { getImageRevisionPaths } from '../engine/scripts/lib/image-revision/paths.mjs';
 import { updateManagedImagegenSession } from '../engine/scripts/lib/managed-imagegen-sessions.mjs';
@@ -524,6 +527,46 @@ test('revision supervisor exposes durable resume redispatch without bypassing te
     (error) => error instanceof GalleryRevisionSupervisorError
       && error.code === 'REVISION_BATCH_TERMINAL'
   );
+});
+
+test('production sidecar leaves worker recovery to the shared RecoveryPort without legacy timers', async (t) => {
+  const { state, first, create } = await fixture(t);
+  const supervisor = create({ productionCoordinatorEnabled: true });
+  state.progress.items[first.imageId] = progressState(first, 'generating', {
+    updatedAt: '2026-08-09T00:00:00.000Z'
+  });
+  state.lock = null;
+
+  const queueReadsBeforeStatus = state.queueReadTotal;
+  const status = await supervisor.getBatch({ projectId: PROJECT_ID, batchId: BATCH_A });
+  assert.equal(status.reason, 'worker_recovery_required');
+  assert.equal(status.recovery.state, 'idle');
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(state.queueReadTotal, queueReadsBeforeStatus + 1);
+
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  assert.equal(state.queueReadTotal, queueReadsBeforeStatus + 1);
+});
+
+test('production recovery guard returns before every legacy recovery dependency', async () => {
+  const recovery = createRevisionSupervisorRecovery({
+    runSnapshot: () => assert.fail('production recovery must not open a legacy snapshot'),
+    resolveRoot: () => assert.fail('production recovery must not resolve a legacy root'),
+    now: () => assert.fail('production recovery must return before reading the legacy clock'),
+    iso: () => assert.fail('production recovery must not format legacy timestamps'),
+    productionCoordinatorEnabled: true
+  });
+
+  recovery.triggerRecoveries({
+    projectId: PROJECT_ID,
+    statuses: [{
+      batchId: BATCH_A,
+      reason: 'worker_recovery_required',
+      recovery: { state: 'idle', nextRetryAt: null }
+    }]
+  });
+  await Promise.resolve();
 });
 
 test('revision supervisor reports task-runner occupancy before native handoff', async (t) => {
