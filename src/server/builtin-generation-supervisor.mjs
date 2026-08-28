@@ -1,14 +1,8 @@
 import { randomUUID } from 'node:crypto';
 
-import { builtinGenerationPublicStatus } from './builtin-generation/public-status.mjs';
 import {
-  ATTENTION_HANDOFF_REASONS,
   CANCELLING_PHASES,
-  isActiveTask,
   isTime,
-  PERMANENT_ERROR_CODES,
-  PREPARATION_REQUIRED_REASONS,
-  RECOVERABLE_HANDOFF_REASONS,
   safeSupervisorMessage,
   TERMINAL_PHASES
 } from './builtin-generation/supervisor-policy.mjs';
@@ -20,21 +14,19 @@ import {
   createBuiltinGenerationRun,
   makeDispatchAttemptId,
   makeRunId,
-  nextRetryTime,
   updateBuiltinGenerationRun
 } from './builtin-generation/supervisor-state.mjs';
 import {
-  createPersistenceRecoveryController,
-  persistenceRecoveryDue
+  createPersistenceRecoveryController
 } from './builtin-generation/persistence-recovery.mjs';
 import { createBuiltinGenerationSupervisorCommands } from './builtin-generation/supervisor-commands.mjs';
-import { reconcileBuiltinGenerationCancellation } from './builtin-generation/cancellation-reconciliation.mjs';
 import { createClassificationTaskCoordinator } from './builtin-generation/classification-task-coordinator.mjs';
 import { createPendingRebuildConfig } from './builtin-generation/pending-rebuild-config-contract.mjs';
 import {
   createUnavailableQuarantineActionResolver,
   validateQuarantineActionResolution
 } from './builtin-generation/quarantine-action-resolver.mjs';
+import { createBuiltinGenerationReconciliationController } from './builtin-generation/supervisor-reconciliation.mjs';
 import { validateManagedClaimId } from './managed-codex-workspace/contracts.mjs';
 
 export class BuiltinGenerationSupervisorError extends Error {
@@ -49,7 +41,6 @@ export class BuiltinGenerationSupervisorError extends Error {
 const fail = (code, message, options) => {
   throw new BuiltinGenerationSupervisorError(code, message, options);
 };
-const projectTaskIsBusy = (error) => String(error?.code ?? '') === 'PROJECT_TASK_BUSY';
 export function createBuiltinGenerationSupervisor({
   resolveProjectRoot,
   scanProjects,
@@ -133,305 +124,16 @@ export function createBuiltinGenerationSupervisor({
     now
   });
 
-  const scheduleRetry = async (projectId, run, error) => {
-    const attempt = run.recoveryAttempt + 1;
-    const currentTime = now();
-    const next = updateBuiltinGenerationRun(run, {
-      phase: 'recovering',
-      recoveryAttempt: attempt,
-      nextRetryAt: nextRetryTime(currentTime, attempt, {
-        baseMs: retryBaseMs,
-        maxMs: retryMaxMs,
-        random
-      }),
-      lastError: safeSupervisorMessage(error, '任务暂时未能继续'),
-      dispatchAttemptId: null,
-      dispatchStartedAt: null
-    }, currentTime.toISOString());
-    await writeRun(projectId, next);
-    return next;
-  };
-
-  const markAttention = async (projectId, run, error) => {
-    const current = updateBuiltinGenerationRun(run, {
-      phase: 'attention-required',
-      nextRetryAt: null,
-      lastError: safeSupervisorMessage(error, '任务需要人工处理')
-    }, now().toISOString());
-    await writeRun(projectId, current);
-    return current;
-  };
-
-  const due = (run) => !run.nextRetryAt || Date.parse(run.nextRetryAt) <= now().getTime();
-  const recoveryDue = (run) => persistenceRecoveryDue(run, now());
-  const schedulePersistenceRecovery = persistenceRecovery.schedule;
-
-  const pauseGenerationIfNeeded = async (projectId, handoff) => {
-    if (handoff.reasonCode === 'USER_PAUSED') return;
-    if (handoff.status === 'active'
-      || Number(handoff.counts?.active ?? 0) > 0
-      || handoff.reasonCode === 'HANDOFF_PENDING') {
-      await controlledImagegenHandoffService.pauseCurrent({ projectId });
-    } else if (handoff.reasonCode === 'ACTIVE_STATE_UNOWNED') {
-      await controlledImagegenHandoffService.pauseCurrent({ projectId });
-    }
-  };
-
-  const publicStatus = (projectId, run, handoff, preset) => builtinGenerationPublicStatus({
-    projectId, run, handoff, preset
+  const {
+    scheduleRetry, schedulePersistenceRecovery, publicStatus,
+    reconcileLocked, reconcile, recoverFromError
+  } = createBuiltinGenerationReconciliationController({
+    readRun, writeRun, withProjectSerial, persistenceRecovery, builtinBatchService,
+    imagegenHandoffService: controlledImagegenHandoffService,
+    taskForRun, activeClassificationTask, startClassification, pauseClassificationTask,
+    tryReuseClassification, abortClassificationReuse, now, random,
+    retryBaseMs, retryMaxMs, handoffPendingMs, fail
   });
-
-  const reconcileLocked = async (projectId, initialRun = null) => {
-    let run = initialRun ?? await readRun(projectId);
-    const preset = await builtinBatchService.readPreset({ projectId });
-    let handoff = await controlledImagegenHandoffService.getStatus({ projectId });
-    if (!run) return publicStatus(projectId, null, handoff, preset);
-
-    const save = async (changes) => {
-      run = updateBuiltinGenerationRun(run, changes, now().toISOString());
-      await writeRun(projectId, run);
-      return run;
-    };
-
-    const waitForPersistenceRecovery = async ({ publicPhase = 'recovering-output' } = {}) => {
-      const active = Math.max(1, Number(handoff.counts?.active ?? 0));
-      if (run.persistenceRecovery.state === 'blocked') {
-        await save({
-          phase: 'attention-required',
-          lastError: run.persistenceRecovery.message || '未落库图片自动恢复被安全校验阻止'
-        });
-        return publicStatus(projectId, run, handoff, preset);
-      }
-      if (recoveryDue(run)) {
-        await save({
-          phase: publicPhase,
-          persistenceRecovery: {
-            ...run.persistenceRecovery,
-            state: 'pending',
-            detected: active,
-            startedAt: run.persistenceRecovery.startedAt ?? now().toISOString(),
-            message: `检测到 ${active} 张已生成但未落库的图片，正在自动恢复。`
-          }
-        });
-        schedulePersistenceRecovery(projectId);
-      } else if (run.phase !== publicPhase) {
-        await save({ phase: publicPhase });
-      }
-      return publicStatus(projectId, run, handoff, preset);
-    };
-
-    if (run.desiredState === 'paused') {
-      await abortClassificationReuse(projectId);
-      if (handoff.reasonCode === 'ACTIVE_STATE_UNOWNED') {
-        return waitForPersistenceRecovery({ publicPhase: 'pausing' });
-      }
-      const task = activeClassificationTask(projectId);
-      if (task) await pauseClassificationTask(task.taskId);
-      await pauseGenerationIfNeeded(projectId, handoff);
-      handoff = await controlledImagegenHandoffService.getStatus({ projectId });
-      await save({ phase: Number(handoff.counts?.active ?? 0) > 0 ? 'pausing' : 'paused' });
-      return publicStatus(projectId, run, handoff, preset);
-    }
-
-    if (run.desiredState === 'cancelled') {
-      await abortClassificationReuse(projectId);
-      return reconcileBuiltinGenerationCancellation({
-        projectId,
-        initialRun: run,
-        initialHandoff: handoff,
-        preset,
-        activeClassificationTask,
-        pauseClassificationTask,
-        now,
-        pauseGenerationIfNeeded,
-        imagegenHandoffService: controlledImagegenHandoffService,
-        save,
-        publicStatus,
-        builtinBatchService,
-        markAttention,
-        fail,
-        writeRun,
-        reconcileLocked
-      });
-    }
-
-    if (run.mode === 'reuse-or-build'
-      && (run.phase === 'waiting-safe-stop'
-        || (PREPARATION_REQUIRED_REASONS.has(handoff.reasonCode)
-          && Number(handoff.counts?.active ?? 0) > 0))) {
-      if (Number(handoff.counts?.active ?? 0) > 0) {
-        await pauseGenerationIfNeeded(projectId, handoff);
-        await save({ phase: 'waiting-safe-stop' });
-        return publicStatus(projectId, run, await controlledImagegenHandoffService.getStatus({ projectId }), preset);
-      }
-      if (RECOVERABLE_HANDOFF_REASONS.has(handoff.reasonCode) || handoff.reasonCode === 'USER_PAUSED') {
-        await controlledImagegenHandoffService.cancelCurrent({ projectId });
-        handoff = await controlledImagegenHandoffService.getStatus({ projectId });
-      }
-      await save({ phase: 'preparing' });
-    }
-
-    if (run.mode === 'reclassify-selected' && run.classificationInvalidatedAt === null) {
-      const activeTask = activeClassificationTask(projectId);
-      if (activeTask) {
-        await pauseClassificationTask(activeTask.taskId);
-        await save({ phase: 'waiting-safe-stop' });
-        return publicStatus(projectId, run, handoff, preset);
-      }
-      if (handoff.status === 'active' || Number(handoff.counts?.active ?? 0) > 0) {
-        await pauseGenerationIfNeeded(projectId, handoff);
-        await save({ phase: 'waiting-safe-stop' });
-        return publicStatus(projectId, run, await controlledImagegenHandoffService.getStatus({ projectId }), preset);
-      }
-      if (RECOVERABLE_HANDOFF_REASONS.has(handoff.reasonCode) || handoff.reasonCode === 'USER_PAUSED') {
-        await controlledImagegenHandoffService.cancelCurrent({ projectId });
-      }
-      await builtinBatchService.invalidateClassificationCache({ projectId });
-      await save({
-        phase: 'preparing',
-        classificationInvalidatedAt: now().toISOString(),
-        classificationTaskId: null,
-        nextRetryAt: null,
-        lastError: ''
-      });
-      handoff = await controlledImagegenHandoffService.getStatus({ projectId });
-    }
-
-    if (run.mode === 'reuse-or-build'
-      && !run.classificationTaskId
-      && due(run)) {
-      const reused = await tryReuseClassification(projectId, {
-        jobKey: run.runId,
-        startIfMissing: PREPARATION_REQUIRED_REASONS.has(handoff.reasonCode)
-      });
-      if (reused.pending) {
-        await save({ phase: 'preparing', nextRetryAt: null, lastError: '' });
-        return publicStatus(projectId, run, handoff, preset);
-      }
-      if (reused.reused) handoff = await controlledImagegenHandoffService.getStatus({ projectId });
-    }
-
-    const trackedTask = taskForRun(projectId, run);
-    const preparedByCurrentRun = run.classificationTaskId
-      ? trackedTask?.status === 'succeeded'
-      : run.mode !== 'reclassify-selected';
-    if (preparedByCurrentRun && handoff.status === 'completed') {
-      await save({ phase: 'completed', nextRetryAt: null, lastError: '' });
-      return publicStatus(projectId, run, handoff, preset);
-    }
-    if (preparedByCurrentRun && handoff.status === 'active') {
-      await save({ phase: 'generating', recoveryAttempt: 0, nextRetryAt: null, lastError: '' });
-      return publicStatus(projectId, run, handoff, preset);
-    }
-    if (preparedByCurrentRun && handoff.reasonCode === 'USER_PAUSED') {
-      if (Number(handoff.counts?.active ?? 0) > 0) {
-        await save({ phase: 'recovering' });
-        return publicStatus(projectId, run, handoff, preset);
-      }
-      await controlledImagegenHandoffService.resumeCurrent({ projectId });
-      handoff = await controlledImagegenHandoffService.getStatus({ projectId });
-    }
-    if (preparedByCurrentRun && handoff.reasonCode === 'ACTIVE_STATE_UNOWNED') {
-      return waitForPersistenceRecovery();
-    }
-    if (preparedByCurrentRun && handoff.reasonCode === 'HANDOFF_PENDING') {
-      const startedAt = run.dispatchStartedAt ? Date.parse(run.dispatchStartedAt) : now().getTime();
-      if (now().getTime() - startedAt >= handoffPendingMs) {
-        await controlledImagegenHandoffService.cancelCurrent({ projectId });
-        run = await scheduleRetry(projectId, run, new Error('Codex 会话未在接管窗口内领取任务'));
-      } else {
-        await save({ phase: 'dispatching' });
-      }
-      return publicStatus(projectId, run, await controlledImagegenHandoffService.getStatus({ projectId }), preset);
-    }
-    if (preparedByCurrentRun && handoff.status === 'ready') {
-      if (run.phase === 'recovering' && !due(run)) {
-        return publicStatus(projectId, run, handoff, preset);
-      }
-      await save({ phase: 'queue-ready', recoveryAttempt: 0, nextRetryAt: null, lastError: '' });
-      return publicStatus(projectId, run, handoff, preset);
-    }
-
-    const task = trackedTask;
-    if (task && isActiveTask(task)) {
-      await save({ phase: 'classifying' });
-      return publicStatus(projectId, run, handoff, preset);
-    }
-    if (task?.status === 'succeeded') {
-      if (PREPARATION_REQUIRED_REASONS.has(handoff.reasonCode)) {
-        if (!due(run)) return publicStatus(projectId, run, handoff, preset);
-        run = await scheduleRetry(
-          projectId,
-          run,
-          new Error(handoff.message || '分类结果正在完成最终队列落账')
-        );
-        return publicStatus(projectId, run, handoff, preset);
-      }
-      if (ATTENTION_HANDOFF_REASONS.has(handoff.reasonCode)) {
-        return publicStatus(projectId, await markAttention(
-          projectId,
-          run,
-          new Error(handoff.message || '分类任务已结束，但最终队列未就绪')
-        ), handoff, preset);
-      }
-    } else if (task && ['failed', 'paused'].includes(task.status)) {
-      await save({ classificationTaskId: null });
-      run = await scheduleRetry(projectId, run, new Error('提示词分支任务中断，将从检查点自动恢复'));
-      return publicStatus(projectId, run, handoff, preset);
-    } else if (run.classificationTaskId && !task) {
-      await save({ classificationTaskId: null });
-    }
-
-    if (!due(run)) return publicStatus(projectId, run, handoff, preset);
-    if (!preset || preset.confirmedAt !== run.presetConfirmedAt) {
-      return publicStatus(projectId, await markAttention(
-        projectId,
-        run,
-        new Error('批次配置已变化，请保存当前配置后重新开始任务')
-      ), handoff, preset);
-    }
-    let started;
-    try {
-      started = await startClassification(projectId, {
-        runId: run.runId,
-        expectedPresetConfirmedAt: run.presetConfirmedAt,
-        runCreatedAt: run.createdAt
-      });
-    } catch (error) {
-      if (run.mode !== 'reclassify-selected' || !projectTaskIsBusy(error)) throw error;
-      await save({ phase: 'waiting-safe-stop', nextRetryAt: null, lastError: '' });
-      return publicStatus(projectId, run, handoff, preset);
-    }
-    await save({
-      phase: 'classifying',
-      classificationTaskId: started.taskId,
-      nextRetryAt: null,
-      lastError: ''
-    });
-    return publicStatus(projectId, run, handoff, preset);
-  };
-
-  const reconcile = (projectId) => withProjectSerial(projectId, async () => {
-    const run = await readRun(projectId);
-    try {
-      return await reconcileLocked(projectId, run);
-    } catch (error) {
-      if (!run) throw error;
-      return recoverFromError(projectId, run, error);
-    }
-  });
-
-  const recoverFromError = async (projectId, run, error) => {
-    const code = String(error?.code ?? '');
-    const next = PERMANENT_ERROR_CODES.has(code)
-      ? await markAttention(projectId, run, error)
-      : await scheduleRetry(projectId, run, error);
-    const [handoff, preset] = await Promise.all([
-      controlledImagegenHandoffService.getStatus({ projectId }).catch(() => null),
-      builtinBatchService.readPreset({ projectId }).catch(() => null)
-    ]);
-    return publicStatus(projectId, next, handoff, preset);
-  };
 
   const start = ({ projectId, mode, expectedPresetConfirmedAt }) => withProjectSerial(projectId, async () => {
     if (!['reuse-or-build', 'reclassify-selected'].includes(mode)) {

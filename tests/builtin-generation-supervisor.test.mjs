@@ -484,6 +484,38 @@ test('managed dispatch resolves project lease rollback outcomes after registrati
   }
 });
 
+test('production reconciliation never reaches raw legacy handoff mutations', async (t) => {
+  const f = await fixture({ productionCoordinatorEnabled: true });
+  t.after(() => rm(f.root, { recursive: true, force: true }));
+  let status = await f.supervisor.start({
+    projectId: 'project-a',
+    mode: 'reuse-or-build',
+    expectedPresetConfirmedAt: f.preset.confirmedAt
+  });
+  assert.equal(status.phase, 'classifying');
+  f.tasks[0].status = 'succeeded';
+  f.setHandoff(handoff('active', 'BUILTIN_ACTIVE', {
+    activeBackend: 'builtin',
+    counts: counts({ pending: 1, active: 1 })
+  }));
+  status = await f.supervisor.getStatus({ projectId: 'project-a' });
+  assert.equal(status.phase, 'generating');
+
+  await assert.rejects(
+    f.supervisor.pause({ projectId: 'project-a' }),
+    (error) => error?.code === 'LEGACY_IMAGEGEN_CONTROL_DISABLED'
+  );
+  assert.deepEqual(
+    f.stats(),
+    {
+      invalidations: 0, pauses: 0, cancels: 0, discards: 0, resumes: 0,
+      recoveries: 0, classificationReuses: 0, executionReleases: 0,
+      sealedRebuilds: 0, frozenRebuilds: 0, activatedRebuilds: 0,
+      lastSealedRunId: null
+    }
+  );
+});
+
 test('an in-flight reuse-or-build classification cannot inherit an old queue terminal state', async (t) => {
   const f = await fixture();
   t.after(() => rm(f.root, { recursive: true, force: true }));
