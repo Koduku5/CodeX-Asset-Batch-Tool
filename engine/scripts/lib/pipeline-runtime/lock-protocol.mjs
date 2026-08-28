@@ -420,14 +420,17 @@ export const releasePipelineLock = async (lockPath, expected, options) => {
 // after its transient owner can be proven stale.
 export const releasePipelineLockIfPresent = async (lockPath, expected, options) => {
   const lockDirectory = path.dirname(lockPath);
-  const directoryExists = await fs.stat(lockDirectory).then(
-    (entry) => entry.isDirectory(),
+  const directory = await fs.stat(lockDirectory).then(
+    (entry) => entry,
     (error) => {
-      if (error?.code === "ENOENT") return false;
+      if (error?.code === "ENOENT") return null;
       throw error;
     },
   );
-  if (!directoryExists) return false;
+  if (directory === null) return false;
+  if (!directory.isDirectory()) {
+    throw new Error("流水线锁目录不是普通目录，禁止将损坏状态视为已释放");
+  }
   return withLockMutation(lockPath, async () => {
     if (!await readPipelineLock(lockPath)) return false;
     await releasePipelineLockUncoordinated(lockPath, expected, options);

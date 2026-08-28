@@ -9,6 +9,7 @@ import {
   classifyProjectExecutionLease,
   createProjectExecutionId,
   normalizeProjectExecutionLease,
+  projectExecutionLockPath,
   readProjectExecutionLease,
   releaseProjectExecutionLease,
   renewProjectExecutionLease
@@ -187,4 +188,18 @@ test('optional execution release never recreates a deleted cache directory', asy
     if (error?.code === 'ENOENT') return false;
     throw error;
   }), false);
+});
+
+test('optional execution release fails closed for a non-directory lock parent', async (context) => {
+  const cacheDir = await makeCache(context);
+  const executionId = `execution-${'f'.repeat(32)}`;
+  const lockDirectory = path.dirname(projectExecutionLockPath(cacheDir));
+  await rm(lockDirectory, { recursive: true, force: true });
+  await mkdir(path.dirname(lockDirectory), { recursive: true });
+  await writeFile(lockDirectory, 'corrupt lock directory', 'utf8');
+  await assert.rejects(
+    releaseProjectExecutionLease(cacheDir, { executionId, owner: 'builtin-imagegen' }),
+    /锁目录不是普通目录/u
+  );
+  assert.equal((await lstat(lockDirectory)).isFile(), true);
 });
