@@ -184,10 +184,14 @@ const threadReadResponse = ({
 const createClientHarness = ({
   onStartTurn = async () => {},
   startTurnError = null,
-  readThreadResponse = null
+  readThreadResponse = null,
+  setThreadNameError = null,
+  unsubscribeError = null,
+  subscribeErrorAt = null
 } = {}) => {
   const events = [];
   const subscriptions = new Set();
+  let subscribeCalls = 0;
   const client = {
     async listThreads() { return { data: [], nextCursor: null }; },
     async startThread(params) {
@@ -196,17 +200,24 @@ const createClientHarness = ({
     },
     async setThreadName(threadId, name) {
       events.push(['thread/name', threadId, name]);
+      if (setThreadNameError) throw setThreadNameError;
     },
     async archiveThread(threadId) {
       events.push(['thread/archive', threadId]);
     },
+    async unarchiveThread(threadId) {
+      events.push(['thread/unarchive', threadId]);
+    },
     subscribeNotifications(filter, listener) {
+      subscribeCalls += 1;
       events.push(['subscribe', filter]);
+      if (subscribeCalls === subscribeErrorAt) throw new Error('subscription rejected');
       const subscription = { filter, listener };
       subscriptions.add(subscription);
       let active = true;
       return () => {
         if (!active) return false;
+        if (unsubscribeError) throw unsubscribeError;
         active = false;
         subscriptions.delete(subscription);
         events.push(['unsubscribe', filter.threadId]);
@@ -335,6 +346,42 @@ const baseOptions = ({ client, receiptStore, pinAdapter, events = [], overrides 
   ...overrides
 });
 
+test('ImageGen distinguishes deterministic observer setup failure from protection cleanup recovery', async (t) => {
+  await t.test('observer setup fails before turn and closes deterministically', async () => {
+    const harness = createClientHarness({ subscribeErrorAt: 2 });
+    const error = await captureRejection(runImagegenAppServerAttempt(baseOptions({
+      client: harness.client,
+      receiptStore: createFakeReceipt(),
+      events: harness.events
+    })));
+    assert.equal(error.code, 'CODEX_BEFORE_TURN_START_FAILED');
+    assert.equal(error.deterministicPreDispatch, true);
+    assert.equal(error.protectedRecovery, false);
+    assert.equal(harness.events.some(([kind]) => kind === 'turn/start'), false);
+    assert.equal(harness.events.some(([kind]) => kind === 'thread/archive'), true);
+    assert.equal(harness.subscriptions.size, 0);
+  });
+
+  await t.test('protection stop failure retains exact protected recovery ownership', async () => {
+    const harness = createClientHarness({
+      setThreadNameError: new Error('name rejected'),
+      unsubscribeError: new Error('unsubscribe rejected')
+    });
+    const error = await captureRejection(runImagegenAppServerAttempt(baseOptions({
+      client: harness.client,
+      receiptStore: createFakeReceipt(),
+      events: harness.events
+    })));
+    assert.equal(error.code, 'CODEX_MANAGED_THREAD_NAME_FAILED');
+    assert.equal(error.deterministicPreDispatch, false);
+    assert.equal(error.protectedRecovery, true);
+    assert.equal(error.threadId, 'thread-a');
+    assert.equal(typeof error.disposeManagedThreadProtection, 'function');
+    assert.equal(harness.events.some(([kind]) => kind === 'thread/archive'), false);
+    assert.equal(harness.subscriptions.size, 1);
+  });
+});
+
 test('buffers ultra-fast official events, binds exact identities in order, and records the PNG receipt', async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'imagegen-app-server-attempt-'));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -442,7 +489,11 @@ test('buffers ultra-fast official events, binds exact identities in order, and r
     'receipt/record-image'
   ]);
   assert.equal(harness.events.filter(([kind]) => kind === 'thread/read').length, 0);
-  assert.equal(harness.subscriptions.size, 0);
+  assert.equal(
+    harness.subscriptions.size,
+    1,
+    'business observers are disposed while archive protection remains active until finalization'
+  );
 
   await assert.rejects(
     result.finalize({
@@ -459,6 +510,7 @@ test('buffers ultra-fast official events, binds exact identities in order, and r
     capacityReleased: true
   });
   assert.equal(finalized.cleanupComplete, true);
+  assert.equal(harness.subscriptions.size, 0);
   assert.deepEqual(combinedEvents, []);
   assert.equal(harness.events.filter(([kind]) => kind === 'thread/archive').length, 1);
   assert.equal(await result.finalize({
@@ -769,6 +821,13 @@ test('only an exact cross-verified official usage-limit terminal is trusted', as
       assert.equal(Object.isFrozen(trusted.officialFailure), true);
       assert.equal(receiptEvents.some(([kind]) => kind === 'receipt/record-image'), false);
       await error.disposeTurnObservers();
+      assert.equal(harness.subscriptions.size, 1);
+      const finalized = await error.finalize({
+        terminalName: TERMINAL_NAME,
+        businessCommitted: true,
+        capacityReleased: true
+      });
+      assert.equal(finalized.cleanupComplete, true);
       assert.equal(harness.subscriptions.size, 0);
     });
   }

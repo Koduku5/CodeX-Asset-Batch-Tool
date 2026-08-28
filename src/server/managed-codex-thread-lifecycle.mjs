@@ -32,6 +32,14 @@ const controlSafeString = (value, label, maxLength) => {
   return value;
 };
 
+const controlSafeName = (value, label) => {
+  if (typeof value !== 'string' || value.length === 0
+    || Array.from(value).length > MAX_NAME_LENGTH || CONTROL_CHARACTERS.test(value)) {
+    throw new TypeError(`${label} must be a non-empty control-safe string`);
+  }
+  return value;
+};
+
 const requiredId = (value, label = 'threadId') => (
   controlSafeString(value, label, MAX_IDENTIFIER_LENGTH)
 );
@@ -68,6 +76,7 @@ export class ManagedCodexTurnStartError extends ManagedCodexThreadLifecycleError
     turnId = null,
     attemptIdentity,
     disposeTurnObservers,
+    disposeManagedThreadProtection,
     outcomeUnknown = cause?.outcomeUnknown === true,
     protectionPersisted = null,
     pinMayBeSet = false,
@@ -118,9 +127,12 @@ export class ManagedCodexTurnStartError extends ManagedCodexThreadLifecycleError
       named: true,
       pinned: pinMayBeSet,
       invocationRegistered: true,
-      observerDisposerOwnedByCaller: true
+      observerDisposerOwnedByCaller: true,
+      threadProtectionActive: true,
+      threadProtectionDisposerOwnedByCaller: true
     });
     this.disposeTurnObservers = disposeTurnObservers;
+    this.disposeManagedThreadProtection = disposeManagedThreadProtection;
   }
 }
 
@@ -218,6 +230,124 @@ const wrapObserverDisposer = (dispose) => {
       if (!disposed) disposeFlight = null;
     }
   };
+};
+
+const notificationThreadId = (notification, route) => {
+  const params = isRecord(notification?.params) ? notification.params : {};
+  const candidates = [
+    route?.threadId,
+    params.threadId,
+    params.thread?.id,
+    params.turn?.threadId,
+    params.item?.threadId
+  ].filter((candidate) => typeof candidate === 'string' && candidate.length > 0);
+  if (candidates.length === 0 || candidates.some((candidate) => candidate !== candidates[0])) {
+    return null;
+  }
+  return candidates[0];
+};
+
+const createManagedThreadProtection = ({
+  client,
+  pinAdapter,
+  threadId,
+  activeName
+}) => {
+  let accepting = true;
+  let restoreFlight = null;
+  let restoreStage = null;
+  let restorePending = false;
+  let lastRestoreError = null;
+  let stopFlight = null;
+  const pinWarnings = [];
+
+  const scheduleRestore = () => {
+    if (!accepting) return null;
+    if (restoreFlight !== null) {
+      // RPC completion is not proof that the server-side unarchive has not
+      // already taken effect. Every accepted archive during a flight therefore
+      // queues one serial, idempotent restoration pass.
+      restorePending = true;
+      return restoreFlight;
+    }
+    let flight;
+    flight = (async () => {
+      do {
+        restorePending = false;
+        try {
+          restoreStage = 'unarchive_thread';
+          await client.unarchiveThread(threadId);
+          restoreStage = 'restore_thread_name';
+          await client.setThreadName(threadId, activeName);
+          if (pinAdapter.supported === true) {
+            restoreStage = 'restore_thread_pin';
+            try {
+              await pinAdapter.setPinned(threadId, true);
+            } catch (error) {
+              pinWarnings.push(safeErrorSummary('restore_thread_pin', error));
+            }
+          }
+          lastRestoreError = null;
+        } catch (error) {
+          lastRestoreError = safeErrorSummary(restoreStage, error);
+        }
+      // stopAndDrain rejects new notifications via accepting=false, but must
+      // still exhaust every restoration request accepted before that point.
+      } while (restorePending);
+      return lastRestoreError === null;
+    })().finally(() => {
+      restoreStage = null;
+      if (restoreFlight === flight) restoreFlight = null;
+    });
+    restoreFlight = flight;
+    return flight;
+  };
+
+  const unsubscribe = client.subscribeNotifications(
+    Object.freeze({ method: 'thread/archived', threadId }),
+    (notification, route) => {
+      if (!accepting || notification?.method !== 'thread/archived'
+        || notificationThreadId(notification, route) !== threadId) {
+        return;
+      }
+      // The notification router must not serialize later archive events behind
+      // this RPC sequence. The guard owns and drains the exact single flight.
+      void scheduleRestore();
+    }
+  );
+  if (typeof unsubscribe !== 'function') {
+    throw new TypeError('thread archive protection must return an unsubscribe function');
+  }
+
+  const stopAndDrain = () => {
+    if (stopFlight !== null) return stopFlight;
+    accepting = false;
+    stopFlight = (async () => {
+      const cleanupErrors = [];
+      try {
+        unsubscribe();
+      } catch (error) {
+        cleanupErrors.push(safeErrorSummary('unsubscribe_thread_protection', error));
+      }
+      const activeRestore = restoreFlight;
+      if (activeRestore !== null) await activeRestore;
+      if (lastRestoreError !== null) cleanupErrors.push(lastRestoreError);
+      if (cleanupErrors.length > 0) {
+        throw new ManagedCodexThreadLifecycleError(
+          'CODEX_MANAGED_THREAD_PROTECTION_CLEANUP_FAILED',
+          '托管线程的人为归档保护未能完成安全收尾',
+          { details: { threadId, cleanupErrors } }
+        );
+      }
+      return true;
+    })();
+    return stopFlight;
+  };
+
+  return Object.freeze({
+    stopAndDrain,
+    readPinWarnings: () => Object.freeze([...pinWarnings])
+  });
 };
 
 const threadIdFromStartResponse = (response) => {
@@ -346,6 +476,7 @@ const preparationFailure = async ({
   pinAdapter,
   threadId,
   pinMayBeSet,
+  disposeManagedThreadProtection = null,
   failureStage
 }) => {
   const cleanupErrors = [];
@@ -361,13 +492,37 @@ const preparationFailure = async ({
       cleanupErrors.push(safeErrorSummary('record_preparation_failure', error));
     }
   }
-  cleanupErrors.push(...await cleanupEmptyThread({
-    client, pinAdapter, threadId, pinMayBeSet
-  }));
-  return new ManagedCodexThreadLifecycleError(code, message, {
+  let protectionStopped = true;
+  if (disposeManagedThreadProtection !== null) {
+    try {
+      await disposeManagedThreadProtection();
+    } catch (error) {
+      protectionStopped = false;
+      cleanupErrors.push(safeErrorSummary('stop_thread_protection', error));
+    }
+  }
+  if (protectionStopped) {
+    cleanupErrors.push(...await cleanupEmptyThread({
+      client, pinAdapter, threadId, pinMayBeSet
+    }));
+  }
+  const failure = new ManagedCodexThreadLifecycleError(code, message, {
     cause,
     details: { threadId, cleanupErrors }
   });
+  if (!protectionStopped) {
+    failure.protectedRecovery = true;
+    failure.threadId = threadId;
+    failure.disposeManagedThreadProtection = disposeManagedThreadProtection;
+    failure.cleanupOwnership = Object.freeze({
+      threadId,
+      turnId: null,
+      turnKnownStarted: false,
+      threadProtectionCleanupIncomplete: true,
+      threadProtectionDisposerOwnedByCaller: true
+    });
+  }
+  return failure;
 };
 
 const validateClient = (client) => requireInterface(client, [
@@ -375,7 +530,9 @@ const validateClient = (client) => requireInterface(client, [
   'setThreadName',
   'startTurn',
   'archiveThread',
-  'listThreads'
+  'unarchiveThread',
+  'listThreads',
+  'subscribeNotifications'
 ], 'Codex App Server client');
 
 const validateAttemptLedger = (attemptLedger) => requireInterface(attemptLedger, [
@@ -410,6 +567,41 @@ export const createManagedCodexThreadLifecycle = ({
   }
   if (typeof now !== 'function') throw new TypeError('now must be a function');
   const withThreadStartFlight = fixedThreadStartCoordinator.withFlight;
+  const activeThreadProtections = new Map();
+
+  const installManagedThreadProtection = ({ threadId, activeName, fixedPinAdapter }) => {
+    if (activeThreadProtections.has(threadId)) {
+      throw new ManagedCodexThreadLifecycleError(
+        'CODEX_MANAGED_THREAD_PROTECTION_DUPLICATE',
+        '同一托管线程不能登记两个活动归档保护器',
+        { details: { threadId } }
+      );
+    }
+    const protection = createManagedThreadProtection({
+      client: fixedClient,
+      pinAdapter: fixedPinAdapter,
+      threadId,
+      activeName
+    });
+    const entry = { protection, dispose: null };
+    let disposed = false;
+    let disposeFlight = null;
+    entry.dispose = async () => {
+      if (disposed) return false;
+      if (disposeFlight !== null) return disposeFlight;
+      disposeFlight = (async () => {
+        await protection.stopAndDrain();
+        disposed = true;
+        if (activeThreadProtections.get(threadId) === entry) {
+          activeThreadProtections.delete(threadId);
+        }
+        return true;
+      })();
+      return disposeFlight;
+    };
+    activeThreadProtections.set(threadId, entry);
+    return entry;
+  };
 
   const readNow = () => {
     const value = now();
@@ -621,11 +813,32 @@ export const createManagedCodexThreadLifecycle = ({
     const fixedPinAdapter = requirePinAdapter(pinAdapter);
     const fixedAttemptIdentity = cloneValue(attemptIdentity, 'attempt identity');
     if (!isRecord(fixedAttemptIdentity)) throw new TypeError('attempt identity must be an object');
-    const fixedActiveName = controlSafeString(activeName, 'activeName', MAX_NAME_LENGTH);
+    const fixedActiveName = controlSafeName(activeName, 'activeName');
     const fixedInput = prependManagedCodexWarning(input);
     const fixedTurnOptions = normalizeTurnOptions(turnOptions);
 
     const { threadId, reconciled } = await startManagedThread(fixedAttemptIdentity);
+    let threadProtection;
+    try {
+      threadProtection = installManagedThreadProtection({
+        threadId,
+        activeName: fixedActiveName,
+        fixedPinAdapter
+      });
+    } catch (cause) {
+      throw await preparationFailure({
+        code: 'CODEX_MANAGED_THREAD_PROTECTION_FAILED',
+        message: '托管线程未能建立精确的人为归档保护，已阻止派发',
+        cause,
+        client: fixedClient,
+        attemptLedger: fixedLedger,
+        pinAdapter: fixedPinAdapter,
+        threadId,
+        pinMayBeSet: false,
+        failureStage: 'protect_thread'
+      });
+    }
+    const disposeManagedThreadProtection = threadProtection.dispose;
 
     try {
       await fixedClient.setThreadName(threadId, fixedActiveName);
@@ -639,6 +852,7 @@ export const createManagedCodexThreadLifecycle = ({
         pinAdapter: fixedPinAdapter,
         threadId,
         pinMayBeSet: false,
+        disposeManagedThreadProtection,
         failureStage: 'set_thread_name'
       });
     }
@@ -670,6 +884,7 @@ export const createManagedCodexThreadLifecycle = ({
         pinAdapter: fixedPinAdapter,
         threadId,
         pinMayBeSet,
+        disposeManagedThreadProtection,
         failureStage: 'record_invocation_registered'
       });
     }
@@ -690,6 +905,7 @@ export const createManagedCodexThreadLifecycle = ({
         pinAdapter: fixedPinAdapter,
         threadId,
         pinMayBeSet,
+        disposeManagedThreadProtection,
         failureStage: 'before_turn_start'
       });
     }
@@ -720,23 +936,33 @@ export const createManagedCodexThreadLifecycle = ({
         } catch (error) {
           cleanupErrors.push(safeErrorSummary('record_turn_start_failure', error));
         }
-        cleanupErrors.push(...await cleanupEmptyThread({
-          client: fixedClient,
-          pinAdapter: fixedPinAdapter,
-          threadId,
-          pinMayBeSet
-        }));
+        let threadProtectionStopped = true;
+        try {
+          await disposeManagedThreadProtection();
+        } catch (error) {
+          threadProtectionStopped = false;
+          cleanupErrors.push(safeErrorSummary('stop_thread_protection', error));
+        }
+        if (threadProtectionStopped) {
+          cleanupErrors.push(...await cleanupEmptyThread({
+            client: fixedClient,
+            pinAdapter: fixedPinAdapter,
+            threadId,
+            pinMayBeSet
+          }));
+        }
         try {
           await disposeTurnObservers();
         } catch (error) {
           cleanupErrors.push(safeErrorSummary('dispose_turn_observers', error));
         }
-        throw new ManagedCodexTurnStartError(cause, {
+        const managedError = new ManagedCodexTurnStartError(cause, {
           code: 'CODEX_MANAGED_TURN_START_REJECTED',
           message: 'Codex 已明确拒绝 turn/start，托管空线程已进入安全清理',
           threadId,
           attemptIdentity: fixedAttemptIdentity,
           disposeTurnObservers,
+          disposeManagedThreadProtection,
           outcomeUnknown: false,
           protectionPersisted: failurePersisted,
           pinMayBeSet,
@@ -747,13 +973,18 @@ export const createManagedCodexThreadLifecycle = ({
             turnKnownStarted: false,
             named: true,
             pinned: cleanupErrors.some(({ stage }) => stage === 'unpin_empty_thread'),
-            archived: !cleanupErrors.some(({ stage }) => stage === 'archive_empty_thread'),
+            archived: threadProtectionStopped
+              && !cleanupErrors.some(({ stage }) => stage === 'archive_empty_thread'),
             invocationRegistered: true,
+            threadProtectionActive: !threadProtectionStopped,
+            threadProtectionDisposerOwnedByCaller: !threadProtectionStopped,
             observerDisposerOwnedByCaller: cleanupErrors.some(
               ({ stage }) => stage === 'dispose_turn_observers'
             )
           }
         });
+        if (!threadProtectionStopped) managedError.protectedRecovery = true;
+        throw managedError;
       }
       let protectionPersisted = false;
       let protectionError = null;
@@ -782,6 +1013,7 @@ export const createManagedCodexThreadLifecycle = ({
         threadId,
         attemptIdentity: fixedAttemptIdentity,
         disposeTurnObservers,
+        disposeManagedThreadProtection,
         outcomeUnknown: true,
         protectionPersisted,
         pinMayBeSet,
@@ -816,6 +1048,7 @@ export const createManagedCodexThreadLifecycle = ({
         threadId,
         attemptIdentity: fixedAttemptIdentity,
         disposeTurnObservers,
+        disposeManagedThreadProtection,
         outcomeUnknown: true,
         protectionPersisted,
         pinMayBeSet,
@@ -857,6 +1090,7 @@ export const createManagedCodexThreadLifecycle = ({
         turnId,
         attemptIdentity: fixedAttemptIdentity,
         disposeTurnObservers,
+        disposeManagedThreadProtection,
         outcomeUnknown: false,
         protectionPersisted,
         pinMayBeSet,
@@ -871,6 +1105,7 @@ export const createManagedCodexThreadLifecycle = ({
       turn,
       reconciled,
       disposeTurnObservers,
+      disposeManagedThreadProtection,
       pinWarning
     });
   };
@@ -883,7 +1118,7 @@ export const createManagedCodexThreadLifecycle = ({
   } = {}) => {
     const fixedPinAdapter = requirePinAdapter(pinAdapter);
     const fixedThreadId = requiredId(threadId);
-    const fixedTerminalName = controlSafeString(terminalName, 'terminalName', MAX_NAME_LENGTH);
+    const fixedTerminalName = controlSafeName(terminalName, 'terminalName');
     if (businessCommitted !== true || capacityReleased !== true) {
       throw new ManagedCodexThreadLifecycleError(
         'CODEX_THREAD_TERMINAL_PROOF_REQUIRED',
@@ -893,8 +1128,17 @@ export const createManagedCodexThreadLifecycle = ({
     }
 
     const cleanupErrors = [];
+    const protectionEntry = activeThreadProtections.get(fixedThreadId) ?? null;
     const pinWarnings = [];
     let archived = false;
+    if (protectionEntry !== null) {
+      try {
+        await protectionEntry.dispose();
+      } catch (error) {
+        cleanupErrors.push(safeErrorSummary('thread_protection', error));
+      }
+      pinWarnings.push(...protectionEntry.protection.readPinWarnings());
+    }
     for (const [stage, operation] of [
       ...(fixedPinAdapter.supported === true
         ? [['unpin', () => fixedPinAdapter.setPinned(fixedThreadId, false)]]
@@ -902,6 +1146,7 @@ export const createManagedCodexThreadLifecycle = ({
       ['terminal_rename', () => fixedClient.setThreadName(fixedThreadId, fixedTerminalName)],
       ['archive', () => fixedClient.archiveThread(fixedThreadId)]
     ]) {
+      if (cleanupErrors.length > 0) break;
       try {
         await operation();
         if (stage === 'archive') archived = true;

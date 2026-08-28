@@ -101,6 +101,7 @@ export const requireClient = (client) => {
     'setThreadName',
     'startTurn',
     'archiveThread',
+    'unarchiveThread',
     'listThreads',
     'subscribeNotifications',
     'readThread'

@@ -191,12 +191,16 @@ test('desktop server composition constructs the real three-lane production coord
   const managedCodexWorkspace = {
     workspaceRoot: join(root, 'managed-workspace'),
     prepare: async () => {},
+    captureSourceFingerprint: async () => ({ sha256: 'a'.repeat(64) }),
     prepareClaimStaging: async () => {},
     copyInput: async () => {}
   };
   const codexAppServerManager = {
     getStatus: async () => ({ state: 'ready' }),
     startLogin: async () => ({ started: false }),
+    withClientAdmission: async () => {
+      throw new Error('not called during composition');
+    },
     withAccountScopedClientAdmission: async () => {
       throw new Error('not called during composition');
     }

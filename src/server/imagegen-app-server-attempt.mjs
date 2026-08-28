@@ -29,8 +29,10 @@ import {
 export const MAX_IMAGEGEN_APP_SERVER_NOTIFICATION_BUFFER = 256;
 
 const DETERMINISTIC_PRE_DISPATCH_CODES = new Set([
+  'CODEX_MANAGED_THREAD_PROTECTION_FAILED',
   'CODEX_MANAGED_THREAD_NAME_FAILED',
   'CODEX_INVOCATION_REGISTRATION_FAILED',
+  'CODEX_BEFORE_TURN_START_FAILED',
   'CODEX_THREAD_LIST_FAILED',
   'CODEX_MANAGED_THREAD_LIFECYCLE_POISONED'
 ]);
@@ -273,9 +275,10 @@ export const runImagegenAppServerAttempt = async (options = {}) => {
     if (finalize === null && threadId !== null) {
       finalize = createFinalize({ lifecycle, threadId });
     }
-    const deterministicPreDispatch = rawError?.deterministicPreDispatch === true
-      || DETERMINISTIC_PRE_DISPATCH_CODES.has(rawError?.code)
-      || (rawError?.method === 'turn/start' && rawError?.outcomeUnknown === false);
+    const deterministicPreDispatch = rawError?.protectedRecovery !== true
+      && (rawError?.deterministicPreDispatch === true
+        || DETERMINISTIC_PRE_DISPATCH_CODES.has(rawError?.code)
+        || (rawError?.method === 'turn/start' && rawError?.outcomeUnknown === false));
     const error = annotateError(rawError, {
       deterministicPreDispatch,
       protectedRecovery: deterministicPreDispatch
@@ -286,6 +289,13 @@ export const runImagegenAppServerAttempt = async (options = {}) => {
       turnId,
       itemId: rawError?.itemId ?? null,
       pinWarning: invocation?.pinWarning ?? null,
+      ...((invocation?.disposeManagedThreadProtection
+        ?? rawError?.disposeManagedThreadProtection)
+        ? {
+            disposeManagedThreadProtection: invocation?.disposeManagedThreadProtection
+              ?? rawError.disposeManagedThreadProtection
+          }
+        : {}),
       ...(invocation?.disposeTurnObservers
         ? { disposeTurnObservers: invocation.disposeTurnObservers }
         : {}),

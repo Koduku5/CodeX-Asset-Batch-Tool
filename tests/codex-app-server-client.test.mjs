@@ -106,6 +106,7 @@ test('fixed App Server client wrappers negotiate stable capabilities and expose 
   await client.archiveThread('thread-1');
   await client.unarchiveThread('thread-1');
   await client.setThreadName('thread-1', '【请勿操作】项目 [f99d]｜普通出图｜PRP-006｜运行中');
+  await client.setThreadName('thread-1', `【请勿操作】${'😀'.repeat(80)}｜运行中`);
   await client.updateThreadMetadata('thread-1', {
     gitInfo: { sha: 'abc123', branch: null, originUrl: 'https://example.test/repo' }
   });
@@ -119,7 +120,7 @@ test('fixed App Server client wrappers negotiate stable capabilities and expose 
   });
   await client.startTurn({ threadId: 'thread-1', input: [{ type: 'text', text: 'draw' }] });
   await client.interruptTurn('thread-1', 'turn-1');
-  assert.deepEqual(fixture.calls.slice(-9), [
+  assert.deepEqual(fixture.calls.slice(-10), [
     ['request', 'thread/start', { cwd: 'D:\\project' }],
     ['request', 'thread/read', { threadId: 'thread-1', includeTurns: true }],
     ['request', 'thread/archive', { threadId: 'thread-1' }],
@@ -127,6 +128,10 @@ test('fixed App Server client wrappers negotiate stable capabilities and expose 
     ['request', 'thread/name/set', {
       threadId: 'thread-1',
       name: '【请勿操作】项目 [f99d]｜普通出图｜PRP-006｜运行中'
+    }],
+    ['request', 'thread/name/set', {
+      threadId: 'thread-1',
+      name: `【请勿操作】${'😀'.repeat(80)}｜运行中`
     }],
     ['request', 'thread/metadata/update', {
       threadId: 'thread-1',

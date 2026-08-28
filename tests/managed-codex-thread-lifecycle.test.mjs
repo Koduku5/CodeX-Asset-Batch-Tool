@@ -13,6 +13,8 @@ const ACTIVE_NAME = '【请勿操作】项目A [f99d]｜普通出图｜PRP-006�
 
 const createLifecycleHarness = (overrides = {}) => {
   const calls = [];
+  const protectionEvents = [];
+  const subscriptions = new Set();
   const client = {
     startThread: async (params) => {
       calls.push(['thread/start', params]);
@@ -27,6 +29,21 @@ const createLifecycleHarness = (overrides = {}) => {
     },
     archiveThread: async (threadId) => {
       calls.push(['thread/archive', threadId]);
+    },
+    unarchiveThread: async (threadId) => {
+      protectionEvents.push(['thread/unarchive', threadId]);
+    },
+    subscribeNotifications: (filter, listener) => {
+      const subscription = { filter, listener, active: true };
+      subscriptions.add(subscription);
+      protectionEvents.push(['subscribe', filter]);
+      return () => {
+        if (!subscription.active) return false;
+        subscription.active = false;
+        subscriptions.delete(subscription);
+        protectionEvents.push(['unsubscribe', filter]);
+        return true;
+      };
     },
     listThreads: async () => ({ data: [], nextCursor: null }),
     generateImage: async () => { throw new Error('must never be called by lifecycle cleanup'); },
@@ -84,7 +101,16 @@ const createLifecycleHarness = (overrides = {}) => {
       : {}),
     ...(overrides.now ? { now: overrides.now } : {})
   });
-  return { lifecycle, client, attemptLedger, pinAdapter, threadStartCoordinator, calls };
+  return {
+    lifecycle,
+    client,
+    attemptLedger,
+    pinAdapter,
+    threadStartCoordinator,
+    calls,
+    protectionEvents,
+    subscriptions
+  };
 };
 
 test('managed invocation records thread identity, names, pins, registers, then starts one warned turn', async () => {
@@ -98,6 +124,10 @@ test('managed invocation records thread identity, names, pins, registers, then s
 
   assert.equal(result.threadId, 'thread-1');
   assert.equal(result.reconciled, false);
+  assert.deepEqual([...harness.subscriptions].map(({ filter }) => filter), [{
+    method: 'thread/archived',
+    threadId: 'thread-1'
+  }]);
   assert.deepEqual(harness.calls.map((call) => call[0]), [
     'thread/start',
     'ledger/thread',
@@ -132,6 +162,177 @@ test('managed invocation records thread identity, names, pins, registers, then s
   assert.equal(harness.calls.at(-1)[0], 'disposeTurnObservers');
 });
 
+test('managed names use the same Unicode code-point limit as the production title builder', async () => {
+  const activeName = `【请勿操作】${'😀'.repeat(80)}｜运行中`;
+  const terminalName = `【已完成】${'😀'.repeat(80)}`;
+  assert.equal(Array.from(activeName).length <= 120, true);
+  assert.equal(activeName.length > 120, true, 'fixture must exceed 120 UTF-16 units');
+  const harness = createLifecycleHarness();
+  const invocation = await harness.lifecycle.startInvocation({
+    attemptIdentity: { claimId: 'claim-unicode-title' },
+    activeName,
+    input: [{ type: 'text', text: 'draw' }]
+  });
+  const finalized = await harness.lifecycle.finalizeInvocation({
+    threadId: invocation.threadId,
+    terminalName,
+    businessCommitted: true,
+    capacityReleased: true
+  });
+  assert.equal(finalized.cleanupComplete, true);
+});
+
+test('exact archive protection restores once and drains before intentional terminal archive', async () => {
+  let releaseUnarchive;
+  const unarchiveGate = new Promise((resolve) => { releaseUnarchive = resolve; });
+  let unarchiveCalls = 0;
+  let harness;
+  harness = createLifecycleHarness({
+    client: {
+      unarchiveThread: async (threadId) => {
+        unarchiveCalls += 1;
+        harness.protectionEvents.push(['thread/unarchive', threadId]);
+        await unarchiveGate;
+      }
+    }
+  });
+  const invocation = await harness.lifecycle.startInvocation({
+    attemptIdentity: { claimId: 'claim-archive-race' },
+    activeName: ACTIVE_NAME,
+    input: [{ type: 'text', text: 'draw' }]
+  });
+  const subscription = [...harness.subscriptions][0];
+  const archived = {
+    method: 'thread/archived',
+    params: { thread: { id: invocation.threadId } }
+  };
+  subscription.listener(archived, { method: 'thread/archived', threadId: invocation.threadId });
+  subscription.listener(archived, { method: 'thread/archived', threadId: invocation.threadId });
+  await Promise.resolve();
+  assert.equal(unarchiveCalls, 1, 'duplicate notifications must not start concurrent restores');
+
+  const terminalName = '【已完成】项目A [f99d]｜普通出图｜PRP-006';
+  const finalizing = harness.lifecycle.finalizeInvocation({
+    threadId: invocation.threadId,
+    terminalName,
+    businessCommitted: true,
+    capacityReleased: true
+  });
+  await Promise.resolve();
+  assert.equal(
+    harness.calls.some(([kind, , name]) => kind === 'thread/name/set' && name === terminalName),
+    false,
+    'terminal mutation must wait for the active restoration flight'
+  );
+  assert.equal(harness.calls.some(([kind]) => kind === 'thread/archive'), false);
+
+  releaseUnarchive();
+  const finalized = await finalizing;
+  assert.equal(finalized.cleanupComplete, true);
+  assert.deepEqual(
+    harness.calls.filter(([kind]) => kind === 'thread/name/set').map(([, , name]) => name),
+    [ACTIVE_NAME, ACTIVE_NAME, ACTIVE_NAME, terminalName]
+  );
+  assert.equal(harness.subscriptions.size, 0, 'guard must unsubscribe before terminal archive');
+  assert.equal(harness.calls.filter(([kind]) => kind === 'thread/archive').length, 1);
+
+  subscription.listener(archived, { method: 'thread/archived', threadId: invocation.threadId });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(unarchiveCalls, 2, 'a stale listener must not undo the intentional archive');
+});
+
+test('a second archive after unarchive is replayed without running concurrent restorations', async () => {
+  let releaseFirstRestoreName;
+  let markFirstRestoreName;
+  const firstRestoreNameGate = new Promise((resolve) => { releaseFirstRestoreName = resolve; });
+  const firstRestoreNameStarted = new Promise((resolve) => { markFirstRestoreName = resolve; });
+  let unarchiveCalls = 0;
+  let nameCalls = 0;
+  let harness;
+  harness = createLifecycleHarness({
+    client: {
+      unarchiveThread: async (threadId) => {
+        unarchiveCalls += 1;
+        harness.protectionEvents.push(['thread/unarchive', threadId]);
+      },
+      setThreadName: async (threadId, name) => {
+        nameCalls += 1;
+        harness.calls.push(['thread/name/set', threadId, name]);
+        if (nameCalls === 2) {
+          markFirstRestoreName();
+          await firstRestoreNameGate;
+        }
+      }
+    }
+  });
+  const invocation = await harness.lifecycle.startInvocation({
+    attemptIdentity: { claimId: 'claim-rearchive' },
+    activeName: ACTIVE_NAME,
+    input: [{ type: 'text', text: 'draw' }]
+  });
+  const subscription = [...harness.subscriptions][0];
+  const archived = {
+    method: 'thread/archived',
+    params: { threadId: invocation.threadId }
+  };
+  const route = { method: 'thread/archived', threadId: invocation.threadId };
+  subscription.listener(archived, route);
+  await firstRestoreNameStarted;
+  subscription.listener(archived, route);
+  const finalizing = harness.lifecycle.finalizeInvocation({
+    threadId: invocation.threadId,
+    terminalName: '【已完成】项目A [f99d]｜普通出图｜PRP-006',
+    businessCommitted: true,
+    capacityReleased: true
+  });
+  await Promise.resolve();
+  assert.equal(harness.calls.some(([kind]) => kind === 'thread/archive'), false);
+  releaseFirstRestoreName();
+  const finalized = await finalizing;
+
+  assert.equal(unarchiveCalls, 2, 'the post-unarchive event must schedule one serial replay');
+  assert.equal(nameCalls, 4, 'both accepted restorations must drain before terminal rename');
+  assert.equal(finalized.cleanupComplete, true);
+});
+
+test('archive restoration failure is protected cleanup and cannot be bypassed by finalization', async () => {
+  let harness;
+  harness = createLifecycleHarness({
+    client: {
+      unarchiveThread: async (threadId) => {
+        harness.protectionEvents.push(['thread/unarchive', threadId]);
+        throw new Error('unarchive failed');
+      }
+    }
+  });
+  const invocation = await harness.lifecycle.startInvocation({
+    attemptIdentity: { claimId: 'claim-archive-failure' },
+    activeName: ACTIVE_NAME,
+    input: [{ type: 'text', text: 'draw' }]
+  });
+  const subscription = [...harness.subscriptions][0];
+  subscription.listener({
+    method: 'thread/archived',
+    params: { threadId: invocation.threadId }
+  }, { method: 'thread/archived', threadId: invocation.threadId });
+  await new Promise((resolve) => setImmediate(resolve));
+
+  const finalized = await harness.lifecycle.finalizeInvocation({
+    threadId: invocation.threadId,
+    terminalName: '【已完成】项目A [f99d]｜普通出图｜PRP-006',
+    businessCommitted: true,
+    capacityReleased: true
+  });
+  assert.equal(finalized.cleanupComplete, false);
+  assert.deepEqual(finalized.cleanupErrors.map(({ stage }) => stage), ['thread_protection']);
+  assert.equal(harness.calls.filter(([kind]) => kind === 'thread/name/set').length, 1);
+  assert.equal(harness.calls.some(([kind]) => kind === 'thread/archive'), false);
+  assert.equal(
+    harness.calls.some(([kind]) => kind === 'ledger/cleanup_failed'),
+    true
+  );
+});
+
 test('name remains mandatory while pinning is best-effort', async (t) => {
   await t.test('name failure', async () => {
     const harness = createLifecycleHarness({
@@ -159,6 +360,51 @@ test('name remains mandatory while pinning is best-effort', async (t) => {
       failureStage: 'set_thread_name',
       failureCode: 'CODEX_MANAGED_THREAD_NAME_FAILED'
     });
+    assert.equal(harness.subscriptions.size, 0);
+  });
+
+  await t.test('archive protection setup failure', async () => {
+    const harness = createLifecycleHarness({
+      client: {
+        subscribeNotifications: () => { throw new Error('subscription rejected'); }
+      }
+    });
+    await assert.rejects(
+      harness.lifecycle.startInvocation({
+        attemptIdentity: { claimId: 'claim-protection' },
+        activeName: ACTIVE_NAME,
+        input: [{ type: 'text', text: 'draw' }]
+      }),
+      ({ code }) => code === 'CODEX_MANAGED_THREAD_PROTECTION_FAILED'
+    );
+    assert.deepEqual(harness.calls.map((call) => call[0]), [
+      'thread/start', 'ledger/thread', 'ledger/preparation_failed', 'thread/archive'
+    ]);
+  });
+
+  await t.test('protection cleanup failure transfers exact recovery ownership', async () => {
+    const harness = createLifecycleHarness({
+      client: {
+        setThreadName: async () => { throw new Error('name rejected'); },
+        subscribeNotifications: () => () => { throw new Error('unsubscribe rejected'); }
+      }
+    });
+    let caught;
+    try {
+      await harness.lifecycle.startInvocation({
+        attemptIdentity: { claimId: 'claim-protection-cleanup' },
+        activeName: ACTIVE_NAME,
+        input: [{ type: 'text', text: 'draw' }]
+      });
+    } catch (error) {
+      caught = error;
+    }
+    assert.equal(caught.code, 'CODEX_MANAGED_THREAD_NAME_FAILED');
+    assert.equal(caught.protectedRecovery, true);
+    assert.equal(caught.threadId, 'thread-1');
+    assert.equal(typeof caught.disposeManagedThreadProtection, 'function');
+    assert.equal(caught.cleanupOwnership.threadProtectionCleanupIncomplete, true);
+    assert.equal(harness.calls.some(([kind]) => kind === 'thread/archive'), false);
   });
 
   await t.test('pin failure', async () => {
@@ -320,6 +566,10 @@ test('turn/start failure preserves observer and managed-thread cleanup ownership
   assert.equal(caught.outcomeUnknown, true);
   assert.equal(caught.requestId, 41);
   assert.equal(caught.cleanupOwnership.observerDisposerOwnedByCaller, true);
+  assert.equal(caught.cleanupOwnership.threadProtectionActive, true);
+  assert.equal(caught.cleanupOwnership.threadProtectionDisposerOwnedByCaller, true);
+  assert.equal(typeof caught.disposeManagedThreadProtection, 'function');
+  assert.notEqual(caught.disposeManagedThreadProtection, caught.disposeTurnObservers);
   assert.deepEqual(caught.attemptIdentity, {
     projectId: 'project-a', claimId: 'claim-turn-unknown'
   });
@@ -341,6 +591,10 @@ test('turn/start failure preserves observer and managed-thread cleanup ownership
   assert.equal(await caught.disposeTurnObservers(), false);
   assert.equal(observerActive, false);
   assert.equal(disposed, 1);
+  assert.equal(harness.subscriptions.size, 1);
+  assert.equal(await caught.disposeManagedThreadProtection(), true);
+  assert.equal(await caught.disposeManagedThreadProtection(), false);
+  assert.equal(harness.subscriptions.size, 0);
 });
 
 test('proven turn/start rejection records failure then unpins and archives the empty thread', async () => {
@@ -376,6 +630,7 @@ test('proven turn/start rejection records failure then unpins and archives the e
     'ledger/turn_start_failure', 'pin', 'thread/archive',
     'disposeTurnObservers'
   ]);
+  assert.equal(harness.subscriptions.size, 0);
 });
 
 test('invalid turn response is protected as uncertain and never archived', async () => {

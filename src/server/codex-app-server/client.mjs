@@ -64,6 +64,14 @@ const boundedString = (value, label, maxLength, { allowEmpty = false } = {}) => 
   return value;
 };
 
+const boundedCodePointString = (value, label, maxLength) => {
+  if (typeof value !== 'string' || value.length === 0
+    || Array.from(value).length > maxLength || CONTROL_CHARACTERS.test(value)) {
+    throw new TypeError(`${label} must be a control-safe string of at most ${maxLength} characters`);
+  }
+  return value;
+};
+
 const assertJsonValue = (value, label, seen = new Set(), depth = 0) => {
   if (depth > 64) throw new TypeError(`${label} exceeds the JSON nesting limit`);
   if (value === null || typeof value === 'string' || typeof value === 'boolean') return value;
@@ -316,7 +324,7 @@ export const createCodexAppServerClient = ({ connection, clientInfo } = {}) => {
   });
   const setThreadName = (threadId, name) => call('thread/name/set', {
     threadId: requiredId(threadId, 'threadId'),
-    name: boundedString(name, 'thread name', MAX_THREAD_NAME_LENGTH)
+    name: boundedCodePointString(name, 'thread name', MAX_THREAD_NAME_LENGTH)
   });
   const updateThreadMetadata = (threadId, metadata) => call('thread/metadata/update', {
     threadId: requiredId(threadId, 'threadId'),

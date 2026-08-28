@@ -854,7 +854,7 @@ const validateAttemptInputs = ({
 }) => {
   if (!isRecord(client) || ![
     'startThread', 'setThreadName', 'startTurn', 'interruptTurn', 'archiveThread',
-    'listThreads', 'subscribeNotifications'
+    'unarchiveThread', 'listThreads', 'subscribeNotifications'
   ].every((method) => typeof client[method] === 'function')) {
     throw new TypeError('client must be one initialized Codex App Server client');
   }
@@ -915,6 +915,7 @@ const annotateAttemptError = (error, values) => {
 };
 
 const DETERMINISTIC_PRE_DISPATCH_CODES = new Set([
+  'CODEX_MANAGED_THREAD_PROTECTION_FAILED',
   'CODEX_MANAGED_THREAD_NAME_FAILED',
   'CODEX_INVOCATION_REGISTRATION_FAILED',
   'CODEX_BEFORE_TURN_START_FAILED',
@@ -924,8 +925,9 @@ const DETERMINISTIC_PRE_DISPATCH_CODES = new Set([
 ]);
 
 const isDeterministicPreDispatchFailure = (error) => (
-  DETERMINISTIC_PRE_DISPATCH_CODES.has(error?.code)
-  || (error?.method === 'thread/start' && error?.outcomeUnknown === false)
+  error?.protectedRecovery !== true
+  && (DETERMINISTIC_PRE_DISPATCH_CODES.has(error?.code)
+    || (error?.method === 'thread/start' && error?.outcomeUnknown === false))
 );
 
 export const runPromptBranchAppServerAttempt = async (options) => {
@@ -1032,6 +1034,7 @@ export const runPromptBranchAppServerAttempt = async (options) => {
         attemptIdentity: safeClone(attemptIdentity, 'attemptIdentity'),
         threadId: invocation.threadId,
         turnId: invocation.turnId,
+        disposeManagedThreadProtection: invocation.disposeManagedThreadProtection,
         disposeTurnObservers: invocation.disposeTurnObservers
       });
     }
@@ -1045,6 +1048,7 @@ export const runPromptBranchAppServerAttempt = async (options) => {
         attemptIdentity: safeClone(attemptIdentity, 'attemptIdentity'),
         threadId: invocation.threadId,
         turnId: invocation.turnId,
+        disposeManagedThreadProtection: invocation.disposeManagedThreadProtection,
         disposeTurnObservers: invocation.disposeTurnObservers
       });
     }
@@ -1089,6 +1093,9 @@ export const runPromptBranchAppServerAttempt = async (options) => {
       settlementError.attemptIdentity = safeClone(attemptIdentity, 'attemptIdentity');
       settlementError.threadId = invocation.threadId;
       settlementError.turnId = invocation.turnId;
+      settlementError.disposeManagedThreadProtection =
+        invocation.disposeManagedThreadProtection;
+      settlementError.disposeTurnObservers = invocation.disposeTurnObservers;
       throw settlementError;
     }
     throw annotateAttemptError(error, {

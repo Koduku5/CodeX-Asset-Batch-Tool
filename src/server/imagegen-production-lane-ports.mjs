@@ -154,6 +154,9 @@ export const createGenerationImagegenLanePort = (options = {}) => {
         return Object.freeze({
           ...execution,
           lane: 'generation',
+          projectName: project.metadata?.displayName
+            ?? execution.projectName
+            ?? action.projectId,
           projectStateRoot,
           // Account capacity is authoritative; project configuration remains a
           // per-execution preference but may never create more than four slots.

@@ -182,11 +182,15 @@ test('all three production lanes share one scheduler and every next claim re-ent
   let activeAttempts = 0;
   let maximumActiveAttempts = 0;
   const capacityAtAttemptStart = [];
+  const activeThreadNames = [];
+  const terminalThreadNames = [];
   const runAppServerAttempt = async ({
     claimIdentity,
+    activeName,
     onTurnBound,
     onImageStarted
   }) => {
+    activeThreadNames.push(activeName);
     activeAttempts += 1;
     maximumActiveAttempts = Math.max(maximumActiveAttempts, activeAttempts);
     const schedulerSnapshot = await schedulerUnderTest.inspect();
@@ -220,9 +224,10 @@ test('all three production lanes share one scheduler and every next claim re-ent
         savedPath,
         pngSha256: PNG_SHA
       },
-      finalize: async ({ businessCommitted, capacityReleased }) => {
+      finalize: async ({ businessCommitted, capacityReleased, terminalName }) => {
         assert.equal(businessCommitted, true);
         assert.equal(capacityReleased, true);
+        terminalThreadNames.push(terminalName);
         events.push(`thread/finalize:${claimIdentity.claimId}`);
         return {
           cleanupComplete: true,
@@ -293,6 +298,15 @@ test('all three production lanes share one scheduler and every next claim re-ent
   assert.equal(fenceLog.every(({ claimId, nonce }) => claimId !== nonce), true);
   assert.equal(new Set(fenceLog.map(({ claimId }) => claimId)).size, projects.length * 3 * 2);
   assert.equal(fenceLog.every(({ runtimeGeneration }) => runtimeGeneration === RUNTIME), true);
+  assert.equal(activeThreadNames.length, settled.length);
+  assert.equal(
+    activeThreadNames.every((name) => name.startsWith('【请勿操作】') && name.endsWith('｜运行中')),
+    true
+  );
+  assert.equal(
+    terminalThreadNames.every((name) => name.startsWith('【已完成】')),
+    true
+  );
   assert.equal(fenceLog.every(({ slot }) => slot === 1), true);
   assert.equal(coordinator.inspect().executions, 0);
   assert.deepEqual(coordinator.inspect().accounts, [ACCOUNT]);

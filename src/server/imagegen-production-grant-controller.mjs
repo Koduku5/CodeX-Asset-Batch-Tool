@@ -7,6 +7,7 @@ import {
   requirePinAdapter,
   safeError
 } from './imagegen-production-coordinator-contracts.mjs';
+import { buildManagedThreadTitle } from './managed-codex-workspace/thread-display.mjs';
 
 export const createImagegenProductionGrantController = ({
   manager,
@@ -26,6 +27,14 @@ export const createImagegenProductionGrantController = ({
 }) => {
   const grantFlights = new Map();
   let orphanedGrant = null;
+
+  const threadTitle = (record, state) => buildManagedThreadTitle({
+    projectName: record.execution.projectName ?? record.execution.projectId,
+    projectId: record.execution.projectId,
+    lane: record.fence.lane,
+    assetLabel: record.claim.queueItemKey,
+    state
+  });
 
   const advanceJournalTo = async (record, states, summary) => {
     for (const state of states) {
@@ -185,7 +194,7 @@ export const createImagegenProductionGrantController = ({
       cleanupErrors.push(safeError(cleanupError));
     });
     const finalized = await error.finalize({
-      terminalName: `未生成｜${record.execution.projectId}｜${record.claim.queueItemKey}`,
+      terminalName: threadTitle(record, 'cancelled'),
       businessCommitted: true,
       capacityReleased: true
     }).catch((cleanupError) => {
@@ -258,7 +267,7 @@ export const createImagegenProductionGrantController = ({
           managedCodexThreadStartCoordinator,
           claimIdentity: record.authorities.identity,
           receiptStore: record.authorities.receipt,
-          activeName: `请勿操作｜${record.execution.projectId}｜${record.fence.lane}｜${record.claim.queueItemKey}`,
+          activeName: threadTitle(record, 'running'),
           input: record.staged.input,
           onTurnBound: async ({ threadId, turnId }) => {
             const outcome = await scheduler.bindTurnIdentity({
@@ -330,7 +339,7 @@ export const createImagegenProductionGrantController = ({
         });
         routeGrants(released.grants, scheduler, currentAccount);
         const finalized = await attempt.finalize({
-          terminalName: `已完成｜${record.execution.projectId}｜${record.claim.queueItemKey}`,
+          terminalName: threadTitle(record, 'completed'),
           businessCommitted: true,
           capacityReleased: true
         }).catch((error) => Object.freeze({
@@ -384,7 +393,8 @@ export const createImagegenProductionGrantController = ({
           client,
           pinAdapter
         })) return;
-        if (boundIdentity.threadId === null
+        if (error?.protectedRecovery !== true
+          && boundIdentity.threadId === null
           && (error?.deterministicPreDispatch === true
             || error?.deterministicPreAdmission === true
             || error?.outcomeUnknown === false)) {

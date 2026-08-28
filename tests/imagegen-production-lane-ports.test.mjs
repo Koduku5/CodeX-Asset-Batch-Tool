@@ -158,6 +158,7 @@ test('generation lane port consumes only the sidecar action channel and forwards
   assert.equal(actions[0].actionKey, 'project-a:run-a');
   const execution = await port.beginExecution(actions[0]);
   assert.equal(execution.workerCount, 4);
+  assert.equal(execution.projectName, 'A');
   assert.equal(execution.projectStateRoot, path.join(root, 'state-generation'));
   const claimsBeforeMismatch = calls.filter(([kind]) => kind === 'claim').length;
   await assert.rejects(

@@ -149,6 +149,9 @@ const createClient = (scripts, events, { interruptError = null, interruptResult 
     async archiveThread(threadId) {
       events.push(['thread/archive', threadId]);
     },
+    async unarchiveThread(threadId) {
+      events.push(['thread/unarchive', threadId]);
+    },
     subscribeNotifications(filter, listener) {
       events.push(['subscribe', filter]);
       const subscription = { filter, listener };
