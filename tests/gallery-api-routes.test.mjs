@@ -249,7 +249,20 @@ test('gallery import, binding, deletion and project trash routes preserve their 
 
 test('gallery API dispatches list, on-demand prompt detail, current selection, and revision creation', async () => {
   const calls = [];
+  const mutationAdmissions = [];
+  let mutationAdmissionActive = false;
   const services = {
+    projectExecutionCoordinator: {
+      withGalleryMutationAdmission: async (projectId, operation) => {
+        mutationAdmissions.push(projectId);
+        mutationAdmissionActive = true;
+        try {
+          return await operation();
+        } finally {
+          mutationAdmissionActive = false;
+        }
+      }
+    },
     galleryService: {
       list: async (input) => {
         calls.push(['list', input]);
@@ -276,6 +289,7 @@ test('gallery API dispatches list, on-demand prompt detail, current selection, a
         };
       },
       setCurrent: async (input) => {
+        assert.equal(mutationAdmissionActive, true);
         calls.push(['current', input]);
         return {
           version: 1,
@@ -347,6 +361,7 @@ test('gallery API dispatches list, on-demand prompt detail, current selection, a
   );
   assert.equal(current.result.status, 200);
   assert.equal(jsonBody(current).data.currentImageId, IMAGE_ID);
+  assert.deepEqual(mutationAdmissions, [PROJECT_ID]);
 
   const revisions = createResponse();
   await handler(

@@ -963,6 +963,89 @@ test('revision receipts create pending child versions and current selection rema
   }), 'INVALID_GALLERY_SELECTION');
 });
 
+test('current selection blocks an active ordinary claim before current or output mutation', async (t) => {
+  const fixture = await makeProject();
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const before = await fixture.service.list({ projectId: 'project-a', types: ['characters'] });
+  const original = before.assets[0].currentImageId;
+  const revisedId = imageId('current-selection-active-ordinary-claim');
+
+  // Use the canonical output as the selected receipt's mirror so a successful
+  // switch would replace it with PNG_B. The final precondition rebuild records
+  // the deliberately restored PNG_A and the active queue in one fresh index.
+  await writeFile(join(fixture.root, ...fixture.characterPath.split('/')), PNG_B);
+  await fixture.service.registerReceipt({
+    projectId: 'project-a',
+    receipt: {
+      version: 1,
+      imageId: revisedId,
+      assetKey: 'characters:CHAR-001-EP1',
+      assetId: 'CHAR-001-EP1',
+      assetName: '赵婉',
+      assetType: 'characters',
+      parentImageId: original,
+      backend: 'builtin',
+      status: 'pending_review',
+      outputPath: fixture.characterPath,
+      usedPrompt: 'active ordinary claim guard prompt',
+      promptSource: 'exact',
+      revisionInstruction: '切换主图前检查普通出图占用',
+      inputFingerprint: 'active-claim-current-selection',
+      file: { sha256: sha256(PNG_B), size: PNG_B.length, width: 1, height: 1 },
+      createdAt: '2026-08-09T04:00:00.000Z'
+    }
+  });
+  await Promise.all([
+    writeFile(join(fixture.root, ...fixture.characterPath.split('/')), PNG_A),
+    writeJson(join(fixture.root, 'cache', '出图进度.json'), {
+      version: 3,
+      items: {
+        '角色:CHAR-001-EP1': {
+          status: 'generating',
+          backend: 'builtin',
+          outputPath: fixture.characterPath,
+          inputFingerprint: 'character-input',
+          updatedAt: '2026-08-09T03:59:00.000Z'
+        },
+        '场景:SCENE-002-EP2': {
+          status: 'completed',
+          backend: 'api',
+          outputPath: fixture.scenePath,
+          inputFingerprint: 'scene-input',
+          updatedAt: '2026-08-01T02:00:00.000Z'
+        }
+      }
+    })
+  ]);
+  await fixture.service.reconcile({ projectId: 'project-a' });
+  const currentPath = join(fixture.root, '.ka', 'state', 'gallery', 'current.json');
+  const currentBefore = await readFile(currentPath, 'utf8');
+  const outputBefore = await readFile(join(fixture.root, ...fixture.characterPath.split('/')));
+
+  await expectCode(
+    fixture.service.setCurrent({ projectId: 'project-a', imageId: revisedId }),
+    'GALLERY_IMAGE_IN_USE'
+  );
+
+  assert.equal(await readFile(currentPath, 'utf8'), currentBefore);
+  assert.deepEqual(
+    await readFile(join(fixture.root, ...fixture.characterPath.split('/'))),
+    outputBefore
+  );
+  const afterBlocked = await fixture.service.list({
+    projectId: 'project-a', types: ['characters']
+  });
+  assert.equal(afterBlocked.assets[0].currentImageId, original);
+
+  const scene = (await fixture.service.list({ projectId: 'project-a', types: ['scenes'] }))
+    .assets[0];
+  const unrelated = await fixture.service.setCurrent({
+    projectId: 'project-a', imageId: scene.currentImageId
+  });
+  assert.equal(unrelated.assetId, 'SCENE-002-EP2');
+  assert.equal(unrelated.currentImageId, scene.currentImageId);
+});
+
 test('current selection succeeds after durable commit when derived index refresh fails', async (t) => {
   let failAfterCurrentImageId = null;
   const fixture = await makeProject({

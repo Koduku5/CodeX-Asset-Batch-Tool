@@ -516,10 +516,10 @@ export const createGalleryApiRouteHandler = (context) => {
       try {
         sendJson(response, 200, {
           ok: true,
-          data: await services.galleryService.setCurrent({
+          data: await withGalleryMutation(() => services.galleryService.setCurrent({
             projectId,
             imageId: currentMatch[1]
-          })
+          }))
         });
       } catch (error) {
         throw serviceHttpError(error);

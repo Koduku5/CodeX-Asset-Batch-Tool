@@ -377,6 +377,12 @@ export function createGalleryService({
         if ((receipt.outputPurpose ?? 'primary') !== 'primary') {
           fail('GALLERY_PURPOSE_NOT_CURRENT', '三视图衍生版本不能设为角色主图', { status: 409 });
         }
+        // `receipt` comes from the projected index, so its assetKey is the
+        // effective target identity for a bound external image. Keep this
+        // activity check inside the same project serializer as current/output
+        // publication; the route's gallery-mutation admission prevents an
+        // ordinary claim from opening a race between this check and the write.
+        await assertImagesNotReferencedByActiveWork(context, [receipt.imageId]);
         const nowIso = normalizeClock(clock);
         const previousCurrent = context.index.receipts.find((item) => (
           item.imageId === context.index.currentByAsset[receipt.assetKey]
