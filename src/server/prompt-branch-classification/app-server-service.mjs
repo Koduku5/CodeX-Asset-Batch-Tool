@@ -110,11 +110,18 @@ const normalizeClassificationScope = (raw, {
     || !SHA256_PATTERN.test(scope.candidateFingerprint)
     || !isRecord(reference)
     || Object.keys(reference).sort().join('\0')
-      !== ['version', 'runId', 'batchFingerprint', 'candidateFingerprint'].sort().join('\0')
+      !== [
+        'version', 'runId', 'batchConfirmedAt', 'batchFingerprint',
+        'candidateFingerprint', 'scopeStartCursor'
+      ].sort().join('\0')
     || reference.version !== 1
     || reference.runId !== runId
+    || reference.batchConfirmedAt !== scope.batchConfirmedAt
     || !SHA256_PATTERN.test(reference.batchFingerprint)
-    || reference.candidateFingerprint !== scope.candidateFingerprint) {
+    || reference.candidateFingerprint !== scope.candidateFingerprint
+    || !Number.isSafeInteger(reference.scopeStartCursor)
+    || reference.scopeStartCursor < 0
+    || reference.scopeStartCursor > scope.cursor) {
     throw new PromptBranchAppServerClassificationServiceError(
       'CODEX_CLASSIFICATION_SCOPE_INVALID',
       '分类冻结范围与候选快照引用不一致'

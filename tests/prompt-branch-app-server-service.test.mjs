@@ -37,8 +37,10 @@ const frozenScope = () => ({
   candidateSnapshotReference: {
     version: 1,
     runId: RUN_ID,
+    batchConfirmedAt: PRESET_CONFIRMED_AT,
     batchFingerprint: 'c'.repeat(64),
-    candidateFingerprint: CANDIDATE_FINGERPRINT
+    candidateFingerprint: CANDIDATE_FINGERPRINT,
+    scopeStartCursor: 0
   }
 });
 
@@ -330,6 +332,21 @@ test('project identity change while freezing classification scope fails before s
 test('scope and candidate reference mismatch is blocked before opening a transaction', async () => {
   const mismatched = frozenScope();
   mismatched.candidateSnapshotReference.candidateFingerprint = 'd'.repeat(64);
+  const { service, calls } = makeHarness({ resolveScope: async () => mismatched });
+
+  await assert.rejects(
+    service.run(serviceRunInput()),
+    (error) => error instanceof PromptBranchAppServerClassificationServiceError
+      && error.code === 'CODEX_CLASSIFICATION_SCOPE_INVALID'
+  );
+  assert.deepEqual(calls.map(([name]) => name), [
+    'available', 'resolve', 'materialize', 'resolve', 'scope'
+  ]);
+});
+
+test('candidate reference cursor outside the frozen scope is blocked before opening a transaction', async () => {
+  const mismatched = frozenScope();
+  mismatched.candidateSnapshotReference.scopeStartCursor = 2;
   const { service, calls } = makeHarness({ resolveScope: async () => mismatched });
 
   await assert.rejects(

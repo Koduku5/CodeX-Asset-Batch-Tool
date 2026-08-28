@@ -314,8 +314,10 @@ test('classification preparation freezes one run snapshot and derives an exact f
   assert.deepEqual(prepared.candidateSnapshotReference, {
     version: 1,
     runId,
+    batchConfirmedAt: preset.confirmedAt,
     batchFingerprint: frozenInput.batchFingerprint,
-    candidateFingerprint
+    candidateFingerprint,
+    scopeStartCursor: 0
   });
   assert.equal(Object.isFrozen(prepared.classificationScope), true);
   assert.equal(Object.isFrozen(prepared.candidateSnapshotReference), true);

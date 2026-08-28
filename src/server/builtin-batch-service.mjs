@@ -846,8 +846,10 @@ export function createBuiltinBatchService({
       candidateSnapshotReference: Object.freeze({
         version: 1,
         runId: frozen.runId,
+        batchConfirmedAt: frozen.batchConfirmedAt,
         batchFingerprint: frozen.batchFingerprint,
-        candidateFingerprint: frozen.candidateFingerprint
+        candidateFingerprint: frozen.candidateFingerprint,
+        scopeStartCursor: 0
       })
     });
   });
