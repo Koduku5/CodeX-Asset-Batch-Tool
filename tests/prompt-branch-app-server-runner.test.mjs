@@ -645,6 +645,87 @@ test('turn snapshot loading states, completed started-items, and known item meth
     assert.equal(harness.events.filter(([kind]) => kind === 'turn/interrupt').length, 0);
   });
 
+  await t.test('live userMessage item lifecycle is fenced as input evidence, not output', async () => {
+    const page = pageFor(1);
+    const harness = createHarness({
+      pages: [page],
+      scripts: [async ({ params, emit, turnId }) => {
+        const inputItem = {
+          type: 'userMessage',
+          id: 'input-live-lifecycle',
+          clientId: null,
+          content: params.input
+        };
+        const outputItem = finalAgentItem('output-live-lifecycle', pageResult(page));
+        await emit({
+          method: 'turn/started',
+          params: {
+            threadId: params.threadId,
+            turn: turnShape(turnId, [], 'inProgress', { itemsView: 'notLoaded' })
+          }
+        });
+        await emit({
+          method: 'item/started',
+          params: { threadId: params.threadId, turnId, item: inputItem, startedAtMs: 1 }
+        });
+        await emit({
+          method: 'item/completed',
+          params: { threadId: params.threadId, turnId, item: inputItem, completedAtMs: 1 }
+        });
+        await emit({
+          method: 'item/started',
+          params: { threadId: params.threadId, turnId, item: outputItem, startedAtMs: 2 }
+        });
+        await emit({
+          method: 'item/completed',
+          params: { threadId: params.threadId, turnId, item: outputItem, completedAtMs: 3 }
+        });
+        await emit({
+          method: 'turn/completed',
+          params: {
+            threadId: params.threadId,
+            turn: turnShape(turnId, [inputItem, outputItem])
+          }
+        });
+      }]
+    });
+
+    const result = await harness.runner.run({ session: harness.session, project: PROJECT });
+    assert.equal(result.pageResults.length, 1);
+    assert.equal(result.completedUnits[0].outputItemId, 'output-live-lifecycle');
+    assert.equal(harness.events.filter(([kind]) => kind === 'turn/interrupt').length, 0);
+  });
+
+  await t.test('userMessage item lifecycle content must match the exact managed request', async () => {
+    const harness = createHarness({
+      scripts: [async ({ params, emit, turnId }) => {
+        const inputItem = {
+          type: 'userMessage',
+          id: 'input-live-lifecycle-mismatch',
+          clientId: null,
+          content: [{ type: 'text', text: 'different input', text_elements: [] }]
+        };
+        await emit({
+          method: 'turn/started',
+          params: {
+            threadId: params.threadId,
+            turn: turnShape(turnId, [], 'inProgress', { itemsView: 'notLoaded' })
+          }
+        });
+        await emit({
+          method: 'item/started',
+          params: { threadId: params.threadId, turnId, item: inputItem, startedAtMs: 1 }
+        });
+      }]
+    });
+
+    await assert.rejects(
+      harness.runner.run({ session: harness.session, project: PROJECT }),
+      ({ code }) => code === 'CODEX_CLASSIFICATION_INPUT_EVIDENCE_MISMATCH'
+    );
+    assert.equal(harness.events.filter(([kind]) => kind === 'turn/interrupt').length, 1);
+  });
+
   await t.test('deferred terminal input must still match the exact managed request', async () => {
     const page = pageFor(1);
     const harness = createHarness({

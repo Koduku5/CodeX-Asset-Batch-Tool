@@ -311,6 +311,8 @@ const createObserver = ({ client, expectedInput }) => {
   const startedItems = new Map();
   const completedItems = new Map();
   const turnStartInputItems = new Map();
+  const startedInputItems = new Map();
+  const completedInputItems = new Map();
   let turnStartedSeen = false;
   let turnStartedItemsLoaded = null;
   let userInputSnapshotCount = 0;
@@ -542,6 +544,40 @@ const createObserver = ({ client, expectedInput }) => {
       return;
     }
     if (event.kind === 'item/started') {
+      if (INPUT_SNAPSHOT_ITEM_TYPES.has(event.itemType)) {
+        if (startedInputItems.has(event.itemId) || completedInputItems.has(event.itemId)
+          || startedItems.has(event.itemId) || completedItems.has(event.itemId)) {
+          await identityConflict('分类 input itemId 在同一 turn 中重复开始或与输出冲突', {
+            itemId: event.itemId,
+            itemType: event.itemType
+          });
+          return;
+        }
+        const snapshot = turnStartInputItems.get(event.itemId);
+        if (snapshot) {
+          if (snapshot.type !== event.itemType
+            || !isDeepStrictEqual(snapshot.item, event.item)) {
+            await identityConflict('分类 input item/start 与已有完整输入快照不一致', {
+              itemId: event.itemId,
+              itemType: event.itemType,
+              snapshotType: snapshot.type
+            });
+            return;
+          }
+        } else {
+          try {
+            rememberTurnStartInput(event.item);
+          } catch (error) {
+            await interruptAndFail(error);
+            return;
+          }
+        }
+        startedInputItems.set(event.itemId, Object.freeze({
+          type: event.itemType,
+          item: safeClone(event.item, 'input item/start')
+        }));
+        return;
+      }
       if (startedItems.has(event.itemId) || completedItems.has(event.itemId)) {
         await identityConflict('分类 itemId 在同一 turn 中重复开始', {
           itemId: event.itemId,
@@ -579,6 +615,24 @@ const createObserver = ({ client, expectedInput }) => {
       return;
     }
     if (event.kind === 'item/completed') {
+      if (INPUT_SNAPSHOT_ITEM_TYPES.has(event.itemType)) {
+        const startedInput = startedInputItems.get(event.itemId);
+        if (!startedInput || completedInputItems.has(event.itemId)
+          || startedInput.type !== event.itemType
+          || !isDeepStrictEqual(startedInput.item, event.item)) {
+          await identityConflict('分类 input item/completed 无法绑定到唯一 exact item/start 身份', {
+            itemId: event.itemId,
+            startedType: startedInput?.type ?? null,
+            completedType: event.itemType
+          });
+          return;
+        }
+        completedInputItems.set(event.itemId, Object.freeze({
+          type: event.itemType,
+          item: safeClone(event.item, 'input item/completed')
+        }));
+        return;
+      }
       const started = startedItems.get(event.itemId);
       if (!started || completedItems.has(event.itemId)
         || started.type !== event.itemType) {
@@ -651,6 +705,17 @@ const createObserver = ({ client, expectedInput }) => {
         });
         return;
       }
+      if (startedInputItems.size !== completedInputItems.size
+        || [...startedInputItems.keys()].some((itemId) => !completedInputItems.has(itemId))) {
+        await identityConflict('分类 turn/completed 到达时仍有 input item 未完成', {
+          startedInputItemCount: startedInputItems.size,
+          completedInputItemCount: completedInputItems.size,
+          incompleteItemIds: [...startedInputItems.keys()].filter((itemId) => (
+            !completedInputItems.has(itemId)
+          ))
+        });
+        return;
+      }
       const allTurnItemIds = new Set();
       const turnItemIds = new Set();
       const inputTurnItemIds = new Set();
@@ -677,11 +742,24 @@ const createObserver = ({ client, expectedInput }) => {
         if (INPUT_SNAPSHOT_ITEM_TYPES.has(item.type)) {
           inputTurnItemIds.add(turnItemId);
           if (turnStartedItemsLoaded === false) {
-            try {
-              rememberTurnStartInput(item);
-            } catch (error) {
-              await interruptAndFail(error);
-              return;
+            const observedInput = turnStartInputItems.get(turnItemId);
+            if (observedInput) {
+              if (observedInput.type !== item.type
+                || !isDeepStrictEqual(observedInput.item, item)) {
+                await identityConflict('分类 turn/completed 的 input 快照与 exact input item 证据不一致', {
+                  itemId: turnItemId,
+                  turnItemType: item.type,
+                  observedItemType: observedInput.type
+                });
+                return;
+              }
+            } else {
+              try {
+                rememberTurnStartInput(item);
+              } catch (error) {
+                await interruptAndFail(error);
+                return;
+              }
             }
             continue;
           }
