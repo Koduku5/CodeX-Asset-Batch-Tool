@@ -412,14 +412,25 @@ export const releasePipelineLock = async (lockPath, expected, options) => {
 
 // Unlike a read-before-release shortcut, this optional release enters and
 // drains the mutation guard even when the target is already absent. Therefore
-// `false` proves both that no target lock remained and that this mutation guard
-// completed cleanly. A guard left behind by an outcome-unknown prior mutation
-// stays fail-closed while its owner is live and is recovered only after its
-// transient owner can be proven stale.
-export const releasePipelineLockIfPresent = async (lockPath, expected, options) => (
-  withLockMutation(lockPath, async () => {
+// `false` proves both that no target lock remained and that no mutation guard
+// remained: either their parent directory was already absent, or this call
+// entered and cleanly drained the guard. A release must never recreate a
+// deleted project merely to prove absence. A guard left by an outcome-unknown
+// mutation stays fail-closed while its owner is live and is recovered only
+// after its transient owner can be proven stale.
+export const releasePipelineLockIfPresent = async (lockPath, expected, options) => {
+  const lockDirectory = path.dirname(lockPath);
+  const directoryExists = await fs.stat(lockDirectory).then(
+    (entry) => entry.isDirectory(),
+    (error) => {
+      if (error?.code === "ENOENT") return false;
+      throw error;
+    },
+  );
+  if (!directoryExists) return false;
+  return withLockMutation(lockPath, async () => {
     if (!await readPipelineLock(lockPath)) return false;
     await releasePipelineLockUncoordinated(lockPath, expected, options);
     return true;
-  })
-);
+  });
+};

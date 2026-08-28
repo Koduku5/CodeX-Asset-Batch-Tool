@@ -174,3 +174,17 @@ test('worker cannot mint a project execution session without a native handoff le
   );
   assert.equal(await readProjectExecutionLease(cacheDir), null);
 });
+
+test('optional execution release never recreates a deleted cache directory', async (context) => {
+  const cacheDir = await makeCache(context);
+  const executionId = `execution-${'e'.repeat(32)}`;
+  await rm(cacheDir, { recursive: true, force: true });
+  assert.equal(await releaseProjectExecutionLease(cacheDir, {
+    executionId,
+    owner: 'builtin-imagegen'
+  }), false);
+  assert.equal(await lstat(cacheDir).then(() => true).catch((error) => {
+    if (error?.code === 'ENOENT') return false;
+    throw error;
+  }), false);
+});
