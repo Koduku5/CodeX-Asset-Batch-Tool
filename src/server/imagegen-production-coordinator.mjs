@@ -135,39 +135,40 @@ export const createImagegenProductionCoordinator = ({
     createReceipt
   });
 
+  const reconcileSchedulerRuntime = async (scheduler, account) => {
+    const snapshot = await scheduler.inspect();
+    if (snapshot.runtimeGeneration === account.runtimeGeneration) return scheduler;
+    if (snapshot.reservations.length > 0
+      || snapshot.queues.some((entry) => entry.pending.length > 0)) {
+      throw new ImagegenProductionCoordinatorError(
+        'RUNTIME_GENERATION_RECOVERY_REQUIRED',
+        '旧 App Server runtime 仍有 ImageGen claim，已阻止新 runtime 静默接管',
+        {
+          accountIdentityHash: account.accountIdentityHash,
+          expected: snapshot.runtimeGeneration,
+          observed: account.runtimeGeneration
+        }
+      );
+    }
+    await scheduler.switchRuntimeGeneration({
+      operationId: `runtime-switch:${snapshot.runtimeGeneration}:${account.runtimeGeneration}`,
+      expectedRuntimeGeneration: snapshot.runtimeGeneration,
+      nextRuntimeGeneration: account.runtimeGeneration
+    });
+    return scheduler;
+  };
+
   const schedulerFor = async (accountContext) => {
     const account = normalizeAccountContext(accountContext);
     let scheduler = schedulers.get(account.accountIdentityHash);
-    if (scheduler) {
-      const snapshot = await scheduler.inspect();
-      if (snapshot.runtimeGeneration !== account.runtimeGeneration) {
-        if (snapshot.reservations.length > 0
-          || snapshot.queues.some((entry) => entry.pending.length > 0)) {
-          throw new ImagegenProductionCoordinatorError(
-            'RUNTIME_GENERATION_RECOVERY_REQUIRED',
-            '旧 App Server runtime 仍有 ImageGen claim，已阻止新 runtime 静默接管',
-            {
-              accountIdentityHash: account.accountIdentityHash,
-              expected: snapshot.runtimeGeneration,
-              observed: account.runtimeGeneration
-            }
-          );
-        }
-        await scheduler.switchRuntimeGeneration({
-          operationId: `runtime-switch:${snapshot.runtimeGeneration}:${account.runtimeGeneration}`,
-          expectedRuntimeGeneration: snapshot.runtimeGeneration,
-          nextRuntimeGeneration: account.runtimeGeneration
-        });
-      }
-      return scheduler;
-    }
+    if (scheduler) return reconcileSchedulerRuntime(scheduler, account);
     scheduler = requireScheduler(await openScheduler({
       applicationStateRoot: stateRoot,
       accountIdentityHash: account.accountIdentityHash,
       initialRuntimeGeneration: account.runtimeGeneration
     }));
     schedulers.set(account.accountIdentityHash, scheduler);
-    return scheduler;
+    return reconcileSchedulerRuntime(scheduler, account);
   };
 
   const claimSlot = async ({

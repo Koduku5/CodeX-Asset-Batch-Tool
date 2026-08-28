@@ -815,6 +815,50 @@ test('a newly discovered CLI version remains bound to the admitted runtime inste
   await coordinator.shutdown();
 });
 
+test('an empty persisted scheduler switches to the newly admitted App Server runtime', async (context) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'ka-imagegen-production-runtime-switch-'));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const events = [];
+  const workspace = await createWorkspace(root, events);
+  const previousRuntime = 'e'.repeat(32);
+  const previousScheduler = await openImagegenGlobalScheduler({
+    applicationStateRoot: root,
+    accountIdentityHash: ACCOUNT,
+    initialRuntimeGeneration: previousRuntime
+  });
+  const lanePorts = ['generation', 'gallery-revision', 'gallery-derivation'].map((lane) => ({
+    lane,
+    listPendingExecutions: async () => [],
+    beginExecution: async () => { throw new Error('must not begin'); },
+    claimNext: async () => { throw new Error('must not claim'); },
+    settleCompleted: async () => {},
+    settleFailed: async () => {},
+    ...(lane === 'generation' ? {
+      renewExecution: async ({ execution }) => execution
+    } : {})
+  }));
+  const coordinator = createImagegenProductionCoordinator({
+    applicationStateRoot: root,
+    codexAppServerManager: createManager(events),
+    managedCodexWorkspace: workspace,
+    managedCodexThreadStartCoordinator: { kind: 'test-thread-start-coordinator' },
+    lanePorts,
+    runAppServerAttempt: async () => { throw new Error('must not run'); },
+    createPinAdapter: () => ({ supported: true, setPinned: async () => {} }),
+    resolveGeneratedImagesRoot: async () => path.join(root, 'generated-images'),
+    createJournal: () => { throw new Error('must not create journal'); },
+    createReceipt: () => { throw new Error('must not create receipt'); },
+    setTimer: () => ({ unref() {} }),
+    clearTimer: () => {}
+  });
+
+  const result = await coordinator.pollOnce();
+  assert.notEqual(result.status, 'blocked', JSON.stringify(result));
+  assert.equal((await previousScheduler.inspect()).runtimeGeneration, RUNTIME);
+  assert.deepEqual(coordinator.inspect().accounts, [ACCOUNT]);
+  await coordinator.shutdown();
+});
+
 test('a long-running generation attempt renews and later releases the latest execution lease', async (context) => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'ka-imagegen-production-lease-renew-'));
   context.after(() => rm(root, { recursive: true, force: true }));
