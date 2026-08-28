@@ -22,10 +22,15 @@ import {
 } from "../pipeline_runtime.mjs";
 import { selectNextImageJob } from "./job-selection.mjs";
 import {
-  createImageGenerationWorkerReceiptNonce,
   getImageGenerationReceiptPaths,
+  WORKER_RECEIPT_NONCE_PATTERN,
   writeImageGenerationWorkerReceipt,
 } from "./worker-receipt.mjs";
+import {
+  ClaimFenceContractError,
+  assertClaimFenceV1,
+  normalizeClaimFenceV1,
+} from "../imagegen-claim-contract.mjs";
 import {
   IMAGEGEN_PROMPT_EVIDENCE_VERSION,
   collectImagegenPromptEvidence,
@@ -40,8 +45,6 @@ import {
   ensureImageGenerationExecutionSession,
 } from "./execution-session.mjs";
 import {
-  imagegenPoolAdmission,
-  reconcileImagegenPoolState,
   recordImagegenPoolFailure,
 } from "../imagegen-pool-state.mjs";
 import { commitPooledGenerationArtifacts } from "./pooled-finalization.mjs";
@@ -58,13 +61,82 @@ import {
   withQueueTransaction,
 } from "./pool-context.mjs";
 
+const failFenceScope = (message, details = {}) => {
+  throw new ClaimFenceContractError("CLAIM_FENCE_SCOPE_MISMATCH", message, { details });
+};
+
+const globalSchedulerRequired = () => {
+  const error = new Error("普通 ImageGen claim 必须由账号级全局 scheduler 授权");
+  error.code = "GLOBAL_SCHEDULER_REQUIRED";
+  error.deterministicPreAdmission = true;
+  error.outcomeUnknown = false;
+  throw error;
+};
+
+// A claim-capable worker boundary is intentionally not representable as an
+// option bit.  Only objects issued by the factory below are accepted by these
+// closures; a structurally identical plain object cannot acquire claim
+// authority.  The capability also fixes account-owned feedback semantics for
+// completion and failure instead of trusting caller-controlled options.
+const coordinatorCapabilities = new WeakSet();
+
+const requireCoordinatorCapability = (capability) => {
+  if (!capability || !coordinatorCapabilities.has(capability)) {
+    globalSchedulerRequired();
+  }
+};
+
+const normalizeRequiredClaimFence = (options, expectedLane = "generation") => {
+  const fence = normalizeClaimFenceV1(options?.claimFence);
+  if (fence.lane !== expectedLane) {
+    failFenceScope("Claim fence lane 与 pooled-worker lane 不一致", {
+      expectedLane,
+      observedLane: fence.lane,
+    });
+  }
+  if (fence.executionId !== options.executionId || fence.slot !== options.slot) {
+    failFenceScope("Claim fence 与 pooled-worker execution/slot 不一致", {
+      expectedExecutionId: options.executionId,
+      expectedSlot: options.slot,
+      observedExecutionId: fence.executionId,
+      observedSlot: fence.slot,
+    });
+  }
+  if (!WORKER_RECEIPT_NONCE_PATTERN.test(fence.nonce)) {
+    throw new ClaimFenceContractError(
+      "CLAIM_FENCE_INVALID",
+      "ClaimFenceV1.nonce 必须是可用于本地 worker receipt 的 UUID v4",
+      { details: { field: "nonce" } },
+    );
+  }
+  if (Object.hasOwn(options, "claimId") && options.claimId !== fence.claimId) {
+    failFenceScope("claimId 兼容参数与 ClaimFenceV1.claimId 不一致", {
+      expectedClaimId: fence.claimId,
+      observedClaimId: options.claimId,
+    });
+  }
+  return fence;
+};
+
+const assertStoredClaimFence = (expectedFence, state) => assertClaimFenceV1({
+  expected: expectedFence,
+  observed: state?.workerClaimFence,
+});
+
+const claimResultIdentity = (state) => {
+  const claimFence = normalizeClaimFenceV1(state?.workerClaimFence);
+  return Object.freeze({ claimId: claimFence.claimId, claimFence });
+};
+
 const makeWorkerJob = ({ context, item, state }) => {
   const request = context.finalRequestByKey.get(item.key);
   if (!request?.prompt) throw new Error(`任务 ${item.key} 缺少定稿 ImageGen 请求`);
   const referencedImagePaths = context.referencePathsByKey.get(item.key) ?? [];
+  const identity = claimResultIdentity(state);
   return {
     done: false,
-    claimId: state.workerReceiptNonce,
+    ...identity,
+    queueItemKey: item.key,
     assetName: item.assetName,
     attempts: state.attempts,
     imagegenRequest: {
@@ -74,6 +146,9 @@ const makeWorkerJob = ({ context, item, state }) => {
         prompt: request.prompt,
         referencedImagePaths,
       }),
+    },
+    inputs: {
+      referencedImagePaths: [...referencedImagePaths],
     },
   };
 };
@@ -92,7 +167,7 @@ const findCompletedSlotClaim = ({
   executionId,
   slot,
   allowedKeys,
-  expectedClaimId = "",
+  expectedFence,
 }) => {
   if (!(allowedKeys instanceof Set)) {
     throw new TypeError("已完成 claim 恢复缺少严格的活动范围");
@@ -103,16 +178,17 @@ const findCompletedSlotClaim = ({
       state?.status !== "completed"
       || state.workerExecutionId !== executionId
       || state.workerSlot !== slot
-      || (expectedClaimId && state.workerReceiptNonce !== expectedClaimId)
+      || state?.workerClaimFence?.claimId !== expectedFence.claimId
     ) {
       continue;
     }
     if (!allowedKeys.has(key)) {
       throw new Error(`槽位 ${slot} 的已完成 claim 位于当前活动范围外：${key}；禁止普通恢复`);
     }
+    assertStoredClaimFence(expectedFence, state);
     matches.push([key, state]);
   }
-  if (expectedClaimId && matches.length > 1) {
+  if (matches.length > 1) {
     throw new Error(`槽位 ${slot} 存在多个相同回执的已完成 claim`);
   }
   return matches
@@ -142,7 +218,9 @@ const progressWithOnlyProvenCompletedImages = (context, progress) => {
   return nextItems ? { ...progress, items: nextItems } : progress;
 };
 
-const claimNext = async ({ root, executionId, slot }, reusableContext = null) => {
+const claimNext = async (options, reusableContext = null) => {
+  const { root, executionId, slot } = options;
+  const expectedFence = normalizeRequiredClaimFence(options);
   const opened = reusableContext ?? await openContext({ root });
   await assertContextRootUnchanged(opened);
   await mkdir(opened.storage.builtinGeneration, { recursive: true });
@@ -164,21 +242,18 @@ const claimNext = async ({ root, executionId, slot }, reusableContext = null) =>
         const item = opened.context.itemByKey.get(resumed.key);
         if (!item) throw new Error("槽位 claim 不属于当前队列");
         assertClaimItemIdentity(item, resumed.state, "槽位 claim 的资产输入身份已变化，禁止普通恢复");
+        assertStoredClaimFence(expectedFence, resumed.state);
         return makeWorkerJob({ context: opened.context, item, state: resumed.state });
       }
       if (progress.paused === true) {
         return { done: true, paused: true, releaseExecution: !hasExecutionClaim({ progress, executionId }) };
       }
       const eligibleProgress = progressWithOnlyProvenCompletedImages(opened.context, progress);
-      const poolState = await reconcileImagegenPoolState(
-        opened.poolStatePath,
-        configuredConcurrencyFor(opened.context),
-      );
-      const blocked = imagegenPoolAdmission({
-        state: poolState,
-        slot,
-        activeCount: activeBuiltinClaimCount(progress),
-      });
+      const configuredConcurrency = configuredConcurrencyFor(opened.context);
+      const activeCount = activeBuiltinClaimCount(progress);
+      const blocked = slot > configuredConcurrency || activeCount >= configuredConcurrency
+        ? { done: true, busy: true }
+        : null;
       if (blocked) return { ...blocked, releaseExecution: !hasExecutionClaim({ progress, executionId }) };
       const quota = getBuiltinGenerationQuotaState(
         opened.context.builtinPromptBatch,
@@ -211,7 +286,7 @@ const claimNext = async ({ root, executionId, slot }, reusableContext = null) =>
       const baseline = await readStableFileSnapshot(output.absolute);
       if (baseline.exists) throw new Error(`目标位置已有未绑定输出，禁止领取：${output.relative}`);
       const claimedAt = new Date().toISOString();
-      const nonce = createImageGenerationWorkerReceiptNonce();
+      const nonce = expectedFence.nonce;
       const nextAttempt = builtinAttempt.attempts + 1;
       attemptLedger.builtin = { ...builtinAttempt, attempts: nextAttempt, updatedAt: claimedAt };
       progress.items[item.key] = {
@@ -228,7 +303,8 @@ const claimNext = async ({ root, executionId, slot }, reusableContext = null) =>
         builtinGenerationSession: quota.generationSession,
         outputBaseline: baseline,
         workerReceiptNonce: nonce,
-        workerClaimId: nonce,
+        workerClaimId: expectedFence.claimId,
+        workerClaimFence: expectedFence,
         workerExecutionId: executionId,
         workerSlot: slot,
         promptEvidenceVersion: IMAGEGEN_PROMPT_EVIDENCE_VERSION,
@@ -247,7 +323,9 @@ const claimNext = async ({ root, executionId, slot }, reusableContext = null) =>
   return result;
 };
 
-const persistGeneratedPath = async ({ root, executionId, slot, claimId: expectedClaimId = "", generatedPath }) => {
+const persistGeneratedPath = async (options) => {
+  const { root, executionId, slot, generatedPath } = options;
+  const expectedFence = normalizeRequiredClaimFence(options);
   const opened = await openContext({ root });
   await assertContextRootUnchanged(opened);
   await ensureImageGenerationExecutionSession(opened.cacheDir, executionId);
@@ -266,9 +344,7 @@ const persistGeneratedPath = async ({ root, executionId, slot, claimId: expected
       });
       if (!claim) throw new Error(`槽位 ${slot} 没有可完成的出图 claim`);
       const state = claim.state;
-      if (expectedClaimId && state.workerReceiptNonce !== expectedClaimId) {
-        throw new Error("完成回写 claim 已变化，拒绝采用迟到的 ImageGen 结果");
-      }
+      assertStoredClaimFence(expectedFence, state);
       if (state.generatedImagePath && path.resolve(state.generatedImagePath) !== generatedPath) {
         throw new Error("当前 claim 已绑定另一份 ImageGen 输出，禁止替换");
       }
@@ -288,18 +364,24 @@ const finalize = async ({
   root,
   executionId,
   slot,
-  claimId: expectedClaimId = "",
+  claimFence,
   generatedPath,
   generatedImageRoot,
   sessionRoots,
   maybeFault = () => {},
-}) => {
+}, { recordPoolFeedback = true } = {}) => {
   const journal = await persistGeneratedPath({
     root,
     executionId,
     slot,
-    claimId: expectedClaimId,
+    claimFence,
     generatedPath,
+  });
+  const expectedFence = normalizeRequiredClaimFence({
+    root,
+    executionId,
+    slot,
+    claimFence,
   });
   const { item, state } = journal;
   const expectedPrompt = journal.context.finalRequestByKey.get(item.key)?.prompt;
@@ -346,9 +428,11 @@ const finalize = async ({
           slot,
           allowedKeys: journal.context.activeScopeKeys,
         });
-        if (!claim || claim.key !== item.key || claim.state.workerReceiptNonce !== state.workerReceiptNonce) {
+        if (!claim || claim.key !== item.key) {
           throw new Error("完成提交时当前槽位 claim 已变化");
         }
+        assertStoredClaimFence(expectedFence, state);
+        assertStoredClaimFence(expectedFence, claim.state);
         assertClaimItemIdentity(item, claim.state, "完成提交时 claim 的资产输入身份已变化");
         await commitPooledGenerationArtifacts({
           root,
@@ -359,6 +443,7 @@ const finalize = async ({
           receiptPaths,
           staged,
           evidence,
+          recordPoolFeedback,
           maybeFault,
         });
       },
@@ -377,17 +462,13 @@ const finalize = async ({
   }
   return {
     context: journal,
-    result: { claimId: state.workerReceiptNonce, assetName: item.assetName },
+    result: { ...claimResultIdentity(state), assetName: item.assetName },
   };
 };
 
-const failClaim = async ({
-  root,
-  executionId,
-  slot,
-  claimId: expectedClaimId = "",
-  errorCode,
-}) => {
+const failClaim = async (options, { recordPoolFeedback = true } = {}) => {
+  const { root, executionId, slot, errorCode } = options;
+  const expectedFence = normalizeRequiredClaimFence(options);
   const opened = await openContext({ root });
   await assertContextRootUnchanged(opened);
   await ensureImageGenerationExecutionSession(opened.cacheDir, executionId);
@@ -405,9 +486,7 @@ const failClaim = async ({
         allowedKeys: opened.context.activeScopeKeys,
       });
       if (!claim) throw new Error(`槽位 ${slot} 没有可失败的出图 claim`);
-      if (expectedClaimId && claim.state.workerReceiptNonce !== expectedClaimId) {
-        throw new Error("失败提交 claim 已变化，拒绝修改新的出图 claim");
-      }
+      assertStoredClaimFence(expectedFence, claim.state);
       const item = opened.context.itemByKey.get(claim.key);
       if (!item) throw new Error("失败提交 claim 不属于当前队列");
       const state = claim.state;
@@ -442,18 +521,22 @@ const failClaim = async ({
         attemptLedger,
       };
       await writeJsonAtomic(opened.progressPath, progress);
-      await recordImagegenPoolFailure(
-        opened.poolStatePath,
-        configuredConcurrencyFor(opened.context),
-        errorCode,
-      );
-      return { claimId: state.workerReceiptNonce, assetName: item.assetName };
+      if (recordPoolFeedback) {
+        await recordImagegenPoolFailure(
+          opened.poolStatePath,
+          configuredConcurrencyFor(opened.context),
+          errorCode,
+        );
+      }
+      return { ...claimResultIdentity(state), assetName: item.assetName };
     },
   });
   return { context: opened, result };
 };
 
-const recoverGenerationClaim = async ({ root, executionId, slot, claimId: expectedClaimId = "" }) => {
+const recoverGenerationClaim = async (options, { recordPoolFeedback = true } = {}) => {
+  const { root, executionId, slot } = options;
+  const expectedFence = normalizeRequiredClaimFence(options);
   const opened = await openContext({ root });
   await assertContextRootUnchanged(opened);
   await ensureImageGenerationExecutionSession(opened.cacheDir, executionId);
@@ -470,13 +553,13 @@ const recoverGenerationClaim = async ({ root, executionId, slot, claimId: expect
         slot,
         allowedKeys: opened.context.activeScopeKeys,
       });
-      if (claim && expectedClaimId && claim.state.workerReceiptNonce !== expectedClaimId) {
+      if (claim && claim.state?.workerClaimFence?.claimId !== expectedFence.claimId) {
         const prior = findCompletedSlotClaim({
           progress,
           executionId,
           slot,
           allowedKeys: opened.context.activeScopeKeys,
-          expectedClaimId,
+          expectedFence,
         });
         if (!prior) throw new Error("回写 claim 已变化，拒绝采用迟到的 ImageGen 结果");
         const item = opened.context.itemByKey.get(prior[0]);
@@ -484,7 +567,7 @@ const recoverGenerationClaim = async ({ root, executionId, slot, claimId: expect
         assertClaimItemIdentity(item, prior[1], "已完成 claim 的资产输入身份已变化，禁止普通恢复");
         return {
           context: opened,
-          recovered: { claimId: expectedClaimId, assetName: item.assetName },
+          recovered: { ...claimResultIdentity(prior[1]), assetName: item.assetName },
           state: prior[1],
         };
       }
@@ -494,7 +577,7 @@ const recoverGenerationClaim = async ({ root, executionId, slot, claimId: expect
           executionId,
           slot,
           allowedKeys: opened.context.activeScopeKeys,
-          expectedClaimId,
+          expectedFence,
         });
         if (!prior) throw new Error(`槽位 ${slot} 没有可恢复的出图 claim`);
         const item = opened.context.itemByKey.get(prior[0]);
@@ -502,10 +585,11 @@ const recoverGenerationClaim = async ({ root, executionId, slot, claimId: expect
         assertClaimItemIdentity(item, prior[1], "已完成 claim 的资产输入身份已变化，禁止普通恢复");
         return {
           context: opened,
-          recovered: { claimId: prior[1].workerReceiptNonce, assetName: item.assetName },
+          recovered: { ...claimResultIdentity(prior[1]), assetName: item.assetName },
           state: prior[1],
         };
       }
+      assertStoredClaimFence(expectedFence, claim.state);
       const item = opened.context.itemByKey.get(claim.key);
       if (!item) throw new Error("恢复提交 claim 不属于当前队列");
       const state = claim.state;
@@ -530,10 +614,11 @@ const recoverGenerationClaim = async ({ root, executionId, slot, claimId: expect
         receiptPaths,
         staged: { path: stagedPath, snapshot: stagedSnapshot },
         evidence,
+        recordPoolFeedback,
       });
       return {
         context: opened,
-        recovered: { claimId: state.workerReceiptNonce, assetName: item.assetName },
+        recovered: { ...claimResultIdentity(state), assetName: item.assetName },
         state,
       };
     },
@@ -546,26 +631,21 @@ const deterministicFinalizationFailure = (error) => (
   )
 );
 
-/**
- * Claim or resume only the current ordinary-generation worker slot.
- *
- * Production coordinators use this boundary to obtain the exact local claim
- * identity, then enqueue that identity for global capacity before invoking
- * ImageGen. It never settles a prior claim on the caller's behalf.
- */
-export const startPooledImageGenerationWorker = async (options) => claimNext(options);
+/** Public/legacy start is a permanent fail-closed compatibility entry. */
+export const startPooledImageGenerationWorker = async () => globalSchedulerRequired();
 
 const requireSplitSettlementClaim = (options) => {
-  if (!options || typeof options !== "object" || Array.isArray(options)
-    || typeof options.claimId !== "string" || !options.claimId
-    || options.claimId.trim() !== options.claimId || /[\u0000-\u001f\u007f]/u.test(options.claimId)) {
-    throw new TypeError("split pooled-worker settlement requires an exact non-empty claimId");
+  if (!options || typeof options !== "object" || Array.isArray(options)) {
+    throw new TypeError("split pooled-worker settlement requires a complete ClaimFenceV1");
   }
-  return options;
+  return { ...options, claimFence: normalizeRequiredClaimFence(options) };
 };
 
-const completeOrRecoverPooledImageGenerationWorkerInternal = async (options) => {
-  const recovery = await recoverGenerationClaim(options);
+const completeOrRecoverPooledImageGenerationWorkerInternal = async (
+  options,
+  { recordPoolFeedback = true } = {},
+) => {
+  const recovery = await recoverGenerationClaim(options, { recordPoolFeedback });
   if (recovery.recovered) {
     return {
       context: recovery.context,
@@ -573,12 +653,12 @@ const completeOrRecoverPooledImageGenerationWorkerInternal = async (options) => 
     };
   }
   await options.maybeFault?.("after_recovery_before_settlement", {
-    claimId: options.claimId ?? "",
+    claimId: options.claimFence.claimId,
     executionId: options.executionId,
     slot: options.slot,
     settlement: "complete",
   });
-  const completed = await finalize(options);
+  const completed = await finalize(options, { recordPoolFeedback });
   return {
     context: completed.context,
     result: { completed: completed.result },
@@ -597,8 +677,11 @@ export const completeOrRecoverPooledImageGenerationWorker = async (options) => (
   )).result
 );
 
-const failOrRecoverPooledImageGenerationWorkerInternal = async (options) => {
-  const recovery = await recoverGenerationClaim(options);
+const failOrRecoverPooledImageGenerationWorkerInternal = async (
+  options,
+  { recordPoolFeedback = true } = {},
+) => {
+  const recovery = await recoverGenerationClaim(options, { recordPoolFeedback });
   if (recovery.recovered) {
     return {
       context: recovery.context,
@@ -610,7 +693,7 @@ const failOrRecoverPooledImageGenerationWorkerInternal = async (options) => {
       const completed = await finalize({
         ...options,
         generatedPath: path.resolve(recovery.state.generatedImagePath),
-      });
+      }, { recordPoolFeedback });
       return {
         context: completed.context,
         result: { recovered: completed.result },
@@ -620,12 +703,12 @@ const failOrRecoverPooledImageGenerationWorkerInternal = async (options) => {
     }
   }
   await options.maybeFault?.("after_recovery_before_settlement", {
-    claimId: options.claimId ?? "",
+    claimId: options.claimFence.claimId,
     executionId: options.executionId,
     slot: options.slot,
     settlement: "fail",
   });
-  const failed = await failClaim(options);
+  const failed = await failClaim(options, { recordPoolFeedback });
   return {
     context: failed.context,
     result: { failed: failed.result },
@@ -643,6 +726,42 @@ export const failOrRecoverPooledImageGenerationWorker = async (options) => (
     requireSplitSettlementClaim(options),
   )).result
 );
+
+/**
+ * Issue the frozen production coordinator capability for ordinary generation.
+ *
+ * Per-call flags cannot enable this path: claim authority is tied to the
+ * module-private WeakSet brand.  Account-scheduled settlement never mutates
+ * the historical project-local AIMD state.
+ */
+export const createPooledImageGenerationCoordinatorCapability = () => {
+  const capability = Object.freeze({
+    async claimNext(options) {
+      requireCoordinatorCapability(this);
+      return claimNext(options);
+    },
+    async settleCompleted(options) {
+      requireCoordinatorCapability(this);
+      return (
+        await completeOrRecoverPooledImageGenerationWorkerInternal(
+          requireSplitSettlementClaim(options),
+          { recordPoolFeedback: false },
+        )
+      ).result;
+    },
+    async settleFailed(options) {
+      requireCoordinatorCapability(this);
+      return (
+        await failOrRecoverPooledImageGenerationWorkerInternal(
+          requireSplitSettlementClaim(options),
+          { recordPoolFeedback: false },
+        )
+      ).result;
+    },
+  });
+  coordinatorCapabilities.add(capability);
+  return capability;
+};
 
 export const runImageGenerationWorkerCommand = async (options) => {
   if (options.command === "status") {
@@ -670,19 +789,19 @@ export const runImageGenerationWorkerCommand = async (options) => {
     return pending ? { done: false } : { done: true };
   }
   if (options.command === "start") return startPooledImageGenerationWorker(options);
-  if (options.command === "complete-and-next") {
-    const settled = await completeOrRecoverPooledImageGenerationWorkerInternal(options);
-    return {
-      ...settled.result,
-      next: await claimNext(options, settled.context),
-    };
+  if (options.command === "complete") {
+    return completeOrRecoverPooledImageGenerationWorker(options);
   }
-  if (options.command === "fail-and-next") {
-    const settled = await failOrRecoverPooledImageGenerationWorkerInternal(options);
-    return {
-      ...settled.result,
-      next: await claimNext(options, settled.context),
-    };
-  }
+  if (options.command === "fail") return failOrRecoverPooledImageGenerationWorker(options);
+  if (options.command === "complete-and-next") return {
+    ...await completeOrRecoverPooledImageGenerationWorker(options),
+    code: "GLOBAL_SCHEDULER_REQUIRED",
+    next: null,
+  };
+  if (options.command === "fail-and-next") return {
+    ...await failOrRecoverPooledImageGenerationWorker(options),
+    code: "GLOBAL_SCHEDULER_REQUIRED",
+    next: null,
+  };
   throw new TypeError("未知的内置 ImageGen worker 命令");
 };

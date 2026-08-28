@@ -35,6 +35,7 @@ export const commitPooledGenerationArtifacts = async ({
   receiptPaths,
   staged,
   evidence,
+  recordPoolFeedback = true,
   maybeFault = () => {},
 }) => {
   assertImagegenPromptEvidenceMatchesClaim({
@@ -93,7 +94,9 @@ export const commitPooledGenerationArtifacts = async ({
     galleryReceiptPath: gallery.path,
   };
   await writeJsonAtomic(opened.progressPath, progress);
-  await recordImagegenPoolSuccess(opened.poolStatePath, configuredConcurrencyFor(opened.context));
+  if (recordPoolFeedback) {
+    await recordImagegenPoolSuccess(opened.poolStatePath, configuredConcurrencyFor(opened.context));
+  }
 };
 
 export const assertNoPublishedGenerationOutput = async ({ root, opened, item }) => {
