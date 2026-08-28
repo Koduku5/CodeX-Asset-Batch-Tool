@@ -8,14 +8,13 @@ import {
 import { createAccountIdentityHash } from './codex-app-server/account-identity.mjs';
 import { createCodexAppServerClient } from './codex-app-server/client.mjs';
 import { createJsonlRpcConnection } from './codex-app-server/jsonl-rpc-connection.mjs';
-import { createManagerClientAdmission } from './codex-app-server/manager-admission.mjs';
+import { createManagerAdmissionFacade } from './codex-app-server/manager-admission-facade.mjs';
 import { createManagerLoginController } from './codex-app-server/manager-login.mjs';
 import { createManagerOperationGate } from './codex-app-server/manager-operation-gate.mjs';
 import { createPublicAppServerStatus, statusFromProbe } from './codex-app-server/manager-status.mjs';
 import {
   candidateAttempts,
   candidateIdentity,
-  hasRuntimeActivity,
   safeKill
 } from './codex-app-server/manager-policy.mjs';
 import { createPendingActivityPoller } from './codex-app-server/manager-pending-poll.mjs';
@@ -106,15 +105,18 @@ export const createCodexAppServerManager = ({
     isClosed: () => closed,
     onCompleted: () => start({ force: true })
   });
-  const clientAdmission = createManagerClientAdmission({
+  const admissionFacade = createManagerAdmissionFacade({
     getStatus: () => publicStatus,
     getSession: () => currentSession,
     isManagerClosed: () => closed,
-    onIdle: () => pendingManifest ? start({ force: true }) : undefined
+    onIdle: () => pendingManifest ? start({ force: true }) : undefined,
+    activityOracle
   });
-  const runtimeHasActivity = async () => (
-    clientAdmission.hasActivity() || await hasRuntimeActivity(activityOracle)
-  );
+  const {
+    clientAdmission,
+    runtimeHasActivity,
+    withAccountScopedClientAdmission
+  } = admissionFacade;
 
   const pendingPoller = createPendingActivityPoller({
     hasPending: () => pendingManifest !== null,
@@ -509,32 +511,6 @@ export const createCodexAppServerManager = ({
     if (typeof refresh !== 'boolean') throw new TypeError('refresh must be boolean');
     if (!startedOnce || refresh) await start({ force: refresh });
     return publicStatus;
-  };
-
-  const withAccountScopedClientAdmission = (operation) => {
-    if (typeof operation !== 'function') {
-      return Promise.reject(new TypeError('account-scoped client admission operation must be a function'));
-    }
-    return clientAdmission.withClient((client, status) => {
-      const accountIdentityHash = currentSession?.accountIdentityHash ?? null;
-      if (accountIdentityHash === null) {
-        throw new AppServerManagerError(
-          'CODEX_ACCOUNT_IDENTITY_UNAVAILABLE',
-          '无法证明当前 Codex 账户身份，不能领取账号级 ImageGen 容量',
-          { appServerStatus: status }
-        );
-      }
-      return operation(client, Object.freeze({
-        runtimeGeneration: status.runtimeGeneration,
-        accountIdentityHash,
-        cliVersion: status.cli.version,
-        cliSha256: status.cli.sha256,
-        // Capacity admission and generated-image verification must use the
-        // exact CODEX_HOME bound to this same live App Server session. Reading
-        // it through a second status call would leave a runtime-switch race.
-        codexHome: status.codexHome
-      }));
-    });
   };
 
   const close = async () => {
