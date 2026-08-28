@@ -42,7 +42,12 @@ import {
   makeImagegenPromptEvidence,
   writeImagegenPromptEvidence,
 } from "../engine/scripts/lib/imagegen-prompt-evidence.mjs";
-import { runImageGenerationWorkerCommand } from "../engine/scripts/lib/image-job/pooled-worker.mjs";
+import {
+  completeOrRecoverPooledImageGenerationWorker,
+  failOrRecoverPooledImageGenerationWorker,
+  runImageGenerationWorkerCommand,
+  startPooledImageGenerationWorker,
+} from "../engine/scripts/lib/image-job/pooled-worker.mjs";
 import { recoverCommittingPooledGenerationClaims } from "../engine/scripts/lib/image-job/pooled-finalization.mjs";
 
 const execFileAsync = promisify(execFile);
@@ -263,6 +268,32 @@ const preparePooledProject = async ({ project, finalPrompt, executionId }) => {
   return { queue, queuePath };
 };
 
+const addSecondPooledItem = async (project, finalPrompt) => {
+  const queuePath = path.join(project.root, "cache", "出图队列.json");
+  const queue = JSON.parse(await readFile(queuePath, "utf8"));
+  const second = structuredClone(queue.items[0]);
+  second.key = "角色:CHAR-002-EP1";
+  second.rowNumber = 3;
+  second.assetId = "CHAR-002-EP1";
+  second.assetName = "阿岚";
+  second.productionNotes = "第二个可领取的普通出图资产";
+  second.outputPath = "输出/资产图/角色/CHAR-002-EP1_阿岚.png";
+  second.assetInputFingerprint = "5".repeat(64);
+  second.inputFingerprint = "6".repeat(64);
+  second.assetFingerprint = makeAssetFingerprint(second);
+  second.builtinRequest = {
+    version: 1,
+    prompt: finalPrompt,
+    promptFingerprint: sha256(JSON.stringify({ version: 1, prompt: finalPrompt })),
+    referenceSnapshots: [],
+  };
+  queue.items.push(second);
+  queue.activeScope.itemKeys.push(second.key);
+  queue.activeScope.cursor = 2;
+  await writeJson(queuePath, queue);
+  return second;
+};
+
 const writeGeneratedEvent = async ({ projectRoot, prompt, directory = "late-codex-home" }) => {
   const codexRoot = path.join(projectRoot, directory);
   const sessionId = "019f7d28-1b8c-7de1-a6ed-a317330fe8b9";
@@ -274,7 +305,7 @@ const writeGeneratedEvent = async ({ projectRoot, prompt, directory = "late-code
   const sessionRoot = path.join(codexRoot, "sessions");
   await mkdir(sessionRoot, { recursive: true });
   await writeFile(path.join(sessionRoot, `${sessionId}.jsonl`), `${JSON.stringify({
-    timestamp: "2026-08-19T02:03:04.000Z",
+    timestamp: new Date().toISOString(),
     type: "event_msg",
     payload: {
       type: "image_generation_end",
@@ -501,6 +532,198 @@ test("pooled generation worker claims and retries through the thin CLI", async (
   );
 });
 
+test("split pooled generation APIs settle one claim without implicitly claiming the next", async (t) => {
+  const project = await makeProject();
+  t.after(() => rm(project.root, { recursive: true, force: true }));
+  const firstPrompt = "split API first completion prompt";
+  const secondPrompt = "split API second failure prompt";
+  const executionId = `execution-${"5".repeat(32)}`;
+  await addSecondPooledItem(project, secondPrompt);
+  await preparePooledProject({ project, finalPrompt: firstPrompt, executionId });
+
+  const first = await startPooledImageGenerationWorker({
+    root: project.root,
+    executionId,
+    slot: 1,
+  });
+  assert.equal(first.done, false);
+  assert.equal(first.assetName, project.item.assetName);
+  await assert.rejects(
+    completeOrRecoverPooledImageGenerationWorker({
+      root: project.root,
+      executionId,
+      slot: 1,
+    }),
+    /requires an exact non-empty claimId/u,
+  );
+  await assert.rejects(
+    failOrRecoverPooledImageGenerationWorker({
+      root: project.root,
+      executionId,
+      slot: 1,
+      errorCode: "SERVICE_BUSY",
+    }),
+    /requires an exact non-empty claimId/u,
+  );
+  const generated = await writeGeneratedEvent({
+    projectRoot: project.root,
+    prompt: firstPrompt,
+    directory: "split-api-completion-codex-home",
+  });
+  const completed = await completeOrRecoverPooledImageGenerationWorker({
+    root: project.root,
+    executionId,
+    slot: 1,
+    claimId: first.claimId,
+    ...generated,
+  });
+  assert.equal(completed.completed.claimId, first.claimId);
+  assert.equal(Object.hasOwn(completed, "next"), false);
+
+  const progressPath = path.join(project.root, "cache", "出图进度.json");
+  let progress = JSON.parse(await readFile(progressPath, "utf8"));
+  assert.equal(progress.items[project.item.key].status, "completed");
+  assert.equal(progress.items["角色:CHAR-002-EP1"], undefined);
+  assert.equal(Object.values(progress.items).some((state) => state.status === "generating"), false);
+
+  const replay = await completeOrRecoverPooledImageGenerationWorker({
+    root: project.root,
+    executionId,
+    slot: 1,
+    claimId: first.claimId,
+  });
+  assert.equal(replay.recovered.claimId, first.claimId);
+  assert.equal(Object.hasOwn(replay, "completed"), false);
+  assert.equal(Object.hasOwn(replay, "next"), false);
+
+  const second = await startPooledImageGenerationWorker({
+    root: project.root,
+    executionId,
+    slot: 1,
+  });
+  assert.equal(second.assetName, "阿岚");
+  assert.notEqual(second.claimId, first.claimId);
+  const failed = await failOrRecoverPooledImageGenerationWorker({
+    root: project.root,
+    executionId,
+    slot: 1,
+    claimId: second.claimId,
+    errorCode: "SERVICE_BUSY",
+  });
+  assert.equal(failed.failed.claimId, second.claimId);
+  assert.equal(Object.hasOwn(failed, "next"), false);
+  progress = JSON.parse(await readFile(progressPath, "utf8"));
+  assert.equal(progress.items["角色:CHAR-002-EP1"].status, "failed");
+  assert.equal(progress.items["角色:CHAR-002-EP1"].attempts, 1);
+  assert.equal(Object.values(progress.items).some((state) => state.status === "generating"), false);
+});
+
+test("split settlement rechecks exact claimId in the final mutation transaction", async (t) => {
+  await t.test("late completion cannot bind its image to a replacement slot claim", async (context) => {
+    const project = await makeProject();
+    context.after(() => rm(project.root, { recursive: true, force: true }));
+    const prompt = "split completion claim race prompt";
+    const executionId = `execution-${"a".repeat(32)}`;
+    await addSecondPooledItem(project, "replacement completion prompt");
+    await preparePooledProject({ project, finalPrompt: prompt, executionId });
+    const first = await startPooledImageGenerationWorker({
+      root: project.root, executionId, slot: 1,
+    });
+    const generated = await writeGeneratedEvent({
+      projectRoot: project.root,
+      prompt,
+      directory: "split-completion-race-codex-home",
+    });
+    let replacementClaim = null;
+
+    await assert.rejects(
+      completeOrRecoverPooledImageGenerationWorker({
+        root: project.root,
+        executionId,
+        slot: 1,
+        claimId: first.claimId,
+        ...generated,
+        maybeFault: async (stage) => {
+          if (stage !== "after_recovery_before_settlement") return;
+          const raced = await runImageGenerationWorkerCommand({
+            root: project.root,
+            command: "fail-and-next",
+            executionId,
+            slot: 1,
+            claimId: first.claimId,
+            errorCode: "RACED_SETTLEMENT",
+          });
+          replacementClaim = raced.next;
+        },
+      }),
+      /claim 已变化/u,
+    );
+
+    assert.equal(replacementClaim.assetName, project.item.assetName);
+    assert.notEqual(replacementClaim.claimId, first.claimId);
+    const progress = JSON.parse(await readFile(
+      path.join(project.root, "cache", "出图进度.json"),
+      "utf8",
+    ));
+    const replacement = progress.items[project.item.key];
+    assert.equal(replacement.status, "generating");
+    assert.equal(replacement.workerReceiptNonce, replacementClaim.claimId);
+    assert.equal(replacement.generatedImagePath, undefined);
+    assert.equal(replacement.completionPhase, "claimed");
+  });
+
+  await t.test("late failure cannot fail a replacement slot claim", async (context) => {
+    const project = await makeProject();
+    context.after(() => rm(project.root, { recursive: true, force: true }));
+    const executionId = `execution-${"b".repeat(32)}`;
+    await addSecondPooledItem(project, "replacement failure prompt");
+    await preparePooledProject({
+      project,
+      finalPrompt: "split failure claim race prompt",
+      executionId,
+    });
+    const first = await startPooledImageGenerationWorker({
+      root: project.root, executionId, slot: 1,
+    });
+    let replacementClaim = null;
+
+    await assert.rejects(
+      failOrRecoverPooledImageGenerationWorker({
+        root: project.root,
+        executionId,
+        slot: 1,
+        claimId: first.claimId,
+        errorCode: "LATE_FAILURE",
+        maybeFault: async (stage) => {
+          if (stage !== "after_recovery_before_settlement") return;
+          const raced = await runImageGenerationWorkerCommand({
+            root: project.root,
+            command: "fail-and-next",
+            executionId,
+            slot: 1,
+            claimId: first.claimId,
+            errorCode: "RACED_SETTLEMENT",
+          });
+          replacementClaim = raced.next;
+        },
+      }),
+      /claim 已变化/u,
+    );
+
+    assert.equal(replacementClaim.assetName, project.item.assetName);
+    assert.notEqual(replacementClaim.claimId, first.claimId);
+    const progress = JSON.parse(await readFile(
+      path.join(project.root, "cache", "出图进度.json"),
+      "utf8",
+    ));
+    const replacement = progress.items[project.item.key];
+    assert.equal(replacement.status, "generating");
+    assert.equal(replacement.workerReceiptNonce, replacementClaim.claimId);
+    assert.equal(replacement.error, "");
+    assert.equal(replacement.completionPhase, "claimed");
+  });
+});
+
 test("pooled generation recovery completes a crash after the durable commit marker", async (t) => {
   const project = await makeProject();
   t.after(() => rm(project.root, { recursive: true, force: true }));
@@ -677,7 +900,7 @@ test("a pause gate does not abandon an already claimed pooled generation item", 
   assert.equal(resumed.claimId, claim.claimId);
 });
 
-test("fail-and-next recovers a fully staged generation instead of recording persistence failure", async (t) => {
+test("split fail/recover adopts a fully staged generation instead of recording failure", async (t) => {
   const project = await makeProject();
   t.after(() => rm(project.root, { recursive: true, force: true }));
   const executionId = `execution-${"7".repeat(32)}`;
@@ -725,9 +948,8 @@ test("fail-and-next recovers a fully staged generation instead of recording pers
   assert.equal(diagnostic.state.promptEvidencePresent, true);
   assert.equal(JSON.stringify(diagnostic).includes("recover staged generation prompt"), false);
 
-  const settled = await runImageGenerationWorkerCommand({
+  const settled = await failOrRecoverPooledImageGenerationWorker({
     root: project.root,
-    command: "fail-and-next",
     executionId,
     slot: 1,
     claimId: claim.claimId,
@@ -735,6 +957,7 @@ test("fail-and-next recovers a fully staged generation instead of recording pers
   });
   assert.equal(settled.recovered.claimId, claim.claimId);
   assert.equal(settled.failed, undefined);
+  assert.equal(Object.hasOwn(settled, "next"), false);
   assert.equal((await stat(project.outputAbsolute)).isFile(), true);
 });
 

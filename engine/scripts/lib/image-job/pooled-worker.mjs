@@ -288,12 +288,19 @@ const finalize = async ({
   root,
   executionId,
   slot,
+  claimId: expectedClaimId = "",
   generatedPath,
   generatedImageRoot,
   sessionRoots,
   maybeFault = () => {},
 }) => {
-  const journal = await persistGeneratedPath({ root, executionId, slot, generatedPath });
+  const journal = await persistGeneratedPath({
+    root,
+    executionId,
+    slot,
+    claimId: expectedClaimId,
+    generatedPath,
+  });
   const { item, state } = journal;
   const expectedPrompt = journal.context.finalRequestByKey.get(item.key)?.prompt;
   if (!expectedPrompt) throw new Error(`任务 ${item.key} 缺少定稿 ImageGen 请求`);
@@ -374,7 +381,13 @@ const finalize = async ({
   };
 };
 
-const failClaim = async ({ root, executionId, slot, errorCode }) => {
+const failClaim = async ({
+  root,
+  executionId,
+  slot,
+  claimId: expectedClaimId = "",
+  errorCode,
+}) => {
   const opened = await openContext({ root });
   await assertContextRootUnchanged(opened);
   await ensureImageGenerationExecutionSession(opened.cacheDir, executionId);
@@ -392,6 +405,9 @@ const failClaim = async ({ root, executionId, slot, errorCode }) => {
         allowedKeys: opened.context.activeScopeKeys,
       });
       if (!claim) throw new Error(`槽位 ${slot} 没有可失败的出图 claim`);
+      if (expectedClaimId && claim.state.workerReceiptNonce !== expectedClaimId) {
+        throw new Error("失败提交 claim 已变化，拒绝修改新的出图 claim");
+      }
       const item = opened.context.itemByKey.get(claim.key);
       if (!item) throw new Error("失败提交 claim 不属于当前队列");
       const state = claim.state;
@@ -530,6 +546,104 @@ const deterministicFinalizationFailure = (error) => (
   )
 );
 
+/**
+ * Claim or resume only the current ordinary-generation worker slot.
+ *
+ * Production coordinators use this boundary to obtain the exact local claim
+ * identity, then enqueue that identity for global capacity before invoking
+ * ImageGen. It never settles a prior claim on the caller's behalf.
+ */
+export const startPooledImageGenerationWorker = async (options) => claimNext(options);
+
+const requireSplitSettlementClaim = (options) => {
+  if (!options || typeof options !== "object" || Array.isArray(options)
+    || typeof options.claimId !== "string" || !options.claimId
+    || options.claimId.trim() !== options.claimId || /[\u0000-\u001f\u007f]/u.test(options.claimId)) {
+    throw new TypeError("split pooled-worker settlement requires an exact non-empty claimId");
+  }
+  return options;
+};
+
+const completeOrRecoverPooledImageGenerationWorkerInternal = async (options) => {
+  const recovery = await recoverGenerationClaim(options);
+  if (recovery.recovered) {
+    return {
+      context: recovery.context,
+      result: { recovered: recovery.recovered },
+    };
+  }
+  await options.maybeFault?.("after_recovery_before_settlement", {
+    claimId: options.claimId ?? "",
+    executionId: options.executionId,
+    slot: options.slot,
+    settlement: "complete",
+  });
+  const completed = await finalize(options);
+  return {
+    context: completed.context,
+    result: { completed: completed.result },
+  };
+};
+
+/**
+ * Complete or durably recover exactly the slot's existing claim.
+ *
+ * The returned object contains `completed` or `recovered` only. In particular,
+ * this API never claims the next queue item and never returns a `next` field.
+ */
+export const completeOrRecoverPooledImageGenerationWorker = async (options) => (
+  (await completeOrRecoverPooledImageGenerationWorkerInternal(
+    requireSplitSettlementClaim(options),
+  )).result
+);
+
+const failOrRecoverPooledImageGenerationWorkerInternal = async (options) => {
+  const recovery = await recoverGenerationClaim(options);
+  if (recovery.recovered) {
+    return {
+      context: recovery.context,
+      result: { recovered: recovery.recovered },
+    };
+  }
+  if (recovery.state.generatedImagePath) {
+    try {
+      const completed = await finalize({
+        ...options,
+        generatedPath: path.resolve(recovery.state.generatedImagePath),
+      });
+      return {
+        context: completed.context,
+        result: { recovered: completed.result },
+      };
+    } catch (error) {
+      if (!deterministicFinalizationFailure(error)) throw error;
+    }
+  }
+  await options.maybeFault?.("after_recovery_before_settlement", {
+    claimId: options.claimId ?? "",
+    executionId: options.executionId,
+    slot: options.slot,
+    settlement: "fail",
+  });
+  const failed = await failClaim(options);
+  return {
+    context: failed.context,
+    result: { failed: failed.result },
+  };
+};
+
+/**
+ * Fail or durably recover exactly the slot's existing claim.
+ *
+ * A staged valid image is recovered before failure is recorded. The returned
+ * object contains `recovered` or `failed` only and never claims another item.
+ */
+export const failOrRecoverPooledImageGenerationWorker = async (options) => (
+  (await failOrRecoverPooledImageGenerationWorkerInternal(
+    requireSplitSettlementClaim(options),
+  )).result
+);
+
 export const runImageGenerationWorkerCommand = async (options) => {
   if (options.command === "status") {
     const opened = await openContext({ root: options.root });
@@ -555,47 +669,19 @@ export const runImageGenerationWorkerCommand = async (options) => {
     });
     return pending ? { done: false } : { done: true };
   }
-  if (options.command === "start") return claimNext(options);
+  if (options.command === "start") return startPooledImageGenerationWorker(options);
   if (options.command === "complete-and-next") {
-    const recovery = await recoverGenerationClaim(options);
-    if (recovery.recovered) {
-      return {
-        recovered: recovery.recovered,
-        next: await claimNext(options, recovery.context),
-      };
-    }
-    const completed = await finalize(options);
+    const settled = await completeOrRecoverPooledImageGenerationWorkerInternal(options);
     return {
-      completed: completed.result,
-      next: await claimNext(options, completed.context),
+      ...settled.result,
+      next: await claimNext(options, settled.context),
     };
   }
   if (options.command === "fail-and-next") {
-    const recovery = await recoverGenerationClaim(options);
-    if (recovery.recovered) {
-      return {
-        recovered: recovery.recovered,
-        next: await claimNext(options, recovery.context),
-      };
-    }
-    if (recovery.state.generatedImagePath) {
-      try {
-        const completed = await finalize({
-          ...options,
-          generatedPath: path.resolve(recovery.state.generatedImagePath),
-        });
-        return {
-          recovered: completed.result,
-          next: await claimNext(options, completed.context),
-        };
-      } catch (error) {
-        if (!deterministicFinalizationFailure(error)) throw error;
-      }
-    }
-    const failed = await failClaim(options);
+    const settled = await failOrRecoverPooledImageGenerationWorkerInternal(options);
     return {
-      failed: failed.result,
-      next: await claimNext(options, failed.context),
+      ...settled.result,
+      next: await claimNext(options, settled.context),
     };
   }
   throw new TypeError("未知的内置 ImageGen worker 命令");
