@@ -79,6 +79,12 @@ const makeReadyImagegenState = () => {
       batchFingerprint: hex('4'),
       candidateFingerprint: hex('6')
     },
+    conditionMatching: {
+      version: 2,
+      owner: 'screenplay-pipeline',
+      catalogFingerprint: hex('a'),
+      conditionRegistryFingerprint: hex('9')
+    },
     activeScope: {
       version: 2,
       batchConfirmedAt: preset.confirmedAt,
@@ -99,6 +105,7 @@ const makeReadyImagegenState = () => {
       assetFingerprint: hex('f'),
       assetInputFingerprint: hex('8'),
       inputFingerprint: hex('1'),
+      selectedConditionModuleIds: [],
       builtinRequest: {
         version: 1,
         prompt: 'final ImageGen prompt',
