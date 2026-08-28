@@ -6,10 +6,41 @@ import test from 'node:test';
 
 import { openImagegenGlobalScheduler } from '../src/server/imagegen-global-scheduler.mjs';
 import { createImagegenProductionCoordinator } from '../src/server/imagegen-production-coordinator.mjs';
+import { normalizeClaimResult } from '../src/server/imagegen-production-coordinator-contracts.mjs';
 
 const ACCOUNT = 'a'.repeat(64);
 const RUNTIME = 'b'.repeat(32);
 const PNG_SHA = 'c'.repeat(64);
+
+test('production claim contract accepts multiline prompts and rejects unsafe controls', () => {
+  const claimFence = {
+    projectId: 'project-multiline-prompt',
+    lane: 'generation',
+    executionId: 'execution-multiline-prompt',
+    slot: 1,
+    claimId: 'claim-multiline-prompt',
+    nonce: 'nonce-multiline-prompt',
+    fenceEpoch: 1,
+    runtimeGeneration: RUNTIME
+  };
+  const prompt = 'Use case: stylized-concept\nPrimary request:\t绘制角色设定图';
+  const normalized = normalizeClaimResult({
+    done: false,
+    claimFence,
+    queueItemKey: '角色:CHAR-001-EP1',
+    imagegenRequest: { prompt, referenced_image_paths: [] }
+  }, claimFence);
+  assert.equal(normalized.imagegenRequest.prompt, prompt);
+  assert.throws(() => normalizeClaimResult({
+    done: false,
+    claimFence,
+    queueItemKey: '角色:CHAR-001-EP1',
+    imagegenRequest: {
+      prompt: 'unsafe\u0000prompt',
+      referenced_image_paths: []
+    }
+  }, claimFence), /prompt-safe/u);
+});
 
 const waitFor = async (predicate, timeoutMs = 5_000) => {
   const startedAt = Date.now();

@@ -17,7 +17,13 @@ import {
 import { StrictJsonlObjectDecoder } from './strict-jsonl-decoder.mjs';
 import { positiveSafeInteger } from './transport-values.mjs';
 
-const DEFAULT_MAX_LINE_BYTES = 1024 * 1024;
+// ImageGen item/completed and thread/read payloads include the generated PNG
+// as base64 in one JSONL record. Keep the transport bound aligned with the
+// audited evidence payload bound so normal generated images reach the evidence
+// observer without turning the connection into an unbounded decoder.
+const DEFAULT_MAX_LINE_BYTES = 32 * 1024 * 1024;
+const DEFAULT_MAX_OUTBOUND_LINE_BYTES = 1024 * 1024;
+const DEFAULT_MAX_QUEUED_NOTIFICATION_BYTES = 64 * 1024 * 1024;
 const DEFAULT_MAX_CONCURRENT_REQUESTS = 32;
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 const DEFAULT_MAX_STDERR_BYTES = 64 * 1024;
@@ -95,6 +101,15 @@ export class CodexAppServerJsonlRpcConnection extends EventEmitter {
       options.maxLineBytes ?? DEFAULT_MAX_LINE_BYTES,
       'maxLineBytes'
     );
+    this.maxOutboundLineBytes = positiveSafeInteger(
+      options.maxOutboundLineBytes
+        ?? Math.min(this.maxLineBytes, DEFAULT_MAX_OUTBOUND_LINE_BYTES),
+      'maxOutboundLineBytes'
+    );
+    this.maxQueuedNotificationBytes = positiveSafeInteger(
+      options.maxQueuedNotificationBytes ?? DEFAULT_MAX_QUEUED_NOTIFICATION_BYTES,
+      'maxQueuedNotificationBytes'
+    );
     this.maxConcurrentRequests = positiveSafeInteger(
       options.maxConcurrentRequests ?? DEFAULT_MAX_CONCURRENT_REQUESTS,
       'maxConcurrentRequests'
@@ -129,12 +144,13 @@ export class CodexAppServerJsonlRpcConnection extends EventEmitter {
     this.ownsNotificationRouter = options.notificationRouter === undefined;
     this.notificationSubscriptions = new Set();
     this.pending = new Map();
+    this.queuedNotificationBytes = 0;
     this._closed = false;
     this.processExit = null;
     this.stderrBuffer = new BoundedStderrBuffer(this.maxStderrBytes);
     this.writer = new JsonlRpcWriter({
       output: this.output,
-      maxLineBytes: this.maxLineBytes,
+      maxLineBytes: this.maxOutboundLineBytes,
       maxQueuedWrites: this.maxQueuedWrites,
       getContext: () => this.context(),
       isConnectionClosed: () => this._closed
@@ -473,16 +489,38 @@ export class CodexAppServerJsonlRpcConnection extends EventEmitter {
     dispatchRpcMessage(message, {
       onProtocolError: (error) => this.failProtocol(error),
       onServerRequest: (request) => this.replyUnsupportedServerRequest(request),
-      onNotification: (notification) => this.notificationRouter.route(notification).catch((cause) => {
-        if (!this._closed) {
-          this.failConnection(
-            'APP_SERVER_NOTIFICATION_DELIVERY_FAILED',
-            'Codex App Server notification delivery failed safely',
-            { cause }
-          );
-        }
-      }),
+      onNotification: (notification) => this.routeNotification(notification),
       onResponse: (response) => this.handleResponse(response)
+    });
+  }
+
+  routeNotification(notification) {
+    const notificationBytes = Buffer.byteLength(JSON.stringify(notification), 'utf8');
+    if (notificationBytes > this.maxQueuedNotificationBytes - this.queuedNotificationBytes) {
+      this.failConnection(
+        'APP_SERVER_NOTIFICATION_QUEUE_BYTES_LIMIT',
+        'Codex App Server notification queue exceeded its byte safety limit',
+        {
+          details: {
+            maxQueuedNotificationBytes: this.maxQueuedNotificationBytes,
+            queuedNotificationBytes: this.queuedNotificationBytes,
+            notificationBytes
+          }
+        }
+      );
+      return;
+    }
+    this.queuedNotificationBytes += notificationBytes;
+    this.notificationRouter.route(notification).catch((cause) => {
+      if (!this._closed) {
+        this.failConnection(
+          'APP_SERVER_NOTIFICATION_DELIVERY_FAILED',
+          'Codex App Server notification delivery failed safely',
+          { cause }
+        );
+      }
+    }).finally(() => {
+      this.queuedNotificationBytes -= notificationBytes;
     });
   }
 

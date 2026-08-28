@@ -16,6 +16,7 @@ export const SHA256 = /^[a-f0-9]{64}$/u;
 export const RUNTIME_GENERATION = /^[a-f0-9]{32}$/u;
 export const ACCOUNT_IDENTITY = /^[a-f0-9]{64}$/u;
 export const CONTROL = /[\u0000-\u001f\u007f]/u;
+const PROMPT_CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u;
 export const MAX_ACTIONS_PER_POLL = 256;
 export const DEFAULT_POLL_INTERVAL_MS = 1_000;
 export const DEFAULT_EXECUTION_RENEW_INTERVAL_MS = 5 * 60_000;
@@ -41,6 +42,14 @@ export const safeText = (value, label, maximum = 512) => {
   if (typeof value !== 'string' || value.length < 1 || value.length > maximum
     || value.trim() !== value || CONTROL.test(value)) {
     throw new TypeError(`${label} must be a bounded, trimmed non-control string`);
+  }
+  return value;
+};
+
+export const safePromptText = (value, label, maximum = 256 * 1024) => {
+  if (typeof value !== 'string' || value.length < 1 || value.length > maximum
+    || value.trim() !== value || PROMPT_CONTROL.test(value)) {
+    throw new TypeError(`${label} must be bounded, trimmed, and prompt-safe`);
   }
   return value;
 };
@@ -192,7 +201,7 @@ export const normalizeClaimResult = (value, expectedFence) => {
   }
   const observedFence = normalizeClaimFenceV1(value.claimFence);
   assertClaimFenceV1({ expected: expectedFence, observed: observedFence });
-  const prompt = safeText(value.imagegenRequest.prompt, 'imagegenRequest.prompt', 256 * 1024);
+  const prompt = safePromptText(value.imagegenRequest.prompt, 'imagegenRequest.prompt');
   const references = value.imagegenRequest.referenced_image_paths ?? [];
   if (!Array.isArray(references) || references.length > 16
     || references.some((entry) => typeof entry !== 'string' || !isAbsolute(entry))) {

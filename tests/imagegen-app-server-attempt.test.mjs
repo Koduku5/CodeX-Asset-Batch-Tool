@@ -343,6 +343,7 @@ const baseOptions = ({ client, receiptStore, pinAdapter, events = [], overrides 
   input: TURN_INPUT,
   fallbackReadIntervalMs: 0,
   fallbackReadMaxAttempts: 1,
+  fallbackReadDeadlineMs: 1_000,
   ...overrides
 });
 
@@ -452,6 +453,7 @@ test('buffers ultra-fast official events, binds exact identities in order, and r
     receiptStore,
     pinAdapter,
     overrides: {
+      fallbackReadIntervalMs: 100,
       onTurnBound: async (identity) => {
         callbackEvents.push(['turn', identity]);
         receiptEvents.push(['callback/turn']);
@@ -541,6 +543,146 @@ test('terminal thread/read is an accepted fallback but raw evidence never replac
     assert.equal(result.evidence.snapshots.turnCompletedVerified, false);
     assert.equal(result.evidence.snapshots.threadReadVerified, true);
     assert.equal(harness.events.filter(([kind]) => kind === 'thread/read').length, 1);
+  });
+
+  await t.test('default fallback window outlives a slow terminal turn tail', async () => {
+    const savedPath = path.resolve('.node-test-tmp', 'slow-terminal-item-a.png');
+    const receiptStore = createFakeReceipt();
+    let readAttempts = 0;
+    const harness = createClientHarness({
+      onStartTurn: async ({ emit }) => {
+        await emit(startedNotification());
+        await emit(completedNotification({ savedPath }));
+      },
+      readThreadResponse: () => {
+        readAttempts += 1;
+        return threadReadResponse({
+          savedPath,
+          status: readAttempts <= 20 ? 'inProgress' : 'completed'
+        });
+      }
+    });
+    const result = await runImagegenAppServerAttempt(baseOptions({
+      client: harness.client,
+      receiptStore,
+      events: harness.events,
+      overrides: { fallbackReadMaxAttempts: undefined }
+    }));
+    assert.equal(result.evidence.snapshots.threadReadVerified, true);
+    assert.equal(readAttempts, 21);
+  });
+
+  await t.test('summary turn/completed requires the full thread/read fallback', async () => {
+    const savedPath = path.resolve('.node-test-tmp', 'summary-turn-item-a.png');
+    const receiptStore = createFakeReceipt();
+    const summaryTurn = turnCompletedNotification({ savedPath });
+    summaryTurn.params.turn.itemsView = 'summary';
+    const harness = createClientHarness({
+      onStartTurn: async ({ emit }) => {
+        await emit(startedNotification());
+        await emit(completedNotification({ savedPath }));
+        await emit(summaryTurn);
+      },
+      readThreadResponse: threadReadResponse({ savedPath })
+    });
+    const result = await runImagegenAppServerAttempt(baseOptions({
+      client: harness.client,
+      receiptStore,
+      events: harness.events
+    }));
+    assert.equal(result.evidence.snapshots.turnCompletedVerified, false);
+    assert.equal(result.evidence.snapshots.threadReadVerified, true);
+    assert.equal(harness.events.filter(([kind]) => kind === 'thread/read').length, 1);
+  });
+
+  await t.test('summary thread/read remains transient until one exact full snapshot', async () => {
+    const savedPath = path.resolve('.node-test-tmp', 'summary-read-item-a.png');
+    const receiptStore = createFakeReceipt();
+    let readAttempts = 0;
+    const summaryRead = threadReadResponse({ savedPath });
+    summaryRead.thread.turns[0].itemsView = 'summary';
+    const harness = createClientHarness({
+      onStartTurn: async ({ emit }) => {
+        await emit(startedNotification());
+        await emit(completedNotification({ savedPath }));
+      },
+      readThreadResponse: () => {
+        readAttempts += 1;
+        return readAttempts === 1 ? summaryRead : threadReadResponse({ savedPath });
+      }
+    });
+    const result = await runImagegenAppServerAttempt(baseOptions({
+      client: harness.client,
+      receiptStore,
+      events: harness.events,
+      overrides: { fallbackReadMaxAttempts: 2 }
+    }));
+    assert.equal(result.evidence.snapshots.threadReadVerified, true);
+    assert.equal(readAttempts, 2);
+    assert.equal(harness.events.filter(([kind]) => kind === 'thread/read').length, 2);
+    assert.equal(harness.events.filter(([kind]) => kind === 'turn/start').length, 1);
+  });
+
+  await t.test('fallback deadline bounds a read that never settles', async () => {
+    const savedPath = path.resolve('.node-test-tmp', 'blocked-read-item-a.png');
+    const receiptStore = createFakeReceipt();
+    const harness = createClientHarness({
+      onStartTurn: async ({ emit }) => {
+        await emit(startedNotification());
+        await emit(completedNotification({ savedPath }));
+      },
+      readThreadResponse: () => new Promise(() => {})
+    });
+    const startedAt = performance.now();
+    const error = await captureRejection(runImagegenAppServerAttempt(baseOptions({
+      client: harness.client,
+      receiptStore,
+      events: harness.events,
+      overrides: {
+        fallbackReadMaxAttempts: 60,
+        fallbackReadDeadlineMs: 25
+      }
+    })));
+    assert.equal(error.code, 'CODEX_IMAGEGEN_EVIDENCE_TERMINAL_SNAPSHOT_MISSING');
+    assert.ok(performance.now() - startedAt < 500);
+    assert.equal(harness.events.filter(([kind]) => kind === 'thread/read').length, 1);
+    assert.equal(harness.events.filter(([kind]) => kind === 'turn/start').length, 1);
+    await error.disposeTurnObservers?.();
+  });
+
+  await t.test('full turn/completed wins while a fallback read is still pending', async () => {
+    const savedPath = path.resolve('.node-test-tmp', 'full-notification-wins-item-a.png');
+    const receiptEvents = [];
+    const receiptStore = createFakeReceipt(receiptEvents);
+    let emitNotification;
+    let rejectRead;
+    const harness = createClientHarness({
+      onStartTurn: async ({ emit }) => {
+        emitNotification = emit;
+        await emit(startedNotification());
+        await emit(completedNotification({ savedPath }));
+      },
+      readThreadResponse: () => new Promise((_, reject) => { rejectRead = reject; })
+    });
+    const attempt = runImagegenAppServerAttempt(baseOptions({
+      client: harness.client,
+      receiptStore,
+      events: harness.events,
+      overrides: { fallbackReadDeadlineMs: 100 }
+    }));
+    while (harness.events.every(([kind]) => kind !== 'thread/read')) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    await emitNotification(turnCompletedNotification({ savedPath }));
+    const result = await attempt;
+    assert.equal(result.evidence.snapshots.turnCompletedVerified, true);
+    assert.equal(result.evidence.snapshots.threadReadVerified, false);
+    assert.equal(harness.events.filter(([kind]) => kind === 'thread/read').length, 1);
+    assert.equal(harness.events.filter(([kind]) => kind === 'turn/start').length, 1);
+    assert.equal(receiptEvents.filter(([kind]) => kind === 'receipt/record-image').length, 1);
+    rejectRead(Object.assign(new Error('late thread/read rejection'), { method: 'thread/read' }));
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(receiptEvents.filter(([kind]) => kind === 'receipt/record-image').length, 1);
   });
 
   await t.test('raw plus terminal without formal item events is poisoned', async () => {

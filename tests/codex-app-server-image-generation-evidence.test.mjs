@@ -57,6 +57,7 @@ const imageItem = (overrides = {}) => ({
 });
 
 const startedNotification = (overrides = {}) => ({
+  emittedAtMs: 999,
   method: 'item/started',
   params: {
     threadId: IDENTITY.threadId,
@@ -68,6 +69,7 @@ const startedNotification = (overrides = {}) => ({
 });
 
 const completedNotification = (overrides = {}) => ({
+  emittedAtMs: 1999,
   method: 'item/completed',
   params: {
     threadId: IDENTITY.threadId,
@@ -264,6 +266,13 @@ test('rejects unknown notification kinds and missing official identities', () =>
   assert.throws(
     () => parseCodexAppServerV0150ImageGenerationItemNotification(missingTurn),
     expectCode('CODEX_IMAGEGEN_EVIDENCE_SCHEMA_DRIFT')
+  );
+  assert.throws(
+    () => parseCodexAppServerV0150ImageGenerationItemNotification({
+      ...startedNotification(),
+      emittedAtMs: -1
+    }),
+    expectCode('CODEX_IMAGEGEN_EVIDENCE_FIELD_INVALID')
   );
   assert.throws(
     () => parseCodexAppServerV0150ImageGenerationItemNotification({

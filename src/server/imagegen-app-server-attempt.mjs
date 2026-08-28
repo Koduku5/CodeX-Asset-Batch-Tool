@@ -207,14 +207,19 @@ export const runImagegenAppServerAttempt = async (options = {}) => {
     4096
   );
   const fallbackReadIntervalMs = requireNonNegativeInteger(
-    options.fallbackReadIntervalMs ?? 250,
+    options.fallbackReadIntervalMs ?? 1_000,
     'fallbackReadIntervalMs',
     60_000
   );
   const fallbackReadMaxAttempts = requirePositiveInteger(
-    options.fallbackReadMaxAttempts ?? 20,
+    options.fallbackReadMaxAttempts ?? 60,
     'fallbackReadMaxAttempts',
     100
+  );
+  const fallbackReadDeadlineMs = requirePositiveInteger(
+    options.fallbackReadDeadlineMs ?? 60_000,
+    'fallbackReadDeadlineMs',
+    10 * 60_000
   );
   const dispatchId = requiredId(
     options.dispatchId ?? dispatchIdFor(claimIdentity),
@@ -235,7 +240,8 @@ export const runImagegenAppServerAttempt = async (options = {}) => {
     onImageStarted,
     maxBufferedNotifications,
     fallbackReadIntervalMs,
-    fallbackReadMaxAttempts
+    fallbackReadMaxAttempts,
+    fallbackReadDeadlineMs
   });
   const lifecycle = createManagedCodexThreadLifecycle({
     client,

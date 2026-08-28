@@ -60,7 +60,10 @@ const RAW_IMAGE_ITEM_KEYS = new Set([
 ]);
 const FAILURE_KEYS = new Set(['limitId', 'resetsAt', 'type']);
 const EXPECTED_IDENTITY_KEYS = new Set(['itemId', 'threadId', 'turnId']);
-const NOTIFICATION_KEYS = new Set(['jsonrpc', 'method', 'params']);
+// App Server 0.150 emits lifecycle notifications with a transport timestamp
+// alongside method/params. The generated Item*Notification schemas describe
+// params only; the live JSONL envelope adds emittedAtMs.
+const NOTIFICATION_KEYS = new Set(['emittedAtMs', 'jsonrpc', 'method', 'params']);
 const ITEM_STARTED_PARAMS_KEYS = new Set(['item', 'startedAtMs', 'threadId', 'turnId']);
 const ITEM_COMPLETED_PARAMS_KEYS = new Set(['completedAtMs', 'item', 'threadId', 'turnId']);
 const RAW_COMPLETED_PARAMS_KEYS = new Set(['item', 'threadId', 'turnId']);
@@ -540,6 +543,12 @@ const notificationEnvelope = (
       'CODEX_IMAGEGEN_EVIDENCE_NOTIFICATION_INVALID',
       `Codex App Server 0.150 ${expectedMethod} 通知结构无效`,
       { method: isRecord(notification) ? notification.method ?? null : null }
+    );
+  }
+  if (hasOwn(notification, 'emittedAtMs')) {
+    nonNegativeSafeInteger(
+      notification.emittedAtMs,
+      `${expectedMethod} notification.emittedAtMs`
     );
   }
   assertExactKeys(

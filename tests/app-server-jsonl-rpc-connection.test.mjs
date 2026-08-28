@@ -145,6 +145,71 @@ test('oversized inbound and outbound lines fail before unbounded buffering or wr
   outbound.connection.close();
 });
 
+test('default transport accepts bounded ImageGen-sized JSONL records', async () => {
+  const harness = createHarness();
+  const notifications = [];
+  const unsubscribe = harness.connection.subscribeNotifications(
+    { threadId: 'thread-image' },
+    (notification) => notifications.push(notification)
+  );
+  const imageResult = 'x'.repeat((1024 * 1024) + 1);
+
+  writeMessage(harness.input, {
+    method: 'item/completed',
+    params: {
+      threadId: 'thread-image',
+      turnId: 'turn-image',
+      item: {
+        id: 'item-image',
+        type: 'imageGeneration',
+        status: 'completed',
+        result: imageResult
+      }
+    }
+  });
+  await harness.connection.notificationRouter.whenIdle();
+
+  assert.equal(harness.connection.maxLineBytes, 32 * 1024 * 1024);
+  assert.equal(harness.connection.maxOutboundLineBytes, 1024 * 1024);
+  assert.equal(notifications.length, 1);
+  assert.equal(notifications[0].params.item.result.length, imageResult.length);
+  assert.equal(harness.connection.closed, false);
+  unsubscribe();
+  harness.connection.close();
+});
+
+test('large notification retention is bounded by cumulative queued bytes', async () => {
+  const harness = createHarness({ maxQueuedNotificationBytes: 512 * 1024 });
+  let releaseSubscriber;
+  const blocked = new Promise((resolve) => { releaseSubscriber = resolve; });
+  harness.connection.subscribeNotifications({}, async () => blocked);
+  const notification = {
+    method: 'item/completed',
+    params: {
+      threadId: 'thread-image',
+      turnId: 'turn-image',
+      item: {
+        id: 'item-image',
+        type: 'imageGeneration',
+        status: 'completed',
+        result: 'x'.repeat(300 * 1024)
+      }
+    }
+  };
+  writeMessage(harness.input, notification);
+  await tick();
+  const closed = once(harness.connection, 'close');
+  writeMessage(harness.input, notification);
+  const [error] = await closed;
+  assert.equal(error.code, 'APP_SERVER_NOTIFICATION_QUEUE_BYTES_LIMIT');
+  assert.equal(error.details.maxQueuedNotificationBytes, 512 * 1024);
+  assert.ok(error.details.queuedNotificationBytes > 300 * 1024);
+  assert.equal(harness.connection.closed, true);
+  releaseSubscriber();
+  await tick();
+  assert.equal(harness.connection.queuedNotificationBytes, 0);
+});
+
 test('server requests receive an explicit unsupported response while notifications remain ordered', async () => {
   const notifications = [];
   const { connection, input, written } = createHarness({

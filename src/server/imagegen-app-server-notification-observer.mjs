@@ -14,9 +14,11 @@ import {
   parseCodexAppServerV0150ImageGenerationItemNotification,
   parseCodexAppServerV0150RawImageGenerationCompletedNotification
 } from './codex-app-server/image-generation-evidence.mjs';
+import { performance } from 'node:perf_hooks';
 
 const TRANSIENT_THREAD_READ_CODES = new Set([
-  'CODEX_IMAGEGEN_EVIDENCE_SNAPSHOT_NOT_TERMINAL'
+  'CODEX_IMAGEGEN_EVIDENCE_SNAPSHOT_NOT_TERMINAL',
+  'CODEX_IMAGEGEN_EVIDENCE_SNAPSHOT_INCOMPLETE'
 ]);
 
 const notificationTurnIdentity = (notification) => {
@@ -57,7 +59,8 @@ export const createImagegenNotificationObserver = ({
   onImageStarted,
   maxBufferedNotifications,
   fallbackReadIntervalMs,
-  fallbackReadMaxAttempts
+  fallbackReadMaxAttempts,
+  fallbackReadDeadlineMs
 }) => {
   const protocolToken = VERIFIED_CODEX_APP_SERVER_V0150_IMAGE_GENERATION_PROTOCOL;
   let expectedThreadId = null;
@@ -74,6 +77,8 @@ export const createImagegenNotificationObserver = ({
   let eventTail = Promise.resolve();
   let fallbackTimer = null;
   let fallbackAttempts = 0;
+  let fallbackDeadlineAt = null;
+  let fallbackReadInFlight = false;
   const buffered = [];
   let resolveOutcome;
   const outcomePromise = new Promise((resolve) => { resolveOutcome = resolve; });
@@ -164,40 +169,92 @@ export const createImagegenNotificationObserver = ({
     || (error?.code === 'CODEX_IMAGEGEN_EVIDENCE_SNAPSHOT_AMBIGUOUS'
       && error?.details?.candidateCount === 0);
 
+  const fallbackDeadlineError = (cause = undefined) => new ImagegenAppServerAttemptError(
+    'CODEX_IMAGEGEN_EVIDENCE_TERMINAL_SNAPSHOT_MISSING',
+    'bounded thread/read fallback did not prove one terminal exact ImageGen turn',
+    { cause, details: { fallbackAttempts, fallbackReadDeadlineMs } }
+  );
+
+  const readThreadBeforeDeadline = async () => {
+    const remainingMs = fallbackDeadlineAt - performance.now();
+    if (remainingMs <= 0) throw fallbackDeadlineError();
+    let deadlineTimer;
+    try {
+      return await Promise.race([
+        Promise.resolve().then(() => client.readThread(
+          expectedThreadId,
+          { includeTurns: true }
+        )),
+        new Promise((_, reject) => {
+          deadlineTimer = setTimeout(
+            () => reject(fallbackDeadlineError()),
+            remainingMs
+          );
+          deadlineTimer.unref?.();
+        })
+      ]);
+    } finally {
+      clearTimeout(deadlineTimer);
+    }
+  };
+
   const scheduleFallbackRead = () => {
-    if (terminal || completedEvidence === null || fallbackTimer !== null) return;
+    if (terminal || completedEvidence === null || fallbackTimer !== null
+      || fallbackReadInFlight) return;
+    if (fallbackDeadlineAt === null) {
+      fallbackDeadlineAt = performance.now() + fallbackReadDeadlineMs;
+    }
+    const remainingMs = Math.max(0, fallbackDeadlineAt - performance.now());
     fallbackTimer = setTimeout(() => {
       fallbackTimer = null;
-      eventTail = eventTail.then(async () => {
-        if (terminal) return;
-        fallbackAttempts += 1;
-        let response;
-        try {
-          response = await client.readThread(expectedThreadId, { includeTurns: true });
-          crossCheckCodexAppServerV0150ImageGenerationSnapshots({
-            completedEvidence,
-            threadReadResponse: response,
-            protocolToken
-          });
-        } catch (error) {
+      if (terminal) return;
+      fallbackAttempts += 1;
+      fallbackReadInFlight = true;
+      void readThreadBeforeDeadline().then((response) => {
+        eventTail = eventTail.then(async () => {
+          fallbackReadInFlight = false;
+          if (terminal) return;
+          try {
+            crossCheckCodexAppServerV0150ImageGenerationSnapshots({
+              completedEvidence,
+              threadReadResponse: response,
+              protocolToken
+            });
+          } catch (error) {
+            if (fallbackAttempts < fallbackReadMaxAttempts
+              && performance.now() < fallbackDeadlineAt
+              && (transientThreadRead(error) || error?.method === 'thread/read')) {
+              scheduleFallbackRead();
+              return;
+            }
+            if (transientThreadRead(error) || error?.method === 'thread/read') {
+              throw fallbackDeadlineError(error);
+            }
+            throw error;
+          }
+          accumulator.addThreadReadResponse(response);
+          await finishEvidence();
+        }).catch(poison);
+      }, (error) => {
+        eventTail = eventTail.then(() => {
+          fallbackReadInFlight = false;
+          if (terminal) return;
+          if (error?.code === 'CODEX_IMAGEGEN_EVIDENCE_TERMINAL_SNAPSHOT_MISSING') {
+            throw error;
+          }
           if (fallbackAttempts < fallbackReadMaxAttempts
+            && performance.now() < fallbackDeadlineAt
             && (transientThreadRead(error) || error?.method === 'thread/read')) {
             scheduleFallbackRead();
             return;
           }
           if (transientThreadRead(error) || error?.method === 'thread/read') {
-            throw new ImagegenAppServerAttemptError(
-              'CODEX_IMAGEGEN_EVIDENCE_TERMINAL_SNAPSHOT_MISSING',
-              'bounded thread/read fallback did not prove one terminal exact ImageGen turn',
-              { cause: error, details: { fallbackAttempts } }
-            );
+            throw fallbackDeadlineError(error);
           }
           throw error;
-        }
-        accumulator.addThreadReadResponse(response);
-        await finishEvidence();
-      }).catch(poison);
-    }, fallbackReadIntervalMs);
+        }).catch(poison);
+      });
+    }, Math.min(fallbackReadIntervalMs, remainingMs));
   };
 
   const bindFirstImageItem = async (parsed, notification) => {
@@ -328,6 +385,23 @@ export const createImagegenNotificationObserver = ({
           'CODEX_IMAGEGEN_EVIDENCE_LIFECYCLE_INCOMPLETE',
           'turn/completed cannot replace formal item/started plus item/completed evidence'
         );
+      }
+      try {
+        crossCheckCodexAppServerV0150ImageGenerationSnapshots({
+          completedEvidence,
+          turnCompletedNotification: notification,
+          protocolToken
+        });
+      } catch (error) {
+        // Live 0.150 may emit a terminal summary view before thread/read can
+        // return the full turn. The summary is never accepted as evidence;
+        // retain the exact formal item lifecycle and require the bounded full
+        // thread/read fallback instead.
+        if (error?.code === 'CODEX_IMAGEGEN_EVIDENCE_SNAPSHOT_INCOMPLETE') {
+          scheduleFallbackRead();
+          return;
+        }
+        throw error;
       }
       accumulator.addTurnCompletedNotification(notification);
       await finishEvidence();
