@@ -13,7 +13,9 @@ import {
 import { normalizeClaimFenceV1 } from '../../engine/scripts/lib/imagegen-claim-contract.mjs';
 import { writeJsonFileAtomic } from './storage/atomic-json-file.mjs';
 
-const STATE_VERSION = 1;
+const STATE_VERSION = 2;
+const LEGACY_STATE_VERSION = 1;
+const LEGACY_MIN_TOTAL_CAPACITY = 4;
 const MAX_STATE_BYTES = 8 * 1024 * 1024;
 const CLOSE_HEADROOM_BYTES = 512 * 1024;
 const ACCOUNT_IDENTITY_HASH = /^[0-9a-f]{64}$/u;
@@ -28,8 +30,21 @@ export const IMAGEGEN_GLOBAL_LANES = Object.freeze([
 ]);
 
 export const IMAGEGEN_LANE_CAPACITY = 4;
-export const IMAGEGEN_MIN_TOTAL_CAPACITY = 4;
+export const IMAGEGEN_INITIAL_TOTAL_CAPACITY = 4;
+export const IMAGEGEN_MIN_TOTAL_CAPACITY = 1;
 export const IMAGEGEN_MAX_TOTAL_CAPACITY = 12;
+export const IMAGEGEN_AIMD_SUCCESS_THRESHOLD = 4;
+export const IMAGEGEN_AIMD_COOLDOWN_MS = 60_000;
+export const IMAGEGEN_HISTORY_COMPACTION_LIMIT = 512;
+
+export const IMAGEGEN_TERMINAL_OUTCOMES = Object.freeze([
+  'provider_success',
+  'provider_rate_limit',
+  'local_failure',
+  'project_failure',
+  'unknown_failure',
+  'uncertain_failure'
+]);
 
 export const IMAGEGEN_PROJECT_ADMISSION_STATES = Object.freeze([
   'open',
@@ -41,7 +56,9 @@ export const IMAGEGEN_PROJECT_ADMISSION_STATES = Object.freeze([
 
 const LANE_SET = new Set(IMAGEGEN_GLOBAL_LANES);
 const PROJECT_ADMISSION_SET = new Set(IMAGEGEN_PROJECT_ADMISSION_STATES);
+const TERMINAL_OUTCOME_SET = new Set(IMAGEGEN_TERMINAL_OUTCOMES);
 const STATE_KEYS = Object.freeze([
+  'adaptiveCapacity',
   'abortedReservations',
   'accountIdentityHash',
   'effectiveTotalCapacity',
@@ -56,9 +73,17 @@ const STATE_KEYS = Object.freeze([
   'version',
   'withdrawalJournal'
 ]);
-const LEGACY_STATE_KEYS = Object.freeze(
-  STATE_KEYS.filter((key) => key !== 'turnClosedReservations')
+const V1_STATE_KEYS = Object.freeze(
+  STATE_KEYS.filter((key) => key !== 'adaptiveCapacity')
 );
+const LEGACY_V1_STATE_KEYS = Object.freeze(
+  V1_STATE_KEYS.filter((key) => key !== 'turnClosedReservations')
+);
+const ADAPTIVE_CAPACITY_KEYS = Object.freeze([
+  'cooldownUntil',
+  'feedbackEpoch',
+  'successStreak'
+]);
 const IDENTITY_KEYS = Object.freeze([
   'claimId',
   'executionId',
@@ -76,6 +101,7 @@ const IDENTITY_KEYS = Object.freeze([
 const INVOCATION_IDENTITY_KEYS = Object.freeze(['threadId', 'turnId', 'itemId']);
 const TURN_IDENTITY_KEYS = Object.freeze(['threadId', 'turnId']);
 const ITEM_IDENTITY_KEYS = Object.freeze(['itemId']);
+const TERMINAL_HISTORY_REFERENCE_KEYS = Object.freeze(['identity', 'reservationToken']);
 const PROJECT_ADMISSION_KEYS = Object.freeze(['projectId', 'state', 'updatedAt']);
 const PENDING_KEYS = Object.freeze(['identity', 'requestedAt', 'requestedSequence']);
 const QUEUE_KEYS = Object.freeze([
@@ -85,16 +111,27 @@ const QUEUE_KEYS = Object.freeze([
   'projectId'
 ]);
 const RESERVATION_KEYS = Object.freeze([
+  'feedbackEpoch',
   'grantedAt',
   'grantedSequence',
   'identity',
   'reservationToken'
 ]);
+const V1_RESERVATION_KEYS = Object.freeze(
+  RESERVATION_KEYS.filter((key) => key !== 'feedbackEpoch')
+);
 const RELEASED_RESERVATION_KEYS = Object.freeze([
+  'feedbackEpoch',
   'identity',
+  'outcome',
   'releasedAt',
   'reservationToken'
 ]);
+const V1_RELEASED_RESERVATION_KEYS = Object.freeze(
+  RELEASED_RESERVATION_KEYS.filter(
+    (key) => !['feedbackEpoch', 'outcome'].includes(key)
+  )
+);
 const ABORTED_RESERVATION_KEYS = Object.freeze([
   'abortedAt',
   'identity',
@@ -318,7 +355,27 @@ const assertCapacity = (value) => {
   if (!Number.isSafeInteger(value)
     || value < IMAGEGEN_MIN_TOTAL_CAPACITY
     || value > IMAGEGEN_MAX_TOTAL_CAPACITY) {
-    throw new TypeError('effectiveTotalCapacity must be an integer from 4 through 12');
+    throw new TypeError('effectiveTotalCapacity must be an integer from 1 through 12');
+  }
+  return value;
+};
+
+const nextFeedbackEpoch = (state) => {
+  if (state.adaptiveCapacity.feedbackEpoch >= Number.MAX_SAFE_INTEGER) {
+    fail('IMAGEGEN_FEEDBACK_EPOCH_EXHAUSTED', 'ImageGen feedback epoch is exhausted');
+  }
+  state.adaptiveCapacity.feedbackEpoch += 1;
+  return state.adaptiveCapacity.feedbackEpoch;
+};
+
+const resetFeedbackWindow = (state) => {
+  nextFeedbackEpoch(state);
+  state.adaptiveCapacity.successStreak = 0;
+};
+
+const normalizeTerminalOutcome = (value) => {
+  if (!TERMINAL_OUTCOME_SET.has(value)) {
+    throw new TypeError(`outcome must be one of: ${IMAGEGEN_TERMINAL_OUTCOMES.join(', ')}`);
   }
   return value;
 };
@@ -534,10 +591,51 @@ const validatePersistedIdentity = (value, options = undefined) => {
   }
 };
 
-const validateState = (value, expectedAccountIdentityHash) => {
-  if (hasExactKeys(value, LEGACY_STATE_KEYS)) {
-    value = { ...value, turnClosedReservations: [] };
+const migrateV1State = (value) => {
+  if (!isRecord(value) || value.version !== LEGACY_STATE_VERSION) return value;
+  let legacy = value;
+  if (hasExactKeys(legacy, LEGACY_V1_STATE_KEYS)) {
+    legacy = { ...legacy, turnClosedReservations: [] };
   }
+  if (!hasExactKeys(legacy, V1_STATE_KEYS)
+    || !Number.isSafeInteger(legacy.effectiveTotalCapacity)
+    || legacy.effectiveTotalCapacity < LEGACY_MIN_TOTAL_CAPACITY
+    || legacy.effectiveTotalCapacity > IMAGEGEN_MAX_TOTAL_CAPACITY
+    || !Array.isArray(legacy.reservations)
+    || legacy.reservations.some((entry) => !hasExactKeys(entry, V1_RESERVATION_KEYS))
+    || !Array.isArray(legacy.releasedReservations)
+    || legacy.releasedReservations.some(
+      (entry) => !hasExactKeys(entry, V1_RELEASED_RESERVATION_KEYS)
+    )
+    || !Array.isArray(legacy.withdrawalJournal)
+    || legacy.withdrawalJournal.some((entry) => (
+      !isRecord(entry)
+      || !['project_admission', 'runtime_generation_switch'].includes(entry.kind)
+    ))) {
+    fail(
+      'IMAGEGEN_CAPACITY_STATE_INVALID',
+      'ImageGen global capacity state has an invalid legacy v1 envelope'
+    );
+  }
+  return {
+    ...legacy,
+    version: STATE_VERSION,
+    adaptiveCapacity: {
+      cooldownUntil: null,
+      feedbackEpoch: 0,
+      successStreak: 0
+    },
+    reservations: legacy.reservations.map((entry) => ({ ...entry, feedbackEpoch: 0 })),
+    releasedReservations: legacy.releasedReservations.map((entry) => ({
+      ...entry,
+      feedbackEpoch: 0,
+      outcome: null
+    }))
+  };
+};
+
+const validateState = (value, expectedAccountIdentityHash) => {
+  value = migrateV1State(value);
   if (!hasExactKeys(value, STATE_KEYS)
     || value.version !== STATE_VERSION
     || value.accountIdentityHash !== expectedAccountIdentityHash
@@ -551,6 +649,17 @@ const validateState = (value, expectedAccountIdentityHash) => {
     || !Number.isSafeInteger(value.effectiveTotalCapacity)
     || value.effectiveTotalCapacity < IMAGEGEN_MIN_TOTAL_CAPACITY
     || value.effectiveTotalCapacity > IMAGEGEN_MAX_TOTAL_CAPACITY
+    || !hasExactKeys(value.adaptiveCapacity, ADAPTIVE_CAPACITY_KEYS)
+    || !Number.isSafeInteger(value.adaptiveCapacity.feedbackEpoch)
+    || value.adaptiveCapacity.feedbackEpoch < 0
+    || !Number.isSafeInteger(value.adaptiveCapacity.successStreak)
+    || value.adaptiveCapacity.successStreak < 0
+    || value.adaptiveCapacity.successStreak >= IMAGEGEN_AIMD_SUCCESS_THRESHOLD
+    || !(value.adaptiveCapacity.cooldownUntil === null
+      || isTimestamp(value.adaptiveCapacity.cooldownUntil))
+    || (value.adaptiveCapacity.cooldownUntil !== null
+      && (value.adaptiveCapacity.feedbackEpoch < 1
+        || value.adaptiveCapacity.successStreak !== 0))
     || !Array.isArray(value.projectAdmissions)
     || !Array.isArray(value.queues)
     || !Array.isArray(value.reservations)
@@ -558,7 +667,7 @@ const validateState = (value, expectedAccountIdentityHash) => {
     || !Array.isArray(value.releasedReservations)
     || !Array.isArray(value.turnClosedReservations)
     || !Array.isArray(value.withdrawalJournal)) {
-    fail('IMAGEGEN_CAPACITY_STATE_INVALID', 'ImageGen global capacity state has an invalid v1 envelope');
+    fail('IMAGEGEN_CAPACITY_STATE_INVALID', 'ImageGen global capacity state has an invalid v2 envelope');
   }
 
   const projectAdmissions = new Map();
@@ -586,7 +695,7 @@ const validateState = (value, expectedAccountIdentityHash) => {
   const normalizedPendingWithdrawals = [];
   for (const entry of value.withdrawalJournal) {
     if (!hasExactKeys(entry, PENDING_WITHDRAWAL_KEYS)
-      || !['project_admission', 'runtime_generation_switch'].includes(entry.kind)
+      || !['pending_claim', 'project_admission', 'runtime_generation_switch'].includes(entry.kind)
       || !Array.isArray(entry.identities)
       || !RUNTIME_GENERATION.test(entry.runtimeGeneration)
       || !isTimestamp(entry.createdAt)
@@ -604,19 +713,26 @@ const validateState = (value, expectedAccountIdentityHash) => {
     }
     withdrawalOperationIds.add(operationId);
     const projectWithdrawal = entry.kind === 'project_admission';
+    const runtimeWithdrawal = entry.kind === 'runtime_generation_switch';
+    const claimWithdrawal = entry.kind === 'pending_claim';
     if ((projectWithdrawal
       && (typeof entry.projectId !== 'string'
         || !PROJECT_ADMISSION_SET.has(entry.previousState)
         || !PROJECT_ADMISSION_SET.has(entry.nextState)))
-      || (!projectWithdrawal
+      || (runtimeWithdrawal
         && (entry.projectId !== null
           || !RUNTIME_GENERATION.test(entry.previousState)
           || !RUNTIME_GENERATION.test(entry.nextState)
-          || entry.runtimeGeneration !== entry.previousState))) {
+          || entry.runtimeGeneration !== entry.previousState))
+      || (claimWithdrawal
+        && (typeof entry.projectId !== 'string'
+          || entry.previousState !== 'pending'
+          || entry.nextState !== 'withdrawn'
+          || entry.identities.length !== 1))) {
       fail('IMAGEGEN_CAPACITY_STATE_INVALID', 'withdrawal operation states are inconsistent');
     }
     let projectId = null;
-    if (projectWithdrawal) {
+    if (projectWithdrawal || claimWithdrawal) {
       try {
         projectId = assertIdentifier(entry.projectId, 'withdrawal projectId');
       } catch (error) {
@@ -627,8 +743,11 @@ const validateState = (value, expectedAccountIdentityHash) => {
       const identity = validatePersistedIdentity(candidate, { invocation: 'unbound' });
       const key = claimFenceKey(identity);
       if (withdrawnAdmissionIdentities.has(key)
-        || (projectWithdrawal && identity.projectId !== projectId)
-        || (!projectWithdrawal && identity.runtimeGeneration !== entry.previousState)) {
+        || (projectWithdrawal && (identity.projectId !== projectId
+          || identity.runtimeGeneration !== entry.runtimeGeneration))
+        || (runtimeWithdrawal && identity.runtimeGeneration !== entry.previousState)
+        || (claimWithdrawal && (identity.projectId !== projectId
+          || identity.runtimeGeneration !== entry.runtimeGeneration))) {
         fail('IMAGEGEN_CAPACITY_STATE_INVALID', 'withdrawn claim crossed its operation fence');
       }
       withdrawnAdmissionIdentities.add(key);
@@ -706,6 +825,9 @@ const validateState = (value, expectedAccountIdentityHash) => {
     if (!hasExactKeys(reservation, RESERVATION_KEYS)
       || typeof reservation.reservationToken !== 'string'
       || !RESERVATION_TOKEN.test(reservation.reservationToken)
+      || !Number.isSafeInteger(reservation.feedbackEpoch)
+      || reservation.feedbackEpoch < 0
+      || reservation.feedbackEpoch > value.adaptiveCapacity.feedbackEpoch
       || !isTimestamp(reservation.grantedAt)) {
       fail('IMAGEGEN_CAPACITY_STATE_INVALID', 'persisted active reservation is invalid');
     }
@@ -849,6 +971,12 @@ const validateState = (value, expectedAccountIdentityHash) => {
     if (!hasExactKeys(released, RELEASED_RESERVATION_KEYS)
       || typeof released.reservationToken !== 'string'
       || !RESERVATION_TOKEN.test(released.reservationToken)
+      || !Number.isSafeInteger(released.feedbackEpoch)
+      || released.feedbackEpoch < 0
+      || released.feedbackEpoch > value.adaptiveCapacity.feedbackEpoch
+      || !(released.outcome === null || TERMINAL_OUTCOME_SET.has(released.outcome))
+      || (released.outcome === 'provider_rate_limit'
+        && released.feedbackEpoch >= value.adaptiveCapacity.feedbackEpoch)
       || !isTimestamp(released.releasedAt)
       || reservationTokens.has(released.reservationToken)) {
       fail('IMAGEGEN_CAPACITY_STATE_INVALID', 'persisted released reservation is invalid');
@@ -882,6 +1010,7 @@ const validateState = (value, expectedAccountIdentityHash) => {
 
   return {
     ...value,
+    adaptiveCapacity: { ...value.adaptiveCapacity },
     projectAdmissions: value.projectAdmissions.map((entry) => ({ ...entry })),
     withdrawalJournal: normalizedPendingWithdrawals,
     queues: normalizedQueues,
@@ -911,6 +1040,11 @@ const newState = ({ accountIdentityHash, runtimeGeneration, effectiveTotalCapaci
   runtimeGeneration,
   pendingRuntimeGeneration: null,
   effectiveTotalCapacity,
+  adaptiveCapacity: {
+    cooldownUntil: null,
+    feedbackEpoch: 0,
+    successStreak: 0
+  },
   sequence: 0,
   projectAdmissions: [],
   withdrawalJournal: [],
@@ -945,6 +1079,71 @@ const activeCounts = (state) => {
     lanes.set(reservation.identity.lane, lanes.get(reservation.identity.lane) + 1);
   }
   return { total: state.reservations.length, lanes };
+};
+
+const adaptiveCapacitySnapshot = (state) => ({
+  effectiveTotalCapacity: state.effectiveTotalCapacity,
+  cooldownUntil: state.adaptiveCapacity.cooldownUntil,
+  feedbackEpoch: state.adaptiveCapacity.feedbackEpoch,
+  successStreak: state.adaptiveCapacity.successStreak
+});
+
+const applyTerminalFeedback = ({ state, reservation, outcome, settledAt }) => {
+  const previous = adaptiveCapacitySnapshot(state);
+  let status = 'neutral_ignored';
+  if (outcome === 'provider_rate_limit') {
+    const proposedCooldown = new Date(
+      Date.parse(settledAt) + IMAGEGEN_AIMD_COOLDOWN_MS
+    ).toISOString();
+    state.effectiveTotalCapacity = Math.max(
+      IMAGEGEN_MIN_TOTAL_CAPACITY,
+      Math.floor(state.effectiveTotalCapacity / 2)
+    );
+    state.adaptiveCapacity.successStreak = 0;
+    state.adaptiveCapacity.cooldownUntil = state.adaptiveCapacity.cooldownUntil === null
+      || Date.parse(proposedCooldown) > Date.parse(state.adaptiveCapacity.cooldownUntil)
+      ? proposedCooldown
+      : state.adaptiveCapacity.cooldownUntil;
+    nextFeedbackEpoch(state);
+    status = 'capacity_reduced';
+  } else if (outcome === 'provider_success') {
+    if (state.pendingRuntimeGeneration !== null) {
+      status = 'runtime_switch_ignored';
+    } else if (reservation.feedbackEpoch !== state.adaptiveCapacity.feedbackEpoch) {
+      status = 'stale_epoch_ignored';
+    } else if (state.adaptiveCapacity.cooldownUntil !== null
+      && Date.parse(settledAt) < Date.parse(state.adaptiveCapacity.cooldownUntil)) {
+      status = 'cooldown_ignored';
+    } else {
+      state.adaptiveCapacity.cooldownUntil = null;
+      if (state.effectiveTotalCapacity >= IMAGEGEN_MAX_TOTAL_CAPACITY) {
+        state.adaptiveCapacity.successStreak = 0;
+        status = 'maximum_capacity';
+      } else {
+        state.adaptiveCapacity.successStreak += 1;
+        if (state.adaptiveCapacity.successStreak >= IMAGEGEN_AIMD_SUCCESS_THRESHOLD) {
+          state.effectiveTotalCapacity = Math.min(
+            IMAGEGEN_MAX_TOTAL_CAPACITY,
+            state.effectiveTotalCapacity + 1
+          );
+          state.adaptiveCapacity.successStreak = 0;
+          status = 'capacity_increased';
+        } else {
+          status = 'success_recorded';
+        }
+      }
+    }
+  } else {
+    state.adaptiveCapacity.successStreak = 0;
+    status = 'success_streak_reset';
+  }
+  return {
+    status,
+    outcome,
+    reservationFeedbackEpoch: reservation.feedbackEpoch,
+    previous,
+    current: adaptiveCapacitySnapshot(state)
+  };
 };
 
 const compareFairQueues = (left, right) => {
@@ -994,6 +1193,7 @@ const dispatchState = (state, { now, createReservationToken }) => {
     const reservation = {
       reservationToken,
       identity: request.identity,
+      feedbackEpoch: state.adaptiveCapacity.feedbackEpoch,
       grantedSequence,
       grantedAt: currentTimestamp(now)
     };
@@ -1119,7 +1319,7 @@ export const openImagegenGlobalScheduler = async ({
   applicationStateRoot,
   accountIdentityHash,
   initialRuntimeGeneration,
-  initialEffectiveTotalCapacity = IMAGEGEN_MIN_TOTAL_CAPACITY,
+  initialEffectiveTotalCapacity = IMAGEGEN_INITIAL_TOTAL_CAPACITY,
   now = () => new Date(),
   createReservationToken = () => randomUUID()
 } = {}) => {
@@ -1175,7 +1375,8 @@ export const openImagegenGlobalScheduler = async ({
     await ensureStateLocation({ applicationStateRoot: storageRoot, target });
     try {
       const text = await readFile(target, 'utf8');
-      parseState(text, accountIdentityHash);
+      const parsed = parseState(text, accountIdentityHash);
+      if (JSON.parse(text).version === LEGACY_STATE_VERSION) await persist(parsed);
     } catch (error) {
       if (error?.code !== 'ENOENT') throw error;
       await persist(newState({
@@ -1281,6 +1482,109 @@ export const openImagegenGlobalScheduler = async ({
     );
     return { changed: true, result: { status: 'queued', reservation: null } };
   });
+
+  const withdrawPendingClaim = (input) => {
+    assertExactRecord(input, ['identity', 'operationId'], 'pending claim withdrawal input');
+    const operationId = assertIdentifier(input.operationId, 'operationId');
+    const identity = normalizeIdentity(input.identity, { invocation: 'unbound' });
+    return mutate(async (state) => {
+      const existingOperation = state.withdrawalJournal.find(
+        (entry) => entry.operationId === operationId
+      );
+      if (existingOperation) {
+        if (existingOperation.kind !== 'pending_claim'
+          || existingOperation.identities.length !== 1
+          || !sameIdentity(existingOperation.identities[0], identity)) {
+          fail('WITHDRAWAL_OPERATION_CONFLICT', 'operationId is bound to another withdrawal');
+        }
+        return {
+          changed: false,
+          result: {
+            operationId,
+            status: 'already_withdrawn',
+            removedPendingClaim: existingOperation.identities[0],
+            grants: []
+          }
+        };
+      }
+      assertRuntimeMatches(state, identity.runtimeGeneration);
+      if (state.reservations.some(
+        (entry) => admissionIdentityKey(entry.identity) === identityKey(identity)
+      )) {
+        fail(
+          'IMAGEGEN_PENDING_CLAIM_ALREADY_RESERVED',
+          'active reservation cannot be withdrawn as a pending claim'
+        );
+      }
+      let queue = null;
+      let pendingIndex = -1;
+      for (const candidate of state.queues) {
+        const index = candidate.pending.findIndex(
+          (entry) => sameIdentity(entry.identity, identity)
+        );
+        if (index >= 0) {
+          queue = candidate;
+          pendingIndex = index;
+          break;
+        }
+      }
+      if (queue === null) {
+        const fenceKey = claimFenceKey(identity);
+        if (state.withdrawalJournal.some(
+          (entry) => entry.identities.some(
+            (candidate) => claimFenceKey(candidate) === fenceKey
+          )
+        )) {
+          fail('CLAIM_RESERVATION_WITHDRAWN', 'pending claim was withdrawn by another operation');
+        }
+        if ([
+          ...state.abortedReservations,
+          ...state.turnClosedReservations,
+          ...state.releasedReservations
+        ].some((entry) => claimFenceKey(entry.identity) === fenceKey)) {
+          fail('CLAIM_RESERVATION_RETIRED', 'terminal claim cannot be withdrawn as pending');
+        }
+        const conflict = state.queues.flatMap((entry) => entry.pending).find(
+          (entry) => queueItemKey(entry.identity) === queueItemKey(identity)
+        );
+        if (conflict) {
+          fail(
+            'IMAGEGEN_PENDING_CLAIM_IDENTITY_MISMATCH',
+            'pending queue item belongs to another exact claim identity'
+          );
+        }
+        fail('IMAGEGEN_PENDING_CLAIM_NOT_FOUND', 'pending claim identity is unknown');
+      }
+      const [removed] = queue.pending.splice(pendingIndex, 1);
+      state.withdrawalJournal.push({
+        operationId,
+        kind: 'pending_claim',
+        projectId: identity.projectId,
+        runtimeGeneration: identity.runtimeGeneration,
+        previousState: 'pending',
+        nextState: 'withdrawn',
+        createdAt: currentTimestamp(now),
+        acknowledgedAt: null,
+        identities: [identity]
+      });
+      cleanupQueues(state);
+      const dispatched = dispatchWithoutConsumingCloseHeadroom(
+        state,
+        { now, createReservationToken }
+      );
+      return {
+        changed: true,
+        result: {
+          operationId,
+          status: 'withdrawn',
+          removedPendingClaim: removed.identity,
+          grants: dispatched.result.grants,
+          dispatchStatus: dispatched.result.status ?? 'runtime_switch_pending',
+          dispatchErrorCode: dispatched.result.errorCode ?? null
+        }
+      };
+    });
+  };
 
   const dispatch = (input) => {
     assertExactRecord(input, ['runtimeGeneration'], 'dispatch input');
@@ -1578,6 +1882,7 @@ export const openImagegenGlobalScheduler = async ({
         const previousRuntimeGeneration = state.runtimeGeneration;
         state.runtimeGeneration = state.pendingRuntimeGeneration;
         state.pendingRuntimeGeneration = null;
+        resetFeedbackWindow(state);
         runtimeSwitch = {
           status: 'completed',
           previousRuntimeGeneration,
@@ -1699,6 +2004,7 @@ export const openImagegenGlobalScheduler = async ({
         const previousRuntimeGeneration = state.runtimeGeneration;
         state.runtimeGeneration = state.pendingRuntimeGeneration;
         state.pendingRuntimeGeneration = null;
+        resetFeedbackWindow(state);
         runtimeSwitch = {
           status: 'completed',
           previousRuntimeGeneration,
@@ -1728,11 +2034,8 @@ export const openImagegenGlobalScheduler = async ({
     });
   };
 
-  const release = (input) => {
-    assertExactRecord(input, ['identity', 'reservationToken'], 'release input');
-    const reservationToken = normalizeReservationToken(input.reservationToken);
-    const identity = normalizeIdentity(input.identity, { invocation: 'bound' });
-    return mutate(async (state) => {
+  const settleImageBoundReservation = ({ reservationToken, identity, outcome = null }) => mutate(
+    async (state) => {
       const activeIndex = state.reservations.findIndex(
         (entry) => entry.reservationToken === reservationToken
       );
@@ -1768,10 +2071,29 @@ export const openImagegenGlobalScheduler = async ({
         if (!sameIdentity(released.identity, identity)) {
           fail('IMAGEGEN_RESERVATION_IDENTITY_MISMATCH', 'released token identity does not match');
         }
+        if (outcome !== null && released.outcome === null) {
+          fail(
+            'IMAGEGEN_RESERVATION_OUTCOME_MISSING',
+            'legacy release cannot be replayed as trusted terminal feedback'
+          );
+        }
+        if (outcome !== null && released.outcome !== outcome) {
+          fail(
+            'IMAGEGEN_RESERVATION_OUTCOME_CONFLICT',
+            'reservation terminal outcome cannot be replaced'
+          );
+        }
         return {
           changed: false,
           result: {
-            status: 'already_released',
+            status: outcome === null ? 'already_released' : 'already_settled',
+            ...(outcome === null ? {} : {
+              outcome,
+              feedback: {
+                status: 'already_recorded',
+                current: adaptiveCapacitySnapshot(state)
+              }
+            }),
             grants: [],
             runtimeSwitch: state.pendingRuntimeGeneration === null
               ? null
@@ -1783,11 +2105,20 @@ export const openImagegenGlobalScheduler = async ({
       if (!sameIdentity(reservation.identity, identity)) {
         fail('IMAGEGEN_RESERVATION_IDENTITY_MISMATCH', 'active token identity does not match');
       }
+      const releasedAt = currentTimestamp(now);
+      const feedback = outcome === null ? null : applyTerminalFeedback({
+        state,
+        reservation,
+        outcome,
+        settledAt: releasedAt
+      });
       state.reservations.splice(activeIndex, 1);
       state.releasedReservations.push({
         reservationToken,
         identity,
-        releasedAt: currentTimestamp(now)
+        feedbackEpoch: reservation.feedbackEpoch,
+        outcome,
+        releasedAt
       });
       cleanupQueues(state);
       let runtimeSwitch = null;
@@ -1795,6 +2126,7 @@ export const openImagegenGlobalScheduler = async ({
         const previousRuntimeGeneration = state.runtimeGeneration;
         state.runtimeGeneration = state.pendingRuntimeGeneration;
         state.pendingRuntimeGeneration = null;
+        resetFeedbackWindow(state);
         runtimeSwitch = {
           status: 'completed',
           previousRuntimeGeneration,
@@ -1813,13 +2145,36 @@ export const openImagegenGlobalScheduler = async ({
       return {
         changed: true,
         result: {
-          status: 'released',
+          status: outcome === null ? 'released' : 'settled',
+          ...(outcome === null ? {} : { outcome, feedback }),
           grants: dispatched.result.grants,
           dispatchStatus: dispatched.result.status ?? 'runtime_switch_pending',
           dispatchErrorCode: dispatched.result.errorCode ?? null,
           runtimeSwitch
         }
       };
+    }
+  );
+
+  const release = (input) => {
+    assertExactRecord(input, ['identity', 'reservationToken'], 'release input');
+    return settleImageBoundReservation({
+      reservationToken: normalizeReservationToken(input.reservationToken),
+      identity: normalizeIdentity(input.identity, { invocation: 'bound' })
+    });
+  };
+
+  /**
+   * Atomically records a coordinator-classified terminal provider outcome,
+   * releases its exact image-bound reservation, updates account AIMD state,
+   * and returns every fair replacement grant produced by the same mutation.
+   */
+  const settleReservation = (input) => {
+    assertExactRecord(input, ['identity', 'outcome', 'reservationToken'], 'settlement input');
+    return settleImageBoundReservation({
+      reservationToken: normalizeReservationToken(input.reservationToken),
+      identity: normalizeIdentity(input.identity, { invocation: 'bound' }),
+      outcome: normalizeTerminalOutcome(input.outcome)
     });
   };
 
@@ -1936,6 +2291,7 @@ export const openImagegenGlobalScheduler = async ({
       assertCurrentRuntime(state, input.runtimeGeneration);
       const previous = state.effectiveTotalCapacity;
       state.effectiveTotalCapacity = capacity;
+      if (previous !== capacity) resetFeedbackWindow(state);
       const dispatched = dispatchState(state, { now, createReservationToken });
       assertCloseHeadroom(
         state,
@@ -2051,6 +2407,7 @@ export const openImagegenGlobalScheduler = async ({
       if (state.reservations.length === 0) {
         state.runtimeGeneration = next;
         state.pendingRuntimeGeneration = null;
+        resetFeedbackWindow(state);
         assertCloseHeadroom(
           state,
           'runtime switch is deferred to preserve reservation close headroom'
@@ -2122,6 +2479,186 @@ export const openImagegenGlobalScheduler = async ({
     });
   };
 
+  /**
+   * Explicit, bounded maintenance boundary. Detailed terminal identities are
+   * removed only when the recovery owner confirms each exact token+identity;
+   * withdrawal identities additionally require their durable acknowledgement.
+   */
+  const compactHistory = (input) => {
+    assertExactRecord(input, [
+      'acknowledgedWithdrawalOperationIds',
+      'confirmedTerminals',
+      'retentionCutoff',
+      'runtimeGeneration'
+    ], 'history compaction input');
+    assertRuntimeGeneration(input.runtimeGeneration);
+    if (!isTimestamp(input.retentionCutoff)) {
+      throw new TypeError('retentionCutoff must be an exact ISO timestamp');
+    }
+    if (!Array.isArray(input.confirmedTerminals)
+      || !Array.isArray(input.acknowledgedWithdrawalOperationIds)
+      || input.confirmedTerminals.length + input.acknowledgedWithdrawalOperationIds.length < 1
+      || input.confirmedTerminals.length + input.acknowledgedWithdrawalOperationIds.length
+        > IMAGEGEN_HISTORY_COMPACTION_LIMIT) {
+      throw new TypeError(
+        `history compaction must confirm 1..${IMAGEGEN_HISTORY_COMPACTION_LIMIT} entries`
+      );
+    }
+    const confirmedTerminals = input.confirmedTerminals.map((entry) => {
+      assertExactRecord(entry, TERMINAL_HISTORY_REFERENCE_KEYS, 'terminal history reference');
+      return {
+        reservationToken: normalizeReservationToken(entry.reservationToken),
+        identity: normalizeIdentity(entry.identity)
+      };
+    });
+    const terminalTokens = new Set(confirmedTerminals.map((entry) => entry.reservationToken));
+    if (terminalTokens.size !== confirmedTerminals.length) {
+      throw new TypeError('terminal history references cannot duplicate reservationToken');
+    }
+    const acknowledgedWithdrawalOperationIds = input.acknowledgedWithdrawalOperationIds.map(
+      (entry) => assertIdentifier(entry, 'acknowledged withdrawal operationId')
+    );
+    if (new Set(acknowledgedWithdrawalOperationIds).size
+      !== acknowledgedWithdrawalOperationIds.length) {
+      throw new TypeError('acknowledged withdrawal operationIds cannot be duplicated');
+    }
+    const cutoffMilliseconds = Date.parse(input.retentionCutoff);
+    return mutate(async (state) => {
+      assertRuntimeMatches(state, input.runtimeGeneration);
+      if (cutoffMilliseconds > Date.parse(currentTimestamp(now))) {
+        fail(
+          'IMAGEGEN_HISTORY_RETENTION_CUTOFF_FUTURE',
+          'retention cutoff cannot be later than the trusted maintenance clock'
+        );
+      }
+      const terminalByToken = new Map([
+        ...state.abortedReservations.map((entry) => [entry.reservationToken, {
+          entry,
+          kind: 'aborted',
+          timestamp: entry.abortedAt
+        }]),
+        ...state.turnClosedReservations.map((entry) => [entry.reservationToken, {
+          entry,
+          kind: 'turn_closed',
+          timestamp: entry.closedAt
+        }]),
+        ...state.releasedReservations.map((entry) => [entry.reservationToken, {
+          entry,
+          kind: 'released',
+          timestamp: entry.releasedAt
+        }])
+      ]);
+      const activeOrPendingFences = new Set([
+        ...state.reservations.map((entry) => claimFenceKey(entry.identity)),
+        ...state.queues.flatMap((entry) => entry.pending.map(
+          (pending) => claimFenceKey(pending.identity)
+        ))
+      ]);
+      const unacknowledgedWithdrawalFences = new Set(
+        state.withdrawalJournal
+          .filter((entry) => entry.acknowledgedAt === null)
+          .flatMap((entry) => entry.identities.map((identity) => claimFenceKey(identity)))
+      );
+      const removed = { aborted: 0, released: 0, turnClosed: 0, withdrawals: 0 };
+      for (const reference of confirmedTerminals) {
+        if (state.reservations.some(
+          (entry) => entry.reservationToken === reference.reservationToken
+        )) {
+          fail(
+            'IMAGEGEN_TERMINAL_HISTORY_STILL_ACTIVE',
+            'active reservation cannot be compacted as terminal history'
+          );
+        }
+        const terminal = terminalByToken.get(reference.reservationToken);
+        if (!terminal) {
+          fail(
+            'IMAGEGEN_TERMINAL_HISTORY_NOT_FOUND',
+            'confirmed terminal reservation history is unknown'
+          );
+        }
+        if (!sameIdentity(terminal.entry.identity, reference.identity)) {
+          fail(
+            'IMAGEGEN_RESERVATION_IDENTITY_MISMATCH',
+            'terminal history reference does not match its exact identity'
+          );
+        }
+        if (Date.parse(terminal.timestamp) >= cutoffMilliseconds) {
+          fail(
+            'IMAGEGEN_HISTORY_RETENTION_NOT_MET',
+            'terminal history has not exceeded the explicit retention cutoff'
+          );
+        }
+        const fenceKey = claimFenceKey(reference.identity);
+        if (activeOrPendingFences.has(fenceKey)
+          || unacknowledgedWithdrawalFences.has(fenceKey)) {
+          fail(
+            'IMAGEGEN_TERMINAL_HISTORY_REFERENCED',
+            'terminal identity still has an active recovery reference'
+          );
+        }
+        if (terminal.kind === 'aborted') removed.aborted += 1;
+        else if (terminal.kind === 'turn_closed') removed.turnClosed += 1;
+        else removed.released += 1;
+      }
+      const confirmedWithdrawalIds = new Set(acknowledgedWithdrawalOperationIds);
+      for (const operationId of confirmedWithdrawalIds) {
+        const operation = state.withdrawalJournal.find(
+          (entry) => entry.operationId === operationId
+        );
+        if (!operation) {
+          fail('WITHDRAWAL_OPERATION_NOT_FOUND', 'confirmed withdrawal operation is unknown');
+        }
+        if (operation.acknowledgedAt === null) {
+          fail(
+            'WITHDRAWAL_OPERATION_NOT_ACKNOWLEDGED',
+            'unacknowledged recovery identity cannot be compacted'
+          );
+        }
+        if (Date.parse(operation.acknowledgedAt) >= cutoffMilliseconds) {
+          fail(
+            'IMAGEGEN_HISTORY_RETENTION_NOT_MET',
+            'withdrawal acknowledgement has not exceeded the explicit retention cutoff'
+          );
+        }
+        if (operation.identities.some((identity) => (
+          activeOrPendingFences.has(claimFenceKey(identity))
+        ))) {
+          fail(
+            'IMAGEGEN_TERMINAL_HISTORY_REFERENCED',
+            'acknowledged withdrawal identity is still active or pending'
+          );
+        }
+        removed.withdrawals += 1;
+      }
+      state.abortedReservations = state.abortedReservations.filter(
+        (entry) => !terminalTokens.has(entry.reservationToken)
+      );
+      state.turnClosedReservations = state.turnClosedReservations.filter(
+        (entry) => !terminalTokens.has(entry.reservationToken)
+      );
+      state.releasedReservations = state.releasedReservations.filter(
+        (entry) => !terminalTokens.has(entry.reservationToken)
+      );
+      state.withdrawalJournal = state.withdrawalJournal.filter(
+        (entry) => !confirmedWithdrawalIds.has(entry.operationId)
+      );
+      const dispatched = dispatchWithoutConsumingCloseHeadroom(
+        state,
+        { now, createReservationToken }
+      );
+      return {
+        changed: true,
+        result: {
+          status: 'compacted',
+          removed,
+          grants: dispatched.result.grants,
+          dispatchStatus: dispatched.result.status ?? 'runtime_switch_pending',
+          dispatchErrorCode: dispatched.result.errorCode ?? null
+        }
+      };
+    });
+  };
+
   const listPendingWithdrawals = () => withTargetLock(target, async () => {
     const state = await readCurrent();
     return cloneFrozen(state.withdrawalJournal.filter((entry) => entry.acknowledgedAt === null));
@@ -2131,6 +2668,7 @@ export const openImagegenGlobalScheduler = async ({
 
   return Object.freeze({
     enqueue,
+    withdrawPendingClaim,
     dispatch,
     bindTurnIdentity,
     bindImageIdentity,
@@ -2138,10 +2676,12 @@ export const openImagegenGlobalScheduler = async ({
     abortUnboundReservation,
     closeTurnWithoutImage,
     release,
+    settleReservation,
     setProjectAdmission,
     setEffectiveTotalCapacity,
     switchRuntimeGeneration,
     acknowledgeWithdrawal,
+    compactHistory,
     listPendingWithdrawals,
     inspect,
     get statePath() { return target; }

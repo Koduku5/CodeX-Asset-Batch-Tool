@@ -6,6 +6,9 @@ import test from 'node:test';
 
 import {
   createTurnWithoutImageEvidence,
+  IMAGEGEN_AIMD_COOLDOWN_MS,
+  IMAGEGEN_INITIAL_TOTAL_CAPACITY,
+  IMAGEGEN_MIN_TOTAL_CAPACITY,
   ImagegenGlobalSchedulerError,
   openImagegenGlobalScheduler
 } from '../src/server/imagegen-global-scheduler.mjs';
@@ -19,6 +22,13 @@ const RUNTIME_C = '3'.repeat(32);
 const createClock = () => {
   let tick = 0;
   return () => new Date(Date.UTC(2026, 7, 28, 0, 0, tick++));
+};
+
+const createManualClock = (initial = '2026-08-28T00:00:00.000Z') => {
+  let current = Date.parse(initial);
+  const clock = () => new Date(current);
+  clock.advance = (milliseconds) => { current += milliseconds; };
+  return clock;
 };
 
 const createTokenFactory = (prefix = 'reservation') => {
@@ -89,7 +99,8 @@ const createFixture = async (context, {
   runtimeGeneration = RUNTIME_A,
   capacity = 4,
   tokenPrefix = 'reservation',
-  createReservationToken = null
+  createReservationToken = null,
+  now = null
 } = {}) => {
   const applicationStateRoot = await mkdtemp(path.join(os.tmpdir(), 'ka-imagegen-scheduler-'));
   context.after(() => rm(applicationStateRoot, { recursive: true, force: true }));
@@ -98,7 +109,7 @@ const createFixture = async (context, {
     accountIdentityHash,
     initialRuntimeGeneration: runtimeGeneration,
     initialEffectiveTotalCapacity: capacity,
-    now: createClock(),
+    now: now ?? createClock(),
     createReservationToken: createReservationToken ?? createTokenFactory(tokenPrefix)
   });
   return { applicationStateRoot, scheduler };
@@ -257,6 +268,7 @@ test('restart preserves claim slot and rejects persisted identities that omit it
     }),
     { code: 'IMAGEGEN_CAPACITY_STATE_INVALID' }
   );
+
 });
 
 test('one project can borrow four capacity reservations in its lane when no other key is pending', async (context) => {
@@ -381,6 +393,368 @@ test('adaptive capacity increase dispatches waiting work but never exceeds lane 
   for (const lane of lanes) {
     assert.equal(state.reservations.filter((entry) => entry.identity.lane === lane).length, 4);
   }
+});
+
+test('default capacity remains 4 while the persisted hard lower bound is 1', async (context) => {
+  assert.equal(IMAGEGEN_INITIAL_TOTAL_CAPACITY, 4);
+  assert.equal(IMAGEGEN_MIN_TOTAL_CAPACITY, 1);
+  const defaultFixture = await createFixture(context);
+  assert.equal((await defaultFixture.scheduler.inspect()).effectiveTotalCapacity, 4);
+
+  const minimumFixture = await createFixture(context, { capacity: 1, tokenPrefix: 'minimum' });
+  await enqueueAll(minimumFixture.scheduler, [
+    identity({ projectId: 'minimum-a', index: 1 }),
+    identity({ projectId: 'minimum-b', index: 1 })
+  ]);
+  assert.equal((await minimumFixture.scheduler.dispatch({
+    runtimeGeneration: RUNTIME_A
+  })).grants.length, 1);
+  assert.throws(
+    () => minimumFixture.scheduler.setEffectiveTotalCapacity({
+      runtimeGeneration: RUNTIME_A,
+      effectiveTotalCapacity: 0
+    }),
+    TypeError
+  );
+});
+
+test('four current-epoch provider successes add one capacity and return every fair grant', async (context) => {
+  const clock = createManualClock();
+  const { applicationStateRoot, scheduler } = await createFixture(context, {
+    now: clock,
+    tokenPrefix: 'success'
+  });
+  const claims = Array.from({ length: 10 }, (_, offset) => identity({
+    projectId: `success-project-${String(offset + 1).padStart(2, '0')}`,
+    lane: offset % 2 === 0 ? 'generation' : 'gallery-revision',
+    index: 1
+  }));
+  await enqueueAll(scheduler, claims);
+  const initial = (await scheduler.dispatch({ runtimeGeneration: RUNTIME_A })).grants;
+  assert.equal(initial.length, 4);
+  const bound = [];
+  for (const grant of initial) bound.push((await bindGrant(scheduler, grant)).reservation);
+
+  await assert.rejects(
+    scheduler.settleReservation({
+      reservationToken: bound[0].reservationToken,
+      identity: { ...bound[0].identity, slot: bound[0].identity.slot === 1 ? 2 : 1 },
+      outcome: 'provider_success'
+    }),
+    { code: 'IMAGEGEN_RESERVATION_IDENTITY_MISMATCH' }
+  );
+  assert.equal((await scheduler.inspect()).adaptiveCapacity.successStreak, 0);
+
+  const settlements = [];
+  for (const reservation of bound.slice(0, 3)) {
+    settlements.push(await scheduler.settleReservation({
+      reservationToken: reservation.reservationToken,
+      identity: reservation.identity,
+      outcome: 'provider_success'
+    }));
+  }
+  const reopened = await openImagegenGlobalScheduler({
+    applicationStateRoot,
+    accountIdentityHash: ACCOUNT_A,
+    initialRuntimeGeneration: RUNTIME_A,
+    now: clock,
+    createReservationToken: createTokenFactory('success-reopened')
+  });
+  assert.equal((await reopened.inspect()).adaptiveCapacity.successStreak, 3);
+  settlements.push(await reopened.settleReservation({
+    reservationToken: bound[3].reservationToken,
+    identity: bound[3].identity,
+    outcome: 'provider_success'
+  }));
+
+  assert.deepEqual(
+    settlements.map((entry) => entry.feedback.status),
+    ['success_recorded', 'success_recorded', 'success_recorded', 'capacity_increased']
+  );
+  assert.equal(settlements[3].grants.length, 2);
+  const state = await reopened.inspect();
+  assert.equal(state.effectiveTotalCapacity, 5);
+  assert.equal(state.adaptiveCapacity.successStreak, 0);
+  assert.equal(state.reservations.length, 5);
+  for (const lane of ['generation', 'gallery-revision', 'gallery-derivation']) {
+    assert.ok(state.reservations.filter((entry) => entry.identity.lane === lane).length <= 4);
+  }
+
+  const replay = await reopened.settleReservation({
+    reservationToken: bound[3].reservationToken,
+    identity: bound[3].identity,
+    outcome: 'provider_success'
+  });
+  assert.equal(replay.status, 'already_settled');
+  assert.deepEqual(replay.grants, []);
+  assert.equal((await reopened.inspect()).effectiveTotalCapacity, 5);
+  await assert.rejects(
+    reopened.settleReservation({
+      reservationToken: bound[3].reservationToken,
+      identity: bound[3].identity,
+      outcome: 'provider_rate_limit'
+    }),
+    { code: 'IMAGEGEN_RESERVATION_OUTCOME_CONFLICT' }
+  );
+});
+
+test('neutral outcomes and legacy release never count as provider success', async (context) => {
+  const { scheduler } = await createFixture(context, { tokenPrefix: 'neutral' });
+  const claims = Array.from({ length: 5 }, (_, offset) => identity({
+    projectId: `neutral-${offset + 1}`,
+    index: 1
+  }));
+  await enqueueAll(scheduler, claims.slice(0, 4));
+  const grants = (await scheduler.dispatch({ runtimeGeneration: RUNTIME_A })).grants;
+  const bound = [];
+  for (const grant of grants) bound.push((await bindGrant(scheduler, grant)).reservation);
+
+  await scheduler.settleReservation({
+    reservationToken: bound[0].reservationToken,
+    identity: bound[0].identity,
+    outcome: 'provider_success'
+  });
+  await scheduler.settleReservation({
+    reservationToken: bound[1].reservationToken,
+    identity: bound[1].identity,
+    outcome: 'local_failure'
+  });
+  await scheduler.settleReservation({
+    reservationToken: bound[2].reservationToken,
+    identity: bound[2].identity,
+    outcome: 'project_failure'
+  });
+  assert.equal((await scheduler.inspect()).adaptiveCapacity.successStreak, 0);
+  const unknown = await scheduler.settleReservation({
+    reservationToken: bound[3].reservationToken,
+    identity: bound[3].identity,
+    outcome: 'unknown_failure'
+  });
+  assert.equal(unknown.feedback.status, 'success_streak_reset');
+  assert.equal((await scheduler.inspect()).adaptiveCapacity.successStreak, 0);
+  assert.equal((await scheduler.inspect()).effectiveTotalCapacity, 4);
+
+  await scheduler.enqueue(claims[4]);
+  const legacyGrant = (await scheduler.dispatch({ runtimeGeneration: RUNTIME_A })).grants[0];
+  const legacyBound = (await bindGrant(scheduler, legacyGrant)).reservation;
+  assert.equal((await scheduler.release({
+    reservationToken: legacyBound.reservationToken,
+    identity: legacyBound.identity
+  })).status, 'released');
+  assert.equal((await scheduler.inspect()).adaptiveCapacity.successStreak, 0);
+  await assert.rejects(
+    scheduler.settleReservation({
+      reservationToken: legacyBound.reservationToken,
+      identity: legacyBound.identity,
+      outcome: 'provider_success'
+    }),
+    { code: 'IMAGEGEN_RESERVATION_OUTCOME_MISSING' }
+  );
+  assert.throws(
+    () => scheduler.settleReservation({
+      reservationToken: legacyBound.reservationToken,
+      identity: legacyBound.identity,
+      outcome: 'rate_limit_maybe'
+    }),
+    TypeError
+  );
+});
+
+test('rate limit halves capacity, fences old successes, and persists cooldown per account', async (context) => {
+  const clock = createManualClock();
+  const { applicationStateRoot, scheduler } = await createFixture(context, {
+    capacity: 2,
+    now: clock,
+    tokenPrefix: 'throttle-a'
+  });
+  const accountB = await openImagegenGlobalScheduler({
+    applicationStateRoot,
+    accountIdentityHash: ACCOUNT_B,
+    initialRuntimeGeneration: RUNTIME_A,
+    now: clock,
+    createReservationToken: createTokenFactory('throttle-b')
+  });
+  const oldClaims = [1, 2].map((index) => identity({
+    projectId: `throttle-old-${index}`,
+    index: 1
+  }));
+  await enqueueAll(scheduler, oldClaims);
+  const oldGrants = (await scheduler.dispatch({ runtimeGeneration: RUNTIME_A })).grants;
+  const oldBound = [];
+  for (const grant of oldGrants) oldBound.push((await bindGrant(scheduler, grant)).reservation);
+  const waitingClaims = [1, 2].map((index) => identity({
+    projectId: `throttle-new-${index}`,
+    index: 1
+  }));
+  await enqueueAll(scheduler, waitingClaims);
+
+  const throttled = await scheduler.settleReservation({
+    reservationToken: oldBound[0].reservationToken,
+    identity: oldBound[0].identity,
+    outcome: 'provider_rate_limit'
+  });
+  assert.equal(throttled.feedback.status, 'capacity_reduced');
+  assert.equal(throttled.feedback.current.effectiveTotalCapacity, 1);
+  assert.equal(throttled.feedback.current.feedbackEpoch, 1);
+  assert.equal(
+    Date.parse(throttled.feedback.current.cooldownUntil) - Date.parse(clock().toISOString()),
+    IMAGEGEN_AIMD_COOLDOWN_MS
+  );
+  assert.deepEqual(throttled.grants, []);
+  assert.equal((await scheduler.settleReservation({
+    reservationToken: oldBound[0].reservationToken,
+    identity: oldBound[0].identity,
+    outcome: 'provider_rate_limit'
+  })).status, 'already_settled');
+
+  const stale = await scheduler.settleReservation({
+    reservationToken: oldBound[1].reservationToken,
+    identity: oldBound[1].identity,
+    outcome: 'provider_success'
+  });
+  assert.equal(stale.feedback.status, 'stale_epoch_ignored');
+  assert.equal(stale.grants.length, 1);
+  const cooldownBound = (await bindGrant(scheduler, stale.grants[0])).reservation;
+  const cooldown = await scheduler.settleReservation({
+    reservationToken: cooldownBound.reservationToken,
+    identity: cooldownBound.identity,
+    outcome: 'provider_success'
+  });
+  assert.equal(cooldown.feedback.status, 'cooldown_ignored');
+  assert.equal(cooldown.grants.length, 1);
+  const afterCooldownGrant = cooldown.grants[0];
+
+  const reopened = await openImagegenGlobalScheduler({
+    applicationStateRoot,
+    accountIdentityHash: ACCOUNT_A,
+    initialRuntimeGeneration: RUNTIME_A,
+    now: clock,
+    createReservationToken: createTokenFactory('throttle-reopened')
+  });
+  assert.deepEqual((await reopened.inspect()).adaptiveCapacity, {
+    cooldownUntil: throttled.feedback.current.cooldownUntil,
+    feedbackEpoch: 1,
+    successStreak: 0
+  });
+  assert.equal((await reopened.inspect()).effectiveTotalCapacity, 1);
+  assert.equal((await accountB.inspect()).effectiveTotalCapacity, 4);
+  assert.deepEqual((await accountB.inspect()).adaptiveCapacity, {
+    cooldownUntil: null,
+    feedbackEpoch: 0,
+    successStreak: 0
+  });
+
+  const afterCooldownBound = (await bindGrant(reopened, afterCooldownGrant)).reservation;
+  clock.advance(IMAGEGEN_AIMD_COOLDOWN_MS + 1);
+  const recovered = await reopened.settleReservation({
+    reservationToken: afterCooldownBound.reservationToken,
+    identity: afterCooldownBound.identity,
+    outcome: 'provider_success'
+  });
+  assert.equal(recovered.feedback.status, 'success_recorded');
+  assert.equal(recovered.feedback.current.successStreak, 1);
+  assert.equal(recovered.feedback.current.cooldownUntil, null);
+  assert.equal(recovered.feedback.current.effectiveTotalCapacity, 1);
+});
+
+test('a second explicit rate limit extends cooldown and halves the already reduced capacity', async (context) => {
+  const clock = createManualClock();
+  const { scheduler } = await createFixture(context, {
+    capacity: 4,
+    now: clock,
+    tokenPrefix: 'extended-throttle'
+  });
+  const claims = [1, 2].map((index) => identity({
+    projectId: `extended-throttle-${index}`,
+    index: 1
+  }));
+  await enqueueAll(scheduler, claims);
+  const grants = (await scheduler.dispatch({ runtimeGeneration: RUNTIME_A })).grants;
+  const first = (await bindGrant(scheduler, grants[0])).reservation;
+  const second = (await bindGrant(scheduler, grants[1])).reservation;
+  const firstThrottle = await scheduler.settleReservation({
+    reservationToken: first.reservationToken,
+    identity: first.identity,
+    outcome: 'provider_rate_limit'
+  });
+  assert.equal(firstThrottle.feedback.current.effectiveTotalCapacity, 2);
+  clock.advance(30_000);
+  const secondThrottle = await scheduler.settleReservation({
+    reservationToken: second.reservationToken,
+    identity: second.identity,
+    outcome: 'provider_rate_limit'
+  });
+  assert.equal(secondThrottle.feedback.current.effectiveTotalCapacity, 1);
+  assert.equal(secondThrottle.feedback.current.feedbackEpoch, 2);
+  assert.equal(
+    Date.parse(secondThrottle.feedback.current.cooldownUntil)
+      - Date.parse(firstThrottle.feedback.current.cooldownUntil),
+    30_000
+  );
+});
+
+test('exact pending withdrawal is durable, idempotent, and routes all resulting grants', async (context) => {
+  const { applicationStateRoot, scheduler } = await createFixture(context, {
+    tokenPrefix: 'pending-withdrawal'
+  });
+  const removed = identity({ projectId: 'withdraw-pending-a', index: 1 });
+  const replacement = identity({ projectId: 'withdraw-pending-b', index: 1 });
+  await enqueueAll(scheduler, [removed, replacement]);
+
+  await assert.rejects(
+    scheduler.withdrawPendingClaim({
+      operationId: 'withdraw-wrong-pending-fence-0000',
+      identity: { ...removed, nonce: `${removed.nonce}-different` }
+    }),
+    { code: 'IMAGEGEN_PENDING_CLAIM_IDENTITY_MISMATCH' }
+  );
+
+  const withdrawn = await scheduler.withdrawPendingClaim({
+    operationId: 'withdraw-one-pending-claim-0001',
+    identity: removed
+  });
+  assert.equal(withdrawn.status, 'withdrawn');
+  assert.deepEqual(withdrawn.removedPendingClaim, removed);
+  assert.equal(withdrawn.grants.length, 1);
+  assert.equal(withdrawn.grants[0].identity.claimId, replacement.claimId);
+  assert.equal((await scheduler.withdrawPendingClaim({
+    operationId: 'withdraw-one-pending-claim-0001',
+    identity: removed
+  })).status, 'already_withdrawn');
+  assert.deepEqual((await scheduler.withdrawPendingClaim({
+    operationId: 'withdraw-one-pending-claim-0001',
+    identity: removed
+  })).grants, []);
+  await assert.rejects(
+    scheduler.withdrawPendingClaim({
+      operationId: 'withdraw-active-claim-0002',
+      identity: withdrawn.grants[0].identity
+    }),
+    { code: 'IMAGEGEN_PENDING_CLAIM_ALREADY_RESERVED' }
+  );
+  await assert.rejects(scheduler.enqueue(removed), { code: 'CLAIM_RESERVATION_WITHDRAWN' });
+  const pendingWithdrawals = await scheduler.listPendingWithdrawals();
+  assert.equal(pendingWithdrawals.length, 1);
+  assert.equal(pendingWithdrawals[0].kind, 'pending_claim');
+  assert.deepEqual(pendingWithdrawals[0].identities, [removed]);
+
+  const reopened = await openImagegenGlobalScheduler({
+    applicationStateRoot,
+    accountIdentityHash: ACCOUNT_A,
+    initialRuntimeGeneration: RUNTIME_A,
+    now: createClock(),
+    createReservationToken: createTokenFactory('pending-withdrawal-reopened')
+  });
+  assert.equal((await reopened.listPendingWithdrawals())[0].operationId,
+    'withdraw-one-pending-claim-0001');
+  await assert.rejects(reopened.enqueue(removed), { code: 'CLAIM_RESERVATION_WITHDRAWN' });
+  await assert.rejects(
+    reopened.withdrawPendingClaim({
+      operationId: 'withdraw-one-pending-claim-0001',
+      identity: replacement
+    }),
+    { code: 'WITHDRAWAL_OPERATION_CONFLICT' }
+  );
 });
 
 test('pausing, cancelling and project integrity blocking only close that project admission', async (context) => {
@@ -562,7 +936,7 @@ test('duplicate claims do not duplicate capacity and release requires the full e
   await assert.rejects(scheduler.enqueue(claim), { code: 'CLAIM_RESERVATION_RETIRED' });
 });
 
-test('account identity hashes use independent v1 state files and persist reservations across reopen', async (context) => {
+test('account identity hashes use independent state files and persist reservations across reopen', async (context) => {
   const applicationStateRoot = await mkdtemp(path.join(os.tmpdir(), 'ka-imagegen-accounts-'));
   context.after(() => rm(applicationStateRoot, { recursive: true, force: true }));
   const schedulerA = await openImagegenGlobalScheduler({
@@ -1089,9 +1463,102 @@ test('turn-without-image closure survives restart and completes a draining runti
   })).status, 'already_closed_without_image');
 });
 
-test('legacy exact v1 state gains an empty turn-closure journal and tampered evidence fails closed', async (context) => {
+test('strict v1 migration upgrades active and released reservation feedback fields', async (context) => {
+  const { applicationStateRoot, scheduler } = await createFixture(context, {
+    tokenPrefix: 'v1-active'
+  });
+  const claims = [1, 2].map((index) => identity({ projectId: 'v1-active', index }));
+  await enqueueAll(scheduler, claims);
+  const grants = (await scheduler.dispatch({ runtimeGeneration: RUNTIME_A })).grants;
+  const released = (await bindGrant(scheduler, grants[0], 'v1-released')).reservation;
+  await bindGrant(scheduler, grants[1], 'v1-still-active');
+  await scheduler.release({
+    reservationToken: released.reservationToken,
+    identity: released.identity
+  });
+
+  const legacy = JSON.parse(await readFile(scheduler.statePath, 'utf8'));
+  legacy.version = 1;
+  delete legacy.adaptiveCapacity;
+  for (const reservation of legacy.reservations) delete reservation.feedbackEpoch;
+  for (const terminal of legacy.releasedReservations) {
+    delete terminal.feedbackEpoch;
+    delete terminal.outcome;
+  }
+  await writeFile(scheduler.statePath, `${JSON.stringify(legacy, null, 2)}\n`, 'utf8');
+
+  const reopened = await openImagegenGlobalScheduler({
+    applicationStateRoot,
+    accountIdentityHash: ACCOUNT_A,
+    initialRuntimeGeneration: RUNTIME_A,
+    now: createClock(),
+    createReservationToken: createTokenFactory('v1-active-reopened')
+  });
+  const migrated = await reopened.inspect();
+  assert.equal(migrated.version, 2);
+  assert.deepEqual(migrated.adaptiveCapacity, {
+    cooldownUntil: null,
+    feedbackEpoch: 0,
+    successStreak: 0
+  });
+  assert.equal(migrated.reservations[0].feedbackEpoch, 0);
+  assert.equal(migrated.releasedReservations[0].feedbackEpoch, 0);
+  assert.equal(migrated.releasedReservations[0].outcome, null);
+  assert.equal(JSON.parse(await readFile(reopened.statePath, 'utf8')).version, 2);
+
+  const invalidV1 = await createFixture(context, { capacity: 1, tokenPrefix: 'invalid-v1' });
+  const invalidState = JSON.parse(await readFile(invalidV1.scheduler.statePath, 'utf8'));
+  invalidState.version = 1;
+  delete invalidState.adaptiveCapacity;
+  await writeFile(
+    invalidV1.scheduler.statePath,
+    `${JSON.stringify(invalidState, null, 2)}\n`,
+    'utf8'
+  );
+  await assert.rejects(
+    openImagegenGlobalScheduler({
+      applicationStateRoot: invalidV1.applicationStateRoot,
+      accountIdentityHash: ACCOUNT_A,
+      initialRuntimeGeneration: RUNTIME_A
+    }),
+    { code: 'IMAGEGEN_CAPACITY_STATE_INVALID' }
+  );
+
+  const mixedV1 = await createFixture(context, { tokenPrefix: 'mixed-v1' });
+  const mixedState = JSON.parse(await readFile(mixedV1.scheduler.statePath, 'utf8'));
+  mixedState.version = 1;
+  delete mixedState.adaptiveCapacity;
+  mixedState.withdrawalJournal.push({
+    operationId: 'v2-kind-inside-v1-envelope',
+    kind: 'pending_claim',
+    projectId: 'mixed-v1-project',
+    runtimeGeneration: RUNTIME_A,
+    previousState: 'pending',
+    nextState: 'withdrawn',
+    createdAt: '2026-08-28T00:00:00.000Z',
+    acknowledgedAt: null,
+    identities: [identity({ projectId: 'mixed-v1-project', index: 1 })]
+  });
+  await writeFile(
+    mixedV1.scheduler.statePath,
+    `${JSON.stringify(mixedState, null, 2)}\n`,
+    'utf8'
+  );
+  await assert.rejects(
+    openImagegenGlobalScheduler({
+      applicationStateRoot: mixedV1.applicationStateRoot,
+      accountIdentityHash: ACCOUNT_A,
+      initialRuntimeGeneration: RUNTIME_A
+    }),
+    { code: 'IMAGEGEN_CAPACITY_STATE_INVALID' }
+  );
+});
+
+test('legacy exact v1 state migrates AIMD defaults and an empty turn-closure journal', async (context) => {
   const legacyFixture = await createFixture(context, { tokenPrefix: 'legacy' });
   const legacyState = JSON.parse(await readFile(legacyFixture.scheduler.statePath, 'utf8'));
+  legacyState.version = 1;
+  delete legacyState.adaptiveCapacity;
   delete legacyState.turnClosedReservations;
   await writeFile(
     legacyFixture.scheduler.statePath,
@@ -1105,7 +1572,15 @@ test('legacy exact v1 state gains an empty turn-closure journal and tampered evi
     now: createClock(),
     createReservationToken: createTokenFactory('legacy-reopened')
   });
-  assert.deepEqual((await legacyReopened.inspect()).turnClosedReservations, []);
+  const migrated = await legacyReopened.inspect();
+  assert.equal(migrated.version, 2);
+  assert.deepEqual(migrated.adaptiveCapacity, {
+    cooldownUntil: null,
+    feedbackEpoch: 0,
+    successStreak: 0
+  });
+  assert.deepEqual(migrated.turnClosedReservations, []);
+  assert.equal(JSON.parse(await readFile(legacyReopened.statePath, 'utf8')).version, 2);
   await legacyReopened.setEffectiveTotalCapacity({
     runtimeGeneration: RUNTIME_A,
     effectiveTotalCapacity: 5
@@ -1114,7 +1589,9 @@ test('legacy exact v1 state gains an empty turn-closure journal and tampered evi
     JSON.parse(await readFile(legacyReopened.statePath, 'utf8')).turnClosedReservations,
     []
   );
+});
 
+test('tampered no-image evidence fails closed without replacing account state', async (context) => {
   const tamperFixture = await createFixture(context, { tokenPrefix: 'tamper' });
   const tamperClaim = identity({ projectId: 'tamper-project', index: 1 });
   await tamperFixture.scheduler.enqueue(tamperClaim);
@@ -1154,6 +1631,142 @@ test('legacy exact v1 state gains an empty turn-closure journal and tampered evi
   );
 });
 
+test('explicit bounded compaction removes only confirmed old terminal and acknowledged recovery history', async (context) => {
+  const clock = createManualClock();
+  const { applicationStateRoot, scheduler } = await createFixture(context, {
+    now: clock,
+    tokenPrefix: 'compaction'
+  });
+  const claims = [
+    identity({ projectId: 'compact-released', index: 1 }),
+    identity({ projectId: 'compact-aborted', index: 1 }),
+    identity({ projectId: 'compact-closed', index: 1 })
+  ];
+  await enqueueAll(scheduler, claims);
+  const grants = (await scheduler.dispatch({ runtimeGeneration: RUNTIME_A })).grants;
+  const released = (await bindGrant(scheduler, grants[0], 'compact-release')).reservation;
+  await scheduler.settleReservation({
+    reservationToken: released.reservationToken,
+    identity: released.identity,
+    outcome: 'provider_success'
+  });
+  await scheduler.abortUnboundReservation({
+    reservationToken: grants[1].reservationToken,
+    admissionIdentity: grants[1].identity,
+    reasonCode: 'confirmed_unstarted_abort'
+  });
+  const closedTurn = (await bindTurnGrant(scheduler, grants[2], 'compact-close')).reservation;
+  await scheduler.closeTurnWithoutImage({
+    reservationToken: grants[2].reservationToken,
+    turnBoundIdentity: closedTurn.identity,
+    evidence: noImageEvidence(closedTurn.identity, 'compact-close')
+  });
+  const withdrawnClaim = identity({ projectId: 'compact-withdrawn', index: 1 });
+  await scheduler.enqueue(withdrawnClaim);
+  await scheduler.withdrawPendingClaim({
+    operationId: 'compact-withdrawal-operation-0001',
+    identity: withdrawnClaim
+  });
+  assert.throws(
+    () => scheduler.compactHistory({
+      runtimeGeneration: RUNTIME_A,
+      retentionCutoff: clock().toISOString(),
+      confirmedTerminals: Array.from({ length: 513 }, () => null),
+      acknowledgedWithdrawalOperationIds: []
+    }),
+    TypeError
+  );
+  await assert.rejects(
+    scheduler.compactHistory({
+      runtimeGeneration: RUNTIME_A,
+      retentionCutoff: new Date(
+        Date.parse(clock().toISOString()) + 1
+      ).toISOString(),
+      confirmedTerminals: [{
+        reservationToken: released.reservationToken,
+        identity: released.identity
+      }],
+      acknowledgedWithdrawalOperationIds: []
+    }),
+    { code: 'IMAGEGEN_HISTORY_RETENTION_CUTOFF_FUTURE' }
+  );
+
+  clock.advance(24 * 60 * 60 * 1000);
+  await assert.rejects(
+    scheduler.compactHistory({
+      runtimeGeneration: RUNTIME_A,
+      retentionCutoff: clock().toISOString(),
+      confirmedTerminals: [],
+      acknowledgedWithdrawalOperationIds: ['compact-withdrawal-operation-0001']
+    }),
+    { code: 'WITHDRAWAL_OPERATION_NOT_ACKNOWLEDGED' }
+  );
+  await scheduler.acknowledgeWithdrawal({
+    operationId: 'compact-withdrawal-operation-0001'
+  });
+  await assert.rejects(
+    scheduler.compactHistory({
+      runtimeGeneration: RUNTIME_A,
+      retentionCutoff: clock().toISOString(),
+      confirmedTerminals: [],
+      acknowledgedWithdrawalOperationIds: ['compact-withdrawal-operation-0001']
+    }),
+    { code: 'IMAGEGEN_HISTORY_RETENTION_NOT_MET' }
+  );
+  const maintenanceWaiting = identity({ projectId: 'compact-maintenance-waiting', index: 1 });
+  await scheduler.enqueue(maintenanceWaiting);
+  clock.advance(1);
+  const retentionCutoff = clock().toISOString();
+  await assert.rejects(
+    scheduler.compactHistory({
+      runtimeGeneration: RUNTIME_A,
+      retentionCutoff,
+      confirmedTerminals: [{
+        reservationToken: released.reservationToken,
+        identity: { ...released.identity, slot: released.identity.slot === 1 ? 2 : 1 }
+      }],
+      acknowledgedWithdrawalOperationIds: []
+    }),
+    { code: 'IMAGEGEN_RESERVATION_IDENTITY_MISMATCH' }
+  );
+  assert.equal((await scheduler.inspect()).releasedReservations.length, 1);
+
+  const compacted = await scheduler.compactHistory({
+    runtimeGeneration: RUNTIME_A,
+    retentionCutoff,
+    confirmedTerminals: [
+      { reservationToken: released.reservationToken, identity: released.identity },
+      { reservationToken: grants[1].reservationToken, identity: grants[1].identity },
+      { reservationToken: grants[2].reservationToken, identity: closedTurn.identity }
+    ],
+    acknowledgedWithdrawalOperationIds: ['compact-withdrawal-operation-0001']
+  });
+  assert.equal(compacted.status, 'compacted');
+  assert.deepEqual(compacted.removed, {
+    aborted: 1,
+    released: 1,
+    turnClosed: 1,
+    withdrawals: 1
+  });
+  assert.equal(compacted.grants.length, 1);
+  assert.equal(compacted.grants[0].identity.claimId, maintenanceWaiting.claimId);
+  const state = await scheduler.inspect();
+  assert.deepEqual(state.abortedReservations, []);
+  assert.deepEqual(state.releasedReservations, []);
+  assert.deepEqual(state.turnClosedReservations, []);
+  assert.deepEqual(state.withdrawalJournal, []);
+
+  const reopened = await openImagegenGlobalScheduler({
+    applicationStateRoot,
+    accountIdentityHash: ACCOUNT_A,
+    initialRuntimeGeneration: RUNTIME_A,
+    now: clock,
+    createReservationToken: createTokenFactory('compaction-reopened')
+  });
+  assert.equal((await reopened.inspect()).version, 2);
+  assert.deepEqual((await reopened.inspect()).releasedReservations, []);
+});
+
 test('idle runtime switch is atomic and idempotent', async (context) => {
   const { scheduler } = await createFixture(context);
   assert.deepEqual(await scheduler.switchRuntimeGeneration({
@@ -1180,7 +1793,90 @@ test('idle runtime switch is atomic and idempotent', async (context) => {
   });
 });
 
-test('strict paths and exact v1 schema fail closed instead of replacing corrupt account state', async (context) => {
+test('strict v2 AIMD, feedback epoch, and terminal outcome schema fail closed on tamper', async (context) => {
+  const activeFixture = await createFixture(context, { tokenPrefix: 'v2-tamper-active' });
+  const claim = identity({ projectId: 'v2-tamper-active', index: 1 });
+  await activeFixture.scheduler.enqueue(claim);
+  await activeFixture.scheduler.dispatch({ runtimeGeneration: RUNTIME_A });
+  const original = JSON.parse(await readFile(activeFixture.scheduler.statePath, 'utf8'));
+
+  const invalidStreak = structuredClone(original);
+  invalidStreak.adaptiveCapacity.successStreak = 4;
+  await writeFile(
+    activeFixture.scheduler.statePath,
+    `${JSON.stringify(invalidStreak, null, 2)}\n`,
+    'utf8'
+  );
+  await assert.rejects(
+    activeFixture.scheduler.inspect(),
+    { code: 'IMAGEGEN_CAPACITY_STATE_INVALID' }
+  );
+  await writeFile(
+    activeFixture.scheduler.statePath,
+    `${JSON.stringify(original, null, 2)}\n`,
+    'utf8'
+  );
+
+  const impossibleCooldown = structuredClone(original);
+  impossibleCooldown.adaptiveCapacity.cooldownUntil = '2026-08-28T00:01:00.000Z';
+  await writeFile(
+    activeFixture.scheduler.statePath,
+    `${JSON.stringify(impossibleCooldown, null, 2)}\n`,
+    'utf8'
+  );
+  await assert.rejects(
+    activeFixture.scheduler.inspect(),
+    { code: 'IMAGEGEN_CAPACITY_STATE_INVALID' }
+  );
+  await writeFile(
+    activeFixture.scheduler.statePath,
+    `${JSON.stringify(original, null, 2)}\n`,
+    'utf8'
+  );
+
+  const futureEpoch = structuredClone(original);
+  futureEpoch.reservations[0].feedbackEpoch = 1;
+  await writeFile(
+    activeFixture.scheduler.statePath,
+    `${JSON.stringify(futureEpoch, null, 2)}\n`,
+    'utf8'
+  );
+  await assert.rejects(
+    activeFixture.scheduler.inspect(),
+    { code: 'IMAGEGEN_CAPACITY_STATE_INVALID' }
+  );
+  await writeFile(
+    activeFixture.scheduler.statePath,
+    `${JSON.stringify(original, null, 2)}\n`,
+    'utf8'
+  );
+
+  const terminalFixture = await createFixture(context, { tokenPrefix: 'v2-tamper-terminal' });
+  const terminalClaim = identity({ projectId: 'v2-tamper-terminal', index: 1 });
+  await terminalFixture.scheduler.enqueue(terminalClaim);
+  const grant = (await terminalFixture.scheduler.dispatch({
+    runtimeGeneration: RUNTIME_A
+  })).grants[0];
+  const bound = (await bindGrant(terminalFixture.scheduler, grant)).reservation;
+  await terminalFixture.scheduler.settleReservation({
+    reservationToken: bound.reservationToken,
+    identity: bound.identity,
+    outcome: 'provider_success'
+  });
+  const invalidOutcome = JSON.parse(await readFile(terminalFixture.scheduler.statePath, 'utf8'));
+  invalidOutcome.releasedReservations[0].outcome = 'probably_success';
+  await writeFile(
+    terminalFixture.scheduler.statePath,
+    `${JSON.stringify(invalidOutcome, null, 2)}\n`,
+    'utf8'
+  );
+  await assert.rejects(
+    terminalFixture.scheduler.inspect(),
+    { code: 'IMAGEGEN_CAPACITY_STATE_INVALID' }
+  );
+});
+
+test('strict paths and exact v2 schema fail closed instead of replacing corrupt account state', async (context) => {
   const { applicationStateRoot, scheduler } = await createFixture(context);
   await assert.rejects(
     openImagegenGlobalScheduler({
