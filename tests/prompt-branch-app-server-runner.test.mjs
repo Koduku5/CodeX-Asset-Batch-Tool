@@ -696,6 +696,105 @@ test('turn snapshot loading states, completed started-items, and known item meth
     assert.equal(harness.events.filter(([kind]) => kind === 'turn/interrupt').length, 0);
   });
 
+  await t.test('live summary terminal binds exact output lifecycle without persisted item aliases', async () => {
+    const page = pageFor(1);
+    const harness = createHarness({
+      pages: [page],
+      scripts: [async ({ params, emit, turnId }) => {
+        const inputItem = {
+          type: 'userMessage',
+          id: 'input-live-summary',
+          clientId: null,
+          content: params.input
+        };
+        const outputItem = finalAgentItem('output-live-summary', pageResult(page));
+        await emit({
+          method: 'turn/started',
+          params: {
+            threadId: params.threadId,
+            turn: turnShape(turnId, [], 'inProgress', { itemsView: 'notLoaded' })
+          }
+        });
+        for (const item of [inputItem, outputItem]) {
+          await emit({
+            method: 'item/started',
+            params: { threadId: params.threadId, turnId, item, startedAtMs: 1 }
+          });
+          await emit({
+            method: 'item/completed',
+            params: { threadId: params.threadId, turnId, item, completedAtMs: 2 }
+          });
+        }
+        await emit({
+          method: 'turn/completed',
+          params: {
+            threadId: params.threadId,
+            turn: turnShape(turnId, [outputItem], 'completed', { itemsView: 'summary' })
+          }
+        });
+      }]
+    });
+
+    const result = await harness.runner.run({ session: harness.session, project: PROJECT });
+    assert.equal(result.pageResults.length, 1);
+    assert.equal(result.completedUnits[0].outputItemId, 'output-live-summary');
+    assert.equal(harness.events.filter(([kind]) => kind === 'turn/interrupt').length, 0);
+  });
+
+  await t.test('summary terminal must contain the exact final output lifecycle item', async () => {
+    const page = pageFor(1);
+    const harness = createHarness({
+      pages: [page],
+      scripts: [async ({ params, emit, turnId }) => {
+        const inputItem = {
+          type: 'userMessage',
+          id: 'input-summary-missing-final',
+          clientId: null,
+          content: params.input
+        };
+        const outputItem = finalAgentItem('output-summary-missing-final', pageResult(page));
+        for (const notification of [
+          {
+            method: 'turn/started',
+            params: {
+              threadId: params.threadId,
+              turn: turnShape(turnId, [], 'inProgress', { itemsView: 'notLoaded' })
+            }
+          },
+          {
+            method: 'item/started',
+            params: { threadId: params.threadId, turnId, item: inputItem, startedAtMs: 1 }
+          },
+          {
+            method: 'item/completed',
+            params: { threadId: params.threadId, turnId, item: inputItem, completedAtMs: 1 }
+          },
+          {
+            method: 'item/started',
+            params: { threadId: params.threadId, turnId, item: outputItem, startedAtMs: 2 }
+          },
+          {
+            method: 'item/completed',
+            params: { threadId: params.threadId, turnId, item: outputItem, completedAtMs: 3 }
+          },
+          {
+            method: 'turn/completed',
+            params: {
+              threadId: params.threadId,
+              turn: turnShape(turnId, [], 'completed', { itemsView: 'summary' })
+            }
+          }
+        ]) await emit(notification);
+      }]
+    });
+
+    await assert.rejects(
+      harness.runner.run({ session: harness.session, project: PROJECT }),
+      ({ code }) => code === 'CODEX_CLASSIFICATION_EVENT_IDENTITY_CONFLICT'
+    );
+    assert.equal(harness.events.filter(([kind]) => kind === 'turn/interrupt').length, 0);
+  });
+
   await t.test('userMessage item lifecycle content must match the exact managed request', async () => {
     const harness = createHarness({
       scripts: [async ({ params, emit, turnId }) => {
@@ -767,7 +866,7 @@ test('turn snapshot loading states, completed started-items, and known item meth
       harness.runner.run({ session: harness.session, project: PROJECT }),
       ({ code }) => code === 'CODEX_CLASSIFICATION_INPUT_EVIDENCE_MISMATCH'
     );
-    assert.equal(harness.events.filter(([kind]) => kind === 'turn/interrupt').length, 1);
+    assert.equal(harness.events.filter(([kind]) => kind === 'turn/interrupt').length, 0);
   });
 
   await t.test('notLoaded start must have an empty item list', async () => {
@@ -813,7 +912,7 @@ test('turn snapshot loading states, completed started-items, and known item meth
     );
   });
 
-  await t.test('terminal itemsView must still be full', async () => {
+  await t.test('terminal itemsView notLoaded is rejected without interrupting an already completed turn', async () => {
     const page = pageFor(1);
     const harness = createHarness({
       pages: [page],
@@ -848,6 +947,7 @@ test('turn snapshot loading states, completed started-items, and known item meth
       harness.runner.run({ session: harness.session, project: PROJECT }),
       ({ code }) => code === 'CODEX_CLASSIFICATION_TURN_ITEMS_NOT_FULL'
     );
+    assert.equal(harness.events.filter(([kind]) => kind === 'turn/interrupt').length, 0);
   });
 
   await t.test('every started item must complete', async () => {

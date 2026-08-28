@@ -436,6 +436,18 @@ const createObserver = ({ client, expectedInput }) => {
     return true;
   };
 
+  const requireTerminalSnapshotView = (turn) => {
+    const itemsView = hasOwn(turn, 'itemsView') ? turn.itemsView : 'full';
+    if (itemsView !== 'full' && itemsView !== 'summary') {
+      throw attemptFailure(
+        'CODEX_CLASSIFICATION_TURN_ITEMS_NOT_FULL',
+        '分类 turn/completed 必须返回 full 或可绑定 exact lifecycle 的 summary 快照',
+        { details: { itemsView: turn.itemsView ?? null } }
+      );
+    }
+    return itemsView;
+  };
+
   const identityConflict = (message, details) => interruptAndFail(attemptFailure(
     'CODEX_CLASSIFICATION_EVENT_IDENTITY_CONFLICT',
     message,
@@ -677,12 +689,6 @@ const createObserver = ({ client, expectedInput }) => {
         });
         return;
       }
-      try {
-        requireFullTurn(event.turn, 'turn/completed');
-      } catch (error) {
-        await interruptAndFail(error);
-        return;
-      }
       if (event.turn.status !== 'completed') {
         resolveOnce(Object.freeze({
           ok: false,
@@ -694,9 +700,20 @@ const createObserver = ({ client, expectedInput }) => {
         }));
         return;
       }
+      let terminalItemsView;
+      try {
+        terminalItemsView = requireTerminalSnapshotView(event.turn);
+      } catch (error) {
+        resolveOnce(Object.freeze({ ok: false, error }));
+        return;
+      }
+      const completedTurnFailure = (error) => resolveOnce(Object.freeze({ ok: false, error }));
+      const completedTurnIdentityConflict = (message, details) => completedTurnFailure(
+        attemptFailure('CODEX_CLASSIFICATION_EVENT_IDENTITY_CONFLICT', message, { details })
+      );
       if (startedItems.size !== completedItems.size
         || [...startedItems.keys()].some((itemId) => !completedItems.has(itemId))) {
-        await identityConflict('分类 turn/completed 到达时仍有 started item 未完成', {
+        completedTurnIdentityConflict('分类 turn/completed 到达时仍有 started item 未完成', {
           startedItemCount: startedItems.size,
           completedItemCount: completedItems.size,
           incompleteItemIds: [...startedItems.keys()].filter((itemId) => (
@@ -707,7 +724,7 @@ const createObserver = ({ client, expectedInput }) => {
       }
       if (startedInputItems.size !== completedInputItems.size
         || [...startedInputItems.keys()].some((itemId) => !completedInputItems.has(itemId))) {
-        await identityConflict('分类 turn/completed 到达时仍有 input item 未完成', {
+        completedTurnIdentityConflict('分类 turn/completed 到达时仍有 input item 未完成', {
           startedInputItemCount: startedInputItems.size,
           completedInputItemCount: completedInputItems.size,
           incompleteItemIds: [...startedInputItems.keys()].filter((itemId) => (
@@ -721,7 +738,7 @@ const createObserver = ({ client, expectedInput }) => {
       const inputTurnItemIds = new Set();
       for (const item of event.turn.items) {
         if (!isRecord(item) || typeof item.id !== 'string' || typeof item.type !== 'string') {
-          await interruptAndFail(attemptFailure(
+          completedTurnFailure(attemptFailure(
             'CODEX_CLASSIFICATION_NOTIFICATION_INVALID',
             '分类 turn/completed.items 含无效 item'
           ));
@@ -731,22 +748,31 @@ const createObserver = ({ client, expectedInput }) => {
         try {
           turnItemId = requiredId(item.id, 'turn.items[].id');
         } catch (error) {
-          await interruptAndFail(error);
+          completedTurnFailure(error);
           return;
         }
         if (allTurnItemIds.has(turnItemId)) {
-          await identityConflict('分类 turn/completed 重复列出同一 itemId', { itemId: turnItemId });
+          completedTurnIdentityConflict('分类 turn/completed 重复列出同一 itemId', {
+            itemId: turnItemId
+          });
           return;
         }
         allTurnItemIds.add(turnItemId);
         if (INPUT_SNAPSHOT_ITEM_TYPES.has(item.type)) {
+          if (terminalItemsView === 'summary') {
+            completedTurnIdentityConflict('分类 summary 终态不得混入无法作为 claim 身份的输入展示别名', {
+              itemId: turnItemId,
+              itemType: item.type
+            });
+            return;
+          }
           inputTurnItemIds.add(turnItemId);
           if (turnStartedItemsLoaded === false) {
             const observedInput = turnStartInputItems.get(turnItemId);
             if (observedInput) {
               if (observedInput.type !== item.type
                 || !isDeepStrictEqual(observedInput.item, item)) {
-                await identityConflict('分类 turn/completed 的 input 快照与 exact input item 证据不一致', {
+                completedTurnIdentityConflict('分类 turn/completed 的 input 快照与 exact input item 证据不一致', {
                   itemId: turnItemId,
                   turnItemType: item.type,
                   observedItemType: observedInput.type
@@ -757,7 +783,7 @@ const createObserver = ({ client, expectedInput }) => {
               try {
                 rememberTurnStartInput(item);
               } catch (error) {
-                await interruptAndFail(error);
+                completedTurnFailure(error);
                 return;
               }
             }
@@ -766,7 +792,7 @@ const createObserver = ({ client, expectedInput }) => {
           const startedInput = turnStartInputItems.get(turnItemId);
           if (!startedInput || startedInput.type !== item.type
             || !isDeepStrictEqual(startedInput.item, item)) {
-            await identityConflict('分类 turn/completed 的 input 快照与 turn/started 不一致', {
+            completedTurnIdentityConflict('分类 turn/completed 的 input 快照与 turn/started 不一致', {
               itemId: turnItemId,
               turnItemType: item.type,
               startedItemType: startedInput?.type ?? null
@@ -779,7 +805,7 @@ const createObserver = ({ client, expectedInput }) => {
         const completed = completedItems.get(turnItemId);
         if (!completed || completed.type !== item.type
           || !isDeepStrictEqual(completed.item, item)) {
-          await identityConflict('分类 turn/completed 与 exact item/completed 证据不一致', {
+          completedTurnIdentityConflict('分类 turn/completed 与 exact item/completed 证据不一致', {
             itemId: turnItemId,
             turnItemType: item.type,
             completedItemType: completed?.type ?? null
@@ -787,17 +813,29 @@ const createObserver = ({ client, expectedInput }) => {
           return;
         }
       }
-      if (turnItemIds.size !== completedItems.size) {
-        await identityConflict('分类 turn/completed 未覆盖全部 exact item/completed 证据', {
+      if (terminalItemsView === 'full' && turnItemIds.size !== completedItems.size) {
+        completedTurnIdentityConflict('分类 full 终态未覆盖全部 exact item/completed 证据', {
           turnItemCount: turnItemIds.size,
           completedItemCount: completedItems.size
         });
         return;
       }
-      if (inputTurnItemIds.size !== turnStartInputItems.size) {
-        await identityConflict('分类 turn/completed 未覆盖完整 input 快照证据', {
+      if (terminalItemsView === 'full'
+        && inputTurnItemIds.size !== turnStartInputItems.size) {
+        completedTurnIdentityConflict('分类 full 终态未覆盖完整 input 快照证据', {
           turnInputItemCount: inputTurnItemIds.size,
           startedInputItemCount: turnStartInputItems.size
+        });
+        return;
+      }
+      if (terminalItemsView === 'summary'
+        && (startedInputItems.size !== 1 || completedInputItems.size !== 1
+          || userInputSnapshotCount !== 1 || turnStartInputItems.size !== 1)) {
+        completedTurnIdentityConflict('分类 summary 终态缺少唯一、完整的 exact userMessage lifecycle', {
+          startedInputItemCount: startedInputItems.size,
+          completedInputItemCount: completedInputItems.size,
+          userInputSnapshotCount,
+          inputSnapshotCount: turnStartInputItems.size
         });
         return;
       }
@@ -808,16 +846,24 @@ const createObserver = ({ client, expectedInput }) => {
         resolveOnce(Object.freeze({ ok: false, error }));
         return;
       }
+      if (terminalItemsView === 'summary'
+        && !turnItemIds.has(finalOutput.outputItemId)) {
+        completedTurnIdentityConflict('分类 summary 终态没有绑定唯一最终 JSON 的 exact itemId', {
+          outputItemId: finalOutput.outputItemId,
+          summaryItemIds: [...turnItemIds]
+        });
+        return;
+      }
       if (hasOwn(event.turn, 'outputItemId')) {
         let declaredOutputItemId;
         try {
           declaredOutputItemId = requiredId(event.turn.outputItemId, 'turn.outputItemId');
         } catch (error) {
-          await interruptAndFail(error);
+          completedTurnFailure(error);
           return;
         }
         if (declaredOutputItemId !== finalOutput.outputItemId) {
-          await identityConflict('分类 turn.outputItemId 与唯一最终 JSON item 不一致', {
+          completedTurnIdentityConflict('分类 turn.outputItemId 与唯一最终 JSON item 不一致', {
             declaredOutputItemId,
             observedOutputItemId: finalOutput.outputItemId
           });
