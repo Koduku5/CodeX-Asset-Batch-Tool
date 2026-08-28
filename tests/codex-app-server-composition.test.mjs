@@ -210,6 +210,70 @@ test('desktop software composition enables one production coordinator and fails 
   assert.equal(calls.indexOf('shutdown-coordinator') < calls.indexOf('close-manager'), true);
 });
 
+test('production coordinator starts its retry loop after failed foundation prewarm', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'ka-imagegen-production-prewarm-retry-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const calls = [];
+  const managedCodexWorkspace = {
+    workspaceRoot: join(root, 'KA后台任务-请勿操作'),
+    prepare: async () => {
+      calls.push('prepare-workspace');
+      throw new Error('workspace unavailable');
+    },
+    prepareClaimStaging: async () => { throw new Error('not called'); },
+    copyInput: async () => { throw new Error('not called'); }
+  };
+  const manager = {
+    start: async () => {
+      calls.push('start-manager');
+      throw new Error('manager unavailable');
+    },
+    close: async () => { calls.push('close-manager'); },
+    getStatus: async () => STATUS,
+    startLogin: async () => ({ started: false, alreadyConnected: true }),
+    withAccountScopedClientAdmission: async () => { throw new Error('not called'); }
+  };
+  const coordinator = {
+    start: async () => {
+      calls.push('start-coordinator');
+      return { status: 'blocked' };
+    },
+    shutdown: async () => { calls.push('shutdown-coordinator'); },
+    hasActivity: () => false,
+    inspect: () => ({ lastError: null })
+  };
+  const workbookParser = {
+    prewarm: async () => {
+      calls.push('prewarm-parser');
+      throw new Error('parser unavailable');
+    },
+    close: async () => { calls.push('close-parser'); },
+    parseWorkbook: async () => { throw new Error('not called'); }
+  };
+  const server = createApplicationServer({
+    desktopMode: true,
+    capabilityToken: 'desktop-capability-'.padEnd(64, 'd'),
+    softwareMode: true,
+    softwareRoot: root,
+    managedCodexApplicationStateRoot: join(root, 'app-state'),
+    managedCodexWorkspace,
+    codexAppServerManager: manager,
+    imagegenProductionCoordinator: coordinator,
+    externalAssetWorkbookParser: workbookParser
+  });
+  try {
+    const prewarm = await server.prewarmServices();
+    assert.deepEqual(prewarm.map(({ status }) => status), [
+      'rejected', 'rejected', 'rejected', 'fulfilled'
+    ]);
+    assert.equal(calls.indexOf('start-coordinator') > calls.indexOf('prewarm-parser'), true);
+    assert.equal(calls.indexOf('start-coordinator') > calls.indexOf('prepare-workspace'), true);
+    assert.equal(calls.indexOf('start-coordinator') > calls.indexOf('start-manager'), true);
+  } finally {
+    await closeServer(server);
+  }
+});
+
 test('native desktop refresh is token-gated and never returns candidate identities', async () => {
   const capabilityToken = 'desktop-capability-'.padEnd(64, 'd');
   const nativeCapabilityToken = 'native-capability-'.padEnd(64, 'n');

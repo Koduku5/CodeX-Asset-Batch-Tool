@@ -349,9 +349,6 @@ export function createApplicationServer(options = {}) {
         services.codexAppServerManager?.start()
       ]);
       if (!services.imagegenProductionCoordinator) return foundation;
-      if (foundation[1].status !== 'fulfilled' || foundation[2].status !== 'fulfilled') {
-        return foundation;
-      }
       const coordinator = await Promise.allSettled([
         services.imagegenProductionCoordinator.start()
       ]);
