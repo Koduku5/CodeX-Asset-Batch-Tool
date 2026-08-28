@@ -1,0 +1,678 @@
+import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+
+import { openImagegenGlobalScheduler } from '../src/server/imagegen-global-scheduler.mjs';
+import { createImagegenProductionCoordinator } from '../src/server/imagegen-production-coordinator.mjs';
+
+const ACCOUNT = 'a'.repeat(64);
+const RUNTIME = 'b'.repeat(32);
+const PNG_SHA = 'c'.repeat(64);
+
+const waitFor = async (predicate, timeoutMs = 5_000) => {
+  const startedAt = Date.now();
+  while (!predicate()) {
+    if (Date.now() - startedAt > timeoutMs) throw new Error('timed out waiting for coordinator');
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+};
+
+const createManager = (events, identityOverrides = {}) => ({
+  withAccountScopedClientAdmission: async (operation) => {
+    events.push('manager/admit');
+    return operation({ threadPinning: { supported: true } }, {
+      accountIdentityHash: ACCOUNT,
+      runtimeGeneration: RUNTIME,
+      cliVersion: '0.150.0-alpha.8',
+      cliSha256: 'd'.repeat(64),
+      codexHome: 'C:\\CodexHome',
+      ...identityOverrides
+    });
+  }
+});
+
+const createWorkspace = async (root, events) => {
+  const workspaceRoot = path.join(root, 'managed-workspace');
+  await mkdir(workspaceRoot, { recursive: true });
+  return {
+    workspaceRoot,
+    prepare: async () => { events.push('workspace/prepare'); },
+    prepareClaimStaging: async ({ projectId, lane, executionId, claimId }) => {
+      const stagingPath = path.join(workspaceRoot, projectId, lane, executionId, claimId);
+      await mkdir(stagingPath, { recursive: true });
+      return { stagingPath };
+    },
+    copyInput: async () => { throw new Error('test claims have no image inputs'); }
+  };
+};
+
+const createAuthorities = (events) => ({
+  createJournal: () => ({
+    initializeClaim: async ({ fence }) => { events.push(`journal/init:${fence.claimId}`); },
+    advanceStable: async (fence, state) => { events.push(`journal/${state}:${fence.claimId}`); },
+    applyOverlay: async (fence, state) => { events.push(`journal/${state}:${fence.claimId}`); },
+    retire: async (fence) => { events.push(`journal/retired:${fence.claimId}`); }
+  }),
+  createReceipt: () => ({
+    initializeClaim: async ({ identity }) => { events.push(`receipt/init:${identity.claimId}`); },
+    readSnapshot: async () => { throw new Error('attempt returns its exact receipt snapshot'); },
+    retire: async ({ identity }) => { events.push(`receipt/retired:${identity.claimId}`); }
+  })
+});
+
+const makeLanePort = ({
+  lane,
+  root,
+  events,
+  fenceLog,
+  settled,
+  projects,
+  claimsPerSlot = 2,
+  allowProviderFailure = false
+}) => {
+  const actionDone = new Set();
+  const claimed = new Map();
+  return {
+    lane,
+    listPendingExecutions: async () => projects
+      .filter((projectId) => !actionDone.has(projectId))
+      .map((projectId) => ({ actionKey: projectId, projectId })),
+    beginExecution: async ({ projectId }) => {
+      actionDone.add(projectId);
+      events.push(`begin:${projectId}:${lane}`);
+      return {
+        lane,
+        projectId,
+        projectRoot: path.join(root, 'projects', projectId),
+        projectRootIdentity: `identity:${projectId}`,
+        projectStateRoot: path.join(root, 'projects', projectId, 'state', lane),
+        executionId: `execution-${projectId}-${lane}`,
+        workerCount: 1
+      };
+    },
+    claimNext: async ({ execution, slot, claimFence }) => {
+      const localKey = `${execution.projectId}:${lane}:${slot}`;
+      const claimIndex = (claimed.get(localKey) ?? 0) + 1;
+      if (claimIndex > claimsPerSlot) return { done: true };
+      claimed.set(localKey, claimIndex);
+      fenceLog.push(claimFence);
+      events.push(`claim:${execution.projectId}:${lane}:${claimFence.claimId}`);
+      return {
+        done: false,
+        claimFence,
+        queueItemKey: `asset:${execution.projectId}:${lane}:${claimIndex}`,
+        imagegenRequest: {
+          prompt: `draw ${execution.projectId} ${lane} ${claimIndex}`,
+          referenced_image_paths: []
+        }
+      };
+    },
+    settleCompleted: async ({ execution, claimFence, generatedPath, pngSha256 }) => {
+      assert.equal(claimFence.projectId, execution.projectId);
+      assert.equal(claimFence.lane, lane);
+      assert.equal(pngSha256, PNG_SHA);
+      assert.match(generatedPath, /generated-[^.]+\.png$/u);
+      settled.push(`${execution.projectId}:${lane}`);
+      events.push(`settled:${execution.projectId}:${lane}:${claimFence.claimId}`);
+      return { committed: true, projectId: execution.projectId, lane };
+    },
+    settleFailed: async ({ execution, claimFence, errorCode }) => {
+      if (!allowProviderFailure) throw new Error('unexpected failure settlement');
+      assert.equal(errorCode, 'PROVIDER_RATE_LIMIT');
+      events.push(`failed:${execution.projectId}:${lane}:${claimFence.claimId}`);
+      return { failed: true };
+    },
+    finishExecution: async ({ execution }) => {
+      events.push(`finish:${execution.projectId}:${lane}`);
+    }
+  };
+};
+
+test('all three production lanes share one scheduler and every next claim re-enters it', async (context) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'ka-imagegen-production-'));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const events = [];
+  const fenceLog = [];
+  const settled = [];
+  const workspace = await createWorkspace(root, events);
+  const projects = ['project-a', 'project-b'];
+  for (const projectId of projects) {
+    await mkdir(path.join(root, 'projects', projectId), { recursive: true });
+  }
+  let identityCounter = 0;
+  let enqueueCount = 0;
+  let dispatchCount = 0;
+  let schedulerUnderTest = null;
+  const openScheduler = async (options) => {
+    const scheduler = await openImagegenGlobalScheduler(options);
+    schedulerUnderTest = scheduler;
+    return Object.freeze({
+      enqueue: async (identity) => {
+        enqueueCount += 1;
+        return scheduler.enqueue(identity);
+      },
+      dispatch: async (input) => {
+        dispatchCount += 1;
+        return scheduler.dispatch(input);
+      },
+      bindTurnIdentity: scheduler.bindTurnIdentity,
+      bindImageIdentity: scheduler.bindImageIdentity,
+      bindInvocationIdentity: scheduler.bindInvocationIdentity,
+      abortUnboundReservation: scheduler.abortUnboundReservation,
+      closeTurnWithoutImage: scheduler.closeTurnWithoutImage,
+      release: scheduler.release,
+      ...(typeof scheduler.settleReservation === 'function'
+        ? { settleReservation: scheduler.settleReservation }
+        : {}),
+      setProjectAdmission: scheduler.setProjectAdmission,
+      setEffectiveTotalCapacity: scheduler.setEffectiveTotalCapacity,
+      switchRuntimeGeneration: scheduler.switchRuntimeGeneration,
+      acknowledgeWithdrawal: scheduler.acknowledgeWithdrawal,
+      listPendingWithdrawals: scheduler.listPendingWithdrawals,
+      inspect: scheduler.inspect
+    });
+  };
+  const generatedRoot = path.join(root, 'generated-images');
+  await mkdir(generatedRoot, { recursive: true });
+  let activeAttempts = 0;
+  let maximumActiveAttempts = 0;
+  const capacityAtAttemptStart = [];
+  const runAppServerAttempt = async ({
+    claimIdentity,
+    onTurnBound,
+    onImageStarted
+  }) => {
+    activeAttempts += 1;
+    maximumActiveAttempts = Math.max(maximumActiveAttempts, activeAttempts);
+    const schedulerSnapshot = await schedulerUnderTest.inspect();
+    capacityAtAttemptStart.push(schedulerSnapshot.effectiveTotalCapacity);
+    assert.equal(
+      activeAttempts <= schedulerSnapshot.effectiveTotalCapacity,
+      true,
+      'active attempts must never exceed the scheduler capacity at admission'
+    );
+    const threadId = `thread-${claimIdentity.claimId}`;
+    const turnId = `turn-${claimIdentity.claimId}`;
+    const itemId = `item-${claimIdentity.claimId}`;
+    const savedPath = path.join(generatedRoot, `generated-${claimIdentity.claimId}.png`);
+    events.push(`attempt/start:${claimIdentity.claimId}`);
+    await onTurnBound({ threadId, turnId });
+    await onImageStarted({ threadId, turnId, itemId });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    activeAttempts -= 1;
+    return {
+      threadId,
+      turnId,
+      itemId,
+      evidence: { savedPath },
+      receipt: {
+        state: 'image_recorded',
+        savedPath,
+        pngSha256: PNG_SHA
+      },
+      finalize: async ({ businessCommitted, capacityReleased }) => {
+        assert.equal(businessCommitted, true);
+        assert.equal(capacityReleased, true);
+        events.push(`thread/finalize:${claimIdentity.claimId}`);
+        return { cleanupComplete: true, cleanupErrors: [] };
+      }
+    };
+  };
+  const lanePorts = ['generation', 'gallery-revision', 'gallery-derivation'].map((lane) => (
+    makeLanePort({ lane, root, events, fenceLog, settled, projects })
+  ));
+  const authorities = createAuthorities(events);
+  const coordinator = createImagegenProductionCoordinator({
+    applicationStateRoot: root,
+    codexAppServerManager: createManager(events),
+    managedCodexWorkspace: workspace,
+    managedCodexThreadStartCoordinator: { kind: 'test-thread-start-coordinator' },
+    lanePorts,
+    runAppServerAttempt,
+    createPinAdapter: () => ({ supported: true, setPinned: async () => {} }),
+    resolveGeneratedImagesRoot: async () => generatedRoot,
+    openScheduler,
+    ...authorities,
+    createClaimId: () => `claim-${++identityCounter}`,
+    createNonce: () => `nonce-${identityCounter}`,
+    setTimer: () => ({ unref() {} }),
+    clearTimer: () => {}
+  });
+
+  const first = await coordinator.pollOnce();
+  assert.notEqual(first.status, 'blocked', JSON.stringify(first));
+  try {
+    await waitFor(() => settled.length === projects.length * 3 * 2
+      && coordinator.inspect().claims === 0
+      && coordinator.inspect().activeGrants === 0);
+  } catch (error) {
+    error.message += `: ${JSON.stringify(coordinator.inspect())}`;
+    error.cause = {
+      coordinator: coordinator.inspect(),
+      events
+    };
+    throw error;
+  }
+
+  assert.equal(enqueueCount, projects.length * 3 * 2);
+  assert.equal(settled.length, projects.length * 3 * 2);
+  assert.equal(
+    dispatchCount,
+    1 + settled.length,
+    'the initial poll and every terminal claim must explicitly redispatch the account scheduler'
+  );
+  assert.deepEqual(capacityAtAttemptStart.slice(0, 4), [4, 4, 4, 4]);
+  assert.equal(maximumActiveAttempts <= 12, true, 'hard account capacity must cap attempts at twelve');
+  assert.deepEqual(new Set(fenceLog.map(({ lane }) => lane)), new Set([
+    'generation', 'gallery-revision', 'gallery-derivation'
+  ]));
+  assert.equal(fenceLog.every(({ claimId, nonce }) => claimId !== nonce), true);
+  assert.equal(new Set(fenceLog.map(({ claimId }) => claimId)).size, projects.length * 3 * 2);
+  assert.equal(fenceLog.every(({ runtimeGeneration }) => runtimeGeneration === RUNTIME), true);
+  assert.equal(fenceLog.every(({ slot }) => slot === 1), true);
+  assert.equal(coordinator.inspect().executions, 0);
+  assert.deepEqual(coordinator.inspect().accounts, [ACCOUNT]);
+  assert.equal(events.filter((entry) => entry.startsWith('thread/finalize:')).length, 12);
+  await coordinator.shutdown();
+});
+
+test('trusted official provider limit atomically halves production capacity and fences old successes', async (context) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'ka-imagegen-production-throttle-'));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const events = [];
+  const fenceLog = [];
+  const settled = [];
+  const workspace = await createWorkspace(root, events);
+  const projects = Array.from({ length: 6 }, (_, index) => `project-${index + 1}`);
+  for (const projectId of projects) {
+    await mkdir(path.join(root, 'projects', projectId), { recursive: true });
+  }
+  const generatedRoot = path.join(root, 'generated-images');
+  await mkdir(generatedRoot, { recursive: true });
+  let identityCounter = 0;
+  let dispatchCount = 0;
+  let schedulerUnderTest = null;
+  const settlementOutcomes = [];
+  const openScheduler = async (options) => {
+    const scheduler = await openImagegenGlobalScheduler(options);
+    schedulerUnderTest = scheduler;
+    return Object.freeze({
+      enqueue: scheduler.enqueue,
+      dispatch: async (input) => {
+        dispatchCount += 1;
+        return scheduler.dispatch(input);
+      },
+      bindTurnIdentity: scheduler.bindTurnIdentity,
+      bindImageIdentity: scheduler.bindImageIdentity,
+      abortUnboundReservation: scheduler.abortUnboundReservation,
+      settleReservation: async (input) => {
+        settlementOutcomes.push(input.outcome);
+        return scheduler.settleReservation(input);
+      },
+      switchRuntimeGeneration: scheduler.switchRuntimeGeneration,
+      inspect: scheduler.inspect
+    });
+  };
+  const trustedFailures = new WeakMap();
+  const firstWave = Promise.withResolvers();
+  let firstWaveStarted = 0;
+  let activeAttempts = 0;
+  const admittedCapacities = [];
+  const runAppServerAttempt = async ({ claimIdentity, onTurnBound, onImageStarted }) => {
+    activeAttempts += 1;
+    const threadId = `thread-${claimIdentity.claimId}`;
+    const turnId = `turn-${claimIdentity.claimId}`;
+    const itemId = `item-${claimIdentity.claimId}`;
+    await onTurnBound({ threadId, turnId });
+    await onImageStarted({ threadId, turnId, itemId });
+    const snapshot = await schedulerUnderTest.inspect();
+    admittedCapacities.push(snapshot.effectiveTotalCapacity);
+    assert.equal(activeAttempts <= snapshot.effectiveTotalCapacity, true);
+    const ordinal = Number.parseInt(claimIdentity.claimId.slice('claim-'.length), 10);
+    if (ordinal <= 4) {
+      firstWaveStarted += 1;
+      if (firstWaveStarted === 4) firstWave.resolve();
+      await firstWave.promise;
+    }
+    const finalize = async () => ({ cleanupComplete: true, cleanupErrors: [] });
+    if (ordinal === 1) {
+      const error = new Error('official provider usage limit');
+      error.finalize = finalize;
+      error.disposeTurnObservers = async () => true;
+      trustedFailures.set(error, Object.freeze({
+        outcome: 'provider_rate_limit',
+        officialFailure: Object.freeze({
+          type: 'usageLimitExceeded',
+          limitId: 'image_generation',
+          resetsAt: 1_900_000_000
+        }),
+        threadId,
+        turnId,
+        itemId
+      }));
+      activeAttempts -= 1;
+      throw error;
+    }
+    await new Promise((resolve) => setTimeout(resolve, ordinal <= 4 ? 15 : 2));
+    activeAttempts -= 1;
+    const savedPath = path.join(generatedRoot, `generated-${claimIdentity.claimId}.png`);
+    return {
+      threadId,
+      turnId,
+      itemId,
+      evidence: { savedPath },
+      receipt: { state: 'image_recorded', savedPath, pngSha256: PNG_SHA },
+      finalize
+    };
+  };
+  const generationPort = makeLanePort({
+    lane: 'generation',
+    root,
+    events,
+    fenceLog,
+    settled,
+    projects,
+    claimsPerSlot: 1,
+    allowProviderFailure: true
+  });
+  const lanePorts = [
+    generationPort,
+    ...['gallery-revision', 'gallery-derivation'].map((lane) => makeLanePort({
+      lane,
+      root,
+      events,
+      fenceLog,
+      settled,
+      projects: [],
+      claimsPerSlot: 1
+    }))
+  ];
+  const coordinator = createImagegenProductionCoordinator({
+    applicationStateRoot: root,
+    codexAppServerManager: createManager(events),
+    managedCodexWorkspace: workspace,
+    managedCodexThreadStartCoordinator: { kind: 'test-thread-start-coordinator' },
+    lanePorts,
+    runAppServerAttempt,
+    readTrustedTerminalOutcome: (error) => trustedFailures.get(error) ?? null,
+    createPinAdapter: () => ({ supported: true, setPinned: async () => {} }),
+    resolveGeneratedImagesRoot: async () => generatedRoot,
+    openScheduler,
+    ...createAuthorities(events),
+    createClaimId: () => `claim-${++identityCounter}`,
+    createNonce: () => `nonce-${identityCounter}`,
+    setTimer: () => ({ unref() {} }),
+    clearTimer: () => {}
+  });
+
+  const first = await coordinator.pollOnce();
+  assert.notEqual(first.status, 'blocked', JSON.stringify(first));
+  await waitFor(() => settled.length === 5
+    && events.filter((entry) => entry.startsWith('failed:')).length === 1
+    && coordinator.inspect().claims === 0
+    && coordinator.inspect().activeGrants === 0);
+  const schedulerSnapshot = await schedulerUnderTest.inspect();
+  assert.equal(schedulerSnapshot.effectiveTotalCapacity, 2);
+  assert.equal(schedulerSnapshot.adaptiveCapacity.successStreak, 0);
+  assert.equal(admittedCapacities.slice(0, 4).every((capacity) => capacity === 4), true);
+  assert.equal(admittedCapacities.slice(4).every((capacity) => capacity === 2), true);
+  assert.equal(settlementOutcomes.filter((outcome) => outcome === 'provider_rate_limit').length, 1);
+  assert.equal(settlementOutcomes.filter((outcome) => outcome === 'provider_success').length, 5);
+  assert.equal(
+    dispatchCount,
+    1 + settlementOutcomes.length,
+    'provider failure and success terminals must both explicitly redispatch the scheduler'
+  );
+  assert.equal(events.filter((entry) => entry.startsWith('receipt/retired:')).length, 1);
+  assert.equal(events.filter((entry) => entry.startsWith('journal/retired:')).length, 1);
+  await coordinator.shutdown();
+});
+
+test('unsupported thread pinning blocks before execution begin, local claim, or scheduler creation', async (context) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'ka-imagegen-production-pin-'));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const events = [];
+  const workspace = await createWorkspace(root, events);
+  let schedulerOpened = 0;
+  let began = 0;
+  let claimed = 0;
+  const lanePorts = ['generation', 'gallery-revision', 'gallery-derivation'].map((lane) => ({
+    lane,
+    listPendingExecutions: async () => [{ actionKey: `${lane}-action` }],
+    beginExecution: async () => { began += 1; throw new Error('must not begin'); },
+    claimNext: async () => { claimed += 1; throw new Error('must not claim'); },
+    settleCompleted: async () => {},
+    settleFailed: async () => {}
+  }));
+  const coordinator = createImagegenProductionCoordinator({
+    applicationStateRoot: root,
+    codexAppServerManager: createManager(events),
+    managedCodexWorkspace: workspace,
+    managedCodexThreadStartCoordinator: { kind: 'test-thread-start-coordinator' },
+    lanePorts,
+    runAppServerAttempt: async () => { throw new Error('must not run'); },
+    createPinAdapter: () => ({
+      supported: false,
+      code: 'CODEX_THREAD_PINNING_UNSUPPORTED',
+      setPinned: async () => { throw new Error('must not pin'); }
+    }),
+    resolveGeneratedImagesRoot: async () => path.join(root, 'generated-images'),
+    openScheduler: async () => { schedulerOpened += 1; throw new Error('must not open'); },
+    createJournal: () => { throw new Error('must not create journal'); },
+    createReceipt: () => { throw new Error('must not create receipt'); },
+    setTimer: () => ({ unref() {} }),
+    clearTimer: () => {}
+  });
+
+  const result = await coordinator.pollOnce();
+  assert.equal(result.status, 'blocked');
+  assert.equal(result.error.code, 'CODEX_THREAD_PINNING_UNSUPPORTED');
+  assert.equal(schedulerOpened, 0);
+  assert.equal(began, 0);
+  assert.equal(claimed, 0);
+  assert.equal(coordinator.inspect().claims, 0);
+  assert.equal(coordinator.inspect().accounts.length, 0);
+  await coordinator.shutdown();
+});
+
+test('a newly discovered CLI version remains bound to the admitted runtime instead of a static allowlist', async (context) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'ka-imagegen-production-version-'));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const events = [];
+  const workspace = await createWorkspace(root, events);
+  let schedulerOpened = 0;
+  let began = 0;
+  let claimed = 0;
+  let pinAccountContext = null;
+  const lanePorts = ['generation', 'gallery-revision', 'gallery-derivation'].map((lane) => ({
+    lane,
+    listPendingExecutions: async () => [],
+    beginExecution: async () => { began += 1; throw new Error('must not begin'); },
+    claimNext: async () => { claimed += 1; throw new Error('must not claim'); },
+    settleCompleted: async () => {},
+    settleFailed: async () => {}
+  }));
+  const coordinator = createImagegenProductionCoordinator({
+    applicationStateRoot: root,
+    codexAppServerManager: createManager(events, { cliVersion: '0.151.0' }),
+    managedCodexWorkspace: workspace,
+    managedCodexThreadStartCoordinator: { kind: 'test-thread-start-coordinator' },
+    lanePorts,
+    runAppServerAttempt: async () => { throw new Error('must not run'); },
+    createPinAdapter: (_client, accountContext) => {
+      pinAccountContext = accountContext;
+      return { supported: true, setPinned: async () => {} };
+    },
+    resolveGeneratedImagesRoot: async () => path.join(root, 'generated-images'),
+    openScheduler: async (options) => {
+      schedulerOpened += 1;
+      return openImagegenGlobalScheduler(options);
+    },
+    createJournal: () => { throw new Error('must not create journal'); },
+    createReceipt: () => { throw new Error('must not create receipt'); },
+    setTimer: () => ({ unref() {} }),
+    clearTimer: () => {}
+  });
+
+  const result = await coordinator.pollOnce();
+  assert.notEqual(result.status, 'blocked', JSON.stringify(result));
+  assert.equal(events.includes('workspace/prepare'), true);
+  assert.equal(schedulerOpened, 1);
+  assert.equal(pinAccountContext.cliVersion, '0.151.0');
+  assert.equal(pinAccountContext.cliSha256, 'd'.repeat(64));
+  assert.equal(pinAccountContext.runtimeGeneration, RUNTIME);
+  assert.equal(pinAccountContext.accountIdentityHash, ACCOUNT);
+  assert.equal(began, 0);
+  assert.equal(claimed, 0);
+  assert.equal(coordinator.inspect().claims, 0);
+  await coordinator.shutdown();
+});
+
+test('a transient final execution lease release remains visible and retries on the next poll', async (context) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'ka-imagegen-production-finish-retry-'));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const events = [];
+  const workspace = await createWorkspace(root, events);
+  const projectRoot = path.join(root, 'projects', 'project-finish-retry');
+  await mkdir(projectRoot, { recursive: true });
+  let listed = false;
+  let finishAttempts = 0;
+  const generationPort = {
+    lane: 'generation',
+    listPendingExecutions: async () => {
+      if (listed) return [];
+      listed = true;
+      return [{ actionKey: 'finish-retry', projectId: 'project-finish-retry' }];
+    },
+    beginExecution: async () => ({
+      lane: 'generation',
+      projectId: 'project-finish-retry',
+      projectRoot,
+      projectRootIdentity: 'identity:project-finish-retry',
+      projectStateRoot: path.join(projectRoot, 'state', 'generation'),
+      executionId: 'execution-finish-retry',
+      workerCount: 1
+    }),
+    claimNext: async () => ({ done: true }),
+    settleCompleted: async () => { throw new Error('must not settle completed'); },
+    settleFailed: async () => { throw new Error('must not settle failed'); },
+    finishExecution: async () => {
+      finishAttempts += 1;
+      if (finishAttempts <= 2) throw new Error('transient project lease release failure');
+    }
+  };
+  const idlePort = (lane) => ({
+    lane,
+    listPendingExecutions: async () => [],
+    beginExecution: async () => { throw new Error('must not begin'); },
+    claimNext: async () => { throw new Error('must not claim'); },
+    settleCompleted: async () => { throw new Error('must not settle completed'); },
+    settleFailed: async () => { throw new Error('must not settle failed'); }
+  });
+  const coordinator = createImagegenProductionCoordinator({
+    applicationStateRoot: root,
+    codexAppServerManager: createManager(events),
+    managedCodexWorkspace: workspace,
+    managedCodexThreadStartCoordinator: { kind: 'test-thread-start-coordinator' },
+    lanePorts: [generationPort, idlePort('gallery-revision'), idlePort('gallery-derivation')],
+    runAppServerAttempt: async () => { throw new Error('must not run'); },
+    createPinAdapter: () => ({ supported: true, setPinned: async () => {} }),
+    resolveGeneratedImagesRoot: async () => path.join(root, 'generated-images'),
+    createJournal: () => { throw new Error('must not create journal'); },
+    createReceipt: () => { throw new Error('must not create receipt'); },
+    setTimer: () => ({ unref() {} }),
+    clearTimer: () => {}
+  });
+
+  const first = await coordinator.pollOnce();
+  assert.equal(first.status, 'blocked');
+  assert.equal(first.error.protectedRecovery, true);
+  assert.equal(finishAttempts, 2);
+  assert.equal(coordinator.inspect().executions, 1);
+  assert.equal(coordinator.inspect().pendingExecutionFinishes, 1);
+
+  const second = await coordinator.pollOnce();
+  assert.notEqual(second.status, 'blocked', JSON.stringify(second));
+  assert.equal(finishAttempts, 3);
+  assert.equal(coordinator.inspect().executions, 0);
+  assert.equal(coordinator.inspect().pendingExecutionFinishes, 0);
+  await coordinator.shutdown();
+});
+
+test('an uncertain local claim mutation retains its provisional fence and project lease', async (context) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'ka-imagegen-production-claim-recovery-'));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const events = [];
+  const workspace = await createWorkspace(root, events);
+  const projectRoot = path.join(root, 'projects', 'project-claim-recovery');
+  await mkdir(projectRoot, { recursive: true });
+  let listed = false;
+  let finishAttempts = 0;
+  let observedFence = null;
+  const generationPort = {
+    lane: 'generation',
+    listPendingExecutions: async () => {
+      if (listed) return [];
+      listed = true;
+      return [{ actionKey: 'claim-recovery', projectId: 'project-claim-recovery' }];
+    },
+    beginExecution: async () => ({
+      lane: 'generation',
+      projectId: 'project-claim-recovery',
+      projectRoot,
+      projectRootIdentity: 'identity:project-claim-recovery',
+      projectStateRoot: path.join(projectRoot, 'state', 'generation'),
+      executionId: 'execution-claim-recovery',
+      workerCount: 1
+    }),
+    claimNext: async ({ claimFence }) => {
+      observedFence = claimFence;
+      const error = new Error('claim may already be persisted');
+      error.code = 'LOCAL_CLAIM_OUTCOME_UNKNOWN';
+      throw error;
+    },
+    settleCompleted: async () => { throw new Error('must not settle completed'); },
+    settleFailed: async () => { throw new Error('must not settle failed'); },
+    finishExecution: async () => { finishAttempts += 1; }
+  };
+  const idlePort = (lane) => ({
+    lane,
+    listPendingExecutions: async () => [],
+    beginExecution: async () => { throw new Error('must not begin'); },
+    claimNext: async () => { throw new Error('must not claim'); },
+    settleCompleted: async () => { throw new Error('must not settle completed'); },
+    settleFailed: async () => { throw new Error('must not settle failed'); }
+  });
+  const coordinator = createImagegenProductionCoordinator({
+    applicationStateRoot: root,
+    codexAppServerManager: createManager(events),
+    managedCodexWorkspace: workspace,
+    managedCodexThreadStartCoordinator: { kind: 'test-thread-start-coordinator' },
+    lanePorts: [generationPort, idlePort('gallery-revision'), idlePort('gallery-derivation')],
+    runAppServerAttempt: async () => { throw new Error('must not run'); },
+    createPinAdapter: () => ({ supported: true, setPinned: async () => {} }),
+    resolveGeneratedImagesRoot: async () => path.join(root, 'generated-images'),
+    createJournal: () => { throw new Error('must not create journal'); },
+    createReceipt: () => { throw new Error('must not create receipt'); },
+    setTimer: () => ({ unref() {} }),
+    clearTimer: () => {}
+  });
+
+  const result = await coordinator.pollOnce();
+  assert.equal(result.status, 'blocked');
+  assert.equal(result.error.code, 'LOCAL_CLAIM_OUTCOME_UNKNOWN');
+  assert.equal(result.error.protectedRecovery, true);
+  assert.equal(observedFence.projectId, 'project-claim-recovery');
+  assert.equal(observedFence.lane, 'generation');
+  assert.equal(observedFence.executionId, 'execution-claim-recovery');
+  assert.equal(observedFence.runtimeGeneration, RUNTIME);
+  assert.notEqual(observedFence.claimId, observedFence.nonce);
+  assert.equal(coordinator.inspect().claims, 1);
+  assert.equal(coordinator.inspect().executions, 1);
+  assert.equal(coordinator.inspect().pendingExecutionFinishes, 0);
+  assert.equal(coordinator.inspect().activeGrants, 0);
+  assert.equal(finishAttempts, 0);
+  await coordinator.shutdown();
+});
