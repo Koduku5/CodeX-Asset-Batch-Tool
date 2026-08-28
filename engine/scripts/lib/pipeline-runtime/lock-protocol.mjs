@@ -396,7 +396,9 @@ export const requirePipelineLock = async (lockPath, expected) => {
   if (!lock) throw new Error("当前任务未持有流水线锁");
   for (const [field, value] of Object.entries(expected)) {
     if (value !== undefined && lock[field] !== value) {
-      throw new Error(`流水线锁不属于当前任务：${lock.kind}:${lock.key}`);
+      const error = new Error(`流水线锁不属于当前任务：${lock.kind}:${lock.key}`);
+      error.code = "PIPELINE_LOCK_IDENTITY_MISMATCH";
+      throw error;
     }
   }
   return lock;
@@ -407,3 +409,17 @@ export const releasePipelineLock = async (lockPath, expected, options) => {
     lockPath, expected, options
   ));
 };
+
+// Unlike a read-before-release shortcut, this optional release enters and
+// drains the mutation guard even when the target is already absent. Therefore
+// `false` proves both that no target lock remained and that this mutation guard
+// completed cleanly. A guard left behind by an outcome-unknown prior mutation
+// stays fail-closed while its owner is live and is recovered only after its
+// transient owner can be proven stale.
+export const releasePipelineLockIfPresent = async (lockPath, expected, options) => (
+  withLockMutation(lockPath, async () => {
+    if (!await readPipelineLock(lockPath)) return false;
+    await releasePipelineLockUncoordinated(lockPath, expected, options);
+    return true;
+  })
+);

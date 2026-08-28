@@ -6,7 +6,7 @@ import {
   acquirePipelineLock,
   classifyTransientPipelineLockOwner,
   readPipelineLock,
-  releasePipelineLock,
+  releasePipelineLockIfPresent,
   rotatePipelineLock,
 } from "./lock-protocol.mjs";
 import { cleanText, isObject } from "./runtime-core.mjs";
@@ -183,13 +183,18 @@ export async function renewProjectExecutionLease(cacheDir, expected, patch = {})
 }
 
 export async function releaseProjectExecutionLease(cacheDir, expected) {
-  const current = await readProjectExecutionLease(cacheDir);
-  if (!current) return false;
-  if (current.executionId !== expected.executionId
-    || (expected.owner && current.owner !== expected.owner)
-    || (expected.token && current.token !== expected.token)) {
-    throw new Error("项目执行租约不属于当前执行会话");
+  try {
+    return await releasePipelineLockIfPresent(projectExecutionLockPath(cacheDir), {
+      kind: PROJECT_EXECUTION_KIND,
+      key: expected.executionId,
+      executionId: expected.executionId,
+      owner: expected.owner,
+      token: expected.token,
+    });
+  } catch (error) {
+    if (error?.code === "PIPELINE_LOCK_IDENTITY_MISMATCH") {
+      throw new Error("项目执行租约不属于当前执行会话", { cause: error });
+    }
+    throw error;
   }
-  await releasePipelineLock(projectExecutionLockPath(cacheDir), { token: current.token });
-  return true;
 }

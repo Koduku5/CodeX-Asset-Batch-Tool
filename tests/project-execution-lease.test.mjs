@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, rm } from 'node:fs/promises';
+import { lstat, mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -20,6 +20,7 @@ import {
   parseImageProgressCommandArguments,
   renewImageGenerationExecutionSession
 } from '../engine/scripts/lib/image-job/execution-session.mjs';
+import { screenplayStoragePaths } from '../engine/scripts/lib/project-storage-layout.mjs';
 
 const makeCache = async (context) => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'ka-execution-lease-'));
@@ -81,6 +82,26 @@ test('durable ImageGen execution leases have stable identity and token-checked r
     token: renewed.token
   }), true);
   assert.equal(await readProjectExecutionLease(cacheDir), null);
+
+  const mutationLock = screenplayStoragePaths(cacheDir).mutationLock;
+  await writeFile(mutationLock, `${JSON.stringify({
+    ...renewed,
+    kind: 'lock_mutation',
+    key: 'project-execution.json',
+    leaseMode: 'transient',
+    processId: 2_147_483_647,
+    processStartTime: '2026-08-10T00:00:00.000Z',
+    token: 'stale-mutation-guard-token'
+  }, null, 2)}\n`, 'utf8');
+  assert.equal(await releaseProjectExecutionLease(cacheDir, {
+    executionId,
+    owner: 'builtin-imagegen',
+    token: renewed.token
+  }), false, 'false is returned only after the stale mutation guard is drained');
+  assert.equal(await lstat(mutationLock).then(() => true).catch((error) => {
+    if (error?.code === 'ENOENT') return false;
+    throw error;
+  }), false);
 });
 
 test('worker argument parsers preserve legacy calls and bind an optional execution session', () => {

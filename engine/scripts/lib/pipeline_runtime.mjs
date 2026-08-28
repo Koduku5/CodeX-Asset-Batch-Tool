@@ -43,6 +43,7 @@ export {
   classifyTransientPipelineLockOwner,
   readPipelineLock,
   releasePipelineLock,
+  releasePipelineLockIfPresent,
   requirePipelineLock,
   rotatePipelineLock,
 } from "./pipeline-runtime/lock-protocol.mjs";
