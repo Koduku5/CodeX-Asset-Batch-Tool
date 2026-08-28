@@ -494,6 +494,9 @@ test("pooled generation claims require coordinator capability while thin CLI onl
   const executionId = `execution-${"9".repeat(32)}`;
   const firstFence = makeClaimFence({ executionId, slot: 1 });
   await preparePooledProject({ project, finalPrompt, executionId });
+  const coordinatorOwnedLease = await readProjectExecutionLease(
+    path.join(project.root, "cache"),
+  );
   const waiting = await runJson(pooledWorkerScript, [
     project.root,
     "generation",
@@ -550,6 +553,11 @@ test("pooled generation claims require coordinator capability while thin CLI onl
   assert.equal(claimed.imagegenRequest.prompt, finalPrompt);
   assert.match(claimed.imagegenRequest.execScript, /generatedImage\(result\);/u);
   assert.doesNotMatch(claimed.imagegenRequest.execScript, /text\(|JSON\.stringify\(result\)/u);
+  assert.deepEqual(
+    await readProjectExecutionLease(path.join(project.root, "cache")),
+    coordinatorOwnedLease,
+    "the branded production capability must not rotate or release its coordinator-owned lease",
+  );
 
   await assert.rejects(
     runJson(pooledWorkerScript, [
@@ -639,6 +647,13 @@ test("split pooled generation APIs settle one claim without implicitly claiming 
   const firstFence = makeClaimFence({ executionId, slot: 1 });
   await addSecondPooledItem(project, secondPrompt);
   await preparePooledProject({ project, finalPrompt: firstPrompt, executionId });
+  const executionLeasePath = path.join(project.root, "cache");
+  let coordinatorOwnedLease = await readProjectExecutionLease(executionLeasePath);
+  const assertCoordinatorLeaseUnchanged = async (message) => assert.deepEqual(
+    await readProjectExecutionLease(executionLeasePath),
+    coordinatorOwnedLease,
+    message,
+  );
   const pooledContext = await openPooledGenerationContext({ root: project.root });
   const configuredConcurrency = configuredConcurrencyFor(pooledContext.context);
   await mkdir(path.dirname(pooledContext.poolStatePath), { recursive: true });
@@ -670,6 +685,7 @@ test("split pooled generation APIs settle one claim without implicitly claiming 
   assert.equal(first.assetName, project.item.assetName);
   assert.notEqual(first.claimFence.claimId, first.claimFence.nonce);
   assert.deepEqual(Object.keys(first.claimFence), CLAIM_FENCE_FIELDS);
+  await assertCoordinatorLeaseUnchanged("production claim must not rotate the coordinator lease");
   const claimedProgress = JSON.parse(await readFile(
     path.join(project.root, "cache", "出图进度.json"),
     "utf8",
@@ -708,6 +724,7 @@ test("split pooled generation APIs settle one claim without implicitly claiming 
     }),
     /ClaimFenceV1/u,
   );
+  coordinatorOwnedLease = await readProjectExecutionLease(executionLeasePath);
   const generated = await writeGeneratedEvent({
     projectRoot: project.root,
     prompt: firstPrompt,
@@ -721,7 +738,81 @@ test("split pooled generation APIs settle one claim without implicitly claiming 
     ...generated,
   });
   assert.equal(completed.completed.claimId, first.claimId);
+  await assertCoordinatorLeaseUnchanged("production completion must not rotate or release the coordinator lease");
   assert.equal(await readFile(pooledContext.poolStatePath, "utf8"), poolFeedbackBefore);
+  assert.equal(Object.hasOwn(completed, "next"), false);
+
+  const progressPath = path.join(project.root, "cache", "出图进度.json");
+  let progress = JSON.parse(await readFile(progressPath, "utf8"));
+  assert.equal(progress.items[project.item.key].status, "completed");
+  assert.equal(progress.items["角色:CHAR-002-EP1"], undefined);
+  assert.equal(Object.values(progress.items).some((state) => state.status === "generating"), false);
+
+  const replay = await generationCoordinatorCapability.settleCompleted({
+    root: project.root,
+    executionId,
+    slot: 1,
+    claimFence: firstFence,
+  });
+  assert.equal(replay.recovered.claimId, first.claimId);
+  assert.equal(Object.hasOwn(replay, "completed"), false);
+  assert.equal(Object.hasOwn(replay, "next"), false);
+  await assertCoordinatorLeaseUnchanged("production completion recovery must retain the coordinator lease");
+
+  const secondFence = makeClaimFence({ executionId, slot: 1, fenceEpoch: 1 });
+  const second = await startManagedGeneration({
+    root: project.root,
+    executionId,
+    slot: 1,
+    claimFence: secondFence,
+  });
+  assert.equal(second.assetName, "阿岚");
+  assert.notEqual(second.claimId, first.claimId);
+  await assertCoordinatorLeaseUnchanged("the next scheduled production claim must retain the same lease");
+  const failed = await generationCoordinatorCapability.settleFailed({
+    root: project.root,
+    executionId,
+    slot: 1,
+    claimFence: secondFence,
+    errorCode: "SERVICE_BUSY",
+  });
+  assert.equal(failed.failed.claimId, second.claimId);
+  await assertCoordinatorLeaseUnchanged("production failure must not rotate or release the coordinator lease");
+  assert.equal(await readFile(pooledContext.poolStatePath, "utf8"), poolFeedbackBefore);
+  assert.equal(Object.hasOwn(failed, "next"), false);
+  progress = JSON.parse(await readFile(progressPath, "utf8"));
+  assert.equal(progress.items["角色:CHAR-002-EP1"].status, "failed");
+  assert.equal(progress.items["角色:CHAR-002-EP1"].attempts, 1);
+  assert.equal(Object.values(progress.items).some((state) => state.status === "generating"), false);
+
+  const retryFence = makeClaimFence({ executionId, slot: 1, fenceEpoch: 2 });
+  const retry = await startManagedGeneration({
+    root: project.root,
+    executionId,
+    slot: 1,
+    claimFence: retryFence,
+  });
+  assert.equal(retry.done, false);
+  assert.equal(retry.attempts, 2);
+  await assertCoordinatorLeaseUnchanged("a scheduled production retry must retain the coordinator lease");
+  await generationCoordinatorCapability.settleFailed({
+    root: project.root,
+    executionId,
+    slot: 1,
+    claimFence: retryFence,
+    errorCode: "SERVICE_BUSY",
+  });
+  await assertCoordinatorLeaseUnchanged("a second production failure must retain the coordinator lease");
+
+  const doneFence = makeClaimFence({ executionId, slot: 1, fenceEpoch: 3 });
+  assert.deepEqual(await startManagedGeneration({
+    root: project.root,
+    executionId,
+    slot: 1,
+    claimFence: doneFence,
+  }), { done: true });
+  await assertCoordinatorLeaseUnchanged("an empty production claim must retain the coordinator lease");
+
   const compatibilityCompletion = await runImageGenerationWorkerCommand({
     root: project.root,
     command: "complete-and-next",
@@ -733,47 +824,6 @@ test("split pooled generation APIs settle one claim without implicitly claiming 
   assert.equal(compatibilityCompletion.code, "GLOBAL_SCHEDULER_REQUIRED");
   assert.equal(compatibilityCompletion.next, null);
   assert.equal(Object.hasOwn(compatibilityCompletion, "imagegenRequest"), false);
-  assert.equal(Object.hasOwn(completed, "next"), false);
-
-  const progressPath = path.join(project.root, "cache", "出图进度.json");
-  let progress = JSON.parse(await readFile(progressPath, "utf8"));
-  assert.equal(progress.items[project.item.key].status, "completed");
-  assert.equal(progress.items["角色:CHAR-002-EP1"], undefined);
-  assert.equal(Object.values(progress.items).some((state) => state.status === "generating"), false);
-
-  const replay = await completeOrRecoverPooledImageGenerationWorker({
-    root: project.root,
-    executionId,
-    slot: 1,
-    claimFence: firstFence,
-  });
-  assert.equal(replay.recovered.claimId, first.claimId);
-  assert.equal(Object.hasOwn(replay, "completed"), false);
-  assert.equal(Object.hasOwn(replay, "next"), false);
-
-  const secondFence = makeClaimFence({ executionId, slot: 1, fenceEpoch: 1 });
-  const second = await startManagedGeneration({
-    root: project.root,
-    executionId,
-    slot: 1,
-    claimFence: secondFence,
-  });
-  assert.equal(second.assetName, "阿岚");
-  assert.notEqual(second.claimId, first.claimId);
-  const failed = await generationCoordinatorCapability.settleFailed({
-    root: project.root,
-    executionId,
-    slot: 1,
-    claimFence: secondFence,
-    errorCode: "SERVICE_BUSY",
-  });
-  assert.equal(failed.failed.claimId, second.claimId);
-  assert.equal(await readFile(pooledContext.poolStatePath, "utf8"), poolFeedbackBefore);
-  assert.equal(Object.hasOwn(failed, "next"), false);
-  progress = JSON.parse(await readFile(progressPath, "utf8"));
-  assert.equal(progress.items["角色:CHAR-002-EP1"].status, "failed");
-  assert.equal(progress.items["角色:CHAR-002-EP1"].attempts, 1);
-  assert.equal(Object.values(progress.items).some((state) => state.status === "generating"), false);
 });
 
 test("split settlement rechecks the complete claim fence in the final mutation transaction", async (t) => {

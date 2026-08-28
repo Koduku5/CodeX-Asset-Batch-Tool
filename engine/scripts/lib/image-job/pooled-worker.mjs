@@ -218,13 +218,19 @@ const progressWithOnlyProvenCompletedImages = (context, progress) => {
   return nextItems ? { ...progress, items: nextItems } : progress;
 };
 
-const claimNext = async (options, reusableContext = null) => {
+const claimNext = async (
+  options,
+  reusableContext = null,
+  { manageExecutionSession = true } = {},
+) => {
   const { root, executionId, slot } = options;
   const expectedFence = normalizeRequiredClaimFence(options);
   const opened = reusableContext ?? await openContext({ root });
   await assertContextRootUnchanged(opened);
   await mkdir(opened.storage.builtinGeneration, { recursive: true });
-  const session = await ensureImageGenerationExecutionSession(opened.cacheDir, executionId);
+  const session = manageExecutionSession
+    ? await ensureImageGenerationExecutionSession(opened.cacheDir, executionId)
+    : null;
   const claimed = await withQueueTransaction({
     context: opened,
     storage: opened.storage,
@@ -316,19 +322,21 @@ const claimNext = async (options, reusableContext = null) => {
       return makeWorkerJob({ context: opened.context, item, state: progress.items[item.key] });
     },
   });
-  if (claimed.releaseExecution) {
+  if (claimed.releaseExecution && manageExecutionSession) {
     await completeImageGenerationExecutionSession(opened.cacheDir, session);
   }
   const { releaseExecution: _releaseExecution, ...result } = claimed;
   return result;
 };
 
-const persistGeneratedPath = async (options) => {
+const persistGeneratedPath = async (options, { manageExecutionSession = true } = {}) => {
   const { root, executionId, slot, generatedPath } = options;
   const expectedFence = normalizeRequiredClaimFence(options);
   const opened = await openContext({ root });
   await assertContextRootUnchanged(opened);
-  await ensureImageGenerationExecutionSession(opened.cacheDir, executionId);
+  if (manageExecutionSession) {
+    await ensureImageGenerationExecutionSession(opened.cacheDir, executionId);
+  }
   return withQueueTransaction({
     context: opened,
     storage: opened.storage,
@@ -369,14 +377,14 @@ const finalize = async ({
   generatedImageRoot,
   sessionRoots,
   maybeFault = () => {},
-}, { recordPoolFeedback = true } = {}) => {
+}, { recordPoolFeedback = true, manageExecutionSession = true } = {}) => {
   const journal = await persistGeneratedPath({
     root,
     executionId,
     slot,
     claimFence,
     generatedPath,
-  });
+  }, { manageExecutionSession });
   const expectedFence = normalizeRequiredClaimFence({
     root,
     executionId,
@@ -466,12 +474,17 @@ const finalize = async ({
   };
 };
 
-const failClaim = async (options, { recordPoolFeedback = true } = {}) => {
+const failClaim = async (
+  options,
+  { recordPoolFeedback = true, manageExecutionSession = true } = {},
+) => {
   const { root, executionId, slot, errorCode } = options;
   const expectedFence = normalizeRequiredClaimFence(options);
   const opened = await openContext({ root });
   await assertContextRootUnchanged(opened);
-  await ensureImageGenerationExecutionSession(opened.cacheDir, executionId);
+  if (manageExecutionSession) {
+    await ensureImageGenerationExecutionSession(opened.cacheDir, executionId);
+  }
   const result = await withQueueTransaction({
     context: opened,
     storage: opened.storage,
@@ -534,12 +547,17 @@ const failClaim = async (options, { recordPoolFeedback = true } = {}) => {
   return { context: opened, result };
 };
 
-const recoverGenerationClaim = async (options, { recordPoolFeedback = true } = {}) => {
+const recoverGenerationClaim = async (
+  options,
+  { recordPoolFeedback = true, manageExecutionSession = true } = {},
+) => {
   const { root, executionId, slot } = options;
   const expectedFence = normalizeRequiredClaimFence(options);
   const opened = await openContext({ root });
   await assertContextRootUnchanged(opened);
-  await ensureImageGenerationExecutionSession(opened.cacheDir, executionId);
+  if (manageExecutionSession) {
+    await ensureImageGenerationExecutionSession(opened.cacheDir, executionId);
+  }
   return withQueueTransaction({
     context: opened,
     storage: opened.storage,
@@ -643,9 +661,12 @@ const requireSplitSettlementClaim = (options) => {
 
 const completeOrRecoverPooledImageGenerationWorkerInternal = async (
   options,
-  { recordPoolFeedback = true } = {},
+  { recordPoolFeedback = true, manageExecutionSession = true } = {},
 ) => {
-  const recovery = await recoverGenerationClaim(options, { recordPoolFeedback });
+  const recovery = await recoverGenerationClaim(options, {
+    recordPoolFeedback,
+    manageExecutionSession,
+  });
   if (recovery.recovered) {
     return {
       context: recovery.context,
@@ -658,7 +679,7 @@ const completeOrRecoverPooledImageGenerationWorkerInternal = async (
     slot: options.slot,
     settlement: "complete",
   });
-  const completed = await finalize(options, { recordPoolFeedback });
+  const completed = await finalize(options, { recordPoolFeedback, manageExecutionSession });
   return {
     context: completed.context,
     result: { completed: completed.result },
@@ -679,9 +700,12 @@ export const completeOrRecoverPooledImageGenerationWorker = async (options) => (
 
 const failOrRecoverPooledImageGenerationWorkerInternal = async (
   options,
-  { recordPoolFeedback = true } = {},
+  { recordPoolFeedback = true, manageExecutionSession = true } = {},
 ) => {
-  const recovery = await recoverGenerationClaim(options, { recordPoolFeedback });
+  const recovery = await recoverGenerationClaim(options, {
+    recordPoolFeedback,
+    manageExecutionSession,
+  });
   if (recovery.recovered) {
     return {
       context: recovery.context,
@@ -693,7 +717,7 @@ const failOrRecoverPooledImageGenerationWorkerInternal = async (
       const completed = await finalize({
         ...options,
         generatedPath: path.resolve(recovery.state.generatedImagePath),
-      }, { recordPoolFeedback });
+      }, { recordPoolFeedback, manageExecutionSession });
       return {
         context: completed.context,
         result: { recovered: completed.result },
@@ -708,7 +732,7 @@ const failOrRecoverPooledImageGenerationWorkerInternal = async (
     slot: options.slot,
     settlement: "fail",
   });
-  const failed = await failClaim(options, { recordPoolFeedback });
+  const failed = await failClaim(options, { recordPoolFeedback, manageExecutionSession });
   return {
     context: failed.context,
     result: { failed: failed.result },
@@ -738,14 +762,14 @@ export const createPooledImageGenerationCoordinatorCapability = () => {
   const capability = Object.freeze({
     async claimNext(options) {
       requireCoordinatorCapability(this);
-      return claimNext(options);
+      return claimNext(options, null, { manageExecutionSession: false });
     },
     async settleCompleted(options) {
       requireCoordinatorCapability(this);
       return (
         await completeOrRecoverPooledImageGenerationWorkerInternal(
           requireSplitSettlementClaim(options),
-          { recordPoolFeedback: false },
+          { recordPoolFeedback: false, manageExecutionSession: false },
         )
       ).result;
     },
@@ -754,7 +778,7 @@ export const createPooledImageGenerationCoordinatorCapability = () => {
       return (
         await failOrRecoverPooledImageGenerationWorkerInternal(
           requireSplitSettlementClaim(options),
-          { recordPoolFeedback: false },
+          { recordPoolFeedback: false, manageExecutionSession: false },
         )
       ).result;
     },
