@@ -573,6 +573,7 @@ export const createImagegenProductionCoordinator = ({
     if (closed) return;
     if ([...claims.values()].some((record) => record.rehydrated === true
       && record.fence.projectId === action.projectId)) return;
+    if (!await projectGateOpen(action.projectId)) return;
     if (projectClaimingState(action.projectId) === 'cancelled') {
       const reopened = await scheduler.setProjectAdmission({
         projectId: action.projectId,
@@ -580,6 +581,24 @@ export const createImagegenProductionCoordinator = ({
         operationId: `new-action:${port.lane}:${action.actionKey ?? action.projectId}`,
         runtimeGeneration: accountContext.runtimeGeneration
       });
+      if (!await projectGateOpen(action.projectId)) {
+        const blocked = await scheduler.setProjectAdmission({
+          projectId: action.projectId,
+          state: 'project_integrity_blocked',
+          operationId: `gate-race:${port.lane}:${action.actionKey ?? action.projectId}`,
+          runtimeGeneration: accountContext.runtimeGeneration
+        });
+        setProjectClaimingState({
+          projectId: action.projectId,
+          state: 'project_integrity_blocked'
+        });
+        await retireWithdrawnPendingClaims({
+          scheduler,
+          result: blocked,
+          state: 'project_integrity_blocked'
+        });
+        return;
+      }
       projectClaimingStates.delete(action.projectId);
       routeGrants(reopened.grants, scheduler, accountContext);
     }

@@ -194,6 +194,8 @@ export const publishJsonExclusive = async (
     copyFile = fs.copyFile,
     link = fs.link,
     platform = process.platform,
+    remove = fs.rm,
+    forceLink = false,
   } = {},
 ) => {
   const serialized = `${JSON.stringify(value, null, 2)}\n`;
@@ -205,6 +207,7 @@ export const publishJsonExclusive = async (
   await fs.mkdir(directory, { recursive: true });
   let handle = null;
   let created = false;
+  let published = false;
   try {
     handle = await fs.open(candidatePath, "wx");
     created = true;
@@ -213,20 +216,35 @@ export const publishJsonExclusive = async (
     await handle.close();
     handle = null;
     if (beforePublish) await beforePublish(candidatePath, targetPath);
-    if (platform === "win32") {
-      // Hard-link publication makes later atomic replacement intermittently
-      // fail with EPERM on Windows filter drivers. COPYFILE_EXCL retains the
-      // one-winner contract without creating a hard-linked target.
+    // The candidate is already complete and fsynced. Windows uses an
+    // exclusive copy to avoid hard-link filter-driver issues; a surviving
+    // candidate lets acquisition recover an interrupted copy safely.
+    if (platform === "win32" && !forceLink) {
       await copyFile(candidatePath, targetPath, fsConstants.COPYFILE_EXCL);
     } else {
       await link(candidatePath, targetPath);
+    }
+    published = true;
+    let directoryHandle = null;
+    try {
+      directoryHandle = await fs.open(directory, "r");
+      await directoryHandle.sync();
+    } catch (error) {
+      if (process.platform !== "win32"
+        && !["EINVAL", "EISDIR", "ENOTSUP", "EPERM"].includes(error?.code)) {
+        throw error;
+      }
+    } finally {
+      await directoryHandle?.close().catch(() => {});
     }
   } finally {
     if (created) {
       try {
         await handle?.close();
       } finally {
-        await fs.rm(candidatePath, { force: true });
+        const cleanup = remove(candidatePath, { force: true });
+        if (published) await cleanup.catch(() => {});
+        else await cleanup;
       }
     }
   }

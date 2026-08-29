@@ -45,6 +45,11 @@ test('public action flags expose only terminal start, paused continue and valid 
     assert.equal(status(phase).canPause, true);
   }
   assert.equal(status('cancelling_rebuild').canCancelPendingRebuild, true);
+  assert.equal(status('attention-required', {
+    desiredState: 'cancelled',
+    postCancelIntent: 'rebuild',
+    pendingRebuildPreparation: { version: 1 }
+  }).canCancelPendingRebuild, true);
   assert.equal(status('cancelling_rebuild', { pendingRebuildConfig: null }).canCancelPendingRebuild, false);
   assert.equal(status('cancelling', { pendingRebuildConfig: { version: 1 } }).canCancelPendingRebuild, false);
   assert.equal(status('attention-required', { desiredState: 'cancelled' }).canCancel, false);

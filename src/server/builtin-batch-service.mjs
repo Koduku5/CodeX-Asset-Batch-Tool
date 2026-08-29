@@ -1,5 +1,6 @@
-import { lstat, mkdir, readFile, realpath, rm } from 'node:fs/promises';
-import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { link, lstat, mkdir, open, readFile, realpath, rm } from 'node:fs/promises';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 import { writeJsonFileAtomic } from './storage/atomic-json-file.mjs';
 import {
@@ -24,8 +25,27 @@ export const BUILTIN_BATCH_DRAFT_VERSION = 1;
 const STYLE_IDS = Object.freeze(['anime', 'cg', 'live-action']);
 const SHEET_NAMES = Object.freeze(['角色', '生物', '群演', '场景', '道具']);
 const MAX_GENERATION_LIMIT = 100_000;
+const MAX_REBUILD_DECISION_BYTES = 4 * 1024;
+const DIRECTORY_SYNC_UNSUPPORTED_CODES = new Set([
+  'EACCES', 'EBADF', 'EINVAL', 'EISDIR', 'ENOTSUP', 'EPERM'
+]);
 const validGenerationLimit = (value) => Number.isSafeInteger(value)
   && value >= 0 && value <= MAX_GENERATION_LIMIT;
+
+const syncParentDirectory = async (target) => {
+  let handle = null;
+  try {
+    handle = await open(dirname(target), 'r');
+    await handle.sync();
+    return true;
+  } catch (error) {
+    if (process.platform === 'win32'
+      || DIRECTORY_SYNC_UNSUPPORTED_CODES.has(error?.code)) return false;
+    throw error;
+  } finally {
+    await handle?.close().catch(() => {});
+  }
+};
 const COMPLETION_POLICIES = new Set(['incremental', 'rebuild']);
 const REFERENCE_MODE_MAP = Object.freeze({
   style: 'style',
@@ -55,6 +75,9 @@ const BUILTIN_RUN_ID_PATTERN = /^builtin-run-[a-f0-9]{32}$/u;
 const SHA256_PATTERN = /^[a-f0-9]{64}$/u;
 const SEALED_REBUILD_PRESET_KEYS = Object.freeze([
   'version', 'pendingRunId', 'createdAt', 'batchFingerprint', 'preset'
+]);
+const REBUILD_DECISION_KEYS = Object.freeze([
+  'version', 'pendingRunId', 'decision', 'createdAt'
 ]);
 
 export class BuiltinBatchServiceError extends Error {
@@ -580,6 +603,86 @@ export function createBuiltinBatchService({
     }
   };
 
+  const claimSealedRebuildDecision = async ({ projectId, pendingRunId, decision }) => {
+    if (!['activate', 'cancel'].includes(decision)) {
+      fail('SEALED_REBUILD_DECISION_INVALID', '自动重建决策无效', { status: 409 });
+    }
+    const { projectRoot, target } = await resolveSealedRebuildPresetLocation({
+      projectId,
+      pendingRunId,
+      create: true
+    });
+    const decisionTarget = `${target}.decision.v1.json`;
+    if (!isInside(projectRoot, decisionTarget)) {
+      fail('PROJECT_ROOT_UNSAFE', '自动重建决策路径不安全', { status: 409 });
+    }
+    const value = {
+      version: 1,
+      pendingRunId,
+      decision,
+      createdAt: clock().toISOString()
+    };
+    const temporaryTarget = `${decisionTarget}.tmp-${randomUUID()}`;
+    let handle = null;
+    try {
+      handle = await open(temporaryTarget, 'wx');
+      await handle.writeFile(`${JSON.stringify(value, null, 2)}\n`, 'utf8');
+      await handle.sync();
+      await handle.close();
+      handle = null;
+      try {
+        await link(temporaryTarget, decisionTarget);
+        await syncParentDirectory(decisionTarget);
+        return value;
+      } catch (error) {
+        if (error?.code !== 'EEXIST') throw error;
+      }
+      const decisionStat = await lstat(decisionTarget);
+      if (!decisionStat.isFile()
+        || decisionStat.isSymbolicLink()
+        || decisionStat.size <= 0
+        || decisionStat.size > MAX_REBUILD_DECISION_BYTES) {
+        fail('SEALED_REBUILD_DECISION_INVALID', '自动重建决策记录文件无效', {
+          status: 409
+        });
+      }
+      const existing = JSON.parse(await readFile(decisionTarget, 'utf8'));
+      if (!exactKeys(existing, REBUILD_DECISION_KEYS)
+        || existing.version !== 1
+        || existing.pendingRunId !== pendingRunId
+        || !['activate', 'cancel'].includes(existing.decision)
+        || !canonicalTime(existing.createdAt)) {
+        fail('SEALED_REBUILD_DECISION_INVALID', '自动重建决策记录身份无效', {
+          status: 409
+        });
+      }
+      if (existing.decision !== decision) {
+        fail(
+          existing.decision === 'cancel'
+            ? 'SEALED_REBUILD_CANCELLED'
+            : 'SEALED_REBUILD_ACTIVATION_COMMITTED',
+          existing.decision === 'cancel'
+            ? '自动重建已被用户取消，禁止迟到激活'
+            : '自动重建已经进入不可逆激活提交点，不能再取消',
+          { status: 409 }
+        );
+      }
+      return existing;
+    } catch (error) {
+      if (error instanceof BuiltinBatchServiceError) throw error;
+      if (error?.code === 'ENOENT' || error instanceof SyntaxError) {
+        fail('SEALED_REBUILD_DECISION_INVALID', '自动重建决策记录无法读取', {
+          status: 409,
+          cause: error
+        });
+      }
+      throw error;
+    } finally {
+      await handle?.close().catch(() => {});
+      await rm(temporaryTarget, { force: true }).catch(() => {});
+    }
+  };
+
   const sealedRebuildResult = ({ envelope, summary }) => {
     const fingerprints = rebuildPresetFingerprints(envelope.preset);
     if (fingerprints.batchFingerprint !== envelope.batchFingerprint) {
@@ -870,6 +973,11 @@ export function createBuiltinBatchService({
         status: 409
       });
     }
+    await claimSealedRebuildDecision({
+      projectId,
+      pendingRunId,
+      decision: 'activate'
+    });
     const projectRoot = await canonicalProjectRoot(
       rootFromResolution(await resolveProjectRoot(projectId))
     );
@@ -892,6 +1000,63 @@ export function createBuiltinBatchService({
     }
     return loaded.summary;
   });
+
+  const cancelSealedRebuildPreset = ({ projectId, pendingRunId }) => withProjectWrite(
+    projectId,
+    async () => {
+      const { target: sealedTarget } = await resolveSealedRebuildPresetLocation({
+        projectId,
+        pendingRunId,
+        create: true
+      });
+      const decisionExists = await lstat(`${sealedTarget}.decision.v1.json`).then(
+        () => true,
+        (error) => {
+          if (error?.code === 'ENOENT') return false;
+          throw error;
+        }
+      );
+      if (decisionExists) {
+        await claimSealedRebuildDecision({
+          projectId,
+          pendingRunId,
+          decision: 'cancel'
+        });
+        return Object.freeze({ pendingRunId, cancelled: true });
+      }
+      const loaded = await readSealedRebuildPresetFile({
+        projectId,
+        pendingRunId,
+        missingIsNull: true
+      });
+      if (loaded) {
+        const projectRoot = await canonicalProjectRoot(
+          rootFromResolution(await resolveProjectRoot(projectId))
+        );
+        const cacheRoot = await resolveProjectScreenplayRoot(projectRoot);
+        const activeTarget = screenplayStoragePaths(cacheRoot).builtinPromptPreset;
+        const active = await readValidatedPresetFile({
+          projectId,
+          target: activeTarget,
+          missingIsNull: true
+        });
+        if (active
+          && canonicalSha256(active.preset) === loaded.envelope.batchFingerprint) {
+          fail(
+            'SEALED_REBUILD_DECISION_INDETERMINATE',
+            '当前正式配置无法证明自动重建是否已经激活，禁止臆造取消或激活决策',
+            { status: 409 }
+          );
+        }
+      }
+      await claimSealedRebuildDecision({
+        projectId,
+        pendingRunId,
+        decision: 'cancel'
+      });
+      return Object.freeze({ pendingRunId, cancelled: true });
+    }
+  );
 
   const activatePendingPreset = ({ projectId, expectedConfirmedAt }) => withProjectWrite(projectId, async () => {
     const projectRoot = await canonicalProjectRoot(rootFromResolution(await resolveProjectRoot(projectId)));
@@ -1010,7 +1175,7 @@ export function createBuiltinBatchService({
     savePreset, readPreset, readPendingPreset,
     sealPendingRebuildPreset, readSealedRebuildPreset, freezeSealedRebuildCandidates,
     prepareClassificationScope,
-    activateSealedRebuildPreset,
+    activateSealedRebuildPreset, cancelSealedRebuildPreset,
     activatePendingPreset, discardPendingPreset,
     invalidateClassificationCache, hasClassificationCache, tryReuseClassification, saveDraft, readDraft
   });

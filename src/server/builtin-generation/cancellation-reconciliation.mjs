@@ -23,9 +23,12 @@ export async function reconcileBuiltinGenerationCancellation({
   resolveGenerationControl,
   publicStatus,
   builtinBatchService,
+  projectIntegrityGate,
   markAttention,
   fail,
+  readRun,
   writeRun,
+  withRunFileLock,
   reconcileLocked
 }) {
   let run = initialRun;
@@ -52,31 +55,83 @@ export async function reconcileBuiltinGenerationCancellation({
       run = await markAttention(projectId, run, new Error('项目正式状态冲突阻止自动重建'));
       return publicStatus(projectId, run, handoff, preset);
     }
+    if (projectIntegrityGate !== null
+      && await projectIntegrityGate.readProjectGate({ projectId })) {
+      run = await withRunFileLock(projectId, async () => {
+        const current = await readRun(projectId);
+        if (!current || current.runId !== run.runId) return current;
+        const next = updateBuiltinGenerationRun(current, {
+          phase: 'attention-required',
+          projectIntegrityBlocked: true,
+          nextRetryAt: null,
+          lastError: '项目正式状态冲突阻止自动重建'
+        }, now().toISOString());
+        await writeRun(projectId, next);
+        return next;
+      });
+      return publicStatus(projectId, run, handoff, preset);
+    }
     let activated;
     try {
     if (typeof builtinBatchService.activateSealedRebuildPreset !== 'function') {
       fail('REBUILD_SNAPSHOT_UNAVAILABLE', '自动重建封存配置激活服务不可用');
     }
-    activated = await builtinBatchService.activateSealedRebuildPreset({
+    const activate = () => builtinBatchService.activateSealedRebuildPreset({
       projectId,
       pendingRunId: pendingConfig.pendingRunId,
       expectedBatchFingerprint: pendingConfig.batchFingerprint
     });
+    activated = projectIntegrityGate === null
+      ? await activate()
+      : await projectIntegrityGate.withProjectIntegrityClear({ projectId }, activate);
     if (!activated || activated.confirmedAt !== pendingConfig.confirmedAt) {
       fail('PRESET_REVISION_MISMATCH', '待重建批次配置已经变化');
     }
     } catch (error) {
-      run = await markAttention(projectId, run, error);
+      run = await withRunFileLock(projectId, async () => {
+        const current = await readRun(projectId);
+        if (!current || current.runId !== run.runId
+          || current.postCancelIntent !== 'rebuild') return current;
+        const next = updateBuiltinGenerationRun(current, {
+          phase: 'attention-required',
+          nextRetryAt: null,
+          lastError: safeSupervisorMessage(error, '自动重建激活失败')
+        }, now().toISOString());
+        await writeRun(projectId, next);
+        return next;
+      });
       return publicStatus(projectId, run, handoff, preset);
     }
-    const nextRun = createBuiltinGenerationRun({
-      runId: pendingConfig.pendingRunId,
-      mode: 'reclassify-selected',
-      presetConfirmedAt: activated.confirmedAt,
-      now: now().toISOString()
+    const activationCommit = await withRunFileLock(projectId, async () => {
+      const latest = await readRun(projectId);
+      if (latest?.runId !== run.runId
+        || latest.postCancelIntent !== 'rebuild'
+        || latest.cancellation.state !== 'completed'
+        || latest.pendingRebuildConfig?.pendingRunId !== pendingConfig.pendingRunId
+        || latest.pendingRebuildConfig?.batchFingerprint !== pendingConfig.batchFingerprint) {
+        return { committed: false, run: latest };
+      }
+      if (projectIntegrityGate !== null
+        && await projectIntegrityGate.readProjectGate({ projectId })) {
+        const blocked = updateBuiltinGenerationRun(latest, {
+          phase: 'attention-required',
+          projectIntegrityBlocked: true,
+          nextRetryAt: null,
+          lastError: '项目正式状态冲突阻止自动重建'
+        }, now().toISOString());
+        await writeRun(projectId, blocked);
+        return { committed: false, run: blocked };
+      }
+      const nextRun = createBuiltinGenerationRun({
+        runId: pendingConfig.pendingRunId,
+        mode: 'reclassify-selected',
+        presetConfirmedAt: activated.confirmedAt,
+        now: now().toISOString()
+      });
+      await writeRun(projectId, nextRun);
+      return { committed: true, run: nextRun };
     });
-    await writeRun(projectId, nextRun);
-    return publicStatus(projectId, nextRun, handoff, activated);
+    return publicStatus(projectId, activationCommit.run, handoff, activated);
   };
 
   if (run.projectIntegrityBlocked) {
@@ -90,6 +145,9 @@ export async function reconcileBuiltinGenerationCancellation({
     return publicStatus(projectId, run, handoff, preset);
   }
   if (run.phase === 'cancelled' || run.cancellation.state === 'completed') {
+    if (run.pendingRebuildPreparation) {
+      return publicStatus(projectId, run, handoff, preset);
+    }
     return activatePendingRebuild();
   }
 
@@ -99,6 +157,10 @@ export async function reconcileBuiltinGenerationCancellation({
   const observedAt = now().toISOString();
   let control;
   let summary;
+  const rebuildPreparationError = run.pendingRebuildPreparation
+    && run.phase === 'attention-required'
+    ? run.lastError
+    : '';
   try {
     control = await bindGenerationControl({
       resolveGenerationControl,
@@ -114,38 +176,59 @@ export async function reconcileBuiltinGenerationCancellation({
     });
   } catch (error) {
     const message = controlFailureMessage(error);
-    run = updateBuiltinGenerationRun(run, {
-      phase: 'attention-required',
-      nextRetryAt: null,
-      lastError: message,
-      cancellation: {
-        ...run.cancellation,
-        state: 'blocked',
-        completedAt: null,
-        message
-      },
-      sessionTermination: {
-        ...run.sessionTermination,
-        state: 'blocked',
-        executionId: control?.scope.executionId ?? run.sessionTermination.executionId,
-        message
-      }
-    }, observedAt);
-    await writeRun(projectId, run);
+    run = await withRunFileLock(projectId, async () => {
+      const current = await readRun(projectId);
+      if (!current || current.runId !== run.runId
+        || current.desiredState !== 'cancelled') return current;
+      const next = updateBuiltinGenerationRun(current, {
+        phase: 'attention-required',
+        nextRetryAt: null,
+        lastError: message,
+        cancellation: {
+          ...current.cancellation,
+          state: 'blocked',
+          completedAt: null,
+          message
+        },
+        sessionTermination: {
+          ...current.sessionTermination,
+          state: 'blocked',
+          executionId: control?.scope.executionId ?? current.sessionTermination.executionId,
+          message
+        }
+      }, observedAt);
+      await writeRun(projectId, next);
+      return next;
+    });
     await refreshHandoff();
     return publicStatus(projectId, run, handoff, preset);
   }
 
-  run = applyGenerationCancellationSummary({
-    run,
-    summary,
-    executionId: control.scope.executionId,
-    observedAt
+  run = await withRunFileLock(projectId, async () => {
+    const latest = await readRun(projectId);
+    if (!latest || latest.runId !== run.runId
+      || latest.desiredState !== 'cancelled') return latest;
+    let next = applyGenerationCancellationSummary({
+      run: latest,
+      summary,
+      executionId: control.scope.executionId,
+      observedAt
+    });
+    if (rebuildPreparationError && latest.pendingRebuildPreparation) {
+      next = updateBuiltinGenerationRun(next, {
+        phase: 'attention-required',
+        lastError: rebuildPreparationError
+      }, observedAt);
+    }
+    await writeRun(projectId, next);
+    return next;
   });
-  await writeRun(projectId, run);
   await refreshHandoff();
 
   if (run.projectIntegrityBlocked || run.cancellation.state !== 'completed') {
+    return publicStatus(projectId, run, handoff, preset);
+  }
+  if (run.pendingRebuildPreparation) {
     return publicStatus(projectId, run, handoff, preset);
   }
   return activatePendingRebuild();

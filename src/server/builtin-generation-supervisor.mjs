@@ -21,6 +21,10 @@ import {
 } from './builtin-generation/persistence-recovery.mjs';
 import { createBuiltinGenerationSupervisorCommands } from './builtin-generation/supervisor-commands.mjs';
 import { createClassificationTaskCoordinator } from './builtin-generation/classification-task-coordinator.mjs';
+import {
+  bindGenerationControl,
+  stopBoundGenerationClaims
+} from './builtin-generation/generation-control-port.mjs';
 import { createPendingRebuildConfig } from './builtin-generation/pending-rebuild-config-contract.mjs';
 import {
   createUnavailableQuarantineActionResolver,
@@ -89,8 +93,11 @@ export function createBuiltinGenerationSupervisor({
     throw new TypeError('resolveGenerationControl must be a function');
   }
   if (projectIntegrityGate !== null
-    && typeof projectIntegrityGate.readProjectGate !== 'function') {
-    throw new TypeError('projectIntegrityGate must expose readProjectGate');
+    && (typeof projectIntegrityGate.readProjectGate !== 'function'
+      || typeof projectIntegrityGate.withProjectIntegrityClear !== 'function')) {
+    throw new TypeError(
+      'projectIntegrityGate must expose readProjectGate and withProjectIntegrityClear'
+    );
   }
   if (productionCoordinatorEnabled
     && typeof imagegenHandoffService.createManagedImagegenExecution !== 'function') {
@@ -113,7 +120,7 @@ export function createBuiltinGenerationSupervisor({
       })
     : imagegenHandoffService;
   const withProjectSerial = createProjectSerialExecutor();
-  const { readRun, writeRun } = createBuiltinGenerationSupervisorStore({
+  const { readRun, writeRun, withRunFileLock } = createBuiltinGenerationSupervisorStore({
     resolveProjectRoot,
     fail
   });
@@ -141,16 +148,127 @@ export function createBuiltinGenerationSupervisor({
 
   const {
     scheduleRetry, schedulePersistenceRecovery, publicStatus,
-    reconcileLocked, reconcile, recoverFromError
+    reconcileLocked, reconcile: reconcileCore, recoverFromError
   } = createBuiltinGenerationReconciliationController({
-    readRun, writeRun, withProjectSerial, persistenceRecovery, builtinBatchService,
+    readRun, writeRun, withProjectSerial, withRunFileLock,
+    persistenceRecovery, builtinBatchService,
+    projectIntegrityGate,
     imagegenHandoffService: controlledImagegenHandoffService,
     taskForRun, activeClassificationTask, startClassification, pauseClassificationTask,
     tryReuseClassification, abortClassificationReuse, now, random,
     retryBaseMs, retryMaxMs, handoffPendingMs, fail
   });
 
-  const start = ({ projectId, mode, expectedPresetConfirmedAt }) => withProjectSerial(projectId, async () => {
+  const pendingRebuildPreparationJobs = new Map();
+  const preparationKey = (run) => run?.pendingRebuildPreparation
+    ? `${run.runId}\0${run.pendingRebuildPreparation.pendingRunId}`
+    : null;
+  const samePreparation = (run, expectedRunId, expected) => (
+    run?.runId === expectedRunId
+    && run?.postCancelIntent === 'rebuild'
+    && run?.desiredState === 'cancelled'
+    && run?.pendingRebuildPreparation?.pendingRunId === expected.pendingRunId
+    && run.pendingRebuildPreparation.confirmedAt === expected.confirmedAt
+    && run.pendingRebuildPreparation.requestedAt === expected.requestedAt
+    && run.pendingRebuildPreparation.deadlineAt === expected.deadlineAt
+  );
+  const markRebuildPreparationFailure = async (projectId, expectedRunId, expected, error) => (
+    withProjectSerial(projectId, async () => {
+      return withRunFileLock(projectId, async () => {
+        const current = await readRun(projectId);
+        if (!samePreparation(current, expectedRunId, expected)) return false;
+        const next = updateBuiltinGenerationRun(current, {
+          phase: 'attention-required',
+          nextRetryAt: null,
+          lastError: safeSupervisorMessage(error, '自动重建快照未能安全冻结')
+        }, now().toISOString());
+        await writeRun(projectId, next);
+        return true;
+      });
+    })
+  );
+  const ensurePendingRebuildPreparation = (projectId, observedRun) => {
+    const expected = observedRun?.pendingRebuildPreparation;
+    const key = preparationKey(observedRun);
+    if (!expected || !key) return null;
+    const existing = pendingRebuildPreparationJobs.get(projectId);
+    if (existing?.key === key) return existing.promise;
+    const promise = (async () => {
+      let pendingConfig;
+      try {
+        if (typeof controlledImagegenHandoffService.resolveGenerationControl === 'function') {
+          const control = await bindGenerationControl({
+            resolveGenerationControl: controlledImagegenHandoffService.resolveGenerationControl,
+            projectId,
+            run: observedRun
+          });
+          await stopBoundGenerationClaims({
+            control,
+            operationId: `rebuild-preparing:${projectId}:${observedRun.runId}:${expected.pendingRunId}`
+          });
+        } else if (productionCoordinatorEnabled) {
+          fail(
+            'GENERATION_CONTROL_ADMISSION_UNAVAILABLE',
+            '普通出图 production control 无法在 rebuild 快照准备前停止新 claim'
+          );
+        } else {
+          await controlledImagegenHandoffService.pauseCurrent({ projectId });
+        }
+        if (typeof builtinBatchService.sealPendingRebuildPreset !== 'function'
+          || typeof builtinBatchService.freezeSealedRebuildCandidates !== 'function') {
+          fail('REBUILD_SNAPSHOT_UNAVAILABLE', '自动重建冻结服务不可用');
+        }
+        const sealed = await builtinBatchService.sealPendingRebuildPreset({
+          projectId,
+          pendingRunId: expected.pendingRunId,
+          expectedConfirmedAt: expected.confirmedAt
+        });
+        const frozenCandidates = await builtinBatchService.freezeSealedRebuildCandidates({
+          projectId,
+          pendingRunId: expected.pendingRunId,
+          expectedBatchFingerprint: sealed.configBasis.batchFingerprint
+        });
+        pendingConfig = createPendingRebuildConfig({
+          ...sealed.configBasis,
+          candidateFingerprint: frozenCandidates.candidateFingerprint
+        });
+      } catch (error) {
+        await markRebuildPreparationFailure(projectId, observedRun.runId, expected, error);
+        return;
+      }
+      const committed = await withProjectSerial(projectId, async () => {
+        return withRunFileLock(projectId, async () => {
+          const current = await readRun(projectId);
+          if (!samePreparation(current, observedRun.runId, expected)) return false;
+          const next = updateBuiltinGenerationRun(current, {
+            pendingRebuildConfig: pendingConfig,
+            pendingRebuildPreparation: null
+          }, now().toISOString());
+          await writeRun(projectId, next);
+          return true;
+        });
+      });
+      if (committed) await reconcileCore(projectId);
+    })().finally(() => {
+      if (pendingRebuildPreparationJobs.get(projectId)?.promise === promise) {
+        pendingRebuildPreparationJobs.delete(projectId);
+      }
+    });
+    pendingRebuildPreparationJobs.set(projectId, { key, promise });
+    promise.catch(() => {});
+    return promise;
+  };
+  const reconcile = async (projectId) => {
+    const run = await readRun(projectId);
+    if (run?.pendingRebuildPreparation) {
+      ensurePendingRebuildPreparation(projectId, run);
+    }
+    return reconcileCore(projectId);
+  };
+
+  const start = async ({ projectId, mode, expectedPresetConfirmedAt }) => {
+    const requestObservedAt = now().toISOString();
+    const result = await withProjectSerial(projectId, async () => {
     if (!['reuse-or-build', 'reclassify-selected'].includes(mode)) {
       fail('INVALID_RUN_MODE', '内置出图任务模式无效', { status: 400 });
     }
@@ -178,56 +296,106 @@ export function createBuiltinGenerationSupervisor({
         fail('PRESET_REVISION_MISMATCH', '待重建批次配置已变化，未替换旧队列');
       }
       const pendingRunId = makeRunId(createUuid());
-      if (typeof builtinBatchService.sealPendingRebuildPreset !== 'function'
-        || typeof builtinBatchService.freezeSealedRebuildCandidates !== 'function') {
-        fail('REBUILD_SNAPSHOT_UNAVAILABLE', '自动重建冻结服务不可用');
-      }
-      const sealed = await builtinBatchService.sealPendingRebuildPreset({
-        projectId,
-        pendingRunId,
-        expectedConfirmedAt: expectedPresetConfirmedAt
-      });
-      const frozenCandidates = await builtinBatchService.freezeSealedRebuildCandidates({
-        projectId,
-        pendingRunId,
-        expectedBatchFingerprint: sealed.configBasis.batchFingerprint
-      });
-      const pendingRebuildConfig = createPendingRebuildConfig({
-        ...sealed.configBasis,
-        candidateFingerprint: frozenCandidates.candidateFingerprint
-      });
-      const requestedAt = existingRun.cancellation.startedAt ?? now().toISOString();
-      const deadlineAt = existingRun.cancellation.deadlineAt
-        ?? new Date(Date.parse(requestedAt) + 60_000).toISOString();
-      let drainingRun = updateBuiltinGenerationRun(existingRun, {
-        desiredState: 'cancelled',
-        phase: 'cancelling_rebuild',
-        postCancelIntent: 'rebuild',
-        pendingRebuildConfig,
-        nextRetryAt: null,
-        cancellation: {
-          ...existingRun.cancellation,
-          state: 'requested',
-          startedAt: requestedAt,
-          deadlineAt,
-          completedAt: null,
-          message: '已停止领取新项目；最多用 1 分钟保存已生成图片，完成后自动从头重建。'
-        },
-        sessionTermination: {
-          ...existingRun.sessionTermination,
-          state: 'stop_requested',
-          requestedAt,
-          deadlineAt,
-          acknowledgedAt: null,
-          message: '已请求旧出图会话停止领取并安全退出。'
+      let drainingRun = await withRunFileLock(projectId, async () => {
+        const currentRun = await readRun(projectId);
+        const currentIsActive = Boolean(currentRun && !TERMINAL_PHASES.has(currentRun.phase));
+        if (currentRun?.projectIntegrityBlocked) {
+          fail('PROJECT_INTEGRITY_BLOCKED', '项目正式状态冲突尚未解决，禁止开始或重建批次');
         }
-      }, now().toISOString());
-      await writeRun(projectId, drainingRun);
+        if (currentIsActive && (currentRun.desiredState === 'cancelled'
+          || CANCELLING_PHASES.has(currentRun.phase))) {
+          fail('RUN_ALREADY_CANCELLING', '旧任务正在安全收尾，不能重复登记取消或 rebuild');
+        }
+        if (!currentIsActive || currentRun.runId !== existingRun.runId) {
+          fail('RUN_ALREADY_ACTIVE', '当前批次状态已变化；请刷新后重试');
+        }
+        const requestedAt = currentRun.cancellation.startedAt ?? requestObservedAt;
+        const deadlineAt = currentRun.cancellation.deadlineAt
+          ?? new Date(Date.parse(requestedAt) + 60_000).toISOString();
+        const next = updateBuiltinGenerationRun(currentRun, {
+          desiredState: 'cancelled',
+          phase: 'cancelling_rebuild',
+          postCancelIntent: 'rebuild',
+          pendingRebuildConfig: null,
+          pendingRebuildPreparation: {
+            version: 1,
+            pendingRunId,
+            confirmedAt: expectedPresetConfirmedAt,
+            requestedAt,
+            deadlineAt
+          },
+          nextRetryAt: null,
+          cancellation: {
+            ...currentRun.cancellation,
+            state: 'requested',
+            startedAt: requestedAt,
+            deadlineAt,
+            completedAt: null,
+            message: '已停止领取新项目；最多用 1 分钟保存已生成图片，完成后自动从头重建。'
+          },
+          sessionTermination: {
+            ...currentRun.sessionTermination,
+            state: 'stop_requested',
+            requestedAt,
+            deadlineAt,
+            acknowledgedAt: null,
+            message: '已请求旧出图会话停止领取并安全退出。'
+          }
+        }, now().toISOString());
+        await writeRun(projectId, next);
+        return next;
+      });
       try {
-        return await reconcileLocked(projectId, drainingRun);
+        const admissionControlResolver = controlledImagegenHandoffService.resolveGenerationControl;
+        let control = null;
+        if (typeof admissionControlResolver === 'function') {
+          control = await bindGenerationControl({
+            resolveGenerationControl: admissionControlResolver,
+            projectId,
+            run: drainingRun
+          });
+        } else if (productionCoordinatorEnabled) {
+          fail(
+            'GENERATION_CONTROL_ADMISSION_UNAVAILABLE',
+            '普通出图 production control 无法在 rebuild 快照准备前停止新 claim'
+          );
+        }
+        if (control) {
+          await stopBoundGenerationClaims({
+            control,
+            operationId: `rebuild-preparing:${projectId}:${drainingRun.runId}:${pendingRunId}`
+          });
+        } else {
+          await controlledImagegenHandoffService.pauseCurrent({ projectId });
+        }
       } catch (error) {
-        return recoverFromError(projectId, drainingRun, error);
+        drainingRun = await withRunFileLock(projectId, async () => {
+          const current = await readRun(projectId);
+          if (!samePreparation(
+            current,
+            drainingRun.runId,
+            drainingRun.pendingRebuildPreparation
+          )) return current ?? drainingRun;
+          const next = updateBuiltinGenerationRun(current, {
+            phase: 'attention-required',
+            nextRetryAt: null,
+            lastError: safeSupervisorMessage(error, '未能证明 rebuild admission 已关闭'),
+            cancellation: {
+              ...current.cancellation,
+              state: 'blocked',
+              message: '自动重建已登记，但停止新 claim 的证明失败；不会开始冻结或新批次。'
+            }
+          }, now().toISOString());
+          await writeRun(projectId, next);
+          return next;
+        });
+        const [handoff, preset] = await Promise.all([
+          controlledImagegenHandoffService.getStatus({ projectId }).catch(() => null),
+          builtinBatchService.readPreset({ projectId }).catch(() => null)
+        ]);
+        return { status: publicStatus(projectId, drainingRun, handoff, preset) };
       }
+      return { pendingPreparation: drainingRun };
     }
     if (existingIsActive) {
       fail('RUN_ALREADY_ACTIVE', '当前批次仍在运行；请先暂停、取消，或选择从头重建');
@@ -245,15 +413,21 @@ export function createBuiltinGenerationSupervisor({
     });
     await writeRun(projectId, run);
     try {
-      return await reconcileLocked(projectId, run);
+      return { status: await reconcileLocked(projectId, run) };
     } catch (error) {
-      return recoverFromError(projectId, run, error);
+      return { status: await recoverFromError(projectId, run, error) };
     }
-  });
+    });
+    if (result.pendingPreparation) {
+      ensurePendingRebuildPreparation(projectId, result.pendingPreparation);
+      return reconcileCore(projectId);
+    }
+    return result.status;
+  };
 
   const { continueRun, abandonRecovery, pause, cancel, cancelPendingRebuild } =
     createBuiltinGenerationSupervisorCommands({
-      withProjectSerial, readRun, writeRun, builtinBatchService,
+      withProjectSerial, withRunFileLock, readRun, writeRun, builtinBatchService,
       imagegenHandoffService: controlledImagegenHandoffService,
       reconcileLocked, publicStatus, schedulePersistenceRecovery, now, createUuid, fail
     });

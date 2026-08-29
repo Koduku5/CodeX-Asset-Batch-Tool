@@ -120,7 +120,8 @@ export const builtinGenerationPublicStatus = ({ projectId, run, handoff, preset 
         && !['completed', 'cancelled'].includes(handoff?.status)))),
     canCancelPendingRebuild: Boolean(
       knownRunPhase && !run?.projectIntegrityBlocked
-      && phase === 'cancelling_rebuild' && run?.pendingRebuildConfig
+      && ['cancelling_rebuild', 'attention-required'].includes(phase)
+      && (run?.pendingRebuildConfig || run?.pendingRebuildPreparation)
     )
   });
 };

@@ -25,8 +25,10 @@ export const createBuiltinGenerationReconciliationController = ({
   readRun,
   writeRun,
   withProjectSerial,
+  withRunFileLock,
   persistenceRecovery,
   builtinBatchService,
+  projectIntegrityGate,
   imagegenHandoffService: controlledImagegenHandoffService,
   taskForRun,
   activeClassificationTask,
@@ -171,9 +173,12 @@ export const createBuiltinGenerationReconciliationController = ({
         resolveGenerationControl,
         publicStatus,
         builtinBatchService,
+        projectIntegrityGate,
         markAttention,
         fail,
+        readRun,
         writeRun,
+        withRunFileLock,
         reconcileLocked
       });
     }

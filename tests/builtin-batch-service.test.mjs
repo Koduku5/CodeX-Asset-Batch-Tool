@@ -56,7 +56,7 @@ const makeFixture = async ({
     makeBuiltinPromptSpec: (_definition, _preset, item) => ({ status: 'configured', message: '', sheetName: item.sheetName }),
     makeCustomFieldSchemaFingerprint: (labels) => `${labels.length}`.padStart(64, '0')
   };
-  const service = createBuiltinBatchService({
+  const serviceOptions = {
     resolveProjectRoot: async (projectId) => ({ rootPath: projects.get(projectId) }),
     materializeProjectRuntime: async () => ({ scriptsRoot: join(root, 'scripts') }),
     referenceStore: { listImages: async ({ projectId }) => projectId === 'project-a' ? references : [] },
@@ -70,8 +70,10 @@ const makeFixture = async ({
     ...(readCandidateSnapshot ? { readCandidateSnapshot } : {}),
     ...(selectClassificationScope ? { selectClassificationScope } : {}),
     clock
-  });
-  return { root, projects, references, service };
+  };
+  const createService = () => createBuiltinBatchService(serviceOptions);
+  const service = createService();
+  return { root, projects, references, service, createService };
 };
 
 test('builtin batch configuration writes a valid v9 preset with completion policy and normal-worker concurrency', async (t) => {
@@ -221,6 +223,186 @@ test('one pendingRunId cannot be rebound to a different rebuild preset', async (
   assert.equal((await fixture.service.readSealedRebuildPreset({
     projectId: 'project-a', pendingRunId
   })).preset.generationLimit, 3);
+});
+
+test('immutable rebuild decisions make cancellation and activation mutually exclusive', async (t) => {
+  const fixture = await makeFixture();
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  await fixture.service.savePreset({
+    projectId: 'project-a',
+    configuration: { ...makeRequest(), generationLimit: 1 }
+  });
+  const pending = await fixture.service.savePreset({
+    projectId: 'project-a',
+    configuration: { ...makeRequest(), completionPolicy: 'rebuild', generationLimit: 8 },
+    activation: 'pending'
+  });
+  const cancelledRunId = `builtin-run-${'d'.repeat(32)}`;
+  const cancelled = await fixture.service.sealPendingRebuildPreset({
+    projectId: 'project-a',
+    pendingRunId: cancelledRunId,
+    expectedConfirmedAt: pending.confirmedAt
+  });
+  await fixture.service.cancelSealedRebuildPreset({
+    projectId: 'project-a',
+    pendingRunId: cancelledRunId
+  });
+  await assert.rejects(
+    fixture.service.activateSealedRebuildPreset({
+      projectId: 'project-a',
+      pendingRunId: cancelledRunId,
+      expectedBatchFingerprint: cancelled.configBasis.batchFingerprint
+    }),
+    (error) => error instanceof BuiltinBatchServiceError
+      && error.code === 'SEALED_REBUILD_CANCELLED'
+  );
+  assert.equal((await fixture.service.readPreset({ projectId: 'project-a' })).generationLimit, 1);
+
+  const activatedRunId = `builtin-run-${'e'.repeat(32)}`;
+  const activated = await fixture.service.sealPendingRebuildPreset({
+    projectId: 'project-a',
+    pendingRunId: activatedRunId,
+    expectedConfirmedAt: pending.confirmedAt
+  });
+  await fixture.service.activateSealedRebuildPreset({
+    projectId: 'project-a',
+    pendingRunId: activatedRunId,
+    expectedBatchFingerprint: activated.configBasis.batchFingerprint
+  });
+  await assert.rejects(
+    fixture.service.cancelSealedRebuildPreset({
+      projectId: 'project-a',
+      pendingRunId: activatedRunId
+    }),
+    (error) => error instanceof BuiltinBatchServiceError
+      && error.code === 'SEALED_REBUILD_ACTIVATION_COMMITTED'
+  );
+  assert.equal((await fixture.service.readPreset({ projectId: 'project-a' })).generationLimit, 8);
+});
+
+test('lost activation receipt fails closed without inventing either decision', async (t) => {
+  const fixture = await makeFixture();
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  await fixture.service.savePreset({
+    projectId: 'project-a',
+    configuration: { ...makeRequest(), generationLimit: 1 }
+  });
+  const pending = await fixture.service.savePreset({
+    projectId: 'project-a',
+    configuration: { ...makeRequest(), completionPolicy: 'rebuild', generationLimit: 12 },
+    activation: 'pending'
+  });
+  const pendingRunId = `builtin-run-${'f'.repeat(32)}`;
+  const sealed = await fixture.service.sealPendingRebuildPreset({
+    projectId: 'project-a', pendingRunId, expectedConfirmedAt: pending.confirmedAt
+  });
+  await fixture.service.activateSealedRebuildPreset({
+    projectId: 'project-a',
+    pendingRunId,
+    expectedBatchFingerprint: sealed.configBasis.batchFingerprint
+  });
+  const sealedTarget = join(
+    fixture.projects.get('project-a'),
+    '.ka', 'state', 'prompt-studio', 'pending-rebuild-presets',
+    `${pendingRunId}.v1.json`
+  );
+  await rm(`${sealedTarget}.decision.v1.json`, { force: true });
+
+  await assert.rejects(
+    fixture.service.cancelSealedRebuildPreset({ projectId: 'project-a', pendingRunId }),
+    (error) => error instanceof BuiltinBatchServiceError
+      && error.code === 'SEALED_REBUILD_DECISION_INDETERMINATE'
+  );
+  assert.equal((await fixture.service.readPreset({ projectId: 'project-a' })).generationLimit, 12);
+});
+
+test('an identical preexisting active preset never invents an activation decision', async (t) => {
+  const fixture = await makeFixture();
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const identical = {
+    ...makeRequest(), completionPolicy: 'rebuild', generationLimit: 15
+  };
+  await fixture.service.savePreset({ projectId: 'project-a', configuration: identical });
+  const pending = await fixture.service.savePreset({
+    projectId: 'project-a', configuration: identical, activation: 'pending'
+  });
+  const pendingRunId = `builtin-run-${'3'.repeat(32)}`;
+  await fixture.service.sealPendingRebuildPreset({
+    projectId: 'project-a', pendingRunId, expectedConfirmedAt: pending.confirmedAt
+  });
+
+  await assert.rejects(
+    fixture.service.cancelSealedRebuildPreset({ projectId: 'project-a', pendingRunId }),
+    (error) => error instanceof BuiltinBatchServiceError
+      && error.code === 'SEALED_REBUILD_DECISION_INDETERMINATE'
+  );
+  const sealedTarget = join(
+    fixture.projects.get('project-a'),
+    '.ka', 'state', 'prompt-studio', 'pending-rebuild-presets',
+    `${pendingRunId}.v1.json`
+  );
+  await assert.rejects(readFile(`${sealedTarget}.decision.v1.json`, 'utf8'), {
+    code: 'ENOENT'
+  });
+});
+
+test('separate service instances cannot commit opposite rebuild decisions', async (t) => {
+  const fixture = await makeFixture();
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  await fixture.service.savePreset({
+    projectId: 'project-a',
+    configuration: { ...makeRequest(), generationLimit: 1 }
+  });
+  const pending = await fixture.service.savePreset({
+    projectId: 'project-a',
+    configuration: { ...makeRequest(), completionPolicy: 'rebuild', generationLimit: 13 },
+    activation: 'pending'
+  });
+  const pendingRunId = `builtin-run-${'1'.repeat(32)}`;
+  const sealed = await fixture.service.sealPendingRebuildPreset({
+    projectId: 'project-a', pendingRunId, expectedConfirmedAt: pending.confirmedAt
+  });
+  const peer = fixture.createService();
+  const outcomes = await Promise.allSettled([
+    fixture.service.activateSealedRebuildPreset({
+      projectId: 'project-a',
+      pendingRunId,
+      expectedBatchFingerprint: sealed.configBasis.batchFingerprint
+    }),
+    peer.cancelSealedRebuildPreset({ projectId: 'project-a', pendingRunId })
+  ]);
+
+  assert.equal(outcomes.filter((outcome) => outcome.status === 'fulfilled').length, 1);
+  const rejected = outcomes.find((outcome) => outcome.status === 'rejected');
+  assert.equal([
+    'SEALED_REBUILD_CANCELLED', 'SEALED_REBUILD_ACTIVATION_COMMITTED'
+  ].includes(rejected.reason?.code), true);
+});
+
+test('oversized rebuild decision receipts fail closed without being parsed', async (t) => {
+  const fixture = await makeFixture();
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const pending = await fixture.service.savePreset({
+    projectId: 'project-a',
+    configuration: { ...makeRequest(), completionPolicy: 'rebuild', generationLimit: 14 },
+    activation: 'pending'
+  });
+  const pendingRunId = `builtin-run-${'2'.repeat(32)}`;
+  await fixture.service.sealPendingRebuildPreset({
+    projectId: 'project-a', pendingRunId, expectedConfirmedAt: pending.confirmedAt
+  });
+  const decisionTarget = join(
+    fixture.projects.get('project-a'),
+    '.ka', 'state', 'prompt-studio', 'pending-rebuild-presets',
+    `${pendingRunId}.v1.json.decision.v1.json`
+  );
+  await writeFile(decisionTarget, 'x'.repeat(4097), 'utf8');
+
+  await assert.rejects(
+    fixture.service.cancelSealedRebuildPreset({ projectId: 'project-a', pendingRunId }),
+    (error) => error instanceof BuiltinBatchServiceError
+      && error.code === 'SEALED_REBUILD_DECISION_INVALID'
+  );
 });
 
 test('candidate discovery uses only the sealed rebuild preset and returns its exact fingerprint', async (t) => {

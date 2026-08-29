@@ -1,4 +1,6 @@
-import { mkdir, readFile } from 'node:fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdir, readFile, rename, rm, unlink } from 'node:fs/promises';
+import { hostname } from 'node:os';
 import { dirname, isAbsolute, resolve } from 'node:path';
 
 import {
@@ -6,10 +8,19 @@ import {
   recoveryFenceV1Equals
 } from './imagegen-recovery/contracts.mjs';
 import { writeJsonFileAtomic } from './storage/atomic-json-file.mjs';
+import {
+  classifyTransientPipelineLockOwner,
+  publishJsonExclusive,
+  readPipelineLock
+} from '../../engine/scripts/lib/pipeline-runtime/lock-protocol.mjs';
 
 const STORE_VERSION = 1;
 const PROJECT_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,255}$/u;
 const SHA256 = /^[a-f0-9]{64}$/u;
+const LOCK_RETRY_LIMIT = 500;
+const LOCK_RETRY_DELAY_MS = 10;
+const PROCESS_START_TIME = new Date(Date.now() - process.uptime() * 1000).toISOString();
+const wait = (milliseconds) => new Promise((settle) => setTimeout(settle, milliseconds));
 
 const canonicalFile = (value) => {
   if (typeof value !== 'string' || !value || !isAbsolute(value) || value.includes('\0')) {
@@ -90,12 +101,9 @@ const nowIso = (now) => {
   return value.toISOString();
 };
 
-const quarantineFingerprint = (value) => {
-  const normalized = JSON.stringify(value);
-  return import('node:crypto').then(({ createHash }) => (
-    createHash('sha256').update(normalized).digest('hex')
-  ));
-};
+const quarantineFingerprint = (value) => createHash('sha256')
+  .update(JSON.stringify(value))
+  .digest('hex');
 
 export const createImagegenProductionProjectIntegrityGate = ({
   storeFile,
@@ -111,8 +119,74 @@ export const createImagegenProductionProjectIntegrityGate = ({
   }
   let serial = Promise.resolve();
   const pendingActivations = new Map();
+  const lockFile = `${target}.mutation.lock`;
+  const withStoreFileLock = async (operation) => {
+    await mkdir(dirname(target), { recursive: true });
+    let acquired = null;
+    let lastBusy = null;
+    for (let attempt = 0; attempt < LOCK_RETRY_LIMIT; attempt += 1) {
+      const timestamp = new Date().toISOString();
+      const candidate = {
+        protocolVersion: 2,
+        leaseMode: 'transient',
+        kind: 'imagegen_project_integrity_gate',
+        key: target,
+        processId: process.pid,
+        processStartTime: PROCESS_START_TIME,
+        host: hostname(),
+        token: randomUUID(),
+        createdAt: timestamp,
+        updatedAt: timestamp
+      };
+      try {
+        await publishJsonExclusive(lockFile, candidate, { forceLink: true });
+        acquired = candidate;
+        break;
+      } catch (error) {
+        if (error?.code !== 'EEXIST') throw error;
+        let existing = null;
+        try {
+          existing = await readPipelineLock(lockFile);
+        } catch {
+          lastBusy = error;
+          await wait(LOCK_RETRY_DELAY_MS);
+          continue;
+        }
+        const ownerState = await classifyTransientPipelineLockOwner(existing);
+        if (ownerState === 'dead' || ownerState === 'identity_mismatch') {
+          const quarantinePath = `${lockFile}.stale.${existing.token}.${randomUUID()}`;
+          try {
+            await rename(lockFile, quarantinePath);
+            await rm(quarantinePath, { force: true }).catch(() => {});
+            continue;
+          } catch (staleError) {
+            if (staleError?.code === 'ENOENT') continue;
+          }
+        }
+        lastBusy = error;
+        await wait(LOCK_RETRY_DELAY_MS);
+      }
+    }
+    if (acquired === null) {
+      const error = new Error('project integrity gate store is busy');
+      error.code = 'PROJECT_INTEGRITY_GATE_BUSY';
+      if (lastBusy) error.cause = lastBusy;
+      throw error;
+    }
+    try {
+      return await operation();
+    } finally {
+      const current = await readPipelineLock(lockFile);
+      if (current?.token !== acquired.token) {
+        const error = new Error('project integrity gate lock identity changed');
+        error.code = 'PROJECT_INTEGRITY_GATE_LOCK_LOST';
+        throw error;
+      }
+      await unlink(lockFile);
+    }
+  };
   const exclusively = (operation) => {
-    const current = serial.catch(() => {}).then(operation);
+    const current = serial.catch(() => {}).then(() => withStoreFileLock(operation));
     serial = current;
     return current;
   };
@@ -147,8 +221,8 @@ export const createImagegenProductionProjectIntegrityGate = ({
     const fence = normalizeRecoveryFenceV1(rawFence);
     const id = projectId(fence.projectId);
     const fixedReason = safeText(reasonCode, 'project integrity gate reasonCode', 256);
-    const fingerprint = await quarantineFingerprint(quarantinedResult);
-    const changed = await exclusively(async () => {
+    const fingerprint = quarantineFingerprint(quarantinedResult);
+    return exclusively(async () => {
       const store = await readStore();
       const existing = store.projects[id] ?? null;
       if (existing !== null) {
@@ -159,6 +233,7 @@ export const createImagegenProductionProjectIntegrityGate = ({
           error.code = 'PROJECT_INTEGRITY_GATE_CONFLICT';
           throw error;
         }
+        await closeProjectAdmission({ projectId: id, fullFence: fence });
         return false;
       }
       await writeStore({
@@ -173,12 +248,13 @@ export const createImagegenProductionProjectIntegrityGate = ({
           }
         }
       });
+      // Persistence is the commit point. Keep the cross-process gate lock
+      // through admission closure so a verified clear cannot overtake this
+      // side effect. A closure failure still leaves the durable blocker and
+      // an exact retry will attempt closure again.
+      await closeProjectAdmission({ projectId: id, fullFence: fence });
       return true;
     });
-    // Persistence is the commit point. If scheduler admission closure fails,
-    // later reads still fail closed and retry closure without losing evidence.
-    await closeProjectAdmission({ projectId: id, fullFence: fence });
-    return changed;
   };
 
   const clearAfterVerifiedRecheck = async ({
@@ -189,7 +265,7 @@ export const createImagegenProductionProjectIntegrityGate = ({
     const id = projectId(inputProjectId);
     const fence = normalizeRecoveryFenceV1(rawFence);
     if (fence.projectId !== id) throw new TypeError('project gate clear crossed project scope');
-    const fingerprint = await quarantineFingerprint(quarantinedResult);
+    const fingerprint = quarantineFingerprint(quarantinedResult);
     const existing = await exclusively(async () => {
       const store = await readStore();
       const blocked = store.projects[id] ?? null;
@@ -203,23 +279,31 @@ export const createImagegenProductionProjectIntegrityGate = ({
       return blocked;
     });
     if (existing === null) {
-      const pending = pendingActivations.get(id) ?? null;
-      if (pending === null) return false;
-      if (!recoveryFenceV1Equals(pending.fullFence, fence)
-        || pending.quarantinedResultSha256 !== fingerprint) {
-        const error = new Error('pending project gate activation does not match the verified blocker');
-        error.code = 'PROJECT_INTEGRITY_GATE_CLEAR_MISMATCH';
-        throw error;
-      }
-      await activateProjectAdmission({ projectId: id, fullFence: fence });
-      pendingActivations.delete(id);
-      return true;
+      return exclusively(async () => {
+        const store = await readStore();
+        if (Object.hasOwn(store.projects, id)) {
+          const error = new Error('project integrity gate was blocked before activation retry');
+          error.code = 'PROJECT_INTEGRITY_GATE_ACTIVE';
+          throw error;
+        }
+        const pending = pendingActivations.get(id) ?? null;
+        if (pending === null) return false;
+        if (!recoveryFenceV1Equals(pending.fullFence, fence)
+          || pending.quarantinedResultSha256 !== fingerprint) {
+          const error = new Error('pending project gate activation does not match the verified blocker');
+          error.code = 'PROJECT_INTEGRITY_GATE_CLEAR_MISMATCH';
+          throw error;
+        }
+        await activateProjectAdmission({ projectId: id, fullFence: fence });
+        pendingActivations.delete(id);
+        return true;
+      });
     }
     // Reopen first. If this external step fails, the durable gate remains and
     // the exact clear can safely retry after restart. The in-process admission
     // path still consults this gate, so no claim can publish in between.
     await openProjectAdmission({ projectId: id, fullFence: fence });
-    const cleared = await exclusively(async () => {
+    return exclusively(async () => {
       const store = await readStore();
       const current = store.projects[id] ?? null;
       if (current === null) return false;
@@ -232,17 +316,30 @@ export const createImagegenProductionProjectIntegrityGate = ({
       const projects = { ...store.projects };
       delete projects[id];
       await writeStore({ version: STORE_VERSION, projects });
-      return true;
-    });
-    if (cleared) {
       pendingActivations.set(id, {
         fullFence: fence,
         quarantinedResultSha256: fingerprint
       });
       await activateProjectAdmission({ projectId: id, fullFence: fence });
       pendingActivations.delete(id);
+      return true;
+    });
+  };
+
+  const withProjectIntegrityClear = ({ projectId: inputProjectId } = {}, operation) => {
+    const id = projectId(inputProjectId);
+    if (typeof operation !== 'function') {
+      throw new TypeError('project integrity clear operation must be a function');
     }
-    return cleared;
+    return exclusively(async () => {
+      const store = await readStore();
+      if (Object.hasOwn(store.projects, id)) {
+        const error = new Error('project integrity gate blocks this commit');
+        error.code = 'PROJECT_INTEGRITY_GATE_ACTIVE';
+        throw error;
+      }
+      return operation();
+    });
   };
 
   return Object.freeze({
@@ -250,6 +347,7 @@ export const createImagegenProductionProjectIntegrityGate = ({
     inspectProjectGate,
     blockProject,
     clearAfterVerifiedRecheck,
+    withProjectIntegrityClear,
     storeFile: target
   });
 };

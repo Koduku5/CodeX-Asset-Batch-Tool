@@ -88,7 +88,7 @@ test('exclusive JSON publish never overwrites an existing target', async (contex
   await assertGuardClean(root);
 });
 
-test('Windows exclusive JSON publication copies instead of creating a hard-linked target', async (context) => {
+test('Windows exclusive JSON publication copies one complete candidate exclusively', async (context) => {
   const { root, lockPath } = await makeLockPath(context);
   const calls = [];
   await publishJsonExclusive(lockPath, { owner: 'windows-copy' }, {
@@ -119,6 +119,16 @@ test('two concurrent exclusive JSON publishers have exactly one winner', async (
   const saved = JSON.parse(await readFile(lockPath, 'utf8'));
   assert.equal(['first', 'second'].includes(saved.owner), true);
   await assertGuardClean(root);
+});
+
+test('candidate cleanup failure cannot revoke an already published lock', async (context) => {
+  const { lockPath } = await makeLockPath(context);
+  await publishJsonExclusive(lockPath, { owner: 'published' }, {
+    remove: async () => {
+      throw Object.assign(new Error('filter driver kept candidate open'), { code: 'EPERM' });
+    }
+  });
+  assert.deepEqual(JSON.parse(await readFile(lockPath, 'utf8')), { owner: 'published' });
 });
 
 test('normal target and mutation-guard publishing leaves no candidates', async (context) => {

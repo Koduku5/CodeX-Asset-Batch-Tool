@@ -85,6 +85,16 @@ const recoverySummary = (state, overrides = {}) => {
   };
 };
 
+const eventually = async (operation, { attempts = 500 } = {}) => {
+  let lastValue;
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    lastValue = await operation();
+    if (lastValue) return lastValue;
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  assert.fail(`condition did not become true; last value: ${String(lastValue)}`);
+};
+
 const legacyRecoverySummary = (result, input) => {
   const detected = result.detected ?? result.detectedDuringRecovery ?? 0;
   const recovered = result.recovered ?? result.completedDuringRecovery ?? 0;
@@ -119,7 +129,13 @@ const fixture = async ({
   quarantineActionResolver = undefined,
   productionCoordinatorEnabled = false,
   createManagedImagegenExecutionHandler = null,
-  releaseProjectExecutionHandler = null
+  releaseProjectExecutionHandler = null,
+  sealPendingRebuildPresetHandler = null,
+  freezeSealedRebuildCandidatesHandler = null,
+  stopNewClaimsHandler = null,
+  resumeGenerationHandler = null,
+  resolveGenerationControlHandler = null,
+  activateSealedRebuildPresetHandler = null
 } = {}) => {
   const root = await mkdtemp(join(tmpdir(), 'ka-builtin-supervisor-'));
   const preset = { confirmedAt: '2026-08-20T08:00:00.000Z' };
@@ -142,6 +158,8 @@ const fixture = async ({
   let currentStartTaskError = startTaskError;
   let currentDiscardQueueError = discardQueueError;
   const controlInputs = [];
+  const admissionStops = [];
+  const rebuildDecisions = new Map();
   const taskRunner = {
     listTasks: () => tasks.map((task) => ({ ...task })),
     hasActiveTask: () => tasks.some((task) => ['queued', 'running', 'pausing'].includes(task.status)),
@@ -269,6 +287,12 @@ const fixture = async ({
       return createManagedImagegenExecutionHandler({ ...input, root });
     },
     async resolveGenerationControl({ projectId, runId, expectedExecutionId }) {
+      if (resolveGenerationControlHandler) {
+        const overridden = await resolveGenerationControlHandler({
+          projectId, runId, expectedExecutionId
+        });
+        if (overridden) return overridden;
+      }
       const executionId = `execution-${runId.slice('builtin-run-'.length)}`;
       assert.equal(projectId, 'project-a');
       if (expectedExecutionId !== null) assert.equal(expectedExecutionId, executionId);
@@ -333,7 +357,13 @@ const fixture = async ({
           });
           return recoverySummary('recovered', { detected: active, recovered: active });
         },
+        async stopNewClaims(input) {
+          admissionStops.push(structuredClone(input));
+          if (stopNewClaimsHandler) return stopNewClaimsHandler(input);
+          return { closed: true };
+        },
         async resumeGeneration() {
+          if (resumeGenerationHandler) await resumeGenerationHandler();
           resumes += 1;
           currentHandoff = handoff('ready', 'READY', { counts: currentHandoff.counts });
         }
@@ -350,6 +380,9 @@ const fixture = async ({
         sealedRebuilds += 1;
         lastSealedRunId = pendingRunId;
         assert.equal(expectedConfirmedAt, preset.confirmedAt);
+        if (sealPendingRebuildPresetHandler) {
+          return sealPendingRebuildPresetHandler({ pendingRunId, expectedConfirmedAt });
+        }
         return {
           pendingRunId,
           configBasis: {
@@ -371,13 +404,37 @@ const fixture = async ({
         frozenRebuilds += 1;
         assert.equal(pendingRunId, lastSealedRunId);
         assert.equal(expectedBatchFingerprint, '4'.repeat(64));
+        if (freezeSealedRebuildCandidatesHandler) {
+          return freezeSealedRebuildCandidatesHandler({
+            pendingRunId,
+            expectedBatchFingerprint
+          });
+        }
         return { candidateFingerprint: '5'.repeat(64), candidateCount: 2 };
       },
       async activateSealedRebuildPreset({ pendingRunId, expectedBatchFingerprint }) {
+        if (rebuildDecisions.get(pendingRunId) === 'cancel') {
+          throw Object.assign(new Error('automatic rebuild was cancelled'), {
+            code: 'SEALED_REBUILD_CANCELLED'
+          });
+        }
+        rebuildDecisions.set(pendingRunId, 'activate');
         activatedRebuilds += 1;
         assert.equal(pendingRunId, lastSealedRunId);
         assert.equal(expectedBatchFingerprint, '4'.repeat(64));
+        if (activateSealedRebuildPresetHandler) {
+          return activateSealedRebuildPresetHandler({ pendingRunId, expectedBatchFingerprint });
+        }
         return { ...preset };
+      },
+      async cancelSealedRebuildPreset({ pendingRunId }) {
+        if (rebuildDecisions.get(pendingRunId) === 'activate') {
+          throw Object.assign(new Error('automatic rebuild activation was committed'), {
+            code: 'SEALED_REBUILD_ACTIVATION_COMMITTED'
+          });
+        }
+        rebuildDecisions.set(pendingRunId, 'cancel');
+        return { pendingRunId, cancelled: true };
       },
       async invalidateClassificationCache() {
         invalidations += 1;
@@ -421,8 +478,18 @@ const fixture = async ({
     setDiscardQueueError(value) { currentDiscardQueueError = value; },
     tasks,
     controlInputs,
+    admissionStops,
     advance(milliseconds) { clock = new Date(clock.getTime() + milliseconds); },
     setHandoff(value) { currentHandoff = structuredClone(value); },
+    async readPersistedRun() {
+      return JSON.parse(await readFile(join(
+        root,
+        '.ka',
+        'state',
+        'prompt-studio',
+        'builtin-generation-run.v1.json'
+      ), 'utf8'));
+    },
     async setPersistedRun(changes) {
       const statePath = join(
         root,
@@ -461,6 +528,7 @@ test('version 1 persisted runs upgrade to version 4 recovery, cancellation and s
   delete legacy.blockedCount;
   delete legacy.projectIntegrityBlocked;
   delete legacy.pendingRebuildConfig;
+  delete legacy.pendingRebuildPreparation;
   const upgraded = validateBuiltinGenerationRun(legacy);
   assert.equal(upgraded.version, 4);
   assert.deepEqual(upgraded.persistenceRecovery, {
@@ -495,12 +563,24 @@ test('version 3 auto rebuild without immutable snapshots migrates fail closed', 
   delete legacy.blockedCount;
   delete legacy.projectIntegrityBlocked;
   delete legacy.pendingRebuildConfig;
+  delete legacy.pendingRebuildPreparation;
   const upgraded = validateBuiltinGenerationRun(legacy);
   assert.equal(upgraded.version, 4);
   assert.equal(upgraded.desiredState, 'cancelled');
   assert.equal(upgraded.postCancelIntent, 'none');
   assert.equal(upgraded.pendingRebuildConfig, null);
   assert.match(upgraded.cancellation.message, /已安全取消自动重建/u);
+});
+
+test('existing version 4 runs default the new rebuild preparation field to null', () => {
+  const existing = createBuiltinGenerationRun({
+    runId: `builtin-run-${'c'.repeat(32)}`,
+    mode: 'reuse-or-build',
+    presetConfirmedAt: '2026-08-20T08:00:00.000Z',
+    now: '2026-08-20T08:00:00.000Z'
+  });
+  delete existing.pendingRebuildPreparation;
+  assert.equal(validateBuiltinGenerationRun(existing).pendingRebuildPreparation, null);
 });
 
 test('one start intent classifies, dispatches and reaches a non-reusable terminal state', async (t) => {
@@ -1149,8 +1229,12 @@ test('reclassification waits for the previous task lease instead of reporting re
     mode: 'reclassify-selected',
     expectedPresetConfirmedAt: f.preset.confirmedAt
   });
+  assert.equal(status.phase, 'cancelling_rebuild');
+  status = await eventually(async () => {
+    const current = await f.supervisor.getStatus({ projectId: 'project-a' });
+    return current.runId !== original.runId ? current : null;
+  });
   assert.equal(status.phase, 'waiting-safe-stop');
-  assert.notEqual(status.runId, original.runId);
   assert.equal(status.runId, f.stats().lastSealedRunId);
   assert.equal(status.pendingRebuildConfig, null);
   assert.equal(f.stats().sealedRebuilds, 1);
@@ -1167,7 +1251,484 @@ test('reclassification waits for the previous task lease instead of reporting re
   assert.equal(f.tasks.length, 2);
 });
 
-test('rebuild freezes config before cancellation and cancelling the pending rebuild never resumes old work', async (t) => {
+test('active rebuild closes admission and persists its fixed deadline before candidate freeze', async (t) => {
+  let releaseFreeze;
+  let markFreezeEntered;
+  const freezeEntered = new Promise((resolve) => { markFreezeEntered = resolve; });
+  const f = await fixture({
+    freezeSealedRebuildCandidatesHandler: async () => {
+      assert.ok(f.admissionStops.length > 0);
+      markFreezeEntered();
+      return new Promise((resolve) => {
+        releaseFreeze = () => resolve({
+          candidateFingerprint: '5'.repeat(64),
+          candidateCount: 2
+        });
+      });
+    },
+    controlStepHandler: async ({ input }) => recoverySummary('retry_wait', {
+      detected: 1,
+      nextRetryAt: new Date(Date.parse(input.observedAt) + 1_000).toISOString()
+    })
+  });
+  t.after(() => rm(f.root, { recursive: true, force: true }));
+  const original = await f.supervisor.start({
+    projectId: 'project-a',
+    mode: 'reuse-or-build',
+    expectedPresetConfirmedAt: f.preset.confirmedAt
+  });
+  f.setHandoff(handoff('active', 'BUILTIN_ACTIVE', {
+    activeBackend: 'builtin',
+    counts: counts({ pending: 1, active: 1 })
+  }));
+
+  const rebuilding = f.supervisor.start({
+    projectId: 'project-a',
+    mode: 'reclassify-selected',
+    expectedPresetConfirmedAt: f.preset.confirmedAt
+  });
+  await freezeEntered;
+
+  const registered = await f.readPersistedRun();
+  assert.equal(registered.runId, original.runId);
+  assert.equal(registered.desiredState, 'cancelled');
+  assert.equal(registered.postCancelIntent, 'rebuild');
+  assert.equal(registered.phase, 'cancelling_rebuild');
+  assert.equal(registered.pendingRebuildConfig, null);
+  assert.equal(registered.pendingRebuildPreparation.pendingRunId, f.stats().lastSealedRunId);
+  assert.equal(registered.cancellation.startedAt, '2026-08-20T08:00:00.000Z');
+  assert.equal(registered.cancellation.deadlineAt, '2026-08-20T08:01:00.000Z');
+  assert.ok(f.admissionStops.length >= 2);
+
+  f.advance(30_000);
+  releaseFreeze();
+  const initialDrain = await rebuilding;
+  assert.equal(initialDrain.phase, 'cancelling_rebuild');
+  const draining = await eventually(async () => {
+    const current = await f.supervisor.getStatus({ projectId: 'project-a' });
+    return current.pendingRebuildConfig ? current : null;
+  });
+  assert.equal(draining.phase, 'cancelling_rebuild');
+  assert.equal(draining.pendingRebuildConfig.pendingRunId, f.stats().lastSealedRunId);
+  assert.equal(draining.cancellation.startedAt, registered.cancellation.startedAt);
+  assert.equal(draining.cancellation.deadlineAt, registered.cancellation.deadlineAt);
+});
+
+test('active rebuild freezes the newly confirmed draft instead of the old run preset', async (t) => {
+  const f = await fixture();
+  t.after(() => rm(f.root, { recursive: true, force: true }));
+  const original = await f.supervisor.start({
+    projectId: 'project-a',
+    mode: 'reuse-or-build',
+    expectedPresetConfirmedAt: f.preset.confirmedAt
+  });
+  const nextConfirmedAt = '2026-08-20T08:00:10.000Z';
+  f.setPresetConfirmedAt(nextConfirmedAt);
+
+  const registered = await f.supervisor.start({
+    projectId: 'project-a',
+    mode: 'reclassify-selected',
+    expectedPresetConfirmedAt: nextConfirmedAt
+  });
+  assert.equal(registered.desiredState === 'cancelled' || registered.runId !== original.runId, true);
+  const nextRun = await eventually(async () => {
+    const current = await f.supervisor.getStatus({ projectId: 'project-a' });
+    return current.runId !== original.runId ? f.readPersistedRun() : null;
+  });
+  assert.equal(nextRun.runId, f.stats().lastSealedRunId);
+  assert.equal(nextRun.presetConfirmedAt, nextConfirmedAt);
+  assert.equal(f.stats().sealedRebuilds, 1);
+  assert.equal(f.stats().frozenRebuilds, 1);
+  assert.equal(f.stats().activatedRebuilds, 1);
+});
+
+test('a hung rebuild freeze cannot delay the fixed cancellation deadline', async (t) => {
+  let releaseFreeze;
+  let markFreezeEntered;
+  const freezeEntered = new Promise((resolve) => { markFreezeEntered = resolve; });
+  const f = await fixture({
+    freezeSealedRebuildCandidatesHandler: async () => {
+      markFreezeEntered();
+      return new Promise((resolve) => {
+        releaseFreeze = () => resolve({
+          candidateFingerprint: '5'.repeat(64),
+          candidateCount: 2
+        });
+      });
+    },
+    controlStepHandler: async ({ input }) => (
+      Date.parse(input.observedAt) >= Date.parse(input.deadlineAt)
+        ? recoverySummary('no_trusted_image', { detected: 1 })
+        : recoverySummary('retry_wait', {
+            detected: 1,
+            nextRetryAt: new Date(Date.parse(input.observedAt) + 1_000).toISOString()
+          })
+    )
+  });
+  t.after(() => rm(f.root, { recursive: true, force: true }));
+  await f.supervisor.start({
+    projectId: 'project-a',
+    mode: 'reuse-or-build',
+    expectedPresetConfirmedAt: f.preset.confirmedAt
+  });
+  f.setHandoff(handoff('active', 'BUILTIN_ACTIVE', {
+    activeBackend: 'builtin',
+    counts: counts({ pending: 1, active: 1 })
+  }));
+  const draining = await f.supervisor.start({
+    projectId: 'project-a',
+    mode: 'reclassify-selected',
+    expectedPresetConfirmedAt: f.preset.confirmedAt
+  });
+  await freezeEntered;
+  assert.equal(draining.phase, 'cancelling_rebuild');
+  f.advance(60_000);
+
+  const expired = await f.supervisor.getStatus({ projectId: 'project-a' });
+  assert.equal(expired.phase, 'cancelling_rebuild');
+  assert.equal(expired.cancellation.state, 'completed');
+  assert.equal(expired.sessionTermination.state, 'isolated');
+  assert.equal(f.controlInputs.at(-1).deadlineAt, '2026-08-20T08:01:00.000Z');
+
+  await f.supervisor.cancelPendingRebuild({ projectId: 'project-a' });
+  releaseFreeze();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(f.stats().activatedRebuilds, 0);
+});
+
+test('cancelling pending rebuild wins while candidate freeze is still running', async (t) => {
+  let releaseFreeze;
+  let markFreezeEntered;
+  const freezeEntered = new Promise((resolve) => { markFreezeEntered = resolve; });
+  const f = await fixture({
+    freezeSealedRebuildCandidatesHandler: async () => {
+      markFreezeEntered();
+      return new Promise((resolve) => {
+        releaseFreeze = () => resolve({
+          candidateFingerprint: '5'.repeat(64),
+          candidateCount: 2
+        });
+      });
+    },
+    controlStepHandler: async ({ input }) => recoverySummary('retry_wait', {
+      detected: 1,
+      nextRetryAt: new Date(Date.parse(input.observedAt) + 1_000).toISOString()
+    })
+  });
+  t.after(() => rm(f.root, { recursive: true, force: true }));
+  await f.supervisor.start({
+    projectId: 'project-a',
+    mode: 'reuse-or-build',
+    expectedPresetConfirmedAt: f.preset.confirmedAt
+  });
+  f.setHandoff(handoff('active', 'BUILTIN_ACTIVE', {
+    activeBackend: 'builtin',
+    counts: counts({ pending: 1, active: 1 })
+  }));
+  await f.supervisor.start({
+    projectId: 'project-a',
+    mode: 'reclassify-selected',
+    expectedPresetConfirmedAt: f.preset.confirmedAt
+  });
+  await freezeEntered;
+
+  const cancelled = await Promise.race([
+    f.supervisor.cancelPendingRebuild({ projectId: 'project-a' }),
+    new Promise((_, reject) => setTimeout(
+      () => reject(new Error('cancel pending rebuild was blocked by freeze')),
+      100
+    ))
+  ]);
+  assert.equal(cancelled.postCancelIntent, 'none');
+  assert.equal(cancelled.pendingRebuildConfig, null);
+  releaseFreeze();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(f.stats().activatedRebuilds, 0);
+  assert.equal((await f.readPersistedRun()).postCancelIntent, 'none');
+});
+
+test('rebuild intent and deadline are durable before admission closure is attempted', async (t) => {
+  let rejectAdmission = true;
+  const f = await fixture({
+    stopNewClaimsHandler: async () => {
+      if (rejectAdmission) throw new Error('admission persistence unavailable');
+      return { closed: true };
+    }
+  });
+  t.after(() => rm(f.root, { recursive: true, force: true }));
+  const original = await f.supervisor.start({
+    projectId: 'project-a',
+    mode: 'reuse-or-build',
+    expectedPresetConfirmedAt: f.preset.confirmedAt
+  });
+  const blocked = await f.supervisor.start({
+    projectId: 'project-a',
+    mode: 'reclassify-selected',
+    expectedPresetConfirmedAt: f.preset.confirmedAt
+  });
+  assert.equal(blocked.phase, 'attention-required');
+  const durable = await f.readPersistedRun();
+  assert.equal(durable.runId, original.runId);
+  assert.equal(durable.cancellation.startedAt, '2026-08-20T08:00:00.000Z');
+  assert.equal(durable.cancellation.deadlineAt, '2026-08-20T08:01:00.000Z');
+  const pendingRunId = durable.pendingRebuildPreparation.pendingRunId;
+
+  rejectAdmission = false;
+  const restarted = f.createSupervisor();
+  await restarted.getStatus({ projectId: 'project-a' });
+  const recovered = await eventually(async () => {
+    const current = await restarted.getStatus({ projectId: 'project-a' });
+    return current.runId === pendingRunId ? current : null;
+  });
+  assert.equal(recovered.runId, pendingRunId);
+  const cancellationInput = f.controlInputs.find((input) => input.mode === 'cancel');
+  assert.equal(cancellationInput.startedAt, durable.cancellation.startedAt);
+  assert.equal(cancellationInput.deadlineAt, durable.cancellation.deadlineAt);
+});
+
+test('rebuild intent remains durable when generation control binding fails before admission', async (t) => {
+  let rejectBinding = true;
+  const f = await fixture({
+    resolveGenerationControlHandler: async () => {
+      if (rejectBinding) throw new Error('control scope temporarily unavailable');
+      return null;
+    }
+  });
+  t.after(() => rm(f.root, { recursive: true, force: true }));
+  const original = await f.supervisor.start({
+    projectId: 'project-a',
+    mode: 'reuse-or-build',
+    expectedPresetConfirmedAt: f.preset.confirmedAt
+  });
+  const blocked = await f.supervisor.start({
+    projectId: 'project-a',
+    mode: 'reclassify-selected',
+    expectedPresetConfirmedAt: f.preset.confirmedAt
+  });
+  assert.equal(blocked.phase, 'attention-required');
+  const durable = await f.readPersistedRun();
+  assert.equal(durable.runId, original.runId);
+  assert.equal(durable.cancellation.startedAt, '2026-08-20T08:00:00.000Z');
+  assert.equal(durable.cancellation.deadlineAt, '2026-08-20T08:01:00.000Z');
+  const pendingRunId = durable.pendingRebuildPreparation.pendingRunId;
+
+  rejectBinding = false;
+  const restarted = f.createSupervisor();
+  await restarted.getStatus({ projectId: 'project-a' });
+  const recovered = await eventually(async () => {
+    const current = await restarted.getStatus({ projectId: 'project-a' });
+    return current.runId === pendingRunId ? current : null;
+  });
+  assert.equal(recovered.runId, pendingRunId);
+});
+
+test('a peer cancellation cannot be overwritten by a late admission failure', async (t) => {
+  let rejectAdmission;
+  let markAdmissionEntered;
+  const admissionEntered = new Promise((resolve) => { markAdmissionEntered = resolve; });
+  const f = await fixture({
+    stopNewClaimsHandler: async () => {
+      markAdmissionEntered();
+      return new Promise((_, reject) => {
+        rejectAdmission = () => reject(new Error('late admission failure'));
+      });
+    }
+  });
+  t.after(() => rm(f.root, { recursive: true, force: true }));
+  await f.supervisor.start({
+    projectId: 'project-a',
+    mode: 'reuse-or-build',
+    expectedPresetConfirmedAt: f.preset.confirmedAt
+  });
+
+  const startingRebuild = f.supervisor.start({
+    projectId: 'project-a',
+    mode: 'reclassify-selected',
+    expectedPresetConfirmedAt: f.preset.confirmedAt
+  });
+  await admissionEntered;
+  const peer = f.createSupervisor();
+  const cancelled = await peer.cancelPendingRebuild({ projectId: 'project-a' });
+  assert.equal(cancelled.postCancelIntent, 'none');
+  rejectAdmission();
+  await startingRebuild;
+
+  const persisted = await f.readPersistedRun();
+  assert.equal(persisted.postCancelIntent, 'none');
+  assert.equal(persisted.pendingRebuildPreparation, null);
+  assert.notEqual(persisted.cancellation.state, 'blocked');
+});
+
+test('two supervisor instances cannot both register an active rebuild', async (t) => {
+  let releaseAdmission;
+  let markAdmissionEntered;
+  let blockAdmission = true;
+  const admissionEntered = new Promise((resolve) => { markAdmissionEntered = resolve; });
+  const f = await fixture({
+    stopNewClaimsHandler: async () => {
+      if (!blockAdmission) return { closed: true };
+      markAdmissionEntered();
+      return new Promise((resolve) => {
+        releaseAdmission = () => {
+          blockAdmission = false;
+          resolve({ closed: true });
+        };
+      });
+    }
+  });
+  t.after(() => rm(f.root, { recursive: true, force: true }));
+  await f.supervisor.start({
+    projectId: 'project-a',
+    mode: 'reuse-or-build',
+    expectedPresetConfirmedAt: f.preset.confirmedAt
+  });
+
+  const first = f.supervisor.start({
+    projectId: 'project-a',
+    mode: 'reclassify-selected',
+    expectedPresetConfirmedAt: f.preset.confirmedAt
+  });
+  await admissionEntered;
+  const peer = f.createSupervisor();
+  await assert.rejects(
+    peer.start({
+      projectId: 'project-a',
+      mode: 'reclassify-selected',
+      expectedPresetConfirmedAt: f.preset.confirmedAt
+    }),
+    (error) => error?.code === 'RUN_ALREADY_CANCELLING'
+  );
+  const registered = await f.readPersistedRun();
+  assert.equal(registered.postCancelIntent, 'rebuild');
+  assert.notEqual(registered.pendingRebuildPreparation, null);
+  await peer.cancelPendingRebuild({ projectId: 'project-a' });
+  releaseAdmission();
+  await first;
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal((await f.readPersistedRun()).postCancelIntent, 'none');
+  assert.equal(f.stats().activatedRebuilds, 0);
+});
+
+test('a second supervisor cancellation cannot be overwritten by a stale control summary', async (t) => {
+  let releaseControl;
+  let markControlEntered;
+  const controlEntered = new Promise((resolve) => { markControlEntered = resolve; });
+  const f = await fixture({
+    controlStepHandler: async () => {
+      markControlEntered();
+      return new Promise((resolve) => { releaseControl = resolve; });
+    }
+  });
+  t.after(() => rm(f.root, { recursive: true, force: true }));
+  const original = await f.supervisor.start({
+    projectId: 'project-a',
+    mode: 'reuse-or-build',
+    expectedPresetConfirmedAt: f.preset.confirmedAt
+  });
+  const startingRebuild = f.supervisor.start({
+    projectId: 'project-a',
+    mode: 'reclassify-selected',
+    expectedPresetConfirmedAt: f.preset.confirmedAt
+  });
+  await controlEntered;
+  const peer = f.createSupervisor();
+  const cancelled = await peer.cancelPendingRebuild({ projectId: 'project-a' });
+  assert.equal(cancelled.postCancelIntent, 'none');
+  releaseControl(recoverySummary('recovered'));
+  await startingRebuild;
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const persisted = await f.readPersistedRun();
+  assert.equal(persisted.runId, original.runId);
+  assert.equal(persisted.postCancelIntent, 'none');
+  assert.equal(persisted.pendingRebuildConfig, null);
+  assert.equal(persisted.pendingRebuildPreparation, null);
+  assert.equal(f.stats().activatedRebuilds, 0);
+});
+
+test('activation decision is an immutable commit point across supervisor instances', async (t) => {
+  let releaseActivation;
+  let markActivationEntered;
+  const activationEntered = new Promise((resolve) => { markActivationEntered = resolve; });
+  const f = await fixture({
+    activateSealedRebuildPresetHandler: async () => {
+      markActivationEntered();
+      return new Promise((resolve) => {
+        releaseActivation = () => resolve({ ...f.preset });
+      });
+    }
+  });
+  t.after(() => rm(f.root, { recursive: true, force: true }));
+  const original = await f.supervisor.start({
+    projectId: 'project-a',
+    mode: 'reuse-or-build',
+    expectedPresetConfirmedAt: f.preset.confirmedAt
+  });
+  await f.supervisor.start({
+    projectId: 'project-a',
+    mode: 'reclassify-selected',
+    expectedPresetConfirmedAt: f.preset.confirmedAt
+  });
+  await activationEntered;
+  const peer = f.createSupervisor();
+  await assert.rejects(
+    peer.cancelPendingRebuild({ projectId: 'project-a' }),
+    (error) => error?.code === 'SEALED_REBUILD_ACTIVATION_COMMITTED'
+  );
+  releaseActivation();
+  const activated = await eventually(async () => {
+    const current = await f.supervisor.getStatus({ projectId: 'project-a' });
+    return current.runId !== original.runId ? current : null;
+  });
+  assert.equal(activated.runId, f.stats().lastSealedRunId);
+  assert.equal(f.stats().activatedRebuilds, 1);
+});
+
+test('rebuild snapshot failure keeps admission closed and the original intent recoverable', async (t) => {
+  const f = await fixture({
+    freezeSealedRebuildCandidatesHandler: async () => {
+      throw new Error('candidate freeze unavailable');
+    }
+  });
+  t.after(() => rm(f.root, { recursive: true, force: true }));
+  const original = await f.supervisor.start({
+    projectId: 'project-a',
+    mode: 'reuse-or-build',
+    expectedPresetConfirmedAt: f.preset.confirmedAt
+  });
+
+  const draining = await f.supervisor.start({
+    projectId: 'project-a',
+    mode: 'reclassify-selected',
+    expectedPresetConfirmedAt: f.preset.confirmedAt
+  });
+  assert.equal(draining.phase, 'cancelling_rebuild');
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const blocked = await f.readPersistedRun();
+  assert.equal(blocked.runId, original.runId);
+  assert.equal(blocked.phase, 'attention-required');
+  assert.equal(blocked.desiredState, 'cancelled');
+  assert.equal(blocked.postCancelIntent, 'rebuild');
+  assert.equal(blocked.pendingRebuildConfig, null);
+  assert.equal(blocked.cancellation.startedAt, '2026-08-20T08:00:00.000Z');
+  assert.equal(blocked.cancellation.deadlineAt, '2026-08-20T08:01:00.000Z');
+  assert.ok(f.admissionStops.length >= 2);
+
+  const persisted = await f.readPersistedRun();
+  assert.equal(persisted.pendingRebuildPreparation.pendingRunId, f.stats().lastSealedRunId);
+  assert.equal(persisted.cancellation.state, 'completed');
+  assert.ok(['acknowledged', 'isolated'].includes(persisted.sessionTermination.state));
+  assert.match(persisted.lastError, /candidate freeze unavailable/u);
+
+  const cancelled = await f.supervisor.cancelPendingRebuild({ projectId: 'project-a' });
+  assert.equal(cancelled.postCancelIntent, 'none');
+  assert.equal(cancelled.pendingRebuildConfig, null);
+  assert.equal(cancelled.phase, 'cancelled');
+  assert.equal((await f.readPersistedRun()).pendingRebuildPreparation, null);
+  assert.equal(f.stats().activatedRebuilds, 0);
+  assert.equal(f.stats().resumes, 0);
+});
+
+test('rebuild freezes config after admission close and cancelling the pending rebuild never resumes old work', async (t) => {
   const f = await fixture({
     recoverCurrentHandler: async () => ({
       projectId: 'project-a',
@@ -1197,8 +1758,12 @@ test('rebuild freezes config before cancellation and cancelling the pending rebu
   assert.equal(draining.runId, original.runId);
   assert.equal(draining.phase, 'cancelling_rebuild');
   assert.equal(draining.postCancelIntent, 'rebuild');
-  assert.equal(draining.pendingRebuildConfig.pendingRunId, f.stats().lastSealedRunId);
-  assert.equal(draining.pendingRebuildConfig.candidateFingerprint, '5'.repeat(64));
+  const prepared = await eventually(async () => {
+    const current = await f.supervisor.getStatus({ projectId: 'project-a' });
+    return current.pendingRebuildConfig ? current : null;
+  });
+  assert.equal(prepared.pendingRebuildConfig.pendingRunId, f.stats().lastSealedRunId);
+  assert.equal(prepared.pendingRebuildConfig.candidateFingerprint, '5'.repeat(64));
   assert.equal(f.stats().activatedRebuilds, 0);
 
   const cancelledIntent = await f.supervisor.cancelPendingRebuild({ projectId: 'project-a' });
@@ -1347,6 +1912,43 @@ test('continue is forbidden while pausing and becomes available only after activ
   assert.equal(status.phase, 'queue-ready');
   assert.equal(status.desiredState, 'running');
   assert.equal(f.stats().cancels, 0);
+  assert.equal(f.stats().resumes, 1);
+});
+
+test('a peer cancel waits for paused continue and remains the final durable intent', async (t) => {
+  let releaseResume;
+  let markResumeEntered;
+  const resumeEntered = new Promise((resolve) => { markResumeEntered = resolve; });
+  const f = await fixture({
+    resumeGenerationHandler: async () => {
+      markResumeEntered();
+      return new Promise((resolve) => { releaseResume = resolve; });
+    }
+  });
+  t.after(() => rm(f.root, { recursive: true, force: true }));
+  await f.supervisor.start({
+    projectId: 'project-a',
+    mode: 'reuse-or-build',
+    expectedPresetConfirmedAt: f.preset.confirmedAt
+  });
+  await f.setPersistedRun({ desiredState: 'paused', phase: 'paused' });
+
+  const continuing = f.supervisor.continueRun({ projectId: 'project-a' });
+  await resumeEntered;
+  const peer = f.createSupervisor();
+  let cancelSettled = false;
+  const cancelling = peer.cancel({ projectId: 'project-a' }).finally(() => {
+    cancelSettled = true;
+  });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(cancelSettled, false);
+  releaseResume();
+  await continuing;
+  await cancelling;
+
+  const persisted = await f.readPersistedRun();
+  assert.equal(persisted.desiredState, 'cancelled');
+  assert.equal(['cancelled', 'cancelling'].includes(persisted.phase), true);
   assert.equal(f.stats().resumes, 1);
 });
 

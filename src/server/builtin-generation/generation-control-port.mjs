@@ -103,8 +103,31 @@ export const bindGenerationControl = async ({
   return Object.freeze({
     scope,
     reconcile: adapter.reconcile.bind(adapter),
-    resumeGeneration: adapter.resumeGeneration.bind(adapter)
+    resumeGeneration: adapter.resumeGeneration.bind(adapter),
+    stopNewClaims: typeof adapter.stopNewClaims === 'function'
+      ? adapter.stopNewClaims.bind(adapter)
+      : null
   });
+};
+
+export const stopBoundGenerationClaims = async ({ control, operationId }) => {
+  if (!control || typeof control.stopNewClaims !== 'function') {
+    fail(
+      'GENERATION_CONTROL_ADMISSION_UNAVAILABLE',
+      '普通出图 production control 无法在 rebuild 快照准备前停止新 claim'
+    );
+  }
+  if (!nonEmptyText(operationId, 1024)) {
+    fail('GENERATION_CONTROL_INPUT_INVALID', 'rebuild admission operationId 无效');
+  }
+  const result = await control.stopNewClaims(Object.freeze({ operationId }));
+  if (!isRecord(result) || result.closed !== true) {
+    fail(
+      'GENERATION_CONTROL_ADMISSION_UNPROVEN',
+      '普通出图 production control 未证明 rebuild admission 已关闭'
+    );
+  }
+  return Object.freeze({ closed: true });
 };
 
 const reconcileInput = ({ mode, startedAt, deadlineAt, observedAt }) => {

@@ -30,6 +30,15 @@ const STATUS = Object.freeze({
   blockingCode: null
 });
 
+const makeProductionRuntime = () => Object.freeze({
+  recoverProject: async () => { throw new Error('not called'); },
+  recheckQuarantinedResult: async () => { throw new Error('not called'); },
+  discardQuarantinedResult: async () => { throw new Error('not called'); },
+  resolveGenerationControl: async () => { throw new Error('not called'); },
+  reconcileGallerySnapshot: async () => { throw new Error('not called'); },
+  consumeGalleryRecovery: async () => { throw new Error('not called'); }
+});
+
 const closeServer = async (server) => {
   await server.shutdownTasks?.();
   if (server.listening) {
@@ -173,6 +182,7 @@ test('desktop software composition enables one production coordinator and fails 
     managedCodexWorkspace,
     codexAppServerManager: manager,
     imagegenProductionCoordinator: coordinator,
+    imagegenProductionRuntime: makeProductionRuntime(),
     externalAssetWorkbookParser: workbookParser
   });
   try {
@@ -184,6 +194,7 @@ test('desktop software composition enables one production coordinator and fails 
       managedCodexWorkspace,
       codexAppServerManager: manager,
       imagegenProductionCoordinator: coordinator,
+      imagegenProductionRuntime: makeProductionRuntime(),
       externalAssetWorkbookParser: workbookParser
     });
     assert.equal(services.imagegenProductionEnabled, true);
@@ -311,6 +322,7 @@ test('production coordinator starts its retry loop after failed foundation prewa
     managedCodexWorkspace,
     codexAppServerManager: manager,
     imagegenProductionCoordinator: coordinator,
+    imagegenProductionRuntime: makeProductionRuntime(),
     externalAssetWorkbookParser: workbookParser
   });
   try {

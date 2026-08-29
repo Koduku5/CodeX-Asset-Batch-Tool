@@ -1,11 +1,22 @@
-import { lstat, readFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { lstat, readFile, rename, rm, unlink } from 'node:fs/promises';
+import { hostname } from 'node:os';
 import { join } from 'node:path';
 
 import { resolveProjectStorageOwnerRoot } from '../project-storage/layout.mjs';
 import { writeJsonFileAtomic } from '../storage/atomic-json-file.mjs';
 import { validateBuiltinGenerationRun } from './supervisor-state.mjs';
+import {
+  classifyTransientPipelineLockOwner,
+  publishJsonExclusive,
+  readPipelineLock
+} from '../../../engine/scripts/lib/pipeline-runtime/lock-protocol.mjs';
 
 const STATE_FILENAME = 'builtin-generation-run.v1.json';
+const STATE_LOCK_RETRY_LIMIT = 500;
+const STATE_LOCK_RETRY_DELAY_MS = 10;
+const PROCESS_START_TIME = new Date(Date.now() - process.uptime() * 1000).toISOString();
+const wait = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 
 const rootPathFromResolution = (resolution, fail) => {
   const root = typeof resolution === 'string' ? resolution : resolution?.rootPath;
@@ -62,5 +73,65 @@ export const createBuiltinGenerationSupervisorStore = ({ resolveProjectRoot, fai
     return run;
   };
 
-  return Object.freeze({ readRun, writeRun });
+  const withRunFileLock = async (projectId, operation) => {
+    const statePath = await storageFor(projectId, { create: true });
+    // Keep the lock beside the protected state. A separately replaceable lock
+    // subdirectory would let a junction swap split two writers across different
+    // physical lock roots while both still mutate this one state file.
+    const lockPath = `${statePath}.mutation.lock`;
+    let acquired = null;
+    let lastBusy = null;
+    for (let attempt = 0; attempt < STATE_LOCK_RETRY_LIMIT; attempt += 1) {
+      const timestamp = new Date().toISOString();
+      const candidate = {
+        protocolVersion: 2,
+        leaseMode: 'transient',
+        kind: 'builtin_generation_supervisor_state',
+        key: projectId,
+        processId: process.pid,
+        processStartTime: PROCESS_START_TIME,
+        host: hostname(),
+        token: randomUUID(),
+        createdAt: timestamp,
+        updatedAt: timestamp
+      };
+      try {
+        await publishJsonExclusive(lockPath, candidate, { forceLink: true });
+        acquired = candidate;
+        break;
+      } catch (error) {
+        if (error?.code !== 'EEXIST') throw error;
+        const existing = await readPipelineLock(lockPath);
+        const ownerState = await classifyTransientPipelineLockOwner(existing);
+        if (ownerState === 'dead' || ownerState === 'identity_mismatch') {
+          const quarantinePath = `${lockPath}.stale.${existing.token}.${randomUUID()}`;
+          try {
+            await rename(lockPath, quarantinePath);
+            await rm(quarantinePath, { force: true }).catch(() => {});
+            continue;
+          } catch (staleError) {
+            if (staleError?.code === 'ENOENT') continue;
+          }
+        }
+        lastBusy = error;
+        await wait(STATE_LOCK_RETRY_DELAY_MS);
+      }
+    }
+    if (acquired === null) {
+      fail('SUPERVISOR_STATE_BUSY', '内置出图 supervisor 状态正在被另一个实例安全更新', {
+        cause: lastBusy
+      });
+    }
+    try {
+      return await operation();
+    } finally {
+      const current = await readPipelineLock(lockPath);
+      if (current?.token !== acquired.token) {
+        fail('SUPERVISOR_STATE_LOCK_LOST', '内置出图 supervisor 状态锁身份已变化');
+      }
+      await unlink(lockPath);
+    }
+  };
+
+  return Object.freeze({ readRun, writeRun, withRunFileLock });
 };

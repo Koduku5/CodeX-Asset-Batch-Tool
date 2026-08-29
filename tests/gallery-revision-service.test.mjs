@@ -115,7 +115,9 @@ const makeService = ({
   galleryService: {
     getRevisionSources: async (request) => {
       events.push(['sources', request]);
-      return gallerySources;
+      return typeof gallerySources === 'function'
+        ? gallerySources(request)
+        : gallerySources;
     }
   },
   resolveProjectRoot: async (projectId) => {
@@ -275,6 +277,213 @@ test('createBatch maps selected parent versions to new child jobs without changi
     }
   ]);
   assert.notDeepEqual(result.imageIds, [PARENT_A, PARENT_B]);
+});
+
+test('createBatch persists request-id idempotency and rejects changed immutable inputs', async () => {
+  const requestId = 'd'.repeat(32);
+  const batchId = `rev-batch-${requestId}`;
+  let queueItems = [];
+  let enqueueCalls = 0;
+  const service = makeService({
+    gallerySources: [sources[0]],
+    readQueueImpl: async () => ({ items: queueItems }),
+    enqueueBatch: async (input) => {
+      enqueueCalls += 1;
+      queueItems = input.requests.map((request) => ({
+        ...request,
+        batchId: input.batchId,
+        imageId: CHILD_A
+      }));
+      return { batchId: input.batchId, items: queueItems };
+    }
+  });
+  const input = {
+    projectId: PROJECT_ID,
+    imageIds: [PARENT_A],
+    instruction: 'Make the rim light warmer.',
+    requestId
+  };
+
+  const first = await service.createBatch(input);
+  const replay = await service.createBatch(input);
+  assert.equal(first.batchId, batchId);
+  assert.deepEqual(replay, first);
+  assert.equal(enqueueCalls, 1);
+  assert.equal(queueItems.length, 1);
+
+  await assert.rejects(
+    service.createBatch({ ...input, instruction: 'Use cold moonlight instead.' }),
+    (error) => error instanceof GalleryRevisionServiceError
+      && error.code === 'REVISION_REQUEST_CONFLICT'
+      && error.status === 409
+  );
+  assert.equal(enqueueCalls, 1);
+  assert.equal(queueItems.length, 1);
+});
+
+test('durable request replay succeeds before a now-unavailable Gallery source is read', async () => {
+  const requestId = '9'.repeat(32);
+  let queueItems = [];
+  let enqueueCalls = 0;
+  let sourceReads = 0;
+  const service = makeService({
+    gallerySources: async () => {
+      sourceReads += 1;
+      if (sourceReads > 1) throw new Error('Gallery source temporarily unavailable');
+      return [sources[0]];
+    },
+    readQueueImpl: async () => ({ items: queueItems }),
+    enqueueBatch: async (input) => {
+      enqueueCalls += 1;
+      queueItems = input.requests.map((request) => ({
+        ...request,
+        batchId: input.batchId,
+        imageId: CHILD_A
+      }));
+      return { batchId: input.batchId, items: queueItems };
+    }
+  });
+  const input = {
+    projectId: PROJECT_ID,
+    imageIds: [PARENT_A],
+    instruction: 'Keep the original identity.',
+    requestId
+  };
+
+  const first = await service.createBatch(input);
+  const replay = await service.createBatch(input);
+  assert.deepEqual(replay, first);
+  assert.equal(enqueueCalls, 1);
+  assert.equal(sourceReads, 1);
+});
+
+test('createBatch replay accepts queue-canonicalized prompt whitespace', async () => {
+  const requestId = 'a'.repeat(32);
+  const batchId = `rev-batch-${requestId}`;
+  let queueItems = [];
+  let enqueueCalls = 0;
+  const sourceWithWhitespace = {
+    ...sources[0],
+    prompt: '\n  keep identity  \n'
+  };
+  const service = makeService({
+    gallerySources: [sourceWithWhitespace],
+    readQueueImpl: async () => ({ items: queueItems }),
+    enqueueBatch: async (input) => {
+      enqueueCalls += 1;
+      queueItems = input.requests.map((request) => ({
+        ...request,
+        basePrompt: request.basePrompt.trim(),
+        batchId: input.batchId,
+        imageId: CHILD_A
+      }));
+      return { batchId: input.batchId, items: queueItems };
+    }
+  });
+  const input = {
+    projectId: PROJECT_ID,
+    imageIds: [PARENT_A],
+    instruction: 'Keep the same identity.',
+    requestId
+  };
+
+  const first = await service.createBatch(input);
+  const replay = await service.createBatch(input);
+
+  assert.equal(first.batchId, batchId);
+  assert.deepEqual(replay, first);
+  assert.deepEqual(replay.imageIds, [CHILD_A]);
+  assert.equal(enqueueCalls, 1);
+});
+
+test('createBatch reuses a raced persistent batch after enqueue collision', async () => {
+  const requestId = 'e'.repeat(32);
+  const batchId = `rev-batch-${requestId}`;
+  let queueItems = [];
+  let enqueueCalls = 0;
+  const service = makeService({
+    gallerySources: [sources[0]],
+    readQueueImpl: async () => ({ items: queueItems }),
+    enqueueBatch: async (input) => {
+      enqueueCalls += 1;
+      queueItems = input.requests.map((request) => ({
+        ...request,
+        batchId: input.batchId,
+        imageId: CHILD_A
+      }));
+      throw new Error('simulated batch collision after another writer committed');
+    }
+  });
+
+  const receipt = await service.createBatch({
+    projectId: PROJECT_ID,
+    imageIds: [PARENT_A],
+    instruction: 'Keep the same identity.',
+    requestId
+  });
+  assert.equal(receipt.batchId, batchId);
+  assert.deepEqual(receipt.imageIds, [CHILD_A]);
+  assert.equal(enqueueCalls, 1);
+  assert.equal(queueItems.length, 1);
+});
+
+test('prompt redraw replay ignores progressed preparation state and never prepares twice', async () => {
+  const requestId = 'f'.repeat(32);
+  const batchId = `rev-batch-${requestId}`;
+  const queueItems = [{
+    assetKey: sources[0].assetKey,
+    assetId: sources[0].assetId,
+    assetName: sources[0].assetName,
+    assetType: sources[0].assetType,
+    parentImageId: sources[0].imageId,
+    sourcePath: sources[0].sourcePath,
+    sourceSha256: sources[0].sha256,
+    sourceSize: sources[0].size,
+    projectRootIdentity: sources[0].rootIdentity,
+    basePrompt: sources[0].prompt,
+    revisionInstruction: 'Redraw without changing identity.',
+    operation: 'prompt_redraw',
+    promptRedraw: {
+      sourceImageId: sources[0].imageId,
+      sourcePromptSource: 'unavailable',
+      referenceSnapshots: []
+    },
+    preparation: {
+      status: 'ready',
+      source: 'historical_prompt',
+      promptFingerprint: '1'.repeat(64),
+      diff: '',
+      error: ''
+    },
+    effectivePrompt: 'prepared prompt',
+    batchId,
+    imageId: CHILD_A
+  }];
+  let prepareCalls = 0;
+  let enqueueCalls = 0;
+  const service = makeService({
+    gallerySources: [sources[0]],
+    readQueueImpl: async () => ({ items: queueItems }),
+    enqueueBatch: async () => { enqueueCalls += 1; throw new Error('not called'); },
+    preparePromptRedraw: async () => {
+      prepareCalls += 1;
+      return { submittedPrompt: 'not called', source: 'historical_prompt', diff: '' };
+    }
+  });
+
+  const receipt = await service.createBatch({
+    projectId: PROJECT_ID,
+    imageIds: [PARENT_A],
+    instruction: 'Redraw without changing identity.',
+    mode: 'prompt_redraw',
+    referenceIds: [],
+    requestId
+  });
+  assert.equal(receipt.batchId, batchId);
+  assert.deepEqual(receipt.imageIds, [CHILD_A]);
+  assert.equal(enqueueCalls, 0);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(prepareCalls, 0);
 });
 
 test('Prompt redraw queues immutable supplementary snapshots while keeping the historical source out of ImageGen references', async () => {

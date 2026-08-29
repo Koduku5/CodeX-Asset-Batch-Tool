@@ -33,6 +33,89 @@ import {
 
 export { GalleryRevisionServiceError } from './gallery-revision/contracts.mjs';
 
+const REVISION_REQUEST_ID_PATTERN = /^[a-f0-9]{32}$/u;
+
+// Queue persistence canonicalizes bounded text with trim() and relative paths
+// before it writes them. Replay comparisons must use the same representation or
+// a lost HTTP response can turn a legitimate retry into a false conflict.
+const normalizedQueueText = (value) => String(value ?? '').trim();
+const normalizedRelativePath = (value) => normalizedQueueText(value).replaceAll('\\', '/');
+
+const sameReferenceSnapshots = (left, right) => Array.isArray(left)
+  && Array.isArray(right)
+  && left.length === right.length
+  && left.every((reference, index) => {
+    const expected = right[index];
+    return reference?.imageId === expected?.imageId
+      && normalizedRelativePath(reference?.sourcePath)
+        === normalizedRelativePath(expected?.sourcePath)
+      && reference?.sha256 === expected?.sha256
+      && reference?.size === expected?.size;
+  });
+
+const samePresetSnapshot = (left, right) => (
+  left === null && right === null
+) || (
+  left !== null && right !== null
+  && left?.id === right?.id
+  && left?.version === right?.version
+  && left?.title === right?.title
+);
+
+const matchesRevisionRequest = (item, request) => {
+  const expectedOperation = request.operation ?? null;
+  const actualOperation = item.operation ?? null;
+  if (normalizedQueueText(item.assetKey) !== normalizedQueueText(request.assetKey)
+    || normalizedQueueText(item.assetId) !== normalizedQueueText(request.assetId)
+    || normalizedQueueText(item.assetName) !== normalizedQueueText(request.assetName)
+    || normalizedQueueText(item.assetType) !== normalizedQueueText(request.assetType)
+    || item.parentImageId !== request.parentImageId
+    || normalizedRelativePath(item.sourcePath) !== normalizedRelativePath(request.sourcePath)
+    || item.sourceSha256 !== request.sourceSha256
+    || item.sourceSize !== request.sourceSize
+    || normalizedQueueText(item.projectRootIdentity)
+      !== normalizedQueueText(request.projectRootIdentity)
+    || normalizedQueueText(item.basePrompt) !== normalizedQueueText(request.basePrompt)
+    || normalizedQueueText(item.revisionInstruction)
+      !== normalizedQueueText(request.revisionInstruction)
+    || actualOperation !== expectedOperation) {
+    return false;
+  }
+  if (expectedOperation === 'prompt_redraw') {
+    return item.promptRedraw?.sourceImageId === request.promptRedraw?.sourceImageId
+      && item.promptRedraw?.sourcePromptSource === request.promptRedraw?.sourcePromptSource
+      && sameReferenceSnapshots(
+        item.promptRedraw?.referenceSnapshots,
+        request.promptRedraw?.referenceSnapshots
+      );
+  }
+  return samePresetSnapshot(item.presetSnapshot ?? null, request.presetSnapshot ?? null);
+};
+
+const matchesDurableReplayRequest = (
+  items,
+  { selectedImageIds, selectedReferenceIds, revisionInstruction, revisionMode, rootIdentity }
+) => items.length === selectedImageIds.length
+  && items.every((item, index) => {
+    if (item.parentImageId !== selectedImageIds[index]
+      || normalizedQueueText(item.projectRootIdentity) !== normalizedQueueText(rootIdentity)
+      || normalizedQueueText(item.revisionInstruction)
+        !== normalizedQueueText(revisionInstruction)) return false;
+    if (revisionMode !== 'prompt_redraw') {
+      return item.operation === undefined
+        || item.operation === null
+        || item.operation === 'derivation_revision';
+    }
+    const references = item.promptRedraw?.referenceSnapshots;
+    return item.operation === 'prompt_redraw'
+      && item.promptRedraw?.sourceImageId === selectedImageIds[index]
+      && Array.isArray(references)
+      && references.length === selectedReferenceIds.length
+      && references.every((reference, referenceIndex) => (
+        reference.imageId === selectedReferenceIds[referenceIndex]
+      ));
+  });
+
 export function createGalleryRevisionService({
   galleryService,
   revisionReferenceStore = null,
@@ -217,12 +300,76 @@ export function createGalleryRevisionService({
     return { id, selectedImageIds, project, sources };
   };
 
-  const createBatchUnadmitted = async ({ projectId, imageIds, instruction, mode, referenceIds } = {}) => {
+  const createBatchUnadmitted = async ({
+    projectId,
+    imageIds,
+    instruction,
+    mode,
+    referenceIds,
+    requestId = null
+  } = {}) => {
+    if (requestId !== null
+      && (typeof requestId !== 'string' || !REVISION_REQUEST_ID_PATTERN.test(requestId))) {
+      fail('INVALID_REVISION_REQUEST_ID', '图库返修请求编号无效', { status: 400 });
+    }
     const revisionInstruction = requireInstruction(instruction);
     const revisionMode = requireRevisionMode(mode);
     const selectedReferenceIds = requireReferenceIds(referenceIds, revisionMode);
-    const { id, selectedImageIds, project, sources } = await resolveSelection({ projectId, imageIds });
+    const id = requireProjectId(projectId);
+    const selectedImageIds = requireImageIds(imageIds);
+    await materializeProjectRuntime({ projectId: id });
+    const project = await resolveRoot(id);
     const configuredConcurrency = await concurrencyFor(id);
+    const batchId = requestId ? `rev-batch-${requestId}` : makeBatchId();
+    if (requestId) {
+      const queue = await readQueue(project.projectRoot);
+      const existing = queue.items.filter((item) => item.batchId === batchId);
+      if (existing.length) {
+        if (!matchesDurableReplayRequest(existing, {
+          selectedImageIds,
+          selectedReferenceIds,
+          revisionInstruction,
+          revisionMode,
+          rootIdentity: project.rootIdentity
+        })) {
+          fail('REVISION_REQUEST_CONFLICT', '同一图库返修请求编号已用于不同参数', {
+            status: 409
+          });
+        }
+        if (revisionMode === 'prompt_redraw') {
+          for (const item of existing) {
+            if (item.preparation?.status !== 'preparing') continue;
+            schedulePromptRedrawItem({ id, project, item, concurrency: configuredConcurrency });
+          }
+        }
+        return {
+          version: revisionMode === 'prompt_redraw' ? 2 : 1,
+          projectId: id,
+          batchId,
+          status: revisionMode === 'prompt_redraw' ? 'preparing' : 'queued',
+          imageIds: existing.map((item) => item.imageId),
+          concurrency: configuredConcurrency,
+          ...(revisionMode === 'prompt_redraw' ? { mode: revisionMode } : {})
+        };
+      }
+    }
+    const sources = await galleryService.getRevisionSources({
+      projectId: id,
+      imageIds: selectedImageIds
+    });
+    if (
+      !Array.isArray(sources)
+      || sources.length !== selectedImageIds.length
+      || sources.some((source, index) => (
+        source.imageId !== selectedImageIds[index]
+        || !samePath(source.projectRoot, project.projectRoot)
+        || typeof source.rootIdentity !== 'string'
+        || !source.rootIdentity
+        || source.rootIdentity !== project.rootIdentity
+      ))
+    ) {
+      fail('REVISION_SOURCE_MISMATCH', '所选图片与当前项目不一致', { status: 409 });
+    }
     if (selectedReferenceIds.some((referenceId) => selectedImageIds.includes(referenceId))) {
       fail('INVALID_REVISION_REFERENCES', '历史源图只能用于 SDK 分析，不能同时作为 Prompt 重绘的补充参考图');
     }
@@ -256,57 +403,76 @@ export function createGalleryRevisionService({
     ))) {
       fail('INVALID_REVISION_REFERENCES', '历史源图只能用于 SDK 分析，不能作为 Prompt 重绘的补充参考图');
     }
-    const batchId = makeBatchId();
+    const requests = sources.map((source) => ({
+      assetKey: source.assetKey,
+      assetId: source.assetId,
+      assetName: source.assetName,
+      assetType: source.assetType,
+      parentImageId: source.imageId,
+      sourcePath: source.sourcePath,
+      sourceSha256: source.sha256,
+      sourceSize: source.size,
+      projectRootIdentity: source.rootIdentity,
+      basePrompt: source.prompt ?? '',
+      revisionInstruction,
+      ...(revisionMode === 'prompt_redraw' ? {
+        operation: 'prompt_redraw',
+        // These immutable snapshots are an SDK-analysis input.  They are
+        // deliberately separate from ImageGen's direct reference list.
+        promptRedraw: {
+          sourceImageId: source.imageId,
+          sourcePromptSource: source.promptSource ?? 'unavailable',
+          referenceSnapshots: supplementaryReferences.map((reference) => ({
+            imageId: reference.imageId,
+            sourcePath: reference.sourcePath,
+            sha256: reference.sha256,
+            size: reference.size
+          }))
+        }
+      } : source.derivation ? {
+        operation: 'derivation_revision',
+        presetSnapshot: {
+          id: source.derivation.presetId,
+          version: source.derivation.presetVersion,
+          title: source.derivation.presetTitle
+        }
+      } : {})
+    }));
+    const findExisting = async () => {
+      if (!requestId) return null;
+      const queue = await readQueue(project.projectRoot);
+      const existing = queue.items.filter((item) => item.batchId === batchId);
+      if (!existing.length) return null;
+      if (existing.length !== requests.length
+        || !existing.every((item, index) => matchesRevisionRequest(item, requests[index]))) {
+        fail('REVISION_REQUEST_CONFLICT', '同一图库返修请求编号已用于不同参数', {
+          status: 409
+        });
+      }
+      return existing;
+    };
     let enqueued;
     try {
-      enqueued = await enqueueBatch({
-        skillRoot: project.projectRoot,
-        batchId,
-        requests: sources.map((source) => ({
-          assetKey: source.assetKey,
-          assetId: source.assetId,
-          assetName: source.assetName,
-          assetType: source.assetType,
-          parentImageId: source.imageId,
-          sourcePath: source.sourcePath,
-          sourceSha256: source.sha256,
-          sourceSize: source.size,
-          projectRootIdentity: source.rootIdentity,
-          basePrompt: source.prompt ?? '',
-          revisionInstruction,
-          ...(revisionMode === 'prompt_redraw' ? {
-            operation: 'prompt_redraw',
-            // These immutable snapshots are an SDK-analysis input.  They are
-            // deliberately separate from ImageGen's direct reference list.
-            promptRedraw: {
-              sourceImageId: source.imageId,
-              sourcePromptSource: source.promptSource ?? 'unavailable',
-              referenceSnapshots: supplementaryReferences.map((reference) => ({
-                imageId: reference.imageId,
-                sourcePath: reference.sourcePath,
-                sha256: reference.sha256,
-                size: reference.size
-              }))
-            }
-          } : source.derivation ? {
-            operation: 'derivation_revision',
-            presetSnapshot: {
-              id: source.derivation.presetId,
-              version: source.derivation.presetVersion,
-              title: source.derivation.presetTitle
-            }
-          } : {})
-        }))
-      });
+      const existing = await findExisting();
+      enqueued = existing
+        ? { batchId, items: existing, reused: true }
+        : await enqueueBatch({ skillRoot: project.projectRoot, batchId, requests });
     } catch (error) {
       if (error instanceof GalleryRevisionServiceError) throw error;
-      if (error?.code === 'REVISION_SOURCE_CHANGED') {
+      const raced = await findExisting().catch((recoveryError) => {
+        if (recoveryError instanceof GalleryRevisionServiceError) throw recoveryError;
+        return null;
+      });
+      if (raced) {
+        enqueued = { batchId, items: raced, reused: true };
+      } else if (error?.code === 'REVISION_SOURCE_CHANGED') {
         fail('REVISION_SOURCE_CHANGED', '返修源图在选择与入队之间发生变化', {
           status: 409,
           cause: error
         });
+      } else {
+        fail('REVISION_QUEUE_UNAVAILABLE', '返修批次写入失败', { status: 503, cause: error });
       }
-      fail('REVISION_QUEUE_UNAVAILABLE', '返修批次写入失败', { status: 503, cause: error });
     }
     const childImageIds = enqueued?.items?.map((item) => item.imageId);
     if (
@@ -318,6 +484,7 @@ export function createGalleryRevisionService({
     }
     if (revisionMode === 'prompt_redraw') {
       for (const item of enqueued.items) {
+        if (enqueued.reused && item.preparation?.status !== 'preparing') continue;
         schedulePromptRedrawItem({ id, project, item, concurrency: configuredConcurrency });
       }
     }

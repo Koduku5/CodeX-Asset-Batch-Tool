@@ -424,6 +424,14 @@ export const createImagegenProductionRuntime = ({
     const scope = await projectScope({ projectId, expectedExecutionId });
     return Object.freeze({
       scope,
+      async stopNewClaims({ operationId }) {
+        await coordinator.setProjectAdmission({
+          projectId,
+          state: 'cancelling',
+          operationId
+        });
+        return Object.freeze({ closed: true });
+      },
       async reconcile({ mode, deadlineAt, observedAt }) {
         const cancelling = mode === 'cancel';
         await coordinator.setProjectAdmission({
@@ -439,6 +447,14 @@ export const createImagegenProductionRuntime = ({
           });
         }
         const recovered = await recoveryPort.recoverProject({ projectId, attempt: 0 });
+        if (recovered.projectIntegrityBlocked) {
+          await coordinator.setProjectAdmission({
+            projectId,
+            state: 'project_integrity_blocked',
+            operationId: `project-integrity-blocked:${projectId}:${scope.executionId ?? 'none'}`
+          });
+          return recovered;
+        }
         let active = coordinator.listProjectClaims({
           projectId,
           executionId: scope.executionId,
@@ -470,7 +486,6 @@ export const createImagegenProductionRuntime = ({
                 nextRetryAt: new Date(now().getTime() + 2_000).toISOString()
               });
         }
-        if (recovered.projectIntegrityBlocked) return recovered;
         await coordinator.setProjectAdmission({
           projectId,
           state: cancelling ? 'cancelled' : 'paused',

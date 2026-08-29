@@ -39,6 +39,12 @@ const quarantine = Object.freeze({
   availableActions: ['recheck_quarantined_result', 'discard_quarantined_result']
 });
 
+const deferred = () => {
+  let resolve;
+  const promise = new Promise((settle) => { resolve = settle; });
+  return { promise, resolve };
+};
+
 test('project integrity gate persists before closing admission and survives restart', async () => {
   const root = await mkdtemp(join(tmpdir(), 'imagegen-project-gate-'));
   const storeFile = join(root, 'gate.json');
@@ -174,4 +180,105 @@ test('a failed post-delete activation remains exactly retryable in the current p
     quarantinedResult: quarantine
   }), true);
   assert.equal(activations, 2);
+});
+
+test('a durable project block wins before a later irreversible commit', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'imagegen-project-gate-block-first-'));
+  const storeFile = join(root, 'gate.json');
+  const closeEntered = deferred();
+  const releaseClose = deferred();
+  const blockerGate = createImagegenProductionProjectIntegrityGate({
+    storeFile,
+    closeProjectAdmission: async () => {
+      closeEntered.resolve();
+      await releaseClose.promise;
+    }
+  });
+  const commitGate = createImagegenProductionProjectIntegrityGate({ storeFile });
+  const blocking = blockerGate.blockProject({
+    fullFence: fullFence(),
+    reasonCode: quarantine.reasonCode,
+    quarantinedResult: quarantine
+  });
+  await closeEntered.promise;
+  let committed = false;
+  let commitSettled = false;
+  const committing = commitGate.withProjectIntegrityClear({ projectId: 'project-a' }, async () => {
+      committed = true;
+    }).finally(() => { commitSettled = true; });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(commitSettled, false);
+  assert.equal(committed, false);
+  releaseClose.resolve();
+  assert.equal(await blocking, true);
+  await assert.rejects(committing, { code: 'PROJECT_INTEGRITY_GATE_ACTIVE' });
+  assert.equal(committed, false);
+});
+
+test('an irreversible commit that entered first is serialized before a later project block', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'imagegen-project-gate-commit-first-'));
+  const storeFile = join(root, 'gate.json');
+  const commitEntered = deferred();
+  const releaseCommit = deferred();
+  const commitGate = createImagegenProductionProjectIntegrityGate({ storeFile });
+  const blockerGate = createImagegenProductionProjectIntegrityGate({ storeFile });
+  const committing = commitGate.withProjectIntegrityClear({ projectId: 'project-a' }, async () => {
+    commitEntered.resolve();
+    await releaseCommit.promise;
+    return 'committed';
+  });
+  await commitEntered.promise;
+  let blockSettled = false;
+  const blocking = blockerGate.blockProject({
+    fullFence: fullFence(),
+    reasonCode: quarantine.reasonCode,
+    quarantinedResult: quarantine
+  }).finally(() => { blockSettled = true; });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(blockSettled, false);
+  releaseCommit.resolve();
+  assert.equal(await committing, 'committed');
+  assert.equal(await blocking, true);
+  assert.equal(await commitGate.readProjectGate({ projectId: 'project-a' }), true);
+});
+
+test('verified gate clearing keeps final admission activation atomic against a later block', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'imagegen-project-gate-clear-activation-'));
+  const storeFile = join(root, 'gate.json');
+  const activationEntered = deferred();
+  const releaseActivation = deferred();
+  const clearingGate = createImagegenProductionProjectIntegrityGate({
+    storeFile,
+    activateProjectAdmission: async () => {
+      activationEntered.resolve();
+      await releaseActivation.promise;
+    }
+  });
+  const blockerGate = createImagegenProductionProjectIntegrityGate({ storeFile });
+  await clearingGate.blockProject({
+    fullFence: fullFence(),
+    reasonCode: quarantine.reasonCode,
+    quarantinedResult: quarantine
+  });
+  const clearing = clearingGate.clearAfterVerifiedRecheck({
+    projectId: 'project-a',
+    fullFence: fullFence(),
+    quarantinedResult: quarantine
+  });
+  await activationEntered.promise;
+  let blockSettled = false;
+  const blocking = blockerGate.blockProject({
+    fullFence: fullFence({ fenceEpoch: 1 }),
+    reasonCode: quarantine.reasonCode,
+    quarantinedResult: quarantine
+  }).finally(() => { blockSettled = true; });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(blockSettled, false);
+  releaseActivation.resolve();
+  assert.equal(await clearing, true);
+  assert.equal(await blocking, true);
+  assert.equal(
+    (await clearingGate.inspectProjectGate({ projectId: 'project-a' })).fullFence.fenceEpoch,
+    1
+  );
 });

@@ -44,6 +44,7 @@ const RECORD_KEYS = Object.freeze([
   'blockedCount',
   'projectIntegrityBlocked',
   'pendingRebuildConfig',
+  'pendingRebuildPreparation',
   'classificationInvalidatedAt',
   'classificationTaskId',
   'dispatchAttempt',
@@ -58,6 +59,9 @@ const RECORD_KEYS = Object.freeze([
   'createdAt',
   'updatedAt'
 ]);
+const V4_RECORD_KEYS = Object.freeze(RECORD_KEYS.filter(
+  (key) => key !== 'pendingRebuildPreparation'
+));
 const V3_RECORD_KEYS = Object.freeze([
   'version', 'runId', 'desiredState', 'mode', 'intent', 'postCancelIntent', 'phase',
   'presetConfirmedAt', 'pendingPresetConfirmedAt', 'classificationInvalidatedAt',
@@ -89,6 +93,9 @@ const SESSION_TERMINATION_KEYS = Object.freeze([
   'activeClaims', 'message'
 ]);
 const EXECUTION_ID_PATTERN = /^execution-[a-f0-9]{32}$/u;
+const REBUILD_PREPARATION_KEYS = Object.freeze([
+  'version', 'pendingRunId', 'confirmedAt', 'requestedAt', 'deadlineAt'
+]);
 
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const exactKeys = (value, keys) => isObject(value)
@@ -104,6 +111,17 @@ const hasFixedCancellationDeadline = (startedAt, deadlineAt) => (
   && isTime(deadlineAt)
   && Date.parse(deadlineAt) - Date.parse(startedAt) === 60_000
 );
+
+const validatePendingRebuildPreparation = (value) => {
+  if (!exactKeys(value, REBUILD_PREPARATION_KEYS)
+    || value.version !== 1
+    || !RUN_ID_PATTERN.test(value.pendingRunId)
+    || !isTime(value.confirmedAt)
+    || !hasFixedCancellationDeadline(value.requestedAt, value.deadlineAt)) {
+    throw new Error('内置出图自动重建快照准备状态无效');
+  }
+  return { ...value };
+};
 
 export const emptyPersistenceRecovery = () => ({
   state: 'idle',
@@ -208,6 +226,7 @@ export const createBuiltinGenerationRun = ({
   blockedCount: 0,
   projectIntegrityBlocked: false,
   pendingRebuildConfig: null,
+  pendingRebuildPreparation: null,
   classificationInvalidatedAt: null,
   classificationTaskId: null,
   dispatchAttempt: 0,
@@ -263,6 +282,10 @@ export const validateBuiltinGenerationRun = (value) => {
         };
       })()
     : v3;
+  if (compatible?.version === BUILTIN_GENERATION_RUN_VERSION
+    && exactKeys(compatible, V4_RECORD_KEYS)) {
+    compatible = { ...compatible, pendingRebuildPreparation: null };
+  }
   if (compatible?.phase === 'cancelled' && compatible.postCancelIntent === 'rebuild'
     && compatible.pendingRebuildConfig !== null) {
     compatible = { ...compatible, phase: 'cancelling_rebuild' };
@@ -305,10 +328,19 @@ export const validateBuiltinGenerationRun = (value) => {
   const pendingRebuildConfig = compatible.pendingRebuildConfig === null
     ? null
     : validatePendingRebuildConfig(compatible.pendingRebuildConfig);
-  if ((compatible.postCancelIntent === 'rebuild') !== (pendingRebuildConfig !== null)
+  const pendingRebuildPreparation = compatible.pendingRebuildPreparation === null
+    ? null
+    : validatePendingRebuildPreparation(compatible.pendingRebuildPreparation);
+  if ((compatible.postCancelIntent === 'rebuild')
+      !== (pendingRebuildConfig !== null || pendingRebuildPreparation !== null)
+    || (pendingRebuildConfig !== null && pendingRebuildPreparation !== null)
     || (pendingRebuildConfig !== null
       && (compatible.desiredState !== 'cancelled'
-        || pendingRebuildConfig.pendingRunId === compatible.runId))) {
+        || pendingRebuildConfig.pendingRunId === compatible.runId))
+    || (pendingRebuildPreparation !== null
+      && (compatible.desiredState !== 'cancelled'
+        || !['cancelling_rebuild', 'attention-required'].includes(compatible.phase)
+        || pendingRebuildPreparation.pendingRunId === compatible.runId))) {
     throw new Error('内置出图 supervisor 自动重建意图与冻结配置不一致');
   }
   const cancellation = validateCancellation(compatible.cancellation);
@@ -318,10 +350,16 @@ export const validateBuiltinGenerationRun = (value) => {
       || sessionTermination.deadlineAt !== cancellation.deadlineAt)) {
     throw new Error('内置出图取消与旧 execution 收尾 deadline 不一致');
   }
+  if (pendingRebuildPreparation !== null
+    && (pendingRebuildPreparation.requestedAt !== cancellation.startedAt
+      || pendingRebuildPreparation.deadlineAt !== cancellation.deadlineAt)) {
+    throw new Error('内置出图 rebuild 快照准备与取消 deadline 不一致');
+  }
   return {
     ...compatible,
     quarantinedResults,
     pendingRebuildConfig,
+    pendingRebuildPreparation,
     persistenceRecovery: validatePersistenceRecovery(compatible.persistenceRecovery),
     cancellation,
     sessionTermination
