@@ -111,6 +111,13 @@ export const createPooledImageRevisionSettlement = ({
         if (!stagedSnapshot || !evidence) {
           return { recovered: null, state: { ...claim.state } };
         }
+        if (options.verifyFenceInTransaction !== null
+          && options.verifyFenceInTransaction !== undefined) {
+          if (typeof options.verifyFenceInTransaction !== "function") {
+            throw new TypeError("verifyFenceInTransaction must be a function");
+          }
+          await options.verifyFenceInTransaction();
+        }
         await commitPooledRevisionArtifacts({
           paths,
           item,
@@ -201,6 +208,7 @@ export const createPooledImageRevisionSettlement = ({
       generatedPath,
       generatedImageRoot,
       sessionRoots,
+      verifyFenceInTransaction = null,
       maybeFault = () => {},
     } = requireExactSettlementClaim(options);
     const journal = await persistGeneratedPath({
@@ -256,6 +264,12 @@ export const createPooledImageRevisionSettlement = ({
           }
           assertStoredClaimFence(expectedFence, journal.state);
           assertStoredClaimFence(expectedFence, current.state);
+          if (verifyFenceInTransaction !== null) {
+            if (typeof verifyFenceInTransaction !== "function") {
+              throw new TypeError("verifyFenceInTransaction must be a function");
+            }
+            await verifyFenceInTransaction();
+          }
           await commitPooledRevisionArtifacts({
             paths: journal.paths,
             item: journal.item,
@@ -328,7 +342,8 @@ export const createPooledImageRevisionSettlement = ({
           fallbackConcurrency: concurrency,
         });
         normalizeRequiredClaimFence(options, canonicalLane(selectedLane.lane));
-        const terminal = claim.state.attempts >= MAX_IMAGE_REVISION_ATTEMPTS;
+        const terminal = options.forceTerminal === true
+          || claim.state.attempts >= MAX_IMAGE_REVISION_ATTEMPTS;
         const now = new Date().toISOString();
         progress.items[item.imageId] = {
           status: "failed",

@@ -43,6 +43,7 @@ import {
   claimResultIdentity,
   completeOrRecoverPooledImageGenerationWorkerInternal,
   failOrRecoverPooledImageGenerationWorkerInternal,
+  isolatePooledImageGenerationWorkerInternal,
   normalizeRequiredClaimFence,
 } from "./pooled-worker-settlement.mjs";
 
@@ -225,6 +226,54 @@ const claimNext = async (
   return result;
 };
 
+const rehydrateExactClaim = async (options) => {
+  const { root, executionId, slot } = options;
+  const expectedFence = normalizeRequiredClaimFence(options);
+  const opened = await openContext({ root });
+  await assertContextRootUnchanged(opened);
+  return withQueueTransaction({
+    context: opened,
+    storage: opened.storage,
+    executionId,
+    slot,
+    operation: async () => {
+      const progress = await readProgress(opened.progressPath, opened.context.queue.routingFingerprint);
+      const active = findSlotClaim({
+        progress,
+        executionId,
+        slot,
+        allowedKeys: opened.context.activeScopeKeys,
+      });
+      if (active) {
+        const item = opened.context.itemByKey.get(active.key);
+        if (!item) throw new Error("恢复槽位 claim 不属于当前队列");
+        assertClaimItemIdentity(item, active.state, "恢复槽位 claim 的资产输入身份已变化");
+        assertStoredClaimFence(expectedFence, active.state);
+        return makeWorkerJob({ context: opened.context, item, state: active.state });
+      }
+      const terminal = Object.entries(progress.items).filter(([, state]) => (
+        state?.workerClaimFence?.claimId === expectedFence.claimId
+      ));
+      if (terminal.length > 1) throw new Error("同一 claim fence 对应多个本地资产状态");
+      if (terminal.length === 1) {
+        const [queueItemKey, state] = terminal[0];
+        assertStoredClaimFence(expectedFence, state);
+        return {
+          done: true,
+          recoveryState: "terminal",
+          queueItemKey,
+          claimFence: expectedFence,
+        };
+      }
+      return {
+        done: true,
+        recoveryState: "absent",
+        claimFence: expectedFence,
+      };
+    },
+  });
+};
+
 /** Public/legacy start is a permanent fail-closed compatibility entry. */
 export const startPooledImageGenerationWorker = async () => globalSchedulerRequired();
 
@@ -272,6 +321,10 @@ export const createPooledImageGenerationCoordinatorCapability = () => {
       requireCoordinatorCapability(this);
       return claimNext(options, null, { manageExecutionSession: false });
     },
+    async rehydrateClaim(options) {
+      requireCoordinatorCapability(this);
+      return rehydrateExactClaim(options);
+    },
     async settleCompleted(options) {
       requireCoordinatorCapability(this);
       return (
@@ -289,6 +342,14 @@ export const createPooledImageGenerationCoordinatorCapability = () => {
           { recordPoolFeedback: false, manageExecutionSession: false },
         )
       ).result;
+    },
+    async settleIsolated(options) {
+      requireCoordinatorCapability(this);
+      const isolated = await isolatePooledImageGenerationWorkerInternal(
+        requireSplitSettlementClaim(options),
+        { recordPoolFeedback: false, manageExecutionSession: false },
+      );
+      return { failed: isolated.result };
     },
   });
   coordinatorCapabilities.add(capability);

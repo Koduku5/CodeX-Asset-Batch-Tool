@@ -3,6 +3,11 @@ import { isAbsolute } from 'node:path';
 import { runImagegenAppServerAttempt } from './imagegen-app-server-attempt.mjs';
 import { createImagegenProductionCoordinator } from './imagegen-production-coordinator.mjs';
 import { createImagegenProductionLanePorts } from './imagegen-production-lane-ports.mjs';
+import { createImagegenProductionRuntime } from './imagegen-production-runtime.mjs';
+import { createImagegenProjectClaimJournal } from './imagegen-project-claim-journal.mjs';
+import {
+  createImagegenIntegrityVerdictAuthority
+} from './imagegen-recovery/integrity-verdict-authority.mjs';
 
 const requireManagedCodexWorkspaceContract = (service) => {
   if (!service
@@ -67,10 +72,13 @@ export const createImagegenProductionServiceComposition = ({
   resolveProjectRecord,
   releaseProjectExecution,
   renewProjectExecution,
+  projectIntegrityGate = null,
+  runtimeBridge = null,
   productionOptions = {}
 }, {
   createLanePorts = createImagegenProductionLanePorts,
   createCoordinator = createImagegenProductionCoordinator,
+  createRuntime = createImagegenProductionRuntime,
   defaultRunAppServerAttempt = runImagegenAppServerAttempt
 } = {}) => {
   if (!enabled) {
@@ -90,6 +98,9 @@ export const createImagegenProductionServiceComposition = ({
       releaseProjectExecution,
       renewProjectExecution
     });
+  const integrityVerdictAuthority = runtimeBridge === null
+    ? null
+    : createImagegenIntegrityVerdictAuthority();
   const coordinator = productionOptions.imagegenProductionCoordinator
     ?? createCoordinator({
       applicationStateRoot: managedCodexApplicationStateRoot,
@@ -97,6 +108,13 @@ export const createImagegenProductionServiceComposition = ({
       managedCodexWorkspace,
       managedCodexThreadStartCoordinator,
       lanePorts,
+      ...(projectIntegrityGate === null ? {} : { projectIntegrityGate }),
+      ...(integrityVerdictAuthority === null ? {} : {
+        createJournal: (options) => createImagegenProjectClaimJournal({
+          ...options,
+          verifyIntegrityResolutionVerdict: integrityVerdictAuthority.verify
+        })
+      }),
       runAppServerAttempt: productionOptions.runImagegenAppServerAttempt
         ?? defaultRunAppServerAttempt,
       ...(productionOptions.createImagegenThreadPinAdapter
@@ -113,5 +131,17 @@ export const createImagegenProductionServiceComposition = ({
     || typeof coordinator.inspect !== 'function') {
     throw new TypeError('imagegenProductionCoordinator has an invalid contract');
   }
-  return Object.freeze({ lanePorts, coordinator });
+  let runtime = null;
+  if (runtimeBridge !== null) {
+    runtime = productionOptions.imagegenProductionRuntime ?? createRuntime({
+      coordinator,
+      codexAppServerManager,
+      managedCodexWorkspace,
+      projectIntegrityGate,
+      resolveProjectRecord,
+      integrityVerdictAuthority
+    });
+    runtimeBridge.attach(runtime);
+  }
+  return Object.freeze({ lanePorts, coordinator, runtime });
 };

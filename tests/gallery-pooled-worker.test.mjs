@@ -185,6 +185,18 @@ test('derivation owns an independent four-slot pool while revision slots are ful
     claimFence: first.claimFence,
     errorCode: 'SERVICE_BUSY'
   });
+  const derivationProgressBeforeRehydrate = await readFile(paths.progressPath, 'utf8');
+  const terminalDerivation = await galleryCoordinatorCapability.rehydrateClaim({
+    root,
+    executionId: derivationExecution,
+    batchId: derivationBatchId,
+    slot: 1,
+    concurrency: 4,
+    claimFence: first.claimFence
+  });
+  assert.equal(terminalDerivation.done, true);
+  assert.equal(terminalDerivation.recoveryState, 'terminal');
+  assert.equal(await readFile(paths.progressPath, 'utf8'), derivationProgressBeforeRehydrate);
   await assert.rejects(stat(paths.poolStatePath), /ENOENT/u);
   await assert.rejects(stat(paths.derivationPoolStatePath), /ENOENT/u);
 
@@ -382,6 +394,19 @@ test('gallery pool claims without duplicates and lowers only its effective concu
   assert.equal(completed.next, null);
   assert.equal(Object.hasOwn(completed, 'imagegenRequest'), false);
   assert.equal(JSON.stringify(completed).includes('execScript'), false);
+  const revisionProgressBeforeRehydrate = await readFile(paths.progressPath, 'utf8');
+  const terminalRevision = await galleryCoordinatorCapability.rehydrateClaim({
+    root,
+    executionId,
+    batchId,
+    slot: 1,
+    concurrency: 3,
+    claimFence: claims[0].claimFence
+  });
+  assert.equal(terminalRevision.done, true);
+  assert.equal(terminalRevision.recoveryState, 'terminal');
+  assert.equal(terminalRevision.queueItemKey, claims[0].queueItemKey);
+  assert.equal(await readFile(paths.progressPath, 'utf8'), revisionProgressBeforeRehydrate);
   const fourthFence = makeClaimFence({
     executionId,
     slot: 1,

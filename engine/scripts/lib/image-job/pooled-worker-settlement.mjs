@@ -182,6 +182,7 @@ const finalize = async ({
   generatedPath,
   generatedImageRoot,
   sessionRoots,
+  verifyFenceInTransaction = null,
   maybeFault = () => {},
 }, { recordPoolFeedback = true, manageExecutionSession = true } = {}) => {
   const journal = await persistGeneratedPath({
@@ -248,6 +249,12 @@ const finalize = async ({
         assertStoredClaimFence(expectedFence, state);
         assertStoredClaimFence(expectedFence, claim.state);
         assertClaimItemIdentity(item, claim.state, "完成提交时 claim 的资产输入身份已变化");
+        if (verifyFenceInTransaction !== null) {
+          if (typeof verifyFenceInTransaction !== "function") {
+            throw new TypeError("verifyFenceInTransaction must be a function");
+          }
+          await verifyFenceInTransaction();
+        }
         await commitPooledGenerationArtifacts({
           root,
           opened: journal,
@@ -335,8 +342,8 @@ const failClaim = async (
         error: `IMAGEGEN_${errorCode}`,
         updatedAt: new Date().toISOString(),
         completionPhase: "failed",
-        retryable: state.attempts < MAX_IMAGE_ATTEMPTS,
-        terminal: state.attempts >= MAX_IMAGE_ATTEMPTS,
+        retryable: options.forceTerminal !== true && state.attempts < MAX_IMAGE_ATTEMPTS,
+        terminal: options.forceTerminal === true || state.attempts >= MAX_IMAGE_ATTEMPTS,
         attemptLedger,
       };
       await writeJsonAtomic(opened.progressPath, progress);
@@ -428,6 +435,13 @@ const recoverGenerationClaim = async (
       ]);
       if (!stagedSnapshot || !evidence) {
         return { context: opened, recovered: null, state: { ...state } };
+      }
+      if (options.verifyFenceInTransaction !== null
+        && options.verifyFenceInTransaction !== undefined) {
+        if (typeof options.verifyFenceInTransaction !== "function") {
+          throw new TypeError("verifyFenceInTransaction must be a function");
+        }
+        await options.verifyFenceInTransaction();
       }
       await commitPooledGenerationArtifacts({
         root,
@@ -522,3 +536,11 @@ export const failOrRecoverPooledImageGenerationWorkerInternal = async (
     result: { failed: failed.result },
   };
 };
+
+export const isolatePooledImageGenerationWorkerInternal = async (
+  options,
+  { recordPoolFeedback = false, manageExecutionSession = false } = {},
+) => failClaim(
+  { ...options, forceTerminal: true },
+  { recordPoolFeedback, manageExecutionSession },
+);

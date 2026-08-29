@@ -47,6 +47,9 @@ export function createBuiltinGenerationSupervisor({
   builtinBatchService,
   imagegenHandoffService,
   classificationService,
+  recoveryPort = null,
+  resolveGenerationControl = null,
+  projectIntegrityGate = null,
   quarantineActionResolver = createUnavailableQuarantineActionResolver(),
   taskRunner,
   acquirePipelineTask,
@@ -79,6 +82,16 @@ export function createBuiltinGenerationSupervisor({
   if (typeof productionCoordinatorEnabled !== 'boolean') {
     throw new TypeError('productionCoordinatorEnabled must be boolean');
   }
+  if (recoveryPort !== null && typeof recoveryPort.recoverProject !== 'function') {
+    throw new TypeError('recoveryPort must expose recoverProject');
+  }
+  if (resolveGenerationControl !== null && typeof resolveGenerationControl !== 'function') {
+    throw new TypeError('resolveGenerationControl must be a function');
+  }
+  if (projectIntegrityGate !== null
+    && typeof projectIntegrityGate.readProjectGate !== 'function') {
+    throw new TypeError('projectIntegrityGate must expose readProjectGate');
+  }
   if (productionCoordinatorEnabled
     && typeof imagegenHandoffService.createManagedImagegenExecution !== 'function') {
     throw new TypeError('production ImageGen coordinator requires managed execution handoff');
@@ -90,6 +103,7 @@ export function createBuiltinGenerationSupervisor({
   const controlledImagegenHandoffService = productionCoordinatorEnabled
     ? Object.freeze({
         ...imagegenHandoffService,
+        ...(resolveGenerationControl === null ? {} : { resolveGenerationControl }),
         pauseCurrent: blockLegacyControl,
         resumeCurrent: blockLegacyControl,
         cancelCurrent: blockLegacyControl,
@@ -105,6 +119,7 @@ export function createBuiltinGenerationSupervisor({
   });
   const persistenceRecovery = createPersistenceRecoveryController({
     readRun, writeRun, withProjectSerial,
+    recoveryPort,
     imagegenHandoffService: controlledImagegenHandoffService,
     now
   });
@@ -141,6 +156,10 @@ export function createBuiltinGenerationSupervisor({
     }
     if (!isTime(expectedPresetConfirmedAt)) {
       fail('INVALID_PRESET_REVISION', '批次配置确认时间无效', { status: 400 });
+    }
+    if (projectIntegrityGate !== null
+      && await projectIntegrityGate.readProjectGate({ projectId })) {
+      fail('PROJECT_INTEGRITY_BLOCKED', '项目正式状态冲突尚未解决，禁止开始或重建批次');
     }
     const existingRun = await readRun(projectId);
     const existingIsActive = Boolean(existingRun && !TERMINAL_PHASES.has(existingRun.phase));
@@ -319,7 +338,11 @@ export function createBuiltinGenerationSupervisor({
           dispatchAttemptId: attemptId,
           dispatchStartedAt: now().toISOString(),
           nextRetryAt: null,
-          lastError: ''
+          lastError: '',
+          sessionTermination: {
+            ...run.sessionTermination,
+            executionId: execution.executionId
+          }
         }, now().toISOString());
         await writeRun(projectId, run);
         return Object.freeze({
@@ -383,6 +406,10 @@ export function createBuiltinGenerationSupervisor({
   const withGalleryCreationAdmission = (projectId, operation) => {
     if (typeof operation !== 'function') throw new TypeError('Gallery creation operation is required');
     return withProjectSerial(projectId, async () => {
+      if (projectIntegrityGate !== null
+        && await projectIntegrityGate.readProjectGate({ projectId })) {
+        fail('PROJECT_INTEGRITY_BLOCKED', '项目正式状态冲突尚未解决，不能创建新的图库任务');
+      }
       const run = await readRun(projectId);
       if (run?.projectIntegrityBlocked) {
         fail('PROJECT_INTEGRITY_BLOCKED', '项目正式状态冲突尚未解决，不能创建新的图库任务');
@@ -482,6 +509,10 @@ export function createBuiltinGenerationSupervisor({
   }) => {
     if (typeof operation !== 'function') throw new TypeError('Project mutation operation is required');
     return withProjectSerial(projectId, async () => {
+      if (projectIntegrityGate !== null
+        && await projectIntegrityGate.readProjectGate({ projectId })) {
+        fail('PROJECT_INTEGRITY_BLOCKED', integrityMessage);
+      }
       const run = await readRun(projectId);
       if (run?.projectIntegrityBlocked) {
         fail('PROJECT_INTEGRITY_BLOCKED', integrityMessage);

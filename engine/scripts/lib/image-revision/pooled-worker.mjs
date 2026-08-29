@@ -309,6 +309,66 @@ const claimGloballyScheduledImageRevisionWorker = async (options) => {
   });
 };
 
+const rehydrateExactImageRevisionClaim = async (options) => {
+  const { root, executionId, batchId, slot, concurrency } = options;
+  const expectedFence = normalizeRequiredClaimFence(options);
+  const paths = getImageRevisionPaths(root);
+  return withPoolTransaction({
+    paths,
+    executionId,
+    slot,
+    operation: async () => {
+      const [queue, progress] = await Promise.all([
+        readImageRevisionQueue(paths),
+        readImageRevisionProgress(paths),
+      ]);
+      const lane = await laneRuntime({
+        paths,
+        queue,
+        batchId,
+        fallbackConcurrency: concurrency,
+      });
+      if (expectedFence.lane !== canonicalLane(lane.lane)) {
+        failFenceScope("Claim fence lane 与图库批次类型不一致", {
+          expectedLane: canonicalLane(lane.lane),
+          observedLane: expectedFence.lane,
+        });
+      }
+      const active = findSlotClaim(progress, executionId, slot);
+      if (active) {
+        const item = queue.items.find((candidate) => candidate.imageId === active.imageId);
+        if (!item || item.batchId !== batchId) throw new Error("恢复图库槽位 claim 不属于当前批次");
+        assertStoredClaimFence(expectedFence, active.state);
+        await verifySupplementaryReferences(paths, item);
+        return workerResult({
+          paths: claimPaths(paths, active.state.workerReceiptNonce),
+          item,
+          state: active.state,
+        });
+      }
+      const terminal = Object.entries(progress.items).filter(([, state]) => (
+        state?.workerClaimFence?.claimId === expectedFence.claimId
+      ));
+      if (terminal.length > 1) throw new Error("同一图库 claim fence 对应多个本地图片状态");
+      if (terminal.length === 1) {
+        const [queueItemKey, state] = terminal[0];
+        assertStoredClaimFence(expectedFence, state);
+        return {
+          done: true,
+          recoveryState: "terminal",
+          queueItemKey,
+          claimFence: expectedFence,
+        };
+      }
+      return {
+        done: true,
+        recoveryState: "absent",
+        claimFence: expectedFence,
+      };
+    },
+  });
+};
+
 /** Public/legacy start is a permanent fail-closed compatibility entry. */
 export const startPooledImageRevisionWorker = async () => globalSchedulerRequired();
 
@@ -359,6 +419,10 @@ export const createPooledImageRevisionCoordinatorCapability = () => {
       requireCoordinatorCapability(this);
       return claimGloballyScheduledImageRevisionWorker(options);
     },
+    async rehydrateClaim(options) {
+      requireCoordinatorCapability(this);
+      return rehydrateExactImageRevisionClaim(options);
+    },
     async recover(options) {
       requireCoordinatorCapability(this);
       return recoverPooledImageRevisionClaimInternal(options, {
@@ -374,6 +438,15 @@ export const createPooledImageRevisionCoordinatorCapability = () => {
     async settleFailed(options) {
       requireCoordinatorCapability(this);
       return failPooledImageRevisionWorkerInternal(options, {
+        recordPoolFeedback: false,
+      });
+    },
+    async settleIsolated(options) {
+      requireCoordinatorCapability(this);
+      return failPooledImageRevisionWorkerInternal({
+        ...options,
+        forceTerminal: true,
+      }, {
         recordPoolFeedback: false,
       });
     },

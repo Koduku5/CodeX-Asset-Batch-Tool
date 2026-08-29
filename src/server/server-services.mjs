@@ -40,6 +40,10 @@ import {
   createImagegenProductionServiceComposition,
   resolveImagegenProductionEnabled
 } from './imagegen-production-service-composition.mjs';
+import {
+  createImagegenProductionProjectIntegrityGate
+} from './imagegen-production-project-integrity-gate.mjs';
+import { createImagegenProductionRuntimeBridge } from './imagegen-production-runtime-bridge.mjs';
 import { createProjectExecutionCoordinator } from './project-execution-coordinator.mjs';
 import { createProjectRootIndex, ProjectRootIndexError } from './project-root-index.mjs';
 import { resolveProjectScreenplayRoot } from './project-storage/layout.mjs';
@@ -285,6 +289,60 @@ export const createServerServices = (options = {}) => {
   }) : null;
   const appServerEnvironment = options.environment ?? process.env;
   let imagegenProductionCoordinator = null;
+  const imagegenProjectIntegrityGate = imagegenProductionEnabled
+    ? createImagegenProductionProjectIntegrityGate({
+        storeFile: join(
+          options.managedCodexApplicationStateRoot,
+          'imagegen-project-integrity-gates.v1.json'
+        ),
+        closeProjectAdmission: async ({ projectId, fullFence }) => {
+          if (imagegenProductionCoordinator === null) {
+            const error = new Error('production coordinator is not ready to close project admission');
+            error.code = 'IMAGEGEN_PRODUCTION_RUNTIME_UNAVAILABLE';
+            throw error;
+          }
+          return imagegenProductionCoordinator.setProjectAdmission({
+            projectId,
+            state: 'project_integrity_blocked',
+            operationId: `integrity-block:${fullFence.claimId}:${fullFence.fenceEpoch}`,
+            expectedAccountIdentityHash: fullFence.accountIdentityHash,
+            expectedRuntimeGeneration: fullFence.runtimeGeneration
+          });
+        },
+        openProjectAdmission: async ({ projectId, fullFence }) => {
+          if (imagegenProductionCoordinator === null) {
+            const error = new Error('production coordinator is not ready to reopen project admission');
+            error.code = 'IMAGEGEN_PRODUCTION_RUNTIME_UNAVAILABLE';
+            throw error;
+          }
+          return imagegenProductionCoordinator.setProjectAdmission({
+            projectId,
+            state: 'open',
+            operationId: `integrity-open:${fullFence.claimId}:${fullFence.fenceEpoch}`,
+            expectedAccountIdentityHash: fullFence.accountIdentityHash,
+            deferActivation: true
+          });
+        },
+        activateProjectAdmission: async ({ projectId, fullFence }) => {
+          if (imagegenProductionCoordinator === null) {
+            const error = new Error('production coordinator is not ready to activate project admission');
+            error.code = 'IMAGEGEN_PRODUCTION_RUNTIME_UNAVAILABLE';
+            throw error;
+          }
+          return imagegenProductionCoordinator.setProjectAdmission({
+            projectId,
+            state: 'open',
+            operationId: `integrity-activate:${fullFence.claimId}:${fullFence.fenceEpoch}`,
+            expectedAccountIdentityHash: fullFence.accountIdentityHash
+          });
+        }
+      })
+    : null;
+  const imagegenProductionRuntimeBridge = imagegenProductionEnabled
+    ? createImagegenProductionRuntimeBridge({
+        projectIntegrityGate: imagegenProjectIntegrityGate
+      })
+    : null;
   const projectRuntimeActivityOracle = options.codexRuntimeActivityOracle ?? (
     projectExecutionCoordinator
       ? createCodexRuntimeActivityOracle({ projectIndex, projectExecutionCoordinator })
@@ -453,7 +511,11 @@ export const createServerServices = (options = {}) => {
     builtinBatchService,
     imagegenHandoffService,
     classificationService: promptBranchAppServerClassificationService,
-    quarantineActionResolver: options.quarantineActionResolver,
+    recoveryPort: imagegenProductionRuntimeBridge?.recoveryPort ?? null,
+    resolveGenerationControl: imagegenProductionRuntimeBridge?.resolveGenerationControl ?? null,
+    projectIntegrityGate: imagegenProjectIntegrityGate,
+    quarantineActionResolver: options.quarantineActionResolver
+      ?? imagegenProductionRuntimeBridge?.quarantineActionResolver,
     taskRunner,
     acquirePipelineTask: projectExecutionCoordinator.acquirePipelineTask,
     releaseProjectExecution: projectExecutionCoordinator.release,
@@ -499,6 +561,8 @@ export const createServerServices = (options = {}) => {
     galleryConcurrency: options.galleryConcurrency ?? 3,
     getGalleryConcurrency: galleryImagegenPoolConfigStore.getConfiguredConcurrency,
     migrateProjectLayout: assertCurrentProjectLayoutV4,
+    recoveryPort: imagegenProductionRuntimeBridge?.galleryRecoveryPort ?? null,
+    recoveryAdapter: imagegenProductionRuntimeBridge?.galleryRecoveryAdapter ?? null,
     productionCoordinatorEnabled: imagegenProductionEnabled
   }) : null;
   const galleryRevisionService = softwareWorkspace ? createGalleryRevisionService({
@@ -548,6 +612,8 @@ export const createServerServices = (options = {}) => {
     resolveProjectRecord,
     releaseProjectExecution: projectExecutionCoordinator?.release,
     renewProjectExecution: projectExecutionCoordinator?.renewBuiltinImagegen,
+    projectIntegrityGate: imagegenProjectIntegrityGate,
+    runtimeBridge: imagegenProductionRuntimeBridge,
     productionOptions: options
   });
   const imagegenProductionLanePorts = productionComposition.lanePorts;
@@ -569,6 +635,8 @@ export const createServerServices = (options = {}) => {
     imagegenProductionEnabled,
     imagegenProductionLanePorts,
     imagegenProductionCoordinator,
+    imagegenProjectIntegrityGate,
+    imagegenProductionRuntime: productionComposition.runtime,
     codexStatusService,
     referenceStore,
     builtinBatchService,

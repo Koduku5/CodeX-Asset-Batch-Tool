@@ -824,12 +824,16 @@ test('pausing, cancelling and project integrity blocking only close that project
     index: 1
   }))).status, 'queued');
 
-  await scheduler.setProjectAdmission({
+  const paused = await scheduler.setProjectAdmission({
     operationId: 'admission-project-c-paused-0003',
     projectId: 'project-c',
     runtimeGeneration: RUNTIME_A,
     state: 'paused'
   });
+  assert.equal(paused.removedPending, 0);
+  assert.equal((await scheduler.inspect()).queues.some((entry) => entry.pending.some(
+    (pending) => pending.identity.projectId === 'project-c'
+  )), true);
   await assert.rejects(
     scheduler.enqueue(identity({ projectId: 'project-c', index: 2 })),
     { code: 'PROJECT_IMAGEGEN_ADMISSION_BLOCKED' }

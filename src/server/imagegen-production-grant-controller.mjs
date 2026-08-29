@@ -8,6 +8,8 @@ import {
   safeError
 } from './imagegen-production-coordinator-contracts.mjs';
 import { buildManagedThreadTitle } from './managed-codex-workspace/thread-display.mjs';
+import { createImagegenTurnInterruptor } from './codex-app-server/imagegen-turn-interruptor.mjs';
+import { randomUUID } from 'node:crypto';
 
 export const createImagegenProductionGrantController = ({
   manager,
@@ -21,11 +23,17 @@ export const createImagegenProductionGrantController = ({
   setLastError,
   setLastWarning,
   findClaim,
+  listClaims,
   removeClaim,
   finishExecutionSlot,
-  claimNext
+  claimNext,
+  shouldClaimNext = () => true,
+  verifyProjectGateInTransaction = async () => true,
+  createInterruptor = createImagegenTurnInterruptor,
+  createInterruptDispatchId = randomUUID
 }) => {
   const grantFlights = new Map();
+  const interruptFlights = new Map();
   let orphanedGrant = null;
 
   const threadTitle = (record, state) => buildManagedThreadTitle({
@@ -81,9 +89,12 @@ export const createImagegenProductionGrantController = ({
         }));
         continue;
       }
-      if (grantFlights.has(grant.reservationToken)) continue;
+      if (grantFlights.has(grant.reservationToken) || !shouldClaimNext(record)) continue;
+      record.preparationState = 'app_server_running';
       const flight = launchGrant({ record, grant, scheduler, accountContext })
         .catch((error) => {
+          record.preparationState = 'protected_recovery';
+          record.preparationError = safeError(error);
           setLastError(safeError(error));
         })
         .finally(() => {
@@ -109,6 +120,43 @@ export const createImagegenProductionGrantController = ({
       // against the persisted reservation. Callers classify only a trusted
       // terminal provider outcome; they cannot forge or advance the epoch.
       outcome
+    });
+  };
+
+  const continueOrDrainTerminalSlot = async ({
+    record,
+    client,
+    pinAdapter,
+    accountContext,
+    scheduler,
+    result,
+    slotAlreadyDrained = false
+  }) => {
+    if (slotAlreadyDrained) return;
+    if (!isClosed() && shouldClaimNext(record)) {
+      try {
+        await claimNext({
+          port: record.port,
+          execution: record.execution,
+          executionKey: record.executionKey,
+          slot: record.fence.slot,
+          client,
+          pinAdapter,
+          accountContext,
+          scheduler
+        });
+      } catch (error) {
+        error.protectedRecovery = true;
+        setLastError(safeError(error));
+      }
+      return;
+    }
+    await finishExecutionSlot({
+      port: record.port,
+      execution: record.execution,
+      executionKey: record.executionKey,
+      slot: record.fence.slot,
+      result
     });
   };
 
@@ -182,6 +230,16 @@ export const createImagegenProductionGrantController = ({
       message: '官方 App Server exact item 终态证明本次未生成图片',
       observedAt
     });
+    const slotDrainedBeforeSettlement = isClosed();
+    if (slotDrainedBeforeSettlement) {
+      await finishExecutionSlot({
+        port: record.port,
+        execution: record.execution,
+        executionKey: record.executionKey,
+        slot: record.fence.slot,
+        result: Object.freeze({ done: true, providerRateLimit: true })
+      });
+    }
     const released = await exactSettlement({
       scheduler,
       grant,
@@ -206,23 +264,15 @@ export const createImagegenProductionGrantController = ({
       ...(Array.isArray(finalized?.pinWarnings) ? finalized.pinWarnings : [])
     ]);
     removeClaim(claimKey(grant.identity));
-    if (!isClosed()) {
-      try {
-        await claimNext({
-          port: record.port,
-          execution: record.execution,
-          executionKey: record.executionKey,
-          slot: record.fence.slot,
-          client,
-          pinAdapter,
-          accountContext,
-          scheduler
-        });
-      } catch (claimError) {
-        claimError.protectedRecovery = true;
-        setLastError(safeError(claimError));
-      }
-    }
+    await continueOrDrainTerminalSlot({
+      record,
+      client,
+      pinAdapter,
+      accountContext,
+      scheduler,
+      result: Object.freeze({ done: true, providerRateLimit: true }),
+      slotAlreadyDrained: slotDrainedBeforeSettlement
+    });
     if (!isClosed()) {
       const next = await scheduler.dispatch({
         runtimeGeneration: accountContext.runtimeGeneration
@@ -315,7 +365,8 @@ export const createImagegenProductionGrantController = ({
           generatedPath: receiptSnapshot.savedPath,
           pngSha256: receiptSnapshot.pngSha256,
           generatedImageRoot: record.generatedImagesRoot,
-          sessionRoots: record.sessionRoots
+          sessionRoots: record.sessionRoots,
+          verifyFenceInTransaction: () => verifyProjectGateInTransaction(record)
         });
         await advanceJournalTo(record, [
           'staged',
@@ -331,6 +382,16 @@ export const createImagegenProductionGrantController = ({
             itemId: attempt.itemId
           }
         });
+        const slotDrainedBeforeSettlement = isClosed();
+        if (slotDrainedBeforeSettlement) {
+          await finishExecutionSlot({
+            port: record.port,
+            execution: record.execution,
+            executionKey: record.executionKey,
+            slot: record.fence.slot,
+            result: Object.freeze({ done: true, completed: true })
+          });
+        }
         const released = await exactSettlement({
           scheduler,
           grant,
@@ -351,23 +412,15 @@ export const createImagegenProductionGrantController = ({
           ...(Array.isArray(finalized?.pinWarnings) ? finalized.pinWarnings : [])
         ]);
         removeClaim(claimKey(grant.identity));
-        if (!isClosed()) {
-          try {
-            await claimNext({
-              port: record.port,
-              execution: record.execution,
-              executionKey: record.executionKey,
-              slot: record.fence.slot,
-              client,
-              pinAdapter,
-              accountContext: currentAccount,
-              scheduler
-            });
-          } catch (error) {
-            error.protectedRecovery = true;
-            setLastError(safeError(error));
-          }
-        }
+        await continueOrDrainTerminalSlot({
+          record,
+          client,
+          pinAdapter,
+          accountContext: currentAccount,
+          scheduler,
+          result: Object.freeze({ done: true, completed: true }),
+          slotAlreadyDrained: slotDrainedBeforeSettlement
+        });
         if (!isClosed()) {
           const next = await scheduler.dispatch({
             runtimeGeneration: currentAccount.runtimeGeneration
@@ -418,11 +471,60 @@ export const createImagegenProductionGrantController = ({
 
   const snapshot = () => Object.freeze({
     activeGrants: grantFlights.size,
+    activeInterrupts: interruptFlights.size,
     orphanedGrant
   });
 
+  const interruptProject = async ({ projectId, executionId = null, reasonCode } = {}) => {
+    const records = listClaims().filter((record) => record.fence.projectId === projectId
+      && (executionId === null || record.fence.executionId === executionId));
+    const outcomes = [];
+    for (const record of records) {
+      const key = claimKey(record.identity);
+      let operation = interruptFlights.get(key);
+      if (!operation) {
+        operation = (async () => {
+          const receipt = await record.authorities?.receipt?.readSnapshot?.();
+          if (!receipt || receipt.threadId === null || receipt.turnId === null) {
+            return Object.freeze({ claimId: record.fence.claimId, outcome: 'not_turn_bound' });
+          }
+          const interruptor = createInterruptor({
+            manager,
+            invocationReceiptStore: record.authorities.receipt,
+            projectRootIdentity: record.execution.projectRootIdentity
+          });
+          const result = await interruptor.interrupt({
+            identity: record.fence,
+            threadId: receipt.threadId,
+            turnId: receipt.turnId,
+            dispatchId: createInterruptDispatchId(),
+            reasonCode
+          });
+          return Object.freeze({
+            claimId: record.fence.claimId,
+            outcome: result.outcome
+          });
+        })().finally(() => {
+          if (interruptFlights.get(key) === operation) interruptFlights.delete(key);
+        });
+        interruptFlights.set(key, operation);
+      }
+      try {
+        outcomes.push(await operation);
+      } catch (error) {
+        outcomes.push(Object.freeze({
+          claimId: record.fence.claimId,
+          outcome: 'uncertain',
+          error: safeError(error)
+        }));
+      }
+    }
+    return Object.freeze(outcomes);
+  };
+
   return Object.freeze({
-    hasActivity: () => grantFlights.size > 0,
+    hasActivity: () => grantFlights.size > 0 || interruptFlights.size > 0,
+    interruptProject,
     routeGrants,
     snapshot
   });

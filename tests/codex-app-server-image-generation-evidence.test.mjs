@@ -6,6 +6,7 @@ import {
   CodexImageGenerationEvidenceError,
   VERIFIED_CODEX_APP_SERVER_V0150_IMAGE_GENERATION_PROTOCOL,
   collectCodexAppServerV0150ImageGenerationEvidence as collectEvidence,
+  collectCodexAppServerV0150ImageGenerationEvidenceFromThreadRead as collectFromThreadRead,
   createCodexAppServerV0150ImageGenerationEvidenceAccumulator as createAccumulator,
   crossCheckCodexAppServerV0150ImageGenerationSnapshots as crossCheckSnapshots,
   normalizeCodexAppServerV0150CollectedImageGenerationEvidence as normalizeCollectedEvidence,
@@ -188,6 +189,50 @@ test('collects exact item lifecycle, bound raw supplement, and both full snapsho
   assert.equal(Object.isFrozen(evidence.snapshots), true);
   assert.equal(Object.isFrozen(evidence.promptEvidence), true);
   assert.equal(Object.isFrozen(evidence.missingEvidence), true);
+});
+
+test('rebuilds one exact completed lifecycle from a full terminal thread/read snapshot', () => {
+  const evidence = collectFromThreadRead({
+    ...IDENTITY,
+    threadReadResponse: threadReadResponse(),
+    startedAtMs: 1000,
+    completedAtMs: 2000,
+    protocolToken: PROTOCOL_TOKEN
+  });
+  assert.deepEqual({
+    threadId: evidence.threadId,
+    turnId: evidence.turnId,
+    itemId: evidence.itemId,
+    savedPath: evidence.savedPath,
+    status: evidence.status
+  }, {
+    ...IDENTITY,
+    savedPath: imageItem().savedPath,
+    status: 'completed'
+  });
+  assert.equal(evidence.snapshots.threadReadVerified, true);
+  assert.equal(evidence.snapshots.turnCompletedVerified, false);
+});
+
+test('thread/read restart evidence rejects a second ImageGen candidate and item conflict', () => {
+  assert.throws(() => collectFromThreadRead({
+    ...IDENTITY,
+    threadReadResponse: threadReadResponse([
+      imageItem(),
+      imageItem({ id: 'image-item-second' })
+    ]),
+    startedAtMs: 1000,
+    completedAtMs: 2000,
+    protocolToken: PROTOCOL_TOKEN
+  }), expectCode('CODEX_IMAGEGEN_EVIDENCE_SNAPSHOT_AMBIGUOUS'));
+  assert.throws(() => collectFromThreadRead({
+    ...IDENTITY,
+    itemId: 'image-item-different',
+    threadReadResponse: threadReadResponse(),
+    startedAtMs: 1000,
+    completedAtMs: 2000,
+    protocolToken: PROTOCOL_TOKEN
+  }), expectCode('CODEX_IMAGEGEN_EVIDENCE_IDENTITY_CONFLICT'));
 });
 
 test('extracts the official completed failure and transparency fields without coercion', () => {

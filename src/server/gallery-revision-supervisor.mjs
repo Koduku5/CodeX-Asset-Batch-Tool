@@ -68,6 +68,8 @@ export function createGalleryRevisionSupervisor({
   galleryConcurrency = 3,
   getGalleryConcurrency = async () => galleryConcurrency,
   migrateProjectLayout = null,
+  recoveryPort = null,
+  recoveryAdapter = null,
   productionCoordinatorEnabled = false
 } = {}) {
   if (typeof resolveProjectRoot !== 'function') throw new TypeError('resolveProjectRoot is required');
@@ -144,10 +146,8 @@ export function createGalleryRevisionSupervisor({
   });
   const { triggerRecoveries } = createRevisionSupervisorRecovery({
     runSnapshot,
-    resolveRoot,
-    now,
-    iso,
-    productionCoordinatorEnabled
+    recoveryPort,
+    recoveryAdapter
   });
   const withSnapshot = async (projectId, mutate = null, options = undefined) => {
     const id = requireProjectId(projectId);

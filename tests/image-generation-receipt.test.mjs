@@ -730,13 +730,25 @@ test("split pooled generation APIs settle one claim without implicitly claiming 
     prompt: firstPrompt,
     directory: "split-api-completion-codex-home",
   });
+  let transactionFenceChecks = 0;
   const completed = await generationCoordinatorCapability.settleCompleted({
     root: project.root,
     executionId,
     slot: 1,
     claimFence: firstFence,
     ...generated,
+    verifyFenceInTransaction: async () => {
+      transactionFenceChecks += 1;
+      const beforeCommit = JSON.parse(await readFile(
+        path.join(project.root, "cache", "出图进度.json"),
+        "utf8",
+      ));
+      assert.equal(beforeCommit.items[project.item.key].status, "generating");
+      assert.equal(beforeCommit.items[project.item.key].generatedImagePath, generated.generatedPath);
+      await assert.rejects(stat(project.outputAbsolute), /ENOENT/u);
+    },
   });
+  assert.equal(transactionFenceChecks, 1);
   assert.equal(completed.completed.claimId, first.claimId);
   await assertCoordinatorLeaseUnchanged("production completion must not rotate or release the coordinator lease");
   assert.equal(await readFile(pooledContext.poolStatePath, "utf8"), poolFeedbackBefore);
@@ -758,6 +770,28 @@ test("split pooled generation APIs settle one claim without implicitly claiming 
   assert.equal(Object.hasOwn(replay, "completed"), false);
   assert.equal(Object.hasOwn(replay, "next"), false);
   await assertCoordinatorLeaseUnchanged("production completion recovery must retain the coordinator lease");
+
+  const beforeTerminalRehydrate = await readFile(progressPath, "utf8");
+  const terminalRehydrate = await generationCoordinatorCapability.rehydrateClaim({
+    root: project.root,
+    executionId,
+    slot: 1,
+    claimFence: firstFence,
+  });
+  assert.equal(terminalRehydrate.done, true);
+  assert.equal(terminalRehydrate.recoveryState, "terminal");
+  assert.equal(terminalRehydrate.queueItemKey, project.item.key);
+  assert.equal(await readFile(progressPath, "utf8"), beforeTerminalRehydrate);
+
+  const absentFence = makeClaimFence({ executionId, slot: 1, fenceEpoch: 99 });
+  const absentRehydrate = await generationCoordinatorCapability.rehydrateClaim({
+    root: project.root,
+    executionId,
+    slot: 1,
+    claimFence: absentFence,
+  });
+  assert.equal(absentRehydrate.recoveryState, "absent");
+  assert.equal(await readFile(progressPath, "utf8"), beforeTerminalRehydrate);
 
   const secondFence = makeClaimFence({ executionId, slot: 1, fenceEpoch: 1 });
   const second = await startManagedGeneration({
@@ -795,14 +829,19 @@ test("split pooled generation APIs settle one claim without implicitly claiming 
   assert.equal(retry.done, false);
   assert.equal(retry.attempts, 2);
   await assertCoordinatorLeaseUnchanged("a scheduled production retry must retain the coordinator lease");
-  await generationCoordinatorCapability.settleFailed({
+  const isolated = await generationCoordinatorCapability.settleIsolated({
     root: project.root,
     executionId,
     slot: 1,
     claimFence: retryFence,
-    errorCode: "SERVICE_BUSY",
+    errorCode: "RECOVERY_DEADLINE_EXPIRED",
   });
-  await assertCoordinatorLeaseUnchanged("a second production failure must retain the coordinator lease");
+  assert.equal(isolated.failed.claimId, retry.claimId);
+  await assertCoordinatorLeaseUnchanged("forced isolation must retain the coordinator lease");
+  progress = JSON.parse(await readFile(progressPath, "utf8"));
+  assert.equal(progress.items["角色:CHAR-002-EP1"].status, "failed");
+  assert.equal(progress.items["角色:CHAR-002-EP1"].retryable, false);
+  assert.equal(progress.items["角色:CHAR-002-EP1"].terminal, true);
 
   const doneFence = makeClaimFence({ executionId, slot: 1, fenceEpoch: 3 });
   assert.deepEqual(await startManagedGeneration({

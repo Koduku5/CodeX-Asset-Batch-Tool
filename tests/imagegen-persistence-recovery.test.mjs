@@ -493,6 +493,7 @@ test('savedPath discovery records only exact item evidence before the full-fence
     claimState: 'image_started',
     receiptState: 'image_started'
   });
+  const exactReceipt = await fixture.receipt.readSnapshot();
   const harness = makeHarness(fixture);
   const result = await harness.createKernel().recoverClaim(harness.recoveryContext);
 
@@ -501,7 +502,12 @@ test('savedPath discovery records only exact item evidence before the full-fence
     fullFence: FULL_FENCE,
     ...LOCATOR,
     promptSha256: PROMPT_SHA256,
-    savedPath: null
+    savedPath: null,
+    sourceImageFingerprint: SOURCE_FINGERPRINT,
+    referenceFingerprints: REFERENCE_FINGERPRINTS,
+    receiptState: exactReceipt.stableState,
+    turnStartedAt: exactReceipt.turnStartedAt,
+    imageStartedAt: exactReceipt.imageStartedAt
   });
   assert.equal(harness.calls.stages[0].savedPath, fixture.savedPath);
   assert.equal(harness.calls.stages[0].expectedPngSha256, PNG_SHA256);
@@ -991,6 +997,7 @@ test('recheck retains ambiguous evidence, then rereads the exact original locato
   assert.equal(blocked.quarantinedResults[0].reasonCode, 'PROMPT_EVIDENCE_MISMATCH');
 
   const reopenedFixture = reopenFixture(fixture);
+  const exactReceipt = await reopenedFixture.receipt.readSnapshot();
   const recheckHarness = makeHarness(reopenedFixture, {
     readEvidence: async () => readyEvidence(reopenedFixture, {
       candidates: [candidateFor(reopenedFixture, conflictingPrompt
@@ -1023,6 +1030,11 @@ test('recheck retains ambiguous evidence, then rereads the exact original locato
       ...LOCATOR,
       promptSha256: PROMPT_SHA256,
       savedPath: fixture.savedPath,
+      sourceImageFingerprint: SOURCE_FINGERPRINT,
+      referenceFingerprints: REFERENCE_FINGERPRINTS,
+      receiptState: exactReceipt.stableState,
+      turnStartedAt: exactReceipt.turnStartedAt,
+      imageStartedAt: exactReceipt.imageStartedAt,
       recheck: true
     });
   }

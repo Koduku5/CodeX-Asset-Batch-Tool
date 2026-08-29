@@ -8,9 +8,14 @@ import {
   createPooledImageRevisionCoordinatorCapability
 } from '../../engine/scripts/lib/image-revision/pooled-worker.mjs';
 import { normalizeClaimFenceV1 } from '../../engine/scripts/lib/imagegen-claim-contract.mjs';
+import {
+  normalizeRecoveryFenceV1,
+  recoveryFenceV1ToClaimFenceV1
+} from './imagegen-recovery/contracts.mjs';
 import { getImageRevisionPaths } from '../../engine/scripts/lib/image-revision/paths.mjs';
 import { screenplayStoragePaths } from '../../engine/scripts/lib/project-storage-layout.mjs';
 import { resolveProjectScreenplayRoot } from './project-storage/layout.mjs';
+import { readProjectExecutionLease } from '../../engine/scripts/lib/pipeline_runtime.mjs';
 
 const LANES = Object.freeze([
   'generation',
@@ -72,7 +77,9 @@ const requireQueueItemKey = (result, label) => {
 };
 
 const requireWorkerAdapter = (adapter, label) => {
-  if (!adapter || ['claimNext', 'settleCompleted', 'settleFailed']
+  if (!adapter || [
+    'claimNext', 'rehydrateClaim', 'settleCompleted', 'settleFailed', 'settleIsolated'
+  ]
     .some((method) => typeof adapter[method] !== 'function')) {
     throw new TypeError(`${label} worker adapter does not expose the coordinator contract`);
   }
@@ -100,6 +107,35 @@ const exactLaneFence = ({ execution, slot, claimFence, lane }) => {
     throw error;
   }
   return normalized;
+};
+
+const exactRecoveryFence = ({ execution, fullFence, lane }) => {
+  const normalized = normalizeRecoveryFenceV1(fullFence);
+  if (normalized.projectId !== execution.projectId
+    || normalized.projectRootIdentity !== execution.projectRootIdentity
+    || normalized.lane !== lane
+    || normalized.executionId !== execution.executionId) {
+    const error = new Error(`${lane} recovery fence crossed the production lane scope`);
+    error.code = 'RECOVERY_FENCE_MISMATCH';
+    throw error;
+  }
+  return normalized;
+};
+
+const recoveredPublication = ({ fullFence, claim, receipt }) => {
+  if (claim?.state?.stableState !== 'completed' || receipt?.stableState !== 'image_recorded'
+    || typeof receipt.pngSha256 !== 'string') {
+    return Object.freeze({
+      state: 'not_completed',
+      fullFence,
+      pngSha256: receipt?.pngSha256 ?? null
+    });
+  }
+  return Object.freeze({
+    state: 'completed',
+    fullFence,
+    pngSha256: receipt.pngSha256
+  });
 };
 
 export const createGenerationImagegenLanePort = (options = {}) => {
@@ -187,13 +223,72 @@ export const createGenerationImagegenLanePort = (options = {}) => {
       }),
       'generation'
     ),
+    rehydrateExecution: async ({ identities }) => {
+      const first = identities?.[0];
+      if (!first || identities.some((identity) => identity.projectId !== first.projectId
+        || identity.projectRootIdentity !== first.projectRootIdentity
+        || identity.executionId !== first.executionId
+        || identity.lane !== 'generation')) {
+        throw new Error('generation persisted identities crossed one execution scope');
+      }
+      const project = await projectRecord(resolveProject, first.projectId);
+      if (project.identity !== first.projectRootIdentity) {
+        const error = new Error('generation persisted claim crossed the current project-root identity');
+        error.code = 'PROJECT_ROOT_IDENTITY_CONFLICT';
+        throw error;
+      }
+      const cacheDir = await resolveProjectScreenplayRoot(project.rootPath);
+      const lease = await readProjectExecutionLease(cacheDir);
+      if (lease !== null && (lease.executionId !== first.executionId
+        || lease.owner !== 'builtin-imagegen')) {
+        const error = new Error('generation persisted claim crossed the project execution lease');
+        error.code = 'EXECUTION_ID_MISMATCH';
+        throw error;
+      }
+      return Object.freeze({
+        lane: 'generation',
+        projectId: first.projectId,
+        projectRoot: project.rootPath,
+        projectRootIdentity: project.identity,
+        projectStateRoot: await resolveProjectStateRoot(project.rootPath),
+        projectName: project.metadata?.displayName ?? first.projectId,
+        executionId: first.executionId,
+        workerCount: Math.max(...identities.map((identity) => identity.slot)),
+        recoveredExecution: true,
+        executionLease: lease === null ? null : Object.freeze({
+          projectId: first.projectId,
+          cacheDir,
+          executionId: lease.executionId,
+          owner: lease.owner,
+          token: lease.token,
+          startedAt: lease.startedAt,
+          phase: lease.phase,
+          taskId: lease.taskId
+        })
+      });
+    },
+    rehydrateClaim: async ({ execution, claimFence }) => requireQueueItemKey(
+      await worker.rehydrateClaim({
+        root: execution.projectRoot,
+        executionId: execution.executionId,
+        slot: claimFence.slot,
+        claimFence: exactLaneFence({
+          execution,
+          slot: claimFence.slot,
+          claimFence,
+          lane: 'generation'
+        })
+      }),
+      'generation recovery'
+    ),
     settleCompleted: ({
       execution,
       slot,
       claimFence,
       generatedPath,
       generatedImageRoot,
-      sessionRoots
+      sessionRoots,
+      verifyFenceInTransaction = null
     }) => worker.settleCompleted({
       root: execution.projectRoot,
       executionId: execution.executionId,
@@ -201,7 +296,8 @@ export const createGenerationImagegenLanePort = (options = {}) => {
       claimFence: exactLaneFence({ execution, slot, claimFence, lane: 'generation' }),
       generatedPath,
       generatedImageRoot,
-      sessionRoots
+      sessionRoots,
+      verifyFenceInTransaction
     }),
     settleFailed: ({ execution, slot, claimFence, errorCode }) => worker.settleFailed({
       root: execution.projectRoot,
@@ -209,6 +305,44 @@ export const createGenerationImagegenLanePort = (options = {}) => {
       slot,
       claimFence: exactLaneFence({ execution, slot, claimFence, lane: 'generation' }),
       errorCode: safeErrorCode(errorCode)
+    }),
+    settleIsolated: ({ execution, slot, claimFence, errorCode }) => worker.settleIsolated({
+      root: execution.projectRoot,
+      executionId: execution.executionId,
+      slot,
+      claimFence: exactLaneFence({ execution, slot, claimFence, lane: 'generation' }),
+      errorCode: safeErrorCode(errorCode)
+    }),
+    commitRecovered: async ({
+      execution,
+      fullFence,
+      receipt,
+      generatedImageRoot,
+      sessionRoots,
+      verifyFenceInTransaction
+    }) => {
+      const exact = exactRecoveryFence({ execution, fullFence, lane: 'generation' });
+      let transactionFenceToken = null;
+      await worker.settleCompleted({
+        root: execution.projectRoot,
+        executionId: execution.executionId,
+        slot: exact.slot,
+        claimFence: recoveryFenceV1ToClaimFenceV1(exact),
+        generatedPath: receipt.savedPath,
+        generatedImageRoot,
+        sessionRoots,
+        verifyFenceInTransaction: async () => {
+          transactionFenceToken = await verifyFenceInTransaction(exact);
+        }
+      });
+      return Object.freeze({
+        transactionFenceToken,
+        pngSha256: receipt.pngSha256,
+        publicationEvidence: Object.freeze({ lane: 'generation' })
+      });
+    },
+    inspectPublication: ({ fullFence, claim, receipt }) => recoveredPublication({
+      fullFence: normalizeRecoveryFenceV1(fullFence), claim, receipt
     }),
     renewExecution: async ({ execution }) => {
       const lease = execution?.executionLease;
@@ -227,6 +361,13 @@ export const createGenerationImagegenLanePort = (options = {}) => {
     },
     finishExecution: async ({ execution }) => {
       const lease = execution?.executionLease;
+      if (execution?.recoveredExecution === true && lease === null) {
+        return Object.freeze({
+          released: true,
+          alreadyReleased: true,
+          executionId: execution.executionId
+        });
+      }
       if (!lease || lease.projectId !== execution.projectId
         || lease.executionId !== execution.executionId
         || lease.owner !== 'builtin-imagegen') {
@@ -342,13 +483,59 @@ export const createGalleryImagegenLanePort = (options = {}) => {
       }),
       lane
     ),
+    rehydrateExecution: async ({ identities }) => {
+      const first = identities?.[0];
+      if (!first || identities.some((identity) => identity.projectId !== first.projectId
+        || identity.projectRootIdentity !== first.projectRootIdentity
+        || identity.executionId !== first.executionId
+        || identity.lane !== lane)) {
+        throw new Error(`${lane} persisted identities crossed one execution scope`);
+      }
+      const project = await projectRecord(resolveProject, first.projectId);
+      if (project.identity !== first.projectRootIdentity) {
+        const error = new Error(`${lane} persisted claim crossed the current project-root identity`);
+        error.code = 'PROJECT_ROOT_IDENTITY_CONFLICT';
+        throw error;
+      }
+      const batchId = `rev-batch-${first.executionId.slice('execution-'.length)}`;
+      return Object.freeze({
+        lane,
+        projectId: first.projectId,
+        projectRoot: project.rootPath,
+        projectRootIdentity: project.identity,
+        projectStateRoot: await resolveProjectStateRoot(project.rootPath, lane),
+        projectName: project.metadata?.displayName ?? first.projectId,
+        executionId: first.executionId,
+        batchId,
+        concurrency: 4,
+        workerCount: Math.max(...identities.map((identity) => identity.slot)),
+        recoveredExecution: true
+      });
+    },
+    rehydrateClaim: async ({ execution, claimFence }) => requireQueueItemKey(
+      await worker.rehydrateClaim({
+        root: execution.projectRoot,
+        executionId: execution.executionId,
+        batchId: execution.batchId,
+        slot: claimFence.slot,
+        concurrency: execution.concurrency,
+        claimFence: exactLaneFence({
+          execution,
+          slot: claimFence.slot,
+          claimFence,
+          lane
+        })
+      }),
+      `${lane} recovery`
+    ),
     settleCompleted: ({
       execution,
       slot,
       claimFence,
       generatedPath,
       generatedImageRoot,
-      sessionRoots
+      sessionRoots,
+      verifyFenceInTransaction = null
     }) => worker.settleCompleted({
       root: execution.projectRoot,
       executionId: execution.executionId,
@@ -358,7 +545,8 @@ export const createGalleryImagegenLanePort = (options = {}) => {
       claimFence: exactLaneFence({ execution, slot, claimFence, lane }),
       generatedPath,
       generatedImageRoot,
-      sessionRoots
+      sessionRoots,
+      verifyFenceInTransaction
     }),
     settleFailed: ({ execution, slot, claimFence, errorCode }) => worker.settleFailed({
       root: execution.projectRoot,
@@ -368,6 +556,48 @@ export const createGalleryImagegenLanePort = (options = {}) => {
       concurrency: execution.concurrency,
       claimFence: exactLaneFence({ execution, slot, claimFence, lane }),
       errorCode: safeErrorCode(errorCode)
+    }),
+    settleIsolated: ({ execution, slot, claimFence, errorCode }) => worker.settleIsolated({
+      root: execution.projectRoot,
+      executionId: execution.executionId,
+      batchId: execution.batchId,
+      slot,
+      concurrency: execution.concurrency,
+      claimFence: exactLaneFence({ execution, slot, claimFence, lane }),
+      errorCode: safeErrorCode(errorCode)
+    }),
+    commitRecovered: async ({
+      execution,
+      fullFence,
+      receipt,
+      generatedImageRoot,
+      sessionRoots,
+      verifyFenceInTransaction
+    }) => {
+      const exact = exactRecoveryFence({ execution, fullFence, lane });
+      let transactionFenceToken = null;
+      await worker.settleCompleted({
+        root: execution.projectRoot,
+        executionId: execution.executionId,
+        batchId: execution.batchId,
+        slot: exact.slot,
+        concurrency: execution.concurrency,
+        claimFence: recoveryFenceV1ToClaimFenceV1(exact),
+        generatedPath: receipt.savedPath,
+        generatedImageRoot,
+        sessionRoots,
+        verifyFenceInTransaction: async () => {
+          transactionFenceToken = await verifyFenceInTransaction(exact);
+        }
+      });
+      return Object.freeze({
+        transactionFenceToken,
+        pngSha256: receipt.pngSha256,
+        publicationEvidence: Object.freeze({ lane, batchId: execution.batchId })
+      });
+    },
+    inspectPublication: ({ fullFence, claim, receipt }) => recoveredPublication({
+      fullFence: normalizeRecoveryFenceV1(fullFence), claim, receipt
     })
   });
 };

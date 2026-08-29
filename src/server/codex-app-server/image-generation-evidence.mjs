@@ -1353,6 +1353,103 @@ export const collectCodexAppServerV0150ImageGenerationEvidence = ({
   return accumulator.build();
 };
 
+/**
+ * Rebuilds the formal item lifecycle from one exact, full, terminal
+ * `thread/read` snapshot after a process restart. The snapshot remains the
+ * identity/content authority; caller timestamps are used only to restore the
+ * monotonic notification chronology that is not serialized in thread/read.
+ */
+export const collectCodexAppServerV0150ImageGenerationEvidenceFromThreadRead = ({
+  threadId,
+  turnId,
+  itemId = null,
+  threadReadResponse,
+  startedAtMs,
+  completedAtMs,
+  protocolToken = null
+} = {}) => {
+  requireVerifiedProtocol(protocolToken);
+  const expectedThreadId = identifier(threadId, 'threadId');
+  const expectedTurnId = identifier(turnId, 'turnId');
+  const expectedItemId = itemId === null ? null : identifier(itemId, 'itemId');
+  const start = nonNegativeSafeInteger(startedAtMs, 'startedAtMs');
+  const completed = nonNegativeSafeInteger(completedAtMs, 'completedAtMs');
+  if (completed < start) {
+    fail(
+      'CODEX_IMAGEGEN_EVIDENCE_LIFECYCLE_CONFLICT',
+      'thread/read recovery completion time predates the persisted turn start'
+    );
+  }
+  assertPlainJson(threadReadResponse, 'thread/read response');
+  assertExactKeys(threadReadResponse, THREAD_READ_RESPONSE_KEYS, ['thread'], 'thread/read response');
+  const thread = threadReadResponse.thread;
+  if (!isRecord(thread) || !Array.isArray(thread.turns)) {
+    fail('CODEX_IMAGEGEN_EVIDENCE_SNAPSHOT_INVALID', 'thread/read response 缺少完整 thread.turns');
+  }
+  assertExactKeys(thread, THREAD_KEYS, ['id', 'turns'], 'thread/read.thread');
+  if (identifier(thread.id, 'thread/read.thread.id') !== expectedThreadId) {
+    fail('CODEX_IMAGEGEN_EVIDENCE_IDENTITY_CONFLICT', 'thread/read 不属于 expected threadId');
+  }
+  const turns = thread.turns.filter((turn) => isRecord(turn) && turn.id === expectedTurnId);
+  if (turns.length !== 1) {
+    fail(
+      'CODEX_IMAGEGEN_EVIDENCE_SNAPSHOT_AMBIGUOUS',
+      'thread/read 无法唯一定位 exact turnId',
+      { turnId: expectedTurnId, candidateCount: turns.length }
+    );
+  }
+  const [turn] = turns;
+  assertExactKeys(turn, TURN_KEYS, ['id', 'items', 'status'], 'thread/read.turn');
+  if (!Array.isArray(turn.items) || (hasOwn(turn, 'itemsView') && turn.itemsView !== 'full')) {
+    fail('CODEX_IMAGEGEN_EVIDENCE_SNAPSHOT_INCOMPLETE', 'thread/read turn 必须包含 full items');
+  }
+  if (!TERMINAL_TURN_STATUSES.has(turn.status)) {
+    fail('CODEX_IMAGEGEN_EVIDENCE_SNAPSHOT_NOT_TERMINAL', 'thread/read turn 尚未终止');
+  }
+  const imageItems = turn.items.filter((candidate) => candidate?.type === 'imageGeneration');
+  if (imageItems.length !== 1) {
+    fail(
+      'CODEX_IMAGEGEN_EVIDENCE_SNAPSHOT_AMBIGUOUS',
+      'thread/read exact turn 无法唯一确认 ImageGen item',
+      { imageCandidateCount: imageItems.length }
+    );
+  }
+  const [imageItem] = imageItems;
+  const observedItemId = identifier(imageItem.id, 'thread/read.imageGeneration.id');
+  if (expectedItemId !== null && observedItemId !== expectedItemId) {
+    fail('CODEX_IMAGEGEN_EVIDENCE_IDENTITY_CONFLICT', 'thread/read itemId 与 receipt 不一致');
+  }
+  const expectedIdentity = {
+    threadId: expectedThreadId,
+    turnId: expectedTurnId,
+    itemId: observedItemId
+  };
+  const accumulator = createCodexAppServerV0150ImageGenerationEvidenceAccumulator({
+    expectedIdentity,
+    protocolToken
+  });
+  accumulator.addItemNotification({
+    method: 'item/started',
+    params: {
+      threadId: expectedThreadId,
+      turnId: expectedTurnId,
+      item: imageItem,
+      startedAtMs: start
+    }
+  });
+  accumulator.addItemNotification({
+    method: 'item/completed',
+    params: {
+      threadId: expectedThreadId,
+      turnId: expectedTurnId,
+      item: imageItem,
+      completedAtMs: completed
+    }
+  });
+  accumulator.addThreadReadResponse(threadReadResponse);
+  return accumulator.build();
+};
+
 const normalizeCollectedSnapshotEvidence = (value, expected) => {
   if (value === null) return null;
   assertExactKeys(

@@ -426,7 +426,8 @@ const validateState = (value, expectedAccountIdentityHash) => {
       const identity = validatePersistedIdentity(request.identity, { invocation: 'unbound' });
       if (identity.projectId !== projectId || identity.lane !== entry.lane
         || identity.runtimeGeneration !== value.runtimeGeneration
-        || projectAdmissions.has(projectId)) {
+        || (projectAdmissions.has(projectId)
+          && projectAdmissions.get(projectId) !== 'paused')) {
         fail('IMAGEGEN_CAPACITY_STATE_INVALID', 'persisted reservation request crossed its queue fence');
       }
       const exactKey = identityKey(identity);
@@ -1865,7 +1866,9 @@ export const openImagegenGlobalScheduler = async ({
         else state.projectAdmissions.push(next);
       }
       const removedPendingClaims = [];
-      if (input.state !== 'open') {
+      // Paused claims remain durably queued so resume can dispatch the exact
+      // same fence. Cancellation and integrity blocking retire pending work.
+      if (!['open', 'paused'].includes(input.state)) {
         for (const queue of state.queues) {
           if (queue.projectId !== projectId) continue;
           removedPendingClaims.push(...queue.pending.map((entry) => entry.identity));

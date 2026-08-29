@@ -142,6 +142,16 @@ test('generation lane port consumes only the sidecar action channel and forwards
           imagegenRequest: { prompt: 'draw asset a', referenced_image_paths: [] }
         };
       },
+      rehydrateClaim: async (input) => {
+        calls.push(['rehydrate', input]);
+        return {
+          done: false,
+          claimId: claimFence.claimId,
+          claimFence,
+          queueItemKey: 'asset-a',
+          imagegenRequest: { prompt: 'draw asset a', referenced_image_paths: [] }
+        };
+      },
       settleCompleted: async (input) => {
         calls.push(['complete', input]);
         return { committed: true };
@@ -149,7 +159,8 @@ test('generation lane port consumes only the sidecar action channel and forwards
       settleFailed: async (input) => {
         calls.push(['fail', input]);
         return { failed: true };
-      }
+      },
+      settleIsolated: async () => ({ failed: true })
     }
   });
 
@@ -172,6 +183,10 @@ test('generation lane port consumes only the sidecar action channel and forwards
   assert.equal(calls.filter(([kind]) => kind === 'claim').length, claimsBeforeMismatch);
   const claimed = await port.claimNext({ execution, slot: 1, claimFence });
   assert.equal(claimed.queueItemKey, 'asset-a');
+  const rehydrated = await port.rehydrateClaim({ execution, claimFence });
+  assert.equal(rehydrated.queueItemKey, 'asset-a');
+  assert.equal(calls.filter(([kind]) => kind === 'claim').length, 1);
+  assert.equal(calls.filter(([kind]) => kind === 'rehydrate').length, 1);
   assert.equal(
     Object.hasOwn(calls.find(([kind]) => kind === 'claim')[1],
       ['account', 'Scheduler', 'Managed'].join('')),
@@ -236,8 +251,10 @@ test('generation lane preparation resolves idempotent and uncertain rollback out
         renewProjectExecution: async () => { throw new Error('must not renew'); },
         testOnlyWorkerAdapter: {
           claimNext: async () => { throw new Error('must not claim'); },
+          rehydrateClaim: async () => { throw new Error('must not rehydrate'); },
           settleCompleted: async () => { throw new Error('must not complete'); },
-          settleFailed: async () => { throw new Error('must not fail'); }
+          settleFailed: async () => { throw new Error('must not fail'); },
+          settleIsolated: async () => { throw new Error('must not isolate'); }
         }
       });
 
@@ -286,8 +303,10 @@ test('generation finalization reconciles committed renewals and releases with un
       releaseProjectExecution,
       testOnlyWorkerAdapter: {
         claimNext: async () => { throw new Error('must not claim'); },
+        rehydrateClaim: async () => { throw new Error('must not rehydrate'); },
         settleCompleted: async () => { throw new Error('must not complete'); },
-        settleFailed: async () => { throw new Error('must not fail'); }
+        settleFailed: async () => { throw new Error('must not fail'); },
+        settleIsolated: async () => { throw new Error('must not isolate'); }
       }
     })
   );
@@ -394,6 +413,16 @@ test('Gallery revision and derivation ports retain distinct canonical lanes over
           imagegenRequest: { prompt: `draw ${lane}`, referenced_image_paths: [] }
         };
       },
+      rehydrateClaim: async (input) => {
+        calls.push(['rehydrate', lane, input]);
+        return {
+          done: false,
+          claimId: input.claimFence.claimId,
+          claimFence: input.claimFence,
+          queueItemKey: `${input.batchId}:image-a`,
+          imagegenRequest: { prompt: `draw ${lane}`, referenced_image_paths: [] }
+        };
+      },
       settleCompleted: async (input) => {
         calls.push(['complete', lane, input]);
         return {};
@@ -401,7 +430,8 @@ test('Gallery revision and derivation ports retain distinct canonical lanes over
       settleFailed: async (input) => {
         calls.push(['fail', lane, input]);
         return {};
-      }
+      },
+      settleIsolated: async () => ({ failed: true })
     }
   });
   const revision = make('gallery-revision');
@@ -420,6 +450,8 @@ test('Gallery revision and derivation ports retain distinct canonical lanes over
   const derivationFence = fence('gallery-derivation', derivationExecution.executionId);
   await revision.claimNext({ execution: revisionExecution, slot: 1, claimFence: revisionFence });
   await derivation.claimNext({ execution: derivationExecution, slot: 1, claimFence: derivationFence });
+  await revision.rehydrateClaim({ execution: revisionExecution, claimFence: revisionFence });
+  await derivation.rehydrateClaim({ execution: derivationExecution, claimFence: derivationFence });
   const claimCalls = calls.filter(([kind]) => kind === 'claim');
   assert.equal(
     Object.hasOwn(claimCalls[0][2], ['account', 'Scheduler', 'Managed'].join('')),
@@ -427,4 +459,10 @@ test('Gallery revision and derivation ports retain distinct canonical lanes over
   );
   assert.equal(claimCalls[0][2].claimFence.lane, 'gallery-revision');
   assert.equal(claimCalls[1][2].claimFence.lane, 'gallery-derivation');
+  const rehydrateCalls = calls.filter(([kind]) => kind === 'rehydrate');
+  assert.equal(rehydrateCalls.length, 2);
+  assert.deepEqual(rehydrateCalls.map(([, selectedLane]) => selectedLane), [
+    'gallery-revision',
+    'gallery-derivation'
+  ]);
 });

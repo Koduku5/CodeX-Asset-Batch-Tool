@@ -944,7 +944,12 @@ export const createImagegenPersistenceRecoveryKernel = ({
         turnId: receipt.turnId,
         itemId: receipt.itemId,
         promptSha256: receipt.promptSha256,
-        savedPath: receipt.savedPath
+        savedPath: receipt.savedPath,
+        sourceImageFingerprint: receipt.sourceImageFingerprint,
+        referenceFingerprints: receipt.referenceFingerprints,
+        receiptState: receipt.stableState,
+        turnStartedAt: receipt.turnStartedAt,
+        imageStartedAt: receipt.imageStartedAt
       }));
       if (evidence.state === 'steered') {
         throw makeIntegrityError(
@@ -1144,6 +1149,11 @@ export const createImagegenPersistenceRecoveryKernel = ({
         itemId: receipt.itemId,
         promptSha256: receipt.promptSha256,
         savedPath: receipt.savedPath,
+        sourceImageFingerprint: receipt.sourceImageFingerprint,
+        referenceFingerprints: receipt.referenceFingerprints,
+        receiptState: receipt.stableState,
+        turnStartedAt: receipt.turnStartedAt,
+        imageStartedAt: receipt.imageStartedAt,
         recheck: true
       }));
       if (evidence.state !== 'ready' || evidence.candidates.length !== 1) {
