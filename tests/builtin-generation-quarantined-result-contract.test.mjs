@@ -91,8 +91,18 @@ test('formal identity conflicts are the only reasons that mandate project blocki
   ]) {
     assert.equal(quarantineReasonRequiresProjectBlock(reasonCode), true, reasonCode);
   }
-  assert.equal(quarantineReasonRequiresProjectBlock('PNG_SHA256_MISMATCH'), false);
-  assert.equal(quarantineReasonRequiresProjectBlock('MANAGED_THREAD_STEERED'), false);
+  for (const reasonCode of [
+    'ACCOUNT_IDENTITY_HASH_MISMATCH',
+    'PROJECT_ID_MISMATCH',
+    'LANE_MISMATCH',
+    'SLOT_MISMATCH',
+    'RUNTIME_GENERATION_MISMATCH',
+    'INVOCATION_RECEIPT_CONFLICT',
+    'PNG_SHA256_MISMATCH',
+    'MANAGED_THREAD_STEERED'
+  ]) {
+    assert.equal(quarantineReasonRequiresProjectBlock(reasonCode), false, reasonCode);
+  }
   assert.throws(() => quarantineReasonRequiresProjectBlock('UNREVIEWED_REASON'), /reasonCode/u);
 });
 

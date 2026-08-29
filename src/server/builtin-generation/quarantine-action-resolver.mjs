@@ -84,6 +84,11 @@ export const validateQuarantineActionResolution = (value, {
   )) && !value.projectIntegrityBlocked) {
     invalid('剩余正式状态冲突必须保持项目级阻断');
   }
+  if (action === 'discard_quarantined_result'
+    && quarantineReasonRequiresProjectBlock(expectedTarget.reasonCode)
+    && !value.projectIntegrityBlocked) {
+    invalid('放弃隔离图片不能解除项目正式状态冲突');
+  }
   const blocked = quarantinedResults.length > 0 || value.projectIntegrityBlocked;
   if ((blocked && value.terminalPhase !== 'completed_with_blocked')
     || (!blocked && value.terminalPhase === 'completed_with_blocked')) {
@@ -118,3 +123,15 @@ export const createUnavailableQuarantineActionResolver = () => Object.freeze({
   async recheckQuarantinedResult() { unavailable(); },
   async discardQuarantinedResult() { unavailable(); }
 });
+
+export const createRecoveryPortQuarantineActionResolver = ({ recoveryPort } = {}) => {
+  if (!recoveryPort
+    || typeof recoveryPort.recheckQuarantinedResult !== 'function'
+    || typeof recoveryPort.discardQuarantinedResult !== 'function') {
+    throw new TypeError('recoveryPort must expose both quarantine actions');
+  }
+  return Object.freeze({
+    recheckQuarantinedResult: (input) => recoveryPort.recheckQuarantinedResult(input),
+    discardQuarantinedResult: (input) => recoveryPort.discardQuarantinedResult(input)
+  });
+};

@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import { createQuarantinedResult } from '../src/server/builtin-generation/quarantined-result-contract.mjs';
 import {
+  createRecoveryPortQuarantineActionResolver,
   createUnavailableQuarantineActionResolver,
   validateQuarantineActionResolution
 } from '../src/server/builtin-generation/quarantine-action-resolver.mjs';
@@ -151,5 +152,55 @@ test('production fallback fails closed instead of adopting or regenerating a res
   await assert.rejects(
     resolver.discardQuarantinedResult({}),
     (error) => error.code === 'QUARANTINE_ACTION_UNAVAILABLE' && error.status === 503
+  );
+});
+
+test('discarding the only formal conflict cannot clear the project integrity gate', () => {
+  const formalConflict = createQuarantinedResult({
+    claimId: 'claim-formal-only',
+    executionId: 'execution-a',
+    lane: 'generation',
+    assetKey: '角色:CHR-003',
+    reasonCode: 'FORMAL_OUTPUT_HASH_CONFLICT',
+    message: 'formal output conflict',
+    createdAt: '2026-08-20T08:00:02.000Z'
+  });
+  assert.throws(() => validateQuarantineActionResolution({
+    version: 1,
+    action: 'discard_quarantined_result',
+    claimId: formalConflict.claimId,
+    outcome: 'discarded_closed',
+    quarantinedResults: [],
+    projectIntegrityBlocked: false,
+    terminalPhase: 'completed_with_failures',
+    targetedRetryQueued: false
+  }, {
+    action: 'discard_quarantined_result',
+    claimId: formalConflict.claimId,
+    requeue: false,
+    expectedQuarantinedResults: [formalConflict]
+  }), (error) => error.code === 'QUARANTINE_RESOLUTION_INVALID');
+});
+
+test('RecoveryPort quarantine resolver is a narrow delegation adapter', async () => {
+  const calls = [];
+  const resolver = createRecoveryPortQuarantineActionResolver({
+    recoveryPort: {
+      async recheckQuarantinedResult(input) {
+        calls.push(['recheck', input]);
+        return 'rechecked';
+      },
+      async discardQuarantinedResult(input) {
+        calls.push(['discard', input]);
+        return 'discarded';
+      }
+    }
+  });
+  assert.equal(await resolver.recheckQuarantinedResult({ claimId: 'claim-a' }), 'rechecked');
+  assert.equal(await resolver.discardQuarantinedResult({ claimId: 'claim-a' }), 'discarded');
+  assert.deepEqual(calls.map(([action]) => action), ['recheck', 'discard']);
+  assert.throws(
+    () => createRecoveryPortQuarantineActionResolver({ recoveryPort: {} }),
+    /both quarantine actions/u
   );
 });
