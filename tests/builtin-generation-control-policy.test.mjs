@@ -93,3 +93,31 @@ test('idle and terminal states release only next-work gates', () => {
     assert.equal(evaluateGenerationOperation({ run: current, operation: O.CONTINUE }).allowed, false);
   }
 });
+
+test('unresolved quarantines keep registry replacement and project deletion blocked', () => {
+  const blocked = run('completed_with_blocked', {
+    desiredState: 'running',
+    blockedCount: 1,
+    quarantinedResults: [{ version: 1 }]
+  });
+  for (const operation of [
+    O.READ_OFFICIAL_GALLERY,
+    O.EDIT_NEXT_BATCH_DRAFT,
+    O.CREATE_GALLERY_BATCH,
+    O.CONTINUE_EXISTING_GALLERY_BATCH,
+    O.START_ORDINARY_BATCH
+  ]) {
+    assert.equal(evaluateGenerationOperation({ run: blocked, operation }).allowed, true);
+  }
+  for (const operation of [
+    O.REGISTER_EXTERNAL_ASSET_TABLE,
+    O.REPLACE_EXTERNAL_ASSET_TABLE,
+    O.DELETE_PROJECT
+  ]) {
+    assert.deepEqual(evaluateGenerationOperation({ run: blocked, operation }), {
+      allowed: false,
+      code: 'UNRESOLVED_QUARANTINE_RESULTS',
+      message: '安全阻断结果尚未处理；解决或明确放弃前禁止替换资产表或删除项目。'
+    });
+  }
+});

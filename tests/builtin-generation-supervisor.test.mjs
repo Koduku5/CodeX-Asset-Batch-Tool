@@ -48,26 +48,51 @@ const handoff = (status, reasonCode, overrides = {}) => ({
   ...overrides
 });
 
-const recoverySummary = (state, overrides = {}) => ({
-  state,
-  detected: 0,
-  recovered: 0,
-  retryQueued: 0,
-  blocked: state.includes('integrity_blocked') ? 1 : 0,
-  nextRetryAt: state === 'retry_wait' ? '2026-08-20T08:00:30.000Z' : null,
+const recoveryQuarantine = (state) => createQuarantinedResult({
+  claimId: `claim-${state.replaceAll('_', '-')}`,
+  executionId: `execution-${'e'.repeat(32)}`,
+  lane: 'generation',
+  assetKey: `asset-${state}`,
+  reasonCode: state === 'project_integrity_blocked'
+    ? 'FORMAL_OUTPUT_HASH_CONFLICT'
+    : 'PNG_SHA256_MISMATCH',
   message: state,
-  ...overrides
+  generatedImagePath: null,
+  pngSha256: null,
+  threadId: null,
+  turnId: null,
+  itemId: null,
+  createdAt: '2026-08-20T08:00:00.000Z',
+  availableActions: ['recheck_quarantined_result', 'discard_quarantined_result']
 });
+
+const recoverySummary = (state, overrides = {}) => {
+  const quarantinedResults = state.includes('integrity_blocked')
+    ? [recoveryQuarantine(state)]
+    : [];
+  return {
+    state,
+    detected: quarantinedResults.length,
+    recovered: 0,
+    retryQueued: 0,
+    blocked: quarantinedResults.length,
+    nextRetryAt: state === 'retry_wait' ? '2026-08-20T08:00:30.000Z' : null,
+    message: state,
+    quarantinedResults,
+    blockedCount: quarantinedResults.length,
+    projectIntegrityBlocked: state === 'project_integrity_blocked',
+    ...overrides
+  };
+};
 
 const legacyRecoverySummary = (result, input) => {
   const detected = result.detected ?? result.detectedDuringRecovery ?? 0;
   const recovered = result.recovered ?? result.completedDuringRecovery ?? 0;
-  const blocked = result.blocked ?? 0;
   const state = result.projectIntegrityBlocked ? 'project_integrity_blocked'
-    : result.recoveryBlocked ? 'integrity_blocked'
-      : result.recoveryPending ? 'retry_wait'
+    : result.recoveryPending || result.recoveryBlocked ? 'retry_wait'
         : result.executionIsolated ? 'no_trusted_image'
           : 'recovered';
+  const blocked = result.blocked ?? (state.includes('integrity_blocked') ? 1 : 0);
   return recoverySummary(state, {
     detected,
     recovered,
@@ -1225,7 +1250,7 @@ test('cancellation waits for bound control closure before completing the safe dr
   ), 'admitted-after-safe-drain');
 });
 
-test('duplicate cancel is idempotent while late rebuild registration is rejected', async (t) => {
+test('duplicate cancel and late rebuild registration are rejected without restarting the clock', async (t) => {
   const busy = Object.assign(new Error('project lease is closing'), {
     code: 'PROJECT_TASK_BUSY'
   });
@@ -1239,10 +1264,19 @@ test('duplicate cancel is idempotent while late rebuild registration is rejected
   assert.equal((await f.supervisor.pause({ projectId: 'project-a' })).phase, 'pausing');
   const first = await f.supervisor.cancel({ projectId: 'project-a' });
   assert.equal(first.phase, 'cancelling');
-  const duplicate = await f.supervisor.cancel({ projectId: 'project-a' });
-  assert.equal(duplicate.phase, 'cancelling');
-  assert.equal(duplicate.cancellation.startedAt, first.cancellation.startedAt);
-  assert.equal(duplicate.cancellation.deadlineAt, first.cancellation.deadlineAt);
+  await assert.rejects(
+    f.supervisor.cancel({ projectId: 'project-a' }),
+    (error) => error?.code === 'RUN_ALREADY_CANCELLING'
+  );
+  const afterDuplicate = JSON.parse(await readFile(join(
+    f.root,
+    '.ka',
+    'state',
+    'prompt-studio',
+    'builtin-generation-run.v1.json'
+  ), 'utf8'));
+  assert.equal(afterDuplicate.cancellation.startedAt, first.cancellation.startedAt);
+  assert.equal(afterDuplicate.cancellation.deadlineAt, first.cancellation.deadlineAt);
   assert.equal(f.controlInputs.length, 2);
   await assert.rejects(
     f.supervisor.start({
@@ -1813,14 +1847,7 @@ test('claim-local cancellation isolation cannot be abandoned or requeued', async
     initialHandoff: handoff('active', 'BUILTIN_ACTIVE', {
       activeBackend: 'builtin', counts: counts({ pending: 1, active: 1 })
     }),
-    recoverCurrentResult: {
-      projectId: 'project-a',
-      recoveryBlocked: true,
-      detected: 1,
-      recovered: 0,
-      blocked: 1,
-      message: 'Prompt 证据与当前 claim 不一致'
-    }
+    controlStepResult: recoverySummary('integrity_blocked')
   });
   t.after(() => rm(f.root, { recursive: true, force: true }));
   await f.supervisor.start({
@@ -1837,12 +1864,12 @@ test('claim-local cancellation isolation cannot be abandoned or requeued', async
   assert.equal(status.sessionTermination.state, 'isolated');
   await assert.rejects(
     f.supervisor.abandonRecovery({ projectId: 'project-a' }),
-    (error) => error?.code === 'RUN_RECOVERY_NOT_BLOCKED'
+    (error) => error?.code === 'QUARANTINE_ACTION_REQUIRED'
   );
   assert.equal(f.stats().discards, 0);
 });
 
-test('a safely blocked recovery can be explicitly abandoned and requeued', async (t) => {
+test('legacy recovery without quarantine evidence stays protected and cannot be abandoned', async (t) => {
   const f = await fixture({
     initialHandoff: handoff('blocked', 'ACTIVE_STATE_UNOWNED', {
       activeBackend: 'builtin', counts: counts({ pending: 1, active: 1 })
@@ -1862,16 +1889,17 @@ test('a safely blocked recovery can be explicitly abandoned and requeued', async
     expectedPresetConfirmedAt: f.preset.confirmedAt
   });
   await new Promise((resolve) => setImmediate(resolve));
-  let status = await f.supervisor.getStatus({ projectId: 'project-a' });
-  assert.equal(status.phase, 'attention-required');
-  assert.equal(status.recovery.state, 'blocked');
-  status = await f.supervisor.abandonRecovery({ projectId: 'project-a' });
-  assert.equal(status.phase, 'queue-ready');
-  assert.equal(status.recovery.state, 'retry_queued');
-  assert.equal(status.recovery.retryQueued, 1);
+  const status = await f.supervisor.getStatus({ projectId: 'project-a' });
+  assert.equal(status.phase, 'recovering-output');
+  assert.equal(status.recovery.state, 'retry_wait');
+  await assert.rejects(
+    f.supervisor.abandonRecovery({ projectId: 'project-a' }),
+    (error) => error?.code === 'RUN_RECOVERY_NOT_BLOCKED'
+  );
+  assert.equal(f.stats().discards, 0);
 });
 
-test('missing session evidence retries on the original claim and is requeued within the bounded window', async (t) => {
+test('legacy missing session evidence never expires or requeues without a confirmed discard', async (t) => {
   const expireFlags = [];
   const f = await fixture({
     initialHandoff: handoff('blocked', 'ACTIVE_STATE_UNOWNED', {
@@ -1908,11 +1936,10 @@ test('missing session evidence retries on the original claim and is requeued wit
   }
   const status = await f.supervisor.getStatus({ projectId: 'project-a' });
   assert.equal(expireFlags.length, 9);
-  assert.equal(expireFlags.slice(0, 8).every((value) => value === false), true);
-  assert.equal(expireFlags[8], true);
-  assert.equal(status.phase, 'queue-ready');
-  assert.equal(status.recovery.state, 'retry_queued');
-  assert.equal(status.recovery.retryQueued, 1);
+  assert.equal(expireFlags.every((value) => value === false), true);
+  assert.equal(status.phase, 'recovering-output');
+  assert.equal(status.recovery.state, 'retry_wait');
+  assert.equal(status.recovery.retryQueued, 0);
 });
 
 test('an immediate transient start failure still returns a durable recovering intent', async (t) => {

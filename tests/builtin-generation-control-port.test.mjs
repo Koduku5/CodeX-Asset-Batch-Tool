@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+  applyGenerationPauseSummary,
   applyGenerationCancellationSummary,
   beginGenerationCancellation,
   bindGenerationControl,
@@ -9,6 +10,7 @@ import {
   runBoundGenerationControl,
   validateGenerationRecoverySummary
 } from '../src/server/builtin-generation/generation-control-port.mjs';
+import { createQuarantinedResult } from '../src/server/builtin-generation/quarantined-result-contract.mjs';
 import { createPendingRebuildConfig } from '../src/server/builtin-generation/pending-rebuild-config-contract.mjs';
 import { createBuiltinGenerationRun, validateBuiltinGenerationRun } from '../src/server/builtin-generation/supervisor-state.mjs';
 
@@ -21,16 +23,39 @@ const run = () => createBuiltinGenerationRun({
   presetConfirmedAt: STARTED_AT,
   now: STARTED_AT
 });
-const summary = (state, overrides = {}) => ({
-  state,
-  detected: 1,
-  recovered: state === 'recovered' ? 1 : 0,
-  retryQueued: 0,
-  blocked: state.includes('integrity_blocked') ? 1 : 0,
-  nextRetryAt: state === 'retry_wait' ? '2026-08-29T01:00:30.000Z' : null,
+const quarantine = (state) => createQuarantinedResult({
+  claimId: `claim-${'c'.repeat(32)}`,
+  executionId: EXECUTION_ID,
+  lane: 'generation',
+  assetKey: 'asset-control-test',
+  reasonCode: state === 'project_integrity_blocked'
+    ? 'FORMAL_OUTPUT_HASH_CONFLICT'
+    : 'PNG_SHA256_MISMATCH',
   message: state,
-  ...overrides
+  generatedImagePath: null,
+  pngSha256: null,
+  threadId: null,
+  turnId: null,
+  itemId: null,
+  createdAt: STARTED_AT,
+  availableActions: ['recheck_quarantined_result', 'discard_quarantined_result']
 });
+const summary = (state, overrides = {}) => {
+  const quarantinedResults = state.includes('integrity_blocked') ? [quarantine(state)] : [];
+  return {
+    state,
+    detected: 1,
+    recovered: state === 'recovered' ? 1 : 0,
+    retryQueued: 0,
+    blocked: quarantinedResults.length,
+    nextRetryAt: state === 'retry_wait' ? '2026-08-29T01:00:30.000Z' : null,
+    message: state,
+    quarantinedResults,
+    blockedCount: quarantinedResults.length,
+    projectIntegrityBlocked: state === 'project_integrity_blocked',
+    ...overrides
+  };
+};
 const pendingRebuild = () => createPendingRebuildConfig({
   version: 1,
   pendingRunId: `builtin-run-${'b'.repeat(32)}`,
@@ -54,7 +79,7 @@ const cancellingRun = ({ postCancelIntent = 'none' } = {}) => beginGenerationCan
   observedAt: STARTED_AT
 });
 
-test('RecoveryPort summary accepts only the frozen five-state exact contract', () => {
+test('generation control consumes the complete unified RecoveryPort verdict', () => {
   assert.equal(validateGenerationRecoverySummary(summary('recovered')).state, 'recovered');
   assert.throws(
     () => validateGenerationRecoverySummary({ ...summary('recovered'), executionIsolated: true }),
@@ -67,8 +92,22 @@ test('RecoveryPort summary accepts only the frozen five-state exact contract', (
   );
   assert.throws(
     () => validateGenerationRecoverySummary(summary('retry_wait', { nextRetryAt: null })),
-    /retry_wait/u
+    (error) => error?.code === 'GENERATION_CONTROL_RESULT_INVALID'
   );
+});
+
+test('pausing with a claim-local quarantine ends completed_with_blocked and cannot continue', () => {
+  const blocked = applyGenerationPauseSummary({
+    run: { ...run(), desiredState: 'paused', phase: 'pausing' },
+    summary: summary('integrity_blocked'),
+    executionId: EXECUTION_ID,
+    observedAt: DEADLINE_AT
+  });
+  assert.equal(blocked.phase, 'completed_with_blocked');
+  assert.equal(blocked.blockedCount, 1);
+  assert.equal(blocked.quarantinedResults.length, 1);
+  assert.equal(blocked.persistenceRecovery.state, 'blocked');
+  assert.equal(blocked.sessionTermination.state, 'isolated');
 });
 
 test('bound control preserves the authoritative old execution scope', async () => {
@@ -165,7 +204,7 @@ test('cancel never accepts a RecoveryPort result that requeues the old claim', a
       deadlineAt: DEADLINE_AT,
       observedAt: DEADLINE_AT
     }),
-    (error) => error?.code === 'GENERATION_CONTROL_REQUEUE_FORBIDDEN'
+    (error) => error?.code === 'GENERATION_CONTROL_RESULT_INVALID'
   );
 });
 

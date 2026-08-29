@@ -1,24 +1,11 @@
 import { updateBuiltinGenerationRun } from './supervisor-state.mjs';
+import {
+  normalizeRecoveryPortDecision,
+  RECOVERY_PORT_VERDICTS
+} from '../imagegen-recovery/contracts.mjs';
 
 export const GENERATION_CANCELLATION_TIMEOUT_MS = 60_000;
-export const GENERATION_RECOVERY_STATES = Object.freeze([
-  'recovered',
-  'retry_wait',
-  'integrity_blocked',
-  'project_integrity_blocked',
-  'no_trusted_image'
-]);
-
-const RECOVERY_STATES = new Set(GENERATION_RECOVERY_STATES);
-const SUMMARY_KEYS = Object.freeze([
-  'state',
-  'detected',
-  'recovered',
-  'retryQueued',
-  'blocked',
-  'nextRetryAt',
-  'message'
-]);
+export const GENERATION_RECOVERY_STATES = RECOVERY_PORT_VERDICTS;
 const SCOPE_KEYS = Object.freeze([
   'projectRootIdentity',
   'projectId',
@@ -35,7 +22,6 @@ const exactKeys = (value, keys) => isRecord(value)
 const isCanonicalTime = (value) => typeof value === 'string'
   && Number.isFinite(Date.parse(value))
   && new Date(value).toISOString() === value;
-const nullableCanonicalTime = (value) => value === null || isCanonicalTime(value);
 const safeText = (value, maximumLength = 500) => typeof value === 'string'
   && value.length <= maximumLength
   && !CONTROL_CHARACTERS.test(value);
@@ -54,43 +40,16 @@ const fail = (code, message, options) => {
   throw new GenerationControlPortError(code, message, options);
 };
 
-const count = (value, label) => {
-  if (!Number.isSafeInteger(value) || value < 0 || value > 1_000_000) {
-    fail('GENERATION_CONTROL_RESULT_INVALID', `${label} 必须是安全的非负整数`);
-  }
-  return value;
-};
-
 export const validateGenerationRecoverySummary = (value) => {
-  if (!exactKeys(value, SUMMARY_KEYS) || !RECOVERY_STATES.has(value.state)) {
+  try {
+    return normalizeRecoveryPortDecision(value);
+  } catch (cause) {
     fail(
       'GENERATION_CONTROL_RESULT_INVALID',
-      'generation control 只能消费 RecoveryPort 的结构化五态摘要'
+      'generation control 只能消费完整、统一的 RecoveryPort verdict',
+      { cause }
     );
   }
-  if (!nullableCanonicalTime(value.nextRetryAt)
-    || !safeText(value.message)) {
-    fail('GENERATION_CONTROL_RESULT_INVALID', 'generation control 恢复摘要字段无效');
-  }
-  if ((value.state === 'retry_wait') !== (value.nextRetryAt !== null)) {
-    fail(
-      'GENERATION_CONTROL_RESULT_INVALID',
-      'retry_wait 必须且只能携带下一次受保护恢复时间'
-    );
-  }
-  if ([value.detected, value.recovered, value.retryQueued, value.blocked].every(Number.isSafeInteger)
-    && value.recovered + value.retryQueued + value.blocked > value.detected) {
-    fail('GENERATION_CONTROL_RESULT_INVALID', 'generation control 恢复摘要计数不一致');
-  }
-  return Object.freeze({
-    state: value.state,
-    detected: count(value.detected, 'detected'),
-    recovered: count(value.recovered, 'recovered'),
-    retryQueued: count(value.retryQueued, 'retryQueued'),
-    blocked: count(value.blocked, 'blocked'),
-    nextRetryAt: value.nextRetryAt,
-    message: value.message
-  });
 };
 
 const validateControlScope = (scope, { projectId, expectedExecutionId }) => {
@@ -199,7 +158,8 @@ export const runBoundGenerationControl = async ({
 
 const recoveryState = (summary) => {
   if (summary.state === 'retry_wait') return 'retry_wait';
-  if (summary.state === 'project_integrity_blocked') return 'blocked';
+  if (summary.state === 'integrity_blocked'
+    || summary.state === 'project_integrity_blocked') return 'blocked';
   return 'recovered';
 };
 
@@ -212,9 +172,10 @@ const recoverySnapshot = (run, summary, startedAt) => ({
   blocked: summary.blocked,
   startedAt: run.persistenceRecovery.startedAt ?? startedAt,
   nextRetryAt: summary.nextRetryAt,
-  message: summary.message
+  message: summary.message.slice(0, 500)
 });
-const unsettledCount = (summary) => summary.state === 'retry_wait'
+const unsettledCount = (summary) => (summary.state === 'retry_wait'
+  || summary.state === 'project_integrity_blocked')
   ? summary.detected - summary.recovered - summary.retryQueued - summary.blocked : 0;
 
 export const applyGenerationPauseSummary = ({
@@ -231,6 +192,8 @@ export const applyGenerationPauseSummary = ({
     return updateBuiltinGenerationRun(run, {
       phase: 'attention-required',
       projectIntegrityBlocked: true,
+      quarantinedResults: summary.quarantinedResults,
+      blockedCount: summary.blockedCount,
       nextRetryAt: null,
       lastError: summary.message,
       persistenceRecovery: recoverySnapshot(run, summary, observedAt),
@@ -238,14 +201,35 @@ export const applyGenerationPauseSummary = ({
         ...run.sessionTermination,
         state: 'blocked',
         executionId,
-        activeClaims: summary.blocked,
-        message: summary.message
+        activeClaims: unsettledCount(summary),
+        message: summary.message.slice(0, 500)
+      }
+    }, observedAt);
+  }
+  if (summary.state === 'integrity_blocked') {
+    return updateBuiltinGenerationRun(run, {
+      phase: 'completed_with_blocked',
+      projectIntegrityBlocked: false,
+      quarantinedResults: summary.quarantinedResults,
+      blockedCount: summary.blockedCount,
+      nextRetryAt: null,
+      lastError: summary.message,
+      persistenceRecovery: recoverySnapshot(run, summary, observedAt),
+      sessionTermination: {
+        ...run.sessionTermination,
+        state: 'isolated',
+        executionId,
+        activeClaims: 0,
+        message: summary.message.slice(0, 500)
       }
     }, observedAt);
   }
   const waiting = summary.state === 'retry_wait';
   return updateBuiltinGenerationRun(run, {
     phase: waiting ? 'pausing' : 'paused',
+    quarantinedResults: summary.quarantinedResults,
+    blockedCount: summary.blockedCount,
+    projectIntegrityBlocked: summary.projectIntegrityBlocked,
     nextRetryAt: summary.nextRetryAt,
     lastError: '',
     persistenceRecovery: recoverySnapshot(run, summary, observedAt),
@@ -253,7 +237,7 @@ export const applyGenerationPauseSummary = ({
       ...run.sessionTermination,
       executionId,
       activeClaims: unsettledCount(summary),
-      message: summary.message
+      message: summary.message.slice(0, 500)
     }
   }, observedAt);
 };
@@ -274,6 +258,9 @@ export const applyGenerationCancellationSummary = ({
   const active = unsettledCount(summary);
   const common = {
     nextRetryAt: summary.nextRetryAt,
+    quarantinedResults: summary.quarantinedResults,
+    blockedCount: summary.blockedCount,
+    projectIntegrityBlocked: summary.projectIntegrityBlocked,
     persistenceRecovery: recoverySnapshot(
       run,
       summary,
@@ -287,7 +274,7 @@ export const applyGenerationCancellationSummary = ({
       recovered: summary.recovered,
       retryQueued: summary.retryQueued,
       blocked: summary.blocked,
-      message: summary.message
+      message: summary.message.slice(0, 500)
     }
   };
   if (summary.state === 'project_integrity_blocked') {
@@ -302,8 +289,8 @@ export const applyGenerationCancellationSummary = ({
         ...run.sessionTermination,
         state: 'blocked',
         executionId,
-        activeClaims: summary.blocked,
-        message: summary.message
+        activeClaims: active,
+        message: summary.message.slice(0, 500)
       }
     }, observedAt);
   }
@@ -317,7 +304,7 @@ export const applyGenerationCancellationSummary = ({
         state: 'draining',
         executionId,
         activeClaims: active,
-        message: summary.message
+        message: summary.message.slice(0, 500)
       }
     }, observedAt);
   }
@@ -333,7 +320,7 @@ export const applyGenerationCancellationSummary = ({
       executionId,
       acknowledgedAt: acknowledged ? observedAt : null,
       activeClaims: 0,
-      message: summary.message
+      message: summary.message.slice(0, 500)
     }
   }, observedAt);
 };

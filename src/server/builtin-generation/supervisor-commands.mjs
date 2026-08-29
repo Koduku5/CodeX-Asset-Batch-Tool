@@ -51,6 +51,13 @@ export function createBuiltinGenerationSupervisorCommands({
     if (run?.projectIntegrityBlocked) {
       fail('PROJECT_INTEGRITY_BLOCKED', '项目正式状态冲突尚未解决，禁止放弃冲突结果');
     }
+    if (Number(run?.blockedCount ?? 0) > 0
+      || Array.isArray(run?.quarantinedResults) && run.quarantinedResults.length > 0) {
+      fail(
+        'QUARANTINE_ACTION_REQUIRED',
+        '隔离结果只能通过重新检查证据或经二次确认的放弃操作处理，不得使用旧恢复入口重新入队'
+      );
+    }
     const cancellationBlocked = run?.desiredState === 'cancelled'
       && run?.cancellation.state === 'blocked';
     if (cancellationBlocked) {
@@ -120,11 +127,10 @@ export function createBuiltinGenerationSupervisorCommands({
       });
     }
     if (run.desiredState === 'cancelled' || CANCELLING_PHASES.has(run.phase)) {
-      const [handoff, preset] = await Promise.all([
-        imagegenHandoffService.getStatus({ projectId }),
-        builtinBatchService.readPreset({ projectId })
-      ]);
-      return publicStatus(projectId, run, handoff, preset);
+      fail(
+        'RUN_ALREADY_CANCELLING',
+        '旧任务已在安全收尾，不能重复提交取消；已登记的自动重建可使用单独操作取消。'
+      );
     }
     if (TERMINAL_PHASES.has(run.phase)) {
       fail('RUN_NOT_CANCELLABLE', '当前任务已经结束，不能再次取消');

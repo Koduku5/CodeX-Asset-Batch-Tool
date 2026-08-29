@@ -100,6 +100,11 @@ const CANCELLING_OPERATIONS = new Set([
   ...ALWAYS_READABLE,
   GENERATION_CONTROL_OPERATIONS.CONTINUE_EXISTING_GALLERY_BATCH
 ]);
+const UNRESOLVED_BLOCKED_OPERATIONS = new Set([
+  ...ALWAYS_READABLE,
+  ...GALLERY_OPERATIONS,
+  GENERATION_CONTROL_OPERATIONS.START_ORDINARY_BATCH
+]);
 
 const allowed = () => Object.freeze({ allowed: true, code: null, message: '' });
 const denied = (code, message) => Object.freeze({ allowed: false, code, message });
@@ -107,6 +112,11 @@ const denied = (code, message) => Object.freeze({ allowed: false, code, message 
 const controlState = (run) => {
   if (run?.projectIntegrityBlocked === true) return 'project_integrity_blocked';
   if (!run) return 'idle';
+  if (TERMINAL_PHASES.has(run.phase)
+    && (Number(run.blockedCount ?? 0) > 0
+      || Array.isArray(run.quarantinedResults) && run.quarantinedResults.length > 0)) {
+    return 'completed_with_blocked';
+  }
   if (TERMINAL_PHASES.has(run.phase)) return 'terminal';
   if (run.phase === 'cancelling_rebuild') return 'cancelling_rebuild';
   if (run.phase === 'cancelling') return 'cancelling';
@@ -132,6 +142,17 @@ const deniedForOperation = (state, operation) => {
     return denied(
       'PROJECT_INTEGRITY_BLOCKED',
       '检测到项目正式状态冲突；当前操作已安全阻止。'
+    );
+  }
+  if (state === 'completed_with_blocked'
+    && [
+      GENERATION_CONTROL_OPERATIONS.REGISTER_EXTERNAL_ASSET_TABLE,
+      GENERATION_CONTROL_OPERATIONS.REPLACE_EXTERNAL_ASSET_TABLE,
+      GENERATION_CONTROL_OPERATIONS.DELETE_PROJECT
+    ].includes(operation)) {
+    return denied(
+      'UNRESOLVED_QUARANTINE_RESULTS',
+      '安全阻断结果尚未处理；解决或明确放弃前禁止替换资产表或删除项目。'
     );
   }
   if (['cancelling', 'cancelling_rebuild'].includes(state)
@@ -181,6 +202,7 @@ export const evaluateGenerationOperation = ({ run = null, operation } = {}) => {
     : state === 'pausing' ? PAUSING_OPERATIONS
       : state === 'paused' ? PAUSED_OPERATIONS
         : ['cancelling', 'cancelling_rebuild'].includes(state) ? CANCELLING_OPERATIONS
+          : state === 'completed_with_blocked' ? UNRESOLVED_BLOCKED_OPERATIONS
           : IDLE_OPERATIONS;
   if (matrix.has(operation)) return allowed();
   if (state === 'cancelling_rebuild'
