@@ -19,6 +19,7 @@ import {
 import { IMAGEGEN_MANAGED_POOL_GENERATION } from '../imagegen-orchestrator-ticket.mjs';
 import {
   makeEmptySupervisorStore,
+  REVISION_SUPERVISOR_STORE_VERSION,
   summarizeRevisionBatches,
   validateSupervisorStore
 } from './revision-supervisor-state.mjs';
@@ -134,7 +135,7 @@ export const createRevisionSupervisorSnapshotRunner = ({
         const transientOwner = rawLock?.leaseMode === 'transient'
           ? await classifyLockOwner(rawLock) : null;
         const pipelineLock = ['dead', 'identity_mismatch'].includes(transientOwner) ? null : rawLock;
-        const storeNeedsUpgrade = rawStore?.version !== 2;
+        const storeNeedsUpgrade = rawStore?.version !== REVISION_SUPERVISOR_STORE_VERSION;
         const store = validateSupervisorStore(rawStore);
         const before = canonicalSha256(store);
         const summaries = summarizeRevisionBatches(queue, progress);

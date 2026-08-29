@@ -14,7 +14,8 @@ import {
 const ACTIVE_REVISION_STATUS_SET = new Set(ACTIVE_REVISION_STATUSES);
 
 const SHA256_PATTERN = /^[a-f0-9]{64}$/u;
-const SUPERVISOR_VERSION = 2;
+export const REVISION_SUPERVISOR_STORE_VERSION = 3;
+const SUPERVISOR_VERSION = REVISION_SUPERVISOR_STORE_VERSION;
 const SUPERVISOR_KIND = 'gallery-revision-supervisor';
 const SUPERVISOR_STATUSES = new Set([
   'queued',
@@ -69,6 +70,14 @@ const RECOVERY_STATES = new Set([
   'environment_blocked', 'integrity_blocked', 'project_integrity_blocked',
   'no_trusted_image'
 ]);
+const TERMINAL_RECOVERY_OUTCOMES = new Set([
+  'recovered',
+  'integrity_blocked',
+  'project_integrity_blocked',
+  'no_trusted_image'
+]);
+const IMAGE_ID_PATTERN = /^img-[a-f0-9]{64}$/u;
+const MAX_RECOVERY_OUTCOMES = 10_000;
 const emptyRecovery = () => ({
   state: 'idle',
   detected: 0,
@@ -78,7 +87,10 @@ const emptyRecovery = () => ({
   attempt: 0,
   startedAt: null,
   nextRetryAt: null,
-  message: ''
+  message: '',
+  legacyRecovered: 0,
+  legacyBlocked: 0,
+  outcomes: {}
 });
 
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -95,17 +107,60 @@ export const makeEmptySupervisorStore = () => ({
   batches: {}
 });
 
-const validRecovery = (value) => isObject(value)
-  && exactKeys(value, Object.keys(emptyRecovery()))
-  && RECOVERY_STATES.has(value.state)
-  && ['detected', 'recovered', 'retryQueued', 'blocked', 'attempt'].every((key) => (
-    Number.isSafeInteger(value[key]) && value[key] >= 0
-  ))
-  && nullableIsoDateTime(value.startedAt)
-  && nullableIsoDateTime(value.nextRetryAt)
-  && typeof value.message === 'string'
-  && value.message.length <= 500
-  && !value.message.includes('\0');
+const validRecoveryOutcomes = (value) => isObject(value)
+  && Object.keys(value).length <= MAX_RECOVERY_OUTCOMES
+  && Object.entries(value).every(([claimKey, outcome]) => (
+    SHA256_PATTERN.test(claimKey)
+    && isObject(outcome)
+    && exactKeys(outcome, ['claimId', 'fingerprint', 'outcome', 'imageId', 'message'])
+    && typeof outcome.claimId === 'string'
+    && outcome.claimId.length > 0
+    && outcome.claimId.length <= 512
+    && outcome.claimId.trim() === outcome.claimId
+    && !/[\u0000-\u001f\u007f-\u009f]/u.test(outcome.claimId)
+    && canonicalSha256({ claimId: outcome.claimId }) === claimKey
+    && SHA256_PATTERN.test(outcome.fingerprint)
+    && TERMINAL_RECOVERY_OUTCOMES.has(outcome.outcome)
+    && IMAGE_ID_PATTERN.test(outcome.imageId)
+    && typeof outcome.message === 'string'
+    && outcome.message.length <= 500
+    && !outcome.message.includes('\0')
+  ));
+const ledgerSeverityMatchesState = (outcomes, state) => {
+  const acceptedStates = Object.values(outcomes).map((entry) => entry.outcome);
+  if (acceptedStates.includes('project_integrity_blocked')) {
+    return state === 'project_integrity_blocked';
+  }
+  if (acceptedStates.includes('integrity_blocked')) {
+    return ['integrity_blocked', 'project_integrity_blocked'].includes(state);
+  }
+  if (acceptedStates.includes('no_trusted_image')) {
+    return ['no_trusted_image', 'integrity_blocked', 'project_integrity_blocked'].includes(state);
+  }
+  return true;
+};
+const validRecovery = (value) => {
+  if (!isObject(value)
+    || !exactKeys(value, Object.keys(emptyRecovery()))
+    || !RECOVERY_STATES.has(value.state)
+    || ![
+      'detected', 'recovered', 'retryQueued', 'blocked', 'attempt',
+      'legacyRecovered', 'legacyBlocked'
+    ].every((key) => Number.isSafeInteger(value[key]) && value[key] >= 0)
+    || !nullableIsoDateTime(value.startedAt)
+    || !nullableIsoDateTime(value.nextRetryAt)
+    || typeof value.message !== 'string'
+    || value.message.length > 500
+    || value.message.includes('\0')
+    || !validRecoveryOutcomes(value.outcomes)) return false;
+  const accepted = Object.values(value.outcomes);
+  const ledgerRecovered = accepted.filter((entry) => entry.outcome === 'recovered').length;
+  const ledgerBlocked = accepted.length - ledgerRecovered;
+  return value.recovered === value.legacyRecovered + ledgerRecovered
+    && value.blocked === value.legacyBlocked + ledgerBlocked
+    && value.detected >= value.recovered + value.blocked
+    && ledgerSeverityMatchesState(value.outcomes, value.state);
+};
 const validDispatchReceipt = (value) => value === null || (
   isObject(value)
   && exactKeys(value, [
@@ -119,7 +174,8 @@ const validDispatchReceipt = (value) => value === null || (
     .includes(value.dispatchMode)
   && isIsoDateTime(value.recordedAt)
 );
-const validateRecord = (rawValue, batchId, { legacy = false } = {}) => {
+const validateRecord = (rawValue, batchId, { version = SUPERVISOR_VERSION } = {}) => {
+  const legacy = version === 1;
   const value = legacy ? {
     ...rawValue,
     dispatchAttemptId: null,
@@ -127,6 +183,14 @@ const validateRecord = (rawValue, batchId, { legacy = false } = {}) => {
     controllerAcceptedAt: null,
     controllerHeartbeatAt: null,
     recovery: emptyRecovery()
+  } : version === 2 ? {
+    ...rawValue,
+    recovery: {
+      ...rawValue.recovery,
+      legacyRecovered: rawValue.recovery?.recovered ?? 0,
+      legacyBlocked: rawValue.recovery?.blocked ?? 0,
+      outcomes: {}
+    }
   } : rawValue;
   if (!exactKeys(rawValue, legacy ? LEGACY_RECORD_KEYS : RECORD_KEYS)
     || value.batchId !== batchId
@@ -161,7 +225,7 @@ const validateRecord = (rawValue, batchId, { legacy = false } = {}) => {
 
 export const validateSupervisorStore = (value) => {
   if (!exactKeys(value, ['version', 'kind', 'updatedAt', 'batches'])
-    || ![1, SUPERVISOR_VERSION].includes(value.version)
+    || ![1, 2, SUPERVISOR_VERSION].includes(value.version)
     || value.kind !== SUPERVISOR_KIND
     || !isIsoDateTime(value.updatedAt)
     || !isObject(value.batches)) {
@@ -173,7 +237,7 @@ export const validateSupervisorStore = (value) => {
     batches: Object.fromEntries(
       Object.entries(value.batches).map(([batchId, record]) => [
         batchId,
-        validateRecord(record, batchId, { legacy: value.version === 1 })
+        validateRecord(record, batchId, { version: value.version })
       ])
     )
   };
@@ -320,34 +384,42 @@ export const deriveGalleryRuntimeStatus = ({ group, record }) => {
   return 'queued';
 };
 
-const publicStatus = (projectId, group, record, { canDispatch = false, canRedispatch = false } = {}) => ({
-  version: 2,
-  projectId,
-  batchId: group.batchId,
-  kind: group.kind,
-  lane: galleryLaneForOperation(group.kind),
-  status: record.status,
-  runtimeStatus: deriveGalleryRuntimeStatus({ group, record }),
-  reason: record.reason,
-  message: record.message,
-  createdAt: record.createdAt,
-  updatedAt: record.updatedAt,
-  nextRetryAt: record.nextRetryAt,
-  dispatchAttempts: record.dispatchAttempts,
-  dispatchAttemptId: record.dispatchAttemptId,
-  dispatchState: dispatchState(group, record),
-  recovery: { ...record.recovery },
-  projectIntegrityBlocked: record.recovery.state === 'project_integrity_blocked',
-  canDispatch,
-  canRedispatch,
-  canRetryPreparation: group.preparationFailed > 0,
-  preparationFailed: group.preparationFailed,
-  pending: group.counts.pending + group.counts.retryableFailed,
-  active: group.counts.active,
-  completed: group.counts.completed,
-  failed: group.counts.failed,
-  total: group.items.length
-});
+const publicStatus = (projectId, group, record, { canDispatch = false, canRedispatch = false } = {}) => {
+  const {
+    outcomes: _internalOutcomes,
+    legacyRecovered: _internalLegacyRecovered,
+    legacyBlocked: _internalLegacyBlocked,
+    ...publicRecovery
+  } = record.recovery;
+  return {
+    version: 2,
+    projectId,
+    batchId: group.batchId,
+    kind: group.kind,
+    lane: galleryLaneForOperation(group.kind),
+    status: record.status,
+    runtimeStatus: deriveGalleryRuntimeStatus({ group, record }),
+    reason: record.reason,
+    message: record.message,
+    createdAt: record.createdAt,
+    updatedAt: record.updatedAt,
+    nextRetryAt: record.nextRetryAt,
+    dispatchAttempts: record.dispatchAttempts,
+    dispatchAttemptId: record.dispatchAttemptId,
+    dispatchState: dispatchState(group, record),
+    recovery: publicRecovery,
+    projectIntegrityBlocked: record.recovery.state === 'project_integrity_blocked',
+    canDispatch,
+    canRedispatch,
+    canRetryPreparation: group.preparationFailed > 0,
+    preparationFailed: group.preparationFailed,
+    pending: group.counts.pending + group.counts.retryableFailed,
+    active: group.counts.active,
+    completed: group.counts.completed,
+    failed: group.counts.failed,
+    total: group.items.length
+  };
+};
 
 const safeErrorText = (value) => String(value ?? '')
   .replace(/[\u0000-\u001f\u007f]/gu, ' ')

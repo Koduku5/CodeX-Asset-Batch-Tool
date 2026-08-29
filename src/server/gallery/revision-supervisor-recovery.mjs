@@ -1,4 +1,5 @@
 import { normalizeClaimFenceV1 } from '../../../engine/scripts/lib/imagegen-claim-contract.mjs';
+import { canonicalSha256 } from '../../../engine/scripts/lib/pipeline_runtime.mjs';
 import {
   GALLERY_LANES,
   GALLERY_RECOVERY_OUTCOMES
@@ -9,6 +10,12 @@ const IMAGE_ID = /^img-[a-f0-9]{64}$/u;
 const SHA256 = /^[a-f0-9]{64}$/u;
 const RECOVERY_OUTCOME_SET = new Set(GALLERY_RECOVERY_OUTCOMES);
 const GALLERY_LANE_SET = new Set(GALLERY_LANES);
+const TERMINAL_OUTCOMES = new Set([
+  'recovered',
+  'integrity_blocked',
+  'project_integrity_blocked',
+  'no_trusted_image'
+]);
 
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const safeText = (value, label, maximum = 500) => {
@@ -158,7 +165,7 @@ export const createGalleryRecoveryPortAdapter = ({
       submission = await submitRecoveredOutput(outcome);
       if (!isObject(submission)
         || submission.imageId !== outcome.imageId
-        || typeof submission.committed !== 'boolean') {
+        || submission.committed !== true) {
         throw new TypeError('Gallery recovered-output submitter returned an invalid receipt');
       }
     }
@@ -172,6 +179,39 @@ export const createGalleryRecoveryPortAdapter = ({
 const recoveryStateForOutcome = (outcome) => outcome === 'no_trusted_image'
   ? 'no_trusted_image'
   : outcome;
+const terminalOutcomeFingerprint = (outcome) => canonicalSha256({
+  projectRootIdentity: outcome.projectRootIdentity,
+  claimFence: outcome.claimFence,
+  batchId: outcome.batchId,
+  imageId: outcome.imageId,
+  outcome: outcome.outcome,
+  recoveredOutput: outcome.recoveredOutput
+});
+const terminalOutcomeKey = (claimId) => canonicalSha256({ claimId });
+const recoveryStateFromLedger = (outcomes, fallback, priorState) => {
+  const states = [priorState, ...Object.values(outcomes).map((entry) => entry.outcome)];
+  if (states.includes('project_integrity_blocked')) return 'project_integrity_blocked';
+  if (states.includes('integrity_blocked')) return 'integrity_blocked';
+  if (states.includes('no_trusted_image')) return 'no_trusted_image';
+  if (fallback === 'retry_wait') return 'retry_wait';
+  return states.includes('recovered') ? 'recovered' : fallback;
+};
+const recoveryMessageFromLedger = ({
+  outcomes,
+  state,
+  priorState,
+  priorMessage,
+  fallbackMessage
+}) => {
+  const matching = Object.values(outcomes).find((entry) => entry.outcome === state);
+  if (matching) return matching.message;
+  if (state === priorState && [
+    'project_integrity_blocked',
+    'integrity_blocked',
+    'no_trusted_image'
+  ].includes(state)) return priorMessage;
+  return fallbackMessage;
+};
 
 export const createRevisionSupervisorRecovery = ({
   runSnapshot,
@@ -196,21 +236,51 @@ export const createRevisionSupervisorRecovery = ({
     return runSnapshot(outcome.projectId, ({ store }) => {
       const record = store.batches[outcome.batchId];
       if (!record) return;
-      const recovered = outcome.outcome === 'recovered'
-        ? record.recovery.recovered + 1
-        : record.recovery.recovered;
-      const blocked = ['integrity_blocked', 'project_integrity_blocked', 'no_trusted_image']
-        .includes(outcome.outcome)
-        ? record.recovery.blocked + 1
-        : record.recovery.blocked;
+      const outcomes = record.recovery.outcomes ?? {};
+      if (TERMINAL_OUTCOMES.has(outcome.outcome)) {
+        const outcomeKey = terminalOutcomeKey(outcome.claimId);
+        const fingerprint = terminalOutcomeFingerprint(outcome);
+        const existing = outcomes[outcomeKey];
+        if (existing) {
+          if (existing.claimId !== outcome.claimId
+            || existing.fingerprint !== fingerprint
+            || existing.outcome !== outcome.outcome
+            || existing.imageId !== outcome.imageId) {
+            throw new Error('Gallery recovery replay conflicts with a persisted claim outcome');
+          }
+          return;
+        }
+        outcomes[outcomeKey] = {
+          claimId: outcome.claimId,
+          fingerprint,
+          outcome: outcome.outcome,
+          imageId: outcome.imageId,
+          message: outcome.message
+        };
+      }
+      const accepted = Object.values(outcomes);
+      const recovered = (record.recovery.legacyRecovered ?? 0)
+        + accepted.filter((entry) => entry.outcome === 'recovered').length;
+      const blocked = (record.recovery.legacyBlocked ?? 0)
+        + accepted.filter((entry) => entry.outcome !== 'recovered').length;
+      const fallbackState = recoveryStateForOutcome(outcome.outcome);
+      const state = recoveryStateFromLedger(outcomes, fallbackState, record.recovery.state);
+      const message = recoveryMessageFromLedger({
+        outcomes,
+        state,
+        priorState: record.recovery.state,
+        priorMessage: record.recovery.message,
+        fallbackMessage: outcome.message
+      });
       record.recovery = {
         ...record.recovery,
-        state: recoveryStateForOutcome(outcome.outcome),
+        state,
         detected: Math.max(record.recovery.detected, recovered + blocked),
         recovered,
         blocked,
-        nextRetryAt: outcome.nextRetryAt,
-        message: outcome.message
+        nextRetryAt: state === 'retry_wait' ? outcome.nextRetryAt : null,
+        message,
+        outcomes
       };
     });
   };

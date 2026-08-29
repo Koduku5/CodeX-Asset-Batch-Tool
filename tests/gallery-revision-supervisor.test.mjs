@@ -541,6 +541,9 @@ test('production sidecar leaves worker recovery to the shared RecoveryPort witho
   const status = await supervisor.getBatch({ projectId: PROJECT_ID, batchId: BATCH_A });
   assert.equal(status.reason, 'worker_recovery_required');
   assert.equal(status.recovery.state, 'idle');
+  assert.equal(Object.hasOwn(status.recovery, 'outcomes'), false);
+  assert.equal(Object.hasOwn(status.recovery, 'legacyRecovered'), false);
+  assert.equal(Object.hasOwn(status.recovery, 'legacyBlocked'), false);
   await Promise.resolve();
   await Promise.resolve();
   assert.equal(state.queueReadTotal, queueReadsBeforeStatus + 1);
