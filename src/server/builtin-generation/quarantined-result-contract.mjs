@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { isAbsolute } from 'node:path';
 
 import {
@@ -184,6 +185,10 @@ export const createQuarantinedResult = (input) => validateQuarantinedResult({
   createdAt: input?.createdAt,
   availableActions: input?.availableActions ?? QUARANTINED_RESULT_ACTIONS
 });
+
+export const quarantinedResultSha256 = (value) => createHash('sha256')
+  .update(JSON.stringify(validateQuarantinedResult(value)))
+  .digest('hex');
 
 export const validateQuarantinedResults = (value, { maximum = 50_000 } = {}) => {
   if (!Number.isSafeInteger(maximum) || maximum < 0 || maximum > 50_000) {

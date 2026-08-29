@@ -19,6 +19,7 @@ test('recovery error categories are exact and classifications are strict frozen 
     'turn_start_uncertain',
     'provider_terminal',
     'provider_rate_limited',
+    'authority_not_ready',
     'local_environment_or_persistence',
     'integrity_conflict',
     'user_intervention',
@@ -139,6 +140,8 @@ test('every non-provider recovery category has a deterministic code mapping', ()
     ['PRE_TURN_FAILURE', 'deterministic_pre_dispatch'],
     ['IMAGEGEN_INVOCATION_TURN_UNCERTAIN', 'turn_start_uncertain'],
     ['TURN_ID_PERSIST_FAILED', 'turn_start_uncertain'],
+    ['IMAGEGEN_RUNTIME_CHANGED_BEFORE_PUBLICATION', 'authority_not_ready'],
+    ['PROJECT_INTEGRITY_GATE_BUSY', 'authority_not_ready'],
     ['IMAGEGEN_RECEIPT_WRITE_FAILED', 'local_environment_or_persistence'],
     ['PNG_SHA256_MISMATCH', 'integrity_conflict'],
     ['SOURCE_FINGERPRINT_CHANGED', 'integrity_conflict'],
@@ -148,6 +151,20 @@ test('every non-provider recovery category has a deterministic code mapping', ()
   for (const [code, expected] of cases) {
     assert.equal(classifyRecoveryError(recoveryError(code)).category, expected, code);
   }
+});
+
+test('a confirmed monotonic runtime change is an integrity mismatch, while gate busy remains retryable', () => {
+  assert.equal(classifyRecoveryError(Object.assign(
+    new Error('managed runtime changed'),
+    {
+      code: 'IMAGEGEN_RUNTIME_CHANGED_BEFORE_PUBLICATION',
+      reasonCode: 'RUNTIME_GENERATION_MISMATCH'
+    }
+  )).category, 'integrity_conflict');
+  assert.equal(
+    classifyRecoveryError(recoveryError('PROJECT_INTEGRITY_GATE_BUSY')).category,
+    'authority_not_ready'
+  );
 });
 
 test('malformed, accessor, symbol, cyclic cause, and primitive errors fail closed as unknown', () => {

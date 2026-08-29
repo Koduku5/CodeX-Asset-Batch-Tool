@@ -3,15 +3,19 @@ import path from "node:path";
 import { cleanText } from "../pipeline_runtime.mjs";
 import { REVISION_BATCH_ID_PATTERN } from "./constants.mjs";
 import {
-  completePooledImageRevisionWorker,
-  failPooledImageRevisionWorker,
   getPooledImageRevisionWorkerStatus,
-  recoverPooledImageRevisionClaim,
-  startPooledImageRevisionWorker,
 } from "./pooled-worker.mjs";
 
 const EXECUTION_ID_PATTERN = /^execution-[a-f0-9]{32}$/u;
 const ERROR_CODE_PATTERN = /^[A-Z][A-Z0-9_]{0,63}$/u;
+
+const globalSchedulerRequired = () => {
+  const error = new Error("Gallery ImageGen 结算必须由账号级全局 scheduler 与 RecoveryPort 授权");
+  error.code = "GLOBAL_SCHEDULER_REQUIRED";
+  error.deterministicPreAdmission = true;
+  error.outcomeUnknown = false;
+  throw error;
+};
 
 const usage = () => {
   throw new Error(
@@ -95,41 +99,5 @@ export const runGalleryImagegenWorker = async (args) => {
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
     return;
   }
-  if (options.command === "start") {
-    const result = await startPooledImageRevisionWorker(options);
-    process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
-    return;
-  }
-  let current = null;
-  let outcome = null;
-  const recovery = await recoverPooledImageRevisionClaim(options);
-  if (recovery.recovered) {
-    current = recovery.recovered;
-    outcome = "recovered";
-  } else if (["complete", "complete-and-next"].includes(options.command)) {
-    current = await completePooledImageRevisionWorker(options);
-    outcome = "completed";
-  } else if (recovery.state.generatedImagePath) {
-    try {
-      current = await completePooledImageRevisionWorker({
-        ...options,
-        generatedPath: path.resolve(recovery.state.generatedImagePath),
-      });
-      outcome = "recovered";
-    } catch (error) {
-      if (!/(?:提示词证据|ImageGen 返回图片|输出 PNG|定稿 prompt|claim 已变化|不属于当前)/u.test(
-        String(error?.message ?? ""),
-      )) throw error;
-    }
-  }
-  if (!outcome && ["fail", "fail-and-next"].includes(options.command)) {
-    current = await failPooledImageRevisionWorker(options);
-    outcome = "failed";
-  }
-  const legacy = ["complete-and-next", "fail-and-next"].includes(options.command);
-  const result = {
-    [outcome]: current,
-    ...(legacy ? { code: "GLOBAL_SCHEDULER_REQUIRED", next: null } : {}),
-  };
-  process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+  globalSchedulerRequired();
 };

@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, rm, unlink } from 'node:fs/promises';
 import { hostname } from 'node:os';
 import { dirname, isAbsolute, resolve } from 'node:path';
@@ -8,6 +8,7 @@ import {
   recoveryFenceV1Equals
 } from './imagegen-recovery/contracts.mjs';
 import { writeJsonFileAtomic } from './storage/atomic-json-file.mjs';
+import { quarantinedResultSha256 } from './builtin-generation/quarantined-result-contract.mjs';
 import {
   classifyTransientPipelineLockOwner,
   publishJsonExclusive,
@@ -21,6 +22,7 @@ const LOCK_RETRY_LIMIT = 500;
 const LOCK_RETRY_DELAY_MS = 10;
 const PROCESS_START_TIME = new Date(Date.now() - process.uptime() * 1000).toISOString();
 const wait = (milliseconds) => new Promise((settle) => setTimeout(settle, milliseconds));
+const localFailStopsByStore = new Map();
 
 const canonicalFile = (value) => {
   if (typeof value !== 'string' || !value || !isAbsolute(value) || value.includes('\0')) {
@@ -101,23 +103,23 @@ const nowIso = (now) => {
   return value.toISOString();
 };
 
-const quarantineFingerprint = (value) => createHash('sha256')
-  .update(JSON.stringify(value))
-  .digest('hex');
-
 export const createImagegenProductionProjectIntegrityGate = ({
   storeFile,
   closeProjectAdmission = async () => undefined,
   openProjectAdmission = async () => undefined,
   activateProjectAdmission = async () => undefined,
+  writeJsonFileAtomicImpl = writeJsonFileAtomic,
   now = () => new Date()
 } = {}) => {
   const target = canonicalFile(storeFile);
   if (typeof closeProjectAdmission !== 'function' || typeof openProjectAdmission !== 'function'
-    || typeof activateProjectAdmission !== 'function' || typeof now !== 'function') {
+    || typeof activateProjectAdmission !== 'function'
+    || typeof writeJsonFileAtomicImpl !== 'function' || typeof now !== 'function') {
     throw new TypeError('project integrity gate dependencies are invalid');
   }
   let serial = Promise.resolve();
+  const localFailStops = localFailStopsByStore.get(target) ?? new Set();
+  localFailStopsByStore.set(target, localFailStops);
   const pendingActivations = new Map();
   const lockFile = `${target}.mutation.lock`;
   const withStoreFileLock = async (operation) => {
@@ -202,13 +204,19 @@ export const createImagegenProductionProjectIntegrityGate = ({
   };
   const writeStore = async (store) => {
     await mkdir(dirname(target), { recursive: true });
-    await writeJsonFileAtomic(target, store);
+    await writeJsonFileAtomicImpl(target, store);
+  };
+
+  const readDurableProjectGate = async ({ projectId: inputProjectId } = {}) => {
+    const id = projectId(inputProjectId);
+    const store = await exclusively(readStore);
+    return Object.hasOwn(store.projects, id);
   };
 
   const readProjectGate = async ({ projectId: inputProjectId } = {}) => {
     const id = projectId(inputProjectId);
-    const store = await exclusively(readStore);
-    return Object.hasOwn(store.projects, id);
+    if (localFailStops.has(id)) return true;
+    return readDurableProjectGate({ projectId: id });
   };
 
   const inspectProjectGate = async ({ projectId: inputProjectId } = {}) => {
@@ -217,44 +225,74 @@ export const createImagegenProductionProjectIntegrityGate = ({
     return store.projects[id] ?? null;
   };
 
-  const blockProject = async ({ fullFence: rawFence, reasonCode, quarantinedResult } = {}) => {
+  const normalizeProjectBlock = ({ fullFence: rawFence, reasonCode, quarantinedResult } = {}) => {
     const fence = normalizeRecoveryFenceV1(rawFence);
     const id = projectId(fence.projectId);
     const fixedReason = safeText(reasonCode, 'project integrity gate reasonCode', 256);
-    const fingerprint = quarantineFingerprint(quarantinedResult);
-    return exclusively(async () => {
-      const store = await readStore();
-      const existing = store.projects[id] ?? null;
-      if (existing !== null) {
-        if (!recoveryFenceV1Equals(existing.fullFence, fence)
-          || existing.reasonCode !== fixedReason
-          || existing.quarantinedResultSha256 !== fingerprint) {
-          const error = new Error('project integrity gate conflicts with an existing blocker');
-          error.code = 'PROJECT_INTEGRITY_GATE_CONFLICT';
-          throw error;
-        }
-        await closeProjectAdmission({ projectId: id, fullFence: fence });
-        return false;
+    const fingerprint = quarantinedResultSha256(quarantinedResult);
+    return Object.freeze({ fence, id, fixedReason, fingerprint });
+  };
+
+  // The caller may already hold the project gate while an irreversible
+  // publication discovers a formal conflict. Keep this primitive lock-local
+  // so that the clear check and durable blocker have no release/reacquire gap.
+  const persistProjectBlockWhileLocked = async (normalized) => {
+    const { fence, id, fixedReason, fingerprint } = normalized;
+    const store = await readStore();
+    const existing = store.projects[id] ?? null;
+    if (existing !== null) {
+      if (!recoveryFenceV1Equals(existing.fullFence, fence)
+        || existing.reasonCode !== fixedReason
+        || existing.quarantinedResultSha256 !== fingerprint) {
+        const error = new Error('project integrity gate conflicts with an existing blocker');
+        error.code = 'PROJECT_INTEGRITY_GATE_CONFLICT';
+        throw error;
       }
-      await writeStore({
-        version: STORE_VERSION,
-        projects: {
-          ...store.projects,
-          [id]: {
-            fullFence: fence,
-            reasonCode: fixedReason,
-            quarantinedResultSha256: fingerprint,
-            blockedAt: nowIso(now)
-          }
+      return false;
+    }
+    await writeStore({
+      version: STORE_VERSION,
+      projects: {
+        ...store.projects,
+        [id]: {
+          fullFence: fence,
+          reasonCode: fixedReason,
+          quarantinedResultSha256: fingerprint,
+          blockedAt: nowIso(now)
         }
-      });
-      // Persistence is the commit point. Keep the cross-process gate lock
-      // through admission closure so a verified clear cannot overtake this
-      // side effect. A closure failure still leaves the durable blocker and
-      // an exact retry will attempt closure again.
-      await closeProjectAdmission({ projectId: id, fullFence: fence });
-      return true;
+      }
     });
+    return true;
+  };
+
+  const closeProjectAdmissionWhileLocked = async ({ id, fence }) => {
+    try {
+      await closeProjectAdmission({ projectId: id, fullFence: fence });
+    } catch (cause) {
+      const error = new Error(
+        'durable project integrity blocker could not close local scheduler admission',
+        { cause }
+      );
+      error.code = 'PROJECT_INTEGRITY_ADMISSION_CLOSE_FAILED';
+      error.projectIntegrityBlockPersisted = true;
+      throw error;
+    }
+  };
+
+  const blockProjectWhileLocked = async (normalized) => {
+    const changed = await persistProjectBlockWhileLocked(normalized);
+    // Persistence is the commit point. Keep the cross-process gate lock
+    // through admission closure so a verified clear cannot overtake this
+    // side effect. A closure failure still leaves the durable blocker and
+    // an exact retry will attempt closure again.
+    await closeProjectAdmissionWhileLocked(normalized);
+    return changed;
+  };
+
+  const blockProject = async (input = {}) => {
+    const normalized = normalizeProjectBlock(input);
+    localFailStops.add(normalized.id);
+    return exclusively(() => blockProjectWhileLocked(normalized));
   };
 
   const clearAfterVerifiedRecheck = async ({
@@ -265,7 +303,7 @@ export const createImagegenProductionProjectIntegrityGate = ({
     const id = projectId(inputProjectId);
     const fence = normalizeRecoveryFenceV1(rawFence);
     if (fence.projectId !== id) throw new TypeError('project gate clear crossed project scope');
-    const fingerprint = quarantineFingerprint(quarantinedResult);
+    const fingerprint = quarantinedResultSha256(quarantinedResult);
     const existing = await exclusively(async () => {
       const store = await readStore();
       const blocked = store.projects[id] ?? null;
@@ -296,6 +334,7 @@ export const createImagegenProductionProjectIntegrityGate = ({
         }
         await activateProjectAdmission({ projectId: id, fullFence: fence });
         pendingActivations.delete(id);
+        localFailStops.delete(id);
         return true;
       });
     }
@@ -322,31 +361,138 @@ export const createImagegenProductionProjectIntegrityGate = ({
       });
       await activateProjectAdmission({ projectId: id, fullFence: fence });
       pendingActivations.delete(id);
+      localFailStops.delete(id);
       return true;
     });
   };
 
-  const withProjectIntegrityClear = ({ projectId: inputProjectId } = {}, operation) => {
+  const withProjectIntegrityDecision = ({
+    projectId: inputProjectId,
+    decideBlock,
+    afterBlock = async () => undefined
+  } = {}, operation) => {
     const id = projectId(inputProjectId);
-    if (typeof operation !== 'function') {
-      throw new TypeError('project integrity clear operation must be a function');
+    if (typeof operation !== 'function' || typeof decideBlock !== 'function'
+      || typeof afterBlock !== 'function') {
+      throw new TypeError('project integrity decision dependencies are invalid');
+    }
+    if (localFailStops.has(id)) {
+      const error = new Error('project integrity gate blocks this commit');
+      error.code = 'PROJECT_INTEGRITY_GATE_ACTIVE';
+      return Promise.reject(error);
     }
     return exclusively(async () => {
       const store = await readStore();
-      if (Object.hasOwn(store.projects, id)) {
+      if (localFailStops.has(id) || Object.hasOwn(store.projects, id)) {
         const error = new Error('project integrity gate blocks this commit');
         error.code = 'PROJECT_INTEGRITY_GATE_ACTIVE';
         throw error;
       }
-      return operation();
+      try {
+        return await operation();
+      } catch (publicationError) {
+        const blocker = await decideBlock(publicationError);
+        if (blocker === null) throw publicationError;
+        const normalized = normalizeProjectBlock(blocker);
+        if (normalized.id !== id) {
+          throw new TypeError('project integrity gate decision crossed project scope');
+        }
+        localFailStops.add(id);
+        try {
+          await persistProjectBlockWhileLocked(normalized);
+        } catch (persistenceError) {
+          const error = new Error(
+            'project integrity blocker could not be durably persisted',
+            { cause: persistenceError }
+          );
+          error.code = 'PROJECT_INTEGRITY_GATE_PERSISTENCE_FAILED';
+          error.reasonCode = normalized.fixedReason;
+          error.publicationError = publicationError;
+          error.blocker = blocker;
+          throw error;
+        }
+        let admissionError = null;
+        try {
+          await closeProjectAdmissionWhileLocked(normalized);
+        } catch (error) {
+          admissionError = error;
+        }
+        let settlementError = null;
+        try {
+          await afterBlock({ publicationError, blocker });
+        } catch (error) {
+          settlementError = error;
+        }
+        if (publicationError && typeof publicationError === 'object') {
+          publicationError.projectIntegrityBlockPersisted = true;
+          publicationError.projectIntegrityBlocker = blocker;
+        }
+        if (settlementError !== null) {
+          settlementError.projectIntegrityBlockPersisted = true;
+          settlementError.projectIntegrityBlocker = blocker;
+          settlementError.publicationError = publicationError;
+          throw settlementError;
+        }
+        if (admissionError !== null) {
+          admissionError.projectIntegrityBlocker = blocker;
+          admissionError.publicationError = publicationError;
+          throw admissionError;
+        }
+        throw publicationError;
+      }
+    });
+  };
+
+  const withProjectIntegrityClear = (input = {}, operation) => (
+    withProjectIntegrityDecision({
+      ...input,
+      decideBlock: () => null
+    }, operation)
+  );
+
+  const withProjectIntegrityRecheck = ({
+    projectId: inputProjectId,
+    fullFence: rawFence,
+    quarantinedResult
+  } = {}, operation) => {
+    const normalized = normalizeProjectBlock({
+      fullFence: rawFence,
+      reasonCode: quarantinedResult?.reasonCode,
+      quarantinedResult
+    });
+    const id = projectId(inputProjectId);
+    if (normalized.id !== id || typeof operation !== 'function') {
+      throw new TypeError('project integrity recheck dependencies crossed project scope');
+    }
+    return exclusively(async () => {
+      const store = await readStore();
+      const blocked = store.projects[id] ?? null;
+      if (blocked === null
+        || !recoveryFenceV1Equals(blocked.fullFence, normalized.fence)
+        || blocked.reasonCode !== normalized.fixedReason
+        || blocked.quarantinedResultSha256 !== normalized.fingerprint) {
+        const error = new Error(
+          'project integrity recheck does not match the exact durable blocker'
+        );
+        error.code = 'PROJECT_INTEGRITY_GATE_RECHECK_MISMATCH';
+        throw error;
+      }
+      // Keep both the durable blocker and local fail-stop active for the whole
+      // special publication.  Only the normal verified-clear operation may
+      // reopen admission after this exact original image has committed.
+      localFailStops.add(id);
+      return operation(blocked);
     });
   };
 
   return Object.freeze({
     readProjectGate,
+    readDurableProjectGate,
     inspectProjectGate,
     blockProject,
     clearAfterVerifiedRecheck,
+    withProjectIntegrityDecision,
+    withProjectIntegrityRecheck,
     withProjectIntegrityClear,
     storeFile: target
   });

@@ -1191,6 +1191,61 @@ test('phase and fingerprint evidence reject base64, oversized values, non-plain 
   assert.deepEqual(await emptyFixture.store.list(), []);
 });
 
+test('atomic stable sequences accept only plain enumerable data entries without invoking accessors', async (context) => {
+  const fixture = await makeFixture(context);
+  await fixture.store.initializeClaim(initialization());
+  const writesBefore = fixture.writes.count;
+  let getterCalls = 0;
+  const accessorEntry = {};
+  for (const property of ['state', 'evidenceSummary']) {
+    Object.defineProperty(accessorEntry, property, {
+      get() {
+        getterCalls += 1;
+        return property === 'state' ? 'invocation_registered' : {};
+      },
+      enumerable: true
+    });
+  }
+  const nonEnumerableEntry = { state: 'invocation_registered' };
+  Object.defineProperty(nonEnumerableEntry, 'evidenceSummary', {
+    value: {},
+    enumerable: false
+  });
+  const symbolEntry = {
+    state: 'invocation_registered',
+    evidenceSummary: {},
+    [Symbol('hidden')]: true
+  };
+  class SequenceEntry {
+    constructor() {
+      this.state = 'invocation_registered';
+      this.evidenceSummary = {};
+    }
+  }
+
+  for (const entry of [
+    accessorEntry,
+    nonEnumerableEntry,
+    symbolEntry,
+    new SequenceEntry()
+  ]) {
+    assert.throws(
+      () => fixture.store.advanceStableSequence(baseFence(), [entry]),
+      /stable phase sequence entry 0 is invalid/u
+    );
+  }
+  assert.equal(getterCalls, 0);
+  assert.equal(fixture.writes.count, writesBefore);
+  assert.equal((await fixture.store.inspect(baseFence())).state.stableState, 'claimed');
+
+  const advanced = await fixture.store.advanceStableSequence(baseFence(), [{
+    state: 'invocation_registered',
+    evidenceSummary: { threadId: 'thread-a' }
+  }]);
+  assert.equal(advanced.state.stableState, 'invocation_registered');
+  assert.equal(fixture.writes.count, writesBefore + 1);
+});
+
 test('normalizer validates exact persisted schema and deep-freezes independently', async (context) => {
   const fixture = await makeFixture(context);
   await fixture.store.initializeClaim(initialization());

@@ -1,5 +1,6 @@
 import { mkdir } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, dirname, extname, isAbsolute, join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 
 import {
   createPooledImageGenerationCoordinatorCapability
@@ -31,6 +32,191 @@ const safeErrorCode = (value) => {
     .slice(0, 128);
   return normalized || 'ATTEMPT_FAILED';
 };
+
+const PNG_SHA256 = /^[0-9a-f]{64}$/u;
+
+const requirePngSha256 = (value, label = 'PNG SHA-256') => {
+  if (!PNG_SHA256.test(value)) {
+    throw new TypeError(`${label} must be a lowercase SHA-256 digest`);
+  }
+  return value;
+};
+
+const formalOutputHashConflict = (message) => {
+  const error = new Error(message);
+  error.code = 'FORMAL_OUTPUT_HASH_CONFLICT';
+  error.reasonCode = 'FORMAL_OUTPUT_HASH_CONFLICT';
+  error.protectedRecovery = true;
+  return error;
+};
+
+const settlementPngSha256 = (settlement) => (
+  settlement?.pngSha256
+  ?? settlement?.completed?.pngSha256
+  ?? settlement?.recovered?.pngSha256
+  ?? null
+);
+
+const assertSettlementPngSha256 = (settlement, expectedPngSha256) => {
+  const actual = settlementPngSha256(settlement);
+  if (actual !== expectedPngSha256) {
+    throw formalOutputHashConflict(
+      'pooled worker 未证明正式落库 PNG 与官方回执 SHA-256 完全一致'
+    );
+  }
+  return actual;
+};
+
+const settlementRecoveryJournalEvidence = (settlement, expectedPngSha256) => {
+  const evidence = settlement?.recoveryJournalEvidence
+    ?? settlement?.completed?.recoveryJournalEvidence
+    ?? settlement?.recovered?.recoveryJournalEvidence
+    ?? null;
+  if (!evidence || typeof evidence !== 'object' || Array.isArray(evidence)
+    || Object.keys(evidence).sort().join('\0') !== ['pngSha256', 'stagedPath'].join('\0')
+    || typeof evidence.stagedPath !== 'string' || !isAbsolute(evidence.stagedPath)
+    || requirePngSha256(evidence.pngSha256, 'publication staged PNG SHA-256')
+      !== expectedPngSha256) {
+    throw formalOutputHashConflict(
+      'pooled worker 未返回与正式落库 PNG 一致的原子恢复阶段证据'
+    );
+  }
+  return Object.freeze({
+    stagedPath: evidence.stagedPath,
+    pngSha256: evidence.pngSha256
+  });
+};
+
+const withLanePublicationEnvelope = ({
+  withProjectIntegrityClear,
+  expectedPngSha256,
+  publicationEvidence
+}) => {
+  if (withProjectIntegrityClear === null || withProjectIntegrityClear === undefined) {
+    return withProjectIntegrityClear;
+  }
+  if (typeof withProjectIntegrityClear !== 'function') {
+    throw new TypeError('withProjectIntegrityClear must be a function');
+  }
+  return (operation) => withProjectIntegrityClear(async (publicationAuthority) => {
+    const publication = await operation(publicationAuthority);
+    const pngSha256 = assertSettlementPngSha256(publication, expectedPngSha256);
+    return Object.freeze({
+      ...publication,
+      pngSha256,
+      recoveryJournalEvidence: settlementRecoveryJournalEvidence(
+        publication,
+        pngSha256
+      ),
+      publicationEvidence
+    });
+  });
+};
+
+const requireRecoveryStagedEvidence = (staged, receipt) => {
+  const expected = requirePngSha256(
+    receipt?.pngSha256,
+    'recovery receipt PNG SHA-256'
+  );
+  if (!staged || typeof staged !== 'object'
+    || typeof staged.stagedPath !== 'string' || !staged.stagedPath
+    || requirePngSha256(staged.pngSha256, 'recovery staged PNG SHA-256') !== expected) {
+    throw formalOutputHashConflict(
+      '恢复提交缺少与官方回执一致的封存 PNG 证据'
+    );
+  }
+  return staged;
+};
+
+const recoveryEvidenceConflict = (reasonCode, message) => {
+  const error = new Error(message);
+  error.code = 'IMAGEGEN_RECOVERY_INTEGRITY_CONFLICT';
+  error.reasonCode = reasonCode;
+  error.integrityConflict = true;
+  error.protectedRecovery = true;
+  return error;
+};
+
+const requireRecoveryVerifiedEvidence = ({ evidenceSummary, receipt, staged }) => {
+  const keys = [
+    'threadId',
+    'turnId',
+    'itemId',
+    'promptSha256',
+    'sourceImageFingerprint',
+    'referenceFingerprints',
+    'stagedPath',
+    'pngSha256'
+  ];
+  if (!evidenceSummary || typeof evidenceSummary !== 'object'
+    || Array.isArray(evidenceSummary)
+    || Object.getPrototypeOf(evidenceSummary) !== Object.prototype
+    || Reflect.ownKeys(evidenceSummary).some((key) => typeof key !== 'string')
+    || Object.keys(evidenceSummary).sort().join('\0') !== keys.sort().join('\0')) {
+    throw recoveryEvidenceConflict(
+      'INVOCATION_RECEIPT_CONFLICT',
+      '恢复提交缺少 exact thread/turn/item 与 Prompt/输入指纹证据'
+    );
+  }
+  for (const [field, reasonCode] of [
+    ['threadId', 'THREAD_ID_MISMATCH'],
+    ['turnId', 'TURN_ID_MISMATCH'],
+    ['itemId', 'ITEM_ID_MISMATCH']
+  ]) {
+    if (evidenceSummary[field] !== receipt?.[field]) {
+      throw recoveryEvidenceConflict(
+        reasonCode,
+        `恢复提交 ${field} 与不可变调用回执不一致`
+      );
+    }
+  }
+  if (evidenceSummary.promptSha256 !== receipt?.promptSha256
+    || !PNG_SHA256.test(evidenceSummary.promptSha256)) {
+    throw recoveryEvidenceConflict(
+      'PROMPT_EVIDENCE_MISMATCH',
+      '恢复提交 Prompt SHA-256 与不可变调用回执不一致'
+    );
+  }
+  if (!isDeepStrictEqual(
+    evidenceSummary.sourceImageFingerprint,
+    receipt?.sourceImageFingerprint
+  )) {
+    throw recoveryEvidenceConflict(
+      'SOURCE_FINGERPRINT_CHANGED',
+      '恢复提交来源图指纹与不可变调用回执不一致'
+    );
+  }
+  if (!isDeepStrictEqual(
+    evidenceSummary.referenceFingerprints,
+    receipt?.referenceFingerprints
+  )) {
+    throw recoveryEvidenceConflict(
+      'REFERENCE_FINGERPRINT_CHANGED',
+      '恢复提交参考图指纹与不可变调用回执不一致'
+    );
+  }
+  if (evidenceSummary.stagedPath !== staged.stagedPath
+    || evidenceSummary.pngSha256 !== staged.pngSha256) {
+    throw recoveryEvidenceConflict(
+      'PNG_SHA256_MISMATCH',
+      '恢复提交的 verified evidence 与 exact staged PNG 不一致'
+    );
+  }
+  return evidenceSummary;
+};
+
+const recoveryPromptEvidence = ({ assetKey, claimType, exactFence, receipt }) => ({
+  version: 1,
+  kind: 'imagegen-revised-prompt-evidence',
+  claimType,
+  claimId: assetKey,
+  nonce: exactFence.nonce,
+  sessionId: basename(dirname(receipt.savedPath)),
+  callId: basename(receipt.savedPath, extname(receipt.savedPath)),
+  eventTimestamp: receipt.imageCompletedAt,
+  savedImageSha256: receipt.pngSha256,
+  revisedPrompt: receipt.revisedPrompt
+});
 
 const requireSupervisor = (service, methods, label) => {
   if (!service || methods.some((method) => typeof service[method] !== 'function')) {
@@ -281,24 +467,48 @@ export const createGenerationImagegenLanePort = (options = {}) => {
       }),
       'generation recovery'
     ),
-    settleCompleted: ({
+    settleCompleted: async ({
       execution,
       slot,
       claimFence,
       generatedPath,
+      pngSha256,
       generatedImageRoot,
       sessionRoots,
-      verifyFenceInTransaction = null
-    }) => worker.settleCompleted({
-      root: execution.projectRoot,
-      executionId: execution.executionId,
-      slot,
-      claimFence: exactLaneFence({ execution, slot, claimFence, lane: 'generation' }),
-      generatedPath,
-      generatedImageRoot,
-      sessionRoots,
-      verifyFenceInTransaction
-    }),
+      verifyFenceInTransaction = null,
+      withProjectIntegrityClear = null
+    }) => {
+      const expectedPngSha256 = requirePngSha256(pngSha256);
+      const settlement = await worker.settleCompleted({
+        root: execution.projectRoot,
+        executionId: execution.executionId,
+        slot,
+        claimFence: exactLaneFence({ execution, slot, claimFence, lane: 'generation' }),
+        generatedPath,
+        expectedPngSha256,
+        generatedImageRoot,
+        sessionRoots,
+        verifyFenceInTransaction,
+        withProjectIntegrityClear: withLanePublicationEnvelope({
+          withProjectIntegrityClear,
+          expectedPngSha256,
+          publicationEvidence: Object.freeze({ lane: 'generation' })
+        })
+      });
+      const actualPngSha256 = assertSettlementPngSha256(
+        settlement,
+        expectedPngSha256
+      );
+      return Object.freeze({
+        ...settlement,
+        pngSha256: actualPngSha256,
+        recoveryJournalEvidence: settlementRecoveryJournalEvidence(
+          settlement,
+          actualPngSha256
+        ),
+        publicationEvidence: Object.freeze({ lane: 'generation' })
+      });
+    },
     settleFailed: ({ execution, slot, claimFence, errorCode }) => worker.settleFailed({
       root: execution.projectRoot,
       executionId: execution.executionId,
@@ -316,28 +526,52 @@ export const createGenerationImagegenLanePort = (options = {}) => {
     commitRecovered: async ({
       execution,
       fullFence,
+      assetKey,
       receipt,
+      staged,
+      evidenceSummary,
       generatedImageRoot,
       sessionRoots,
-      verifyFenceInTransaction
+      verifyFenceInTransaction,
+      withProjectIntegrityClear = null
     }) => {
       const exact = exactRecoveryFence({ execution, fullFence, lane: 'generation' });
+      const exactStaged = requireRecoveryStagedEvidence(staged, receipt);
+      requireRecoveryVerifiedEvidence({ evidenceSummary, receipt, staged: exactStaged });
       let transactionFenceToken = null;
-      await worker.settleCompleted({
+      const settlement = await worker.settleCompleted({
         root: execution.projectRoot,
         executionId: execution.executionId,
         slot: exact.slot,
         claimFence: recoveryFenceV1ToClaimFenceV1(exact),
         generatedPath: receipt.savedPath,
+        publicationSourcePath: exactStaged.stagedPath,
+        expectedPngSha256: exactStaged.pngSha256,
+        recoveryPromptEvidence: recoveryPromptEvidence({
+          assetKey,
+          claimType: 'generation',
+          exactFence: exact,
+          receipt
+        }),
+        recoveryExpectedPromptSha256: receipt.promptSha256,
         generatedImageRoot,
         sessionRoots,
-        verifyFenceInTransaction: async () => {
-          transactionFenceToken = await verifyFenceInTransaction(exact);
+        withProjectIntegrityClear: withLanePublicationEnvelope({
+          withProjectIntegrityClear,
+          expectedPngSha256: exactStaged.pngSha256,
+          publicationEvidence: Object.freeze({ lane: 'generation' })
+        }),
+        verifyFenceInTransaction: async (publicationAuthority) => {
+          transactionFenceToken = await verifyFenceInTransaction(exact, publicationAuthority);
         }
       });
+      const actualPngSha256 = assertSettlementPngSha256(
+        settlement,
+        exactStaged.pngSha256
+      );
       return Object.freeze({
         transactionFenceToken,
-        pngSha256: receipt.pngSha256,
+        pngSha256: actualPngSha256,
         publicationEvidence: Object.freeze({ lane: 'generation' })
       });
     },
@@ -528,26 +762,50 @@ export const createGalleryImagegenLanePort = (options = {}) => {
       }),
       `${lane} recovery`
     ),
-    settleCompleted: ({
+    settleCompleted: async ({
       execution,
       slot,
       claimFence,
       generatedPath,
+      pngSha256,
       generatedImageRoot,
       sessionRoots,
-      verifyFenceInTransaction = null
-    }) => worker.settleCompleted({
-      root: execution.projectRoot,
-      executionId: execution.executionId,
-      batchId: execution.batchId,
-      slot,
-      concurrency: execution.concurrency,
-      claimFence: exactLaneFence({ execution, slot, claimFence, lane }),
-      generatedPath,
-      generatedImageRoot,
-      sessionRoots,
-      verifyFenceInTransaction
-    }),
+      verifyFenceInTransaction = null,
+      withProjectIntegrityClear = null
+    }) => {
+      const expectedPngSha256 = requirePngSha256(pngSha256);
+      const settlement = await worker.settleCompleted({
+        root: execution.projectRoot,
+        executionId: execution.executionId,
+        batchId: execution.batchId,
+        slot,
+        concurrency: execution.concurrency,
+        claimFence: exactLaneFence({ execution, slot, claimFence, lane }),
+        generatedPath,
+        expectedPngSha256,
+        generatedImageRoot,
+        sessionRoots,
+        verifyFenceInTransaction,
+        withProjectIntegrityClear: withLanePublicationEnvelope({
+          withProjectIntegrityClear,
+          expectedPngSha256,
+          publicationEvidence: Object.freeze({ lane, batchId: execution.batchId })
+        })
+      });
+      const actualPngSha256 = assertSettlementPngSha256(
+        settlement,
+        expectedPngSha256
+      );
+      return Object.freeze({
+        ...settlement,
+        pngSha256: actualPngSha256,
+        recoveryJournalEvidence: settlementRecoveryJournalEvidence(
+          settlement,
+          actualPngSha256
+        ),
+        publicationEvidence: Object.freeze({ lane, batchId: execution.batchId })
+      });
+    },
     settleFailed: ({ execution, slot, claimFence, errorCode }) => worker.settleFailed({
       root: execution.projectRoot,
       executionId: execution.executionId,
@@ -569,14 +827,20 @@ export const createGalleryImagegenLanePort = (options = {}) => {
     commitRecovered: async ({
       execution,
       fullFence,
+      assetKey,
       receipt,
+      staged,
+      evidenceSummary,
       generatedImageRoot,
       sessionRoots,
-      verifyFenceInTransaction
+      verifyFenceInTransaction,
+      withProjectIntegrityClear = null
     }) => {
       const exact = exactRecoveryFence({ execution, fullFence, lane });
+      const exactStaged = requireRecoveryStagedEvidence(staged, receipt);
+      requireRecoveryVerifiedEvidence({ evidenceSummary, receipt, staged: exactStaged });
       let transactionFenceToken = null;
-      await worker.settleCompleted({
+      const settlement = await worker.settleCompleted({
         root: execution.projectRoot,
         executionId: execution.executionId,
         batchId: execution.batchId,
@@ -584,15 +848,33 @@ export const createGalleryImagegenLanePort = (options = {}) => {
         concurrency: execution.concurrency,
         claimFence: recoveryFenceV1ToClaimFenceV1(exact),
         generatedPath: receipt.savedPath,
+        publicationSourcePath: exactStaged.stagedPath,
+        expectedPngSha256: exactStaged.pngSha256,
+        recoveryPromptEvidence: recoveryPromptEvidence({
+          assetKey,
+          claimType: 'revision',
+          exactFence: exact,
+          receipt
+        }),
+        recoveryExpectedPromptSha256: receipt.promptSha256,
         generatedImageRoot,
         sessionRoots,
-        verifyFenceInTransaction: async () => {
-          transactionFenceToken = await verifyFenceInTransaction(exact);
+        withProjectIntegrityClear: withLanePublicationEnvelope({
+          withProjectIntegrityClear,
+          expectedPngSha256: exactStaged.pngSha256,
+          publicationEvidence: Object.freeze({ lane, batchId: execution.batchId })
+        }),
+        verifyFenceInTransaction: async (publicationAuthority) => {
+          transactionFenceToken = await verifyFenceInTransaction(exact, publicationAuthority);
         }
       });
+      const actualPngSha256 = assertSettlementPngSha256(
+        settlement,
+        exactStaged.pngSha256
+      );
       return Object.freeze({
         transactionFenceToken,
-        pngSha256: receipt.pngSha256,
+        pngSha256: actualPngSha256,
         publicationEvidence: Object.freeze({ lane, batchId: execution.batchId })
       });
     },

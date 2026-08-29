@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
-import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -21,6 +21,11 @@ import {
   writeImageRevisionProgress
 } from '../engine/scripts/lib/image-revision/progress-contracts.mjs';
 import {
+  discardPreparedGalleryReceipt,
+  prepareGalleryReceiptImmutable,
+  writeGalleryReceiptImmutable
+} from '../engine/scripts/lib/image-revision/receipt-contracts.mjs';
+import {
   completePooledImageRevisionWorker,
   createPooledImageRevisionCoordinatorCapability,
   failPooledImageRevisionWorker,
@@ -37,7 +42,12 @@ import {
   getImageDerivationPreset,
   makeImageDerivationPresetSnapshot
 } from '../engine/scripts/lib/image-revision/derivation-presets.mjs';
-
+import {
+  createImagegenProductionProjectIntegrityGate
+} from '../src/server/imagegen-production-project-integrity-gate.mjs';
+import {
+  createGalleryImagegenLanePort
+} from '../src/server/imagegen-production-lane-ports.mjs';
 const execFileAsync = promisify(execFile);
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const workerScript = path.join(repositoryRoot, 'engine', 'scripts', 'pipeline', 'imagegen_worker.mjs');
@@ -46,7 +56,25 @@ const PNG = Buffer.from(
   'base64'
 );
 const TEST_RUNTIME_GENERATION = 'b'.repeat(32);
-const galleryCoordinatorCapability = createPooledImageRevisionCoordinatorCapability();
+const withOpenProjectIntegrity = (operation) => operation(Object.freeze({ test: true }));
+const rawGalleryCoordinatorCapability = createPooledImageRevisionCoordinatorCapability();
+const galleryCoordinatorCapability = Object.freeze({
+  claimNext: (options) => rawGalleryCoordinatorCapability.claimNext(options),
+  rehydrateClaim: (options) => rawGalleryCoordinatorCapability.rehydrateClaim(options),
+  recover: (options) => rawGalleryCoordinatorCapability.recover({
+    ...options,
+    withProjectIntegrityClear: options.withProjectIntegrityClear ?? withOpenProjectIntegrity
+  }),
+  settleCompleted: (options) => rawGalleryCoordinatorCapability.settleCompleted({
+    ...options,
+    withProjectIntegrityClear: options.withProjectIntegrityClear ?? withOpenProjectIntegrity
+  }),
+  settleFailed: (options) => rawGalleryCoordinatorCapability.settleFailed({
+    ...options,
+    withProjectIntegrityClear: options.withProjectIntegrityClear ?? withOpenProjectIntegrity
+  }),
+  settleIsolated: (options) => rawGalleryCoordinatorCapability.settleIsolated(options)
+});
 
 const makeClaimFence = ({
   executionId,
@@ -87,6 +115,554 @@ const runWorker = async (root, command, common, additional = [], env = {}) => {
   ], { cwd: repositoryRoot, encoding: 'utf8', env: { ...process.env, ...env } });
   return JSON.parse(stdout);
 };
+
+const deferred = () => {
+  let resolve;
+  const promise = new Promise((settle) => { resolve = settle; });
+  return { promise, resolve };
+};
+
+const makeGalleryPublicationFixture = async (suffix, {
+  lane = 'gallery-revision'
+} = {}) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), `ka-gallery-gated-${suffix}-`));
+  const paths = getImageRevisionPaths(root);
+  const derivation = lane === 'gallery-derivation';
+  const assetType = derivation ? 'characters' : 'props';
+  const assetId = `${derivation ? 'CHAR' : 'PROP'}-${suffix.toUpperCase()}01-EP1`;
+  const sourcePath = `输出/资产图/${derivation ? '角色' : '道具'}/${assetId}_${derivation ? '角色' : '道具'}.png`;
+  const sourceAbsolute = path.join(root, ...sourcePath.split('/'));
+  await mkdir(path.dirname(sourceAbsolute), { recursive: true });
+  await writeFile(sourceAbsolute, PNG);
+  const source = resolveRevisionSourcePath(paths, sourcePath);
+  const snapshot = await readRevisionSourceSnapshot(paths, source);
+  const projectRootIdentity = await readProjectRootIdentity(paths);
+  const batchId = `rev-batch-${suffix.repeat(32)}`;
+  await enqueueImageRevisionBatch({
+    skillRoot: root,
+    batchId,
+    requests: [{
+      assetKey: `${assetType}:${assetId}`,
+      assetId,
+      assetName: `项目阻断道具 ${suffix}`,
+      assetType,
+      parentImageId: `img-${suffix.repeat(64)}`,
+      sourcePath,
+      sourceSha256: snapshot.sha256,
+      sourceSize: snapshot.size,
+      projectRootIdentity,
+      basePrompt: `项目阻断道具 ${suffix} 原始提示词`,
+      revisionInstruction: lane === 'gallery-derivation'
+        ? '内置衍生预设：角色三视图 v1'
+        : '保持构图，只调整材质',
+      ...(lane === 'gallery-derivation' ? {
+        presetSnapshot: makeImageDerivationPresetSnapshot(
+          getImageDerivationPreset(CHARACTER_TURNAROUND_PRESET_ID)
+        )
+      } : {})
+    }]
+  });
+  const executionId = `execution-${suffix.repeat(32)}`;
+  const claimFence = makeClaimFence({
+    executionId,
+    slot: 1,
+    lane
+  });
+  const claim = await galleryCoordinatorCapability.claimNext({
+    root,
+    executionId,
+    batchId,
+    slot: 1,
+    concurrency: 3,
+    claimFence
+  });
+  const codexRoot = path.join(root, 'codex-home');
+  const sessionId = `019f7d28-1b8c-7de1-a6ed-a317330fe8b${suffix}`;
+  const callId = `exec-0d65b63d-8925-47b4-b695-fbf755f502d${suffix}`;
+  const generatedImageRoot = path.join(codexRoot, 'generated_images');
+  const generatedPath = path.join(generatedImageRoot, sessionId, `${callId}.png`);
+  await mkdir(path.dirname(generatedPath), { recursive: true });
+  await writeFile(generatedPath, PNG);
+  const sessionRoot = path.join(codexRoot, 'sessions');
+  await mkdir(sessionRoot, { recursive: true });
+  await writeFile(path.join(sessionRoot, `${sessionId}.jsonl`), `${JSON.stringify({
+    timestamp: '2026-08-29T01:02:03.000Z',
+    type: 'event_msg',
+    payload: {
+      type: 'image_generation_end',
+      status: 'completed',
+      call_id: callId,
+      saved_path: generatedPath,
+      revised_prompt: `项目阻断 Gallery ${suffix} 最终提示词`
+    }
+  })}\n`, 'utf8');
+  const claimedProgress = await readImageRevisionProgress(paths);
+  const [imageId, state] = Object.entries(claimedProgress.items)[0];
+  return {
+    root,
+    paths,
+    batchId,
+    executionId,
+    claim,
+    claimFence,
+    projectRootIdentity,
+    imageId,
+    outputAbsolute: path.join(root, ...state.outputPath.split('/')),
+    generatedPath,
+    generatedImageRoot,
+    sessionRoots: [sessionRoot]
+  };
+};
+
+const blockGalleryProject = (gate, fixture) => gate.blockProject({
+  fullFence: {
+    accountIdentityHash: 'e'.repeat(64),
+    projectRootIdentity: fixture.projectRootIdentity,
+    ...fixture.claimFence
+  },
+  reasonCode: 'GALLERY_RECEIPT_CONFLICT',
+  quarantinedResult: {
+    version: 1,
+    claimId: fixture.claimFence.claimId,
+    executionId: fixture.claimFence.executionId,
+    lane: fixture.claimFence.lane,
+    assetKey: fixture.claim.queueItemKey,
+    reasonCode: 'GALLERY_RECEIPT_CONFLICT',
+    message: 'gallery receipt conflict injected before final publication',
+    generatedImagePath: null,
+    pngSha256: null,
+    threadId: null,
+    turnId: null,
+    itemId: null,
+    createdAt: '2026-08-29T00:00:00.000Z',
+    availableActions: ['recheck_quarantined_result', 'discard_quarantined_result']
+  }
+});
+
+const galleryFormalPublicationPaths = (fixture) => {
+  const pngSha256 = crypto.createHash('sha256').update(PNG).digest('hex');
+  return Object.freeze({
+    output: fixture.outputAbsolute,
+    galleryReceipt: path.join(fixture.paths.galleryReceiptRoot, `${fixture.imageId}.json`),
+    galleryBlob: path.join(
+      fixture.paths.galleryBlobRoot,
+      pngSha256.slice(0, 2),
+      `${pngSha256}.png`
+    )
+  });
+};
+
+const assertGalleryFormalPublicationAbsent = async (fixture) => {
+  await Promise.all(Object.values(galleryFormalPublicationPaths(fixture)).map(
+    (target) => assert.rejects(stat(target), { code: 'ENOENT' })
+  ));
+  const progress = await readImageRevisionProgress(fixture.paths);
+  assert.notEqual(progress.items[fixture.imageId].status, 'completed');
+  assert.equal(progress.items[fixture.imageId].galleryReceiptPath, undefined);
+};
+
+test('server recovery uses the frozen Gallery prompt when App Server omits revisedPrompt', async (t) => {
+  const fixture = await makeGalleryPublicationFixture('6', {
+    lane: 'gallery-derivation'
+  });
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const queue = JSON.parse(await readFile(fixture.paths.queuePath, 'utf8'));
+  const item = queue.items.find((candidate) => candidate.imageId === fixture.imageId);
+  assert.ok(item?.effectivePrompt);
+  const sessionId = path.basename(path.dirname(fixture.generatedPath));
+  const callId = path.basename(fixture.generatedPath, path.extname(fixture.generatedPath));
+  const pngSha256 = crypto.createHash('sha256').update(PNG).digest('hex');
+
+  await galleryCoordinatorCapability.settleCompleted({
+    root: fixture.root,
+    executionId: fixture.executionId,
+    batchId: fixture.batchId,
+    slot: 1,
+    concurrency: 3,
+    claimFence: fixture.claimFence,
+    generatedPath: fixture.generatedPath,
+    generatedImageRoot: fixture.generatedImageRoot,
+    sessionRoots: fixture.sessionRoots,
+    recoveryPromptEvidence: {
+      version: 1,
+      kind: 'imagegen-revised-prompt-evidence',
+      claimType: 'revision',
+      claimId: fixture.imageId,
+      nonce: fixture.claimFence.nonce,
+      sessionId,
+      callId,
+      eventTimestamp: '2026-08-30T01:02:03.000Z',
+      savedImageSha256: pngSha256,
+      revisedPrompt: null
+    },
+    recoveryExpectedPromptSha256: crypto
+      .createHash('sha256')
+      .update(item.effectivePrompt, 'utf8')
+      .digest('hex')
+  });
+
+  const progress = await readImageRevisionProgress(fixture.paths);
+  const completed = progress.items[fixture.imageId];
+  const receipt = JSON.parse(await readFile(
+    path.resolve(fixture.root, ...completed.galleryReceiptPath.split('/')),
+    'utf8'
+  ));
+  assert.equal(receipt.usedPrompt, item.effectivePrompt);
+});
+
+test('project integrity blocks Gallery normal and recovery publication at the final boundary', async (t) => {
+  await t.test('normal completion', async (context) => {
+    const fixture = await makeGalleryPublicationFixture('7', {
+      lane: 'gallery-derivation'
+    });
+    context.after(() => rm(fixture.root, { recursive: true, force: true }));
+    const gateFile = path.join(fixture.root, 'project-integrity-gate.normal.json');
+    const gate = createImagegenProductionProjectIntegrityGate({ storeFile: gateFile });
+    const beforeFinalCommit = deferred();
+    const releaseFinalCommit = deferred();
+    const completing = galleryCoordinatorCapability.settleCompleted({
+      root: fixture.root,
+      executionId: fixture.executionId,
+      batchId: fixture.batchId,
+      slot: 1,
+      concurrency: 3,
+      claimFence: fixture.claimFence,
+      generatedPath: fixture.generatedPath,
+      generatedImageRoot: fixture.generatedImageRoot,
+      sessionRoots: fixture.sessionRoots,
+      withProjectIntegrityClear: (operation) => gate.withProjectIntegrityClear({
+        projectId: fixture.claimFence.projectId
+      }, operation),
+      maybeFault: async (phase) => {
+        if (phase !== 'before_final_commit') return;
+        beforeFinalCommit.resolve();
+        await releaseFinalCommit.promise;
+      }
+    });
+    await beforeFinalCommit.promise;
+    await assertGalleryFormalPublicationAbsent(fixture);
+    await blockGalleryProject(gate, fixture);
+    releaseFinalCommit.resolve();
+
+    await assert.rejects(completing, { code: 'PROJECT_INTEGRITY_GATE_ACTIVE' });
+    await assertGalleryFormalPublicationAbsent(fixture);
+    assert.equal(await gate.readProjectGate({ projectId: fixture.claimFence.projectId }), true);
+    assert.equal(await createImagegenProductionProjectIntegrityGate({
+      storeFile: gateFile
+    }).readProjectGate({ projectId: fixture.claimFence.projectId }), true);
+  });
+
+  await t.test('staged recovery', async (context) => {
+    const fixture = await makeGalleryPublicationFixture('8', {
+      lane: 'gallery-derivation'
+    });
+    context.after(() => rm(fixture.root, { recursive: true, force: true }));
+    await assert.rejects(
+      galleryCoordinatorCapability.settleCompleted({
+        root: fixture.root,
+        executionId: fixture.executionId,
+        batchId: fixture.batchId,
+        slot: 1,
+        concurrency: 3,
+        claimFence: fixture.claimFence,
+        generatedPath: fixture.generatedPath,
+        generatedImageRoot: fixture.generatedImageRoot,
+        sessionRoots: fixture.sessionRoots,
+        maybeFault: (phase) => {
+          if (phase === 'before_final_commit') {
+            throw new Error('leave Gallery artifacts staged for recovery');
+          }
+        }
+      }),
+      /leave Gallery artifacts staged for recovery/u
+    );
+    const recoveryPort = createGalleryImagegenLanePort({
+      lane: 'gallery-derivation',
+      galleryRevisionSupervisor: {
+        listPendingActions: async () => [],
+        beginManagedDispatch: async () => { throw new Error('not called'); }
+      },
+      resolveProjectRecord: async () => ({
+        rootPath: fixture.root,
+        identity: fixture.projectRootIdentity,
+        metadata: { projectId: fixture.claimFence.projectId }
+      })
+    });
+    const execution = {
+      projectId: fixture.claimFence.projectId,
+      projectRoot: fixture.root,
+      projectRootIdentity: fixture.projectRootIdentity,
+      executionId: fixture.executionId,
+      batchId: fixture.batchId,
+      concurrency: 3,
+      workerCount: 1
+    };
+    const gateFile = path.join(fixture.root, 'project-integrity-gate.recovery.json');
+    const gate = createImagegenProductionProjectIntegrityGate({ storeFile: gateFile });
+    const queue = JSON.parse(await readFile(fixture.paths.queuePath, 'utf8'));
+    const item = queue.items.find((candidate) => candidate.imageId === fixture.imageId);
+    const promptSha256 = crypto.createHash('sha256')
+      .update(item.effectivePrompt, 'utf8')
+      .digest('hex');
+    const pngSha256 = crypto.createHash('sha256').update(PNG).digest('hex');
+    const verifiedEvidence = {
+      threadId: 'thread-gallery-recovery',
+      turnId: 'turn-gallery-recovery',
+      itemId: 'item-gallery-recovery',
+      promptSha256,
+      sourceImageFingerprint: null,
+      referenceFingerprints: [],
+      stagedPath: fixture.generatedPath,
+      pngSha256
+    };
+    let recoveryCommitAttempted = false;
+    const recovering = recoveryPort.commitRecovered({
+      execution,
+      fullFence: {
+        accountIdentityHash: 'e'.repeat(64),
+        projectRootIdentity: fixture.projectRootIdentity,
+        ...fixture.claimFence
+      },
+      assetKey: fixture.claim.queueItemKey,
+      receipt: {
+        threadId: verifiedEvidence.threadId,
+        turnId: verifiedEvidence.turnId,
+        itemId: verifiedEvidence.itemId,
+        promptSha256,
+        sourceImageFingerprint: null,
+        referenceFingerprints: [],
+        savedPath: fixture.generatedPath,
+        pngSha256,
+        imageCompletedAt: '2026-08-19T03:04:05.000Z',
+        revisedPrompt: '项目阻断前已验证的 Gallery Prompt'
+      },
+      staged: {
+        stagedPath: fixture.generatedPath,
+        pngSha256
+      },
+      evidenceSummary: verifiedEvidence,
+      generatedImageRoot: fixture.generatedImageRoot,
+      sessionRoots: fixture.sessionRoots,
+      withProjectIntegrityClear: async (operation) => {
+        await blockGalleryProject(gate, fixture);
+        return gate.withProjectIntegrityClear({
+          projectId: fixture.claimFence.projectId
+        }, operation);
+      },
+      verifyFenceInTransaction: async () => {
+        recoveryCommitAttempted = true;
+        return Object.freeze({ committed: true });
+      }
+    });
+
+    await assert.rejects(recovering, { code: 'PROJECT_INTEGRITY_GATE_ACTIVE' });
+    assert.equal(recoveryCommitAttempted, false);
+    await assertGalleryFormalPublicationAbsent(fixture);
+    assert.equal(await gate.readProjectGate({ projectId: fixture.claimFence.projectId }), true);
+    assert.equal(await createImagegenProductionProjectIntegrityGate({
+      storeFile: gateFile
+    }).readProjectGate({ projectId: fixture.claimFence.projectId }), true);
+  });
+
+  await t.test('clear gate publishes one immutable receipt across exact replay', async (context) => {
+    const fixture = await makeGalleryPublicationFixture('9');
+    context.after(() => rm(fixture.root, { recursive: true, force: true }));
+    const gate = createImagegenProductionProjectIntegrityGate({
+      storeFile: path.join(fixture.root, 'project-integrity-gate.clear.json')
+    });
+    let gateEntries = 0;
+    let fenceChecks = 0;
+    const withProjectIntegrityClear = (operation) => {
+      gateEntries += 1;
+      return gate.withProjectIntegrityClear({
+        projectId: fixture.claimFence.projectId
+      }, operation);
+    };
+    const verifyFenceInTransaction = async () => {
+      fenceChecks += 1;
+    };
+    await galleryCoordinatorCapability.settleCompleted({
+      root: fixture.root,
+      executionId: fixture.executionId,
+      batchId: fixture.batchId,
+      slot: 1,
+      concurrency: 3,
+      claimFence: fixture.claimFence,
+      generatedPath: fixture.generatedPath,
+      generatedImageRoot: fixture.generatedImageRoot,
+      sessionRoots: fixture.sessionRoots,
+      withProjectIntegrityClear,
+      verifyFenceInTransaction
+    });
+    const publication = galleryFormalPublicationPaths(fixture);
+    const originalReceipt = await readFile(publication.galleryReceipt, 'utf8');
+    const replay = await galleryCoordinatorCapability.settleCompleted({
+      root: fixture.root,
+      executionId: fixture.executionId,
+      batchId: fixture.batchId,
+      slot: 1,
+      concurrency: 3,
+      claimFence: fixture.claimFence,
+      generatedPath: fixture.generatedPath,
+      generatedImageRoot: fixture.generatedImageRoot,
+      sessionRoots: fixture.sessionRoots,
+      withProjectIntegrityClear,
+      verifyFenceInTransaction
+    });
+    assert.equal(replay.claimId, fixture.claimFence.claimId);
+    assert.equal(gateEntries, 2, 'normal completion and exact replay both enter the gate');
+    assert.equal(fenceChecks, 2, 'exact replay re-proves the fence inside the lane transaction');
+    assert.equal(await readFile(publication.galleryReceipt, 'utf8'), originalReceipt);
+    assert.deepEqual(
+      (await readdir(path.dirname(publication.galleryReceipt)))
+        .filter((name) => name.endsWith('.json')),
+      [path.basename(publication.galleryReceipt)]
+    );
+
+    const expectedReceipt = JSON.parse(originalReceipt);
+    const alternateBlobPathReceipt = {
+      ...expectedReceipt,
+      blobPath: path.posix.join(
+        'state',
+        'gallery',
+        'blobs',
+        expectedReceipt.file.sha256.slice(0, 2),
+        `${expectedReceipt.file.sha256}.png`
+      )
+    };
+    assert.notEqual(alternateBlobPathReceipt.blobPath, expectedReceipt.blobPath);
+    await writeFile(
+      publication.galleryReceipt,
+      `${JSON.stringify(alternateBlobPathReceipt, null, 2)}\n`,
+      'utf8'
+    );
+    const historicalReplay = await writeGalleryReceiptImmutable(
+      fixture.paths,
+      expectedReceipt
+    );
+    assert.equal(historicalReplay.reused, true);
+    assert.equal(historicalReplay.receipt.blobPath, alternateBlobPathReceipt.blobPath);
+    const preparedHistoricalReplay = await prepareGalleryReceiptImmutable(
+      fixture.paths,
+      expectedReceipt,
+      { sourcePath: fixture.outputAbsolute }
+    );
+    try {
+      const replay = await writeGalleryReceiptImmutable(
+        fixture.paths,
+        expectedReceipt,
+        { preparedPublication: preparedHistoricalReplay }
+      );
+      assert.equal(replay.reused, true);
+      assert.equal(replay.receipt.blobPath, alternateBlobPathReceipt.blobPath);
+    } finally {
+      await discardPreparedGalleryReceipt(preparedHistoricalReplay);
+    }
+    const tamperedHistoricalReceipt = {
+      ...alternateBlobPathReceipt,
+      revisionInstruction: `${alternateBlobPathReceipt.revisionInstruction} tampered`
+    };
+    await writeFile(
+      publication.galleryReceipt,
+      `${JSON.stringify(tamperedHistoricalReceipt, null, 2)}\n`,
+      'utf8'
+    );
+    await assert.rejects(
+      writeGalleryReceiptImmutable(fixture.paths, expectedReceipt),
+      (error) => error?.reasonCode === 'GALLERY_RECEIPT_CONFLICT'
+    );
+    await writeFile(publication.galleryReceipt, originalReceipt, 'utf8');
+
+    const { blobPath: _blobPath, ...legacyFields } = expectedReceipt;
+    const legacyReceipt = { ...legacyFields, version: 1 };
+    await writeFile(
+      publication.galleryReceipt,
+      `${JSON.stringify(legacyReceipt, null, 2)}\n`,
+      'utf8'
+    );
+    const preparedLegacyReplay = await prepareGalleryReceiptImmutable(
+      fixture.paths,
+      expectedReceipt,
+      { sourcePath: fixture.outputAbsolute }
+    );
+    try {
+      const legacyReplay = await writeGalleryReceiptImmutable(
+        fixture.paths,
+        expectedReceipt,
+        { preparedPublication: preparedLegacyReplay }
+      );
+      assert.equal(legacyReplay.reused, true);
+      assert.equal(legacyReplay.receipt.version, 1);
+    } finally {
+      await discardPreparedGalleryReceipt(preparedLegacyReplay);
+    }
+    await writeFile(publication.galleryReceipt, originalReceipt, 'utf8');
+
+    await writeFile(publication.output, Buffer.from('tampered formal Gallery PNG', 'utf8'));
+    await assert.rejects(
+      galleryCoordinatorCapability.settleCompleted({
+        root: fixture.root,
+        executionId: fixture.executionId,
+        batchId: fixture.batchId,
+        slot: 1,
+        concurrency: 3,
+        claimFence: fixture.claimFence,
+        generatedPath: fixture.generatedPath,
+        generatedImageRoot: fixture.generatedImageRoot,
+        sessionRoots: fixture.sessionRoots,
+        withProjectIntegrityClear,
+        verifyFenceInTransaction
+      }),
+      { code: 'FORMAL_OUTPUT_HASH_CONFLICT' }
+    );
+    assert.equal(gateEntries, 3, 'tampered replay still enters the project gate');
+    assert.equal(
+      fenceChecks,
+      2,
+      'tampered formal Gallery PNG is rejected before scheduler authority can be confirmed'
+    );
+
+  });
+
+  await t.test('an invalid immutable receipt is project-blocking and never overwritten', async (context) => {
+    const fixture = await makeGalleryPublicationFixture('0');
+    context.after(() => rm(fixture.root, { recursive: true, force: true }));
+    const publication = galleryFormalPublicationPaths(fixture);
+    const conflictingReceipt = '{"version":999,"kind":"foreign-receipt"}\n';
+    await mkdir(path.dirname(publication.galleryReceipt), { recursive: true });
+    await writeFile(publication.galleryReceipt, conflictingReceipt, 'utf8');
+    const gate = createImagegenProductionProjectIntegrityGate({
+      storeFile: path.join(fixture.root, 'project-integrity-gate.receipt-conflict.json')
+    });
+
+    await assert.rejects(
+      galleryCoordinatorCapability.settleCompleted({
+        root: fixture.root,
+        executionId: fixture.executionId,
+        batchId: fixture.batchId,
+        slot: 1,
+        concurrency: 3,
+        claimFence: fixture.claimFence,
+        generatedPath: fixture.generatedPath,
+        generatedImageRoot: fixture.generatedImageRoot,
+        sessionRoots: fixture.sessionRoots,
+        withProjectIntegrityClear: (operation) => gate.withProjectIntegrityClear({
+          projectId: fixture.claimFence.projectId
+        }, operation)
+      }),
+      (error) => error?.reasonCode === 'GALLERY_RECEIPT_CONFLICT'
+    );
+
+    assert.equal(await readFile(publication.galleryReceipt, 'utf8'), conflictingReceipt);
+    await Promise.all([
+      publication.output,
+      publication.galleryBlob
+    ].map((target) => assert.rejects(stat(target), { code: 'ENOENT' })));
+    const progress = await readImageRevisionProgress(fixture.paths);
+    assert.notEqual(progress.items[fixture.imageId].status, 'completed');
+    assert.equal(progress.items[fixture.imageId].galleryReceiptPath, undefined);
+  });
+});
 
 test('derivation owns an independent four-slot pool while revision slots are full', async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'ka-gallery-lanes-'));
@@ -386,14 +962,14 @@ test('gallery pool claims without duplicates and lowers only its effective concu
     await readFile(paths.poolStatePath, 'utf8'),
     poolFeedbackBeforeManagedCompletion
   );
-  const completed = await runWorker(root, 'complete-and-next', commonFor(1), [
-    '--generated-path', generatedPath
-  ], { CODEX_HOME: codexRoot });
-  assert.equal(completed.recovered.claimId, claims[0].claimId);
-  assert.equal(completed.code, 'GLOBAL_SCHEDULER_REQUIRED');
-  assert.equal(completed.next, null);
-  assert.equal(Object.hasOwn(completed, 'imagegenRequest'), false);
-  assert.equal(JSON.stringify(completed).includes('execScript'), false);
+  const beforeDeniedCompletion = await readFile(paths.progressPath, 'utf8');
+  await assert.rejects(
+    runWorker(root, 'complete-and-next', commonFor(1), [
+      '--generated-path', generatedPath
+    ], { CODEX_HOME: codexRoot }),
+    /GLOBAL_SCHEDULER_REQUIRED/u
+  );
+  assert.equal(await readFile(paths.progressPath, 'utf8'), beforeDeniedCompletion);
   const revisionProgressBeforeRehydrate = await readFile(paths.progressPath, 'utf8');
   const terminalRevision = await galleryCoordinatorCapability.rehydrateClaim({
     root,
@@ -435,28 +1011,47 @@ test('gallery pool claims without duplicates and lowers only its effective concu
       generatedPath,
       generatedImageRoot: path.join(codexRoot, 'generated_images'),
       sessionRoots: [path.join(codexRoot, 'sessions')],
+      withProjectIntegrityClear: withOpenProjectIntegrity,
       maybeFault: (phase) => {
         if (phase === 'before_final_commit') throw new Error('simulated gallery persistence boundary');
       }
     }),
     /simulated gallery persistence boundary/u
   );
-  const recoveredThird = await runWorker(root, 'fail-and-next', commonFor(3), [
-    '--error-code', 'PERSISTENCE_FAILURE'
-  ], { CODEX_HOME: codexRoot });
+  await assert.rejects(
+    runWorker(root, 'fail-and-next', commonFor(3), [
+      '--error-code', 'PERSISTENCE_FAILURE'
+    ], { CODEX_HOME: codexRoot }),
+    /GLOBAL_SCHEDULER_REQUIRED/u
+  );
+  const recoveredThird = await galleryCoordinatorCapability.recover({
+    root,
+    executionId,
+    batchId,
+    slot: 3,
+    concurrency: 3,
+    claimFence: claims[2].claimFence
+  });
   assert.equal(recoveredThird.recovered.claimId, claims[2].claimId);
-  assert.equal(recoveredThird.failed, undefined);
-  assert.equal(recoveredThird.code, 'GLOBAL_SCHEDULER_REQUIRED');
-  assert.equal(recoveredThird.next, null);
   assert.equal(Object.hasOwn(recoveredThird, 'imagegenRequest'), false);
 
   await writeImagegenPoolConfig(paths.poolConfigPath, 2);
-  const retried = await runWorker(root, 'fail-and-next', commonFor(2), [
-    '--error-code', 'SERVICE_BUSY'
-  ]);
-  assert.equal(retried.failed.claimId, claims[1].claimId);
-  assert.equal(retried.code, 'GLOBAL_SCHEDULER_REQUIRED');
-  assert.equal(retried.next, null);
+  await assert.rejects(
+    runWorker(root, 'fail-and-next', commonFor(2), [
+      '--error-code', 'SERVICE_BUSY'
+    ]),
+    /GLOBAL_SCHEDULER_REQUIRED/u
+  );
+  const retried = await galleryCoordinatorCapability.settleFailed({
+    root,
+    executionId,
+    batchId,
+    slot: 2,
+    concurrency: 2,
+    claimFence: claims[1].claimFence,
+    errorCode: 'SERVICE_BUSY'
+  });
+  assert.equal(retried.claimId, claims[1].claimId);
 
   const progress = await readImageRevisionProgress(paths);
   const states = Object.values(progress.items);
@@ -465,7 +1060,8 @@ test('gallery pool claims without duplicates and lowers only its effective concu
   assert.equal(states.filter((state) => state.status === 'failed').length, 1);
   assert.equal(states.some((state) => state.status === 'failed' && state.retryable === true), true);
   const poolState = JSON.parse(await readFile(paths.poolStatePath, 'utf8'));
-  assert.equal(poolState.configuredConcurrency, 2);
+  assert.equal(poolState.configuredConcurrency, 3,
+    'account-scheduled settlement must not rewrite the legacy project-local pool');
   assert.equal(poolState.effectiveConcurrency, 1);
 
   const activeEntry = Object.entries(progress.items)
@@ -523,6 +1119,7 @@ test('gallery pool claims without duplicates and lowers only its effective concu
       generatedPath: raceGeneratedPath,
       generatedImageRoot: path.join(codexRoot, 'generated_images'),
       sessionRoots: [path.join(codexRoot, 'sessions')],
+      withProjectIntegrityClear: withOpenProjectIntegrity,
       maybeFault: async (phase) => {
         if (phase !== 'before_final_commit') return;
         const racedProgress = await readImageRevisionProgress(paths);
@@ -677,7 +1274,7 @@ test('server recovery revokes unstaged claims and atomically adopts a fully stag
   assert.equal(state.retryable, true);
   await assert.rejects(
     runWorker(root, 'fail-and-next', common, ['--error-code', 'SERVICE_BUSY']),
-    /CLAIM_RETIRED/u
+    /GLOBAL_SCHEDULER_REQUIRED/u
   );
   const replacementExecutionId = `execution-${'b'.repeat(32)}`;
   const replacementFence = makeClaimFence({
@@ -733,15 +1330,22 @@ test('server recovery revokes unstaged claims and atomically adopts a fully stag
       generatedPath,
       generatedImageRoot: path.join(codexRoot, 'generated_images'),
       sessionRoots: [sessionRoot],
+      withProjectIntegrityClear: withOpenProjectIntegrity,
       maybeFault: async (phase) => {
         if (phase !== 'before_final_commit') return;
-        recoveryDuringCommit = await recoverPooledImageRevisionBatch({ root, batchId });
+        recoveryDuringCommit = await galleryCoordinatorCapability.recover({
+          root,
+          executionId: replacementExecutionId,
+          batchId,
+          slot: 1,
+          concurrency: 1,
+          claimFence: replacement.claimFence
+        });
       }
     }),
     /完成提交时槽位 claim 已变化/u
   );
-  assert.deepEqual(recoveryDuringCommit?.revoked, []);
-  assert.deepEqual(recoveryDuringCommit?.completed, [replacementImageId]);
+  assert.equal(recoveryDuringCommit?.recovered?.claimId, replacement.claimId);
   const finalOutput = path.resolve(root, ...replacementState.outputPath.split('/'));
   assert.equal((await stat(finalOutput)).isFile(), true);
   assert.equal((await stat(path.join(paths.galleryReceiptRoot, `${replacementImageId}.json`))).isFile(), true);
@@ -749,5 +1353,114 @@ test('server recovery revokes unstaged claims and atomically adopts a fully stag
   assert.deepEqual(
     await getPooledImageRevisionWorkerStatus({ root, batchId }),
     { done: true }
+  );
+});
+
+test('legacy Gallery batch pre-scans staged claims and leaves their publication to RecoveryPort', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'ka-gallery-legacy-protected-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const paths = getImageRevisionPaths(root);
+  const projectRootIdentity = await readProjectRootIdentity(paths);
+  const sourceInputs = [];
+  for (const [assetId, name] of [
+    ['PROP-101-EP1', '无图片孤儿项'],
+    ['PROP-102-EP1', '已暂存待 RecoveryPort 项']
+  ]) {
+    const sourcePath = `输出/资产图/道具/${assetId}_道具.png`;
+    const absolute = path.join(root, ...sourcePath.split('/'));
+    await mkdir(path.dirname(absolute), { recursive: true });
+    await writeFile(absolute, PNG);
+    const snapshot = await readRevisionSourceSnapshot(
+      paths,
+      resolveRevisionSourcePath(paths, sourcePath)
+    );
+    sourceInputs.push({ assetId, name, sourcePath, snapshot });
+  }
+  const batchId = `rev-batch-${'c'.repeat(32)}`;
+  await enqueueImageRevisionBatch({
+    skillRoot: root,
+    batchId,
+    requests: sourceInputs.map(({ assetId, name, sourcePath, snapshot }, index) => ({
+      assetKey: `props:${assetId}`,
+      assetId,
+      assetName: name,
+      assetType: 'props',
+      parentImageId: `img-${String(index + 1).repeat(64)}`,
+      sourcePath,
+      sourceSha256: snapshot.sha256,
+      sourceSize: snapshot.size,
+      projectRootIdentity,
+      basePrompt: `${name} 的唯一 legacy recovery prompt`,
+      revisionInstruction: '保持构图，只调整材质'
+    }))
+  });
+  const executionId = `execution-${'c'.repeat(32)}`;
+  const firstFence = makeClaimFence({
+    executionId,
+    slot: 1,
+    lane: 'gallery-revision',
+    fenceEpoch: 0
+  });
+  const secondFence = makeClaimFence({
+    executionId,
+    slot: 2,
+    lane: 'gallery-revision',
+    fenceEpoch: 0
+  });
+  await galleryCoordinatorCapability.claimNext({
+    root,
+    executionId,
+    batchId,
+    slot: 1,
+    concurrency: 2,
+    claimFence: firstFence
+  });
+  await galleryCoordinatorCapability.claimNext({
+    root,
+    executionId,
+    batchId,
+    slot: 2,
+    concurrency: 2,
+    claimFence: secondFence
+  });
+  let progress = await readImageRevisionProgress(paths);
+  const firstEntry = Object.entries(progress.items)
+    .find(([, state]) => state.workerSlot === 1);
+  const secondEntry = Object.entries(progress.items)
+    .find(([, state]) => state.workerSlot === 2);
+  assert.ok(firstEntry);
+  assert.ok(secondEntry);
+  const [firstImageId] = firstEntry;
+  const [secondImageId, secondState] = secondEntry;
+  const stagedPath = path.join(
+    paths.revisionCacheDir,
+    'claims',
+    secondState.workerReceiptNonce,
+    'generated-output.png'
+  );
+  await mkdir(path.dirname(stagedPath), { recursive: true });
+  await writeFile(stagedPath, PNG);
+  progress = await readImageRevisionProgress(paths);
+  const protectedBefore = structuredClone(progress.items[secondImageId]);
+  assert.equal((await stat(stagedPath)).isFile(), true);
+
+  const recovery = await recoverPooledImageRevisionBatch({
+    root,
+    batchId,
+    expireTransient: true
+  });
+  assert.deepEqual(recovery.publicationRequired, [secondImageId]);
+  assert.deepEqual(recovery.pending, [secondImageId]);
+  assert.deepEqual(recovery.completed, []);
+  assert.deepEqual(recovery.revoked, [firstImageId]);
+  const after = await readImageRevisionProgress(paths);
+  assert.deepEqual(after.items[secondImageId], protectedBefore);
+  assert.equal(after.items[firstImageId].status, 'failed');
+  assert.equal((await stat(stagedPath)).isFile(), true);
+  const protectedOutput = path.resolve(root, ...secondState.outputPath.split('/'));
+  await assert.rejects(stat(protectedOutput), { code: 'ENOENT' });
+  await assert.rejects(
+    stat(path.join(paths.galleryReceiptRoot, `${secondImageId}.json`)),
+    { code: 'ENOENT' }
   );
 });

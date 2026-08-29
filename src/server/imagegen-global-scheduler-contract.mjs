@@ -2,7 +2,9 @@ import { createHash } from 'node:crypto';
 
 import { normalizeClaimFenceV1 } from '../../engine/scripts/lib/imagegen-claim-contract.mjs';
 
-export const STATE_VERSION = 2;
+export const STATE_VERSION = 4;
+export const PRE_QUARANTINE_AUTHORITY_STATE_VERSION = 3;
+export const PRE_PUBLICATION_PERMIT_STATE_VERSION = 2;
 export const LEGACY_STATE_VERSION = 1;
 export const LEGACY_MIN_TOTAL_CAPACITY = 4;
 export const MAX_STATE_BYTES = 8 * 1024 * 1024;
@@ -131,20 +133,46 @@ export const RESERVATION_KEYS = Object.freeze([
   'grantedAt',
   'grantedSequence',
   'identity',
+  'publicationPermit',
   'reservationToken'
 ]);
+export const V2_RESERVATION_KEYS = Object.freeze(
+  RESERVATION_KEYS.filter((key) => key !== 'publicationPermit')
+);
 export const V1_RESERVATION_KEYS = Object.freeze(
-  RESERVATION_KEYS.filter((key) => key !== 'feedbackEpoch')
+  V2_RESERVATION_KEYS.filter((key) => key !== 'feedbackEpoch')
+);
+export const PUBLICATION_PERMIT_KEYS = Object.freeze([
+  'permitId',
+  'pngSha256',
+  'preparedAt',
+  'quarantineAuthoritySha256',
+  'receiptSha256',
+  'state'
+]);
+export const V3_PUBLICATION_PERMIT_KEYS = Object.freeze(
+  PUBLICATION_PERMIT_KEYS.filter((key) => key !== 'quarantineAuthoritySha256')
 );
 export const RELEASED_RESERVATION_KEYS = Object.freeze([
   'feedbackEpoch',
   'identity',
   'outcome',
+  'publicationAcknowledgedAt',
+  'publicationPermit',
+  'quarantineAuthoritySha256',
   'releasedAt',
   'reservationToken'
 ]);
-export const V1_RELEASED_RESERVATION_KEYS = Object.freeze(
+export const V3_RELEASED_RESERVATION_KEYS = Object.freeze(
   RELEASED_RESERVATION_KEYS.filter(
+    (key) => !['publicationAcknowledgedAt', 'quarantineAuthoritySha256'].includes(key)
+  )
+);
+export const V2_RELEASED_RESERVATION_KEYS = Object.freeze(
+  V3_RELEASED_RESERVATION_KEYS.filter((key) => key !== 'publicationPermit')
+);
+export const V1_RELEASED_RESERVATION_KEYS = Object.freeze(
+  V2_RELEASED_RESERVATION_KEYS.filter(
     (key) => !['feedbackEpoch', 'outcome'].includes(key)
   )
 );

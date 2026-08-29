@@ -5,6 +5,7 @@ export const RECOVERY_ERROR_CATEGORIES = Object.freeze([
   'turn_start_uncertain',
   'provider_terminal',
   'provider_rate_limited',
+  'authority_not_ready',
   'local_environment_or_persistence',
   'integrity_conflict',
   'user_intervention',
@@ -48,6 +49,10 @@ const INTEGRITY_ERROR_CODES = new Set([
   ...QUARANTINE_REASON_CODES.filter((code) => !USER_INTERVENTION_CODES.has(code)),
   'IMAGEGEN_RECOVERY_INTEGRITY_CONFLICT',
   'RECOVERY_FENCE_MISMATCH'
+]);
+const AUTHORITY_NOT_READY_CODES = new Set([
+  'IMAGEGEN_RUNTIME_CHANGED_BEFORE_PUBLICATION',
+  'PROJECT_INTEGRITY_GATE_BUSY'
 ]);
 const MAX_CAUSE_DEPTH = 8;
 
@@ -190,6 +195,9 @@ const categoryFor = (observations) => {
   if (codes.some((code) => USER_INTERVENTION_CODES.has(code))) {
     return 'user_intervention';
   }
+  if (codes.some((code) => AUTHORITY_NOT_READY_CODES.has(code))) {
+    return 'authority_not_ready';
+  }
   if (codes.some((code) => LOCAL_ERROR_CODES.has(code))) {
     return 'local_environment_or_persistence';
   }
@@ -306,6 +314,7 @@ export const classifyRecoveryError = (error) => {
   const decisiveCode = observationCodes(decisive).find((code) => {
     if (category === 'integrity_conflict') return INTEGRITY_ERROR_CODES.has(code);
     if (category === 'user_intervention') return USER_INTERVENTION_CODES.has(code);
+    if (category === 'authority_not_ready') return AUTHORITY_NOT_READY_CODES.has(code);
     if (category === 'local_environment_or_persistence') {
       return LOCAL_ERROR_CODES.has(code) || codeMatches(code, [
         /(?:^|_)ATOMIC_WRITE(?:_|$)/u,

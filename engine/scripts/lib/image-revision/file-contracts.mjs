@@ -49,6 +49,54 @@ export const assertRevisionSourceUnchanged = async (paths, item, source) => {
   return current;
 };
 
+const sourceFileIdentity = (info) => Object.freeze({
+  dev: info.dev,
+  ino: info.ino,
+  size: info.size,
+  birthtimeMs: info.birthtimeMs,
+  ctimeMs: info.ctimeMs,
+  mtimeMs: info.mtimeMs,
+});
+
+const sameSourceFileIdentity = (left, right) => (
+  left?.dev === right?.dev
+  && left?.ino === right?.ino
+  && left?.size === right?.size
+  && left?.birthtimeMs === right?.birthtimeMs
+  && left?.ctimeMs === right?.ctimeMs
+  && left?.mtimeMs === right?.mtimeMs
+);
+
+export const prepareRevisionSourcePublication = async (paths, item, source) => {
+  const before = await fs.lstat(source.absolute);
+  if (!before.isFile() || before.isSymbolicLink()) {
+    throw new Error(`返修源图不是安全普通文件：${source.relative}`);
+  }
+  const snapshot = await assertRevisionSourceUnchanged(paths, item, source);
+  const after = await fs.lstat(source.absolute);
+  const beforeIdentity = sourceFileIdentity(before);
+  const identity = sourceFileIdentity(after);
+  if (!sameSourceFileIdentity(beforeIdentity, identity)) {
+    throw new Error(`返修源图在锁外准备期间发生变化：${source.relative}`);
+  }
+  return Object.freeze({ source, snapshot: Object.freeze(snapshot), identity });
+};
+
+export const assertPreparedRevisionSourceUnchanged = async (paths, item, prepared) => {
+  if (item.projectRootIdentity) {
+    const currentIdentity = await readProjectRootIdentity(paths);
+    if (currentIdentity !== item.projectRootIdentity) {
+      throw new Error("返修项目根身份已变化，禁止继续");
+    }
+  }
+  const current = await fs.lstat(prepared.source.absolute);
+  if (!current.isFile() || current.isSymbolicLink()
+    || !sameSourceFileIdentity(sourceFileIdentity(current), prepared.identity)) {
+    throw new Error(`返修源图在正式提交前发生变化：${prepared.source.relative}`);
+  }
+  return prepared.snapshot;
+};
+
 export const ensureRevisionOutputParent = async (paths, output) => {
   await assertSafeOutputPath(paths.imageOutputRoot, paths.revisionOutputRoot);
   await fs.mkdir(paths.revisionOutputRoot, { recursive: true });

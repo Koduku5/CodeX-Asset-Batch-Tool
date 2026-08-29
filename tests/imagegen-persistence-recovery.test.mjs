@@ -20,6 +20,7 @@ import {
 import { createImagegenInvocationReceiptStore } from '../src/server/imagegen-invocation-receipt-store.mjs';
 import { createImagegenProjectClaimJournal } from '../src/server/imagegen-project-claim-journal.mjs';
 import { createImagegenPersistenceRecoveryKernel } from '../src/server/imagegen-recovery/persistence-recovery-kernel.mjs';
+import { writeJsonFileAtomic } from '../src/server/storage/atomic-json-file.mjs';
 
 const PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
@@ -156,7 +157,8 @@ const advanceReceipt = async (receipt, targetState, evidence) => {
 
 const makeFixture = async (context, {
   claimState = 'image_recorded',
-  receiptState = claimState
+  receiptState = claimState,
+  journalOptions = {}
 } = {}) => {
   const createdRoot = await mkdtemp(path.join(os.tmpdir(), 'imagegen-recovery-kernel-'));
   const root = await realpath(createdRoot);
@@ -181,6 +183,7 @@ const makeFixture = async (context, {
     projectRootIdentity: FULL_FENCE.projectRootIdentity,
     lane: FULL_FENCE.lane,
     now,
+    ...journalOptions,
     verifyIntegrityResolutionVerdict(value) {
       if (!trustedVerdicts.has(value)) throw new Error('untrusted recovery verdict');
       return value;
@@ -204,22 +207,24 @@ const makeFixture = async (context, {
   for (const stableState of CLAIM_STABLE_STATES.slice(1, targetRank + 1)) {
     const evidenceSummary = stableState === 'staged'
       ? { stagedPath, pngSha256: PNG_SHA256 }
-      : stableState === 'evidence_verified'
-        ? {
-            ...LOCATOR,
-            promptSha256: PROMPT_SHA256,
-            sourceImageFingerprint: SOURCE_FINGERPRINT,
-            referenceFingerprints: REFERENCE_FINGERPRINTS,
-            stagedPath,
-            pngSha256: PNG_SHA256
-          }
-        : stableState === 'publishing'
+      : stableState === 'image_recorded'
+        ? { ...LOCATOR, savedPath, pngSha256: PNG_SHA256 }
+        : stableState === 'evidence_verified'
           ? {
-              assetKey: 'asset:character:alice',
+              ...LOCATOR,
+              promptSha256: PROMPT_SHA256,
+              sourceImageFingerprint: SOURCE_FINGERPRINT,
+              referenceFingerprints: REFERENCE_FINGERPRINTS,
               stagedPath,
               pngSha256: PNG_SHA256
             }
-          : { phase: stableState };
+          : stableState === 'publishing'
+            ? {
+                assetKey: 'asset:character:alice',
+                stagedPath,
+                pngSha256: PNG_SHA256
+              }
+            : { phase: stableState };
     await journal.advanceStable(CLAIM_FENCE, stableState, evidenceSummary);
   }
   const invocationEvidence = collectorEvidence(savedPath);
@@ -241,6 +246,89 @@ const makeFixture = async (context, {
     invocationEvidence
   };
 };
+
+test('live publication phases persist as one atomic sequence with exact recovery evidence', async (context) => {
+  let atomicWrites = 0;
+  let rejectNextWrite = false;
+  const fixture = await makeFixture(context, {
+    journalOptions: {
+      writeJsonFileAtomicImpl: async (...args) => {
+        atomicWrites += 1;
+        if (rejectNextWrite) {
+          rejectNextWrite = false;
+          const error = new Error('simulated atomic publication journal failure');
+          error.code = 'EIO';
+          throw error;
+        }
+        return writeJsonFileAtomic(...args);
+      }
+    }
+  });
+  const sequence = Object.freeze([
+    Object.freeze({
+      state: 'staged',
+      evidenceSummary: Object.freeze({
+        stagedPath: fixture.stagedPath,
+        pngSha256: PNG_SHA256
+      })
+    }),
+    Object.freeze({
+      state: 'evidence_verified',
+      evidenceSummary: Object.freeze({
+        ...LOCATOR,
+        promptSha256: PROMPT_SHA256,
+        sourceImageFingerprint: SOURCE_FINGERPRINT,
+        referenceFingerprints: REFERENCE_FINGERPRINTS,
+        stagedPath: fixture.stagedPath,
+        pngSha256: PNG_SHA256
+      })
+    }),
+    Object.freeze({
+      state: 'publishing',
+      evidenceSummary: Object.freeze({
+        assetKey: 'asset:character:alice',
+        stagedPath: fixture.stagedPath,
+        pngSha256: PNG_SHA256
+      })
+    }),
+    Object.freeze({
+      state: 'completed',
+      evidenceSummary: Object.freeze({
+        assetKey: 'asset:character:alice',
+        pngSha256: PNG_SHA256,
+        publicationEvidence: Object.freeze({ lane: 'generation' })
+      })
+    })
+  ]);
+
+  atomicWrites = 0;
+  rejectNextWrite = true;
+  await assert.rejects(
+    fixture.journal.advanceStableSequence(CLAIM_FENCE, sequence),
+    { code: 'EIO' }
+  );
+  assert.equal(atomicWrites, 1);
+  assert.equal(
+    (await fixture.createJournal().inspect(CLAIM_FENCE)).state.stableState,
+    'image_recorded',
+    'a failed atomic install exposes none of the four publication phases'
+  );
+
+  const completed = await fixture.createJournal().advanceStableSequence(CLAIM_FENCE, sequence);
+  assert.equal(atomicWrites, 2);
+  assert.equal(completed.state.stableState, 'completed');
+  assert.deepEqual(
+    completed.phaseEvidence.slice(-4).map(({ stableState, evidenceSummary }) => ({
+      stableState,
+      evidenceSummary
+    })),
+    sequence.map(({ state, evidenceSummary }) => ({ stableState: state, evidenceSummary }))
+  );
+
+  const replayed = await fixture.createJournal().advanceStableSequence(CLAIM_FENCE, sequence);
+  assert.equal(replayed.state.stableState, 'completed');
+  assert.equal(atomicWrites, 2, 'an exact sequence replay performs no additional persist');
+});
 
 const reopenFixture = (fixture) => ({
   ...fixture,
@@ -433,6 +521,32 @@ test('recovers image_recorded through completed and restart replay creates no du
   assert.deepEqual(harness.publication.versions, ['version-1']);
   assert.equal(await readFile(fixture.receiptFile, 'utf8'), receiptBeforeRestart);
   assert.equal((await restartedFixture.journal.list()).length, 1);
+});
+
+test('recovery anchors receipt PNG to immutable image_recorded journal evidence', async (context) => {
+  const fixture = await makeFixture(context, {
+    claimState: 'image_recorded',
+    receiptState: 'image_recorded'
+  });
+  const authority = fixture.receipt;
+  const receipt = Object.freeze({
+    ...authority,
+    async readSnapshot() {
+      return { ...(await authority.readSnapshot()), pngSha256: 'f'.repeat(64) };
+    }
+  });
+  const harness = makeHarness(fixture, { receipt });
+  harness.recoveryContext.receipt = receipt;
+
+  const result = await harness.createKernel().recoverClaim(harness.recoveryContext);
+
+  assert.equal(result.state, 'integrity_blocked');
+  assert.equal(result.quarantinedResults[0].reasonCode, 'PNG_SHA256_MISMATCH');
+  assert.equal(harness.calls.commits, 0);
+  assert.deepEqual(
+    harness.calls.capacityReleases.map(({ state }) => state),
+    ['integrity_blocked']
+  );
 });
 
 test('disk-reopened authorities recover every persisted crash phase without duplicate claims or versions', async (context) => {
@@ -659,6 +773,46 @@ test('final transaction rereads the invocation receipt and rejects changed PNG e
   assert.equal(harness.calls.commits, 1);
   assert.equal(harness.calls.projectBlocks.length, 0);
   assert.equal((await fixture.journal.inspect(CLAIM_FENCE)).state.overlay, 'integrity_blocked');
+});
+
+test('final transaction rejects changed revised Prompt or image completion time', async (context) => {
+  for (const scenario of [
+    {
+      label: 'revised Prompt',
+      reasonCode: 'PROMPT_EVIDENCE_MISMATCH',
+      mutate: (snapshot) => ({ ...snapshot, revisedPrompt: `${snapshot.revisedPrompt} changed` })
+    },
+    {
+      label: 'image completion time',
+      reasonCode: 'INVOCATION_RECEIPT_CONFLICT',
+      mutate: (snapshot) => ({
+        ...snapshot,
+        imageCompletedAt: new Date(Date.parse(snapshot.imageCompletedAt) + 1_000).toISOString()
+      })
+    }
+  ]) {
+    const fixture = await makeFixture(context);
+    const authority = fixture.receipt;
+    let reads = 0;
+    const receipt = Object.freeze({
+      ...authority,
+      async readSnapshot() {
+        const snapshot = await authority.readSnapshot();
+        reads += 1;
+        return reads === 1 ? snapshot : scenario.mutate(snapshot);
+      }
+    });
+    const harness = makeHarness(fixture, { receipt });
+    const result = await harness.createKernel().recoverClaim(harness.recoveryContext);
+
+    assert.equal(result.state, 'integrity_blocked', scenario.label);
+    assert.equal(
+      result.quarantinedResults[0].reasonCode,
+      scenario.reasonCode,
+      scenario.label
+    );
+    assert.equal(harness.publication.versions.length, 0, scenario.label);
+  }
 });
 
 test('locator, multiple-candidate, Prompt, PNG, source, and reference conflicts fail closed locally', async (context) => {

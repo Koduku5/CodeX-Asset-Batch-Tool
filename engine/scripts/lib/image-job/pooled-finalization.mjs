@@ -6,16 +6,23 @@ import {
   resolveImageOutputPath,
   writeJsonAtomic,
 } from "../pipeline_runtime.mjs";
-import {
-  assertImagegenPromptEvidenceMatchesClaim,
-} from "../imagegen-prompt-evidence.mjs";
+import { assertImagegenPromptEvidenceMatchesClaim } from "../imagegen-prompt-evidence.mjs";
 import { recordImagegenPoolSuccess } from "../imagegen-pool-state.mjs";
 import { recordImagegenFinalizationError } from "../imagegen-finalization-diagnostic.mjs";
 import { recoverImagegenPersistenceArtifacts } from "../imagegen-persistence-recovery.mjs";
 import {
+  assertPreparedImagegenOutputMayPublish,
+  discardPreparedImagegenOutput,
+  installPreparedImagegenOutput,
   installStagedImagegenOutput,
+  prepareStagedImagegenOutputInstall,
 } from "../imagegen-output-staging.mjs";
-import { writeGenerationGalleryReceipt } from "./gallery-receipt.mjs";
+import {
+  assertPreparedGenerationGalleryReceiptMayPublish,
+  discardPreparedGenerationGalleryReceipt,
+  prepareGenerationGalleryReceipt,
+  writeGenerationGalleryReceipt,
+} from "./gallery-receipt.mjs";
 import {
   getImageGenerationReceiptPaths,
   writeImageGenerationWorkerReceipt,
@@ -25,6 +32,54 @@ import {
   configuredConcurrencyFor,
   openContext,
 } from "./pool-context.mjs";
+export const preparePooledGenerationArtifacts = async ({
+  root,
+  opened,
+  item,
+  state,
+  staged,
+  evidence,
+}) => {
+  assertImagegenPromptEvidenceMatchesClaim({
+    evidence,
+    claimType: "generation",
+    claimId: item.key,
+    nonce: state.workerReceiptNonce,
+    outputSha256: staged.snapshot.sha256,
+  });
+  await assertContextRootUnchanged(opened);
+  const output = resolveImageOutputPath(root, opened.imageOutputRoot, item.outputPath);
+  const outputPublication = await prepareStagedImagegenOutputInstall({
+    outputRoot: opened.imageOutputRoot,
+    outputPath: output.absolute,
+    stagedPath: staged.path,
+    expected: staged.snapshot,
+    publicationId: state.workerReceiptNonce,
+  });
+  try {
+    const galleryPublication = await prepareGenerationGalleryReceipt({
+      skillRoot: root,
+      item,
+      outputSnapshot: outputPublication.snapshot,
+      usedPrompt: evidence.revisedPrompt,
+      backend: "builtin",
+      generationIdentity: state.workerReceiptNonce,
+      publicationSourcePath: outputPublication.publicationSourcePath,
+      publicationId: state.workerReceiptNonce,
+    });
+    return Object.freeze({ outputPublication, galleryPublication });
+  } catch (error) {
+    await discardPreparedImagegenOutput(outputPublication).catch(() => {});
+    throw error;
+  }
+};
+
+export const discardPreparedPooledGenerationArtifacts = async (prepared) => {
+  await Promise.all([
+    discardPreparedImagegenOutput(prepared?.outputPublication),
+    discardPreparedGenerationGalleryReceipt(prepared?.galleryPublication),
+  ]);
+};
 
 export const commitPooledGenerationArtifacts = async ({
   root,
@@ -37,7 +92,15 @@ export const commitPooledGenerationArtifacts = async ({
   evidence,
   recordPoolFeedback = true,
   maybeFault = () => {},
+  prepared = null,
+  projectIntegrityVerified = false,
 }) => {
+  if (projectIntegrityVerified !== true) {
+    const error = new Error("正式 generation publication 未通过 project integrity gate");
+    error.code = "PROJECT_INTEGRITY_GATE_REQUIRED";
+    error.reasonCode = "PROJECT_INTEGRITY_GATE_REQUIRED";
+    throw error;
+  }
   assertImagegenPromptEvidenceMatchesClaim({
     evidence,
     claimType: "generation",
@@ -45,6 +108,13 @@ export const commitPooledGenerationArtifacts = async ({
     nonce: state.workerReceiptNonce,
     outputSha256: staged.snapshot.sha256,
   });
+  if (prepared !== null) {
+    await assertPreparedImagegenOutputMayPublish(prepared.outputPublication);
+    await assertPreparedGenerationGalleryReceiptMayPublish({
+      skillRoot: root,
+      preparedPublication: prepared.galleryPublication,
+    });
+  }
   if (state.completionPhase !== "committing") {
     state.completionPhase = "committing";
     state.updatedAt = new Date().toISOString();
@@ -54,13 +124,15 @@ export const commitPooledGenerationArtifacts = async ({
   await maybeFault("after_committing_marker", { opened, item, state, staged, evidence });
   await assertContextRootUnchanged(opened);
   const output = resolveImageOutputPath(root, opened.imageOutputRoot, item.outputPath);
-  const stored = await installStagedImagegenOutput({
-    outputRoot: opened.imageOutputRoot,
-    outputPath: output.absolute,
-    stagedPath: staged.path,
-    expected: staged.snapshot,
-    replaceInvalid: true,
-  });
+  const stored = prepared === null
+    ? await installStagedImagegenOutput({
+        outputRoot: opened.imageOutputRoot,
+        outputPath: output.absolute,
+        stagedPath: staged.path,
+        expected: staged.snapshot,
+        replaceInvalid: true,
+      })
+    : await installPreparedImagegenOutput(prepared.outputPublication);
   await writeImageGenerationWorkerReceipt(receiptPaths, {
     version: 1,
     kind: "image-generation-worker-receipt",
@@ -78,6 +150,7 @@ export const commitPooledGenerationArtifacts = async ({
     usedPrompt: evidence.revisedPrompt,
     backend: "builtin",
     generationIdentity: state.workerReceiptNonce,
+    preparedPublication: prepared?.galleryPublication ?? null,
   });
   progress.items[item.key] = {
     ...state,
@@ -97,6 +170,13 @@ export const commitPooledGenerationArtifacts = async ({
   if (recordPoolFeedback) {
     await recordImagegenPoolSuccess(opened.poolStatePath, configuredConcurrencyFor(opened.context));
   }
+  return Object.freeze({
+    pngSha256: stored.sha256,
+    size: stored.size,
+    width: stored.width,
+    height: stored.height,
+    galleryReceiptPath: gallery.path,
+  });
 };
 
 export const assertNoPublishedGenerationOutput = async ({ root, opened, item }) => {
@@ -116,6 +196,32 @@ export const assertNoPublishedGenerationOutput = async ({ root, opened, item }) 
     throw error;
   }
 };
+
+const publicationRequiresRecoveryPort = (key) => {
+  const error = new Error(
+    `出图 claim ${key} 已观察到可恢复图片；必须由共享 RecoveryPort 完成正式落库`,
+  );
+  error.code = "IMAGEGEN_RECOVERY_PORT_REQUIRED";
+  error.reasonCode = "IMAGEGEN_RECOVERY_PORT_REQUIRED";
+  error.protectedRecovery = true;
+  return error;
+};
+
+const stagedOutputPresent = async (stagedPath) => {
+  try {
+    const value = await fs.lstat(stagedPath);
+    return value.isFile();
+  } catch (error) {
+    if (error?.code === "ENOENT") return false;
+    throw error;
+  }
+};
+const PROTECTED_COMPLETION_PHASES = new Set(["image_recorded", "committing"]);
+
+const generatedOutputPresent = async (state) => (
+  typeof state?.generatedImagePath === "string"
+  && await stagedOutputPresent(path.resolve(state.generatedImagePath))
+);
 
 export const recoverCommittingPooledGenerationClaims = async ({
   root,
@@ -138,14 +244,12 @@ export const recoverCommittingPooledGenerationClaims = async ({
     }
     return opened;
   };
-  if (activeEntries.some(([, state]) => state.generatedImagePath || state.completionPhase)) {
-    await ensureOpened();
-  }
   const outputContext = () => opened ?? { imageOutputRoot: path.join(root, "输出", "资产图") };
   const completed = new Set();
   const retryable = new Set();
   const transient = new Map();
   const blocked = new Map();
+  const publicationRequired = new Map();
   for (const [key, state] of activeEntries) {
     let item = opened?.context.itemByKey.get(key) ?? itemsByKey.get(key);
     if (!item) throw new Error(`出图回收 claim 不属于当前队列：${key}`);
@@ -163,6 +267,12 @@ export const recoverCommittingPooledGenerationClaims = async ({
       evidencePath: receiptPaths.promptEvidencePath,
       committing: state.completionPhase === "committing",
     });
+    if (await stagedOutputPresent(stagedPath)) {
+      const error = publicationRequiresRecoveryPort(key);
+      await recordRecoveryError(error);
+      publicationRequired.set(key, error);
+      continue;
+    }
     try {
       await ensureOpened();
       item = opened.context.itemByKey.get(key) ?? item;
@@ -178,19 +288,21 @@ export const recoverCommittingPooledGenerationClaims = async ({
         claimType: "generation",
         claimId: item.key,
         nonce: state.workerReceiptNonce,
+        searchSessionLogs: false,
       });
-      await commitPooledGenerationArtifacts({
-        root,
-        opened,
-        item,
-        state,
-        progress,
-        receiptPaths,
-        staged: { path: recovered.stagedPath, snapshot: recovered.stagedSnapshot },
-        evidence: recovered.evidence,
-      });
-      completed.add(key);
+      const error = publicationRequiresRecoveryPort(key);
+      await recordRecoveryError(error);
+      publicationRequired.set(key, error);
     } catch (error) {
+      if (PROTECTED_COMPLETION_PHASES.has(state.completionPhase)
+        || await generatedOutputPresent(state)
+        || await stagedOutputPresent(stagedPath)) {
+        await recordRecoveryError(error);
+        const protectedError = publicationRequiresRecoveryPort(key);
+        protectedError.cause = error;
+        publicationRequired.set(key, protectedError);
+        continue;
+      }
       if (error?.code === "IMAGEGEN_EVIDENCE_NOT_FLUSHED") {
         await recordRecoveryError(error);
         transient.set(key, error);
@@ -212,5 +324,12 @@ export const recoverCommittingPooledGenerationClaims = async ({
       }
     }
   }
-  return Object.freeze({ completed, retryable, transient, blocked, opened });
+  return Object.freeze({
+    completed,
+    retryable,
+    transient,
+    blocked,
+    publicationRequired,
+    opened,
+  });
 };

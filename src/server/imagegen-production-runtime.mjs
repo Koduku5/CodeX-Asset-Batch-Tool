@@ -1,15 +1,19 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { constants as fsConstants } from 'node:fs';
 import { copyFile, readFile, rename, rm, stat } from 'node:fs/promises';
-import { join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 
-import { createQuarantinedResult } from './builtin-generation/quarantined-result-contract.mjs';
+import {
+  createQuarantinedResult,
+  quarantinedResultSha256
+} from './builtin-generation/quarantined-result-contract.mjs';
 import { createImagegenIntegrityVerdictAuthority } from './imagegen-recovery/integrity-verdict-authority.mjs';
 import { createImagegenPersistenceRecoveryKernel } from './imagegen-recovery/persistence-recovery-kernel.mjs';
 import { createImagegenRecoveryPort } from './imagegen-recovery/recovery-port.mjs';
 import {
   createRecoveryPortDecision,
-  normalizeRecoveryFenceV1
+  normalizeRecoveryFenceV1,
+  recoveryFenceV1Equals
 } from './imagegen-recovery/contracts.mjs';
 import {
   VERIFIED_CODEX_APP_SERVER_V0150_IMAGE_GENERATION_PROTOCOL,
@@ -18,6 +22,48 @@ import {
 import { normalizeGenerationControlFence } from './imagegen-global-scheduler-contract.mjs';
 
 const sha256File = async (file) => createHash('sha256').update(await readFile(file)).digest('hex');
+const PNG_SHA256 = /^[0-9a-f]{64}$/u;
+
+const completedReplayStagedEvidence = (claim, receipt) => {
+  const entry = Array.isArray(claim?.phaseEvidence)
+    ? claim.phaseEvidence.find((candidate) => candidate?.stableState === 'staged')
+    : null;
+  const summary = entry?.evidenceSummary;
+  if (!summary || typeof summary !== 'object' || Array.isArray(summary)
+    || Object.keys(summary).sort().join('\0') !== ['pngSha256', 'stagedPath'].join('\0')
+    || typeof summary.stagedPath !== 'string' || !isAbsolute(summary.stagedPath)
+    || !PNG_SHA256.test(summary.pngSha256)
+    || summary.pngSha256 !== receipt?.pngSha256) {
+    const error = new Error(
+      'completed recovery claim lacks exact claim-scoped staged PNG evidence'
+    );
+    error.code = 'FORMAL_OUTPUT_HASH_CONFLICT';
+    error.reasonCode = 'FORMAL_OUTPUT_HASH_CONFLICT';
+    error.protectedRecovery = true;
+    throw error;
+  }
+  return Object.freeze({
+    stagedPath: summary.stagedPath,
+    pngSha256: summary.pngSha256
+  });
+};
+
+const completedReplayVerifiedEvidence = (claim) => {
+  const entry = Array.isArray(claim?.phaseEvidence)
+    ? claim.phaseEvidence.find((candidate) => candidate?.stableState === 'evidence_verified')
+    : null;
+  const summary = entry?.evidenceSummary;
+  if (!summary || typeof summary !== 'object' || Array.isArray(summary)) {
+    const error = new Error(
+      'completed recovery claim lacks exact verified invocation evidence'
+    );
+    error.code = 'INVOCATION_RECEIPT_CONFLICT';
+    error.reasonCode = 'INVOCATION_RECEIPT_CONFLICT';
+    error.protectedRecovery = true;
+    throw error;
+  }
+  return summary;
+};
 
 const fullFenceFor = (record) => normalizeRecoveryFenceV1({
   accountIdentityHash: record.fullFence.accountIdentityHash,
@@ -42,6 +88,10 @@ export const createImagegenProductionRuntime = ({
   now = () => new Date()
 } = {}) => {
   if (!coordinator || typeof coordinator.listProjectClaims !== 'function'
+    || typeof coordinator.withRecoveryPublicationAuthority !== 'function'
+    || typeof coordinator.withQuarantinedRecoveryPublicationAuthority !== 'function'
+    || typeof coordinator.acknowledgeRecoveryPublication !== 'function'
+    || typeof coordinator.retireQuarantinedRecoveryAuthority !== 'function'
     || typeof coordinator.releaseRecoveryClaim !== 'function'
     || typeof coordinator.setProjectAdmission !== 'function'
     || typeof coordinator.setProjectClaimingState !== 'function'
@@ -50,6 +100,7 @@ export const createImagegenProductionRuntime = ({
     || typeof codexAppServerManager.withAccountScopedClientAdmission !== 'function'
     || !managedCodexWorkspace || typeof managedCodexWorkspace.prepareClaimStaging !== 'function'
     || !projectIntegrityGate || typeof projectIntegrityGate.readProjectGate !== 'function'
+    || typeof projectIntegrityGate.withProjectIntegrityClear !== 'function'
     || typeof resolveProjectRecord !== 'function' || typeof now !== 'function') {
     throw new TypeError('production ImageGen runtime dependencies are incomplete');
   }
@@ -69,30 +120,210 @@ export const createImagegenProductionRuntime = ({
         fullFence,
         claimFence: record.fence,
         assetKey: record.claim.queueItemKey,
+        quarantinedResult: record.quarantinedResult ?? null,
+        releasedPublication: record.releasedPublication ?? null,
         journal: record.authorities.journal,
         receipt: record.authorities.receipt,
         integrityVerdictPort: verdictAuthority,
         submitter: Object.freeze({
-          commitRecovered: (input) => record.port.commitRecovered({
-            ...input,
-            execution: record.execution,
-            generatedImageRoot: record.generatedImagesRoot,
-            sessionRoots: record.sessionRoots,
-            verifyFenceInTransaction: async (observedFence) => {
-              if (await projectIntegrityGate.readProjectGate({
-                projectId: record.fence.projectId
-              })) {
-                const error = new Error(
-                  '项目正式状态已被安全阻断，恢复结果不得进入正式输出'
-                );
-                error.code = 'PROJECT_INTEGRITY_GATE_ACTIVE';
-                error.reasonCode = 'PROJECT_INTEGRITY_GATE_ACTIVE';
-                throw error;
+          commitRecovered: async (input) => {
+            let capacityReleased = false;
+            let publicationAuthority = null;
+            let terminalAuthority = null;
+            const quarantinedResult = input.quarantinedResult
+              ?? record.quarantinedResult
+              ?? null;
+            const quarantineAuthoritySha256 = quarantinedResult === null
+              ? null
+              : quarantinedResultSha256(quarantinedResult);
+            const publicationResult = await record.port.commitRecovered({
+              ...input,
+              execution: record.execution,
+              generatedImageRoot: record.generatedImagesRoot,
+              sessionRoots: record.sessionRoots,
+              // Engine preparation remains outside the authority locks. Only
+              // its final lane transaction enters gate -> permit -> lane.
+              withProjectIntegrityClear: async (laneOperation) => {
+                const authorize = quarantinedResult === null
+                  ? coordinator.withRecoveryPublicationAuthority
+                  : coordinator.withQuarantinedRecoveryPublicationAuthority;
+                const authorized = await authorize({
+                  fullFence: record.fullFence,
+                  receipt: input.receipt,
+                  expectedPngSha256: input.staged.pngSha256,
+                  ...(quarantinedResult === null ? {} : { quarantinedResult }),
+                  operation: (authority) => {
+                    publicationAuthority = authority;
+                    return laneOperation(authority);
+                  },
+                  completePublication: (result) => record.authorities.journal.advanceStable(
+                    record.fence,
+                    'completed',
+                    {
+                      assetKey: record.claim.queueItemKey,
+                      pngSha256: result.pngSha256,
+                      publicationEvidence: result.publicationEvidence ?? null
+                    }
+                  )
+                });
+                capacityReleased = authorized.capacityReleased;
+                terminalAuthority = authorized.terminalAuthority;
+                return authorized.publicationResult;
+              },
+              verifyFenceInTransaction: async (observedFence, observedAuthority) => {
+                const specialAuthority = quarantineAuthoritySha256 !== null
+                  && observedAuthority?.publicationPermit?.quarantineAuthoritySha256
+                    === quarantineAuthoritySha256
+                  && observedAuthority?.quarantineAuthoritySha256
+                    === quarantineAuthoritySha256
+                  && observedAuthority?.recoveryFence
+                  && recoveryFenceV1Equals(
+                    fullFence,
+                    observedAuthority.recoveryFence
+                  );
+                if (!observedAuthority || observedAuthority !== publicationAuthority
+                  || observedAuthority.publicationPermit?.pngSha256
+                    !== input.staged.pngSha256
+                  || observedAuthority.accountIdentityHash
+                    !== record.fullFence.accountIdentityHash
+                  || (!specialAuthority
+                    && observedAuthority.runtimeGeneration
+                      !== record.fence.runtimeGeneration)) {
+                  const error = new Error(
+                    '恢复结果正式落库缺少当前 App Server account/runtime authority'
+                  );
+                  error.code = 'IMAGEGEN_RUNTIME_CHANGED_BEFORE_PUBLICATION';
+                  error.reasonCode = 'RUNTIME_GENERATION_MISMATCH';
+                  throw error;
+                }
+                return input.verifyFenceInTransaction(observedFence, observedAuthority);
               }
-              return input.verifyFenceInTransaction(observedFence);
+            });
+            if (terminalAuthority === null) {
+              throw new Error('recovery publication completed without terminal authority');
             }
-          }),
-          inspectPublication: (input) => record.port.inspectPublication(input)
+            await coordinator.acknowledgeRecoveryPublication({
+              fullFence,
+              terminalAuthority
+            });
+            return Object.freeze({
+              ...publicationResult,
+              capacityReleased
+            });
+          },
+          finalizeCompletedPublication: async ({ claim, receipt }) => {
+            const staged = completedReplayStagedEvidence(claim, receipt);
+            const evidenceSummary = completedReplayVerifiedEvidence(claim);
+            const quarantinedResult = record.quarantinedResult ?? null;
+            const quarantineAuthoritySha256 = quarantinedResult === null
+              ? null
+              : quarantinedResultSha256(quarantinedResult);
+            const transactionFenceToken = Object.freeze({
+              claimId: fullFence.claimId,
+              completedReplay: true
+            });
+            let publicationAuthority = null;
+            let authorizedPublication = null;
+            let capacityReleased = false;
+            let terminalAuthority = null;
+            const settlement = await record.port.commitRecovered({
+              execution: record.execution,
+              fullFence,
+              assetKey: record.claim.queueItemKey,
+              receipt,
+              staged,
+              evidenceSummary,
+              generatedImageRoot: record.generatedImagesRoot,
+              sessionRoots: record.sessionRoots,
+              // The worker prepares and hashes its claim-scoped evidence before
+              // entering this wrapper. Only its final queue/pool transaction is
+              // enclosed by project gate -> scheduler permit -> lane lock.
+              withProjectIntegrityClear: async (laneOperation) => {
+                const authorize = quarantinedResult === null
+                  ? coordinator.withRecoveryPublicationAuthority
+                  : coordinator.withQuarantinedRecoveryPublicationAuthority;
+                const authorized = await authorize({
+                  fullFence,
+                  receipt,
+                  expectedPngSha256: staged.pngSha256,
+                  ...(quarantinedResult === null ? {} : { quarantinedResult }),
+                  operation: (authority) => {
+                    publicationAuthority = authority;
+                    return laneOperation(authority);
+                  }
+                });
+                authorizedPublication = authorized.publicationResult;
+                capacityReleased = authorized.capacityReleased;
+                terminalAuthority = authorized.terminalAuthority;
+                return authorized.publicationResult;
+              },
+              verifyFenceInTransaction: async (observedFence, observedAuthority) => {
+                const specialAuthority = quarantineAuthoritySha256 !== null
+                  && observedAuthority?.publicationPermit?.quarantineAuthoritySha256
+                    === quarantineAuthoritySha256
+                  && observedAuthority?.quarantineAuthoritySha256
+                    === quarantineAuthoritySha256
+                  && observedAuthority?.recoveryFence
+                  && recoveryFenceV1Equals(fullFence, observedAuthority.recoveryFence);
+                if (!recoveryFenceV1Equals(fullFence, observedFence)
+                  || !observedAuthority || observedAuthority !== publicationAuthority
+                  || observedAuthority.accountIdentityHash !== fullFence.accountIdentityHash
+                  || (!specialAuthority
+                    && observedAuthority.runtimeGeneration !== fullFence.runtimeGeneration)
+                  || observedAuthority.publicationPermit?.pngSha256 !== staged.pngSha256) {
+                  const error = new Error(
+                    'completed replay lost its exact App Server, permit, or ClaimFence authority'
+                  );
+                  error.code = 'IMAGEGEN_RUNTIME_CHANGED_BEFORE_PUBLICATION';
+                  error.reasonCode = 'RUNTIME_GENERATION_MISMATCH';
+                  error.protectedRecovery = true;
+                  throw error;
+                }
+                return transactionFenceToken;
+              }
+            });
+            if (settlement?.transactionFenceToken !== transactionFenceToken
+              || settlement.pngSha256 !== staged.pngSha256
+              || authorizedPublication?.pngSha256 !== staged.pngSha256
+              || capacityReleased !== true
+              || terminalAuthority === null) {
+              const error = new Error(
+                'completed replay did not prove its exact lane transaction and durable permit'
+              );
+              error.code = 'FORMAL_OUTPUT_HASH_CONFLICT';
+              error.reasonCode = 'FORMAL_OUTPUT_HASH_CONFLICT';
+              error.protectedRecovery = true;
+              throw error;
+            }
+            await coordinator.acknowledgeRecoveryPublication({
+              fullFence,
+              terminalAuthority
+            });
+            return Object.freeze({
+              publication: authorizedPublication,
+              capacityReleased
+            });
+          },
+          inspectPublication: (input) => record.port.inspectPublication(input),
+          recheckQuarantined: async ({ claim, receipt, staged }) => {
+            const publication = await record.port.inspectPublication({
+              fullFence,
+              claim,
+              receipt
+            });
+            const resolved = publication?.state === 'not_completed'
+              || (publication?.state === 'completed'
+                && publication.pngSha256 === staged.pngSha256);
+            return Object.freeze({
+              resolved,
+              fullFence,
+              evidenceSummary: Object.freeze({
+                state: publication?.state ?? 'unknown',
+                pngSha256: publication?.pngSha256 ?? null,
+                expectedPngSha256: staged.pngSha256
+              })
+            });
+          }
         })
       });
     });
@@ -271,21 +502,25 @@ export const createImagegenProductionRuntime = ({
         context.journal.inspect(context.claimFence),
         context.receipt.readSnapshot()
       ]);
-      if (claim.state.overlay !== 'integrity_blocked') continue;
-      results.push(createQuarantinedResult({
-        claimId: context.fullFence.claimId,
-        executionId: context.fullFence.executionId,
-        lane: context.fullFence.lane,
-        assetKey: context.assetKey,
-        reasonCode: claim.overlayDiagnostic.reasonCode,
-        message: claim.overlayDiagnostic.message.slice(0, 500),
-        generatedImagePath: receipt.savedPath,
-        pngSha256: receipt.pngSha256,
-        threadId: receipt.threadId,
-        turnId: receipt.turnId,
-        itemId: receipt.itemId,
-        createdAt: claim.overlayDiagnostic.observedAt
-      }));
+      if (claim.state.overlay === 'integrity_blocked') {
+        results.push(createQuarantinedResult({
+          claimId: context.fullFence.claimId,
+          executionId: context.fullFence.executionId,
+          lane: context.fullFence.lane,
+          assetKey: context.assetKey,
+          reasonCode: claim.overlayDiagnostic.reasonCode,
+          message: claim.overlayDiagnostic.message.slice(0, 500),
+          generatedImagePath: receipt.savedPath,
+          pngSha256: receipt.pngSha256,
+          threadId: receipt.threadId,
+          turnId: receipt.turnId,
+          itemId: receipt.itemId,
+          createdAt: claim.overlayDiagnostic.observedAt
+        }));
+      } else if (context.quarantinedResult !== null
+        && context.releasedPublication?.outcome !== 'provider_success') {
+        results.push(context.quarantinedResult);
+      }
     }
     return Object.freeze(results);
   };
@@ -303,6 +538,9 @@ export const createImagegenProductionRuntime = ({
       }
     }),
     retentionPort: Object.freeze({ retainDiscarded: async () => true }),
+    quarantineAuthorityPort: Object.freeze({
+      retire: (input) => coordinator.retireQuarantinedRecoveryAuthority(input)
+    }),
     projectGatePort: projectIntegrityGate,
     now
   });
@@ -385,7 +623,8 @@ export const createImagegenProductionRuntime = ({
         quarantinedResults.push(result);
         await coordinator.releaseRecoveryClaim({
           fullFence: context.fullFence,
-          state: 'integrity_blocked'
+          state: 'integrity_blocked',
+          quarantinedResult: result
         });
       } else {
         const diagnostic = {

@@ -1,7 +1,18 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import crypto from "node:crypto";
-import { copyFile, mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import {
+  copyFile,
+  link as linkFile,
+  mkdtemp,
+  mkdir,
+  readFile,
+  readdir,
+  rename,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -40,8 +51,22 @@ import {
   writeGenerationGalleryReceipt,
 } from "../engine/scripts/lib/image-job/gallery-receipt.mjs";
 import { getImageRevisionPaths } from "../engine/scripts/lib/image-revision/paths.mjs";
-import { installGalleryBlob } from "../engine/scripts/lib/image-revision/blob-store.mjs";
-import { writeGalleryReceiptImmutable } from "../engine/scripts/lib/image-revision/receipt-contracts.mjs";
+import {
+  discardPreparedGalleryBlob,
+  installPreparedGalleryBlob,
+  installGalleryBlob,
+  prepareGalleryBlob,
+} from "../engine/scripts/lib/image-revision/blob-store.mjs";
+import {
+  discardPreparedGalleryReceipt,
+  prepareGalleryReceiptImmutable,
+  writeGalleryReceiptImmutable,
+} from "../engine/scripts/lib/image-revision/receipt-contracts.mjs";
+import {
+  discardPreparedImagegenOutput,
+  installPreparedImagegenOutput,
+  prepareStagedImagegenOutputInstall,
+} from "../engine/scripts/lib/imagegen-output-staging.mjs";
 import { fixedValidationInputPaths } from "../engine/scripts/lib/workbook/validation-inputs.mjs";
 import {
   makeImagegenPromptEvidence,
@@ -55,8 +80,12 @@ import {
   runImageGenerationWorkerCommand,
   startPooledImageGenerationWorker,
 } from "../engine/scripts/lib/image-job/pooled-worker.mjs";
-import { recoverCommittingPooledGenerationClaims } from "../engine/scripts/lib/image-job/pooled-finalization.mjs";
-
+import {
+  createImagegenProductionProjectIntegrityGate,
+} from "../src/server/imagegen-production-project-integrity-gate.mjs";
+import {
+  createGenerationImagegenLanePort,
+} from "../src/server/imagegen-production-lane-ports.mjs";
 const execFileAsync = promisify(execFile);
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const getScript = path.join(
@@ -81,7 +110,21 @@ const pooledWorkerScript = path.join(
   "imagegen_worker.mjs",
 );
 
-const generationCoordinatorCapability = createPooledImageGenerationCoordinatorCapability();
+const withOpenProjectIntegrity = (operation) => operation(Object.freeze({ test: true }));
+const rawGenerationCoordinatorCapability = createPooledImageGenerationCoordinatorCapability();
+const generationCoordinatorCapability = Object.freeze({
+  claimNext: (options) => rawGenerationCoordinatorCapability.claimNext(options),
+  rehydrateClaim: (options) => rawGenerationCoordinatorCapability.rehydrateClaim(options),
+  settleCompleted: (options) => rawGenerationCoordinatorCapability.settleCompleted({
+    ...options,
+    withProjectIntegrityClear: options.withProjectIntegrityClear ?? withOpenProjectIntegrity,
+  }),
+  settleFailed: (options) => rawGenerationCoordinatorCapability.settleFailed({
+    ...options,
+    withProjectIntegrityClear: options.withProjectIntegrityClear ?? withOpenProjectIntegrity,
+  }),
+  settleIsolated: (options) => rawGenerationCoordinatorCapability.settleIsolated(options),
+});
 const startManagedGeneration = (options) => generationCoordinatorCapability.claimNext(options);
 const definitionSource = path.join(
   repositoryRoot,
@@ -99,6 +142,10 @@ const validationInputManifest = path.join(
 );
 const PNG = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+  "base64",
+);
+const PNG_DIFFERENT = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC",
   "base64",
 );
 const SHEETS = ["角色", "生物", "群演", "场景", "道具"];
@@ -122,6 +169,74 @@ const makeClaimFence = ({
   fenceEpoch,
   runtimeGeneration: TEST_RUNTIME_GENERATION,
 });
+
+const deferred = () => {
+  let resolve;
+  const promise = new Promise((settle) => { resolve = settle; });
+  return { promise, resolve };
+};
+
+const blockGenerationProject = (gate, project, claimFence) => gate.blockProject({
+  fullFence: {
+    accountIdentityHash: "f".repeat(64),
+    projectRootIdentity: `test-root:${project.root}`,
+    ...claimFence,
+  },
+  reasonCode: "FORMAL_OUTPUT_HASH_CONFLICT",
+  quarantinedResult: {
+    version: 1,
+    claimId: claimFence.claimId,
+    executionId: claimFence.executionId,
+    lane: claimFence.lane,
+    assetKey: project.item.key,
+    reasonCode: "FORMAL_OUTPUT_HASH_CONFLICT",
+    message: "formal output conflict injected before final publication",
+    generatedImagePath: null,
+    pngSha256: null,
+    threadId: null,
+    turnId: null,
+    itemId: null,
+    createdAt: "2026-08-29T00:00:00.000Z",
+    availableActions: ["recheck_quarantined_result", "discard_quarantined_result"],
+  },
+});
+
+const generationFormalPublicationPaths = (project, claimFence) => {
+  const pngSha256 = crypto.createHash("sha256").update(PNG).digest("hex");
+  const galleryPaths = getImageRevisionPaths(project.root);
+  const imageId = makeGenerationGalleryImageId({
+    assetKey: `characters:${project.item.assetId}`,
+    sha256: pngSha256,
+    backend: "builtin",
+    generationIdentity: claimFence.nonce,
+  });
+  return Object.freeze({
+    output: project.outputAbsolute,
+    workerReceipt: getImageGenerationReceiptPaths(
+      project.root,
+      path.join(project.root, "cache"),
+      { nonce: claimFence.nonce },
+    ).workerReceiptPath,
+    galleryReceipt: path.join(galleryPaths.galleryReceiptRoot, `${imageId}.json`),
+    galleryBlob: path.join(
+      galleryPaths.galleryBlobRoot,
+      pngSha256.slice(0, 2),
+      `${pngSha256}.png`,
+    ),
+  });
+};
+
+const assertGenerationFormalPublicationAbsent = async (project, claimFence) => {
+  const targets = generationFormalPublicationPaths(project, claimFence);
+  await Promise.all(Object.values(targets).map(
+    (target) => assert.rejects(stat(target), { code: "ENOENT" }),
+  ));
+  const progress = JSON.parse(await readFile(
+    path.join(project.root, "cache", "出图进度.json"),
+    "utf8",
+  ));
+  assert.notEqual(progress.items[project.item.key].status, "completed");
+};
 
 const claimFenceCliArgs = (claimFence) => [
   "--project-id", claimFence.projectId,
@@ -487,7 +602,7 @@ test("pooled status does not count a completed image with missing asset-input ev
   }), { done: false });
 });
 
-test("pooled generation claims require coordinator capability while thin CLI only settles", async (t) => {
+test("pooled generation claims and settlement require coordinator capability", async (t) => {
   const project = await makeProject();
   t.after(() => rm(project.root, { recursive: true, force: true }));
   const finalPrompt = "immutable pooled ImageGen prompt";
@@ -574,21 +689,37 @@ test("pooled generation claims require coordinator capability while thin CLI onl
     /WORKER_RUNTIME_FAILED/u,
   );
 
-  const retried = await runJson(pooledWorkerScript, [
-    project.root,
-    "generation",
-    "fail-and-next",
-    "--execution-id",
+  const beforeDeniedSettlement = await readFile(
+    path.join(project.root, "cache", "出图进度.json"),
+    "utf8",
+  );
+  await assert.rejects(
+    runJson(pooledWorkerScript, [
+      project.root,
+      "generation",
+      "fail-and-next",
+      "--execution-id",
+      executionId,
+      "--slot",
+      "1",
+      ...claimFenceCliArgs(firstFence),
+      "--error-code",
+      "SERVICE_BUSY",
+    ]),
+    /GLOBAL_SCHEDULER_REQUIRED/u,
+  );
+  assert.equal(
+    await readFile(path.join(project.root, "cache", "出图进度.json"), "utf8"),
+    beforeDeniedSettlement,
+  );
+  const retried = await generationCoordinatorCapability.settleFailed({
+    root: project.root,
     executionId,
-    "--slot",
-    "1",
-    ...claimFenceCliArgs(firstFence),
-    "--error-code",
-    "SERVICE_BUSY",
-  ]);
+    slot: 1,
+    claimFence: firstFence,
+    errorCode: "SERVICE_BUSY",
+  });
   assert.equal(retried.failed.claimId, claimed.claimId);
-  assert.equal(retried.code, "GLOBAL_SCHEDULER_REQUIRED");
-  assert.equal(retried.next, null);
   assert.equal(Object.hasOwn(retried, "imagegenRequest"), false);
   assert.equal(JSON.stringify(retried).includes("execScript"), false);
   const secondFence = makeClaimFence({ executionId, slot: 1, fenceEpoch: 1 });
@@ -606,9 +737,8 @@ test("pooled generation claims require coordinator capability while thin CLI onl
     prompt: "这份迟到结果不得进入普通出图库",
   });
   await assert.rejects(
-    runImageGenerationWorkerCommand({
+    generationCoordinatorCapability.settleCompleted({
       root: project.root,
-      command: "complete-and-next",
       executionId,
       slot: 1,
       claimFence: secondFence,
@@ -852,17 +982,301 @@ test("split pooled generation APIs settle one claim without implicitly claiming 
   }), { done: true });
   await assertCoordinatorLeaseUnchanged("an empty production claim must retain the coordinator lease");
 
-  const compatibilityCompletion = await runImageGenerationWorkerCommand({
-    root: project.root,
-    command: "complete-and-next",
-    executionId,
-    slot: 1,
-    claimFence: firstFence,
+  await assert.rejects(
+    runImageGenerationWorkerCommand({
+      root: project.root,
+      command: "complete-and-next",
+      executionId,
+      slot: 1,
+      claimFence: firstFence,
+    }),
+    (error) => error?.code === "GLOBAL_SCHEDULER_REQUIRED",
+  );
+});
+
+test("project integrity blocks generation normal and recovery publication at the final boundary", async (t) => {
+  await t.test("normal completion", async (context) => {
+    const project = await makeProject();
+    context.after(() => rm(project.root, { recursive: true, force: true }));
+    const executionId = `execution-${"c".repeat(32)}`;
+    const claimFence = makeClaimFence({ executionId, slot: 1 });
+    const prompt = "project-gated normal generation";
+    await preparePooledProject({ project, finalPrompt: prompt, executionId });
+    await startManagedGeneration({
+      root: project.root,
+      executionId,
+      slot: 1,
+      claimFence,
+    });
+    const generated = await writeGeneratedEvent({
+      projectRoot: project.root,
+      prompt,
+      directory: "project-gated-normal-codex-home",
+    });
+    const gateFile = path.join(project.root, "project-integrity-gate.normal.json");
+    const gate = createImagegenProductionProjectIntegrityGate({ storeFile: gateFile });
+    const beforeFinalCommit = deferred();
+    const releaseFinalCommit = deferred();
+    const completing = generationCoordinatorCapability.settleCompleted({
+      root: project.root,
+      executionId,
+      slot: 1,
+      claimFence,
+      ...generated,
+      withProjectIntegrityClear: (operation) => gate.withProjectIntegrityClear({
+        projectId: claimFence.projectId,
+      }, operation),
+      maybeFault: async (phase) => {
+        if (phase !== "before_final_commit") return;
+        beforeFinalCommit.resolve();
+        await releaseFinalCommit.promise;
+      },
+    });
+    await beforeFinalCommit.promise;
+    await assertGenerationFormalPublicationAbsent(project, claimFence);
+    await blockGenerationProject(gate, project, claimFence);
+    releaseFinalCommit.resolve();
+
+    await assert.rejects(completing, { code: "PROJECT_INTEGRITY_GATE_ACTIVE" });
+    await assertGenerationFormalPublicationAbsent(project, claimFence);
+    assert.equal(await gate.readProjectGate({ projectId: claimFence.projectId }), true);
+    assert.equal(await createImagegenProductionProjectIntegrityGate({
+      storeFile: gateFile,
+    }).readProjectGate({ projectId: claimFence.projectId }), true);
   });
-  assert.equal(compatibilityCompletion.recovered.claimId, first.claimId);
-  assert.equal(compatibilityCompletion.code, "GLOBAL_SCHEDULER_REQUIRED");
-  assert.equal(compatibilityCompletion.next, null);
-  assert.equal(Object.hasOwn(compatibilityCompletion, "imagegenRequest"), false);
+
+  await t.test("staged recovery", async (context) => {
+    const project = await makeProject();
+    context.after(() => rm(project.root, { recursive: true, force: true }));
+    const executionId = `execution-${"d".repeat(32)}`;
+    const claimFence = makeClaimFence({ executionId, slot: 1 });
+    const prompt = "project-gated recovered generation";
+    await preparePooledProject({ project, finalPrompt: prompt, executionId });
+    await startManagedGeneration({
+      root: project.root,
+      executionId,
+      slot: 1,
+      claimFence,
+    });
+    const generated = await writeGeneratedEvent({
+      projectRoot: project.root,
+      prompt,
+      directory: "project-gated-recovery-codex-home",
+    });
+    await assert.rejects(
+      generationCoordinatorCapability.settleCompleted({
+        root: project.root,
+        executionId,
+        slot: 1,
+        claimFence,
+        ...generated,
+        maybeFault: (phase) => {
+          if (phase === "before_final_commit") {
+            throw new Error("leave generation artifacts staged for recovery");
+          }
+        },
+      }),
+      /leave generation artifacts staged for recovery/u,
+    );
+    const opened = await openPooledGenerationContext({ root: project.root });
+    const execution = {
+      projectId: claimFence.projectId,
+      projectRoot: project.root,
+      projectRootIdentity: opened.rootIdentity,
+      executionId,
+      workerCount: 1,
+    };
+    const recoveryPort = createGenerationImagegenLanePort({
+      builtinGenerationSupervisor: {
+        listPendingActions: async () => [],
+        prepareManagedDispatch: async () => { throw new Error("not called"); },
+      },
+      resolveProjectRecord: async () => ({
+        rootPath: project.root,
+        identity: opened.rootIdentity,
+        metadata: { projectId: claimFence.projectId },
+      }),
+      releaseProjectExecution: async () => true,
+      renewProjectExecution: async (lease) => lease,
+    });
+    const gateFile = path.join(project.root, "project-integrity-gate.recovery.json");
+    const gate = createImagegenProductionProjectIntegrityGate({ storeFile: gateFile });
+    const pngSha256 = crypto.createHash("sha256").update(PNG).digest("hex");
+    const promptSha256 = crypto.createHash("sha256").update(prompt, "utf8").digest("hex");
+    const verifiedEvidence = {
+      threadId: "thread-generation-recovery",
+      turnId: "turn-generation-recovery",
+      itemId: "item-generation-recovery",
+      promptSha256,
+      sourceImageFingerprint: null,
+      referenceFingerprints: [],
+      stagedPath: generated.generatedPath,
+      pngSha256,
+    };
+    let recoveryCommitAttempted = false;
+    const recovering = recoveryPort.commitRecovered({
+      execution,
+      fullFence: {
+        accountIdentityHash: "f".repeat(64),
+        projectRootIdentity: opened.rootIdentity,
+        ...claimFence,
+      },
+      assetKey: project.item.key,
+      receipt: {
+        threadId: verifiedEvidence.threadId,
+        turnId: verifiedEvidence.turnId,
+        itemId: verifiedEvidence.itemId,
+        promptSha256,
+        sourceImageFingerprint: null,
+        referenceFingerprints: [],
+        savedPath: generated.generatedPath,
+        pngSha256,
+        imageCompletedAt: "2026-08-19T03:04:05.000Z",
+        revisedPrompt: "项目阻断前已验证的生成 Prompt",
+      },
+      staged: {
+        stagedPath: generated.generatedPath,
+        pngSha256,
+      },
+      evidenceSummary: verifiedEvidence,
+      generatedImageRoot: generated.generatedImageRoot,
+      sessionRoots: generated.sessionRoots,
+      withProjectIntegrityClear: async (operation) => {
+        await blockGenerationProject(gate, project, claimFence);
+        return gate.withProjectIntegrityClear({ projectId: claimFence.projectId }, operation);
+      },
+      verifyFenceInTransaction: async () => {
+        recoveryCommitAttempted = true;
+        return Object.freeze({ committed: true });
+      },
+    });
+
+    await assert.rejects(recovering, { code: "PROJECT_INTEGRITY_GATE_ACTIVE" });
+    assert.equal(recoveryCommitAttempted, false);
+    await assertGenerationFormalPublicationAbsent(project, claimFence);
+    assert.equal(await gate.readProjectGate({ projectId: claimFence.projectId }), true);
+    assert.equal(await createImagegenProductionProjectIntegrityGate({
+      storeFile: gateFile,
+    }).readProjectGate({ projectId: claimFence.projectId }), true);
+  });
+
+  await t.test("clear gate publishes one immutable receipt across exact replay", async (context) => {
+    const project = await makeProject();
+    context.after(() => rm(project.root, { recursive: true, force: true }));
+    const executionId = `execution-${"e".repeat(32)}`;
+    const claimFence = makeClaimFence({ executionId, slot: 1 });
+    const prompt = "project-gated clear generation";
+    await preparePooledProject({ project, finalPrompt: prompt, executionId });
+    await startManagedGeneration({
+      root: project.root,
+      executionId,
+      slot: 1,
+      claimFence,
+    });
+    const generated = await writeGeneratedEvent({
+      projectRoot: project.root,
+      prompt,
+      directory: "project-gated-clear-codex-home",
+    });
+    const gate = createImagegenProductionProjectIntegrityGate({
+      storeFile: path.join(project.root, "project-integrity-gate.clear.json"),
+    });
+    let gateEntries = 0;
+    let fenceChecks = 0;
+    const settlement = {
+      root: project.root,
+      executionId,
+      slot: 1,
+      claimFence,
+      ...generated,
+      withProjectIntegrityClear: (operation) => {
+        gateEntries += 1;
+        return gate.withProjectIntegrityClear({
+          projectId: claimFence.projectId,
+        }, operation);
+      },
+      verifyFenceInTransaction: async () => {
+        fenceChecks += 1;
+      },
+    };
+    await generationCoordinatorCapability.settleCompleted(settlement);
+    const publication = generationFormalPublicationPaths(project, claimFence);
+    const originalReceipt = await readFile(publication.galleryReceipt, "utf8");
+    const replay = await generationCoordinatorCapability.settleCompleted(settlement);
+    assert.equal(replay.recovered.claimId, claimFence.claimId);
+    assert.equal(gateEntries, 2, "normal completion and exact replay both enter the gate");
+    assert.equal(fenceChecks, 2, "exact replay re-proves the fence inside the lane transaction");
+    assert.equal(await readFile(publication.galleryReceipt, "utf8"), originalReceipt);
+    assert.deepEqual(
+      (await readdir(path.dirname(publication.galleryReceipt))).filter((name) => name.endsWith(".json")),
+      [path.basename(publication.galleryReceipt)],
+    );
+
+    await writeFile(publication.output, PNG_DIFFERENT);
+    await assert.rejects(
+      generationCoordinatorCapability.settleCompleted(settlement),
+      { code: "FORMAL_OUTPUT_HASH_CONFLICT" },
+    );
+    assert.equal(gateEntries, 3, "tampered replay still enters the project gate");
+    assert.equal(
+      fenceChecks,
+      2,
+      "tampered formal PNG is rejected before scheduler authority can be confirmed",
+    );
+
+  });
+
+  await t.test("a different blob at the formal hash path is project-blocking and never overwritten", async (context) => {
+    const project = await makeProject();
+    context.after(() => rm(project.root, { recursive: true, force: true }));
+    const executionId = `execution-${"f".repeat(32)}`;
+    const claimFence = makeClaimFence({ executionId, slot: 1 });
+    const prompt = "project-gated Gallery blob conflict";
+    await preparePooledProject({ project, finalPrompt: prompt, executionId });
+    await startManagedGeneration({
+      root: project.root,
+      executionId,
+      slot: 1,
+      claimFence,
+    });
+    const generated = await writeGeneratedEvent({
+      projectRoot: project.root,
+      prompt,
+      directory: "project-gated-blob-conflict-codex-home",
+    });
+    const publication = generationFormalPublicationPaths(project, claimFence);
+    await mkdir(path.dirname(publication.galleryBlob), { recursive: true });
+    await writeFile(publication.galleryBlob, PNG_DIFFERENT);
+    const gate = createImagegenProductionProjectIntegrityGate({
+      storeFile: path.join(project.root, "project-integrity-gate.blob-conflict.json"),
+    });
+
+    await assert.rejects(
+      generationCoordinatorCapability.settleCompleted({
+        root: project.root,
+        executionId,
+        slot: 1,
+        claimFence,
+        ...generated,
+        withProjectIntegrityClear: (operation) => gate.withProjectIntegrityClear({
+          projectId: claimFence.projectId,
+        }, operation),
+      }),
+      (error) => error?.reasonCode === "GALLERY_RECEIPT_CONFLICT",
+    );
+
+    assert.deepEqual(await readFile(publication.galleryBlob), PNG_DIFFERENT);
+    await Promise.all([
+      publication.output,
+      publication.workerReceipt,
+      publication.galleryReceipt,
+    ].map((target) => assert.rejects(stat(target), { code: "ENOENT" })));
+    const progress = JSON.parse(await readFile(
+      path.join(project.root, "cache", "出图进度.json"),
+      "utf8",
+    ));
+    assert.notEqual(progress.items[project.item.key].status, "completed");
+  });
 });
 
 test("split settlement rechecks the complete claim fence in the final mutation transaction", async (t) => {
@@ -893,9 +1307,8 @@ test("split settlement rechecks the complete claim fence in the final mutation t
         ...generated,
         maybeFault: async (stage) => {
           if (stage !== "after_recovery_before_settlement") return;
-          await runImageGenerationWorkerCommand({
+          await generationCoordinatorCapability.settleFailed({
             root: project.root,
-            command: "fail",
             executionId,
             slot: 1,
             claimFence: firstFence,
@@ -952,9 +1365,8 @@ test("split settlement rechecks the complete claim fence in the final mutation t
         errorCode: "LATE_FAILURE",
         maybeFault: async (stage) => {
           if (stage !== "after_recovery_before_settlement") return;
-          await runImageGenerationWorkerCommand({
+          await generationCoordinatorCapability.settleFailed({
             root: project.root,
-            command: "fail",
             executionId,
             slot: 1,
             claimFence: firstFence,
@@ -992,7 +1404,7 @@ test("pooled generation recovery completes a crash after the durable commit mark
   t.after(() => rm(project.root, { recursive: true, force: true }));
   const executionId = `execution-${"8".repeat(32)}`;
   const claimFence = makeClaimFence({ executionId, slot: 1 });
-  const prepared = await preparePooledProject({
+  await preparePooledProject({
     project,
     finalPrompt: "durable pooled completion prompt",
     executionId,
@@ -1010,9 +1422,8 @@ test("pooled generation recovery completes a crash after the durable commit mark
     directory: "commit-crash-codex-home",
   });
   await assert.rejects(
-    runImageGenerationWorkerCommand({
+    generationCoordinatorCapability.settleCompleted({
       root: project.root,
-      command: "complete-and-next",
       executionId,
       slot: 1,
       claimFence,
@@ -1028,14 +1439,13 @@ test("pooled generation recovery completes a crash after the durable commit mark
   assert.equal(interrupted.items[project.item.key].completionPhase, "committing");
   await assert.rejects(stat(project.outputAbsolute), /ENOENT/u);
 
-  const recovery = await recoverCommittingPooledGenerationClaims({
+  const recovery = await generationCoordinatorCapability.settleCompleted({
     root: project.root,
-    cacheDir: path.join(project.root, "cache"),
-    queue: prepared.queue,
-    progress: interrupted,
-    activeEntries: [[project.item.key, interrupted.items[project.item.key]]],
+    executionId,
+    slot: 1,
+    claimFence,
   });
-  assert.deepEqual([...recovery.completed], [project.item.key]);
+  assert.equal(recovery.recovered.claimId, claimFence.claimId);
   assert.equal((await stat(project.outputAbsolute)).isFile(), true);
   const completed = JSON.parse(await readFile(progressPath, "utf8"));
   assert.equal(completed.items[project.item.key].status, "completed");
@@ -1059,7 +1469,7 @@ test("server recovery finds an unreported ImageGen output and reads the exec-wra
   const executionId = `execution-${"9".repeat(32)}`;
   const claimFence = makeClaimFence({ executionId, slot: 1 });
   const finalPrompt = "服务端自动抢救实际提交的 Prompt";
-  const prepared = await preparePooledProject({ project, finalPrompt, executionId });
+  await preparePooledProject({ project, finalPrompt, executionId });
   const claim = await startManagedGeneration({
     root: project.root,
     executionId,
@@ -1107,19 +1517,16 @@ test("server recovery finds an unreported ImageGen output and reads the exec-wra
   const previousCodexHome = process.env.CODEX_HOME;
   process.env.CODEX_HOME = codexRoot;
   try {
-    const recovery = await recoverCommittingPooledGenerationClaims({
+    const recovery = await generationCoordinatorCapability.settleCompleted({
       root: project.root,
-      cacheDir: path.join(project.root, "cache"),
-      queue: prepared.queue,
-      progress,
-      activeEntries: [[project.item.key, progress.items[project.item.key]]],
+      executionId,
+      slot: 1,
+      claimFence,
+      generatedPath,
+      generatedImageRoot: path.join(codexRoot, "generated_images"),
+      sessionRoots: [sessionRoot],
     });
-    assert.equal(recovery.blocked.size, 0,
-      [...recovery.blocked.values()].map((error) => error.message).join('; '));
-    assert.equal(recovery.transient.size, 0,
-      [...recovery.transient.values()].map((error) => error.message).join('; '));
-    assert.equal(recovery.retryable.size, 0);
-    assert.deepEqual([...recovery.completed], [project.item.key]);
+    assert.equal(recovery.completed.claimId, claim.claimId);
   } finally {
     if (previousCodexHome === undefined) delete process.env.CODEX_HOME;
     else process.env.CODEX_HOME = previousCodexHome;
@@ -1127,6 +1534,64 @@ test("server recovery finds an unreported ImageGen output and reads the exec-wra
   assert.equal((await stat(project.outputAbsolute)).isFile(), true);
   const completed = JSON.parse(await readFile(progressPath, "utf8"));
   assert.equal(completed.items[project.item.key].status, "completed");
+});
+
+test("server recovery uses the frozen generation prompt when App Server omits revisedPrompt", async (t) => {
+  const project = await makeProject();
+  t.after(() => rm(project.root, { recursive: true, force: true }));
+  const executionId = `execution-${"a".repeat(32)}`;
+  const claimFence = makeClaimFence({ executionId, slot: 1 });
+  const finalPrompt = "App Server 未改写时使用的冻结普通出图 Prompt";
+  await preparePooledProject({ project, finalPrompt, executionId });
+  await startManagedGeneration({
+    root: project.root,
+    executionId,
+    slot: 1,
+    claimFence,
+  });
+  const generated = await writeGeneratedEvent({
+    projectRoot: project.root,
+    prompt: "此 JSONL 文本不得成为恢复回退来源",
+    directory: "null-revised-prompt-codex-home",
+  });
+  const sessionId = path.basename(path.dirname(generated.generatedPath));
+  const callId = path.basename(generated.generatedPath, path.extname(generated.generatedPath));
+  const pngSha256 = crypto.createHash("sha256").update(PNG).digest("hex");
+
+  await generationCoordinatorCapability.settleCompleted({
+    root: project.root,
+    executionId,
+    slot: 1,
+    claimFence,
+    ...generated,
+    recoveryPromptEvidence: {
+      version: 1,
+      kind: "imagegen-revised-prompt-evidence",
+      claimType: "generation",
+      claimId: project.item.key,
+      nonce: claimFence.nonce,
+      sessionId,
+      callId,
+      eventTimestamp: "2026-08-30T01:02:03.000Z",
+      savedImageSha256: pngSha256,
+      revisedPrompt: null,
+    },
+    recoveryExpectedPromptSha256: crypto
+      .createHash("sha256")
+      .update(finalPrompt, "utf8")
+      .digest("hex"),
+  });
+
+  const progress = JSON.parse(await readFile(
+    path.join(project.root, "cache", "出图进度.json"),
+    "utf8",
+  ));
+  const receiptPath = path.resolve(
+    project.root,
+    ...progress.items[project.item.key].galleryReceiptPath.split("/"),
+  );
+  const receipt = JSON.parse(await readFile(receiptPath, "utf8"));
+  assert.equal(receipt.usedPrompt, finalPrompt);
 });
 
 test("a pause gate does not abandon an already claimed pooled generation item", async (t) => {
@@ -1190,9 +1655,8 @@ test("split fail/recover adopts a fully staged generation instead of recording f
     directory: "recover-staged-codex-home",
   });
   await assert.rejects(
-    runImageGenerationWorkerCommand({
+    generationCoordinatorCapability.settleCompleted({
       root: project.root,
-      command: "complete-and-next",
       executionId,
       slot: 1,
       claimFence,
@@ -1223,6 +1687,7 @@ test("split fail/recover adopts a fully staged generation instead of recording f
     slot: 1,
     claimFence,
     errorCode: "PERSISTENCE_FAILURE",
+    withProjectIntegrityClear: withOpenProjectIntegrity,
   });
   assert.equal(settled.recovered.claimId, claim.claimId);
   assert.equal(settled.failed, undefined);
@@ -1549,6 +2014,714 @@ test("immutable gallery receipts sync their directory after publishing and befor
   assert.deepEqual(syncEvents, ["created", "reused"]);
 });
 
+test("generation immutable receipt preserves historical v2 blobPath compatibility", async (t) => {
+  const project = await makeProject();
+  t.after(() => rm(project.root, { recursive: true, force: true }));
+  await writeFile(project.outputAbsolute, PNG);
+  const outputStat = await stat(project.outputAbsolute);
+  const receipt = makeGenerationGalleryReceipt({
+    item: project.item,
+    outputSnapshot: {
+      sha256: sha256(PNG),
+      size: PNG.length,
+      width: 1,
+      height: 1,
+      mtimeMs: outputStat.mtimeMs,
+    },
+    usedPrompt: "immutable blob path prompt",
+    backend: "builtin",
+    generationIdentity: "55555555-5555-4555-8555-555555555555",
+  });
+  const paths = getImageRevisionPaths(project.root);
+  const created = await writeGalleryReceiptImmutable(paths, receipt);
+  const alternate = {
+    ...created.receipt,
+    blobPath: path.posix.join(
+      "state",
+      "gallery",
+      "blobs",
+      created.receipt.file.sha256.slice(0, 2),
+      `${created.receipt.file.sha256}.png`,
+    ),
+  };
+  assert.notEqual(alternate.blobPath, created.receipt.blobPath);
+  await writeFile(
+    path.join(paths.galleryReceiptRoot, `${created.receipt.imageId}.json`),
+    `${JSON.stringify(alternate, null, 2)}\n`,
+    "utf8",
+  );
+
+  const receiptPath = path.join(paths.galleryReceiptRoot, `${created.receipt.imageId}.json`);
+  const directReplay = await writeGalleryReceiptImmutable(paths, created.receipt);
+  assert.equal(directReplay.reused, true);
+  assert.equal(directReplay.receipt.blobPath, alternate.blobPath);
+  assert.deepEqual(JSON.parse(await readFile(receiptPath, "utf8")), alternate);
+
+  const prepared = await prepareGalleryReceiptImmutable(paths, created.receipt, {
+    sourcePath: project.outputAbsolute,
+  });
+  try {
+    const preparedReplay = await writeGalleryReceiptImmutable(paths, created.receipt, {
+      preparedPublication: prepared,
+    });
+    assert.equal(preparedReplay.reused, true);
+    assert.equal(preparedReplay.receipt.blobPath, alternate.blobPath);
+  } finally {
+    await discardPreparedGalleryReceipt(prepared);
+  }
+
+  const tampered = { ...alternate, usedPrompt: `${alternate.usedPrompt} tampered` };
+  await writeFile(receiptPath, `${JSON.stringify(tampered, null, 2)}\n`, "utf8");
+  await assert.rejects(
+    writeGalleryReceiptImmutable(paths, created.receipt),
+    (error) => error?.reasonCode === "GALLERY_RECEIPT_CONFLICT",
+  );
+});
+
+test("generation prepared publication reuses a legal legacy v1 receipt", async (t) => {
+  const project = await makeProject();
+  t.after(() => rm(project.root, { recursive: true, force: true }));
+  await writeFile(project.outputAbsolute, PNG);
+  const outputStat = await stat(project.outputAbsolute);
+  const receipt = makeGenerationGalleryReceipt({
+    item: project.item,
+    outputSnapshot: {
+      sha256: sha256(PNG),
+      size: PNG.length,
+      width: 1,
+      height: 1,
+      mtimeMs: outputStat.mtimeMs,
+    },
+    usedPrompt: "legacy receipt replay prompt",
+    backend: "builtin",
+    generationIdentity: "66666666-6666-4666-8666-666666666666",
+  });
+  const paths = getImageRevisionPaths(project.root);
+  const created = await writeGalleryReceiptImmutable(paths, receipt);
+  const { blobPath: _blobPath, ...legacyFields } = created.receipt;
+  const legacyReceipt = { ...legacyFields, version: 1 };
+  const receiptPath = path.join(paths.galleryReceiptRoot, `${created.receipt.imageId}.json`);
+  await writeFile(receiptPath, `${JSON.stringify(legacyReceipt, null, 2)}\n`, "utf8");
+  const prepared = await prepareGalleryReceiptImmutable(paths, created.receipt, {
+    sourcePath: project.outputAbsolute,
+  });
+  try {
+    const replay = await writeGalleryReceiptImmutable(paths, created.receipt, {
+      preparedPublication: prepared,
+    });
+    assert.equal(replay.reused, true);
+    assert.equal(replay.receipt.version, 1);
+    assert.deepEqual(JSON.parse(await readFile(receiptPath, "utf8")), legacyReceipt);
+  } finally {
+    await discardPreparedGalleryReceipt(prepared);
+  }
+});
+
+test("prepared formal output syncs its parent directory after exclusive publication", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "imagegen-output-durability-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const stagedPath = path.join(root, "staged.png");
+  const outputRoot = path.join(root, "formal");
+  const outputPath = path.join(outputRoot, "result.png");
+  await mkdir(outputRoot, { recursive: true });
+  await writeFile(stagedPath, PNG);
+  const prepared = await prepareStagedImagegenOutputInstall({
+    outputRoot,
+    outputPath,
+    stagedPath,
+    publicationId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+    expected: {
+      sha256: sha256(PNG),
+      size: PNG.length,
+      width: 1,
+      height: 1,
+    },
+  });
+  const synchronized = [];
+
+  await installPreparedImagegenOutput(prepared, {
+    syncDirectory: async (directory) => {
+      assert.equal(directory, outputRoot);
+      assert.deepEqual(await readFile(outputPath), PNG);
+      synchronized.push(directory);
+    },
+  });
+
+  assert.deepEqual(synchronized, [outputRoot]);
+});
+
+test("prepared formal output reuses only the exact claim-scoped crash candidate", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "imagegen-output-crash-reuse-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const stagedPath = path.join(root, "staged.png");
+  const outputRoot = path.join(root, "formal");
+  const outputPath = path.join(outputRoot, "result.png");
+  const publicationId = "77777777-7777-4777-8777-777777777777";
+  const expected = {
+    sha256: sha256(PNG),
+    size: PNG.length,
+    width: 1,
+    height: 1,
+  };
+  await mkdir(outputRoot, { recursive: true });
+  await writeFile(stagedPath, PNG);
+
+  const beforeCrash = await prepareStagedImagegenOutputInstall({
+    outputRoot,
+    outputPath,
+    stagedPath,
+    expected,
+    publicationId,
+  });
+  const unrelated = path.join(outputRoot, ".other-claim.publish.tmp");
+  await writeFile(unrelated, "other claim must remain", "utf8");
+  const reusedCandidateDirectorySyncs = [];
+
+  const afterRestart = await prepareStagedImagegenOutputInstall({
+    outputRoot,
+    outputPath,
+    stagedPath,
+    expected,
+    publicationId,
+    syncCandidateDirectory: async (directory) => {
+      reusedCandidateDirectorySyncs.push(directory);
+    },
+  });
+  assert.equal(afterRestart.temporaryPath, beforeCrash.temporaryPath);
+  assert.deepEqual(await readFile(afterRestart.temporaryPath), PNG);
+  assert.deepEqual(reusedCandidateDirectorySyncs, [outputRoot]);
+
+  const installed = await installPreparedImagegenOutput(afterRestart);
+  assert.equal(installed.sha256, expected.sha256);
+  assert.deepEqual(await readFile(outputPath), PNG);
+  await assert.rejects(stat(afterRestart.temporaryPath), /ENOENT/u);
+  assert.equal(await readFile(unrelated, "utf8"), "other claim must remain");
+});
+
+test("prepared formal output rebuilds an exact partial crash candidate for the same claim", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "imagegen-output-partial-crash-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const stagedPath = path.join(root, "staged.png");
+  const outputRoot = path.join(root, "formal");
+  const outputPath = path.join(outputRoot, "result.png");
+  const expected = {
+    sha256: sha256(PNG),
+    size: PNG.length,
+    width: 1,
+    height: 1,
+  };
+  await mkdir(outputRoot, { recursive: true });
+  await writeFile(stagedPath, PNG);
+  const crashed = await prepareStagedImagegenOutputInstall({
+    outputRoot,
+    outputPath,
+    stagedPath,
+    expected,
+    publicationId: "12121212-1212-4212-8212-121212121212",
+  });
+  await rm(crashed.temporaryPath);
+  await writeFile(crashed.temporaryPath, PNG.subarray(0, 24));
+
+  const recovered = await prepareStagedImagegenOutputInstall({
+    outputRoot,
+    outputPath,
+    stagedPath,
+    expected,
+    publicationId: "12121212-1212-4212-8212-121212121212",
+  });
+  assert.equal(recovered.temporaryPath, crashed.temporaryPath);
+  assert.deepEqual(await readFile(recovered.temporaryPath), PNG);
+  await installPreparedImagegenOutput(recovered);
+  assert.deepEqual(await readFile(outputPath), PNG);
+});
+
+test("prepared formal output preserves a complete wrong-hash exact candidate", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "imagegen-output-wrong-candidate-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const stagedPath = path.join(root, "staged.png");
+  const outputRoot = path.join(root, "formal");
+  const outputPath = path.join(outputRoot, "result.png");
+  const expected = {
+    sha256: sha256(PNG),
+    size: PNG.length,
+    width: 1,
+    height: 1,
+  };
+  await mkdir(outputRoot, { recursive: true });
+  await writeFile(stagedPath, PNG);
+  const crashed = await prepareStagedImagegenOutputInstall({
+    outputRoot,
+    outputPath,
+    stagedPath,
+    expected,
+    publicationId: "13131313-1313-4313-8313-131313131313",
+  });
+  await rm(crashed.temporaryPath);
+  await writeFile(crashed.temporaryPath, PNG_DIFFERENT);
+
+  await assert.rejects(
+    prepareStagedImagegenOutputInstall({
+      outputRoot,
+      outputPath,
+      stagedPath,
+      expected,
+      publicationId: "13131313-1313-4313-8313-131313131313",
+    }),
+    (error) => error?.reasonCode === "FORMAL_OUTPUT_HASH_CONFLICT",
+  );
+  assert.deepEqual(await readFile(crashed.temporaryPath), PNG_DIFFERENT);
+  await assert.rejects(stat(outputPath), /ENOENT/u);
+});
+
+test("prepared formal output rejects and retracts a same-size candidate replacement in the link window", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "imagegen-output-link-race-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const stagedPath = path.join(root, "staged.png");
+  const outputRoot = path.join(root, "formal");
+  const outputPath = path.join(outputRoot, "result.png");
+  await mkdir(outputRoot, { recursive: true });
+  await writeFile(stagedPath, PNG);
+  const prepared = await prepareStagedImagegenOutputInstall({
+    outputRoot,
+    outputPath,
+    stagedPath,
+    expected: {
+      sha256: sha256(PNG),
+      size: PNG.length,
+      width: 1,
+      height: 1,
+    },
+    publicationId: "88888888-8888-4888-8888-888888888888",
+  });
+  const replacement = `${prepared.temporaryPath}.replacement`;
+  await writeFile(replacement, Buffer.alloc(PNG.length, 0x41));
+
+  await assert.rejects(
+    installPreparedImagegenOutput(prepared, {
+      linkFile: async (source, target) => {
+        await rm(source);
+        await rename(replacement, source);
+        await linkFile(source, target);
+      },
+    }),
+    (error) => error?.reasonCode === "FORMAL_OUTPUT_HASH_CONFLICT",
+  );
+  await assert.rejects(stat(outputPath), /ENOENT/u);
+});
+
+test("prepared formal output retracts its link when the source alias disappears before identity capture", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "imagegen-output-source-disappears-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const stagedPath = path.join(root, "staged.png");
+  const outputRoot = path.join(root, "formal");
+  const outputPath = path.join(outputRoot, "result.png");
+  await mkdir(outputRoot, { recursive: true });
+  await writeFile(stagedPath, PNG);
+  const prepared = await prepareStagedImagegenOutputInstall({
+    outputRoot,
+    outputPath,
+    stagedPath,
+    expected: {
+      sha256: sha256(PNG),
+      size: PNG.length,
+      width: 1,
+      height: 1,
+    },
+    publicationId: "23232323-2323-4323-8323-232323232323",
+  });
+
+  await assert.rejects(
+    installPreparedImagegenOutput(prepared, {
+      linkFile: async (source, target) => {
+        await linkFile(source, target);
+        await rm(source);
+      },
+    }),
+    (error) => error?.code === "ENOENT",
+  );
+  await assert.rejects(stat(outputPath), /ENOENT/u);
+});
+
+test("prepared formal output never deletes a candidate path replaced after link identity capture", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "imagegen-output-candidate-replaced-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const stagedPath = path.join(root, "staged.png");
+  const outputRoot = path.join(root, "formal");
+  const outputPath = path.join(outputRoot, "result.png");
+  await mkdir(outputRoot, { recursive: true });
+  await writeFile(stagedPath, PNG);
+  const prepared = await prepareStagedImagegenOutputInstall({
+    outputRoot,
+    outputPath,
+    stagedPath,
+    expected: {
+      sha256: sha256(PNG),
+      size: PNG.length,
+      width: 1,
+      height: 1,
+    },
+    publicationId: "14141414-1414-4414-8414-141414141414",
+  });
+  const replacementPath = `${prepared.temporaryPath}.replacement`;
+  const replacementBytes = Buffer.alloc(PNG.length, 0x43);
+  await writeFile(replacementPath, replacementBytes);
+
+  await assert.rejects(
+    installPreparedImagegenOutput(prepared, {
+      maybeFault: async (phase) => {
+        if (phase !== "before_candidate_unlink") return;
+        await rm(prepared.temporaryPath);
+        await rename(replacementPath, prepared.temporaryPath);
+      },
+    }),
+    (error) => error?.reasonCode === "FORMAL_OUTPUT_HASH_CONFLICT",
+  );
+  assert.deepEqual(await readFile(prepared.temporaryPath), replacementBytes);
+  await assert.rejects(stat(outputPath), /ENOENT/u);
+});
+
+test("discarding a prepared formal output never deletes a replaced candidate path", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "imagegen-output-discard-replaced-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const stagedPath = path.join(root, "staged.png");
+  const outputRoot = path.join(root, "formal");
+  const outputPath = path.join(outputRoot, "result.png");
+  await mkdir(outputRoot, { recursive: true });
+  await writeFile(stagedPath, PNG);
+  const prepared = await prepareStagedImagegenOutputInstall({
+    outputRoot,
+    outputPath,
+    stagedPath,
+    expected: {
+      sha256: sha256(PNG),
+      size: PNG.length,
+      width: 1,
+      height: 1,
+    },
+    publicationId: "20202020-2020-4020-8020-202020202020",
+  });
+  const replacementPath = `${prepared.temporaryPath}.replacement`;
+  const replacementBytes = Buffer.alloc(PNG.length, 0x47);
+  await writeFile(replacementPath, replacementBytes);
+
+  await assert.rejects(
+    discardPreparedImagegenOutput(prepared, {
+      maybeFault: async (phase) => {
+        if (phase !== "before_discard_candidate_unlink") return;
+        await rm(prepared.temporaryPath);
+        await rename(replacementPath, prepared.temporaryPath);
+      },
+    }),
+    (error) => error?.reasonCode === "FORMAL_OUTPUT_HASH_CONFLICT",
+  );
+  assert.deepEqual(await readFile(prepared.temporaryPath), replacementBytes);
+});
+
+test("prepared formal output never retracts a target path replaced after link identity capture", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "imagegen-output-target-replaced-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const stagedPath = path.join(root, "staged.png");
+  const outputRoot = path.join(root, "formal");
+  const outputPath = path.join(outputRoot, "result.png");
+  await mkdir(outputRoot, { recursive: true });
+  await writeFile(stagedPath, PNG);
+  const prepared = await prepareStagedImagegenOutputInstall({
+    outputRoot,
+    outputPath,
+    stagedPath,
+    expected: {
+      sha256: sha256(PNG),
+      size: PNG.length,
+      width: 1,
+      height: 1,
+    },
+    publicationId: "15151515-1515-4515-8515-151515151515",
+  });
+  const replacementPath = `${outputPath}.replacement`;
+  const replacementBytes = Buffer.alloc(PNG.length, 0x44);
+  await writeFile(replacementPath, replacementBytes);
+
+  await assert.rejects(
+    installPreparedImagegenOutput(prepared, {
+      maybeFault: async (phase) => {
+        if (phase !== "after_link_identity") return;
+        await rm(outputPath);
+        await rename(replacementPath, outputPath);
+      },
+    }),
+    (error) => error?.reasonCode === "FORMAL_OUTPUT_HASH_CONFLICT",
+  );
+  assert.deepEqual(await readFile(outputPath), replacementBytes);
+});
+
+test("prepared Gallery blob reuses only the exact operation-scoped crash candidate", async (t) => {
+  const project = await makeProject();
+  t.after(() => rm(project.root, { recursive: true, force: true }));
+  await writeFile(project.outputAbsolute, PNG);
+  const paths = getImageRevisionPaths(project.root);
+  const expected = {
+    sha256: sha256(PNG),
+    size: PNG.length,
+    width: 1,
+    height: 1,
+  };
+  const publicationId = "99999999-9999-4999-8999-999999999999";
+  const beforeCrash = await prepareGalleryBlob({
+    paths,
+    sourcePath: project.outputAbsolute,
+    expected,
+    publicationId,
+  });
+  const unrelated = path.join(path.dirname(beforeCrash.temporaryPath), ".other-operation.publish.tmp");
+  await writeFile(unrelated, "other operation must remain", "utf8");
+  const reusedCandidateDirectorySyncs = [];
+
+  const afterRestart = await prepareGalleryBlob({
+    paths,
+    sourcePath: project.outputAbsolute,
+    expected,
+    publicationId,
+    syncCandidateDirectory: async (directory) => {
+      reusedCandidateDirectorySyncs.push(directory);
+    },
+  });
+  assert.equal(afterRestart.temporaryPath, beforeCrash.temporaryPath);
+  assert.deepEqual(await readFile(afterRestart.temporaryPath), PNG);
+  assert.deepEqual(reusedCandidateDirectorySyncs, [path.dirname(afterRestart.temporaryPath)]);
+
+  const installed = await installPreparedGalleryBlob(afterRestart);
+  assert.equal(installed.snapshot.sha256, expected.sha256);
+  assert.deepEqual(await readFile(installed.absolute), PNG);
+  await assert.rejects(stat(afterRestart.temporaryPath), /ENOENT/u);
+  assert.equal(await readFile(unrelated, "utf8"), "other operation must remain");
+});
+
+test("prepared Gallery blob rebuilds an exact partial crash candidate for the same operation", async (t) => {
+  const project = await makeProject();
+  t.after(() => rm(project.root, { recursive: true, force: true }));
+  await writeFile(project.outputAbsolute, PNG);
+  const paths = getImageRevisionPaths(project.root);
+  const expected = {
+    sha256: sha256(PNG),
+    size: PNG.length,
+    width: 1,
+    height: 1,
+  };
+  const crashed = await prepareGalleryBlob({
+    paths,
+    sourcePath: project.outputAbsolute,
+    expected,
+    publicationId: "16161616-1616-4616-8616-161616161616",
+  });
+  await rm(crashed.temporaryPath);
+  await writeFile(crashed.temporaryPath, PNG.subarray(0, 24));
+
+  const recovered = await prepareGalleryBlob({
+    paths,
+    sourcePath: project.outputAbsolute,
+    expected,
+    publicationId: "16161616-1616-4616-8616-161616161616",
+  });
+  assert.equal(recovered.temporaryPath, crashed.temporaryPath);
+  assert.deepEqual(await readFile(recovered.temporaryPath), PNG);
+  const installed = await installPreparedGalleryBlob(recovered);
+  assert.deepEqual(await readFile(installed.absolute), PNG);
+});
+
+test("prepared Gallery blob preserves a complete wrong-hash exact candidate", async (t) => {
+  const project = await makeProject();
+  t.after(() => rm(project.root, { recursive: true, force: true }));
+  await writeFile(project.outputAbsolute, PNG);
+  const paths = getImageRevisionPaths(project.root);
+  const expected = {
+    sha256: sha256(PNG),
+    size: PNG.length,
+    width: 1,
+    height: 1,
+  };
+  const crashed = await prepareGalleryBlob({
+    paths,
+    sourcePath: project.outputAbsolute,
+    expected,
+    publicationId: "17171717-1717-4717-8717-171717171717",
+  });
+  await rm(crashed.temporaryPath);
+  await writeFile(crashed.temporaryPath, PNG_DIFFERENT);
+
+  await assert.rejects(
+    prepareGalleryBlob({
+      paths,
+      sourcePath: project.outputAbsolute,
+      expected,
+      publicationId: "17171717-1717-4717-8717-171717171717",
+    }),
+    (error) => error?.reasonCode === "GALLERY_RECEIPT_CONFLICT",
+  );
+  assert.deepEqual(await readFile(crashed.temporaryPath), PNG_DIFFERENT);
+  await assert.rejects(stat(crashed.target.absolute), /ENOENT/u);
+});
+
+test("prepared Gallery blob rejects and retracts a same-size candidate replacement in the link window", async (t) => {
+  const project = await makeProject();
+  t.after(() => rm(project.root, { recursive: true, force: true }));
+  await writeFile(project.outputAbsolute, PNG);
+  const paths = getImageRevisionPaths(project.root);
+  const prepared = await prepareGalleryBlob({
+    paths,
+    sourcePath: project.outputAbsolute,
+    expected: {
+      sha256: sha256(PNG),
+      size: PNG.length,
+      width: 1,
+      height: 1,
+    },
+    publicationId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+  });
+  const replacement = `${prepared.temporaryPath}.replacement`;
+  await writeFile(replacement, Buffer.alloc(PNG.length, 0x42));
+
+  await assert.rejects(
+    installPreparedGalleryBlob(prepared, {
+      linkFile: async (source, target) => {
+        await rm(source);
+        await rename(replacement, source);
+        await linkFile(source, target);
+      },
+    }),
+    (error) => error?.reasonCode === "GALLERY_RECEIPT_CONFLICT",
+  );
+  await assert.rejects(stat(prepared.target.absolute), /ENOENT/u);
+});
+
+test("prepared Gallery blob retracts its link when the source alias disappears before identity capture", async (t) => {
+  const project = await makeProject();
+  t.after(() => rm(project.root, { recursive: true, force: true }));
+  await writeFile(project.outputAbsolute, PNG);
+  const paths = getImageRevisionPaths(project.root);
+  const prepared = await prepareGalleryBlob({
+    paths,
+    sourcePath: project.outputAbsolute,
+    expected: {
+      sha256: sha256(PNG),
+      size: PNG.length,
+      width: 1,
+      height: 1,
+    },
+    publicationId: "24242424-2424-4424-8424-242424242424",
+  });
+
+  await assert.rejects(
+    installPreparedGalleryBlob(prepared, {
+      linkFile: async (source, target) => {
+        await linkFile(source, target);
+        await rm(source);
+      },
+    }),
+    (error) => error?.code === "ENOENT",
+  );
+  await assert.rejects(stat(prepared.target.absolute), /ENOENT/u);
+});
+
+test("prepared Gallery blob never deletes a candidate path replaced after link identity capture", async (t) => {
+  const project = await makeProject();
+  t.after(() => rm(project.root, { recursive: true, force: true }));
+  await writeFile(project.outputAbsolute, PNG);
+  const paths = getImageRevisionPaths(project.root);
+  const prepared = await prepareGalleryBlob({
+    paths,
+    sourcePath: project.outputAbsolute,
+    expected: {
+      sha256: sha256(PNG),
+      size: PNG.length,
+      width: 1,
+      height: 1,
+    },
+    publicationId: "18181818-1818-4818-8818-181818181818",
+  });
+  const replacementPath = `${prepared.temporaryPath}.replacement`;
+  const replacementBytes = Buffer.alloc(PNG.length, 0x45);
+  await writeFile(replacementPath, replacementBytes);
+
+  await assert.rejects(
+    installPreparedGalleryBlob(prepared, {
+      maybeFault: async (phase) => {
+        if (phase !== "before_candidate_unlink") return;
+        await rm(prepared.temporaryPath);
+        await rename(replacementPath, prepared.temporaryPath);
+      },
+    }),
+    (error) => error?.reasonCode === "GALLERY_RECEIPT_CONFLICT",
+  );
+  assert.deepEqual(await readFile(prepared.temporaryPath), replacementBytes);
+  await assert.rejects(stat(prepared.target.absolute), /ENOENT/u);
+});
+
+test("discarding a prepared Gallery blob never deletes a replaced candidate path", async (t) => {
+  const project = await makeProject();
+  t.after(() => rm(project.root, { recursive: true, force: true }));
+  await writeFile(project.outputAbsolute, PNG);
+  const paths = getImageRevisionPaths(project.root);
+  const prepared = await prepareGalleryBlob({
+    paths,
+    sourcePath: project.outputAbsolute,
+    expected: {
+      sha256: sha256(PNG),
+      size: PNG.length,
+      width: 1,
+      height: 1,
+    },
+    publicationId: "21212121-2121-4121-8121-212121212121",
+  });
+  const replacementPath = `${prepared.temporaryPath}.replacement`;
+  const replacementBytes = Buffer.alloc(PNG.length, 0x48);
+  await writeFile(replacementPath, replacementBytes);
+
+  await assert.rejects(
+    discardPreparedGalleryBlob(prepared, {
+      maybeFault: async (phase) => {
+        if (phase !== "before_discard_candidate_unlink") return;
+        await rm(prepared.temporaryPath);
+        await rename(replacementPath, prepared.temporaryPath);
+      },
+    }),
+    (error) => error?.reasonCode === "GALLERY_RECEIPT_CONFLICT",
+  );
+  assert.deepEqual(await readFile(prepared.temporaryPath), replacementBytes);
+});
+
+test("prepared Gallery blob never retracts a target path replaced after link identity capture", async (t) => {
+  const project = await makeProject();
+  t.after(() => rm(project.root, { recursive: true, force: true }));
+  await writeFile(project.outputAbsolute, PNG);
+  const paths = getImageRevisionPaths(project.root);
+  const prepared = await prepareGalleryBlob({
+    paths,
+    sourcePath: project.outputAbsolute,
+    expected: {
+      sha256: sha256(PNG),
+      size: PNG.length,
+      width: 1,
+      height: 1,
+    },
+    publicationId: "19191919-1919-4919-8919-191919191919",
+  });
+  const replacementPath = `${prepared.target.absolute}.replacement`;
+  const replacementBytes = Buffer.alloc(PNG.length, 0x46);
+  await writeFile(replacementPath, replacementBytes);
+
+  await assert.rejects(
+    installPreparedGalleryBlob(prepared, {
+      maybeFault: async (phase) => {
+        if (phase !== "after_link_identity") return;
+        await rm(prepared.target.absolute);
+        await rename(replacementPath, prepared.target.absolute);
+      },
+    }),
+    (error) => error?.reasonCode === "GALLERY_RECEIPT_CONFLICT",
+  );
+  assert.deepEqual(await readFile(prepared.target.absolute), replacementBytes);
+});
+
 test("concurrent engine blob installs both sync the published shard before returning", {
   timeout: 5_000,
 }, async (t) => {
@@ -1596,6 +2769,42 @@ test("concurrent engine blob installs both sync the published shard before retur
 
   assert.deepEqual(results.map(({ reused }) => reused).sort(), [false, true]);
   assert.equal(syncCalls.length, 2);
+});
+
+test("existing Gallery blob preparation rejects replacement after hashing", async (t) => {
+  const project = await makeProject();
+  t.after(() => rm(project.root, { recursive: true, force: true }));
+  await writeFile(project.outputAbsolute, PNG);
+  const paths = getImageRevisionPaths(project.root);
+  const expected = {
+    sha256: sha256(PNG),
+    size: PNG.length,
+    width: 1,
+    height: 1,
+  };
+  const installed = await installGalleryBlob({
+    paths,
+    sourcePath: project.outputAbsolute,
+    expected,
+  });
+  let replacementRan = false;
+
+  await assert.rejects(
+    prepareGalleryBlob({
+      paths,
+      sourcePath: project.outputAbsolute,
+      expected,
+      publicationId: "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+      maybeFault: async (phase) => {
+        if (phase !== "after_existing_blob_hash") return;
+        replacementRan = true;
+        await writeFile(installed.absolute, PNG_DIFFERENT);
+      },
+    }),
+    (error) => error?.reasonCode === "GALLERY_RECEIPT_CONFLICT",
+  );
+  assert.equal(replacementRan, true);
+  assert.deepEqual(await readFile(installed.absolute), PNG_DIFFERENT);
 });
 
 test("normal worker receipt rejects extra fields and invalid status payloads", () => {

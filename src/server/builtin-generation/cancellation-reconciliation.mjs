@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util';
+
 import {
   applyGenerationCancellationSummary,
   bindGenerationControl,
@@ -77,68 +79,95 @@ export async function reconcileBuiltinGenerationCancellation({
       });
       return publicStatus(projectId, run, handoff, preset);
     }
-    let activated;
+    const observedRunId = run.runId;
+    const observedControlRevision = run.controlRevision;
+    const pendingConfigMatches = (current) => Boolean(
+      current?.runId === observedRunId
+      && current.controlRevision === observedControlRevision
+      && current.desiredState === 'cancelled'
+      && current.postCancelIntent === 'rebuild'
+      && current.projectIntegrityBlocked === false
+      && current.cancellation.state === 'completed'
+      && isDeepStrictEqual(current.pendingRebuildConfig, pendingConfig)
+    );
+    let activationCommit;
     try {
-    if (typeof builtinBatchService.activateSealedRebuildPreset !== 'function') {
-      fail('REBUILD_SNAPSHOT_UNAVAILABLE', '自动重建封存配置激活服务不可用');
-    }
-    const activate = () => builtinBatchService.activateSealedRebuildPreset({
-      projectId,
-      pendingRunId: pendingConfig.pendingRunId,
-      expectedBatchFingerprint: pendingConfig.batchFingerprint
-    });
-    activated = projectIntegrityGate === null
-      ? await activate()
-      : await projectIntegrityGate.withProjectIntegrityClear({ projectId }, activate);
-    if (!activated || activated.confirmedAt !== pendingConfig.confirmedAt) {
-      fail('PRESET_REVISION_MISMATCH', '待重建批次配置已经变化');
-    }
+      if (typeof builtinBatchService.activateSealedRebuildPreset !== 'function') {
+        fail('REBUILD_SNAPSHOT_UNAVAILABLE', '自动重建封存配置激活服务不可用');
+      }
+      const activateAndCommit = () => withRunFileLock(projectId, async () => {
+        const latest = await readRun(projectId);
+        if (!pendingConfigMatches(latest)) {
+          return { committed: false, run: latest, preset: null };
+        }
+        const activated = await builtinBatchService.activateSealedRebuildPreset({
+          projectId,
+          pendingRunId: pendingConfig.pendingRunId,
+          expectedBatchFingerprint: pendingConfig.batchFingerprint
+        });
+        if (!activated || activated.confirmedAt !== pendingConfig.confirmedAt) {
+          fail('PRESET_REVISION_MISMATCH', '待重建批次配置已经变化');
+        }
+        const nextRun = createBuiltinGenerationRun({
+          runId: pendingConfig.pendingRunId,
+          mode: 'reclassify-selected',
+          presetConfirmedAt: activated.confirmedAt,
+          now: now().toISOString(),
+          controlRevision: nextBuiltinGenerationControlRevision(latest)
+        });
+        await writeRun(projectId, nextRun);
+        return { committed: true, run: nextRun, preset: activated };
+      });
+      activationCommit = projectIntegrityGate === null
+        ? await activateAndCommit()
+        : await projectIntegrityGate.withProjectIntegrityClear(
+            { projectId },
+            activateAndCommit
+          );
     } catch (error) {
+      if (error?.code === 'SEALED_REBUILD_CANCELLED') {
+        run = await withRunFileLock(projectId, async () => {
+          const current = await readRun(projectId);
+          if (!pendingConfigMatches(current)) return current;
+          const next = updateBuiltinGenerationRun(current, {
+            phase: current.cancellation.state === 'completed' ? 'cancelled' : 'cancelling',
+            postCancelIntent: 'none',
+            pendingRebuildConfig: null,
+            pendingRebuildPreparation: null,
+            nextRetryAt: null,
+            lastError: ''
+          }, now().toISOString());
+          await writeRun(projectId, next);
+          return next;
+        });
+        return publicStatus(projectId, run, handoff, preset);
+      }
       run = await withRunFileLock(projectId, async () => {
         const current = await readRun(projectId);
-        if (!current || current.runId !== run.runId
+        if (!current || current.runId !== observedRunId
           || current.postCancelIntent !== 'rebuild') return current;
+        const projectIntegrityBlocked = error?.code === 'PROJECT_INTEGRITY_GATE_ACTIVE';
         const next = updateBuiltinGenerationRun(current, {
           phase: 'attention-required',
+          projectIntegrityBlocked: projectIntegrityBlocked
+            ? true
+            : current.projectIntegrityBlocked,
           nextRetryAt: null,
-          lastError: safeSupervisorMessage(error, '自动重建激活失败')
+          lastError: projectIntegrityBlocked
+            ? '项目正式状态冲突阻止自动重建'
+            : safeSupervisorMessage(error, '自动重建激活失败')
         }, now().toISOString());
         await writeRun(projectId, next);
         return next;
       });
       return publicStatus(projectId, run, handoff, preset);
     }
-    const activationCommit = await withRunFileLock(projectId, async () => {
-      const latest = await readRun(projectId);
-      if (latest?.runId !== run.runId
-        || latest.postCancelIntent !== 'rebuild'
-        || latest.cancellation.state !== 'completed'
-        || latest.pendingRebuildConfig?.pendingRunId !== pendingConfig.pendingRunId
-        || latest.pendingRebuildConfig?.batchFingerprint !== pendingConfig.batchFingerprint) {
-        return { committed: false, run: latest };
-      }
-      if (projectIntegrityGate !== null
-        && await projectIntegrityGate.readProjectGate({ projectId })) {
-        const blocked = updateBuiltinGenerationRun(latest, {
-          phase: 'attention-required',
-          projectIntegrityBlocked: true,
-          nextRetryAt: null,
-          lastError: '项目正式状态冲突阻止自动重建'
-        }, now().toISOString());
-        await writeRun(projectId, blocked);
-        return { committed: false, run: blocked };
-      }
-      const nextRun = createBuiltinGenerationRun({
-        runId: pendingConfig.pendingRunId,
-        mode: 'reclassify-selected',
-        presetConfirmedAt: activated.confirmedAt,
-        now: now().toISOString(),
-        controlRevision: nextBuiltinGenerationControlRevision(latest)
-      });
-      await writeRun(projectId, nextRun);
-      return { committed: true, run: nextRun };
-    });
-    return publicStatus(projectId, activationCommit.run, handoff, activated);
+    return publicStatus(
+      projectId,
+      activationCommit.run,
+      handoff,
+      activationCommit.preset ?? preset
+    );
   };
 
   if (run.projectIntegrityBlocked) {

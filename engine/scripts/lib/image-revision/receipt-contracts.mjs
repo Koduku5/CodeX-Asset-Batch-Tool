@@ -29,7 +29,13 @@ import {
   toPosixRelativePath,
   workerReceiptRelativePath,
 } from "./paths.mjs";
-import { installGalleryBlob } from "./blob-store.mjs";
+import {
+  assertPreparedGalleryBlobMayPublish,
+  discardPreparedGalleryBlob,
+  installGalleryBlob,
+  installPreparedGalleryBlob,
+  prepareGalleryBlob,
+} from "./blob-store.mjs";
 import {
   makeImageDerivationMetadata,
   validateImageDerivationMetadata,
@@ -391,20 +397,149 @@ export const makeGalleryReceipt = ({ item, sourceSnapshot, outputSnapshot, usedP
       : {}),
   });
 
+const galleryReceiptConflict = (message) => {
+  const error = new Error(message);
+  error.code = "GALLERY_RECEIPT_CONFLICT";
+  error.reasonCode = "GALLERY_RECEIPT_CONFLICT";
+  return error;
+};
+
 const readExistingGalleryReceipt = async (targetPath) => {
   const raw = await fs.readFile(targetPath, "utf8");
   return validateGalleryReceipt(parseJsonText(raw, "图库图片收据"));
 };
 
-const receiptCompatibilityValue = (receipt) => {
-  const { blobPath: _blobPath, ...rest } = receipt;
-  return { ...rest, version: 1 };
+const readExistingGalleryReceiptOrConflict = async (targetPath, message) => {
+  try {
+    return await readExistingGalleryReceipt(targetPath);
+  } catch (error) {
+    if (error?.code === "ENOENT" || error?.code === "GALLERY_RECEIPT_CONFLICT") {
+      throw error;
+    }
+    const conflict = galleryReceiptConflict(message);
+    conflict.cause = error;
+    throw conflict;
+  }
 };
 
-const galleryReceiptsEquivalent = (left, right) => (
-  canonicalSha256(receiptCompatibilityValue(left))
-    === canonicalSha256(receiptCompatibilityValue(right))
+const immutableGalleryReceiptsEqual = (left, right) => (
+  canonicalSha256(validateGalleryReceipt(left))
+    === canonicalSha256(validateGalleryReceipt(right))
 );
+
+const legacyV1ReceiptView = (receipt) => {
+  const { blobPath: _blobPath, ...fields } = receipt;
+  return { ...fields, version: 1 };
+};
+
+const v2ReceiptSemanticView = (receipt) => {
+  const { blobPath: _blobPath, ...fields } = receipt;
+  return fields;
+};
+
+// Compatibility is deliberately one-way for v1: only a persisted,
+// validator-approved v1 receipt may satisfy the corresponding current v2
+// expectation. Validated v2 receipts also preserve the existing cross-runtime
+// storage-layout contract: the three accepted blobPath prefixes are equivalent
+// when every other immutable field (including the content hash) is identical.
+const existingGalleryReceiptMatchesExpected = (existingValue, expectedValue) => {
+  const existing = validateGalleryReceipt(existingValue);
+  const expected = validateGalleryReceipt(expectedValue);
+  if (existing.version === 1 && expected.version === GALLERY_RECEIPT_VERSION) {
+    return canonicalSha256(existing) === canonicalSha256(legacyV1ReceiptView(expected));
+  }
+  if (existing.version === GALLERY_RECEIPT_VERSION
+    && expected.version === GALLERY_RECEIPT_VERSION) {
+    return canonicalSha256(v2ReceiptSemanticView(existing))
+      === canonicalSha256(v2ReceiptSemanticView(expected));
+  }
+  return canonicalSha256(existing) === canonicalSha256(expected);
+};
+
+const receiptWithBlobPath = (paths, value) => {
+  const validatedReceipt = validateGalleryReceipt(value);
+  return validatedReceipt.version === GALLERY_RECEIPT_VERSION
+    ? Object.freeze({
+        ...validatedReceipt,
+        blobPath: galleryBlobRelativePath(validatedReceipt.file.sha256, paths),
+      })
+    : validatedReceipt;
+};
+
+const receiptFileIdentity = (info) => Object.freeze({
+  dev: info.dev,
+  ino: info.ino,
+  size: info.size,
+  birthtimeMs: info.birthtimeMs,
+  ctimeMs: info.ctimeMs,
+  mtimeMs: info.mtimeMs,
+});
+
+const sameReceiptFileIdentity = (left, right) => (
+  left?.dev === right?.dev
+  && left?.ino === right?.ino
+  && left?.size === right?.size
+  && left?.birthtimeMs === right?.birthtimeMs
+  && left?.ctimeMs === right?.ctimeMs
+  && left?.mtimeMs === right?.mtimeMs
+);
+
+const galleryReceiptTarget = (paths, receipt) => (
+  path.join(paths.galleryReceiptRoot, `${receipt.imageId}.json`)
+);
+
+const ensureGalleryReceiptRoot = async (paths) => {
+  const galleryOwnerRoot = path.dirname(paths.galleryRoot);
+  for (const [root, directory] of [
+    [paths.skillRoot, galleryOwnerRoot],
+    [galleryOwnerRoot, paths.galleryRoot],
+    [paths.galleryRoot, paths.galleryReceiptRoot],
+  ]) {
+    await assertSafeOutputPath(root, directory);
+    await fs.mkdir(directory, { recursive: true });
+    await assertSafeOutputPath(root, directory, { targetMayBeMissing: false });
+    const info = await fs.lstat(directory);
+    if (!info.isDirectory() || info.isSymbolicLink()) {
+      throw new Error(`图库收据目录不安全：${directory}`);
+    }
+  }
+};
+
+const preflightGalleryReceipt = async (paths, receipt) => {
+  await ensureGalleryReceiptRoot(paths);
+  const targetPath = galleryReceiptTarget(paths, receipt);
+  await assertSafeOutputPath(paths.galleryReceiptRoot, targetPath);
+  try {
+    const before = await fs.lstat(targetPath);
+    if (!before.isFile() || before.isSymbolicLink()) {
+      return Object.freeze({
+        existed: true,
+        identity: receiptFileIdentity(before),
+        equivalent: false,
+      });
+    }
+    const existing = await readExistingGalleryReceiptOrConflict(
+      targetPath,
+      "图库收据已存在但内容无法验证，禁止覆盖",
+    );
+    const after = await fs.lstat(targetPath);
+    const beforeIdentity = receiptFileIdentity(before);
+    const afterIdentity = receiptFileIdentity(after);
+    if (!sameReceiptFileIdentity(beforeIdentity, afterIdentity)) {
+      throw galleryReceiptConflict("图库收据在锁外预检期间发生变化");
+    }
+    return Object.freeze({
+      existed: true,
+      identity: afterIdentity,
+      equivalent: existingGalleryReceiptMatchesExpected(existing, receipt),
+    });
+  } catch (error) {
+    if (error?.code === "ENOENT") {
+      return Object.freeze({ existed: false, identity: null, equivalent: false });
+    }
+    throw error;
+  }
+};
 
 const syncDirectoryBestEffort = async (directory) => {
   let handle;
@@ -418,28 +553,89 @@ const syncDirectoryBestEffort = async (directory) => {
   }
 };
 
+export const assertPreparedGalleryReceiptMayPublish = async (paths, preparedPublication) => {
+  if (!preparedPublication || typeof preparedPublication !== "object") {
+    throw new TypeError("prepared Gallery receipt publication is required");
+  }
+  const receipt = receiptWithBlobPath(paths, preparedPublication.receipt);
+  const targetPath = galleryReceiptTarget(paths, receipt);
+  const preflight = preparedPublication.receiptPreflight;
+  if (preparedPublication.blobPublication !== null) {
+    await assertPreparedGalleryBlobMayPublish(preparedPublication.blobPublication);
+  }
+  await ensureGalleryReceiptRoot(paths);
+  await assertSafeOutputPath(paths.galleryReceiptRoot, targetPath);
+  if (preflight?.existed === true) {
+    let currentInfo;
+    try {
+      currentInfo = await fs.lstat(targetPath);
+    } catch (error) {
+      if (error?.code === "ENOENT") {
+        throw galleryReceiptConflict("图库收据在正式提交前消失");
+      }
+      throw error;
+    }
+    if (!currentInfo.isFile() || currentInfo.isSymbolicLink()
+      || !sameReceiptFileIdentity(receiptFileIdentity(currentInfo), preflight.identity)) {
+      throw galleryReceiptConflict("图库收据在正式提交前发生变化");
+    }
+    const existing = await readExistingGalleryReceiptOrConflict(
+      targetPath,
+      "图库收据在正式提交前变得无法验证",
+    );
+    if (!preflight.equivalent || !existingGalleryReceiptMatchesExpected(existing, receipt)) {
+      throw galleryReceiptConflict(`图库收据已存在且内容不同，禁止覆盖：${receipt.imageId}`);
+    }
+    return true;
+  }
+  try {
+    const existing = await readExistingGalleryReceiptOrConflict(
+      targetPath,
+      "图库收据发生并发占用且内容无法验证",
+    );
+    if (!existingGalleryReceiptMatchesExpected(existing, receipt)) {
+      throw galleryReceiptConflict(`图库收据已存在且内容不同，禁止覆盖：${receipt.imageId}`);
+    }
+    return true;
+  } catch (error) {
+    if (error?.code === "ENOENT") return true;
+    throw error;
+  }
+};
+
 export const writeGalleryReceiptImmutable = async (
   paths,
   value,
-  { syncReceiptDirectory = syncDirectoryBestEffort } = {},
+  {
+    syncReceiptDirectory = syncDirectoryBestEffort,
+    preparedPublication = null,
+  } = {},
 ) => {
   if (typeof syncReceiptDirectory !== "function") {
     throw new TypeError("syncReceiptDirectory must be a function");
   }
-  const validatedReceipt = validateGalleryReceipt(value);
-  const receipt = validatedReceipt.version === GALLERY_RECEIPT_VERSION
-    ? Object.freeze({
-        ...validatedReceipt,
-        blobPath: galleryBlobRelativePath(validatedReceipt.file.sha256, paths),
-      })
-    : validatedReceipt;
+  const receipt = receiptWithBlobPath(paths, value);
+  if (preparedPublication !== null) {
+    await assertPreparedGalleryReceiptMayPublish(paths, preparedPublication);
+  }
   const output = resolveProjectRelativePath(paths, receipt.outputPath, "图库输出路径");
   await assertSafeOutputPath(paths.imageOutputRoot, output.absolute, { targetMayBeMissing: false });
-  const blob = await installGalleryBlob({
-    paths,
-    sourcePath: output.absolute,
-    expected: receipt.file,
-  });
+  let blob;
+  if (preparedPublication === null) {
+    blob = await installGalleryBlob({
+      paths,
+      sourcePath: output.absolute,
+      expected: receipt.file,
+    });
+  } else {
+    const preparedReceipt = receiptWithBlobPath(paths, preparedPublication.receipt);
+    if (!immutableGalleryReceiptsEqual(preparedReceipt, receipt)
+      || preparedReceipt.blobPath !== receipt.blobPath
+      || preparedPublication.blobPublication?.target?.relative !== receipt.blobPath) {
+      throw new Error("图库回执正式提交与锁外准备结果不一致");
+    }
+    blob = await installPreparedGalleryBlob(preparedPublication.blobPublication);
+  }
   if (receipt.version === GALLERY_RECEIPT_VERSION && receipt.blobPath !== blob.relative) {
     throw new Error("图库回执 blobPath 与已安装 blob 不一致");
   }
@@ -447,18 +643,19 @@ export const writeGalleryReceiptImmutable = async (
     const source = resolveRevisionSourcePath(paths, receipt.sourceFile.path);
     await assertSafeOutputPath(source.allowedRoot, source.absolute, { targetMayBeMissing: false });
   }
-  await assertSafeOutputPath(paths.galleryRoot, paths.galleryReceiptRoot);
-  await fs.mkdir(paths.galleryReceiptRoot, { recursive: true });
-  await assertSafeOutputPath(paths.galleryRoot, paths.galleryReceiptRoot);
-  const targetPath = path.join(paths.galleryReceiptRoot, `${receipt.imageId}.json`);
+  await ensureGalleryReceiptRoot(paths);
+  const targetPath = galleryReceiptTarget(paths, receipt);
   await assertSafeOutputPath(paths.galleryReceiptRoot, targetPath);
   try {
-    const existing = await readExistingGalleryReceipt(targetPath);
-    if (galleryReceiptsEquivalent(existing, receipt)) {
+    const existing = await readExistingGalleryReceiptOrConflict(
+      targetPath,
+      `图库收据已存在但内容无法验证，禁止覆盖：${receipt.imageId}`,
+    );
+    if (existingGalleryReceiptMatchesExpected(existing, receipt)) {
       await syncReceiptDirectory(paths.galleryReceiptRoot);
       return { receipt: existing, path: galleryReceiptRelativePath(paths, receipt.imageId), reused: true };
     }
-    throw new Error(`图库收据已存在且内容不同，禁止覆盖：${receipt.imageId}`);
+    throw galleryReceiptConflict(`图库收据已存在且内容不同，禁止覆盖：${receipt.imageId}`);
   } catch (error) {
     if (error?.code !== "ENOENT") throw error;
   }
@@ -479,9 +676,12 @@ export const writeGalleryReceiptImmutable = async (
     result = { receipt, path: galleryReceiptRelativePath(paths, receipt.imageId), reused: false };
   } catch (error) {
     if (error?.code === "EEXIST") {
-      const existing = await readExistingGalleryReceipt(targetPath);
-      if (!galleryReceiptsEquivalent(existing, receipt)) {
-        throw new Error(`图库收据并发写入内容不同：${receipt.imageId}`);
+      const existing = await readExistingGalleryReceiptOrConflict(
+        targetPath,
+        `图库收据并发写入后内容无法验证：${receipt.imageId}`,
+      );
+      if (!existingGalleryReceiptMatchesExpected(existing, receipt)) {
+        throw galleryReceiptConflict(`图库收据并发写入内容不同：${receipt.imageId}`);
       }
       result = { receipt: existing, path: galleryReceiptRelativePath(paths, receipt.imageId), reused: true };
     } else {
@@ -493,6 +693,45 @@ export const writeGalleryReceiptImmutable = async (
   }
   await syncReceiptDirectory(paths.galleryReceiptRoot);
   return result;
+};
+
+/**
+ * Prepare a hidden content-addressed blob candidate before entering the
+ * project gate. Neither the formal blob path nor the immutable receipt is
+ * published until writeGalleryReceiptImmutable runs inside the gated commit.
+ */
+export const prepareGalleryReceiptImmutable = async (
+  paths,
+  value,
+  { sourcePath, publicationId = null } = {},
+) => {
+  const receipt = receiptWithBlobPath(paths, value);
+  if (typeof sourcePath !== "string" || !sourcePath) {
+    throw new TypeError("Gallery receipt preparation requires sourcePath");
+  }
+  const receiptPreflight = await preflightGalleryReceipt(paths, receipt);
+  const blobPublication = receiptPreflight.existed && !receiptPreflight.equivalent
+    ? null
+    : await prepareGalleryBlob({
+        paths,
+        sourcePath,
+        expected: receipt.file,
+        publicationId: publicationId ?? receipt.imageId,
+      });
+  if (receipt.version === GALLERY_RECEIPT_VERSION
+    && blobPublication !== null
+    && receipt.blobPath !== blobPublication.target.relative) {
+    throw new Error("图库回执 blobPath 与锁外准备的 blob 不一致");
+  }
+  return Object.freeze({
+    receipt,
+    receiptPreflight,
+    blobPublication,
+  });
+};
+
+export const discardPreparedGalleryReceipt = async (preparedPublication) => {
+  await discardPreparedGalleryBlob(preparedPublication?.blobPublication);
 };
 
 export const removeWorkerReceipt = async (paths) => {

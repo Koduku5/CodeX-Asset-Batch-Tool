@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { lstat, mkdir, readFile, realpath } from 'node:fs/promises';
 import {
   basename,
@@ -14,6 +14,8 @@ import { writeJsonFileAtomic } from './storage/atomic-json-file.mjs';
 
 import {
   STATE_VERSION,
+  PRE_QUARANTINE_AUTHORITY_STATE_VERSION,
+  PRE_PUBLICATION_PERMIT_STATE_VERSION,
   LEGACY_STATE_VERSION,
   LEGACY_MIN_TOTAL_CAPACITY,
   MAX_STATE_BYTES,
@@ -52,8 +54,13 @@ import {
   PENDING_KEYS,
   QUEUE_KEYS,
   RESERVATION_KEYS,
+  V2_RESERVATION_KEYS,
   V1_RESERVATION_KEYS,
+  PUBLICATION_PERMIT_KEYS,
+  V3_PUBLICATION_PERMIT_KEYS,
   RELEASED_RESERVATION_KEYS,
+  V3_RELEASED_RESERVATION_KEYS,
+  V2_RELEASED_RESERVATION_KEYS,
   V1_RELEASED_RESERVATION_KEYS,
   ABORTED_RESERVATION_KEYS,
   TURN_CLOSED_RESERVATION_KEYS,
@@ -114,6 +121,7 @@ export {
 
 
 const targetOperations = new Map();
+const PNG_SHA256 = /^[a-f0-9]{64}$/u;
 
 const comparablePath = (value) => {
   const normalized = resolve(value).replace(/^\\\\\?\\/u, '').replaceAll('/', sep);
@@ -252,7 +260,7 @@ const migrateV1State = (value) => {
   }
   return {
     ...legacy,
-    version: STATE_VERSION,
+    version: PRE_PUBLICATION_PERMIT_STATE_VERSION,
     adaptiveCapacity: {
       cooldownUntil: null,
       feedbackEpoch: 0,
@@ -269,14 +277,87 @@ const migrateV1State = (value) => {
 
 const migrateGenerationControlState = (value) => (
   isRecord(value)
-    && value.version === STATE_VERSION
+    && [
+      PRE_PUBLICATION_PERMIT_STATE_VERSION,
+      PRE_QUARANTINE_AUTHORITY_STATE_VERSION,
+      STATE_VERSION
+    ].includes(value.version)
     && hasExactKeys(value, PRE_GENERATION_CONTROL_STATE_KEYS)
     ? { ...value, generationControlHeads: [] }
     : value
 );
 
+const migrateV2State = (value) => {
+  if (!isRecord(value) || value.version !== PRE_PUBLICATION_PERMIT_STATE_VERSION) return value;
+  if (!hasExactKeys(value, STATE_KEYS)
+    || !Array.isArray(value.reservations)
+    || value.reservations.some((entry) => !hasExactKeys(entry, V2_RESERVATION_KEYS))
+    || !Array.isArray(value.releasedReservations)
+    || value.releasedReservations.some(
+      (entry) => !hasExactKeys(entry, V2_RELEASED_RESERVATION_KEYS)
+    )) {
+    fail(
+      'IMAGEGEN_CAPACITY_STATE_INVALID',
+      'ImageGen global capacity state has an invalid pre-publication-permit envelope'
+    );
+  }
+  return {
+    ...value,
+    version: PRE_QUARANTINE_AUTHORITY_STATE_VERSION,
+    reservations: value.reservations.map((entry) => ({
+      ...entry,
+      publicationPermit: null
+    })),
+    releasedReservations: value.releasedReservations.map((entry) => ({
+      ...entry,
+      publicationPermit: null
+    }))
+  };
+};
+
+const migrateV3State = (value) => {
+  if (!isRecord(value) || value.version !== PRE_QUARANTINE_AUTHORITY_STATE_VERSION) {
+    return value;
+  }
+  if (!hasExactKeys(value, STATE_KEYS)
+    || !Array.isArray(value.reservations)
+    || value.reservations.some((entry) => (
+      !hasExactKeys(entry, RESERVATION_KEYS)
+      || (entry.publicationPermit !== null
+        && !hasExactKeys(entry.publicationPermit, V3_PUBLICATION_PERMIT_KEYS))
+    ))
+    || !Array.isArray(value.releasedReservations)
+    || value.releasedReservations.some((entry) => (
+      !hasExactKeys(entry, V3_RELEASED_RESERVATION_KEYS)
+      || (entry.publicationPermit !== null
+        && !hasExactKeys(entry.publicationPermit, V3_PUBLICATION_PERMIT_KEYS))
+    ))) {
+    fail(
+      'IMAGEGEN_CAPACITY_STATE_INVALID',
+      'ImageGen global capacity state has an invalid pre-quarantine-authority envelope'
+    );
+  }
+  const migratePermit = (permit) => permit === null
+    ? null
+    : { ...permit, quarantineAuthoritySha256: null };
+  return {
+    ...value,
+    version: STATE_VERSION,
+    reservations: value.reservations.map((entry) => ({
+      ...entry,
+      publicationPermit: migratePermit(entry.publicationPermit)
+    })),
+    releasedReservations: value.releasedReservations.map((entry) => ({
+      ...entry,
+      publicationAcknowledgedAt: null,
+      publicationPermit: migratePermit(entry.publicationPermit),
+      quarantineAuthoritySha256: null
+    }))
+  };
+};
+
 const validateState = (value, expectedAccountIdentityHash) => {
-  value = migrateGenerationControlState(migrateV1State(value));
+  value = migrateV3State(migrateV2State(migrateGenerationControlState(migrateV1State(value))));
   if (!hasExactKeys(value, STATE_KEYS)
     || value.version !== STATE_VERSION
     || value.accountIdentityHash !== expectedAccountIdentityHash
@@ -309,7 +390,7 @@ const validateState = (value, expectedAccountIdentityHash) => {
     || !Array.isArray(value.releasedReservations)
     || !Array.isArray(value.turnClosedReservations)
     || !Array.isArray(value.withdrawalJournal)) {
-    fail('IMAGEGEN_CAPACITY_STATE_INVALID', 'ImageGen global capacity state has an invalid v2 envelope');
+    fail('IMAGEGEN_CAPACITY_STATE_INVALID', 'ImageGen global capacity state has an invalid v4 envelope');
   }
 
   const projectAdmissions = new Map();
@@ -513,6 +594,16 @@ const validateState = (value, expectedAccountIdentityHash) => {
       || !isTimestamp(reservation.grantedAt)) {
       fail('IMAGEGEN_CAPACITY_STATE_INVALID', 'persisted active reservation is invalid');
     }
+    if (reservation.publicationPermit !== null
+      && (!hasExactKeys(reservation.publicationPermit, PUBLICATION_PERMIT_KEYS)
+        || reservation.publicationPermit.state !== 'publication_prepared'
+        || !RESERVATION_TOKEN.test(reservation.publicationPermit.permitId)
+        || !PNG_SHA256.test(reservation.publicationPermit.pngSha256)
+        || !PNG_SHA256.test(reservation.publicationPermit.receiptSha256)
+        || reservation.publicationPermit.quarantineAuthoritySha256 !== null
+        || !isTimestamp(reservation.publicationPermit.preparedAt))) {
+      fail('IMAGEGEN_CAPACITY_STATE_INVALID', 'persisted publication permit is invalid');
+    }
     assertSequence(reservation.grantedSequence, 'reservation grant sequence', value.sequence);
     if (eventSequences.has(reservation.grantedSequence)) {
       fail('IMAGEGEN_CAPACITY_STATE_INVALID', 'reservation grant sequence is duplicated');
@@ -547,7 +638,13 @@ const validateState = (value, expectedAccountIdentityHash) => {
     const key = queueKey(identity);
     activeByQueue.set(key, (activeByQueue.get(key) ?? 0) + 1);
     activeByLane.set(identity.lane, activeByLane.get(identity.lane) + 1);
-    normalizedReservations.push({ ...reservation, identity });
+    normalizedReservations.push({
+      ...reservation,
+      identity,
+      publicationPermit: reservation.publicationPermit === null
+        ? null
+        : { ...reservation.publicationPermit }
+    });
   }
   const abortedAdmissionIdentities = new Set();
   const normalizedAbortedReservations = [];
@@ -659,9 +756,44 @@ const validateState = (value, expectedAccountIdentityHash) => {
       || !(released.outcome === null || TERMINAL_OUTCOME_SET.has(released.outcome))
       || (released.outcome === 'provider_rate_limit'
         && released.feedbackEpoch >= value.adaptiveCapacity.feedbackEpoch)
+      || !(released.publicationAcknowledgedAt === null
+        || isTimestamp(released.publicationAcknowledgedAt))
+      || !(released.quarantineAuthoritySha256 === null
+        || PNG_SHA256.test(released.quarantineAuthoritySha256))
       || !isTimestamp(released.releasedAt)
       || reservationTokens.has(released.reservationToken)) {
       fail('IMAGEGEN_CAPACITY_STATE_INVALID', 'persisted released reservation is invalid');
+    }
+    if (released.publicationPermit !== null
+      && (!hasExactKeys(released.publicationPermit, PUBLICATION_PERMIT_KEYS)
+        || released.publicationPermit.state !== 'publication_prepared'
+        || !RESERVATION_TOKEN.test(released.publicationPermit.permitId)
+        || !PNG_SHA256.test(released.publicationPermit.pngSha256)
+        || !PNG_SHA256.test(released.publicationPermit.receiptSha256)
+        || !(released.publicationPermit.quarantineAuthoritySha256 === null
+          || PNG_SHA256.test(released.publicationPermit.quarantineAuthoritySha256))
+        || !isTimestamp(released.publicationPermit.preparedAt)
+        || !['provider_success', 'project_failure'].includes(released.outcome))) {
+      fail('IMAGEGEN_CAPACITY_STATE_INVALID', 'persisted released publication permit is invalid');
+    }
+    if ((released.publicationAcknowledgedAt !== null
+        && (released.publicationPermit === null
+          || released.quarantineAuthoritySha256 !== null))
+      || (released.quarantineAuthoritySha256 !== null
+        && (released.outcome !== 'project_failure'
+          || released.publicationAcknowledgedAt !== null
+          || (released.publicationPermit !== null
+            && released.publicationPermit.quarantineAuthoritySha256 !== null
+            && released.publicationPermit.quarantineAuthoritySha256
+              !== released.quarantineAuthoritySha256)))
+      || (released.publicationPermit?.quarantineAuthoritySha256 !== null
+        && released.publicationPermit?.quarantineAuthoritySha256 !== undefined
+        && released.quarantineAuthoritySha256 === null
+        && released.outcome !== 'provider_success')) {
+      fail(
+        'IMAGEGEN_CAPACITY_STATE_INVALID',
+        'persisted publication acknowledgement or quarantine authority is inconsistent'
+      );
     }
     const identity = validatePersistedIdentity(released.identity, { invocation: 'bound' });
     if (reservationTokens.has(released.reservationToken)) {
@@ -687,7 +819,13 @@ const validateState = (value, expectedAccountIdentityHash) => {
       fail('IMAGEGEN_CAPACITY_STATE_INVALID', 'released claim identity is duplicated');
     }
     releasedAdmissionIdentities.add(releasedAdmissionKey);
-    normalizedReleased.push({ ...released, identity });
+    normalizedReleased.push({
+      ...released,
+      identity,
+      publicationPermit: released.publicationPermit === null
+        ? null
+        : { ...released.publicationPermit }
+    });
   }
 
   return {
@@ -976,6 +1114,7 @@ const dispatchState = (state, { now, createReservationToken }) => {
       reservationToken,
       identity: request.identity,
       feedbackEpoch: state.adaptiveCapacity.feedbackEpoch,
+      publicationPermit: null,
       grantedSequence,
       grantedAt: currentTimestamp(now)
     };
@@ -1159,7 +1298,11 @@ export const openImagegenGlobalScheduler = async ({
       const text = await readFile(target, 'utf8');
       const raw = JSON.parse(text);
       const parsed = parseState(text, accountIdentityHash);
-      if (raw.version === LEGACY_STATE_VERSION
+      if ([
+        LEGACY_STATE_VERSION,
+        PRE_PUBLICATION_PERMIT_STATE_VERSION,
+        PRE_QUARANTINE_AUTHORITY_STATE_VERSION
+      ].includes(raw.version)
         || hasExactKeys(raw, PRE_GENERATION_CONTROL_STATE_KEYS)) {
         await persist(parsed);
       }
@@ -1820,6 +1963,68 @@ export const openImagegenGlobalScheduler = async ({
     });
   };
 
+  const settleActiveReservationState = ({
+    state,
+    activeIndex,
+    reservationToken,
+    identity,
+    outcome,
+    quarantineAuthoritySha256 = null
+  }) => {
+      const reservation = state.reservations[activeIndex];
+      const releasedAt = currentTimestamp(now);
+      const feedback = outcome === null ? null : applyTerminalFeedback({
+        state,
+        reservation,
+        outcome,
+        settledAt: releasedAt
+      });
+      state.reservations.splice(activeIndex, 1);
+      state.releasedReservations.push({
+        reservationToken,
+        identity,
+        feedbackEpoch: reservation.feedbackEpoch,
+        outcome,
+        publicationAcknowledgedAt: null,
+        publicationPermit: reservation.publicationPermit,
+        quarantineAuthoritySha256,
+        releasedAt
+      });
+      cleanupQueues(state);
+      let runtimeSwitch = null;
+      if (state.pendingRuntimeGeneration !== null && state.reservations.length === 0) {
+        const previousRuntimeGeneration = state.runtimeGeneration;
+        state.runtimeGeneration = state.pendingRuntimeGeneration;
+        state.pendingRuntimeGeneration = null;
+        resetFeedbackWindow(state);
+        runtimeSwitch = {
+          status: 'completed',
+          previousRuntimeGeneration,
+          runtimeGeneration: state.runtimeGeneration
+        };
+      } else if (state.pendingRuntimeGeneration !== null) {
+        runtimeSwitch = {
+          status: 'waiting',
+          nextRuntimeGeneration: state.pendingRuntimeGeneration,
+          activeReservations: state.reservations.length
+        };
+      }
+      const dispatched = state.pendingRuntimeGeneration === null
+        ? dispatchWithoutConsumingCloseHeadroom(state, { now, createReservationToken })
+        : { changed: false, result: { grants: [] } };
+      return {
+        changed: true,
+        result: {
+          status: outcome === null ? 'released' : 'settled',
+          ...(outcome === null ? {} : { outcome, feedback }),
+          grants: dispatched.result.grants,
+          dispatchStatus: dispatched.result.status ?? 'runtime_switch_pending',
+          dispatchErrorCode: dispatched.result.errorCode ?? null,
+          runtimeSwitch
+        }
+      };
+  };
+
   const settleImageBoundReservation = ({ reservationToken, identity, outcome = null }) => mutate(
     async (state) => {
       const activeIndex = state.reservations.findIndex(
@@ -1891,54 +2096,19 @@ export const openImagegenGlobalScheduler = async ({
       if (!sameIdentity(reservation.identity, identity)) {
         fail('IMAGEGEN_RESERVATION_IDENTITY_MISMATCH', 'active token identity does not match');
       }
-      const releasedAt = currentTimestamp(now);
-      const feedback = outcome === null ? null : applyTerminalFeedback({
+      if (reservation.publicationPermit !== null) {
+        fail(
+          'IMAGEGEN_RESERVATION_PUBLICATION_IN_PROGRESS',
+          'a prepared publication permit must be finalized before reservation settlement'
+        );
+      }
+      return settleActiveReservationState({
         state,
-        reservation,
-        outcome,
-        settledAt: releasedAt
-      });
-      state.reservations.splice(activeIndex, 1);
-      state.releasedReservations.push({
+        activeIndex,
         reservationToken,
         identity,
-        feedbackEpoch: reservation.feedbackEpoch,
-        outcome,
-        releasedAt
+        outcome
       });
-      cleanupQueues(state);
-      let runtimeSwitch = null;
-      if (state.pendingRuntimeGeneration !== null && state.reservations.length === 0) {
-        const previousRuntimeGeneration = state.runtimeGeneration;
-        state.runtimeGeneration = state.pendingRuntimeGeneration;
-        state.pendingRuntimeGeneration = null;
-        resetFeedbackWindow(state);
-        runtimeSwitch = {
-          status: 'completed',
-          previousRuntimeGeneration,
-          runtimeGeneration: state.runtimeGeneration
-        };
-      } else if (state.pendingRuntimeGeneration !== null) {
-        runtimeSwitch = {
-          status: 'waiting',
-          nextRuntimeGeneration: state.pendingRuntimeGeneration,
-          activeReservations: state.reservations.length
-        };
-      }
-      const dispatched = state.pendingRuntimeGeneration === null
-        ? dispatchWithoutConsumingCloseHeadroom(state, { now, createReservationToken })
-        : { changed: false, result: { grants: [] } };
-      return {
-        changed: true,
-        result: {
-          status: outcome === null ? 'released' : 'settled',
-          ...(outcome === null ? {} : { outcome, feedback }),
-          grants: dispatched.result.grants,
-          dispatchStatus: dispatched.result.status ?? 'runtime_switch_pending',
-          dispatchErrorCode: dispatched.result.errorCode ?? null,
-          runtimeSwitch
-        }
-      };
     }
   );
 
@@ -1964,6 +2134,869 @@ export const openImagegenGlobalScheduler = async ({
     });
   };
 
+  const normalizeSha256 = (value, label) => {
+    if (typeof value !== 'string' || !PNG_SHA256.test(value)) {
+      throw new TypeError(`${label} must be a lowercase SHA-256 hex digest`);
+    }
+    return value;
+  };
+
+  const normalizeNullableSha256 = (value, label) => value === null
+    ? null
+    : normalizeSha256(value, label);
+
+  /**
+   * Releases capacity for an image whose exact result is retained in quarantine.
+   * The authority digest is intentionally separate from a publication permit: a
+   * normal recovery can never revive it without the explicit verified-recheck API.
+   */
+  const settleQuarantinedReservation = (input) => {
+    assertExactRecord(
+      input,
+      ['identity', 'quarantineAuthoritySha256', 'reservationToken'],
+      'quarantined reservation settlement input'
+    );
+    const reservationToken = normalizeReservationToken(input.reservationToken);
+    const identity = normalizeIdentity(input.identity, { invocation: 'bound' });
+    const quarantineAuthoritySha256 = normalizeSha256(
+      input.quarantineAuthoritySha256,
+      'quarantineAuthoritySha256'
+    );
+    return mutate(async (state) => {
+      const activeIndex = state.reservations.findIndex(
+        (entry) => entry.reservationToken === reservationToken
+      );
+      if (activeIndex < 0) {
+        const released = state.releasedReservations.find(
+          (entry) => entry.reservationToken === reservationToken
+        ) ?? null;
+        if (released === null) {
+          fail('IMAGEGEN_RESERVATION_NOT_FOUND', 'quarantined reservation token is unknown');
+        }
+        if (!sameIdentity(released.identity, identity)) {
+          fail(
+            'IMAGEGEN_RESERVATION_IDENTITY_MISMATCH',
+            'quarantined reservation identity does not match'
+          );
+        }
+        if (released.outcome !== 'project_failure'
+          || released.quarantineAuthoritySha256 !== quarantineAuthoritySha256) {
+          fail(
+            'IMAGEGEN_RESERVATION_QUARANTINE_AUTHORITY_CONFLICT',
+            'released reservation is not bound to the exact quarantine authority'
+          );
+        }
+        return {
+          changed: false,
+          result: {
+            status: 'already_quarantined',
+            outcome: released.outcome,
+            grants: [],
+            runtimeSwitch: state.pendingRuntimeGeneration === null
+              ? null
+              : { status: 'waiting', nextRuntimeGeneration: state.pendingRuntimeGeneration }
+          }
+        };
+      }
+      const reservation = state.reservations[activeIndex];
+      if (!sameIdentity(reservation.identity, identity)) {
+        fail(
+          'IMAGEGEN_RESERVATION_IDENTITY_MISMATCH',
+          'active quarantined reservation identity does not match'
+        );
+      }
+      if (reservation.publicationPermit !== null) {
+        fail(
+          'IMAGEGEN_RESERVATION_PUBLICATION_IN_PROGRESS',
+          'a prepared publication permit cannot be replaced by quarantine settlement'
+        );
+      }
+      return settleActiveReservationState({
+        state,
+        activeIndex,
+        reservationToken,
+        identity,
+        outcome: 'project_failure',
+        quarantineAuthoritySha256
+      });
+    });
+  };
+
+  const publicationPermitId = ({
+    accountIdentityHash,
+    reservationToken,
+    identity,
+    pngSha256,
+    receiptSha256
+  }) => (
+    `publication:${createHash('sha256').update(JSON.stringify([
+      accountIdentityHash,
+      reservationToken,
+      ...IDENTITY_KEYS.map((key) => identity[key]),
+      pngSha256,
+      receiptSha256
+    ])).digest('hex')}`
+  );
+
+  const quarantinedPublicationPermitId = ({
+    accountIdentityHash,
+    reservationToken,
+    identity,
+    pngSha256,
+    receiptSha256,
+    quarantineAuthoritySha256
+  }) => (
+    `quarantine-publication:${createHash('sha256').update(JSON.stringify([
+      accountIdentityHash,
+      reservationToken,
+      ...IDENTITY_KEYS.map((key) => identity[key]),
+      pngSha256,
+      receiptSha256,
+      quarantineAuthoritySha256
+    ])).digest('hex')}`
+  );
+
+  const preparePublicationPermit = (input) => {
+    assertExactRecord(
+      input,
+      ['identity', 'pngSha256', 'receiptSha256', 'reservationToken'],
+      'publication permit preparation input'
+    );
+    const reservationToken = normalizeReservationToken(input.reservationToken);
+    const identity = normalizeIdentity(input.identity, { invocation: 'bound' });
+    if (!PNG_SHA256.test(input.pngSha256) || !PNG_SHA256.test(input.receiptSha256)) {
+      throw new TypeError('publication permit PNG or receipt SHA-256 is invalid');
+    }
+    return mutate(async (state) => {
+      const permitId = publicationPermitId({
+        accountIdentityHash: state.accountIdentityHash,
+        reservationToken,
+        identity,
+        pngSha256: input.pngSha256,
+        receiptSha256: input.receiptSha256
+      });
+      const activeIndex = state.reservations.findIndex(
+        (entry) => entry.reservationToken === reservationToken
+      );
+      if (activeIndex < 0) {
+        const released = state.releasedReservations.find(
+          (entry) => entry.reservationToken === reservationToken
+        ) ?? null;
+        if (released !== null && !sameIdentity(released.identity, identity)) {
+          fail(
+            'IMAGEGEN_RESERVATION_IDENTITY_MISMATCH',
+            'released publication reservation identity does not match'
+          );
+        }
+        if (released?.quarantineAuthoritySha256 !== null
+          && released?.quarantineAuthoritySha256 !== undefined) {
+          fail(
+            'IMAGEGEN_RESERVATION_PUBLICATION_AUTHORITY_RETIRED',
+            'quarantined publication authority requires an explicit verified recheck'
+          );
+        }
+        if (released !== null
+          && released.outcome === 'provider_success'
+          && released.publicationPermit?.permitId === permitId
+          && released.publicationPermit.pngSha256 === input.pngSha256
+          && released.publicationPermit.receiptSha256 === input.receiptSha256
+          && released.publicationPermit.quarantineAuthoritySha256 === null) {
+          if (released.publicationAcknowledgedAt !== null) {
+            fail(
+              'IMAGEGEN_RESERVATION_PUBLICATION_ACKNOWLEDGED',
+              'acknowledged publication no longer carries recovery authority'
+            );
+          }
+          return {
+            changed: false,
+            result: {
+              status: 'already_committed',
+              permit: released.publicationPermit
+            }
+          };
+        }
+        if (released !== null && released.publicationPermit !== null) {
+          fail(
+            'IMAGEGEN_RESERVATION_PUBLICATION_PERMIT_CONFLICT',
+            'released reservation cannot replay a different publication identity or permit'
+          );
+        }
+        fail(
+          'IMAGEGEN_RESERVATION_PUBLICATION_AUTHORITY_RETIRED',
+          'reservation was released, settled, aborted, or retired before publication preparation'
+        );
+      }
+      const reservation = state.reservations[activeIndex];
+      if (!sameIdentity(reservation.identity, identity)) {
+        fail(
+          'IMAGEGEN_RESERVATION_IDENTITY_MISMATCH',
+          'active publication reservation identity does not match'
+        );
+      }
+      const admission = projectAdmission(state, identity.projectId);
+      if (state.pendingRuntimeGeneration !== null
+        || ['cancelled', 'project_integrity_blocked'].includes(admission)) {
+        fail(
+          'IMAGEGEN_RESERVATION_PUBLICATION_NOT_ADMITTED',
+          'publication permit cannot be prepared after cancellation completes, integrity block, or runtime drain'
+        );
+      }
+      if (reservation.publicationPermit !== null) {
+        if (reservation.publicationPermit.permitId !== permitId
+          || reservation.publicationPermit.pngSha256 !== input.pngSha256
+          || reservation.publicationPermit.receiptSha256 !== input.receiptSha256) {
+          fail(
+            'IMAGEGEN_RESERVATION_PUBLICATION_PERMIT_CONFLICT',
+            'reservation already carries a different durable publication permit'
+          );
+        }
+        return {
+          changed: false,
+          result: {
+            status: 'already_prepared',
+            permit: reservation.publicationPermit
+          }
+        };
+      }
+      reservation.publicationPermit = {
+        state: 'publication_prepared',
+        permitId,
+        pngSha256: input.pngSha256,
+        receiptSha256: input.receiptSha256,
+        quarantineAuthoritySha256: null,
+        preparedAt: currentTimestamp(now)
+      };
+      return {
+        changed: true,
+        result: { status: 'prepared', permit: reservation.publicationPermit }
+      };
+    });
+  };
+
+  const finalizePublicationPermit = (input, { requiredOutcome, label }) => {
+    assertExactRecord(
+      input,
+      ['identity', 'outcome', 'permitId', 'reservationToken'],
+      `${label} input`
+    );
+    const reservationToken = normalizeReservationToken(input.reservationToken);
+    const identity = normalizeIdentity(input.identity, { invocation: 'bound' });
+    const outcome = normalizeTerminalOutcome(input.outcome);
+    if (outcome !== requiredOutcome || !RESERVATION_TOKEN.test(input.permitId)) {
+      throw new TypeError(`${label} outcome or permitId is invalid`);
+    }
+    return mutate(async (state) => {
+      const activeIndex = state.reservations.findIndex(
+        (entry) => entry.reservationToken === reservationToken
+      );
+      if (activeIndex < 0) {
+        const released = state.releasedReservations.find(
+          (entry) => entry.reservationToken === reservationToken
+        ) ?? null;
+        if (released !== null
+          && sameIdentity(released.identity, identity)
+          && released.publicationPermit?.permitId === input.permitId
+          && released.publicationPermit.quarantineAuthoritySha256 === null
+          && released.outcome === outcome) {
+          return {
+            changed: false,
+            result: {
+              status: outcome === 'provider_success' ? 'already_committed' : 'already_failed',
+              outcome,
+              grants: [],
+              runtimeSwitch: null
+            }
+          };
+        }
+        fail(
+          'IMAGEGEN_RESERVATION_PUBLICATION_AUTHORITY_RETIRED',
+          'publication permit reservation was already retired'
+        );
+      }
+      const reservation = state.reservations[activeIndex];
+      if (!sameIdentity(reservation.identity, identity)) {
+        fail(
+          'IMAGEGEN_RESERVATION_IDENTITY_MISMATCH',
+          'publication permit identity does not match the active reservation'
+        );
+      }
+      if (reservation.publicationPermit === null
+        || reservation.publicationPermit.permitId !== input.permitId) {
+        fail(
+          'IMAGEGEN_RESERVATION_PUBLICATION_PERMIT_MISMATCH',
+          'publication permit is missing or no longer authoritative'
+        );
+      }
+      return settleActiveReservationState({
+        state,
+        activeIndex,
+        reservationToken,
+        identity,
+        outcome
+      });
+    });
+  };
+
+  const commitPublicationPermit = (input) => finalizePublicationPermit(input, {
+    requiredOutcome: 'provider_success',
+    label: 'publication permit commit'
+  });
+
+  const failPublicationPermit = (input) => finalizePublicationPermit(input, {
+    requiredOutcome: 'project_failure',
+    label: 'publication permit failure settlement'
+  });
+
+  /**
+   * Atomically turns a normal prepared permit into quarantined released history.
+   * The released-history branch also repairs the single legacy crash window where
+   * failPublicationPermit persisted project_failure before the durable gate owner
+   * could attach its exact quarantine fingerprint.
+   */
+  const failQuarantinedPublicationPermit = (input) => {
+    assertExactRecord(input, [
+      'identity',
+      'permitId',
+      'pngSha256',
+      'quarantineAuthoritySha256',
+      'receiptSha256',
+      'reservationToken'
+    ], 'quarantined publication permit failure input');
+    const reservationToken = normalizeReservationToken(input.reservationToken);
+    const identity = normalizeIdentity(input.identity, { invocation: 'bound' });
+    const pngSha256 = normalizeSha256(input.pngSha256, 'pngSha256');
+    const receiptSha256 = normalizeSha256(input.receiptSha256, 'receiptSha256');
+    const quarantineAuthoritySha256 = normalizeSha256(
+      input.quarantineAuthoritySha256,
+      'quarantineAuthoritySha256'
+    );
+    if (!RESERVATION_TOKEN.test(input.permitId)) {
+      throw new TypeError('quarantined publication failure permitId is invalid');
+    }
+    return mutate(async (state) => {
+      const expectedOrdinaryPermitId = publicationPermitId({
+        accountIdentityHash: state.accountIdentityHash,
+        reservationToken,
+        identity,
+        pngSha256,
+        receiptSha256
+      });
+      if (input.permitId !== expectedOrdinaryPermitId) {
+        fail(
+          'IMAGEGEN_RESERVATION_PUBLICATION_PERMIT_MISMATCH',
+          'quarantine failure does not match the exact normal publication permit'
+        );
+      }
+      const activeIndex = state.reservations.findIndex(
+        (entry) => entry.reservationToken === reservationToken
+      );
+      if (activeIndex >= 0) {
+        const reservation = state.reservations[activeIndex];
+        if (!sameIdentity(reservation.identity, identity)) {
+          fail(
+            'IMAGEGEN_RESERVATION_IDENTITY_MISMATCH',
+            'quarantined publication failure identity does not match'
+          );
+        }
+        if (reservation.publicationPermit?.permitId !== expectedOrdinaryPermitId
+          || reservation.publicationPermit.pngSha256 !== pngSha256
+          || reservation.publicationPermit.receiptSha256 !== receiptSha256
+          || reservation.publicationPermit.quarantineAuthoritySha256 !== null) {
+          fail(
+            'IMAGEGEN_RESERVATION_PUBLICATION_PERMIT_MISMATCH',
+            'active quarantine failure no longer owns the exact normal permit'
+          );
+        }
+        return settleActiveReservationState({
+          state,
+          activeIndex,
+          reservationToken,
+          identity,
+          outcome: 'project_failure',
+          quarantineAuthoritySha256
+        });
+      }
+
+      const released = state.releasedReservations.find(
+        (entry) => entry.reservationToken === reservationToken
+      ) ?? null;
+      if (released === null) {
+        fail(
+          'IMAGEGEN_RESERVATION_PUBLICATION_AUTHORITY_RETIRED',
+          'quarantined publication failure reservation is unavailable'
+        );
+      }
+      if (!sameIdentity(released.identity, identity)) {
+        fail(
+          'IMAGEGEN_RESERVATION_IDENTITY_MISMATCH',
+          'released quarantine failure identity does not match'
+        );
+      }
+      if (released.outcome !== 'project_failure'
+        || released.publicationAcknowledgedAt !== null) {
+        fail(
+          'IMAGEGEN_RESERVATION_PUBLICATION_AUTHORITY_RETIRED',
+          'released reservation is not an unacknowledged project failure'
+        );
+      }
+      const expectedQuarantinePermitId = quarantinedPublicationPermitId({
+        accountIdentityHash: state.accountIdentityHash,
+        reservationToken,
+        identity,
+        pngSha256,
+        receiptSha256,
+        quarantineAuthoritySha256
+      });
+      const exactOrdinaryPermit = released.publicationPermit?.permitId
+          === expectedOrdinaryPermitId
+        && released.publicationPermit.pngSha256 === pngSha256
+        && released.publicationPermit.receiptSha256 === receiptSha256
+        && released.publicationPermit.quarantineAuthoritySha256 === null;
+      const exactQuarantinePermit = released.publicationPermit?.permitId
+          === expectedQuarantinePermitId
+        && released.publicationPermit.pngSha256 === pngSha256
+        && released.publicationPermit.receiptSha256 === receiptSha256
+        && released.publicationPermit.quarantineAuthoritySha256
+          === quarantineAuthoritySha256;
+      if (!exactOrdinaryPermit && !exactQuarantinePermit) {
+        fail(
+          'IMAGEGEN_RESERVATION_PUBLICATION_PERMIT_MISMATCH',
+          'released quarantine failure does not match its exact publication permit'
+        );
+      }
+      if (released.quarantineAuthoritySha256 !== null
+        && released.quarantineAuthoritySha256 !== quarantineAuthoritySha256) {
+        fail(
+          'IMAGEGEN_RESERVATION_QUARANTINE_AUTHORITY_CONFLICT',
+          'released publication failure carries another quarantine authority'
+        );
+      }
+      if (released.quarantineAuthoritySha256 === quarantineAuthoritySha256) {
+        return {
+          changed: false,
+          result: {
+            status: 'already_quarantined',
+            outcome: 'project_failure',
+            grants: [],
+            runtimeSwitch: null
+          }
+        };
+      }
+      released.quarantineAuthoritySha256 = quarantineAuthoritySha256;
+      return {
+        changed: true,
+        result: {
+          status: 'quarantine_backfilled',
+          outcome: 'project_failure',
+          grants: [],
+          runtimeSwitch: null
+        }
+      };
+    });
+  };
+
+  const prepareQuarantinedPublicationPermit = (input) => {
+    assertExactRecord(input, [
+      'identity',
+      'pngSha256',
+      'quarantineAuthoritySha256',
+      'receiptSha256',
+      'reservationToken'
+    ], 'quarantined publication permit preparation input');
+    const reservationToken = normalizeReservationToken(input.reservationToken);
+    const identity = normalizeIdentity(input.identity, { invocation: 'bound' });
+    const pngSha256 = normalizeSha256(input.pngSha256, 'pngSha256');
+    const receiptSha256 = normalizeSha256(input.receiptSha256, 'receiptSha256');
+    const quarantineAuthoritySha256 = normalizeSha256(
+      input.quarantineAuthoritySha256,
+      'quarantineAuthoritySha256'
+    );
+    return mutate(async (state) => {
+      const released = state.releasedReservations.find(
+        (entry) => entry.reservationToken === reservationToken
+      ) ?? null;
+      if (released === null) {
+        fail(
+          'IMAGEGEN_RESERVATION_PUBLICATION_AUTHORITY_RETIRED',
+          'quarantined publication reservation is not released history'
+        );
+      }
+      if (!sameIdentity(released.identity, identity)) {
+        fail(
+          'IMAGEGEN_RESERVATION_IDENTITY_MISMATCH',
+          'quarantined publication identity does not match released history'
+        );
+      }
+      const permitId = quarantinedPublicationPermitId({
+        accountIdentityHash: state.accountIdentityHash,
+        reservationToken,
+        identity,
+        pngSha256,
+        receiptSha256,
+        quarantineAuthoritySha256
+      });
+      const exactPermit = released.publicationPermit !== null
+        && released.publicationPermit.permitId === permitId
+        && released.publicationPermit.pngSha256 === pngSha256
+        && released.publicationPermit.receiptSha256 === receiptSha256
+        && released.publicationPermit.quarantineAuthoritySha256
+          === quarantineAuthoritySha256;
+      if (released.outcome === 'provider_success'
+        && released.quarantineAuthoritySha256 === null
+        && exactPermit) {
+        if (released.publicationAcknowledgedAt !== null) {
+          fail(
+            'IMAGEGEN_RESERVATION_PUBLICATION_ACKNOWLEDGED',
+            'acknowledged quarantined publication no longer carries recovery authority'
+          );
+        }
+        return {
+          changed: false,
+          result: { status: 'already_committed', permit: released.publicationPermit }
+        };
+      }
+      if (released.quarantineAuthoritySha256 === null) {
+        fail(
+          'IMAGEGEN_RESERVATION_PUBLICATION_AUTHORITY_RETIRED',
+          'quarantine publication authority was committed, discarded, or retired'
+        );
+      }
+      if (released.outcome !== 'project_failure'
+        || released.quarantineAuthoritySha256 !== quarantineAuthoritySha256) {
+        fail(
+          'IMAGEGEN_RESERVATION_QUARANTINE_AUTHORITY_CONFLICT',
+          'released reservation carries a different quarantine authority'
+        );
+      }
+      if (released.publicationPermit !== null) {
+        const ordinaryPermitId = publicationPermitId({
+          accountIdentityHash: state.accountIdentityHash,
+          reservationToken,
+          identity,
+          pngSha256,
+          receiptSha256
+        });
+        const exactOrdinaryFailurePrecursor =
+          released.publicationPermit.permitId === ordinaryPermitId
+          && released.publicationPermit.pngSha256 === pngSha256
+          && released.publicationPermit.receiptSha256 === receiptSha256
+          && released.publicationPermit.quarantineAuthoritySha256 === null;
+        if (exactOrdinaryFailurePrecursor) {
+          released.publicationPermit = {
+            state: 'publication_prepared',
+            permitId,
+            pngSha256,
+            receiptSha256,
+            quarantineAuthoritySha256,
+            preparedAt: currentTimestamp(now)
+          };
+          return {
+            changed: true,
+            result: { status: 'prepared', permit: released.publicationPermit }
+          };
+        }
+        if (!exactPermit) {
+          fail(
+            'IMAGEGEN_RESERVATION_PUBLICATION_PERMIT_CONFLICT',
+            'quarantined reservation already carries a different publication permit'
+          );
+        }
+        return {
+          changed: false,
+          result: { status: 'already_prepared', permit: released.publicationPermit }
+        };
+      }
+      released.publicationPermit = {
+        state: 'publication_prepared',
+        permitId,
+        pngSha256,
+        receiptSha256,
+        quarantineAuthoritySha256,
+        preparedAt: currentTimestamp(now)
+      };
+      return {
+        changed: true,
+        result: { status: 'prepared', permit: released.publicationPermit }
+      };
+    });
+  };
+
+  const commitQuarantinedPublicationPermit = (input) => {
+    assertExactRecord(input, [
+      'identity',
+      'permitId',
+      'pngSha256',
+      'quarantineAuthoritySha256',
+      'receiptSha256',
+      'reservationToken'
+    ], 'quarantined publication permit commit input');
+    const reservationToken = normalizeReservationToken(input.reservationToken);
+    const identity = normalizeIdentity(input.identity, { invocation: 'bound' });
+    const pngSha256 = normalizeSha256(input.pngSha256, 'pngSha256');
+    const receiptSha256 = normalizeSha256(input.receiptSha256, 'receiptSha256');
+    const quarantineAuthoritySha256 = normalizeSha256(
+      input.quarantineAuthoritySha256,
+      'quarantineAuthoritySha256'
+    );
+    if (!RESERVATION_TOKEN.test(input.permitId)) {
+      throw new TypeError('quarantined publication permitId is invalid');
+    }
+    return mutate(async (state) => {
+      const released = state.releasedReservations.find(
+        (entry) => entry.reservationToken === reservationToken
+      ) ?? null;
+      if (released === null) {
+        fail(
+          'IMAGEGEN_RESERVATION_PUBLICATION_AUTHORITY_RETIRED',
+          'quarantined publication reservation is unavailable'
+        );
+      }
+      if (!sameIdentity(released.identity, identity)) {
+        fail(
+          'IMAGEGEN_RESERVATION_IDENTITY_MISMATCH',
+          'quarantined publication commit identity does not match'
+        );
+      }
+      const expectedPermitId = quarantinedPublicationPermitId({
+        accountIdentityHash: state.accountIdentityHash,
+        reservationToken,
+        identity,
+        pngSha256,
+        receiptSha256,
+        quarantineAuthoritySha256
+      });
+      if (input.permitId !== expectedPermitId
+        || released.publicationPermit?.permitId !== expectedPermitId
+        || released.publicationPermit.pngSha256 !== pngSha256
+        || released.publicationPermit.receiptSha256 !== receiptSha256
+        || released.publicationPermit.quarantineAuthoritySha256
+          !== quarantineAuthoritySha256) {
+        fail(
+          'IMAGEGEN_RESERVATION_PUBLICATION_PERMIT_MISMATCH',
+          'quarantined publication permit is missing or does not match exact evidence'
+        );
+      }
+      if (released.outcome === 'provider_success'
+        && released.quarantineAuthoritySha256 === null) {
+        return {
+          changed: false,
+          result: {
+            status: 'already_committed',
+            outcome: 'provider_success',
+            grants: [],
+            runtimeSwitch: null
+          }
+        };
+      }
+      if (released.outcome !== 'project_failure'
+        || released.quarantineAuthoritySha256 !== quarantineAuthoritySha256) {
+        fail(
+          'IMAGEGEN_RESERVATION_QUARANTINE_AUTHORITY_CONFLICT',
+          'quarantined publication commit crossed its durable authority'
+        );
+      }
+      released.outcome = 'provider_success';
+      released.quarantineAuthoritySha256 = null;
+      return {
+        changed: true,
+        result: {
+          status: 'committed',
+          outcome: 'provider_success',
+          grants: [],
+          runtimeSwitch: null
+        }
+      };
+    });
+  };
+
+  const retireQuarantinedPublicationAuthority = (input) => {
+    assertExactRecord(input, [
+      'identity',
+      'permitId',
+      'pngSha256',
+      'quarantineAuthoritySha256',
+      'receiptSha256',
+      'reservationToken'
+    ], 'quarantined publication authority retirement input');
+    const reservationToken = normalizeReservationToken(input.reservationToken);
+    const identity = normalizeIdentity(input.identity, { invocation: 'bound' });
+    const quarantineAuthoritySha256 = normalizeSha256(
+      input.quarantineAuthoritySha256,
+      'quarantineAuthoritySha256'
+    );
+    const permitId = input.permitId === null
+      ? null
+      : normalizeReservationToken(input.permitId);
+    const pngSha256 = normalizeNullableSha256(input.pngSha256, 'pngSha256');
+    const receiptSha256 = normalizeNullableSha256(input.receiptSha256, 'receiptSha256');
+    if ((permitId === null) !== (pngSha256 === null)
+      || (permitId === null) !== (receiptSha256 === null)) {
+      throw new TypeError('retired quarantine permit identity must be entirely null or exact');
+    }
+    return mutate(async (state) => {
+      const released = state.releasedReservations.find(
+        (entry) => entry.reservationToken === reservationToken
+      ) ?? null;
+      if (released === null) {
+        fail(
+          'IMAGEGEN_RESERVATION_PUBLICATION_AUTHORITY_RETIRED',
+          'quarantined publication reservation is unavailable'
+        );
+      }
+      if (!sameIdentity(released.identity, identity)) {
+        fail(
+          'IMAGEGEN_RESERVATION_IDENTITY_MISMATCH',
+          'quarantine retirement identity does not match released history'
+        );
+      }
+      if (released.outcome !== 'project_failure'
+        || released.quarantineAuthoritySha256 !== quarantineAuthoritySha256) {
+        fail(
+          'IMAGEGEN_RESERVATION_QUARANTINE_AUTHORITY_CONFLICT',
+          'quarantine retirement crossed its durable authority'
+        );
+      }
+      if (released.publicationPermit === null) {
+        if (permitId !== null) {
+          fail(
+            'IMAGEGEN_RESERVATION_PUBLICATION_PERMIT_MISMATCH',
+            'quarantined reservation has no publication permit to retire'
+          );
+        }
+      } else {
+        const expectedQuarantinePermitId = quarantinedPublicationPermitId({
+          accountIdentityHash: state.accountIdentityHash,
+          reservationToken,
+          identity,
+          pngSha256,
+          receiptSha256,
+          quarantineAuthoritySha256
+        });
+        const expectedOrdinaryPermitId = publicationPermitId({
+          accountIdentityHash: state.accountIdentityHash,
+          reservationToken,
+          identity,
+          pngSha256,
+          receiptSha256
+        });
+        const exactQuarantinePermit = permitId === expectedQuarantinePermitId
+          && released.publicationPermit.permitId === expectedQuarantinePermitId
+          && released.publicationPermit.quarantineAuthoritySha256
+            === quarantineAuthoritySha256;
+        const exactOrdinaryFailurePrecursor = permitId === expectedOrdinaryPermitId
+          && released.publicationPermit.permitId === expectedOrdinaryPermitId
+          && released.publicationPermit.quarantineAuthoritySha256 === null;
+        if ((!exactQuarantinePermit && !exactOrdinaryFailurePrecursor)
+          || released.publicationPermit.pngSha256 !== pngSha256
+          || released.publicationPermit.receiptSha256 !== receiptSha256
+        ) {
+          fail(
+            'IMAGEGEN_RESERVATION_PUBLICATION_PERMIT_MISMATCH',
+            'quarantine retirement does not match its prepared publication permit'
+          );
+        }
+      }
+      released.publicationPermit = null;
+      released.quarantineAuthoritySha256 = null;
+      return {
+        changed: true,
+        result: { status: 'retired', grants: [], runtimeSwitch: null }
+      };
+    });
+  };
+
+  const acknowledgePublicationPermit = (input) => {
+    assertExactRecord(input, [
+      'identity',
+      'outcome',
+      'permitId',
+      'pngSha256',
+      'quarantineAuthoritySha256',
+      'receiptSha256',
+      'reservationToken'
+    ], 'publication permit acknowledgement input');
+    const reservationToken = normalizeReservationToken(input.reservationToken);
+    const identity = normalizeIdentity(input.identity, { invocation: 'bound' });
+    const outcome = normalizeTerminalOutcome(input.outcome);
+    const pngSha256 = normalizeSha256(input.pngSha256, 'pngSha256');
+    const receiptSha256 = normalizeSha256(input.receiptSha256, 'receiptSha256');
+    const quarantineAuthoritySha256 = normalizeNullableSha256(
+      input.quarantineAuthoritySha256,
+      'quarantineAuthoritySha256'
+    );
+    if (!RESERVATION_TOKEN.test(input.permitId)) {
+      throw new TypeError('publication acknowledgement permitId is invalid');
+    }
+    return mutate(async (state) => {
+      const released = state.releasedReservations.find(
+        (entry) => entry.reservationToken === reservationToken
+      ) ?? null;
+      if (released === null) {
+        fail(
+          'IMAGEGEN_RESERVATION_PUBLICATION_AUTHORITY_RETIRED',
+          'publication acknowledgement reservation is unavailable'
+        );
+      }
+      if (!sameIdentity(released.identity, identity)) {
+        fail(
+          'IMAGEGEN_RESERVATION_IDENTITY_MISMATCH',
+          'publication acknowledgement identity does not match'
+        );
+      }
+      if (released.quarantineAuthoritySha256 !== null) {
+        fail(
+          'IMAGEGEN_RESERVATION_QUARANTINE_AUTHORITY_CONFLICT',
+          'unresolved quarantine authority cannot be acknowledged as terminal'
+        );
+      }
+      const expectedPermitId = quarantineAuthoritySha256 === null
+        ? publicationPermitId({
+          accountIdentityHash: state.accountIdentityHash,
+          reservationToken,
+          identity,
+          pngSha256,
+          receiptSha256
+        })
+        : quarantinedPublicationPermitId({
+          accountIdentityHash: state.accountIdentityHash,
+          reservationToken,
+          identity,
+          pngSha256,
+          receiptSha256,
+          quarantineAuthoritySha256
+        });
+      if (released.outcome !== outcome
+        || input.permitId !== expectedPermitId
+        || released.publicationPermit?.permitId !== expectedPermitId
+        || released.publicationPermit.pngSha256 !== pngSha256
+        || released.publicationPermit.receiptSha256 !== receiptSha256
+        || released.publicationPermit.quarantineAuthoritySha256
+          !== quarantineAuthoritySha256) {
+        fail(
+          'IMAGEGEN_RESERVATION_PUBLICATION_PERMIT_MISMATCH',
+          'publication acknowledgement does not match exact terminal authority'
+        );
+      }
+      if (released.publicationAcknowledgedAt !== null) {
+        return {
+          changed: false,
+          result: {
+            status: 'already_acknowledged',
+            acknowledgedAt: released.publicationAcknowledgedAt
+          }
+        };
+      }
+      released.publicationAcknowledgedAt = currentTimestamp(now);
+      return {
+        changed: true,
+        result: {
+          status: 'acknowledged',
+          acknowledgedAt: released.publicationAcknowledgedAt
+        }
+      };
+    });
+  };
+
   const setProjectAdmission = (input) => {
     const hasGenerationControlFence = isRecord(input)
       && Object.hasOwn(input, 'generationControlFence');
@@ -1984,6 +3017,15 @@ export const openImagegenGlobalScheduler = async ({
       ? normalizeGenerationControlFence(input.generationControlFence)
       : null;
     return mutate(async (state) => {
+      if (['cancelling', 'cancelled'].includes(input.state)
+        && state.reservations.some((entry) => (
+          entry.identity.projectId === projectId && entry.publicationPermit !== null
+        ))) {
+        fail(
+          'IMAGEGEN_RESERVATION_PUBLICATION_IN_PROGRESS',
+          'project cancellation cannot overtake a prepared publication permit'
+        );
+      }
       let generationControl = {
         changed: false,
         authoritativeAdmissionState: null
@@ -2161,6 +3203,12 @@ export const openImagegenGlobalScheduler = async ({
     const next = assertRuntimeGeneration(input.nextRuntimeGeneration, 'nextRuntimeGeneration');
     if (expected === next) throw new TypeError('runtime generation switch must change generation');
     return mutate(async (state) => {
+      if (state.reservations.some((entry) => entry.publicationPermit !== null)) {
+        fail(
+          'IMAGEGEN_RESERVATION_PUBLICATION_IN_PROGRESS',
+          'runtime generation cannot switch while a publication permit is prepared'
+        );
+      }
       const existingOperation = state.withdrawalJournal.find(
         (entry) => entry.operationId === operationId
       );
@@ -2419,6 +3467,21 @@ export const openImagegenGlobalScheduler = async ({
             'terminal history reference does not match its exact identity'
           );
         }
+        if (terminal.kind === 'released'
+          && terminal.entry.quarantineAuthoritySha256 !== null) {
+          fail(
+            'IMAGEGEN_TERMINAL_QUARANTINE_UNRESOLVED',
+            'unresolved quarantine authority cannot be compacted'
+          );
+        }
+        if (terminal.kind === 'released'
+          && terminal.entry.publicationPermit !== null
+          && terminal.entry.publicationAcknowledgedAt === null) {
+          fail(
+            'IMAGEGEN_TERMINAL_PUBLICATION_UNACKNOWLEDGED',
+            'publication permit must be acknowledged before terminal compaction'
+          );
+        }
         if (Date.parse(terminal.timestamp) >= cutoffMilliseconds) {
           fail(
             'IMAGEGEN_HISTORY_RETENTION_NOT_MET',
@@ -2514,6 +3577,15 @@ export const openImagegenGlobalScheduler = async ({
     closeTurnWithoutImage,
     release,
     settleReservation,
+    settleQuarantinedReservation,
+    preparePublicationPermit,
+    commitPublicationPermit,
+    failPublicationPermit,
+    failQuarantinedPublicationPermit,
+    prepareQuarantinedPublicationPermit,
+    commitQuarantinedPublicationPermit,
+    retireQuarantinedPublicationAuthority,
+    acknowledgePublicationPermit,
     setProjectAdmission,
     setEffectiveTotalCapacity,
     switchRuntimeGeneration,

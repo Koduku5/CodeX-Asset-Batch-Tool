@@ -1483,6 +1483,95 @@ export const createImagegenProjectClaimJournal = ({
     })
   );
 
+  const advanceStableSequence = (expectedFence, entries) => {
+    if (!Array.isArray(entries) || entries.length === 0) {
+      throw new TypeError('stable phase sequence must be a non-empty array');
+    }
+    const normalizedEntries = entries.map((entry, index) => {
+      if (!isRecord(entry)) {
+        throw new TypeError(`stable phase sequence entry ${index} is invalid`);
+      }
+      const ownKeys = Reflect.ownKeys(entry);
+      const descriptors = Object.getOwnPropertyDescriptors(entry);
+      const stateDescriptor = descriptors.state;
+      const evidenceDescriptor = descriptors.evidenceSummary;
+      if (ownKeys.length !== 2
+        || ownKeys.some((key) => typeof key !== 'string')
+        || !stateDescriptor?.enumerable || !Object.hasOwn(stateDescriptor, 'value')
+        || !evidenceDescriptor?.enumerable || !Object.hasOwn(evidenceDescriptor, 'value')
+        || typeof stateDescriptor.value !== 'string'
+        || !Object.hasOwn(CLAIM_STABLE_STATE_RANK, stateDescriptor.value)) {
+        throw new TypeError(`stable phase sequence entry ${index} is invalid`);
+      }
+      return Object.freeze({
+        state: stateDescriptor.value,
+        evidenceSummary: normalizeBoundedJson(
+          evidenceDescriptor.value,
+          `stable phase sequence entry ${index}.evidenceSummary`,
+          IMAGEGEN_PROJECT_CLAIM_JOURNAL_MAX_PHASE_EVIDENCE_BYTES
+        )
+      });
+    });
+    for (let index = 0; index < normalizedEntries.length; index += 1) {
+      const rank = CLAIM_STABLE_STATE_RANK[normalizedEntries[index].state];
+      const previousRank = index === 0
+        ? 0
+        : CLAIM_STABLE_STATE_RANK[normalizedEntries[index - 1].state];
+      if (rank === 0 || rank <= previousRank) {
+        throw new TypeError('stable phase sequence states must be strictly increasing');
+      }
+    }
+    return mutateExisting(expectedFence, ({ journal, index, claim }) => {
+      let currentClaim = claim;
+      let currentJournal = journal;
+      let changed = false;
+      for (const entry of normalizedEntries) {
+        const requestedRank = CLAIM_STABLE_STATE_RANK[entry.state];
+        const currentRank = CLAIM_STABLE_STATE_RANK[currentClaim.state.stableState];
+        if (requestedRank <= currentRank) {
+          const recorded = currentClaim.phaseEvidence[requestedRank - 1];
+          if (!recorded || recorded.stableState !== entry.state
+            || canonicalJson(recorded.evidenceSummary)
+              !== canonicalJson(entry.evidenceSummary)) {
+            fail(
+              'IMAGEGEN_PROJECT_CLAIM_PHASE_EVIDENCE_CONFLICT',
+              'stable phase sequence replay cannot replace immutable evidence'
+            );
+          }
+          continue;
+        }
+        if (requestedRank !== currentRank + 1) {
+          fail(
+            'IMAGEGEN_PROJECT_CLAIM_STABLE_SEQUENCE_INVALID',
+            'stable phase sequence must advance contiguously'
+          );
+        }
+        const state = advanceClaimFenceStableStateV1(currentClaim.state, entry.state);
+        const timestamp = currentTimestamp(now, currentJournal.updatedAt);
+        currentClaim = {
+          ...currentClaim,
+          state,
+          updatedAt: timestamp,
+          phaseEvidence: [
+            ...currentClaim.phaseEvidence,
+            {
+              stableState: state.stableState,
+              evidenceSummary: entry.evidenceSummary,
+              observedAt: timestamp
+            }
+          ]
+        };
+        currentJournal = withUpdatedClaim(currentJournal, index, currentClaim, timestamp);
+        changed = true;
+      }
+      return {
+        changed,
+        claim: currentClaim,
+        journal: currentJournal
+      };
+    });
+  };
+
   const applyOverlay = (expectedFence, overlay, diagnostic) => (
     mutateExisting(expectedFence, ({ journal, index, claim }) => {
       if (overlay === 'retired') {
@@ -1837,6 +1926,7 @@ export const createImagegenProjectClaimJournal = ({
     inspect,
     list,
     advanceStable,
+    advanceStableSequence,
     applyOverlay,
     clearRecoverableOverlay,
     resolveIntegrityBlock,

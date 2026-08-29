@@ -14,6 +14,9 @@ import { createQuarantinedResult } from '../src/server/builtin-generation/quaran
 import {
   createClassificationTaskCoordinator
 } from '../src/server/builtin-generation/classification-task-coordinator.mjs';
+import {
+  applyGenerationCancellationSummary
+} from '../src/server/builtin-generation/generation-control-port.mjs';
 
 const availableClassificationService = (overrides = {}) => ({
   async assertAvailable() {},
@@ -136,8 +139,10 @@ const fixture = async ({
   resumeGenerationHandler = null,
   resolveGenerationControlHandler = null,
   activateSealedRebuildPresetHandler = null,
+  cancelSealedRebuildPresetHandler = null,
   getHandoffStatusHandler = null,
-  readPresetHandler = null
+  readPresetHandler = null,
+  projectIntegrityGate = null
 } = {}) => {
   const root = await mkdtemp(join(tmpdir(), 'ka-builtin-supervisor-'));
   const preset = { confirmedAt: '2026-08-20T08:00:00.000Z' };
@@ -445,6 +450,9 @@ const fixture = async ({
           });
         }
         rebuildDecisions.set(pendingRunId, 'cancel');
+        if (cancelSealedRebuildPresetHandler) {
+          return cancelSealedRebuildPresetHandler({ pendingRunId });
+        }
         return { pendingRunId, cancelled: true };
       },
       async invalidateClassificationCache() {
@@ -474,6 +482,7 @@ const fixture = async ({
       return true;
     },
     productionCoordinatorEnabled,
+    projectIntegrityGate,
     createUuid: () => `${String(++uuid).padStart(8, '0')}-0000-0000-0000-000000000000`,
     random: () => 0.5,
     now: () => new Date(clock)
@@ -2160,17 +2169,171 @@ test('activation decision is an immutable commit point across supervisor instanc
   });
   await activationEntered;
   const peer = f.createSupervisor();
-  await assert.rejects(
-    peer.cancelPendingRebuild({ projectId: 'project-a' }),
-    (error) => error?.code === 'SEALED_REBUILD_ACTIVATION_COMMITTED'
+  let cancellationSettled = false;
+  const pendingCancellation = peer.cancelPendingRebuild({ projectId: 'project-a' })
+    .finally(() => { cancellationSettled = true; });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(
+    cancellationSettled,
+    false,
+    'the activation transaction owns the run fence until the new run is durable'
   );
   releaseActivation();
+  await assert.rejects(
+    pendingCancellation,
+    (error) => error?.code === 'PENDING_REBUILD_NOT_FOUND'
+  );
   const activated = await eventually(async () => {
     const current = await f.supervisor.getStatus({ projectId: 'project-a' });
     return current.runId !== original.runId ? current : null;
   });
   assert.equal(activated.runId, f.stats().lastSealedRunId);
   assert.equal(f.stats().activatedRebuilds, 1);
+});
+
+test('project blocker queued behind final activation cannot split preset activation from new-run commit', async (t) => {
+  let releaseActivation;
+  let markActivationEntered;
+  const activationEntered = new Promise((resolve) => { markActivationEntered = resolve; });
+  let gateTail = Promise.resolve();
+  let blocked = false;
+  let inspectPersistedRun = async () => null;
+  let blockerObservedRunId = null;
+  const withGateLock = async (operation) => {
+    let release;
+    const previous = gateTail;
+    gateTail = new Promise((resolve) => { release = resolve; });
+    await previous;
+    try {
+      return await operation();
+    } finally {
+      release();
+    }
+  };
+  const projectIntegrityGate = {
+    readProjectGate: async () => blocked,
+    withProjectIntegrityClear: (_scope, operation) => withGateLock(async () => {
+      if (blocked) {
+        throw Object.assign(new Error('project integrity gate is active'), {
+          code: 'PROJECT_INTEGRITY_GATE_ACTIVE'
+        });
+      }
+      return operation();
+    }),
+    blockForTest: () => withGateLock(async () => {
+      blockerObservedRunId = (await inspectPersistedRun())?.runId ?? null;
+      blocked = true;
+    })
+  };
+  const f = await fixture({
+    projectIntegrityGate,
+    activateSealedRebuildPresetHandler: async () => {
+      markActivationEntered();
+      return new Promise((resolve) => {
+        releaseActivation = () => resolve({ ...f.preset });
+      });
+    }
+  });
+  inspectPersistedRun = f.readPersistedRun;
+  t.after(() => rm(f.root, { recursive: true, force: true }));
+  const original = await f.supervisor.start({
+    projectId: 'project-a',
+    mode: 'reuse-or-build',
+    expectedPresetConfirmedAt: f.preset.confirmedAt
+  });
+  await f.supervisor.start({
+    projectId: 'project-a',
+    mode: 'reclassify-selected',
+    expectedPresetConfirmedAt: f.preset.confirmedAt
+  });
+  await activationEntered;
+
+  let blockerSettled = false;
+  const queuedBlocker = projectIntegrityGate.blockForTest()
+    .finally(() => { blockerSettled = true; });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(blockerSettled, false);
+  releaseActivation();
+  await queuedBlocker;
+  const activated = await f.readPersistedRun();
+
+  assert.notEqual(activated.runId, original.runId);
+  assert.equal(activated.runId, f.stats().lastSealedRunId);
+  assert.equal(blockerObservedRunId, activated.runId);
+  assert.equal(blocked, true);
+  assert.equal(f.stats().activatedRebuilds, 1);
+});
+
+test('restart reconciles a durable cancel decision that crashed before clearing the run intent', async (t) => {
+  const injected = Object.assign(new Error('crash after durable cancel decision'), { code: 'EIO' });
+  const f = await fixture({
+    recoverCurrentHandler: async () => ({
+      projectId: 'project-a',
+      cancelled: false,
+      recoveryPending: true,
+      pending: 1,
+      recovered: 0,
+      executionId: `execution-${'a'.repeat(32)}`
+    }),
+    cancelSealedRebuildPresetHandler: async () => { throw injected; }
+  });
+  t.after(() => rm(f.root, { recursive: true, force: true }));
+  await f.supervisor.start({
+    projectId: 'project-a',
+    mode: 'reuse-or-build',
+    expectedPresetConfirmedAt: f.preset.confirmedAt
+  });
+  f.setHandoff(handoff('active', 'BUILTIN_ACTIVE', {
+    activeBackend: 'builtin',
+    counts: counts({ pending: 1, active: 1 })
+  }));
+  assert.equal((await f.supervisor.pause({ projectId: 'project-a' })).phase, 'pausing');
+  await f.supervisor.start({
+    projectId: 'project-a',
+    mode: 'reclassify-selected',
+    expectedPresetConfirmedAt: f.preset.confirmedAt
+  });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const draining = await eventually(async () => {
+    const current = await f.readPersistedRun();
+    return current.pendingRebuildConfig ? current : null;
+  });
+  await assert.rejects(
+    f.supervisor.cancelPendingRebuild({ projectId: 'project-a' }),
+    (error) => error === injected
+  );
+  const crashSnapshot = await f.readPersistedRun();
+  assert.equal(crashSnapshot.postCancelIntent, 'rebuild');
+  assert.notEqual(crashSnapshot.pendingRebuildConfig, null);
+
+  const terminal = applyGenerationCancellationSummary({
+    run: crashSnapshot,
+    summary: recoverySummary('recovered'),
+    executionId: `execution-${crashSnapshot.runId.slice('builtin-run-'.length)}`,
+    observedAt: crashSnapshot.cancellation.startedAt
+  });
+  await f.setPersistedRun({
+    phase: terminal.phase,
+    nextRetryAt: terminal.nextRetryAt,
+    persistenceRecovery: terminal.persistenceRecovery,
+    cancellation: terminal.cancellation,
+    sessionTermination: terminal.sessionTermination
+  });
+  const deadlineAt = terminal.cancellation.deadlineAt;
+
+  const restarted = f.createSupervisor();
+  await restarted.getStatus({ projectId: 'project-a' });
+  const reconciled = await eventually(async () => {
+    const current = await restarted.getStatus({ projectId: 'project-a' });
+    return current.postCancelIntent === 'none' ? current : null;
+  });
+  assert.equal(reconciled.phase, 'cancelled');
+  assert.equal(reconciled.postCancelIntent, 'none');
+  assert.equal(reconciled.pendingRebuildConfig, null);
+  assert.equal((await f.readPersistedRun()).pendingRebuildPreparation, null);
+  assert.equal(reconciled.cancellation.deadlineAt, deadlineAt);
+  assert.equal(f.stats().activatedRebuilds, 0);
+  assert.equal(f.stats().resumes, 0);
 });
 
 test('rebuild snapshot failure keeps admission closed and the original intent recoverable', async (t) => {
@@ -2192,8 +2355,12 @@ test('rebuild snapshot failure keeps admission closed and the original intent re
     expectedPresetConfirmedAt: f.preset.confirmedAt
   });
   assert.equal(draining.phase, 'cancelling_rebuild');
-  await new Promise((resolve) => setTimeout(resolve, 20));
-  const blocked = await f.readPersistedRun();
+  const blocked = await eventually(async () => {
+    const current = await f.readPersistedRun();
+    if (current.phase === 'attention-required') return current;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    return null;
+  });
   assert.equal(blocked.runId, original.runId);
   assert.equal(blocked.phase, 'attention-required');
   assert.equal(blocked.desiredState, 'cancelled');

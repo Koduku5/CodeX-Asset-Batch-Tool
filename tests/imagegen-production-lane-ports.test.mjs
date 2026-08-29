@@ -89,6 +89,10 @@ test('generation lane port consumes only the sidecar action channel and forwards
   const root = await mkdtemp(path.join(os.tmpdir(), 'ka-generation-port-'));
   context.after(() => rm(root, { recursive: true, force: true }));
   const calls = [];
+  const stagedPath = path.join(root, 'claim-staging', 'generated-output.png');
+  let originalGateCalls = 0;
+  let observedPublicationAuthority = null;
+  let observedVerifyAuthority = null;
   const executionId = 'execution-0123456789abcdef0123456789abcdef';
   const claimFence = fence('generation', executionId);
   const port = createGenerationImagegenLanePort({
@@ -154,7 +158,18 @@ test('generation lane port consumes only the sidecar action channel and forwards
       },
       settleCompleted: async (input) => {
         calls.push(['complete', input]);
-        return { committed: true };
+        return input.withProjectIntegrityClear(async (publicationAuthority) => {
+          observedPublicationAuthority = publicationAuthority;
+          await input.verifyFenceInTransaction(publicationAuthority);
+          return {
+            committed: true,
+            pngSha256: input.expectedPngSha256,
+            recoveryJournalEvidence: {
+              stagedPath,
+              pngSha256: input.expectedPngSha256
+            }
+          };
+        });
       },
       settleFailed: async (input) => {
         calls.push(['fail', input]);
@@ -192,18 +207,50 @@ test('generation lane port consumes only the sidecar action channel and forwards
       ['account', 'Scheduler', 'Managed'].join('')),
     false
   );
+  const publicationAuthority = Object.freeze({
+    accountIdentityHash: 'b'.repeat(64),
+    runtimeGeneration: RUNTIME
+  });
+  const withProjectIntegrityClear = async (operation) => {
+    originalGateCalls += 1;
+    return operation(publicationAuthority);
+  };
+  const verifyFenceInTransaction = async (authority) => {
+    observedVerifyAuthority = authority;
+    return true;
+  };
   await port.settleCompleted({
     execution,
     slot: 1,
     claimFence,
     generatedPath: path.join(root, 'generated.png'),
+    pngSha256: 'c'.repeat(64),
     generatedImageRoot: path.join(root, 'generated-images'),
-    sessionRoots: [path.join(root, 'sessions')]
+    sessionRoots: [path.join(root, 'sessions')],
+    withProjectIntegrityClear,
+    verifyFenceInTransaction
   });
   await port.settleFailed({ execution, slot: 1, claimFence, errorCode: 'provider-rate-limit' });
   const renewedExecution = await port.renewExecution({ execution });
   await port.finishExecution({ execution: renewedExecution });
   assert.deepEqual(calls.find(([kind]) => kind === 'complete')[1].claimFence, claimFence);
+  assert.equal(typeof calls.find(([kind]) => kind === 'complete')[1]
+    .withProjectIntegrityClear, 'function');
+  assert.notEqual(
+    calls.find(([kind]) => kind === 'complete')[1].withProjectIntegrityClear,
+    withProjectIntegrityClear
+  );
+  assert.equal(originalGateCalls, 1);
+  assert.equal(observedPublicationAuthority, publicationAuthority);
+  assert.equal(observedVerifyAuthority, publicationAuthority);
+  assert.equal(
+    calls.find(([kind]) => kind === 'complete')[1].verifyFenceInTransaction,
+    verifyFenceInTransaction
+  );
+  assert.equal(
+    calls.find(([kind]) => kind === 'complete')[1].expectedPngSha256,
+    'c'.repeat(64)
+  );
   assert.equal(calls.find(([kind]) => kind === 'fail')[1].errorCode, 'PROVIDER_RATE_LIMIT');
   assert.equal(calls.find(([kind]) => kind === 'renew')[1], execution.executionLease);
   assert.deepEqual(calls.find(([kind]) => kind === 'release')[1], renewedExecution.executionLease);
@@ -270,6 +317,164 @@ test('generation lane preparation resolves idempotent and uncertain rollback out
       assert.equal(Boolean(observed.protectedRecovery), Boolean(rollback.error));
       assert.equal(observed.executionReleaseError, rollback.error);
     });
+  }
+});
+
+test('normal and recovery lane adapters preserve the final project gate and authority fence', async () => {
+  const publicationAuthority = Object.freeze({
+    accountIdentityHash: 'b'.repeat(64),
+    runtimeGeneration: RUNTIME
+  });
+  const transactionToken = Object.freeze({ committed: true });
+  const cases = [
+    {
+      lane: 'generation',
+      execution: {
+        projectId: 'project-a',
+        projectRoot: 'D:\\projects\\project-a',
+        projectRootIdentity: 'root-identity-a',
+        executionId: 'execution-0123456789abcdef0123456789abcdef',
+        workerCount: 1
+      }
+    },
+    {
+      lane: 'gallery-revision',
+      execution: {
+        projectId: 'project-a',
+        projectRoot: 'D:\\projects\\project-a',
+        projectRootIdentity: 'root-identity-a',
+        executionId: 'execution-0123456789abcdef0123456789abcdef',
+        batchId: 'rev-batch-0123456789abcdef0123456789abcdef',
+        concurrency: 3,
+        workerCount: 1
+      }
+    }
+  ];
+  for (const entry of cases) {
+    const claimFence = fence(entry.lane, entry.execution.executionId);
+    const fullFence = {
+      accountIdentityHash: publicationAuthority.accountIdentityHash,
+      projectRootIdentity: entry.execution.projectRootIdentity,
+      ...claimFence
+    };
+    let workerInput = null;
+    let observedFence = null;
+    let observedAuthority = null;
+    let originalGateCalls = 0;
+    const worker = {
+      claimNext: async () => ({ done: true }),
+      rehydrateClaim: async () => ({ done: true }),
+      settleCompleted: async (input) => {
+        workerInput = input;
+        return input.withProjectIntegrityClear(async (authority) => {
+          await input.verifyFenceInTransaction(authority);
+          return {
+            committed: true,
+            pngSha256: input.expectedPngSha256,
+            recoveryJournalEvidence: {
+              stagedPath: input.publicationSourcePath,
+              pngSha256: input.expectedPngSha256
+            }
+          };
+        });
+      },
+      settleFailed: async () => ({ failed: true }),
+      settleIsolated: async () => ({ failed: true })
+    };
+    const common = {
+      resolveProjectRecord: async () => ({
+        rootPath: entry.execution.projectRoot,
+        identity: entry.execution.projectRootIdentity,
+        metadata: { projectId: entry.execution.projectId }
+      }),
+      resolveProjectStateRoot: async () => 'D:\\projects\\project-a\\state',
+      testOnlyWorkerAdapter: worker
+    };
+    const port = entry.lane === 'generation'
+      ? createGenerationImagegenLanePort({
+          ...common,
+          builtinGenerationSupervisor: {
+            listPendingActions: async () => [],
+            prepareManagedDispatch: async () => entry.execution
+          },
+          releaseProjectExecution: async () => true,
+          renewProjectExecution: async (lease) => lease
+        })
+      : createGalleryImagegenLanePort({
+          ...common,
+          lane: entry.lane,
+          galleryRevisionSupervisor: {
+            listPendingActions: async () => [],
+            beginManagedDispatch: async () => ({})
+          }
+        });
+    const withProjectIntegrityClear = (operation) => {
+      originalGateCalls += 1;
+      return operation(publicationAuthority);
+    };
+    const promptSha256 = 'a'.repeat(64);
+    const sourceImageFingerprint = { byteLength: 1, sha256: 'b'.repeat(64) };
+    const referenceFingerprints = [];
+    const receipt = {
+      threadId: 'thread-recovered',
+      turnId: 'turn-recovered',
+      itemId: 'item-recovered',
+      savedPath: 'D:\\generated\\output.png',
+      pngSha256: 'c'.repeat(64),
+      promptSha256,
+      sourceImageFingerprint,
+      referenceFingerprints,
+      imageCompletedAt: '2026-08-20T00:00:00.000Z',
+      revisedPrompt: 'exact recovered prompt'
+    };
+    const staged = {
+      stagedPath: 'D:\\recovery-staged\\output.png',
+      pngSha256: 'c'.repeat(64)
+    };
+    const evidenceSummary = {
+      threadId: receipt.threadId,
+      turnId: receipt.turnId,
+      itemId: receipt.itemId,
+      promptSha256,
+      sourceImageFingerprint,
+      referenceFingerprints,
+      stagedPath: staged.stagedPath,
+      pngSha256: staged.pngSha256
+    };
+    const recoveryInput = {
+      execution: entry.execution,
+      fullFence,
+      assetKey: 'asset-a',
+      receipt,
+      staged,
+      evidenceSummary,
+      generatedImageRoot: 'D:\\generated',
+      sessionRoots: ['D:\\sessions'],
+      withProjectIntegrityClear,
+      verifyFenceInTransaction: async (observed, authority) => {
+        observedFence = observed;
+        observedAuthority = authority;
+        return transactionToken;
+      }
+    };
+    await assert.rejects(port.commitRecovered({
+      ...recoveryInput,
+      evidenceSummary: { ...evidenceSummary, promptSha256: 'f'.repeat(64) }
+    }), { reasonCode: 'PROMPT_EVIDENCE_MISMATCH' });
+    assert.equal(originalGateCalls, 0);
+    const result = await port.commitRecovered(recoveryInput);
+    assert.equal(typeof workerInput.withProjectIntegrityClear, 'function');
+    assert.notEqual(workerInput.withProjectIntegrityClear, withProjectIntegrityClear);
+    assert.equal(originalGateCalls, 1);
+    assert.deepEqual(observedFence, fullFence);
+    assert.equal(observedAuthority, publicationAuthority);
+    assert.equal(result.transactionFenceToken, transactionToken);
+    assert.equal(workerInput.generatedPath, 'D:\\generated\\output.png');
+    assert.equal(workerInput.publicationSourcePath, 'D:\\recovery-staged\\output.png');
+    assert.equal(workerInput.expectedPngSha256, 'c'.repeat(64));
+    assert.equal(workerInput.recoveryExpectedPromptSha256, promptSha256);
+    assert.equal(workerInput.recoveryPromptEvidence.claimId, 'asset-a');
+    assert.equal(result.pngSha256, 'c'.repeat(64));
   }
 });
 

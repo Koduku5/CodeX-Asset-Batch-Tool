@@ -1,6 +1,5 @@
-import { createHash } from 'node:crypto';
-
 import {
+  quarantinedResultSha256,
   quarantineReasonRequiresProjectBlock,
   validateQuarantinedResult,
   validateQuarantinedResults
@@ -57,9 +56,6 @@ const mergeQuarantines = (existing, additions, { projectEscalated = false } = {}
   }
   return validateQuarantinedResults([...byClaim.values()]);
 };
-const quarantinedResultFingerprint = (value) => createHash('sha256')
-  .update(JSON.stringify(validateQuarantinedResult(value)))
-  .digest('hex');
 const resolvedRecheckMatches = (claim, target) => {
   const disposition = claim?.integrityDispositions?.at(-1) ?? null;
   return [null, 'retry_wait', 'environment_blocked'].includes(claim?.state?.overlay)
@@ -87,6 +83,7 @@ export const createImagegenRecoveryPort = ({
   listQuarantinedResults,
   directedRetryPort,
   retentionPort,
+  quarantineAuthorityPort,
   projectGatePort,
   now = () => new Date()
 } = {}) => {
@@ -97,6 +94,7 @@ export const createImagegenRecoveryPort = ({
     || typeof listQuarantinedResults !== 'function'
     || !directedRetryPort || typeof directedRetryPort.authorizeReplacement !== 'function'
     || !retentionPort || typeof retentionPort.retainDiscarded !== 'function'
+    || !quarantineAuthorityPort || typeof quarantineAuthorityPort.retire !== 'function'
     || !projectGatePort || typeof projectGatePort.readProjectGate !== 'function'
     || typeof projectGatePort.clearAfterVerifiedRecheck !== 'function'
     || typeof now !== 'function') {
@@ -280,7 +278,10 @@ export const createImagegenRecoveryPort = ({
       const claim = await context.journal.inspect(context.claimFence);
       if (!resolvedRecheckMatches(claim, target)) throw error;
       recovery = normalizeRecoveryPortDecision(
-        await kernel.recoverClaim(context, { attempt: 0 })
+        await kernel.recoverClaim(context, {
+          attempt: 0,
+          quarantinedResult: target
+        })
       );
     }
     const durableProjectGate = durableProjectGateBeforeRecheck
@@ -344,7 +345,7 @@ export const createImagegenRecoveryPort = ({
       quarantinedResultVersion: target.version,
       claimId: target.claimId,
       pngSha256: target.pngSha256,
-      quarantinedResultSha256: quarantinedResultFingerprint(target),
+      quarantinedResultSha256: quarantinedResultSha256(target),
       userConfirmed: true
     };
     let disposition;
@@ -406,6 +407,13 @@ export const createImagegenRecoveryPort = ({
     });
     if (retained !== true) {
       throw new TypeError('diagnostic retention port did not prove durable retention');
+    }
+    const retiredAuthority = await quarantineAuthorityPort.retire({
+      fullFence: context.fullFence,
+      quarantinedResult: target
+    });
+    if (!retiredAuthority || typeof retiredAuthority !== 'object') {
+      throw new TypeError('quarantine authority retirement returned an invalid result');
     }
     const remaining = validateQuarantinedResults(quarantinedResults.filter(
       ({ claimId }) => claimId !== target.claimId

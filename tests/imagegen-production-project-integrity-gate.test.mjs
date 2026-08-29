@@ -68,6 +68,80 @@ test('project integrity gate persists before closing admission and survives rest
   assert.equal(await restarted.readProjectGate({ projectId: 'project-a' }), true);
 });
 
+test('decision gate fail-stops locally when blocker persistence fails', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'imagegen-project-gate-write-failure-'));
+  const storeFile = join(root, 'gate.json');
+  let afterBlockCalls = 0;
+  const gate = createImagegenProductionProjectIntegrityGate({
+    storeFile,
+    writeJsonFileAtomicImpl: async () => {
+      const error = new Error('disk full');
+      error.code = 'ENOSPC';
+      throw error;
+    }
+  });
+  const publicationError = Object.assign(new Error('formal conflict'), {
+    code: 'FORMAL_OUTPUT_HASH_CONFLICT',
+    reasonCode: 'FORMAL_OUTPUT_HASH_CONFLICT'
+  });
+  await assert.rejects(gate.withProjectIntegrityDecision({
+    projectId: 'project-a',
+    decideBlock: async () => ({
+      fullFence: fullFence(),
+      reasonCode: quarantine.reasonCode,
+      quarantinedResult: quarantine
+    }),
+    afterBlock: async () => { afterBlockCalls += 1; }
+  }, async () => { throw publicationError; }), {
+    code: 'PROJECT_INTEGRITY_GATE_PERSISTENCE_FAILED'
+  });
+  assert.equal(afterBlockCalls, 0);
+  assert.equal(await gate.readDurableProjectGate({ projectId: 'project-a' }), false);
+  assert.equal(await gate.readProjectGate({ projectId: 'project-a' }), true);
+  await assert.rejects(
+    gate.withProjectIntegrityClear({ projectId: 'project-a' }, async () => true),
+    { code: 'PROJECT_INTEGRITY_GATE_ACTIVE' }
+  );
+});
+
+test('a durable blocker still settles its permit when admission closure fails', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'imagegen-project-gate-close-failure-'));
+  const storeFile = join(root, 'gate.json');
+  let afterBlockCalls = 0;
+  const gate = createImagegenProductionProjectIntegrityGate({
+    storeFile,
+    closeProjectAdmission: async () => {
+      const error = new Error('scheduler store unavailable');
+      error.code = 'EIO';
+      throw error;
+    }
+  });
+  const publicationError = Object.assign(new Error('formal conflict'), {
+    code: 'FORMAL_OUTPUT_HASH_CONFLICT',
+    reasonCode: 'FORMAL_OUTPUT_HASH_CONFLICT'
+  });
+  await assert.rejects(gate.withProjectIntegrityDecision({
+    projectId: 'project-a',
+    decideBlock: async () => ({
+      fullFence: fullFence(),
+      reasonCode: quarantine.reasonCode,
+      quarantinedResult: quarantine
+    }),
+    afterBlock: async ({ publicationError: observed }) => {
+      afterBlockCalls += 1;
+      assert.equal(observed, publicationError);
+    }
+  }, async () => { throw publicationError; }), (error) => {
+    assert.equal(error.code, 'PROJECT_INTEGRITY_ADMISSION_CLOSE_FAILED');
+    assert.equal(error.projectIntegrityBlockPersisted, true);
+    assert.equal(error.publicationError, publicationError);
+    return true;
+  });
+  assert.equal(afterBlockCalls, 1);
+  assert.equal(await gate.readDurableProjectGate({ projectId: 'project-a' }), true);
+  assert.equal(await gate.readProjectGate({ projectId: 'project-a' }), true);
+});
+
 test('project integrity gate rejects conflicting block and mismatched clear', async () => {
   const root = await mkdtemp(join(tmpdir(), 'imagegen-project-gate-'));
   const gate = createImagegenProductionProjectIntegrityGate({
@@ -173,7 +247,7 @@ test('a failed post-delete activation remains exactly retryable in the current p
     fullFence: fullFence(),
     quarantinedResult: quarantine
   }), /transient local activation failure/u);
-  assert.equal(await gate.readProjectGate({ projectId: 'project-a' }), false);
+  assert.equal(await gate.readProjectGate({ projectId: 'project-a' }), true);
   assert.equal(await gate.clearAfterVerifiedRecheck({
     projectId: 'project-a',
     fullFence: fullFence(),
@@ -182,7 +256,7 @@ test('a failed post-delete activation remains exactly retryable in the current p
   assert.equal(activations, 2);
 });
 
-test('a durable project block wins before a later irreversible commit', async () => {
+test('a local fail-stop and durable project block win before a later irreversible commit', async () => {
   const root = await mkdtemp(join(tmpdir(), 'imagegen-project-gate-block-first-'));
   const storeFile = join(root, 'gate.json');
   const closeEntered = deferred();
@@ -202,16 +276,13 @@ test('a durable project block wins before a later irreversible commit', async ()
   });
   await closeEntered.promise;
   let committed = false;
-  let commitSettled = false;
   const committing = commitGate.withProjectIntegrityClear({ projectId: 'project-a' }, async () => {
       committed = true;
-    }).finally(() => { commitSettled = true; });
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(commitSettled, false);
+    });
+  await assert.rejects(committing, { code: 'PROJECT_INTEGRITY_GATE_ACTIVE' });
   assert.equal(committed, false);
   releaseClose.resolve();
   assert.equal(await blocking, true);
-  await assert.rejects(committing, { code: 'PROJECT_INTEGRITY_GATE_ACTIVE' });
   assert.equal(committed, false);
 });
 

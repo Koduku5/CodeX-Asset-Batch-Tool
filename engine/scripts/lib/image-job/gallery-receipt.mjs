@@ -8,7 +8,10 @@ import {
 } from "../pipeline_runtime.mjs";
 import { getImageRevisionPaths } from "../image-revision/paths.mjs";
 import {
+  assertPreparedGalleryReceiptMayPublish,
+  discardPreparedGalleryReceipt,
   makeGalleryImageReceipt,
+  prepareGalleryReceiptImmutable,
   writeGalleryReceiptImmutable,
 } from "../image-revision/receipt-contracts.mjs";
 import { WORKER_RECEIPT_NONCE_PATTERN } from "./worker-receipt.mjs";
@@ -103,6 +106,7 @@ export const writeGenerationGalleryReceipt = async ({
   usedPrompt,
   backend,
   generationIdentity,
+  preparedPublication = null,
 }) => {
   const paths = getImageRevisionPaths(skillRoot);
   return writeGalleryReceiptImmutable(
@@ -114,8 +118,43 @@ export const writeGenerationGalleryReceipt = async ({
       backend,
       generationIdentity,
     }),
+    { preparedPublication },
   );
 };
+
+export const prepareGenerationGalleryReceipt = async ({
+  skillRoot,
+  item,
+  outputSnapshot,
+  usedPrompt,
+  backend,
+  generationIdentity,
+  publicationSourcePath,
+  publicationId = generationIdentity,
+}) => {
+  const paths = getImageRevisionPaths(skillRoot);
+  return prepareGalleryReceiptImmutable(
+    paths,
+    makeGenerationGalleryReceipt({
+      item,
+      outputSnapshot,
+      usedPrompt,
+      backend,
+      generationIdentity,
+    }),
+    { sourcePath: publicationSourcePath, publicationId },
+  );
+};
+
+export const discardPreparedGenerationGalleryReceipt = discardPreparedGalleryReceipt;
+
+export const assertPreparedGenerationGalleryReceiptMayPublish = ({
+  skillRoot,
+  preparedPublication,
+}) => assertPreparedGalleryReceiptMayPublish(
+  getImageRevisionPaths(skillRoot),
+  preparedPublication,
+);
 
 export const removeFailedGenerationOutput = async ({
   imageOutputRoot,

@@ -85,6 +85,36 @@ export const makeImagegenPromptEvidence = (value) =>
     ...value,
   });
 
+export const completeRecoveryImagegenPromptEvidence = ({
+  evidence,
+  expectedPrompt,
+  expectedPromptSha256,
+}) => {
+  if (evidence === null) return null;
+  const frozenPrompt = exactString(
+    expectedPrompt,
+    "当前 claim ImageGen prompt",
+    MAX_REVISION_PROMPT_CHARS,
+  );
+  if (!SHA256_PATTERN.test(expectedPromptSha256)
+    || crypto.createHash("sha256").update(frozenPrompt, "utf8").digest("hex")
+      !== expectedPromptSha256) {
+    throw new Error("当前 claim ImageGen prompt 与不可变调用回执不一致");
+  }
+  if (evidence?.revisedPrompt !== null) {
+    return validateImagegenPromptEvidence(evidence);
+  }
+  return validateImagegenPromptEvidence({
+    ...evidence,
+    // App Server legitimately omits revisedPrompt when ImageGen used the
+    // immutable prompt submitted for this exact queue claim.  The engine owns
+    // that frozen prompt and proves it against the immutable invocation
+    // receipt before completing the evidence.  No prompt is inferred from a
+    // different turn or invocation.
+    revisedPrompt: frozenPrompt,
+  });
+};
+
 export const readImagegenPromptEvidence = async (
   evidencePath,
   { allowMissing = false } = {},

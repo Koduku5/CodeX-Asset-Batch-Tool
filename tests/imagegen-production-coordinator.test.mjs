@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -8,10 +9,32 @@ import { openImagegenGlobalScheduler } from '../src/server/imagegen-global-sched
 import { createImagegenProductionCoordinator } from '../src/server/imagegen-production-coordinator.mjs';
 import { normalizeClaimResult } from '../src/server/imagegen-production-coordinator-contracts.mjs';
 import { createImagegenProductionGrantController } from '../src/server/imagegen-production-grant-controller.mjs';
+import { createImagegenProjectClaimJournal } from '../src/server/imagegen-project-claim-journal.mjs';
+import {
+  createImagegenProductionProjectIntegrityGate
+} from '../src/server/imagegen-production-project-integrity-gate.mjs';
+import { createQuarantinedResult } from '../src/server/builtin-generation/quarantined-result-contract.mjs';
+import {
+  createImagegenIntegrityVerdictAuthority
+} from '../src/server/imagegen-recovery/integrity-verdict-authority.mjs';
 
 const ACCOUNT = 'a'.repeat(64);
 const RUNTIME = 'b'.repeat(32);
 const PNG_SHA = 'c'.repeat(64);
+
+const canonicalTestJson = (value) => {
+  if (Array.isArray(value)) return `[${value.map(canonicalTestJson).join(',')}]`;
+  if (value !== null && typeof value === 'object') {
+    return `{${Object.keys(value).sort().map(
+      (key) => `${JSON.stringify(key)}:${canonicalTestJson(value[key])}`
+    ).join(',')}}`;
+  }
+  return JSON.stringify(value);
+};
+
+const testReceiptSha256 = (receipt) => createHash('sha256')
+  .update(canonicalTestJson(receipt))
+  .digest('hex');
 
 test('production claim contract accepts multiline prompts and rejects unsafe controls', () => {
   const claimFence = {
@@ -90,7 +113,7 @@ test('restart rehydrates a persisted scheduler reservation into an exact recover
     listPendingExecutions: noActions,
     beginExecution: async () => { throw new Error('must not begin a new execution'); },
     claimNext: async () => ({ done: true }),
-    settleCompleted: async () => {},
+    settleCompleted: async () => ({ pngSha256: PNG_SHA }),
     settleFailed: async () => {}
   });
   const generationPort = {
@@ -150,7 +173,536 @@ test('restart rehydrates a persisted scheduler reservation into an exact recover
   assert.equal(coordinator.inspect().claims, 1);
 });
 
-test('a changed runtime rehydrates old claims without ImageGen and releases them before switching', async (t) => {
+test('startup reconciles a durable project gate into scheduler admission and frees no-turn capacity', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'imagegen-startup-project-gate-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const projectId = 'project-startup-integrity';
+  const projectRootIdentity = 'root-startup-integrity';
+  const projectRoot = path.join(root, 'project');
+  const projectStateRoot = path.join(projectRoot, 'state');
+  const generatedRoot = path.join(root, 'generated');
+  await Promise.all([
+    mkdir(projectStateRoot, { recursive: true }),
+    mkdir(generatedRoot, { recursive: true })
+  ]);
+  const scheduler = await openImagegenGlobalScheduler({
+    applicationStateRoot: root,
+    accountIdentityHash: ACCOUNT,
+    initialRuntimeGeneration: RUNTIME,
+    initialEffectiveTotalCapacity: 2
+  });
+  const identities = [1, 2, 3].map((slot) => ({
+    projectId,
+    projectRootIdentity,
+    lane: 'generation',
+    executionId: `execution-${'8'.repeat(32)}`,
+    slot,
+    claimId: `claim-startup-integrity-${slot}`,
+    nonce: `nonce-startup-integrity-${slot}`,
+    fenceEpoch: 0,
+    runtimeGeneration: RUNTIME,
+    threadId: null,
+    turnId: null,
+    itemId: null
+  }));
+  for (const identity of identities) await scheduler.enqueue(identity);
+  const grants = (await scheduler.dispatch({ runtimeGeneration: RUNTIME })).grants;
+  assert.equal(grants.length, 2);
+  const turnBound = await scheduler.bindTurnIdentity({
+    reservationToken: grants[1].reservationToken,
+    admissionIdentity: grants[1].identity,
+    turnIdentity: { threadId: 'thread-startup-integrity', turnId: 'turn-startup-integrity' }
+  });
+  const imageBound = await scheduler.bindImageIdentity({
+    reservationToken: grants[1].reservationToken,
+    turnBoundIdentity: turnBound.reservation.identity,
+    itemIdentity: { itemId: 'item-startup-integrity' }
+  });
+  const blockedIdentity = imageBound.reservation.identity;
+  const fullFence = Object.freeze({
+    accountIdentityHash: ACCOUNT,
+    projectRootIdentity,
+    ...Object.fromEntries(Object.entries(blockedIdentity).filter(([key]) => ![
+      'projectRootIdentity', 'threadId', 'turnId', 'itemId'
+    ].includes(key)))
+  });
+  const gate = createImagegenProductionProjectIntegrityGate({
+    storeFile: path.join(root, 'project-integrity-gate.json')
+  });
+  const blockedAt = '2026-08-30T00:00:00.000Z';
+  await gate.blockProject({
+    fullFence,
+    reasonCode: 'FORMAL_OUTPUT_HASH_CONFLICT',
+    quarantinedResult: createQuarantinedResult({
+      claimId: blockedIdentity.claimId,
+      executionId: blockedIdentity.executionId,
+      lane: blockedIdentity.lane,
+      assetKey: 'asset-startup-integrity-2',
+      reasonCode: 'FORMAL_OUTPUT_HASH_CONFLICT',
+      message: 'formal output differs from the immutable receipt',
+      generatedImagePath: path.join(generatedRoot, 'blocked.png'),
+      pngSha256: PNG_SHA,
+      threadId: blockedIdentity.threadId,
+      turnId: blockedIdentity.turnId,
+      itemId: blockedIdentity.itemId,
+      createdAt: blockedAt
+    })
+  });
+
+  const byClaimId = new Map(identities.map((identity) => [identity.claimId, identity]));
+  byClaimId.set(blockedIdentity.claimId, blockedIdentity);
+  let isolated = 0;
+  let journalRetires = 0;
+  let receiptRetires = 0;
+  let imagegenCalls = 0;
+  const generationPort = {
+    lane: 'generation',
+    listPendingExecutions: async () => [],
+    beginExecution: async () => { throw new Error('must not begin'); },
+    claimNext: async () => { throw new Error('must not claim'); },
+    rehydrateExecution: async () => ({
+      lane: 'generation',
+      projectId,
+      projectRoot,
+      projectRootIdentity,
+      projectStateRoot,
+      executionId: identities[0].executionId,
+      workerCount: 3
+    }),
+    rehydrateClaim: async ({ claimFence }) => ({
+      done: false,
+      claimFence,
+      queueItemKey: `asset-startup-integrity-${claimFence.slot}`,
+      imagegenRequest: { prompt: `prompt ${claimFence.slot}`, referenced_image_paths: [] }
+    }),
+    settleCompleted: async () => ({ pngSha256: PNG_SHA }),
+    settleFailed: async () => {},
+    settleIsolated: async () => { isolated += 1; },
+    renewExecution: async ({ execution }) => execution
+  };
+  const emptyPort = (lane) => ({
+    lane,
+    listPendingExecutions: async () => [],
+    beginExecution: async () => { throw new Error('must not begin'); },
+    claimNext: async () => { throw new Error('must not claim'); },
+    settleCompleted: async () => ({ pngSha256: PNG_SHA }),
+    settleFailed: async () => {}
+  });
+  const coordinator = createImagegenProductionCoordinator({
+    applicationStateRoot: root,
+    codexAppServerManager: createManager([]),
+    managedCodexWorkspace: await createWorkspace(root, []),
+    managedCodexThreadStartCoordinator: {},
+    lanePorts: [
+      generationPort,
+      emptyPort('gallery-revision'),
+      emptyPort('gallery-derivation')
+    ],
+    runAppServerAttempt: async () => { imagegenCalls += 1; },
+    createPinAdapter: () => ({ supported: false }),
+    resolveGeneratedImagesRoot: async () => generatedRoot,
+    openScheduler: async () => scheduler,
+    createJournal: () => ({
+      inspect: async (fence) => ({
+        queueItemKey: `asset-startup-integrity-${fence.slot}`
+      }),
+      retire: async () => { journalRetires += 1; }
+    }),
+    createReceipt: ({ receiptFile }) => {
+      const claimId = path.basename(path.dirname(receiptFile));
+      return {
+        readSnapshot: async () => byClaimId.get(claimId),
+        retire: async () => { receiptRetires += 1; }
+      };
+    },
+    projectIntegrityGate: gate,
+    setTimer: () => ({ unref() {} }),
+    clearTimer: () => {}
+  });
+
+  const result = await coordinator.pollOnce();
+  assert.notEqual(result.status, 'blocked', JSON.stringify(result));
+  const snapshot = await scheduler.inspect();
+  assert.equal(snapshot.projectAdmissions.find(
+    (entry) => entry.projectId === projectId
+  )?.state, 'project_integrity_blocked');
+  assert.equal(snapshot.queues.flatMap(({ pending }) => pending).length, 0);
+  assert.equal(snapshot.reservations.length, 1);
+  assert.equal(snapshot.reservations[0].identity.itemId, blockedIdentity.itemId);
+  assert.equal(isolated, 2);
+  assert.equal(journalRetires, 2);
+  assert.equal(receiptRetires, 2);
+  assert.equal(imagegenCalls, 0);
+  const retained = coordinator.listProjectClaims({ projectId });
+  assert.equal(retained.length, 1);
+  assert.equal(retained[0].fence.claimId, blockedIdentity.claimId);
+  assert.equal(retained[0].preparationState, 'protected_recovery');
+});
+
+test('restart exact-fails a prepared permit after its durable project blocker', async (t) => {
+  for (const failFirstPermitWrite of [false, true]) {
+    await t.test(failFirstPermitWrite
+      ? 'the first permit failure write can be retried without generic settlement'
+      : 'a crash after blocker persistence reconciles the exact prepared permit', async (context) => {
+      const root = await mkdtemp(path.join(
+        os.tmpdir(),
+        `imagegen-blocked-permit-restart-${failFirstPermitWrite ? 'retry' : 'crash'}-`
+      ));
+      context.after(() => rm(root, { recursive: true, force: true }));
+      const projectId = `project-blocked-permit-${failFirstPermitWrite ? 'retry' : 'crash'}`;
+      const projectRoot = path.join(root, 'project');
+      const projectStateRoot = path.join(projectRoot, 'state');
+      const generatedRoot = path.join(root, 'generated-images');
+      const journalFile = path.join(projectStateRoot, 'generation.claim-journal.v1.json');
+      const gateFile = path.join(root, 'project-integrity-gate.json');
+      await Promise.all([
+        mkdir(projectStateRoot, { recursive: true }),
+        mkdir(generatedRoot, { recursive: true })
+      ]);
+      const admissionIdentity = {
+        projectId,
+        projectRootIdentity: `root-${projectId}`,
+        lane: 'generation',
+        executionId: `execution-${(failFirstPermitWrite ? '6' : '5').repeat(32)}`,
+        slot: 1,
+        claimId: `claim-${projectId}`,
+        nonce: `nonce-${projectId}`,
+        fenceEpoch: 0,
+        runtimeGeneration: RUNTIME,
+        threadId: null,
+        turnId: null,
+        itemId: null
+      };
+      const scheduler = await openImagegenGlobalScheduler({
+        applicationStateRoot: root,
+        accountIdentityHash: ACCOUNT,
+        initialRuntimeGeneration: RUNTIME
+      });
+      await scheduler.enqueue(admissionIdentity);
+      const grant = (await scheduler.dispatch({ runtimeGeneration: RUNTIME })).grants[0];
+      const turnBound = await scheduler.bindTurnIdentity({
+        reservationToken: grant.reservationToken,
+        admissionIdentity: grant.identity,
+        turnIdentity: {
+          threadId: `thread-${projectId}`,
+          turnId: `turn-${projectId}`
+        }
+      });
+      const imageBound = await scheduler.bindImageIdentity({
+        reservationToken: grant.reservationToken,
+        turnBoundIdentity: turnBound.reservation.identity,
+        itemIdentity: { itemId: `item-${projectId}` }
+      });
+      const identity = imageBound.reservation.identity;
+      const fullFence = Object.freeze({
+        accountIdentityHash: ACCOUNT,
+        projectRootIdentity: identity.projectRootIdentity,
+        projectId: identity.projectId,
+        lane: identity.lane,
+        executionId: identity.executionId,
+        slot: identity.slot,
+        claimId: identity.claimId,
+        nonce: identity.nonce,
+        fenceEpoch: identity.fenceEpoch,
+        runtimeGeneration: identity.runtimeGeneration
+      });
+      const claimFence = Object.freeze(Object.fromEntries(
+        Object.entries(fullFence).filter(([key]) => ![
+          'accountIdentityHash', 'projectRootIdentity'
+        ].includes(key))
+      ));
+      const receipt = Object.freeze({
+        version: 1,
+        state: 'image_recorded',
+        projectId: identity.projectId,
+        projectRootIdentity: identity.projectRootIdentity,
+        lane: identity.lane,
+        executionId: identity.executionId,
+        slot: identity.slot,
+        claimId: identity.claimId,
+        nonce: identity.nonce,
+        fenceEpoch: identity.fenceEpoch,
+        runtimeGeneration: identity.runtimeGeneration,
+        threadId: identity.threadId,
+        turnId: identity.turnId,
+        itemId: identity.itemId,
+        promptSha256: '7'.repeat(64),
+        sourceImageFingerprint: null,
+        referenceFingerprints: [],
+        savedPath: path.join(generatedRoot, `${identity.claimId}.png`),
+        pngSha256: PNG_SHA,
+        revisedPrompt: 'blocked permit exact restart',
+        imageCompletedAt: '2026-08-29T00:00:00.000Z'
+      });
+      const verdictAuthority = createImagegenIntegrityVerdictAuthority();
+      const journalFactory = () => createImagegenProjectClaimJournal({
+        journalFile,
+        projectId,
+        projectRootIdentity: identity.projectRootIdentity,
+        lane: 'generation',
+        verifyIntegrityResolutionVerdict: verdictAuthority.verify
+      });
+      const journal = journalFactory();
+      await journal.initializeClaim({
+        queueItemKey: `asset:${projectId}`,
+        fence: claimFence,
+        promptSha256: receipt.promptSha256,
+        sourceImageFingerprint: receipt.sourceImageFingerprint,
+        referenceFingerprints: receipt.referenceFingerprints
+      });
+      await journal.advanceStable(claimFence, 'invocation_registered', {
+        threadId: identity.threadId
+      });
+      await journal.advanceStable(claimFence, 'turn_started', {
+        threadId: identity.threadId,
+        turnId: identity.turnId
+      });
+      await journal.advanceStable(claimFence, 'image_started', {
+        threadId: identity.threadId,
+        turnId: identity.turnId,
+        itemId: identity.itemId
+      });
+      await journal.advanceStable(claimFence, 'image_recorded', {
+        threadId: identity.threadId,
+        turnId: identity.turnId,
+        itemId: identity.itemId,
+        savedPath: receipt.savedPath,
+        pngSha256: receipt.pngSha256
+      });
+      const observedAt = (await journal.inspect(claimFence)).updatedAt;
+      await journal.applyOverlay(claimFence, 'integrity_blocked', {
+        reasonCode: 'FORMAL_OUTPUT_HASH_CONFLICT',
+        message: 'formal output differs from the immutable receipt',
+        observedAt
+      });
+      const prepared = await scheduler.preparePublicationPermit({
+        reservationToken: grant.reservationToken,
+        identity,
+        pngSha256: receipt.pngSha256,
+        receiptSha256: testReceiptSha256(receipt)
+      });
+      const quarantinedResult = createQuarantinedResult({
+        claimId: identity.claimId,
+        executionId: identity.executionId,
+        lane: identity.lane,
+        assetKey: `asset:${projectId}`,
+        reasonCode: 'FORMAL_OUTPUT_HASH_CONFLICT',
+        message: 'formal output differs from the immutable receipt',
+        generatedImagePath: receipt.savedPath,
+        pngSha256: receipt.pngSha256,
+        threadId: identity.threadId,
+        turnId: identity.turnId,
+        itemId: identity.itemId,
+        createdAt: observedAt
+      });
+      const gate = createImagegenProductionProjectIntegrityGate({ storeFile: gateFile });
+      await gate.blockProject({
+        fullFence,
+        reasonCode: 'FORMAL_OUTPUT_HASH_CONFLICT',
+        quarantinedResult
+      });
+
+      const reopenedScheduler = await openImagegenGlobalScheduler({
+        applicationStateRoot: root,
+        accountIdentityHash: ACCOUNT,
+        initialRuntimeGeneration: RUNTIME
+      });
+      let failCalls = 0;
+      const schedulerFacade = Object.freeze({
+        ...reopenedScheduler,
+        async failQuarantinedPublicationPermit(input) {
+          failCalls += 1;
+          if (failFirstPermitWrite && failCalls === 1) {
+            const error = new Error('simulated scheduler persistence failure');
+            error.code = 'EIO';
+            throw error;
+          }
+          return reopenedScheduler.failQuarantinedPublicationPermit(input);
+        }
+      });
+      let imagegenCalls = 0;
+      let finished = 0;
+      const emptyPort = (lane) => ({
+        lane,
+        listPendingExecutions: async () => [],
+        beginExecution: async () => { throw new Error('must not begin'); },
+        claimNext: async () => { throw new Error('must not claim'); },
+        settleCompleted: async () => { throw new Error('must not publish'); },
+        settleFailed: async () => { throw new Error('must not fail locally'); }
+      });
+      const generationPort = {
+        ...emptyPort('generation'),
+        rehydrateExecution: async () => ({
+          lane: 'generation',
+          projectId,
+          projectRoot,
+          projectRootIdentity: identity.projectRootIdentity,
+          projectStateRoot,
+          executionId: identity.executionId,
+          workerCount: 1
+        }),
+        rehydrateClaim: async () => ({
+          done: false,
+          claimFence,
+          queueItemKey: `asset:${projectId}`,
+          imagegenRequest: {
+            prompt: 'blocked permit must not regenerate',
+            referenced_image_paths: []
+          }
+        }),
+        renewExecution: async ({ execution }) => execution,
+        finishExecution: async () => { finished += 1; }
+      };
+      const coordinator = createImagegenProductionCoordinator({
+        applicationStateRoot: root,
+        codexAppServerManager: createManager([]),
+        managedCodexWorkspace: await createWorkspace(root, []),
+        managedCodexThreadStartCoordinator: {},
+        lanePorts: [
+          generationPort,
+          emptyPort('gallery-revision'),
+          emptyPort('gallery-derivation')
+        ],
+        runAppServerAttempt: async () => { imagegenCalls += 1; },
+        createPinAdapter: () => ({ supported: false }),
+        resolveGeneratedImagesRoot: async () => generatedRoot,
+        openScheduler: async () => schedulerFacade,
+        createJournal: () => journalFactory(),
+        createReceipt: () => ({ readSnapshot: async () => structuredClone(receipt) }),
+        projectIntegrityGate: createImagegenProductionProjectIntegrityGate({ storeFile: gateFile }),
+        setTimer: () => ({ unref() {} }),
+        clearTimer: () => {}
+      });
+      await coordinator.pollOnce();
+      assert.equal(coordinator.listProjectClaims({ projectId }).length, 1);
+
+      if (failFirstPermitWrite) {
+        await assert.rejects(coordinator.releaseRecoveryClaim({
+          fullFence,
+          state: 'project_integrity_blocked'
+        }), { code: 'EIO' });
+        const stillPrepared = await reopenedScheduler.inspect();
+        assert.equal(stillPrepared.reservations.length, 1);
+        assert.equal(stillPrepared.reservations[0].publicationPermit.permitId, prepared.permit.permitId);
+      }
+      assert.equal(await coordinator.releaseRecoveryClaim({
+        fullFence,
+        state: 'project_integrity_blocked'
+      }), true);
+      const settled = await reopenedScheduler.inspect();
+      assert.equal(settled.reservations.length, 0);
+      assert.equal(settled.releasedReservations.length, 1);
+      assert.equal(settled.releasedReservations[0].outcome, 'project_failure');
+      assert.equal(
+        settled.releasedReservations[0].publicationPermit.permitId,
+        prepared.permit.permitId
+      );
+      assert.equal(await createImagegenProductionProjectIntegrityGate({
+        storeFile: gateFile
+      }).readProjectGate({ projectId }), true);
+      assert.equal(await coordinator.releaseRecoveryClaim({
+        fullFence,
+        state: 'project_integrity_blocked'
+      }), true);
+      assert.equal((await reopenedScheduler.inspect()).releasedReservations.length, 1);
+      if (failFirstPermitWrite) {
+        const retirement = await coordinator.retireQuarantinedRecoveryAuthority({
+          fullFence,
+          quarantinedResult
+        });
+        assert.equal(retirement.status, 'retired');
+        const retired = await reopenedScheduler.inspect();
+        assert.equal(retired.releasedReservations.length, 1);
+        assert.equal(retired.releasedReservations[0].outcome, 'project_failure');
+        assert.equal(retired.releasedReservations[0].publicationPermit, null);
+        assert.equal(retired.releasedReservations[0].quarantineAuthoritySha256, null);
+        assert.equal(coordinator.listProjectClaims({ projectId }).length, 0);
+        assert.equal(await createImagegenProductionProjectIntegrityGate({
+          storeFile: gateFile
+        }).readProjectGate({ projectId }), true);
+        assert.equal(imagegenCalls, 0);
+        assert.equal(finished, 1);
+        return;
+      }
+      const blockedClaim = await journal.inspect(claimFence);
+      await journal.resolveIntegrityBlock(claimFence, verdictAuthority.issue({
+        action: 'recheck_quarantined_result',
+        expectedBlockId: blockedClaim.integrityBlockId,
+        evidenceFingerprint: '9'.repeat(64),
+        evidenceSummary: { exactRestartRecheck: true }
+      }));
+      const authorized = await coordinator.withQuarantinedRecoveryPublicationAuthority({
+        fullFence,
+        receipt,
+        expectedPngSha256: receipt.pngSha256,
+        quarantinedResult,
+        operation: async (publicationAuthority) => {
+          assert.equal(
+            publicationAuthority.publicationPermit.quarantineAuthoritySha256,
+            (await reopenedScheduler.inspect()).releasedReservations[0]
+              .publicationPermit.quarantineAuthoritySha256
+          );
+          return Object.freeze({ pngSha256: receipt.pngSha256 });
+        },
+        completePublication: async () => journal.advanceStableSequence(claimFence, [
+          {
+            state: 'staged',
+            evidenceSummary: { stagedPath: receipt.savedPath, pngSha256: receipt.pngSha256 }
+          },
+          {
+            state: 'evidence_verified',
+            evidenceSummary: {
+              threadId: receipt.threadId,
+              turnId: receipt.turnId,
+              itemId: receipt.itemId,
+              promptSha256: receipt.promptSha256,
+              sourceImageFingerprint: receipt.sourceImageFingerprint,
+              referenceFingerprints: receipt.referenceFingerprints,
+              stagedPath: receipt.savedPath,
+              pngSha256: receipt.pngSha256
+            }
+          },
+          {
+            state: 'publishing',
+            evidenceSummary: {
+              assetKey: `asset:${projectId}`,
+              stagedPath: receipt.savedPath,
+              pngSha256: receipt.pngSha256
+            }
+          },
+          {
+            state: 'completed',
+            evidenceSummary: {
+              assetKey: `asset:${projectId}`,
+              pngSha256: receipt.pngSha256,
+              publicationEvidence: { lane: 'generation' }
+            }
+          }
+        ])
+      });
+      assert.equal(authorized.capacityReleased, true);
+      await coordinator.acknowledgeRecoveryPublication({
+        fullFence,
+        terminalAuthority: authorized.terminalAuthority
+      });
+      const terminal = await reopenedScheduler.inspect();
+      assert.equal(terminal.releasedReservations[0].outcome, 'provider_success');
+      assert.notEqual(terminal.releasedReservations[0].publicationAcknowledgedAt, null);
+      assert.equal(terminal.releasedReservations[0].quarantineAuthoritySha256, null);
+      assert.equal(coordinator.listProjectClaims({ projectId }).length, 0);
+      const reopenedGate = createImagegenProductionProjectIntegrityGate({ storeFile: gateFile });
+      assert.equal(await reopenedGate.clearAfterVerifiedRecheck({
+        projectId,
+        fullFence,
+        quarantinedResult
+      }), true);
+      assert.equal(imagegenCalls, 0);
+      assert.equal(finished, 1);
+    });
+  }
+});
+
+test('a changed runtime terminal-quarantines an image-bound claim before switching without ImageGen', async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'imagegen-coordinator-runtime-recovery-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const nextRuntime = 'e'.repeat(32);
@@ -161,7 +713,7 @@ test('a changed runtime rehydrates old claims without ImageGen and releases them
     mkdir(projectStateRoot, { recursive: true }),
     mkdir(generatedRoot, { recursive: true })
   ]);
-  const identity = {
+  const admissionIdentity = {
     projectId: 'project-runtime-recovery',
     projectRootIdentity: 'project-root-runtime-recovery',
     lane: 'generation',
@@ -180,8 +732,19 @@ test('a changed runtime rehydrates old claims without ImageGen and releases them
     accountIdentityHash: ACCOUNT,
     initialRuntimeGeneration: RUNTIME
   });
-  await scheduler.enqueue(identity);
-  assert.equal((await scheduler.dispatch({ runtimeGeneration: RUNTIME })).grants.length, 1);
+  await scheduler.enqueue(admissionIdentity);
+  const grant = (await scheduler.dispatch({ runtimeGeneration: RUNTIME })).grants[0];
+  const turnBound = await scheduler.bindTurnIdentity({
+    reservationToken: grant.reservationToken,
+    admissionIdentity: grant.identity,
+    turnIdentity: { threadId: 'thread-old-runtime', turnId: 'turn-old-runtime' }
+  });
+  const imageBound = await scheduler.bindImageIdentity({
+    reservationToken: grant.reservationToken,
+    turnBoundIdentity: turnBound.reservation.identity,
+    itemIdentity: { itemId: 'item-old-runtime' }
+  });
+  const identity = imageBound.reservation.identity;
   const claimFence = Object.fromEntries(Object.entries(identity).filter(([key]) => ![
     'projectRootIdentity', 'threadId', 'turnId', 'itemId'
   ].includes(key)));
@@ -191,6 +754,25 @@ test('a changed runtime rehydrates old claims without ImageGen and releases them
     queueItemKey: 'asset-old-runtime',
     imagegenRequest: { prompt: 'must not be regenerated', referenced_image_paths: [] }
   };
+  const fullFence = Object.freeze({
+    accountIdentityHash: ACCOUNT,
+    projectRootIdentity: identity.projectRootIdentity,
+    ...claimFence
+  });
+  const quarantinedResult = createQuarantinedResult({
+    claimId: identity.claimId,
+    executionId: identity.executionId,
+    lane: identity.lane,
+    assetKey: claim.queueItemKey,
+    reasonCode: 'RUNTIME_GENERATION_MISMATCH',
+    message: 'persisted image belongs to the previous runtime generation',
+    generatedImagePath: path.join(generatedRoot, 'old-runtime.png'),
+    pngSha256: PNG_SHA,
+    threadId: identity.threadId,
+    turnId: identity.turnId,
+    itemId: identity.itemId,
+    createdAt: '2026-08-30T00:00:00.000Z'
+  });
   let imagegenCalls = 0;
   let finished = 0;
   const basePort = (lane) => ({
@@ -198,7 +780,7 @@ test('a changed runtime rehydrates old claims without ImageGen and releases them
     listPendingExecutions: async () => [],
     beginExecution: async () => { throw new Error('must not begin'); },
     claimNext: async () => { throw new Error('must not claim'); },
-    settleCompleted: async () => {},
+    settleCompleted: async () => ({ pngSha256: PNG_SHA }),
     settleFailed: async () => {}
   });
   const generationPort = {
@@ -231,7 +813,12 @@ test('a changed runtime rehydrates old claims without ImageGen and releases them
     resolveGeneratedImagesRoot: async () => generatedRoot,
     openScheduler: async () => scheduler,
     createJournal: () => ({ inspect: async () => ({ queueItemKey: claim.queueItemKey }) }),
-    createReceipt: () => ({ readSnapshot: async () => ({ ...identity }) }),
+    createReceipt: () => ({ readSnapshot: async () => ({
+      ...identity,
+      state: 'image_recorded',
+      savedPath: quarantinedResult.generatedImagePath,
+      pngSha256: PNG_SHA
+    }) }),
     setTimer: () => ({ unref() {} }),
     clearTimer: () => {}
   });
@@ -240,14 +827,19 @@ test('a changed runtime rehydrates old claims without ImageGen and releases them
   assert.equal(imagegenCalls, 0);
   assert.equal(coordinator.listProjectClaims({ projectId: identity.projectId }).length, 1);
   await coordinator.releaseRecoveryClaim({
-    fullFence: { accountIdentityHash: ACCOUNT, ...claimFence,
-      projectRootIdentity: identity.projectRootIdentity },
-    state: 'no_trusted_image'
+    fullFence,
+    state: 'integrity_blocked',
+    quarantinedResult
   });
   const settled = await scheduler.inspect();
   assert.equal(settled.runtimeGeneration, nextRuntime);
   assert.equal(settled.pendingRuntimeGeneration, null);
   assert.equal(settled.reservations.length, 0);
+  assert.equal(settled.releasedReservations.length, 1);
+  assert.equal(settled.releasedReservations[0].outcome, 'project_failure');
+  assert.notEqual(settled.releasedReservations[0].quarantineAuthoritySha256, null);
+  assert.equal(coordinator.listProjectClaims({ projectId: identity.projectId })[0]
+    .quarantinedResult.reasonCode, 'RUNTIME_GENERATION_MISMATCH');
   assert.equal(finished, 1);
   assert.equal(imagegenCalls, 0);
 });
@@ -308,7 +900,7 @@ test('a pending-only old runtime retires its withdrawn local claim after the ato
       queueItemKey: 'asset-pending-old-runtime',
       imagegenRequest: { prompt: 'must be retired without ImageGen', referenced_image_paths: [] }
     }),
-    settleCompleted: async () => {},
+    settleCompleted: async () => ({ pngSha256: PNG_SHA }),
     settleFailed: async () => {},
     settleIsolated: async () => { isolated += 1; },
     renewExecution: async ({ execution }) => execution,
@@ -319,7 +911,7 @@ test('a pending-only old runtime retires its withdrawn local claim after the ato
     listPendingExecutions: async () => [],
     beginExecution: async () => { throw new Error('must not begin'); },
     claimNext: async () => { throw new Error('must not claim'); },
-    settleCompleted: async () => {},
+    settleCompleted: async () => ({ pngSha256: PNG_SHA }),
     settleFailed: async () => {}
   });
   const coordinator = createImagegenProductionCoordinator({
@@ -387,7 +979,7 @@ test('an account switch fails closed while the prior account still owns a durabl
     listPendingExecutions: async () => [],
     beginExecution: async () => { throw new Error('must not begin'); },
     claimNext: async () => { throw new Error('must not claim'); },
-    settleCompleted: async () => {},
+    settleCompleted: async () => ({ pngSha256: PNG_SHA }),
     settleFailed: async () => {},
     ...(lane === 'generation' ? { renewExecution: async ({ execution }) => execution } : {})
   });
@@ -425,6 +1017,25 @@ const waitFor = async (predicate, timeoutMs = 5_000) => {
   }
 };
 
+const withTestPublicationAuthority = async (_record, account, operation, options = {}) => {
+  const permit = Object.freeze({
+    state: 'publication_prepared',
+    permitId: 'publication:test-permit',
+    pngSha256: options.expectedPngSha256 ?? PNG_SHA,
+    receiptSha256: 'e'.repeat(64),
+    preparedAt: '2026-08-29T00:00:00.000Z'
+  });
+  options.onPermit?.(permit);
+  const result = await operation(Object.freeze({
+    ...account,
+    publicationPermit: permit
+  }));
+  await options.completePublication?.(result);
+  const settlement = Object.freeze({ grants: [] });
+  options.onSettlement?.(settlement);
+  return result;
+};
+
 test('live settlement rechecks the durable project gate inside the final transaction', async () => {
   const fence = {
     projectId: 'project-gated',
@@ -446,6 +1057,7 @@ test('live settlement rechecks the durable project gate inside the final transac
   const errors = [];
   let businessCommitAttempted = false;
   const record = {
+    accountIdentityHash: ACCOUNT,
     fence,
     identity,
     execution: { projectId: fence.projectId, projectName: 'Gated project' },
@@ -459,10 +1071,12 @@ test('live settlement rechecks the durable project gate inside the final transac
       receipt: { readSnapshot: async () => { throw new Error('unused'); } }
     },
     port: {
-      settleCompleted: async ({ verifyFenceInTransaction }) => {
-        await verifyFenceInTransaction();
-        businessCommitAttempted = true;
-      }
+      settleCompleted: async ({ withProjectIntegrityClear, verifyFenceInTransaction }) => (
+        withProjectIntegrityClear(async (publicationAuthority) => {
+          await verifyFenceInTransaction(publicationAuthority);
+          businessCommitAttempted = true;
+        })
+      )
     }
   };
   const controller = createImagegenProductionGrantController({
@@ -499,7 +1113,7 @@ test('live settlement rechecks the durable project gate inside the final transac
     finishExecutionSlot: async () => {},
     claimNext: async () => {},
     shouldClaimNext: () => true,
-    verifyProjectGateInTransaction: async () => {
+    withProjectIntegrityClear: async () => {
       const error = new Error('project gate became active');
       error.code = 'PROJECT_INTEGRITY_GATE_ACTIVE';
       throw error;
@@ -520,6 +1134,280 @@ test('live settlement rechecks the durable project gate inside the final transac
   assert.equal(businessCommitAttempted, false);
 });
 
+test('live settlement rereads claim authority after entering the final project gate', async () => {
+  const fence = {
+    projectId: 'project-authority-race',
+    lane: 'generation',
+    executionId: `execution-${'a'.repeat(32)}`,
+    slot: 1,
+    claimId: 'claim-authority-race',
+    nonce: 'nonce-authority-race',
+    fenceEpoch: 0,
+    runtimeGeneration: RUNTIME
+  };
+  const identity = {
+    ...fence,
+    projectRootIdentity: 'project-root-authority-race',
+    threadId: null,
+    turnId: null,
+    itemId: null
+  };
+  const receiptSnapshot = {
+    state: 'image_recorded',
+    savedPath: 'C:\\generated\\authority-race.png',
+    pngSha256: PNG_SHA
+  };
+  const errors = [];
+  let businessCommitAttempted = false;
+  let stableState = 'claimed';
+  const record = {
+    accountIdentityHash: ACCOUNT,
+    fence,
+    identity,
+    execution: { projectId: fence.projectId, projectName: 'Authority race project' },
+    claim: { queueItemKey: 'asset-authority-race' },
+    staged: { input: [] },
+    generatedImagesRoot: 'C:\\generated',
+    sessionRoots: ['C:\\sessions'],
+    authorities: {
+      identity: { ...fence, projectRootIdentity: identity.projectRootIdentity },
+      journal: {
+        async advanceStable(_fence, nextState) {
+          stableState = nextState;
+          return { state: { stableState, overlay: null } };
+        },
+        async inspect() {
+          return {
+            state: { stableState, overlay: 'integrity_blocked' }
+          };
+        }
+      },
+      receipt: { readSnapshot: async () => receiptSnapshot }
+    },
+    port: {
+      settleCompleted: async ({ withProjectIntegrityClear, verifyFenceInTransaction }) => (
+        withProjectIntegrityClear(async (publicationAuthority) => {
+          await verifyFenceInTransaction(publicationAuthority);
+          businessCommitAttempted = true;
+        })
+      )
+    }
+  };
+  const controller = createImagegenProductionGrantController({
+    manager: {
+      withAccountScopedClientAdmission: async (operation) => operation({}, {
+        accountIdentityHash: ACCOUNT,
+        runtimeGeneration: RUNTIME,
+        cliVersion: '0.150.0-alpha.8',
+        cliSha256: 'd'.repeat(64)
+      })
+    },
+    workspaceRoot: 'C:\\managed',
+    managedCodexThreadStartCoordinator: {},
+    runAppServerAttempt: async () => ({
+      threadId: 'thread-authority-race',
+      turnId: 'turn-authority-race',
+      itemId: 'item-authority-race',
+      evidence: { savedPath: receiptSnapshot.savedPath },
+      receipt: receiptSnapshot
+    }),
+    createPinAdapter: () => ({ supported: false }),
+    readTrustedTerminalOutcome: () => null,
+    readNow: () => new Date('2026-08-29T00:00:00.000Z'),
+    isClosed: () => false,
+    setLastError: (error) => errors.push(error),
+    setLastWarning: () => {},
+    findClaim: () => record,
+    listClaims: () => [record],
+    removeClaim: () => {},
+    finishExecutionSlot: async () => {},
+    claimNext: async () => {},
+    shouldClaimNext: () => true,
+    withProjectIntegrityClear: withTestPublicationAuthority
+  });
+  controller.routeGrants([{
+    reservationToken: 'reservation-authority-race',
+    identity
+  }], {
+    settleReservation: async () => { throw new Error('must not settle blocked authority'); }
+  }, {
+    accountIdentityHash: ACCOUNT,
+    runtimeGeneration: RUNTIME
+  });
+
+  await waitFor(() => errors.length === 1);
+  assert.equal(errors[0].code, 'IMAGEGEN_CLAIM_AUTHORITY_CHANGED_BEFORE_PUBLICATION');
+  assert.equal(record.preparationState, 'protected_recovery');
+  assert.equal(businessCommitAttempted, false);
+});
+
+test('publication errors only persist a project gate for classified integrity conflicts', async (t) => {
+  for (const { name, lane, reasonCode, projectBlocked } of [
+    {
+      name: 'generation-formal-conflict',
+      lane: 'generation',
+      reasonCode: 'FORMAL_OUTPUT_HASH_CONFLICT',
+      projectBlocked: true
+    },
+    {
+      name: 'derivation-receipt-conflict',
+      lane: 'gallery-derivation',
+      reasonCode: 'GALLERY_RECEIPT_CONFLICT',
+      projectBlocked: true
+    },
+    {
+      name: 'generation-runtime-change',
+      lane: 'generation',
+      reasonCode: 'IMAGEGEN_RUNTIME_CHANGED_BEFORE_PUBLICATION',
+      projectBlocked: false
+    },
+    {
+      name: 'generation-local-io',
+      lane: 'generation',
+      reasonCode: 'EIO',
+      projectBlocked: false
+    }
+  ]) {
+    await t.test(name, async (context) => {
+      const root = await mkdtemp(path.join(os.tmpdir(), `imagegen-publication-error-${name}-`));
+      context.after(() => rm(root, { recursive: true, force: true }));
+      const projectId = `project-${name}`;
+      const projectRoot = path.join(root, 'projects', projectId);
+      const generatedRoot = path.join(root, 'generated-images');
+      await Promise.all([
+        mkdir(projectRoot, { recursive: true }),
+        mkdir(generatedRoot, { recursive: true })
+      ]);
+      const events = [];
+      const fenceLog = [];
+      const settled = [];
+      const ports = ['generation', 'gallery-revision', 'gallery-derivation'].map(
+        (candidateLane) => makeLanePort({
+          lane: candidateLane,
+          root,
+          events,
+          fenceLog,
+          settled,
+          projects: candidateLane === lane ? [projectId] : [],
+          claimsPerSlot: 1
+        })
+      );
+      const conflictingPort = ports.find((port) => port.lane === lane);
+      conflictingPort.settleCompleted = ({ withProjectIntegrityClear }) => (
+        withProjectIntegrityClear(async () => {
+          const error = new Error(`injected ${reasonCode}`);
+          error.code = reasonCode;
+          error.reasonCode = reasonCode;
+          throw error;
+        })
+      );
+      const gateFile = path.join(root, `project-integrity-${name}.json`);
+      const projectIntegrityGate = createImagegenProductionProjectIntegrityGate({
+        storeFile: gateFile
+      });
+      const authorities = createAuthorities(events);
+      let journalClaim = null;
+      let schedulerUnderTest = null;
+      let identityCounter = 0;
+      const coordinator = createImagegenProductionCoordinator({
+        applicationStateRoot: root,
+        codexAppServerManager: createManager(events),
+        managedCodexWorkspace: await createWorkspace(root, events),
+        managedCodexThreadStartCoordinator: { kind: 'test-thread-start-coordinator' },
+        lanePorts: ports,
+        runAppServerAttempt: async ({ claimIdentity, onTurnBound, onImageStarted }) => {
+          const threadId = `thread-${claimIdentity.claimId}`;
+          const turnId = `turn-${claimIdentity.claimId}`;
+          const itemId = `item-${claimIdentity.claimId}`;
+          const savedPath = path.join(generatedRoot, `${claimIdentity.claimId}.png`);
+          await onTurnBound({ threadId, turnId });
+          await onImageStarted({ threadId, turnId, itemId });
+          return {
+            threadId,
+            turnId,
+            itemId,
+            evidence: { savedPath },
+            receipt: { state: 'image_recorded', savedPath, pngSha256: PNG_SHA }
+          };
+        },
+        createPinAdapter: () => ({ supported: false }),
+        resolveGeneratedImagesRoot: async () => generatedRoot,
+        projectIntegrityGate,
+        openScheduler: async (options) => {
+          schedulerUnderTest = await openImagegenGlobalScheduler(options);
+          return schedulerUnderTest;
+        },
+        ...authorities,
+        createJournal: () => ({
+          async initializeClaim({ fence }) {
+            events.push(`journal/init:${fence.claimId}`);
+            journalClaim = {
+              fence,
+              state: { stableState: 'claimed', overlay: null },
+              overlayDiagnostic: null
+            };
+            return structuredClone(journalClaim);
+          },
+          async advanceStable(fence, stableState) {
+            events.push(`journal/${stableState}:${fence.claimId}`);
+            journalClaim = {
+              ...journalClaim,
+              state: { ...journalClaim.state, stableState }
+            };
+            return structuredClone(journalClaim);
+          },
+          async inspect() {
+            return structuredClone(journalClaim);
+          },
+          async applyOverlay(fence, overlay, overlayDiagnostic) {
+            events.push(`journal/${overlay}:${fence.claimId}`);
+            journalClaim = {
+              ...journalClaim,
+              state: { ...journalClaim.state, overlay },
+              overlayDiagnostic: structuredClone(overlayDiagnostic)
+            };
+            return structuredClone(journalClaim);
+          },
+          async retire(fence) {
+            events.push(`journal/retired:${fence.claimId}`);
+          }
+        }),
+        createClaimId: () => `claim-conflict-${++identityCounter}`,
+        createNonce: () => `nonce-conflict-${identityCounter}`,
+        setTimer: () => ({ unref() {} }),
+        clearTimer: () => {},
+        now: () => new Date('2026-08-29T00:00:00.000Z')
+      });
+
+      const first = await coordinator.pollOnce();
+      assert.notEqual(first.status, 'blocked', JSON.stringify(first));
+      await waitFor(() => coordinator.inspect().lastError?.code === reasonCode);
+      const reopenedGate = createImagegenProductionProjectIntegrityGate({
+        storeFile: gateFile
+      });
+      if (projectBlocked) {
+        assert.equal(
+          coordinator.inspect().projectClaimingStates[projectId],
+          'project_integrity_blocked'
+        );
+        assert.equal(await projectIntegrityGate.readProjectGate({ projectId }), true);
+        assert.equal(await reopenedGate.readProjectGate({ projectId }), true);
+        assert.equal(journalClaim.state.overlay, 'integrity_blocked');
+        assert.equal(journalClaim.overlayDiagnostic.reasonCode, reasonCode);
+        assert.equal(journalClaim.overlayDiagnostic.observedAt, '2026-08-29T00:00:00.000Z');
+      } else {
+        assert.equal(coordinator.inspect().projectClaimingStates[projectId], undefined);
+        assert.equal(await projectIntegrityGate.readProjectGate({ projectId }), false);
+        assert.equal(await reopenedGate.readProjectGate({ projectId }), false);
+        assert.equal(journalClaim.state.overlay, null);
+        assert.equal((await schedulerUnderTest.inspect()).reservations.length, 1);
+      }
+      assert.equal(settled.length, 0);
+      await coordinator.shutdown();
+    });
+  }
+});
+
 test('a terminal claim drains its execution slot while project claiming is paused', async () => {
   const fence = {
     projectId: 'project-paused-drain',
@@ -538,12 +1426,28 @@ test('a terminal claim drains its execution slot while project claiming is pause
     turnId: null,
     itemId: null
   };
+  const receiptSnapshot = {
+    state: 'image_recorded',
+    savedPath: 'C:\\generated-images\\paused-drain.png',
+    pngSha256: PNG_SHA
+  };
   const record = {
+    accountIdentityHash: ACCOUNT,
     port: {
-      settleCompleted: async ({ verifyFenceInTransaction }) => {
-        await verifyFenceInTransaction();
-        return { committed: true };
-      }
+      settleCompleted: async ({ generatedPath, pngSha256, withProjectIntegrityClear, verifyFenceInTransaction }) => (
+        withProjectIntegrityClear(async (publicationAuthority) => {
+          await verifyFenceInTransaction(publicationAuthority);
+          return {
+            committed: true,
+            pngSha256,
+            recoveryJournalEvidence: {
+              stagedPath: generatedPath,
+              pngSha256
+            },
+            publicationEvidence: { lane: 'generation' }
+          };
+        })
+      )
     },
     execution: {
       projectId: fence.projectId,
@@ -554,13 +1458,24 @@ test('a terminal claim drains its execution slot while project claiming is pause
     fence,
     identity,
     claim: { queueItemKey: 'asset-paused-drain' },
-    staged: { input: [] },
+    staged: {
+      input: [],
+      promptSha256: '7'.repeat(64),
+      sourceImageFingerprint: null,
+      referenceFingerprints: []
+    },
     generatedImagesRoot: 'C:\\generated-images',
     sessionRoots: ['C:\\sessions'],
     authorities: {
       identity,
-      journal: { advanceStable: async () => {} },
-      receipt: { readSnapshot: async () => { throw new Error('attempt supplies receipt'); } }
+      journal: {
+        advanceStable: async () => {},
+        advanceStableSequence: async () => {},
+        inspect: async () => ({
+          state: { stableState: 'image_recorded', overlay: null }
+        })
+      },
+      receipt: { readSnapshot: async () => structuredClone(receiptSnapshot) }
     },
     preparationState: 'scheduler_queued'
   };
@@ -598,11 +1513,7 @@ test('a terminal claim drains its execution slot while project claiming is pause
         turnId: 'turn-paused-drain',
         itemId: 'item-paused-drain',
         evidence: { savedPath: 'C:\\generated-images\\paused-drain.png' },
-        receipt: {
-          state: 'image_recorded',
-          savedPath: 'C:\\generated-images\\paused-drain.png',
-          pngSha256: PNG_SHA
-        },
+        receipt: receiptSnapshot,
         finalize: async () => ({ cleanupComplete: true, cleanupErrors: [] })
       };
     },
@@ -618,7 +1529,7 @@ test('a terminal claim drains its execution slot while project claiming is pause
     finishExecutionSlot: async () => { drained += 1; },
     claimNext: async () => { claimNextCalls += 1; },
     shouldClaimNext: () => !paused,
-    verifyProjectGateInTransaction: async () => true
+    withProjectIntegrityClear: withTestPublicationAuthority
   });
   const scheduler = {
     bindTurnIdentity: async ({ turnIdentity }) => ({
@@ -628,6 +1539,7 @@ test('a terminal claim drains its execution slot while project claiming is pause
       reservation: { identity: { ...turnBoundIdentity, ...itemIdentity } }
     }),
     settleReservation: async () => ({ grants: [] }),
+    acknowledgePublicationPermit: async () => ({ status: 'acknowledged' }),
     dispatch: async () => ({ grants: [] })
   };
   controller.routeGrants([{
@@ -664,7 +1576,20 @@ test('closed terminal release failure retains the scheduler reservation as resta
   };
   const record = {
     port: {
-      settleCompleted: async () => ({ committed: true })
+      settleCompleted: async ({ generatedPath, pngSha256, withProjectIntegrityClear, verifyFenceInTransaction }) => (
+        withProjectIntegrityClear(async (publicationAuthority) => {
+          await verifyFenceInTransaction(publicationAuthority);
+          return {
+            committed: true,
+            pngSha256,
+            recoveryJournalEvidence: {
+              stagedPath: generatedPath,
+              pngSha256
+            },
+            publicationEvidence: { lane: 'generation' }
+          };
+        })
+      )
     },
     execution: {
       projectId: fence.projectId,
@@ -674,14 +1599,30 @@ test('closed terminal release failure retains the scheduler reservation as resta
     executionKey: 'generation\0closed-finish-recovery',
     fence,
     identity,
+    accountIdentityHash: ACCOUNT,
     claim: { queueItemKey: 'asset-closed-finish-recovery' },
-    staged: { input: [] },
+    staged: {
+      input: [],
+      promptSha256: '7'.repeat(64),
+      sourceImageFingerprint: null,
+      referenceFingerprints: []
+    },
     generatedImagesRoot: 'C:\\generated-images',
     sessionRoots: ['C:\\sessions'],
     authorities: {
       identity,
-      journal: { advanceStable: async () => {} },
-      receipt: { readSnapshot: async () => { throw new Error('attempt supplies receipt'); } }
+      journal: {
+        advanceStable: async () => {},
+        advanceStableSequence: async () => {},
+        inspect: async () => ({ state: { stableState: 'image_recorded', overlay: null } })
+      },
+      receipt: {
+        readSnapshot: async () => ({
+          state: 'image_recorded',
+          savedPath: 'C:\\generated-images\\closed.png',
+          pngSha256: PNG_SHA
+        })
+      }
     },
     preparationState: 'scheduler_queued'
   };
@@ -742,7 +1683,8 @@ test('closed terminal release failure retains the scheduler reservation as resta
     },
     claimNext: async () => { throw new Error('must not claim replacement'); },
     shouldClaimNext: () => true,
-    verifyProjectGateInTransaction: async () => true
+    verifyProjectGateInTransaction: async () => true,
+    withProjectIntegrityClear: withTestPublicationAuthority
   });
   const scheduler = {
     bindTurnIdentity: async ({ turnIdentity }) => ({
@@ -755,6 +1697,7 @@ test('closed terminal release failure retains the scheduler reservation as resta
       schedulerSettlements += 1;
       return { grants: [] };
     },
+    acknowledgePublicationPermit: async () => ({ status: 'acknowledged' }),
     dispatch: async () => ({ grants: [] })
   };
   controller.routeGrants([{
@@ -765,7 +1708,7 @@ test('closed terminal release failure retains the scheduler reservation as resta
   closed = true;
   releaseAttempt();
   await waitFor(() => controller.snapshot().activeGrants === 0);
-  assert.equal(finishAttempts, 1);
+  assert.equal(finishAttempts, 1, JSON.stringify(errors));
   assert.equal(schedulerSettlements, 0, 'scheduler authority must remain until slot release succeeds');
   assert.equal(removed, false, 'the exact claim owner must remain recoverable');
   assert.equal(record.preparationState, 'protected_recovery');
@@ -802,7 +1745,7 @@ test('cancelling durably withdraws and retires a pending local claim before retu
       queueItemKey: `asset-cancel-${slot}`,
       imagegenRequest: { prompt: `cancel pending ${slot}`, referenced_image_paths: [] }
     }),
-    settleCompleted: async () => {},
+    settleCompleted: async () => ({ pngSha256: PNG_SHA }),
     settleFailed: async () => {},
     settleIsolated: async (input) => { isolated.push(input); },
     renewExecution: async ({ execution }) => execution,
@@ -813,7 +1756,7 @@ test('cancelling durably withdraws and retires a pending local claim before retu
     listPendingExecutions: async () => [],
     beginExecution: async () => { throw new Error('unused'); },
     claimNext: async () => ({ done: true }),
-    settleCompleted: async () => {},
+    settleCompleted: async () => ({ pngSha256: PNG_SHA }),
     settleFailed: async () => {}
   });
   let id = 0;
@@ -879,7 +1822,7 @@ test('a rejected stale generation close restores the coordinator to the schedule
     listPendingExecutions: async () => [],
     beginExecution: async () => { throw new Error('unused'); },
     claimNext: async () => ({ done: true }),
-    settleCompleted: async () => {},
+    settleCompleted: async () => ({ pngSha256: PNG_SHA }),
     settleFailed: async () => {},
     ...(lane === 'generation' ? { renewExecution: async ({ execution }) => execution } : {})
   });
@@ -1058,7 +2001,7 @@ test('restart acknowledges a withdrawn claim whose local settlement already comm
       queueItemKey: 'asset-withdrawal-replay',
       claimFence
     }),
-    settleCompleted: async () => {},
+    settleCompleted: async () => ({ pngSha256: PNG_SHA }),
     settleFailed: async () => {},
     settleIsolated: async () => { settleIsolatedCalls += 1; },
     renewExecution: async ({ execution }) => execution,
@@ -1069,7 +2012,7 @@ test('restart acknowledges a withdrawn claim whose local settlement already comm
     listPendingExecutions: async () => [],
     beginExecution: async () => { throw new Error('must not begin'); },
     claimNext: async () => { throw new Error('must not claim'); },
-    settleCompleted: async () => {},
+    settleCompleted: async () => ({ pngSha256: PNG_SHA }),
     settleFailed: async () => {},
     ...(lane === 'generation' ? { renewExecution: async ({ execution }) => execution } : {})
   });
@@ -1127,7 +2070,7 @@ test('integrity reopen prepares scheduler admission without activating local dis
     listPendingExecutions: async () => [],
     beginExecution: async () => { throw new Error('must not begin'); },
     claimNext: async () => { throw new Error('must not claim'); },
-    settleCompleted: async () => {},
+    settleCompleted: async () => ({ pngSha256: PNG_SHA }),
     settleFailed: async () => {},
     ...(lane === 'generation' ? { renewExecution: async ({ execution }) => execution } : {})
   });
@@ -1211,19 +2154,77 @@ const createWorkspace = async (root, events) => {
   };
 };
 
-const createAuthorities = (events) => ({
-  createJournal: () => ({
-    initializeClaim: async ({ fence }) => { events.push(`journal/init:${fence.claimId}`); },
-    advanceStable: async (fence, state) => { events.push(`journal/${state}:${fence.claimId}`); },
-    applyOverlay: async (fence, state) => { events.push(`journal/${state}:${fence.claimId}`); },
-    retire: async (fence) => { events.push(`journal/retired:${fence.claimId}`); }
-  }),
-  createReceipt: () => ({
-    initializeClaim: async ({ identity }) => { events.push(`receipt/init:${identity.claimId}`); },
-    readSnapshot: async () => { throw new Error('attempt returns its exact receipt snapshot'); },
-    retire: async ({ identity }) => { events.push(`receipt/retired:${identity.claimId}`); }
-  })
-});
+const createAuthorities = (events) => {
+  const journals = new Map();
+  const receipts = new Map();
+  return {
+    createJournal: () => ({
+      initializeClaim: async ({ fence }) => {
+        journals.set(fence.claimId, {
+          state: { stableState: 'reserved', overlay: null },
+          overlayDiagnostic: null
+        });
+        events.push(`journal/init:${fence.claimId}`);
+      },
+      advanceStable: async (fence, state, diagnostic = {}) => {
+        const current = journals.get(fence.claimId);
+        const next = {
+          ...current,
+          state: { stableState: state, overlay: current?.state?.overlay ?? null }
+        };
+        journals.set(fence.claimId, next);
+        if (state === 'image_recorded') {
+          receipts.set(fence.claimId, {
+            state,
+            savedPath: diagnostic.savedPath,
+            pngSha256: diagnostic.pngSha256
+          });
+        }
+        events.push(`journal/${state}:${fence.claimId}`);
+        return next;
+      },
+      advanceStableSequence: async (fence, entries) => {
+        let current = journals.get(fence.claimId);
+        for (const { state, evidenceSummary } of entries) {
+          current = {
+            ...current,
+            state: { stableState: state, overlay: current?.state?.overlay ?? null }
+          };
+          journals.set(fence.claimId, current);
+          if (state === 'completed') {
+            assert.equal(evidenceSummary.pngSha256, PNG_SHA);
+          }
+        }
+        events.push(`journal/sequence:${fence.claimId}`);
+        return current;
+      },
+      applyOverlay: async (fence, state, diagnostic = {}) => {
+        const current = journals.get(fence.claimId);
+        const next = {
+          ...current,
+          state: { stableState: current?.state?.stableState ?? 'reserved', overlay: state },
+          overlayDiagnostic: diagnostic
+        };
+        journals.set(fence.claimId, next);
+        events.push(`journal/${state}:${fence.claimId}`);
+        return next;
+      },
+      inspect: async (fence) => journals.get(fence.claimId) ?? null,
+      retire: async (fence) => { events.push(`journal/retired:${fence.claimId}`); }
+    }),
+    createReceipt: () => {
+      let claimId = null;
+      return {
+        initializeClaim: async ({ identity }) => {
+          claimId = identity.claimId;
+          events.push(`receipt/init:${identity.claimId}`);
+        },
+        readSnapshot: async () => receipts.get(claimId) ?? null,
+        retire: async ({ identity }) => { events.push(`receipt/retired:${identity.claimId}`); }
+      };
+    }
+  };
+};
 
 const makeLanePort = ({
   lane,
@@ -1272,15 +2273,33 @@ const makeLanePort = ({
         }
       };
     },
-    settleCompleted: async ({ execution, claimFence, generatedPath, pngSha256 }) => {
+    settleCompleted: async ({
+      execution,
+      claimFence,
+      generatedPath,
+      pngSha256,
+      withProjectIntegrityClear,
+      verifyFenceInTransaction
+    }) => withProjectIntegrityClear(async (publicationAuthority) => {
+      await verifyFenceInTransaction(publicationAuthority);
       assert.equal(claimFence.projectId, execution.projectId);
       assert.equal(claimFence.lane, lane);
       assert.equal(pngSha256, PNG_SHA);
       assert.match(generatedPath, /generated-[^.]+\.png$/u);
       settled.push(`${execution.projectId}:${lane}`);
       events.push(`settled:${execution.projectId}:${lane}:${claimFence.claimId}`);
-      return { committed: true, projectId: execution.projectId, lane };
-    },
+      return {
+        committed: true,
+        projectId: execution.projectId,
+        lane,
+        pngSha256,
+        recoveryJournalEvidence: {
+          stagedPath: generatedPath,
+          pngSha256
+        },
+        publicationEvidence: { lane }
+      };
+    }),
     settleFailed: async ({ execution, claimFence, errorCode }) => {
       if (!allowProviderFailure) throw new Error('unexpected failure settlement');
       assert.equal(errorCode, 'PROVIDER_RATE_LIMIT');
@@ -1332,6 +2351,10 @@ test('all three production lanes share one scheduler and every next claim re-ent
       ...(typeof scheduler.settleReservation === 'function'
         ? { settleReservation: scheduler.settleReservation }
         : {}),
+      preparePublicationPermit: scheduler.preparePublicationPermit,
+      commitPublicationPermit: scheduler.commitPublicationPermit,
+      failPublicationPermit: scheduler.failPublicationPermit,
+      acknowledgePublicationPermit: scheduler.acknowledgePublicationPermit,
       setProjectAdmission: scheduler.setProjectAdmission,
       setEffectiveTotalCapacity: scheduler.setEffectiveTotalCapacity,
       switchRuntimeGeneration: scheduler.switchRuntimeGeneration,
@@ -1417,6 +2440,9 @@ test('all three production lanes share one scheduler and every next claim re-ent
     runAppServerAttempt,
     createPinAdapter: () => ({ supported: true, setPinned: async () => {} }),
     resolveGeneratedImagesRoot: async () => generatedRoot,
+    projectIntegrityGate: createImagegenProductionProjectIntegrityGate({
+      storeFile: path.join(root, 'fair-project-integrity.json')
+    }),
     openScheduler,
     ...authorities,
     createClaimId: () => `claim-${++identityCounter}`,
@@ -1442,6 +2468,11 @@ test('all three production lanes share one scheduler and every next claim re-ent
 
   assert.equal(enqueueCount, projects.length * 3 * 2);
   assert.equal(settled.length, projects.length * 3 * 2);
+  assert.equal(
+    events.filter((entry) => entry.startsWith('journal/sequence:')).length,
+    settled.length,
+    'each live publication must persist its four final phases in one journal transaction'
+  );
   assert.equal(coordinator.inspect().lastError, null);
   assert.equal(coordinator.inspect().lastWarning.code, 'CODEX_MANAGED_THREAD_PIN_WARNING');
   assert.deepEqual(
@@ -1544,6 +2575,9 @@ test('shutdown quiesces active grants and leaves replacement capacity recovery-o
     runAppServerAttempt,
     createPinAdapter: () => ({ supported: true, setPinned: async () => {} }),
     resolveGeneratedImagesRoot: async () => generatedRoot,
+    projectIntegrityGate: createImagegenProductionProjectIntegrityGate({
+      storeFile: path.join(root, 'shutdown-project-integrity.json')
+    }),
     openScheduler,
     ...authorities,
     createClaimId: () => `claim-${++identityCounter}`,
@@ -1691,6 +2725,9 @@ test('trusted official provider limit atomically halves production capacity and 
   }
   const generatedRoot = path.join(root, 'generated-images');
   await mkdir(generatedRoot, { recursive: true });
+  const projectIntegrityGate = createImagegenProductionProjectIntegrityGate({
+    storeFile: path.join(root, 'provider-limit-project-integrity.json')
+  });
   let identityCounter = 0;
   let dispatchCount = 0;
   let schedulerUnderTest = null;
@@ -1711,6 +2748,13 @@ test('trusted official provider limit atomically halves production capacity and 
         settlementOutcomes.push(input.outcome);
         return scheduler.settleReservation(input);
       },
+      preparePublicationPermit: scheduler.preparePublicationPermit,
+      commitPublicationPermit: async (input) => {
+        settlementOutcomes.push(input.outcome);
+        return scheduler.commitPublicationPermit(input);
+      },
+      failPublicationPermit: scheduler.failPublicationPermit,
+      acknowledgePublicationPermit: scheduler.acknowledgePublicationPermit,
       switchRuntimeGeneration: scheduler.switchRuntimeGeneration,
       inspect: scheduler.inspect
     });
@@ -1739,6 +2783,7 @@ test('trusted official provider limit atomically halves production capacity and 
     const finalize = async () => ({ cleanupComplete: true, cleanupErrors: [] });
     if (ordinal === 1) {
       const error = new Error('official provider usage limit');
+      error.code = 'PROVIDER_RATE_LIMIT';
       error.finalize = finalize;
       error.disposeTurnObservers = async () => true;
       trustedFailures.set(error, Object.freeze({
@@ -1799,6 +2844,7 @@ test('trusted official provider limit atomically halves production capacity and 
     readTrustedTerminalOutcome: (error) => trustedFailures.get(error) ?? null,
     createPinAdapter: () => ({ supported: true, setPinned: async () => {} }),
     resolveGeneratedImagesRoot: async () => generatedRoot,
+    projectIntegrityGate,
     openScheduler,
     ...createAuthorities(events),
     createClaimId: () => `claim-${++identityCounter}`,
@@ -1816,6 +2862,10 @@ test('trusted official provider limit atomically halves production capacity and 
   const schedulerSnapshot = await schedulerUnderTest.inspect();
   assert.equal(schedulerSnapshot.effectiveTotalCapacity, 2);
   assert.equal(schedulerSnapshot.adaptiveCapacity.successStreak, 0);
+  assert.equal(schedulerSnapshot.reservations.length, 0);
+  for (const projectId of projects) {
+    assert.equal(await projectIntegrityGate.readProjectGate({ projectId }), false);
+  }
   assert.equal(admittedCapacities.slice(0, 4).every((capacity) => capacity === 4), true);
   assert.equal(admittedCapacities.slice(4).every((capacity) => capacity === 2), true);
   assert.equal(settlementOutcomes.filter((outcome) => outcome === 'provider_rate_limit').length, 1);
@@ -1866,7 +2916,7 @@ test('unsupported thread pinning does not block scheduler creation or a fully fe
       observedFence = claimFence;
       return { done: true };
     },
-    settleCompleted: async () => {},
+    settleCompleted: async () => ({ pngSha256: PNG_SHA }),
     settleFailed: async () => {},
     renewExecution: async ({ execution }) => execution,
     finishExecution: async () => {}
@@ -1876,7 +2926,7 @@ test('unsupported thread pinning does not block scheduler creation or a fully fe
     listPendingExecutions: async () => [],
     beginExecution: async () => { throw new Error('must not begin idle lane'); },
     claimNext: async () => { throw new Error('must not claim idle lane'); },
-    settleCompleted: async () => {},
+    settleCompleted: async () => ({ pngSha256: PNG_SHA }),
     settleFailed: async () => {}
   });
   const lanePorts = [
@@ -1940,7 +2990,7 @@ test('a newly discovered CLI version remains bound to the admitted runtime inste
     listPendingExecutions: async () => [],
     beginExecution: async () => { began += 1; throw new Error('must not begin'); },
     claimNext: async () => { claimed += 1; throw new Error('must not claim'); },
-    settleCompleted: async () => {},
+    settleCompleted: async () => ({ pngSha256: PNG_SHA }),
     settleFailed: async () => {},
     ...(lane === 'generation' ? {
       renewExecution: async ({ execution }) => execution
@@ -1998,7 +3048,7 @@ test('an empty persisted scheduler switches to the newly admitted App Server run
     listPendingExecutions: async () => [],
     beginExecution: async () => { throw new Error('must not begin'); },
     claimNext: async () => { throw new Error('must not claim'); },
-    settleCompleted: async () => {},
+    settleCompleted: async () => ({ pngSha256: PNG_SHA }),
     settleFailed: async () => {},
     ...(lane === 'generation' ? {
       renewExecution: async ({ execution }) => execution
@@ -2081,10 +3131,24 @@ test('a long-running generation attempt renews and later releases the latest exe
         }
       };
     },
-    settleCompleted: async () => {
+    settleCompleted: async ({
+      generatedPath,
+      pngSha256,
+      withProjectIntegrityClear,
+      verifyFenceInTransaction
+    }) => withProjectIntegrityClear(async (publicationAuthority) => {
+      await verifyFenceInTransaction(publicationAuthority);
       attemptSettled.resolve();
-      return { committed: true };
-    },
+      return {
+        committed: true,
+        pngSha256,
+        recoveryJournalEvidence: {
+          stagedPath: generatedPath,
+          pngSha256
+        },
+        publicationEvidence: { lane: 'generation' }
+      };
+    }),
     settleFailed: async () => { throw new Error('must not settle failed'); },
     renewExecution: async ({ execution }) => {
       renewalCount += 1;
@@ -2138,6 +3202,9 @@ test('a long-running generation attempt renews and later releases the latest exe
     },
     createPinAdapter: () => ({ supported: true, setPinned: async () => {} }),
     resolveGeneratedImagesRoot: async () => generatedRoot,
+    projectIntegrityGate: createImagegenProductionProjectIntegrityGate({
+      storeFile: path.join(root, 'lease-renew-project-integrity.json')
+    }),
     ...createAuthorities(events),
     createClaimId: () => `claim-lease-${++identityCounter}`,
     createNonce: () => `nonce-lease-${identityCounter}`,

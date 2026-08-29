@@ -10,6 +10,8 @@ import {
 import { buildManagedThreadTitle } from './managed-codex-workspace/thread-display.mjs';
 import { createImagegenTurnInterruptor } from './codex-app-server/imagegen-turn-interruptor.mjs';
 import { randomUUID } from 'node:crypto';
+import { isAbsolute } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 
 export const createImagegenProductionGrantController = ({
   manager,
@@ -28,7 +30,10 @@ export const createImagegenProductionGrantController = ({
   finishExecutionSlot,
   claimNext,
   shouldClaimNext = () => true,
-  verifyProjectGateInTransaction = async () => true,
+  withProjectIntegrityClear = async (_record, accountContext, operation) => (
+    operation(accountContext)
+  ),
+  blockProjectIntegrity = async () => false,
   createInterruptor = createImagegenTurnInterruptor,
   createInterruptDispatchId = randomUUID
 }) => {
@@ -51,6 +56,59 @@ export const createImagegenProductionGrantController = ({
         state
       });
     }
+  };
+
+  const advancePublicationJournal = async ({ record, attempt, receipt, publication }) => {
+    const staged = publication?.recoveryJournalEvidence;
+    if (typeof record.authorities.journal.advanceStableSequence !== 'function'
+      || !staged || typeof staged !== 'object' || Array.isArray(staged)
+      || Object.keys(staged).sort().join('\0') !== ['pngSha256', 'stagedPath'].join('\0')
+      || typeof staged.stagedPath !== 'string' || !isAbsolute(staged.stagedPath)
+      || staged.pngSha256 !== receipt.pngSha256
+      || !SHA256.test(staged.pngSha256)
+      || !record.staged || !SHA256.test(record.staged.promptSha256)
+      || !Array.isArray(record.staged.referenceFingerprints)) {
+      const error = new ImagegenProductionCoordinatorError(
+        'IMAGEGEN_PUBLICATION_JOURNAL_EVIDENCE_REQUIRED',
+        '正式落库未返回可由 RecoveryPort 重放的真实阶段证据'
+      );
+      error.protectedRecovery = true;
+      throw error;
+    }
+    const stagedSummary = Object.freeze({
+      stagedPath: staged.stagedPath,
+      pngSha256: staged.pngSha256
+    });
+    await record.authorities.journal.advanceStableSequence(record.fence, [
+      Object.freeze({ state: 'staged', evidenceSummary: stagedSummary }),
+      Object.freeze({
+        state: 'evidence_verified',
+        evidenceSummary: Object.freeze({
+          threadId: attempt.threadId,
+          turnId: attempt.turnId,
+          itemId: attempt.itemId,
+          promptSha256: record.staged.promptSha256,
+          sourceImageFingerprint: record.staged.sourceImageFingerprint,
+          referenceFingerprints: record.staged.referenceFingerprints,
+          ...stagedSummary
+        })
+      }),
+      Object.freeze({
+        state: 'publishing',
+        evidenceSummary: Object.freeze({
+          assetKey: record.claim.queueItemKey,
+          ...stagedSummary
+        })
+      }),
+      Object.freeze({
+        state: 'completed',
+        evidenceSummary: Object.freeze({
+          assetKey: record.claim.queueItemKey,
+          pngSha256: staged.pngSha256,
+          publicationEvidence: publication.publicationEvidence ?? null
+        })
+      })
+    ]);
   };
 
   const reportPinWarnings = (warnings) => {
@@ -308,7 +366,10 @@ export const createImagegenProductionGrantController = ({
       }
       const pinAdapter = requirePinAdapter(createPinAdapter(client, currentAccount));
       let boundIdentity = grant.identity;
+      record.reservationToken = grant.reservationToken;
+      record.schedulerIdentity = boundIdentity;
       let attempt = null;
+      let receiptSnapshot = null;
       try {
         attempt = await runAppServerAttempt({
           client,
@@ -326,6 +387,7 @@ export const createImagegenProductionGrantController = ({
               turnIdentity: { threadId, turnId }
             });
             boundIdentity = outcome.reservation.identity;
+            record.schedulerIdentity = boundIdentity;
             await advanceJournalTo(record, ['invocation_registered', 'turn_started'], {
               threadId,
               turnId
@@ -338,10 +400,11 @@ export const createImagegenProductionGrantController = ({
               itemIdentity: { itemId }
             });
             boundIdentity = outcome.reservation.identity;
+            record.schedulerIdentity = boundIdentity;
             await advanceJournalTo(record, ['image_started'], { threadId, turnId, itemId });
           }
         });
-        const receiptSnapshot = attempt.receipt
+        receiptSnapshot = attempt.receipt
           ?? await record.authorities.receipt.readSnapshot();
         if (receiptSnapshot.state !== 'image_recorded'
           || receiptSnapshot.savedPath !== attempt.evidence.savedPath
@@ -358,6 +421,8 @@ export const createImagegenProductionGrantController = ({
           pngSha256: receiptSnapshot.pngSha256,
           savedPath: receiptSnapshot.savedPath
         });
+        let publicationSettlement = null;
+        let publicationPermit = null;
         const settled = await record.port.settleCompleted({
           execution: record.execution,
           slot: record.fence.slot,
@@ -366,22 +431,78 @@ export const createImagegenProductionGrantController = ({
           pngSha256: receiptSnapshot.pngSha256,
           generatedImageRoot: record.generatedImagesRoot,
           sessionRoots: record.sessionRoots,
-          verifyFenceInTransaction: () => verifyProjectGateInTransaction(record)
-        });
-        await advanceJournalTo(record, [
-          'staged',
-          'evidence_verified',
-          'publishing',
-          'completed'
-        ], {
-          settlement: settled ?? null,
-          pngSha256: receiptSnapshot.pngSha256,
-          officialIdentity: {
-            threadId: attempt.threadId,
-            turnId: attempt.turnId,
-            itemId: attempt.itemId
+          withProjectIntegrityClear: (operation) => (
+            withProjectIntegrityClear(record, currentAccount, operation, {
+              scheduler,
+              reservationToken: grant.reservationToken,
+              boundIdentity,
+              receipt: receiptSnapshot,
+              expectedPngSha256: receiptSnapshot.pngSha256,
+              completePublication: async (publication) => {
+                await advancePublicationJournal({
+                  record,
+                  attempt,
+                  receipt: receiptSnapshot,
+                  publication
+                });
+              },
+              onSettlement: (value) => { publicationSettlement = value; },
+              onPermit: (value) => { publicationPermit = value; }
+            })
+          ),
+          verifyFenceInTransaction: async (publicationAuthority) => {
+            const current = normalizeAccountContext(publicationAuthority);
+            if (current.accountIdentityHash !== record.accountIdentityHash
+              || current.runtimeGeneration !== record.fence.runtimeGeneration
+              || publicationPermit === null
+              || publicationAuthority.publicationPermit !== publicationPermit
+              || publicationPermit.pngSha256 !== receiptSnapshot.pngSha256) {
+              const error = new ImagegenProductionCoordinatorError(
+                'IMAGEGEN_RUNTIME_CHANGED_BEFORE_PUBLICATION',
+                'App Server account/runtime 在正式落库前发生变化，结果已保留等待安全恢复'
+              );
+              error.protectedRecovery = true;
+              throw error;
+            }
+            const [currentClaim, currentReceipt] = await Promise.all([
+              record.authorities.journal.inspect(record.fence),
+              record.authorities.receipt.readSnapshot()
+            ]);
+            if (currentClaim?.state?.stableState !== 'image_recorded'
+              || currentClaim.state.overlay !== null
+              || !isDeepStrictEqual(currentReceipt, receiptSnapshot)) {
+              const error = new ImagegenProductionCoordinatorError(
+                'IMAGEGEN_CLAIM_AUTHORITY_CHANGED_BEFORE_PUBLICATION',
+                'claim journal 或 invocation receipt 在正式落库前发生变化'
+              );
+              error.protectedRecovery = true;
+              throw error;
+            }
+            return true;
           }
         });
+        if (settled?.pngSha256 !== receiptSnapshot.pngSha256) {
+          const error = new ImagegenProductionCoordinatorError(
+            'FORMAL_OUTPUT_HASH_CONFLICT',
+            'pooled worker 正式落库 PNG 未与官方 receipt SHA-256 形成同一证明'
+          );
+          error.reasonCode = 'FORMAL_OUTPUT_HASH_CONFLICT';
+          error.protectedRecovery = true;
+          throw error;
+        }
+        if (publicationSettlement === null) {
+          throw new ImagegenProductionCoordinatorError(
+            'IMAGEGEN_SCHEDULER_PUBLICATION_AUTHORITY_REQUIRED',
+            '正式落库完成但 durable scheduler publication permit 未结算'
+          );
+        }
+        if (publicationPermit === null
+          || typeof scheduler.acknowledgePublicationPermit !== 'function') {
+          throw new ImagegenProductionCoordinatorError(
+            'IMAGEGEN_SCHEDULER_PUBLICATION_AUTHORITY_REQUIRED',
+            '正式落库完成但缺少 durable terminal publication acknowledgement'
+          );
+        }
         const slotDrainedBeforeSettlement = isClosed();
         if (slotDrainedBeforeSettlement) {
           await finishExecutionSlot({
@@ -392,13 +513,7 @@ export const createImagegenProductionGrantController = ({
             result: Object.freeze({ done: true, completed: true })
           });
         }
-        const released = await exactSettlement({
-          scheduler,
-          grant,
-          boundIdentity,
-          outcome: 'provider_success'
-        });
-        routeGrants(released.grants, scheduler, currentAccount);
+        routeGrants(publicationSettlement.grants, scheduler, currentAccount);
         const finalized = await attempt.finalize({
           terminalName: threadTitle(record, 'completed'),
           businessCommitted: true,
@@ -411,7 +526,6 @@ export const createImagegenProductionGrantController = ({
           attempt.pinWarning,
           ...(Array.isArray(finalized?.pinWarnings) ? finalized.pinWarnings : [])
         ]);
-        removeClaim(claimKey(grant.identity));
         await continueOrDrainTerminalSlot({
           record,
           client,
@@ -421,6 +535,16 @@ export const createImagegenProductionGrantController = ({
           result: Object.freeze({ done: true, completed: true }),
           slotAlreadyDrained: slotDrainedBeforeSettlement
         });
+        await scheduler.acknowledgePublicationPermit({
+          reservationToken: grant.reservationToken,
+          identity: boundIdentity,
+          outcome: 'provider_success',
+          permitId: publicationPermit.permitId,
+          pngSha256: publicationPermit.pngSha256,
+          receiptSha256: publicationPermit.receiptSha256,
+          quarantineAuthoritySha256: null
+        });
+        removeClaim(claimKey(grant.identity));
         if (!isClosed()) {
           const next = await scheduler.dispatch({
             runtimeGeneration: currentAccount.runtimeGeneration
@@ -436,6 +560,12 @@ export const createImagegenProductionGrantController = ({
           }));
         }
       } catch (error) {
+        await blockProjectIntegrity({
+          record,
+          error,
+          receipt: receiptSnapshot,
+          boundIdentity
+        });
         if (await settleTrustedProviderFailure({
           error,
           record,

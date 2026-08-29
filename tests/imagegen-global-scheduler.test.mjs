@@ -855,6 +855,46 @@ test('pausing, cancelling and project integrity blocking only close that project
   ), true);
 });
 
+test('cancelling preserves exact publication authority for an already generated image', async (context) => {
+  const { scheduler } = await createFixture(context, {
+    tokenPrefix: 'cancel-publication'
+  });
+  const claim = identity({ projectId: 'project-cancel-publication', index: 1 });
+  await scheduler.enqueue(claim);
+  const grant = (await scheduler.dispatch({ runtimeGeneration: RUNTIME_A })).grants[0];
+  const bound = (await bindGrant(scheduler, grant, 'cancel-publication')).reservation;
+
+  await scheduler.setProjectAdmission({
+    operationId: 'cancel-publication-draining',
+    projectId: claim.projectId,
+    runtimeGeneration: RUNTIME_A,
+    state: 'cancelling'
+  });
+  await assert.rejects(
+    scheduler.enqueue(identity({ projectId: claim.projectId, index: 2 })),
+    { code: 'PROJECT_IMAGEGEN_ADMISSION_BLOCKED' }
+  );
+
+  const prepared = await scheduler.preparePublicationPermit({
+    reservationToken: grant.reservationToken,
+    identity: bound.identity,
+    pngSha256: 'c'.repeat(64),
+    receiptSha256: 'd'.repeat(64)
+  });
+  assert.equal(prepared.status, 'prepared');
+  assert.equal((await scheduler.commitPublicationPermit({
+    reservationToken: grant.reservationToken,
+    identity: bound.identity,
+    permitId: prepared.permit.permitId,
+    outcome: 'provider_success'
+  })).status, 'settled');
+  const snapshot = await scheduler.inspect();
+  assert.equal(snapshot.reservations.length, 0);
+  assert.equal(snapshot.releasedReservations.at(-1).outcome, 'provider_success');
+  assert.equal(snapshot.releasedReservations.at(-1).publicationPermit.permitId,
+    prepared.permit.permitId);
+});
+
 test('a superseded generation control revision cannot overwrite newer project admission', async (context) => {
   const { scheduler } = await createFixture(context);
   const runId = `builtin-run-${'a'.repeat(32)}`;
@@ -1650,10 +1690,16 @@ test('strict v1 migration upgrades active and released reservation feedback fiel
   legacy.version = 1;
   delete legacy.adaptiveCapacity;
   delete legacy.generationControlHeads;
-  for (const reservation of legacy.reservations) delete reservation.feedbackEpoch;
+  for (const reservation of legacy.reservations) {
+    delete reservation.feedbackEpoch;
+    delete reservation.publicationPermit;
+  }
   for (const terminal of legacy.releasedReservations) {
     delete terminal.feedbackEpoch;
     delete terminal.outcome;
+    delete terminal.publicationAcknowledgedAt;
+    delete terminal.publicationPermit;
+    delete terminal.quarantineAuthoritySha256;
   }
   await writeFile(scheduler.statePath, `${JSON.stringify(legacy, null, 2)}\n`, 'utf8');
 
@@ -1665,16 +1711,20 @@ test('strict v1 migration upgrades active and released reservation feedback fiel
     createReservationToken: createTokenFactory('v1-active-reopened')
   });
   const migrated = await reopened.inspect();
-  assert.equal(migrated.version, 2);
+  assert.equal(migrated.version, 4);
   assert.deepEqual(migrated.adaptiveCapacity, {
     cooldownUntil: null,
     feedbackEpoch: 0,
     successStreak: 0
   });
   assert.equal(migrated.reservations[0].feedbackEpoch, 0);
+  assert.equal(migrated.reservations[0].publicationPermit, null);
   assert.equal(migrated.releasedReservations[0].feedbackEpoch, 0);
   assert.equal(migrated.releasedReservations[0].outcome, null);
-  assert.equal(JSON.parse(await readFile(reopened.statePath, 'utf8')).version, 2);
+  assert.equal(migrated.releasedReservations[0].publicationAcknowledgedAt, null);
+  assert.equal(migrated.releasedReservations[0].publicationPermit, null);
+  assert.equal(migrated.releasedReservations[0].quarantineAuthoritySha256, null);
+  assert.equal(JSON.parse(await readFile(reopened.statePath, 'utf8')).version, 4);
 
   const invalidV1 = await createFixture(context, { capacity: 1, tokenPrefix: 'invalid-v1' });
   const invalidState = JSON.parse(await readFile(invalidV1.scheduler.statePath, 'utf8'));
@@ -1745,14 +1795,14 @@ test('legacy exact v1 state migrates AIMD defaults and an empty turn-closure jou
     createReservationToken: createTokenFactory('legacy-reopened')
   });
   const migrated = await legacyReopened.inspect();
-  assert.equal(migrated.version, 2);
+  assert.equal(migrated.version, 4);
   assert.deepEqual(migrated.adaptiveCapacity, {
     cooldownUntil: null,
     feedbackEpoch: 0,
     successStreak: 0
   });
   assert.deepEqual(migrated.turnClosedReservations, []);
-  assert.equal(JSON.parse(await readFile(legacyReopened.statePath, 'utf8')).version, 2);
+  assert.equal(JSON.parse(await readFile(legacyReopened.statePath, 'utf8')).version, 4);
   await legacyReopened.setEffectiveTotalCapacity({
     runtimeGeneration: RUNTIME_A,
     effectiveTotalCapacity: 5
@@ -1959,7 +2009,7 @@ test('explicit bounded compaction removes only confirmed old terminal and acknow
     now: clock,
     createReservationToken: createTokenFactory('compaction-reopened')
   });
-  assert.equal((await reopened.inspect()).version, 2);
+  assert.equal((await reopened.inspect()).version, 4);
   assert.deepEqual((await reopened.inspect()).releasedReservations, []);
 });
 
@@ -2091,4 +2141,459 @@ test('strict paths and exact v2 schema fail closed instead of replacing corrupt 
     { code: 'IMAGEGEN_CAPACITY_STATE_INVALID' }
   );
   assert.deepEqual(JSON.parse(await readFile(scheduler.statePath, 'utf8')), corrupt);
+});
+
+test('an exact committed publication permit replays from released history without feedback', async (context) => {
+  const { applicationStateRoot, scheduler } = await createFixture(context, {
+    tokenPrefix: 'publication-replay'
+  });
+  const claim = identity({ projectId: 'publication-replay', index: 1 });
+  await scheduler.enqueue(claim);
+  const grant = (await scheduler.dispatch({ runtimeGeneration: RUNTIME_A })).grants[0];
+  const bound = (await bindGrant(scheduler, grant, 'publication-replay')).reservation;
+  const preparation = {
+    reservationToken: grant.reservationToken,
+    identity: bound.identity,
+    pngSha256: 'c'.repeat(64),
+    receiptSha256: 'e'.repeat(64)
+  };
+  const prepared = await scheduler.preparePublicationPermit(preparation);
+  assert.equal(prepared.status, 'prepared');
+  assert.equal((await scheduler.commitPublicationPermit({
+    reservationToken: grant.reservationToken,
+    identity: bound.identity,
+    permitId: prepared.permit.permitId,
+    outcome: 'provider_success'
+  })).status, 'settled');
+
+  const reopened = await openImagegenGlobalScheduler({
+    applicationStateRoot,
+    accountIdentityHash: ACCOUNT_A,
+    initialRuntimeGeneration: RUNTIME_A,
+    now: createClock(),
+    createReservationToken: createTokenFactory('publication-replay-reopened')
+  });
+  const beforeReplay = await reopened.inspect();
+  const replay = await reopened.preparePublicationPermit(preparation);
+  assert.equal(replay.status, 'already_committed');
+  assert.deepEqual(replay.permit, prepared.permit);
+  assert.equal((await reopened.commitPublicationPermit({
+    reservationToken: grant.reservationToken,
+    identity: bound.identity,
+    permitId: replay.permit.permitId,
+    outcome: 'provider_success'
+  })).status, 'already_committed');
+  assert.deepEqual(await reopened.inspect(), beforeReplay);
+
+  await assert.rejects(reopened.preparePublicationPermit({
+    ...preparation,
+    pngSha256: 'f'.repeat(64)
+  }), { code: 'IMAGEGEN_RESERVATION_PUBLICATION_PERMIT_CONFLICT' });
+  await assert.rejects(reopened.preparePublicationPermit({
+    ...preparation,
+    identity: { ...bound.identity, itemId: 'different-item' }
+  }), { code: 'IMAGEGEN_RESERVATION_IDENTITY_MISMATCH' });
+  const acknowledgement = {
+    reservationToken: grant.reservationToken,
+    identity: bound.identity,
+    outcome: 'provider_success',
+    permitId: prepared.permit.permitId,
+    pngSha256: preparation.pngSha256,
+    receiptSha256: preparation.receiptSha256,
+    quarantineAuthoritySha256: null
+  };
+  assert.equal((await reopened.acknowledgePublicationPermit(acknowledgement)).status,
+    'acknowledged');
+  const afterAcknowledgement = await openImagegenGlobalScheduler({
+    applicationStateRoot,
+    accountIdentityHash: ACCOUNT_A,
+    initialRuntimeGeneration: RUNTIME_A,
+    now: createClock(),
+    createReservationToken: createTokenFactory('publication-acknowledged-reopened')
+  });
+  await assert.rejects(
+    afterAcknowledgement.preparePublicationPermit(preparation),
+    { code: 'IMAGEGEN_RESERVATION_PUBLICATION_ACKNOWLEDGED' }
+  );
+});
+
+test('quarantine settlement releases capacity but ordinary publication cannot revive it', async (context) => {
+  const { scheduler } = await createFixture(context, {
+    capacity: 1,
+    tokenPrefix: 'quarantine-release'
+  });
+  const quarantinedClaim = identity({ projectId: 'quarantine-release', index: 1 });
+  const waitingClaim = identity({ projectId: 'quarantine-waiting', index: 1 });
+  await scheduler.enqueue(quarantinedClaim);
+  const grant = (await scheduler.dispatch({ runtimeGeneration: RUNTIME_A })).grants[0];
+  const bound = (await bindGrant(scheduler, grant, 'quarantine-release')).reservation;
+  await scheduler.enqueue(waitingClaim);
+  const quarantineAuthoritySha256 = '7'.repeat(64);
+
+  const settled = await scheduler.settleQuarantinedReservation({
+    reservationToken: grant.reservationToken,
+    identity: bound.identity,
+    quarantineAuthoritySha256
+  });
+  assert.equal(settled.status, 'settled');
+  assert.equal(settled.outcome, 'project_failure');
+  assert.equal(settled.grants.length, 1);
+  assert.equal(settled.grants[0].identity.claimId, waitingClaim.claimId);
+  const released = (await scheduler.inspect()).releasedReservations[0];
+  assert.equal(released.quarantineAuthoritySha256, quarantineAuthoritySha256);
+  assert.equal(released.publicationPermit, null);
+
+  await assert.rejects(scheduler.preparePublicationPermit({
+    reservationToken: grant.reservationToken,
+    identity: bound.identity,
+    pngSha256: '8'.repeat(64),
+    receiptSha256: '9'.repeat(64)
+  }), { code: 'IMAGEGEN_RESERVATION_PUBLICATION_AUTHORITY_RETIRED' });
+  await assert.rejects(scheduler.settleQuarantinedReservation({
+    reservationToken: grant.reservationToken,
+    identity: bound.identity,
+    quarantineAuthoritySha256: 'a'.repeat(64)
+  }), { code: 'IMAGEGEN_RESERVATION_QUARANTINE_AUTHORITY_CONFLICT' });
+  await assert.rejects(scheduler.prepareQuarantinedPublicationPermit({
+    reservationToken: grant.reservationToken,
+    identity: { ...bound.identity, itemId: 'another-item' },
+    pngSha256: '8'.repeat(64),
+    receiptSha256: '9'.repeat(64),
+    quarantineAuthoritySha256
+  }), { code: 'IMAGEGEN_RESERVATION_IDENTITY_MISMATCH' });
+});
+
+test('normal permit failure atomically quarantines and exact restart backfill settles only once', async (context) => {
+  const activeFixture = await createFixture(context, {
+    capacity: 1,
+    tokenPrefix: 'permit-quarantine-active'
+  });
+  const activeClaim = identity({ projectId: 'permit-quarantine-active', index: 1 });
+  const waitingClaim = identity({ projectId: 'permit-quarantine-waiting', index: 1 });
+  await activeFixture.scheduler.enqueue(activeClaim);
+  const activeGrant = (await activeFixture.scheduler.dispatch({
+    runtimeGeneration: RUNTIME_A
+  })).grants[0];
+  const activeBound = (await bindGrant(
+    activeFixture.scheduler,
+    activeGrant,
+    'permit-quarantine-active'
+  )).reservation;
+  await activeFixture.scheduler.enqueue(waitingClaim);
+  const activePreparation = {
+    reservationToken: activeGrant.reservationToken,
+    identity: activeBound.identity,
+    pngSha256: '4'.repeat(64),
+    receiptSha256: '5'.repeat(64)
+  };
+  const activePermit = await activeFixture.scheduler.preparePublicationPermit(activePreparation);
+  const activeFailure = {
+    ...activePreparation,
+    permitId: activePermit.permit.permitId,
+    quarantineAuthoritySha256: '6'.repeat(64)
+  };
+  const failed = await activeFixture.scheduler.failQuarantinedPublicationPermit(activeFailure);
+  assert.equal(failed.status, 'settled');
+  assert.equal(failed.grants.length, 1);
+  assert.equal(failed.grants[0].identity.claimId, waitingClaim.claimId);
+  const afterFailure = await activeFixture.scheduler.inspect();
+  assert.equal(afterFailure.releasedReservations[0].quarantineAuthoritySha256,
+    activeFailure.quarantineAuthoritySha256);
+  assert.equal(
+    afterFailure.releasedReservations[0].publicationPermit.quarantineAuthoritySha256,
+    null
+  );
+  assert.equal((await activeFixture.scheduler.failQuarantinedPublicationPermit(
+    activeFailure
+  )).status, 'already_quarantined');
+  assert.deepEqual(await activeFixture.scheduler.inspect(), afterFailure);
+  await assert.rejects(activeFixture.scheduler.failQuarantinedPublicationPermit({
+    ...activeFailure,
+    quarantineAuthoritySha256: '7'.repeat(64)
+  }), { code: 'IMAGEGEN_RESERVATION_QUARANTINE_AUTHORITY_CONFLICT' });
+  await assert.rejects(activeFixture.scheduler.failQuarantinedPublicationPermit({
+    ...activeFailure,
+    pngSha256: '8'.repeat(64)
+  }), { code: 'IMAGEGEN_RESERVATION_PUBLICATION_PERMIT_MISMATCH' });
+  const special = await activeFixture.scheduler.prepareQuarantinedPublicationPermit({
+    ...activePreparation,
+    quarantineAuthoritySha256: activeFailure.quarantineAuthoritySha256
+  });
+  assert.equal(special.status, 'prepared');
+  assert.notEqual(special.permit.permitId, activePermit.permit.permitId);
+
+  const backfillFixture = await createFixture(context, {
+    tokenPrefix: 'permit-quarantine-backfill'
+  });
+  const backfillClaim = identity({ projectId: 'permit-quarantine-backfill', index: 1 });
+  await backfillFixture.scheduler.enqueue(backfillClaim);
+  const backfillGrant = (await backfillFixture.scheduler.dispatch({
+    runtimeGeneration: RUNTIME_A
+  })).grants[0];
+  const backfillBound = (await bindGrant(
+    backfillFixture.scheduler,
+    backfillGrant,
+    'permit-quarantine-backfill'
+  )).reservation;
+  const backfillPreparation = {
+    reservationToken: backfillGrant.reservationToken,
+    identity: backfillBound.identity,
+    pngSha256: '9'.repeat(64),
+    receiptSha256: 'a'.repeat(64)
+  };
+  const backfillPermit = await backfillFixture.scheduler.preparePublicationPermit(
+    backfillPreparation
+  );
+  await backfillFixture.scheduler.failPublicationPermit({
+    reservationToken: backfillGrant.reservationToken,
+    identity: backfillBound.identity,
+    permitId: backfillPermit.permit.permitId,
+    outcome: 'project_failure'
+  });
+  const beforeBackfill = await backfillFixture.scheduler.inspect();
+  assert.equal(beforeBackfill.releasedReservations[0].quarantineAuthoritySha256, null);
+  const backfillFailure = {
+    ...backfillPreparation,
+    permitId: backfillPermit.permit.permitId,
+    quarantineAuthoritySha256: 'b'.repeat(64)
+  };
+  assert.equal((await backfillFixture.scheduler.failQuarantinedPublicationPermit(
+    backfillFailure
+  )).status, 'quarantine_backfilled');
+  const afterBackfill = await backfillFixture.scheduler.inspect();
+  assert.deepEqual(afterBackfill.adaptiveCapacity, beforeBackfill.adaptiveCapacity);
+  assert.equal(afterBackfill.effectiveTotalCapacity, beforeBackfill.effectiveTotalCapacity);
+  assert.equal(afterBackfill.reservations.length, 0);
+  assert.equal(afterBackfill.releasedReservations[0].quarantineAuthoritySha256,
+    backfillFailure.quarantineAuthoritySha256);
+  assert.equal((await backfillFixture.scheduler.retireQuarantinedPublicationAuthority({
+    ...backfillFailure
+  })).status, 'retired');
+});
+
+test('exact quarantine recheck permit survives restart, commits once, and ends at business ack', async (context) => {
+  const { applicationStateRoot, scheduler } = await createFixture(context, {
+    tokenPrefix: 'quarantine-recheck'
+  });
+  const claim = identity({ projectId: 'quarantine-recheck', index: 1 });
+  await scheduler.enqueue(claim);
+  const grant = (await scheduler.dispatch({ runtimeGeneration: RUNTIME_A })).grants[0];
+  const bound = (await bindGrant(scheduler, grant, 'quarantine-recheck')).reservation;
+  const quarantineAuthoritySha256 = '1'.repeat(64);
+  const preparation = {
+    reservationToken: grant.reservationToken,
+    identity: bound.identity,
+    pngSha256: '2'.repeat(64),
+    receiptSha256: '3'.repeat(64),
+    quarantineAuthoritySha256
+  };
+  assert.equal((await scheduler.switchRuntimeGeneration({
+    operationId: 'quarantine-recheck-runtime-switch-0001',
+    expectedRuntimeGeneration: RUNTIME_A,
+    nextRuntimeGeneration: RUNTIME_B
+  })).status, 'waiting');
+  const quarantineSettlement = await scheduler.settleQuarantinedReservation({
+    reservationToken: grant.reservationToken,
+    identity: bound.identity,
+    quarantineAuthoritySha256
+  });
+  assert.equal(quarantineSettlement.runtimeSwitch.status, 'completed');
+  assert.equal(quarantineSettlement.runtimeSwitch.runtimeGeneration, RUNTIME_B);
+  const afterQuarantine = await scheduler.inspect();
+  const prepared = await scheduler.prepareQuarantinedPublicationPermit(preparation);
+  assert.equal(prepared.status, 'prepared');
+  await assert.rejects(scheduler.prepareQuarantinedPublicationPermit({
+    ...preparation,
+    receiptSha256: '4'.repeat(64)
+  }), { code: 'IMAGEGEN_RESERVATION_PUBLICATION_PERMIT_CONFLICT' });
+
+  const reopened = await openImagegenGlobalScheduler({
+    applicationStateRoot,
+    accountIdentityHash: ACCOUNT_A,
+    initialRuntimeGeneration: RUNTIME_B,
+    now: createClock(),
+    createReservationToken: createTokenFactory('quarantine-recheck-reopened')
+  });
+  const replayPrepared = await reopened.prepareQuarantinedPublicationPermit(preparation);
+  assert.equal(replayPrepared.status, 'already_prepared');
+  assert.deepEqual(replayPrepared.permit, prepared.permit);
+  assert.equal((await reopened.commitQuarantinedPublicationPermit({
+    ...preparation,
+    permitId: prepared.permit.permitId
+  })).status, 'committed');
+  const replayCommitted = await reopened.prepareQuarantinedPublicationPermit(preparation);
+  assert.equal(replayCommitted.status, 'already_committed');
+  assert.equal((await reopened.commitQuarantinedPublicationPermit({
+    ...preparation,
+    permitId: prepared.permit.permitId
+  })).status, 'already_committed');
+  const beforeAcknowledgement = await reopened.inspect();
+  assert.deepEqual(beforeAcknowledgement.adaptiveCapacity, afterQuarantine.adaptiveCapacity);
+  assert.equal(beforeAcknowledgement.effectiveTotalCapacity,
+    afterQuarantine.effectiveTotalCapacity);
+  assert.equal(beforeAcknowledgement.releasedReservations[0].outcome, 'provider_success');
+  assert.equal(beforeAcknowledgement.releasedReservations[0].quarantineAuthoritySha256, null);
+
+  const acknowledgement = {
+    reservationToken: grant.reservationToken,
+    identity: bound.identity,
+    outcome: 'provider_success',
+    permitId: prepared.permit.permitId,
+    pngSha256: preparation.pngSha256,
+    receiptSha256: preparation.receiptSha256,
+    quarantineAuthoritySha256
+  };
+  assert.equal((await reopened.acknowledgePublicationPermit(acknowledgement)).status,
+    'acknowledged');
+  assert.equal((await reopened.acknowledgePublicationPermit(acknowledgement)).status,
+    'already_acknowledged');
+  await assert.rejects(
+    reopened.prepareQuarantinedPublicationPermit(preparation),
+    { code: 'IMAGEGEN_RESERVATION_PUBLICATION_ACKNOWLEDGED' }
+  );
+  await assert.rejects(reopened.acknowledgePublicationPermit({
+    ...acknowledgement,
+    pngSha256: '5'.repeat(64)
+  }), { code: 'IMAGEGEN_RESERVATION_PUBLICATION_PERMIT_MISMATCH' });
+});
+
+test('history compaction rejects unresolved quarantine and unacknowledged publication permits', async (context) => {
+  const clock = createManualClock();
+  const { scheduler } = await createFixture(context, {
+    now: clock,
+    tokenPrefix: 'quarantine-compaction'
+  });
+  const claims = [
+    identity({ projectId: 'quarantine-discard', index: 1 }),
+    identity({ projectId: 'quarantine-commit', index: 1 })
+  ];
+  await enqueueAll(scheduler, claims);
+  const grants = (await scheduler.dispatch({ runtimeGeneration: RUNTIME_A })).grants;
+  const discarded = (await bindGrant(scheduler, grants[0], 'quarantine-discard')).reservation;
+  const committed = (await bindGrant(scheduler, grants[1], 'quarantine-commit')).reservation;
+  const discardedAuthority = 'a'.repeat(64);
+  const committedAuthority = 'b'.repeat(64);
+  await scheduler.settleQuarantinedReservation({
+    reservationToken: discarded.reservationToken,
+    identity: discarded.identity,
+    quarantineAuthoritySha256: discardedAuthority
+  });
+  await scheduler.settleQuarantinedReservation({
+    reservationToken: committed.reservationToken,
+    identity: committed.identity,
+    quarantineAuthoritySha256: committedAuthority
+  });
+  const committedPreparation = {
+    reservationToken: committed.reservationToken,
+    identity: committed.identity,
+    pngSha256: 'c'.repeat(64),
+    receiptSha256: 'd'.repeat(64),
+    quarantineAuthoritySha256: committedAuthority
+  };
+  const committedPermit = await scheduler.prepareQuarantinedPublicationPermit(
+    committedPreparation
+  );
+  await scheduler.commitQuarantinedPublicationPermit({
+    ...committedPreparation,
+    permitId: committedPermit.permit.permitId
+  });
+  clock.advance(24 * 60 * 60 * 1000);
+  const retentionCutoff = clock().toISOString();
+  const compact = (reservation) => scheduler.compactHistory({
+    runtimeGeneration: RUNTIME_A,
+    retentionCutoff,
+    confirmedTerminals: [{
+      reservationToken: reservation.reservationToken,
+      identity: reservation.identity
+    }],
+    acknowledgedWithdrawalOperationIds: []
+  });
+  await assert.rejects(compact(discarded), {
+    code: 'IMAGEGEN_TERMINAL_QUARANTINE_UNRESOLVED'
+  });
+  await assert.rejects(compact(committed), {
+    code: 'IMAGEGEN_TERMINAL_PUBLICATION_UNACKNOWLEDGED'
+  });
+
+  const discardedPreparation = {
+    reservationToken: discarded.reservationToken,
+    identity: discarded.identity,
+    quarantineAuthoritySha256: discardedAuthority,
+    pngSha256: '8'.repeat(64),
+    receiptSha256: '9'.repeat(64)
+  };
+  const discardedPermit = await scheduler.prepareQuarantinedPublicationPermit(
+    discardedPreparation
+  );
+  await assert.rejects(scheduler.retireQuarantinedPublicationAuthority({
+    ...discardedPreparation,
+    permitId: discardedPermit.permit.permitId,
+    pngSha256: '0'.repeat(64)
+  }), { code: 'IMAGEGEN_RESERVATION_PUBLICATION_PERMIT_MISMATCH' });
+  assert.equal((await scheduler.retireQuarantinedPublicationAuthority({
+    ...discardedPreparation,
+    permitId: discardedPermit.permit.permitId
+  })).status, 'retired');
+  await scheduler.acknowledgePublicationPermit({
+    ...committedPreparation,
+    permitId: committedPermit.permit.permitId,
+    outcome: 'provider_success'
+  });
+  assert.equal((await compact(discarded)).status, 'compacted');
+  assert.equal((await compact(committed)).status, 'compacted');
+});
+
+test('strict v3 publication state migrates acknowledgement and quarantine authority fields', async (context) => {
+  const { applicationStateRoot, scheduler } = await createFixture(context, {
+    tokenPrefix: 'v3-publication-migration'
+  });
+  const claim = identity({ projectId: 'v3-publication-migration', index: 1 });
+  await scheduler.enqueue(claim);
+  const grant = (await scheduler.dispatch({ runtimeGeneration: RUNTIME_A })).grants[0];
+  const bound = (await bindGrant(scheduler, grant, 'v3-publication-migration')).reservation;
+  const preparation = {
+    reservationToken: grant.reservationToken,
+    identity: bound.identity,
+    pngSha256: 'e'.repeat(64),
+    receiptSha256: 'f'.repeat(64)
+  };
+  const prepared = await scheduler.preparePublicationPermit(preparation);
+  await scheduler.commitPublicationPermit({
+    reservationToken: grant.reservationToken,
+    identity: bound.identity,
+    permitId: prepared.permit.permitId,
+    outcome: 'provider_success'
+  });
+  const v3 = JSON.parse(await readFile(scheduler.statePath, 'utf8'));
+  v3.version = 3;
+  for (const reservation of v3.reservations) {
+    if (reservation.publicationPermit !== null) {
+      delete reservation.publicationPermit.quarantineAuthoritySha256;
+    }
+  }
+  for (const released of v3.releasedReservations) {
+    delete released.publicationAcknowledgedAt;
+    delete released.quarantineAuthoritySha256;
+    if (released.publicationPermit !== null) {
+      delete released.publicationPermit.quarantineAuthoritySha256;
+    }
+  }
+  await writeFile(scheduler.statePath, `${JSON.stringify(v3, null, 2)}\n`, 'utf8');
+
+  const reopened = await openImagegenGlobalScheduler({
+    applicationStateRoot,
+    accountIdentityHash: ACCOUNT_A,
+    initialRuntimeGeneration: RUNTIME_A,
+    now: createClock(),
+    createReservationToken: createTokenFactory('v3-publication-reopened')
+  });
+  const migrated = await reopened.inspect();
+  assert.equal(migrated.version, 4);
+  assert.equal(migrated.releasedReservations[0].publicationAcknowledgedAt, null);
+  assert.equal(migrated.releasedReservations[0].quarantineAuthoritySha256, null);
+  assert.equal(
+    migrated.releasedReservations[0].publicationPermit.quarantineAuthoritySha256,
+    null
+  );
+  assert.equal(JSON.parse(await readFile(reopened.statePath, 'utf8')).version, 4);
 });

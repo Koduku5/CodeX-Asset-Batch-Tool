@@ -28,6 +28,10 @@ const hex = (character) => character.repeat(64);
 const BUILTIN_RUN_ID = `builtin-run-${'1'.repeat(32)}`;
 const BATCH_FINGERPRINT = hex('7');
 const CANDIDATE_FINGERPRINT = hex('6');
+const PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+  'base64'
+);
 const writeJson = (filename, value) => writeFile(filename, `${JSON.stringify(value, null, 2)}\n`, 'utf8');
 
 const makePreset = () => ({
@@ -95,7 +99,11 @@ const makeQueue = (preset) => {
   };
 };
 
-const makeFixture = async (context, { queueVersion = 5, beginProjectExecution = null } = {}) => {
+const makeFixture = async (context, {
+  queueVersion = 5,
+  beginProjectExecution = null,
+  releaseProjectExecution = null
+} = {}) => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'ka-imagegen-handoff-v5-'));
   context.after(() => rm(root, { recursive: true, force: true }));
   const projectRoot = path.join(root, 'project-a');
@@ -116,16 +124,18 @@ const makeFixture = async (context, { queueVersion = 5, beginProjectExecution = 
     writeJson(storage.imageProgress, progress)
   ]);
   const executions = [];
+  const releases = [];
   const service = createCodexImagegenHandoffService({
     resolveProjectRoot: async (projectId) => ({
       rootPath: projectRoot,
       metadata: { projectId, storageMode: 'isolated-project', displayName: '雾都档案' }
     }),
     beginProjectExecution: beginProjectExecution ?? (async (input) => { executions.push(input); }),
-    releaseProjectExecution: async () => true,
+    releaseProjectExecution: releaseProjectExecution
+      ?? (async (execution) => { releases.push(execution); return true; }),
     softwareScriptsRoot: path.resolve('engine', 'scripts')
   });
-  return { projectRoot, storage, preset, queue, progress, executions, service };
+  return { projectRoot, storage, preset, queue, progress, executions, releases, service };
 };
 
 test('v2 active scope is strict, subset-safe, and fences claims outside its item keys', () => {
@@ -328,6 +338,71 @@ test('v5 cancellation revokes an orphaned worker claim without waiting for fail-
   assert.deepEqual(summary.counts, {
     total: 1, selected: 1, unselected: 0, pending: 1, completed: 0, failed: 0, active: 0
   });
+});
+
+test('legacy recovery and cancellation retain a staged generation for the shared RecoveryPort', async (context) => {
+  const fixture = await makeFixture(context);
+  const key = fixture.queue.items[0].key;
+  const executionId = `execution-${'a'.repeat(32)}`;
+  const nonce = '11111111-1111-4111-8111-111111111111';
+  const progress = {
+    ...fixture.progress,
+    items: {
+      [key]: {
+        status: 'generating',
+        backend: 'builtin',
+        attempts: 1,
+        workerClaimId: '22222222-2222-4222-8222-222222222222',
+        workerReceiptNonce: nonce,
+        workerExecutionId: executionId,
+        workerSlot: 1,
+        attemptLedger: { builtin: { attempts: 1, updatedAt: '2026-08-04T01:05:00.000Z' } }
+      }
+    }
+  };
+  const claimRoot = path.join(fixture.storage.builtinGeneration, 'claims', nonce);
+  const stagedPath = path.join(claimRoot, 'generated-output.png');
+  await mkdir(claimRoot, { recursive: true });
+  await Promise.all([
+    writeJson(fixture.storage.imageProgress, progress),
+    writeFile(stagedPath, PNG),
+    acquireProjectExecutionLease(path.dirname(fixture.storage.imageQueue), {
+      executionId,
+      owner: 'builtin-imagegen',
+      state: 'running',
+      phase: 'generation',
+      label: 'legacy staged recovery test',
+      expiresAt: new Date(Date.now() + 5 * 60 * 1000).toISOString()
+    })
+  ]);
+  const beforeProgress = await readFile(fixture.storage.imageProgress, 'utf8');
+
+  const recovered = await fixture.service.recoverCurrent({ projectId: 'project-a' });
+  assert.equal(recovered.recoveryPending, true);
+  assert.equal(recovered.publicationRequired, 1);
+  assert.equal(recovered.retryQueuedDuringRecovery ?? 0, 0);
+  assert.equal(await readFile(fixture.storage.imageProgress, 'utf8'), beforeProgress);
+  assert.deepEqual(await readFile(stagedPath), PNG);
+  assert.equal(fixture.releases.length, 0);
+  assert.equal((await lstat(fixture.storage.executionLock)).isFile(), true);
+
+  await assert.rejects(
+    fixture.service.cancelCurrent({ projectId: 'project-a' }),
+    (error) => error instanceof CodexImagegenHandoffError
+      && error.code === 'IMAGEGEN_RECOVERY_PORT_REQUIRED'
+  );
+  assert.equal(await readFile(fixture.storage.imageProgress, 'utf8'), beforeProgress);
+  assert.deepEqual(await readFile(stagedPath), PNG);
+  assert.equal(fixture.releases.length, 0);
+  assert.equal((await lstat(fixture.storage.executionLock)).isFile(), true);
+
+  const abandoned = await fixture.service.abandonRecovery({ projectId: 'project-a' });
+  assert.equal(abandoned.recoveryPending, true);
+  assert.equal(abandoned.publicationRequired, 1);
+  assert.equal(await readFile(fixture.storage.imageProgress, 'utf8'), beforeProgress);
+  assert.deepEqual(await readFile(stagedPath), PNG);
+  assert.equal(fixture.releases.length, 0);
+  assert.equal((await lstat(fixture.storage.executionLock)).isFile(), true);
 });
 
 test('prepared desktop handoff remains cancellable without pretending a worker is active', async (context) => {

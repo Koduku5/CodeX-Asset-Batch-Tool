@@ -9,6 +9,7 @@ import {
 import {
   QUARANTINE_REASON_CODES,
   createQuarantinedResult,
+  quarantinedResultSha256,
   quarantineReasonRequiresProjectBlock,
   validateQuarantinedResult
 } from '../builtin-generation/quarantined-result-contract.mjs';
@@ -180,6 +181,12 @@ const assertReceiptRecoveryEvidence = (expected, observed) => {
       'invocation receipt Prompt SHA changed inside the final transaction'
     );
   }
+  if (expected.revisedPrompt !== observed.revisedPrompt) {
+    throw makeIntegrityError(
+      'PROMPT_EVIDENCE_MISMATCH',
+      'invocation receipt revised Prompt changed inside the final transaction'
+    );
+  }
   if (!isDeepStrictEqual(
     expected.sourceImageFingerprint,
     observed.sourceImageFingerprint
@@ -200,6 +207,12 @@ const assertReceiptRecoveryEvidence = (expected, observed) => {
     throw makeIntegrityError(
       'PNG_SHA256_MISMATCH',
       'invocation receipt PNG evidence changed inside the final transaction'
+    );
+  }
+  if (expected.imageCompletedAt !== observed.imageCompletedAt) {
+    throw makeIntegrityError(
+      'INVOCATION_RECEIPT_CONFLICT',
+      'invocation receipt image completion time changed inside the final transaction'
     );
   }
   if (observed.stableState !== 'image_recorded') {
@@ -223,6 +236,27 @@ const phaseEvidenceSummary = (claim, stableState) => {
     );
   }
   return entry.evidenceSummary;
+};
+
+const assertJournalImageRecordedEvidence = (claim, receipt) => {
+  if (CLAIM_STABLE_STATE_RANK[claim.state.stableState]
+    < CLAIM_STABLE_STATE_RANK.image_recorded) return;
+  const summary = phaseEvidenceSummary(claim, 'image_recorded');
+  for (const field of ['threadId', 'turnId', 'itemId']) {
+    if (summary[field] !== receipt[field]) {
+      throw makeIntegrityError(
+        `${field.replace(/Id$/u, '').toUpperCase()}_ID_MISMATCH`,
+        `immutable image_recorded journal evidence disagrees with receipt ${field}`
+      );
+    }
+  }
+  if (summary.savedPath !== receipt.savedPath
+    || summary.pngSha256 !== receipt.pngSha256) {
+    throw makeIntegrityError(
+      'PNG_SHA256_MISMATCH',
+      'immutable image_recorded journal evidence disagrees with receipt PNG'
+    );
+  }
 };
 
 const normalizeStagedSummary = (value, expectedPngSha256) => {
@@ -326,6 +360,10 @@ export const createImagegenPersistenceRecoveryKernel = ({
 
   const requireContext = (context) => {
     const fullFence = normalizeRecoveryFenceV1(context?.fullFence);
+    const quarantinedResult = context?.quarantinedResult === null
+      || context?.quarantinedResult === undefined
+      ? null
+      : validateQuarantinedResult(context.quarantinedResult);
     if (!context?.journal || typeof context.journal.inspect !== 'function'
       || typeof context.journal.advanceStable !== 'function'
       || typeof context.journal.applyOverlay !== 'function'
@@ -339,23 +377,41 @@ export const createImagegenPersistenceRecoveryKernel = ({
       || typeof context.submitter.inspectPublication !== 'function') {
       throw new TypeError('recovery claim context is incomplete');
     }
+    if (quarantinedResult !== null
+      && (quarantinedResult.claimId !== fullFence.claimId
+        || quarantinedResult.executionId !== fullFence.executionId
+        || quarantinedResult.lane !== fullFence.lane
+        || quarantinedResult.assetKey !== context.assetKey)) {
+      throw new TypeError('quarantined recovery context crossed its exact claim identity');
+    }
     return {
       ...context,
       assetKey: safeId(context.assetKey, 'assetKey'),
       fullFence,
-      claimFence: recoveryFenceV1ToClaimFenceV1(fullFence)
+      claimFence: recoveryFenceV1ToClaimFenceV1(fullFence),
+      quarantinedResult
     };
   };
 
-  const readCurrentFence = async (context, receipt) => {
-    const account = await accountContextPort.readCurrent({
-      projectId: context.fullFence.projectId,
-      lane: context.fullFence.lane,
-      claimId: context.fullFence.claimId
-    });
-    if (!exactKeys(account, ['accountIdentityHash', 'runtimeGeneration'])) {
+  const readCurrentFence = async (context, receipt, publicationAuthority = null) => {
+    const rawAccount = publicationAuthority ?? await accountContextPort.readCurrent({
+        projectId: context.fullFence.projectId,
+        lane: context.fullFence.lane,
+        claimId: context.fullFence.claimId
+      });
+    if (publicationAuthority === null
+      ? !exactKeys(rawAccount, ['accountIdentityHash', 'runtimeGeneration'])
+      : !isRecord(rawAccount)
+        || typeof rawAccount.accountIdentityHash !== 'string'
+        || typeof rawAccount.runtimeGeneration !== 'string') {
       throw new TypeError('account context port returned an invalid identity');
     }
+    const account = publicationAuthority === null
+      ? rawAccount
+      : Object.freeze({
+          accountIdentityHash: rawAccount.accountIdentityHash,
+          runtimeGeneration: rawAccount.runtimeGeneration
+        });
     return {
       account,
       receiptFence: normalizeRecoveryFenceV1({
@@ -398,7 +454,9 @@ export const createImagegenPersistenceRecoveryKernel = ({
         'scheduler account identity changed during recovery'
       );
     }
-    if (account.runtimeGeneration !== context.fullFence.runtimeGeneration) {
+    if (account.runtimeGeneration !== context.fullFence.runtimeGeneration
+      && claim.state.stableState !== 'completed'
+      && context.quarantinedResult === null) {
       throw makeIntegrityError(
         'RUNTIME_GENERATION_MISMATCH',
         'scheduler runtime generation changed during recovery'
@@ -419,13 +477,15 @@ export const createImagegenPersistenceRecoveryKernel = ({
         'claim and receipt reference fingerprints differ'
       );
     }
+    assertJournalImageRecordedEvidence(claim, receipt);
     return { claim, receipt };
   };
 
-  const releaseCapacity = async (context, state) => {
+  const releaseCapacity = async (context, state, quarantinedResult = null) => {
     const released = await capacityPort.releaseClaim({
       fullFence: context.fullFence,
-      state
+      state,
+      ...(quarantinedResult === null ? {} : { quarantinedResult })
     });
     if (released !== true && released !== false) {
       throw new TypeError('capacity release port returned an invalid result');
@@ -507,9 +567,11 @@ export const createImagegenPersistenceRecoveryKernel = ({
         throw new TypeError('project integrity gate port returned an invalid result');
       }
     }
-    await releaseCapacity(context, projectBlocked
-      ? 'project_integrity_blocked'
-      : 'integrity_blocked');
+    await releaseCapacity(
+      context,
+      projectBlocked ? 'project_integrity_blocked' : 'integrity_blocked',
+      result
+    );
     return decision({
       state: projectBlocked ? 'project_integrity_blocked' : 'integrity_blocked',
       blocked: 1,
@@ -797,17 +859,27 @@ export const createImagegenPersistenceRecoveryKernel = ({
 
   const commit = async (context, claim, receipt, staged, evidenceSummary) => {
     const transactionToken = Object.freeze({});
-    const verifyFenceInTransaction = async (observedFence) => {
+    const verifyFenceInTransaction = async (observedFence, publicationAuthority = null) => {
       const observed = normalizeRecoveryFenceV1(observedFence);
       assertFullFence(context.fullFence, observed);
       const currentReceipt = await context.receipt.readSnapshot();
       const { account, receiptFence } = await readCurrentFence(
         context,
-        currentReceipt
+        currentReceipt,
+        publicationAuthority
       );
       assertFullFence(context.fullFence, receiptFence);
       assertReceiptRecoveryEvidence(receipt, currentReceipt);
-      if (account.runtimeGeneration !== context.fullFence.runtimeGeneration) {
+      const quarantineAuthoritySha256 = context.quarantinedResult === null
+        ? null
+        : quarantinedResultSha256(context.quarantinedResult);
+      const exactQuarantineAuthority = quarantineAuthoritySha256 !== null
+        && publicationAuthority?.publicationPermit?.quarantineAuthoritySha256
+          === quarantineAuthoritySha256
+        && publicationAuthority?.quarantineAuthoritySha256
+          === quarantineAuthoritySha256;
+      if (account.runtimeGeneration !== context.fullFence.runtimeGeneration
+        && !exactQuarantineAuthority) {
         throw makeIntegrityError(
           'RUNTIME_GENERATION_MISMATCH',
           'runtime generation changed inside the final publication transaction'
@@ -830,6 +902,7 @@ export const createImagegenPersistenceRecoveryKernel = ({
       receipt,
       staged,
       evidenceSummary,
+      quarantinedResult: context.quarantinedResult,
       verifyFenceInTransaction
     });
     if (!isRecord(result) || result.transactionFenceToken !== transactionToken
@@ -845,7 +918,9 @@ export const createImagegenPersistenceRecoveryKernel = ({
       pngSha256: result.pngSha256,
       publicationEvidence: result.publicationEvidence ?? null
     });
-    await releaseCapacity(context, 'completed');
+    if (result.capacityReleased !== true) {
+      await releaseCapacity(context, 'completed');
+    }
     return decision({
       state: 'recovered',
       recovered: 1,
@@ -874,7 +949,24 @@ export const createImagegenPersistenceRecoveryKernel = ({
       context.fullFence,
       normalizeRecoveryFenceV1(publication.fullFence)
     );
-    await releaseCapacity(context, 'completed');
+    if (typeof context.submitter.finalizeCompletedPublication === 'function') {
+      const finalized = await context.submitter.finalizeCompletedPublication({
+        fullFence: context.fullFence,
+        assetKey: context.assetKey,
+        claim,
+        receipt,
+        publication,
+        quarantinedResult: context.quarantinedResult
+      });
+      if (finalized?.capacityReleased !== true) {
+        throw makeIntegrityError(
+          'FORMAL_OUTPUT_HASH_CONFLICT',
+          'completed publication replay did not finalize its durable scheduler permit'
+        );
+      }
+    } else {
+      await releaseCapacity(context, 'completed');
+    }
     return decision({
       state: 'recovered',
       recovered: 1,
@@ -882,12 +974,18 @@ export const createImagegenPersistenceRecoveryKernel = ({
     });
   };
 
-  const recoverClaim = async (rawContext, { attempt = 0 } = {}) => {
+  const recoverClaim = async (rawContext, {
+    attempt = 0,
+    quarantinedResult: rawQuarantinedResult = null
+  } = {}) => {
     let context;
     let authorities;
     let candidate = null;
     try {
-      context = requireContext(rawContext);
+      context = requireContext({
+        ...rawContext,
+        quarantinedResult: rawQuarantinedResult ?? rawContext?.quarantinedResult ?? null
+      });
       authorities = await assertAuthorities(context);
       const { claim, receipt } = authorities;
       if (claim.state.overlay === 'integrity_blocked') {
@@ -1061,6 +1159,15 @@ export const createImagegenPersistenceRecoveryKernel = ({
           'environment_blocked'
         );
       }
+      if (classification.category === 'authority_not_ready') {
+        return protectRetry(
+          context,
+          refreshed?.claim ?? null,
+          error,
+          attempt,
+          'retry_wait'
+        );
+      }
       throw error;
     }
   };
@@ -1108,7 +1215,7 @@ export const createImagegenPersistenceRecoveryKernel = ({
 
   const recheckClaim = async (rawContext, quarantinedValue, { attempt = 0 } = {}) => {
     const quarantinedResult = validateQuarantinedResult(quarantinedValue);
-    const context = requireContext(rawContext);
+    const context = requireContext({ ...rawContext, quarantinedResult });
     if (quarantinedResult.claimId !== context.fullFence.claimId
       || quarantinedResult.executionId !== context.fullFence.executionId
       || quarantinedResult.lane !== context.fullFence.lane
@@ -1227,7 +1334,7 @@ export const createImagegenPersistenceRecoveryKernel = ({
         evidenceSummary: summary
       });
       await context.journal.resolveIntegrityBlock(context.claimFence, verdict);
-      return recoverClaim(context, { attempt });
+      return recoverClaim(context, { attempt, quarantinedResult });
     } catch (error) {
       if (error?.integrityConflict === true) {
         if (REASON_CODES.has(error.reasonCode)

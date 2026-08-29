@@ -180,12 +180,10 @@ export const resumePreparedGeneration = async ({
   }
 };
 
-// A worker can die while image_gen is running and therefore never reach
-// fail-and-next.  This operation is deliberately server-owned: it first
-// persists the revocation while holding the queue transaction lock, then drops
-// the execution lease, and only then makes the affected entries claimable
-// again.  A claim that crossed its durable "committing" marker is completed
-// idempotently; earlier claims are revoked before a late worker can publish.
+// A worker can die while image_gen is running and therefore never reach its
+// settlement port. This legacy operation may revoke only claims for which no
+// image is observable. Any generated/staged result remains bound to its claim
+// and execution until the shared RecoveryPort can apply the complete fence.
 export const forceCancelPreparedGeneration = async ({
   projectId,
   projectRoot,
@@ -247,6 +245,28 @@ export const forceCancelPreparedGeneration = async ({
       progress,
       activeEntries
     });
+    if (recovered.publicationRequired.size > 0) {
+      const first = recovered.publicationRequired.values().next().value;
+      if (recoveryOnly) {
+        return Object.freeze({
+          projectId,
+          recoveryPending: true,
+          publicationRequired: recovered.publicationRequired.size,
+          detected: activeEntries.length,
+          recovered: recovered.completed.size,
+          pending: recovered.publicationRequired.size,
+          retryQueuedDuringRecovery: 0,
+          ...(initialExecution ? { executionId: initialExecution.executionId } : {}),
+          message: String(first?.message
+            ?? '已生成图片必须由共享 RecoveryPort 完成正式落库')
+        });
+      }
+      fail(
+        'IMAGEGEN_RECOVERY_PORT_REQUIRED',
+        '已生成图片必须由共享 RecoveryPort 完成正式落库；原 claim 与 execution 已保留',
+        { cause: first }
+      );
+    }
     if (recovered.blocked.size > 0 && !abandonBlocked) {
       const first = recovered.blocked.values().next().value;
       if (recoveryOnly) {

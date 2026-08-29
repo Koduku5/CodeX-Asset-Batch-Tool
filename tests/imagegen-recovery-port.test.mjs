@@ -69,6 +69,7 @@ const createPort = ({
   ),
   authorizeReplacement = async () => null,
   retainDiscarded = async () => true,
+  retireQuarantineAuthority = async () => ({ status: 'retired' }),
   readProjectGate = async () => false,
   clearAfterVerifiedRecheck = async () => true,
   listRecoveryClaims = async () => contexts,
@@ -80,6 +81,7 @@ const createPort = ({
   listQuarantinedResults,
   directedRetryPort: { authorizeReplacement },
   retentionPort: { retainDiscarded },
+  quarantineAuthorityPort: { retire: retireQuarantineAuthority },
   projectGatePort: { readProjectGate, clearAfterVerifiedRecheck },
   now: () => new Date('2026-08-29T00:00:01.000Z')
 });
@@ -748,6 +750,7 @@ test('discarding formal evidence does not clear the durable project gate after r
     listQuarantinedResults: async () => currentResults,
     directedRetryPort: { authorizeReplacement: async () => null },
     retentionPort: { retainDiscarded: async () => true },
+    quarantineAuthorityPort: { retire: async () => ({ status: 'retired' }) },
     projectGatePort: {
       readProjectGate: async () => gate,
       clearAfterVerifiedRecheck: async () => false

@@ -381,20 +381,7 @@ export const runImageGenerationWorkerCommand = async (options) => {
     });
     return pending ? { done: false } : { done: true };
   }
-  if (options.command === "start") return startPooledImageGenerationWorker(options);
-  if (options.command === "complete") {
-    return completeOrRecoverPooledImageGenerationWorker(options);
-  }
-  if (options.command === "fail") return failOrRecoverPooledImageGenerationWorker(options);
-  if (options.command === "complete-and-next") return {
-    ...await completeOrRecoverPooledImageGenerationWorker(options),
-    code: "GLOBAL_SCHEDULER_REQUIRED",
-    next: null,
-  };
-  if (options.command === "fail-and-next") return {
-    ...await failOrRecoverPooledImageGenerationWorker(options),
-    code: "GLOBAL_SCHEDULER_REQUIRED",
-    next: null,
-  };
+  if (["start", "complete", "fail", "complete-and-next", "fail-and-next"]
+    .includes(options.command)) return globalSchedulerRequired();
   throw new TypeError("未知的内置 ImageGen worker 命令");
 };
