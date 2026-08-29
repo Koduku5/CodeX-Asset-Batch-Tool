@@ -60,6 +60,16 @@ const mergeQuarantines = (existing, additions, { projectEscalated = false } = {}
 const quarantinedResultFingerprint = (value) => createHash('sha256')
   .update(JSON.stringify(validateQuarantinedResult(value)))
   .digest('hex');
+const resolvedRecheckMatches = (claim, target) => {
+  const disposition = claim?.integrityDispositions?.at(-1) ?? null;
+  return [null, 'retry_wait', 'environment_blocked'].includes(claim?.state?.overlay)
+    && disposition?.action === 'recheck_quarantined_result'
+    && disposition.requeue === false
+    && disposition.replacementFence === null
+    && disposition.blockedDiagnostic?.reasonCode === target.reasonCode
+    && disposition.blockedDiagnostic?.observedAt === target.createdAt
+    && String(disposition.blockedDiagnostic?.message).slice(0, 500) === target.message;
+};
 const earliestRetry = (decisions) => decisions
   .map(({ nextRetryAt }) => nextRetryAt)
   .filter((value) => value !== null)
@@ -115,17 +125,39 @@ export const createImagegenRecoveryPort = ({
     const existingResults = validateQuarantinedResults(existing);
     const contextClaimIds = new Set();
     for (const context of contexts) {
-      if (context?.fullFence?.projectId !== exactProjectId) {
+      const fullFence = normalizeRecoveryFenceV1(context?.fullFence);
+      if (fullFence.projectId !== exactProjectId) {
         throw new Error('RecoveryPort claim crossed its project scope');
       }
-      const claimId = context.fullFence.claimId;
+      const claimId = fullFence.claimId;
       if (contextClaimIds.has(claimId)) {
         throw new Error('RecoveryPort received duplicate recovery contexts for one claim');
       }
       contextClaimIds.add(claimId);
     }
+    if (durableProjectGate) {
+      const detectedClaimIds = new Set(existingResults.map(({ claimId }) => claimId));
+      for (const claimId of contextClaimIds) detectedClaimIds.add(claimId);
+      return normalizeRecoveryPortDecision({
+        state: 'project_integrity_blocked',
+        detected: detectedClaimIds.size,
+        recovered: 0,
+        retryQueued: 0,
+        blocked: existingResults.length,
+        nextRetryAt: null,
+        message: '项目完整性 gate 已阻断发布；保留待恢复 claim 与现有隔离证据，等待独立解决。',
+        quarantinedResults: existingResults,
+        blockedCount: existingResults.length,
+        projectIntegrityBlocked: true
+      });
+    }
+    let projectGateObserved = false;
     const decisions = [];
     for (const context of contexts) {
+      if (await readProjectGate(exactProjectId)) {
+        projectGateObserved = true;
+        break;
+      }
       const claimId = context.fullFence.claimId;
       const claimDecision = normalizeRecoveryPortDecision(
         await kernel.recoverClaim(context, { attempt })
@@ -135,15 +167,22 @@ export const createImagegenRecoveryPort = ({
         throw new Error('RecoveryPort kernel decision crossed its per-claim scope');
       }
       decisions.push(claimDecision);
+      if (claimDecision.projectIntegrityBlocked) {
+        projectGateObserved = true;
+        break;
+      }
     }
-    const projectEscalated = durableProjectGate
+    if (!projectGateObserved) {
+      projectGateObserved = await readProjectGate(exactProjectId);
+    }
+    const projectEscalated = durableProjectGate || projectGateObserved
       || decisions.some((entry) => entry.projectIntegrityBlocked);
     const quarantinedResults = mergeQuarantines(
       existingResults,
       decisions.flatMap((entry) => entry.quarantinedResults),
       { projectEscalated }
     );
-    const projectIntegrityBlocked = durableProjectGate
+    const projectIntegrityBlocked = durableProjectGate || projectGateObserved
       || projectBlockedBy(quarantinedResults)
       || decisions.some((entry) => entry.projectIntegrityBlocked);
     const baseState = decisions.length === 0 ? 'recovered' : highestState(decisions);
@@ -197,7 +236,10 @@ export const createImagegenRecoveryPort = ({
       throw new Error('quarantined result changed before the action transaction');
     }
     if (context?.fullFence?.projectId !== projectId
-      || context?.fullFence?.claimId !== target.claimId) {
+      || context?.fullFence?.claimId !== target.claimId
+      || context?.fullFence?.executionId !== target.executionId
+      || context?.fullFence?.lane !== target.lane
+      || context?.assetKey !== target.assetKey) {
       throw new Error('quarantine action resolved a stale recovery claim');
     }
     const fullFence = normalizeRecoveryFenceV1(context.fullFence);
@@ -215,10 +257,34 @@ export const createImagegenRecoveryPort = ({
 
   const recheckQuarantinedResult = async (input = {}) => {
     const { context, projectId, quarantinedResults, target } = await actionContext(input);
-    const recovery = normalizeRecoveryPortDecision(
-      await kernel.recheckClaim(context, target, { attempt: 0 })
-    );
-    const durableProjectGate = await readProjectGate(projectId);
+    const durableProjectGateBeforeRecheck = await readProjectGate(projectId);
+    if (durableProjectGateBeforeRecheck
+      && !quarantineReasonRequiresProjectBlock(target.reasonCode)) {
+      return Object.freeze({
+        version: ACTION_VERSION,
+        action: 'recheck_quarantined_result',
+        claimId: target.claimId,
+        outcome: 'retained',
+        quarantinedResults,
+        projectIntegrityBlocked: true,
+        terminalPhase: TERMINAL.blocked,
+        targetedRetryQueued: false
+      });
+    }
+    let recovery;
+    try {
+      recovery = normalizeRecoveryPortDecision(
+        await kernel.recheckClaim(context, target, { attempt: 0 })
+      );
+    } catch (error) {
+      const claim = await context.journal.inspect(context.claimFence);
+      if (!resolvedRecheckMatches(claim, target)) throw error;
+      recovery = normalizeRecoveryPortDecision(
+        await kernel.recoverClaim(context, { attempt: 0 })
+      );
+    }
+    const durableProjectGate = durableProjectGateBeforeRecheck
+      || await readProjectGate(projectId);
     if (recovery.state !== 'recovered') {
       const projectIntegrityBlocked = durableProjectGate
         || recovery.projectIntegrityBlocked
@@ -288,13 +354,19 @@ export const createImagegenRecoveryPort = ({
         || previous.requeue !== input.requeue
         || JSON.stringify(previous.evidenceSummary) !== JSON.stringify(evidenceSummary)
         || previous.blockedDiagnostic?.reasonCode !== target.reasonCode
-        || previous.blockedDiagnostic?.observedAt !== target.createdAt) {
+        || previous.blockedDiagnostic?.observedAt !== target.createdAt
+        || String(previous.blockedDiagnostic?.message).slice(0, 500) !== target.message) {
         throw new Error('retired claim does not match the confirmed discard replay');
       }
       disposition = { retiredClaim: claim, replacementClaim: null };
     } else {
       if (claim.state.overlay !== 'integrity_blocked' || claim.integrityBlockId === null) {
         throw new Error('quarantined claim is no longer at the expected integrity block');
+      }
+      if (claim.overlayDiagnostic?.reasonCode !== target.reasonCode
+        || claim.overlayDiagnostic?.observedAt !== target.createdAt
+        || String(claim.overlayDiagnostic?.message).slice(0, 500) !== target.message) {
+        throw new Error('quarantined result does not match the current integrity block');
       }
       const replacement = input.requeue
         ? await directedRetryPort.authorizeReplacement({

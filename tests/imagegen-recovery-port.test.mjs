@@ -33,6 +33,17 @@ const quarantine = (claimId = 'claim-a', reasonCode = 'PNG_SHA256_MISMATCH') => 
     createdAt: '2026-08-29T00:00:00.000Z'
   })
 );
+const diagnosticFor = (result) => ({
+  reasonCode: result.reasonCode,
+  message: result.message,
+  observedAt: result.createdAt
+});
+const resolvedDispositionFor = (result) => ({
+  action: 'recheck_quarantined_result',
+  requeue: false,
+  replacementFence: null,
+  blockedDiagnostic: diagnosticFor(result)
+});
 
 const claimContext = (claimId, journal = {}) => ({
   fullFence: fullFence(claimId),
@@ -59,12 +70,14 @@ const createPort = ({
   authorizeReplacement = async () => null,
   retainDiscarded = async () => true,
   readProjectGate = async () => false,
-  clearAfterVerifiedRecheck = async () => true
+  clearAfterVerifiedRecheck = async () => true,
+  listRecoveryClaims = async () => contexts,
+  listQuarantinedResults = async () => quarantines
 } = {}) => createImagegenRecoveryPort({
   kernel: { recoverClaim, recheckClaim },
-  listRecoveryClaims: async () => contexts,
+  listRecoveryClaims,
   resolveRecoveryClaim,
-  listQuarantinedResults: async () => quarantines,
+  listQuarantinedResults,
   directedRetryPort: { authorizeReplacement },
   retentionPort: { retainDiscarded },
   projectGatePort: { readProjectGate, clearAfterVerifiedRecheck },
@@ -144,6 +157,88 @@ test('durable project gate survives empty quarantine lists and isolates only its
   assert.equal(healthy.projectIntegrityBlocked, false);
 });
 
+test('durable project gate prevents pending publication while another project recovers', async () => {
+  const contexts = new Map([
+    ['project-a', [claimContext('claim-blocked-pending')]],
+    ['project-b', [{
+      ...claimContext('claim-healthy-pending'),
+      fullFence: fullFence('claim-healthy-pending', { projectId: 'project-b' })
+    }]]
+  ]);
+  let kernelCalls = 0;
+  const port = createPort({
+    listRecoveryClaims: async ({ projectId }) => contexts.get(projectId) ?? [],
+    recoverClaim: async () => {
+      kernelCalls += 1;
+      return decision();
+    },
+    readProjectGate: async ({ projectId }) => projectId === 'project-a'
+  });
+
+  const blocked = await port.recoverProject({ projectId: 'project-a' });
+  assert.equal(blocked.state, 'project_integrity_blocked');
+  assert.equal(blocked.detected, 1);
+  assert.equal(blocked.recovered, 0);
+  assert.deepEqual(blocked.quarantinedResults, [], 'must not fabricate image evidence');
+  assert.equal(kernelCalls, 0, 'blocked project must not enter a publishing kernel');
+
+  const healthy = await port.recoverProject({ projectId: 'project-b' });
+  assert.equal(healthy.state, 'recovered');
+  assert.equal(healthy.recovered, 1);
+  assert.equal(kernelCalls, 1);
+});
+
+test('quarantine actions reject execution, lane, and asset misbinding before side effects', async () => {
+  const target = quarantine('claim-action-binding');
+  const mismatches = [
+    ['executionId', claimContext(target.claimId)],
+    ['lane', claimContext(target.claimId)],
+    ['assetKey', claimContext(target.claimId)]
+  ];
+  mismatches[0][1].fullFence.executionId = 'execution-other';
+  mismatches[1][1].fullFence.lane = 'gallery-revision';
+  mismatches[2][1].assetKey = 'asset-other';
+
+  for (const [field, context] of mismatches) {
+    const touched = { recheck: 0, inspect: 0, retire: 0, retain: 0, retry: 0 };
+    context.journal = {
+      async inspect() { touched.inspect += 1; },
+      async discardIntegrityBlock() { touched.retire += 1; }
+    };
+    const port = createPort({
+      contexts: [context],
+      quarantines: [target],
+      resolveRecoveryClaim: async () => context,
+      recheckClaim: async () => { touched.recheck += 1; return decision(); },
+      authorizeReplacement: async () => { touched.retry += 1; return null; },
+      retainDiscarded: async () => { touched.retain += 1; return true; }
+    });
+    const input = {
+      projectId: PROJECT_ID,
+      claimId: target.claimId,
+      quarantinedResult: target
+    };
+
+    await assert.rejects(
+      port.recheckQuarantinedResult(input),
+      /stale recovery claim/u,
+      `recheck must reject ${field} misbinding`
+    );
+    await assert.rejects(
+      port.discardQuarantinedResult({ ...input, confirmed: true, requeue: true }),
+      /stale recovery claim/u,
+      `discard must reject ${field} misbinding`
+    );
+    assert.deepEqual(touched, {
+      recheck: 0,
+      inspect: 0,
+      retire: 0,
+      retain: 0,
+      retry: 0
+    });
+  }
+});
+
 test('recheck upgrades a retained local quarantine when a new formal conflict is found', async () => {
   const target = quarantine('claim-recheck');
   const formal = quarantine('claim-recheck', 'FORMAL_OUTPUT_HASH_CONFLICT');
@@ -183,42 +278,68 @@ test('recheck upgrades a retained local quarantine when a new formal conflict is
   }).projectIntegrityBlocked, true);
 });
 
-test('restart after project escalation preserves the old public quarantine and durable gate', async () => {
+test('project escalation preserves old evidence, stops pending claims, and isolates its project', async () => {
   const oldLocal = quarantine('claim-escalated-restart');
   const formal = quarantine(
     'claim-escalated-restart',
     'FORMAL_OUTPUT_HASH_CONFLICT'
   );
-  const context = claimContext('claim-escalated-restart');
+  const contexts = new Map([
+    [PROJECT_ID, [
+      claimContext('claim-escalated-restart'),
+      claimContext('claim-after-project-block')
+    ]],
+    ['project-b', [{
+      ...claimContext('claim-project-b'),
+      fullFence: fullFence('claim-project-b', { projectId: 'project-b' })
+    }]]
+  ]);
+  let gate = false;
+  const kernelCalls = [];
   const port = createPort({
-    contexts: [context],
     quarantines: [oldLocal],
-    recoverClaim: async () => decision({
-      state: 'project_integrity_blocked',
-      recovered: 0,
-      message: 'durable formal conflict',
-      quarantinedResults: [formal],
-      projectIntegrityBlocked: true
-    }),
-    readProjectGate: async () => true
+    listRecoveryClaims: async ({ projectId }) => contexts.get(projectId) ?? [],
+    listQuarantinedResults: async ({ projectId }) => (
+      projectId === PROJECT_ID ? [oldLocal] : []
+    ),
+    recoverClaim: async (context) => {
+      kernelCalls.push(context.fullFence.claimId);
+      if (context.fullFence.claimId !== oldLocal.claimId) return decision();
+      gate = true;
+      return decision({
+        state: 'project_integrity_blocked',
+        recovered: 0,
+        message: 'durable formal conflict',
+        quarantinedResults: [formal],
+        projectIntegrityBlocked: true
+      });
+    },
+    readProjectGate: async ({ projectId }) => projectId === PROJECT_ID && gate
   });
 
   const result = await port.recoverProject({ projectId: PROJECT_ID });
   assert.equal(result.state, 'project_integrity_blocked');
   assert.equal(result.projectIntegrityBlocked, true);
-  assert.equal(result.detected, 1);
+  assert.equal(result.detected, 2);
   assert.deepEqual(result.quarantinedResults, [oldLocal]);
+  assert.deepEqual(kernelCalls, [oldLocal.claimId]);
+
+  const healthy = await port.recoverProject({ projectId: 'project-b' });
+  assert.equal(healthy.state, 'recovered');
+  assert.deepEqual(kernelCalls, [oldLocal.claimId, 'claim-project-b']);
 });
 
-test('verified recheck cannot clear another durable project conflict', async () => {
-  const target = quarantine('claim-clear', 'FORMAL_OUTPUT_HASH_CONFLICT');
+test('durable project gate retains local recheck while another formal conflict exists', async () => {
+  const target = quarantine('claim-clear');
+  const formal = quarantine('claim-other-formal', 'FORMAL_OUTPUT_HASH_CONFLICT');
   const context = claimContext('claim-clear');
+  let recheckCalls = 0;
   let clearCalls = 0;
   const port = createPort({
     contexts: [context],
-    quarantines: [target],
+    quarantines: [target, formal],
     resolveRecoveryClaim: async () => context,
-    recheckClaim: async () => decision(),
+    recheckClaim: async () => { recheckCalls += 1; return decision(); },
     readProjectGate: async () => true,
     clearAfterVerifiedRecheck: async () => {
       clearCalls += 1;
@@ -230,10 +351,204 @@ test('verified recheck cannot clear another durable project conflict', async () 
     claimId: target.claimId,
     quarantinedResult: target
   });
-  assert.equal(clearCalls, 1);
-  assert.equal(result.outcome, 'committed');
+  assert.equal(recheckCalls, 0);
+  assert.equal(clearCalls, 0);
+  assert.equal(result.outcome, 'retained');
+  assert.deepEqual(result.quarantinedResults, [target, formal]);
   assert.equal(result.projectIntegrityBlocked, true);
   assert.equal(result.terminalPhase, 'completed_with_blocked');
+});
+
+test('formal quarantines recheck sequentially without clearing a competing project block', async () => {
+  const first = quarantine('claim-formal-first', 'FORMAL_OUTPUT_HASH_CONFLICT');
+  const second = quarantine('claim-formal-second', 'ASSET_IDENTITY_CONFLICT');
+  const contexts = new Map([
+    [first.claimId, claimContext(first.claimId)],
+    [second.claimId, claimContext(second.claimId)]
+  ]);
+  let currentResults = [first, second];
+  let gate = true;
+  let recheckCalls = 0;
+  let clearCalls = 0;
+  const port = createPort({
+    listQuarantinedResults: async () => currentResults,
+    resolveRecoveryClaim: async ({ claimId }) => contexts.get(claimId),
+    recheckClaim: async () => { recheckCalls += 1; return decision(); },
+    readProjectGate: async () => gate,
+    clearAfterVerifiedRecheck: async () => {
+      clearCalls += 1;
+      gate = false;
+      return true;
+    }
+  });
+
+  const firstResult = await port.recheckQuarantinedResult({
+    projectId: PROJECT_ID,
+    claimId: first.claimId,
+    quarantinedResult: first
+  });
+  assert.equal(firstResult.outcome, 'committed');
+  assert.deepEqual(firstResult.quarantinedResults, [second]);
+  assert.equal(firstResult.projectIntegrityBlocked, true);
+  assert.equal(firstResult.terminalPhase, 'completed_with_blocked');
+  assert.equal(clearCalls, 0);
+
+  currentResults = firstResult.quarantinedResults;
+  const secondResult = await port.recheckQuarantinedResult({
+    projectId: PROJECT_ID,
+    claimId: second.claimId,
+    quarantinedResult: second
+  });
+  assert.equal(secondResult.outcome, 'committed');
+  assert.deepEqual(secondResult.quarantinedResults, []);
+  assert.equal(secondResult.projectIntegrityBlocked, false);
+  assert.equal(secondResult.terminalPhase, 'completed');
+  assert.equal(recheckCalls, 2);
+  assert.equal(clearCalls, 1);
+});
+
+test('recheck resumes recovery from an exact persisted integrity disposition', async () => {
+  const target = quarantine('claim-recheck-resume');
+  let claim = {
+    state: { stableState: 'image_recorded', overlay: 'integrity_blocked' },
+    integrityDispositions: []
+  };
+  let recheckCalls = 0;
+  let recoverCalls = 0;
+  const context = claimContext(target.claimId, {
+    async inspect() { return claim; }
+  });
+  const port = createPort({
+    contexts: [context],
+    quarantines: [target],
+    resolveRecoveryClaim: async () => context,
+    recheckClaim: async () => {
+      recheckCalls += 1;
+      if (recheckCalls > 1) throw new Error('integrity overlay already resolved');
+      claim = {
+        state: { stableState: 'image_recorded', overlay: 'retry_wait' },
+        integrityDispositions: [resolvedDispositionFor(target)]
+      };
+      return decision({
+        state: 'retry_wait',
+        recovered: 0,
+        nextRetryAt: '2026-08-29T00:00:09.000Z',
+        message: 'post-verdict persistence is temporarily unavailable',
+        quarantinedResults: [target]
+      });
+    },
+    recoverClaim: async () => {
+      recoverCalls += 1;
+      claim = {
+        ...claim,
+        state: { stableState: 'completed', overlay: null }
+      };
+      return decision();
+    }
+  });
+  const input = {
+    projectId: PROJECT_ID,
+    claimId: target.claimId,
+    quarantinedResult: target
+  };
+
+  const retained = await port.recheckQuarantinedResult(input);
+  assert.equal(retained.outcome, 'retained');
+  const recovered = await port.recheckQuarantinedResult(input);
+  assert.equal(recovered.outcome, 'committed');
+  assert.equal(recovered.projectIntegrityBlocked, false);
+  assert.equal(recheckCalls, 2);
+  assert.equal(recoverCalls, 1);
+});
+
+test('formal recheck replays a completed claim after authoritative gate clear fails', async () => {
+  const target = quarantine('claim-formal-clear-replay', 'FORMAL_OUTPUT_HASH_CONFLICT');
+  let gate = true;
+  let claim = {
+    state: { stableState: 'image_recorded', overlay: 'integrity_blocked' },
+    integrityDispositions: []
+  };
+  let recheckCalls = 0;
+  let replayCalls = 0;
+  let commitCalls = 0;
+  let clearCalls = 0;
+  const context = claimContext(target.claimId, {
+    async inspect() { return claim; }
+  });
+  const port = createPort({
+    contexts: [context],
+    quarantines: [target],
+    resolveRecoveryClaim: async () => context,
+    recheckClaim: async () => {
+      recheckCalls += 1;
+      if (recheckCalls > 1) throw new Error('completed claim is not integrity blocked');
+      commitCalls += 1;
+      claim = {
+        state: { stableState: 'completed', overlay: null },
+        integrityDispositions: [resolvedDispositionFor(target)]
+      };
+      return decision();
+    },
+    recoverClaim: async () => { replayCalls += 1; return decision(); },
+    readProjectGate: async () => gate,
+    clearAfterVerifiedRecheck: async () => {
+      clearCalls += 1;
+      if (clearCalls === 1) {
+        const error = new Error('project gate store is temporarily unavailable');
+        error.code = 'EIO';
+        throw error;
+      }
+      gate = false;
+      return true;
+    }
+  });
+  const input = {
+    projectId: PROJECT_ID,
+    claimId: target.claimId,
+    quarantinedResult: target
+  };
+
+  await assert.rejects(port.recheckQuarantinedResult(input), /temporarily unavailable/u);
+  const recovered = await port.recheckQuarantinedResult(input);
+  assert.equal(recovered.outcome, 'committed');
+  assert.equal(recovered.projectIntegrityBlocked, false);
+  assert.equal(recovered.terminalPhase, 'completed');
+  assert.equal(recheckCalls, 2);
+  assert.equal(commitCalls, 1, 'completed publication must not repeat');
+  assert.equal(replayCalls, 1);
+  assert.equal(clearCalls, 2);
+});
+
+test('discard binds the public quarantine to the current journal diagnostic', async () => {
+  const target = quarantine('claim-discard-binding');
+  const touched = { retry: 0, retire: 0, retain: 0 };
+  const context = claimContext(target.claimId, {
+    async inspect() {
+      return {
+        state: { stableState: 'image_recorded', overlay: 'integrity_blocked' },
+        integrityBlockId: 'c'.repeat(64),
+        integrityDispositions: [],
+        overlayDiagnostic: { ...diagnosticFor(target), message: 'different block' }
+      };
+    },
+    async discardIntegrityBlock() { touched.retire += 1; }
+  });
+  const port = createPort({
+    contexts: [context],
+    quarantines: [target],
+    resolveRecoveryClaim: async () => context,
+    authorizeReplacement: async () => { touched.retry += 1; return null; },
+    retainDiscarded: async () => { touched.retain += 1; return true; }
+  });
+
+  await assert.rejects(port.discardQuarantinedResult({
+    projectId: PROJECT_ID,
+    claimId: target.claimId,
+    quarantinedResult: target,
+    confirmed: true,
+    requeue: true
+  }), /does not match the current integrity block/u);
+  assert.deepEqual(touched, { retry: 0, retire: 0, retain: 0 });
 });
 
 test('discard retention failure replays without reauthorizing or retiring twice', async () => {
@@ -242,7 +557,8 @@ test('discard retention failure replays without reauthorizing or retiring twice'
   let claim = {
     state: { stableState: 'image_recorded', overlay: 'integrity_blocked' },
     integrityBlockId: 'd'.repeat(64),
-    integrityDispositions: []
+    integrityDispositions: [],
+    overlayDiagnostic: diagnosticFor(target)
   };
   let authorizationCalls = 0;
   let discardCalls = 0;
@@ -334,7 +650,8 @@ test('durable project gate protects a formerly local diagnostic from timed clean
       return {
         ...retiredClaim,
         state: { ...retiredClaim.state, overlay: 'integrity_blocked' },
-        integrityBlockId: 'f'.repeat(64)
+        integrityBlockId: 'f'.repeat(64),
+        overlayDiagnostic: diagnosticFor(target)
       };
     },
     async discardIntegrityBlock(_fence, input) {
@@ -391,7 +708,8 @@ test('discarding formal evidence does not clear the durable project gate after r
   let claim = {
     state: { stableState: 'image_recorded', overlay: 'integrity_blocked' },
     integrityBlockId: 'e'.repeat(64),
-    integrityDispositions: []
+    integrityDispositions: [],
+    overlayDiagnostic: diagnosticFor(target)
   };
   const journal = {
     async inspect() { return claim; },
