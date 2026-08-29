@@ -135,7 +135,9 @@ const fixture = async ({
   stopNewClaimsHandler = null,
   resumeGenerationHandler = null,
   resolveGenerationControlHandler = null,
-  activateSealedRebuildPresetHandler = null
+  activateSealedRebuildPresetHandler = null,
+  getHandoffStatusHandler = null,
+  readPresetHandler = null
 } = {}) => {
   const root = await mkdtemp(join(tmpdir(), 'ka-builtin-supervisor-'));
   const preset = { confirmedAt: '2026-08-20T08:00:00.000Z' };
@@ -213,7 +215,12 @@ const fixture = async ({
     }
   };
   const imagegenHandoffService = {
-    async getStatus() { return structuredClone(currentHandoff); },
+    async getStatus() {
+      const observed = structuredClone(currentHandoff);
+      return getHandoffStatusHandler
+        ? structuredClone(await getHandoffStatusHandler(observed))
+        : observed;
+    },
     async pauseCurrent() {
       pauses += 1;
       currentHandoff = handoff('blocked', 'USER_PAUSED', {
@@ -374,7 +381,11 @@ const fixture = async ({
     resolveProjectRoot: async () => ({ rootPath: root }),
     scanProjects: async () => [{ metadata: { projectId: 'project-a' }, rootPath: root }],
     builtinBatchService: {
-      async readPreset() { return { ...preset }; },
+      async readPreset() {
+        return readPresetHandler
+          ? { ...await readPresetHandler({ ...preset }) }
+          : { ...preset };
+      },
       async readPendingPreset() { return { ...preset }; },
       async sealPendingRebuildPreset({ pendingRunId, expectedConfirmedAt }) {
         sealedRebuilds += 1;
@@ -529,6 +540,7 @@ test('version 1 persisted runs upgrade to version 4 recovery, cancellation and s
   delete legacy.projectIntegrityBlocked;
   delete legacy.pendingRebuildConfig;
   delete legacy.pendingRebuildPreparation;
+  delete legacy.controlRevision;
   const upgraded = validateBuiltinGenerationRun(legacy);
   assert.equal(upgraded.version, 4);
   assert.deepEqual(upgraded.persistenceRecovery, {
@@ -542,6 +554,7 @@ test('version 1 persisted runs upgrade to version 4 recovery, cancellation and s
   assert.equal(upgraded.blockedCount, 0);
   assert.equal(upgraded.projectIntegrityBlocked, false);
   assert.equal(upgraded.pendingRebuildConfig, null);
+  assert.equal(upgraded.controlRevision, 0);
 });
 
 test('version 3 auto rebuild without immutable snapshots migrates fail closed', () => {
@@ -564,12 +577,14 @@ test('version 3 auto rebuild without immutable snapshots migrates fail closed', 
   delete legacy.projectIntegrityBlocked;
   delete legacy.pendingRebuildConfig;
   delete legacy.pendingRebuildPreparation;
+  delete legacy.controlRevision;
   const upgraded = validateBuiltinGenerationRun(legacy);
   assert.equal(upgraded.version, 4);
   assert.equal(upgraded.desiredState, 'cancelled');
   assert.equal(upgraded.postCancelIntent, 'none');
   assert.equal(upgraded.pendingRebuildConfig, null);
   assert.match(upgraded.cancellation.message, /已安全取消自动重建/u);
+  assert.equal(upgraded.controlRevision, 0);
 });
 
 test('existing version 4 runs default the new rebuild preparation field to null', () => {
@@ -621,6 +636,58 @@ test('one start intent classifies, dispatches and reaches a non-reusable termina
   }));
   assert.equal((await f.supervisor.getStatus({ projectId: 'project-a' })).phase, 'completed');
   assert.deepEqual(await f.supervisor.listPendingActions(), []);
+});
+
+test('two supervisors cannot create different next runs from one terminal snapshot', async (t) => {
+  let blockPreset = false;
+  let presetReaders = 0;
+  let releasePresetReaders;
+  let markPresetReadersEntered;
+  const presetReadersEntered = new Promise((resolve) => { markPresetReadersEntered = resolve; });
+  const presetBarrier = new Promise((resolve) => { releasePresetReaders = resolve; });
+  const f = await fixture({
+    reuseClassificationResult: { reused: true },
+    readPresetHandler: async (value) => {
+      if (!blockPreset) return value;
+      presetReaders += 1;
+      if (presetReaders === 2) markPresetReadersEntered();
+      await presetBarrier;
+      return value;
+    }
+  });
+  t.after(() => rm(f.root, { recursive: true, force: true }));
+  const terminal = await f.supervisor.start({
+    projectId: 'project-a',
+    mode: 'reuse-or-build',
+    expectedPresetConfirmedAt: f.preset.confirmedAt
+  });
+  await f.setPersistedRun({ phase: 'completed' });
+  const terminalRun = await f.readPersistedRun();
+
+  blockPreset = true;
+  const peer = f.createSupervisor();
+  const first = f.supervisor.start({
+    projectId: 'project-a',
+    mode: 'reuse-or-build',
+    expectedPresetConfirmedAt: f.preset.confirmedAt
+  });
+  const second = peer.start({
+    projectId: 'project-a',
+    mode: 'reuse-or-build',
+    expectedPresetConfirmedAt: f.preset.confirmedAt
+  });
+  await presetReadersEntered;
+  releasePresetReaders();
+  const results = await Promise.allSettled([first, second]);
+  const fulfilled = results.filter((entry) => entry.status === 'fulfilled');
+  const rejected = results.filter((entry) => entry.status === 'rejected');
+  assert.equal(fulfilled.length, 1);
+  assert.equal(rejected.length, 1);
+  assert.equal(rejected[0].reason?.code, 'RUN_ALREADY_ACTIVE');
+  const persisted = await f.readPersistedRun();
+  assert.equal(persisted.runId, fulfilled[0].value.runId);
+  assert.notEqual(terminal.runId, persisted.runId);
+  assert.equal(persisted.controlRevision, terminalRun.controlRevision + 1);
 });
 
 test('managed dispatch resolves project lease rollback outcomes after registration failure', async (t) => {
@@ -1612,9 +1679,12 @@ test('two supervisor instances cannot both register an active rebuild', async (t
 test('a second supervisor cancellation cannot be overwritten by a stale control summary', async (t) => {
   let releaseControl;
   let markControlEntered;
+  let controlCalls = 0;
   const controlEntered = new Promise((resolve) => { markControlEntered = resolve; });
   const f = await fixture({
     controlStepHandler: async () => {
+      controlCalls += 1;
+      if (controlCalls > 1) return recoverySummary('recovered');
       markControlEntered();
       return new Promise((resolve) => { releaseControl = resolve; });
     }
@@ -1643,6 +1713,426 @@ test('a second supervisor cancellation cannot be overwritten by a stale control 
   assert.equal(persisted.pendingRebuildConfig, null);
   assert.equal(persisted.pendingRebuildPreparation, null);
   assert.equal(f.stats().activatedRebuilds, 0);
+  assert.equal(controlCalls, 2);
+});
+
+test('a stale cancelled control failure cannot reopen a completed cancellation', async (t) => {
+  let stage = 'initial';
+  let concurrentCalls = 0;
+  let releaseStale;
+  let markStaleEntered;
+  const staleEntered = new Promise((resolve) => { markStaleEntered = resolve; });
+  const f = await fixture({
+    initialHandoff: handoff('ready', 'READY'),
+    reuseClassificationResult: { reused: true },
+    controlStepHandler: async ({ input }) => {
+      if (input.mode !== 'cancel') return recoverySummary('recovered');
+      if (stage === 'initial') {
+        return recoverySummary('retry_wait', {
+          detected: 1,
+          nextRetryAt: '2026-08-20T08:00:30.000Z'
+        });
+      }
+      concurrentCalls += 1;
+      if (concurrentCalls === 1) {
+        markStaleEntered();
+        return new Promise((_, reject) => {
+          releaseStale = () => {
+            const error = new Error('generation cancellation was superseded by reopen');
+            error.code = 'GENERATION_CONTROL_FENCE_STALE';
+            reject(error);
+          };
+        });
+      }
+      return recoverySummary('recovered');
+    }
+  });
+  t.after(() => rm(f.root, { recursive: true, force: true }));
+  await f.supervisor.start({
+    projectId: 'project-a',
+    mode: 'reuse-or-build',
+    expectedPresetConfirmedAt: f.preset.confirmedAt
+  });
+  const cancelling = await f.supervisor.cancel({ projectId: 'project-a' });
+  assert.equal(cancelling.cancellation.state, 'draining');
+
+  stage = 'concurrent';
+  const stale = f.supervisor.getStatus({ projectId: 'project-a' });
+  await staleEntered;
+  const peer = f.createSupervisor();
+  const completed = await peer.getStatus({ projectId: 'project-a' });
+  assert.equal(completed.phase, 'cancelled');
+  assert.equal(completed.cancellation.state, 'completed');
+
+  releaseStale();
+  await stale;
+  const persisted = await f.readPersistedRun();
+  assert.equal(persisted.phase, 'cancelled');
+  assert.equal(persisted.cancellation.state, 'completed');
+  assert.notEqual(persisted.sessionTermination.state, 'blocked');
+});
+
+test('a terminal paused-intent run does not replay its superseded pause fence', async (t) => {
+  let pauseControls = 0;
+  const f = await fixture({
+    controlStepHandler: async ({ input }) => {
+      if (input.mode !== 'pause') return recoverySummary('recovered');
+      pauseControls += 1;
+      const error = new Error('generation pause was superseded by a verified reopen');
+      error.code = 'GENERATION_CONTROL_FENCE_STALE';
+      throw error;
+    }
+  });
+  t.after(() => rm(f.root, { recursive: true, force: true }));
+  await f.supervisor.start({
+    projectId: 'project-a',
+    mode: 'reuse-or-build',
+    expectedPresetConfirmedAt: f.preset.confirmedAt
+  });
+  await f.setPersistedRun({ desiredState: 'paused', phase: 'completed' });
+
+  const status = await f.supervisor.getStatus({ projectId: 'project-a' });
+  const persisted = await f.readPersistedRun();
+
+  assert.equal(status.phase, 'completed');
+  assert.equal(persisted.phase, 'completed');
+  assert.equal(pauseControls, 0);
+});
+
+test('a stale pause fence does not mark the authoritative paused run blocked', async (t) => {
+  let pauseControls = 0;
+  const f = await fixture({
+    controlStepHandler: async ({ input }) => {
+      if (input.mode !== 'pause') return recoverySummary('recovered');
+      pauseControls += 1;
+      const error = new Error('generation pause was superseded by a newer control head');
+      error.code = 'GENERATION_CONTROL_FENCE_STALE';
+      throw error;
+    }
+  });
+  t.after(() => rm(f.root, { recursive: true, force: true }));
+  await f.supervisor.start({
+    projectId: 'project-a',
+    mode: 'reuse-or-build',
+    expectedPresetConfirmedAt: f.preset.confirmedAt
+  });
+  await f.setPersistedRun({ desiredState: 'paused', phase: 'paused' });
+
+  const status = await f.supervisor.getStatus({ projectId: 'project-a' });
+  const persisted = await f.readPersistedRun();
+
+  assert.equal(status.phase, 'paused');
+  assert.equal(persisted.phase, 'paused');
+  assert.equal(persisted.persistenceRecovery.state, 'idle');
+  assert.equal(pauseControls, 1);
+});
+
+test('a stale peer reconcile cannot overwrite durable cancellation intent or its fixed deadline', async (t) => {
+  let blockNextStatus = false;
+  let releaseStatus;
+  let markStatusEntered;
+  const statusEntered = new Promise((resolve) => { markStatusEntered = resolve; });
+  const f = await fixture({
+    initialHandoff: handoff('ready', 'READY'),
+    reuseClassificationResult: { reused: true },
+    getHandoffStatusHandler: async (observed) => {
+      if (!blockNextStatus) return observed;
+      blockNextStatus = false;
+      markStatusEntered();
+      await new Promise((resolve) => { releaseStatus = resolve; });
+      return observed;
+    }
+  });
+  t.after(() => rm(f.root, { recursive: true, force: true }));
+  const running = await f.supervisor.start({
+    projectId: 'project-a',
+    mode: 'reuse-or-build',
+    expectedPresetConfirmedAt: f.preset.confirmedAt
+  });
+  assert.equal(running.desiredState, 'running');
+  assert.equal(running.phase, 'queue-ready');
+
+  blockNextStatus = true;
+  const staleReconcile = f.supervisor.getStatus({ projectId: 'project-a' });
+  await statusEntered;
+
+  const peer = f.createSupervisor();
+  const cancelled = await peer.cancel({ projectId: 'project-a' });
+  assert.equal(cancelled.desiredState, 'cancelled');
+  assert.equal(cancelled.postCancelIntent, 'none');
+  assert.equal(cancelled.cancellation.startedAt, '2026-08-20T08:00:00.000Z');
+  assert.equal(cancelled.cancellation.deadlineAt, '2026-08-20T08:01:00.000Z');
+
+  releaseStatus();
+  await staleReconcile;
+
+  const persisted = await f.readPersistedRun();
+  assert.equal(persisted.runId, cancelled.runId);
+  assert.equal(persisted.desiredState, 'cancelled');
+  assert.equal(persisted.postCancelIntent, 'none');
+  assert.equal(persisted.cancellation.startedAt, cancelled.cancellation.startedAt);
+  assert.equal(persisted.cancellation.deadlineAt, cancelled.cancellation.deadlineAt);
+});
+
+test('a stale paused handoff snapshot cannot reopen generation admission after peer cancellation', async (t) => {
+  let blockNextStatus = false;
+  let releaseStatus;
+  let markStatusEntered;
+  const statusEntered = new Promise((resolve) => { markStatusEntered = resolve; });
+  const f = await fixture({
+    initialHandoff: handoff('ready', 'READY'),
+    reuseClassificationResult: { reused: true },
+    getHandoffStatusHandler: async (observed) => {
+      if (!blockNextStatus) return observed;
+      blockNextStatus = false;
+      markStatusEntered();
+      await new Promise((resolve) => { releaseStatus = resolve; });
+      return observed;
+    }
+  });
+  t.after(() => rm(f.root, { recursive: true, force: true }));
+  await f.supervisor.start({
+    projectId: 'project-a',
+    mode: 'reuse-or-build',
+    expectedPresetConfirmedAt: f.preset.confirmedAt
+  });
+  f.setHandoff(handoff('blocked', 'USER_PAUSED', {
+    counts: counts({ pending: 1, active: 0 })
+  }));
+
+  blockNextStatus = true;
+  const staleReconcile = f.supervisor.getStatus({ projectId: 'project-a' });
+  await statusEntered;
+
+  const peer = f.createSupervisor();
+  const cancelled = await peer.cancel({ projectId: 'project-a' });
+  assert.equal(cancelled.desiredState, 'cancelled');
+  const resumesAfterCancel = f.stats().resumes;
+
+  releaseStatus();
+  await staleReconcile;
+
+  assert.equal(f.stats().resumes, resumesAfterCancel);
+  assert.equal((await f.readPersistedRun()).desiredState, 'cancelled');
+});
+
+test('a stale paused reconcile cannot close generation admission after peer continue', async (t) => {
+  let blockNextStatus = false;
+  let releaseStatus;
+  let markStatusEntered;
+  const statusEntered = new Promise((resolve) => { markStatusEntered = resolve; });
+  const f = await fixture({
+    initialHandoff: handoff('ready', 'READY'),
+    reuseClassificationResult: { reused: true },
+    productionCoordinatorEnabled: true,
+    getHandoffStatusHandler: async (observed) => {
+      if (!blockNextStatus) return observed;
+      blockNextStatus = false;
+      markStatusEntered();
+      await new Promise((resolve) => { releaseStatus = resolve; });
+      return observed;
+    }
+  });
+  t.after(() => rm(f.root, { recursive: true, force: true }));
+  await f.supervisor.start({
+    projectId: 'project-a',
+    mode: 'reuse-or-build',
+    expectedPresetConfirmedAt: f.preset.confirmedAt
+  });
+  await f.setPersistedRun({ desiredState: 'paused', phase: 'paused' });
+  f.setHandoff(handoff('blocked', 'USER_PAUSED', {
+    counts: counts({ pending: 1, active: 0 })
+  }));
+
+  blockNextStatus = true;
+  const stalePause = f.supervisor.getStatus({ projectId: 'project-a' });
+  await statusEntered;
+
+  const peer = f.createSupervisor();
+  const continued = await peer.continueRun({ projectId: 'project-a' });
+  assert.equal(continued.desiredState, 'running');
+  assert.equal(continued.phase, 'queue-ready');
+
+  releaseStatus();
+  await stalePause;
+
+  assert.deepEqual(f.controlInputs, []);
+  assert.equal(f.stats().resumes, 1);
+  assert.equal((await f.readPersistedRun()).desiredState, 'running');
+});
+
+test('a blocked resume cannot delay persistence or restart the peer cancellation clock', async (t) => {
+  let releaseResume;
+  let markResumeEntered;
+  let cancelControlStarted = false;
+  const resumeEntered = new Promise((resolve) => { markResumeEntered = resolve; });
+  const f = await fixture({
+    initialHandoff: handoff('ready', 'READY'),
+    reuseClassificationResult: { reused: true },
+    controlStepHandler: async ({ input }) => {
+      if (input.mode === 'cancel') cancelControlStarted = true;
+      return recoverySummary('recovered');
+    },
+    resumeGenerationHandler: async () => {
+      markResumeEntered();
+      return new Promise((resolve) => { releaseResume = resolve; });
+    }
+  });
+  t.after(() => rm(f.root, { recursive: true, force: true }));
+  await f.supervisor.start({
+    projectId: 'project-a',
+    mode: 'reuse-or-build',
+    expectedPresetConfirmedAt: f.preset.confirmedAt
+  });
+  await f.setPersistedRun({ desiredState: 'paused', phase: 'paused' });
+
+  const continuing = f.supervisor.continueRun({ projectId: 'project-a' });
+  await resumeEntered;
+  const peer = f.createSupervisor();
+  const requestedAt = '2026-08-20T08:00:00.000Z';
+  const cancelling = peer.cancel({ projectId: 'project-a' });
+  f.advance(10_000);
+
+  let persistedBeforeResume;
+  try {
+    await eventually(async () => {
+      if (cancelControlStarted) return true;
+      await new Promise((resolve) => setTimeout(resolve, 1));
+      return null;
+    }, { attempts: 100 });
+    persistedBeforeResume = await f.readPersistedRun();
+  } finally {
+    releaseResume();
+    await Promise.allSettled([continuing, cancelling]);
+  }
+
+  assert.equal(persistedBeforeResume.cancellation.startedAt, requestedAt);
+  assert.equal(persistedBeforeResume.cancellation.deadlineAt, '2026-08-20T08:01:00.000Z');
+  const final = await f.readPersistedRun();
+  assert.equal(final.desiredState, 'cancelled');
+  assert.equal(final.cancellation.startedAt, requestedAt);
+  assert.equal(final.cancellation.deadlineAt, '2026-08-20T08:01:00.000Z');
+});
+
+test('a stale peer reconcile cannot discard a registered rebuild intent or frozen deadline', async (t) => {
+  let blockNextStatus = false;
+  let releaseStatus;
+  let markStatusEntered;
+  let releaseFreeze;
+  let markFreezeEntered;
+  const statusEntered = new Promise((resolve) => { markStatusEntered = resolve; });
+  const freezeEntered = new Promise((resolve) => { markFreezeEntered = resolve; });
+  const f = await fixture({
+    initialHandoff: handoff('ready', 'READY'),
+    reuseClassificationResult: { reused: true },
+    controlStepResult: recoverySummary('retry_wait', {
+      detected: 1,
+      nextRetryAt: '2026-08-20T08:00:30.000Z'
+    }),
+    getHandoffStatusHandler: async (observed) => {
+      if (!blockNextStatus) return observed;
+      blockNextStatus = false;
+      markStatusEntered();
+      await new Promise((resolve) => { releaseStatus = resolve; });
+      return observed;
+    },
+    freezeSealedRebuildCandidatesHandler: async () => {
+      markFreezeEntered();
+      return new Promise((resolve) => {
+        releaseFreeze = () => resolve({
+          candidateFingerprint: '5'.repeat(64),
+          candidateCount: 2
+        });
+      });
+    }
+  });
+  t.after(() => rm(f.root, { recursive: true, force: true }));
+  const original = await f.supervisor.start({
+    projectId: 'project-a',
+    mode: 'reuse-or-build',
+    expectedPresetConfirmedAt: f.preset.confirmedAt
+  });
+
+  blockNextStatus = true;
+  const staleReconcile = f.supervisor.getStatus({ projectId: 'project-a' });
+  await statusEntered;
+
+  const peer = f.createSupervisor();
+  const rebuilding = await peer.start({
+    projectId: 'project-a',
+    mode: 'reclassify-selected',
+    expectedPresetConfirmedAt: f.preset.confirmedAt
+  });
+  assert.equal(rebuilding.runId, original.runId);
+  assert.equal(rebuilding.desiredState, 'cancelled');
+  assert.equal(rebuilding.postCancelIntent, 'rebuild');
+  await freezeEntered;
+  const registered = await f.readPersistedRun();
+
+  releaseStatus();
+  await staleReconcile;
+
+  const persisted = await f.readPersistedRun();
+  assert.equal(persisted.runId, original.runId);
+  assert.equal(persisted.desiredState, 'cancelled');
+  assert.equal(persisted.postCancelIntent, 'rebuild');
+  assert.equal(persisted.cancellation.startedAt, registered.cancellation.startedAt);
+  assert.equal(persisted.cancellation.deadlineAt, registered.cancellation.deadlineAt);
+  assert.equal(
+    persisted.pendingRebuildConfig?.pendingRunId
+      ?? persisted.pendingRebuildPreparation?.pendingRunId,
+    registered.pendingRebuildPreparation.pendingRunId
+  );
+
+  releaseFreeze();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+});
+
+test('a completed persistence recovery cannot overwrite a peer cancellation', async (t) => {
+  let releaseRecovery;
+  let markRecoveryEntered;
+  const recoveryEntered = new Promise((resolve) => { markRecoveryEntered = resolve; });
+  const f = await fixture({
+    initialHandoff: handoff('blocked', 'ACTIVE_STATE_UNOWNED', {
+      activeBackend: 'builtin',
+      counts: counts({ pending: 1, active: 1 })
+    }),
+    controlStepResult: recoverySummary('recovered', { detected: 1, recovered: 1 }),
+    recoverCurrentHandler: async () => {
+      markRecoveryEntered();
+      return new Promise((resolve) => {
+        releaseRecovery = () => resolve({
+          projectId: 'project-a',
+          cancelled: false,
+          detectedDuringRecovery: 1,
+          completedDuringRecovery: 1,
+          retryQueuedDuringRecovery: 0
+        });
+      });
+    }
+  });
+  t.after(() => rm(f.root, { recursive: true, force: true }));
+  const recovering = await f.supervisor.start({
+    projectId: 'project-a',
+    mode: 'reuse-or-build',
+    expectedPresetConfirmedAt: f.preset.confirmedAt
+  });
+  assert.equal(recovering.phase, 'recovering-output');
+  await recoveryEntered;
+
+  const peer = f.createSupervisor();
+  const cancelled = await peer.cancel({ projectId: 'project-a' });
+  assert.equal(cancelled.desiredState, 'cancelled');
+  const deadlineAt = cancelled.cancellation.deadlineAt;
+
+  releaseRecovery();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+
+  const restarted = f.createSupervisor();
+  const restored = await restarted.getStatus({ projectId: 'project-a' });
+  assert.equal(restored.desiredState, 'cancelled');
+  assert.equal(restored.cancellation.startedAt, cancelled.cancellation.startedAt);
+  assert.equal(restored.cancellation.deadlineAt, deadlineAt);
 });
 
 test('activation decision is an immutable commit point across supervisor instances', async (t) => {
@@ -1915,7 +2405,7 @@ test('continue is forbidden while pausing and becomes available only after activ
   assert.equal(f.stats().resumes, 1);
 });
 
-test('a peer cancel waits for paused continue and remains the final durable intent', async (t) => {
+test('a peer cancel persists during paused continue and remains the final durable intent', async (t) => {
   let releaseResume;
   let markResumeEntered;
   const resumeEntered = new Promise((resolve) => { markResumeEntered = resolve; });
@@ -1940,8 +2430,12 @@ test('a peer cancel waits for paused continue and remains the final durable inte
   const cancelling = peer.cancel({ projectId: 'project-a' }).finally(() => {
     cancelSettled = true;
   });
-  await new Promise((resolve) => setTimeout(resolve, 20));
-  assert.equal(cancelSettled, false);
+  await eventually(async () => {
+    if (cancelSettled) return true;
+    await new Promise((resolve) => setTimeout(resolve, 1));
+    return null;
+  });
+  assert.equal((await f.readPersistedRun()).desiredState, 'cancelled');
   releaseResume();
   await continuing;
   await cancelling;

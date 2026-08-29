@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { lstat, readFile, rename, rm, unlink } from 'node:fs/promises';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 
 import { resolveProjectStorageOwnerRoot } from '../project-storage/layout.mjs';
 import { writeJsonFileAtomic } from '../storage/atomic-json-file.mjs';
@@ -133,5 +134,60 @@ export const createBuiltinGenerationSupervisorStore = ({ resolveProjectRoot, fai
     }
   };
 
-  return Object.freeze({ readRun, writeRun, withRunFileLock });
+  const sameObservedRun = (current, observedRun) => Boolean(
+    current
+    && observedRun
+    && current.runId === observedRun.runId
+    && isDeepStrictEqual(current, observedRun)
+  );
+
+  const withObservedRun = async (projectId, observedRun, operation) => {
+    if (!observedRun || typeof operation !== 'function') {
+      throw new TypeError('observed run and operation are required');
+    }
+    let operationPromise = null;
+    const observed = await withRunFileLock(projectId, async () => {
+      const current = await readRun(projectId);
+      if (!sameObservedRun(current, observedRun)) {
+        return Object.freeze({ matched: false, run: current });
+      }
+      // Invoke while the observed snapshot is still protected, but never keep
+      // the run-state lock across an unbounded control or recovery await. A
+      // newer user intent can therefore be persisted immediately and will win
+      // the following observed-run commit/reconcile.
+      operationPromise = Promise.resolve(operation(current)).then(
+        (value) => Object.freeze({ ok: true, value }),
+        (error) => Object.freeze({ ok: false, error })
+      );
+      return Object.freeze({ matched: true, run: current });
+    });
+    if (!observed.matched) {
+      return Object.freeze({ ...observed, value: null });
+    }
+    const outcome = await operationPromise;
+    if (!outcome.ok) throw outcome.error;
+    return Object.freeze({ ...observed, value: outcome.value });
+  };
+
+  const commitObservedRun = async (projectId, observedRun, mutate) => {
+    if (!observedRun || typeof mutate !== 'function') {
+      throw new TypeError('observed run and synchronous mutator are required');
+    }
+    return withRunFileLock(projectId, async () => {
+      const current = await readRun(projectId);
+      if (!sameObservedRun(current, observedRun)) {
+        return Object.freeze({ committed: false, run: current });
+      }
+      const next = mutate(current);
+      if (next && typeof next.then === 'function') {
+        throw new TypeError('run mutator must not perform asynchronous work while locked');
+      }
+      await writeRun(projectId, next);
+      return Object.freeze({ committed: true, run: next });
+    });
+  };
+
+  return Object.freeze({
+    readRun, writeRun, withRunFileLock, withObservedRun, commitObservedRun
+  });
 };

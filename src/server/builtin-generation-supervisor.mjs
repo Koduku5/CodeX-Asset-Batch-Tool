@@ -14,6 +14,7 @@ import {
   createBuiltinGenerationRun,
   makeDispatchAttemptId,
   makeRunId,
+  nextBuiltinGenerationControlRevision,
   updateBuiltinGenerationRun
 } from './builtin-generation/supervisor-state.mjs';
 import {
@@ -120,12 +121,14 @@ export function createBuiltinGenerationSupervisor({
       })
     : imagegenHandoffService;
   const withProjectSerial = createProjectSerialExecutor();
-  const { readRun, writeRun, withRunFileLock } = createBuiltinGenerationSupervisorStore({
+  const {
+    readRun, writeRun, withRunFileLock, withObservedRun, commitObservedRun
+  } = createBuiltinGenerationSupervisorStore({
     resolveProjectRoot,
     fail
   });
   const persistenceRecovery = createPersistenceRecoveryController({
-    readRun, writeRun, withProjectSerial,
+    readRun, commitObservedRun, withProjectSerial,
     recoveryPort,
     imagegenHandoffService: controlledImagegenHandoffService,
     now
@@ -150,7 +153,7 @@ export function createBuiltinGenerationSupervisor({
     scheduleRetry, schedulePersistenceRecovery, publicStatus,
     reconcileLocked, reconcile: reconcileCore, recoverFromError
   } = createBuiltinGenerationReconciliationController({
-    readRun, writeRun, withProjectSerial, withRunFileLock,
+    readRun, writeRun, withProjectSerial, withRunFileLock, withObservedRun, commitObservedRun,
     persistenceRecovery, builtinBatchService,
     projectIntegrityGate,
     imagegenHandoffService: controlledImagegenHandoffService,
@@ -313,6 +316,7 @@ export function createBuiltinGenerationSupervisor({
         const deadlineAt = currentRun.cancellation.deadlineAt
           ?? new Date(Date.parse(requestedAt) + 60_000).toISOString();
         const next = updateBuiltinGenerationRun(currentRun, {
+          controlRevision: nextBuiltinGenerationControlRevision(currentRun),
           desiredState: 'cancelled',
           phase: 'cancelling_rebuild',
           postCancelIntent: 'rebuild',
@@ -404,14 +408,27 @@ export function createBuiltinGenerationSupervisor({
     if (!preset || preset.confirmedAt !== expectedPresetConfirmedAt) {
       fail('PRESET_REVISION_MISMATCH', '批次配置已变化，未启动旧配置任务');
     }
-    const timestamp = now().toISOString();
-    let run = createBuiltinGenerationRun({
-      runId: makeRunId(createUuid()),
-      mode,
-      presetConfirmedAt: expectedPresetConfirmedAt,
-      now: timestamp
+    const run = await withRunFileLock(projectId, async () => {
+      const latest = await readRun(projectId);
+      if (latest?.projectIntegrityBlocked) {
+        fail('PROJECT_INTEGRITY_BLOCKED', '项目正式状态冲突尚未解决，禁止开始或重建批次');
+      }
+      if (latest && !TERMINAL_PHASES.has(latest.phase)) {
+        fail('RUN_ALREADY_ACTIVE', '当前批次状态已变化；请刷新后重试');
+      }
+      const timestamp = now().toISOString();
+      const created = createBuiltinGenerationRun({
+        runId: makeRunId(createUuid()),
+        mode,
+        presetConfirmedAt: expectedPresetConfirmedAt,
+        now: timestamp,
+        controlRevision: latest
+          ? nextBuiltinGenerationControlRevision(latest)
+          : 0
+      });
+      await writeRun(projectId, created);
+      return created;
     });
-    await writeRun(projectId, run);
     try {
       return { status: await reconcileLocked(projectId, run) };
     } catch (error) {
@@ -427,7 +444,8 @@ export function createBuiltinGenerationSupervisor({
 
   const { continueRun, abandonRecovery, pause, cancel, cancelPendingRebuild } =
     createBuiltinGenerationSupervisorCommands({
-      withProjectSerial, withRunFileLock, readRun, writeRun, builtinBatchService,
+      withProjectSerial, withRunFileLock, withObservedRun,
+      readRun, writeRun, builtinBatchService,
       imagegenHandoffService: controlledImagegenHandoffService,
       reconcileLocked, publicStatus, schedulePersistenceRecovery, now, createUuid, fail
     });

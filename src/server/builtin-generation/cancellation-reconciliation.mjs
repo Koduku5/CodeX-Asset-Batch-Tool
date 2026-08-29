@@ -4,7 +4,11 @@ import {
   runBoundGenerationControl
 } from './generation-control-port.mjs';
 import { safeSupervisorMessage } from './supervisor-policy.mjs';
-import { createBuiltinGenerationRun, updateBuiltinGenerationRun } from './supervisor-state.mjs';
+import {
+  createBuiltinGenerationRun,
+  nextBuiltinGenerationControlRevision,
+  updateBuiltinGenerationRun
+} from './supervisor-state.mjs';
 
 const controlFailureMessage = (error) => safeSupervisorMessage(
   error,
@@ -29,6 +33,8 @@ export async function reconcileBuiltinGenerationCancellation({
   readRun,
   writeRun,
   withRunFileLock,
+  withObservedRun,
+  commitObservedRun,
   reconcileLocked
 }) {
   let run = initialRun;
@@ -126,7 +132,8 @@ export async function reconcileBuiltinGenerationCancellation({
         runId: pendingConfig.pendingRunId,
         mode: 'reclassify-selected',
         presetConfirmedAt: activated.confirmedAt,
-        now: now().toISOString()
+        now: now().toISOString(),
+        controlRevision: nextBuiltinGenerationControlRevision(latest)
       });
       await writeRun(projectId, nextRun);
       return { committed: true, run: nextRun };
@@ -167,20 +174,26 @@ export async function reconcileBuiltinGenerationCancellation({
       projectId,
       run
     });
-    summary = await runBoundGenerationControl({
-      control,
-      mode: 'cancel',
-      startedAt: run.cancellation.startedAt,
-      deadlineAt: run.cancellation.deadlineAt,
-      observedAt
-    });
+    const controlled = await withObservedRun(projectId, run, () => (
+      runBoundGenerationControl({
+        control,
+        mode: 'cancel',
+        startedAt: run.cancellation.startedAt,
+        deadlineAt: run.cancellation.deadlineAt,
+        observedAt
+      })
+    ));
+    if (!controlled.matched) return reconcileLocked(projectId, controlled.run);
+    summary = controlled.value;
   } catch (error) {
+    if (error?.code === 'GENERATION_CONTROL_FENCE_STALE') {
+      run = await readRun(projectId);
+      await refreshHandoff();
+      return publicStatus(projectId, run, handoff, preset);
+    }
     const message = controlFailureMessage(error);
-    run = await withRunFileLock(projectId, async () => {
-      const current = await readRun(projectId);
-      if (!current || current.runId !== run.runId
-        || current.desiredState !== 'cancelled') return current;
-      const next = updateBuiltinGenerationRun(current, {
+    const failed = await commitObservedRun(projectId, run, (current) => (
+      updateBuiltinGenerationRun(current, {
         phase: 'attention-required',
         nextRetryAt: null,
         lastError: message,
@@ -196,18 +209,15 @@ export async function reconcileBuiltinGenerationCancellation({
           executionId: control?.scope.executionId ?? current.sessionTermination.executionId,
           message
         }
-      }, observedAt);
-      await writeRun(projectId, next);
-      return next;
-    });
+      }, observedAt)
+    ));
+    if (!failed.committed) return reconcileLocked(projectId, failed.run);
+    run = failed.run;
     await refreshHandoff();
     return publicStatus(projectId, run, handoff, preset);
   }
 
-  run = await withRunFileLock(projectId, async () => {
-    const latest = await readRun(projectId);
-    if (!latest || latest.runId !== run.runId
-      || latest.desiredState !== 'cancelled') return latest;
+  const completed = await commitObservedRun(projectId, run, (latest) => {
     let next = applyGenerationCancellationSummary({
       run: latest,
       summary,
@@ -220,9 +230,10 @@ export async function reconcileBuiltinGenerationCancellation({
         lastError: rebuildPreparationError
       }, observedAt);
     }
-    await writeRun(projectId, next);
     return next;
   });
+  if (!completed.committed) return reconcileLocked(projectId, completed.run);
+  run = completed.run;
   await refreshHandoff();
 
   if (run.projectIntegrityBlocked || run.cancellation.state !== 'completed') {

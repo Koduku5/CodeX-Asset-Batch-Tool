@@ -870,6 +870,129 @@ test('cancelling durably withdraws and retires a pending local claim before retu
   assert.equal(coordinator.inspect().projectClaimingStates['project-cancel'], 'cancelled');
 });
 
+test('a rejected stale generation close restores the coordinator to the scheduler admission', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'imagegen-coordinator-control-fence-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const events = [];
+  const emptyPort = (lane) => ({
+    lane,
+    listPendingExecutions: async () => [],
+    beginExecution: async () => { throw new Error('unused'); },
+    claimNext: async () => ({ done: true }),
+    settleCompleted: async () => {},
+    settleFailed: async () => {},
+    ...(lane === 'generation' ? { renewExecution: async ({ execution }) => execution } : {})
+  });
+  const coordinator = createImagegenProductionCoordinator({
+    applicationStateRoot: root,
+    codexAppServerManager: createManager(events),
+    managedCodexWorkspace: await createWorkspace(root, events),
+    managedCodexThreadStartCoordinator: {},
+    lanePorts: [
+      emptyPort('generation'),
+      emptyPort('gallery-revision'),
+      emptyPort('gallery-derivation')
+    ],
+    runAppServerAttempt: async () => { throw new Error('unused'); },
+    createPinAdapter: () => ({ supported: false }),
+    setTimer: () => ({ unref() {} }),
+    clearTimer: () => {}
+  });
+  const runId = `builtin-run-${'d'.repeat(32)}`;
+  await coordinator.setProjectAdmission({
+    projectId: 'project-control-fence',
+    state: 'paused',
+    operationId: 'control-fence-pause-r1',
+    generationControlFence: { runId, revision: 1, desiredState: 'paused' }
+  });
+  await coordinator.setProjectAdmission({
+    projectId: 'project-control-fence',
+    state: 'open',
+    operationId: 'control-fence-open-r2',
+    generationControlFence: { runId, revision: 2, desiredState: 'running' }
+  });
+
+  await assert.rejects(
+    coordinator.setProjectAdmission({
+      projectId: 'project-control-fence',
+      state: 'paused',
+      operationId: 'control-fence-late-pause-r1',
+      generationControlFence: { runId, revision: 1, desiredState: 'paused' }
+    }),
+    { code: 'GENERATION_CONTROL_FENCE_STALE' }
+  );
+  assert.equal(
+    coordinator.inspect().projectClaimingStates['project-control-fence'],
+    undefined
+  );
+
+  const cancellationFence = { runId, revision: 3, desiredState: 'cancelled' };
+  await coordinator.setProjectAdmission({
+    projectId: 'project-control-fence',
+    state: 'cancelling',
+    operationId: 'control-fence-cancelling-r3',
+    generationControlFence: cancellationFence
+  });
+  await coordinator.setProjectAdmission({
+    projectId: 'project-control-fence',
+    state: 'cancelled',
+    operationId: 'control-fence-cancelled-r3',
+    generationControlFence: cancellationFence
+  });
+  await coordinator.setProjectAdmission({
+    projectId: 'project-control-fence',
+    state: 'open',
+    operationId: 'control-fence-unfenced-reopen'
+  });
+  await assert.rejects(
+    coordinator.setProjectAdmission({
+      projectId: 'project-control-fence',
+      state: 'cancelled',
+      operationId: 'control-fence-late-cancelled-r3',
+      generationControlFence: cancellationFence
+    }),
+    { code: 'GENERATION_CONTROL_FENCE_STALE' }
+  );
+  assert.equal(
+    coordinator.inspect().projectClaimingStates['project-control-fence'],
+    undefined
+  );
+
+  await coordinator.setProjectAdmission({
+    projectId: 'project-control-fence',
+    state: 'project_integrity_blocked',
+    operationId: 'control-fence-project-integrity-block'
+  });
+  for (const request of [
+    {
+      state: 'paused',
+      operationId: 'control-fence-pause-while-integrity-blocked',
+      generationControlFence: { runId, revision: 4, desiredState: 'paused' }
+    },
+    {
+      state: 'open',
+      operationId: 'control-fence-open-while-integrity-blocked',
+      generationControlFence: { runId, revision: 4, desiredState: 'running' }
+    }
+  ]) {
+    coordinator.setProjectClaimingState({
+      projectId: 'project-control-fence',
+      state: 'project_integrity_blocked'
+    });
+    await assert.rejects(
+      coordinator.setProjectAdmission({
+        projectId: 'project-control-fence',
+        ...request
+      }),
+      { code: 'PROJECT_INTEGRITY_BLOCKED' }
+    );
+    assert.equal(
+      coordinator.inspect().projectClaimingStates['project-control-fence'],
+      'project_integrity_blocked'
+    );
+  }
+});
+
 test('restart acknowledges a withdrawn claim whose local settlement already committed', async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'imagegen-withdrawal-replay-'));
   t.after(() => rm(root, { recursive: true, force: true }));

@@ -133,7 +133,12 @@ test('bound control preserves the authoritative old execution scope', async () =
   assert.deepEqual(resolverInput, {
     projectId: 'project-a',
     runId: `builtin-run-${'a'.repeat(32)}`,
-    expectedExecutionId: null
+    expectedExecutionId: null,
+    generationControlFence: {
+      runId: `builtin-run-${'a'.repeat(32)}`,
+      revision: 0,
+      desiredState: 'running'
+    }
   });
   assert.notEqual(control.scope, adapter.scope, 'scope is normalized instead of aliasing mutable input');
   assert.equal(control.scope.executionId, EXECUTION_ID);

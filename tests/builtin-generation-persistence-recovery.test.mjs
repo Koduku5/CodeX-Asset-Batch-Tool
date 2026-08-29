@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { isDeepStrictEqual } from 'node:util';
 
 import {
   createLegacyHandoffRecoveryPort,
   createPersistenceRecoveryController
 } from '../src/server/builtin-generation/persistence-recovery.mjs';
 import { createQuarantinedResult } from '../src/server/builtin-generation/quarantined-result-contract.mjs';
+import { beginGenerationCancellation } from '../src/server/builtin-generation/generation-control-port.mjs';
 import { createBuiltinGenerationRun } from '../src/server/builtin-generation/supervisor-state.mjs';
 
 const makeClock = () => {
@@ -45,10 +47,12 @@ const runController = async (decision, {
   });
   const controller = createPersistenceRecoveryController({
     async readRun() { return run; },
-    async writeRun(_projectId, value) {
-      run = value;
+    async commitObservedRun(_projectId, observed, mutate) {
+      if (!isDeepStrictEqual(run, observed)) return { committed: false, run };
+      run = mutate(run);
       writes += 1;
       if (writes >= 2) resolveDone();
+      return { committed: true, run };
     },
     withProjectSerial: async (_projectId, operation) => operation(),
     recoveryPort: {
@@ -94,6 +98,67 @@ test('generation controller consumes RecoveryPort once and never invents retry q
   assert.equal(result.run.persistenceRecovery.state, 'recovered');
   assert.equal(result.run.persistenceRecovery.retryQueued, 0);
   assert.equal(result.run.phase, 'recovering');
+});
+
+test('a recovery result that loses the run CAS cannot overwrite peer cancellation intent', async () => {
+  const now = makeClock();
+  let run = initialRun(now);
+  let releaseRecovery;
+  let markRecoveryEntered;
+  let markFinalCommitAttempted;
+  const recoveryEntered = new Promise((resolve) => { markRecoveryEntered = resolve; });
+  const finalCommitAttempted = new Promise((resolve) => { markFinalCommitAttempted = resolve; });
+  let commits = 0;
+  const controller = createPersistenceRecoveryController({
+    async readRun() { return run; },
+    async commitObservedRun(_projectId, observed, mutate) {
+      commits += 1;
+      if (!isDeepStrictEqual(run, observed)) {
+        if (commits === 2) markFinalCommitAttempted();
+        return { committed: false, run };
+      }
+      run = mutate(run);
+      if (commits === 2) markFinalCommitAttempted();
+      return { committed: true, run };
+    },
+    withProjectSerial: async (_projectId, operation) => operation(),
+    recoveryPort: {
+      async recoverProject() {
+        markRecoveryEntered();
+        return new Promise((resolve) => {
+          releaseRecovery = () => resolve({
+            state: 'recovered',
+            detected: 1,
+            recovered: 1,
+            retryQueued: 0,
+            blocked: 0,
+            nextRetryAt: null,
+            message: 'original image recovered',
+            quarantinedResults: [],
+            blockedCount: 0,
+            projectIntegrityBlocked: false
+          });
+        });
+      }
+    },
+    now
+  });
+
+  controller.schedule('project-a');
+  await recoveryEntered;
+  run = beginGenerationCancellation({
+    run,
+    postCancelIntent: 'none',
+    pendingRebuildConfig: null,
+    observedAt: now().toISOString()
+  });
+  const cancellation = structuredClone(run.cancellation);
+  releaseRecovery();
+  await finalCommitAttempted;
+
+  assert.equal(run.desiredState, 'cancelled');
+  assert.equal(run.postCancelIntent, 'none');
+  assert.deepEqual(run.cancellation, cancellation);
 });
 
 test('retry_wait preserves the original claim and uses the port retry time', async () => {

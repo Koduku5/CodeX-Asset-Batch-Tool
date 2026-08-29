@@ -15,6 +15,7 @@ import {
   VERIFIED_CODEX_APP_SERVER_V0150_IMAGE_GENERATION_PROTOCOL,
   collectCodexAppServerV0150ImageGenerationEvidenceFromThreadRead
 } from './codex-app-server/image-generation-evidence.mjs';
+import { normalizeGenerationControlFence } from './imagegen-global-scheduler-contract.mjs';
 
 const sha256File = async (file) => createHash('sha256').update(await readFile(file)).digest('hex');
 
@@ -420,25 +421,49 @@ export const createImagegenProductionRuntime = ({
     });
   };
 
-  const resolveGenerationControl = async ({ projectId, expectedExecutionId = null }) => {
+  const resolveGenerationControl = async ({
+    projectId,
+    expectedExecutionId = null,
+    generationControlFence = null
+  }) => {
     const scope = await projectScope({ projectId, expectedExecutionId });
+    const controlFence = generationControlFence === null
+      ? null
+      : normalizeGenerationControlFence(generationControlFence);
+    const admissionInput = ({ state, operationId }) => ({
+      projectId,
+      state,
+      operationId: controlFence === null
+        ? operationId
+        : `${operationId}:r${controlFence.revision}`,
+      ...(controlFence === null ? {} : { generationControlFence: controlFence })
+    });
+    const requireDesiredState = (desiredState) => {
+      if (controlFence !== null && controlFence.desiredState !== desiredState) {
+        const error = new Error(
+          'generation control operation does not match the persisted desired state'
+        );
+        error.code = 'GENERATION_CONTROL_FENCE_MISMATCH';
+        throw error;
+      }
+    };
     return Object.freeze({
       scope,
       async stopNewClaims({ operationId }) {
-        await coordinator.setProjectAdmission({
-          projectId,
+        requireDesiredState('cancelled');
+        await coordinator.setProjectAdmission(admissionInput({
           state: 'cancelling',
           operationId
-        });
+        }));
         return Object.freeze({ closed: true });
       },
       async reconcile({ mode, deadlineAt, observedAt }) {
         const cancelling = mode === 'cancel';
-        await coordinator.setProjectAdmission({
-          projectId,
+        requireDesiredState(cancelling ? 'cancelled' : 'paused');
+        await coordinator.setProjectAdmission(admissionInput({
           state: cancelling ? 'cancelling' : 'paused',
           operationId: `${cancelling ? 'cancelling' : 'pausing'}:${projectId}:${scope.executionId ?? 'none'}`
-        });
+        }));
         if (cancelling) {
           await coordinator.interruptProject({
             projectId,
@@ -469,11 +494,10 @@ export const createImagegenProductionRuntime = ({
             });
             active = 0;
             if (forced.state === 'integrity_blocked') return forced;
-            await coordinator.setProjectAdmission({
-              projectId,
+            await coordinator.setProjectAdmission(admissionInput({
               state: 'cancelled',
               operationId: `cancelled:${projectId}:${scope.executionId ?? 'none'}`
-            });
+            }));
             return forced;
           }
           return recovered.state === 'retry_wait'
@@ -486,19 +510,20 @@ export const createImagegenProductionRuntime = ({
                 nextRetryAt: new Date(now().getTime() + 2_000).toISOString()
               });
         }
-        await coordinator.setProjectAdmission({
-          projectId,
-          state: cancelling ? 'cancelled' : 'paused',
-          operationId: `${cancelling ? 'cancelled' : 'paused'}:${projectId}:${scope.executionId ?? 'none'}`
-        });
+        if (cancelling) {
+          await coordinator.setProjectAdmission(admissionInput({
+            state: 'cancelled',
+            operationId: `cancelled:${projectId}:${scope.executionId ?? 'none'}`
+          }));
+        }
         return recovered;
       },
       async resumeGeneration() {
-        await coordinator.setProjectAdmission({
-          projectId,
+        requireDesiredState('running');
+        await coordinator.setProjectAdmission(admissionInput({
           state: 'open',
           operationId: `open:${projectId}:${scope.executionId ?? 'none'}`
-        });
+        }));
         return true;
       }
     });

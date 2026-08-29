@@ -21,6 +21,7 @@ import {
   ACCOUNT_IDENTITY_HASH,
   RUNTIME_GENERATION,
   RESERVATION_TOKEN,
+  GENERATION_CONTROL_RUN_ID,
   CONTROL_CHARACTER,
   IMAGEGEN_GLOBAL_LANES,
   IMAGEGEN_LANE_CAPACITY,
@@ -34,8 +35,10 @@ import {
   IMAGEGEN_PROJECT_ADMISSION_STATES,
   LANE_SET,
   PROJECT_ADMISSION_SET,
+  GENERATION_CONTROL_DESIRED_STATE_SET,
   TERMINAL_OUTCOME_SET,
   STATE_KEYS,
+  PRE_GENERATION_CONTROL_STATE_KEYS,
   V1_STATE_KEYS,
   LEGACY_V1_STATE_KEYS,
   ADAPTIVE_CAPACITY_KEYS,
@@ -45,6 +48,7 @@ import {
   ITEM_IDENTITY_KEYS,
   TERMINAL_HISTORY_REFERENCE_KEYS,
   PROJECT_ADMISSION_KEYS,
+  GENERATION_CONTROL_HEAD_KEYS,
   PENDING_KEYS,
   QUEUE_KEYS,
   RESERVATION_KEYS,
@@ -69,6 +73,7 @@ import {
   cloneFrozen,
   assertIdentifier,
   assertRuntimeGeneration,
+  normalizeGenerationControlFence,
   assertCapacity,
   nextFeedbackEpoch,
   resetFeedbackWindow,
@@ -262,8 +267,16 @@ const migrateV1State = (value) => {
   };
 };
 
+const migrateGenerationControlState = (value) => (
+  isRecord(value)
+    && value.version === STATE_VERSION
+    && hasExactKeys(value, PRE_GENERATION_CONTROL_STATE_KEYS)
+    ? { ...value, generationControlHeads: [] }
+    : value
+);
+
 const validateState = (value, expectedAccountIdentityHash) => {
-  value = migrateV1State(value);
+  value = migrateGenerationControlState(migrateV1State(value));
   if (!hasExactKeys(value, STATE_KEYS)
     || value.version !== STATE_VERSION
     || value.accountIdentityHash !== expectedAccountIdentityHash
@@ -289,6 +302,7 @@ const validateState = (value, expectedAccountIdentityHash) => {
       && (value.adaptiveCapacity.feedbackEpoch < 1
         || value.adaptiveCapacity.successStreak !== 0))
     || !Array.isArray(value.projectAdmissions)
+    || !Array.isArray(value.generationControlHeads)
     || !Array.isArray(value.queues)
     || !Array.isArray(value.reservations)
     || !Array.isArray(value.abortedReservations)
@@ -316,6 +330,45 @@ const validateState = (value, expectedAccountIdentityHash) => {
       fail('IMAGEGEN_CAPACITY_STATE_INVALID', 'persisted project admission is duplicated');
     }
     projectAdmissions.set(projectId, entry.state);
+  }
+
+  const generationControlProjects = new Set();
+  const normalizedGenerationControlHeads = [];
+  for (const entry of value.generationControlHeads) {
+    if (!hasExactKeys(entry, GENERATION_CONTROL_HEAD_KEYS)
+      || typeof entry.runId !== 'string'
+      || !GENERATION_CONTROL_RUN_ID.test(entry.runId)
+      || !Number.isSafeInteger(entry.revision)
+      || entry.revision < 0
+      || !GENERATION_CONTROL_DESIRED_STATE_SET.has(entry.desiredState)
+      || !PROJECT_ADMISSION_SET.has(entry.admissionState)
+      || entry.admissionState === 'project_integrity_blocked'
+      || !(entry.supersededAt === null || isTimestamp(entry.supersededAt))
+      || !isTimestamp(entry.updatedAt)
+      || (entry.supersededAt === null
+        && ((entry.desiredState === 'running' && entry.admissionState !== 'open')
+          || (entry.desiredState === 'paused' && entry.admissionState !== 'paused')
+          || (entry.desiredState === 'cancelled'
+            && !['cancelling', 'cancelled'].includes(entry.admissionState))))
+      || (entry.supersededAt !== null && entry.admissionState !== 'open')) {
+      fail('IMAGEGEN_CAPACITY_STATE_INVALID', 'persisted generation control head is invalid');
+    }
+    let projectId;
+    try {
+      projectId = assertIdentifier(entry.projectId, 'generation control projectId');
+    } catch (error) {
+      fail(
+        'IMAGEGEN_CAPACITY_STATE_INVALID',
+        'persisted generation control project identity is invalid',
+        null,
+        error
+      );
+    }
+    if (generationControlProjects.has(projectId)) {
+      fail('IMAGEGEN_CAPACITY_STATE_INVALID', 'persisted generation control head is duplicated');
+    }
+    generationControlProjects.add(projectId);
+    normalizedGenerationControlHeads.push({ ...entry, projectId });
   }
 
   const withdrawalOperationIds = new Set();
@@ -641,6 +694,7 @@ const validateState = (value, expectedAccountIdentityHash) => {
     ...value,
     adaptiveCapacity: { ...value.adaptiveCapacity },
     projectAdmissions: value.projectAdmissions.map((entry) => ({ ...entry })),
+    generationControlHeads: normalizedGenerationControlHeads,
     withdrawalJournal: normalizedPendingWithdrawals,
     queues: normalizedQueues,
     reservations: normalizedReservations,
@@ -676,6 +730,7 @@ const newState = ({ accountIdentityHash, runtimeGeneration, effectiveTotalCapaci
   },
   sequence: 0,
   projectAdmissions: [],
+  generationControlHeads: [],
   withdrawalJournal: [],
   queues: [],
   reservations: [],
@@ -701,6 +756,104 @@ const assertCloseHeadroom = (state, message) => {
 
 const projectAdmission = (state, projectId) => state.projectAdmissions
   .find((entry) => entry.projectId === projectId)?.state ?? 'open';
+
+const generationControlHead = (state, projectId) => state.generationControlHeads
+  .find((entry) => entry.projectId === projectId) ?? null;
+
+const supersedeGenerationControlHead = (state, projectId, now) => {
+  const current = generationControlHead(state, projectId);
+  if (current === null || current.supersededAt !== null) return false;
+  const supersededAt = currentTimestamp(now);
+  const index = state.generationControlHeads.findIndex(
+    (entry) => entry.projectId === projectId
+  );
+  state.generationControlHeads[index] = {
+    ...current,
+    admissionState: 'open',
+    supersededAt,
+    updatedAt: supersededAt
+  };
+  return true;
+};
+
+const generationControlAllowsAdmission = (fence, admissionState) => (
+  (fence.desiredState === 'running' && admissionState === 'open')
+  || (fence.desiredState === 'paused' && admissionState === 'paused')
+  || (fence.desiredState === 'cancelled'
+    && ['cancelling', 'cancelled'].includes(admissionState))
+);
+
+const applyGenerationControlFence = ({ state, projectId, admissionState, fence, now }) => {
+  if (!generationControlAllowsAdmission(fence, admissionState)) {
+    throw new TypeError('generation control fence does not authorize the requested admission');
+  }
+  const currentAdmissionState = projectAdmission(state, projectId);
+  const current = generationControlHead(state, projectId);
+  if (currentAdmissionState === 'project_integrity_blocked') {
+    fail(
+      'PROJECT_INTEGRITY_BLOCKED',
+      'project integrity admission cannot be changed by generation control',
+      { projectId, currentAdmissionState, currentGenerationControlHead: current }
+    );
+  }
+  if (current && current.supersededAt !== null && fence.revision <= current.revision) {
+    fail(
+      'GENERATION_CONTROL_FENCE_STALE',
+      'generation control revision was permanently superseded by a later reopen',
+      { projectId, currentAdmissionState, currentGenerationControlHead: current }
+    );
+  }
+  if (current && fence.revision < current.revision) {
+    fail(
+      'GENERATION_CONTROL_FENCE_STALE',
+      'generation control revision was superseded by a newer persisted intent',
+      { projectId, currentAdmissionState, currentGenerationControlHead: current }
+    );
+  }
+  if (current && fence.revision === current.revision) {
+    if (fence.runId !== current.runId || fence.desiredState !== current.desiredState) {
+      fail(
+        'GENERATION_CONTROL_FENCE_CONFLICT',
+        'generation control revision is bound to another run or desired state',
+        { projectId, currentAdmissionState, currentGenerationControlHead: current }
+      );
+    }
+    if (admissionState === current.admissionState) {
+      return { changed: false, authoritativeAdmissionState: null };
+    }
+    const cancellationProgresses = fence.desiredState === 'cancelled'
+      && current.admissionState === 'cancelling'
+      && admissionState === 'cancelled';
+    const cancellationAlreadyCompleted = fence.desiredState === 'cancelled'
+      && current.admissionState === 'cancelled'
+      && admissionState === 'cancelling';
+    if (cancellationAlreadyCompleted) {
+      return { changed: false, authoritativeAdmissionState: 'cancelled' };
+    }
+    if (!cancellationProgresses) {
+      fail(
+        'GENERATION_CONTROL_FENCE_STALE',
+        'generation control admission cannot regress within the same persisted revision',
+        { projectId, currentAdmissionState, currentGenerationControlHead: current }
+      );
+    }
+  }
+  const next = {
+    projectId,
+    runId: fence.runId,
+    revision: fence.revision,
+    desiredState: fence.desiredState,
+    admissionState,
+    supersededAt: null,
+    updatedAt: currentTimestamp(now)
+  };
+  const index = state.generationControlHeads.findIndex(
+    (entry) => entry.projectId === projectId
+  );
+  if (index >= 0) state.generationControlHeads[index] = next;
+  else state.generationControlHeads.push(next);
+  return { changed: true, authoritativeAdmissionState: null };
+};
 
 const activeCounts = (state) => {
   const lanes = new Map(IMAGEGEN_GLOBAL_LANES.map((lane) => [lane, 0]));
@@ -1004,8 +1157,12 @@ export const openImagegenGlobalScheduler = async ({
     await ensureStateLocation({ applicationStateRoot: storageRoot, target });
     try {
       const text = await readFile(target, 'utf8');
+      const raw = JSON.parse(text);
       const parsed = parseState(text, accountIdentityHash);
-      if (JSON.parse(text).version === LEGACY_STATE_VERSION) await persist(parsed);
+      if (raw.version === LEGACY_STATE_VERSION
+        || hasExactKeys(raw, PRE_GENERATION_CONTROL_STATE_KEYS)) {
+        await persist(parsed);
+      }
     } catch (error) {
       if (error?.code !== 'ENOENT') throw error;
       await persist(newState({
@@ -1808,9 +1965,13 @@ export const openImagegenGlobalScheduler = async ({
   };
 
   const setProjectAdmission = (input) => {
+    const hasGenerationControlFence = isRecord(input)
+      && Object.hasOwn(input, 'generationControlFence');
     assertExactRecord(
       input,
-      ['operationId', 'projectId', 'runtimeGeneration', 'state'],
+      hasGenerationControlFence
+        ? ['generationControlFence', 'operationId', 'projectId', 'runtimeGeneration', 'state']
+        : ['operationId', 'projectId', 'runtimeGeneration', 'state'],
       'project admission input'
     );
     const operationId = assertIdentifier(input.operationId, 'operationId');
@@ -1819,7 +1980,40 @@ export const openImagegenGlobalScheduler = async ({
     if (!PROJECT_ADMISSION_SET.has(input.state)) {
       throw new TypeError('project admission state is unsupported');
     }
+    const controlFence = hasGenerationControlFence
+      ? normalizeGenerationControlFence(input.generationControlFence)
+      : null;
     return mutate(async (state) => {
+      let generationControl = {
+        changed: false,
+        authoritativeAdmissionState: null
+      };
+      if (controlFence !== null) {
+        assertRuntimeMatches(state, runtimeGeneration);
+        generationControl = applyGenerationControlFence({
+          state,
+          projectId,
+          admissionState: input.state,
+          fence: controlFence,
+          now
+        });
+        if (generationControl.authoritativeAdmissionState !== null) {
+          return {
+            changed: false,
+            result: {
+              operationId,
+              status: generationControl.authoritativeAdmissionState,
+              previousState: generationControl.authoritativeAdmissionState,
+              removedPending: 0,
+              removedPendingClaims: [],
+              activeReservations: state.reservations.filter(
+                (entry) => entry.identity.projectId === projectId
+              ).length,
+              grants: []
+            }
+          };
+        }
+      }
       const existingOperation = state.withdrawalJournal.find(
         (entry) => entry.operationId === operationId
       );
@@ -1845,7 +2039,16 @@ export const openImagegenGlobalScheduler = async ({
           }
         };
       }
-      assertRuntimeMatches(state, runtimeGeneration);
+      if (controlFence === null) {
+        assertRuntimeMatches(state, runtimeGeneration);
+        if (input.state === 'open') {
+          generationControl.changed = supersedeGenerationControlHead(
+            state,
+            projectId,
+            now
+          );
+        }
+      }
       if (state.pendingRuntimeGeneration !== null && input.state === 'open') {
         fail(
           'RUNTIME_GENERATION_SWITCH_PENDING',
@@ -1895,7 +2098,10 @@ export const openImagegenGlobalScheduler = async ({
         'project admission change is deferred to preserve reservation close headroom'
       );
       return {
-        changed: before !== input.state || removedPendingClaims.length > 0 || dispatched.changed,
+        changed: generationControl.changed
+          || before !== input.state
+          || removedPendingClaims.length > 0
+          || dispatched.changed,
         result: {
           operationId,
           status: input.state,

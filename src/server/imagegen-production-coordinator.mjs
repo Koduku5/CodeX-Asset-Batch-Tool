@@ -8,6 +8,7 @@ import {
 } from './imagegen-recovery/contracts.mjs';
 import { readTrustedImagegenTerminalOutcome } from './imagegen-app-server-attempt.mjs';
 import { openImagegenGlobalScheduler } from './imagegen-global-scheduler.mjs';
+import { PROJECT_ADMISSION_SET } from './imagegen-global-scheduler-contract.mjs';
 import { createImagegenInvocationReceiptStore } from './imagegen-invocation-receipt-store.mjs';
 import {
   createImagegenProductionExecutionController
@@ -751,6 +752,7 @@ export const createImagegenProductionCoordinator = ({
     projectId,
     state,
     operationId,
+    generationControlFence = null,
     expectedAccountIdentityHash = null,
     expectedRuntimeGeneration = null,
     deferActivation = false
@@ -758,7 +760,9 @@ export const createImagegenProductionCoordinator = ({
     if (deferActivation !== false && !(deferActivation === true && state === 'open')) {
       throw new TypeError('deferActivation is supported only while reopening a project');
     }
-    if (!deferActivation) setProjectClaimingState({ projectId, state });
+    if (!deferActivation && state !== 'open') {
+      setProjectClaimingState({ projectId, state });
+    }
     try {
       return await manager.withAccountScopedClientAdmission(async (_client, rawAccountContext) => {
         const accountContext = normalizeAccountContext(rawAccountContext);
@@ -776,9 +780,13 @@ export const createImagegenProductionCoordinator = ({
           operationId,
           projectId,
           runtimeGeneration: accountContext.runtimeGeneration,
-          state
+          state,
+          ...(generationControlFence === null ? {} : { generationControlFence })
         });
         await retireWithdrawnPendingClaims({ scheduler, result, state });
+        if (!deferActivation) {
+          setProjectClaimingState({ projectId, state: result.status });
+        }
         if (!deferActivation) routeGrants(result.grants, scheduler, accountContext);
         if (state === 'open' && !deferActivation) {
           const snapshot = await scheduler.inspect();
@@ -796,7 +804,18 @@ export const createImagegenProductionCoordinator = ({
     } catch (error) {
       // A failed close remains closed in memory. A failed reopen also remains
       // closed until scheduler persistence has authoritatively accepted it.
-      if (state === 'open' && !deferActivation) projectClaimingStates.set(projectId, 'paused');
+      const authoritativeAdmissionState = generationControlFence !== null
+        && PROJECT_ADMISSION_SET.has(error?.details?.currentAdmissionState)
+        ? error.details.currentAdmissionState
+        : null;
+      if (!deferActivation && authoritativeAdmissionState !== null) {
+        setProjectClaimingState({
+          projectId,
+          state: authoritativeAdmissionState
+        });
+      } else if (state === 'open' && !deferActivation) {
+        projectClaimingStates.set(projectId, 'paused');
+      }
       throw error;
     }
   };

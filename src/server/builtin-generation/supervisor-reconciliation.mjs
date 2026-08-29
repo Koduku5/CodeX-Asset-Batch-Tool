@@ -5,7 +5,8 @@ import {
   PERMANENT_ERROR_CODES,
   PREPARATION_REQUIRED_REASONS,
   RECOVERABLE_HANDOFF_REASONS,
-  safeSupervisorMessage
+  safeSupervisorMessage,
+  TERMINAL_PHASES
 } from './supervisor-policy.mjs';
 import {
   nextRetryTime,
@@ -20,12 +21,23 @@ import {
 } from './generation-control-port.mjs';
 
 const projectTaskIsBusy = (error) => String(error?.code ?? '') === 'PROJECT_TASK_BUSY';
+const MAX_RECONCILE_RESTARTS = 8;
+
+class ReconcileSnapshotChangedError extends Error {
+  constructor(currentRun) {
+    super('builtin generation run changed while reconciliation was in progress');
+    this.code = 'RUN_RECONCILE_SNAPSHOT_CHANGED';
+    this.currentRun = currentRun;
+  }
+}
 
 export const createBuiltinGenerationReconciliationController = ({
   readRun,
   writeRun,
   withProjectSerial,
   withRunFileLock,
+  withObservedRun,
+  commitObservedRun,
   persistenceRecovery,
   builtinBatchService,
   projectIntegrityGate,
@@ -43,33 +55,41 @@ export const createBuiltinGenerationReconciliationController = ({
   handoffPendingMs,
   fail
 }) => {
+  const commitReconciledRun = async (projectId, observedRun, mutate) => {
+    const result = await commitObservedRun(projectId, observedRun, mutate);
+    if (!result.committed) throw new ReconcileSnapshotChangedError(result.run);
+    return result.run;
+  };
+  const runObservedOperation = async (projectId, observedRun, operation) => {
+    const result = await withObservedRun(projectId, observedRun, operation);
+    if (!result.matched) throw new ReconcileSnapshotChangedError(result.run);
+    return result.value;
+  };
+
   const scheduleRetry = async (projectId, run, error) => {
     const attempt = run.recoveryAttempt + 1;
     const currentTime = now();
-    const next = updateBuiltinGenerationRun(run, {
-      phase: 'recovering',
-      recoveryAttempt: attempt,
-      nextRetryAt: nextRetryTime(currentTime, attempt, {
-        baseMs: retryBaseMs,
-        maxMs: retryMaxMs,
-        random
-      }),
-      lastError: safeSupervisorMessage(error, '任务暂时未能继续'),
-      dispatchAttemptId: null,
-      dispatchStartedAt: null
-    }, currentTime.toISOString());
-    await writeRun(projectId, next);
-    return next;
+    return commitReconciledRun(projectId, run, (current) => updateBuiltinGenerationRun(current, {
+        phase: 'recovering',
+        recoveryAttempt: attempt,
+        nextRetryAt: nextRetryTime(currentTime, attempt, {
+          baseMs: retryBaseMs,
+          maxMs: retryMaxMs,
+          random
+        }),
+        lastError: safeSupervisorMessage(error, '任务暂时未能继续'),
+        dispatchAttemptId: null,
+        dispatchStartedAt: null
+      }, currentTime.toISOString()));
   };
 
   const markAttention = async (projectId, run, error) => {
-    const current = updateBuiltinGenerationRun(run, {
-      phase: 'attention-required',
-      nextRetryAt: null,
-      lastError: safeSupervisorMessage(error, '任务需要人工处理')
-    }, now().toISOString());
-    await writeRun(projectId, current);
-    return current;
+    const observedAt = now().toISOString();
+    return commitReconciledRun(projectId, run, (current) => updateBuiltinGenerationRun(current, {
+        phase: 'attention-required',
+        nextRetryAt: null,
+        lastError: safeSupervisorMessage(error, '任务需要人工处理')
+      }, observedAt));
   };
 
   const due = (run) => !run.nextRetryAt || Date.parse(run.nextRetryAt) <= now().getTime();
@@ -92,15 +112,19 @@ export const createBuiltinGenerationReconciliationController = ({
     projectId, run, handoff, preset
   });
 
-  const reconcileLocked = async (projectId, initialRun = null) => {
+  const reconcileObserved = async (projectId, initialRun = null) => {
     let run = initialRun ?? await readRun(projectId);
     const preset = await builtinBatchService.readPreset({ projectId });
     let handoff = await controlledImagegenHandoffService.getStatus({ projectId });
     if (!run) return publicStatus(projectId, null, handoff, preset);
 
     const save = async (changes) => {
-      run = updateBuiltinGenerationRun(run, changes, now().toISOString());
-      await writeRun(projectId, run);
+      const observedAt = now().toISOString();
+      run = await commitReconciledRun(
+        projectId,
+        run,
+        (current) => updateBuiltinGenerationRun(current, changes, observedAt)
+      );
       return run;
     };
 
@@ -132,6 +156,9 @@ export const createBuiltinGenerationReconciliationController = ({
     };
 
     if (run.desiredState === 'paused') {
+      if (TERMINAL_PHASES.has(run.phase)) {
+        return publicStatus(projectId, run, handoff, preset);
+      }
       await abortClassificationReuse(projectId);
       const task = activeClassificationTask(projectId);
       if (task) await pauseClassificationTask(task.taskId);
@@ -141,20 +168,23 @@ export const createBuiltinGenerationReconciliationController = ({
         projectId,
         run
       });
-      const summary = await runBoundGenerationControl({
-        control,
-        mode: 'pause',
-        startedAt: null,
-        deadlineAt: null,
-        observedAt
-      });
-      run = applyGenerationPauseSummary({
+      const summary = await runObservedOperation(
+        projectId,
         run,
-        summary,
-        executionId: control.scope.executionId,
-        observedAt
-      });
-      await writeRun(projectId, run);
+        () => runBoundGenerationControl({
+          control,
+          mode: 'pause',
+          startedAt: null,
+          deadlineAt: null,
+          observedAt
+        })
+      );
+      run = await commitReconciledRun(projectId, run, (current) => applyGenerationPauseSummary({
+          run: current,
+          summary,
+          executionId: control.scope.executionId,
+          observedAt
+        }));
       handoff = await controlledImagegenHandoffService.getStatus({ projectId });
       return publicStatus(projectId, run, handoff, preset);
     }
@@ -179,6 +209,8 @@ export const createBuiltinGenerationReconciliationController = ({
         readRun,
         writeRun,
         withRunFileLock,
+        withObservedRun,
+        commitObservedRun,
         reconcileLocked
       });
     }
@@ -256,7 +288,16 @@ export const createBuiltinGenerationReconciliationController = ({
         await save({ phase: 'recovering' });
         return publicStatus(projectId, run, handoff, preset);
       }
-      await controlledImagegenHandoffService.resumeCurrent({ projectId });
+      const control = await bindGenerationControl({
+        resolveGenerationControl,
+        projectId,
+        run
+      });
+      await runObservedOperation(
+        projectId,
+        run,
+        () => control.resumeGeneration()
+      );
       handoff = await controlledImagegenHandoffService.getStatus({ projectId });
     }
     if (preparedByCurrentRun && handoff.reasonCode === 'ACTIVE_STATE_UNOWNED') {
@@ -344,6 +385,23 @@ export const createBuiltinGenerationReconciliationController = ({
     return publicStatus(projectId, run, handoff, preset);
   };
 
+  const reconcileLocked = async (projectId, initialRun = null) => {
+    let observedRun = initialRun;
+    for (let attempt = 0; attempt < MAX_RECONCILE_RESTARTS; attempt += 1) {
+      try {
+        return await reconcileObserved(projectId, observedRun);
+      } catch (error) {
+        if (error?.code !== 'RUN_RECONCILE_SNAPSHOT_CHANGED') throw error;
+        observedRun = error.currentRun ?? await readRun(projectId);
+      }
+    }
+    fail(
+      'SUPERVISOR_STATE_BUSY',
+      '内置出图状态在恢复期间持续变化；已停止旧快照写入，请重试。',
+      { status: 503 }
+    );
+  };
+
   const reconcile = (projectId) => withProjectSerial(projectId, async () => {
     const run = await readRun(projectId);
     try {
@@ -356,27 +414,44 @@ export const createBuiltinGenerationReconciliationController = ({
 
   const recoverFromError = async (projectId, run, error) => {
     const code = String(error?.code ?? '');
+    if (code === 'GENERATION_CONTROL_FENCE_STALE') {
+      const current = await readRun(projectId);
+      const [handoff, preset] = await Promise.all([
+        controlledImagegenHandoffService.getStatus({ projectId }).catch(() => null),
+        builtinBatchService.readPreset({ projectId }).catch(() => null)
+      ]);
+      return publicStatus(projectId, current, handoff, preset);
+    }
     let next;
-    if (run.desiredState === 'paused') {
-      next = updateBuiltinGenerationRun(run, {
-        phase: run.phase === 'paused' ? 'paused' : 'pausing',
-        nextRetryAt: null,
-        lastError: safeSupervisorMessage(error, '暂停控制需要安全检查'),
-        persistenceRecovery: {
-          ...run.persistenceRecovery,
-          state: 'blocked',
-          blocked: Math.max(1, run.persistenceRecovery.blocked),
-          nextRetryAt: null,
-          message: safeSupervisorMessage(error, '暂停控制未取得完整 execution 证明')
-        }
-      }, now().toISOString());
-      await writeRun(projectId, next);
-    } else if (run.desiredState === 'cancelled') {
-      next = await markAttention(projectId, run, error);
-    } else {
-      next = PERMANENT_ERROR_CODES.has(code)
-        ? await markAttention(projectId, run, error)
-        : await scheduleRetry(projectId, run, error);
+    try {
+      if (run.desiredState === 'paused') {
+        const observedAt = now().toISOString();
+        next = await commitReconciledRun(
+          projectId,
+          run,
+          (current) => updateBuiltinGenerationRun(current, {
+            phase: current.phase === 'paused' ? 'paused' : 'pausing',
+            nextRetryAt: null,
+            lastError: safeSupervisorMessage(error, '暂停控制需要安全检查'),
+            persistenceRecovery: {
+              ...current.persistenceRecovery,
+              state: 'blocked',
+              blocked: Math.max(1, current.persistenceRecovery.blocked),
+              nextRetryAt: null,
+              message: safeSupervisorMessage(error, '暂停控制未取得完整 execution 证明')
+            }
+          }, observedAt)
+        );
+      } else if (run.desiredState === 'cancelled') {
+        next = await markAttention(projectId, run, error);
+      } else {
+        next = PERMANENT_ERROR_CODES.has(code)
+          ? await markAttention(projectId, run, error)
+          : await scheduleRetry(projectId, run, error);
+      }
+    } catch (commitError) {
+      if (commitError?.code !== 'RUN_RECONCILE_SNAPSHOT_CHANGED') throw commitError;
+      return reconcileLocked(projectId, commitError.currentRun);
     }
     const [handoff, preset] = await Promise.all([
       controlledImagegenHandoffService.getStatus({ projectId }).catch(() => null),

@@ -10,6 +10,7 @@ export const CLOSE_HEADROOM_BYTES = 512 * 1024;
 export const ACCOUNT_IDENTITY_HASH = /^[0-9a-f]{64}$/u;
 export const RUNTIME_GENERATION = /^[0-9a-f]{32}$/u;
 export const RESERVATION_TOKEN = /^[A-Za-z0-9._:-]{8,160}$/u;
+export const GENERATION_CONTROL_RUN_ID = /^builtin-run-[a-f0-9]{32}$/u;
 export const CONTROL_CHARACTER = /[\u0000-\u001f\u007f]/u;
 
 export const IMAGEGEN_GLOBAL_LANES = Object.freeze([
@@ -42,15 +43,24 @@ export const IMAGEGEN_PROJECT_ADMISSION_STATES = Object.freeze([
   'cancelled',
   'project_integrity_blocked'
 ]);
+export const GENERATION_CONTROL_DESIRED_STATES = Object.freeze([
+  'running',
+  'paused',
+  'cancelled'
+]);
 
 export const LANE_SET = new Set(IMAGEGEN_GLOBAL_LANES);
 export const PROJECT_ADMISSION_SET = new Set(IMAGEGEN_PROJECT_ADMISSION_STATES);
+export const GENERATION_CONTROL_DESIRED_STATE_SET = new Set(
+  GENERATION_CONTROL_DESIRED_STATES
+);
 export const TERMINAL_OUTCOME_SET = new Set(IMAGEGEN_TERMINAL_OUTCOMES);
 export const STATE_KEYS = Object.freeze([
   'adaptiveCapacity',
   'abortedReservations',
   'accountIdentityHash',
   'effectiveTotalCapacity',
+  'generationControlHeads',
   'pendingRuntimeGeneration',
   'projectAdmissions',
   'queues',
@@ -62,8 +72,11 @@ export const STATE_KEYS = Object.freeze([
   'version',
   'withdrawalJournal'
 ]);
+export const PRE_GENERATION_CONTROL_STATE_KEYS = Object.freeze(
+  STATE_KEYS.filter((key) => key !== 'generationControlHeads')
+);
 export const V1_STATE_KEYS = Object.freeze(
-  STATE_KEYS.filter((key) => key !== 'adaptiveCapacity')
+  PRE_GENERATION_CONTROL_STATE_KEYS.filter((key) => key !== 'adaptiveCapacity')
 );
 export const LEGACY_V1_STATE_KEYS = Object.freeze(
   V1_STATE_KEYS.filter((key) => key !== 'turnClosedReservations')
@@ -92,6 +105,20 @@ export const TURN_IDENTITY_KEYS = Object.freeze(['threadId', 'turnId']);
 export const ITEM_IDENTITY_KEYS = Object.freeze(['itemId']);
 export const TERMINAL_HISTORY_REFERENCE_KEYS = Object.freeze(['identity', 'reservationToken']);
 export const PROJECT_ADMISSION_KEYS = Object.freeze(['projectId', 'state', 'updatedAt']);
+export const GENERATION_CONTROL_FENCE_KEYS = Object.freeze([
+  'desiredState',
+  'revision',
+  'runId'
+]);
+export const GENERATION_CONTROL_HEAD_KEYS = Object.freeze([
+  'admissionState',
+  'desiredState',
+  'projectId',
+  'revision',
+  'runId',
+  'supersededAt',
+  'updatedAt'
+]);
 export const PENDING_KEYS = Object.freeze(['identity', 'requestedAt', 'requestedSequence']);
 export const QUEUE_KEYS = Object.freeze([
   'lane',
@@ -227,6 +254,24 @@ export const assertRuntimeGeneration = (value, label = 'runtimeGeneration') => {
     throw new TypeError(`${label} must be a lowercase 128-bit hex token`);
   }
   return value;
+};
+
+export const normalizeGenerationControlFence = (value) => {
+  assertExactRecord(value, GENERATION_CONTROL_FENCE_KEYS, 'generation control fence');
+  if (typeof value.runId !== 'string' || !GENERATION_CONTROL_RUN_ID.test(value.runId)) {
+    throw new TypeError('generation control runId is invalid');
+  }
+  if (!Number.isSafeInteger(value.revision) || value.revision < 0) {
+    throw new TypeError('generation control revision must be a non-negative safe integer');
+  }
+  if (!GENERATION_CONTROL_DESIRED_STATE_SET.has(value.desiredState)) {
+    throw new TypeError('generation control desiredState is unsupported');
+  }
+  return Object.freeze({
+    runId: value.runId,
+    revision: value.revision,
+    desiredState: value.desiredState
+  });
 };
 
 export const assertCapacity = (value) => {

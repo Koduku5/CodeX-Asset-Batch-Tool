@@ -855,6 +855,171 @@ test('pausing, cancelling and project integrity blocking only close that project
   ), true);
 });
 
+test('a superseded generation control revision cannot overwrite newer project admission', async (context) => {
+  const { scheduler } = await createFixture(context);
+  const runId = `builtin-run-${'a'.repeat(32)}`;
+  const pausedFence = { runId, revision: 1, desiredState: 'paused' };
+  const runningFence = { runId, revision: 2, desiredState: 'running' };
+
+  await scheduler.setProjectAdmission({
+    operationId: 'generation-control-pause-revision-1',
+    projectId: 'project-a',
+    runtimeGeneration: RUNTIME_A,
+    state: 'paused',
+    generationControlFence: pausedFence
+  });
+  await scheduler.setProjectAdmission({
+    operationId: 'generation-control-open-revision-2',
+    projectId: 'project-a',
+    runtimeGeneration: RUNTIME_A,
+    state: 'open',
+    generationControlFence: runningFence
+  });
+
+  await assert.rejects(
+    scheduler.setProjectAdmission({
+      operationId: 'generation-control-late-pause-revision-1',
+      projectId: 'project-a',
+      runtimeGeneration: RUNTIME_A,
+      state: 'paused',
+      generationControlFence: pausedFence
+    }),
+    (error) => error?.code === 'GENERATION_CONTROL_FENCE_STALE'
+  );
+  const snapshot = await scheduler.inspect();
+  assert.deepEqual(snapshot.generationControlHeads, [{
+    projectId: 'project-a',
+    runId,
+    revision: 2,
+    desiredState: 'running',
+    admissionState: 'open',
+    supersededAt: null,
+    updatedAt: snapshot.generationControlHeads[0].updatedAt
+  }]);
+  assert.equal(snapshot.projectAdmissions.some(
+    (entry) => entry.projectId === 'project-a'
+  ), false);
+});
+
+test('one cancellation revision can only advance and cannot bypass project integrity', async (context) => {
+  const { scheduler } = await createFixture(context);
+  const runId = `builtin-run-${'b'.repeat(32)}`;
+  const cancellationFence = { runId, revision: 3, desiredState: 'cancelled' };
+  await scheduler.setProjectAdmission({
+    operationId: 'generation-control-cancelling-revision-3',
+    projectId: 'project-a',
+    runtimeGeneration: RUNTIME_A,
+    state: 'cancelling',
+    generationControlFence: cancellationFence
+  });
+  await scheduler.setProjectAdmission({
+    operationId: 'generation-control-cancelled-revision-3',
+    projectId: 'project-a',
+    runtimeGeneration: RUNTIME_A,
+    state: 'cancelled',
+    generationControlFence: cancellationFence
+  });
+  assert.equal((await scheduler.setProjectAdmission({
+    operationId: 'generation-control-late-cancelling-revision-3',
+    projectId: 'project-a',
+    runtimeGeneration: RUNTIME_A,
+    state: 'cancelling',
+    generationControlFence: cancellationFence
+  })).status, 'cancelled');
+  await scheduler.setProjectAdmission({
+    operationId: 'generation-control-integrity-block',
+    projectId: 'project-a',
+    runtimeGeneration: RUNTIME_A,
+    state: 'project_integrity_blocked'
+  });
+  await assert.rejects(
+    scheduler.setProjectAdmission({
+      operationId: 'generation-control-open-through-integrity',
+      projectId: 'project-a',
+      runtimeGeneration: RUNTIME_A,
+      state: 'open',
+      generationControlFence: {
+        runId,
+        revision: 4,
+        desiredState: 'running'
+      }
+    }),
+    { code: 'PROJECT_INTEGRITY_BLOCKED' }
+  );
+});
+
+test('an unfenced reopen permanently supersedes an older generation cancellation', async (context) => {
+  const { applicationStateRoot, scheduler } = await createFixture(context);
+  const runId = `builtin-run-${'c'.repeat(32)}`;
+  const cancellationFence = { runId, revision: 5, desiredState: 'cancelled' };
+  await scheduler.setProjectAdmission({
+    operationId: 'generation-control-cancelling-before-reopen',
+    projectId: 'project-a',
+    runtimeGeneration: RUNTIME_A,
+    state: 'cancelling',
+    generationControlFence: cancellationFence
+  });
+  await scheduler.setProjectAdmission({
+    operationId: 'generation-control-cancelled-before-reopen',
+    projectId: 'project-a',
+    runtimeGeneration: RUNTIME_A,
+    state: 'cancelled',
+    generationControlFence: cancellationFence
+  });
+  await scheduler.setProjectAdmission({
+    operationId: 'gallery-action-reopens-after-generation-cancel',
+    projectId: 'project-a',
+    runtimeGeneration: RUNTIME_A,
+    state: 'open'
+  });
+  const galleryPending = identity({
+    projectId: 'project-a',
+    lane: 'gallery-revision',
+    index: 1
+  });
+  await scheduler.enqueue(galleryPending);
+
+  for (const [suffix, state] of [['draining', 'cancelling'], ['terminal', 'cancelled']]) {
+    await assert.rejects(
+      scheduler.setProjectAdmission({
+        operationId: `late-generation-cancel-${suffix}`,
+        projectId: 'project-a',
+        runtimeGeneration: RUNTIME_A,
+        state,
+        generationControlFence: cancellationFence
+      }),
+      { code: 'GENERATION_CONTROL_FENCE_STALE' }
+    );
+  }
+  const snapshot = await scheduler.inspect();
+  assert.equal(snapshot.generationControlHeads[0].admissionState, 'open');
+  assert.ok(snapshot.generationControlHeads[0].supersededAt);
+  assert.equal(snapshot.queues.some((queue) => queue.pending.some(
+    (entry) => entry.identity.claimId === galleryPending.claimId
+  )), true);
+
+  const reopened = await openImagegenGlobalScheduler({
+    applicationStateRoot,
+    accountIdentityHash: ACCOUNT_A,
+    initialRuntimeGeneration: RUNTIME_A,
+    now: createClock(),
+    createReservationToken: createTokenFactory('reopen-control-tombstone')
+  });
+  await assert.rejects(
+    reopened.setProjectAdmission({
+      operationId: 'late-generation-cancel-after-scheduler-restart',
+      projectId: 'project-a',
+      runtimeGeneration: RUNTIME_A,
+      state: 'cancelled',
+      generationControlFence: cancellationFence
+    }),
+    { code: 'GENERATION_CONTROL_FENCE_STALE' }
+  );
+  assert.equal((await reopened.inspect()).queues.some((queue) => queue.pending.some(
+    (entry) => entry.identity.claimId === galleryPending.claimId
+  )), true);
+});
+
 test('duplicate claims do not duplicate capacity and release requires the full exact identity', async (context) => {
   const { scheduler } = await createFixture(context);
   const claim = identity({ projectId: 'project-a', index: 1 });
@@ -1484,6 +1649,7 @@ test('strict v1 migration upgrades active and released reservation feedback fiel
   const legacy = JSON.parse(await readFile(scheduler.statePath, 'utf8'));
   legacy.version = 1;
   delete legacy.adaptiveCapacity;
+  delete legacy.generationControlHeads;
   for (const reservation of legacy.reservations) delete reservation.feedbackEpoch;
   for (const terminal of legacy.releasedReservations) {
     delete terminal.feedbackEpoch;
@@ -1532,6 +1698,7 @@ test('strict v1 migration upgrades active and released reservation feedback fiel
   const mixedState = JSON.parse(await readFile(mixedV1.scheduler.statePath, 'utf8'));
   mixedState.version = 1;
   delete mixedState.adaptiveCapacity;
+  delete mixedState.generationControlHeads;
   mixedState.withdrawalJournal.push({
     operationId: 'v2-kind-inside-v1-envelope',
     kind: 'pending_claim',
@@ -1563,6 +1730,7 @@ test('legacy exact v1 state migrates AIMD defaults and an empty turn-closure jou
   const legacyState = JSON.parse(await readFile(legacyFixture.scheduler.statePath, 'utf8'));
   legacyState.version = 1;
   delete legacyState.adaptiveCapacity;
+  delete legacyState.generationControlHeads;
   delete legacyState.turnClosedReservations;
   await writeFile(
     legacyFixture.scheduler.statePath,
@@ -1591,6 +1759,30 @@ test('legacy exact v1 state migrates AIMD defaults and an empty turn-closure jou
   });
   assert.deepEqual(
     JSON.parse(await readFile(legacyReopened.statePath, 'utf8')).turnClosedReservations,
+    []
+  );
+});
+
+test('pre-control v2 state migrates an empty durable generation control head list', async (context) => {
+  const fixture = await createFixture(context, { tokenPrefix: 'pre-control-v2' });
+  const state = JSON.parse(await readFile(fixture.scheduler.statePath, 'utf8'));
+  delete state.generationControlHeads;
+  await writeFile(
+    fixture.scheduler.statePath,
+    `${JSON.stringify(state, null, 2)}\n`,
+    'utf8'
+  );
+
+  const reopened = await openImagegenGlobalScheduler({
+    applicationStateRoot: fixture.applicationStateRoot,
+    accountIdentityHash: ACCOUNT_A,
+    initialRuntimeGeneration: RUNTIME_A,
+    now: createClock(),
+    createReservationToken: createTokenFactory('pre-control-v2-reopened')
+  });
+  assert.deepEqual((await reopened.inspect()).generationControlHeads, []);
+  assert.deepEqual(
+    JSON.parse(await readFile(reopened.statePath, 'utf8')).generationControlHeads,
     []
   );
 });

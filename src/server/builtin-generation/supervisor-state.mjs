@@ -34,6 +34,7 @@ const POST_CANCEL_INTENTS = new Set(['none', 'rebuild']);
 const RECORD_KEYS = Object.freeze([
   'version',
   'runId',
+  'controlRevision',
   'desiredState',
   'mode',
   'intent',
@@ -59,9 +60,17 @@ const RECORD_KEYS = Object.freeze([
   'createdAt',
   'updatedAt'
 ]);
-const V4_RECORD_KEYS = Object.freeze(RECORD_KEYS.filter(
+const PRE_CONTROL_V4_RECORD_KEYS = Object.freeze(RECORD_KEYS.filter(
+  (key) => key !== 'controlRevision'
+));
+const PRE_REBUILD_PREPARATION_V4_RECORD_KEYS = Object.freeze(RECORD_KEYS.filter(
   (key) => key !== 'pendingRebuildPreparation'
 ));
+const PRE_CONTROL_AND_REBUILD_PREPARATION_V4_RECORD_KEYS = Object.freeze(
+  PRE_CONTROL_V4_RECORD_KEYS.filter(
+  (key) => key !== 'pendingRebuildPreparation'
+  )
+);
 const V3_RECORD_KEYS = Object.freeze([
   'version', 'runId', 'desiredState', 'mode', 'intent', 'postCancelIntent', 'phase',
   'presetConfirmedAt', 'pendingPresetConfirmedAt', 'classificationInvalidatedAt',
@@ -212,10 +221,12 @@ export const createBuiltinGenerationRun = ({
   runId,
   mode,
   presetConfirmedAt,
-  now
+  now,
+  controlRevision = 0
 }) => ({
   version: BUILTIN_GENERATION_RUN_VERSION,
   runId,
+  controlRevision,
   desiredState: 'running',
   mode,
   intent: mode === 'reclassify-selected' ? 'rebuild' : 'incremental',
@@ -283,7 +294,13 @@ export const validateBuiltinGenerationRun = (value) => {
       })()
     : v3;
   if (compatible?.version === BUILTIN_GENERATION_RUN_VERSION
-    && exactKeys(compatible, V4_RECORD_KEYS)) {
+    && exactKeys(compatible, PRE_CONTROL_AND_REBUILD_PREPARATION_V4_RECORD_KEYS)) {
+    compatible = { ...compatible, controlRevision: 0, pendingRebuildPreparation: null };
+  } else if (compatible?.version === BUILTIN_GENERATION_RUN_VERSION
+    && exactKeys(compatible, PRE_CONTROL_V4_RECORD_KEYS)) {
+    compatible = { ...compatible, controlRevision: 0 };
+  } else if (compatible?.version === BUILTIN_GENERATION_RUN_VERSION
+    && exactKeys(compatible, PRE_REBUILD_PREPARATION_V4_RECORD_KEYS)) {
     compatible = { ...compatible, pendingRebuildPreparation: null };
   }
   if (compatible?.phase === 'cancelled' && compatible.postCancelIntent === 'rebuild'
@@ -293,6 +310,8 @@ export const validateBuiltinGenerationRun = (value) => {
   if (!exactKeys(compatible, RECORD_KEYS)
     || compatible.version !== BUILTIN_GENERATION_RUN_VERSION
     || !RUN_ID_PATTERN.test(compatible.runId)
+    || !Number.isSafeInteger(compatible.controlRevision)
+    || compatible.controlRevision < 0
     || !DESIRED_STATES.has(compatible.desiredState)
     || !MODES.has(compatible.mode)
     || !INTENTS.has(compatible.intent)
@@ -372,6 +391,15 @@ export const updateBuiltinGenerationRun = (run, changes, now) => validateBuiltin
   ...(changes.lastError === undefined ? {} : { lastError: cleanError(changes.lastError) }),
   updatedAt: now
 });
+
+export const nextBuiltinGenerationControlRevision = (run) => {
+  if (!Number.isSafeInteger(run?.controlRevision)
+    || run.controlRevision < 0
+    || run.controlRevision >= Number.MAX_SAFE_INTEGER) {
+    throw new Error('内置出图控制修订号已耗尽或无效');
+  }
+  return run.controlRevision + 1;
+};
 
 export const retryDelayMs = (attempt, { baseMs = 5_000, maxMs = 120_000 } = {}) => {
   const exponent = Math.max(0, Math.min(20, Number(attempt) - 1));

@@ -89,13 +89,13 @@ export const createLegacyHandoffRecoveryPort = ({ imagegenHandoffService, now })
 
 export function createPersistenceRecoveryController({
   readRun,
-  writeRun,
+  commitObservedRun,
   withProjectSerial,
   recoveryPort = null,
   imagegenHandoffService = null,
   now
 }) {
-  if (typeof readRun !== 'function' || typeof writeRun !== 'function'
+  if (typeof readRun !== 'function' || typeof commitObservedRun !== 'function'
     || typeof withProjectSerial !== 'function' || typeof now !== 'function') {
     throw new TypeError('persistence recovery controller dependencies are incomplete');
   }
@@ -110,6 +110,10 @@ export function createPersistenceRecoveryController({
   const publicRecoveryPhase = (run) => run.desiredState === 'paused'
     ? 'pausing'
     : 'recovering-output';
+  const commitRecoveryRun = async (projectId, observedRun, mutate) => {
+    const result = await commitObservedRun(projectId, observedRun, mutate);
+    return result.committed ? result.run : null;
+  };
 
   const schedule = (projectId) => {
     if (active.has(projectId)) return;
@@ -119,7 +123,8 @@ export function createPersistenceRecoveryController({
         || run.persistenceRecovery.state === 'blocked') return;
       const startedAt = run.persistenceRecovery.startedAt ?? now().toISOString();
       const attempt = run.persistenceRecovery.attempt + 1;
-      run = updateBuiltinGenerationRun(run, {
+      const observedRun = run;
+      const recoveringRun = updateBuiltinGenerationRun(run, {
         phase: publicRecoveryPhase(run),
         persistenceRecovery: {
           ...run.persistenceRecovery,
@@ -133,7 +138,8 @@ export function createPersistenceRecoveryController({
           )} 张原图片。`
         }
       }, now().toISOString());
-      await writeRun(projectId, run);
+      run = await commitRecoveryRun(projectId, observedRun, () => recoveringRun);
+      if (run === null) return;
       let result;
       try {
         result = normalizeRecoveryPortDecision(await port.recoverProject({
@@ -147,7 +153,7 @@ export function createPersistenceRecoveryController({
         const nextRetryAt = retryable
           ? new Date(now().getTime() + delayFor(attempt)).toISOString()
           : null;
-        run = updateBuiltinGenerationRun(run, {
+        const failedRun = updateBuiltinGenerationRun(run, {
           phase: retryable ? publicRecoveryPhase(run) : 'attention-required',
           ...(retryable ? {} : {
             lastError: safeSupervisorMessage(
@@ -167,10 +173,11 @@ export function createPersistenceRecoveryController({
             )
           }
         }, now().toISOString());
-        await writeRun(projectId, run);
+        await commitRecoveryRun(projectId, run, () => failedRun);
         return;
       }
 
+      const recoveredRun = run;
       if (result.state === 'retry_wait') {
         run = updateBuiltinGenerationRun(run, {
           phase: publicRecoveryPhase(run),
@@ -243,7 +250,7 @@ export function createPersistenceRecoveryController({
           }
         }, now().toISOString());
       }
-      await writeRun(projectId, run);
+      await commitRecoveryRun(projectId, recoveredRun, () => run);
     })).finally(() => {
       if (active.get(projectId) === operation) active.delete(projectId);
     });

@@ -56,12 +56,31 @@ test('production generation control closes and reopens exact project admission a
     observedAt: '2026-08-29T00:00:00.000Z'
   });
   assert.equal(paused.state, 'recovered');
-  assert.deepEqual(calls.slice(0, 2).map(([kind, input]) => [kind, input.state]), [
-    ['admission', 'paused'],
+  assert.deepEqual(calls.map(([kind, input]) => [kind, input.state]), [
     ['admission', 'paused']
   ]);
   await control.resumeGeneration();
   assert.equal(calls.at(-1)[1].state, 'open');
+});
+
+test('production generation control carries the durable supervisor revision to admission', async () => {
+  const { runtime, calls } = makeRuntime();
+  const runId = `builtin-run-${'c'.repeat(32)}`;
+  const generationControlFence = { runId, revision: 7, desiredState: 'paused' };
+  const control = await runtime.resolveGenerationControl({
+    projectId: 'project-a',
+    expectedExecutionId: `execution-${'7'.repeat(32)}`,
+    generationControlFence
+  });
+
+  await control.reconcile({
+    mode: 'pause',
+    startedAt: null,
+    deadlineAt: null,
+    observedAt: '2026-08-29T00:00:00.000Z'
+  });
+
+  assert.deepEqual(calls[0][1].generationControlFence, generationControlFence);
 });
 
 test('production generation control can close new claims before rebuild snapshot work', async () => {

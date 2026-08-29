@@ -1,4 +1,7 @@
-import { updateBuiltinGenerationRun } from './supervisor-state.mjs';
+import {
+  nextBuiltinGenerationControlRevision,
+  updateBuiltinGenerationRun
+} from './supervisor-state.mjs';
 import {
   normalizeRecoveryPortDecision,
   RECOVERY_PORT_VERDICTS
@@ -13,6 +16,7 @@ const SCOPE_KEYS = Object.freeze([
   'executionId'
 ]);
 const EXECUTION_ID_PATTERN = /^execution-[a-f0-9]{32}$/u;
+const RUN_ID_PATTERN = /^builtin-run-[a-f0-9]{32}$/u;
 const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f-\u009f]/u;
 
 const isRecord = (value) => value !== null && typeof value === 'object'
@@ -52,6 +56,24 @@ export const validateGenerationRecoverySummary = (value) => {
   }
 };
 
+export const generationControlFenceForRun = (run) => {
+  if (!isRecord(run)
+    || !RUN_ID_PATTERN.test(run.runId)
+    || !Number.isSafeInteger(run.controlRevision)
+    || run.controlRevision < 0
+    || !['running', 'paused', 'cancelled'].includes(run.desiredState)) {
+    fail(
+      'GENERATION_CONTROL_FENCE_INVALID',
+      'generation control 缺少当前 run 的持久控制修订号'
+    );
+  }
+  return Object.freeze({
+    runId: run.runId,
+    revision: run.controlRevision,
+    desiredState: run.desiredState
+  });
+};
+
 const validateControlScope = (scope, { projectId, expectedExecutionId }) => {
   if (!exactKeys(scope, SCOPE_KEYS)
     || !nonEmptyText(scope.projectRootIdentity, 1024)
@@ -87,7 +109,8 @@ export const bindGenerationControl = async ({
   const adapter = await resolveGenerationControl({
     projectId,
     runId: run.runId,
-    expectedExecutionId: run.sessionTermination.executionId
+    expectedExecutionId: run.sessionTermination.executionId,
+    generationControlFence: generationControlFenceForRun(run)
   });
   if (!isRecord(adapter) || typeof adapter.reconcile !== 'function'
     || typeof adapter.resumeGeneration !== 'function') {
@@ -362,6 +385,7 @@ export const beginGenerationCancellation = ({
   const deadlineAt = run.cancellation.deadlineAt
     ?? new Date(Date.parse(startedAt) + GENERATION_CANCELLATION_TIMEOUT_MS).toISOString();
   return updateBuiltinGenerationRun(run, {
+    controlRevision: nextBuiltinGenerationControlRevision(run),
     desiredState: 'cancelled',
     phase: postCancelIntent === 'rebuild' ? 'cancelling_rebuild' : 'cancelling',
     postCancelIntent,
