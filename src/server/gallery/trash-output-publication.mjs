@@ -1,12 +1,15 @@
 const applyDeliveryResult = (state, groupId, currentImageId, publication) => {
   delete state.outputIdentityByGroup[groupId];
   delete state.unownedOutputByGroup[groupId];
+  delete state.missingOutputByGroup[groupId];
   delete state.legacyUnsyncedOutputByGroup[groupId];
   if (publication?.disposition === 'published') {
     state.outputIdentityByGroup[groupId] = publication.identity;
   } else if (publication?.disposition === 'unowned') {
     state.unownedOutputByGroup[groupId] = currentImageId;
     state.legacyUnsyncedOutputByGroup[groupId] = currentImageId;
+  } else if (publication?.disposition === 'missing') {
+    state.missingOutputByGroup[groupId] = currentImageId;
   }
 };
 
@@ -22,6 +25,7 @@ export const publishDeletedAssetOutputs = async ({
   const deliveryState = {
     outputIdentityByGroup: { ...(context.index.outputIdentityByGroup ?? {}) },
     unownedOutputByGroup: { ...(context.index.unownedOutputByGroup ?? {}) },
+    missingOutputByGroup: { ...(context.index.missingOutputByGroup ?? {}) },
     legacyUnsyncedOutputByGroup: {
       ...(context.index.legacyUnsyncedOutputByGroup ?? {})
     }
@@ -35,6 +39,7 @@ export const publishDeletedAssetOutputs = async ({
     if (!currentReceipt) {
       delete deliveryState.outputIdentityByGroup[groupId];
       delete deliveryState.unownedOutputByGroup[groupId];
+      delete deliveryState.missingOutputByGroup[groupId];
       delete deliveryState.legacyUnsyncedOutputByGroup[groupId];
       if (!ownership) continue;
       await removeOutputMirrorIfOwned(context, outputPath, [{

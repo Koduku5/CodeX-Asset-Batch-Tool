@@ -259,14 +259,12 @@ export const advanceLifecycleOutputInstallation = async ({
         state = await persistState({ ...state, phase: 'detached' });
         return replay();
       }
-      if (candidateBeforeIdentity || !targetBeforeIdentity) {
-        if (!candidateBeforeIdentity && !targetBeforeIdentity) {
-          await resetDetachedCandidate();
-          return replay();
-        }
-        fail('GALLERY_DELETE_OUTPUT_CONFLICT', '安装窗口无法证明移动候选的精确身份', {
-          status: 409
-        });
+      if (candidateBeforeIdentity && targetBeforeIdentity) {
+        return abandonExternalTarget();
+      }
+      if (!candidateBeforeIdentity && !targetBeforeIdentity) {
+        await resetDetachedCandidate();
+        return replay();
       }
       if (!sameFileAcrossPublicationRename(
         state.candidateIdentity,

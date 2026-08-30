@@ -1,10 +1,12 @@
 export const mergeRestoreDeliveryState = ({
   currentState,
   outputIdentityByGroup = {},
-  unownedOutputByGroup = {}
+  unownedOutputByGroup = {},
+  missingOutputByGroup = {}
 }) => {
   const mergedOutputIdentityByGroup = { ...(currentState?.outputIdentityByGroup ?? {}) };
   const mergedUnownedOutputByGroup = { ...(currentState?.unownedOutputByGroup ?? {}) };
+  const mergedMissingOutputByGroup = { ...(currentState?.missingOutputByGroup ?? {}) };
   const legacyUnsyncedOutputByGroup = {
     ...(currentState?.legacyUnsyncedOutputByGroup ?? {})
   };
@@ -13,6 +15,7 @@ export const mergeRestoreDeliveryState = ({
   )) {
     mergedOutputIdentityByGroup[groupId] = identity;
     delete mergedUnownedOutputByGroup[groupId];
+    delete mergedMissingOutputByGroup[groupId];
     delete legacyUnsyncedOutputByGroup[groupId];
   }
   for (const [groupId, imageId] of Object.entries(
@@ -20,11 +23,19 @@ export const mergeRestoreDeliveryState = ({
   )) {
     mergedUnownedOutputByGroup[groupId] = imageId;
     delete mergedOutputIdentityByGroup[groupId];
+    delete mergedMissingOutputByGroup[groupId];
     legacyUnsyncedOutputByGroup[groupId] = imageId;
+  }
+  for (const [groupId, imageId] of Object.entries(missingOutputByGroup)) {
+    mergedMissingOutputByGroup[groupId] = imageId;
+    delete mergedOutputIdentityByGroup[groupId];
+    delete mergedUnownedOutputByGroup[groupId];
+    delete legacyUnsyncedOutputByGroup[groupId];
   }
   return {
     outputIdentityByGroup: mergedOutputIdentityByGroup,
     unownedOutputByGroup: mergedUnownedOutputByGroup,
+    missingOutputByGroup: mergedMissingOutputByGroup,
     legacyUnsyncedOutputByGroup
   };
 };
@@ -55,6 +66,7 @@ export const planTrashRestoreState = async ({
     .map((version) => version.imageId);
   const outputIdentityByGroup = {};
   const unownedOutputByGroup = {};
+  const missingOutputByGroup = {};
   for (const [groupId, imageId] of Object.entries(previousCurrentByGroup)) {
     const receipt = imageId ? receipts.get(imageId) : null;
     const outputPath = entry.outputByGroup[groupId];
@@ -67,6 +79,7 @@ export const planTrashRestoreState = async ({
     );
     if (delivery.disposition === 'owned') outputIdentityByGroup[groupId] = delivery.identity;
     else if (delivery.disposition === 'unowned') unownedOutputByGroup[groupId] = imageId;
+    else if (delivery.disposition === 'missing') missingOutputByGroup[groupId] = imageId;
   }
   return Object.freeze({
     previousCurrentImageId,
@@ -74,6 +87,7 @@ export const planTrashRestoreState = async ({
     restoredHistoryImageIds,
     outputIdentityByGroup,
     unownedOutputByGroup,
+    missingOutputByGroup,
     unownedSourceImageIds: [...new Set([
       ...(currentIndex.unownedSourceImageIds ?? []),
       ...entry.imageIds
@@ -104,7 +118,8 @@ export const applyRestorePublicationState = ({
   const deliveryState = mergeRestoreDeliveryState({
     currentState,
     outputIdentityByGroup: publication.restore.outputIdentityByGroup,
-    unownedOutputByGroup: publication.restore.unownedOutputByGroup
+    unownedOutputByGroup: publication.restore.unownedOutputByGroup,
+    missingOutputByGroup: publication.restore.missingOutputByGroup
   });
   const sourceIdentityByImageId = { ...(currentState?.sourceIdentityByImageId ?? {}) };
   const unownedSourceImageIds = new Set(currentState?.unownedSourceImageIds ?? []);

@@ -16,7 +16,11 @@ import {
   makeGalleryBlobPath,
   normalizeReceipt
 } from './receipt-contracts.mjs';
-import { assertSafePath, readSafeJson } from './path-safety.mjs';
+import {
+  assertSafePath,
+  normalizeProjectRelativePath,
+  readSafeJson
+} from './path-safety.mjs';
 import { resolveProjectScreenplayRoot } from '../project-storage/layout.mjs';
 import { screenplayStoragePaths } from '../../../engine/scripts/lib/project-storage-layout.mjs';
 import { mapWithConcurrency } from './async-pool.mjs';
@@ -25,6 +29,7 @@ import {
   IMAGE_GROUP_ID_PATTERN,
   makePrimaryImageGroupId
 } from './service-contracts.mjs';
+import { assertStableOutputPathOwnership } from './stable-output-paths.mjs';
 
 const INDEX_VERSION = 6;
 const INTEGRITY_STATUSES = new Set(['available', 'missing', 'corrupt']);
@@ -259,6 +264,7 @@ const normalizeStoredIndex = (raw) => {
     || !isObject(raw.legacyUnsyncedOutputByGroup)
     || !isObject(raw.outputIdentityByGroup)
     || !isObject(raw.unownedOutputByGroup)
+    || (raw.missingOutputByGroup !== undefined && !isObject(raw.missingOutputByGroup))
     || !isObject(raw.sourceIdentityByImageId)
     || !Array.isArray(raw.unownedSourceImageIds)
     || !validSnapshotShape(raw.fileSnapshot)) return null;
@@ -277,6 +283,8 @@ const normalizeStoredIndex = (raw) => {
   const legacyUnsyncedOutputByGroup = {};
   const outputIdentityByGroup = {};
   const unownedOutputByGroup = {};
+  const missingOutputByGroup = {};
+  const rawMissingOutputByGroup = raw.missingOutputByGroup ?? {};
   for (const [assetKey, groupId] of Object.entries(raw.primaryGroupByAsset)) {
     if (!IMAGE_GROUP_ID_PATTERN.test(groupId)
       || groupId !== makePrimaryImageGroupId(assetKey)
@@ -288,20 +296,26 @@ const normalizeStoredIndex = (raw) => {
     primaryGroupByAsset[assetKey] = groupId;
     currentByGroup[groupId] = imageId;
     const outputPath = raw.outputByGroup[groupId];
-    if (typeof outputPath !== 'string'
-      || !receipts.some((item) => item.groupId === groupId && item.source.path === outputPath)) {
+    try {
+      if (normalizeProjectRelativePath(outputPath) !== outputPath) return null;
+    } catch {
       return null;
     }
     outputByGroup[groupId] = outputPath;
     const ownedIdentity = raw.outputIdentityByGroup[groupId];
     const unownedCurrent = raw.unownedOutputByGroup[groupId];
-    if (ownedIdentity !== undefined && unownedCurrent !== undefined) return null;
+    const missingCurrent = rawMissingOutputByGroup[groupId];
+    if ([ownedIdentity, unownedCurrent, missingCurrent]
+      .filter((value) => value !== undefined).length > 1) return null;
     if (ownedIdentity !== undefined) {
       if (!validFileIdentity(ownedIdentity)) return null;
       outputIdentityByGroup[groupId] = ownedIdentity;
     } else if (unownedCurrent !== undefined) {
       if (unownedCurrent !== imageId) return null;
       unownedOutputByGroup[groupId] = unownedCurrent;
+    } else if (missingCurrent !== undefined) {
+      if (missingCurrent !== imageId) return null;
+      missingOutputByGroup[groupId] = missingCurrent;
     }
     const legacyCurrent = raw.legacyUnsyncedOutputByGroup[groupId];
     if (legacyCurrent !== undefined) {
@@ -332,7 +346,18 @@ const normalizeStoredIndex = (raw) => {
       !== Object.keys(raw.legacyUnsyncedOutputByGroup).length
     || Object.keys(outputIdentityByGroup).length !== Object.keys(raw.outputIdentityByGroup).length
     || Object.keys(unownedOutputByGroup).length
-      !== Object.keys(raw.unownedOutputByGroup).length) return null;
+      !== Object.keys(raw.unownedOutputByGroup).length
+    || Object.keys(missingOutputByGroup).length
+      !== Object.keys(rawMissingOutputByGroup).length) return null;
+  try {
+    assertStableOutputPathOwnership(
+      new Map(receipts.map((receipt) => [receipt.imageId, receipt])),
+      outputByGroup
+    );
+  } catch (error) {
+    if (error instanceof GalleryServiceError) return null;
+    throw error;
+  }
   const approvedImageIds = raw.approvedImageIds.filter((id) => (
     typeof id === 'string' && IMAGE_ID_PATTERN.test(id) && byId.has(id)
   ));
@@ -366,6 +391,7 @@ const normalizeStoredIndex = (raw) => {
     legacyUnsyncedOutputByGroup,
     outputIdentityByGroup,
     unownedOutputByGroup,
+    missingOutputByGroup,
     sourceIdentityByImageId,
     unownedSourceImageIds,
     approvedImageIds,

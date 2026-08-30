@@ -36,6 +36,7 @@ const repairLifecycleOutputs = async ({
   const deliveryState = {
     outputIdentityByGroup: { ...(index.outputIdentityByGroup ?? {}) },
     unownedOutputByGroup: { ...(index.unownedOutputByGroup ?? {}) },
+    missingOutputByGroup: { ...(index.missingOutputByGroup ?? {}) },
     legacyUnsyncedOutputByGroup: { ...(index.legacyUnsyncedOutputByGroup ?? {}) }
   };
   const entry = lifecycle.trash.entries.find((item) => (
@@ -73,12 +74,15 @@ const repairLifecycleOutputs = async ({
     );
     delete deliveryState.outputIdentityByGroup[groupId];
     delete deliveryState.unownedOutputByGroup[groupId];
+    delete deliveryState.missingOutputByGroup[groupId];
     delete deliveryState.legacyUnsyncedOutputByGroup[groupId];
     if (result.disposition === 'published') {
       deliveryState.outputIdentityByGroup[groupId] = result.identity;
     } else if (result.disposition === 'unowned') {
       deliveryState.unownedOutputByGroup[groupId] = currentImageId;
       deliveryState.legacyUnsyncedOutputByGroup[groupId] = currentImageId;
+    } else if (result.disposition === 'missing') {
+      deliveryState.missingOutputByGroup[groupId] = currentImageId;
     }
     await checkpoint();
   }

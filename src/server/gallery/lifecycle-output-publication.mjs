@@ -21,7 +21,7 @@ import {
   lifecycleRetractionPaths,
   resetLifecycleCandidatePath
 } from './lifecycle-publication-paths.mjs';
-import { assertSafePath, ensureSafeDirectory, projectPath } from './path-safety.mjs';
+import { ensureSafeDirectory, projectPath } from './path-safety.mjs';
 import {
   fileIdentity,
   pngSnapshotsMatch,
@@ -60,6 +60,32 @@ export const createLifecycleOutputPublication = ({
   removeOwnedPng,
   lifecycleFault = async () => {}
 }) => {
+  const settleUnavailableOutput = async (context, output, replaceableSnapshots) => {
+    for (const owner of replaceableSnapshots) {
+      if (!owner?.snapshot || !owner?.identity) continue;
+      try {
+        if (await removeOwnedPng(
+          context,
+          output.relative,
+          owner.snapshot,
+          owner.identity
+        )) break;
+      } catch (error) {
+        if (![
+          'ENOENT', 'GALLERY_IMAGE_NOT_FOUND', 'GALLERY_PATH_MISSING',
+          'GALLERY_IMAGE_CHANGED', 'INVALID_GALLERY_IMAGE'
+        ].includes(error?.code)) throw error;
+      }
+    }
+    try {
+      await lstat(output.absolute);
+      return Object.freeze({ disposition: 'unowned', identity: null });
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error;
+      return Object.freeze({ disposition: 'missing', identity: null });
+    }
+  };
+
   const replaceOutputMirrorFromBlob = async (
     context,
     receipt,
@@ -69,7 +95,18 @@ export const createLifecycleOutputPublication = ({
   ) => {
     const output = projectPath(context.projectRoot, targetRelativePath);
     const blob = projectPath(context.projectRoot, receipt.blobPath);
-    await assertSafePath(context.projectRoot, blob.absolute, { type: 'file' });
+    if (receipt.integrityStatus && receipt.integrityStatus !== 'available') {
+      return settleUnavailableOutput(context, output, replaceableSnapshots);
+    }
+    try {
+      await captureOwnedPng(context, blob.relative, receipt.source);
+    } catch (error) {
+      if (![
+        'ENOENT', 'GALLERY_IMAGE_NOT_FOUND', 'GALLERY_PATH_MISSING',
+        'GALLERY_IMAGE_CHANGED', 'INVALID_GALLERY_IMAGE'
+      ].includes(error?.code)) throw error;
+      return settleUnavailableOutput(context, output, replaceableSnapshots);
+    }
     let journal = await readLifecyclePublication(context.projectRoot, context.paths);
     if (!journal || journal.deletionId !== deletionId || !groupId) {
       fail('GALLERY_LIFECYCLE_RECOVERY_REQUIRED', '稳定输出缺少 lifecycle publication 所有权', {
@@ -310,9 +347,8 @@ export const createLifecycleOutputPublication = ({
         } else if (state.phase === 'prepared') {
           try {
             await lstat(output.absolute);
-            fail('GALLERY_DELETE_OUTPUT_CONFLICT', '原本缺失的正式输出已被其他写入者占用', {
-              status: 409
-            });
+            await persistState({ ...state, phase: 'abandoning', publishedIdentity: null });
+            return replay();
           } catch (error) {
             if (error?.code !== 'ENOENT') throw error;
           }

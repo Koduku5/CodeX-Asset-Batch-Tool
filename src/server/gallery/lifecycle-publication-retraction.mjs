@@ -149,10 +149,21 @@ export const replayLifecycleRetraction = async ({
       optionalIdentity(target.absolute),
       optionalIdentity(retract.absolute)
     ]);
+    const recoveredExactMove = targetIdentity && retractIdentity
+      && sameFileAcrossPublicationRename(
+        current.retraction.acquireIdentity,
+        retractIdentity
+      );
     if (targetIdentity && retractIdentity) {
-      conflict('publication 回撤取得阶段的公开与私有命名空间同时被占用');
+      if (!recoveredExactMove) {
+        conflict('publication 回撤取得阶段的公开与私有命名空间同时被占用');
+      }
     }
-    if (targetIdentity) {
+    if (recoveredExactMove) {
+      // The exact source move committed before its phase write. A newly
+      // recreated public namespace belongs to the concurrent writer; replay
+      // advances only the journal-owned private object below.
+    } else if (targetIdentity) {
       if (!sameFileIdentity(targetIdentity, current.retraction.acquireIdentity)) {
         return abandonUnmovedRetraction(current, persistState);
       }
@@ -165,7 +176,8 @@ export const replayLifecycleRetraction = async ({
       }
       try {
         await moveFileNoReplace(target.absolute, retract.absolute, {
-          expectedIdentity: current.retraction.acquireIdentity
+          expectedIdentity: current.retraction.acquireIdentity,
+          root: context.projectRoot
         });
       } catch (error) {
         if (error?.code === 'ESOURCECHANGED') {
@@ -304,7 +316,8 @@ export const replayLifecycleRetraction = async ({
       }
       try {
         await moveFileNoReplace(retract.absolute, destination.absolute, {
-          expectedIdentity: current.retraction.movedIdentity
+          expectedIdentity: current.retraction.movedIdentity,
+          root: context.projectRoot
         });
       } catch (error) {
         if (error?.code === 'ESOURCECHANGED') {

@@ -2,9 +2,18 @@ import { installGalleryBlob } from './blob-store.mjs';
 import { IMAGE_OUTPUT_RELATIVE_ROOT, TYPE_DIRECTORIES } from './constants.mjs';
 import { fail } from './errors.mjs';
 import { preserveCurrentState, storeImmutableReceipt } from './gallery-index.mjs';
-import { writeBindingState } from './lifecycle-state.mjs';
+import { activeTrashedImageIds, writeBindingState } from './lifecycle-state.mjs';
 import { makeAssetKey, makeImportedImageId, normalizeReceipt } from './receipt-contracts.mjs';
 import { assertProjectId, findReceipt, normalizeClock } from './service-contracts.mjs';
+
+const assertExternalAssetNotTrashed = (context, rawReceipts, assetKey) => {
+  const trashedImageIds = activeTrashedImageIds(context.lifecycle.trash);
+  if ([...rawReceipts.values()].some((receipt) => (
+    receipt.assetKey === assetKey && trashedImageIds.has(receipt.imageId)
+  ))) {
+    fail('GALLERY_IMAGE_IN_TRASH', '回收站中的外部图片不能变更资产绑定', { status: 409 });
+  }
+};
 
 export const createGalleryExternalAssetOperations = ({
   serializeWithCacheSafety,
@@ -54,6 +63,7 @@ export const createGalleryExternalAssetOperations = ({
             fail('GALLERY_IMPORT_ID_CONFLICT', '同一 importId 已用于其他图片或文件名', { status: 409 });
           }
           if (target) {
+            assertExternalAssetNotTrashed(context, rawReceipts, priorByImport.assetKey);
             const nowIso = normalizeClock(clock);
             const remaining = context.lifecycle.bindings.bindings
               .filter((binding) => binding.externalAssetKey !== assetKey);
@@ -180,6 +190,7 @@ export const createGalleryExternalAssetOperations = ({
         const rawReceipts = await loadAllRawReceipts(context);
         const source = [...rawReceipts.values()].find((receipt) => receipt.assetKey === assetKey);
         if (!source) fail('GALLERY_EXTERNAL_ASSET_NOT_FOUND', '外部资产不存在', { status: 404 });
+        assertExternalAssetNotTrashed(context, rawReceipts, assetKey);
         await assertImagesNotReferencedByActiveWork(
           context,
           [...rawReceipts.values()]
@@ -245,6 +256,7 @@ export const createGalleryExternalAssetOperations = ({
         if (![...rawReceipts.values()].some((receipt) => receipt.assetKey === assetKey)) {
           fail('GALLERY_EXTERNAL_ASSET_NOT_FOUND', '外部资产不存在', { status: 404 });
         }
+        assertExternalAssetNotTrashed(context, rawReceipts, assetKey);
         await assertImagesNotReferencedByActiveWork(
           context,
           [...rawReceipts.values()]

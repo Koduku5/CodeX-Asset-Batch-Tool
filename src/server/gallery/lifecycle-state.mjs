@@ -5,6 +5,7 @@ import { validFileIdentity } from './publication-identity.mjs';
 import { readSafeJson } from './path-safety.mjs';
 import { writeJsonAtomic } from './persistence.mjs';
 import { cleanText, isObject, makeAssetKey } from './receipt-contracts.mjs';
+import { omitCoveredHistoricalAliases } from './stable-output-paths.mjs';
 
 const FORMAL_TYPES = new Set(GALLERY_TYPES.filter((type) => type !== 'external'));
 const EXTERNAL_ASSET_KEY = /^external:external-[a-f0-9]{32}$/u;
@@ -331,7 +332,7 @@ export const projectGalleryReceipts = (receipts, lifecycle) => {
   const bindings = new Map(lifecycle.bindings.bindings.map((item) => [item.externalAssetKey, item]));
   const trashed = activeTrashedImageIds(lifecycle.trash);
   const projected = new Map();
-  for (const [imageId, receipt] of receipts) {
+  for (const [imageId, receipt] of omitCoveredHistoricalAliases(receipts)) {
     if (trashed.has(imageId)) continue;
     const binding = bindings.get(receipt.assetKey);
     if (!binding) {

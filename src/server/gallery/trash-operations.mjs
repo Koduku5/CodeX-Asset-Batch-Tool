@@ -25,6 +25,7 @@ import {
 import { assertSafePath, projectPath } from './path-safety.mjs';
 import { trashEntryDto } from './trash-dto.mjs';
 import { createTrashDeliveryInspector } from './trash-delivery-state.mjs';
+import { deletionClosure } from './trash-delete-selection.mjs';
 import { publishDeletedAssetOutputs } from './trash-output-publication.mjs';
 import {
   assertImageId,
@@ -39,28 +40,6 @@ const assertDeletionId = (value) => {
     fail('INVALID_GALLERY_DELETION', '回收站删除操作编号无效');
   }
   return value;
-};
-
-const deletionClosure = (index, rootImageId, scope) => {
-  const root = findReceipt(index, rootImageId);
-  if (scope === 'asset') {
-    return Object.freeze(index.receipts
-      .filter((receipt) => receipt.assetKey === root.assetKey)
-      .map((receipt) => receipt.imageId));
-  }
-  const selected = new Set([root.imageId]);
-  let changed = true;
-  while (changed) {
-    changed = false;
-    for (const receipt of index.receipts) {
-      if (receipt.parentImageId && selected.has(receipt.parentImageId)
-        && !selected.has(receipt.imageId)) {
-        selected.add(receipt.imageId);
-        changed = true;
-      }
-    }
-  }
-  return Object.freeze([...selected]);
 };
 
 export const createGalleryTrashOperations = ({
@@ -406,6 +385,7 @@ export const createGalleryTrashOperations = ({
           restoredHistoryImageIds: restoreHistoryImageIds,
           outputIdentityByGroup: restoreOutputIdentityByGroup,
           unownedOutputByGroup: restoreUnownedOutputByGroup,
+          missingOutputByGroup: restoreMissingOutputByGroup,
           unownedSourceImageIds: restoreUnownedSourceImageIds
         } = restoreState;
         await beginLifecyclePublication(context.projectRoot, context.paths, {
@@ -418,6 +398,7 @@ export const createGalleryTrashOperations = ({
             restoredHistoryImageIds: restoreHistoryImageIds,
             outputIdentityByGroup: restoreOutputIdentityByGroup,
             unownedOutputByGroup: restoreUnownedOutputByGroup,
+            missingOutputByGroup: restoreMissingOutputByGroup,
             unownedSourceImageIds: restoreUnownedSourceImageIds
           }
         }, { beforeWrite: () => assertRootIdentityUnchanged(context) });
@@ -451,7 +432,8 @@ export const createGalleryTrashOperations = ({
             ...mergeRestoreDeliveryState({
               currentState: context.index,
               outputIdentityByGroup: restoreOutputIdentityByGroup,
-              unownedOutputByGroup: restoreUnownedOutputByGroup
+              unownedOutputByGroup: restoreUnownedOutputByGroup,
+              missingOutputByGroup: restoreMissingOutputByGroup
             }),
             sourceIdentityByImageId: Object.fromEntries(Object.entries(
               context.index.sourceIdentityByImageId ?? {}
@@ -473,8 +455,12 @@ export const createGalleryTrashOperations = ({
           );
           if (publication.disposition === 'published') {
             restoreOutputIdentityByGroup[priorGroupId] = publication.identity;
+            delete restoreMissingOutputByGroup[priorGroupId];
           } else if (publication.disposition === 'unowned') {
             restoreUnownedOutputByGroup[priorGroupId] = prior.imageId;
+            delete restoreMissingOutputByGroup[priorGroupId];
+          } else if (publication.disposition === 'missing') {
+            restoreMissingOutputByGroup[priorGroupId] = prior.imageId;
           }
           await lifecycleFault('after_lifecycle_output_result_before_delivery_persist');
           await updateLifecycleRestoreDelivery(
@@ -483,7 +469,8 @@ export const createGalleryTrashOperations = ({
             deletionId,
             {
               outputIdentityByGroup: restoreOutputIdentityByGroup,
-              unownedOutputByGroup: restoreUnownedOutputByGroup
+              unownedOutputByGroup: restoreUnownedOutputByGroup,
+              missingOutputByGroup: restoreMissingOutputByGroup
             },
             { beforeWrite: () => assertRootIdentityUnchanged(context) }
           );
@@ -493,7 +480,8 @@ export const createGalleryTrashOperations = ({
             ...mergeRestoreDeliveryState({
               currentState: context.index,
               outputIdentityByGroup: restoreOutputIdentityByGroup,
-              unownedOutputByGroup: restoreUnownedOutputByGroup
+              unownedOutputByGroup: restoreUnownedOutputByGroup,
+              missingOutputByGroup: restoreMissingOutputByGroup
             }),
             sourceIdentityByImageId: context.index.sourceIdentityByImageId ?? {},
             unownedSourceImageIds: context.index.unownedSourceImageIds ?? []

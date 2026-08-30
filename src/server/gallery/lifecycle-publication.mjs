@@ -222,6 +222,7 @@ const normalizeJournal = (value) => {
   const ownedRemoval = value.ownedRemoval ?? null;
   const restoreOutputIdentities = restore?.outputIdentityByGroup ?? {};
   const restoreUnownedOutputs = restore?.unownedOutputByGroup ?? {};
+  const restoreMissingOutputs = restore?.missingOutputByGroup ?? {};
   const restoreUnownedSources = restore?.unownedSourceImageIds ?? [];
   if (!outputOwnershipByGroup || typeof outputOwnershipByGroup !== 'object'
     || Array.isArray(outputOwnershipByGroup)
@@ -254,6 +255,14 @@ const normalizeJournal = (value) => {
       || Object.entries(restoreUnownedOutputs).some(([groupId, imageId]) => (
         !IMAGE_GROUP_ID_PATTERN.test(groupId) || !IMAGE_ID_PATTERN.test(imageId ?? '')
         || Object.hasOwn(restoreOutputIdentities, groupId)
+        || Object.hasOwn(restoreMissingOutputs, groupId)
+      ))
+      || !restoreMissingOutputs || typeof restoreMissingOutputs !== 'object'
+      || Array.isArray(restoreMissingOutputs)
+      || Object.entries(restoreMissingOutputs).some(([groupId, imageId]) => (
+        !IMAGE_GROUP_ID_PATTERN.test(groupId) || !IMAGE_ID_PATTERN.test(imageId ?? '')
+        || Object.hasOwn(restoreOutputIdentities, groupId)
+        || Object.hasOwn(restoreUnownedOutputs, groupId)
       ))
       || !Array.isArray(restoreUnownedSources)
       || restoreUnownedSources.some((imageId) => !IMAGE_ID_PATTERN.test(imageId ?? ''))
@@ -277,6 +286,7 @@ const normalizeJournal = (value) => {
       restoredHistoryImageIds: Object.freeze([...restore.restoredHistoryImageIds]),
       outputIdentityByGroup: Object.freeze({ ...restoreOutputIdentities }),
       unownedOutputByGroup: Object.freeze({ ...restoreUnownedOutputs }),
+      missingOutputByGroup: Object.freeze({ ...restoreMissingOutputs }),
       unownedSourceImageIds: Object.freeze([...restoreUnownedSources])
     }),
     ownedRemoval: ownedRemoval === null ? null : Object.freeze({
@@ -388,7 +398,7 @@ export const updateLifecycleRestoreDelivery = async (
   projectRoot,
   paths,
   deletionId,
-  { outputIdentityByGroup, unownedOutputByGroup },
+  { outputIdentityByGroup, unownedOutputByGroup, missingOutputByGroup = {} },
   { beforeWrite = null } = {}
 ) => {
   const journal = await readLifecyclePublication(projectRoot, paths);
@@ -402,7 +412,8 @@ export const updateLifecycleRestoreDelivery = async (
     restore: {
       ...journal.restore,
       outputIdentityByGroup,
-      unownedOutputByGroup
+      unownedOutputByGroup,
+      missingOutputByGroup
     }
   });
   await writeJsonAtomic(projectRoot, paths.lifecyclePublication, next, { beforeWrite });

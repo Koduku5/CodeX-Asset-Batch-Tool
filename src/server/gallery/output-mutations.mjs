@@ -84,7 +84,8 @@ export const createGalleryOutputMutations = ({
       }
       try {
         await moveFileNoReplace(quarantine.absolute, deletion.absolute, {
-          expectedIdentity: owned.identity
+          expectedIdentity: owned.identity,
+          root: context.projectRoot
         });
       } catch (error) {
         if (error?.code === 'ESOURCECHANGED') return false;
@@ -98,7 +99,10 @@ export const createGalleryOutputMutations = ({
           status: 409
         });
       }
-      await unlinkFileExact(deletion.absolute, { expectedIdentity: privatelyOwned });
+      await unlinkFileExact(deletion.absolute, {
+        expectedIdentity: privatelyOwned,
+        root: context.projectRoot
+      });
       await syncGalleryDirectory(dirname(deletion.absolute));
       return true;
     };
@@ -149,7 +153,8 @@ export const createGalleryOutputMutations = ({
       }
       try {
         await moveFileNoReplace(acquisition.absolute, target.absolute, {
-          expectedIdentity: acquiredIdentity
+          expectedIdentity: acquiredIdentity,
+          root: context.projectRoot
         });
       } catch (error) {
         if (error?.code !== 'EEXIST') throw error;
@@ -180,11 +185,6 @@ export const createGalleryOutputMutations = ({
         optionalIdentity(acquisition.absolute)
       ]);
       const acquiredIdentity = ownedRemoval.acquiredIdentity;
-      if (targetIdentity && acquisitionIdentity) {
-        fail('GALLERY_DELETE_OUTPUT_CONFLICT', '文件删除取得阶段的两个命名空间同时被占用', {
-          status: 409
-        });
-      }
       if (acquisitionIdentity) {
         if (!sameFileIdentity(acquisitionIdentity, acquiredIdentity)) {
           fail('GALLERY_DELETE_OUTPUT_CONFLICT', '文件删除取得命名空间已被外部文件替换', {
@@ -195,7 +195,10 @@ export const createGalleryOutputMutations = ({
           return restoreAcquiredReplacement(acquiredIdentity);
         }
         try {
-          await unlinkFileExact(acquisition.absolute, { expectedIdentity: acquisitionIdentity });
+          await unlinkFileExact(acquisition.absolute, {
+            expectedIdentity: acquisitionIdentity,
+            root: context.projectRoot
+          });
         } catch (error) {
           if (error?.code === 'ESOURCECHANGED') {
             await clearOwnedRemoval();
@@ -247,20 +250,25 @@ export const createGalleryOutputMutations = ({
         optionalIdentity(target.absolute),
         optionalIdentity(acquisition.absolute)
       ]);
-      if (targetIdentity && acquisitionIdentity) {
+      const recoveredExactMove = targetIdentity && acquisitionIdentity
+        && sameFileAcrossPublicationRename(
+          ownedRemoval.acquireIdentity,
+          acquisitionIdentity
+        );
+      if (targetIdentity && acquisitionIdentity && !recoveredExactMove) {
         fail('GALLERY_DELETE_OUTPUT_CONFLICT', '文件删除取得阶段出现两个 namespace', {
           status: 409
         });
       }
-      if (targetIdentity) {
+      if (!recoveredExactMove && targetIdentity) {
         if (!sameFileIdentity(targetIdentity, ownedRemoval.acquireIdentity)) {
-          fail('GALLERY_DELETE_OUTPUT_CONFLICT', '文件删除 source 不再匹配取得 journal', {
-            status: 409
-          });
+          await clearOwnedRemoval();
+          return removeQuarantineIfOwned();
         }
         try {
           await moveFileNoReplace(target.absolute, acquisition.absolute, {
-            expectedIdentity: ownedRemoval.acquireIdentity
+            expectedIdentity: ownedRemoval.acquireIdentity,
+            root: context.projectRoot
           });
         } catch (error) {
           if (error?.code === 'ESOURCECHANGED') {
@@ -271,11 +279,11 @@ export const createGalleryOutputMutations = ({
         }
         await syncGalleryDirectory(dirname(target.absolute));
         await lifecycleFault('after_owned_remove_acquire_move_unjournaled');
-      } else if (!acquisitionIdentity
+      } else if (!recoveredExactMove && (!acquisitionIdentity
         || !sameFileAcrossPublicationRename(
           ownedRemoval.acquireIdentity,
           acquisitionIdentity
-        )) {
+        ))) {
         fail('GALLERY_DELETE_OUTPUT_CONFLICT', '未记账取得文件不属于当前删除事务', {
           status: 409
         });
@@ -298,7 +306,10 @@ export const createGalleryOutputMutations = ({
           status: 409
         });
       }
-      await unlinkFileExact(deletion.absolute, { expectedIdentity: deletionIdentity });
+      await unlinkFileExact(deletion.absolute, {
+        expectedIdentity: deletionIdentity,
+        root: context.projectRoot
+      });
       await syncGalleryDirectory(dirname(deletion.absolute));
     } catch (error) {
       if (error?.code !== 'ENOENT') throw error;
@@ -344,7 +355,10 @@ export const createGalleryOutputMutations = ({
     }
     if (!sameFileAcrossPublicationRename(expectedIdentity, anchoredIdentity)) {
       try {
-        await unlinkFileExact(quarantine.absolute, { expectedIdentity: anchoredIdentity });
+        await unlinkFileExact(quarantine.absolute, {
+          expectedIdentity: anchoredIdentity,
+          root: context.projectRoot
+        });
         await syncGalleryDirectory(dirname(quarantine.absolute));
       } catch (error) {
         if (error?.code !== 'ESOURCECHANGED') throw error;
@@ -383,7 +397,8 @@ export const createGalleryOutputMutations = ({
     await lifecycleFault('before_owned_remove_acquire_namespace');
     try {
       await moveFileNoReplace(target.absolute, acquisition.absolute, {
-        expectedIdentity: ownedRemoval.acquireIdentity
+        expectedIdentity: ownedRemoval.acquireIdentity,
+        root: context.projectRoot
       });
     } catch (error) {
       if (error?.code === 'ESOURCECHANGED') {
