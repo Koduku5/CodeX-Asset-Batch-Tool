@@ -1,7 +1,7 @@
 import { installGalleryBlob } from './blob-store.mjs';
 import { IMAGE_OUTPUT_RELATIVE_ROOT, TYPE_DIRECTORIES } from './constants.mjs';
 import { fail } from './errors.mjs';
-import { storeImmutableReceipt } from './gallery-index.mjs';
+import { preserveCurrentState, storeImmutableReceipt } from './gallery-index.mjs';
 import { writeBindingState } from './lifecycle-state.mjs';
 import { makeAssetKey, makeImportedImageId, normalizeReceipt } from './receipt-contracts.mjs';
 import { assertProjectId, findReceipt, normalizeClock } from './service-contracts.mjs';
@@ -149,12 +149,9 @@ export const createGalleryExternalAssetOperations = ({
             bindings
           }));
         }
-        const preservedCurrent = targetAlreadyHasImage ? {
-          version: 1,
-          updatedAt: createdAt,
-          currentByAsset: { ...context.index.currentByAsset },
-          approvedImageIds: [...context.index.approvedImageIds]
-        } : null;
+        const preservedCurrent = targetAlreadyHasImage
+          ? preserveCurrentState(context.index, createdAt)
+          : null;
         context = await rebuildAndCache(context, rawReceipts, createdAt, preservedCurrent
           ? { currentState: preservedCurrent }
           : {});
@@ -217,12 +214,9 @@ export const createGalleryExternalAssetOperations = ({
           ]
         }, { beforeWrite: () => assertRootIdentityUnchanged(context) });
         context = contextWithLifecycle(context, Object.freeze({ ...context.lifecycle, bindings }));
-        const preservedCurrent = targetCurrentImageId ? {
-          version: 1,
-          updatedAt: nowIso,
-          currentByAsset: { ...context.index.currentByAsset },
-          approvedImageIds: [...context.index.approvedImageIds]
-        } : null;
+        const preservedCurrent = targetCurrentImageId
+          ? preserveCurrentState(context.index, nowIso)
+          : null;
         context = await rebuildAndCache(context, rawReceipts, nowIso, preservedCurrent
           ? { currentState: preservedCurrent }
           : {});

@@ -356,6 +356,21 @@ export const makeCurrentState = (index, receipt, nowIso) => {
   };
 };
 
+export const preserveCurrentState = (
+  index,
+  nowIso,
+  { currentByAsset = index.currentByAsset } = {}
+) => ({
+  version: 1,
+  updatedAt: nowIso,
+  currentByAsset: { ...currentByAsset },
+  primaryGroupByAsset: { ...index.primaryGroupByAsset },
+  currentByGroup: { ...index.currentByGroup },
+  outputByGroup: { ...index.outputByGroup },
+  legacyUnsyncedOutputByGroup: { ...(index.legacyUnsyncedOutputByGroup ?? {}) },
+  approvedImageIds: [...index.approvedImageIds]
+});
+
 export const updateCurrentState = async (
   projectRoot,
   paths,

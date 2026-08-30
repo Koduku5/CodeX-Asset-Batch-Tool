@@ -3,6 +3,7 @@ import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { fail } from './errors.mjs';
+import { preserveCurrentState } from './gallery-index.mjs';
 import { writeBindingState, writeTrashState, projectGalleryReceipts } from './lifecycle-state.mjs';
 import { assertSafePath, projectPath } from './path-safety.mjs';
 import { assertImageId, assertProjectId, findReceipt, normalizeClock } from './service-contracts.mjs';
@@ -272,12 +273,7 @@ export const createGalleryTrashOperations = ({
         const currentByAsset = { ...context.index.currentByAsset };
         if (prior && !currentByAsset[prior.assetKey]) currentByAsset[prior.assetKey] = prior.imageId;
         context = await rebuildAndCache(context, rawReceipts, nowIso, {
-          currentState: {
-            version: 1,
-            updatedAt: nowIso,
-            currentByAsset,
-            approvedImageIds: [...context.index.approvedImageIds]
-          }
+          currentState: preserveCurrentState(context.index, nowIso, { currentByAsset })
         });
         if (prior && context.index.currentByAsset[prior.assetKey] === prior.imageId) {
           await replaceOutputMirrorFromBlob(context, prior, new Set());

@@ -1722,6 +1722,28 @@ test('legacy current state keeps the stable output path when a revision is alrea
   assert.equal(migrated.assets[0].currentImageId, revisedId);
   const migrationState = JSON.parse(await readFile(paths.current, 'utf8'));
   assert.equal(migrationState.legacyUnsyncedOutputByGroup[registration.groupId], revisedId);
+  const importId = '234567890abcdef1234567890abcdef1';
+  const stagedPath = '.ka/state/gallery/import-staging/legacy-marker-binding.png';
+  await writePng(fixture.root, stagedPath.split('/'), PNG_C);
+  const imported = await restarted.importExternalImage({
+    projectId: 'project-a', importId, sourceName: '迁移期间绑定.png',
+    normalizedSourcePath: stagedPath
+  });
+  await restarted.bindExternalAsset({
+    projectId: 'project-a', externalAssetId: `external-${importId}`,
+    target: {
+      assetKey: 'characters:CHAR-001-EP1', assetType: 'characters',
+      assetId: 'CHAR-001-EP1', assetName: '赵婉'
+    }
+  });
+  const deleted = await restarted.deleteImages({
+    projectId: 'project-a', imageId: imported.imageId, scope: 'branch'
+  });
+  await restarted.restoreTrash({
+    projectId: 'project-a', deletionId: deleted.deletionId
+  });
+  const reboundState = JSON.parse(await readFile(paths.current, 'utf8'));
+  assert.equal(reboundState.legacyUnsyncedOutputByGroup[registration.groupId], revisedId);
   await restarted.setCurrent({
     projectId: 'project-a',
     imageId: original,
