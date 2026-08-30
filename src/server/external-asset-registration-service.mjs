@@ -26,6 +26,10 @@ import {
 
 export const MAX_EXTERNAL_ASSET_WORKBOOK_BYTES = 50 * 1024 * 1024;
 const PROJECT_ID = /^(?=.{1,64}$)[A-Za-z0-9](?:[A-Za-z0-9_-]*[A-Za-z0-9])?$/u;
+const FORMAL_PUBLICATION_CONFLICTS = new Set([
+  'FORMAL_ASSET_CURRENT_MISMATCH',
+  'FORMAL_ASSET_OPERATION_CONFLICT'
+]);
 
 export class ExternalAssetRegistrationServiceError extends Error {
   constructor(code, message, { status = 400, details = null, cause = null } = {}) {
@@ -220,10 +224,7 @@ const transactionFailure = (phase, error) => {
 
 const publicationFailure = (error) => {
   if (!(error instanceof FormalAssetCatalogError)) throw error;
-  const conflict = [
-    'FORMAL_ASSET_CURRENT_MISMATCH',
-    'FORMAL_ASSET_OPERATION_CONFLICT'
-  ].includes(error.code);
+  const conflict = FORMAL_PUBLICATION_CONFLICTS.has(error.code);
   fail(error.code, error.message, {
     status: conflict ? 409 : 503,
     cause: error
@@ -236,6 +237,7 @@ const publishOrConfirm = async ({ catalog, candidate, expectedCurrentRef, operat
   } catch (error) {
     const committedRevision = await catalog.readCurrent().catch(() => null);
     if (committedRevision?.operationId === operationId
+      && committedRevision.source === candidate.source
       && committedRevision.reference.assetsSha256 === assetsSha256(candidate.assets)) {
       return committedRevision.reference;
     }
@@ -331,10 +333,7 @@ export const createExternalAssetRegistrationService = ({
         journalSnapshot.sha256
       );
     } catch (cause) {
-      if (cause instanceof FormalAssetCatalogError && [
-        'FORMAL_ASSET_CURRENT_MISMATCH',
-        'FORMAL_ASSET_OPERATION_CONFLICT'
-      ].includes(cause.code)) {
+      if (cause instanceof FormalAssetCatalogError && FORMAL_PUBLICATION_CONFLICTS.has(cause.code)) {
         try {
           await transactionalCommit(cacheRoot, 'external_asset_publication_recovery_rollback', new Map(), {
             operations: compatibilityRollbackOperations({

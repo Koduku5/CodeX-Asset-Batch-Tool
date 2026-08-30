@@ -319,6 +319,33 @@ test('external import replays the same operation and rejects operation reuse for
   assert.deepEqual(current.assets.map(({ assetId }) => assetId), ['CHAR-002-EP3', 'PROP-009-EP2']);
 });
 
+test('same operation and assets from a different source remains a formal conflict', async (context) => {
+  const projectRoot = await makeProject(context);
+  const workbookPath = path.join(projectRoot, 'cross-source-conflict.xlsx');
+  await writeFinalWorkbook(workbookPath);
+  const catalog = catalogFor(projectRoot);
+  const internalReference = await catalog.publish({
+    source: 'internal',
+    assets: [{
+      assetId: 'CHR-031-S07', category: 'characters', assetName: '袁基（雨夜便服）',
+      productionNotes: '深色便服被雨水打湿。', scriptSetting: '奉命夜访洛阳宫城。',
+      appearanceCount: 4, sourceOrder: 1
+    }]
+  }, null, 'cross-source-operation');
+  const beforeConflict = await compatibilitySnapshot(projectRoot);
+
+  await assert.rejects(registerRealWorkbook({
+    projectRoot,
+    workbookPath,
+    operationId: 'cross-source-operation'
+  }), (error) => error?.code === 'FORMAL_ASSET_OPERATION_CONFLICT' && error.status === 409);
+
+  assert.deepEqual(await compatibilitySnapshot(projectRoot), beforeConflict);
+  const current = await catalog.readCurrent();
+  assert.equal(current.source, 'internal');
+  assert.deepEqual(current.reference, internalReference);
+});
+
 test('catalog storage failure rolls the compatibility projection back exactly', async (context) => {
   const projectRoot = await makeProject(context);
   const workbookPath = path.join(projectRoot, 'catalog-storage-failure.xlsx');
