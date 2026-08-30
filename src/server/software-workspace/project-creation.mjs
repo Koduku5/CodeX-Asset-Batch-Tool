@@ -3,7 +3,7 @@ import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { ensureCurrentProjectLayoutV4 } from '../project-storage/current-project-layout.mjs';
-import { writeScreenplayPipelineState } from '../screenplay-pipeline/state-store.mjs';
+import { writeInitialScreenplayPipelineState } from '../screenplay-pipeline/state-store.mjs';
 import { SOFTWARE_WORKSPACE_SCHEMA_VERSION, fail, sanitizeScreenplayFilename } from './contracts.mjs';
 import { assertPathInside, lstatOrNull } from './path-safety.mjs';
 import { createProjectEnvelope } from './project-envelope.mjs';
@@ -52,7 +52,7 @@ export const createProjectDirectory = async (workspace, {
         flag: 'wx',
         mode: 0o600
       });
-      await writeScreenplayPipelineState(stagingRoot, screenplay.document);
+      await writeInitialScreenplayPipelineState(stagingRoot, screenplay.document);
     }
     await renameWithRetry(stagingRoot, projectRoot);
   } catch (error) {

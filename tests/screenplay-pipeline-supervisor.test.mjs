@@ -1,9 +1,14 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
+import {
+  currentScreenplayStoragePaths,
+  projectOwnerPath
+} from '../engine/scripts/lib/project-storage-layout.mjs';
 import { createScreenplayPipelineSupervisor } from '../src/server/screenplay-pipeline-supervisor.mjs';
 import { createSoftwareWorkspace } from '../src/server/software-workspace.mjs';
 
@@ -93,6 +98,27 @@ test('TXT screenplay creates a layout v4 project with traceable episode and scen
   ]);
   assert.match(status.sourceFingerprint, /^[a-f0-9]{64}$/u);
   assert.equal(status.sourceFrozenAt, null);
+
+  const project = await fixture.workspace.getProject(created.projectId);
+  const storage = currentScreenplayStoragePaths(projectOwnerPath(project.projectRoot, 'screenplay'));
+  const manifest = JSON.parse(await readFile(storage.manifest, 'utf8'));
+  const progress = JSON.parse(await readFile(storage.readingProgress, 'utf8'));
+  const expectedSourceManifest = [{
+    name: '雾港.txt',
+    size: Buffer.byteLength(screenplay),
+    sha256: createHash('sha256').update(Buffer.from(screenplay)).digest('hex')
+  }];
+  assert.deepEqual(manifest, {
+    protocolVersion: 1,
+    layoutVersion: 4,
+    owner: 'screenplay-pipeline',
+    sourceManifest: expectedSourceManifest,
+    createdAt: '2026-08-30T01:02:03.000Z',
+    updatedAt: '2026-08-30T01:02:03.000Z'
+  });
+  assert.equal(progress.protocolVersion, 1);
+  assert.equal(progress.owner, 'screenplay-pipeline');
+  assert.deepEqual(progress.sourceManifest, expectedSourceManifest);
 });
 
 test('Markdown keeps duplicate, skipped, and out-of-order labels while assigning document-order indexes', async (context) => {
@@ -157,9 +183,9 @@ test('unrecognized episode or scene boundaries fail before any project is publis
   }
 });
 
-test('run start freezes the source fingerprint and changed content requires a new project', async (context) => {
+test('run start freezes the complete raw source fingerprint and changed bytes require a new project', async (context) => {
   const fixture = await createFixture(context);
-  const original = '第一集 起点\n第1场 客厅\n门铃响起。';
+  const original = '第一集 起点\r\n第1场 客厅\r\n门铃响起。';
   const created = await fixture.supervisor.createProject({
     displayName: '冻结来源',
     screenplay: { filename: 'source.txt', buffer: Buffer.from(original, 'utf8') }
@@ -194,6 +220,11 @@ test('run start freezes the source fingerprint and changed content requires a ne
   assert.deepEqual(await fixture.supervisor.start({ projectId: created.projectId }), frozen);
 
   const project = await fixture.workspace.getProject(created.projectId);
+  await writeFile(join(project.screenplayRoot, 'source.txt'), original.replaceAll('\r\n', '\n'), 'utf8');
+  await assert.rejects(
+    fixture.supervisor.start({ projectId: created.projectId }),
+    { code: 'SCREENPLAY_SOURCE_CHANGED' }
+  );
   await writeFile(join(project.screenplayRoot, 'source.txt'), '彻底换稿且不再包含任何边界。', 'utf8');
   await assert.rejects(
     fixture.supervisor.start({ projectId: created.projectId }),
@@ -222,6 +253,25 @@ test('layout 1.2 project returns LEGACY_PROJECT_UNSUPPORTED without scanning or 
   );
 
   assert.deepEqual(await treeContents(projectRoot), before);
+});
+
+test('a published project with only one ownership document fails closed as invalid state', async (context) => {
+  const fixture = await createFixture(context);
+  const created = await fixture.supervisor.createProject({
+    displayName: '清单缺失',
+    screenplay: {
+      filename: 'source.txt',
+      buffer: Buffer.from('第一集 起点\n第1场 客厅\n门铃响起。')
+    }
+  });
+  const project = await fixture.workspace.getProject(created.projectId);
+  const storage = currentScreenplayStoragePaths(projectOwnerPath(project.projectRoot, 'screenplay'));
+  await rm(storage.manifest);
+
+  await assert.rejects(
+    fixture.supervisor.getStatus({ projectId: created.projectId }),
+    { code: 'SCREENPLAY_STATE_INVALID' }
+  );
 });
 
 test('common Chinese separators and episode-scene slug lines are recognized as original labels', async (context) => {

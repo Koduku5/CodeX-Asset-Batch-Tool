@@ -2,7 +2,11 @@ import { createHash } from 'node:crypto';
 import { extname } from 'node:path';
 
 import { PROJECT_STORAGE_LAYOUT_VERSION } from '../../../engine/scripts/lib/project-storage-layout.mjs';
-import { SCREENPLAY_PIPELINE_STATE_VERSION, fail } from './contracts.mjs';
+import {
+  SCREENPLAY_PIPELINE_OWNER,
+  SCREENPLAY_PIPELINE_PROTOCOL_VERSION,
+  fail
+} from './contracts.mjs';
 
 const LABEL_NUMBER = '[0-9零〇一二两三四五六七八九十百]+';
 const MARKDOWN_HEADING = '(?:#{1,6}[ \\t]+)?';
@@ -67,11 +71,9 @@ const indexScenes = (episodes) => {
   }));
 };
 
-export const sourceFingerprintFor = (filename, normalizedText) => createHash('sha256')
+export const sourceFingerprintFor = (sourceManifest) => createHash('sha256')
   .update('ka-screenplay-source-v1\0', 'utf8')
-  .update(filename, 'utf8')
-  .update('\0', 'utf8')
-  .update(normalizedText, 'utf8')
+  .update(JSON.stringify(sourceManifest), 'utf8')
   .digest('hex');
 
 export const prepareScreenplaySource = ({ projectId, filename, buffer, createdAt }) => {
@@ -93,15 +95,22 @@ export const prepareScreenplaySource = ({ projectId, filename, buffer, createdAt
       '无法同时识别剧本的集边界和场景边界；不会创建可运行项目'
     );
   }
-  const sourceFingerprint = sourceFingerprintFor(filename, normalizedText);
+  const sourceManifest = Object.freeze([Object.freeze({
+    name: filename,
+    size: buffer.byteLength,
+    sha256: createHash('sha256').update(buffer).digest('hex')
+  })]);
+  const sourceFingerprint = sourceFingerprintFor(sourceManifest);
   return Object.freeze({
     source: Object.freeze({ filename, buffer: Buffer.from(buffer) }),
     document: Object.freeze({
-      version: SCREENPLAY_PIPELINE_STATE_VERSION,
+      protocolVersion: SCREENPLAY_PIPELINE_PROTOCOL_VERSION,
       layoutVersion: PROJECT_STORAGE_LAYOUT_VERSION,
+      owner: SCREENPLAY_PIPELINE_OWNER,
       projectId,
       phase: 'ready',
       sourceFilename: filename,
+      sourceManifest,
       sourceFingerprint,
       sourceFrozenAt: null,
       normalizedByteLength: Buffer.byteLength(normalizedText, 'utf8'),

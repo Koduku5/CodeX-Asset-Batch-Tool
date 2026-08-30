@@ -286,20 +286,7 @@ export class SoftwareWorkspace {
     }
     return toPublicProject(metadata, projectRoot);
   }
-  async createProject(displayName) {
-    const normalizedName = validateDisplayName(displayName, this.maxDisplayNameLength);
-    await this.initialize();
-    const projectId = projectIdFromDisplayName(normalizedName);
-    if (this.#projectMutations.has(projectId)) fail('PROJECT_MUTATION_BUSY', `项目 ${projectId} 正在执行其他项目操作`);
-    const projectRoot = this.#projectRoot(projectId);
-    const projectIds = await this.#scanProjectIds();
-    await assertNoPendingProjectDeletion(this.projectsRoot, projectId);
-    return createProjectDirectory(this, {
-      normalizedName, projectId, projectRoot, projectIds
-    });
-  }
-
-  async createProjectFromScreenplay(displayName, screenplay) {
+  async #createProject(displayName, screenplay = null) {
     const normalizedName = validateDisplayName(displayName, this.maxDisplayNameLength);
     await this.initialize();
     const projectId = projectIdFromDisplayName(normalizedName);
@@ -310,6 +297,14 @@ export class SoftwareWorkspace {
     return createProjectDirectory(this, {
       normalizedName, projectId, projectRoot, projectIds, screenplay
     });
+  }
+
+  async createProject(displayName) {
+    return this.#createProject(displayName);
+  }
+
+  async createProjectFromScreenplay(displayName, screenplay) {
+    return this.#createProject(displayName, screenplay);
   }
 
   async renameProject(projectId, displayName) {
