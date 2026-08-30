@@ -10,20 +10,9 @@ import {
 } from './gallery/gallery-index.mjs';
 import { scanHistoricalImages } from './gallery/historical-import.mjs';
 import { loadFreshStoredIndex } from './gallery/index-cache.mjs';
-import {
-  loadGalleryLifecycleState,
-  projectGalleryReceipts,
-  restoreStorageIdentity
-} from './gallery/lifecycle-state.mjs';
-import {
-  normalizeReceipt,
-  receiptSourcePath
-} from './gallery/receipt-contracts.mjs';
-import {
-  identifyCanonicalProjectRoot,
-  readVerifiedPng,
-  rootFromResolution
-} from './gallery/path-safety.mjs';
+import { loadGalleryLifecycleState, projectGalleryReceipts, restoreStorageIdentity } from './gallery/lifecycle-state.mjs';
+import { normalizeReceipt, receiptSourcePath } from './gallery/receipt-contracts.mjs';
+import { identifyCanonicalProjectRoot, readVerifiedPng, rootFromResolution } from './gallery/path-safety.mjs';
 import {
   assertProjectId,
   findReceipt,
@@ -42,10 +31,10 @@ import { createGalleryTrashOperations } from './gallery/trash-operations.mjs';
 import { recoverCurrentVersionPublication } from './gallery/current-version-publication.mjs';
 import { createGalleryCurrentOperations } from './gallery/service-current-operations.mjs';
 import { readDerivedGroupOrder } from './gallery/derived-group-order.mjs';
-import {
-  completeLifecyclePublication,
-  readLifecyclePublication
-} from './gallery/lifecycle-publication.mjs';
+import { completeLifecyclePublication, readLifecyclePublication } from './gallery/lifecycle-publication.mjs';
+import { completeLifecycleRecovery } from './gallery/lifecycle-recovery.mjs';
+import { makeGallerySerializer } from './gallery/serialization.mjs';
+import { createGalleryMutationSerializer } from './gallery/mutation-serialization.mjs';
 
 export { GalleryServiceError } from './gallery/errors.mjs';
 export {
@@ -54,19 +43,6 @@ export {
   MAX_GALLERY_IMAGE_BYTES
 } from './gallery/constants.mjs';
 
-const makeSerializer = () => {
-  const tails = new Map();
-  return async (key, operation) => {
-    const previous = tails.get(key) ?? Promise.resolve();
-    const running = previous.catch(() => {}).then(operation);
-    tails.set(key, running);
-    try {
-      return await running;
-    } finally {
-      if (tails.get(key) === running) tails.delete(key);
-    }
-  };
-};
 export function createGalleryService({
   resolveProjectRoot,
   clock = () => new Date(),
@@ -98,7 +74,7 @@ export function createGalleryService({
     || typeof registrationFault !== 'function') {
     throw new TypeError('gallery dependencies must be functions');
   }
-  const serialize = makeSerializer();
+  const serialize = makeGallerySerializer();
   const indexCache = new Map();
   let replaceOutputMirrorFromBlob;
   let removeOutputMirrorIfOwned;
@@ -111,45 +87,6 @@ export function createGalleryService({
       fail('PROJECT_LAYOUT_BUSY', '项目存储正在被任务占用，暂时无法迁移图库', { status: 409 });
     }
     preparedLayouts.set(projectRoot, rootIdentity);
-  };
-
-  const repairLifecycleOutputs = async (context, receipts, checkpoint) => {
-    const { index, lifecycle } = context;
-    for (const [assetKey, groupId] of Object.entries(index.primaryGroupByAsset)) {
-      const currentImageId = index.currentByGroup[groupId];
-      const currentReceipt = index.receipts.find((receipt) => receipt.imageId === currentImageId);
-      const outputPath = index.outputByGroup[groupId];
-      if (!currentReceipt || !outputPath
-        || index.legacyUnsyncedOutputByGroup?.[groupId] === currentImageId) continue;
-      const replaceableSnapshots = new Set(index.receipts
-        .filter((receipt) => receipt.assetKey === assetKey && receipt.outputPurpose === 'primary')
-        .map((receipt) => receipt.source.sha256));
-      for (const entry of lifecycle.trash.entries) {
-        for (const version of entry.versions.filter((version) => version.groupId === groupId)) {
-          const raw = receipts.get(version.imageId);
-          if (raw) replaceableSnapshots.add(raw.source.sha256);
-        }
-      }
-      await replaceOutputMirrorFromBlob(
-        context,
-        currentReceipt,
-        replaceableSnapshots,
-        outputPath
-      );
-      await checkpoint();
-    }
-    const livePrimaryGroups = new Set(Object.values(index.primaryGroupByAsset));
-    for (const entry of lifecycle.trash.entries) {
-      for (const [groupId, outputPath] of Object.entries(entry.outputByGroup)) {
-        if (livePrimaryGroups.has(groupId)) continue;
-        const ownedSnapshots = new Set(entry.versions
-          .filter((version) => version.groupId === groupId)
-          .map((version) => receipts.get(version.imageId)?.source.sha256)
-          .filter(Boolean));
-        await removeOutputMirrorIfOwned(context, outputPath, ownedSnapshots);
-        await checkpoint();
-      }
-    }
   };
 
   const prepare = async (projectId) => {
@@ -194,15 +131,18 @@ export function createGalleryService({
         const context = {
           id, projectRoot, rootIdentity, paths, lifecycle, derivedOrderByImageId, index: stored
         };
-        if (lifecyclePublication) {
-          const receipts = await loadReceiptsImpl(projectRoot, paths, { beforeWrite: checkpoint });
-          await repairLifecycleOutputs(context, receipts, checkpoint);
-        }
-        if (lifecyclePublication) {
-          await completeLifecyclePublication(
-            projectRoot, paths, lifecyclePublication.deletionId, { beforeWrite: checkpoint }
-          );
-        }
+        const receipts = lifecyclePublication
+          ? await loadReceiptsImpl(projectRoot, paths, { beforeWrite: checkpoint })
+          : null;
+        await completeLifecycleRecovery({
+          context,
+          receipts,
+          publication: lifecyclePublication,
+          checkpoint,
+          replaceOutputMirrorFromBlob,
+          removeOutputMirrorIfOwned,
+          removeOwnedPng
+        });
         return context;
       }
     }
@@ -235,14 +175,15 @@ export function createGalleryService({
     const context = {
       id, projectRoot, rootIdentity, paths, lifecycle, derivedOrderByImageId, index
     };
-    if (lifecyclePublication) {
-      await repairLifecycleOutputs(context, receipts, checkpoint);
-    }
-    if (lifecyclePublication) {
-      await completeLifecyclePublication(
-        projectRoot, paths, lifecyclePublication.deletionId, { beforeWrite: checkpoint }
-      );
-    }
+    await completeLifecycleRecovery({
+      context,
+      receipts,
+      publication: lifecyclePublication,
+      checkpoint,
+      replaceOutputMirrorFromBlob,
+      removeOutputMirrorIfOwned,
+      removeOwnedPng
+    });
     return context;
   };
 
@@ -291,23 +232,10 @@ export function createGalleryService({
     return result;
   };
 
-  const serializeWithCacheSafety = (
-    id,
-    operation,
-    { invalidateOnError = false } = {}
-  ) => serialize(id, async () => {
-    try {
-      return await operation();
-    } catch (error) {
-      if (invalidateOnError || [
-        'PROJECT_ROOT_CHANGED',
-        'PROJECT_ROOT_UNAVAILABLE',
-        'PROJECT_ROOT_UNSAFE'
-      ].includes(error?.code)) {
-        indexCache.delete(id);
-      }
-      throw error;
-    }
+  const serializeWithCacheSafety = createGalleryMutationSerializer({
+    serialize,
+    prepare,
+    invalidateCache: (id) => indexCache.delete(id)
   });
 
   const rebuildAndCache = async (context, receipts, nowIso, buildOptions = {}) => {
@@ -366,6 +294,7 @@ export function createGalleryService({
     readVerifiedPng: readVerifiedPngImpl
   });
   const { publishImportedOutput } = outputMutations;
+  const { captureOwnedPng, removeOwnedPng } = outputMutations;
   replaceOutputMirrorFromBlob = outputMutations.replaceOutputMirrorFromBlob;
   removeOutputMirrorIfOwned = outputMutations.removeOutputMirrorIfOwned;
 
@@ -509,6 +438,8 @@ export function createGalleryService({
     createGalleryTrashOperations({
       ...lifecycleRuntime,
       replaceOutputMirrorFromBlob,
+      captureOwnedPng,
+      removeOwnedPng,
       withCachedIndex,
       readStoredReceipt: readStoredReceiptImpl,
       lifecycleFault

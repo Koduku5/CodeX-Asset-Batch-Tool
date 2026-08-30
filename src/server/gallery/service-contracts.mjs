@@ -5,9 +5,10 @@ import {
   PROJECT_ID_PATTERN
 } from './constants.mjs';
 import { fail } from './errors.mjs';
+import { IMAGE_GROUP_ID_PATTERN } from './identity-contracts.mjs';
 import { makeImportedImageId } from './receipt-contracts.mjs';
 
-export const IMAGE_GROUP_ID_PATTERN = /^grp-[a-f0-9]{64}$/u;
+export { IMAGE_GROUP_ID_PATTERN } from './identity-contracts.mjs';
 
 export const makePrimaryImageGroupId = (assetKey) => (
   `grp-${createHash('sha256').update('primary').update('\0').update(assetKey).digest('hex')}`

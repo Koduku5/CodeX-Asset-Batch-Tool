@@ -16,44 +16,19 @@ import { readCurrentState } from './gallery-index.mjs';
 import { storeCurrentOperation } from './current-version-operations.mjs';
 import { syncGalleryDirectory, writeJsonAtomic } from './persistence.mjs';
 import { inspectPng } from './png.mjs';
+import {
+  fileIdentity,
+  preparedIdentitySurvivesHardLink,
+  sameFileAcrossRename,
+  sameFileIdentity,
+  validFileIdentity
+} from './publication-identity.mjs';
 import { assertSafePath, projectPath, readSafeJson } from './path-safety.mjs';
 
 const snapshotsMatch = (left, right) => left?.sha256 === right?.sha256
   && left?.size === right?.size
   && left?.width === right?.width
   && left?.height === right?.height;
-
-const fileIdentity = (info) => Object.freeze({
-  dev: info.dev,
-  ino: info.ino,
-  size: info.size,
-  birthtimeMs: info.birthtimeMs,
-  ctimeMs: info.ctimeMs,
-  mtimeMs: info.mtimeMs
-});
-
-const sameFileIdentity = (left, right) => left?.dev === right?.dev
-  && left?.ino === right?.ino
-  && left?.size === right?.size
-  && left?.birthtimeMs === right?.birthtimeMs
-  && left?.ctimeMs === right?.ctimeMs
-  && left?.mtimeMs === right?.mtimeMs;
-
-const preparedIdentitySurvivesHardLink = (prepared, linked) => prepared?.dev === linked?.dev
-  && prepared?.ino === linked?.ino
-  && prepared?.size === linked?.size
-  && prepared?.birthtimeMs === linked?.birthtimeMs
-  && prepared?.mtimeMs === linked?.mtimeMs;
-
-const sameFileAcrossRename = (before, after) => before?.dev === after?.dev
-  && before?.ino === after?.ino
-  && before?.size === after?.size
-  && before?.birthtimeMs === after?.birthtimeMs
-  && before?.mtimeMs === after?.mtimeMs;
-
-const validFileIdentity = (value) => value && typeof value === 'object'
-  && ['dev', 'ino', 'size', 'birthtimeMs', 'ctimeMs', 'mtimeMs']
-    .every((key) => Number.isFinite(value[key]));
 
 const matchesPreviousIdentity = (journal, identity) => Boolean(
   sameFileIdentity(journal.previousIdentity, identity)

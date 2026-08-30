@@ -35,7 +35,8 @@ export const galleryPaths = (projectRoot) => Object.freeze({
   trash: join(projectRoot, ...GALLERY_RELATIVE_ROOT, 'trash-state.v1.json'),
   lifecyclePublication: join(
     projectRoot, ...GALLERY_RELATIVE_ROOT, 'lifecycle-publication.v1.json'
-  )
+  ),
+  mutationLock: join(projectRoot, ...GALLERY_RELATIVE_ROOT, '.mutation.lock')
 });
 
 const readReceiptFile = async (

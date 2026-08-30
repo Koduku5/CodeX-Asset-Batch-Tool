@@ -373,6 +373,10 @@ test('delete crash replay is safe at receipt-blob, group-state, output, and clea
       const revision = await registerPrimaryRevision(
         fixture, originalImageId, `delete-crash-${stage}`, '2026-08-30T02:01:00.000Z'
       );
+      const revisionSource = join(
+        fixture.root,
+        ...`输出/资产图/返修/角色/${ASSET_ID}/${revision.childImageId}.png`.split('/')
+      );
       await fixture.service.setCurrent({
         projectId: PROJECT_ID,
         imageId: revision.childImageId,
@@ -406,6 +410,7 @@ test('delete crash replay is safe at receipt-blob, group-state, output, and clea
         assert.equal(gallery.assets[0].currentImageId, originalImageId);
         assert.equal((await restarted.listTrash({ projectId: PROJECT_ID })).entries.length, 1);
         assert.deepEqual(await readFile(fixture.primaryAbsolute), PRIMARY_PNG);
+        await assert.rejects(access(revisionSource), { code: 'ENOENT' });
       }
       assert.equal(await readFile(receiptPath, 'utf8'), immutableReceipt);
     });
@@ -591,16 +596,7 @@ test('independent service instances publish at most one concurrent lifecycle own
   t.after(() => rm(fixture.root, { recursive: true, force: true }));
   const primaryImageId = (await fixture.service.list({ projectId: PROJECT_ID }))
     .assets[0].currentImageId;
-  let arrivals = 0;
-  let release;
-  const barrier = new Promise((resolve) => { release = resolve; });
-  const lifecycleFault = async (stage) => {
-    if (stage !== 'after_receipt_blob_verify') return;
-    arrivals += 1;
-    if (arrivals === 2) release();
-    await barrier;
-  };
-  const services = [fixture.createService({ lifecycleFault }), fixture.createService({ lifecycleFault })];
+  const services = [fixture.createService(), fixture.createService()];
   const results = await Promise.allSettled(services.map((service) => service.deleteImages({
     projectId: PROJECT_ID,
     imageId: primaryImageId,
@@ -613,4 +609,82 @@ test('independent service instances publish at most one concurrent lifecycle own
   const trash = await restarted.listTrash({ projectId: PROJECT_ID });
   assert.equal(trash.entries.length, 1);
   assert.deepEqual(trash.entries[0].imageIds, [primaryImageId]);
+});
+
+test('recovery never removes a same-bytes stable output replacement it does not own', async (t) => {
+  const fixture = await makeProject();
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const primaryImageId = (await fixture.service.list({ projectId: PROJECT_ID }))
+    .assets[0].currentImageId;
+  const crashing = fixture.createService({
+    lifecycleFault: async (stage) => {
+      if (stage !== 'after_group_persist') return;
+      const error = new Error('crash:before-owned-output-remove');
+      error.simulateProcessCrash = true;
+      throw error;
+    }
+  });
+  await assert.rejects(crashing.deleteImages({
+    projectId: PROJECT_ID,
+    imageId: primaryImageId,
+    scope: 'asset'
+  }), /crash:before-owned-output-remove/u);
+  await rm(fixture.primaryAbsolute);
+  await writeFile(fixture.primaryAbsolute, PRIMARY_PNG);
+
+  const restarted = fixture.createService();
+  await assert.rejects(restarted.list({ projectId: PROJECT_ID, refresh: true }), {
+    code: 'GALLERY_DELETE_OUTPUT_CONFLICT'
+  });
+  assert.deepEqual(await readFile(fixture.primaryAbsolute), PRIMARY_PNG);
+});
+
+test('an active lifecycle publication excludes receipt and current writers across services', async (t) => {
+  const fixture = await makeProject();
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const originalImageId = (await fixture.service.list({ projectId: PROJECT_ID }))
+    .assets[0].currentImageId;
+  const revision = await registerPrimaryRevision(
+    fixture, originalImageId, 'writer-exclusion-primary', '2026-08-30T02:01:00.000Z'
+  );
+  let entered;
+  let release;
+  const atFault = new Promise((resolve) => { entered = resolve; });
+  const hold = new Promise((resolve) => { release = resolve; });
+  const deletingService = fixture.createService({
+    lifecycleFault: async (stage) => {
+      if (stage !== 'after_trash_persist') return;
+      entered();
+      await hold;
+    }
+  });
+  const deletion = deletingService.deleteImages({
+    projectId: PROJECT_ID,
+    imageId: revision.childImageId,
+    scope: 'branch'
+  });
+  await atFault;
+
+  const competingService = fixture.createService();
+  const derivedImageId = imageId('writer-exclusion-derived');
+  const receipt = derivedReceipt({
+    parentImageId: originalImageId,
+    childImageId: derivedImageId,
+    originKind: 'derivation',
+    createdAt: '2026-08-30T02:02:00.000Z'
+  });
+  await writePng(fixture.root, receipt.source.path, DERIVED_PNG);
+  try {
+    await assert.rejects(competingService.registerReceipt({ projectId: PROJECT_ID, receipt }), {
+      code: 'GALLERY_MUTATION_BUSY'
+    });
+    await assert.rejects(competingService.setCurrent({
+      projectId: PROJECT_ID,
+      imageId: originalImageId,
+      operationId: '9'.repeat(32)
+    }), { code: 'GALLERY_MUTATION_BUSY' });
+  } finally {
+    release();
+    await deletion;
+  }
 });

@@ -26,7 +26,9 @@
 
 衍生创建和组内返修都要求 32 位小写十六进制 `requestId`。同一请求与同一目标重放返回持久队列中的原结果，即使进程已重启或图库源暂时不可读；同一请求绑定不同来源、预设或目标组时返回冲突。已绑定外部图片把绑定后的有效资产身份写入耐久任务，因此首次回执、跨进程重放与最终 Gallery receipt 使用同一个目标组。derived current 按耐久队列中的任务顺序推进，不把墙钟时间或随机 `imageId` 当作发布授权；服务内直接登记会在同一串行事务中显式推进。receipt-only 恢复只接受同组 revision 谱系；缺少队列顺序的合法单链可由唯一叶节点恢复，无法证明先后的分叉会关闭失败。队列、receipt、blob、每组 current 与恢复索引继续使用图库现有原子写入、跨进程独占发布和完整性验证协议，不建立旁路状态。
 
-删除单个版本时，`branch` 范围包含该版本的全部来源后代，`asset` 范围包含该视觉资产的全部 primary/derived 版本；任何版本都不会因删除而移动到另一组。回收记录逐版本保存 `assetKey`、`groupId`、`purpose`、`versionId`、父/来源版本和删除前 current 身份，并保存受影响主图组的稳定输出路径。恢复先用不可变 receipt 复核这些身份，再把版本投影回原组；已有组 current 保持唯一，恢复的 derived 版本作为同组历史返回，不重放“新返修自动推进 current”。只有整个组被删除时，恢复才用删除前的组 current 重建该组。删除/恢复通过排他 lifecycle publication 记录串行提交 trash、组 current/index 与稳定输出；进程退出后按 trash 提交点前滚或回滚，receipt/blob 仍不可变，输出只接受属于该事务版本集合的内容。
+删除单个版本时，`branch` 范围包含该版本的全部来源后代，`asset` 范围包含该视觉资产的全部 primary/derived 版本；任何版本都不会因删除而移动到另一组。回收记录逐版本保存 `assetKey`、`groupId`、`purpose`、`versionId`、父/来源版本和删除前 current 身份，并保存受影响主图组的稳定输出路径。恢复先用不可变 receipt 复核这些身份，再把版本投影回原组；已有组 current 保持唯一，恢复的 derived 版本作为同组历史返回，不重放“新返修自动推进 current”。只有整个组被删除时，恢复才用删除前的组 current 重建该组。
+
+删除/恢复通过排他 lifecycle publication 记录串行提交 trash、组 current/index、source cleanup 与稳定输出；进程退出后按 trash 提交点前滚或回滚，receipt/blob 仍不可变。回收状态与恢复日志同时保存待删除 source/稳定输出的完整文件身份 token；恢复只删除或替换仍与该 token 一致的文件，同字节但由其他写入者替换的文件也会失败关闭。稳定输出替换复用 shared exclusive publication，在分离旧输出、安装候选、验证 PNG 与回滚的每一步核对精确身份。所有 Gallery 读写入口还共享 `.mutation.lock` 的跨进程短租约，防止 register、set-current 与 lifecycle writer 基于彼此的过期索引交错提交。
 
 每份 v2 receipt 都绑定 `.ka/state/gallery/blobs/<sha256前两位>/<sha256>.png`。blob 在 receipt 发布前由来源文件独立复制、同步并校验，不与正式输出建立硬链接；receipt 后续只引用这个不可变副本。`outputPath` 仅记录交付来源，交付文件被覆盖、移动或删除不会改变图库版本。旧 v1 receipt 在原输出仍可验证时会懒迁移；缺失或损坏的版本保留在谱系中并显示完整性诊断，不会级联隐藏后代。
 
@@ -50,7 +52,8 @@
 │     │  ├─ current-operations/       # 设为 current 的不可变幂等操作回执
 │     │  ├─ current-publication.json  # 仅在切换中的输出/current 恢复日志
 │     │  ├─ trash-state.v1.json       # 保留 asset/group/purpose/version/source lineage 的回收状态
-│     │  └─ lifecycle-publication.v1.json # 删除/恢复跨 trash、组状态与输出的排他恢复记录
+│     │  ├─ lifecycle-publication.v1.json # 删除/恢复跨 trash、组状态与输出的排他恢复记录
+│     │  └─ .mutation.lock             # Gallery 公共读写入口的跨进程短租约
 │     └─ image-revisions/
 │        ├─ 队列.json                 # 追加式返修队列
 │        ├─ 进度.json                 # 返修状态、重试与完成回执

@@ -2,6 +2,10 @@ import { rm } from 'node:fs/promises';
 import { dirname } from 'node:path';
 
 import { fail } from './errors.mjs';
+import { GALLERY_DELETION_ID_PATTERN } from './identity-contracts.mjs';
+import { IMAGE_ID_PATTERN } from './constants.mjs';
+import { IMAGE_GROUP_ID_PATTERN } from './identity-contracts.mjs';
+import { validFileIdentity } from './publication-identity.mjs';
 import { syncGalleryDirectory, writeJsonImmutable } from './persistence.mjs';
 import { readSafeJson } from './path-safety.mjs';
 
@@ -11,14 +15,26 @@ const normalizeJournal = (value) => {
     || value.kind !== 'gallery-lifecycle-publication'
     || !['delete', 'restore'].includes(value.operation)
     || typeof value.deletionId !== 'string'
-    || !/^gallery-delete-[a-f0-9]{32}$/u.test(value.deletionId)) {
+    || !GALLERY_DELETION_ID_PATTERN.test(value.deletionId)) {
     fail('GALLERY_LIFECYCLE_RECOVERY_REQUIRED', '图库生命周期恢复记录无效', { status: 409 });
+  }
+  const outputOwnershipByGroup = value.outputOwnershipByGroup ?? {};
+  if (!outputOwnershipByGroup || typeof outputOwnershipByGroup !== 'object'
+    || Array.isArray(outputOwnershipByGroup)
+    || Object.entries(outputOwnershipByGroup).some(([groupId, ownership]) => (
+      !IMAGE_GROUP_ID_PATTERN.test(groupId)
+      || !ownership || typeof ownership !== 'object' || Array.isArray(ownership)
+      || !IMAGE_ID_PATTERN.test(ownership.imageId ?? '')
+      || !validFileIdentity(ownership.identity)
+    ))) {
+    fail('GALLERY_LIFECYCLE_RECOVERY_REQUIRED', '图库生命周期输出所有权无效', { status: 409 });
   }
   return Object.freeze({
     version: 1,
     kind: 'gallery-lifecycle-publication',
     operation: value.operation,
-    deletionId: value.deletionId
+    deletionId: value.deletionId,
+    outputOwnershipByGroup: Object.freeze({ ...outputOwnershipByGroup })
   });
 };
 

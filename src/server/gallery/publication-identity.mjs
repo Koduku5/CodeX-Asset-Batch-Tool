@@ -1,0 +1,31 @@
+export const fileIdentity = (info) => Object.freeze({
+  dev: info.dev,
+  ino: info.ino,
+  size: info.size,
+  birthtimeMs: info.birthtimeMs,
+  ctimeMs: info.ctimeMs,
+  mtimeMs: info.mtimeMs
+});
+
+export const sameFileIdentity = (left, right) => left?.dev === right?.dev
+  && left?.ino === right?.ino
+  && left?.size === right?.size
+  && left?.birthtimeMs === right?.birthtimeMs
+  && left?.ctimeMs === right?.ctimeMs
+  && left?.mtimeMs === right?.mtimeMs;
+
+export const preparedIdentitySurvivesHardLink = (prepared, linked) => prepared?.dev === linked?.dev
+  && prepared?.ino === linked?.ino
+  && prepared?.size === linked?.size
+  && prepared?.birthtimeMs === linked?.birthtimeMs
+  && prepared?.mtimeMs === linked?.mtimeMs;
+
+export const sameFileAcrossRename = (before, after) => before?.dev === after?.dev
+  && before?.ino === after?.ino
+  && before?.size === after?.size
+  && before?.birthtimeMs === after?.birthtimeMs
+  && before?.mtimeMs === after?.mtimeMs;
+
+export const validFileIdentity = (value) => value && typeof value === 'object'
+  && ['dev', 'ino', 'size', 'birthtimeMs', 'ctimeMs', 'mtimeMs']
+    .every((key) => Number.isFinite(value[key]));

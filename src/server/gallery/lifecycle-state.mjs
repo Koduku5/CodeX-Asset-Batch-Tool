@@ -1,13 +1,13 @@
 import { GALLERY_TYPES, IMAGE_ID_PATTERN } from './constants.mjs';
 import { fail } from './errors.mjs';
+import { GALLERY_DELETION_ID_PATTERN, IMAGE_GROUP_ID_PATTERN } from './identity-contracts.mjs';
+import { validFileIdentity } from './publication-identity.mjs';
 import { readSafeJson } from './path-safety.mjs';
 import { writeJsonAtomic } from './persistence.mjs';
 import { cleanText, isObject, makeAssetKey } from './receipt-contracts.mjs';
 
 const FORMAL_TYPES = new Set(GALLERY_TYPES.filter((type) => type !== 'external'));
 const EXTERNAL_ASSET_KEY = /^external:external-[a-f0-9]{32}$/u;
-const DELETION_ID = /^gallery-delete-[a-f0-9]{32}$/u;
-const IMAGE_GROUP_ID = /^grp-[a-f0-9]{64}$/u;
 
 export const emptyBindingState = () => Object.freeze({
   version: 1,
@@ -49,7 +49,7 @@ const normalizeBinding = (value) => {
 
 const normalizeTrashEntry = (value) => {
   if (!isObject(value)
-    || !DELETION_ID.test(cleanText(value.deletionId))
+    || !GALLERY_DELETION_ID_PATTERN.test(cleanText(value.deletionId))
     || !['branch', 'asset'].includes(value.scope)
     || !Array.isArray(value.imageIds)
     || !value.imageIds.length
@@ -75,7 +75,7 @@ const normalizeTrashEntry = (value) => {
     : value.previousCurrentByGroup;
   if (!isObject(previousCurrentByGroup)
     || Object.entries(previousCurrentByGroup).some(([groupId, imageId]) => (
-      !IMAGE_GROUP_ID.test(groupId)
+      !IMAGE_GROUP_ID_PATTERN.test(groupId)
       || (imageId !== null && !IMAGE_ID_PATTERN.test(cleanText(imageId)))
     ))) {
     fail('GALLERY_TRASH_STATE_INVALID', '图库回收站原图片组 current 状态无效', { status: 409 });
@@ -89,14 +89,17 @@ const normalizeTrashEntry = (value) => {
       || !IMAGE_ID_PATTERN.test(cleanText(version.imageId))
       || cleanText(version.versionId) !== cleanText(version.imageId)
       || !cleanText(version.assetKey)
-      || !IMAGE_GROUP_ID.test(cleanText(version.groupId))
+      || !IMAGE_GROUP_ID_PATTERN.test(cleanText(version.groupId))
       || !cleanText(version.purpose)
       || (version.parentImageId !== null
         && !IMAGE_ID_PATTERN.test(cleanText(version.parentImageId)))
       || (version.sourceImageId !== null
         && !IMAGE_ID_PATTERN.test(cleanText(version.sourceImageId)))
       || version.sourceImageId !== version.parentImageId
-      || typeof version.wasCurrent !== 'boolean') {
+      || typeof version.wasCurrent !== 'boolean'
+      || (version.sourceIdentity !== undefined
+        && version.sourceIdentity !== null
+        && !validFileIdentity(version.sourceIdentity))) {
       fail('GALLERY_TRASH_STATE_INVALID', '图库回收站版本身份无效', { status: 409 });
     }
     return Object.freeze({
@@ -107,7 +110,8 @@ const normalizeTrashEntry = (value) => {
       purpose: cleanText(version.purpose),
       parentImageId: version.parentImageId === null ? null : cleanText(version.parentImageId),
       sourceImageId: version.sourceImageId === null ? null : cleanText(version.sourceImageId),
-      wasCurrent: version.wasCurrent
+      wasCurrent: version.wasCurrent,
+      sourceIdentity: version.sourceIdentity ?? null
     });
   });
   if (normalizedVersions.length && (
@@ -119,9 +123,21 @@ const normalizeTrashEntry = (value) => {
   const outputByGroup = value.outputByGroup === undefined ? {} : value.outputByGroup;
   if (!isObject(outputByGroup)
     || Object.entries(outputByGroup).some(([groupId, outputPath]) => (
-      !IMAGE_GROUP_ID.test(groupId) || !cleanText(outputPath)
+      !IMAGE_GROUP_ID_PATTERN.test(groupId) || !cleanText(outputPath)
     ))) {
     fail('GALLERY_TRASH_STATE_INVALID', '图库回收站主图输出身份无效', { status: 409 });
+  }
+  const outputOwnershipByGroup = value.outputOwnershipByGroup === undefined
+    ? {}
+    : value.outputOwnershipByGroup;
+  if (!isObject(outputOwnershipByGroup)
+    || Object.entries(outputOwnershipByGroup).some(([groupId, ownership]) => (
+      !IMAGE_GROUP_ID_PATTERN.test(groupId)
+      || !isObject(ownership)
+      || !IMAGE_ID_PATTERN.test(cleanText(ownership.imageId))
+      || !validFileIdentity(ownership.identity)
+    ))) {
+    fail('GALLERY_TRASH_STATE_INVALID', '图库回收站输出写入所有权无效', { status: 409 });
   }
   return Object.freeze({
     deletionId: cleanText(value.deletionId),
@@ -135,6 +151,7 @@ const normalizeTrashEntry = (value) => {
     previousCurrentByGroup: Object.freeze({ ...previousCurrentByGroup }),
     versions: Object.freeze(normalizedVersions),
     outputByGroup: Object.freeze({ ...outputByGroup }),
+    outputOwnershipByGroup: Object.freeze({ ...outputOwnershipByGroup }),
     deletedAt: new Date(value.deletedAt).toISOString(),
     purgeAt: new Date(value.purgeAt).toISOString()
   });
