@@ -10,7 +10,9 @@ import { mkdir } from "node:fs/promises";
 
 import {
   assertSafeOutputPath,
+  attemptEntryFor,
   getBuiltinGenerationQuotaState,
+  normalizeAttemptLedger,
   readStableFileSnapshot,
   readValidatedPngInfo,
   resolveImageOutputPath,
@@ -274,6 +276,93 @@ const rehydrateExactClaim = async (options) => {
   });
 };
 
+const activateDirectedRetry = async (options) => {
+  const { root, executionId, slot, queueItemKey } = options;
+  const replacementFence = normalizeRequiredClaimFence(options);
+  const previousFence = normalizeRequiredClaimFence({
+    ...options,
+    claimFence: options.previousClaimFence,
+  });
+  if (typeof queueItemKey !== "string" || !queueItemKey.trim()) {
+    throw new TypeError("directed retry requires an exact queueItemKey");
+  }
+  if (replacementFence.fenceEpoch <= previousFence.fenceEpoch
+    || replacementFence.claimId === previousFence.claimId
+    || replacementFence.nonce === previousFence.nonce) {
+    throw new Error("directed retry replacement must advance the complete claim fence");
+  }
+  const opened = await openContext({ root });
+  await assertContextRootUnchanged(opened);
+  return withQueueTransaction({
+    context: opened,
+    storage: opened.storage,
+    executionId,
+    slot,
+    operation: async () => {
+      const progress = await readProgress(opened.progressPath, opened.context.queue.routingFingerprint);
+      const item = opened.context.itemByKey.get(queueItemKey);
+      const prior = progress.items[queueItemKey];
+      if (!item || !prior) throw new Error("directed retry target is absent from the current queue");
+      if (prior.workerClaimFence?.claimId === replacementFence.claimId) {
+        assertStoredClaimFence(replacementFence, prior);
+        if (prior.status !== "generating") {
+          throw new Error("directed retry replacement fence is no longer active");
+        }
+        return makeWorkerJob({ context: opened.context, item, state: prior });
+      }
+      const active = findSlotClaim({
+        progress,
+        executionId,
+        slot,
+        allowedKeys: opened.context.activeScopeKeys,
+      });
+      if (active) throw new Error("directed retry slot is already owned by another active claim");
+      assertStoredClaimFence(previousFence, prior);
+      if (prior.terminal !== true) {
+        throw new Error("directed retry can only replace the exact terminal isolated claim");
+      }
+      assertClaimItemIdentity(item, prior, "directed retry asset input identity changed");
+      const output = resolveImageOutputPath(root, opened.imageOutputRoot, item.outputPath);
+      await assertSafeOutputPath(opened.imageOutputRoot, output.absolute, { targetMayBeMissing: true });
+      const baseline = await readStableFileSnapshot(output.absolute);
+      if (baseline.exists) throw new Error("directed retry refuses to overwrite an existing formal output");
+      const claimedAt = new Date().toISOString();
+      const promptFingerprint = opened.context.builtinPromptFingerprintByKey.get(item.key);
+      const attemptLedger = normalizeAttemptLedger(prior);
+      const builtinAttempt = attemptEntryFor(attemptLedger, "builtin", promptFingerprint);
+      const nextAttempt = Math.max(prior.attempts ?? 0, builtinAttempt.attempts) + 1;
+      attemptLedger.builtin = {
+        ...builtinAttempt,
+        attempts: nextAttempt,
+        lastError: "",
+        updatedAt: claimedAt,
+      };
+      progress.items[item.key] = {
+        ...prior,
+        status: "generating",
+        backend: "builtin",
+        attempts: nextAttempt,
+        outputPath: output.relative,
+        error: "",
+        updatedAt: claimedAt,
+        outputBaseline: baseline,
+        workerReceiptNonce: replacementFence.nonce,
+        workerClaimId: replacementFence.claimId,
+        workerClaimFence: replacementFence,
+        workerExecutionId: executionId,
+        workerSlot: slot,
+        promptEvidenceVersion: IMAGEGEN_PROMPT_EVIDENCE_VERSION,
+        completionPhase: "claimed",
+        retryable: false,
+        terminal: false,
+        attemptLedger,
+      };
+      await writeJsonAtomic(opened.progressPath, progress);
+      return makeWorkerJob({ context: opened.context, item, state: progress.items[item.key] });
+    },
+  });
+};
+
 /** Public/legacy start is a permanent fail-closed compatibility entry. */
 export const startPooledImageGenerationWorker = async () => globalSchedulerRequired();
 
@@ -324,6 +413,10 @@ export const createPooledImageGenerationCoordinatorCapability = () => {
     async rehydrateClaim(options) {
       requireCoordinatorCapability(this);
       return rehydrateExactClaim(options);
+    },
+    async activateDirectedRetry(options) {
+      requireCoordinatorCapability(this);
+      return activateDirectedRetry(options);
     },
     async settleCompleted(options) {
       requireCoordinatorCapability(this);

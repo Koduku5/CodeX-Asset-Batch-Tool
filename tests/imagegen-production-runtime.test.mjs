@@ -1,4 +1,8 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 
 import {
@@ -23,6 +27,8 @@ const makeRuntime = () => {
     }),
     withQuarantinedRecoveryPublicationAuthority: async () => { throw new Error('unused'); },
     acknowledgeRecoveryPublication: async () => ({ status: 'acknowledged' }),
+    acknowledgeQuarantinedRecoveryPublication: async () => ({ status: 'acknowledged' }),
+    activateDirectedRetry: async () => ({ status: 'activated' }),
     retireQuarantinedRecoveryAuthority: async () => ({ status: 'retired' }),
     releaseRecoveryClaim: async () => false,
     setProjectClaimingState: (input) => { calls.push(['claiming', input]); },
@@ -155,6 +161,8 @@ test('project integrity recovery remains blocked even with active claims past th
       withRecoveryPublicationAuthority: async () => { throw new Error('unused'); },
       withQuarantinedRecoveryPublicationAuthority: async () => { throw new Error('unused'); },
       acknowledgeRecoveryPublication: async () => ({ status: 'acknowledged' }),
+      acknowledgeQuarantinedRecoveryPublication: async () => ({ status: 'acknowledged' }),
+      activateDirectedRetry: async () => ({ status: 'activated' }),
       retireQuarantinedRecoveryAuthority: async () => ({ status: 'retired' }),
       releaseRecoveryClaim: async () => { released += 1; return true; },
       setProjectClaimingState: () => {},
@@ -229,6 +237,8 @@ test('cancellation deadline retires a pre-authority local claim instead of skipp
     withRecoveryPublicationAuthority: async () => { throw new Error('unused'); },
     withQuarantinedRecoveryPublicationAuthority: async () => { throw new Error('unused'); },
     acknowledgeRecoveryPublication: async () => ({ status: 'acknowledged' }),
+    acknowledgeQuarantinedRecoveryPublication: async () => ({ status: 'acknowledged' }),
+    activateDirectedRetry: async () => ({ status: 'activated' }),
     retireQuarantinedRecoveryAuthority: async () => ({ status: 'retired' }),
     releaseRecoveryClaim: async (input) => { released.push(input); return true; },
     setProjectClaimingState: () => {},
@@ -278,6 +288,180 @@ test('Gallery reconciliation is inert for live snapshots without protected claim
     consume: async () => { consumed += 1; }
   });
   assert.equal(consumed, 0);
+});
+
+test('production discard creates and activates one durable directed replacement fence', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'imagegen-runtime-directed-retry-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const sourcePath = path.join(root, 'quarantined.png');
+  const png = Buffer.from('89504e470d0a1a0a00000000', 'hex');
+  const pngSha256 = createHash('sha256').update(png).digest('hex');
+  await writeFile(sourcePath, png);
+  const fence = {
+    projectId: 'project-a',
+    lane: 'generation',
+    executionId: 'execution-a',
+    slot: 1,
+    claimId: 'claim-a',
+    nonce: 'nonce-a',
+    fenceEpoch: 0,
+    runtimeGeneration: 'b'.repeat(32)
+  };
+  const fullFence = {
+    accountIdentityHash: 'a'.repeat(64),
+    projectRootIdentity: 'root:project-a',
+    ...fence
+  };
+  const diagnostic = {
+    reasonCode: 'PNG_SHA256_MISMATCH',
+    message: 'exact claim-local quarantine',
+    observedAt: '2026-08-30T00:00:00.000Z'
+  };
+  let oldClaim = {
+    queueItemKey: 'asset-a',
+    fence,
+    state: { stableState: 'image_recorded', overlay: 'integrity_blocked' },
+    promptSha256: 'd'.repeat(64),
+    sourceImageFingerprint: null,
+    referenceFingerprints: [],
+    overlayDiagnostic: diagnostic,
+    integrityBlockId: 'e'.repeat(64),
+    integrityDispositions: []
+  };
+  let replacementClaim = null;
+  const journal = {
+    projectId: fence.projectId,
+    lane: fence.lane,
+    projectRootIdentity: fullFence.projectRootIdentity,
+    async inspect(expectedFence) {
+      return expectedFence.claimId === fence.claimId ? oldClaim : replacementClaim;
+    },
+    async discardIntegrityBlock(_expectedFence, input) {
+      replacementClaim = {
+        ...input.replacement,
+        state: { stableState: 'claimed', overlay: null },
+        overlayDiagnostic: null,
+        integrityBlockId: null,
+        integrityDispositions: [],
+        replacementOf: { fence, blockId: oldClaim.integrityBlockId }
+      };
+      oldClaim = {
+        ...oldClaim,
+        state: { ...oldClaim.state, overlay: 'retired' },
+        overlayDiagnostic: input.retirementDiagnostic,
+        integrityBlockId: null,
+        integrityDispositions: [{
+          action: input.action,
+          requeue: input.requeue,
+          blockedDiagnostic: diagnostic,
+          evidenceSummary: input.evidenceSummary,
+          replacementFence: input.replacement.fence,
+          resolvedAt: input.retirementDiagnostic.observedAt
+        }]
+      };
+      return { retiredClaim: oldClaim, replacementClaim };
+    }
+  };
+  const receipt = {
+    readSnapshot: async () => ({
+      state: 'image_recorded',
+      ...fence,
+      projectRootIdentity: fullFence.projectRootIdentity,
+      promptSha256: oldClaim.promptSha256,
+      sourceImageFingerprint: null,
+      referenceFingerprints: [],
+      savedPath: sourcePath,
+      pngSha256,
+      threadId: 'thread-a',
+      turnId: 'turn-a',
+      itemId: 'item-a'
+    })
+  };
+  const activated = [];
+  const retired = [];
+  const record = {
+    fullFence,
+    fence,
+    execution: {
+      projectRootIdentity: fullFence.projectRootIdentity,
+      projectRoot: root,
+      projectId: fence.projectId,
+      executionId: fence.executionId,
+      lane: fence.lane,
+      workerCount: 1
+    },
+    claim: { queueItemKey: 'asset-a' },
+    generatedImagesRoot: root,
+    sessionRoots: [],
+    preparationState: 'protected_recovery',
+    authorities: { journal, receipt, identity: { ...fence, projectRootIdentity: fullFence.projectRootIdentity } },
+    port: {}
+  };
+  const coordinator = {
+    listProjectClaims: () => [record],
+    withRecoveryPublicationAuthority: async () => { throw new Error('unused'); },
+    withQuarantinedRecoveryPublicationAuthority: async () => { throw new Error('unused'); },
+    acknowledgeRecoveryPublication: async () => ({ status: 'acknowledged' }),
+    acknowledgeQuarantinedRecoveryPublication: async () => ({ status: 'acknowledged' }),
+    activateDirectedRetry: async (input) => { activated.push(input); return { status: 'activated' }; },
+    retireQuarantinedRecoveryAuthority: async (input) => {
+      retired.push(input);
+      return { status: 'retired' };
+    },
+    releaseRecoveryClaim: async () => true,
+    setProjectClaimingState: () => {},
+    setProjectAdmission: async () => {},
+    interruptProject: async () => []
+  };
+  const runtime = createImagegenProductionRuntime({
+    coordinator,
+    codexAppServerManager: {
+      withAccountScopedClientAdmission: async (operation) => operation({}, {
+        accountIdentityHash: fullFence.accountIdentityHash,
+        runtimeGeneration: fence.runtimeGeneration
+      })
+    },
+    managedCodexWorkspace: {
+      async prepareClaimStaging({ claimId }) {
+        const stagingPath = path.join(root, 'managed', claimId);
+        await mkdir(stagingPath, { recursive: true });
+        return { stagingPath };
+      }
+    },
+    projectIntegrityGate: {
+      readProjectGate: async () => false,
+      withProjectIntegrityClear: async (_scope, operation) => operation(),
+      clearAfterVerifiedRecheck: async () => false,
+      blockProject: async () => true
+    },
+    resolveProjectRecord: async () => ({ identity: fullFence.projectRootIdentity })
+  });
+  const quarantinedResult = createQuarantinedResult({
+    claimId: fence.claimId,
+    executionId: fence.executionId,
+    lane: fence.lane,
+    assetKey: 'asset-a',
+    reasonCode: diagnostic.reasonCode,
+    message: diagnostic.message,
+    generatedImagePath: sourcePath,
+    pngSha256,
+    threadId: 'thread-a',
+    turnId: 'turn-a',
+    itemId: 'item-a',
+    createdAt: diagnostic.observedAt
+  });
+  const result = await runtime.discardQuarantinedResult({
+    projectId: fence.projectId,
+    claimId: fence.claimId,
+    quarantinedResult,
+    requeue: true
+  });
+  assert.equal(result.targetedRetryQueued, true);
+  assert.equal(activated.length, 1);
+  assert.equal(retired.length, 1);
+  assert.equal(activated[0].replacementClaim.fence.fenceEpoch, 1);
+  assert.notEqual(activated[0].replacementClaim.fence.claimId, fence.claimId);
+  assert.notEqual(activated[0].replacementClaim.fence.nonce, fence.nonce);
 });
 
 test('completed restart re-enters the exact lane transaction before finalizing its permit', async (context) => {
@@ -511,6 +695,11 @@ test('completed restart re-enters the exact lane transaction before finalizing i
           calls.acknowledgements += 1;
           return { status: 'acknowledged' };
         },
+        acknowledgeQuarantinedRecoveryPublication: async () => {
+          calls.acknowledgements += 1;
+          return { status: 'acknowledged' };
+        },
+        activateDirectedRetry: async () => ({ status: 'activated' }),
         retireQuarantinedRecoveryAuthority: async () => ({ status: 'retired' }),
         releaseRecoveryClaim: async () => { calls.releases += 1; return true; },
         setProjectClaimingState: () => {},

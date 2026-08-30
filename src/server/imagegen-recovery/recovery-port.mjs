@@ -9,6 +9,10 @@ import {
   normalizeRecoveryPortDecision,
   recoveryFenceV1ToClaimFenceV1
 } from './contracts.mjs';
+import {
+  completeDiscardedDirectedRetry,
+  resumeDiscardedDirectedRetries
+} from './discarded-directed-retry-recovery.mjs';
 
 const STATE_PRIORITY = Object.freeze({
   recovered: 0,
@@ -93,8 +97,11 @@ export const createImagegenRecoveryPort = ({
     || typeof resolveRecoveryClaim !== 'function'
     || typeof listQuarantinedResults !== 'function'
     || !directedRetryPort || typeof directedRetryPort.authorizeReplacement !== 'function'
+    || typeof directedRetryPort.activateReplacement !== 'function'
     || !retentionPort || typeof retentionPort.retainDiscarded !== 'function'
-    || !quarantineAuthorityPort || typeof quarantineAuthorityPort.retire !== 'function'
+    || !quarantineAuthorityPort
+    || typeof quarantineAuthorityPort.acknowledgeRecovered !== 'function'
+    || typeof quarantineAuthorityPort.retire !== 'function'
     || !projectGatePort || typeof projectGatePort.readProjectGate !== 'function'
     || typeof projectGatePort.clearAfterVerifiedRecheck !== 'function'
     || typeof now !== 'function') {
@@ -114,13 +121,13 @@ export const createImagegenRecoveryPort = ({
     if (!Number.isSafeInteger(attempt) || attempt < 0) {
       throw new TypeError('attempt must be a non-negative safe integer');
     }
-    const [contexts, existing, durableProjectGate] = await Promise.all([
+    let [contexts, existing, durableProjectGate] = await Promise.all([
       listRecoveryClaims({ projectId: exactProjectId }),
       listQuarantinedResults({ projectId: exactProjectId }),
       readProjectGate(exactProjectId)
     ]);
     if (!Array.isArray(contexts)) throw new TypeError('recovery claim list must be an array');
-    const existingResults = validateQuarantinedResults(existing);
+    let existingResults = validateQuarantinedResults(existing);
     const contextClaimIds = new Set();
     for (const context of contexts) {
       const fullFence = normalizeRecoveryFenceV1(context?.fullFence);
@@ -132,6 +139,19 @@ export const createImagegenRecoveryPort = ({
         throw new Error('RecoveryPort received duplicate recovery contexts for one claim');
       }
       contextClaimIds.add(claimId);
+    }
+    if (!durableProjectGate) {
+      const resumed = await resumeDiscardedDirectedRetries({
+        contexts,
+        quarantinedResults: existingResults,
+        retentionPort,
+        directedRetryPort,
+        quarantineAuthorityPort
+      });
+      contexts = resumed.contexts;
+      existingResults = validateQuarantinedResults(resumed.quarantinedResults);
+      contextClaimIds.clear();
+      for (const context of contexts) contextClaimIds.add(context.fullFence.claimId);
     }
     if (durableProjectGate) {
       const detectedClaimIds = new Set(existingResults.map(({ claimId }) => claimId));
@@ -163,6 +183,15 @@ export const createImagegenRecoveryPort = ({
       if (claimDecision.detected !== 1 || claimDecision.recovered > 1
         || claimDecision.quarantinedResults.some((result) => result.claimId !== claimId)) {
         throw new Error('RecoveryPort kernel decision crossed its per-claim scope');
+      }
+      if (claimDecision.recovered === 1 && context.quarantinedResult !== null) {
+        const acknowledgement = await quarantineAuthorityPort.acknowledgeRecovered({
+          fullFence: context.fullFence,
+          quarantinedResult: context.quarantinedResult
+        });
+        if (!acknowledgement || typeof acknowledgement !== 'object') {
+          throw new TypeError('quarantine publication acknowledgement returned an invalid result');
+        }
       }
       decisions.push(claimDecision);
       if (claimDecision.projectIntegrityBlocked) {
@@ -317,6 +346,13 @@ export const createImagegenRecoveryPort = ({
       }
       projectIntegrityBlocked = await readProjectGate(projectId);
     }
+    const acknowledgement = await quarantineAuthorityPort.acknowledgeRecovered({
+      fullFence: context.fullFence,
+      quarantinedResult: target
+    });
+    if (!acknowledgement || typeof acknowledgement !== 'object') {
+      throw new TypeError('quarantine publication acknowledgement returned an invalid result');
+    }
     const blocked = remaining.length > 0 || projectIntegrityBlocked;
     return Object.freeze({
       version: ACTION_VERSION,
@@ -359,7 +395,13 @@ export const createImagegenRecoveryPort = ({
         || String(previous.blockedDiagnostic?.message).slice(0, 500) !== target.message) {
         throw new Error('retired claim does not match the confirmed discard replay');
       }
-      disposition = { retiredClaim: claim, replacementClaim: null };
+      const replacementClaim = previous.replacementFence === null
+        ? null
+        : await context.journal.inspect(previous.replacementFence);
+      if (input.requeue && replacementClaim === null) {
+        throw new Error('retired directed retry is missing its durable replacement claim');
+      }
+      disposition = { retiredClaim: claim, replacementClaim };
     } else {
       if (claim.state.overlay !== 'integrity_blocked' || claim.integrityBlockId === null) {
         throw new Error('quarantined claim is no longer at the expected integrity block');
@@ -398,26 +440,40 @@ export const createImagegenRecoveryPort = ({
       );
     }
     const durableProjectGateBeforeRetention = await readProjectGate(projectId);
-    const retained = await retentionPort.retainDiscarded({
-      quarantinedResult: target,
-      retiredClaim: disposition.retiredClaim,
-      retainForMilliseconds: 7 * 24 * 60 * 60 * 1_000,
-      projectIntegrityBlocked: quarantineReasonRequiresProjectBlock(target.reasonCode)
-        || durableProjectGateBeforeRetention
-    });
-    if (retained !== true) {
-      throw new TypeError('diagnostic retention port did not prove durable retention');
-    }
-    const retiredAuthority = await quarantineAuthorityPort.retire({
-      fullFence: context.fullFence,
-      quarantinedResult: target
-    });
-    if (!retiredAuthority || typeof retiredAuthority !== 'object') {
-      throw new TypeError('quarantine authority retirement returned an invalid result');
-    }
     const remaining = validateQuarantinedResults(quarantinedResults.filter(
       ({ claimId }) => claimId !== target.claimId
     ));
+    if (input.requeue) {
+      await completeDiscardedDirectedRetry({
+        context,
+        target,
+        retiredClaim: disposition.retiredClaim,
+        replacementClaim: disposition.replacementClaim,
+        retentionPort,
+        directedRetryPort,
+        quarantineAuthorityPort,
+        projectIntegrityBlocked: quarantineReasonRequiresProjectBlock(target.reasonCode)
+          || durableProjectGateBeforeRetention
+      });
+    } else {
+      const retained = await retentionPort.retainDiscarded({
+        quarantinedResult: target,
+        retiredClaim: disposition.retiredClaim,
+        retainForMilliseconds: 7 * 24 * 60 * 60 * 1_000,
+        projectIntegrityBlocked: quarantineReasonRequiresProjectBlock(target.reasonCode)
+          || durableProjectGateBeforeRetention
+      });
+      if (retained !== true) {
+        throw new TypeError('diagnostic retention port did not prove durable retention');
+      }
+      const retiredAuthority = await quarantineAuthorityPort.retire({
+        fullFence: context.fullFence,
+        quarantinedResult: target
+      });
+      if (!retiredAuthority || typeof retiredAuthority !== 'object') {
+        throw new TypeError('quarantine authority retirement returned an invalid result');
+      }
+    }
     const projectIntegrityBlocked = quarantineReasonRequiresProjectBlock(target.reasonCode)
       || projectBlockedBy(remaining)
       || await readProjectGate(projectId);

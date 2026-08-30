@@ -1882,6 +1882,112 @@ export const createImagegenProjectClaimJournal = ({
     }));
   };
 
+  const migrateDirectedRetryRuntimeGeneration = (expectedFence, successorFence) => {
+    const expected = normalizeFence(expectedFence);
+    const replacementFence = normalizeFence(successorFence);
+    if (replacementFence.projectId !== expected.projectId
+      || replacementFence.lane !== expected.lane
+      || replacementFence.executionId !== expected.executionId
+      || replacementFence.slot !== expected.slot
+      || replacementFence.claimId === expected.claimId
+      || replacementFence.nonce === expected.nonce
+      || replacementFence.fenceEpoch !== expected.fenceEpoch + 1
+      || replacementFence.runtimeGeneration === expected.runtimeGeneration) {
+      fail(
+        'IMAGEGEN_PROJECT_CLAIM_RUNTIME_MIGRATION_INVALID',
+        'runtime successor 必须保留项目/执行槽并使用新的 claimId、nonce、epoch 与 generation'
+      );
+    }
+    return withTargetOperation(target, () => withFileLock(async () => {
+      const journal = await readJournalFile(target, scope);
+      if (journal === null) {
+        fail('CLAIM_RETIRED', '定向重试 runtime 迁移缺少持久 claim journal');
+      }
+      const index = journal.claims.findIndex(({ fence }) => (
+        fence.claimId === expected.claimId || fence.claimId === replacementFence.claimId
+      ));
+      if (index < 0) {
+        fail('CLAIM_RETIRED', '定向重试 runtime 迁移缺少 replacement claim');
+      }
+      const claim = journal.claims[index];
+      const matchesExpected = CLAIM_FENCE_FIELDS.every(
+        (field) => claim.fence[field] === expected[field]
+      );
+      const matchesReplacement = CLAIM_FENCE_FIELDS.every(
+        (field) => claim.fence[field] === replacementFence[field]
+      );
+      if (!matchesExpected && !matchesReplacement) {
+        fail(
+          'IMAGEGEN_PROJECT_CLAIM_RUNTIME_MIGRATION_CONFLICT',
+          '定向重试 replacement fence 已被其他 runtime authority 改写'
+        );
+      }
+      if (claim.state.stableState !== 'claimed' || claim.state.overlay !== null
+        || claim.replacementOf === null || claim.phaseEvidence.length !== 0
+        || claim.integrityDispositions.length !== 0) {
+        fail(
+          'IMAGEGEN_PROJECT_CLAIM_RUNTIME_MIGRATION_FORBIDDEN',
+          '只有尚未派发的初始 replacement claim 可以迁移 runtimeGeneration'
+        );
+      }
+      const parentIndex = journal.claims.findIndex(({ fence }) => (
+        CLAIM_FENCE_FIELDS.every(
+          (field) => fence[field] === claim.replacementOf.fence[field]
+        )
+      ));
+      const parent = parentIndex < 0 ? null : journal.claims[parentIndex];
+      const disposition = parent?.integrityDispositions?.at(-1) ?? null;
+      if (parent?.state?.overlay !== 'retired'
+        || disposition?.action !== 'discard_quarantined_result'
+        || disposition.requeue !== true
+        || disposition.replacementFence === null
+        || !CLAIM_FENCE_FIELDS.every(
+          (field) => disposition.replacementFence[field] === claim.fence[field]
+        )) {
+        fail(
+          'IMAGEGEN_PROJECT_CLAIM_RUNTIME_MIGRATION_CONFLICT',
+          '定向重试 replacement claim 已失去双向退休处置绑定'
+        );
+      }
+      if (matchesReplacement) {
+        return cloneFrozen({ retiredClaim: parent, replacementClaim: claim });
+      }
+      const timestamp = currentTimestamp(now, journal.updatedAt);
+      const updatedReplacement = {
+        ...claim,
+        fence: replacementFence,
+        updatedAt: timestamp
+      };
+      const updatedDisposition = {
+        ...disposition,
+        replacementFence
+      };
+      const updatedParent = {
+        ...parent,
+        updatedAt: timestamp,
+        integrityDispositions: [
+          ...parent.integrityDispositions.slice(0, -1),
+          updatedDisposition
+        ]
+      };
+      const candidate = {
+        ...journal,
+        updatedAt: timestamp,
+        claims: journal.claims.map((entry, claimIndex) => (
+          claimIndex === index
+            ? updatedReplacement
+            : claimIndex === parentIndex ? updatedParent : entry
+        ))
+      };
+      const normalizedJournal = normalizeStoredJournal(candidate, scope);
+      await persistJournal(normalizedJournal);
+      return cloneFrozen({
+        retiredClaim: normalizedJournal.claims[parentIndex],
+        replacementClaim: normalizedJournal.claims[index]
+      });
+    }));
+  };
+
   const retire = (expectedFence, diagnostic) => (
     mutateExisting(expectedFence, ({ journal, index, claim }) => {
       const normalizedDiagnostic = normalizeDiagnostic(diagnostic, 'retirementDiagnostic');
@@ -1931,6 +2037,7 @@ export const createImagegenProjectClaimJournal = ({
     clearRecoverableOverlay,
     resolveIntegrityBlock,
     discardIntegrityBlock,
+    migrateDirectedRetryRuntimeGeneration,
     retire,
     journalFile: target,
     projectId: scope.projectId,

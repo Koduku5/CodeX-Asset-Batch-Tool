@@ -114,6 +114,7 @@ const withOpenProjectIntegrity = (operation) => operation(Object.freeze({ test: 
 const rawGenerationCoordinatorCapability = createPooledImageGenerationCoordinatorCapability();
 const generationCoordinatorCapability = Object.freeze({
   claimNext: (options) => rawGenerationCoordinatorCapability.claimNext(options),
+  activateDirectedRetry: (options) => rawGenerationCoordinatorCapability.activateDirectedRetry(options),
   rehydrateClaim: (options) => rawGenerationCoordinatorCapability.rehydrateClaim(options),
   settleCompleted: (options) => rawGenerationCoordinatorCapability.settleCompleted({
     ...options,
@@ -973,7 +974,41 @@ test("split pooled generation APIs settle one claim without implicitly claiming 
   assert.equal(progress.items["角色:CHAR-002-EP1"].retryable, false);
   assert.equal(progress.items["角色:CHAR-002-EP1"].terminal, true);
 
-  const doneFence = makeClaimFence({ executionId, slot: 1, fenceEpoch: 3 });
+  const directedRetryFence = makeClaimFence({ executionId, slot: 1, fenceEpoch: 3 });
+  const directedRetry = await generationCoordinatorCapability.activateDirectedRetry({
+    root: project.root,
+    executionId,
+    slot: 1,
+    queueItemKey: "角色:CHAR-002-EP1",
+    previousClaimFence: retryFence,
+    claimFence: directedRetryFence,
+  });
+  assert.equal(directedRetry.done, false);
+  assert.equal(directedRetry.queueItemKey, "角色:CHAR-002-EP1");
+  assert.equal(directedRetry.attempts, 3);
+  assert.equal(directedRetry.claimId, directedRetryFence.claimId);
+  assert.deepEqual(
+    await generationCoordinatorCapability.activateDirectedRetry({
+      root: project.root,
+      executionId,
+      slot: 1,
+      queueItemKey: "角色:CHAR-002-EP1",
+      previousClaimFence: retryFence,
+      claimFence: directedRetryFence,
+    }),
+    directedRetry,
+    "the same durable replacement fence must activate at most once",
+  );
+  const directedIsolated = await generationCoordinatorCapability.settleIsolated({
+    root: project.root,
+    executionId,
+    slot: 1,
+    claimFence: directedRetryFence,
+    errorCode: "RECOVERY_DEADLINE_EXPIRED",
+  });
+  assert.equal(directedIsolated.failed.claimId, directedRetryFence.claimId);
+
+  const doneFence = makeClaimFence({ executionId, slot: 1, fenceEpoch: 4 });
   assert.deepEqual(await startManagedGeneration({
     root: project.root,
     executionId,
@@ -2138,8 +2173,20 @@ test("prepared formal output syncs its parent directory after exclusive publicat
     },
   });
   const synchronized = [];
+  const synchronizedFiles = [];
+  let copiedExclusively = 0;
 
   await installPreparedImagegenOutput(prepared, {
+    platform: "win32",
+    linkFile: async () => { throw new Error("Windows publication must not use hard links"); },
+    copyFile: async (source, target, flags) => {
+      copiedExclusively += 1;
+      return copyFile(source, target, flags);
+    },
+    syncPublishedFile: async (target) => {
+      assert.equal(target, outputPath);
+      synchronizedFiles.push(target);
+    },
     syncDirectory: async (directory) => {
       assert.equal(directory, outputRoot);
       assert.deepEqual(await readFile(outputPath), PNG);
@@ -2147,7 +2194,41 @@ test("prepared formal output syncs its parent directory after exclusive publicat
     },
   });
 
-  assert.deepEqual(synchronized, [outputRoot]);
+  assert.deepEqual(synchronizedFiles, [outputPath]);
+  assert.deepEqual(synchronized, [outputRoot, outputRoot]);
+  assert.equal(copiedExclusively, 1);
+});
+
+test("a Windows publication retracts only its exact target when file sync fails", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "imagegen-output-file-sync-failure-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const stagedPath = path.join(root, "staged.png");
+  const outputRoot = path.join(root, "formal");
+  const outputPath = path.join(outputRoot, "result.png");
+  await mkdir(outputRoot, { recursive: true });
+  await writeFile(stagedPath, PNG);
+  const prepared = await prepareStagedImagegenOutputInstall({
+    outputRoot,
+    outputPath,
+    stagedPath,
+    publicationId: "abababab-abab-4bab-8bab-abababababab",
+    expected: {
+      sha256: sha256(PNG),
+      size: PNG.length,
+      width: 1,
+      height: 1,
+    },
+  });
+  await assert.rejects(installPreparedImagegenOutput(prepared, {
+    platform: "win32",
+    syncPublishedFile: async () => {
+      const error = new Error("target file sync unavailable");
+      error.code = "EIO";
+      throw error;
+    },
+  }), { code: "EIO" });
+  await assert.rejects(stat(outputPath), /ENOENT/u);
+  assert.deepEqual(await readFile(prepared.temporaryPath), PNG);
 });
 
 test("prepared formal output reuses only the exact claim-scoped crash candidate", async (t) => {
@@ -2298,6 +2379,7 @@ test("prepared formal output rejects and retracts a same-size candidate replacem
 
   await assert.rejects(
     installPreparedImagegenOutput(prepared, {
+      platform: "linux",
       linkFile: async (source, target) => {
         await rm(source);
         await rename(replacement, source);
@@ -2332,6 +2414,7 @@ test("prepared formal output retracts its link when the source alias disappears 
 
   await assert.rejects(
     installPreparedImagegenOutput(prepared, {
+      platform: "linux",
       linkFile: async (source, target) => {
         await linkFile(source, target);
         await rm(source);
@@ -2489,8 +2572,17 @@ test("prepared Gallery blob reuses only the exact operation-scoped crash candida
   assert.deepEqual(await readFile(afterRestart.temporaryPath), PNG);
   assert.deepEqual(reusedCandidateDirectorySyncs, [path.dirname(afterRestart.temporaryPath)]);
 
-  const installed = await installPreparedGalleryBlob(afterRestart);
+  let copiedExclusively = 0;
+  const installed = await installPreparedGalleryBlob(afterRestart, {
+    platform: "win32",
+    linkFile: async () => { throw new Error("Windows publication must not use hard links"); },
+    copyFile: async (source, target, flags) => {
+      copiedExclusively += 1;
+      return copyFile(source, target, flags);
+    },
+  });
   assert.equal(installed.snapshot.sha256, expected.sha256);
+  assert.equal(copiedExclusively, 1);
   assert.deepEqual(await readFile(installed.absolute), PNG);
   await assert.rejects(stat(afterRestart.temporaryPath), /ENOENT/u);
   assert.equal(await readFile(unrelated, "utf8"), "other operation must remain");
@@ -2582,6 +2674,7 @@ test("prepared Gallery blob rejects and retracts a same-size candidate replaceme
 
   await assert.rejects(
     installPreparedGalleryBlob(prepared, {
+      platform: "linux",
       linkFile: async (source, target) => {
         await rm(source);
         await rename(replacement, source);
@@ -2612,6 +2705,7 @@ test("prepared Gallery blob retracts its link when the source alias disappears b
 
   await assert.rejects(
     installPreparedGalleryBlob(prepared, {
+      platform: "linux",
       linkFile: async (source, target) => {
         await linkFile(source, target);
         await rm(source);

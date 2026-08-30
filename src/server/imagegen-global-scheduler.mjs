@@ -103,6 +103,9 @@ import {
   assertSequence,
   validatePersistedIdentity
 } from './imagegen-global-scheduler-contract.mjs';
+import {
+  createQuarantineAuthorityReplacement
+} from './imagegen-global-scheduler-quarantine-authority.mjs';
 
 export {
   IMAGEGEN_GLOBAL_LANES,
@@ -2809,6 +2812,18 @@ export const openImagegenGlobalScheduler = async ({
     });
   };
 
+  const replaceQuarantinedPublicationAuthority = createQuarantineAuthorityReplacement({
+    assertExactRecord,
+    normalizeReservationToken,
+    normalizeIdentity,
+    normalizeSha256,
+    validPermitId: (value) => RESERVATION_TOKEN.test(value),
+    mutate,
+    fail,
+    sameIdentity,
+    quarantinedPublicationPermitId
+  });
+
   const retireQuarantinedPublicationAuthority = (input) => {
     assertExactRecord(input, [
       'identity',
@@ -3584,6 +3599,7 @@ export const openImagegenGlobalScheduler = async ({
     failQuarantinedPublicationPermit,
     prepareQuarantinedPublicationPermit,
     commitQuarantinedPublicationPermit,
+    replaceQuarantinedPublicationAuthority,
     retireQuarantinedPublicationAuthority,
     acknowledgePublicationPermit,
     setProjectAdmission,

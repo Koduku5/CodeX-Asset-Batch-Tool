@@ -2371,6 +2371,55 @@ test('normal permit failure atomically quarantines and exact restart backfill se
   })).status, 'retired');
 });
 
+test('a failed quarantine recheck atomically replaces its released-history authority', async (context) => {
+  const { scheduler } = await createFixture(context, {
+    tokenPrefix: 'quarantine-recheck-upgrade'
+  });
+  const claim = identity({ projectId: 'quarantine-recheck-upgrade', index: 1 });
+  await scheduler.enqueue(claim);
+  const grant = (await scheduler.dispatch({ runtimeGeneration: RUNTIME_A })).grants[0];
+  const bound = (await bindGrant(scheduler, grant, 'quarantine-recheck-upgrade')).reservation;
+  const ordinary = {
+    reservationToken: grant.reservationToken,
+    identity: bound.identity,
+    pngSha256: '1'.repeat(64),
+    receiptSha256: '2'.repeat(64)
+  };
+  const ordinaryPermit = await scheduler.preparePublicationPermit(ordinary);
+  const oldAuthority = '3'.repeat(64);
+  await scheduler.failQuarantinedPublicationPermit({
+    ...ordinary,
+    permitId: ordinaryPermit.permit.permitId,
+    quarantineAuthoritySha256: oldAuthority
+  });
+  const special = await scheduler.prepareQuarantinedPublicationPermit({
+    ...ordinary,
+    quarantineAuthoritySha256: oldAuthority
+  });
+  const newAuthority = '4'.repeat(64);
+  const replaced = await scheduler.replaceQuarantinedPublicationAuthority({
+    ...ordinary,
+    permitId: special.permit.permitId,
+    previousQuarantineAuthoritySha256: oldAuthority,
+    quarantineAuthoritySha256: newAuthority
+  });
+  assert.equal(replaced.status, 'quarantine_replaced');
+  const snapshot = await scheduler.inspect();
+  assert.equal(snapshot.releasedReservations[0].outcome, 'project_failure');
+  assert.equal(snapshot.releasedReservations[0].quarantineAuthoritySha256, newAuthority);
+  assert.equal(snapshot.releasedReservations[0].publicationPermit, null);
+  await assert.rejects(scheduler.commitQuarantinedPublicationPermit({
+    ...ordinary,
+    permitId: special.permit.permitId,
+    quarantineAuthoritySha256: oldAuthority
+  }), { code: 'IMAGEGEN_RESERVATION_PUBLICATION_PERMIT_MISMATCH' });
+  const retry = await scheduler.prepareQuarantinedPublicationPermit({
+    ...ordinary,
+    quarantineAuthoritySha256: newAuthority
+  });
+  assert.equal(retry.status, 'prepared');
+});
+
 test('exact quarantine recheck permit survives restart, commits once, and ends at business ack', async (context) => {
   const { applicationStateRoot, scheduler } = await createFixture(context, {
     tokenPrefix: 'quarantine-recheck'

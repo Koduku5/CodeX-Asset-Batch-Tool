@@ -4,6 +4,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 
 import { assertSafeOutputPath, readValidatedPngInfo } from "../pipeline_runtime.mjs";
+import { installExclusivePublication } from "../exclusive-publication.mjs";
 import { imagegenPublicationCandidateToken } from "../imagegen-output-staging.mjs";
 import { resolveGalleryBlobPath } from "./paths.mjs";
 
@@ -290,35 +291,6 @@ const discardExpectedBlobCandidate = async ({
   });
 };
 
-const retractExclusiveBlobLink = async ({
-  paths,
-  target,
-  linkedTargetIdentity,
-  syncDirectory,
-}) => {
-  if (!linkedTargetIdentity) return false;
-  let targetInfo;
-  try {
-    await assertSafeOutputPath(paths.galleryBlobRoot, target.absolute, {
-      targetMayBeMissing: false,
-    });
-    targetInfo = await fs.lstat(target.absolute);
-  } catch (error) {
-    if (error?.code === "ENOENT") return true;
-    throw error;
-  }
-  if (!targetInfo.isFile() || targetInfo.isSymbolicLink()) {
-    return false;
-  }
-  const currentTargetIdentity = fileIdentity(targetInfo);
-  if (!preparedIdentitySurvivesHardLink(linkedTargetIdentity, currentTargetIdentity)) {
-    return false;
-  }
-  await fs.unlink(target.absolute);
-  await syncDirectory(path.dirname(target.absolute));
-  return true;
-};
-
 /** Prepare a hidden, verified blob candidate without publishing its hash path. */
 export const prepareGalleryBlob = async ({
   paths,
@@ -451,13 +423,17 @@ export const assertPreparedGalleryBlobMayPublish = async (prepared) => {
   return true;
 };
 
-/** Publish a prepared blob using only identity checks and an exclusive link. */
+/** Publish a prepared blob with a platform-appropriate exclusive primitive. */
 export const installPreparedGalleryBlob = async (prepared, {
   syncDirectory = syncDirectoryBestEffort,
   linkFile = fs.link,
+  copyFile = fs.copyFile,
+  platform = process.platform,
+  syncPublishedFile,
   maybeFault = () => {},
 } = {}) => {
   if (typeof syncDirectory !== "function" || typeof linkFile !== "function"
+    || typeof copyFile !== "function" || typeof platform !== "string"
     || typeof maybeFault !== "function") {
     throw new TypeError("Gallery blob publication dependencies must be functions");
   }
@@ -478,117 +454,43 @@ export const installPreparedGalleryBlob = async (prepared, {
     }
     return Object.freeze({ ...target, snapshot: existing.snapshot, reused: true });
   }
-  let linked = false;
-  let linkedSourceIdentity = null;
-  let linkedTargetIdentity = null;
-  try {
-    await linkFile(temporaryPath, target.absolute);
-    linked = true;
-  } catch (error) {
-    if (error?.code === "EEXIST") {
-      throw blobConflict("图库不可变 blob 发生并发冲突");
-    }
-    throw error;
-  }
-  try {
-    await assertSafeOutputPath(paths.galleryBlobRoot, target.absolute, {
-      targetMayBeMissing: false,
-    });
-    const linkedTarget = await fs.lstat(target.absolute);
-    const capturedTargetIdentity = fileIdentity(linkedTarget);
-    if (!linkedTarget.isFile() || linkedTarget.isSymbolicLink()) {
-      throw blobConflict("图库不可变 blob 独占链接未绑定准备阶段候选身份");
-    }
-    if (preparedIdentitySurvivesHardLink(temporaryIdentity, capturedTargetIdentity)) {
-      linkedTargetIdentity = capturedTargetIdentity;
-    }
-    await assertSafeOutputPath(paths.galleryBlobRoot, temporaryPath, {
-      targetMayBeMissing: false,
-    });
-    const linkedSource = await fs.lstat(temporaryPath);
-    linkedSourceIdentity = fileIdentity(linkedSource);
-    if (linkedSource.isFile() && !linkedSource.isSymbolicLink()
-      && sameFileIdentity(linkedSourceIdentity, capturedTargetIdentity)) {
-      linkedTargetIdentity = capturedTargetIdentity;
-    }
-    if (!linkedSource.isFile() || linkedSource.isSymbolicLink()
-      || !sameFileIdentity(linkedSourceIdentity, capturedTargetIdentity)
-      || !preparedIdentitySurvivesHardLink(temporaryIdentity, linkedSourceIdentity)
-      || !preparedIdentitySurvivesHardLink(temporaryIdentity, capturedTargetIdentity)) {
-      throw blobConflict("图库不可变 blob 原子安装后的文件身份不一致");
-    }
-    await maybeFault("after_link_identity", Object.freeze({
+  const installed = await installExclusivePublication({
+    root: paths.galleryBlobRoot,
+    sourcePath: temporaryPath,
+    targetPath: target.absolute,
+    preparedIdentity: temporaryIdentity,
+    expected,
+    assertSafePath: assertSafeOutputPath,
+    readSnapshot: readValidatedPngInfo,
+    snapshotsMatch,
+    fileIdentity,
+    sameFileIdentity,
+    preparedIdentitySurvivesHardLink,
+    unlinkSourceAnchored: ({ sourcePath, expectedIdentity, ...options }) => (
+      unlinkBlobCandidateAnchored({
+        paths,
+        temporaryPath: sourcePath,
+        expectedIdentity,
+        ...options,
+        faultStage: "before_candidate_unlink",
+      })
+    ),
+    syncDirectory,
+    conflict: blobConflict,
+    maybeFault,
+    faultPayload: ({ sourceIdentity, targetIdentity, ...details }) => ({
       temporaryPath,
       target,
-      linkedSourceIdentity,
-      linkedTargetIdentity,
-    }));
-    await unlinkBlobCandidateAnchored({
-      paths,
-      temporaryPath,
-      expectedIdentity: linkedSourceIdentity,
-      syncDirectory,
-      maybeFault,
-      faultStage: "before_candidate_unlink",
-    });
-    await maybeFault("after_candidate_unlink", Object.freeze({
-      temporaryPath,
-      target,
-      linkedSourceIdentity,
-      linkedTargetIdentity,
-    }));
-    await assertSafeOutputPath(paths.galleryBlobRoot, target.absolute, {
-      targetMayBeMissing: false,
-    });
-    const beforeHashInfo = await fs.lstat(target.absolute);
-    if (!beforeHashInfo.isFile() || beforeHashInfo.isSymbolicLink()) {
-      throw blobConflict("图库不可变 blob 在候选清理后不是安全普通文件");
-    }
-    const beforeHash = fileIdentity(beforeHashInfo);
-    if (!preparedIdentitySurvivesHardLink(linkedTargetIdentity, beforeHash)) {
-      throw blobConflict("图库不可变 blob 在候选清理后发生身份变化");
-    }
-    const installed = await readValidatedPngInfo(target.absolute);
-    await maybeFault("after_published_hash", Object.freeze({
-      temporaryPath,
-      target,
-      linkedSourceIdentity,
-      linkedTargetIdentity,
-      beforeHash,
-      snapshot: installed === null ? null : Object.freeze(installed),
-    }));
-    const afterHashInfo = await fs.lstat(target.absolute);
-    const afterHash = fileIdentity(afterHashInfo);
-    await assertSafeOutputPath(paths.galleryBlobRoot, target.absolute, {
-      targetMayBeMissing: false,
-    });
-    if (!afterHashInfo.isFile() || afterHashInfo.isSymbolicLink()
-      || !snapshotsMatch(installed, expected)
-      || !sameFileIdentity(beforeHash, afterHash)) {
-      throw blobConflict("图库不可变 blob 原子安装后的 PNG 指纹不一致");
-    }
-    return Object.freeze({ ...target, snapshot: Object.freeze(installed), reused: false });
-  } catch (error) {
-    if (linked) {
-      let retracted = false;
-      try {
-        retracted = await retractExclusiveBlobLink({
-          paths,
-          target,
-          linkedTargetIdentity,
-          syncDirectory,
-        });
-      } catch (cleanupError) {
-        error.retractionError = cleanupError;
-      }
-      if (!retracted) {
-        const conflict = blobConflict("图库不可变 blob 校验失败且无法安全撤销本次独占链接");
-        conflict.cause = error;
-        throw conflict;
-      }
-    }
-    throw error;
-  }
+      linkedSourceIdentity: sourceIdentity,
+      linkedTargetIdentity: targetIdentity,
+      ...details,
+    }),
+    platform,
+    linkFile,
+    copyFile,
+    ...(syncPublishedFile === undefined ? {} : { syncPublishedFile }),
+  });
+  return Object.freeze({ ...target, snapshot: installed, reused: false });
 };
 
 export const discardPreparedGalleryBlob = async (prepared, {

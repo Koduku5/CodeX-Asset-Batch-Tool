@@ -68,7 +68,9 @@ const createPort = ({
     (context) => context.fullFence.claimId === claimId
   ),
   authorizeReplacement = async () => null,
+  activateReplacement = async () => ({ status: 'activated' }),
   retainDiscarded = async () => true,
+  acknowledgeRecovered = async () => ({ status: 'acknowledged' }),
   retireQuarantineAuthority = async () => ({ status: 'retired' }),
   readProjectGate = async () => false,
   clearAfterVerifiedRecheck = async () => true,
@@ -79,9 +81,12 @@ const createPort = ({
   listRecoveryClaims,
   resolveRecoveryClaim,
   listQuarantinedResults,
-  directedRetryPort: { authorizeReplacement },
+  directedRetryPort: { authorizeReplacement, activateReplacement },
   retentionPort: { retainDiscarded },
-  quarantineAuthorityPort: { retire: retireQuarantineAuthority },
+  quarantineAuthorityPort: {
+    acknowledgeRecovered,
+    retire: retireQuarantineAuthority
+  },
   projectGatePort: { readProjectGate, clearAfterVerifiedRecheck },
   now: () => new Date('2026-08-29T00:00:01.000Z')
 });
@@ -474,6 +479,8 @@ test('formal recheck replays a completed claim after authoritative gate clear fa
   let replayCalls = 0;
   let commitCalls = 0;
   let clearCalls = 0;
+  let acknowledgementCalls = 0;
+  const order = [];
   const context = claimContext(target.claimId, {
     async inspect() { return claim; }
   });
@@ -495,6 +502,7 @@ test('formal recheck replays a completed claim after authoritative gate clear fa
     readProjectGate: async () => gate,
     clearAfterVerifiedRecheck: async () => {
       clearCalls += 1;
+      order.push(`clear:${clearCalls}`);
       if (clearCalls === 1) {
         const error = new Error('project gate store is temporarily unavailable');
         error.code = 'EIO';
@@ -502,6 +510,11 @@ test('formal recheck replays a completed claim after authoritative gate clear fa
       }
       gate = false;
       return true;
+    },
+    acknowledgeRecovered: async () => {
+      acknowledgementCalls += 1;
+      order.push('acknowledge');
+      return { status: 'acknowledged' };
     }
   });
   const input = {
@@ -511,6 +524,7 @@ test('formal recheck replays a completed claim after authoritative gate clear fa
   };
 
   await assert.rejects(port.recheckQuarantinedResult(input), /temporarily unavailable/u);
+  assert.equal(acknowledgementCalls, 0);
   const recovered = await port.recheckQuarantinedResult(input);
   assert.equal(recovered.outcome, 'committed');
   assert.equal(recovered.projectIntegrityBlocked, false);
@@ -519,6 +533,8 @@ test('formal recheck replays a completed claim after authoritative gate clear fa
   assert.equal(commitCalls, 1, 'completed publication must not repeat');
   assert.equal(replayCalls, 1);
   assert.equal(clearCalls, 2);
+  assert.equal(acknowledgementCalls, 1);
+  assert.deepEqual(order, ['clear:1', 'clear:2', 'acknowledge']);
 });
 
 test('discard binds the public quarantine to the current journal diagnostic', async () => {
@@ -553,7 +569,7 @@ test('discard binds the public quarantine to the current journal diagnostic', as
   assert.deepEqual(touched, { retry: 0, retire: 0, retain: 0 });
 });
 
-test('discard retention failure replays without reauthorizing or retiring twice', async () => {
+test('restart resumes a journal-only directed retry without another user action', async () => {
   const target = quarantine('claim-discard');
   const currentQuarantines = [target];
   let claim = {
@@ -565,8 +581,13 @@ test('discard retention failure replays without reauthorizing or retiring twice'
   let authorizationCalls = 0;
   let discardCalls = 0;
   let retentionCalls = 0;
+  let activationCalls = 0;
+  let retirementCalls = 0;
+  const replacementClaim = { replacement: true };
   const journal = {
-    async inspect() { return claim; },
+    async inspect(expectedFence) {
+      return expectedFence?.claimId === 'claim-replacement' ? replacementClaim : claim;
+    },
     async discardIntegrityBlock(_fence, input) {
       discardCalls += 1;
       claim = {
@@ -589,7 +610,7 @@ test('discard retention failure replays without reauthorizing or retiring twice'
           resolvedAt: input.retirementDiagnostic.observedAt
         }]
       };
-      return { retiredClaim: claim, replacementClaim: { replacement: true } };
+      return { retiredClaim: claim, replacementClaim };
     }
   };
   const context = claimContext(target.claimId, journal);
@@ -601,6 +622,11 @@ test('discard retention failure replays without reauthorizing or retiring twice'
       authorizationCalls += 1;
       return { replacement: true };
     },
+    activateReplacement: async ({ replacementClaim }) => {
+      activationCalls += 1;
+      assert.deepEqual(replacementClaim, { replacement: true });
+      return { status: 'activated' };
+    },
     retainDiscarded: async (input) => {
       retentionCalls += 1;
       assert.equal(input.retainForMilliseconds, 7 * 24 * 60 * 60 * 1_000);
@@ -610,6 +636,10 @@ test('discard retention failure replays without reauthorizing or retiring twice'
         throw error;
       }
       return true;
+    },
+    retireQuarantineAuthority: async () => {
+      retirementCalls += 1;
+      return { status: 'retired' };
     }
   });
   const input = {
@@ -631,12 +661,14 @@ test('discard retention failure replays without reauthorizing or retiring twice'
     quarantinedResult: changedTarget
   }), /does not match the confirmed discard replay/u);
   currentQuarantines.splice(0, 1, target);
-  const result = await port.discardQuarantinedResult(input);
-  assert.equal(result.outcome, 'discarded_requeued');
-  assert.equal(result.targetedRetryQueued, true);
+  const result = await port.recoverProject({ projectId: PROJECT_ID });
+  assert.equal(result.state, 'recovered');
+  assert.equal(result.blockedCount, 0);
   assert.equal(authorizationCalls, 1);
   assert.equal(discardCalls, 1);
   assert.equal(retentionCalls, 2);
+  assert.equal(activationCalls, 1);
+  assert.equal(retirementCalls, 1);
 });
 
 test('durable project gate protects a formerly local diagnostic from timed cleanup', async () => {
@@ -748,9 +780,15 @@ test('discarding formal evidence does not clear the durable project gate after r
     listRecoveryClaims: async () => [],
     resolveRecoveryClaim: async () => context,
     listQuarantinedResults: async () => currentResults,
-    directedRetryPort: { authorizeReplacement: async () => null },
+    directedRetryPort: {
+      authorizeReplacement: async () => null,
+      activateReplacement: async () => ({ status: 'activated' })
+    },
     retentionPort: { retainDiscarded: async () => true },
-    quarantineAuthorityPort: { retire: async () => ({ status: 'retired' }) },
+    quarantineAuthorityPort: {
+      acknowledgeRecovered: async () => ({ status: 'acknowledged' }),
+      retire: async () => ({ status: 'retired' })
+    },
     projectGatePort: {
       readProjectGate: async () => gate,
       clearAfterVerifiedRecheck: async () => false

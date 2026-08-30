@@ -28,6 +28,18 @@ import {
   createImagegenProductionPreparationPort
 } from './imagegen-production-preparation-port.mjs';
 import {
+  createImagegenDirectedRetryController
+} from './imagegen-directed-retry-controller.mjs';
+import {
+  directedRetryRuntimeSuccessorFence
+} from './imagegen-directed-retry-runtime-successor.mjs';
+import {
+  createQuarantinedRecoveryAcknowledgement
+} from './imagegen-production-quarantine-acknowledgement.mjs';
+import {
+  reconcileQuarantineUpgradeDuringRehydration
+} from './imagegen-production-quarantine-upgrade-recovery.mjs';
+import {
   DEFAULT_EXECUTION_RENEW_INTERVAL_MS,
   DEFAULT_POLL_INTERVAL_MS,
   ImagegenProductionCoordinatorError,
@@ -571,6 +583,7 @@ export const createImagegenProductionCoordinator = ({
     scheduler,
     snapshot
   }) => {
+    const supersededWithdrawnClaimKeys = new Set();
     for (const admission of snapshot.projectAdmissions ?? []) {
       if (admission.state === 'open' && await projectGateOpen(admission.projectId)) {
         projectClaimingStates.delete(admission.projectId);
@@ -661,12 +674,152 @@ export const createImagegenProductionCoordinator = ({
         ownedSlots: new Set(identities.map((identity) => identity.slot)),
         hasOwnedClaims: true
       });
-      for (const candidate of group) {
-        const fence = claimFenceFromIdentity(candidate.identity);
-        const localClaim = normalizeClaimResult(await port.rehydrateClaim({
-          execution,
-          claimFence: fence
-        }), fence);
+      for (const rawCandidate of group) {
+        let candidate = rawCandidate;
+        let fence = claimFenceFromIdentity(candidate.identity);
+        const journal = createJournal({
+          journalFile: join(execution.projectStateRoot, JOURNAL_FILENAME[fence.lane]),
+          projectId: fence.projectId,
+          projectRootIdentity: execution.projectRootIdentity,
+          lane: fence.lane
+        });
+        let storedClaim;
+        try {
+          storedClaim = await journal.inspect(fence);
+        } catch (inspectError) {
+          if (!['pending', 'withdrawn'].includes(candidate.kind)
+            || typeof journal.list !== 'function'
+            || typeof journal.migrateDirectedRetryRuntimeGeneration !== 'function') {
+            throw inspectError;
+          }
+          const claimsInJournal = await journal.list();
+          const migrationClaims = claimsInJournal.filter((entry) => {
+            if (entry?.state?.stableState !== 'claimed' || entry.state.overlay !== null
+              || entry.replacementOf === null) return false;
+            if (candidate.kind === 'withdrawn') {
+              return entry.fence.executionId === fence.executionId
+                && entry.fence.slot === fence.slot;
+            }
+            try {
+              const expected = directedRetryRuntimeSuccessorFence(
+                entry.fence,
+                fence.runtimeGeneration
+              );
+              return claimKey({
+                ...expected,
+                projectRootIdentity: execution.projectRootIdentity
+              }) === claimKey(candidate.identity);
+            } catch {
+              return false;
+            }
+          });
+          if (migrationClaims.length !== 1) throw inspectError;
+          const sourceClaim = migrationClaims[0];
+          if (candidate.kind === 'pending') {
+            if (projectIntegrityGate === null) throw inspectError;
+            const migrated = await projectIntegrityGate.withProjectIntegrityClear({
+              projectId: fence.projectId
+            }, () => journal.migrateDirectedRetryRuntimeGeneration(
+              sourceClaim.fence,
+              fence
+            ));
+            storedClaim = migrated.replacementClaim;
+          } else {
+            storedClaim = sourceClaim;
+          }
+        }
+        let localClaim;
+        const runtimeWithdrawnRetry = candidate.kind === 'withdrawn'
+          && candidate.withdrawal?.kind === 'runtime_generation_switch'
+          && storedClaim?.replacementOf?.fence
+          && typeof port.activateDirectedRetry === 'function';
+        if (runtimeWithdrawnRetry) {
+          if (snapshot.runtimeGeneration === fence.runtimeGeneration) {
+            throw new ImagegenProductionCoordinatorError(
+              'RUNTIME_GENERATION_SWITCH_PENDING',
+              '定向重试 successor 必须等待 runtimeGeneration 切换完成'
+            );
+          }
+          if (projectIntegrityGate === null
+            || typeof journal.migrateDirectedRetryRuntimeGeneration !== 'function') {
+            throw new ImagegenProductionCoordinatorError(
+              'IMAGEGEN_DIRECTED_RETRY_RUNTIME_MIGRATION_REQUIRED',
+              'withdrawn 定向重试缺少 server-owned successor authority'
+            );
+          }
+          const withdrawnIdentity = candidate.identity;
+          const migrationRequired = storedClaim.fence.runtimeGeneration
+            !== snapshot.runtimeGeneration;
+          const successorFence = migrationRequired
+            ? directedRetryRuntimeSuccessorFence(storedClaim.fence, snapshot.runtimeGeneration)
+            : storedClaim.fence;
+          const successorIdentity = Object.freeze({
+            ...successorFence,
+            projectRootIdentity: execution.projectRootIdentity,
+            threadId: null,
+            turnId: null,
+            itemId: null
+          });
+          const successorKey = claimKey(successorIdentity);
+          supersededWithdrawnClaimKeys.add(claimKey(withdrawnIdentity));
+          if (claims.has(successorKey)) continue;
+          await projectIntegrityGate.withProjectIntegrityClear({
+            projectId: fence.projectId
+          }, async () => {
+            await scheduler.enqueue(successorIdentity);
+            if (migrationRequired) {
+              const migrated = await journal.migrateDirectedRetryRuntimeGeneration(
+                storedClaim.fence,
+                successorFence
+              );
+              storedClaim = migrated.replacementClaim;
+            }
+            localClaim = normalizeClaimResult(await port.rehydrateClaim({
+              execution,
+              claimFence: successorFence
+            }), successorFence);
+            if (localClaim.done === true && localClaim.recoveryState === 'absent') {
+              localClaim = normalizeClaimResult(await port.activateDirectedRetry({
+                execution,
+                queueItemKey: storedClaim.queueItemKey,
+                previousClaimFence: storedClaim.replacementOf.fence,
+                claimFence: successorFence
+              }), successorFence);
+            }
+          });
+          candidate = Object.freeze({
+            kind: 'pending',
+            identity: successorIdentity
+          });
+          fence = successorFence;
+        } else {
+          localClaim = normalizeClaimResult(await port.rehydrateClaim({
+            execution,
+            claimFence: fence
+          }), fence);
+        }
+        if (localClaim.done === true && localClaim.recoveryState === 'absent'
+          && candidate.kind === 'pending'
+          && storedClaim?.replacementOf?.fence
+          && typeof port.activateDirectedRetry === 'function') {
+          if (projectIntegrityGate === null) {
+            throw new ImagegenProductionCoordinatorError(
+              'PROJECT_INTEGRITY_GATE_REQUIRED',
+              '持久定向重试恢复缺少 server-owned project integrity gate'
+            );
+          }
+          localClaim = normalizeClaimResult(
+            await projectIntegrityGate.withProjectIntegrityClear({
+              projectId: fence.projectId
+            }, () => port.activateDirectedRetry({
+              execution,
+              queueItemKey: storedClaim.queueItemKey,
+              previousClaimFence: storedClaim.replacementOf.fence,
+              claimFence: fence
+            })),
+            fence
+          );
+        }
         if (localClaim.done === true && localClaim.recoveryState !== 'terminal') {
           throw new ImagegenProductionCoordinatorError(
             'IMAGEGEN_LOCAL_CLAIM_REHYDRATION_CONFLICT',
@@ -705,20 +858,19 @@ export const createImagegenProductionCoordinator = ({
           ...fence,
           projectRootIdentity: execution.projectRootIdentity
         });
-        const journal = createJournal({
-          journalFile: join(execution.projectStateRoot, JOURNAL_FILENAME[fence.lane]),
-          projectId: fence.projectId,
-          projectRootIdentity: execution.projectRootIdentity,
-          lane: fence.lane
-        });
         const receipt = createReceipt({
           receiptFile: join(staging.stagingPath, 'invocation-receipt.v1.json'),
           generatedImagesRoot
         });
-        const [storedClaim, storedReceipt] = await Promise.all([
-          journal.inspect(fence),
-          receipt.readSnapshot()
-        ]);
+        if (typeof receipt.initializeClaim === 'function') {
+          await receipt.initializeClaim({
+            identity,
+            promptSha256: storedClaim.promptSha256,
+            sourceImageFingerprint: storedClaim.sourceImageFingerprint,
+            referenceFingerprints: storedClaim.referenceFingerprints
+          });
+        }
+        const storedReceipt = await receipt.readSnapshot();
         if (storedClaim.queueItemKey !== claim.queueItemKey
           || claimKey({
             ...storedReceipt,
@@ -729,6 +881,18 @@ export const createImagegenProductionCoordinator = ({
             '持久 scheduler、claim journal 与 invocation receipt 身份不一致'
           );
         }
+        ({ candidate, storedClaim } = await reconcileQuarantineUpgradeDuringRehydration({
+          candidate,
+          fence,
+          accountContext,
+          projectRootIdentity: execution.projectRootIdentity,
+          projectIntegrityGate,
+          scheduler,
+          journal,
+          storedClaim,
+          storedReceipt,
+          invocationReceiptSha256
+        }));
         let rehydratedQuarantinedResult = null;
         if (candidate.kind === 'released') {
           const permit = candidate.publicationPermit;
@@ -749,8 +913,29 @@ export const createImagegenProductionCoordinator = ({
               receipt: storedReceipt,
               identity: candidate.identity
             });
-            if (quarantinedResultSha256(rehydratedQuarantinedResult)
-              !== expectedQuarantineSha256) {
+            const diagnosticSha256 = quarantinedResultSha256(rehydratedQuarantinedResult);
+            let replayableBlockerUpgrade = false;
+            if (diagnosticSha256 !== expectedQuarantineSha256
+              && candidate.outcome === 'project_failure'
+              && candidate.quarantineAuthoritySha256 === expectedQuarantineSha256
+              && permit?.quarantineAuthoritySha256 === expectedQuarantineSha256
+              && projectIntegrityGate !== null
+              && typeof projectIntegrityGate.inspectProjectGate === 'function') {
+              const durable = await projectIntegrityGate.inspectProjectGate({
+                projectId: fence.projectId
+              });
+              const recoveryFence = normalizeRecoveryFenceV1({
+                accountIdentityHash: accountContext.accountIdentityHash,
+                projectRootIdentity: execution.projectRootIdentity,
+                ...fence
+              });
+              replayableBlockerUpgrade = durable !== null
+                && recoveryFenceV1Equals(durable.fullFence, recoveryFence)
+                && durable.reasonCode === rehydratedQuarantinedResult.reasonCode
+                && durable.quarantinedResultSha256 === diagnosticSha256;
+            }
+            if (diagnosticSha256 !== expectedQuarantineSha256
+              && !replayableBlockerUpgrade) {
               throw new ImagegenProductionCoordinatorError(
                 'IMAGEGEN_QUARANTINE_REHYDRATION_CONFLICT',
                 'released scheduler quarantine fingerprint differs from the claim diagnostic'
@@ -817,7 +1002,8 @@ export const createImagegenProductionCoordinator = ({
           operationId: withdrawal.operationId,
           removedPendingClaims: withdrawal.identities
         },
-        state: withdrawal.nextState
+        state: withdrawal.nextState,
+        supersededWithdrawnClaimKeys
       });
     }
   };
@@ -1097,7 +1283,12 @@ export const createImagegenProductionCoordinator = ({
     return state;
   };
 
-  const retireWithdrawnPendingClaims = async ({ scheduler, result, state }) => {
+  const retireWithdrawnPendingClaims = async ({
+    scheduler,
+    result,
+    state,
+    supersededWithdrawnClaimKeys = new Set()
+  }) => {
     if (!Array.isArray(result.removedPendingClaims)
       || result.removedPendingClaims.length === 0) return;
     if (typeof scheduler.listPendingWithdrawals === 'function') {
@@ -1108,6 +1299,7 @@ export const createImagegenProductionCoordinator = ({
     }
     for (const identity of result.removedPendingClaims) {
       const key = claimKey(identity);
+      if (supersededWithdrawnClaimKeys.has(key)) continue;
       const record = claims.get(key);
       if (!record) {
         throw new ImagegenProductionCoordinatorError(
@@ -1528,16 +1720,54 @@ export const createImagegenProductionCoordinator = ({
       );
       if (!requiresProjectBlock) assertLocalProjectIntegrityClear(fullFence.projectId);
       const gateOperation = (callback) => requiresProjectBlock
-        ? projectIntegrityGate.withProjectIntegrityRecheck({
+        ? projectIntegrityGate.withProjectIntegrityRecheckDecision({
             projectId: fullFence.projectId,
             fullFence,
-            quarantinedResult
+            quarantinedResult,
+            decideBlock: async (error) => {
+              const provisional = createProjectIntegrityBlocker({
+                record,
+                error,
+                receipt,
+                boundIdentity: record.schedulerIdentity
+              });
+              if (provisional === null) return null;
+              failStopProjectIntegrity(fullFence.projectId);
+              if (error && typeof error === 'object') {
+                error.projectIntegrityBlocker = provisional;
+              }
+              return provisional;
+            },
+            afterBlock: async ({ publicationError, blocker }) => {
+              if (permit === null
+                || typeof scheduler.replaceQuarantinedPublicationAuthority !== 'function') {
+                throw new ImagegenProductionCoordinatorError(
+                  'IMAGEGEN_QUARANTINE_PUBLICATION_AUTHORITY_REQUIRED',
+                  '新的隔离冲突缺少 exact scheduler special permit replacement authority'
+                );
+              }
+              const replaced = await scheduler.replaceQuarantinedPublicationAuthority({
+                reservationToken: record.reservationToken,
+                identity: record.schedulerIdentity,
+                permitId: permit.permitId,
+                pngSha256: permit.pngSha256,
+                receiptSha256: permit.receiptSha256,
+                previousQuarantineAuthoritySha256: quarantineAuthoritySha256,
+                quarantineAuthoritySha256: quarantinedResultSha256(blocker.quarantinedResult)
+              });
+              routeGrants(replaced.grants, scheduler, accountContext);
+              await persistProjectClaimDiagnostic(record, blocker);
+              record.quarantinedResult = blocker.quarantinedResult;
+              if (publicationError && typeof publicationError === 'object') {
+                publicationError.publicationPermitFailed = true;
+              }
+            }
           }, callback)
         : projectIntegrityGate.withProjectIntegrityClear({
             projectId: fullFence.projectId
           }, callback);
       if ((requiresProjectBlock
-          && typeof projectIntegrityGate.withProjectIntegrityRecheck !== 'function')
+          && typeof projectIntegrityGate.withProjectIntegrityRecheckDecision !== 'function')
         || (!requiresProjectBlock
           && typeof projectIntegrityGate.withProjectIntegrityClear !== 'function')) {
         throw new ImagegenProductionCoordinatorError(
@@ -1690,6 +1920,16 @@ export const createImagegenProductionCoordinator = ({
     return acknowledgement;
   };
 
+  const acknowledgeQuarantinedRecoveryPublication = createQuarantinedRecoveryAcknowledgement({
+    claims,
+    retainedRecoveryClaims,
+    exactQuarantinedResultForRecord,
+    invocationReceiptSha256,
+    manager,
+    schedulerFor,
+    acknowledgeRecoveryPublication
+  });
+
   const retireQuarantinedRecoveryAuthority = async ({
     fullFence: rawFence,
     quarantinedResult: rawQuarantinedResult
@@ -1759,6 +1999,21 @@ export const createImagegenProductionCoordinator = ({
     return retirement;
   };
 
+  const activateDirectedRetry = createImagegenDirectedRetryController({
+    claims,
+    retainedRecoveryClaims,
+    exactQuarantinedResultForRecord,
+    canonicalJson,
+    projectIntegrityGate,
+    manager,
+    schedulerFor,
+    executionController,
+    readNow,
+    stageInputs,
+    resolveGeneratedImagesRoot,
+    initializeAuthorities
+  });
+
   const reconcileBlockedPublicationPermit = async ({
     fullFence,
     identityKey,
@@ -1826,6 +2081,25 @@ export const createImagegenProductionCoordinator = ({
         throw conflict('durable project gate 与 prepared publication permit 的完整 fence 不一致');
       }
     }
+    const quarantineAuthoritySha256 = quarantinedResultSha256(quarantinedResult);
+    if (requiresProjectBlock
+      && permit.quarantineAuthoritySha256 !== null
+      && permit.quarantineAuthoritySha256 !== quarantineAuthoritySha256
+      && reservation.outcome === 'project_failure'
+      && reservation.quarantineAuthoritySha256 === permit.quarantineAuthoritySha256) {
+      if (typeof scheduler.replaceQuarantinedPublicationAuthority !== 'function') {
+        throw conflict('scheduler 不支持崩溃后的 exact blocker authority replacement');
+      }
+      return scheduler.replaceQuarantinedPublicationAuthority({
+        reservationToken: reservation.reservationToken,
+        identity: reservation.identity,
+        permitId: permit.permitId,
+        pngSha256: permit.pngSha256,
+        receiptSha256: permit.receiptSha256,
+        previousQuarantineAuthoritySha256: permit.quarantineAuthoritySha256,
+        quarantineAuthoritySha256
+      });
+    }
     if (typeof scheduler.failQuarantinedPublicationPermit !== 'function') {
       throw conflict('scheduler 不支持 prepared publication permit 的精确失败结算');
     }
@@ -1835,7 +2109,7 @@ export const createImagegenProductionCoordinator = ({
       permitId: permit.permitId,
       pngSha256: permit.pngSha256,
       receiptSha256: permit.receiptSha256,
-      quarantineAuthoritySha256: quarantinedResultSha256(quarantinedResult)
+      quarantineAuthoritySha256
     });
   };
 
@@ -2161,6 +2435,8 @@ export const createImagegenProductionCoordinator = ({
     withRecoveryPublicationAuthority,
     withQuarantinedRecoveryPublicationAuthority,
     acknowledgeRecoveryPublication,
+    acknowledgeQuarantinedRecoveryPublication,
+    activateDirectedRetry,
     retireQuarantinedRecoveryAuthority,
     releaseRecoveryClaim,
     setProjectAdmission,

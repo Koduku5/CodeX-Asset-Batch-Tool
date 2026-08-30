@@ -8,6 +8,9 @@ import {
   quarantinedResultSha256
 } from './builtin-generation/quarantined-result-contract.mjs';
 import { createImagegenIntegrityVerdictAuthority } from './imagegen-recovery/integrity-verdict-authority.mjs';
+import {
+  createDiscardedDiagnosticRetentionPort
+} from './imagegen-recovery/discarded-diagnostic-retention.mjs';
 import { createImagegenPersistenceRecoveryKernel } from './imagegen-recovery/persistence-recovery-kernel.mjs';
 import { createImagegenRecoveryPort } from './imagegen-recovery/recovery-port.mjs';
 import {
@@ -91,6 +94,8 @@ export const createImagegenProductionRuntime = ({
     || typeof coordinator.withRecoveryPublicationAuthority !== 'function'
     || typeof coordinator.withQuarantinedRecoveryPublicationAuthority !== 'function'
     || typeof coordinator.acknowledgeRecoveryPublication !== 'function'
+    || typeof coordinator.acknowledgeQuarantinedRecoveryPublication !== 'function'
+    || typeof coordinator.activateDirectedRetry !== 'function'
     || typeof coordinator.retireQuarantinedRecoveryAuthority !== 'function'
     || typeof coordinator.releaseRecoveryClaim !== 'function'
     || typeof coordinator.setProjectAdmission !== 'function'
@@ -110,6 +115,9 @@ export const createImagegenProductionRuntime = ({
     throw new TypeError('integrityVerdictAuthority has an invalid contract');
   }
   const verdictAuthority = integrityVerdictAuthority;
+  const discardedDiagnosticRetention = createDiscardedDiagnosticRetentionPort({
+    managedCodexWorkspace
+  });
   const contexts = (projectId, lane = null) => coordinator.listProjectClaims({
     projectId,
     lane
@@ -202,10 +210,12 @@ export const createImagegenProductionRuntime = ({
             if (terminalAuthority === null) {
               throw new Error('recovery publication completed without terminal authority');
             }
-            await coordinator.acknowledgeRecoveryPublication({
-              fullFence,
-              terminalAuthority
-            });
+            if (quarantinedResult === null) {
+              await coordinator.acknowledgeRecoveryPublication({
+                fullFence,
+                terminalAuthority
+              });
+            }
             return Object.freeze({
               ...publicationResult,
               capacityReleased
@@ -295,10 +305,12 @@ export const createImagegenProductionRuntime = ({
               error.protectedRecovery = true;
               throw error;
             }
-            await coordinator.acknowledgeRecoveryPublication({
-              fullFence,
-              terminalAuthority
-            });
+            if (quarantinedResult === null) {
+              await coordinator.acknowledgeRecoveryPublication({
+                fullFence,
+                terminalAuthority
+              });
+            }
             return Object.freeze({
               publication: authorizedPublication,
               capacityReleased
@@ -531,14 +543,43 @@ export const createImagegenProductionRuntime = ({
     resolveRecoveryClaim: async ({ projectId, claimId }) => contextByClaimId(projectId, claimId),
     listQuarantinedResults,
     directedRetryPort: Object.freeze({
-      async authorizeReplacement() {
-        const error = new Error('directed retry production authorization is not yet available');
-        error.code = 'IMAGEGEN_DIRECTED_RETRY_UNAVAILABLE';
-        throw error;
-      }
+      async authorizeReplacement({ fullFence, assetKey, claim }) {
+        if (fullFence.lane !== 'generation' || claim.queueItemKey !== assetKey) {
+          const error = new Error('directed retry crossed the ordinary generation claim scope');
+          error.code = 'IMAGEGEN_DIRECTED_RETRY_SCOPE_MISMATCH';
+          throw error;
+        }
+        const claimId = randomUUID();
+        const nonce = randomUUID();
+        if (claimId === fullFence.claimId || nonce === fullFence.nonce || claimId === nonce) {
+          const error = new Error('directed retry identity factory reused an old fence token');
+          error.code = 'IMAGEGEN_DIRECTED_RETRY_IDENTITY_CONFLICT';
+          throw error;
+        }
+        return Object.freeze({
+          queueItemKey: assetKey,
+          fence: Object.freeze({
+            projectId: fullFence.projectId,
+            lane: fullFence.lane,
+            executionId: fullFence.executionId,
+            slot: fullFence.slot,
+            claimId,
+            nonce,
+            fenceEpoch: fullFence.fenceEpoch + 1,
+            runtimeGeneration: fullFence.runtimeGeneration
+          }),
+          promptSha256: claim.promptSha256,
+          sourceImageFingerprint: structuredClone(claim.sourceImageFingerprint),
+          referenceFingerprints: structuredClone(claim.referenceFingerprints)
+        });
+      },
+      activateReplacement: (input) => coordinator.activateDirectedRetry(input)
     }),
-    retentionPort: Object.freeze({ retainDiscarded: async () => true }),
+    retentionPort: discardedDiagnosticRetention,
     quarantineAuthorityPort: Object.freeze({
+      acknowledgeRecovered: (input) => (
+        coordinator.acknowledgeQuarantinedRecoveryPublication(input)
+      ),
       retire: (input) => coordinator.retireQuarantinedRecoveryAuthority(input)
     }),
     projectGatePort: projectIntegrityGate,

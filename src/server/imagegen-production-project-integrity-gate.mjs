@@ -8,7 +8,20 @@ import {
   recoveryFenceV1Equals
 } from './imagegen-recovery/contracts.mjs';
 import { writeJsonFileAtomic } from './storage/atomic-json-file.mjs';
-import { quarantinedResultSha256 } from './builtin-generation/quarantined-result-contract.mjs';
+import {
+  quarantinedResultSha256,
+  validateQuarantinedResult
+} from './builtin-generation/quarantined-result-contract.mjs';
+import {
+  createProjectIntegrityRecheck,
+  createProjectIntegrityRecheckDecision
+} from './imagegen-production-project-integrity-recheck.mjs';
+import {
+  createProjectIntegrityUpgradeStore
+} from './imagegen-production-project-integrity-upgrade-store.mjs';
+import {
+  createPendingRecheckUpgradeReconciler
+} from './imagegen-production-project-integrity-upgrade-reconcile.mjs';
 import {
   classifyTransientPipelineLockOwner,
   publishJsonExclusive,
@@ -229,8 +242,28 @@ export const createImagegenProductionProjectIntegrityGate = ({
     const fence = normalizeRecoveryFenceV1(rawFence);
     const id = projectId(fence.projectId);
     const fixedReason = safeText(reasonCode, 'project integrity gate reasonCode', 256);
-    const fingerprint = quarantinedResultSha256(quarantinedResult);
-    return Object.freeze({ fence, id, fixedReason, fingerprint });
+    const normalizedResult = validateQuarantinedResult(quarantinedResult);
+    const fingerprint = quarantinedResultSha256(normalizedResult);
+    return Object.freeze({
+      fence,
+      id,
+      fixedReason,
+      fingerprint,
+      quarantinedResult: normalizedResult
+    });
+  };
+  const upgradeStore = createProjectIntegrityUpgradeStore({
+    storeFile: `${target}.recheck-upgrades.v1.json`,
+    normalizeProjectBlock,
+    writeJsonFileAtomic: writeJsonFileAtomicImpl
+  });
+  const assertNoUpgradePendingWhileLocked = async (id) => {
+    const upgrades = await upgradeStore.read();
+    if (upgrades.projects[id] !== undefined) {
+      const error = new Error('project integrity blocker upgrade requires reconciliation');
+      error.code = 'PROJECT_INTEGRITY_GATE_UPGRADE_PENDING';
+      throw error;
+    }
   };
 
   // The caller may already hold the project gate while an irreversible
@@ -305,6 +338,7 @@ export const createImagegenProductionProjectIntegrityGate = ({
     if (fence.projectId !== id) throw new TypeError('project gate clear crossed project scope');
     const fingerprint = quarantinedResultSha256(quarantinedResult);
     const existing = await exclusively(async () => {
+      await assertNoUpgradePendingWhileLocked(id);
       const store = await readStore();
       const blocked = store.projects[id] ?? null;
       if (blocked === null) return null;
@@ -318,6 +352,7 @@ export const createImagegenProductionProjectIntegrityGate = ({
     });
     if (existing === null) {
       return exclusively(async () => {
+        await assertNoUpgradePendingWhileLocked(id);
         const store = await readStore();
         if (Object.hasOwn(store.projects, id)) {
           const error = new Error('project integrity gate was blocked before activation retry');
@@ -343,6 +378,7 @@ export const createImagegenProductionProjectIntegrityGate = ({
     // path still consults this gate, so no claim can publish in between.
     await openProjectAdmission({ projectId: id, fullFence: fence });
     return exclusively(async () => {
+      await assertNoUpgradePendingWhileLocked(id);
       const store = await readStore();
       const current = store.projects[id] ?? null;
       if (current === null) return false;
@@ -382,6 +418,7 @@ export const createImagegenProductionProjectIntegrityGate = ({
       return Promise.reject(error);
     }
     return exclusively(async () => {
+      await assertNoUpgradePendingWhileLocked(id);
       const store = await readStore();
       if (localFailStops.has(id) || Object.hasOwn(store.projects, id)) {
         const error = new Error('project integrity gate blocks this commit');
@@ -450,40 +487,41 @@ export const createImagegenProductionProjectIntegrityGate = ({
     }, operation)
   );
 
-  const withProjectIntegrityRecheck = ({
-    projectId: inputProjectId,
-    fullFence: rawFence,
-    quarantinedResult
-  } = {}, operation) => {
-    const normalized = normalizeProjectBlock({
-      fullFence: rawFence,
-      reasonCode: quarantinedResult?.reasonCode,
-      quarantinedResult
-    });
-    const id = projectId(inputProjectId);
-    if (normalized.id !== id || typeof operation !== 'function') {
-      throw new TypeError('project integrity recheck dependencies crossed project scope');
-    }
-    return exclusively(async () => {
-      const store = await readStore();
-      const blocked = store.projects[id] ?? null;
-      if (blocked === null
-        || !recoveryFenceV1Equals(blocked.fullFence, normalized.fence)
-        || blocked.reasonCode !== normalized.fixedReason
-        || blocked.quarantinedResultSha256 !== normalized.fingerprint) {
-        const error = new Error(
-          'project integrity recheck does not match the exact durable blocker'
-        );
-        error.code = 'PROJECT_INTEGRITY_GATE_RECHECK_MISMATCH';
-        throw error;
-      }
-      // Keep both the durable blocker and local fail-stop active for the whole
-      // special publication.  Only the normal verified-clear operation may
-      // reopen admission after this exact original image has committed.
-      localFailStops.add(id);
-      return operation(blocked);
-    });
-  };
+  const withProjectIntegrityRecheck = createProjectIntegrityRecheck({
+    normalizeProjectBlock,
+    normalizeProjectId: projectId,
+    exclusively,
+    readStore,
+    assertNoUpgradePendingWhileLocked,
+    localFailStops
+  });
+
+  const withProjectIntegrityRecheckDecision = createProjectIntegrityRecheckDecision({
+    normalizeProjectBlock,
+    normalizeProjectId: projectId,
+    exclusively,
+    readStore,
+    writeStore,
+    storeVersion: STORE_VERSION,
+    blockedAt: () => nowIso(now),
+    closeProjectAdmissionWhileLocked,
+    localFailStops,
+    readUpgradeStore: upgradeStore.read,
+    beginUpgradeWhileLocked: upgradeStore.beginWhileLocked,
+    completeUpgradeWhileLocked: upgradeStore.completeWhileLocked
+  });
+
+  const reconcilePendingRecheckUpgrade = createPendingRecheckUpgradeReconciler({
+    normalizeProjectId: projectId,
+    exclusively,
+    upgradeStore,
+    localFailStops,
+    readStore,
+    writeStore,
+    storeVersion: STORE_VERSION,
+    blockedAt: () => nowIso(now),
+    closeProjectAdmissionWhileLocked
+  });
 
   return Object.freeze({
     readProjectGate,
@@ -492,6 +530,8 @@ export const createImagegenProductionProjectIntegrityGate = ({
     blockProject,
     clearAfterVerifiedRecheck,
     withProjectIntegrityDecision,
+    withProjectIntegrityRecheckDecision,
+    reconcilePendingRecheckUpgrade,
     withProjectIntegrityRecheck,
     withProjectIntegrityClear,
     storeFile: target

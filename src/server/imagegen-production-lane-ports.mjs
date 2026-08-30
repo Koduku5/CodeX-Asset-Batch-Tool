@@ -467,6 +467,36 @@ export const createGenerationImagegenLanePort = (options = {}) => {
       }),
       'generation recovery'
     ),
+    activateDirectedRetry: async ({
+      execution,
+      queueItemKey,
+      previousClaimFence,
+      claimFence
+    }) => {
+      if (typeof worker.activateDirectedRetry !== 'function') {
+        throw new Error('generation worker does not expose directed retry authority');
+      }
+      const replacement = exactLaneFence({
+        execution,
+        slot: claimFence?.slot,
+        claimFence,
+        lane: 'generation'
+      });
+      const previous = exactLaneFence({
+        execution,
+        slot: replacement.slot,
+        claimFence: previousClaimFence,
+        lane: 'generation'
+      });
+      return requireQueueItemKey(await worker.activateDirectedRetry({
+        root: execution.projectRoot,
+        executionId: execution.executionId,
+        slot: replacement.slot,
+        queueItemKey,
+        previousClaimFence: previous,
+        claimFence: replacement
+      }), 'generation directed retry');
+    },
     settleCompleted: async ({
       execution,
       slot,

@@ -13,10 +13,14 @@ import { createImagegenProjectClaimJournal } from '../src/server/imagegen-projec
 import {
   createImagegenProductionProjectIntegrityGate
 } from '../src/server/imagegen-production-project-integrity-gate.mjs';
-import { createQuarantinedResult } from '../src/server/builtin-generation/quarantined-result-contract.mjs';
+import {
+  createQuarantinedResult,
+  quarantinedResultSha256
+} from '../src/server/builtin-generation/quarantined-result-contract.mjs';
 import {
   createImagegenIntegrityVerdictAuthority
 } from '../src/server/imagegen-recovery/integrity-verdict-authority.mjs';
+import { writeJsonFileAtomic } from '../src/server/storage/atomic-json-file.mjs';
 
 const ACCOUNT = 'a'.repeat(64);
 const RUNTIME = 'b'.repeat(32);
@@ -340,10 +344,53 @@ test('startup reconciles a durable project gate into scheduler admission and fre
 });
 
 test('restart exact-fails a prepared permit after its durable project blocker', async (t) => {
-  for (const failFirstPermitWrite of [false, true]) {
+  for (const scenario of [
+    false,
+    true,
+    'recheck-upgrade',
+    'recheck-gate-write-restart',
+    'recheck-upgrade-restart',
+    'directed-retry',
+    'directed-retry-restart',
+    'directed-retry-runtime-switch',
+    'directed-retry-withdrawn-runtime-switch'
+  ]) {
+    const failFirstPermitWrite = scenario === true;
+    const recheckUpgrade = scenario === 'recheck-upgrade';
+    const recheckGateWriteRestart = scenario === 'recheck-gate-write-restart';
+    const recheckUpgradeRestart = [
+      'recheck-gate-write-restart',
+      'recheck-upgrade-restart'
+    ].includes(scenario);
+    const directedRetry = [
+      'directed-retry',
+      'directed-retry-restart',
+      'directed-retry-runtime-switch',
+      'directed-retry-withdrawn-runtime-switch'
+    ].includes(scenario);
+    const directedRetryRestart = [
+      'directed-retry-restart',
+      'directed-retry-withdrawn-runtime-switch'
+    ].includes(scenario);
+    const directedRetryRuntimeSwitch = scenario === 'directed-retry-runtime-switch';
+    const directedRetryWithdrawnSwitch = scenario === 'directed-retry-withdrawn-runtime-switch';
     await t.test(failFirstPermitWrite
       ? 'the first permit failure write can be retried without generic settlement'
-      : 'a crash after blocker persistence reconciles the exact prepared permit', async (context) => {
+      : recheckGateWriteRestart
+        ? 'a recheck blocker upgrade replays after its first durable gate write fails'
+      : recheckUpgradeRestart
+        ? 'a recheck blocker upgrade replays after gate persistence wins the scheduler crash'
+      : recheckUpgrade
+        ? 'a recheck conflict atomically replaces gate, journal, and scheduler authority'
+        : directedRetryRestart
+          ? directedRetryWithdrawnSwitch
+            ? 'a runtime switch after scheduler enqueue creates one exact directed-retry successor'
+            : 'a scheduler-first directed retry restarts from its durable replacement claim'
+        : directedRetry
+          ? directedRetryRuntimeSwitch
+            ? 'a journal-committed directed retry migrates once to the current runtime before enqueue'
+            : 'a confirmed discard queues one exact replacement through scheduler and lane authority'
+        : 'a crash after blocker persistence reconciles the exact prepared permit', async (context) => {
       const root = await mkdtemp(path.join(
         os.tmpdir(),
         `imagegen-blocked-permit-restart-${failFirstPermitWrite ? 'retry' : 'crash'}-`
@@ -426,7 +473,9 @@ test('restart exact-fails a prepared permit after its durable project blocker', 
         threadId: identity.threadId,
         turnId: identity.turnId,
         itemId: identity.itemId,
-        promptSha256: '7'.repeat(64),
+        promptSha256: createHash('sha256')
+          .update('blocked permit must not regenerate')
+          .digest('hex'),
         sourceImageFingerprint: null,
         referenceFingerprints: [],
         savedPath: path.join(generatedRoot, `${identity.claimId}.png`),
@@ -434,6 +483,35 @@ test('restart exact-fails a prepared permit after its durable project blocker', 
         revisedPrompt: 'blocked permit exact restart',
         imageCompletedAt: '2026-08-29T00:00:00.000Z'
       });
+      const receiptsByClaim = new Map([[identity.claimId, structuredClone(receipt)]]);
+      const receiptFactory = ({ receiptFile }) => {
+        const receiptClaimId = path.basename(path.dirname(receiptFile));
+        return {
+          async initializeClaim(input) {
+            if (!receiptsByClaim.has(receiptClaimId)) {
+              receiptsByClaim.set(receiptClaimId, {
+                version: 1,
+                state: 'claimed',
+                ...structuredClone(input.identity),
+                threadId: null,
+                turnId: null,
+                itemId: null,
+                promptSha256: input.promptSha256,
+                sourceImageFingerprint: input.sourceImageFingerprint,
+                referenceFingerprints: input.referenceFingerprints,
+                savedPath: null,
+                pngSha256: null,
+                revisedPrompt: null,
+                imageCompletedAt: null
+              });
+            }
+            return { status: 'initialized' };
+          },
+          async readSnapshot() {
+            return structuredClone(receiptsByClaim.get(receiptClaimId) ?? null);
+          }
+        };
+      };
       const verdictAuthority = createImagegenIntegrityVerdictAuthority();
       const journalFactory = () => createImagegenProjectClaimJournal({
         journalFile,
@@ -508,6 +586,7 @@ test('restart exact-fails a prepared permit after its durable project blocker', 
         initialRuntimeGeneration: RUNTIME
       });
       let failCalls = 0;
+      let replacementCalls = 0;
       const schedulerFacade = Object.freeze({
         ...reopenedScheduler,
         async failQuarantinedPublicationPermit(input) {
@@ -518,10 +597,22 @@ test('restart exact-fails a prepared permit after its durable project blocker', 
             throw error;
           }
           return reopenedScheduler.failQuarantinedPublicationPermit(input);
+        },
+        async replaceQuarantinedPublicationAuthority(input) {
+          replacementCalls += 1;
+          if (scenario === 'recheck-upgrade-restart' && replacementCalls === 1) {
+            const error = new Error('simulated authority replacement persistence failure');
+            error.code = 'EIO';
+            throw error;
+          }
+          return reopenedScheduler.replaceQuarantinedPublicationAuthority(input);
         }
       });
       let imagegenCalls = 0;
       let finished = 0;
+      let directedRetryCalls = 0;
+      let managerRuntimeGeneration = RUNTIME;
+      const rehydratedClaims = [];
       const emptyPort = (lane) => ({
         lane,
         listPendingExecutions: async () => [],
@@ -541,21 +632,68 @@ test('restart exact-fails a prepared permit after its durable project blocker', 
           executionId: identity.executionId,
           workerCount: 1
         }),
-        rehydrateClaim: async () => ({
-          done: false,
-          claimFence,
-          queueItemKey: `asset:${projectId}`,
-          imagegenRequest: {
-            prompt: 'blocked permit must not regenerate',
-            referenced_image_paths: []
+        rehydrateClaim: async ({ claimFence: observedFence }) => (
+          rehydratedClaims.push({
+            claimId: observedFence.claimId,
+            runtimeGeneration: observedFence.runtimeGeneration,
+            directedRetryCalls,
+            oldClaimId: claimFence.claimId
+          }),
+          directedRetryRestart && observedFence.claimId !== claimFence.claimId
+            ? {
+                done: true,
+                recoveryState: 'absent',
+                claimFence: observedFence
+              }
+            : {
+                done: false,
+                claimFence: observedFence,
+                queueItemKey: `asset:${projectId}`,
+                imagegenRequest: {
+                  prompt: 'blocked permit must not regenerate',
+                  referenced_image_paths: []
+                }
+              }
+        ),
+        activateDirectedRetry: async ({ claimFence: replacementFence, queueItemKey }) => {
+          directedRetryCalls += 1;
+          if (directedRetryRestart && directedRetryCalls === 1) {
+            const error = new Error('simulated crash after scheduler enqueue');
+            error.code = 'EIO';
+            throw error;
           }
-        }),
+          return {
+            done: false,
+            claimFence: replacementFence,
+            queueItemKey,
+            imagegenRequest: {
+              prompt: 'blocked permit must not regenerate',
+              referenced_image_paths: []
+            }
+          };
+        },
         renewExecution: async ({ execution }) => execution,
         finishExecution: async () => { finished += 1; }
       };
+      let replacementGateWriteAttempts = 0;
+      const coordinatorGate = createImagegenProductionProjectIntegrityGate({
+        storeFile: gateFile,
+        writeJsonFileAtomicImpl: async (file, value) => {
+          if (recheckGateWriteRestart && file === gateFile
+            && value?.projects?.[projectId]?.reasonCode === 'GALLERY_RECEIPT_CONFLICT'
+            && replacementGateWriteAttempts++ === 0) {
+            const error = new Error('simulated project gate replacement persistence failure');
+            error.code = 'EIO';
+            throw error;
+          }
+          return writeJsonFileAtomic(file, value);
+        }
+      });
       const coordinator = createImagegenProductionCoordinator({
         applicationStateRoot: root,
-        codexAppServerManager: createManager([]),
+        codexAppServerManager: createManager([], {
+          get runtimeGeneration() { return managerRuntimeGeneration; }
+        }),
         managedCodexWorkspace: await createWorkspace(root, []),
         managedCodexThreadStartCoordinator: {},
         lanePorts: [
@@ -568,8 +706,8 @@ test('restart exact-fails a prepared permit after its durable project blocker', 
         resolveGeneratedImagesRoot: async () => generatedRoot,
         openScheduler: async () => schedulerFacade,
         createJournal: () => journalFactory(),
-        createReceipt: () => ({ readSnapshot: async () => structuredClone(receipt) }),
-        projectIntegrityGate: createImagegenProductionProjectIntegrityGate({ storeFile: gateFile }),
+        createReceipt: receiptFactory,
+        projectIntegrityGate: coordinatorGate,
         setTimer: () => ({ unref() {} }),
         clearTimer: () => {}
       });
@@ -605,6 +743,167 @@ test('restart exact-fails a prepared permit after its durable project blocker', 
         state: 'project_integrity_blocked'
       }), true);
       assert.equal((await reopenedScheduler.inspect()).releasedReservations.length, 1);
+      if (directedRetry) {
+        const blockedClaim = await journal.inspect(claimFence);
+        const replacementFence = Object.freeze({
+          ...claimFence,
+          claimId: `replacement-${identity.claimId}`,
+          nonce: `replacement-${identity.nonce}`,
+          fenceEpoch: claimFence.fenceEpoch + 1
+        });
+        const disposition = await journal.discardIntegrityBlock(claimFence, {
+          action: 'discard_quarantined_result',
+          expectedBlockId: blockedClaim.integrityBlockId,
+          requeue: true,
+          retirementDiagnostic: {
+            reasonCode: 'USER_DISCARDED_AND_REQUEUED',
+            message: 'confirmed directed retry',
+            observedAt: blockedClaim.updatedAt
+          },
+          evidenceSummary: {
+            quarantinedResultSha256: quarantinedResultSha256(quarantinedResult)
+          },
+          replacement: {
+            queueItemKey: `asset:${projectId}`,
+            fence: replacementFence,
+            promptSha256: receipt.promptSha256,
+            sourceImageFingerprint: receipt.sourceImageFingerprint,
+            referenceFingerprints: receipt.referenceFingerprints
+          }
+        });
+        if (directedRetryRuntimeSwitch) {
+          const nextRuntimeGeneration = 'e'.repeat(32);
+          const switched = await reopenedScheduler.switchRuntimeGeneration({
+            operationId: `directed-retry-runtime-switch:${identity.claimId}`,
+            expectedRuntimeGeneration: RUNTIME,
+            nextRuntimeGeneration
+          });
+          assert.equal(switched.status, 'switched');
+          managerRuntimeGeneration = nextRuntimeGeneration;
+        }
+        const reopenedGate = createImagegenProductionProjectIntegrityGate({ storeFile: gateFile });
+        await reopenedGate.clearAfterVerifiedRecheck({
+          projectId,
+          fullFence,
+          quarantinedResult
+        });
+        await coordinator.setProjectAdmission({
+          projectId,
+          state: 'open',
+          operationId: `directed-retry-open:${identity.claimId}`,
+          expectedAccountIdentityHash: ACCOUNT,
+          expectedRuntimeGeneration: managerRuntimeGeneration
+        });
+        const activationInput = {
+          fullFence,
+          assetKey: `asset:${projectId}`,
+          retiredClaim: disposition.retiredClaim,
+          replacementClaim: disposition.replacementClaim,
+          quarantinedResult
+        };
+        if (directedRetryRestart) {
+          await assert.rejects(coordinator.activateDirectedRetry(activationInput), { code: 'EIO' });
+          assert.equal((await reopenedScheduler.inspect()).queues
+            .flatMap(({ pending }) => pending).length, 1);
+          if (directedRetryWithdrawnSwitch) {
+            managerRuntimeGeneration = 'f'.repeat(32);
+            const switched = await reopenedScheduler.switchRuntimeGeneration({
+              operationId: `directed-retry-withdrawn-switch:${identity.claimId}`,
+              expectedRuntimeGeneration: RUNTIME,
+              nextRuntimeGeneration: managerRuntimeGeneration
+            });
+            assert.equal(switched.status, 'switched');
+            assert.equal(switched.droppedPending, 1);
+          }
+          const restartedCoordinator = createImagegenProductionCoordinator({
+            applicationStateRoot: root,
+            codexAppServerManager: createManager([], {
+              get runtimeGeneration() { return managerRuntimeGeneration; }
+            }),
+            managedCodexWorkspace: await createWorkspace(root, []),
+            managedCodexThreadStartCoordinator: {},
+            lanePorts: [
+              generationPort,
+              emptyPort('gallery-revision'),
+              emptyPort('gallery-derivation')
+            ],
+            runAppServerAttempt: async () => { imagegenCalls += 1; },
+            createPinAdapter: () => ({ supported: false }),
+            resolveGeneratedImagesRoot: async () => generatedRoot,
+            openScheduler: async () => schedulerFacade,
+            createJournal: () => journalFactory(),
+            createReceipt: receiptFactory,
+            projectIntegrityGate: createImagegenProductionProjectIntegrityGate({
+              storeFile: gateFile
+            }),
+            setTimer: () => ({ unref() {} }),
+            clearTimer: () => {}
+          });
+          await restartedCoordinator.pollOnce();
+          const expectedRuntime = directedRetryWithdrawnSwitch
+            ? managerRuntimeGeneration
+            : replacementFence.runtimeGeneration;
+          assert.equal(rehydratedClaims.some((observed) => (
+            observed.runtimeGeneration === expectedRuntime
+          )), true);
+          assert.equal(directedRetryCalls, 2);
+          const live = await reopenedScheduler.inspect();
+          assert.equal(
+            live.reservations.filter(({ identity: entry }) => (
+              entry.runtimeGeneration === expectedRuntime
+            )).length,
+            1
+          );
+          assert.equal(
+            restartedCoordinator.listProjectClaims({ projectId }).some(
+              ({ fence }) => fence.runtimeGeneration === expectedRuntime
+            ),
+            true
+          );
+          if (directedRetryWithdrawnSwitch) {
+            const successor = restartedCoordinator.listProjectClaims({ projectId }).find(
+              ({ fence: observed }) => observed.runtimeGeneration === expectedRuntime
+            );
+            assert.notEqual(successor.fence.claimId, replacementFence.claimId);
+            assert.notEqual(successor.fence.nonce, replacementFence.nonce);
+            assert.equal(successor.fence.fenceEpoch, replacementFence.fenceEpoch + 1);
+          }
+          return;
+        }
+        const activated = await coordinator.activateDirectedRetry(activationInput);
+        assert.equal(activated.status, 'activated');
+        assert.equal(activated.fullFence.runtimeGeneration, managerRuntimeGeneration);
+        const migratedRetired = await journal.inspect(claimFence);
+        assert.equal(
+          migratedRetired.integrityDispositions.at(-1).replacementFence.runtimeGeneration,
+          managerRuntimeGeneration
+        );
+        const replay = await coordinator.activateDirectedRetry({
+          fullFence,
+          assetKey: `asset:${projectId}`,
+          retiredClaim: disposition.retiredClaim,
+          replacementClaim: disposition.replacementClaim,
+          quarantinedResult
+        });
+        assert.equal(replay.status, 'already_activated');
+        assert.equal(directedRetryCalls, 1);
+        const queued = await reopenedScheduler.inspect();
+        assert.equal(queued.queues.flatMap(({ pending }) => pending).length, 1);
+        assert.equal(
+          queued.queues.flatMap(({ pending }) => pending)[0].identity.claimId,
+          activated.fullFence.claimId
+        );
+        const retirement = await coordinator.retireQuarantinedRecoveryAuthority({
+          fullFence,
+          quarantinedResult
+        });
+        assert.equal(retirement.status, 'retired');
+        assert.equal(coordinator.listProjectClaims({ projectId }).length, 1);
+        assert.equal(coordinator.listProjectClaims({ projectId })[0].fence.claimId,
+          activated.fullFence.claimId);
+        assert.equal(imagegenCalls, 0);
+        return;
+      }
       if (failFirstPermitWrite) {
         const retirement = await coordinator.retireQuarantinedRecoveryAuthority({
           fullFence,
@@ -631,6 +930,89 @@ test('restart exact-fails a prepared permit after its durable project blocker', 
         evidenceFingerprint: '9'.repeat(64),
         evidenceSummary: { exactRestartRecheck: true }
       }));
+      if (recheckUpgrade || recheckUpgradeRestart) {
+        const replacementError = Object.assign(
+          new Error('immutable Gallery receipt changed during exact recheck'),
+          {
+            code: 'GALLERY_RECEIPT_CONFLICT',
+            reasonCode: 'GALLERY_RECEIPT_CONFLICT',
+            protectedRecovery: true
+          }
+        );
+        const rejected = await coordinator.withQuarantinedRecoveryPublicationAuthority({
+          fullFence,
+          receipt,
+          expectedPngSha256: receipt.pngSha256,
+          quarantinedResult,
+          operation: async () => { throw replacementError; }
+        }).then(() => null, (error) => error);
+        assert.equal(recheckUpgradeRestart ? rejected.code : rejected,
+          recheckUpgradeRestart ? (recheckGateWriteRestart
+            ? 'PROJECT_INTEGRITY_GATE_PERSISTENCE_FAILED'
+            : 'EIO') : replacementError);
+        assert.equal(
+          replacementError.projectIntegrityBlockPersisted,
+          recheckGateWriteRestart ? undefined : true
+        );
+        const replacementResult = replacementError.projectIntegrityBlocker.quarantinedResult;
+        const replacementFingerprint = quarantinedResultSha256(replacementResult);
+        const upgradedGate = await gate.inspectProjectGate({ projectId });
+        assert.equal(upgradedGate.reasonCode, recheckGateWriteRestart
+          ? 'FORMAL_OUTPUT_HASH_CONFLICT' : 'GALLERY_RECEIPT_CONFLICT');
+        assert.equal(upgradedGate.quarantinedResultSha256, recheckGateWriteRestart
+          ? quarantinedResultSha256(quarantinedResult) : replacementFingerprint);
+        if (recheckUpgradeRestart) {
+          const interruptedScheduler = await reopenedScheduler.inspect();
+          assert.equal(
+            interruptedScheduler.releasedReservations[0].quarantineAuthoritySha256,
+            quarantinedResultSha256(quarantinedResult)
+          );
+          assert.notEqual(interruptedScheduler.releasedReservations[0].publicationPermit, null);
+          const restartedCoordinator = createImagegenProductionCoordinator({
+            applicationStateRoot: root,
+            codexAppServerManager: createManager([]),
+            managedCodexWorkspace: await createWorkspace(root, []),
+            managedCodexThreadStartCoordinator: {},
+            lanePorts: [
+              generationPort,
+              emptyPort('gallery-revision'),
+              emptyPort('gallery-derivation')
+            ],
+            runAppServerAttempt: async () => { imagegenCalls += 1; },
+            createPinAdapter: () => ({ supported: false }),
+            resolveGeneratedImagesRoot: async () => generatedRoot,
+            openScheduler: async () => schedulerFacade,
+            createJournal: () => journalFactory(),
+            createReceipt: receiptFactory,
+            projectIntegrityGate: createImagegenProductionProjectIntegrityGate({
+              storeFile: gateFile
+            }),
+            setTimer: () => ({ unref() {} }),
+            clearTimer: () => {}
+          });
+          const restartPoll = await restartedCoordinator.pollOnce();
+          assert.notEqual(restartPoll.status, 'blocked', JSON.stringify(restartPoll));
+          assert.equal(restartedCoordinator.listProjectClaims({ projectId }).length, 1);
+          assert.equal(await restartedCoordinator.releaseRecoveryClaim({
+            fullFence,
+            state: 'project_integrity_blocked',
+            quarantinedResult: replacementResult
+          }), true);
+          assert.equal(replacementCalls, recheckGateWriteRestart ? 1 : 2);
+          const replayedGate = await gate.inspectProjectGate({ projectId });
+          assert.equal(replayedGate.reasonCode, 'GALLERY_RECEIPT_CONFLICT');
+          assert.equal(replayedGate.quarantinedResultSha256, replacementFingerprint);
+        }
+        const upgradedScheduler = await reopenedScheduler.inspect();
+        assert.equal(
+          upgradedScheduler.releasedReservations[0].quarantineAuthoritySha256,
+          replacementFingerprint
+        );
+        assert.equal(upgradedScheduler.releasedReservations[0].publicationPermit, null);
+        assert.equal((await journal.inspect(claimFence)).state.overlay, 'integrity_blocked');
+        assert.equal(imagegenCalls, 0);
+        return;
+      }
       const authorized = await coordinator.withQuarantinedRecoveryPublicationAuthority({
         fullFence,
         receipt,
@@ -681,21 +1063,22 @@ test('restart exact-fails a prepared permit after its durable project blocker', 
         ])
       });
       assert.equal(authorized.capacityReleased, true);
-      await coordinator.acknowledgeRecoveryPublication({
-        fullFence,
-        terminalAuthority: authorized.terminalAuthority
-      });
-      const terminal = await reopenedScheduler.inspect();
-      assert.equal(terminal.releasedReservations[0].outcome, 'provider_success');
-      assert.notEqual(terminal.releasedReservations[0].publicationAcknowledgedAt, null);
-      assert.equal(terminal.releasedReservations[0].quarantineAuthoritySha256, null);
-      assert.equal(coordinator.listProjectClaims({ projectId }).length, 0);
       const reopenedGate = createImagegenProductionProjectIntegrityGate({ storeFile: gateFile });
       assert.equal(await reopenedGate.clearAfterVerifiedRecheck({
         projectId,
         fullFence,
         quarantinedResult
       }), true);
+      await coordinator.acknowledgeQuarantinedRecoveryPublication({
+        fullFence,
+        quarantinedResult
+      });
+      const terminal = await reopenedScheduler.inspect();
+      assert.equal(terminal.releasedReservations[0].outcome, 'provider_success');
+      assert.notEqual(terminal.releasedReservations[0].publicationAcknowledgedAt, null);
+      assert.equal(terminal.releasedReservations[0].quarantineAuthoritySha256, null);
+      assert.equal(coordinator.listProjectClaims({ projectId }).length, 0);
+      assert.equal(await reopenedGate.readProjectGate({ projectId }), false);
       assert.equal(imagegenCalls, 0);
       assert.equal(finished, 1);
     });

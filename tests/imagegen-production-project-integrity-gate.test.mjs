@@ -7,6 +7,7 @@ import test from 'node:test';
 import {
   createImagegenProductionProjectIntegrityGate
 } from '../src/server/imagegen-production-project-integrity-gate.mjs';
+import { writeJsonFileAtomic } from '../src/server/storage/atomic-json-file.mjs';
 
 const fullFence = (overrides = {}) => ({
   accountIdentityHash: 'a'.repeat(64),
@@ -352,4 +353,143 @@ test('verified gate clearing keeps final admission activation atomic against a l
     (await clearingGate.inspectProjectGate({ projectId: 'project-a' })).fullFence.fenceEpoch,
     1
   );
+});
+
+test('recheck atomically replaces a newly discovered blocker before a waiting gate enters', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'imagegen-project-gate-recheck-upgrade-'));
+  const storeFile = join(root, 'gate.json');
+  const recheckGate = createImagegenProductionProjectIntegrityGate({ storeFile });
+  const waitingGate = createImagegenProductionProjectIntegrityGate({ storeFile });
+  await recheckGate.blockProject({
+    fullFence: fullFence(),
+    reasonCode: quarantine.reasonCode,
+    quarantinedResult: quarantine
+  });
+  const original = await recheckGate.inspectProjectGate({ projectId: 'project-a' });
+  const replacement = Object.freeze({
+    ...quarantine,
+    reasonCode: 'GALLERY_RECEIPT_CONFLICT',
+    message: 'immutable receipt changed during exact recheck',
+    createdAt: '2026-08-29T00:00:02.000Z'
+  });
+  const recheckEntered = deferred();
+  const releaseRecheck = deferred();
+  const publicationError = Object.assign(new Error(replacement.message), {
+    code: replacement.reasonCode,
+    reasonCode: replacement.reasonCode
+  });
+  const upgrading = recheckGate.withProjectIntegrityRecheckDecision({
+    projectId: 'project-a',
+    fullFence: fullFence(),
+    quarantinedResult: quarantine,
+    decideBlock: async (observed) => {
+      assert.equal(observed, publicationError);
+      return {
+        fullFence: fullFence(),
+        reasonCode: replacement.reasonCode,
+        quarantinedResult: replacement
+      };
+    },
+    afterBlock: async () => undefined
+  }, async () => {
+    recheckEntered.resolve();
+    await releaseRecheck.promise;
+    throw publicationError;
+  });
+  await recheckEntered.promise;
+  let inspectionSettled = false;
+  const waitingInspection = waitingGate.inspectProjectGate({ projectId: 'project-a' })
+    .finally(() => { inspectionSettled = true; });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(inspectionSettled, false);
+  releaseRecheck.resolve();
+  await assert.rejects(upgrading, (error) => {
+    assert.equal(error, publicationError);
+    assert.equal(error.projectIntegrityBlockPersisted, true);
+    return true;
+  });
+  const durable = await waitingInspection;
+  assert.equal(durable.reasonCode, replacement.reasonCode);
+  assert.notEqual(durable.quarantinedResultSha256, original.quarantinedResultSha256);
+  let waitingOperationEntered = false;
+  await assert.rejects(
+    waitingGate.withProjectIntegrityClear({ projectId: 'project-a' }, async () => {
+      waitingOperationEntered = true;
+    }),
+    { code: 'PROJECT_INTEGRITY_GATE_ACTIVE' }
+  );
+  assert.equal(waitingOperationEntered, false);
+});
+
+test('a pending blocker-upgrade outbox prevents clear until restart reconciliation completes', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'imagegen-project-gate-upgrade-completion-'));
+  const storeFile = join(root, 'gate.json');
+  let failCompletion = true;
+  const gate = createImagegenProductionProjectIntegrityGate({
+    storeFile,
+    writeJsonFileAtomicImpl: async (target, value) => {
+      if (target.endsWith('.recheck-upgrades.v1.json')
+        && Object.keys(value.projects).length === 0 && failCompletion) {
+        failCompletion = false;
+        const error = new Error('outbox completion unavailable');
+        error.code = 'EIO';
+        throw error;
+      }
+      return writeJsonFileAtomic(target, value);
+    }
+  });
+  await gate.blockProject({
+    fullFence: fullFence(),
+    reasonCode: quarantine.reasonCode,
+    quarantinedResult: quarantine
+  });
+  const replacement = Object.freeze({
+    ...quarantine,
+    reasonCode: 'GALLERY_RECEIPT_CONFLICT',
+    message: 'immutable receipt changed during exact recheck',
+    createdAt: '2026-08-29T00:00:02.000Z'
+  });
+  const publicationError = Object.assign(new Error(replacement.message), {
+    code: replacement.reasonCode,
+    reasonCode: replacement.reasonCode
+  });
+  await assert.rejects(gate.withProjectIntegrityRecheckDecision({
+    projectId: 'project-a',
+    fullFence: fullFence(),
+    quarantinedResult: quarantine,
+    decideBlock: async () => ({
+      fullFence: fullFence(),
+      reasonCode: replacement.reasonCode,
+      quarantinedResult: replacement
+    }),
+    afterBlock: async () => undefined
+  }, async () => { throw publicationError; }), { code: 'EIO' });
+  await assert.rejects(gate.clearAfterVerifiedRecheck({
+    projectId: 'project-a',
+    fullFence: fullFence(),
+    quarantinedResult: replacement
+  }), { code: 'PROJECT_INTEGRITY_GATE_UPGRADE_PENDING' });
+  let recheckEntered = false;
+  await assert.rejects(gate.withProjectIntegrityRecheckDecision({
+    projectId: 'project-a',
+    fullFence: fullFence(),
+    quarantinedResult: replacement,
+    decideBlock: async () => null
+  }, async () => { recheckEntered = true; }), {
+    code: 'PROJECT_INTEGRITY_GATE_UPGRADE_PENDING'
+  });
+  assert.equal(recheckEntered, false);
+
+  const restarted = createImagegenProductionProjectIntegrityGate({ storeFile });
+  assert.equal(await restarted.reconcilePendingRecheckUpgrade({
+    projectId: 'project-a'
+  }, async ({ replacementBlocker }) => {
+    assert.equal(replacementBlocker.reasonCode, replacement.reasonCode);
+    return 'reconciled';
+  }), 'reconciled');
+  assert.equal(await restarted.clearAfterVerifiedRecheck({
+    projectId: 'project-a',
+    fullFence: fullFence(),
+    quarantinedResult: replacement
+  }), true);
 });

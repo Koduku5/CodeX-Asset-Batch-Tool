@@ -7,6 +7,7 @@ import {
   assertSafeOutputPath,
   readValidatedPngInfo,
 } from "./pipeline_runtime.mjs";
+import { installExclusivePublication } from "./exclusive-publication.mjs";
 import { syncDirectoryBestEffort } from "./pipeline-runtime/runtime-core.mjs";
 
 const snapshotsMatch = (left, right) => (
@@ -217,33 +218,6 @@ const discardExpectedPublicationCandidate = async ({
     expectedIdentity: candidate.identity,
     syncDirectory,
   });
-};
-
-const retractExclusivePublicationLink = async ({
-  outputRoot,
-  outputPath,
-  linkedTargetIdentity,
-  syncDirectory,
-}) => {
-  if (!linkedTargetIdentity) return false;
-  let targetInfo;
-  try {
-    await assertSafeOutputPath(outputRoot, outputPath, { targetMayBeMissing: false });
-    targetInfo = await fs.lstat(outputPath);
-  } catch (error) {
-    if (error?.code === "ENOENT") return true;
-    throw error;
-  }
-  if (!targetInfo.isFile() || targetInfo.isSymbolicLink()) {
-    return false;
-  }
-  const currentTargetIdentity = fileIdentity(targetInfo);
-  if (!preparedIdentitySurvivesHardLink(linkedTargetIdentity, currentTargetIdentity)) {
-    return false;
-  }
-  await fs.unlink(outputPath);
-  await syncDirectory(path.dirname(outputPath));
-  return true;
 };
 
 export const stageImagegenOutput = async ({
@@ -465,9 +439,13 @@ export const assertPreparedImagegenOutputMayPublish = async (prepared) => {
 export const installPreparedImagegenOutput = async (prepared, {
   syncDirectory = syncDirectoryBestEffort,
   linkFile = fs.link,
+  copyFile = fs.copyFile,
+  platform = process.platform,
+  syncPublishedFile,
   maybeFault = () => {},
 } = {}) => {
   if (typeof syncDirectory !== "function" || typeof linkFile !== "function"
+    || typeof copyFile !== "function" || typeof platform !== "string"
     || typeof maybeFault !== "function") {
     throw new TypeError("ImageGen output publication dependencies must be functions");
   }
@@ -487,108 +465,42 @@ export const installPreparedImagegenOutput = async (prepared, {
     }
     return existing.snapshot;
   }
-  let linked = false;
-  let linkedSourceIdentity = null;
-  let linkedTargetIdentity = null;
-  try {
-    await linkFile(temporaryPath, outputPath);
-    linked = true;
-  } catch (error) {
-    if (error?.code === "EEXIST") {
-      throw formalOutputConflict("最终输出发生并发冲突，禁止覆盖");
-    }
-    throw error;
-  }
-  try {
-    await assertSafeOutputPath(outputRoot, outputPath, { targetMayBeMissing: false });
-    const linkedTarget = await fs.lstat(outputPath);
-    const capturedTargetIdentity = fileIdentity(linkedTarget);
-    if (!linkedTarget.isFile() || linkedTarget.isSymbolicLink()) {
-      throw formalOutputConflict("正式输出独占链接未绑定准备阶段候选身份");
-    }
-    // A target that still carries the prepared identity is already a safe
-    // rollback token if the source alias disappears before we can inspect it.
-    if (preparedIdentitySurvivesHardLink(temporaryIdentity, capturedTargetIdentity)) {
-      linkedTargetIdentity = capturedTargetIdentity;
-    }
-    await assertSafeOutputPath(outputRoot, temporaryPath, { targetMayBeMissing: false });
-    const linkedSource = await fs.lstat(temporaryPath);
-    linkedSourceIdentity = fileIdentity(linkedSource);
-    if (linkedSource.isFile() && !linkedSource.isSymbolicLink()
-      && identitiesMatch(linkedSourceIdentity, capturedTargetIdentity)) {
-      // link(2) returned successfully and both names still identify the same
-      // inode.  Capture ownership even when the source was swapped inside the
-      // link window so the bad link can be retracted without touching peers.
-      linkedTargetIdentity = capturedTargetIdentity;
-    }
-    if (!linkedSource.isFile() || linkedSource.isSymbolicLink()
-      || !identitiesMatch(linkedSourceIdentity, capturedTargetIdentity)
-      || !preparedIdentitySurvivesHardLink(temporaryIdentity, linkedSourceIdentity)
-      || !preparedIdentitySurvivesHardLink(temporaryIdentity, capturedTargetIdentity)) {
-      throw formalOutputConflict("正式输出原子安装后的文件身份不一致");
-    }
-    await maybeFault("after_link_identity", Object.freeze({
+  return installExclusivePublication({
+    root: outputRoot,
+    sourcePath: temporaryPath,
+    targetPath: outputPath,
+    preparedIdentity: temporaryIdentity,
+    expected,
+    assertSafePath: assertSafeOutputPath,
+    readSnapshot: readValidatedPngInfo,
+    snapshotsMatch,
+    fileIdentity,
+    sameFileIdentity: identitiesMatch,
+    preparedIdentitySurvivesHardLink,
+    unlinkSourceAnchored: ({ sourcePath, expectedIdentity, ...options }) => (
+      unlinkPublicationCandidateAnchored({
+        outputRoot,
+        temporaryPath: sourcePath,
+        expectedIdentity,
+        ...options,
+        faultStage: "before_candidate_unlink",
+      })
+    ),
+    syncDirectory,
+    conflict: formalOutputConflict,
+    maybeFault,
+    faultPayload: ({ sourceIdentity, targetIdentity, ...details }) => ({
       temporaryPath,
       outputPath,
-      linkedSourceIdentity,
-      linkedTargetIdentity,
-    }));
-    await unlinkPublicationCandidateAnchored({
-      outputRoot,
-      temporaryPath,
-      expectedIdentity: linkedSourceIdentity,
-      syncDirectory,
-      maybeFault,
-      faultStage: "before_candidate_unlink",
-    });
-    await maybeFault("after_candidate_unlink", Object.freeze({
-      temporaryPath,
-      outputPath,
-      linkedSourceIdentity,
-      linkedTargetIdentity,
-    }));
-    await assertSafeOutputPath(outputRoot, outputPath, { targetMayBeMissing: false });
-    const beforeHash = await readRegularFileIdentity(outputPath, "ImageGen 正式输出");
-    if (!preparedIdentitySurvivesHardLink(linkedTargetIdentity, beforeHash)) {
-      throw formalOutputConflict("正式输出在候选清理后发生身份变化");
-    }
-    const installed = await readValidatedPngInfo(outputPath);
-    await maybeFault("after_published_hash", Object.freeze({
-      temporaryPath,
-      outputPath,
-      linkedSourceIdentity,
-      linkedTargetIdentity,
-      beforeHash,
-      snapshot: installed === null ? null : Object.freeze(installed),
-    }));
-    const afterHash = await readRegularFileIdentity(outputPath, "ImageGen 正式输出");
-    await assertSafeOutputPath(outputRoot, outputPath, { targetMayBeMissing: false });
-    if (!installed || !snapshotsMatch(installed, expected)
-      || !identitiesMatch(beforeHash, afterHash)) {
-      throw formalOutputConflict("正式输出原子安装后的 PNG 指纹不一致");
-    }
-    return Object.freeze(installed);
-  } catch (error) {
-    if (linked) {
-      let retracted = false;
-      try {
-        retracted = await retractExclusivePublicationLink({
-          outputRoot,
-          outputPath,
-          linkedTargetIdentity,
-          syncDirectory,
-        });
-      } catch (cleanupError) {
-        error.retractionError = cleanupError;
-      }
-      if (!retracted) {
-        const conflict = formalOutputConflict("正式输出校验失败且无法安全撤销本次独占链接");
-        conflict.cause = error;
-        throw conflict;
-      }
-    }
-    throw error;
-  }
+      linkedSourceIdentity: sourceIdentity,
+      linkedTargetIdentity: targetIdentity,
+      ...details,
+    }),
+    platform,
+    linkFile,
+    copyFile,
+    ...(syncPublishedFile === undefined ? {} : { syncPublishedFile }),
+  });
 };
 
 export const discardPreparedImagegenOutput = async (prepared, {

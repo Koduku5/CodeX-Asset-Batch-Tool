@@ -156,6 +156,16 @@ test('generation lane port consumes only the sidecar action channel and forwards
           imagegenRequest: { prompt: 'draw asset a', referenced_image_paths: [] }
         };
       },
+      activateDirectedRetry: async (input) => {
+        calls.push(['directed-retry', input]);
+        return {
+          done: false,
+          claimId: input.claimFence.claimId,
+          claimFence: input.claimFence,
+          queueItemKey: input.queueItemKey,
+          imagegenRequest: { prompt: 'draw asset a', referenced_image_paths: [] }
+        };
+      },
       settleCompleted: async (input) => {
         calls.push(['complete', input]);
         return input.withProjectIntegrityClear(async (publicationAuthority) => {
@@ -200,6 +210,22 @@ test('generation lane port consumes only the sidecar action channel and forwards
   assert.equal(claimed.queueItemKey, 'asset-a');
   const rehydrated = await port.rehydrateClaim({ execution, claimFence });
   assert.equal(rehydrated.queueItemKey, 'asset-a');
+  const replacementFence = { ...claimFence, claimId: 'claim-b', nonce: 'nonce-b', fenceEpoch: 1 };
+  const directedRetry = await port.activateDirectedRetry({
+    execution,
+    queueItemKey: 'asset-a',
+    previousClaimFence: claimFence,
+    claimFence: replacementFence
+  });
+  assert.equal(directedRetry.queueItemKey, 'asset-a');
+  assert.deepEqual(calls.find(([kind]) => kind === 'directed-retry')[1], {
+    root,
+    executionId,
+    slot: 1,
+    queueItemKey: 'asset-a',
+    previousClaimFence: claimFence,
+    claimFence: replacementFence
+  });
   assert.equal(calls.filter(([kind]) => kind === 'claim').length, 1);
   assert.equal(calls.filter(([kind]) => kind === 'rehydrate').length, 1);
   assert.equal(
