@@ -1,9 +1,13 @@
 import { createHash } from 'node:crypto';
-import { constants as fsConstants } from 'node:fs';
-import { copyFile, lstat, mkdir, open, readFile } from 'node:fs/promises';
+import { lstat, mkdir, open, readFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join } from 'node:path';
 
-import { installExclusivePublication } from '../../../engine/scripts/lib/exclusive-publication.mjs';
+import {
+  createOwnedPublicationCandidate,
+  discoverOwnedPublicationCandidates,
+  installExclusivePublication,
+  retireOwnedPublicationCandidate
+} from '../../../engine/scripts/lib/exclusive-publication.mjs';
 import {
   captureFileIdentity as identity,
   cleanupExactNamespaceEntry,
@@ -54,6 +58,7 @@ const unlinkAnchored = async ({
   syncDirectory,
   maybeFault = async () => {},
   exactFaultStage = 'after_candidate_identity_before_exact_unlink',
+  missingAllowed = false,
   platform = process.platform,
   unlinkExact = unlinkFileExact
 }) => cleanupExactNamespaceEntry({
@@ -71,6 +76,7 @@ const unlinkAnchored = async ({
   maybeFault,
   afterIdentityFaultStage: exactFaultStage,
   faultPayload: () => ({ target, expectedIdentity }),
+  missingAllowed,
   platform,
   unlinkExact
 });
@@ -83,6 +89,24 @@ const syncRegularFile = async (target) => {
   } finally {
     await handle?.close().catch(() => undefined);
   }
+};
+
+const readStableCandidate = async ({ root, target, syncFile }) => {
+  await assertSafeOutputPath(root, target, { targetMayBeMissing: false });
+  const beforeInfo = await lstat(target, { bigint: true });
+  if (!beforeInfo.isFile() || beforeInfo.isSymbolicLink()) {
+    throw conflict('discarded diagnostic candidate is not a safe regular file');
+  }
+  const before = identity(beforeInfo);
+  await syncFile(target);
+  const snapshot = await readStableSnapshot(root, target);
+  const afterInfo = await lstat(target, { bigint: true });
+  const after = identity(afterInfo);
+  await assertSafeOutputPath(root, target, { targetMayBeMissing: false });
+  if (!afterInfo.isFile() || afterInfo.isSymbolicLink() || !sameIdentity(before, after)) {
+    throw conflict('discarded diagnostic candidate changed while becoming durable');
+  }
+  return Object.freeze({ snapshot, identity: after });
 };
 
 const retainExactPng = async ({
@@ -111,54 +135,90 @@ const retainExactPng = async ({
       code: 'PNG_SHA256_MISMATCH'
     });
   }
+  let existing = null;
   try {
-    const existing = await readStableSnapshot(diagnosticRoot, targetPath);
+    existing = await readStableSnapshot(diagnosticRoot, targetPath);
     if (snapshotsMatch(existing, sourceSnapshot)) {
       await syncFile(targetPath);
       await syncDirectory(dirname(targetPath));
-      return targetPath;
+    } else {
+      throw conflict('discarded diagnostic target conflicts with the exact PNG');
     }
-    throw conflict('discarded diagnostic target conflicts with the exact PNG');
   } catch (error) {
     if (error?.code !== 'ENOENT') throw error;
   }
 
-  const candidatePath = join(diagnosticRoot, '.quarantined-result.publish.tmp');
-  await assertSafeOutputPath(diagnosticRoot, candidatePath, { targetMayBeMissing: true });
-  try {
-    const candidate = await readStableSnapshot(diagnosticRoot, candidatePath);
-    if (!snapshotsMatch(candidate, sourceSnapshot)) {
-      if (candidate.size >= sourceSnapshot.size) {
-        throw conflict('complete discarded diagnostic candidate has a different hash');
-      }
-      const candidateInfo = await lstat(candidatePath, { bigint: true });
+  const containerPrefix = `.quarantined-result.${expectedSha256.slice(0, 32)}.publish-candidate-`;
+  const owned = await discoverOwnedPublicationCandidates({
+    root: diagnosticRoot,
+    parentPath: diagnosticRoot,
+    containerPrefix,
+    assertSafePath: assertSafeOutputPath,
+    fileIdentity: identity,
+    readCandidate: (target) => readStableCandidate({
+      root: diagnosticRoot,
+      target,
+      syncFile
+    }),
+    snapshotsMatch,
+    expected: sourceSnapshot
+  });
+  for (const retired of owned.retired) {
+    await retireOwnedPublicationCandidate({
+      root: diagnosticRoot,
+      ownership: retired,
+      assertSafePath: assertSafeOutputPath,
+      syncDirectory,
+      conflict,
+      missingAllowed: true,
+      maybeFault
+    });
+  }
+  if (existing !== null) {
+    for (const stale of owned.candidates) {
       await unlinkAnchored({
         root: diagnosticRoot,
-        target: candidatePath,
-        expectedIdentity: identity(candidateInfo),
-        syncDirectory
+        target: stale.temporaryPath,
+        expectedIdentity: stale.temporaryIdentity,
+        syncDirectory,
+        maybeFault,
+        missingAllowed: true
+      });
+      await retireOwnedPublicationCandidate({
+        root: diagnosticRoot,
+        ownership: stale.ownership,
+        assertSafePath: assertSafeOutputPath,
+        syncDirectory,
+        conflict,
+        missingAllowed: true,
+        maybeFault
       });
     }
-  } catch (error) {
-    if (error?.code !== 'ENOENT') throw error;
+    return targetPath;
   }
-  try {
-    await copyFile(sourcePath, candidatePath, fsConstants.COPYFILE_EXCL);
-    await syncFile(candidatePath);
-    await syncDirectory(diagnosticRoot);
-  } catch (error) {
-    if (error?.code !== 'EEXIST') throw error;
-  }
-  const candidateSnapshot = await readStableSnapshot(diagnosticRoot, candidatePath);
-  if (!snapshotsMatch(candidateSnapshot, sourceSnapshot)) {
-    throw conflict('discarded diagnostic candidate hash changed before publication');
-  }
-  const candidateInfo = await lstat(candidatePath, { bigint: true });
+  const candidate = owned.candidates[0] ?? await createOwnedPublicationCandidate({
+    root: diagnosticRoot,
+    parentPath: diagnosticRoot,
+    containerPrefix,
+    sourcePath,
+    expected: sourceSnapshot,
+    assertSafePath: assertSafeOutputPath,
+    fileIdentity: identity,
+    readCandidate: (target) => readStableCandidate({
+      root: diagnosticRoot,
+      target,
+      syncFile
+    }),
+    snapshotsMatch,
+    syncDirectory,
+    conflict,
+    maybeFault
+  });
   await installExclusivePublication({
     root: diagnosticRoot,
-    sourcePath: candidatePath,
+    sourcePath: candidate.temporaryPath,
     targetPath,
-    preparedIdentity: identity(candidateInfo),
+    preparedIdentity: candidate.temporaryIdentity,
     expected: sourceSnapshot,
     assertSafePath: assertSafeOutputPath,
     readSnapshot: (target) => readStableSnapshot(diagnosticRoot, target),
@@ -173,20 +233,31 @@ const retainExactPng = async ({
       syncDirectory,
       maybeFault
     }),
-    retractPublishedTarget: ({ targetPath: target, targetIdentity }) => unlinkAnchored({
-      root: diagnosticRoot,
-      target,
-      expectedIdentity: targetIdentity,
-      syncDirectory,
-      maybeFault,
-      exactFaultStage: 'after_target_retract_identity_before_exact_unlink'
-    }),
+    retractPublishedTarget: ({ targetPath: target, targetIdentity, sourceMismatch }) => (
+      sourceMismatch ? undefined : unlinkAnchored({
+        root: diagnosticRoot,
+        target,
+        expectedIdentity: targetIdentity,
+        syncDirectory,
+        maybeFault,
+        exactFaultStage: 'after_target_retract_identity_before_exact_unlink'
+      })
+    ),
     syncDirectory,
     conflict,
     maybeFault,
-    platform: 'win32',
+    platform: process.platform,
     lstat: (target) => lstat(target, { bigint: true }),
     syncPublishedFile: syncFile
+  });
+  await retireOwnedPublicationCandidate({
+    root: diagnosticRoot,
+    ownership: candidate.ownership,
+    assertSafePath: assertSafeOutputPath,
+    syncDirectory,
+    conflict,
+    missingAllowed: true,
+    maybeFault
   });
   return targetPath;
 };

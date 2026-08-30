@@ -269,6 +269,7 @@ export const prepareStagedImagegenOutputInstall = async ({
     parentPath: candidateParent,
     containerPrefix,
     assertSafePath: assertSafeOutputPath,
+    fileIdentity,
     readCandidate: (temporaryPath) => readStablePublicationCandidate({
       outputRoot,
       temporaryPath,
@@ -284,6 +285,7 @@ export const prepareStagedImagegenOutputInstall = async ({
       syncDirectory: syncCandidateDirectory,
       conflict: formalOutputConflict,
       missingAllowed: true,
+      maybeFault,
     });
   }
 
@@ -294,6 +296,7 @@ export const prepareStagedImagegenOutputInstall = async ({
         temporaryPath: candidate.temporaryPath,
         expectedIdentity: candidate.temporaryIdentity,
         syncDirectory: syncCandidateDirectory,
+        maybeFault,
         missingAllowed: true,
       });
       await retireOwnedPublicationCandidate({
@@ -303,6 +306,7 @@ export const prepareStagedImagegenOutputInstall = async ({
         syncDirectory: syncCandidateDirectory,
         conflict: formalOutputConflict,
         missingAllowed: true,
+        maybeFault,
       });
     }
     existing = await readStableFormalOutput({ outputRoot, outputPath, expected: staged });
@@ -329,6 +333,7 @@ export const prepareStagedImagegenOutputInstall = async ({
     sourcePath: stagedPath,
     expected: staged,
     assertSafePath: assertSafeOutputPath,
+    fileIdentity,
     readCandidate: (temporaryPath) => readStablePublicationCandidate({
       outputRoot,
       temporaryPath,
@@ -445,8 +450,8 @@ export const installPreparedImagegenOutput = async (prepared, {
         platform,
       })
     ),
-    retractPublishedTarget: ({ targetPath, targetIdentity }) => (
-      unlinkPublicationCandidateAnchored({
+    retractPublishedTarget: ({ targetPath, targetIdentity, sourceMismatch }) => (
+      sourceMismatch ? undefined : unlinkPublicationCandidateAnchored({
         outputRoot,
         temporaryPath: targetPath,
         expectedIdentity: targetIdentity,
@@ -480,6 +485,7 @@ export const installPreparedImagegenOutput = async (prepared, {
     syncDirectory,
     conflict: formalOutputConflict,
     missingAllowed: true,
+    maybeFault,
   });
   return installed;
 };
@@ -505,6 +511,7 @@ export const discardPreparedImagegenOutput = async (prepared, {
       syncDirectory,
       conflict: formalOutputConflict,
       missingAllowed: true,
+      maybeFault,
     });
   }
 };

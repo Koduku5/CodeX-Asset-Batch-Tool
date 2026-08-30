@@ -6,14 +6,16 @@ const pathExists = (path) => lstat(path).then(() => true, (error) => {
   throw error;
 });
 
-const WINDOWS_EXACT_NAMESPACE_SCRIPT = String.raw`
-$source = @'
+const WINDOWS_EXACT_NAMESPACE_SOURCE = String.raw`
 using System;
 using System.ComponentModel;
+using System.IO;
 using System.Runtime.InteropServices;
+using System.Text;
 using Microsoft.Win32.SafeHandles;
 
 public sealed class ExactSourceIdentityException : Exception {}
+public sealed class ExactNamespacePathException : Exception {}
 
 public static class ExactNamespaceMove {
   [StructLayout(LayoutKind.Sequential)]
@@ -61,8 +63,115 @@ public static class ExactNamespaceMove {
     SafeFileHandle handle, int informationClass, IntPtr information, uint size
   );
 
+  [StructLayout(LayoutKind.Sequential)]
+  private struct IoStatusBlock {
+    public IntPtr Status;
+    public UIntPtr Information;
+  }
+
+  [DllImport("ntdll.dll")]
+  private static extern int NtSetInformationFile(
+    SafeFileHandle handle,
+    out IoStatusBlock status,
+    IntPtr information,
+    uint size,
+    int informationClass
+  );
+
+  [DllImport("ntdll.dll")]
+  private static extern uint RtlNtStatusToDosError(int status);
+
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+  private static extern uint GetFinalPathNameByHandle(
+    SafeFileHandle handle, StringBuilder path, uint pathLength, uint flags
+  );
+
+  private const uint ReadAttributes = 0x00000080;
+  private const uint ListDirectory = 0x00000001;
+  private const uint Synchronize = 0x00100000;
+  private const uint ShareRead = 0x00000001;
+  private const uint ShareWrite = 0x00000002;
+  private const uint ShareDelete = 0x00000004;
+  private const uint OpenExisting = 3;
+  private const uint BackupSemantics = 0x02000000;
+  private const uint OpenReparsePoint = 0x00200000;
+  private const uint ReparsePointAttribute = 0x00000400;
+
+  private static string FinalPath(SafeFileHandle handle) {
+    StringBuilder value = new StringBuilder(512);
+    uint length = GetFinalPathNameByHandle(handle, value, (uint)value.Capacity, 0);
+    if (length == 0) throw new Win32Exception(Marshal.GetLastWin32Error());
+    if (length >= value.Capacity) {
+      value = new StringBuilder((int)length + 1);
+      length = GetFinalPathNameByHandle(handle, value, (uint)value.Capacity, 0);
+      if (length == 0 || length >= value.Capacity) {
+        throw new Win32Exception(Marshal.GetLastWin32Error());
+      }
+    }
+    string result = value.ToString();
+    if (result.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase)) {
+      return @"\\" + result.Substring(8);
+    }
+    return result.StartsWith(@"\\?\", StringComparison.OrdinalIgnoreCase)
+      ? result.Substring(4)
+      : result;
+  }
+
+  private static SafeFileHandle OpenDirectory(string directory, bool openReparsePoint) {
+    uint flags = BackupSemantics | (openReparsePoint ? OpenReparsePoint : 0);
+    SafeFileHandle handle = CreateFile(
+      directory, ReadAttributes | ListDirectory | Synchronize,
+      ShareRead | ShareWrite | ShareDelete,
+      IntPtr.Zero, OpenExisting, flags, IntPtr.Zero
+    );
+    if (handle.IsInvalid) {
+      int failure = Marshal.GetLastWin32Error();
+      handle.Dispose();
+      throw new Win32Exception(failure);
+    }
+    return handle;
+  }
+
+  private static void AssertNotReparsePoint(SafeFileHandle handle) {
+    ByHandleFileInformation information;
+    if (!GetFileInformationByHandle(handle, out information)) {
+      throw new Win32Exception(Marshal.GetLastWin32Error());
+    }
+    if ((information.FileAttributes & ReparsePointAttribute) != 0) {
+      throw new ExactNamespacePathException();
+    }
+  }
+
+  private static void AssertHandleAtExpectedRootPath(
+    SafeFileHandle handle,
+    string root,
+    string lexicalPath
+  ) {
+    if (String.IsNullOrWhiteSpace(root)) return;
+    string fullRoot = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar);
+    string fullPath = Path.GetFullPath(lexicalPath).TrimEnd(Path.DirectorySeparatorChar);
+    string prefix = fullRoot + Path.DirectorySeparatorChar;
+    bool isRoot = String.Equals(fullPath, fullRoot, StringComparison.OrdinalIgnoreCase);
+    if (!isRoot && !fullPath.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) {
+      throw new ExactNamespacePathException();
+    }
+    using (SafeFileHandle rootHandle = OpenDirectory(fullRoot, true)) {
+      AssertNotReparsePoint(rootHandle);
+      string relative = isRoot ? String.Empty : fullPath.Substring(prefix.Length);
+      string expected = isRoot ? FinalPath(rootHandle) : Path.Combine(FinalPath(rootHandle), relative);
+      if (!String.Equals(
+        Path.GetFullPath(FinalPath(handle)).TrimEnd(Path.DirectorySeparatorChar),
+        Path.GetFullPath(expected).TrimEnd(Path.DirectorySeparatorChar),
+        StringComparison.OrdinalIgnoreCase
+      )) {
+        throw new ExactNamespacePathException();
+      }
+    }
+  }
+
   private static void AssertIdentity(
     SafeFileHandle handle,
+    bool directory,
     ulong expectedDevice,
     ulong expectedInode,
     ulong expectedSize,
@@ -90,9 +199,9 @@ public static class ExactNamespaceMove {
     // last-write time, and change time remain stable ownership evidence.
     if ((ulong)file.VolumeSerialNumber != expectedDevice
       || inode != expectedInode
-      || size != expectedSize
-      || Math.Abs(lastWriteMs - expectedLastWriteMs) > FileTimeToleranceMs
-      || Math.Abs(changeMs - expectedChangeMs) > FileTimeToleranceMs) {
+      || (!directory && size != expectedSize)
+      || (!directory && Math.Abs(lastWriteMs - expectedLastWriteMs) > FileTimeToleranceMs)
+      || (!directory && Math.Abs(changeMs - expectedChangeMs) > FileTimeToleranceMs)) {
       throw new ExactSourceIdentityException();
     }
   }
@@ -100,6 +209,8 @@ public static class ExactNamespaceMove {
   public static void Move(
     string source,
     string target,
+    string root,
+    bool directory,
     ulong expectedDevice,
     ulong expectedInode,
     ulong expectedSize,
@@ -107,42 +218,52 @@ public static class ExactNamespaceMove {
     double expectedChangeMs
   ) {
     const uint DeleteAccess = 0x00010000;
-    const uint ReadAttributes = 0x00000080;
     // Keep reads available while this handle is open, but deny new writes and
     // namespace mutations between AssertIdentity and the handle-bound rename.
-    const uint ShareRead = 0x00000001;
-    const uint OpenExisting = 3;
     using (SafeFileHandle handle = CreateFile(
       source, DeleteAccess | ReadAttributes, ShareRead, IntPtr.Zero,
-      OpenExisting, 0, IntPtr.Zero
+      OpenExisting, directory ? BackupSemantics : 0, IntPtr.Zero
     )) {
       if (handle.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
       AssertIdentity(
-        handle, expectedDevice, expectedInode, expectedSize,
+        handle, directory, expectedDevice, expectedInode, expectedSize,
         expectedLastWriteMs, expectedChangeMs
       );
-      byte[] name = System.Text.Encoding.Unicode.GetBytes(target);
-      int rootOffset = IntPtr.Size;
-      int lengthOffset = rootOffset + IntPtr.Size;
-      int nameOffset = lengthOffset + sizeof(uint);
-      int bufferSize = nameOffset + name.Length + sizeof(char);
-      IntPtr buffer = Marshal.AllocHGlobal(bufferSize);
-      try {
-        for (int index = 0; index < bufferSize; index += 1) Marshal.WriteByte(buffer, index, 0);
-        Marshal.WriteIntPtr(buffer, rootOffset, IntPtr.Zero);
-        Marshal.WriteInt32(buffer, lengthOffset, name.Length);
-        Marshal.Copy(name, 0, IntPtr.Add(buffer, nameOffset), name.Length);
-        if (!SetFileInformationByHandle(handle, 3, buffer, (uint)bufferSize)) {
-          throw new Win32Exception(Marshal.GetLastWin32Error());
+      AssertHandleAtExpectedRootPath(handle, root, source);
+      string targetParent = Path.GetDirectoryName(Path.GetFullPath(target));
+      string targetName = Path.GetFileName(target);
+      using (SafeFileHandle parentHandle = OpenDirectory(targetParent, false)) {
+        AssertNotReparsePoint(parentHandle);
+        AssertHandleAtExpectedRootPath(parentHandle, root, targetParent);
+        byte[] name = Encoding.Unicode.GetBytes(targetName);
+        int rootOffset = IntPtr.Size;
+        int lengthOffset = rootOffset + IntPtr.Size;
+        int nameOffset = lengthOffset + sizeof(uint);
+        int bufferSize = nameOffset + name.Length + sizeof(char);
+        IntPtr buffer = Marshal.AllocHGlobal(bufferSize);
+        try {
+          for (int index = 0; index < bufferSize; index += 1) Marshal.WriteByte(buffer, index, 0);
+          Marshal.WriteIntPtr(buffer, rootOffset, parentHandle.DangerousGetHandle());
+          Marshal.WriteInt32(buffer, lengthOffset, name.Length);
+          Marshal.Copy(name, 0, IntPtr.Add(buffer, nameOffset), name.Length);
+          IoStatusBlock status;
+          int result = NtSetInformationFile(
+            handle, out status, buffer, (uint)bufferSize, 10
+          );
+          if (result < 0) {
+            throw new Win32Exception((int)RtlNtStatusToDosError(result));
+          }
+        } finally {
+          Marshal.FreeHGlobal(buffer);
         }
-      } finally {
-        Marshal.FreeHGlobal(buffer);
       }
     }
   }
 
   public static void Delete(
     string source,
+    string root,
+    bool directory,
     ulong expectedDevice,
     ulong expectedInode,
     ulong expectedSize,
@@ -150,20 +271,18 @@ public static class ExactNamespaceMove {
     double expectedChangeMs
   ) {
     const uint DeleteAccess = 0x00010000;
-    const uint ReadAttributes = 0x00000080;
     // The identity assertion and disposition update are one ownership window:
     // no writer or competing delete handle may enter between them.
-    const uint ShareRead = 0x00000001;
-    const uint OpenExisting = 3;
     using (SafeFileHandle handle = CreateFile(
       source, DeleteAccess | ReadAttributes, ShareRead, IntPtr.Zero,
-      OpenExisting, 0, IntPtr.Zero
+      OpenExisting, directory ? BackupSemantics : 0, IntPtr.Zero
     )) {
       if (handle.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
       AssertIdentity(
-        handle, expectedDevice, expectedInode, expectedSize,
+        handle, directory, expectedDevice, expectedInode, expectedSize,
         expectedLastWriteMs, expectedChangeMs
       );
+      AssertHandleAtExpectedRootPath(handle, root, source);
       IntPtr disposition = Marshal.AllocHGlobal(1);
       try {
         Marshal.WriteByte(disposition, 0, 1);
@@ -176,12 +295,16 @@ public static class ExactNamespaceMove {
     }
   }
 }
-'@
-Add-Type -TypeDefinition $source | Out-Null
+`;
+
+const WINDOWS_EXACT_NAMESPACE_SCRIPT = String.raw`
+Add-Type -TypeDefinition $env:KA_EXACT_NAMESPACE_SOURCE_CODE | Out-Null
 try {
-  if ($env:KA_EXACT_NAMESPACE_ACTION -eq 'delete') {
+  if ($env:KA_EXACT_NAMESPACE_ACTION.StartsWith('delete')) {
     [ExactNamespaceMove]::Delete(
       $env:KA_EXACT_NAMESPACE_SOURCE,
+      $env:KA_EXACT_NAMESPACE_ROOT,
+      ($env:KA_EXACT_NAMESPACE_ACTION -eq 'delete-directory'),
       [UInt64]::Parse($env:KA_EXACT_NAMESPACE_DEVICE),
       [UInt64]::Parse($env:KA_EXACT_NAMESPACE_INODE),
       [UInt64]::Parse($env:KA_EXACT_NAMESPACE_SIZE),
@@ -192,6 +315,8 @@ try {
     [ExactNamespaceMove]::Move(
       $env:KA_EXACT_NAMESPACE_SOURCE,
       $env:KA_EXACT_NAMESPACE_TARGET,
+      $env:KA_EXACT_NAMESPACE_ROOT,
+      ($env:KA_EXACT_NAMESPACE_ACTION -eq 'move-directory'),
       [UInt64]::Parse($env:KA_EXACT_NAMESPACE_DEVICE),
       [UInt64]::Parse($env:KA_EXACT_NAMESPACE_INODE),
       [UInt64]::Parse($env:KA_EXACT_NAMESPACE_SIZE),
@@ -204,6 +329,7 @@ try {
   $failure = $_.Exception
   while ($null -ne $failure.InnerException) { $failure = $failure.InnerException }
   if ($failure.GetType().Name -eq 'ExactSourceIdentityException') { exit 18 }
+  if ($failure.GetType().Name -eq 'ExactNamespacePathException') { exit 23 }
   if ($failure -is [System.ComponentModel.Win32Exception]) {
     if ($failure.NativeErrorCode -eq 80 -or $failure.NativeErrorCode -eq 183) { exit 17 }
     if ($failure.NativeErrorCode -eq 2 -or $failure.NativeErrorCode -eq 3) { exit 19 }
@@ -214,7 +340,13 @@ try {
 }
 `;
 
-const runWindowsExactFileOperation = async ({ action, source, target = '', expectedIdentity }) => {
+const runWindowsExactFileOperation = async ({
+  action,
+  source,
+  target = '',
+  root = '',
+  expectedIdentity
+}) => {
   if (!expectedIdentity) throw new TypeError('Windows exact move requires an expected source identity');
   const exactInode = expectedIdentity.inoExact
     ?? (Number.isSafeInteger(expectedIdentity.ino) ? String(expectedIdentity.ino) : null);
@@ -239,7 +371,9 @@ const runWindowsExactFileOperation = async ({ action, source, target = '', expec
         ...process.env,
         KA_EXACT_NAMESPACE_SOURCE: source,
         KA_EXACT_NAMESPACE_TARGET: target,
+        KA_EXACT_NAMESPACE_ROOT: root,
         KA_EXACT_NAMESPACE_ACTION: action,
+        KA_EXACT_NAMESPACE_SOURCE_CODE: WINDOWS_EXACT_NAMESPACE_SOURCE,
         KA_EXACT_NAMESPACE_DEVICE: expectedIdentity.devExact ?? String(expectedIdentity.dev),
         KA_EXACT_NAMESPACE_INODE: exactInode,
         KA_EXACT_NAMESPACE_SIZE: expectedIdentity.sizeExact ?? String(expectedIdentity.size),
@@ -251,22 +385,45 @@ const runWindowsExactFileOperation = async ({ action, source, target = '', expec
     child.once('close', resolve);
   });
   if (exitCode === 0) return;
-  const error = new Error(action === 'delete'
+  const error = new Error(action.startsWith('delete')
     ? 'Windows 精确文件删除失败'
     : 'Windows 无覆盖文件移动失败');
-  if (exitCode === 17 || (action === 'move' && await pathExists(target))) error.code = 'EEXIST';
+  if (exitCode === 17 || (action.startsWith('move') && await pathExists(target))) error.code = 'EEXIST';
   else if (exitCode === 18) error.code = 'ESOURCECHANGED';
   else if (exitCode === 19 || !await pathExists(source)) error.code = 'ENOENT';
   else if (exitCode === 22) error.code = 'EBUSY';
+  else if (exitCode === 23) error.code = 'ESAFEPATH';
   else if (exitCode === 13) error.code = 'EACCES';
   else error.code = 'EBUSY';
   throw error;
 };
 
-export const moveWithWindowsFileApi = async (source, target, expectedIdentity) => (
-  runWindowsExactFileOperation({ action: 'move', source, target, expectedIdentity })
+export const moveWithWindowsFileApi = async (
+  source,
+  target,
+  expectedIdentity,
+  root = '',
+  directory = false
+) => (
+  runWindowsExactFileOperation({
+    action: directory ? 'move-directory' : 'move',
+    source,
+    target,
+    root,
+    expectedIdentity
+  })
 );
 
-export const unlinkWithWindowsFileApi = async (source, expectedIdentity) => (
-  runWindowsExactFileOperation({ action: 'delete', source, expectedIdentity })
+export const unlinkWithWindowsFileApi = async (
+  source,
+  expectedIdentity,
+  root = '',
+  directory = false
+) => (
+  runWindowsExactFileOperation({
+    action: directory ? 'delete-directory' : 'delete',
+    source,
+    root,
+    expectedIdentity
+  })
 );

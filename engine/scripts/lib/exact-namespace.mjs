@@ -46,6 +46,15 @@ export const capturedIdentitySurvivesHardLink = (prepared, linked) => (
   && prepared?.mtimeMs === linked?.mtimeMs
 );
 
+export const capturedIdentitySurvivesPublicationRename = (
+  prepared,
+  moved,
+  platform = process.platform
+) => sameFileId(prepared, moved)
+  && prepared?.size === moved?.size
+  && prepared?.mtimeMs === moved?.mtimeMs
+  && (platform === 'win32' || prepared?.birthtimeMs === moved?.birthtimeMs);
+
 const POSIX_EXCLUSIVE_MOVE_PROGRAM = String.raw`
 import ctypes
 import errno
@@ -170,13 +179,15 @@ export const moveFileNoReplace = async (
     movePosix = moveWithPosixFileApi,
     waitForRetry = wait,
     retryDelays = WINDOWS_RETRY_DELAYS_MS,
-    expectedIdentity = null
+    expectedIdentity = null,
+    root = '',
+    directory = false
   } = {}
 ) => {
   if (platform === 'win32') {
     for (let attempt = 0; ; attempt += 1) {
       try {
-        await moveWindows(source, target, expectedIdentity);
+        await moveWindows(source, target, expectedIdentity, root, directory);
         return;
       } catch (error) {
         if (!WINDOWS_RETRYABLE_CODES.has(error?.code) || attempt >= retryDelays.length) {
@@ -192,6 +203,12 @@ export const moveFileNoReplace = async (
   await movePosix(source, target, expectedIdentity, platform);
 };
 
+export const moveDirectoryNoReplace = (source, target, options = {}) => moveFileNoReplace(
+  source,
+  target,
+  { ...options, directory: true }
+);
+
 export const unlinkFileExact = async (
   source,
   {
@@ -200,13 +217,15 @@ export const unlinkFileExact = async (
     unlinkPosix = unlinkWithPosixFileApi,
     waitForRetry = wait,
     retryDelays = WINDOWS_RETRY_DELAYS_MS,
-    expectedIdentity = null
+    expectedIdentity = null,
+    root = '',
+    directory = false
   } = {}
 ) => {
   if (platform === 'win32') {
     for (let attempt = 0; ; attempt += 1) {
       try {
-        await unlinkWindows(source, expectedIdentity);
+        await unlinkWindows(source, expectedIdentity, root, directory);
         return;
       } catch (error) {
         if (!WINDOWS_RETRYABLE_CODES.has(error?.code) || attempt >= retryDelays.length) {
@@ -221,6 +240,11 @@ export const unlinkFileExact = async (
   }
   await unlinkPosix(source, expectedIdentity, platform);
 };
+
+export const removeDirectoryExact = (source, options = {}) => unlinkFileExact(source, {
+  ...options,
+  directory: true
+});
 
 /**
  * Retire one namespace entry only when its final lookup still names the exact
@@ -295,7 +319,7 @@ export const cleanupExactNamespaceEntry = async ({
     expectedIdentity
   })));
   try {
-    await unlinkExact(targetPath, { expectedIdentity, platform });
+    await unlinkExact(targetPath, { expectedIdentity, platform, root });
   } catch (error) {
     if (error?.code === 'ESOURCECHANGED') {
       const changed = conflict(changedDuringMessage);

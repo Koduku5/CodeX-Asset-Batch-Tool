@@ -25,8 +25,8 @@ test('discarded diagnostic retention durably registers one exact PNG for seven d
   ]);
   const diagnosticRoot = path.join(stagingPath, 'discarded-diagnostic');
   await mkdir(diagnosticRoot, { recursive: true });
-  const partialCandidate = path.join(diagnosticRoot, '.quarantined-result.publish.tmp');
-  await writeFile(partialCandidate, png.subarray(0, 3));
+  const externalLegacyCandidate = path.join(diagnosticRoot, '.quarantined-result.publish.tmp');
+  await writeFile(externalLegacyCandidate, png);
   const result = createQuarantinedResult({
     claimId: 'claim-a',
     executionId: 'execution-a',
@@ -74,12 +74,30 @@ test('discarded diagnostic retention durably registers one exact PNG for seven d
     retainForMilliseconds: 7 * 24 * 60 * 60 * 1_000,
     projectIntegrityBlocked: false
   };
+  let candidateCrashInjected = false;
+  const crashPort = createDiscardedDiagnosticRetentionPort({
+    managedCodexWorkspace: {
+      prepareClaimStaging: async () => ({ stagingPath })
+    },
+    syncDirectory: async (directory) => { syncedDirectories.push(directory); },
+    syncFile: async (target) => { syncedFiles.push(target); },
+    maybeFault: async (stage) => {
+      if (stage !== 'after_owned_candidate_identity_marker' || candidateCrashInjected) return;
+      candidateCrashInjected = true;
+      throw Object.assign(new Error('simulated diagnostic candidate crash'), {
+        simulateProcessCrash: true
+      });
+    }
+  });
+  await assert.rejects(crashPort.retainDiscarded(input),
+    (error) => error?.simulateProcessCrash === true);
+  assert.equal(candidateCrashInjected, true);
   assert.equal(await port.retainDiscarded(input), true);
   assert.equal(await port.retainDiscarded(input), true);
-  await assert.rejects(readFile(partialCandidate), /ENOENT/u);
+  assert.deepEqual(await readFile(externalLegacyCandidate), png);
   assert.equal(syncedDirectories.includes(diagnosticRoot), true);
   const diagnosticImagePath = path.join(diagnosticRoot, 'quarantined-result.png');
-  assert.equal(syncedFiles.includes(partialCandidate), true);
+  assert.equal(syncedFiles.includes(externalLegacyCandidate), false);
   assert.deepEqual(
     syncedFiles.filter((target) => target === diagnosticImagePath),
     [diagnosticImagePath, diagnosticImagePath]

@@ -1,7 +1,17 @@
 import { constants as fsConstants } from "node:fs";
-import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+
+import {
+  capturedIdentitySurvivesPublicationRename,
+  moveFileNoReplace as moveExactFileNoReplace,
+} from "./exact-namespace.mjs";
+
+export {
+  createOwnedPublicationCandidate,
+  discoverOwnedPublicationCandidates,
+  retireOwnedPublicationCandidate,
+} from "./owned-publication-candidate.mjs";
 
 const syncRegularFile = async (target) => {
   let handle;
@@ -10,200 +20,6 @@ const syncRegularFile = async (target) => {
     await handle.sync();
   } finally {
     await handle?.close().catch(() => {});
-  }
-};
-
-const ownedCandidateDigest = (identity) => crypto.createHash("sha256").update(JSON.stringify({
-  dev: identity.devExact ?? String(identity.dev),
-  ino: identity.inoExact ?? String(identity.ino),
-  size: identity.sizeExact ?? String(identity.size),
-  birthtimeMs: String(identity.birthtimeMs),
-  ctimeMs: String(identity.ctimeMs),
-  mtimeMs: String(identity.mtimeMs),
-}), "utf8").digest("hex");
-
-const OWNER_DIRECTORY_PATTERN = /^owner-([a-f0-9]{64})$/u;
-
-const assertCandidateParent = async (root, parentPath, assertSafePath) => {
-  if (path.relative(root, parentPath) !== "") {
-    await assertSafePath(root, parentPath, { targetMayBeMissing: false });
-  }
-  const parent = await fs.lstat(parentPath);
-  if (!parent.isDirectory() || parent.isSymbolicLink()) {
-    throw new Error(`publication candidate parent is not a safe directory: ${parentPath}`);
-  }
-};
-
-/**
- * Discover candidate objects whose full filesystem identity was durably bound
- * into their private container. Files at legacy/deterministic public names are
- * deliberately ignored: a publication token or matching bytes is not proof of
- * ownership after a process restart.
- */
-export const discoverOwnedPublicationCandidates = async ({
-  root,
-  parentPath,
-  containerPrefix,
-  assertSafePath,
-  readCandidate,
-  snapshotsMatch,
-  expected,
-} = {}) => {
-  for (const dependency of [assertSafePath, readCandidate, snapshotsMatch]) {
-    if (typeof dependency !== "function") {
-      throw new TypeError("owned publication candidate dependencies must be functions");
-    }
-  }
-  await assertCandidateParent(root, parentPath, assertSafePath);
-  const entries = await fs.readdir(parentPath, { withFileTypes: true });
-  const candidates = [];
-  const retired = [];
-  for (const entry of entries) {
-    if (!entry.name.startsWith(containerPrefix)
-      || !entry.isDirectory() || entry.isSymbolicLink()) continue;
-    const containerPath = path.join(parentPath, entry.name);
-    await assertSafePath(root, containerPath, { targetMayBeMissing: false });
-    const contents = await fs.readdir(containerPath, { withFileTypes: true });
-    const ownerEntries = contents.filter((item) => (
-      item.isDirectory() && !item.isSymbolicLink() && OWNER_DIRECTORY_PATTERN.test(item.name)
-    ));
-    const candidateEntries = contents.filter((item) => (
-      item.name === "candidate.png" && item.isFile() && !item.isSymbolicLink()
-    ));
-    if (ownerEntries.length !== 1) continue;
-    const markerPath = path.join(containerPath, ownerEntries[0].name);
-    await assertSafePath(root, markerPath, { targetMayBeMissing: false });
-    if (candidateEntries.length === 0 && contents.length === 1) {
-      retired.push(Object.freeze({ containerPath, markerPath, parentPath }));
-      continue;
-    }
-    if (candidateEntries.length !== 1 || contents.length !== 2) continue;
-    const temporaryPath = path.join(containerPath, "candidate.png");
-    await assertSafePath(root, temporaryPath, { targetMayBeMissing: false });
-    let candidate;
-    try {
-      candidate = await readCandidate(temporaryPath);
-    } catch (error) {
-      if (error?.code === "ENOENT") continue;
-      throw error;
-    }
-    const ownerDigest = ownerEntries[0].name.match(OWNER_DIRECTORY_PATTERN)?.[1];
-    if (candidate.snapshot === null
-      || !snapshotsMatch(candidate.snapshot, expected)
-      || ownedCandidateDigest(candidate.identity) !== ownerDigest) continue;
-    candidates.push(Object.freeze({
-      temporaryPath,
-      temporaryIdentity: candidate.identity,
-      snapshot: candidate.snapshot,
-      ownership: Object.freeze({ containerPath, markerPath, parentPath }),
-    }));
-  }
-  return Object.freeze({
-    candidates: Object.freeze(candidates),
-    retired: Object.freeze(retired),
-  });
-};
-
-/** Create and durably identify one fresh private candidate. */
-export const createOwnedPublicationCandidate = async ({
-  root,
-  parentPath,
-  containerPrefix,
-  sourcePath,
-  expected,
-  assertSafePath,
-  readCandidate,
-  snapshotsMatch,
-  syncDirectory,
-  conflict,
-  maybeFault = () => {},
-  copyFile = fs.copyFile,
-  randomId = crypto.randomUUID,
-} = {}) => {
-  for (const dependency of [
-    assertSafePath,
-    readCandidate,
-    snapshotsMatch,
-    syncDirectory,
-    conflict,
-    maybeFault,
-    copyFile,
-    randomId,
-  ]) {
-    if (typeof dependency !== "function") {
-      throw new TypeError("owned publication candidate dependencies must be functions");
-    }
-  }
-  await assertCandidateParent(root, parentPath, assertSafePath);
-  const containerPath = path.join(parentPath, `${containerPrefix}${randomId()}`);
-  await assertSafePath(root, containerPath, { targetMayBeMissing: true });
-  await fs.mkdir(containerPath);
-  await assertSafePath(root, containerPath, { targetMayBeMissing: false });
-  const temporaryPath = path.join(containerPath, "candidate.png");
-  await assertSafePath(root, temporaryPath, { targetMayBeMissing: true });
-  await copyFile(sourcePath, temporaryPath, fsConstants.COPYFILE_EXCL);
-  const candidate = await readCandidate(temporaryPath);
-  if (candidate.snapshot === null || !snapshotsMatch(candidate.snapshot, expected)) {
-    throw conflict("fresh exclusive publication candidate does not match its source");
-  }
-  await maybeFault("after_owned_candidate_copy_before_identity_marker", Object.freeze({
-    temporaryPath,
-    temporaryIdentity: candidate.identity,
-  }));
-  const markerPath = path.join(containerPath, `owner-${ownedCandidateDigest(candidate.identity)}`);
-  await assertSafePath(root, markerPath, { targetMayBeMissing: true });
-  await fs.mkdir(markerPath);
-  await syncDirectory(containerPath);
-  await syncDirectory(parentPath);
-  await maybeFault("after_owned_candidate_identity_marker", Object.freeze({
-    temporaryPath,
-    temporaryIdentity: candidate.identity,
-    markerPath,
-  }));
-  return Object.freeze({
-    temporaryPath,
-    temporaryIdentity: candidate.identity,
-    snapshot: candidate.snapshot,
-    ownership: Object.freeze({ containerPath, markerPath, parentPath }),
-  });
-};
-
-/** Retire only empty namespace scaffolding after its exact candidate is gone. */
-export const retireOwnedPublicationCandidate = async ({
-  root,
-  ownership,
-  assertSafePath,
-  syncDirectory,
-  conflict,
-  missingAllowed = false,
-} = {}) => {
-  for (const dependency of [assertSafePath, syncDirectory, conflict]) {
-    if (typeof dependency !== "function") {
-      throw new TypeError("owned publication retirement dependencies must be functions");
-    }
-  }
-  if (!ownership) return false;
-  const { containerPath, markerPath, parentPath } = ownership;
-  try {
-    await assertSafePath(root, markerPath, { targetMayBeMissing: false });
-    const marker = await fs.lstat(markerPath);
-    if (!marker.isDirectory() || marker.isSymbolicLink()
-      || (await fs.readdir(markerPath)).length !== 0) {
-      throw conflict("publication candidate owner marker changed before retirement");
-    }
-    await fs.rmdir(markerPath);
-    await assertSafePath(root, containerPath, { targetMayBeMissing: false });
-    const container = await fs.lstat(containerPath);
-    if (!container.isDirectory() || container.isSymbolicLink()
-      || (await fs.readdir(containerPath)).length !== 0) {
-      throw conflict("publication candidate container is not empty after exact retirement");
-    }
-    await fs.rmdir(containerPath);
-    await syncDirectory(parentPath);
-    return true;
-  } catch (error) {
-    if (error?.code === "ENOENT" && missingAllowed) return false;
-    throw error;
   }
 };
 
@@ -224,7 +40,7 @@ export const installExclusivePublication = async ({
   snapshotsMatch,
   fileIdentity,
   sameFileIdentity,
-  sameFileAcrossPublicationRename = null,
+  sameFileAcrossPublicationRename = capturedIdentitySurvivesPublicationRename,
   preparedIdentitySurvivesHardLink,
   unlinkSourceAnchored,
   syncDirectory,
@@ -235,7 +51,7 @@ export const installExclusivePublication = async ({
   platform = process.platform,
   linkFile = fs.link,
   copyFile = fs.copyFile,
-  moveFileNoReplace = null,
+  moveFileNoReplace = moveExactFileNoReplace,
   lstat = fs.lstat,
   syncPublishedFile = syncRegularFile,
   publicationMode = platform === "win32" ? "copy" : "link",
@@ -267,7 +83,8 @@ export const installExclusivePublication = async ({
   }
   const copyPublication = publicationMode === "copy";
   const movePublication = publicationMode === "move";
-  if (movePublication && (typeof moveFileNoReplace !== "function"
+  const exactMovePublication = movePublication || (copyPublication && platform === "win32");
+  if (exactMovePublication && (typeof moveFileNoReplace !== "function"
     || typeof sameFileAcrossPublicationRename !== "function")) {
     throw new TypeError("move publication dependencies must be functions");
   }
@@ -278,7 +95,7 @@ export const installExclusivePublication = async ({
     try {
       await assertSafePath(root, sourcePath, { targetMayBeMissing: false });
       await assertSafePath(root, targetPath, { targetMayBeMissing: true });
-      if (movePublication) {
+      if (exactMovePublication) {
         const sourceInfo = await lstat(sourcePath);
         sourceIdentity = fileIdentity(sourceInfo);
         if (!sourceInfo.isFile() || sourceInfo.isSymbolicLink()
@@ -307,8 +124,11 @@ export const installExclusivePublication = async ({
       // observable boundary without allowing publication to escape the root.
       await assertSafePath(root, sourcePath, { targetMayBeMissing: false });
       await assertSafePath(root, targetPath, { targetMayBeMissing: true });
-      if (movePublication) {
-        await moveFileNoReplace(sourcePath, targetPath, { expectedIdentity: sourceIdentity });
+      if (exactMovePublication) {
+        await moveFileNoReplace(sourcePath, targetPath, {
+          expectedIdentity: sourceIdentity,
+          root,
+        });
       } else if (copyPublication) {
         await copyFile(sourcePath, targetPath, fsConstants.COPYFILE_EXCL);
       } else {
@@ -341,7 +161,7 @@ export const installExclusivePublication = async ({
     if (!targetInfo.isFile() || targetInfo.isSymbolicLink()) {
       throw conflict("exclusive publication target is not owned by the prepared candidate");
     }
-    if (movePublication
+    if (exactMovePublication
       && !sameFileAcrossPublicationRename(preparedIdentity, capturedTargetIdentity)) {
       try {
         targetOwnershipIdentity = capturedTargetIdentity;
@@ -375,12 +195,12 @@ export const installExclusivePublication = async ({
       copyPublication,
       movePublication,
     })));
-    if (!movePublication && !copyPublication
+    if (!exactMovePublication && !copyPublication
       && !preparedIdentitySurvivesHardLink(preparedIdentity, capturedTargetIdentity)) {
       throw conflict("exclusive publication target is not owned by the prepared candidate");
     }
 
-    if (!movePublication) {
+    if (!exactMovePublication) {
       await assertSafePath(root, sourcePath, { targetMayBeMissing: false });
       const sourceInfo = await lstat(sourcePath);
       sourceIdentity = fileIdentity(sourceInfo);
@@ -410,7 +230,7 @@ export const installExclusivePublication = async ({
       copyPublication,
       movePublication,
     })));
-    if (!movePublication) {
+    if (!exactMovePublication) {
       await unlinkSourceAnchored({
         sourcePath,
         expectedIdentity: sourceIdentity,

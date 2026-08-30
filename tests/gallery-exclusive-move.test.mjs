@@ -1,15 +1,36 @@
 import assert from 'node:assert/strict';
-import { access, lstat, mkdtemp, open, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import {
+  access,
+  lstat,
+  mkdir,
+  mkdtemp,
+  open,
+  readFile,
+  readdir,
+  rename,
+  rm,
+  symlink,
+  writeFile
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
+import { installExclusivePublication } from '../engine/scripts/lib/exclusive-publication.mjs';
+import { assertSafeOutputPath } from '../engine/scripts/lib/pipeline_runtime.mjs';
+import {
+  captureFileIdentity,
+  moveDirectoryNoReplace,
+  removeDirectoryExact,
+} from '../engine/scripts/lib/exact-namespace.mjs';
 import {
   moveFileNoReplace,
   unlinkFileExact
 } from '../src/server/gallery/exclusive-move.mjs';
 import {
   fileIdentity,
+  preparedIdentitySurvivesHardLink,
+  sameFileIdentity,
   sameFileAcrossPublicationRename
 } from '../src/server/gallery/publication-identity.mjs';
 
@@ -323,6 +344,29 @@ test('Windows exact unlink removes the captured file object', {
   await assert.rejects(access(source), { code: 'ENOENT' });
 });
 
+test('Windows exact directory retirement stays bound to the captured directory object', {
+  skip: process.platform !== 'win32'
+}, async (context) => {
+  const root = await mkdtemp(join(tmpdir(), 'gallery-exclusive-directory-retire-'));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const source = join(root, 'owner-marker');
+  const retired = join(root, 'owner-marker.retired');
+  await mkdir(source);
+  const sourceIdentity = captureFileIdentity(await lstat(source, { bigint: true }));
+
+  await moveDirectoryNoReplace(source, retired, {
+    expectedIdentity: sourceIdentity,
+    root
+  });
+  await assert.rejects(access(source), { code: 'ENOENT' });
+  const retiredIdentity = captureFileIdentity(await lstat(retired, { bigint: true }));
+  await removeDirectoryExact(retired, {
+    expectedIdentity: retiredIdentity,
+    root
+  });
+  await assert.rejects(access(retired), { code: 'ENOENT' });
+});
+
 test('Windows exact move consumes the lossless high file id', {
   skip: process.platform !== 'win32'
 }, async (context) => {
@@ -380,4 +424,66 @@ test('Windows exact move never replaces an occupied destination', {
 
   assert.equal(await readFile(source, 'utf8'), 'candidate');
   assert.equal(await readFile(target, 'utf8'), 'external');
+});
+
+test('exclusive publication cannot escape through a target-parent junction swapped after revalidation', {
+  skip: process.platform !== 'win32'
+}, async (context) => {
+  const directory = await mkdtemp(join(tmpdir(), 'exclusive-parent-handle-'));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const root = join(directory, 'root');
+  const targetParent = join(root, 'delivery');
+  const heldParent = join(root, 'delivery-owned');
+  const outside = join(directory, 'outside');
+  const source = join(root, 'candidate.png');
+  const target = join(targetParent, 'stable.png');
+  const escaped = join(outside, 'stable.png');
+  await mkdir(targetParent, { recursive: true });
+  await mkdir(outside, { recursive: true });
+  await writeFile(source, 'owned candidate');
+  const probe = join(root, 'junction-probe');
+  try {
+    await symlink(outside, probe, 'junction');
+    await rm(probe);
+  } catch (error) {
+    if (['EPERM', 'EACCES'].includes(error?.code)) {
+      context.skip('Windows policy does not permit creating a directory junction');
+      return;
+    }
+    throw error;
+  }
+  const preparedIdentity = fileIdentity(await lstat(source, { bigint: true }));
+  let swapped = false;
+
+  await assert.rejects(installExclusivePublication({
+    root,
+    sourcePath: source,
+    targetPath: target,
+    preparedIdentity,
+    expected: { content: 'owned candidate' },
+    assertSafePath: assertSafeOutputPath,
+    readSnapshot: async (path) => ({ content: await readFile(path, 'utf8') }),
+    snapshotsMatch: (left, right) => left?.content === right?.content,
+    fileIdentity,
+    sameFileIdentity,
+    sameFileAcrossPublicationRename,
+    preparedIdentitySurvivesHardLink,
+    unlinkSourceAnchored: async () => {},
+    syncDirectory: async () => {},
+    conflict: (message) => Object.assign(new Error(message), { code: 'EPUBLISH' }),
+    retractPublishedTarget: async () => {},
+    publicationMode: 'move',
+    lstat: (path) => lstat(path, { bigint: true }),
+    moveFileNoReplace: async (from, to, options) => {
+      await rename(targetParent, heldParent);
+      await symlink(outside, targetParent, 'junction');
+      swapped = true;
+      await moveFileNoReplace(from, to, options);
+    },
+    syncPublishedFile: async () => {}
+  }), { code: 'ESAFEPATH' });
+
+  assert.equal(swapped, true);
+  assert.equal(await readFile(source, 'utf8'), 'owned candidate');
+  await assert.rejects(access(escaped), { code: 'ENOENT' });
 });

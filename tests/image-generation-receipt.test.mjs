@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import crypto from "node:crypto";
 import {
+  chmod,
   copyFile,
   link as linkFile,
   mkdtemp,
@@ -2175,14 +2176,14 @@ test("prepared formal output syncs its parent directory after exclusive publicat
   });
   const synchronized = [];
   const synchronizedFiles = [];
-  let copiedExclusively = 0;
+  let publicCopyAttempts = 0;
 
   await installPreparedImagegenOutput(prepared, {
     platform: "win32",
     linkFile: async () => { throw new Error("Windows publication must not use hard links"); },
-    copyFile: async (source, target, flags) => {
-      copiedExclusively += 1;
-      return copyFile(source, target, flags);
+    copyFile: async () => {
+      publicCopyAttempts += 1;
+      throw new Error("Windows publication must install the private candidate atomically");
     },
     syncPublishedFile: async (target) => {
       assert.equal(target, outputPath);
@@ -2195,12 +2196,94 @@ test("prepared formal output syncs its parent directory after exclusive publicat
   });
 
   assert.deepEqual(synchronizedFiles, [outputPath]);
-  assert.deepEqual(synchronized, [
+  assert.equal(synchronized.length >= 2, true);
+  assert.equal(synchronized.every((directory) => directory === outputRoot), true);
+  assert.equal(publicCopyAttempts, 0);
+});
+
+test("prepared formal output never adopts a same-bytes target replaced before ownership capture", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "imagegen-output-install-identity-race-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const stagedPath = path.join(root, "staged.png");
+  const outputRoot = path.join(root, "formal");
+  const outputPath = path.join(outputRoot, "result.png");
+  const replacementPath = `${outputPath}.external`;
+  await mkdir(outputRoot, { recursive: true });
+  await writeFile(stagedPath, PNG);
+  await writeFile(replacementPath, PNG);
+  const prepared = await prepareStagedImagegenOutputInstall({
     outputRoot,
-    path.dirname(prepared.temporaryPath),
-    outputRoot,
-  ]);
-  assert.equal(copiedExclusively, 1);
+    outputPath,
+    stagedPath,
+    publicationId: "37373737-3737-4737-8737-373737373737",
+    expected: {
+      sha256: sha256(PNG),
+      size: PNG.length,
+      width: 1,
+      height: 1,
+    },
+  });
+  let externalIdentity = null;
+
+  await assert.rejects(installPreparedImagegenOutput(prepared, {
+    platform: "win32",
+    maybeFault: async (stage) => {
+      if (stage !== "after_namespace_install_before_target_identity_capture") return;
+      await rm(outputPath);
+      await rename(replacementPath, outputPath);
+      externalIdentity = await stat(outputPath, { bigint: true });
+    },
+  }), (error) => error?.reasonCode === "FORMAL_OUTPUT_HASH_CONFLICT");
+
+  const retained = await stat(outputPath, { bigint: true });
+  assert.equal(retained.dev, externalIdentity.dev);
+  assert.equal(retained.ino, externalIdentity.ino);
+  assert.deepEqual(await readFile(outputPath), PNG);
+});
+
+test("prepared Gallery blob cannot leave a partial final target when publication copy is interrupted", async (t) => {
+  const project = await makeProject();
+  t.after(() => rm(project.root, { recursive: true, force: true }));
+  await writeFile(project.outputAbsolute, PNG);
+  const paths = getImageRevisionPaths(project.root);
+  const expected = {
+    sha256: sha256(PNG),
+    size: PNG.length,
+    width: 1,
+    height: 1,
+  };
+  const publicationId = "38383838-3838-4838-8838-383838383838";
+  const prepared = await prepareGalleryBlob({
+    paths,
+    sourcePath: project.outputAbsolute,
+    expected,
+    publicationId,
+  });
+  let interrupted = false;
+  try {
+    await installPreparedGalleryBlob(prepared, {
+      platform: "win32",
+      copyFile: async (_source, target) => {
+        await writeFile(target, PNG.subarray(0, 24), { flag: "wx" });
+        interrupted = true;
+        const error = new Error("simulated crash during public target copy");
+        error.simulateProcessCrash = true;
+        throw error;
+      },
+    });
+  } catch (error) {
+    if (error?.simulateProcessCrash !== true) throw error;
+  }
+
+  const replayed = await prepareGalleryBlob({
+    paths,
+    sourcePath: project.outputAbsolute,
+    expected,
+    publicationId,
+  });
+  const installed = await installPreparedGalleryBlob(replayed, { platform: "win32" });
+  assert.deepEqual(await readFile(installed.absolute), PNG);
+  if (interrupted) assert.notDeepEqual(await readFile(installed.absolute), PNG.subarray(0, 24));
 });
 
 test("formal-output publication revalidates an intermediate directory immediately before install", {
@@ -2287,7 +2370,21 @@ test("a Windows publication retracts only its exact target when file sync fails"
     },
   }), { code: "EIO" });
   await assert.rejects(stat(outputPath), /ENOENT/u);
-  assert.deepEqual(await readFile(prepared.temporaryPath), PNG);
+  await assert.rejects(stat(prepared.temporaryPath), /ENOENT/u);
+  const replayed = await prepareStagedImagegenOutputInstall({
+    outputRoot,
+    outputPath,
+    stagedPath,
+    publicationId: "abababab-abab-4bab-8bab-abababababab",
+    expected: {
+      sha256: sha256(PNG),
+      size: PNG.length,
+      width: 1,
+      height: 1,
+    },
+  });
+  await installPreparedImagegenOutput(replayed, { platform: "win32" });
+  assert.deepEqual(await readFile(outputPath), PNG);
 });
 
 test("prepared formal output reuses only the exact claim-scoped crash candidate", async (t) => {
@@ -2397,6 +2494,421 @@ process.stdout.write(JSON.stringify({ temporaryPath: prepared.temporaryPath }));
   assert.deepEqual(await readFile(outputPath), PNG);
   assert.deepEqual(await readFile(crashed.temporaryPath), PNG);
   await assert.rejects(stat(replayed.candidateOwnership.containerPath), /ENOENT/u);
+});
+
+test("a restarted formal-output prepare skips a read-only same-bytes candidate replacement", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "imagegen-output-readonly-replacement-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const stagedPath = path.join(root, "staged.png");
+  const outputRoot = path.join(root, "formal");
+  const outputPath = path.join(outputRoot, "result.png");
+  const publicationId = "39393939-3939-4939-8939-393939393939";
+  const expected = {
+    sha256: sha256(PNG),
+    size: PNG.length,
+    width: 1,
+    height: 1,
+  };
+  await mkdir(outputRoot, { recursive: true });
+  await writeFile(stagedPath, PNG);
+  const crashed = await prepareStagedImagegenOutputInstall({
+    outputRoot,
+    outputPath,
+    stagedPath,
+    expected,
+    publicationId,
+  });
+  const replacement = `${crashed.temporaryPath}.external`;
+  await writeFile(replacement, PNG);
+  await rm(crashed.temporaryPath);
+  await rename(replacement, crashed.temporaryPath);
+  await chmod(crashed.temporaryPath, 0o444);
+  t.after(() => chmod(crashed.temporaryPath, 0o666).catch(() => {}));
+
+  const recovered = await prepareStagedImagegenOutputInstall({
+    outputRoot,
+    outputPath,
+    stagedPath,
+    expected,
+    publicationId,
+  });
+
+  assert.notEqual(recovered.temporaryPath, crashed.temporaryPath);
+  assert.deepEqual(await readFile(crashed.temporaryPath), PNG);
+  await installPreparedImagegenOutput(recovered, { platform: "win32" });
+  assert.deepEqual(await readFile(outputPath), PNG);
+});
+
+test("a verified formal publication is not blocked by unknown owner-marker contents", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "imagegen-output-marker-contents-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const stagedPath = path.join(root, "staged.png");
+  const outputRoot = path.join(root, "formal");
+  const outputPath = path.join(outputRoot, "result.png");
+  const expected = {
+    sha256: sha256(PNG),
+    size: PNG.length,
+    width: 1,
+    height: 1,
+  };
+  await mkdir(outputRoot, { recursive: true });
+  await writeFile(stagedPath, PNG);
+  const prepared = await prepareStagedImagegenOutputInstall({
+    outputRoot,
+    outputPath,
+    stagedPath,
+    expected,
+    publicationId: "40404040-4040-4040-8040-404040404040",
+  });
+  const unknown = prepared.candidateOwnership.markerPath;
+
+  await installPreparedImagegenOutput(prepared, {
+    platform: "win32",
+    maybeFault: async (stage) => {
+      if (stage === "after_candidate_unlink") await writeFile(unknown, "external marker data");
+    },
+  });
+
+  assert.deepEqual(await readFile(outputPath), PNG);
+  assert.equal(await readFile(unknown, "utf8"), "external marker data");
+  const replayed = await prepareStagedImagegenOutputInstall({
+    outputRoot,
+    outputPath,
+    stagedPath,
+    expected,
+    publicationId: "40404040-4040-4040-8040-404040404040",
+  });
+  assert.notEqual(replayed.existing, null);
+  assert.equal(await readFile(unknown, "utf8"), "external marker data");
+});
+
+test("a verified formal publication is not failed by owner-scaffold cleanup I/O", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "imagegen-output-scaffold-cleanup-io-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const stagedPath = path.join(root, "staged.png");
+  const outputRoot = path.join(root, "formal");
+  const outputPath = path.join(outputRoot, "result.png");
+  await mkdir(outputRoot, { recursive: true });
+  await writeFile(stagedPath, PNG);
+  const prepared = await prepareStagedImagegenOutputInstall({
+    outputRoot,
+    outputPath,
+    stagedPath,
+    expected: {
+      sha256: sha256(PNG),
+      size: PNG.length,
+      width: 1,
+      height: 1,
+    },
+    publicationId: "53535353-5353-4353-8353-535353535353",
+  });
+
+  const installed = await installPreparedImagegenOutput(prepared, {
+    platform: "win32",
+    maybeFault: async (stage) => {
+      if (stage === "before_owned_candidate_marker_retire") {
+        throw Object.assign(new Error("owner scaffold cleanup unavailable"), { code: "EIO" });
+      }
+    },
+  });
+
+  assert.equal(installed.sha256, sha256(PNG));
+  assert.deepEqual(await readFile(outputPath), PNG);
+  assert.equal((await stat(prepared.candidateOwnership.markerPath)).isFile(), true);
+});
+
+test("formal publication never retires a same-name owner-marker replacement", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "imagegen-output-marker-replacement-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const stagedPath = path.join(root, "staged.png");
+  const outputRoot = path.join(root, "formal");
+  const outputPath = path.join(outputRoot, "result.png");
+  await mkdir(outputRoot, { recursive: true });
+  await writeFile(stagedPath, PNG);
+  const prepared = await prepareStagedImagegenOutputInstall({
+    outputRoot,
+    outputPath,
+    stagedPath,
+    expected: {
+      sha256: sha256(PNG),
+      size: PNG.length,
+      width: 1,
+      height: 1,
+    },
+    publicationId: "41414141-4141-4141-8141-414141414141",
+  });
+  let replacementIdentity = null;
+
+  await installPreparedImagegenOutput(prepared, {
+    platform: "win32",
+    maybeFault: async (stage) => {
+      if (stage !== "before_owned_candidate_marker_retire") return;
+      await rm(prepared.candidateOwnership.markerPath, { force: true });
+      await writeFile(prepared.candidateOwnership.markerPath, "external marker");
+      replacementIdentity = await stat(prepared.candidateOwnership.markerPath, { bigint: true });
+    },
+  });
+
+  assert.ok(replacementIdentity);
+  const retained = await stat(prepared.candidateOwnership.markerPath, { bigint: true });
+  assert.equal(retained.dev, replacementIdentity.dev);
+  assert.equal(retained.ino, replacementIdentity.ino);
+  assert.deepEqual(await readFile(outputPath), PNG);
+});
+
+test("a restarted formal prepare never adopts a same-name owner-marker replacement", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "imagegen-output-marker-restart-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const stagedPath = path.join(root, "staged.png");
+  const outputRoot = path.join(root, "formal");
+  const outputPath = path.join(outputRoot, "result.png");
+  const publicationId = "54545454-5454-4454-8454-545454545454";
+  const expected = {
+    sha256: sha256(PNG),
+    size: PNG.length,
+    width: 1,
+    height: 1,
+  };
+  await mkdir(outputRoot, { recursive: true });
+  await writeFile(stagedPath, PNG);
+  const crashed = await prepareStagedImagegenOutputInstall({
+    outputRoot,
+    outputPath,
+    stagedPath,
+    expected,
+    publicationId,
+  });
+  await rm(crashed.candidateOwnership.markerPath);
+  await writeFile(crashed.candidateOwnership.markerPath, "");
+
+  const replayed = await prepareStagedImagegenOutputInstall({
+    outputRoot,
+    outputPath,
+    stagedPath,
+    expected,
+    publicationId,
+  });
+  assert.notEqual(
+    replayed.candidateOwnership.containerPath,
+    crashed.candidateOwnership.containerPath,
+  );
+  assert.equal(await readFile(crashed.candidateOwnership.markerPath, "utf8"), "");
+  await installPreparedImagegenOutput(replayed, { platform: "win32" });
+  assert.deepEqual(await readFile(outputPath), PNG);
+});
+
+test("formal publication never retires a same-name owner-container replacement", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "imagegen-output-container-replacement-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const stagedPath = path.join(root, "staged.png");
+  const outputRoot = path.join(root, "formal");
+  const outputPath = path.join(outputRoot, "result.png");
+  await mkdir(outputRoot, { recursive: true });
+  await writeFile(stagedPath, PNG);
+  const prepared = await prepareStagedImagegenOutputInstall({
+    outputRoot,
+    outputPath,
+    stagedPath,
+    expected: {
+      sha256: sha256(PNG),
+      size: PNG.length,
+      width: 1,
+      height: 1,
+    },
+    publicationId: "52525252-5252-4252-8252-525252525252",
+  });
+  const external = path.join(prepared.candidateOwnership.containerPath, "external.txt");
+
+  await installPreparedImagegenOutput(prepared, {
+    platform: "win32",
+    maybeFault: async (stage) => {
+      if (stage !== "before_owned_candidate_container_retire") return;
+      await rm(prepared.candidateOwnership.containerPath, { recursive: true });
+      await mkdir(prepared.candidateOwnership.containerPath);
+      await writeFile(external, "external container");
+    },
+  });
+
+  assert.deepEqual(await readFile(outputPath), PNG);
+  assert.equal(await readFile(external, "utf8"), "external container");
+  const replayed = await prepareStagedImagegenOutputInstall({
+    outputRoot,
+    outputPath,
+    stagedPath,
+    expected: {
+      sha256: sha256(PNG),
+      size: PNG.length,
+      width: 1,
+      height: 1,
+    },
+    publicationId: "52525252-5252-4252-8252-525252525252",
+  });
+  assert.notEqual(replayed.existing, null);
+  assert.equal(await readFile(external, "utf8"), "external container");
+});
+
+test("formal publication replays a crash after owner-marker retirement", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "imagegen-output-marker-retire-crash-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const stagedPath = path.join(root, "staged.png");
+  const outputRoot = path.join(root, "formal");
+  const outputPath = path.join(outputRoot, "result.png");
+  const publicationId = "42424242-4242-4242-8242-424242424242";
+  const expected = {
+    sha256: sha256(PNG),
+    size: PNG.length,
+    width: 1,
+    height: 1,
+  };
+  await mkdir(outputRoot, { recursive: true });
+  await writeFile(stagedPath, PNG);
+  const prepared = await prepareStagedImagegenOutputInstall({
+    outputRoot,
+    outputPath,
+    stagedPath,
+    expected,
+    publicationId,
+  });
+
+  await assert.rejects(installPreparedImagegenOutput(prepared, {
+    platform: "win32",
+    maybeFault: async (stage) => {
+      if (stage !== "before_owned_candidate_container_retire") return;
+      throw Object.assign(new Error("simulated owner-scaffold retirement crash"), {
+        simulateProcessCrash: true,
+      });
+    },
+  }), (error) => error?.simulateProcessCrash === true);
+  assert.deepEqual(await readFile(outputPath), PNG);
+
+  const replayed = await prepareStagedImagegenOutputInstall({
+    outputRoot,
+    outputPath,
+    stagedPath,
+    expected,
+    publicationId,
+  });
+  assert.notEqual(replayed.existing, null);
+  await assert.rejects(stat(prepared.candidateOwnership.containerPath), /ENOENT/u);
+});
+
+test("formal candidate preparation preserves unowned crash objects and reuses durable ownership", async (t) => {
+  const stages = [
+    ["after_owned_candidate_container_create", "43434343-4343-4343-8343-434343434343", false],
+    ["after_owned_candidate_copy_before_identity_marker", "44444444-4444-4444-8444-444444444444", false],
+    ["after_owned_candidate_marker_anchor_create", "55555555-5555-4555-8555-555555555555", false],
+    ["after_owned_candidate_identity_marker", "45454545-4545-4545-8545-454545454545", true],
+  ];
+  for (const [crashStage, publicationId, ownedBeforeCrash] of stages) {
+    await t.test(crashStage, async (child) => {
+      const root = await mkdtemp(path.join(os.tmpdir(), "imagegen-output-create-phase-"));
+      child.after(() => rm(root, { recursive: true, force: true }));
+      const stagedPath = path.join(root, "staged.png");
+      const outputRoot = path.join(root, "formal");
+      const outputPath = path.join(outputRoot, "result.png");
+      const expected = {
+        sha256: sha256(PNG),
+        size: PNG.length,
+        width: 1,
+        height: 1,
+      };
+      await mkdir(outputRoot, { recursive: true });
+      await writeFile(stagedPath, PNG);
+      let crashPayload = null;
+      await assert.rejects(prepareStagedImagegenOutputInstall({
+        outputRoot,
+        outputPath,
+        stagedPath,
+        expected,
+        publicationId,
+        maybeFault: async (stage, payload) => {
+          if (stage !== crashStage) return;
+          crashPayload = payload;
+          throw Object.assign(new Error(`simulated crash at ${crashStage}`), {
+            simulateProcessCrash: true,
+          });
+        },
+      }), (error) => error?.simulateProcessCrash === true);
+      assert.ok(crashPayload);
+      const crashedContainer = crashPayload.containerPath
+        ?? path.dirname(crashPayload.temporaryPath ?? crashPayload.anchorPath);
+
+      const replayed = await prepareStagedImagegenOutputInstall({
+        outputRoot,
+        outputPath,
+        stagedPath,
+        expected,
+        publicationId,
+      });
+      assert.equal(
+        replayed.candidateOwnership.containerPath === crashedContainer,
+        ownedBeforeCrash,
+      );
+      await installPreparedImagegenOutput(replayed, { platform: "win32" });
+      assert.deepEqual(await readFile(outputPath), PNG);
+      if (!ownedBeforeCrash) {
+        const preserved = await stat(crashedContainer);
+        assert.equal(preserved.isDirectory(), true);
+      }
+    });
+  }
+});
+
+test("formal publication replays every durable owner-scaffold retirement phase", async (t) => {
+  const stages = [
+    ["before_owned_candidate_marker_retire", "46464646-4646-4646-8646-464646464646"],
+    ["after_owned_candidate_marker_retire", "47474747-4747-4747-8747-474747474747"],
+    ["before_owned_candidate_container_retire", "48484848-4848-4848-8848-484848484848"],
+    ["after_owned_candidate_container_retire", "49494949-4949-4949-8949-494949494949"],
+    ["before_owned_candidate_retirement_marker_retire", "50505050-5050-4050-8050-505050505050"],
+    ["after_owned_candidate_retirement_marker_retire", "51515151-5151-4151-8151-515151515151"],
+  ];
+  for (const [crashStage, publicationId] of stages) {
+    await t.test(crashStage, async (child) => {
+      const root = await mkdtemp(path.join(os.tmpdir(), "imagegen-output-retire-phase-"));
+      child.after(() => rm(root, { recursive: true, force: true }));
+      const stagedPath = path.join(root, "staged.png");
+      const outputRoot = path.join(root, "formal");
+      const outputPath = path.join(outputRoot, "result.png");
+      const expected = {
+        sha256: sha256(PNG),
+        size: PNG.length,
+        width: 1,
+        height: 1,
+      };
+      await mkdir(outputRoot, { recursive: true });
+      await writeFile(stagedPath, PNG);
+      const prepared = await prepareStagedImagegenOutputInstall({
+        outputRoot,
+        outputPath,
+        stagedPath,
+        expected,
+        publicationId,
+      });
+      await assert.rejects(installPreparedImagegenOutput(prepared, {
+        platform: "win32",
+        maybeFault: async (stage) => {
+          if (stage !== crashStage) return;
+          throw Object.assign(new Error(`simulated crash at ${crashStage}`), {
+            simulateProcessCrash: true,
+          });
+        },
+      }), (error) => error?.simulateProcessCrash === true);
+      assert.deepEqual(await readFile(outputPath), PNG);
+
+      const replayed = await prepareStagedImagegenOutputInstall({
+        outputRoot,
+        outputPath,
+        stagedPath,
+        expected,
+        publicationId,
+      });
+      assert.notEqual(replayed.existing, null);
+      const scaffolds = (await readdir(outputRoot))
+        .filter((name) => name.includes(".publish-candidate-"));
+      assert.deepEqual(scaffolds, []);
+    });
+  }
 });
 
 test("prepared formal output preserves a changed partial candidate and creates a fresh owned one", async (t) => {
@@ -2547,7 +3059,7 @@ test("prepared formal output preserves a POSIX link when exact retraction is una
   assert.deepEqual(await readFile(outputPath), PNG);
 });
 
-test("prepared formal output never deletes a candidate path replaced after link identity capture", async (t) => {
+test("prepared formal output preserves a changed candidate before exact namespace install", async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), "imagegen-output-candidate-replaced-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const stagedPath = path.join(root, "staged.png");
@@ -2574,7 +3086,7 @@ test("prepared formal output never deletes a candidate path replaced after link 
   await assert.rejects(
     installPreparedImagegenOutput(prepared, {
       maybeFault: async (phase) => {
-        if (phase !== "before_candidate_unlink") return;
+        if (phase !== "after_source_identity_capture_before_namespace_install") return;
         await rm(prepared.temporaryPath);
         await rename(replacementPath, prepared.temporaryPath);
       },
@@ -2585,7 +3097,7 @@ test("prepared formal output never deletes a candidate path replaced after link 
   await assert.rejects(stat(outputPath), /ENOENT/u);
 });
 
-test("prepared formal output never deletes a same-bytes replacement after final candidate identity capture", async (t) => {
+test("prepared formal output preserves a same-bytes candidate replacement before exact install", async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), "imagegen-output-final-candidate-race-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const stagedPath = path.join(root, "staged.png");
@@ -2612,7 +3124,7 @@ test("prepared formal output never deletes a same-bytes replacement after final 
     installPreparedImagegenOutput(prepared, {
       platform: "win32",
       maybeFault: async (phase) => {
-        if (phase !== "after_candidate_identity_before_exact_unlink") return;
+        if (phase !== "after_source_identity_capture_before_namespace_install") return;
         await rm(prepared.temporaryPath);
         await rename(replacementPath, prepared.temporaryPath);
       },
@@ -2620,6 +3132,7 @@ test("prepared formal output never deletes a same-bytes replacement after final 
     (error) => error?.reasonCode === "FORMAL_OUTPUT_HASH_CONFLICT",
   );
   assert.deepEqual(await readFile(prepared.temporaryPath), PNG);
+  await assert.rejects(stat(outputPath), /ENOENT/u);
 });
 
 test("discarding a prepared formal output never deletes a replaced candidate path", async (t) => {
@@ -2769,17 +3282,17 @@ test("prepared Gallery blob reuses only the exact operation-scoped crash candida
   assert.deepEqual(await readFile(afterRestart.temporaryPath), PNG);
   assert.deepEqual(reusedCandidateDirectorySyncs, [candidateParent]);
 
-  let copiedExclusively = 0;
+  let publicCopyAttempts = 0;
   const installed = await installPreparedGalleryBlob(afterRestart, {
     platform: "win32",
     linkFile: async () => { throw new Error("Windows publication must not use hard links"); },
-    copyFile: async (source, target, flags) => {
-      copiedExclusively += 1;
-      return copyFile(source, target, flags);
+    copyFile: async () => {
+      publicCopyAttempts += 1;
+      throw new Error("Windows blob publication must atomically install its private candidate");
     },
   });
   assert.equal(installed.snapshot.sha256, expected.sha256);
-  assert.equal(copiedExclusively, 1);
+  assert.equal(publicCopyAttempts, 0);
   assert.deepEqual(await readFile(installed.absolute), PNG);
   await assert.rejects(stat(afterRestart.temporaryPath), /ENOENT/u);
   assert.equal(await readFile(unrelated, "utf8"), "other operation must remain");
@@ -2976,7 +3489,7 @@ test("prepared Gallery blob preserves a POSIX link when exact retraction is unav
   assert.deepEqual(await readFile(prepared.target.absolute), PNG);
 });
 
-test("prepared Gallery blob never deletes a candidate path replaced after link identity capture", async (t) => {
+test("prepared Gallery blob preserves a changed candidate before exact namespace install", async (t) => {
   const project = await makeProject();
   t.after(() => rm(project.root, { recursive: true, force: true }));
   await writeFile(project.outputAbsolute, PNG);
@@ -2999,7 +3512,7 @@ test("prepared Gallery blob never deletes a candidate path replaced after link i
   await assert.rejects(
     installPreparedGalleryBlob(prepared, {
       maybeFault: async (phase) => {
-        if (phase !== "before_candidate_unlink") return;
+        if (phase !== "after_source_identity_capture_before_namespace_install") return;
         await rm(prepared.temporaryPath);
         await rename(replacementPath, prepared.temporaryPath);
       },
@@ -3010,7 +3523,7 @@ test("prepared Gallery blob never deletes a candidate path replaced after link i
   await assert.rejects(stat(prepared.target.absolute), /ENOENT/u);
 });
 
-test("prepared Gallery blob never deletes a same-bytes replacement after final candidate identity capture", async (t) => {
+test("prepared Gallery blob preserves a same-bytes candidate replacement before exact install", async (t) => {
   const project = await makeProject();
   t.after(() => rm(project.root, { recursive: true, force: true }));
   await writeFile(project.outputAbsolute, PNG);
@@ -3033,7 +3546,7 @@ test("prepared Gallery blob never deletes a same-bytes replacement after final c
     installPreparedGalleryBlob(prepared, {
       platform: "win32",
       maybeFault: async (phase) => {
-        if (phase !== "after_candidate_identity_before_exact_unlink") return;
+        if (phase !== "after_source_identity_capture_before_namespace_install") return;
         await rm(prepared.temporaryPath);
         await rename(replacementPath, prepared.temporaryPath);
       },
@@ -3041,6 +3554,7 @@ test("prepared Gallery blob never deletes a same-bytes replacement after final c
     (error) => error?.reasonCode === "GALLERY_RECEIPT_CONFLICT",
   );
   assert.deepEqual(await readFile(prepared.temporaryPath), PNG);
+  await assert.rejects(stat(prepared.target.absolute), /ENOENT/u);
 });
 
 test("discarding a prepared Gallery blob never deletes a replaced candidate path", async (t) => {

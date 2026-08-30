@@ -216,6 +216,7 @@ export const prepareGalleryBlob = async ({
     parentPath: targetDirectory,
     containerPrefix,
     assertSafePath: assertSafeOutputPath,
+    fileIdentity,
     readCandidate: (temporaryPath) => readStableBlobCandidate({ paths, temporaryPath }),
     snapshotsMatch,
     expected,
@@ -228,6 +229,7 @@ export const prepareGalleryBlob = async ({
       syncDirectory: syncCandidateDirectory,
       conflict: blobConflict,
       missingAllowed: true,
+      maybeFault,
     });
   }
   const existing = await readExistingBlob(paths, target, expected, { maybeFault });
@@ -239,6 +241,7 @@ export const prepareGalleryBlob = async ({
         expectedIdentity: candidate.temporaryIdentity,
         conflict: blobConflict,
         syncDirectory: syncCandidateDirectory,
+        maybeFault,
         missingAllowed: true,
       });
       await retireOwnedPublicationCandidate({
@@ -248,6 +251,7 @@ export const prepareGalleryBlob = async ({
         syncDirectory: syncCandidateDirectory,
         conflict: blobConflict,
         missingAllowed: true,
+        maybeFault,
       });
     }
     const refreshedExisting = await readExistingBlob(paths, target, expected);
@@ -278,6 +282,7 @@ export const prepareGalleryBlob = async ({
     sourcePath,
     expected,
     assertSafePath: assertSafeOutputPath,
+    fileIdentity,
     readCandidate: (temporaryPath) => readStableBlobCandidate({ paths, temporaryPath }),
     snapshotsMatch,
     syncDirectory: syncCandidateDirectory,
@@ -392,17 +397,19 @@ export const installPreparedGalleryBlob = async (prepared, {
         exactFaultStage: "after_candidate_identity_before_exact_unlink",
         platform,
       })),
-    retractPublishedTarget: ({ targetPath, targetIdentity }) => unlinkBlobCandidateAnchored({
-      paths,
-      temporaryPath: targetPath,
-      expectedIdentity: targetIdentity,
-      conflict: blobConflict,
-      syncDirectory,
-      maybeFault,
-      faultStage: "before_target_retract_unlink",
-      exactFaultStage: "after_target_retract_identity_before_exact_unlink",
-      platform,
-    }),
+    retractPublishedTarget: ({ targetPath, targetIdentity, sourceMismatch }) => (
+      sourceMismatch ? undefined : unlinkBlobCandidateAnchored({
+        paths,
+        temporaryPath: targetPath,
+        expectedIdentity: targetIdentity,
+        conflict: blobConflict,
+        syncDirectory,
+        maybeFault,
+        faultStage: "before_target_retract_unlink",
+        exactFaultStage: "after_target_retract_identity_before_exact_unlink",
+        platform,
+      })
+    ),
     syncDirectory,
     conflict: blobConflict,
     maybeFault,
@@ -426,6 +433,7 @@ export const installPreparedGalleryBlob = async (prepared, {
     syncDirectory,
     conflict: blobConflict,
     missingAllowed: true,
+    maybeFault,
   });
   return Object.freeze({ ...target, snapshot: installed, reused: false });
 };
@@ -452,6 +460,7 @@ export const discardPreparedGalleryBlob = async (prepared, {
       syncDirectory,
       conflict: blobConflict,
       missingAllowed: true,
+      maybeFault,
     });
   }
 };
