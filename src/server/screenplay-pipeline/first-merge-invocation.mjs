@@ -11,6 +11,8 @@ import {
 const GROUP_KEYS = Object.freeze([
   'candidateIds', 'category', 'groupId', 'referenceCandidateId'
 ]);
+const RECEIPT_BINDING_KEYS = Object.freeze(['episodeIndex', 'receiptHash']);
+const SHA256 = /^[a-f0-9]{64}$/u;
 
 const predecessorReference = (partition) => partition === null ? null : ({
   revisionId: partition.revisionId,
@@ -22,7 +24,7 @@ export const prepareMergeInvocation = ({
   document,
   episodeStates,
   candidateResults,
-  predecessorPartition = null,
+  predecessorChain = [],
   operationId,
   expectedPredecessor,
   expectedRunFence
@@ -36,11 +38,32 @@ export const prepareMergeInvocation = ({
   if (!sameJson(expectedRunFence, block.runFence)) {
     fail('MERGE_RUN_FENCE_CONFLICT', '归并块 run fence 与调用前提不一致');
   }
+  if (!Array.isArray(predecessorChain)) {
+    fail('MERGE_PARTITION_STATE_INVALID', 'predecessor partition 链无效');
+  }
+  const predecessorPartition = predecessorChain.at(-1) ?? null;
   if (!sameJson(predecessorReference(predecessorPartition), block.predecessor)) {
     fail('MERGE_PREDECESSOR_CONFLICT', '归并块 predecessor 内容与已持久 revision 不一致');
   }
   const stateByEpisode = new Map(episodeStates.map((state) => [state.episodeIndex, state]));
   const resultByEpisode = new Map(candidateResults.map((result) => [result.episodeIndex, result]));
+  const predecessorReceiptHashes = new Map();
+  for (const partition of predecessorChain) {
+    for (const binding of partition.candidateReceiptHashes) {
+      if (!exactKeys(binding, RECEIPT_BINDING_KEYS)
+        || !Number.isSafeInteger(binding.episodeIndex)
+        || binding.episodeIndex < 1
+        || !SHA256.test(binding.receiptHash ?? '')
+        || predecessorReceiptHashes.has(binding.episodeIndex)) {
+        fail('MERGE_PARTITION_STATE_INVALID', 'predecessor candidate receipt 绑定无效');
+      }
+      const result = resultByEpisode.get(binding.episodeIndex);
+      if (!result || jsonSha256(result) !== binding.receiptHash) {
+        fail('MERGE_PREDECESSOR_RECEIPT_CONFLICT', 'predecessor candidate receipt 内容已偏离持久分区');
+      }
+      predecessorReceiptHashes.set(binding.episodeIndex, binding.receiptHash);
+    }
+  }
   const candidateById = new Map();
   for (const result of candidateResults) {
     for (const candidate of result.candidates) {
@@ -65,7 +88,8 @@ export const prepareMergeInvocation = ({
     for (const candidateId of group.candidateIds) {
       const candidate = candidateById.get(candidateId);
       if (!candidate || candidate.category !== group.category
-        || predecessorCandidateIds.has(candidateId)) {
+        || predecessorCandidateIds.has(candidateId)
+        || !predecessorReceiptHashes.has(candidate.episodeIndex)) {
         fail('MERGE_PARTITION_STATE_INVALID', 'predecessor partition group 无法绑定已验证候选');
       }
       predecessorCandidateIds.add(candidateId);

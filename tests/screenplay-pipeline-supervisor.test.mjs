@@ -403,8 +403,8 @@ test('successor merge binds the persisted predecessor revision and extends the i
   })).blockId, 'block-002');
 });
 
-test('a successor merge can extend one persisted predecessor identity across block boundaries', async (context) => {
-  const screenplay = Array.from({ length: 7 }, (_, index) => [
+test('successor merges extend a persisted identity through the full predecessor chain', async (context) => {
+  const screenplay = Array.from({ length: 13 }, (_, index) => [
     `第${index + 1}集 跨块身份`,
     `第${index + 1}场 场景${index + 1}`,
     `林舟在第${index + 1}集穿着同一件工作服。`
@@ -427,7 +427,7 @@ test('a successor merge can extend one persisted predecessor identity across blo
         category: invocation.category,
         sourceFingerprint: invocation.sourceFingerprint,
         candidates: invocation.category === 'characters'
-          && [1, 7].includes(invocation.episodeIndex)
+          && [1, 7, 13].includes(invocation.episodeIndex)
           ? [{
               proposedName: '林舟',
               visualForm: '工作服',
@@ -439,9 +439,14 @@ test('a successor merge can extend one persisted predecessor identity across blo
     }),
     runMergeTurn: async (invocation) => {
       mergeInvocations.push(structuredClone(invocation));
-      const candidateIds = invocation.blockId === 'block-001'
-        ? ['CAND-EP0001-CHAR-0001']
-        : ['CAND-EP0001-CHAR-0001', 'CAND-EP0007-CHAR-0001'];
+      const candidateIds = {
+        'block-001': ['CAND-EP0001-CHAR-0001'],
+        'block-002': ['CAND-EP0001-CHAR-0001', 'CAND-EP0007-CHAR-0001'],
+        'block-003': [
+          'CAND-EP0001-CHAR-0001', 'CAND-EP0007-CHAR-0001',
+          'CAND-EP0013-CHAR-0001'
+        ]
+      }[invocation.blockId];
       return { operations: [{
         type: 'group',
         category: 'characters',
@@ -457,7 +462,7 @@ test('a successor merge can extend one persisted predecessor identity across blo
     screenplay: { filename: 'shared-identity.txt', buffer: Buffer.from(screenplay) }
   });
   const frozen = await fixture.supervisor.start({ projectId: created.projectId });
-  for (let episodeIndex = 1; episodeIndex <= 7; episodeIndex += 1) {
+  for (let episodeIndex = 1; episodeIndex <= 13; episodeIndex += 1) {
     await fixture.supervisor.extractEpisode({
       projectId: created.projectId,
       episodeIndex,
@@ -475,6 +480,28 @@ test('a successor merge can extend one persisted predecessor identity across blo
     revisionId: first.partitionRevision,
     partitionHash: first.partitionHash
   };
+  const project = await fixture.workspace.getProject(created.projectId);
+  const storage = currentScreenplayStoragePaths(projectOwnerPath(project.projectRoot, 'screenplay'));
+  const predecessorReceiptPath = join(storage.coreferenceCandidates, '第0001集.json');
+  const originalReceipt = await readFile(predecessorReceiptPath, 'utf8');
+  const tamperedReceipt = JSON.parse(originalReceipt);
+  tamperedReceipt.candidates[0].proposedName = '林舟被替换';
+  await writeFile(predecessorReceiptPath, `${JSON.stringify(tamperedReceipt, null, 2)}\n`, 'utf8');
+  const contentTamperingPeer = createScreenplayPipelineSupervisor({
+    workspace: fixture.workspace,
+    runMergeTurn: async (invocation) => {
+      invocation.candidates[0].proposedName = '触发调用后完整性拒绝';
+      return { operations: [] };
+    }
+  });
+  await assert.rejects(contentTamperingPeer.merge({
+    projectId: created.projectId,
+    blockId: 'block-002',
+    operationId: 'merge-shared-content-tampered',
+    expectedPredecessor: predecessor,
+    expectedRunFence: frozen.mergeBlocks[1].runFence
+  }), { code: 'MERGE_PREDECESSOR_RECEIPT_CONFLICT' });
+  await writeFile(predecessorReceiptPath, originalReceipt, 'utf8');
   const tamperingPeer = createScreenplayPipelineSupervisor({
     workspace: fixture.workspace,
     runMergeTurn: async (invocation) => {
@@ -509,6 +536,24 @@ test('a successor merge can extend one persisted predecessor identity across blo
   }]);
   assert.deepEqual(partition.groups[0].candidateIds, [
     'CAND-EP0001-CHAR-0001', 'CAND-EP0007-CHAR-0001'
+  ]);
+  const thirdPredecessor = {
+    revisionId: second.partitionRevision,
+    partitionHash: second.partitionHash
+  };
+  const third = await fixture.supervisor.merge({
+    projectId: created.projectId,
+    blockId: 'block-003',
+    operationId: 'merge-shared-identity-003',
+    expectedPredecessor: thirdPredecessor,
+    expectedRunFence: frozen.mergeBlocks[2].runFence
+  });
+  const thirdPartition = await fixture.supervisor.getPartition({
+    projectId: created.projectId,
+    partitionRevision: third.partitionRevision
+  });
+  assert.deepEqual(thirdPartition.groups[0].candidateIds, [
+    'CAND-EP0001-CHAR-0001', 'CAND-EP0007-CHAR-0001', 'CAND-EP0013-CHAR-0001'
   ]);
 });
 

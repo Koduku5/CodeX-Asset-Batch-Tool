@@ -116,7 +116,7 @@ export const createMergeBlockRunner = ({ runMergeTurn = null, partitionMaybeFaul
         document,
         episodeStates,
         candidateResults,
-        predecessorPartition,
+        predecessorChain: chain.slice(0, blockIndex),
         operationId,
         expectedPredecessor,
         expectedRunFence
