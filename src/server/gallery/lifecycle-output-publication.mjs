@@ -1,7 +1,9 @@
-import { lstat, open, readFile, rename } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { lstat, rename } from 'node:fs/promises';
 import { dirname, join, relative } from 'node:path';
 
 import { fail } from './errors.mjs';
+import { createLifecycleCandidateWriter } from './lifecycle-candidate-writer.mjs';
 import { isGalleryFileMissing } from './file-errors.mjs';
 import { installExclusivePublication } from '../../../engine/scripts/lib/exclusive-publication.mjs';
 import {
@@ -14,10 +16,10 @@ import { assertSafePath, ensureSafeDirectory, projectPath } from './path-safety.
 import {
   fileIdentity,
   pngSnapshotsMatch,
+  preparedIdentitySurvivesExclusiveCopy,
   preparedIdentitySurvivesHardLink,
   sameFileAcrossRename,
-  sameFileIdentity,
-  sameFileObject
+  sameFileIdentity
 } from './publication-identity.mjs';
 
 export const createLifecycleOutputPublication = ({
@@ -67,9 +69,10 @@ export const createLifecycleOutputPublication = ({
         }
       }
       const token = `${deletionId}.${groupId.slice(4, 20)}`;
+      const reservationToken = randomUUID().replaceAll('-', '');
       const candidatePath = relative(
         context.projectRoot,
-        join(dirname(output.absolute), `.${token}.gallery-lifecycle.tmp`)
+        join(dirname(output.absolute), `.${token}.${reservationToken}.gallery-lifecycle.tmp`)
       ).replaceAll('\\', '/');
       const backupPath = relative(
         context.projectRoot,
@@ -142,72 +145,16 @@ export const createLifecycleOutputPublication = ({
         throw error;
       }
     };
-    const reserveCandidate = async (phase) => {
-      let handle;
-      try {
-        try {
-          handle = await open(candidate.absolute, 'wx');
-        } catch (error) {
-          if (error?.code !== 'EEXIST' || state.phase !== 'preparing') throw error;
-          const abandoned = projectPath(
-            context.projectRoot,
-            `${candidate.relative}.unowned-reservation`
-          );
-          try {
-            await lstat(abandoned.absolute);
-            fail('GALLERY_LIFECYCLE_RECOVERY_REQUIRED', '未登记候选保留区已被占用', { status: 409 });
-          } catch (abandonedError) {
-            if (abandonedError?.code !== 'ENOENT') throw abandonedError;
-          }
-          await rename(candidate.absolute, abandoned.absolute);
-          await syncGalleryDirectory(dirname(candidate.absolute));
-          handle = await open(candidate.absolute, 'wx');
-        }
-        const identity = fileIdentity(await handle.stat());
-        await lifecycleFault('after_lifecycle_output_candidate_reserve_unjournaled');
-        await persistState({
-          ...state,
-          phase,
-          candidateIdentity: identity,
-          publishedIdentity: null
-        });
-      } finally {
-        await handle?.close().catch(() => {});
-      }
-    };
-    const finishCandidateWrite = async (nextPhase) => {
-      let handle;
-      try {
-        handle = await open(candidate.absolute, 'r+');
-        const before = fileIdentity(await handle.stat());
-        if (!sameFileObject(before, state.candidateIdentity)) {
-          fail('GALLERY_DELETE_OUTPUT_CONFLICT', '输出候选写入身份不再属于当前 publication', {
-            status: 409
-          });
-        }
-        await handle.truncate(0);
-        await handle.writeFile(await readFile(blob.absolute));
-        await handle.sync();
-        const after = fileIdentity(await handle.stat());
-        if (!sameFileObject(before, after)) {
-          fail('GALLERY_DELETE_OUTPUT_CONFLICT', '输出候选写入期间身份发生变化', { status: 409 });
-        }
-      } finally {
-        await handle?.close().catch(() => {});
-      }
-      await syncGalleryDirectory(dirname(candidate.absolute));
-      const prepared = await captureOwnedPng(context, candidate.relative, state.next.snapshot);
-      if (!sameFileObject(prepared.identity, state.candidateIdentity)) {
-        fail('GALLERY_DELETE_OUTPUT_CONFLICT', '输出候选同步后身份发生变化', { status: 409 });
-      }
-      await lifecycleFault('after_lifecycle_output_candidate_write_unjournaled');
-      await persistState({
-        ...state,
-        phase: nextPhase,
-        candidateIdentity: prepared.identity
-      });
-      await lifecycleFault('after_lifecycle_output_candidate_sync');
-    };
+    const { reserveCandidate, finishCandidateWrite } = createLifecycleCandidateWriter({
+      context,
+      candidate,
+      blobAbsolute: blob.absolute,
+      getState: () => state,
+      persistState,
+      assertSafePath,
+      captureOwnedPng,
+      lifecycleFault
+    });
     const resetDetachedCandidate = async () => {
       await reserveCandidate('rewriting');
       await finishCandidateWrite('detached');
@@ -272,6 +219,15 @@ export const createLifecycleOutputPublication = ({
           if (state.publicationMode === 'link'
             && !preparedIdentitySurvivesHardLink(prepared.identity, unjournaledTarget.identity)) {
             fail('GALLERY_DELETE_OUTPUT_CONFLICT', '未登记输出不属于当前 lifecycle 候选', {
+              status: 409
+            });
+          }
+          if (state.publicationMode === 'copy'
+            && !preparedIdentitySurvivesExclusiveCopy(
+              prepared.identity,
+              unjournaledTarget.identity
+            )) {
+            fail('GALLERY_DELETE_OUTPUT_CONFLICT', '未登记 copy 输出不属于当前 lifecycle 候选', {
               status: 409
             });
           }

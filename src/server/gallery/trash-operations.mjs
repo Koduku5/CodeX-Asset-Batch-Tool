@@ -12,6 +12,7 @@ import {
 } from './lifecycle-publication.mjs';
 import { cleanupDeletedSources } from './lifecycle-recovery.mjs';
 import { assertSafePath, projectPath } from './path-safety.mjs';
+import { trashEntryDto } from './trash-dto.mjs';
 import {
   assertImageId,
   assertProjectId,
@@ -47,48 +48,6 @@ const deletionClosure = (index, rootImageId, scope) => {
     }
   }
   return Object.freeze([...selected]);
-};
-
-const trashEntryDto = (entry, receipts) => {
-  const versions = entry.imageIds.map((imageId) => receipts.get(imageId)).filter(Boolean);
-  const identityVersions = entry.versions.length ? entry.versions : versions.map((receipt) => {
-    const groupId = imageGroupIdForReceipt(receipt);
-    return Object.freeze({
-      imageId: receipt.imageId,
-      versionId: receipt.imageId,
-      assetKey: receipt.assetKey,
-      groupId,
-      purpose: receipt.outputPurpose ?? 'primary',
-      parentImageId: receipt.parentImageId,
-      sourceImageId: receipt.parentImageId,
-      wasCurrent: entry.previousCurrentByGroup[groupId] === receipt.imageId
-    });
-  });
-  return Object.freeze({
-    deletionId: entry.deletionId,
-    scope: entry.scope,
-    imageIds: entry.imageIds,
-    previewImageId: versions[0]?.imageId ?? null,
-    assetId: entry.assetId,
-    assetName: entry.assetName,
-    assetType: entry.assetType,
-    originKinds: Object.freeze([...new Set(versions.map((receipt) => receipt.originKind))]),
-    versionCount: versions.length,
-    descendantCount: Math.max(0, entry.imageIds.length - 1),
-    deletedAt: entry.deletedAt,
-    purgeAt: entry.purgeAt,
-    canRestore: versions.length === entry.imageIds.length,
-    versions: Object.freeze(identityVersions.map((version) => Object.freeze({
-      imageId: version.imageId,
-      versionId: version.versionId,
-      assetKey: version.assetKey,
-      groupId: version.groupId,
-      purpose: version.purpose,
-      parentImageId: version.parentImageId,
-      sourceImageId: version.sourceImageId,
-      wasCurrent: version.wasCurrent
-    })))
-  });
 };
 
 export const createGalleryTrashOperations = ({

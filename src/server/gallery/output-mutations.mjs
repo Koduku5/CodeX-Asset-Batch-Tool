@@ -122,6 +122,7 @@ export const createGalleryOutputMutations = ({
       }
     }
     await syncGalleryDirectory(dirname(target.absolute));
+    await lifecycleFault('after_owned_remove_quarantine');
     return removeQuarantineIfOwned();
   };
 
@@ -171,7 +172,17 @@ export const createGalleryOutputMutations = ({
     try {
       existing = await captureOwnedPng(context, targetRelativePath);
     } catch (error) {
-      if (['GALLERY_IMAGE_NOT_FOUND', 'GALLERY_PATH_MISSING'].includes(error?.code)) return false;
+      if (['GALLERY_IMAGE_NOT_FOUND', 'GALLERY_PATH_MISSING'].includes(error?.code)) {
+        for (const owner of ownedSnapshots) {
+          if (owner?.snapshot && owner?.identity && await removeOwnedPng(
+            context,
+            targetRelativePath,
+            owner.snapshot,
+            owner.identity
+          )) return true;
+        }
+        return false;
+      }
       throw error;
     }
     const owner = [...ownedSnapshots].find((candidate) => (
