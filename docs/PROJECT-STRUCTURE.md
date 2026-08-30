@@ -104,7 +104,7 @@
 ## 图库数据与网页边界
 
 - 每个项目在 `.ka/state/gallery/` 保存不可变图片回执、可重建索引和逻辑 current；返修队列与进度位于 `.ka/state/image-revisions/`，返修图片位于 `输出/资产图/返修/`。
-- `输出/资产图/<类别>/<资产ID>_<名称>.png` 仍是既有 canonical 输出。“设为当前版本”只更新图库指针，不覆盖该文件。
+- `输出/资产图/<类别>/<资产ID>_<名称>.png` 是主图组稳定的输出主图路径。“设为当前版本”在同一可恢复 exclusive publication 中切换逻辑 current 并同步这份输出副本；图片版本事实仍只来自不可变 receipt/blob。
 - 图库列表只返回当前项目的资产/版本摘要、Prompt 可用状态和有界预览。完整队列以及整批 Prompt 永远不返回网页。
 - 完整 Prompt 仅允许由当前项目作用域内的 `GET /api/projects/<id>/gallery/<imageId>` 返回单张图片详情；服务端必须同时验证项目 ID、固定格式的 `imageId` 和回执归属。图片内容同样只通过按 `imageId` 的受控端点读取，网页不接触磁盘路径。
 - 返修交接的绝对项目根、Skill 路径和完整 worker payload 只可进入 native sidecar → WPF 边界；普通 WebView DTO 只携带 `projectId`、`batchId` 和脱敏派发结果。

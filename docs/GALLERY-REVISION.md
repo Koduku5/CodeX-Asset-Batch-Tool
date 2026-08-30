@@ -10,7 +10,7 @@
 - 资产列表和可重建索引只携带展示所需元数据。完整 Prompt 与返修意见在打开具体图片版本时才按 `imageId` 从不可变 receipt 加载，并可一键复制；历史图片无法可靠恢复 Prompt 时会明确标记为“重建”或“不可用”。
 - 可单选或多选当前卡片提交返修。首版对整批图片使用同一条返修意见，每张图片分别作为自己任务的唯一参考图；不会把多张选中图片互相混作参考。
 
-“设为当前版本”只更新图库的逻辑指针，不复制、覆盖或重命名正式资产文件。原有 canonical 文件继续位于 `输出/资产图/<角色|生物|群演|场景|道具>/<资产ID>_<名称>.png`，依赖该路径的现有流程不受图库选择影响。
+“设为当前版本”只选择主图组内一个既有、可用的历史版本，不创建额外图片版本。服务端在同一可恢复事务中切换逻辑 current，并把该版本的不可变 blob 同步到主图组稳定输出路径 `输出/资产图/<角色|生物|群演|场景|道具>/<资产ID>_<名称>.png`；receipt/blob 仍是版本事实来源，输出主图只是 current 的副本。
 
 ## 来源与版本语义
 
@@ -40,7 +40,9 @@
 │     │  ├─ thumbnails/v1/<sha前两位>/<sha>-w384.png      # 可丢弃缩略图缓存
 │     │  ├─ thumbnails/v1/<sha前两位>/<sha>-w384.png.json # 绑定源图与缩略图 SHA 的缓存凭证
 │     │  ├─ index.json                # metadata-only 可重建索引
-│     │  └─ current.json              # 主图组注册、每组 current、兼容资产 current 与已审核图片
+│     │  ├─ current.json              # 主图组注册、每组 current、稳定输出路径与已审核图片
+│     │  ├─ current-operations/       # 设为 current 的不可变幂等操作回执
+│     │  └─ current-publication.json  # 仅在切换中的输出/current 恢复日志
 │     └─ image-revisions/
 │        ├─ 队列.json                 # 追加式返修队列
 │        ├─ 进度.json                 # 返修状态、重试与完成回执
@@ -49,7 +51,7 @@
 │        ├─ .queue.lock               # 队列写锁
 │        └─ .supervisor.lock          # supervisor 短事务锁
 └─ 输出/资产图/
-   ├─ <资产类别>/<资产ID>_<名称>.png      # canonical 文件，图库不替换
+   ├─ <资产类别>/<资产ID>_<名称>.png      # 主图组稳定输出路径，随显式 current 同步
    └─ 返修/<资产类别>/<资产ID>/<imageId>.png
 ```
 
@@ -69,7 +71,7 @@
 | `/api/projects/<id>/gallery/<imageId>` | `GET` | 仅返回该项目内这一张图片的完整 Prompt、来源和可用状态。 |
 | `/api/projects/<id>/gallery/<imageId>/content` | `GET` | 返回经回执与指纹验证的 PNG；支持 ETag。 |
 | `/api/projects/<id>/gallery/<imageId>/thumbnail` | `GET` | 返回最长边 384px 的 SHA 绑定缩略图；支持 ETag 和 immutable 缓存。 |
-| `/api/projects/<id>/gallery/<imageId>/current` | `POST` | 将该版本设为图库逻辑 current；请求体为空。 |
+| `/api/projects/<id>/gallery/<imageId>/current` | `POST` | 用 `{ requestId }` 将同一主图组内可用的历史版本设为 current，并原子同步稳定输出；同一请求可安全重放。 |
 | `/api/projects/<id>/gallery/revisions` | `POST` | 用 `{ imageIds, instruction }` 建立 1–50 张图片的持久返修批次。 |
 | `/api/projects/<id>/gallery/revisions` | `GET` | 从新到旧列出持久返修批次及等待、派发、运行、审核或失败状态。 |
 | `/api/projects/<id>/gallery/revisions/<batchId>` | `GET` | 查询单个返修批次状态与项目计数。 |

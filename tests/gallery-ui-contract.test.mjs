@@ -47,7 +47,9 @@ test('gallery UI uses server pages, explicit primary image groups, thumbnails, a
     /detailRequests\.current\.get\(imageId\) === request[\s\S]*detailRequests\.current\.delete\(imageId\)/u
   );
   assert.match(hook, /loaded\.generation !== base\.versionGeneration/u);
-  assert.match(hook, /await adapter\.setCurrent/u);
+  assert.match(hook, /crypto\.getRandomValues\(new Uint8Array\(16\)\)/u);
+  assert.match(hook, /await adapter\.setCurrent\(\{ projectId, imageId, requestId \}\)/u);
+  assert.match(hook, /receipt\.currentImageId/u);
   assert.match(hook, /requestContext !== contextVersion\.current/u);
   assert.match(hook, /activeProjectId\.current !== requestProjectId/u);
   assert.match(dialog, /adapter\.thumbnailUrl/u);

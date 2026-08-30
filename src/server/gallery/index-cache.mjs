@@ -24,7 +24,7 @@ import {
   makePrimaryImageGroupId
 } from './service-contracts.mjs';
 
-const INDEX_VERSION = 4;
+const INDEX_VERSION = 5;
 const INTEGRITY_STATUSES = new Set(['available', 'missing', 'corrupt']);
 const LINEAGE_STATUSES = new Set([
   'root', 'ok', 'missing_parent', 'parent_asset_mismatch', 'cycle', 'ancestor_invalid'
@@ -249,6 +249,7 @@ const normalizeStoredIndex = (raw) => {
     || !isObject(raw.currentByAsset)
     || !isObject(raw.primaryGroupByAsset)
     || !isObject(raw.currentByGroup)
+    || !isObject(raw.outputByGroup)
     || !validSnapshotShape(raw.fileSnapshot)) return null;
   const receipts = raw.receipts.map(normalizeIndexReceipt);
   if (new Set(receipts.map((receipt) => receipt.imageId)).size !== receipts.length) return null;
@@ -261,6 +262,7 @@ const normalizeStoredIndex = (raw) => {
   }
   const primaryGroupByAsset = {};
   const currentByGroup = {};
+  const outputByGroup = {};
   for (const [assetKey, groupId] of Object.entries(raw.primaryGroupByAsset)) {
     if (!IMAGE_GROUP_ID_PATTERN.test(groupId)
       || groupId !== makePrimaryImageGroupId(assetKey)
@@ -271,9 +273,16 @@ const normalizeStoredIndex = (raw) => {
       || receipt.outputPurpose !== 'primary' || currentByAsset[assetKey] !== imageId) return null;
     primaryGroupByAsset[assetKey] = groupId;
     currentByGroup[groupId] = imageId;
+    const outputPath = raw.outputByGroup[groupId];
+    if (typeof outputPath !== 'string'
+      || !receipts.some((item) => item.groupId === groupId && item.source.path === outputPath)) {
+      return null;
+    }
+    outputByGroup[groupId] = outputPath;
   }
   if (Object.keys(primaryGroupByAsset).length !== Object.keys(currentByAsset).length
-    || Object.keys(currentByGroup).length !== Object.keys(raw.currentByGroup).length) return null;
+    || Object.keys(currentByGroup).length !== Object.keys(raw.currentByGroup).length
+    || Object.keys(outputByGroup).length !== Object.keys(raw.outputByGroup).length) return null;
   const approvedImageIds = raw.approvedImageIds.filter((id) => (
     typeof id === 'string' && IMAGE_ID_PATTERN.test(id) && byId.has(id)
   ));
@@ -284,6 +293,7 @@ const normalizeStoredIndex = (raw) => {
     currentByAsset,
     primaryGroupByAsset,
     currentByGroup,
+    outputByGroup,
     approvedImageIds,
     receipts: Object.freeze(receipts),
     diagnostics: Object.freeze(receipts

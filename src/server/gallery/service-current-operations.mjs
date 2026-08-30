@@ -1,0 +1,136 @@
+import { fail } from './errors.mjs';
+import { galleryPaths, makeCurrentState } from './gallery-index.mjs';
+import { restoreStorageIdentity } from './lifecycle-state.mjs';
+import {
+  assertImageId,
+  assertProjectId,
+  findReceipt,
+  makePrimaryImageGroupId,
+  normalizeClock
+} from './service-contracts.mjs';
+import {
+  assertCurrentOperationId,
+  readCurrentOperation
+} from './current-version-operations.mjs';
+import { publishCurrentVersion } from './current-version-publication.mjs';
+
+const readMatchingReplay = async (projectRoot, paths, operationId, imageId) => {
+  const replay = await readCurrentOperation(projectRoot, paths, operationId);
+  if (!replay) return null;
+  if (replay.imageId !== imageId) {
+    fail('GALLERY_CURRENT_OPERATION_CONFLICT', '设置当前主图请求编号已绑定其他版本', {
+      status: 409
+    });
+  }
+  return replay.result;
+};
+
+export const createGalleryCurrentOperations = ({
+  serializeWithCacheSafety,
+  prepare,
+  runWithRootCheckpoint,
+  invalidateChangedRoot,
+  reconcileAndCache,
+  assertRootIdentityUnchanged,
+  assertImagesNotReferencedByActiveWork,
+  rebuildAndCache,
+  clock,
+  currentVersionFault
+}) => {
+  const setCurrent = async ({ projectId, imageId, operationId } = {}) => {
+    const imageIdValue = assertImageId(imageId);
+    const operationIdValue = assertCurrentOperationId(operationId);
+    const id = assertProjectId(projectId);
+    return serializeWithCacheSafety(id, async () => {
+      const prepared = await prepare(id);
+      return runWithRootCheckpoint(prepared, async ({ projectRoot }) => {
+        const directReplay = await readMatchingReplay(
+          projectRoot, galleryPaths(projectRoot), operationIdValue, imageIdValue
+        );
+        if (directReplay) return directReplay;
+        invalidateChangedRoot(id, prepared);
+        const context = await reconcileAndCache(prepared, { allowStored: true });
+        // Reconciliation may have completed a pointer-persisted crash and
+        // materialized the idempotency record. Re-read before applying history
+        // eligibility so the very first retry after restart returns its receipt.
+        const recoveredReplay = await readMatchingReplay(
+          projectRoot, context.paths, operationIdValue, imageIdValue
+        );
+        if (recoveredReplay) return recoveredReplay;
+        const checkpoint = () => assertRootIdentityUnchanged(context);
+        await checkpoint();
+        const receipt = findReceipt(context.index, imageIdValue);
+        if ((receipt.outputPurpose ?? 'primary') !== 'primary') {
+          fail('GALLERY_PURPOSE_NOT_CURRENT', '三视图衍生版本不能设为角色主图', { status: 409 });
+        }
+        if (receipt.integrityStatus !== 'available'
+          || !['root', 'ok'].includes(receipt.lineageStatus)) {
+          fail('GALLERY_VERSION_UNAVAILABLE', '图片版本完整性或谱系异常，不能设为当前主图', {
+            status: 409
+          });
+        }
+        const groupId = receipt.groupId ?? makePrimaryImageGroupId(receipt.assetKey);
+        if (context.index.currentByGroup[groupId] === receipt.imageId) {
+          fail('GALLERY_VERSION_NOT_HISTORY', '只有主图组历史版本可以设为当前主图', {
+            status: 409
+          });
+        }
+        // The route-level gallery mutation admission gate prevents an ordinary
+        // claim from opening between this check and publication. This service
+        // serializer keeps current/output mutations ordered within a project.
+        await assertImagesNotReferencedByActiveWork(context, [receipt.imageId]);
+        const nowIso = normalizeClock(clock);
+        const previousCurrent = context.index.receipts.find((item) => (
+          item.imageId === context.index.currentByAsset[receipt.assetKey]
+        ));
+        const outputMainPath = context.index.outputByGroup[groupId];
+        if (!previousCurrent || previousCurrent.outputPurpose !== 'primary'
+          || previousCurrent.assetKey !== receipt.assetKey || !outputMainPath) {
+          fail('GALLERY_GROUP_STATE_INVALID', '主图组输出主图身份无效', { status: 409 });
+        }
+        const currentState = makeCurrentState(context.index, receipt, nowIso);
+        const result = {
+          version: 1,
+          projectId: id,
+          assetId: receipt.assetId,
+          imageId: receipt.imageId,
+          currentImageId: receipt.imageId
+        };
+        await publishCurrentVersion({
+          context,
+          paths: context.paths,
+          groupId,
+          operationId: operationIdValue,
+          previousReceipt: previousCurrent,
+          nextReceipt: receipt,
+          targetRelativePath: outputMainPath,
+          currentState,
+          result,
+          beforeWrite: checkpoint,
+          maybeFault: currentVersionFault
+        });
+        await checkpoint();
+        const receipts = new Map(context.index.receipts.map((item) => [
+          item.imageId, restoreStorageIdentity(item)
+        ]));
+        try {
+          await rebuildAndCache(context, receipts, nowIso, {
+            currentState,
+            persistCurrent: false
+          });
+        } catch (error) {
+          if ([
+            'PROJECT_ROOT_CHANGED',
+            'PROJECT_ROOT_UNAVAILABLE',
+            'PROJECT_ROOT_UNSAFE'
+          ].includes(error?.code)) throw error;
+          // Pointer/output and the idempotency receipt are already durable.
+          // A later read repairs the derived index from those sources of truth.
+        }
+        return result;
+      });
+    }, { invalidateOnError: true });
+  };
+
+  return Object.freeze({ setCurrent });
+};

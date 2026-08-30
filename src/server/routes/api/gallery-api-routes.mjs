@@ -385,13 +385,18 @@ export const createGalleryApiRouteHandler = (context) => {
     const currentMatch = resource.match(new RegExp(`^(${IMAGE_ID})/current$`, 'u'));
     if (currentMatch) {
       requireMethod(request, 'POST');
-      await requireEmptyBody(request);
+      const input = exactRequestKeys(
+        await readJsonBody(request, MAX_BATCH_BODY_BYTES),
+        ['requestId'],
+        '设置当前主图请求'
+      );
       try {
         sendJson(response, 200, {
           ok: true,
           data: await withGalleryMutation(() => services.galleryService.setCurrent({
             projectId,
-            imageId: currentMatch[1]
+            imageId: currentMatch[1],
+            operationId: requireGalleryRequestId(input.requestId, HttpError)
           }))
         });
       } catch (error) {

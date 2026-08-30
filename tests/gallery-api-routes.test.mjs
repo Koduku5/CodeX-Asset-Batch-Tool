@@ -383,7 +383,7 @@ test('gallery API dispatches list, on-demand prompt detail, current selection, a
 
   const current = createResponse();
   await handler(
-    createRequest({ method: 'POST' }),
+    createRequest({ method: 'POST', body: { requestId: REQUEST_ID } }),
     current,
     `/api/projects/${PROJECT_ID}/gallery/${IMAGE_ID}/current`,
     services
@@ -438,7 +438,7 @@ test('gallery API dispatches list, on-demand prompt detail, current selection, a
   assert.deepEqual(calls, [
     ['list', { projectId: PROJECT_ID }],
     ['detail', { projectId: PROJECT_ID, imageId: IMAGE_ID }],
-    ['current', { projectId: PROJECT_ID, imageId: IMAGE_ID }],
+    ['current', { projectId: PROJECT_ID, imageId: IMAGE_ID, operationId: REQUEST_ID }],
     ['revision', {
       projectId: PROJECT_ID,
       imageIds: [IMAGE_ID],

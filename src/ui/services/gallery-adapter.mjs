@@ -222,12 +222,26 @@ export class GalleryAdapter extends GalleryLifecycleAdapterBase {
     return result;
   }
 
-  async setCurrent({ projectId: requestedProjectId, imageId: requestedImageId }) {
+  async setCurrent({
+    projectId: requestedProjectId,
+    imageId: requestedImageId,
+    requestId: requestedRequestId
+  }) {
     const id = projectId(requestedProjectId);
     const imageId = requestedId(requestedImageId, '图片编号', 'INVALID_IMAGE_ID', IMAGE_ID);
+    const requestId = requestedId(
+      requestedRequestId,
+      '设置当前主图请求编号',
+      'INVALID_GALLERY_REQUEST_ID',
+      /^[a-f0-9]{32}$/u
+    );
     const receipt = await this.request(
       `/api/projects/${encodeURIComponent(id)}/gallery/${encodeURIComponent(imageId)}/current`,
-      { method: 'POST' },
+      {
+        method: 'POST',
+        body: JSON.stringify({ requestId }),
+        retryNetwork: true
+      },
       validateCurrentReceipt,
       '设置当前版本'
     );

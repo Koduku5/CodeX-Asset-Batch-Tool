@@ -41,10 +41,14 @@ const PNG_B = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC',
   'base64'
 );
-const PNG_C = PNG_A;
+const PNG_C = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAATdEVYdENvbW1lbnRcMGNvbXBldGl0b3Ie8iHbAAAAAElFTkSuQmCC',
+  'base64'
+);
 
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const imageId = (label) => `img-${createHash('sha256').update(label).digest('hex')}`;
+const operationId = (label) => createHash('sha256').update(label).digest('hex').slice(0, 32);
 
 const writeJson = async (target, value) => {
   await mkdir(join(target, '..'), { recursive: true });
@@ -219,7 +223,7 @@ test('historical PNG files are imported with backend metadata and list DTO never
 
   const storedIndexText = await readFile(join(fixture.root, '.ka', 'state', 'gallery', 'index.json'), 'utf8');
   const storedIndex = JSON.parse(storedIndexText);
-  assert.equal(storedIndex.version, 4);
+  assert.equal(storedIndex.version, 5);
   assert.equal(storedIndex.receipts.length, 3);
   assert.equal(storedIndexText.includes(fixture.longPrompt), false);
   assert.equal(storedIndex.receipts.some((receipt) => Object.hasOwn(receipt, 'prompt')), false);
@@ -750,7 +754,9 @@ test('cached detail and content reads do not repeat full receipt or historical s
     loadCount: 1, scanCount: 1, buildCount: 2
   });
 
-  const selected = await fixture.service.setCurrent({ projectId: 'project-a', imageId: revisedId });
+  const selected = await fixture.service.setCurrent({
+    projectId: 'project-a', imageId: revisedId, operationId: operationId('cache-consistency')
+  });
   assert.equal(selected.currentImageId, revisedId);
   assert.deepEqual({ loadCount, scanCount, buildCount }, {
     loadCount: 1, scanCount: 1, buildCount: 3
@@ -1013,10 +1019,27 @@ test('current selection leaves a replacement root untouched when index refresh c
 
   const listed = await fixture.service.list({ projectId: 'project-a' });
   const selected = listed.assets.find((asset) => asset.assetId === 'CHAR-001-EP1');
+  const revisedId = imageId('replacement-root-current-history');
+  const revisionPath = `输出/资产图/返修/characters/CHAR-001-EP1/${revisedId}.png`;
+  await writePng(fixture.root, revisionPath.split('/'), PNG_B);
+  await fixture.service.registerReceipt({
+    projectId: 'project-a',
+    receipt: {
+      version: 1, imageId: revisedId, assetId: selected.assetId,
+      assetName: selected.assetName, assetType: selected.assetType,
+      parentImageId: selected.currentImageId, backend: 'builtin',
+      status: 'pending_review', outputPath: revisionPath,
+      usedPrompt: '根目录切换期间设置当前主图', promptSource: 'exact',
+      revisionInstruction: '根目录身份变化必须失败关闭',
+      file: { sha256: sha256(PNG_B), size: PNG_B.length, width: 1, height: 1 },
+      createdAt: '2026-08-09T07:30:00.000Z'
+    }
+  });
   armed = true;
   await expectCode(fixture.service.setCurrent({
     projectId: 'project-a',
-    imageId: selected.currentImageId
+    imageId: revisedId,
+    operationId: operationId('replacement-root')
   }), 'PROJECT_ROOT_CHANGED');
   await assert.rejects(
     readFile(join(fixture.root, '.ka', 'state', 'gallery', 'current.json')),
@@ -1041,7 +1064,7 @@ test('asset type and id/name query filters return only matching asset cards', as
   );
 });
 
-test('revision receipts create pending child versions and current selection remains a logical pointer', async (t) => {
+test('revision receipts create pending history and explicit selection syncs group current and output', async (t) => {
   const fixture = await makeProject();
   t.after(() => rm(fixture.root, { recursive: true, force: true }));
   const before = await fixture.service.list({ projectId: 'project-a', types: ['characters'] });
@@ -1081,8 +1104,16 @@ test('revision receipts create pending child versions and current selection rema
   assert.equal(pending.assets[0].pendingReviewCount, 1);
   assert.equal(pending.assets[0].currentImageId, original);
   assert.equal(pending.assets[0].versions.find((item) => item.imageId === revisedId).reviewStatus, 'pending');
+  const pendingGroup = await fixture.service.getImageGroup({
+    projectId: 'project-a', groupId: registration.groupId
+  });
+  assert.equal(pendingGroup.currentVersion.imageId, original);
+  assert.deepEqual(pendingGroup.historyVersions.map((item) => item.imageId), [revisedId]);
+  assert.equal(pendingGroup.historyVersions[0].reviewStatus, 'pending');
 
-  const selected = await fixture.service.setCurrent({ projectId: 'project-a', imageId: revisedId });
+  const selected = await fixture.service.setCurrent({
+    projectId: 'project-a', imageId: revisedId, operationId: operationId('revision-selection')
+  });
   assert.deepEqual(selected, {
     version: 1,
     projectId: 'project-a',
@@ -1095,7 +1126,7 @@ test('revision receipts create pending child versions and current selection rema
   assert.equal(after.assets[0].pendingReviewCount, 0);
   assert.equal(after.assets[0].versions.find((item) => item.imageId === revisedId).reviewStatus, 'current');
   assert.equal(after.assets[0].versions.find((item) => item.imageId === original).reviewStatus, 'history');
-  assert.deepEqual(await readFile(join(fixture.root, ...fixture.characterPath.split('/'))), PNG_A);
+  assert.deepEqual(await readFile(join(fixture.root, ...fixture.characterPath.split('/'))), PNG_B);
 
   const source = await fixture.service.getRevisionSource({ projectId: 'project-a', imageId: revisedId });
   assert.equal(source.projectRoot, await realpath(fixture.root));
@@ -1127,6 +1158,442 @@ test('revision receipts create pending child versions and current selection rema
       (_, index) => imageId(`too-many-${index}`)
     )
   }), 'INVALID_GALLERY_SELECTION');
+});
+
+test('current selection replays one operation id and rejects reusing it for another history version', async (t) => {
+  const fixture = await makeProject();
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const before = await fixture.service.list({ projectId: 'project-a', types: ['characters'] });
+  const original = before.assets[0].currentImageId;
+  const revisedId = imageId('idempotent-current-selection');
+  const outputPath = `输出/资产图/返修/characters/CHAR-001-EP1/${revisedId}.png`;
+  await writePng(fixture.root, outputPath.split('/'), PNG_B);
+  await fixture.service.registerReceipt({
+    projectId: 'project-a',
+    receipt: {
+      version: 1,
+      imageId: revisedId,
+      assetId: 'CHAR-001-EP1',
+      assetName: '赵婉',
+      assetType: 'characters',
+      parentImageId: original,
+      backend: 'builtin',
+      status: 'pending_review',
+      outputPath,
+      usedPrompt: '幂等切换主图',
+      promptSource: 'exact',
+      revisionInstruction: '验证切换重放',
+      file: { sha256: sha256(PNG_B), size: PNG_B.length, width: 1, height: 1 },
+      createdAt: '2026-08-09T03:10:00.000Z'
+    }
+  });
+  const operationId = '0123456789abcdef0123456789abcdef';
+
+  const first = await fixture.service.setCurrent({
+    projectId: 'project-a', imageId: revisedId, operationId
+  });
+  const replay = await fixture.service.setCurrent({
+    projectId: 'project-a', imageId: revisedId, operationId
+  });
+  assert.deepEqual(replay, first);
+  await expectCode(fixture.service.setCurrent({
+    projectId: 'project-a', imageId: original, operationId
+  }), 'GALLERY_CURRENT_OPERATION_CONFLICT');
+
+  const restarted = createGalleryService({
+    resolveProjectRoot: async () => ({ rootPath: fixture.root }),
+    clock: () => new Date('2026-08-09T00:05:00.000Z')
+  });
+  assert.deepEqual(await restarted.setCurrent({
+    projectId: 'project-a', imageId: revisedId, operationId
+  }), first);
+  await expectCode(restarted.setCurrent({
+    projectId: 'project-a', imageId: original, operationId
+  }), 'GALLERY_CURRENT_OPERATION_CONFLICT');
+
+  const after = await fixture.service.list({ projectId: 'project-a', types: ['characters'] });
+  assert.equal(after.assets[0].currentImageId, revisedId);
+  assert.equal(after.assets[0].versions.length, 2);
+  assert.deepEqual(await readFile(join(fixture.root, ...fixture.characterPath.split('/'))), PNG_B);
+});
+
+test('current selection rejects a corrupt history version before changing pointer or output main', async (t) => {
+  const fixture = await makeProject();
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const before = await fixture.service.list({ projectId: 'project-a', types: ['characters'] });
+  const original = before.assets[0].currentImageId;
+  const revisedId = imageId('corrupt-current-selection');
+  const outputPath = `输出/资产图/返修/characters/CHAR-001-EP1/${revisedId}.png`;
+  await writePng(fixture.root, outputPath.split('/'), PNG_B);
+  await fixture.service.registerReceipt({
+    projectId: 'project-a',
+    receipt: {
+      version: 1,
+      imageId: revisedId,
+      assetId: 'CHAR-001-EP1',
+      assetName: '赵婉',
+      assetType: 'characters',
+      parentImageId: original,
+      backend: 'builtin',
+      status: 'pending_review',
+      outputPath,
+      usedPrompt: '损坏版本不得切换',
+      promptSource: 'exact',
+      revisionInstruction: '验证完整性门禁',
+      file: { sha256: sha256(PNG_B), size: PNG_B.length, width: 1, height: 1 },
+      createdAt: '2026-08-09T03:20:00.000Z'
+    }
+  });
+  const blobPath = join(
+    fixture.root,
+    '.ka', 'state', 'gallery', 'blobs',
+    sha256(PNG_B).slice(0, 2),
+    `${sha256(PNG_B)}.png`
+  );
+  await writeFile(blobPath, PNG_A);
+  await unlink(join(fixture.root, ...outputPath.split('/')));
+  await unlink(join(fixture.root, ...fixture.scenePath.split('/')));
+  const restarted = createGalleryService({
+    resolveProjectRoot: async () => ({ rootPath: fixture.root }),
+    clock: () => new Date('2026-08-09T00:05:00.000Z')
+  });
+  const currentPath = join(fixture.root, '.ka', 'state', 'gallery', 'current.json');
+  const pointerBefore = JSON.parse(await readFile(currentPath, 'utf8'));
+  const outputBefore = await readFile(join(fixture.root, ...fixture.characterPath.split('/')));
+
+  await expectCode(restarted.setCurrent({
+    projectId: 'project-a',
+    imageId: revisedId,
+    operationId: '11111111111111111111111111111111'
+  }), 'GALLERY_VERSION_UNAVAILABLE');
+
+  const pointerAfter = JSON.parse(await readFile(currentPath, 'utf8'));
+  assert.equal(
+    pointerAfter.currentByAsset['characters:CHAR-001-EP1'],
+    pointerBefore.currentByAsset['characters:CHAR-001-EP1']
+  );
+  assert.deepEqual(
+    await readFile(join(fixture.root, ...fixture.characterPath.split('/'))),
+    outputBefore
+  );
+  const after = await restarted.list({ projectId: 'project-a', types: ['characters'] });
+  assert.equal(after.assets[0].currentImageId, original);
+});
+
+test('current selection rejects derived-group, deleted, and unregistered quarantined versions', async (t) => {
+  const fixture = await makeProject();
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const before = await fixture.service.list({ projectId: 'project-a', types: ['characters'] });
+  const original = before.assets[0].currentImageId;
+  const derivedId = imageId('derived-group-not-primary');
+  const derivedPath = `输出/资产图/返修/characters/CHAR-001-EP1/${derivedId}.png`;
+  await writePng(fixture.root, derivedPath.split('/'), PNG_B);
+  await fixture.service.registerReceipt({
+    projectId: 'project-a',
+    receipt: {
+      version: 1, imageId: derivedId, assetId: 'CHAR-001-EP1', assetName: '赵婉',
+      assetType: 'characters', parentImageId: original, backend: 'builtin',
+      status: 'pending_review', outputPath: derivedPath, usedPrompt: '衍生组版本',
+      promptSource: 'exact', revisionInstruction: '衍生版本不得成为主图',
+      derivation: {
+        presetId: 'character-turnaround',
+        presetVersion: 1,
+        presetTitle: '角色三视图',
+        outputPurpose: 'turnaround'
+      },
+      file: { sha256: sha256(PNG_B), size: PNG_B.length, width: 1, height: 1 },
+      createdAt: '2026-08-09T03:25:00.000Z'
+    }
+  });
+  await expectCode(fixture.service.setCurrent({
+    projectId: 'project-a',
+    imageId: derivedId,
+    operationId: operationId('derived-group-current')
+  }), 'GALLERY_PURPOSE_NOT_CURRENT');
+
+  const deletedId = imageId('deleted-primary-history');
+  const deletedPath = `输出/资产图/返修/characters/CHAR-001-EP1/${deletedId}.png`;
+  await writePng(fixture.root, deletedPath.split('/'), PNG_C);
+  await fixture.service.registerReceipt({
+    projectId: 'project-a',
+    receipt: {
+      version: 1, imageId: deletedId, assetId: 'CHAR-001-EP1', assetName: '赵婉',
+      assetType: 'characters', parentImageId: original, backend: 'builtin',
+      status: 'pending_review', outputPath: deletedPath, usedPrompt: '已删除主图历史',
+      promptSource: 'exact', revisionInstruction: '删除后不得切换',
+      file: { sha256: sha256(PNG_C), size: PNG_C.length, width: 1, height: 1 },
+      createdAt: '2026-08-09T03:26:00.000Z'
+    }
+  });
+  await fixture.service.deleteImages({
+    projectId: 'project-a', imageId: deletedId, scope: 'branch'
+  });
+  await expectCode(fixture.service.setCurrent({
+    projectId: 'project-a',
+    imageId: deletedId,
+    operationId: operationId('deleted-history-current')
+  }), 'GALLERY_IMAGE_NOT_FOUND');
+
+  await expectCode(fixture.service.setCurrent({
+    projectId: 'project-a',
+    imageId: imageId('quarantined-not-registered'),
+    operationId: operationId('quarantined-current')
+  }), 'GALLERY_IMAGE_NOT_FOUND');
+  const after = await fixture.service.list({ projectId: 'project-a', types: ['characters'] });
+  assert.equal(after.assets[0].currentImageId, original);
+  assert.deepEqual(
+    await readFile(join(fixture.root, ...fixture.characterPath.split('/'))),
+    PNG_A
+  );
+});
+
+test('current selection fails closed when output main has an unexpected SHA-256', async (t) => {
+  const fixture = await makeProject();
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const before = await fixture.service.list({ projectId: 'project-a', types: ['characters'] });
+  const original = before.assets[0].currentImageId;
+  const revisedId = imageId('output-main-conflict');
+  const revisionPath = `输出/资产图/返修/characters/CHAR-001-EP1/${revisedId}.png`;
+  await writePng(fixture.root, revisionPath.split('/'), PNG_A);
+  await fixture.service.registerReceipt({
+    projectId: 'project-a',
+    receipt: {
+      version: 1,
+      imageId: revisedId,
+      assetId: 'CHAR-001-EP1',
+      assetName: '赵婉',
+      assetType: 'characters',
+      parentImageId: original,
+      backend: 'builtin',
+      status: 'pending_review',
+      outputPath: revisionPath,
+      usedPrompt: '输出主图冲突',
+      promptSource: 'exact',
+      revisionInstruction: '验证不同哈希失败关闭',
+      file: { sha256: sha256(PNG_A), size: PNG_A.length, width: 1, height: 1 },
+      createdAt: '2026-08-09T03:30:00.000Z'
+    }
+  });
+  const currentPath = join(fixture.root, '.ka', 'state', 'gallery', 'current.json');
+  const outputMainPath = join(fixture.root, ...fixture.characterPath.split('/'));
+  await writeFile(outputMainPath, PNG_B);
+
+  await expectCode(fixture.service.setCurrent({
+    projectId: 'project-a',
+    imageId: revisedId,
+    operationId: '22222222222222222222222222222222'
+  }), 'GALLERY_CURRENT_OUTPUT_CONFLICT');
+
+  const pointer = JSON.parse(await readFile(currentPath, 'utf8'));
+  assert.equal(pointer.currentByAsset['characters:CHAR-001-EP1'], original);
+  assert.deepEqual(await readFile(outputMainPath), PNG_B);
+  const after = await fixture.service.list({ projectId: 'project-a', types: ['characters'] });
+  assert.equal(after.assets[0].currentImageId, original);
+});
+
+test('current selection rolls back its owned output write when current persistence fails', async (t) => {
+  const fixture = await makeProject({
+    dependencies: {
+      currentVersionFault: async (stage) => {
+        if (stage === 'before_current_persist') {
+          throw new Error('injected current persistence failure');
+        }
+      }
+    }
+  });
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const before = await fixture.service.list({ projectId: 'project-a', types: ['characters'] });
+  const original = before.assets[0].currentImageId;
+  const revisedId = imageId('current-persistence-rollback');
+  const revisionPath = `输出/资产图/返修/characters/CHAR-001-EP1/${revisedId}.png`;
+  await writePng(fixture.root, revisionPath.split('/'), PNG_B);
+  await fixture.service.registerReceipt({
+    projectId: 'project-a',
+    receipt: {
+      version: 1,
+      imageId: revisedId,
+      assetId: 'CHAR-001-EP1',
+      assetName: '赵婉',
+      assetType: 'characters',
+      parentImageId: original,
+      backend: 'builtin',
+      status: 'pending_review',
+      outputPath: revisionPath,
+      usedPrompt: '持久化失败回滚',
+      promptSource: 'exact',
+      revisionInstruction: '验证精确输出回滚',
+      file: { sha256: sha256(PNG_B), size: PNG_B.length, width: 1, height: 1 },
+      createdAt: '2026-08-09T03:40:00.000Z'
+    }
+  });
+  const outputMainPath = join(fixture.root, ...fixture.characterPath.split('/'));
+
+  await assert.rejects(fixture.service.setCurrent({
+    projectId: 'project-a',
+    imageId: revisedId,
+    operationId: '33333333333333333333333333333333'
+  }), /injected current persistence failure/u);
+
+  const pointer = JSON.parse(await readFile(
+    join(fixture.root, '.ka', 'state', 'gallery', 'current.json'),
+    'utf8'
+  ));
+  assert.equal(pointer.currentByAsset['characters:CHAR-001-EP1'], original);
+  assert.deepEqual(await readFile(outputMainPath), PNG_A);
+  const after = await fixture.service.list({ projectId: 'project-a', types: ['characters'] });
+  assert.equal(after.assets[0].currentImageId, original);
+  assert.equal(after.assets[0].pendingReviewCount, 1);
+});
+
+test('current selection rollback never deletes a concurrent output replacement it does not own', async (t) => {
+  let outputMainPath = null;
+  const fixture = await makeProject({
+    dependencies: {
+      currentVersionFault: async (stage) => {
+        if (stage !== 'after_output_publish') return;
+        const competitor = `${outputMainPath}.competitor`;
+        await writeFile(competitor, PNG_C);
+        await unlink(outputMainPath);
+        await rename(competitor, outputMainPath);
+        throw new Error('injected concurrent output replacement');
+      }
+    }
+  });
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  outputMainPath = join(fixture.root, ...fixture.characterPath.split('/'));
+  const before = await fixture.service.list({ projectId: 'project-a', types: ['characters'] });
+  const original = before.assets[0].currentImageId;
+  const revisedId = imageId('concurrent-output-ownership');
+  const revisionPath = `输出/资产图/返修/characters/CHAR-001-EP1/${revisedId}.png`;
+  await writePng(fixture.root, revisionPath.split('/'), PNG_B);
+  await fixture.service.registerReceipt({
+    projectId: 'project-a',
+    receipt: {
+      version: 1,
+      imageId: revisedId,
+      assetId: 'CHAR-001-EP1',
+      assetName: '赵婉',
+      assetType: 'characters',
+      parentImageId: original,
+      backend: 'builtin',
+      status: 'pending_review',
+      outputPath: revisionPath,
+      usedPrompt: '并发输出所有权',
+      promptSource: 'exact',
+      revisionInstruction: '不得误删竞争者产物',
+      file: { sha256: sha256(PNG_B), size: PNG_B.length, width: 1, height: 1 },
+      createdAt: '2026-08-09T03:50:00.000Z'
+    }
+  });
+
+  await expectCode(fixture.service.setCurrent({
+    projectId: 'project-a',
+    imageId: revisedId,
+    operationId: '44444444444444444444444444444444'
+  }), 'GALLERY_CURRENT_RECOVERY_REQUIRED');
+
+  assert.deepEqual(await readFile(outputMainPath), PNG_C);
+  const pointer = JSON.parse(await readFile(
+    join(fixture.root, '.ka', 'state', 'gallery', 'current.json'),
+    'utf8'
+  ));
+  assert.equal(pointer.currentByAsset['characters:CHAR-001-EP1'], original);
+});
+
+test('recovery rolls back an output-published crash before the current pointer commit', async (t) => {
+  const fixture = await makeProject({
+    dependencies: {
+      currentVersionFault: async (stage) => {
+        if (stage !== 'after_output_publish') return;
+        const error = new Error('simulated process crash after output publication');
+        error.simulateProcessCrash = true;
+        throw error;
+      }
+    }
+  });
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const before = await fixture.service.list({ projectId: 'project-a', types: ['characters'] });
+  const original = before.assets[0].currentImageId;
+  const revisedId = imageId('recover-output-published-crash');
+  const revisionPath = `输出/资产图/返修/characters/CHAR-001-EP1/${revisedId}.png`;
+  await writePng(fixture.root, revisionPath.split('/'), PNG_B);
+  await fixture.service.registerReceipt({
+    projectId: 'project-a',
+    receipt: {
+      version: 1, imageId: revisedId, assetId: 'CHAR-001-EP1', assetName: '赵婉',
+      assetType: 'characters', parentImageId: original, backend: 'builtin',
+      status: 'pending_review', outputPath: revisionPath, usedPrompt: '输出发布崩溃恢复',
+      promptSource: 'exact', revisionInstruction: '恢复时回滚未提交输出',
+      file: { sha256: sha256(PNG_B), size: PNG_B.length, width: 1, height: 1 },
+      createdAt: '2026-08-09T04:00:00.000Z'
+    }
+  });
+  const operationId = '55555555555555555555555555555555';
+  const outputMainPath = join(fixture.root, ...fixture.characterPath.split('/'));
+
+  await assert.rejects(fixture.service.setCurrent({
+    projectId: 'project-a', imageId: revisedId, operationId
+  }), /simulated process crash after output publication/u);
+  assert.deepEqual(await readFile(outputMainPath), PNG_B);
+
+  const restarted = createGalleryService({
+    resolveProjectRoot: async () => ({ rootPath: fixture.root }),
+    clock: () => new Date('2026-08-09T00:10:00.000Z')
+  });
+  const recovered = await restarted.list({ projectId: 'project-a', types: ['characters'] });
+  assert.equal(recovered.assets[0].currentImageId, original);
+  assert.equal(recovered.assets[0].pendingReviewCount, 1);
+  assert.deepEqual(await readFile(outputMainPath), PNG_A);
+
+  await restarted.setCurrent({ projectId: 'project-a', imageId: revisedId, operationId });
+  assert.deepEqual(await readFile(outputMainPath), PNG_B);
+});
+
+test('recovery completes an operation that crashed after the current pointer commit', async (t) => {
+  const fixture = await makeProject({
+    dependencies: {
+      currentVersionFault: async (stage) => {
+        if (stage !== 'after_current_persist') return;
+        const error = new Error('simulated process crash after current persistence');
+        error.simulateProcessCrash = true;
+        throw error;
+      }
+    }
+  });
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const before = await fixture.service.list({ projectId: 'project-a', types: ['characters'] });
+  const original = before.assets[0].currentImageId;
+  const revisedId = imageId('recover-current-persisted-crash');
+  const revisionPath = `输出/资产图/返修/characters/CHAR-001-EP1/${revisedId}.png`;
+  await writePng(fixture.root, revisionPath.split('/'), PNG_B);
+  await fixture.service.registerReceipt({
+    projectId: 'project-a',
+    receipt: {
+      version: 1, imageId: revisedId, assetId: 'CHAR-001-EP1', assetName: '赵婉',
+      assetType: 'characters', parentImageId: original, backend: 'builtin',
+      status: 'pending_review', outputPath: revisionPath, usedPrompt: 'current 提交崩溃恢复',
+      promptSource: 'exact', revisionInstruction: '恢复时完成已提交切换',
+      file: { sha256: sha256(PNG_B), size: PNG_B.length, width: 1, height: 1 },
+      createdAt: '2026-08-09T04:10:00.000Z'
+    }
+  });
+  const operationId = '66666666666666666666666666666666';
+  const outputMainPath = join(fixture.root, ...fixture.characterPath.split('/'));
+
+  await assert.rejects(fixture.service.setCurrent({
+    projectId: 'project-a', imageId: revisedId, operationId
+  }), /simulated process crash after current persistence/u);
+
+  const restarted = createGalleryService({
+    resolveProjectRoot: async () => ({ rootPath: fixture.root }),
+    clock: () => new Date('2026-08-09T00:10:00.000Z')
+  });
+  const replay = await restarted.setCurrent({ projectId: 'project-a', imageId: revisedId, operationId });
+  assert.equal(replay.currentImageId, revisedId);
+  const recovered = await restarted.list({ projectId: 'project-a', types: ['characters'] });
+  assert.equal(recovered.assets[0].currentImageId, revisedId);
+  assert.equal(recovered.assets[0].pendingReviewCount, 0);
+  assert.deepEqual(await readFile(outputMainPath), PNG_B);
 });
 
 test('current selection blocks an active ordinary claim before current or output mutation', async (t) => {
@@ -1189,7 +1656,11 @@ test('current selection blocks an active ordinary claim before current or output
   const outputBefore = await readFile(join(fixture.root, ...fixture.characterPath.split('/')));
 
   await expectCode(
-    fixture.service.setCurrent({ projectId: 'project-a', imageId: revisedId }),
+    fixture.service.setCurrent({
+      projectId: 'project-a',
+      imageId: revisedId,
+      operationId: operationId('active-claim-blocked')
+    }),
     'GALLERY_IMAGE_IN_USE'
   );
 
@@ -1205,11 +1676,11 @@ test('current selection blocks an active ordinary claim before current or output
 
   const scene = (await fixture.service.list({ projectId: 'project-a', types: ['scenes'] }))
     .assets[0];
-  const unrelated = await fixture.service.setCurrent({
-    projectId: 'project-a', imageId: scene.currentImageId
-  });
-  assert.equal(unrelated.assetId, 'SCENE-002-EP2');
-  assert.equal(unrelated.currentImageId, scene.currentImageId);
+  await expectCode(fixture.service.setCurrent({
+    projectId: 'project-a',
+    imageId: scene.currentImageId,
+    operationId: operationId('current-is-not-history')
+  }), 'GALLERY_VERSION_NOT_HISTORY');
 });
 
 test('current selection succeeds after durable commit when derived index refresh fails', async (t) => {
@@ -1257,7 +1728,11 @@ test('current selection succeeds after durable commit when derived index refresh
 
   failAfterCurrentImageId = revisedId;
   assert.deepEqual(
-    await fixture.service.setCurrent({ projectId: 'project-a', imageId: revisedId }),
+    await fixture.service.setCurrent({
+      projectId: 'project-a',
+      imageId: revisedId,
+      operationId: operationId('derived-index-refresh')
+    }),
     {
       version: 1,
       projectId: 'project-a',
@@ -1314,7 +1789,6 @@ test('a corrupt index is rebuilt without losing the durable current-version poin
   t.after(() => rm(fixture.root, { recursive: true, force: true }));
   const first = await fixture.service.list({ projectId: 'project-a' });
   const selected = first.assets.find((asset) => asset.assetId === 'SCENE-002-EP2').currentImageId;
-  await fixture.service.setCurrent({ projectId: 'project-a', imageId: selected });
   const indexPath = join(fixture.root, '.ka', 'state', 'gallery', 'index.json');
   await writeFile(indexPath, '{broken index', 'utf8');
 
@@ -1325,7 +1799,7 @@ test('a corrupt index is rebuilt without losing the durable current-version poin
     selected
   );
   const stored = JSON.parse(await readFile(indexPath, 'utf8'));
-  assert.equal(stored.version, 4);
+  assert.equal(stored.version, 5);
   assert.equal(stored.receipts.length, 3);
 });
 

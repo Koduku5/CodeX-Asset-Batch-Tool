@@ -236,6 +236,14 @@ export type GalleryDerivationReceipt = {
   readonly sourceImageIds: readonly string[]
 }
 
+export type GalleryCurrentReceipt = {
+  readonly version: 1
+  readonly projectId: string
+  readonly assetId: string
+  readonly imageId: string
+  readonly currentImageId: string
+}
+
 export type GalleryPage = {
   readonly version: 2
   readonly projectId: string
@@ -438,7 +446,11 @@ export type GalleryAdapterLike = {
     presetId: string
     requestId: string
   }): Promise<GalleryDerivationReceipt>
-  setCurrent(input: { projectId: string; imageId: string }): Promise<unknown>
+  setCurrent(input: {
+    projectId: string
+    imageId: string
+    requestId: string
+  }): Promise<GalleryCurrentReceipt>
   createRevision(input: {
     projectId: string
     imageIds: string[]

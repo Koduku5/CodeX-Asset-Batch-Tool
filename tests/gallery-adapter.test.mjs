@@ -466,7 +466,10 @@ test('gallery adapter binds current-version and revision mutations to project an
     }
   });
 
-  assert.equal((await adapter.setCurrent({ projectId: 'project-a', imageId: revisionImageId })).assetId, asset.assetId);
+  assert.equal((await adapter.setCurrent({
+    projectId: 'project-a', imageId: revisionImageId, requestId
+  })).assetId, asset.assetId);
+  assert.deepEqual(JSON.parse(calls[0].init.body), { requestId });
   const receipt = await adapter.createRevision({
     projectId: 'project-a',
     imageIds: [originalImageId],

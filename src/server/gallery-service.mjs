@@ -5,8 +5,8 @@ import {
   loadReceipts,
   prepareGalleryStorage,
   readStoredReceipt,
+  readCurrentState,
   storeImmutableReceipt,
-  updateCurrentState
 } from './gallery/gallery-index.mjs';
 import { scanHistoricalImages } from './gallery/historical-import.mjs';
 import { loadFreshStoredIndex } from './gallery/index-cache.mjs';
@@ -25,7 +25,6 @@ import {
   rootFromResolution
 } from './gallery/path-safety.mjs';
 import {
-  assertImageId,
   assertProjectId,
   findReceipt,
   generationCoverage,
@@ -39,6 +38,8 @@ import { createGalleryOutputMutations } from './gallery/output-mutations.mjs';
 import { createGalleryExternalAssetOperations } from './gallery/external-asset-operations.mjs';
 import { createGalleryTrashOperations } from './gallery/trash-operations.mjs';
 import { makePrimaryImageGroupId } from './gallery/service-contracts.mjs';
+import { recoverCurrentVersionPublication } from './gallery/current-version-publication.mjs';
+import { createGalleryCurrentOperations } from './gallery/service-current-operations.mjs';
 
 export { GalleryServiceError } from './gallery/errors.mjs';
 export {
@@ -78,12 +79,14 @@ export function createGalleryService({
   const readVerifiedPngImpl = dependencies.readVerifiedPng ?? readVerifiedPng;
   const readStoredReceiptImpl = dependencies.readStoredReceipt ?? readStoredReceipt;
   const generateThumbnailImpl = dependencies.generateThumbnail;
+  const currentVersionFault = dependencies.currentVersionFault ?? (async () => {});
   if (typeof loadReceiptsImpl !== 'function'
     || typeof buildAndStoreIndexImpl !== 'function'
     || typeof scanHistoricalImagesImpl !== 'function'
     || typeof readVerifiedPngImpl !== 'function'
     || typeof readStoredReceiptImpl !== 'function'
-    || (generateThumbnailImpl !== undefined && typeof generateThumbnailImpl !== 'function')) {
+    || (generateThumbnailImpl !== undefined && typeof generateThumbnailImpl !== 'function')
+    || typeof currentVersionFault !== 'function') {
     throw new TypeError('gallery dependencies must be functions');
   }
   const serialize = makeSerializer();
@@ -117,6 +120,8 @@ export function createGalleryService({
     await checkpoint();
     const paths = await prepareGalleryStorage(projectRoot, { beforeWrite: checkpoint });
     await checkpoint();
+    await recoverCurrentVersionPublication({ projectRoot, paths, beforeWrite: checkpoint });
+    await checkpoint();
     const lifecycle = await loadGalleryLifecycleState(projectRoot, paths);
     await checkpoint();
     if (allowStored) {
@@ -126,11 +131,16 @@ export function createGalleryService({
     }
     const receipts = await loadReceiptsImpl(projectRoot, paths, { beforeWrite: checkpoint });
     await checkpoint();
+    const currentState = await readCurrentState(projectRoot, paths);
+    const outputMainPaths = new Set(Object.entries(currentState?.outputByGroup ?? {})
+      .filter(([groupId]) => receipts.has(currentState.currentByGroup?.[groupId]))
+      .map(([, outputPath]) => outputPath));
     const historical = await scanHistoricalImagesImpl(projectRoot, { beforeWrite: checkpoint });
     await checkpoint();
     const coveredGenerationSources = generationCoverage(receipts);
     for (const imported of historical) {
       if (receipts.has(imported.imageId)) continue;
+      if (outputMainPaths.has(imported.source.path)) continue;
       if (coveredGenerationSources.has(sourceCoverageKey(imported))) continue;
       await storeImmutableReceipt(projectRoot, paths, imported, { beforeWrite: checkpoint });
       await checkpoint();
@@ -361,72 +371,18 @@ export function createGalleryService({
     }, { invalidateOnError: true });
   };
 
-  const setCurrent = async ({ projectId, imageId } = {}) => {
-    const idValue = assertImageId(imageId);
-    const id = assertProjectId(projectId);
-    return serializeWithCacheSafety(id, async () => {
-      const prepared = await prepare(id);
-      return runWithRootCheckpoint(prepared, async ({ projectRoot }) => {
-        invalidateChangedRoot(id, prepared);
-        const context = await reconcileAndCache(prepared, { allowStored: true });
-        const checkpoint = () => assertRootIdentityUnchanged(context);
-        await checkpoint();
-        const receipt = findReceipt(context.index, idValue);
-        if ((receipt.outputPurpose ?? 'primary') !== 'primary') {
-          fail('GALLERY_PURPOSE_NOT_CURRENT', '三视图衍生版本不能设为角色主图', { status: 409 });
-        }
-        // `receipt` comes from the projected index, so its assetKey is the
-        // effective target identity for a bound external image. Keep this
-        // activity check inside the same project serializer as current/output
-        // publication; the route's gallery-mutation admission prevents an
-        // ordinary claim from opening a race between this check and the write.
-        await assertImagesNotReferencedByActiveWork(context, [receipt.imageId]);
-        const nowIso = normalizeClock(clock);
-        const previousCurrent = context.index.receipts.find((item) => (
-          item.imageId === context.index.currentByAsset[receipt.assetKey]
-        ));
-        const currentState = await updateCurrentState(
-          projectRoot,
-          context.paths,
-          context.index,
-          receipt,
-          nowIso,
-          { beforeWrite: checkpoint }
-        );
-        await checkpoint();
-        const receipts = new Map(context.index.receipts.map((item) => [
-          item.imageId, restoreStorageIdentity(item)
-        ]));
-        let next;
-        try {
-          next = await rebuildAndCache(context, receipts, nowIso, {
-            currentState,
-            persistCurrent: false
-          });
-        } catch (error) {
-          if ([
-            'PROJECT_ROOT_CHANGED',
-            'PROJECT_ROOT_UNAVAILABLE',
-            'PROJECT_ROOT_UNSAFE'
-          ].includes(error?.code)) throw error;
-        }
-        if (next) {
-          await replaceOutputMirrorFromBlob(
-            next,
-            findReceipt(next.index, receipt.imageId),
-            new Set(previousCurrent ? [previousCurrent.source.sha256] : [])
-          );
-        }
-        return {
-          version: 1,
-          projectId: id,
-          assetId: receipt.assetId,
-          imageId: receipt.imageId,
-          currentImageId: next?.index.currentByAsset[receipt.assetKey] ?? receipt.imageId
-        };
-      });
-    }, { invalidateOnError: true });
-  };
+  const { setCurrent } = createGalleryCurrentOperations({
+    serializeWithCacheSafety,
+    prepare,
+    runWithRootCheckpoint,
+    invalidateChangedRoot,
+    reconcileAndCache,
+    assertRootIdentityUnchanged,
+    assertImagesNotReferencedByActiveWork,
+    rebuildAndCache,
+    clock,
+    currentVersionFault
+  });
 
   const lifecycleRuntime = {
     serializeWithCacheSafety,

@@ -26,6 +26,8 @@ export const galleryPaths = (projectRoot) => Object.freeze({
   receipts: join(projectRoot, ...RECEIPTS_RELATIVE_ROOT),
   index: join(projectRoot, ...GALLERY_RELATIVE_ROOT, 'index.json'),
   current: join(projectRoot, ...GALLERY_RELATIVE_ROOT, 'current.json'),
+  currentPublication: join(projectRoot, ...GALLERY_RELATIVE_ROOT, 'current-publication.json'),
+  currentOperations: join(projectRoot, ...GALLERY_RELATIVE_ROOT, 'current-operations'),
   bindings: join(projectRoot, ...GALLERY_RELATIVE_ROOT, 'binding-state.v1.json'),
   trash: join(projectRoot, ...GALLERY_RELATIVE_ROOT, 'trash-state.v1.json')
 });
@@ -116,7 +118,7 @@ export const storeImmutableReceipt = async (
   return existing;
 };
 
-const safeCurrentState = async (projectRoot, paths) => {
+export const readCurrentState = async (projectRoot, paths) => {
   try {
     const value = await readSafeJson(projectRoot, paths.current, { optional: true });
     if (!isObject(value) || value.version !== 1 || !isObject(value.currentByAsset)
@@ -216,7 +218,7 @@ export const buildAndStoreIndex = async (
     })
   ]));
   const indexedReceipts = annotateLineage(metadata);
-  const saved = suppliedCurrentState ?? await safeCurrentState(projectRoot, paths);
+  const saved = suppliedCurrentState ?? await readCurrentState(projectRoot, paths);
   const approved = new Set((saved?.approvedImageIds ?? []).filter((id) => IMAGE_ID_PATTERN.test(id)));
   const grouped = new Map();
   for (const receipt of indexedReceipts.values()) {
@@ -226,6 +228,7 @@ export const buildAndStoreIndex = async (
   const currentByAsset = {};
   const primaryGroupByAsset = {};
   const currentByGroup = {};
+  const outputByGroup = {};
   for (const [assetKey, versions] of grouped) {
     const primaryVersions = versions.filter((item) => item.outputPurpose === 'primary');
     if (!primaryVersions.length) continue;
@@ -249,6 +252,10 @@ export const buildAndStoreIndex = async (
     currentByAsset[assetKey] = currentImageId;
     primaryGroupByAsset[assetKey] = groupId;
     currentByGroup[groupId] = currentImageId;
+    const requestedOutput = saved?.outputByGroup?.[groupId];
+    outputByGroup[groupId] = primaryVersions.some((item) => item.source.path === requestedOutput)
+      ? requestedOutput
+      : primaryVersions.find((item) => item.imageId === currentImageId).source.path;
   }
   const currentState = {
     version: 1,
@@ -256,6 +263,7 @@ export const buildAndStoreIndex = async (
     currentByAsset,
     primaryGroupByAsset,
     currentByGroup,
+    outputByGroup,
     approvedImageIds: [...approved].filter((id) => indexedReceipts.has(id)).sort()
   };
   const orderedReceipts = [...indexedReceipts.values()].sort((left, right) => (
@@ -281,6 +289,7 @@ export const buildAndStoreIndex = async (
     currentByAsset,
     primaryGroupByAsset,
     currentByGroup,
+    outputByGroup,
     approvedImageIds: currentState.approvedImageIds,
     receipts: orderedReceipts,
     diagnostics,
@@ -299,18 +308,11 @@ export const prepareGalleryStorage = async (
   return paths;
 };
 
-export const updateCurrentState = async (
-  projectRoot,
-  paths,
-  index,
-  receipt,
-  nowIso,
-  { beforeWrite = null } = {}
-) => {
+export const makeCurrentState = (index, receipt, nowIso) => {
   const approved = new Set(index.approvedImageIds);
   approved.add(receipt.imageId);
   const groupId = receipt.groupId ?? makePrimaryImageGroupId(receipt.assetKey);
-  const currentState = {
+  return {
     version: 1,
     updatedAt: nowIso,
     currentByAsset: { ...index.currentByAsset, [receipt.assetKey]: receipt.imageId },
@@ -319,8 +321,20 @@ export const updateCurrentState = async (
       [receipt.assetKey]: groupId
     },
     currentByGroup: { ...index.currentByGroup, [groupId]: receipt.imageId },
+    outputByGroup: { ...index.outputByGroup },
     approvedImageIds: [...approved].sort()
   };
+};
+
+export const updateCurrentState = async (
+  projectRoot,
+  paths,
+  index,
+  receipt,
+  nowIso,
+  { beforeWrite = null } = {}
+) => {
+  const currentState = makeCurrentState(index, receipt, nowIso);
   await writeJsonAtomic(projectRoot, paths.current, currentState, { beforeWrite });
   return currentState;
 };

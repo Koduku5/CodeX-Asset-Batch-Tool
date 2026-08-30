@@ -194,11 +194,14 @@ export function useGallery({
     }
     const requestProjectId = projectId
     const requestContext = contextVersion.current
+    const bytes = crypto.getRandomValues(new Uint8Array(16))
+    const requestId = Array.from(bytes, (value) => value.toString(16).padStart(2, "0")).join("")
     setUpdatingImageId(imageId)
     try {
-      await adapter.setCurrent({ projectId, imageId })
+      const receipt = await adapter.setCurrent({ projectId, imageId, requestId })
       if (requestContext !== contextVersion.current
         || activeProjectId.current !== requestProjectId) return false
+      const currentImageId = receipt.currentImageId
       setSelectedImageIds((current) => {
         const next = new Set(current)
         next.delete(asset.currentImageId)
@@ -208,19 +211,19 @@ export function useGallery({
         selectionAnchorImageId.current = null
       }
       const base = knownAssets.current.get(asset.assetId) ?? asset
-      const selected = asset.versions.find((version) => version.imageId === imageId)
+      const selected = asset.versions.find((version) => version.imageId === currentImageId)
       const summaryVersions = [
         ...(selected ? [selected] : []),
-        ...base.versions.filter((version) => version.imageId !== imageId),
+        ...base.versions.filter((version) => version.imageId !== currentImageId),
       ].slice(0, 8).map((version) => ({
         ...version,
-        reviewStatus: version.imageId === imageId
+        reviewStatus: version.imageId === currentImageId
           ? "current" as const
           : version.reviewStatus === "current" ? "history" as const : version.reviewStatus,
       }))
       const updated: GalleryAsset = {
         ...base,
-        currentImageId: imageId,
+        currentImageId,
         pendingReviewCount: Math.max(
           0,
           base.pendingReviewCount - (selected?.reviewStatus === "pending" ? 1 : 0),

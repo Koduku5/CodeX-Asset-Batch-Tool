@@ -274,8 +274,13 @@ test('seasonal external asset completes from registered queue through gallery re
   assert.equal(childReceipt.usedPrompt, actualRevisionPrompt);
   assert.equal(childReceipt.parentImageId, parentImageId);
   assert.equal(childReceipt.status, 'pending_review');
+  assert.deepEqual(await readFile(project.originalAbsolute), originalBeforeRevision);
 
-  await galleryService.setCurrent({ projectId: PROJECT_ID, imageId: childImageId });
+  await galleryService.setCurrent({
+    projectId: PROJECT_ID,
+    imageId: childImageId,
+    operationId: '0123456789abcdef0123456789abcdef'
+  });
   const approved = await galleryService.list({
     projectId: PROJECT_ID,
     types: ['characters']
@@ -293,7 +298,7 @@ test('seasonal external asset completes from registered queue through gallery re
     'history'
   );
 
-  assert.deepEqual(await readFile(project.originalAbsolute), originalBeforeRevision);
+  assert.deepEqual(await readFile(project.originalAbsolute), REVISED_PNG);
   assert.equal(sha256(originalBeforeRevision), sha256(ORIGINAL_PNG));
   assert.deepEqual(await readFile(claimed.job.outputPath), REVISED_PNG);
   assert.deepEqual((await galleryService.readImage({
