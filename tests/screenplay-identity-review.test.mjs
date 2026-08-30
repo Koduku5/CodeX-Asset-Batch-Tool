@@ -1,0 +1,619 @@
+import assert from 'node:assert/strict';
+import { access, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+
+import {
+  currentScreenplayStoragePaths,
+  projectOwnerPath
+} from '../engine/scripts/lib/project-storage-layout.mjs';
+import { FormalAssetCatalog } from '../src/server/formal-asset-catalog.mjs';
+import { createScreenplayPipelineSupervisor } from '../src/server/screenplay-pipeline-supervisor.mjs';
+import { createSoftwareWorkspace } from '../src/server/software-workspace.mjs';
+
+const createFixture = async (context, { runCategoryTurn, runMergeTurn } = {}) => {
+  const root = await mkdtemp(join(tmpdir(), 'ka-screenplay-review-'));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const engineRoot = join(root, 'engine');
+  await mkdir(join(engineRoot, 'assets'), { recursive: true });
+  await writeFile(join(engineRoot, 'assets', 'catalog.json'), '{}\n', 'utf8');
+  const workspace = createSoftwareWorkspace({
+    softwareRoot: join(root, 'software'),
+    engineRoot
+  });
+  return {
+    workspace,
+    supervisor: createScreenplayPipelineSupervisor({
+      workspace,
+      ...(runCategoryTurn ? { runCategoryTurn } : {}),
+      ...(runMergeTurn ? { runMergeTurn } : {})
+    })
+  };
+};
+
+const emptyCategoryTurn = async (invocation) => {
+  const threadId = `${invocation.category}-thread-${invocation.attempt}`;
+  const turnId = `${invocation.category}-turn-${invocation.attempt}`;
+  await invocation.recordAttemptIdentity({ threadId, turnId });
+  return {
+    threadId,
+    turnId,
+    output: {
+      episodeIndex: invocation.episodeIndex,
+      category: invocation.category,
+      sourceFingerprint: invocation.sourceFingerprint,
+      candidates: []
+    },
+    toolCalls: []
+  };
+};
+
+const createCommittedReviewFixture = async (context, { reviewMaybeFault, sealMaybeFault } = {}) => {
+  const screenplay = [
+    '第一集 审核案件',
+    '第1场 工作间',
+    '林舟与林川拿起铜钥匙。'
+  ].join('\n');
+  const evidenceFor = (text) => {
+    const startByte = Buffer.byteLength(screenplay.slice(0, screenplay.indexOf(text)));
+    return { sceneIndex: 1, startByte, endByte: startByte + Buffer.byteLength(text), text };
+  };
+  const categoryTurn = async (invocation) => {
+    const threadId = `${invocation.category}-thread-${invocation.attempt}`;
+    const turnId = `${invocation.category}-turn-${invocation.attempt}`;
+    await invocation.recordAttemptIdentity({ threadId, turnId });
+    const candidates = invocation.category === 'characters'
+      ? [
+          { proposedName: '林舟', visualForm: '灰色工作服', evidence: [evidenceFor('林舟')] },
+          { proposedName: '林川', visualForm: '灰色工作服', evidence: [evidenceFor('林川')] }
+        ]
+      : invocation.category === 'props'
+        ? [{ proposedName: '铜钥匙', visualForm: '旧铜钥匙', evidence: [evidenceFor('铜钥匙')] }]
+        : [];
+    return {
+      threadId,
+      turnId,
+      output: {
+        episodeIndex: invocation.episodeIndex,
+        category: invocation.category,
+        sourceFingerprint: invocation.sourceFingerprint,
+        candidates
+      },
+      toolCalls: []
+    };
+  };
+  const fixture = await createFixture(context, {
+    runCategoryTurn: categoryTurn,
+    runMergeTurn: async (invocation) => ({
+      operations: [...new Set(invocation.candidates.map(({ category }) => category))].map((category) => {
+        const candidateIds = invocation.candidates
+          .filter((candidate) => candidate.category === category)
+          .map(({ candidateId }) => candidateId);
+        return {
+          type: 'group',
+          category,
+          candidateIds,
+          referenceCandidateId: candidateIds[0],
+          inputFingerprint: invocation.inputFingerprint,
+          rulesFingerprint: invocation.rules.fingerprint
+        };
+      })
+    })
+  });
+  fixture.supervisor = createScreenplayPipelineSupervisor({
+    workspace: fixture.workspace,
+    runCategoryTurn: categoryTurn,
+    runMergeTurn: async (invocation) => ({
+      operations: [...new Set(invocation.candidates.map(({ category }) => category))].map((category) => {
+        const candidateIds = invocation.candidates
+          .filter((candidate) => candidate.category === category)
+          .map(({ candidateId }) => candidateId);
+        return {
+          type: 'group', category, candidateIds, referenceCandidateId: candidateIds[0],
+          inputFingerprint: invocation.inputFingerprint,
+          rulesFingerprint: invocation.rules.fingerprint
+        };
+      })
+    }),
+    ...(reviewMaybeFault ? { reviewMaybeFault } : {}),
+    ...(sealMaybeFault ? { sealMaybeFault } : {})
+  });
+  const created = await fixture.supervisor.createProject({
+    displayName: `正式身份审核-${Math.random()}`,
+    screenplay: { filename: 'identity-review.txt', buffer: Buffer.from(screenplay) }
+  });
+  const frozen = await fixture.supervisor.start({ projectId: created.projectId });
+  await fixture.supervisor.extractEpisode({
+    projectId: created.projectId,
+    episodeIndex: 1,
+    operationId: 'extract-identity-review'
+  });
+  await fixture.supervisor.merge({
+    projectId: created.projectId,
+    blockId: 'block-001',
+    operationId: 'merge-identity-review',
+    expectedPredecessor: null,
+    expectedRunFence: frozen.mergeBlocks[0].runFence
+  });
+  return { ...fixture, projectId: created.projectId };
+};
+
+const createAppearanceReviewFixture = async (context, { sealMaybeFault } = {}) => {
+  const screenplay = [
+    '第一集 多次出现',
+    '第1场 工作间',
+    '林舟与林川拿起铜钥匙。',
+    '第二集 再次出现',
+    '第2场 门厅',
+    '林舟再次出现。'
+  ].join('\n');
+  const evidenceFor = (text, from = 0) => {
+    const characterOffset = screenplay.indexOf(text, from);
+    const startByte = Buffer.byteLength(screenplay.slice(0, characterOffset));
+    return { startByte, endByte: startByte + Buffer.byteLength(text), text };
+  };
+  const categoryTurn = async (invocation) => {
+    const threadId = `${invocation.category}-thread-${invocation.attempt}`;
+    const turnId = `${invocation.category}-turn-${invocation.attempt}`;
+    await invocation.recordAttemptIdentity({ threadId, turnId });
+    let candidates = [];
+    if (invocation.category === 'characters' && invocation.episodeIndex === 1) {
+      candidates = [
+        { proposedName: '林舟', visualForm: '工作服', evidence: [{ sceneIndex: 1, ...evidenceFor('林舟') }] },
+        { proposedName: '林川', visualForm: '工作服', evidence: [{ sceneIndex: 1, ...evidenceFor('林川') }] }
+      ];
+    } else if (invocation.category === 'characters' && invocation.episodeIndex === 2) {
+      candidates = [{
+        proposedName: '林舟',
+        visualForm: '工作服',
+        evidence: [{ sceneIndex: 2, ...evidenceFor('林舟', screenplay.indexOf('第二集')) }]
+      }];
+    } else if (invocation.category === 'props' && invocation.episodeIndex === 1) {
+      candidates = [{
+        proposedName: '铜钥匙',
+        visualForm: '旧铜钥匙',
+        evidence: [{ sceneIndex: 1, ...evidenceFor('铜钥匙') }]
+      }];
+    }
+    return {
+      threadId,
+      turnId,
+      output: {
+        episodeIndex: invocation.episodeIndex,
+        category: invocation.category,
+        sourceFingerprint: invocation.sourceFingerprint,
+        candidates
+      },
+      toolCalls: []
+    };
+  };
+  const runMergeTurn = async (invocation) => ({
+    operations: [...new Set(invocation.candidates.map(({ category }) => category))].map((category) => {
+      const candidateIds = invocation.candidates
+        .filter((candidate) => candidate.category === category)
+        .map(({ candidateId }) => candidateId);
+      return {
+        type: 'group', category, candidateIds, referenceCandidateId: candidateIds[0],
+        inputFingerprint: invocation.inputFingerprint,
+        rulesFingerprint: invocation.rules.fingerprint
+      };
+    })
+  });
+  const fixture = await createFixture(context, { runCategoryTurn: categoryTurn, runMergeTurn });
+  fixture.supervisor = createScreenplayPipelineSupervisor({
+    workspace: fixture.workspace,
+    runCategoryTurn: categoryTurn,
+    runMergeTurn,
+    ...(sealMaybeFault ? { sealMaybeFault } : {})
+  });
+  const created = await fixture.supervisor.createProject({
+    displayName: '出场次数封存',
+    screenplay: { filename: 'appearance-review.txt', buffer: Buffer.from(screenplay) }
+  });
+  const frozen = await fixture.supervisor.start({ projectId: created.projectId });
+  for (const episodeIndex of [1, 2]) {
+    await fixture.supervisor.extractEpisode({
+      projectId: created.projectId,
+      episodeIndex,
+      operationId: `extract-appearance-${episodeIndex}`
+    });
+  }
+  await fixture.supervisor.merge({
+    projectId: created.projectId,
+    blockId: 'block-001',
+    operationId: 'merge-appearance-review',
+    expectedPredecessor: null,
+    expectedRunFence: frozen.mergeBlocks[0].runFence
+  });
+  return { ...fixture, projectId: created.projectId };
+};
+
+test('formal identity review stays closed until every frozen merge block is committed', async (context) => {
+  const fixture = await createFixture(context);
+  const created = await fixture.supervisor.createProject({
+    displayName: '审核门禁',
+    screenplay: {
+      filename: 'review-gate.txt',
+      buffer: Buffer.from('第一集 审核门禁\n第1场 工作间\n林舟进入工作间。')
+    }
+  });
+  await fixture.supervisor.start({ projectId: created.projectId });
+
+  await assert.rejects(
+    fixture.supervisor.startReview({ projectId: created.projectId }),
+    { code: 'IDENTITY_REVIEW_MERGE_INCOMPLETE' }
+  );
+});
+
+test('a persisted blocked merge keeps formal identity review closed', async (context) => {
+  const fixture = await createFixture(context, {
+    runCategoryTurn: emptyCategoryTurn,
+    runMergeTurn: async () => ({ invalid: true })
+  });
+  const created = await fixture.supervisor.createProject({
+    displayName: '审核 blocked 门禁',
+    screenplay: {
+      filename: 'review-blocked.txt',
+      buffer: Buffer.from('第一集 审核门禁\n第1场 工作间\n空镜。')
+    }
+  });
+  const frozen = await fixture.supervisor.start({ projectId: created.projectId });
+  await fixture.supervisor.extractEpisode({
+    projectId: created.projectId,
+    episodeIndex: 1,
+    operationId: 'extract-review-blocked'
+  });
+  await assert.rejects(fixture.supervisor.merge({
+    projectId: created.projectId,
+    blockId: 'block-001',
+    operationId: 'merge-review-blocked',
+    expectedPredecessor: null,
+    expectedRunFence: frozen.mergeBlocks[0].runFence
+  }), { code: 'MERGE_BLOCK_BLOCKED' });
+
+  await assert.rejects(
+    fixture.supervisor.startReview({ projectId: created.projectId }),
+    { code: 'IDENTITY_REVIEW_MERGE_INCOMPLETE' }
+  );
+});
+
+test('review persists a draft and only exposes conflicts the host has not proved resolved', async (context) => {
+  const fixture = await createCommittedReviewFixture(context);
+
+  const review = await fixture.supervisor.startReview({ projectId: fixture.projectId });
+  const replay = await fixture.supervisor.startReview({ projectId: fixture.projectId });
+
+  assert.deepEqual(replay, review);
+  assert.match(review.draft.reference.revisionId, /^[0-9a-f-]{36}$/u);
+  assert.match(review.draft.reference.draftHash, /^[a-f0-9]{64}$/u);
+  assert.equal(review.draft.assets.length, 2);
+  assert.deepEqual(review.unresolvedCases.map((item) => ({
+    category: item.category,
+    candidateIds: item.candidateIds,
+    conflictTypes: item.conflictTypes
+  })), [{
+    category: 'characters',
+    candidateIds: ['CAND-EP0001-CHAR-0001', 'CAND-EP0001-CHAR-0002'],
+    conflictTypes: ['identity', 'name', 'production_qualification']
+  }, {
+    category: 'props',
+    candidateIds: ['CAND-EP0001-PROP-0001'],
+    conflictTypes: ['production_qualification']
+  }]);
+  assert.deepEqual(review.unresolvedCases[0].candidates.map((candidate) => candidate.evidence), [
+    [{ sceneIndex: 1, sourceSpan: review.unresolvedCases[0].candidates[0].evidence[0].sourceSpan, text: '林舟' }],
+    [{ sceneIndex: 1, sourceSpan: review.unresolvedCases[0].candidates[1].evidence[0].sourceSpan, text: '林川' }]
+  ]);
+});
+
+test('five public review commands and undo each append one atomic immutable draft revision', async (context) => {
+  const fixture = await createCommittedReviewFixture(context);
+  let review = await fixture.supervisor.startReview({ projectId: fixture.projectId });
+  const initial = review.draft;
+  const character = initial.assets.find(({ category }) => category === 'characters');
+  const prop = initial.assets.find(({ category }) => category === 'props');
+  const references = [initial.reference];
+
+  review = await fixture.supervisor.applyReviewCommand({
+    projectId: fixture.projectId,
+    sourceRevision: review.draft.reference,
+    operationId: 'review-rename-character',
+    command: { type: 'rename', draftAssetId: character.draftAssetId, assetName: '同名资产' }
+  });
+  references.push(review.draft.reference);
+  assert.equal(review.draft.assets.find(({ draftAssetId }) => draftAssetId === character.draftAssetId).assetName, '同名资产');
+
+  review = await fixture.supervisor.applyReviewCommand({
+    projectId: fixture.projectId,
+    sourceRevision: review.draft.reference,
+    operationId: 'review-change-prop-category',
+    command: { type: 'change_category', draftAssetId: prop.draftAssetId, category: 'creatures' }
+  });
+  references.push(review.draft.reference);
+  assert.equal(review.draft.assets.find(({ draftAssetId }) => draftAssetId === prop.draftAssetId).category, 'creatures');
+
+  review = await fixture.supervisor.applyReviewCommand({
+    projectId: fixture.projectId,
+    sourceRevision: review.draft.reference,
+    operationId: 'review-split-character',
+    command: {
+      type: 'split',
+      draftAssetId: character.draftAssetId,
+      assets: character.candidateIds.map((candidateIds, index) => ({
+        candidateIds: [candidateIds],
+        assetName: `拆分形态${index + 1}`,
+        category: 'characters'
+      }))
+    }
+  });
+  references.push(review.draft.reference);
+  const splitAssets = review.draft.assets.filter(({ category }) => category === 'characters');
+  assert.equal(splitAssets.length, 2);
+  assert.equal(splitAssets.every(({ draftAssetId }) => draftAssetId !== character.draftAssetId), true);
+
+  review = await fixture.supervisor.applyReviewCommand({
+    projectId: fixture.projectId,
+    sourceRevision: review.draft.reference,
+    operationId: 'review-merge-character',
+    command: {
+      type: 'merge',
+      draftAssetIds: splitAssets.map(({ draftAssetId }) => draftAssetId),
+      assetName: '同名资产'
+    }
+  });
+  references.push(review.draft.reference);
+  assert.equal(review.draft.assets.filter(({ category }) => category === 'characters').length, 1);
+
+  review = await fixture.supervisor.applyReviewCommand({
+    projectId: fixture.projectId,
+    sourceRevision: review.draft.reference,
+    operationId: 'review-delete-prop',
+    command: { type: 'delete', draftAssetId: prop.draftAssetId }
+  });
+  references.push(review.draft.reference);
+  assert.deepEqual(review.draft.deletedCandidateIds, ['CAND-EP0001-PROP-0001']);
+  const deletedReference = review.draft.reference;
+
+  review = await fixture.supervisor.undoReview({
+    projectId: fixture.projectId,
+    sourceRevision: deletedReference,
+    operationId: 'review-undo-delete'
+  });
+  references.push(review.draft.reference);
+  assert.deepEqual(review.draft.deletedCandidateIds, []);
+  assert.equal(review.draft.assets.some(({ draftAssetId }) => draftAssetId === prop.draftAssetId), true);
+  assert.deepEqual(review.unresolvedCases, []);
+  assert.equal(new Set(references.map(({ revisionId }) => revisionId)).size, references.length);
+  assert.deepEqual((await fixture.supervisor.startReview({ projectId: fixture.projectId })).draft, review.draft);
+});
+
+test('review commands are idempotent by operation and reject stale or conflicting revisions', async (context) => {
+  const fixture = await createCommittedReviewFixture(context);
+  const initial = await fixture.supervisor.startReview({ projectId: fixture.projectId });
+  const character = initial.draft.assets.find(({ category }) => category === 'characters');
+  const request = {
+    projectId: fixture.projectId,
+    sourceRevision: initial.draft.reference,
+    operationId: 'review-idempotent-rename',
+    command: { type: 'rename', draftAssetId: character.draftAssetId, assetName: '林氏角色' }
+  };
+
+  const first = await fixture.supervisor.applyReviewCommand(request);
+  const replay = await fixture.supervisor.applyReviewCommand(request);
+  assert.deepEqual(replay, first);
+  await assert.rejects(fixture.supervisor.applyReviewCommand({
+    ...request,
+    command: { ...request.command, assetName: '冲突名称' }
+  }), { code: 'IDENTITY_REVIEW_OPERATION_CONFLICT' });
+  await assert.rejects(fixture.supervisor.applyReviewCommand({
+    ...request,
+    operationId: 'review-stale-rename',
+    command: { ...request.command, assetName: '陈旧名称' }
+  }), { code: 'IDENTITY_REVIEW_STALE_REVISION' });
+});
+
+test('review commands preserve evidence and reject sourceless or cross-source results while allowing namesakes', async (context) => {
+  const fixture = await createCommittedReviewFixture(context);
+  let review = await fixture.supervisor.startReview({ projectId: fixture.projectId });
+  const character = review.draft.assets.find(({ category }) => category === 'characters');
+  const prop = review.draft.assets.find(({ category }) => category === 'props');
+  await assert.rejects(fixture.supervisor.applyReviewCommand({
+    projectId: fixture.projectId,
+    sourceRevision: review.draft.reference,
+    operationId: 'review-evidence-edit-rejected',
+    command: {
+      type: 'rename', draftAssetId: character.draftAssetId, assetName: '林舟', evidence: []
+    }
+  }), { code: 'IDENTITY_REVIEW_COMMAND_INVALID' });
+  await assert.rejects(fixture.supervisor.applyReviewCommand({
+    projectId: fixture.projectId,
+    sourceRevision: review.draft.reference,
+    operationId: 'review-sourceless-split',
+    command: {
+      type: 'split',
+      draftAssetId: character.draftAssetId,
+      assets: [
+        { candidateIds: [character.candidateIds[0]], assetName: '有来源', category: 'characters' },
+        { candidateIds: [], assetName: '无来源', category: 'characters' }
+      ]
+    }
+  }), { code: 'IDENTITY_REVIEW_COMMAND_INVALID' });
+  await assert.rejects(fixture.supervisor.applyReviewCommand({
+    projectId: fixture.projectId,
+    sourceRevision: review.draft.reference,
+    operationId: 'review-cross-category-merge',
+    command: {
+      type: 'merge',
+      draftAssetIds: [character.draftAssetId, prop.draftAssetId],
+      assetName: '非法跨类'
+    }
+  }), { code: 'IDENTITY_REVIEW_CATEGORY_CROSSOVER' });
+  await assert.rejects(fixture.supervisor.applyReviewCommand({
+    projectId: fixture.projectId,
+    sourceRevision: review.draft.reference,
+    operationId: 'review-unknown-source-merge',
+    command: {
+      type: 'merge',
+      draftAssetIds: [character.draftAssetId, 'draft-foreign-source'],
+      assetName: '非法来源'
+    }
+  }), { code: 'IDENTITY_REVIEW_SOURCE_INVALID' });
+
+  review = await fixture.supervisor.applyReviewCommand({
+    projectId: fixture.projectId,
+    sourceRevision: review.draft.reference,
+    operationId: 'review-namesake-prop',
+    command: { type: 'rename', draftAssetId: prop.draftAssetId, assetName: character.assetName }
+  });
+  assert.equal(review.draft.assets.filter(({ assetName }) => assetName === character.assetName).length, 2);
+  assert.deepEqual(review.unresolvedCases[0].candidates.map(({ evidence }) => evidence[0].text), ['林舟', '林川']);
+});
+
+test('independent review services competing on one source revision produce one owner', async (context) => {
+  const fixture = await createCommittedReviewFixture(context);
+  const initial = await fixture.supervisor.startReview({ projectId: fixture.projectId });
+  const character = initial.draft.assets.find(({ category }) => category === 'characters');
+  const peer = createScreenplayPipelineSupervisor({ workspace: fixture.workspace });
+  const results = await Promise.allSettled([
+    fixture.supervisor.applyReviewCommand({
+      projectId: fixture.projectId,
+      sourceRevision: initial.draft.reference,
+      operationId: 'review-owner-a',
+      command: { type: 'rename', draftAssetId: character.draftAssetId, assetName: 'Owner A' }
+    }),
+    peer.applyReviewCommand({
+      projectId: fixture.projectId,
+      sourceRevision: initial.draft.reference,
+      operationId: 'review-owner-b',
+      command: { type: 'rename', draftAssetId: character.draftAssetId, assetName: 'Owner B' }
+    })
+  ]);
+
+  assert.equal(results.filter(({ status }) => status === 'fulfilled').length, 1);
+  assert.equal(results.filter(({ status }) => status === 'rejected').every(({ reason }) => (
+    ['PROJECT_MUTATION_BUSY', 'IDENTITY_REVIEW_STALE_REVISION'].includes(reason.code)
+  )), true);
+});
+
+test('seal allocates sparse host IDs, permits namesakes, and de-duplicates appearances by episode', async (context) => {
+  const fixture = await createAppearanceReviewFixture(context);
+  let review = await fixture.supervisor.startReview({ projectId: fixture.projectId });
+  const character = review.draft.assets.find(({ category }) => category === 'characters');
+  const prop = review.draft.assets.find(({ category }) => category === 'props');
+  review = await fixture.supervisor.applyReviewCommand({
+    projectId: fixture.projectId,
+    sourceRevision: review.draft.reference,
+    operationId: 'seal-namesake-category',
+    command: { type: 'change_category', draftAssetId: prop.draftAssetId, category: 'characters' }
+  });
+  review = await fixture.supervisor.applyReviewCommand({
+    projectId: fixture.projectId,
+    sourceRevision: review.draft.reference,
+    operationId: 'seal-namesake-name',
+    command: { type: 'rename', draftAssetId: prop.draftAssetId, assetName: character.assetName }
+  });
+  const project = await fixture.workspace.getProject(fixture.projectId);
+  const storage = currentScreenplayStoragePaths(projectOwnerPath(project.projectRoot, 'screenplay'));
+  const catalog = new FormalAssetCatalog(storage.formalAssetCatalog);
+  await catalog.publish({
+    source: 'external',
+    assets: [
+      {
+        assetId: 'CHAR-001', category: 'characters', assetName: '旧资产一', productionNotes: '既有',
+        scriptSetting: null, appearanceCount: null, sourceOrder: 1
+      },
+      {
+        assetId: 'CHAR-003', category: 'characters', assetName: '旧资产三', productionNotes: '既有',
+        scriptSetting: null, appearanceCount: null, sourceOrder: 2
+      }
+    ]
+  }, null, 'seed-sparse-formal-ids');
+
+  await assert.rejects(fixture.supervisor.sealReview({
+    projectId: fixture.projectId,
+    sourceRevision: review.draft.reference,
+    operationId: 'seal-user-id-rejected',
+    assetIds: ['CHAR-999']
+  }), { code: 'IDENTITY_SEAL_ID_AUTHORITY_VIOLATION' });
+  const sealed = await fixture.supervisor.sealReview({
+    projectId: fixture.projectId,
+    sourceRevision: review.draft.reference,
+    operationId: 'seal-host-ids'
+  });
+
+  assert.deepEqual(sealed.assets.map(({ assetId, assetName }) => ({ assetId, assetName })), [
+    { assetId: 'CHAR-004', assetName: '林舟' },
+    { assetId: 'CHAR-005', assetName: '林舟' }
+  ]);
+  assert.equal(sealed.assets.find(({ draftAssetId }) => draftAssetId === character.draftAssetId).appearanceCount, 2);
+  assert.equal(sealed.assets.find(({ draftAssetId }) => draftAssetId === prop.draftAssetId).appearanceCount, 1);
+  assert.equal((await catalog.readCurrent()).reference.publicationId !== sealed.reference.sealId, true);
+  await assert.rejects(fixture.supervisor.applyReviewCommand({
+    projectId: fixture.projectId,
+    sourceRevision: review.draft.reference,
+    operationId: 'cannot-edit-after-seal',
+    command: { type: 'rename', draftAssetId: character.draftAssetId, assetName: '试图修改正式身份' }
+  }), { code: 'IDENTITY_REVIEW_ALREADY_SEALED' });
+});
+
+test('draft recovery closes staging, journal, revision, and CURRENT crash windows exactly once', async (context) => {
+  const faultPoints = [
+    'after_review_staging_persisted',
+    'after_review_journal_prepared',
+    'after_review_revision_installed',
+    'before_review_current_switched',
+    'after_review_current_switched'
+  ];
+  for (const faultPoint of faultPoints) {
+    let injected = false;
+    const fixture = await createCommittedReviewFixture(context, {
+      reviewMaybeFault: async (point) => {
+        if (!injected && point === faultPoint) {
+          injected = true;
+          throw Object.assign(new Error(`injected ${point}`), { code: 'INJECTED_REVIEW_CRASH' });
+        }
+      }
+    });
+    await assert.rejects(
+      fixture.supervisor.startReview({ projectId: fixture.projectId }),
+      { code: 'INJECTED_REVIEW_CRASH' }
+    );
+    const peer = createScreenplayPipelineSupervisor({ workspace: fixture.workspace });
+    const recovered = await peer.startReview({ projectId: fixture.projectId });
+    assert.deepEqual(await peer.startReview({ projectId: fixture.projectId }), recovered);
+    const project = await fixture.workspace.getProject(fixture.projectId);
+    const storage = currentScreenplayStoragePaths(projectOwnerPath(project.projectRoot, 'screenplay'));
+    assert.equal((await readdir(storage.identityReviewRevisions)).length, 1);
+    assert.deepEqual(await readdir(storage.identityReviewStaging), []);
+    await assert.rejects(access(storage.identityReviewJournal), { code: 'ENOENT' });
+  }
+});
+
+test('seal recovery closes precommit and commit crash windows without duplicate formal identities', async (context) => {
+  for (const faultPoint of ['after_seal_precommit', 'after_seal_commit']) {
+    let injected = false;
+    const fixture = await createAppearanceReviewFixture(context, {
+      sealMaybeFault: async (point) => {
+        if (!injected && point === faultPoint) {
+          injected = true;
+          throw Object.assign(new Error(`injected ${point}`), { code: 'INJECTED_SEAL_CRASH' });
+        }
+      }
+    });
+    const review = await fixture.supervisor.startReview({ projectId: fixture.projectId });
+    const request = {
+      projectId: fixture.projectId,
+      sourceRevision: review.draft.reference,
+      operationId: `seal-recovery-${faultPoint}`
+    };
+    await assert.rejects(fixture.supervisor.sealReview(request), { code: 'INJECTED_SEAL_CRASH' });
+    const peer = createScreenplayPipelineSupervisor({ workspace: fixture.workspace });
+    const recovered = await peer.sealReview(request);
+    assert.deepEqual(await peer.sealReview(request), recovered);
+    const project = await fixture.workspace.getProject(fixture.projectId);
+    const storage = currentScreenplayStoragePaths(projectOwnerPath(project.projectRoot, 'screenplay'));
+    assert.equal((await readdir(storage.identitySealRevisions)).length, 1);
+    await assert.rejects(access(storage.identitySealPrecommit), { code: 'ENOENT' });
+  }
+});

@@ -33,6 +33,12 @@ import {
   readScreenplayPipelineState,
   writeScreenplayPipelineState
 } from './screenplay-pipeline/state-store.mjs';
+import {
+  applyIdentityReviewCommand,
+  sealIdentityReview,
+  startIdentityReview,
+  undoIdentityReview
+} from './screenplay-pipeline/identity-review-service.mjs';
 
 export { ScreenplayPipelineError } from './screenplay-pipeline/contracts.mjs';
 
@@ -53,7 +59,9 @@ export const createScreenplayPipelineSupervisor = ({
   runCategoryTurn = null,
   reconcileCategoryTurn = null,
   runMergeTurn = null,
-  partitionMaybeFault = null
+  partitionMaybeFault = null,
+  reviewMaybeFault = null,
+  sealMaybeFault = null
 } = {}) => {
   if (!workspace || typeof workspace.createProjectFromScreenplay !== 'function'
     || typeof workspace.getProject !== 'function'
@@ -293,6 +301,52 @@ export const createScreenplayPipelineSupervisor = ({
       const partition = chain.find(({ revisionId }) => revisionId === partitionRevision);
       if (!partition) fail('MERGE_PARTITION_NOT_FOUND', 'partition revision 不存在于当前提交链');
       return partition;
+    },
+
+    async startReview({ projectId } = {}) {
+      return withFrozenProjectSource(projectId, ({ project, document }) => startIdentityReview({
+        projectRoot: project.projectRoot,
+        document,
+        maybeFault: reviewMaybeFault ?? undefined
+      }));
+    },
+
+    async applyReviewCommand({ projectId, sourceRevision, operationId, command } = {}) {
+      return withFrozenProjectSource(projectId, ({ project, document }) => applyIdentityReviewCommand({
+        projectRoot: project.projectRoot,
+        document,
+        sourceRevision,
+        operationId,
+        command,
+        maybeFault: reviewMaybeFault ?? undefined
+      }));
+    },
+
+    async undoReview({ projectId, sourceRevision, operationId } = {}) {
+      return withFrozenProjectSource(projectId, ({ project, document }) => undoIdentityReview({
+        projectRoot: project.projectRoot,
+        document,
+        sourceRevision,
+        operationId,
+        maybeFault: reviewMaybeFault ?? undefined
+      }));
+    },
+
+    async sealReview(request = {}) {
+      const allowed = ['operationId', 'projectId', 'sourceRevision'];
+      if (!request || typeof request !== 'object' || Array.isArray(request)
+        || Object.keys(request).sort().join('\0') !== allowed.sort().join('\0')) {
+        fail('IDENTITY_SEAL_ID_AUTHORITY_VIOLATION', '正式 ID 只能由宿主在 seal commit 边界分配');
+      }
+      const { projectId, sourceRevision, operationId } = request;
+      return withFrozenProjectSource(projectId, ({ project, document }) => sealIdentityReview({
+        projectRoot: project.projectRoot,
+        document,
+        sourceRevision,
+        operationId,
+        reviewMaybeFault: reviewMaybeFault ?? undefined,
+        sealMaybeFault: sealMaybeFault ?? undefined
+      }));
     },
 
     async start({ projectId } = {}) {

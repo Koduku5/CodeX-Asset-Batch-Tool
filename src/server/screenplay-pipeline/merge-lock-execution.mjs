@@ -61,3 +61,25 @@ export const withMergePartitionPublication = (lockPath, operation) => withTransi
   busyCode: 'MERGE_PARTITION_BUSY',
   busyMessage: 'partition publication lock 获取超时'
 }, operation);
+
+export const withIdentityReviewPublication = (lockPath, operation) => withTransientLock({
+  lockPath,
+  identity: {
+    kind: 'screenplay_identity_review_publication',
+    key: 'identity-review',
+    leaseMode: 'transient'
+  },
+  busyCode: 'IDENTITY_REVIEW_BUSY',
+  busyMessage: '审核 draft publication lock 获取超时'
+}, operation);
+
+export const withIdentitySealPublication = (lockPath, operation) => withTransientLock({
+  lockPath,
+  identity: {
+    kind: 'screenplay_identity_seal_publication',
+    key: 'identity-seal',
+    leaseMode: 'transient'
+  },
+  busyCode: 'IDENTITY_SEAL_BUSY',
+  busyMessage: '正式身份 seal publication lock 获取超时'
+}, operation);
