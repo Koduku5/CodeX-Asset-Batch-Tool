@@ -1,16 +1,19 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
 import { FormalAssetCatalog } from '../src/server/formal-asset-catalog.mjs';
 
-const makeCatalog = async (context) => {
+const makeCatalogFixture = async (context, options = {}) => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'ka-formal-asset-catalog-'));
   context.after(() => rm(root, { recursive: true, force: true }));
-  return new FormalAssetCatalog(path.join(root, 'catalog'));
+  const catalogRoot = path.join(root, 'catalog');
+  return { catalogRoot, catalog: new FormalAssetCatalog(catalogRoot, options) };
 };
+
+const makeCatalog = async (context) => (await makeCatalogFixture(context)).catalog;
 
 const internalCandidate = (assets) => ({ source: 'internal', assets });
 
@@ -147,4 +150,67 @@ test('accepts duplicate names but rejects invalid formal records without changin
     'publish-duplicate-names'
   );
   assert.deepEqual((await catalog.readRevision(sameNameReference)).assets, sameNameCandidate.assets);
+});
+
+test('recovers a complete publication across its journal and CURRENT crash windows', async (context) => {
+  for (const crashPhase of [
+    'after_journal_prepared',
+    'after_revision_installed',
+    'after_current_switched'
+  ]) {
+    const fixture = await makeCatalogFixture(context, {
+      maybeFault: (phase) => {
+        if (phase === crashPhase) throw new Error(`injected crash at ${phase}`);
+      }
+    });
+    const candidate = internalCandidate([formalAsset()]);
+
+    await assert.rejects(
+      fixture.catalog.publish(candidate, null, `publish-crash-${crashPhase}`),
+      new RegExp(`injected crash at ${crashPhase}`, 'u')
+    );
+
+    const recoveredCatalog = new FormalAssetCatalog(fixture.catalogRoot);
+    const recovered = await recoveredCatalog.readCurrent();
+    assert.deepEqual(recovered.assets, candidate.assets);
+    assert.deepEqual(await recoveredCatalog.readRevision(recovered.reference), recovered);
+  }
+});
+
+test('fails closed when persisted revision assets no longer match assetsSha256', async (context) => {
+  const { catalog, catalogRoot } = await makeCatalogFixture(context);
+  const reference = await catalog.publish(
+    internalCandidate([formalAsset()]),
+    null,
+    'publish-before-corruption'
+  );
+  const revisionPath = path.join(catalogRoot, 'revisions', `${reference.publicationId}.json`);
+  const revision = JSON.parse(await readFile(revisionPath, 'utf8'));
+  revision.assets[0].assetName = '被篡改的名称';
+  await writeFile(revisionPath, `${JSON.stringify(revision, null, 2)}\n`, 'utf8');
+
+  await assert.rejects(
+    catalog.readRevision(reference),
+    (error) => error?.code === 'FORMAL_ASSET_REVISION_CORRUPT'
+  );
+  await assert.rejects(
+    catalog.readCurrent(),
+    (error) => error?.code === 'FORMAL_ASSET_REVISION_CORRUPT'
+  );
+});
+
+test('preserves complete extension metadata without narrowing valid formal text', async (context) => {
+  const catalog = await makeCatalog(context);
+  const asset = {
+    ...formalAsset({ assetName: ' 灰雀 ' }),
+    evidenceBinding: { candidateIds: ['EP0001-CHAR-C0001'] }
+  };
+
+  const reference = await catalog.publish(
+    internalCandidate([asset]),
+    null,
+    'publish-extension-metadata'
+  );
+
+  assert.deepEqual((await catalog.readRevision(reference)).assets, [asset]);
 });

@@ -1,176 +1,259 @@
-import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, open, readFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { lstat, mkdir, open, readFile, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
 
+import { syncDirectoryBestEffort } from '../../engine/scripts/lib/pipeline-runtime/runtime-core.mjs';
+import {
+  FormalAssetCatalogError,
+  failFormalAssetCatalog,
+  makePublicationRevision,
+  normalizePublicationCandidate,
+  referencesMatch,
+  validateOperationId,
+  validatePublicationJournal,
+  validatePublicationReference,
+  validatePublicationRevision
+} from './formal-asset-catalog-contracts.mjs';
 import { writeJsonFileAtomic } from './storage/atomic-json-file.mjs';
 
-const FORMAL_ASSET_CATEGORIES = new Set([
-  'characters',
-  'extras',
-  'scenes',
-  'props',
-  'creatures'
-]);
-const FORMAL_ASSET_KEYS = [
-  'appearanceCount',
-  'assetId',
-  'assetName',
-  'category',
-  'productionNotes',
-  'scriptSetting',
-  'sourceOrder'
-];
-const revisionFilename = (publicationId) => `${publicationId}.json`;
+const MAX_POINTER_BYTES = 64 * 1024;
+const MAX_REVISION_BYTES = 64 * 1024 * 1024;
+const JOURNAL_NAME = 'PUBLICATION.json';
 
-const sha256 = (value) => createHash('sha256').update(value, 'utf8').digest('hex');
-
-const readJson = async (target) => JSON.parse(await readFile(target, 'utf8'));
-
-const referencesMatch = (left, right) => left === null
-  ? right === null
-  : right !== null
-    && left.publicationId === right.publicationId
-    && left.assetsSha256 === right.assetsSha256;
-
-export class FormalAssetCatalogError extends Error {
-  constructor(code, message, cause = null) {
-    super(message, cause ? { cause } : undefined);
-    this.name = 'FormalAssetCatalogError';
-    this.code = code;
+const readBoundedJson = async (target, maxBytes, errorCode, label) => {
+  try {
+    const info = await lstat(target);
+    if (!info.isFile() || info.isSymbolicLink() || info.size < 1 || info.size > maxBytes) {
+      failFormalAssetCatalog(errorCode, `${label}不是有界普通文件`);
+    }
+    return JSON.parse(await readFile(target, 'utf8'));
+  } catch (error) {
+    if (error instanceof FormalAssetCatalogError || error?.code === 'ENOENT') throw error;
+    failFormalAssetCatalog(errorCode, `${label}无法解析`, error);
   }
-}
-
-const fail = (code, message) => {
-  throw new FormalAssetCatalogError(code, message);
 };
 
-const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
-
-const isNonBlankText = (value, maxLength) => typeof value === 'string'
-  && value === value.trim()
-  && value.length > 0
-  && value.length <= maxLength
-  && !/[\u0000-\u001f\u007f]/u.test(value);
-
-const normalizeCandidate = (candidate) => {
-  if (!isRecord(candidate)
-    || !['internal', 'external'].includes(candidate.source)
-    || !Array.isArray(candidate.assets)) {
-    fail('FORMAL_ASSET_CANDIDATE_INVALID', '正式资产 publication candidate 结构无效');
+const writeJsonFileExclusive = async (target, value) => {
+  const handle = await open(target, 'wx', 0o600);
+  try {
+    await handle.writeFile(`${JSON.stringify(value, null, 2)}\n`, 'utf8');
+    await handle.sync();
+  } finally {
+    await handle.close();
   }
-  const seenAssetIds = new Set();
-  const assets = candidate.assets.map((asset) => {
-    if (!isRecord(asset)
-      || Object.keys(asset).sort().join('\0') !== FORMAL_ASSET_KEYS.join('\0')
-      || !isNonBlankText(asset.assetId, 128)
-      || !isNonBlankText(asset.assetName, 256)
-      || !isNonBlankText(asset.productionNotes, 32_768)
-      || !Number.isInteger(asset.sourceOrder)
-      || asset.sourceOrder < 1) {
-      fail('FORMAL_ASSET_RECORD_INCOMPLETE', '正式视觉资产记录缺少完整最小字段');
-    }
-    if (!FORMAL_ASSET_CATEGORIES.has(asset.category)) {
-      fail('FORMAL_ASSET_CATEGORY_INVALID', '正式视觉资产类别无效');
-    }
-    const internalFieldsValid = candidate.source !== 'internal'
-      || (isNonBlankText(asset.scriptSetting, 32_768)
-        && Number.isInteger(asset.appearanceCount)
-        && asset.appearanceCount >= 0);
-    const externalFieldsValid = candidate.source !== 'external'
-      || ((asset.scriptSetting === null
-          || (typeof asset.scriptSetting === 'string' && asset.scriptSetting.length <= 32_768))
-        && (asset.appearanceCount === null
-          || (Number.isInteger(asset.appearanceCount) && asset.appearanceCount >= 0)));
-    if (!internalFieldsValid || !externalFieldsValid) {
-      fail('FORMAL_ASSET_RECORD_INCOMPLETE', '正式视觉资产来源必填字段不完整');
-    }
-    if (seenAssetIds.has(asset.assetId)) {
-      fail('FORMAL_ASSET_DUPLICATE_ID', '正式资产 ID 在目录内必须全局唯一');
-    }
-    seenAssetIds.add(asset.assetId);
-    return Object.freeze({
-      assetId: asset.assetId,
-      category: asset.category,
-      assetName: asset.assetName,
-      productionNotes: asset.productionNotes,
-      scriptSetting: asset.scriptSetting,
-      appearanceCount: asset.appearanceCount,
-      sourceOrder: asset.sourceOrder
-    });
-  });
-  return Object.freeze({ source: candidate.source, assets: Object.freeze(assets) });
 };
+
+export { FormalAssetCatalogError } from './formal-asset-catalog-contracts.mjs';
 
 export class FormalAssetCatalog {
-  constructor(catalogRoot) {
+  constructor(catalogRoot, { maybeFault = async () => {} } = {}) {
     if (typeof catalogRoot !== 'string' || !path.isAbsolute(catalogRoot)) {
       throw new TypeError('FormalAssetCatalog root must be an absolute path');
     }
+    if (typeof maybeFault !== 'function') {
+      throw new TypeError('FormalAssetCatalog maybeFault must be a function');
+    }
     this.catalogRoot = path.resolve(catalogRoot);
     this.revisionsRoot = path.join(this.catalogRoot, 'revisions');
+    this.stagingRoot = path.join(this.catalogRoot, 'staging');
     this.currentPath = path.join(this.catalogRoot, 'CURRENT');
+    this.journalPath = path.join(this.catalogRoot, JOURNAL_NAME);
+    this.maybeFault = maybeFault;
     this.publicationTail = Promise.resolve();
   }
 
   async #ensureStorage() {
     await mkdir(this.revisionsRoot, { recursive: true });
+    await mkdir(this.stagingRoot, { recursive: true });
   }
 
-  async readCurrent() {
-    let reference;
+  async #readCurrentReference() {
+    let value;
     try {
-      reference = await readJson(this.currentPath);
+      value = await readBoundedJson(
+        this.currentPath,
+        MAX_POINTER_BYTES,
+        'FORMAL_ASSET_CURRENT_CORRUPT',
+        '正式视觉资产 CURRENT'
+      );
     } catch (error) {
       if (error?.code === 'ENOENT') return null;
       throw error;
     }
-    return this.readRevision(reference);
+    return validatePublicationReference(value, 'FORMAL_ASSET_CURRENT_CORRUPT');
   }
 
-  async readRevision(reference) {
-    const revision = await readJson(path.join(
-      this.revisionsRoot,
-      revisionFilename(reference.publicationId)
-    ));
-    if (revision.reference.assetsSha256 !== reference.assetsSha256) {
-      throw new Error('Formal asset revision reference does not match its content');
+  async #readRevisionPath(target, expectedReference) {
+    let value;
+    try {
+      value = await readBoundedJson(
+        target,
+        MAX_REVISION_BYTES,
+        'FORMAL_ASSET_REVISION_CORRUPT',
+        '正式视觉资产 revision'
+      );
+    } catch (error) {
+      if (error?.code === 'ENOENT') {
+        failFormalAssetCatalog('FORMAL_ASSET_REVISION_NOT_FOUND', '正式视觉资产 revision 不存在');
+      }
+      throw error;
     }
-    return revision;
+    return validatePublicationRevision(value, expectedReference);
   }
 
-  async #publish(candidate, expectedCurrentRef, operationId) {
-    const normalized = normalizeCandidate(candidate);
-    await this.#ensureStorage();
-    const current = await this.readCurrent();
-    if (!referencesMatch(expectedCurrentRef, current?.reference ?? null)) {
-      throw new FormalAssetCatalogError(
-        'FORMAL_ASSET_CURRENT_MISMATCH',
-        '正式资产目录已由其他 publication 更新'
+  #revisionPath(reference) {
+    return path.join(this.revisionsRoot, `${reference.publicationId}.json`);
+  }
+
+  #stagingPath(reference) {
+    return path.join(this.stagingRoot, `${reference.publicationId}.json`);
+  }
+
+  async #writePointer(target, value) {
+    await writeJsonFileAtomic(target, value);
+    await syncDirectoryBestEffort(path.dirname(target));
+  }
+
+  async #removeRecoveryFiles(journal) {
+    await rm(path.join(this.stagingRoot, journal.stagingName), { force: true });
+    await rm(this.journalPath, { force: true });
+    await Promise.all([
+      syncDirectoryBestEffort(this.stagingRoot),
+      syncDirectoryBestEffort(this.catalogRoot)
+    ]);
+  }
+
+  async #readJournal() {
+    let value;
+    try {
+      value = await readBoundedJson(
+        this.journalPath,
+        MAX_POINTER_BYTES,
+        'FORMAL_ASSET_RECOVERY_REQUIRED',
+        '正式视觉资产 publication journal'
+      );
+    } catch (error) {
+      if (error?.code === 'ENOENT') return null;
+      throw error;
+    }
+    return validatePublicationJournal(value);
+  }
+
+  async #installStagedRevision(journal) {
+    const stagedPath = path.join(this.stagingRoot, journal.stagingName);
+    const revisionPath = path.join(this.revisionsRoot, journal.revisionName);
+    try {
+      return await this.#readRevisionPath(revisionPath, journal.reference);
+    } catch (error) {
+      if (error?.code !== 'FORMAL_ASSET_REVISION_NOT_FOUND') throw error;
+    }
+    await this.#readRevisionPath(stagedPath, journal.reference);
+    try {
+      await rename(stagedPath, revisionPath);
+    } catch (error) {
+      if (!['EEXIST', 'EPERM'].includes(error?.code)) throw error;
+      await this.#readRevisionPath(revisionPath, journal.reference);
+      await rm(stagedPath, { force: true });
+    }
+    await syncDirectoryBestEffort(this.revisionsRoot);
+    return this.#readRevisionPath(revisionPath, journal.reference);
+  }
+
+  async #recoverPendingPublication() {
+    const journal = await this.#readJournal();
+    if (journal === null) return;
+    const currentReference = await this.#readCurrentReference();
+    if (referencesMatch(journal.reference, currentReference)) {
+      await this.#readRevisionPath(this.#revisionPath(journal.reference), journal.reference);
+      await this.#removeRecoveryFiles(journal);
+      return;
+    }
+    if (!referencesMatch(journal.expectedCurrentRef, currentReference)) {
+      failFormalAssetCatalog(
+        'FORMAL_ASSET_RECOVERY_REQUIRED',
+        '正式视觉资产 publication 的 CURRENT 已偏离恢复前提'
       );
     }
-    const publicationId = randomUUID();
-    const reference = Object.freeze({
-      publicationId,
-      assetsSha256: sha256(JSON.stringify(normalized.assets))
-    });
-    const revision = {
-      version: 1,
-      kind: 'formal-asset-catalog-revision',
-      reference,
-      source: normalized.source,
-      operationId,
-      assets: normalized.assets
-    };
-    const revisionPath = path.join(this.revisionsRoot, revisionFilename(publicationId));
-    const handle = await open(revisionPath, 'wx', 0o600);
-    try {
-      await handle.writeFile(`${JSON.stringify(revision, null, 2)}\n`, 'utf8');
-      await handle.sync();
-    } finally {
-      await handle.close();
+    await this.#installStagedRevision(journal);
+    const currentBeforeCommit = await this.#readCurrentReference();
+    if (!referencesMatch(journal.expectedCurrentRef, currentBeforeCommit)) {
+      failFormalAssetCatalog(
+        'FORMAL_ASSET_RECOVERY_REQUIRED',
+        '正式视觉资产 publication 恢复时 CAS 前提已变化'
+      );
     }
-    await this.readRevision(reference);
-    await writeJsonFileAtomic(this.currentPath, reference);
+    await this.#writePointer(this.currentPath, journal.reference);
+    await this.#removeRecoveryFiles(journal);
+  }
+
+  async readCurrent() {
+    await this.#ensureStorage();
+    await this.#recoverPendingPublication();
+    const reference = await this.#readCurrentReference();
+    return reference === null ? null : this.#readRevisionPath(this.#revisionPath(reference), reference);
+  }
+
+  async readRevision(referenceInput) {
+    const reference = validatePublicationReference(referenceInput);
+    return this.#readRevisionPath(this.#revisionPath(reference), reference);
+  }
+
+  async #publish(candidateInput, expectedCurrentRefInput, operationIdInput) {
+    const candidate = normalizePublicationCandidate(candidateInput);
+    const expectedCurrentRef = expectedCurrentRefInput === null
+      ? null
+      : validatePublicationReference(expectedCurrentRefInput);
+    const operationId = validateOperationId(operationIdInput);
+    await this.#ensureStorage();
+    await this.#recoverPendingPublication();
+    const currentReference = await this.#readCurrentReference();
+    if (!referencesMatch(expectedCurrentRef, currentReference)) {
+      failFormalAssetCatalog(
+        'FORMAL_ASSET_CURRENT_MISMATCH',
+        '正式视觉资产目录已由其他 publication 更新'
+      );
+    }
+
+    const revision = makePublicationRevision({
+      candidate,
+      operationId,
+      publicationId: randomUUID()
+    });
+    const reference = revision.reference;
+    const stagingName = `${reference.publicationId}.json`;
+    const journal = Object.freeze({
+      version: 1,
+      kind: 'formal-asset-catalog-publication',
+      phase: 'prepared',
+      operationId,
+      expectedCurrentRef,
+      reference,
+      stagingName,
+      revisionName: stagingName
+    });
+
+    const stagedPath = this.#stagingPath(reference);
+    await writeJsonFileExclusive(stagedPath, revision);
+    await syncDirectoryBestEffort(this.stagingRoot);
+    await this.#readRevisionPath(stagedPath, reference);
+    await this.#writePointer(this.journalPath, journal);
+    await this.maybeFault('after_journal_prepared');
+
+    await this.#installStagedRevision(journal);
+    const installedJournal = Object.freeze({ ...journal, phase: 'revision_installed' });
+    await this.#writePointer(this.journalPath, installedJournal);
+    await this.maybeFault('after_revision_installed');
+
+    const currentBeforeCommit = await this.#readCurrentReference();
+    if (!referencesMatch(expectedCurrentRef, currentBeforeCommit)) {
+      failFormalAssetCatalog(
+        'FORMAL_ASSET_CURRENT_MISMATCH',
+        '正式视觉资产目录在 CURRENT 提交前已变化'
+      );
+    }
+    await this.#writePointer(this.currentPath, reference);
+    await this.maybeFault('after_current_switched');
+    await this.#removeRecoveryFiles(installedJournal);
     return reference;
   }
 
