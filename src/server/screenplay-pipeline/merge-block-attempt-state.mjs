@@ -57,18 +57,20 @@ export const readMergeAttemptStates = async (projectRoot, blocks) => Promise.all
   blocks.map(({ blockId }) => readMergeAttemptState(projectRoot, blockId))
 );
 
+export const mergeAttemptMatchesBindings = (state, bindings) => bindings
+  .filter(Boolean)
+  .some((binding) => state.operationId === binding.operationId
+    && state.inputFingerprint === binding.inputFingerprint);
+
 export const recordMergeAttemptFailure = async (
   projectRoot,
   { blockId, operationId, inputFingerprint, errorCode, previousBinding = null }
 ) => {
   const existing = await readMergeAttemptState(projectRoot, blockId);
   if (existing !== null
-    && ![{
-      operationId, inputFingerprint
-    }, previousBinding].filter(Boolean).some((binding) => (
-      existing.operationId === binding.operationId
-      && existing.inputFingerprint === binding.inputFingerprint
-    ))) {
+    && !mergeAttemptMatchesBindings(existing, [
+      { operationId, inputFingerprint }, previousBinding
+    ])) {
     fail('MERGE_OPERATION_CONFLICT', '归并块 retry 状态已绑定其他 operation');
   }
   if (existing?.status === 'blocked') return existing;

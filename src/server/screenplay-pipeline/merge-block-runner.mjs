@@ -11,6 +11,7 @@ import { MergePartitionStore } from './first-merge-partition-store.mjs';
 import { reduceMergeOperations } from './first-merge-reducer.mjs';
 import {
   clearMergeAttemptState,
+  mergeAttemptMatchesBindings,
   readMergeAttemptState,
   recordMergeAttemptFailure
 } from './merge-block-attempt-state.mjs';
@@ -194,10 +195,7 @@ export const createMergeBlockRunner = ({
       }
       const existingAttempt = await readMergeAttemptState(projectRoot, blockId);
       if (existingAttempt !== null
-        && ![binding, previousBinding].filter(Boolean).some((candidate) => (
-          existingAttempt.operationId === candidate.operationId
-          && existingAttempt.inputFingerprint === candidate.inputFingerprint
-        ))) {
+        && !mergeAttemptMatchesBindings(existingAttempt, [binding, previousBinding])) {
         fail('MERGE_OPERATION_CONFLICT', '归并块 retry 状态已绑定其他 operation');
       }
       if (existingAttempt?.status === 'blocked') {
@@ -220,27 +218,32 @@ export const createMergeBlockRunner = ({
         execution = null;
         return attemptState.attempts;
       };
+      const reduceAndPersistExecution = async (returned, executionBinding, preparedState) => {
+        try {
+          const reduction = reduceMergeOperations({
+            response: returned.response,
+            invocation: preparedState.invocation,
+            candidates: preparedState.candidates,
+            predecessorGroups: preparedState.predecessorGroups
+          });
+          return await recordMergeReduction(
+            projectRoot, executionBinding, returned, reduction
+          );
+        } catch (error) {
+          attempts = await recordFailedAttempt(error);
+          return null;
+        }
+      };
       if (previousBinding !== null) {
         if (execution.stage === 'claimed') {
           execution = await authorizeNewWork(() => rebindUnsubmittedMergeClaim(
             projectRoot, previousBinding, binding, execution
           ));
         } else if (execution.stage === 'turn_returned') {
-          let previousReduction = null;
-          try {
-            previousReduction = reduceMergeOperations({
-              response: execution.response,
-              invocation: previousPrepared.invocation,
-              candidates: previousPrepared.candidates,
-              predecessorGroups: previousPrepared.predecessorGroups
-            });
-          } catch (error) {
-            attempts = await recordFailedAttempt(error);
-          }
-          if (previousReduction !== null) {
-            execution = await recordMergeReduction(
-              projectRoot, previousBinding, execution, previousReduction
-            );
+          execution = await reduceAndPersistExecution(
+            execution, previousBinding, previousPrepared
+          );
+          if (execution !== null) {
             execution = await authorizeNewWork(() => adoptMergeReduction(
               projectRoot, previousBinding, binding, execution
             ));
@@ -295,18 +298,8 @@ export const createMergeBlockRunner = ({
           fail('MERGE_TURN_OUTCOME_UNKNOWN', 'merge turn 已开始但没有可证明的终态，不得盲目重放');
         }
         if (execution.stage === 'turn_returned') {
-          try {
-            reduced = reduceMergeOperations({
-              response: execution.response,
-              invocation: prepared.invocation,
-              candidates: prepared.candidates,
-              predecessorGroups: prepared.predecessorGroups
-            });
-            execution = await recordMergeReduction(projectRoot, binding, execution, reduced);
-          } catch (error) {
-            attempts = await recordFailedAttempt(error);
-            continue;
-          }
+          execution = await reduceAndPersistExecution(execution, binding, prepared);
+          if (execution === null) continue;
           await mergeMaybeFault('after_reducer');
         }
         reduced = execution.reduction;
