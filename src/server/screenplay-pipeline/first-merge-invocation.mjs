@@ -53,12 +53,6 @@ export const prepareFirstMergeInvocation = ({
     });
     candidates.push(...receipt.candidates);
   }
-  if (failedMembers.length === block.members.length) {
-    fail(
-      'MERGE_ALL_FAILED_BLOCK_DEFERRED',
-      '全失败归并块的宿主 no-op checkpoint 属于 Issue #11，当前不得调用 Agent 或发布'
-    );
-  }
   const basis = mergeBindingFrom({
     blockId: block.blockId,
     members: [...block.members],

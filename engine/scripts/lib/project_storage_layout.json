@@ -57,6 +57,7 @@
     "coreferenceCandidates": ["身份消解", "候选"],
     "coreferenceMergeBlocks": ["身份消解", "归并块"],
     "coreferencePartitions": ["身份消解", "分区"],
+    "mergeBlockClaimLock": [".runtime", "locks", "merge-block-owner.json"],
     "firstMergePartitionLock": [".runtime", "locks", "first-merge-partition.json"],
     "firstMergePartitionJournal": [".runtime", "transactions", "first-merge-partition.json"],
     "firstMergePartitionStaging": [".runtime", "staging", "first-merge-partition"],

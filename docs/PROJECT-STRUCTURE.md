@@ -40,7 +40,7 @@
 │  │  │  ├─ 案件/{输入,回执,清单.json}
 │  │  │  ├─ 残余复查/案件/{输入,回执,清单.json}
 │  │  │  ├─ 账本/别名称呼.json
-│  │  │  ├─ 归并块/block-001.json
+│  │  │  ├─ 归并块/{block-001.json,block-002.json,...,*-attempts.json}
 │  │  │  └─ 分区/{CURRENT,revisions/<revisionId>.json}
 │  │  ├─ 累计记录/{角色记录.json,生物记录.json,群演记录.json,场景记录.json,道具记录.json,世界观记录.json,资产编号沿革.json}
 │  │  ├─ 待确认/记录.json
@@ -55,7 +55,7 @@
 │  │  │  └─ 内置出图/
 │  │  ├─ 交付/{validation-receipt.json,资产表范围.json}
 │  │  └─ .runtime/
-│  │     ├─ locks/{first-merge-partition.json,...}
+│  │     ├─ locks/{merge-block-owner.json,first-merge-partition.json,...}
 │  │     ├─ transactions/{first-merge-partition.json,...}
 │  │     └─ staging/{first-merge-partition,...}/
 │  └─ 内置参考图/

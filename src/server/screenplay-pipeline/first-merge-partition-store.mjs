@@ -23,7 +23,23 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-
 const REVISION_FILE = /^([0-9a-f-]{36})\.json$/u;
 const MAX_BYTES = 64 * 1024 * 1024;
 const wait = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+const LEGACY_REVISION_KEYS = Object.freeze([
+  'blockId', 'candidateReceiptHashes', 'failedMembers', 'groups', 'inputFingerprint',
+  'members', 'operationHash', 'operationId', 'partitionHash', 'predecessor',
+  'protocolVersion', 'revisionId', 'rules', 'runFence', 'sourceFingerprint'
+]);
+const REVISION_KEYS = Object.freeze([...LEGACY_REVISION_KEYS, 'checkpointType']);
 const revisionPayload = (value) => ({
+  protocolVersion: value.protocolVersion,
+  revisionId: value.revisionId,
+  operationId: value.operationId,
+  operationHash: value.operationHash,
+  checkpointType: value.checkpointType,
+  inputFingerprint: value.inputFingerprint,
+  ...mergeBindingFrom(value),
+  groups: value.groups
+});
+const legacyRevisionPayload = (value) => ({
   protocolVersion: value.protocolVersion,
   revisionId: value.revisionId,
   operationId: value.operationId,
@@ -38,31 +54,38 @@ const referenceFor = (revision) => Object.freeze({
   partitionHash: revision.partitionHash
 });
 
+const referenceIsValid = (value) => exactKeys(value, ['partitionHash', 'revisionId'])
+  && UUID.test(value.revisionId ?? '') && SHA256.test(value.partitionHash ?? '');
+
 const validateReference = (value) => {
-  if (!exactKeys(value, ['partitionHash', 'revisionId'])
-    || !UUID.test(value.revisionId ?? '') || !SHA256.test(value.partitionHash ?? '')) {
+  if (!referenceIsValid(value)) {
     fail('MERGE_PARTITION_STATE_INVALID', 'partition reference 无效');
   }
   return structuredClone(value);
 };
 
 const validateRevision = (value, expectedReference = null) => {
-  if (!exactKeys(value, [
-    'blockId', 'candidateReceiptHashes', 'failedMembers', 'groups', 'inputFingerprint',
-    'members', 'operationHash', 'operationId', 'partitionHash', 'predecessor',
-    'protocolVersion', 'revisionId', 'rules', 'runFence', 'sourceFingerprint'
-  ])
+  const legacy = exactKeys(value, LEGACY_REVISION_KEYS);
+  if ((!legacy && !exactKeys(value, REVISION_KEYS))
     || value.protocolVersion !== 1
     || !UUID.test(value.revisionId ?? '')
     || !SHA256.test(value.partitionHash ?? '')
     || !SHA256.test(value.operationHash ?? '')
     || !SHA256.test(value.inputFingerprint ?? '')
+    || (!legacy && !['merge', 'noop'].includes(value.checkpointType))
     || !Array.isArray(value.groups)
     || !Array.isArray(value.members)
     || !Array.isArray(value.failedMembers)
     || !Array.isArray(value.candidateReceiptHashes)
+    || (value.predecessor !== null && !referenceIsValid(value.predecessor))
     || value.inputFingerprint !== mergeBindingFingerprint(value)
-    || value.partitionHash !== jsonSha256(revisionPayload(value))) {
+    || value.partitionHash !== jsonSha256(
+      legacy ? legacyRevisionPayload(value) : revisionPayload(value)
+    )
+    || (!legacy && value.checkpointType === 'noop'
+      && (value.groups.length !== 0 || value.failedMembers.length !== value.members.length))
+    || (!legacy && value.checkpointType === 'merge'
+      && value.failedMembers.length === value.members.length)) {
     fail('MERGE_PARTITION_STATE_INVALID', 'partition revision 字段或 hash 无效');
   }
   const reference = referenceFor(value);
@@ -158,12 +181,14 @@ export class FirstMergePartitionStore {
         || value.protocolVersion !== 1
         || value.kind !== 'screenplay-first-partition-publication'
         || !['prepared', 'revision_installed'].includes(value.phase)
-        || value.expectedCurrentRef !== null
+        || (value.expectedCurrentRef !== null
+          && !exactKeys(value.expectedCurrentRef, ['partitionHash', 'revisionId']))
         || value.revisionName !== `${value.reference?.revisionId}.json`
         || value.stagingName !== value.revisionName) {
         fail('MERGE_PARTITION_RECOVERY_REQUIRED', 'partition publication journal 无效');
       }
       validateReference(value.reference);
+      if (value.expectedCurrentRef !== null) validateReference(value.expectedCurrentRef);
       return value;
     } catch (error) {
       if (error?.code === 'ENOENT') return null;
@@ -291,7 +316,7 @@ export class FirstMergePartitionStore {
     });
   }
 
-  async publish({ invocation, operationId, operationHash, groups }) {
+  async publish({ invocation, operationId, operationHash, groups, checkpointType = 'merge' }) {
     await this.#ensureStorage();
     return this.#withLock(async () => {
       await this.#recover();
@@ -312,6 +337,7 @@ export class FirstMergePartitionStore {
         revisionId: randomUUID(),
         operationId,
         operationHash,
+        checkpointType,
         inputFingerprint: invocation.inputFingerprint,
         ...mergeBindingFrom(invocation),
         groups
@@ -360,6 +386,30 @@ export class FirstMergePartitionStore {
       await this.#recover();
       const reference = await this.#readReference();
       return reference === null ? null : this.#readRevision(reference.revisionId, reference);
+    });
+  }
+
+  async readCommittedChain() {
+    await this.#ensureStorage();
+    return this.#withLock(async () => {
+      await this.#recover();
+      let reference = await this.#readReference();
+      if (reference === null) return [];
+      const newestFirst = [];
+      const seen = new Set();
+      while (reference !== null) {
+        if (seen.has(reference.revisionId)) {
+          fail('MERGE_PARTITION_STATE_INVALID', 'partition predecessor 链包含循环');
+        }
+        seen.add(reference.revisionId);
+        const revision = await this.#readRevision(reference.revisionId, reference);
+        if (revision === null) {
+          fail('MERGE_PARTITION_STATE_INVALID', 'partition predecessor revision 缺失');
+        }
+        newestFirst.push(revision);
+        reference = revision.predecessor;
+      }
+      return newestFirst.reverse();
     });
   }
 
