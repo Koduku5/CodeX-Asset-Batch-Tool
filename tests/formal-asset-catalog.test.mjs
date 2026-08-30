@@ -40,6 +40,11 @@ const waitForChildMessage = (child, expectedType) => new Promise((resolve, rejec
   child.on('exit', onExit);
 });
 
+const waitForChildExit = (child) => new Promise((resolve, reject) => {
+  child.once('error', reject);
+  child.once('exit', (code, signal) => resolve({ code, signal }));
+});
+
 const startCatalogProcess = (context, input) => {
   const child = fork(processFixturePath, [], {
     env: {
@@ -369,6 +374,50 @@ test('keeps the old complete revision after a crash that only persisted staging'
   );
   assert.deepEqual((await recoveredCatalog.readCurrent()).reference, replayed);
   assert.deepEqual((await recoveredCatalog.readRevision(replayed)).assets, newCandidate.assets);
+});
+
+test('a new process recovers every publication boundary after the publisher exits', async (context) => {
+  for (const exitAt of [
+    'after_staging_persisted',
+    'after_journal_prepared',
+    'after_revision_installed',
+    'before_current_switched',
+    'after_current_switched'
+  ]) {
+    const fixture = await makeCatalogFixture(context);
+    const oldCandidate = internalCandidate([formalAsset({ assetName: `旧目录-${exitAt}` })]);
+    const oldReference = await fixture.catalog.publish(
+      oldCandidate,
+      null,
+      `process-exit-baseline-${exitAt}`
+    );
+    const newCandidate = internalCandidate([formalAsset({ assetName: `新目录-${exitAt}` })]);
+    const operationId = `process-exit-publication-${exitAt}`;
+    const publisher = startCatalogProcess(context, {
+      catalogRoot: fixture.catalogRoot,
+      candidate: newCandidate,
+      expectedCurrentRef: oldReference,
+      operationId,
+      exitAt
+    });
+
+    await waitForChildMessage(publisher, 'ready');
+    const exited = waitForChildExit(publisher);
+    publisher.send({ type: 'start' });
+    assert.deepEqual(await exited, { code: 86, signal: null });
+
+    const recoveredCatalog = new FormalAssetCatalog(fixture.catalogRoot);
+    const recovered = await recoveredCatalog.readCurrent();
+    const expectedAssets = exitAt === 'after_staging_persisted'
+      ? oldCandidate.assets
+      : newCandidate.assets;
+    assert.deepEqual(recovered.assets, expectedAssets);
+    assert.deepEqual(await recoveredCatalog.readRevision(recovered.reference), recovered);
+
+    const replayed = await recoveredCatalog.publish(newCandidate, oldReference, operationId);
+    assert.deepEqual((await recoveredCatalog.readCurrent()).assets, newCandidate.assets);
+    assert.deepEqual(await recoveredCatalog.readRevision(replayed), await recoveredCatalog.readCurrent());
+  }
 });
 
 test('fails closed when persisted revision assets no longer match assetsSha256', async (context) => {

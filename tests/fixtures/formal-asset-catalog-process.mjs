@@ -18,6 +18,7 @@ const waitForMessage = (expectedType) => new Promise((resolve) => {
 });
 
 const maybeFault = async (phase) => {
+  if (phase === input.exitAt) process.exit(86);
   if (phase !== input.pauseAt) return;
   process.send?.({ type: 'paused', phase });
   await waitForMessage('continue');
