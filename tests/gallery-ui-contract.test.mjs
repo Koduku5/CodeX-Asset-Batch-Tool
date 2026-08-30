@@ -4,11 +4,12 @@ import test from 'node:test';
 
 const source = (path) => readFile(new URL(`../${path}`, import.meta.url), 'utf8');
 
-test('gallery UI uses server pages, thumbnails, and generation-bound version history', async () => {
-  const [hook, assetPages, versionPages, imageDetails, dialog, lightbox, grid, derivationDrawer, toolRail, toolbar, segmentedFilter] = await Promise.all([
+test('gallery UI uses server pages, explicit primary image groups, thumbnails, and generation-bound version history', async () => {
+  const [hook, assetPages, versionPages, imageGroups, imageDetails, dialog, lightbox, grid, derivationDrawer, toolRail, toolbar, segmentedFilter] = await Promise.all([
     source('src/ui/features/gallery/use-gallery.ts'),
     source('src/ui/features/gallery/use-gallery-asset-pages.ts'),
     source('src/ui/features/gallery/use-gallery-version-pages.ts'),
+    source('src/ui/features/gallery/use-gallery-image-groups.ts'),
     source('src/ui/features/gallery/use-gallery-image-details.ts'),
     source('src/ui/features/gallery/gallery-dialog.tsx'),
     source('src/ui/features/gallery/gallery-lightbox.tsx'),
@@ -35,6 +36,10 @@ test('gallery UI uses server pages, thumbnails, and generation-bound version his
   assert.match(versionPages, /GALLERY_VERSION_PAGE_CHANGED/u);
   assert.match(versionPages, /loadAssetVersions\(assetId, 0\)/u);
   assert.match(versionPages, /activeProjectId\.current !== requestProjectId/u);
+  assert.match(imageGroups, /adapter\.listImageGroups/u);
+  assert.match(imageGroups, /adapter\.getImageGroup/u);
+  assert.match(imageGroups, /activeProjectId\.current !== requestProjectId/u);
+  assert.match(hook, /useGalleryImageGroups/u);
   assert.match(imageDetails, /adapter\.getImageDetail/u);
   assert.match(imageDetails, /activeProjectId\.current !== requestProjectId/u);
   assert.match(
@@ -50,7 +55,10 @@ test('gallery UI uses server pages, thumbnails, and generation-bound version his
   assert.match(lightbox, /loadMoreVersions/u);
   assert.match(lightbox, /detail\?\.revisionInstruction/u);
   assert.doesNotMatch(lightbox, /selectedVersion\.revisionInstruction/u);
-  assert.match(lightbox, /groupVersions\(versions\)/u);
+  assert.match(lightbox, /groupVersions\(versions, primaryGroup\)/u);
+  assert.match(lightbox, /primaryGroup\.currentVersionId/u);
+  assert.doesNotMatch(lightbox, /group\.id === "primary"/u);
+  assert.doesNotMatch(lightbox, /Date\.parse\(right\.createdAt\) - Date\.parse\(left\.createdAt\)/u);
   assert.match(lightbox, /view === "group"/u);
   assert.match(lightbox, /groups\.length > 1 \? "group" : "detail"/u);
   assert.match(lightbox, /<DialogDescription className="sr-only">选择要查看的图片/u);

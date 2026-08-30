@@ -2,13 +2,11 @@ import {
   ASSET_TYPES,
   BATCH_ID,
   createGalleryDtoValidators,
+  createGalleryImageGroupValidators,
   DERIVATION_PRESET_ID,
+  IMAGE_GROUP_ID,
   IMAGE_ID
 } from './gallery-adapter-dto.mjs';
-import {
-  createGalleryImageGroupValidators,
-  IMAGE_GROUP_ID
-} from './gallery-adapter-image-groups.mjs';
 
 const PROJECT_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/u;
 
@@ -45,6 +43,14 @@ export const responseId = (value, label, pattern) => {
 
 export const requestedId = (value, label, code, pattern) => {
   if (typeof value !== 'string' || !pattern.test(value)) fail(code, `${label}无效`);
+  return value;
+};
+
+export const requestedAssetId = (value) => {
+  if (typeof value !== 'string' || !value.trim() || value.length > 128
+    || value.includes('\0') || value.includes('/')) {
+    fail('INVALID_GALLERY_ASSET_ID', '图库资产编号无效');
+  }
   return value;
 };
 

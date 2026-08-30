@@ -2,8 +2,13 @@ import {
   createGalleryPageValidators,
   createGalleryRevisionBatchValidators
 } from './gallery-adapter-pages.mjs';
+import {
+  createGalleryImageGroupValidators,
+  IMAGE_GROUP_ID
+} from './gallery-adapter-image-groups.mjs';
 
 export const IMAGE_ID = /^img-[a-f0-9]{64}$/u;
+export { IMAGE_GROUP_ID };
 export const BATCH_ID = /^rev-batch-[a-f0-9]{32}$/u;
 export const ASSET_TYPES = new Set(['characters', 'creatures', 'extras', 'scenes', 'props', 'external']);
 export const DERIVATION_PRESET_ID = /^[a-z][a-z0-9-]{0,63}$/u;
@@ -469,3 +474,5 @@ export const createGalleryDtoValidators = ({
     validateVersionPage
   });
 };
+
+export { createGalleryImageGroupValidators };

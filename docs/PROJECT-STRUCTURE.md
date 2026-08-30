@@ -99,7 +99,7 @@
 - WPF 使用 partial class 按窗口舞台、桥接脚本、API 批次 RPC 和通用 RPC 契约分离；原生互操作只留在桌面层。
 - 桌面在线更新以 `ReleaseUpdater` 为供应商无关门面；配置读取、Gitea API 适配、下载校验与缓存所有权分别放在 `ReleaseUpdater.cs`、`ReleaseUpdater.Gitea.cs`、`ReleaseUpdater.Download.cs` 和 `ReleaseUpdater.Storage.cs`。供应商 URL、令牌或跳转规则不得散落到 UI/协调器。
 - React 根入口不保存业务逻辑；工作台副作用进入 hook/controller，视图进入对应 feature，协议校验进入 service adapter。
-- 图库资产页、版本页和图片详情状态分别由 `use-gallery-asset-pages.ts`、`use-gallery-version-pages.ts`、`use-gallery-image-details.ts` 管理；adapter 的 DTO 校验集中在 `gallery-adapter-dto.mjs`，不得重新堆回总 hook 或 adapter 门面。
+- 图库资产页、版本页和图片详情状态分别由 `use-gallery-asset-pages.ts`、`use-gallery-version-pages.ts`、`use-gallery-image-details.ts` 管理；adapter 的 DTO 校验由 `gallery-adapter-dto.mjs` 统一装配，图片组子域校验位于 `gallery-adapter-image-groups.mjs`，不得重新堆回总 hook 或 adapter 门面。
 
 ## 图库数据与网页边界
 

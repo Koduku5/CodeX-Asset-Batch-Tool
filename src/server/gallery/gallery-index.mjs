@@ -18,7 +18,7 @@ import { listSafeFiles, writeJsonAtomic, writeJsonImmutable } from './persistenc
 import { isObject, normalizeReceipt, receiptsEquivalent } from './receipt-contracts.mjs';
 import { ensureSafeDirectory, readSafeJson } from './path-safety.mjs';
 import { mapWithConcurrency } from './async-pool.mjs';
-import { makePrimaryImageGroupId } from './image-group-contracts.mjs';
+import { makePrimaryImageGroupId } from './service-contracts.mjs';
 
 export const galleryPaths = (projectRoot) => Object.freeze({
   root: join(projectRoot, ...GALLERY_RELATIVE_ROOT),

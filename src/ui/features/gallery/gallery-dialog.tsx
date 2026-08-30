@@ -408,6 +408,10 @@ export function GalleryDialog({
         open={open && Boolean(gallery.lightboxAsset)}
         onOpenChange={gallery.setLightboxOpen}
         asset={gallery.lightboxAsset}
+        primaryGroup={gallery.lightboxPrimaryGroup}
+        imageGroupLoading={gallery.lightboxImageGroupLoading}
+        imageGroupError={gallery.lightboxImageGroupError}
+        retryImageGroup={gallery.retryLightboxImageGroup}
         imageUrl={imageUrl}
         thumbnailUrl={thumbnailUrl}
         hasMoreVersions={gallery.hasMoreVersions}

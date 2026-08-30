@@ -38,7 +38,7 @@ import { createGalleryMutationGuard } from './gallery/mutation-guards.mjs';
 import { createGalleryOutputMutations } from './gallery/output-mutations.mjs';
 import { createGalleryExternalAssetOperations } from './gallery/external-asset-operations.mjs';
 import { createGalleryTrashOperations } from './gallery/trash-operations.mjs';
-import { makePrimaryImageGroupId } from './gallery/image-group-contracts.mjs';
+import { makePrimaryImageGroupId } from './gallery/service-contracts.mjs';
 
 export { GalleryServiceError } from './gallery/errors.mjs';
 export {

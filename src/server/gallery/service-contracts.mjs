@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { MAX_GALLERY_IMAGE_BATCH_ITEMS } from '../../shared/gallery-batch-contract.mjs';
 import {
   IMAGE_ID_PATTERN,
@@ -5,6 +6,12 @@ import {
 } from './constants.mjs';
 import { fail } from './errors.mjs';
 import { makeImportedImageId } from './receipt-contracts.mjs';
+
+export const IMAGE_GROUP_ID_PATTERN = /^grp-[a-f0-9]{64}$/u;
+
+export const makePrimaryImageGroupId = (assetKey) => (
+  `grp-${createHash('sha256').update('primary').update('\0').update(assetKey).digest('hex')}`
+);
 
 export const assertProjectId = (value) => {
   if (typeof value !== 'string' || !PROJECT_ID_PATTERN.test(value)) {

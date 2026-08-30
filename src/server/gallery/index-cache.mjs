@@ -22,7 +22,7 @@ import { mapWithConcurrency } from './async-pool.mjs';
 import {
   IMAGE_GROUP_ID_PATTERN,
   makePrimaryImageGroupId
-} from './image-group-contracts.mjs';
+} from './service-contracts.mjs';
 
 const INDEX_VERSION = 4;
 const INTEGRITY_STATUSES = new Set(['available', 'missing', 'corrupt']);

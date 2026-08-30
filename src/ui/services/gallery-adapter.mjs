@@ -8,6 +8,7 @@ import {
   envelope,
   fail,
   projectId,
+  requestedAssetId,
   requestedId,
   validateCurrentReceipt,
   validateDerivationPresetList,
@@ -142,10 +143,7 @@ export class GalleryAdapter extends GalleryLifecycleAdapterBase {
     expectedGeneration = /** @type {string | null} */ (null)
   }) {
     const id = projectId(requestedProjectId);
-    if (typeof assetId !== 'string' || !assetId.trim() || assetId.length > 128
-      || assetId.includes('\0') || assetId.includes('/')) {
-      fail('INVALID_GALLERY_ASSET_ID', '图库资产编号无效');
-    }
+    const idOfAsset = requestedAssetId(assetId);
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100
       || !Number.isSafeInteger(offset) || offset < 0 || offset > 10_000_000) {
       fail('INVALID_GALLERY_PAGE', '图库版本分页条件无效');
@@ -160,12 +158,12 @@ export class GalleryAdapter extends GalleryLifecycleAdapterBase {
       ...(expectedGeneration ? { generation: expectedGeneration } : {})
     });
     const page = await this.request(
-      `/api/projects/${encodeURIComponent(id)}/gallery/assets/${encodeURIComponent(assetId)}/versions?${search}`,
+      `/api/projects/${encodeURIComponent(id)}/gallery/assets/${encodeURIComponent(idOfAsset)}/versions?${search}`,
       { method: 'GET' },
       validateVersionPage,
       '读取图库版本分页'
     );
-    if (page.projectId !== id || page.assetId !== assetId) {
+    if (page.projectId !== id || page.assetId !== idOfAsset) {
       fail('PROJECT_MISMATCH', '图库版本分页与请求不一致');
     }
     if (page.page.offset !== offset || page.page.limit !== limit
@@ -177,17 +175,14 @@ export class GalleryAdapter extends GalleryLifecycleAdapterBase {
 
   async listImageGroups({ projectId: requestedProjectId, assetId }) {
     const id = projectId(requestedProjectId);
-    if (typeof assetId !== 'string' || !assetId.trim() || assetId.length > 128
-      || assetId.includes('\0') || assetId.includes('/')) {
-      fail('INVALID_GALLERY_ASSET_ID', '图库资产编号无效');
-    }
+    const idOfAsset = requestedAssetId(assetId);
     const result = await this.request(
-      `/api/projects/${encodeURIComponent(id)}/gallery/assets/${encodeURIComponent(assetId)}/groups`,
+      `/api/projects/${encodeURIComponent(id)}/gallery/assets/${encodeURIComponent(idOfAsset)}/groups`,
       { method: 'GET' },
       validateImageGroupList,
       '读取图片组列表'
     );
-    if (result.projectId !== id || result.assetId !== assetId) {
+    if (result.projectId !== id || result.assetId !== idOfAsset) {
       fail('PROJECT_MISMATCH', '图片组列表与请求不一致');
     }
     return result;

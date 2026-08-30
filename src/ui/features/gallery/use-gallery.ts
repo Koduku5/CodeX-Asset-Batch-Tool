@@ -10,6 +10,7 @@ import type {
 } from "@/features/gallery/gallery-types"
 import { useGalleryAssetPages } from "@/features/gallery/use-gallery-asset-pages"
 import { useGalleryImageDetails } from "@/features/gallery/use-gallery-image-details"
+import { useGalleryImageGroups } from "@/features/gallery/use-gallery-image-groups"
 import {
   type VersionPageState,
   useGalleryVersionPages,
@@ -86,6 +87,13 @@ export function useGallery({
     versionRequests,
   })
   const imageDetails = useGalleryImageDetails({
+    activeProjectId,
+    adapter,
+    contextVersion,
+    open,
+    projectId,
+  })
+  const { imageGroupStates, loadImageGroup } = useGalleryImageGroups({
     activeProjectId,
     adapter,
     contextVersion,
@@ -236,6 +244,7 @@ export function useGallery({
       })
       notify(`已将 ${asset.assetName} 的所选版本设为图库当前版本`)
       await Promise.all([
+        loadImageGroup(asset.assetId, true),
         loadAssetVersions(asset.assetId, 0),
         loadPage({ background: true, forceRefresh: true }),
       ])
@@ -249,7 +258,11 @@ export function useGallery({
       if (requestContext === contextVersion.current
         && activeProjectId.current === requestProjectId) setUpdatingImageId(null)
     }
-  }, [adapter, loadAssetVersions, loadPage, notify, projectId, setState])
+  }, [adapter, loadAssetVersions, loadImageGroup, loadPage, notify, projectId, setState])
+
+  const lightboxImageGroup = lightboxAssetId
+    ? imageGroupStates.get(lightboxAssetId) ?? null
+    : null
 
   return {
     clearSelection,
@@ -262,6 +275,9 @@ export function useGallery({
         && versionPages.get(lightboxAssetId)?.nextOffset !== undefined
       : false,
     lightboxAsset,
+    lightboxPrimaryGroup: lightboxImageGroup?.detail ?? null,
+    lightboxImageGroupError: lightboxImageGroup?.error ?? "",
+    lightboxImageGroupLoading: lightboxImageGroup?.loading ?? false,
     lightboxVersionError: lightboxAssetId ? versionPages.get(lightboxAssetId)?.error ?? "" : "",
     lightboxVersionsLoading: lightboxAssetId
       ? versionPages.get(lightboxAssetId)?.loading ?? false
@@ -279,11 +295,15 @@ export function useGallery({
     matchingAssetCount,
     openLightbox: (assetId: string) => {
       setLightboxAssetId(assetId)
+      void loadImageGroup(assetId)
       void loadAssetVersions(assetId)
     },
     projectId,
     query,
     refresh,
+    retryLightboxImageGroup: () => lightboxAssetId
+      ? loadImageGroup(lightboxAssetId, true)
+      : Promise.resolve(),
     refreshing,
     selectedAssets,
     selectedImageIds,

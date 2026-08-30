@@ -35,7 +35,7 @@
 - `gallery-revision-supervisor.mjs`：550 → 263 行；状态契约、汇总和状态机进入 `gallery/revision-supervisor-state.mjs`。
 - `gallery-service.mjs`：534 → 343 行；纯契约与只读操作分别进入 `gallery/service-contracts.mjs`、`gallery/service-read-operations.mjs`。
 - `use-gallery.ts`：532 → 260 行；资产分页、版本分页和图片详情进入三个独立 hook。
-- `gallery-adapter.mjs`：518 → 357 行；DTO 校验进入 `gallery-adapter-dto.mjs`。
+- `gallery-adapter.mjs`：518 → 357 行；DTO 校验由 `gallery-adapter-dto.mjs` 统一装配，图片组子域使用 `gallery-adapter-image-groups.mjs` 扩展。
 
 上述 7 个活跃主模块另设 480 行余量门禁；若继续增长，必须先扩展相应子域。`build_workbook.mjs` 仍是较长的连续交付编排，但继续受 550 行总门禁约束。公开门面的更严格上限保持不变。
 

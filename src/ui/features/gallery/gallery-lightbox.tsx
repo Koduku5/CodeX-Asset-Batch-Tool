@@ -36,6 +36,7 @@ import {
 import type {
   GalleryAsset,
   GalleryImageDetail,
+  GalleryImageGroupDetail,
   GalleryNotify,
   GalleryVersion,
 } from "@/features/gallery/gallery-types"
@@ -50,30 +51,44 @@ type VersionGroup = {
   id: string
   label: string
   versions: GalleryVersion[]
+  currentVersionId: string | null
 }
 
-const groupLabel = (version: GalleryVersion) => version.outputPurpose === "primary"
-  ? "资产主图"
-  : version.derivationTitle ?? "其他衍生图"
+const groupLabel = (version: GalleryVersion) => version.derivationTitle ?? "其他衍生图"
 
-const groupId = (version: GalleryVersion) => version.outputPurpose === "primary"
-  ? "primary"
-  : version.derivationPresetId
+const groupId = (version: GalleryVersion) => version.derivationPresetId
     ? `preset:${version.derivationPresetId}`
     : `legacy:${version.outputPurpose}:${version.derivationTitle ?? "other"}`
 
-const groupVersions = (versions: readonly GalleryVersion[]): VersionGroup[] => {
+const groupVersions = (
+  versions: readonly GalleryVersion[],
+  primaryGroup: GalleryImageGroupDetail,
+): VersionGroup[] => {
+  const byImageId = new Map(versions.map((version) => [version.imageId, version]))
+  const primaryVersions = [primaryGroup.currentVersion, ...primaryGroup.historyVersions]
+    .flatMap((member) => {
+      const version = byImageId.get(member.imageId)
+      return version ? [version] : []
+    })
   const groups = new Map<string, VersionGroup>()
   for (const version of versions) {
+    if (version.outputPurpose === "primary") continue
     const id = groupId(version)
     const existing = groups.get(id)
     if (existing) existing.versions.push(version)
-    else groups.set(id, { id, label: groupLabel(version), versions: [version] })
+    else groups.set(id, {
+      id,
+      label: groupLabel(version),
+      versions: [version],
+      currentVersionId: null,
+    })
   }
-  return [...groups.values()].sort((left, right) => (
-    Number(left.id !== "primary") - Number(right.id !== "primary")
-    || left.label.localeCompare(right.label, "zh-CN")
-  ))
+  return [{
+    id: primaryGroup.groupId,
+    label: "资产主图",
+    versions: primaryVersions,
+    currentVersionId: primaryGroup.currentVersionId,
+  }, ...[...groups.values()].sort((left, right) => left.label.localeCompare(right.label, "zh-CN"))]
 }
 
 function VersionBadge({ version }: { version: GalleryVersion }) {
@@ -158,6 +173,10 @@ export function GalleryLightbox({
   open,
   onOpenChange,
   asset,
+  primaryGroup,
+  imageGroupLoading,
+  imageGroupError,
+  retryImageGroup,
   imageUrl,
   thumbnailUrl,
   hasMoreVersions,
@@ -181,6 +200,10 @@ export function GalleryLightbox({
   open: boolean
   onOpenChange: (open: boolean) => void
   asset: GalleryAsset | null
+  primaryGroup: GalleryImageGroupDetail | null
+  imageGroupLoading: boolean
+  imageGroupError: string
+  retryImageGroup: () => void | Promise<unknown>
   imageUrl: (imageId: string) => string
   thumbnailUrl: (imageId: string) => string
   hasMoreVersions: boolean
@@ -204,27 +227,29 @@ export function GalleryLightbox({
   const [view, setView] = React.useState<"group" | "detail">("group")
   const [selectedImageId, setSelectedImageId] = React.useState<string | null>(null)
   const [imageFailed, setImageFailed] = React.useState(false)
-  const versions = React.useMemo(
-    () => [...(asset?.versions ?? [])].sort((left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt)),
-    [asset?.versions],
+  const versions = React.useMemo(() => [...(asset?.versions ?? [])], [asset?.versions])
+  const groups = React.useMemo(
+    () => primaryGroup ? groupVersions(versions, primaryGroup) : [],
+    [primaryGroup, versions],
   )
-  const groups = React.useMemo(() => groupVersions(versions), [versions])
-  const selectedVersion = versions.find((version) => version.imageId === selectedImageId) ?? versions[0] ?? null
+  const selectedVersion = versions.find((version) => version.imageId === selectedImageId)
+    ?? versions.find((version) => version.imageId === primaryGroup?.currentVersionId)
+    ?? null
   const activeGroup = groups.find((group) => group.versions.some(
     (version) => version.imageId === selectedVersion?.imageId,
   )) ?? groups[0] ?? null
   const versionIndex = Math.max(0, activeGroup?.versions.findIndex((version) => version.imageId === selectedVersion?.imageId) ?? 0)
 
   React.useEffect(() => {
-    if (open && asset) {
+    if (open && asset && primaryGroup) {
       setView(groups.length > 1 ? "group" : "detail")
-      setSelectedImageId(asset.currentImageId)
+      setSelectedImageId(primaryGroup.currentVersionId)
     }
     else {
       setView("group")
       setSelectedImageId(null)
     }
-  }, [asset?.assetId, groups.length, open])
+  }, [asset?.assetId, groups.length, open, primaryGroup?.currentVersionId])
 
   React.useEffect(() => {
     setImageFailed(false)
@@ -249,7 +274,26 @@ export function GalleryLightbox({
     return () => window.removeEventListener("keydown", onKeyDown)
   }, [activeGroup?.versions.length, moveVersion, open])
 
-  if (!asset || !selectedVersion || !activeGroup) return null
+  if (!asset) return null
+  if (!primaryGroup || !selectedVersion || !activeGroup) {
+    return (
+      <Dialog open={open} onOpenChange={onOpenChange}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>{asset.assetName}</DialogTitle>
+            <DialogDescription>
+              {imageGroupLoading ? "正在读取主图组与当前版本…" : imageGroupError || "主图组尚未就绪"}
+            </DialogDescription>
+          </DialogHeader>
+          {!imageGroupLoading && (
+            <Button variant="outline" onClick={() => void retryImageGroup()}>
+              <RefreshCw />重试
+            </Button>
+          )}
+        </DialogContent>
+      </Dialog>
+    )
+  }
   const detail = detailsByImageId.get(selectedVersion.imageId)
   const detailLoading = detailLoadingIds.has(selectedVersion.imageId)
   const detailError = detailErrors.get(selectedVersion.imageId)
@@ -270,9 +314,10 @@ export function GalleryLightbox({
           <ScrollArea className="min-h-0">
             <div className="columns-2 gap-2 p-3 sm:columns-3 sm:p-4">
               {groups.map((group) => {
-                const cover = group.id === "primary"
-                  ? group.versions.find((version) => version.imageId === asset.currentImageId) ?? group.versions[0]!
-                  : group.versions[0]!
+                const cover = group.currentVersionId
+                  ? group.versions.find((version) => version.imageId === group.currentVersionId)
+                  : group.versions[0]
+                if (!cover) return null
                 return (
                   <button
                     type="button"
