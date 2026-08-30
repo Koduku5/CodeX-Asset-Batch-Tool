@@ -12,8 +12,8 @@ import {
   episodeCandidateOutputSchema,
   jsonSha256
 } from './episode-candidate-schema.mjs';
+import { episodeOperationIdIsValid } from './episode-extraction-contracts.mjs';
 
-const OPERATION_ID = /^[A-Za-z0-9](?:[A-Za-z0-9._:-]{0,127})$/u;
 const resultPath = (projectRoot, episodeIndex) => join(
   screenplayPipelinePaths(projectRoot).coreferenceCandidates,
   `第${String(episodeIndex).padStart(4, '0')}集.json`
@@ -102,7 +102,7 @@ const validateResult = (value, document, expectedEpisodeIndex) => {
     ])
     || value.status !== 'succeeded'
     || value.episodeIndex !== expectedEpisodeIndex
-    || !OPERATION_ID.test(value.operationId ?? '')
+    || !episodeOperationIdIsValid(value.operationId)
     || value.sourceFingerprint !== document.sourceFingerprint
     || !Array.isArray(value.checkpoints)
     || value.checkpoints.length !== EPISODE_CANDIDATE_CATEGORIES.length

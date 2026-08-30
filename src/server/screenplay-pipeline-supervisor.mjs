@@ -9,9 +9,11 @@ import { fail } from './screenplay-pipeline/contracts.mjs';
 import { extractScreenplayDocxText } from './screenplay-pipeline/docx-text-extractor.mjs';
 import { extractEpisodeCandidates } from './screenplay-pipeline/episode-candidate-extraction.mjs';
 import { readEpisodeCandidateResults } from './screenplay-pipeline/episode-candidate-store.mjs';
+import { episodeOperationIdIsValid } from './screenplay-pipeline/episode-extraction-contracts.mjs';
 import {
   readEpisodeExtractionState,
   readEpisodeExtractionStates,
+  transitionEpisodeDisposition,
   withEpisodeExtractionClaim,
   writeEpisodeExtractionState
 } from './screenplay-pipeline/episode-extraction-state.mjs';
@@ -180,8 +182,7 @@ export const createScreenplayPipelineSupervisor = ({
     },
 
     async resolveEpisodeFailure({ projectId, episodeIndex, operationId, disposition } = {}) {
-      if (typeof operationId !== 'string'
-        || !/^[A-Za-z0-9](?:[A-Za-z0-9._:-]{0,127})$/u.test(operationId)) {
+      if (!episodeOperationIdIsValid(operationId)) {
         fail('INVALID_OPERATION_ID', 'operationId 格式无效');
       }
       if (!['cancel', 'continue_with_successful_episodes'].includes(disposition)) {
@@ -192,23 +193,10 @@ export const createScreenplayPipelineSupervisor = ({
         episodeIndex,
         operationId,
         async () => {
-        const state = await readEpisodeExtractionState(project.projectRoot, episodeIndex, document);
-        if (!state) fail('EPISODE_FAILURE_NOT_FOUND', '该剧集没有可处置的失败状态');
-        if (state.disposition !== null) {
-          if (state.disposition.operationId === operationId
-            && state.disposition.kind === disposition) return state;
-          fail('EPISODE_DISPOSITION_OPERATION_CONFLICT', '该剧集失败已经由不同 disposition operation 处置');
-        }
-        if (state.status !== 'waiting_user_disposition') {
-          fail('EPISODE_DISPOSITION_NOT_READY', '该剧集尚未耗尽重试，不能提前处置失败');
-        }
-        const resolved = {
-          ...state,
-          status: disposition === 'cancel' ? 'cancelled' : 'failed_confirmed',
-          mergeReadiness: disposition === 'cancel' ? 'not_mergeable' : 'ready_as_failed_member',
-          disposition: { kind: disposition, operationId }
-        };
-        return writeEpisodeExtractionState(project.projectRoot, resolved, document);
+          const state = await readEpisodeExtractionState(project.projectRoot, episodeIndex, document);
+          if (!state) fail('EPISODE_FAILURE_NOT_FOUND', '该剧集没有可处置的失败状态');
+          const resolved = transitionEpisodeDisposition(state, { operationId, disposition });
+          return writeEpisodeExtractionState(project.projectRoot, resolved, document);
         }
       ));
     },

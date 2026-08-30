@@ -65,7 +65,7 @@ const writeStoredDocxBody = async (docxPath, normalizedByteLength, { leadingBom 
 };
 
 const createFixture = async (context, {
-  extractDocxText, runCategoryTurn, reconcileCategoryTurn
+  extractDocxText, runCategoryTurn, reconcileCategoryTurn, categoryAttemptIdentity
 } = {}) => {
   const root = await mkdtemp(join(tmpdir(), 'ka-screenplay-pipeline-'));
   context.after(() => rm(root, { recursive: true, force: true }));
@@ -75,17 +75,20 @@ const createFixture = async (context, {
   await writeFile(join(engineRoot, 'assets', 'catalog.json'), '{}\n', 'utf8');
   const workspace = createSoftwareWorkspace({ softwareRoot, engineRoot });
   const controlledRunCategoryTurn = runCategoryTurn && (async (invocation) => {
-    const threadId = `${invocation.category}-thread-${invocation.attempt}`;
-    const turnId = `${invocation.category}-turn-${invocation.attempt}`;
+    const identity = categoryAttemptIdentity?.(invocation) ?? {
+      threadId: `${invocation.category}-thread-${invocation.attempt}`,
+      turnId: `${invocation.category}-turn-${invocation.attempt}`
+    };
+    await invocation.recordAttemptIdentity(identity);
     try {
       const response = await runCategoryTurn(invocation);
       return response && typeof response === 'object' && !Array.isArray(response)
-        ? { threadId, turnId, ...response }
+        ? { ...identity, ...response }
         : response;
     } catch (error) {
       if (error && typeof error === 'object') {
-        if (error.threadId === undefined) error.threadId = threadId;
-        if (error.turnId === undefined) error.turnId = turnId;
+        if (error.threadId === undefined) error.threadId = identity.threadId;
+        if (error.turnId === undefined) error.turnId = identity.turnId;
       }
       throw error;
     }
@@ -275,6 +278,62 @@ test('one failed category retries on two new threads without rerunning successfu
   assert.equal(props.checkpoint.status, 'succeeded');
 });
 
+test('exact attempt identity is publicly durable before the external turn can finish', async (context) => {
+  let releaseTurns;
+  let propsStarted;
+  const turnGate = new Promise((resolve) => { releaseTurns = resolve; });
+  const propsEntered = new Promise((resolve) => { propsStarted = resolve; });
+  const fixture = await createFixture(context, {
+    runCategoryTurn: async (invocation) => {
+      if (invocation.category === 'props') propsStarted();
+      await turnGate;
+      return {
+        output: {
+          episodeIndex: invocation.episodeIndex,
+          category: invocation.category,
+          sourceFingerprint: invocation.sourceFingerprint,
+          candidates: []
+        },
+        toolCalls: []
+      };
+    }
+  });
+  const created = await fixture.supervisor.createProject({
+    displayName: '执行中身份持久化',
+    screenplay: {
+      filename: 'episode.txt',
+      buffer: Buffer.from('第一集 起点\n第1场 客厅\n门铃响起。')
+    }
+  });
+  await fixture.supervisor.start({ projectId: created.projectId });
+  const extraction = fixture.supervisor.extractEpisode({
+    projectId: created.projectId,
+    episodeIndex: 1,
+    operationId: 'durable-active-attempt'
+  });
+  await propsEntered;
+
+  const independentWorkspace = createSoftwareWorkspace({
+    softwareRoot: fixture.softwareRoot,
+    engineRoot: fixture.engineRoot
+  });
+  const activeState = (await createScreenplayPipelineSupervisor({
+    workspace: independentWorkspace
+  }).getStatus({ projectId: created.projectId })).episodeExtractions[0];
+  const props = activeState.categories.find(({ category }) => category === 'props');
+  assert.equal(activeState.status, 'running');
+  assert.deepEqual(props.attempts, [{
+    attempt: 1,
+    threadId: 'props-thread-1',
+    turnId: 'props-turn-1',
+    status: 'running',
+    failure: null
+  }]);
+
+  releaseTurns();
+  await extraction;
+});
+
 test('retry exhaustion waits for explicit continue disposition before becoming a failed merge member', async (context) => {
   const attempts = new Map();
   const fixture = await createFixture(context, {
@@ -429,6 +488,12 @@ test('restart recovery preserves exhausted attempts and cancel disposition is id
 test('outcome unknown reconciles the exact thread and turn after restart without blind replay', async (context) => {
   let turnCalls = 0;
   const fixture = await createFixture(context, {
+    categoryAttemptIdentity: (invocation) => invocation.category === 'props'
+      ? { threadId: 'props-uncertain-thread', turnId: 'props-uncertain-turn' }
+      : {
+          threadId: `${invocation.category}-thread-${invocation.attempt}`,
+          turnId: `${invocation.category}-turn-${invocation.attempt}`
+        },
     runCategoryTurn: async (invocation) => {
       turnCalls += 1;
       if (invocation.category === 'props') {
@@ -524,6 +589,112 @@ test('outcome unknown reconciles the exact thread and turn after restart without
   assert.equal(props.checkpoint.status, 'succeeded');
 });
 
+test('invalid reconciled success is classified and retried on a new thread', async (context) => {
+  const fixture = await createFixture(context, {
+    categoryAttemptIdentity: (invocation) => invocation.category === 'props'
+      ? { threadId: 'props-invalid-reconcile-thread', turnId: 'props-invalid-reconcile-turn' }
+      : {
+          threadId: `${invocation.category}-thread-${invocation.attempt}`,
+          turnId: `${invocation.category}-turn-${invocation.attempt}`
+        },
+    runCategoryTurn: async (invocation) => {
+      if (invocation.category === 'props') {
+        throw Object.assign(new Error('completion response was lost'), {
+          code: 'APP_SERVER_REQUEST_TIMEOUT',
+          outcomeUnknown: true
+        });
+      }
+      return {
+        output: {
+          episodeIndex: invocation.episodeIndex,
+          category: invocation.category,
+          sourceFingerprint: invocation.sourceFingerprint,
+          candidates: []
+        },
+        toolCalls: []
+      };
+    },
+    reconcileCategoryTurn: async () => ({ status: 'unknown' })
+  });
+  const created = await fixture.supervisor.createProject({
+    displayName: '对账载荷仍需校验',
+    screenplay: {
+      filename: 'episode.txt',
+      buffer: Buffer.from('第一集 起点\n第1场 客厅\n门铃响起。')
+    }
+  });
+  await fixture.supervisor.start({ projectId: created.projectId });
+  await fixture.supervisor.extractEpisode({
+    projectId: created.projectId,
+    episodeIndex: 1,
+    operationId: 'invalid-reconciled-success'
+  });
+
+  const retryInvocations = [];
+  const restarted = createScreenplayPipelineSupervisor({
+    workspace: fixture.workspace,
+    reconcileCategoryTurn: async (invocation) => ({
+      status: 'succeeded',
+      threadId: invocation.threadId,
+      turnId: invocation.turnId,
+      output: {
+        episodeIndex: invocation.episodeIndex,
+        category: invocation.category,
+        sourceFingerprint: invocation.sourceFingerprint,
+        candidatez: []
+      },
+      toolCalls: []
+    }),
+    runCategoryTurn: async (invocation) => {
+      retryInvocations.push(invocation);
+      const identity = {
+        threadId: `${invocation.category}-retry-thread-${invocation.attempt}`,
+        turnId: `${invocation.category}-retry-turn-${invocation.attempt}`
+      };
+      await invocation.recordAttemptIdentity(identity);
+      return {
+        ...identity,
+        output: {
+          episodeIndex: invocation.episodeIndex,
+          category: invocation.category,
+          sourceFingerprint: invocation.sourceFingerprint,
+          candidates: []
+        },
+        toolCalls: []
+      };
+    }
+  });
+  const recovered = await restarted.recoverEpisode({
+    projectId: created.projectId,
+    episodeIndex: 1,
+    operationId: 'invalid-reconciled-success'
+  });
+  const props = (await restarted.getStatus({
+    projectId: created.projectId
+  })).episodeExtractions[0].categories.find(({ category }) => category === 'props');
+
+  assert.equal(recovered.status, 'succeeded');
+  assert.deepEqual(retryInvocations.map(({ category, attempt }) => ({ category, attempt })), [
+    { category: 'props', attempt: 2 }
+  ]);
+  assert.deepEqual(props.attempts.map(({ status, failure, threadId }) => ({
+    status,
+    kind: failure?.kind ?? null,
+    action: failure?.action ?? null,
+    threadId
+  })), [{
+    status: 'failed',
+    kind: 'structure',
+    action: 'retry_new_thread',
+    threadId: 'props-invalid-reconcile-thread'
+  }, {
+    status: 'succeeded',
+    kind: null,
+    action: null,
+    threadId: 'props-retry-thread-2'
+  }]);
+});
+
 test('structure semantic and proven timeout failures explicitly retry on new threads', async (context) => {
   const counts = new Map();
   const fixture = await createFixture(context, {
@@ -600,6 +771,12 @@ test('structure semantic and proven timeout failures explicitly retry on new thr
 
 test('a retry that reuses the failed thread is rejected instead of consuming another attempt', async (context) => {
   const fixture = await createFixture(context, {
+    categoryAttemptIdentity: (invocation) => ({
+      threadId: invocation.category === 'props'
+        ? 'props-reused-thread'
+        : `${invocation.category}-thread-${invocation.attempt}`,
+      turnId: `${invocation.category}-turn-${invocation.attempt}`
+    }),
     runCategoryTurn: async (invocation) => {
       const response = {
         threadId: invocation.category === 'props'
@@ -848,19 +1025,24 @@ test('episode claim lets only one independent workspace operation fan out and co
   let callCount = 0;
   const turnGate = new Promise((resolve) => { releaseTurns = resolve; });
   const started = new Promise((resolve) => { allTurnsStarted = resolve; });
-  const runCategoryTurn = async ({ episodeIndex, category, sourceFingerprint, attempt }) => {
+  const categoryAttemptIdentity = ({ operationId, category, attempt }) => ({
+    threadId: `${operationId}-${category}-thread-${attempt}`,
+    turnId: `${operationId}-${category}-turn-${attempt}`
+  });
+  const runCategoryTurn = async (invocation) => {
+    const { episodeIndex, category, sourceFingerprint } = invocation;
     callCount += 1;
-    const callOrdinal = callCount;
+    const identity = categoryAttemptIdentity(invocation);
+    await invocation.recordAttemptIdentity(identity);
     if (callCount === 5) allTurnsStarted();
     await turnGate;
     return {
-      threadId: `${category}-thread-${attempt}-${callOrdinal}`,
-      turnId: `${category}-turn-${attempt}-${callOrdinal}`,
+      ...identity,
       output: { episodeIndex, category, sourceFingerprint, candidates: [] },
       toolCalls: []
     };
   };
-  const fixture = await createFixture(context, { runCategoryTurn });
+  const fixture = await createFixture(context, { runCategoryTurn, categoryAttemptIdentity });
   const created = await fixture.supervisor.createProject({
     displayName: '独占发布单集',
     screenplay: {

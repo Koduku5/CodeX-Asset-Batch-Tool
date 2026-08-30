@@ -9,6 +9,7 @@ import { writeJsonFileAtomic } from '../storage/atomic-json-file.mjs';
 import { fail, screenplayPipelinePaths } from './contracts.mjs';
 import { episodeCandidateCategoryIsValid } from './episode-candidate-store.mjs';
 import { EPISODE_CANDIDATE_CATEGORIES } from './episode-candidate-schema.mjs';
+import { episodeOperationIdIsValid } from './episode-extraction-contracts.mjs';
 
 const stateRoot = (projectRoot) => join(
   screenplayPipelinePaths(projectRoot).coreferenceCandidates,
@@ -23,14 +24,13 @@ const claimPath = (projectRoot, episodeIndex) => join(
   '.claims',
   `第${String(episodeIndex).padStart(4, '0')}集.lock.json`
 );
-const OPERATION_ID = /^[A-Za-z0-9](?:[A-Za-z0-9._:-]{0,127})$/u;
 const IDENTIFIER = /^[^\u0000-\u001f\u007f-\u009f]{1,512}$/u;
 const STATUSES = new Set([
   'running', 'reconciling_outcome', 'succeeded', 'waiting_user_disposition',
   'failed_confirmed', 'cancelled'
 ]);
 const CATEGORY_STATUSES = new Set(['pending', 'running', 'reconciling_outcome', 'succeeded', 'exhausted']);
-const ATTEMPT_STATUSES = new Set(['failed', 'outcome_unknown', 'succeeded']);
+const ATTEMPT_STATUSES = new Set(['running', 'failed', 'outcome_unknown', 'succeeded']);
 const MERGE_READINESS = new Set([
   'not_ready', 'waiting_user_disposition', 'ready_with_candidates',
   'ready_as_failed_member', 'not_mergeable'
@@ -45,7 +45,7 @@ const validateState = (value, document, expectedEpisodeIndex) => {
     || value.protocolVersion !== 1
     || value.episodeIndex !== expectedEpisodeIndex
     || !document.episodes.some(({ episodeIndex }) => episodeIndex === expectedEpisodeIndex)
-    || !OPERATION_ID.test(value.operationId ?? '')
+    || !episodeOperationIdIsValid(value.operationId)
     || value.sourceFingerprint !== document.sourceFingerprint
     || !STATUSES.has(value.status)
     || !MERGE_READINESS.has(value.mergeReadiness)
@@ -56,7 +56,7 @@ const validateState = (value, document, expectedEpisodeIndex) => {
     || (value.disposition !== null && (
       !value.disposition || typeof value.disposition !== 'object'
       || !['cancel', 'continue_with_successful_episodes'].includes(value.disposition.kind)
-      || !OPERATION_ID.test(value.disposition.operationId ?? '')
+      || !episodeOperationIdIsValid(value.disposition.operationId)
     ))) {
     fail('EPISODE_EXTRACTION_STATE_INVALID', '单集类别提取持久状态字段无效');
   }
@@ -84,7 +84,9 @@ const validateState = (value, document, expectedEpisodeIndex) => {
         || !IDENTIFIER.test(attempt.turnId ?? '')
         || threadIds.has(attempt.threadId)
         || !ATTEMPT_STATUSES.has(attempt.status)
-        || (attempt.status === 'succeeded' ? attempt.failure !== null : !validFailure(attempt.failure))) {
+        || (['running', 'succeeded'].includes(attempt.status)
+          ? attempt.failure !== null
+          : !validFailure(attempt.failure))) {
         fail('EPISODE_EXTRACTION_STATE_INVALID', '单集类别 attempt 身份或结果无效');
       }
       threadIds.add(attempt.threadId);
@@ -138,6 +140,32 @@ export const createEpisodeExtractionState = ({ document, episodeIndex, operation
   candidates: []
 });
 
+export const transitionEpisodeAggregateState = (value, { status, mergeReadiness }) => {
+  value.status = status;
+  value.mergeReadiness = mergeReadiness;
+  value.checkpoints = value.categories
+    .filter(({ status: categoryStatus }) => categoryStatus === 'succeeded')
+    .map(({ checkpoint }) => checkpoint);
+  value.candidates = value.categories.flatMap(({ candidates }) => candidates);
+  return value;
+};
+
+export const transitionEpisodeDisposition = (value, { operationId, disposition }) => {
+  if (value.disposition !== null) {
+    if (value.disposition.operationId === operationId
+      && value.disposition.kind === disposition) return value;
+    fail('EPISODE_DISPOSITION_OPERATION_CONFLICT',
+      '该剧集失败已经由不同 disposition operation 处置');
+  }
+  if (value.status !== 'waiting_user_disposition') {
+    fail('EPISODE_DISPOSITION_NOT_READY', '该剧集尚未耗尽重试，不能提前处置失败');
+  }
+  value.disposition = { kind: disposition, operationId };
+  return transitionEpisodeAggregateState(value, disposition === 'cancel'
+    ? { status: 'cancelled', mergeReadiness: 'not_mergeable' }
+    : { status: 'failed_confirmed', mergeReadiness: 'ready_as_failed_member' });
+};
+
 export const readEpisodeExtractionState = async (projectRoot, episodeIndex, document) => {
   try {
     return validateState(
@@ -185,7 +213,8 @@ export const withEpisodeExtractionClaim = async (
   operationId,
   operation
 ) => {
-  if (!Number.isSafeInteger(episodeIndex) || episodeIndex < 1 || !OPERATION_ID.test(operationId ?? '')) {
+  if (!Number.isSafeInteger(episodeIndex) || episodeIndex < 1
+    || !episodeOperationIdIsValid(operationId)) {
     fail('INVALID_EPISODE_EXTRACTION_CLAIM', '单集类别提取 claim 身份无效');
   }
   let claim;
