@@ -1,4 +1,4 @@
-import { open, readFile, writeFile } from 'node:fs/promises';
+import { lstat, open, readFile, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 
 import { fail } from './errors.mjs';
@@ -25,14 +25,20 @@ export const createLifecycleCandidateWriter = ({
           await syncGalleryDirectory(dirname(candidate.absolute));
         } catch (error) {
           if (error?.code !== 'EEXIST') throw error;
-          const retainedToken = await readFile(candidate.absolute, 'utf8');
-          if (retainedToken !== reservationToken) {
-            fail('GALLERY_DELETE_OUTPUT_CONFLICT', '输出候选保留令牌不属于当前 publication', {
-              status: 409
-            });
-          }
         }
         handle = await open(candidate.absolute, 'r+');
+        const before = await handle.stat();
+        const pathInfo = await lstat(candidate.absolute);
+        const retainedToken = await handle.readFile('utf8');
+        const after = await handle.stat();
+        if (!before.isFile() || !pathInfo.isFile() || pathInfo.isSymbolicLink()
+          || !sameFileObject(fileIdentity(before), fileIdentity(pathInfo))
+          || !sameFileObject(fileIdentity(before), fileIdentity(after))
+          || retainedToken !== reservationToken) {
+          fail('GALLERY_DELETE_OUTPUT_CONFLICT', '输出候选保留令牌不属于当前 publication', {
+            status: 409
+          });
+        }
       } else {
         try {
           handle = await open(candidate.absolute, 'wx');

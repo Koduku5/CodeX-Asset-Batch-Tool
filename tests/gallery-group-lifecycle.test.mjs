@@ -364,6 +364,7 @@ test('delete crash replay is safe at receipt-blob, group-state, output, and clea
     'after_lifecycle_output_candidate_reserve_unjournaled',
     'after_lifecycle_output_candidate_write_unjournaled',
     'after_lifecycle_output_candidate_sync',
+    'after_lifecycle_output_backup_namespace_unjournaled',
     'after_lifecycle_output_detach',
     'after_lifecycle_output_namespace_unjournaled',
     'after_lifecycle_output_namespace',
@@ -715,6 +716,52 @@ test('restart consumes journal-derived owned-remove acquire and delete namespace
       assert.deepEqual(gallery.assets, []);
       const names = await readdir(dirname(fixture.primaryAbsolute));
       assert.equal(names.some((name) => name.includes('.gallery-owned-')), false);
+    });
+  }
+});
+
+test('recovery leaves externally replaced owned-remove namespaces untouched', async (t) => {
+  for (const [stage, suffix, targetRemains] of [
+    ['after_owned_remove_anchor_create', 'remove', true],
+    ['after_owned_remove_acquire_move', 'acquire', false],
+    ['after_owned_remove_delete_move', 'delete', false]
+  ]) {
+    await t.test(stage, async (context) => {
+      const fixture = await makeProject();
+      context.after(() => rm(fixture.root, { recursive: true, force: true }));
+      const currentImageId = (await fixture.service.list({ projectId: PROJECT_ID }))
+        .assets[0].currentImageId;
+      const crashing = fixture.createService({
+        lifecycleFault: async (candidate) => {
+          if (candidate !== stage) return;
+          const error = new Error(`crash:${stage}`);
+          error.simulateProcessCrash = true;
+          throw error;
+        }
+      });
+      await assert.rejects(crashing.deleteImages({
+        projectId: PROJECT_ID, imageId: currentImageId, scope: 'asset'
+      }), new RegExp(`crash:${stage}`, 'u'));
+      const journal = JSON.parse(await readFile(join(
+        fixture.root, '.ka', 'state', 'gallery', 'lifecycle-publication.v1.json'
+      ), 'utf8'));
+      const ownership = Object.values(journal.outputOwnershipByGroup)[0];
+      const token = createHash('sha256')
+        .update(JSON.stringify(ownership.identity)).digest('hex').slice(0, 24);
+      const privatePath = join(
+        dirname(fixture.primaryAbsolute), `.${token}.gallery-owned-${suffix}`
+      );
+      const external = Buffer.from(`external-${suffix}`);
+      await rm(privatePath);
+      await writeFile(privatePath, external);
+
+      await assert.rejects(
+        fixture.createService().list({ projectId: PROJECT_ID, refresh: true }),
+        { code: 'GALLERY_DELETE_OUTPUT_CONFLICT' }
+      );
+      assert.deepEqual(await readFile(privatePath), external);
+      if (targetRemains) assert.deepEqual(await readFile(fixture.primaryAbsolute), PRIMARY_PNG);
+      else await assert.rejects(access(fixture.primaryAbsolute), { code: 'ENOENT' });
     });
   }
 });

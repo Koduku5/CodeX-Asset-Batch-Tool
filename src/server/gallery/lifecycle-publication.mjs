@@ -31,7 +31,10 @@ const normalizeOutputPublication = (value) => {
       'writing',
       'rewriting',
       'prepared',
+      'backup_installing',
+      'backup_installed',
       'detached',
+      'installing',
       'installed',
       'retired',
       'published',
@@ -68,10 +71,12 @@ const normalizeOutputPublication = (value) => {
       && previous !== null && value.backupIdentity === null)
     || (value.phase === 'prepared'
       && (value.backupIdentity !== null || value.publishedIdentity !== null))
-    || (['detached', 'installed', 'retired', 'published', 'cleaned'].includes(value.phase)
+    || (['backup_installing', 'backup_installed'].includes(value.phase)
+      && (previous === null || value.backupIdentity === null || value.publishedIdentity !== null))
+    || (['detached', 'installing', 'installed', 'retired', 'published', 'cleaned'].includes(value.phase)
       && previous !== null && value.backupIdentity === null)
     || (value.phase === 'detached' && value.publishedIdentity !== null)
-    || (['installed', 'retired', 'published', 'cleaned'].includes(value.phase)
+    || (['installing', 'installed', 'retired', 'published', 'cleaned'].includes(value.phase)
       && value.publishedIdentity === null)) {
     fail('GALLERY_LIFECYCLE_RECOVERY_REQUIRED', '图库生命周期输出 publication 无效', {
       status: 409
