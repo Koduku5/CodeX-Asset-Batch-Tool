@@ -24,11 +24,6 @@ export const preparedIdentitySurvivesHardLink = (prepared, linked) => prepared?.
   && prepared?.birthtimeMs === linked?.birthtimeMs
   && prepared?.mtimeMs === linked?.mtimeMs;
 
-export const preparedIdentitySurvivesExclusiveCopy = (prepared, copied) => (
-  prepared?.size === copied?.size
-  && prepared?.mtimeMs === copied?.mtimeMs
-);
-
 export const sameFileAcrossRename = (before, after) => before?.dev === after?.dev
   && before?.ino === after?.ino
   && before?.size === after?.size

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { access, mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises';
+import { access, lstat, mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
@@ -925,10 +925,16 @@ test('copy publication recovery rejects a same-bytes target without candidate pr
   const crashing = fixture.createService({
     lifecycleFault: async (stage) => {
       if (stage !== 'after_lifecycle_output_namespace_unjournaled') return;
+      const journal = JSON.parse(await readFile(join(
+        fixture.root, '.ka', 'state', 'gallery', 'lifecycle-publication.v1.json'
+      ), 'utf8'));
+      const candidateInfo = await lstat(join(
+        fixture.root, ...journal.output.candidatePath.split('/')
+      ));
       const bytes = await readFile(fixture.primaryAbsolute);
       await rm(fixture.primaryAbsolute);
       await writeFile(fixture.primaryAbsolute, bytes);
-      await utimes(fixture.primaryAbsolute, new Date(0), new Date(0));
+      await utimes(fixture.primaryAbsolute, candidateInfo.mtime, candidateInfo.mtime);
       const error = new Error('crash:copy-target-owner-replaced');
       error.simulateProcessCrash = true;
       throw error;
@@ -944,7 +950,7 @@ test('copy publication recovery rejects a same-bytes target without candidate pr
   await assert.rejects(restarted.list({ projectId: PROJECT_ID, refresh: true }), {
     code: 'GALLERY_DELETE_OUTPUT_CONFLICT'
   });
-  assert.deepEqual(await readFile(fixture.primaryAbsolute), PRIMARY_PNG);
+  assert.deepEqual(await readFile(fixture.primaryAbsolute), Buffer.alloc(0));
 });
 
 test('an active lifecycle publication excludes receipt and current writers across services', async (t) => {

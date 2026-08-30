@@ -3,7 +3,10 @@ import { lstat, rename } from 'node:fs/promises';
 import { dirname, join, relative } from 'node:path';
 
 import { fail } from './errors.mjs';
-import { createLifecycleCandidateWriter } from './lifecycle-candidate-writer.mjs';
+import {
+  createLifecycleCandidateWriter,
+  createLifecycleCopyWriter
+} from './lifecycle-candidate-writer.mjs';
 import { isGalleryFileMissing } from './file-errors.mjs';
 import { installExclusivePublication } from '../../../engine/scripts/lib/exclusive-publication.mjs';
 import {
@@ -16,7 +19,6 @@ import { assertSafePath, ensureSafeDirectory, projectPath } from './path-safety.
 import {
   fileIdentity,
   pngSnapshotsMatch,
-  preparedIdentitySurvivesExclusiveCopy,
   preparedIdentitySurvivesHardLink,
   sameFileAcrossRename,
   sameFileIdentity
@@ -155,6 +157,15 @@ export const createLifecycleOutputPublication = ({
       captureOwnedPng,
       lifecycleFault
     });
+    const { reserveCopyTarget, finishCopyTarget } = createLifecycleCopyWriter({
+      context,
+      candidate,
+      output,
+      getState: () => state,
+      persistState,
+      captureOwnedPng,
+      lifecycleFault
+    });
     const resetDetachedCandidate = async () => {
       await reserveCandidate('rewriting');
       await finishCandidateWrite('detached');
@@ -216,18 +227,9 @@ export const createLifecycleOutputPublication = ({
         }
         const unjournaledTarget = await captureOptionalPng(output.relative, state.next.snapshot);
         if (unjournaledTarget) {
-          if (state.publicationMode === 'link'
-            && !preparedIdentitySurvivesHardLink(prepared.identity, unjournaledTarget.identity)) {
+          if (state.publicationMode !== 'link'
+            || !preparedIdentitySurvivesHardLink(prepared.identity, unjournaledTarget.identity)) {
             fail('GALLERY_DELETE_OUTPUT_CONFLICT', '未登记输出不属于当前 lifecycle 候选', {
-              status: 409
-            });
-          }
-          if (state.publicationMode === 'copy'
-            && !preparedIdentitySurvivesExclusiveCopy(
-              prepared.identity,
-              unjournaledTarget.identity
-            )) {
-            fail('GALLERY_DELETE_OUTPUT_CONFLICT', '未登记 copy 输出不属于当前 lifecycle 候选', {
               status: 409
             });
           }
@@ -237,6 +239,8 @@ export const createLifecycleOutputPublication = ({
             candidateIdentity: prepared.identity,
             publishedIdentity: unjournaledTarget.identity
           });
+        } else if (state.publicationMode === 'copy') {
+          await reserveCopyTarget();
         } else await installExclusivePublication({
           root: context.projectRoot,
           sourcePath: candidate.absolute,
@@ -298,8 +302,11 @@ export const createLifecycleOutputPublication = ({
             }
           }
         });
-        await lifecycleFault('after_lifecycle_output_publish');
+        if (state.publicationMode === 'link') {
+          await lifecycleFault('after_lifecycle_output_publish');
+        }
       }
+      if (state.phase === 'copying') await finishCopyTarget();
       if (state.phase === 'installed') {
         const installed = await captureOptionalPng(output.relative, state.next.snapshot);
         const prepared = await captureOptionalPng(candidate.relative, state.next.snapshot);
@@ -351,6 +358,9 @@ export const createLifecycleOutputPublication = ({
           phase: 'retired',
           publishedIdentity: retired.identity
         });
+        if (state.publicationMode === 'copy') {
+          await lifecycleFault('after_lifecycle_output_candidate_retire');
+        }
       }
       if (state.phase === 'retired') {
         const retired = await captureOptionalPng(output.relative, state.next.snapshot);
@@ -374,6 +384,10 @@ export const createLifecycleOutputPublication = ({
           phase: 'published',
           publishedIdentity: retired.identity
         });
+        if (state.publicationMode === 'copy') {
+          await lifecycleFault('after_lifecycle_output_hash');
+          await lifecycleFault('after_lifecycle_output_publish');
+        }
       }
       if (state.phase === 'published') {
         const published = await captureOptionalPng(output.relative, state.next.snapshot);

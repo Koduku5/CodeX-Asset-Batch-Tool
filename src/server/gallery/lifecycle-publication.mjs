@@ -31,6 +31,7 @@ const normalizeOutputPublication = (value) => {
       'rewriting',
       'prepared',
       'detached',
+      'copying',
       'installed',
       'retired',
       'published',
@@ -60,9 +61,11 @@ const normalizeOutputPublication = (value) => {
       && previous !== null && value.backupIdentity === null)
     || (value.phase === 'prepared'
       && (value.backupIdentity !== null || value.publishedIdentity !== null))
-    || (['detached', 'installed', 'retired', 'published', 'cleaned'].includes(value.phase)
+    || (['detached', 'copying', 'installed', 'retired', 'published', 'cleaned'].includes(value.phase)
       && previous !== null && value.backupIdentity === null)
     || (value.phase === 'detached' && value.publishedIdentity !== null)
+    || (value.phase === 'copying'
+      && (value.publicationMode !== 'copy' || value.publishedIdentity === null))
     || (['installed', 'retired', 'published', 'cleaned'].includes(value.phase)
       && value.publishedIdentity === null)) {
     fail('GALLERY_LIFECYCLE_RECOVERY_REQUIRED', '图库生命周期输出 publication 无效', {
