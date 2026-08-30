@@ -606,7 +606,13 @@ test('createDerivation binds every selected character source to one fixed turnar
   const service = makeService({
     enqueueBatch: async (input) => {
       enqueueInput = input;
-      return { batchId: BATCH_ID, items: [{ imageId: CHILD_A }, { imageId: CHILD_B }] };
+      return {
+        batchId: BATCH_ID,
+        items: input.requests.map((request, index) => ({
+          ...request,
+          imageId: [CHILD_A, CHILD_B][index]
+        }))
+      };
     }
   });
 
@@ -730,7 +736,7 @@ test('character turnaround accepts an unbound external image without inventing a
     gallerySources: [external],
     enqueueBatch: async (input) => {
       enqueueInput = input;
-      return { batchId: BATCH_ID, items: [{ imageId: CHILD_A }] };
+      return { batchId: BATCH_ID, items: [{ ...input.requests[0], imageId: CHILD_A }] };
     }
   });
   await service.createDerivation({

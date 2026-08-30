@@ -21,9 +21,7 @@ export function createGalleryDerivationOperations({
   makeBatchId,
   fail
 }) {
-  const publicReceipt = ({
-    id, batchId, preset, sourceImageIds, items, targetAssetKeys = null
-  }) => {
+  const publicReceipt = ({ id, batchId, preset, sourceImageIds, items }) => {
     const childImageIds = items?.map((item) => item.imageId);
     if (!Array.isArray(childImageIds) || childImageIds.length !== sourceImageIds.length) {
       fail('REVISION_QUEUE_INVALID', '图片衍生任务回执无效', { status: 500 });
@@ -31,10 +29,7 @@ export function createGalleryDerivationOperations({
     const targets = items.map((item, index) => Object.freeze({
       sourceImageId: sourceImageIds[index],
       imageId: item.imageId,
-      groupId: makeDerivedImageGroupId(
-        targetAssetKeys?.[index] ?? item.assetKey,
-        preset.outputPurpose
-      ),
+      groupId: makeDerivedImageGroupId(item.assetKey, preset.outputPurpose),
       purpose: preset.outputPurpose
     }));
     return Object.freeze({
@@ -119,7 +114,7 @@ export function createGalleryDerivationOperations({
         item.operation === 'derivation'
         && item.parentImageId === sources[index].imageId
         && item.sourceSha256 === sources[index].sha256
-        && item.assetKey === sources[index].assetKey
+        && item.assetKey === (sources[index].effectiveAssetKey ?? sources[index].assetKey)
         && item.presetSnapshot?.id === preset.id
         && item.presetSnapshot?.version === preset.version
       ));
@@ -137,10 +132,10 @@ export function createGalleryDerivationOperations({
           skillRoot: project.projectRoot,
           batchId,
           requests: sources.map((source) => ({
-            assetKey: source.assetKey,
-            assetId: source.assetId,
-            assetName: source.assetName,
-            assetType: source.assetType,
+            assetKey: source.effectiveAssetKey ?? source.assetKey,
+            assetId: source.effectiveAssetId ?? source.assetId,
+            assetName: source.effectiveAssetName ?? source.assetName,
+            assetType: source.effectiveAssetType ?? source.assetType,
             parentImageId: source.imageId,
             sourcePath: source.sourcePath,
             sourceSha256: source.sha256,
@@ -177,8 +172,7 @@ export function createGalleryDerivationOperations({
       batchId,
       preset,
       sourceImageIds: selectedImageIds,
-      items: enqueued.items,
-      targetAssetKeys: sources.map((source) => source.assetKey)
+      items: enqueued.items
     });
   };
 

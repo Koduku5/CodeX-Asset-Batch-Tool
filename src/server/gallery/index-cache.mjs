@@ -28,7 +28,8 @@ import {
 const INDEX_VERSION = 6;
 const INTEGRITY_STATUSES = new Set(['available', 'missing', 'corrupt']);
 const LINEAGE_STATUSES = new Set([
-  'root', 'ok', 'missing_parent', 'parent_asset_mismatch', 'cycle', 'ancestor_invalid'
+  'root', 'ok', 'missing_parent', 'parent_asset_mismatch', 'parent_group_mismatch',
+  'cycle', 'ancestor_invalid'
 ]);
 const PROMPT_SOURCE_SET = new Set(PROMPT_SOURCES);
 const ORIGIN_KIND_SET = new Set(GALLERY_ORIGIN_KINDS);
@@ -302,11 +303,7 @@ const normalizeStoredIndex = (raw) => {
     if (!receipt || receipt.groupId !== groupId || receipt.outputPurpose === 'primary'
       || versions.some((version) => version.assetKey !== receipt.assetKey
         || version.outputPurpose !== receipt.outputPurpose)) return null;
-    const expectedCurrent = [...versions].sort((left, right) => (
-      Date.parse(right.createdAt) - Date.parse(left.createdAt)
-      || right.imageId.localeCompare(left.imageId)
-    ))[0]?.imageId;
-    if (imageId !== expectedCurrent) return null;
+    if (!['root', 'ok'].includes(receipt.lineageStatus)) return null;
     currentByGroup[groupId] = imageId;
   }
   if (Object.keys(primaryGroupByAsset).length !== Object.keys(currentByAsset).length

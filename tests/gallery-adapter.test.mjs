@@ -17,6 +17,8 @@ const batchId = `rev-batch-${'c'.repeat(32)}`;
 const requestId = 'e'.repeat(32);
 const primaryGroupId = `grp-${'f'.repeat(64)}`;
 const derivedGroupId = `grp-${'1'.repeat(64)}`;
+const secondDerivedGroupId = `grp-${'2'.repeat(64)}`;
+const secondDerivedImageId = `img-${'2'.repeat(64)}`;
 const originalVersion = {
   imageId: originalImageId,
   parentImageId: null,
@@ -163,6 +165,24 @@ test('gallery adapter lists one primary group and independent derived-purpose gr
           },
           versionCount: 1,
           historyVersionCount: 0
+        }, {
+          groupId: secondDerivedGroupId,
+          groupType: 'derived',
+          purpose: 'expression-sheet',
+          assetId: 'CHAR-001-EP1',
+          assetName: '赵媛',
+          assetType: 'characters',
+          currentVersionId: secondDerivedImageId,
+          currentVersion: {
+            imageId: secondDerivedImageId,
+            groupId: secondDerivedGroupId,
+            assetId: 'CHAR-001-EP1',
+            parentImageId: originalImageId,
+            createdAt: '2026-08-09T15:00:00.000Z',
+            reviewStatus: 'current'
+          },
+          versionCount: 1,
+          historyVersionCount: 0
         }]
       } });
     }
@@ -176,6 +196,10 @@ test('gallery adapter lists one primary group and independent derived-purpose gr
   assert.equal(result.groups[0].currentVersion.imageId, originalImageId);
   assert.equal(result.groups[1].groupType, 'derived');
   assert.equal(result.groups[1].purpose, 'turnaround');
+  assert.equal(result.groups[2].groupId, secondDerivedGroupId);
+  assert.equal(result.groups[2].purpose, 'expression-sheet');
+  assert.notEqual(result.groups[1].groupId, result.groups[2].groupId);
+  assert.notEqual(result.groups[1].currentVersionId, result.groups[2].currentVersionId);
   assert.deepEqual(calls, [[
     '/api/projects/project-a/gallery/assets/CHAR-001-EP1/groups', 'GET'
   ]]);

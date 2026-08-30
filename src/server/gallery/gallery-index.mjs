@@ -178,6 +178,10 @@ const annotateLineage = (receipts) => {
       memo.set(imageId, 'parent_asset_mismatch');
       return 'parent_asset_mismatch';
     }
+    if (receipt.originKind === 'revision' && parent.groupId !== receipt.groupId) {
+      memo.set(imageId, 'parent_group_mismatch');
+      return 'parent_group_mismatch';
+    }
     resolving.add(imageId);
     const parentStatus = visit(parent.imageId);
     resolving.delete(imageId);
@@ -197,6 +201,24 @@ const annotateLineage = (receipts) => {
       lineageStatus: visit(imageId)
     })
   ]));
+};
+
+const chooseDerivedCurrent = ({ versions, savedImageId, orderedImageIds, advancingImageId }) => {
+  const eligible = versions.filter((receipt) => ['root', 'ok'].includes(receipt.lineageStatus));
+  const advancing = eligible.find((receipt) => receipt.imageId === advancingImageId);
+  if (advancing) return advancing;
+  const leaves = eligible.filter((candidate) => !eligible.some((receipt) => (
+    receipt.parentImageId === candidate.imageId
+  )));
+  if (leaves.length === 1) return leaves[0];
+  const saved = leaves.find((receipt) => receipt.imageId === savedImageId);
+  if (saved) return saved;
+  const ranked = leaves.filter((receipt) => orderedImageIds.has(receipt.imageId));
+  if (ranked.length) return [...ranked].sort((left, right) => (
+    orderedImageIds.get(right.imageId) - orderedImageIds.get(left.imageId)
+  ))[0];
+  if (!eligible.length) return null;
+  fail('GALLERY_GROUP_CURRENT_AMBIGUOUS', '衍生图片组缺少可证明的当前版本顺序', { status: 409 });
 };
 
 export const readStoredReceipt = async (
@@ -223,7 +245,13 @@ export const buildAndStoreIndex = async (
   paths,
   receipts,
   nowIso,
-  { beforeWrite = null, currentState: suppliedCurrentState = null, persistCurrent = true } = {}
+  {
+    beforeWrite = null,
+    currentState: suppliedCurrentState = null,
+    persistCurrent = true,
+    derivedOrderByImageId = new Map(),
+    advanceDerivedImageId = null
+  } = {}
 ) => {
   const metadata = new Map([...receipts].map(([imageId, receipt]) => [
     imageId,
@@ -289,11 +317,14 @@ export const buildAndStoreIndex = async (
       derivedByPurpose.set(version.outputPurpose, groupVersions);
     }
     for (const groupVersions of derivedByPurpose.values()) {
-      const derivedCurrent = [...groupVersions].sort((left, right) => (
-        Date.parse(right.createdAt) - Date.parse(left.createdAt)
-        || right.imageId.localeCompare(left.imageId)
-      ))[0];
-      currentByGroup[derivedCurrent.groupId] = derivedCurrent.imageId;
+      const groupId = groupVersions[0].groupId;
+      const derivedCurrent = chooseDerivedCurrent({
+        versions: groupVersions,
+        savedImageId: saved?.currentByGroup?.[groupId] ?? null,
+        orderedImageIds: derivedOrderByImageId,
+        advancingImageId: advanceDerivedImageId
+      });
+      if (derivedCurrent) currentByGroup[groupId] = derivedCurrent.imageId;
     }
   }
   const currentState = {

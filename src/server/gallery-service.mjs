@@ -28,6 +28,7 @@ import {
   assertProjectId,
   findReceipt,
   generationCoverage,
+  imageGroupIdForReceipt, makePrimaryImageGroupId,
   normalizeClock,
   reviewStatus,
   sourceCoverageKey
@@ -43,6 +44,7 @@ import {
 } from './gallery/service-contracts.mjs';
 import { recoverCurrentVersionPublication } from './gallery/current-version-publication.mjs';
 import { createGalleryCurrentOperations } from './gallery/service-current-operations.mjs';
+import { readDerivedGroupOrder } from './gallery/derived-group-order.mjs';
 
 export { GalleryServiceError } from './gallery/errors.mjs';
 export {
@@ -64,7 +66,6 @@ const makeSerializer = () => {
     }
   };
 };
-
 export function createGalleryService({
   resolveProjectRoot,
   clock = () => new Date(),
@@ -95,7 +96,6 @@ export function createGalleryService({
   const serialize = makeSerializer();
   const indexCache = new Map();
   const preparedLayouts = new Map();
-
   const ensureProjectLayout = async ({ projectRoot, rootIdentity }) => {
     if (migrateProjectLayout === null) return;
     if (preparedLayouts.get(projectRoot) === rootIdentity) return;
@@ -126,11 +126,14 @@ export function createGalleryService({
     await recoverCurrentVersionPublication({ projectRoot, paths, beforeWrite: checkpoint });
     await checkpoint();
     const lifecycle = await loadGalleryLifecycleState(projectRoot, paths);
+    const derivedOrderByImageId = await readDerivedGroupOrder(projectRoot);
     await checkpoint();
     if (allowStored) {
       const stored = await loadFreshStoredIndex(projectRoot, paths);
       await checkpoint();
-      if (stored) return { id, projectRoot, rootIdentity, paths, lifecycle, index: stored };
+      if (stored) return {
+        id, projectRoot, rootIdentity, paths, lifecycle, derivedOrderByImageId, index: stored
+      };
     }
     const receipts = await loadReceiptsImpl(projectRoot, paths, { beforeWrite: checkpoint });
     await checkpoint();
@@ -155,10 +158,10 @@ export function createGalleryService({
       paths,
       projectGalleryReceipts(receipts, lifecycle),
       normalizeClock(clock),
-      { beforeWrite: checkpoint }
+      { beforeWrite: checkpoint, derivedOrderByImageId }
     );
     await checkpoint();
-    return { id, projectRoot, rootIdentity, paths, lifecycle, index };
+    return { id, projectRoot, rootIdentity, paths, lifecycle, derivedOrderByImageId, index };
   };
 
   const cacheContext = (context) => {
@@ -234,7 +237,7 @@ export function createGalleryService({
         context.paths,
         projectGalleryReceipts(receipts, context.lifecycle),
         nowIso,
-        { beforeWrite: checkpoint, ...buildOptions }
+        { beforeWrite: checkpoint, derivedOrderByImageId: context.derivedOrderByImageId, ...buildOptions }
       );
       await checkpoint();
       return cacheContext({ ...context, index });
@@ -338,7 +341,7 @@ export function createGalleryService({
         await assertRootIdentityUnchanged(context);
         if (normalized.parentImageId) {
           const parent = findReceipt(context.index, normalized.parentImageId);
-          if ((parent.storageAssetKey ?? parent.assetKey) !== normalized.assetKey) {
+          if (![parent.storageAssetKey, parent.assetKey].includes(normalized.assetKey)) {
             fail('GALLERY_PARENT_MISMATCH', '返修版本与父版本不属于同一资产', { status: 409 });
           }
           if (normalized.originKind === 'revision'
@@ -361,7 +364,10 @@ export function createGalleryService({
           item.imageId, restoreStorageIdentity(item)
         ]));
         receipts.set(stored.imageId, stored);
-        const next = await rebuildAndCache(context, receipts, normalizeClock(clock));
+        const advanceDerivedImageId = normalized.outputPurpose === 'primary' ? null : normalized.imageId;
+        const next = await rebuildAndCache(
+          context, receipts, normalizeClock(clock), { advanceDerivedImageId }
+        );
         const groupId = imageGroupIdForReceipt(normalized);
         return {
           version: 2,
