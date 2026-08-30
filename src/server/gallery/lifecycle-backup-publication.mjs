@@ -112,11 +112,13 @@ export const detachLifecyclePreviousOutput = async ({
             ? preparedIdentitySurvivesHardLink(state.previous.identity, retainedSource.identity)
             : sameFileIdentity(state.previous.identity, retainedSource.identity);
           if (sourceOwned) {
+            await lifecycleFault('after_lifecycle_output_backup_retract_before_reset');
             state = await persistState({
               ...state, phase: 'prepared', backupIdentity: null
             });
           }
-        } catch {
+        } catch (resetError) {
+          if (resetError?.simulateProcessCrash === true) throw resetError;
           // Preserve the installing phase when exact rollback ownership cannot be proven.
         }
       }
@@ -124,6 +126,37 @@ export const detachLifecyclePreviousOutput = async ({
     }
   }
   if (state.phase === 'backup_installing') {
+    const backupMissing = await lstat(backup.absolute).then(
+      () => false,
+      (error) => {
+        if (error?.code === 'ENOENT') return true;
+        throw error;
+      }
+    );
+    if (backupMissing) {
+      const retainedSource = await captureOwnedPng(
+        context, output.relative, state.previous.snapshot
+      );
+      const sourceOwned = state.publicationMode === 'link'
+        ? preparedIdentitySurvivesHardLink(state.previous.identity, retainedSource.identity)
+        : sameFileIdentity(state.previous.identity, retainedSource.identity);
+      if (!sourceOwned) {
+        fail('GALLERY_DELETE_OUTPUT_CONFLICT', '备份回撤后的 source 身份发生变化', {
+          status: 409
+        });
+      }
+      state = await persistState({ ...state, phase: 'prepared', backupIdentity: null });
+      return detachLifecyclePreviousOutput({
+        state,
+        context,
+        output,
+        backup,
+        captureOwnedPng,
+        removeOwnedPng,
+        persistState,
+        lifecycleFault
+      });
+    }
     const [retainedBackup, retainedSource] = await Promise.all([
       captureOwnedPng(context, backup.relative, state.previous.snapshot),
       captureOwnedPng(context, output.relative, state.previous.snapshot)

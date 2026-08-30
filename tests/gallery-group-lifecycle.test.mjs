@@ -475,6 +475,42 @@ test('ordinary backup namespace failure retracts and resets its journal for rest
   assert.deepEqual(await readFile(fixture.primaryAbsolute), PRIMARY_PNG);
 });
 
+test('restart resets backup journal after a crash between retract and phase reset', async (t) => {
+  const fixture = await makeProject();
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const originalImageId = (await fixture.service.list({ projectId: PROJECT_ID }))
+    .assets[0].currentImageId;
+  const revision = await registerPrimaryRevision(
+    fixture, originalImageId, 'backup-retract-reset-crash', '2026-08-30T02:01:00.000Z'
+  );
+  await fixture.service.setCurrent({
+    projectId: PROJECT_ID,
+    imageId: revision.childImageId,
+    operationId: '2'.repeat(32)
+  });
+  const crashing = fixture.createService({
+    lifecycleFault: async (stage) => {
+      if (stage === 'after_lifecycle_output_backup_namespace_unjournaled') {
+        throw new Error('ordinary-backup-trigger-retract');
+      }
+      if (stage === 'after_lifecycle_output_backup_retract_before_reset') {
+        const error = new Error('crash:backup-retract-before-reset');
+        error.simulateProcessCrash = true;
+        throw error;
+      }
+    }
+  });
+  await assert.rejects(crashing.deleteImages({
+    projectId: PROJECT_ID,
+    imageId: revision.childImageId,
+    scope: 'branch'
+  }), /backup-retract-before-reset/u);
+
+  const gallery = await fixture.createService().list({ projectId: PROJECT_ID, refresh: true });
+  assert.equal(gallery.assets[0].currentImageId, originalImageId);
+  assert.deepEqual(await readFile(fixture.primaryAbsolute), PRIMARY_PNG);
+});
+
 test('restart completes asset restore after trash commit without changing derived purpose', async (t) => {
   const fixture = await makeProject();
   t.after(() => rm(fixture.root, { recursive: true, force: true }));
@@ -799,9 +835,10 @@ test('recovery leaves externally replaced owned-remove namespaces untouched', as
 });
 
 test('same-process owned-remove mismatches stay in their private namespace', async (t) => {
-  for (const [stage, suffix] of [
-    ['after_owned_remove_quarantine', 'remove'],
-    ['after_owned_remove_acquire_move', 'acquire']
+  for (const [stage, suffix, replacement] of [
+    ['after_owned_remove_quarantine', 'remove', null],
+    ['after_owned_remove_quarantine_identity', 'remove', PRIMARY_PNG],
+    ['after_owned_remove_acquire_move', 'acquire', null]
   ]) {
     await t.test(stage, async (context) => {
       const fixture = await makeProject();
@@ -809,7 +846,7 @@ test('same-process owned-remove mismatches stay in their private namespace', asy
       const currentImageId = (await fixture.service.list({ projectId: PROJECT_ID }))
         .assets[0].currentImageId;
       let privatePath;
-      const external = Buffer.from(`same-process-external-${suffix}`);
+      const external = replacement ?? Buffer.from(`same-process-external-${suffix}`);
       const failing = fixture.createService({
         lifecycleFault: async (candidate) => {
           if (candidate !== stage) return;

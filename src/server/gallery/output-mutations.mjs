@@ -58,6 +58,7 @@ export const createGalleryOutputMutations = ({
           status: 409
         });
       }
+      await lifecycleFault('after_owned_remove_quarantine_identity');
       let owned;
       try {
         owned = await captureOwnedPng(context, quarantine.relative, expected);
@@ -65,9 +66,9 @@ export const createGalleryOutputMutations = ({
         throw error;
       }
       if (!sameFileIdentity(movedIdentity, owned.identity)) {
-        const error = new Error('隔离图片验证期间身份发生变化');
-        error.code = 'GALLERY_DELETE_OUTPUT_CONFLICT';
-        return restoreQuarantine(movedIdentity, error);
+        fail('GALLERY_DELETE_OUTPUT_CONFLICT', '隔离图片验证期间身份发生变化', {
+          status: 409
+        });
       }
       await moveFileNoReplace(quarantine.absolute, deletion.absolute);
       await syncGalleryDirectory(dirname(deletion.absolute));
