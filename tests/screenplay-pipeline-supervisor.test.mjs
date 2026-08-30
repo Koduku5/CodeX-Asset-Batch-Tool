@@ -241,8 +241,20 @@ test('first merge invocation binds successful receipts and confirmed failed memb
     runFence: frozen.mergeBlocks[0].runFence,
     rules: frozen.mergeBlocks[0].rules,
     sourceFingerprint: frozen.sourceFingerprint,
-    inputFingerprint: invocations[0]?.inputFingerprint
+    inputFingerprint: invocations[0]?.inputFingerprint,
+    candidates: invocations[0]?.candidates
   });
+  assert.deepEqual(invocations[0].candidates.map((candidate) => ({
+    candidateId: candidate.candidateId,
+    category: candidate.category,
+    proposedName: candidate.proposedName,
+    visualForm: candidate.visualForm
+  })), [{
+    candidateId: 'CAND-EP0001-CHAR-0001',
+    category: 'characters',
+    proposedName: '角色1',
+    visualForm: '第一集造型'
+  }]);
   assert.match(invocations[0].candidateReceiptHashes[0].receiptHash, /^[a-f0-9]{64}$/u);
   assert.match(invocations[0].inputFingerprint, /^[a-f0-9]{64}$/u);
   assert.equal(merged.status, 'committed');
@@ -262,6 +274,13 @@ test('first merge invocation binds successful receipts and confirmed failed memb
     referenceCandidateId: 'CAND-EP0001-CHAR-0001'
   }]);
   assert.equal(Object.hasOwn(partition, 'operations'), false);
+  const project = await fixture.workspace.getProject(created.projectId);
+  const storage = currentScreenplayStoragePaths(projectOwnerPath(project.projectRoot, 'screenplay'));
+  assert.equal(storage.firstMergePartitionStaging, join(
+    projectOwnerPath(project.projectRoot, 'screenplay'),
+    '.runtime', 'staging', 'first-merge-partition'
+  ));
+  assert.deepEqual((await readdir(storage.coreferencePartitions)).sort(), ['CURRENT', 'revisions']);
 });
 
 const createReadyMergeFixture = async (context, responseForInvocation, options = {}) => {
@@ -404,6 +423,34 @@ for (const rejected of [{
   });
 }
 
+test('first merge fails closed when the Agent mutates its invocation binding', async (context) => {
+  const setup = await createReadyMergeFixture(context, async (invocation) => {
+    invocation.candidateReceiptHashes.length = 0;
+    invocation.rules.fingerprint = 'f'.repeat(64);
+    return { operations: validMergeOperations(invocation) };
+  });
+
+  await assert.rejects(setup.merge(), { code: 'MERGE_INVOCATION_TAMPERED' });
+
+  const status = await setup.fixture.supervisor.getStatus({ projectId: setup.created.projectId });
+  assert.equal(status.mergeBlocks[0].partitionRevision, null);
+  assert.equal(status.mergeBlocks[0].partitionHash, null);
+});
+
+test('a succeeded member without its verified candidate receipt is not reported ready', async (context) => {
+  const setup = await createReadyMergeFixture(context, async (invocation) => ({
+    operations: validMergeOperations(invocation)
+  }));
+  const project = await setup.fixture.workspace.getProject(setup.created.projectId);
+  const storage = currentScreenplayStoragePaths(projectOwnerPath(project.projectRoot, 'screenplay'));
+  await rm(join(storage.coreferenceCandidates, '第0001集.json'));
+
+  const status = await setup.fixture.supervisor.getStatus({ projectId: setup.created.projectId });
+  assert.equal(status.mergeBlocks[0].status, 'candidate_receipt_invalid');
+  assert.deepEqual(status.mergeBlocks[0].candidateReceiptHashes, []);
+  await assert.rejects(setup.merge(), { code: 'MERGE_CANDIDATE_RECEIPT_INVALID' });
+});
+
 test('unresolved and cancelled episodes never enter the first merge invocation', async (context) => {
   let mergeCalls = 0;
   const fixture = await createFixture(context, {
@@ -540,6 +587,7 @@ test('same merge operation replays its immutable partition without another Agent
 });
 
 for (const crashPhase of [
+  'after_staging_persisted',
   'after_journal_prepared',
   'after_revision_installed',
   'before_current_switched',

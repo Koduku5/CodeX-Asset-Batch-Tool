@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { lstat, mkdir, readFile, readdir, rm } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 import {
   acquirePipelineLock,
@@ -11,30 +11,25 @@ import { syncDirectoryBestEffort } from '../../../engine/scripts/lib/pipeline-ru
 import { writeJsonFileAtomic } from '../storage/atomic-json-file.mjs';
 import { fail, screenplayPipelinePaths } from './contracts.mjs';
 import { jsonSha256 } from './episode-candidate-schema.mjs';
+import {
+  exactKeys,
+  mergeBindingFingerprint,
+  mergeBindingFrom,
+  sameJson
+} from './first-merge-contracts.mjs';
 
 const SHA256 = /^[a-f0-9]{64}$/u;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
 const REVISION_FILE = /^([0-9a-f-]{36})\.json$/u;
 const MAX_BYTES = 64 * 1024 * 1024;
 const wait = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
-const exactKeys = (value, keys) => value && typeof value === 'object' && !Array.isArray(value)
-  && Object.keys(value).sort().join('\0') === [...keys].sort().join('\0');
-const referencesMatch = (left, right) => JSON.stringify(left) === JSON.stringify(right);
-
 const revisionPayload = (value) => ({
   protocolVersion: value.protocolVersion,
   revisionId: value.revisionId,
   operationId: value.operationId,
   operationHash: value.operationHash,
   inputFingerprint: value.inputFingerprint,
-  blockId: value.blockId,
-  members: value.members,
-  failedMembers: value.failedMembers,
-  candidateReceiptHashes: value.candidateReceiptHashes,
-  predecessor: value.predecessor,
-  runFence: value.runFence,
-  rules: value.rules,
-  sourceFingerprint: value.sourceFingerprint,
+  ...mergeBindingFrom(value),
   groups: value.groups
 });
 
@@ -66,11 +61,12 @@ const validateRevision = (value, expectedReference = null) => {
     || !Array.isArray(value.members)
     || !Array.isArray(value.failedMembers)
     || !Array.isArray(value.candidateReceiptHashes)
+    || value.inputFingerprint !== mergeBindingFingerprint(value)
     || value.partitionHash !== jsonSha256(revisionPayload(value))) {
     fail('MERGE_PARTITION_STATE_INVALID', 'partition revision 字段或 hash 无效');
   }
   const reference = referenceFor(value);
-  if (expectedReference !== null && !referencesMatch(reference, expectedReference)) {
+  if (expectedReference !== null && !sameJson(reference, expectedReference)) {
     fail('MERGE_PARTITION_STATE_INVALID', 'partition revision 与引用不一致');
   }
   return structuredClone(value);
@@ -91,12 +87,14 @@ const readBoundedJson = async (target) => {
 export class FirstMergePartitionStore {
   constructor(projectRoot, { maybeFault = async () => {} } = {}) {
     if (typeof maybeFault !== 'function') throw new TypeError('partition maybeFault must be a function');
-    this.root = screenplayPipelinePaths(projectRoot).coreferencePartitions;
+    const paths = screenplayPipelinePaths(projectRoot);
+    this.root = paths.coreferencePartitions;
     this.revisionsRoot = join(this.root, 'revisions');
-    this.stagingRoot = join(this.root, 'staging');
+    this.stagingRoot = paths.firstMergePartitionStaging;
     this.currentPath = join(this.root, 'CURRENT');
-    this.journalPath = join(this.root, 'PUBLICATION.json');
-    this.lockPath = join(this.root, 'PUBLICATION.lock');
+    this.journalPath = paths.firstMergePartitionJournal;
+    this.journalRoot = dirname(this.journalPath);
+    this.lockPath = paths.firstMergePartitionLock;
     this.maybeFault = maybeFault;
   }
 
@@ -193,7 +191,7 @@ export class FirstMergePartitionStore {
     await rm(this.journalPath, { force: true });
     await Promise.all([
       syncDirectoryBestEffort(this.stagingRoot),
-      syncDirectoryBestEffort(this.root)
+      syncDirectoryBestEffort(this.journalRoot)
     ]);
   }
 
@@ -201,16 +199,16 @@ export class FirstMergePartitionStore {
     const journal = await this.#readJournal();
     if (journal === null) return;
     const current = await this.#readReference();
-    if (referencesMatch(current, journal.reference)) {
+    if (sameJson(current, journal.reference)) {
       await this.#readRevision(journal.reference.revisionId, journal.reference);
       await this.#cleanup(journal);
       return;
     }
-    if (!referencesMatch(current, journal.expectedCurrentRef)) {
+    if (!sameJson(current, journal.expectedCurrentRef)) {
       fail('MERGE_PARTITION_RECOVERY_REQUIRED', 'partition CURRENT 已偏离恢复前提');
     }
     await this.#installRevision(journal);
-    if (!referencesMatch(await this.#readReference(), journal.expectedCurrentRef)) {
+    if (!sameJson(await this.#readReference(), journal.expectedCurrentRef)) {
       fail('MERGE_PARTITION_RECOVERY_REQUIRED', 'partition CAS 前提在恢复时变化');
     }
     await writeJsonFileAtomic(this.currentPath, journal.reference);
@@ -234,19 +232,62 @@ export class FirstMergePartitionStore {
     return found;
   }
 
+  async #readStagedRevision() {
+    const entries = await readdir(this.stagingRoot, { withFileTypes: true });
+    const revisionEntries = entries.filter((entry) => entry.isFile() && REVISION_FILE.test(entry.name));
+    if (revisionEntries.length === 0) return null;
+    if (revisionEntries.length !== entries.length || revisionEntries.length > 1) {
+      fail('MERGE_PARTITION_RECOVERY_REQUIRED', 'partition staging 含有冲突或未知持久文件');
+    }
+    return validateRevision(await readBoundedJson(join(this.stagingRoot, revisionEntries[0].name)));
+  }
+
+  #assertInvocationMatch(revision, invocation) {
+    if (revision.inputFingerprint !== invocation.inputFingerprint
+      || !sameJson(mergeBindingFrom(revision), mergeBindingFrom(invocation))) {
+      fail('MERGE_OPERATION_CONFLICT', 'merge operationId 已绑定其他 invocation');
+    }
+  }
+
+  async #recoverStagedOperation(operationId, invocation) {
+    const staged = await this.#readStagedRevision();
+    if (staged === null) return null;
+    if (staged.operationId !== operationId) {
+      fail('MERGE_OPERATION_CONFLICT', 'partition staging 已绑定其他 merge operation');
+    }
+    this.#assertInvocationMatch(staged, invocation);
+    const reference = referenceFor(staged);
+    const revisionName = `${staged.revisionId}.json`;
+    await writeJsonFileAtomic(this.journalPath, {
+      protocolVersion: 1,
+      kind: 'screenplay-first-partition-publication',
+      phase: 'prepared',
+      operationId,
+      expectedCurrentRef: invocation.predecessor,
+      reference,
+      stagingName: revisionName,
+      revisionName
+    });
+    await syncDirectoryBestEffort(this.journalRoot);
+    await this.#recover();
+    return this.#readRevision(staged.revisionId, reference);
+  }
+
   async findOperation(operationId, invocation) {
     await this.#ensureStorage();
     return this.#withLock(async () => {
       await this.#recover();
       const revision = await this.#findOperation(operationId);
-      if (revision === null) return null;
-      if (revision.inputFingerprint !== invocation.inputFingerprint
-        || !referencesMatch(revision.predecessor, invocation.predecessor)
-        || !referencesMatch(revision.runFence, invocation.runFence)
-        || !referencesMatch(revision.rules, invocation.rules)) {
-        fail('MERGE_OPERATION_CONFLICT', 'merge operationId 已绑定其他 invocation');
+      if (revision !== null) {
+        this.#assertInvocationMatch(revision, invocation);
+        return revision;
       }
-      return revision;
+      const staged = await this.#recoverStagedOperation(operationId, invocation);
+      if (staged !== null) return staged;
+      if (!sameJson(await this.#readReference(), invocation.predecessor)) {
+        fail('MERGE_PREDECESSOR_CONFLICT', 'partition CURRENT 已由其他 merge 更新');
+      }
+      return null;
     });
   }
 
@@ -263,7 +304,7 @@ export class FirstMergePartitionStore {
         return replayed;
       }
       const current = await this.#readReference();
-      if (!referencesMatch(current, invocation.predecessor)) {
+      if (!sameJson(current, invocation.predecessor)) {
         fail('MERGE_PREDECESSOR_CONFLICT', 'partition CURRENT 已由其他 merge 更新');
       }
       const payload = {
@@ -272,14 +313,7 @@ export class FirstMergePartitionStore {
         operationId,
         operationHash,
         inputFingerprint: invocation.inputFingerprint,
-        blockId: invocation.blockId,
-        members: invocation.members,
-        failedMembers: invocation.failedMembers,
-        candidateReceiptHashes: invocation.candidateReceiptHashes,
-        predecessor: invocation.predecessor,
-        runFence: invocation.runFence,
-        rules: invocation.rules,
-        sourceFingerprint: invocation.sourceFingerprint,
+        ...mergeBindingFrom(invocation),
         groups
       };
       const revision = Object.freeze({
@@ -302,13 +336,13 @@ export class FirstMergePartitionStore {
       await publishJsonExclusive(join(this.stagingRoot, revisionName), revision);
       await this.maybeFault('after_staging_persisted');
       await writeJsonFileAtomic(this.journalPath, journal);
-      await syncDirectoryBestEffort(this.root);
+      await syncDirectoryBestEffort(this.journalRoot);
       await this.maybeFault('after_journal_prepared');
       await this.#installRevision(journal);
       const installed = { ...journal, phase: 'revision_installed' };
       await writeJsonFileAtomic(this.journalPath, installed);
       await this.maybeFault('after_revision_installed');
-      if (!referencesMatch(await this.#readReference(), invocation.predecessor)) {
+      if (!sameJson(await this.#readReference(), invocation.predecessor)) {
         fail('MERGE_PREDECESSOR_CONFLICT', 'partition CURRENT 在提交前发生变化');
       }
       await this.maybeFault('before_current_switched');

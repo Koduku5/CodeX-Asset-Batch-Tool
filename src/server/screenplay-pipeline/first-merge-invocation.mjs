@@ -1,8 +1,11 @@
-import { jsonSha256 } from './episode-candidate-schema.mjs';
 import { episodeOperationIdIsValid } from './episode-extraction-contracts.mjs';
 import { fail } from './contracts.mjs';
-
-const sameJson = (left, right) => JSON.stringify(left) === JSON.stringify(right);
+import { jsonSha256 } from './episode-candidate-schema.mjs';
+import {
+  mergeBindingFingerprint,
+  mergeBindingFrom,
+  sameJson
+} from './first-merge-contracts.mjs';
 
 export const prepareFirstMergeInvocation = ({
   block,
@@ -56,7 +59,7 @@ export const prepareFirstMergeInvocation = ({
       '全失败归并块的宿主 no-op checkpoint 属于 Issue #11，当前不得调用 Agent 或发布'
     );
   }
-  const basis = {
+  const basis = mergeBindingFrom({
     blockId: block.blockId,
     members: [...block.members],
     candidateReceiptHashes,
@@ -65,11 +68,11 @@ export const prepareFirstMergeInvocation = ({
     runFence: structuredClone(block.runFence),
     rules: structuredClone(block.rules),
     sourceFingerprint: document.sourceFingerprint
-  };
+  });
   return Object.freeze({
     invocation: Object.freeze({
       ...basis,
-      inputFingerprint: jsonSha256(basis)
+      inputFingerprint: mergeBindingFingerprint(basis)
     }),
     candidates: structuredClone(candidates),
     operationId

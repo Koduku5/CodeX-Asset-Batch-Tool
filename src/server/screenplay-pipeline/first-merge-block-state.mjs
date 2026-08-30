@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { publishJsonExclusive } from '../../../engine/scripts/lib/pipeline-runtime/lock-protocol.mjs';
 import { fail, screenplayPipelinePaths } from './contracts.mjs';
 import { jsonSha256 } from './episode-candidate-schema.mjs';
+import { exactKeys, mergeBindingFrom } from './first-merge-contracts.mjs';
 
 export const FIRST_MERGE_BLOCK_ID = 'block-001';
 export const FIRST_MERGE_RULE_VERSION = 'screenplay-first-block-merge-v1';
@@ -24,8 +25,6 @@ const statePath = (projectRoot) => join(
   `${FIRST_MERGE_BLOCK_ID}.json`
 );
 
-const exactKeys = (value, keys) => value && typeof value === 'object' && !Array.isArray(value)
-  && Object.keys(value).sort().join('\0') === [...keys].sort().join('\0');
 const validExecutionId = (value) => /^execution-[a-f0-9]{32}$/u.test(value ?? '');
 
 const validateState = (value, document) => {
@@ -95,18 +94,21 @@ export const firstMergeBlockStatus = (
   state,
   { episodeStates = [], candidateResults = [], partition = null } = {}
 ) => {
-  if (partition !== null) return Object.freeze({
-    blockId: partition.blockId,
-    members: [...partition.members],
-    failedMembers: [...partition.failedMembers],
-    predecessor: structuredClone(partition.predecessor),
-    runFence: structuredClone(partition.runFence),
-    rules: structuredClone(partition.rules),
-    candidateReceiptHashes: structuredClone(partition.candidateReceiptHashes),
-    partitionRevision: partition.revisionId,
-    partitionHash: partition.partitionHash,
-    status: 'committed'
-  });
+  if (partition !== null) {
+    const binding = mergeBindingFrom(partition);
+    return Object.freeze({
+      blockId: binding.blockId,
+      members: binding.members,
+      failedMembers: binding.failedMembers,
+      predecessor: binding.predecessor,
+      runFence: binding.runFence,
+      rules: binding.rules,
+      candidateReceiptHashes: binding.candidateReceiptHashes,
+      partitionRevision: partition.revisionId,
+      partitionHash: partition.partitionHash,
+      status: 'committed'
+    });
+  }
   const stateByEpisode = new Map(episodeStates.map((item) => [item.episodeIndex, item]));
   const resultByEpisode = new Map(candidateResults.map((item) => [item.episodeIndex, item]));
   const failedMembers = state.members.filter((episodeIndex) => (
@@ -119,15 +121,20 @@ export const firstMergeBlockStatus = (
       : [];
   });
   const memberStatuses = state.members.map((episodeIndex) => stateByEpisode.get(episodeIndex)?.status);
+  const hasMissingSuccessfulReceipt = state.members.some((episodeIndex) => (
+    stateByEpisode.get(episodeIndex)?.status === 'succeeded' && !resultByEpisode.has(episodeIndex)
+  ));
   const status = failedMembers.length === state.members.length
     ? 'waiting_noop_checkpoint'
     : memberStatuses.some((value) => value === 'cancelled')
     ? 'not_mergeable'
     : memberStatuses.some((value) => value === 'waiting_user_disposition')
       ? 'waiting_user_disposition'
-      : memberStatuses.every((value) => ['succeeded', 'failed_confirmed'].includes(value))
-        ? 'ready'
-        : 'collecting_members';
+      : hasMissingSuccessfulReceipt
+        ? 'candidate_receipt_invalid'
+        : memberStatuses.every((value) => ['succeeded', 'failed_confirmed'].includes(value))
+          ? 'ready'
+          : 'collecting_members';
   return Object.freeze({
     blockId: state.blockId,
     members: [...state.members],

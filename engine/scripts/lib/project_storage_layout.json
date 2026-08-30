@@ -44,6 +44,7 @@
     [".runtime", "locks"],
     [".runtime", "transactions"],
     [".runtime", "staging"],
+    [".runtime", "staging", "first-merge-partition"],
     [".runtime", "staging", "visual-specs"],
     [".runtime", "staging", "prompt-branch-classification"]
   ],
@@ -56,6 +57,9 @@
     "coreferenceCandidates": ["身份消解", "候选"],
     "coreferenceMergeBlocks": ["身份消解", "归并块"],
     "coreferencePartitions": ["身份消解", "分区"],
+    "firstMergePartitionLock": [".runtime", "locks", "first-merge-partition.json"],
+    "firstMergePartitionJournal": [".runtime", "transactions", "first-merge-partition.json"],
+    "firstMergePartitionStaging": [".runtime", "staging", "first-merge-partition"],
     "coreferenceScoutInputs": ["身份消解", "召回", "输入"],
     "coreferenceScoutReceipts": ["身份消解", "召回", "回执"],
     "coreferenceScoutManifest": ["身份消解", "召回", "清单.json"],

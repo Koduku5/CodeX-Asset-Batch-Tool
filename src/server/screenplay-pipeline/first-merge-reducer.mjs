@@ -4,15 +4,16 @@ import {
   jsonSha256
 } from './episode-candidate-schema.mjs';
 import { fail } from './contracts.mjs';
+import { exactKeys, mergeBindingFingerprint } from './first-merge-contracts.mjs';
 
 const OPERATION_KEYS = Object.freeze([
   'candidateIds', 'category', 'inputFingerprint', 'referenceCandidateId',
   'rulesFingerprint', 'type'
 ]);
-const exactKeys = (value, keys) => value && typeof value === 'object' && !Array.isArray(value)
-  && Object.keys(value).sort().join('\0') === [...keys].sort().join('\0');
-
 export const reduceFirstMergeOperations = ({ response, invocation, candidates }) => {
+  if (mergeBindingFingerprint(invocation) !== invocation.inputFingerprint) {
+    fail('MERGE_INVOCATION_TAMPERED', 'merge invocation 与输入指纹不一致');
+  }
   if (!exactKeys(response, ['operations']) || !Array.isArray(response.operations)) {
     fail('MERGE_OPERATIONS_INVALID', 'merge Agent 只能返回 operations');
   }

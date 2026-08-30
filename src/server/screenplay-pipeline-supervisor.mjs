@@ -17,6 +17,11 @@ import {
 } from './screenplay-pipeline/first-merge-block-state.mjs';
 import { prepareFirstMergeInvocation } from './screenplay-pipeline/first-merge-invocation.mjs';
 import { reduceFirstMergeOperations } from './screenplay-pipeline/first-merge-reducer.mjs';
+import {
+  assertAgentMergeInvocationIntact,
+  createAgentMergeInvocation,
+  sameJson
+} from './screenplay-pipeline/first-merge-contracts.mjs';
 import { FirstMergePartitionStore } from './screenplay-pipeline/first-merge-partition-store.mjs';
 import {
   readEpisodeExtractionState,
@@ -265,8 +270,18 @@ export const createScreenplayPipelineSupervisor = ({
         if (typeof runMergeTurn !== 'function') {
           throw new TypeError('runMergeTurn must be configured before first-block merge');
         }
+        const agentInvocation = createAgentMergeInvocation(
+          prepared.invocation,
+          prepared.candidates
+        );
+        const response = await runMergeTurn(agentInvocation);
+        assertAgentMergeInvocationIntact(
+          agentInvocation,
+          prepared.invocation,
+          prepared.candidates
+        );
         const reduced = reduceFirstMergeOperations({
-          response: await runMergeTurn(prepared.invocation),
+          response,
           invocation: prepared.invocation,
           candidates: prepared.candidates
         });
@@ -290,8 +305,10 @@ export const createScreenplayPipelineSupervisor = ({
       if (block === null
         || partition.blockId !== block.blockId
         || partition.sourceFingerprint !== persisted.document.sourceFingerprint
-        || JSON.stringify(partition.runFence) !== JSON.stringify(block.runFence)
-        || JSON.stringify(partition.rules) !== JSON.stringify(block.rules)) {
+        || !sameJson(partition.members, block.members)
+        || !sameJson(partition.predecessor, block.predecessor)
+        || !sameJson(partition.runFence, block.runFence)
+        || !sameJson(partition.rules, block.rules)) {
         fail('MERGE_PARTITION_STATE_INVALID', 'partition revision 不属于当前冻结归并块');
       }
       return partition;

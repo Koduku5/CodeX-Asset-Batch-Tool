@@ -15,7 +15,7 @@
 
 ## 运行时项目存储所有权
 
-项目内部信封使用 v1，剧本 Cache 使用 layout v3；组合后的项目目录固定为：
+项目内部信封使用 v1，剧本 Cache 使用 layout v4；组合后的项目目录固定为：
 
 ```text
 <projectRoot>/
@@ -39,7 +39,9 @@
 │  │  │  ├─ 召回/{输入,回执,清单.json}
 │  │  │  ├─ 案件/{输入,回执,清单.json}
 │  │  │  ├─ 残余复查/案件/{输入,回执,清单.json}
-│  │  │  └─ 账本/别名称呼.json
+│  │  │  ├─ 账本/别名称呼.json
+│  │  │  ├─ 归并块/block-001.json
+│  │  │  └─ 分区/{CURRENT,revisions/<revisionId>.json}
 │  │  ├─ 累计记录/{角色记录.json,生物记录.json,群演记录.json,场景记录.json,道具记录.json,世界观记录.json,资产编号沿革.json}
 │  │  ├─ 待确认/记录.json
 │  │  ├─ 统计/角色出场.json
@@ -52,7 +54,10 @@
 │  │  │  ├─ 批量重绘/
 │  │  │  └─ 内置出图/
 │  │  ├─ 交付/{validation-receipt.json,资产表范围.json}
-│  │  └─ .runtime/{locks,transactions,staging}/
+│  │  └─ .runtime/
+│  │     ├─ locks/{first-merge-partition.json,...}
+│  │     ├─ transactions/{first-merge-partition.json,...}
+│  │     └─ staging/{first-merge-partition,...}/
 │  └─ 内置参考图/
 │     ├─ 索引.json
 │     └─ <风格>/<资产类别>/<sha256>.png
@@ -69,7 +74,7 @@
 - `assets/` 是随项目保存的制作输入与可复用资源；`输出/` 是面向用户的交付物，两者均不是剧本 Cache。
 - 项目根禁止出现 `scripts/`。执行代码统一来自软件根 `engine/scripts/`；旧项目中的历史脚本副本只在项目空闲、无待恢复事务且路径安全校验通过后删除，否则延后到下一次安全物化。
 
-新代码必须通过固定布局 helper 取得所有者路径。项目内部信封采用独立的 `.ka/layout.json` 版本，不改写 `cache/.layout.json` 的 screenplay layout v3 语义。旧项目根部的 `project.json` 和 `state/` 通过 journal 与暂存目录原子搬入 `.ka/`；旧 layout v1/v2 的剧本数据则只在无活动锁、无待恢复事务的安全点迁入上述领域目录，图库、返修、计时和 Prompt Studio 草稿最终归入 `.ka/state/`，参考图索引归入 `cache/内置参考图/`。新旧目标同时存在时失败关闭，不猜测覆盖；兼容读取不能演变成第二个写入源。
+新代码必须通过固定布局 helper 取得所有者路径。项目内部信封采用独立的 `.ka/layout.json` 版本，不改写 `cache/.layout.json` 的 screenplay layout v4 语义。旧项目根部的 `project.json` 和 `state/` 通过 journal 与暂存目录原子搬入 `.ka/`；旧 layout v1/v2 的剧本数据则只在无活动锁、无待恢复事务的安全点迁入上述领域目录，图库、返修、计时和 Prompt Studio 草稿最终归入 `.ka/state/`，参考图索引归入 `cache/内置参考图/`。新旧目标同时存在时失败关闭，不猜测覆盖；兼容读取不能演变成第二个写入源。
 
 `元数据/screenplay-manifest.json` 使用独立的 `protocolVersion`、`layoutVersion` 和固定 owner，保存剧本来源文件的名称、大小与 SHA-256，并与 `元数据/阅读进度.json` 在同一个可恢复事务内提交。协议版本控制字段语义，布局版本控制物理目录；两者的来源指纹不一致、manifest 损坏、迁移未完成或未知版本时必须失败关闭。
 
