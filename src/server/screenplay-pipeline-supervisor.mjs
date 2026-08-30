@@ -39,6 +39,7 @@ import {
   startIdentityReview,
   undoIdentityReview
 } from './screenplay-pipeline/identity-review-service.mjs';
+import { generateWorldOverview } from './screenplay-pipeline/world-overview-service.mjs';
 
 export { ScreenplayPipelineError } from './screenplay-pipeline/contracts.mjs';
 
@@ -61,7 +62,13 @@ export const createScreenplayPipelineSupervisor = ({
   runMergeTurn = null,
   partitionMaybeFault = null,
   reviewMaybeFault = null,
-  sealMaybeFault = null
+  sealMaybeFault = null,
+  worldTargetModel = null,
+  resolveWorldModelCapability = null,
+  measureWorldInvocation = null,
+  runWorldTurn = null,
+  reconcileWorldTurn = null,
+  worldMaybeFault = null
 } = {}) => {
   if (!workspace || typeof workspace.createProjectFromScreenplay !== 'function'
     || typeof workspace.getProject !== 'function'
@@ -346,6 +353,20 @@ export const createScreenplayPipelineSupervisor = ({
         operationId,
         reviewMaybeFault: reviewMaybeFault ?? undefined,
         sealMaybeFault: sealMaybeFault ?? undefined
+      }));
+    },
+
+    async generateWorldOverview({ projectId, operationId } = {}) {
+      return withFrozenProjectSource(projectId, ({ project, document }) => generateWorldOverview({
+        projectRoot: project.projectRoot,
+        document,
+        operationId,
+        worldTargetModel,
+        resolveWorldModelCapability,
+        measureWorldInvocation,
+        runWorldTurn,
+        reconcileWorldTurn,
+        worldMaybeFault: worldMaybeFault ?? undefined
       }));
     },
 

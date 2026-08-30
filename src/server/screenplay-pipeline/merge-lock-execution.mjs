@@ -95,3 +95,14 @@ export const withIdentitySealPublication = (lockPath, operation) => withTransien
   busyCode: 'IDENTITY_SEAL_BUSY',
   busyMessage: '正式身份 seal publication lock 获取超时'
 }, operation);
+
+export const withWorldOverviewPublication = (lockPath, operation) => withTransientLock({
+  lockPath,
+  identity: {
+    kind: 'screenplay_world_overview_publication',
+    key: 'world-overview',
+    leaseMode: 'transient'
+  },
+  busyCode: 'WORLD_OVERVIEW_BUSY',
+  busyMessage: '世界观 publication lock 获取超时'
+}, operation);
