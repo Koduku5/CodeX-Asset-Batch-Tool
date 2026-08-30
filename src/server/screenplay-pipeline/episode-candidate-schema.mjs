@@ -3,6 +3,9 @@ import { createHash } from 'node:crypto';
 export const EPISODE_CANDIDATE_CATEGORIES = Object.freeze([
   'characters', 'extras', 'scenes', 'props', 'creatures'
 ]);
+export const EPISODE_CANDIDATE_CATEGORY_TOKENS = Object.freeze({
+  characters: 'CHAR', extras: 'CROWD', scenes: 'SCENE', props: 'PROP', creatures: 'CREATURE'
+});
 export const EPISODE_CANDIDATE_TEMPLATE_REVISION = 'episode-visual-form-candidates-v1';
 
 const evidenceSchema = Object.freeze({
@@ -53,3 +56,20 @@ export const jsonSha256 = (value) => createHash('sha256')
   .update(JSON.stringify(value), 'utf8')
   .digest('hex');
 
+export const episodeCandidateInputFingerprint = ({
+  sourceFingerprint, episode, category, normalizedText
+}) => createHash('sha256')
+  .update('ka-episode-candidate-input-v1\0', 'utf8')
+  .update(JSON.stringify({
+    sourceFingerprint,
+    episodeIndex: episode.episodeIndex,
+    category,
+    sourceSpan: episode.sourceSpan,
+    text: new TextDecoder('utf-8', { fatal: true }).decode(
+      Buffer.from(normalizedText, 'utf8').subarray(
+        episode.sourceSpan.startByte,
+        episode.sourceSpan.endByte
+      )
+    )
+  }), 'utf8')
+  .digest('hex');

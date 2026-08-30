@@ -1,10 +1,11 @@
-import { createHash } from 'node:crypto';
 import Ajv2020 from 'ajv/dist/2020.js';
 
 import { fail } from './contracts.mjs';
 import {
   EPISODE_CANDIDATE_CATEGORIES,
+  EPISODE_CANDIDATE_CATEGORY_TOKENS,
   EPISODE_CANDIDATE_TEMPLATE_REVISION,
+  episodeCandidateInputFingerprint,
   episodeCandidateOutputSchema,
   jsonSha256
 } from './episode-candidate-schema.mjs';
@@ -13,24 +14,10 @@ import {
   writeEpisodeCandidateResult
 } from './episode-candidate-store.mjs';
 
-const CATEGORY_TOKENS = Object.freeze({
-  characters: 'CHAR', extras: 'CROWD', scenes: 'SCENE', props: 'PROP', creatures: 'CREATURE'
-});
 const OPERATION_ID = /^[A-Za-z0-9](?:[A-Za-z0-9._:-]{0,127})$/u;
 const compareText = (left, right) => left < right ? -1 : left > right ? 1 : 0;
 const sourceSlice = (text, startByte, endByte) => new TextDecoder('utf-8', { fatal: true })
   .decode(Buffer.from(text, 'utf8').subarray(startByte, endByte));
-
-const inputFingerprintFor = ({ document, episode, category }) => createHash('sha256')
-  .update('ka-episode-candidate-input-v1\0', 'utf8')
-  .update(JSON.stringify({
-    sourceFingerprint: document.sourceFingerprint,
-    episodeIndex: episode.episodeIndex,
-    category,
-    sourceSpan: episode.sourceSpan,
-    text: sourceSlice(document.normalizedText, episode.sourceSpan.startByte, episode.sourceSpan.endByte)
-  }), 'utf8')
-  .digest('hex');
 
 const canonicalEvidence = (evidence, episode, normalizedText) => {
   const scene = episode.scenes.find(({ sceneIndex }) => sceneIndex === evidence.sceneIndex);
@@ -85,7 +72,7 @@ const canonicalCandidates = ({ output, category, episode, document }) => {
     || compareText(left.visualForm, right.visualForm)
   ));
   return ordered.map((candidate, offset) => Object.freeze({
-    candidateId: `CAND-EP${String(episode.episodeIndex).padStart(4, '0')}-${CATEGORY_TOKENS[category]}-${String(offset + 1).padStart(4, '0')}`,
+    candidateId: `CAND-EP${String(episode.episodeIndex).padStart(4, '0')}-${EPISODE_CANDIDATE_CATEGORY_TOKENS[category]}-${String(offset + 1).padStart(4, '0')}`,
     episodeIndex: episode.episodeIndex,
     category,
     proposedName: candidate.proposedName,
@@ -104,7 +91,12 @@ const runCategory = async ({ runCategoryTurn, operationId, document, episode, ca
   });
   const schemaId = outputSchema.$id;
   const schemaSha256 = jsonSha256(outputSchema);
-  const inputFingerprint = inputFingerprintFor({ document, episode, category });
+  const inputFingerprint = episodeCandidateInputFingerprint({
+    sourceFingerprint: document.sourceFingerprint,
+    episode,
+    category,
+    normalizedText: document.normalizedText
+  });
   let response;
   try {
     response = await runCategoryTurn(Object.freeze({
@@ -175,7 +167,7 @@ export const extractEpisodeCandidates = async ({
   }
   const episode = document.episodes.find((item) => item.episodeIndex === episodeIndex);
   if (!episode) fail('EPISODE_NOT_FOUND', '内部 episodeIndex 不存在于规范化剧本');
-  const existing = await readEpisodeCandidateResult(projectRoot, episodeIndex);
+  const existing = await readEpisodeCandidateResult(projectRoot, episodeIndex, document);
   if (existing) {
     if (existing.operationId === operationId
       && existing.sourceFingerprint === document.sourceFingerprint) return existing;
@@ -194,5 +186,5 @@ export const extractEpisodeCandidates = async ({
     sourceFingerprint: document.sourceFingerprint,
     checkpoints: categoryResults.map(({ checkpoint }) => checkpoint),
     candidates: categoryResults.flatMap(({ candidates }) => candidates)
-  }));
+  }), document);
 };

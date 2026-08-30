@@ -17,6 +17,16 @@ import {
 
 export { ScreenplayPipelineError } from './screenplay-pipeline/contracts.mjs';
 
+const ACTIVE_EXTRACTIONS_BY_WORKSPACE = new WeakMap();
+const activeExtractionsFor = (workspace) => {
+  let active = ACTIVE_EXTRACTIONS_BY_WORKSPACE.get(workspace);
+  if (!active) {
+    active = new Map();
+    ACTIVE_EXTRACTIONS_BY_WORKSPACE.set(workspace, active);
+  }
+  return active;
+};
+
 export const createScreenplayPipelineSupervisor = ({
   workspace,
   clock = () => new Date(),
@@ -30,8 +40,11 @@ export const createScreenplayPipelineSupervisor = ({
   }
   if (typeof clock !== 'function') throw new TypeError('clock must be a function');
   if (typeof extractDocxText !== 'function') throw new TypeError('extractDocxText must be a function');
-  const activeExtractions = new Map();
-  const freezeProjectSource = (projectId) => workspace.startScreenplayRun(projectId, async (project) => {
+  const activeExtractions = activeExtractionsFor(workspace);
+  const withFrozenProjectSource = (
+    projectId,
+    operation = ({ status }) => status
+  ) => workspace.startScreenplayRun(projectId, async (project) => {
     const persisted = await readScreenplayPipelineState(project.projectRoot, projectId);
     const sources = [];
     for (const manifestEntry of persisted.document.sourceManifest) {
@@ -58,20 +71,26 @@ export const createScreenplayPipelineSupervisor = ({
       }
       throw error;
     }
+    let document;
+    let status;
     if (persisted.document.phase === 'frozen') {
       if (prepared.document.sourceFingerprint !== persisted.document.sourceFingerprint) {
         fail('SCREENPLAY_SOURCE_CHANGED', '检测到剧本内容换稿；请新建项目，不能继续写入旧项目');
       }
-      return persisted.status;
+      document = persisted.document;
+      status = persisted.status;
+    } else {
+      const frozenAt = clock().toISOString();
+      document = Object.freeze({
+        ...prepared.document,
+        phase: 'frozen',
+        sourceFrozenAt: frozenAt,
+        createdAt: persisted.document.createdAt,
+        updatedAt: frozenAt
+      });
+      status = await writeScreenplayPipelineState(project.projectRoot, document);
     }
-    const frozenAt = clock().toISOString();
-    return writeScreenplayPipelineState(project.projectRoot, {
-      ...prepared.document,
-      phase: 'frozen',
-      sourceFrozenAt: frozenAt,
-      createdAt: persisted.document.createdAt,
-      updatedAt: frozenAt
-    });
+    return operation({ project, document, status });
   });
   return Object.freeze({
     async createProject({ displayName, screenplay, screenplays } = {}) {
@@ -103,7 +122,7 @@ export const createScreenplayPipelineSupervisor = ({
     async getStatus({ projectId } = {}) {
       const project = await workspace.getProject(projectId);
       const persisted = await readScreenplayPipelineState(project.projectRoot, projectId);
-      const extractions = await readEpisodeCandidateResults(project.projectRoot);
+      const extractions = await readEpisodeCandidateResults(project.projectRoot, persisted.document);
       return Object.freeze({
         ...persisted.status,
         ...(extractions.length > 0 ? { extractions } : {})
@@ -117,18 +136,16 @@ export const createScreenplayPipelineSupervisor = ({
         if (active.operationId === operationId) return active.promise;
         fail('EPISODE_EXTRACTION_OPERATION_CONFLICT', '该剧集正在执行不同 operation 的候选提取');
       }
-      const promise = (async () => {
-        await freezeProjectSource(projectId);
-        const project = await workspace.getProject(projectId);
-        const persisted = await readScreenplayPipelineState(project.projectRoot, projectId);
-        return extractEpisodeCandidates({
+      const promise = withFrozenProjectSource(
+        projectId,
+        ({ project, document }) => extractEpisodeCandidates({
           projectRoot: project.projectRoot,
-          document: persisted.document,
+          document,
           episodeIndex,
           operationId,
           runCategoryTurn
-        });
-      })();
+        })
+      );
       activeExtractions.set(claimKey, { operationId, promise });
       try {
         return await promise;
@@ -138,7 +155,7 @@ export const createScreenplayPipelineSupervisor = ({
     },
 
     async start({ projectId } = {}) {
-      return freezeProjectSource(projectId);
+      return withFrozenProjectSource(projectId);
     }
   });
 };

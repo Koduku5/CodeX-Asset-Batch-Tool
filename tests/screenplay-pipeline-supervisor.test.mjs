@@ -78,7 +78,7 @@ const createFixture = async (context, { extractDocxText, runCategoryTurn } = {})
     ...(extractDocxText ? { extractDocxText } : {}),
     ...(runCategoryTurn ? { runCategoryTurn } : {})
   });
-  return { root, softwareRoot, workspace, supervisor };
+  return { root, engineRoot, softwareRoot, workspace, supervisor };
 };
 
 test('one frozen episode persists five category checkpoints and canonical visual-form candidates', async (context) => {
@@ -256,12 +256,14 @@ test('episode extraction rejects invalid indexes and changed frozen sources befo
   assert.equal((await fixture.supervisor.getStatus({ projectId: created.projectId })).extractions, undefined);
 });
 
-test('overlapping identical episode operations share one fan-out while a different operation conflicts', async (context) => {
+test('overlapping operations conflict across Supervisor instances before another fan-out', async (context) => {
   let releaseTurns;
   let allTurnsStarted;
+  let peerTurnStarted;
   let callCount = 0;
   const turnGate = new Promise((resolve) => { releaseTurns = resolve; });
   const started = new Promise((resolve) => { allTurnsStarted = resolve; });
+  const peerStarted = new Promise((resolve) => { peerTurnStarted = resolve; });
   const fixture = await createFixture(context, {
     runCategoryTurn: async ({ episodeIndex, category, sourceFingerprint }) => {
       callCount += 1;
@@ -281,25 +283,162 @@ test('overlapping identical episode operations share one fan-out while a differe
     }
   });
   await fixture.supervisor.start({ projectId: created.projectId });
+  const peer = createScreenplayPipelineSupervisor({
+    workspace: fixture.workspace,
+    runCategoryTurn: async ({ episodeIndex, category, sourceFingerprint }) => {
+      callCount += 1;
+      peerTurnStarted();
+      await turnGate;
+      return {
+        output: { episodeIndex, category, sourceFingerprint, candidates: [] },
+        toolCalls: []
+      };
+    }
+  });
   const first = fixture.supervisor.extractEpisode({
     projectId: created.projectId, episodeIndex: 1, operationId: 'shared-operation'
   });
   await started;
-  const replay = fixture.supervisor.extractEpisode({
-    projectId: created.projectId, episodeIndex: 1, operationId: 'shared-operation'
+  const conflict = peer.extractEpisode({
+    projectId: created.projectId, episodeIndex: 1, operationId: 'other-operation'
   });
-  const conflict = assert.rejects(
-    fixture.supervisor.extractEpisode({
-      projectId: created.projectId, episodeIndex: 1, operationId: 'other-operation'
-    }),
-    { code: 'EPISODE_EXTRACTION_OPERATION_CONFLICT' }
-  );
+  const conflictOutcome = await Promise.race([
+    conflict.then(
+      () => ({ kind: 'resolved' }),
+      (error) => ({ kind: 'rejected', code: error?.code })
+    ),
+    peerStarted.then(() => ({ kind: 'peer-turn-started' }))
+  ]);
+  assert.deepEqual(conflictOutcome, {
+    kind: 'rejected', code: 'EPISODE_EXTRACTION_OPERATION_CONFLICT'
+  });
   releaseTurns();
 
-  const [firstResult, replayResult] = await Promise.all([first, replay]);
-  await conflict;
-  assert.deepEqual(replayResult, firstResult);
+  await first;
+  await conflict.catch(() => {});
   assert.equal(callCount, 5);
+});
+
+test('exclusive candidate publication lets only one independent workspace operation commit', async (context) => {
+  let releaseTurns;
+  let allTurnsStarted;
+  let callCount = 0;
+  const turnGate = new Promise((resolve) => { releaseTurns = resolve; });
+  const started = new Promise((resolve) => { allTurnsStarted = resolve; });
+  const runCategoryTurn = async ({ episodeIndex, category, sourceFingerprint }) => {
+    callCount += 1;
+    if (callCount === 10) allTurnsStarted();
+    await turnGate;
+    return {
+      output: { episodeIndex, category, sourceFingerprint, candidates: [] },
+      toolCalls: []
+    };
+  };
+  const fixture = await createFixture(context, { runCategoryTurn });
+  const created = await fixture.supervisor.createProject({
+    displayName: '独占发布单集',
+    screenplay: {
+      filename: 'episode.txt',
+      buffer: Buffer.from('第一集 起点\n第1场 客厅\n门铃响起。')
+    }
+  });
+  await fixture.supervisor.start({ projectId: created.projectId });
+  const independentWorkspace = createSoftwareWorkspace({
+    softwareRoot: fixture.softwareRoot,
+    engineRoot: fixture.engineRoot
+  });
+  const peer = createScreenplayPipelineSupervisor({
+    workspace: independentWorkspace,
+    runCategoryTurn
+  });
+  const attempts = [
+    fixture.supervisor.extractEpisode({
+      projectId: created.projectId, episodeIndex: 1, operationId: 'publisher-a'
+    }),
+    peer.extractEpisode({
+      projectId: created.projectId, episodeIndex: 1, operationId: 'publisher-b'
+    })
+  ];
+  await started;
+  releaseTurns();
+  const settled = await Promise.allSettled(attempts);
+
+  assert.equal(settled.filter(({ status }) => status === 'fulfilled').length, 1);
+  assert.deepEqual(
+    settled.filter(({ status }) => status === 'rejected').map(({ reason }) => reason?.code),
+    ['EPISODE_EXTRACTION_OPERATION_CONFLICT']
+  );
+  assert.equal(callCount, 10);
+  const committed = settled.find(({ status }) => status === 'fulfilled').value;
+  assert.deepEqual(
+    (await fixture.supervisor.getStatus({ projectId: created.projectId })).extractions,
+    [committed]
+  );
+});
+
+test('public status rejects persisted candidates that no longer bind to the frozen document', async (context) => {
+  const screenplay = '第一集 起点\n第1场 客厅\n门铃响起。';
+  const startByte = Buffer.byteLength(screenplay.slice(0, screenplay.indexOf('门铃')));
+  const fixture = await createFixture(context, {
+    runCategoryTurn: async ({ episodeIndex, category, sourceFingerprint }) => ({
+      output: {
+        episodeIndex,
+        category,
+        sourceFingerprint,
+        candidates: category === 'props' ? [{
+          proposedName: '门铃',
+          visualForm: '黄铜门铃',
+          evidence: [{
+            sceneIndex: 1,
+            startByte,
+            endByte: startByte + Buffer.byteLength('门铃'),
+            text: '门铃'
+          }]
+        }] : []
+      },
+      toolCalls: []
+    })
+  });
+  const created = await fixture.supervisor.createProject({
+    displayName: '持久候选复验',
+    screenplay: { filename: 'episode.txt', buffer: Buffer.from(screenplay) }
+  });
+  await fixture.supervisor.start({ projectId: created.projectId });
+  await fixture.supervisor.extractEpisode({
+    projectId: created.projectId,
+    episodeIndex: 1,
+    operationId: 'persisted-validation'
+  });
+  const project = await fixture.workspace.getProject(created.projectId);
+  const storage = currentScreenplayStoragePaths(projectOwnerPath(project.projectRoot, 'screenplay'));
+  const target = join(storage.coreferenceCandidates, '第0001集.json');
+  const original = JSON.parse(await readFile(target, 'utf8'));
+
+  const forgedEvidence = structuredClone(original);
+  forgedEvidence.candidates[0].evidence[0].text = '伪造';
+  await writeFile(target, `${JSON.stringify(forgedEvidence)}\n`, 'utf8');
+  await assert.rejects(
+    fixture.supervisor.getStatus({ projectId: created.projectId }),
+    { code: 'EPISODE_CANDIDATE_STATE_INVALID' }
+  );
+
+  const wrongCount = structuredClone(original);
+  wrongCount.checkpoints.find(({ category }) => category === 'props').candidateCount = 2;
+  await writeFile(target, `${JSON.stringify(wrongCount)}\n`, 'utf8');
+  await assert.rejects(
+    fixture.supervisor.getStatus({ projectId: created.projectId }),
+    { code: 'EPISODE_CANDIDATE_STATE_INVALID' }
+  );
+
+  const staleSource = structuredClone(original);
+  staleSource.sourceFingerprint = 'b'.repeat(64);
+  for (const checkpoint of staleSource.checkpoints) checkpoint.sourceFingerprint = 'b'.repeat(64);
+  for (const candidate of staleSource.candidates) candidate.sourceFingerprint = 'b'.repeat(64);
+  await writeFile(target, `${JSON.stringify(staleSource)}\n`, 'utf8');
+  await assert.rejects(
+    fixture.supervisor.getStatus({ projectId: created.projectId }),
+    { code: 'EPISODE_CANDIDATE_STATE_INVALID' }
+  );
 });
 
 test('strict Agent and evidence failures publish no partial category checkpoint', async (context) => {
