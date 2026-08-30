@@ -9,6 +9,8 @@ import {
 const MAX_MARKER_BYTES = 64 * 1024;
 const initializationsByProjectRoot = new Map();
 export const CURRENT_PROJECT_LAYOUT_DIRECTORIES = Object.freeze([
+  Object.freeze(['元数据']),
+  Object.freeze(['单集原文']),
   Object.freeze(['出图', '配置']),
   Object.freeze(['出图', '批量重绘']),
   Object.freeze(['出图', '内置出图']),

@@ -1,0 +1,66 @@
+import { randomUUID } from 'node:crypto';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+
+import { ensureCurrentProjectLayoutV4 } from '../project-storage/current-project-layout.mjs';
+import { writeScreenplayPipelineState } from '../screenplay-pipeline/state-store.mjs';
+import { SOFTWARE_WORKSPACE_SCHEMA_VERSION, fail, sanitizeScreenplayFilename } from './contracts.mjs';
+import { assertPathInside, lstatOrNull } from './path-safety.mjs';
+import { createProjectEnvelope } from './project-envelope.mjs';
+import { toPublicProject } from './project-metadata.mjs';
+import { renameWithRetry } from './rename-retry.mjs';
+
+export const createProjectDirectory = async (workspace, {
+  normalizedName,
+  projectId,
+  projectRoot,
+  projectIds,
+  screenplay = null
+}) => {
+  if (screenplay && (
+    screenplay.document?.projectId !== projectId
+    || screenplay.document?.sourceFilename !== screenplay.source?.filename
+    || sanitizeScreenplayFilename(screenplay.source?.filename) !== screenplay.source.filename
+    || !(screenplay.source.buffer instanceof Uint8Array)
+  )) {
+    fail('INVALID_SCREENPLAY_PROJECT', '规范化剧本与目标项目不匹配');
+  }
+  if (projectIds.includes(projectId) || await lstatOrNull(projectRoot)) {
+    fail('PROJECT_EXISTS', `项目“${normalizedName}”已经存在`);
+  }
+  if (projectIds.length >= workspace.maxProjects) {
+    fail('PROJECT_LIMIT_REACHED', `项目数量不能超过 ${workspace.maxProjects}`);
+  }
+  const stagingRoot = join(workspace.projectsRoot, `.creating-${projectId}-${randomUUID()}`);
+  assertPathInside(workspace.softwareRoot, stagingRoot, '项目临时目录');
+  const createdAt = screenplay?.document.createdAt ?? workspace.clock().toISOString();
+  const metadata = {
+    schemaVersion: SOFTWARE_WORKSPACE_SCHEMA_VERSION,
+    projectId,
+    displayName: normalizedName,
+    createdAt
+  };
+  try {
+    await mkdir(stagingRoot, { recursive: false });
+    for (const directoryName of ['剧本', '输出']) {
+      await mkdir(join(stagingRoot, directoryName), { recursive: false });
+    }
+    await createProjectEnvelope(stagingRoot, metadata);
+    await ensureCurrentProjectLayoutV4(stagingRoot);
+    if (screenplay) {
+      await writeFile(join(stagingRoot, '剧本', screenplay.source.filename), screenplay.source.buffer, {
+        flag: 'wx',
+        mode: 0o600
+      });
+      await writeScreenplayPipelineState(stagingRoot, screenplay.document);
+    }
+    await renameWithRetry(stagingRoot, projectRoot);
+  } catch (error) {
+    if (await lstatOrNull(stagingRoot)) await rm(stagingRoot, { recursive: true, force: true });
+    if (error?.code === 'EEXIST' || error?.code === 'ENOTEMPTY') {
+      fail('PROJECT_EXISTS', `项目“${normalizedName}”已经存在`, error);
+    }
+    throw error;
+  }
+  return toPublicProject(metadata, projectRoot);
+};

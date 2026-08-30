@@ -35,7 +35,6 @@ import {
 } from './software-workspace/project-metadata.mjs';
 import {
   assertProjectEnvelope,
-  createProjectEnvelope,
 } from './software-workspace/project-envelope.mjs';
 import {
   assertCurrentProjectLayoutV4,
@@ -43,6 +42,7 @@ import {
   inspectCurrentProjectLayoutV4
 } from './project-storage/current-project-layout.mjs';
 import { createProjectDeletion } from './software-workspace/project-deletion.mjs';
+import { createProjectDirectory } from './software-workspace/project-creation.mjs';
 import { assertNoPendingProjectDeletion, recoverProjectLifecycle } from './software-workspace/project-lifecycle-recovery.mjs';
 import {
   buildTreeManifest,
@@ -58,6 +58,7 @@ import {
   recoverScreenplayImports,
   storeScreenplay
 } from './software-workspace/screenplay-import.mjs';
+import { screenplaySourceIsFrozen } from './screenplay-pipeline/state-store.mjs';
 import { resolveSoftwareWorkspaceConfig } from './software-workspace/config.mjs';
 import {
   materializeProjectRuntime,
@@ -292,37 +293,23 @@ export class SoftwareWorkspace {
     if (this.#projectMutations.has(projectId)) fail('PROJECT_MUTATION_BUSY', `项目 ${projectId} 正在执行其他项目操作`);
     const projectRoot = this.#projectRoot(projectId);
     const projectIds = await this.#scanProjectIds();
-    if (projectIds.includes(projectId) || await lstatOrNull(projectRoot)) {
-      fail('PROJECT_EXISTS', `项目“${normalizedName}”已经存在`);
-    }
     await assertNoPendingProjectDeletion(this.projectsRoot, projectId);
-    if (projectIds.length >= this.maxProjects) fail('PROJECT_LIMIT_REACHED', `项目数量不能超过 ${this.maxProjects}`);
+    return createProjectDirectory(this, {
+      normalizedName, projectId, projectRoot, projectIds
+    });
+  }
 
-    const stagingRoot = join(this.projectsRoot, `.creating-${projectId}-${randomUUID()}`);
-    assertPathInside(this.softwareRoot, stagingRoot, '项目临时目录');
-    const createdAt = this.clock().toISOString();
-    const metadata = {
-      schemaVersion: SOFTWARE_WORKSPACE_SCHEMA_VERSION,
-      projectId,
-      displayName: normalizedName,
-      createdAt
-    };
-    try {
-      await mkdir(stagingRoot, { recursive: false });
-      for (const directoryName of ['剧本', '输出']) {
-        await mkdir(join(stagingRoot, directoryName), { recursive: false });
-      }
-      await createProjectEnvelope(stagingRoot, metadata);
-      await ensureCurrentProjectLayoutV4(stagingRoot);
-      await renameWithRetry(stagingRoot, projectRoot);
-    } catch (error) {
-      if (await lstatOrNull(stagingRoot)) await rm(stagingRoot, { recursive: true, force: true });
-      if (error?.code === 'EEXIST' || error?.code === 'ENOTEMPTY') {
-        fail('PROJECT_EXISTS', `项目“${normalizedName}”已经存在`, error);
-      }
-      throw error;
-    }
-    return toPublicProject(metadata, projectRoot);
+  async createProjectFromScreenplay(displayName, screenplay) {
+    const normalizedName = validateDisplayName(displayName, this.maxDisplayNameLength);
+    await this.initialize();
+    const projectId = projectIdFromDisplayName(normalizedName);
+    if (this.#projectMutations.has(projectId)) fail('PROJECT_MUTATION_BUSY', `项目 ${projectId} 正在执行其他项目操作`);
+    const projectRoot = this.#projectRoot(projectId);
+    const projectIds = await this.#scanProjectIds();
+    await assertNoPendingProjectDeletion(this.projectsRoot, projectId);
+    return createProjectDirectory(this, {
+      normalizedName, projectId, projectRoot, projectIds, screenplay
+    });
   }
 
   async renameProject(projectId, displayName) {
@@ -378,6 +365,12 @@ export class SoftwareWorkspace {
     return this.#withProjectMutation(projectId, async () => {
       await this.initialize();
       const project = await this.getProject(projectId);
+      if (await screenplaySourceIsFrozen(project.projectRoot, projectId)) {
+        fail(
+          'SCREENPLAY_SOURCE_CHANGED',
+          '正式运行已经冻结剧本来源；换稿必须新建项目'
+        );
+      }
       this.#screenplayImports.add(projectId);
       try {
         return await storeScreenplay({
@@ -392,6 +385,15 @@ export class SoftwareWorkspace {
       } finally {
         this.#screenplayImports.delete(projectId);
       }
+    });
+  }
+
+  async startScreenplayRun(projectId, operation) {
+    validateProjectId(projectId);
+    if (typeof operation !== 'function') fail('INVALID_OPTION', '剧本运行操作必须是函数');
+    return this.#withProjectMutation(projectId, async () => {
+      await this.initialize();
+      return operation(await this.getProject(projectId));
     });
   }
 }

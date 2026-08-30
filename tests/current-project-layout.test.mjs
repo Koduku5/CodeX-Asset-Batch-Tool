@@ -40,7 +40,10 @@ test('new projects publish only the current v4 layout and required directories',
   for (const segments of CURRENT_PROJECT_LAYOUT_DIRECTORIES) {
     assert.equal((await lstat(join(screenplayRoot, ...segments))).isDirectory(), true);
   }
-  for (const unavailableUpstreamDirectory of ['元数据', '单集正式结果', '世界观', '视觉规格']) {
+  for (const availableUpstreamDirectory of ['元数据', '单集原文']) {
+    assert.equal((await lstat(join(screenplayRoot, availableUpstreamDirectory))).isDirectory(), true);
+  }
+  for (const unavailableUpstreamDirectory of ['单集正式结果', '世界观', '视觉规格']) {
     assert.equal(
       await lstat(join(screenplayRoot, unavailableUpstreamDirectory)).catch(() => null),
       null
