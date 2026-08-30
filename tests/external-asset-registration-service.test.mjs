@@ -1,15 +1,17 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, open, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, open, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import test from 'node:test';
 
 import { transactionalCommitJson } from '../engine/scripts/lib/pipeline-runtime/transaction-protocol.mjs';
+import { screenplayStoragePaths } from '../engine/scripts/lib/project-storage-layout.mjs';
 import {
   createExternalAssetRegistrationService,
   ExternalAssetRegistrationServiceError
 } from '../src/server/external-asset-registration-service.mjs';
+import { ensureCurrentProjectLayoutV4 } from '../src/server/project-storage/current-project-layout.mjs';
 
 const fixedNow = new Date('2026-08-13T01:02:03.000Z');
 const registration = Object.freeze({
@@ -34,17 +36,18 @@ const exists = (target) => readFile(target).then(() => true, (error) => {
 const makeFixture = async (context) => {
   const createdRoot = await mkdtemp(join(tmpdir(), 'ka-external-registration-'));
   context.after(() => rm(createdRoot, { recursive: true, force: true }));
+  await ensureCurrentProjectLayoutV4(createdRoot);
   const projectRoot = await realpath(createdRoot);
   const declaredCacheRoot = join(projectRoot, 'cache', 'screenplay');
-  await mkdir(declaredCacheRoot, { recursive: true });
   const cacheRoot = await realpath(declaredCacheRoot);
+  const storage = screenplayStoragePaths(cacheRoot);
   return {
     projectRoot,
     cacheRoot,
-    presetPath: join(cacheRoot, '内置提示词预设.json'),
-    routingPath: join(cacheRoot, '提示词分支匹配.json'),
-    registrationPath: join(cacheRoot, '外部资产注册.json'),
-    queuePath: join(cacheRoot, '出图队列.json')
+    presetPath: storage.builtinPromptPreset,
+    routingPath: storage.promptBranchMatches,
+    registrationPath: storage.externalAssetRegistration,
+    queuePath: storage.imageQueue
   };
 };
 
@@ -92,6 +95,10 @@ test('external asset registration atomically deletes stale configuration before 
 
   assert.deepEqual(result, {
     projectId: 'project-1',
+    publicationReference: {
+      publicationId: result.publicationReference.publicationId,
+      assetsSha256: result.publicationReference.assetsSha256
+    },
     registration: {
       filename: registration.filename,
       sha256: registration.sha256,

@@ -15,6 +15,7 @@ export const CURRENT_PROJECT_LAYOUT_DIRECTORIES = Object.freeze([
   Object.freeze(['出图', '批量重绘']),
   Object.freeze(['出图', '内置出图']),
   Object.freeze(['交付']),
+  Object.freeze(['正式资产目录']),
   Object.freeze(['.runtime', 'locks']),
   Object.freeze(['.runtime', 'transactions']),
   Object.freeze(['.runtime', 'staging']),

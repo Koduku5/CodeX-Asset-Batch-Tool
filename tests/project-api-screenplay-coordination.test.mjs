@@ -292,6 +292,8 @@ test('registration route commits through the runner and coordinator then release
 
   assert.equal(response.status, 201);
   assert.equal(response.body.data.registration.assetCount, 1);
+  assert.match(response.body.data.publicationReference.publicationId, /^[0-9a-f-]{36}$/u);
+  assert.match(response.body.data.publicationReference.assetsSha256, /^[a-f0-9]{64}$/u);
   assert.deepEqual(JSON.parse(await readFile(storage.externalAssetRegistration, 'utf8')), registration);
   const queue = JSON.parse(await readFile(storage.imageQueue, 'utf8'));
   assert.equal(queue.registrationPendingBuild, true);

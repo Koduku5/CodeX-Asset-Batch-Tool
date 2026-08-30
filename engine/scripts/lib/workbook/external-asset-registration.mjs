@@ -153,6 +153,7 @@ const locateFinalHeader = (sheet, definition, errors) => {
   }
   return {
     rowIndex: candidate.rowIndex,
+    normalized: candidate.normalized,
     columnByHeader: new Map(definition.coreHeaders.map((header) => [
       header,
       candidate.normalized.indexOf(header)
@@ -161,6 +162,59 @@ const locateFinalHeader = (sheet, definition, errors) => {
 };
 
 const rowHasContent = (row, formulaRow) => row.some(hasCellValue) || formulaRow.some(hasCellValue);
+
+const optionalFinalColumn = ({ header, headerName, sheetName, errors }) => {
+  const indexes = header.normalized.flatMap((value, index) => value === headerName ? [index] : []);
+  if (indexes.length > 1) {
+    errors.push(error(sheetName, header.rowIndex + 1, '表头', `${headerName}不能重复`));
+    return null;
+  }
+  return indexes[0] ?? null;
+};
+
+const optionalFinalText = ({ columnIndex, headerName, row, formulaRow, sheetName, rowNumber, errors }) => {
+  if (columnIndex === null) return null;
+  const value = cellText({
+    value: row[columnIndex],
+    formula: formulaRow[columnIndex],
+    sheetName,
+    rowNumber,
+    field: headerName,
+    errors
+  });
+  return value || null;
+};
+
+const optionalFinalCount = ({ columnIndex, row, formulaRow, sheetName, rowNumber, errors }) => {
+  const headerName = '出场次数';
+  if (columnIndex === null) return null;
+  const value = row[columnIndex];
+  const formula = formulaRow[columnIndex];
+  if (formulaLike(formula) || formulaLike(value)) {
+    errors.push(error(sheetName, rowNumber, headerName, '不允许使用公式'));
+    return null;
+  }
+  if (!hasCellValue(value)) return null;
+  if (!Number.isInteger(value) || value < 0) {
+    errors.push(error(sheetName, rowNumber, headerName, '必须为非负整数'));
+    return null;
+  }
+  return value;
+};
+
+const optionalLegacyText = ({ headers, row, formulaRow, headerName, sheetName, rowNumber, errors }) => {
+  const columnIndex = headers.map(normalizedText).indexOf(headerName);
+  if (columnIndex < 0) return null;
+  const value = cellText({
+    value: row[columnIndex],
+    formula: formulaRow[columnIndex],
+    sheetName,
+    rowNumber,
+    field: headerName,
+    errors
+  });
+  return value || null;
+};
 
 const validateRecord = ({
   assetId,
@@ -231,6 +285,18 @@ export const validateExternalAssetWorkbookMatrices = ({ sheets }) => {
       const definition = FINAL_SHEET_BY_NAME.get(rawSheet.name);
       const header = locateFinalHeader(rawSheet, definition, errors);
       if (!header) continue;
+      const scriptSettingColumn = optionalFinalColumn({
+        header,
+        headerName: '剧本设定',
+        sheetName: rawSheet.name,
+        errors
+      });
+      const appearanceCountColumn = optionalFinalColumn({
+        header,
+        headerName: '出场次数',
+        sheetName: rawSheet.name,
+        errors
+      });
       const rows = Array.isArray(rawSheet.rows) ? rawSheet.rows : [];
       const formulas = Array.isArray(rawSheet.formulas) ? rawSheet.formulas : [];
       for (let rowIndex = header.rowIndex + 1; rowIndex < rows.length; rowIndex += 1) {
@@ -252,6 +318,23 @@ export const validateExternalAssetWorkbookMatrices = ({ sheets }) => {
         const assetId = readCore(definition.assetIdHeader);
         const assetNameParts = definition.assetNameHeaders.map(readCore);
         const productionNotes = readCore(definition.productionNotesHeader);
+        const scriptSetting = optionalFinalText({
+          columnIndex: scriptSettingColumn,
+          headerName: '剧本设定',
+          row,
+          formulaRow,
+          sheetName: rawSheet.name,
+          rowNumber,
+          errors
+        });
+        const appearanceCount = optionalFinalCount({
+          columnIndex: appearanceCountColumn,
+          row,
+          formulaRow,
+          sheetName: rawSheet.name,
+          rowNumber,
+          errors
+        });
         if (!assetId) errors.push(error(rawSheet.name, rowNumber, definition.assetIdHeader, '不能为空'));
         definition.assetNameHeaders.forEach((headerName, index) => {
           if (!assetNameParts[index]) errors.push(error(rawSheet.name, rowNumber, headerName, '不能为空'));
@@ -281,6 +364,8 @@ export const validateExternalAssetWorkbookMatrices = ({ sheets }) => {
             assetId,
             assetName,
             productionNotes,
+            ...(scriptSetting === null ? {} : { scriptSetting }),
+            ...(appearanceCount === null ? {} : { appearanceCount }),
             rowNumber
           }));
           assetCount += 1;
@@ -297,6 +382,7 @@ export const validateExternalAssetWorkbookMatrices = ({ sheets }) => {
 
       const rows = Array.isArray(rawSheet.rows) ? rawSheet.rows : [];
       const formulas = Array.isArray(rawSheet.formulas) ? rawSheet.formulas : [];
+      const headers = Array.isArray(rows[0]) ? rows[0] : [];
       for (let rowIndex = 1; rowIndex < rows.length; rowIndex += 1) {
         const row = Array.isArray(rows[rowIndex]) ? rows[rowIndex] : [];
         const formulaRow = Array.isArray(formulas[rowIndex]) ? formulas[rowIndex] : [];
@@ -306,6 +392,15 @@ export const validateExternalAssetWorkbookMatrices = ({ sheets }) => {
         const assetId = cellText({ value: row[0], formula: formulaRow[0], sheetName: rawSheet.name, rowNumber, field: '资产ID', errors });
         const assetName = cellText({ value: row[1], formula: formulaRow[1], sheetName: rawSheet.name, rowNumber, field: '资产名称', errors });
         const productionNotes = cellText({ value: row[2], formula: formulaRow[2], sheetName: rawSheet.name, rowNumber, field: '制作说明', errors });
+        const scriptSetting = optionalLegacyText({
+          headers,
+          row,
+          formulaRow,
+          headerName: '剧本设定',
+          sheetName: rawSheet.name,
+          rowNumber,
+          errors
+        });
         if (!assetId) errors.push(error(rawSheet.name, rowNumber, '资产ID', '不能为空'));
         if (!assetName) errors.push(error(rawSheet.name, rowNumber, '资产名称', '不能为空'));
         if (!productionNotes) errors.push(error(rawSheet.name, rowNumber, '制作说明', '不能为空'));
@@ -322,7 +417,13 @@ export const validateExternalAssetWorkbookMatrices = ({ sheets }) => {
           errors
         });
         if (assetId && assetName && productionNotes) {
-          assets[rawSheet.name].push(Object.freeze({ assetId, assetName, productionNotes, rowNumber }));
+          assets[rawSheet.name].push(Object.freeze({
+            assetId,
+            assetName,
+            productionNotes,
+            ...(scriptSetting === null ? {} : { scriptSetting }),
+            rowNumber
+          }));
           assetCount += 1;
         }
       }
@@ -394,11 +495,20 @@ export const validateExternalAssetRegistration = (value, { sheetOrder = EXTERNAL
     const records = value.assets[sheetName];
     if (!Array.isArray(records)) return false;
     for (const record of records) {
+      const requiredKeys = ['assetId', 'assetName', 'productionNotes', 'rowNumber'];
+      const allowedKeys = new Set([...requiredKeys, 'appearanceCount', 'scriptSetting']);
+      const keys = isObject(record) ? Object.keys(record) : [];
       if (!isObject(record)
-        || Object.keys(record).sort().join('|') !== 'assetId|assetName|productionNotes|rowNumber'
+        || requiredKeys.some((key) => !Object.hasOwn(record, key))
+        || keys.some((key) => !allowedKeys.has(key))
         || !matchesAssetId(sheetName, cleanText(record.assetId), { externalAssetSource: true })
         || !cleanText(record.assetName) || cleanText(record.assetName).length > MAX_ASSET_NAME_LENGTH
         || !cleanText(record.productionNotes) || cleanText(record.productionNotes).length > MAX_PRODUCTION_NOTES_LENGTH
+        || (Object.hasOwn(record, 'scriptSetting')
+          && (!cleanText(record.scriptSetting)
+            || cleanText(record.scriptSetting).length > MAX_PRODUCTION_NOTES_LENGTH))
+        || (Object.hasOwn(record, 'appearanceCount')
+          && (!Number.isInteger(record.appearanceCount) || record.appearanceCount < 0))
         || !Number.isInteger(record.rowNumber) || record.rowNumber < 2
         || ids.has(record.assetId)
       ) return false;

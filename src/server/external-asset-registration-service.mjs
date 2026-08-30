@@ -12,6 +12,8 @@ import { resolveProjectScreenplayRoot } from './project-storage/layout.mjs';
 import { screenplayStoragePaths } from '../../engine/scripts/lib/project-storage-layout.mjs';
 import { externalAssetRegistrationBinding } from '../../engine/scripts/lib/image_queue_asset_source.mjs';
 import { MAX_IMAGE_QUEUE_BYTES } from '../../engine/scripts/lib/image_queue_limits.mjs';
+import { EXTERNAL_ASSET_SHEET_ORDER } from '../../engine/scripts/lib/workbook/external-asset-registration.mjs';
+import { FormalAssetCatalog, FormalAssetCatalogError } from './formal-asset-catalog.mjs';
 
 export const MAX_EXTERNAL_ASSET_WORKBOOK_BYTES = 50 * 1024 * 1024;
 const PROJECT_ID = /^(?=.{1,64}$)[A-Za-z0-9](?:[A-Za-z0-9_-]*[A-Za-z0-9])?$/u;
@@ -144,6 +146,30 @@ const publicRegistration = (registration) => Object.freeze({
   assetCount: registration.assetCount
 });
 
+const CATEGORY_BY_SHEET = Object.freeze({
+  '角色': 'characters',
+  '生物': 'creatures',
+  '群演': 'extras',
+  '场景': 'scenes',
+  '道具': 'props'
+});
+
+const externalPublicationCandidate = (registration) => {
+  let sourceOrder = 0;
+  const assets = EXTERNAL_ASSET_SHEET_ORDER.flatMap((sheetName) => (
+    (registration.assets[sheetName] ?? []).map((record) => ({
+      assetId: record.assetId,
+      category: CATEGORY_BY_SHEET[sheetName],
+      assetName: record.assetName,
+      productionNotes: record.productionNotes,
+      scriptSetting: record.scriptSetting ?? null,
+      appearanceCount: record.appearanceCount ?? null,
+      sourceOrder: ++sourceOrder
+    }))
+  ));
+  return Object.freeze({ source: 'external', assets: Object.freeze(assets) });
+};
+
 const transactionFailure = (phase, error) => {
   const conflict = error?.code === 'PIPELINE_TRANSACTION_PROTOCOL';
   fail(
@@ -157,10 +183,24 @@ const transactionFailure = (phase, error) => {
   );
 };
 
+const publicationFailure = (error) => {
+  if (!(error instanceof FormalAssetCatalogError)) throw error;
+  const conflict = [
+    'FORMAL_ASSET_CURRENT_MISMATCH',
+    'FORMAL_ASSET_OPERATION_CONFLICT'
+  ].includes(error.code);
+  fail(error.code, error.message, {
+    status: conflict ? 409 : 503,
+    cause: error
+  });
+};
+
 /**
- * Receives an XLSX only long enough to validate it, then persists its normalized
- * asset rows in the screenplay-owned registration store. The queue keeps only
- * an immutable binding, and the original director workbook is never kept.
+ * Receives an XLSX only long enough to validate it, writes the existing
+ * compatibility registration projection, then publishes the same normalized
+ * semantics to the authoritative FormalAssetCatalog. The queue keeps only an
+ * immutable compatibility binding, and the original director workbook is never
+ * retained.
  */
 export const createExternalAssetRegistrationService = ({
   resolveProjectRoot,
@@ -180,7 +220,13 @@ export const createExternalAssetRegistrationService = ({
     throw new TypeError('parseWorkbook, transactionalCommit, and recoverTransaction must be functions');
   }
 
-  const registerWorkbook = async ({ projectId, filename, stream }) => {
+  const registerWorkbook = async ({
+    projectId,
+    filename,
+    stream,
+    expectedCurrentRef = null,
+    operationId = null
+  }) => {
     const id = assertProjectId(projectId);
     const safeFilename = safeWorkbookFilename(filename);
     const timestamp = now();
@@ -215,12 +261,12 @@ export const createExternalAssetRegistrationService = ({
         }
         throw error;
       }
+      const storage = screenplayStoragePaths(cacheRoot);
       try {
         await recoverTransaction(cacheRoot);
       } catch (error) {
         transactionFailure('recovery', error);
       }
-      const storage = screenplayStoragePaths(cacheRoot);
       const queuePath = storage.imageQueue;
       const previousQueue = await readExistingQueue(projectRoot, queuePath);
       const nextQueue = {
@@ -257,7 +303,22 @@ export const createExternalAssetRegistrationService = ({
       } catch (error) {
         transactionFailure('commit', error);
       }
-      return Object.freeze({ projectId: id, registration: publicRegistration(registration) });
+      const catalog = new FormalAssetCatalog(storage.formalAssetCatalog);
+      let publicationReference;
+      try {
+        publicationReference = await catalog.publish(
+          externalPublicationCandidate(registration),
+          expectedCurrentRef,
+          operationId ?? `external-workbook:${registration.sha256}`
+        );
+      } catch (error) {
+        publicationFailure(error);
+      }
+      return Object.freeze({
+        projectId: id,
+        publicationReference,
+        registration: publicRegistration(registration)
+      });
     } finally {
       await rm(tempDirectory, { recursive: true, force: true }).catch(() => {});
     }

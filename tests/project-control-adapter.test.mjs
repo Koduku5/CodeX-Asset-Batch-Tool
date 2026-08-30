@@ -16,6 +16,10 @@ const task = {
   finishedAt: null, exitCode: null, log: { text: '正在切分', truncated: false }
 };
 const envelope = (data) => ({ ok: true, data });
+const publicationReference = {
+  publicationId: '12345678-1234-4234-8234-123456789abc',
+  assetsSha256: 'a'.repeat(64)
+};
 
 test('project control exposes every fixed script-backed and Agent pipeline action', () => {
   assert.deepEqual(PROJECT_CONTROL_ACTIONS, [
@@ -178,6 +182,37 @@ test('stage timings use one strict project Cache API contract', async () => {
     () => adapter.saveStageTimings({ projectId: 'alpha', stages: { invented: 1 } }),
     (error) => error instanceof ProjectControlError && error.code === 'INVALID_STAGE_TIMINGS'
   );
+});
+
+test('external workbook registration returns the validated formal publication reference', async () => {
+  const requests = [];
+  const registration = {
+    projectId: 'alpha',
+    publicationReference,
+    registration: {
+      filename: 'final.xlsx',
+      sha256: 'b'.repeat(64),
+      registeredAt: '2026-08-30T00:00:00.000Z',
+      assetCount: 415
+    }
+  };
+  const adapter = new ProjectControlAdapter({
+    bridge: null,
+    fetchImpl: async (url, init) => {
+      requests.push({ url, init });
+      return { ok: true, json: async () => envelope(registration) };
+    }
+  });
+  const file = { name: 'final.xlsx', size: 1, type: '' };
+
+  const result = await adapter.registerExternalAssetWorkbook({ projectId: 'alpha', file });
+
+  assert.deepEqual(result.publicationReference, publicationReference);
+  assert.deepEqual(requests.map(({ url, init }) => [url, init.method]), [
+    ['/api/projects/alpha/asset-queue-registration', 'PUT']
+  ]);
+  assert.equal(requests[0].init.body, file);
+  assert.equal(decodeURIComponent(requests[0].init.headers['x-ka-filename']), 'final.xlsx');
 });
 
 test('invalid names, files, ids, actions, oversized input, and mismatched receipts fail closed', async () => {
