@@ -281,9 +281,6 @@ export const createScreenplayPipelineSupervisor = ({
 
     merge,
 
-    // Descriptive alias only; `merge` remains the single canonical authority.
-    mergeBlock: merge,
-
     async getPartition({ projectId, partitionRevision } = {}) {
       const project = await workspace.getProject(projectId);
       const persisted = await readScreenplayPipelineState(project.projectRoot, projectId);

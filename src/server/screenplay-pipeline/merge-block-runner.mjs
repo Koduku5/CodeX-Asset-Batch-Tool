@@ -1,9 +1,4 @@
-import {
-  acquirePipelineLock,
-  releasePipelineLock
-} from '../../../engine/scripts/lib/pipeline-runtime/lock-protocol.mjs';
-
-import { fail, screenplayPipelinePaths } from './contracts.mjs';
+import { fail } from './contracts.mjs';
 import { readEpisodeCandidateResults } from './episode-candidate-store.mjs';
 import { jsonSha256 } from './episode-candidate-schema.mjs';
 import { readEpisodeExtractionStates } from './episode-extraction-state.mjs';
@@ -21,6 +16,7 @@ import {
   readMergeAttemptState,
   recordMergeAttemptFailure
 } from './merge-block-attempt-state.mjs';
+import { withProjectMergeClaim } from './merge-lock-execution.mjs';
 
 export const partitionReference = (partition) => partition === null ? null : ({
   revisionId: partition.revisionId,
@@ -45,40 +41,6 @@ export const assertPartitionChainForPlan = (chain, blocks, document) => {
   }
 };
 
-const wait = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
-
-export const withProjectMergeOwner = async (
-  projectRoot,
-  { blockId, operationId, runFence },
-  operation
-) => {
-  const lockPath = screenplayPipelinePaths(projectRoot).mergeBlockClaimLock;
-  let lock = null;
-  for (let attempt = 0; attempt < 1000; attempt += 1) {
-    try {
-      lock = await acquirePipelineLock(lockPath, {
-        kind: 'screenplay_merge',
-        key: blockId,
-        operationId,
-        executionId: runFence.executionId,
-        fenceEpoch: runFence.fenceEpoch,
-        runId: runFence.runId,
-        leaseMode: 'transient'
-      }, { checkTransaction: false, recoverStale: attempt % 100 === 0 });
-      break;
-    } catch (error) {
-      if (error?.code !== 'PIPELINE_LOCKED') throw error;
-      await wait(10);
-    }
-  }
-  if (lock === null) fail('MERGE_BUSY', '项目已有活动 merge owner');
-  try {
-    return await operation();
-  } finally {
-    await releasePipelineLock(lockPath, { token: lock.token });
-  }
-};
-
 const committedBlockStatus = (block, partition, predecessorBlockId) => mergeBlockStatus(block, {
   partition,
   predecessorBlockId
@@ -96,7 +58,7 @@ export const createMergeBlockRunner = ({ runMergeTurn = null, partitionMaybeFaul
     if (blockIndex < 0) fail('MERGE_BLOCK_NOT_FOUND', '归并块不属于当前冻结计划');
     const block = blocks[blockIndex];
     const predecessorBlockId = blockIndex === 0 ? null : blocks[blockIndex - 1].blockId;
-    return withProjectMergeOwner(projectRoot, {
+    return withProjectMergeClaim(projectRoot, {
       blockId,
       operationId,
       runFence: block.runFence

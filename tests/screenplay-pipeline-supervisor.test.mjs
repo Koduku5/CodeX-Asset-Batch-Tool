@@ -114,6 +114,9 @@ const createFixture = async (context, {
 
 test('run start preserves the public block-001 contract for internal episodes 1-6', async (context) => {
   const fixture = await createFixture(context);
+  assert.equal(typeof fixture.supervisor.merge, 'function');
+  assert.equal(typeof fixture.supervisor.mergeFirstBlock, 'function');
+  assert.equal(Object.hasOwn(fixture.supervisor, 'mergeBlock'), false);
   const created = await fixture.supervisor.createProject({
     displayName: '首个六集归并块',
     screenplay: { filename: 'seven-episodes.txt', buffer: Buffer.from(screenplayEpisodes(7)) }

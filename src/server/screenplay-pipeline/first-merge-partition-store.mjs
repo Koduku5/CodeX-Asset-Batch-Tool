@@ -2,11 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { lstat, mkdir, readFile, readdir, rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
-import {
-  acquirePipelineLock,
-  publishJsonExclusive,
-  releasePipelineLock
-} from '../../../engine/scripts/lib/pipeline-runtime/lock-protocol.mjs';
+import { publishJsonExclusive } from '../../../engine/scripts/lib/pipeline-runtime/lock-protocol.mjs';
 import { syncDirectoryBestEffort } from '../../../engine/scripts/lib/pipeline-runtime/runtime-core.mjs';
 import { writeJsonFileAtomic } from '../storage/atomic-json-file.mjs';
 import { fail, screenplayPipelinePaths } from './contracts.mjs';
@@ -17,12 +13,12 @@ import {
   mergeBindingFrom,
   sameJson
 } from './first-merge-contracts.mjs';
+import { withMergePartitionPublication } from './merge-lock-execution.mjs';
 
 const SHA256 = /^[a-f0-9]{64}$/u;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
 const REVISION_FILE = /^([0-9a-f-]{36})\.json$/u;
 const MAX_BYTES = 64 * 1024 * 1024;
-const wait = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 const LEGACY_REVISION_KEYS = Object.freeze([
   'blockId', 'candidateReceiptHashes', 'failedMembers', 'groups', 'inputFingerprint',
   'members', 'operationHash', 'operationId', 'partitionHash', 'predecessor',
@@ -127,26 +123,7 @@ export class MergePartitionStore {
   }
 
   async #withLock(operation) {
-    let lock = null;
-    for (let attempt = 0; attempt < 1000; attempt += 1) {
-      try {
-        lock = await acquirePipelineLock(this.lockPath, {
-          kind: 'screenplay_first_partition_publication',
-          key: 'block-001',
-          leaseMode: 'transient'
-        }, { checkTransaction: false, recoverStale: attempt % 100 === 0 });
-        break;
-      } catch (error) {
-        if (error?.code !== 'PIPELINE_LOCKED') throw error;
-        await wait(10);
-      }
-    }
-    if (lock === null) fail('MERGE_PARTITION_BUSY', 'partition publication lock 获取超时');
-    try {
-      return await operation();
-    } finally {
-      await releasePipelineLock(this.lockPath, { token: lock.token });
-    }
+    return withMergePartitionPublication(this.lockPath, operation);
   }
 
   #revisionPath(revisionId) {
