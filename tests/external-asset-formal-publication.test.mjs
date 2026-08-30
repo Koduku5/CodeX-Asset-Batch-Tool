@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import test from 'node:test';
 
 import { loadArtifactTool } from '../engine/scripts/lib/load_artifact_tool.mjs';
+import { screenplayStoragePaths } from '../engine/scripts/lib/project-storage-layout.mjs';
 import { FINAL_EXTERNAL_ASSET_WORKBOOK_LAYOUT } from '../engine/scripts/lib/workbook/external-asset-registration.mjs';
 import { createExternalAssetRegistrationService } from '../src/server/external-asset-registration-service.mjs';
 import { FormalAssetCatalog } from '../src/server/formal-asset-catalog.mjs';
@@ -22,6 +23,10 @@ const makeProject = async (context) => {
   await ensureCurrentProjectLayoutV4(root);
   return realpath(root);
 };
+
+const catalogFor = (projectRoot) => new FormalAssetCatalog(
+  screenplayStoragePaths(path.join(projectRoot, 'cache', 'screenplay')).formalAssetCatalog
+);
 
 const writeLegacyWorkbook = async (target) => {
   const { FileBlob, SpreadsheetFile } = await loadArtifactTool();
@@ -66,6 +71,17 @@ const writeInvalidLegacyWorkbook = async (target) => {
   await (await SpreadsheetFile.exportXlsx(workbook)).save(target);
 };
 
+const writeDuplicateOptionalHeaderWorkbook = async (target) => {
+  const { FileBlob, SpreadsheetFile } = await loadArtifactTool();
+  const workbook = await SpreadsheetFile.importXlsx(await FileBlob.load(templatePath));
+  workbook.worksheets.getItem('角色').getRange('A1:E2').values = [[
+    '资产ID', '资产名称', '制作说明', '剧本设定', '剧本设定'
+  ], [
+    'CHAR-003-EP3', '重复表头角色', '角色制作说明。', '设定甲', '设定乙'
+  ]];
+  await (await SpreadsheetFile.exportXlsx(workbook)).save(target);
+};
+
 const writeMixedWorkbook = async (target) => {
   const { SpreadsheetFile, Workbook } = await loadArtifactTool();
   const workbook = Workbook.create();
@@ -94,6 +110,16 @@ const registerRealWorkbook = async ({ projectRoot, workbookPath, operationId, ..
   });
 };
 
+const compatibilitySnapshot = async (projectRoot) => {
+  const storage = screenplayStoragePaths(path.join(projectRoot, 'cache', 'screenplay'));
+  return Promise.all([
+    storage.builtinPromptPreset,
+    storage.promptBranchMatches,
+    storage.externalAssetRegistration,
+    storage.imageQueue
+  ].map(async (target) => readFile(target).catch((error) => error?.code === 'ENOENT' ? null : Promise.reject(error))));
+};
+
 test('legacy six-sheet workbook publishes its mapped assets through FormalAssetCatalog', async (context) => {
   const projectRoot = await makeProject(context);
   const workbookPath = path.join(projectRoot, 'legacy-six-sheet.xlsx');
@@ -105,9 +131,7 @@ test('legacy six-sheet workbook publishes its mapped assets through FormalAssetC
     operationId: 'external-legacy-six-sheet'
   });
 
-  const catalog = new FormalAssetCatalog(
-    path.join(projectRoot, 'cache', 'screenplay', '正式资产目录')
-  );
+  const catalog = catalogFor(projectRoot);
   const current = await catalog.readCurrent();
   assert.deepEqual(current.reference, result.publicationReference);
   assert.equal(current.source, 'external');
@@ -151,9 +175,7 @@ test('failed registration commit does not leave a half-published formal catalog'
     (error) => error?.code === 'ASSET_REGISTRATION_TRANSACTION_FAILED'
   );
 
-  const catalog = new FormalAssetCatalog(
-    path.join(projectRoot, 'cache', 'screenplay', '正式资产目录')
-  );
+  const catalog = catalogFor(projectRoot);
   assert.equal(await catalog.readCurrent(), null);
 });
 
@@ -168,9 +190,7 @@ test('final five-sheet workbook maps optional formal fields without inventing pi
     operationId: 'external-final-five-sheet'
   });
 
-  const current = await new FormalAssetCatalog(
-    path.join(projectRoot, 'cache', 'screenplay', '正式资产目录')
-  ).readCurrent();
+  const current = await catalogFor(projectRoot).readCurrent();
   assert.deepEqual(current.reference, result.publicationReference);
   assert.deepEqual(current.assets, [{
     assetId: 'CHR-031-S07',
@@ -196,9 +216,7 @@ test('final production workbook publishes all 415 seasonal assets in canonical c
     operationId: 'external-production-415'
   });
 
-  const current = await new FormalAssetCatalog(
-    path.join(projectRoot, 'cache', 'screenplay', '正式资产目录')
-  ).readRevision(result.publicationReference);
+  const current = await catalogFor(projectRoot).readRevision(result.publicationReference);
   assert.equal(current.assets.length, 415);
   assert.deepEqual(
     current.assets.map(({ category }) => category).filter((value, index, values) => value !== values[index - 1]),
@@ -230,6 +248,7 @@ test('mixed-format, duplicate, and wrong-typed workbook input fails closed witho
   const projectRoot = await makeProject(context);
   const cases = [
     ['invalid-duplicate-type.xlsx', writeInvalidLegacyWorkbook],
+    ['duplicate-optional-header.xlsx', writeDuplicateOptionalHeaderWorkbook],
     ['mixed-layout.xlsx', writeMixedWorkbook]
   ];
   for (const [filename, writeWorkbook] of cases) {
@@ -245,9 +264,7 @@ test('mixed-format, duplicate, and wrong-typed workbook input fails closed witho
     );
   }
 
-  const catalog = new FormalAssetCatalog(
-    path.join(projectRoot, 'cache', 'screenplay', '正式资产目录')
-  );
+  const catalog = catalogFor(projectRoot);
   assert.equal(await catalog.readCurrent(), null);
 });
 
@@ -269,6 +286,10 @@ test('external import replays the same operation and rejects operation reuse for
 
   const differentWorkbookPath = path.join(projectRoot, 'different-input.xlsx');
   await writeFinalWorkbook(differentWorkbookPath);
+  const storage = screenplayStoragePaths(path.join(projectRoot, 'cache', 'screenplay'));
+  await writeFile(storage.builtinPromptPreset, `${JSON.stringify({ preset: 'keep' }, null, 2)}\n`);
+  await writeFile(storage.promptBranchMatches, `${JSON.stringify({ routes: 'keep' }, null, 2)}\n`);
+  const beforeConflict = await compatibilitySnapshot(projectRoot);
   await assert.rejects(
     registerRealWorkbook({
       projectRoot,
@@ -289,10 +310,29 @@ test('external import replays the same operation and rejects operation reuse for
       && error.code === 'FORMAL_ASSET_CURRENT_MISMATCH'
       && error.status === 409
   );
+  assert.deepEqual(await compatibilitySnapshot(projectRoot), beforeConflict);
 
-  const current = await new FormalAssetCatalog(
-    path.join(projectRoot, 'cache', 'screenplay', '正式资产目录')
-  ).readCurrent();
+  const current = await catalogFor(projectRoot).readCurrent();
   assert.deepEqual(current.reference, first.publicationReference);
   assert.deepEqual(current.assets.map(({ assetId }) => assetId), ['CHAR-002-EP3', 'PROP-009-EP2']);
+});
+
+test('catalog storage failure rolls the compatibility projection back exactly', async (context) => {
+  const projectRoot = await makeProject(context);
+  const workbookPath = path.join(projectRoot, 'catalog-storage-failure.xlsx');
+  await writeLegacyWorkbook(workbookPath);
+  const storage = screenplayStoragePaths(path.join(projectRoot, 'cache', 'screenplay'));
+  await writeFile(storage.builtinPromptPreset, `${JSON.stringify({ preset: 'keep' }, null, 2)}\n`);
+  await writeFile(storage.promptBranchMatches, `${JSON.stringify({ routes: 'keep' }, null, 2)}\n`);
+  const beforeFailure = await compatibilitySnapshot(projectRoot);
+  await rm(storage.formalAssetCatalog, { recursive: true });
+  await writeFile(storage.formalAssetCatalog, 'not-a-directory');
+
+  await assert.rejects(registerRealWorkbook({
+    projectRoot,
+    workbookPath,
+    operationId: 'external-storage-failure'
+  }));
+
+  assert.deepEqual(await compatibilitySnapshot(projectRoot), beforeFailure);
 });

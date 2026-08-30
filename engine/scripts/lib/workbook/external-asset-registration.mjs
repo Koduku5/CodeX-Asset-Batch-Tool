@@ -163,7 +163,7 @@ const locateFinalHeader = (sheet, definition, errors) => {
 
 const rowHasContent = (row, formulaRow) => row.some(hasCellValue) || formulaRow.some(hasCellValue);
 
-const optionalFinalColumn = ({ header, headerName, sheetName, errors }) => {
+const optionalHeaderColumn = ({ header, headerName, sheetName, errors }) => {
   const indexes = header.normalized.flatMap((value, index) => value === headerName ? [index] : []);
   if (indexes.length > 1) {
     errors.push(error(sheetName, header.rowIndex + 1, '表头', `${headerName}不能重复`));
@@ -172,7 +172,7 @@ const optionalFinalColumn = ({ header, headerName, sheetName, errors }) => {
   return indexes[0] ?? null;
 };
 
-const optionalFinalText = ({ columnIndex, headerName, row, formulaRow, sheetName, rowNumber, errors }) => {
+const optionalTextAtColumn = ({ columnIndex, headerName, row, formulaRow, sheetName, rowNumber, errors }) => {
   if (columnIndex === null) return null;
   const value = cellText({
     value: row[columnIndex],
@@ -200,20 +200,6 @@ const optionalFinalCount = ({ columnIndex, row, formulaRow, sheetName, rowNumber
     return null;
   }
   return value;
-};
-
-const optionalLegacyText = ({ headers, row, formulaRow, headerName, sheetName, rowNumber, errors }) => {
-  const columnIndex = headers.map(normalizedText).indexOf(headerName);
-  if (columnIndex < 0) return null;
-  const value = cellText({
-    value: row[columnIndex],
-    formula: formulaRow[columnIndex],
-    sheetName,
-    rowNumber,
-    field: headerName,
-    errors
-  });
-  return value || null;
 };
 
 const validateRecord = ({
@@ -285,13 +271,13 @@ export const validateExternalAssetWorkbookMatrices = ({ sheets }) => {
       const definition = FINAL_SHEET_BY_NAME.get(rawSheet.name);
       const header = locateFinalHeader(rawSheet, definition, errors);
       if (!header) continue;
-      const scriptSettingColumn = optionalFinalColumn({
+      const scriptSettingColumn = optionalHeaderColumn({
         header,
         headerName: '剧本设定',
         sheetName: rawSheet.name,
         errors
       });
-      const appearanceCountColumn = optionalFinalColumn({
+      const appearanceCountColumn = optionalHeaderColumn({
         header,
         headerName: '出场次数',
         sheetName: rawSheet.name,
@@ -318,7 +304,7 @@ export const validateExternalAssetWorkbookMatrices = ({ sheets }) => {
         const assetId = readCore(definition.assetIdHeader);
         const assetNameParts = definition.assetNameHeaders.map(readCore);
         const productionNotes = readCore(definition.productionNotesHeader);
-        const scriptSetting = optionalFinalText({
+        const scriptSetting = optionalTextAtColumn({
           columnIndex: scriptSettingColumn,
           headerName: '剧本设定',
           row,
@@ -383,6 +369,12 @@ export const validateExternalAssetWorkbookMatrices = ({ sheets }) => {
       const rows = Array.isArray(rawSheet.rows) ? rawSheet.rows : [];
       const formulas = Array.isArray(rawSheet.formulas) ? rawSheet.formulas : [];
       const headers = Array.isArray(rows[0]) ? rows[0] : [];
+      const scriptSettingColumn = optionalHeaderColumn({
+        header: { normalized: headers.map(normalizedText), rowIndex: 0 },
+        headerName: '剧本设定',
+        sheetName: rawSheet.name,
+        errors
+      });
       for (let rowIndex = 1; rowIndex < rows.length; rowIndex += 1) {
         const row = Array.isArray(rows[rowIndex]) ? rows[rowIndex] : [];
         const formulaRow = Array.isArray(formulas[rowIndex]) ? formulas[rowIndex] : [];
@@ -392,8 +384,8 @@ export const validateExternalAssetWorkbookMatrices = ({ sheets }) => {
         const assetId = cellText({ value: row[0], formula: formulaRow[0], sheetName: rawSheet.name, rowNumber, field: '资产ID', errors });
         const assetName = cellText({ value: row[1], formula: formulaRow[1], sheetName: rawSheet.name, rowNumber, field: '资产名称', errors });
         const productionNotes = cellText({ value: row[2], formula: formulaRow[2], sheetName: rawSheet.name, rowNumber, field: '制作说明', errors });
-        const scriptSetting = optionalLegacyText({
-          headers,
+        const scriptSetting = optionalTextAtColumn({
+          columnIndex: scriptSettingColumn,
           row,
           formulaRow,
           headerName: '剧本设定',
