@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -118,4 +118,87 @@ test('discarded diagnostic retention durably registers one exact PNG for seven d
     );
     assert.deepEqual(await readFile(sourcePath), png);
   });
+});
+
+test('discarded diagnostic rollback preserves a same-bytes replacement after final identity capture', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'imagegen-discard-rollback-race-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const stagingPath = path.join(root, 'managed', 'project-b', 'generation', 'execution-b', 'claim-b');
+  const sourcePath = path.join(root, 'quarantined.png');
+  const png = Buffer.from('89504e470d0a1a0a00000000', 'hex');
+  await Promise.all([
+    mkdir(stagingPath, { recursive: true }),
+    writeFile(sourcePath, png)
+  ]);
+  const result = createQuarantinedResult({
+    claimId: 'claim-b',
+    executionId: 'execution-b',
+    lane: 'generation',
+    assetKey: 'asset-b',
+    reasonCode: 'PNG_SHA256_MISMATCH',
+    message: 'retain exact diagnostic rollback race',
+    generatedImagePath: sourcePath,
+    pngSha256: sha256(png),
+    threadId: 'thread-b',
+    turnId: 'turn-b',
+    itemId: 'item-b',
+    createdAt: '2026-08-30T00:00:00.000Z'
+  });
+  const retiredClaim = {
+    fence: {
+      projectId: 'project-b',
+      lane: 'generation',
+      executionId: 'execution-b',
+      slot: 1,
+      claimId: 'claim-b',
+      nonce: 'nonce-b',
+      fenceEpoch: 0,
+      runtimeGeneration: 'c'.repeat(32)
+    },
+    state: { stableState: 'image_recorded', overlay: 'retired' },
+    integrityDispositions: [{
+      action: 'discard_quarantined_result',
+      requeue: true,
+      resolvedAt: '2026-08-30T00:00:01.000Z'
+    }]
+  };
+  const diagnosticRoot = path.join(stagingPath, 'discarded-diagnostic');
+  const targetPath = path.join(diagnosticRoot, 'quarantined-result.png');
+  const replacementPath = `${targetPath}.replacement`;
+  let targetSyncs = 0;
+  let replacedDuringRetraction = false;
+  const port = createDiscardedDiagnosticRetentionPort({
+    managedCodexWorkspace: {
+      prepareClaimStaging: async () => ({ stagingPath })
+    },
+    syncDirectory: async () => {},
+    syncFile: async (target) => {
+      if (target !== targetPath) return;
+      targetSyncs += 1;
+      if (targetSyncs === 1) throw Object.assign(new Error('target sync failed'), { code: 'EIO' });
+    },
+    maybeFault: async (stage) => {
+      if (stage !== 'after_target_retract_identity_before_exact_unlink') return;
+      await writeFile(replacementPath, png);
+      await rm(targetPath);
+      await rename(replacementPath, targetPath);
+      replacedDuringRetraction = true;
+    }
+  });
+
+  let failure = null;
+  await assert.rejects(port.retainDiscarded({
+    quarantinedResult: result,
+    retiredClaim,
+    retainForMilliseconds: 7 * 24 * 60 * 60 * 1_000,
+    projectIntegrityBlocked: false
+  }), (error) => {
+    failure = error;
+    return true;
+  });
+  assert.equal(replacedDuringRetraction, true, [
+    failure?.stack,
+    ...(failure?.cause?.errors ?? []).map((error) => `${error?.code}: ${error?.stack}`)
+  ].join('\n'));
+  assert.deepEqual(await readFile(targetPath), png);
 });

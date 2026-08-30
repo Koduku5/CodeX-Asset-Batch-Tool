@@ -4,8 +4,19 @@ import fs from "node:fs/promises";
 import path from "node:path";
 
 import { assertSafeOutputPath, readValidatedPngInfo } from "../pipeline_runtime.mjs";
-import { installExclusivePublication } from "../exclusive-publication.mjs";
+import {
+  createOwnedPublicationCandidate,
+  discoverOwnedPublicationCandidates,
+  installExclusivePublication,
+  retireOwnedPublicationCandidate,
+} from "../exclusive-publication.mjs";
+import {
+  captureFileIdentity as fileIdentity,
+  capturedIdentitySurvivesHardLink as preparedIdentitySurvivesHardLink,
+  sameCapturedFileIdentity as sameFileIdentity,
+} from "../exact-namespace.mjs";
 import { imagegenPublicationCandidateToken } from "../imagegen-output-staging.mjs";
+import { unlinkBlobCandidateAnchored } from "./blob-candidate-cleanup.mjs";
 import { resolveGalleryBlobPath } from "./paths.mjs";
 
 const INSTALL_LOCK_STALE_MS = 5 * 60 * 1000;
@@ -37,7 +48,7 @@ const readExistingBlob = async (
   }
   let before;
   try {
-    before = await fs.lstat(target.absolute);
+    before = await fs.lstat(target.absolute, { bigint: true });
   } catch (error) {
     if (error?.code === "ENOENT") return null;
     throw error;
@@ -60,7 +71,7 @@ const readExistingBlob = async (
   }));
   let after;
   try {
-    after = await fs.lstat(target.absolute);
+    after = await fs.lstat(target.absolute, { bigint: true });
   } catch (error) {
     if (error?.code === "ENOENT") {
       throw blobConflict(`图库不可变 blob 在锁外校验期间消失：${target.relative}`);
@@ -142,37 +153,11 @@ const syncDirectoryBestEffort = async (directory) => {
   }
 };
 
-const fileIdentity = (info) => Object.freeze({
-  dev: info.dev,
-  ino: info.ino,
-  size: info.size,
-  birthtimeMs: info.birthtimeMs,
-  ctimeMs: info.ctimeMs,
-  mtimeMs: info.mtimeMs,
-});
-
-const sameFileIdentity = (left, right) => (
-  left?.dev === right?.dev
-  && left?.ino === right?.ino
-  && left?.size === right?.size
-  && left?.birthtimeMs === right?.birthtimeMs
-  && left?.ctimeMs === right?.ctimeMs
-  && left?.mtimeMs === right?.mtimeMs
-);
-
-const preparedIdentitySurvivesHardLink = (prepared, linked) => (
-  prepared?.dev === linked?.dev
-  && prepared?.ino === linked?.ino
-  && prepared?.size === linked?.size
-  && prepared?.birthtimeMs === linked?.birthtimeMs
-  && prepared?.mtimeMs === linked?.mtimeMs
-);
-
 const readStableBlobCandidate = async ({ paths, temporaryPath }) => {
   await assertSafeOutputPath(paths.galleryBlobRoot, temporaryPath, {
     targetMayBeMissing: false,
   });
-  const beforeInfo = await fs.lstat(temporaryPath);
+  const beforeInfo = await fs.lstat(temporaryPath, { bigint: true });
   if (!beforeInfo.isFile() || beforeInfo.isSymbolicLink()) {
     throw blobConflict("图库 blob 发布候选不是安全普通文件");
   }
@@ -188,7 +173,7 @@ const readStableBlobCandidate = async ({ paths, temporaryPath }) => {
   let afterInfo;
   try {
     snapshot = await readValidatedPngInfo(temporaryPath);
-    afterInfo = await fs.lstat(temporaryPath);
+    afterInfo = await fs.lstat(temporaryPath, { bigint: true });
   } catch (error) {
     if (error?.code === "ENOENT") {
       throw blobConflict("同一 Gallery operation 的 blob 发布候选在校验期间消失");
@@ -209,88 +194,6 @@ const readStableBlobCandidate = async ({ paths, temporaryPath }) => {
   });
 };
 
-const assertGalleryBlobUnpublished = async ({ paths, target }) => {
-  await assertSafeOutputPath(paths.galleryBlobRoot, target.absolute, {
-    targetMayBeMissing: true,
-  });
-  try {
-    await fs.lstat(target.absolute);
-    throw blobConflict("图库不可变 blob 已被并发发布，禁止清理旧 operation 候选");
-  } catch (error) {
-    if (error?.code !== "ENOENT") throw error;
-  }
-};
-
-const unlinkBlobCandidateAnchored = async ({
-  paths,
-  temporaryPath,
-  expectedIdentity,
-  syncDirectory = syncDirectoryBestEffort,
-  maybeFault = () => {},
-  faultStage = "before_candidate_unlink",
-  missingAllowed = false,
-}) => {
-  if (typeof syncDirectory !== "function" || typeof maybeFault !== "function") {
-    throw new TypeError("Gallery blob candidate cleanup dependencies must be functions");
-  }
-  try {
-    await assertSafeOutputPath(paths.galleryBlobRoot, temporaryPath, {
-      targetMayBeMissing: false,
-    });
-  } catch (error) {
-    if (error?.code === "ENOENT" && missingAllowed) return false;
-    throw error;
-  }
-  await maybeFault(faultStage, Object.freeze({ temporaryPath, expectedIdentity }));
-  let currentInfo;
-  try {
-    await assertSafeOutputPath(paths.galleryBlobRoot, temporaryPath, {
-      targetMayBeMissing: false,
-    });
-    currentInfo = await fs.lstat(temporaryPath);
-  } catch (error) {
-    if (error?.code === "ENOENT" && missingAllowed) return false;
-    if (error?.code === "ENOENT") {
-      throw blobConflict("同一 Gallery operation 的 blob 发布候选在清理前消失");
-    }
-    throw error;
-  }
-  if (!currentInfo.isFile() || currentInfo.isSymbolicLink()
-    || !sameFileIdentity(fileIdentity(currentInfo), expectedIdentity)) {
-    throw blobConflict("同一 Gallery operation 的 blob 发布候选在清理前发生变化");
-  }
-  await fs.unlink(temporaryPath);
-  await syncDirectory(path.dirname(temporaryPath));
-  return true;
-};
-
-const discardExpectedBlobCandidate = async ({
-  paths,
-  temporaryPath,
-  expected,
-  syncDirectory = syncDirectoryBestEffort,
-}) => {
-  let candidate;
-  try {
-    candidate = await readStableBlobCandidate({ paths, temporaryPath });
-  } catch (error) {
-    if (error?.code === "ENOENT") return false;
-    throw error;
-  }
-  if (candidate.snapshot === null) {
-    throw blobConflict("正式 blob 已存在时发现不完整的同 operation 发布候选，禁止自动删除");
-  }
-  if (!snapshotsMatch(candidate.snapshot, expected)) {
-    throw blobConflict("同一 Gallery operation 的完整 blob 候选哈希冲突，禁止删除或覆盖");
-  }
-  return unlinkBlobCandidateAnchored({
-    paths,
-    temporaryPath,
-    expectedIdentity: candidate.identity,
-    syncDirectory,
-  });
-};
-
 /** Prepare a hidden, verified blob candidate without publishing its hash path. */
 export const prepareGalleryBlob = async ({
   paths,
@@ -306,17 +209,47 @@ export const prepareGalleryBlob = async ({
   const publicationToken = imagegenPublicationCandidateToken(publicationId);
   const target = resolveGalleryBlobPath(paths, expected.sha256);
   const targetDirectory = path.dirname(target.absolute);
-  const temporaryPath = path.join(
-    targetDirectory,
-    `.${expected.sha256}.${publicationToken}.publish.tmp`,
-  );
+  const containerPrefix = `.${expected.sha256}.${publicationToken}.publish-candidate-`;
   await ensureBlobParent(paths, target);
-  await assertSafeOutputPath(paths.galleryBlobRoot, temporaryPath, {
-    targetMayBeMissing: true,
+  const owned = await discoverOwnedPublicationCandidates({
+    root: paths.galleryBlobRoot,
+    parentPath: targetDirectory,
+    containerPrefix,
+    assertSafePath: assertSafeOutputPath,
+    readCandidate: (temporaryPath) => readStableBlobCandidate({ paths, temporaryPath }),
+    snapshotsMatch,
+    expected,
   });
+  for (const retired of owned.retired) {
+    await retireOwnedPublicationCandidate({
+      root: paths.galleryBlobRoot,
+      ownership: retired,
+      assertSafePath: assertSafeOutputPath,
+      syncDirectory: syncCandidateDirectory,
+      conflict: blobConflict,
+      missingAllowed: true,
+    });
+  }
   const existing = await readExistingBlob(paths, target, expected, { maybeFault });
   if (existing) {
-    await discardExpectedBlobCandidate({ paths, temporaryPath, expected });
+    for (const candidate of owned.candidates) {
+      await unlinkBlobCandidateAnchored({
+        paths,
+        temporaryPath: candidate.temporaryPath,
+        expectedIdentity: candidate.temporaryIdentity,
+        conflict: blobConflict,
+        syncDirectory: syncCandidateDirectory,
+        missingAllowed: true,
+      });
+      await retireOwnedPublicationCandidate({
+        root: paths.galleryBlobRoot,
+        ownership: candidate.ownership,
+        assertSafePath: assertSafeOutputPath,
+        syncDirectory: syncCandidateDirectory,
+        conflict: blobConflict,
+        missingAllowed: true,
+      });
+    }
     const refreshedExisting = await readExistingBlob(paths, target, expected);
     if (refreshedExisting === null) {
       throw blobConflict("图库不可变 blob 在清理旧候选后消失");
@@ -328,6 +261,7 @@ export const prepareGalleryBlob = async ({
       existing: refreshedExisting,
       temporaryPath: null,
       temporaryIdentity: null,
+      candidateOwnership: null,
       publicationId,
     });
   }
@@ -337,44 +271,28 @@ export const prepareGalleryBlob = async ({
   if (!snapshotsMatch(sourceSnapshot, expected)) {
     throw new Error("图库 blob 源图与回执文件指纹不一致");
   }
-  try {
-    await fs.copyFile(sourcePath, temporaryPath, fsConstants.COPYFILE_EXCL);
-  } catch (error) {
-    if (error?.code !== "EEXIST") throw error;
-  }
-  let candidate = await readStableBlobCandidate({ paths, temporaryPath });
-  await syncCandidateDirectory(path.dirname(temporaryPath));
-  if (candidate.snapshot === null) {
-    await assertGalleryBlobUnpublished({ paths, target });
-    await unlinkBlobCandidateAnchored({
-      paths,
-      temporaryPath,
-      expectedIdentity: candidate.identity,
-    });
-    try {
-      await fs.copyFile(sourcePath, temporaryPath, fsConstants.COPYFILE_EXCL);
-    } catch (error) {
-      if (error?.code === "EEXIST") {
-        throw blobConflict("同 operation 的 blob 候选清理后被并发占用");
-      }
-      throw error;
-    }
-    candidate = await readStableBlobCandidate({ paths, temporaryPath });
-    await syncCandidateDirectory(path.dirname(temporaryPath));
-  }
-  if (candidate.snapshot === null) {
-    throw blobConflict("同一 Gallery operation 的 blob 发布候选不是完整 PNG");
-  }
-  if (!snapshotsMatch(candidate.snapshot, expected)) {
-    throw blobConflict("同一 Gallery operation 的完整 blob 候选哈希冲突，禁止删除或覆盖");
-  }
+  const candidate = owned.candidates[0] ?? await createOwnedPublicationCandidate({
+    root: paths.galleryBlobRoot,
+    parentPath: targetDirectory,
+    containerPrefix,
+    sourcePath,
+    expected,
+    assertSafePath: assertSafeOutputPath,
+    readCandidate: (temporaryPath) => readStableBlobCandidate({ paths, temporaryPath }),
+    snapshotsMatch,
+    syncDirectory: syncCandidateDirectory,
+    conflict: blobConflict,
+    maybeFault,
+  });
+  if (owned.candidates.length > 0) await syncCandidateDirectory(targetDirectory);
   return Object.freeze({
     paths,
     target,
     expected: Object.freeze({ ...expected }),
     existing: null,
-    temporaryPath,
-    temporaryIdentity: candidate.identity,
+    temporaryPath: candidate.temporaryPath,
+    temporaryIdentity: candidate.temporaryIdentity,
+    candidateOwnership: candidate.ownership,
     publicationId,
   });
 };
@@ -387,7 +305,7 @@ export const assertPreparedGalleryBlobMayPublish = async (prepared) => {
   if (existing !== null) {
     let info;
     try {
-      info = await fs.lstat(target.absolute);
+      info = await fs.lstat(target.absolute, { bigint: true });
     } catch (error) {
       if (error?.code === "ENOENT") {
         throw blobConflict("图库不可变 blob 在正式提交前消失");
@@ -415,7 +333,7 @@ export const assertPreparedGalleryBlobMayPublish = async (prepared) => {
   await assertSafeOutputPath(paths.galleryBlobRoot, temporaryPath, {
     targetMayBeMissing: false,
   });
-  const sourceInfo = await fs.lstat(temporaryPath);
+  const sourceInfo = await fs.lstat(temporaryPath, { bigint: true });
   if (!sourceInfo.isFile() || sourceInfo.isSymbolicLink()
     || !sameFileIdentity(fileIdentity(sourceInfo), temporaryIdentity)) {
     throw blobConflict("图库 blob 发布候选在正式提交前发生变化");
@@ -444,10 +362,11 @@ export const installPreparedGalleryBlob = async (prepared, {
     existing,
     temporaryPath,
     temporaryIdentity,
+    candidateOwnership,
     expected,
   } = prepared;
   if (existing !== null) {
-    const currentInfo = await fs.lstat(target.absolute);
+    const currentInfo = await fs.lstat(target.absolute, { bigint: true });
     if (!currentInfo.isFile() || currentInfo.isSymbolicLink()
       || !sameFileIdentity(fileIdentity(currentInfo), existing.identity)) {
       throw blobConflict("图库不可变 blob 在正式提交期间发生身份变化");
@@ -468,13 +387,22 @@ export const installPreparedGalleryBlob = async (prepared, {
     preparedIdentitySurvivesHardLink,
     unlinkSourceAnchored: ({ sourcePath, expectedIdentity, ...options }) => (
       unlinkBlobCandidateAnchored({
-        paths,
-        temporaryPath: sourcePath,
-        expectedIdentity,
-        ...options,
+        paths, temporaryPath: sourcePath, expectedIdentity, conflict: blobConflict, ...options,
         faultStage: "before_candidate_unlink",
-      })
-    ),
+        exactFaultStage: "after_candidate_identity_before_exact_unlink",
+        platform,
+      })),
+    retractPublishedTarget: ({ targetPath, targetIdentity }) => unlinkBlobCandidateAnchored({
+      paths,
+      temporaryPath: targetPath,
+      expectedIdentity: targetIdentity,
+      conflict: blobConflict,
+      syncDirectory,
+      maybeFault,
+      faultStage: "before_target_retract_unlink",
+      exactFaultStage: "after_target_retract_identity_before_exact_unlink",
+      platform,
+    }),
     syncDirectory,
     conflict: blobConflict,
     maybeFault,
@@ -488,7 +416,16 @@ export const installPreparedGalleryBlob = async (prepared, {
     platform,
     linkFile,
     copyFile,
+    lstat: (targetPath) => fs.lstat(targetPath, { bigint: true }),
     ...(syncPublishedFile === undefined ? {} : { syncPublishedFile }),
+  });
+  await retireOwnedPublicationCandidate({
+    root: paths.galleryBlobRoot,
+    ownership: candidateOwnership,
+    assertSafePath: assertSafeOutputPath,
+    syncDirectory,
+    conflict: blobConflict,
+    missingAllowed: true,
   });
   return Object.freeze({ ...target, snapshot: installed, reused: false });
 };
@@ -502,9 +439,18 @@ export const discardPreparedGalleryBlob = async (prepared, {
       paths: prepared.paths,
       temporaryPath: prepared.temporaryPath,
       expectedIdentity: prepared.temporaryIdentity,
+      conflict: blobConflict,
       syncDirectory,
       maybeFault,
       faultStage: "before_discard_candidate_unlink",
+      missingAllowed: true,
+    });
+    await retireOwnedPublicationCandidate({
+      root: prepared.paths.galleryBlobRoot,
+      ownership: prepared.candidateOwnership,
+      assertSafePath: assertSafeOutputPath,
+      syncDirectory,
+      conflict: blobConflict,
       missingAllowed: true,
     });
   }

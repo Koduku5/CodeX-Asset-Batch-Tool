@@ -7,7 +7,19 @@ import {
   assertSafeOutputPath,
   readValidatedPngInfo,
 } from "./pipeline_runtime.mjs";
-import { installExclusivePublication } from "./exclusive-publication.mjs";
+import {
+  createOwnedPublicationCandidate,
+  discoverOwnedPublicationCandidates,
+  installExclusivePublication,
+  retireOwnedPublicationCandidate,
+} from "./exclusive-publication.mjs";
+import {
+  captureFileIdentity as fileIdentity,
+  capturedIdentitySurvivesHardLink as preparedIdentitySurvivesHardLink,
+  cleanupExactNamespaceEntry,
+  sameCapturedFileIdentity as identitiesMatch,
+  unlinkFileExact,
+} from "./exact-namespace.mjs";
 import { syncDirectoryBestEffort } from "./pipeline-runtime/runtime-core.mjs";
 
 const snapshotsMatch = (left, right) => (
@@ -26,37 +38,8 @@ export const imagegenPublicationCandidateToken = (publicationId) => {
   return crypto.createHash("sha256").update(publicationId, "utf8").digest("hex").slice(0, 32);
 };
 
-const fileIdentity = (info) => Object.freeze({
-  dev: info.dev,
-  ino: info.ino,
-  size: info.size,
-  birthtimeMs: info.birthtimeMs,
-  ctimeMs: info.ctimeMs,
-  mtimeMs: info.mtimeMs,
-});
-
-const identitiesMatch = (left, right) => (
-  left?.dev === right?.dev
-  && left?.ino === right?.ino
-  && left?.size === right?.size
-  && left?.birthtimeMs === right?.birthtimeMs
-  && left?.ctimeMs === right?.ctimeMs
-  && left?.mtimeMs === right?.mtimeMs
-);
-
-// Creating a hard link legitimately changes ctime because the inode link count
-// changes. Every other prepared identity field must remain stable, and the
-// linked bytes are hashed below before the publication is accepted.
-const preparedIdentitySurvivesHardLink = (prepared, linked) => (
-  prepared?.dev === linked?.dev
-  && prepared?.ino === linked?.ino
-  && prepared?.size === linked?.size
-  && prepared?.birthtimeMs === linked?.birthtimeMs
-  && prepared?.mtimeMs === linked?.mtimeMs
-);
-
 const readRegularFileIdentity = async (target, label) => {
-  const info = await fs.lstat(target);
+  const info = await fs.lstat(target, { bigint: true });
   if (!info.isFile() || info.isSymbolicLink()) {
     const error = new Error(`${label}不是安全普通文件`);
     error.code = "IMAGEGEN_FORMAL_OUTPUT_CONFLICT";
@@ -142,16 +125,6 @@ const readStableFormalOutput = async ({ outputRoot, outputPath, expected }) => {
   return Object.freeze({ identity: after, snapshot: Object.freeze(snapshot) });
 };
 
-const assertFormalOutputUnpublished = async ({ outputRoot, outputPath }) => {
-  await assertSafeOutputPath(outputRoot, outputPath, { targetMayBeMissing: true });
-  try {
-    await fs.lstat(outputPath);
-    throw formalOutputConflict("最终输出已被并发发布，禁止清理旧 claim 候选");
-  } catch (error) {
-    if (error?.code !== "ENOENT") throw error;
-  }
-};
-
 const unlinkPublicationCandidateAnchored = async ({
   outputRoot,
   temporaryPath,
@@ -159,66 +132,30 @@ const unlinkPublicationCandidateAnchored = async ({
   syncDirectory = syncDirectoryBestEffort,
   maybeFault = () => {},
   faultStage = "before_candidate_unlink",
+  exactFaultStage = "after_candidate_identity_before_exact_unlink",
   missingAllowed = false,
-}) => {
-  if (typeof syncDirectory !== "function" || typeof maybeFault !== "function") {
-    throw new TypeError("ImageGen candidate cleanup dependencies must be functions");
-  }
-  try {
-    await assertSafeOutputPath(outputRoot, temporaryPath, { targetMayBeMissing: false });
-  } catch (error) {
-    if (error?.code === "ENOENT" && missingAllowed) return false;
-    throw error;
-  }
-  await maybeFault(faultStage, Object.freeze({
-    temporaryPath,
-    expectedIdentity,
-  }));
-  let current;
-  try {
-    await assertSafeOutputPath(outputRoot, temporaryPath, { targetMayBeMissing: false });
-    current = await readRegularFileIdentity(temporaryPath, "ImageGen 正式输出候选");
-  } catch (error) {
-    if (error?.code === "ENOENT" && missingAllowed) return false;
-    if (error?.code === "ENOENT") {
-      throw formalOutputConflict("同一 ImageGen claim 的正式输出候选在清理前消失");
-    }
-    throw error;
-  }
-  if (!identitiesMatch(current, expectedIdentity)) {
-    throw formalOutputConflict("同一 ImageGen claim 的正式输出候选在清理前发生变化");
-  }
-  await fs.unlink(temporaryPath);
-  await syncDirectory(path.dirname(temporaryPath));
-  return true;
-};
-
-const discardExpectedPublicationCandidate = async ({
-  outputRoot,
-  temporaryPath,
-  expected,
-  syncDirectory = syncDirectoryBestEffort,
-}) => {
-  let candidate;
-  try {
-    candidate = await readStablePublicationCandidate({ outputRoot, temporaryPath });
-  } catch (error) {
-    if (error?.code === "ENOENT") return false;
-    throw error;
-  }
-  if (candidate.snapshot === null) {
-    throw formalOutputConflict("正式输出已存在时发现不完整的同 claim 发布候选，禁止自动删除");
-  }
-  if (!snapshotsMatch(candidate.snapshot, expected)) {
-    throw formalOutputConflict("同一 ImageGen claim 的完整发布候选哈希冲突，禁止删除或覆盖");
-  }
-  return unlinkPublicationCandidateAnchored({
-    outputRoot,
-    temporaryPath,
-    expectedIdentity: candidate.identity,
-    syncDirectory,
-  });
-};
+  platform = process.platform,
+  unlinkExact = unlinkFileExact,
+}) => cleanupExactNamespaceEntry({
+  root: outputRoot,
+  targetPath: temporaryPath,
+  expectedIdentity,
+  assertSafePath: assertSafeOutputPath,
+  fileIdentity,
+  sameFileIdentity: identitiesMatch,
+  syncDirectory,
+  conflict: formalOutputConflict,
+  missingMessage: "同一 ImageGen claim 的正式输出候选在清理前消失",
+  changedBeforeMessage: "同一 ImageGen claim 的正式输出候选在清理前发生变化",
+  changedDuringMessage: "同一 ImageGen claim 的正式输出候选在精确清理时发生变化",
+  maybeFault,
+  beforeIdentityFaultStage: faultStage,
+  afterIdentityFaultStage: exactFaultStage,
+  faultPayload: () => ({ temporaryPath, expectedIdentity }),
+  missingAllowed,
+  platform,
+  unlinkExact,
+});
 
 export const stageImagegenOutput = async ({
   cacheRoot,
@@ -310,9 +247,10 @@ export const prepareStagedImagegenOutputInstall = async ({
   expected,
   publicationId,
   syncCandidateDirectory = syncDirectoryBestEffort,
+  maybeFault = () => {},
 }) => {
-  if (typeof syncCandidateDirectory !== "function") {
-    throw new TypeError("ImageGen candidate directory sync must be a function");
+  if (typeof syncCandidateDirectory !== "function" || typeof maybeFault !== "function") {
+    throw new TypeError("ImageGen candidate preparation dependencies must be functions");
   }
   const publicationToken = imagegenPublicationCandidateToken(publicationId);
   const staged = await readValidatedPngInfo(stagedPath);
@@ -322,20 +260,51 @@ export const prepareStagedImagegenOutputInstall = async ({
   await assertSafeOutputPath(outputRoot, outputPath, { targetMayBeMissing: true });
   await fs.mkdir(path.dirname(outputPath), { recursive: true });
   await assertSafeOutputPath(outputRoot, outputPath, { targetMayBeMissing: true });
-  const temporaryPath = path.join(
-    path.dirname(outputPath),
-    `.${path.basename(outputPath)}.${publicationToken}.publish.tmp`,
-  );
-  await assertSafeOutputPath(outputRoot, temporaryPath, { targetMayBeMissing: true });
+  const candidateParent = path.dirname(outputPath);
+  const containerPrefix = `.${path.basename(outputPath)}.${publicationToken}.publish-candidate-`;
 
   let existing = await readStableFormalOutput({ outputRoot, outputPath, expected: staged });
-
-  if (existing !== null) {
-    await discardExpectedPublicationCandidate({
+  const owned = await discoverOwnedPublicationCandidates({
+    root: outputRoot,
+    parentPath: candidateParent,
+    containerPrefix,
+    assertSafePath: assertSafeOutputPath,
+    readCandidate: (temporaryPath) => readStablePublicationCandidate({
       outputRoot,
       temporaryPath,
-      expected: staged,
+    }),
+    snapshotsMatch,
+    expected: staged,
+  });
+  for (const retired of owned.retired) {
+    await retireOwnedPublicationCandidate({
+      root: outputRoot,
+      ownership: retired,
+      assertSafePath: assertSafeOutputPath,
+      syncDirectory: syncCandidateDirectory,
+      conflict: formalOutputConflict,
+      missingAllowed: true,
     });
+  }
+
+  if (existing !== null) {
+    for (const candidate of owned.candidates) {
+      await unlinkPublicationCandidateAnchored({
+        outputRoot,
+        temporaryPath: candidate.temporaryPath,
+        expectedIdentity: candidate.temporaryIdentity,
+        syncDirectory: syncCandidateDirectory,
+        missingAllowed: true,
+      });
+      await retireOwnedPublicationCandidate({
+        root: outputRoot,
+        ownership: candidate.ownership,
+        assertSafePath: assertSafeOutputPath,
+        syncDirectory: syncCandidateDirectory,
+        conflict: formalOutputConflict,
+        missingAllowed: true,
+      });
+    }
     existing = await readStableFormalOutput({ outputRoot, outputPath, expected: staged });
     if (existing === null) {
       throw formalOutputConflict("最终输出在清理旧候选后消失");
@@ -345,6 +314,7 @@ export const prepareStagedImagegenOutputInstall = async ({
       outputPath,
       temporaryPath: null,
       temporaryIdentity: null,
+      candidateOwnership: null,
       existing,
       snapshot: existing.snapshot,
       publicationSourcePath: outputPath,
@@ -352,46 +322,32 @@ export const prepareStagedImagegenOutputInstall = async ({
     });
   }
 
-  let candidate;
-  try {
-    await fs.copyFile(stagedPath, temporaryPath, fsConstants.COPYFILE_EXCL);
-  } catch (error) {
-    if (error?.code !== "EEXIST") throw error;
-  }
-  candidate = await readStablePublicationCandidate({ outputRoot, temporaryPath });
-  await syncCandidateDirectory(path.dirname(temporaryPath));
-  if (candidate.snapshot === null) {
-    await assertFormalOutputUnpublished({ outputRoot, outputPath });
-    await unlinkPublicationCandidateAnchored({
+  const candidate = owned.candidates[0] ?? await createOwnedPublicationCandidate({
+    root: outputRoot,
+    parentPath: candidateParent,
+    containerPrefix,
+    sourcePath: stagedPath,
+    expected: staged,
+    assertSafePath: assertSafeOutputPath,
+    readCandidate: (temporaryPath) => readStablePublicationCandidate({
       outputRoot,
       temporaryPath,
-      expectedIdentity: candidate.identity,
-    });
-    try {
-      await fs.copyFile(stagedPath, temporaryPath, fsConstants.COPYFILE_EXCL);
-    } catch (error) {
-      if (error?.code === "EEXIST") {
-        throw formalOutputConflict("同 claim 发布候选清理后被并发占用");
-      }
-      throw error;
-    }
-    candidate = await readStablePublicationCandidate({ outputRoot, temporaryPath });
-    await syncCandidateDirectory(path.dirname(temporaryPath));
-  }
-  if (candidate.snapshot === null) {
-    throw formalOutputConflict("同一 ImageGen claim 的正式输出候选不是完整 PNG");
-  }
-  if (!snapshotsMatch(candidate.snapshot, staged)) {
-    throw formalOutputConflict("同一 ImageGen claim 的完整发布候选哈希冲突，禁止删除或覆盖");
-  }
+    }),
+    snapshotsMatch,
+    syncDirectory: syncCandidateDirectory,
+    conflict: formalOutputConflict,
+    maybeFault,
+  });
+  if (owned.candidates.length > 0) await syncCandidateDirectory(candidateParent);
   return Object.freeze({
     outputRoot,
     outputPath,
-    temporaryPath,
-    temporaryIdentity: candidate.identity,
+    temporaryPath: candidate.temporaryPath,
+    temporaryIdentity: candidate.temporaryIdentity,
+    candidateOwnership: candidate.ownership,
     existing: null,
     snapshot: candidate.snapshot,
-    publicationSourcePath: temporaryPath,
+    publicationSourcePath: candidate.temporaryPath,
     publicationId,
   });
 };
@@ -456,6 +412,7 @@ export const installPreparedImagegenOutput = async (prepared, {
     existing,
     temporaryPath,
     temporaryIdentity,
+    candidateOwnership,
     snapshot: expected,
   } = prepared;
   if (existing !== null) {
@@ -465,7 +422,7 @@ export const installPreparedImagegenOutput = async (prepared, {
     }
     return existing.snapshot;
   }
-  return installExclusivePublication({
+  const installed = await installExclusivePublication({
     root: outputRoot,
     sourcePath: temporaryPath,
     targetPath: outputPath,
@@ -484,6 +441,20 @@ export const installPreparedImagegenOutput = async (prepared, {
         expectedIdentity,
         ...options,
         faultStage: "before_candidate_unlink",
+        exactFaultStage: "after_candidate_identity_before_exact_unlink",
+        platform,
+      })
+    ),
+    retractPublishedTarget: ({ targetPath, targetIdentity }) => (
+      unlinkPublicationCandidateAnchored({
+        outputRoot,
+        temporaryPath: targetPath,
+        expectedIdentity: targetIdentity,
+        syncDirectory,
+        maybeFault,
+        faultStage: "before_target_retract_unlink",
+        exactFaultStage: "after_target_retract_identity_before_exact_unlink",
+        platform,
       })
     ),
     syncDirectory,
@@ -499,8 +470,18 @@ export const installPreparedImagegenOutput = async (prepared, {
     platform,
     linkFile,
     copyFile,
+    lstat: (target) => fs.lstat(target, { bigint: true }),
     ...(syncPublishedFile === undefined ? {} : { syncPublishedFile }),
   });
+  await retireOwnedPublicationCandidate({
+    root: outputRoot,
+    ownership: candidateOwnership,
+    assertSafePath: assertSafeOutputPath,
+    syncDirectory,
+    conflict: formalOutputConflict,
+    missingAllowed: true,
+  });
+  return installed;
 };
 
 export const discardPreparedImagegenOutput = async (prepared, {
@@ -515,6 +496,14 @@ export const discardPreparedImagegenOutput = async (prepared, {
       syncDirectory,
       maybeFault,
       faultStage: "before_discard_candidate_unlink",
+      missingAllowed: true,
+    });
+    await retireOwnedPublicationCandidate({
+      root: prepared.outputRoot,
+      ownership: prepared.candidateOwnership,
+      assertSafePath: assertSafeOutputPath,
+      syncDirectory,
+      conflict: formalOutputConflict,
       missingAllowed: true,
     });
   }

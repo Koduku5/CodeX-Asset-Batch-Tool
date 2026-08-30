@@ -1,9 +1,15 @@
 import { createHash } from 'node:crypto';
 import { constants as fsConstants } from 'node:fs';
-import { copyFile, lstat, mkdir, open, readFile, unlink } from 'node:fs/promises';
+import { copyFile, lstat, mkdir, open, readFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join } from 'node:path';
 
 import { installExclusivePublication } from '../../../engine/scripts/lib/exclusive-publication.mjs';
+import {
+  captureFileIdentity as identity,
+  cleanupExactNamespaceEntry,
+  sameCapturedFileIdentity as sameIdentity,
+  unlinkFileExact
+} from '../../../engine/scripts/lib/exact-namespace.mjs';
 import { syncDirectoryBestEffort } from '../../../engine/scripts/lib/pipeline-runtime/runtime-core.mjs';
 import { assertSafeOutputPath } from '../../../engine/scripts/lib/pipeline_runtime.mjs';
 import {
@@ -15,18 +21,6 @@ import { writeJsonFileAtomic } from '../storage/atomic-json-file.mjs';
 const RETENTION_MS = 7 * 24 * 60 * 60 * 1_000;
 const SHA256 = /^[0-9a-f]{64}$/u;
 const canonicalJson = (value) => `${JSON.stringify(value, null, 2)}\n`;
-const identity = (info) => Object.freeze({
-  dev: info.dev,
-  ino: info.ino,
-  size: info.size,
-  birthtimeMs: info.birthtimeMs,
-  ctimeMs: info.ctimeMs,
-  mtimeMs: info.mtimeMs
-});
-const sameIdentity = (left, right) => left?.dev === right?.dev
-  && left?.ino === right?.ino && left?.size === right?.size
-  && left?.birthtimeMs === right?.birthtimeMs
-  && left?.ctimeMs === right?.ctimeMs && left?.mtimeMs === right?.mtimeMs;
 const snapshotsMatch = (left, right) => left?.sha256 === right?.sha256
   && left?.size === right?.size;
 const conflict = (message) => Object.assign(new Error(message), {
@@ -35,13 +29,13 @@ const conflict = (message) => Object.assign(new Error(message), {
 
 const readStableSnapshot = async (root, target) => {
   await assertSafeOutputPath(root, target, { targetMayBeMissing: false });
-  const beforeInfo = await lstat(target);
+  const beforeInfo = await lstat(target, { bigint: true });
   if (!beforeInfo.isFile() || beforeInfo.isSymbolicLink()) {
     throw conflict('discarded diagnostic path is not a safe regular file');
   }
   const before = identity(beforeInfo);
   const bytes = await readFile(target);
-  const afterInfo = await lstat(target);
+  const afterInfo = await lstat(target, { bigint: true });
   await assertSafeOutputPath(root, target, { targetMayBeMissing: false });
   if (!afterInfo.isFile() || afterInfo.isSymbolicLink()
     || !sameIdentity(before, identity(afterInfo))) {
@@ -53,17 +47,33 @@ const readStableSnapshot = async (root, target) => {
   });
 };
 
-const unlinkAnchored = async ({ root, target, expectedIdentity, syncDirectory }) => {
-  await assertSafeOutputPath(root, target, { targetMayBeMissing: false });
-  const info = await lstat(target);
-  if (!info.isFile() || info.isSymbolicLink()
-    || !sameIdentity(identity(info), expectedIdentity)) {
-    throw conflict('discarded diagnostic candidate changed before cleanup');
-  }
-  await unlink(target);
-  await syncDirectory(dirname(target));
-  return true;
-};
+const unlinkAnchored = async ({
+  root,
+  target,
+  expectedIdentity,
+  syncDirectory,
+  maybeFault = async () => {},
+  exactFaultStage = 'after_candidate_identity_before_exact_unlink',
+  platform = process.platform,
+  unlinkExact = unlinkFileExact
+}) => cleanupExactNamespaceEntry({
+  root,
+  targetPath: target,
+  expectedIdentity,
+  assertSafePath: assertSafeOutputPath,
+  fileIdentity: identity,
+  sameFileIdentity: sameIdentity,
+  syncDirectory,
+  conflict,
+  missingMessage: 'discarded diagnostic candidate disappeared before cleanup',
+  changedBeforeMessage: 'discarded diagnostic candidate changed before cleanup',
+  changedDuringMessage: 'discarded diagnostic candidate changed during exact cleanup',
+  maybeFault,
+  afterIdentityFaultStage: exactFaultStage,
+  faultPayload: () => ({ target, expectedIdentity }),
+  platform,
+  unlinkExact
+});
 
 const syncRegularFile = async (target) => {
   let handle;
@@ -81,7 +91,8 @@ const retainExactPng = async ({
   targetPath,
   expectedSha256,
   syncDirectory,
-  syncFile
+  syncFile,
+  maybeFault
 }) => {
   if (!isAbsolute(sourcePath) || !SHA256.test(expectedSha256)) {
     throw new TypeError('discarded diagnostic PNG identity is invalid');
@@ -120,7 +131,7 @@ const retainExactPng = async ({
       if (candidate.size >= sourceSnapshot.size) {
         throw conflict('complete discarded diagnostic candidate has a different hash');
       }
-      const candidateInfo = await lstat(candidatePath);
+      const candidateInfo = await lstat(candidatePath, { bigint: true });
       await unlinkAnchored({
         root: diagnosticRoot,
         target: candidatePath,
@@ -142,7 +153,7 @@ const retainExactPng = async ({
   if (!snapshotsMatch(candidateSnapshot, sourceSnapshot)) {
     throw conflict('discarded diagnostic candidate hash changed before publication');
   }
-  const candidateInfo = await lstat(candidatePath);
+  const candidateInfo = await lstat(candidatePath, { bigint: true });
   await installExclusivePublication({
     root: diagnosticRoot,
     sourcePath: candidatePath,
@@ -159,11 +170,22 @@ const retainExactPng = async ({
       root: diagnosticRoot,
       target,
       expectedIdentity,
-      syncDirectory
+      syncDirectory,
+      maybeFault
+    }),
+    retractPublishedTarget: ({ targetPath: target, targetIdentity }) => unlinkAnchored({
+      root: diagnosticRoot,
+      target,
+      expectedIdentity: targetIdentity,
+      syncDirectory,
+      maybeFault,
+      exactFaultStage: 'after_target_retract_identity_before_exact_unlink'
     }),
     syncDirectory,
     conflict,
+    maybeFault,
     platform: 'win32',
+    lstat: (target) => lstat(target, { bigint: true }),
     syncPublishedFile: syncFile
   });
   return targetPath;
@@ -185,12 +207,14 @@ export const createDiscardedDiagnosticRetentionPort = ({
   managedCodexWorkspace,
   writeJsonFileAtomicImpl = writeJsonFileAtomic,
   syncDirectory = syncDirectoryBestEffort,
-  syncFile = syncRegularFile
+  syncFile = syncRegularFile,
+  maybeFault = async () => {}
 } = {}) => {
   if (!managedCodexWorkspace
     || typeof managedCodexWorkspace.prepareClaimStaging !== 'function'
     || typeof writeJsonFileAtomicImpl !== 'function'
-    || typeof syncDirectory !== 'function' || typeof syncFile !== 'function') {
+    || typeof syncDirectory !== 'function' || typeof syncFile !== 'function'
+    || typeof maybeFault !== 'function') {
     throw new TypeError('discarded diagnostic retention dependencies are incomplete');
   }
   const retainDiscarded = async ({
@@ -236,7 +260,8 @@ export const createDiscardedDiagnosticRetentionPort = ({
         targetPath: join(diagnosticRoot, 'quarantined-result.png'),
         expectedSha256: quarantinedResult.pngSha256,
         syncDirectory,
-        syncFile
+        syncFile,
+        maybeFault
       });
     }
     const marker = Object.freeze({
