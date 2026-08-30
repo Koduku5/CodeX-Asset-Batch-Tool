@@ -29,3 +29,8 @@ export const sameFileAcrossRename = (before, after) => before?.dev === after?.de
 export const validFileIdentity = (value) => value && typeof value === 'object'
   && ['dev', 'ino', 'size', 'birthtimeMs', 'ctimeMs', 'mtimeMs']
     .every((key) => Number.isFinite(value[key]));
+
+export const pngSnapshotsMatch = (left, right) => left?.sha256 === right?.sha256
+  && left?.size === right?.size
+  && left?.width === right?.width
+  && left?.height === right?.height;

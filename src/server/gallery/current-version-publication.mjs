@@ -18,17 +18,13 @@ import { syncGalleryDirectory, writeJsonAtomic } from './persistence.mjs';
 import { inspectPng } from './png.mjs';
 import {
   fileIdentity,
+  pngSnapshotsMatch,
   preparedIdentitySurvivesHardLink,
   sameFileAcrossRename,
   sameFileIdentity,
   validFileIdentity
 } from './publication-identity.mjs';
 import { assertSafePath, projectPath, readSafeJson } from './path-safety.mjs';
-
-const snapshotsMatch = (left, right) => left?.sha256 === right?.sha256
-  && left?.size === right?.size
-  && left?.width === right?.width
-  && left?.height === right?.height;
 
 const matchesPreviousIdentity = (journal, identity) => Boolean(
   sameFileIdentity(journal.previousIdentity, identity)
@@ -72,7 +68,7 @@ const assertOneOfExpectedPng = async (projectRoot, target, expectedSnapshots, la
     }
     throw error;
   }
-  if (!expectedSnapshots.some((expected) => snapshotsMatch(stable.snapshot, expected))) {
+  if (!expectedSnapshots.some((expected) => pngSnapshotsMatch(stable.snapshot, expected))) {
     fail('GALLERY_CURRENT_OUTPUT_CONFLICT', `${label} SHA-256 与图片版本身份不一致`, {
       status: 409
     });
@@ -149,13 +145,13 @@ const rollbackJournal = async (projectRoot, paths, journal) => {
   const targetInfo = await optionalInfo(target);
   if (targetInfo) {
     const current = await readStablePng(projectRoot, target);
-    if (snapshotsMatch(current.snapshot, journal.previous.snapshot)) {
+    if (pngSnapshotsMatch(current.snapshot, journal.previous.snapshot)) {
       if (!matchesPreviousIdentity(journal, current.identity)) {
         fail('GALLERY_CURRENT_RECOVERY_REQUIRED', '已恢复输出主图不属于待回滚事务', {
           status: 409
         });
       }
-    } else if (snapshotsMatch(current.snapshot, journal.next.snapshot)
+    } else if (pngSnapshotsMatch(current.snapshot, journal.next.snapshot)
       && journal.publishedIdentity
       && sameFileIdentity(current.identity, journal.publishedIdentity)) {
       await removeOwned(projectRoot, target, journal.publishedIdentity);
@@ -327,7 +323,7 @@ export const publishCurrentVersion = async ({
         root, path, { type: targetMayBeMissing ? null : 'file', mayBeMissing: targetMayBeMissing }
       ),
       readSnapshot: async (path) => (await readStablePng(projectRoot, path)).snapshot,
-      snapshotsMatch,
+      snapshotsMatch: pngSnapshotsMatch,
       fileIdentity,
       sameFileIdentity,
       preparedIdentitySurvivesHardLink,

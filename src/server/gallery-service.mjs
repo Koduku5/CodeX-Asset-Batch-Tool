@@ -291,7 +291,8 @@ export function createGalleryService({
   });
   const outputMutations = createGalleryOutputMutations({
     assertRootIdentityUnchanged,
-    readVerifiedPng: readVerifiedPngImpl
+    readVerifiedPng: readVerifiedPngImpl,
+    lifecycleFault
   });
   const { publishImportedOutput } = outputMutations;
   const { captureOwnedPng, removeOwnedPng } = outputMutations;

@@ -6,8 +6,72 @@ import { GALLERY_DELETION_ID_PATTERN } from './identity-contracts.mjs';
 import { IMAGE_ID_PATTERN } from './constants.mjs';
 import { IMAGE_GROUP_ID_PATTERN } from './identity-contracts.mjs';
 import { validFileIdentity } from './publication-identity.mjs';
-import { syncGalleryDirectory, writeJsonImmutable } from './persistence.mjs';
+import { syncGalleryDirectory, writeJsonAtomic, writeJsonImmutable } from './persistence.mjs';
 import { readSafeJson } from './path-safety.mjs';
+
+const validSnapshot = (value) => value && typeof value === 'object' && !Array.isArray(value)
+  && typeof value.sha256 === 'string' && /^[a-f0-9]{64}$/u.test(value.sha256)
+  && Number.isInteger(value.size) && value.size > 0
+  && Number.isInteger(value.width) && value.width > 0
+  && Number.isInteger(value.height) && value.height > 0;
+
+const normalizeOutputPublication = (value) => {
+  if (value === null || value === undefined) return null;
+  const previous = value.previous ?? null;
+  const previousValid = previous === null || (
+    previous && typeof previous === 'object' && !Array.isArray(previous)
+    && validSnapshot(previous.snapshot) && validFileIdentity(previous.identity)
+  );
+  if (!value || typeof value !== 'object' || Array.isArray(value)
+    || value.kind !== 'replace'
+    || !['prepared', 'detached', 'published', 'cleaned'].includes(value.phase)
+    || !IMAGE_GROUP_ID_PATTERN.test(value.groupId ?? '')
+    || !['targetPath', 'candidatePath', 'backupPath'].every((key) => (
+      typeof value[key] === 'string' && value[key].length > 0
+    ))
+    || !validFileIdentity(value.candidateIdentity)
+    || !previousValid
+    || !value.next || typeof value.next !== 'object' || Array.isArray(value.next)
+    || !IMAGE_ID_PATTERN.test(value.next.imageId ?? '')
+    || typeof value.next.blobPath !== 'string' || value.next.blobPath.length < 1
+    || !validSnapshot(value.next.snapshot)
+    || (value.backupIdentity !== null && !validFileIdentity(value.backupIdentity))
+    || (value.publishedIdentity !== null && !validFileIdentity(value.publishedIdentity))
+    || (value.phase === 'prepared'
+      && (value.backupIdentity !== null || value.publishedIdentity !== null))
+    || (value.phase === 'detached'
+      && ((previous !== null && value.backupIdentity === null)
+        || value.publishedIdentity !== null))
+    || (['published', 'cleaned'].includes(value.phase) && value.publishedIdentity === null)) {
+    fail('GALLERY_LIFECYCLE_RECOVERY_REQUIRED', '图库生命周期输出 publication 无效', {
+      status: 409
+    });
+  }
+  return Object.freeze({
+    kind: 'replace',
+    phase: value.phase,
+    groupId: value.groupId,
+    targetPath: value.targetPath,
+    candidatePath: value.candidatePath,
+    backupPath: value.backupPath,
+    candidateIdentity: Object.freeze({ ...value.candidateIdentity }),
+    previous: previous === null ? null : Object.freeze({
+      snapshot: Object.freeze({ ...previous.snapshot }),
+      identity: Object.freeze({ ...previous.identity })
+    }),
+    next: Object.freeze({
+      imageId: value.next.imageId,
+      blobPath: value.next.blobPath,
+      snapshot: Object.freeze({ ...value.next.snapshot })
+    }),
+    backupIdentity: value.backupIdentity === null
+      ? null
+      : Object.freeze({ ...value.backupIdentity }),
+    publishedIdentity: value.publishedIdentity === null
+      ? null
+      : Object.freeze({ ...value.publishedIdentity })
+  });
+};
 
 const normalizeJournal = (value) => {
   if (!value || typeof value !== 'object' || Array.isArray(value)
@@ -34,7 +98,8 @@ const normalizeJournal = (value) => {
     kind: 'gallery-lifecycle-publication',
     operation: value.operation,
     deletionId: value.deletionId,
-    outputOwnershipByGroup: Object.freeze({ ...outputOwnershipByGroup })
+    outputOwnershipByGroup: Object.freeze({ ...outputOwnershipByGroup }),
+    output: normalizeOutputPublication(value.output)
   });
 };
 
@@ -87,4 +152,22 @@ export const completeLifecyclePublication = async (
   if (beforeWrite) await beforeWrite();
   await rm(paths.lifecyclePublication, { force: true });
   await syncGalleryDirectory(dirname(paths.lifecyclePublication));
+};
+
+export const updateLifecycleOutputPublication = async (
+  projectRoot,
+  paths,
+  deletionId,
+  output,
+  { beforeWrite = null } = {}
+) => {
+  const journal = await readLifecyclePublication(projectRoot, paths);
+  if (!journal || journal.deletionId !== deletionId) {
+    fail('GALLERY_LIFECYCLE_RECOVERY_REQUIRED', '图库生命周期输出 publication 所有权不一致', {
+      status: 409
+    });
+  }
+  const next = normalizeJournal({ ...journal, output });
+  await writeJsonAtomic(projectRoot, paths.lifecyclePublication, next, { beforeWrite });
+  return next;
 };

@@ -361,6 +361,9 @@ test('delete crash replay is safe at receipt-blob, group-state, output, and clea
   const stages = [
     'after_receipt_blob_verify',
     'after_group_persist',
+    'after_lifecycle_output_detach',
+    'after_lifecycle_output_publish',
+    'after_lifecycle_output_backup_cleanup',
     'after_output_publication',
     'after_source_cleanup'
   ];
@@ -636,6 +639,35 @@ test('recovery never removes a same-bytes stable output replacement it does not 
   await assert.rejects(restarted.list({ projectId: PROJECT_ID, refresh: true }), {
     code: 'GALLERY_DELETE_OUTPUT_CONFLICT'
   });
+  assert.deepEqual(await readFile(fixture.primaryAbsolute), PRIMARY_PNG);
+});
+
+test('failed lifecycle output rollback preserves a same-bytes replacement from another writer', async (t) => {
+  const fixture = await makeProject();
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const originalImageId = (await fixture.service.list({ projectId: PROJECT_ID }))
+    .assets[0].currentImageId;
+  const revision = await registerPrimaryRevision(
+    fixture, originalImageId, 'rollback-owner-revision', '2026-08-30T02:01:00.000Z'
+  );
+  await fixture.service.setCurrent({
+    projectId: PROJECT_ID,
+    imageId: revision.childImageId,
+    operationId: '8'.repeat(32)
+  });
+  const failing = fixture.createService({
+    lifecycleFault: async (stage) => {
+      if (stage !== 'after_lifecycle_output_detach') return;
+      await writeFile(fixture.primaryAbsolute, PRIMARY_PNG);
+      throw new Error('rollback-owner-fault');
+    }
+  });
+
+  await assert.rejects(failing.deleteImages({
+    projectId: PROJECT_ID,
+    imageId: revision.childImageId,
+    scope: 'branch'
+  }), /rollback-owner-fault/u);
   assert.deepEqual(await readFile(fixture.primaryAbsolute), PRIMARY_PNG);
 });
 

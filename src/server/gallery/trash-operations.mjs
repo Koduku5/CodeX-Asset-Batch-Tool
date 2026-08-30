@@ -217,7 +217,8 @@ export const createGalleryTrashOperations = ({
               snapshot: rawReceipts.get(ownership.imageId)?.source,
               identity: ownership.identity
             })),
-            context.index.outputByGroup[nextCurrent.groupId]
+            context.index.outputByGroup[nextCurrent.groupId],
+            { deletionId, groupId: nextCurrent.groupId }
           );
         }
         await lifecycleFault('after_output_publication');
@@ -433,7 +434,8 @@ export const createGalleryTrashOperations = ({
             context,
             prior,
             new Set(),
-            context.index.outputByGroup[priorGroupId]
+            context.index.outputByGroup[priorGroupId],
+            { deletionId, groupId: priorGroupId }
           );
         }
         await lifecycleFault('after_restore_output_publication');

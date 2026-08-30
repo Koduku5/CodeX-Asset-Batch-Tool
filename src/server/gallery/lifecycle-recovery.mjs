@@ -48,7 +48,13 @@ const repairLifecycleOutputs = async ({
         });
       }
     }
-    await replaceOutputMirrorFromBlob(context, currentReceipt, replaceableSnapshots, outputPath);
+    await replaceOutputMirrorFromBlob(
+      context,
+      currentReceipt,
+      replaceableSnapshots,
+      outputPath,
+      { deletionId: publication.deletionId, groupId }
+    );
     await checkpoint();
   }
   const livePrimaryGroups = new Set(Object.values(index.primaryGroupByAsset));
