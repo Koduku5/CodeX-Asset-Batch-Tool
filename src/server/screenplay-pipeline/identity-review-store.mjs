@@ -1,25 +1,31 @@
 import { randomUUID } from 'node:crypto';
-import { lstat, mkdir, readFile, readdir, rm } from 'node:fs/promises';
+import { mkdir, readdir, rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
 import { publishJsonExclusive } from '../../../engine/scripts/lib/pipeline-runtime/lock-protocol.mjs';
 import { syncDirectoryBestEffort } from '../../../engine/scripts/lib/pipeline-runtime/runtime-core.mjs';
 import { writeJsonFileAtomic } from '../storage/atomic-json-file.mjs';
 import { fail, screenplayPipelinePaths } from './contracts.mjs';
-import { jsonSha256 } from './episode-candidate-schema.mjs';
+import {
+  EPISODE_CANDIDATE_CATEGORIES,
+  jsonSha256
+} from './episode-candidate-schema.mjs';
 import { exactKeys, sameJson } from './first-merge-contracts.mjs';
 import { withIdentityReviewPublication } from './merge-lock-execution.mjs';
+import {
+  findOperationRevision,
+  readBoundedImmutableJson,
+  SHA256_PATTERN,
+  UUID_PATTERN,
+  UUID_REVISION_FILE_PATTERN
+} from './immutable-json-store-support.mjs';
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
-const SHA256 = /^[a-f0-9]{64}$/u;
-const REVISION_FILE = /^([0-9a-f-]{36})\.json$/u;
-const MAX_BYTES = 64 * 1024 * 1024;
 const REFERENCE_KEYS = ['draftHash', 'revisionId'];
 const SOURCE_KEYS = ['partitionHash', 'revisionId'];
 const ASSET_KEYS = ['assetName', 'candidateIds', 'category', 'draftAssetId'];
 const REVISION_KEYS = [
   'assets', 'deletedCandidateIds', 'draftHash', 'kind', 'operationHash', 'operationId',
-  'parentReference', 'resolvedCaseIds', 'revisionId', 'sourcePartition', 'version'
+  'parentReference', 'resolvedConflictIds', 'revisionId', 'sourcePartition', 'version'
 ];
 
 const revisionPayload = (value) => ({
@@ -32,12 +38,12 @@ const revisionPayload = (value) => ({
   operationHash: value.operationHash,
   assets: value.assets,
   deletedCandidateIds: value.deletedCandidateIds,
-  resolvedCaseIds: value.resolvedCaseIds
+  resolvedConflictIds: value.resolvedConflictIds
 });
 
 const validateReference = (value, code = 'IDENTITY_REVIEW_STATE_INVALID') => {
   if (!exactKeys(value, REFERENCE_KEYS)
-    || !UUID.test(value.revisionId ?? '') || !SHA256.test(value.draftHash ?? '')) {
+    || !UUID_PATTERN.test(value.revisionId ?? '') || !SHA256_PATTERN.test(value.draftHash ?? '')) {
     fail(code, '审核 draft revision 引用无效');
   }
   return structuredClone(value);
@@ -45,7 +51,7 @@ const validateReference = (value, code = 'IDENTITY_REVIEW_STATE_INVALID') => {
 
 const validateSourcePartition = (value) => {
   if (!exactKeys(value, SOURCE_KEYS)
-    || !UUID.test(value.revisionId ?? '') || !SHA256.test(value.partitionHash ?? '')) {
+    || !UUID_PATTERN.test(value.revisionId ?? '') || !SHA256_PATTERN.test(value.partitionHash ?? '')) {
     fail('IDENTITY_REVIEW_STATE_INVALID', '审核来源 partition 引用无效');
   }
   return structuredClone(value);
@@ -62,7 +68,7 @@ const validateAssets = (assets, deletedCandidateIds) => {
       || typeof asset.draftAssetId !== 'string' || !asset.draftAssetId
       || draftIds.has(asset.draftAssetId)
       || typeof asset.assetName !== 'string' || !asset.assetName.trim()
-      || !['characters', 'extras', 'scenes', 'props', 'creatures'].includes(asset.category)
+      || !EPISODE_CANDIDATE_CATEGORIES.includes(asset.category)
       || !Array.isArray(asset.candidateIds) || asset.candidateIds.length === 0) {
       fail('IDENTITY_REVIEW_STATE_INVALID', '审核 draft 视觉资产字段无效');
     }
@@ -82,28 +88,30 @@ const validateAssets = (assets, deletedCandidateIds) => {
   }
 };
 
-const validateResolvedCases = (resolvedCaseIds) => {
-  if (!Array.isArray(resolvedCaseIds)
-    || resolvedCaseIds.some((caseId) => typeof caseId !== 'string' || !caseId)
-    || new Set(resolvedCaseIds).size !== resolvedCaseIds.length
-    || resolvedCaseIds.some((caseId, offset) => offset > 0 && caseId <= resolvedCaseIds[offset - 1])) {
-    fail('IDENTITY_REVIEW_STATE_INVALID', '审核 draft 已解决案件集合无效');
+const validateResolvedConflicts = (resolvedConflictIds) => {
+  if (!Array.isArray(resolvedConflictIds)
+    || resolvedConflictIds.some((conflictId) => typeof conflictId !== 'string' || !conflictId)
+    || new Set(resolvedConflictIds).size !== resolvedConflictIds.length
+    || resolvedConflictIds.some((conflictId, offset) => (
+      offset > 0 && conflictId <= resolvedConflictIds[offset - 1]
+    ))) {
+    fail('IDENTITY_REVIEW_STATE_INVALID', '审核 draft 已解决冲突集合无效');
   }
 };
 
 const validateRevision = (value, expectedReference = null) => {
   if (!exactKeys(value, REVISION_KEYS)
     || value.version !== 1 || value.kind !== 'screenplay-identity-review-draft'
-    || !UUID.test(value.revisionId ?? '') || !SHA256.test(value.draftHash ?? '')
+    || !UUID_PATTERN.test(value.revisionId ?? '') || !SHA256_PATTERN.test(value.draftHash ?? '')
     || typeof value.operationId !== 'string' || !value.operationId
-    || !SHA256.test(value.operationHash ?? '')
+    || !SHA256_PATTERN.test(value.operationHash ?? '')
     || (value.parentReference !== null && !exactKeys(value.parentReference, REFERENCE_KEYS))) {
     fail('IDENTITY_REVIEW_STATE_INVALID', '审核 draft revision 信封无效');
   }
   validateSourcePartition(value.sourcePartition);
   if (value.parentReference !== null) validateReference(value.parentReference);
   validateAssets(value.assets, value.deletedCandidateIds);
-  validateResolvedCases(value.resolvedCaseIds);
+  validateResolvedConflicts(value.resolvedConflictIds);
   if (value.draftHash !== jsonSha256(revisionPayload(value))) {
     fail('IDENTITY_REVIEW_STATE_INVALID', '审核 draft revision 摘要无效');
   }
@@ -114,15 +122,10 @@ const validateRevision = (value, expectedReference = null) => {
   return structuredClone(value);
 };
 
-const readBoundedJson = async (target) => {
-  const info = await lstat(target);
-  if (!info.isFile() || info.isSymbolicLink() || info.size < 1 || info.size > MAX_BYTES) {
-    fail('IDENTITY_REVIEW_STATE_INVALID', '审核持久文件不是有界普通文件');
-  }
-  try { return JSON.parse(await readFile(target, 'utf8')); } catch (error) {
-    fail('IDENTITY_REVIEW_STATE_INVALID', '审核持久文件无法解析', error);
-  }
-};
+const readBoundedJson = (target) => readBoundedImmutableJson(target, {
+  errorCode: 'IDENTITY_REVIEW_STATE_INVALID',
+  label: '审核持久文件'
+});
 
 export class IdentityReviewDraftStore {
   constructor(projectRoot, { maybeFault = async () => {} } = {}) {
@@ -225,24 +228,21 @@ export class IdentityReviewDraftStore {
   }
 
   async #findOperation(operationId) {
-    const entries = await readdir(this.revisionsRoot, { withFileTypes: true });
-    let found = null;
-    for (const entry of entries) {
-      const match = entry.isFile() ? REVISION_FILE.exec(entry.name) : null;
-      if (!match) continue;
-      const revision = await this.#readRevision(match[1]);
-      if (revision.operationId !== operationId) continue;
-      if (found !== null && found.revisionId !== revision.revisionId) {
-        fail('IDENTITY_REVIEW_OPERATION_CONFLICT', '审核 operationId 对应多个 revision');
-      }
-      found = revision;
-    }
-    return found;
+    return findOperationRevision({
+      revisionsRoot: this.revisionsRoot,
+      operationId,
+      readRevision: (revisionId) => this.#readRevision(revisionId),
+      identityOf: ({ revisionId }) => revisionId,
+      conflictCode: 'IDENTITY_REVIEW_OPERATION_CONFLICT',
+      conflictMessage: '审核 operationId 对应多个 revision'
+    });
   }
 
   async #readStaged() {
     const entries = await readdir(this.stagingRoot, { withFileTypes: true });
-    const revisions = entries.filter((entry) => entry.isFile() && REVISION_FILE.test(entry.name));
+    const revisions = entries.filter((entry) => (
+      entry.isFile() && UUID_REVISION_FILE_PATTERN.test(entry.name)
+    ));
     if (revisions.length === 0) return null;
     if (revisions.length !== entries.length || revisions.length > 1) {
       fail('IDENTITY_REVIEW_RECOVERY_REQUIRED', '审核 staging 含冲突或未知文件');
@@ -302,7 +302,7 @@ export class IdentityReviewDraftStore {
         operationHash: request.operationHash,
         assets: structuredClone(request.assets),
         deletedCandidateIds: structuredClone(request.deletedCandidateIds),
-        resolvedCaseIds: structuredClone(request.resolvedCaseIds)
+        resolvedConflictIds: structuredClone(request.resolvedConflictIds)
       };
       const revision = { ...payload, draftHash: jsonSha256(payload) };
       validateRevision(revision);

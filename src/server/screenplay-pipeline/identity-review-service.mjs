@@ -2,6 +2,7 @@ import { FormalAssetCatalog } from '../formal-asset-catalog.mjs';
 import { fail, screenplayPipelinePaths } from './contracts.mjs';
 import { readEpisodeCandidateResults } from './episode-candidate-store.mjs';
 import {
+  EPISODE_CANDIDATE_CATEGORIES,
   EPISODE_CANDIDATE_CATEGORY_TOKENS,
   jsonSha256
 } from './episode-candidate-schema.mjs';
@@ -12,8 +13,11 @@ import { exactKeys, sameJson } from './first-merge-contracts.mjs';
 import { assertPartitionChainForPlan } from './merge-block-runner.mjs';
 import { IdentityReviewDraftStore } from './identity-review-store.mjs';
 import { IdentitySealStore } from './identity-seal-store.mjs';
+import { withIdentityReviewOwner } from './merge-lock-execution.mjs';
 
-const CATEGORIES = ['characters', 'extras', 'scenes', 'props', 'creatures'];
+const ALL_REVIEW_CONFLICT_TYPES = Object.freeze([
+  'identity', 'visual_form', 'name', 'category', 'production_qualification'
+]);
 
 const sourceReference = (partition) => ({
   revisionId: partition.revisionId,
@@ -25,6 +29,10 @@ const validatedPartitionInputs = (partition, candidateResults) => {
   const candidateById = new Map(candidates.map((candidate) => [candidate.candidateId, candidate]));
   const assigned = new Set();
   for (const group of partition.groups) {
+    if (!Array.isArray(group.candidateIds) || group.candidateIds.length === 0
+      || !group.candidateIds.includes(group.referenceCandidateId)) {
+      fail('IDENTITY_REVIEW_SOURCE_INVALID', '审核来源 partition group 或代表候选无效');
+    }
     for (const candidateId of group.candidateIds) {
       const candidate = candidateById.get(candidateId);
       if (!candidate || candidate.category !== group.category || assigned.has(candidateId)) {
@@ -32,6 +40,9 @@ const validatedPartitionInputs = (partition, candidateResults) => {
       }
       assigned.add(candidateId);
     }
+  }
+  if (assigned.size !== candidates.length) {
+    fail('IDENTITY_REVIEW_SOURCE_INVALID', '最终 partition 必须守恒归属全部已验证候选');
   }
   return { candidates, candidateById, candidateIds: assigned };
 };
@@ -43,20 +54,24 @@ const initialAssets = (partition, candidateById) => partition.groups.map((group)
   candidateIds: [...group.candidateIds]
 }));
 
-const unresolvedCases = (partition, candidateById) => partition.groups.flatMap((group) => {
-  const candidates = group.candidateIds.map((candidateId) => candidateById.get(candidateId));
-  const conflictTypes = group.candidateIds.length > 1 ? ['identity'] : [];
-  if (new Set(candidates.map(({ proposedName }) => proposedName)).size > 1) conflictTypes.push('name');
-  if (new Set(candidates.map(({ visualForm }) => visualForm)).size > 1) conflictTypes.push('visual_form');
-  conflictTypes.push('production_qualification');
-  return [{
-    caseId: `review-${group.groupId}`,
-    category: group.category,
-    candidateIds: [...group.candidateIds],
-    conflictTypes,
-    candidates: structuredClone(candidates)
-  }];
-});
+const unresolvedCases = (partition, candidateById) => {
+  return partition.groups.map((group) => {
+    const candidates = group.candidateIds.map((candidateId) => candidateById.get(candidateId));
+    const conflictTypes = group.candidateIds.length > 1 ? ['identity'] : [];
+    if (new Set(candidates.map(({ proposedName }) => proposedName)).size > 1) conflictTypes.push('name');
+    if (new Set(candidates.map(({ visualForm }) => visualForm)).size > 1) conflictTypes.push('visual_form');
+    conflictTypes.push('production_qualification');
+    return {
+      caseId: `review-${group.groupId}`,
+      category: group.category,
+      candidateIds: [...group.candidateIds],
+      conflictTypes,
+      candidates: structuredClone(candidates)
+    };
+  });
+};
+
+const conflictId = (caseId, conflictType) => `${caseId}::${conflictType}`;
 
 const publicReview = (revision, partition, candidateById) => Object.freeze({
   sourceRevision: Object.freeze(sourceReference(partition)),
@@ -65,11 +80,14 @@ const publicReview = (revision, partition, candidateById) => Object.freeze({
     parentReference: structuredClone(revision.parentReference),
     assets: structuredClone(revision.assets),
     deletedCandidateIds: [...revision.deletedCandidateIds],
-    resolvedCaseIds: [...revision.resolvedCaseIds]
+    resolvedConflictIds: [...revision.resolvedConflictIds]
   }),
-  unresolvedCases: Object.freeze(unresolvedCases(partition, candidateById).filter(({ caseId }) => (
-    !revision.resolvedCaseIds.includes(caseId)
-  )))
+  unresolvedCases: Object.freeze(unresolvedCases(partition, candidateById).flatMap((reviewCase) => {
+    const conflictTypes = reviewCase.conflictTypes.filter((conflictType) => (
+      !revision.resolvedConflictIds.includes(conflictId(reviewCase.caseId, conflictType))
+    ));
+    return conflictTypes.length === 0 ? [] : [{ ...reviewCase, conflictTypes }];
+  }))
 });
 
 const loadReviewAuthority = async ({ projectRoot, document, maybeFault }) => {
@@ -119,6 +137,7 @@ const applyCommand = (revision, command, operationId) => {
   const assets = structuredClone(revision.assets);
   const deletedCandidateIds = [...revision.deletedCandidateIds];
   let touchedCandidateIds;
+  let resolvedConflictTypes;
   if (exactKeys(command, ['assetName', 'draftAssetId', 'type']) && command.type === 'rename') {
     const asset = requireAsset(assets, command.draftAssetId);
     if (typeof command.assetName !== 'string' || !command.assetName.trim()) {
@@ -126,14 +145,16 @@ const applyCommand = (revision, command, operationId) => {
     }
     asset.assetName = command.assetName.trim();
     touchedCandidateIds = [...asset.candidateIds];
+    resolvedConflictTypes = ['name'];
   } else if (exactKeys(command, ['category', 'draftAssetId', 'type'])
     && command.type === 'change_category') {
     const asset = requireAsset(assets, command.draftAssetId);
-    if (!CATEGORIES.includes(command.category)) {
+    if (!EPISODE_CANDIDATE_CATEGORIES.includes(command.category)) {
       fail('IDENTITY_REVIEW_COMMAND_INVALID', '视觉资产类别无效');
     }
     asset.category = command.category;
     touchedCandidateIds = [...asset.candidateIds];
+    resolvedConflictTypes = ['category'];
   } else if (exactKeys(command, ['assetName', 'draftAssetIds', 'type'])
     && command.type === 'merge') {
     if (!Array.isArray(command.draftAssetIds) || command.draftAssetIds.length < 2
@@ -143,6 +164,7 @@ const applyCommand = (revision, command, operationId) => {
     }
     const selected = command.draftAssetIds.map((draftAssetId) => requireAsset(assets, draftAssetId));
     touchedCandidateIds = selected.flatMap(({ candidateIds }) => candidateIds);
+    resolvedConflictTypes = ALL_REVIEW_CONFLICT_TYPES;
     if (new Set(selected.map(({ category }) => category)).size !== 1) {
       fail('IDENTITY_REVIEW_CATEGORY_CROSSOVER', '不同类别的视觉资产不能直接合并');
     }
@@ -158,6 +180,7 @@ const applyCommand = (revision, command, operationId) => {
   } else if (exactKeys(command, ['assets', 'draftAssetId', 'type']) && command.type === 'split') {
     const source = requireAsset(assets, command.draftAssetId);
     touchedCandidateIds = [...source.candidateIds];
+    resolvedConflictTypes = ALL_REVIEW_CONFLICT_TYPES;
     if (!Array.isArray(command.assets) || command.assets.length < 2) {
       fail('IDENTITY_REVIEW_COMMAND_INVALID', '拆分/新建命令至少需要两个有来源结果');
     }
@@ -165,7 +188,7 @@ const applyCommand = (revision, command, operationId) => {
     const replacements = command.assets.map((asset, offset) => {
       if (!exactKeys(asset, ['assetName', 'candidateIds', 'category'])
         || typeof asset.assetName !== 'string' || !asset.assetName.trim()
-        || !CATEGORIES.includes(asset.category)
+        || !EPISODE_CANDIDATE_CATEGORIES.includes(asset.category)
         || !Array.isArray(asset.candidateIds) || asset.candidateIds.length === 0) {
         fail('IDENTITY_REVIEW_COMMAND_INVALID', '拆分/新建结果字段无效或没有来源候选');
       }
@@ -187,13 +210,18 @@ const applyCommand = (revision, command, operationId) => {
   } else if (exactKeys(command, ['draftAssetId', 'type']) && command.type === 'delete') {
     const asset = requireAsset(assets, command.draftAssetId);
     touchedCandidateIds = [...asset.candidateIds];
+    resolvedConflictTypes = ALL_REVIEW_CONFLICT_TYPES;
     assets.splice(assets.indexOf(asset), 1);
     deletedCandidateIds.push(...asset.candidateIds);
     deletedCandidateIds.sort();
+  } else if (exactKeys(command, ['draftAssetId', 'type']) && command.type === 'confirm') {
+    const asset = requireAsset(assets, command.draftAssetId);
+    touchedCandidateIds = [...asset.candidateIds];
+    resolvedConflictTypes = ALL_REVIEW_CONFLICT_TYPES;
   } else {
     fail('IDENTITY_REVIEW_COMMAND_INVALID', '审核公共命令结构或类型无效');
   }
-  return { assets, deletedCandidateIds, touchedCandidateIds };
+  return { assets, deletedCandidateIds, touchedCandidateIds, resolvedConflictTypes };
 };
 
 const assertReviewIsMutable = async (projectRoot) => {
@@ -203,29 +231,31 @@ const assertReviewIsMutable = async (projectRoot) => {
 };
 
 export const startIdentityReview = async ({ projectRoot, document, maybeFault }) => {
-  const { partition, candidateById, store } = await loadReviewAuthority({
-    projectRoot, document, maybeFault
-  });
-  const current = await store.readCurrent();
-  if (current !== null) {
-    if (!sameJson(current.sourcePartition, sourceReference(partition))) {
-      fail('IDENTITY_REVIEW_SOURCE_INVALID', '审核 draft 不属于当前最终 partition');
+  return withIdentityReviewOwner(projectRoot, 'start-review', async () => {
+    const { partition, candidateById, store } = await loadReviewAuthority({
+      projectRoot, document, maybeFault
+    });
+    const current = await store.readCurrent();
+    if (current !== null) {
+      if (!sameJson(current.sourcePartition, sourceReference(partition))) {
+        fail('IDENTITY_REVIEW_SOURCE_INVALID', '审核 draft 不属于当前最终 partition');
+      }
+      return publicReview(current, partition, candidateById);
     }
-    return publicReview(current, partition, candidateById);
-  }
-  const assets = initialAssets(partition, candidateById);
-  const operationId = `initialize-review-${partition.revisionId}`;
-  const operationHash = jsonSha256({ type: 'initialize', sourcePartition: sourceReference(partition), assets });
-  const revision = await store.publish({
-    sourcePartition: sourceReference(partition),
-    expectedCurrentRef: null,
-    operationId,
-    operationHash,
-    assets,
-    deletedCandidateIds: [],
-    resolvedCaseIds: []
+    const assets = initialAssets(partition, candidateById);
+    const operationId = `initialize-review-${partition.revisionId}`;
+    const operationHash = jsonSha256({ type: 'initialize', sourcePartition: sourceReference(partition), assets });
+    const revision = await store.publish({
+      sourcePartition: sourceReference(partition),
+      expectedCurrentRef: null,
+      operationId,
+      operationHash,
+      assets,
+      deletedCandidateIds: [],
+      resolvedConflictIds: []
+    });
+    return publicReview(revision, partition, candidateById);
   });
-  return publicReview(revision, partition, candidateById);
 };
 
 export const applyIdentityReviewCommand = async ({
@@ -234,32 +264,39 @@ export const applyIdentityReviewCommand = async ({
   if (typeof operationId !== 'string' || !operationId.trim()) {
     fail('INVALID_OPERATION_ID', '审核 operationId 格式无效');
   }
-  await assertReviewIsMutable(projectRoot);
-  const authority = await loadReviewAuthority({ projectRoot, document, maybeFault });
-  const source = await authority.store.readRevision(sourceRevision);
-  if (!sameJson(source.sourcePartition, sourceReference(authority.partition))) {
-    fail('IDENTITY_REVIEW_SOURCE_INVALID', '审核命令来源 draft 不属于当前最终 partition');
-  }
-  assertCompleteOwnership(source, authority.candidateIds);
-  const changed = applyCommand(source, command, operationId);
-  assertCompleteOwnership(changed, authority.candidateIds);
-  const resolvedCaseIds = new Set(source.resolvedCaseIds);
-  for (const reviewCase of unresolvedCases(authority.partition, authority.candidateById)) {
-    if (reviewCase.candidateIds.some((candidateId) => changed.touchedCandidateIds.includes(candidateId))) {
-      resolvedCaseIds.add(reviewCase.caseId);
+  return withIdentityReviewOwner(projectRoot, operationId, async () => {
+    await assertReviewIsMutable(projectRoot);
+    const authority = await loadReviewAuthority({ projectRoot, document, maybeFault });
+    const source = await authority.store.readRevision(sourceRevision);
+    if (!sameJson(source.sourcePartition, sourceReference(authority.partition))) {
+      fail('IDENTITY_REVIEW_SOURCE_INVALID', '审核命令来源 draft 不属于当前最终 partition');
     }
-  }
-  const operationHash = jsonSha256({ type: 'command', sourceRevision, command });
-  const revision = await authority.store.publish({
-    sourcePartition: sourceReference(authority.partition),
-    expectedCurrentRef: sourceRevision,
-    operationId,
-    operationHash,
-    assets: changed.assets,
-    deletedCandidateIds: changed.deletedCandidateIds,
-    resolvedCaseIds: [...resolvedCaseIds].sort()
+    assertCompleteOwnership(source, authority.candidateIds);
+    const changed = applyCommand(source, command, operationId);
+    assertCompleteOwnership(changed, authority.candidateIds);
+    const resolvedConflictIds = new Set(source.resolvedConflictIds);
+    for (const reviewCase of unresolvedCases(authority.partition, authority.candidateById)) {
+      if (!reviewCase.candidateIds.some((candidateId) => changed.touchedCandidateIds.includes(candidateId))) {
+        continue;
+      }
+      for (const conflictType of reviewCase.conflictTypes) {
+        if (changed.resolvedConflictTypes.includes(conflictType)) {
+          resolvedConflictIds.add(conflictId(reviewCase.caseId, conflictType));
+        }
+      }
+    }
+    const operationHash = jsonSha256({ type: 'command', sourceRevision, command });
+    const revision = await authority.store.publish({
+      sourcePartition: sourceReference(authority.partition),
+      expectedCurrentRef: sourceRevision,
+      operationId,
+      operationHash,
+      assets: changed.assets,
+      deletedCandidateIds: changed.deletedCandidateIds,
+      resolvedConflictIds: [...resolvedConflictIds].sort()
+    });
+    return publicReview(revision, authority.partition, authority.candidateById);
   });
-  return publicReview(revision, authority.partition, authority.candidateById);
 };
 
 export const undoIdentityReview = async ({
@@ -268,31 +305,33 @@ export const undoIdentityReview = async ({
   if (typeof operationId !== 'string' || !operationId.trim()) {
     fail('INVALID_OPERATION_ID', '审核 operationId 格式无效');
   }
-  await assertReviewIsMutable(projectRoot);
-  const authority = await loadReviewAuthority({ projectRoot, document, maybeFault });
-  const source = await authority.store.readRevision(sourceRevision);
-  if (source.parentReference === null) {
-    fail('IDENTITY_REVIEW_UNDO_UNAVAILABLE', '首个审核 draft revision 不能撤销');
-  }
-  const parent = await authority.store.readRevision(source.parentReference);
-  assertCompleteOwnership(parent, authority.candidateIds);
-  const operationHash = jsonSha256({ type: 'undo', sourceRevision });
-  const revision = await authority.store.publish({
-    sourcePartition: sourceReference(authority.partition),
-    expectedCurrentRef: sourceRevision,
-    operationId,
-    operationHash,
-    assets: parent.assets,
-    deletedCandidateIds: parent.deletedCandidateIds,
-    resolvedCaseIds: parent.resolvedCaseIds
+  return withIdentityReviewOwner(projectRoot, operationId, async () => {
+    await assertReviewIsMutable(projectRoot);
+    const authority = await loadReviewAuthority({ projectRoot, document, maybeFault });
+    const source = await authority.store.readRevision(sourceRevision);
+    if (source.parentReference === null) {
+      fail('IDENTITY_REVIEW_UNDO_UNAVAILABLE', '首个审核 draft revision 不能撤销');
+    }
+    const parent = await authority.store.readRevision(source.parentReference);
+    assertCompleteOwnership(parent, authority.candidateIds);
+    const operationHash = jsonSha256({ type: 'undo', sourceRevision });
+    const revision = await authority.store.publish({
+      sourcePartition: sourceReference(authority.partition),
+      expectedCurrentRef: sourceRevision,
+      operationId,
+      operationHash,
+      assets: parent.assets,
+      deletedCandidateIds: parent.deletedCandidateIds,
+      resolvedConflictIds: parent.resolvedConflictIds
+    });
+    return publicReview(revision, authority.partition, authority.candidateById);
   });
-  return publicReview(revision, authority.partition, authority.candidateById);
 };
 
 const allocateFormalAssetIds = (plan, reservedAssetIds) => {
-  const nextByCategory = new Map(CATEGORIES.map((category) => [category, 1]));
+  const nextByCategory = new Map(EPISODE_CANDIDATE_CATEGORIES.map((category) => [category, 1]));
   for (const assetId of reservedAssetIds) {
-    for (const category of CATEGORIES) {
+    for (const category of EPISODE_CANDIDATE_CATEGORIES) {
       const token = EPISODE_CANDIDATE_CATEGORY_TOKENS[category];
       const match = new RegExp(`^${token}-([0-9]+)(?:-|$)`, 'u').exec(assetId);
       if (match) nextByCategory.set(category, Math.max(nextByCategory.get(category), Number(match[1]) + 1));
@@ -308,12 +347,9 @@ const allocateFormalAssetIds = (plan, reservedAssetIds) => {
   });
 };
 
-export const sealIdentityReview = async ({
+const sealIdentityReviewUnderOwner = async ({
   projectRoot, document, sourceRevision, operationId, reviewMaybeFault, sealMaybeFault
 }) => {
-  if (typeof operationId !== 'string' || !operationId.trim()) {
-    fail('INVALID_OPERATION_ID', 'seal operationId 格式无效');
-  }
   const authority = await loadReviewAuthority({
     projectRoot, document, maybeFault: reviewMaybeFault
   });
@@ -329,6 +365,15 @@ export const sealIdentityReview = async ({
     fail('IDENTITY_REVIEW_SOURCE_INVALID', 'seal 来源 draft 不属于当前最终 partition');
   }
   assertCompleteOwnership(source, authority.candidateIds);
+  await reviewMaybeFault?.('after_seal_source_validated');
+  const remainingCases = unresolvedCases(authority.partition, authority.candidateById).flatMap((reviewCase) => (
+    reviewCase.conflictTypes.filter((conflictType) => (
+      !source.resolvedConflictIds.includes(conflictId(reviewCase.caseId, conflictType))
+    )).map((conflictType) => ({ caseId: reviewCase.caseId, conflictType }))
+  ));
+  if (remainingCases.length > 0) {
+    fail('IDENTITY_REVIEW_UNRESOLVED', '仍有未解决的身份、视觉形态、制作资格、类别或名称冲突');
+  }
   const plan = source.assets.map((asset, offset) => ({
     draftAssetId: asset.draftAssetId,
     category: asset.category,
@@ -344,24 +389,41 @@ export const sealIdentityReview = async ({
   }
   const catalog = new FormalAssetCatalog(screenplayPipelinePaths(projectRoot).formalAssetCatalog);
   const catalogCurrent = await catalog.readCurrent();
-  const reservedAssetIds = catalogCurrent?.assets.map(({ assetId }) => assetId) ?? [];
   const planHash = jsonSha256({
     sourceRevision,
     sourcePartition: sourceReference(authority.partition),
     plan
   });
-  const revision = await new IdentitySealStore(projectRoot, {
-    maybeFault: sealMaybeFault
-  }).seal({
-    sourceDraft: sourceRevision,
-    sourcePartition: sourceReference(authority.partition),
-    operationId,
-    planHash,
-    allocateAssets: () => allocateFormalAssetIds(plan, reservedAssetIds)
-  });
+  const revision = await catalog.withStableCurrent(
+    catalogCurrent?.reference ?? null,
+    (stableCurrent) => new IdentitySealStore(projectRoot, {
+      maybeFault: sealMaybeFault
+    }).seal({
+      sourceDraft: sourceRevision,
+      sourcePartition: sourceReference(authority.partition),
+      catalogReference: stableCurrent?.reference ?? null,
+      operationId,
+      planHash,
+      allocateAssets: () => allocateFormalAssetIds(
+        plan,
+        stableCurrent?.assets.map(({ assetId }) => assetId) ?? []
+      )
+    })
+  );
   return Object.freeze({
     reference: Object.freeze({ sealId: revision.sealId, sealHash: revision.sealHash }),
     sourceRevision: structuredClone(revision.sourceDraft),
     assets: structuredClone(revision.assets)
   });
+};
+
+export const sealIdentityReview = async (request) => {
+  if (typeof request.operationId !== 'string' || !request.operationId.trim()) {
+    fail('INVALID_OPERATION_ID', 'seal operationId 格式无效');
+  }
+  return withIdentityReviewOwner(
+    request.projectRoot,
+    request.operationId,
+    () => sealIdentityReviewUnderOwner(request)
+  );
 };

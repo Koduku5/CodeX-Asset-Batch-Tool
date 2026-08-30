@@ -298,6 +298,30 @@ export class FormalAssetCatalog {
     return this.#readRevisionPath(this.#revisionPath(reference), reference);
   }
 
+  async withStableCurrent(expectedCurrentRefInput, operation) {
+    if (typeof operation !== 'function') {
+      throw new TypeError('FormalAssetCatalog stable-current operation must be a function');
+    }
+    const expectedCurrentRef = expectedCurrentRefInput === null
+      ? null
+      : validatePublicationReference(expectedCurrentRefInput);
+    await this.#ensureStorage();
+    return this.#withPublicationLock(async () => {
+      await this.#recoverPendingPublication();
+      const currentReference = await this.#readCurrentReference();
+      if (!referencesMatch(expectedCurrentRef, currentReference)) {
+        failFormalAssetCatalog(
+          'FORMAL_ASSET_CURRENT_MISMATCH',
+          '正式视觉资产目录在身份分配提交前已变化'
+        );
+      }
+      const current = currentReference === null
+        ? null
+        : await this.#readRevisionPath(this.#revisionPath(currentReference), currentReference);
+      return operation(current);
+    });
+  }
+
   async #publish(candidateInput, expectedCurrentRefInput, operationIdInput) {
     const candidate = normalizePublicationCandidate(candidateInput);
     const expectedCurrentRef = expectedCurrentRefInput === null

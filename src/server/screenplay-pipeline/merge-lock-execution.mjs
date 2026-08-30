@@ -73,6 +73,18 @@ export const withIdentityReviewPublication = (lockPath, operation) => withTransi
   busyMessage: '审核 draft publication lock 获取超时'
 }, operation);
 
+export const withIdentityReviewOwner = (projectRoot, operationId, operation) => withTransientLock({
+  lockPath: screenplayPipelinePaths(projectRoot).identityReviewOwnerLock,
+  identity: {
+    kind: 'screenplay_identity_review_owner',
+    key: 'identity-review',
+    operationId,
+    leaseMode: 'transient'
+  },
+  busyCode: 'IDENTITY_REVIEW_BUSY',
+  busyMessage: '项目已有活动审核 revision owner'
+}, operation);
+
 export const withIdentitySealPublication = (lockPath, operation) => withTransientLock({
   lockPath,
   identity: {

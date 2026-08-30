@@ -1,31 +1,34 @@
 import { randomUUID } from 'node:crypto';
-import { lstat, mkdir, readFile, readdir, rm } from 'node:fs/promises';
+import { mkdir, rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
 import { publishJsonExclusive } from '../../../engine/scripts/lib/pipeline-runtime/lock-protocol.mjs';
 import { syncDirectoryBestEffort } from '../../../engine/scripts/lib/pipeline-runtime/runtime-core.mjs';
 import { writeJsonFileAtomic } from '../storage/atomic-json-file.mjs';
 import { fail, screenplayPipelinePaths } from './contracts.mjs';
-import { jsonSha256 } from './episode-candidate-schema.mjs';
+import {
+  EPISODE_CANDIDATE_CATEGORY_TOKENS,
+  jsonSha256
+} from './episode-candidate-schema.mjs';
 import { exactKeys, sameJson } from './first-merge-contracts.mjs';
 import { withIdentitySealPublication } from './merge-lock-execution.mjs';
+import {
+  findOperationRevision,
+  readBoundedImmutableJson,
+  SHA256_PATTERN,
+  UUID_PATTERN
+} from './immutable-json-store-support.mjs';
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
-const SHA256 = /^[a-f0-9]{64}$/u;
-const REVISION_FILE = /^([0-9a-f-]{36})\.json$/u;
-const MAX_BYTES = 64 * 1024 * 1024;
-const CATEGORY_TOKEN = Object.freeze({
-  characters: 'CHAR', extras: 'CROWD', scenes: 'SCENE', props: 'PROP', creatures: 'CREATURE'
-});
 const REFERENCE_KEYS = ['sealHash', 'sealId'];
 const DRAFT_REFERENCE_KEYS = ['draftHash', 'revisionId'];
 const PARTITION_REFERENCE_KEYS = ['partitionHash', 'revisionId'];
+const CATALOG_REFERENCE_KEYS = ['assetsSha256', 'publicationId'];
 const ASSET_KEYS = [
   'appearanceCount', 'assetId', 'assetName', 'candidateIds', 'category', 'draftAssetId',
   'sourceOrder'
 ];
 const REVISION_KEYS = [
-  'assets', 'kind', 'operationId', 'planHash', 'sealHash', 'sealId', 'sourceDraft',
+  'assets', 'catalogReference', 'kind', 'operationId', 'planHash', 'sealHash', 'sealId', 'sourceDraft',
   'sourcePartition', 'version'
 ];
 
@@ -35,6 +38,7 @@ const revisionPayload = (value) => ({
   sealId: value.sealId,
   operationId: value.operationId,
   planHash: value.planHash,
+  catalogReference: value.catalogReference,
   sourceDraft: value.sourceDraft,
   sourcePartition: value.sourcePartition,
   assets: value.assets
@@ -42,27 +46,36 @@ const revisionPayload = (value) => ({
 
 const validateReference = (value) => {
   if (!exactKeys(value, REFERENCE_KEYS)
-    || !UUID.test(value.sealId ?? '') || !SHA256.test(value.sealHash ?? '')) {
+    || !UUID_PATTERN.test(value.sealId ?? '') || !SHA256_PATTERN.test(value.sealHash ?? '')) {
     fail('IDENTITY_SEAL_STATE_INVALID', '正式身份 seal 引用无效');
   }
   return structuredClone(value);
 };
 
+const validateCatalogReference = (value, errorCode) => {
+  if (value !== null && (!exactKeys(value, CATALOG_REFERENCE_KEYS)
+    || !UUID_PATTERN.test(value.publicationId ?? '')
+    || !SHA256_PATTERN.test(value.assetsSha256 ?? ''))) {
+    fail(errorCode, '正式身份 seal 的正式资产目录引用无效');
+  }
+};
+
 const validateRevision = (value, expectedReference = null) => {
   if (!exactKeys(value, REVISION_KEYS)
     || value.version !== 1 || value.kind !== 'screenplay-formal-identity-seal'
-    || !UUID.test(value.sealId ?? '') || !SHA256.test(value.sealHash ?? '')
+    || !UUID_PATTERN.test(value.sealId ?? '') || !SHA256_PATTERN.test(value.sealHash ?? '')
     || typeof value.operationId !== 'string' || !value.operationId
-    || !SHA256.test(value.planHash ?? '')
+    || !SHA256_PATTERN.test(value.planHash ?? '')
     || !exactKeys(value.sourceDraft, DRAFT_REFERENCE_KEYS)
     || !exactKeys(value.sourcePartition, PARTITION_REFERENCE_KEYS)
     || !Array.isArray(value.assets)) {
     fail('IDENTITY_SEAL_STATE_INVALID', '正式身份 seal revision 信封无效');
   }
+  validateCatalogReference(value.catalogReference, 'IDENTITY_SEAL_STATE_INVALID');
   const seenIds = new Set();
   const seenCandidates = new Set();
   for (const [offset, asset] of value.assets.entries()) {
-    const token = CATEGORY_TOKEN[asset?.category];
+    const token = EPISODE_CANDIDATE_CATEGORY_TOKENS[asset?.category];
     if (!exactKeys(asset, ASSET_KEYS)
       || typeof asset.draftAssetId !== 'string' || !asset.draftAssetId
       || typeof asset.assetName !== 'string' || !asset.assetName.trim()
@@ -91,15 +104,10 @@ const validateRevision = (value, expectedReference = null) => {
   return structuredClone(value);
 };
 
-const readBoundedJson = async (target) => {
-  const info = await lstat(target);
-  if (!info.isFile() || info.isSymbolicLink() || info.size < 1 || info.size > MAX_BYTES) {
-    fail('IDENTITY_SEAL_STATE_INVALID', '正式身份 seal 持久文件不是有界普通文件');
-  }
-  try { return JSON.parse(await readFile(target, 'utf8')); } catch (error) {
-    fail('IDENTITY_SEAL_STATE_INVALID', '正式身份 seal 持久文件无法解析', error);
-  }
-};
+const readBoundedJson = (target) => readBoundedImmutableJson(target, {
+  errorCode: 'IDENTITY_SEAL_STATE_INVALID',
+  label: '正式身份 seal 持久文件'
+});
 
 export class IdentitySealStore {
   constructor(projectRoot, { maybeFault = async () => {} } = {}) {
@@ -130,32 +138,29 @@ export class IdentitySealStore {
   }
 
   async #findOperation(operationId) {
-    const entries = await readdir(this.revisionsRoot, { withFileTypes: true });
-    let found = null;
-    for (const entry of entries) {
-      const match = entry.isFile() ? REVISION_FILE.exec(entry.name) : null;
-      if (!match) continue;
-      const revision = await this.#readRevision(match[1]);
-      if (revision.operationId !== operationId) continue;
-      if (found !== null && found.sealId !== revision.sealId) {
-        fail('IDENTITY_SEAL_OPERATION_CONFLICT', 'seal operationId 对应多个正式 revision');
-      }
-      found = revision;
-    }
-    return found;
+    return findOperationRevision({
+      revisionsRoot: this.revisionsRoot,
+      operationId,
+      readRevision: (sealId) => this.#readRevision(sealId),
+      identityOf: ({ sealId }) => sealId,
+      conflictCode: 'IDENTITY_SEAL_OPERATION_CONFLICT',
+      conflictMessage: 'seal operationId 对应多个正式 revision'
+    });
   }
 
   async #readPrecommit() {
     try {
       const value = await readBoundedJson(this.precommitPath);
       if (!exactKeys(value, [
-        'kind', 'operationId', 'phase', 'planHash', 'sourceDraft', 'sourcePartition', 'version'
+        'catalogReference', 'kind', 'operationId', 'phase', 'planHash', 'sourceDraft',
+        'sourcePartition', 'version'
       ]) || value.version !== 1 || value.kind !== 'screenplay-formal-identity-seal'
-        || value.phase !== 'precommitted' || !SHA256.test(value.planHash ?? '')
+        || value.phase !== 'precommitted' || !SHA256_PATTERN.test(value.planHash ?? '')
         || !exactKeys(value.sourceDraft, DRAFT_REFERENCE_KEYS)
         || !exactKeys(value.sourcePartition, PARTITION_REFERENCE_KEYS)) {
         fail('IDENTITY_SEAL_RECOVERY_REQUIRED', '正式身份 seal precommit 无效');
       }
+      validateCatalogReference(value.catalogReference, 'IDENTITY_SEAL_RECOVERY_REQUIRED');
       return value;
     } catch (error) {
       if (error?.code === 'ENOENT') return null;
@@ -163,10 +168,11 @@ export class IdentitySealStore {
     }
   }
 
-  #assertRequestMatches(value, request) {
+  #assertRequestMatches(value, request, { requireCatalogReference = true } = {}) {
     if (value.operationId !== request.operationId || value.planHash !== request.planHash
       || !sameJson(value.sourceDraft, request.sourceDraft)
-      || !sameJson(value.sourcePartition, request.sourcePartition)) {
+      || !sameJson(value.sourcePartition, request.sourcePartition)
+      || (requireCatalogReference && !sameJson(value.catalogReference, request.catalogReference))) {
       fail('IDENTITY_SEAL_OPERATION_CONFLICT', 'seal operationId 或 precommit 已绑定其他审核 revision');
     }
   }
@@ -189,18 +195,25 @@ export class IdentitySealStore {
     return withIdentitySealPublication(this.lockPath, async () => {
       const precommit = await this.#readPrecommit();
       if (precommit !== null) {
-        this.#assertRequestMatches(precommit, request);
         const committed = await this.#findOperation(request.operationId);
         if (committed !== null) {
-          this.#assertRequestMatches(committed, request);
+          const committedReference = { sealId: committed.sealId, sealHash: committed.sealHash };
+          const alreadyCommitted = sameJson(await this.#readReference(), committedReference);
+          this.#assertRequestMatches(precommit, request, {
+            requireCatalogReference: !alreadyCommitted
+          });
+          this.#assertRequestMatches(committed, request, {
+            requireCatalogReference: !alreadyCommitted
+          });
           await this.#commitReference(committed);
           await rm(this.precommitPath, { force: true });
           return committed;
         }
+        this.#assertRequestMatches(precommit, request);
       } else {
         const replayed = await this.#findOperation(request.operationId);
         if (replayed !== null) {
-          this.#assertRequestMatches(replayed, request);
+          this.#assertRequestMatches(replayed, request, { requireCatalogReference: false });
           await this.#commitReference(replayed);
           return replayed;
         }
@@ -213,6 +226,7 @@ export class IdentitySealStore {
           phase: 'precommitted',
           operationId: request.operationId,
           planHash: request.planHash,
+          catalogReference: request.catalogReference,
           sourceDraft: request.sourceDraft,
           sourcePartition: request.sourcePartition
         });
@@ -226,6 +240,7 @@ export class IdentitySealStore {
         sealId: randomUUID(),
         operationId: request.operationId,
         planHash: request.planHash,
+        catalogReference: request.catalogReference,
         sourceDraft: request.sourceDraft,
         sourcePartition: request.sourcePartition,
         assets
@@ -234,6 +249,7 @@ export class IdentitySealStore {
       validateRevision(revision);
       await publishJsonExclusive(this.#revisionPath(revision.sealId), revision);
       await syncDirectoryBestEffort(this.revisionsRoot);
+      await this.maybeFault('after_seal_revision_installed');
       await this.#commitReference(revision);
       await this.maybeFault('after_seal_commit');
       await rm(this.precommitPath, { force: true });

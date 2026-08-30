@@ -12,22 +12,29 @@ import { FormalAssetCatalog } from '../src/server/formal-asset-catalog.mjs';
 import { createScreenplayPipelineSupervisor } from '../src/server/screenplay-pipeline-supervisor.mjs';
 import { createSoftwareWorkspace } from '../src/server/software-workspace.mjs';
 
-const createFixture = async (context, { runCategoryTurn, runMergeTurn } = {}) => {
+const createFixture = async (context, {
+  runCategoryTurn, runMergeTurn, reviewMaybeFault, sealMaybeFault
+} = {}) => {
   const root = await mkdtemp(join(tmpdir(), 'ka-screenplay-review-'));
   context.after(() => rm(root, { recursive: true, force: true }));
   const engineRoot = join(root, 'engine');
+  const softwareRoot = join(root, 'software');
   await mkdir(join(engineRoot, 'assets'), { recursive: true });
   await writeFile(join(engineRoot, 'assets', 'catalog.json'), '{}\n', 'utf8');
   const workspace = createSoftwareWorkspace({
-    softwareRoot: join(root, 'software'),
+    softwareRoot,
     engineRoot
   });
   return {
+    engineRoot,
+    softwareRoot,
     workspace,
     supervisor: createScreenplayPipelineSupervisor({
       workspace,
       ...(runCategoryTurn ? { runCategoryTurn } : {}),
-      ...(runMergeTurn ? { runMergeTurn } : {})
+      ...(runMergeTurn ? { runMergeTurn } : {}),
+      ...(reviewMaybeFault ? { reviewMaybeFault } : {}),
+      ...(sealMaybeFault ? { sealMaybeFault } : {})
     })
   };
 };
@@ -49,7 +56,22 @@ const emptyCategoryTurn = async (invocation) => {
   };
 };
 
-const createCommittedReviewFixture = async (context, { reviewMaybeFault, sealMaybeFault } = {}) => {
+const groupMergeCandidatesByCategory = async (invocation) => ({
+  operations: [...new Set(invocation.candidates.map(({ category }) => category))].map((category) => {
+    const candidateIds = invocation.candidates
+      .filter((candidate) => candidate.category === category)
+      .map(({ candidateId }) => candidateId);
+    return {
+      type: 'group', category, candidateIds, referenceCandidateId: candidateIds[0],
+      inputFingerprint: invocation.inputFingerprint,
+      rulesFingerprint: invocation.rules.fingerprint
+    };
+  })
+});
+
+const createCommittedReviewFixture = async (context, {
+  reviewMaybeFault, sealMaybeFault, propName = '铜钥匙'
+} = {}) => {
   const screenplay = [
     '第一集 审核案件',
     '第1场 工作间',
@@ -69,7 +91,7 @@ const createCommittedReviewFixture = async (context, { reviewMaybeFault, sealMay
           { proposedName: '林川', visualForm: '灰色工作服', evidence: [evidenceFor('林川')] }
         ]
       : invocation.category === 'props'
-        ? [{ proposedName: '铜钥匙', visualForm: '旧铜钥匙', evidence: [evidenceFor('铜钥匙')] }]
+        ? [{ proposedName: propName, visualForm: '旧铜钥匙', evidence: [evidenceFor('铜钥匙')] }]
         : [];
     return {
       threadId,
@@ -85,39 +107,9 @@ const createCommittedReviewFixture = async (context, { reviewMaybeFault, sealMay
   };
   const fixture = await createFixture(context, {
     runCategoryTurn: categoryTurn,
-    runMergeTurn: async (invocation) => ({
-      operations: [...new Set(invocation.candidates.map(({ category }) => category))].map((category) => {
-        const candidateIds = invocation.candidates
-          .filter((candidate) => candidate.category === category)
-          .map(({ candidateId }) => candidateId);
-        return {
-          type: 'group',
-          category,
-          candidateIds,
-          referenceCandidateId: candidateIds[0],
-          inputFingerprint: invocation.inputFingerprint,
-          rulesFingerprint: invocation.rules.fingerprint
-        };
-      })
-    })
-  });
-  fixture.supervisor = createScreenplayPipelineSupervisor({
-    workspace: fixture.workspace,
-    runCategoryTurn: categoryTurn,
-    runMergeTurn: async (invocation) => ({
-      operations: [...new Set(invocation.candidates.map(({ category }) => category))].map((category) => {
-        const candidateIds = invocation.candidates
-          .filter((candidate) => candidate.category === category)
-          .map(({ candidateId }) => candidateId);
-        return {
-          type: 'group', category, candidateIds, referenceCandidateId: candidateIds[0],
-          inputFingerprint: invocation.inputFingerprint,
-          rulesFingerprint: invocation.rules.fingerprint
-        };
-      })
-    }),
-    ...(reviewMaybeFault ? { reviewMaybeFault } : {}),
-    ...(sealMaybeFault ? { sealMaybeFault } : {})
+    runMergeTurn: groupMergeCandidatesByCategory,
+    reviewMaybeFault,
+    sealMaybeFault
   });
   const created = await fixture.supervisor.createProject({
     displayName: `正式身份审核-${Math.random()}`,
@@ -139,7 +131,9 @@ const createCommittedReviewFixture = async (context, { reviewMaybeFault, sealMay
   return { ...fixture, projectId: created.projectId };
 };
 
-const createAppearanceReviewFixture = async (context, { sealMaybeFault } = {}) => {
+const createAppearanceReviewFixture = async (context, {
+  reviewMaybeFault, sealMaybeFault
+} = {}) => {
   const screenplay = [
     '第一集 多次出现',
     '第1场 工作间',
@@ -188,24 +182,11 @@ const createAppearanceReviewFixture = async (context, { sealMaybeFault } = {}) =
       toolCalls: []
     };
   };
-  const runMergeTurn = async (invocation) => ({
-    operations: [...new Set(invocation.candidates.map(({ category }) => category))].map((category) => {
-      const candidateIds = invocation.candidates
-        .filter((candidate) => candidate.category === category)
-        .map(({ candidateId }) => candidateId);
-      return {
-        type: 'group', category, candidateIds, referenceCandidateId: candidateIds[0],
-        inputFingerprint: invocation.inputFingerprint,
-        rulesFingerprint: invocation.rules.fingerprint
-      };
-    })
-  });
-  const fixture = await createFixture(context, { runCategoryTurn: categoryTurn, runMergeTurn });
-  fixture.supervisor = createScreenplayPipelineSupervisor({
-    workspace: fixture.workspace,
+  const fixture = await createFixture(context, {
     runCategoryTurn: categoryTurn,
-    runMergeTurn,
-    ...(sealMaybeFault ? { sealMaybeFault } : {})
+    runMergeTurn: groupMergeCandidatesByCategory,
+    reviewMaybeFault,
+    sealMaybeFault
   });
   const created = await fixture.supervisor.createProject({
     displayName: '出场次数封存',
@@ -227,6 +208,19 @@ const createAppearanceReviewFixture = async (context, { sealMaybeFault } = {}) =
     expectedRunFence: frozen.mergeBlocks[0].runFence
   });
   return { ...fixture, projectId: created.projectId };
+};
+
+const confirmAllDraftAssets = async (supervisor, projectId, review, operationPrefix) => {
+  let current = review;
+  for (const [offset, asset] of review.draft.assets.entries()) {
+    current = await supervisor.applyReviewCommand({
+      projectId,
+      sourceRevision: current.draft.reference,
+      operationId: `${operationPrefix}-${offset + 1}`,
+      command: { type: 'confirm', draftAssetId: asset.draftAssetId }
+    });
+  }
+  return current;
 };
 
 test('formal identity review stays closed until every frozen merge block is committed', async (context) => {
@@ -307,6 +301,15 @@ test('review persists a draft and only exposes conflicts the host has not proved
   ]);
 });
 
+test('equal proposed names across host-proven categories remain legal namesakes', async (context) => {
+  const fixture = await createCommittedReviewFixture(context, { propName: '林舟' });
+
+  const review = await fixture.supervisor.startReview({ projectId: fixture.projectId });
+  assert.equal(review.unresolvedCases.some(({ conflictTypes }) => (
+    conflictTypes.includes('category')
+  )), false);
+});
+
 test('five public review commands and undo each append one atomic immutable draft revision', async (context) => {
   const fixture = await createCommittedReviewFixture(context);
   let review = await fixture.supervisor.startReview({ projectId: fixture.projectId });
@@ -383,7 +386,9 @@ test('five public review commands and undo each append one atomic immutable draf
   references.push(review.draft.reference);
   assert.deepEqual(review.draft.deletedCandidateIds, []);
   assert.equal(review.draft.assets.some(({ draftAssetId }) => draftAssetId === prop.draftAssetId), true);
-  assert.deepEqual(review.unresolvedCases, []);
+  assert.deepEqual(review.unresolvedCases.map(({ category, conflictTypes }) => ({
+    category, conflictTypes
+  })), [{ category: 'props', conflictTypes: ['production_qualification'] }]);
   assert.equal(new Set(references.map(({ revisionId }) => revisionId)).size, references.length);
   assert.deepEqual((await fixture.supervisor.startReview({ projectId: fixture.projectId })).draft, review.draft);
 });
@@ -496,6 +501,97 @@ test('independent review services competing on one source revision produce one o
   )), true);
 });
 
+test('the persistent review owner prevents independent seal and draft edit services from both committing', async (context) => {
+  let pauseSeal = false;
+  let releaseSeal;
+  let markSealPaused;
+  const sealPaused = new Promise((resolve) => { markSealPaused = resolve; });
+  const resumeSeal = new Promise((resolve) => { releaseSeal = resolve; });
+  const fixture = await createAppearanceReviewFixture(context, {
+    reviewMaybeFault: async (point) => {
+      if (!pauseSeal || point !== 'after_seal_source_validated') return;
+      markSealPaused();
+      await resumeSeal;
+    }
+  });
+  let review = await fixture.supervisor.startReview({ projectId: fixture.projectId });
+  review = await confirmAllDraftAssets(
+    fixture.supervisor,
+    fixture.projectId,
+    review,
+    'confirm-seal-race'
+  );
+  const peerWorkspace = createSoftwareWorkspace({
+    softwareRoot: fixture.softwareRoot,
+    engineRoot: fixture.engineRoot
+  });
+  const peer = createScreenplayPipelineSupervisor({ workspace: peerWorkspace });
+  const character = review.draft.assets.find(({ category }) => category === 'characters');
+  pauseSeal = true;
+  const seal = fixture.supervisor.sealReview({
+    projectId: fixture.projectId,
+    sourceRevision: review.draft.reference,
+    operationId: 'seal-race-owner'
+  });
+  await sealPaused;
+  const edit = peer.applyReviewCommand({
+    projectId: fixture.projectId,
+    sourceRevision: review.draft.reference,
+    operationId: 'edit-race-owner',
+    command: { type: 'rename', draftAssetId: character.draftAssetId, assetName: '竞态改名' }
+  });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  releaseSeal();
+  const results = await Promise.allSettled([seal, edit]);
+
+  assert.equal(results.filter(({ status }) => status === 'fulfilled').length, 1);
+  assert.equal(results.filter(({ status }) => status === 'rejected').every(({ reason }) => (
+    ['PROJECT_MUTATION_BUSY', 'IDENTITY_REVIEW_ALREADY_SEALED', 'IDENTITY_REVIEW_STALE_REVISION']
+      .includes(reason.code)
+  )), true);
+});
+
+test('seal recovery refuses an installed ID plan after the formal catalog CURRENT drifts', async (context) => {
+  let injected = false;
+  const fixture = await createAppearanceReviewFixture(context, {
+    sealMaybeFault: async (point) => {
+      if (!injected && point === 'after_seal_revision_installed') {
+        injected = true;
+        throw Object.assign(new Error(`injected ${point}`), { code: 'INJECTED_SEAL_CRASH' });
+      }
+    }
+  });
+  let review = await fixture.supervisor.startReview({ projectId: fixture.projectId });
+  review = await confirmAllDraftAssets(
+    fixture.supervisor,
+    fixture.projectId,
+    review,
+    'confirm-catalog-drift'
+  );
+  const request = {
+    projectId: fixture.projectId,
+    sourceRevision: review.draft.reference,
+    operationId: 'seal-catalog-drift'
+  };
+  await assert.rejects(fixture.supervisor.sealReview(request), { code: 'INJECTED_SEAL_CRASH' });
+
+  const project = await fixture.workspace.getProject(fixture.projectId);
+  const storage = currentScreenplayStoragePaths(projectOwnerPath(project.projectRoot, 'screenplay'));
+  const catalog = new FormalAssetCatalog(storage.formalAssetCatalog);
+  await catalog.publish({
+    source: 'external',
+    assets: [{
+      assetId: 'CHAR-001', category: 'characters', assetName: '并发正式资产',
+      productionNotes: '占用旧计划 ID', scriptSetting: null, appearanceCount: null, sourceOrder: 1
+    }]
+  }, null, 'publish-after-orphan-seal');
+
+  await assert.rejects(
+    createScreenplayPipelineSupervisor({ workspace: fixture.workspace }).sealReview(request),
+    { code: 'IDENTITY_SEAL_OPERATION_CONFLICT' }
+  );
+});
+
 test('seal allocates sparse host IDs, permits namesakes, and de-duplicates appearances by episode', async (context) => {
   const fixture = await createAppearanceReviewFixture(context);
   let review = await fixture.supervisor.startReview({ projectId: fixture.projectId });
@@ -529,6 +625,18 @@ test('seal allocates sparse host IDs, permits namesakes, and de-duplicates appea
       }
     ]
   }, null, 'seed-sparse-formal-ids');
+
+  await assert.rejects(fixture.supervisor.sealReview({
+    projectId: fixture.projectId,
+    sourceRevision: review.draft.reference,
+    operationId: 'seal-unresolved-rejected'
+  }), { code: 'IDENTITY_REVIEW_UNRESOLVED' });
+  review = await confirmAllDraftAssets(
+    fixture.supervisor,
+    fixture.projectId,
+    review,
+    'confirm-seal-asset'
+  );
 
   await assert.rejects(fixture.supervisor.sealReview({
     projectId: fixture.projectId,
@@ -601,13 +709,31 @@ test('seal recovery closes precommit and commit crash windows without duplicate 
         }
       }
     });
-    const review = await fixture.supervisor.startReview({ projectId: fixture.projectId });
+    let review = await fixture.supervisor.startReview({ projectId: fixture.projectId });
+    review = await confirmAllDraftAssets(
+      fixture.supervisor,
+      fixture.projectId,
+      review,
+      `confirm-${faultPoint}`
+    );
     const request = {
       projectId: fixture.projectId,
       sourceRevision: review.draft.reference,
       operationId: `seal-recovery-${faultPoint}`
     };
     await assert.rejects(fixture.supervisor.sealReview(request), { code: 'INJECTED_SEAL_CRASH' });
+    if (faultPoint === 'after_seal_commit') {
+      const project = await fixture.workspace.getProject(fixture.projectId);
+      const storage = currentScreenplayStoragePaths(projectOwnerPath(project.projectRoot, 'screenplay'));
+      await new FormalAssetCatalog(storage.formalAssetCatalog).publish({
+        source: 'external',
+        assets: [{
+          assetId: 'CHAR-100', category: 'characters', assetName: '封存后新增资产',
+          productionNotes: '验证已提交 seal 的幂等重放', scriptSetting: null,
+          appearanceCount: null, sourceOrder: 1
+        }]
+      }, null, 'catalog-after-seal-commit');
+    }
     const peer = createScreenplayPipelineSupervisor({ workspace: fixture.workspace });
     const recovered = await peer.sealReview(request);
     assert.deepEqual(await peer.sealReview(request), recovered);

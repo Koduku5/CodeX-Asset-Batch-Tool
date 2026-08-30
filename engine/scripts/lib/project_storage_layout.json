@@ -62,6 +62,7 @@
     "coreferencePartitions": ["身份消解", "分区"],
     "identityReviewRevisions": ["身份消解", "审核", "revisions"],
     "identityReviewCurrent": ["身份消解", "审核", "CURRENT"],
+    "identityReviewOwnerLock": [".runtime", "locks", "identity-review-owner.json"],
     "identityReviewLock": [".runtime", "locks", "identity-review.json"],
     "identityReviewJournal": [".runtime", "transactions", "identity-review.json"],
     "identityReviewStaging": [".runtime", "staging", "identity-review"],
