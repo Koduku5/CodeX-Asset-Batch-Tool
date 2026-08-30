@@ -361,6 +361,8 @@ test('delete crash replay is safe at receipt-blob, group-state, output, and clea
   const stages = [
     'after_receipt_blob_verify',
     'after_group_persist',
+    'after_lifecycle_output_candidate_reserve_unjournaled',
+    'after_lifecycle_output_candidate_write_unjournaled',
     'after_lifecycle_output_candidate_sync',
     'after_lifecycle_output_detach',
     'after_lifecycle_output_namespace_unjournaled',
@@ -476,6 +478,50 @@ test('restart completes asset restore after trash commit without changing derive
   assert.equal((await restarted.listTrash({ projectId: PROJECT_ID })).entries.length, 0);
 });
 
+test('restore crash keeps a surviving derived current and restores the deleted leaf as history', async (t) => {
+  const fixture = await makeProject();
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const primaryImageId = (await fixture.service.list({ projectId: PROJECT_ID }))
+    .assets[0].currentImageId;
+  const first = await registerDerived(
+    fixture, primaryImageId, 'restore-current-first', 'derivation', '2026-08-30T02:01:00.000Z'
+  );
+  const second = await registerDerived(
+    fixture, first.childImageId, 'restore-current-second', 'revision', '2026-08-30T02:02:00.000Z'
+  );
+  const deleted = await fixture.service.deleteImages({
+    projectId: PROJECT_ID,
+    imageId: second.childImageId,
+    scope: 'branch'
+  });
+  const beforeRestore = await fixture.service.getImageGroup({
+    projectId: PROJECT_ID,
+    groupId: second.registered.groupId
+  });
+  assert.equal(beforeRestore.currentVersionId, first.childImageId);
+
+  const crashing = fixture.createService({
+    lifecycleFault: async (stage) => {
+      if (stage !== 'after_restore_trash_persist') return;
+      const error = new Error('crash:restore-derived-current');
+      error.simulateProcessCrash = true;
+      throw error;
+    }
+  });
+  await assert.rejects(crashing.restoreTrash({
+    projectId: PROJECT_ID,
+    deletionId: deleted.deletionId
+  }), /crash:restore-derived-current/u);
+
+  const restarted = fixture.createService();
+  const restored = await restarted.getImageGroup({
+    projectId: PROJECT_ID,
+    groupId: second.registered.groupId
+  });
+  assert.equal(restored.currentVersionId, first.childImageId);
+  assert.deepEqual(restored.historyVersions.map((version) => version.imageId), [second.childImageId]);
+});
+
 test('legacy trash without version identities fails closed instead of advancing derived current', async (t) => {
   const fixture = await makeProject();
   t.after(() => rm(fixture.root, { recursive: true, force: true }));
@@ -571,6 +617,14 @@ test('restart finishes asset-wide delete cleanup without reimporting the orphane
   t.after(() => rm(fixture.root, { recursive: true, force: true }));
   const primaryImageId = (await fixture.service.list({ projectId: PROJECT_ID }))
     .assets[0].currentImageId;
+  const revision = await registerPrimaryRevision(
+    fixture, primaryImageId, 'asset-delete-revised-current', '2026-08-30T02:01:00.000Z'
+  );
+  await fixture.service.setCurrent({
+    projectId: PROJECT_ID,
+    imageId: revision.childImageId,
+    operationId: '7'.repeat(32)
+  });
   const crashing = fixture.createService({
     lifecycleFault: async (stage) => {
       if (stage !== 'after_group_persist') return;
@@ -581,7 +635,7 @@ test('restart finishes asset-wide delete cleanup without reimporting the orphane
   });
   await assert.rejects(crashing.deleteImages({
     projectId: PROJECT_ID,
-    imageId: primaryImageId,
+    imageId: revision.childImageId,
     scope: 'asset'
   }), /crash:asset-delete-before-output-cleanup/u);
 
@@ -589,6 +643,67 @@ test('restart finishes asset-wide delete cleanup without reimporting the orphane
   assert.equal((await restarted.list({ projectId: PROJECT_ID, refresh: true })).assets.length, 0);
   await assert.rejects(access(fixture.primaryAbsolute), { code: 'ENOENT' });
   assert.equal((await restarted.listTrash({ projectId: PROJECT_ID })).entries.length, 1);
+});
+
+test('logical delete preserves an overwritten or invalid delivery source it no longer owns', async (t) => {
+  for (const [label, replacement] of [
+    ['different-png', PRIMARY_PNG],
+    ['invalid-png', Buffer.from('external replacement')]
+  ]) {
+    await t.test(label, async (context) => {
+      const fixture = await makeProject();
+      context.after(() => rm(fixture.root, { recursive: true, force: true }));
+      const primaryImageId = (await fixture.service.list({ projectId: PROJECT_ID }))
+        .assets[0].currentImageId;
+      const derived = await registerDerived(
+        fixture, primaryImageId, `overwritten-source-${label}`, 'derivation',
+        '2026-08-30T02:01:00.000Z'
+      );
+      const sourcePath = join(
+        fixture.root,
+        ...`输出/资产图/返修/角色/${ASSET_ID}/${derived.childImageId}.png`.split('/')
+      );
+      await writeFile(sourcePath, replacement);
+
+      const deleted = await fixture.service.deleteImages({
+        projectId: PROJECT_ID,
+        imageId: derived.childImageId,
+        scope: 'branch'
+      });
+      assert.equal(deleted.deletedCount, 1);
+      assert.deepEqual(await readFile(sourcePath), replacement);
+      assert.equal((await fixture.service.listTrash({ projectId: PROJECT_ID })).entries.length, 1);
+    });
+  }
+});
+
+test('output deletion restores a different-byte or invalid replacement captured in its rename window', async (t) => {
+  for (const [label, replacement] of [
+    ['different-png', DERIVED_PNG],
+    ['invalid-png', Buffer.from('external output replacement')]
+  ]) {
+    await t.test(label, async (context) => {
+      const fixture = await makeProject();
+      context.after(() => rm(fixture.root, { recursive: true, force: true }));
+      const primaryImageId = (await fixture.service.list({ projectId: PROJECT_ID }))
+        .assets[0].currentImageId;
+      const racing = fixture.createService({
+        lifecycleFault: async (stage) => {
+          if (stage === 'after_owned_remove_capture') {
+            await rm(fixture.primaryAbsolute);
+            await writeFile(fixture.primaryAbsolute, replacement);
+          }
+        }
+      });
+
+      await assert.rejects(racing.deleteImages({
+        projectId: PROJECT_ID,
+        imageId: primaryImageId,
+        scope: 'asset'
+      }), { code: 'GALLERY_DELETE_OUTPUT_CONFLICT' });
+      assert.deepEqual(await readFile(fixture.primaryAbsolute), replacement);
+    });
+  }
 });
 
 test('registration replay recovers blob, immutable receipt, and derived group publication windows', async (t) => {

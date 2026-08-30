@@ -33,6 +33,7 @@ import { createGalleryCurrentOperations } from './gallery/service-current-operat
 import { readDerivedGroupOrder } from './gallery/derived-group-order.mjs';
 import { completeLifecyclePublication, readLifecyclePublication } from './gallery/lifecycle-publication.mjs';
 import { completeLifecycleRecovery } from './gallery/lifecycle-recovery.mjs';
+import { applyRestorePublicationState } from './gallery/lifecycle-restore-state.mjs';
 import { makeGallerySerializer } from './gallery/serialization.mjs';
 import { createGalleryMutationSerializer } from './gallery/mutation-serialization.mjs';
 
@@ -148,25 +149,18 @@ export function createGalleryService({
     }
     const receipts = await loadReceiptsImpl(projectRoot, paths, { beforeWrite: checkpoint });
     await checkpoint();
-    let currentState = await readCurrentState(projectRoot, paths);
-    if (lifecyclePublication?.restore) {
-      const currentByGroup = { ...(currentState?.currentByGroup ?? {}) };
-      for (const [groupId, imageId] of Object.entries(
-        lifecyclePublication.restore.previousCurrentByGroup
-      )) {
-        const receipt = imageId ? receipts.get(imageId) : null;
-        if (receipt && imageGroupIdForReceipt(receipt) === groupId) currentByGroup[groupId] = imageId;
-      }
-      const currentByAsset = { ...(currentState?.currentByAsset ?? {}) };
-      const priorId = lifecyclePublication.restore.previousCurrentImageId;
-      const prior = priorId ? receipts.get(priorId) : null;
-      if (prior) currentByAsset[prior.assetKey] = prior.imageId;
-      currentState = { ...(currentState ?? {}), currentByGroup, currentByAsset };
-    }
+    const currentState = applyRestorePublicationState({
+      currentState: await readCurrentState(projectRoot, paths),
+      publication: lifecyclePublication,
+      receipts,
+      groupIdForReceipt: imageGroupIdForReceipt
+    });
     const outputMainPaths = new Set(Object.entries(currentState?.outputByGroup ?? {})
       .filter(([groupId]) => receipts.has(currentState.currentByGroup?.[groupId]))
       .map(([, outputPath]) => outputPath));
-    const historical = await scanHistoricalImagesImpl(projectRoot, { beforeWrite: checkpoint });
+    const historical = lifecyclePublication
+      ? []
+      : await scanHistoricalImagesImpl(projectRoot, { beforeWrite: checkpoint });
     await checkpoint();
     const coveredGenerationSources = generationCoverage(receipts);
     for (const imported of historical) {
@@ -460,6 +454,7 @@ export function createGalleryService({
     createGalleryTrashOperations({
       ...lifecycleRuntime,
       replaceOutputMirrorFromBlob,
+      removeOutputMirrorIfOwned,
       captureOwnedPng,
       removeOwnedPng,
       withCachedIndex,

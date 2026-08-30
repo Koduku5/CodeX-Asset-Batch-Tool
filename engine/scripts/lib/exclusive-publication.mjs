@@ -1,4 +1,5 @@
 import { constants as fsConstants } from "node:fs";
+import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 
@@ -188,15 +189,31 @@ export const installExclusivePublication = async ({
   } catch (error) {
     if (published && targetOwnershipIdentity !== null) {
       let retracted = false;
+      const privateTarget = `${targetPath}.${randomUUID()}.exclusive-retract`;
       try {
         await assertSafePath(root, targetPath, { targetMayBeMissing: false });
-        const currentInfo = await lstat(targetPath);
-        const currentIdentity = fileIdentity(currentInfo);
-        const stillOwned = currentInfo.isFile() && !currentInfo.isSymbolicLink()
-          && sameFileIdentity(targetOwnershipIdentity, currentIdentity);
-        if (stillOwned) {
-          await unlink(targetPath);
+        await fs.rename(targetPath, privateTarget);
+        await syncDirectory(path.dirname(targetPath));
+        const movedInfo = await lstat(privateTarget);
+        const movedIdentity = fileIdentity(movedInfo);
+        const stillOwned = movedInfo.isFile() && !movedInfo.isSymbolicLink()
+          && targetOwnershipIdentity.dev === movedIdentity.dev
+          && targetOwnershipIdentity.ino === movedIdentity.ino
+          && targetOwnershipIdentity.size === movedIdentity.size
+          && targetOwnershipIdentity.birthtimeMs === movedIdentity.birthtimeMs
+          && targetOwnershipIdentity.mtimeMs === movedIdentity.mtimeMs;
+        if (!stillOwned) {
+          try {
+            await lstat(targetPath);
+            throw conflict("exclusive publication rollback target is occupied");
+          } catch (targetError) {
+            if (targetError?.code !== "ENOENT") throw targetError;
+          }
+          await fs.rename(privateTarget, targetPath);
           await syncDirectory(path.dirname(targetPath));
+        } else {
+          await unlink(privateTarget);
+          await syncDirectory(path.dirname(privateTarget));
           retracted = true;
         }
       } catch (cleanupError) {

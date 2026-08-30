@@ -4,7 +4,7 @@ import { dirname } from 'node:path';
 import { updateLifecycleOutputPublication } from './lifecycle-publication.mjs';
 import { isGalleryFileMissing } from './file-errors.mjs';
 import { syncGalleryDirectory } from './persistence.mjs';
-import { sameFileIdentity } from './publication-identity.mjs';
+import { sameFileAcrossRename, sameFileIdentity } from './publication-identity.mjs';
 
 export const rollbackLifecycleOutputPublication = async ({
   context,
@@ -43,7 +43,14 @@ export const rollbackLifecycleOutputPublication = async ({
     if (targetMissing && state.previous && state.backupIdentity && backupOwned) {
       await rename(backup.absolute, output.absolute);
       await syncGalleryDirectory(dirname(output.absolute));
-      rollbackComplete = true;
+      const restored = await captureOwnedPng(context, output.relative, state.previous.snapshot);
+      if (!sameFileAcrossRename(state.backupIdentity, restored.identity)) {
+        const ownershipError = new Error('恢复输出不再属于当前 lifecycle publication');
+        ownershipError.code = 'GALLERY_DELETE_OUTPUT_CONFLICT';
+        error.rollbackError = ownershipError;
+      } else {
+        rollbackComplete = true;
+      }
     } else if (targetMissing && state.previous === null) {
       rollbackComplete = true;
     }

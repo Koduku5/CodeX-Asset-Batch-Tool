@@ -24,6 +24,7 @@ const normalizeOutputPublication = (value) => {
   );
   if (!value || typeof value !== 'object' || Array.isArray(value)
     || value.kind !== 'replace'
+    || !['copy', 'link'].includes(value.publicationMode)
     || ![
       'preparing',
       'writing',
@@ -70,6 +71,7 @@ const normalizeOutputPublication = (value) => {
   }
   return Object.freeze({
     kind: 'replace',
+    publicationMode: value.publicationMode,
     phase: value.phase,
     groupId: value.groupId,
     targetPath: value.targetPath,
@@ -125,6 +127,8 @@ const normalizeJournal = (value) => {
       || !restore.previousCurrentByGroup
       || typeof restore.previousCurrentByGroup !== 'object'
       || Array.isArray(restore.previousCurrentByGroup)
+      || !Array.isArray(restore.restoredHistoryImageIds)
+      || restore.restoredHistoryImageIds.some((imageId) => !IMAGE_ID_PATTERN.test(imageId ?? ''))
       || Object.entries(restore.previousCurrentByGroup).some(([groupId, imageId]) => (
         !IMAGE_GROUP_ID_PATTERN.test(groupId)
         || (imageId !== null && !IMAGE_ID_PATTERN.test(imageId ?? ''))
@@ -140,7 +144,8 @@ const normalizeJournal = (value) => {
     outputOwnershipByGroup: Object.freeze({ ...outputOwnershipByGroup }),
     restore: restore === null ? null : Object.freeze({
       previousCurrentImageId: restore.previousCurrentImageId,
-      previousCurrentByGroup: Object.freeze({ ...restore.previousCurrentByGroup })
+      previousCurrentByGroup: Object.freeze({ ...restore.previousCurrentByGroup }),
+      restoredHistoryImageIds: Object.freeze([...restore.restoredHistoryImageIds])
     }),
     output: normalizeOutputPublication(value.output)
   });

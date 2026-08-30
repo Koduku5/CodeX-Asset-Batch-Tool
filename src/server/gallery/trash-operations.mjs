@@ -104,6 +104,7 @@ export const createGalleryTrashOperations = ({
   contextWithLifecycle,
   rebuildAndCache,
   replaceOutputMirrorFromBlob,
+  removeOutputMirrorIfOwned,
   captureOwnedPng,
   removeOwnedPng,
   readVerifiedPng,
@@ -138,7 +139,12 @@ export const createGalleryTrashOperations = ({
             rawReceipt.source.path,
             rawReceipt.source
           ).catch((error) => {
-            if (['GALLERY_IMAGE_NOT_FOUND', 'GALLERY_PATH_MISSING'].includes(error?.code)) return null;
+            if ([
+              'GALLERY_IMAGE_NOT_FOUND',
+              'GALLERY_PATH_MISSING',
+              'GALLERY_IMAGE_CHANGED',
+              'INVALID_GALLERY_IMAGE'
+            ].includes(error?.code)) return null;
             throw error;
           });
           versionIdentities.push({
@@ -220,6 +226,15 @@ export const createGalleryTrashOperations = ({
             context.index.outputByGroup[nextCurrent.groupId],
             { deletionId, groupId: nextCurrent.groupId }
           );
+        } else {
+          for (const [groupId, outputPath] of Object.entries(outputByGroup)) {
+            if (context.index.currentByGroup[groupId]) continue;
+            const ownership = outputOwnershipByGroup[groupId];
+            await removeOutputMirrorIfOwned(context, outputPath, ownership ? [{
+              snapshot: rawReceipts.get(ownership.imageId)?.source,
+              identity: ownership.identity
+            }] : []);
+          }
         }
         await lifecycleFault('after_output_publication');
         await cleanupDeletedSources({
@@ -393,13 +408,31 @@ export const createGalleryTrashOperations = ({
             });
           }
         }
+        const plannedPrior = entry.previousCurrentImageId
+          ? projected.get(entry.previousCurrentImageId)
+          : null;
+        const restorePreviousCurrentImageId = plannedPrior
+          && !context.index.currentByAsset[plannedPrior.assetKey]
+          ? plannedPrior.imageId
+          : null;
+        const restorePreviousCurrentByGroup = Object.fromEntries(Object.entries(
+          entry.previousCurrentByGroup
+        ).map(([groupId, imageId]) => [
+          groupId,
+          context.index.currentByGroup[groupId] ? null : imageId
+        ]));
+        const restoreHistoryImageIds = entry.versions
+          .filter((version) => version.purpose !== 'primary'
+            && restorePreviousCurrentByGroup[version.groupId] !== version.imageId)
+          .map((version) => version.imageId);
         await beginLifecyclePublication(context.projectRoot, context.paths, {
           operation: 'restore',
           deletionId,
           outputOwnershipByGroup: {},
           restore: {
-            previousCurrentImageId: entry.previousCurrentImageId,
-            previousCurrentByGroup: entry.previousCurrentByGroup
+            previousCurrentImageId: restorePreviousCurrentImageId,
+            previousCurrentByGroup: restorePreviousCurrentByGroup,
+            restoredHistoryImageIds: restoreHistoryImageIds
           }
         }, { beforeWrite: () => assertRootIdentityUnchanged(context) });
         const trash = await writeTrashState(
@@ -410,22 +443,20 @@ export const createGalleryTrashOperations = ({
         );
         context = contextWithLifecycle(context, Object.freeze({ ...context.lifecycle, trash }));
         await lifecycleFault('after_restore_trash_persist');
-        const prior = entry.previousCurrentImageId ? projected.get(entry.previousCurrentImageId) : null;
+        const prior = restorePreviousCurrentImageId
+          ? projected.get(restorePreviousCurrentImageId)
+          : null;
         const currentByAsset = { ...context.index.currentByAsset };
         if (prior && !currentByAsset[prior.assetKey]) currentByAsset[prior.assetKey] = prior.imageId;
         const currentByGroup = { ...context.index.currentByGroup };
-        for (const [groupId, imageId] of Object.entries(entry.previousCurrentByGroup)) {
+        for (const [groupId, imageId] of Object.entries(restorePreviousCurrentByGroup)) {
           const receipt = imageId ? projected.get(imageId) : null;
           if (receipt && imageGroupIdForReceipt(receipt) === groupId && !currentByGroup[groupId]) {
             currentByGroup[groupId] = imageId;
           }
         }
         const restoredHistoryImageIds = new Set(context.index.restoredHistoryImageIds ?? []);
-        for (const version of entry.versions) {
-          if (version.purpose !== 'primary' && currentByGroup[version.groupId] !== version.imageId) {
-            restoredHistoryImageIds.add(version.imageId);
-          }
-        }
+        for (const imageId of restoreHistoryImageIds) restoredHistoryImageIds.add(imageId);
         context = await rebuildAndCache(context, rawReceipts, nowIso, {
           currentState: preserveCurrentState(context.index, nowIso, {
             currentByAsset,

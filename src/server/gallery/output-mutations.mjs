@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { constants as fsConstants } from 'node:fs';
 import { copyFile, lstat, rename, rm } from 'node:fs/promises';
 import { dirname, join, relative } from 'node:path';
@@ -39,13 +39,67 @@ export const createGalleryOutputMutations = ({
       context.projectRoot,
       join(dirname(target.absolute), `.${token}.gallery-owned-remove`)
     ).replaceAll('\\', '/'));
-    const removeQuarantineIfOwned = async () => {
-      const owned = await captureOwnedPng(context, quarantine.relative, expected);
-      if (!sameFileAcrossRename(expectedIdentity, owned.identity)) {
-        fail('GALLERY_DELETE_OUTPUT_CONFLICT', '隔离图片不再属于当前生命周期操作', { status: 409 });
+    const restoreQuarantine = async (movedIdentity, cause) => {
+      try {
+        const current = fileIdentity(await lstat(quarantine.absolute));
+        if (!sameFileIdentity(movedIdentity, current)) {
+          throw new Error('隔离图片在回滚前发生变化');
+        }
+        try {
+          await lstat(target.absolute);
+          throw new Error('原图片路径已被其他写入者占用');
+        } catch (targetError) {
+          if (targetError?.code !== 'ENOENT') throw targetError;
+        }
+        await rename(quarantine.absolute, target.absolute);
+        await syncGalleryDirectory(dirname(target.absolute));
+        const restored = fileIdentity(await lstat(target.absolute));
+        if (!sameFileAcrossRename(movedIdentity, restored)) {
+          throw new Error('隔离图片回滚后身份发生变化');
+        }
+      } catch (rollbackError) {
+        cause.rollbackError = rollbackError;
       }
-      await rm(quarantine.absolute);
-      await syncGalleryDirectory(dirname(quarantine.absolute));
+      throw cause;
+    };
+    const removeQuarantineIfOwned = async () => {
+      const movedIdentity = fileIdentity(await lstat(quarantine.absolute));
+      if (!sameFileAcrossRename(expectedIdentity, movedIdentity)) {
+        const error = new Error('隔离图片不再属于当前生命周期操作');
+        error.code = 'GALLERY_DELETE_OUTPUT_CONFLICT';
+        return restoreQuarantine(movedIdentity, error);
+      }
+      let owned;
+      try {
+        owned = await captureOwnedPng(context, quarantine.relative, expected);
+      } catch (error) {
+        return restoreQuarantine(movedIdentity, error);
+      }
+      if (!sameFileIdentity(movedIdentity, owned.identity)) {
+        const error = new Error('隔离图片验证期间身份发生变化');
+        error.code = 'GALLERY_DELETE_OUTPUT_CONFLICT';
+        return restoreQuarantine(movedIdentity, error);
+      }
+      const privateRemoval = projectPath(context.projectRoot, relative(
+        context.projectRoot,
+        join(dirname(target.absolute), `.${token}.${randomUUID()}.gallery-owned-delete`)
+      ).replaceAll('\\', '/'));
+      await rename(quarantine.absolute, privateRemoval.absolute);
+      await syncGalleryDirectory(dirname(privateRemoval.absolute));
+      const privatelyOwned = fileIdentity(await lstat(privateRemoval.absolute));
+      if (!sameFileAcrossRename(owned.identity, privatelyOwned)) {
+        const error = new Error('图片进入私有删除区后身份发生变化');
+        error.code = 'GALLERY_DELETE_OUTPUT_CONFLICT';
+        try {
+          await rename(privateRemoval.absolute, quarantine.absolute);
+        } catch (rollbackError) {
+          error.rollbackError = rollbackError;
+          throw error;
+        }
+        return restoreQuarantine(fileIdentity(await lstat(quarantine.absolute)), error);
+      }
+      await rm(privateRemoval.absolute);
+      await syncGalleryDirectory(dirname(privateRemoval.absolute));
       return true;
     };
     try {
@@ -68,17 +122,6 @@ export const createGalleryOutputMutations = ({
       }
     }
     await syncGalleryDirectory(dirname(target.absolute));
-    const moved = await captureOwnedPng(context, quarantine.relative, expected);
-    if (!sameFileAcrossRename(expectedIdentity, moved.identity)) {
-      try {
-        await lstat(target.absolute);
-      } catch (targetError) {
-        if (targetError?.code !== 'ENOENT') throw targetError;
-        await rename(quarantine.absolute, target.absolute);
-        await syncGalleryDirectory(dirname(target.absolute));
-      }
-      fail('GALLERY_DELETE_OUTPUT_CONFLICT', '图片移动后不再属于当前生命周期操作', { status: 409 });
-    }
     return removeQuarantineIfOwned();
   };
 
@@ -141,6 +184,7 @@ export const createGalleryOutputMutations = ({
         status: 409
       });
     }
+    await lifecycleFault('after_owned_remove_capture');
     return removeOwnedPng(context, targetRelativePath, existing.snapshot, owner.identity);
   };
 
