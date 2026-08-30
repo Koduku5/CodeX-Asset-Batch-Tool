@@ -84,7 +84,7 @@
 - `单集原文/` 是切分后不可随分析改写的原文快照。场次结构需要时直接由快照计算，不再持久化 `单集结构/`。
 - `统计/` 只放可重建的汇总统计；进度分别跟随所属领域放在 `元数据/`、`身份消解/`、`世界观/`、`视觉规格/`、`出图/` 和 `.runtime/`，不再平铺到根目录。
 - `身份消解/` 是身份与视觉形态流水线的脚本私有子树。候选、召回、案件、残余复查和证据账本都不能写回 `cache/screenplay/` 根目录。
-- `身份消解/运行.json` 是剧本 DAG 的 run lifecycle、当前 execution/fence epoch、活动 admission 与 pause/continue operation ledger 的唯一持久 authority；页面 phase 只能投影它，不能驱动恢复。活动调用 lease 只放在 `.runtime/locks/screenplay-run-calls/`，恢复入口对照 lease 后才退休死进程 owner。
+- `身份消解/运行.json` 是剧本 DAG 的 run lifecycle、当前 execution/fence epoch、活动 admission 与 pause/continue operation ledger 的唯一持久 authority；ledger 保存每个控制 operation 原 revision 的结果快照，重放不读取后续可变态。页面 phase 只能投影它，不能驱动恢复。活动调用 lease 只放在 `.runtime/locks/screenplay-run-calls/`，恢复入口对照 lease 后才退休死进程 owner。
 - `.ka/project.json` 保存项目身份；`.ka/state/` 保存不属于剧本生产 Cache 的项目状态。图库账本和返修状态不占用 `cache` 根目录，图库成品仍在 `输出/资产图/`。
 - `assets/` 是随项目保存的制作输入与可复用资源；`输出/` 是面向用户的交付物，两者均不是剧本 Cache。
 - 项目根禁止出现 `scripts/`。执行代码统一来自软件根 `engine/scripts/`；旧项目中的历史脚本副本只在项目空闲、无待恢复事务且路径安全校验通过后删除，否则延后到下一次安全物化。

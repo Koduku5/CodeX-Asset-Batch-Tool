@@ -3,6 +3,7 @@ import { join } from 'node:path';
 
 import { writeJsonFileAtomic } from '../storage/atomic-json-file.mjs';
 import { fail, screenplayPipelinePaths } from './contracts.mjs';
+import { jsonSha256 } from './episode-candidate-schema.mjs';
 import { sameJson } from './first-merge-contracts.mjs';
 
 const MAX_BYTES = 64 * 1024 * 1024;
@@ -42,14 +43,14 @@ const validate = (value, binding) => {
   return structuredClone(value);
 };
 
-export const readMergeExecutionState = async (projectRoot, binding) => {
-  const target = targetFor(projectRoot, binding.blockId);
+const readRawState = async (projectRoot, blockId) => {
+  const target = targetFor(projectRoot, blockId);
   try {
     const info = await lstat(target);
     if (!info.isFile() || info.isSymbolicLink() || info.size < 1 || info.size > MAX_BYTES) {
       fail('MERGE_EXECUTION_STATE_INVALID', 'merge execution 状态不是有界普通文件');
     }
-    return validate(JSON.parse(await readFile(target, 'utf8')), binding);
+    return JSON.parse(await readFile(target, 'utf8'));
   } catch (error) {
     if (error?.code === 'ENOENT') return null;
     if (error?.code === 'MERGE_EXECUTION_STATE_INVALID') throw error;
@@ -57,25 +58,19 @@ export const readMergeExecutionState = async (projectRoot, binding) => {
   }
 };
 
+export const readMergeExecutionState = async (projectRoot, binding) => {
+  const value = await readRawState(projectRoot, binding.blockId);
+  return value === null ? null : validate(value, binding);
+};
+
 export const readMergeExecutionSnapshot = async (projectRoot, blockId) => {
-  const target = targetFor(projectRoot, blockId);
-  try {
-    const info = await lstat(target);
-    if (!info.isFile() || info.isSymbolicLink() || info.size < 1 || info.size > MAX_BYTES) {
-      fail('MERGE_EXECUTION_STATE_INVALID', 'merge execution 状态不是有界普通文件');
-    }
-    const value = JSON.parse(await readFile(target, 'utf8'));
-    return validate(value, {
-      blockId,
-      operationId: value?.operationId,
-      inputFingerprint: value?.inputFingerprint,
-      runFence: value?.runFence
-    });
-  } catch (error) {
-    if (error?.code === 'ENOENT') return null;
-    if (error?.code === 'MERGE_EXECUTION_STATE_INVALID') throw error;
-    fail('MERGE_EXECUTION_STATE_INVALID', 'merge execution 状态无法读取', error);
-  }
+  const value = await readRawState(projectRoot, blockId);
+  return value === null ? null : validate(value, {
+    blockId,
+    operationId: value?.operationId,
+    inputFingerprint: value?.inputFingerprint,
+    runFence: value?.runFence
+  });
 };
 
 const write = async (projectRoot, binding, value) => {
@@ -118,6 +113,42 @@ export const recordMergeReduction = (projectRoot, binding, state, reduction) => 
     }
   }
 );
+
+export const adoptMergeReduction = async (
+  projectRoot, previousBinding, nextBinding, previousState
+) => {
+  const previous = validate(previousState, previousBinding);
+  if (previous.stage !== 'reduced'
+    || previousBinding.blockId !== nextBinding.blockId
+    || previousBinding.runFence.runId !== nextBinding.runFence.runId
+    || previousBinding.runFence.fenceEpoch >= nextBinding.runFence.fenceEpoch) {
+    fail('MERGE_EXECUTION_STATE_INVALID', '只有同一 run 的旧 epoch 可信 reducer 收据可被 Continue 接续');
+  }
+  return write(projectRoot, nextBinding, {
+    protocolVersion: 1,
+    ...nextBinding,
+    attempt: previous.attempt,
+    stage: 'reduced',
+    response: structuredClone(previous.response),
+    reduction: {
+      groups: structuredClone(previous.reduction.groups),
+      operationHash: jsonSha256({
+        type: 'continued_merge_reduction',
+        previous: {
+          operationId: previous.operationId,
+          inputFingerprint: previous.inputFingerprint,
+          runFence: previous.runFence,
+          operationHash: previous.reduction.operationHash
+        },
+        next: {
+          operationId: nextBinding.operationId,
+          inputFingerprint: nextBinding.inputFingerprint,
+          runFence: nextBinding.runFence
+        }
+      })
+    }
+  });
+};
 
 export const clearMergeExecutionState = async (projectRoot, blockId) => {
   await rm(targetFor(projectRoot, blockId), { force: true });

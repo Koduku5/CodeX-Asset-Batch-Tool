@@ -17,7 +17,9 @@ import {
 import { withProjectMergeClaim } from './merge-lock-execution.mjs';
 import { readMergeBlockInputs } from './merge-block-inputs.mjs';
 import {
+  adoptMergeReduction,
   clearMergeExecutionState,
+  readMergeExecutionSnapshot,
   readMergeExecutionState,
   recordMergeClaim,
   recordMergeReduction,
@@ -69,6 +71,7 @@ export const createMergeBlockRunner = ({
     expectedRunFence,
     runFence = null,
     authorizeCompletion = async () => {},
+    authorizeNewWork = async (operation) => operation(),
     onCommitted = null
   }) => {
     const blocks = await readMergeBlocks(projectRoot, document);
@@ -140,13 +143,66 @@ export const createMergeBlockRunner = ({
         await clearMergeExecutionState(projectRoot, blockId);
         return complete(committedBlockStatus(block, partition, predecessorBlockId));
       }
-      if (typeof runMergeTurn !== 'function') {
-        throw new TypeError('runMergeTurn must be configured before block merge');
+      const binding = {
+        blockId,
+        operationId,
+        inputFingerprint: prepared.invocation.inputFingerprint,
+        runFence: structuredClone(prepared.invocation.runFence)
+      };
+      let previousBinding = null;
+      let execution = null;
+      const snapshot = await readMergeExecutionSnapshot(projectRoot, blockId);
+      if (snapshot !== null) {
+        const belongsToCurrentExecution = snapshot.operationId === binding.operationId
+          && snapshot.inputFingerprint === binding.inputFingerprint
+          && sameJson(snapshot.runFence, binding.runFence);
+        if (belongsToCurrentExecution) {
+          execution = await readMergeExecutionState(projectRoot, binding);
+        } else {
+          if (!['turn_returned', 'reduced'].includes(snapshot.stage)
+            || snapshot.runFence.runId !== binding.runFence.runId
+            || snapshot.runFence.fenceEpoch >= binding.runFence.fenceEpoch) {
+            fail('MERGE_EXECUTION_STATE_INVALID', '旧 epoch merge 状态没有可接续的可信收据');
+          }
+          const previousPrepared = prepareMergeInvocation({
+            block: { ...plannedBlock, predecessor, runFence: snapshot.runFence },
+            document,
+            episodeStates,
+            candidateResults,
+            predecessorChain: chain.slice(0, blockIndex),
+            operationId: snapshot.operationId,
+            expectedPredecessor,
+            expectedRunFence: snapshot.runFence
+          });
+          previousBinding = {
+            blockId,
+            operationId: snapshot.operationId,
+            inputFingerprint: previousPrepared.invocation.inputFingerprint,
+            runFence: structuredClone(snapshot.runFence)
+          };
+          execution = await readMergeExecutionState(projectRoot, previousBinding);
+          if (execution.stage === 'turn_returned') {
+            const previousReduction = reduceMergeOperations({
+              response: execution.response,
+              invocation: previousPrepared.invocation,
+              candidates: previousPrepared.candidates,
+              predecessorGroups: previousPrepared.predecessorGroups
+            });
+            execution = await recordMergeReduction(
+              projectRoot, previousBinding, execution, previousReduction
+            );
+          }
+          execution = await authorizeNewWork(() => adoptMergeReduction(
+            projectRoot, previousBinding, binding, execution
+          ));
+        }
       }
       const existingAttempt = await readMergeAttemptState(projectRoot, blockId);
       if (existingAttempt !== null
-        && (existingAttempt.operationId !== operationId
-          || existingAttempt.inputFingerprint !== prepared.invocation.inputFingerprint)) {
+        && ![binding, previousBinding].filter(Boolean).some((candidate) => (
+          existingAttempt.operationId === candidate.operationId
+          && existingAttempt.inputFingerprint === candidate.inputFingerprint
+        ))) {
         fail('MERGE_OPERATION_CONFLICT', '归并块 retry 状态已绑定其他 operation');
       }
       if (existingAttempt?.status === 'blocked') {
@@ -155,14 +211,10 @@ export const createMergeBlockRunner = ({
       let attempts = existingAttempt?.attempts ?? 0;
       let reduced;
       while (attempts < 3) {
-        const binding = {
-          blockId,
-          operationId,
-          inputFingerprint: prepared.invocation.inputFingerprint,
-          runFence: structuredClone(prepared.invocation.runFence)
-        };
-        let execution = await readMergeExecutionState(projectRoot, binding);
-        execution ??= await recordMergeClaim(projectRoot, binding, attempts + 1);
+        execution ??= await readMergeExecutionState(projectRoot, binding);
+        execution ??= await authorizeNewWork(() => (
+          recordMergeClaim(projectRoot, binding, attempts + 1)
+        ));
         await mergeMaybeFault('after_claim');
         const agentInvocation = createAgentMergeInvocation(
           prepared.invocation,
@@ -170,6 +222,9 @@ export const createMergeBlockRunner = ({
           prepared.predecessorGroups
         );
         if (execution.stage === 'claimed') {
+          if (typeof runMergeTurn !== 'function') {
+            throw new TypeError('runMergeTurn must be configured before block merge');
+          }
           try {
             const response = await runMergeTurn(agentInvocation, Object.freeze({
               attempt: execution.attempt,
@@ -195,6 +250,7 @@ export const createMergeBlockRunner = ({
             if (attemptState.status === 'blocked') {
               fail('MERGE_BLOCK_BLOCKED', '归并块 retry 已耗尽，后续 merge 不得跨越该缺口', error);
             }
+            execution = null;
             continue;
           }
           await mergeMaybeFault('after_turn');
@@ -220,6 +276,7 @@ export const createMergeBlockRunner = ({
             if (attemptState.status === 'blocked') {
               fail('MERGE_BLOCK_BLOCKED', '归并块 retry 已耗尽，后续 merge 不得跨越该缺口', error);
             }
+            execution = null;
             continue;
           }
           await mergeMaybeFault('after_reducer');

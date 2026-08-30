@@ -58,7 +58,8 @@ import {
   readScreenplayRun,
   recoverDeadScreenplayCalls,
   requestScreenplayCancel,
-  settleScreenplayCall
+  settleScreenplayCall,
+  withScreenplayNewWork
 } from './screenplay-pipeline/run-control.mjs';
 
 export { ScreenplayPipelineError } from './screenplay-pipeline/contracts.mjs';
@@ -205,7 +206,7 @@ export const createScreenplayPipelineSupervisor = ({
       if (activeExtractions.get(claimKey)?.promise === promise) activeExtractions.delete(claimKey);
     }
   };
-  const readPublicStatus = async ({ project, document, status }) => {
+  const readPublicStatus = async ({ project, document, status, runOverride = null }) => {
     const [extractions, episodeExtractions, mergeBlocks] = await Promise.all([
       readEpisodeCandidateResults(project.projectRoot, document),
       readEpisodeExtractionStates(project.projectRoot, document),
@@ -228,18 +229,19 @@ export const createScreenplayPipelineSupervisor = ({
       : await Promise.all(mergeBlocks.map(({ blockId }) => (
           readMergeExecutionSnapshot(project.projectRoot, blockId)
         )));
-    const run = mergeBlocks === null
+    const persistedRun = mergeBlocks === null
       ? null
       : await readScreenplayRun(project.projectRoot, document, mergeBlocks);
+    const run = runOverride ?? (persistedRun === null ? null : publicScreenplayRun(persistedRun));
     return Object.freeze({
       ...status,
-      ...(run === null ? {} : { run: publicScreenplayRun(run) }),
+      ...(run === null ? {} : { run }),
       ...(extractions.length > 0 ? { extractions } : {}),
       ...(episodeExtractions.length > 0 ? { episodeExtractions } : {}),
       ...(mergeBlocks === null ? {} : {
         mergeBlocks: mergeBlocks.map((mergeBlock, index) => mergeBlockStatus({
           ...mergeBlock,
-          runFence: partitionByBlock.has(mergeBlock.blockId)
+        runFence: partitionByBlock.has(mergeBlock.blockId)
             ? mergeBlock.runFence
             : run.runFence
         }, {
@@ -307,7 +309,10 @@ export const createScreenplayPipelineSupervisor = ({
         authorizeCompletion: () => assertScreenplayCallActive(
           project.projectRoot, document, blocks, admission
         ),
-        onCommitted
+        onCommitted,
+        authorizeNewWork: (operation) => withScreenplayNewWork(
+          project.projectRoot, document, blocks, admission, operation
+        )
       });
     } finally {
       await settleScreenplayCall(project.projectRoot, document, blocks, admission);
@@ -414,24 +419,30 @@ export const createScreenplayPipelineSupervisor = ({
     async pause({ projectId, operationId } = {}) {
       return withFrozenProjectSource(projectId, async ({ project, document, status }) => {
         const blocks = await readMergeBlocks(project.projectRoot, document);
-        await pauseScreenplayRun(project.projectRoot, document, blocks, operationId);
-        return readPublicStatus({ project, document, status });
+        const runOverride = await pauseScreenplayRun(
+          project.projectRoot, document, blocks, operationId
+        );
+        return readPublicStatus({ project, document, status, runOverride });
       });
     },
 
     async continue({ projectId, operationId } = {}) {
       return withFrozenProjectSource(projectId, async ({ project, document, status }) => {
         const blocks = await readMergeBlocks(project.projectRoot, document);
-        await continueScreenplayRun(project.projectRoot, document, blocks, operationId);
-        return readPublicStatus({ project, document, status });
+        const runOverride = await continueScreenplayRun(
+          project.projectRoot, document, blocks, operationId
+        );
+        return readPublicStatus({ project, document, status, runOverride });
       });
     },
 
     async cancel({ projectId, operationId } = {}) {
       return withFrozenProjectSource(projectId, async ({ project, document, status }) => {
         const blocks = await readMergeBlocks(project.projectRoot, document);
-        await requestScreenplayCancel(project.projectRoot, document, blocks, operationId);
-        return readPublicStatus({ project, document, status });
+        const runOverride = await requestScreenplayCancel(
+          project.projectRoot, document, blocks, operationId
+        );
+        return readPublicStatus({ project, document, status, runOverride });
       });
     },
 

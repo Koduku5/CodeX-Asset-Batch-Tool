@@ -4212,7 +4212,7 @@ for (const crashPhase of ['after_ready', 'after_claim', 'after_turn', 'after_red
   });
 }
 
-test('a trusted old-epoch reducer receipt stays atomic but cannot publish through the continued epoch', async (context) => {
+test('a trusted old-epoch reducer receipt is adopted once by Continue without another Agent turn', async (context) => {
   let faultArmed = true;
   let mergeCalls = 0;
   const setup = await createReadyMergeFixture(context, async (invocation) => {
@@ -4265,6 +4265,22 @@ test('a trusted old-epoch reducer receipt stays atomic but cannot publish throug
   assert.equal(isolated.mergeBlocks[0].partitionRevision, null);
   assert.deepEqual(isolated.mergeBlocks[0].mergeExecution.runFence, setup.frozen.run.runFence);
   assert.notDeepEqual(isolated.mergeBlocks[0].mergeExecution.runFence, continued.run.runFence);
+
+  const committed = await setup.fixture.supervisor.mergeFirstBlock({
+    projectId: setup.created.projectId,
+    operationId: 'continued-merge-from-trusted-reduction',
+    expectedPredecessor: null,
+    expectedRunFence: continued.run.runFence
+  });
+  assert.equal(committed.status, 'committed');
+  assert.deepEqual(committed.runFence, continued.run.runFence);
+  assert.equal(mergeCalls, 1);
+  assert.deepEqual(await setup.fixture.supervisor.mergeFirstBlock({
+    projectId: setup.created.projectId,
+    operationId: 'continued-merge-from-trusted-reduction',
+    expectedPredecessor: null,
+    expectedRunFence: continued.run.runFence
+  }), committed);
 });
 
 test('cross-service pause and continue operations have one replayable authoritative result', async (context) => {
@@ -4313,6 +4329,19 @@ test('cross-service pause and continue operations have one replayable authoritat
   const continueOperationId = continueOutcomes[0].status === 'fulfilled'
     ? 'continue-authority-a'
     : 'continue-authority-b';
+  assert.deepEqual(await peer.continue({
+    projectId: created.projectId,
+    operationId: continueOperationId
+  }), continueWinner);
+
+  await fixture.supervisor.pause({
+    projectId: created.projectId,
+    operationId: 'pause-after-authoritative-continue'
+  });
+  assert.deepEqual(await peer.pause({
+    projectId: created.projectId,
+    operationId: pauseOperationId
+  }), pauseWinner);
   assert.deepEqual(await peer.continue({
     projectId: created.projectId,
     operationId: continueOperationId
@@ -4446,6 +4475,43 @@ test('pause closes a merge waiter before it can claim after the active owner com
   assert.equal((await setup.fixture.supervisor.getStatus({
     projectId: setup.created.projectId
   })).run.lifecycle, 'paused');
+});
+
+test('pause wins the post-admission race before a project merge claim is persisted', async (context) => {
+  let readyEntered;
+  let releaseReady;
+  const entered = new Promise((resolve) => { readyEntered = resolve; });
+  const gate = new Promise((resolve) => { releaseReady = resolve; });
+  let mergeCalls = 0;
+  const setup = await createReadyMergeFixture(context, async (invocation) => {
+    mergeCalls += 1;
+    return { operations: validMergeOperations(invocation) };
+  }, {
+    mergeMaybeFault: async (phase) => {
+      if (phase === 'after_ready') {
+        readyEntered();
+        await gate;
+      }
+    }
+  });
+  const merging = setup.merge();
+  await entered;
+
+  const pausing = await setup.fixture.supervisor.pause({
+    projectId: setup.created.projectId,
+    operationId: 'pause-between-admission-and-claim'
+  });
+  assert.equal(pausing.run.lifecycle, 'pausing');
+  releaseReady();
+  await assert.rejects(merging, { code: 'SCREENPLAY_RUN_PAUSED' });
+
+  const paused = await setup.fixture.supervisor.getStatus({
+    projectId: setup.created.projectId
+  });
+  assert.equal(paused.run.lifecycle, 'paused');
+  assert.equal(paused.mergeBlocks[0].partitionRevision, null);
+  assert.equal(paused.mergeBlocks[0].mergeExecution, undefined);
+  assert.equal(mergeCalls, 0);
 });
 
 test('common Chinese separators and episode-scene slug lines are recognized as original labels', async (context) => {

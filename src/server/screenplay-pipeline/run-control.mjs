@@ -23,6 +23,7 @@ const MAX_RUN_STATE_BYTES = 1024 * 1024;
 const wait = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 const exactKeys = (value, keys) => value && typeof value === 'object' && !Array.isArray(value)
   && Object.keys(value).sort().join('\0') === [...keys].sort().join('\0');
+const publicCallFrom = ({ leaseToken: _leaseToken, ...call }) => structuredClone(call);
 
 const runFenceIsValid = (value, runId = null) => value
   && exactKeys(value, ['executionId', 'fenceEpoch', 'runId'])
@@ -77,11 +78,30 @@ const validateState = (value, document, blocks) => {
   }
   const operationIds = new Set();
   for (const operation of value.operations) {
-    if (!exactKeys(operation, ['action', 'operationId', 'revision'])
+    if (!exactKeys(operation, ['action', 'operationId', 'result', 'revision'])
       || !episodeOperationIdIsValid(operation.operationId)
       || operationIds.has(operation.operationId)
       || !['pause', 'continue', 'cancel'].includes(operation.action)
-      || !Number.isSafeInteger(operation.revision) || operation.revision < 1) {
+      || !Number.isSafeInteger(operation.revision) || operation.revision < 1
+      || operation.revision > value.revision
+      || !exactKeys(operation.result, ['activeCalls', 'lifecycle', 'runFence'])
+      || !LIFECYCLES.has(operation.result.lifecycle)
+      || !runFenceIsValid(operation.result.runFence, value.runId)
+      || operation.result.runFence.fenceEpoch > value.runFence.fenceEpoch
+      || !Array.isArray(operation.result.activeCalls)
+      || operation.result.activeCalls.some((call) => !exactKeys(call, [
+        'admissionId', 'key', 'kind', 'operationId', 'runFence'
+      ])
+        || typeof call.admissionId !== 'string'
+        || !CALL_KINDS.has(call.kind)
+        || typeof call.key !== 'string' || !call.key
+        || !episodeOperationIdIsValid(call.operationId)
+        || !runFenceIsValid(call.runFence, value.runId)
+        || call.runFence.fenceEpoch > operation.result.runFence.fenceEpoch)
+      || (operation.action === 'pause'
+        && !['pausing', 'paused'].includes(operation.result.lifecycle))
+      || (operation.action === 'continue' && operation.result.lifecycle !== 'running')
+      || (operation.action === 'cancel' && operation.result.lifecycle !== 'cancel_requested')) {
       fail('SCREENPLAY_RUN_STATE_INVALID', '剧本 run operation ledger 无效');
     }
     operationIds.add(operation.operationId);
@@ -157,6 +177,16 @@ const callLeasePath = (projectRoot, admissionId) => join(
   `${admissionId}.json`
 );
 
+const controlResultFrom = (state, operation) => Object.freeze({
+  runId: state.runId,
+  sourceFingerprint: state.sourceFingerprint,
+  planFingerprint: state.planFingerprint,
+  lifecycle: operation.result.lifecycle,
+  runFence: structuredClone(operation.result.runFence),
+  revision: operation.revision,
+  activeCalls: structuredClone(operation.result.activeCalls)
+});
+
 export const ensureScreenplayRun = async (projectRoot, document, blocks) => withControlLock(
   projectRoot,
   async () => {
@@ -172,24 +202,45 @@ export const readScreenplayRun = async (projectRoot, document, blocks) => {
   return state;
 };
 
-export const pauseScreenplayRun = async (
-  projectRoot, document, blocks, operationId
+const applyControlTransition = (
+  projectRoot, document, blocks, { operationId, action, transition }
 ) => withControlLock(projectRoot, async () => {
   if (!episodeOperationIdIsValid(operationId)) fail('INVALID_OPERATION_ID', 'operationId 格式无效');
   const state = await readState(projectRoot, document, blocks);
   if (state === null) fail('SCREENPLAY_RUN_STATE_INVALID', '冻结计划缺少持久 run authority');
   const replay = state.operations.find((operation) => operation.operationId === operationId);
   if (replay) {
-    if (replay.action !== 'pause') fail('SCREENPLAY_RUN_OPERATION_CONFLICT', 'operationId 已用于其他 run 命令');
-    return state;
+    if (replay.action !== action) fail('SCREENPLAY_RUN_OPERATION_CONFLICT', 'operationId 已用于其他 run 命令');
+    return controlResultFrom(state, replay);
   }
-  if (state.lifecycle !== 'running') {
-    fail('SCREENPLAY_RUN_OPERATION_CONFLICT', '当前 run 不能接受新的 pause operation');
-  }
+  transition(state);
   state.revision += 1;
-  state.lifecycle = state.activeCalls.length === 0 ? 'paused' : 'pausing';
-  state.operations.push({ action: 'pause', operationId, revision: state.revision });
-  return writeState(projectRoot, state, document, blocks);
+  const recorded = {
+    action,
+    operationId,
+    revision: state.revision,
+    result: {
+      lifecycle: state.lifecycle,
+      runFence: structuredClone(state.runFence),
+      activeCalls: state.activeCalls.map(publicCallFrom)
+    }
+  };
+  state.operations.push(recorded);
+  await writeState(projectRoot, state, document, blocks);
+  return controlResultFrom(state, recorded);
+});
+
+export const pauseScreenplayRun = async (
+  projectRoot, document, blocks, operationId
+) => applyControlTransition(projectRoot, document, blocks, {
+  operationId,
+  action: 'pause',
+  transition: (state) => {
+    if (state.lifecycle !== 'running') {
+      fail('SCREENPLAY_RUN_OPERATION_CONFLICT', '当前 run 不能接受新的 pause operation');
+    }
+    state.lifecycle = state.activeCalls.length === 0 ? 'paused' : 'pausing';
+  }
 });
 
 export const assertScreenplayRunWritable = async (projectRoot, document, blocks) => {
@@ -200,49 +251,33 @@ export const assertScreenplayRunWritable = async (projectRoot, document, blocks)
 
 export const continueScreenplayRun = async (
   projectRoot, document, blocks, operationId
-) => withControlLock(projectRoot, async () => {
-  if (!episodeOperationIdIsValid(operationId)) fail('INVALID_OPERATION_ID', 'operationId 格式无效');
-  const state = await readState(projectRoot, document, blocks);
-  if (state === null) fail('SCREENPLAY_RUN_STATE_INVALID', '冻结计划缺少持久 run authority');
-  const replay = state.operations.find((operation) => operation.operationId === operationId);
-  if (replay) {
-    if (replay.action !== 'continue') {
-      fail('SCREENPLAY_RUN_OPERATION_CONFLICT', 'operationId 已用于其他 run 命令');
+) => applyControlTransition(projectRoot, document, blocks, {
+  operationId,
+  action: 'continue',
+  transition: (state) => {
+    if (state.lifecycle !== 'paused') {
+      fail('SCREENPLAY_RUN_NOT_PAUSED', '只有活动调用全部终态后的 paused run 才能 Continue');
     }
-    return state;
+    state.lifecycle = 'running';
+    state.runFence = {
+      runId: state.runId,
+      executionId: `execution-${randomUUID().replaceAll('-', '')}`,
+      fenceEpoch: state.runFence.fenceEpoch + 1
+    };
   }
-  if (state.lifecycle !== 'paused') {
-    fail('SCREENPLAY_RUN_NOT_PAUSED', '只有活动调用全部终态后的 paused run 才能 Continue');
-  }
-  state.revision += 1;
-  state.lifecycle = 'running';
-  state.runFence = {
-    runId: state.runId,
-    executionId: `execution-${randomUUID().replaceAll('-', '')}`,
-    fenceEpoch: state.runFence.fenceEpoch + 1
-  };
-  state.operations.push({ action: 'continue', operationId, revision: state.revision });
-  return writeState(projectRoot, state, document, blocks);
 });
 
 export const requestScreenplayCancel = async (
   projectRoot, document, blocks, operationId
-) => withControlLock(projectRoot, async () => {
-  if (!episodeOperationIdIsValid(operationId)) fail('INVALID_OPERATION_ID', 'operationId 格式无效');
-  const state = await readState(projectRoot, document, blocks);
-  if (state === null) fail('SCREENPLAY_RUN_STATE_INVALID', '冻结计划缺少持久 run authority');
-  const replay = state.operations.find((operation) => operation.operationId === operationId);
-  if (replay) {
-    if (replay.action !== 'cancel') fail('SCREENPLAY_RUN_OPERATION_CONFLICT', 'operationId 已用于其他 run 命令');
-    return state;
+) => applyControlTransition(projectRoot, document, blocks, {
+  operationId,
+  action: 'cancel',
+  transition: (state) => {
+    if (!['pausing', 'paused'].includes(state.lifecycle)) {
+      fail('SCREENPLAY_CANCEL_UPGRADE_NOT_ALLOWED', 'Ticket 11 只允许从暂停收尾升级 cancel');
+    }
+    state.lifecycle = 'cancel_requested';
   }
-  if (!['pausing', 'paused'].includes(state.lifecycle)) {
-    fail('SCREENPLAY_CANCEL_UPGRADE_NOT_ALLOWED', 'Ticket 11 只允许从暂停收尾升级 cancel');
-  }
-  state.revision += 1;
-  state.lifecycle = 'cancel_requested';
-  state.operations.push({ action: 'cancel', operationId, revision: state.revision });
-  return writeState(projectRoot, state, document, blocks);
 });
 
 export const admitScreenplayCall = async (
@@ -314,6 +349,20 @@ export const assertScreenplayCallActive = async (
   return state;
 });
 
+export const withScreenplayNewWork = (
+  projectRoot, document, blocks, admission, operation
+) => withControlLock(projectRoot, async () => {
+  const state = await readState(projectRoot, document, blocks);
+  const active = state?.activeCalls.find(({ admissionId }) => admissionId === admission.admissionId);
+  if (!active || !sameJson(active, admission)) {
+    fail('SCREENPLAY_RUN_FENCE_RETIRED', '调用不再持有精确 run admission');
+  }
+  if (state.lifecycle !== 'running') {
+    fail('SCREENPLAY_RUN_PAUSED', 'Pause 后禁止创建新 attempt');
+  }
+  return operation();
+});
+
 export const settleScreenplayCall = async (
   projectRoot, document, blocks, admission
 ) => withControlLock(projectRoot, async () => {
@@ -364,6 +413,5 @@ export const publicScreenplayRun = (state) => Object.freeze({
   lifecycle: state.lifecycle,
   runFence: structuredClone(state.runFence),
   revision: state.revision,
-  activeCalls: structuredClone(state.activeCalls)
-    .map(({ leaseToken: _leaseToken, ...call }) => call)
+  activeCalls: state.activeCalls.map(publicCallFrom)
 });
