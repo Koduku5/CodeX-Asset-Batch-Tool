@@ -333,6 +333,12 @@ export const createLifecycleOutputPublication = ({
           publicationMode: state.publicationMode,
           maybeFault: async (stage, payload) => {
             if (stage === 'after_namespace_create_before_identity') {
+              await persistState({
+                ...state,
+                phase: 'installed',
+                candidateIdentity: payload.sourceIdentity,
+                publishedIdentity: payload.targetIdentity
+              });
               await lifecycleFault('after_lifecycle_output_namespace_unjournaled');
             } else if (stage === 'after_link_identity') {
               await persistState({

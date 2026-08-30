@@ -184,6 +184,7 @@ export const installExclusivePublication = async ({
     }
     return Object.freeze(installed);
   } catch (error) {
+    if (error?.simulateProcessCrash === true) throw error;
     if (published && targetOwnershipIdentity !== null) {
       let retracted = false;
       const privateTarget = `${targetPath}.${randomUUID()}.exclusive-retract`;
