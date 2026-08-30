@@ -6,6 +6,7 @@ import {
   sanitizeScreenplayFilename
 } from './software-workspace/contracts.mjs';
 import { fail } from './screenplay-pipeline/contracts.mjs';
+import { extractScreenplayDocxText } from './screenplay-pipeline/docx-text-extractor.mjs';
 import { prepareScreenplaySource } from './screenplay-pipeline/source-document.mjs';
 import {
   readScreenplayPipelineState,
@@ -16,7 +17,8 @@ export { ScreenplayPipelineError } from './screenplay-pipeline/contracts.mjs';
 
 export const createScreenplayPipelineSupervisor = ({
   workspace,
-  clock = () => new Date()
+  clock = () => new Date(),
+  extractDocxText = extractScreenplayDocxText
 } = {}) => {
   if (!workspace || typeof workspace.createProjectFromScreenplay !== 'function'
     || typeof workspace.getProject !== 'function'
@@ -24,14 +26,25 @@ export const createScreenplayPipelineSupervisor = ({
     throw new TypeError('workspace must provide project creation, lookup, and run start');
   }
   if (typeof clock !== 'function') throw new TypeError('clock must be a function');
+  if (typeof extractDocxText !== 'function') throw new TypeError('extractDocxText must be a function');
   return Object.freeze({
-    async createProject({ displayName, screenplay } = {}) {
+    async createProject({ displayName, screenplay, screenplays } = {}) {
       const projectId = projectIdFromDisplayName(displayName);
-      const filename = sanitizeScreenplayFilename(screenplay?.filename);
-      const prepared = prepareScreenplaySource({
+      if (screenplay !== undefined && screenplays !== undefined) {
+        fail('INVALID_UPLOAD_BODY', 'screenplay 与 screenplays 不能同时提供');
+      }
+      const requestedSources = screenplays ?? [screenplay];
+      if (!Array.isArray(requestedSources) || requestedSources.length === 0) {
+        fail('INVALID_UPLOAD_BODY', '至少需要一个剧本来源');
+      }
+      const sources = requestedSources.map((source) => ({
+        filename: sanitizeScreenplayFilename(source?.filename),
+        buffer: source?.buffer
+      }));
+      const prepared = await prepareScreenplaySource({
         projectId,
-        filename,
-        buffer: screenplay?.buffer,
+        sources,
+        extractDocxText,
         createdAt: clock().toISOString()
       });
       const project = await workspace.createProjectFromScreenplay(displayName, prepared);
@@ -49,19 +62,23 @@ export const createScreenplayPipelineSupervisor = ({
     async start({ projectId } = {}) {
       return workspace.startScreenplayRun(projectId, async (project) => {
         const persisted = await readScreenplayPipelineState(project.projectRoot, projectId);
-        const sourcePath = join(project.screenplayRoot, persisted.document.sourceFilename);
-        const info = await lstat(sourcePath).catch((error) => {
-          fail('SCREENPLAY_SOURCE_CHANGED', '剧本来源已缺失；请新建项目导入换稿', error);
-        });
-        if (!info.isFile() || info.isSymbolicLink()) {
-          fail('SCREENPLAY_SOURCE_CHANGED', '剧本来源不再是安全普通文件；请新建项目导入换稿');
+        const sources = [];
+        for (const manifestEntry of persisted.document.sourceManifest) {
+          const sourcePath = join(project.screenplayRoot, manifestEntry.name);
+          const info = await lstat(sourcePath).catch((error) => {
+            fail('SCREENPLAY_SOURCE_CHANGED', '剧本来源已缺失；请新建项目导入换稿', error);
+          });
+          if (!info.isFile() || info.isSymbolicLink()) {
+            fail('SCREENPLAY_SOURCE_CHANGED', '剧本来源不再是安全普通文件；请新建项目导入换稿');
+          }
+          sources.push({ filename: manifestEntry.name, buffer: await readFile(sourcePath) });
         }
         let prepared;
         try {
-          prepared = prepareScreenplaySource({
+          prepared = await prepareScreenplaySource({
             projectId,
-            filename: persisted.document.sourceFilename,
-            buffer: await readFile(sourcePath),
+            sources,
+            extractDocxText,
             createdAt: persisted.document.createdAt
           });
         } catch (error) {

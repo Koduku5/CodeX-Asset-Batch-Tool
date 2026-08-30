@@ -20,6 +20,34 @@ const SCENE_HEADING = new RegExp(
   'u'
 );
 
+export const MAX_NORMALIZED_SCREENPLAY_BYTES = 5 * 1024 * 1024;
+
+const naturalFilenameParts = (filename) => filename
+  .toLocaleLowerCase('en-US')
+  .split(/([0-9]+)/gu)
+  .filter(Boolean)
+  .map((part) => (/^[0-9]+$/u.test(part) ? BigInt(part) : part));
+
+const compareCodePoints = (left, right) => left < right ? -1 : left > right ? 1 : 0;
+
+const compareNaturalFilenames = (left, right) => {
+  const leftParts = naturalFilenameParts(left.filename);
+  const rightParts = naturalFilenameParts(right.filename);
+  for (let index = 0; index < Math.max(leftParts.length, rightParts.length); index += 1) {
+    if (leftParts[index] === undefined) return -1;
+    if (rightParts[index] === undefined) return 1;
+    if (typeof leftParts[index] === typeof rightParts[index]) {
+      const comparison = typeof leftParts[index] === 'bigint'
+        ? leftParts[index] < rightParts[index] ? -1 : leftParts[index] > rightParts[index] ? 1 : 0
+        : compareCodePoints(leftParts[index], rightParts[index]);
+      if (comparison !== 0) return comparison;
+      continue;
+    }
+    return typeof leftParts[index] === 'bigint' ? -1 : 1;
+  }
+  return compareCodePoints(left.filename, right.filename);
+};
+
 const normalizedLines = (text) => {
   const lines = [];
   let startByte = 0;
@@ -76,18 +104,78 @@ export const sourceFingerprintFor = (sourceManifest) => createHash('sha256')
   .update(JSON.stringify(sourceManifest), 'utf8')
   .digest('hex');
 
-export const prepareScreenplaySource = ({ projectId, filename, buffer, createdAt }) => {
-  if (!['.txt', '.md'].includes(extname(filename).toLocaleLowerCase('en-US'))) {
-    fail('UNSUPPORTED_SCREENPLAY_TYPE', '当前视觉资产生产管线只接受 TXT 或 Markdown 剧本');
-  }
+const normalizeSourceText = (text) => text
+  .replace(/^\uFEFF/u, '')
+  .replace(/\r\n?/gu, '\n')
+  .normalize('NFC');
+
+const prepareSource = async ({ filename, buffer }, extractDocxText) => {
   if (!(buffer instanceof Uint8Array)) fail('INVALID_UPLOAD_BODY', '剧本内容必须是字节数据');
+  const extension = extname(filename).toLocaleLowerCase('en-US');
+  if (extension === '.docx') {
+    let extracted;
+    try {
+      extracted = await extractDocxText({ filename, buffer: Buffer.from(buffer) });
+    } catch (error) {
+      if (error?.code === 'SCREENPLAY_DOCX_INVALID') throw error;
+      fail('SCREENPLAY_DOCX_INVALID', `无法提取 Word 剧本正文：${filename}`, error);
+    }
+    if (typeof extracted !== 'string') {
+      fail('SCREENPLAY_DOCX_INVALID', `Word 剧本正文提取结果无效：${filename}`);
+    }
+    return Object.freeze({
+      filename,
+      buffer: Buffer.from(buffer),
+      normalizedText: normalizeSourceText(extracted)
+    });
+  }
+  if (!['.txt', '.md'].includes(extension)) {
+    fail('UNSUPPORTED_SCREENPLAY_TYPE', '当前视觉资产生产管线只接受 TXT、Markdown 或 DOCX 剧本');
+  }
   let decoded;
   try {
     decoded = new TextDecoder('utf-8', { fatal: true }).decode(buffer);
   } catch (error) {
     fail('SCREENPLAY_ENCODING_UNSUPPORTED', 'TXT 剧本必须使用 UTF-8 编码', error);
   }
-  const normalizedText = decoded.replace(/^\uFEFF/u, '').replace(/\r\n?/gu, '\n').normalize('NFC');
+  return Object.freeze({
+    filename,
+    buffer: Buffer.from(buffer),
+    normalizedText: normalizeSourceText(decoded)
+  });
+};
+
+export const prepareScreenplaySource = async ({
+  projectId,
+  filename,
+  buffer,
+  sources = null,
+  extractDocxText,
+  createdAt
+}) => {
+  const requestedSources = sources ?? [{ filename, buffer }];
+  if (!Array.isArray(requestedSources) || requestedSources.length === 0) {
+    fail('INVALID_UPLOAD_BODY', '至少需要一个剧本来源');
+  }
+  if (typeof extractDocxText !== 'function') {
+    throw new TypeError('extractDocxText must be a function');
+  }
+  const orderedSources = [...requestedSources].sort(compareNaturalFilenames);
+  if (new Set(orderedSources.map((source) => source.filename)).size !== orderedSources.length) {
+    fail('DUPLICATE_SCREENPLAY_FILENAME', '剧本来源文件名不能重复');
+  }
+  const preparedSources = [];
+  for (const source of orderedSources) {
+    preparedSources.push(await prepareSource(source, extractDocxText));
+  }
+  const normalizedText = preparedSources.map((source) => source.normalizedText).join('\n');
+  const normalizedByteLength = Buffer.byteLength(normalizedText, 'utf8');
+  if (normalizedByteLength > MAX_NORMALIZED_SCREENPLAY_BYTES) {
+    fail(
+      'SCREENPLAY_BODY_TOO_LARGE',
+      `规范化剧本正文总量不能超过 ${MAX_NORMALIZED_SCREENPLAY_BYTES} 字节`
+    );
+  }
   const episodes = indexScenes(parseEpisodes(normalizedText));
   if (episodes.length === 0 || episodes.every((episode) => episode.scenes.length === 0)) {
     fail(
@@ -95,25 +183,28 @@ export const prepareScreenplaySource = ({ projectId, filename, buffer, createdAt
       '无法同时识别剧本的集边界和场景边界；不会创建可运行项目'
     );
   }
-  const sourceManifest = Object.freeze([Object.freeze({
-    name: filename,
-    size: buffer.byteLength,
-    sha256: createHash('sha256').update(buffer).digest('hex')
-  })]);
+  const sourceManifest = Object.freeze(preparedSources.map((source) => Object.freeze({
+    name: source.filename,
+    size: source.buffer.byteLength,
+    sha256: createHash('sha256').update(source.buffer).digest('hex')
+  })));
   const sourceFingerprint = sourceFingerprintFor(sourceManifest);
   return Object.freeze({
-    source: Object.freeze({ filename, buffer: Buffer.from(buffer) }),
+    sources: Object.freeze(preparedSources.map((source) => Object.freeze({
+      filename: source.filename,
+      buffer: source.buffer
+    }))),
     document: Object.freeze({
       protocolVersion: SCREENPLAY_PIPELINE_PROTOCOL_VERSION,
       layoutVersion: PROJECT_STORAGE_LAYOUT_VERSION,
       owner: SCREENPLAY_PIPELINE_OWNER,
       projectId,
       phase: 'ready',
-      sourceFilename: filename,
+      sourceFilename: preparedSources[0].filename,
       sourceManifest,
       sourceFingerprint,
       sourceFrozenAt: null,
-      normalizedByteLength: Buffer.byteLength(normalizedText, 'utf8'),
+      normalizedByteLength,
       normalizedText,
       episodes: Object.freeze(episodes),
       createdAt,

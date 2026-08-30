@@ -19,9 +19,15 @@ export const createProjectDirectory = async (workspace, {
 }) => {
   if (screenplay && (
     screenplay.document?.projectId !== projectId
-    || screenplay.document?.sourceFilename !== screenplay.source?.filename
-    || sanitizeScreenplayFilename(screenplay.source?.filename) !== screenplay.source.filename
-    || !(screenplay.source.buffer instanceof Uint8Array)
+    || !Array.isArray(screenplay.sources)
+    || screenplay.sources.length === 0
+    || screenplay.document?.sourceFilename !== screenplay.sources[0]?.filename
+    || screenplay.sources.some((source) => (
+      sanitizeScreenplayFilename(source?.filename) !== source.filename
+      || !(source.buffer instanceof Uint8Array)
+    ))
+    || screenplay.sources.map((source) => source.filename).join('\0')
+      !== screenplay.document?.sourceManifest?.map((source) => source.name).join('\0')
   )) {
     fail('INVALID_SCREENPLAY_PROJECT', '规范化剧本与目标项目不匹配');
   }
@@ -48,10 +54,12 @@ export const createProjectDirectory = async (workspace, {
     await createProjectEnvelope(stagingRoot, metadata);
     await ensureCurrentProjectLayoutV4(stagingRoot);
     if (screenplay) {
-      await writeFile(join(stagingRoot, '剧本', screenplay.source.filename), screenplay.source.buffer, {
-        flag: 'wx',
-        mode: 0o600
-      });
+      for (const source of screenplay.sources) {
+        await writeFile(join(stagingRoot, '剧本', source.filename), source.buffer, {
+          flag: 'wx',
+          mode: 0o600
+        });
+      }
       await writeInitialScreenplayPipelineState(stagingRoot, screenplay.document);
     }
     await renameWithRetry(stagingRoot, projectRoot);

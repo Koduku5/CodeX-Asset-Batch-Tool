@@ -74,11 +74,11 @@ const validDocument = (document, expectedProjectId) => {
     || !['ready', 'frozen'].includes(document.phase)
     || typeof document.sourceFilename !== 'string' || !document.sourceFilename
     || document.sourceFilename.includes('/') || document.sourceFilename.includes('\\')
-    || !/\.(?:md|txt)$/iu.test(document.sourceFilename)
+    || !/\.(?:docx|md|txt)$/iu.test(document.sourceFilename)
     || typeof document.normalizedText !== 'string' || document.normalizedText.includes('\r')
     || !Number.isSafeInteger(document.normalizedByteLength)
     || document.normalizedByteLength !== Buffer.byteLength(document.normalizedText, 'utf8')
-    || !Array.isArray(document.sourceManifest) || document.sourceManifest.length !== 1
+    || !Array.isArray(document.sourceManifest) || document.sourceManifest.length === 0
     || document.sourceManifest[0]?.name !== document.sourceFilename
     || typeof document.sourceFingerprint !== 'string'
     || document.sourceFingerprint !== sourceFingerprintFor(document.sourceManifest)
@@ -94,8 +94,10 @@ const publicStatus = (document) => Object.freeze({
   layoutVersion: document.layoutVersion,
   phase: document.phase,
   sourceFingerprint: document.sourceFingerprint,
+  sourceManifest: structuredClone(document.sourceManifest),
   sourceFrozenAt: document.sourceFrozenAt,
   normalizedByteLength: document.normalizedByteLength,
+  normalizedText: document.normalizedText,
   episodes: structuredClone(document.episodes),
   createdAt: document.createdAt,
   updatedAt: document.updatedAt

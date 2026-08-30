@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -12,7 +13,33 @@ import {
 import { createScreenplayPipelineSupervisor } from '../src/server/screenplay-pipeline-supervisor.mjs';
 import { createSoftwareWorkspace } from '../src/server/software-workspace.mjs';
 
-const createFixture = async (context) => {
+const MAX_NORMALIZED_SCREENPLAY_BYTES = 5 * 1024 * 1024;
+
+const screenplayWithNormalizedByteLength = (byteLength) => {
+  const required = '第一集 起点\n第1场 客厅\n';
+  return `${required}${'a'.repeat(byteLength - Buffer.byteLength(required))}`;
+};
+
+const runPython = (argumentsList) => new Promise((resolve, reject) => {
+  const child = process.platform === 'win32'
+    ? spawn('powershell.exe', [
+      '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File',
+      join(process.cwd(), 'engine', 'scripts', 'commands', 'python.ps1'),
+      ...argumentsList
+    ], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
+    : spawn(process.env.KA_PYTHON_RUNTIME ?? 'python3', argumentsList, {
+      stdio: ['ignore', 'pipe', 'pipe']
+    });
+  const stderr = [];
+  child.stderr.on('data', (chunk) => stderr.push(Buffer.from(chunk)));
+  child.once('error', reject);
+  child.once('close', (code, signal) => {
+    if (code === 0 && !signal) resolve();
+    else reject(new Error(Buffer.concat(stderr).toString('utf8') || `python exited with ${signal ?? code}`));
+  });
+});
+
+const createFixture = async (context, { extractDocxText } = {}) => {
   const root = await mkdtemp(join(tmpdir(), 'ka-screenplay-pipeline-'));
   context.after(() => rm(root, { recursive: true, force: true }));
   const engineRoot = join(root, 'engine');
@@ -22,7 +49,8 @@ const createFixture = async (context) => {
   const workspace = createSoftwareWorkspace({ softwareRoot, engineRoot });
   const supervisor = createScreenplayPipelineSupervisor({
     workspace,
-    clock: () => new Date('2026-08-30T01:02:03.000Z')
+    clock: () => new Date('2026-08-30T01:02:03.000Z'),
+    ...(extractDocxText ? { extractDocxText } : {})
   });
   return { root, softwareRoot, workspace, supervisor };
 };
@@ -119,6 +147,193 @@ test('TXT screenplay creates a layout v4 project with traceable episode and scen
   assert.equal(progress.protocolVersion, 1);
   assert.equal(progress.owner, 'screenplay-pipeline');
   assert.deepEqual(progress.sourceManifest, expectedSourceManifest);
+});
+
+test('normalized screenplay body accepts the exact 5 MiB boundary and rejects one byte more atomically', async (context) => {
+  const fixture = await createFixture(context);
+
+  const below = await fixture.supervisor.createProject({
+    displayName: '正文低于边界',
+    screenplay: {
+      filename: 'below.txt',
+      buffer: Buffer.from(screenplayWithNormalizedByteLength(MAX_NORMALIZED_SCREENPLAY_BYTES - 1))
+    }
+  });
+  const exact = await fixture.supervisor.createProject({
+    displayName: '正文恰好边界',
+    screenplay: {
+      filename: 'exact.txt',
+      buffer: Buffer.from(screenplayWithNormalizedByteLength(MAX_NORMALIZED_SCREENPLAY_BYTES))
+    }
+  });
+
+  assert.equal((await fixture.supervisor.getStatus({ projectId: below.projectId })).normalizedByteLength,
+    MAX_NORMALIZED_SCREENPLAY_BYTES - 1);
+  assert.equal((await fixture.supervisor.getStatus({ projectId: exact.projectId })).normalizedByteLength,
+    MAX_NORMALIZED_SCREENPLAY_BYTES);
+  await assert.rejects(
+    fixture.supervisor.createProject({
+      displayName: '正文超过边界',
+      screenplay: {
+        filename: 'above.txt',
+        buffer: Buffer.from(screenplayWithNormalizedByteLength(MAX_NORMALIZED_SCREENPLAY_BYTES + 1))
+      }
+    }),
+    { code: 'SCREENPLAY_BODY_TOO_LARGE' }
+  );
+  assert.deepEqual((await fixture.workspace.listProjects()).map(({ displayName }) => displayName).sort(), [
+    '正文低于边界',
+    '正文恰好边界'
+  ]);
+});
+
+test('multiple text sources use deterministic natural filename order for one normalized body and fingerprint', async (context) => {
+  const fixture = await createFixture(context);
+  const part2 = '第一集 Cafe\u0301\r\n第1场 客厅\r\n门铃响起。';
+  const part10 = '\uFEFF第二集 归航\r第2场 码头\r船只靠岸。';
+  const inputs = [
+    { filename: 'part10.txt', buffer: Buffer.from(part10) },
+    { filename: 'part2.md', buffer: Buffer.from(part2) }
+  ];
+
+  const first = await fixture.supervisor.createProject({
+    displayName: '多文件顺序一',
+    screenplays: inputs
+  });
+  const second = await fixture.supervisor.createProject({
+    displayName: '多文件顺序二',
+    screenplays: [...inputs].reverse()
+  });
+  const firstStatus = await fixture.supervisor.getStatus({ projectId: first.projectId });
+  const secondStatus = await fixture.supervisor.getStatus({ projectId: second.projectId });
+  const expectedText = '第一集 Caf\u00e9\n第1场 客厅\n门铃响起。\n第二集 归航\n第2场 码头\n船只靠岸。';
+
+  assert.equal(firstStatus.normalizedText, expectedText);
+  assert.equal(firstStatus.normalizedByteLength, Buffer.byteLength(expectedText));
+  assert.deepEqual(firstStatus.sourceManifest.map(({ name }) => name), ['part2.md', 'part10.txt']);
+  assert.equal(secondStatus.normalizedText, expectedText);
+  assert.equal(secondStatus.sourceFingerprint, firstStatus.sourceFingerprint);
+  assert.deepEqual(secondStatus.sourceManifest, firstStatus.sourceManifest);
+});
+
+test('DOCX body text and mixed sources share normalization, ordering, and aggregate size semantics', async (context) => {
+  const extractionCalls = [];
+  const fixture = await createFixture(context, {
+    extractDocxText: async ({ filename, buffer }) => {
+      extractionCalls.push({ filename, bytes: buffer.toString('utf8') });
+      return '第一集 DOCX\r\n第1场 表格\r\nCafe\u0301';
+    }
+  });
+
+  const docxOnly = await fixture.supervisor.createProject({
+    displayName: 'Word 正文',
+    screenplay: { filename: 'script.docx', buffer: Buffer.from('docx-container') }
+  });
+  const mixed = await fixture.supervisor.createProject({
+    displayName: '混合正文',
+    screenplays: [
+      { filename: 'part10.txt', buffer: Buffer.from('第二集 文本\r第2场 码头\r靠岸。') },
+      { filename: 'part2.docx', buffer: Buffer.from('mixed-docx-container') }
+    ]
+  });
+  const docxStatus = await fixture.supervisor.getStatus({ projectId: docxOnly.projectId });
+  const mixedStatus = await fixture.supervisor.getStatus({ projectId: mixed.projectId });
+  const frozenMixed = await fixture.supervisor.start({ projectId: mixed.projectId });
+
+  assert.equal(docxStatus.normalizedText, '第一集 DOCX\n第1场 表格\nCaf\u00e9');
+  assert.equal(
+    mixedStatus.normalizedText,
+    '第一集 DOCX\n第1场 表格\nCaf\u00e9\n第二集 文本\n第2场 码头\n靠岸。'
+  );
+  assert.deepEqual(mixedStatus.sourceManifest.map(({ name }) => name), ['part2.docx', 'part10.txt']);
+  assert.equal(frozenMixed.phase, 'frozen');
+  assert.equal(frozenMixed.normalizedText, mixedStatus.normalizedText);
+  assert.equal(frozenMixed.sourceFingerprint, mixedStatus.sourceFingerprint);
+  assert.deepEqual(extractionCalls, [
+    { filename: 'script.docx', bytes: 'docx-container' },
+    { filename: 'part2.docx', bytes: 'mixed-docx-container' },
+    { filename: 'part2.docx', bytes: 'mixed-docx-container' }
+  ]);
+});
+
+test('default DOCX boundary reads main-document paragraphs and tables but excludes headers', async (context) => {
+  const fixture = await createFixture(context);
+  const docxPath = join(fixture.root, 'real-screenplay.docx');
+  await runPython([
+    '-c',
+    [
+      'from docx import Document',
+      'import sys',
+      'document = Document()',
+      "document.sections[0].header.paragraphs[0].text = '页眉不应进入正文'",
+      "document.add_paragraph('第一集 真实DOCX')",
+      "document.add_paragraph('第1场 客厅')",
+      'table = document.add_table(rows=1, cols=1)',
+      "table.cell(0, 0).text = '表格正文'",
+      'document.save(sys.argv[1])'
+    ].join(';'),
+    docxPath
+  ]);
+
+  const created = await fixture.supervisor.createProject({
+    displayName: '真实 Word 正文',
+    screenplay: { filename: 'real.docx', buffer: await readFile(docxPath) }
+  });
+  const status = await fixture.supervisor.getStatus({ projectId: created.projectId });
+
+  assert.equal(status.normalizedText, '第一集 真实DOCX\n第1场 客厅\n表格正文');
+  assert.doesNotMatch(status.normalizedText, /页眉/u);
+});
+
+test('mixed-source 5 MiB gate counts combined body bytes but excludes DOCX container overhead', async (context) => {
+  const twoMiBBody = screenplayWithNormalizedByteLength(2 * 1024 * 1024);
+  const exactRemainder = screenplayWithNormalizedByteLength(
+    MAX_NORMALIZED_SCREENPLAY_BYTES - Buffer.byteLength(twoMiBBody) - 1
+  );
+  const fixture = await createFixture(context, {
+    extractDocxText: async ({ filename }) => filename === 'overhead.docx'
+      ? '第一集 正文\n第1场 客厅\n正文很短。'
+      : exactRemainder
+  });
+
+  const overhead = await fixture.supervisor.createProject({
+    displayName: '容器开销不计正文',
+    screenplay: {
+      filename: 'overhead.docx',
+      buffer: Buffer.alloc(MAX_NORMALIZED_SCREENPLAY_BYTES + 128)
+    }
+  });
+  const exact = await fixture.supervisor.createProject({
+    displayName: '混合正文恰好边界',
+    screenplays: [
+      { filename: 'part1.txt', buffer: Buffer.from(twoMiBBody) },
+      { filename: 'part2.docx', buffer: Buffer.from('small-container') }
+    ]
+  });
+
+  assert.equal((await fixture.supervisor.getStatus({ projectId: overhead.projectId })).normalizedByteLength,
+    Buffer.byteLength('第一集 正文\n第1场 客厅\n正文很短。'));
+  assert.equal((await fixture.supervisor.getStatus({ projectId: exact.projectId })).normalizedByteLength,
+    MAX_NORMALIZED_SCREENPLAY_BYTES);
+  await assert.rejects(
+    fixture.supervisor.createProject({
+      displayName: '混合正文超过边界',
+      screenplays: [
+        { filename: 'part1.txt', buffer: Buffer.from(`${twoMiBBody}x`) },
+        { filename: 'part2.docx', buffer: Buffer.from('small-container') }
+      ]
+    }),
+    { code: 'SCREENPLAY_BODY_TOO_LARGE' }
+  );
+  assert.deepEqual((await fixture.workspace.listProjects()).map(({ displayName }) => displayName).sort(), [
+    '容器开销不计正文',
+    '混合正文恰好边界'
+  ]);
+  assert.deepEqual(
+    (await readdir(join(fixture.softwareRoot, 'workspace', 'projects')))
+      .filter((name) => name.startsWith('.creating-')),
+    []
+  );
 });
 
 test('Markdown keeps duplicate, skipped, and out-of-order labels while assigning document-order indexes', async (context) => {
