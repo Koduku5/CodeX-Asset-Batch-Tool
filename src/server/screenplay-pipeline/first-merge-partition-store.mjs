@@ -83,7 +83,7 @@ const validateRevision = (value, expectedReference = null) => {
       legacy ? legacyRevisionPayload(value) : revisionPayload(value)
     )
     || (!legacy && value.checkpointType === 'noop'
-      && (value.groups.length !== 0 || value.failedMembers.length !== value.members.length))
+      && value.failedMembers.length !== value.members.length)
     || (!legacy && value.checkpointType === 'merge'
       && value.failedMembers.length === value.members.length)) {
     fail('MERGE_PARTITION_STATE_INVALID', 'partition revision 字段或 hash 无效');
@@ -107,7 +107,7 @@ const readBoundedJson = async (target) => {
   }
 };
 
-export class FirstMergePartitionStore {
+export class MergePartitionStore {
   constructor(projectRoot, { maybeFault = async () => {} } = {}) {
     if (typeof maybeFault !== 'function') throw new TypeError('partition maybeFault must be a function');
     const paths = screenplayPipelinePaths(projectRoot);
@@ -424,3 +424,6 @@ export class FirstMergePartitionStore {
     });
   }
 }
+
+// Ticket 08 compatibility: partition authority is shared by the full block chain.
+export const FirstMergePartitionStore = MergePartitionStore;

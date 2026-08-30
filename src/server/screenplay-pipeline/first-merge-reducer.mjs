@@ -10,7 +10,7 @@ const OPERATION_KEYS = Object.freeze([
   'candidateIds', 'category', 'inputFingerprint', 'referenceCandidateId',
   'rulesFingerprint', 'type'
 ]);
-export const reduceFirstMergeOperations = ({ response, invocation, candidates }) => {
+export const reduceMergeOperations = ({ response, invocation, candidates }) => {
   if (mergeBindingFingerprint(invocation) !== invocation.inputFingerprint) {
     fail('MERGE_INVOCATION_TAMPERED', 'merge invocation 与输入指纹不一致');
   }
@@ -92,3 +92,6 @@ export const reduceFirstMergeOperations = ({ response, invocation, candidates })
     operationHash: jsonSha256({ operations: normalized })
   });
 };
+
+// Ticket 08 compatibility: the reducer now validates every fixed block.
+export const reduceFirstMergeOperations = reduceMergeOperations;

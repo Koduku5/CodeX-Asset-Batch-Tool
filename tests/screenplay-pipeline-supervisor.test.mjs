@@ -403,6 +403,115 @@ test('successor merge binds the persisted predecessor revision and extends the i
   })).blockId, 'block-002');
 });
 
+test('a successor merge can extend one persisted predecessor identity across block boundaries', async (context) => {
+  const screenplay = Array.from({ length: 7 }, (_, index) => [
+    `第${index + 1}集 跨块身份`,
+    `第${index + 1}场 场景${index + 1}`,
+    `林舟在第${index + 1}集穿着同一件工作服。`
+  ].join('\n')).join('\n');
+  const evidenceFor = (episodeIndex) => {
+    const text = `林舟在第${episodeIndex}集`;
+    const startByte = Buffer.byteLength(screenplay.slice(0, screenplay.indexOf(text)));
+    return {
+      sceneIndex: episodeIndex,
+      startByte,
+      endByte: startByte + Buffer.byteLength(text),
+      text
+    };
+  };
+  const mergeInvocations = [];
+  const fixture = await createFixture(context, {
+    runCategoryTurn: async (invocation) => ({
+      output: {
+        episodeIndex: invocation.episodeIndex,
+        category: invocation.category,
+        sourceFingerprint: invocation.sourceFingerprint,
+        candidates: invocation.category === 'characters'
+          && [1, 7].includes(invocation.episodeIndex)
+          ? [{
+              proposedName: '林舟',
+              visualForm: '工作服',
+              evidence: [evidenceFor(invocation.episodeIndex)]
+            }]
+          : []
+      },
+      toolCalls: []
+    }),
+    runMergeTurn: async (invocation) => {
+      mergeInvocations.push(structuredClone(invocation));
+      const candidateIds = invocation.blockId === 'block-001'
+        ? ['CAND-EP0001-CHAR-0001']
+        : ['CAND-EP0001-CHAR-0001', 'CAND-EP0007-CHAR-0001'];
+      return { operations: [{
+        type: 'group',
+        category: 'characters',
+        candidateIds,
+        referenceCandidateId: 'CAND-EP0001-CHAR-0001',
+        inputFingerprint: invocation.inputFingerprint,
+        rulesFingerprint: invocation.rules.fingerprint
+      }] };
+    }
+  });
+  const created = await fixture.supervisor.createProject({
+    displayName: '跨固定块延续身份',
+    screenplay: { filename: 'shared-identity.txt', buffer: Buffer.from(screenplay) }
+  });
+  const frozen = await fixture.supervisor.start({ projectId: created.projectId });
+  for (let episodeIndex = 1; episodeIndex <= 7; episodeIndex += 1) {
+    await fixture.supervisor.extractEpisode({
+      projectId: created.projectId,
+      episodeIndex,
+      operationId: `extract-shared-identity-${episodeIndex}`
+    });
+  }
+  const first = await fixture.supervisor.merge({
+    projectId: created.projectId,
+    blockId: 'block-001',
+    operationId: 'merge-shared-identity-001',
+    expectedPredecessor: null,
+    expectedRunFence: frozen.mergeBlocks[0].runFence
+  });
+  const predecessor = {
+    revisionId: first.partitionRevision,
+    partitionHash: first.partitionHash
+  };
+  const tamperingPeer = createScreenplayPipelineSupervisor({
+    workspace: fixture.workspace,
+    runMergeTurn: async (invocation) => {
+      invocation.predecessorGroups[0].candidateIds.length = 0;
+      return { operations: [] };
+    }
+  });
+  await assert.rejects(tamperingPeer.merge({
+    projectId: created.projectId,
+    blockId: 'block-002',
+    operationId: 'merge-shared-identity-tampered',
+    expectedPredecessor: predecessor,
+    expectedRunFence: frozen.mergeBlocks[1].runFence
+  }), { code: 'MERGE_INVOCATION_TAMPERED' });
+  const second = await fixture.supervisor.merge({
+    projectId: created.projectId,
+    blockId: 'block-002',
+    operationId: 'merge-shared-identity-002',
+    expectedPredecessor: predecessor,
+    expectedRunFence: frozen.mergeBlocks[1].runFence
+  });
+  const partition = await fixture.supervisor.getPartition({
+    projectId: created.projectId,
+    partitionRevision: second.partitionRevision
+  });
+
+  assert.deepEqual(mergeInvocations[1].predecessorGroups, [{
+    groupId: 'block-001-CHAR-0001',
+    category: 'characters',
+    candidateIds: ['CAND-EP0001-CHAR-0001'],
+    referenceCandidateId: 'CAND-EP0001-CHAR-0001'
+  }]);
+  assert.deepEqual(partition.groups[0].candidateIds, [
+    'CAND-EP0001-CHAR-0001', 'CAND-EP0007-CHAR-0001'
+  ]);
+});
+
 test('independent services allow only one active merge Agent owner for a project', async (context) => {
   let releaseFirst;
   let markFirstEntered;
@@ -445,6 +554,75 @@ test('independent services allow only one active merge Agent owner for a project
   assert.equal(outcomes.filter(({ status }) => status === 'fulfilled').length, 1);
   assert.deepEqual(outcomes.filter(({ status }) => status === 'rejected')
     .map(({ reason }) => reason.code), ['MERGE_PREDECESSOR_CONFLICT']);
+});
+
+test('a separate process cannot enter the merge Agent while the project owner is held', async (context) => {
+  const setup = await createReadyMergeFixture(context, async (invocation) => ({
+    operations: validMergeOperations(invocation)
+  }));
+  const child = spawn(process.execPath, [
+    join(process.cwd(), 'tests', 'fixtures', 'screenplay-merge-process.mjs'),
+    setup.fixture.softwareRoot,
+    setup.fixture.engineRoot,
+    setup.created.projectId,
+    'merge-child-process-owner',
+    JSON.stringify(setup.frozen.mergeBlocks[0].runFence)
+  ], { stdio: ['ignore', 'pipe', 'pipe', 'ipc'], windowsHide: true });
+  context.after(() => {
+    if (child.exitCode === null) child.kill();
+  });
+  const stderr = [];
+  child.stderr.on('data', (chunk) => stderr.push(Buffer.from(chunk)));
+  const messages = [];
+  const nextMessage = (type) => new Promise((resolve, reject) => {
+    const onMessage = (message) => {
+      messages.push(message);
+      if (message?.type !== type) return;
+      cleanup();
+      resolve(message);
+    };
+    const onExit = (code, signal) => {
+      cleanup();
+      reject(new Error(Buffer.concat(stderr).toString('utf8')
+        || `merge child exited before ${type}: ${signal ?? code}; ${JSON.stringify(messages)}`));
+    };
+    const cleanup = () => {
+      child.off('message', onMessage);
+      child.off('exit', onExit);
+    };
+    child.on('message', onMessage);
+    child.once('exit', onExit);
+  });
+  await nextMessage('agent_entered');
+  let peerAgentEntered = false;
+  const peer = createScreenplayPipelineSupervisor({
+    workspace: createSoftwareWorkspace({
+      softwareRoot: setup.fixture.softwareRoot,
+      engineRoot: setup.fixture.engineRoot
+    }),
+    runMergeTurn: async (invocation) => {
+      peerAgentEntered = true;
+      return { operations: validMergeOperations(invocation) };
+    }
+  });
+  const peerMerge = peer.mergeFirstBlock({
+    projectId: setup.created.projectId,
+    operationId: 'merge-parent-process-owner',
+    expectedPredecessor: null,
+    expectedRunFence: setup.frozen.mergeBlocks[0].runFence
+  });
+
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.equal(peerAgentEntered, false);
+  child.send({ type: 'release' });
+  const childResult = await nextMessage('fulfilled');
+  const peerResult = await peerMerge.then(
+    () => ({ status: 'fulfilled' }),
+    (error) => ({ status: 'rejected', code: error.code })
+  );
+  assert.equal(childResult.result.status, 'committed');
+  assert.deepEqual(peerResult, { status: 'rejected', code: 'MERGE_PREDECESSOR_CONFLICT' });
+  assert.equal(peerAgentEntered, false);
 });
 
 test('first merge invocation binds successful receipts and confirmed failed members', async (context) => {
@@ -530,7 +708,8 @@ test('first merge invocation binds successful receipts and confirmed failed memb
     rules: frozen.mergeBlocks[0].rules,
     sourceFingerprint: frozen.sourceFingerprint,
     inputFingerprint: invocations[0]?.inputFingerprint,
-    candidates: invocations[0]?.candidates
+    candidates: invocations[0]?.candidates,
+    predecessorGroups: []
   });
   assert.deepEqual(invocations[0].candidates.map((candidate) => ({
     candidateId: candidate.candidateId,
@@ -863,13 +1042,27 @@ test('an all-failed block is gated before confirmation and commits a no-op witho
 
 test('a successor no-op checkpoint binds its fixed failed member and predecessor hash without Agent', async (context) => {
   let mergeCalls = 0;
+  const screenplay = screenplayEpisodes(7);
+  const candidateText = '角色1';
+  const candidateStart = Buffer.byteLength(screenplay.slice(0, screenplay.indexOf(candidateText)));
   const fixture = await createFixture(context, {
     runCategoryTurn: async (invocation) => {
       const output = {
         episodeIndex: invocation.episodeIndex,
         category: invocation.category,
         sourceFingerprint: invocation.sourceFingerprint,
-        candidates: []
+        candidates: invocation.episodeIndex === 1 && invocation.category === 'characters'
+          ? [{
+              proposedName: '角色1',
+              visualForm: '第一集造型',
+              evidence: [{
+                sceneIndex: 1,
+                startByte: candidateStart,
+                endByte: candidateStart + Buffer.byteLength(candidateText),
+                text: candidateText
+              }]
+            }]
+          : []
       };
       if (invocation.episodeIndex === 7 && invocation.category === 'props') {
         output.candidatez = [];
@@ -877,14 +1070,21 @@ test('a successor no-op checkpoint binds its fixed failed member and predecessor
       }
       return { output, toolCalls: [] };
     },
-    runMergeTurn: async () => {
+    runMergeTurn: async (invocation) => {
       mergeCalls += 1;
-      return { operations: [] };
+      return { operations: [{
+        type: 'group',
+        category: 'characters',
+        candidateIds: ['CAND-EP0001-CHAR-0001'],
+        referenceCandidateId: 'CAND-EP0001-CHAR-0001',
+        inputFingerprint: invocation.inputFingerprint,
+        rulesFingerprint: invocation.rules.fingerprint
+      }] };
     }
   });
   const created = await fixture.supervisor.createProject({
     displayName: '后继全失败空操作检查点',
-    screenplay: { filename: 'seven-episodes.txt', buffer: Buffer.from(screenplayEpisodes(7)) }
+    screenplay: { filename: 'seven-episodes.txt', buffer: Buffer.from(screenplay) }
   });
   const frozen = await fixture.supervisor.start({ projectId: created.projectId });
   for (let episodeIndex = 1; episodeIndex <= 7; episodeIndex += 1) {
@@ -929,7 +1129,12 @@ test('a successor no-op checkpoint binds its fixed failed member and predecessor
   assert.deepEqual(partition.members, [7]);
   assert.deepEqual(partition.failedMembers, [7]);
   assert.deepEqual(partition.predecessor, predecessor);
-  assert.deepEqual(partition.groups, []);
+  assert.deepEqual(partition.groups, [{
+    groupId: 'block-001-CHAR-0001',
+    category: 'characters',
+    candidateIds: ['CAND-EP0001-CHAR-0001'],
+    referenceCandidateId: 'CAND-EP0001-CHAR-0001'
+  }]);
 });
 
 test('merge retries are bounded, persist blocked, and successor extraction cannot merge across the gap', async (context) => {

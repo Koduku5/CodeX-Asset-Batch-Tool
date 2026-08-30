@@ -146,7 +146,7 @@ export const ensureFirstMergeBlock = async (projectRoot, document) => (
   (await ensureMergeBlocks(projectRoot, document))[0]
 );
 
-export const firstMergeBlockStatus = (
+export const mergeBlockStatus = (
   state,
   {
     episodeStates = [], candidateResults = [], partition = null,
@@ -228,3 +228,6 @@ export const firstMergeBlockStatus = (
     status
   });
 };
+
+// Ticket 08 compatibility: callers may keep the original first-block name.
+export const firstMergeBlockStatus = mergeBlockStatus;

@@ -27,17 +27,26 @@ export const mergeBindingFrom = (value) => ({
 
 export const mergeBindingFingerprint = (value) => jsonSha256(mergeBindingFrom(value));
 
-export const createAgentMergeInvocation = (invocation, candidates) => ({
+export const createAgentMergeInvocation = (invocation, candidates, predecessorGroups = []) => ({
   ...structuredClone(invocation),
-  candidates: structuredClone(candidates)
+  candidates: structuredClone(candidates),
+  predecessorGroups: structuredClone(predecessorGroups)
 });
 
-export const assertAgentMergeInvocationIntact = (agentInvocation, invocation, candidates) => {
-  if (!exactKeys(agentInvocation, [...MERGE_BINDING_KEYS, 'inputFingerprint', 'candidates'])
+export const assertAgentMergeInvocationIntact = (
+  agentInvocation,
+  invocation,
+  candidates,
+  predecessorGroups = []
+) => {
+  if (!exactKeys(agentInvocation, [
+    ...MERGE_BINDING_KEYS, 'inputFingerprint', 'candidates', 'predecessorGroups'
+  ])
     || agentInvocation.inputFingerprint !== invocation.inputFingerprint
     || !sameJson(mergeBindingFrom(agentInvocation), mergeBindingFrom(invocation))
     || !sameJson(agentInvocation.candidates, candidates)
+    || !sameJson(agentInvocation.predecessorGroups, predecessorGroups)
     || mergeBindingFingerprint(agentInvocation) !== invocation.inputFingerprint) {
-    fail('MERGE_INVOCATION_TAMPERED', 'merge Agent invocation 绑定或候选内容被篡改');
+    fail('MERGE_INVOCATION_TAMPERED', 'merge Agent invocation 绑定、前序分组或候选内容被篡改');
   }
 };

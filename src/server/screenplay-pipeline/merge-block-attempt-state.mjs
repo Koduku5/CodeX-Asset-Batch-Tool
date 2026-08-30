@@ -7,12 +7,12 @@ import { episodeOperationIdIsValid } from './episode-extraction-contracts.mjs';
 import { exactKeys } from './first-merge-contracts.mjs';
 
 const SHA256 = /^[a-f0-9]{64}$/u;
-const BLOCK_ID = /^block-[0-9]{3}$/u;
+const BLOCK_ID = /^block-[0-9]{3,}$/u;
 const MAX_BYTES = 64 * 1024;
 
 const statePath = (projectRoot, blockId) => join(
   screenplayPipelinePaths(projectRoot).coreferenceMergeBlocks,
-  `${blockId}.attempts.json`
+  `${blockId}-attempts.json`
 );
 
 const validate = (value, blockId) => {

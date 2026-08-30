@@ -2,38 +2,25 @@ import { lstat, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import {
-  acquirePipelineLock,
-  releasePipelineLock
-} from '../../engine/scripts/lib/pipeline-runtime/lock-protocol.mjs';
-import {
   projectIdFromDisplayName,
   sanitizeScreenplayFilename
 } from './software-workspace/contracts.mjs';
-import { fail, screenplayPipelinePaths } from './screenplay-pipeline/contracts.mjs';
+import { fail } from './screenplay-pipeline/contracts.mjs';
 import { extractScreenplayDocxText } from './screenplay-pipeline/docx-text-extractor.mjs';
 import { extractEpisodeCandidates } from './screenplay-pipeline/episode-candidate-extraction.mjs';
 import { readEpisodeCandidateResults } from './screenplay-pipeline/episode-candidate-store.mjs';
-import { jsonSha256 } from './screenplay-pipeline/episode-candidate-schema.mjs';
 import { episodeOperationIdIsValid } from './screenplay-pipeline/episode-extraction-contracts.mjs';
 import {
   ensureMergeBlocks,
-  firstMergeBlockStatus,
+  mergeBlockStatus,
   readMergeBlocks
 } from './screenplay-pipeline/first-merge-block-state.mjs';
-import { prepareFirstMergeInvocation } from './screenplay-pipeline/first-merge-invocation.mjs';
-import { reduceFirstMergeOperations } from './screenplay-pipeline/first-merge-reducer.mjs';
+import { MergePartitionStore } from './screenplay-pipeline/first-merge-partition-store.mjs';
+import { readMergeAttemptStates } from './screenplay-pipeline/merge-block-attempt-state.mjs';
 import {
-  assertAgentMergeInvocationIntact,
-  createAgentMergeInvocation,
-  sameJson
-} from './screenplay-pipeline/first-merge-contracts.mjs';
-import { FirstMergePartitionStore } from './screenplay-pipeline/first-merge-partition-store.mjs';
-import {
-  clearMergeAttemptState,
-  readMergeAttemptState,
-  readMergeAttemptStates,
-  recordMergeAttemptFailure
-} from './screenplay-pipeline/merge-block-attempt-state.mjs';
+  assertPartitionChainForPlan,
+  createMergeBlockRunner
+} from './screenplay-pipeline/merge-block-runner.mjs';
 import {
   readEpisodeExtractionState,
   readEpisodeExtractionStates,
@@ -59,59 +46,6 @@ const activeExtractionsFor = (workspace) => {
   return active;
 };
 
-const partitionReference = (partition) => partition === null ? null : ({
-  revisionId: partition.revisionId,
-  partitionHash: partition.partitionHash
-});
-
-const assertPartitionChainForPlan = (chain, blocks, document) => {
-  if (chain.length > blocks.length) {
-    fail('MERGE_PARTITION_STATE_INVALID', 'partition 链超出冻结归并计划');
-  }
-  for (const [index, partition] of chain.entries()) {
-    const block = blocks[index];
-    const predecessor = index === 0 ? null : partitionReference(chain[index - 1]);
-    if (partition.blockId !== block.blockId
-      || partition.sourceFingerprint !== document.sourceFingerprint
-      || !sameJson(partition.members, block.members)
-      || !sameJson(partition.predecessor, predecessor)
-      || !sameJson(partition.runFence, block.runFence)
-      || !sameJson(partition.rules, block.rules)) {
-      fail('MERGE_PARTITION_STATE_INVALID', 'partition revision 链不属于当前冻结归并计划');
-    }
-  }
-};
-
-const wait = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
-
-const withProjectMergeOwner = async (projectRoot, { blockId, operationId, runFence }, operation) => {
-  const lockPath = screenplayPipelinePaths(projectRoot).mergeBlockClaimLock;
-  let lock = null;
-  for (let attempt = 0; attempt < 1000; attempt += 1) {
-    try {
-      lock = await acquirePipelineLock(lockPath, {
-        kind: 'screenplay_merge',
-        key: blockId,
-        operationId,
-        executionId: runFence.executionId,
-        fenceEpoch: runFence.fenceEpoch,
-        runId: runFence.runId,
-        leaseMode: 'transient'
-      }, { checkTransaction: false, recoverStale: attempt % 100 === 0 });
-      break;
-    } catch (error) {
-      if (error?.code !== 'PIPELINE_LOCKED') throw error;
-      await wait(10);
-    }
-  }
-  if (lock === null) fail('MERGE_BUSY', '项目已有活动 merge owner');
-  try {
-    return await operation();
-  } finally {
-    await releasePipelineLock(lockPath, { token: lock.token });
-  }
-};
-
 export const createScreenplayPipelineSupervisor = ({
   workspace,
   clock = () => new Date(),
@@ -129,6 +63,7 @@ export const createScreenplayPipelineSupervisor = ({
   if (typeof clock !== 'function') throw new TypeError('clock must be a function');
   if (typeof extractDocxText !== 'function') throw new TypeError('extractDocxText must be a function');
   const activeExtractions = activeExtractionsFor(workspace);
+  const runMergeBlock = createMergeBlockRunner({ runMergeTurn, partitionMaybeFault });
   const withFrozenProjectSource = (
     projectId,
     operation = ({ status }) => status
@@ -184,7 +119,7 @@ export const createScreenplayPipelineSupervisor = ({
       document,
       status: Object.freeze({
         ...status,
-        mergeBlocks: mergeBlocks.map((block) => firstMergeBlockStatus(block))
+        mergeBlocks: mergeBlocks.map((block) => mergeBlockStatus(block))
       })
     };
   }).then(operation);
@@ -229,7 +164,7 @@ export const createScreenplayPipelineSupervisor = ({
     ]);
     const partitions = mergeBlocks === null
       ? []
-      : await new FirstMergePartitionStore(project.projectRoot, {
+      : await new MergePartitionStore(project.projectRoot, {
           maybeFault: partitionMaybeFault ?? undefined
         }).readCommittedChain();
     if (mergeBlocks !== null) assertPartitionChainForPlan(partitions, mergeBlocks, document);
@@ -242,7 +177,7 @@ export const createScreenplayPipelineSupervisor = ({
       ...(extractions.length > 0 ? { extractions } : {}),
       ...(episodeExtractions.length > 0 ? { episodeExtractions } : {}),
       ...(mergeBlocks === null ? {} : {
-        mergeBlocks: mergeBlocks.map((mergeBlock, index) => firstMergeBlockStatus(mergeBlock, {
+        mergeBlocks: mergeBlocks.map((mergeBlock, index) => mergeBlockStatus(mergeBlock, {
           episodeStates: episodeExtractions,
           candidateResults: extractions,
           partition: partitionByBlock.get(mergeBlock.blockId) ?? null,
@@ -255,127 +190,16 @@ export const createScreenplayPipelineSupervisor = ({
       })
     });
   };
-  const mergeBlock = async ({
+  const merge = async ({
     projectId, blockId = 'block-001', operationId, expectedPredecessor, expectedRunFence
   } = {}) => withFrozenProjectSource(projectId, async ({ project, document }) => {
-    const [blocks, episodeStates, candidateResults] = await Promise.all([
-      readMergeBlocks(project.projectRoot, document),
-      readEpisodeExtractionStates(project.projectRoot, document),
-      readEpisodeCandidateResults(project.projectRoot, document)
-    ]);
-    if (blocks === null) fail('MERGE_BLOCK_NOT_FROZEN', '归并块计划尚未冻结');
-    const blockIndex = blocks.findIndex((item) => item.blockId === blockId);
-    if (blockIndex < 0) fail('MERGE_BLOCK_NOT_FOUND', '归并块不属于当前冻结计划');
-    return withProjectMergeOwner(project.projectRoot, {
+    return runMergeBlock({
+      projectRoot: project.projectRoot,
+      document,
       blockId,
       operationId,
-      runFence: blocks[blockIndex].runFence
-    }, async () => {
-      const store = new FirstMergePartitionStore(project.projectRoot, {
-        maybeFault: partitionMaybeFault ?? undefined
-      });
-      const chain = await store.readCommittedChain();
-      assertPartitionChainForPlan(chain, blocks, document);
-      if (blockIndex > chain.length) {
-        fail('MERGE_PREDECESSOR_NOT_COMMITTED', '归并块 predecessor 尚未持久提交');
-      }
-      const predecessor = blockIndex === 0 ? null : partitionReference(chain[blockIndex - 1]);
-      const prepared = prepareFirstMergeInvocation({
-        block: { ...blocks[blockIndex], predecessor },
-        document,
-        episodeStates,
-        candidateResults,
-        operationId,
-        expectedPredecessor,
-        expectedRunFence
-      });
-      const replayed = await store.findOperation(operationId, prepared.invocation);
-      if (replayed !== null) {
-        await clearMergeAttemptState(project.projectRoot, blockId);
-        return firstMergeBlockStatus(blocks[blockIndex], {
-          partition: replayed,
-          predecessorBlockId: blockIndex === 0 ? null : blocks[blockIndex - 1].blockId
-        });
-      }
-      const noOp = prepared.invocation.failedMembers.length === prepared.invocation.members.length;
-      if (noOp) {
-        const partition = await store.publish({
-          invocation: prepared.invocation,
-          operationId,
-          operationHash: jsonSha256({
-            type: 'noop_checkpoint',
-            inputFingerprint: prepared.invocation.inputFingerprint
-          }),
-          groups: [],
-          checkpointType: 'noop'
-        });
-        await clearMergeAttemptState(project.projectRoot, blockId);
-        return firstMergeBlockStatus(blocks[blockIndex], {
-          partition,
-          predecessorBlockId: blockIndex === 0 ? null : blocks[blockIndex - 1].blockId
-        });
-      }
-      if (typeof runMergeTurn !== 'function') {
-        throw new TypeError('runMergeTurn must be configured before block merge');
-      }
-      const existingAttempt = await readMergeAttemptState(project.projectRoot, blockId);
-      if (existingAttempt !== null
-        && (existingAttempt.operationId !== operationId
-          || existingAttempt.inputFingerprint !== prepared.invocation.inputFingerprint)) {
-        fail('MERGE_OPERATION_CONFLICT', '归并块 retry 状态已绑定其他 operation');
-      }
-      if (existingAttempt?.status === 'blocked') {
-        fail('MERGE_BLOCK_BLOCKED', '归并块 retry 已耗尽，必须保持 blocked');
-      }
-      let attempts = existingAttempt?.attempts ?? 0;
-      let reduced;
-      while (attempts < 3) {
-        const agentInvocation = createAgentMergeInvocation(
-          prepared.invocation,
-          prepared.candidates
-        );
-        try {
-          const attempt = attempts + 1;
-          const response = await runMergeTurn(agentInvocation, Object.freeze({
-            attempt,
-            threadMode: attempt === 1 ? 'initial' : 'new_thread'
-          }));
-          assertAgentMergeInvocationIntact(
-            agentInvocation,
-            prepared.invocation,
-            prepared.candidates
-          );
-          reduced = reduceFirstMergeOperations({
-            response,
-            invocation: prepared.invocation,
-            candidates: prepared.candidates
-          });
-          break;
-        } catch (error) {
-          if (error?.code === 'MERGE_INVOCATION_TAMPERED') throw error;
-          const attemptState = await recordMergeAttemptFailure(project.projectRoot, {
-            blockId,
-            operationId,
-            inputFingerprint: prepared.invocation.inputFingerprint,
-            errorCode: error?.code ?? 'MERGE_AGENT_FAILURE'
-          });
-          attempts = attemptState.attempts;
-          if (attemptState.status === 'blocked') {
-            fail('MERGE_BLOCK_BLOCKED', '归并块 retry 已耗尽，后续 merge 不得跨越该缺口', error);
-          }
-        }
-      }
-      const partition = await store.publish({
-        invocation: prepared.invocation,
-        operationId,
-        operationHash: reduced.operationHash,
-        groups: reduced.groups
-      });
-      await clearMergeAttemptState(project.projectRoot, blockId);
-      return firstMergeBlockStatus(blocks[blockIndex], {
-        partition,
-        predecessorBlockId: blockIndex === 0 ? null : blocks[blockIndex - 1].blockId
-      });
+      expectedPredecessor,
+      expectedRunFence
     });
   });
   return Object.freeze({
@@ -446,7 +270,7 @@ export const createScreenplayPipelineSupervisor = ({
     async mergeFirstBlock({
       projectId, operationId, expectedPredecessor, expectedRunFence
     } = {}) {
-      return mergeBlock({
+      return merge({
         projectId,
         blockId: 'block-001',
         operationId,
@@ -455,16 +279,17 @@ export const createScreenplayPipelineSupervisor = ({
       });
     },
 
-    merge: mergeBlock,
+    merge,
 
-    mergeBlock,
+    // Descriptive alias only; `merge` remains the single canonical authority.
+    mergeBlock: merge,
 
     async getPartition({ projectId, partitionRevision } = {}) {
       const project = await workspace.getProject(projectId);
       const persisted = await readScreenplayPipelineState(project.projectRoot, projectId);
       const blocks = await readMergeBlocks(project.projectRoot, persisted.document);
       if (blocks === null) fail('MERGE_BLOCK_NOT_FROZEN', '归并块计划尚未冻结');
-      const store = new FirstMergePartitionStore(project.projectRoot);
+      const store = new MergePartitionStore(project.projectRoot);
       await store.readRevision(partitionRevision);
       const chain = await store.readCommittedChain();
       assertPartitionChainForPlan(chain, blocks, persisted.document);
