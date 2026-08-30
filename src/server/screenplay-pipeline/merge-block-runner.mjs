@@ -219,20 +219,20 @@ export const createMergeBlockRunner = ({
         return attemptState.attempts;
       };
       const reduceAndPersistExecution = async (returned, executionBinding, preparedState) => {
+        let reduction;
         try {
-          const reduction = reduceMergeOperations({
+          reduction = reduceMergeOperations({
             response: returned.response,
             invocation: preparedState.invocation,
             candidates: preparedState.candidates,
             predecessorGroups: preparedState.predecessorGroups
           });
-          return await recordMergeReduction(
-            projectRoot, executionBinding, returned, reduction
-          );
         } catch (error) {
           attempts = await recordFailedAttempt(error);
           return null;
         }
+        await mergeMaybeFault('before_reduction_persist');
+        return recordMergeReduction(projectRoot, executionBinding, returned, reduction);
       };
       if (previousBinding !== null) {
         if (execution.stage === 'claimed') {

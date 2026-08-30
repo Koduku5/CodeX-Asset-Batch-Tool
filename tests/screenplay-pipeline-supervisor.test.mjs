@@ -4220,6 +4220,40 @@ for (const crashPhase of ['after_ready', 'after_claim', 'after_turn', 'after_red
   });
 }
 
+test('a reduction persistence crash preserves the returned turn and never calls Agent again', async (context) => {
+  let faultArmed = true;
+  let mergeCalls = 0;
+  const runMergeTurn = async (invocation) => {
+    mergeCalls += 1;
+    return { operations: validMergeOperations(invocation) };
+  };
+  const setup = await createReadyMergeFixture(context, runMergeTurn, {
+    mergeMaybeFault: (phase) => {
+      if (faultArmed && phase === 'before_reduction_persist') {
+        faultArmed = false;
+        throw new Error('injected reduction persistence crash');
+      }
+    }
+  });
+
+  await assert.rejects(setup.merge(), /injected reduction persistence crash/u);
+  assert.equal((await setup.fixture.supervisor.getStatus({ projectId: setup.created.projectId }))
+    .mergeBlocks[0].mergeExecution.stage, 'turn_returned');
+  const restarted = createScreenplayPipelineSupervisor({
+    workspace: setup.fixture.workspace,
+    runMergeTurn: async () => assert.fail('persisted returned turn must not call Agent again')
+  });
+  const committed = await restarted.mergeFirstBlock({
+    projectId: setup.created.projectId,
+    operationId: 'merge-validation-operation',
+    expectedPredecessor: null,
+    expectedRunFence: setup.frozen.run.runFence
+  });
+
+  assert.equal(committed.status, 'committed');
+  assert.equal(mergeCalls, 1);
+});
+
 test('Continue rebinds a proven-unsubmitted old-epoch claim without duplicating an Agent turn', async (context) => {
   let faultArmed = true;
   let mergeCalls = 0;
