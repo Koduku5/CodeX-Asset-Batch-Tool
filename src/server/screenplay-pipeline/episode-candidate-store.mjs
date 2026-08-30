@@ -1,6 +1,7 @@
-import { randomUUID } from 'node:crypto';
-import { link, mkdir, open, readFile, readdir, rm } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { readFile, readdir } from 'node:fs/promises';
+import { join } from 'node:path';
+
+import { publishJsonExclusive } from '../../../engine/scripts/lib/pipeline-runtime/lock-protocol.mjs';
 
 import { fail, screenplayPipelinePaths } from './contracts.mjs';
 import {
@@ -13,9 +14,6 @@ import {
 } from './episode-candidate-schema.mjs';
 
 const OPERATION_ID = /^[A-Za-z0-9](?:[A-Za-z0-9._:-]{0,127})$/u;
-const DIRECTORY_SYNC_UNSUPPORTED = new Set([
-  'EACCES', 'EBADF', 'EINVAL', 'EISDIR', 'ENOTSUP', 'EPERM'
-]);
 const resultPath = (projectRoot, episodeIndex) => join(
   screenplayPipelinePaths(projectRoot).coreferenceCandidates,
   `第${String(episodeIndex).padStart(4, '0')}集.json`
@@ -137,41 +135,6 @@ const validateResult = (value, document, expectedEpisodeIndex) => {
   return structuredClone(value);
 };
 
-const syncParentDirectory = async (target) => {
-  let handle = null;
-  try {
-    handle = await open(dirname(target), 'r');
-    await handle.sync();
-  } catch (error) {
-    if (process.platform !== 'win32' && !DIRECTORY_SYNC_UNSUPPORTED.has(error?.code)) throw error;
-  } finally {
-    await handle?.close().catch(() => {});
-  }
-};
-
-const installExclusiveJson = async (target, value) => {
-  const temporary = `${target}.tmp-${randomUUID()}`;
-  let handle = null;
-  try {
-    handle = await open(temporary, 'wx', 0o600);
-    await handle.writeFile(`${JSON.stringify(value, null, 2)}\n`, 'utf8');
-    await handle.sync();
-    await handle.close();
-    handle = null;
-    try {
-      await link(temporary, target);
-      await syncParentDirectory(target);
-      return true;
-    } catch (error) {
-      if (error?.code === 'EEXIST') return false;
-      throw error;
-    }
-  } finally {
-    await handle?.close().catch(() => {});
-    await rm(temporary, { force: true }).catch(() => {});
-  }
-};
-
 export const readEpisodeCandidateResult = async (projectRoot, episodeIndex, document) => {
   try {
     return validateResult(
@@ -212,8 +175,12 @@ export const readEpisodeCandidateResults = async (projectRoot, document) => {
 export const writeEpisodeCandidateResult = async (projectRoot, result, document) => {
   const validated = validateResult(result, document, result.episodeIndex);
   const target = resultPath(projectRoot, result.episodeIndex);
-  await mkdir(dirname(target), { recursive: true });
-  if (await installExclusiveJson(target, validated)) return structuredClone(validated);
+  try {
+    await publishJsonExclusive(target, validated);
+    return structuredClone(validated);
+  } catch (error) {
+    if (error?.code !== 'EEXIST') throw error;
+  }
   const existing = await readEpisodeCandidateResult(projectRoot, result.episodeIndex, document);
   if (existing?.operationId === result.operationId) return existing;
   fail('EPISODE_EXTRACTION_OPERATION_CONFLICT', '该剧集已有不同 operation 的候选结果');

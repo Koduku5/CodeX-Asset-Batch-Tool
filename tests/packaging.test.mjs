@@ -211,7 +211,7 @@ test('release build is self-contained and installs only production dependencies'
   assert.match(release, /\$files\.Count -lt 100/u);
   assert.match(release, /Where-Object \{ \$_\.Extension -in/u);
   assert.doesNotMatch(release, /-Include \*\.pdb,\*\.xml/u);
-  assert.deepEqual(Object.keys(sidecar.dependencies), ['@openai/codex-sdk']);
+  assert.deepEqual(Object.keys(sidecar.dependencies), ['@openai/codex-sdk', 'ajv']);
   assert.equal(sidecar.devDependencies, undefined);
 });
 
