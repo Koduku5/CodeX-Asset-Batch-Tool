@@ -344,7 +344,17 @@ test('gallery adapter uploads binary imports and exposes binding, deletion, and 
           descendantCount: 0,
           deletedAt: '2026-08-25T00:00:00.000Z',
           purgeAt: '2026-09-01T00:00:00.000Z',
-          canRestore: true
+          canRestore: true,
+          versions: [{
+            imageId: originalImageId,
+            versionId: originalImageId,
+            assetKey: 'characters:CHAR-001-EP1',
+            groupId: primaryGroupId,
+            purpose: 'primary',
+            parentImageId: null,
+            sourceImageId: null,
+            wasCurrent: true
+          }]
         }]
       } });
       return response({ ok: true, data: { version: 1, projectId: 'project-a' } });

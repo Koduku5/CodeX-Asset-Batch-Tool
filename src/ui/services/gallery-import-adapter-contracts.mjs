@@ -1,5 +1,5 @@
 import {
-  ASSET_TYPES, IMAGE_ID, exactKeys, fail, projectId
+  ASSET_TYPES, IMAGE_GROUP_ID, IMAGE_ID, exactKeys, fail, projectId
 } from './gallery-adapter-contracts.mjs';
 
 export const IMPORT_ID = /^[a-f0-9]{32}$/u;
@@ -71,7 +71,8 @@ export const validateTrashState = (value) => {
   const entries = value.entries.map((entry) => {
     if (!exactKeys(entry, [
       'deletionId', 'scope', 'imageIds', 'previewImageId', 'assetId', 'assetName', 'assetType',
-      'originKinds', 'versionCount', 'descendantCount', 'deletedAt', 'purgeAt', 'canRestore'
+      'originKinds', 'versionCount', 'descendantCount', 'deletedAt', 'purgeAt', 'canRestore',
+      'versions'
     ]) || !DELETION_ID.test(entry.deletionId) || !['branch', 'asset'].includes(entry.scope)
       || !Array.isArray(entry.imageIds) || !entry.imageIds.length
       || entry.imageIds.some((imageId) => !IMAGE_ID.test(imageId))
@@ -81,10 +82,30 @@ export const validateTrashState = (value) => {
       || !Number.isSafeInteger(entry.versionCount) || entry.versionCount < 0
       || !Number.isSafeInteger(entry.descendantCount) || entry.descendantCount < 0
       || !validDate(entry.deletedAt) || !validDate(entry.purgeAt)
-      || typeof entry.canRestore !== 'boolean') {
+      || typeof entry.canRestore !== 'boolean' || !Array.isArray(entry.versions)
+      || entry.versions.length !== entry.imageIds.length) {
       fail('INVALID_RESPONSE', '图库回收站项目无效');
     }
-    return Object.freeze({ ...entry, imageIds: Object.freeze([...entry.imageIds]) });
+    const versions = entry.versions.map((version) => {
+      if (!exactKeys(version, [
+        'imageId', 'versionId', 'assetKey', 'groupId', 'purpose', 'parentImageId',
+        'sourceImageId', 'wasCurrent'
+      ]) || !IMAGE_ID.test(version.imageId) || version.versionId !== version.imageId
+        || typeof version.assetKey !== 'string' || !version.assetKey
+        || !IMAGE_GROUP_ID.test(version.groupId)
+        || typeof version.purpose !== 'string' || !version.purpose
+        || !(version.parentImageId === null || IMAGE_ID.test(version.parentImageId))
+        || version.sourceImageId !== version.parentImageId
+        || typeof version.wasCurrent !== 'boolean') {
+        fail('INVALID_RESPONSE', '图库回收站版本身份无效');
+      }
+      return Object.freeze({ ...version });
+    });
+    return Object.freeze({
+      ...entry,
+      imageIds: Object.freeze([...entry.imageIds]),
+      versions: Object.freeze(versions)
+    });
   });
   return Object.freeze({
     version: 1,

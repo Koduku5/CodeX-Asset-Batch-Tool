@@ -249,6 +249,8 @@ const normalizeStoredIndex = (raw) => {
   if (!isObject(raw) || raw.version !== INDEX_VERSION) return null;
   if (!Array.isArray(raw.receipts)
     || !Array.isArray(raw.approvedImageIds)
+    || (raw.restoredHistoryImageIds !== undefined
+      && !Array.isArray(raw.restoredHistoryImageIds))
     || !isObject(raw.currentByAsset)
     || !isObject(raw.primaryGroupByAsset)
     || !isObject(raw.currentByGroup)
@@ -315,6 +317,11 @@ const normalizeStoredIndex = (raw) => {
     typeof id === 'string' && IMAGE_ID_PATTERN.test(id) && byId.has(id)
   ));
   if (approvedImageIds.length !== raw.approvedImageIds.length) return null;
+  const restoredHistoryImageIds = (raw.restoredHistoryImageIds ?? []).filter((id) => (
+    typeof id === 'string' && IMAGE_ID_PATTERN.test(id) && byId.has(id)
+  ));
+  if (restoredHistoryImageIds.length !== (raw.restoredHistoryImageIds ?? []).length
+    || new Set(restoredHistoryImageIds).size !== restoredHistoryImageIds.length) return null;
   return Object.freeze({
     version: INDEX_VERSION,
     rebuiltAt: raw.rebuiltAt,
@@ -324,6 +331,7 @@ const normalizeStoredIndex = (raw) => {
     outputByGroup,
     legacyUnsyncedOutputByGroup,
     approvedImageIds,
+    restoredHistoryImageIds,
     receipts: Object.freeze(receipts),
     diagnostics: Object.freeze(receipts
       .filter((receipt) => receipt.integrityStatus !== 'available'

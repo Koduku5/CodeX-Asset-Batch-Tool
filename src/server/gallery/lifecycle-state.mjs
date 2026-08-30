@@ -7,6 +7,7 @@ import { cleanText, isObject, makeAssetKey } from './receipt-contracts.mjs';
 const FORMAL_TYPES = new Set(GALLERY_TYPES.filter((type) => type !== 'external'));
 const EXTERNAL_ASSET_KEY = /^external:external-[a-f0-9]{32}$/u;
 const DELETION_ID = /^gallery-delete-[a-f0-9]{32}$/u;
+const IMAGE_GROUP_ID = /^grp-[a-f0-9]{64}$/u;
 
 export const emptyBindingState = () => Object.freeze({
   version: 1,
@@ -69,6 +70,59 @@ const normalizeTrashEntry = (value) => {
   if (previousCurrentImageId !== null && !IMAGE_ID_PATTERN.test(previousCurrentImageId)) {
     fail('GALLERY_TRASH_STATE_INVALID', '图库回收站原主图编号无效', { status: 409 });
   }
+  const previousCurrentByGroup = value.previousCurrentByGroup === undefined
+    ? {}
+    : value.previousCurrentByGroup;
+  if (!isObject(previousCurrentByGroup)
+    || Object.entries(previousCurrentByGroup).some(([groupId, imageId]) => (
+      !IMAGE_GROUP_ID.test(groupId)
+      || (imageId !== null && !IMAGE_ID_PATTERN.test(cleanText(imageId)))
+    ))) {
+    fail('GALLERY_TRASH_STATE_INVALID', '图库回收站原图片组 current 状态无效', { status: 409 });
+  }
+  const versions = value.versions === undefined ? [] : value.versions;
+  if (!Array.isArray(versions) || versions.length !== 0 && versions.length !== value.imageIds.length) {
+    fail('GALLERY_TRASH_STATE_INVALID', '图库回收站版本身份清单无效', { status: 409 });
+  }
+  const normalizedVersions = versions.map((version) => {
+    if (!isObject(version)
+      || !IMAGE_ID_PATTERN.test(cleanText(version.imageId))
+      || cleanText(version.versionId) !== cleanText(version.imageId)
+      || !cleanText(version.assetKey)
+      || !IMAGE_GROUP_ID.test(cleanText(version.groupId))
+      || !cleanText(version.purpose)
+      || (version.parentImageId !== null
+        && !IMAGE_ID_PATTERN.test(cleanText(version.parentImageId)))
+      || (version.sourceImageId !== null
+        && !IMAGE_ID_PATTERN.test(cleanText(version.sourceImageId)))
+      || version.sourceImageId !== version.parentImageId
+      || typeof version.wasCurrent !== 'boolean') {
+      fail('GALLERY_TRASH_STATE_INVALID', '图库回收站版本身份无效', { status: 409 });
+    }
+    return Object.freeze({
+      imageId: cleanText(version.imageId),
+      versionId: cleanText(version.versionId),
+      assetKey: cleanText(version.assetKey),
+      groupId: cleanText(version.groupId),
+      purpose: cleanText(version.purpose),
+      parentImageId: version.parentImageId === null ? null : cleanText(version.parentImageId),
+      sourceImageId: version.sourceImageId === null ? null : cleanText(version.sourceImageId),
+      wasCurrent: version.wasCurrent
+    });
+  });
+  if (normalizedVersions.length && (
+    new Set(normalizedVersions.map((version) => version.imageId)).size !== normalizedVersions.length
+    || normalizedVersions.some((version) => !value.imageIds.includes(version.imageId))
+  )) {
+    fail('GALLERY_TRASH_STATE_INVALID', '图库回收站版本身份与图片清单不一致', { status: 409 });
+  }
+  const outputByGroup = value.outputByGroup === undefined ? {} : value.outputByGroup;
+  if (!isObject(outputByGroup)
+    || Object.entries(outputByGroup).some(([groupId, outputPath]) => (
+      !IMAGE_GROUP_ID.test(groupId) || !cleanText(outputPath)
+    ))) {
+    fail('GALLERY_TRASH_STATE_INVALID', '图库回收站主图输出身份无效', { status: 409 });
+  }
   return Object.freeze({
     deletionId: cleanText(value.deletionId),
     scope: value.scope,
@@ -78,6 +132,9 @@ const normalizeTrashEntry = (value) => {
     assetName: cleanText(value.assetName),
     assetType: cleanText(value.assetType),
     previousCurrentImageId,
+    previousCurrentByGroup: Object.freeze({ ...previousCurrentByGroup }),
+    versions: Object.freeze(normalizedVersions),
+    outputByGroup: Object.freeze({ ...outputByGroup }),
     deletedAt: new Date(value.deletedAt).toISOString(),
     purgeAt: new Date(value.purgeAt).toISOString()
   });

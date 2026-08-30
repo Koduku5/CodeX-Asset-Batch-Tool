@@ -4,6 +4,7 @@ import { copyFile, lstat, rename, rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
 import { fail } from './errors.mjs';
+import { syncGalleryDirectory } from './persistence.mjs';
 import { assertSafePath, ensureSafeDirectory, projectPath } from './path-safety.mjs';
 
 export const createGalleryOutputMutations = ({ assertRootIdentityUnchanged, readVerifiedPng }) => {
@@ -41,8 +42,13 @@ export const createGalleryOutputMutations = ({ assertRootIdentityUnchanged, read
     return installed;
   };
 
-  const replaceOutputMirrorFromBlob = async (context, receipt, replaceableSnapshots) => {
-    const output = projectPath(context.projectRoot, receipt.source.path);
+  const replaceOutputMirrorFromBlob = async (
+    context,
+    receipt,
+    replaceableSnapshots,
+    targetRelativePath = receipt.source.path
+  ) => {
+    const output = projectPath(context.projectRoot, targetRelativePath);
     const blob = projectPath(context.projectRoot, receipt.blobPath);
     await assertSafePath(context.projectRoot, blob.absolute, { type: 'file' });
     try {
@@ -71,5 +77,29 @@ export const createGalleryOutputMutations = ({ assertRootIdentityUnchanged, read
     }
   };
 
-  return Object.freeze({ publishImportedOutput, replaceOutputMirrorFromBlob });
+  const removeOutputMirrorIfOwned = async (context, targetRelativePath, ownedSnapshots) => {
+    let existing;
+    try {
+      existing = await readVerifiedPng(context.projectRoot, targetRelativePath);
+    } catch (error) {
+      if (['GALLERY_IMAGE_NOT_FOUND', 'GALLERY_PATH_MISSING'].includes(error?.code)) return false;
+      throw error;
+    }
+    if (!ownedSnapshots.has(existing.snapshot.sha256)) {
+      fail('GALLERY_DELETE_OUTPUT_CONFLICT', '正式输出不属于待删除图片组，系统未删除图片', {
+        status: 409
+      });
+    }
+    const output = projectPath(context.projectRoot, targetRelativePath);
+    await assertRootIdentityUnchanged(context);
+    await rm(output.absolute, { force: true });
+    await syncGalleryDirectory(dirname(output.absolute));
+    return true;
+  };
+
+  return Object.freeze({
+    publishImportedOutput,
+    replaceOutputMirrorFromBlob,
+    removeOutputMirrorIfOwned
+  });
 };

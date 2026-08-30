@@ -230,6 +230,16 @@ export type GalleryTrashEntry = {
   readonly deletedAt: string
   readonly purgeAt: string
   readonly canRestore: boolean
+  readonly versions: readonly {
+    readonly imageId: string
+    readonly versionId: string
+    readonly assetKey: string
+    readonly groupId: string
+    readonly purpose: string
+    readonly parentImageId: string | null
+    readonly sourceImageId: string | null
+    readonly wasCurrent: boolean
+  }[]
 }
 
 export type GalleryTrashState = {

@@ -5,8 +5,18 @@ import { join } from 'node:path';
 import { fail } from './errors.mjs';
 import { preserveCurrentState } from './gallery-index.mjs';
 import { writeBindingState, writeTrashState, projectGalleryReceipts } from './lifecycle-state.mjs';
+import {
+  beginLifecyclePublication,
+  completeLifecyclePublication
+} from './lifecycle-publication.mjs';
 import { assertSafePath, projectPath } from './path-safety.mjs';
-import { assertImageId, assertProjectId, findReceipt, normalizeClock } from './service-contracts.mjs';
+import {
+  assertImageId,
+  assertProjectId,
+  findReceipt,
+  imageGroupIdForReceipt,
+  normalizeClock
+} from './service-contracts.mjs';
 
 const assertDeletionId = (value) => {
   if (typeof value !== 'string' || !/^gallery-delete-[a-f0-9]{32}$/u.test(value)) {
@@ -39,6 +49,19 @@ const deletionClosure = (index, rootImageId, scope) => {
 
 const trashEntryDto = (entry, receipts) => {
   const versions = entry.imageIds.map((imageId) => receipts.get(imageId)).filter(Boolean);
+  const identityVersions = entry.versions.length ? entry.versions : versions.map((receipt) => {
+    const groupId = imageGroupIdForReceipt(receipt);
+    return Object.freeze({
+      imageId: receipt.imageId,
+      versionId: receipt.imageId,
+      assetKey: receipt.assetKey,
+      groupId,
+      purpose: receipt.outputPurpose ?? 'primary',
+      parentImageId: receipt.parentImageId,
+      sourceImageId: receipt.parentImageId,
+      wasCurrent: entry.previousCurrentByGroup[groupId] === receipt.imageId
+    });
+  });
   return Object.freeze({
     deletionId: entry.deletionId,
     scope: entry.scope,
@@ -52,7 +75,8 @@ const trashEntryDto = (entry, receipts) => {
     descendantCount: Math.max(0, entry.imageIds.length - 1),
     deletedAt: entry.deletedAt,
     purgeAt: entry.purgeAt,
-    canRestore: versions.length === entry.imageIds.length
+    canRestore: versions.length === entry.imageIds.length,
+    versions: Object.freeze(identityVersions)
   });
 };
 
@@ -71,7 +95,8 @@ export const createGalleryTrashOperations = ({
   replaceOutputMirrorFromBlob,
   readVerifiedPng,
   withCachedIndex,
-  readStoredReceipt
+  readStoredReceipt,
+  lifecycleFault
 }) => {
   const deleteImages = async ({ projectId, imageId, scope = 'branch' } = {}) => {
     const id = assertProjectId(projectId);
@@ -87,9 +112,29 @@ export const createGalleryTrashOperations = ({
         await assertImagesNotReferencedByActiveWork(context, imageIds);
         const rawReceipts = await loadAllRawReceipts(context);
         const removedReceipts = imageIds.map((candidate) => rawReceipts.get(candidate)).filter(Boolean);
+        await lifecycleFault('after_receipt_blob_verify');
         const now = new Date(normalizeClock(clock));
         const purgeAt = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000).toISOString();
         const deletionId = `gallery-delete-${randomUUID().replaceAll('-', '')}`;
+        const versionIdentities = removedReceipts.map((rawReceipt) => {
+          const receipt = findReceipt(context.index, rawReceipt.imageId);
+          const groupId = receipt.groupId ?? imageGroupIdForReceipt(receipt);
+          return {
+            imageId: receipt.imageId,
+            versionId: receipt.imageId,
+            assetKey: receipt.assetKey,
+            groupId,
+            purpose: receipt.outputPurpose ?? 'primary',
+            parentImageId: receipt.parentImageId,
+            sourceImageId: receipt.parentImageId,
+            wasCurrent: context.index.currentByGroup[groupId] === receipt.imageId
+          };
+        });
+        const affectedGroupIds = [...new Set(versionIdentities.map((version) => version.groupId))];
+        await beginLifecyclePublication(context.projectRoot, context.paths, {
+          operation: 'delete',
+          deletionId
+        }, { beforeWrite: () => assertRootIdentityUnchanged(context) });
         const trash = await writeTrashState(context.projectRoot, context.paths, {
           version: 1,
           updatedAt: now.toISOString(),
@@ -102,23 +147,40 @@ export const createGalleryTrashOperations = ({
             assetName: selected.assetName,
             assetType: selected.assetType,
             previousCurrentImageId: context.index.currentByAsset[selected.assetKey] ?? null,
+            previousCurrentByGroup: Object.fromEntries(affectedGroupIds.map((groupId) => [
+              groupId,
+              context.index.currentByGroup[groupId] ?? null
+            ])),
+            versions: versionIdentities,
+            outputByGroup: Object.fromEntries(affectedGroupIds
+              .filter((groupId) => versionIdentities.some((version) => (
+                version.groupId === groupId && version.purpose === 'primary'
+              )))
+              .map((groupId) => [groupId, context.index.outputByGroup[groupId]])
+              .filter(([, outputPath]) => typeof outputPath === 'string')),
             deletedAt: now.toISOString(),
             purgeAt
           }]
         }, { beforeWrite: () => assertRootIdentityUnchanged(context) });
         context = contextWithLifecycle(context, Object.freeze({ ...context.lifecycle, trash }));
+        await lifecycleFault('after_trash_persist');
         context = await rebuildAndCache(context, rawReceipts, now.toISOString());
+        await lifecycleFault('after_group_persist');
         const nextCurrentId = context.index.currentByAsset[selected.assetKey] ?? null;
         const nextCurrent = nextCurrentId
           ? context.index.receipts.find((receipt) => receipt.imageId === nextCurrentId)
           : null;
-        if (nextCurrent && (nextCurrent.outputPurpose ?? 'primary') === 'primary') {
+        if (nextCurrent && (nextCurrent.outputPurpose ?? 'primary') === 'primary'
+          && context.index.legacyUnsyncedOutputByGroup?.[nextCurrent.groupId]
+            !== nextCurrent.imageId) {
           await replaceOutputMirrorFromBlob(
             context,
             nextCurrent,
-            new Set(removedReceipts.map((receipt) => receipt.source.sha256))
+            new Set(removedReceipts.map((receipt) => receipt.source.sha256)),
+            context.index.outputByGroup[nextCurrent.groupId]
           );
         }
+        await lifecycleFault('after_output_publication');
         const liveSourcePaths = new Set(context.index.receipts.map((receipt) => receipt.source.path));
         for (const receipt of removedReceipts) {
           if (liveSourcePaths.has(receipt.source.path)) continue;
@@ -130,6 +192,13 @@ export const createGalleryTrashOperations = ({
               .includes(error?.code)) throw error;
           }
         }
+        await lifecycleFault('after_source_cleanup');
+        await completeLifecyclePublication(
+          context.projectRoot,
+          context.paths,
+          deletionId,
+          { beforeWrite: () => assertRootIdentityUnchanged(context) }
+        );
         return Object.freeze({
           version: 1,
           projectId: id,
@@ -261,23 +330,82 @@ export const createGalleryTrashOperations = ({
         if (entry.imageIds.some((imageId) => !rawReceipts.has(imageId))) {
           fail('GALLERY_TRASH_NOT_RESTORABLE', '回收站图片已被永久清理，无法恢复', { status: 409 });
         }
+        await lifecycleFault('after_restore_receipt_blob_verify');
         const nowIso = normalizeClock(clock);
-        const trash = await writeTrashState(context.projectRoot, context.paths, {
+        const nextTrashValue = {
           version: 1,
           updatedAt: nowIso,
           entries: context.lifecycle.trash.entries.filter((item) => item.deletionId !== deletionId)
+        };
+        const projected = projectGalleryReceipts(rawReceipts, {
+          ...context.lifecycle,
+          trash: nextTrashValue
+        });
+        for (const version of entry.versions) {
+          const receipt = projected.get(version.imageId);
+          if (!receipt
+            || receipt.assetKey !== version.assetKey
+            || imageGroupIdForReceipt(receipt) !== version.groupId
+            || (receipt.outputPurpose ?? 'primary') !== version.purpose
+            || receipt.parentImageId !== version.parentImageId) {
+            fail('GALLERY_TRASH_IDENTITY_CONFLICT', '回收站版本身份与不可变回执不一致', {
+              status: 409
+            });
+          }
+        }
+        await beginLifecyclePublication(context.projectRoot, context.paths, {
+          operation: 'restore',
+          deletionId
         }, { beforeWrite: () => assertRootIdentityUnchanged(context) });
+        const trash = await writeTrashState(
+          context.projectRoot,
+          context.paths,
+          nextTrashValue,
+          { beforeWrite: () => assertRootIdentityUnchanged(context) }
+        );
         context = contextWithLifecycle(context, Object.freeze({ ...context.lifecycle, trash }));
-        const projected = projectGalleryReceipts(rawReceipts, context.lifecycle);
+        await lifecycleFault('after_restore_trash_persist');
         const prior = entry.previousCurrentImageId ? projected.get(entry.previousCurrentImageId) : null;
         const currentByAsset = { ...context.index.currentByAsset };
         if (prior && !currentByAsset[prior.assetKey]) currentByAsset[prior.assetKey] = prior.imageId;
-        context = await rebuildAndCache(context, rawReceipts, nowIso, {
-          currentState: preserveCurrentState(context.index, nowIso, { currentByAsset })
-        });
-        if (prior && context.index.currentByAsset[prior.assetKey] === prior.imageId) {
-          await replaceOutputMirrorFromBlob(context, prior, new Set());
+        const currentByGroup = { ...context.index.currentByGroup };
+        for (const [groupId, imageId] of Object.entries(entry.previousCurrentByGroup)) {
+          const receipt = imageId ? projected.get(imageId) : null;
+          if (receipt && imageGroupIdForReceipt(receipt) === groupId && !currentByGroup[groupId]) {
+            currentByGroup[groupId] = imageId;
+          }
         }
+        const restoredHistoryImageIds = new Set(context.index.restoredHistoryImageIds ?? []);
+        for (const version of entry.versions) {
+          if (version.purpose !== 'primary' && currentByGroup[version.groupId] !== version.imageId) {
+            restoredHistoryImageIds.add(version.imageId);
+          }
+        }
+        context = await rebuildAndCache(context, rawReceipts, nowIso, {
+          currentState: preserveCurrentState(context.index, nowIso, {
+            currentByAsset,
+            currentByGroup,
+            restoredHistoryImageIds: [...restoredHistoryImageIds]
+          })
+        });
+        await lifecycleFault('after_restore_group_persist');
+        const priorGroupId = prior ? imageGroupIdForReceipt(prior) : null;
+        if (prior && context.index.currentByAsset[prior.assetKey] === prior.imageId
+          && context.index.legacyUnsyncedOutputByGroup?.[priorGroupId] !== prior.imageId) {
+          await replaceOutputMirrorFromBlob(
+            context,
+            prior,
+            new Set(),
+            context.index.outputByGroup[priorGroupId]
+          );
+        }
+        await lifecycleFault('after_restore_output_publication');
+        await completeLifecyclePublication(
+          context.projectRoot,
+          context.paths,
+          deletionId,
+          { beforeWrite: () => assertRootIdentityUnchanged(context) }
+        );
         return Object.freeze({
           version: 1,
           projectId: id,

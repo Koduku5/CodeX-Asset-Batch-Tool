@@ -32,7 +32,10 @@ export const galleryPaths = (projectRoot) => Object.freeze({
   currentPublication: join(projectRoot, ...GALLERY_RELATIVE_ROOT, 'current-publication.json'),
   currentOperations: join(projectRoot, ...GALLERY_RELATIVE_ROOT, 'current-operations'),
   bindings: join(projectRoot, ...GALLERY_RELATIVE_ROOT, 'binding-state.v1.json'),
-  trash: join(projectRoot, ...GALLERY_RELATIVE_ROOT, 'trash-state.v1.json')
+  trash: join(projectRoot, ...GALLERY_RELATIVE_ROOT, 'trash-state.v1.json'),
+  lifecyclePublication: join(
+    projectRoot, ...GALLERY_RELATIVE_ROOT, 'lifecycle-publication.v1.json'
+  )
 });
 
 const readReceiptFile = async (
@@ -203,11 +206,19 @@ const annotateLineage = (receipts) => {
   ]));
 };
 
-const chooseDerivedCurrent = ({ versions, savedImageId, orderedImageIds, advancingImageId }) => {
+const chooseDerivedCurrent = ({
+  versions,
+  savedImageId,
+  orderedImageIds,
+  advancingImageId,
+  restoredHistoryImageIds
+}) => {
   const eligible = versions.filter((receipt) => ['root', 'ok'].includes(receipt.lineageStatus));
   const advancing = eligible.find((receipt) => receipt.imageId === advancingImageId);
   if (advancing) return advancing;
-  const leaves = eligible.filter((candidate) => !eligible.some((receipt) => (
+  const ordinary = eligible.filter((receipt) => !restoredHistoryImageIds.has(receipt.imageId));
+  const candidates = ordinary.length ? ordinary : eligible;
+  const leaves = candidates.filter((candidate) => !candidates.some((receipt) => (
     receipt.parentImageId === candidate.imageId
   )));
   if (leaves.length === 1) return leaves[0];
@@ -266,6 +277,8 @@ export const buildAndStoreIndex = async (
     && saved !== null
     && !Object.hasOwn(saved, 'outputByGroup');
   const approved = new Set((saved?.approvedImageIds ?? []).filter((id) => IMAGE_ID_PATTERN.test(id)));
+  const restoredHistoryImageIds = new Set((saved?.restoredHistoryImageIds ?? [])
+    .filter((id) => IMAGE_ID_PATTERN.test(id)));
   const grouped = new Map();
   for (const receipt of indexedReceipts.values()) {
     if (!grouped.has(receipt.assetKey)) grouped.set(receipt.assetKey, []);
@@ -322,7 +335,8 @@ export const buildAndStoreIndex = async (
         versions: groupVersions,
         savedImageId: saved?.currentByGroup?.[groupId] ?? null,
         orderedImageIds: derivedOrderByImageId,
-        advancingImageId: advanceDerivedImageId
+        advancingImageId: advanceDerivedImageId,
+        restoredHistoryImageIds
       });
       if (derivedCurrent) currentByGroup[groupId] = derivedCurrent.imageId;
     }
@@ -335,7 +349,9 @@ export const buildAndStoreIndex = async (
     currentByGroup,
     outputByGroup,
     legacyUnsyncedOutputByGroup,
-    approvedImageIds: [...approved].filter((id) => indexedReceipts.has(id)).sort()
+    approvedImageIds: [...approved].filter((id) => indexedReceipts.has(id)).sort(),
+    restoredHistoryImageIds: [...restoredHistoryImageIds]
+      .filter((id) => indexedReceipts.has(id)).sort()
   };
   const orderedReceipts = [...indexedReceipts.values()].sort((left, right) => (
     left.assetKey.localeCompare(right.assetKey)
@@ -363,6 +379,7 @@ export const buildAndStoreIndex = async (
     outputByGroup,
     legacyUnsyncedOutputByGroup,
     approvedImageIds: currentState.approvedImageIds,
+    restoredHistoryImageIds: currentState.restoredHistoryImageIds,
     receipts: orderedReceipts,
     diagnostics,
     fileSnapshot
@@ -397,23 +414,29 @@ export const makeCurrentState = (index, receipt, nowIso) => {
     currentByGroup: { ...index.currentByGroup, [groupId]: receipt.imageId },
     outputByGroup: { ...index.outputByGroup },
     legacyUnsyncedOutputByGroup,
-    approvedImageIds: [...approved].sort()
+    approvedImageIds: [...approved].sort(),
+    restoredHistoryImageIds: [...(index.restoredHistoryImageIds ?? [])]
   };
 };
 
 export const preserveCurrentState = (
   index,
   nowIso,
-  { currentByAsset = index.currentByAsset } = {}
+  {
+    currentByAsset = index.currentByAsset,
+    currentByGroup = index.currentByGroup,
+    restoredHistoryImageIds = index.restoredHistoryImageIds ?? []
+  } = {}
 ) => ({
   version: 1,
   updatedAt: nowIso,
   currentByAsset: { ...currentByAsset },
   primaryGroupByAsset: { ...index.primaryGroupByAsset },
-  currentByGroup: { ...index.currentByGroup },
+  currentByGroup: { ...currentByGroup },
   outputByGroup: { ...index.outputByGroup },
   legacyUnsyncedOutputByGroup: { ...(index.legacyUnsyncedOutputByGroup ?? {}) },
-  approvedImageIds: [...index.approvedImageIds]
+  approvedImageIds: [...index.approvedImageIds],
+  restoredHistoryImageIds: [...restoredHistoryImageIds]
 });
 
 export const updateCurrentState = async (
