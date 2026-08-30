@@ -31,7 +31,7 @@
 - 每个兼容 pair 最终必须具有 `SAME / DIFFERENT / RELATED / HUMAN` 审计终态，不使用 Top-K 截断。
 - 暂停保留已提交回执、pair、checkpoint 和计时；恢复只处理未提交或指纹失效项。
 - Supervisor 的 Pause 会先原子关闭新 episode ticket、category retry 与 merge claim admission；项目 merge claim 每次只在 control lock 内做一次 lifecycle/admission 复验与非阻塞获取，受争用时在锁外等待后重新复验，因此 admission 后没有可穿越 Pause 的 claim 窗口，也不会用 claim 等待垄断 run control。已经持有精确 admission/claim 的 turn、reducer 和 commit 可以排空并保存，活动 lease 全部终态后才显示 `paused`。Continue 保留同一 run、来源、固定块计划、checkpoint、predecessor 与 partition，原子增加 fence epoch 并生成新的 execution ID。
-- 进程重启通过 `身份消解/运行.json`、episode/category attempt、merge execution receipt、固定块、predecessor 与 partition 链重建 readiness。`阅读进度.json` 的 `phase` 不是 DAG 调度 authority；旧 epoch 的 `turn_returned` 只用于 exact outcome 恢复，reducer 验证后的 `reduced` receipt 可由新 epoch 直接接续而不再调用 Agent 或创建 Agent claim，旧 operation 仍不能跨 fence 发布 partition。pause/continue/cancel 命令只返回 run authority receipt；operation ledger 保存各命令原 revision 的完整 receipt，稍后重放不会混入当前 DAG 投影或误报当前可变态。
+- 进程重启通过 `身份消解/运行.json`、episode/category attempt、merge execution receipt、固定块、predecessor 与 partition 链重建 readiness。`阅读进度.json` 的 `phase` 不是 DAG 调度 authority；`claimed` 明确表示 Agent 尚未提交，可在 Continue 后重绑，`turn_started` 表示提交结果未知并禁止盲目重放，`turn_returned` 进入 exact reducer/retry，reducer 验证后的 `reduced` receipt 可由新 epoch 直接接续而不再调用 Agent 或创建 Agent claim，旧 operation 仍不能跨 fence 发布 partition。pause/continue/cancel 命令只返回 run authority receipt；operation ledger 保存各命令原 revision 的完整 receipt，稍后重放不会混入当前 DAG 投影或误报当前可变态。
 - 新引擎运行清单固定 `ka-episode-asset-analysis`、全部 Observation references 与 `ka-world-overview-synthesis` 的完整 bundle SHA。
 
 ## 存储边界

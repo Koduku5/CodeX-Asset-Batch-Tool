@@ -7,7 +7,7 @@ import { jsonSha256 } from './episode-candidate-schema.mjs';
 import { sameJson } from './first-merge-contracts.mjs';
 
 const MAX_BYTES = 64 * 1024 * 1024;
-const STAGES = new Set(['claimed', 'turn_returned', 'reduced']);
+const STAGES = new Set(['claimed', 'turn_started', 'turn_returned', 'reduced']);
 const EXECUTION_ID = /^execution-[a-f0-9]{32}$/u;
 const exactKeys = (value, keys) => value && typeof value === 'object' && !Array.isArray(value)
   && Object.keys(value).sort().join('\0') === [...keys].sort().join('\0');
@@ -32,7 +32,8 @@ const validate = (value, binding) => {
     || !Number.isSafeInteger(value.runFence?.fenceEpoch) || value.runFence.fenceEpoch < 1
     || !Number.isSafeInteger(value.attempt) || value.attempt < 1 || value.attempt > 3
     || !STAGES.has(value.stage)
-    || (value.stage === 'claimed' && (value.response !== null || value.reduction !== null))
+    || (['claimed', 'turn_started'].includes(value.stage)
+      && (value.response !== null || value.reduction !== null))
     || (value.stage === 'turn_returned' && (value.response === null || value.reduction !== null))
     || (value.stage === 'reduced' && (value.response === null
       || !exactKeys(value.reduction, ['groups', 'operationHash'])
@@ -101,6 +102,12 @@ export const recordMergeTurnResult = (projectRoot, binding, state, response) => 
   { ...state, stage: 'turn_returned', response: structuredClone(response), reduction: null }
 );
 
+export const recordMergeTurnStart = (projectRoot, binding, state) => write(
+  projectRoot,
+  binding,
+  { ...state, stage: 'turn_started', response: null, reduction: null }
+);
+
 export const recordMergeReduction = (projectRoot, binding, state, reduction) => write(
   projectRoot,
   binding,
@@ -114,16 +121,49 @@ export const recordMergeReduction = (projectRoot, binding, state, reduction) => 
   }
 );
 
+const assertContinuedExecution = (
+  previousBinding, nextBinding, previous, allowedStages, message
+) => {
+  if (!allowedStages.includes(previous.stage)
+    || previousBinding.blockId !== nextBinding.blockId
+    || previousBinding.runFence.runId !== nextBinding.runFence.runId
+    || previousBinding.runFence.fenceEpoch >= nextBinding.runFence.fenceEpoch) {
+    fail('MERGE_EXECUTION_STATE_INVALID', message);
+  }
+};
+
+export const rebindUnsubmittedMergeClaim = async (
+  projectRoot, previousBinding, nextBinding, previousState
+) => {
+  const previous = validate(previousState, previousBinding);
+  assertContinuedExecution(
+    previousBinding,
+    nextBinding,
+    previous,
+    ['claimed'],
+    '只有同一 run 且证明未提交 Agent 的旧 epoch claim 可被 Continue 重绑'
+  );
+  return write(projectRoot, nextBinding, {
+    protocolVersion: 1,
+    ...nextBinding,
+    attempt: previous.attempt,
+    stage: 'claimed',
+    response: null,
+    reduction: null
+  });
+};
+
 export const adoptMergeReduction = async (
   projectRoot, previousBinding, nextBinding, previousState
 ) => {
   const previous = validate(previousState, previousBinding);
-  if (previous.stage !== 'reduced'
-    || previousBinding.blockId !== nextBinding.blockId
-    || previousBinding.runFence.runId !== nextBinding.runFence.runId
-    || previousBinding.runFence.fenceEpoch >= nextBinding.runFence.fenceEpoch) {
-    fail('MERGE_EXECUTION_STATE_INVALID', '只有同一 run 的旧 epoch 可信 reducer 收据可被 Continue 接续');
-  }
+  assertContinuedExecution(
+    previousBinding,
+    nextBinding,
+    previous,
+    ['reduced'],
+    '只有同一 run 的旧 epoch 可信 reducer 收据可被 Continue 接续'
+  );
   return write(projectRoot, nextBinding, {
     protocolVersion: 1,
     ...nextBinding,

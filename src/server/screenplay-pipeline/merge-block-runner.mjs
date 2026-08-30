@@ -21,8 +21,10 @@ import {
   clearMergeExecutionState,
   readMergeExecutionSnapshot,
   readMergeExecutionState,
+  rebindUnsubmittedMergeClaim,
   recordMergeClaim,
   recordMergeReduction,
+  recordMergeTurnStart,
   recordMergeTurnResult
 } from './merge-execution-state.mjs';
 
@@ -153,6 +155,7 @@ export const createMergeBlockRunner = ({
         runFence: structuredClone(prepared.invocation.runFence)
       };
       let previousBinding = null;
+      let previousPrepared = null;
       let execution = null;
       const snapshot = await readMergeExecutionSnapshot(projectRoot, blockId);
       if (snapshot !== null) {
@@ -162,12 +165,15 @@ export const createMergeBlockRunner = ({
         if (belongsToCurrentExecution) {
           execution = await readMergeExecutionState(projectRoot, binding);
         } else {
-          if (!['turn_returned', 'reduced'].includes(snapshot.stage)
+          if (snapshot.stage === 'turn_started') {
+            fail('MERGE_TURN_OUTCOME_UNKNOWN', '旧 epoch turn 已开始但没有可证明的终态，不得重复提交');
+          }
+          if (!['claimed', 'turn_returned', 'reduced'].includes(snapshot.stage)
             || snapshot.runFence.runId !== binding.runFence.runId
             || snapshot.runFence.fenceEpoch >= binding.runFence.fenceEpoch) {
             fail('MERGE_EXECUTION_STATE_INVALID', '旧 epoch merge 状态没有可接续的可信收据');
           }
-          const previousPrepared = prepareMergeInvocation({
+          previousPrepared = prepareMergeInvocation({
             block: { ...plannedBlock, predecessor, runFence: snapshot.runFence },
             document,
             episodeStates,
@@ -184,20 +190,6 @@ export const createMergeBlockRunner = ({
             runFence: structuredClone(snapshot.runFence)
           };
           execution = await readMergeExecutionState(projectRoot, previousBinding);
-          if (execution.stage === 'turn_returned') {
-            const previousReduction = reduceMergeOperations({
-              response: execution.response,
-              invocation: previousPrepared.invocation,
-              candidates: previousPrepared.candidates,
-              predecessorGroups: previousPrepared.predecessorGroups
-            });
-            execution = await recordMergeReduction(
-              projectRoot, previousBinding, execution, previousReduction
-            );
-          }
-          execution = await authorizeNewWork(() => adoptMergeReduction(
-            projectRoot, previousBinding, binding, execution
-          ));
         }
       }
       const existingAttempt = await readMergeAttemptState(projectRoot, blockId);
@@ -219,7 +211,8 @@ export const createMergeBlockRunner = ({
           blockId,
           operationId,
           inputFingerprint: prepared.invocation.inputFingerprint,
-          errorCode: error?.code ?? 'MERGE_AGENT_FAILURE'
+          errorCode: error?.code ?? 'MERGE_AGENT_FAILURE',
+          previousBinding
         });
         if (attemptState.status === 'blocked') {
           fail('MERGE_BLOCK_BLOCKED', '归并块 retry 已耗尽，后续 merge 不得跨越该缺口', error);
@@ -227,6 +220,37 @@ export const createMergeBlockRunner = ({
         execution = null;
         return attemptState.attempts;
       };
+      if (previousBinding !== null) {
+        if (execution.stage === 'claimed') {
+          execution = await authorizeNewWork(() => rebindUnsubmittedMergeClaim(
+            projectRoot, previousBinding, binding, execution
+          ));
+        } else if (execution.stage === 'turn_returned') {
+          let previousReduction = null;
+          try {
+            previousReduction = reduceMergeOperations({
+              response: execution.response,
+              invocation: previousPrepared.invocation,
+              candidates: previousPrepared.candidates,
+              predecessorGroups: previousPrepared.predecessorGroups
+            });
+          } catch (error) {
+            attempts = await recordFailedAttempt(error);
+          }
+          if (previousReduction !== null) {
+            execution = await recordMergeReduction(
+              projectRoot, previousBinding, execution, previousReduction
+            );
+            execution = await authorizeNewWork(() => adoptMergeReduction(
+              projectRoot, previousBinding, binding, execution
+            ));
+          }
+        } else {
+          execution = await authorizeNewWork(() => adoptMergeReduction(
+            projectRoot, previousBinding, binding, execution
+          ));
+        }
+      }
       while (attempts < 3) {
         execution ??= await readMergeExecutionState(projectRoot, binding);
         execution ??= await authorizeNewWork(() => (
@@ -239,6 +263,9 @@ export const createMergeBlockRunner = ({
           prepared.predecessorGroups
         );
         if (execution.stage === 'claimed') {
+          execution = await authorizeNewWork(() => recordMergeTurnStart(
+            projectRoot, binding, execution
+          ));
           if (typeof runMergeTurn !== 'function') {
             throw new TypeError('runMergeTurn must be configured before block merge');
           }
@@ -263,6 +290,9 @@ export const createMergeBlockRunner = ({
             continue;
           }
           await mergeMaybeFault('after_turn');
+        }
+        if (execution.stage === 'turn_started') {
+          fail('MERGE_TURN_OUTCOME_UNKNOWN', 'merge turn 已开始但没有可证明的终态，不得盲目重放');
         }
         if (execution.stage === 'turn_returned') {
           try {

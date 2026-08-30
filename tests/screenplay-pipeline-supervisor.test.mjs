@@ -3980,6 +3980,9 @@ test('pausing gates write commands, permits cancel upgrade, and drains an active
   });
   const merging = setup.merge();
   await entered;
+  assert.equal((await setup.fixture.supervisor.getStatus({
+    projectId: setup.created.projectId
+  })).mergeBlocks[0].mergeExecution.stage, 'turn_started');
 
   const pausing = await setup.fixture.supervisor.pause({
     projectId: setup.created.projectId,
@@ -4216,6 +4219,86 @@ for (const crashPhase of ['after_ready', 'after_claim', 'after_turn', 'after_red
       .dag.committedBlocks.length, 1);
   });
 }
+
+test('Continue rebinds a proven-unsubmitted old-epoch claim without duplicating an Agent turn', async (context) => {
+  let faultArmed = true;
+  let mergeCalls = 0;
+  const setup = await createReadyMergeFixture(context, async (invocation) => {
+    mergeCalls += 1;
+    return { operations: validMergeOperations(invocation) };
+  }, {
+    mergeMaybeFault: (phase) => {
+      if (faultArmed && phase === 'after_claim') {
+        faultArmed = false;
+        throw new Error('injected old claimed epoch');
+      }
+    }
+  });
+  await assert.rejects(setup.merge(), /injected old claimed epoch/u);
+  assert.equal(mergeCalls, 0);
+  assert.equal((await setup.fixture.supervisor.getStatus({ projectId: setup.created.projectId }))
+    .mergeBlocks[0].mergeExecution.stage, 'claimed');
+
+  await setup.fixture.supervisor.pause({
+    projectId: setup.created.projectId,
+    operationId: 'pause-after-old-claim'
+  });
+  const continued = await setup.fixture.supervisor.continue({
+    projectId: setup.created.projectId,
+    operationId: 'continue-after-old-claim'
+  });
+  const committed = await setup.fixture.supervisor.mergeFirstBlock({
+    projectId: setup.created.projectId,
+    operationId: 'rebind-old-unsubmitted-claim',
+    expectedPredecessor: null,
+    expectedRunFence: continued.run.runFence
+  });
+
+  assert.equal(committed.status, 'committed');
+  assert.deepEqual(committed.runFence, continued.run.runFence);
+  assert.equal(mergeCalls, 1);
+});
+
+test('an invalid old-epoch turn receipt enters the persisted retry protocol after Continue', async (context) => {
+  let faultArmed = true;
+  let mergeCalls = 0;
+  const setup = await createReadyMergeFixture(context, async (invocation) => {
+    mergeCalls += 1;
+    return {
+      operations: mergeCalls === 1 ? [] : validMergeOperations(invocation)
+    };
+  }, {
+    mergeMaybeFault: (phase) => {
+      if (faultArmed && phase === 'after_turn') {
+        faultArmed = false;
+        throw new Error('injected invalid old turn receipt');
+      }
+    }
+  });
+  await assert.rejects(setup.merge(), /injected invalid old turn receipt/u);
+  assert.equal((await setup.fixture.supervisor.getStatus({ projectId: setup.created.projectId }))
+    .mergeBlocks[0].mergeExecution.stage, 'turn_returned');
+
+  await setup.fixture.supervisor.pause({
+    projectId: setup.created.projectId,
+    operationId: 'pause-after-invalid-old-turn'
+  });
+  const continued = await setup.fixture.supervisor.continue({
+    projectId: setup.created.projectId,
+    operationId: 'continue-after-invalid-old-turn'
+  });
+  const committed = await setup.fixture.supervisor.mergeFirstBlock({
+    projectId: setup.created.projectId,
+    operationId: 'retry-invalid-old-turn',
+    expectedPredecessor: null,
+    expectedRunFence: continued.run.runFence
+  });
+
+  assert.equal(committed.status, 'committed');
+  assert.equal(mergeCalls, 2);
+  assert.equal((await setup.fixture.supervisor.getStatus({ projectId: setup.created.projectId }))
+    .mergeBlocks[0].attempts, undefined);
+});
 
 test('a trusted old-epoch reducer receipt is adopted once by Continue without another Agent turn', async (context) => {
   let faultArmed = true;
