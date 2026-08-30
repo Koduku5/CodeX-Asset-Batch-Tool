@@ -150,6 +150,19 @@ export const transitionEpisodeAggregateState = (value, { status, mergeReadiness 
   return value;
 };
 
+export const transitionReconciledAttemptFailure = (value, { category, failure }) => {
+  const categoryState = value.categories.find((item) => item.category === category);
+  const attempt = categoryState.attempts.at(-1);
+  attempt.status = 'failed';
+  attempt.failure = {
+    ...failure,
+    action: attempt.attempt === 3 ? 'retry_exhausted' : 'retry_new_thread'
+  };
+  categoryState.status = attempt.attempt === 3 ? 'exhausted' : 'pending';
+  value.status = 'running';
+  return value;
+};
+
 export const transitionEpisodeDisposition = (value, { operationId, disposition }) => {
   if (value.disposition !== null) {
     if (value.disposition.operationId === operationId

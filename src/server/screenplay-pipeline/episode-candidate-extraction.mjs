@@ -9,6 +9,7 @@ import {
   createEpisodeExtractionState,
   readEpisodeExtractionState,
   transitionEpisodeAggregateState,
+  transitionReconciledAttemptFailure,
   writeEpisodeExtractionState
 } from './episode-extraction-state.mjs';
 import { episodeOperationIdIsValid } from './episode-extraction-contracts.mjs';
@@ -97,11 +98,9 @@ export const extractEpisodeCandidates = async ({
     }
     if (reconciliation?.status === 'unknown') return 'unknown';
     if (reconciliation?.status === 'failed') {
-      await updateState((current) => {
-        const currentEntry = current.categories.find((item) => item.category === category);
-        const currentAttempt = currentEntry.attempts.at(-1);
-        currentAttempt.status = 'failed';
-        currentAttempt.failure = {
+      await updateState((current) => transitionReconciledAttemptFailure(current, {
+        category,
+        failure: {
           kind: typeof reconciliation.failureKind === 'string'
             ? reconciliation.failureKind
             : 'boundary',
@@ -110,13 +109,9 @@ export const extractEpisodeCandidates = async ({
             : 'EPISODE_CATEGORY_RECONCILED_FAILED',
           message: typeof reconciliation.message === 'string'
             ? reconciliation.message
-            : `单集 ${category} 原 attempt 对账证明失败`,
-          action: currentAttempt.attempt === 3 ? 'retry_exhausted' : 'retry_new_thread'
-        };
-        currentEntry.status = currentAttempt.attempt === 3 ? 'exhausted' : 'pending';
-        current.status = 'running';
-        return current;
-      });
+            : `单集 ${category} 原 attempt 对账证明失败`
+        }
+      }));
       return 'failed';
     }
     if (reconciliation?.status !== 'succeeded') return 'unknown';
@@ -147,20 +142,14 @@ export const extractEpisodeCandidates = async ({
         fail('EPISODE_CATEGORY_RECONCILIATION_IDENTITY_MISMATCH',
           `单集 ${category} 对账失败不属于原 exact thread/turn`);
       }
-      await updateState((current) => {
-        const currentEntry = current.categories.find((item) => item.category === category);
-        const currentAttempt = currentEntry.attempts.at(-1);
-        currentAttempt.status = 'failed';
-        currentAttempt.failure = {
+      await updateState((current) => transitionReconciledAttemptFailure(current, {
+        category,
+        failure: {
           kind: error.failureKind ?? 'boundary',
           code: error.code ?? 'EPISODE_CATEGORY_RECONCILED_INVALID',
-          message: String(error.message || `单集 ${category} 对账结果无效`),
-          action: currentAttempt.attempt === 3 ? 'retry_exhausted' : 'retry_new_thread'
-        };
-        currentEntry.status = currentAttempt.attempt === 3 ? 'exhausted' : 'pending';
-        current.status = 'running';
-        return current;
-      });
+          message: String(error.message || `单集 ${category} 对账结果无效`)
+        }
+      }));
       return 'failed';
     }
     if (result.threadId !== uncertain.threadId || result.turnId !== uncertain.turnId) {
