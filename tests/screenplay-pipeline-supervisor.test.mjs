@@ -39,6 +39,31 @@ const runPython = (argumentsList) => new Promise((resolve, reject) => {
   });
 });
 
+const writeStoredDocxBody = async (docxPath, normalizedByteLength, { leadingBom = false } = {}) => {
+  await runPython([
+    '-c',
+    [
+      'from docx import Document',
+      'import os, sys, zipfile',
+      "prefix = '第一集 真实DOCX\\n第1场 客厅\\n'",
+      "body = ('\\ufeff' if sys.argv[3] == 'bom' else '') + prefix + ('a' * (int(sys.argv[2]) - len(prefix.encode('utf-8'))))",
+      'document = Document()',
+      'document.add_paragraph(body)',
+      'document.save(sys.argv[1])',
+      "temporary = sys.argv[1] + '.stored'",
+      "source = zipfile.ZipFile(sys.argv[1], 'r')",
+      "target = zipfile.ZipFile(temporary, 'w', compression=zipfile.ZIP_STORED)",
+      '[target.writestr(item.filename, source.read(item.filename)) for item in source.infolist()]',
+      'source.close()',
+      'target.close()',
+      'os.replace(temporary, sys.argv[1])'
+    ].join(';'),
+    docxPath,
+    String(normalizedByteLength),
+    leadingBom ? 'bom' : 'plain'
+  ]);
+};
+
 const createFixture = async (context, { extractDocxText } = {}) => {
   const root = await mkdtemp(join(tmpdir(), 'ka-screenplay-pipeline-'));
   context.after(() => rm(root, { recursive: true, force: true }));
@@ -288,26 +313,7 @@ test('default DOCX boundary reads main-document paragraphs and tables but exclud
 test('default DOCX boundary maps a valid oversized extracted body to the unified limit error', async (context) => {
   const fixture = await createFixture(context);
   const docxPath = join(fixture.root, 'oversized-screenplay.docx');
-  await runPython([
-    '-c',
-    [
-      'from docx import Document',
-      'import os, sys, zipfile',
-      "prefix = '第一集 真实DOCX\\n第1场 客厅\\n'",
-      'body = prefix + (\'a\' * (5242881 - len(prefix.encode(\'utf-8\'))))',
-      'document = Document()',
-      'document.add_paragraph(body)',
-      'document.save(sys.argv[1])',
-      "temporary = sys.argv[1] + '.stored'",
-      "source = zipfile.ZipFile(sys.argv[1], 'r')",
-      "target = zipfile.ZipFile(temporary, 'w', compression=zipfile.ZIP_STORED)",
-      '[target.writestr(item.filename, source.read(item.filename)) for item in source.infolist()]',
-      'source.close()',
-      'target.close()',
-      'os.replace(temporary, sys.argv[1])'
-    ].join(';'),
-    docxPath
-  ]);
+  await writeStoredDocxBody(docxPath, MAX_NORMALIZED_SCREENPLAY_BYTES + 1);
 
   await assert.rejects(
     fixture.supervisor.createProject({
@@ -317,6 +323,21 @@ test('default DOCX boundary maps a valid oversized extracted body to the unified
     { code: 'SCREENPLAY_BODY_TOO_LARGE' }
   );
   assert.deepEqual(await fixture.workspace.listProjects(), []);
+});
+
+test('default DOCX boundary removes a leading BOM before accepting exactly 5 MiB', async (context) => {
+  const fixture = await createFixture(context);
+  const docxPath = join(fixture.root, 'exact-bom-screenplay.docx');
+  await writeStoredDocxBody(docxPath, MAX_NORMALIZED_SCREENPLAY_BYTES, { leadingBom: true });
+
+  const created = await fixture.supervisor.createProject({
+    displayName: '真实 Word 去 BOM 后恰好边界',
+    screenplay: { filename: 'exact-bom.docx', buffer: await readFile(docxPath) }
+  });
+  const status = await fixture.supervisor.getStatus({ projectId: created.projectId });
+
+  assert.equal(status.normalizedByteLength, MAX_NORMALIZED_SCREENPLAY_BYTES);
+  assert.equal(status.normalizedText.startsWith('\uFEFF'), false);
 });
 
 test('mixed-source 5 MiB gate counts combined body bytes but excludes DOCX container overhead', async (context) => {

@@ -33,7 +33,10 @@ def main() -> int:
         lines = read_docx(source)
     text = unicodedata.normalize(
         "NFC",
-        "\n".join(lines).replace("\r\n", "\n").replace("\r", "\n"),
+        "\n".join(lines)
+        .removeprefix("\ufeff")
+        .replace("\r\n", "\n")
+        .replace("\r", "\n"),
     )
     if len(text.encode("utf-8")) > MAX_NORMALIZED_SCREENPLAY_BYTES:
         json.dump(
