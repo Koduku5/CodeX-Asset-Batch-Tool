@@ -1,5 +1,4 @@
 import crypto from "node:crypto";
-import { constants as fsConstants } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 
@@ -11,6 +10,11 @@ import {
   sameCapturedFileIdentity,
   unlinkFileExact,
 } from "./exact-namespace.mjs";
+import {
+  assertCreatorBoundCandidatePath,
+  openCreatorBoundCandidate,
+  persistCreatorBoundMarker,
+} from "./owned-candidate-writer.mjs";
 
 const OWNER_FILE_PATTERN = /^owner-([a-f0-9]{64})-([a-f0-9]{32})$/u;
 const OWNER_ANCHOR_PREFIX = ".owner-anchor-";
@@ -218,7 +222,6 @@ export const createOwnedPublicationCandidate = async ({
   syncDirectory,
   conflict,
   maybeFault = () => {},
-  copyFile = fs.copyFile,
   linkFile = fs.link,
   moveExactFile = moveFileNoReplace,
   platform = process.platform,
@@ -232,7 +235,6 @@ export const createOwnedPublicationCandidate = async ({
     syncDirectory,
     conflict,
     maybeFault,
-    copyFile,
     linkFile,
     moveExactFile,
     randomId,
@@ -247,79 +249,86 @@ export const createOwnedPublicationCandidate = async ({
   await fs.mkdir(containerPath);
   await assertSafePath(root, containerPath, { targetMayBeMissing: false });
   const createdContainer = await fs.lstat(containerPath, { bigint: true });
+  const createdContainerIdentity = fileIdentity(createdContainer);
   await syncDirectory(parentPath);
   await maybeFault("after_owned_candidate_container_create", Object.freeze({
     containerPath,
-    containerIdentity: fileIdentity(createdContainer),
+    containerIdentity: createdContainerIdentity,
   }));
   const temporaryPath = path.join(containerPath, "candidate.png");
   await assertSafePath(root, temporaryPath, { targetMayBeMissing: true });
-  await copyFile(sourcePath, temporaryPath, fsConstants.COPYFILE_EXCL);
-  const candidate = await readCandidate(temporaryPath);
-  if (candidate.snapshot === null || !snapshotsMatch(candidate.snapshot, expected)) {
-    throw conflict("fresh exclusive publication candidate does not match its source");
-  }
-  await maybeFault("after_owned_candidate_copy_before_identity_marker", Object.freeze({
+  const writer = await openCreatorBoundCandidate({
+    sourcePath,
     temporaryPath,
-    temporaryIdentity: candidate.identity,
-  }));
-  const anchorPath = path.join(containerPath, `${OWNER_ANCHOR_PREFIX}${randomId()}`);
-  await assertSafePath(root, anchorPath, { targetMayBeMissing: true });
-  const markerHandle = await fs.open(anchorPath, "wx");
-  try {
-    await markerHandle.sync();
-  } finally {
-    await markerHandle.close();
-  }
-  const anchorBeforeBind = fileIdentity(await fs.lstat(anchorPath, { bigint: true }));
-  await maybeFault("after_owned_candidate_marker_anchor_create", Object.freeze({
-    anchorPath,
-    anchorIdentity: anchorBeforeBind,
-  }));
-  const markerPath = path.join(
-    containerPath,
-    `owner-${ownedCandidateDigest(candidate.identity)}-${objectToken(anchorBeforeBind)}`,
-  );
-  await assertSafePath(root, markerPath, { targetMayBeMissing: true });
-  let retainedAnchorPath = anchorPath;
-  let retainedAnchorIdentity = null;
-  if (platform === "win32") {
-    await moveExactFile(anchorPath, markerPath, {
-      platform,
-      expectedIdentity: anchorBeforeBind,
-      root,
-    });
-    retainedAnchorPath = null;
-  } else {
-    await linkFile(anchorPath, markerPath);
-    retainedAnchorIdentity = fileIdentity(await fs.lstat(anchorPath, { bigint: true }));
-  }
-  await syncDirectory(containerPath);
-  await syncDirectory(parentPath);
-  const [containerInfo, markerInfo] = await Promise.all([
-    fs.lstat(containerPath, { bigint: true }),
-    fs.lstat(markerPath, { bigint: true }),
-  ]);
-  await maybeFault("after_owned_candidate_identity_marker", Object.freeze({
-    temporaryPath,
-    temporaryIdentity: candidate.identity,
-    markerPath,
-  }));
-  return Object.freeze({
-    temporaryPath,
-    temporaryIdentity: candidate.identity,
-    snapshot: candidate.snapshot,
-    ownership: Object.freeze({
-      containerPath,
-      containerIdentity: fileIdentity(containerInfo),
-      markerPath,
-      markerIdentity: fileIdentity(markerInfo),
-      anchorPath: retainedAnchorPath,
-      anchorIdentity: retainedAnchorIdentity,
-      parentPath,
-      containerPrefix,
-    }),
+    fileIdentity,
   });
+  try {
+    const assertBoundCandidate = () => assertCreatorBoundCandidatePath({
+      writer,
+      temporaryPath,
+      fileIdentity,
+      conflict,
+    });
+    await maybeFault("after_owned_candidate_copy_before_path_identity", Object.freeze({
+      temporaryPath,
+      temporaryIdentity: writer.creatorIdentity,
+    }));
+    await assertBoundCandidate();
+    const candidate = await readCandidate(temporaryPath);
+    await assertBoundCandidate();
+    if (candidate.snapshot === null || !snapshotsMatch(candidate.snapshot, expected)
+      || !sameCapturedFileIdentity(candidate.identity, writer.creatorIdentity)) {
+      throw conflict("fresh exclusive publication candidate does not match its source");
+    }
+    await maybeFault("after_owned_candidate_copy_before_identity_marker", Object.freeze({
+      temporaryPath,
+      temporaryIdentity: writer.creatorIdentity,
+    }));
+    await assertBoundCandidate();
+    const marker = await persistCreatorBoundMarker({
+      root,
+      parentPath,
+      containerPath,
+      createdContainerIdentity,
+      anchorPrefix: OWNER_ANCHOR_PREFIX,
+      assertSafePath,
+      fileIdentity,
+      sameObject: sameCandidateObject,
+      conflict,
+      maybeFault,
+      randomId,
+      markerNameForAnchor: (identity) => (
+        `owner-${ownedCandidateDigest(writer.creatorIdentity)}-${objectToken(identity)}`
+      ),
+      moveExactFile,
+      linkFile,
+      syncDirectory,
+      platform,
+    });
+    await assertBoundCandidate();
+    await maybeFault("after_owned_candidate_identity_marker", Object.freeze({
+      temporaryPath,
+      temporaryIdentity: writer.creatorIdentity,
+      markerPath: marker.markerPath,
+    }));
+    return Object.freeze({
+      temporaryPath,
+      temporaryIdentity: writer.creatorIdentity,
+      snapshot: candidate.snapshot,
+      ownership: Object.freeze({
+        containerPath,
+        containerIdentity: marker.containerIdentity,
+        markerPath: marker.markerPath,
+        markerIdentity: marker.markerIdentity,
+        anchorPath: marker.anchorPath,
+        anchorIdentity: marker.anchorIdentity,
+        parentPath,
+        containerPrefix,
+      }),
+    });
+  } finally {
+    await writer.handle.close().catch(() => {});
+  }
 };
 
 const cleanupRetiredScaffold = async ({

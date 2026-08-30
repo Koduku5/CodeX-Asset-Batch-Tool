@@ -16,7 +16,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { installExclusivePublication } from '../engine/scripts/lib/exclusive-publication.mjs';
+import {
+  createOwnedPublicationCandidate,
+  discoverOwnedPublicationCandidates,
+  installExclusivePublication
+} from '../engine/scripts/lib/exclusive-publication.mjs';
 import { assertSafeOutputPath } from '../engine/scripts/lib/pipeline_runtime.mjs';
 import {
   captureFileIdentity,
@@ -33,6 +37,82 @@ import {
   sameFileIdentity,
   sameFileAcrossPublicationRename
 } from '../src/server/gallery/publication-identity.mjs';
+
+test('owned candidate creation never binds a same-bytes replacement between copy and identity read', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'gallery-owned-candidate-bind-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const sourcePath = join(root, 'source.png');
+  const bytes = Buffer.from('creator-bound candidate bytes');
+  await writeFile(sourcePath, bytes);
+  let replacedPath = null;
+  let replacementIdentity = null;
+  let replacementReached = false;
+  const conflict = (message) => Object.assign(new Error(message), {
+    code: 'OWNED_CANDIDATE_CONFLICT'
+  });
+  const readCandidate = async (target) => ({
+    identity: fileIdentity(await lstat(target, { bigint: true })),
+    snapshot: await readFile(target)
+  });
+  const snapshotsMatch = (actual, expected) => Buffer.compare(actual, expected) === 0;
+
+  await assert.rejects(createOwnedPublicationCandidate({
+    root,
+    parentPath: root,
+    containerPrefix: '.candidate-bind-',
+    sourcePath,
+    expected: bytes,
+    assertSafePath: assertSafeOutputPath,
+    fileIdentity,
+    readCandidate,
+    snapshotsMatch,
+    syncDirectory: async () => {},
+    conflict,
+    maybeFault: async (stage, payload) => {
+      if (stage !== 'after_owned_candidate_copy_before_path_identity') return;
+      replacementReached = true;
+      replacedPath = payload.temporaryPath;
+      const replacement = `${replacedPath}.external`;
+      await writeFile(replacement, bytes);
+      replacementIdentity = fileIdentity(await lstat(replacement, { bigint: true }));
+      await rm(replacedPath);
+      await rename(replacement, replacedPath);
+    }
+  }), { code: 'OWNED_CANDIDATE_CONFLICT' });
+
+  assert.equal(replacementReached, true);
+  const retainedIdentity = fileIdentity(await lstat(replacedPath, { bigint: true }));
+  assert.equal(retainedIdentity.inoExact, replacementIdentity.inoExact);
+  assert.deepEqual(await readFile(replacedPath), bytes);
+
+  const recovered = await createOwnedPublicationCandidate({
+    root,
+    parentPath: root,
+    containerPrefix: '.candidate-bind-',
+    sourcePath,
+    expected: bytes,
+    assertSafePath: assertSafeOutputPath,
+    fileIdentity,
+    readCandidate,
+    snapshotsMatch,
+    syncDirectory: async () => {},
+    conflict
+  });
+  assert.notEqual(recovered.temporaryPath, replacedPath);
+  const replayed = await discoverOwnedPublicationCandidates({
+    root,
+    parentPath: root,
+    containerPrefix: '.candidate-bind-',
+    assertSafePath: assertSafeOutputPath,
+    fileIdentity,
+    readCandidate,
+    snapshotsMatch,
+    expected: bytes
+  });
+  assert.equal(replayed.candidates.length, 1);
+  assert.equal(replayed.candidates[0].temporaryPath, recovered.temporaryPath);
+  assert.deepEqual(await readFile(replacedPath), bytes);
+});
 
 test('Windows no-replace move retries bounded transient sharing failures', async () => {
   const delays = [];

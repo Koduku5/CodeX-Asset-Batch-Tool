@@ -2463,6 +2463,60 @@ test('current rollback normalizes an output disappearance during stable-file ver
   await assert.rejects(readFile(paths.currentPublication), { code: 'ENOENT' });
 });
 
+test('current prepare never owner-marks a same-byte replacement before its first identity read', async (t) => {
+  let externalCandidatePath = null;
+  let externalIdentity = null;
+  const fixture = await makeProject({
+    dependencies: {
+      currentVersionFault: async (stage, payload) => {
+        if (stage !== 'after_current_candidate_copy_before_path_identity') return;
+        externalCandidatePath = payload.candidatePath;
+        const replacement = `${externalCandidatePath}.external`;
+        await writeFile(replacement, PNG_B);
+        externalIdentity = await lstat(replacement, { bigint: true });
+        await unlink(externalCandidatePath);
+        await rename(replacement, externalCandidatePath);
+      }
+    }
+  });
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const before = await fixture.service.list({ projectId: 'project-a', types: ['characters'] });
+  const original = before.assets[0].currentImageId;
+  const { revisedId, registration } = await registerPrimaryRevision(fixture, {
+    label: 'current-copy-identity-replacement',
+    original,
+    bytes: PNG_B,
+    createdAt: '2026-08-09T04:03:27.000Z'
+  });
+  const requestId = operationId('current-copy-identity-replacement');
+
+  await expectCode(fixture.service.setCurrent({
+    projectId: 'project-a', imageId: revisedId, operationId: requestId
+  }), 'GALLERY_CURRENT_OUTPUT_CONFLICT');
+
+  assert.ok(externalCandidatePath);
+  const retained = await lstat(externalCandidatePath, { bigint: true });
+  assert.equal(retained.dev, externalIdentity.dev);
+  assert.equal(retained.ino, externalIdentity.ino);
+  assert.deepEqual(await readFile(externalCandidatePath), PNG_B);
+  const pointerAfterConflict = JSON.parse(await readFile(galleryPaths(fixture.root).current, 'utf8'));
+  assert.equal(pointerAfterConflict.currentByGroup[registration.groupId], original);
+
+  const restarted = createGalleryService({
+    resolveProjectRoot: async () => ({ rootPath: fixture.root })
+  });
+  await restarted.setCurrent({
+    projectId: 'project-a', imageId: revisedId, operationId: requestId
+  });
+  const recovered = await restarted.list({ projectId: 'project-a', types: ['characters'] });
+  assert.equal(recovered.assets[0].currentImageId, revisedId);
+  assert.deepEqual(
+    await readFile(join(fixture.root, ...fixture.characterPath.split('/'))),
+    PNG_B
+  );
+  assert.deepEqual(await readFile(externalCandidatePath), PNG_B);
+});
+
 test('current candidate never adopts a same-byte replacement after its namespace is created', async (t) => {
   let externalCandidatePath = null;
   let externalIdentity = null;

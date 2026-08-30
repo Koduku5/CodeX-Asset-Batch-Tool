@@ -2496,6 +2496,64 @@ process.stdout.write(JSON.stringify({ temporaryPath: prepared.temporaryPath }));
   await assert.rejects(stat(replayed.candidateOwnership.containerPath), /ENOENT/u);
 });
 
+test("formal-output prepare never owner-marks a same-bytes replacement before its first identity read", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "imagegen-output-copy-identity-race-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const stagedPath = path.join(root, "staged.png");
+  const outputRoot = path.join(root, "formal");
+  const outputPath = path.join(outputRoot, "result.png");
+  const publicationId = "67676767-6767-4767-8767-676767676767";
+  const expected = {
+    sha256: sha256(PNG),
+    size: PNG.length,
+    width: 1,
+    height: 1,
+  };
+  await mkdir(outputRoot, { recursive: true });
+  await writeFile(stagedPath, PNG);
+  let externalPath = null;
+  let externalIdentity = null;
+
+  await assert.rejects(prepareStagedImagegenOutputInstall({
+    outputRoot,
+    outputPath,
+    stagedPath,
+    expected,
+    publicationId,
+    maybeFault: async (stage, payload) => {
+      if (stage !== "after_owned_candidate_copy_before_path_identity") return;
+      externalPath = payload.temporaryPath;
+      const replacement = `${externalPath}.external`;
+      await writeFile(replacement, PNG);
+      externalIdentity = await stat(replacement, { bigint: true });
+      await rm(externalPath);
+      await rename(replacement, externalPath);
+    },
+  }), { code: "IMAGEGEN_FORMAL_OUTPUT_CONFLICT" });
+
+  const retained = await stat(externalPath, { bigint: true });
+  assert.equal(retained.ino, externalIdentity.ino);
+  const recovered = await prepareStagedImagegenOutputInstall({
+    outputRoot,
+    outputPath,
+    stagedPath,
+    expected,
+    publicationId,
+  });
+  assert.notEqual(recovered.temporaryPath, externalPath);
+  const replayed = await prepareStagedImagegenOutputInstall({
+    outputRoot,
+    outputPath,
+    stagedPath,
+    expected,
+    publicationId,
+  });
+  assert.equal(replayed.temporaryPath, recovered.temporaryPath);
+  await installPreparedImagegenOutput(replayed, { platform: "win32" });
+  assert.deepEqual(await readFile(outputPath), PNG);
+  assert.deepEqual(await readFile(externalPath), PNG);
+});
+
 test("a restarted formal-output prepare skips a read-only same-bytes candidate replacement", async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), "imagegen-output-readonly-replacement-"));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -3357,6 +3415,58 @@ process.stdout.write(JSON.stringify({ temporaryPath: prepared.temporaryPath }));
   assert.deepEqual(await readFile(installed.absolute), PNG);
   assert.deepEqual(await readFile(crashed.temporaryPath), PNG);
   await assert.rejects(stat(replayed.candidateOwnership.containerPath), /ENOENT/u);
+});
+
+test("Gallery blob prepare never owner-marks a same-bytes replacement before its first identity read", async (t) => {
+  const project = await makeProject();
+  t.after(() => rm(project.root, { recursive: true, force: true }));
+  await writeFile(project.outputAbsolute, PNG);
+  const paths = getImageRevisionPaths(project.root);
+  const publicationId = "68686868-6868-4868-8868-686868686868";
+  const expected = {
+    sha256: sha256(PNG),
+    size: PNG.length,
+    width: 1,
+    height: 1,
+  };
+  let externalPath = null;
+  let externalIdentity = null;
+
+  await assert.rejects(prepareGalleryBlob({
+    paths,
+    sourcePath: project.outputAbsolute,
+    expected,
+    publicationId,
+    maybeFault: async (stage, payload) => {
+      if (stage !== "after_owned_candidate_copy_before_path_identity") return;
+      externalPath = payload.temporaryPath;
+      const replacement = `${externalPath}.external`;
+      await writeFile(replacement, PNG);
+      externalIdentity = await stat(replacement, { bigint: true });
+      await rm(externalPath);
+      await rename(replacement, externalPath);
+    },
+  }), { code: "GALLERY_BLOB_INTEGRITY_CONFLICT" });
+
+  const retained = await stat(externalPath, { bigint: true });
+  assert.equal(retained.ino, externalIdentity.ino);
+  const recovered = await prepareGalleryBlob({
+    paths,
+    sourcePath: project.outputAbsolute,
+    expected,
+    publicationId,
+  });
+  assert.notEqual(recovered.temporaryPath, externalPath);
+  const replayed = await prepareGalleryBlob({
+    paths,
+    sourcePath: project.outputAbsolute,
+    expected,
+    publicationId,
+  });
+  assert.equal(replayed.temporaryPath, recovered.temporaryPath);
+  const installed = await installPreparedGalleryBlob(replayed, { platform: "win32" });
+  assert.deepEqual(await readFile(installed.absolute), PNG);
+  assert.deepEqual(await readFile(externalPath), PNG);
 });
 
 test("prepared Gallery blob preserves a changed partial candidate and creates a fresh owned one", async (t) => {

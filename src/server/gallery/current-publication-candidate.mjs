@@ -25,6 +25,11 @@ const sharedSafePath = (root, path, { targetMayBeMissing }) => assertSafePath(ro
 const currentCandidateFault = (maybeFault) => async (stage, payload) => {
   if (stage === 'after_owned_candidate_container_create') {
     await maybeFault('after_current_candidate_container_create', payload);
+  } else if (stage === 'after_owned_candidate_copy_before_path_identity') {
+    await maybeFault('after_current_candidate_copy_before_path_identity', {
+      candidatePath: payload.temporaryPath,
+      candidateIdentity: payload.temporaryIdentity
+    });
   } else if (stage === 'after_owned_candidate_copy_before_identity_marker') {
     await maybeFault('after_current_candidate_copy_before_identity_marker', {
       candidatePath: payload.temporaryPath,
