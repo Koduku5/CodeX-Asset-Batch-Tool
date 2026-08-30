@@ -11,6 +11,14 @@ import { extractEpisodeCandidates } from './screenplay-pipeline/episode-candidat
 import { readEpisodeCandidateResults } from './screenplay-pipeline/episode-candidate-store.mjs';
 import { episodeOperationIdIsValid } from './screenplay-pipeline/episode-extraction-contracts.mjs';
 import {
+  ensureFirstMergeBlock,
+  firstMergeBlockStatus,
+  readFirstMergeBlock
+} from './screenplay-pipeline/first-merge-block-state.mjs';
+import { prepareFirstMergeInvocation } from './screenplay-pipeline/first-merge-invocation.mjs';
+import { reduceFirstMergeOperations } from './screenplay-pipeline/first-merge-reducer.mjs';
+import { FirstMergePartitionStore } from './screenplay-pipeline/first-merge-partition-store.mjs';
+import {
   readEpisodeExtractionState,
   readEpisodeExtractionStates,
   transitionEpisodeDisposition,
@@ -40,7 +48,9 @@ export const createScreenplayPipelineSupervisor = ({
   clock = () => new Date(),
   extractDocxText = extractScreenplayDocxText,
   runCategoryTurn = null,
-  reconcileCategoryTurn = null
+  reconcileCategoryTurn = null,
+  runMergeTurn = null,
+  partitionMaybeFault = null
 } = {}) => {
   if (!workspace || typeof workspace.createProjectFromScreenplay !== 'function'
     || typeof workspace.getProject !== 'function'
@@ -99,7 +109,12 @@ export const createScreenplayPipelineSupervisor = ({
       });
       status = await writeScreenplayPipelineState(project.projectRoot, document);
     }
-    return operation({ project, document, status });
+    const mergeBlock = await ensureFirstMergeBlock(project.projectRoot, document);
+    return operation({
+      project,
+      document,
+      status: Object.freeze({ ...status, mergeBlocks: [firstMergeBlockStatus(mergeBlock)] })
+    });
   });
   const executeEpisode = async ({ projectId, episodeIndex, operationId, recoverOnly = false }) => {
     const claimKey = `${projectId}\0${episodeIndex}`;
@@ -132,6 +147,32 @@ export const createScreenplayPipelineSupervisor = ({
       if (activeExtractions.get(claimKey)?.promise === promise) activeExtractions.delete(claimKey);
     }
   };
+  const readPublicStatus = async ({ project, document, status }) => {
+    const [extractions, episodeExtractions, mergeBlock] = await Promise.all([
+      readEpisodeCandidateResults(project.projectRoot, document),
+      readEpisodeExtractionStates(project.projectRoot, document),
+      document.phase === 'frozen'
+        ? readFirstMergeBlock(project.projectRoot, document)
+        : null
+    ]);
+    const partition = mergeBlock === null
+      ? null
+      : await new FirstMergePartitionStore(project.projectRoot, {
+          maybeFault: partitionMaybeFault ?? undefined
+        }).readCurrent();
+    return Object.freeze({
+      ...status,
+      ...(extractions.length > 0 ? { extractions } : {}),
+      ...(episodeExtractions.length > 0 ? { episodeExtractions } : {}),
+      ...(mergeBlock === null ? {} : {
+        mergeBlocks: [firstMergeBlockStatus(mergeBlock, {
+          episodeStates: episodeExtractions,
+          candidateResults: extractions,
+          partition
+        })]
+      })
+    });
+  };
   return Object.freeze({
     async createProject({ displayName, screenplay, screenplays } = {}) {
       const projectId = projectIdFromDisplayName(displayName);
@@ -162,14 +203,10 @@ export const createScreenplayPipelineSupervisor = ({
     async getStatus({ projectId } = {}) {
       const project = await workspace.getProject(projectId);
       const persisted = await readScreenplayPipelineState(project.projectRoot, projectId);
-      const [extractions, episodeExtractions] = await Promise.all([
-        readEpisodeCandidateResults(project.projectRoot, persisted.document),
-        readEpisodeExtractionStates(project.projectRoot, persisted.document)
-      ]);
-      return Object.freeze({
-        ...persisted.status,
-        ...(extractions.length > 0 ? { extractions } : {}),
-        ...(episodeExtractions.length > 0 ? { episodeExtractions } : {})
+      return readPublicStatus({
+        project,
+        document: persisted.document,
+        status: persisted.status
       });
     },
 
@@ -201,8 +238,67 @@ export const createScreenplayPipelineSupervisor = ({
       ));
     },
 
+    async mergeFirstBlock({
+      projectId, operationId, expectedPredecessor, expectedRunFence
+    } = {}) {
+      return withFrozenProjectSource(projectId, async ({ project, document }) => {
+        const [block, episodeStates, candidateResults] = await Promise.all([
+          readFirstMergeBlock(project.projectRoot, document),
+          readEpisodeExtractionStates(project.projectRoot, document),
+          readEpisodeCandidateResults(project.projectRoot, document)
+        ]);
+        if (block === null) fail('MERGE_BLOCK_NOT_FROZEN', '首个归并块尚未冻结');
+        const prepared = prepareFirstMergeInvocation({
+          block,
+          document,
+          episodeStates,
+          candidateResults,
+          operationId,
+          expectedPredecessor,
+          expectedRunFence
+        });
+        const store = new FirstMergePartitionStore(project.projectRoot, {
+          maybeFault: partitionMaybeFault ?? undefined
+        });
+        const replayed = await store.findOperation(operationId, prepared.invocation);
+        if (replayed !== null) return firstMergeBlockStatus(block, { partition: replayed });
+        if (typeof runMergeTurn !== 'function') {
+          throw new TypeError('runMergeTurn must be configured before first-block merge');
+        }
+        const reduced = reduceFirstMergeOperations({
+          response: await runMergeTurn(prepared.invocation),
+          invocation: prepared.invocation,
+          candidates: prepared.candidates
+        });
+        const partition = await store.publish({
+          invocation: prepared.invocation,
+          operationId,
+          operationHash: reduced.operationHash,
+          groups: reduced.groups
+        });
+        return firstMergeBlockStatus(block, { partition });
+      });
+    },
+
+    async getPartition({ projectId, partitionRevision } = {}) {
+      const project = await workspace.getProject(projectId);
+      const persisted = await readScreenplayPipelineState(project.projectRoot, projectId);
+      const [block, partition] = await Promise.all([
+        readFirstMergeBlock(project.projectRoot, persisted.document),
+        new FirstMergePartitionStore(project.projectRoot).readRevision(partitionRevision)
+      ]);
+      if (block === null
+        || partition.blockId !== block.blockId
+        || partition.sourceFingerprint !== persisted.document.sourceFingerprint
+        || JSON.stringify(partition.runFence) !== JSON.stringify(block.runFence)
+        || JSON.stringify(partition.rules) !== JSON.stringify(block.rules)) {
+        fail('MERGE_PARTITION_STATE_INVALID', 'partition revision 不属于当前冻结归并块');
+      }
+      return partition;
+    },
+
     async start({ projectId } = {}) {
-      return withFrozenProjectSource(projectId);
+      return withFrozenProjectSource(projectId, readPublicStatus);
     }
   });
 };

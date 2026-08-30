@@ -15,6 +15,12 @@ import { createSoftwareWorkspace } from '../src/server/software-workspace.mjs';
 
 const MAX_NORMALIZED_SCREENPLAY_BYTES = 5 * 1024 * 1024;
 
+const screenplayEpisodes = (count) => Array.from({ length: count }, (_, index) => [
+  `第${index + 1}集 剧集${index + 1}`,
+  `第${index + 1}场 场景${index + 1}`,
+  `角色${index + 1}走进场景。`
+].join('\n')).join('\n');
+
 const screenplayWithNormalizedByteLength = (byteLength) => {
   const required = '第一集 起点\n第1场 客厅\n';
   return `${required}${'a'.repeat(byteLength - Buffer.byteLength(required))}`;
@@ -65,7 +71,8 @@ const writeStoredDocxBody = async (docxPath, normalizedByteLength, { leadingBom 
 };
 
 const createFixture = async (context, {
-  extractDocxText, runCategoryTurn, reconcileCategoryTurn, categoryAttemptIdentity
+  extractDocxText, runCategoryTurn, reconcileCategoryTurn, categoryAttemptIdentity,
+  runMergeTurn, partitionMaybeFault
 } = {}) => {
   const root = await mkdtemp(join(tmpdir(), 'ka-screenplay-pipeline-'));
   context.after(() => rm(root, { recursive: true, force: true }));
@@ -98,10 +105,573 @@ const createFixture = async (context, {
     clock: () => new Date('2026-08-30T01:02:03.000Z'),
     ...(extractDocxText ? { extractDocxText } : {}),
     ...(controlledRunCategoryTurn ? { runCategoryTurn: controlledRunCategoryTurn } : {}),
-    ...(reconcileCategoryTurn ? { reconcileCategoryTurn } : {})
+    ...(reconcileCategoryTurn ? { reconcileCategoryTurn } : {}),
+    ...(runMergeTurn ? { runMergeTurn } : {}),
+    ...(partitionMaybeFault ? { partitionMaybeFault } : {})
   });
   return { root, engineRoot, softwareRoot, workspace, supervisor };
 };
+
+test('run start freezes only internal episodes 1-6 as the first merge block', async (context) => {
+  const fixture = await createFixture(context);
+  const created = await fixture.supervisor.createProject({
+    displayName: '首个六集归并块',
+    screenplay: { filename: 'seven-episodes.txt', buffer: Buffer.from(screenplayEpisodes(7)) }
+  });
+
+  const frozen = await fixture.supervisor.start({ projectId: created.projectId });
+
+  assert.deepEqual(frozen.mergeBlocks, [{
+    blockId: 'block-001',
+    members: [1, 2, 3, 4, 5, 6],
+    failedMembers: [],
+    predecessor: null,
+    runFence: {
+      runId: `screenplay-run-${frozen.sourceFingerprint.slice(0, 16)}`,
+      executionId: frozen.mergeBlocks?.[0]?.runFence.executionId,
+      fenceEpoch: 1
+    },
+    rules: {
+      version: 'screenplay-first-block-merge-v1',
+      fingerprint: frozen.mergeBlocks?.[0]?.rules.fingerprint
+    },
+    candidateReceiptHashes: [],
+    partitionRevision: null,
+    partitionHash: null,
+    status: 'collecting_members'
+  }]);
+  assert.match(frozen.mergeBlocks[0].runFence.executionId, /^execution-[a-f0-9]{32}$/u);
+  assert.match(frozen.mergeBlocks[0].rules.fingerprint, /^[a-f0-9]{64}$/u);
+});
+
+test('a screenplay shorter than six episodes freezes every actual member across restart', async (context) => {
+  const fixture = await createFixture(context);
+  const created = await fixture.supervisor.createProject({
+    displayName: '不足六集归并块',
+    screenplay: { filename: 'four-episodes.txt', buffer: Buffer.from(screenplayEpisodes(4)) }
+  });
+
+  const frozen = await fixture.supervisor.start({ projectId: created.projectId });
+  const restarted = createScreenplayPipelineSupervisor({ workspace: fixture.workspace });
+
+  assert.deepEqual((await restarted.getStatus({ projectId: created.projectId })).mergeBlocks, [
+    { ...frozen.mergeBlocks[0], members: [1, 2, 3, 4] }
+  ]);
+});
+
+test('first merge invocation binds successful receipts and confirmed failed members', async (context) => {
+  const screenplay = screenplayEpisodes(2);
+  const candidateText = '角色1';
+  const candidateStart = Buffer.byteLength(screenplay.slice(0, screenplay.indexOf(candidateText)));
+  const invocations = [];
+  const fixture = await createFixture(context, {
+    runCategoryTurn: async (invocation) => {
+      const output = {
+        episodeIndex: invocation.episodeIndex,
+        category: invocation.category,
+        sourceFingerprint: invocation.sourceFingerprint,
+        candidates: invocation.episodeIndex === 1 && invocation.category === 'characters'
+          ? [{
+              proposedName: '角色1',
+              visualForm: '第一集造型',
+              evidence: [{
+                sceneIndex: 1,
+                startByte: candidateStart,
+                endByte: candidateStart + Buffer.byteLength(candidateText),
+                text: candidateText
+              }]
+            }]
+          : []
+      };
+      if (invocation.episodeIndex === 2 && invocation.category === 'props') {
+        output.candidatez = output.candidates;
+        delete output.candidates;
+      }
+      return { output, toolCalls: [] };
+    },
+    runMergeTurn: async (invocation) => {
+      invocations.push(invocation);
+      return {
+        operations: [{
+          type: 'group',
+          category: 'characters',
+          candidateIds: ['CAND-EP0001-CHAR-0001'],
+          referenceCandidateId: 'CAND-EP0001-CHAR-0001',
+          inputFingerprint: invocation.inputFingerprint,
+          rulesFingerprint: invocation.rules.fingerprint
+        }]
+      };
+    }
+  });
+  const created = await fixture.supervisor.createProject({
+    displayName: '成功与确认失败成员',
+    screenplay: { filename: 'two-episodes.txt', buffer: Buffer.from(screenplay) }
+  });
+  const frozen = await fixture.supervisor.start({ projectId: created.projectId });
+  await fixture.supervisor.extractEpisode({
+    projectId: created.projectId, episodeIndex: 1, operationId: 'extract-successful-member'
+  });
+  await fixture.supervisor.extractEpisode({
+    projectId: created.projectId, episodeIndex: 2, operationId: 'extract-failed-member'
+  });
+  await fixture.supervisor.resolveEpisodeFailure({
+    projectId: created.projectId,
+    episodeIndex: 2,
+    operationId: 'confirm-failed-member',
+    disposition: 'continue_with_successful_episodes'
+  });
+
+  const merged = await fixture.supervisor.mergeFirstBlock({
+    projectId: created.projectId,
+    operationId: 'merge-success-and-failed',
+    expectedPredecessor: null,
+    expectedRunFence: frozen.mergeBlocks[0].runFence
+  });
+
+  assert.equal(invocations.length, 1);
+  assert.deepEqual(invocations[0], {
+    blockId: 'block-001',
+    members: [1, 2],
+    candidateReceiptHashes: [{
+      episodeIndex: 1,
+      receiptHash: invocations[0]?.candidateReceiptHashes[0].receiptHash
+    }],
+    failedMembers: [2],
+    predecessor: null,
+    runFence: frozen.mergeBlocks[0].runFence,
+    rules: frozen.mergeBlocks[0].rules,
+    sourceFingerprint: frozen.sourceFingerprint,
+    inputFingerprint: invocations[0]?.inputFingerprint
+  });
+  assert.match(invocations[0].candidateReceiptHashes[0].receiptHash, /^[a-f0-9]{64}$/u);
+  assert.match(invocations[0].inputFingerprint, /^[a-f0-9]{64}$/u);
+  assert.equal(merged.status, 'committed');
+  assert.match(merged.partitionRevision, /^[0-9a-f-]{36}$/u);
+  assert.match(merged.partitionHash, /^[a-f0-9]{64}$/u);
+
+  const status = await fixture.supervisor.getStatus({ projectId: created.projectId });
+  assert.deepEqual(status.mergeBlocks[0], merged);
+  const partition = await fixture.supervisor.getPartition({
+    projectId: created.projectId,
+    partitionRevision: merged.partitionRevision
+  });
+  assert.deepEqual(partition.groups, [{
+    groupId: 'block-001-CHAR-0001',
+    category: 'characters',
+    candidateIds: ['CAND-EP0001-CHAR-0001'],
+    referenceCandidateId: 'CAND-EP0001-CHAR-0001'
+  }]);
+  assert.equal(Object.hasOwn(partition, 'operations'), false);
+});
+
+const createReadyMergeFixture = async (context, responseForInvocation, options = {}) => {
+  const screenplay = [
+    '第一集 归并验证',
+    '第1场 工作间',
+    '林舟拿起铜钥匙。'
+  ].join('\n');
+  const evidenceFor = (text) => {
+    const startByte = Buffer.byteLength(screenplay.slice(0, screenplay.indexOf(text)));
+    return { sceneIndex: 1, startByte, endByte: startByte + Buffer.byteLength(text), text };
+  };
+  const fixture = await createFixture(context, {
+    runCategoryTurn: async (invocation) => ({
+      output: {
+        episodeIndex: invocation.episodeIndex,
+        category: invocation.category,
+        sourceFingerprint: invocation.sourceFingerprint,
+        candidates: invocation.category === 'characters'
+          ? [{ proposedName: '林舟', visualForm: '工作服', evidence: [evidenceFor('林舟')] }]
+          : invocation.category === 'props'
+            ? [{ proposedName: '铜钥匙', visualForm: '旧铜钥匙', evidence: [evidenceFor('铜钥匙')] }]
+            : []
+      },
+      toolCalls: []
+    }),
+    runMergeTurn: responseForInvocation,
+    ...(options.partitionMaybeFault ? { partitionMaybeFault: options.partitionMaybeFault } : {})
+  });
+  const created = await fixture.supervisor.createProject({
+    displayName: '归并拒绝验证',
+    screenplay: { filename: 'merge-validation.txt', buffer: Buffer.from(screenplay) }
+  });
+  const frozen = await fixture.supervisor.start({ projectId: created.projectId });
+  await fixture.supervisor.extractEpisode({
+    projectId: created.projectId, episodeIndex: 1, operationId: 'extract-merge-validation'
+  });
+  return {
+    fixture,
+    created,
+    frozen,
+    merge: () => fixture.supervisor.mergeFirstBlock({
+      projectId: created.projectId,
+      operationId: 'merge-validation-operation',
+      expectedPredecessor: null,
+      expectedRunFence: frozen.mergeBlocks[0].runFence
+    })
+  };
+};
+
+const validMergeOperations = (invocation) => [{
+  type: 'group',
+  category: 'characters',
+  candidateIds: ['CAND-EP0001-CHAR-0001'],
+  referenceCandidateId: 'CAND-EP0001-CHAR-0001',
+  inputFingerprint: invocation.inputFingerprint,
+  rulesFingerprint: invocation.rules.fingerprint
+}, {
+  type: 'group',
+  category: 'props',
+  candidateIds: ['CAND-EP0001-PROP-0001'],
+  referenceCandidateId: 'CAND-EP0001-PROP-0001',
+  inputFingerprint: invocation.inputFingerprint,
+  rulesFingerprint: invocation.rules.fingerprint
+}];
+
+for (const rejected of [{
+  label: 'missing candidate',
+  code: 'MERGE_CANDIDATE_MISSING',
+  response: (invocation) => ({ operations: validMergeOperations(invocation).slice(0, 1) })
+}, {
+  label: 'duplicate consumption',
+  code: 'MERGE_CANDIDATE_DUPLICATED',
+  response: (invocation) => ({ operations: [
+    validMergeOperations(invocation)[0],
+    validMergeOperations(invocation)[0],
+    validMergeOperations(invocation)[1]
+  ] })
+}, {
+  label: 'unknown consumed candidate',
+  code: 'MERGE_UNKNOWN_CANDIDATE_REFERENCE',
+  response: (invocation) => ({ operations: [{
+    ...validMergeOperations(invocation)[0],
+    candidateIds: ['CAND-UNKNOWN-0001'],
+    referenceCandidateId: 'CAND-UNKNOWN-0001'
+  }] })
+}, {
+  label: 'cross-category consumption',
+  code: 'MERGE_CATEGORY_CROSSOVER',
+  response: (invocation) => ({ operations: [{
+    ...validMergeOperations(invocation)[0],
+    candidateIds: ['CAND-EP0001-PROP-0001'],
+    referenceCandidateId: 'CAND-EP0001-PROP-0001'
+  }] })
+}, {
+  label: 'unknown representative reference',
+  code: 'MERGE_UNKNOWN_CANDIDATE_REFERENCE',
+  response: (invocation) => ({ operations: [{
+    ...validMergeOperations(invocation)[0],
+    referenceCandidateId: 'CAND-UNKNOWN-0002'
+  }] })
+}, {
+  label: 'cross-category representative reference',
+  code: 'MERGE_CATEGORY_CROSSOVER',
+  response: (invocation) => ({ operations: [{
+    ...validMergeOperations(invocation)[0],
+    referenceCandidateId: 'CAND-EP0001-PROP-0001'
+  }] })
+}, {
+  label: 'tampered input fingerprint',
+  code: 'MERGE_OPERATIONS_INVALID',
+  response: (invocation) => ({ operations: [{
+    ...validMergeOperations(invocation)[0],
+    inputFingerprint: 'f'.repeat(64)
+  }] })
+}, {
+  label: 'tampered rules fingerprint',
+  code: 'MERGE_OPERATIONS_INVALID',
+  response: (invocation) => ({ operations: [{
+    ...validMergeOperations(invocation)[0],
+    rulesFingerprint: 'e'.repeat(64)
+  }] })
+}, {
+  label: 'agent-selected partition identity',
+  code: 'MERGE_OPERATIONS_INVALID',
+  response: (invocation) => ({
+    operations: validMergeOperations(invocation),
+    partitionRevision: 'agent-decided-revision'
+  })
+}]) {
+  test(`first merge rejects ${rejected.label} without publishing a partition`, async (context) => {
+    const setup = await createReadyMergeFixture(context, rejected.response);
+
+    await assert.rejects(setup.merge(), { code: rejected.code });
+
+    const status = await setup.fixture.supervisor.getStatus({ projectId: setup.created.projectId });
+    assert.equal(status.mergeBlocks[0].status, 'ready');
+    assert.equal(status.mergeBlocks[0].partitionRevision, null);
+    assert.equal(status.mergeBlocks[0].partitionHash, null);
+  });
+}
+
+test('unresolved and cancelled episodes never enter the first merge invocation', async (context) => {
+  let mergeCalls = 0;
+  const fixture = await createFixture(context, {
+    runCategoryTurn: async (invocation) => {
+      const output = {
+        episodeIndex: invocation.episodeIndex,
+        category: invocation.category,
+        sourceFingerprint: invocation.sourceFingerprint,
+        candidates: []
+      };
+      if (invocation.category === 'props') {
+        output.candidatez = [];
+        delete output.candidates;
+      }
+      return { output, toolCalls: [] };
+    },
+    runMergeTurn: async () => {
+      mergeCalls += 1;
+      return { operations: [] };
+    }
+  });
+  const created = await fixture.supervisor.createProject({
+    displayName: '不可归并剧集',
+    screenplay: { filename: 'failed.txt', buffer: Buffer.from(screenplayEpisodes(1)) }
+  });
+  const frozen = await fixture.supervisor.start({ projectId: created.projectId });
+  await fixture.supervisor.extractEpisode({
+    projectId: created.projectId, episodeIndex: 1, operationId: 'extract-unmergeable'
+  });
+  const mergeInput = {
+    projectId: created.projectId,
+    operationId: 'merge-unmergeable',
+    expectedPredecessor: null,
+    expectedRunFence: frozen.mergeBlocks[0].runFence
+  };
+
+  await assert.rejects(fixture.supervisor.mergeFirstBlock(mergeInput), {
+    code: 'MERGE_BLOCK_NOT_READY'
+  });
+  await fixture.supervisor.resolveEpisodeFailure({
+    projectId: created.projectId,
+    episodeIndex: 1,
+    operationId: 'cancel-unmergeable',
+    disposition: 'cancel'
+  });
+  await assert.rejects(fixture.supervisor.mergeFirstBlock(mergeInput), {
+    code: 'MERGE_BLOCK_NOT_MERGEABLE'
+  });
+  assert.equal(mergeCalls, 0);
+  assert.equal((await fixture.supervisor.getStatus({
+    projectId: created.projectId
+  })).mergeBlocks[0].status, 'not_mergeable');
+});
+
+test('an all-failed first block waits for Issue 11 no-op handling without calling Agent', async (context) => {
+  let mergeCalls = 0;
+  const fixture = await createFixture(context, {
+    runCategoryTurn: async (invocation) => {
+      const output = {
+        episodeIndex: invocation.episodeIndex,
+        category: invocation.category,
+        sourceFingerprint: invocation.sourceFingerprint,
+        candidates: []
+      };
+      if (invocation.category === 'props') {
+        output.candidatez = [];
+        delete output.candidates;
+      }
+      return { output, toolCalls: [] };
+    },
+    runMergeTurn: async () => {
+      mergeCalls += 1;
+      return { operations: [] };
+    }
+  });
+  const created = await fixture.supervisor.createProject({
+    displayName: '全失败首块边界',
+    screenplay: { filename: 'all-failed.txt', buffer: Buffer.from(screenplayEpisodes(1)) }
+  });
+  const frozen = await fixture.supervisor.start({ projectId: created.projectId });
+  await fixture.supervisor.extractEpisode({
+    projectId: created.projectId, episodeIndex: 1, operationId: 'extract-all-failed'
+  });
+  await fixture.supervisor.resolveEpisodeFailure({
+    projectId: created.projectId,
+    episodeIndex: 1,
+    operationId: 'confirm-all-failed',
+    disposition: 'continue_with_successful_episodes'
+  });
+
+  await assert.rejects(fixture.supervisor.mergeFirstBlock({
+    projectId: created.projectId,
+    operationId: 'merge-all-failed',
+    expectedPredecessor: null,
+    expectedRunFence: frozen.mergeBlocks[0].runFence
+  }), { code: 'MERGE_ALL_FAILED_BLOCK_DEFERRED' });
+
+  assert.equal(mergeCalls, 0);
+  const block = (await fixture.supervisor.getStatus({
+    projectId: created.projectId
+  })).mergeBlocks[0];
+  assert.equal(block.status, 'waiting_noop_checkpoint');
+  assert.equal(block.partitionRevision, null);
+});
+
+test('same merge operation replays its immutable partition without another Agent call', async (context) => {
+  let mergeCalls = 0;
+  const setup = await createReadyMergeFixture(context, async (invocation) => {
+    mergeCalls += 1;
+    return { operations: validMergeOperations(invocation) };
+  });
+
+  const first = await setup.merge();
+  const restarted = createScreenplayPipelineSupervisor({ workspace: setup.fixture.workspace });
+  const replayed = await restarted.mergeFirstBlock({
+    projectId: setup.created.projectId,
+    operationId: 'merge-validation-operation',
+    expectedPredecessor: null,
+    expectedRunFence: setup.frozen.mergeBlocks[0].runFence
+  });
+
+  assert.deepEqual(replayed, first);
+  assert.equal(mergeCalls, 1);
+  assert.deepEqual((await restarted.start({
+    projectId: setup.created.projectId
+  })).mergeBlocks[0], first);
+  assert.deepEqual(await restarted.getPartition({
+    projectId: setup.created.projectId,
+    partitionRevision: replayed.partitionRevision
+  }), await setup.fixture.supervisor.getPartition({
+    projectId: setup.created.projectId,
+    partitionRevision: first.partitionRevision
+  }));
+});
+
+for (const crashPhase of [
+  'after_journal_prepared',
+  'after_revision_installed',
+  'before_current_switched',
+  'after_current_switched'
+]) {
+  test(`restart replays one partition after ${crashPhase} crash`, async (context) => {
+    let mergeCalls = 0;
+    const setup = await createReadyMergeFixture(context, async (invocation) => {
+      mergeCalls += 1;
+      return { operations: validMergeOperations(invocation) };
+    }, {
+      partitionMaybeFault: (phase) => {
+        if (phase === crashPhase) throw new Error(`injected partition crash at ${phase}`);
+      }
+    });
+
+    await assert.rejects(setup.merge(), new RegExp(`injected partition crash at ${crashPhase}`, 'u'));
+    const restarted = createScreenplayPipelineSupervisor({ workspace: setup.fixture.workspace });
+    const recovered = await restarted.mergeFirstBlock({
+      projectId: setup.created.projectId,
+      operationId: 'merge-validation-operation',
+      expectedPredecessor: null,
+      expectedRunFence: setup.frozen.mergeBlocks[0].runFence
+    });
+    const replayed = await restarted.mergeFirstBlock({
+      projectId: setup.created.projectId,
+      operationId: 'merge-validation-operation',
+      expectedPredecessor: null,
+      expectedRunFence: setup.frozen.mergeBlocks[0].runFence
+    });
+
+    assert.deepEqual(replayed, recovered);
+    assert.equal(mergeCalls, 1);
+    assert.equal((await restarted.getStatus({
+      projectId: setup.created.projectId
+    })).mergeBlocks[0].status, 'committed');
+  });
+}
+
+test('different operation, predecessor, and run fence conflict with a committed first partition', async (context) => {
+  const setup = await createReadyMergeFixture(context, async (invocation) => ({
+    operations: validMergeOperations(invocation)
+  }));
+  const committed = await setup.merge();
+  const common = {
+    projectId: setup.created.projectId,
+    expectedPredecessor: null,
+    expectedRunFence: setup.frozen.mergeBlocks[0].runFence
+  };
+
+  await assert.rejects(setup.fixture.supervisor.mergeFirstBlock({
+    ...common,
+    operationId: 'different-merge-operation'
+  }), { code: 'MERGE_PREDECESSOR_CONFLICT' });
+  await assert.rejects(setup.fixture.supervisor.mergeFirstBlock({
+    ...common,
+    operationId: 'merge-validation-operation',
+    expectedPredecessor: {
+      revisionId: committed.partitionRevision,
+      partitionHash: committed.partitionHash
+    }
+  }), { code: 'MERGE_PREDECESSOR_CONFLICT' });
+  await assert.rejects(setup.fixture.supervisor.mergeFirstBlock({
+    ...common,
+    operationId: 'merge-validation-operation',
+    expectedRunFence: { ...common.expectedRunFence, fenceEpoch: 2 }
+  }), { code: 'MERGE_RUN_FENCE_CONFLICT' });
+  assert.deepEqual(await setup.fixture.supervisor.getStatus({
+    projectId: setup.created.projectId
+  }).then(({ mergeBlocks }) => mergeBlocks[0]), committed);
+});
+
+test('two independent Supervisors can CAS-commit only one first partition', async (context) => {
+  const setup = await createReadyMergeFixture(context, async (invocation) => ({
+    operations: validMergeOperations(invocation)
+  }));
+  const independentWorkspace = createSoftwareWorkspace({
+    softwareRoot: setup.fixture.softwareRoot,
+    engineRoot: setup.fixture.engineRoot
+  });
+  const supervisors = [
+    createScreenplayPipelineSupervisor({
+      workspace: setup.fixture.workspace,
+      runMergeTurn: async (invocation) => ({ operations: validMergeOperations(invocation) })
+    }),
+    createScreenplayPipelineSupervisor({
+      workspace: independentWorkspace,
+      runMergeTurn: async (invocation) => ({ operations: validMergeOperations(invocation) })
+    })
+  ];
+  const outcomes = await Promise.allSettled(supervisors.map((supervisor, index) => (
+    supervisor.mergeFirstBlock({
+      projectId: setup.created.projectId,
+      operationId: `concurrent-merge-${index + 1}`,
+      expectedPredecessor: null,
+      expectedRunFence: setup.frozen.mergeBlocks[0].runFence
+    })
+  )));
+
+  assert.equal(outcomes.filter(({ status }) => status === 'fulfilled').length, 1);
+  assert.deepEqual(outcomes.filter(({ status }) => status === 'rejected')
+    .map(({ reason }) => reason.code), ['MERGE_PREDECESSOR_CONFLICT']);
+  const winner = outcomes.find(({ status }) => status === 'fulfilled').value;
+  assert.deepEqual((await supervisors[0].getStatus({
+    projectId: setup.created.projectId
+  })).mergeBlocks[0], winner);
+});
+
+test('tampering an immutable partition revision fails closed through public reads', async (context) => {
+  const setup = await createReadyMergeFixture(context, async (invocation) => ({
+    operations: validMergeOperations(invocation)
+  }));
+  const committed = await setup.merge();
+  const project = await setup.fixture.workspace.getProject(setup.created.projectId);
+  const storage = currentScreenplayStoragePaths(projectOwnerPath(project.projectRoot, 'screenplay'));
+  const revisionPath = join(
+    storage.coreferencePartitions,
+    'revisions',
+    `${committed.partitionRevision}.json`
+  );
+  const revision = JSON.parse(await readFile(revisionPath, 'utf8'));
+  revision.groups[0].candidateIds = ['CAND-TAMPERED'];
+  await writeFile(revisionPath, `${JSON.stringify(revision, null, 2)}\n`, 'utf8');
+
+  await assert.rejects(setup.fixture.supervisor.getPartition({
+    projectId: setup.created.projectId,
+    partitionRevision: committed.partitionRevision
+  }), { code: 'MERGE_PARTITION_STATE_INVALID' });
+  await assert.rejects(setup.fixture.supervisor.getStatus({
+    projectId: setup.created.projectId
+  }), { code: 'MERGE_PARTITION_STATE_INVALID' });
+});
 
 test('one frozen episode persists five category checkpoints and canonical visual-form candidates', async (context) => {
   const invocations = [];
