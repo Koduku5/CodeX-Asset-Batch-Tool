@@ -1,7 +1,5 @@
 import { fail } from './contracts.mjs';
-import { readEpisodeCandidateResult } from './episode-candidate-store.mjs';
 import { jsonSha256 } from './episode-candidate-schema.mjs';
-import { readEpisodeExtractionState } from './episode-extraction-state.mjs';
 import {
   assertAgentMergeInvocationIntact,
   createAgentMergeInvocation,
@@ -17,6 +15,7 @@ import {
   recordMergeAttemptFailure
 } from './merge-block-attempt-state.mjs';
 import { withProjectMergeClaim } from './merge-lock-execution.mjs';
+import { readMergeBlockInputs } from './merge-block-inputs.mjs';
 
 export const partitionReference = (partition) => partition === null ? null : ({
   revisionId: partition.revisionId,
@@ -47,28 +46,39 @@ const committedBlockStatus = (block, partition, predecessorBlockId) => mergeBloc
 });
 
 export const createMergeBlockRunner = ({ runMergeTurn = null, partitionMaybeFault = null } = {}) => (
-  async ({ projectRoot, document, blockId, operationId, expectedPredecessor, expectedRunFence }) => {
+  async ({
+    projectRoot,
+    document,
+    blockId,
+    operationId,
+    expectedPredecessor,
+    expectedRunFence,
+    onCommitted = null
+  }) => {
     const blocks = await readMergeBlocks(projectRoot, document);
     if (blocks === null) fail('MERGE_BLOCK_NOT_FROZEN', '归并块计划尚未冻结');
     const blockIndex = blocks.findIndex((item) => item.blockId === blockId);
     if (blockIndex < 0) fail('MERGE_BLOCK_NOT_FOUND', '归并块不属于当前冻结计划');
     const block = blocks[blockIndex];
-    const episodeStates = [];
-    const candidateResults = [];
     const requiredEpisodeIndexes = blocks.slice(0, blockIndex + 1)
       .flatMap(({ members }) => members);
-    for (const episodeIndex of requiredEpisodeIndexes) {
-      const state = await readEpisodeExtractionState(projectRoot, episodeIndex, document);
-      if (state !== null) episodeStates.push(state);
-      const candidates = await readEpisodeCandidateResult(projectRoot, episodeIndex, document);
-      if (candidates !== null) candidateResults.push(candidates);
-    }
+    const { episodeStates, candidateResults } = await readMergeBlockInputs(
+      projectRoot,
+      document,
+      requiredEpisodeIndexes
+    );
     const predecessorBlockId = blockIndex === 0 ? null : blocks[blockIndex - 1].blockId;
     return withProjectMergeClaim(projectRoot, {
       blockId,
       operationId,
       runFence: block.runFence
     }, async () => {
+      const complete = async (result) => {
+        if (typeof onCommitted === 'function') {
+          await onCommitted(result);
+        }
+        return result;
+      };
       const store = new MergePartitionStore(projectRoot, {
         maybeFault: partitionMaybeFault ?? undefined
       });
@@ -92,7 +102,7 @@ export const createMergeBlockRunner = ({ runMergeTurn = null, partitionMaybeFaul
       const replayed = await store.findOperation(operationId, prepared.invocation);
       if (replayed !== null) {
         await clearMergeAttemptState(projectRoot, blockId);
-        return committedBlockStatus(block, replayed, predecessorBlockId);
+        return complete(committedBlockStatus(block, replayed, predecessorBlockId));
       }
       const noOp = prepared.invocation.failedMembers.length === prepared.invocation.members.length;
       if (noOp) {
@@ -107,7 +117,7 @@ export const createMergeBlockRunner = ({ runMergeTurn = null, partitionMaybeFaul
           checkpointType: 'noop'
         });
         await clearMergeAttemptState(projectRoot, blockId);
-        return committedBlockStatus(block, partition, predecessorBlockId);
+        return complete(committedBlockStatus(block, partition, predecessorBlockId));
       }
       if (typeof runMergeTurn !== 'function') {
         throw new TypeError('runMergeTurn must be configured before block merge');
@@ -169,7 +179,7 @@ export const createMergeBlockRunner = ({ runMergeTurn = null, partitionMaybeFaul
         groups: reduced.groups
       });
       await clearMergeAttemptState(projectRoot, blockId);
-      return committedBlockStatus(block, partition, predecessorBlockId);
+      return complete(committedBlockStatus(block, partition, predecessorBlockId));
     });
   }
 );

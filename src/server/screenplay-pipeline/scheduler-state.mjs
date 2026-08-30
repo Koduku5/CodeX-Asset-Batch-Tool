@@ -3,6 +3,8 @@ import { dirname, join } from 'node:path';
 
 import {
   acquirePipelineLock,
+  classifyTransientPipelineLockOwner,
+  readPipelineLock,
   releasePipelineLock
 } from '../../../engine/scripts/lib/pipeline-runtime/lock-protocol.mjs';
 import { writeJsonFileAtomic } from '../storage/atomic-json-file.mjs';
@@ -14,13 +16,18 @@ export const DEFAULT_PROJECT_EPISODE_TICKET_LIMIT = 3;
 export const GLOBAL_MERGE_TICKET_LIMIT = 4;
 
 const PROJECT_ID = /^[a-z0-9][a-z0-9-]{0,63}$/u;
+const MAX_LOCK_ATTEMPTS = 1000;
+const LOCK_RETRY_DELAY_MS = 10;
+const wait = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 const STATE_MUTATIONS = new Map();
 const statePaths = (workspaceRoot) => {
   const root = join(workspaceRoot, 'state', 'screenplay-scheduler');
   return Object.freeze({
     state: join(root, 'scheduler.v1.json'),
     mutationLock: join(root, '.mutation.lock.json'),
-    ownerLock: join(root, '.owner.lock.json')
+    ownerLock: join(root, '.owner.lock.json'),
+    episodeSlot: (slot) => join(root, 'episode-slots', `slot-${String(slot).padStart(2, '0')}.lock.json`),
+    mergeSlot: (slot) => join(root, 'merge-slots', `slot-${String(slot).padStart(2, '0')}.lock.json`)
   });
 };
 const initialState = () => ({ protocolVersion: 1, sequence: 0, projects: [], operations: [] });
@@ -118,10 +125,24 @@ const writeState = async (workspaceRoot, value) => {
 const withMutation = async (workspaceRoot, operation) => {
   const target = statePaths(workspaceRoot).mutationLock;
   const previous = STATE_MUTATIONS.get(target) ?? Promise.resolve();
-  const result = previous.then(async () => {
-    const lock = await acquirePipelineLock(target, {
-      kind: 'screenplay_scheduler_state', key: 'global', leaseMode: 'transient'
-    }, { checkTransaction: false });
+  const mutate = async () => {
+    let lock = null;
+    for (let attempt = 0; attempt < MAX_LOCK_ATTEMPTS && lock === null; attempt += 1) {
+      try {
+        lock = await acquirePipelineLock(target, {
+          kind: 'screenplay_scheduler_state', key: 'global', leaseMode: 'transient'
+        }, {
+          checkTransaction: false,
+          recoverStale: attempt % 100 === 0
+        });
+      } catch (error) {
+        if (error?.code !== 'PIPELINE_LOCKED') throw error;
+        await wait(LOCK_RETRY_DELAY_MS);
+      }
+    }
+    if (lock === null) {
+      fail('SCREENPLAY_SCHEDULER_STATE_BUSY', '剧本调度状态更新容量获取超时');
+    }
     try {
       const state = await readState(workspaceRoot);
       const mutated = await operation(state);
@@ -130,19 +151,8 @@ const withMutation = async (workspaceRoot, operation) => {
     } finally {
       await releasePipelineLock(target, { token: lock.token });
     }
-  }, async () => {
-    const lock = await acquirePipelineLock(target, {
-      kind: 'screenplay_scheduler_state', key: 'global', leaseMode: 'transient'
-    }, { checkTransaction: false });
-    try {
-      const state = await readState(workspaceRoot);
-      const mutated = await operation(state);
-      if (mutated.changed) await writeState(workspaceRoot, state);
-      return mutated.value;
-    } finally {
-      await releasePipelineLock(target, { token: lock.token });
-    }
-  });
+  };
+  const result = previous.then(mutate);
   const tail = result.then(() => undefined, () => undefined);
   STATE_MUTATIONS.set(target, tail);
   return result.finally(() => {
@@ -304,6 +314,79 @@ export const completeScreenplaySchedulerOperation = async (
   existing.result = structuredClone(result);
   return { changed: true, value: Object.freeze({ ...result }) };
 });
+
+const tryAcquirePoolCapacity = async (
+  workspaceRoot,
+  { pool, projectId, operationId }
+) => withMutation(workspaceRoot, async (state) => {
+  const project = state.projects.find((entry) => entry.projectId === projectId);
+  if (!project) fail('SCREENPLAY_SCHEDULER_PROJECT_NOT_ADMITTED', '项目尚未加入剧本调度');
+  const capacity = pool === 'episode'
+    ? GLOBAL_EPISODE_TICKET_LIMIT
+    : GLOBAL_MERGE_TICKET_LIMIT;
+  const projectLimit = pool === 'episode' ? project.episodeTicketLimit : 1;
+  const pathFor = pool === 'episode'
+    ? statePaths(workspaceRoot).episodeSlot
+    : statePaths(workspaceRoot).mergeSlot;
+  const occupied = [];
+  for (let slot = 1; slot <= capacity; slot += 1) {
+    const target = pathFor(slot);
+    const lock = await readPipelineLock(target);
+    if (lock === null) continue;
+    const owner = await classifyTransientPipelineLockOwner(lock);
+    if (!['dead', 'identity_mismatch'].includes(owner)) occupied.push({ slot, target, lock });
+  }
+  if (occupied.filter(({ lock }) => lock.projectId === projectId).length >= projectLimit) {
+    return { changed: false, value: null };
+  }
+  for (let slot = 1; slot <= capacity; slot += 1) {
+    if (occupied.some((entry) => entry.slot === slot)) continue;
+    const target = pathFor(slot);
+    try {
+      const lock = await acquirePipelineLock(target, {
+        kind: `screenplay_${pool}_capacity`,
+        key: operationId,
+        projectId,
+        slot,
+        leaseMode: 'transient'
+      }, { checkTransaction: false, recoverStale: true });
+      return {
+        changed: false,
+        value: Object.freeze({ pool, projectId, slot, target, token: lock.token })
+      };
+    } catch (error) {
+      if (error?.code !== 'PIPELINE_LOCKED') throw error;
+    }
+  }
+  return { changed: false, value: null };
+});
+
+export const withScreenplayPoolCapacity = async (
+  workspaceRoot,
+  { pool, projectId, operationId },
+  operation
+) => {
+  if (!['episode', 'merge'].includes(pool)) throw new TypeError('pool must be episode or merge');
+  if (!PROJECT_ID.test(projectId ?? '')) fail('INVALID_PROJECT_ID', '项目 ID 无效');
+  if (!episodeOperationIdIsValid(operationId)) fail('INVALID_OPERATION_ID', 'operationId 格式无效');
+  if (typeof operation !== 'function') throw new TypeError('capacity operation must be a function');
+  let lease = null;
+  for (let attempt = 0; attempt < MAX_LOCK_ATTEMPTS && lease === null; attempt += 1) {
+    lease = await tryAcquirePoolCapacity(workspaceRoot, { pool, projectId, operationId });
+    if (lease === null) await wait(LOCK_RETRY_DELAY_MS);
+  }
+  if (lease === null) {
+    fail(
+      pool === 'episode' ? 'SCREENPLAY_EPISODE_CAPACITY_BUSY' : 'SCREENPLAY_MERGE_CAPACITY_BUSY',
+      `${pool} pool 容量获取超时`
+    );
+  }
+  try {
+    return await operation();
+  } finally {
+    await releasePipelineLock(lease.target, { token: lease.token });
+  }
+};
 
 export const withScreenplaySchedulerOwner = async (workspaceRoot, operationId, operation) => {
   if (!episodeOperationIdIsValid(operationId)) fail('INVALID_OPERATION_ID', 'operationId 格式无效');
