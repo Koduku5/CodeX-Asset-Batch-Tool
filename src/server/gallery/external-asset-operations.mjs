@@ -37,8 +37,7 @@ export const createGalleryExternalAssetOperations = ({
     if (!normalizedName || normalizedName.length > 255 || /[\u0000-\u001f\u007f]/u.test(normalizedName)) {
       fail('INVALID_GALLERY_IMPORT_NAME', '导入图片原始文件名无效');
     }
-    return serializeWithCacheSafety(id, async () => {
-      const prepared = await prepare(id);
+    return serializeWithCacheSafety(id, async (prepared) => {
       return runWithRootCheckpoint(prepared, async () => {
         invalidateChangedRoot(id, prepared);
         let context = await reconcileAndCache(prepared, { allowStored: true });
@@ -173,8 +172,7 @@ export const createGalleryExternalAssetOperations = ({
       || !target || typeof target.assetKey !== 'string') {
       fail('INVALID_GALLERY_BINDING', '外部资产或绑定目标无效');
     }
-    return serializeWithCacheSafety(id, async () => {
-      const prepared = await prepare(id);
+    return serializeWithCacheSafety(id, async (prepared) => {
       invalidateChangedRoot(id, prepared);
       let context = await reconcileAndCache(prepared, { allowStored: true });
       return runWithRootCheckpoint(context, async () => {
@@ -232,8 +230,7 @@ export const createGalleryExternalAssetOperations = ({
     if (!/^external-[a-f0-9]{32}$/u.test(externalId)) {
       fail('INVALID_GALLERY_BINDING', '外部资产编号无效');
     }
-    return serializeWithCacheSafety(id, async () => {
-      const prepared = await prepare(id);
+    return serializeWithCacheSafety(id, async (prepared) => {
       invalidateChangedRoot(id, prepared);
       let context = await reconcileAndCache(prepared, { allowStored: true });
       return runWithRootCheckpoint(context, async () => {

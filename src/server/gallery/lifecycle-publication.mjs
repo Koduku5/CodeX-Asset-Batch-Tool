@@ -26,6 +26,8 @@ const normalizeOutputPublication = (value) => {
     || value.kind !== 'replace'
     || ![
       'preparing',
+      'writing',
+      'rewriting',
       'prepared',
       'detached',
       'installed',
@@ -50,6 +52,11 @@ const normalizeOutputPublication = (value) => {
         || value.backupIdentity !== null
         || value.publishedIdentity !== null))
     || (value.phase !== 'preparing' && value.candidateIdentity === null)
+    || (value.phase === 'writing'
+      && (value.backupIdentity !== null || value.publishedIdentity !== null))
+    || (value.phase === 'rewriting' && value.publishedIdentity !== null)
+    || (value.phase === 'rewriting'
+      && previous !== null && value.backupIdentity === null)
     || (value.phase === 'prepared'
       && (value.backupIdentity !== null || value.publishedIdentity !== null))
     || (['detached', 'installed', 'retired', 'published', 'cleaned'].includes(value.phase)
@@ -99,6 +106,7 @@ const normalizeJournal = (value) => {
     fail('GALLERY_LIFECYCLE_RECOVERY_REQUIRED', '图库生命周期恢复记录无效', { status: 409 });
   }
   const outputOwnershipByGroup = value.outputOwnershipByGroup ?? {};
+  const restore = value.restore ?? null;
   if (!outputOwnershipByGroup || typeof outputOwnershipByGroup !== 'object'
     || Array.isArray(outputOwnershipByGroup)
     || Object.entries(outputOwnershipByGroup).some(([groupId, ownership]) => (
@@ -109,12 +117,31 @@ const normalizeJournal = (value) => {
     ))) {
     fail('GALLERY_LIFECYCLE_RECOVERY_REQUIRED', '图库生命周期输出所有权无效', { status: 409 });
   }
+  if ((value.operation === 'restore') !== (restore !== null)
+    || (restore !== null && (
+      !restore || typeof restore !== 'object' || Array.isArray(restore)
+      || (restore.previousCurrentImageId !== null
+        && !IMAGE_ID_PATTERN.test(restore.previousCurrentImageId ?? ''))
+      || !restore.previousCurrentByGroup
+      || typeof restore.previousCurrentByGroup !== 'object'
+      || Array.isArray(restore.previousCurrentByGroup)
+      || Object.entries(restore.previousCurrentByGroup).some(([groupId, imageId]) => (
+        !IMAGE_GROUP_ID_PATTERN.test(groupId)
+        || (imageId !== null && !IMAGE_ID_PATTERN.test(imageId ?? ''))
+      ))
+    ))) {
+    fail('GALLERY_LIFECYCLE_RECOVERY_REQUIRED', '图库恢复 current 身份无效', { status: 409 });
+  }
   return Object.freeze({
     version: 1,
     kind: 'gallery-lifecycle-publication',
     operation: value.operation,
     deletionId: value.deletionId,
     outputOwnershipByGroup: Object.freeze({ ...outputOwnershipByGroup }),
+    restore: restore === null ? null : Object.freeze({
+      previousCurrentImageId: restore.previousCurrentImageId,
+      previousCurrentByGroup: Object.freeze({ ...restore.previousCurrentByGroup })
+    }),
     output: normalizeOutputPublication(value.output)
   });
 };

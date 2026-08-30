@@ -14,6 +14,10 @@ export const sameFileIdentity = (left, right) => left?.dev === right?.dev
   && left?.ctimeMs === right?.ctimeMs
   && left?.mtimeMs === right?.mtimeMs;
 
+export const sameFileObject = (left, right) => left?.dev === right?.dev
+  && left?.ino === right?.ino
+  && left?.birthtimeMs === right?.birthtimeMs;
+
 export const preparedIdentitySurvivesHardLink = (prepared, linked) => prepared?.dev === linked?.dev
   && prepared?.ino === linked?.ino
   && prepared?.size === linked?.size

@@ -41,8 +41,7 @@ export const createGalleryCurrentOperations = ({
     const imageIdValue = assertImageId(imageId);
     const operationIdValue = assertCurrentOperationId(operationId);
     const id = assertProjectId(projectId);
-    return serializeWithCacheSafety(id, async () => {
-      const prepared = await prepare(id);
+    return serializeWithCacheSafety(id, async (prepared) => {
       return runWithRootCheckpoint(prepared, async ({ projectRoot }) => {
         const directReplay = await readMatchingReplay(
           projectRoot, galleryPaths(projectRoot), operationIdValue, imageIdValue

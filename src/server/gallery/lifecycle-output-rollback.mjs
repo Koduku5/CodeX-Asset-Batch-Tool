@@ -2,14 +2,9 @@ import { lstat, rename } from 'node:fs/promises';
 import { dirname } from 'node:path';
 
 import { updateLifecycleOutputPublication } from './lifecycle-publication.mjs';
+import { isGalleryFileMissing } from './file-errors.mjs';
 import { syncGalleryDirectory } from './persistence.mjs';
 import { sameFileIdentity } from './publication-identity.mjs';
-
-const isMissing = (error) => [
-  'ENOENT',
-  'GALLERY_IMAGE_NOT_FOUND',
-  'GALLERY_PATH_MISSING'
-].includes(error?.code);
 
 export const rollbackLifecycleOutputPublication = async ({
   context,
@@ -30,14 +25,14 @@ export const rollbackLifecycleOutputPublication = async ({
       const retained = await captureOwnedPng(context, backup.relative, state.previous.snapshot);
       backupOwned = sameFileIdentity(retained.identity, state.backupIdentity);
     } catch (ownershipError) {
-      if (!isMissing(ownershipError)) error.rollbackError = ownershipError;
+      if (!isGalleryFileMissing(ownershipError)) error.rollbackError = ownershipError;
     }
   }
   if (backupOwned && state.publishedIdentity) {
     try {
       await removeOwnedPng(context, output.relative, state.next.snapshot, state.publishedIdentity);
     } catch (ownershipError) {
-      if (!isMissing(ownershipError)) error.rollbackError = ownershipError;
+      if (!isGalleryFileMissing(ownershipError)) error.rollbackError = ownershipError;
     }
   }
   try {
@@ -64,7 +59,7 @@ export const rollbackLifecycleOutputPublication = async ({
         state.candidateIdentity
       );
     } catch (cleanupError) {
-      if (!isMissing(cleanupError)) {
+      if (!isGalleryFileMissing(cleanupError)) {
         error.rollbackError = cleanupError;
         rollbackComplete = false;
       }

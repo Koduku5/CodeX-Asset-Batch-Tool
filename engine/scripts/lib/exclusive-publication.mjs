@@ -41,6 +41,7 @@ export const installExclusivePublication = async ({
   lstat = fs.lstat,
   unlink = fs.unlink,
   syncPublishedFile = syncRegularFile,
+  publicationMode = platform === "win32" ? "copy" : "link",
 } = {}) => {
   for (const dependency of [
     assertSafePath,
@@ -64,7 +65,10 @@ export const installExclusivePublication = async ({
       throw new TypeError("exclusive publication dependencies must be functions");
     }
   }
-  const copyPublication = platform === "win32";
+  if (!["copy", "link"].includes(publicationMode)) {
+    throw new TypeError("exclusive publication mode must be copy or link");
+  }
+  const copyPublication = publicationMode === "copy";
   let published = false;
   let targetOwnershipIdentity = null;
   let sourceIdentity = null;
@@ -80,6 +84,14 @@ export const installExclusivePublication = async ({
       if (error?.code === "EEXIST") throw conflict("exclusive publication target is occupied");
       throw error;
     }
+
+    // This boundary intentionally runs before any target identity is captured.
+    // A process-exit fault here therefore leaves the same durable namespace
+    // state that recovery must identify from its caller-owned source token.
+    await maybeFault("after_namespace_create_before_identity", Object.freeze(faultPayload({
+      sourceIdentity: preparedIdentity,
+      copyPublication,
+    })));
 
     await assertSafePath(root, targetPath, { targetMayBeMissing: false });
     const targetInfo = await lstat(targetPath);

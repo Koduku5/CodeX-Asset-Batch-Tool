@@ -124,7 +124,7 @@ export function createGalleryService({
     }
     const derivedOrderByImageId = await readDerivedGroupOrder(projectRoot);
     await checkpoint();
-    if (allowStored) {
+    if (allowStored && !lifecyclePublication) {
       const stored = await loadFreshStoredIndex(projectRoot, paths);
       await checkpoint();
       if (stored) {
@@ -148,7 +148,21 @@ export function createGalleryService({
     }
     const receipts = await loadReceiptsImpl(projectRoot, paths, { beforeWrite: checkpoint });
     await checkpoint();
-    const currentState = await readCurrentState(projectRoot, paths);
+    let currentState = await readCurrentState(projectRoot, paths);
+    if (lifecyclePublication?.restore) {
+      const currentByGroup = { ...(currentState?.currentByGroup ?? {}) };
+      for (const [groupId, imageId] of Object.entries(
+        lifecyclePublication.restore.previousCurrentByGroup
+      )) {
+        const receipt = imageId ? receipts.get(imageId) : null;
+        if (receipt && imageGroupIdForReceipt(receipt) === groupId) currentByGroup[groupId] = imageId;
+      }
+      const currentByAsset = { ...(currentState?.currentByAsset ?? {}) };
+      const priorId = lifecyclePublication.restore.previousCurrentImageId;
+      const prior = priorId ? receipts.get(priorId) : null;
+      if (prior) currentByAsset[prior.assetKey] = prior.imageId;
+      currentState = { ...(currentState ?? {}), currentByGroup, currentByAsset };
+    }
     const outputMainPaths = new Set(Object.entries(currentState?.outputByGroup ?? {})
       .filter(([groupId]) => receipts.has(currentState.currentByGroup?.[groupId]))
       .map(([, outputPath]) => outputPath));
@@ -169,7 +183,11 @@ export function createGalleryService({
       paths,
       projectGalleryReceipts(receipts, lifecycle),
       normalizeClock(clock),
-      { beforeWrite: checkpoint, derivedOrderByImageId }
+      {
+        beforeWrite: checkpoint,
+        derivedOrderByImageId,
+        ...(lifecyclePublication?.restore ? { currentState } : {})
+      }
     );
     await checkpoint();
     const context = {
@@ -235,6 +253,11 @@ export function createGalleryService({
   const serializeWithCacheSafety = createGalleryMutationSerializer({
     serialize,
     prepare,
+    prepareMutationStorage: async (prepared) => {
+      const checkpoint = () => assertRootIdentityUnchanged(prepared);
+      await prepareGalleryStorage(prepared.projectRoot, { beforeWrite: checkpoint });
+      await checkpoint();
+    },
     invalidateCache: (id) => indexCache.delete(id)
   });
 
@@ -299,8 +322,8 @@ export function createGalleryService({
   replaceOutputMirrorFromBlob = outputMutations.replaceOutputMirrorFromBlob;
   removeOutputMirrorIfOwned = outputMutations.removeOutputMirrorIfOwned;
 
-  const prepareCached = async (id) => {
-    const prepared = await prepare(id);
+  const prepareCached = async (id, lockedRoot = null) => {
+    const prepared = lockedRoot ?? await prepare(id);
     const cached = invalidateChangedRoot(id, prepared);
     if (cached) return cached;
     return reconcileAndCache(prepared);
@@ -308,8 +331,7 @@ export function createGalleryService({
 
   const withReconciledIndex = async (projectId, operation, { allowStored = true } = {}) => {
     const id = assertProjectId(projectId);
-    return serializeWithCacheSafety(id, async () => {
-      const prepared = await prepare(id);
+    return serializeWithCacheSafety(id, async (prepared) => {
       invalidateChangedRoot(id, prepared);
       const context = await reconcileAndCache(prepared, { allowStored });
       return runWithRootCheckpoint(context, operation);
@@ -318,8 +340,8 @@ export function createGalleryService({
 
   const withCachedIndex = async (projectId, operation) => {
     const id = assertProjectId(projectId);
-    return serializeWithCacheSafety(id, async () => {
-      const context = await prepareCached(id);
+    return serializeWithCacheSafety(id, async (prepared) => {
+      const context = await prepareCached(id, prepared);
       return runWithRootCheckpoint(context, operation);
     });
   };
@@ -335,8 +357,7 @@ export function createGalleryService({
 
   const registerReceipt = async ({ projectId, receipt } = {}) => {
     const id = assertProjectId(projectId);
-    return serializeWithCacheSafety(id, async () => {
-      const prepared = await prepare(id);
+    return serializeWithCacheSafety(id, async (prepared) => {
       return runWithRootCheckpoint(prepared, async ({ projectRoot }) => {
         invalidateChangedRoot(id, prepared);
         const verified = await readVerifiedPngImpl(projectRoot, receiptSourcePath(receipt));

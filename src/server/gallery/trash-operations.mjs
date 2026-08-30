@@ -115,8 +115,7 @@ export const createGalleryTrashOperations = ({
     const id = assertProjectId(projectId);
     const selectedImageId = assertImageId(imageId);
     if (!['branch', 'asset'].includes(scope)) fail('INVALID_GALLERY_DELETION', '图库删除范围无效');
-    return serializeWithCacheSafety(id, async () => {
-      const prepared = await prepare(id);
+    return serializeWithCacheSafety(id, async (prepared) => {
       invalidateChangedRoot(id, prepared);
       let context = await reconcileAndCache(prepared, { allowStored: true });
       return runWithRootCheckpoint(context, async () => {
@@ -133,7 +132,8 @@ export const createGalleryTrashOperations = ({
         for (const rawReceipt of removedReceipts) {
           const receipt = findReceipt(context.index, rawReceipt.imageId);
           const groupId = receipt.groupId ?? imageGroupIdForReceipt(receipt);
-          const sourceOwnership = await captureOwnedPng(
+          const isStableOutput = context.index.outputByGroup[groupId] === rawReceipt.source.path;
+          const sourceOwnership = isStableOutput ? null : await captureOwnedPng(
             context,
             rawReceipt.source.path,
             rawReceipt.source
@@ -259,8 +259,7 @@ export const createGalleryTrashOperations = ({
   const permanentlyDeleteTrash = async ({ projectId, deletionId } = {}) => {
     const id = assertProjectId(projectId);
     assertDeletionId(deletionId);
-    return serializeWithCacheSafety(id, async () => {
-      const prepared = await prepare(id);
+    return serializeWithCacheSafety(id, async (prepared) => {
       invalidateChangedRoot(id, prepared);
       let context = await reconcileAndCache(prepared, { allowStored: true });
       return runWithRootCheckpoint(context, async () => {
@@ -356,13 +355,17 @@ export const createGalleryTrashOperations = ({
   const restoreTrash = async ({ projectId, deletionId } = {}) => {
     const id = assertProjectId(projectId);
     assertDeletionId(deletionId);
-    return serializeWithCacheSafety(id, async () => {
-      const prepared = await prepare(id);
+    return serializeWithCacheSafety(id, async (prepared) => {
       invalidateChangedRoot(id, prepared);
       let context = await reconcileAndCache(prepared, { allowStored: true });
       return runWithRootCheckpoint(context, async () => {
         const entry = context.lifecycle.trash.entries.find((item) => item.deletionId === deletionId);
         if (!entry) fail('GALLERY_TRASH_NOT_FOUND', '回收站项目不存在', { status: 404 });
+        if (entry.versions.length !== entry.imageIds.length) {
+          fail('GALLERY_TRASH_NOT_RESTORABLE', '旧版回收记录缺少逐版本身份，无法安全恢复', {
+            status: 409
+          });
+        }
         const rawReceipts = await loadAllRawReceipts(context);
         if (entry.imageIds.some((imageId) => !rawReceipts.has(imageId))) {
           fail('GALLERY_TRASH_NOT_RESTORABLE', '回收站图片已被永久清理，无法恢复', { status: 409 });
@@ -393,7 +396,11 @@ export const createGalleryTrashOperations = ({
         await beginLifecyclePublication(context.projectRoot, context.paths, {
           operation: 'restore',
           deletionId,
-          outputOwnershipByGroup: {}
+          outputOwnershipByGroup: {},
+          restore: {
+            previousCurrentImageId: entry.previousCurrentImageId,
+            previousCurrentByGroup: entry.previousCurrentByGroup
+          }
         }, { beforeWrite: () => assertRootIdentityUnchanged(context) });
         const trash = await writeTrashState(
           context.projectRoot,

@@ -6,12 +6,18 @@ import {
 import { fail } from './errors.mjs';
 import { galleryPaths } from './gallery-index.mjs';
 
-export const createGalleryMutationSerializer = ({ serialize, prepare, invalidateCache }) => (
+export const createGalleryMutationSerializer = ({
+  serialize,
+  prepare,
+  prepareMutationStorage,
+  invalidateCache
+}) => (
   id,
   operation,
   { invalidateOnError = false } = {}
 ) => serialize(id, async () => {
   const prepared = await prepare(id);
+  await prepareMutationStorage(prepared);
   const lockPath = galleryPaths(prepared.projectRoot).mutationLock;
   let lock;
   try {
@@ -28,7 +34,7 @@ export const createGalleryMutationSerializer = ({ serialize, prepare, invalidate
   }
   let operationError = null;
   try {
-    return await operation();
+    return await operation(prepared);
   } catch (error) {
     operationError = error;
     if (invalidateOnError || [
