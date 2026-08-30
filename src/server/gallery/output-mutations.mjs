@@ -51,39 +51,18 @@ export const createGalleryOutputMutations = ({
     // The lifecycle journal already persists expectedIdentity. These three
     // deterministic namespaces are therefore recoverable from that exact token
     // without an unjournaled random path.
-    const restoreQuarantine = async (movedIdentity, cause) => {
-      try {
-        const current = fileIdentity(await lstat(quarantine.absolute));
-        if (!sameFileIdentity(movedIdentity, current)) {
-          throw new Error('隔离图片在回滚前发生变化');
-        }
-        await link(quarantine.absolute, target.absolute);
-        await syncGalleryDirectory(dirname(target.absolute));
-        const restored = fileIdentity(await lstat(target.absolute));
-        if (!sameFileAcrossRename(movedIdentity, restored)) {
-          throw new Error('隔离图片回滚后身份发生变化');
-        }
-        await unlink(quarantine.absolute);
-        await syncGalleryDirectory(dirname(quarantine.absolute));
-      } catch (rollbackError) {
-        cause.rollbackError = rollbackError;
-      }
-      throw cause;
-    };
-    const removeQuarantineIfOwned = async ({ recovering = false } = {}) => {
+    const removeQuarantineIfOwned = async () => {
       const movedIdentity = fileIdentity(await lstat(quarantine.absolute));
       if (!sameFileAcrossRename(expectedIdentity, movedIdentity)) {
-        const error = new Error('隔离图片不再属于当前生命周期操作');
-        error.code = 'GALLERY_DELETE_OUTPUT_CONFLICT';
-        if (recovering) throw error;
-        return restoreQuarantine(movedIdentity, error);
+        fail('GALLERY_DELETE_OUTPUT_CONFLICT', '隔离图片不再属于当前生命周期操作', {
+          status: 409
+        });
       }
       let owned;
       try {
         owned = await captureOwnedPng(context, quarantine.relative, expected);
       } catch (error) {
-        if (recovering) throw error;
-        return restoreQuarantine(movedIdentity, error);
+        throw error;
       }
       if (!sameFileIdentity(movedIdentity, owned.identity)) {
         const error = new Error('隔离图片验证期间身份发生变化');
@@ -136,11 +115,11 @@ export const createGalleryOutputMutations = ({
       try {
         const targetIdentity = fileIdentity(await lstat(target.absolute));
         if (!sameFileIdentity(anchoredIdentity, targetIdentity)) {
-          return removeQuarantineIfOwned({ recovering: true });
+          return removeQuarantineIfOwned();
         }
       } catch (error) {
         if (error?.code !== 'ENOENT') throw error;
-        return removeQuarantineIfOwned({ recovering: true });
+        return removeQuarantineIfOwned();
       }
     } catch (error) {
       if (error?.code !== 'ENOENT') throw error;
@@ -178,16 +157,9 @@ export const createGalleryOutputMutations = ({
     await lifecycleFault('after_owned_remove_acquire_move');
     const acquired = fileIdentity(await lstat(acquisition.absolute));
     if (!sameFileAcrossRename(anchoredIdentity, acquired)) {
-      const error = new Error('正式输出在原子夺取时被其他写入者替换');
-      error.code = 'GALLERY_DELETE_OUTPUT_CONFLICT';
-      try {
-        await moveFileNoReplace(acquisition.absolute, target.absolute);
-        await unlink(quarantine.absolute);
-        await syncGalleryDirectory(dirname(target.absolute));
-      } catch (rollbackError) {
-        error.rollbackError = rollbackError;
-      }
-      throw error;
+      fail('GALLERY_DELETE_OUTPUT_CONFLICT', '正式输出在原子夺取时被其他写入者替换', {
+        status: 409
+      });
     }
     await unlink(acquisition.absolute);
     await syncGalleryDirectory(dirname(target.absolute));

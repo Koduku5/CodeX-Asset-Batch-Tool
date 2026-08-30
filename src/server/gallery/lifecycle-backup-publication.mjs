@@ -51,7 +51,8 @@ export const detachLifecyclePreviousOutput = async ({
     if (!sameFileIdentity(source.identity, state.previous.identity)) {
       fail('GALLERY_DELETE_OUTPUT_CONFLICT', '稳定输出在备份边界发生变化', { status: 409 });
     }
-    await installExclusivePublication({
+    try {
+      await installExclusivePublication({
       root: context.projectRoot,
       sourcePath: output.absolute,
       targetPath: backup.absolute,
@@ -92,15 +93,45 @@ export const detachLifecyclePreviousOutput = async ({
           });
         }
       }
-    });
+      });
+    } catch (error) {
+      if (error?.simulateProcessCrash === true) throw error;
+      const backupMissing = await lstat(backup.absolute).then(
+        () => false,
+        (missingError) => {
+          if (missingError?.code === 'ENOENT') return true;
+          throw missingError;
+        }
+      );
+      if (backupMissing) {
+        try {
+          const retainedSource = await captureOwnedPng(
+            context, output.relative, state.previous.snapshot
+          );
+          const sourceOwned = state.publicationMode === 'link'
+            ? preparedIdentitySurvivesHardLink(state.previous.identity, retainedSource.identity)
+            : sameFileIdentity(state.previous.identity, retainedSource.identity);
+          if (sourceOwned) {
+            state = await persistState({
+              ...state, phase: 'prepared', backupIdentity: null
+            });
+          }
+        } catch {
+          // Preserve the installing phase when exact rollback ownership cannot be proven.
+        }
+      }
+      throw error;
+    }
   }
   if (state.phase === 'backup_installing') {
     const [retainedBackup, retainedSource] = await Promise.all([
       captureOwnedPng(context, backup.relative, state.previous.snapshot),
       captureOwnedPng(context, output.relative, state.previous.snapshot)
     ]);
-    if (!sameFileIdentity(retainedBackup.identity, state.backupIdentity)
-      || !sameFileIdentity(retainedSource.identity, state.previous.identity)) {
+    const sourceRetained = state.publicationMode === 'link'
+      ? preparedIdentitySurvivesHardLink(state.previous.identity, retainedSource.identity)
+      : sameFileIdentity(retainedSource.identity, state.previous.identity);
+    if (!sameFileIdentity(retainedBackup.identity, state.backupIdentity) || !sourceRetained) {
       fail('GALLERY_DELETE_OUTPUT_CONFLICT', '备份 namespace 或 source 身份发生变化', {
         status: 409
       });

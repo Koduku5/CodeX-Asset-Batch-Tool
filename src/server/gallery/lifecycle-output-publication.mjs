@@ -339,7 +339,10 @@ export const createLifecycleOutputPublication = ({
             context, receipt, replaceableSnapshots, targetRelativePath, { deletionId, groupId }
           );
         }
-        if (!sameFileIdentity(prepared.identity, state.candidateIdentity)) {
+        const sourceRetained = state.publicationMode === 'link'
+          ? preparedIdentitySurvivesHardLink(state.candidateIdentity, prepared.identity)
+          : sameFileIdentity(prepared.identity, state.candidateIdentity);
+        if (!sourceRetained) {
           fail('GALLERY_DELETE_OUTPUT_CONFLICT', '安装中的候选 source 身份发生变化', {
             status: 409
           });
