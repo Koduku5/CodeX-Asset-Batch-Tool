@@ -361,7 +361,11 @@ test('delete crash replay is safe at receipt-blob, group-state, output, and clea
   const stages = [
     'after_receipt_blob_verify',
     'after_group_persist',
+    'after_lifecycle_output_candidate_sync',
     'after_lifecycle_output_detach',
+    'after_lifecycle_output_namespace',
+    'after_lifecycle_output_candidate_retire',
+    'after_lifecycle_output_hash',
     'after_lifecycle_output_publish',
     'after_lifecycle_output_backup_cleanup',
     'after_output_publication',

@@ -24,12 +24,20 @@ const normalizeOutputPublication = (value) => {
   );
   if (!value || typeof value !== 'object' || Array.isArray(value)
     || value.kind !== 'replace'
-    || !['prepared', 'detached', 'published', 'cleaned'].includes(value.phase)
+    || ![
+      'preparing',
+      'prepared',
+      'detached',
+      'installed',
+      'retired',
+      'published',
+      'cleaned'
+    ].includes(value.phase)
     || !IMAGE_GROUP_ID_PATTERN.test(value.groupId ?? '')
     || !['targetPath', 'candidatePath', 'backupPath'].every((key) => (
       typeof value[key] === 'string' && value[key].length > 0
     ))
-    || !validFileIdentity(value.candidateIdentity)
+    || (value.candidateIdentity !== null && !validFileIdentity(value.candidateIdentity))
     || !previousValid
     || !value.next || typeof value.next !== 'object' || Array.isArray(value.next)
     || !IMAGE_ID_PATTERN.test(value.next.imageId ?? '')
@@ -37,12 +45,18 @@ const normalizeOutputPublication = (value) => {
     || !validSnapshot(value.next.snapshot)
     || (value.backupIdentity !== null && !validFileIdentity(value.backupIdentity))
     || (value.publishedIdentity !== null && !validFileIdentity(value.publishedIdentity))
+    || (value.phase === 'preparing'
+      && (value.candidateIdentity !== null
+        || value.backupIdentity !== null
+        || value.publishedIdentity !== null))
+    || (value.phase !== 'preparing' && value.candidateIdentity === null)
     || (value.phase === 'prepared'
       && (value.backupIdentity !== null || value.publishedIdentity !== null))
-    || (value.phase === 'detached'
-      && ((previous !== null && value.backupIdentity === null)
-        || value.publishedIdentity !== null))
-    || (['published', 'cleaned'].includes(value.phase) && value.publishedIdentity === null)) {
+    || (['detached', 'installed', 'retired', 'published', 'cleaned'].includes(value.phase)
+      && previous !== null && value.backupIdentity === null)
+    || (value.phase === 'detached' && value.publishedIdentity !== null)
+    || (['installed', 'retired', 'published', 'cleaned'].includes(value.phase)
+      && value.publishedIdentity === null)) {
     fail('GALLERY_LIFECYCLE_RECOVERY_REQUIRED', '图库生命周期输出 publication 无效', {
       status: 409
     });
@@ -54,7 +68,9 @@ const normalizeOutputPublication = (value) => {
     targetPath: value.targetPath,
     candidatePath: value.candidatePath,
     backupPath: value.backupPath,
-    candidateIdentity: Object.freeze({ ...value.candidateIdentity }),
+    candidateIdentity: value.candidateIdentity === null
+      ? null
+      : Object.freeze({ ...value.candidateIdentity }),
     previous: previous === null ? null : Object.freeze({
       snapshot: Object.freeze({ ...previous.snapshot }),
       identity: Object.freeze({ ...previous.identity })
