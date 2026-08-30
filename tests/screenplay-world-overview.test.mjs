@@ -435,6 +435,39 @@ test('recovery after dispatch persistence proves no turn started and resumes the
   assert.equal(fixture.calls.run, 1);
 });
 
+test('not-started dispatch recovery revalidates the live model contract before any Agent call', async (context) => {
+  let injected = false;
+  let capabilityReads = 0;
+  const fixture = await createFixture(context, {
+    resolveWorldModelCapability: async () => {
+      capabilityReads += 1;
+      return capabilityReads === 1
+        ? modelCapability()
+        : modelCapability({ contextWindowTokens: 2_048 });
+    },
+    reconcileWorldOperation: async () => ({ status: 'not_started' }),
+    worldMaybeFault: async (point) => {
+      if (!injected && point === 'after_world_dispatch_persisted') {
+        injected = true;
+        throw Object.assign(new Error(`injected ${point}`), { code: 'INJECTED_WORLD_CRASH' });
+      }
+    }
+  });
+  await completeAndSeal(fixture);
+  const request = { projectId: fixture.projectId, operationId: 'world-stale-dispatch-capability' };
+  await assert.rejects(fixture.supervisor.generateWorldOverview(request), {
+    code: 'INJECTED_WORLD_CRASH'
+  });
+  assert.equal(fixture.calls.run, 0);
+
+  const restarted = createScreenplayPipelineSupervisor(fixture.supervisorOptions);
+  await assert.rejects(restarted.generateWorldOverview(request), {
+    code: 'WORLD_OVERVIEW_MODEL_CAPABILITY_CHANGED'
+  });
+  assert.equal(capabilityReads, 2);
+  assert.equal(fixture.calls.run, 0);
+});
+
 test('capacity uses a proven upper bound with an inclusive exact boundary and rejects uncertainty before Agent use', async (context) => {
   const exact = await createFixture(context, {
     resolveWorldModelCapability: async () => modelCapability({ contextWindowTokens: 3_072 }),

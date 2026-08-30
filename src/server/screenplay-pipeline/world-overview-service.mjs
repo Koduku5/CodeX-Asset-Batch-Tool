@@ -32,6 +32,21 @@ const assertInvocationIntact = (invocation, expectedFingerprint) => {
   }
 };
 
+const worldInvocationEnvelope = (binding, prompt, outputSchema) => ({
+  operationId: binding.operationId,
+  model: binding.model,
+  capabilityFingerprint: binding.capabilityFingerprint,
+  contextWindowTokens: binding.capacity.contextWindowTokens,
+  outputReservationTokens: binding.capacity.outputReservationTokens,
+  inputTokensUpperBound: binding.capacity.inputTokensUpperBound,
+  sourceFingerprint: binding.sourceFingerprint,
+  sealReference: binding.sourceSeal,
+  templateRevision: binding.templateRevision,
+  inputFingerprint: binding.inputFingerprint,
+  prompt,
+  outputSchema: structuredClone(outputSchema)
+});
+
 const canonicalResult = ({ response, invocation, outputSchema }) => {
   if (response?.status !== 'completed') {
     fail('WORLD_OVERVIEW_TURN_NOT_COMPLETED', 'blocked、cancelled 或 incomplete 世界观 turn 不得提交');
@@ -107,6 +122,23 @@ export const generateWorldOverview = async ({
   const prompt = worldOverviewPrompt(document.normalizedText);
   const outputSchema = worldOverviewOutputSchema();
   const sealReference = sourceSeal;
+  const resolveVerifiedCapability = async () => {
+    if (typeof resolveWorldModelCapability !== 'function') {
+      fail('WORLD_OVERVIEW_AGENT_UNAVAILABLE', '世界观模型能力端口尚未配置');
+    }
+    let rawCapability;
+    try {
+      rawCapability = await resolveWorldModelCapability(Object.freeze({ model: worldTargetModel }));
+    } catch (error) {
+      fail('WORLD_OVERVIEW_MODEL_CAPABILITY_UNVERIFIED',
+        '无法读取实际目标模型的可验证容量合同', error);
+    }
+    const capability = assertWorldModelCapability(rawCapability);
+    if (capability.model !== worldTargetModel) {
+      fail('WORLD_OVERVIEW_MODEL_CAPABILITY_MISMATCH', '模型能力合同不属于实际目标模型');
+    }
+    return capability;
+  };
   let transaction = await store.readPending({
     operationId,
     sourceFingerprint: document.sourceFingerprint,
@@ -133,18 +165,7 @@ export const generateWorldOverview = async ({
       registeredIdentity ??= exactIdentity;
     };
     const agentInvocation = Object.freeze({
-      operationId: binding.operationId,
-      model: binding.model,
-      capabilityFingerprint: binding.capabilityFingerprint,
-      contextWindowTokens: binding.capacity.contextWindowTokens,
-      outputReservationTokens: binding.capacity.outputReservationTokens,
-      inputTokensUpperBound: binding.capacity.inputTokensUpperBound,
-      sourceFingerprint: binding.sourceFingerprint,
-      sealReference: binding.sourceSeal,
-      templateRevision: binding.templateRevision,
-      inputFingerprint: binding.inputFingerprint,
-      prompt,
-      outputSchema: structuredClone(outputSchema),
+      ...worldInvocationEnvelope(binding, prompt, outputSchema),
       recordInvocationIdentity
     });
     const turnResponse = await runWorldTurn(agentInvocation);
@@ -172,25 +193,19 @@ export const generateWorldOverview = async ({
         fail('WORLD_OVERVIEW_RECONCILIATION_UNAVAILABLE',
           'dispatching 世界观 operation 必须通过 App Server ledger 对账');
       }
-      const operationInvocation = Object.freeze({
-        operationId,
-        model: transaction.model,
-        capabilityFingerprint: transaction.capabilityFingerprint,
-        contextWindowTokens: transaction.capacity.contextWindowTokens,
-        outputReservationTokens: transaction.capacity.outputReservationTokens,
-        inputTokensUpperBound: transaction.capacity.inputTokensUpperBound,
-        sourceFingerprint: document.sourceFingerprint,
-        sealReference,
-        templateRevision: WORLD_OVERVIEW_TEMPLATE_REVISION,
-        inputFingerprint: transaction.inputFingerprint,
-        prompt,
-        outputSchema: structuredClone(outputSchema)
-      });
+      const operationInvocation = Object.freeze(
+        worldInvocationEnvelope(transaction, prompt, outputSchema)
+      );
       const operationState = await reconcileWorldOperation(operationInvocation);
       assertInvocationIntact(operationInvocation, transaction.inputFingerprint);
       const operationKeys = operationState && typeof operationState === 'object'
         && !Array.isArray(operationState) ? Object.keys(operationState).sort().join('\0') : '';
       if (operationState?.status === 'not_started' && operationKeys === 'status') {
+        const currentCapability = await resolveVerifiedCapability();
+        if (currentCapability.capabilityFingerprint !== transaction.capabilityFingerprint) {
+          fail('WORLD_OVERVIEW_MODEL_CAPABILITY_CHANGED',
+            '目标模型容量合同已变化，旧 preflight 不再证明完整 invocation 可容纳');
+        }
         ({ response, transaction } = await runBoundTurn(transaction));
       } else if (operationState?.status === 'started'
         && operationKeys === 'status\0threadId\0turnId'
@@ -214,18 +229,7 @@ export const generateWorldOverview = async ({
           '世界观 exact turn 必须通过 App Server 端口对账');
       }
       const reconcileInvocation = Object.freeze({
-        operationId,
-        model: transaction.model,
-        capabilityFingerprint: transaction.capabilityFingerprint,
-        contextWindowTokens: transaction.capacity.contextWindowTokens,
-        outputReservationTokens: transaction.capacity.outputReservationTokens,
-        inputTokensUpperBound: transaction.capacity.inputTokensUpperBound,
-        sourceFingerprint: document.sourceFingerprint,
-        sealReference,
-        templateRevision: WORLD_OVERVIEW_TEMPLATE_REVISION,
-        inputFingerprint: transaction.inputFingerprint,
-        prompt,
-        outputSchema: structuredClone(outputSchema),
+        ...worldInvocationEnvelope(transaction, prompt, outputSchema),
         threadId: transaction.invocation.threadId,
         turnId: transaction.invocation.turnId
       });
@@ -237,17 +241,7 @@ export const generateWorldOverview = async ({
       || typeof measureWorldInvocation !== 'function' || typeof runWorldTurn !== 'function') {
       fail('WORLD_OVERVIEW_AGENT_UNAVAILABLE', '世界观 Agent 与模型容量端口尚未配置');
     }
-    let rawCapability;
-    try {
-      rawCapability = await resolveWorldModelCapability(Object.freeze({ model: worldTargetModel }));
-    } catch (error) {
-      fail('WORLD_OVERVIEW_MODEL_CAPABILITY_UNVERIFIED',
-        '无法读取实际目标模型的可验证容量合同', error);
-    }
-    const capability = assertWorldModelCapability(rawCapability);
-    if (capability.model !== worldTargetModel) {
-      fail('WORLD_OVERVIEW_MODEL_CAPABILITY_MISMATCH', '模型能力合同不属于实际目标模型');
-    }
+    const capability = await resolveVerifiedCapability();
     let rawMeasurement;
     try {
       rawMeasurement = await measureWorldInvocation(Object.freeze({
