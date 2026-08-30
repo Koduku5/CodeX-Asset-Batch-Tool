@@ -3,6 +3,7 @@ import { browserApiResourceUrl } from './browser-api-fetch.mjs';
 import {
   ASSET_TYPES,
   DERIVATION_PRESET_ID,
+  IMAGE_GROUP_ID,
   IMAGE_ID,
   envelope,
   fail,
@@ -12,6 +13,9 @@ import {
   validateDerivationPresetList,
   validateDerivationReceipt,
   validateImageDetail,
+  validateImageGroupCurrentVersion,
+  validateImageGroupDetail,
+  validateImageGroupList,
   validatePage,
   validateRevisionReceipt,
   validateRevisionReference,
@@ -169,6 +173,58 @@ export class GalleryAdapter extends GalleryLifecycleAdapterBase {
       fail('INVALID_RESPONSE', '图库版本分页与请求代际或边界不一致');
     }
     return page;
+  }
+
+  async listImageGroups({ projectId: requestedProjectId, assetId }) {
+    const id = projectId(requestedProjectId);
+    if (typeof assetId !== 'string' || !assetId.trim() || assetId.length > 128
+      || assetId.includes('\0') || assetId.includes('/')) {
+      fail('INVALID_GALLERY_ASSET_ID', '图库资产编号无效');
+    }
+    const result = await this.request(
+      `/api/projects/${encodeURIComponent(id)}/gallery/assets/${encodeURIComponent(assetId)}/groups`,
+      { method: 'GET' },
+      validateImageGroupList,
+      '读取图片组列表'
+    );
+    if (result.projectId !== id || result.assetId !== assetId) {
+      fail('PROJECT_MISMATCH', '图片组列表与请求不一致');
+    }
+    return result;
+  }
+
+  async getImageGroup({ projectId: requestedProjectId, groupId: requestedGroupId }) {
+    const id = projectId(requestedProjectId);
+    const groupId = requestedId(
+      requestedGroupId, '图片组编号', 'INVALID_GALLERY_GROUP_ID', IMAGE_GROUP_ID
+    );
+    const result = await this.request(
+      `/api/projects/${encodeURIComponent(id)}/gallery/groups/${encodeURIComponent(groupId)}`,
+      { method: 'GET' },
+      validateImageGroupDetail,
+      '读取图片组详情'
+    );
+    if (result.projectId !== id || result.groupId !== groupId) {
+      fail('PROJECT_MISMATCH', '图片组详情与请求不一致');
+    }
+    return result;
+  }
+
+  async getImageGroupCurrentVersion({ projectId: requestedProjectId, groupId: requestedGroupId }) {
+    const id = projectId(requestedProjectId);
+    const groupId = requestedId(
+      requestedGroupId, '图片组编号', 'INVALID_GALLERY_GROUP_ID', IMAGE_GROUP_ID
+    );
+    const result = await this.request(
+      `/api/projects/${encodeURIComponent(id)}/gallery/groups/${encodeURIComponent(groupId)}/current`,
+      { method: 'GET' },
+      validateImageGroupCurrentVersion,
+      '读取图片组当前版本'
+    );
+    if (result.projectId !== id || result.groupId !== groupId) {
+      fail('PROJECT_MISMATCH', '图片组当前版本与请求不一致');
+    }
+    return result;
   }
 
   async setCurrent({ projectId: requestedProjectId, imageId: requestedImageId }) {

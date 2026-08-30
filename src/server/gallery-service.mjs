@@ -38,6 +38,7 @@ import { createGalleryMutationGuard } from './gallery/mutation-guards.mjs';
 import { createGalleryOutputMutations } from './gallery/output-mutations.mjs';
 import { createGalleryExternalAssetOperations } from './gallery/external-asset-operations.mjs';
 import { createGalleryTrashOperations } from './gallery/trash-operations.mjs';
+import { makePrimaryImageGroupId } from './gallery/image-group-contracts.mjs';
 
 export { GalleryServiceError } from './gallery/errors.mjs';
 export {
@@ -292,16 +293,7 @@ export function createGalleryService({
     });
   };
 
-  const {
-    list,
-    listVersions,
-    getImage,
-    readImage,
-    readThumbnail,
-    getRevisionSource,
-    getRevisionSources,
-    reconcile
-  } = createGalleryReadOperations({
+  const galleryReads = createGalleryReadOperations({
     withReconciledIndex,
     withCachedIndex,
     readStoredReceipt: readStoredReceiptImpl,
@@ -351,11 +343,17 @@ export function createGalleryService({
         ]));
         receipts.set(stored.imageId, stored);
         const next = await rebuildAndCache(context, receipts, normalizeClock(clock));
+        const groupId = normalized.outputPurpose === 'primary'
+          ? makePrimaryImageGroupId(normalized.assetKey)
+          : null;
         return {
-          version: 1,
+          version: 2,
           projectId: id,
           imageId: normalized.imageId,
           assetId: normalized.assetId,
+          groupId,
+          purpose: normalized.outputPurpose,
+          currentVersionId: groupId ? next.index.currentByGroup[groupId] : null,
           currentImageId: next.index.currentByAsset[normalized.assetKey],
           reviewStatus: reviewStatus(normalized, next.index)
         };
@@ -458,13 +456,7 @@ export function createGalleryService({
       readStoredReceipt: readStoredReceiptImpl
     });
   return Object.freeze({
-    list,
-    listVersions,
-    getImage,
-    readImage,
-    readThumbnail,
-    getRevisionSource,
-    getRevisionSources,
+    ...galleryReads,
     setCurrent,
     registerReceipt,
     importExternalImage,
@@ -474,7 +466,6 @@ export function createGalleryService({
     listTrash,
     restoreTrash,
     readTrashImage,
-    permanentlyDeleteTrash,
-    reconcile
+    permanentlyDeleteTrash
   });
 }

@@ -1,5 +1,5 @@
 import {
-  GALLERY_PATH, IMAGE_ID, REVISION_BATCH_ID,
+  GALLERY_PATH, IMAGE_GROUP_ID, IMAGE_ID, REVISION_BATCH_ID,
   parseListQuery, parseVersionPageQuery,
   requireGalleryRequestId, sendImmutablePng
 } from './gallery-api-contracts.mjs';
@@ -183,6 +183,24 @@ export const createGalleryApiRouteHandler = (context) => {
       return;
     }
 
+    const assetGroupsMatch = resource.match(/^assets\/([^/]{1,128})\/groups$/u);
+    if (assetGroupsMatch) {
+      requireMethod(request, 'GET');
+      await requireEmptyBody(request);
+      try {
+        sendJson(response, 200, {
+          ok: true,
+          data: await services.galleryService.listImageGroups({
+            projectId,
+            assetId: assetGroupsMatch[1]
+          })
+        });
+      } catch (error) {
+        throw serviceHttpError(error);
+      }
+      return;
+    }
+
     const assetVersionsMatch = resource.match(/^assets\/([^/]{1,128})\/versions$/u);
     if (assetVersionsMatch) {
       requireMethod(request, 'GET');
@@ -194,6 +212,44 @@ export const createGalleryApiRouteHandler = (context) => {
             projectId,
             assetId: assetVersionsMatch[1],
             ...parseVersionPageQuery(request, pathname, HttpError)
+          })
+        });
+      } catch (error) {
+        throw serviceHttpError(error);
+      }
+      return;
+    }
+
+    const imageGroupCurrentMatch = resource.match(
+      new RegExp(`^groups\/(${IMAGE_GROUP_ID})\/current$`, 'u')
+    );
+    if (imageGroupCurrentMatch) {
+      requireMethod(request, 'GET');
+      await requireEmptyBody(request);
+      try {
+        sendJson(response, 200, {
+          ok: true,
+          data: await services.galleryService.getImageGroupCurrentVersion({
+            projectId,
+            groupId: imageGroupCurrentMatch[1]
+          })
+        });
+      } catch (error) {
+        throw serviceHttpError(error);
+      }
+      return;
+    }
+
+    const imageGroupMatch = resource.match(new RegExp(`^groups\/(${IMAGE_GROUP_ID})$`, 'u'));
+    if (imageGroupMatch) {
+      requireMethod(request, 'GET');
+      await requireEmptyBody(request);
+      try {
+        sendJson(response, 200, {
+          ok: true,
+          data: await services.galleryService.getImageGroup({
+            projectId,
+            groupId: imageGroupMatch[1]
           })
         });
       } catch (error) {

@@ -12,6 +12,7 @@ import {
 } from './service-contracts.mjs';
 import { mapWithConcurrency } from './async-pool.mjs';
 import { readOrCreateGalleryThumbnail } from './thumbnail-store.mjs';
+import { createImageGroupReadOperations } from './image-group-read-operations.mjs';
 
 export function createGalleryReadOperations({
   withReconciledIndex,
@@ -21,6 +22,7 @@ export function createGalleryReadOperations({
   generateThumbnail,
   assertRootIdentityUnchanged
 }) {
+  const imageGroupReads = createImageGroupReadOperations({ withCachedIndex });
   const listContext = async (context, {
     selectedTypes, search, page, expectedGeneration = null
   }) => buildGalleryList({
@@ -179,6 +181,7 @@ export function createGalleryReadOperations({
   };
 
   return Object.freeze({
+    ...imageGroupReads,
     list,
     listVersions,
     getImage,

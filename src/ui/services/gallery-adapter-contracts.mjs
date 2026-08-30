@@ -5,10 +5,14 @@ import {
   DERIVATION_PRESET_ID,
   IMAGE_ID
 } from './gallery-adapter-dto.mjs';
+import {
+  createGalleryImageGroupValidators,
+  IMAGE_GROUP_ID
+} from './gallery-adapter-image-groups.mjs';
 
 const PROJECT_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/u;
 
-export { ASSET_TYPES, BATCH_ID, DERIVATION_PRESET_ID, IMAGE_ID };
+export { ASSET_TYPES, BATCH_ID, DERIVATION_PRESET_ID, IMAGE_GROUP_ID, IMAGE_ID };
 export const DISPATCH_MODES = new Set(['codex-desktop-task', 'clipboard-fallback']);
 
 export class GalleryAdapterError extends Error {
@@ -97,6 +101,22 @@ export const {
   dimension,
   enumValue,
   fail
+});
+
+export const {
+  validateImageGroupCurrentVersion,
+  validateImageGroupDetail,
+  validateImageGroupList
+} = createGalleryImageGroupValidators({
+  exactKeys,
+  projectId,
+  responseId,
+  boundedText,
+  count,
+  enumValue,
+  fail,
+  imageIdPattern: IMAGE_ID,
+  assetTypes: ASSET_TYPES
 });
 
 export const envelope = (payload, validator, label) => {

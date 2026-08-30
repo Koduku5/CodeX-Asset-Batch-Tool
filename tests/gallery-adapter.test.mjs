@@ -15,6 +15,7 @@ const revisionImageId = `img-${'b'.repeat(64)}`;
 const childImageId = `img-${'d'.repeat(64)}`;
 const batchId = `rev-batch-${'c'.repeat(32)}`;
 const requestId = 'e'.repeat(32);
+const primaryGroupId = `grp-${'f'.repeat(64)}`;
 const originalVersion = {
   imageId: originalImageId,
   parentImageId: null,
@@ -114,6 +115,115 @@ test('gallery adapter loads safe summaries and fetches one full prompt only on d
     adapter.thumbnailUrl({ projectId: 'project-a', imageId: originalImageId }),
     `/api/projects/project-a/gallery/${originalImageId}/thumbnail`
   );
+});
+
+test('gallery adapter lists validated primary image groups for one visual asset', async () => {
+  const calls = [];
+  const adapter = new GalleryAdapter({
+    fetchImpl: async (url, init) => {
+      calls.push([url, init.method]);
+      return response({ ok: true, data: {
+        version: 1,
+        projectId: 'project-a',
+        assetId: 'CHAR-001-EP1',
+        groups: [{
+          groupId: primaryGroupId,
+          groupType: 'primary',
+          purpose: 'primary',
+          assetId: 'CHAR-001-EP1',
+          assetName: '赵媛',
+          assetType: 'characters',
+          currentVersionId: originalImageId,
+          currentVersion: {
+            imageId: originalImageId,
+            groupId: primaryGroupId,
+            assetId: 'CHAR-001-EP1',
+            parentImageId: null,
+            createdAt: '2026-08-09T12:00:00.000Z',
+            reviewStatus: 'current'
+          },
+          versionCount: 2,
+          historyVersionCount: 1
+        }]
+      } });
+    }
+  });
+
+  const result = await adapter.listImageGroups({
+    projectId: 'project-a', assetId: 'CHAR-001-EP1'
+  });
+
+  assert.equal(result.groups[0].groupId, primaryGroupId);
+  assert.equal(result.groups[0].currentVersion.imageId, originalImageId);
+  assert.deepEqual(calls, [[
+    '/api/projects/project-a/gallery/assets/CHAR-001-EP1/groups', 'GET'
+  ]]);
+});
+
+test('gallery adapter reads validated image group detail with explicit history', async () => {
+  const adapter = new GalleryAdapter({
+    fetchImpl: async () => response({ ok: true, data: {
+      version: 1,
+      projectId: 'project-a',
+      groupId: primaryGroupId,
+      groupType: 'primary',
+      purpose: 'primary',
+      assetId: 'CHAR-001-EP1',
+      assetName: '赵媛',
+      assetType: 'characters',
+      currentVersionId: originalImageId,
+      currentVersion: {
+        imageId: originalImageId,
+        groupId: primaryGroupId,
+        assetId: 'CHAR-001-EP1',
+        parentImageId: null,
+        createdAt: '2026-08-09T12:00:00.000Z',
+        reviewStatus: 'current'
+      },
+      historyVersions: [{
+        imageId: revisionImageId,
+        groupId: primaryGroupId,
+        assetId: 'CHAR-001-EP1',
+        parentImageId: originalImageId,
+        createdAt: '2026-08-09T13:00:00.000Z',
+        reviewStatus: 'history'
+      }]
+    } })
+  });
+
+  const result = await adapter.getImageGroup({
+    projectId: 'project-a', groupId: primaryGroupId
+  });
+
+  assert.equal(result.currentVersion.imageId, originalImageId);
+  assert.deepEqual(result.historyVersions.map((version) => version.imageId), [revisionImageId]);
+});
+
+test('gallery adapter reads a validated group current-version pointer without history', async () => {
+  const adapter = new GalleryAdapter({
+    fetchImpl: async () => response({ ok: true, data: {
+      version: 1,
+      projectId: 'project-a',
+      groupId: primaryGroupId,
+      purpose: 'primary',
+      currentVersionId: originalImageId,
+      currentVersion: {
+        imageId: originalImageId,
+        groupId: primaryGroupId,
+        assetId: 'CHAR-001-EP1',
+        parentImageId: null,
+        createdAt: '2026-08-09T12:00:00.000Z',
+        reviewStatus: 'current'
+      }
+    } })
+  });
+
+  const result = await adapter.getImageGroupCurrentVersion({
+    projectId: 'project-a', groupId: primaryGroupId
+  });
+
+  assert.equal(result.currentVersionId, originalImageId);
+  assert.equal(Object.hasOwn(result, 'historyVersions'), false);
 });
 
 test('gallery adapter uploads binary imports and exposes binding, deletion, and recycle-bin operations', async () => {

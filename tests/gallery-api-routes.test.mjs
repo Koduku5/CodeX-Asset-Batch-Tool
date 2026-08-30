@@ -24,6 +24,7 @@ const REQUEST_ID = 'e'.repeat(32);
 const DERIVATION_REQUEST_ID = 'f'.repeat(32);
 const EXTERNAL_ASSET_ID = `external-${'c'.repeat(32)}`;
 const DELETION_ID = `gallery-delete-${'d'.repeat(32)}`;
+const GROUP_ID = `grp-${'f'.repeat(64)}`;
 
 const createRequest = ({ method = 'GET', body = null, headers = {}, url = undefined } = {}) => {
   const encoded = body === null
@@ -452,6 +453,99 @@ test('gallery API dispatches list, on-demand prompt detail, current selection, a
         requestId: DERIVATION_REQUEST_ID
       }]
   ]);
+});
+
+test('gallery API lists explicit image groups for one visual asset', async () => {
+  const calls = [];
+  const services = {
+    galleryService: {
+      listImageGroups: async (input) => {
+        calls.push(input);
+        return {
+          version: 1,
+          projectId: PROJECT_ID,
+          assetId: 'CHAR-0001',
+          groups: [{ groupId: GROUP_ID, purpose: 'primary' }]
+        };
+      }
+    }
+  };
+  const response = createResponse();
+
+  await createHandler()(
+    createRequest(),
+    response,
+    `/api/projects/${PROJECT_ID}/gallery/assets/CHAR-0001/groups`,
+    services
+  );
+
+  assert.equal(response.result.status, 200);
+  assert.equal(jsonBody(response).data.groups[0].groupId, GROUP_ID);
+  assert.deepEqual(calls, [{ projectId: PROJECT_ID, assetId: 'CHAR-0001' }]);
+});
+
+test('gallery API reads one image group with explicit current and history versions', async () => {
+  const calls = [];
+  const services = {
+    galleryService: {
+      getImageGroup: async (input) => {
+        calls.push(input);
+        return {
+          version: 1,
+          projectId: PROJECT_ID,
+          groupId: GROUP_ID,
+          purpose: 'primary',
+          currentVersion: { imageId: IMAGE_ID },
+          historyVersions: []
+        };
+      }
+    }
+  };
+  const response = createResponse();
+
+  await createHandler()(
+    createRequest(),
+    response,
+    `/api/projects/${PROJECT_ID}/gallery/groups/${GROUP_ID}`,
+    services
+  );
+
+  assert.equal(response.result.status, 200);
+  assert.equal(jsonBody(response).data.currentVersion.imageId, IMAGE_ID);
+  assert.deepEqual(jsonBody(response).data.historyVersions, []);
+  assert.deepEqual(calls, [{ projectId: PROJECT_ID, groupId: GROUP_ID }]);
+});
+
+test('gallery API reads one image group current-version pointer without history', async () => {
+  const calls = [];
+  const services = {
+    galleryService: {
+      getImageGroupCurrentVersion: async (input) => {
+        calls.push(input);
+        return {
+          version: 1,
+          projectId: PROJECT_ID,
+          groupId: GROUP_ID,
+          purpose: 'primary',
+          currentVersionId: IMAGE_ID,
+          currentVersion: { imageId: IMAGE_ID }
+        };
+      }
+    }
+  };
+  const response = createResponse();
+
+  await createHandler()(
+    createRequest(),
+    response,
+    `/api/projects/${PROJECT_ID}/gallery/groups/${GROUP_ID}/current`,
+    services
+  );
+
+  assert.equal(response.result.status, 200);
+  assert.equal(jsonBody(response).data.currentVersionId, IMAGE_ID);
+  assert.equal(Object.hasOwn(jsonBody(response).data, 'historyVersions'), false);
+  assert.deepEqual(calls, [{ projectId: PROJECT_ID, groupId: GROUP_ID }]);
 });
 
 test('gallery revision API exposes persistent list, detail, and redispatch contracts', async () => {

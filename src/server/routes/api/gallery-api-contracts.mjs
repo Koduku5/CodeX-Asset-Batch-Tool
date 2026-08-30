@@ -3,6 +3,7 @@ import { isGalleryRequestId } from '../../../shared/gallery-batch-contract.mjs';
 export const GALLERY_PATH = /^\/api\/projects\/([^/]+)\/gallery(?:\/(.*))?$/u;
 export const isGalleryApiPath = (pathname) => GALLERY_PATH.test(pathname);
 export const IMAGE_ID = 'img-[a-f0-9]{64}';
+export const IMAGE_GROUP_ID = 'grp-[a-f0-9]{64}';
 export const REVISION_BATCH_ID = 'rev-batch-[a-f0-9]{32}';
 export const EXTERNAL_ASSET_ID = 'external-[a-f0-9]{32}';
 export const DELETION_ID = 'gallery-delete-[a-f0-9]{32}';

@@ -19,8 +19,12 @@ import { assertSafePath, readSafeJson } from './path-safety.mjs';
 import { resolveProjectScreenplayRoot } from '../project-storage/layout.mjs';
 import { screenplayStoragePaths } from '../../../engine/scripts/lib/project-storage-layout.mjs';
 import { mapWithConcurrency } from './async-pool.mjs';
+import {
+  IMAGE_GROUP_ID_PATTERN,
+  makePrimaryImageGroupId
+} from './image-group-contracts.mjs';
 
-const INDEX_VERSION = 3;
+const INDEX_VERSION = 4;
 const INTEGRITY_STATUSES = new Set(['available', 'missing', 'corrupt']);
 const LINEAGE_STATUSES = new Set([
   'root', 'ok', 'missing_parent', 'parent_asset_mismatch', 'cycle', 'ancestor_invalid'
@@ -37,9 +41,10 @@ const promptAvailable = (receipt) => typeof receipt.promptAvailable === 'boolean
   : Boolean(receipt.prompt);
 
 export const toIndexReceipt = (receipt) => Object.freeze({
-  version: 3,
+  version: 4,
   kind: 'gallery-image-metadata',
   imageId: receipt.imageId,
+  groupId: receipt.groupId ?? null,
   assetKey: receipt.assetKey,
   assetId: receipt.assetId,
   assetName: receipt.assetName,
@@ -76,8 +81,9 @@ export const toIndexReceipt = (receipt) => Object.freeze({
 
 const normalizeIndexReceipt = (value) => {
   if (!isObject(value)
-    || value.version !== 3
+    || value.version !== 4
     || value.kind !== 'gallery-image-metadata'
+    || (value.groupId !== null && !IMAGE_GROUP_ID_PATTERN.test(value.groupId))
     || Object.hasOwn(value, 'prompt')
     || Object.hasOwn(value, 'revisionInstruction')
     || typeof value.promptAvailable !== 'boolean'
@@ -111,11 +117,18 @@ const normalizeIndexReceipt = (value) => {
     revisionInstruction: value.revisionInstructionAvailable ? 'index-validation-placeholder' : '',
     blobPath: value.blobPath
   });
+  const expectedGroupId = normalized.outputPurpose === 'primary'
+    ? makePrimaryImageGroupId(value.assetKey)
+    : null;
+  if (value.groupId !== expectedGroupId) {
+    fail('GALLERY_INDEX_INVALID', '图库索引图片组身份无效', { status: 409 });
+  }
   if (normalized.blobPath !== makeGalleryBlobPath(normalized.source.sha256)) {
     fail('GALLERY_INDEX_INVALID', '图库索引 blob 路径无效', { status: 409 });
   }
   return toIndexReceipt({
     ...normalized,
+    groupId: value.groupId,
     assetKey: value.assetKey,
     assetId: value.assetId,
     assetName: value.assetName,
@@ -143,6 +156,7 @@ export const indexReceiptMatches = (fullReceipt, indexedReceipt) => {
     storageAssetName: indexedReceipt.storageAssetName,
     storageAssetType: indexedReceipt.storageAssetType,
     binding: indexedReceipt.binding,
+    groupId: indexedReceipt.groupId,
     integrityStatus: indexedReceipt.integrityStatus,
     lineageStatus: indexedReceipt.lineageStatus
   });
@@ -233,6 +247,8 @@ const normalizeStoredIndex = (raw) => {
   if (!Array.isArray(raw.receipts)
     || !Array.isArray(raw.approvedImageIds)
     || !isObject(raw.currentByAsset)
+    || !isObject(raw.primaryGroupByAsset)
+    || !isObject(raw.currentByGroup)
     || !validSnapshotShape(raw.fileSnapshot)) return null;
   const receipts = raw.receipts.map(normalizeIndexReceipt);
   if (new Set(receipts.map((receipt) => receipt.imageId)).size !== receipts.length) return null;
@@ -243,6 +259,21 @@ const normalizeStoredIndex = (raw) => {
     if (!receipt || receipt.assetKey !== assetKey) return null;
     currentByAsset[assetKey] = imageId;
   }
+  const primaryGroupByAsset = {};
+  const currentByGroup = {};
+  for (const [assetKey, groupId] of Object.entries(raw.primaryGroupByAsset)) {
+    if (!IMAGE_GROUP_ID_PATTERN.test(groupId)
+      || groupId !== makePrimaryImageGroupId(assetKey)
+      || !Object.hasOwn(currentByAsset, assetKey)) return null;
+    const imageId = raw.currentByGroup[groupId];
+    const receipt = byId.get(imageId);
+    if (!receipt || receipt.assetKey !== assetKey || receipt.groupId !== groupId
+      || receipt.outputPurpose !== 'primary' || currentByAsset[assetKey] !== imageId) return null;
+    primaryGroupByAsset[assetKey] = groupId;
+    currentByGroup[groupId] = imageId;
+  }
+  if (Object.keys(primaryGroupByAsset).length !== Object.keys(currentByAsset).length
+    || Object.keys(currentByGroup).length !== Object.keys(raw.currentByGroup).length) return null;
   const approvedImageIds = raw.approvedImageIds.filter((id) => (
     typeof id === 'string' && IMAGE_ID_PATTERN.test(id) && byId.has(id)
   ));
@@ -251,6 +282,8 @@ const normalizeStoredIndex = (raw) => {
     version: INDEX_VERSION,
     rebuiltAt: raw.rebuiltAt,
     currentByAsset,
+    primaryGroupByAsset,
+    currentByGroup,
     approvedImageIds,
     receipts: Object.freeze(receipts),
     diagnostics: Object.freeze(receipts

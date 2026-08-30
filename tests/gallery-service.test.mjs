@@ -219,7 +219,7 @@ test('historical PNG files are imported with backend metadata and list DTO never
 
   const storedIndexText = await readFile(join(fixture.root, '.ka', 'state', 'gallery', 'index.json'), 'utf8');
   const storedIndex = JSON.parse(storedIndexText);
-  assert.equal(storedIndex.version, 3);
+  assert.equal(storedIndex.version, 4);
   assert.equal(storedIndex.receipts.length, 3);
   assert.equal(storedIndexText.includes(fixture.longPrompt), false);
   assert.equal(storedIndex.receipts.some((receipt) => Object.hasOwn(receipt, 'prompt')), false);
@@ -373,6 +373,172 @@ test('a newly committed rebuild receipt becomes current while the previous image
   assert.equal(current.currentImageId, rebuiltId);
   assert.equal(current.versions.some((version) => version.imageId === previous.currentImageId), true);
   assert.equal(current.versionCount >= 2, true);
+});
+
+test('first ordinary registration creates one stable primary image group and current version', async (t) => {
+  const fixture = await makeProject();
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const registeredImageId = imageId('first-primary-group-registration');
+  const outputPath = '输出/资产图/角色/CHAR-NEW-001_新角色.png';
+  await writePng(fixture.root, outputPath.split('/'), PNG_B);
+  const request = {
+    projectId: 'project-a',
+    receipt: {
+      version: 1,
+      imageId: registeredImageId,
+      assetKey: 'characters:CHAR-NEW-001',
+      assetId: 'CHAR-NEW-001',
+      assetName: '新角色',
+      assetType: 'characters',
+      parentImageId: null,
+      backend: 'builtin',
+      status: 'current',
+      outputPath,
+      usedPrompt: '首次普通生成',
+      promptSource: 'exact',
+      file: { sha256: sha256(PNG_B), size: PNG_B.length, width: 1, height: 1 },
+      createdAt: '2026-08-09T04:00:00.000Z'
+    }
+  };
+
+  const first = await fixture.service.registerReceipt(request);
+  const replay = await fixture.service.registerReceipt(request);
+  const recoveredService = createGalleryService({
+    resolveProjectRoot: async () => ({ rootPath: fixture.root }),
+    clock: () => new Date('2026-08-09T00:00:00.000Z')
+  });
+  const recoveredReplay = await recoveredService.registerReceipt(request);
+
+  assert.equal(first.version, 2);
+  assert.match(first.groupId, /^grp-[a-f0-9]{64}$/u);
+  assert.equal(first.purpose, 'primary');
+  assert.equal(first.currentVersionId, registeredImageId);
+  assert.equal(first.imageId, registeredImageId);
+  assert.deepEqual(replay, first);
+  assert.deepEqual(recoveredReplay, first);
+});
+
+test('image group list keeps a non-current ordinary generation in primary history', async (t) => {
+  const fixture = await makeProject();
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const before = await fixture.service.list({ projectId: 'project-a', types: ['characters'] });
+  const currentImageId = before.assets[0].currentImageId;
+  const historicalImageId = imageId('ordinary-primary-history');
+  const outputPath = '输出/资产图/角色/历史版本/CHAR-001-EP1_赵婉.png';
+  await writePng(fixture.root, outputPath.split('/'), PNG_B);
+  const registration = await fixture.service.registerReceipt({
+    projectId: 'project-a',
+    receipt: {
+      version: 1,
+      imageId: historicalImageId,
+      assetKey: 'characters:CHAR-001-EP1',
+      assetId: 'CHAR-001-EP1',
+      assetName: '赵婉',
+      assetType: 'characters',
+      parentImageId: null,
+      backend: 'builtin',
+      status: 'history',
+      outputPath,
+      usedPrompt: '普通生成但尚未设为当前主图',
+      promptSource: 'exact',
+      file: { sha256: sha256(PNG_B), size: PNG_B.length, width: 1, height: 1 },
+      createdAt: '2026-08-09T05:00:00.000Z'
+    }
+  });
+
+  const result = await fixture.service.listImageGroups({
+    projectId: 'project-a', assetId: 'CHAR-001-EP1'
+  });
+
+  assert.equal(result.version, 1);
+  assert.equal(result.projectId, 'project-a');
+  assert.equal(result.assetId, 'CHAR-001-EP1');
+  assert.equal(result.groups.length, 1);
+  assert.deepEqual(result.groups[0], {
+    groupId: registration.groupId,
+    groupType: 'primary',
+    purpose: 'primary',
+    assetId: 'CHAR-001-EP1',
+    assetName: '赵婉',
+    assetType: 'characters',
+    currentVersionId: currentImageId,
+    currentVersion: {
+      imageId: currentImageId,
+      groupId: registration.groupId,
+      assetId: 'CHAR-001-EP1',
+      parentImageId: null,
+      createdAt: before.assets[0].versions.find((item) => item.imageId === currentImageId).createdAt,
+      reviewStatus: 'current'
+    },
+    versionCount: 2,
+    historyVersionCount: 1
+  });
+});
+
+test('image group detail separates the explicit current version from primary history', async (t) => {
+  const fixture = await makeProject();
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const before = await fixture.service.list({ projectId: 'project-a', types: ['characters'] });
+  const currentImageId = before.assets[0].currentImageId;
+  const historicalImageId = imageId('primary-group-detail-history');
+  const outputPath = '输出/资产图/角色/历史版本/CHAR-001-EP1_详情历史.png';
+  await writePng(fixture.root, outputPath.split('/'), PNG_B);
+  const registration = await fixture.service.registerReceipt({
+    projectId: 'project-a',
+    receipt: {
+      version: 1,
+      imageId: historicalImageId,
+      assetKey: 'characters:CHAR-001-EP1',
+      assetId: 'CHAR-001-EP1',
+      assetName: '赵婉',
+      assetType: 'characters',
+      parentImageId: null,
+      backend: 'api',
+      status: 'history',
+      outputPath,
+      usedPrompt: '另一次普通生成',
+      promptSource: 'exact',
+      file: { sha256: sha256(PNG_B), size: PNG_B.length, width: 1, height: 1 },
+      createdAt: '2026-08-09T05:30:00.000Z'
+    }
+  });
+
+  const detail = await fixture.service.getImageGroup({
+    projectId: 'project-a', groupId: registration.groupId
+  });
+
+  assert.equal(detail.groupId, registration.groupId);
+  assert.equal(detail.groupType, 'primary');
+  assert.equal(detail.purpose, 'primary');
+  assert.equal(detail.currentVersionId, currentImageId);
+  assert.equal(detail.currentVersion.imageId, currentImageId);
+  assert.equal(detail.currentVersion.reviewStatus, 'current');
+  assert.deepEqual(detail.historyVersions.map((version) => version.imageId), [historicalImageId]);
+  assert.equal(detail.historyVersions[0].groupId, registration.groupId);
+  assert.equal(detail.historyVersions[0].reviewStatus, 'history');
+});
+
+test('image group current-version read returns the pointer without loading group history', async (t) => {
+  const fixture = await makeProject();
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const groups = await fixture.service.listImageGroups({
+    projectId: 'project-a', assetId: 'CHAR-001-EP1'
+  });
+  const group = groups.groups[0];
+
+  const current = await fixture.service.getImageGroupCurrentVersion({
+    projectId: 'project-a', groupId: group.groupId
+  });
+
+  assert.deepEqual(current, {
+    version: 1,
+    projectId: 'project-a',
+    groupId: group.groupId,
+    purpose: 'primary',
+    currentVersionId: group.currentVersionId,
+    currentVersion: group.currentVersion
+  });
+  assert.equal(Object.hasOwn(current, 'historyVersions'), false);
 });
 
 test('asset summaries expose the latest member for each derivation preset even beyond inline history', async () => {
@@ -1159,7 +1325,7 @@ test('a corrupt index is rebuilt without losing the durable current-version poin
     selected
   );
   const stored = JSON.parse(await readFile(indexPath, 'utf8'));
-  assert.equal(stored.version, 3);
+  assert.equal(stored.version, 4);
   assert.equal(stored.receipts.length, 3);
 });
 

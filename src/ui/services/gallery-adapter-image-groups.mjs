@@ -1,0 +1,146 @@
+export const IMAGE_GROUP_ID = /^grp-[a-f0-9]{64}$/u;
+
+export const createGalleryImageGroupValidators = ({
+  exactKeys, projectId, responseId, boundedText, count, enumValue, fail, imageIdPattern,
+  assetTypes
+}) => {
+  const validateGroupVersion = (value, label) => {
+    if (!exactKeys(value, [
+      'imageId', 'groupId', 'assetId', 'parentImageId', 'createdAt', 'reviewStatus'
+    ])) fail('INVALID_RESPONSE', `${label}字段无效`);
+    const createdAt = boundedText(value.createdAt, `${label}.createdAt`, { max: 64 });
+    if (!Number.isFinite(Date.parse(createdAt))) fail('INVALID_RESPONSE', `${label}.createdAt无效`);
+    return Object.freeze({
+      imageId: responseId(value.imageId, `${label}.imageId`, imageIdPattern),
+      groupId: responseId(value.groupId, `${label}.groupId`, IMAGE_GROUP_ID),
+      assetId: boundedText(value.assetId, `${label}.assetId`, { max: 128 }),
+      parentImageId: value.parentImageId === null
+        ? null
+        : responseId(value.parentImageId, `${label}.parentImageId`, imageIdPattern),
+      createdAt,
+      reviewStatus: enumValue(
+        value.reviewStatus, new Set(['current', 'pending', 'history']), `${label}.reviewStatus`
+      )
+    });
+  };
+
+  const validateGroupSummary = (value, label) => {
+    if (!exactKeys(value, [
+      'groupId', 'groupType', 'purpose', 'assetId', 'assetName', 'assetType',
+      'currentVersionId', 'currentVersion', 'versionCount', 'historyVersionCount'
+    ]) || value.groupType !== 'primary' || value.purpose !== 'primary') {
+      fail('INVALID_RESPONSE', `${label}字段无效`);
+    }
+    const groupId = responseId(value.groupId, `${label}.groupId`, IMAGE_GROUP_ID);
+    const assetId = boundedText(value.assetId, `${label}.assetId`, { max: 128 });
+    const currentVersionId = responseId(
+      value.currentVersionId, `${label}.currentVersionId`, imageIdPattern
+    );
+    const currentVersion = validateGroupVersion(value.currentVersion, `${label}.currentVersion`);
+    const versionCount = count(value.versionCount, `${label}.versionCount`);
+    const historyVersionCount = count(value.historyVersionCount, `${label}.historyVersionCount`);
+    if (currentVersion.groupId !== groupId || currentVersion.assetId !== assetId
+      || currentVersion.imageId !== currentVersionId || currentVersion.reviewStatus !== 'current'
+      || versionCount < 1 || historyVersionCount !== versionCount - 1) {
+      fail('INVALID_RESPONSE', `${label}当前版本或历史计数无效`);
+    }
+    return Object.freeze({
+      groupId,
+      groupType: 'primary',
+      purpose: 'primary',
+      assetId,
+      assetName: boundedText(value.assetName, `${label}.assetName`, { max: 512 }),
+      assetType: enumValue(value.assetType, assetTypes, `${label}.assetType`),
+      currentVersionId,
+      currentVersion,
+      versionCount,
+      historyVersionCount
+    });
+  };
+
+  const validateImageGroupList = (value) => {
+    if (!exactKeys(value, ['version', 'projectId', 'assetId', 'groups'])
+      || value.version !== 1 || !Array.isArray(value.groups)) {
+      fail('INVALID_RESPONSE', '图片组列表响应无效');
+    }
+    const assetId = boundedText(value.assetId, 'assetId', { max: 128 });
+    const groups = value.groups.map((group, index) => (
+      validateGroupSummary(group, `图片组 ${index + 1}`)
+    ));
+    if (groups.length !== 1 || groups[0].assetId !== assetId) {
+      fail('INVALID_RESPONSE', '视觉资产主图组数量或身份无效');
+    }
+    return Object.freeze({
+      version: 1,
+      projectId: projectId(value.projectId),
+      assetId,
+      groups: Object.freeze(groups)
+    });
+  };
+
+  const validateImageGroupDetail = (value) => {
+    if (!exactKeys(value, [
+      'version', 'projectId', 'groupId', 'groupType', 'purpose', 'assetId',
+      'assetName', 'assetType', 'currentVersionId', 'currentVersion', 'historyVersions'
+    ]) || value.version !== 1 || value.groupType !== 'primary' || value.purpose !== 'primary'
+      || !Array.isArray(value.historyVersions)) {
+      fail('INVALID_RESPONSE', '图片组详情响应无效');
+    }
+    const groupId = responseId(value.groupId, 'groupId', IMAGE_GROUP_ID);
+    const assetId = boundedText(value.assetId, 'assetId', { max: 128 });
+    const currentVersionId = responseId(value.currentVersionId, 'currentVersionId', imageIdPattern);
+    const currentVersion = validateGroupVersion(value.currentVersion, 'currentVersion');
+    const historyVersions = value.historyVersions.map((version, index) => (
+      validateGroupVersion(version, `historyVersions[${index}]`)
+    ));
+    const versions = [currentVersion, ...historyVersions];
+    if (currentVersion.imageId !== currentVersionId || currentVersion.reviewStatus !== 'current'
+      || versions.some((version) => version.groupId !== groupId || version.assetId !== assetId)
+      || historyVersions.some((version) => version.reviewStatus === 'current')
+      || new Set(versions.map((version) => version.imageId)).size !== versions.length) {
+      fail('INVALID_RESPONSE', '图片组详情的当前版本或历史版本无效');
+    }
+    return Object.freeze({
+      version: 1,
+      projectId: projectId(value.projectId),
+      groupId,
+      groupType: 'primary',
+      purpose: 'primary',
+      assetId,
+      assetName: boundedText(value.assetName, 'assetName', { max: 512 }),
+      assetType: enumValue(value.assetType, assetTypes, 'assetType'),
+      currentVersionId,
+      currentVersion,
+      historyVersions: Object.freeze(historyVersions)
+    });
+  };
+
+  const validateImageGroupCurrentVersion = (value) => {
+    if (!exactKeys(value, [
+      'version', 'projectId', 'groupId', 'purpose', 'currentVersionId', 'currentVersion'
+    ]) || value.version !== 1 || value.purpose !== 'primary') {
+      fail('INVALID_RESPONSE', '图片组当前版本响应无效');
+    }
+    const groupId = responseId(value.groupId, 'groupId', IMAGE_GROUP_ID);
+    const currentVersionId = responseId(value.currentVersionId, 'currentVersionId', imageIdPattern);
+    const currentVersion = validateGroupVersion(value.currentVersion, 'currentVersion');
+    if (currentVersion.groupId !== groupId || currentVersion.imageId !== currentVersionId
+      || currentVersion.reviewStatus !== 'current') {
+      fail('INVALID_RESPONSE', '图片组当前版本指针无效');
+    }
+    return Object.freeze({
+      version: 1,
+      projectId: projectId(value.projectId),
+      groupId,
+      purpose: 'primary',
+      currentVersionId,
+      currentVersion
+    });
+  };
+
+  return Object.freeze({
+    validateImageGroupList,
+    validateImageGroupDetail,
+    validateImageGroupCurrentVersion
+  });
+};

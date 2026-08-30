@@ -71,6 +71,53 @@ export type GalleryState = {
   readonly assets: readonly GalleryAsset[]
 }
 
+export type GalleryImageGroupVersion = {
+  readonly imageId: string
+  readonly groupId: string
+  readonly assetId: string
+  readonly parentImageId: string | null
+  readonly createdAt: string
+  readonly reviewStatus: GalleryReviewStatus
+}
+
+export type GalleryImageGroupSummary = {
+  readonly groupId: string
+  readonly groupType: "primary"
+  readonly purpose: "primary"
+  readonly assetId: string
+  readonly assetName: string
+  readonly assetType: GalleryAssetType
+  readonly currentVersionId: string
+  readonly currentVersion: GalleryImageGroupVersion
+  readonly versionCount: number
+  readonly historyVersionCount: number
+}
+
+export type GalleryImageGroupList = {
+  readonly version: 1
+  readonly projectId: string
+  readonly assetId: string
+  readonly groups: readonly GalleryImageGroupSummary[]
+}
+
+export type GalleryImageGroupDetail = Omit<
+  GalleryImageGroupSummary,
+  "versionCount" | "historyVersionCount"
+> & {
+  readonly version: 1
+  readonly projectId: string
+  readonly historyVersions: readonly GalleryImageGroupVersion[]
+}
+
+export type GalleryImageGroupCurrentVersion = {
+  readonly version: 1
+  readonly projectId: string
+  readonly groupId: string
+  readonly purpose: "primary"
+  readonly currentVersionId: string
+  readonly currentVersion: GalleryImageGroupVersion
+}
+
 export type GalleryImageDetail = {
   readonly version: 1 | 2
   readonly projectId: string
@@ -339,6 +386,18 @@ export type GalleryAdapterLike = {
     offset: number
     expectedGeneration?: string | null
   }): Promise<GalleryVersionPage>
+  listImageGroups(input: {
+    projectId: string
+    assetId: string
+  }): Promise<GalleryImageGroupList>
+  getImageGroup(input: {
+    projectId: string
+    groupId: string
+  }): Promise<GalleryImageGroupDetail>
+  getImageGroupCurrentVersion(input: {
+    projectId: string
+    groupId: string
+  }): Promise<GalleryImageGroupCurrentVersion>
   getImageDetail(input: { projectId: string; imageId: string }): Promise<GalleryImageDetail>
   listImportTargets(input: {
     projectId: string

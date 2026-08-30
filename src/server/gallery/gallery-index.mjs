@@ -18,6 +18,7 @@ import { listSafeFiles, writeJsonAtomic, writeJsonImmutable } from './persistenc
 import { isObject, normalizeReceipt, receiptsEquivalent } from './receipt-contracts.mjs';
 import { ensureSafeDirectory, readSafeJson } from './path-safety.mjs';
 import { mapWithConcurrency } from './async-pool.mjs';
+import { makePrimaryImageGroupId } from './image-group-contracts.mjs';
 
 export const galleryPaths = (projectRoot) => Object.freeze({
   root: join(projectRoot, ...GALLERY_RELATIVE_ROOT),
@@ -207,7 +208,12 @@ export const buildAndStoreIndex = async (
 ) => {
   const metadata = new Map([...receipts].map(([imageId, receipt]) => [
     imageId,
-    toIndexReceipt(receipt)
+    toIndexReceipt({
+      ...receipt,
+      groupId: (receipt.outputPurpose ?? 'primary') === 'primary'
+        ? makePrimaryImageGroupId(receipt.assetKey)
+        : null
+    })
   ]));
   const indexedReceipts = annotateLineage(metadata);
   const saved = suppliedCurrentState ?? await safeCurrentState(projectRoot, paths);
@@ -218,10 +224,15 @@ export const buildAndStoreIndex = async (
     grouped.get(receipt.assetKey).push(receipt);
   }
   const currentByAsset = {};
+  const primaryGroupByAsset = {};
+  const currentByGroup = {};
   for (const [assetKey, versions] of grouped) {
-    const requested = saved?.currentByAsset?.[assetKey];
-    const requestedReceipt = versions.find((item) => item.imageId === requested);
-    const newestDeclaredCurrent = [...versions]
+    const primaryVersions = versions.filter((item) => item.outputPurpose === 'primary');
+    if (!primaryVersions.length) continue;
+    const groupId = makePrimaryImageGroupId(assetKey);
+    const requested = saved?.currentByGroup?.[groupId] ?? saved?.currentByAsset?.[assetKey];
+    const requestedReceipt = primaryVersions.find((item) => item.imageId === requested);
+    const newestDeclaredCurrent = [...primaryVersions]
       .filter((item) => item.storedStatus === 'current')
       .sort((left, right) => (
         Date.parse(right.createdAt) - Date.parse(left.createdAt)
@@ -231,15 +242,20 @@ export const buildAndStoreIndex = async (
     // immutable receipt have all committed.  If that receipt is newer than the
     // last explicit gallery selection, it becomes the current version. A later
     // user selection keeps authority and is never silently overwritten.
-    currentByAsset[assetKey] = newestDeclaredCurrent
+    const currentImageId = newestDeclaredCurrent
       && (!saved?.updatedAt || Date.parse(newestDeclaredCurrent.createdAt) > Date.parse(saved.updatedAt))
       ? newestDeclaredCurrent.imageId
-      : requestedReceipt?.imageId ?? chooseInitialCurrent(versions);
+      : requestedReceipt?.imageId ?? chooseInitialCurrent(primaryVersions);
+    currentByAsset[assetKey] = currentImageId;
+    primaryGroupByAsset[assetKey] = groupId;
+    currentByGroup[groupId] = currentImageId;
   }
   const currentState = {
     version: 1,
     updatedAt: nowIso,
     currentByAsset,
+    primaryGroupByAsset,
+    currentByGroup,
     approvedImageIds: [...approved].filter((id) => indexedReceipts.has(id)).sort()
   };
   const orderedReceipts = [...indexedReceipts.values()].sort((left, right) => (
@@ -263,6 +279,8 @@ export const buildAndStoreIndex = async (
     version: INDEX_VERSION,
     rebuiltAt: nowIso,
     currentByAsset,
+    primaryGroupByAsset,
+    currentByGroup,
     approvedImageIds: currentState.approvedImageIds,
     receipts: orderedReceipts,
     diagnostics,
@@ -291,10 +309,16 @@ export const updateCurrentState = async (
 ) => {
   const approved = new Set(index.approvedImageIds);
   approved.add(receipt.imageId);
+  const groupId = receipt.groupId ?? makePrimaryImageGroupId(receipt.assetKey);
   const currentState = {
     version: 1,
     updatedAt: nowIso,
     currentByAsset: { ...index.currentByAsset, [receipt.assetKey]: receipt.imageId },
+    primaryGroupByAsset: {
+      ...index.primaryGroupByAsset,
+      [receipt.assetKey]: groupId
+    },
+    currentByGroup: { ...index.currentByGroup, [groupId]: receipt.imageId },
     approvedImageIds: [...approved].sort()
   };
   await writeJsonAtomic(projectRoot, paths.current, currentState, { beforeWrite });

@@ -4,7 +4,7 @@
 
 图库入口位于主监听页当前项目标题右侧。打开后只读取当前所选项目的数据；切换项目会关闭图库，项目之间的图片、索引、队列、进度和锁不会混用。
 
-- 主视图按资产分页展示瀑布流，每个资产只显示一张图库“当前版本”卡片；卡片读取按源图 SHA 派生的缩略图，只有大图详情才读取原始 PNG。
+- 主视图按资产分页展示瀑布流，每个视觉资产只显示主图组的组当前版本；卡片读取按源图 SHA 派生的缩略图，只有大图详情才读取原始 PNG。
 - 可组合勾选角色、生物、群演、场景和道具，也可按资产 ID 或名称执行服务端搜索。
 - 点击卡片进入大图，时间线分页加载原图和返修版本，并可手动把任一版本设为图库当前版本。分页绑定索引代际；版本在翻页期间变化时会从第一页重新同步，不会静默漏项。
 - 资产列表和可重建索引只携带展示所需元数据。完整 Prompt 与返修意见在打开具体图片版本时才按 `imageId` 从不可变 receipt 加载，并可一键复制；历史图片无法可靠恢复 Prompt 时会明确标记为“重建”或“不可用”。
@@ -20,7 +20,7 @@
 - Infinite Canvas API 的普通资产出图；图片稳定落盘后写入精确 Prompt receipt。目录批量重绘不作为普通资产版本自动收录。
 - canonical 资产目录中的历史 PNG；服务首次扫描时自动导入。若能与旧队列和完成进度匹配，则展示重建的 Prompt 和后端来源，否则标记为导入图片且 Prompt 不可用。
 
-同一资产的图片以 `parentImageId` 组成版本关系。返修成功后创建新的 child 版本，原图和历史版本均保留；child 初始为“待审核”，不会自动成为 current。用户在大图中检查后，必须显式点击“设为当前版本”。
+每个视觉资产在首次登记普通生成图片时建立唯一、稳定的主图组。每个 primary 图片版本都显式归属于该组；主图组分别保存组当前版本和历史版本，未被选为当前主图的普通生成结果仍是该组历史，不能仅因“非当前”被解释为衍生图。同一组内的图片继续以 `parentImageId` 表达版本来源；返修成功后创建新的 child 版本，原图和历史版本均保留。
 
 每份 v2 receipt 都绑定 `.ka/state/gallery/blobs/<sha256前两位>/<sha256>.png`。blob 在 receipt 发布前由来源文件独立复制、同步并校验，不与正式输出建立硬链接；receipt 后续只引用这个不可变副本。`outputPath` 仅记录交付来源，交付文件被覆盖、移动或删除不会改变图库版本。旧 v1 receipt 在原输出仍可验证时会懒迁移；缺失或损坏的版本保留在谱系中并显示完整性诊断，不会级联隐藏后代。
 
@@ -40,7 +40,7 @@
 │     │  ├─ thumbnails/v1/<sha前两位>/<sha>-w384.png      # 可丢弃缩略图缓存
 │     │  ├─ thumbnails/v1/<sha前两位>/<sha>-w384.png.json # 绑定源图与缩略图 SHA 的缓存凭证
 │     │  ├─ index.json                # metadata-only 可重建索引
-│     │  └─ current.json              # 每个资产的逻辑 current 与已审核图片
+│     │  └─ current.json              # 主图组注册、每组 current、兼容资产 current 与已审核图片
 │     └─ image-revisions/
 │        ├─ 队列.json                 # 追加式返修队列
 │        ├─ 进度.json                 # 返修状态、重试与完成回执
@@ -63,6 +63,9 @@
 | --- | --- | --- |
 | `/api/projects/<id>/gallery?limit=&offset=&types=&query=&refresh=` | `GET` | 服务端分页、类型筛选和搜索后的资产摘要；`refresh=1` 强制发现外部 worker 新回执，不返回完整 Prompt。 |
 | `/api/projects/<id>/gallery/assets/<assetId>/versions?limit=&offset=&generation=` | `GET` | 分页返回单个资产的版本元数据；后续页绑定首屏 generation，索引变化时返回冲突并要求重新加载。 |
+| `/api/projects/<id>/gallery/assets/<assetId>/groups` | `GET` | 返回视觉资产的显式主图组摘要、用途、组当前版本和历史数量。 |
+| `/api/projects/<id>/gallery/groups/<groupId>` | `GET` | 返回主图组详情，分别给出组当前版本与同组历史版本。 |
+| `/api/projects/<id>/gallery/groups/<groupId>/current` | `GET` | 只返回该组的显式 current 指针与当前图片版本，不加载历史。 |
 | `/api/projects/<id>/gallery/<imageId>` | `GET` | 仅返回该项目内这一张图片的完整 Prompt、来源和可用状态。 |
 | `/api/projects/<id>/gallery/<imageId>/content` | `GET` | 返回经回执与指纹验证的 PNG；支持 ETag。 |
 | `/api/projects/<id>/gallery/<imageId>/thumbnail` | `GET` | 返回最长边 384px 的 SHA 绑定缩略图；支持 ETag 和 immutable 缓存。 |
