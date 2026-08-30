@@ -21,6 +21,7 @@ import type {
   GalleryRevisionReference,
 } from "@/features/gallery/gallery-types"
 import { safeMessage } from "@/lib/error-message"
+import { createGalleryRequestId } from "@/services/gallery-request-id.mjs"
 
 export function GalleryRevisionDialog({
   open,
@@ -139,10 +140,7 @@ export function GalleryRevisionDialog({
     setSubmitting(true)
     setError("")
     if (!submitRequestId.current) {
-      const bytes = crypto.getRandomValues(new Uint8Array(16))
-      submitRequestId.current = [...bytes]
-        .map((value) => value.toString(16).padStart(2, "0"))
-        .join("")
+      submitRequestId.current = createGalleryRequestId()
     }
     try {
       const receipt = await adapter.createRevision({

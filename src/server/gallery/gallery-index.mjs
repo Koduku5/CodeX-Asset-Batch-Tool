@@ -141,6 +141,20 @@ const chooseInitialCurrent = (versions) => {
   ))[0]?.imageId ?? null;
 };
 
+const chooseStableOutputPath = (primaryVersions, requestedOutput, currentImageId) => {
+  if (primaryVersions.some((item) => item.source.path === requestedOutput)) {
+    return requestedOutput;
+  }
+  const lineageRoot = [...primaryVersions]
+    .filter((item) => item.parentImageId === null)
+    .sort((left, right) => (
+      Date.parse(left.createdAt) - Date.parse(right.createdAt)
+      || left.imageId.localeCompare(right.imageId)
+    ))[0];
+  return (lineageRoot
+    ?? primaryVersions.find((item) => item.imageId === currentImageId)).source.path;
+};
+
 const annotateLineage = (receipts) => {
   const memo = new Map();
   const resolving = new Set();
@@ -253,9 +267,9 @@ export const buildAndStoreIndex = async (
     primaryGroupByAsset[assetKey] = groupId;
     currentByGroup[groupId] = currentImageId;
     const requestedOutput = saved?.outputByGroup?.[groupId];
-    outputByGroup[groupId] = primaryVersions.some((item) => item.source.path === requestedOutput)
-      ? requestedOutput
-      : primaryVersions.find((item) => item.imageId === currentImageId).source.path;
+    outputByGroup[groupId] = chooseStableOutputPath(
+      primaryVersions, requestedOutput, currentImageId
+    );
   }
   const currentState = {
     version: 1,

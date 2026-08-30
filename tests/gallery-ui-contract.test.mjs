@@ -5,7 +5,7 @@ import test from 'node:test';
 const source = (path) => readFile(new URL(`../${path}`, import.meta.url), 'utf8');
 
 test('gallery UI uses server pages, explicit primary image groups, thumbnails, and generation-bound version history', async () => {
-  const [hook, assetPages, versionPages, imageGroups, imageDetails, dialog, lightbox, grid, derivationDrawer, toolRail, toolbar, segmentedFilter] = await Promise.all([
+  const [hook, assetPages, versionPages, imageGroups, imageDetails, dialog, lightbox, grid, derivationDrawer, toolRail, toolbar, segmentedFilter, requestIds] = await Promise.all([
     source('src/ui/features/gallery/use-gallery.ts'),
     source('src/ui/features/gallery/use-gallery-asset-pages.ts'),
     source('src/ui/features/gallery/use-gallery-version-pages.ts'),
@@ -17,7 +17,8 @@ test('gallery UI uses server pages, explicit primary image groups, thumbnails, a
     source('src/ui/features/gallery/gallery-derivation-drawer.tsx'),
     source('src/ui/features/gallery/gallery-tool-rail.tsx'),
     source('src/ui/features/gallery/gallery-toolbar.tsx'),
-    source('src/ui/components/ui/segmented-filter.tsx')
+    source('src/ui/components/ui/segmented-filter.tsx'),
+    source('src/ui/services/gallery-request-id.mjs')
   ]);
   assert.match(hook, /useGalleryAssetPages/u);
   assert.match(hook, /useGalleryVersionPages/u);
@@ -47,7 +48,8 @@ test('gallery UI uses server pages, explicit primary image groups, thumbnails, a
     /detailRequests\.current\.get\(imageId\) === request[\s\S]*detailRequests\.current\.delete\(imageId\)/u
   );
   assert.match(hook, /loaded\.generation !== base\.versionGeneration/u);
-  assert.match(hook, /crypto\.getRandomValues\(new Uint8Array\(16\)\)/u);
+  assert.match(hook, /createGalleryRequestId\(\)/u);
+  assert.match(requestIds, /crypto\.getRandomValues\(new Uint8Array\(16\)\)/u);
   assert.match(hook, /await adapter\.setCurrent\(\{ projectId, imageId, requestId \}\)/u);
   assert.match(hook, /receipt\.currentImageId/u);
   assert.match(hook, /requestContext !== contextVersion\.current/u);

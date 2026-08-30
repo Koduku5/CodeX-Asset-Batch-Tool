@@ -51,6 +51,17 @@ const sameFileAcrossRename = (before, after) => before?.dev === after?.dev
   && before?.birthtimeMs === after?.birthtimeMs
   && before?.mtimeMs === after?.mtimeMs;
 
+const validFileIdentity = (value) => value && typeof value === 'object'
+  && ['dev', 'ino', 'size', 'birthtimeMs', 'ctimeMs', 'mtimeMs']
+    .every((key) => Number.isFinite(value[key]));
+
+const matchesPreviousIdentity = (journal, identity) => Boolean(
+  sameFileIdentity(journal.previousIdentity, identity)
+    || sameFileAcrossRename(journal.previousIdentity, identity)
+    || sameFileIdentity(journal.backupIdentity, identity)
+    || sameFileAcrossRename(journal.backupIdentity, identity)
+);
+
 const optionalInfo = async (target) => {
   try {
     return await lstat(target);
@@ -75,7 +86,7 @@ const readStablePng = async (projectRoot, target) => {
   return Object.freeze({ snapshot, identity: fileIdentity(after) });
 };
 
-const assertExpectedPng = async (projectRoot, target, expected, label) => {
+const assertOneOfExpectedPng = async (projectRoot, target, expectedSnapshots, label) => {
   let stable;
   try {
     stable = await readStablePng(projectRoot, target);
@@ -86,13 +97,17 @@ const assertExpectedPng = async (projectRoot, target, expected, label) => {
     }
     throw error;
   }
-  if (!snapshotsMatch(stable.snapshot, expected)) {
+  if (!expectedSnapshots.some((expected) => snapshotsMatch(stable.snapshot, expected))) {
     fail('GALLERY_CURRENT_OUTPUT_CONFLICT', `${label} SHA-256 与图片版本身份不一致`, {
       status: 409
     });
   }
   return stable;
 };
+
+const assertExpectedPng = (projectRoot, target, expected, label) => assertOneOfExpectedPng(
+  projectRoot, target, [expected], label
+);
 
 const removeOwned = async (projectRoot, target, expectedIdentity) => {
   const info = await optionalInfo(target);
@@ -127,6 +142,9 @@ const readJournal = async (projectRoot, paths) => {
     || value.version !== 1 || value.kind !== 'gallery-current-publication'
     || typeof value.operationId !== 'string' || typeof value.targetPath !== 'string'
     || typeof value.candidatePath !== 'string' || typeof value.backupPath !== 'string'
+    || !validFileIdentity(value.previousIdentity)
+    || (value.backupIdentity !== null && !validFileIdentity(value.backupIdentity))
+    || (value.publishedIdentity !== null && !validFileIdentity(value.publishedIdentity))
     || !value.previous || !value.next || !value.currentState || !value.result) {
     fail('GALLERY_CURRENT_RECOVERY_REQUIRED', '设置当前主图事务日志无效', { status: 409 });
   }
@@ -157,7 +175,11 @@ const rollbackJournal = async (projectRoot, paths, journal) => {
   if (targetInfo) {
     const current = await readStablePng(projectRoot, target);
     if (snapshotsMatch(current.snapshot, journal.previous.snapshot)) {
-      // A prior rollback already restored the old output.
+      if (!matchesPreviousIdentity(journal, current.identity)) {
+        fail('GALLERY_CURRENT_RECOVERY_REQUIRED', '已恢复输出主图不属于待回滚事务', {
+          status: 409
+        });
+      }
     } else if (snapshotsMatch(current.snapshot, journal.next.snapshot)
       && journal.publishedIdentity
       && sameFileIdentity(current.identity, journal.publishedIdentity)) {
@@ -170,14 +192,20 @@ const rollbackJournal = async (projectRoot, paths, journal) => {
     const restored = await assertExpectedPng(
       projectRoot, backup, journal.previous.snapshot, '待恢复输出主图'
     );
-    if (journal.backupIdentity && !sameFileIdentity(restored.identity, journal.backupIdentity)) {
+    if (!matchesPreviousIdentity(journal, restored.identity)) {
       fail('GALLERY_CURRENT_RECOVERY_REQUIRED', '待恢复输出主图身份不一致', { status: 409 });
     }
     await rename(backup, target);
     await syncGalleryDirectory(dirname(target));
     await assertExpectedPng(projectRoot, target, journal.previous.snapshot, '恢复后的输出主图');
   } else if (await optionalInfo(backup)) {
-    await removeOwned(projectRoot, backup, journal.backupIdentity);
+    const redundant = await assertExpectedPng(
+      projectRoot, backup, journal.previous.snapshot, '冗余输出主图备份'
+    );
+    if (!matchesPreviousIdentity(journal, redundant.identity)) {
+      fail('GALLERY_CURRENT_RECOVERY_REQUIRED', '冗余输出主图备份身份不一致', { status: 409 });
+    }
+    await removeOwned(projectRoot, backup, redundant.identity);
   }
   await cleanupCandidate(projectRoot, candidate, journal.candidateIdentity);
   await removeJournal(projectRoot, paths, journal.operationId);
@@ -195,7 +223,15 @@ export const recoverCurrentVersionPublication = async ({
   const currentVersionId = current?.currentByGroup?.[journal.groupId] ?? null;
   if (currentVersionId === journal.next.imageId) {
     const target = projectPath(projectRoot, journal.targetPath).absolute;
-    await assertExpectedPng(projectRoot, target, journal.next.snapshot, '已提交输出主图');
+    const committed = await assertExpectedPng(
+      projectRoot, target, journal.next.snapshot, '已提交输出主图'
+    );
+    if (!journal.publishedIdentity
+      || !sameFileIdentity(committed.identity, journal.publishedIdentity)) {
+      fail('GALLERY_CURRENT_RECOVERY_REQUIRED', '已提交输出主图身份不属于待恢复事务', {
+        status: 409
+      });
+    }
     await storeCurrentOperation(projectRoot, paths, {
       operationId: journal.operationId,
       imageId: journal.next.imageId,
@@ -243,8 +279,11 @@ export const publishCurrentVersion = async ({
     .replace(/[^/]+$/u, `.${token}.gallery-current.tmp`);
   const backupRelative = projectPath(projectRoot, targetRelativePath).relative
     .replace(/[^/]+$/u, `.${token}.gallery-current.previous`);
-  const previous = await assertExpectedPng(
-    projectRoot, target.absolute, previousReceipt.source, '切换前输出主图'
+  const previous = await assertOneOfExpectedPng(
+    projectRoot,
+    target.absolute,
+    [previousReceipt.source, nextReceipt.source],
+    '切换前输出主图'
   );
   await assertSafePath(projectRoot, blob.absolute, { type: 'file' });
   await assertExpectedPng(projectRoot, blob.absolute, nextReceipt.source, '所选图片版本 blob');
@@ -275,9 +314,10 @@ export const publishCurrentVersion = async ({
     candidatePath: candidateRelative,
     backupPath: backupRelative,
     candidateIdentity: prepared.identity,
+    previousIdentity: previous.identity,
     backupIdentity: null,
     publishedIdentity: null,
-    previous: { imageId: previousReceipt.imageId, snapshot: previousReceipt.source },
+    previous: { imageId: previousReceipt.imageId, snapshot: previous.snapshot },
     next: { imageId: nextReceipt.imageId, snapshot: nextReceipt.source },
     currentState,
     result
@@ -289,13 +329,14 @@ export const publishCurrentVersion = async ({
     await rename(target.absolute, backup);
     await syncGalleryDirectory(dirname(target.absolute));
     const detached = await assertExpectedPng(
-      projectRoot, backup, previousReceipt.source, '切换前输出主图备份'
+      projectRoot, backup, previous.snapshot, '切换前输出主图备份'
     );
     if (!sameFileAcrossRename(previous.identity, detached.identity)) {
       fail('GALLERY_CURRENT_OUTPUT_CONFLICT', '切换前输出主图身份在备份时发生变化', {
         status: 409
       });
     }
+    await maybeFault('after_output_detach');
     journal = { ...journal, phase: 'output_detached', backupIdentity: detached.identity };
     await writeJournal(projectRoot, paths, journal, beforeWrite);
     await installExclusivePublication({

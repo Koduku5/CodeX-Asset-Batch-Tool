@@ -1596,6 +1596,148 @@ test('recovery completes an operation that crashed after the current pointer com
   assert.deepEqual(await readFile(outputMainPath), PNG_B);
 });
 
+test('legacy current state keeps the stable output path when a revision is already current', async (t) => {
+  const fixture = await makeProject();
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const before = await fixture.service.list({ projectId: 'project-a', types: ['characters'] });
+  const original = before.assets[0].currentImageId;
+  const revisedId = imageId('legacy-current-revision');
+  const revisionPath = `输出/资产图/返修/characters/CHAR-001-EP1/${revisedId}.png`;
+  await writePng(fixture.root, revisionPath.split('/'), PNG_B);
+  const registration = await fixture.service.registerReceipt({
+    projectId: 'project-a',
+    receipt: {
+      version: 1, imageId: revisedId, assetId: 'CHAR-001-EP1', assetName: '赵婉',
+      assetType: 'characters', parentImageId: original, backend: 'builtin',
+      status: 'pending_review', outputPath: revisionPath, usedPrompt: '旧状态迁移',
+      promptSource: 'exact', revisionInstruction: '保留稳定输出路径',
+      file: { sha256: sha256(PNG_B), size: PNG_B.length, width: 1, height: 1 },
+      createdAt: '2026-08-09T04:20:00.000Z'
+    }
+  });
+  const paths = galleryPaths(fixture.root);
+  const legacy = JSON.parse(await readFile(paths.current, 'utf8'));
+  legacy.currentByAsset['characters:CHAR-001-EP1'] = revisedId;
+  legacy.currentByGroup[registration.groupId] = revisedId;
+  legacy.approvedImageIds = [...new Set([...legacy.approvedImageIds, revisedId])].sort();
+  delete legacy.outputByGroup;
+  await writeFile(paths.current, `${JSON.stringify(legacy)}\n`);
+  await rm(paths.index, { force: true });
+
+  const restarted = createGalleryService({
+    resolveProjectRoot: async () => ({ rootPath: fixture.root })
+  });
+  const migrated = await restarted.list({ projectId: 'project-a', types: ['characters'] });
+  assert.equal(migrated.assets[0].currentImageId, revisedId);
+  await restarted.setCurrent({
+    projectId: 'project-a',
+    imageId: original,
+    operationId: '77777777777777777777777777777777'
+  });
+  assert.deepEqual(await readFile(join(fixture.root, ...revisionPath.split('/'))), PNG_B);
+  assert.deepEqual(await readFile(join(fixture.root, ...fixture.characterPath.split('/'))), PNG_A);
+});
+
+test('recovery rejects a same-bytes replacement of the detached output backup', async (t) => {
+  const fixture = await makeProject({
+    dependencies: {
+      currentVersionFault: async (stage) => {
+        if (stage !== 'after_output_detach') return;
+        const error = new Error('simulated crash after output detach');
+        error.simulateProcessCrash = true;
+        throw error;
+      }
+    }
+  });
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const before = await fixture.service.list({ projectId: 'project-a', types: ['characters'] });
+  const original = before.assets[0].currentImageId;
+  const revisedId = imageId('replaced-output-backup');
+  const revisionPath = `输出/资产图/返修/characters/CHAR-001-EP1/${revisedId}.png`;
+  await writePng(fixture.root, revisionPath.split('/'), PNG_B);
+  await fixture.service.registerReceipt({
+    projectId: 'project-a',
+    receipt: {
+      version: 1, imageId: revisedId, assetId: 'CHAR-001-EP1', assetName: '赵婉',
+      assetType: 'characters', parentImageId: original, backend: 'builtin',
+      status: 'pending_review', outputPath: revisionPath, usedPrompt: '备份身份冲突',
+      promptSource: 'exact', revisionInstruction: '拒绝同字节替换',
+      file: { sha256: sha256(PNG_B), size: PNG_B.length, width: 1, height: 1 },
+      createdAt: '2026-08-09T04:30:00.000Z'
+    }
+  });
+  await assert.rejects(fixture.service.setCurrent({
+    projectId: 'project-a',
+    imageId: revisedId,
+    operationId: '88888888888888888888888888888888'
+  }), /simulated crash after output detach/u);
+  const paths = galleryPaths(fixture.root);
+  const journal = JSON.parse(await readFile(paths.currentPublication, 'utf8'));
+  const backup = join(fixture.root, ...journal.backupPath.split('/'));
+  const replacement = `${backup}.replacement`;
+  await writeFile(replacement, PNG_A);
+  await unlink(backup);
+  await rename(replacement, backup);
+
+  const restarted = createGalleryService({
+    resolveProjectRoot: async () => ({ rootPath: fixture.root })
+  });
+  await expectCode(
+    restarted.list({ projectId: 'project-a', types: ['characters'] }),
+    'GALLERY_CURRENT_RECOVERY_REQUIRED'
+  );
+  assert.deepEqual(await readFile(backup), PNG_A);
+});
+
+test('committed recovery rejects a same-bytes replacement of the published output', async (t) => {
+  const fixture = await makeProject({
+    dependencies: {
+      currentVersionFault: async (stage) => {
+        if (stage !== 'after_current_persist') return;
+        const error = new Error('simulated committed crash for identity replacement');
+        error.simulateProcessCrash = true;
+        throw error;
+      }
+    }
+  });
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const before = await fixture.service.list({ projectId: 'project-a', types: ['characters'] });
+  const original = before.assets[0].currentImageId;
+  const revisedId = imageId('replaced-published-output');
+  const revisionPath = `输出/资产图/返修/characters/CHAR-001-EP1/${revisedId}.png`;
+  await writePng(fixture.root, revisionPath.split('/'), PNG_B);
+  await fixture.service.registerReceipt({
+    projectId: 'project-a',
+    receipt: {
+      version: 1, imageId: revisedId, assetId: 'CHAR-001-EP1', assetName: '赵婉',
+      assetType: 'characters', parentImageId: original, backend: 'builtin',
+      status: 'pending_review', outputPath: revisionPath, usedPrompt: '已提交输出身份冲突',
+      promptSource: 'exact', revisionInstruction: '恢复时验证发布身份',
+      file: { sha256: sha256(PNG_B), size: PNG_B.length, width: 1, height: 1 },
+      createdAt: '2026-08-09T04:40:00.000Z'
+    }
+  });
+  await assert.rejects(fixture.service.setCurrent({
+    projectId: 'project-a',
+    imageId: revisedId,
+    operationId: '99999999999999999999999999999999'
+  }), /simulated committed crash for identity replacement/u);
+  const output = join(fixture.root, ...fixture.characterPath.split('/'));
+  const replacement = `${output}.replacement`;
+  await writeFile(replacement, PNG_B);
+  await unlink(output);
+  await rename(replacement, output);
+
+  const restarted = createGalleryService({
+    resolveProjectRoot: async () => ({ rootPath: fixture.root })
+  });
+  await expectCode(
+    restarted.list({ projectId: 'project-a', types: ['characters'] }),
+    'GALLERY_CURRENT_RECOVERY_REQUIRED'
+  );
+  assert.deepEqual(await readFile(output), PNG_B);
+});
+
 test('current selection blocks an active ordinary claim before current or output mutation', async (t) => {
   const fixture = await makeProject();
   t.after(() => rm(fixture.root, { recursive: true, force: true }));

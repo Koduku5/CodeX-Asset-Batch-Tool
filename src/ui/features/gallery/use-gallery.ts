@@ -16,6 +16,7 @@ import {
   useGalleryVersionPages,
 } from "@/features/gallery/use-gallery-version-pages"
 import { safeMessage } from "@/lib/error-message"
+import { createGalleryRequestId } from "@/services/gallery-request-id.mjs"
 
 export function useGallery({
   adapter,
@@ -194,8 +195,7 @@ export function useGallery({
     }
     const requestProjectId = projectId
     const requestContext = contextVersion.current
-    const bytes = crypto.getRandomValues(new Uint8Array(16))
-    const requestId = Array.from(bytes, (value) => value.toString(16).padStart(2, "0")).join("")
+    const requestId = createGalleryRequestId()
     setUpdatingImageId(imageId)
     try {
       const receipt = await adapter.setCurrent({ projectId, imageId, requestId })

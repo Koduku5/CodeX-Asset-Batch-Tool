@@ -1,4 +1,7 @@
-import { MAX_GALLERY_IMAGE_BATCH_ITEMS } from '../../shared/gallery-batch-contract.mjs';
+import {
+  GALLERY_REQUEST_ID_PATTERN,
+  MAX_GALLERY_IMAGE_BATCH_ITEMS
+} from '../../shared/gallery-batch-contract.mjs';
 import { browserApiResourceUrl } from './browser-api-fetch.mjs';
 import {
   ASSET_TYPES,
@@ -233,7 +236,7 @@ export class GalleryAdapter extends GalleryLifecycleAdapterBase {
       requestedRequestId,
       '设置当前主图请求编号',
       'INVALID_GALLERY_REQUEST_ID',
-      /^[a-f0-9]{32}$/u
+      GALLERY_REQUEST_ID_PATTERN
     );
     const receipt = await this.request(
       `/api/projects/${encodeURIComponent(id)}/gallery/${encodeURIComponent(imageId)}/current`,
@@ -297,7 +300,7 @@ export class GalleryAdapter extends GalleryLifecycleAdapterBase {
       requestedRequestId,
       '衍生请求编号',
       'INVALID_DERIVATION',
-      /^[a-f0-9]{32}$/u
+      GALLERY_REQUEST_ID_PATTERN
     );
     const receipt = await this.request(
       `/api/projects/${encodeURIComponent(id)}/gallery/derivations`,
@@ -346,7 +349,7 @@ export class GalleryAdapter extends GalleryLifecycleAdapterBase {
       requestedRequestId,
       '返修请求编号',
       'INVALID_REVISION',
-      /^[a-f0-9]{32}$/u
+      GALLERY_REQUEST_ID_PATTERN
     );
     const receipt = await this.request(
       `/api/projects/${encodeURIComponent(id)}/gallery/revisions`,

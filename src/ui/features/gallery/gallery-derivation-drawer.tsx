@@ -20,6 +20,7 @@ import type {
 } from "@/features/gallery/gallery-types"
 import { safeMessage } from "@/lib/error-message"
 import { cn } from "@/lib/utils"
+import { createGalleryRequestId } from "@/services/gallery-request-id.mjs"
 
 export function GalleryDerivationDrawer({
   open,
@@ -100,10 +101,7 @@ export function GalleryDerivationDrawer({
     setSubmitting(true)
     setError("")
     if (!submitRequestId.current) {
-      const bytes = crypto.getRandomValues(new Uint8Array(16))
-      submitRequestId.current = [...bytes]
-        .map((value) => value.toString(16).padStart(2, "0"))
-        .join("")
+      submitRequestId.current = createGalleryRequestId()
     }
     try {
       const receipt = await adapter.createDerivation({

@@ -32,6 +32,7 @@ import type {
 } from "@/features/gallery/gallery-types"
 import type { FileSelectionRequest } from "@/lib/app-types"
 import { safeMessage } from "@/lib/error-message"
+import { createGalleryRequestId } from "@/services/gallery-request-id.mjs"
 
 type ImportMode = "external" | "bound"
 type FormalAssetType = Exclude<GalleryAssetType, "external">
@@ -51,11 +52,6 @@ const targetKey = (target: Pick<GalleryImportTarget, "assetType" | "assetId">) =
 const targetTypeOptions = GALLERY_ASSET_TYPES.filter(
   (option): option is { value: FormalAssetType; label: string } => option.value !== "external",
 )
-
-const newImportId = () => {
-  const bytes = crypto.getRandomValues(new Uint8Array(16))
-  return [...bytes].map((value) => value.toString(16).padStart(2, "0")).join("")
-}
 
 const statusLabel: Record<ImportStatus, string> = {
   waiting: "等待上传",
@@ -208,7 +204,7 @@ export function GalleryImportDialog({
     const defaultTarget = fixedTarget ? targetKey(fixedTarget) : ""
     setRows((current) => [...current, ...selected.map((file) => ({
       file,
-      importId: newImportId(),
+      importId: createGalleryRequestId(),
       targetKey: defaultTarget,
       status: "waiting" as const,
       error: "",
