@@ -1,25 +1,36 @@
 import { GalleryServiceError } from './errors.mjs';
-import { assertExpectedCurrentPng } from './current-publication-images.mjs';
-import { sameFileIdentity } from './publication-identity.mjs';
+import { readStableCurrentPng } from './current-publication-images.mjs';
+import { pngSnapshotsMatch, sameFileIdentity } from './publication-identity.mjs';
 
-export const committedCurrentOutputOwned = async (projectRoot, target, journal) => {
+export const inspectCommittedCurrentOutput = async (projectRoot, target, journal) => {
   try {
-    const committed = await assertExpectedCurrentPng(
-      projectRoot, target, journal.next.snapshot, '已提交输出主图'
-    );
-    return Boolean(journal.publishedIdentity
-      && sameFileIdentity(committed.identity, journal.publishedIdentity));
+    const committed = await readStableCurrentPng(projectRoot, target);
+    return Object.freeze({
+      disposition: pngSnapshotsMatch(committed.snapshot, journal.next.snapshot)
+        && journal.publishedIdentity
+        && sameFileIdentity(committed.identity, journal.publishedIdentity)
+        ? 'owned'
+        : 'unowned',
+      identity: committed.identity
+    });
   } catch (error) {
+    if (error instanceof GalleryServiceError && error.code === 'GALLERY_PATH_MISSING') {
+      return Object.freeze({ disposition: 'missing', identity: null });
+    }
     if (error instanceof GalleryServiceError && [
-      'GALLERY_CURRENT_OUTPUT_CONFLICT',
-      'GALLERY_PATH_MISSING',
-      'GALLERY_PATH_UNSAFE'
-    ].includes(error.code)) return false;
+      'GALLERY_CURRENT_OUTPUT_CONFLICT', 'GALLERY_PATH_UNSAFE', 'INVALID_GALLERY_IMAGE'
+    ].includes(error.code)) {
+      return Object.freeze({ disposition: 'unowned', identity: null });
+    }
     throw error;
   }
 };
 
-export const withOwnedCurrentOutput = (currentState, groupId, imageId, identity) => {
+const withoutGroup = (values, groupId) => Object.fromEntries(
+  Object.entries(values ?? {}).filter(([key]) => key !== groupId)
+);
+
+export const withOwnedCurrentOutput = (currentState, groupId, identity) => {
   const unownedOutputByGroup = { ...(currentState.unownedOutputByGroup ?? {}) };
   delete unownedOutputByGroup[groupId];
   return {
@@ -29,10 +40,8 @@ export const withOwnedCurrentOutput = (currentState, groupId, imageId, identity)
       [groupId]: identity
     },
     unownedOutputByGroup,
-    legacyUnsyncedOutputByGroup: Object.fromEntries(
-      Object.entries(currentState.legacyUnsyncedOutputByGroup ?? {})
-        .filter(([key, value]) => key !== groupId || value !== imageId)
-    )
+    missingOutputByGroup: withoutGroup(currentState.missingOutputByGroup, groupId),
+    legacyUnsyncedOutputByGroup: withoutGroup(currentState.legacyUnsyncedOutputByGroup, groupId)
   };
 };
 
@@ -46,9 +55,21 @@ export const withUnownedCurrentOutput = (currentState, groupId, imageId) => {
       ...(currentState.unownedOutputByGroup ?? {}),
       [groupId]: imageId
     },
+    missingOutputByGroup: withoutGroup(currentState.missingOutputByGroup, groupId),
     legacyUnsyncedOutputByGroup: {
       ...(currentState.legacyUnsyncedOutputByGroup ?? {}),
       [groupId]: imageId
     }
   };
 };
+
+export const withMissingCurrentOutput = (currentState, groupId, imageId) => ({
+  ...currentState,
+  outputIdentityByGroup: withoutGroup(currentState.outputIdentityByGroup, groupId),
+  unownedOutputByGroup: withoutGroup(currentState.unownedOutputByGroup, groupId),
+  missingOutputByGroup: {
+    ...(currentState.missingOutputByGroup ?? {}),
+    [groupId]: imageId
+  },
+  legacyUnsyncedOutputByGroup: withoutGroup(currentState.legacyUnsyncedOutputByGroup, groupId)
+});

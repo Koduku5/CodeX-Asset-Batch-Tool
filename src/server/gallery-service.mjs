@@ -108,7 +108,9 @@ export function createGalleryService({
     await checkpoint();
     const paths = await prepareGalleryStorage(projectRoot, { beforeWrite: checkpoint });
     await checkpoint();
-    await recoverCurrentVersionPublication({ projectRoot, paths, beforeWrite: checkpoint });
+    await recoverCurrentVersionPublication({
+      projectRoot, paths, beforeWrite: checkpoint, maybeFault: currentVersionFault
+    });
     await checkpoint();
     const lifecycle = await loadGalleryLifecycleState(projectRoot, paths);
     let lifecyclePublication = await readLifecyclePublication(projectRoot, paths);

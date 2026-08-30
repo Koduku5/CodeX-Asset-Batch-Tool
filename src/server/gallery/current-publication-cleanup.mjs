@@ -98,9 +98,15 @@ export const cleanupCurrentOwnedFile = async ({
         || !sameFileIdentity(fileIdentity(sourceInfo), cleanup.expectedIdentity)) {
         return clearCleanup(journal, writeJournal);
       }
+      await maybeFault('before_current_cleanup_move', {
+        kind,
+        sourcePath: source.absolute,
+        discardPath: discard.absolute
+      });
       try {
         await moveFileNoReplace(source.absolute, discard.absolute, {
-          expectedIdentity: cleanup.expectedIdentity
+          expectedIdentity: cleanup.expectedIdentity,
+          root: projectRoot
         });
       } catch (error) {
         if (error?.code === 'ESOURCECHANGED') return clearCleanup(journal, writeJournal);
@@ -139,7 +145,10 @@ export const cleanupCurrentOwnedFile = async ({
       discardPath: discard.absolute
     });
     try {
-      await unlinkFileExact(discard.absolute, { expectedIdentity: cleanup.movedIdentity });
+      await unlinkFileExact(discard.absolute, {
+        expectedIdentity: cleanup.movedIdentity,
+        root: projectRoot
+      });
     } catch (error) {
       if (!['ENOENT', 'ENOTSUP', 'ESOURCECHANGED'].includes(error?.code)) throw error;
       if (error?.code === 'ENOTSUP') {

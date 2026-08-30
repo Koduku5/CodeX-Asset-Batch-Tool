@@ -1,6 +1,7 @@
 import { rm } from 'node:fs/promises';
 import { dirname } from 'node:path';
 
+import { validCurrentCandidateOwnership } from './current-publication-candidate.mjs';
 import { validCurrentCleanup } from './current-publication-cleanup.mjs';
 import { fail } from './errors.mjs';
 import { syncGalleryDirectory, writeJsonAtomic } from './persistence.mjs';
@@ -18,6 +19,7 @@ const CURRENT_PUBLICATION_PHASES = new Set([
   'output_installing',
   'output_installed',
   'output_published',
+  'current_persisting',
   'current_persisted'
 ]);
 
@@ -31,13 +33,19 @@ const validPhaseState = (value) => {
   const candidateReserved = value.phase === 'candidate_reserving';
   if (candidateReserved ? value.candidateIdentity !== null
     : !validFileIdentity(value.candidateIdentity)) return false;
+  if (candidateReserved && (value.candidateOwnership ?? null) !== null) return false;
+  if (!candidateReserved && value.candidatePrefix !== undefined
+    && (value.candidateOwnership ?? null) === null) return false;
   const backupRequired = [
     'backup_moved', 'backup_restoring', 'backup_restored', 'output_detached',
-    'output_installing', 'output_installed', 'output_published', 'current_persisted'
+    'output_installing', 'output_installed', 'output_published',
+    'current_persisting', 'current_persisted'
   ].includes(value.phase);
   if (backupRequired ? !validFileIdentity(value.backupIdentity)
     : value.backupIdentity !== null) return false;
-  const publishedRequired = ['output_installed', 'output_published', 'current_persisted']
+  const publishedRequired = [
+    'output_installed', 'output_published', 'current_persisting', 'current_persisted'
+  ]
     .includes(value.phase);
   if (publishedRequired && !validFileIdentity(value.publishedIdentity)) return false;
   const publishedOptional = [
@@ -68,6 +76,9 @@ export const readCurrentPublicationJournal = async (projectRoot, paths) => {
     || !CURRENT_PUBLICATION_PHASES.has(value.phase)
     || typeof value.operationId !== 'string' || typeof value.targetPath !== 'string'
     || typeof value.candidatePath !== 'string' || typeof value.backupPath !== 'string'
+    || (value.candidatePrefix !== undefined
+      && (typeof value.candidatePrefix !== 'string' || !value.candidatePrefix))
+    || !validCurrentCandidateOwnership(value.candidateOwnership ?? null)
     || typeof value.groupId !== 'string'
     || !validFileIdentity(value.previousIdentity)
     || (value.backupIdentity !== null && !validFileIdentity(value.backupIdentity))
